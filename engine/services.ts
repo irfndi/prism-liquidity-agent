@@ -721,7 +721,13 @@ export interface AdapterApi {
   ) => Effect.Effect<
     {
       destination: "accumulate-quote" | "accumulate-sol";
-      outputAtomic: bigint;
+      /**
+       * Destination-mint total ACTUALLY received, or null when any converted
+       * leg's receipt could not be measured: pricing the measured subtotal as
+       * complete understates proceeds and the engine would book the difference
+       * as a conversion loss.
+       */
+      outputAtomic: bigint | null;
       outputUsd: number | null;
       txSignatures: ReadonlyArray<string>;
       /** Per-leg outcomes when the adapter reports them (new adapters). */

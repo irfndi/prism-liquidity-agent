@@ -80,8 +80,10 @@ describe("sendAndConfirmWithRebroadcast", () => {
     });
     expect(sent).toHaveLength(1);
     expect(sent[0]).toBe(BYTES);
-    // The helper owns retries: the RPC must never re-send on its own.
-    expect(options).toEqual([{ maxRetries: 0, skipPreflight: true }]);
+    // The helper owns retries: the RPC must never re-send on its own. The
+    // payload is not refused yet, so a port with an internal read-pool fallback
+    // may still use it.
+    expect(options).toEqual([{ maxRetries: 0, skipPreflight: true, allowReadPoolFallback: true }]);
   });
 
   it("rebroadcasts every ~2s until a later status read confirms", async () => {
@@ -893,10 +895,12 @@ describe("payload-scoped send refusal", () => {
     // could hand the SAME signed bytes to the read pool.
     const clock = fakeClock();
     let dedicatedCalls = 0;
+    const dedicatedOptions: TxLandingSendOptions[] = [];
     const readSends: Uint8Array[] = [];
     const sendPort: TxLandingPort = {
-      send: async () => {
+      send: async (_serialized, sendOptions) => {
         dedicatedCalls += 1;
+        dedicatedOptions.push(sendOptions);
         if (dedicatedCalls === 1) throw new TxSendRefusedError("block engine refused the payload");
         throw new Error("socket hang up");
       },
@@ -923,6 +927,14 @@ describe("payload-scoped send refusal", () => {
     });
     expect(dedicatedCalls).toBeGreaterThanOrEqual(2);
     expect(readSends).toHaveLength(0);
+    // The refusal is PAYLOAD scope, and it also rides into the dedicated port's
+    // send options: a port whose OWN internal failover reaches the read pool
+    // (the adapter's dedicated send legs) must withhold it too
+    // (r4990069352). Before the refusal the flag is still open.
+    expect(dedicatedOptions[0]?.allowReadPoolFallback).toBe(true);
+    expect(dedicatedOptions.slice(1).every((opts) => opts.allowReadPoolFallback === false)).toBe(
+      true,
+    );
   });
 });
 

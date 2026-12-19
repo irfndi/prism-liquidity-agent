@@ -1,5 +1,4 @@
 import { Effect, Fiber, Layer } from "effect";
-import { z } from "zod";
 import {
   ConfigService,
   ConfigLive,
@@ -579,6 +578,8 @@ import {
   finiteNonNegativeNumber,
   persistMetadataIfSupported,
   positionsForPool,
+  markProposalConsumed,
+  proposalIsConsumed,
   resolveTargetPosition,
   rugBlockMints,
   resolveEntryRangeForExecution,
@@ -587,6 +588,14 @@ import {
   type DecisionExecutionResult,
   type EntryExecutionBounds,
 } from "./execution-helpers.js";
+import {
+  forgetUnpersistedPendingEnter,
+  parsePendingEnterContext,
+  pendingEnterMetadataKey,
+  recallUnpersistedPendingEnter,
+  rememberUnpersistedPendingEnter,
+  type PendingEnterContext,
+} from "./pending-enter-context.js";
 import {
   applyNormalEntryRangeFields,
   clearSolBidFillMarkerIfResearch,
@@ -1497,9 +1506,12 @@ function stampSystemOneVerdictConsumption(input: {
 // swallow leaves it `approved` and `resolveQueuedProposal` lists it again next
 // cycle (a pending ENTER is not yet in `trackedPositions`, so nothing else
 // blocks the replay). Retry once, then reject the row as a non-replayable
-// marker; only an unavailable status writer is best-effort (warned).
+// marker; when the status write ALSO fails the row is still `approved`, so a
+// durable consumed marker is written as the last-resort non-replayable
+// evidence. Only a definite execution failure retains the proposal for retry.
 export const finalizeAppliedProposal = (
-  db: Pick<DbApi, "deleteProposal"> & Partial<Pick<DbApi, "setProposalStatus">>,
+  db: Pick<DbApi, "deleteProposal"> &
+    Partial<Pick<DbApi, "setProposalStatus"> & Pick<DbApi, "setMetadata">>,
   appliedQueuedProposalId: string | undefined,
   executed: boolean,
   action: ActionType,
@@ -1511,27 +1523,33 @@ export const finalizeAppliedProposal = (
   ) {
     return Effect.void;
   }
+  const rejectSurvivingRow = (): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      logger.warn("Applied proposal delete failed — marking it rejected so it cannot replay", {
+        proposalId: appliedQueuedProposalId,
+      });
+      let rejected = false;
+      if (db.setProposalStatus !== undefined) {
+        rejected = yield* db
+          .setProposalStatus(appliedQueuedProposalId, "rejected", ["approved"])
+          .pipe(
+            Effect.map((changed) => changed === true),
+            Effect.catch(() => Effect.succeed(false)),
+          );
+      }
+      if (rejected) return;
+      const marked = yield* markProposalConsumed(db, appliedQueuedProposalId);
+      logger.warn(
+        marked
+          ? "Applied proposal row survived (delete + status write failed) — durable consumed marker written so it cannot replay"
+          : "Applied proposal row survived and no consumed marker could be written — a replay is possible",
+        { proposalId: appliedQueuedProposalId },
+      );
+    });
   const consume = (attempt: number): Effect.Effect<void> =>
-    db.deleteProposal(appliedQueuedProposalId).pipe(
-      Effect.catch(() =>
-        attempt === 0
-          ? consume(1)
-          : Effect.sync(() => {
-              logger.warn(
-                "Applied proposal delete failed — marking it rejected so it cannot replay",
-                { proposalId: appliedQueuedProposalId },
-              );
-            }).pipe(
-              Effect.andThen(
-                db.setProposalStatus === undefined
-                  ? Effect.void
-                  : db
-                      .setProposalStatus(appliedQueuedProposalId, "rejected", ["approved"])
-                      .pipe(Effect.catch(() => Effect.void)),
-              ),
-            ),
-      ),
-    );
+    db
+      .deleteProposal(appliedQueuedProposalId)
+      .pipe(Effect.catch(() => (attempt === 0 ? consume(1) : rejectSurvivingRow())));
   return consume(0);
 };
 
@@ -2500,64 +2518,11 @@ function reportUnadoptedExternalPosition(
 }
 
 /**
- * Durable context for a live ENTER that was SUBMITTED but whose landing could
- * not be established. Reconciliation matches the discovered on-chain position
- * by pubkey BEFORE external adoption, so the engine's own entry keeps its cost
- * basis, lane and signal context instead of becoming a zero-basis external row.
- * Keyed by position pubkey; deleted once adopted.
+ * Build the durable context from the decision + entry range at submission time.
+ * The configured exit policy (TP ladder + invalidation stop) rides along so a
+ * position that lands AFTER an ambiguous send keeps the ladder the direct
+ * confirmation path would have saved.
  */
-const PENDING_ENTER_METADATA_PREFIX = "pending-enter:";
-
-interface PendingEnterContext {
-  readonly poolAddress: string;
-  readonly positionPubKey: string;
-  readonly signature: string | null;
-  readonly depositedUsd: number;
-  readonly positionMode: string | null;
-  readonly entryPriceUsd: number | null;
-  readonly entryDipOffsetBins: number | null;
-  readonly entrySolPriceUsd: number | null;
-  readonly entrySignalTimestamp: number | null;
-  readonly entrySignalSnapshotId: number | null;
-  readonly activeBinId: number;
-  readonly quotePriceUsd: number | null;
-  readonly entryStrategySpec: EntryStrategySpec | null;
-  readonly createdAtMs: number;
-}
-
-function pendingEnterMetadataKey(positionPubKey: string): string {
-  return `${PENDING_ENTER_METADATA_PREFIX}${positionPubKey}`;
-}
-
-const PendingEnterContextSchema = z.object({
-  poolAddress: z.string().min(1),
-  positionPubKey: z.string().min(1),
-  signature: z.string().nullable(),
-  depositedUsd: z.number().finite().nonnegative(),
-  positionMode: z.string().nullable(),
-  entryPriceUsd: z.number().finite().nullable(),
-  entryDipOffsetBins: z.number().finite().nullable(),
-  entrySolPriceUsd: z.number().finite().nullable(),
-  entrySignalTimestamp: z.number().finite().nullable(),
-  entrySignalSnapshotId: z.number().finite().nullable(),
-  activeBinId: z.number().finite(),
-  quotePriceUsd: z.number().finite().nullable(),
-  entryStrategySpec: z.enum(["spot", "curve", "bidask"]).nullable(),
-  createdAtMs: z.number().finite(),
-});
-
-/** Parse a stored pending-ENTER context; malformed rows fail closed (null). */
-function parsePendingEnterContext(raw: string | null): PendingEnterContext | null {
-  if (raw === null || raw.length === 0) return null;
-  try {
-    const parsed = PendingEnterContextSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Build the durable context from the decision + entry range at submission time. */
 function buildPendingEnterContext(input: {
   readonly decision: AgentDecision;
   readonly pool: LiveExecPool;
@@ -2585,6 +2550,8 @@ function buildPendingEnterContext(input: {
     activeBinId: input.pool.activeBinId,
     quotePriceUsd: poolQuotePriceUsd(input.pool),
     entryStrategySpec: input.entryStrategySpec,
+    tpLadderJson: input.decision.tpLadderJson ?? null,
+    invalidationStopPrice: input.decision.invalidationStopPrice ?? null,
     createdAtMs: Date.now(),
   };
 }
@@ -2671,8 +2638,11 @@ function positionRecordFromPendingEnter(
     entrySolPriceUsd: pending.entrySolPriceUsd,
     realizedPnlSol: null,
     positionMode: pending.positionMode,
-    tpLadderJson: null,
-    invalidationStopPrice: null,
+    // Restore the configured exit policy: a position that landed after an
+    // ambiguous send must keep the ladder + invalidation stop the direct
+    // confirmation path saves, or the configured exits can never run.
+    tpLadderJson: pending.tpLadderJson,
+    invalidationStopPrice: pending.invalidationStopPrice,
     launchRunner: dipEntry ? true : null,
     launchRunnerSteps: dipEntry ? 0 : null,
     launchRunnerAnchorPrice: dipEntry ? pending.entryPriceUsd : null,
@@ -2689,32 +2659,71 @@ function positionRecordFromPendingEnter(
 }
 
 /**
- * Read + validate the pending-ENTER context for one discovered position. A
- * stored context whose pool does not match the on-chain position is warned
- * about and treated as external.
+ * Read + validate the pending-ENTER context for one discovered position.
+ *
+ * Three outcomes, never two: a stored context whose pool does not match the
+ * on-chain position is warned about and treated as external, a SUCCESSFUL read
+ * with no context is a genuine external position, and a FAILED read is neither —
+ * classifying it as external would save a zero-basis row even though the real
+ * basis is already in the database.
  */
 type PendingEnterResolution =
   | { readonly kind: "own"; readonly context: PendingEnterContext }
-  | { readonly kind: "external" };
+  | { readonly kind: "external" }
+  | { readonly kind: "lookup_failed" };
 
 function readPendingEnterContext(
   db: DbApi,
   onChainPos: RangedReconcilablePosition,
 ): Effect.Effect<PendingEnterResolution, never> {
+  const key = pendingEnterMetadataKey(onChainPos.positionPubKey);
   return Effect.gen(function* () {
-    const raw = yield* db
-      .getMetadata(pendingEnterMetadataKey(onChainPos.positionPubKey))
-      .pipe(Effect.catch(() => Effect.succeed(null)));
-    const pending = parsePendingEnterContext(raw);
-    if (pending === null) return { kind: "external" };
+    const read = yield* db.getMetadata(key).pipe(
+      Effect.map((raw) => ({ ok: true as const, raw })),
+      Effect.catch(() => Effect.succeed({ ok: false as const, raw: null })),
+    );
+    if (!read.ok) return { kind: "lookup_failed" } as const;
+    const pending =
+      parsePendingEnterContext(read.raw) ??
+      recallUnpersistedPendingEnter(onChainPos.positionPubKey);
+    if (pending === null) return { kind: "external" } as const;
     if (pending.poolAddress !== onChainPos.poolAddress) {
       console.warn(
         `Reconciling: pending ENTER context for ${onChainPos.positionPubKey} names pool ${pending.poolAddress}, found ${onChainPos.poolAddress} — treating as external`,
       );
-      return { kind: "external" };
+      return { kind: "external" } as const;
     }
-    return { kind: "own", context: pending };
+    // A context recalled from the unpersisted cache means the first durable
+    // write failed: retry it now (best effort) so a restart cannot lose it.
+    if (read.raw === null || read.raw.length === 0) {
+      yield* rememberPendingEnterContextDurably(db, pending);
+    }
+    return { kind: "own", context: pending } as const;
   });
+}
+
+/** Write (or retry writing) the context, keeping it in memory when the write fails. */
+function rememberPendingEnterContextDurably(
+  db: DbApi,
+  context: PendingEnterContext,
+): Effect.Effect<boolean, never> {
+  return db
+    .setMetadata(pendingEnterMetadataKey(context.positionPubKey), JSON.stringify(context))
+    .pipe(
+      Effect.map(() => {
+        forgetUnpersistedPendingEnter(context.positionPubKey);
+        return true;
+      }),
+      Effect.catch((err) =>
+        Effect.sync(() => {
+          console.warn(
+            `Pending ENTER ${context.positionPubKey}: metadata write failed (${err instanceof Error ? err.message : String(err)}) — keeping the context in memory and retrying at reconcile`,
+          );
+          rememberUnpersistedPendingEnter(context);
+          return false;
+        }),
+      ),
+    );
 }
 
 /** Zero-basis row for a position the engine did not submit. */
@@ -2793,6 +2802,17 @@ function discoverExternalPosition(
     // signal context. Without this, a landed ENTER whose confirmation timed out
     // was adopted with `depositedUsd: 0` and no entry signal.
     const pendingResolution = yield* readPendingEnterContext(db, onChainPos);
+    if (pendingResolution.kind === "lookup_failed") {
+      // A failed metadata read proves nothing about whether this was OUR entry:
+      // adopting now would save a zero-basis external row on top of the real
+      // basis already in the database, and a healthy read never repairs that
+      // classification. Leave the pool unresolved and retry next pass.
+      unresolvedPoolAddresses.add(onChainPos.poolAddress);
+      console.warn(
+        `Reconciling: pending ENTER lookup failed for ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} — holding the pool unresolved so adoption retries next pass`,
+      );
+      return;
+    }
     if (pendingResolution.kind === "own") {
       console.warn(
         `Reconciling: resolved the engine's pending ENTER ${onChainPos.positionPubKey} in ${onChainPos.poolAddress} — preserving entry context (deposited $${pendingResolution.context.depositedUsd.toFixed(2)})`,
@@ -2820,13 +2840,28 @@ function discoverExternalPosition(
         ? positionRecordFromPendingEnter(pendingResolution.context, pool, onChainPos)
         : externalPositionRecord(pool, onChainPos);
     trackedPositions.set(onChainPos.positionPubKey, pos);
-    yield* persist(`savePosition ${pos.positionId}`, db.savePosition(pos));
+    // Persist BEFORE clearing the pending context: a failed upsert leaves the
+    // row only in memory, and clearing the context here would make a restart
+    // adopt the position with a zero basis instead of its real cost.
+    const saved = yield* db.savePosition(pos).pipe(
+      Effect.map(() => true),
+      Effect.catch((err) =>
+        Effect.sync(() => {
+          console.warn(
+            `Reconciling: savePosition ${pos.positionId} failed (${err instanceof Error ? err.message : String(err)}) — keeping the pending ENTER context for the next pass`,
+          );
+          return false;
+        }),
+      ),
+    );
     if (pendingResolution.kind === "own") {
+      if (!saved) return;
       // One-shot context: the position is tracked now, so a later re-discovery
       // must not resurrect the pending basis on a reopened row.
       yield* db
         .setMetadata(pendingEnterMetadataKey(onChainPos.positionPubKey), "")
         .pipe(Effect.catch(() => Effect.void));
+      forgetUnpersistedPendingEnter(onChainPos.positionPubKey);
       yield* memory
         .upsert({
           category: "warning",
@@ -4224,17 +4259,16 @@ function recordEnterPendingVerification(
     }
     // Persist the position identity + entry context so reconcile can recognize
     // its OWN submission and preserve the cost basis/lane instead of adopting a
-    // zero-basis external row. Only a known pubkey can be matched.
+    // zero-basis external row. Only a known pubkey can be matched. A failed
+    // write is NOT a definite failure: the context stays available in memory for
+    // reconciliation and the durable write is retried there — the landing is
+    // still unresolved and the ENTER must never be resubmitted.
     if (
       pendingEnterContext !== null &&
       unresolved.positionPubKey !== null &&
       pendingEnterContext.positionPubKey === unresolved.positionPubKey
     ) {
-      yield* persistMetadataIfSupported(
-        deps.db,
-        pendingEnterMetadataKey(unresolved.positionPubKey),
-        JSON.stringify(pendingEnterContext),
-      );
+      yield* rememberPendingEnterContextDurably(deps.db, pendingEnterContext);
     }
     if (deps.memory !== undefined) {
       const txNote = unresolved.signature === null ? "" : ` (tx ${unresolved.signature})`;
@@ -10001,8 +10035,12 @@ export const program = Effect.gen(function* () {
           config.agentProposalStaleMs,
           Date.now(),
         ) ?? null;
-      const agentProposal =
-        found !== null && cycleAppliedProposalIds.has(found.proposalId) ? null : found;
+      if (found === null || cycleAppliedProposalIds.has(found.proposalId)) {
+        return { decision, agentProposal: null } as const;
+      }
+      // A row whose consumption failed to delete/reject can still read
+      // `approved`; the durable consumed marker keeps it from replaying.
+      const agentProposal = (yield* proposalIsConsumed(db, found.proposalId)) ? null : found;
       return { decision, agentProposal } as const;
     });
   }
@@ -21830,7 +21868,10 @@ export const program = Effect.gen(function* () {
             .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<AgentProposal>)));
           const found =
             findPendingProposal(proposals, poolAddress, config.agentProposalStaleMs, now) ?? null;
-          return found !== null && cycleAppliedProposalIds.has(found.proposalId) ? null : found;
+          if (found === null || cycleAppliedProposalIds.has(found.proposalId)) return null;
+          // A row whose consumption failed to delete/reject can still read
+          // `approved`; the durable consumed marker keeps it from replaying.
+          return (yield* proposalIsConsumed(db, found.proposalId)) ? null : found;
         });
       }
 
@@ -24478,7 +24519,7 @@ export const program = Effect.gen(function* () {
           function bookConversionShortfall(
             converted: {
               readonly outputUsd: number | null;
-              readonly outputAtomic: bigint;
+              readonly outputAtomic: bigint | null;
               readonly destination: "accumulate-quote" | "accumulate-sol";
               readonly txSignatures: ReadonlyArray<string>;
             },
@@ -24505,7 +24546,9 @@ export const program = Effect.gen(function* () {
                   metadata: {
                     kind: "fee_accumulation",
                     destination: converted.destination,
-                    outputAtomic: converted.outputAtomic.toString(),
+                    // Null = at least one converted leg's receipt was
+                    // unmeasured; the subtotal is NOT the conversion total.
+                    outputAtomic: converted.outputAtomic?.toString() ?? null,
                     txSignatures: converted.txSignatures,
                     conversionShortfallUsd: conversionShortfall,
                   },

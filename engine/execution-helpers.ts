@@ -55,6 +55,43 @@ export const persistMetadataIfSupported = (
     ? db.setMetadata(key, value).pipe(Effect.catch(() => Effect.void))
     : Effect.void;
 
+/**
+ * Durable "this proposal was already consumed" marker.
+ *
+ * A consumed proposal is normally DELETED (or rejected); both writes can fail,
+ * which leaves the row `approved`. `resolveQueuedProposal` then lists it again
+ * next cycle, and a pending ENTER is not in `trackedPositions` yet, so nothing
+ * else stops a second ENTER dispatch while the first may already exist on
+ * chain. This marker is the last-resort non-replayable evidence.
+ */
+function proposalConsumedMetadataKey(proposalId: string): string {
+  return `proposal-consumed:${proposalId}`;
+}
+
+/** Record the consumed marker; false when the DB cannot store metadata. */
+export function markProposalConsumed(
+  db: Partial<Pick<DbApi, "setMetadata">>,
+  proposalId: string,
+): Effect.Effect<boolean, never> {
+  const write = db.setMetadata;
+  if (write === undefined) return Effect.succeed(false);
+  return write(proposalConsumedMetadataKey(proposalId), String(Date.now())).pipe(
+    Effect.map((): boolean => true),
+    Effect.catch(() => Effect.succeed(false)),
+  );
+}
+
+/** True when the proposal carries the consumed marker (a failed read is "no"). */
+export function proposalIsConsumed(
+  db: Pick<DbApi, "getMetadata">,
+  proposalId: string,
+): Effect.Effect<boolean, never> {
+  return db.getMetadata(proposalConsumedMetadataKey(proposalId)).pipe(
+    Effect.map((raw) => raw !== null && raw.length > 0),
+    Effect.catch(() => Effect.succeed(false)),
+  );
+}
+
 /** All tracked positions on a pool — a pool may hold several (tight+wide pairs). */
 export function positionsForPool(
   trackedPositions: Map<string, PositionRecord>,

@@ -18,6 +18,9 @@ import {
 import { resolveEnterDailyFeesUsd } from "../engine/fee-capture.js";
 import type { AgentDecision } from "../engine/types.js";
 import { EntryPrepError } from "../engine/errors.js";
+import { proposalIsConsumed } from "../engine/execution-helpers.js";
+import { DbLive } from "../engine/db-service.js";
+import { DbService } from "../engine/services.js";
 import {
   type AdapterApi,
   type StrategyApi,
@@ -1001,6 +1004,65 @@ describe("finalizeAppliedProposal", () => {
     };
     await Effect.runPromise(finalizeAppliedProposal(db, "p-1", false, "ENTER", true));
     expect(rejected).toEqual([{ id: "p-1", status: "rejected" }]);
+  });
+
+  it("writes a durable consumed marker when the delete AND the status write fail", async () => {
+    // Regression (discussion r4990058671): with both writes failing the row
+    // stayed `approved`, and the per-cycle applied-id set does not survive the
+    // cycle, so a pending ENTER (absent from trackedPositions) could replay.
+    const markers: string[] = [];
+    const db = {
+      deleteProposal: () => Effect.fail(new Error("database down")),
+      setProposalStatus: () => Effect.fail(new Error("database down")),
+      setMetadata: (key: string) =>
+        Effect.sync(() => {
+          markers.push(key);
+        }),
+    };
+    await Effect.runPromise(finalizeAppliedProposal(db, "p-1", false, "ENTER", true));
+    expect(markers).toHaveLength(1);
+    expect(markers[0]).toContain("p-1");
+  });
+
+  it("does not write the consumed marker when the status write succeeded", async () => {
+    const markers: string[] = [];
+    const db = {
+      deleteProposal: () => Effect.fail(new Error("database down")),
+      setProposalStatus: () => Effect.succeed(true),
+      setMetadata: (key: string) =>
+        Effect.sync(() => {
+          markers.push(key);
+        }),
+    };
+    await Effect.runPromise(finalizeAppliedProposal(db, "p-1", false, "ENTER", true));
+    expect(markers).toEqual([]);
+  });
+
+  it("keeps the consumed marker readable so the replay filter sees it", async () => {
+    // End-to-end of the two ends: the marker written by finalizeAppliedProposal
+    // is exactly what resolveQueuedProposal consults before re-applying a row
+    // that still reads `approved`.
+    const layer = DbLive(":memory:");
+    const consumed = await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* finalizeAppliedProposal(
+          {
+            ...db,
+            deleteProposal: () => Effect.fail(new Error("database down")),
+            setProposalStatus: () => Effect.fail(new Error("database down")),
+          },
+          "p-consumed",
+          false,
+          "ENTER",
+          true,
+        );
+        const before = yield* proposalIsConsumed(db, "p-consumed");
+        const unrelated = yield* proposalIsConsumed(db, "p-other");
+        return { before, unrelated };
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(consumed).toEqual({ before: true, unrelated: false });
   });
 });
 

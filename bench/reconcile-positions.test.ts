@@ -5,6 +5,10 @@ import { DbLive } from "../engine/db-service.js";
 import { reconcilePositions } from "../engine/program.js";
 import type { AdapterApi, MemoryApi } from "../engine/services.js";
 import type { PositionRecord } from "../engine/db-service.js";
+import {
+  forgetUnpersistedPendingEnter,
+  rememberUnpersistedPendingEnter,
+} from "../engine/pending-enter-context.js";
 import { makePool } from "./helpers.js";
 
 function run<T, E, R>(effect: Effect.Effect<T, E, R>, layer: Layer.Layer<R, never, never>): T {
@@ -788,6 +792,8 @@ describe("reconcilePositions — integration", () => {
       activeBinId: 5_000,
       quotePriceUsd: 150,
       entryStrategySpec: "bidask",
+      tpLadderJson: '[{"targetPct":0.15,"fraction":1}]',
+      invalidationStopPrice: 99.5,
       createdAtMs: 1_700_000_001_000,
     };
     run(
@@ -829,6 +835,11 @@ describe("reconcilePositions — integration", () => {
         expect(pos!.entryDistribution).toBe("bidask");
         expect(pos!.valuationAnchorValueUsd).toBe(42.5);
         expect(pos!.redistributionAnchorBinId).toBe(5_000);
+        // The configured exit policy survives the ambiguous landing: without it
+        // the position could never run the ladder the direct path saved
+        // (discussion r4990058673).
+        expect(pos!.tpLadderJson).toBe('[{"targetPct":0.15,"fraction":1}]');
+        expect(pos!.invalidationStopPrice).toBe(99.5);
         // The deposit legs were never observed: they stay unknown, never a
         // fabricated split.
         expect(pos!.entryAmountXUsd).toBeNull();
@@ -886,6 +897,243 @@ describe("reconcilePositions — integration", () => {
       }),
       dbLayer,
     );
+  });
+
+  it("parses a legacy pending context without the exit-policy fields", () => {
+    // The tpLadder/invalidation fields were added later: an older row must keep
+    // its basis (fields default to null) instead of parsing as external.
+    const dbLayer = DbLive(":memory:");
+    const pubkey = "legacy-pending-pubkey";
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.setMetadata(
+          `pending-enter:${pubkey}`,
+          JSON.stringify({
+            poolAddress: "legacy-pending-pool",
+            positionPubKey: pubkey,
+            signature: null,
+            depositedUsd: 12,
+            positionMode: null,
+            entryPriceUsd: 10,
+            entryDipOffsetBins: null,
+            entrySolPriceUsd: null,
+            entrySignalTimestamp: null,
+            entrySignalSnapshotId: null,
+            activeBinId: 5_000,
+            quotePriceUsd: null,
+            entryStrategySpec: null,
+            createdAtMs: 1_700_000_001_000,
+          }),
+        );
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () =>
+            Effect.succeed([
+              {
+                poolAddress: "legacy-pending-pool",
+                positionPubKey: pubkey,
+                lowerBinId: 4_990,
+                upperBinId: 5_010,
+              },
+            ]),
+          getPoolState: () => Effect.succeed(makePool({ address: "legacy-pending-pool" })),
+        });
+        const trackedPositions = new Map<string, PositionRecord>();
+        yield* reconcilePositions(adapter, db, makeMockMemory(), trackedPositions, [
+          "legacy-pending-pool",
+        ]);
+        const pos = trackedPositions.get(pubkey);
+        expect(pos?.depositedUsd).toBe(12);
+        expect(pos?.tpLadderJson).toBeNull();
+        expect(pos?.invalidationStopPrice).toBeNull();
+      }),
+      dbLayer,
+    );
+  });
+
+  it("holds the pool unresolved when the pending-context lookup FAILS", () => {
+    // Regression (discussion r4990058677): a failed getMetadata read was treated
+    // as proof that no context exists, saving a zero-basis external row on top of
+    // a real basis already in the database.
+    const dbLayer = DbLive(":memory:");
+    const pubkey = "lookup-failed-pubkey";
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.setMetadata(
+          `pending-enter:${pubkey}`,
+          JSON.stringify({
+            poolAddress: "lookup-failed-pool",
+            positionPubKey: pubkey,
+            signature: "synthetic",
+            depositedUsd: 33,
+            positionMode: null,
+            entryPriceUsd: 10,
+            entryDipOffsetBins: null,
+            entrySolPriceUsd: null,
+            entrySignalTimestamp: null,
+            entrySignalSnapshotId: null,
+            activeBinId: 5_000,
+            quotePriceUsd: null,
+            entryStrategySpec: null,
+            tpLadderJson: null,
+            invalidationStopPrice: null,
+            createdAtMs: Date.now(),
+          }),
+        );
+        const failingReads = {
+          ...db,
+          getMetadata: () => Effect.fail(new Error("database busy")),
+        };
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () =>
+            Effect.succeed([
+              {
+                poolAddress: "lookup-failed-pool",
+                positionPubKey: pubkey,
+                lowerBinId: 4_990,
+                upperBinId: 5_010,
+              },
+            ]),
+          getPoolState: () => Effect.succeed(makePool({ address: "lookup-failed-pool" })),
+        });
+        const trackedPositions = new Map<string, PositionRecord>();
+        const result = yield* reconcilePositions(
+          adapter,
+          failingReads,
+          makeMockMemory(),
+          trackedPositions,
+          ["lookup-failed-pool"],
+        );
+        expect(trackedPositions.has(pubkey)).toBe(false);
+        expect(result.unresolvedPoolAddresses.has("lookup-failed-pool")).toBe(true);
+        // The stored context is untouched, so the next healthy pass still owns it.
+        const raw = yield* db.getMetadata(`pending-enter:${pubkey}`);
+        expect(raw).toContain('"depositedUsd":33');
+      }),
+      dbLayer,
+    );
+  });
+
+  it("keeps the pending context when the adopted row cannot be saved", () => {
+    // Regression (discussion r4990058678): a swallowed savePosition failure
+    // still cleared the pending context, so a restart adopted the position with
+    // a zero basis (the row existed only in the in-memory map).
+    const dbLayer = DbLive(":memory:");
+    const pubkey = "unsaved-pending-pubkey";
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.setMetadata(
+          `pending-enter:${pubkey}`,
+          JSON.stringify({
+            poolAddress: "unsaved-pending-pool",
+            positionPubKey: pubkey,
+            signature: "synthetic",
+            depositedUsd: 21,
+            positionMode: null,
+            entryPriceUsd: 10,
+            entryDipOffsetBins: null,
+            entrySolPriceUsd: null,
+            entrySignalTimestamp: null,
+            entrySignalSnapshotId: null,
+            activeBinId: 5_000,
+            quotePriceUsd: null,
+            entryStrategySpec: null,
+            tpLadderJson: null,
+            invalidationStopPrice: null,
+            createdAtMs: Date.now(),
+          }),
+        );
+        const unsavable = {
+          ...db,
+          savePosition: () => Effect.fail(new Error("disk full")),
+        };
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () =>
+            Effect.succeed([
+              {
+                poolAddress: "unsaved-pending-pool",
+                positionPubKey: pubkey,
+                lowerBinId: 4_990,
+                upperBinId: 5_010,
+              },
+            ]),
+          getPoolState: () => Effect.succeed(makePool({ address: "unsaved-pending-pool" })),
+        });
+        const trackedPositions = new Map<string, PositionRecord>();
+        const result = yield* reconcilePositions(
+          adapter,
+          unsavable,
+          makeMockMemory(),
+          trackedPositions,
+          ["unsaved-pending-pool"],
+        );
+        expect(result.succeeded).toBe(true);
+        expect(trackedPositions.get(pubkey)?.depositedUsd).toBe(21);
+        const raw = yield* db.getMetadata(`pending-enter:${pubkey}`);
+        expect(raw).toContain('"depositedUsd":21');
+      }),
+      dbLayer,
+    );
+  });
+
+  it("adopts from the in-memory context when the first durable write failed, and retries it", () => {
+    // Regression (discussion r4990058680): a failed pending-context write was
+    // suppressed, so the landed position was adopted as a zero-basis external
+    // row. The context stays available in memory and the durable write is
+    // retried at reconcile.
+    const dbLayer = DbLive(":memory:");
+    const pubkey = "memory-pending-pubkey";
+    const context = {
+      poolAddress: "memory-pending-pool",
+      positionPubKey: pubkey,
+      signature: "synthetic-memory-signature",
+      depositedUsd: 64,
+      positionMode: "launch",
+      entryPriceUsd: 7,
+      entryDipOffsetBins: -3,
+      entrySolPriceUsd: 120,
+      entrySignalTimestamp: null,
+      entrySignalSnapshotId: null,
+      activeBinId: 5_000,
+      quotePriceUsd: null,
+      entryStrategySpec: "spot" as const,
+      tpLadderJson: null,
+      invalidationStopPrice: null,
+      createdAtMs: 1_700_000_002_000,
+    };
+    forgetUnpersistedPendingEnter(pubkey);
+    rememberUnpersistedPendingEnter(context);
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () =>
+            Effect.succeed([
+              {
+                poolAddress: "memory-pending-pool",
+                positionPubKey: pubkey,
+                lowerBinId: 4_990,
+                upperBinId: 5_010,
+              },
+            ]),
+          getPoolState: () => Effect.succeed(makePool({ address: "memory-pending-pool" })),
+        });
+        const trackedPositions = new Map<string, PositionRecord>();
+        yield* reconcilePositions(adapter, db, makeMockMemory(), trackedPositions, [
+          "memory-pending-pool",
+        ]);
+        const pos = trackedPositions.get(pubkey);
+        expect(pos?.depositedUsd).toBe(64);
+        expect(pos?.positionMode).toBe("launch");
+        // The retry persisted the context, then the successful adoption cleared it.
+        const raw = yield* db.getMetadata(`pending-enter:${pubkey}`);
+        expect(raw).toBe("");
+      }),
+      dbLayer,
+    );
+    forgetUnpersistedPendingEnter(pubkey);
   });
 
   // ─── Data API add-only fallback ─────────────────────────────────────────────

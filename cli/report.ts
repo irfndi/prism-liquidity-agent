@@ -53,25 +53,46 @@ function cohortLine(
 
 /**
  * Coverage line for a pool-capped snapshot read. A truncated cohort must never
- * read as the whole ledger, so the omitted pools/positions are named.
+ * read as the whole ledger, so the omitted pools/positions are named — and the
+ * two omission reasons stay distinct: positions beyond the range-bar RENDER cap
+ * only lose a bar (open positions contribute no cohort statistics), while
+ * closed positions on unindexed pools are genuinely missing from the cohorts.
  */
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
 function formatCoverageLine(coverage: ReportAnalytics["markouts"]["coverage"]): string | null {
   if (coverage.complete) return null;
-  const omitted: string[] = [];
-  if (coverage.omittedClosedPositions > 0) {
-    omitted.push(
-      `${coverage.omittedClosedPositions} closed position${coverage.omittedClosedPositions === 1 ? "" : "s"}`,
+  const reasons: string[] = [];
+  if (coverage.omittedPools > 0) {
+    const detail: string[] = [];
+    if (coverage.omittedClosedPositions > 0) {
+      detail.push(plural(coverage.omittedClosedPositions, "closed position"));
+    }
+    if (coverage.omittedOpenPositions > 0) {
+      detail.push(plural(coverage.omittedOpenPositions, "open position"));
+    }
+    reasons.push(
+      `${coverage.omittedPools} omitted by the ${coverage.maxPools}-pool cap` +
+        (detail.length > 0 ? ` (${detail.join(", ")})` : ""),
+    );
+  } else if (coverage.omittedOpenPositions > 0) {
+    reasons.push(`${plural(coverage.omittedOpenPositions, "open position")} on unindexed pools`);
+  }
+  if (coverage.rangeCapOmittedOpenPositions > 0) {
+    reasons.push(
+      `${plural(coverage.rangeCapOmittedOpenPositions, "open position")} beyond the ` +
+        `${coverage.maxOpenPositions}-position range-bar render cap`,
     );
   }
-  if (coverage.omittedOpenPositions > 0) {
-    omitted.push(
-      `${coverage.omittedOpenPositions} open position${coverage.omittedOpenPositions === 1 ? "" : "s"}`,
-    );
-  }
-  const detail = omitted.length > 0 ? ` (${omitted.join(", ")})` : "";
+  const effect =
+    coverage.omittedClosedPositions > 0
+      ? "cohort summaries understate those trades"
+      : "range bars only — closed cohorts are complete";
   return (
     `  coverage: ${coverage.indexedPools}/${coverage.indexedPools + coverage.omittedPools} eligible pools indexed — ` +
-    `${coverage.omittedPools} omitted by the ${coverage.maxPools}-pool cap${detail}; cohort summaries understate those trades`
+    `${reasons.join("; ")}; ${effect}`
   );
 }
 

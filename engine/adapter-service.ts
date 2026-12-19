@@ -167,8 +167,15 @@ import {
   isSendRpcFailoverError,
   RateLimitCooldown,
   retryEffectWithBackoff,
+  SendSubmissionEvidence,
 } from "./adapter-retry.js";
 import { jupiterFetch } from "./jupiter-client.js";
+import {
+  aggregateConvertedOutput,
+  feeLegFailed,
+  feeLegSkipped,
+  feeLegUnresolved,
+} from "./fee-conversion.js";
 import { redactRpcText, redactRpcUrl } from "./rpc-url.js";
 import { fetchDefillamaCoins, type DefillamaCoinData } from "./defillama-service.js";
 import { getDexscreenerTokenPrices } from "./dexscreener-service.js";
@@ -3807,7 +3814,7 @@ export const makeAdapterLive = (
         // (per-attempt × read legs + pacing): a shorter timer would interrupt
         // the call before rotation to a healthy leg could run.
         const landingRpc: TxLandingRpc = {
-          sendOnSendPool: (serialized, skipPreflight) =>
+          sendOnSendPool: (serialized, skipPreflight, allowReadPoolFallback) =>
             retained === undefined
               ? Effect.fail(new Error("signed transaction bytes unavailable for rebroadcast"))
               : sendRpcEndpoints.length === 0
@@ -3817,14 +3824,18 @@ export const makeAdapterLive = (
                       skipPreflight,
                     }),
                   )
-                : sendRawTransaction(serialized, { ...sendOptions, skipPreflight }).pipe(
+                : sendRawTransaction(
+                    serialized,
+                    { ...sendOptions, skipPreflight },
+                    { allowReadPoolFallback },
+                  ).pipe(
                     // Preserve the adapter's failover rule: only a failover-
-                    // eligible failure may reach the read pool. A REFUSAL stops
-                    // here, and the landing monitor must not hand the same
-                    // signed bytes to a provider the submitter withheld them
-                    // from (the monitor's own read-pool fallback would).
+                    // eligible (or AMBIGUOUS) failure may reach the read pool. A
+                    // REFUSAL stops here, and the landing monitor must not hand
+                    // the same signed bytes to a provider the submitter withheld
+                    // them from (the monitor's own read-pool fallback would).
                     Effect.catch((err) =>
-                      isSendRpcFailoverError(err)
+                      isSendRpcFailoverError(err) || isAmbiguousSendFailure(err)
                         ? Effect.fail(err)
                         : Effect.fail(new TxSendRefusedError(underlyingErrorMessage(err))),
                     ),
@@ -4061,7 +4072,15 @@ export const makeAdapterLive = (
       function sendRawTransaction(
         serialized: Uint8Array | Buffer,
         options: { readonly skipPreflight: boolean; readonly preflightCommitment: "confirmed" },
+        // A payload a provider already REFUSED must never be handed to the read
+        // pool: the landing monitor tracks refusal per payload and withholds its
+        // own read-port send, and this flag withholds the adapter's internal
+        // fallback for the same bytes.
+        policy: { readonly allowReadPoolFallback?: boolean | undefined } = {},
       ): Effect.Effect<string, Error> {
+        // One tracker for the WHOLE operation: ambiguity from an earlier leg must
+        // survive a later definite refusal/breaker error (see terminal()).
+        const evidence = new SendSubmissionEvidence();
         return Effect.gen(function* () {
           yield* assertSerializedTxSize(serialized, "sendRawTransaction");
           // Opt-in dynamic fee estimator: a non-blocking background refresh
@@ -4073,7 +4092,13 @@ export const makeAdapterLive = (
             return yield* rpcCall((conn) => conn.sendRawTransaction(serialized, options));
           }
           const fallbackToReadPool = (): Effect.Effect<string, Error> =>
-            rpcCall((conn) => conn.sendRawTransaction(serialized, options));
+            policy.allowReadPoolFallback === false
+              ? Effect.fail(
+                  new Error(
+                    "send legs exhausted; read-pool fallback withheld for a refused payload",
+                  ),
+                )
+              : rpcCall((conn) => conn.sendRawTransaction(serialized, options));
           const tried = new Set<RpcEndpoint>();
           const trySendEndpoint = (): Effect.Effect<string, Error> =>
             Effect.suspend(() => {
@@ -4089,12 +4114,15 @@ export const makeAdapterLive = (
               return runSendOnEndpoint(endpoint, serialized, options).pipe(
                 Effect.tap(() => Effect.sync(() => endpoint.rateLimitCooldown.clear())),
                 Effect.catch((err) => {
+                  evidence.record(err);
                   if (isRateLimitError(err)) {
                     endpoint.rateLimitCooldown.trip(err);
                   } else if (isAuthOrQuotaError(err)) {
                     endpoint.rateLimitCooldown.trip(err, Date.now(), AUTH_QUOTA_QUARANTINE_MS);
                   }
-                  if (!isSendRpcFailoverError(err)) return Effect.fail(err);
+                  // A refusal is DEFINITE only when no earlier attempt could have
+                  // forwarded these bytes; terminal() preserves that evidence.
+                  if (!isSendRpcFailoverError(err)) return Effect.fail(evidence.terminal(err));
                   logger.warn("Send-tx RPC endpoint failed — trying next send leg / read pool", {
                     url: redactRpcUrl(endpoint.url),
                     error: redactRpcText(err instanceof Error ? err.message : String(err)),
@@ -4106,6 +4134,9 @@ export const makeAdapterLive = (
             });
           return yield* trySendEndpoint();
         }).pipe(
+          // Every terminal path runs through the tracker: a read-pool refusal (or
+          // a breaker error) after an ambiguous leg must not read as "not sent".
+          Effect.catch((err) => Effect.fail(evidence.terminal(err))),
           Effect.tap((signature) =>
             Effect.sync(() => {
               if (!txLandingRebroadcastEnabled) return;
@@ -9168,32 +9199,29 @@ export const makeAdapterLive = (
       ): Effect.Effect<
         {
           readonly signatures: string[];
-          readonly outputAtomic: bigint;
+          readonly outputAtomic: bigint | null;
           readonly legResults: FeeConversionLegResult[];
         },
         never
       > {
         return Effect.gen(function* () {
-          const signatures: string[] = [];
           const legResults: FeeConversionLegResult[] = [];
-          let outputAtomic = 0n;
           for (let index = 0; index < inputMints.length; index += 1) {
             const mint = inputMints[index];
             const amount = amounts[index];
             if (mint === undefined || amount === undefined || amount <= 0) continue;
             const leg = yield* convertFeeLegOutcome(poolAddress, mint, amount, targetMint);
             legResults.push({ ...leg, inputUsd: inputUsdByMint.get(mint) ?? null });
-            if (leg.status !== "converted") continue;
-            // The signature belongs in the harvest report even when the received
-            // amount could not be measured.
-            if (leg.signature !== null) signatures.push(leg.signature);
-            // A passthrough leg is already in the destination mint: it never
-            // swapped, so it is excluded from the swap-output total (and from the
-            // shortfall book) — its amount stays visible on the leg result.
-            if (leg.passthrough === true || leg.outputAtomic === null) continue;
-            outputAtomic += BigInt(leg.outputAtomic);
           }
-          return { signatures, outputAtomic, legResults };
+          // The aggregate is UNKNOWN when any converted leg's receipt is
+          // unmeasured (see `aggregateConvertedOutput`): a partial subtotal must
+          // never be priced as the complete proceeds.
+          const aggregate = aggregateConvertedOutput(legResults);
+          return {
+            signatures: [...aggregate.signatures],
+            outputAtomic: aggregate.outputAtomic,
+            legResults,
+          };
         });
       }
 
@@ -9264,41 +9292,6 @@ export const makeAdapterLive = (
           const outputAtomic = yield* getConfirmedSwapTokenOutput(signature, targetMint);
           return { outputAtomic, signature, passthrough: false };
         });
-      }
-
-      function feeLegSkipped(mint: string, amountAtomic: string): FeeConversionLegResult {
-        return {
-          mint,
-          amountAtomic,
-          status: "skipped",
-          outputAtomic: null,
-          signature: null,
-          error: null,
-        };
-      }
-
-      function feeLegFailed(
-        mint: string,
-        amountAtomic: string,
-        error: string,
-      ): FeeConversionLegResult {
-        return { mint, amountAtomic, status: "failed", outputAtomic: null, signature: null, error };
-      }
-
-      function feeLegUnresolved(
-        mint: string,
-        amountAtomic: string,
-        signature: string,
-        error: string,
-      ): FeeConversionLegResult {
-        return {
-          mint,
-          amountAtomic,
-          status: "unresolved",
-          outputAtomic: null,
-          signature,
-          error,
-        };
       }
 
       /**
@@ -11478,7 +11471,13 @@ export const makeAdapterLive = (
                   legResults: converted.legResults,
                 }),
               );
-            const outputUsd = yield* priceConvertedOutput(targetMint, converted.outputAtomic);
+            // An unmeasured converted receipt keeps the aggregate UNKNOWN: the
+            // engine preserves the leg's signature but books no output USD, so a
+            // partial subtotal can never become a fabricated conversion loss.
+            const outputUsd =
+              converted.outputAtomic === null
+                ? null
+                : yield* priceConvertedOutput(targetMint, converted.outputAtomic);
             return {
               destination,
               outputAtomic: converted.outputAtomic,

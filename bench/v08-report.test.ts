@@ -182,7 +182,9 @@ describe("report analytics (seeded ledger)", () => {
   it("counts open positions omitted by the render cap in coverage", async () => {
     // Regression (discussion r4989862940): the open population was sliced to
     // the render cap BEFORE coverage was computed, so the report claimed
-    // complete coverage while the range-bar block omitted positions.
+    // complete coverage while the range-bar block omitted positions. The cap is
+    // a RENDER bound: open positions never enter the closed cohorts, so the
+    // coverage line must not claim cohort truncation (r4990058685).
     const layer = DbLive(":memory:");
     const effect = Effect.gen(function* () {
       const db = yield* DbService;
@@ -204,8 +206,14 @@ describe("report analytics (seeded ledger)", () => {
     });
     const report = await Effect.runPromise(Effect.provide(effect, layer));
     expect(report.markouts.coverage.indexedPools).toBe(1);
-    expect(report.markouts.coverage.omittedOpenPositions).toBe(1);
+    expect(report.markouts.coverage.omittedOpenPositions).toBe(0);
+    expect(report.markouts.coverage.rangeCapOmittedOpenPositions).toBe(1);
+    expect(report.markouts.coverage.maxOpenPositions).toBe(REPORT_MAX_OPEN_POSITIONS);
     expect(report.markouts.coverage.complete).toBe(false);
+    const text = formatReportText(report);
+    expect(text).toContain("1 open position beyond the 100-position range-bar render cap");
+    expect(text).toContain("range bars only — closed cohorts are complete");
+    expect(text).not.toContain("cohort summaries understate");
   });
 
   it("keeps a close-price baseline that sits just before the lookback window", async () => {

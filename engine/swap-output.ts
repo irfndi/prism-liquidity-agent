@@ -100,7 +100,7 @@ function walletTokenBalanceTotal(
  * malformed metadata, or a non-positive delta, is unknown (null) — the caller
  * then keeps the signature but leaves the leg's valuation unbooked.
  */
-export function confirmedTokenOutputAtomic(
+function confirmedTokenOutputAtomic(
   preBalances: ReadonlyArray<TokenBalanceLike> | null | undefined,
   postBalances: ReadonlyArray<TokenBalanceLike> | null | undefined,
   mint: string,
@@ -129,7 +129,7 @@ export interface ConfirmedSwapBalanceMeta {
  * index in `preBalances`/`postBalances` (-1/null when absent, which keeps a
  * native read unknown).
  */
-export function confirmedTransactionOutputAtomic(input: {
+function confirmedTransactionOutputAtomic(input: {
   readonly meta: ConfirmedSwapBalanceMeta | null | undefined;
   readonly mint: string;
   readonly walletKey: PublicKey;

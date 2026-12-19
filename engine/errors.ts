@@ -30,6 +30,20 @@ export class TxUnresolvedError extends Data.TaggedError("TxUnresolvedError")<{
 }> {}
 
 /**
+ * A multi-provider send operation ended without a definitive outcome because an
+ * EARLIER attempt may already have forwarded the signed bytes (timeout, reset,
+ * 5xx) even though the LAST provider answered with a definite refusal or a
+ * circuit-breaker error. The bytes may still land, so this is a stronger form
+ * of {@link TxUnresolvedError}: callers must keep the signature and never
+ * resubmit a replacement, and a later provider-local refusal must not erase the
+ * earlier ambiguous submission.
+ */
+export class TxSendAmbiguityError extends Data.TaggedError("TxSendAmbiguityError")<{
+  readonly message: string;
+  readonly cause?: unknown;
+}> {}
+
+/**
  * Confirmation did not settle. `expired` is a PROVEN non-landing (safe to
  * retry), `execution_failed` is a PROVEN on-chain failure, and `timeout` is
  * ambiguous (the transaction may still land) and callers must upgrade it to

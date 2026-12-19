@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { createLogger } from "./logger.js";
+import { TxSendAmbiguityError, underlyingErrorMessage } from "./errors.js";
 import { RPC_SECRET_ENV_KEYS, redactConfiguredSecrets, redactRpcText } from "./rpc-url.js";
 import type { JsonValue } from "./services.js";
 
@@ -258,6 +259,37 @@ export function isEndpointCapabilityError<T>(err: T): boolean {
   return CAPABILITY_MESSAGE_PHRASES.some((phrase) => msg.includes(phrase));
 }
 
+/**
+ * Submission evidence across one MULTI-LEG send operation.
+ *
+ * A single leg's final error cannot describe every attempt: if endpoint A
+ * received the bytes but its response was lost (timeout/reset/5xx), the adapter
+ * tries endpoint B. When B then answers with a definite preflight refusal, its
+ * error proves only that B never submitted — A's copy may still land. The
+ * tracker keeps the ambiguity so the terminal error stays unresolved instead of
+ * letting a later provider-local refusal (or a breaker error) erase it.
+ */
+export class SendSubmissionEvidence {
+  private ambiguous: Error | null = null;
+
+  /** Record one failed attempt; true when it may already have forwarded the bytes. */
+  record(err: Error): boolean {
+    const mayHaveSent = isAmbiguousSendFailure(err);
+    if (mayHaveSent && this.ambiguous === null) this.ambiguous = err;
+    return mayHaveSent;
+  }
+
+  /** Terminal error for the operation: an earlier ambiguity outranks a definite refusal. */
+  terminal(err: Error): Error {
+    const earlier = this.ambiguous;
+    if (earlier === null || isAmbiguousSendFailure(err)) return err;
+    return new TxSendAmbiguityError({
+      message: `an earlier send attempt may have forwarded the bytes (${underlyingErrorMessage(earlier)}); the final error does not prove non-submission`,
+      cause: err,
+    });
+  }
+}
+
 /** Error responses that safely fail over a raw transaction send to another leg (same bytes). */
 export function isSendRpcFailoverError<T>(err: T): boolean {
   return isRpcNetworkError(err) || isAuthOrQuotaError(err) || isEndpointCapabilityError(err);
@@ -275,6 +307,10 @@ export function isSendRpcFailoverError<T>(err: T): boolean {
  * unresolved instead of rolling back / retrying a replacement.
  */
 export function isAmbiguousSendFailure<T>(err: T): boolean {
+  // A send operation that OBSERVED a possibly-forwarded attempt keeps that
+  // evidence even when its final provider answered with a definite refusal or a
+  // breaker error: the earlier copy may still land.
+  if (err instanceof TxSendAmbiguityError) return true;
   if (isCircuitBreakerOpenError(err)) return false;
   if (isAuthOrQuotaError(err) || isEndpointCapabilityError(err)) return false;
   return isRpcNetworkError(err);

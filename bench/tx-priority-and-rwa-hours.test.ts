@@ -39,6 +39,7 @@ import {
 } from "../engine/config-toml.js";
 import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
 import { AdapterService } from "../engine/services.js";
+import { TxUnresolvedError } from "../engine/errors.js";
 import { AdapterLive, makeAdapterLive, type MeteoraDlmmClient } from "../engine/adapter-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
@@ -624,6 +625,16 @@ function mockSwapRpc(onSend?: (rawTransaction: Uint8Array) => void): void {
   });
 }
 
+/** True when a typed `TxUnresolvedError` sits anywhere in the cause chain. */
+function isTxUnresolvedInCauseChain(err: Error): boolean {
+  let current: Error | undefined = err;
+  while (current !== undefined) {
+    if (current instanceof TxUnresolvedError) return true;
+    current = current.cause instanceof Error ? current.cause : undefined;
+  }
+  return false;
+}
+
 function priceInstructionFromLegacy(tx: Transaction): TransactionInstruction | undefined {
   return tx.instructions.find(
     (instruction) =>
@@ -682,6 +693,57 @@ describe("adapter tx-submission routing + capped priority/Jito wiring", () => {
       expect(sendEndpoints).toEqual(["https://private-send.example/rpc"]);
       expect(readEndpoints.length).toBeGreaterThan(0);
       expect(new Set(readEndpoints)).toEqual(new Set(["https://read.example.com"]));
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  it("keeps a send UNRESOLVED when a later provider refuses after an ambiguous attempt", async () => {
+    // Regression (discussion r4990058665): the ambiguity checks classified only
+    // the FINAL send error. Endpoint A could receive the bytes and lose the
+    // response, then endpoint B answers with a definite preflight refusal — B's
+    // error proves only that B never submitted, so the swap must stay
+    // unresolved (never a retryable "not sent"), and the read pool must not be
+    // handed the bytes a provider already refused.
+    const restoreFetch = mockJupiterSwap(makeLegacySwapFixture([makeDummyIx()]));
+    const sendEndpoints: string[] = [];
+    const readSends: string[] = [];
+    vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue(
+      asOwner<never>({ context: { slot: 1 }, value: { err: null, logs: [], unitsConsumed: 1 } }),
+    );
+    vi.spyOn(Connection.prototype, "sendRawTransaction").mockImplementation(function (
+      this: Connection,
+    ) {
+      const endpoint = this.rpcEndpoint;
+      if (endpoint === "https://send-a.example/rpc") {
+        sendEndpoints.push(endpoint);
+        throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+      }
+      if (endpoint === "https://send-b.example/rpc") {
+        sendEndpoints.push(endpoint);
+        throw new Error("Transaction simulation failed: custom program error 0x1");
+      }
+      readSends.push(endpoint);
+      return Promise.resolve("read-pool-sig");
+    });
+    try {
+      const failure = await runSwap(
+        makeSwapLayer({
+          solanaSendTxRpcUrl: "https://send-a.example/rpc,https://send-b.example/rpc",
+        }),
+      ).then(
+        () => null,
+        (err: Error) => err,
+      );
+      expect(sendEndpoints).toEqual(["https://send-a.example/rpc", "https://send-b.example/rpc"]);
+      expect(readSends).toHaveLength(0);
+      // The outer adapter wrapper carries the typed unresolved outcome in its
+      // cause chain; the MESSAGE must be the ambiguity notice, never B's
+      // refusal text (which would read as a definite non-send).
+      expect(failure).toBeInstanceOf(Error);
+      if (failure === null) throw new Error("expected the send to fail");
+      expect(failure.message).toContain("send response lost");
+      expect(isTxUnresolvedInCauseChain(failure)).toBe(true);
     } finally {
       restoreFetch();
     }

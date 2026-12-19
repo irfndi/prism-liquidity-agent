@@ -42,8 +42,11 @@ interface ScriptedRpc {
 function scriptedRpc(overrides: Partial<TxLandingRpc> = {}): ScriptedRpc {
   const calls: Recorded[] = [];
   const rpc: TxLandingRpc = {
-    sendOnSendPool: (serialized, skipPreflight) => {
-      calls.push({ method: "sendOnSendPool", detail: String(skipPreflight) });
+    sendOnSendPool: (serialized, skipPreflight, allowReadPoolFallback) => {
+      calls.push({
+        method: "sendOnSendPool",
+        detail: `${String(skipPreflight)}|${String(allowReadPoolFallback)}`,
+      });
       return Effect.succeed(`sig-send-${serialized.length}`);
     },
     sendOnReadPool: () => {
@@ -110,6 +113,23 @@ describe("landing port routing", () => {
     await expect(
       ports.sendPort.send(new Uint8Array(), { maxRetries: 0, skipPreflight: true }),
     ).rejects.toThrow("send-only endpoint unavailable");
+  });
+
+  it("passes the read-pool-fallback gate into the dedicated send port", async () => {
+    // Regression (discussion r4990069352): the adapter's dedicated send pool
+    // has its OWN internal read-pool fallback. Once the payload is refused the
+    // monitor must tell that port to withhold it, or the same signed bytes
+    // reach the read pool through a path the monitor's guard cannot see.
+    const { rpc, calls } = scriptedRpc();
+    const ports = buildLandingPorts(rpc);
+    await ports.sendPort.send(new Uint8Array(), { maxRetries: 0, skipPreflight: true });
+    await ports.sendPort.send(new Uint8Array(), {
+      maxRetries: 0,
+      skipPreflight: true,
+      allowReadPoolFallback: false,
+    });
+    const sends = calls.filter((call) => call.method === "sendOnSendPool");
+    expect(sends.map((call) => call.detail)).toEqual(["true|true", "true|false"]);
   });
 });
 

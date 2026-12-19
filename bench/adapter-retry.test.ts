@@ -12,7 +12,9 @@ import {
   safeErrorMessage,
   CircuitBreaker,
   CircuitBreakerOpenError,
+  SendSubmissionEvidence,
 } from "../engine/adapter-retry.js";
+import { TxSendAmbiguityError } from "../engine/errors.js";
 
 const fromPromise = <T>(fn: () => Promise<T>): Effect.Effect<T, Error> =>
   // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
@@ -541,5 +543,54 @@ describe("isAmbiguousSendFailure", () => {
     expect(isAmbiguousSendFailure(new Error("Transaction simulation failed: custom error"))).toBe(
       false,
     );
+  });
+
+  it("recognizes a multi-leg operation that preserved an earlier ambiguity", () => {
+    expect(
+      isAmbiguousSendFailure(
+        new TxSendAmbiguityError({
+          message: "an earlier send attempt may have forwarded the bytes",
+        }),
+      ),
+    ).toBe(true);
+  });
+});
+
+// ── SendSubmissionEvidence ────────────────────────────────────────
+
+describe("SendSubmissionEvidence", () => {
+  it("keeps a definite refusal definite when no earlier attempt could have submitted", () => {
+    const evidence = new SendSubmissionEvidence();
+    const refusal = new Error("Transaction simulation failed: custom program error 0x1");
+    expect(evidence.record(refusal)).toBe(false);
+    expect(evidence.terminal(refusal)).toBe(refusal);
+  });
+
+  it("preserves an earlier ambiguity when a later provider refuses", () => {
+    // Regression (discussion r4990058665): the refusal only proves the LATER
+    // provider never submitted; the timed-out copy may still land.
+    const evidence = new SendSubmissionEvidence();
+    const ambiguous = Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+    const refusal = new Error("Transaction simulation failed: custom program error 0x1");
+    expect(evidence.record(ambiguous)).toBe(true);
+    const terminal = evidence.terminal(refusal);
+    expect(terminal).toBeInstanceOf(TxSendAmbiguityError);
+    expect(terminal.message).toContain("socket hang up");
+    // The refusal stays attached as the cause (evidence chain).
+    expect(terminal.cause).toBe(refusal);
+  });
+
+  it("preserves an earlier ambiguity through a circuit-breaker error", () => {
+    const evidence = new SendSubmissionEvidence();
+    evidence.record(new Error("RPC request timeout after 15s"));
+    const breaker = new CircuitBreakerOpenError({ message: "All RPC circuits are OPEN" });
+    expect(evidence.terminal(breaker)).toBeInstanceOf(TxSendAmbiguityError);
+  });
+
+  it("leaves an ambiguous terminal error unchanged", () => {
+    const evidence = new SendSubmissionEvidence();
+    evidence.record(Object.assign(new Error("reset"), { code: "ECONNRESET" }));
+    const second = Object.assign(new Error("service unavailable"), { code: 503 });
+    expect(evidence.terminal(second)).toBe(second);
   });
 });

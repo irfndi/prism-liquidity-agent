@@ -624,6 +624,154 @@ describe("fee harvest per-leg failure recovery", () => {
     }
     expect(memory.some((entry) => entry.content.includes("Fee conversion failed"))).toBe(true);
   }, 20_000);
+
+  it("books NO shortfall when a converted leg's receipt is unmeasured", async () => {
+    // Regression (discussion r4990058669): a confirmed conversion whose
+    // transaction read returned null stayed `converted` with a known input, and
+    // the aggregate priced only the measured subtotal. For a single $5 leg the
+    // engine then debited the whole $5 as conversion loss even though the
+    // received amount was unknown.
+    const memory: RecordedMemory[] = [];
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        { [POOL]: runnerPool() },
+        {
+          hasWallet: () => true,
+          getWalletAddress: () => "SyntheticWallet1111111111111111111111111111",
+          getWalletBalanceUsd: () => Effect.succeed(10_000),
+          getAllWalletPositions: () =>
+            Effect.succeed([
+              {
+                positionPubKey: "wiring-pos",
+                poolAddress: POOL,
+                lowerBinId: 4980,
+                upperBinId: 5020,
+              },
+            ]),
+          getPositions: () =>
+            Effect.succeed([
+              { id: "wiring-pos", poolAddress: POOL, lowerBinId: 4980, upperBinId: 5020 },
+            ]),
+          getPositionValueUsd: () => Effect.succeed(100),
+          getClaimableFeesUsd: () => Effect.succeed(5),
+          claimFees: () =>
+            Effect.succeed({
+              feeX: 150,
+              feeY: 300,
+              platformFeeX: 0,
+              platformFeeY: 0,
+              netFeeX: 100,
+              netFeeY: 200,
+              txSignature: "claim-tx",
+              netFeesUsd: 5,
+            }),
+          claimRewards: () =>
+            Effect.succeed({
+              skipped: true,
+              skipReason: "no pending rewards",
+              rewards: [],
+              txSignatures: [],
+            }),
+          convertClaimedFees: (_poolAddress, destination) =>
+            Effect.succeed({
+              destination,
+              // Unknown aggregate: the swap CONFIRMED, but its receipt could not
+              // be priced. The signature is kept; the value is not fabricated.
+              outputAtomic: null,
+              outputUsd: null,
+              txSignatures: ["swap-unmeasured"],
+              legResults: [
+                {
+                  mint: SOL_MINT,
+                  amountAtomic: "100",
+                  status: "converted" as const,
+                  outputAtomic: null,
+                  signature: "swap-unmeasured",
+                  error: null,
+                  inputUsd: 4.8,
+                },
+              ],
+            }),
+        },
+      ),
+      datapi: { getPoolData: () => Effect.succeed(runnerStats()) },
+      memoryRecorded: memory,
+      configOverrides: {
+        ...defaultAppConfig({
+          watchlistPools: [POOL],
+          paperTrading: false,
+          paperPortfolioUsd: 10_000,
+          autoUpdate: false,
+          // Claim once: the harvest must run, but a 1ms interval would repeat it
+          // every 200ms cycle and multiply the booked fees.
+          scanIntervalMs: 200,
+          feeClaimIntervalMs: 60_000,
+          autoCompoundFees: false,
+          feeDestination: "accumulate-sol",
+          harvestMinNetUsd: 0,
+          harvestMaxCostPct: 10,
+          harvestTxCostUsdEst: 0.001,
+          maxOpenPositions: 5,
+          maxPositionsPerPool: 2,
+          minPoolTvlUsd: 10_000,
+          jupiterTokenRiskEnabled: false,
+          geckoTerminalEnabled: false,
+          dexscreenerEnabled: false,
+          defillamaEnabled: false,
+          marketScanEnabled: false,
+        }),
+      },
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: POOL,
+          positionPubKey: "wiring-pos",
+          positionId: "wiring-pos",
+          lastFeeClaimAt: 0,
+          depositedUsd: 100,
+          currentValueUsd: 100,
+        }),
+      );
+      yield* Effect.raceFirst(program, Effect.sleep(1_000));
+      const events = yield* db.getPositionEvents(POOL);
+      const stored = yield* db.getPosition("wiring-pos");
+      return { events, stored };
+    });
+    const { events, stored } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            events: ReadonlyArray<{ event: string; metadata: string | null }>;
+            stored: { cumulativeFeesClaimedUsd: number } | null;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    const accumulations = events.filter(
+      (event) => event.metadata !== null && event.metadata.includes("fee_accumulation"),
+    );
+    expect(accumulations.length).toBeGreaterThan(0);
+    for (const accumulation of accumulations) {
+      // SAFETY: the engine writes this metadata as JSON and the filter above
+      // matched its `kind` tag, so the shape asserted here is the contract
+      // under test.
+      const metadata = JSON.parse(accumulation.metadata!) as {
+        kind: string;
+        conversionShortfallUsd: number;
+        outputAtomic: string | null;
+      };
+      expect(metadata.kind).toBe("fee_accumulation");
+      // Unknown output ⇒ unknown shortfall: no fabricated $5 debit.
+      expect(metadata.conversionShortfallUsd).toBe(0);
+      expect(metadata.outputAtomic).toBeNull();
+    }
+    // The claim's booked fees are NOT clawed back on an unmeasured conversion.
+    expect(stored?.cumulativeFeesClaimedUsd).toBeCloseTo(5, 6);
+  }, 20_000);
 });
 
 describe("fee conversion shortfall kernel", () => {

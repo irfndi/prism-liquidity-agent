@@ -24,6 +24,8 @@ export interface TxLandingRpc {
   readonly sendOnSendPool: (
     serialized: Uint8Array,
     skipPreflight: boolean,
+    /** False when these bytes were already REFUSED: withhold internal fallback. */
+    allowReadPoolFallback?: boolean,
   ) => Effect.Effect<string, Error>;
   /** Send on the read RPC pool: the read-port fallback when submission fails. */
   readonly sendOnReadPool: (
@@ -142,13 +144,21 @@ export function buildLandingPorts(
   const timeoutMs = Math.max(1, options.readTimeoutMs ?? landingReadBudgetMs(2));
   const reads = readSeams(rpc, timeoutMs);
   // Sends run through the adapter's bounded legs (per-leg timeout + failover on
-  // submission). A rejection is "unavailable", never a completed send.
+  // submission). A rejection is "unavailable", never a completed send. The
+  // read-pool fallback flag rides through so a payload a provider already
+  // refused can never reach the read pool via the adapter's internal fallback.
   const sendOnReadPool = (serialized: Uint8Array, sendOptions: TxLandingSendOptions) =>
     Effect.runPromise(rpc.sendOnReadPool(serialized, sendOptions.skipPreflight));
   return {
     sendPort: {
       send: (serialized, sendOptions) =>
-        Effect.runPromise(rpc.sendOnSendPool(serialized, sendOptions.skipPreflight)),
+        Effect.runPromise(
+          rpc.sendOnSendPool(
+            serialized,
+            sendOptions.skipPreflight,
+            sendOptions.allowReadPoolFallback !== false,
+          ),
+        ),
       signatureStatus: reads.signatureStatus,
       blockHeight: reads.blockHeight,
       transaction: reads.transaction,

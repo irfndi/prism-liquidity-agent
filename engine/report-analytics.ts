@@ -81,11 +81,19 @@ export interface ReportSnapshotCoverage {
   readonly omittedPools: number;
   /** Closed positions on omitted pools: absent from every cohort summary. */
   readonly omittedClosedPositions: number;
-  /** Open positions on omitted pools: absent from the range-bar block. */
+  /** Open positions on omitted (unindexed) pools: absent from the range-bar block. */
   readonly omittedOpenPositions: number;
+  /**
+   * Open positions dropped by the RANGE-BAR RENDER cap
+   * (REPORT_MAX_OPEN_POSITIONS) — a display bound, not a cohort truncation:
+   * open positions contribute no cohort statistics.
+   */
+  readonly rangeCapOmittedOpenPositions: number;
   /** The applied pool cap (REPORT_MAX_SNAPSHOT_POOLS). */
   readonly maxPools: number;
-  /** True when every eligible pool was indexed. */
+  /** The applied range-bar cap (REPORT_MAX_OPEN_POSITIONS). */
+  readonly maxOpenPositions: number;
+  /** True when every eligible pool and every open position was rendered. */
   readonly complete: boolean;
 }
 
@@ -506,11 +514,14 @@ function snapshotPoolSelection(
   ).length;
   // Open positions are rendered under their own cap. A position dropped by it
   // is omitted from the report exactly like one on an unindexed pool, so it
-  // must be counted (and block `complete`) instead of disappearing silently.
+  // must be counted (and block `complete`) instead of disappearing silently —
+  // but it is a RENDER cap, not a cohort truncation: open positions never enter
+  // the closed cohorts, so the formatter must not claim they understate trades.
   const renderedOpenCount = Math.min(open.length, REPORT_MAX_OPEN_POSITIONS);
   const omittedOpenPositions = open.filter(
-    (position, index) => index >= renderedOpenCount || omitted(position.poolAddress),
+    (position, index) => index < renderedOpenCount && omitted(position.poolAddress),
   ).length;
+  const rangeCapOmittedOpenPositions = open.length - renderedOpenCount;
   return {
     pools,
     coverage: {
@@ -518,11 +529,14 @@ function snapshotPoolSelection(
       omittedPools: ordered.length - pools.length,
       omittedClosedPositions,
       omittedOpenPositions,
+      rangeCapOmittedOpenPositions,
       maxPools: REPORT_MAX_SNAPSHOT_POOLS,
+      maxOpenPositions: REPORT_MAX_OPEN_POSITIONS,
       complete:
         ordered.length === pools.length &&
         omittedClosedPositions === 0 &&
-        omittedOpenPositions === 0,
+        omittedOpenPositions === 0 &&
+        rangeCapOmittedOpenPositions === 0,
     },
   };
 }

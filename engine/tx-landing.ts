@@ -47,7 +47,9 @@ import type { JsonValue } from "./types.js";
  *   signed payload is never handed to a provider the submitter withheld it from.
  *   Refusal is tracked per PAYLOAD, not per attempt: once the dedicated endpoint
  *   refused these bytes, later rebroadcasts keep retrying the dedicated port but
- *   can never reach the read pool with them;
+ *   can never reach the read pool with them — the flag also rides into the send
+ *   options, so a port whose OWN internal failover could reach the read pool
+ *   withholds it too;
  * - `alreadySubmitted` starts the helper in the state after a successful send:
  *   status is read first, and the bytes are only re-sent once the rebroadcast
  *   interval is due and the outcome is still provisional.
@@ -86,6 +88,13 @@ export interface TxOnChainTransaction {
 export interface TxLandingSendOptions {
   readonly maxRetries: 0;
   readonly skipPreflight: boolean;
+  /**
+   * False once these bytes were REFUSED: a port that can internally fail over
+   * to a second provider (the adapter's dedicated send pool falls back to its
+   * read pool) must not hand the payload on. Ports without an internal fallback
+   * ignore it.
+   */
+  readonly allowReadPoolFallback?: boolean;
 }
 
 /**
@@ -337,7 +346,14 @@ async function sendOnce(
   options: TxLandingSendOptions,
   payloadRefused: boolean,
 ): Promise<SendAttempt> {
-  const dedicated = await tryPortSend(params.sendPort, params.serialized, options);
+  // A refused payload may still be retried on the dedicated port (that is the
+  // documented retry), but it must not reach the read pool — including through
+  // a port whose OWN internal failover would reach it.
+  const dedicatedOptions: TxLandingSendOptions = {
+    ...options,
+    allowReadPoolFallback: !payloadRefused,
+  };
+  const dedicated = await tryPortSend(params.sendPort, params.serialized, dedicatedOptions);
   if (dedicated.sent || dedicated.alreadyProcessed) {
     return {
       attempts: 1,
