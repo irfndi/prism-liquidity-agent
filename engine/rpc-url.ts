@@ -310,7 +310,6 @@ const AUTHORITY_TERMINATORS: ReadonlySet<string> = new Set([
   "?",
   "#",
   '"',
-  "'",
   "`",
   ",",
   ")",
@@ -319,6 +318,8 @@ const AUTHORITY_TERMINATORS: ReadonlySet<string> = new Set([
   "<",
   ">",
 ]);
+
+type AuthorityQuote = "'" | '"' | null;
 
 function isSchemeChar(code: number): boolean {
   return (
@@ -335,8 +336,21 @@ function isAsciiLetter(code: number): boolean {
   return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
 }
 
-function isAuthorityTerminator(ch: string): boolean {
+/**
+ * An apostrophe is only an authority terminator when it closes a token that
+ * opened with one (`'https://...'`). In prose or a double-quoted token it is
+ * an ordinary URL character, so `https://alice:p'ass@rpc.example/` still
+ * masks its userinfo.
+ */
+function isAuthorityTerminator(ch: string, openQuote: AuthorityQuote): boolean {
+  if (ch === "'") return openQuote === "'";
   return AUTHORITY_TERMINATORS.has(ch) || /\s/.test(ch);
+}
+
+function openQuoteBefore(text: string, tokenStart: number): AuthorityQuote {
+  if (tokenStart <= 0) return null;
+  const quote = text.charAt(tokenStart - 1);
+  return quote === "'" || quote === '"' ? quote : null;
 }
 
 /** Walk back from a `://` separator to the token's first ASCII letter. */
@@ -350,9 +364,9 @@ function schemeStartBefore(text: string, separator: number): number {
   return schemeStart;
 }
 
-function authorityEndFrom(text: string, start: number): number {
+function authorityEndFrom(text: string, start: number, openQuote: AuthorityQuote): number {
   let end = start;
-  while (end < text.length && !isAuthorityTerminator(text.charAt(end))) end += 1;
+  while (end < text.length && !isAuthorityTerminator(text.charAt(end), openQuote)) end += 1;
   return end;
 }
 
@@ -381,8 +395,17 @@ function maskUserinfoInText(text: string): string {
       continue;
     }
     const authorityStart = separator + 3;
-    const authorityEnd = authorityEndFrom(text, authorityStart);
-    const atIndex = text.lastIndexOf("@", authorityEnd - 1);
+    const openQuote = openQuoteBefore(text, schemeStart);
+    const authorityEnd = authorityEndFrom(text, authorityStart, openQuote);
+    // Bounded backward scan: `lastIndexOf("@")` rescans to index 0 on every
+    // URL without userinfo, which is quadratic over a large URL-free list.
+    let atIndex = -1;
+    for (let index = authorityEnd - 1; index >= authorityStart; index -= 1) {
+      if (text.charCodeAt(index) === 0x40) {
+        atIndex = index;
+        break;
+      }
+    }
     searchFrom = authorityEnd;
     if (atIndex <= authorityStart) continue;
     out += `${text.slice(copied, authorityStart)}***@`;

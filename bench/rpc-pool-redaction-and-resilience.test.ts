@@ -401,6 +401,31 @@ describe("unified RPC URL/text redaction", () => {
     expect(redactSecrets(raw)).not.toContain("alice:demo");
   });
 
+  it("masks userinfo with an interior apostrophe without breaking the URL token", () => {
+    // An apostrophe is only an authority terminator when it closes a
+    // single-quoted token; unquoted and double-quoted URLs keep it inside the
+    // authority so the `@` is still found and the credentials are masked.
+    const unquoted = redactRpcText("https://alice:p'ass@rpc.example/");
+    expect(unquoted).toBe("https://***@rpc.example/");
+    expect(unquoted).not.toContain("alice");
+    expect(unquoted).not.toContain("p'ass");
+
+    expect(redactRpcText('"https://alice:p\'ass@rpc.example/"')).toBe('"https://***@rpc.example/"');
+    expect(redactRpcText("'https://alice:pass@rpc.example/'")).toBe("'https://***@rpc.example/'");
+  });
+
+  it("masks 16,384 @-free URLs in linear time", () => {
+    const text = "https://rpc.example/ ".repeat(16_384);
+    // Warm the URL parser/JIT so the bound measures scan complexity, not the
+    // first-call compile. The quadratic `lastIndexOf("@")` scan took ~519 ms.
+    redactRpcText(text);
+    const startedAt = performance.now();
+    const redacted = redactRpcText(text);
+    const elapsedMs = performance.now() - startedAt;
+    expect(redacted).toBe(text);
+    expect(elapsedMs).toBeLessThan(50);
+  });
+
   it("matches Alchemy's domain boundary before treating a path as a credential slot", () => {
     const publicFeed = "https://alchemy-feed.example/v2/public-feed";
     expect(redactRpcUrl(publicFeed)).toBe(publicFeed);
