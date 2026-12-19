@@ -18,7 +18,7 @@ import {
 import { resolveEnterDailyFeesUsd } from "../engine/fee-capture.js";
 import type { AgentDecision } from "../engine/types.js";
 import { EntryPrepError } from "../engine/errors.js";
-import { proposalIsConsumed } from "../engine/execution-helpers.js";
+import { proposalConsumedState } from "../engine/execution-helpers.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import {
@@ -1057,12 +1057,27 @@ describe("finalizeAppliedProposal", () => {
           "ENTER",
           true,
         );
-        const before = yield* proposalIsConsumed(db, "p-consumed");
-        const unrelated = yield* proposalIsConsumed(db, "p-other");
+        const before = yield* proposalConsumedState(db, "p-consumed");
+        const unrelated = yield* proposalConsumedState(db, "p-other");
         return { before, unrelated };
       }).pipe(Effect.provide(layer)),
     );
-    expect(consumed).toEqual({ before: true, unrelated: false });
+    expect(consumed).toEqual({ before: "consumed", unrelated: "not_consumed" });
+  });
+
+  it("reports an UNKNOWN marker state when the metadata read fails", async () => {
+    // Regression (discussion r4990206892): a failed marker read used to read as
+    // "not consumed", letting an approved row replay an ENTER that may already
+    // exist on-chain. Unknown must fail closed at the selector.
+    const state = await Effect.runPromise(
+      proposalConsumedState(
+        {
+          getMetadata: () => Effect.fail(new Error("database busy")),
+        },
+        "p-unknown",
+      ),
+    );
+    expect(state).toBe("unknown");
   });
 });
 

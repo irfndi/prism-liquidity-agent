@@ -578,13 +578,22 @@ describe("SendSubmissionEvidence", () => {
     expect(terminal.message).toContain("socket hang up");
     // The refusal stays attached as the cause (evidence chain).
     expect(terminal.cause).toBe(refusal);
+    // Routing is carried SEPARATELY from the ambiguity: the read pool must not
+    // receive the bytes a provider refused (discussion r4990206886).
+    const ambiguity = terminal instanceof TxSendAmbiguityError ? terminal : null;
+    expect(ambiguity?.readPoolWithheld).toBe(true);
   });
 
   it("preserves an earlier ambiguity through a circuit-breaker error", () => {
     const evidence = new SendSubmissionEvidence();
     evidence.record(new Error("RPC request timeout after 15s"));
     const breaker = new CircuitBreakerOpenError({ message: "All RPC circuits are OPEN" });
-    expect(evidence.terminal(breaker)).toBeInstanceOf(TxSendAmbiguityError);
+    const terminal = evidence.terminal(breaker);
+    expect(terminal).toBeInstanceOf(TxSendAmbiguityError);
+    // A breaker means the endpoint is unavailable, not that the payload was
+    // refused: the read-pool fallback stays open.
+    const ambiguity = terminal instanceof TxSendAmbiguityError ? terminal : null;
+    expect(ambiguity?.readPoolWithheld).toBeFalsy();
   });
 
   it("leaves an ambiguous terminal error unchanged", () => {

@@ -41,6 +41,14 @@ export class TxUnresolvedError extends Data.TaggedError("TxUnresolvedError")<{
 export class TxSendAmbiguityError extends Data.TaggedError("TxSendAmbiguityError")<{
   readonly message: string;
   readonly cause?: unknown;
+  /**
+   * The FINAL provider answered with a definite refusal (not a transport error
+   * or breaker): the outcome stays unresolved because an earlier attempt may
+   * have forwarded the bytes, but the refused payload must not be handed to the
+   * read pool. Separate bit from the ambiguity itself so neither routing rule
+   * erases the other.
+   */
+  readonly readPoolWithheld?: boolean;
 }> {}
 
 /**

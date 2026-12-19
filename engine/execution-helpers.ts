@@ -4,6 +4,7 @@ import type { PositionRecord } from "./db-service.js";
 import { exitReasonTag } from "./exit-reason.js";
 import { createLogger } from "./logger.js";
 import { isRotationArmValid } from "./market-runner.js";
+import { proposalConsumedMetadataKey } from "./proposal-consumed.js";
 import type { DbApi, StrategyApi } from "./services.js";
 import type { AgentDecision } from "./types.js";
 
@@ -55,19 +56,6 @@ export const persistMetadataIfSupported = (
     ? db.setMetadata(key, value).pipe(Effect.catch(() => Effect.void))
     : Effect.void;
 
-/**
- * Durable "this proposal was already consumed" marker.
- *
- * A consumed proposal is normally DELETED (or rejected); both writes can fail,
- * which leaves the row `approved`. `resolveQueuedProposal` then lists it again
- * next cycle, and a pending ENTER is not in `trackedPositions` yet, so nothing
- * else stops a second ENTER dispatch while the first may already exist on
- * chain. This marker is the last-resort non-replayable evidence.
- */
-function proposalConsumedMetadataKey(proposalId: string): string {
-  return `proposal-consumed:${proposalId}`;
-}
-
 /** Record the consumed marker; false when the DB cannot store metadata. */
 export function markProposalConsumed(
   db: Partial<Pick<DbApi, "setMetadata">>,
@@ -81,14 +69,25 @@ export function markProposalConsumed(
   );
 }
 
-/** True when the proposal carries the consumed marker (a failed read is "no"). */
-export function proposalIsConsumed(
+/**
+ * Consumed-marker state for one proposal. Three outcomes, never two: a failed
+ * metadata read is UNKNOWN, not "not consumed". When the delete and the status
+ * write both failed, this marker can be the ONLY evidence that an unresolved
+ * ENTER was already applied — treating the failed read as permission to replay
+ * would dispatch a second entry while the first may exist on-chain. Callers
+ * skip the proposal for that cycle on `unknown` (fail closed).
+ */
+export type ProposalConsumedState = "consumed" | "not_consumed" | "unknown";
+
+export function proposalConsumedState(
   db: Pick<DbApi, "getMetadata">,
   proposalId: string,
-): Effect.Effect<boolean, never> {
+): Effect.Effect<ProposalConsumedState, never> {
   return db.getMetadata(proposalConsumedMetadataKey(proposalId)).pipe(
-    Effect.map((raw) => raw !== null && raw.length > 0),
-    Effect.catch(() => Effect.succeed(false)),
+    Effect.map((raw): ProposalConsumedState =>
+      raw !== null && raw.length > 0 ? "consumed" : "not_consumed",
+    ),
+    Effect.catch(() => Effect.succeed("unknown" as const)),
   );
 }
 

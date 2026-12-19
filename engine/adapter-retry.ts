@@ -286,8 +286,23 @@ export class SendSubmissionEvidence {
     return new TxSendAmbiguityError({
       message: `an earlier send attempt may have forwarded the bytes (${underlyingErrorMessage(earlier)}); the final error does not prove non-submission`,
       cause: err,
+      // The final leg's error is what routes the payload, not the ambiguity:
+      // a refusal withholds the read pool while the landing stays unresolved.
+      // A breaker/auth/capability error keeps the read-pool fallback open.
+      readPoolWithheld: isSendRefusal(err),
     });
   }
+}
+
+/**
+ * A definite NON-SEND that is a policy/preflight refusal of the payload (as
+ * opposed to a breaker error, which means the endpoint is unavailable).
+ * Failover-eligible errors and anything ambiguous are never refusals.
+ */
+function isSendRefusal<T>(err: T): boolean {
+  if (isCircuitBreakerOpenError(err)) return false;
+  if (isAmbiguousSendFailure(err)) return false;
+  return !isSendRpcFailoverError(err);
 }
 
 /** Error responses that safely fail over a raw transaction send to another leg (same bytes). */

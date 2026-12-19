@@ -579,7 +579,7 @@ import {
   persistMetadataIfSupported,
   positionsForPool,
   markProposalConsumed,
-  proposalIsConsumed,
+  proposalConsumedState,
   resolveTargetPosition,
   rugBlockMints,
   resolveEntryRangeForExecution,
@@ -592,6 +592,7 @@ import {
   forgetUnpersistedPendingEnter,
   parsePendingEnterContext,
   pendingEnterMetadataKey,
+  PENDING_ENTER_METADATA_PREFIX,
   recallUnpersistedPendingEnter,
   rememberUnpersistedPendingEnter,
   type PendingEnterContext,
@@ -2726,6 +2727,95 @@ function rememberPendingEnterContextDurably(
     );
 }
 
+/**
+ * Pools that carry a stored pending-ENTER context. Adoption has not completed,
+ * so reconcile must keep retrying them regardless of scan-set membership: a
+ * launch-only pool drops out of the next reconcile input, and with external
+ * adoption off the guard would skip it before the pending lookup is retried —
+ * leaving a position that exists on-chain without its ledger row.
+ */
+function pendingEnterContextPools(db: DbApi): Effect.Effect<ReadonlyArray<string>, never> {
+  return db.getMetadataByPrefix(PENDING_ENTER_METADATA_PREFIX).pipe(
+    Effect.map((entries) => {
+      const pools = new Set<string>();
+      for (const value of entries.values()) {
+        const context = parsePendingEnterContext(value);
+        if (context !== null) pools.add(context.poolAddress);
+      }
+      return [...pools];
+    }),
+    // A failed read only means "no extra pools this pass": the scan set is
+    // still reconciled, and the context itself stays stored for the next try.
+    Effect.catch(() => Effect.succeed<ReadonlyArray<string>>([])),
+  );
+}
+
+/**
+ * Finish an adoption whose position row never reached SQLite.
+ *
+ * The pending ENTER context is written BEFORE the position row and cleared only
+ * AFTER a successful upsert, so a stored context on an already-TRACKED position
+ * is exactly the evidence that the adoption write failed. The tracked branch
+ * would otherwise never retry it — an unchanged range and resolved symbols take
+ * the no-write path, and a later unrelated save does not finish the adoption.
+ * The in-memory position stays visible to exposure/exit checks throughout; only
+ * the durable row and the one-shot context wait on storage.
+ */
+function completePendingEnterAdoption(
+  db: DbApi,
+  memory: MemoryApi,
+  trackedPositions: Map<string, PositionRecord>,
+  tracked: PositionRecord,
+): Effect.Effect<void, never> {
+  const positionPubKey = tracked.positionPubKey;
+  if (positionPubKey === null) return Effect.void;
+  const key = pendingEnterMetadataKey(positionPubKey);
+  return Effect.gen(function* () {
+    const read = yield* db.getMetadata(key).pipe(
+      Effect.map((raw) => ({ ok: true as const, raw })),
+      Effect.catch(() => Effect.succeed({ ok: false as const, raw: null })),
+    );
+    // A failed read cannot prove the adoption finished: leave the context for
+    // the next pass instead of declaring it done.
+    if (!read.ok) return;
+    const pending =
+      parsePendingEnterContext(read.raw) ?? recallUnpersistedPendingEnter(positionPubKey);
+    if (pending === null) return;
+    if (pending.poolAddress !== tracked.poolAddress) {
+      console.warn(
+        `Reconciling: pending ENTER context for tracked ${positionPubKey} names pool ${pending.poolAddress}, found ${tracked.poolAddress} — dropping the stale context`,
+      );
+      yield* db.setMetadata(key, "").pipe(Effect.catch(() => Effect.void));
+      forgetUnpersistedPendingEnter(positionPubKey);
+      return;
+    }
+    const current = trackedPositions.get(tracked.positionId) ?? tracked;
+    const saved = yield* db.savePosition(current).pipe(
+      Effect.map(() => true),
+      Effect.catch((err) =>
+        Effect.sync(() => {
+          console.warn(
+            `Reconciling: adoption retry for ${positionPubKey} failed (${err instanceof Error ? err.message : String(err)}) — keeping the pending context and retrying next pass`,
+          );
+          return false;
+        }),
+      ),
+    );
+    if (!saved) return;
+    // Persisted: now the one-shot context can be cleared and the confirmation
+    // recorded (the adoption path's own cleanup never ran).
+    yield* db.setMetadata(key, "").pipe(Effect.catch(() => Effect.void));
+    forgetUnpersistedPendingEnter(positionPubKey);
+    yield* memory
+      .upsert({
+        category: "warning",
+        content: `Pending ENTER ${positionPubKey} in ${tracked.poolAddress} confirmed on-chain and adopted with its entry context (deposited $${pending.depositedUsd.toFixed(2)}).`,
+        poolAddress: tracked.poolAddress,
+      })
+      .pipe(Effect.catch(() => Effect.void));
+  });
+}
+
 /** Zero-basis row for a position the engine did not submit. */
 function externalPositionRecord(
   pool: PoolState,
@@ -2806,7 +2896,10 @@ function discoverExternalPosition(
       // A failed metadata read proves nothing about whether this was OUR entry:
       // adopting now would save a zero-basis external row on top of the real
       // basis already in the database, and a healthy read never repairs that
-      // classification. Leave the pool unresolved and retry next pass.
+      // classification. Leave the pool unresolved and retry next pass — the
+      // stored context keeps its pool in the reconcile input (see
+      // pendingEnterContextPools), so a launch-only pool is retried even after
+      // it drops out of the scan set.
       unresolvedPoolAddresses.add(onChainPos.poolAddress);
       console.warn(
         `Reconciling: pending ENTER lookup failed for ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} — holding the pool unresolved so adoption retries next pass`,
@@ -3015,6 +3108,15 @@ export function reconcilePositions(
     // (tight+wide pairs), so per-pool matching would conflate siblings.
     const onChainByPubkey = new Map(reconcilablePositions.map((p) => [p.positionPubKey, p]));
     const watchedPoolSet = new Set(poolsToScan);
+    // A stored pending-ENTER context is UNFINISHED ADOPTION, not a scan-set
+    // question: keep its pool in the reconcile input until the pending lookup
+    // succeeds and the context is cleared. A launch-only pool drops out of the
+    // caller's scan set, and with external adoption off the guard would skip it
+    // before the lookup is retried — leaving a position that exists on-chain
+    // without its ledger row.
+    for (const poolAddress of yield* pendingEnterContextPools(db)) {
+      watchedPoolSet.add(poolAddress);
+    }
     const unresolvedPoolAddresses = new Set<string>();
 
     // Pending-close resolution: chain-only bulk authority on the chain path;
@@ -3047,6 +3149,9 @@ export function reconcilePositions(
     for (const onChainPos of effectivePositions) {
       const tracked = trackedPositions.get(onChainPos.positionPubKey);
       if (tracked) {
+        // Finish an adoption whose position-row upsert failed while the
+        // position was already in memory: the tracked path never retried it.
+        yield* completePendingEnterAdoption(db, memory, trackedPositions, tracked);
         // # Range-sync loop — chain-only (source authority). A tracked position
         // whose on-chain range moved under the same pubkey (e.g. an
         // externally-executed rebalance, or an atomic rebalance whose
@@ -10039,8 +10144,18 @@ export const program = Effect.gen(function* () {
         return { decision, agentProposal: null } as const;
       }
       // A row whose consumption failed to delete/reject can still read
-      // `approved`; the durable consumed marker keeps it from replaying.
-      const agentProposal = (yield* proposalIsConsumed(db, found.proposalId)) ? null : found;
+      // `approved`; the durable consumed marker keeps it from replaying. A
+      // FAILED marker read is unknown, not permission: the row may be the only
+      // evidence that an unresolved ENTER already applied, so it is skipped for
+      // this cycle (fail closed) instead of re-dispatched.
+      const consumed = yield* proposalConsumedState(db, found.proposalId);
+      if (consumed === "unknown") {
+        logger.warn("Consumed-marker lookup failed — skipping proposal this cycle (fail closed)", {
+          pool: overlayPoolAddress,
+          proposalId: found.proposalId,
+        });
+      }
+      const agentProposal = consumed === "not_consumed" ? found : null;
       return { decision, agentProposal } as const;
     });
   }
@@ -21870,8 +21985,18 @@ export const program = Effect.gen(function* () {
             findPendingProposal(proposals, poolAddress, config.agentProposalStaleMs, now) ?? null;
           if (found === null || cycleAppliedProposalIds.has(found.proposalId)) return null;
           // A row whose consumption failed to delete/reject can still read
-          // `approved`; the durable consumed marker keeps it from replaying.
-          return (yield* proposalIsConsumed(db, found.proposalId)) ? null : found;
+          // `approved`; the durable consumed marker keeps it from replaying. A
+          // FAILED marker read is unknown, not permission (fail closed): skip
+          // the proposal this cycle rather than re-dispatch an entry that may
+          // already exist on-chain.
+          const consumed = yield* proposalConsumedState(db, found.proposalId);
+          if (consumed === "unknown") {
+            logger.warn(
+              "Consumed-marker lookup failed — skipping proposal this cycle (fail closed)",
+              { pool: poolAddress, proposalId: found.proposalId },
+            );
+          }
+          return consumed === "not_consumed" ? found : null;
         });
       }
 

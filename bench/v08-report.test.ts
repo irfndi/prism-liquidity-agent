@@ -212,8 +212,57 @@ describe("report analytics (seeded ledger)", () => {
     expect(report.markouts.coverage.complete).toBe(false);
     const text = formatReportText(report);
     expect(text).toContain("1 open position beyond the 100-position range-bar render cap");
-    expect(text).toContain("range bars only — closed cohorts are complete");
+    expect(text).toContain("range bars only — no closed positions omitted by the pool cap");
     expect(text).not.toContain("cohort summaries understate");
+  });
+
+  it("does not claim closed cohorts are complete when retention dropped a close baseline", async () => {
+    // Regression (discussion r4990206884): the assurance claimed "closed
+    // cohorts are complete", but the pool cap is the only omission coverage can
+    // prove. Snapshot retention can discard a close baseline, silently leaving
+    // that exit out of the cohort while `omittedClosedPositions` stays 0.
+    const layer = DbLive(":memory:");
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      // A close inside the lookback window with NO stored snapshots at all:
+      // retention discarded the only baseline, so the cohort cannot measure it.
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: POOL,
+          positionId: "retention-closed",
+          positionPubKey: "retention-closed",
+          depositedUsd: 10,
+          currentValueUsd: 10,
+          entryPriceUsd: 150,
+          timestamp: NOW - 2 * 3_600_000,
+          realizedPnlUsd: 1,
+          closedAt: NOW - 3_600_000,
+        }),
+      );
+      // Force the coverage line to render without a CLOSED omission: the
+      // range-bar render cap only drops open positions.
+      for (let index = 0; index <= REPORT_MAX_OPEN_POSITIONS; index += 1) {
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: POOL,
+            positionId: `retention-open-${index}`,
+            depositedUsd: 10,
+            currentValueUsd: 10,
+            entryPriceUsd: 150,
+            timestamp: ENTRY_OPENED_AT,
+            lowerBinId: 4990,
+            upperBinId: 5010,
+          }),
+        );
+      }
+      return yield* buildReportAnalytics({ db, nowMs: NOW });
+    });
+    const report = await Effect.runPromise(Effect.provide(effect, layer));
+    expect(report.markouts.coverage.omittedClosedPositions).toBe(0);
+    expect(report.markouts.coverage.complete).toBe(false);
+    const text = formatReportText(report);
+    expect(text).toContain("no closed positions omitted by the pool cap");
+    expect(text).not.toContain("closed cohorts are complete");
   });
 
   it("keeps a close-price baseline that sits just before the lookback window", async () => {

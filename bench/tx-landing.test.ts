@@ -18,6 +18,7 @@ import {
   type TxLandingSendOptions,
   type TxSignatureStatus,
 } from "../engine/tx-landing.js";
+import { TxSendAmbiguityError } from "../engine/errors.js";
 
 const SIGNATURE = "5syntheticSignature1111111111111111111111111111111111111111111111111";
 const BYTES = Uint8Array.from([1, 2, 3, 4]);
@@ -889,6 +890,45 @@ describe("already-submitted start", () => {
 });
 
 describe("payload-scoped send refusal", () => {
+  it("withholds the read pool when an ambiguous outcome carries a refusal", async () => {
+    // Regression (discussion r4990206886): a combined ambiguity+refusal was
+    // failover-eligible, so the monitor handed the refused bytes to the read
+    // pool. The outcome must stay UNRESOLVED while the read pool is withheld.
+    const clock = fakeClock();
+    const readSends: Uint8Array[] = [];
+    const sendPort: TxLandingPort = {
+      send: async () => {
+        throw new TxSendAmbiguityError({
+          message:
+            "an earlier send attempt may have forwarded the bytes (socket hang up); the final error does not prove non-submission",
+          cause: new Error("Transaction simulation failed: custom program error 0x1"),
+          readPoolWithheld: true,
+        });
+      },
+      signatureStatus: async () => null,
+    };
+    const readPort: TxLandingPort = {
+      send: async (serialized) => {
+        readSends.push(serialized);
+        return SIGNATURE;
+      },
+      signatureStatus: async () => null,
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      readPort,
+      rebroadcastIntervalMs: 1_000,
+      pollIntervalMs: 1_000,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 5_000,
+    });
+    expect(readSends).toHaveLength(0);
+    expect(outcome.status).toBe("unknown");
+  });
+
   it("keeps the read pool unreachable after an earlier refusal", async () => {
     // Regression (discussion r4989862951): the refusal only guarded the attempt
     // that observed it. A later rebroadcast with a transport-eligible error

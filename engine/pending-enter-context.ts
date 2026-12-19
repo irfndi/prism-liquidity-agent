@@ -35,7 +35,8 @@ export interface PendingEnterContext {
   readonly createdAtMs: number;
 }
 
-const PENDING_ENTER_METADATA_PREFIX = "pending-enter:";
+/** Key prefix for stored pending-ENTER contexts (reconcile input discovery). */
+export const PENDING_ENTER_METADATA_PREFIX = "pending-enter:";
 
 export function pendingEnterMetadataKey(positionPubKey: string): string {
   return `${PENDING_ENTER_METADATA_PREFIX}${positionPubKey}`;

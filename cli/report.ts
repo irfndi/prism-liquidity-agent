@@ -86,10 +86,14 @@ function formatCoverageLine(coverage: ReportAnalytics["markouts"]["coverage"]): 
         `${coverage.maxOpenPositions}-position range-bar render cap`,
     );
   }
+  // The pool cap is the ONLY omission this line can prove: snapshot retention
+  // can also drop a close baseline (an omitted exit the cohort silently lacks)
+  // without appearing in `omittedClosedPositions`, so the assurance must not
+  // claim the closed cohorts are complete.
   const effect =
     coverage.omittedClosedPositions > 0
       ? "cohort summaries understate those trades"
-      : "range bars only — closed cohorts are complete";
+      : "range bars only — no closed positions omitted by the pool cap";
   return (
     `  coverage: ${coverage.indexedPools}/${coverage.indexedPools + coverage.omittedPools} eligible pools indexed — ` +
     `${reasons.join("; ")}; ${effect}`

@@ -3834,6 +3834,9 @@ export const makeAdapterLive = (
                     // REFUSAL stops here, and the landing monitor must not hand
                     // the same signed bytes to a provider the submitter withheld
                     // them from (the monitor's own read-pool fallback would).
+                    // A combined ambiguity+refusal keeps BOTH facts: the error
+                    // carries `readPoolWithheld` so the monitor withholds the
+                    // read pool without erasing the unresolved outcome.
                     Effect.catch((err) =>
                       isSendRpcFailoverError(err) || isAmbiguousSendFailure(err)
                         ? Effect.fail(err)

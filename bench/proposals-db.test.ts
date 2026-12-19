@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import { Effect } from "effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService, type DbApi } from "../engine/services.js";
+import { markProposalConsumed } from "../engine/execution-helpers.js";
+import { proposalConsumedMetadataKey } from "../engine/proposal-consumed.js";
 import type { AgentProposal } from "../engine/types.js";
 
 function makeProposal(
@@ -81,6 +83,33 @@ describe("DbService proposals queue", () => {
         yield* db.insertProposal(makeProposal("p-1", "pool1"), 1);
         const result = yield* db.insertProposal(makeProposal("p-2", "pool1"), 1);
         expect(result).toEqual({ status: "replaced", replacedIds: ["p-1"] });
+      }),
+    );
+  });
+
+  it("retires a consumed proposal so it cannot block same-pool enqueue or hold a slot", async () => {
+    // Regression (discussion r4990206895): when the delete and the status write
+    // both failed, the marker made the engine skip the row — but it still read
+    // `approved`, so enqueue returned `approved_exists` and the row counted
+    // toward the queue limit. Storage recovered: the enqueue retries the status
+    // write instead of inheriting the dead row's accounting.
+    await withDb((db) =>
+      Effect.gen(function* () {
+        yield* db.insertProposal(makeProposal("p-1", "pool1"), 1);
+        expect(yield* db.setProposalStatus("p-1", "approved")).toBe(true);
+        yield* markProposalConsumed(db, "p-1");
+        // Reusing the same id stays idempotent (no resurrected intent)...
+        expect(yield* db.insertProposal(makeProposal("p-1", "pool1"), 1)).toEqual({
+          status: "exists",
+        });
+        // ...but a NEW proposal for the pool is admitted at capacity 1, and the
+        // consumed row is retired while its replay evidence survives.
+        const result = yield* db.insertProposal(makeProposal("p-2", "pool1"), 1);
+        expect(result).toEqual({ status: "enqueued" });
+        const listed = yield* db.listProposals();
+        expect(listed.map((p) => p.proposalId)).toEqual(["p-1", "p-2"]);
+        expect(listed.find((p) => p.proposalId === "p-1")?.status).toBe("rejected");
+        expect(yield* db.getMetadata(proposalConsumedMetadataKey("p-1"))).not.toBeNull();
       }),
     );
   });

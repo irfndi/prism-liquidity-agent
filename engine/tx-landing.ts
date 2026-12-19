@@ -1,4 +1,5 @@
 import type { JsonValue } from "./types.js";
+import { TxSendAmbiguityError } from "./errors.js";
 
 /**
  * Pure/DI Solana broadcast + confirmation helper (R29 #1).
@@ -292,9 +293,12 @@ export class TxSendRefusedError extends Error {
   }
 }
 
-/** True unless the failure is a {@link TxSendRefusedError} (never fail over). */
+/** True unless the failure withholds the read pool: an explicit refusal, or an
+ * AMBIGUOUS outcome whose final provider refused the payload. The ambiguity
+ * still keeps the landing unresolved — only the read-pool send is withheld. */
 function isSendFailoverAllowed(error: Error): boolean {
-  return !(error instanceof TxSendRefusedError);
+  if (error instanceof TxSendRefusedError) return false;
+  return !(error instanceof TxSendAmbiguityError && error.readPoolWithheld === true);
 }
 
 /** Send outcome for one attempt: landed-hint, success, or the last error. */
