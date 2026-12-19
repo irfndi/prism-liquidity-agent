@@ -45,7 +45,7 @@ export interface CompiledGuardOptions {
   readonly priorityFee: PriorityFeeSelection;
 }
 
-export function copyMessageParts(message: MessageV0): MutableMessageParts {
+function copyMessageParts(message: MessageV0): MutableMessageParts {
   return {
     header: { ...message.header },
     staticAccountKeys: [...message.staticAccountKeys],
@@ -58,7 +58,7 @@ export function copyMessageParts(message: MessageV0): MutableMessageParts {
 }
 
 /** Decode a compiled SetComputeUnitLimit (discriminant 2), if present. */
-export function compiledComputeUnitLimit(instruction: MessageCompiledInstruction): number | null {
+function compiledComputeUnitLimit(instruction: MessageCompiledInstruction): number | null {
   const data = instruction.data;
   if (data.length < 5) return null;
   if (data[0] !== 2) return null;
@@ -68,7 +68,7 @@ export function compiledComputeUnitLimit(instruction: MessageCompiledInstruction
   return units > 0 ? units : null;
 }
 
-export function lowestCompiledComputeUnitLimit(parts: MutableMessageParts): number {
+function lowestCompiledComputeUnitLimit(parts: MutableMessageParts): number {
   let limit = MAX_TRANSACTION_COMPUTE_UNITS;
   for (const instruction of parts.compiledInstructions) {
     const program = parts.staticAccountKeys[instruction.programIdIndex];
@@ -112,7 +112,7 @@ function compiledSetComputeUnitPriceIndex(parts: MutableMessageParts): number {
   });
 }
 
-export function applyCompiledPriorityFee(
+function applyCompiledPriorityFee(
   parts: MutableMessageParts,
   message: MessageV0,
   originalKeyCount: number,
@@ -149,7 +149,7 @@ export function applyCompiledPriorityFee(
   return true;
 }
 
-export function applyCompiledJitoDontFront(
+function applyCompiledJitoDontFront(
   parts: MutableMessageParts,
   message: MessageV0,
   originalKeyCount: number,

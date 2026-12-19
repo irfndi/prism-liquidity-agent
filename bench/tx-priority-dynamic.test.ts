@@ -20,7 +20,6 @@ import type { JsonValue } from "../engine/types.js";
 import {
   cappedPriorityFeeMicroLamports,
   clearDynamicPriorityFeeCache,
-  DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
   decodeSetComputeUnitLimitData,
   dynamicPriorityFeeCacheSize,
   estimateDynamicPriorityFeeMicroLamports,
@@ -40,6 +39,9 @@ import {
   type PriorityFeeSelection,
 } from "../engine/tx-priority.js";
 import { applyVersionedTransactionGuards } from "../engine/compiled-tx-guards.js";
+
+/** Mirrors the module-private DEFAULT_MAX_PRIORITY_FEE_LAMPORTS. */
+const FEE_CEILING_LAMPORTS = 100_000;
 
 function limitIx(units: number): TransactionInstruction {
   return ComputeBudgetProgram.setComputeUnitLimit({ units });
@@ -67,13 +69,13 @@ describe("compute-unit limit scan (conservative max + diagnostic last)", () => {
       cappedPriorityFeeMicroLamports({
         computeUnitLimit: resolveComputeUnitLimit(instructions),
         microLamports: 10_000_000,
-        maxFeeLamports: DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
+        maxFeeLamports: FEE_CEILING_LAMPORTS,
       }),
     );
     // 1_000_000 CU at 100k lamports caps at 100_000 micro-lamports/CU. Pricing
     // the smaller 350k limit would allow 285_714 and break the lamport ceiling.
     expect(price).toBe(100_000);
-    expect((1_000_000 * price) / 1_000_000).toBeLessThanOrEqual(DEFAULT_MAX_PRIORITY_FEE_LAMPORTS);
+    expect((1_000_000 * price) / 1_000_000).toBeLessThanOrEqual(FEE_CEILING_LAMPORTS);
     // The smallest-limit read priced 350k and allowed 285_714/CU: 2.857× the
     // correct cap price, i.e. fees up to ~2.857× the configured ceiling.
     const stalePrice = 285_714;
@@ -412,7 +414,7 @@ describe("dynamic fee cache transitions and application", () => {
     dynamicMicroLamports: null,
     microLamports: 0,
     exitMicroLamports: 0,
-    maxFeeLamports: DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
+    maxFeeLamports: FEE_CEILING_LAMPORTS,
     ...overrides,
   });
 

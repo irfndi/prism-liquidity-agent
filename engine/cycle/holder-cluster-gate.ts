@@ -108,7 +108,7 @@ export interface HolderClusterGateResult {
 }
 
 /** Resolve operator knobs to the concrete kernel verdict config. */
-export function holderClusterVerdictConfig(config: HolderClusterGateConfig): HolderClusterConfig {
+function holderClusterVerdictConfig(config: HolderClusterGateConfig): HolderClusterConfig {
   return {
     enabled: config.enabled,
     maxTop10HolderPct: config.maxTop10HolderPct ?? HOLDER_CLUSTER_DEFAULT_MAX_TOP10_PCT,
@@ -121,7 +121,7 @@ export function holderClusterVerdictConfig(config: HolderClusterGateConfig): Hol
 }
 
 /** The non-major legs RugCheck should screen (empty when both legs are major). */
-export function holderClusterScreenedMints(
+function holderClusterScreenedMints(
   pool: Pick<HolderClusterPoolFacts, "tokenX" | "tokenY">,
   stablecoinMints: ReadonlySet<string>,
 ): ReadonlyArray<string> {

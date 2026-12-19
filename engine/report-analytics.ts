@@ -21,6 +21,14 @@ import {
   type MeteoraPortfolioTotal,
 } from "./meteora-history-service.js";
 import {
+  REPORT_CLOSE_PRICE_MAX_GAP_MS,
+  REPORT_MAX_OPEN_POSITIONS,
+  REPORT_MAX_SNAPSHOT_POOLS,
+  REPORT_SNAPSHOT_LOOKBACK_MS,
+  REPORT_SNAPSHOT_MAX_ROWS_PER_POOL,
+} from "./report-limits.js";
+import { binPriceFromSnapshot } from "./cycle/position-mark.js";
+import {
   renderDailyCalendarHeatmap,
   renderPnlSparkline,
   renderPositionRangeBar,
@@ -56,25 +64,6 @@ import {
  * the CLI/MCP surfaces never fail on a long-idle DB.
  */
 
-/**
- * Bounded reads for the data structures that are genuinely unbounded per
- * report: open positions (a working set), the number of pools whose snapshots
- * are read, and snapshot rows per pool. The CLOSED ledger itself is read in
- * full — `getClosedPositions` returns every closed row regardless, so slicing
- * it after the fact only dropped older closes from the aggregates (making
- * capital-time and the daily PnL charts describe a subset of the ledger).
- */
-export const REPORT_MAX_OPEN_POSITIONS = 100;
-export const REPORT_MAX_SNAPSHOT_POOLS = 40;
-export const REPORT_SNAPSHOT_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
-export const REPORT_SNAPSHOT_MAX_ROWS_PER_POOL = 2_000;
-/**
- * Widest gap between `closedAt` and the snapshot used as the exit price. The
- * ledger stores no exit price, so a close is anchored to the price observation
- * around the close; beyond this window there is no observation describing the
- * exit and the row stays UNKNOWN rather than falling back to the entry price.
- */
-export const REPORT_CLOSE_PRICE_MAX_GAP_MS = 60 * 60 * 1000;
 
 export interface ReportMarkoutBlock {
   readonly horizons: ReadonlyArray<{ readonly key: string; readonly horizonMs: number }>;
@@ -375,21 +364,6 @@ function capitalIntervals(closed: ReadonlyArray<PositionRecord>): CapitalInterva
   return intervals;
 }
 
-/**
- * Price of one bin from a snapshot's active price: bins step geometrically by
- * `1 + binStep/1e4`. Used only to place the `E`/`C` markers on a range bar.
- */
-export function binPriceFromSnapshot(
-  snapshot: Pick<PoolSnapshot, "currentPrice" | "activeBinId" | "binStep">,
-  binId: number,
-): number | null {
-  if (!Number.isFinite(snapshot.currentPrice) || snapshot.currentPrice <= 0) return null;
-  if (!Number.isFinite(snapshot.binStep) || snapshot.binStep <= 0) return null;
-  if (!Number.isInteger(snapshot.activeBinId) || !Number.isInteger(binId)) return null;
-  return (
-    snapshot.currentPrice * Math.pow(1 + snapshot.binStep / 10_000, binId - snapshot.activeBinId)
-  );
-}
 
 function positionRangeBars(
   open: ReadonlyArray<PositionRecord>,

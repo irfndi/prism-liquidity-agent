@@ -47,21 +47,13 @@ export interface SiblingGuardConfig {
  * `dynamic-fee-regime.ts` bounded ring so a long-running daemon cannot grow
  * RSS with one array per discovered pool.
  */
-export const SIBLING_VAMP_MAX_POOLS = 256;
+const SIBLING_VAMP_MAX_POOLS = 256;
 /** Observations retained per candidate pool (newest first). */
-export const SIBLING_VAMP_MAX_HISTORY = 8;
+const SIBLING_VAMP_MAX_HISTORY = 8;
 
 const vampHistoryByPool = new Map<string, SiblingVampTick[]>();
 
-/** Test/maintenance hook. */
-export function resetSiblingVampHistory(): void {
-  vampHistoryByPool.clear();
-}
 
-/** Current tracked pool count (bounded; diagnostics/tests). */
-export function siblingVampHistoryPoolCount(): number {
-  return vampHistoryByPool.size;
-}
 
 /**
  * Prior pair observations for one candidate pool, newest first. Callers pass
@@ -152,7 +144,7 @@ export function siblingGuardGateConfig(source: SiblingGuardConfigSource): Siblin
   };
 }
 
-export function resolveSiblingGuardConfig(config: SiblingGuardConfig): ResolvedSiblingConfig {
+function resolveSiblingGuardConfig(config: SiblingGuardConfig): ResolvedSiblingConfig {
   return {
     vampTvlShareThreshold: config.vampTvlShareThreshold ?? SIBLING_VAMP_DEFAULT_TVL_SHARE,
     vampVolumeShareThreshold: config.vampVolumeShareThreshold ?? SIBLING_VAMP_DEFAULT_VOLUME_SHARE,

@@ -45,11 +45,11 @@ export interface RunnerSellLadderPlan {
   readonly reason: string;
 }
 
-export const RUNNER_SELL_LADDER_DEFAULT_GAP_BINS = 1;
-export const RUNNER_SELL_LADDER_DEFAULT_HALF_WIDTH_BINS = 5;
+const RUNNER_SELL_LADDER_DEFAULT_GAP_BINS = 1;
+const RUNNER_SELL_LADDER_DEFAULT_HALF_WIDTH_BINS = 5;
 
 /** Hard ceiling so a typo cannot request an unfillable full-range ask wall. */
-export const RUNNER_SELL_LADDER_MAX_HALF_WIDTH_BINS = 34;
+const RUNNER_SELL_LADDER_MAX_HALF_WIDTH_BINS = 34;
 
 function inert(reason: string): RunnerSellLadderPlan {
   return {

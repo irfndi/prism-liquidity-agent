@@ -62,12 +62,6 @@ export const DEFAULT_LANDING_POLL_INTERVAL_MS = 2_000;
 /** Wall-clock ceiling when block height is unavailable/unbounded (ms). */
 export const DEFAULT_LANDING_MAX_WAIT_MS = 120_000;
 /**
- * Default shared budget for the post-ceiling authoritative probes (ms). The
- * final check runs block-height, status and transaction reads; without a
- * budget an outage could add one full read timeout PER probe after the wait
- * ceiling. Callers pass their own read budget when they have one.
- */
-export const DEFAULT_FINAL_CHECK_BUDGET_MS = 20_000;
 
 /** One signature status as the helper consumes it. `err` is a JSON-safe error. */
 export interface TxSignatureStatus {
@@ -224,7 +218,7 @@ export class TxSendRefusedError extends Error {
 }
 
 /** True unless the failure is a {@link TxSendRefusedError} (never fail over). */
-export function isSendFailoverAllowed(error: Error): boolean {
+function isSendFailoverAllowed(error: Error): boolean {
   return !(error instanceof TxSendRefusedError);
 }
 

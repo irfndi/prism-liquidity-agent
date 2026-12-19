@@ -22,8 +22,9 @@ import {
   type RevenueConfigApi,
   type StrategyApi,
 } from "../engine/services.js";
-import { executeLive, positionEnterErrorFrom } from "../engine/program.js";
-import { unresolvedOnConfirmFailure } from "../engine/adapter-service.js";
+import { executeLive } from "../engine/program.js";
+import { positionEnterErrorFrom } from "../engine/errors.js";
+import { unresolvedOnConfirmFailure } from "../engine/tx-landing-ports.js";
 import {
   AdapterError,
   PositionEnterError,

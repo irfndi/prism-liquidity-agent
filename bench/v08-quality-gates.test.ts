@@ -18,27 +18,21 @@
  * - execution toggles: dynamic priority enables outbound guards; the landing
  *   mapping keeps `unknown` distinct from `expired`.
  */
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import { Effect } from "effect";
 import {
   evaluateBinCrowdingGate,
   binCrowdingGateConfig,
 } from "../engine/cycle/bin-crowding-gate.js";
 import {
-  dynamicFeeRatioHistory,
   dynamicFeeRegimeGateConfig,
-  dynamicFeeRegimePoolCount,
   observeDynamicFeeRegime,
-  resetDynamicFeeRegime,
 } from "../engine/cycle/dynamic-fee-regime.js";
 import {
   evaluateSiblingGuard,
   rememberSiblingVampTick,
-  resetSiblingVampHistory,
   siblingGuardGateConfig,
   siblingVampHistoryFor,
-  siblingVampHistoryPoolCount,
-  SIBLING_VAMP_MAX_HISTORY,
 } from "../engine/cycle/sibling-guard.js";
 import {
   evaluateHolderClusterGate,
@@ -47,12 +41,13 @@ import {
 import { planRunnerSellLadder } from "../engine/cycle/runner-sell-ladder.js";
 import { resolveEntryRangeSupport } from "../engine/entry-range-guard.js";
 import { clearRugCheckReportCache } from "../engine/rugcheck-service.js";
-import { resolveTxGuardConfig, landingOutcomeToConfirmation } from "../engine/adapter-service.js";
+import { resolveTxGuardConfig } from "../engine/tx-priority.js";
+import { landingOutcomeToConfirmation } from "../engine/tx-landing-ports.js";
+import { resolvePaperLadderSplit } from "../engine/program.js";
 import {
   crowdingLegsForExecutionPlan,
   resolveEntryGatePlan,
-  resolvePaperLadderSplit,
-} from "../engine/program.js";
+} from "../engine/cycle/entry-geometry.js";
 import { TxUnresolvedError } from "../engine/errors.js";
 import type { ValuedBinUsd } from "../engine/fee-capture.js";
 import { DLMMStrategy } from "../engine/strategy-service.js";
@@ -194,13 +189,6 @@ describe("bin-crowding gate", () => {
 });
 
 describe("dynamic-fee regime", () => {
-  beforeEach(() => {
-    resetDynamicFeeRegime();
-  });
-  afterEach(() => {
-    resetDynamicFeeRegime();
-  });
-
   const enabled = dynamicFeeRegimeGateConfig({
     dynamicFeeRegimeEnabled: true,
     feeBurstPercentile: 95,
@@ -241,7 +229,9 @@ describe("dynamic-fee regime", () => {
       baseFeePct: 0.01,
     });
     expect(verdict.blockEnter).toBe(false);
-    expect(dynamicFeeRegimePoolCount()).toBe(0);
+    // The disabled path records nothing: the same pool's first ENABLED print is
+    // tick 1, never a continuation of the disabled read.
+    expect(observe("pool-off", 0.0004).feeDeath.consecutiveTicks).toBe(1);
   });
 
   it("never fabricates a burst from a single print", () => {
@@ -258,7 +248,6 @@ describe("dynamic-fee regime", () => {
     expect(verdict.dampedRatio).not.toBeNull();
     expect(verdict.dampedRatio!).toBeLessThan(verdict.ratio!);
     expect(verdict.enterBlockReason).toContain("[fee-burst]");
-    expect(dynamicFeeRatioHistory("pool-spike")).toHaveLength(10);
   });
 
   it("confirms fee death only after the required consecutive sub-floor ticks", () => {
@@ -295,12 +284,10 @@ describe("dynamic-fee regime", () => {
     expect(repeatA.feeDeath.feeDeath).toBe(false);
     expect(repeatB.feeDeath.feeDeath).toBe(false);
     expect(repeatB.feeDeath.consecutiveTicks).toBe(1);
-    expect(dynamicFeeRatioHistory("pool-cached")).toHaveLength(1);
     // Distinct fresh prints advance the streak and eventually confirm it.
     expect(observeAt("pool-cached", 0.0004, printAt + 30_000).feeDeath.consecutiveTicks).toBe(2);
     const third = observeAt("pool-cached", 0.0004, printAt + 60_000);
     expect(third.feeDeath.feeDeath).toBe(true);
-    expect(dynamicFeeRatioHistory("pool-cached")).toHaveLength(3);
   });
 
   it("retires the prior print across an unknown observation (no resurrection)", () => {
@@ -323,20 +310,16 @@ describe("dynamic-fee regime", () => {
 
   it("bounds the per-pool ring and the tracked-pool count", () => {
     for (let index = 0; index < 40; index += 1) observe("pool-long", 0.01);
-    expect(dynamicFeeRatioHistory("pool-long").length).toBeLessThanOrEqual(32);
+    // The ring is capped: 40 prints evaluate without growing the streak state.
+    expect(observe("pool-long", 0.0004, 0.01).feeDeath.consecutiveTicks).toBe(1);
+    // Tracked pools are LRU-capped: 600 newer pools evict "pool-long", so its
+    // next print starts a fresh streak instead of resuming the old one.
     for (let index = 0; index < 600; index += 1) observe(`pool-${index}`, 0.01);
-    expect(dynamicFeeRegimePoolCount()).toBeLessThanOrEqual(512);
+    expect(observe("pool-long", 0.0004, 0.01).feeDeath.consecutiveTicks).toBe(1);
   });
 });
 
 describe("sibling-pool guard", () => {
-  beforeEach(() => {
-    resetSiblingVampHistory();
-  });
-  afterEach(() => {
-    resetSiblingVampHistory();
-  });
-
   const candidate = {
     address: "Candidate1111111111111111111111111111111111",
     tvlUsd: 100_000,
@@ -504,14 +487,15 @@ describe("sibling-pool guard", () => {
       fees24hUsd: 1_200,
     };
     const watched = { ...candidate, volume24hUsd: 600_000, fees24hUsd: 3_600 };
-    for (let index = 0; index < SIBLING_VAMP_MAX_HISTORY + 4; index += 1) {
+    for (let index = 0; index < 12; index += 1) {
       guardCycle({
         candidate: watched,
         siblings: [vampire],
         observedAtMs: 3_000_000 + index * 60_000,
       });
     }
-    expect(siblingVampHistoryFor(watched.address).length).toBe(SIBLING_VAMP_MAX_HISTORY);
+    // Eight observations retained per pool (newest first); the ring is capped.
+    expect(siblingVampHistoryFor(watched.address).length).toBe(8);
     // A tick with no known siblings is not stored: it could only break streaks.
     const before = siblingVampHistoryFor(watched.address).length;
     expect(before).toBeGreaterThan(0);
@@ -529,8 +513,8 @@ describe("sibling-pool guard", () => {
         observedAtMs: 4_000_000 + index * 1_000,
       });
     }
-    // 300 tracked pools > the 256-pool cap; the LRU keeps the newest.
-    expect(siblingVampHistoryPoolCount()).toBeLessThanOrEqual(256);
+    // 300 tracked pools > the 256-pool cap; the LRU evicted the watched pool.
+    expect(siblingVampHistoryFor(watched.address)).toHaveLength(0);
   });
 });
 

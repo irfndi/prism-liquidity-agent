@@ -58,7 +58,7 @@ export interface BinCrowdingGateResult {
 }
 
 /** Default visit-decay scale (bins) when the operator does not override it. */
-export const BIN_CROWDING_DEFAULT_HORIZON_BINS = 10;
+const BIN_CROWDING_DEFAULT_HORIZON_BINS = 10;
 
 /** Narrow source shape (AppConfig-compatible) for the gate builder. */
 export interface BinCrowdingConfigSource {
@@ -84,7 +84,7 @@ export function binCrowdingGateConfig(source: BinCrowdingConfigSource): BinCrowd
 }
 
 /** Resolve the operator knobs to concrete thresholds (kernel defaults). */
-export function binCrowdingVerdictConfig(config: BinCrowdingGateConfig): BinCrowdingConfig {
+function binCrowdingVerdictConfig(config: BinCrowdingGateConfig): BinCrowdingConfig {
   return {
     enabled: config.enabled,
     minWeightedProRataShare:

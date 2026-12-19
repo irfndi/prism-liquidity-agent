@@ -33,13 +33,13 @@ import {
  */
 
 /** Max pools tracked; oldest-observed pool is evicted beyond this. */
-export const DYNAMIC_FEE_REGIME_MAX_POOLS = 512;
+const DYNAMIC_FEE_REGIME_MAX_POOLS = 512;
 /** Max ratio samples retained per pool (newest last). */
 export const DYNAMIC_FEE_REGIME_MAX_HISTORY = 32;
-export const FEE_BURST_DEFAULT_PERCENTILE = 95;
-export const FEE_BURST_DEFAULT_MIN_HISTORY = 8;
-export const FEE_DEATH_DEFAULT_RATIO_FLOOR = 0.05;
-export const FEE_DEATH_DEFAULT_CONFIRM_TICKS = 3;
+const FEE_BURST_DEFAULT_PERCENTILE = 95;
+const FEE_BURST_DEFAULT_MIN_HISTORY = 8;
+const FEE_DEATH_DEFAULT_RATIO_FLOOR = 0.05;
+const FEE_DEATH_DEFAULT_CONFIRM_TICKS = 3;
 
 const ratioHistory = new Map<string, number[]>();
 
@@ -55,24 +55,8 @@ interface DynamicFeeRegimePrint {
 
 const lastPrintByPool = new Map<string, DynamicFeeRegimePrint>();
 
-/** Test/maintenance hook. */
-export function resetDynamicFeeRegime(): void {
-  ratioHistory.clear();
-  lastPrintByPool.clear();
-}
 
-/** Current tracked pool count (bounded; diagnostics/tests). */
-export function dynamicFeeRegimePoolCount(): number {
-  return ratioHistory.size;
-}
 
-/** Newest-last copy of one pool's observed ratio history (never mutated). */
-export function dynamicFeeRatioHistory(poolAddress: string): ReadonlyArray<number> {
-  const history = ratioHistory.get(poolAddress);
-  // Unknown observation slots (NaN) mark a broken fee-death streak; they are
-  // not prices, so diagnostics report only the real prints.
-  return history === undefined ? [] : history.filter((sample) => Number.isFinite(sample));
-}
 
 function rememberRatio(poolAddress: string, ratio: number): ReadonlyArray<number> {
   const prior = ratioHistory.get(poolAddress) ?? [];
@@ -146,7 +130,7 @@ interface ResolvedRegimeConfig {
   readonly feeDeathConfirmTicks: number;
 }
 
-export function resolveDynamicFeeRegimeConfig(
+function resolveDynamicFeeRegimeConfig(
   config: DynamicFeeRegimeConfig,
 ): ResolvedRegimeConfig {
   return {

@@ -14,7 +14,7 @@
  * - a partially failed fee harvest must keep the successful leg's proceeds and
  *   record warning memory + a durable failure event.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
 import {
@@ -42,7 +42,6 @@ import {
 import {
   dynamicFeeRegimeGateConfig,
   observeDynamicFeeRegime,
-  resetDynamicFeeRegime,
 } from "../engine/cycle/dynamic-fee-regime.js";
 import { feeConversionShortfallUsd } from "../engine/fee-capture.js";
 import { SOL_MINT } from "../engine/constants.js";
@@ -200,10 +199,6 @@ describe("bin-crowding ENTER gate wiring", () => {
 });
 
 describe("dynamic-fee regime wiring", () => {
-  beforeEach(() => {
-    resetDynamicFeeRegime();
-  });
-
   function deadStats() {
     return runnerStats({ dynamicFeePct: 0.0004, baseFeePct: 0.01 });
   }

@@ -8,7 +8,7 @@ import {
 import type { JsonValue } from "./types.js";
 
 /** Default hard cap on total priority fee per transaction: 0.0001 SOL. */
-export const DEFAULT_MAX_PRIORITY_FEE_LAMPORTS = 100_000;
+const DEFAULT_MAX_PRIORITY_FEE_LAMPORTS = 100_000;
 /** Default per-CU priority fee price: 0 = no priority-fee instruction added. */
 export const DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS = 0;
 /** Solana's maximum transaction compute-unit limit; the conservative cap basis. */
@@ -69,7 +69,7 @@ export function cappedPriorityFeeMicroLamports(params: CappedPriorityFeeParams):
  * so the default (`PRIORITY_FEE_MICRO_LAMPORTS=0`) adds no instructions at all.
  * The requested price is always clamped to the hard `maxFeeLamports` cap.
  */
-export function buildCappedPriorityFeeInstructions(
+function buildCappedPriorityFeeInstructions(
   params: CappedPriorityFeeParams,
 ): TransactionInstruction[] {
   const microLamports = cappedPriorityFeeMicroLamports(params);
@@ -725,3 +725,40 @@ export async function estimateDynamicPriorityFeeMicroLamports(
   const estimate = await resolveDynamicPriorityFeeEstimate(params);
   return estimate.microLamports;
 }
+
+export interface TxGuardConfig {
+  readonly priorityFeeMicroLamports: number;
+  readonly exitPriorityFeeMicroLamports: number;
+  readonly maxPriorityFeeLamports: number;
+  readonly jitoDontFrontEnabled: boolean;
+  readonly outboundGuardsEnabled: boolean;
+}
+
+/** Resolve the outbound guard config (exported for the wiring tests). */
+export function resolveTxGuardConfig(config: {
+  readonly priorityFeeMicroLamports?: number;
+  readonly exitPriorityFeeMicroLamports?: number;
+  readonly maxPriorityFeeLamports?: number;
+  readonly jitoDontFrontEnabled?: boolean;
+  readonly dynamicPriorityFeeEnabled?: boolean;
+}): TxGuardConfig {
+  const priorityFeeMicroLamports = config.priorityFeeMicroLamports ?? 0;
+  const exitPriorityFeeMicroLamports = config.exitPriorityFeeMicroLamports ?? 0;
+  const maxPriorityFeeLamports = config.maxPriorityFeeLamports ?? DEFAULT_MAX_PRIORITY_FEE_LAMPORTS;
+  const jitoDontFrontEnabled = config.jitoDontFrontEnabled === true;
+  const dynamicPriorityFeeEnabled = config.dynamicPriorityFeeEnabled === true;
+  return {
+    priorityFeeMicroLamports,
+    exitPriorityFeeMicroLamports,
+    maxPriorityFeeLamports,
+    jitoDontFrontEnabled,
+    // The dynamic estimator adds a ComputeBudget instruction on its own, so
+    // the outbound guard pass must run even when both static prices are 0.
+    outboundGuardsEnabled:
+      priorityFeeMicroLamports > 0 ||
+      exitPriorityFeeMicroLamports > 0 ||
+      jitoDontFrontEnabled ||
+      dynamicPriorityFeeEnabled,
+  };
+}
+

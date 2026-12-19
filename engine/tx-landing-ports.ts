@@ -1,5 +1,7 @@
 import { Effect } from "effect";
+import { TxConfirmError, TxUnresolvedError, underlyingErrorMessage } from "./errors.js";
 import type {
+  TxLandingOutcome,
   TxLandingPort,
   TxLandingSendOptions,
   TxOnChainTransaction,
@@ -62,11 +64,11 @@ export interface FullLandingPort extends TxLandingPort {
  * and fails over across legs, and truncating that failover would drop a live
  * submission leg.
  */
-export const TX_LANDING_READ_ATTEMPT_MS = 15_000;
+const TX_LANDING_READ_ATTEMPT_MS = 15_000;
 /** Pacing/retry headroom added to the per-attempt budget. */
-export const TX_LANDING_READ_PACING_BUDGET_MS = 5_000;
+const TX_LANDING_READ_PACING_BUDGET_MS = 5_000;
 /** Ceiling: stays under the landing loop's own maxWaitMs (60s). */
-export const TX_LANDING_READ_CEILING_MS = 55_000;
+const TX_LANDING_READ_CEILING_MS = 55_000;
 
 /**
  * Outer bound for one landing read over an `endpointCount`-leg RPC pool:
@@ -159,3 +161,64 @@ export function buildLandingPorts(
     },
   };
 }
+
+/**
+ * Map one landing outcome onto the adapter's confirmation contract. Only
+ * `landed` succeeds; `expired` and `unknown` are DIFFERENT failures because an
+ * `unknown` transaction may still land (callers must never resubmit it), so it
+ * is a typed `TxUnresolvedError` carrying the signature rather than a generic
+ * Error a caller could mistake for a retryable rejection.
+ * Exported so the wiring tests can pin the terminal-outcome mapping.
+ */
+export function landingOutcomeToConfirmation(
+  signature: string,
+  outcome: TxLandingOutcome,
+): Effect.Effect<{ readonly value: { readonly err: unknown } }, Error> {
+  switch (outcome.status) {
+    case "landed":
+      return Effect.succeed({ value: { err: null } });
+    case "failed":
+      return Effect.fail(new Error(outcome.error));
+    case "expired":
+      return Effect.fail(
+        new Error(
+          `Transaction ${signature} expired without landing (block height ${outcome.blockHeight ?? "unknown"})`,
+        ),
+      );
+    case "unknown":
+      return Effect.fail(
+        new TxUnresolvedError({
+          message: `Transaction ${signature} unresolved — it may still land; do not resubmit a replacement`,
+          signature,
+        }),
+      );
+  }
+}
+
+/**
+ * Upgrade a post-submission confirmation failure to the typed unresolved error
+ * so callers persist "may still land" instead of retrying. The transaction was
+ * ALREADY broadcast when this runs, so only proven outcomes stay definite:
+ * `expired` is a proven non-landing and `execution_failed` is a proven on-chain
+ * failure. A timeout OR any confirmation read/transport failure
+ * (`getSignatureStatuses` / `getBlockHeight` blew up) cannot prove
+ * non-execution, so it becomes `TxUnresolvedError` carrying the signature.
+ * Exported so the regression tests can pin the classification directly.
+ */
+export function unresolvedOnConfirmFailure(signature: string, err: Error): Error {
+  if (err instanceof TxUnresolvedError) return err;
+  if (err instanceof TxConfirmError) {
+    if (err.reason === "expired" || err.reason === "execution_failed") return err;
+    return new TxUnresolvedError({
+      message: err.message,
+      signature,
+      cause: err,
+    });
+  }
+  return new TxUnresolvedError({
+    message: underlyingErrorMessage(err),
+    signature,
+    cause: err,
+  });
+}
+

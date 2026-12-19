@@ -2124,7 +2124,7 @@ export function parsePctList(
  * Blank entries are dropped; an empty list means "no strict lanes" (the
  * default, fail-open posture).
  */
-export function parseLaneList(raw: string): ReadonlyArray<string> {
+function parseLaneList(raw: string): ReadonlyArray<string> {
   const lanes = raw
     .split(",")
     .map((entry) => entry.trim().toLowerCase())

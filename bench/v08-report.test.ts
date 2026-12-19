@@ -25,12 +25,9 @@ import { Effect } from "effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { PoolSnapshot } from "../engine/types.js";
-import {
-  buildReportAnalytics,
-  binPriceFromSnapshot,
-  REPORT_CLOSE_PRICE_MAX_GAP_MS,
-  type ReportAnalytics,
-} from "../engine/report-analytics.js";
+import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";
+import { binPriceFromSnapshot } from "../engine/cycle/position-mark.js";
+import { REPORT_CLOSE_PRICE_MAX_GAP_MS } from "../engine/report-limits.js";
 import { formatReportText } from "../cli/report.js";
 import { formatHistoryCharts } from "../cli/portfolio.js";
 import { makeBinArray, makePosition } from "./helpers.js";

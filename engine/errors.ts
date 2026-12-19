@@ -160,3 +160,34 @@ export function underlyingErrorMessage<T>(err: T): string {
   if (deepest !== null) return deepest;
   return err instanceof Error ? err.message : String(err);
 }
+
+/**
+ * Find a `PositionEnterError` through adapter/Effect error wrappers.
+ *
+ * The production adapter may surface the structural ENTER outcome inside an
+ * `AdapterError` (or an Effect `UnknownException`), so checking only the outer
+ * error would send an ambiguous funded ENTER down the definite-failure path
+ * (rollback + retry → duplicate entry). Walk the `cause` chain; a cycle is
+ * guarded by `seen`.
+ */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- error boundary: adapter/Effect failures arrive as arbitrary wrapped values (AdapterError, UnknownException, plain Errors), each checked structurally below.
+export function positionEnterErrorFrom(err: unknown): PositionEnterError | null {
+  let current: unknown = err;
+  const seen = new Set<unknown>();
+  while (
+    current !== null &&
+    current !== undefined &&
+    current instanceof Object &&
+    !seen.has(current)
+  ) {
+    seen.add(current);
+    if (current instanceof PositionEnterError) return current;
+    if (!("cause" in current)) {
+      current = undefined;
+      continue;
+    }
+    // SAFETY: the `in` guard above proves this object carries a `cause` member.
+    current = (current as { readonly cause: unknown }).cause;
+  }
+  return null;
+}

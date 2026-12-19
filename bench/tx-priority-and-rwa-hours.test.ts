@@ -19,9 +19,9 @@ import { BN } from "@coral-xyz/anchor";
 import bs58 from "bs58";
 import {
   appendJitoDontFrontAccount,
-  buildCappedPriorityFeeInstructions,
-  DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
   JITO_DONTFRONT_PUBKEY,
+  selectedPriorityFeeInstruction,
+  type PriorityFeeSelection,
 } from "../engine/tx-priority.js";
 import {
   evaluateRwaMarketHoursGate,
@@ -49,72 +49,55 @@ import { unsupportedDlmmMethods } from "./dlmm-test-double.js";
 
 // ─── Pure hard-capped priority fees ──────────────────────────────────────────
 
+const MAX_PRIORITY_FEE_LAMPORTS = 100_000;
+
+function feeSelection(overrides: Partial<PriorityFeeSelection> = {}): PriorityFeeSelection {
+  return {
+    dynamicMicroLamports: null,
+    microLamports: 0,
+    exitMicroLamports: 0,
+    maxFeeLamports: MAX_PRIORITY_FEE_LAMPORTS,
+    ...overrides,
+  };
+}
+
+/** Decoded price of the one instruction the shared selector returns. */
+function selectedPrice(
+  computeUnitLimit: number,
+  overrides: Partial<PriorityFeeSelection> = {},
+): number | null {
+  const instruction = selectedPriorityFeeInstruction(computeUnitLimit, feeSelection(overrides));
+  if (instruction === undefined) return null;
+  return Number(ComputeBudgetInstruction.decodeSetComputeUnitPrice(instruction).microLamports);
+}
+
 describe("tx-priority hard-capped priority fees", () => {
-  it("adds zero instructions when priority fees are disabled (default inert)", () => {
+  it("adds no instruction when priority fees are disabled (default inert)", () => {
+    expect(selectedPriorityFeeInstruction(200_000, feeSelection())).toBeUndefined();
     expect(
-      buildCappedPriorityFeeInstructions({
-        computeUnitLimit: 200_000,
-        microLamports: 0,
-        maxFeeLamports: DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
-      }),
-    ).toEqual([]);
-    expect(
-      buildCappedPriorityFeeInstructions({
-        computeUnitLimit: 200_000,
-        microLamports: 0,
-        maxFeeLamports: 100_000,
-        isExit: true,
-        exitMicroLamports: 0,
-      }),
-    ).toEqual([]);
+      selectedPriorityFeeInstruction(200_000, feeSelection({ isExit: true, exitMicroLamports: 0 })),
+    ).toBeUndefined();
   });
 
   it("clamps an absurdly huge microLamports request to the hard lamport cap", () => {
     const computeUnitLimit = 200_000;
-    const maxFeeLamports = DEFAULT_MAX_PRIORITY_FEE_LAMPORTS;
-    const instructions = buildCappedPriorityFeeInstructions({
-      computeUnitLimit,
-      microLamports: Number.MAX_SAFE_INTEGER,
-      maxFeeLamports,
-    });
-    expect(instructions).toHaveLength(1);
-    const decoded = ComputeBudgetInstruction.decodeSetComputeUnitPrice(instructions[0]!);
-    const price = Number(decoded.microLamports);
-    expect(price).toBeGreaterThan(0);
-    expect((computeUnitLimit * price) / 1_000_000).toBeLessThanOrEqual(maxFeeLamports);
+    const price = selectedPrice(computeUnitLimit, { microLamports: Number.MAX_SAFE_INTEGER });
+    expect(price).not.toBeNull();
+    expect(price!).toBeGreaterThan(0);
+    expect((computeUnitLimit * price!) / 1_000_000).toBeLessThanOrEqual(MAX_PRIORITY_FEE_LAMPORTS);
     // 100000 lamports * 1e6 / 200000 CU = 500000 micro-lamports/CU.
     expect(price).toBe(500_000);
   });
 
   it("uses exitMicroLamports for exits and falls back to the general price otherwise", () => {
-    const exitOnly = buildCappedPriorityFeeInstructions({
-      computeUnitLimit: 100_000,
-      microLamports: 0,
-      maxFeeLamports: 100_000,
-      isExit: true,
-      exitMicroLamports: 50_000,
-    });
-    expect(exitOnly).toHaveLength(1);
     expect(
-      Number(ComputeBudgetInstruction.decodeSetComputeUnitPrice(exitOnly[0]!).microLamports),
+      selectedPrice(100_000, { isExit: true, exitMicroLamports: 50_000 }),
     ).toBe(50_000);
-    const nonExit = buildCappedPriorityFeeInstructions({
-      computeUnitLimit: 100_000,
-      microLamports: 0,
-      maxFeeLamports: 100_000,
-      isExit: false,
-      exitMicroLamports: 50_000,
-    });
-    expect(nonExit).toEqual([]);
-    const fallback = buildCappedPriorityFeeInstructions({
-      computeUnitLimit: 100_000,
-      microLamports: 25_000,
-      maxFeeLamports: 100_000,
-      isExit: true,
-      exitMicroLamports: 0,
-    });
     expect(
-      Number(ComputeBudgetInstruction.decodeSetComputeUnitPrice(fallback[0]!).microLamports),
+      selectedPrice(100_000, { isExit: false, exitMicroLamports: 50_000 }),
+    ).toBeNull();
+    expect(
+      selectedPrice(100_000, { isExit: true, exitMicroLamports: 0, microLamports: 25_000 }),
     ).toBe(25_000);
   });
 
@@ -125,26 +108,20 @@ describe("tx-priority hard-capped priority fees", () => {
         fc.integer({ min: 0, max: Number.MAX_SAFE_INTEGER }),
         fc.integer({ min: 1, max: 1_000_000_000 }),
         (computeUnitLimit, microLamports, maxFeeLamports) => {
-          const instructions = buildCappedPriorityFeeInstructions({
-            computeUnitLimit,
-            microLamports,
-            maxFeeLamports,
-          });
+          const price = selectedPrice(computeUnitLimit, { microLamports, maxFeeLamports });
           if (microLamports === 0) {
-            expect(instructions).toEqual([]);
+            expect(price).toBeNull();
             return;
           }
           const maxAllowed = Math.floor((maxFeeLamports * 1_000_000) / computeUnitLimit);
           if (maxAllowed === 0) {
-            expect(instructions).toEqual([]);
+            expect(price).toBeNull();
             return;
           }
-          expect(instructions).toHaveLength(1);
-          const decoded = ComputeBudgetInstruction.decodeSetComputeUnitPrice(instructions[0]!);
-          const price = Number(decoded.microLamports);
-          expect(price).toBeGreaterThan(0);
-          expect(price).toBeLessThanOrEqual(microLamports);
-          expect((computeUnitLimit * price) / 1_000_000).toBeLessThanOrEqual(maxFeeLamports);
+          expect(price).not.toBeNull();
+          expect(price!).toBeGreaterThan(0);
+          expect(price!).toBeLessThanOrEqual(microLamports);
+          expect((computeUnitLimit * price!) / 1_000_000).toBeLessThanOrEqual(maxFeeLamports);
         },
       ),
       { numRuns: 500 },
