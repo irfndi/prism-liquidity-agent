@@ -25,6 +25,10 @@ import {
   MAX_FEE_IL_RATIO,
   laneCapAllows,
   weightedEntryScore,
+  resolveRangeHalfWidth,
+  baselineHalfWidthForBinStep,
+  ADAPTIVE_RANGE_REFERENCE_STDDEV,
+  MAX_SINGLE_POSITION_WIDTH_BINS,
 } from "../engine/strategy-service.js";
 import {
   isTaExhausted,
@@ -35,10 +39,16 @@ import {
   taExhaustionVote,
   TA_EXHAUSTION_DEFAULT_POLICY,
 } from "../engine/ta-exhaustion.js";
-import { paperCloseCostsUsd, stableDailyFeesUsd } from "../engine/fee-capture.js";
+import {
+  compoundAllocationHeadroomUsd,
+  paperCloseCostsUsd,
+  resolveCompoundTargetUsd,
+  stableDailyFeesUsd,
+} from "../engine/fee-capture.js";
 import { USDC_MINT } from "../engine/constants.js";
 import {
   computeNetRealizedPnlUsd,
+  computeTimeInRangePct,
   hasMeasuredEntryOverhead,
   scaleEntryLegsToAnchor,
 } from "../engine/pnl.js";
@@ -84,7 +94,7 @@ import {
   yieldRegressionFires,
 } from "../engine/hold-policy.js";
 import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
-import { trackPositionPeak } from "../ops/backtest.js";
+import { rebaseAfterEconomicRebalance, trackPositionPeak } from "../ops/backtest.js";
 import {
   hasMeasuredFees,
   hasMeasuredVolume,
@@ -126,6 +136,7 @@ import {
 import type { RiskContext, RiskResult } from "../engine/services.js";
 import {
   ENTRY_SIZE_FLOOR_USD,
+  computeSlotAwareEntrySizeUsd,
   dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
   isBelowMinTicket,
@@ -138,6 +149,28 @@ import {
   settlementQuoteShortfallPct,
 } from "../engine/autonomous-runtime.js";
 import { computeCooldownForExit, nextOorExitCount } from "../engine/cooldown.js";
+import { cappedPriorityFeeMicroLamports } from "../engine/tx-priority.js";
+import {
+  decomposePnl,
+  pnlDecompositionInvariantHolds,
+  sumPnlDecompositions,
+} from "../engine/execution-reality.js";
+import { screenToken2022Mint } from "../engine/token2022-screen.js";
+import {
+  EXTENSION_TYPE_NUMBERS,
+  defaultAccountStateData,
+  mintCloseAuthorityData,
+  nonTransferableData,
+  pausableConfigData,
+  permanentDelegateData,
+  plainMintHeader,
+  token2022MintBytes,
+  transferFeeConfigData,
+  transferHookData,
+  zeroExtensionData,
+} from "./token2022-mint-fixtures.js";
+import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
+import { PublicKey } from "@solana/web3.js";
 import { computeExitImpactPct, exceedsExitImpactPct } from "../engine/exit-impact.js";
 import {
   FALLING_KNIFE_DROP_PCT,
@@ -4763,5 +4796,574 @@ describeIf("lean parity #490/#491 merged invariants", () => {
       expect(lean).toBeLessThanOrEqual(1000);
       if (!a.configuredPositive) expect(lean).toBeGreaterThanOrEqual(100);
     }
+  });
+});
+
+interface Token2022DecodedEntry {
+  readonly kind: number;
+  readonly configUnsafe: boolean;
+}
+
+/** Decoded payload condition of a TLV entry, read from the raw bytes the
+ * fixture builder wrote (DefaultAccountState != Initialized, PausableConfig
+ * paused/authority, TransferFeeConfig charging or holding a live authority). */
+const TOKEN2022_UNSAFE_PAYLOAD_READERS = new Map<number, (data: Buffer) => boolean>([
+  [
+    EXTENSION_TYPE_NUMBERS.DefaultAccountState,
+    (data: Buffer) => data.length < 1 || data.readUInt8(0) !== 1,
+  ],
+  [
+    EXTENSION_TYPE_NUMBERS.PausableConfig,
+    (data: Buffer) =>
+      data.length < 33 || data.subarray(0, 32).some((b) => b !== 0) || data.readUInt8(32) !== 0,
+  ],
+  [
+    EXTENSION_TYPE_NUMBERS.TransferFeeConfig,
+    (data: Buffer) => {
+      if (data.length < 108) return true;
+      const authorityLive = data.subarray(0, 32).some((b) => b !== 0);
+      return (
+        authorityLive ||
+        data.readUInt16LE(88) > 0 ||
+        data.readUInt16LE(106) > 0 ||
+        data.readBigUInt64LE(80) > 0n ||
+        data.readBigUInt64LE(98) > 0n
+      );
+    },
+  ],
+]);
+
+function token2022ConfigUnsafe(kind: number, data: Buffer): boolean {
+  return TOKEN2022_UNSAFE_PAYLOAD_READERS.get(kind)?.(data) ?? false;
+}
+
+/** Walk the raw TLV section (82-byte header + padding + account type = 166). */
+function decodeToken2022Entries(bytes: Buffer): Token2022DecodedEntry[] {
+  const tlv = bytes.subarray(166);
+  const entries: Token2022DecodedEntry[] = [];
+  let offset = 0;
+  while (offset + 4 <= tlv.length) {
+    const kind = tlv.readUInt16LE(offset);
+    const length = tlv.readUInt16LE(offset + 2);
+    if (kind === 0 && length === 0) {
+      offset += 4;
+      continue;
+    }
+    const data = tlv.subarray(offset + 4, offset + 4 + length);
+    entries.push({ kind, configUnsafe: token2022ConfigUnsafe(kind, data) });
+    offset += 4 + length;
+  }
+  return entries;
+}
+
+// ── Wave 3/4 merged financial & safety invariants (#504/#506/#509/#511/#514) ──
+// Each vector drives the real exported TS helper beside the Lean kernel in
+// native/lean/PrismFormal/Kernels.lean; universal laws live in Laws.lean.
+describeIf("lean parity wave3/wave4 financial & safety invariants", () => {
+  const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
+  const cents = (value: number): string => `${Math.round(value * 100)}n`;
+
+  it("time_in_range_bps matches computeTimeInRangePct (bounds + monotonicity)", () => {
+    const DAY = 86_400_000;
+    const now = 100 * DAY;
+    const cases: ReadonlyArray<{ age: number; oorSince: number | null }> = [
+      { age: 0, oorSince: null },
+      { age: 10 * DAY, oorSince: null },
+      { age: 10 * DAY, oorSince: now - 5 * DAY },
+      { age: 10 * DAY, oorSince: now - (10 * DAY) / 4 },
+      { age: 10 * DAY, oorSince: now - 2 * DAY },
+      { age: 10 * DAY, oorSince: now + 5 * DAY },
+      { age: 10 * DAY, oorSince: 0 },
+      { age: 3 * DAY, oorSince: now - DAY },
+    ];
+    for (const c of cases) {
+      const ts = computeTimeInRangePct(c.age, c.oorSince, now);
+      const oor = c.oorSince === null ? 0 : Math.max(0, now - c.oorSince);
+      const leanText = runLeanText(
+        `K.time_in_range_bps(${Math.round(c.age)}n, ${Math.round(oor)}n)`,
+      );
+      if (ts === null) {
+        expect(leanText).toBe("none");
+        continue;
+      }
+      const lean = Number(leanText);
+      // The kernel floors the ratio while TS rounds the float to hundredths.
+      expect(Math.abs(lean - Math.round(ts * 100))).toBeLessThanOrEqual(1);
+      expect(lean).toBeGreaterThanOrEqual(0);
+      expect(lean).toBeLessThanOrEqual(10000);
+      if (c.oorSince === null) expect(lean).toBe(10000);
+      if (oor >= c.age) expect(lean).toBe(0);
+    }
+    // Monotonicity in in-range duration: a shorter OOR stint never reads lower.
+    const age = 1000;
+    const pcts = [1000, 900, 500, 250, 0].map((oor) =>
+      Number(runLeanText(`K.time_in_range_bps(${age}n, ${oor}n)`)),
+    );
+    for (let i = 1; i < pcts.length; i += 1) {
+      expect(pcts[i]).toBeGreaterThanOrEqual(pcts[i - 1] ?? 0);
+    }
+    expect(pcts.at(-1)).toBe(10000);
+    expect(computeTimeInRangePct(age, now - 250, now)).toBeCloseTo(75, 6);
+  });
+
+  it("range_half_width_bins matches resolveRangeHalfWidth under the 70-bin ceiling", () => {
+    const cases = [
+      { binStep: 4, configured: 0, adaptive: false, vol: 0, maxFull: 200 },
+      { binStep: 10, configured: 0, adaptive: false, vol: 0, maxFull: 200 },
+      { binStep: 200, configured: 0, adaptive: true, vol: 2, maxFull: 200 },
+      { binStep: 10, configured: 20, adaptive: true, vol: 4, maxFull: 200 },
+      { binStep: 10, configured: 20, adaptive: true, vol: 0.5, maxFull: 200 },
+      { binStep: 4, configured: 30, adaptive: true, vol: 0.5, maxFull: 200 },
+      { binStep: 200, configured: 0, adaptive: false, vol: 0, maxFull: 10 },
+      { binStep: 200, configured: 0, adaptive: false, vol: 0, maxFull: 1000 },
+      { binStep: 125, configured: 0, adaptive: true, vol: 100, maxFull: 1000 },
+      { binStep: 1, configured: 25, adaptive: true, vol: 1, maxFull: 200 },
+    ] as const;
+    for (const c of cases) {
+      const ts = resolveRangeHalfWidth({
+        binStep: c.binStep,
+        configuredBaseHalfWidth: c.configured,
+        adaptiveEnabled: c.adaptive,
+        volatilityStddev: c.vol,
+        maxFullRangeBins: c.maxFull,
+      });
+      const base = c.configured > 0 ? c.configured : baselineHalfWidthForBinStep(c.binStep);
+      const lean = Number(
+        runLeanText(
+          `K.range_half_width_bins(${base}n, ${Math.round(c.vol * 1000)}n, ${Math.round(ADAPTIVE_RANGE_REFERENCE_STDDEV * 1000)}n, ${c.maxFull}n, 0n)`,
+        ),
+      );
+      expect(lean).toBe(ts);
+      // The 70-bin single-position ceiling: width 2h+1 tops out at 69 bins.
+      expect(ts).toBeLessThanOrEqual(34);
+      expect(2 * ts + 1).toBeLessThanOrEqual(MAX_SINGLE_POSITION_WIDTH_BINS - 1);
+      expect(Number(runLeanNat(`K.range_total_width_bins(${lean}n)`))).toBe(2 * lean + 1);
+    }
+    expect(Number(runLeanNat("K.max_single_position_half_width()"))).toBe(34);
+    expect(Number(runLeanNat("K.max_single_position_width_bins()"))).toBe(
+      MAX_SINGLE_POSITION_WIDTH_BINS,
+    );
+  });
+
+  it("slot_aware_size_c matches computeSlotAwareEntrySizeUsd within its caps", () => {
+    const cases: ReadonlyArray<{
+      readonly wallet: number;
+      readonly gas: number;
+      readonly slots: number;
+      readonly ticket: number;
+      readonly maxEntry: number;
+      readonly poolCap: number | null;
+      readonly tvlCap: number | null;
+    }> = [
+      { wallet: 120, gas: 0, slots: 3, ticket: 25, maxEntry: 500, poolCap: null, tvlCap: null },
+      { wallet: 60, gas: 0, slots: 3, ticket: 25, maxEntry: 500, poolCap: null, tvlCap: null },
+      { wallet: 90, gas: 0, slots: 4, ticket: 25, maxEntry: 500, poolCap: null, tvlCap: null },
+      { wallet: 24, gas: 0, slots: 3, ticket: 25, maxEntry: 500, poolCap: null, tvlCap: null },
+      { wallet: 120, gas: 20, slots: 3, ticket: 25, maxEntry: 500, poolCap: null, tvlCap: null },
+      { wallet: 500, gas: 0, slots: 5, ticket: 10, maxEntry: 50, poolCap: null, tvlCap: null },
+      { wallet: 500, gas: 0, slots: 5, ticket: 10, maxEntry: 50, poolCap: null, tvlCap: 20 },
+      { wallet: 110, gas: 0, slots: 3, ticket: 25, maxEntry: 500, poolCap: 36, tvlCap: null },
+      { wallet: 1000, gas: 0, slots: 4, ticket: 25, maxEntry: 200, poolCap: 100, tvlCap: null },
+    ];
+    for (const c of cases) {
+      const ts = computeSlotAwareEntrySizeUsd({
+        walletBalanceUsd: c.wallet,
+        gasReserveUsd: c.gas,
+        remainingSlots: c.slots,
+        minTicketUsd: c.ticket,
+        maxEntryUsd: c.maxEntry,
+        maxPoolAllocationUsd: c.poolCap,
+        tvlCapUsd: c.tvlCap,
+      });
+      // Unbounded pool/TVL caps project onto the entry ceiling (min is exact).
+      const bounded = [c.poolCap, c.tvlCap].filter((v): v is number => v !== null);
+      const cap = bounded.length > 0 ? Math.min(...bounded) : c.maxEntry;
+      const spendable = Math.max(0, c.wallet - c.gas);
+      const lean = Number(
+        runLeanNat(
+          `K.slot_aware_size_c(${Math.round(c.wallet * 100)}n, ${Math.round(c.gas * 100)}n, ${c.slots}n, ${Math.round(c.ticket * 100)}n, ${Math.round(cap * 100)}n, ${Math.round(c.maxEntry * 100)}n)`,
+        ),
+      );
+      // TS keeps the float slot budget; the kernel floors it to cents.
+      expect(Math.abs(lean - Math.round(ts * 100))).toBeLessThanOrEqual(1);
+      expect(lean).toBeGreaterThanOrEqual(0);
+      expect(lean).toBeLessThanOrEqual(Math.round(c.maxEntry * 100));
+      expect(lean).toBeLessThanOrEqual(Math.round(cap * 100));
+      expect(lean).toBeLessThanOrEqual(Math.round(spendable * 100));
+      if (c.wallet < c.ticket) expect(lean).toBe(0);
+    }
+  });
+
+  it("priority_fee_micro_lamports never exceeds the configured lamport cap", () => {
+    const cases = [
+      { cu: 200_000, max: 100_000, requested: 1_000 },
+      { cu: 1_400_000, max: 100_000, requested: 10_000_000 },
+      { cu: 200_000, max: 100_000, requested: 10_000_000 },
+      { cu: 200_000, max: 100_000, requested: 0 },
+      { cu: 0, max: 100_000, requested: 1_000 },
+      { cu: 200_000, max: 0, requested: 1_000 },
+      { cu: 1_000_000, max: 1, requested: 5 },
+      { cu: 5, max: 1_000_000_000, requested: 1 },
+      { cu: 100_000, max: 100_000, requested: 4_000 },
+    ] as const;
+    for (const c of cases) {
+      const ts = Number(
+        cappedPriorityFeeMicroLamports({
+          computeUnitLimit: c.cu,
+          microLamports: c.requested,
+          maxFeeLamports: c.max,
+        }),
+      );
+      const lean = Number(
+        runLeanNat(`K.priority_fee_micro_lamports(${c.cu}n, ${c.max}n, ${c.requested}n)`),
+      );
+      expect(lean).toBe(ts);
+      expect(lean).toBeLessThanOrEqual(c.requested);
+      // Hard cap: the implied worst-case transaction fee never exceeds maxFee.
+      const worstLamports = Number(runLeanNat(`K.priority_fee_lamports(${c.cu}n, ${lean}n)`));
+      expect(BigInt(worstLamports)).toBeLessThanOrEqual(BigInt(c.max));
+      expect((BigInt(lean) * BigInt(c.cu)) / 1_000_000n).toBeLessThanOrEqual(BigInt(c.max));
+      if (c.requested === 0 || c.cu === 0 || c.max === 0) expect(lean).toBe(0);
+    }
+    // A priority estimate far above the cap clamps, never overshoots.
+    expect(Number(runLeanNat("K.priority_fee_lamports(1400000n, 71428n)"))).toBe(99_999);
+  });
+
+  it("compound headroom/target never exceed the per-pool allocation cap", () => {
+    const cases = [
+      { portfolio: 1000, pct: 0.4, exposure: 100 },
+      { portfolio: 1000, pct: 0.4, exposure: 400 },
+      { portfolio: 1000, pct: 0.4, exposure: 5000 },
+      { portfolio: 0, pct: 0.4, exposure: 0 },
+      { portfolio: 1000, pct: 0, exposure: 100 },
+      { portfolio: 1000, pct: 0.25, exposure: -5 },
+      { portfolio: 250, pct: 0.2, exposure: 0 },
+    ] as const;
+    for (const c of cases) {
+      const ts = compoundAllocationHeadroomUsd({
+        portfolioValueUsd: c.portfolio,
+        maxPerPoolAllocationPct: c.pct,
+        poolExposureUsd: c.exposure,
+      });
+      const guardsOk = c.portfolio > 0 && c.pct > 0;
+      const lean = Number(
+        runLeanNat(
+          `K.compound_headroom_c(${boolLit(guardsOk)}, ${cents(c.portfolio)}, ${Math.round(c.pct * 10_000)}n, ${cents(Math.max(0, c.exposure))})`,
+        ),
+      );
+      expect(lean).toBe(Math.round(ts * 100));
+      const capCents = (Math.round(c.portfolio * 100) * Math.round(c.pct * 10_000)) / 10_000;
+      expect(BigInt(lean)).toBeLessThanOrEqual(BigInt(Math.round(capCents)));
+    }
+    const feeCases = [
+      [5, 3],
+      [3, 5],
+      [0, 5],
+      [5, 0],
+      [2.5, 10],
+    ] as const;
+    for (const [fees, headroom] of feeCases) {
+      const ts = resolveCompoundTargetUsd({ netFeesUsd: fees, headroomUsd: headroom });
+      const lean = Number(runLeanNat(`K.compound_target_c(${cents(fees)}, ${cents(headroom)})`));
+      expect(lean).toBe(Math.round(ts * 100));
+      expect(lean).toBeLessThanOrEqual(Math.round(headroom * 100));
+      expect(lean).toBeLessThanOrEqual(Math.round(fees * 100));
+    }
+    // A top-up derived from the headroom never breaches the cap.
+    expect(Number(runLeanNat("K.compound_target_c(5000n, 3000n)"))).toBe(3000);
+  });
+
+  it("liquid_fee_cash_c conserves claimed fees without double-crediting compounds", () => {
+    // TS mirror of the private paperLiquidFeesUsd (engine/program.ts):
+    // max(0, cumulativeFeesClaimedUsd - paperCompoundedFeesUsd).
+    const tsLiquid = (claimed: number, compounded: number): number =>
+      Math.max(claimed - compounded, 0);
+    const cases = [
+      [10, 0],
+      [10, 4],
+      [10, 10],
+      [10, 15],
+      [0, 0],
+      [0, 5],
+      [2.5, 0.5],
+    ] as const;
+    for (const [claimed, compounded] of cases) {
+      const lean = Number(
+        runLeanNat(`K.liquid_fee_cash_c(${cents(claimed)}, ${cents(compounded)})`),
+      );
+      expect(lean).toBe(Math.round(tsLiquid(claimed, compounded) * 100));
+      // Conservation: liquid cash + the capped compounded share == claimed.
+      expect(lean + Math.round(Math.min(compounded, claimed) * 100)).toBe(
+        Math.round(claimed * 100),
+      );
+    }
+    expect(Number(runLeanNat("K.liquid_fee_cash_c(1000n, 1000n)"))).toBe(0);
+    expect(Number(runLeanNat("K.liquid_fee_cash_c(500n, 900n)"))).toBe(0);
+  });
+
+  it("decompose_net_c matches decomposePnl's 4-part invariant", () => {
+    const vectors = [
+      { gross: 12, il: -4, slippage: 1.5, gas: 0.5 },
+      { gross: 0, il: 0, slippage: 0, gas: 0 },
+      { gross: 100, il: -250, slippage: 3.25, gas: 1.75 },
+      { gross: 7.77, il: 2.23, slippage: 0, gas: 0 },
+      { gross: 0.5, il: -0.25, slippage: 0.1, gas: 0.05 },
+    ] as const;
+    for (const v of vectors) {
+      const ts = decomposePnl({
+        grossFeesUsd: v.gross,
+        ilAndLvrUsd: v.il,
+        slippageAndShortfallUsd: v.slippage,
+        gasAndRentUsd: v.gas,
+      });
+      expect(pnlDecompositionInvariantHolds(ts)).toBe(true);
+      const lean = Number(
+        runLeanText(
+          `K.decompose_net_c(${cents(v.gross)}, ${cents(v.il)}, ${cents(v.slippage)}, ${cents(v.gas)})`,
+        ),
+      );
+      expect(lean).toBe(Math.round(ts.netPnlUsd * 100));
+      expect(lean).toBe(Math.round((v.gross + v.il - v.slippage - v.gas) * 100));
+    }
+    // Componentwise additivity, mirroring sumPnlDecompositions.
+    const a = { gross: 3, il: -1, slippage: 0.25, gas: 0.5 };
+    const b = { gross: 2, il: -0.5, slippage: 0.75, gas: 0.25 };
+    const summed = sumPnlDecompositions([
+      decomposePnl({
+        grossFeesUsd: a.gross,
+        ilAndLvrUsd: a.il,
+        slippageAndShortfallUsd: a.slippage,
+        gasAndRentUsd: a.gas,
+      }),
+      decomposePnl({
+        grossFeesUsd: b.gross,
+        ilAndLvrUsd: b.il,
+        slippageAndShortfallUsd: b.slippage,
+        gasAndRentUsd: b.gas,
+      }),
+    ]);
+    const leanSum = Number(
+      runLeanText(
+        `K.decompose_net_c(${cents(a.gross + b.gross)}, ${cents(a.il + b.il)}, ${cents(a.slippage + b.slippage)}, ${cents(a.gas + b.gas)})`,
+      ),
+    );
+    expect(leanSum).toBe(Math.round(summed.netPnlUsd * 100));
+    const partsSum =
+      Number(
+        runLeanText(
+          `K.decompose_net_c(${cents(a.gross)}, ${cents(a.il)}, ${cents(a.slippage)}, ${cents(a.gas)})`,
+        ),
+      ) +
+      Number(
+        runLeanText(
+          `K.decompose_net_c(${cents(b.gross)}, ${cents(b.il)}, ${cents(b.slippage)}, ${cents(b.gas)})`,
+        ),
+      );
+    expect(leanSum).toBe(partsSum);
+  });
+
+  it("B1 rebalance rebase conserves equity and never mints capital", () => {
+    const vectors = [
+      { size: 1000, lp: 900, cost: 1 },
+      { size: 900, lp: 900, cost: 0.5 },
+      { size: 500, lp: 700, cost: 0.25 },
+      { size: 1000, lp: 100, cost: 2 },
+      { size: 1000, lp: 0, cost: 5 },
+    ] as const;
+    let pre = 10_000;
+    for (const v of vectors) {
+      const ts = rebaseAfterEconomicRebalance({
+        positionSizeUsd: v.size,
+        lpValueUsd: v.lp,
+        costUsd: v.cost,
+      });
+      const leanNew = Number(
+        runLeanNat(`K.rebalance_new_size_c(${cents(v.lp)}, ${cents(v.cost)})`),
+      );
+      const leanDelta = Number(
+        runLeanText(
+          `K.rebalance_equity_delta_c(${cents(v.size)}, ${cents(v.lp)}, ${cents(v.cost)})`,
+        ),
+      );
+      const leanPost = Number(
+        runLeanText(
+          `K.rebalance_post_equity_c(${cents(pre)}, ${cents(v.size)}, ${cents(v.lp)}, ${cents(v.cost)})`,
+        ),
+      );
+      expect(leanNew).toBe(Math.round(ts.newPositionSizeUsd * 100));
+      expect(leanDelta).toBe(Math.round(ts.equityDeltaUsd * 100));
+      expect(leanPost).toBe(Math.round((pre + ts.equityDeltaUsd) * 100));
+      // B1: postEquity = preEquity + markDelta − cost ≤ preEquity + markDelta.
+      expect(leanPost).toBeLessThanOrEqual(
+        Math.round(pre * 100) + Math.round(ts.markDeltaUsd * 100),
+      );
+      if (v.lp <= v.size) expect(leanPost).toBeLessThanOrEqual(Math.round(pre * 100));
+      if (v.lp === v.size) expect(leanDelta).toBe(-Math.round(v.cost * 100));
+      pre += ts.equityDeltaUsd;
+    }
+    // Two consecutive −10% rebalances compound the loss instead of erasing it.
+    expect(Number(runLeanText("K.rebalance_post_equity_c(989950n, 89950n, 80910n, 45n)"))).toBe(
+      980865,
+    );
+  });
+
+  it("token2022 screen rejects every forbidden extension (fail-closed)", () => {
+    const owner = TOKEN_2022_PROGRAM_ID;
+    const authority = new PublicKey(Uint8Array.from({ length: 32 }, () => 8));
+    const fixtures: ReadonlyArray<{
+      readonly name: string;
+      readonly bytes: Buffer;
+      readonly forbidden: boolean;
+      readonly feeConfigOptIn?: boolean;
+    }> = [
+      {
+        name: "PermanentDelegate",
+        bytes: token2022MintBytes([
+          {
+            type: EXTENSION_TYPE_NUMBERS.PermanentDelegate,
+            data: permanentDelegateData(PublicKey.default),
+          },
+        ]),
+        forbidden: true,
+      },
+      {
+        name: "NonTransferable",
+        bytes: token2022MintBytes([
+          { type: EXTENSION_TYPE_NUMBERS.NonTransferable, data: nonTransferableData() },
+        ]),
+        forbidden: true,
+      },
+      {
+        name: "DefaultAccountState(Frozen)",
+        bytes: token2022MintBytes([
+          { type: EXTENSION_TYPE_NUMBERS.DefaultAccountState, data: defaultAccountStateData(2) },
+        ]),
+        forbidden: true,
+      },
+      {
+        name: "TransferHook",
+        bytes: token2022MintBytes([
+          {
+            type: EXTENSION_TYPE_NUMBERS.TransferHook,
+            data: transferHookData(PublicKey.default, PublicKey.default),
+          },
+        ]),
+        forbidden: true,
+      },
+      {
+        name: "PausableConfig(paused)",
+        bytes: token2022MintBytes([
+          {
+            type: EXTENSION_TYPE_NUMBERS.PausableConfig,
+            data: pausableConfigData(PublicKey.default, true),
+          },
+        ]),
+        forbidden: true,
+      },
+      {
+        name: "PausableConfig(authority)",
+        bytes: token2022MintBytes([
+          {
+            type: EXTENSION_TYPE_NUMBERS.PausableConfig,
+            data: pausableConfigData(authority, false),
+          },
+        ]),
+        forbidden: true,
+      },
+      {
+        name: "TransferFeeConfig(fee)",
+        bytes: token2022MintBytes([
+          {
+            type: EXTENSION_TYPE_NUMBERS.TransferFeeConfig,
+            data: transferFeeConfigData({ newerBps: 100, newerMaxFee: 1_000_000n }),
+          },
+        ]),
+        forbidden: true,
+        feeConfigOptIn: true,
+      },
+      {
+        name: "TransferFeeConfig(live authority)",
+        bytes: token2022MintBytes([
+          {
+            type: EXTENSION_TYPE_NUMBERS.TransferFeeConfig,
+            data: transferFeeConfigData({ configAuthority: authority }),
+          },
+        ]),
+        forbidden: true,
+        feeConfigOptIn: true,
+      },
+      {
+        name: "ConfidentialTransferMint",
+        bytes: token2022MintBytes([
+          {
+            type: EXTENSION_TYPE_NUMBERS.ConfidentialTransferMint,
+            data: zeroExtensionData(EXTENSION_TYPE_NUMBERS.ConfidentialTransferMint),
+          },
+        ]),
+        forbidden: true,
+      },
+      {
+        name: "MintCloseAuthority",
+        bytes: token2022MintBytes([
+          {
+            type: EXTENSION_TYPE_NUMBERS.MintCloseAuthority,
+            data: mintCloseAuthorityData(PublicKey.default),
+          },
+        ]),
+        forbidden: true,
+      },
+      {
+        name: "unknown TLV type",
+        bytes: token2022MintBytes([{ type: 99, data: Buffer.alloc(0) }]),
+        forbidden: true,
+      },
+      {
+        name: "benign DefaultAccountState(Initialized)",
+        bytes: token2022MintBytes([
+          { type: EXTENSION_TYPE_NUMBERS.DefaultAccountState, data: defaultAccountStateData(1) },
+        ]),
+        forbidden: false,
+      },
+      {
+        name: "benign TransferFeeConfig(no fee)",
+        bytes: token2022MintBytes([
+          { type: EXTENSION_TYPE_NUMBERS.TransferFeeConfig, data: transferFeeConfigData() },
+        ]),
+        forbidden: false,
+      },
+      { name: "benign empty stream", bytes: token2022MintBytes([]), forbidden: false },
+      { name: "benign bare header", bytes: plainMintHeader(), forbidden: false },
+    ];
+    const entryArgs = (entries: ReadonlyArray<{ kind: number; configUnsafe: boolean }>): string[] =>
+      entries.flatMap((e) => [`${e.kind}n`, boolLit(e.configUnsafe)]);
+    for (const f of fixtures) {
+      const ts = screenToken2022Mint({ owner, data: f.bytes });
+      expect(ts.decodable).toBe(true);
+      const entries = decodeToken2022Entries(f.bytes);
+      const baseArgs = [boolLit(false), ...entryArgs(entries)];
+      const leanRejects = runLeanBool(`K.token2022_tlv_rejects(${baseArgs.join(", ")})`);
+      const leanSafe = runLeanBool(
+        `K.token2022_screen_safe(${boolLit(true)}, ${baseArgs.join(", ")})`,
+      );
+      expect(leanRejects).toBe(!ts.safe);
+      expect(leanSafe).toBe(ts.safe);
+      if (f.forbidden) {
+        expect(ts.safe).toBe(false);
+        expect(leanRejects).toBe(true);
+      }
+      const allowArgs = [boolLit(true), ...entryArgs(entries)];
+      const tsAllow = screenToken2022Mint({
+        owner,
+        data: f.bytes,
+        options: { allowTransferFeeTokens: true },
+      });
+      expect(
+        runLeanBool(`K.token2022_screen_safe(${boolLit(true)}, ${allowArgs.join(", ")})`),
+      ).toBe(f.feeConfigOptIn === true ? true : tsAllow.safe);
+      if (f.feeConfigOptIn !== true) expect(tsAllow.safe).toBe(ts.safe);
+    }
+    // Undecodable raw accounts fail closed in both.
+    expect(screenToken2022Mint({ owner, data: Buffer.alloc(12) }).safe).toBe(false);
+    expect(runLeanBool("K.token2022_screen_safe(False{}, False{})")).toBe(false);
   });
 });

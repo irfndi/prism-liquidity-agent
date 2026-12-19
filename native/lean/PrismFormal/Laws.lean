@@ -2303,3 +2303,520 @@ theorem resolve_universe_page_size_concrete_floor : (resolve_universe_page_size 
 theorem resolve_universe_page_size_concrete_cap : (resolve_universe_page_size 500 false 0 1) = 1000 := by decide
 
 theorem resolve_universe_page_size_concrete_configured : (resolve_universe_page_size 30 true 250 7) = 250 := by decide
+
+/-! ## Wave 3 / Wave 4 merged invariants (#504 / #506 / #509 / #511 / #514)
+
+Universal laws over the kernels above: time-in-range bounds + monotonicity,
+the 70-bin single-position ceiling, slot-aware sizing bounds, the priority-fee
+hard cap, compound headroom/target caps, the paper liquid-fee conservation
+identity, the 4-part PnL decomposition identity, B1 equity conservation, and
+Token-2022 dangerous-extension rejection soundness (fail-closed). -/
+
+theorem time_in_range_zero_age : ∀ (oor : Nat), time_in_range_bps 0 oor = none := by
+  intro oor
+  rfl
+
+theorem time_in_range_bounded :
+    ∀ (age oor p : Nat), time_in_range_bps age oor = some p → p ≤ 10000 := by
+  intro age oor p h
+  match age with
+  | 0 => simp [time_in_range_bps] at h
+  | k + 1 =>
+      simp only [time_in_range_bps] at h
+      injection h with hp
+      rw [← hp]
+      have hle : ((k + 1) - oor) ≤ k + 1 := Nat.sub_le _ _
+      have hmul : ((k + 1) - oor) * 10000 ≤ (k + 1) * 10000 :=
+        Nat.mul_le_mul_right 10000 hle
+      have hdiv : ((k + 1) - oor) * 10000 / (k + 1) ≤ (k + 1) * 10000 / (k + 1) :=
+        Nat.div_le_div_right hmul
+      have hcancel : (k + 1) * 10000 / (k + 1) = 10000 :=
+        Nat.mul_div_cancel_left 10000 (by omega)
+      omega
+
+/-- More in-range time (a shorter out-of-range stint) never lowers the percent. -/
+theorem time_in_range_mono :
+    ∀ (age oor₁ oor₂ p q : Nat),
+      time_in_range_bps age oor₁ = some p →
+        time_in_range_bps age oor₂ = some q → oor₂ ≤ oor₁ → p ≤ q := by
+  intro age oor₁ oor₂ p q h₁ h₂ hle
+  match age with
+  | 0 => simp [time_in_range_bps] at h₁
+  | k + 1 =>
+      simp only [time_in_range_bps] at h₁ h₂
+      injection h₁ with hp
+      injection h₂ with hq
+      rw [← hp, ← hq]
+      exact Nat.div_le_div_right
+        (Nat.mul_le_mul_right 10000 (Nat.sub_le_sub_left hle (k + 1)))
+
+/-- A zero-length OOR stint reads full time in range. -/
+theorem time_in_range_no_stint :
+    ∀ (age : Nat), time_in_range_bps (age + 1) 0 = some 10000 := by
+  intro age
+  simp only [time_in_range_bps]
+  rw [Nat.sub_zero]
+  exact congrArg some (Nat.mul_div_cancel_left 10000 (by omega))
+
+/-- An OOR stint at least as long as the age floors at 0. -/
+theorem time_in_range_full_stint :
+    ∀ (age oor : Nat), 0 < age → age ≤ oor → time_in_range_bps age oor = some 0 := by
+  intro age oor hpos hle
+  match age with
+  | 0 => omega
+  | k + 1 =>
+      simp only [time_in_range_bps]
+      have hzero : (k + 1) - oor = 0 := Nat.sub_eq_zero_of_le hle
+      rw [hzero]
+      simp
+
+theorem range_half_cap_le_ceiling :
+    ∀ (maxFullRangeBins : Nat), range_half_cap maxFullRangeBins ≤ 34 := by
+  intro m
+  unfold range_half_cap max_single_position_half_width max_single_position_width_bins
+  exact Nat.min_le_right _ _
+
+theorem range_half_cap_le_risk_half :
+    ∀ (maxFullRangeBins : Nat), range_half_cap maxFullRangeBins ≤ max 1 (maxFullRangeBins / 2) := by
+  intro m
+  unfold range_half_cap
+  exact Nat.min_le_left _ _
+
+theorem range_half_width_bins_le_cap :
+    ∀ (base stddev ref maxFull coverage : Nat),
+      range_half_width_bins base stddev ref maxFull coverage ≤ range_half_cap maxFull := by
+  intro base stddev ref maxFull coverage
+  unfold range_half_width_bins
+  exact Nat.min_le_left _ _
+
+/-- The venue ceiling: no resolved half-width — however it was requested — can
+span more than 69 bins, one bin under the 70-bin single-position cap. -/
+theorem range_total_width_within_ceiling :
+    ∀ (base stddev ref maxFull coverage : Nat),
+      range_total_width_bins (range_half_width_bins base stddev ref maxFull coverage) < 70 := by
+  intro base stddev ref maxFull coverage
+  unfold range_total_width_bins
+  have h1 := range_half_width_bins_le_cap base stddev ref maxFull coverage
+  have h2 := range_half_cap_le_ceiling maxFull
+  omega
+
+theorem range_total_width_positive :
+    ∀ (half : Nat), 0 < range_total_width_bins half := by
+  intro half
+  unfold range_total_width_bins
+  omega
+
+/-- The resolved half-width is never narrower than the effective floor. -/
+theorem range_half_width_bins_ge_floor :
+    ∀ (base stddev ref maxFull coverage : Nat),
+      min 5 (range_half_cap maxFull) ≤ range_half_width_bins base stddev ref maxFull coverage := by
+  intro base stddev ref maxFull coverage
+  unfold range_half_width_bins
+  dsimp only
+  refine Nat.le_min.mpr ⟨?_, ?_⟩
+  · exact Nat.min_le_right _ _
+  · exact Nat.le_max_left _ _
+
+theorem range_multiplier_milli_clamped :
+    ∀ (stddev ref : Nat),
+      500 ≤ range_multiplier_milli stddev ref ∧ range_multiplier_milli stddev ref ≤ 2000 := by
+  intro stddev ref
+  unfold range_multiplier_milli
+  split
+  · exact ⟨by decide, by decide⟩
+  · split
+    · exact ⟨by decide, by decide⟩
+    · constructor
+      · exact Nat.le_min.mpr ⟨by decide, Nat.le_max_left _ _⟩
+      · exact Nat.min_le_left _ _
+
+private theorem slot_size_go_le_spendable (sp m cap e : Nat) :
+    ∀ n : Nat, slot_size_go sp m cap e n ≤ sp := by
+  intro n
+  induction n with
+  | zero => exact Nat.zero_le _
+  | succ k ih =>
+      unfold slot_size_go
+      dsimp only
+      split
+      · exact Nat.le_trans (Nat.min_le_left _ _) (Nat.div_le_self _ _)
+      · split
+        · exact Nat.zero_le _
+        · exact ih
+
+private theorem slot_size_go_le_cap (sp m cap e : Nat) :
+    ∀ n : Nat, slot_size_go sp m cap e n ≤ cap := by
+  intro n
+  induction n with
+  | zero => exact Nat.zero_le _
+  | succ k ih =>
+      unfold slot_size_go
+      dsimp only
+      split
+      · exact Nat.le_trans (Nat.min_le_right _ _) (Nat.min_le_left _ _)
+      · split
+        · exact Nat.zero_le _
+        · exact ih
+
+private theorem slot_size_go_le_max (sp m cap e : Nat) :
+    ∀ n : Nat, slot_size_go sp m cap e n ≤ e := by
+  intro n
+  induction n with
+  | zero => exact Nat.zero_le _
+  | succ k ih =>
+      unfold slot_size_go
+      dsimp only
+      split
+      · exact Nat.le_trans (Nat.min_le_right _ _) (Nat.min_le_right _ _)
+      · split
+        · exact Nat.zero_le _
+        · exact ih
+
+theorem slot_aware_size_le_wallet :
+    ∀ (wallet gas slots ticket cap maxEntry : Nat),
+      slot_aware_size_c wallet gas slots ticket cap maxEntry ≤ wallet - gas := by
+  intro wallet gas slots ticket cap maxEntry
+  unfold slot_aware_size_c
+  exact slot_size_go_le_spendable _ _ _ _ _
+
+theorem slot_aware_size_le_cap :
+    ∀ (wallet gas slots ticket cap maxEntry : Nat),
+      slot_aware_size_c wallet gas slots ticket cap maxEntry ≤ cap := by
+  intro wallet gas slots ticket cap maxEntry
+  unfold slot_aware_size_c
+  exact slot_size_go_le_cap _ _ _ _ _
+
+theorem slot_aware_size_le_max_entry :
+    ∀ (wallet gas slots ticket cap maxEntry : Nat),
+      slot_aware_size_c wallet gas slots ticket cap maxEntry ≤ maxEntry := by
+  intro wallet gas slots ticket cap maxEntry
+  unfold slot_aware_size_c
+  exact slot_size_go_le_max _ _ _ _ _
+
+theorem slot_aware_size_never_negative :
+    ∀ (wallet gas slots ticket cap maxEntry : Nat),
+      0 ≤ slot_aware_size_c wallet gas slots ticket cap maxEntry := by
+  intro wallet gas slots ticket cap maxEntry
+  exact Nat.zero_le _
+
+theorem slots_to_fill_le_remaining :
+    ∀ (spendable remaining ticket : Nat), slots_to_fill spendable remaining ticket ≤ remaining := by
+  intro spendable remaining ticket
+  unfold slots_to_fill
+  split
+  · exact Nat.zero_le _
+  · split
+    · exact Nat.le_refl _
+    · exact Nat.min_le_left _ _
+
+/-- The hard priority-fee cap: the worst-case transaction fee implied by the
+clamped price never exceeds the configured lamport cap, whatever price the
+upstream estimator requested. -/
+theorem priority_fee_lamports_le_cap :
+    ∀ (cu maxFee requested : Nat),
+      priority_fee_lamports cu (priority_fee_micro_lamports cu maxFee requested) ≤ maxFee := by
+  intro cu maxFee requested
+  unfold priority_fee_lamports priority_fee_micro_lamports
+  have hmin : min requested (maxFee * 1000000 / cu) ≤ maxFee * 1000000 / cu :=
+    Nat.min_le_right _ _
+  have hmul : cu * min requested (maxFee * 1000000 / cu) ≤ cu * (maxFee * 1000000 / cu) :=
+    Nat.mul_le_mul_left cu hmin
+  have hcancel : cu * (maxFee * 1000000 / cu) ≤ maxFee * 1000000 := by
+    rw [Nat.mul_comm]
+    exact Nat.div_mul_le_self (maxFee * 1000000) cu
+  have h1 : cu * min requested (maxFee * 1000000 / cu) ≤ maxFee * 1000000 :=
+    Nat.le_trans hmul hcancel
+  have h2 := Nat.div_le_div_right (c := 1000000) h1
+  have h3 : maxFee * 1000000 / 1000000 = maxFee := by
+    rw [Nat.mul_comm]
+    exact Nat.mul_div_cancel_left maxFee (by decide)
+  omega
+
+theorem priority_fee_le_requested :
+    ∀ (cu maxFee requested : Nat), priority_fee_micro_lamports cu maxFee requested ≤ requested := by
+  intro cu maxFee requested
+  unfold priority_fee_micro_lamports
+  exact Nat.min_le_left _ _
+
+theorem priority_fee_zero_requested :
+    ∀ (cu maxFee : Nat), priority_fee_micro_lamports cu maxFee 0 = 0 := by
+  intro cu maxFee
+  unfold priority_fee_micro_lamports
+  exact Nat.min_eq_left (Nat.zero_le _)
+
+theorem compound_headroom_le_cap :
+    ∀ (ok : Bool) (portfolio pct exposure : Nat),
+      compound_headroom_c ok portfolio pct exposure ≤ portfolio * pct / 10000 := by
+  intro ok portfolio pct exposure
+  unfold compound_headroom_c
+  split
+  · exact Nat.zero_le _
+  · exact Nat.sub_le _ _
+
+theorem compound_headroom_fail_closed :
+    ∀ (portfolio pct exposure : Nat), compound_headroom_c false portfolio pct exposure = 0 := by
+  intro portfolio pct exposure
+  rfl
+
+theorem compound_target_le_headroom :
+    ∀ (fees headroom : Nat), compound_target_c fees headroom ≤ headroom := by
+  intro fees headroom
+  unfold compound_target_c
+  exact Nat.min_le_right _ _
+
+theorem compound_target_le_fees :
+    ∀ (fees headroom : Nat), compound_target_c fees headroom ≤ fees := by
+  intro fees headroom
+  unfold compound_target_c
+  exact Nat.min_le_left _ _
+
+/-- A compound top-up never breaches the per-pool allocation cap. -/
+theorem compound_target_never_exceeds_cap :
+    ∀ (fees portfolio pct exposure : Nat),
+      compound_target_c fees (compound_headroom_c true portfolio pct exposure) ≤
+        portfolio * pct / 10000 := by
+  intro fees portfolio pct exposure
+  unfold compound_target_c
+  exact Nat.le_trans (Nat.min_le_right _ _)
+    (compound_headroom_le_cap true portfolio pct exposure)
+
+/-- No double credit: liquid fee cash plus the compounded share (capped at the
+claimed total) reconstructs the claimed total exactly. -/
+theorem liquid_fee_cash_conserves :
+    ∀ (claimed compounded : Nat), liquid_fee_cash_c claimed compounded + min compounded claimed =
+      claimed := by
+  intro claimed compounded
+  unfold liquid_fee_cash_c
+  by_cases h : compounded ≤ claimed
+  · rw [Nat.min_eq_left h, Nat.sub_add_cancel h]
+  · have hc : claimed ≤ compounded := Nat.le_of_not_ge h
+    rw [Nat.min_eq_right hc, Nat.sub_eq_zero_of_le hc, Nat.zero_add]
+
+theorem liquid_fee_cash_le_claimed :
+    ∀ (claimed compounded : Nat), liquid_fee_cash_c claimed compounded ≤ claimed := by
+  intro claimed compounded
+  unfold liquid_fee_cash_c
+  exact Nat.sub_le _ _
+
+theorem liquid_fee_cash_fully_compounded :
+    ∀ (claimed : Nat), liquid_fee_cash_c claimed claimed = 0 := by
+  intro claimed
+  unfold liquid_fee_cash_c
+  exact Nat.sub_self claimed
+
+theorem decompose_net_identity :
+    ∀ (gross il slippage gas : Int),
+      decompose_net_c gross il slippage gas = gross + il - slippage - gas := by
+  intro gross il slippage gas
+  rfl
+
+/-- Componentwise additivity, mirroring `sumPnlDecompositions`. -/
+theorem decompose_net_additive :
+    ∀ (g₁ i₁ s₁ x₁ g₂ i₂ s₂ x₂ : Int),
+      decompose_net_c (g₁ + g₂) (i₁ + i₂) (s₁ + s₂) (x₁ + x₂) =
+        decompose_net_c g₁ i₁ s₁ x₁ + decompose_net_c g₂ i₂ s₂ x₂ := by
+  intro g₁ i₁ s₁ x₁ g₂ i₂ s₂ x₂
+  unfold decompose_net_c
+  omega
+
+theorem decompose_net_il_mono :
+    ∀ (gross il₁ il₂ slippage gas : Int), il₁ ≤ il₂ →
+      decompose_net_c gross il₁ slippage gas ≤ decompose_net_c gross il₂ slippage gas := by
+  intro gross il₁ il₂ slippage gas h
+  unfold decompose_net_c
+  omega
+
+theorem decompose_net_slippage_anti :
+    ∀ (gross il slippage₁ slippage₂ gas : Int), slippage₁ ≤ slippage₂ →
+      decompose_net_c gross il slippage₂ gas ≤ decompose_net_c gross il slippage₁ gas := by
+  intro gross il slippage₁ slippage₂ gas h
+  unfold decompose_net_c
+  omega
+
+theorem decompose_net_gas_anti :
+    ∀ (gross il slippage gas₁ gas₂ : Int), gas₁ ≤ gas₂ →
+      decompose_net_c gross il slippage gas₂ ≤ decompose_net_c gross il slippage gas₁ := by
+  intro gross il slippage gas₁ gas₂ h
+  unfold decompose_net_c
+  omega
+
+theorem decompose_net_zero_costs :
+    ∀ (gross il : Int), decompose_net_c gross il 0 0 = gross + il := by
+  intro gross il
+  unfold decompose_net_c
+  omega
+
+/-- B1: the equity delta equals the mark delta minus the realized cost. -/
+theorem rebalance_equity_delta_decomposes :
+    ∀ (size lp cost : Nat), cost ≤ lp →
+      rebalance_equity_delta_c size lp cost =
+        rebalance_mark_delta_c size lp - (Int.ofNat cost) := by
+  intro size lp cost h
+  unfold rebalance_equity_delta_c rebalance_mark_delta_c rebalance_new_size_c
+  have hsub : Int.ofNat (lp - cost) = Int.ofNat lp - Int.ofNat cost := Int.ofNat_sub h
+  rw [hsub]
+  omega
+
+/-- B1 no free capital: re-centering never raises equity above the mark. -/
+theorem rebalance_post_equity_le_mark :
+    ∀ (pre : Int) (size lp cost : Nat),
+      rebalance_post_equity_c pre size lp cost ≤ pre + rebalance_mark_delta_c size lp := by
+  intro pre size lp cost
+  unfold rebalance_post_equity_c rebalance_equity_delta_c rebalance_new_size_c
+    rebalance_mark_delta_c
+  have hsub : Int.ofNat (lp - cost) ≤ Int.ofNat lp :=
+    Int.ofNat_le.mpr (Nat.sub_le _ _)
+  omega
+
+/-- B1 on a losing position: post-rebase equity never exceeds pre-rebase equity. -/
+theorem rebalance_post_equity_le_pre_of_loss :
+    ∀ (pre : Int) (size lp cost : Nat), lp ≤ size →
+      rebalance_post_equity_c pre size lp cost ≤ pre := by
+  intro pre size lp cost h
+  unfold rebalance_post_equity_c rebalance_equity_delta_c rebalance_new_size_c
+  have hsub : Int.ofNat (lp - cost) ≤ Int.ofNat size :=
+    Int.ofNat_le.mpr (Nat.le_trans (Nat.sub_le _ _) h)
+  omega
+
+/-- B1 flat round trip: when the mark is flat the position still loses the
+rebalance cost (the loss is never erased by re-basing). -/
+theorem rebalance_flat_mark_loses_cost :
+    ∀ (size cost : Nat), cost ≤ size →
+      rebalance_equity_delta_c size size cost = -(Int.ofNat cost) := by
+  intro size cost h
+  unfold rebalance_equity_delta_c rebalance_new_size_c
+  have hsub : Int.ofNat (size - cost) = Int.ofNat size - Int.ofNat cost := Int.ofNat_sub h
+  rw [hsub]
+  omega
+
+/-- B1 two-step compounding: two consecutive −10% rebalances carry both losses
+and both costs (the pure kernel behind the equity-conservation test). -/
+theorem rebalance_two_step_compounds_loss :
+    rebalance_post_equity_c
+        (rebalance_post_equity_c 1000000 100000 90000 50) 89950 80910 45 =
+      980865 := by
+  decide
+
+private theorem list_any_of_mem {α : Type} (p : α → Bool) (l : List α) (x : α)
+    (hx : x ∈ l) (hp : p x = true) : l.any p = true :=
+  List.any_eq_true.mpr ⟨x, hx, hp⟩
+
+private theorem token2022_tlv_rejects_of_mem
+    (entries : List (Nat × Bool)) (allow : Bool) (kind : Nat) (flag : Bool)
+    (hmem : (kind, flag) ∈ entries) (hforbidden : token2022_entry_rejects kind flag allow = true) :
+    token2022_tlv_rejects entries allow = true := by
+  unfold token2022_tlv_rejects
+  exact list_any_of_mem _ entries _ hmem hforbidden
+
+theorem token2022_permanent_delegate_rejects :
+    ∀ (entries : List (Nat × Bool)) (allow flag : Bool),
+      (t22_permanent_delegate, flag) ∈ entries →
+        token2022_tlv_rejects entries allow = true := by
+  intro entries allow flag hmem
+  exact token2022_tlv_rejects_of_mem entries allow t22_permanent_delegate flag hmem
+    (by cases flag <;> cases allow <;> decide)
+
+theorem token2022_non_transferable_rejects :
+    ∀ (entries : List (Nat × Bool)) (allow flag : Bool),
+      (t22_non_transferable, flag) ∈ entries →
+        token2022_tlv_rejects entries allow = true := by
+  intro entries allow flag hmem
+  exact token2022_tlv_rejects_of_mem entries allow t22_non_transferable flag hmem
+    (by cases flag <;> cases allow <;> decide)
+
+theorem token2022_transfer_hook_rejects :
+    ∀ (entries : List (Nat × Bool)) (allow flag : Bool),
+      (t22_transfer_hook, flag) ∈ entries →
+        token2022_tlv_rejects entries allow = true := by
+  intro entries allow flag hmem
+  exact token2022_tlv_rejects_of_mem entries allow t22_transfer_hook flag hmem
+    (by cases flag <;> cases allow <;> decide)
+
+theorem token2022_frozen_default_rejects :
+    ∀ (entries : List (Nat × Bool)) (allow : Bool),
+      (t22_default_account_state, true) ∈ entries →
+        token2022_tlv_rejects entries allow = true := by
+  intro entries allow hmem
+  exact token2022_tlv_rejects_of_mem entries allow t22_default_account_state true hmem
+    (by cases allow <;> decide)
+
+theorem token2022_pausable_config_rejects :
+    ∀ (entries : List (Nat × Bool)) (allow : Bool),
+      (t22_pausable_config, true) ∈ entries →
+        token2022_tlv_rejects entries allow = true := by
+  intro entries allow hmem
+  exact token2022_tlv_rejects_of_mem entries allow t22_pausable_config true hmem
+    (by cases allow <;> decide)
+
+theorem token2022_live_fee_authority_rejects :
+    ∀ (entries : List (Nat × Bool)),
+      (t22_transfer_fee_config, true) ∈ entries →
+        token2022_tlv_rejects entries false = true := by
+  intro entries hmem
+  exact token2022_tlv_rejects_of_mem entries false t22_transfer_fee_config true hmem
+    (by decide)
+
+/-- Any unsupported/unknown extension type fails closed. -/
+theorem token2022_unknown_extension_rejects :
+    ∀ (entries : List (Nat × Bool)) (allow flag : Bool) (kind : Nat),
+      kind ≠ t22_transfer_fee_config → kind ≠ t22_default_account_state →
+        kind ≠ t22_non_transferable → kind ≠ t22_permanent_delegate →
+          kind ≠ t22_transfer_hook → kind ≠ t22_pausable_config →
+            (kind, flag) ∈ entries → token2022_tlv_rejects entries allow = true := by
+  intro entries allow flag kind h1 h2 h3 h4 h5 h6 hmem
+  refine token2022_tlv_rejects_of_mem entries allow kind flag hmem ?_
+  unfold token2022_entry_rejects
+  rw [ite_eq_right h4, ite_eq_right h3, ite_eq_right h5, ite_eq_right h2,
+    ite_eq_right h6, ite_eq_right h1]
+
+/-- The operator fee opt-in exempts only the TransferFeeConfig payload. -/
+theorem token2022_fee_opt_in_exempts_fee_config :
+    ∀ (flag : Bool), token2022_entry_rejects t22_transfer_fee_config flag true = false := by
+  intro flag
+  cases flag <;> decide
+
+theorem token2022_fee_opt_in_never_exempts_delegate :
+    ∀ (flag : Bool), token2022_entry_rejects t22_permanent_delegate flag true = true := by
+  intro flag
+  cases flag <;> decide
+
+theorem token2022_undecodable_never_safe :
+    ∀ (entries : List (Nat × Bool)) (allow : Bool),
+      token2022_screen_safe false entries allow = false := by
+  intro entries allow
+  rfl
+
+/-- Fail-closed soundness: a safe verdict proves the stream holds no rejecting
+entry — a forbidden extension can never be admitted. -/
+theorem token2022_safe_implies_no_reject :
+    ∀ (decodable : Bool) (entries : List (Nat × Bool)) (allow : Bool),
+      token2022_screen_safe decodable entries allow = true →
+        token2022_tlv_rejects entries allow = false := by
+  intro decodable entries allow h
+  unfold token2022_screen_safe at h
+  rw [Bool.and_eq_true] at h
+  have hleft := h.2
+  cases hr : token2022_tlv_rejects entries allow with
+  | false => rfl
+  | true => rw [hr] at hleft; exact Bool.noConfusion hleft
+
+/-- Any dangerous extension fails the whole mint's screen, whatever the rest of
+the stream holds. -/
+theorem token2022_forbidden_entry_never_safe :
+    ∀ (entries : List (Nat × Bool)) (allow : Bool) (kind : Nat) (flag : Bool),
+      (kind, flag) ∈ entries → token2022_entry_rejects kind flag allow = true →
+        token2022_screen_safe true entries allow = false := by
+  intro entries allow kind flag hmem hforbidden
+  unfold token2022_screen_safe
+  rw [token2022_tlv_rejects_of_mem entries allow kind flag hmem hforbidden]
+  rfl
+
+theorem token2022_benign_stream_safe :
+    token2022_screen_safe true
+      [(t22_default_account_state, false), (t22_transfer_fee_config, false)] false = true := by
+  decide
+
+theorem token2022_delegate_stream_unsafe :
+    token2022_screen_safe true
+      [(t22_default_account_state, false), (t22_permanent_delegate, false)] false = false := by
+  decide
