@@ -5,7 +5,8 @@
 #                                    scripts/check-toolchain.ts) and the
 #                                    import layering holds (see
 #                                    scripts/check-import-boundaries.ts)
-#   1. typecheck + lint + format   — the code is well-formed
+#   1. typecheck + lint + format + docs + build — the code is well-formed and
+#                                    the shipped bundles still emit
 #   2. Lean kernels + proofs       — lake build proves every law; the
 #                                    prism-kernels exe is built first so the
 #                                    parity vectors below run against it
@@ -35,6 +36,9 @@ bun run format:check
 
 echo "== 1/5 docs =="
 bun run docs:audit --quiet
+
+echo "== 1/5 production build =="
+bun run build
 
 echo "== 2/5 Lean kernels + proofs =="
 if ! command -v "$LAKE" >/dev/null 2>&1; then

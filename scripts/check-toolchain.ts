@@ -17,6 +17,7 @@
  * Each check names the requirement and the fix. Exit 1 on any mismatch.
  */
 import { readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { createLogger } from "../engine/logger.js";
 import { coerceVersion, satisfiesRange } from "../engine/semver-utils.js";
@@ -96,6 +97,44 @@ for (const [component, name] of [
     supported.includes(installed),
   );
 }
+
+// ─── effect-tsgo patch is actually applied to the installed Oxlint ──────────
+// `prepare` swallows a patch failure with a warning (unsupported platform or
+// version drift), which silently turns every type-aware Effect rule off while
+// the manifest pins still look correct. Ask the installed CLI which rules it
+// actually exposes: a stock Oxlint rejects the plugin or lists none of its
+// rules, so this is the difference between "pinned" and "active". The JSON
+// form is stable across platforms/TTYs; the human table is not.
+const oxlintRules = spawnSync(
+  process.execPath,
+  [join(root, "node_modules/oxlint/dist/cli.js"), "--rules", "--format", "json"],
+  { cwd: root, encoding: "utf8", timeout: 60_000 },
+);
+interface OxlintRuleRecord {
+  readonly scope?: string;
+  readonly value?: string;
+}
+let oxlintRuleRecords: ReadonlyArray<OxlintRuleRecord> | null = null;
+try {
+  // SAFETY: oxlint --rules --format json emits a flat array of rule records;
+  // only the optional scope/value strings are read below.
+  oxlintRuleRecords = JSON.parse(oxlintRules.stdout ?? "") as ReadonlyArray<OxlintRuleRecord>;
+} catch {
+  oxlintRuleRecords = null;
+}
+const effectRules = (oxlintRuleRecords ?? []).filter((rule) => rule.scope === "effecttsgo");
+const hasConfiguredEffectRule = effectRules.some(
+  (rule) => rule.value === "any-unknown-in-error-context",
+);
+check(
+  "@effect/tsgo patch (oxlint)",
+  `oxlint --rules --format json exited ${String(oxlintRules.status)} and exposed ` +
+    `${effectRules.length} effecttsgo rules (expected the patched set incl. ` +
+    `any-unknown-in-error-context). Re-run \`bun run prepare\`/reinstall: a swallowed ` +
+    `\`effect-tsgo patch\` failure disables type-aware Effect lint. ` +
+    `stderr: ${(oxlintRules.stderr ?? "").slice(0, 300)}`,
+  oxlintRules.status === 0 && effectRules.length > 0 && hasConfiguredEffectRule,
+);
 
 // ─── anti-slop bundles inline @oxlint/plugins ────────────────────────────────
 const pluginsVersion = readJson("node_modules/@oxlint/plugins/package.json").version;

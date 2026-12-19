@@ -1,55 +1,24 @@
 import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
 import { AgentStateService } from "./services.js";
-import type { AgentPolicySnapshot, AgentProposal, AgentProposalMode } from "./types.js";
+import type {
+  AgentPolicySnapshot,
+  AgentProposal,
+  AgentProposalMode,
+  PrismStateSnapshot,
+} from "./types.js";
+
+// Re-exported for existing importers (http-status-server, tests); the
+// canonical definitions live in types.ts to keep services.ts free of an
+// import edge back into this implementation module.
+export type {
+  DecisionSnapshot,
+  PortfolioSnapshot,
+  PositionSnapshot,
+  PrismStateSnapshot,
+} from "./types.js";
 
 const logger = createLogger("AgentStateService");
-
-export interface PositionSnapshot {
-  readonly poolAddress: string;
-  /** Position identity (live pubkey / paper synthetic id) — disambiguates multiple positions on one pool. */
-  readonly positionId: string;
-  readonly tokenXSymbol: string;
-  readonly tokenYSymbol: string;
-  readonly depositedUsd: number;
-  readonly currentValueUsd: number;
-  readonly activeBinId: number;
-  readonly lowerBinId: number;
-  readonly upperBinId: number;
-  readonly lastAction: "ENTER" | "EXIT" | "REBALANCE" | "HOLD";
-  readonly lastActionAt: number;
-  readonly hoursHeld: number;
-}
-
-export interface DecisionSnapshot {
-  readonly timestamp: number;
-  readonly cycleId: string;
-  readonly poolAddress: string;
-  readonly action: string;
-  readonly confidence: number;
-  readonly reasoning: string;
-  readonly executed: boolean;
-}
-
-export interface PortfolioSnapshot {
-  readonly totalValueUsd: number;
-  readonly unrealizedPnlUsd: number;
-  readonly realizedPnlUsd: number;
-  readonly openPositions: number;
-  readonly maxPositions: number;
-  readonly walletBalanceUsd: number;
-}
-
-export interface PrismStateSnapshot {
-  readonly programStartTime: number;
-  readonly scanCount: number;
-  readonly lastCycleAt: number | null;
-  readonly portfolio: PortfolioSnapshot;
-  readonly positions: ReadonlyArray<PositionSnapshot>;
-  readonly recentDecisions: ReadonlyArray<DecisionSnapshot>;
-  readonly agentPolicy: AgentPolicySnapshot;
-  readonly pendingProposals: ReadonlyArray<AgentProposal>;
-}
 
 export const initialSnapshot: PrismStateSnapshot = {
   programStartTime: Date.now(),

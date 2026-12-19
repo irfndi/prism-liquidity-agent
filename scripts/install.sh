@@ -130,6 +130,22 @@ version_gte() {
     }'
 }
 
+check_bun_version() {
+  local bin="$1" current
+  # Split capture from fallback so partial stdout can never concatenate with
+  # the fallback text (a failing bun that still prints a version prefix).
+  if ! current="$("$bin" --version 2>/dev/null)"; then
+    current="unknown"
+  fi
+  if ! version_gte "$current" "1.5.0"; then
+    log_error "Bun $current is installed but >= 1.5.0 is required."
+    log_error "Upgrade with:  curl -fsSL https://bun.sh/install | bash -s -- bun-v1.5.0"
+    return 1
+  fi
+  log_step "Bun $current at $bin"
+  return 0
+}
+
 ensure_bun() {
   if command -v bun >/dev/null 2>&1; then
     BUN_BIN="$(command -v bun)"
@@ -149,19 +165,7 @@ ensure_bun() {
     BUN_BIN="$(command -v bun)"
   fi
 
-  local current
-  # Split capture from fallback so partial stdout can never concatenate with
-  # the fallback text (a failing bun that still prints a version prefix).
-  if ! current="$("$BUN_BIN" --version 2>/dev/null)"; then
-    current="unknown"
-  fi
-  if ! version_gte "$current" "1.5.0"; then
-    log_error "Bun $current is installed but >= 1.5.0 is required."
-    log_error "Upgrade with:  curl -fsSL https://bun.sh/install | bash -s -- bun-v1.5.0"
-    return 1
-  fi
-  log_step "Bun $current at $BUN_BIN"
-  return 0
+  check_bun_version "$BUN_BIN"
 }
 
 # Agent memory (sqlite-vec) needs a system libsqlite3 on Linux because bun:sqlite's
@@ -281,6 +285,16 @@ sha256_of() {
 
 PLATFORM="$(detect_platform)"
 EXT_SUFFIX="$(extension_suffix "$PLATFORM")"
+
+# Fail fast on an unsupported Bun before any network download. A missing Bun is
+# still handled later by ensure_bun() after the release is unpacked; an
+# installed-but-too-old Bun must not spend a release download first.
+if command -v bun >/dev/null 2>&1; then
+  BUN_BIN="$(command -v bun)"
+  if ! check_bun_version "$BUN_BIN"; then
+    exit 1
+  fi
+fi
 
 if [ -z "$VERSION" ]; then
   log_step "Detecting latest ${CHANNEL} release..."
@@ -457,6 +471,21 @@ fi
 exec "\$BUN_BIN" "$INSTALL_DIR/dist/cli/index.mjs" "\$@"
 EOF
 chmod +x "$WRAPPER"
+
+log_step "Verifying installation..."
+VERIFY_FAILED=0
+if ! bun --version >/dev/null 2>&1; then
+  log_error "Verification failed: bun --version did not run"
+  VERIFY_FAILED=1
+fi
+if ! "$WRAPPER" --version >/dev/null 2>&1; then
+  log_error "Verification failed: $WRAPPER --version did not run"
+  VERIFY_FAILED=1
+fi
+if [ "$VERIFY_FAILED" -ne 0 ]; then
+  exit 1
+fi
+log_done "Installation verified (bun + prism)"
 
 mkdir -p "$CONFIG_DIR" "$DATA_DIR"
 

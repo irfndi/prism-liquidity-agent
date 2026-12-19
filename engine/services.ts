@@ -9,6 +9,7 @@ import type {
   EntryDepositMode,
   EntrySingleSidedSide,
   EntryStrategySpec,
+  JsonValue,
   MemoryCategory,
   MemoryEntry,
   PoolCooldown,
@@ -19,6 +20,7 @@ import type {
   RaydiumPaperPositionRecord,
   RaydiumPoolSnapshot,
   Position,
+  PrismStateSnapshot,
   PriceDriftContext,
   SignalSnapshot,
   SignalWeights,
@@ -31,7 +33,6 @@ import type {
   SystemOneVerdictInput,
   SystemOneVerdictRecord,
 } from "./types.js";
-import type { PrismStateSnapshot } from "./state-service.js";
 import type { HarnessPositionSnapshot } from "./db-service.js";
 import type { GeckoPoolStats } from "./gecko-terminal-service.js";
 import type { DexscreenerPoolStats } from "./dexscreener-service.js";
@@ -47,17 +48,11 @@ import type { ExplorerPositionDetail, PoolPositionSlice } from "./explorer-servi
 import type { PoolKind } from "./pool-kind.js";
 
 /**
- * A JSON-serializable value graph. Used where external/opaque JSON payloads
- * (raw swap quotes, claim metadata, alert data) cross the service boundary
- * without a fixed schema. Never uses `any`/`unknown` as the value contract.
+ * A JSON-serializable value graph. Canonical definition lives in types.ts so
+ * lower modules (logger.ts) can name it without importing the service layer;
+ * re-exported here because most callers import it from this boundary.
  */
-export type JsonValue =
-  | string
-  | number
-  | boolean
-  | null
-  | readonly JsonValue[]
-  | { readonly [key: string]: JsonValue };
+export type { JsonValue } from "./types.js";
 
 // ─── Adapter Service ─────────────────────────────────────────────────────────
 

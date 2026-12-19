@@ -27,8 +27,12 @@ export default defineConfig({
   target: "node26",
   outDir: "dist",
   clean: true,
-  sourcemap: true,
-  dts: true,
+  // Release artifacts are executed, never consumed as a library: nothing in
+  // the repo, CI, or the bundle loader reads `.map` files or `dist/index.d.mts`.
+  // Keeping them doubled the shipped bundle (maps alone were ~25 MB). A
+  // production build ships code only; add maps back behind a debug flag/rebuild.
+  sourcemap: false,
+  dts: false,
   alias: {
     "bigint-buffer": bigintBufferPureJs,
   },

@@ -27,7 +27,9 @@ export default defineConfig({
   target: "node26",
   outDir: "dist/cli",
   clean: true,
-  sourcemap: true,
+  // See tsdown.config.ts: the release bundle executes the CLI and never loads
+  // its source maps, so emitting them only inflated the tarball (~25 MB).
+  sourcemap: false,
   dts: false,
   alias: {
     "bigint-buffer": bigintBufferPureJs,

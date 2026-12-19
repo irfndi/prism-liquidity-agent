@@ -77,6 +77,16 @@ assert_not_contains() {
 
 # ---- Helpers ----
 
+# A failing curl stub: installer scenarios must exercise the real script without
+# depending on live GitHub. The script's release detection is expected to fail
+# fast, and no scenario below asserts a successful download.
+add_curl_stub() {
+  local dir="$1"
+  mkdir -p "$dir/bin"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$dir/bin/curl"
+  chmod +x "$dir/bin/curl"
+}
+
 # Run install.sh under a controlled env and capture output + exit code.
 # Strips PRISM_* env vars so S1 is reproducible.
 run_install_clean() {
@@ -99,10 +109,11 @@ run_install_clean() {
 scenario_s1() {
   bold "S1: install.sh tolerates unset PRISM_SKIP_AUTO_TARBALL under set -u"
   local tmp; tmp="$(mktemp -d -t prism-s1-XXXXXX)"
+  add_curl_stub "$tmp"
   local out; out="$tmp/out.log"
   # Run the install script with a clean env so PRISM_SKIP_AUTO_TARBALL is unset.
   # We use `bash` so set -u propagates. We expect a non-crash on the env-var read.
-  env -i HOME="$tmp/home" PATH="/usr/bin:/bin" \
+  env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" \
     bash "$INSTALL_SH" >"$out" 2>&1
   local rc=$?
   local body; body="$(cat "$out")"
@@ -140,6 +151,7 @@ echo "fake bun" >&2
 exit 0
 EOF
   chmod +x "$tmp/bin/bun"
+  add_curl_stub "$tmp"
   local out; out="$tmp/out.log"
   env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" \
     bash "$INSTALL_SH" >"$out" 2>&1
@@ -241,26 +253,18 @@ scenario_s5() {
 }
 
 scenario_s6() {
-  bold "S6: install.sh has defensive default assignment for PRISM_SKIP_AUTO_TARBALL"
+  bold "S6: install.sh defensively defaults optional env knobs under set -u"
   local body; body="$(cat "$INSTALL_SH")"
-  case "$body" in
-    *'PRISM_SKIP_AUTO_TARBALL="${PRISM_SKIP_AUTO_TARBALL:-}"'*|*'PRISM_SKIP_AUTO_TARBALL="${PRISM_SKIP_AUTO_TARBALL:-'*)
-      PASS=$((PASS + 1))
-      printf "  %s defensive default assignment present\n" "$(green PASS)"
-      ;;
-    *)
-      FAIL=$((FAIL + 1))
-      FAILED_NAMES+=("S6: defensive default assignment present")
-      printf "  %s S6: defensive default assignment present\n" "$(red FAIL)"
-      ;;
-  esac
+  assert_contains "PRISM_VERSION defaulted" 'VERSION="${PRISM_VERSION:-}"' "$body"
+  assert_contains "PRISM_SKIP_SETUP defaulted" 'SKIP_SETUP="${PRISM_SKIP_SETUP:-}"' "$body"
 }
 
 scenario_s7() {
   bold "S7: install.sh survives unset HOME under set -u (no \$HOME crash)"
   local tmp; tmp="$(mktemp -d -t prism-s7-XXXXXX)"
+  add_curl_stub "$tmp"
   local out; out="$tmp/out.log"
-  env -i PATH="/usr/bin:/bin" \
+  env -i PATH="$tmp/bin:/usr/bin:/bin" \
     bash "$INSTALL_SH" >"$out" 2>&1
   local body; body="$(cat "$out")"
   case "$body" in
@@ -315,23 +319,23 @@ scenario_s9() {
 }
 
 scenario_s10() {
-  bold "S10: ensure_bun() sets BUN_INSTALLED_BUN_SH=1 on fresh install"
+  bold "S10: ensure_bun() resolves BUN_BIN and validates it via check_bun_version"
   local body; body="$(cat "$INSTALL_SH")"
-  local init_ok=0
-  local set_ok=0
+  local resolved=0
+  local checked=0
   case "$body" in
-    *'BUN_INSTALLED_BUN_SH=0'*) init_ok=1 ;;
+    *'BUN_BIN="$(command -v bun)"'*) resolved=1 ;;
   esac
   case "$body" in
-    *'BUN_INSTALLED_BUN_SH=1'*) set_ok=1 ;;
+    *'check_bun_version "$BUN_BIN"'*) checked=1 ;;
   esac
-  if [ "$init_ok" -eq 1 ] && [ "$set_ok" -eq 1 ]; then
+  if [ "$resolved" -eq 1 ] && [ "$checked" -eq 1 ]; then
     PASS=$((PASS + 1))
-    printf "  %s BUN_INSTALLED_BUN_SH initialised at 0 and set to 1 on fresh install\n" "$(green PASS)"
+    printf "  %s BUN_BIN is resolved and routed through check_bun_version\n" "$(green PASS)"
   else
     FAIL=$((FAIL + 1))
-    FAILED_NAMES+=("S10: BUN_INSTALLED_BUN_SH wiring")
-    printf "  %s S10: BUN_INSTALLED_BUN_SH wiring (init=%d, set=%d)\n" "$(red FAIL)" "$init_ok" "$set_ok"
+    FAILED_NAMES+=("S10: BUN_BIN wiring")
+    printf "  %s S10: BUN_BIN wiring (resolved=%d, checked=%d)\n" "$(red FAIL)" "$resolved" "$checked"
   fi
 }
 

@@ -26,6 +26,12 @@
 import { computeSupertrendState, type TaSignal } from "./ta-signals.js";
 import { MAX_SINGLE_POSITION_WIDTH_BINS } from "./strategy-service.js";
 import { TWO_SIDED_ENTRY_LEG_SPLIT_PCT } from "./entry-sizing.js";
+import type { SupportRangePlan, SupportRangeReason } from "./types.js";
+
+// Re-exported for existing importers (program.ts, tests); the canonical
+// definitions live in types.ts to keep the shared decision record free of a
+// cycle back into this strategy module.
+export type { SupportRangePlan, SupportRangeReason } from "./types.js";
 
 export const SUPPORT_RANGE_DEFAULT_LOWER_PCT = 0.5;
 export const SUPPORT_RANGE_EXTENDED_LOWER_PCT = 0.7;
@@ -34,13 +40,6 @@ export const SUPPORT_RANGE_DEFAULT_ATH_EXTREME_PROXIMITY = 0.95;
 export const SUPPORT_RANGE_DEFAULT_INVALIDATION_STOP_PCT = 0.08;
 /** Minimum bins on each side: the SDK entry-range guard needs margin ≥ 1. */
 export const SUPPORT_RANGE_MIN_SIDE_BINS = 2;
-
-export type SupportRangeReason =
-  | "default"
-  | "support"
-  | "support-far-below"
-  | "support-far-capped"
-  | "extended-peak";
 
 export interface SupportRangeConfig {
   readonly defaultLowerPct: number;
@@ -254,24 +253,6 @@ export function resolveSupportRangeTarget(input: {
   }
   const fromSupport = targetFromSupport(support, defaultLowerPct, extendedLowerPct);
   return { ...fromSupport, extendedPeak: false, support };
-}
-
-export interface SupportRangePlan {
-  readonly lowerBinId: number;
-  readonly upperBinId: number;
-  readonly lowerBins: number;
-  readonly upperBins: number;
-  readonly widthBins: number;
-  readonly targetLowerPct: number;
-  readonly actualLowerDropPct: number;
-  readonly actualUpperRisePct: number;
-  readonly supportLevel: number | null;
-  readonly supportSource: string | null;
-  readonly widened: boolean;
-  readonly extendedPeak: boolean;
-  readonly widthClamped: boolean;
-  readonly reason: SupportRangeReason;
-  readonly allocation: { readonly basePct: number; readonly quotePct: number };
 }
 
 export interface SupportRangePlanInput {

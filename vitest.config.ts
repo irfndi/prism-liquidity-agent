@@ -6,19 +6,57 @@ if (typeof Bun === "undefined") {
   throw new Error("Prism tests require the Bun runtime. Run: bun run test");
 }
 
+// Suites that spawn real `bun cli/index.ts` subprocesses / external tools, or
+// drive the real scan loop with wall-clock budgets. On a loaded machine one of
+// them can blow even a generous timeout, so they keep ONE retry (a real
+// regression fails both attempts). Everything else gets ZERO retries: a unit
+// test that fails must surface immediately instead of being silently re-run.
+//
+// Add a file here only when it crosses a process/timer boundary — not to paper
+// over a deterministic unit-test failure.
+const INTEGRATION_SUITES = [
+  "bench/capital-efficiency.test.ts",
+  "bench/cli-autonomous-status.test.ts",
+  "bench/cli-mcp.test.ts",
+  "bench/cli-proposals.test.ts",
+  "bench/config-cli.test.ts",
+  "bench/cycle-budget-loop.test.ts",
+  "bench/db-logs-lifecycle.test.ts",
+  "bench/e2e-backtest.test.ts",
+  "bench/everystate-trace-conformance.test.ts",
+  "bench/execution-fidelity.test.ts",
+  "bench/explorer.test.ts",
+  "bench/harness-ax-and-feedback.test.ts",
+  "bench/ops-lock-updater-security.test.ts",
+  "bench/orca-paper-cli.test.ts",
+  "bench/raydium-cli.test.ts",
+  "bench/raydium-paper-cli.test.ts",
+  "bench/update-gpg.test.ts",
+  "bench/wallet.test.ts",
+] as const;
+
 export default defineConfig({
   test: {
     globals: true,
     environment: "node",
-    include: ["bench/**/*.test.ts"],
     setupFiles: ["bench/test-setup.ts"],
     testTimeout: 120000,
-    // A handful of suites spawn real `bun cli/index.ts` subprocesses (60s+
-    // each under load) and race the live scan loop. On a loaded machine one of
-    // them can blow even a generous budget, so a single retry absorbs pure
-    // harness timing without hiding a deterministic failure (a real regression
-    // fails both attempts).
-    retry: 1,
+    projects: [
+      {
+        test: {
+          name: "unit",
+          include: ["bench/**/*.test.ts"],
+          exclude: [...INTEGRATION_SUITES],
+        },
+      },
+      {
+        test: {
+          name: "integration",
+          include: [...INTEGRATION_SUITES],
+          retry: 1,
+        },
+      },
+    ],
     coverage: {
       provider: "istanbul",
       include: ["engine/**/*.ts"],

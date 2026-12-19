@@ -168,6 +168,21 @@ function jsonArray(value: JsonValue | undefined, label: string): ReadonlyArray<J
   return value as ReadonlyArray<JsonValue>;
 }
 
+/**
+ * DbLive has no layer finalizer, so a seeded writer would otherwise close at an
+ * arbitrary GC moment. If that happens while a `--stored` subprocess opens the
+ * WAL database, SQLite deletes the -shm/-wal sidecars mid-open and a readonly
+ * connection intermittently fails with SQLITE_CANTOPEN. Close the writer
+ * deterministically before any child process reads the file.
+ */
+function closeSeedWriter(db: { readonly db: unknown }): void {
+  const handle = db.db;
+  if (!(handle instanceof Database)) {
+    throw new Error("DbLive did not expose a bun:sqlite Database handle");
+  }
+  handle.close();
+}
+
 async function seedStoredSnapshot(dbPath: string): Promise<void> {
   const observation = parseRaydiumPool(RBLX_SOL_CLMM_POOL, FIXED_OBSERVED_AT)!;
   const snapshot = toRaydiumPoolSnapshot(observation);
@@ -175,6 +190,7 @@ async function seedStoredSnapshot(dbPath: string): Promise<void> {
     Effect.gen(function* () {
       const db = yield* DbService;
       yield* db.saveRaydiumSnapshot(snapshot);
+      closeSeedWriter(db);
     }).pipe(Effect.provide(DbLive(dbPath))),
   );
 }
@@ -329,6 +345,7 @@ describe("prism raydium (read-only CLI E2E)", () => {
             timestamp: FIXED_OBSERVED_AT + 1_000 + index,
           });
         }
+        closeSeedWriter(db);
       }).pipe(Effect.provide(DbLive(dbPath))),
     );
     const run = await runCli(["raydium", RBLX_SOL_CLMM_POOL.id, "--stored", "--json"], {
