@@ -1674,6 +1674,19 @@ export interface DbApi {
     startMs: number,
     endMs: number,
   ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
+  /**
+   * Price-anchor projection (R20): the OLDEST row in [startMs, endMs] plus the
+   * newest `recentLimit` rows, deduplicated and ordered oldest-first. Price
+   * drift and ~24h change only need the oldest anchor + newest row; W15 drain
+   * needs the newest `lookback` rows. This replaces a full 26h light-snapshot
+   * scan whose only consumers used those positions.
+   */
+  readonly getSnapshotPriceAnchors?: (
+    poolAddress: string,
+    startMs: number,
+    endMs: number,
+    recentLimit?: number,
+  ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
   /** True when any snapshot for the pool in [sinceMs, untilMs] has its
    *  active bin inside [lowerBinId, upperBinId] (paper in-range observation). */
   readonly existsSnapshotInBinRange: (
@@ -1728,7 +1741,7 @@ export interface DbApi {
    * skipping the failed window's closes. Never fails as an Effect. Optional
    * so existing DbApi test doubles stay valid; production DbLive provides it.
    */
-  readonly auditRecentCloses?: (sinceMs: number) => Effect.Effect<PnlAudit | null, never>;
+  readonly auditRecentCloses?: (sinceMs: number) => Effect.Effect<PnlAudit | null, Error>;
   readonly savePositionEvent: (event: {
     id: string;
     poolAddress: string;

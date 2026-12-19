@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getPrismConfigDir } from "./paths.js";
 import { isSecretQueryParamName, redactRpcText, rpcUrlContainsSecret } from "./rpc-url.js";
+import { isSecretConfigKey } from "./config/fields.js";
 import type { JsonValue } from "./services.js";
 
 /**
@@ -258,12 +259,10 @@ export function loadLegacyConfigYamlValues(
 }
 
 /**
- * Env-only secret keys whose values are credential-bearing URLs. They are
- * refused from config.toml (and profiles/DB), redacted whole-value in CLI
- * output, and scrubbed from logs.
+ * Env-only secret keys whose values are credential-bearing URLs are refused
+ * from config.toml (and profiles/DB), redacted whole-value in CLI output, and
+ * scrubbed from logs by `isSecretConfigKey` in engine/config/fields.ts.
  */
-const SECRET_URL_KEYS: ReadonlySet<string> = new Set(["SOLANA_SEND_TX_RPC_URL"]);
-
 export function isEnvOnlyConfigTomlKey(key: string): boolean {
   return isSecretConfigKey(key) || isUrlConfigKey(key);
 }
@@ -408,21 +407,13 @@ export function parseDotEnvText(text: string): Map<string, string> {
   return out;
 }
 
-const SECRET_KEY_RE = /(?:^|_)(?:API|KEY|SECRET|TOKEN|PRIVATE|PASSWORD)$/i;
 const SECRET_URL_KEY_RE = /_URLS?$/i;
 const PATH_API_KEY_RE = /(api[-_]?key\s*\/)[^/?#\s"'<>]+/gi;
 const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/?#\s]*@)/g;
 const URL_USERINFO_DETECT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#\s]*@/;
 
-const EXPLICIT_SECRET_ENV_KEYS: ReadonlySet<string> = new Set([
-  "GEMINI_API_KEY",
-  "SYSTEMONE_API_KEY",
-]);
-
-export function isSecretConfigKey(key: string): boolean {
-  return EXPLICIT_SECRET_ENV_KEYS.has(key) || SECRET_KEY_RE.test(key) || SECRET_URL_KEYS.has(key);
-}
-
+/** Secret key classification is declarative (engine/config/fields.ts). */
+export { isSecretConfigKey };
 /** URL-bearing keys always belong in .env (they may carry API keys or userinfo). */
 export function isUrlConfigKey(key: string): boolean {
   return SECRET_URL_KEY_RE.test(key);

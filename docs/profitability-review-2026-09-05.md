@@ -1,8 +1,16 @@
 # Profitability review — 2026-09-05
 
+> **Historical snapshot.** This review predates the chain-verified PnL repair
+> (entry-overhead like-measurement, both-legs-or-NULL realized booking,
+> settlement-actualization). Its recorded PnL figures are gross of the rent and
+> close-cost errors fixed in `docs/plan/2026-11-26-chain-verified-pnl-and-recovery.md`
+> and must not be used as a current benchmark — run `prism audit-pnl` on the
+> current ledger for that. The decision-plumbing findings below remain useful
+> history.
+
 ## Observed deployment and results
 
-Read-only inspection of `217.216.35.77` on September 5, 2026:
+Read-only inspection of a production host on September 5, 2026:
 
 - Production: root user service `prism-agent.service`, active, working directory `/root/.prism`; health endpoint reports `0.2.36`. `PAPER_TRADING=false`.
 - Production ledger: `/root/.local/share/prism/prism.db`. Snapshot writes were current at inspection; the service is scanning, despite the lack of recent closes.

@@ -33,7 +33,6 @@ function makeFeedback(overrides: Partial<AgentFeedback> = {}): AgentFeedback {
 
 function buildLayer(
   githubToken: string,
-  githubRepo = "irfndi/prism-liquidity-agent",
   optOut = false,
 ): Layer.Layer<FeedbackService, never, never> {
   const mockConfig = Layer.succeed(ConfigService, {
@@ -71,11 +70,9 @@ function buildLayer(
     updateCheckIntervalMs: 21_600_000,
     updateChannel: "stable",
     updateGithubRepo: "",
-    updateAllowDirty: false,
     forceUpdateEnabled: false,
     forceUpdateAfterDays: 14,
     githubToken,
-    githubRepo,
     feedbackOptOut: optOut,
     paperModeExitLive: false,
     meteoraPoolsUrl:
@@ -252,7 +249,7 @@ describe("feedback service — cloud fallback", () => {
 
 describe("feedback service — opt-out", () => {
   it("returns opt_out when agent has disabled feedback", async () => {
-    const layer = buildLayer("", "irfndi/prism-liquidity-agent", true);
+    const layer = buildLayer("", true);
     const program = Effect.gen(function* () {
       const fb = yield* FeedbackService;
       const result = yield* fb.submit(makeFeedback());

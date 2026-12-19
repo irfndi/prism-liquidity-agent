@@ -560,3 +560,53 @@ describe("DbService — audit retention prune (AX-T)", () => {
     expect(result).toBe(0);
   });
 });
+
+describe("DbService — bounded price-anchor read (R20)", () => {
+  function anchorSnapshot(timestamp: number) {
+    return {
+      poolAddress: "PoolAnchor",
+      timestamp,
+      activeBinId: 5000,
+      tvlUsd: 100_000,
+      volume24hUsd: 30_000,
+      fees24hUsd: 300,
+      apr: 60,
+      currentPrice: 150,
+      binStep: 10,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
+      binArray: {
+        lowerBinId: 4980,
+        upperBinId: 5020,
+        bins: [],
+        activeBinId: 5000,
+        binStep: 10,
+        reservesKnown: true,
+      },
+      statsSource: "datapi" as const,
+    };
+  }
+
+  it("returns the oldest row plus the newest N, deduplicated and ascending", () => {
+    const layer = DbLive(":memory:");
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        for (let timestamp = 1_000; timestamp < 1_005; timestamp += 1) {
+          yield* db.saveSnapshot(anchorSnapshot(timestamp));
+        }
+        const anchors = db.getSnapshotPriceAnchors;
+        if (anchors === undefined) throw new Error("getSnapshotPriceAnchors missing");
+        const rows = yield* anchors("PoolAnchor", 0, 10_000, 2);
+        const shortRows = yield* anchors("PoolAnchor", 0, 1_001, 2);
+        return {
+          timestamps: rows.map((row) => row.timestamp),
+          short: shortRows.map((row) => row.timestamp),
+        };
+      }),
+      layer,
+    );
+    expect(result.timestamps).toEqual([1_000, 1_003, 1_004]);
+    expect(result.short).toEqual([1_000, 1_001]);
+  });
+});

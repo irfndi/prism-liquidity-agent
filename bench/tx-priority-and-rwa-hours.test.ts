@@ -23,7 +23,12 @@ import {
   DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
   JITO_DONTFRONT_PUBKEY,
 } from "../engine/tx-priority.js";
-import { evaluateRwaMarketHoursGate, isUsEquityMarketOpen } from "../engine/market-hours.js";
+import {
+  evaluateRwaMarketHoursGate,
+  isNyseMarketHoliday,
+  isUsEquityMarketOpen,
+  NYSE_HOLIDAYS_2026_2028,
+} from "../engine/market-hours.js";
 import {
   applyConfigTomlLayer,
   configTomlPath,
@@ -342,6 +347,24 @@ describe("market-hours guard", () => {
     // Custom pre-close buffer.
     expect(isUsEquityMarketOpen(Date.UTC(2026, 0, 15, 20, 29), 30)).toBe(true); // 15:29 EST
     expect(isUsEquityMarketOpen(Date.UTC(2026, 0, 15, 20, 30), 30)).toBe(false); // 15:30 EST (30m buffer)
+  });
+
+  it("closes the 2026-2028 NYSE holiday calendar (observed dates) and keeps adjacent sessions open", () => {
+    // Every listed date is a full-day closure at midday America/New_York.
+    for (const date of NYSE_HOLIDAYS_2026_2028) {
+      const [yearText, monthText, dayText] = date.split("-");
+      const middayUtc = Date.UTC(Number(yearText), Number(monthText) - 1, Number(dayText), 15, 0); // 10:00/11:00 ET
+      expect(isNyseMarketHoliday(middayUtc), date).toBe(true);
+      expect(isUsEquityMarketOpen(middayUtc), date).toBe(false);
+    }
+    // Unit-test the holiday predicate independently of the weekday guard.
+    expect(isNyseMarketHoliday(Date.UTC(2027, 11, 31, 15, 0))).toBe(true); // 2028 New Year observed
+    expect(isNyseMarketHoliday(Date.UTC(2026, 3, 3, 15, 0))).toBe(true); // Good Friday
+    expect(isNyseMarketHoliday(Date.UTC(2026, 3, 6, 15, 0))).toBe(false); // Easter Monday trades
+    // A regular session around the holidays stays open.
+    expect(isUsEquityMarketOpen(Date.UTC(2026, 3, 2, 15, 0))).toBe(true); // Thu before Good Friday
+    expect(isUsEquityMarketOpen(Date.UTC(2027, 6, 6, 15, 0))).toBe(true); // Tue after observed July 4
+    expect(isUsEquityMarketOpen(Date.UTC(2028, 6, 5, 15, 0))).toBe(true); // Wed before July 4
   });
 
   it("evaluates the pool gate inertly unless enabled and the pool holds an RWA mint", () => {

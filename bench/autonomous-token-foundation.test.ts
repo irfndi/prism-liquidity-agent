@@ -46,7 +46,6 @@ describe("autonomous token configuration", () => {
     // Then
     expect({
       mode: config.autonomousTokenMode,
-      settlementAsset: config.settlementAsset,
       candidateMinHealthyScans: config.candidateMinHealthyScans,
       candidateMinObservationMs: config.candidateMinObservationMs,
       candidateScanLimit: config.candidateScanLimit,
@@ -61,7 +60,6 @@ describe("autonomous token configuration", () => {
       agentInstanceId: config.agentInstanceId,
     }).toEqual({
       mode: "off",
-      settlementAsset: "SOL",
       candidateMinHealthyScans: 6,
       candidateMinObservationMs: 3_600_000,
       candidateScanLimit: 20,

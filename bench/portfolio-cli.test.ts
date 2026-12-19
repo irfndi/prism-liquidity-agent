@@ -286,8 +286,15 @@ describe("toJsonOutput", () => {
       expect(json.positions[0].timestamp).toBe(1700000000000);
       expect(json.positions[0].outOfRangeSince).toBeNull();
     }
-    expect(json.summary.totalDepositedUsd).toBe(1000);
-    expect(json.summary.totalUnrealizedPnlUsd).toBe(200);
+    expect(json.equity.totalDepositedUsd).toBe(1000);
+    expect(json.equity.totalUnrealizedPnlUsd).toBe(200);
+  });
+
+  it("v0.8 clean JSON drops the legacy positions-only `summary` field", () => {
+    const json = toJsonOutput([makePosition({ depositedUsd: 100, currentValueUsd: 110 })]);
+    expect(Object.prototype.hasOwnProperty.call(json, "summary")).toBe(false);
+    expect(json.equity.positionCount).toBe(1);
+    expect(json.wallet.known).toBe(false);
   });
 
   it("includes positionPubKey null when not set", () => {
@@ -381,8 +388,8 @@ describe("Wave 4 — PnL accounting fields", () => {
     expect(p.ilVsHodlUsd).toBeCloseTo(50, 6);
     expect(p.timeInRangePct).toBe(100);
     expect(p.feeAprPct).toBeCloseTo(912.5, 1);
-    expect(json.summary.totalFeesClaimedUsd).toBe(25);
-    expect(json.summary.totalUnrealizedPnlUsd).toBeCloseTo(125, 6);
+    expect(json.equity.totalFeesClaimedUsd).toBe(25);
+    expect(json.equity.totalUnrealizedPnlUsd).toBeCloseTo(125, 6);
   });
 
   it("toJsonOutput degrades to null benchmarks for pre-migration rows", () => {
@@ -529,7 +536,7 @@ describe("reward reporting (Wave 8)", () => {
     ]);
     expect(json.positions[0]?.rewardsClaimedUsd).toBe(40);
     expect(json.positions[1]?.rewardsClaimedUsd).toBe(0);
-    expect(json.summary.totalRewardsClaimedUsd).toBe(40);
+    expect(json.equity.totalRewardsClaimedUsd).toBe(40);
   });
 
   it("(v) toHistoryJsonOutput surfaces rewards for exited positions", () => {

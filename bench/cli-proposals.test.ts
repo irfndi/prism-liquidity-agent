@@ -120,6 +120,24 @@ describe("prism propose/approve CLI end-to-end", () => {
     const setTtl = runCliText(env, ["config", "set", "SYSTEMONE_CACHE_TTL_MS", "60000"]);
     expect(setTtl.exitCode).toBe(0);
     expect(setTtl.output).toContain("Set SYSTEMONE_CACHE_TTL_MS=60000 in DB.");
+    const provenance = runCliText(env, [
+      "config",
+      "show",
+      "--sources",
+      "--json",
+      "--key",
+      "SYSTEMONE_CACHE_TTL_MS",
+    ]);
+    expect(provenance.exitCode).toBe(0);
+    // SAFETY: `config show --json` emits one JSON object on stdout; the slice
+    // starts at its opening brace and the shape below is the documented render.
+    const parsedProvenance = JSON.parse(
+      provenance.output.slice(provenance.output.indexOf("{")),
+    ) as {
+      SYSTEMONE_CACHE_TTL_MS?: { provenance?: { db?: string | null; resolved?: string } };
+    };
+    expect(parsedProvenance.SYSTEMONE_CACHE_TTL_MS?.provenance?.db).toBe("60000");
+    expect(parsedProvenance.SYSTEMONE_CACHE_TTL_MS?.provenance?.resolved).toBe("db");
     const usageErr = runCliText(env, ["approve"]);
     expect(usageErr.exitCode).toBe(1);
     expect(usageErr.output).toContain('"code":"usage"');

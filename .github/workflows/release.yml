@@ -324,8 +324,10 @@ jobs:
             echo "CHANNEL=beta" >> "$GITHUB_ENV"
           elif [[ "${GITHUB_REF_NAME}" == *-dev* ]]; then
             echo "CHANNEL=dev" >> "$GITHUB_ENV"
+          elif [[ "${GITHUB_REF_NAME}" == *-rc* ]]; then
+            echo "CHANNEL=rc" >> "$GITHUB_ENV"
           elif [[ "${GITHUB_REF_NAME}" != v*.*.* ]]; then
-            echo "::error::unsupported prerelease tag '${GITHUB_REF_NAME}'; use vX.Y.Z-beta.N or vX.Y.Z-dev.N"
+            echo "::error::unsupported prerelease tag '${GITHUB_REF_NAME}'; use vX.Y.Z-beta.N, vX.Y.Z-dev.N, or vX.Y.Z-rc.N"
             exit 1
           else
             echo "CHANNEL=stable" >> "$GITHUB_ENV"
@@ -462,13 +464,25 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ env.CHANNEL }}
         run: |
+          # Non-stable channels publish as GitHub PRE-RELEASES so the
+          # `releases/latest` pointer (and stable update checks) can never be
+          # overwritten by a beta/dev/rc build.
+          PRERELEASE_FLAG=()
+          if [ "${CHANNEL}" != "stable" ]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            if [ "${CHANNEL}" != "stable" ]; then
+              gh release edit "${GITHUB_REF_NAME}" --prerelease
+            fi
             gh release upload "${GITHUB_REF_NAME}" release-assets/* --clobber
           else
             gh release create "${GITHUB_REF_NAME}" \
               --title "Release ${GITHUB_REF_NAME}" \
               --generate-notes \
               --verify-tag \
+              "${PRERELEASE_FLAG[@]}" \
               release-assets/*
           fi

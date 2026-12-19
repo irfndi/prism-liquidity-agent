@@ -194,8 +194,8 @@ function verifyVecMemoryTable(db: Database, vecLoaded: boolean): void {
   sqliteVecEverFailed = true;
 }
 
-/** WAL ceiling (64 MiB): retained pages are reused instead of letting the WAL grow unbounded. */
-export const SQLITE_JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024;
+/** WAL ceiling (32 MiB): retained pages are reused instead of letting the WAL grow unbounded. */
+export const SQLITE_JOURNAL_SIZE_LIMIT = 32 * 1024 * 1024;
 
 function chmodDbFiles(dbPath: string): void {
   // Storage lifecycle/privacy (AX-T): DB + WAL/SHM hold decisions and token
@@ -258,21 +258,18 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   ensurePrivateDbFile(dbPath);
   const db = new Database(dbPath);
   db.exec("PRAGMA journal_mode = WAL;");
-  // AX-PERF: explicit WAL tuning (previously only WAL was set, leaving
-  // SQLite defaults: FULL synchronous = one fsync per autocommit write —
-  // audit/snapshot/signal inserts measured ~1.25 ms each on APFS).
-  // NORMAL in WAL remains atomic and survives application crashes; the
-  // only loss window is OS crash/power loss of the most recent commits.
-  // cache_size -16000 = 16 MB page cache (default was 2 MB, thrashing on
-  // windowed snapshot/audit reads); mmap avoids read syscalls for scans;
-  // busy_timeout lets CLI readers/writers contend with the engine instead
-  // of failing SQLITE_BUSY; temp_store keeps sorts/prunes in RAM.
+  // R20 (VPS RSS): lean SQLite settings for small hosts. A 16 MB page cache,
+  // 256 MB mmap window and MEMORY temp store measured ~40-60 MB of RSS on a
+  // 1.9 GB box. cache_size -4000 = 4 MB; mmap_size 0 avoids mapping the whole
+  // DB into address space; temp_store FILE keeps sorts/prunes off the heap;
+  // wal_autocheckpoint 1000 pages (~4 MB) plus the 32 MiB journal ceiling bounds
+  // the WAL without a large checkpoint spike.
   db.exec("PRAGMA synchronous = NORMAL;");
   db.exec("PRAGMA busy_timeout = 5000;");
-  db.exec("PRAGMA cache_size = -16000;");
-  db.exec("PRAGMA temp_store = MEMORY;");
-  db.exec("PRAGMA mmap_size = 268435456;");
-  db.exec("PRAGMA wal_autocheckpoint = 4000;");
+  db.exec("PRAGMA cache_size = -4000;");
+  db.exec("PRAGMA temp_store = FILE;");
+  db.exec("PRAGMA mmap_size = 0;");
+  db.exec("PRAGMA wal_autocheckpoint = 1000;");
   // A 1.46 GB DB on a 1.9 GB box must not grow an unbounded WAL beside it.
   db.exec(`PRAGMA journal_size_limit = ${SQLITE_JOURNAL_SIZE_LIMIT};`);
   chmodDbFiles(dbPath);

@@ -2,15 +2,17 @@ import { Config, ConfigProvider, Context, Effect, Layer } from "effect";
 import { ConfigError } from "./errors.js";
 import { getPrismDbPath } from "./paths.js";
 import { loadKeystoreSecretKeyBase58 } from "./wallet-keystore.js";
-import type {
-  AgentProposalMode,
-  AutonomousTokenMode,
-  EntryStrategyType,
-  SettlementAsset,
-} from "./types.js";
+import type { AgentProposalMode, AutonomousTokenMode, EntryStrategyType } from "./types.js";
 import { PublicKey } from "@solana/web3.js";
 import { createLogger } from "./logger.js";
 import { INTENTIONAL_EMPTY_KEYS, isSecretConfigKey } from "./config-toml.js";
+import { KNOWN_CONFIG_KEYS, staticConfigDefaultFor } from "./config/fields.js";
+export {
+  KNOWN_CONFIG_KEYS,
+  SECRET_KEYS,
+  configKeyEditDistance,
+  suggestConfigKey,
+} from "./config/fields.js";
 import { applyDbConfigOverrides, DB_CONFIG_KEYS, readDbConfigOverrides } from "./db-config.js";
 
 export { INTENTIONAL_EMPTY_KEYS };
@@ -88,7 +90,6 @@ export type EntrySizingMode = "slot-aware" | "wallet-fraction";
 
 export const AUTONOMOUS_TOKEN_CONFIG_DEFAULTS = {
   autonomousTokenMode: "off",
-  settlementAsset: "SOL",
   candidateMinHealthyScans: 6,
   candidateMinObservationMs: 3_600_000,
   candidateScanLimit: 20,
@@ -354,6 +355,9 @@ export function normalizeHeliusUrlList(value: string, heliusApiKey: string): str
     .join(",");
 }
 
+export type CapitalTier = "manual" | "auto" | "micro" | "standard" | "large";
+export const CAPITAL_TIER_VALUES = ["manual", "auto", "micro", "standard", "large"] as const;
+
 export interface AppConfig {
   readonly walletPrivateKey: string;
   readonly heliusApiKey: string;
@@ -392,8 +396,19 @@ export interface AppConfig {
   readonly paperTrading: boolean;
   /** Count HTTP/RPC wire bytes in cycle logs. Default true; `0` disables. */
   readonly wireMeterEnabled?: boolean;
+  /**
+   * Opt-in SIGHUP hot reload (default false). When enabled, a SIGHUP queues a
+   * reload for the next scan-cycle boundary; only hot-reloadable fields swap,
+   * and any restart-only change rejects the whole reload (last-known-good).
+   */
+  readonly configHotReloadEnabled?: boolean;
+  /**
+   * Capital-tier sizing preset (default "manual" = existing behavior). Opt-in
+   * `micro`/`standard`/`large` (or `auto`, derived from the paper portfolio)
+   * fills conservative sizing defaults for keys the operator did not set.
+   */
+  readonly capitalTier?: CapitalTier;
   readonly autonomousTokenMode: AutonomousTokenMode;
-  readonly settlementAsset: SettlementAsset;
   readonly candidateMinHealthyScans: number;
   readonly candidateMinObservationMs: number;
   readonly candidateScanLimit: number;
@@ -1006,12 +1021,10 @@ export interface AppConfig {
   readonly updateCheckIntervalMs: number;
   readonly updateChannel: "stable" | "beta" | "dev" | "canary";
   readonly updateGithubRepo: string;
-  readonly updateAllowDirty: boolean;
   // Force auto-update settings
   readonly forceUpdateEnabled: boolean;
   readonly forceUpdateAfterDays: number;
   readonly githubToken: string;
-  readonly githubRepo: string;
   readonly feedbackOptOut: boolean;
   // Allow paper mode to exit live positions (opt-in escape hatch)
   readonly paperModeExitLive: boolean;
@@ -1098,8 +1111,6 @@ export interface AppConfig {
   readonly jupiterApiKey?: string;
   /** CoinGecko API key for the adapter price fallback. Empty = keyless. */
   readonly coingeckoApiKey?: string;
-  /** Embeddings backend selector (only "hash" is supported; "onnx" warns). */
-  readonly embeddingsBackend?: string;
   /** Prism cloud API base URL (alerts/feedback). Empty = service default. */
   readonly prismApiUrl?: string;
   /** Credentials file path override. Empty = ~/.config/prism/credentials.json. */
@@ -1601,459 +1612,6 @@ export class ConfigService extends Context.Service<ConfigService, AppConfig>()("
 // reads, proven renames, and a per-key classification. KNOWN_CONFIG_KEYS is
 // mechanically extracted from the Config.*/validated* call sites below
 // (sorted, deduped) — regenerate it from those call sites, never by hand.
-export const KNOWN_CONFIG_KEYS: readonly string[] = [
-  "AGENT_HTTP_PORT",
-  "AGENT_INSTANCE_ID",
-  "AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT",
-  "AGENT_PROPOSAL_MAX_QUEUE_SIZE",
-  "AGENT_PROPOSAL_MIN_CONFIDENCE",
-  "AGENT_PROPOSAL_MODE",
-  "AGENT_PROPOSAL_STALE_MS",
-  "ALERTS_ENABLED",
-  "ALERT_COOLDOWN_MINUTES",
-  "ALERT_FEE_MILESTONE_USD",
-  "ALLOW_TRANSFER_FEE_TOKENS",
-  "ATA_RENT_RECLAIM_ENABLED",
-  "AUDIT_RETENTION_DAYS",
-  "AUTONOMOUS_TOKEN_MODE",
-  "AUTO_COMPOUND_FEES",
-  "AUTO_SWAP_ENTRY",
-  "AUTO_UPDATE",
-  "BACKTEST_TOLERATE_EMPTY_BINS",
-  "BIDASK_FLIP_COOLDOWN_MS",
-  "BIDASK_FLIP_ENABLED",
-  "BIDASK_FLIP_GAP_BINS",
-  "BIDASK_FLIP_HALF_WIDTH_BINS",
-  "BIDASK_FLIP_MAX_DRAWDOWN_24H_PCT",
-  "BIDASK_FLIP_MIN_FEE_DENSITY",
-  "BONUS_STAGE_ENABLED",
-  "BONUS_STAGE_INVALIDATION_STOP_PCT",
-  "BONUS_STAGE_MAX_HOLD_MS",
-  "BONUS_STAGE_SUPPORT_TOLERANCE_PCT",
-  "CANDIDATE_MIN_HEALTHY_SCANS",
-  "CANDIDATE_MIN_OBSERVATION_MS",
-  "CANDIDATE_MIN_POOL_AGE_MS",
-  "CANDIDATE_SCAN_LIMIT",
-  "CHURN_MAX_ENTRIES_PER_POOL_PER_DAY",
-  "CLOUDFLARE_ACCOUNT_ID",
-  "CLOUDFLARE_API_TOKEN",
-  "COINGECKO_API_KEY",
-  "COMPOUND_GAS_BUFFER_USD",
-  "CONFIDENCE_THRESHOLD",
-  "COPY_SIGNALS_ENABLED",
-  "COPY_SIGNALS_ENDPOINT",
-  "COPY_SIGNALS_MAX_BOOST",
-  "COPY_SIGNALS_STALE_MS",
-  "COPY_SIGNALS_TOKEN",
-  "COPY_SIGNAL_WALLETS",
-  "DEFILLAMA_COINS_API_URL",
-  "DEFILLAMA_ENABLED",
-  "DEPEG_ABSOLUTE_USD",
-  "DEPEG_RELATIVE_PCT",
-  "DEPLOYER_BLACKLIST_PATH",
-  "DEXSCREENER_API_URL",
-  "DEXSCREENER_ENABLED",
-  "DEXSCREENER_TOKEN_API_URL",
-  "DISCOVERY_MIN_FEE_RATIO",
-  "DISCOVERY_MIN_TVL_USD",
-  "DLMM_CACHE_TTL_MS",
-  "DUST_EXIT_USD",
-  "EMBEDDINGS_BACKEND",
-  "ENABLE_POOL_DISCOVERY",
-  "ENABLE_SNAPSHOT_CAPTURE",
-  "ENTRY_MOMENTUM_CONF_BOOST",
-  "ENTRY_MOMENTUM_REFERENCE_BINS",
-  "ENTRY_MOMENTUM_SCORE_WEIGHT",
-  "ENTRY_RANGE_HALF_WIDTH_BINS",
-  "ENTRY_SIZE_FLOOR_USD",
-  "ENTRY_SIZE_TVL_FRACTION",
-  "ENTRY_SIZE_WALLET_FRACTION",
-  "ENTRY_SIZING_MODE",
-  "ENTRY_STRATEGY_TYPE",
-  "EVOLUTION_INTERVAL",
-  "EVOLUTION_MAX_CHANGE_PCT",
-  "EXIT_IMPACT_ENABLED",
-  "EXIT_IMPACT_MAX_PCT",
-  "EXIT_IMPACT_NORMAL_LANE_ENABLED",
-  "EXIT_PRIORITY_FEE_MICRO_LAMPORTS",
-  "EXPECTED_PROFIT_COLD_START_IN_RANGE_PCT",
-  "EXPECTED_PROFIT_HOLDING_MS",
-  "EXPECTED_PROFIT_MIN_NET_USD",
-  "FALLEN_ANGEL_ENABLED",
-  "FALLEN_ANGEL_INVALIDATION_STOP_PCT",
-  "FALLEN_ANGEL_MAX_DRAWDOWN_PCT",
-  "FALLEN_ANGEL_MAX_POSITIONS",
-  "FALLEN_ANGEL_MAX_RUGCHECK_SCORE",
-  "FALLEN_ANGEL_MAX_TOP10_HOLDER_PCT",
-  "FALLEN_ANGEL_MIN_DRAWDOWN_PCT",
-  "FALLEN_ANGEL_MIN_HOLDERS",
-  "FALLEN_ANGEL_MIN_TVL_USD",
-  "FALLEN_ANGEL_TP_FRACTIONS",
-  "FALLEN_ANGEL_TP_RUNGS",
-  "FALLEN_ANGEL_VOL_BASELINE_MAX",
-  "FALLEN_ANGEL_VOL_BASELINE_MIN",
-  "FARM_REWARDS_ENABLED",
-  "FEE_CAPTURE_CONVERSION_COST_PCT",
-  "FEE_CAPTURE_HARVEST_COST_USD",
-  "FEE_CLAIM_INTERVAL_MS",
-  "FEE_DENSITY_COOLDOWNS",
-  "FEE_DENSITY_COOLDOWN_MIN_MS",
-  "FEE_DENSITY_HIGH_PCT",
-  "FEE_DENSITY_LOW_PCT",
-  "FEE_DESTINATION",
-  "FEE_STARVATION_AGE_MS",
-  "FEE_STARVATION_MIN_FEES_USD",
-  "FLASH_BASELINE_WINDOW",
-  "FLASH_MIN_SPIKE_RATIO",
-  "FLASH_MIN_VOLUME_USD",
-  "FLASH_VOLUME_TRIGGER_ENABLED",
-  "FORCE_UPDATE_AFTER_DAYS",
-  "FORCE_UPDATE_ENABLED",
-  "FREEZE_SMART_SCREENING",
-  "GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD",
-  "GECKO_TERMINAL_API_URL",
-  "GECKO_TERMINAL_ENABLED",
-  "GEMINI_API_KEY",
-  "GITHUB_REPO",
-  "GITHUB_TOKEN",
-  "GOPLUS_API_KEY",
-  "GOPLUS_API_SECRET",
-  "GOPLUS_TOKEN_RISK_CACHE_TTL_MIN",
-  "GOPLUS_TOKEN_RISK_ENABLED",
-  "HARVEST_MAX_COST_PCT",
-  "HARVEST_MIN_NET_USD",
-  "HARVEST_TX_COST_USD_EST",
-  "HEDGE_SHADOW_ALLOWLIST_MINTS",
-  "HEDGE_SHADOW_ENABLED",
-  "HEDGE_SHADOW_FEE_BPS",
-  "HEDGE_SHADOW_FUNDING_APR_PCT",
-  "HEDGE_SHADOW_MIN_NOTIONAL_USD",
-  "HEDGE_SHADOW_RATIO",
-  "HEDGE_SHADOW_REBALANCE_BAND_PCT",
-  "HEDGE_SHADOW_SLIPPAGE_BPS",
-  "HELIUS_API_KEY",
-  "HELIUS_DAS_DISABLED",
-  "HOLD_BIAS_ENABLED",
-  "HOT_WINDOW_DAILY_LOSS_HALT_USD",
-  "HOT_WINDOW_ENABLED",
-  "HOT_WINDOW_ENTRY_SIZE_USD",
-  "HOT_WINDOW_ENTRY_STRATEGY_TYPE",
-  "HOT_WINDOW_HOLD_MAX_MS",
-  "HOT_WINDOW_MAX_OPEN",
-  "HOT_WINDOW_MAX_POOL_TVL_USD",
-  "HOT_WINDOW_MAX_SHARE_PCT",
-  "HOT_WINDOW_MAX_TRIPS_PER_DAY",
-  "HOT_WINDOW_MIN_POOL_TVL_USD",
-  "HOT_WINDOW_MIN_SHARE_PCT",
-  "HOT_WINDOW_MIN_VOLUME_1M_USD",
-  "HOT_WINDOW_MIN_VOLUME_5M_USD",
-  "HOT_WINDOW_PRINTING_RATIO_1H",
-  "HOT_WINDOW_REENTRY_BLOCK_MS",
-  "IDLE_REDEPLOY_ENABLED",
-  "IDLE_REDEPLOY_MAX_SIZE_USD",
-  "IDLE_REDEPLOY_THRESHOLD_USD",
-  "IL_DOMINANCE_EXIT_FACTOR",
-  "IL_DOMINANCE_MIN_USD",
-  "IL_PROTECTION_ENABLED",
-  "JITO_DONTFRONT_ENABLED",
-  "JUPITER_API_KEY",
-  "JUPITER_TOKEN_RISK_CACHE_TTL_MIN",
-  "JUPITER_TOKEN_RISK_ENABLED",
-  "LADDER_ENABLED",
-  "LADDER_TIGHT_MULT",
-  "LADDER_WIDE_MULT",
-  "LAUNCH_ENTRY_STRATEGY_TYPE",
-  "LAUNCH_EXECUTION_ENABLED",
-  "LAUNCH_EXIT_DRAWDOWN_PCT",
-  "LAUNCH_MAX_OPEN_POSITIONS",
-  "LAUNCH_POSITION_MAX_SIZE_USD",
-  "LAUNCH_RUNNER_DIP_PCT",
-  "LAUNCH_RUNNER_DRAWDOWN_PCT",
-  "LAUNCH_RUNNER_HALF_WIDTH_BINS",
-  "LAUNCH_RUNNER_MODE_ENABLED",
-  "LAUNCH_RUNNER_SCALE_IN_ENABLED",
-  "LAUNCH_RUNNER_SCALE_IN_MAX_STEPS",
-  "LAUNCH_RUNNER_SCALE_IN_SIZE_PCT",
-  "LAUNCH_RUNNER_SCALE_IN_STEP_PCT",
-  "LAUNCH_SCAN_ENABLED",
-  "LAUNCH_SCAN_MAX_AGE_HOURS",
-  "LAUNCH_SCAN_MAX_BIN_STEP",
-  "LAUNCH_SCAN_MAX_TURNOVER",
-  "LAUNCH_SCAN_MAX_TVL_USD",
-  "LAUNCH_SCAN_MIN_BASE_FEE_PCT",
-  "LAUNCH_SCAN_MIN_BIN_STEP",
-  "LAUNCH_SCAN_MIN_TVL_USD",
-  "LAUNCH_SCAN_MIN_VOLUME_1H_USD",
-  "LAUNCH_SCAN_REFRESH_INTERVAL_MS",
-  "LAUNCH_SCAN_TOP_K",
-  "LAUNCH_SCAN_UNIVERSE_SIZE",
-  "LAUNCH_TAKE_PROFIT_DENOMINATION",
-  "LAUNCH_TAKE_PROFIT_PCT",
-  "LAUNCH_TIMEBOX_HOURS",
-  "LAUNCH_VOLUME_DECAY_EXIT_PCT",
-  "LAUNCH_WASH_FORENSICS_ENABLED",
-  "LAUNCH_WINNER_SCALE_IN_ENABLED",
-  "LIQUIDITY_DRAIN_LOOKBACK_SNAPSHOTS",
-  "LIQUIDITY_DRAIN_PCT",
-  "MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER",
-  "MARKET_SCAN_ENABLED",
-  "MARKET_SCAN_EXCLUDE_STABLE_PAIRS",
-  "MARKET_SCAN_MAJOR_MIN_FEE_APR",
-  "MARKET_SCAN_MAX_BIN_STEP",
-  "MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS",
-  "MARKET_SCAN_MAX_POOLS",
-  "MARKET_SCAN_MAX_POOLS_PER_PAIR",
-  "MARKET_SCAN_MAX_TURNOVER",
-  "MARKET_SCAN_MAX_TVL_USD",
-  "MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD",
-  "MARKET_SCAN_MIN_BIN_STEP",
-  "MARKET_SCAN_MIN_FEES_24H_USD",
-  "MARKET_SCAN_MIN_FEE_APR",
-  "MARKET_SCAN_MIN_HOLDERS",
-  "MARKET_SCAN_MIN_POOL_AGE_HOURS",
-  "MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD",
-  "MARKET_SCAN_MIN_TURNOVER",
-  "MARKET_SCAN_MIN_TVL_USD",
-  "MARKET_SCAN_MIN_VOLUME_24H_USD",
-  "MARKET_SCAN_REFRESH_INTERVAL_MS",
-  "MARKET_SCAN_REQUIRE_RENOUNCED_MINT",
-  "MARKET_SCAN_ROTATION_APR_MULT",
-  "MARKET_SCAN_ROTATION_ARM_MS",
-  "MARKET_SCAN_ROTATION_ENABLED",
-  "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
-  "MARKET_SCAN_RUNNER_ENABLED",
-  "MARKET_SCAN_RUNNER_MIN_DRIFT_BINS",
-  "MARKET_SCAN_RUNNER_MIN_FEE_APR",
-  "MARKET_SCAN_TOP_K",
-  "MARKET_SCAN_UNIVERSE_CREATED_AXIS",
-  "MARKET_SCAN_UNIVERSE_PAGES",
-  "MARKET_SCAN_UNIVERSE_PAGE_SIZE",
-  "MARKET_SCAN_UNIVERSE_SORT",
-  "MARKET_SCAN_VERIFIED_EXEMPT_MIN_TVL_USD",
-  "MAX_CONSECUTIVE_EXECUTION_FAILURES",
-  "MAX_DAILY_DRAWDOWN_PCT",
-  "MAX_ENTRY_SIZE_PCT",
-  "MAX_ENTRY_SIZE_USD",
-  "MAX_MARKET_DATA_AGE_MS",
-  "MAX_OOR_COOLDOWN_EXITS",
-  "MAX_OPEN_POSITIONS",
-  "MAX_PER_POOL_ALLOCATION_PCT",
-  "MAX_POSITIONS_PER_POOL",
-  "MAX_POSITION_AGE_MS",
-  "MAX_POSITION_LOSS_PCT",
-  "MAX_PRIORITY_FEE_LAMPORTS",
-  "MAX_REBALANCE_RANGE_BINS",
-  "MAX_SOL_DAILY_DRAWDOWN_PCT",
-  "MAX_SWAP_PRICE_IMPACT_BPS",
-  "MAX_SWAP_SLIPPAGE_BPS",
-  "METEORA_DATA_API_URL",
-  "METEORA_POOLS_URL",
-  "MIN_BIN_UTILIZATION",
-  "MIN_COMPOUND_FEES_USD",
-  "MIN_ENTRY_SIZE_PCT",
-  "MIN_ENTRY_SIZE_USD",
-  "MIN_FEE_IL_RATIO",
-  "MIN_POOL_TVL_USD",
-  "MIN_RANGE_HALF_WIDTH_PCT",
-  "MIN_REBALANCE_INTERVAL_MS",
-  "MIN_REBALANCE_NET_BENEFIT_PCT",
-  "MIN_REBALANCE_NET_BENEFIT_USD",
-  "MIN_REENTRY_COOLDOWN_MS",
-  "MIN_YIELD_EXIT_AGE_MS",
-  "NORMAL_LANE_MAX_OPEN_POSITIONS",
-  "NORMAL_LANE_ROTATION_APR_MULT",
-  "NORMAL_LANE_ROTATION_ENABLED",
-  "OOR_COOLDOWN_MS",
-  "OOR_GRACE_PERIOD_CYCLES",
-  "OOR_RECOVERY_FORCE_REBALANCE_THRESHOLD",
-  "OOR_RECOVERY_HOLD_THRESHOLD",
-  "OOR_RECOVERY_LOOKBACK_CYCLES",
-  "ORCA_API_URL",
-  "ORCA_PAPER_ENABLED",
-  "ORCA_PAPER_ENTRY_SIZE_USD",
-  "ORCA_PAPER_MAX_HOLD_HOURS",
-  "ORCA_PAPER_MAX_OPEN_POSITIONS",
-  "ORCA_PAPER_MIN_FEE_APR_PCT",
-  "ORCA_PAPER_MIN_POOL_AGE_HOURS",
-  "ORCA_PAPER_MIN_TVL_USD",
-  "ORCA_PAPER_POOLS",
-  "ORCA_PAPER_PORTFOLIO_USD",
-  "ORCA_PAPER_RANGE_HALF_WIDTH_PCT",
-  "ORCA_PAPER_REFRESH_INTERVAL_MS",
-  "ORCA_PAPER_STOP_LOSS_PCT",
-  "ORCA_PAPER_TAKE_PROFIT_PCT",
-  "ORCA_PAPER_TOP_K",
-  "PAPER_EXIT_SHORTFALL_BPS",
-  "PAPER_MODE_EXIT_LIVE",
-  "PAPER_PORTFOLIO_USD",
-  "PAPER_PRIORITY_FEE_USD",
-  "PAPER_RENT_LOCK_LAMPORTS",
-  "PAPER_TRADING",
-  "PAPER_USE_LIVE_SOL_PRICE",
-  "PAPER_VALIDATION_ENFORCE",
-  "PAPER_VALIDATION_MIN_DAYS",
-  "POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS",
-  "POOL_PNL_KILL_SWITCH_COOLDOWN_MS",
-  "POOL_PNL_KILL_SWITCH_ENABLED",
-  "POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES",
-  "POOL_PNL_KILL_SWITCH_MIN_CLOSED_POSITIONS",
-  "POOL_PNL_KILL_SWITCH_THRESHOLD_USD",
-  "POSITION_STALE_EXIT_MS",
-  "POSITION_STALE_READ_MS",
-  "PRIORITY_FEE_MICRO_LAMPORTS",
-  "PRISM_API_URL",
-  "PRISM_CREDENTIALS_FILE",
-  "PRISM_FEEDBACK_OPT_OUT",
-  "PRISM_VEC0_PATH",
-  "PRISM_WIRE_METER",
-  "PYTH_API_KEY",
-  "PYTH_BASE_URL",
-  "PYTH_ENABLED",
-  "PYTH_MAX_STALENESS_MS",
-  "RAYDIUM_API_URL",
-  "RAYDIUM_LIVE_ENABLED",
-  "RAYDIUM_PAPER_ENABLED",
-  "RAYDIUM_PAPER_ENTRY_SIZE_USD",
-  "RAYDIUM_PAPER_MAX_HOLD_HOURS",
-  "RAYDIUM_PAPER_MAX_OPEN_POSITIONS",
-  "RAYDIUM_PAPER_MIN_FEE_APR_PCT",
-  "RAYDIUM_PAPER_MIN_POOL_AGE_HOURS",
-  "RAYDIUM_PAPER_MIN_TVL_USD",
-  "RAYDIUM_PAPER_PORTFOLIO_USD",
-  "RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT",
-  "RAYDIUM_PAPER_REFRESH_INTERVAL_MS",
-  "RAYDIUM_PAPER_STOP_LOSS_PCT",
-  "RAYDIUM_PAPER_TAKE_PROFIT_PCT",
-  "RAYDIUM_PAPER_TOP_K",
-  "RAYDIUM_RADAR_ENABLED",
-  "RAYDIUM_RADAR_REFRESH_INTERVAL_MS",
-  "RAYDIUM_RADAR_TOP_K",
-  "REALIZED_PNL_HALT_ENABLED",
-  "REALIZED_PNL_HALT_SOL_THRESHOLD",
-  "REALIZED_PNL_HALT_THRESHOLD_USD",
-  "REALIZED_PNL_HALT_WINDOW",
-  "REBALANCE_CRYSTALLIZATION_FACTOR",
-  "REBALANCE_DIRECTION",
-  "REBALANCE_GAS_COST_SOL",
-  "REBALANCE_GRACE_FLOOR_MS",
-  "RECONCILE_ADOPT_EXTERNAL_POSITIONS",
-  "REDISTRIBUTION_FLIP_BUFFER_BINS",
-  "REDISTRIBUTION_MIN_INTERVAL_MS",
-  "REDISTRIBUTION_TRIGGER_BINS",
-  "REGIME_HERDING_CORR_THRESHOLD",
-  "REGIME_HERDING_EDGE_THRESHOLD",
-  "REGIME_HERDING_GATE_ENABLED",
-  "REPEAT_OOR_COOLDOWN_MS",
-  "RPC_MIN_INTERVAL_MS",
-  "RUGCHECK_API_URL",
-  "RUG_EXIT_LOSS_PCT",
-  "RUG_TOKEN_BLOCK_MS",
-  "RUNNER_APR_OUTLIER_ENABLED",
-  "RUNNER_APR_OUTLIER_PERCENTILE",
-  "RUNNER_CHASE_UP_ENABLED",
-  "RUNNER_CHASE_UP_EVERY_BINS",
-  "RUNNER_NET_FLOOR_PCT",
-  "RUNNER_PRESET_ENABLED",
-  "RUNNER_RELIST_ABOVE_ENABLED",
-  "RUNNER_SWAP_COST_PCT",
-  "RWA_MARKET_HOURS_GUARD_ENABLED",
-  "RWA_MINTS",
-  "RWA_PRE_CLOSE_BUFFER_MINUTES",
-  "SCAN_CYCLE_BUDGET_MS",
-  "SCAN_INTERVAL_MS",
-  "SETTLEMENT_ASSET",
-  "SETTLEMENT_DUST_USD",
-  "SETTLEMENT_MAX_IMPACT_PCT",
-  "SETTLEMENT_MAX_PENDING_MS",
-  "SIGNAL_SNAPSHOT_RETENTION_DAYS",
-  "SIGNAL_WEIGHT_BOOST_FACTOR",
-  "SIGNAL_WEIGHT_CEILING",
-  "SIGNAL_WEIGHT_DECAY_FACTOR",
-  "SIGNAL_WEIGHT_FLOOR",
-  "SIGNAL_WEIGHT_MIN_OUTCOMES",
-  "SIGNAL_WEIGHT_WINDOW_DAYS",
-  "SNAPSHOT_RETENTION_DAYS",
-  "SOLANA_RPC_FALLBACK_URL",
-  "SOLANA_RPC_FALLBACK_URLS",
-  "SOLANA_RPC_URL",
-  "SOLANA_SEND_TX_RPC_URL",
-  "SOL_BID_RESEARCH_DEPTH_PCT",
-  "SOL_BID_RESEARCH_ENABLED",
-  "SOL_BID_RESEARCH_EXIT_SWAP_COST_PCT",
-  "SOL_DAILY_DRAWDOWN_ENABLED",
-  "SOL_DAILY_DRAWDOWN_TELEMETRY_ENABLED",
-  "SOL_GAS_RESERVE_LAMPORTS",
-  "SOL_MIN_ENTRY_LAMPORTS",
-  "SOL_PRICE_USD",
-  "SOL_WRAP_BUFFER_LAMPORTS",
-  "SQLITE_DB_PATH",
-  "STABLECOIN_MINTS",
-  "STOP_LOSS_PCT",
-  "SUPPORT_RANGE_ATH_EXTREME_PROXIMITY",
-  "SUPPORT_RANGE_DEFAULT_LOWER_PCT",
-  "SUPPORT_RANGE_ENABLED",
-  "SUPPORT_RANGE_EXTENDED_LOWER_PCT",
-  "SUPPORT_RANGE_INVALIDATION_STOP_PCT",
-  "SUPPORT_RANGE_MAX_HOLD_MS",
-  "SUPPORT_RANGE_UPPER_PCT",
-  "SYSTEMONE_API_KEY",
-  "SYSTEMONE_BASE_URL",
-  "SYSTEMONE_CACHE_TTL_MS",
-  "SYSTEMONE_DAILY_BUDGET_USD",
-  "SYSTEMONE_ENABLED",
-  "SYSTEMONE_MAX_CALLS_PER_HOUR",
-  "SYSTEMONE_MAX_CONTEXT_TOKENS",
-  "SYSTEMONE_MAX_QUESTIONS_PER_CALL",
-  "SYSTEMONE_MODEL",
-  "SYSTEMONE_MODELS_DEV_ENABLED",
-  "SYSTEMONE_PROVIDER",
-  "SYSTEMONE_STRESS_HALVE_ENABLED",
-  "SYSTEMONE_STRESS_HALVE_THRESHOLD",
-  "SYSTEMONE_TIMEOUT_MS",
-  "TAKE_PROFIT_ENABLED",
-  "TAKE_PROFIT_PCT",
-  "TA_ATH_BIDASK_THRESHOLD",
-  "TA_EXHAUSTION_ENABLED",
-  "TA_EXHAUSTION_MATURITY_FLOOR",
-  "TA_EXHAUSTION_MIN_HOLD_MS",
-  "TA_EXHAUSTION_MIN_NET_USD",
-  "TA_EXHAUSTION_RSI_THRESHOLD",
-  "TA_GATE_ENABLED",
-  "TA_LIMIT_DIP_PCT",
-  "TA_LIMIT_PROXY_ENABLED",
-  "TA_LIMIT_PROXY_MAX_TURNOVER",
-  "TOKEN_BLACKLIST_PATH",
-  "TOKEN_FAILURE_BLOCK_MS",
-  "TOXIC_GAP_ENABLED",
-  "TOXIC_GAP_EXCESS_THRESHOLD_BPS",
-  "TOXIC_GAP_MAX_REFERENCE_AGE_MS",
-  "TP_REARM_DIP_PCT",
-  "TP_REARM_ENABLED",
-  "TP_REARM_WINDOW_MS",
-  "TRAILING_STOP_CONFIRM_CYCLES",
-  "TRAILING_STOP_PCT",
-  "TVL_DROP_EXIT_PCT",
-  "TX_HISTORY_INTERVAL_MS",
-  "TX_HISTORY_LOOKBACK_DAYS",
-  "TX_HISTORY_MAX_SIGS_PER_SWEEP",
-  "TX_HISTORY_RECONCILE_ENABLED",
-  "TX_HISTORY_RPC_FALLBACK_URL",
-  "TX_HISTORY_RPC_MIN_INTERVAL_MS",
-  "TX_HISTORY_RPC_URL",
-  "UPDATE_ALLOW_DIRTY",
-  "UPDATE_CHANNEL",
-  "UPDATE_CHECK_INTERVAL_MS",
-  "UPDATE_GITHUB_REPO",
-  "VOLATILITY_ADAPTIVE_RANGES",
-  "VOLATILITY_EXIT_STDDEV",
-  "VOLATILITY_LOOKBACK_SNAPSHOTS",
-  "VOLATILITY_WIDE_HALF_WIDTH_BINS",
-  "VOLUME_AUTH_THRESHOLD",
-  "WALLET_PRIVATE_KEY",
-  "WATCHLIST_POOLS",
-  "WEIGHTED_ENTRY_SCORE_THRESHOLD",
-  "YIELD_REGRESSION_EXIT_PCT",
-];
 
 /** Old key → canonical key for keys renamed by the v0.4.0 System One
  *  redesign (Jev → System One/Clef-2, computed from the loader call-site
@@ -2139,35 +1697,18 @@ export function classifyConfigKeyForMigration(name: string): ConfigKeyMigrationC
   return "tuning-toml";
 }
 
-/** Explicit enum defaults loadConfig falls back to (evidence, not guesses). */
-interface ConfigDefaultsMap {
-  readonly [key: string]: string;
-}
-
-const EXPLICIT_CONFIG_DEFAULTS: ConfigDefaultsMap = {
-  ENTRY_STRATEGY_TYPE: "spot",
-  FEE_DESTINATION: "compound",
-  UPDATE_CHANNEL: "stable",
-  MARKET_SCAN_UNIVERSE_SORT: "tvl",
-  AGENT_PROPOSAL_MODE: "autonomous",
-  AUTONOMOUS_TOKEN_MODE: "off",
-  SETTLEMENT_ASSET: "SOL",
-  REBALANCE_DIRECTION: "both",
-  LAUNCH_TAKE_PROFIT_DENOMINATION: "usd",
-};
-
 /**
  * The code default for an env key, as a string, for drop-default-equal
  * comparison during migration. Sources, in order: DB_CONFIG_KEYS spec
- * defaults, the explicit enum defaults above, and fallbacks registered by
- * the validated* helpers once loadConfig has run. Returns undefined (never
- * a guess) when no default is evidenced for the key.
+ * defaults, the declarative static defaults in `config/fields.ts`, and
+ * fallbacks registered by the validated* helpers once loadConfig has run.
+ * Returns undefined (never a guess) when no default is evidenced for the key.
  */
 export function configDefaultFor(name: string): string | undefined {
   const canonical = LEGACY_CONFIG_KEY_MAP[name] ?? name;
   const spec = DB_CONFIG_KEYS.find((s) => s.envKey === canonical);
   if (spec?.default !== undefined) return String(spec.default);
-  const explicit = EXPLICIT_CONFIG_DEFAULTS[canonical];
+  const explicit = staticConfigDefaultFor(canonical);
   if (explicit !== undefined) return explicit;
   return registeredConfigDefaults.get(canonical);
 }
@@ -2314,6 +1855,47 @@ export function validatedBoolean(name: string, fallback: boolean) {
       return parsed;
     }),
     Effect.orElseSucceed(() => fallback),
+  );
+}
+
+/**
+ * AGENT_PROPOSAL_MODE (v0.8.0 legacy-shim cut): `veto` / `suggest` / `full`
+ * were removed in v0.4.0 and silently fell back to `autonomous` — which
+ * inverted the safety posture (a user asking for human approval got no
+ * approval requirement at all). Fail fast with an actionable migration error
+ * instead; `supervised` is the approval-required mode.
+ */
+function loadAgentProposalMode(): Effect.Effect<AgentProposalMode, never, never> {
+  return Config.String("AGENT_PROPOSAL_MODE").pipe(
+    Effect.flatMap((raw) => {
+      const value = raw.trim() === "" ? "autonomous" : raw.trim();
+      if (value === "veto" || value === "suggest" || value === "full") {
+        return Effect.die(
+          new ConfigError({
+            message:
+              `AGENT_PROPOSAL_MODE=${value} was removed in v0.8.0. ` +
+              `Use AGENT_PROPOSAL_MODE=supervised for human-approved proposals, ` +
+              `AGENT_PROPOSAL_MODE=autonomous for deterministic execution only, ` +
+              `or run 'prism config migrate' to rewrite legacy config files.`,
+            issues: [
+              {
+                path: "AGENT_PROPOSAL_MODE",
+                message: `Legacy mode "${value}" is no longer accepted; use "supervised" or "autonomous"`,
+              },
+            ],
+          }),
+        );
+      }
+      if (value === "autonomous" || value === "supervised") {
+        // SAFETY: the literal comparison above proves membership in AgentProposalMode.
+        return Effect.succeed(value as AgentProposalMode);
+      }
+      recordConfigWarning("AGENT_PROPOSAL_MODE", raw, "autonomous");
+      // SAFETY: "autonomous" is a declared AgentProposalMode literal (the documented fallback).
+      return Effect.succeed("autonomous" as AgentProposalMode);
+    }),
+    // SAFETY: "autonomous" is a declared AgentProposalMode literal (the documented fallback).
+    Effect.orElseSucceed(() => "autonomous" as AgentProposalMode),
   );
 }
 
@@ -2513,20 +2095,6 @@ function parseEntryStrategyTypeOrUndefined(
   // SAFETY: The runtime guard immediately below establishes the required invariant before this value is consumed.
   const candidate = raw as EntryStrategyType;
   return valid.includes(candidate) ? candidate : undefined;
-}
-
-/** SETTLEMENT_ASSET must be SOL; anything else dies before the scan loop starts. */
-function parseSettlementAsset(raw: string): Effect.Effect<SettlementAsset> {
-  if (raw !== "SOL") {
-    return Effect.die(
-      new ConfigError({
-        message: "SETTLEMENT_ASSET must be SOL",
-        issues: [{ path: "SETTLEMENT_ASSET", message: `Unsupported asset: ${raw}` }],
-      }),
-    );
-  }
-  // SAFETY: the guard above narrows raw to the "SOL" literal.
-  return Effect.succeed(raw as SettlementAsset);
 }
 
 /** AGENT_INSTANCE_ID must not be blank; the instance id owns telemetry and errors. */
@@ -2807,6 +2375,107 @@ function assertHedgeShadowPaperOnly(
   );
 }
 
+/**
+ * Conservative sizing presets for the opt-in CAPITAL_TIER. Numeric values stay
+ * well inside the loader clamps. "manual" (default) never touches anything, so
+ * existing/public configs keep byte-identical behavior.
+ */
+interface CapitalTierSizing {
+  readonly maxEntrySizeUsd: number;
+  readonly entrySizeFloorUsd: number;
+  readonly minEntrySizeUsd: number;
+  readonly maxOpenPositions: number;
+  readonly maxPositionsPerPool: number;
+  readonly maxPerPoolAllocationPct: number;
+}
+
+const CAPITAL_TIER_SIZING: Readonly<Record<"micro" | "standard" | "large", CapitalTierSizing>> = {
+  micro: {
+    maxEntrySizeUsd: 25,
+    entrySizeFloorUsd: 5,
+    minEntrySizeUsd: 10,
+    maxOpenPositions: 5,
+    maxPositionsPerPool: 1,
+    maxPerPoolAllocationPct: 0.25,
+  },
+  standard: {
+    maxEntrySizeUsd: 100,
+    entrySizeFloorUsd: 10,
+    minEntrySizeUsd: 10,
+    maxOpenPositions: 5,
+    maxPositionsPerPool: 2,
+    maxPerPoolAllocationPct: 0.25,
+  },
+  large: {
+    maxEntrySizeUsd: 500,
+    entrySizeFloorUsd: 25,
+    minEntrySizeUsd: 25,
+    maxOpenPositions: 8,
+    maxPositionsPerPool: 2,
+    maxPerPoolAllocationPct: 0.2,
+  },
+};
+
+function envValueUnset(key: string): boolean {
+  const raw = process.env[key];
+  if (raw === undefined) return true;
+  return raw === "" && !INTENTIONAL_EMPTY_KEYS.has(key);
+}
+
+/** Resolve `auto` from the paper portfolio; live auto falls back to standard. */
+export function resolveCapitalTier(
+  tier: CapitalTier,
+  paperTrading: boolean,
+  paperPortfolioUsd: number,
+): Exclude<CapitalTier, "auto"> {
+  if (tier !== "auto") return tier;
+  if (!paperTrading) return "standard";
+  if (!Number.isFinite(paperPortfolioUsd) || paperPortfolioUsd <= 0) return "micro";
+  if (paperPortfolioUsd < 500) return "micro";
+  if (paperPortfolioUsd < 5_000) return "standard";
+  return "large";
+}
+
+/**
+ * Fill sizing defaults for an opted-in capital tier. Explicit values always
+ * win: only env/`.env`/config.toml-unset keys are derived (DB rows are applied
+ * afterwards, so a DB override still beats the tier). Manual = identity.
+ */
+// oxlint-disable-next-line complexity -- one branch per tiered sizing key.
+export function applyCapitalTierDefaults(cfg: AppConfig): AppConfig {
+  const configuredTier = cfg.capitalTier ?? "manual";
+  const tier = resolveCapitalTier(configuredTier, cfg.paperTrading, cfg.paperPortfolioUsd);
+  if (tier === "manual") return cfg;
+  if (configuredTier === "auto" && !cfg.paperTrading) {
+    recordConfigWarning(
+      "CAPITAL_TIER",
+      "auto",
+      "standard (live auto has no equity at load; set micro/standard/large explicitly)",
+    );
+  }
+  const sizing = CAPITAL_TIER_SIZING[tier];
+  const next: AppConfig = { ...cfg };
+  if (envValueUnset("MAX_ENTRY_SIZE_USD")) {
+    Object.assign(next, { maxEntrySizeUsd: sizing.maxEntrySizeUsd });
+  }
+  if (envValueUnset("ENTRY_SIZE_FLOOR_USD")) {
+    Object.assign(next, { entrySizeFloorUsd: sizing.entrySizeFloorUsd });
+  }
+  if (envValueUnset("MIN_ENTRY_SIZE_USD")) {
+    Object.assign(next, { minEntrySizeUsd: sizing.minEntrySizeUsd });
+  }
+  if (envValueUnset("MAX_OPEN_POSITIONS")) {
+    Object.assign(next, { maxOpenPositions: sizing.maxOpenPositions });
+  }
+  if (envValueUnset("MAX_POSITIONS_PER_POOL")) {
+    Object.assign(next, { maxPositionsPerPool: sizing.maxPositionsPerPool });
+  }
+  if (envValueUnset("MAX_PER_POOL_ALLOCATION_PCT")) {
+    Object.assign(next, { maxPerPoolAllocationPct: sizing.maxPerPoolAllocationPct });
+  }
+  return next;
+}
+
 const loadConfig = Effect.gen(function* () {
   const isTest = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 
@@ -2894,14 +2563,12 @@ const loadConfig = Effect.gen(function* () {
   const dlmmCacheTtlMs = yield* validatedNumber("DLMM_CACHE_TTL_MS", 60_000, 1_800_000, 3_600_000);
   const paperTrading = yield* validatedBoolean("PAPER_TRADING", true);
   const wireMeterEnabled = yield* validatedBoolean("PRISM_WIRE_METER", true);
+  const configHotReloadEnabled = yield* validatedBoolean("CONFIG_HOT_RELOAD_ENABLED", false);
+  const capitalTier = yield* validatedEnum("CAPITAL_TIER", CAPITAL_TIER_VALUES, "manual");
   const autonomousTokenModeRaw = yield* Config.String("AUTONOMOUS_TOKEN_MODE").pipe(
     Effect.orElseSucceed(() => AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.autonomousTokenMode),
   );
   const autonomousTokenMode = yield* parseAutonomousTokenMode(autonomousTokenModeRaw);
-  const settlementAssetRaw = yield* Config.String("SETTLEMENT_ASSET").pipe(
-    Effect.orElseSucceed(() => AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.settlementAsset),
-  );
-  const settlementAsset: SettlementAsset = yield* parseSettlementAsset(settlementAssetRaw);
   const candidateMinHealthyScans = Math.floor(
     yield* validatedNumber(
       "CANDIDATE_MIN_HEALTHY_SCANS",
@@ -3126,7 +2793,6 @@ const loadConfig = Effect.gen(function* () {
     Config.String(name).pipe(Effect.orElseSucceed(() => ""));
   const jupiterApiKey = yield* loadLayeredString("JUPITER_API_KEY");
   const coingeckoApiKey = yield* loadLayeredString("COINGECKO_API_KEY");
-  const embeddingsBackend = yield* loadLayeredString("EMBEDDINGS_BACKEND");
   const prismApiUrl = yield* loadLayeredString("PRISM_API_URL");
   const prismCredentialsFile = yield* loadLayeredString("PRISM_CREDENTIALS_FILE");
   const prismVec0Path = yield* loadLayeredString("PRISM_VEC0_PATH");
@@ -3571,11 +3237,7 @@ const loadConfig = Effect.gen(function* () {
 
   // ─── External harness proposals (CLI/MCP queue) ──────────────────────
   const agentHttpPort = yield* validatedNumber("AGENT_HTTP_PORT", 0, 0, 65_535);
-  const agentProposalMode = yield* validatedEnum(
-    "AGENT_PROPOSAL_MODE",
-    ["autonomous", "supervised"] as const,
-    "autonomous",
-  );
+  const agentProposalMode = yield* loadAgentProposalMode();
   const agentProposalMaxQueueSize = yield* validatedNumber(
     "AGENT_PROPOSAL_MAX_QUEUE_SIZE",
     1,
@@ -4431,14 +4093,10 @@ const loadConfig = Effect.gen(function* () {
   const updateGithubRepo = yield* Config.String("UPDATE_GITHUB_REPO").pipe(
     Effect.orElseSucceed(() => "irfndi/prism-liquidity-agent"),
   );
-  const updateAllowDirty = yield* validatedBoolean("UPDATE_ALLOW_DIRTY", false);
   const forceUpdateEnabled = yield* validatedBoolean("FORCE_UPDATE_ENABLED", false);
   const forceUpdateAfterDays = yield* validatedNumber("FORCE_UPDATE_AFTER_DAYS", 1, 14);
 
   const githubToken = yield* Config.String("GITHUB_TOKEN").pipe(Effect.orElseSucceed(() => ""));
-  const githubRepo = yield* Config.String("GITHUB_REPO").pipe(
-    Effect.orElseSucceed(() => "irfndi/prism-liquidity-agent"),
-  );
   const feedbackOptOut = yield* validatedBoolean("PRISM_FEEDBACK_OPT_OUT", false);
   const paperModeExitLive = yield* validatedBoolean("PAPER_MODE_EXIT_LIVE", false);
   const meteoraPoolsUrlRaw = yield* Config.String("METEORA_POOLS_URL").pipe(
@@ -4610,8 +4268,9 @@ const loadConfig = Effect.gen(function* () {
     dlmmCacheTtlMs,
     paperTrading,
     wireMeterEnabled,
+    configHotReloadEnabled,
+    capitalTier,
     autonomousTokenMode,
-    settlementAsset,
     candidateMinHealthyScans,
     candidateMinObservationMs,
     candidateScanLimit,
@@ -4857,11 +4516,9 @@ const loadConfig = Effect.gen(function* () {
     updateCheckIntervalMs,
     updateChannel,
     updateGithubRepo,
-    updateAllowDirty,
     forceUpdateEnabled,
     forceUpdateAfterDays,
     githubToken,
-    githubRepo,
     feedbackOptOut,
     paperModeExitLive,
     meteoraPoolsUrl,
@@ -4887,7 +4544,6 @@ const loadConfig = Effect.gen(function* () {
     defillamaEnabled,
     jupiterApiKey,
     coingeckoApiKey,
-    embeddingsBackend,
     prismApiUrl,
     prismCredentialsFile,
     prismVec0Path,
@@ -5053,7 +4709,7 @@ const loadConfig = Effect.gen(function* () {
   // table for keys whose env var is UNSET. Fail-open: a missing/unreadable DB
   // leaves the env/defaults untouched. Skipped entirely in test mode so the
   // suite stays deterministic and DB-free. See engine/db-config.ts.
-  const resolved = applyDbOverridesIfPresent(cfg, isTest);
+  const resolved = applyDbOverridesIfPresent(applyCapitalTierDefaults(cfg), isTest);
   // Credentials are checked against the EFFECTIVE target (after the sidecar),
   // so a DB-selected provider is neither falsely warned nor skipped.
   warnMissingSystemOneCredentials(resolved);
@@ -5077,3 +4733,9 @@ export const ConfigLive: Layer.Layer<ConfigService, never, never> = Layer.effect
     );
   }),
 );
+
+/**
+ * Fresh config resolution for the opt-in SIGHUP reloader. The caller provides
+ * a ConfigProvider, so this stays an Effect (no runPromise-in-Effect).
+ */
+export const reloadConfigSnapshot = loadConfig;

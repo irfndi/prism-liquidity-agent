@@ -128,7 +128,27 @@ let installed = false;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const MAX_RPC_PARSE_BYTES = 65_536;
+/**
+ * Bounded measurement bookkeeping (R20): a response whose caller never reads
+ * its body keeps its clone-drain promise pending forever. Cap the tracked set
+ * and the bytes drained per response so the meter can never grow memory
+ * without bound; untracked responses simply go unmeasured (fail-open).
+ */
+const MAX_PENDING_RESPONSE_MEASUREMENTS = 256;
+const MAX_MEASURED_RESPONSE_BYTES = 8 * 1024 * 1024;
 const pendingResponseMeasurements = new Set<Promise<void>>();
+
+function trackPendingMeasurement(measurement: Promise<void>): void {
+  if (pendingResponseMeasurements.size >= MAX_PENDING_RESPONSE_MEASUREMENTS) {
+    void measurement.catch(() => undefined);
+    return;
+  }
+  pendingResponseMeasurements.add(measurement);
+  void measurement.then(
+    () => pendingResponseMeasurements.delete(measurement),
+    () => pendingResponseMeasurements.delete(measurement),
+  );
+}
 
 /**
  * Realistic default HTTP request-line + Bun default headers overhead in bytes
@@ -385,12 +405,19 @@ async function countResponseStream(meta: RequestMeta, response: Response): Promi
     recordResponse(meta.target, encodedLength, 0);
   }
   const wireFromDecoded = encodedLength === null;
+  let measuredDecoded = 0;
   try {
     while (true) {
       const next = await reader.read();
       if (next.done) return;
       const decoded = next.value.byteLength;
+      measuredDecoded += decoded;
       recordResponse(meta.target, wireFromDecoded ? decoded : 0, decoded);
+      if (measuredDecoded >= MAX_MEASURED_RESPONSE_BYTES) {
+        // Lazy drain cap: stop teeing a body nobody asked us to measure.
+        await reader.cancel();
+        return;
+      }
     }
   } finally {
     reader.releaseLock();
@@ -398,9 +425,7 @@ async function countResponseStream(meta: RequestMeta, response: Response): Promi
 }
 
 function trackResponseBody(meta: RequestMeta, response: Response): void {
-  const measurement = countResponseStream(meta, response).catch(() => undefined);
-  pendingResponseMeasurements.add(measurement);
-  void measurement.then(() => pendingResponseMeasurements.delete(measurement));
+  trackPendingMeasurement(countResponseStream(meta, response).catch(() => undefined));
 }
 
 function encodingsFor(header: string | null): ReadonlyArray<string> | null {
@@ -483,8 +508,7 @@ function trackStreamCompletion(stream: ReadableStream<Uint8Array>): ReadableStre
   const measurement = new Promise<void>((resolve) => {
     markDone = resolve;
   });
-  pendingResponseMeasurements.add(measurement);
-  void measurement.then(() => pendingResponseMeasurements.delete(measurement));
+  trackPendingMeasurement(measurement);
   const done = (): void => {
     markDone?.();
     markDone = undefined;
@@ -664,6 +688,9 @@ export async function settleWireMeterResponses(maxWaitMs = 500): Promise<void> {
     }),
   ]);
   if (timeout !== undefined) clearTimeout(timeout);
+  // A timed-out measurement is best-effort: drop it so an unread body cannot
+  // keep the meter's pending set (and its clone) alive across cycles.
+  for (const measurement of pending) pendingResponseMeasurements.delete(measurement);
 }
 
 /**

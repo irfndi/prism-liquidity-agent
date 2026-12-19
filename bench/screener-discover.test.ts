@@ -51,11 +51,9 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     updateCheckIntervalMs: 216_000_000,
     updateChannel: "stable",
     updateGithubRepo: "irfndi/prism-liquidity-agent",
-    updateAllowDirty: false,
     forceUpdateEnabled: false,
     forceUpdateAfterDays: 14,
     githubToken: "",
-    githubRepo: "irfndi/prism-liquidity-agent",
     feedbackOptOut: false,
     paperModeExitLive: false,
     meteoraPoolsUrl:

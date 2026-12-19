@@ -91,6 +91,37 @@ describe("update-utils", () => {
       expect(info.bundleUrl).toBe(`https://example.com/prism-v1.2.3-${platformKey}.tar.gz`);
     });
 
+    it("pairs the source tarball signature explicitly and derives min CLI version", () => {
+      const platformKey = getPlatformKey();
+      const release = {
+        tag_name: "v0.8.0",
+        html_url: "https://github.com/irfndi/prism-liquidity-agent/releases/tag/v0.8.0",
+        body: "Release notes",
+        published_at: "2024-01-01T00:00:00Z",
+        prerelease: false,
+        assets: [
+          {
+            name: `prism-v0.8.0-${platformKey}.tar.gz.asc`,
+            browser_download_url: `https://example.com/prism-v0.8.0-${platformKey}.tar.gz.asc`,
+          },
+          {
+            name: "prism-v0.8.0.tar.gz",
+            browser_download_url: "https://example.com/prism-v0.8.0.tar.gz",
+          },
+          {
+            name: "prism-v0.8.0.tar.gz.asc",
+            browser_download_url: "https://example.com/prism-v0.8.0.tar.gz.asc",
+          },
+        ],
+      };
+      const info = githubReleaseToInfo(release, "stable");
+      expect(info.signatureUrl).toBe("https://example.com/prism-v0.8.0.tar.gz.asc");
+      expect(info.minCliVersion).toBe("0.0.0");
+      expect(
+        githubReleaseToInfo({ ...release, body: "min-cli-version: 0.6.0" }, "stable").minCliVersion,
+      ).toBe("0.6.0");
+    });
+
     it("selects platform-specific bundle asset even when .sha256 appears first", () => {
       const platformKey = getPlatformKey();
       const release = {
