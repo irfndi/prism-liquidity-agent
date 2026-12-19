@@ -85,7 +85,8 @@ while stale, adds blocked, paper unaffected), the mark-provenance gates pass
 (peak/accrual/launch TP+drawdown+stale fee/IL from a cached mark stay silent
 while the support-range timebox still fires and a fresh mark still votes), the
 support-range outage test settles the paper close at cost basis
-(no cached-price mark, `price: null`, `markInvalid`), and every
+(no cached-price mark, `price: null`, `markInvalid`, and the closed ledger
+row persists the same cost-basis value), and every
 `StaleRead*` line in the TLA run reports `ok` with the three negative controls
 violating exactly `BlindMarkExitNeverFires`,
 `BootGraceAnchorsAtFirstFailure`, and `NoStaleAdds`.
@@ -171,7 +172,7 @@ exactly their named invariant violated.
 | `bench/support-range-program.test.ts` | support-range timebox during a pool-read outage settles at cost basis (`price: null`, `markInvalid`, no cached-mark PnL) |
 | `bench/everystate-trace-conformance.test.ts` | real TS tracker JSONL trace → `everystate conform -trace` against `StaleRead.tla` (positive + mutated negative control) |
 
-Last confirmed in sync at commit: `a83c6fc6`.
+Last confirmed in sync at commit: `cf8dec54`.
 
 Move that commit forward only after re-running the check **and** reading
 `engine/stale-position-read.ts` plus the `isStaleRead` guards in
