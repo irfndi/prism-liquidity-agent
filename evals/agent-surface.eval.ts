@@ -83,6 +83,118 @@ const MCP_TOOL_REGISTRATION = new RegExp(
   "g",
 );
 
+/** Every `registerTool` mention, whether or not it is a direct call site. */
+const REGISTER_TOOL_REFERENCE = /\bregisterTool\b/g;
+
+/** The SDK's `server.tool(...)` registration alias (dot or bracket access). */
+const SERVER_TOOL_ALIAS = /\bserver\s*\.\s*tool\s*\(|\bserver\s*\[\s*["'`]tool["'`]\s*\]\s*\(/g;
+
+/**
+ * Comment text blanked to one space per source character.
+ *
+ * A commented-out `server.registerTool(...)` is not a registration, so the
+ * audit must not count it; blanking instead of deleting keeps every offset,
+ * line, and column identical to the original source. String and template
+ * literals are respected, so `//` inside a URL or a regex-looking fragment
+ * inside a string is data, not a comment.
+ */
+function withoutComments(source: string): string {
+  const chars = source.split("");
+  let i = 0;
+  while (i < chars.length) {
+    const char = chars[i];
+    if (char === '"' || char === "'" || char === "`") i = afterQuoted(chars, i);
+    else if (char === "/" && (chars[i + 1] === "/" || chars[i + 1] === "*")) {
+      i = afterComment(chars, i);
+    } else i += 1;
+  }
+  return chars.join("");
+}
+
+/** Index just past the quoted literal opening at `start`. */
+function afterQuoted(chars: ReadonlyArray<string>, start: number): number {
+  const quote = chars[start];
+  let i = start + 1;
+  while (i < chars.length) {
+    if (chars[i] === "\\") i += 2;
+    else if (chars[i] === quote) return i + 1;
+    else i += 1;
+  }
+  return i;
+}
+
+/** Blank `count` characters from `index`; returns the next index to inspect. */
+function blank(chars: string[], index: number, count: number): number {
+  let i = index;
+  for (let n = 0; n < count && i < chars.length; n += 1) {
+    chars[i] = " ";
+    i += 1;
+  }
+  return i;
+}
+
+/** Blank the line or block comment opening at `start`; returns the next index. */
+function afterComment(chars: string[], start: number): number {
+  if (chars[start + 1] === "/") {
+    let i = start;
+    while (i < chars.length && chars[i] !== "\n") {
+      chars[i] = " ";
+      i += 1;
+    }
+    return i;
+  }
+  let i = blank(chars, start, 2);
+  while (i < chars.length && !(chars[i] === "*" && chars[i + 1] === "/")) {
+    chars[i] = " ";
+    i += 1;
+  }
+  return blank(chars, i, 2);
+}
+
+/** `line N: <source line>`, for an unresolved-registration error. */
+function locate(source: string, index: number): string {
+  const line = source.slice(0, index).split("\n").length;
+  const text = (source.split("\n")[line - 1] ?? "").trim();
+  return `line ${line}: ${text.slice(0, 120)}`;
+}
+
+/**
+ * Every `registerTool` reference must be the method name of a direct
+ * `server.registerTool(...)` call that the extraction above consumed.
+ *
+ * Aliasing defeats a call-site matcher: `const add = server.registerTool;`,
+ * `server.registerTool.bind(server)`, `const { registerTool } = server`, and
+ * `server["registerTool"](...)` (also `['registerTool']` / `` [`registerTool`] ``)
+ * all register a tool without the literal receiver this audit looks for. Such
+ * a tool — say a self-approval path — would escape both the
+ * registered/documented set comparison and the no-approval rule, so any
+ * unrecognized reference fails the eval closed. `server.tool(...)` is the
+ * SDK's older registration alias and is refused for the same reason.
+ */
+function failOnUnrecognizedRegistrations(
+  source: string,
+  directCallNames: ReadonlySet<number>,
+): void {
+  for (const match of source.matchAll(REGISTER_TOOL_REFERENCE)) {
+    const index = match.index ?? 0;
+    if (directCallNames.has(index)) continue;
+    throw new Error(
+      `unrecognized MCP tool registration (${locate(source, index)}): "registerTool" ` +
+        "must be invoked directly as `server.registerTool(name, config, handler)`; an " +
+        "aliased, bound, destructured, or bracket reference would slip past the surface " +
+        "audit, so the eval fails closed",
+    );
+  }
+  const alias = source.search(SERVER_TOOL_ALIAS);
+  if (alias !== -1) {
+    throw new Error(
+      `unrecognized MCP tool registration (${locate(source, alias)}): ` +
+        "`server.tool(...)` is an alias this audit cannot resolve; register with " +
+        "`server.registerTool(name, config, handler)`",
+    );
+  }
+}
+
 /** Every plain-string declaration in `source`, keyed by binding name. */
 function toolConstants(source: string): Map<string, Set<string>> {
   const constants = new Map<string, Set<string>>();
@@ -130,14 +242,23 @@ function resolveToolName(argument: string, constants: Map<string, Set<string>>):
  * A name declared with more than one value (an outer `toolName` and a nested
  * function's own `toolName`) is ambiguous from the call site; fail closed
  * instead of checking whichever declaration the scan reached last.
+ *
+ * Any `registerTool` reference that is not one of those direct call sites —
+ * an extracted method, a `.bind(...)`, a destructured method, bracket access,
+ * or the `server.tool(...)` alias — also fails closed (see
+ * `failOnUnrecognizedRegistrations`): the audit can only reason about call
+ * sites it can see.
  */
 export function registeredMcpTools(source: string): Set<string> {
-  const constants = toolConstants(source);
+  const code = withoutComments(source);
+  const constants = toolConstants(code);
   const tools = new Set<string>();
-  for (const match of source.matchAll(MCP_TOOL_REGISTRATION)) {
-    const argument = (match[1] ?? "").replace(/\/\*[\s\S]*?\*\//g, "").trim();
-    tools.add(resolveToolName(argument, constants));
+  const directCallNames = new Set<number>();
+  for (const match of code.matchAll(MCP_TOOL_REGISTRATION)) {
+    tools.add(resolveToolName((match[1] ?? "").trim(), constants));
+    directCallNames.add((match.index ?? 0) + match[0].indexOf("registerTool"));
   }
+  failOnUnrecognizedRegistrations(code, directCallNames);
   return tools;
 }
 
@@ -241,6 +362,39 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
         ].join("\n"),
       );
       assert(spaced.has("prism_status"), "a spaced/commented registration must be discovered");
+
+      // A commented-out call is not a registration: blanking comments keeps
+      // the audit from inventing a tool (and from throwing on the mention).
+      const commented = registeredMcpTools(
+        [
+          '// server.registerTool("prism_approve", {}, handler) is not a registration;',
+          'server.registerTool("prism_status", {}, async () => ({}));',
+        ].join("\n"),
+      );
+      assertEqual([...commented], ["prism_status"], "a commented-out call must not register");
+
+      // A registration routed around a direct `server.registerTool(...)` call
+      // site is invisible to the audit, so it must fail closed instead of
+      // letting an aliased tool (e.g. `prism_approve`) escape both the
+      // registered/documented comparison and the no-approval rule.
+      const aliasedRegistrations = [
+        'const add = server.registerTool;\nadd("prism_approve", {}, async () => ({}));',
+        'const { registerTool } = server;\nregisterTool("prism_approve", {}, async () => ({}));',
+        'const add = server.registerTool.bind(server);\nadd("prism_approve", {}, async () => ({}));',
+        'server["registerTool"]("prism_approve", {}, async () => ({}));',
+        "server['registerTool']('prism_approve', {}, async () => ({}));",
+        "server[`registerTool`](`prism_approve`, {}, async () => ({}));",
+        'server.tool("prism_approve", {}, async () => ({}));',
+      ];
+      for (const aliased of aliasedRegistrations) {
+        let failedClosed = false;
+        try {
+          registeredMcpTools(aliased);
+        } catch {
+          failedClosed = true;
+        }
+        assert(failedClosed, `an aliased registration must fail the eval: ${aliased}`);
+      }
     },
   },
   {

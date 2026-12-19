@@ -39,6 +39,7 @@ import {
   resolveBaseGrowth,
   resolveSpecifier,
 } from "../scripts/check-unused-exports.js";
+import { registeredMcpTools } from "../evals/agent-surface.eval.js";
 import { manifestVersion, syncSkillVersion } from "../scripts/sync-skill-version.js";
 
 const lines = (path: string, count: number) => ({ path, lines: count });
@@ -817,5 +818,32 @@ describe("skill version sync", () => {
     expect(manifestVersion({ version: "1.2.3" })).toBe("1.2.3");
     expect(() => manifestVersion({ version: "" })).toThrow(/non-empty string version/);
     expect(() => manifestVersion({})).toThrow(/non-empty string version/);
+  });
+});
+
+describe("agent-surface eval MCP extraction", () => {
+  // PR #522 review finding: a tool registered through a method reference is
+  // invisible to a direct-call matcher, so `prism_approve` could escape the
+  // no-approval rule. Extraction must fail closed on every alias shape.
+  it.each([
+    ['const add = server.registerTool;\nadd("prism_approve", {}, handler);'],
+    ['const { registerTool } = server;\nregisterTool("prism_approve", {}, handler);'],
+    ['const add = server.registerTool.bind(server);\nadd("prism_approve", {}, handler);'],
+    ['server["registerTool"]("prism_approve", {}, handler);'],
+    ["server['registerTool']('prism_approve', {}, handler);"],
+    ["server[`registerTool`](`prism_approve`, {}, handler);"],
+    ['server.tool("prism_approve", {}, handler);'],
+  ])("fails closed on an aliased registration: %s", (source) => {
+    expect(() => registeredMcpTools(source)).toThrow(/unrecognized MCP tool registration/);
+  });
+
+  it("still parses direct registrations and ignores commented-out calls", () => {
+    const tools = registeredMcpTools(
+      [
+        '// server.registerTool("prism_approve", {}, handler) is not a registration;',
+        'server.registerTool("prism_status", {}, handler);',
+      ].join("\n"),
+    );
+    expect([...tools]).toEqual(["prism_status"]);
   });
 });
