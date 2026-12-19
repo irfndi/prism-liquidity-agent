@@ -12,7 +12,8 @@ Add pure execution, profitability, safety, and portfolio-analytics modules:
   invalid and the runtime default for an absent limit depends on the
   instruction mix. Adds a 10s-cached dynamic fee estimator (portable
   `getRecentPrioritizationFees` percentiles or Helius `getPriorityFeeEstimate`)
-  with a static fallback and the same hard cap.
+  with a static fallback and the same hard cap. The 10s cache is bounded and
+  keyed on the same canonical account set the request prices.
 - `engine/tx-landing.ts` broadcasts signed bytes with `maxRetries: 0`,
   rebroadcasts until the configured wall-clock ceiling or blockhash expiry,
   treats "already processed" as a send hint (the status/transaction reads still

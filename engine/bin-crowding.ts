@@ -151,11 +151,10 @@ export function computeBinCrowding(
   const existing = binUsdMap(bins);
   // Normalize by the nearest in-range distance so at least one weight is 1:
   // a range far from the active bin would otherwise underflow every weight to
-  // zero and report a fabricated 0% share.
-  const nearestDistance = Math.min(
-    Math.abs(lowerBinId - activeBinId),
-    Math.abs(upperBinId - activeBinId),
-  );
+  // zero and report a fabricated 0% share. An active bin INSIDE the range has
+  // distance 0; an endpoint-only Math.min would go negative there and overflow
+  // the exponential (Infinity/NaN) for very short horizons.
+  const nearestDistance = Math.max(lowerBinId - activeBinId, activeBinId - upperBinId, 0);
   let weightedShareSum = 0;
   let weightSum = 0;
   let worstBinShare = 1;

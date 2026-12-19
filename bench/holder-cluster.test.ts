@@ -60,7 +60,7 @@ describe("parseRugCheckReport extended fields", () => {
       topHolders: [
         { address: "A", owner: "O1", pct: 10, insider: true },
         { address: "B", owner: "O2", pct: 8, insider: false },
-        { address: "C", owner: "O1", pct: 5, insider: null },
+        { address: "C", owner: "O1", pct: 5, insider: false },
       ],
       risks: [{ name: "Low LP Providers", value: "", description: "", level: "warn" }],
       totalLPProviders: 3,
@@ -127,6 +127,21 @@ describe("parseRugCheckReport extended fields", () => {
     });
     expect(parsed?.insiderPct).toBeNull();
     expect(parsed?.singleOwnerPct).toBe(5);
+  });
+
+  it("keeps a partially classified insider set unknown", () => {
+    const parsed = parseRugCheckReport({
+      mint: "Mint1111111111111111111111111111111111111111",
+      token: {},
+      tokenMeta: {},
+      topHolders: [
+        { address: "A", owner: null, pct: 10, insider: true },
+        { address: "B", owner: null, pct: 8, insider: null },
+      ],
+      risks: [],
+    });
+    // B may also be an insider, so A's 10% cannot stand in for the full share.
+    expect(parsed?.insiderPct).toBeNull();
   });
 });
 

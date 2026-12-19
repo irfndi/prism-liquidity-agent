@@ -110,6 +110,16 @@ describe("selectRoutePool", () => {
     expect(selection.leader).toBeNull();
     expect(selection.reason).toBe("no usable pools");
   });
+
+  it("never displaces a volume leader whose own fee yield is unknown", () => {
+    const leader = pool(HELD, 100, 800, Number.NaN); // unknown fees → unknown yield
+    const cheaper = pool(SIBLING, 100, 200, 1); // known yield
+    const selection = selectRoutePool([leader, cheaper]);
+    expect(selection.selected?.address).toBe(HELD);
+    expect(selection.leader?.address).toBe(HELD);
+    expect(selection.swapped).toBe(false);
+    expect(selection.reason).toContain("fee yield unknown");
+  });
 });
 
 describe("detectSiblingVamp", () => {
@@ -210,6 +220,21 @@ describe("detectSiblingVamp", () => {
     expect(result.sibling).toBeNull();
     expect(result.consecutiveTicks).toBe(1);
     expect(result.reason).toContain("awaiting confirmation");
+  });
+
+  it("does not let an unconfirmed stronger sibling mask a confirmed one", () => {
+    const heldPool = pool(HELD, 100, 100, 1); // 1% fee rate
+    const confirmed = pool(SIBLING, 100, 200, 0.1); // volume floor hit in both scans
+    const stronger = pool(THIRD, 300, 100, 0.1); // bigger TVL intensity, no history
+    const result = detectSiblingVamp(heldPool, [confirmed, stronger], {
+      observedAtMs: 60_000,
+      history: [{ observedAtMs: 0, pools: [heldPool, confirmed] }],
+    });
+    // THIRD ranks above SIBLING on current intensity but has no prior tick, so
+    // picking only the strongest candidate would hide SIBLING's live streak.
+    expect(result.detected).toBe(true);
+    expect(result.sibling?.address).toBe(SIBLING);
+    expect(result.consecutiveTicks).toBe(2);
   });
 
   it("confirms a one-tick configuration without consuming stale history", () => {

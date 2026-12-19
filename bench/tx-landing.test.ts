@@ -212,6 +212,33 @@ describe("sendAndConfirmWithRebroadcast", () => {
     expect(finalChecks).toBeGreaterThanOrEqual(2);
   });
 
+  it("reports unknown (never landed or expired) when transaction meta is missing", async () => {
+    for (const transaction of [{ meta: null }, {}]) {
+      const clock = fakeClock();
+      const sendPort: TxLandingPort = {
+        send: async () => SIGNATURE,
+        signatureStatus: async () => null,
+        blockHeight: async () => 101,
+        transaction: async () => transaction,
+      };
+      const outcome = await sendAndConfirmWithRebroadcast({
+        serialized: BYTES,
+        signature: SIGNATURE,
+        sendPort,
+        lastValidBlockHeight: 100,
+        nowMs: clock.now,
+        sleep: clock.sleep,
+        maxWaitMs: 60_000,
+      });
+      // Expiry IS proven (height 101 > 100), but a present transaction without
+      // execution metadata proves neither execution nor non-execution.
+      expect(outcome.status).toBe("unknown");
+      if (outcome.status === "unknown") {
+        expect(outcome.lastError).toBe("transaction metadata unavailable");
+      }
+    }
+  });
+
   it("reports an unresolved transaction as unknown when expiry is unproven", async () => {
     const clock = fakeClock();
     const sendPort: TxLandingPort = {

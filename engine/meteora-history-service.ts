@@ -644,7 +644,8 @@ export async function getMeteoraPositionHistory(
   const payload = await getCachedJson(url, options);
   if (payload === null) return null;
   const rows = recordArray(payload, ["events"]);
-  if (rows.length === 0 && !isJsonObject(unwrapPayload(payload))) return null;
+  const unwrapped = unwrapPayload(payload);
+  if (rows.length === 0 && !isJsonObject(unwrapped) && !Array.isArray(unwrapped)) return null;
   const events = rows.filter(isJsonObject).slice(0, MAX_HISTORY_POINTS).map(parsePositionEvent);
   return {
     position,
@@ -953,7 +954,8 @@ function perCapitalDayPct(pnl: number | null, capitalDays: number | null): numbe
  * - averageDeployedUsd = Σ(deposited × activeMs) / windowMs;
  * - capitalDays      = Σ(deposited × activeDays) (USD-days);
  * - timeInMarketPct   = UNION of active spans / windowMs (overlaps count once);
- * - returnOnCapitalDaysPct = known total PnL / capitalDays × 100;
+ * - returnOnCapitalDaysPct = PnL from intervals with in-window deployment /
+ *   capitalDays × 100 (the return numerator matches its denominator population);
  * - SOL twins convert each interval's deposit at its ENTRY SOL price.
  *
  * PnL totals sum only KNOWN interval PnL realized inside the window (unknown
@@ -991,6 +993,17 @@ export function computeCapitalTimeMetrics(
     accumulation.solPricedIntervals > 0 ? accumulation.capitalSolMs / DAY_MS : null;
   const totalPnlUsd = sumKnownPnl(intervals, "pnlUsd", window, nowMs);
   const totalPnlSol = sumKnownPnl(intervals, "pnlSol", window, nowMs);
+  // Both returns divide by their OWN denominator population. An interval that
+  // realizes exactly at the window start passes the inclusive realization
+  // check but has zero in-window overlap (no capital-days), so its PnL must stay
+  // out of the return numerator even though `totalPnlUsd` still reports it.
+  const usdCapitalPnl = sumKnownPnl(
+    intervals,
+    "pnlUsd",
+    window,
+    nowMs,
+    (interval) => activeSpan(interval, window.windowStartMs, window.windowEndMs) !== null,
+  );
   // The SOL return's numerator must come from the SAME population as its
   // denominator (intervals with a known entry SOL price); otherwise an
   // unpriced interval's SOL PnL would be divided by another's capital-days.
@@ -1003,7 +1016,7 @@ export function computeCapitalTimeMetrics(
     capitalDays,
     timeInMarketPct: (unionMs / window.windowMs) * 100,
     totalPnlUsd,
-    returnOnCapitalDaysPct: perCapitalDayPct(totalPnlUsd, capitalDays),
+    returnOnCapitalDaysPct: perCapitalDayPct(usdCapitalPnl, capitalDays),
     capitalDaysSol,
     totalPnlSol,
     returnOnCapitalDaysPctSol: perCapitalDayPct(solCapitalPnl, capitalDaysSol),

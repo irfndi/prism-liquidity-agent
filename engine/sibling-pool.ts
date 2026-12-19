@@ -107,8 +107,8 @@ export interface RoutePoolSelection {
   readonly reason: string;
 }
 
-function routeScore(share: PairRouteShare): number {
-  if (share.effectiveFeeYieldPerDay === null) return 0;
+function routeScore(share: PairRouteShare): number | null {
+  if (share.effectiveFeeYieldPerDay === null) return null;
   return share.effectiveFeeYieldPerDay * share.volumeShare;
 }
 
@@ -122,8 +122,14 @@ function volumeLeader(shares: ReadonlyArray<PairRouteShare>): PairRouteShare | n
       leader = share;
       continue;
     }
-    if (share.volumeShare === leader.volumeShare && routeScore(share) > routeScore(leader)) {
-      leader = share;
+    if (share.volumeShare === leader.volumeShare) {
+      // Tie-break only on two KNOWN scores; an unknown leader score is never
+      // displaced (a missing fee yield is not a finite zero).
+      const shareScore = routeScore(share);
+      const leaderScore = routeScore(leader);
+      if (shareScore !== null && leaderScore !== null && shareScore > leaderScore) {
+        leader = share;
+      }
     }
   }
   return leader;
@@ -148,32 +154,39 @@ export function selectRoutePool(pools: ReadonlyArray<PairRoutePool>): RoutePoolS
     };
   }
   let best = leader;
-  let bestScore = routeScore(leader);
-  for (const share of shares) {
-    if (share.volumeShare >= leader.volumeShare) continue;
-    const score = routeScore(share);
-    if (score > bestScore) {
+  const leaderScore = routeScore(leader);
+  if (leaderScore !== null) {
+    let bestScore = leaderScore;
+    for (const share of shares) {
+      if (share.volumeShare >= leader.volumeShare) continue;
+      const score = routeScore(share);
+      // A swap needs a KNOWN, strictly better score: an unknown leader yield
+      // is not a finite zero, and a finite zero yield stays displaceable.
+      if (score === null || score <= bestScore) continue;
       best = share;
       bestScore = score;
     }
-  }
-  if (best === leader) {
-    return {
-      selected: leader,
-      leader,
-      shares,
-      swapped: false,
-      reason: `volume leader ${leader.address} (share ${leader.volumeShare.toFixed(3)})`,
-    };
+    if (best !== leader) {
+      return {
+        selected: best,
+        leader,
+        shares,
+        swapped: true,
+        reason:
+          `lower-share sibling ${best.address} beats volume leader ${leader.address} ` +
+          `on fee-yield × route share (${bestScore.toFixed(4)} > ${leaderScore.toFixed(4)})`,
+      };
+    }
   }
   return {
-    selected: best,
+    selected: leader,
     leader,
     shares,
-    swapped: true,
+    swapped: false,
     reason:
-      `lower-share sibling ${best.address} beats volume leader ${leader.address} ` +
-      `on fee-yield × route share (${bestScore.toFixed(4)} > ${routeScore(leader).toFixed(4)})`,
+      leaderScore === null
+        ? `volume leader ${leader.address} (fee yield unknown — no swap)`
+        : `volume leader ${leader.address} (share ${leader.volumeShare.toFixed(3)})`,
   };
 }
 
@@ -236,23 +249,23 @@ function vampIntensity(
   return Math.max(tvlIntensity, volumeIntensity);
 }
 
-function findVampCandidate(
+function vampCandidates(
   shares: ReadonlyArray<PairRouteShare>,
   heldAddress: string,
   tvlThreshold: number,
   volumeThreshold: number,
-): VampCandidate | null {
+): VampCandidate[] {
   const held = shares.find((share) => share.address === heldAddress);
   const heldRate = held?.effectiveFeeRate ?? null;
-  let best: VampCandidate | null = null;
+  const candidates: VampCandidate[] = [];
   for (const share of shares) {
     if (share.address === heldAddress) continue;
     if (!lowerFeeRate(share, heldRate)) continue;
     const intensity = vampIntensity(share, tvlThreshold, volumeThreshold);
     if (intensity === null) continue;
-    if (best === null || intensity > best.intensity) best = { share, intensity };
+    candidates.push({ share, intensity });
   }
-  return best;
+  return candidates;
 }
 
 interface TickConfirmation {
@@ -329,11 +342,122 @@ function resolveVampConfig(config: SiblingVampConfig) {
   };
 }
 
+type ResolvedVampConfig = ReturnType<typeof resolveVampConfig>;
+
+interface ConfirmedStreak {
+  readonly candidate: VampCandidate;
+  readonly consecutive: number;
+}
+
+interface PendingStreak extends ConfirmedStreak {
+  readonly staleGap: boolean;
+}
+
+interface StreakScan {
+  readonly confirmed: ConfirmedStreak | null;
+  readonly pending: PendingStreak | null;
+}
+
+/** Check EVERY qualifying sibling's streak; the strongest confirmed wins. */
+function scanCandidateStreaks(
+  candidates: ReadonlyArray<VampCandidate>,
+  heldAddress: string,
+  observedAtMs: number,
+  history: ReadonlyArray<SiblingVampTick>,
+  resolved: ResolvedVampConfig,
+): StreakScan {
+  let confirmed: ConfirmedStreak | null = null;
+  let pending: PendingStreak | null = null;
+  for (const candidate of candidates) {
+    const confirmation = countConfirmations(
+      observedAtMs,
+      candidate.share.address,
+      heldAddress,
+      history,
+      resolved,
+    );
+    if (!confirmation.staleGap && confirmation.consecutive >= resolved.confirmationTicks) {
+      if (confirmed === null || candidate.intensity > confirmed.candidate.intensity) {
+        confirmed = { candidate, consecutive: confirmation.consecutive };
+      }
+      continue;
+    }
+    if (pending === null || candidate.intensity > pending.candidate.intensity) {
+      pending = {
+        candidate,
+        consecutive: confirmation.consecutive,
+        staleGap: confirmation.staleGap,
+      };
+    }
+  }
+  return { confirmed, pending };
+}
+
+function noCandidateResult(): SiblingVampResult {
+  return {
+    detected: false,
+    sibling: null,
+    tvlShare: 0,
+    volumeShare: 0,
+    consecutiveTicks: 0,
+    reason: "no lower-fee sibling above the share floors",
+  };
+}
+
+function confirmedResult(confirmed: ConfirmedStreak): SiblingVampResult {
+  return {
+    detected: true,
+    sibling: confirmed.candidate.share.pool,
+    tvlShare: confirmed.candidate.share.tvlShare,
+    volumeShare: confirmed.candidate.share.volumeShare,
+    consecutiveTicks: confirmed.consecutive,
+    reason:
+      `lower-fee sibling ${confirmed.candidate.share.address} captured ` +
+      `tvl ${(confirmed.candidate.share.tvlShare * 100).toFixed(1)}% / ` +
+      `volume ${(confirmed.candidate.share.volumeShare * 100).toFixed(1)}% for ` +
+      `${confirmed.consecutive} tick(s)`,
+  };
+}
+
+function pendingResult(
+  pending: PendingStreak | null,
+  confirmationTicks: number,
+): SiblingVampResult {
+  if (pending === null) {
+    // Unreachable: a non-empty candidate list always yields a pending entry
+    // when nothing confirmed. Fail closed anyway.
+    return {
+      detected: false,
+      sibling: null,
+      tvlShare: 0,
+      volumeShare: 0,
+      consecutiveTicks: 0,
+      reason: "no confirmed sibling",
+    };
+  }
+  return {
+    detected: false,
+    sibling: null,
+    tvlShare: pending.candidate.share.tvlShare,
+    volumeShare: pending.candidate.share.volumeShare,
+    consecutiveTicks: pending.consecutive,
+    reason: pending.staleGap
+      ? "confirmation tick gap exceeded — streak reset"
+      : `sibling ${pending.candidate.share.address} above floors for ${pending.consecutive}/` +
+        `${confirmationTicks} tick(s) — awaiting confirmation`,
+  };
+}
+
 /**
  * Detect a lower-fee sibling vampiring the pair: the sibling's TVL share is at
  * or above `tvlShareThreshold` OR its volume share is at or above
  * `volumeShareThreshold`, observed for `confirmationTicks` consecutive scans
  * (current tick included; prior ticks arrive newest-first in `history`).
+ *
+ * Every qualifying current sibling's streak is checked before ranking, so a
+ * new, stronger — but still unconfirmed — sibling cannot mask an existing
+ * sibling whose streak is already confirmed. The strongest CONFIRMED sibling
+ * wins.
  *
  * Confirmation is deliberately tick-counted, not one-shot: a single snapshot
  * cannot distinguish a durable route shift from a transient flow spike.
@@ -344,54 +468,21 @@ export function detectSiblingVamp(
   config: SiblingVampConfig = {},
 ): SiblingVampResult {
   const resolved = resolveVampConfig(config);
-  const observedAtMs = config.observedAtMs ?? Date.now();
   const shares = pairRouteShare([heldPool, ...siblings]);
-  const candidate = findVampCandidate(
+  const candidates = vampCandidates(
     shares,
     heldPool.address,
     resolved.tvlShareThreshold,
     resolved.volumeShareThreshold,
   );
-  if (candidate === null) {
-    return {
-      detected: false,
-      sibling: null,
-      tvlShare: 0,
-      volumeShare: 0,
-      consecutiveTicks: 0,
-      reason: "no lower-fee sibling above the share floors",
-    };
-  }
-  const confirmation = countConfirmations(
-    observedAtMs,
-    candidate.share.address,
+  if (candidates.length === 0) return noCandidateResult();
+  const scan = scanCandidateStreaks(
+    candidates,
     heldPool.address,
+    config.observedAtMs ?? Date.now(),
     config.history ?? [],
     resolved,
   );
-  if (confirmation.staleGap) {
-    return {
-      detected: false,
-      sibling: null,
-      tvlShare: candidate.share.tvlShare,
-      volumeShare: candidate.share.volumeShare,
-      consecutiveTicks: confirmation.consecutive,
-      reason: "confirmation tick gap exceeded — streak reset",
-    };
-  }
-  const detected = confirmation.consecutive >= resolved.confirmationTicks;
-  return {
-    detected,
-    sibling: detected ? candidate.share.pool : null,
-    tvlShare: candidate.share.tvlShare,
-    volumeShare: candidate.share.volumeShare,
-    consecutiveTicks: confirmation.consecutive,
-    reason: detected
-      ? `lower-fee sibling ${candidate.share.address} captured ` +
-        `tvl ${(candidate.share.tvlShare * 100).toFixed(1)}% / ` +
-        `volume ${(candidate.share.volumeShare * 100).toFixed(1)}% for ` +
-        `${confirmation.consecutive} tick(s)`
-      : `sibling ${candidate.share.address} above floors for ${confirmation.consecutive}/` +
-        `${resolved.confirmationTicks} tick(s) — awaiting confirmation`,
-  };
+  if (scan.confirmed !== null) return confirmedResult(scan.confirmed);
+  return pendingResult(scan.pending, resolved.confirmationTicks);
 }

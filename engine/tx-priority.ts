@@ -331,6 +331,11 @@ export function clearDynamicPriorityFeeCache(): void {
   priorityFeeEstimateCache.clear();
 }
 
+/** Current number of cached estimate entries (bounded; diagnostics/tests). */
+export function dynamicPriorityFeeCacheSize(): number {
+  return priorityFeeEstimateCache.size;
+}
+
 /** Full estimator inputs; every config value arrives as a plain number. */
 export interface DynamicPriorityFeeParams {
   readonly rpcUrl: string;
@@ -392,6 +397,29 @@ function estimateCacheKey(
   const percentile = params.percentile ?? 75;
   const accounts = [...(params.accountKeys ?? [])].sort().join(",");
   return `${provider}|${params.rpcUrl}|${percentile}|${accounts}`;
+}
+
+/** Upper bound on distinct cached estimate keys (one per account-set/rpc/percentile). */
+const PRIORITY_FEE_CACHE_MAX_ENTRIES = 256;
+
+function storeEstimate(
+  key: string,
+  raw: RawPriorityFeeEstimate,
+  nowMs: number,
+  ttlMs: number,
+): void {
+  // Prune logically expired entries on every insertion: they are otherwise
+  // only dropped when their own key is queried again, so a long-running process
+  // would accumulate one-off account-set keys forever.
+  for (const [existingKey, entry] of priorityFeeEstimateCache) {
+    if (entry.expiresAtMs <= nowMs) priorityFeeEstimateCache.delete(existingKey);
+  }
+  while (priorityFeeEstimateCache.size >= PRIORITY_FEE_CACHE_MAX_ENTRIES) {
+    const oldest = priorityFeeEstimateCache.keys().next();
+    if (oldest.done === true) break;
+    priorityFeeEstimateCache.delete(oldest.value);
+  }
+  priorityFeeEstimateCache.set(key, { ...raw, expiresAtMs: nowMs + ttlMs });
 }
 
 function cachedEstimate(key: string, nowMs: number): CachedPriorityFeeEstimate | null {
@@ -469,8 +497,9 @@ async function fetchProviderEstimate(
     // Standard JSON-RPC takes the address array directly (max 128 entries).
     // `{ lockedWritableAccounts }` is the web3.js client-side argument shape,
     // not the wire shape — sending it errors and silently disables dynamic
-    // account-scoped estimates.
-    params: accountAddresses.length > 0 ? [accountAddresses.slice(0, 128)] : [],
+    // account-scoped estimates. The caller canonicalizes/bounds this list, so
+    // the request and cache key always describe the same accounts.
+    params: accountAddresses.length > 0 ? [accountAddresses] : [],
     timeoutMs,
   };
   return percentileFromSamples(await fetcher(request), percentile);
@@ -564,7 +593,7 @@ async function resolveWithCache(
       params.fetchImpl ?? defaultPriorityFeeRpcFetcher,
     );
     if (raw === null) return fallbackEstimate(params, "no usable samples");
-    priorityFeeEstimateCache.set(key, { ...raw, expiresAtMs: nowMs + ttlMs });
+    storeEstimate(key, raw, nowMs, ttlMs);
     return estimateFromRaw(raw, params);
   } catch (error) {
     const reason = error instanceof Error ? error.message : "priority-fee rpc failed";
@@ -581,6 +610,18 @@ async function resolveWithCache(
  * transaction or account keys), so that shape transparently uses the portable
  * percentile endpoint instead of issuing a doomed call.
  */
+/** Standard getRecentPrioritizationFees accepts at most 128 account addresses. */
+const PORTABLE_MAX_ACCOUNTS = 128;
+
+/** Deduplicate + sort once so request order and cache key describe one set. */
+function canonicalAccountKeys(
+  keys: ReadonlyArray<string> | undefined,
+  maxCount: number | undefined,
+): string[] {
+  const unique = [...new Set(keys ?? [])].sort();
+  return maxCount === undefined ? unique : unique.slice(0, maxCount);
+}
+
 export async function resolveDynamicPriorityFeeEstimate(
   params: DynamicPriorityFeeParams,
 ): Promise<DynamicPriorityFeeEstimate> {
@@ -593,7 +634,14 @@ export async function resolveDynamicPriorityFeeEstimate(
   const provider = resolveProvider(params.rpcUrl, params.provider);
   const effectiveProvider =
     provider === "helius" && (params.accountKeys ?? []).length === 0 ? "portable" : provider;
-  return resolveWithCache(params, effectiveProvider, percentile, nowMs, ttlMs);
+  // Canonicalize and bound the accounts ONCE so the RPC request and the cache
+  // key always describe the same selected set. Truncating only at request time
+  // let a reversed >128-key list reuse another subset's cached estimate.
+  const accountKeys = canonicalAccountKeys(
+    params.accountKeys,
+    effectiveProvider === "portable" ? PORTABLE_MAX_ACCOUNTS : undefined,
+  );
+  return resolveWithCache({ ...params, accountKeys }, effectiveProvider, percentile, nowMs, ttlMs);
 }
 
 /**

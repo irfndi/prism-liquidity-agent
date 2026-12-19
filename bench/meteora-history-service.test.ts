@@ -368,6 +368,19 @@ describe("getMeteoraPortfolio + getMeteoraPositionHistory + total claims", () =>
     expect(history?.events[1]?.atMs).toBe(Date.parse("2024-01-15T12:00:00Z"));
   });
 
+  it("preserves a successful empty-array history instead of returning null", async () => {
+    const emptyHistory = await getMeteoraPositionHistory(
+      POSITION,
+      clientOptions(async () => jsonResponse([])),
+    );
+    expect(emptyHistory).toMatchObject({ position: POSITION, events: [], truncated: false });
+    const wrapped = await getMeteoraPositionHistory(
+      POSITION,
+      clientOptions(async () => jsonResponse({ data: [] })),
+    );
+    expect(wrapped).toMatchObject({ events: [], truncated: false });
+  });
+
   it("maps the documented total-claims fields", async () => {
     const urls: string[] = [];
     const claims = await getMeteoraPoolTotalClaims(
@@ -493,6 +506,26 @@ describe("computeCapitalTimeMetrics", () => {
     expect(metrics.totalPnlUsd).toBe(20);
     expect(metrics.capitalDays).toBeCloseTo(1_000, 9);
     expect(metrics.returnOnCapitalDaysPct).toBeCloseTo(2, 9);
+  });
+
+  it("keeps the USD return numerator on the capital-days population", () => {
+    const intervals: CapitalInterval[] = [
+      // Realizes exactly AT the window start: inside the inclusive window check
+      // but with zero in-window overlap, so it contributes no capital-days.
+      { depositedUsd: 100, openedAtMs: -DAY_MS, closedAtMs: 2 * DAY_MS, pnlUsd: 100 },
+      { depositedUsd: 100, openedAtMs: 2 * DAY_MS, closedAtMs: 3 * DAY_MS, pnlUsd: 0 },
+    ];
+    const metrics = computeCapitalTimeMetrics(intervals, {
+      nowMs: 4 * DAY_MS,
+      windowStartMs: 2 * DAY_MS,
+      windowEndMs: 3 * DAY_MS,
+    });
+    expect(metrics.capitalDays).toBeCloseTo(100, 9);
+    // The in-window known-PnL total still reports the boundary realization...
+    expect(metrics.totalPnlUsd).toBe(100);
+    // ...but the return only divides PnL by the population that supplied the
+    // capital-days, so the zero-overlap interval cannot inflate it.
+    expect(metrics.returnOnCapitalDaysPct).toBe(0);
   });
 
   it("excludes an open position's mark from a bounded window that ended before now", () => {

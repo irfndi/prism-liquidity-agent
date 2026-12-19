@@ -145,6 +145,25 @@ describe("computeBinCrowding", () => {
     expect(metrics.weightedProRataShare).toBeCloseTo((0.3 * near + 0.9 * far) / (near + far), 9);
     expect(metrics.worstBinShare).toBeCloseTo(0.3, 9);
   });
+
+  it("normalizes an interior active bin without overflowing the weights", () => {
+    const bins = [
+      { binId: -1, usd: 100 },
+      { binId: 0, usd: 100 },
+      { binId: 1, usd: 100 },
+    ];
+    const metrics = computeBinCrowding(bins, 0, { lowerBinId: -1, upperBinId: 1 }, 300, 0.001);
+    // Every share is 0.5 and every normalized distance is 0, so the weights are
+    // all 1 — an endpoint-only nearest distance would make bin 0's distance -1
+    // and exp(1000) = Infinity, collapsing the mean to NaN.
+    expect(metrics.weightedProRataShare).toBeCloseTo(0.5, 9);
+    expect(metrics.worstBinShare).toBeCloseTo(0.5, 9);
+    // Exactly half is not BELOW the contested threshold.
+    expect(metrics.contestedBinCount).toBe(0);
+    const verdict = binCrowdingVerdict(metrics, { enabled: true });
+    expect(verdict.reason).not.toBe("unknown crowding metrics");
+    expect(verdict.blockEnter).toBe(true);
+  });
 });
 
 describe("binCrowdingVerdict (ENTER-only, opt-in)", () => {

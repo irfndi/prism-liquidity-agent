@@ -214,15 +214,16 @@ function parseRugCheckTopHolders<T>(raw: T): RugCheckTopHolder[] {
 }
 
 function sumInsiderPct(holders: ReadonlyArray<RugCheckTopHolder>): number | null {
-  let knownFlags = 0;
+  if (holders.length === 0) return null;
   let insiderPct = 0;
   for (const holder of holders) {
-    if (holder.insider === null) continue;
-    knownFlags += 1;
+    // A partial flag set cannot bound concentration — an unclassified holder
+    // may also be an insider — so the sum is only reported when every flag is
+    // known. All-null stays unknown (null), never a fabricated zero.
+    if (holder.insider === null) return null;
     if (holder.insider) insiderPct += holder.pct;
   }
-  // All-null insider flags are unknown (null), not a known zero.
-  return knownFlags > 0 ? insiderPct : null;
+  return insiderPct;
 }
 
 /** Largest single-owner cluster share from top holders (owner groups the

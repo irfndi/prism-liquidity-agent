@@ -21,6 +21,7 @@ import {
   clearDynamicPriorityFeeCache,
   DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
   decodeSetComputeUnitLimitData,
+  dynamicPriorityFeeCacheSize,
   estimateDynamicPriorityFeeMicroLamports,
   MAX_TRANSACTION_COMPUTE_UNITS,
   prioritizationFeePercentile,
@@ -203,6 +204,49 @@ describe("dynamic priority-fee estimator", () => {
     const refreshed = await resolveDynamicPriorityFeeEstimate({ ...base, nowMs: now + 10_000 });
     expect(refreshed.cacheHit).toBe(false);
     expect(calls).toBe(2);
+  });
+
+  it("canonicalizes accounts once for both the request and the cache key", async () => {
+    const accounts = Array.from(
+      { length: 129 },
+      (_, index) => `acct-${String(index).padStart(3, "0")}`,
+    );
+    const requests: JsonValue[] = [];
+    const fetcher: PriorityFeeRpcFetcher = async (request) => {
+      requests.push(request.params);
+      return [{ slot: 1, prioritizationFee: 100 }];
+    };
+    const base = {
+      rpcUrl: "https://public-rpc.example",
+      computeUnitLimit: 200_000,
+      maxFeeLamports: 100_000,
+      percentile: 75 as const,
+      fetchImpl: fetcher,
+      nowMs: now,
+    };
+    await resolveDynamicPriorityFeeEstimate({ ...base, accountKeys: accounts });
+    clearDynamicPriorityFeeCache();
+    await resolveDynamicPriorityFeeEstimate({ ...base, accountKeys: [...accounts].reverse() });
+    // Portable JSON-RPC caps at 128 addresses. The SELECTED subset must come
+    // from the same canonical list the cache key uses, so reversing the input
+    // cannot silently price a different 128 accounts.
+    const expected = [...accounts].sort().slice(0, 128);
+    expect(requests[0]).toEqual([expected]);
+    expect(requests[1]).toEqual([expected]);
+  });
+
+  it("bounds the dynamic fee cache instead of accumulating one-off keys", async () => {
+    for (let index = 0; index < 300; index += 1) {
+      await resolveDynamicPriorityFeeEstimate({
+        rpcUrl: "https://public-rpc.example",
+        computeUnitLimit: 200_000,
+        maxFeeLamports: 100_000,
+        accountKeys: [`acct-${index}`],
+        nowMs: now,
+        fetchImpl: async () => [{ slot: 1, prioritizationFee: 100 }],
+      });
+    }
+    expect(dynamicPriorityFeeCacheSize()).toBe(256);
   });
 
   it("clamps the estimate to MAX_PRIORITY_FEE_LAMPORTS at the caller's CU limit", async () => {

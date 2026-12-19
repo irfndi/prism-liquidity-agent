@@ -328,7 +328,24 @@ async function readTransaction(
     if (transaction === null || transaction === undefined) {
       return { kind: "not_found", outcome: null };
     }
-    const rawError = transaction.meta?.err ?? null;
+    const meta = transaction.meta;
+    if (meta === null || meta === undefined) {
+      // The transaction exists on chain but its execution result is
+      // unobserved: report unresolved, never a fabricated landing. Its
+      // presence still blocks the `expired` path below.
+      return {
+        kind: "found",
+        outcome: {
+          status: "unknown",
+          signature: params.signature,
+          lastError: "transaction metadata unavailable",
+          blockHeight: null,
+          sendAttempts,
+          elapsedMs,
+        },
+      };
+    }
+    const rawError = meta.err;
     if (rawError !== null) {
       return {
         kind: "found",
