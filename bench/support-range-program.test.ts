@@ -470,6 +470,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
       timestamp: Date.now() - 2 * 3_600_000,
       activeBinId: ACTIVE_BIN,
     });
+    let latestSnapshotCalls = 0;
     const out = await runCycle({
       bars: SUPPORT_FOUND_BARS,
       adapter: makeAdapter(
@@ -480,6 +481,12 @@ describe("support-range program E2E (paper cycle config gating)", () => {
           getPoolState: () => Effect.fail(new Error("rpc down")),
         },
       ),
+      wrapDb: (base) => ({
+        getLatestLightSnapshot: (poolAddress: string) => {
+          latestSnapshotCalls += 1;
+          return base.getLatestLightSnapshot!(poolAddress);
+        },
+      }),
       config: {
         supportRangeEnabled: true,
         supportRangeMaxHoldMs: 3_600_000,
@@ -522,6 +529,9 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     expect(
       exits.some((decision) => decision.reasoning.includes("[support-range-invalidation]")),
     ).toBe(false);
+    // The degraded fallback reads ONE latest scalar snapshot row, not the
+    // pool's full history.
+    expect(latestSnapshotCalls).toBeGreaterThan(0);
 
     // The stale mark must not settle the paper close: the timebox settles at
     // cost basis, records no cached price, and cannot book the crash print's
