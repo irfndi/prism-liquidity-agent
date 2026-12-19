@@ -1,0 +1,183 @@
+import { Effect } from "effect";
+import type { Database, SQLQueryBindings } from "bun:sqlite";
+import type { RaydiumVenue } from "../types.js";
+import type { VenueId } from "../venue.js";
+
+export const PRICE_SCALE_MIGRATION_KEY = "price_scale_v2";
+
+export type DbRow = Record<string, SqlValue>;
+
+export type SqlValue = string | number | bigint | boolean | null | Uint8Array;
+
+export function queryOne<T>(db: Database, sql: string, ...params: SQLQueryBindings[]): T | null {
+  return db.query<T, SQLQueryBindings[]>(sql).get(...params);
+}
+
+export function queryAll<T>(db: Database, sql: string, ...params: SQLQueryBindings[]): T[] {
+  return db.query<T, SQLQueryBindings[]>(sql).all(...params);
+}
+
+/**
+ * SQLite boundary for Effect: bun:sqlite throws on locked/corrupt/malformed
+ * statements, and `Effect.sync` would turn that throw into a runtime DEFECT
+ * that bypasses typed recovery. `Effect.try` normalizes it into the Error
+ * channel so cycle/persist/claim boundaries can `catchCause`/`catch` it
+ * without crashing the daemon.
+ */
+export function tryDb<T>(run: () => T): Effect.Effect<T, Error> {
+  return Effect.try({
+    try: run,
+    catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+  });
+}
+
+export function runOne(db: Database, sql: string, ...params: unknown[]): number {
+  // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
+  const result = (db.run as (sql: string, ...params: unknown[]) => { changes: number | bigint })(
+    sql,
+    ...params,
+  );
+  return Number(result.changes);
+}
+
+export function requireOneChange(changes: number, entity: string): void {
+  if (changes !== 1) throw new Error(`${entity} affected ${changes} rows; expected exactly one`);
+}
+
+/** Chunked retention pruning: bounded transactions keep WAL/RAM flat on small hosts. */
+const RETENTION_DELETE_CHUNK_SIZE = 2000;
+/**
+ * Backlog-drain budget per prune call. The old fixed 5-chunk cap (10k rows)
+ * fell permanently behind 60k-173k snapshot writes/day; the daily prune now
+ * keeps deleting chunks until the backlog is gone, bounded by BOTH a row
+ * budget and a wall-clock budget so a large first run cannot block the cycle
+ * or spike the WAL. Remaining rows drain on the next daily tick.
+ */
+export const RETENTION_PRUNE_ROW_BUDGET = 100_000;
+const RETENTION_PRUNE_TIME_BUDGET_MS = 1_500;
+
+/** Hard lifetime cap for vec_memory rows: legacy rows beyond category TTLs are still reclaimed. */
+export const VEC_MEMORY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+/** Hard table row cap for vec_memory (~7.5 MB at 384-dim embeddings + text). */
+export const VEC_MEMORY_MAX_ROWS = 5000;
+export const VEC_MEMORY_PRUNE_CHUNK_SIZE = 1000;
+export const VEC_MEMORY_PRUNE_MAX_CHUNKS = 5;
+
+export function deleteChunkedByRowid(
+  db: Database,
+  table: string,
+  whereSql: string,
+  params: ReadonlyArray<SQLQueryBindings>,
+  chunkSize = RETENTION_DELETE_CHUNK_SIZE,
+  rowBudget = RETENTION_PRUNE_ROW_BUDGET,
+  timeBudgetMs = RETENTION_PRUNE_TIME_BUDGET_MS,
+): number {
+  let total = 0;
+  const startedAt = Date.now();
+  while (total < rowBudget) {
+    const changes = runOne(
+      db,
+      `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${whereSql} LIMIT ?)`,
+      ...params,
+      chunkSize,
+    );
+    total += changes;
+    if (changes < chunkSize) break;
+    if (Date.now() - startedAt >= timeBudgetMs) break;
+  }
+  return total;
+}
+
+export function isVecMemoryMissingError(e: Error): boolean {
+  return e.message.includes("no such table: vec_memory");
+}
+
+export function serializeJson<T>(value: T): string | null {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return null;
+  }
+}
+
+/** Numeric column with a fallback for NULL/absent — mirrors `Number(row.x ?? fallback)`. */
+export function numberColumn(value: SqlValue | undefined, fallback: number): number {
+  return Number(value ?? fallback);
+}
+
+/** Nullable numeric column — NULL/absent stays null, anything else is Number(). */
+export function nullableNumberColumn(value: SqlValue | undefined): number | null {
+  return value != null ? Number(value) : null;
+}
+
+/** Text column with a fallback for NULL/absent — mirrors `String(row.x ?? fallback)`. */
+export function textColumn(value: SqlValue | undefined, fallback: string): string {
+  // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
+  return String((value ?? fallback) as unknown);
+}
+
+/** Nullable text column — NULL/absent stays null, anything else is String(). */
+export function nullableTextColumn(value: SqlValue | undefined): string | null {
+  // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
+  return value != null ? String(value as unknown) : null;
+}
+
+/** Text column kept only when truthy ("" collapses to null) — the legacy
+ *  position_pubkey read, shared with position-event rows. */
+export function presentTextColumn(value: SqlValue | undefined): string | null {
+  // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
+  return value ? String(value as unknown) : null;
+}
+
+/** Nullable 0/1 boolean column — NULL/absent stays null, nonzero is true. */
+export function nullableBooleanColumn(value: SqlValue | undefined): boolean | null {
+  return value != null ? value !== 0 : null;
+}
+
+/** Write-side null normalizer: undefined → null (keeps writers branch-free). */
+export function orNull<T>(value: T | null | undefined): T | null {
+  return value ?? null;
+}
+
+/** Write-side boolean column: null stays null, else 1/0. */
+export function writeBooleanColumn(value: boolean | null | undefined): number | null {
+  if (value == null) return null;
+  return value ? 1 : 0;
+}
+
+/**
+ * Narrow a stored venue id to the registry union. Absent/NULL/empty is a
+ * legacy row and reads as "meteora-dlmm" (the historical sole venue); any
+ * unrecognized stored value fails closed instead of pretending to be DLMM.
+ */
+export function parseVenueId(value: SqlValue | undefined): VenueId {
+  if (value == null || value === "") return "meteora-dlmm";
+  switch (value) {
+    case "meteora-dlmm":
+    case "meteora-damm-v2":
+    case "raydium-amm-v4":
+    case "raydium-cpmm":
+    case "raydium-clmm":
+    case "orca-whirlpool":
+      return value;
+    default:
+      throw new Error(`Unknown venue id in database: ${String(value)}`);
+  }
+}
+
+export function parseRaydiumVenue(value: SqlValue | undefined): RaydiumVenue {
+  // SAFETY: every row is written from a validated RaydiumPoolSnapshot venue;
+  // legacy/malformed values cannot reach this dedicated table.
+  return String(value ?? "raydium-clmm") as RaydiumVenue;
+}
+
+/** Contract-error construction stays at the composition boundary (db-service)
+ *  so domain stores never import the services/errors hub. */
+type ContractErrorEntity = "token_candidate" | "execution_operation" | "settlement_job";
+type ContractErrorField = "state" | "operation_type" | "status" | "destination_asset";
+export interface ContractErrorInput {
+  readonly entity: ContractErrorEntity;
+  readonly field: ContractErrorField;
+  readonly value: string;
+}
+export type ContractErrorFactory = (input: ContractErrorInput) => Error;
