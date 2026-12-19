@@ -5,6 +5,7 @@ import { gzipSync } from "node:zlib";
 import { Cause, Effect } from "effect";
 import { program, buildLayer } from "./program.js";
 import { ConfigService, ConfigLive, type AppConfig } from "./config-service.js";
+import { requestConfigReload } from "./config/hot-reload.js";
 import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "./config-conflicts.js";
 import {
   AUDIT_LOG_MAX_FILES,
@@ -237,6 +238,18 @@ export function runEngine(): Promise<void> {
     );
     process.exit(1);
   }
+
+  // SIGHUP is a reload REQUEST, never an in-place mutation: the program swaps
+  // only hot-reloadable fields at the next cycle boundary. Installing the
+  // handler even when disabled keeps SIGHUP from terminating the daemon.
+  process.on("SIGHUP", () => {
+    if (config.configHotReloadEnabled === true) {
+      logger.info("SIGHUP received — config reload queued for the next cycle boundary");
+    } else {
+      logger.warn("SIGHUP received — CONFIG_HOT_RELOAD_ENABLED is false; restart to apply config");
+    }
+    requestConfigReload();
+  });
 
   // Startup entry-cap diagnostic (config-only/paper-basis; live equity is
   // checked once per process from the reconciled wallet inside program.ts).

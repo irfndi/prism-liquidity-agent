@@ -55,11 +55,9 @@ function buildLayer(
     updateCheckIntervalMs: overrides.updateCheckIntervalMs ?? 0,
     updateChannel: "stable" as const,
     updateGithubRepo: "irfndi/prism-liquidity-agent",
-    updateAllowDirty: false,
     forceUpdateEnabled: overrides.forceUpdateEnabled ?? false,
     forceUpdateAfterDays: overrides.forceUpdateAfterDays ?? 14,
     githubToken: "",
-    githubRepo: "",
     feedbackOptOut: false,
     paperModeExitLive: false,
     meteoraPoolsUrl:

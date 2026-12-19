@@ -11,12 +11,7 @@ import {
   hasVecMemoryTable,
   SQLITE_JOURNAL_SIZE_LIMIT,
 } from "../engine/db.js";
-import {
-  DbLive,
-  RETENTION_DELETE_CHUNK_SIZE,
-  RETENTION_MAX_CHUNKS_PER_PRUNE,
-  VEC_MEMORY_MAX_AGE_MS,
-} from "../engine/db-service.js";
+import { DbLive, RETENTION_PRUNE_ROW_BUDGET, VEC_MEMORY_MAX_AGE_MS } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { createBackup, restoreBackup } from "../engine/backup.js";
 import { compactDatabase, compactLegacyAuditMetricsJson } from "../cli/db-maintenance.js";
@@ -127,7 +122,7 @@ describe("chunked SQLite retention pruning", () => {
     const dir = scratchDir("audit-chunk");
     const dbPath = path.join(dir, "prism.db");
     const nowMs = Date.now();
-    const oldCount = RETENTION_DELETE_CHUNK_SIZE * RETENTION_MAX_CHUNKS_PER_PRUNE + 2500;
+    const oldCount = 12_500;
     const seed = createDatabase(dbPath);
     try {
       const statement = seed.prepare(
@@ -153,7 +148,10 @@ describe("chunked SQLite retention pruning", () => {
       }),
       layer,
     );
-    expect(first).toBe(RETENTION_DELETE_CHUNK_SIZE * RETENTION_MAX_CHUNKS_PER_PRUNE);
+    // Budgeted backlog drain: one prune call keeps deleting chunks until the
+    // old backlog is gone (well under the row budget), not a fixed 10k cap.
+    expect(first).toBe(oldCount);
+    expect(oldCount).toBeLessThan(RETENTION_PRUNE_ROW_BUDGET);
     const second = run(
       Effect.gen(function* () {
         const db = yield* DbService;
@@ -163,7 +161,7 @@ describe("chunked SQLite retention pruning", () => {
       }),
       layer,
     );
-    expect(second.pruned).toBe(oldCount - first);
+    expect(second.pruned).toBe(0);
     expect(second.ids).toHaveLength(25);
     expect(second.ids.every((id) => id.startsWith("fresh-"))).toBe(true);
   });
@@ -278,16 +276,22 @@ describe("chunked SQLite retention pruning", () => {
 });
 
 describe("SQLite lifecycle pragmas and permissions", () => {
-  it("applies journal_size_limit and 0600 permissions on DB open", () => {
+  it("applies the lean R20 pragmas and 0600 permissions on DB open", () => {
     const dir = scratchDir("open-pragmas");
     const dbPath = path.join(dir, "prism.db");
     const db = createDatabase(dbPath);
     try {
-      // SAFETY: PRAGMA journal_size_limit returns one integer column.
-      const row = db.query("PRAGMA journal_size_limit").get() as {
-        journal_size_limit: number;
+      const pragma = (name: string): number => {
+        // SAFETY: each PRAGMA below returns a single named integer column.
+        const row = db.query(`PRAGMA ${name}`).get() as Record<string, number>;
+        return Number(row[name]);
       };
-      expect(row.journal_size_limit).toBe(SQLITE_JOURNAL_SIZE_LIMIT);
+      expect(pragma("journal_size_limit")).toBe(SQLITE_JOURNAL_SIZE_LIMIT);
+      expect(SQLITE_JOURNAL_SIZE_LIMIT).toBe(32 * 1024 * 1024);
+      expect(pragma("cache_size")).toBe(-4_000);
+      expect(pragma("mmap_size")).toBe(0);
+      expect(pragma("temp_store")).toBe(1); // FILE
+      expect(pragma("wal_autocheckpoint")).toBe(1_000);
       expect(fs.statSync(dbPath).mode & 0o777).toBe(0o600);
     } finally {
       db.close();
@@ -505,13 +509,14 @@ describe("audit logger rotation, compression, permissions, and redaction", () =>
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.resetModules();
-    const { createLogger } = await import("../engine/logger.js");
+    const { createLogger, flushLogRotation } = await import("../engine/logger.js");
     const logger = createLogger("test");
     for (let index = 0; index < 80; index += 1) {
       logger.info(`line-${index} key ${secret} https://rpc.helius.xyz/?api-key=querySecret123`, {
         heliusKey: secret,
       });
     }
+    await flushLogRotation();
     const logPath = path.join(dir, "audit-trail.jsonl");
     const current = fs.readFileSync(logPath, "utf8");
     expect(current).toContain("line-79");

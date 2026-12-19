@@ -4,12 +4,8 @@
 // deployment used it — the FNV-1a hash vectors below are stable, fast,
 // and need no network or native deps.
 import { Effect } from "effect";
-import { createLogger } from "./logger.js";
 
-const logger = createLogger("embeddings");
 const VECTOR_DIM = 384;
-
-let warnedOnnxIgnored = false;
 
 function fallbackEmbedding(text: string): number[] {
   const vec = Array.from<number>({ length: VECTOR_DIM }).fill(0);
@@ -36,11 +32,5 @@ function fallbackEmbedding(text: string): number[] {
 }
 
 export function getEmbedding(text: string): Effect.Effect<number[], never> {
-  if (process.env.EMBEDDINGS_BACKEND === "onnx" && !warnedOnnxIgnored) {
-    warnedOnnxIgnored = true;
-    logger.warn(
-      "EMBEDDINGS_BACKEND=onnx is no longer supported (ONNX backend removed); using deterministic hash vectors.",
-    );
-  }
   return Effect.succeed(fallbackEmbedding(text));
 }

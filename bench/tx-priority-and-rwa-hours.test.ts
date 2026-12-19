@@ -23,7 +23,14 @@ import {
   DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
   JITO_DONTFRONT_PUBKEY,
 } from "../engine/tx-priority.js";
-import { evaluateRwaMarketHoursGate, isUsEquityMarketOpen } from "../engine/market-hours.js";
+import {
+  evaluateRwaMarketHoursGate,
+  isNyseEarlyClose,
+  isNyseMarketHoliday,
+  isUsEquityMarketOpen,
+  NYSE_EARLY_CLOSE_2026_2028,
+  NYSE_HOLIDAYS_2026_2028,
+} from "../engine/market-hours.js";
 import {
   applyConfigTomlLayer,
   configTomlPath,
@@ -342,6 +349,45 @@ describe("market-hours guard", () => {
     // Custom pre-close buffer.
     expect(isUsEquityMarketOpen(Date.UTC(2026, 0, 15, 20, 29), 30)).toBe(true); // 15:29 EST
     expect(isUsEquityMarketOpen(Date.UTC(2026, 0, 15, 20, 30), 30)).toBe(false); // 15:30 EST (30m buffer)
+  });
+
+  it("closes the 2026-2028 NYSE holiday calendar (observed dates) and keeps adjacent sessions open", () => {
+    // Every listed date is a full-day closure at midday America/New_York.
+    for (const date of NYSE_HOLIDAYS_2026_2028) {
+      const [yearText, monthText, dayText] = date.split("-");
+      const middayUtc = Date.UTC(Number(yearText), Number(monthText) - 1, Number(dayText), 15, 0); // 10:00/11:00 ET
+      expect(isNyseMarketHoliday(middayUtc), date).toBe(true);
+      expect(isUsEquityMarketOpen(middayUtc), date).toBe(false);
+    }
+    // Unit-test the holiday predicate independently of the weekday guard.
+    expect(isNyseMarketHoliday(Date.UTC(2027, 11, 31, 15, 0))).toBe(true); // 2028 New Year observed
+    expect(isNyseMarketHoliday(Date.UTC(2026, 3, 3, 15, 0))).toBe(true); // Good Friday
+    expect(isNyseMarketHoliday(Date.UTC(2026, 3, 6, 15, 0))).toBe(false); // Easter Monday trades
+    // A regular session around the holidays stays open.
+    expect(isUsEquityMarketOpen(Date.UTC(2026, 3, 2, 15, 0))).toBe(true); // Thu before Good Friday
+    expect(isUsEquityMarketOpen(Date.UTC(2027, 6, 6, 15, 0))).toBe(true); // Tue after observed July 4
+    expect(isUsEquityMarketOpen(Date.UTC(2028, 6, 5, 15, 0))).toBe(true); // Wed before July 4
+  });
+
+  it("closes early on the 2026-2028 NYSE half-days and leaves regular Fridays open", () => {
+    for (const date of NYSE_EARLY_CLOSE_2026_2028) {
+      const [yearText, monthText, dayText] = date.split("-");
+      const month = Number(monthText);
+      // 13:00 ET is UTC-5 in Nov/Dec and UTC-4 in July.
+      const utcHour = month === 7 ? 17 : 18;
+      const atClose = Date.UTC(Number(yearText), month - 1, Number(dayText), utcHour, 0);
+      expect(isNyseEarlyClose(atClose), date).toBe(true);
+      expect(isNyseMarketHoliday(atClose), date).toBe(false);
+      expect(isUsEquityMarketOpen(atClose, 0), date).toBe(false);
+      expect(isUsEquityMarketOpen(atClose - 60_000, 0), date).toBe(true); // 12:59 ET
+    }
+
+    // Default 15-minute buffer stops new exposure at 12:45 ET on a half-day.
+    expect(isUsEquityMarketOpen(Date.UTC(2026, 10, 27, 17, 44))).toBe(true); // 12:44 EST
+    expect(isUsEquityMarketOpen(Date.UTC(2026, 10, 27, 17, 45))).toBe(false); // 12:45 EST
+    // The same wall-clock time is still open on a regular Friday.
+    expect(isUsEquityMarketOpen(Date.UTC(2026, 10, 20, 19, 0))).toBe(true); // 14:00 EST
+    expect(isNyseEarlyClose(Date.UTC(2026, 10, 20, 19, 0))).toBe(false);
   });
 
   it("evaluates the pool gate inertly unless enabled and the pool holds an RWA mint", () => {

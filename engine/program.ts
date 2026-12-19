@@ -7,6 +7,15 @@ import {
   parseRpcPoolUrls,
   type AppConfig,
 } from "./config-service.js";
+import { reloadConfigAtCycleBoundary } from "./config/hot-reload.js";
+import { planRedeploySolGate, resizeEnterToFreeSol } from "./cycle/sol-budget.js";
+export {
+  planRedeploySolGate,
+  resizeEnterToFreeSol,
+  type RedeploySolGate,
+} from "./cycle/sol-budget.js";
+import { estimatePositionValue, quoteAdjustedHodlUsd } from "./cycle/position-mark.js";
+export { estimatePositionValue } from "./cycle/position-mark.js";
 import {
   AdapterLive,
   ATA_RENT_EXEMPT_LAMPORTS,
@@ -243,7 +252,6 @@ import {
   computeRealizedPnlUsd,
   hasMeasuredEntryOverhead,
   paperClmmMarkDetailsUsd,
-  quoteAdjustedUsdValue,
   solPriceOrNull,
 } from "./pnl.js";
 import {
@@ -355,7 +363,6 @@ import {
   RaydiumMarketService,
   GeckoTerminalService,
   DexScreenerService,
-  PythPriceService,
   AlertService,
   CopySignalService,
   type AdapterApi,
@@ -408,7 +415,6 @@ import {
   interruptOrcaPaperRefreshLoop,
 } from "./orca-paper-refresh-loop.js";
 import { assertVenueExecutionMode } from "./venues/registry.js";
-import { PythPriceLive } from "./pyth-price-service.js";
 import { AlertLive } from "./alert-service.js";
 import {
   detectDepegAndLiquidityDrain,
@@ -565,7 +571,6 @@ import { probeExitImpactQuote, resolveExitImpactProbe } from "./exit-impact.js";
 import {
   effectiveSolPriceUsd,
   estimateEntrySolLamports,
-  fitEntrySizeToSolBudget,
   freeEntrySolLamports,
   hasNativeSolLeg,
 } from "./entry-sol-budget.js";
@@ -899,108 +904,6 @@ export interface SystemOneStressHalveResult {
   readonly halved: boolean;
   readonly floored: boolean;
   readonly positionSizeUsd: number;
-}
-
-/**
- * Shrink an approved ENTER to the free SOL budget. Returns null when the
- * desired size already fits (keep the plan) or even the floor cannot be funded
- * (skip).
- *
- * Capacity is the usual reason a qualifying entry is dropped: a wallet a few
- * percent short skips a pool it could have traded. Shrinking is safe because
- * smaller sizes only relax the downstream allocation/risk caps, and the exact
- * estimate is re-checked against the fitted size.
- */
-export function resizeEnterToFreeSol(input: {
-  readonly desiredSizeUsd: number;
-  readonly freeSolLamports: bigint;
-  readonly solPriceUsd: number;
-  readonly poolHasSolLeg: boolean;
-  /** Floor override (micro profiles); defaults to ENTRY_SIZE_FLOOR_USD. */
-  readonly minSizeUsd?: number | undefined;
-  readonly minEntryLamports?: bigint | undefined;
-  readonly wrapBufferLamports?: bigint | undefined;
-}): { readonly sizeUsd: number; readonly lamports: bigint } | null {
-  const sizeUsd = fitEntrySizeToSolBudget({
-    ...input,
-    solFunded: true,
-    minSizeUsd: input.minSizeUsd ?? ENTRY_SIZE_FLOOR_USD,
-  });
-  if (sizeUsd === null || sizeUsd >= input.desiredSizeUsd) return null;
-  return {
-    sizeUsd,
-    lamports: estimateEntrySolLamports({
-      positionSizeUsd: sizeUsd,
-      solPriceUsd: input.solPriceUsd,
-      poolHasSolLeg: input.poolHasSolLeg,
-      solFunded: true,
-      minEntryLamports: input.minEntryLamports,
-      wrapBufferLamports: input.wrapBufferLamports,
-    }),
-  };
-}
-
-/** Outcome of applying the batch SOL reserve to one redeploy candidate. */
-export type RedeploySolGate =
-  | { readonly kind: "fits"; readonly lamports: bigint }
-  | { readonly kind: "resized"; readonly sizeUsd: number; readonly lamports: bigint }
-  | { readonly kind: "skip"; readonly reason: string };
-
-/**
- * Decide how a redeploy candidate meets the free-SOL budget.
- *
- * `resized` keeps the widened-size contract intact: a fitted size at or below
- * the normal entry is NOT a redeploy, so it reports `skip` (same as the
- * insufficient-budget case) rather than entering smaller than the normal lane.
- */
-export function planRedeploySolGate(input: {
-  readonly requestedSizeUsd: number;
-  readonly normalEntrySizeUsd: number;
-  readonly budgetKnown: boolean;
-  readonly freeSolLamports: bigint;
-  readonly solPriceUsd: number;
-  readonly poolHasSolLeg: boolean;
-  readonly minSizeUsd?: number | undefined;
-  readonly minEntryLamports?: bigint | undefined;
-  readonly wrapBufferLamports?: bigint | undefined;
-}): RedeploySolGate {
-  const needed = (sizeUsd: number): bigint =>
-    estimateEntrySolLamports({
-      positionSizeUsd: sizeUsd,
-      solPriceUsd: input.solPriceUsd,
-      poolHasSolLeg: input.poolHasSolLeg,
-      solFunded: true,
-      minEntryLamports: input.minEntryLamports,
-      wrapBufferLamports: input.wrapBufferLamports,
-    });
-  const neededLamports = needed(input.requestedSizeUsd);
-  if (input.budgetKnown && neededLamports <= input.freeSolLamports) {
-    return { kind: "fits", lamports: neededLamports };
-  }
-  const budgetHuman = input.budgetKnown
-    ? (Number(input.freeSolLamports) / 1e9).toFixed(4)
-    : "unknown";
-  const resized = input.budgetKnown
-    ? resizeEnterToFreeSol({
-        desiredSizeUsd: input.requestedSizeUsd,
-        freeSolLamports: input.freeSolLamports,
-        solPriceUsd: input.solPriceUsd,
-        poolHasSolLeg: input.poolHasSolLeg,
-        minSizeUsd: input.minSizeUsd,
-        minEntryLamports: input.minEntryLamports,
-        wrapBufferLamports: input.wrapBufferLamports,
-      })
-    : null;
-  if (resized !== null && resized.sizeUsd > input.normalEntrySizeUsd) {
-    return { kind: "resized", sizeUsd: resized.sizeUsd, lamports: resized.lamports };
-  }
-  return {
-    kind: "skip",
-    reason:
-      resized !== null
-        ? `[idle-redeploy] skipped — fitted size $${resized.sizeUsd.toFixed(2)} does not exceed normal entry $${input.normalEntrySizeUsd.toFixed(2)} (wallet-reserve gate, capacity-limited)`
-        : `[idle-redeploy] skipped — free SOL ${budgetHuman} < needed ${(Number(neededLamports) / 1e9).toFixed(4)} (wallet-reserve gate, capacity-limited)`,
-  };
 }
 
 /** Halve the full size on stress, floored at the configured dust floor. Pure. */
@@ -1627,51 +1530,6 @@ export const recordAppliedProposalRiskDenial = (
  * True when the position carries finite entry legs against a positive live
  * price, so the HODL benchmark is computable (pre-v16 rows fail open to cost).
  */
-function hasKnownEntryLegs(pos: PositionRecord, pool: PoolState): boolean {
-  return (
-    pos.entryPriceUsd != null &&
-    pos.entryPriceUsd > 0 &&
-    pos.entryAmountXUsd != null &&
-    pos.entryAmountYUsd != null &&
-    Number.isFinite(pos.entryAmountXUsd) &&
-    Number.isFinite(pos.entryAmountYUsd) &&
-    Number.isFinite(pool.currentPrice) &&
-    pool.currentPrice > 0
-  );
-}
-
-/**
- * Reprice a legacy (quote-units) HODL figure into USD (#325) so it stays
- * comparable to the quote-adjusted paper mark it is subtracted from (IL
- * dominance) or returned as (fallback mark). Legacy rows without a stamped
- * valuation anchor keep the exact legacy figure. After a rebalance the
- * anchor quote is the rebalance print's, so the entry-leg HODL scales from
- * there — the same approximation class as the entry-leg fallback itself.
- */
-function quoteAdjustedHodlUsd(pos: PositionRecord, pool: PoolState, hodlLegacyUsd: number): number {
-  if (positivePriceOrNull(pos.valuationAnchorPriceUsd) === null) return hodlLegacyUsd;
-  return quoteAdjustedUsdValue(
-    hodlLegacyUsd,
-    pos.valuationAnchorQuotePriceUsd,
-    poolQuotePriceUsd(pool),
-  );
-}
-
-export function estimatePositionValue(pos: PositionRecord, pool: PoolState): number {
-  if (!hasKnownEntryLegs(pos, pool)) return pos.depositedUsd;
-  // SAFETY: hasKnownEntryLegs proved every leg non-null; the ?? 0 legs are dead
-  // fallbacks that keep the typechecker honest without narrowing assertions.
-  const hodlLegacy = computeHodlValueUsd(
-    pos.entryAmountXUsd ?? 0,
-    pos.entryAmountYUsd ?? 0,
-    pos.entryPriceUsd ?? 0,
-    pool.currentPrice,
-  );
-  const hodl = hodlLegacy === null ? null : quoteAdjustedHodlUsd(pos, pool, hodlLegacy);
-  if (hodl !== null && Number.isFinite(hodl) && hodl > 0) return hodl;
-  return pos.depositedUsd;
-}
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Holding period (days) the expected-profit gate prices fee accrual over. */
@@ -2912,7 +2770,6 @@ type AllServices =
   | DexScreenerService
   | RaydiumMarketService
   | OrcaMarketService
-  | PythPriceService
   | AlertService
   | CopySignalService;
 
@@ -2983,9 +2840,6 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
   const memory = Layer.provide(MemoryLive, dbLayer);
   const audit = Layer.provide(AuditLive, dbLayer);
   const meteoraDatapi = Layer.provide(MeteoraDatapiLive, configLayer);
-  // Available-but-unconsumed: PythPriceLive exposes USD prices through the
-  // PythPriceService Tag; no decision/risk code reads it yet (follow-up).
-  const pythPrice = Layer.provide(PythPriceLive, configLayer);
 
   const screenerDeps = Layer.merge(adapter, StrategyLive);
   const screener = Layer.provide(ScreenerLive(screenerLayerConfig(cfg)), screenerDeps);
@@ -3019,7 +2873,7 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
   const merged11e = Layer.merge(merged11d, raydiumMarket);
   const orcaMarket = Layer.provide(OrcaMarketLive, configLayer);
   const merged11e2 = Layer.merge(merged11e, orcaMarket);
-  const merged11f = Layer.merge(merged11e2, pythPrice);
+  const merged11f = merged11e2;
 
   const agentStateLayer = buildAgentStateLayer();
 
@@ -14488,6 +14342,7 @@ export const program = Effect.gen(function* () {
     const cycleId = randomUUID();
     let completedCycle: AgentCycle | null = null;
     return Effect.gen(function* () {
+      yield* reloadConfigAtCycleBoundary(config);
       coreDataFailuresThisCycle = 0;
       cycleAppliedProposalIds = new Set<string>();
       yield* flushPendingDailyBaselineWrite();
@@ -15051,18 +14906,30 @@ export const program = Effect.gen(function* () {
     return Effect.gen(function* () {
       // TVL velocity + IL price-drift need a previous reference point, so the
       // previous snapshot must be read BEFORE persisting the current one.
-      // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
-      const previousSnapshots = yield* (
-        db
-          .getLightSnapshots(
+      // R20: only three positions in the window are consumed — the OLDEST row
+      // (price/24h anchor), the newest row, and W15's `lookback` reference — so
+      // the bounded anchor query replaces the full 26h light scan. The full
+      // light read remains the fallback for older layers/tests.
+      const anchorLookback = Math.max(2, Math.floor(config.liquidityDrainLookbackSnapshots ?? 2));
+      const previousSnapshots = yield* db.getSnapshotPriceAnchors !== undefined
+        ? db.getSnapshotPriceAnchors(
             poolAddress,
             pool.timestamp - PREVIOUS_SNAPSHOT_WINDOW_MS,
             pool.timestamp,
+            anchorLookback,
           )
-          // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.
-          // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-          .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<PoolSnapshot>)))
-      );
+        : db
+            .getLightSnapshots(
+              poolAddress,
+              pool.timestamp - PREVIOUS_SNAPSHOT_WINDOW_MS,
+              pool.timestamp,
+            )
+            .pipe(
+              Effect.catch(() => {
+                const empty: ReadonlyArray<PoolSnapshot> = [];
+                return Effect.succeed(empty);
+              }),
+            );
       const previousSnapshot =
         previousSnapshots.length > 0 ? previousSnapshots[previousSnapshots.length - 1] : undefined;
       const w15Signals = detectDepegAndLiquidityDrain(pool, previousSnapshots, config);

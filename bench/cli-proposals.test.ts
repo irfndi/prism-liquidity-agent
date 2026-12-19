@@ -120,6 +120,24 @@ describe("prism propose/approve CLI end-to-end", () => {
     const setTtl = runCliText(env, ["config", "set", "SYSTEMONE_CACHE_TTL_MS", "60000"]);
     expect(setTtl.exitCode).toBe(0);
     expect(setTtl.output).toContain("Set SYSTEMONE_CACHE_TTL_MS=60000 in DB.");
+    const provenance = runCliText(env, [
+      "config",
+      "show",
+      "--sources",
+      "--json",
+      "--key",
+      "SYSTEMONE_CACHE_TTL_MS",
+    ]);
+    expect(provenance.exitCode).toBe(0);
+    // SAFETY: `config show --json` emits one JSON object on stdout; the slice
+    // starts at its opening brace and the shape below is the documented render.
+    const parsedProvenance = JSON.parse(
+      provenance.output.slice(provenance.output.indexOf("{")),
+    ) as {
+      SYSTEMONE_CACHE_TTL_MS?: { provenance?: { db?: string | null; resolved?: string } };
+    };
+    expect(parsedProvenance.SYSTEMONE_CACHE_TTL_MS?.provenance?.db).toBe("60000");
+    expect(parsedProvenance.SYSTEMONE_CACHE_TTL_MS?.provenance?.resolved).toBe("db");
     const usageErr = runCliText(env, ["approve"]);
     expect(usageErr.exitCode).toBe(1);
     expect(usageErr.output).toContain('"code":"usage"');
@@ -214,5 +232,61 @@ describe("prism propose/approve CLI end-to-end", () => {
     const artifact = path.join(ARTIFACT_DIR, "cli-proposals-journey.json");
     fs.writeFileSync(artifact, JSON.stringify(journey, null, 2));
     expect(fs.existsSync(artifact)).toBe(true);
+  }, 120_000);
+
+  it("attributes capital-tier defaults and redacts secrets in config show --sources", () => {
+    const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "prism-cli-show-"));
+    fs.mkdirSync(path.join(isolatedHome, "install"), { recursive: true });
+    const env = makeEnv(isolatedHome);
+
+    // Tier provenance: an unset sizing key is attributed to the opted-in tier.
+    const tierShow = runCliText({ ...env, CAPITAL_TIER: "micro" }, [
+      "config",
+      "show",
+      "--sources",
+      "--json",
+      "--key",
+      "MAX_ENTRY_SIZE_USD",
+    ]);
+    expect(tierShow.exitCode).toBe(0);
+    // SAFETY: `config show --json` emits one JSON object on stdout; the slice
+    // starts at its opening brace and the shape below is the documented render.
+    const parsedTier = JSON.parse(tierShow.output.slice(tierShow.output.indexOf("{"))) as {
+      MAX_ENTRY_SIZE_USD?: {
+        value?: string | null;
+        provenance?: { tier?: string | null; resolved?: string };
+      };
+    };
+    expect(parsedTier.MAX_ENTRY_SIZE_USD?.value).toBe("25");
+    expect(parsedTier.MAX_ENTRY_SIZE_USD?.provenance?.tier).toBe("25");
+    expect(parsedTier.MAX_ENTRY_SIZE_USD?.provenance?.resolved).toBe("tier");
+
+    // Secrets never reach stdout, even with per-layer provenance.
+    const secretEnv = {
+      ...env,
+      HELIUS_API_KEY: "helius-secret-value-123",
+      SOLANA_RPC_URL: "https://mainnet.helius-rpc.com/?api-key=querySecret456",
+    };
+    const secretShow = runCliText(secretEnv, [
+      "config",
+      "show",
+      "--sources",
+      "--json",
+      "--key",
+      "HELIUS_API_KEY",
+    ]);
+    expect(secretShow.exitCode).toBe(0);
+    expect(secretShow.output).not.toContain("helius-secret-value-123");
+    expect(secretShow.output).toContain('"resolved": "env"');
+    const rpcShow = runCliText(secretEnv, [
+      "config",
+      "show",
+      "--sources",
+      "--json",
+      "--key",
+      "SOLANA_RPC_URL",
+    ]);
+    expect(rpcShow.exitCode).toBe(0);
+    expect(rpcShow.output).not.toContain("querySecret456");
   }, 120_000);
 });

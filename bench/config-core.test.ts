@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { Effect } from "effect";
+import { ConfigProvider, Effect } from "effect";
 import {
+  applyCapitalTierDefaults,
   ConfigService,
   ConfigLive,
+  reloadConfigSnapshot,
   KNOWN_CONFIG_KEYS,
   LEGACY_CONFIG_KEY_MAP,
   mapLegacyConfigValue,
@@ -14,6 +16,7 @@ import {
   parseConfigBoolean,
   parsePctList,
   normalizeHeliusUrl,
+  resolveCapitalTier,
   CURRENT_CONFIG_VERSION,
   MIN_AUTO_MIGRATE_VERSION,
   CONFIG_MIGRATION_STEPS,
@@ -21,6 +24,14 @@ import {
   detectConfigVersion,
   isBreakingMigrationPath,
 } from "../engine/config-service.js";
+import {
+  applyConfigReload,
+  clearConfigReloadRequest,
+  planConfigReload,
+  reloadConfigAtCycleBoundary,
+  requestConfigReload,
+} from "../engine/config/hot-reload.js";
+import { defaultAppConfig } from "./helpers.js";
 import { applyConfigTomlLayer } from "../engine/config-toml.js";
 import {
   DB_CONFIG_KEYS,
@@ -519,5 +530,131 @@ describe("config versioning + migration steps", () => {
     expect(isBreakingMigrationPath(1)).toBe(true);
     expect(isBreakingMigrationPath(2)).toBe(false);
     expect(isBreakingMigrationPath(99)).toBe(true);
+  });
+});
+
+describe("capital tier sizing (opt-in)", () => {
+  it("manual is the default and leaves sizing untouched", () => {
+    const cfg = defaultAppConfig({ capitalTier: "manual" });
+    expect(applyCapitalTierDefaults(cfg)).toBe(cfg);
+    expect(configDefaultFor("CAPITAL_TIER")).toBe("manual");
+  });
+
+  it("micro/standard/large fill conservative defaults only for unset keys", () => {
+    vi.stubEnv("MIN_ENTRY_SIZE_USD", "17");
+    const micro = applyCapitalTierDefaults(
+      defaultAppConfig({ capitalTier: "micro", minEntrySizeUsd: 17 }),
+    );
+    expect(micro.maxEntrySizeUsd).toBe(25);
+    expect(micro.entrySizeFloorUsd).toBe(5);
+    expect(micro.maxOpenPositions).toBe(5);
+    expect(micro.maxPositionsPerPool).toBe(1);
+    // Explicit env wins over the tier.
+    expect(micro.minEntrySizeUsd).toBe(17);
+
+    const standard = applyCapitalTierDefaults(defaultAppConfig({ capitalTier: "standard" }));
+    expect(standard.maxEntrySizeUsd).toBe(100);
+    const large = applyCapitalTierDefaults(defaultAppConfig({ capitalTier: "large" }));
+    expect(large.maxEntrySizeUsd).toBe(500);
+    expect(large.maxPositionsPerPool).toBe(2);
+  });
+
+  it("auto derives from the paper portfolio and falls back to standard live", () => {
+    expect(resolveCapitalTier("auto", true, 250)).toBe("micro");
+    expect(resolveCapitalTier("auto", true, 2_000)).toBe("standard");
+    expect(resolveCapitalTier("auto", true, 20_000)).toBe("large");
+    expect(resolveCapitalTier("auto", false, 20_000)).toBe("standard");
+    expect(resolveCapitalTier("manual", true, 250)).toBe("manual");
+  });
+});
+
+describe("SIGHUP hot-reload planning", () => {
+  it("applies only when every changed field is hot-reloadable", () => {
+    const current = defaultAppConfig({ confidenceThreshold: 0.65 });
+    const next = defaultAppConfig({ confidenceThreshold: 0.7 });
+    const plan = planConfigReload(current, next);
+    expect(plan.kind).toBe("apply");
+    if (plan.kind !== "apply") throw new Error("expected apply");
+    expect(plan.changed).toContain("confidenceThreshold");
+
+    applyConfigReload(current, next);
+    expect(current.confidenceThreshold).toBe(0.7);
+  });
+
+  it("rejects the whole reload when a restart-only field changed", () => {
+    const current = defaultAppConfig({ confidenceThreshold: 0.65, solanaRpcUrl: "https://a" });
+    const next = defaultAppConfig({ confidenceThreshold: 0.7, solanaRpcUrl: "https://b" });
+    const plan = planConfigReload(current, next);
+    expect(plan.kind).toBe("reject");
+    if (plan.kind !== "reject") throw new Error("expected reject");
+    expect(plan.restartOnly).toContain("solanaRpcUrl");
+    expect(plan.changed).toContain("confidenceThreshold");
+  });
+
+  it("no-ops when nothing changed", () => {
+    const cfg = defaultAppConfig();
+    expect(planConfigReload(cfg, defaultAppConfig()).kind).toBe("noop");
+  });
+
+  it("applies hot fields at the cycle boundary and preserves the rest", async () => {
+    const baseEnv = { ...process.env, CONFIG_HOT_RELOAD_ENABLED: "true" };
+    const current = await Effect.runPromise(
+      reloadConfigSnapshot.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
+        ),
+      ),
+    );
+    requestConfigReload();
+    await Effect.runPromise(
+      reloadConfigAtCycleBoundary(current, { ...baseEnv, CONFIDENCE_THRESHOLD: "0.7" }),
+    );
+    expect(current.confidenceThreshold).toBe(0.7);
+    expect(current.configHotReloadEnabled).toBe(true);
+  });
+
+  it("rolls back to last-known-good when the reloaded env is invalid", async () => {
+    const baseEnv = { ...process.env, CONFIG_HOT_RELOAD_ENABLED: "true" };
+    const current = await Effect.runPromise(
+      reloadConfigSnapshot.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
+        ),
+      ),
+    );
+    const before = current.confidenceThreshold;
+    requestConfigReload();
+    await Effect.runPromise(
+      reloadConfigAtCycleBoundary(current, { ...baseEnv, AGENT_PROPOSAL_MODE: "veto" }),
+    );
+    expect(current.confidenceThreshold).toBe(before);
+    expect(current.agentProposalMode).toBe("autonomous");
+  });
+
+  it("rejects a reload that changes restart-only identity fields", async () => {
+    const baseEnv = {
+      ...process.env,
+      CONFIG_HOT_RELOAD_ENABLED: "true",
+      SOLANA_RPC_URL: "https://rpc.one.example",
+    };
+    const current = await Effect.runPromise(
+      reloadConfigSnapshot.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
+        ),
+      ),
+    );
+    requestConfigReload();
+    await Effect.runPromise(
+      reloadConfigAtCycleBoundary(current, {
+        ...baseEnv,
+        SOLANA_RPC_URL: "https://rpc.two.example",
+      }),
+    );
+    expect(current.solanaRpcUrl).toBe("https://rpc.one.example");
+    clearConfigReloadRequest();
   });
 });

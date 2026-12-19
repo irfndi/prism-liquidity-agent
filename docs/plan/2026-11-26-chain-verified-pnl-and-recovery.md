@@ -257,7 +257,7 @@ ledger to the chain. That comparison is the durable fix; the arithmetic fix alon
 | P1.1 | Re-verify `REALIZED_PNL_HALT` / `POOL_PNL_KILL_SWITCH` actually trip once books are honest | they were calibrated on phantom profit |
 | P1.2 | Hard, non-fail-open size gate: `requiredSize = roundTripCostUsd × 365 / (feeAprPct/100 × 1)`, refuse when break-even hold > planned hold | makes §3.2 impossible to violate by config |
 | P1.3 | Log the market-gate rejection histogram (parity with launch radar), then relax `MARKET_SCAN_MIN_HOLDERS` and the renounce rule per the data | 0/1695 is blindness, not selectivity |
-| P1.4 | `AGENT_PROPOSAL_MODE=veto` (or `suggest`) until the base is profitable | 30 s veto timeouts on a 120 s cadence, per pool |
+| P1.4 | `AGENT_PROPOSAL_MODE=supervised` (human-approved) until the base is profitable | 30 s veto timeouts on a 120 s cadence, per pool |
 | P1.5 | Decide: keep trading live during the fix? Recommendation: **no new entries** until P0.3 is green | −67% is enough tuition |
 
 ### Phase 2 — Find one edge, or stay flat (1–2 weeks, paper only)
@@ -318,11 +318,11 @@ claim cites that artifact.
 
 ```bash
 # 1. snapshot (safe while the service writes)
-ssh root@217.216.35.77 'sqlite3 /root/.local/share/prism/prism.db ".backup /tmp/snap.db"'
+ssh root@<box> 'sqlite3 /root/.local/share/prism/prism.db ".backup /tmp/snap.db"'
 
 # 2. chain reconstruction (reads HELIUS_API_KEY from the box env, never leaves the box)
-ssh root@217.216.35.77 'node /tmp/chain-ledger.mjs'   # emit per-tx net SOL ledger
-ssh root@217.216.35.77 'node /tmp/chain-pnl.mjs'      # emit balances + current holdings
+ssh root@<box> 'node /tmp/chain-ledger.mjs'   # emit per-tx net SOL ledger
+ssh root@<box> 'node /tmp/chain-pnl.mjs'      # emit balances + current holdings
 
 # 3. the two numbers that must agree
 #    chain: 0.36999 native + 0.275 open  − (2.7745 funded − 0.2605 withdrawn) = −1.87 SOL
@@ -373,7 +373,7 @@ Phase 0 code is implemented except the historical chain backfill. Phase 1's code
 | # | Action | Why |
 | --- | --- | --- |
 | 1 | Deploy this build, then `prism audit-pnl --apply-rent-backfill` | The live process still runs the pre-fix build. |
-| 2 | `AGENT_PROPOSAL_MODE=veto` (or `suggest`) | 30 s veto timeouts on a 120 s cadence, per pool. |
+| 2 | `AGENT_PROPOSAL_MODE=supervised` (legacy veto/suggest were removed; the daemon now fails fast on them) | 30 s veto timeouts on a 120 s cadence, per pool. |
 | 3 | `SOLANA_RPC_URL` → Helius | Currently the public endpoint at `RPC_MIN_INTERVAL_MS=500` (2 req/s). |
 | 4 | Move the 4 `autoresearch` workers off the box | load 7.69 on 4 cores. |
 | 5 | Decide size (toy vs business) | no lane profits at $60 deployed. |

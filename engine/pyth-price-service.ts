@@ -1,20 +1,12 @@
-import { Effect, Layer } from "effect";
-import { ConfigService } from "./config-service.js";
-import { PythPriceService, type PythPriceApi } from "./services.js";
 import { createLogger } from "./logger.js";
 
 /**
  * Pyth Hermes price-feed poller. A parallel, lower-latency USD oracle next to
  * the Jupiter price chain (`fetchTokenPrices`); coexistence is intentional.
  *
- * SERVICE-ONLY by design: `PythPriceLive` is merged into `buildLayer` so the
- * service is AVAILABLE, but NO decision/risk/pricing code consumes it yet.
- * Consumer wiring (trailing-stop marks, HODL benchmark, hedge PnL marks) is a
- * deliberate follow-up for the operator to choose.
- *
- * Module-function core with an injectable `fetchImpl` (mirrors
- * gecko-terminal-service.ts), plus a thin `PythPriceLive` Effect layer at the
- * bottom. Consumers go through the `PythPriceService` Context.Tag.
+ * Pure module functions with an injectable `fetchImpl` (mirrors
+ * gecko-terminal-service.ts). The unused Effect service/layer was removed in
+ * v0.8.0; call `fetchPythPriceUsd` directly when a consumer needs it.
  *
  * DOCS-VERIFIED contract (Pyth, 2026-07-28; URLs cited on the tag + in
  * AGENTS.md):
@@ -341,37 +333,3 @@ export async function fetchPythPriceUsd(
     return null;
   }
 }
-
-// ─── Effect service wiring ───────────────────────────────────────────────────
-// Thin live layer so consumers take Pyth through the PythPriceService
-// Context.Tag instead of a direct module call. When PYTH_ENABLED=false the
-// methods short-circuit to null (service off, never a network call); the cache
-// and fail-open semantics stay at the module layer.
-
-export const PythPriceLive = Layer.effect(
-  PythPriceService,
-  Effect.gen(function* () {
-    const config = yield* ConfigService;
-    const baseUrl = config.pythBaseUrl;
-    const apiKey = config.pythApiKey;
-    const maxStalenessMs = config.pythMaxStalenessMs;
-    const enabled = config.pythEnabled !== false;
-
-    const getPythPriceUsd = (feedId: string): Effect.Effect<number | null, never> =>
-      enabled
-        ? Effect.promise(() => fetchPythPriceUsd(feedId, { baseUrl, apiKey, maxStalenessMs }))
-        : Effect.succeed(null);
-
-    const getPriceBySymbol = (symbol: string): Effect.Effect<number | null, never> => {
-      const feedId = resolveFeedId(symbol);
-      return feedId === null ? Effect.succeed(null) : getPythPriceUsd(feedId);
-    };
-
-    const api: PythPriceApi = {
-      getPythPriceUsd,
-      getPriceBySymbol,
-      getSolPriceUsd: () => getPythPriceUsd(PYTH_FEED_IDS.SOL),
-    };
-    return api;
-  }),
-);

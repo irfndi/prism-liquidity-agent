@@ -29,7 +29,6 @@ function buildAdapterLayer(): Layer.Layer<AdapterService, never, never> {
       autoUpdate: false,
       updateCheckIntervalMs: 216_000_000,
       updateGithubRepo: "irfndi/prism-liquidity-agent",
-      githubRepo: "irfndi/prism-liquidity-agent",
     }),
   );
   const auditLayer = Layer.provide(AuditLive, DbLive(":memory:"));

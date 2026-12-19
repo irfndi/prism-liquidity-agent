@@ -1492,8 +1492,6 @@ export interface PortfolioJsonOutput {
   wallet: { balanceUsd: number | null; balanceSol: number | null; known: boolean };
   /** True equity summary = positions + wallet. Issue #149. */
   equity: PortfolioSummary;
-  /** Positions-only summary (kept for backward compatibility). */
-  summary: PortfolioSummary;
 }
 
 export function toJsonOutput(
@@ -1562,7 +1560,6 @@ export function toJsonOutput(
         ...(shadowHedge !== undefined ? { shadowHedge } : undefined),
       };
     }),
-    summary: computeSummary(positions),
   };
 }
 
