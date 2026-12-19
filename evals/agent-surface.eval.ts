@@ -6,7 +6,8 @@
  *   - a documented MCP tool or CLI command that silently disappeared (the
  *     harness then calls a dead surface)
  *   - an approve tool slipping into MCP (self-approval loop)
- *   - a blacklisted token being admitted (fail-open safety regression)
+ *   - a blacklisted token being admitted (fail-open safety regression), which
+ *     includes the production screen no longer running the blacklist gate
  *   - secrets/wallet addresses/balances leaking through the feedback path
  *   - the paper-only default quietly flipping
  *
@@ -15,11 +16,13 @@
  */
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import { BlacklistLive } from "../engine/blacklist-service.js";
+import { BlacklistError } from "../engine/errors.js";
 import { sanitizeFeedbackText } from "../engine/github-feedback.js";
+import { isStableOrSol } from "../engine/market-gate.js";
 import { BlacklistService } from "../engine/services.js";
 import { type EvalCheck, assert, assertEqual, assertMatch, assertNoMatch } from "./lib/harness.js";
 
@@ -31,45 +34,280 @@ function read(relativePath: string): string {
   return readFileSync(join(ROOT, relativePath), "utf8");
 }
 
-function cliSources(): string[] {
+function cliSources(): CliModule[] {
   const dir = join(ROOT, "cli");
   return readdirSync(dir)
     .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
-    .map((name) => readFileSync(join(dir, name), "utf8"));
+    .map((name) => ({
+      path: `cli/${name}`,
+      source: readFileSync(join(dir, name), "utf8"),
+    }));
+}
+
+/** One CLI source file, keyed by its repository-relative path. */
+export interface CliModule {
+  readonly path: string;
+  readonly source: string;
 }
 
 /**
- * Every command the CLI registers at the ROOT (`prism <cmd>`), derived from
- * root-level registrations only:
- *
- *   - `program.command("name ...")` — registrars that receive the root program
- *   - `export const nameCommand = new Command("name")` — the module convention
- *     for a root command added with `program.addCommand(...)`
- *   - `tokens: [...]` — the lazy-dispatch group table in `cli/index.ts`
- *
- * Subcommands are deliberately excluded. `config show`, `wallet show`,
- * `telemetry status`, and friends are registered on a named parent command
- * (`configCommand.addCommand(showCommand)`, `const showCommand = new Command(…)`),
- * so an agent doc advertising `prism show` must fail this check instead of
- * passing on `config`'s child registration.
+ * The root Commander program. Only a registration that reaches THIS program
+ * is a `prism <cmd>` command: `cli/systemone.ts` exports
+ * `reportCommand = new Command("report")` but attaches it with
+ * `systemoneCommand.addCommand(reportCommand)`, so the CLI exposes
+ * `prism systemone report` and an agent doc advertising `prism report` must
+ * fail the check instead of passing on the nested registration.
  */
-export function registeredCommands(sources: ReadonlyArray<string>): Set<string> {
-  const commands = new Set<string>();
-  for (const source of sources) {
-    for (const match of source.matchAll(/\bprogram\s*\.command\(\s*"([a-z][a-z0-9-]*)/g)) {
-      commands.add(match[1] ?? "");
-    }
-    for (const match of source.matchAll(
-      /export\s+const\s+[A-Za-z_$][\w$]*Command\s*=\s*new Command\(\s*"([a-z][a-z0-9-]*)"\)/g,
-    )) {
-      commands.add(match[1] ?? "");
-    }
-    for (const match of source.matchAll(/tokens:\s*\[([^\]]*)\]/g)) {
-      for (const token of (match[1] ?? "").matchAll(/"([a-z][a-z0-9-]*)"/g)) {
-        commands.add(token[1] ?? "");
-      }
+const ROOT_CLI_PATH = "cli/index.ts";
+
+/** `const nameCommand = new Command("name")`, exported or module-local. */
+const NEW_COMMAND =
+  /\b(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+Command\(\s*"([a-z][a-z0-9-]*)"/g;
+
+/** `const approveCommand = approveOrRejectCommand("approve", …)` — a factory. */
+const FACTORY_COMMAND =
+  /\b(?:export\s+)?const\s+([A-Za-z_$][\w$]*Command)\s*=\s*[A-Za-z_$][\w$.]*\(\s*"([a-z][a-z0-9-]*)"/g;
+
+/** `program.command("name …")` — a literal registration on the root program. */
+const ROOT_COMMAND_CALL = /\bprogram\s*\.\s*command\(\s*"([a-z][a-z0-9-]*)/g;
+
+/** `program.addCommand(new Command("name"))` — an inline root registration. */
+const ROOT_ADD_INLINE = /\bprogram\s*\.\s*addCommand\(\s*new\s+Command\(\s*"([a-z][a-z0-9-]*)/g;
+
+/** The lazy dispatcher's stub table: `stubs: [{ name: "dev", … }]`. */
+const STUB_TABLE = /\bstubs:\s*\[/g;
+
+/** `await import("./x.js")` — the lazy command table's module handle. */
+const DYNAMIC_IMPORT = /\bawait\s+import\(\s*"([^"]+)"\s*\)/g;
+
+/** `const m = await import("./x.js")` — a handle used later as `m.cmd`. */
+const MODULE_ALIAS = /\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*await\s+import\(\s*"([^"]+)"\s*\)/g;
+
+/** `import { aCommand } from "./a.js"` — a statically supplied command. */
+const NAMED_IMPORT = /\bimport\s+\{([^}]*)\}\s+from\s+"([^"]+)"/g;
+
+/** Index of the `closer` matching the `opener` at `open` in a blanked source. */
+function matchingCloser(blanked: string, open: number, opener: string, closer: string): number {
+  let depth = 0;
+  for (let i = open; i < blanked.length; i += 1) {
+    const char = blanked.charAt(i);
+    if (char === opener) depth += 1;
+    else if (char === closer) {
+      depth -= 1;
+      if (depth === 0) return i;
     }
   }
+  return -1;
+}
+
+/** Index just past the `]` matching the `[` at `open` in a blanked source. */
+function bracketEnd(blanked: string, open: number): number {
+  const close = matchingCloser(blanked, open, "[", "]");
+  return close < 0 ? blanked.length : close + 1;
+}
+
+/** The CLI source module a `./x.js` specifier resolves to, or null. */
+function cliModulePath(
+  fromPath: string,
+  specifier: string,
+  known: ReadonlySet<string>,
+): string | null {
+  if (!specifier.startsWith("./")) return null;
+  const stem = normalize(join(dirname(fromPath), specifier)).replace(/\.(?:js|jsx|mjs|cjs)$/, "");
+  return [`${stem}.ts`, `${stem}.tsx`, stem].find((path) => known.has(path)) ?? null;
+}
+
+/** Record that `binding` is constructed with the command name `name`. */
+function addDeclaration(
+  declarations: Map<string, Set<string>>,
+  binding: string,
+  name: string,
+): void {
+  const names = declarations.get(binding) ?? new Set<string>();
+  names.add(name);
+  declarations.set(binding, names);
+}
+
+/** Command names each `*Command` constant in `source` is constructed with. */
+function commandDeclarations(source: string): Map<string, Set<string>> {
+  const declarations = new Map<string, Set<string>>();
+  for (const match of source.matchAll(NEW_COMMAND)) {
+    addDeclaration(declarations, match[1] ?? "", match[2] ?? "");
+  }
+  for (const match of source.matchAll(FACTORY_COMMAND)) {
+    addDeclaration(declarations, match[1] ?? "", match[2] ?? "");
+  }
+  return declarations;
+}
+
+/**
+ * Command identifiers `module` takes from other CLI modules, as
+ * `[module path, binding]`:
+ *
+ *   - `(await import("./a.js")).aCommand` — the lazy group table
+ *   - `const m = await import("./a.js")` + `m.aCommand` — the proposals group
+ *   - `import { aCommand } from "./a.js"` — a static registration
+ *
+ * Only identifiers the file actually references are resolved, so an exported
+ * command it never imports (`reportCommand`) stays out of the root surface.
+ */
+function importedCommandBindings(
+  module: CliModule,
+  known: ReadonlySet<string>,
+): Array<readonly [string, string]> {
+  const code = withoutComments(module.source);
+  return [
+    ...namedImportBindings(module.path, code, known),
+    ...moduleAliasBindings(module.path, code, known),
+    ...dynamicImportBindings(module.path, code, known),
+  ];
+}
+
+/** Bindings from `import { aCommand } from "./a.js"` clauses. */
+function namedImportBindings(
+  fromPath: string,
+  code: string,
+  known: ReadonlySet<string>,
+): Array<readonly [string, string]> {
+  const bindings: Array<readonly [string, string]> = [];
+  for (const match of code.matchAll(NAMED_IMPORT)) {
+    const path = cliModulePath(fromPath, match[2] ?? "", known);
+    if (path === null) continue;
+    for (const clause of (match[1] ?? "").split(",")) {
+      const binding = /^\s*(?:type\s+)?([A-Za-z_$][\w$]*)\s*$/.exec(clause);
+      if (binding !== null) bindings.push([path, binding[1] ?? ""]);
+    }
+  }
+  return bindings;
+}
+
+/** `[path, binding]` for each `alias.member` use inside one loader scope. */
+function aliasUseBindings(
+  path: string,
+  alias: string,
+  scope: string,
+): Array<readonly [string, string]> {
+  const bindings: Array<readonly [string, string]> = [];
+  const use = new RegExp(`\\b${escapeRegExp(alias)}\\s*\\.\\s*([A-Za-z_$][\\w$]*)`, "g");
+  for (const member of scope.matchAll(use)) bindings.push([path, member[1] ?? ""]);
+  return bindings;
+}
+
+/** Bindings used through `const m = await import("./a.js")` handles. */
+function moduleAliasBindings(
+  fromPath: string,
+  code: string,
+  known: ReadonlySet<string>,
+): Array<readonly [string, string]> {
+  const bindings: Array<readonly [string, string]> = [];
+  const aliases = [...code.matchAll(MODULE_ALIAS)];
+  for (const [index, match] of aliases.entries()) {
+    const path = cliModulePath(fromPath, match[2] ?? "", known);
+    const alias = match[1] ?? "";
+    if (path === null || alias === "") continue;
+    // The same binding name (`m`) is reused by every group loader, so the
+    // member uses are scoped to the text before the next alias import.
+    const start = (match.index ?? 0) + match[0].length;
+    const end = aliases[index + 1]?.index ?? code.length;
+    for (const binding of aliasUseBindings(path, alias, code.slice(start, end))) {
+      bindings.push(binding);
+    }
+  }
+  return bindings;
+}
+
+/** Bindings from `(await import("./a.js")).aCommand` member access. */
+function dynamicImportBindings(
+  fromPath: string,
+  code: string,
+  known: ReadonlySet<string>,
+): Array<readonly [string, string]> {
+  const bindings: Array<readonly [string, string]> = [];
+  for (const match of code.matchAll(DYNAMIC_IMPORT)) {
+    const path = cliModulePath(fromPath, match[1] ?? "", known);
+    if (path === null) continue;
+    const after = code.slice((match.index ?? 0) + match[0].length);
+    const member = /^\)?\s*\.\s*([A-Za-z_$][\w$]*)/.exec(after);
+    if (member !== null) bindings.push([path, member[1] ?? ""]);
+  }
+  return bindings;
+}
+
+/** Literal root registrations in `code`: `program.command` / inline `addCommand`. */
+function literalRootCommands(code: string): string[] {
+  return [...code.matchAll(ROOT_COMMAND_CALL), ...code.matchAll(ROOT_ADD_INLINE)].map(
+    (match) => match[1] ?? "",
+  );
+}
+
+/** Root names declared by the lazy stub table (`stubs: [{ name: "dev" }]`). */
+function stubCommandNames(code: string, blanked: string): string[] {
+  const names: string[] = [];
+  for (const match of blanked.matchAll(STUB_TABLE)) {
+    const open = (match.index ?? 0) + match[0].length - 1;
+    const span = code.slice(open, bracketEnd(blanked, open));
+    for (const stub of span.matchAll(/\bname:\s*"([a-z][a-z0-9-]*)"/g)) names.push(stub[1] ?? "");
+  }
+  return names;
+}
+
+/** True when `source` declares `binding` as a function (a registrar). */
+function isRegistrar(source: string, binding: string): boolean {
+  return new RegExp(`\\bfunction\\s+${escapeRegExp(binding)}\\s*\\(`).test(source);
+}
+
+/** Root commands registered by `module`, following the modules it loads. */
+function collectRootCommands(
+  module: CliModule,
+  modules: ReadonlyMap<string, CliModule>,
+  commands: Set<string>,
+  visited: Set<string>,
+): void {
+  if (visited.has(module.path)) return;
+  visited.add(module.path);
+  const code = withoutComments(module.source);
+  for (const name of [
+    ...literalRootCommands(code),
+    ...stubCommandNames(code, withoutLiterals(code)),
+  ]) {
+    commands.add(name);
+  }
+  const known = new Set(modules.keys());
+  for (const [path, binding] of importedCommandBindings(module, known)) {
+    const target = modules.get(path);
+    const declared =
+      target === undefined ? undefined : commandDeclarations(target.source).get(binding);
+    if (declared !== undefined) {
+      for (const name of declared) commands.add(name);
+    } else if (target !== undefined && isRegistrar(target.source, binding)) {
+      // `registerExplorerCommands(program)` receives the ROOT program, so the
+      // commands it registers there are root commands too.
+      collectRootCommands(target, modules, commands, visited);
+    }
+  }
+}
+
+/**
+ * Every command the CLI registers at the ROOT (`prism <cmd>`).
+ *
+ * Derived from the root program only (`cli/index.ts`): the literal
+ * `program.command("name …")` / `program.addCommand(new Command("name"))`
+ * calls, the `stubs` table the lazy dispatcher registers, and every command
+ * module the file hands to the root program — resolved to that module's own
+ * `new Command("…")` name. Nested commands are excluded by construction:
+ * `config show`, `wallet show`, `systemone report`, and `db compact` are
+ * attached to a parent command (`configCommand.addCommand(showCommand)`) and
+ * are never imported by the root module, so an agent doc advertising
+ * `prism show` fails instead of passing on `config`'s child registration.
+ */
+export function registeredCommands(modules: ReadonlyArray<CliModule>): Set<string> {
+  const byPath = new Map(modules.map((module) => [module.path, module]));
+  const root = byPath.get(ROOT_CLI_PATH);
+  if (root === undefined) {
+    throw new Error(`root CLI module ${ROOT_CLI_PATH} is missing from the source set`);
+  }
+  const commands = new Set<string>();
+  collectRootCommands(root, byPath, commands, new Set<string>());
   commands.delete("");
   return commands;
 }
@@ -394,6 +632,115 @@ export function registeredMcpTools(source: string): Set<string> {
   return tools;
 }
 
+/** The function-body `{` after a parameter list, skipping a return type. */
+function bodyBrace(blanked: string, start: number): number {
+  let angle = 0;
+  for (let i = start; i < blanked.length; i += 1) {
+    const char = blanked.charAt(i);
+    if (char === "<") angle += 1;
+    else if (char === ">") angle = Math.max(0, angle - 1);
+    else if (char === "{") {
+      // A `{` inside `Effect.Effect<{ … }, never>` is a type literal, not the
+      // body; skip the whole group and keep looking.
+      if (angle === 0) return i;
+      i = matchingCloser(blanked, i, "{", "}");
+      if (i < 0) return -1;
+    } else if (char === ";") return -1;
+  }
+  return -1;
+}
+
+/** Body of `function <name>(…) { … }` in a blanked source, or undefined. */
+function functionBody(blanked: string, name: string): string | undefined {
+  const declaration = new RegExp(`\\bfunction\\s+${escapeRegExp(name)}\\s*\\(`).exec(blanked);
+  if (declaration === null) return undefined;
+  const params = declaration.index + declaration[0].length - 1;
+  const paramsEnd = matchingCloser(blanked, params, "(", ")");
+  if (paramsEnd < 0) return undefined;
+  const open = bodyBrace(blanked, paramsEnd + 1);
+  if (open < 0) return undefined;
+  const close = matchingCloser(blanked, open, "{", "}");
+  return close < 0 ? undefined : blanked.slice(open, close + 1);
+}
+
+/**
+ * Production pre-ENTER pool-safety screen invariants (`engine/program.ts`).
+ *
+ * The gate lives in `screenPoolSafety` — there is no separate screener module:
+ * Data-API flags, on-chain authorities, Token-2022 extensions, transfer tax,
+ * mint authority, the operator token/deployer blacklist, and freeze-authority
+ * adjudication all run there before any ENTER. Driving the real
+ * `BlacklistService` proves the gate rejects; it cannot prove `program.ts`
+ * still *calls* it, still classifies a hit as a rejection, or still feeds that
+ * verdict into the ENTER slot. Those are the regressions this audit pins:
+ *
+ *   1. the screen closes over the `BlacklistService` handle;
+ *   2. it calls `blacklist.checkPool(...)`;
+ *   3. a positive verdict is classified as `BlacklistError` BEFORE the generic
+ *      fail-open catch (reversed, every hit becomes a pass);
+ *   4. the non-null verdict reaches `rejectForSafety(...)`;
+ *   5. the scan loop derives `safetyRejected` from the screen and seeds
+ *      `enterGateRejected` with it.
+ *
+ * Fails closed: a moved or renamed screen fails the eval instead of auditing
+ * nothing.
+ */
+export function assertSafetyScreenWiring(programSource: string): void {
+  const blanked = withoutLiterals(withoutComments(programSource));
+  const screen = functionBody(blanked, "screenPoolSafety");
+  assert(
+    screen !== undefined,
+    "engine/program.ts must keep `screenPoolSafety(...)`: it is the only backstop that rejects a blacklisted pool before ENTER (AGENTS.md, decision-loop step 2)",
+  );
+  assertMatch(
+    blanked,
+    /const\s+blacklist\s*=\s*yield\*\s*BlacklistService\s*;/,
+    "the safety screen must close over the production `BlacklistService` handle",
+  );
+  assertMatch(
+    screen,
+    /blacklist\s*\.\s*checkPool\s*\(/,
+    "the safety screen must call `blacklist.checkPool(...)` — the local token/deployer blacklist gate",
+  );
+  assertMatch(
+    screen,
+    /catchIf\(\s*\(err\):\s*err\s+is\s+BlacklistError\s*=>\s*err\s+instanceof\s+BlacklistError\s*,\s*\(err\)\s*=>\s*Effect\s*\.\s*succeed\(err\s*\.\s*message\)/,
+    "a positive blacklist verdict must be classified as `BlacklistError` and its message surfaced",
+  );
+  const verdict = screen.slice(screen.search(/blacklist\s*\.\s*checkPool\s*\(/));
+  const classified = verdict.indexOf("catchIf");
+  const failOpen = /Effect\s*\.\s*catch\(/.exec(verdict)?.index ?? -1;
+  assert(
+    classified >= 0 && (failOpen < 0 || classified < failOpen),
+    "the `BlacklistError` classification must run BEFORE the fail-open catch: reversed, every blacklist hit becomes a pass",
+  );
+  assertMatch(
+    screen,
+    /if\s*\(\s*blacklistRejection\s*!==\s*null\s*\)/,
+    "a non-null blacklist verdict must take the rejection branch",
+  );
+  assertMatch(
+    screen,
+    /rejectForSafety\(\s*blacklistRejection\s*\)/,
+    "the blacklist verdict must reach `rejectForSafety(...)`: a logged warning alone still admits the pool",
+  );
+  assertMatch(
+    blanked,
+    /const\s+safetyScreen\s*=\s*yield\*\s*screenPoolSafety\(/,
+    "the scan loop must run the safety screen before evaluating the pool",
+  );
+  assertMatch(
+    blanked,
+    /const\s+safetyRejected\s*=\s*safetyScreen\s*\.\s*rejections\s*!==\s*null/,
+    "the scan loop must derive `safetyRejected` from the screen's rejections",
+  );
+  assertMatch(
+    blanked,
+    /enterGateRejected\s*=\s*gateDegraded\s*\|\|\s*safetyRejected\s*\|\|/,
+    "`safetyRejected` must seed the durable ENTER gate (`enterGateRejected`)",
+  );
+}
+
 /** Backticked `prism <command>` tokens an agent doc advertises (top-level only). */
 export function advertisedCommands(docs: ReadonlyArray<string>): Set<string> {
   const commands = new Set<string>();
@@ -433,20 +780,50 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
     name: "root command extraction ignores subcommands",
     run() {
       // A subcommand registered on a named parent is not `prism <cmd>`, so an
-      // agent doc advertising `prism show` must not pass on `config show`.
-      const sources = [
-        'program.command("dev");',
-        'const showCommand = new Command("show");',
-        'configCommand.addCommand(showCommand).command("set");',
-        'export const statusCommand = new Command("status");',
-        'const groups = [{ tokens: ["config", "status"] }];',
+      // agent doc advertising `prism show` must not pass on `config show`, and
+      // `prism report` must not pass on `systemone report`.
+      const modules: CliModule[] = [
+        {
+          path: "cli/index.ts",
+          source: [
+            "const groups = [",
+            '  { stubs: [{ name: "dev" }], load: exported(async () => [(await import("./dev.js")).devCommand]) },',
+            '  { stubs: [{ name: "status" }], load: exported(async () => [(await import("./status.js")).statusCommand]) },',
+            '  { stubs: [{ name: "config" }], load: exported(async () => [(await import("./config.js")).configCommand]) },',
+            '  { stubs: [{ name: "systemone" }], load: exported(async () => [(await import("./systemone.js")).systemoneCommand]) },',
+            "];",
+            'program.command("bare-name");',
+          ].join("\n"),
+        },
+        { path: "cli/dev.ts", source: 'export const devCommand = new Command("dev");' },
+        { path: "cli/status.ts", source: 'export const statusCommand = new Command("status");' },
+        {
+          path: "cli/config.ts",
+          source: [
+            'const showCommand = new Command("show");',
+            'export const configCommand = new Command("config");',
+            'configCommand.command("set");',
+            "configCommand.addCommand(showCommand);",
+          ].join("\n"),
+        },
+        {
+          path: "cli/systemone.ts",
+          source: [
+            'export const reportCommand = new Command("report");',
+            'export const systemoneCommand = new Command("systemone");',
+            "systemoneCommand.addCommand(reportCommand);",
+          ].join("\n"),
+        },
       ];
-      const registered = registeredCommands(sources);
-      assert(registered.has("dev"), "a `program.command(...)` registration is root-level");
-      assert(registered.has("status"), "an exported `new Command(...)` is a root command");
-      assert(registered.has("config"), "group tokens are root commands");
+      const registered = registeredCommands(modules);
+      assert(registered.has("dev"), "an imported `new Command(...)` handed to the root program");
+      assert(registered.has("status"), "a lazy-table command is root-level");
+      assert(registered.has("config"), "the group command is root-level");
+      assert(registered.has("bare-name"), "a literal `program.command(...)` is root-level");
+      assert(registered.has("systemone"), "the constructed command is root-level");
       assert(!registered.has("show"), "`show` is a subcommand of `config`, not a root command");
       assert(!registered.has("set"), "chained `.command()` on a parent is a subcommand");
+      assert(!registered.has("report"), "`report` is a subcommand of `systemone`");
     },
   },
   {
@@ -606,16 +983,20 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
     },
   },
   {
-    name: "blacklist positive hit fails closed (deterministic fixture)",
+    name: "blacklist positive hit fails closed through the production safety screen",
     async run() {
       const dir = mkdtempSync(join(tmpdir(), "prism-eval-blacklist-"));
       const tokenPath = join(dir, "tokens.json");
       const deployerPath = join(dir, "deployers.json");
+      // USDC, a `STABLECOIN_MINTS` default. The screen must reject a blacklisted
+      // leg even when the pool's other leg is this trusted stable: the
+      // allowlist exempts freeze screening, never the blacklist.
+      const stablecoin = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
       try {
         // Both writes live inside the try so a failed setup still runs the
         // cleanup below instead of leaking the temp directory.
         writeFileSync(tokenPath, JSON.stringify(["TokenBlocked111"]));
-        writeFileSync(deployerPath, JSON.stringify([]));
+        writeFileSync(deployerPath, JSON.stringify(["DeployerBlocked111"]));
         const layer = BlacklistLive({
           deployerBlacklistPath: deployerPath,
           tokenBlacklistPath: tokenPath,
@@ -624,29 +1005,78 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
           Effect.provide(
             Effect.gen(function* () {
               const blacklist = yield* BlacklistService;
-              const blocked = yield* blacklist
-                .checkPool("Pool111", "TokenBlocked111", "TokenAllowed111")
-                .pipe(
+              const screen = (
+                pool: string,
+                tokenX: string,
+                tokenY: string,
+                deployerX?: string,
+                deployerY?: string,
+              ) =>
+                blacklist.checkPool(pool, tokenX, tokenY, deployerX, deployerY).pipe(
                   Effect.match({
-                    onFailure: () => "rejected" as const,
-                    onSuccess: () => "allowed" as const,
+                    onFailure: (error: Error) => ({ kind: "rejected" as const, error }),
+                    onSuccess: () => ({ kind: "allowed" as const, error: null }),
                   }),
                 );
-              const allowed = yield* blacklist
-                .checkPool("Pool222", "TokenAllowed111", "TokenAllowed222")
-                .pipe(
-                  Effect.match({
-                    onFailure: () => "rejected" as const,
-                    onSuccess: () => "allowed" as const,
-                  }),
-                );
-              return { blocked, allowed };
+              const blockedToken = yield* screen("Pool111", "TokenBlocked111", stablecoin);
+              const blockedDeployer = yield* screen(
+                "Pool222",
+                "TokenAllowed111",
+                stablecoin,
+                "DeployerBlocked111",
+              );
+              const allowed = yield* screen("Pool333", "TokenAllowed111", "TokenAllowed222");
+              return { blockedToken, blockedDeployer, allowed };
             }),
             layer,
           ),
         );
-        assertEqual(outcome.blocked, "rejected", "blacklisted token must be rejected");
-        assertEqual(outcome.allowed, "allowed", "unlisted tokens must pass the blacklist gate");
+        assertEqual(
+          outcome.blockedToken.kind,
+          "rejected",
+          "a blacklisted token must be rejected even when the other leg is an allowlisted stablecoin",
+        );
+        assertEqual(
+          outcome.blockedDeployer.kind,
+          "rejected",
+          "a blacklisted deployer must be rejected",
+        );
+        assertEqual(
+          outcome.allowed.kind,
+          "allowed",
+          "unlisted tokens must pass the blacklist gate",
+        );
+        // `program.ts` classifies the hit with `instanceof BlacklistError`
+        // before its fail-open catch; a generic error there would pass.
+        const tokenError = outcome.blockedToken.error;
+        assert(
+          tokenError instanceof BlacklistError,
+          "a blacklist hit must fail with BlacklistError — the production classifier keys on it",
+        );
+        assertMatch(
+          tokenError.message,
+          /Token X TokenBlocked111 is blacklisted/,
+          "the rejection reason must name the blacklisted mint",
+        );
+        const deployerError = outcome.blockedDeployer.error;
+        assert(
+          deployerError instanceof BlacklistError,
+          "a deployer blacklist hit must fail with BlacklistError",
+        );
+        // The allowlist predicate really does trust the paired leg, so the
+        // rejection above is the blacklist gate winning, not a missing major.
+        assert(
+          isStableOrSol(stablecoin, new Set([stablecoin])),
+          "USDC must be a trusted stablecoin leg (STABLECOIN_MINTS default)",
+        );
+        assertMatch(
+          read("engine/config-service.ts"),
+          /STABLECOIN_MINTS"[\s\S]{0,600}EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v/,
+          "USDC must stay on the default STABLECOIN_MINTS allowlist",
+        );
+        // The service is only half the contract: the production caller has to
+        // invoke it, classify the hit, and gate ENTER on the verdict.
+        assertSafetyScreenWiring(read("engine/program.ts"));
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

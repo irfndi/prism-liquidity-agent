@@ -16,11 +16,21 @@
  *     history scan must keep `-m` so merge-conflict secrets stay scannable.
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
+import { BlacklistLive } from "../engine/blacklist-service.js";
+import { BlacklistError } from "../engine/errors.js";
+import { BlacklistService } from "../engine/services.js";
+import {
+  type CliModule,
+  assertSafetyScreenWiring,
+  registeredCommands,
+  registeredMcpTools,
+} from "../evals/agent-surface.eval.js";
 import {
   DEFAULT_MAX_LINES,
   countLines,
@@ -39,7 +49,6 @@ import {
   resolveBaseGrowth,
   resolveSpecifier,
 } from "../scripts/check-unused-exports.js";
-import { registeredMcpTools } from "../evals/agent-surface.eval.js";
 import { manifestVersion, syncSkillVersion } from "../scripts/sync-skill-version.js";
 
 const lines = (path: string, count: number) => ({ path, lines: count });
@@ -896,5 +905,264 @@ describe("agent-surface eval MCP extraction", () => {
       ].join("\n"),
     );
     expect([...tools]).toEqual(["prism_status"]);
+  });
+});
+
+/** Every shipped CLI source, keyed like the eval's root-command resolver. */
+function cliModules(): CliModule[] {
+  const dir = fileURLToPath(new URL("../cli/", import.meta.url));
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+    .map((name) => ({ path: `cli/${name}`, source: readFileSync(join(dir, name), "utf8") }));
+}
+
+describe("agent-surface eval root commands", () => {
+  // PR #522 review finding (#discussion_r4989460924): every exported
+  // `*Command` counted as a root command, so `prism report` passed on
+  // `prism systemone report` and `prism compact` on `prism db compact`.
+  it("counts a command only where the root program registers it", () => {
+    const modules: CliModule[] = [
+      {
+        path: "cli/index.ts",
+        source: [
+          "const groups = [",
+          '  { stubs: [{ name: "systemone" }], load: exported(async () => [(await import("./systemone.js")).systemoneCommand]) },',
+          '  { stubs: [{ name: "db" }], load: exported(async () => [(await import("./db-maintenance.js")).dbCommand]) },',
+          '  { stubs: [{ name: "status" }], load: exported(async () => [(await import("./status.js")).statusCommand]) },',
+          "];",
+          'program.command("bare-name");',
+        ].join("\n"),
+      },
+      {
+        path: "cli/systemone.ts",
+        source: [
+          'export const reportCommand = new Command("report");',
+          'export const systemoneCommand = new Command("systemone");',
+          "systemoneCommand.addCommand(reportCommand);",
+        ].join("\n"),
+      },
+      {
+        path: "cli/db-maintenance.ts",
+        source: [
+          'export const compactCommand = new Command("compact");',
+          'export const dbCommand = new Command("db");',
+          "dbCommand.addCommand(compactCommand);",
+        ].join("\n"),
+      },
+      { path: "cli/status.ts", source: 'export const statusCommand = new Command("status");' },
+    ];
+    const commands = [...registeredCommands(modules)].sort();
+    // The nested exports are attached to a parent and never handed to the
+    // root program, so an agent doc advertising them must fail the eval.
+    expect(commands).toEqual(["bare-name", "db", "status", "systemone"]);
+  });
+
+  it("resolves a statically imported command passed to program.addCommand", () => {
+    const modules: CliModule[] = [
+      {
+        path: "cli/index.ts",
+        source: [
+          'import { statusCommand } from "./status.js";',
+          "program.addCommand(statusCommand);",
+        ].join("\n"),
+      },
+      { path: "cli/status.ts", source: 'export const statusCommand = new Command("status");' },
+    ];
+    expect([...registeredCommands(modules)]).toEqual(["status"]);
+  });
+
+  it("fails closed when the root module is missing", () => {
+    expect(() => registeredCommands([])).toThrow(/cli\/index\.ts is missing/);
+  });
+
+  it("excludes the nested commands of the shipped CLI", () => {
+    const commands = registeredCommands(cliModules());
+    expect(commands.size).toBeGreaterThan(40);
+    expect(commands.has("systemone")).toBe(true);
+    expect(commands.has("db")).toBe(true);
+    for (const nested of ["report", "compact", "show", "migrate", "disable", "upgrade"]) {
+      expect(commands.has(nested)).toBe(false);
+    }
+  });
+
+  it("does not count a commented-out registration", () => {
+    const modules: CliModule[] = [
+      {
+        path: "cli/index.ts",
+        source: [
+          '// program.command("ghost");',
+          '// program.addCommand(new Command("phantom"));',
+          'program.command("real");',
+        ].join("\n"),
+      },
+    ];
+    expect([...registeredCommands(modules)]).toEqual(["real"]);
+  });
+});
+
+describe("agent-surface eval safety wiring", () => {
+  const programSource = () =>
+    readFileSync(fileURLToPath(new URL("../engine/program.ts", import.meta.url)), "utf8");
+
+  /**
+   * A complete wiring fixture: the service handle, the screen, the scan-loop
+   * call site, and the ENTER gate. Only the mutation under test varies, so a
+   * failure points at its own invariant.
+   */
+  const wiring = (options: { readonly screen: string; readonly gate?: string }): string =>
+    [
+      "const blacklist = yield* BlacklistService;",
+      options.screen,
+      "const safetyScreen = yield* screenPoolSafety(pool, cycleId);",
+      "const safetyRejected = safetyScreen.rejections !== null;",
+      options.gate ?? "let enterGateRejected = gateDegraded || safetyRejected || !eligible;",
+    ].join("\n");
+
+  const SCREEN = "function screenPoolSafety(): Effect.Effect<{ rejections: unknown }, never> {";
+
+  /** `screenPoolSafety` with the production checkPool → classify → reject chain. */
+  const screen = (parts: {
+    readonly call?: string;
+    readonly order?: string;
+    readonly reject?: string;
+  }) =>
+    [
+      SCREEN,
+      `  const blacklistRejection = yield* ${parts.call ?? "blacklist.checkPool(pool, x, y)"}.pipe(`,
+      "    Effect.as(null as string | null),",
+      parts.order ??
+        [
+          "    Effect.catchIf((err): err is BlacklistError => err instanceof BlacklistError, (err) => Effect.succeed(err.message)),",
+          "    Effect.catch((err) => Effect.succeed(null)),",
+        ].join("\n"),
+      "  );",
+      parts.reject ??
+        "  if (blacklistRejection !== null) { return yield* rejectForSafety(blacklistRejection); }",
+      "  return null;",
+      "}",
+    ].join("\n");
+
+  it("accepts the shipped safety screen", () => {
+    expect(() => assertSafetyScreenWiring(programSource())).not.toThrow();
+  });
+
+  it("accepts a fixture that satisfies the production shape", () => {
+    // The negative controls below are only meaningful if the baseline passes.
+    expect(() => assertSafetyScreenWiring(wiring({ screen: screen({}) }))).not.toThrow();
+  });
+
+  it("fails closed when the scan loop stops calling the safety screen", () => {
+    expect(() =>
+      assertSafetyScreenWiring(
+        wiring({ screen: screen({}) }).replace("yield* screenPoolSafety(", "yield* screenPools("),
+      ),
+    ).toThrow(/must run the safety screen/);
+  });
+
+  it("fails closed when the blacklist gate is not called", () => {
+    expect(() =>
+      assertSafetyScreenWiring(
+        wiring({ screen: screen({ call: "blacklist.isTokenBlacklisted(pool)" }) }),
+      ),
+    ).toThrow(/must call `blacklist.checkPool/);
+  });
+
+  it("fails closed when a blacklist hit is not classified as BlacklistError", () => {
+    expect(() =>
+      assertSafetyScreenWiring(
+        wiring({
+          screen: screen({
+            order: [
+              "    Effect.catchIf((err): err is Error => err instanceof Error, (err) => Effect.succeed(err.message)),",
+              "    Effect.catch((err) => Effect.succeed(null)),",
+            ].join("\n"),
+          }),
+        }),
+      ),
+    ).toThrow(/classified as `BlacklistError`/);
+  });
+
+  it("fails closed when the fail-open catch runs before the classification", () => {
+    expect(() =>
+      assertSafetyScreenWiring(
+        wiring({
+          screen: screen({
+            order: [
+              "    Effect.catch((err) => Effect.succeed(null)),",
+              "    Effect.catchIf((err): err is BlacklistError => err instanceof BlacklistError, (err) => Effect.succeed(err.message)),",
+            ].join("\n"),
+          }),
+        }),
+      ),
+    ).toThrow(/BEFORE the fail-open catch/);
+  });
+
+  it("fails closed when the verdict only warns instead of rejecting", () => {
+    expect(() =>
+      assertSafetyScreenWiring(
+        wiring({
+          screen: screen({
+            reject: "  if (blacklistRejection !== null) { yield* logWarning(blacklistRejection); }",
+          }),
+        }),
+      ),
+    ).toThrow(/rejectForSafety/);
+  });
+
+  it("fails closed when safetyRejected stops seeding the ENTER gate", () => {
+    expect(() =>
+      assertSafetyScreenWiring(
+        wiring({
+          screen: screen({}),
+          gate: "let enterGateRejected = gateDegraded || !eligible;",
+        }),
+      ),
+    ).toThrow(/must seed the durable ENTER gate/);
+  });
+});
+
+describe("production blacklist screening", () => {
+  // PR #522 review finding (#discussion_r4989460921): the eval proved only
+  // `BlacklistService.checkPool` in isolation. The gate must still reject a
+  // blacklisted leg when the pool's other leg is an allowlisted stablecoin,
+  // and must fail with the `BlacklistError` the production caller classifies.
+  it("rejects a blacklisted token paired with an allowlisted stablecoin", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-blacklist-test-"));
+    const tokenPath = join(dir, "tokens.json");
+    const deployerPath = join(dir, "deployers.json");
+    try {
+      writeFileSync(tokenPath, JSON.stringify(["TokenBlocked111"]));
+      writeFileSync(deployerPath, JSON.stringify(["DeployerBlocked111"]));
+      const layer = BlacklistLive({
+        deployerBlacklistPath: deployerPath,
+        tokenBlacklistPath: tokenPath,
+      });
+      const usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+      const outcome = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const blacklist = yield* BlacklistService;
+            const token = yield* blacklist
+              .checkPool("Pool111", "TokenBlocked111", usdc)
+              .pipe(Effect.match({ onFailure: (error) => error, onSuccess: () => null }));
+            const deployer = yield* blacklist
+              .checkPool("Pool222", "TokenAllowed111", usdc, "DeployerBlocked111")
+              .pipe(Effect.match({ onFailure: (error) => error, onSuccess: () => null }));
+            const allowed = yield* blacklist
+              .checkPool("Pool333", "TokenAllowed111", "TokenAllowed222")
+              .pipe(Effect.match({ onFailure: (error) => error, onSuccess: () => null }));
+            return { token, deployer, allowed };
+          }),
+          layer,
+        ),
+      );
+      expect(outcome.token).toBeInstanceOf(BlacklistError);
+      expect(outcome.token?.message).toMatch(/Token X TokenBlocked111 is blacklisted/);
+      expect(outcome.deployer).toBeInstanceOf(BlacklistError);
+      expect(outcome.deployer?.message).toMatch(/deployer DeployerBlocked111 is blacklisted/);
+      expect(outcome.allowed).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
