@@ -15,7 +15,8 @@
  *     never by making the fixture file invisible to the scanner, and the CI
  *     history scan must keep `-m` so merge-conflict secrets stay scannable.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
@@ -30,12 +31,24 @@ import {
   exportedSymbols,
   isProductionModule,
   isReportedModule,
+  ledgerGrowth,
   nextBaseline,
   resolveSpecifier,
 } from "../scripts/check-unused-exports.js";
 import { manifestVersion, syncSkillVersion } from "../scripts/sync-skill-version.js";
 
 const lines = (path: string, count: number) => ({ path, lines: count });
+
+/** Repository text files under `dir`, with build output and deps excluded. */
+function repositoryTextFiles(root: URL, dir: string): string[] {
+  const textFile =
+    /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|json|md|mdx|toml|ya?ml|sh|bash|zsh|ps1|py|rs|lean|tla|cfg|txt)$/;
+  const skipped = new Set(["node_modules", "dist", "target", ".lake", "tmp", ".git"]);
+  return readdirSync(new URL(`${dir}/`, root), { recursive: true, encoding: "utf8" })
+    .filter((name) => textFile.test(name))
+    .filter((name) => !name.split("/").some((part) => skipped.has(part)))
+    .map((name) => join(dir, name));
+}
 
 describe("file-size ratchet", () => {
   it("fails a new file above the default cap", () => {
@@ -388,6 +401,70 @@ describe("unused-export lexer context", () => {
     expect(exportedSymbols("engine/a.ts", content).map((symbol) => symbol.name)).toEqual(["real"]);
   });
 
+  it("recognizes a regex literal after the `in` operator", () => {
+    // `in` is an operator, so the quote inside the regex must not open a
+    // string that hides the next line's export.
+    const content = ['const present = "x" in /["]/.test(text);', "export const real = 1;"].join(
+      "\n",
+    );
+    expect(exportedSymbols("engine/a.ts", content).map((symbol) => symbol.name)).toEqual(["real"]);
+  });
+
+  it("recognizes a regex literal after the `for…of` separator", () => {
+    for (const header of ["for", "for await"]) {
+      const content = [
+        `${header} (const char of /["]/.exec(text) ?? []) {`,
+        "  void char;",
+        "}",
+        "export const real = 1;",
+      ].join("\n");
+      expect(exportedSymbols("engine/a.ts", content).map((symbol) => symbol.name)).toEqual([
+        "real",
+      ]);
+    }
+  });
+
+  it("reads a top-level export and import after a trailing-dot number", () => {
+    // `1.` is a decimal point, not member access; the next statement is code.
+    expect(
+      exportedSymbols("engine/a.ts", ["const n = 1.", "export const real = 1;"].join("\n")),
+    ).toEqual([{ module: "engine/a.ts", name: "real", line: 2, kind: "value" }]);
+    const modules = [
+      ["engine/a.ts", "export const value = 1;\n"],
+      ["engine/b.ts", 'const n = 1.\nimport { value } from "./a.js";\nconsole.log(n, value);\n'],
+    ] as const;
+    expect(unusedNames(modules)).toEqual([]);
+  });
+
+  it("does not treat a `$import` call as a module import", () => {
+    // `$` is not a regex word character, so `\bimport\b` matched inside
+    // `$import` and credited every export of the target module.
+    const modules = [
+      ["engine/a.ts", "export const value = 1;\n"],
+      ["engine/b.ts", 'const $import = () => 1;\n$import("./a.js");\n'],
+    ] as const;
+    expect(unusedNames(modules)).toEqual(["engine/a.ts::value"]);
+  });
+
+  it("keeps a namespace import whose binding is named `from`", () => {
+    const modules = [
+      ["engine/a.ts", "export const value = 1;\n"],
+      ["engine/b.ts", 'import * as from from "./a.js";\nconsole.log(from.value);\n'],
+    ] as const;
+    expect(unusedNames(modules)).toEqual([]);
+  });
+
+  it("credits a dynamic import with an options argument", () => {
+    const modules = [
+      ["engine/a.ts", "export const value = 1;\n"],
+      [
+        "engine/b.ts",
+        'const mod = await import("./a.js", { with: { type: "json" } });\nconsole.log(mod);\n',
+      ],
+    ] as const;
+    expect(unusedNames(modules)).toEqual([]);
+  });
+
   it("recognizes a regex literal inside a template interpolation", () => {
     const content = ['const text = `${/["]/.source}`;', "export const real = 1;"].join("\n");
     expect(exportedSymbols("engine/a.ts", content).map((symbol) => symbol.name)).toEqual(["real"]);
@@ -538,6 +615,40 @@ describe("unused-export ledger", () => {
     expect(next.file.types).toEqual(["engine/b.ts::Shape"]);
   });
 
+  it("rejects ledger additions against the base revision", () => {
+    // CI compares the checkout's ledger with the PR base: unchanged and shrunk
+    // ledgers pass, and a key added to bless a new dead export fails.
+    const base = {
+      values: new Map([["engine/a.ts::kept", "seed"]]),
+      types: new Map([["engine/t.ts::Shape", "seed"]]),
+    };
+    expect(
+      ledgerGrowth(
+        {
+          values: new Map([["engine/a.ts::kept", "seed"]]),
+          types: new Map([["engine/t.ts::Shape", "seed"]]),
+        },
+        base,
+      ),
+    ).toEqual({ values: [], types: [] });
+    expect(ledgerGrowth({ values: new Map(), types: new Map() }, base)).toEqual({
+      values: [],
+      types: [],
+    });
+    expect(
+      ledgerGrowth(
+        {
+          values: new Map([
+            ["engine/a.ts::kept", "seed"],
+            ["engine/b.ts::fresh", "seed"],
+          ]),
+          types: new Map([["engine/c.ts::Grown", "seed"]]),
+        },
+        base,
+      ),
+    ).toEqual({ values: ["engine/b.ts::fresh"], types: ["engine/c.ts::Grown"] });
+  });
+
   it("regenerates shrink-only: stale keys leave, new debt never enters", () => {
     const report = evaluateExports(
       new Map([
@@ -564,16 +675,23 @@ describe("unused-export ledger", () => {
 describe("secret-scan allowlist", () => {
   const root = new URL("..", import.meta.url);
   const read = (path: string) => readFileSync(new URL(path, root), "utf8");
+  // Decoded at the TOML boundary: a missing or non-string entry fails here,
+  // so the assertions below can never read a fabricated allowlist.
+  const allowlist = () =>
+    Schema.decodeUnknownSync(
+      Schema.Struct({
+        allowlist: Schema.Struct({
+          regexes: Schema.Array(Schema.String),
+          paths: Schema.Array(Schema.String),
+        }),
+      }),
+    )(Bun.TOML.parse(read(".gitleaks.toml"))).allowlist;
 
   it("suppresses captured mints by value, never by hiding the fixture file", () => {
-    // SAFETY: .gitleaks.toml is this repo's own config; the allowlist shape is
-    // asserted by the expectations below (a missing array fails this test).
-    const { allowlist } = Bun.TOML.parse(read(".gitleaks.toml")) as {
-      allowlist: { regexes: string[]; paths: string[] };
-    };
+    const { regexes, paths } = allowlist();
     // A path entry would prune the whole fixture from `gitleaks dir`, so a
     // credential copied into it would never be scanned.
-    expect(allowlist.paths.filter((path) => path.includes("fixtures"))).toEqual([]);
+    expect(paths.filter((path) => path.includes("fixtures"))).toEqual([]);
     const fixture = read("native/rust/fixtures/screener-page.json");
     const mints = new Set(
       [...fixture.matchAll(/"(?:tokenX|tokenY)":\s*"([1-9A-HJ-NP-Za-km-z]{32,44})"/g)].map(
@@ -581,24 +699,44 @@ describe("secret-scan allowlist", () => {
       ),
     );
     expect(mints.size).toBeGreaterThan(0);
-    const allowlisted = allowlist.regexes.map((source) => new RegExp(source));
+    const allowlisted = regexes.map((source) => new RegExp(source));
     const unlisted = [...mints].filter((mint) => !allowlisted.some((re) => re.test(mint)));
     expect(unlisted).toEqual([]);
   });
 
   it("anchors every value regex so a longer key never inherits the exception", () => {
-    // Decoded at the TOML boundary: a missing or non-string `regexes` entry
-    // fails here, so the assertion below can never read a fabricated list.
-    const { allowlist } = Schema.decodeUnknownSync(
-      Schema.Struct({ allowlist: Schema.Struct({ regexes: Schema.Array(Schema.String) }) }),
-    )(Bun.TOML.parse(read(".gitleaks.toml")));
-    expect(allowlist.regexes.length).toBeGreaterThan(0);
+    const { regexes } = allowlist();
+    expect(regexes.length).toBeGreaterThan(0);
     // Gitleaks tests these against the extracted secret value, so an unanchored
     // entry suppresses every longer value that merely contains it.
-    const unanchored = allowlist.regexes.filter(
-      (source) => !source.startsWith("^") || !source.endsWith("$"),
-    );
+    const unanchored = regexes.filter((source) => !source.startsWith("^") || !source.endsWith("$"));
     expect(unanchored).toEqual([]);
+  });
+
+  it("never path-allowlists a source, test, fixture, or documentation file", () => {
+    const { paths } = allowlist();
+    expect(paths.length).toBeGreaterThan(0);
+    const roots = [
+      "engine",
+      "cli",
+      "bench",
+      "ops",
+      "scripts",
+      "docs",
+      "cloudflare",
+      "profiles",
+      "native/rust/fixtures",
+    ];
+    const files = roots.flatMap((dir) => repositoryTextFiles(root, dir));
+    expect(files.length).toBeGreaterThan(0);
+    // A path entry prunes the whole file from `gitleaks dir` (and from git-mode
+    // findings for it), so a credential pasted into a matching source/test/doc
+    // file would never be scanned. `paths` stays for generated build output.
+    const pruned = paths.flatMap((source) => {
+      const matcher = new RegExp(source);
+      return files.filter((file) => matcher.test(file));
+    });
+    expect(pruned).toEqual([]);
   });
 
   it("keeps merge diffs in the CI history scan", () => {

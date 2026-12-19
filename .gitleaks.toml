@@ -11,10 +11,11 @@
 #
 # Paths are Go regexes matched against file paths; TOML literal single-quoted
 # strings keep the backslashes intact (basic strings would reject `\.`).
-# Paths stay only for files whose rule-shaped text is structural (registry keys,
-# documentation prose, build output). NEVER allowlist a path that holds captured
-# data: in `dir` mode gitleaks prunes a matching file from the walk entirely, so
-# a credential copied into that file would never be scanned.
+# `paths` stays ONLY for generated build output (dist/) and, if a lockfile ever
+# trips a rule, that lockfile. NEVER allowlist a source, test, fixture, or
+# documentation path: in `dir` mode gitleaks prunes a matching file from the
+# walk entirely, so a credential copied into that file would never be scanned.
+# Rule-shaped text in those files is suppressed below by anchored exact value.
 #
 # Fixture exceptions are ANCHORED exact values (`^...$`): gitleaks matches these
 # allowlist regexes against the extracted secret value, so an unanchored
@@ -70,14 +71,12 @@ regexes = [
   # `feeTvlRatio1h` is a numeric identifier in the launch helper; the generic
   # api-key rule reads the camelCase suffix as a key name.
   '^feeTvlRatio1h$',
+  # DB-config registry keys are ENV KEY NAMES, never values. The generic
+  # api-key rule reads an `envKey: "..."` assignment as a credential; enumerate
+  # the exact names it flags so a real secret in the same file is still caught.
+  '^FALLEN_ANGEL_MAX_TOP10_HOLDER_PCT$',
 ]
 paths = [
-  'engine/db-config\.ts$',
-  'bench/strategy\.test\.ts$',
-  'bench/helpers\.ts$',
-  'ops/backtest\.ts$',
-  'docs/agent-harness\.md$',
-  'cloudflare/README\.md$',
   # Build output (gitignored) can contain bundled SDK strings that trip the
   # generic key rule; CI's secret-scan job scans the checkout, which has no dist.
   # The leading boundary keeps `notdist/` (an unrelated directory name) in scope.

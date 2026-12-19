@@ -22,7 +22,11 @@
  *     unlisted dead export fails, and a baseline entry that becomes used (or
  *     disappears) is stale and also fails — the ledger only shrinks, so
  *     `--write-baseline` intersects the checked-in ledger with the currently
- *     dead keys instead of admitting new debt
+ *     dead keys instead of admitting new debt. The read-only audit also
+ *     compares both key sets with the PR base (`GITHUB_BASE_REF`, else
+ *     `origin/main`): a PR that adds a dead export AND its seed fails, while a
+ *     subset of the base ledger passes. A base that predates the ledger is the
+ *     explicit first seeding.
  *
  * The parser is a small lexer plus statement scanner, not a TypeScript program:
  * the repo pins the native TS 7 preview, which ships no compiler API to import.
@@ -32,9 +36,10 @@
  *     regex literals, and JSX text while keeping byte offsets. Code inside
  *     `${...}` and JSX `{...}` stays visible: an import there is a real import
  *   - a `/` is a regex only where an expression may start: after a control-flow
- *     header's `)` or a block's `}`, never after a value. `of`/`in` are not
- *     regex-introducing keywords, so `void (of / (await import("./a.js")).value)`
- *     keeps its import
+ *     header's `)` or a block's `}`, never after a value. `of` is a separator
+ *     only inside a `for` header and `in` only as an operator (not a property),
+ *     so `void (of / (await import("./a.js")).value)` keeps its import while
+ *     `x in /re/` and `for (const c of /re/)` are regexes
  *   - `.tsx` JSX text is masked, while attribute and child expressions stay
  *     code, so an apostrophe in `<text>Don't</text>` cannot open a string
  *   - top-level `export` is recognized by brace depth, not column position, so
@@ -62,6 +67,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Schema } from "effect";
 
 const SOURCE_EXTENSIONS = [".ts", ".tsx"] as const;
 const REPORT_ROOTS = ["engine/", "cli/"] as const;
@@ -172,7 +178,7 @@ function isQuote(char: string | undefined): char is string {
 
 /**
  * Keywords after which a `/` starts a regex literal, not a division. `of` and
- * `in` are deliberately absent: they are ordinary identifiers far more often
+ * `in` are handled separately: they are ordinary identifiers far more often
  * (`const of = ...`, `x.in`), and reading the spelling as a keyword masked the
  * real import in `void (of / (await import("./a.js")).value)`.
  */
@@ -270,6 +276,16 @@ interface TokenContext {
   readonly regexAllowed: boolean;
 }
 
+/** Context around an identifier token that spelling alone cannot decide. */
+interface TokenSpecial {
+  /** The token follows a `.`, so it is a property name (`obj.in`). */
+  readonly property: boolean;
+  /** The token sits inside a `for (...)` header, where `of` is a separator. */
+  readonly inForHeader: boolean;
+}
+
+const DEFAULT_SPECIAL: TokenSpecial = { property: false, inForHeader: false };
+
 const EXPRESSION_START: TokenContext = { regexAllowed: true };
 const VALUE_END: TokenContext = { regexAllowed: false };
 
@@ -277,17 +293,32 @@ const VALUE_END: TokenContext = { regexAllowed: false };
  * Context after `previous`. A `/` is a regex only where an expression may
  * start: after a control-flow header's `)` or a block's `}`, never after a
  * value (identifier, number, string, regex, `]`, or a call's `)`).
+ *
+ * `in` is an operator/separator wherever it is not a property name, and `of`
+ * is the `for…of` separator only inside a `for` header; both are ordinary
+ * identifiers elsewhere (`void (of / …)`, `obj.in / 2`), where a `/` divides.
  */
-function contextAfter(previous: string, afterControlParen: boolean): TokenContext {
+function contextAfter(
+  previous: string,
+  afterControlParen: boolean,
+  special: TokenSpecial = DEFAULT_SPECIAL,
+): TokenContext {
   if (previous.length === 0) return EXPRESSION_START;
   if (previous === ")") return afterControlParen ? EXPRESSION_START : VALUE_END;
   if (previous === "}") return EXPRESSION_START;
   if (isIdentStart(previous.charAt(0))) {
-    return REGEX_KEYWORDS.has(previous) ? EXPRESSION_START : VALUE_END;
+    return regexAfterIdentifier(previous, special) ? EXPRESSION_START : VALUE_END;
   }
   return REGEX_PUNCTUATION.includes(previous) && previous.length === 1
     ? EXPRESSION_START
     : VALUE_END;
+}
+
+/** True when this identifier token leaves an expression open for a regex. */
+function regexAfterIdentifier(previous: string, special: TokenSpecial): boolean {
+  if (REGEX_KEYWORDS.has(previous)) return true;
+  if (special.property) return false;
+  return previous === "in" || (previous === "of" && special.inForHeader);
 }
 
 /** True when `<` here starts JSX rather than a comparison or a generic list. */
@@ -566,6 +597,13 @@ function maskAtom(
   return undefined;
 }
 
+/** Control-flow header whose `(` this is, or `""` for a plain paren. */
+function controlHeader(lastToken: string, previousToken: string): string {
+  // `for await (...)` is still a for header.
+  if (lastToken === "await" && previousToken === "for") return "for";
+  return CONTROL_KEYWORDS.has(lastToken) ? lastToken : "";
+}
+
 /** One structural step over `{`, `}`, `(`, or `)`. */
 interface BraceStep {
   readonly stop: boolean;
@@ -581,8 +619,9 @@ function stepBrace(
   index: number,
   braceDepth: number,
   stopAtBrace: boolean,
-  parens: boolean[],
+  parens: string[],
   lastToken: string,
+  previousToken: string,
 ): BraceStep | undefined {
   if (char === "{") {
     return {
@@ -606,7 +645,9 @@ function stepBrace(
     };
   }
   if (char === "(") {
-    parens.push(CONTROL_KEYWORDS.has(lastToken));
+    // Remember which control-flow header opened this paren: `of` is a
+    // separator only inside `for (...)`, not inside `if (...)`.
+    parens.push(controlHeader(lastToken, previousToken));
     return {
       stop: false,
       index: index + 1,
@@ -620,7 +661,7 @@ function stepBrace(
       stop: false,
       index: index + 1,
       depth: braceDepth,
-      context: contextAfter(char, parens.pop() ?? false),
+      context: contextAfter(char, (parens.pop() ?? "") !== ""),
       token: char,
     };
   }
@@ -639,7 +680,8 @@ function scanCode(scanner: Scanner, start: number, stopAtBrace: boolean): number
   let braceDepth = 0;
   let context: TokenContext = EXPRESSION_START;
   let lastToken = "";
-  const parens: boolean[] = [];
+  let previousToken = "";
+  const parens: string[] = [];
   while (index < source.length) {
     index = skipSpace(source, index);
     if (index >= source.length) break;
@@ -647,6 +689,7 @@ function scanCode(scanner: Scanner, start: number, stopAtBrace: boolean): number
     if (atom !== undefined) {
       index = atom.end;
       context = atom.context;
+      previousToken = lastToken;
       lastToken = atom.token;
       continue;
     }
@@ -657,11 +700,17 @@ function scanCode(scanner: Scanner, start: number, stopAtBrace: boolean): number
       stopAtBrace,
       parens,
       lastToken,
+      previousToken,
     );
     if (brace === undefined) {
       const token = nextToken(source, index);
+      const special: TokenSpecial = {
+        property: previousSignificant(source, index) === ".",
+        inForHeader: parens[parens.length - 1] === "for",
+      };
       index = token.end;
-      context = contextAfter(token.value, false);
+      context = contextAfter(token.value, false, special);
+      previousToken = lastToken;
       lastToken = token.value;
       continue;
     }
@@ -669,6 +718,7 @@ function scanCode(scanner: Scanner, start: number, stopAtBrace: boolean): number
     index = brace.index;
     braceDepth = brace.depth;
     context = brace.context;
+    previousToken = lastToken;
     lastToken = brace.token;
   }
   return source.length;
@@ -825,7 +875,7 @@ function topLevelExportIndices(code: string): number[] {
     const index = match.index;
     if ((depths[index] ?? 0) !== 0) continue;
     // `obj.export` is a property name, not a statement.
-    if (previousSignificant(code, index) === ".") continue;
+    if (isMemberAccessDot(code, index)) continue;
     indices.push(index);
   }
   return indices;
@@ -1047,6 +1097,18 @@ function parseImportClause(
     if (part.kind === "from" && !state.first) {
       return finishImportClause(text, source, part.end, state);
     }
+    if (part.kind === "star") {
+      // `import * as <binding> from "…"` is one clause form. Consume `as` and
+      // its binding together so a binding spelled `from`
+      // (`import * as from from "./a.js"`) is not mistaken for the delimiter.
+      const as = readIdentifier(text, skipSpace(text, part.end));
+      if (as?.value === "as") {
+        const binding = readIdentifier(text, skipSpace(text, as.end));
+        applyClausePart(state, part);
+        index = binding?.end ?? as.end;
+        continue;
+      }
+    }
     // A leading `from` is the default binding's name, so it falls through to
     // `applyClausePart` exactly like any other opaque binding.
     applyClausePart(state, part);
@@ -1067,7 +1129,10 @@ function parseSideEffectImport(
     : { specifier: quoted.value, names: [], all: true, end: quoted.end };
 }
 
-/** `import("./x.js")` — the checker cannot see which members are read. */
+/**
+ * `import("./x.js")` and `import("./x.js", { with: … })` — the checker cannot
+ * see which members are read. A non-literal first argument stays unresolved.
+ */
 function parseDynamicImport(
   text: string,
   source: string,
@@ -1075,10 +1140,9 @@ function parseDynamicImport(
 ): ImportStatement | undefined {
   const quoted = readQuoted(text, source, skipSpace(text, open + 1));
   if (quoted === undefined) return undefined;
-  const close = skipSpace(text, quoted.end);
-  return text.charAt(close) === ")"
-    ? { specifier: quoted.value, names: [], all: true, end: close + 1 }
-    : undefined;
+  const next = text.charAt(skipSpace(text, quoted.end));
+  if (next !== ")" && next !== ",") return undefined;
+  return { specifier: quoted.value, names: [], all: true, end: quoted.end };
 }
 
 /**
@@ -1100,11 +1164,30 @@ function parseImportStatement(
   return parseImportClause(text, source, after);
 }
 
-/** Previous significant character of `code`, for property-name detection. */
-function previousSignificant(code: string, index: number): string | undefined {
+/** Index of the previous significant character of `code`, if any. */
+function previousSignificantIndex(code: string, index: number): number | undefined {
   let previous = index - 1;
   while (previous >= 0 && /\s/.test(code.charAt(previous))) previous -= 1;
-  return previous >= 0 ? code.charAt(previous) : undefined;
+  return previous >= 0 ? previous : undefined;
+}
+
+/** Previous significant character of `code`, for property-name detection. */
+function previousSignificant(code: string, index: number): string | undefined {
+  const previous = previousSignificantIndex(code, index);
+  return previous === undefined ? undefined : code.charAt(previous);
+}
+
+/**
+ * True when the `.` before `index` is member access (`obj.export`) rather than
+ * the decimal point of a trailing-dot number (`const n = 1.` followed by a
+ * statement). A digit before the dot is a numeric literal, so the statement
+ * after it is still code; `1..export` remains member access on the number.
+ */
+function isMemberAccessDot(code: string, index: number): boolean {
+  const dot = previousSignificantIndex(code, index);
+  if (dot === undefined || code.charAt(dot) !== ".") return false;
+  const beforeDot = previousSignificantIndex(code, dot);
+  return beforeDot === undefined || !/[0-9]/.test(code.charAt(beforeDot));
 }
 
 /** Every `import` statement: named, namespace, default, side-effect, and dynamic. */
@@ -1116,8 +1199,12 @@ function importStatementEdges(
 ): ImportEdge[] {
   const edges: Array<ImportEdge | undefined> = [];
   for (const match of code.matchAll(/\bimport\b/g)) {
-    // `obj.import` is a property name, not a module import.
-    if (previousSignificant(code, match.index) === ".") continue;
+    // `$import` / `import$foo` are identifiers, not the keyword; `obj.import`
+    // is a property name (but `1.` is a decimal point). All three would
+    // otherwise credit a module that was never imported.
+    if (isIdentPart(code.charAt(match.index - 1))) continue;
+    if (isIdentPart(code.charAt(match.index + "import".length))) continue;
+    if (isMemberAccessDot(code, match.index)) continue;
     const statement = parseImportStatement(code, content, match.index);
     if (statement === undefined) continue;
     edges.push(
@@ -1339,21 +1426,84 @@ export function evaluateExports(
 }
 
 const BASELINE_PATH = join(dirname(fileURLToPath(import.meta.url)), "unused-exports-baseline.json");
+const BASELINE_FILE = "scripts/unused-exports-baseline.json";
+const BASELINE_SEED = "measured dead export (origin/main)";
 
-interface LoadedBaseline {
+export interface LoadedBaseline {
   readonly values: ReadonlyMap<string, string>;
   readonly types: ReadonlyMap<string, string>;
+}
+
+/** Ledger keys the checkout added relative to its base; must be empty. */
+export interface LedgerGrowth {
+  readonly values: ReadonlyArray<string>;
+  readonly types: ReadonlyArray<string>;
+}
+
+const BaselineSchema = Schema.Struct({
+  values: Schema.Array(Schema.String),
+  types: Schema.Array(Schema.String),
+});
+
+/** Decode a ledger, failing loudly on a corrupt or hand-edited shape. */
+function decodeBaseline(raw: string, path: string): LoadedBaseline {
+  try {
+    const file = Schema.decodeUnknownSync(BaselineSchema)(JSON.parse(raw));
+    const toMap = (keys: ReadonlyArray<string>) => new Map(keys.map((key) => [key, BASELINE_SEED]));
+    return { values: toMap(file.values), types: toMap(file.types) };
+  } catch (error) {
+    throw new Error(`invalid unused-export ledger ${path}: ${String(error)}`);
+  }
 }
 
 /** Load the checked-in debt ledger; a missing file means an empty baseline. */
 export function loadBaseline(path: string = BASELINE_PATH): LoadedBaseline {
   if (!existsSync(path)) return { values: new Map(), types: new Map() };
-  // SAFETY: the baseline is a generated, checked-in JSON file with two string
-  // arrays; anything else is a corrupt ledger and should fail loudly below.
-  const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<BaselineFile>;
-  const toMap = (keys: ReadonlyArray<string> | undefined) =>
-    new Map((keys ?? []).map((key) => [key, "measured dead export (origin/main)"]));
-  return { values: toMap(raw.values), types: toMap(raw.types) };
+  return decodeBaseline(readFileSync(path, "utf8"), path);
+}
+
+/**
+ * Ledger keys added relative to the PR base. Comparing the checkout against its
+ * own ledger is not a guard: a PR can add a dead export and its seed together.
+ * A base that has no ledger yet is the explicit first seeding, not growth.
+ */
+export function ledgerGrowth(current: LoadedBaseline, base: LoadedBaseline): LedgerGrowth {
+  const added = (now: ReadonlyMap<string, string>, before: ReadonlyMap<string, string>) =>
+    [...now.keys()].filter((key) => !before.has(key)).sort();
+  return { values: added(current.values, base.values), types: added(current.types, base.types) };
+}
+
+/** Base ref for the ledger comparison: CI's PR target, else the default branch. */
+function baseLedgerRef(): string {
+  const baseBranch = process.env.GITHUB_BASE_REF?.trim();
+  return baseBranch !== undefined && baseBranch.length > 0 ? `origin/${baseBranch}` : "origin/main";
+}
+
+interface BaseLedger {
+  readonly ref: string;
+  readonly ledger: LoadedBaseline;
+}
+
+function loadBaseBaseline(): BaseLedger | undefined {
+  const ref = baseLedgerRef();
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+      stdio: "ignore",
+    });
+  } catch {
+    return undefined;
+  }
+  let raw: string;
+  try {
+    raw = execFileSync("git", ["show", `${ref}:${BASELINE_FILE}`], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    // The base predates the ledger: initial seeding is explicit, not growth.
+    return undefined;
+  }
+  return { ref, ledger: decodeBaseline(raw, `${ref}:${BASELINE_FILE}`) };
 }
 
 interface BaselineWrite {
@@ -1453,6 +1603,23 @@ function reportFailures(report: ExportReport): void {
   }
 }
 
+/** Print ledger additions against the base; true when the ledger grew. */
+function reportLedgerGrowth(growth: LedgerGrowth, ref: string): boolean {
+  for (const key of growth.values) {
+    console.error(
+      `unused-export ledger grew (value seed ${key}): the ledger may only shrink ` +
+        `from ${ref}; delete the dead export instead.`,
+    );
+  }
+  for (const key of growth.types) {
+    console.error(
+      `unused-export ledger grew (type seed ${key}): the ledger may only shrink ` +
+        `from ${ref}; delete the dead export instead.`,
+    );
+  }
+  return growth.values.length + growth.types.length > 0;
+}
+
 function failureSummary(report: ExportReport): string {
   return (
     `\n${report.newUnused.length} new dead export(s), ${report.staleBaseline.length} stale ` +
@@ -1471,27 +1638,49 @@ function reportSuccess(report: ExportReport): void {
   );
 }
 
+/** Current-vs-base growth, or undefined when the base has no ledger yet. */
+interface LedgerGuard {
+  readonly growth: LedgerGrowth;
+  readonly ref: string;
+}
+
+function baseGrowth(baseline: LoadedBaseline): LedgerGuard | undefined {
+  const base = loadBaseBaseline();
+  if (base === undefined) return undefined;
+  return { growth: ledgerGrowth(baseline, base.ledger), ref: base.ref };
+}
+
+function emitJson(
+  report: ExportReport,
+  guard: LedgerGuard | undefined,
+  growthFailed: boolean,
+): void {
+  const ledgerGrowth = guard?.growth ?? { values: [], types: [] };
+  console.log(JSON.stringify({ ...report, ledgerGrowth }, null, 2));
+  if (!report.ok || growthFailed) process.exitCode = 1;
+}
+
 function main(): void {
   const args = new Set(process.argv.slice(2));
   const includeTypes = args.has("--include-types");
-  const hasLedger = existsSync(BASELINE_PATH);
   const baseline = loadBaseline();
+  const guard = args.has("--write-baseline") ? undefined : baseGrowth(baseline);
+  const growthFailed = guard !== undefined && reportLedgerGrowth(guard.growth, guard.ref);
   const report = evaluateExports(trackedModules(), {
     baseline: baseline.values,
     baselineTypes: baseline.types,
     includeTypes,
   });
   if (args.has("--write-baseline")) {
-    writeBaseline(report, hasLedger ? baseline : undefined);
+    writeBaseline(report, existsSync(BASELINE_PATH) ? baseline : undefined);
     return;
   }
   if (args.has("--json")) {
-    console.log(JSON.stringify(report, null, 2));
-    if (!report.ok) process.exitCode = 1;
+    emitJson(report, guard, growthFailed);
     return;
   }
   reportFailures(report);
-  if (!report.ok) {
+  if (!report.ok || growthFailed) {
     console.error(failureSummary(report));
     process.exitCode = 1;
     return;

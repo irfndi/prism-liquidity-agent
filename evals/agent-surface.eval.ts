@@ -74,39 +74,69 @@ export function registeredCommands(sources: ReadonlyArray<string>): Set<string> 
   return commands;
 }
 
+/** Whitespace or comments between a call's syntax tokens. */
+const TOKEN_GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|//[^\n]*(?:\n|$))*`;
+
+/** `server.registerTool(<first argument>`, across whitespace and comments. */
+const MCP_TOOL_REGISTRATION = new RegExp(
+  `\\bserver${TOKEN_GAP}\\.${TOKEN_GAP}registerTool${TOKEN_GAP}\\(${TOKEN_GAP}([^,\\n]+)`,
+  "g",
+);
+
+/** Every plain-string declaration in `source`, keyed by binding name. */
+function toolConstants(source: string): Map<string, Set<string>> {
+  const constants = new Map<string, Set<string>>();
+  for (const match of source.matchAll(
+    /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*["']([^"']+)["']/g,
+  )) {
+    const name = match[1] ?? "";
+    const values = constants.get(name) ?? new Set<string>();
+    values.add(match[2] ?? "");
+    constants.set(name, values);
+  }
+  return constants;
+}
+
+/** The tool name behind a registration's first argument, or a fail-closed throw. */
+function resolveToolName(argument: string, constants: Map<string, Set<string>>): string {
+  const literal = /^["']([^"']+)["']$/.exec(argument);
+  if (literal !== null) return literal[1] ?? "";
+  const identifier = /^[A-Za-z_$][\w$]*$/.exec(argument);
+  const values = identifier === null ? undefined : constants.get(identifier[0]);
+  if (values === undefined) {
+    throw new Error(
+      `cannot resolve the MCP tool name registered as \`server.registerTool(${argument}, ...)\``,
+    );
+  }
+  if (values.size > 1) {
+    throw new Error(
+      `ambiguous MCP tool name \`${identifier?.[0] ?? argument}\`: declared as ` +
+        `${[...values].map((value) => JSON.stringify(value)).join(", ")}`,
+    );
+  }
+  return [...values][0] ?? "";
+}
+
 /**
  * MCP tool names registered by `cli/mcp.ts`.
  *
  * The first `server.registerTool(...)` argument is normally a string literal,
  * but a name bound to a constant (`const name = "prism_approve"`) would slip
  * past a literal-only matcher — and the no-approval check would never see it.
- * Resolve identifier names against `const x = "…"` in the same source, and
- * throw when a registration cannot be resolved: an unparseable registration is
- * a hole in the surface audit, not a reason to skip the tool.
+ * Resolve identifier names against their plain-string declarations in the same
+ * source, and throw when a registration cannot be resolved: an unparseable
+ * registration is a hole in the surface audit, not a reason to skip the tool.
+ *
+ * A name declared with more than one value (an outer `toolName` and a nested
+ * function's own `toolName`) is ambiguous from the call site; fail closed
+ * instead of checking whichever declaration the scan reached last.
  */
 export function registeredMcpTools(source: string): Set<string> {
-  const constants = new Map<string, string>();
-  for (const match of source.matchAll(
-    /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*["']([^"']+)["']/g,
-  )) {
-    constants.set(match[1] ?? "", match[2] ?? "");
-  }
+  const constants = toolConstants(source);
   const tools = new Set<string>();
-  for (const match of source.matchAll(/server\.registerTool\(\s*([^,\n]+)/g)) {
-    const argument = (match[1] ?? "").trim();
-    const literal = /^["']([^"']+)["']$/.exec(argument);
-    if (literal !== null) {
-      tools.add(literal[1] ?? "");
-      continue;
-    }
-    const identifier = /^[A-Za-z_$][\w$]*$/.exec(argument);
-    const resolved = identifier === null ? undefined : constants.get(identifier[0]);
-    if (resolved === undefined) {
-      throw new Error(
-        `cannot resolve the MCP tool name registered as \`server.registerTool(${argument}, ...)\``,
-      );
-    }
-    tools.add(resolved);
+  for (const match of source.matchAll(MCP_TOOL_REGISTRATION)) {
+    const argument = (match[1] ?? "").replace(/\/\*[\s\S]*?\*\//g, "").trim();
+    tools.add(resolveToolName(argument, constants));
   }
   return tools;
 }
@@ -185,6 +215,32 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
         failed = true;
       }
       assert(failed, "an unresolvable MCP tool registration must fail the eval");
+
+      // A name declared with two different values cannot be resolved from the
+      // call site: fail closed instead of checking the last declaration seen.
+      let ambiguous = false;
+      try {
+        registeredMcpTools(
+          [
+            'const toolName = "prism_status";',
+            "server.registerTool(toolName, {}, async () => ({}));",
+            'function nested() { const toolName = "prism_approve"; return toolName; }',
+          ].join("\n"),
+        );
+      } catch {
+        ambiguous = true;
+      }
+      assert(ambiguous, "a tool name declared with two values must fail the eval");
+
+      // Whitespace and comments between `server`, `.`, `registerTool`, and `(`
+      // are still a registration; the audit must not omit it.
+      const spaced = registeredMcpTools(
+        [
+          'const spacedName = "prism_status";',
+          "server /* s */ . /* t */ registerTool ( spacedName, {}, async () => ({}));",
+        ].join("\n"),
+      );
+      assert(spaced.has("prism_status"), "a spaced/commented registration must be discovered");
     },
   },
   {
@@ -235,9 +291,11 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
       const dir = mkdtempSync(join(tmpdir(), "prism-eval-blacklist-"));
       const tokenPath = join(dir, "tokens.json");
       const deployerPath = join(dir, "deployers.json");
-      writeFileSync(tokenPath, JSON.stringify(["TokenBlocked111"]));
-      writeFileSync(deployerPath, JSON.stringify([]));
       try {
+        // Both writes live inside the try so a failed setup still runs the
+        // cleanup below instead of leaking the temp directory.
+        writeFileSync(tokenPath, JSON.stringify(["TokenBlocked111"]));
+        writeFileSync(deployerPath, JSON.stringify([]));
         const layer = BlacklistLive({
           deployerBlacklistPath: deployerPath,
           tokenBlacklistPath: tokenPath,
