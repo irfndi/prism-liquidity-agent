@@ -18,7 +18,7 @@ Finish the active Prism backlog in a safe order. Each code change must pass its 
 
 This run covers ten code or documentation units and six operator or policy units. Accounting, close-state, and decision-path changes use high rigor because they affect money or execution. CI, onboarding, and documentation use normal rigor.
 
-SSH to `root@217.216.35.77` failed with `Network is unreachable`. Live-risk, deployment, backfill, and box-load tasks remain blocked until the host is reachable. No production host, database, position, or Cloudflare data resource was changed.
+SSH to `root@<box>` failed with `Network is unreachable`. Live-risk, deployment, backfill, and box-load tasks remain blocked until the host is reachable. No production host, database, position, or Cloudflare data resource was changed.
 
 ## Sequence
 
@@ -61,7 +61,7 @@ All reachable code and documentation units in this run are complete. Production 
 
 These units do not block reversible code work. They need a reachable host or a product decision.
 
-- Pause new live entries and use `veto` or `suggest` until reconciliation is green.
+- Pause new live entries and use `AGENT_PROPOSAL_MODE=supervised` (human-approved proposals; legacy veto/suggest fail fast) until reconciliation is green.
 - Deploy the repaired ledger and audit a snapshot before any historical repair.
 - Choose capitalization and the first paper lane.
 - Move RPC traffic to Helius and reduce box CPU load.

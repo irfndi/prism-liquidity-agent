@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
-import { gzipSync } from "node:zlib";
+import { createGzip } from "node:zlib";
+import { pipeline } from "node:stream/promises";
 import { format } from "node:util";
 import { stringifySafe } from "./bigint-json.js";
 import { getPrismLogsPath } from "./paths.js";
@@ -70,6 +71,197 @@ export const AUDIT_LOG_MAX_FILES = envInteger("PRISM_AUDIT_LOG_MAX_FILES", 3, 0,
 let auditBytesWritten = 0;
 let auditFd: number | null = null;
 
+/**
+ * R20 rotation streaming. The old path did `gzipSync(readFileSync(file))`,
+ * allocating the whole 64 MiB audit trail plus the gzip output at once — a
+ * +100-150 MB RSS spike exactly when the box was already near its limit.
+ * Rotation now renames the live file out of the way synchronously (so logging
+ * resumes immediately) and compresses the staged copy with a bounded
+ * `createGzip` stream in the background, serialized so two rotations can never
+ * interleave archive renames. Fail-open: a failed compression leaves a staging
+ * file behind rather than breaking logging.
+ */
+const LOGGING_ROTATION_CHUNK_BYTES = 1 << 20; // 1 MiB read chunks
+const LOGGING_GZIP_CHUNK_BYTES = 16 * 1024 * 1024; // bounded zlib output buffer
+let rotationQueue: Promise<void> = Promise.resolve();
+let rotationCounter = 0;
+/** Staged sources with an in-flight compression task (dedupe). */
+const queuedRotationSources = new Set<string>();
+/** Staged sources whose compression failed (retried at the next rotation). */
+const failedRotationSources = new Set<string>();
+let recoveredStagedAuditSources = false;
+
+async function streamGzipToArchive(
+  source: string,
+  archived: string,
+  auditPathNow: string,
+): Promise<void> {
+  const staging = `${archived}.${process.pid}.${rotationCounter}.tmp`;
+  const sourceStream = fs.createReadStream(source, { highWaterMark: LOGGING_ROTATION_CHUNK_BYTES });
+  // The read stream is created before the sink; a sink-construction failure
+  // would otherwise leave the lazy open with no error listener (an unhandled
+  // ENOENT once the caller's log dir moved on).
+  sourceStream.on("error", () => undefined);
+  let sink: fs.WriteStream | undefined;
+  try {
+    sink = fs.createWriteStream(staging, { mode: 0o600 });
+    await pipeline(sourceStream, createGzip({ chunkSize: LOGGING_GZIP_CHUNK_BYTES }), sink);
+    try {
+      fs.chmodSync(staging, 0o600);
+    } catch {
+      // Best-effort permission hardening.
+    }
+    // Shift/rename only AFTER the compressed staging file is complete: a failed
+    // gzip must never drop the oldest archive for a file that never publishes.
+    shiftAuditArchives(auditPathNow);
+    fs.renameSync(staging, archived);
+    try {
+      fs.chmodSync(archived, 0o600);
+    } catch {
+      // Best-effort permission hardening.
+    }
+  } catch (error) {
+    // Release both sides so an orphan read-stream open cannot surface as an
+    // unhandled error after the caller's temp/log dir moved on.
+    sourceStream.destroy();
+    sink?.destroy();
+    throw error;
+  } finally {
+    fs.rmSync(staging, { force: true });
+  }
+  // Publication succeeded, so the rotated copy is now redundant. Deleting it
+  // only here (never in `finally`) keeps a failed compression recoverable: the
+  // stashed file stays and a later rotation retries instead of losing lines.
+  fs.rmSync(source, { force: true });
+}
+
+function shiftAuditArchives(auditPathNow: string): void {
+  fs.rmSync(`${auditPathNow}.${AUDIT_LOG_MAX_FILES}.gz`, { force: true });
+  for (let index = AUDIT_LOG_MAX_FILES - 1; index >= 1; index -= 1) {
+    const source = `${auditPathNow}.${index}.gz`;
+    const destination = `${auditPathNow}.${index + 1}.gz`;
+    if (!fs.existsSync(source)) continue;
+    fs.renameSync(source, destination);
+    try {
+      fs.chmodSync(destination, 0o600);
+    } catch {
+      // Best-effort permission hardening.
+    }
+  }
+}
+
+function enqueueAuditCompression(source: string, archived: string): void {
+  if (queuedRotationSources.has(source)) return;
+  queuedRotationSources.add(source);
+  failedRotationSources.delete(source);
+  rotationQueue = rotationQueue
+    .then(async () => {
+      await streamGzipToArchive(source, archived, getAuditPath());
+      queuedRotationSources.delete(source);
+    })
+    .catch(() => {
+      // Rotation/compression failures must never break logging. The staged
+      // source stays on disk AND registered here: the next rotation retries
+      // it (and both maps survive a failed queue entry), so a failed gzip can
+      // never strand a `.rotating-*` file outside archive retention.
+      queuedRotationSources.delete(source);
+      failedRotationSources.add(source);
+    });
+}
+
+/** Chronological rank of a staged `.rotating-<timestamp>-<counter>` source. */
+function stagedAuditSourceOrder(name: string): readonly [number, number] {
+  const match = /-(\d+)-(\d+)$/.exec(name);
+  if (match === null) return [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER];
+  return [Number(match[1]), Number(match[2])];
+}
+
+/**
+ * Order staged sources oldest-first by numeric timestamp then counter, so a
+ * recovery followed by a fresh rotation applies archive retention to the
+ * OLDEST lines first (directory enumeration order is not chronological, and a
+ * lexicographic counter sort would put `10` before `2`).
+ */
+export function sortStagedAuditSources(names: ReadonlyArray<string>): ReadonlyArray<string> {
+  return [...names].sort((a, b) => {
+    const [aStamp, aCounter] = stagedAuditSourceOrder(a);
+    const [bStamp, bCounter] = stagedAuditSourceOrder(b);
+    return aStamp - bStamp || aCounter - bCounter;
+  });
+}
+
+/**
+ * Discover staged sources left behind by a previous process. The
+ * `recoveredStagedAuditSources` flag flips only after `readdirSync` succeeds:
+ * a transiently unreadable log dir must not permanently strand staged files
+ * outside archive retention, so a later rotation retries the scan.
+ */
+function recoverStagedAuditSources(auditPathNow: string): void {
+  const dir = path.dirname(auditPathNow);
+  const prefix = `${path.basename(auditPathNow)}.rotating-`;
+  const names = fs.readdirSync(dir).filter((name) => name.startsWith(prefix));
+  recoveredStagedAuditSources = true;
+  for (const name of sortStagedAuditSources(names)) {
+    failedRotationSources.add(path.join(dir, name));
+  }
+}
+
+/**
+ * Retry staged sources whose compression failed, and rediscover them after a
+ * restart. Callers invoke this at the start of a rotation so the retry runs on
+ * the same serialized queue (oldest first) and cannot interleave archive
+ * renames with the fresh rotation. Sources that keep failing stay registered.
+ */
+function retryStagedAuditSources(): void {
+  const auditPathNow = getAuditPath();
+  if (!recoveredStagedAuditSources) {
+    try {
+      recoverStagedAuditSources(auditPathNow);
+    } catch {
+      // Unreadable log dir: nothing to recover; retry discovery next rotation.
+    }
+  }
+  for (const source of Array.from(failedRotationSources)) {
+    if (!fs.existsSync(source)) {
+      failedRotationSources.delete(source);
+      continue;
+    }
+    if (AUDIT_LOG_MAX_FILES === 0) {
+      // Retention is disabled: the staged lines are already past their cap.
+      fs.rmSync(source, { force: true });
+      failedRotationSources.delete(source);
+      continue;
+    }
+    enqueueAuditCompression(source, `${auditPathNow}.1.gz`);
+  }
+}
+
+function rotateAuditTrailIfNeeded(): void {
+  if (auditBytesWritten < AUDIT_TRAIL_MAX_BYTES) return;
+  closeAuditFd();
+  try {
+    const auditPathNow = getAuditPath();
+    if (!fs.existsSync(auditPathNow)) return;
+    // Retry/mop up staged sources from earlier failures (or a previous
+    // process) before this rotation queues its own archive.
+    retryStagedAuditSources();
+    if (AUDIT_LOG_MAX_FILES === 0) {
+      fs.rmSync(auditPathNow, { force: true });
+      auditBytesWritten = 0;
+      return;
+    }
+    // Move the live inode aside first: the next emit opens a fresh file and
+    // never waits on compression. The background queue owns the staged copy.
+    rotationCounter += 1;
+    const staging = `${auditPathNow}.rotating-${Date.now()}-${rotationCounter}`;
+    fs.renameSync(auditPathNow, staging);
+    auditBytesWritten = 0;
+    enqueueAuditCompression(staging, `${auditPathNow}.1.gz`);
+  } catch {
+    // Rotation failed: the next emit reopens the current file and retries.
+  }
+}
+
 function closeAuditFd(): void {
   if (auditFd === null) return;
   try {
@@ -78,6 +270,11 @@ function closeAuditFd(): void {
     // Best-effort close.
   }
   auditFd = null;
+}
+
+/** Test/CLI hook: wait for queued rotation compression to finish. */
+export function flushLogRotation(): Promise<void> {
+  return rotationQueue;
 }
 
 function getAuditFd(): number | null {
@@ -100,53 +297,6 @@ function getAuditFd(): number | null {
     return fd;
   } catch {
     return null;
-  }
-}
-
-function rotateAuditTrailIfNeeded(): void {
-  if (auditBytesWritten < AUDIT_TRAIL_MAX_BYTES) return;
-  closeAuditFd();
-  try {
-    const auditPathNow = getAuditPath();
-    if (fs.existsSync(auditPathNow)) {
-      if (AUDIT_LOG_MAX_FILES === 0) {
-        fs.rmSync(auditPathNow, { force: true });
-      } else {
-        // Compress synchronously so the old inode's bytes are captured before
-        // the fresh file starts; write to a temp path then rename atomically.
-        const compressed = gzipSync(fs.readFileSync(auditPathNow));
-        fs.rmSync(`${auditPathNow}.${AUDIT_LOG_MAX_FILES}.gz`, { force: true });
-        for (let index = AUDIT_LOG_MAX_FILES - 1; index >= 1; index -= 1) {
-          const source = `${auditPathNow}.${index}.gz`;
-          const destination = `${auditPathNow}.${index + 1}.gz`;
-          if (!fs.existsSync(source)) continue;
-          fs.renameSync(source, destination);
-          try {
-            fs.chmodSync(destination, 0o600);
-          } catch {
-            // Best-effort permission hardening.
-          }
-        }
-        const archived = `${auditPathNow}.1.gz`;
-        const staging = `${archived}.tmp`;
-        fs.writeFileSync(staging, compressed, { mode: 0o600 });
-        try {
-          fs.chmodSync(staging, 0o600);
-        } catch {
-          // Best-effort permission hardening.
-        }
-        fs.renameSync(staging, archived);
-        try {
-          fs.chmodSync(archived, 0o600);
-        } catch {
-          // Best-effort permission hardening.
-        }
-        fs.rmSync(auditPathNow, { force: true });
-      }
-      auditBytesWritten = 0;
-    }
-  } catch {
-    // Rotation failed: the next emit reopens the current file and retries.
   }
 }
 

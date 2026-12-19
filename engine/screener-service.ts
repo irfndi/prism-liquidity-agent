@@ -2,6 +2,7 @@ import { Effect, Layer } from "effect";
 import { ScreenerService, type ScreenerApi, type ScreenedPool } from "./services.js";
 import { AdapterService, type DiscoveredPool } from "./services.js";
 import { StrategyService } from "./services.js";
+import { ConfigService, type AppConfig } from "./config-service.js";
 import { createLogger } from "./logger.js";
 import { DiscoverPoolsError } from "./errors.js";
 
@@ -15,6 +16,20 @@ export interface ScreenerConfig {
 }
 
 /**
+ * Per-call projection of the shared config object (`applyConfigReload` mutates
+ * it in place), so SIGHUP hot reloads update the screening thresholds at the
+ * next cycle boundary instead of requiring a restart.
+ */
+export function screenerConfigFromAppConfig(config: AppConfig): ScreenerConfig {
+  return {
+    minTvlUsd: config.discoveryMinTvlUsd,
+    minFeeRatio: config.discoveryMinFeeRatio,
+    volumeAuthThreshold: config.volumeAuthThreshold,
+    minBinUtilization: config.minBinUtilization,
+  };
+}
+
+/**
  * Bin utilization is not part of the Data API discovery payload, so the
  * screener enriches at most this many surviving candidates with on-chain bin
  * data and applies minBinUtilization only where reserves are known. Candidates
@@ -23,8 +38,8 @@ export interface ScreenerConfig {
  */
 const MAX_BIN_UTILIZATION_CHECKS = 10;
 
-export const ScreenerLive = (screenerConfig: ScreenerConfig) =>
-  Layer.effect(
+function makeScreenerLayer(getConfig: () => ScreenerConfig) {
+  return Layer.effect(
     ScreenerService,
     Effect.gen(function* () {
       const adapter = yield* AdapterService;
@@ -33,6 +48,7 @@ export const ScreenerLive = (screenerConfig: ScreenerConfig) =>
       const api: ScreenerApi = {
         screenPools: (scanOrdinal) =>
           Effect.gen(function* () {
+            const screenerConfig = getConfig();
             const pools: ReadonlyArray<DiscoveredPool> = yield* adapter
               .discoverPools(scanOrdinal)
               .pipe(
@@ -150,3 +166,23 @@ export const ScreenerLive = (screenerConfig: ScreenerConfig) =>
       return api;
     }),
   );
+}
+
+/** Isolated layer with a fixed config snapshot (tests / standalone fixtures). */
+export const ScreenerLive = (screenerConfig: ScreenerConfig) =>
+  makeScreenerLayer(() => screenerConfig);
+
+/**
+ * Production screener layer: resolves the shared config object once (the layer
+ * graph builds a single ConfigService instance that a reload mutates in place)
+ * and projects it on every screen, so hot-reloaded thresholds apply.
+ */
+export const ScreenerLiveFromConfig: Layer.Layer<
+  ScreenerService,
+  never,
+  AdapterService | StrategyService | ConfigService
+> = Layer.unwrap(
+  ConfigService.pipe(
+    Effect.map((config) => makeScreenerLayer(() => screenerConfigFromAppConfig(config))),
+  ),
+);

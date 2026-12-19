@@ -152,11 +152,13 @@ export const AlertLive: Layer.Layer<AlertService, never, DbService | ConfigServi
   Effect.gen(function* () {
     const db = yield* DbService;
     const config = yield* ConfigService;
-    const cooldownMs = config.alertCooldownMinutes * 60_000;
 
     const sendAlert: AlertApi["sendAlert"] = (alert) =>
       Effect.gen(function* () {
         if (!config.alertsEnabled) return;
+        // Read per call: a SIGHUP hot reload mutates the shared config object,
+        // so a layer-time snapshot would keep enforcing the restart-time cooldown.
+        const cooldownMs = config.alertCooldownMinutes * 60_000;
         const key = cooldownKey(alert);
         const now = Date.now();
         const lastRaw = yield* db.getMetadata(key).pipe(Effect.catch(() => Effect.succeed(null)));

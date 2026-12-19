@@ -522,7 +522,12 @@ if [ -z "\$BUN_BIN" ]; then
   echo "Install it with: curl -fsSL https://bun.sh/install | bash" >&2
   exit 1
 fi
-exec "\$BUN_BIN" "$INSTALL_DIR/dist/cli/index.mjs" "\$@"
+# --no-env-file: engine/load-env.ts is the ONLY .env loader. Without this Bun
+# would load the caller directory's .env into process.env before the engine's
+# config-dir .env, so loadEnvFileQuiet (which never overrides a non-empty
+# existing key) could not apply the config-dir value and provenance would
+# misreport it.
+exec "\$BUN_BIN" --no-env-file "$INSTALL_DIR/dist/cli/index.mjs" "\$@"
 EOF
 chmod +x "$WRAPPER"
 

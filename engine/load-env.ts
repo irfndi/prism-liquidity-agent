@@ -1,6 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
 import { installBigintWarningFilter } from "./bigint-warning-filter.js";
-import { applyConfigTomlLayer, loadConfigTomlValues, parseDotEnvText } from "./config-toml.js";
+import {
+  INTENTIONAL_EMPTY_KEYS,
+  applyConfigTomlLayer,
+  loadConfigTomlValues,
+  parseDotEnvText,
+  readConfigFile,
+} from "./config-toml.js";
 import { ensurePrismConfigDir, getPrismConfigDir, getPrismEnvPath } from "./paths.js";
 
 // Installed here — load-env is the first module every entry point imports
@@ -11,41 +16,31 @@ installBigintWarningFilter();
 ensurePrismConfigDir();
 
 /**
- * Load a `.env` file into `env` without overriding keys already set there —
- * the exact `dotenv` default this replaces (systemd/shell env wins over the
- * file). Missing or unreadable files are a silent no-op (dotenv `quiet`).
+ * Load a `.env` file into `env` — the exact `dotenv` default this replaces
+ * (systemd/shell env wins over the file). Missing or unreadable files are a
+ * silent no-op (dotenv `quiet`).
  *
- * The primary path is the runtime's built-in `process.loadEnvFile` (Bun
- * >= 1.4 and Node >= 21.7 both ship it), whose parser matches dotenv on
- * comments, blank lines, quoted/escaped/multiline values, inline comments,
- * `export` prefixes, and duplicate keys (last wins, no `${VAR}` expansion —
- * dotenv without dotenv-expand never expanded either). The `load` seam is
- * injectable for tests; pass `null` to force the fallback. The fallback
- * (runtimes without `loadEnvFile`) reuses the source-attribution parser:
- * simple KEY=VALUE, quotes stripped, no multiline/escape handling.
+ * An ORDINARY empty value is "unset", so the file fills it; `""` is a real
+ * operator value only for INTENTIONAL_EMPTY_KEYS. This is the same rule the
+ * TOML/DB layers and `prism config show` provenance apply — without it a
+ * `KEY=""` shell/systemd pin would block `.env` while provenance still
+ * reports `.env` as the effective source.
+ *
+ * Parsing uses the runtime's own `util.parseEnv` (through parseDotEnvText) —
+ * the SAME parser `process.loadEnvFile` uses — so quoted values, inline
+ * comments, `export` prefixes, escapes, multiline values and duplicate keys
+ * resolve identically to the old loader.
  */
 export function loadEnvFileQuiet(
   path: string,
   env: Record<string, string | undefined> = process.env,
-  load: ((filePath: string) => void) | null = "loadEnvFile" in process
-    ? (filePath) => process.loadEnvFile(filePath)
-    : null,
 ): void {
-  if (!existsSync(path)) return;
-  if (load !== null) {
-    try {
-      load(path);
-    } catch {
-      // Quiet parity: an unreadable file must never block startup.
+  const read = readConfigFile(path);
+  if (read.kind !== "text") return;
+  for (const [key, value] of parseDotEnvText(read.text)) {
+    if (env[key] === undefined || (env[key] === "" && !INTENTIONAL_EMPTY_KEYS.has(key))) {
+      env[key] = value;
     }
-    return;
-  }
-  try {
-    for (const [key, value] of parseDotEnvText(readFileSync(path, "utf8"))) {
-      if (env[key] === undefined) env[key] = value;
-    }
-  } catch {
-    // Quiet parity (see above).
   }
 }
 

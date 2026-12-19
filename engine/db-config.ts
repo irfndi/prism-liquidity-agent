@@ -957,11 +957,16 @@ function applySingleDbOverride(
   base: AppConfig,
   overrides: ReadonlyMap<string, string>,
   reportWarning?: (name: string, raw: string, applied: string) => void,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): AppConfig {
   // Env wins over the DB, always — but an EMPTY env value is "unset" and
   // falls through to the DB row, except INTENTIONAL_EMPTY_KEYS where ""
-  // is itself the operator's value.
-  const envValue = process.env[spec.envKey];
+  // is itself the operator's value. `env` is the caller's EFFECTIVE record:
+  // a reload passes its rebuilt layers so a value added/removed in
+  // `.env`/config.toml changes precedence instead of being judged against the
+  // boot snapshot.
+  const envValue = env[spec.envKey];
+
   if (envValue !== undefined && (envValue !== "" || INTENTIONAL_EMPTY_KEYS.has(spec.envKey))) {
     return next;
   }
@@ -1024,17 +1029,24 @@ function resolveBinStepEndNumber(spec: DbConfigSpec, raw: string | undefined): n
   return undefined;
 }
 
-function normalizeBinStepRange(next: AppConfig, overrides: ReadonlyMap<string, string>): AppConfig {
+function normalizeBinStepRange(
+  next: AppConfig,
+  overrides: ReadonlyMap<string, string>,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): AppConfig {
   // ── Market-scan bin-step range cross-check ──────────────────────────────
   // Individual clamps permit MIN > MAX (e.g. MIN=100, MAX=1), which would
   // make every pool fail the bin-step filter. Resolve both ends with the
   // same env > DB > default precedence and normalize an inverted range by
   // raising the max to the min (never narrows the operator's lower bound).
+  // `env` is the caller's EFFECTIVE record: a reload must judge precedence
+  // against its rebuilt layers, not the boot `process.env` snapshot (which
+  // would let inverted DB rows normalize the reloaded values silently).
   const binMinSpec = findDbConfigSpec("MARKET_SCAN_MIN_BIN_STEP");
   const binMaxSpec = findDbConfigSpec("MARKET_SCAN_MAX_BIN_STEP");
   if (binMinSpec === undefined || binMaxSpec === undefined) return next;
   const envOrOverride = (spec: DbConfigSpec): string | undefined => {
-    const envRaw = process.env[spec.envKey];
+    const envRaw = env[spec.envKey];
     // Empty env = unset (bin-step keys are not intentional-empty).
     return envRaw === ""
       ? overrides.get(dbConfigKey(spec.envKey))
@@ -1053,8 +1065,8 @@ function normalizeBinStepRange(next: AppConfig, overrides: ReadonlyMap<string, s
   return { ...next, [binMinSpec.field]: binMinNum, [binMaxSpec.field]: binMinNum };
 }
 
-function systemOneModelExplicitInEnv(): boolean {
-  const envModel = process.env.SYSTEMONE_MODEL;
+function systemOneModelExplicitInEnv(env: Readonly<Record<string, string | undefined>>): boolean {
+  const envModel = env.SYSTEMONE_MODEL;
   return envModel !== undefined && envModel.trim() !== "";
 }
 
@@ -1081,13 +1093,14 @@ function resolveSystemOneModelDefault(
   next: AppConfig,
   base: AppConfig,
   overrides: ReadonlyMap<string, string>,
+  env: Readonly<Record<string, string | undefined>>,
 ): AppConfig {
   const hasModelField =
     Object.prototype.hasOwnProperty.call(next, "systemOneModel") ||
     Object.prototype.hasOwnProperty.call(base, "systemOneModel");
   if (!hasModelField) return next;
   if (
-    systemOneModelExplicitInEnv() ||
+    systemOneModelExplicitInEnv(env) ||
     systemOneModelExplicitInOverrides(overrides) ||
     systemOneModelExplicitInBase(base)
   ) {
@@ -1103,12 +1116,18 @@ export function applyDbConfigOverrides(
   base: AppConfig,
   overrides: ReadonlyMap<string, string>,
   reportWarning?: (name: string, raw: string, applied: string) => void,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): AppConfig {
   let next: AppConfig = base;
   for (const spec of DB_CONFIG_KEYS) {
-    next = applySingleDbOverride(next, spec, base, overrides, reportWarning);
+    next = applySingleDbOverride(next, spec, base, overrides, reportWarning, env);
   }
-  return resolveSystemOneModelDefault(normalizeBinStepRange(next, overrides), base, overrides);
+  return resolveSystemOneModelDefault(
+    normalizeBinStepRange(next, overrides, env),
+    base,
+    overrides,
+    env,
+  );
 }
 
 /**

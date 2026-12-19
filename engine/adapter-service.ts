@@ -64,6 +64,7 @@ import { DiscoverPoolsError } from "./errors.js";
 import { SwapQuoteError, SwapValidationError } from "./errors.js";
 import { createLogger } from "./logger.js";
 import { addBoundedSet } from "./bounded-collections.js";
+import { BoundedTtlMap } from "./bounded-ttl-map.js";
 import { isStableOrSol } from "./market-gate.js";
 import { meteredFetch } from "./wire-meter.js";
 import { recordRpc429Hit } from "./cycle-health.js";
@@ -462,14 +463,25 @@ export interface MeteoraDlmmClient {
     readonly parameters?: {
       readonly baseFactor?: number;
       readonly baseFeePowerFactor?: number;
+      readonly protocolShare?: number;
     };
   };
   /** Zero-RPC local fee calculation from the already-loaded lbPair. */
   readonly getFeeInfo?: () => {
     readonly baseFeeRatePercentage?: number | { readonly toNumber: () => number };
   };
-  readonly tokenX: { readonly publicKey: PublicKey; readonly mint: { readonly decimals: number } };
-  readonly tokenY: { readonly publicKey: PublicKey; readonly mint: { readonly decimals: number } };
+  readonly tokenX: {
+    readonly publicKey: PublicKey;
+    readonly mint: { readonly decimals: number };
+    /** Token program that owns the mint account (Token / Token-2022). */
+    readonly owner?: PublicKey;
+  };
+  readonly tokenY: {
+    readonly publicKey: PublicKey;
+    readonly mint: { readonly decimals: number };
+    /** Token program that owns the mint account (Token / Token-2022). */
+    readonly owner?: PublicKey;
+  };
   readonly getActiveBin: (...args: Parameters<DLMM["getActiveBin"]>) => Promise<{
     readonly binId: number;
     readonly price: string;
@@ -527,6 +539,32 @@ export interface MeteoraDlmmClient {
     owner: PublicKey;
     positions: MeteoraDlmmPosition[];
   }): Promise<Transaction[]>;
+}
+
+/**
+ * Immutable per-pool metadata extracted from a DLMM client.
+ *
+ * A full `DLMM` instance owns an Anchor `Program` (~0.6 MB). The engine scans
+ * tens of pools per cycle, so retaining every instance for the TTL cost ~176 MB
+ * on a small VPS. Most repeat reads only need these values — which never change
+ * on-chain — so they are cached in a bounded map and the full clients are kept
+ * in a small LRU active set (see DLMM_CLIENT_CACHE_MAX).
+ */
+export interface PoolImmutableMeta {
+  readonly tokenXMint: string;
+  readonly tokenYMint: string;
+  readonly tokenXDecimals: number;
+  readonly tokenYDecimals: number;
+  readonly tokenXProgramId: string;
+  readonly tokenYProgramId: string;
+  readonly reserveX: string;
+  readonly reserveY: string;
+  readonly binStep: number;
+  readonly baseFactor: number | null;
+  readonly baseFeePowerFactor: number | null;
+  readonly protocolShare: number | null;
+  /** Exact local base-fee fraction (e.g. 0.0025 = 25 bps) when derivable. */
+  readonly baseFeeRate: number | null;
 }
 
 const RPC_RETRY_OPTIONS = {
@@ -4154,55 +4192,108 @@ export const makeAdapterLive = (
         return guardedTx;
       }
 
-      type DlmmCachePair = readonly [Effect.Effect<MeteoraDlmmClient, Error>, Effect.Effect<void>];
-      const dlmmCacheEntries = new Map<string, DlmmCachePair>();
+      /**
+       * Full DLMM clients are expensive (~0.6 MB each: an Anchor Program plus
+       * decoded state) and were previously retained for the whole TTL across
+       * every scanned pool. Bound them to the recently-used active set: an LRU
+       * touch moves a pool to the newest slot, and eviction DELETES the map
+       * entry so the client (and its Program) becomes collectable. Pools outside
+       * the bound re-create on demand; their immutable metadata stays in the
+       * separate bounded cache below.
+       */
+      const DLMM_CLIENT_CACHE_MAX = 32;
+      const POOL_META_CACHE_MAX = 2000;
+      const POOL_META_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
-      function makeDlmmCacheEntry(
-        poolAddress: string,
-        initialClient?: MeteoraDlmmClient,
-      ): DlmmCachePair {
-        const loader = Effect.try({
-          try: () => new PublicKey(poolAddress),
-          // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
-          catch: (cause) => cause as Error,
-        }).pipe(Effect.flatMap((pubkey) => rpcCall((conn) => createDlmm(conn, pubkey))));
-        let pendingClient = initialClient;
-        // Serve the prefetched batch client once, then reload through the
-        // RPC loader on TTL expiry / invalidation.
-        const clientEffect = Effect.suspend(() => {
-          const seeded = pendingClient;
-          if (seeded !== undefined) {
-            pendingClient = undefined;
-            return Effect.succeed(seeded);
-          }
-          return loader;
-        });
-        // cachedInvalidateWithTTL is a pure sync constructor; retain the pair
-        // so all callers share the same cache instance and TTL/invalidation.
-        return Effect.runSync(Effect.cachedInvalidateWithTTL(clientEffect, dlmmCacheTtlMs));
+      const dlmmClientCache = new BoundedTtlMap<string, MeteoraDlmmClient>({
+        maxEntries: DLMM_CLIENT_CACHE_MAX,
+        ttlMs: dlmmCacheTtlMs,
+      });
+      const poolMetaCache = new BoundedTtlMap<string, PoolImmutableMeta>({
+        maxEntries: POOL_META_CACHE_MAX,
+        ttlMs: POOL_META_CACHE_TTL_MS,
+      });
+
+      function numberOrNull(value: number | undefined): number | null {
+        return value !== undefined && Number.isFinite(value) ? value : null;
       }
 
-      function getDlmmCached(poolAddress: string): DlmmCachePair {
-        const existing = dlmmCacheEntries.get(poolAddress);
-        if (existing) return existing;
-        const entry = makeDlmmCacheEntry(poolAddress);
-        dlmmCacheEntries.set(poolAddress, entry);
-        trimOldestCacheEntries(dlmmCacheEntries, 300);
-        return entry;
+      function poolImmutableMetaFromClient(client: MeteoraDlmmClient): PoolImmutableMeta {
+        const lbPair = client.lbPair;
+        const params = lbPair.parameters;
+        return {
+          tokenXMint: lbPair.tokenXMint.toBase58(),
+          tokenYMint: lbPair.tokenYMint.toBase58(),
+          tokenXDecimals: Number(client.tokenX.mint.decimals),
+          tokenYDecimals: Number(client.tokenY.mint.decimals),
+          tokenXProgramId: client.tokenX.owner?.toBase58() ?? "",
+          tokenYProgramId: client.tokenY.owner?.toBase58() ?? "",
+          reserveX: lbPair.reserveX.toBase58(),
+          reserveY: lbPair.reserveY.toBase58(),
+          binStep: Number(lbPair.binStep),
+          baseFactor: numberOrNull(params?.baseFactor),
+          baseFeePowerFactor: numberOrNull(params?.baseFeePowerFactor),
+          protocolShare: numberOrNull(params?.protocolShare),
+          baseFeeRate: resolveDlmmBaseFeeRate(client),
+        };
+      }
+
+      /** Insert/touch an immutable-metadata entry; eviction actually deletes. */
+      function rememberPoolMeta(poolAddress: string, client: MeteoraDlmmClient): PoolImmutableMeta {
+        const meta = poolImmutableMetaFromClient(client);
+        poolMetaCache.set(poolAddress, meta);
+        return meta;
+      }
+
+      /** Insert/touch a full client in the LRU; oldest entries are deleted. */
+      function rememberDlmmClient(poolAddress: string, client: MeteoraDlmmClient): void {
+        dlmmClientCache.set(poolAddress, client);
+        rememberPoolMeta(poolAddress, client);
       }
 
       function getDlmm(poolAddress: string): Effect.Effect<MeteoraDlmmClient, Error> {
+        const cached = dlmmClientCache.get(poolAddress);
+        if (cached !== null) return Effect.succeed(cached);
         return Effect.gen(function* () {
-          const [cached, invalidate] = getDlmmCached(poolAddress);
-          return yield* cached.pipe(Effect.tapError(() => invalidate));
-        });
+          const pubkey = yield* Effect.try({
+            try: () => new PublicKey(poolAddress),
+            // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+            catch: (cause) => cause as Error,
+          });
+          const client = yield* rpcCall((conn) => createDlmm(conn, pubkey));
+          rememberDlmmClient(poolAddress, client);
+          return client;
+        }).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              dlmmClientCache.delete(poolAddress);
+            }),
+          ),
+        );
       }
 
-      const DLMM_BATCH_CHUNK_SIZE = 40;
+      /**
+       * Immutable pool metadata without retaining a full DLMM client when the
+       * active-set LRU has already evicted it. A cache miss creates one client,
+       * extracts the metadata, and lets the LRU own the instance (it may be
+       * evicted immediately when the active set is full).
+       */
+      function getPoolImmutableMeta(poolAddress: string): Effect.Effect<PoolImmutableMeta, Error> {
+        const cached = poolMetaCache.get(poolAddress);
+        if (cached !== null) return Effect.succeed(cached);
+        return getDlmm(poolAddress).pipe(
+          Effect.map((client) => rememberPoolMeta(poolAddress, client)),
+        );
+      }
+
+      // Chunk size == client-cache bound: prefetching more clients than the LRU
+      // retains evicts the earliest ones before the scan consumes them, and the
+      // scan then rebuilds each on demand (an eviction cascade that discards the
+      // batch work). A pool beyond the bound is created on demand.
+      const DLMM_BATCH_CHUNK_SIZE = DLMM_CLIENT_CACHE_MAX;
 
       function seedDlmmCache(poolAddress: string, client: MeteoraDlmmClient): void {
-        dlmmCacheEntries.set(poolAddress, makeDlmmCacheEntry(poolAddress, client));
-        trimOldestCacheEntries(dlmmCacheEntries, 300);
+        rememberDlmmClient(poolAddress, client);
       }
 
       function prefetchSingleDlmm(
@@ -4275,9 +4366,11 @@ export const makeAdapterLive = (
        */
       function prefetchDlmms(poolAddresses: readonly string[]): Effect.Effect<void, never> {
         return Effect.gen(function* () {
-          const unique = canonicalPoolAddresses(poolAddresses).filter(
-            (address) => !dlmmCacheEntries.has(address),
-          );
+          const unique = canonicalPoolAddresses(poolAddresses)
+            .filter((address) => !dlmmClientCache.hasFresh(address))
+            // Never insert more clients than the LRU can retain: prefetch is a
+            // warming hint, and a larger batch would evict what it just warmed.
+            .slice(0, DLMM_CLIENT_CACHE_MAX);
           for (let offset = 0; offset < unique.length; offset += DLMM_BATCH_CHUNK_SIZE) {
             const chunk = unique.slice(offset, offset + DLMM_BATCH_CHUNK_SIZE);
             yield* prefetchDlmmChunk(chunk);
@@ -7754,11 +7847,9 @@ export const makeAdapterLive = (
         Error
       > {
         return Effect.gen(function* () {
-          const dlmm = yield* getDlmm(poolAddress);
-          const lbPair = dlmm.lbPair;
-
-          const tokenXMint = lbPair.tokenXMint.toBase58();
-          const tokenYMint = lbPair.tokenYMint.toBase58();
+          const meta = yield* getPoolImmutableMeta(poolAddress);
+          const tokenXMint = meta.tokenXMint;
+          const tokenYMint = meta.tokenYMint;
 
           const [tokenXMeta, tokenYMeta] = yield* Effect.all([
             getTokenMeta(tokenXMint),
@@ -7768,8 +7859,8 @@ export const makeAdapterLive = (
           const tokenYDecimals = tokenYMeta.decimals;
 
           const [balX, balY] = yield* Effect.all([
-            rpcCall((conn) => conn.getTokenAccountBalance(lbPair.reserveX)),
-            rpcCall((conn) => conn.getTokenAccountBalance(lbPair.reserveY)),
+            rpcCall((conn) => conn.getTokenAccountBalance(new PublicKey(meta.reserveX))),
+            rpcCall((conn) => conn.getTokenAccountBalance(new PublicKey(meta.reserveY))),
           ]);
 
           const reserveX = Number(balX.value.amount) / Math.pow(10, tokenXDecimals);
@@ -7780,10 +7871,10 @@ export const makeAdapterLive = (
           const priceY = prices[tokenYMint] || 0;
 
           const tvlUsd = reserveX * priceX + reserveY * priceY;
-          const binStep = Number(lbPair.binStep);
+          const binStep = meta.binStep;
           const turnoverRate = 0.3 + (binStep / 100) * 0.5;
           const estimatedVolume24h = tvlUsd * turnoverRate;
-          const feeRate = resolveDlmmBaseFeeRate(dlmm) ?? 0.0025 + binStep / 10000;
+          const feeRate = meta.baseFeeRate ?? 0.0025 + binStep / 10000;
           const fees24hUsd = estimatedVolume24h * feeRate;
           const apr = tvlUsd > 0 ? ((fees24hUsd * 365) / tvlUsd) * 100 : 0;
 
@@ -9048,8 +9139,8 @@ export const makeAdapterLive = (
         poolAddress: string,
       ): Effect.Effect<readonly [string, string], Error> {
         return Effect.gen(function* () {
-          const dlmm = yield* getDlmm(poolAddress);
-          return [dlmm.lbPair.tokenXMint.toBase58(), dlmm.lbPair.tokenYMint.toBase58()] as const;
+          const meta = yield* getPoolImmutableMeta(poolAddress);
+          return [meta.tokenXMint, meta.tokenYMint] as const;
         });
       }
 
@@ -9567,9 +9658,9 @@ export const makeAdapterLive = (
          */
         getPriceScale: (poolAddress) =>
           Effect.gen(function* () {
-            const dlmm = yield* getDlmm(poolAddress);
-            const decX = dlmm.tokenX.mint.decimals;
-            const decY = dlmm.tokenY.mint.decimals;
+            const meta = yield* getPoolImmutableMeta(poolAddress);
+            const decX = meta.tokenXDecimals;
+            const decY = meta.tokenYDecimals;
             if (!Number.isFinite(decX) || !Number.isFinite(decY)) {
               return 1;
             }
@@ -10980,11 +11071,8 @@ export const makeAdapterLive = (
             if (!wallet)
               return yield* Effect.fail(new AdapterError({ message: "No wallet configured" }));
             yield* requireConvertibleFees(feeX, feeY);
-            const dlmm = yield* getDlmm(poolAddress);
-            const inputMints = [
-              dlmm.lbPair.tokenXMint.toBase58(),
-              dlmm.lbPair.tokenYMint.toBase58(),
-            ];
+            const meta = yield* getPoolImmutableMeta(poolAddress);
+            const inputMints = [meta.tokenXMint, meta.tokenYMint];
             const targetMint = destination === "accumulate-sol" ? SOL_MINT : USDC_MINT;
             const amounts = [feeX, feeY];
             const signatures: string[] = [];

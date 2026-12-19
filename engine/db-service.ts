@@ -262,6 +262,20 @@ function queryAll<T>(db: Database, sql: string, ...params: SQLQueryBindings[]): 
   return db.query<T, SQLQueryBindings[]>(sql).all(...params);
 }
 
+/**
+ * SQLite boundary for Effect: bun:sqlite throws on locked/corrupt/malformed
+ * statements, and `Effect.sync` would turn that throw into a runtime DEFECT
+ * that bypasses typed recovery. `Effect.try` normalizes it into the Error
+ * channel so cycle/persist/claim boundaries can `catchCause`/`catch` it
+ * without crashing the daemon.
+ */
+function tryDb<T>(run: () => T): Effect.Effect<T, Error> {
+  return Effect.try({
+    try: run,
+    catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+  });
+}
+
 function runOne(db: Database, sql: string, ...params: unknown[]): number {
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
   const result = (db.run as (sql: string, ...params: unknown[]) => { changes: number | bigint })(
@@ -277,7 +291,15 @@ function requireOneChange(changes: number, entity: string): void {
 
 /** Chunked retention pruning: bounded transactions keep WAL/RAM flat on small hosts. */
 export const RETENTION_DELETE_CHUNK_SIZE = 2000;
-export const RETENTION_MAX_CHUNKS_PER_PRUNE = 5;
+/**
+ * Backlog-drain budget per prune call. The old fixed 5-chunk cap (10k rows)
+ * fell permanently behind 60k-173k snapshot writes/day; the daily prune now
+ * keeps deleting chunks until the backlog is gone, bounded by BOTH a row
+ * budget and a wall-clock budget so a large first run cannot block the cycle
+ * or spike the WAL. Remaining rows drain on the next daily tick.
+ */
+export const RETENTION_PRUNE_ROW_BUDGET = 100_000;
+export const RETENTION_PRUNE_TIME_BUDGET_MS = 1_500;
 
 /** Hard lifetime cap for vec_memory rows: legacy rows beyond category TTLs are still reclaimed. */
 export const VEC_MEMORY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -292,10 +314,12 @@ function deleteChunkedByRowid(
   whereSql: string,
   params: ReadonlyArray<SQLQueryBindings>,
   chunkSize = RETENTION_DELETE_CHUNK_SIZE,
-  maxChunks = RETENTION_MAX_CHUNKS_PER_PRUNE,
+  rowBudget = RETENTION_PRUNE_ROW_BUDGET,
+  timeBudgetMs = RETENTION_PRUNE_TIME_BUDGET_MS,
 ): number {
   let total = 0;
-  for (let chunk = 0; chunk < maxChunks; chunk += 1) {
+  const startedAt = Date.now();
+  while (total < rowBudget) {
     const changes = runOne(
       db,
       `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${whereSql} LIMIT ?)`,
@@ -304,6 +328,7 @@ function deleteChunkedByRowid(
     );
     total += changes;
     if (changes < chunkSize) break;
+    if (Date.now() - startedAt >= timeBudgetMs) break;
   }
   return total;
 }
@@ -816,7 +841,7 @@ export const DbLive = (dbPath?: string) =>
         // and the nullable descriptor columns are full-replace so lock /
         // exit-blocked state can be cleared back to NULL.
         savePosition: (pos: PositionRecord) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               `INSERT INTO positions (
@@ -1005,7 +1030,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getPosition: (positionId) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const row = queryOne<DbRow>(
               db,
               "SELECT * FROM positions WHERE position_id = ?",
@@ -1015,7 +1040,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getAllPositions: () =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<DbRow>(
               db,
               "SELECT * FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL AND close_pending_verification_at IS NULL",
@@ -1024,7 +1049,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getPaperExitedPositions: () =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<DbRow>(
               db,
               "SELECT * FROM positions WHERE paper_exited_at IS NOT NULL ORDER BY paper_exited_at DESC",
@@ -1043,7 +1068,7 @@ export const DbLive = (dbPath?: string) =>
                 db,
                 `SELECT position_id, pool_address, realized_pnl_usd FROM positions
                  WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL
-                 ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC`,
+                 ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC, rowid DESC`,
               );
               return rows.map((row) => ({
                 positionId: String(row.position_id ?? ""),
@@ -1072,7 +1097,7 @@ export const DbLive = (dbPath?: string) =>
         // realizations only (finite bounds mirror the JS Number.isFinite
         // filter; SQLite stores NaN as NULL so IS NOT NULL covers it).
         getRecentClosedRealizations: ({ limit, useSol, sinceClosedAtMs }) =>
-          Effect.sync(() => {
+          tryDb(() => {
             // M1 (review): config clamps the window to >=1 but never floors;
             // a fractional LIMIT bound throws SQLITE_MISMATCH in bun:sqlite
             // (silently fail-opening the halt). Legacy JS floored — mirror it.
@@ -1188,7 +1213,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getHotWindowRealizedSumSince: (dayStartMs) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const row = queryOne<{ s: number }>(
               db,
               `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
@@ -1203,7 +1228,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getLatestHotWindowLossCloseAt: (poolAddress, sinceMs) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const row = queryOne<{ latest: number | null }>(
               db,
               `SELECT MAX(COALESCE(closed_at, paper_exited_at)) AS latest FROM positions
@@ -1220,7 +1245,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         countPoolClosedEntriesOpenedOnDay: (poolAddress, dayStartMs) =>
-          Effect.sync(() => {
+          tryDb(() => {
             // Hot-window closes are exempt from the churn guard (program.ts
             // explicitly skips them for open rows too); keep NULL and every
             // other position_mode counted.
@@ -1239,7 +1264,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getPaperClosedRealizedSum: () =>
-          Effect.sync(() => {
+          tryDb(() => {
             const row = queryOne<{ s: number }>(
               db,
               `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
@@ -1252,7 +1277,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         auditRecentCloses: (sinceMs) =>
-          Effect.sync(() => {
+          tryDb(() => {
             // Fail-open by contract (DbApi declares `never`): a failed audit
             // read must never break the scan cycle. It resolves null (NOT an
             // empty audit) so the caller retains its watermark and retries
@@ -1271,12 +1296,12 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         deletePosition: (positionId) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(db, "DELETE FROM positions WHERE position_id = ?", positionId);
           }),
 
         markPaperExited: (positionId) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               "UPDATE positions SET paper_exited_at = ? WHERE position_id = ?",
@@ -1336,7 +1361,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getPendingCloseVerificationPositions: () =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<DbRow>(
               db,
               "SELECT position_id FROM positions WHERE close_pending_verification_at IS NOT NULL",
@@ -1421,7 +1446,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         savePositionEvent: (event) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               `INSERT INTO position_events (
@@ -1442,7 +1467,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getPositionEvents: (poolAddress, limit) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<DbRow>(
               db,
               `SELECT * FROM position_events
@@ -1458,7 +1483,7 @@ export const DbLive = (dbPath?: string) =>
         // sum one position's REBALANCE costs no longer read the pool's whole
         // event history.
         getPositionEventsByPosition: (positionId) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<DbRow>(
               db,
               `SELECT * FROM position_events
@@ -1526,7 +1551,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         updatePositionValue: (positionId, currentValueUsd, highestValueUsd) =>
-          Effect.sync(() => {
+          tryDb(() => {
             if (highestValueUsd !== undefined) {
               runOne(
                 db,
@@ -1548,7 +1573,7 @@ export const DbLive = (dbPath?: string) =>
         // AX-PERF: narrow per-cycle write — only the columns the mark
         // refresh (current/highest/fees) and range tracker (OOR) mutate.
         updatePositionCycleState: (positionId, state) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               `UPDATE positions SET
@@ -1568,7 +1593,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         saveAudit: (record) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               `INSERT INTO audit (
@@ -1596,7 +1621,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getRecentAudit: (limit) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<DbRow>(
               db,
               "SELECT * FROM audit ORDER BY timestamp DESC LIMIT ?",
@@ -1606,7 +1631,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         cacheBlacklist: (type, values) =>
-          Effect.sync(() => {
+          tryDb(() => {
             db.transaction(() => {
               runOne(db, "DELETE FROM blacklists WHERE type = ?", type);
               for (const value of values) {
@@ -1621,7 +1646,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         isBlacklisted: (type, value) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const row = queryOne<DbRow>(
               db,
               "SELECT 1 FROM blacklists WHERE type = ? AND value = ?",
@@ -1834,7 +1859,7 @@ export const DbLive = (dbPath?: string) =>
         pruneMemory: () =>
           hasVecMemoryTable(db)
             ? Effect.catch(
-                Effect.sync(() => {
+                tryDb(() => {
                   const now = Date.now();
                   const maxAgeCutoff = now - VEC_MEMORY_MAX_AGE_MS;
                   let deleted = 0;
@@ -1891,7 +1916,7 @@ export const DbLive = (dbPath?: string) =>
             : Effect.succeed(0),
 
         saveSnapshot: (snapshot) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               `INSERT OR REPLACE INTO pool_snapshots (
@@ -1934,7 +1959,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getSnapshots: (poolAddress, startMs, endMs) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<DbRow>(
               db,
               `SELECT * FROM pool_snapshots
@@ -2202,7 +2227,7 @@ export const DbLive = (dbPath?: string) =>
         // JSON/BigInt bin parsing. binArray is synthesized light (see
         // DbApi.getLightSnapshots contract).
         getLightSnapshots: (poolAddress, startMs, endMs) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<DbRow>(
               db,
               `SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
@@ -2222,8 +2247,62 @@ export const DbLive = (dbPath?: string) =>
             return rows.map((r) => rowToSnapshot(r, true));
           }),
 
+        // R20 anchor projection: oldest row in the window + newest N rows in
+        // ONE bounded query. Callers that only need price drift / ~24h change /
+        // W15 drain stop scanning the full 26h light history.
+        getSnapshotPriceAnchors: (poolAddress, startMs, endMs, recentLimit = 2) =>
+          Effect.try({
+            try: () => {
+              const recent = Math.max(1, Math.min(64, Math.floor(recentLimit)));
+              const rows = queryAll<DbRow>(
+                db,
+                `SELECT * FROM (
+                   SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
+                          fees_24h_usd, apr, current_price, bin_step,
+                          token_x_symbol, token_y_symbol, stats_source,
+                          token_x_mint, token_y_mint, has_farm, farm_apr_pct,
+                          fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
+                          fee_tvl_ratio_12h, fee_tvl_ratio_24h,
+                          base_fee_pct, bin_utilization, reserves_known, venue
+                   FROM pool_snapshots
+                   WHERE pool_address = ? AND timestamp >= ? AND timestamp <= ?
+                   ORDER BY timestamp ASC LIMIT 1
+                 )
+                 UNION ALL
+                 SELECT * FROM (
+                   SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
+                          fees_24h_usd, apr, current_price, bin_step,
+                          token_x_symbol, token_y_symbol, stats_source,
+                          token_x_mint, token_y_mint, has_farm, farm_apr_pct,
+                          fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
+                          fee_tvl_ratio_12h, fee_tvl_ratio_24h,
+                          base_fee_pct, bin_utilization, reserves_known, venue
+                   FROM pool_snapshots
+                   WHERE pool_address = ? AND timestamp >= ? AND timestamp <= ?
+                   ORDER BY timestamp DESC LIMIT ?
+                 )
+                 ORDER BY timestamp ASC`,
+                poolAddress,
+                startMs,
+                endMs,
+                poolAddress,
+                startMs,
+                endMs,
+                recent,
+              );
+              // A short history can return the same row from both branches.
+              const byTimestamp = new Map<number, PoolSnapshot>();
+              for (const row of rows) {
+                const snapshot = rowToSnapshot(row, true);
+                byTimestamp.set(snapshot.timestamp, snapshot);
+              }
+              return [...byTimestamp.values()].sort((a, b) => a.timestamp - b.timestamp);
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
         existsSnapshotInBinRange: (poolAddress, sinceMs, untilMs, lowerBinId, upperBinId) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const row = queryOne<DbRow>(
               db,
               `SELECT 1 AS found FROM pool_snapshots
@@ -2240,7 +2319,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getSnapshotPools: () =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<{ pool_address: string }>(
               db,
               "SELECT DISTINCT pool_address FROM pool_snapshots ORDER BY pool_address",
@@ -2249,7 +2328,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getSnapshotCount: (poolAddress) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const row = queryOne<{ n: number }>(
               db,
               "SELECT COUNT(*) as n FROM pool_snapshots WHERE pool_address = ?",
@@ -2276,15 +2355,13 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         pruneAudit: (olderThanMs) =>
-          Effect.sync(() => deleteChunkedByRowid(db, "audit", "timestamp < ?", [olderThanMs])),
+          tryDb(() => deleteChunkedByRowid(db, "audit", "timestamp < ?", [olderThanMs])),
 
         pruneSignalSnapshots: (olderThanMs) =>
-          Effect.sync(() =>
-            deleteChunkedByRowid(db, "signal_snapshots", "timestamp < ?", [olderThanMs]),
-          ),
+          tryDb(() => deleteChunkedByRowid(db, "signal_snapshots", "timestamp < ?", [olderThanMs])),
 
         runLifecycleMaintenance: () =>
-          Effect.sync(() => {
+          tryDb(() => {
             runDbLifecycleMaintenance(db);
           }),
 
@@ -2545,7 +2622,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         saveFeedback: (entry) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               `INSERT OR REPLACE INTO agent_feedback (
@@ -2569,7 +2646,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getFeedbackByHash: (hash, agentId) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const row = queryOne<DbRow>(
               db,
               "SELECT * FROM agent_feedback WHERE hash = ? AND agent_id = ? ORDER BY reported_at DESC LIMIT 1",
@@ -2580,7 +2657,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getRecentFeedbackForAgent: (agentId, sinceMs) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<DbRow>(
               db,
               "SELECT * FROM agent_feedback WHERE agent_id = ? AND reported_at >= ? ORDER BY reported_at ASC",
@@ -2591,7 +2668,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getLastFeedbackForAgent: (agentId) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const row = queryOne<DbRow>(
               db,
               "SELECT * FROM agent_feedback WHERE agent_id = ? ORDER BY reported_at DESC LIMIT 1",
@@ -2601,7 +2678,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         listFeedbackForAgent: (agentId) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<DbRow>(
               db,
               "SELECT * FROM agent_feedback WHERE agent_id = ? ORDER BY reported_at ASC",
@@ -2611,7 +2688,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getMetadata: (key) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const row = queryOne<{ value: string }>(
               db,
               "SELECT value FROM metadata WHERE key = ?",
@@ -2621,7 +2698,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getMetadataByPrefix: (prefix) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<{ key: string; value: string }>(
               db,
               "SELECT key, value FROM metadata WHERE key LIKE ?",
@@ -2631,7 +2708,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         setMetadata: (key, value) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               "INSERT OR REPLACE INTO metadata (key, value, updated_at) VALUES (?, ?, ?)",
@@ -2642,7 +2719,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         deleteMetadata: (key) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(db, "DELETE FROM metadata WHERE key = ?", key);
           }),
 
@@ -2684,7 +2761,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         listProposals: (filter) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const clauses: string[] = [];
             const params: SQLQueryBindings[] = [];
             if (filter?.poolAddress !== undefined) {
@@ -2708,13 +2785,13 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getProposal: (proposalId) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const row = queryProposalRows(db, "WHERE p.proposal_id = ?", [proposalId], "")[0];
             return row ? rowToProposal(row) : null;
           }),
 
         setProposalStatus: (proposalId, status, fromStatuses) =>
-          Effect.sync(() => {
+          tryDb(() => {
             // Optional from-guard closes the read-then-write race for the
             // CLI approve/reject boundary (daemon may have consumed the row).
             const guard =
@@ -2747,7 +2824,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         pruneProposals: (now, staleMs) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               "DELETE FROM proposals WHERE status = 'pending' AND (expires_at < ? OR proposed_at + ? < ?)",
@@ -2766,7 +2843,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         saveFeeClaim: (claim) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               `INSERT INTO fee_claims (
@@ -2794,7 +2871,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getUnreportedFeeClaims: () =>
-          Effect.sync(() => {
+          tryDb(() => {
             return queryAll<{
               id: string;
               pool_address: string;
@@ -2828,12 +2905,12 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         markFeeClaimReported: (id) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(db, "UPDATE fee_claims SET reported_to_api = 1 WHERE id = ?", id);
           }),
 
         saveSignalSnapshot: (snapshot) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const result =
               // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
               (
@@ -2865,7 +2942,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getSignalSnapshots: (poolAddress, startMs, endMs) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<DbRow>(
               db,
               `SELECT pool_address as poolAddress, timestamp, fee_il_ratio as feeIlRatio,
@@ -2906,7 +2983,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         recordSignalOutcome: (snapshotId, pnlUsd) =>
-          Effect.sync(() => {
+          tryDb(() => {
             // First-writer wins: paper ladder legs share ONE signal snapshot
             // (one split unit, one entry decision), so their closes must not
             // overwrite each other's outcome label — the first closed leg
@@ -2922,7 +2999,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getRecentOutcomes: (limit) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<DbRow>(
               db,
               `SELECT pool_address as poolAddress, timestamp, fee_il_ratio as feeIlRatio,
@@ -2954,7 +3031,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getEvolvedThresholds: () =>
-          Effect.sync(() => {
+          tryDb(() => {
             const feeRow = queryOne<{ value: string }>(
               db,
               "SELECT value FROM metadata WHERE key = ?",
@@ -2979,7 +3056,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         saveEvolvedThresholds: (thresholds) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               "INSERT OR REPLACE INTO metadata (key, value, updated_at) VALUES (?, ?, ?)",
@@ -3004,7 +3081,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getClosedPositionOutcomes: (limit) =>
-          Effect.sync(() => {
+          tryDb(() => {
             const rows = queryAll<DbRow>(
               db,
               `SELECT fee_il_ratio as feeIlRatio,
@@ -3042,7 +3119,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getSignalWeights: () =>
-          Effect.sync(() => {
+          tryDb(() => {
             const row = queryOne<{ value: string }>(
               db,
               "SELECT value FROM metadata WHERE key = ?",
@@ -3058,7 +3135,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         saveSignalWeights: (weights) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               "INSERT OR REPLACE INTO metadata (key, value, updated_at) VALUES (?, ?, ?)",
@@ -3112,7 +3189,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         saveTokenCandidate: (candidate) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               `INSERT INTO token_candidates (
@@ -3178,7 +3255,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         saveExecutionOperation: (operation) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               `INSERT INTO execution_operations (
@@ -3343,7 +3420,7 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         saveSafetyPause: (pause) =>
-          Effect.sync(() => {
+          tryDb(() => {
             runOne(
               db,
               `INSERT INTO wallet_safety_pauses (

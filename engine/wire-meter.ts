@@ -128,7 +128,43 @@ let installed = false;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const MAX_RPC_PARSE_BYTES = 65_536;
-const pendingResponseMeasurements = new Set<Promise<void>>();
+/**
+ * Bounded measurement bookkeeping (R20): a response whose caller never reads
+ * its body keeps its clone-drain promise pending forever. Cap the tracked set
+ * and the bytes drained per response so the meter can never grow memory
+ * without bound; untracked responses simply go unmeasured (fail-open).
+ */
+const MAX_PENDING_RESPONSE_MEASUREMENTS = 256;
+const MAX_MEASURED_RESPONSE_BYTES = 8 * 1024 * 1024;
+interface PendingResponseMeasurement {
+  /** Settles when the clone drain finishes or is aborted. */
+  promise: Promise<void>;
+  /** Cancel the clone drain (settlement timeout). */
+  readonly abort: () => void;
+}
+const pendingResponseMeasurements = new Set<PendingResponseMeasurement>();
+
+/**
+ * Reserve capacity BEFORE cloning/draining a response. Starting
+ * `countResponseStream` first and only then declining to track it would leave
+ * an untracked clone still draining up to 8 MiB and tee-buffering the caller's
+ * unread body — active work and buffering would stay unbounded. The
+ * reservation is released when the drain settles or is aborted.
+ */
+function trackPendingMeasurement(start: (signal: AbortSignal) => Promise<void>): void {
+  if (pendingResponseMeasurements.size >= MAX_PENDING_RESPONSE_MEASUREMENTS) return;
+  const controller = new AbortController();
+  const entry: PendingResponseMeasurement = {
+    promise: Promise.resolve(),
+    abort: () => controller.abort(),
+  };
+  pendingResponseMeasurements.add(entry);
+  entry.promise = start(controller.signal)
+    .catch(() => undefined)
+    .finally(() => {
+      pendingResponseMeasurements.delete(entry);
+    });
+}
 
 /**
  * Realistic default HTTP request-line + Bun default headers overhead in bytes
@@ -376,31 +412,61 @@ function isBodylessResponse(method: string, response: Response): boolean {
   );
 }
 
-async function countResponseStream(meta: RequestMeta, response: Response): Promise<void> {
-  if (isBodylessResponse(meta.method, response)) return;
+async function drainMeasuredReader(
+  meta: RequestMeta,
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal,
+  wireFromDecoded: boolean,
+): Promise<void> {
+  let measuredDecoded = 0;
+  while (true) {
+    const next = await reader.read();
+    if (next.done || signal.aborted) return;
+    const decoded = next.value.byteLength;
+    measuredDecoded += decoded;
+    recordResponse(meta.target, wireFromDecoded ? decoded : 0, decoded);
+    if (measuredDecoded >= MAX_MEASURED_RESPONSE_BYTES) {
+      // Lazy drain cap: stop teeing a body nobody asked us to measure. Do NOT
+      // await the clone's cancel: on a large unread response it can stay
+      // pending until the caller consumes/cancels the original, which would
+      // pin this reservation (256 of those stop all response measurement).
+      // Initiate the cancel and let the drain settle now.
+      void reader.cancel().catch(() => undefined);
+      return;
+    }
+  }
+}
+
+async function countResponseStream(
+  meta: RequestMeta,
+  response: Response,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted || isBodylessResponse(meta.method, response)) return;
   const reader = response.clone().body?.getReader();
   if (reader === undefined) return;
+  const abortDrain = (): void => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal.addEventListener("abort", abortDrain, { once: true });
   const encodedLength = compressedContentLength(response);
   if (encodedLength !== null) {
     recordResponse(meta.target, encodedLength, 0);
   }
-  const wireFromDecoded = encodedLength === null;
   try {
-    while (true) {
-      const next = await reader.read();
-      if (next.done) return;
-      const decoded = next.value.byteLength;
-      recordResponse(meta.target, wireFromDecoded ? decoded : 0, decoded);
-    }
+    await drainMeasuredReader(meta, reader, signal, encodedLength === null);
   } finally {
-    reader.releaseLock();
+    signal.removeEventListener("abort", abortDrain);
+    try {
+      reader.releaseLock();
+    } catch {
+      // A concurrent cancel already released the lock.
+    }
   }
 }
 
 function trackResponseBody(meta: RequestMeta, response: Response): void {
-  const measurement = countResponseStream(meta, response).catch(() => undefined);
-  pendingResponseMeasurements.add(measurement);
-  void measurement.then(() => pendingResponseMeasurements.delete(measurement));
+  trackPendingMeasurement((signal) => countResponseStream(meta, response, signal));
 }
 
 function encodingsFor(header: string | null): ReadonlyArray<string> | null {
@@ -483,8 +549,14 @@ function trackStreamCompletion(stream: ReadableStream<Uint8Array>): ReadableStre
   const measurement = new Promise<void>((resolve) => {
     markDone = resolve;
   });
-  pendingResponseMeasurements.add(measurement);
-  void measurement.then(() => pendingResponseMeasurements.delete(measurement));
+  trackPendingMeasurement((signal) =>
+    Promise.race([
+      measurement,
+      new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      }),
+    ]),
+  );
   const done = (): void => {
     markDone?.();
     markDone = undefined;
@@ -652,18 +724,27 @@ export function recordWebSocketBytes(
   }
 }
 
+/** Number of response drains still being tracked (test/ops observability). */
+export function pendingResponseMeasurementCount(): number {
+  return pendingResponseMeasurements.size;
+}
+
 /** Wait briefly for streamed response counts before a cycle snapshot. */
 export async function settleWireMeterResponses(maxWaitMs = 500): Promise<void> {
   const pending = [...pendingResponseMeasurements];
   if (pending.length === 0) return;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
-    Promise.allSettled(pending).then(() => undefined),
+    Promise.allSettled(pending.map((measurement) => measurement.promise)).then(() => undefined),
     new Promise<void>((resolve) => {
       timeout = setTimeout(resolve, maxWaitMs);
     }),
   ]);
   if (timeout !== undefined) clearTimeout(timeout);
+  // A timed-out measurement is best-effort: ABORT its clone drain so the
+  // reservation is released by the drain itself. Dropping the entry without
+  // stopping the drain would let repeated slow responses exceed the cap.
+  for (const measurement of pending) measurement.abort();
 }
 
 /**

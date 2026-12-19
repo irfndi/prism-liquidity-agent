@@ -247,8 +247,8 @@ not set through `.env`.
 ### Embeddings and memory recall
 
 Memory uses deterministic 384-dimensional hash vectors. They are stable and
-local, but similarity is not semantically meaningful. `EMBEDDINGS_BACKEND=onnx`
-is a retired setting: it logs a warning and still uses hash vectors.
+local, but similarity is not semantically meaningful. The retired
+`EMBEDDINGS_BACKEND` setting is no longer read; hash vectors are always used.
 
 ## Next Steps
 

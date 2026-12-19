@@ -1,7 +1,18 @@
 # Multi-venue expansion ADR (2026-12-15)
 
-**Status:** Proposed — assessment and design only. No live execution, config,
-threshold, dependency, or runtime behavior changes ship with this PR.
+**Status:** Partially implemented — read-only Raydium market data + paper-only
+Raydium CLMM / Orca Whirlpool lanes shipped; live venue execution remains
+DISABLED (`RAYDIUM_LIVE_ENABLED=false`, nothing wired into the scan loop). The
+assessment below is the design record; the current implementation is:
+`engine/raydium-market-service.ts` (read-only provider, `prism raydium`),
+`engine/raydium-paper-service.ts` (+ `raydium_paper_positions`, `prism
+raydium-paper`), `engine/orca-market-service.ts` + `engine/orca-paper-service.ts`
+(+ `orca_paper_positions`), and the fail-closed live seam in
+`engine/venue-execution.ts` / `engine/raydium-clmm-live.ts` (formal coverage:
+`native/tla/RaydiumPaper.tla`, `native/tla/OrcaPaper.tla`,
+`native/tla/RaydiumLive.tla`). See `docs/raydium-market-data.md`,
+`docs/raydium-paper-lane.md`, `docs/orca-paper-lane.md`, and
+`docs/raydium-live-clmm.md`. Meteora DLMM remains the only traded venue.
 
 **Baseline:** `main` v0.4.8 (`ebd17b5`).
 

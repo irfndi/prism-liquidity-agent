@@ -10,12 +10,7 @@ import {
   checkNativeBindings,
   checkSystemOne,
 } from "../cli/doctor.js";
-import {
-  ConfigLive,
-  ConfigService,
-  clearConfigWarnings,
-  configWarnings,
-} from "../engine/config-service.js";
+import { ConfigLive, ConfigService, clearConfigWarnings } from "../engine/config-service.js";
 
 const unavailableVecDependencies = {
   loadVec: () => {
@@ -220,24 +215,28 @@ describe("doctor native-bindings check", () => {
 });
 
 describe("doctor config warnings", () => {
-  it("surfaces an invalid AGENT_PROPOSAL_MODE fallback as an explicit WARN", async () => {
+  it("fails fast on removed AGENT_PROPOSAL_MODE values with an actionable error", async () => {
     clearConfigWarnings();
     vi.stubEnv("AGENT_PROPOSAL_MODE", "veto");
     try {
-      await Effect.runPromise(
-        Effect.provide(
-          Effect.gen(function* () {
-            return yield* ConfigService;
-          }),
-          ConfigLive,
-        ),
-      );
-      const checkResult = checkConfigWarnings(configWarnings);
-      expect(checkResult.name).toBe("config-warnings");
-      expect(checkResult.status).toBe("warn");
-      expect(checkResult.message).toContain("AGENT_PROPOSAL_MODE");
-      expect(checkResult.message).toContain("veto");
-      expect(checkResult.message).toContain("autonomous");
+      let failure = "";
+      try {
+        await Effect.runPromise(
+          Effect.provide(
+            Effect.gen(function* () {
+              return yield* ConfigService;
+            }),
+            ConfigLive,
+          ),
+        );
+      } catch (error) {
+        failure = error instanceof Error ? error.message : String(error);
+      }
+      // The v0.8.0 cut: no silent fallback to autonomous. The message points
+      // at the two supported modes and the migration command.
+      expect(failure).toContain("removed in v0.8.0");
+      expect(failure).toContain("supervised");
+      expect(failure).toContain("prism config migrate");
     } finally {
       vi.unstubAllEnvs();
       clearConfigWarnings();

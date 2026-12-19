@@ -9,6 +9,7 @@ import {
   DEFAULT_HTTP_REQUEST_OVERHEAD_BYTES,
   installWireMeter,
   meteredFetch,
+  pendingResponseMeasurementCount,
   recordWebSocketBytes,
   recordWireCacheHit,
   settleWireMeterResponses,
@@ -80,6 +81,77 @@ function headersByteLength(headers: Record<string, string>): number {
     0,
   );
 }
+
+describe("wire meter pending-response cap", () => {
+  it("reserves a slot before cloning, so the 257th body is never pulled", async () => {
+    const pulls = new Map<number, number>();
+    let requestIndex = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        const index = requestIndex++;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(1));
+          },
+          pull() {
+            pulls.set(index, (pulls.get(index) ?? 0) + 1);
+            // Never completes: every accepted measurement stays pending.
+            return new Promise<void>(() => undefined);
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }),
+    );
+
+    for (let index = 0; index < 257; index += 1) {
+      await meteredFetch(`https://rpc.example.com/${index}`);
+    }
+
+    // The first 256 responses were cloned + drained; the 257th was skipped
+    // BEFORE creating a clone, so its body was never pulled.
+    expect(pulls.get(0) ?? 0).toBeGreaterThan(0);
+    expect(pulls.get(256) ?? 0).toBe(0);
+
+    // Settlement aborts the outstanding clone drains, releasing reservations
+    // instead of merely dropping the promises from the pending set.
+    await settleWireMeterResponses(5);
+    expect(pulls.size).toBe(256);
+  });
+
+  it("stops an oversized drain without awaiting a pending clone cancel", async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        if (pulled <= 9) controller.enqueue(chunk);
+        else controller.close();
+      },
+      cancel() {
+        // The tee's clone cancel stays pending until the caller consumes or
+        // cancels the original response — mirroring a large unread body.
+        return new Promise<void>(() => undefined);
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body, { status: 200 })),
+    );
+
+    await meteredFetch("https://api.example.com/oversized");
+    const deadline = Date.now() + 5_000;
+    while (pendingResponseMeasurementCount() > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    // The 8 MiB cap releases the reservation immediately instead of awaiting a
+    // clone cancel that cannot settle until the caller reads its own branch.
+    expect(pendingResponseMeasurementCount()).toBe(0);
+    const stats = snapshotAndResetWireBytes().byKey["api.example.com|GET|/oversized"];
+    expect(stats?.decodedResponseBytes).toBe(8 * 1024 * 1024);
+  });
+});
 
 describe("wire meter", () => {
   it("counts JSON-RPC request/response bytes under the rpc method key", async () => {

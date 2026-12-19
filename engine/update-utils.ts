@@ -187,9 +187,23 @@ export function fetchGitHubRelease(
       parseNextLink(response.headers.get("link")),
       token,
     );
-    const filtered = channel === "beta" ? allReleases.filter((r) => r.prerelease) : allReleases;
+    const filtered =
+      channel === "beta"
+        ? allReleases.filter((r) => r.prerelease && isBetaReleaseTag(r.tag_name))
+        : allReleases;
     return yield* requireValidRelease(filtered[0] ?? null, url);
   });
+}
+
+/**
+ * Beta channel = prerelease tags carrying the `-beta` suffix (`vX.Y.Z-beta.N`).
+ * The GitHub `prerelease` flag alone also admits `-dev`/`-rc` builds — every
+ * non-stable channel publishes as a prerelease so `releases/latest` stays
+ * stable — and the installer's channel filter (`grep -- "-${CHANNEL}"`)
+ * deliberately keeps them apart.
+ */
+export function isBetaReleaseTag(tagName: string): boolean {
+  return /-beta(?:[.-]|$)/i.test(tagName);
 }
 
 /** Follow GitHub's Link-header pagination up to 3 pages total, collecting
@@ -287,6 +301,42 @@ function findSha256Asset(
   );
 }
 
+function findSignatureAsset(
+  assets: GitHubRelease["assets"],
+  tarballAsset: ReleaseAsset | undefined,
+): ReleaseAsset | undefined {
+  // Signatures are per-artifact: pair the SOURCE tarball's `.asc` explicitly.
+  // Taking the first `.asc` could hand the source-install path the signature of
+  // a platform bundle (or vice versa) — verification then fails on a valid
+  // release, or a weaker artifact gets treated as the signed one.
+  const tarballName = tarballAsset?.name;
+  if (tarballName !== undefined) {
+    const expected = `${tarballName}.asc`;
+    return assets.find((a) => a.name === expected);
+  }
+  return assets.find(
+    (a) =>
+      a.name.endsWith(".asc") &&
+      a.name !== "release-pubkey.asc" &&
+      !/(linux|darwin|windows)-(x64|arm64)/.test(a.name),
+  );
+}
+
+/**
+ * Minimum CLI version for a GitHub release. The canary/stable channel manifest
+ * carries `min_cli_version`; GitHub release notes are the only equivalent
+ * carrier, so accept an explicit marker line and otherwise derive a
+ * conservative major-version floor from the tag (never the old hardcoded
+ * "1.0.0", which made every 0.x release claim an impossible minimum).
+ */
+export function deriveMinCliVersion(release: Pick<GitHubRelease, "tag_name" | "body">): string {
+  const marked = /min[-_ ]?cli[-_ ]?version\s*[:=]\s*v?(\d+\.\d+\.\d+)/i.exec(release.body ?? "");
+  if (marked?.[1] !== undefined) return marked[1];
+  const tag = release.tag_name.replace(/^v/, "");
+  const major = /^(\d+)\.\d+\.\d+/.exec(tag)?.[1];
+  return major !== undefined ? `${major}.0.0` : "";
+}
+
 export function githubReleaseToInfo(
   release: GitHubRelease,
   channel: "stable" | "beta" | "dev" | "canary",
@@ -295,7 +345,7 @@ export function githubReleaseToInfo(
   const bundleVersion = release.tag_name.replace(/^v/, "");
   const tarballAsset = findTarballAsset(release.assets);
   const sha256Asset = findSha256Asset(release.assets, tarballAsset);
-  const sigAsset = release.assets.find((a) => a.name.endsWith(".asc"));
+  const sigAsset = findSignatureAsset(release.assets, tarballAsset);
   const bundleAsset = findBundleAsset(release.assets, bundleVersion, platformKey);
   const bundleSha256Asset = findBundleSha256Asset(release.assets, bundleVersion, platformKey);
 
@@ -306,7 +356,7 @@ export function githubReleaseToInfo(
     sha256Url: assetUrl(sha256Asset),
     signatureUrl: assetUrl(sigAsset),
     publishedAt: release.published_at,
-    minCliVersion: "1.0.0",
+    minCliVersion: deriveMinCliVersion(release),
     bundleUrl: assetUrl(bundleAsset),
     bundleSha256Url: assetUrl(bundleSha256Asset),
     commit: "",

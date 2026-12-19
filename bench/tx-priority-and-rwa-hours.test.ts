@@ -23,7 +23,14 @@ import {
   DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
   JITO_DONTFRONT_PUBKEY,
 } from "../engine/tx-priority.js";
-import { evaluateRwaMarketHoursGate, isUsEquityMarketOpen } from "../engine/market-hours.js";
+import {
+  evaluateRwaMarketHoursGate,
+  isNyseEarlyClose,
+  isNyseMarketHoliday,
+  isUsEquityMarketOpen,
+  nyseEarlyCloseKeysForYear,
+  nyseHolidayKeysForYear,
+} from "../engine/market-hours.js";
 import {
   applyConfigTomlLayer,
   configTomlPath,
@@ -342,6 +349,119 @@ describe("market-hours guard", () => {
     // Custom pre-close buffer.
     expect(isUsEquityMarketOpen(Date.UTC(2026, 0, 15, 20, 29), 30)).toBe(true); // 15:29 EST
     expect(isUsEquityMarketOpen(Date.UTC(2026, 0, 15, 20, 30), 30)).toBe(false); // 15:30 EST (30m buffer)
+  });
+
+  it("computes the NYSE full-day calendar algorithmically for arbitrary years", () => {
+    expect(nyseHolidayKeysForYear(2026)).toEqual([
+      "2026-01-01",
+      "2026-01-19",
+      "2026-02-16",
+      "2026-04-03",
+      "2026-05-25",
+      "2026-06-19",
+      "2026-07-03",
+      "2026-09-07",
+      "2026-11-26",
+      "2026-12-25",
+    ]);
+    expect(nyseHolidayKeysForYear(2027)).toEqual([
+      "2027-01-01",
+      "2027-01-18",
+      "2027-02-15",
+      "2027-03-26",
+      "2027-05-31",
+      "2027-06-18",
+      "2027-07-05",
+      "2027-09-06",
+      "2027-11-25",
+      "2027-12-24",
+    ]);
+    expect(nyseHolidayKeysForYear(2028)).toEqual([
+      "2028-01-17",
+      "2028-02-21",
+      "2028-04-14",
+      "2028-05-29",
+      "2028-06-19",
+      "2028-07-04",
+      "2028-09-04",
+      "2028-11-23",
+      "2028-12-25",
+    ]);
+    // Beyond the retired 2026-2028 table: observed weekend rules, Good Friday,
+    // and the Saturday New Year's Day exception all keep computing.
+    expect(nyseHolidayKeysForYear(2029)).toEqual([
+      "2029-01-01",
+      "2029-01-15",
+      "2029-02-19",
+      "2029-03-30",
+      "2029-05-28",
+      "2029-06-19",
+      "2029-07-04",
+      "2029-09-03",
+      "2029-11-22",
+      "2029-12-25",
+    ]);
+    // Jan 1 2033 is a Saturday: NYSE does NOT observe Friday 2032-12-31.
+    expect(nyseHolidayKeysForYear(2033)).not.toContain("2032-12-31");
+    expect(nyseHolidayKeysForYear(2033)).not.toContain("2033-01-01");
+    // Jan 1 2034 is a Sunday: observed Monday Jan 2.
+    expect(nyseHolidayKeysForYear(2034)).toContain("2034-01-02");
+    // Juneteenth became an NYSE holiday in 2022.
+    expect(nyseHolidayKeysForYear(2021)).not.toContain("2021-06-18");
+  });
+
+  it("keeps the algorithmic holiday predicate consistent at midday ET", () => {
+    for (const date of nyseHolidayKeysForYear(2026)) {
+      const [yearText, monthText, dayText] = date.split("-");
+      const middayUtc = Date.UTC(Number(yearText), Number(monthText) - 1, Number(dayText), 15, 0); // 10:00/11:00 ET
+      expect(isNyseMarketHoliday(middayUtc), date).toBe(true);
+      expect(isUsEquityMarketOpen(middayUtc), date).toBe(false);
+    }
+    // Unit-test the holiday predicate independently of the weekday guard.
+    expect(isNyseMarketHoliday(Date.UTC(2027, 11, 31, 15, 0))).toBe(false);
+    expect(isUsEquityMarketOpen(Date.UTC(2027, 11, 31, 15, 0))).toBe(true);
+    expect(isNyseMarketHoliday(Date.UTC(2026, 3, 3, 15, 0))).toBe(true); // Good Friday
+    expect(isNyseMarketHoliday(Date.UTC(2026, 3, 6, 15, 0))).toBe(false); // Easter Monday trades
+    // 2029-01-01 is the example from the review: a Monday NYSE closure.
+    expect(isNyseMarketHoliday(Date.UTC(2029, 0, 1, 15, 0))).toBe(true);
+    expect(isUsEquityMarketOpen(Date.UTC(2029, 0, 1, 15, 0))).toBe(false);
+    // A regular session around the holidays stays open.
+    expect(isUsEquityMarketOpen(Date.UTC(2026, 3, 2, 15, 0))).toBe(true); // Thu before Good Friday
+    expect(isUsEquityMarketOpen(Date.UTC(2027, 6, 6, 15, 0))).toBe(true); // Tue after observed July 4
+    expect(isUsEquityMarketOpen(Date.UTC(2028, 6, 5, 15, 0))).toBe(true); // Wed before July 4
+  });
+
+  it("computes NYSE 13:00 ET early closes algorithmically for arbitrary years", () => {
+    expect(nyseEarlyCloseKeysForYear(2026)).toEqual(["2026-11-27", "2026-12-24"]);
+    expect(nyseEarlyCloseKeysForYear(2027)).toEqual(["2027-11-26"]);
+    expect(nyseEarlyCloseKeysForYear(2028)).toEqual(["2028-07-03", "2028-11-24"]);
+    // 2029: July 3 (Jul 4 Tue), Black Friday, and Christmas Eve (Christmas Tue).
+    expect(nyseEarlyCloseKeysForYear(2029)).toEqual(["2029-07-03", "2029-11-23", "2029-12-24"]);
+    // 2032: Jul 4 is a Sunday (observed Monday) and Christmas is a Saturday, so
+    // Dec 24 is a FULL closure, never a half-day.
+    expect(nyseEarlyCloseKeysForYear(2032)).not.toContain("2032-07-03");
+    expect(nyseEarlyCloseKeysForYear(2032)).not.toContain("2032-12-24");
+    expect(nyseHolidayKeysForYear(2032)).toContain("2032-12-24");
+    expect(nyseEarlyCloseKeysForYear(2031)).toContain("2031-12-24");
+
+    for (const date of nyseEarlyCloseKeysForYear(2026)) {
+      const [yearText, monthText, dayText] = date.split("-");
+      const month = Number(monthText);
+      // 13:00 ET is UTC-5 in Nov/Dec and UTC-4 in July.
+      const utcHour = month === 7 ? 17 : 18;
+      const atClose = Date.UTC(Number(yearText), month - 1, Number(dayText), utcHour, 0);
+      expect(isNyseEarlyClose(atClose), date).toBe(true);
+      expect(isNyseMarketHoliday(atClose), date).toBe(false);
+      expect(isUsEquityMarketOpen(atClose, 0), date).toBe(false);
+      expect(isUsEquityMarketOpen(atClose - 60_000, 0), date).toBe(true); // 12:59 ET
+    }
+
+    // Default 15-minute buffer stops new exposure at 12:45 ET on a half-day.
+    expect(isUsEquityMarketOpen(Date.UTC(2026, 10, 27, 17, 44))).toBe(true); // 12:44 EST
+    expect(isUsEquityMarketOpen(Date.UTC(2026, 10, 27, 17, 45))).toBe(false); // 12:45 EST
+    // The same wall-clock time is still open on a regular Friday.
+    expect(isUsEquityMarketOpen(Date.UTC(2026, 10, 20, 19, 0))).toBe(true); // 14:00 EST
+    expect(isNyseEarlyClose(Date.UTC(2026, 10, 20, 19, 0))).toBe(false);
   });
 
   it("evaluates the pool gate inertly unless enabled and the pool holds an RWA mint", () => {

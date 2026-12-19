@@ -175,7 +175,7 @@ describe("BR28 shared GeckoTerminal pacer", () => {
 });
 
 describe("BR28 DLMM.createMultiple prefetch", () => {
-  it("prefetches in chunks of 40 and seeds the client cache (no per-pool create)", async () => {
+  it("prefetches at most the client-cache bound and falls back on demand beyond it", async () => {
     const addresses = Array.from({ length: 41 }, () => Keypair.generate().publicKey.toBase58());
     const batchChunks: Array<ReadonlyArray<string>> = [];
     const singleCreates: string[] = [];
@@ -197,10 +197,12 @@ describe("BR28 DLMM.createMultiple prefetch", () => {
         ]);
       }).pipe(Effect.provide(buildAdapterPrefetchLayer(createDlmm, createMultiple))),
     );
-    expect(batchChunks.map((chunk) => chunk.length)).toEqual([40, 1]);
+    // The LRU holds 32 clients; prefetching more would evict the ones it just
+    // warmed before the scan consumes them (an eviction cascade).
+    expect(batchChunks.map((chunk) => chunk.length)).toEqual([32]);
     expect(batchChunks[0]![0]).toBe(addresses[0]);
-    expect(batchChunks[1]![0]).toBe(addresses[40]);
-    expect(singleCreates).toEqual([]);
+    // Pool 41 was not prefetched, so the scan creates it on demand.
+    expect(singleCreates).toEqual([addresses[40]]);
     expect(scales[0]).toBeCloseTo(0.001);
     expect(scales[1]).toBeCloseTo(0.001);
   });
@@ -226,7 +228,7 @@ describe("BR28 DLMM.createMultiple prefetch", () => {
     expect(scale).toBeCloseTo(0.001);
   });
 
-  it("reloads a seeded DLMM client through createDlmm after TTL expiry", async () => {
+  it("serves decimals from immutable metadata after the full-client TTL expires", async () => {
     const pool = Keypair.generate().publicKey.toBase58();
     let singleCreates = 0;
     const createDlmm: DlmmCreate = async (_connection, publicKey) => {
@@ -253,7 +255,34 @@ describe("BR28 DLMM.createMultiple prefetch", () => {
     );
     expect(scales.first).toBeCloseTo(0.001);
     expect(scales.second).toBeCloseTo(0.001);
-    expect(singleCreates).toBe(1);
+    // The ~0.6 MB client is gone after TTL; ten decimals never change, so the
+    // bounded immutable-metadata cache answers without rebuilding it.
+    expect(singleCreates).toBe(0);
+  });
+
+  it("re-prefetches pools whose seeded client expired from the bounded LRU", async () => {
+    const pool = Keypair.generate().publicKey.toBase58();
+    let batchCalls = 0;
+    const createDlmm: DlmmCreate = async (_connection, publicKey) => fakeDlmmClient(publicKey);
+    const createMultiple: DlmmCreateMultiple = async (_connection, pubkeys) => {
+      batchCalls += 1;
+      return pubkeys.map((key) => fakeDlmmClient(key));
+    };
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        yield* adapter.prefetchDlmms!([pool]);
+        yield* Effect.sleep(30);
+        yield* adapter.prefetchDlmms!([pool]);
+      }).pipe(
+        Effect.provide(
+          buildAdapterPrefetchLayer(createDlmm, createMultiple, {
+            dlmmCacheTtlMs: 5,
+          }),
+        ),
+      ),
+    );
+    expect(batchCalls).toBe(2);
   });
 });
 

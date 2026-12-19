@@ -54,8 +54,14 @@ import {
   detectConfigVersion,
   CONFIG_VERSION_MARKER,
   isBreakingMigrationPath,
+  CAPITAL_TIER_VALUES,
+  CAPITAL_TIER_SIZING_KEYS,
+  capitalTierSizingValue,
+  resolveCapitalTier,
+  type CapitalTier,
   type ConfigMigrationStep,
 } from "../engine/config-service.js";
+import { suggestConfigKey } from "../engine/config/fields.js";
 
 /**
  * `prism config` — inspect and edit layered config.
@@ -83,37 +89,12 @@ export function isKnownConfigKey(key: string): boolean {
   return knownKeySet().has(key) || findDbConfigSpec(key) !== undefined;
 }
 
-function editDistance(a: string, b: string): number {
-  const rows = a.length + 1;
-  const cols = b.length + 1;
-  let prev = Array.from({ length: cols }, (_, j) => j);
-  for (let i = 1; i < rows; i++) {
-    const cur = [i];
-    for (let j = 1; j < cols; j++) {
-      cur.push(
-        Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)),
-      );
-    }
-    prev = cur;
-  }
-  return prev[b.length]!;
-}
-
 /** Nearest known key by edit distance (typo suggestion), or undefined when too far. */
 export function nearestKnownKey(
   key: string,
   candidates: ReadonlyArray<string> = [...knownKeySet()],
 ): string | undefined {
-  let best: string | undefined;
-  let bestDist = Number.POSITIVE_INFINITY;
-  for (const candidate of candidates) {
-    const d = editDistance(key, candidate);
-    if (d < bestDist) {
-      bestDist = d;
-      best = candidate;
-    }
-  }
-  return best !== undefined && bestDist <= 3 ? best : undefined;
+  return suggestConfigKey(key, candidates);
 }
 
 function unknownKey(envKey: string): void {
@@ -212,18 +193,139 @@ export interface ShowRow {
   readonly display: string | null;
   readonly known: boolean;
   readonly defaultValue: string | undefined;
+  /** Per-layer provenance (redacted) when `--sources`/JSON asks for it. */
+  readonly provenance?: ShowProvenance | undefined;
 }
 
-function showRowFor(key: string, layers: ConfigLayerMaps): ShowRow {
+export interface ShowProvenance {
+  readonly env: string | null;
+  readonly dotEnv: string | null;
+  readonly toml: string | null;
+  readonly db: string | null;
+  readonly tier: string | null;
+  readonly resolved: string;
+  readonly default: string | null;
+}
+
+const PROVENANCE_LAYER_NAMES = ["env", ".env", "config.toml", "db"] as const;
+
+function layerValueOrNull(
+  key: string,
+  raw: string | undefined,
+  isIntentionalEmpty: boolean,
+): string | null {
+  if (raw === undefined) return null;
+  if (raw === "" && !isIntentionalEmpty) return null;
+  return redactConfigValue(key, raw);
+}
+
+function parseCapitalTier(raw: string): CapitalTier {
+  return CAPITAL_TIER_VALUES.find((value) => value === raw) ?? "manual";
+}
+
+/**
+ * Empty string means "unset" for every key except the intentional-empty
+ * allowlist (matching the runtime loaders). Without this `config show` reports
+ * an empty env value while the engine actually uses the next layer (or the
+ * tier), so the command would lie about the running config.
+ */
+function normalizedLayerValue(key: string, value: string | null): string | null {
+  if (value === null) return null;
+  if (value === "" && !INTENTIONAL_EMPTY_KEYS.has(key)) return null;
+  return value;
+}
+
+function effectiveCapitalTier(layers: ConfigLayerMaps): Exclude<CapitalTier, "auto"> {
+  const raw =
+    normalizedLayerValue("CAPITAL_TIER", resolveConfigKeySource("CAPITAL_TIER", layers).value) ??
+    "manual";
+  const tier = parseCapitalTier(raw);
+  const paperTrading = (() => {
+    const value = normalizedLayerValue(
+      "PAPER_TRADING",
+      resolveConfigKeySource("PAPER_TRADING", layers).value,
+    );
+    return value === null ? true : (parseConfigBoolean(value) ?? true);
+  })();
+  const paperPortfolioUsd = (() => {
+    const value = normalizedLayerValue(
+      "PAPER_PORTFOLIO_USD",
+      resolveConfigKeySource("PAPER_PORTFOLIO_USD", layers).value,
+    );
+    // Number("") is 0, which would select `micro`; the runtime loader treats
+    // empty as unset and falls back to the documented $10,000 default.
+    if (value === null || value.trim() === "") return 10_000;
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) ? parsed : 10_000;
+  })();
+  return resolveCapitalTier(tier, paperTrading, paperPortfolioUsd);
+}
+
+function tierValueFor(
+  key: string,
+  resolvedValue: string | null,
+  tier: Exclude<CapitalTier, "auto">,
+): string | null {
+  if (normalizedLayerValue(key, resolvedValue) !== null) return null;
+  return capitalTierSizingValue(key, tier);
+}
+
+function provenanceFor(
+  key: string,
+  layers: ConfigLayerMaps,
+  tier: Exclude<CapitalTier, "auto">,
+): ShowProvenance {
+  const isIntentionalEmpty = INTENTIONAL_EMPTY_KEYS.has(key);
   const resolved = resolveConfigKeySource(key, layers);
+  const effectiveValue = normalizedLayerValue(key, resolved.value);
+  const tierValue = tierValueFor(key, resolved.value, tier);
   return {
+    env: layerValueOrNull(key, layers.rawEnv?.[key], isIntentionalEmpty),
+    dotEnv: layerValueOrNull(key, layers.dotEnv?.get(key), isIntentionalEmpty),
+    toml: layerValueOrNull(key, layers.toml?.get(key), isIntentionalEmpty),
+    db: layerValueOrNull(key, layers.db?.get(key), isIntentionalEmpty),
+    tier: tierValue === null ? null : redactConfigValue(key, tierValue),
+    resolved:
+      effectiveValue !== null
+        ? (resolved.source ?? "default")
+        : tierValue === null
+          ? "default"
+          : "tier",
+    default: configDefaultFor(key) ?? null,
+  };
+}
+
+function provenanceLayers(provenance: ShowProvenance): string[] {
+  const values = [provenance.env, provenance.dotEnv, provenance.toml, provenance.db];
+  const layers: string[] = PROVENANCE_LAYER_NAMES.filter((_, index) => values[index] !== null);
+  if (provenance.tier !== null) layers.push("tier");
+  return layers;
+}
+
+function showRowFor(
+  key: string,
+  layers: ConfigLayerMaps,
+  tier: Exclude<CapitalTier, "auto">,
+  includeProvenance = false,
+): ShowRow {
+  const resolved = resolveConfigKeySource(key, layers);
+  const effectiveValue = normalizedLayerValue(key, resolved.value);
+  const tierValue = tierValueFor(key, resolved.value, tier);
+  const row: ShowRow = {
     key,
-    source: resolved.source,
+    source:
+      effectiveValue !== null ? (resolved.source ?? null) : tierValue !== null ? "tier" : null,
     shadowed: resolved.shadowed,
-    display: resolved.value === null ? null : redactConfigValue(key, resolved.value),
+    display:
+      effectiveValue !== null
+        ? redactConfigValue(key, effectiveValue)
+        : tierValue !== null
+          ? redactConfigValue(key, tierValue)
+          : null,
     known: isKnownConfigKey(key),
     defaultValue: configDefaultFor(key),
   };
+  return includeProvenance ? { ...row, provenance: provenanceFor(key, layers, tier) } : row;
 }
 
 function buildShowRows(
@@ -233,9 +335,11 @@ function buildShowRows(
     db: ReadonlyMap<string, string>;
   },
   onlyKey?: string,
+  includeProvenance = false,
 ): ShowRow[] {
   const layers = layerMapsOf(built);
-  if (onlyKey) return [showRowFor(onlyKey, layers)];
+  const tier = effectiveCapitalTier(layers);
+  if (onlyKey) return [showRowFor(onlyKey, layers, tier, includeProvenance)];
   // Universe: every key set in any layer, seeded from the known registry
   // (KNOWN_CONFIG_KEYS ∩ layers, not just DB specs) plus unknown layer keys
   // (marked "not read by engine" so typos are visible instead of silent).
@@ -247,7 +351,13 @@ function buildShowRows(
   for (const key of KNOWN_CONFIG_KEYS) {
     if (PROCESS_ENV_AT_STARTUP[key] !== undefined) universe.add(key);
   }
-  return [...universe].sort().map((key) => showRowFor(key, layers));
+  // Tier-derived sizing is part of the running config even when no layer
+  // supplies it; include it so the full output matches `--key MAX_ENTRY_SIZE_USD`
+  // (explicit layer values still win in showRowFor).
+  if (tier !== "manual") {
+    for (const key of CAPITAL_TIER_SIZING_KEYS) universe.add(key);
+  }
+  return [...universe].sort().map((key) => showRowFor(key, layers, tier, includeProvenance));
 }
 
 function layerNumber(key: string, layers: ConfigLayerMaps, fallback: number): number {
@@ -327,27 +437,31 @@ interface ShowMeta {
 }
 
 function printShowJson(rows: ReadonlyArray<ShowRow>, meta: ShowMeta): void {
-  console.log(
-    JSON.stringify(
-      {
-        _meta: meta,
-        ...Object.fromEntries(
-          rows.map((r) => [
-            r.key,
-            {
-              value: r.display,
-              source: r.source,
-              shadowed: r.shadowed,
-              known: r.known,
-              default: r.defaultValue ?? null,
-            },
-          ]),
-        ),
-      },
-      null,
-      2,
-    ),
-  );
+  const entries = rows.map((r) => {
+    const entry = {
+      value: r.display,
+      source: r.source,
+      shadowed: r.shadowed,
+      known: r.known,
+      default: r.defaultValue ?? null,
+    };
+    const withProvenance =
+      r.provenance !== undefined ? Object.assign(entry, { provenance: r.provenance }) : entry;
+    const pair: readonly [string, typeof withProvenance] = [r.key, withProvenance];
+    return pair;
+  });
+  console.log(JSON.stringify({ _meta: meta, ...Object.fromEntries(entries) }, null, 2));
+}
+
+function showRowSuffix(row: ShowRow): string {
+  const shadow = row.shadowed.length > 0 ? ` [shadows: ${row.shadowed.join(", ")}]` : "";
+  const dflt = row.defaultValue !== undefined ? `  (default: ${row.defaultValue})` : "";
+  const unknown = row.known ? "" : "  — not read by engine";
+  const layers =
+    row.provenance !== undefined
+      ? `  [set in: ${provenanceLayers(row.provenance).join(", ") || "default"}]`
+      : "";
+  return `${dflt}${shadow}${layers}${unknown}`;
 }
 
 function printShowHuman(
@@ -368,25 +482,23 @@ function printShowHuman(
     return;
   }
   for (const r of rows) {
-    const shadow = r.shadowed.length > 0 ? ` [shadows: ${r.shadowed.join(", ")}]` : "";
-    const dflt = r.defaultValue !== undefined ? `  (default: ${r.defaultValue})` : "";
-    const unknown = r.known ? "" : "  — not read by engine";
     const sourceLabel = r.source ?? "default";
     const shown = r.display ?? r.defaultValue ?? "<default>";
-    console.log(`${r.key} = ${shown}  (from ${sourceLabel})${dflt}${shadow}${unknown}`);
+    console.log(`${r.key} = ${shown}  (from ${sourceLabel})${showRowSuffix(r)}`);
   }
 }
 
 const showCommand = new Command("show")
   .description("Show effective config across env/.env/config.toml/DB layers (secrets redacted)")
   .option("--json", "JSON output")
+  .option("--sources", "include per-layer provenance (env/.env/config.toml/DB/default)")
   .option("--key <KEY>", "only this key")
-  .action((opts: { json?: boolean; key?: string }) => {
+  .action((opts: { json?: boolean; sources?: boolean; key?: string }) => {
     Effect.runPromise(
       Effect.gen(function* () {
         const built = yield* buildLayerMaps();
         for (const w of built.tomlWarnings) console.error(`[config-toml] ${w}`);
-        const rows = buildShowRows(built, opts.key);
+        const rows = buildShowRows(built, opts.key, opts.sources === true);
         const warnings = [
           fallenAngelShowWarning(layerMapsOf(built)),
           entryCapShowWarning(layerMapsOf(built)),

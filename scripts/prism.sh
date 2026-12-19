@@ -95,4 +95,7 @@ if ! awk -v a="$BUN_VERSION_RAW" -v b="$MIN_BUN_VERSION" '
   exit 1
 fi
 
-exec "$BUN_BIN" "$PACKAGE_ROOT/cli/index.ts" ${1+"$@"}
+# --no-env-file: engine/load-env.ts is the ONLY .env loader, so the startup
+# env snapshot (and hot reload / `prism config show --sources`) can tell
+# systemd/shell env apart from .env values.
+exec "$BUN_BIN" --no-env-file "$PACKAGE_ROOT/cli/index.ts" ${1+"$@"}

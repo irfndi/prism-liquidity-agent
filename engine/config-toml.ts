@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseEnv } from "node:util";
 import { getPrismConfigDir } from "./paths.js";
 import { isSecretQueryParamName, redactRpcText, rpcUrlContainsSecret } from "./rpc-url.js";
+import { isSecretConfigKey } from "./config/fields.js";
 import type { JsonValue } from "./services.js";
 
 /**
@@ -62,6 +64,13 @@ const MAX_TOML_DEPTH = 8;
 export interface ConfigTomlLayer {
   readonly values: ReadonlyMap<string, string>;
   readonly warnings: ReadonlyArray<string>;
+  /**
+   * Non-null when the file itself could not be read or parsed. Flatten warnings
+   * (skipped leaves, duplicates) stay non-fatal, but a `parseError` means the
+   * layer is NOT "empty on purpose" — a reload must keep the last-known-good
+   * config instead of applying code defaults.
+   */
+  readonly parseError: string | null;
 }
 
 /** Migration-only alias: the legacy YAML readers return the same layer shape. */
@@ -178,7 +187,7 @@ export function flattenConfigToml(value: unknown): ConfigTomlLayer {
   // cast only picks the traversal domain type (Temporal/Date leaves are
   // warn-skipped at runtime, never trusted as JsonValue members).
   flattenInto(value as JsonValue, values, warnings, 0, "config.toml", true);
-  return { values, warnings };
+  return { values, warnings, parseError: null };
 }
 
 /**
@@ -191,18 +200,16 @@ export function flattenLegacyConfigYaml(value: unknown): ConfigTomlLayer {
   const warnings: string[] = [];
   // SAFETY: flattenInto re-validates every node by tag before use.
   flattenInto(value as JsonValue, values, warnings, 0, "config.yaml", false);
-  return { values, warnings };
+  return { values, warnings, parseError: null };
 }
 
-/** Parse TOML text (Bun.TOML) and flatten; parse failure = warning + empty. */
+/** Parse TOML text (Bun.TOML) and flatten; parse failure = parseError + warning. */
 export function parseConfigTomlText(text: string): ConfigTomlLayer {
   try {
     return flattenConfigToml(Bun.TOML.parse(text));
   } catch (err) {
-    return {
-      values: new Map(),
-      warnings: [`config.toml parse failed: ${err instanceof Error ? err.message : String(err)}`],
-    };
+    const message = `config.toml parse failed: ${err instanceof Error ? err.message : String(err)}`;
+    return { values: new Map(), warnings: [message], parseError: message };
   }
 }
 
@@ -212,10 +219,8 @@ export function parseLegacyConfigYamlText(text: string): ConfigTomlLayer {
     const parsed: unknown = Bun.YAML.parse(text);
     return flattenLegacyConfigYaml(parsed);
   } catch (err) {
-    return {
-      values: new Map(),
-      warnings: [`config.yaml parse failed: ${err instanceof Error ? err.message : String(err)}`],
-    };
+    const message = `config.yaml parse failed: ${err instanceof Error ? err.message : String(err)}`;
+    return { values: new Map(), warnings: [message], parseError: message };
   }
 }
 
@@ -227,45 +232,97 @@ export function configYamlPath(configDir: string = getPrismConfigDir()): string 
   return join(configDir, CONFIG_YAML_FILENAME);
 }
 
+/** A config-file read: absent, unreadable, or its text. */
+export type ConfigFileRead =
+  | { readonly kind: "absent" }
+  | { readonly kind: "unreadable"; readonly message: string }
+  | { readonly kind: "text"; readonly text: string };
+
+function isErrnoCode(err: Error, code: string): boolean {
+  return "code" in err && err.code === code;
+}
+
+/**
+ * Read a config file, distinguishing "absent" (ENOENT) from "unreadable"
+ * (EACCES/EISDIR/…). `existsSync` returns false when a parent directory lacks
+ * search permission even though the file exists, which would misreport an
+ * unreadable file as absent and let a reload silently drop its settings.
+ */
+export function readConfigFile(path: string): ConfigFileRead {
+  try {
+    return { kind: "text", text: readFileSync(path, "utf8") };
+  } catch (err) {
+    if (err instanceof Error && isErrnoCode(err, "ENOENT")) return { kind: "absent" };
+    return { kind: "unreadable", message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /** Load `<configDir>/config.toml` if present (fail-open empty layer otherwise). */
 export function loadConfigTomlValues(configDir: string = getPrismConfigDir()): ConfigTomlLayer {
-  const path = configTomlPath(configDir);
-  if (!existsSync(path)) return { values: new Map(), warnings: [] };
-  try {
-    return parseConfigTomlText(readFileSync(path, "utf8"));
-  } catch (err) {
-    return {
-      values: new Map(),
-      warnings: [`config.toml unreadable: ${err instanceof Error ? err.message : String(err)}`],
-    };
+  const read = readConfigFile(configTomlPath(configDir));
+  if (read.kind === "absent") return { values: new Map(), warnings: [], parseError: null };
+  if (read.kind === "unreadable") {
+    const message = `config.toml unreadable: ${read.message}`;
+    return { values: new Map(), warnings: [message], parseError: message };
   }
+  return parseConfigTomlText(read.text);
 }
 
 /** Load `<configDir>/config.yaml` if present; migration inventory only. */
 export function loadLegacyConfigYamlValues(
   configDir: string = getPrismConfigDir(),
 ): ConfigTomlLayer {
-  const path = configYamlPath(configDir);
-  if (!existsSync(path)) return { values: new Map(), warnings: [] };
-  try {
-    return parseLegacyConfigYamlText(readFileSync(path, "utf8"));
-  } catch (err) {
-    return {
-      values: new Map(),
-      warnings: [`config.yaml unreadable: ${err instanceof Error ? err.message : String(err)}`],
-    };
+  const read = readConfigFile(configYamlPath(configDir));
+  if (read.kind === "absent") return { values: new Map(), warnings: [], parseError: null };
+  if (read.kind === "unreadable") {
+    const message = `config.yaml unreadable: ${read.message}`;
+    return { values: new Map(), warnings: [message], parseError: message };
   }
+  return parseLegacyConfigYamlText(read.text);
 }
 
 /**
- * Env-only secret keys whose values are credential-bearing URLs. They are
- * refused from config.toml (and profiles/DB), redacted whole-value in CLI
- * output, and scrubbed from logs.
+ * Env-only secret keys whose values are credential-bearing URLs are refused
+ * from config.toml (and profiles/DB), redacted whole-value in CLI output, and
+ * scrubbed from logs by `isSecretConfigKey` in engine/config/fields.ts.
  */
-const SECRET_URL_KEYS: ReadonlySet<string> = new Set(["SOLANA_SEND_TX_RPC_URL"]);
-
 export function isEnvOnlyConfigTomlKey(key: string): boolean {
   return isSecretConfigKey(key) || isUrlConfigKey(key);
+}
+
+/**
+ * Apply the startup admission rules to a flattened TOML layer: env-only keys,
+ * credential-bearing values, and empty non-intentional values are refused.
+ * Returns the accepted leaves plus one warning per refusal, so the reload path
+ * can log them instead of copying ignored keys into the reload environment
+ * (an ignored `SOLANA_RPC_URL` would otherwise register as a restart-only
+ * change and block an unrelated tuning edit).
+ */
+export interface AdmittedConfigTomlLayer {
+  readonly values: ReadonlyMap<string, string>;
+  readonly warnings: ReadonlyArray<string>;
+}
+
+export function admitConfigTomlValues(
+  values: ReadonlyMap<string, string>,
+): AdmittedConfigTomlLayer {
+  const admitted = new Map<string, string>();
+  const warnings: string[] = [];
+  for (const [key, val] of values) {
+    if (isEnvOnlyConfigTomlKey(key)) {
+      warnings.push(`${key} is env-only (.env/process env) — ignored in config.toml`);
+      continue;
+    }
+    if (configValueContainsSecret(val)) {
+      warnings.push(
+        `${key} contains a secret-looking value — keep secrets in .env/process env; ignored in config.toml`,
+      );
+      continue;
+    }
+    if (val === "" && !INTENTIONAL_EMPTY_KEYS.has(key)) continue;
+    admitted.set(key, val);
+  }
+  return { values: admitted, warnings };
 }
 
 function applyValues(
@@ -273,21 +330,10 @@ function applyValues(
   env: Record<string, string | undefined>,
 ): string[] {
   const applied: string[] = [];
-  for (const [key, val] of values) {
-    if (isEnvOnlyConfigTomlKey(key)) {
-      console.warn(
-        `[config-toml] key ${key} is env-only (.env/process env) — ignored in config.toml`,
-      );
-      continue;
-    }
-    if (configValueContainsSecret(val)) {
-      console.warn(
-        `[config-toml] key ${key} contains a secret-looking value — keep secrets in .env/process env; ignored in config.toml`,
-      );
-      continue;
-    }
+  const admitted = admitConfigTomlValues(values);
+  for (const warning of admitted.warnings) console.warn(`[config-toml] ${warning}`);
+  for (const [key, val] of admitted.values) {
     const intentionalEmpty = INTENTIONAL_EMPTY_KEYS.has(key);
-    if (val === "" && !intentionalEmpty) continue;
     const envValue = env[key];
     if (envValue === undefined || (envValue === "" && !intentionalEmpty)) {
       env[key] = val;
@@ -366,17 +412,26 @@ export interface ConfigLayerMaps {
  * (process env > .env file > config.toml > DB). `shadowed` lists lower
  * layers that also define the key (their values lose) — the fd-truth
  * diagnostic: a key whose file value silently loses to systemd env.
+ *
+ * Empty-string = unset in every layer, matching the runtime loaders
+ * (`applyConfigTomlLayer`, db-config `applySingleDbOverride`), except
+ * INTENTIONAL_EMPTY_KEYS where "" is a real operator value. Filtering here is
+ * what makes `prism config show` report the layer the engine actually uses: an
+ * empty env var must not shadow a config.toml value and then normalize to the
+ * default/tier.
  */
 export function resolveConfigKeySource(key: string, layers: ConfigLayerMaps) {
   const present: Array<{ source: ConfigLayerSource; value: string }> = [];
+  const isSet = (value: string | undefined): value is string =>
+    value !== undefined && (value !== "" || INTENTIONAL_EMPTY_KEYS.has(key));
   const raw = layers.rawEnv?.[key];
-  if (raw !== undefined) present.push({ source: "env", value: raw });
+  if (isSet(raw)) present.push({ source: "env", value: raw });
   const dotEnv = layers.dotEnv?.get(key);
-  if (dotEnv !== undefined) present.push({ source: ".env", value: dotEnv });
+  if (isSet(dotEnv)) present.push({ source: ".env", value: dotEnv });
   const toml = layers.toml?.get(key);
-  if (toml !== undefined) present.push({ source: "config.toml", value: toml });
+  if (isSet(toml)) present.push({ source: "config.toml", value: toml });
   const db = layers.db?.get(key);
-  if (db !== undefined) present.push({ source: "db", value: db });
+  if (isSet(db)) present.push({ source: "db", value: db });
   const [first, ...rest] = present;
   if (first === undefined) return { source: null, value: null, shadowed: [] };
   return { source: first.source, value: first.value, shadowed: rest.map((p) => p.source) };
@@ -401,28 +456,44 @@ function parseDotEnvLine(line: string, out: Map<string, string>): void {
   out.set(m[1]!, stripQuotes(m[2] ?? ""));
 }
 
-/** Minimal .env parser for source attribution (and the no-`loadEnvFile` fallback in load-env). */
+/**
+ * `.env` parser for source attribution and hot reload. Uses the runtime's
+ * built-in `util.parseEnv` when available — the SAME parser `process.loadEnvFile`
+ * uses at startup — so quoted values, inline comments, `export` prefixes,
+ * escapes and duplicate keys resolve identically on both paths. Without it, a
+ * startup-valid line like `CONFIDENCE_THRESHOLD=0.9 # threshold` would reload
+ * as the literal text and numeric validation would fall back to `0.65`. The
+ * simple line parser is only the runtime-shortfall fallback.
+ */
 export function parseDotEnvText(text: string): Map<string, string> {
   const out = new Map<string, string>();
+  try {
+    // SAFETY: parseEnv is the runtime's .env parser; a missing implementation
+    // throws and falls through to the lenient parser below.
+    const parsed = parseEnv(text);
+    if (Object.prototype.toString.call(parsed) === "[object Object]") {
+      for (const [key, value] of Object.entries(parsed)) {
+        if (Object.prototype.toString.call(value) === "[object String]") {
+          // SAFETY: the tag check above establishes the runtime type.
+          out.set(key, value as string);
+        }
+      }
+      return out;
+    }
+  } catch {
+    // Malformed for the strict parser: fall through to the lenient one.
+  }
   for (const line of text.split("\n")) parseDotEnvLine(line, out);
   return out;
 }
 
-const SECRET_KEY_RE = /(?:^|_)(?:API|KEY|SECRET|TOKEN|PRIVATE|PASSWORD)$/i;
 const SECRET_URL_KEY_RE = /_URLS?$/i;
 const PATH_API_KEY_RE = /(api[-_]?key\s*\/)[^/?#\s"'<>]+/gi;
 const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/?#\s]*@)/g;
 const URL_USERINFO_DETECT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#\s]*@/;
 
-const EXPLICIT_SECRET_ENV_KEYS: ReadonlySet<string> = new Set([
-  "GEMINI_API_KEY",
-  "SYSTEMONE_API_KEY",
-]);
-
-export function isSecretConfigKey(key: string): boolean {
-  return EXPLICIT_SECRET_ENV_KEYS.has(key) || SECRET_KEY_RE.test(key) || SECRET_URL_KEYS.has(key);
-}
-
+/** Secret key classification is declarative (engine/config/fields.ts). */
+export { isSecretConfigKey };
 /** URL-bearing keys always belong in .env (they may carry API keys or userinfo). */
 export function isUrlConfigKey(key: string): boolean {
   return SECRET_URL_KEY_RE.test(key);

@@ -878,6 +878,44 @@ export function evolveThresholds(
   };
 }
 
+/** Lane ids in branch-dispatch precedence order (shared by the engine and the reload refresh). */
+export const LANE_IDS: ReadonlyArray<LaneId> = ["normal", "launch", "fallen-angel", "hot-window"];
+
+/** Threshold state split into the global value and its per-lane copies. */
+export interface LaneThresholdState {
+  readonly global: EvolvableThresholds;
+  readonly lanes: Readonly<Record<LaneId, EvolvableThresholds>>;
+}
+
+/** Which thresholds were loaded from the DB or moved by an evolution pass. */
+export interface ThresholdEvolutionOwnership {
+  readonly globalEvolved: boolean;
+  readonly evolvedLanes: ReadonlySet<LaneId>;
+}
+
+/**
+ * Rebase config-backed thresholds after an accepted hot reload (SIGHUP).
+ *
+ * The engine copies config thresholds into `evolvedThresholds`/`laneThresholds`
+ * at startup, and a reload swaps the `AppConfig` object in place — so without
+ * this the screener sees the new `VOLUME_AUTH_THRESHOLD`/`MIN_BIN_UTILIZATION`
+ * while `gatePoolQuality` keeps gating on the boot values. Values with
+ * evolution provenance (persisted rows or an evolution pass, tracked by
+ * `ownership`) keep their independently evolved value; everything else takes
+ * the reloaded config.
+ */
+export function refreshConfigBackedThresholds(
+  state: LaneThresholdState,
+  ownership: ThresholdEvolutionOwnership,
+  nextConfig: EvolvableThresholds,
+): LaneThresholdState {
+  const lanes: Record<LaneId, EvolvableThresholds> = { ...state.lanes };
+  for (const lane of LANE_IDS) {
+    if (!ownership.evolvedLanes.has(lane)) lanes[lane] = nextConfig;
+  }
+  return { global: ownership.globalEvolved ? state.global : nextConfig, lanes };
+}
+
 // ─── F4: OOR recovery prediction ──────────────────────────────────────────────
 
 /**

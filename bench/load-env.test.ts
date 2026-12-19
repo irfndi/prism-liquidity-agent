@@ -1,18 +1,15 @@
-/** Parity tests for the dotenv -> process.loadEnvFile replacement in engine/load-env.ts.
+/** Parity tests for the dotenv -> engine .env loader (engine/load-env.ts).
  *  Expected values were probed against dotenv 18 (default config) and Bun's loader:
  *  both agree on every case here (no ${VAR} expansion without dotenv-expand). */
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const PREFIX = "LOADENV_TEST_";
+const isRoot = process.getuid?.() === 0;
 
-let loadEnvFileQuiet: (
-  path: string,
-  env?: Record<string, string | undefined>,
-  load?: ((filePath: string) => void) | null,
-) => void;
+let loadEnvFileQuiet: (path: string, env?: Record<string, string | undefined>) => void;
 let dir: string;
 
 function writeEnv(content: string): string {
@@ -36,16 +33,33 @@ afterEach(() => {
   for (const key of Object.keys(process.env)) {
     if (key.startsWith(PREFIX)) delete process.env[key];
   }
+  delete process.env.STABLECOIN_MINTS;
   rmSync(dir, { recursive: true, force: true });
 });
 
-describe("loadEnvFileQuiet (process.loadEnvFile path)", () => {
-  it("loads simple keys and never overrides a preset env value", () => {
+describe("loadEnvFileQuiet (runtime .env parser)", () => {
+  it("loads simple keys and never overrides a preset non-empty env value", () => {
     process.env.LOADENV_TEST_SIMPLE = "preset";
     const path = writeEnv("LOADENV_TEST_SIMPLE=from-file\nLOADENV_TEST_OTHER=loaded\n");
     loadEnvFileQuiet(path);
     expect(process.env.LOADENV_TEST_SIMPLE).toBe("preset");
     expect(process.env.LOADENV_TEST_OTHER).toBe("loaded");
+  });
+
+  it("fills an ordinary empty process value from the file (empty = unset)", () => {
+    // The provenance resolver reports `.env` for this shape; the loader must
+    // agree instead of leaving "" in place.
+    process.env.LOADENV_TEST_EMPTY_PRESET = "";
+    const path = writeEnv("LOADENV_TEST_EMPTY_PRESET=from-file\n");
+    loadEnvFileQuiet(path);
+    expect(process.env.LOADENV_TEST_EMPTY_PRESET).toBe("from-file");
+  });
+
+  it("keeps an intentional-empty key empty instead of filling it", () => {
+    process.env.STABLECOIN_MINTS = "";
+    const path = writeEnv("STABLECOIN_MINTS=USDCmintFromFile\n");
+    loadEnvFileQuiet(path);
+    expect(process.env.STABLECOIN_MINTS).toBe("");
   });
 
   it("skips comments and blank lines", () => {
@@ -85,7 +99,7 @@ describe("loadEnvFileQuiet (process.loadEnvFile path)", () => {
     expect(process.env.LOADENV_TEST_SP).toBe("spaced");
   });
 
-  it("keeps empty values and empty quotes as empty strings", () => {
+  it("keeps empty file values and empty quotes as empty strings", () => {
     const path = writeEnv('LOADENV_TEST_EMPTY=\nLOADENV_TEST_Q=""\n');
     loadEnvFileQuiet(path);
     expect(process.env.LOADENV_TEST_EMPTY).toBe("");
@@ -123,26 +137,31 @@ describe("loadEnvFileQuiet (process.loadEnvFile path)", () => {
     expect(process.env.LOADENV_TEST_A).toBeUndefined();
   });
 
-  it("swallows loader errors (quiet parity)", () => {
+  it.skipIf(isRoot)("is a quiet no-op for an unreadable file", () => {
     const path = writeEnv("LOADENV_TEST_A=1\n");
-    expect(() =>
-      loadEnvFileQuiet(path, process.env, () => {
-        throw new Error("boom");
-      }),
-    ).not.toThrow();
-    expect(process.env.LOADENV_TEST_A).toBeUndefined();
+    chmodSync(path, 0o000);
+    try {
+      expect(() => loadEnvFileQuiet(path)).not.toThrow();
+      expect(process.env.LOADENV_TEST_A).toBeUndefined();
+    } finally {
+      chmodSync(path, 0o600);
+    }
   });
 });
 
-describe("loadEnvFileQuiet (fallback parser, load=null)", () => {
-  it("loads simple/quoted/export/empty keys without overriding preset values", () => {
-    const env = { LOADENV_TEST_PRESET: "keep" };
+describe("loadEnvFileQuiet (explicit env record)", () => {
+  it("fills unset and ordinary-empty keys without overriding real presets", () => {
+    const env = {
+      LOADENV_TEST_PRESET: "keep",
+      LOADENV_TEST_EMPTY_PRESET: "",
+    };
     const path = writeEnv(
-      'LOADENV_TEST_PRESET=replace?\nLOADENV_TEST_A=1\nexport LOADENV_TEST_B="two words"\nLOADENV_TEST_EMPTY=\n',
+      'LOADENV_TEST_PRESET=replace?\nLOADENV_TEST_EMPTY_PRESET=filled\nLOADENV_TEST_A=1\nexport LOADENV_TEST_B="two words"\nLOADENV_TEST_EMPTY=\n',
     );
-    loadEnvFileQuiet(path, env, null);
+    loadEnvFileQuiet(path, env);
     expect(env).toMatchObject({
       LOADENV_TEST_PRESET: "keep",
+      LOADENV_TEST_EMPTY_PRESET: "filled",
       LOADENV_TEST_A: "1",
       LOADENV_TEST_B: "two words",
       LOADENV_TEST_EMPTY: "",

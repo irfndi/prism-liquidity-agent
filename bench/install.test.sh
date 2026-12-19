@@ -134,6 +134,9 @@ EOF
 fixture_dir="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "${1:-}" = "--version" ]; then echo "1.5.0"; exit 0; fi
 if [ "${1:-}" = "-e" ]; then echo "11111111-1111-4111-8111-111111111111"; exit 0; fi
+# The generated wrapper execs `bun --no-env-file <bundle> ...`; consume the
+# flag before dispatch so the second bundle execution still fails in S12.
+if [ "${1:-}" = "--no-env-file" ]; then shift; fi
 case "${1:-}" in
   *.mjs)
     count_file="$fixture_dir/bundle-runs"

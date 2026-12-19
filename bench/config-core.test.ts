@@ -1,8 +1,13 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { Effect } from "effect";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { ConfigProvider, Effect, Layer } from "effect";
 import {
+  applyCapitalTierDefaults,
   ConfigService,
   ConfigLive,
+  reloadConfigSnapshot,
   KNOWN_CONFIG_KEYS,
   LEGACY_CONFIG_KEY_MAP,
   mapLegacyConfigValue,
@@ -14,6 +19,7 @@ import {
   parseConfigBoolean,
   parsePctList,
   normalizeHeliusUrl,
+  resolveCapitalTier,
   CURRENT_CONFIG_VERSION,
   MIN_AUTO_MIGRATE_VERSION,
   CONFIG_MIGRATION_STEPS,
@@ -21,7 +27,22 @@ import {
   detectConfigVersion,
   isBreakingMigrationPath,
 } from "../engine/config-service.js";
-import { applyConfigTomlLayer } from "../engine/config-toml.js";
+import {
+  applyConfigReload,
+  clearConfigReloadRequest,
+  planConfigReload,
+  reloadConfigAtCycleBoundary,
+  requestConfigReload,
+  resolveHotReloadEnv,
+} from "../engine/config/hot-reload.js";
+import { defaultAppConfig } from "./helpers.js";
+import {
+  applyConfigTomlLayer,
+  parseDotEnvText,
+  resolveConfigKeySource,
+} from "../engine/config-toml.js";
+import { RiskLiveFromConfig } from "../engine/risk-service.js";
+import { RiskService } from "../engine/services.js";
 import {
   DB_CONFIG_KEYS,
   dbConfigKey,
@@ -31,6 +52,8 @@ import {
 } from "../engine/db-config.js";
 import { asOwner } from "./helpers.js";
 import type { AppConfig } from "../engine/config-service.js";
+
+const isRoot = process.getuid?.() === 0;
 
 async function loadConfig() {
   return Effect.runPromise(
@@ -519,5 +542,311 @@ describe("config versioning + migration steps", () => {
     expect(isBreakingMigrationPath(1)).toBe(true);
     expect(isBreakingMigrationPath(2)).toBe(false);
     expect(isBreakingMigrationPath(99)).toBe(true);
+  });
+});
+
+describe("capital tier sizing (opt-in)", () => {
+  it("manual is the default and leaves sizing untouched", () => {
+    const cfg = defaultAppConfig({ capitalTier: "manual" });
+    expect(applyCapitalTierDefaults(cfg)).toBe(cfg);
+    expect(configDefaultFor("CAPITAL_TIER")).toBe("manual");
+  });
+
+  it("micro/standard/large fill conservative defaults only for unset keys", () => {
+    vi.stubEnv("MIN_ENTRY_SIZE_USD", "17");
+    const micro = applyCapitalTierDefaults(
+      defaultAppConfig({ capitalTier: "micro", minEntrySizeUsd: 17 }),
+    );
+    expect(micro.maxEntrySizeUsd).toBe(25);
+    expect(micro.entrySizeFloorUsd).toBe(5);
+    expect(micro.maxOpenPositions).toBe(5);
+    expect(micro.maxPositionsPerPool).toBe(1);
+    // Explicit env wins over the tier.
+    expect(micro.minEntrySizeUsd).toBe(17);
+
+    const standard = applyCapitalTierDefaults(defaultAppConfig({ capitalTier: "standard" }));
+    expect(standard.maxEntrySizeUsd).toBe(100);
+    const large = applyCapitalTierDefaults(defaultAppConfig({ capitalTier: "large" }));
+    expect(large.maxEntrySizeUsd).toBe(500);
+    expect(large.maxPositionsPerPool).toBe(2);
+  });
+
+  it("auto derives from the paper portfolio and falls back to standard live", () => {
+    expect(resolveCapitalTier("auto", true, 250)).toBe("micro");
+    expect(resolveCapitalTier("auto", true, 2_000)).toBe("standard");
+    expect(resolveCapitalTier("auto", true, 20_000)).toBe("large");
+    expect(resolveCapitalTier("auto", false, 20_000)).toBe("standard");
+    expect(resolveCapitalTier("manual", true, 250)).toBe("manual");
+  });
+});
+
+describe("SIGHUP hot-reload planning", () => {
+  it("applies only when every changed field is hot-reloadable", () => {
+    const current = defaultAppConfig({ confidenceThreshold: 0.65 });
+    const next = defaultAppConfig({ confidenceThreshold: 0.7 });
+    const plan = planConfigReload(current, next);
+    expect(plan.kind).toBe("apply");
+    if (plan.kind !== "apply") throw new Error("expected apply");
+    expect(plan.changed).toContain("confidenceThreshold");
+
+    applyConfigReload(current, next);
+    expect(current.confidenceThreshold).toBe(0.7);
+  });
+
+  it("rejects the whole reload when a restart-only field changed", () => {
+    const current = defaultAppConfig({ confidenceThreshold: 0.65, solanaRpcUrl: "https://a" });
+    const next = defaultAppConfig({ confidenceThreshold: 0.7, solanaRpcUrl: "https://b" });
+    const plan = planConfigReload(current, next);
+    expect(plan.kind).toBe("reject");
+    if (plan.kind !== "reject") throw new Error("expected reject");
+    expect(plan.restartOnly).toContain("solanaRpcUrl");
+    expect(plan.changed).toContain("confidenceThreshold");
+  });
+
+  it("no-ops when nothing changed", () => {
+    const cfg = defaultAppConfig();
+    expect(planConfigReload(cfg, defaultAppConfig()).kind).toBe("noop");
+  });
+
+  it("applies hot fields at the cycle boundary and preserves the rest", async () => {
+    const baseEnv = { ...process.env, CONFIG_HOT_RELOAD_ENABLED: "true" };
+    const current = await Effect.runPromise(
+      reloadConfigSnapshot.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
+        ),
+      ),
+    );
+    requestConfigReload();
+    await Effect.runPromise(
+      reloadConfigAtCycleBoundary(current, { ...baseEnv, CONFIDENCE_THRESHOLD: "0.7" }),
+    );
+    expect(current.confidenceThreshold).toBe(0.7);
+    expect(current.configHotReloadEnabled).toBe(true);
+  });
+
+  it("rolls back to last-known-good when the reloaded env is invalid", async () => {
+    const baseEnv = { ...process.env, CONFIG_HOT_RELOAD_ENABLED: "true" };
+    const current = await Effect.runPromise(
+      reloadConfigSnapshot.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
+        ),
+      ),
+    );
+    const before = current.confidenceThreshold;
+    requestConfigReload();
+    await Effect.runPromise(
+      reloadConfigAtCycleBoundary(current, { ...baseEnv, AGENT_PROPOSAL_MODE: "veto" }),
+    );
+    expect(current.confidenceThreshold).toBe(before);
+    expect(current.agentProposalMode).toBe("autonomous");
+  });
+
+  it("rejects invalid hot values instead of committing startup fallbacks", async () => {
+    const baseEnv = { ...process.env, CONFIG_HOT_RELOAD_ENABLED: "true" };
+    const current = await Effect.runPromise(
+      reloadConfigSnapshot.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
+        ),
+      ),
+    );
+    const before = current.confidenceThreshold;
+    requestConfigReload();
+    await Effect.runPromise(
+      reloadConfigAtCycleBoundary(current, { ...baseEnv, CONFIDENCE_THRESHOLD: "oops" }),
+    );
+    // The startup validator would have silently clamped to 0.65; a reload must
+    // reject the whole file instead of replacing the operator's value.
+    expect(current.confidenceThreshold).toBe(before);
+  });
+
+  it("preserves a sizing override added to the reload environment", async () => {
+    const baseEnv = {
+      ...process.env,
+      CONFIG_HOT_RELOAD_ENABLED: "true",
+      CAPITAL_TIER: "micro",
+      // Explicitly unset (undefined = absent) so the tier supplies the value.
+      MAX_ENTRY_SIZE_USD: undefined,
+    };
+    const current = await Effect.runPromise(
+      reloadConfigSnapshot.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
+        ),
+      ),
+    );
+    expect(current.maxEntrySizeUsd).toBe(25);
+    requestConfigReload();
+    await Effect.runPromise(
+      reloadConfigAtCycleBoundary(current, { ...baseEnv, MAX_ENTRY_SIZE_USD: "10" }),
+    );
+    // The new explicit value must beat the tier default the boot env supplied.
+    expect(current.maxEntrySizeUsd).toBe(10);
+  });
+
+  it("rejects a reload whose config.toml cannot be parsed", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-reload-toml-"));
+    const previous = process.env.PRISM_CONFIG_DIR;
+    process.env.PRISM_CONFIG_DIR = dir;
+    try {
+      fs.writeFileSync(path.join(dir, "config.toml"), "broken = [\n");
+      const resolved = resolveHotReloadEnv();
+      // Empty values would reload code defaults over every TOML override.
+      expect(resolved.error).toContain("config.toml");
+    } finally {
+      if (previous === undefined) delete process.env.PRISM_CONFIG_DIR;
+      else process.env.PRISM_CONFIG_DIR = previous;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("parses .env inline comments and quoted values like the startup loader", () => {
+    const parsed = parseDotEnvText('CONFIDENCE_THRESHOLD=0.9 # threshold\nNAME="a b"\n');
+    expect(parsed.get("CONFIDENCE_THRESHOLD")).toBe("0.9");
+    expect(parsed.get("NAME")).toBe("a b");
+  });
+
+  it("merges .env into ordinary empty process values before config.toml", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-reload-precedence-"));
+    const previous = process.env.PRISM_CONFIG_DIR;
+    process.env.PRISM_CONFIG_DIR = dir;
+    try {
+      fs.writeFileSync(
+        path.join(dir, ".env"),
+        "VOLUME_AUTH_THRESHOLD=0.7\nSTABLECOIN_MINTS=from-env-file\n",
+      );
+      fs.writeFileSync(
+        path.join(dir, "config.toml"),
+        'VOLUME_AUTH_THRESHOLD = 0.85\nSTABLECOIN_MINTS = "from-toml"\n',
+      );
+      const resolved = resolveHotReloadEnv({
+        ...process.env,
+        VOLUME_AUTH_THRESHOLD: "",
+        STABLECOIN_MINTS: "",
+      });
+      expect(resolved.error).toBeNull();
+      // Ordinary empty = unset: .env fills it and beats config.toml, matching
+      // what `prism config show` reports for the same layers.
+      expect(resolved.env.VOLUME_AUTH_THRESHOLD).toBe("0.7");
+      // Intentional-empty keys keep the operator's "" in every layer.
+      expect(resolved.env.STABLECOIN_MINTS).toBe("");
+      expect(
+        resolveConfigKeySource("VOLUME_AUTH_THRESHOLD", {
+          rawEnv: { VOLUME_AUTH_THRESHOLD: "" },
+          dotEnv: parseDotEnvText("VOLUME_AUTH_THRESHOLD=0.7\n"),
+          toml: new Map([["VOLUME_AUTH_THRESHOLD", "0.85"]]),
+        }).source,
+      ).toBe(".env");
+    } finally {
+      if (previous === undefined) delete process.env.PRISM_CONFIG_DIR;
+      else process.env.PRISM_CONFIG_DIR = previous;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(isRoot)("rejects a reload whose .env is unreadable (EACCES, not absent)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-reload-dotenv-"));
+    const previous = process.env.PRISM_CONFIG_DIR;
+    process.env.PRISM_CONFIG_DIR = dir;
+    try {
+      fs.writeFileSync(path.join(dir, ".env"), "VOLUME_AUTH_THRESHOLD=0.7\n");
+      fs.chmodSync(dir, 0o600);
+      try {
+        const resolved = resolveHotReloadEnv();
+        expect(resolved.error).toContain(".env");
+      } finally {
+        fs.chmodSync(dir, 0o700);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.PRISM_CONFIG_DIR;
+      else process.env.PRISM_CONFIG_DIR = previous;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("risk gates read the shared config object after a reload", async () => {
+    const config = defaultAppConfig({ confidenceThreshold: 0.9 });
+    const layer = Layer.provide(RiskLiveFromConfig, Layer.succeed(ConfigService, config));
+    const evaluate = () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const risk = yield* RiskService;
+          return risk.evaluate(
+            {
+              action: "ENTER",
+              poolAddress: "TestPool111111111111111111111111111111111111",
+              confidence: 0.8,
+              reasoning: "hot-reload consumer test",
+            },
+            {
+              openPositions: [],
+              portfolioValueUsd: 10_000,
+              recentPnlUsd: 0,
+              poolAddress: "TestPool111111111111111111111111111111111111",
+            },
+          );
+        }).pipe(Effect.provide(layer)),
+      );
+    expect((await evaluate()).approved).toBe(false);
+    Object.assign(config, { confidenceThreshold: 0.65 });
+    expect((await evaluate()).approved).toBe(true);
+  });
+
+  it("rejects a reload whose cross-field band is inverted", async () => {
+    const baseEnv = {
+      ...process.env,
+      CONFIG_HOT_RELOAD_ENABLED: "true",
+      FEE_DENSITY_LOW_PCT: "0.0002",
+      FEE_DENSITY_HIGH_PCT: "0.001",
+    };
+    const current = await Effect.runPromise(
+      reloadConfigSnapshot.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
+        ),
+      ),
+    );
+    const before = current.feeDensityLowPct;
+    requestConfigReload();
+    await Effect.runPromise(
+      reloadConfigAtCycleBoundary(current, {
+        ...baseEnv,
+        FEE_DENSITY_LOW_PCT: "0.002",
+        FEE_DENSITY_HIGH_PCT: "0.001",
+      }),
+    );
+    expect(current.feeDensityLowPct).toBe(before);
+  });
+
+  it("rejects a reload that changes restart-only identity fields", async () => {
+    const baseEnv = {
+      ...process.env,
+      CONFIG_HOT_RELOAD_ENABLED: "true",
+      SOLANA_RPC_URL: "https://rpc.one.example",
+    };
+    const current = await Effect.runPromise(
+      reloadConfigSnapshot.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
+        ),
+      ),
+    );
+    requestConfigReload();
+    await Effect.runPromise(
+      reloadConfigAtCycleBoundary(current, {
+        ...baseEnv,
+        SOLANA_RPC_URL: "https://rpc.two.example",
+      }),
+    );
+    expect(current.solanaRpcUrl).toBe("https://rpc.one.example");
+    clearConfigReloadRequest();
   });
 });

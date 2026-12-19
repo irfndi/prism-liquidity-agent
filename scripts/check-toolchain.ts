@@ -16,8 +16,9 @@
  *
  * Each check names the requirement and the fix. Exit 1 on any mismatch.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger } from "../engine/logger.js";
 import { coerceVersion, satisfiesRange } from "../engine/semver-utils.js";
@@ -105,22 +106,39 @@ for (const [component, name] of [
 // actually exposes: a stock Oxlint rejects the plugin or lists none of its
 // rules, so this is the difference between "pinned" and "active". The JSON
 // form is stable across platforms/TTYs; the human table is not.
-const oxlintRules = spawnSync(
-  process.execPath,
-  [join(root, "node_modules/oxlint/dist/cli.js"), "--rules", "--format", "json"],
-  { cwd: root, encoding: "utf8", timeout: 60_000 },
-);
 interface OxlintRuleRecord {
   readonly scope?: string;
   readonly value?: string;
 }
+// The rules JSON is ~300 KB. Capture it through a file descriptor instead of
+// spawnSync's stdout pipe: Bun's pipe capture can truncate the tail (~200 KB)
+// on the first invocation in a process, which silently makes every rule
+// vanish and fails this gate locally. A stock Oxlint still yields no
+// effecttsgo rules.
+const oxlintRulesPath = join(tmpdir(), `prism-oxlint-rules-${process.pid}-${Date.now()}.json`);
+const oxlintRulesFd = openSync(oxlintRulesPath, "w");
+const oxlintRules = spawnSync(
+  process.execPath,
+  [join(root, "node_modules/oxlint/dist/cli.js"), "--rules", "--format", "json"],
+  {
+    cwd: root,
+    stdio: ["ignore", oxlintRulesFd, "pipe"],
+    encoding: "utf8",
+    timeout: 60_000,
+  },
+);
+closeSync(oxlintRulesFd);
 let oxlintRuleRecords: ReadonlyArray<OxlintRuleRecord> | null = null;
 try {
   // SAFETY: oxlint --rules --format json emits a flat array of rule records;
   // only the optional scope/value strings are read below.
-  oxlintRuleRecords = JSON.parse(oxlintRules.stdout ?? "") as ReadonlyArray<OxlintRuleRecord>;
+  oxlintRuleRecords = JSON.parse(
+    readFileSync(oxlintRulesPath, "utf8"),
+  ) as ReadonlyArray<OxlintRuleRecord>;
 } catch {
   oxlintRuleRecords = null;
+} finally {
+  rmSync(oxlintRulesPath, { force: true });
 }
 const effectRules = (oxlintRuleRecords ?? []).filter((rule) => rule.scope === "effecttsgo");
 const hasConfiguredEffectRule = effectRules.some(
