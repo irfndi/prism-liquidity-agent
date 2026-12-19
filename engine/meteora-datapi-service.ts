@@ -366,6 +366,9 @@ export function enrichPoolWithDatapi(pool: PoolState, stats: MeteoraPoolStats): 
     // capture persists them (schema v30) and replay ticks restore them —
     // the generic binStep fee model overstates per-pool base fees ~4x.
     baseFeePct: stats.baseFeePct ?? null,
+    // Variable-fee component (R28) rides the enriched state next to the base
+    // fee so the dynamic-fee regime gate reads the same datapi print.
+    dynamicFeePct: stats.dynamicFeePct ?? null,
     feeYieldWindows: feeYieldWindowsFromStats(stats),
     // Token USD prices (#325): datapi wins; a null datapi price keeps any
     // price already on the pool (secondary enrichment upstream), else null.

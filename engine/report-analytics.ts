@@ -1,0 +1,366 @@
+import { Effect } from "effect";
+import type { DbApi } from "./services.js";
+import type { PositionRecord } from "./db-service.js";
+import type { PoolSnapshot } from "./types.js";
+import {
+  MARKOUT_HORIZONS,
+  summarizeMarkoutsByCohort,
+  type CohortMarkoutSummary,
+  type MarkoutRow,
+  type PriceObservation,
+} from "./markout.js";
+import {
+  METEORA_HISTORY_PROVENANCE,
+  computeCapitalTimeMetrics,
+  getMeteoraPortfolio,
+  getMeteoraPortfolioTotal,
+  type CapitalInterval,
+  type CapitalTimeMetrics,
+  type MeteoraHistoryClientOptions,
+  type MeteoraPortfolioPage,
+  type MeteoraPortfolioTotal,
+} from "./meteora-history-service.js";
+import {
+  renderDailyCalendarHeatmap,
+  renderPnlSparkline,
+  renderPositionRangeBar,
+  type DailyPnlRow,
+} from "./ascii-charts.js";
+
+/**
+ * Read-only profitability analytics for `prism report`, the MCP `prism_report`
+ * tool, and the portfolio CLI's optional charts section.
+ *
+ * Three independent blocks, each with explicit provenance:
+ *
+ * - markouts: post-entry (and sign-adjusted post-exit) price moves at
+ *   15m/1h/4h from stored pool snapshots, grouped by lane cohort. A horizon
+ *   with no snapshot at/after the target time is UNKNOWN, never interpolated.
+ * - capital-time: time-weighted deployed capital and return per capital-day
+ *   from CLOSED ledger rows (realized PnL only — unpriced rows are excluded,
+ *   so a partial history understates rather than fabricates).
+ * - charts: ASCII sparkline/heatmap for daily realized PnL plus a price-range
+ *   bar per open position (entry `E` vs current `C`).
+ *
+ * Meteora Data API history is GROSS LP PnL (`provenance:
+ * "meteora-datapi-gross"`) and is reported as a separate block that never
+ * merges into net realized PnL. Every DB read is fail-open (empty block) so
+ * the CLI/MCP surfaces never fail on a long-idle DB.
+ */
+
+/** Bounded reads: analytics is a report, not an unbounded table scan. */
+export const REPORT_MAX_CLOSED_POSITIONS = 200;
+export const REPORT_MAX_OPEN_POSITIONS = 100;
+export const REPORT_MAX_SNAPSHOT_POOLS = 40;
+export const REPORT_SNAPSHOT_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
+export const REPORT_SNAPSHOT_MAX_ROWS_PER_POOL = 2_000;
+
+export interface ReportMarkoutBlock {
+  readonly horizons: ReadonlyArray<{ readonly key: string; readonly horizonMs: number }>;
+  /** One summary per lane cohort (sorted); empty counts are honest zeros. */
+  readonly entryCohorts: ReadonlyArray<CohortMarkoutSummary>;
+  readonly exitCohorts: ReadonlyArray<CohortMarkoutSummary>;
+  readonly entryRows: number;
+  readonly exitRows: number;
+}
+
+export interface ReportChartsBlock {
+  /** Sparkline over the daily realized PnL series (chronological). */
+  readonly pnlSparkline: string;
+  /** Calendar heatmap (Monday-first ISO weeks), empty when no priced days. */
+  readonly dailyHeatmap: string;
+  /** `E`/`C` bar per open position. */
+  readonly positionRangeBars: ReadonlyArray<{
+    readonly poolAddress: string;
+    readonly poolName: string;
+    readonly bar: string;
+  }>;
+}
+
+export interface ReportMeteoraHistoryBlock {
+  readonly available: boolean;
+  readonly provenance: typeof METEORA_HISTORY_PROVENANCE;
+  readonly portfolioTotal: MeteoraPortfolioTotal | null;
+  readonly portfolio: MeteoraPortfolioPage | null;
+  readonly note: string;
+}
+
+export interface ReportAnalytics {
+  readonly generatedAtMs: number;
+  readonly markouts: ReportMarkoutBlock;
+  readonly capitalTime: CapitalTimeMetrics;
+  readonly charts: ReportChartsBlock;
+  readonly meteoraHistory: ReportMeteoraHistoryBlock;
+}
+
+export interface ReportAnalyticsInput {
+  readonly db: DbApi;
+  readonly nowMs?: number | undefined;
+  /** Wallet for the optional Meteora Data API gross-history block. */
+  readonly walletAddress?: string | null | undefined;
+  /** Include the keyless Data API history fetch (network); default false. */
+  readonly includeMeteoraHistory?: boolean | undefined;
+  readonly meteoraHistoryOptions?: MeteoraHistoryClientOptions | undefined;
+}
+
+interface SnapshotIndex {
+  readonly byPool: ReadonlyMap<string, ReadonlyArray<PoolSnapshot>>;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const METEORA_HISTORY_NOTE =
+  "gross LP/token-leg PnL from the Meteora Data API — NOT comparable to net realized PnL (no swap costs, settlement slippage, rent, or gas)";
+
+function finitePositive(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function cohortOf(positionMode: string | null | undefined): string {
+  return positionMode ?? "normal";
+}
+
+function observationsOf(
+  snapshots: ReadonlyArray<PoolSnapshot> | undefined,
+): ReadonlyArray<PriceObservation> {
+  if (snapshots === undefined) return [];
+  return snapshots
+    .map((snapshot) => ({ atMs: snapshot.timestamp, price: snapshot.currentPrice }))
+    .filter((observation) => Number.isFinite(observation.atMs) && observation.price > 0)
+    .sort((left, right) => left.atMs - right.atMs);
+}
+
+function markoutRowsFor(
+  positions: ReadonlyArray<PositionRecord>,
+  index: SnapshotIndex,
+  side: "entry" | "exit",
+): MarkoutRow[] {
+  const rows: MarkoutRow[] = [];
+  for (const position of positions) {
+    const reference =
+      side === "entry"
+        ? { atMs: position.timestamp, price: finitePositive(position.entryPriceUsd) }
+        : {
+            atMs: position.closedAt ?? position.paperExitedAt,
+            price: finitePositive(position.entryPriceUsd),
+          };
+    if (reference.atMs == null || reference.price == null) continue;
+    const observations = observationsOf(index.byPool.get(position.poolAddress));
+    if (observations.length === 0) continue;
+    rows.push({
+      cohort: cohortOf(position.positionMode),
+      atMs: reference.atMs,
+      price: reference.price,
+      side,
+      observations,
+    });
+  }
+  return rows;
+}
+
+function readClosedPositions(db: DbApi): Effect.Effect<ReadonlyArray<PositionRecord>, never> {
+  return db.getClosedPositions().pipe(
+    Effect.map((rows) =>
+      [...rows]
+        .sort((left, right) => {
+          const leftAt = left.closedAt ?? left.paperExitedAt ?? 0;
+          const rightAt = right.closedAt ?? right.paperExitedAt ?? 0;
+          return rightAt - leftAt;
+        })
+        .slice(0, REPORT_MAX_CLOSED_POSITIONS),
+    ),
+    Effect.catch(() => Effect.succeed<ReadonlyArray<PositionRecord>>([])),
+  );
+}
+
+function readOpenPositions(db: DbApi): Effect.Effect<ReadonlyArray<PositionRecord>, never> {
+  return db.getAllPositions().pipe(
+    Effect.map((rows) => [...rows].slice(0, REPORT_MAX_OPEN_POSITIONS)),
+    Effect.catch(() => Effect.succeed<ReadonlyArray<PositionRecord>>([])),
+  );
+}
+
+function readSnapshots(
+  db: DbApi,
+  pools: ReadonlyArray<string>,
+  startMs: number,
+  endMs: number,
+): Effect.Effect<SnapshotIndex, never> {
+  return Effect.gen(function* () {
+    const byPool = new Map<string, ReadonlyArray<PoolSnapshot>>();
+    for (const pool of pools) {
+      if (byPool.size >= REPORT_MAX_SNAPSHOT_POOLS) break;
+      const rows = yield* db
+        .getLightSnapshots(pool, startMs, endMs)
+        .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<PoolSnapshot>>([])));
+      byPool.set(pool, rows.slice(-REPORT_SNAPSHOT_MAX_ROWS_PER_POOL));
+    }
+    return { byPool };
+  });
+}
+
+function dailyPnlRows(
+  closed: ReadonlyArray<PositionRecord>,
+  days: number,
+  nowMs: number,
+): DailyPnlRow[] {
+  const startMs = nowMs - days * DAY_MS;
+  const totals = new Map<string, number>();
+  for (const position of closed) {
+    const closedAt = position.closedAt ?? position.paperExitedAt;
+    const pnl = position.realizedPnlUsd;
+    if (closedAt === null || closedAt < startMs) continue;
+    if (pnl === null || !Number.isFinite(pnl)) continue;
+    const day = new Date(closedAt).toISOString().slice(0, 10);
+    totals.set(day, (totals.get(day) ?? 0) + pnl);
+  }
+  return [...totals.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([date, pnlUsd]) => ({ date, pnlUsd }));
+}
+
+function capitalIntervals(closed: ReadonlyArray<PositionRecord>): CapitalInterval[] {
+  const intervals: CapitalInterval[] = [];
+  for (const position of closed) {
+    const closedAt = position.closedAt ?? position.paperExitedAt;
+    if (closedAt === null || !(position.depositedUsd > 0)) continue;
+    intervals.push({
+      depositedUsd: position.depositedUsd,
+      openedAtMs: position.timestamp,
+      closedAtMs: closedAt,
+      pnlUsd: position.realizedPnlUsd,
+      pnlSol: position.realizedPnlSol ?? null,
+      entrySolPriceUsd: position.entrySolPriceUsd ?? null,
+    });
+  }
+  return intervals;
+}
+
+/**
+ * Price of one bin from a snapshot's active price: bins step geometrically by
+ * `1 + binStep/1e4`. Used only to place the `E`/`C` markers on a range bar.
+ */
+export function binPriceFromSnapshot(
+  snapshot: Pick<PoolSnapshot, "currentPrice" | "activeBinId" | "binStep">,
+  binId: number,
+): number | null {
+  if (!Number.isFinite(snapshot.currentPrice) || snapshot.currentPrice <= 0) return null;
+  if (!Number.isFinite(snapshot.binStep) || snapshot.binStep <= 0) return null;
+  if (!Number.isInteger(snapshot.activeBinId) || !Number.isInteger(binId)) return null;
+  return (
+    snapshot.currentPrice * Math.pow(1 + snapshot.binStep / 10_000, binId - snapshot.activeBinId)
+  );
+}
+
+function positionRangeBars(
+  open: ReadonlyArray<PositionRecord>,
+  index: SnapshotIndex,
+): ReportChartsBlock["positionRangeBars"] {
+  const bars: Array<{ poolAddress: string; poolName: string; bar: string }> = [];
+  for (const position of open) {
+    const entryPrice = finitePositive(position.entryPriceUsd);
+    const latest = index.byPool.get(position.poolAddress)?.at(-1);
+    if (entryPrice === null || latest === undefined) continue;
+    const lowerPrice = binPriceFromSnapshot(latest, position.lowerBinId);
+    const upperPrice = binPriceFromSnapshot(latest, position.upperBinId);
+    if (lowerPrice === null || upperPrice === null) continue;
+    const bar = renderPositionRangeBar(
+      entryPrice,
+      latest.currentPrice,
+      Math.min(lowerPrice, upperPrice),
+      Math.max(lowerPrice, upperPrice),
+    );
+    if (bar.length === 0) continue;
+    bars.push({
+      poolAddress: position.poolAddress,
+      poolName: `${position.tokenXSymbol}/${position.tokenYSymbol}`,
+      bar,
+    });
+  }
+  return bars;
+}
+
+function emptyCharts(): ReportChartsBlock {
+  return { pnlSparkline: "", dailyHeatmap: "", positionRangeBars: [] };
+}
+
+const NO_METEORA_HISTORY: ReportMeteoraHistoryBlock = {
+  available: false,
+  provenance: METEORA_HISTORY_PROVENANCE,
+  portfolioTotal: null,
+  portfolio: null,
+  note: METEORA_HISTORY_NOTE,
+};
+
+function readMeteoraHistory(
+  walletAddress: string | null | undefined,
+  options: MeteoraHistoryClientOptions | undefined,
+  include: boolean,
+): Effect.Effect<ReportMeteoraHistoryBlock, never> {
+  const wallet = walletAddress?.trim() ?? "";
+  if (!include || wallet.length === 0) return Effect.succeed(NO_METEORA_HISTORY);
+  return Effect.gen(function* () {
+    const clientOptions = options ?? {};
+    const portfolioTotal = yield* Effect.promise(() =>
+      getMeteoraPortfolioTotal(wallet, clientOptions),
+    );
+    const portfolio = yield* Effect.promise(() => getMeteoraPortfolio(wallet, {}, clientOptions));
+    const block: ReportMeteoraHistoryBlock = {
+      available: portfolioTotal !== null || portfolio !== null,
+      provenance: METEORA_HISTORY_PROVENANCE,
+      portfolioTotal,
+      portfolio,
+      note: METEORA_HISTORY_NOTE,
+    };
+    return block;
+  }).pipe(Effect.catch(() => Effect.succeed(NO_METEORA_HISTORY)));
+}
+
+/**
+ * Build the analytics report. Every block degrades independently: a failed
+ * snapshot read yields empty charts/markouts, a failed closed-position read
+ * yields empty capital-time numbers, and the Data API block is skipped unless
+ * explicitly requested.
+ */
+export function buildReportAnalytics(
+  input: ReportAnalyticsInput,
+): Effect.Effect<ReportAnalytics, never> {
+  return Effect.gen(function* () {
+    const nowMs = input.nowMs ?? Date.now();
+    const closed = yield* readClosedPositions(input.db);
+    const open = yield* readOpenPositions(input.db);
+    const pools = [
+      ...new Set([...closed.map((p) => p.poolAddress), ...open.map((p) => p.poolAddress)]),
+    ].slice(0, REPORT_MAX_SNAPSHOT_POOLS);
+    const index = yield* readSnapshots(input.db, pools, nowMs - REPORT_SNAPSHOT_LOOKBACK_MS, nowMs);
+    const entryRows = markoutRowsFor(closed, index, "entry");
+    const exitRows = markoutRowsFor(closed, index, "exit");
+    const daily = dailyPnlRows(closed, 30, nowMs);
+    const meteoraHistory = yield* readMeteoraHistory(
+      input.walletAddress,
+      input.meteoraHistoryOptions,
+      input.includeMeteoraHistory === true,
+    );
+    return {
+      generatedAtMs: nowMs,
+      markouts: {
+        horizons: MARKOUT_HORIZONS.map((horizon) => ({
+          key: horizon.key,
+          horizonMs: horizon.horizonMs,
+        })),
+        entryCohorts: summarizeMarkoutsByCohort(entryRows),
+        exitCohorts: summarizeMarkoutsByCohort(exitRows),
+        entryRows: entryRows.length,
+        exitRows: exitRows.length,
+      },
+      capitalTime: computeCapitalTimeMetrics(capitalIntervals(closed), { nowMs }),
+      charts: {
+        ...emptyCharts(),
+        pnlSparkline: renderPnlSparkline(daily.map((row) => row.pnlUsd)),
+        dailyHeatmap: renderDailyCalendarHeatmap(daily),
+        positionRangeBars: positionRangeBars(open, index),
+      },
+      meteoraHistory,
+    };
+  });
+}

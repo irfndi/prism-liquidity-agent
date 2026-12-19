@@ -19,6 +19,7 @@ import {
 } from "../engine/token-metadata-cache.js";
 import { exitReasonTag as engineExitReasonTag } from "../engine/exit-reason.js";
 import { dailyRealizedPnl, type DailyPnlSummary } from "../engine/explorer-service.js";
+import { renderDailyCalendarHeatmap, renderPnlSparkline } from "../engine/ascii-charts.js";
 import {
   hedgeShadowMetaKey,
   parseHedgeShadowState,
@@ -1196,10 +1197,39 @@ export function formatDailyCalendar(
   return lines.join("\n");
 }
 
+/**
+ * Optional ASCII chart tail for `portfolio history --charts`: a PnL sparkline
+ * and a Monday-first daily heatmap over the same priced-close series the
+ * calendar uses (unpriced days are omitted, never rendered as $0).
+ */
+export function formatHistoryCharts(
+  positions: ReadonlyArray<PositionRecord>,
+  days = 90,
+  nowMs: number = Date.now(),
+): string {
+  const daily = dailyRealizedPnl(dailyClosesOf(positions), days, nowMs);
+  const rows = daily.series
+    .filter((day) => day.pnlUsd !== null)
+    .map((day) => ({ date: day.date, pnlUsd: day.pnlUsd ?? 0 }));
+  const lines = ["Charts"];
+  lines.push("-".repeat(40));
+  const sparkline = renderPnlSparkline(rows.map((row) => row.pnlUsd));
+  lines.push(`  PnL sparkline: ${sparkline.length > 0 ? sparkline : "n/a"}`);
+  const heatmap = renderDailyCalendarHeatmap(rows);
+  if (heatmap.length > 0) {
+    lines.push("  Daily heatmap:");
+    for (const row of heatmap.split("\n")) lines.push(`    ${row}`);
+  } else {
+    lines.push("  Daily heatmap: n/a");
+  }
+  return lines.join("\n");
+}
+
 function formatHistoryList(
   positions: ReadonlyArray<PositionRecord>,
   evidence: HistoryEvidenceContext = {},
   days = 90,
+  charts = false,
 ): string {
   if (positions.length === 0) {
     return "No exited positions.\n";
@@ -1217,6 +1247,7 @@ function formatHistoryList(
   lines.push("-".repeat(40));
   lines.push(...formatEvidenceTail(positions, evidence));
   lines.push(formatDailyCalendar(positions, days));
+  if (charts) lines.push(formatHistoryCharts(positions, days));
   lines.push("");
 
   return lines.join("\n");
@@ -1773,7 +1804,11 @@ portfolioCommand
     "Trailing window for the daily realized PnL calendar (default 90)",
     "90",
   )
-  .action(async function (this: Command, opts: { json?: boolean; days?: string }) {
+  .option("--charts", "Append ASCII PnL charts (sparkline + daily heatmap)")
+  .action(async function (
+    this: Command,
+    opts: { json?: boolean; days?: string; charts?: boolean },
+  ) {
     await runPortfolioAction(async () => {
       const allOpts = this.optsWithGlobals();
       const isJson = opts.json || allOpts.json;
@@ -1793,7 +1828,7 @@ portfolioCommand
             return;
           }
 
-          console.log(formatHistoryList(positions, evidence, days));
+          console.log(formatHistoryList(positions, evidence, days, opts.charts === true));
         }).pipe(Effect.provide(program)),
       );
     });

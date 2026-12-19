@@ -1029,6 +1029,49 @@ export interface AppConfig {
   readonly runnerRelistAboveEnabled?: boolean;
   /** Wash forensics master switch. */
   readonly launchWashForensicsEnabled?: boolean;
+  // ─── Profitability analytics + execution-quality gates (v0.8) ─────────────
+  /** Active-bin crowding ENTER gate. OFF by default; ENTER-only by contract. */
+  readonly binCrowdingEnabled?: boolean;
+  /** Block when the visit-weighted pro-rata share is below this (default 0.35). */
+  readonly binCrowdingMinWeightedShare?: number;
+  /** Block when the worst (most contested) in-range bin share is below this
+   *  (default 0.65). */
+  readonly binCrowdingMinWorstBinShare?: number;
+  /** Block when more than this many in-range bins are contested (default 4). */
+  readonly binCrowdingMaxContestedBins?: number;
+  /** Visit-decay scale for the crowding weights, in bins (default 10). */
+  readonly binCrowdingHorizonBins?: number;
+  /** Per-pool dynamic-fee regime (burst damper + fee death). OFF by default. */
+  readonly dynamicFeeRegimeEnabled?: boolean;
+  /** Self-percentile above which a dynamic-fee print is a burst (default 95). */
+  readonly feeBurstPercentile?: number;
+  /** Minimum print history before the burst damper engages (default 8). */
+  readonly feeBurstMinHistory?: number;
+  /** Dynamic-fee ratio below which an observation counts as fee-dead (0.05). */
+  readonly feeDeathRatioFloor?: number;
+  /** Consecutive fee-dead observations required for fee death (default 3). */
+  readonly feeDeathConfirmTicks?: number;
+  /** Pair-level sibling route-share / vampire ENTER guard. OFF by default. */
+  readonly siblingPoolGuardEnabled?: boolean;
+  /** Holder-cluster / thin-LP RugCheck screen after blacklist/freeze. OFF. */
+  readonly holderClusterScreeningEnabled?: boolean;
+  readonly holderClusterMaxTop10Pct?: number;
+  readonly holderClusterMaxInsiderPct?: number;
+  readonly holderClusterMaxSingleOwnerPct?: number;
+  readonly holderClusterMinLpProviders?: number;
+  readonly holderClusterTicketTvlPct?: number;
+  /** Lanes where unknown holder facts block ENTER (default: none). */
+  readonly holderClusterStrictLanes?: ReadonlyArray<string>;
+  /** Dynamic priority-fee estimator (RPC-derived, clamped). OFF by default. */
+  readonly dynamicPriorityFeeEnabled?: boolean;
+  /** Sign-once rebroadcast + authoritative final landing check. OFF by default. */
+  readonly txLandingRebroadcastEnabled?: boolean;
+  /** Runner entries choose an above-market single-sided-X sell ladder. OFF. */
+  readonly runnerSellLadderEnabled?: boolean;
+  /** Empty bins above the active bin before the first ask (default 1). */
+  readonly runnerSellLadderGapBins?: number;
+  /** Half-width of the runner ask band in bins (default 5). */
+  readonly runnerSellLadderHalfWidthBins?: number;
   readonly deployerBlacklistPath: string;
   readonly tokenBlacklistPath: string;
   readonly sqliteDbPath: string;
@@ -2073,6 +2116,19 @@ export function parsePctList(
     }
   }
   return values.length > 0 ? values : [...fallback];
+}
+
+/**
+ * Parse a comma-separated lane-name list (e.g. HOLDER_CLUSTER_STRICT_LANES).
+ * Blank entries are dropped; an empty list means "no strict lanes" (the
+ * default, fail-open posture).
+ */
+export function parseLaneList(raw: string): ReadonlyArray<string> {
+  const lanes = raw
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0);
+  return [...new Set(lanes)];
 }
 
 /** Prefer the operator's Helius key over the public Solana RPC when no explicit
@@ -4189,6 +4245,83 @@ const loadConfig = Effect.gen(function* () {
     false,
   );
 
+  // ─── Profitability analytics + execution-quality gates (v0.8) ─────────────
+  // Every gate is OFF by default: existing paper/live behavior is identical
+  // until an operator opts in.
+  const binCrowdingEnabled = yield* validatedBoolean("BIN_CROWDING_ENABLED", false);
+  const binCrowdingMinWeightedShare = yield* validatedNumber(
+    "BIN_CROWDING_MIN_WEIGHTED_SHARE",
+    0,
+    0.35,
+    1,
+  );
+  const binCrowdingMinWorstBinShare = yield* validatedNumber(
+    "BIN_CROWDING_MIN_WORST_BIN_SHARE",
+    0,
+    0.65,
+    1,
+  );
+  const binCrowdingMaxContestedBins = Math.floor(
+    yield* validatedNumber("BIN_CROWDING_MAX_CONTESTED_BINS", 0, 4, 200),
+  );
+  const binCrowdingHorizonBins = Math.floor(
+    yield* validatedNumber("BIN_CROWDING_HORIZON_BINS", 1, 10, 200),
+  );
+  const dynamicFeeRegimeEnabled = yield* validatedBoolean("DYNAMIC_FEE_REGIME_ENABLED", false);
+  const feeBurstPercentile = yield* validatedNumber("FEE_BURST_PERCENTILE", 50, 95, 100);
+  const feeBurstMinHistory = Math.floor(yield* validatedNumber("FEE_BURST_MIN_HISTORY", 2, 8, 64));
+  const feeDeathRatioFloor = yield* validatedNumber("FEE_DEATH_RATIO_FLOOR", 0, 0.05, 1);
+  const feeDeathConfirmTicks = Math.floor(
+    yield* validatedNumber("FEE_DEATH_CONFIRM_TICKS", 1, 3, 50),
+  );
+  const siblingPoolGuardEnabled = yield* validatedBoolean("SIBLING_POOL_GUARD_ENABLED", false);
+  const holderClusterScreeningEnabled = yield* validatedBoolean(
+    "HOLDER_CLUSTER_SCREENING_ENABLED",
+    false,
+  );
+  const holderClusterMaxTop10Pct = yield* validatedNumber(
+    "HOLDER_CLUSTER_MAX_TOP10_PCT",
+    0,
+    60,
+    100,
+  );
+  const holderClusterMaxInsiderPct = yield* validatedNumber(
+    "HOLDER_CLUSTER_MAX_INSIDER_PCT",
+    0,
+    20,
+    100,
+  );
+  const holderClusterMaxSingleOwnerPct = yield* validatedNumber(
+    "HOLDER_CLUSTER_MAX_SINGLE_OWNER_PCT",
+    0,
+    15,
+    100,
+  );
+  const holderClusterMinLpProviders = Math.floor(
+    yield* validatedNumber("HOLDER_CLUSTER_MIN_LP_PROVIDERS", 0, 8, 10_000),
+  );
+  const holderClusterTicketTvlPct = yield* validatedNumber(
+    "HOLDER_CLUSTER_TICKET_TVL_PCT",
+    0,
+    0.02,
+    1,
+  );
+  const holderClusterStrictLanes = parseLaneList(
+    yield* Config.String("HOLDER_CLUSTER_STRICT_LANES").pipe(Effect.orElseSucceed(() => "")),
+  );
+  const dynamicPriorityFeeEnabled = yield* validatedBoolean("DYNAMIC_PRIORITY_FEE_ENABLED", false);
+  const txLandingRebroadcastEnabled = yield* validatedBoolean(
+    "TX_LANDING_REBROADCAST_ENABLED",
+    false,
+  );
+  const runnerSellLadderEnabled = yield* validatedBoolean("RUNNER_SELL_LADDER_ENABLED", false);
+  const runnerSellLadderGapBins = Math.floor(
+    yield* validatedNumber("RUNNER_SELL_LADDER_GAP_BINS", 0, 1, 50),
+  );
+  const runnerSellLadderHalfWidthBins = Math.floor(
+    yield* validatedNumber("RUNNER_SELL_LADDER_HALF_WIDTH_BINS", 1, 5, 100),
+  );
+
   const deployerBlacklistPath = yield* Config.String("DEPLOYER_BLACKLIST_PATH").pipe(
     Effect.orElseSucceed(() => "./engine/data/deployer-blacklist.json"),
   );
@@ -4607,6 +4740,29 @@ const loadConfig = Effect.gen(function* () {
     runnerChaseUpEveryBins,
     runnerRelistAboveEnabled,
     launchWashForensicsEnabled,
+    binCrowdingEnabled,
+    binCrowdingMinWeightedShare,
+    binCrowdingMinWorstBinShare,
+    binCrowdingMaxContestedBins,
+    binCrowdingHorizonBins,
+    dynamicFeeRegimeEnabled,
+    feeBurstPercentile,
+    feeBurstMinHistory,
+    feeDeathRatioFloor,
+    feeDeathConfirmTicks,
+    siblingPoolGuardEnabled,
+    holderClusterScreeningEnabled,
+    holderClusterMaxTop10Pct,
+    holderClusterMaxInsiderPct,
+    holderClusterMaxSingleOwnerPct,
+    holderClusterMinLpProviders,
+    holderClusterTicketTvlPct,
+    holderClusterStrictLanes,
+    dynamicPriorityFeeEnabled,
+    txLandingRebroadcastEnabled,
+    runnerSellLadderEnabled,
+    runnerSellLadderGapBins,
+    runnerSellLadderHalfWidthBins,
     hotWindowEnabled,
     hotWindowEntrySizeUsd,
     hotWindowMaxPoolTvlUsd,

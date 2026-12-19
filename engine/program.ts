@@ -17,6 +17,21 @@ export {
 import { readPreviousSnapshots } from "./cycle/snapshot-history.js";
 import { estimatePositionValue, quoteAdjustedHodlUsd } from "./cycle/position-mark.js";
 export { estimatePositionValue } from "./cycle/position-mark.js";
+import { binCrowdingGateConfig, evaluateBinCrowdingGate } from "./cycle/bin-crowding-gate.js";
+import type { BinCrowdingMetrics } from "./bin-crowding.js";
+import {
+  dynamicFeeRegimeGateConfig,
+  observeDynamicFeeRegime,
+  type DynamicFeeRegimeVerdict,
+} from "./cycle/dynamic-fee-regime.js";
+import {
+  evaluateSiblingGuard,
+  siblingGuardGateConfig,
+  type SiblingGuardVerdict,
+} from "./cycle/sibling-guard.js";
+import type { PairRoutePool } from "./sibling-pool.js";
+import { evaluateHolderClusterGate, holderClusterGateConfig } from "./cycle/holder-cluster-gate.js";
+import { planRunnerSellLadder } from "./cycle/runner-sell-ladder.js";
 import {
   AdapterLive,
   ATA_RENT_EXEMPT_LAMPORTS,
@@ -370,6 +385,7 @@ import {
   type AdapterApi,
   type MeteoraPoolStats,
   type DbApi,
+  type FeeConversionLegResult,
   type MemoryApi,
   type OrcaMarketApi,
   type RaydiumMarketApi,
@@ -8233,6 +8249,109 @@ type RunnerBandGeometryResult =
       readonly researchBand: null;
     };
 
+type RunnerSellLadderConfig = Pick<
+  AppConfig,
+  | "runnerSellLadderEnabled"
+  | "runnerSellLadderGapBins"
+  | "runnerSellLadderHalfWidthBins"
+  | "maxRebalanceRangeBins"
+>;
+
+/**
+ * Resolved runner-lane entry shape: a dip-anchored bid ladder, or the opt-in
+ * above-market sell ladder when that lane is on. Shared by dispatch and the
+ * ENTER-tail crowding gate so both describe the SAME range. Null for
+ * non-runner entries.
+ */
+interface RunnerEntryGeometry {
+  readonly dipOffsetBins: number;
+  readonly halfWidthBins: number | null;
+  readonly singleSidedSide: EntrySingleSidedSide | undefined;
+}
+
+function resolveRunnerEntryGeometry(
+  config: RunnerSellLadderConfig & RunnerBandConfig,
+  binStep: number,
+  activeBinId: number,
+  runnerLaunchEntry: boolean,
+): RunnerEntryGeometry | null {
+  if (!runnerLaunchEntry) return null;
+  const ladder = resolveRunnerSellLadderPlan(config, activeBinId, true);
+  if (ladder?.applied === true) {
+    return {
+      dipOffsetBins: ladder.dipOffsetBins ?? 0,
+      halfWidthBins: ladder.halfWidthBins,
+      singleSidedSide: "x",
+    };
+  }
+  const band = resolveRunnerBandGeometry(config, binStep);
+  if (!band.ok) return { dipOffsetBins: 0, halfWidthBins: null, singleSidedSide: undefined };
+  return {
+    dipOffsetBins: band.dipOffsetBins,
+    halfWidthBins: band.halfWidthBins,
+    singleSidedSide: band.dipOffsetBins !== 0 ? "y" : undefined,
+  };
+}
+
+/** Human-readable crowding metrics for the audited skip reason. */
+function binCrowdingMetricsSummary(metrics: BinCrowdingMetrics | null): string {
+  if (metrics === null) return "metrics unavailable";
+  const weighted = (metrics.weightedProRataShare * 100).toFixed(1);
+  const worst = (metrics.worstBinShare * 100).toFixed(1);
+  return (
+    `weighted share ${weighted}%, worst bin ${worst}%, ` +
+    `${metrics.contestedBinCount}/${metrics.rangeBinCount} contested`
+  );
+}
+
+/** Bonded entry range for the quality gates (same resolvers as dispatch). */
+function resolveEntryGateBounds(input: {
+  readonly decision: Pick<AgentDecision, "entrySupportRange" | "entryDipOffsetBins">;
+  readonly pool: Pick<PoolState, "activeBinId" | "binStep">;
+  readonly rangeHalfWidth: number;
+  readonly runnerEntry: boolean;
+  readonly config: RunnerSellLadderConfig & RunnerBandConfig;
+  readonly strategy: Pick<StrategyApi, "recommendBinRange">;
+}) {
+  const support = input.decision.entrySupportRange;
+  if (support !== undefined) {
+    return { lowerBinId: support.lowerBinId, upperBinId: support.upperBinId };
+  }
+  const geometry = resolveRunnerEntryGeometry(
+    input.config,
+    input.pool.binStep,
+    input.pool.activeBinId,
+    input.runnerEntry,
+  );
+  return input.strategy.recommendBinRange(
+    input.pool.activeBinId,
+    input.pool.binStep,
+    geometry?.halfWidthBins ?? input.rangeHalfWidth,
+    geometry?.dipOffsetBins ?? input.decision.entryDipOffsetBins ?? 0,
+  );
+}
+
+/**
+ * Opt-in sell-ladder plan for a runner entry (null when the lane is off or the
+ * decision is not a runner entry).
+ */
+function resolveRunnerSellLadderPlan(
+  config: RunnerSellLadderConfig,
+  activeBinId: number,
+  runnerLaunchEntry: boolean,
+): ReturnType<typeof planRunnerSellLadder> | null {
+  if (!runnerLaunchEntry || config.runnerSellLadderEnabled !== true) return null;
+  return planRunnerSellLadder(
+    {
+      enabled: true,
+      gapBins: config.runnerSellLadderGapBins,
+      halfWidthBins: config.runnerSellLadderHalfWidthBins,
+      maxRebalanceRangeBins: config.maxRebalanceRangeBins,
+    },
+    activeBinId,
+  );
+}
+
 /**
  * Resolve the runner-lane band geometry. Inert by default: non-research
  * configs keep the original dip-offset/tight-width math bit-identical. When
@@ -15343,17 +15462,102 @@ export const program = Effect.gen(function* () {
 
       // 4. Freeze authority screening: a freeze-enabled untrusted leg is
       //    adjudicated by the lazy Jupiter/Data-API token-risk overlay.
+      const freezeRejections = yield* screenFreezeAuthority(
+        poolAddress,
+        cycleId,
+        pool,
+        datapiStats,
+        authX,
+        authY,
+      );
+      if (freezeRejections !== null) {
+        return { rejections: freezeRejections, mintAuthorityRunnerExempt };
+      }
+      // 5. Holder-cluster / thin-LP screen (opt-in): reads one RugCheck report
+      //    for the non-major leg. Major pairs skip; a transport failure fails
+      //    open outside operator-listed strict lanes.
       return {
-        rejections: yield* screenFreezeAuthority(
-          poolAddress,
-          cycleId,
-          pool,
-          datapiStats,
-          authX,
-          authY,
-        ),
+        rejections: yield* screenHolderClusters(poolAddress, cycleId, pool),
         mintAuthorityRunnerExempt,
       };
+    });
+  }
+
+  /**
+   * Holder-cluster ENTER screen after the blacklist/freeze gates. The ticket
+   * used for the LP-provider materiality test is the configured MAX entry size
+   * (an upper bound: a smaller ticket can only be less material). Lane identity
+   * is the managed path visible at screening time (launch radar vs market scan).
+   */
+  function screenHolderClusters(
+    poolAddress: string,
+    cycleId: string,
+    pool: PoolState,
+  ): Effect.Effect<ReadonlyArray<AgentDecision> | null, never> {
+    if (config.holderClusterScreeningEnabled !== true) return Effect.succeed(null);
+    const lane = launchScanPools.has(poolAddress)
+      ? "launch"
+      : marketScanPools.has(poolAddress)
+        ? "market"
+        : undefined;
+    const rugcheckBaseUrl =
+      config.rugcheckApiUrl !== undefined && config.rugcheckApiUrl.length > 0
+        ? config.rugcheckApiUrl
+        : undefined;
+    return Effect.promise(() =>
+      evaluateHolderClusterGate({
+        config: holderClusterGateConfig(config),
+        pool: {
+          tokenX: pool.tokenX,
+          tokenY: pool.tokenY,
+          tokenXSymbol: pool.tokenXSymbol,
+          tokenYSymbol: pool.tokenYSymbol,
+          tvlUsd: pool.tvlUsd,
+        },
+        stablecoinMints: config.stablecoinMints ?? new Set<string>(),
+        ticketUsd: config.maxEntrySizeUsd ?? 500,
+        lane,
+        rugcheckBaseUrl,
+        reportProvided: false,
+      }),
+    ).pipe(
+      Effect.catch(() => Effect.succeed(null)),
+      Effect.flatMap((gate) => recordHolderClusterRejection(poolAddress, cycleId, gate)),
+    );
+  }
+
+  function recordHolderClusterRejection(
+    poolAddress: string,
+    cycleId: string,
+    gate: Awaited<ReturnType<typeof evaluateHolderClusterGate>> | null,
+  ): Effect.Effect<ReadonlyArray<AgentDecision> | null, never> {
+    if (gate === null || !gate.blocked) return Effect.succeed(null);
+    return Effect.gen(function* () {
+      logger.warn("[holder-cluster] pool rejected by holder-cluster screening", {
+        pool: poolAddress,
+        reason: gate.reason,
+      });
+      yield* audit
+        .recordDecision({
+          timestamp: Date.now(),
+          cycleId,
+          poolAddress,
+          action: "HOLD",
+          confidence: 0,
+          reasoning: gate.reason,
+          riskResult: { approved: false, reason: gate.reason },
+          executed: false,
+          paperTrading: config.paperTrading,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      yield* memory
+        .upsert({
+          category: "warning",
+          content: `Holder-cluster screening rejected ${poolAddress}: ${gate.reason}`,
+          poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      return yield* Effect.succeed<ReadonlyArray<AgentDecision>>([]);
     });
   }
 
@@ -16360,6 +16564,49 @@ export const program = Effect.gen(function* () {
       // reserves for the measured fee share — captured here because the
       // gate-phase union only narrows at this site.
       const cycleBinArray = entryGates.binArray;
+
+      // ─── v0.8 opt-in quality signals (computed once per pool-cycle) ───────
+      // Dynamic-fee regime: the per-pool ratio ring is advanced here (one
+      // observation per cycle) so the ENTER burst damper and the fee-death
+      // signal read the same print. Disabled → inert (no ring writes).
+      const dynamicFeeRegime: DynamicFeeRegimeVerdict = observeDynamicFeeRegime({
+        config: dynamicFeeRegimeGateConfig(config),
+        poolAddress,
+        dynamicFeePct: pool.dynamicFeePct ?? datapiStats?.dynamicFeePct ?? null,
+        baseFeePct: pool.baseFeePct ?? datapiStats?.baseFeePct ?? null,
+      });
+      // Sibling route/vamp guard inputs: known pair siblings come from the
+      // last ranked universe. Both sides need MEASURED stats — a modeled fee
+      // could fabricate a route comparison — so unmeasured pools fail open.
+      function knownPairSiblings(candidate: PoolState): ReadonlyArray<PairRoutePool> | null {
+        if (config.siblingPoolGuardEnabled !== true) return null;
+        if (candidate.statsSource !== "datapi") return null;
+        const pairKey = [candidate.tokenX, candidate.tokenY].sort().join("|");
+        const rows = marketRankedPools
+          .filter(
+            (rank) =>
+              rank.pool.address !== candidate.address &&
+              [rank.pool.tokenX, rank.pool.tokenY].sort().join("|") === pairKey,
+          )
+          .slice(0, 8);
+        if (rows.length === 0) return null;
+        return rows.map((rank) => ({
+          address: rank.pool.address,
+          tvlUsd: rank.pool.tvlUsd,
+          volume24hUsd: rank.pool.volume24hUsd,
+          fees24hUsd: rank.pool.fees24hUsd,
+        }));
+      }
+      const siblingGuard: SiblingGuardVerdict = evaluateSiblingGuard({
+        config: siblingGuardGateConfig(config),
+        candidate: {
+          address: poolAddress,
+          tvlUsd: pool.tvlUsd,
+          volume24hUsd: pool.volume24hUsd,
+          fees24hUsd: pool.fees24hUsd,
+        },
+        siblings: knownPairSiblings(pool),
+      });
 
       // Decision rules
       const feeIlRatio = metrics.feeIlRatio;
@@ -18160,6 +18407,35 @@ export const program = Effect.gen(function* () {
         );
       }
 
+      // Dynamic-fee death EXIT (opt-in): the pool's variable-fee ratio has sat
+      // under the floor for consecutive datapi prints, so the position is dead
+      // capital. Immature positions are exempt (fees need time to appear).
+      function checkFeeDeathExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
+        if (config.dynamicFeeRegimeEnabled !== true || !dynamicFeeRegime.exitSignal) {
+          return Effect.succeed(null);
+        }
+        if (!economicExitMature(pos)) return Effect.succeed(null);
+        return Effect.gen(function* () {
+          yield* memory
+            .upsert({
+              category: "warning",
+              content: `Pool ${poolAddress} fee-death signal — exiting ${pos.positionId}: ${dynamicFeeRegime.feeDeath.reason}`,
+              poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          return {
+            action: "EXIT",
+            poolAddress,
+            positionId: pos.positionId,
+            confidence: 0.7,
+            reasoning: taggedExitReason(
+              "fee-death",
+              `${dynamicFeeRegime.feeDeath.reason} — fee regime dead`,
+            ),
+          } as const;
+        });
+      }
+
       function checkFeeIlExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
         // binUtilizationKnown guard: with bin reserves unknown the IL
         // concentration multiplier falls back to 1 (minimum IL estimate),
@@ -18350,6 +18626,19 @@ export const program = Effect.gen(function* () {
         return maybeScaleInRunner(pos, launchLifecycle);
       }
 
+      /** First deterministic fee/trend EXIT for a position (order preserved). */
+      function firstEconomicExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
+        return Effect.gen(function* () {
+          return (
+            (yield* checkVolumeAuthExit(pos)) ??
+            (yield* checkFeeDeathExit(pos)) ??
+            (yield* checkFeeIlExit(pos)) ??
+            (yield* checkYieldRegressionExit(pos)) ??
+            (yield* checkTrailingStopExit(pos))
+          );
+        });
+      }
+
       // EXIT decision for one position: deterministic gates first (each may
       // still be suppressed by hold-bias), then the trailing stop. An EXIT
       // from any gate wins over a scale-in REBALANCE. A bonus-stage hold
@@ -18383,10 +18672,7 @@ export const program = Effect.gen(function* () {
           // Volume/TVL/fee metrics derived from a cached pool state are not
           // current observations; only mark-verified exits stay armed.
           const exitDecision = poolStateFresh
-            ? ((yield* checkVolumeAuthExit(pos)) ??
-              (yield* checkFeeIlExit(pos)) ??
-              (yield* checkYieldRegressionExit(pos)) ??
-              (yield* checkTrailingStopExit(pos)))
+            ? yield* firstEconomicExit(pos)
             : yield* checkTrailingStopExit(pos);
           return exitDecision ?? scaleIn;
         });
@@ -23408,6 +23694,170 @@ export const program = Effect.gen(function* () {
 
           const solGate = yield* checkEnterSolReserve();
           if (solGate) return solGate;
+
+          // ─── v0.8 opt-in ENTER quality gates ─────────────────────────────
+          // All three are capacity-style skips (audited + warning memory, no
+          // entry-failure backoff, applied proposals retained for retry), and
+          // all are ENTER-only by contract: EXIT never consults them.
+          function skipForQualityGate(
+            reason: string,
+            memoryContent: string,
+          ): Effect.Effect<{ done: boolean }, never> {
+            return Effect.gen(function* () {
+              yield* audit
+                .recordDecision({
+                  timestamp: Date.now(),
+                  cycleId,
+                  poolAddress,
+                  action: "ENTER",
+                  confidence: decision.confidence,
+                  reasoning: reason,
+                  metrics,
+                  riskResult: { approved: false, reason },
+                  executed: false,
+                  paperTrading: config.paperTrading,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              yield* memory
+                .upsert({ category: "warning", content: memoryContent, poolAddress })
+                .pipe(Effect.catch(() => Effect.void));
+              yield* finalizeAppliedProposal(db, appliedQueuedProposalId, false, decision.action);
+              finalDecisions.push(decision);
+              return { done: true };
+            });
+          }
+
+          /** Geometry the dispatch will use (same resolvers; no drift). */
+          function resolveGateEntryBounds() {
+            const runnerPool = isMarketRunner(poolAddress);
+            const researchRunnerEntry =
+              solBidResearchActive(config.solBidResearchEnabled, config.paperTrading) &&
+              decision.positionMode === "launch" &&
+              (launchScanPools.has(poolAddress) || runnerPool);
+            return resolveEntryGateBounds({
+              decision,
+              pool,
+              rangeHalfWidth,
+              runnerEntry:
+                isRunnerLaunchEntry(
+                  config.launchRunnerModeEnabled,
+                  decision.positionMode,
+                  launchScanPools.has(poolAddress),
+                  runnerPool,
+                ) || researchRunnerEntry,
+              config,
+              strategy,
+            });
+          }
+
+          function checkSiblingRouteEnter(): Effect.Effect<{ done: boolean } | null, never> {
+            return Effect.gen(function* () {
+              if (decision.action !== "ENTER") return null;
+              if (siblingGuard.vampWarning !== null) {
+                yield* audit
+                  .recordDecision({
+                    timestamp: Date.now(),
+                    cycleId,
+                    poolAddress,
+                    action: "ENTER",
+                    confidence: decision.confidence,
+                    reasoning: siblingGuard.vampWarning,
+                    metrics,
+                    riskResult: { approved: true, reason: siblingGuard.vampWarning },
+                    executed: false,
+                    paperTrading: config.paperTrading,
+                  })
+                  .pipe(Effect.catch(() => Effect.void));
+                yield* memory
+                  .upsert({
+                    category: "warning",
+                    content: siblingGuard.vampWarning,
+                    poolAddress,
+                  })
+                  .pipe(Effect.catch(() => Effect.void));
+              }
+              if (!siblingGuard.skipEnter) return null;
+              return yield* skipForQualityGate(
+                siblingGuard.reason,
+                `Entry skipped for ${poolAddress}: ${siblingGuard.reason} (a cheaper-fee sibling dominates the pair route)`,
+              );
+            });
+          }
+
+          function checkDynamicFeeRegimeEnter(): Effect.Effect<{ done: boolean } | null, never> {
+            return Effect.gen(function* () {
+              if (decision.action !== "ENTER") return null;
+              if (!dynamicFeeRegime.blockEnter) return null;
+              const reason = `[dynamic-fee] ${dynamicFeeRegime.enterBlockReason ?? dynamicFeeRegime.reason}`;
+              return yield* skipForQualityGate(
+                reason,
+                `Entry skipped for ${poolAddress}: ${reason} — entry economics would ride a transient fee spike or a dead fee regime.`,
+              );
+            });
+          }
+
+          function resolveGateValuedBins(): Effect.Effect<
+            ReadonlyArray<ValuedBinUsd> | null,
+            never
+          > {
+            if (
+              cycleBinArray == null ||
+              cycleBinArray.reservesKnown === false ||
+              cycleBinArray.bins.length === 0
+            ) {
+              return Effect.succeed(null);
+            }
+            const priceX = positivePriceOrNull(pool.tokenXPriceUsd);
+            const priceY = poolQuotePriceUsd(pool);
+            if (priceX == null || priceY == null) return Effect.succeed(null);
+            return Effect.gen(function* () {
+              const decX = yield* adapter
+                .getTokenDecimals(pool.tokenX)
+                .pipe(Effect.catch(() => Effect.succeed(null)));
+              const decY = yield* adapter
+                .getTokenDecimals(pool.tokenY)
+                .pipe(Effect.catch(() => Effect.succeed(null)));
+              return valueBinsUsd({
+                bins: cycleBinArray.bins,
+                tokenXPriceUsd: priceX,
+                tokenYPriceUsd: priceY,
+                tokenXDecimals: decX,
+                tokenYDecimals: decY,
+              });
+            });
+          }
+
+          function checkBinCrowdingEnter(): Effect.Effect<{ done: boolean } | null, never> {
+            return Effect.gen(function* () {
+              if (decision.action !== "ENTER") return null;
+              if (config.binCrowdingEnabled !== true) return null;
+              const sizeUsd = decision.positionSizeUsd;
+              if (sizeUsd === undefined || !(sizeUsd > 0)) return null;
+              const bounds = resolveGateEntryBounds();
+              const valuedBins = yield* resolveGateValuedBins();
+              const gate = evaluateBinCrowdingGate({
+                config: binCrowdingGateConfig(config),
+                valuedBins,
+                activeBinId: pool.activeBinId,
+                lowerBinId: bounds.lowerBinId,
+                upperBinId: bounds.upperBinId,
+                positionSizeUsd: sizeUsd,
+              });
+              if (!gate.blocked) return null;
+              const reason = `[bin-crowding] ${gate.reason}`;
+              return yield* skipForQualityGate(
+                reason,
+                `Entry skipped for ${poolAddress}: ${reason} (${binCrowdingMetricsSummary(gate.metrics)}) — incumbents already hold the bins this range would occupy.`,
+              );
+            });
+          }
+
+          const siblingGate = yield* checkSiblingRouteEnter();
+          if (siblingGate) return siblingGate;
+          const dynamicFeeGate = yield* checkDynamicFeeRegimeEnter();
+          if (dynamicFeeGate) return dynamicFeeGate;
+          const crowdingGate = yield* checkBinCrowdingEnter();
+          if (crowdingGate) return crowdingGate;
           return { done: false };
         });
       }
@@ -23669,29 +24119,29 @@ export const program = Effect.gen(function* () {
             );
           }
 
-          function resolveRunnerEntryDipOffset(
-            runnerLaunchEntry: boolean,
-            runnerBand: RunnerBandGeometryResult | null,
-          ): number {
-            if (!runnerLaunchEntry) return decision.entryDipOffsetBins ?? 0;
-            return runnerBand?.ok === true ? runnerBand.dipOffsetBins : 0;
+          function resolveRunnerEntryDipOffset(): number {
+            return decision.entryDipOffsetBins ?? 0;
           }
-          function resolveRunnerEntrySingleSided(
-            runnerLaunchEntry: boolean,
-            entryDipOffsetBins: number,
-          ): EntrySingleSidedSide | undefined {
-            if (runnerLaunchEntry) return entryDipOffsetBins !== 0 ? "y" : undefined;
+          function resolveRunnerEntrySingleSided(): EntrySingleSidedSide | undefined {
             const side = decision.entrySingleSidedSide;
             return side === "x" || side === "y" ? side : undefined;
           }
-          function resolveRunnerEntryHalfWidth(
-            runnerLaunchEntry: boolean,
-            runnerBand: RunnerBandGeometryResult | null,
-          ): number {
-            return runnerLaunchEntry && runnerBand?.ok === true
-              ? runnerBand.halfWidthBins
-              : rangeHalfWidth;
+          function resolveSupportRangeEntryBounds(): {
+            lowerBinId: number;
+            upperBinId: number;
+          } | null {
+            const plan = decision.entrySupportRange;
+            if (plan === undefined || decision.positionMode !== undefined) return null;
+            if (config.supportRangeEnabled !== true) return null;
+            const usable = supportRangeBoundsUsable(
+              plan,
+              pool.activeBinId,
+              supportRangeMaxWidthBins(config.maxRebalanceRangeBins),
+            );
+            if (!usable) return null;
+            return { lowerBinId: plan.lowerBinId, upperBinId: plan.upperBinId };
           }
+
           function resolveDispatchDerived() {
             const autonomousCandidateId = autonomousExecution
               ? findEligibleAutonomousCandidateId(autonomousCandidates, poolAddress)
@@ -23702,6 +24152,8 @@ export const program = Effect.gen(function* () {
             // full-range cap as the normal entry. Zero offset when off or the
             // decision is not a launch entry — the conservative lane is unchanged.
             // Paper SOL deep-bid research: same lane, deep flat band geometry.
+            // The opt-in sell ladder replaces the dip band with an above-market
+            // single-sided-X ask ladder for the same runner lane.
             const runnerLaunchEntry =
               isRunnerLaunchEntry(
                 config.launchRunnerModeEnabled,
@@ -23709,38 +24161,29 @@ export const program = Effect.gen(function* () {
                 launchScanPools.has(poolAddress),
                 isMarketRunner(poolAddress),
               ) || researchRunnerLaunchEligible();
-            const runnerBand = runnerLaunchEntry
-              ? resolveRunnerBandGeometry(config, pool.binStep)
-              : null;
-            const entryDipOffsetBins = resolveRunnerEntryDipOffset(runnerLaunchEntry, runnerBand);
-            const entrySingleSidedSide = resolveRunnerEntrySingleSided(
+            const runnerGeometry = resolveRunnerEntryGeometry(
+              config,
+              pool.binStep,
+              pool.activeBinId,
               runnerLaunchEntry,
-              entryDipOffsetBins,
             );
-            const effectiveEntryHalfWidth = resolveRunnerEntryHalfWidth(
-              runnerLaunchEntry,
-              runnerBand,
-            );
-            const supportRangePlan = decision.entrySupportRange;
-            const supportRangeEligible =
-              decision.positionMode === undefined &&
-              config.supportRangeEnabled === true &&
-              supportRangePlan !== undefined &&
-              supportRangeBoundsUsable(
-                supportRangePlan,
-                pool.activeBinId,
-                supportRangeMaxWidthBins(config.maxRebalanceRangeBins),
-              );
-            if (supportRangeEligible) {
+            const entryDipOffsetBins =
+              runnerGeometry !== null
+                ? runnerGeometry.dipOffsetBins
+                : resolveRunnerEntryDipOffset();
+            const entrySingleSidedSide =
+              runnerGeometry !== null
+                ? runnerGeometry.singleSidedSide
+                : resolveRunnerEntrySingleSided();
+            const effectiveEntryHalfWidth = runnerGeometry?.halfWidthBins ?? rangeHalfWidth;
+            const supportRangeBounds = resolveSupportRangeEntryBounds();
+            if (supportRangeBounds !== null) {
               return {
                 autonomousCandidateId,
                 entryDipOffsetBins: 0,
                 entrySingleSidedSide: undefined,
                 effectiveEntryHalfWidth,
-                entryRangeBounds: {
-                  lowerBinId: supportRangePlan.lowerBinId,
-                  upperBinId: supportRangePlan.upperBinId,
-                },
+                entryRangeBounds: supportRangeBounds,
               };
             }
             return {
@@ -25067,39 +25510,80 @@ export const program = Effect.gen(function* () {
           feeDestination: "accumulate-quote" | "accumulate-sol",
           bookedNetFeesUsd: number,
         ): Effect.Effect<void, never> {
-          return Effect.gen(function* () {
-            const liveConversion = adapter.convertClaimedFees
-              ? adapter
-                  .convertClaimedFees(poolAddress, feeDestination, result.netFeeX, result.netFeeY)
-                  .pipe(Effect.catch(() => Effect.succeed(null)))
-              : Effect.succeed(null);
-            const conversion = config.paperTrading
-              ? Effect.succeed({
+          function recordConversionFailure(failure: {
+            readonly mint: string | null;
+            readonly amountAtomic: string | null;
+            readonly error: string;
+          }): Effect.Effect<void, never> {
+            return Effect.gen(function* () {
+              logger.warn(
+                "[fee-harvest] claimed-fee conversion failed — proceeds left unconverted",
+                {
+                  pool: poolAddress,
+                  position: pos.positionId,
                   destination: feeDestination,
-                  outputAtomic: 0n,
-                  outputUsd: null,
-                  // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-                  txSignatures: [] as ReadonlyArray<string>,
+                  mint: failure.mint,
+                  amountAtomic: failure.amountAtomic,
+                  error: failure.error,
+                },
+              );
+              yield* memory
+                .upsert({
+                  category: "warning",
+                  content: `Fee conversion failed on ${poolAddress} (${feeDestination}): ${failure.error}`,
+                  poolAddress,
                 })
-              : liveConversion;
-            const converted = yield* conversion;
-            if (converted) {
-              // Book the conversion shortfall: fees were credited to
-              // cumulativeFeesClaimedUsd at their pre-swap mint value, but
-              // the swap keeps slippage + Jupiter fees. Without this debit
-              // the loss vanishes from realized PnL entirely (at $5 sizes
-              // one conversion can cost more than the claim). Paper mode
-              // reports outputUsd null → no adjustment (no tx happened).
-              const shortfallUsd =
-                converted.outputUsd != null &&
-                Number.isFinite(converted.outputUsd) &&
-                Number.isFinite(bookedNetFeesUsd)
-                  ? Math.max(0, bookedNetFeesUsd - converted.outputUsd)
-                  : 0;
-              if (shortfallUsd > 0) {
+                .pipe(Effect.catch(() => Effect.void));
+              yield* db
+                .savePositionEvent({
+                  id: randomUUID(),
+                  poolAddress,
+                  positionPubKey: pos.positionPubKey,
+                  positionId: pos.positionId,
+                  event: "CLAIM",
+                  valueUsd: null,
+                  feesUsd: null,
+                  price: null,
+                  metadata: {
+                    kind: "fee_conversion_failure",
+                    destination: feeDestination,
+                    mint: failure.mint,
+                    amountAtomic: failure.amountAtomic,
+                    error: failure.error,
+                  },
+                  createdAt: Date.now(),
+                })
+                .pipe(Effect.catch(() => Effect.void));
+            });
+          }
+          function recordFailedConversionLegs(
+            legResults: ReadonlyArray<FeeConversionLegResult> | undefined,
+          ): Effect.Effect<void, never> {
+            return Effect.gen(function* () {
+              for (const leg of legResults ?? []) {
+                if (leg.status !== "failed") continue;
+                yield* recordConversionFailure({
+                  mint: leg.mint,
+                  amountAtomic: leg.amountAtomic,
+                  error: leg.error ?? "conversion failed",
+                });
+              }
+            });
+          }
+          function bookConversionShortfall(
+            converted: {
+              readonly outputUsd: number | null;
+              readonly outputAtomic: bigint;
+              readonly destination: "accumulate-quote" | "accumulate-sol";
+              readonly txSignatures: ReadonlyArray<string>;
+            },
+            conversionShortfall: number,
+          ): Effect.Effect<void, never> {
+            return Effect.gen(function* () {
+              if (conversionShortfall > 0) {
                 pos.cumulativeFeesClaimedUsd = Math.max(
                   0,
-                  pos.cumulativeFeesClaimedUsd - shortfallUsd,
+                  pos.cumulativeFeesClaimedUsd - conversionShortfall,
                 );
                 yield* persist(`savePosition ${pos.positionId}`, db.savePosition(pos));
               }
@@ -25118,12 +25602,48 @@ export const program = Effect.gen(function* () {
                     destination: converted.destination,
                     outputAtomic: converted.outputAtomic.toString(),
                     txSignatures: converted.txSignatures,
-                    conversionShortfallUsd: shortfallUsd,
+                    conversionShortfallUsd: conversionShortfall,
                   },
                   createdAt: Date.now(),
                 })
                 .pipe(Effect.catch(() => Effect.void));
-            }
+            }).pipe(Effect.catch(() => Effect.void));
+          }
+          function conversionShortfallUsd(outputUsd: number | null, bookedUsd: number): number {
+            if (outputUsd == null || !Number.isFinite(outputUsd)) return 0;
+            if (!Number.isFinite(bookedUsd)) return 0;
+            return Math.max(0, bookedUsd - outputUsd);
+          }
+          return Effect.gen(function* () {
+            const liveConversion = adapter.convertClaimedFees
+              ? adapter
+                  .convertClaimedFees(poolAddress, feeDestination, result.netFeeX, result.netFeeY)
+                  .pipe(
+                    Effect.catch((err) =>
+                      recordConversionFailure({
+                        mint: null,
+                        amountAtomic: null,
+                        error: err instanceof Error ? err.message : String(err),
+                      }).pipe(Effect.as(null)),
+                    ),
+                  )
+              : Effect.succeed(null);
+            const conversion = config.paperTrading ? Effect.succeed(null) : liveConversion;
+            const converted = yield* conversion;
+            if (converted === null) return;
+            // Per-leg failures are never silent: one failed leg keeps the
+            // other leg's proceeds, and the failure is recorded as warning
+            // memory + a durable CLAIM event before the success event below.
+            yield* recordFailedConversionLegs(converted.legResults);
+            // Book the conversion shortfall: fees were credited to
+            // cumulativeFeesClaimedUsd at their pre-swap mint value, but the
+            // swap keeps slippage + Jupiter fees. Without this debit the loss
+            // vanishes from realized PnL entirely (at $5 sizes one conversion
+            // can cost more than the claim). Paper mode never converts (no tx).
+            yield* bookConversionShortfall(
+              converted,
+              conversionShortfallUsd(converted.outputUsd, bookedNetFeesUsd),
+            );
           });
         }
 

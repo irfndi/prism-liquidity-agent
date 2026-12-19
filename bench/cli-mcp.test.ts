@@ -39,6 +39,10 @@ interface ToolPayload {
     readonly proposalId?: string;
     readonly source?: string;
   }>;
+  readonly report?: {
+    readonly markouts?: { readonly entryCohorts?: ReadonlyArray<unknown> };
+    readonly meteoraHistory?: { readonly provenance?: string };
+  };
 }
 
 function payloadOf(result: JsonRpcResponse["result"]): ToolPayload {
@@ -176,6 +180,15 @@ async function exerciseTools(client: McpClient): Promise<void> {
   );
   expect(status.pendingProposals).toBe(1);
   expect(status.proposalMode).toBe("supervised");
+
+  // Profitability report tool: read-only, DB-backed, gross-history provenance
+  // always present and the Data API fetch opt-in (not requested here).
+  const report = payloadOf(
+    (await client.call(7, "tools/call", { name: "prism_report", arguments: {} })).result,
+  );
+  expect(report.ok).toBe(true);
+  expect(report.report?.meteoraHistory?.provenance).toBe("meteora-datapi-gross");
+  expect(report.report?.markouts?.entryCohorts).toEqual([]);
 }
 
 describe("prism mcp (stdio) end-to-end", () => {
@@ -204,11 +217,13 @@ describe("prism mcp (stdio) end-to-end", () => {
           "prism_policy",
           "prism_propose",
           "prism_pending_proposals",
+          "prism_report",
         ]),
       );
       expect(names).not.toContain("prism_approve_proposals");
       expect(tools.find((t) => t.name === "prism_status")?.annotations?.readOnlyHint).toBe(true);
       expect(tools.find((t) => t.name === "prism_propose")?.annotations?.readOnlyHint).toBe(false);
+      expect(tools.find((t) => t.name === "prism_report")?.annotations?.readOnlyHint).toBe(true);
 
       await exerciseTools(client);
 

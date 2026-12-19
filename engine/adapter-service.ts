@@ -37,6 +37,7 @@ import {
   type AtaRentReclaimOptions,
   type AtaRentReclaimResult,
   type DiscoveredPool,
+  type FeeConversionLegResult,
   type PreparedSwap,
   type SwapQuote,
   type SwapRequest,
@@ -75,7 +76,13 @@ import {
   JITO_DONTFRONT_PUBKEY,
   MAX_TRANSACTION_COMPUTE_UNITS,
   resolveComputeUnitLimit,
+  resolveDynamicPriorityFeeEstimate,
 } from "./tx-priority.js";
+import {
+  sendAndConfirmWithRebroadcast,
+  type TxLandingOutcome,
+  type TxLandingPort,
+} from "./tx-landing.js";
 import {
   DLMM_PROGRAM_ID,
   POSITION_HEAD_SLICE,
@@ -3516,7 +3523,7 @@ function buildRewardClaimSlots(
   ].filter((s) => Number.isFinite(s.amountAtomic) && s.amountAtomic > 0);
 }
 
-interface TxGuardConfig {
+export interface TxGuardConfig {
   readonly priorityFeeMicroLamports: number;
   readonly exitPriorityFeeMicroLamports: number;
   readonly maxPriorityFeeLamports: number;
@@ -3524,24 +3531,62 @@ interface TxGuardConfig {
   readonly outboundGuardsEnabled: boolean;
 }
 
-function resolveTxGuardConfig(config: {
+/** Resolve the outbound guard config (exported for the wiring tests). */
+export function resolveTxGuardConfig(config: {
   readonly priorityFeeMicroLamports?: number;
   readonly exitPriorityFeeMicroLamports?: number;
   readonly maxPriorityFeeLamports?: number;
   readonly jitoDontFrontEnabled?: boolean;
+  readonly dynamicPriorityFeeEnabled?: boolean;
 }): TxGuardConfig {
   const priorityFeeMicroLamports = config.priorityFeeMicroLamports ?? 0;
   const exitPriorityFeeMicroLamports = config.exitPriorityFeeMicroLamports ?? 0;
   const maxPriorityFeeLamports = config.maxPriorityFeeLamports ?? DEFAULT_MAX_PRIORITY_FEE_LAMPORTS;
   const jitoDontFrontEnabled = config.jitoDontFrontEnabled === true;
+  const dynamicPriorityFeeEnabled = config.dynamicPriorityFeeEnabled === true;
   return {
     priorityFeeMicroLamports,
     exitPriorityFeeMicroLamports,
     maxPriorityFeeLamports,
     jitoDontFrontEnabled,
+    // The dynamic estimator adds a ComputeBudget instruction on its own, so
+    // the outbound guard pass must run even when both static prices are 0.
     outboundGuardsEnabled:
-      priorityFeeMicroLamports > 0 || exitPriorityFeeMicroLamports > 0 || jitoDontFrontEnabled,
+      priorityFeeMicroLamports > 0 ||
+      exitPriorityFeeMicroLamports > 0 ||
+      jitoDontFrontEnabled ||
+      dynamicPriorityFeeEnabled,
   };
+}
+
+/**
+ * Map one landing outcome onto the adapter's confirmation contract. Only
+ * `landed` succeeds; `expired` and `unknown` are DIFFERENT failures because an
+ * `unknown` transaction may still land (callers must never resubmit it).
+ * Exported so the wiring tests can pin the terminal-outcome mapping.
+ */
+export function landingOutcomeToConfirmation(
+  signature: string,
+  outcome: TxLandingOutcome,
+): Effect.Effect<{ readonly value: { readonly err: unknown } }, Error> {
+  switch (outcome.status) {
+    case "landed":
+      return Effect.succeed({ value: { err: null } });
+    case "failed":
+      return Effect.fail(new Error(outcome.error));
+    case "expired":
+      return Effect.fail(
+        new Error(
+          `Transaction ${signature} expired without landing (block height ${outcome.blockHeight ?? "unknown"})`,
+        ),
+      );
+    case "unknown":
+      return Effect.fail(
+        new Error(
+          `Transaction ${signature} unresolved — it may still land; do not resubmit a replacement`,
+        ),
+      );
+  }
 }
 
 export const makeAdapterLive = (
@@ -3571,6 +3616,15 @@ export const makeAdapterLive = (
         jitoDontFrontEnabled,
         outboundGuardsEnabled,
       } = resolveTxGuardConfig(config);
+      const dynamicPriorityFeeEnabled = config.dynamicPriorityFeeEnabled === true;
+      const txLandingRebroadcastEnabled = config.txLandingRebroadcastEnabled === true;
+      /** Last RPC-derived per-CU price (raw, unclamped); clamped per tx below. */
+      let dynamicPriorityFeeRaw: number | null = null;
+      let dynamicPriorityFeeFetchedAtMs = 0;
+      const DYNAMIC_PRIORITY_FEE_REFRESH_MS = 10_000;
+      /** Signed bytes retained after a successful send for sign-once rebroadcast. */
+      const signedTxBytesBySignature = new Map<string, Uint8Array>();
+      const MAX_RETAINED_SIGNED_TXS = 64;
       interface RpcEndpoint {
         readonly url: string;
         readonly conn: Connection;
@@ -3788,10 +3842,91 @@ export const makeAdapterLive = (
        * unmetered wss:// socket is opened. Respects an optional
        * lastValidBlockHeight (block-height expiry) and a hard wall-clock timeout.
        */
+      /**
+       * Opt-in landing monitor (R29): when TX_LANDING_REBROADCAST_ENABLED, the
+       * confirmation path re-sends the SAME signed bytes on the ~2 s cadence
+       * and runs an authoritative status/`getTransaction` check before it ever
+       * reports a failure — the documented "timed out at 60 s but landed at
+       * 61 s" incident shape. `expired` requires proven blockhash expiry AND
+       * proven non-execution; otherwise the outcome is `unknown`, which callers
+       * must not replace.
+       */
+      function confirmViaLandingMonitor(
+        signature: string,
+        lastValidBlockHeight?: number,
+      ): Effect.Effect<{ readonly value: { readonly err: unknown } }, Error> {
+        const conn = sendRpcEndpoints[0]?.conn ?? rpcEndpoints[0]?.conn ?? null;
+        if (conn === null) {
+          return Effect.fail(
+            new Error(`No RPC connection available to confirm transaction ${signature}`),
+          );
+        }
+        const retained = signedTxBytesBySignature.get(signature);
+        const port: TxLandingPort = {
+          send: async (serialized, options) => {
+            if (retained === undefined) {
+              throw new Error("signed transaction bytes unavailable for rebroadcast");
+            }
+            await conn.sendRawTransaction(serialized, {
+              skipPreflight: options.skipPreflight,
+              preflightCommitment: "confirmed",
+            });
+            return signature;
+          },
+          signatureStatus: async (sig) => {
+            const response = await conn.getSignatureStatuses([sig], {
+              searchTransactionHistory: true,
+            });
+            const status = response.value[0];
+            if (status === null || status === undefined) return null;
+            return {
+              slot: status.slot,
+              confirmations: status.confirmations,
+              err: status.err ?? null,
+              ...(status.confirmationStatus !== undefined
+                ? { confirmationStatus: status.confirmationStatus }
+                : undefined),
+            };
+          },
+          blockHeight: () => conn.getBlockHeight("confirmed"),
+          transaction: async (sig) => {
+            const tx = await conn.getTransaction(sig, {
+              maxSupportedTransactionVersion: 0,
+              commitment: "confirmed",
+            });
+            if (tx === null) return null;
+            return { meta: tx.meta === null ? null : { err: tx.meta.err ?? null } };
+          },
+        };
+        return Effect.tryPromise({
+          try: () =>
+            sendAndConfirmWithRebroadcast({
+              serialized: retained ?? new Uint8Array(),
+              signature,
+              sendPort: port,
+              readPort: port,
+              ...(lastValidBlockHeight !== undefined ? { lastValidBlockHeight } : undefined),
+              rebroadcastIntervalMs: 2_000,
+              pollIntervalMs: 1_500,
+              maxWaitMs: CONFIRMATION_TIMEOUT_MS,
+              skipPreflight: true,
+            }),
+          // SAFETY: the helper resolves every terminal outcome; a rejection is
+          // a transport-level failure normalized to Error here.
+          catch: (cause) => cause as Error,
+        }).pipe(
+          Effect.flatMap((outcome) => landingOutcomeToConfirmation(signature, outcome)),
+          Effect.ensuring(Effect.sync(() => signedTxBytesBySignature.delete(signature))),
+        );
+      }
+
       function confirmSignatureHttp(
         signature: string,
         lastValidBlockHeight?: number,
       ): Effect.Effect<{ readonly value: { readonly err: unknown } }, Error> {
+        if (txLandingRebroadcastEnabled) {
+          return confirmViaLandingMonitor(signature, lastValidBlockHeight);
+        }
         // oxlint-disable-next-line complexity -- polling loop with status/expiry/timeout branches.
         return Effect.gen(function* () {
           const deadline = Date.now() + CONFIRMATION_TIMEOUT_MS;
@@ -3892,6 +4027,10 @@ export const makeAdapterLive = (
       ): Effect.Effect<string, Error> {
         return Effect.gen(function* () {
           yield* assertSerializedTxSize(serialized, "sendRawTransaction");
+          // Opt-in dynamic fee estimator: primes the cache for the NEXT tx
+          // (the current tx was priced before signing). Static fallback until
+          // the first successful estimate; never blocks the send.
+          yield* primeDynamicPriorityFee();
           if (sendRpcEndpoints.length === 0) {
             return yield* rpcCall((conn) => conn.sendRawTransaction(serialized, options));
           }
@@ -3928,6 +4067,65 @@ export const makeAdapterLive = (
               );
             });
           return yield* trySendEndpoint();
+        }).pipe(
+          Effect.tap((signature) =>
+            Effect.sync(() => {
+              if (!txLandingRebroadcastEnabled) return;
+              // Retain the SIGNED bytes exactly as sent: a rebroadcast re-sends
+              // these verbatim, so it can never produce a second distinct
+              // transaction. Bounded LRU (Map insertion order).
+              signedTxBytesBySignature.delete(signature);
+              signedTxBytesBySignature.set(signature, new Uint8Array(serialized));
+              while (signedTxBytesBySignature.size > MAX_RETAINED_SIGNED_TXS) {
+                const oldest = signedTxBytesBySignature.keys().next().value;
+                if (oldest === undefined) break;
+                signedTxBytesBySignature.delete(oldest);
+              }
+            }),
+          ),
+        );
+      }
+
+      /**
+       * Warm the dynamic priority-fee cache (opt-in). Runs inside an Effect at
+       * send time: the FIRST transaction of a process still prices with the
+       * static fallback, and later transactions inside the estimator's 10 s TTL
+       * use the RPC-derived price. Every failure is swallowed — a fee-market
+       * outage must never block execution (static fallback is the contract).
+       */
+      function primeDynamicPriorityFee(): Effect.Effect<void, never> {
+        if (!dynamicPriorityFeeEnabled) return Effect.void;
+        if (Date.now() - dynamicPriorityFeeFetchedAtMs < DYNAMIC_PRIORITY_FEE_REFRESH_MS) {
+          return Effect.void;
+        }
+        const rpcUrl = rpcEndpoints[0]?.url ?? "";
+        if (rpcUrl.length === 0) return Effect.void;
+        dynamicPriorityFeeFetchedAtMs = Date.now();
+        return Effect.gen(function* () {
+          const estimate = yield* Effect.tryPromise({
+            try: () =>
+              resolveDynamicPriorityFeeEstimate({
+                rpcUrl,
+                computeUnitLimit: MAX_TRANSACTION_COMPUTE_UNITS,
+                maxFeeLamports: maxPriorityFeeLamports,
+                fallbackMicroLamports: priorityFeeMicroLamports,
+                percentile: 75,
+              }),
+            // SAFETY: the estimator itself never rejects (it degrades to the
+            // static fallback), but tryPromise keeps a defensive boundary.
+            catch: (cause) => cause as Error,
+          }).pipe(Effect.catch(() => Effect.succeed(null)));
+          if (estimate === null) return;
+          if (estimate.source === "static-fallback") return;
+          const raw = Math.max(0, Math.round(estimate.rawMicroLamports));
+          if (!Number.isFinite(raw) || raw <= 0) return;
+          dynamicPriorityFeeRaw = raw;
+          logger.info("[priority-fee] dynamic estimate cached", {
+            source: estimate.source,
+            rawMicroLamports: raw,
+            clamped: estimate.clamped,
+            sampleCount: estimate.sampleCount,
+          });
         });
       }
 
@@ -3943,9 +4141,20 @@ export const makeAdapterLive = (
         instructions: ReadonlyArray<TransactionInstruction>,
         isExit: boolean,
       ): TransactionInstruction[] {
+        const computeUnitLimit = resolveComputeUnitLimit(instructions);
+        // Dynamic estimate wins when present; it is clamped by the SAME
+        // MAX_PRIORITY_FEE_LAMPORTS ceiling and falls back to the configured
+        // static price (including the exit-specific one) when unavailable.
+        if (dynamicPriorityFeeRaw !== null) {
+          return buildCappedPriorityFeeInstructions({
+            computeUnitLimit,
+            microLamports: dynamicPriorityFeeRaw,
+            maxFeeLamports: maxPriorityFeeLamports,
+          });
+        }
         if (priorityFeeMicroLamports <= 0 && exitPriorityFeeMicroLamports <= 0) return [];
         return buildCappedPriorityFeeInstructions({
-          computeUnitLimit: resolveComputeUnitLimit(instructions),
+          computeUnitLimit,
           microLamports: priorityFeeMicroLamports,
           maxFeeLamports: maxPriorityFeeLamports,
           isExit,
@@ -8991,6 +9200,38 @@ export const makeAdapterLive = (
           Effect.catch(() => Effect.succeed(null as number | null)),
         );
       }
+      /** Convert every positive claimed-fee leg, isolating per-leg failures. */
+      function convertFeeLegs(
+        poolAddress: string,
+        inputMints: ReadonlyArray<string>,
+        amounts: ReadonlyArray<number>,
+        targetMint: string,
+      ): Effect.Effect<
+        {
+          readonly signatures: string[];
+          readonly outputAtomic: bigint;
+          readonly legResults: FeeConversionLegResult[];
+        },
+        never
+      > {
+        return Effect.gen(function* () {
+          const signatures: string[] = [];
+          const legResults: FeeConversionLegResult[] = [];
+          let outputAtomic = 0n;
+          for (let index = 0; index < inputMints.length; index += 1) {
+            const mint = inputMints[index];
+            const amount = amounts[index];
+            if (mint === undefined || amount === undefined || amount <= 0) continue;
+            const leg = yield* convertFeeLegOutcome(poolAddress, mint, amount, targetMint);
+            legResults.push(leg);
+            if (leg.status === "failed" || leg.outputAtomic === null) continue;
+            if (leg.signature !== null) signatures.push(leg.signature);
+            outputAtomic += BigInt(leg.outputAtomic);
+          }
+          return { signatures, outputAtomic, legResults };
+        });
+      }
+
       function convertOneFeeLeg(
         inputMint: string | undefined,
         amount: number | undefined,
@@ -9010,6 +9251,71 @@ export const makeAdapterLive = (
             quote,
           );
           return { outputAtomic: BigInt(quotedOutput), signature };
+        });
+      }
+
+      function feeLegSkipped(mint: string, amountAtomic: string): FeeConversionLegResult {
+        return {
+          mint,
+          amountAtomic,
+          status: "skipped",
+          outputAtomic: null,
+          signature: null,
+          error: null,
+        };
+      }
+
+      function feeLegFailed(
+        mint: string,
+        amountAtomic: string,
+        error: string,
+      ): FeeConversionLegResult {
+        return { mint, amountAtomic, status: "failed", outputAtomic: null, signature: null, error };
+      }
+
+      /**
+       * Convert ONE claimed-fee leg into the destination mint, returning a
+       * structural leg result. Never fails: a leg swap failure is captured with
+       * its message so the caller can convert the remaining leg and the engine
+       * can warn + audit the partial harvest.
+       */
+      function convertFeeLegOutcome(
+        poolAddress: string,
+        mint: string,
+        amount: number,
+        targetMint: string,
+      ): Effect.Effect<FeeConversionLegResult, never> {
+        const amountAtomic = String(Math.trunc(amount));
+        return Effect.gen(function* () {
+          const converted = yield* convertOneFeeLeg(mint, amount, targetMint).pipe(
+            Effect.map((value) =>
+              value === null
+                ? null
+                : { outputAtomic: value.outputAtomic, signature: value.signature },
+            ),
+            Effect.catch((err) =>
+              Effect.succeed({ failed: err instanceof Error ? err.message : String(err) }),
+            ),
+          );
+          if (converted === null) return feeLegSkipped(mint, amountAtomic);
+          if ("failed" in converted) {
+            logger.warn("[fee-harvest] claimed-fee leg conversion failed", {
+              pool: poolAddress,
+              mint,
+              amount,
+              targetMint,
+              error: converted.failed,
+            });
+            return feeLegFailed(mint, amountAtomic, converted.failed);
+          }
+          return {
+            mint,
+            amountAtomic,
+            status: "converted",
+            outputAtomic: converted.outputAtomic.toString(),
+            signature: converted.signature,
+            error: null,
+          };
         });
       }
 
@@ -11072,27 +11378,29 @@ export const makeAdapterLive = (
               return yield* Effect.fail(new AdapterError({ message: "No wallet configured" }));
             yield* requireConvertibleFees(feeX, feeY);
             const meta = yield* getPoolImmutableMeta(poolAddress);
-            const inputMints = [meta.tokenXMint, meta.tokenYMint];
             const targetMint = destination === "accumulate-sol" ? SOL_MINT : USDC_MINT;
-            const amounts = [feeX, feeY];
-            const signatures: string[] = [];
-            let outputAtomic = 0n;
-            for (let index = 0; index < inputMints.length; index += 1) {
-              const converted = yield* convertOneFeeLeg(
-                inputMints[index],
-                amounts[index],
-                targetMint,
-              );
-              if (converted === null) continue;
-              if (converted.signature !== null) signatures.push(converted.signature);
-              outputAtomic += converted.outputAtomic;
-            }
-            if (outputAtomic === 0n)
+            // Per-leg isolation: a leg swap that fails must not abandon the
+            // other leg's proceeds. The failure is recorded structurally so the
+            // engine can warn + audit it (cash left in the wallet as Token-X
+            // is a real, visible outcome — not a silent swallow).
+            const converted = yield* convertFeeLegs(
+              poolAddress,
+              [meta.tokenXMint, meta.tokenYMint],
+              [feeX, feeY],
+              targetMint,
+            );
+            if (converted.outputAtomic === 0n)
               return yield* Effect.fail(
                 new AdapterError({ message: "No supported fee token was converted" }),
               );
-            const outputUsd = yield* priceConvertedOutput(targetMint, outputAtomic);
-            return { destination, outputAtomic, outputUsd, txSignatures: signatures };
+            const outputUsd = yield* priceConvertedOutput(targetMint, converted.outputAtomic);
+            return {
+              destination,
+              outputAtomic: converted.outputAtomic,
+              outputUsd,
+              txSignatures: converted.signatures,
+              legResults: converted.legResults,
+            };
           }),
 
         claimRewards: (poolAddress, positionPubKey) =>

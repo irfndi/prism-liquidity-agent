@@ -1,0 +1,513 @@
+/**
+ * v0.8 wiring: pure-module + gate contracts.
+ *
+ * Failure modes enumerated before the code (per repo testing rule):
+ * - bin-crowding: disabled must pass; unknown bins must fail OPEN; a dominated
+ *   range must block; a healthy range must pass.
+ * - dynamic fee: no history must not fabricate a burst; p95 must damp a spike
+ *   only after `minHistory`; fee death needs consecutive sub-floor ticks and a
+ *   non-finite sample must break the streak; the ring must stay bounded.
+ * - sibling guard: unknown siblings pass; a twice-dominated candidate skips; a
+ *   lower-volume but fee-efficient candidate must NOT be skipped.
+ * - holder cluster: major pairs skip without a fetch; concentration blocks;
+ *   LP-provider checks only bind for a material ticket; a failed fetch fails
+ *   open, and a strict lane turns unknown into a block.
+ * - runner sell ladder: every planned range sits strictly above the active bin
+ *   and passes the adapter's forced single-sided-X range guard; the operator
+ *   cap and disabled flag fail inert.
+ * - execution toggles: dynamic priority enables outbound guards; the landing
+ *   mapping keeps `unknown` distinct from `expired`.
+ */
+import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { Effect } from "effect";
+import {
+  evaluateBinCrowdingGate,
+  binCrowdingGateConfig,
+} from "../engine/cycle/bin-crowding-gate.js";
+import {
+  dynamicFeeRatioHistory,
+  dynamicFeeRegimeGateConfig,
+  dynamicFeeRegimePoolCount,
+  observeDynamicFeeRegime,
+  resetDynamicFeeRegime,
+} from "../engine/cycle/dynamic-fee-regime.js";
+import { evaluateSiblingGuard, siblingGuardGateConfig } from "../engine/cycle/sibling-guard.js";
+import {
+  evaluateHolderClusterGate,
+  holderClusterGateConfig,
+} from "../engine/cycle/holder-cluster-gate.js";
+import { planRunnerSellLadder } from "../engine/cycle/runner-sell-ladder.js";
+import { resolveEntryRangeSupport } from "../engine/entry-range-guard.js";
+import { clearRugCheckReportCache } from "../engine/rugcheck-service.js";
+import { resolveTxGuardConfig, landingOutcomeToConfirmation } from "../engine/adapter-service.js";
+import type { ValuedBinUsd } from "../engine/fee-capture.js";
+import { DLMMStrategy } from "../engine/strategy-service.js";
+import { SOL_MINT } from "../engine/constants.js";
+import { isMajorPair } from "../engine/market-gate.js";
+
+const MEME_MINT = "MemeMint1111111111111111111111111111111111111";
+const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+function bins(activeBinId: number, existingUsd: number, halfWidth = 20): ValuedBinUsd[] {
+  return Array.from({ length: halfWidth * 2 + 1 }, (_, index) => ({
+    binId: activeBinId - halfWidth + index,
+    usd: existingUsd,
+  }));
+}
+
+describe("bin-crowding gate", () => {
+  const config = binCrowdingGateConfig({
+    binCrowdingEnabled: true,
+    binCrowdingMinWeightedShare: 0.35,
+    binCrowdingMinWorstBinShare: 0.65,
+    binCrowdingMaxContestedBins: 4,
+    binCrowdingHorizonBins: 10,
+  });
+
+  it("passes when disabled, even with a fully crowded range", () => {
+    const gate = evaluateBinCrowdingGate({
+      config: binCrowdingGateConfig({ binCrowdingEnabled: false }),
+      valuedBins: bins(5000, 100_000),
+      activeBinId: 5000,
+      lowerBinId: 4990,
+      upperBinId: 5010,
+      positionSizeUsd: 50,
+    });
+    expect(gate.blocked).toBe(false);
+    expect(gate.reason).toBe("disabled");
+  });
+
+  it("fails OPEN when bin reserves are unavailable", () => {
+    const gate = evaluateBinCrowdingGate({
+      config,
+      valuedBins: null,
+      activeBinId: 5000,
+      lowerBinId: 4990,
+      upperBinId: 5010,
+      positionSizeUsd: 50,
+    });
+    expect(gate.blocked).toBe(false);
+    expect(gate.reason).toContain("unavailable");
+  });
+
+  it("blocks a small ticket whose range is already dominated by incumbents", () => {
+    const gate = evaluateBinCrowdingGate({
+      config,
+      valuedBins: bins(5000, 50_000),
+      activeBinId: 5000,
+      lowerBinId: 4985,
+      upperBinId: 5015,
+      positionSizeUsd: 50,
+    });
+    expect(gate.blocked).toBe(true);
+    expect(gate.metrics).not.toBeNull();
+    expect(gate.verdict?.blockers.length).toBeGreaterThan(0);
+  });
+
+  it("passes a ticket large enough to hold a meaningful share", () => {
+    const gate = evaluateBinCrowdingGate({
+      config,
+      valuedBins: bins(5000, 100),
+      activeBinId: 5000,
+      lowerBinId: 4998,
+      upperBinId: 5002,
+      positionSizeUsd: 2_000,
+    });
+    expect(gate.blocked).toBe(false);
+  });
+});
+
+describe("dynamic-fee regime", () => {
+  beforeEach(() => {
+    resetDynamicFeeRegime();
+  });
+  afterEach(() => {
+    resetDynamicFeeRegime();
+  });
+
+  const enabled = dynamicFeeRegimeGateConfig({
+    dynamicFeeRegimeEnabled: true,
+    feeBurstPercentile: 95,
+    feeBurstMinHistory: 8,
+    feeDeathRatioFloor: 0.05,
+    feeDeathConfirmTicks: 3,
+  });
+
+  function observe(pool: string, dynamicFeePct: number, baseFeePct = 0.01) {
+    return observeDynamicFeeRegime({
+      config: enabled,
+      poolAddress: pool,
+      dynamicFeePct,
+      baseFeePct,
+    });
+  }
+
+  it("is inert when disabled and records no history", () => {
+    const verdict = observeDynamicFeeRegime({
+      config: dynamicFeeRegimeGateConfig({ dynamicFeeRegimeEnabled: false }),
+      poolAddress: "pool-off",
+      dynamicFeePct: 0.02,
+      baseFeePct: 0.01,
+    });
+    expect(verdict.blockEnter).toBe(false);
+    expect(dynamicFeeRegimePoolCount()).toBe(0);
+  });
+
+  it("never fabricates a burst from a single print", () => {
+    const verdict = observe("pool-burst", 0.05);
+    expect(verdict.ratio).toBeCloseTo(5);
+    expect(verdict.burst).toBe(false);
+    expect(verdict.feeDeath.feeDeath).toBe(false);
+  });
+
+  it("damps a spike above its own p95 once history exists", () => {
+    for (let index = 0; index < 9; index += 1) observe("pool-spike", 0.01);
+    const verdict = observe("pool-spike", 0.09);
+    expect(verdict.burst).toBe(true);
+    expect(verdict.dampedRatio).not.toBeNull();
+    expect(verdict.dampedRatio!).toBeLessThan(verdict.ratio!);
+    expect(verdict.enterBlockReason).toContain("[fee-burst]");
+    expect(dynamicFeeRatioHistory("pool-spike")).toHaveLength(10);
+  });
+
+  it("confirms fee death only after the required consecutive sub-floor ticks", () => {
+    expect(observe("pool-dead", 0.0004, 0.01).feeDeath.feeDeath).toBe(false);
+    expect(observe("pool-dead", 0.0004, 0.01).feeDeath.feeDeath).toBe(false);
+    const third = observe("pool-dead", 0.0004, 0.01);
+    expect(third.feeDeath.feeDeath).toBe(true);
+    expect(third.enterBlockReason).toContain("[fee-death]");
+    expect(third.exitSignal).toBe(true);
+  });
+
+  it("lets an unknown sample break the death streak", () => {
+    observe("pool-gap", 0.0004, 0.01);
+    observe("pool-gap", 0.0004, 0.01);
+    const broken = observeDynamicFeeRegime({
+      config: enabled,
+      poolAddress: "pool-gap",
+      dynamicFeePct: null,
+      baseFeePct: 0.01,
+    });
+    expect(broken.feeDeath.feeDeath).toBe(false);
+    expect(observe("pool-gap", 0.0004, 0.01).feeDeath.feeDeath).toBe(false);
+  });
+
+  it("bounds the per-pool ring and the tracked-pool count", () => {
+    for (let index = 0; index < 40; index += 1) observe("pool-long", 0.01);
+    expect(dynamicFeeRatioHistory("pool-long").length).toBeLessThanOrEqual(32);
+    for (let index = 0; index < 600; index += 1) observe(`pool-${index}`, 0.01);
+    expect(dynamicFeeRegimePoolCount()).toBeLessThanOrEqual(512);
+  });
+});
+
+describe("sibling-pool guard", () => {
+  const candidate = {
+    address: "Candidate1111111111111111111111111111111111",
+    tvlUsd: 100_000,
+    volume24hUsd: 800_000,
+    fees24hUsd: 4_800,
+  };
+  const dominant = {
+    address: "Dominant11111111111111111111111111111111111",
+    tvlUsd: 100_000,
+    volume24hUsd: 1_000_000,
+    fees24hUsd: 5_000,
+  };
+
+  it("passes when disabled or when siblings are unknown", () => {
+    expect(
+      evaluateSiblingGuard({
+        config: siblingGuardGateConfig({ siblingPoolGuardEnabled: false }),
+        candidate,
+        siblings: [dominant],
+      }).skipEnter,
+    ).toBe(false);
+    expect(
+      evaluateSiblingGuard({
+        config: siblingGuardGateConfig({ siblingPoolGuardEnabled: true }),
+        candidate,
+        siblings: [],
+      }).skipEnter,
+    ).toBe(false);
+  });
+
+  it("skips a candidate dominated on BOTH routed volume and fee yield", () => {
+    const verdict = evaluateSiblingGuard({
+      config: siblingGuardGateConfig({ siblingPoolGuardEnabled: true }),
+      candidate,
+      siblings: [dominant],
+    });
+    expect(verdict.skipEnter).toBe(true);
+    expect(verdict.reason).toContain("[sibling-route]");
+    expect(verdict.selectedRoute).toBe(dominant.address);
+  });
+
+  it("never skips a lower-volume pool that earns MORE per dollar", () => {
+    const verdict = evaluateSiblingGuard({
+      config: siblingGuardGateConfig({ siblingPoolGuardEnabled: true }),
+      candidate: { ...candidate, volume24hUsd: 400_000, fees24hUsd: 6_000 },
+      siblings: [dominant],
+    });
+    expect(verdict.skipEnter).toBe(false);
+  });
+
+  it("warns on a confirmed lower-fee sibling vampire without blocking", () => {
+    const vampire = {
+      address: "Vampire111111111111111111111111111111111111",
+      tvlUsd: 100_000,
+      volume24hUsd: 600_000,
+      fees24hUsd: 1_200, // cheaper fee tier (0.2% vs 0.6%)
+    };
+    const verdict = evaluateSiblingGuard({
+      config: siblingGuardGateConfig({
+        siblingPoolGuardEnabled: true,
+        siblingVampConfirmationTicks: 1,
+      }),
+      candidate: { ...candidate, volume24hUsd: 600_000, fees24hUsd: 3_600 },
+      siblings: [vampire],
+    });
+    expect(verdict.vamp?.detected).toBe(true);
+    expect(verdict.vampWarning).toContain("[sibling-vamp]");
+  });
+});
+
+describe("holder-cluster gate", () => {
+  const clusterConfig = holderClusterGateConfig({
+    holderClusterScreeningEnabled: true,
+    holderClusterMaxTop10Pct: 60,
+    holderClusterMaxInsiderPct: 20,
+    holderClusterMaxSingleOwnerPct: 15,
+    holderClusterMinLpProviders: 8,
+    holderClusterTicketTvlPct: 0.02,
+    holderClusterStrictLanes: ["launch"],
+  });
+  const pool = {
+    tokenX: SOL_MINT,
+    tokenY: MEME_MINT,
+    tokenXSymbol: "SOL",
+    tokenYSymbol: "MEME",
+    tvlUsd: 100_000,
+  };
+  const stablecoins = new Set([USDC_MINT]);
+
+  beforeEach(() => {
+    clearRugCheckReportCache();
+  });
+
+  function baseRugCheckReport() {
+    return {
+      mint: MEME_MINT,
+      score_normalised: 5,
+      rugged: false,
+      token: { mintAuthority: null, freezeAuthority: null },
+      tokenMeta: { mutable: false },
+      totalHolders: 1_000,
+      topHolders: [
+        { address: "a", owner: "a", pct: 10, insider: false },
+        { address: "b", owner: "b", pct: 5, insider: false },
+      ],
+      risks: [],
+      totalLPProviders: 50,
+    };
+  }
+
+  function report(overrides: Partial<ReturnType<typeof baseRugCheckReport>> = {}) {
+    return { ...baseRugCheckReport(), ...overrides };
+  }
+
+  it("skips major pairs without any fetch", async () => {
+    let fetched = 0;
+    const gate = await evaluateHolderClusterGate({
+      config: clusterConfig,
+      pool: { ...pool, tokenY: USDC_MINT, tokenYSymbol: "USDC" },
+      stablecoinMints: stablecoins,
+      ticketUsd: 200,
+      fetchImpl: async () => {
+        fetched += 1;
+        return Response.json(report());
+      },
+    });
+    expect(gate.blocked).toBe(false);
+    expect(isMajorPair(pool.tokenX, USDC_MINT, stablecoins)).toBe(true);
+    expect(fetched).toBe(0);
+  });
+
+  it("blocks a rugged token", async () => {
+    const gate = await evaluateHolderClusterGate({
+      config: clusterConfig,
+      pool,
+      stablecoinMints: stablecoins,
+      ticketUsd: 200,
+      fetchImpl: async () => Response.json(report({ rugged: true })),
+    });
+    expect(gate.blocked).toBe(true);
+    expect(gate.reason).toContain("[holder-cluster]");
+  });
+
+  it("blocks concentrated top-10 holdings", async () => {
+    const gate = await evaluateHolderClusterGate({
+      config: clusterConfig,
+      pool,
+      stablecoinMints: stablecoins,
+      ticketUsd: 200,
+      fetchImpl: async () =>
+        Response.json(
+          report({
+            topHolders: [{ address: "whale", owner: "whale", pct: 80, insider: false }],
+          }),
+        ),
+    });
+    expect(gate.blocked).toBe(true);
+    expect(gate.verdict?.blockers.some((b) => b.includes("top10"))).toBe(true);
+  });
+
+  it("binds the thin-LP check only when the ticket is material to TVL", async () => {
+    const thin = async () => Response.json(report({ totalLPProviders: 2 }));
+    const small = await evaluateHolderClusterGate({
+      config: clusterConfig,
+      pool,
+      stablecoinMints: stablecoins,
+      ticketUsd: 100, // 0.1% of TVL — not material
+      fetchImpl: thin,
+    });
+    expect(small.blocked).toBe(false);
+    const material = await evaluateHolderClusterGate({
+      config: clusterConfig,
+      pool,
+      stablecoinMints: stablecoins,
+      ticketUsd: 5_000, // 5% of TVL — material
+      fetchImpl: thin,
+    });
+    expect(material.blocked).toBe(true);
+    expect(material.verdict?.blockers.some((b) => b.includes("LP providers"))).toBe(true);
+  });
+
+  it("fails OPEN on a fetch outage outside strict lanes", async () => {
+    const gate = await evaluateHolderClusterGate({
+      config: clusterConfig,
+      pool,
+      stablecoinMints: stablecoins,
+      ticketUsd: 200,
+      fetchImpl: async () => {
+        throw new Error("rugcheck down");
+      },
+    });
+    expect(gate.blocked).toBe(false);
+    expect(gate.verdict?.unknownSignals.length).toBeGreaterThan(0);
+  });
+
+  it("fails CLOSED on unknown facts in an operator-listed strict lane", async () => {
+    const gate = await evaluateHolderClusterGate({
+      config: clusterConfig,
+      pool,
+      stablecoinMints: stablecoins,
+      ticketUsd: 200,
+      lane: "launch",
+      fetchImpl: async () => new Response("nope", { status: 503 }),
+    });
+    expect(gate.blocked).toBe(true);
+    expect(gate.verdict?.blockers.some((b) => b.includes("strict lane"))).toBe(true);
+  });
+});
+
+describe("runner sell ladder", () => {
+  it("is inert when disabled", () => {
+    const plan = planRunnerSellLadder({ enabled: false }, 5000);
+    expect(plan.applied).toBe(false);
+    expect(plan.lowerBinId).toBeNull();
+  });
+
+  it("places the whole ask band strictly above the active bin", () => {
+    const plan = planRunnerSellLadder({ enabled: true, gapBins: 1, halfWidthBins: 5 }, 5000);
+    expect(plan.applied).toBe(true);
+    expect(plan.lowerBinId!).toBe(5002);
+    expect(plan.upperBinId!).toBe(5012);
+    expect(plan.singleSidedSide).toBe("x");
+    // The adapter range guard must accept a forced single-sided-X deposit here.
+    const guard = resolveEntryRangeSupport({
+      activeBinId: 5000,
+      lowerBinId: plan.lowerBinId!,
+      upperBinId: plan.upperBinId!,
+      depositXAtomic: 1_000n,
+      depositYAtomic: 0n,
+      forcedSide: "x",
+    });
+    expect(guard.ok).toBe(true);
+  });
+
+  it("matches recommendBinRange geometry exactly (no drift)", () => {
+    const plan = planRunnerSellLadder({ enabled: true, gapBins: 2, halfWidthBins: 4 }, 5000);
+    const range = DLMMStrategy.recommendBinRange(
+      5000,
+      10,
+      plan.halfWidthBins!,
+      plan.dipOffsetBins!,
+    );
+    expect(range.lowerBinId).toBe(plan.lowerBinId);
+    expect(range.upperBinId).toBe(plan.upperBinId);
+    expect(range.lowerBinId).toBeGreaterThan(5000 + 2);
+  });
+
+  it("fails inert when the operator range cap cannot hold the band", () => {
+    const plan = planRunnerSellLadder(
+      { enabled: true, gapBins: 1, halfWidthBins: 20, maxRebalanceRangeBins: 10 },
+      5000,
+    );
+    expect(plan.applied).toBe(false);
+  });
+});
+
+describe("execution-quality toggles", () => {
+  it("dynamic priority enables outbound guards while static prices stay zero", () => {
+    expect(resolveTxGuardConfig({ dynamicPriorityFeeEnabled: true }).outboundGuardsEnabled).toBe(
+      true,
+    );
+    expect(resolveTxGuardConfig({}).outboundGuardsEnabled).toBe(false);
+    expect(resolveTxGuardConfig({ priorityFeeMicroLamports: 1_000 }).outboundGuardsEnabled).toBe(
+      true,
+    );
+  });
+
+  it("maps landing outcomes: only landed succeeds and unknown is not expired", async () => {
+    const landed = await Effect.runPromise(
+      landingOutcomeToConfirmation("sig-1", {
+        status: "landed",
+        signature: "sig-1",
+        slot: 1,
+        confirmations: 1,
+        via: "status",
+        sendAttempts: 1,
+        elapsedMs: 10,
+      }),
+    );
+    expect(landed.value.err).toBeNull();
+    const expired = await Effect.runPromise(
+      Effect.result(
+        landingOutcomeToConfirmation("sig-2", {
+          status: "expired",
+          signature: "sig-2",
+          lastError: null,
+          blockHeight: 999,
+          sendAttempts: 2,
+          elapsedMs: 1_000,
+        }),
+      ),
+    );
+    expect(expired._tag).toBe("Failure");
+    const unknown = await Effect.runPromise(
+      Effect.result(
+        landingOutcomeToConfirmation("sig-3", {
+          status: "unknown",
+          signature: "sig-3",
+          lastError: null,
+          blockHeight: null,
+          sendAttempts: 2,
+          elapsedMs: 60_000,
+        }),
+      ),
+    );
+    const unknownMessage = unknown._tag === "Failure" ? unknown.failure.message : "";
+    expect(unknownMessage).toContain("may still land");
+    expect(unknownMessage).not.toContain("expired");
+  });
+});

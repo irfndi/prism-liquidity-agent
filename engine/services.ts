@@ -225,6 +225,20 @@ export interface TokenMetadataHint {
   readonly decimals: number;
 }
 
+/**
+ * One claimed-fee leg's conversion outcome. `skipped` legs (zero amount or the
+ * target mint itself) carry `error: null`; a failed swap carries the message so
+ * the engine can warn without losing the other leg's proceeds.
+ */
+export interface FeeConversionLegResult {
+  readonly mint: string;
+  readonly amountAtomic: string;
+  readonly status: "converted" | "skipped" | "failed";
+  readonly outputAtomic: string | null;
+  readonly signature: string | null;
+  readonly error: string | null;
+}
+
 export interface AdapterApi {
   readonly hasWallet: () => boolean;
   readonly getWalletAddress: () => string | null;
@@ -672,6 +686,12 @@ export interface AdapterApi {
     poolAddress: string,
     positionPubKey: string,
   ) => Effect.Effect<number | null, Error>;
+  /**
+   * One fee-conversion leg outcome (Token-X / Token-Y → destination mint).
+   * Reported per leg so a partial harvest is visible: a failed leg still
+   * leaves the other leg's proceeds converted, and the engine records a
+   * structured warning + audit event instead of silently swallowing it.
+   */
   readonly convertClaimedFees?: (
     poolAddress: string,
     destination: "accumulate-quote" | "accumulate-sol",
@@ -683,6 +703,8 @@ export interface AdapterApi {
       outputAtomic: bigint;
       outputUsd: number | null;
       txSignatures: ReadonlyArray<string>;
+      /** Per-leg outcomes when the adapter reports them (new adapters). */
+      legResults?: ReadonlyArray<FeeConversionLegResult>;
     },
     Error
   >;
