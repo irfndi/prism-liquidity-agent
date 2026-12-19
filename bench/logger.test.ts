@@ -120,6 +120,76 @@ describe("logger fail-open hardening", () => {
     expect(stashed).toHaveLength(1);
   });
 
+  it("retries a preserved rotated source once compression recovers", async () => {
+    const dir = makeTmpDir();
+    const previousMaxMb = process.env.PRISM_AUDIT_LOG_MAX_MB;
+    process.env.PRISM_AUDIT_LOG_MAX_MB = "0.001";
+    try {
+      const { createLogger, flushLogRotation } = await loadLogger(dir);
+      const sink = vi.spyOn(fs, "createWriteStream").mockImplementation(() => {
+        throw new Error("ENOSPC");
+      });
+      const logger = createLogger("test");
+      // Two oversized lines: the first writes past the cap, the second rotates.
+      logger.info(`stashed line ${"x".repeat(2_000)}`);
+      logger.info(`stashed line ${"y".repeat(2_000)}`);
+      await flushLogRotation();
+      const stashed = fs.readdirSync(dir).filter((name) => name.includes(".rotating-"));
+      expect(stashed).toHaveLength(1);
+
+      sink.mockRestore();
+      // The next rotation must first retry the preserved source.
+      logger.info(`recovered line ${"a".repeat(2_000)}`);
+      logger.info(`recovered line ${"b".repeat(2_000)}`);
+      await flushLogRotation();
+
+      expect(fs.readdirSync(dir).filter((name) => name.includes(".rotating-"))).toEqual([]);
+      const archives = fs
+        .readdirSync(dir)
+        .filter((name) => name.startsWith("audit-trail.jsonl.") && name.endsWith(".gz"))
+        .sort();
+      expect(archives.length).toBeGreaterThanOrEqual(2);
+      const restored = archives
+        .map((name) => gunzipSync(fs.readFileSync(path.join(dir, name))).toString("utf8"))
+        .join("\n");
+      expect(restored).toContain("stashed line");
+      expect(restored).toContain("recovered line");
+    } finally {
+      if (previousMaxMb === undefined) delete process.env.PRISM_AUDIT_LOG_MAX_MB;
+      else process.env.PRISM_AUDIT_LOG_MAX_MB = previousMaxMb;
+    }
+  });
+
+  it("rediscovers staged sources left behind by a previous process", async () => {
+    const dir = makeTmpDir();
+    const previousMaxMb = process.env.PRISM_AUDIT_LOG_MAX_MB;
+    process.env.PRISM_AUDIT_LOG_MAX_MB = "0.001";
+    try {
+      const logPath = path.join(dir, "audit-trail.jsonl");
+      const leftover = `${logPath}.rotating-1234-1`;
+      fs.writeFileSync(leftover, '{"msg":"leftover line"}\n');
+      const { createLogger, flushLogRotation } = await loadLogger(dir);
+      const logger = createLogger("test");
+      logger.info(`fresh line ${"z".repeat(2_000)}`);
+      logger.info(`fresh line ${"w".repeat(2_000)}`);
+      await flushLogRotation();
+
+      expect(fs.existsSync(leftover)).toBe(false);
+      expect(fs.readdirSync(dir).filter((name) => name.includes(".rotating-"))).toEqual([]);
+      const archives = fs
+        .readdirSync(dir)
+        .filter((name) => name.startsWith("audit-trail.jsonl.") && name.endsWith(".gz"))
+        .sort();
+      const restored = archives
+        .map((name) => gunzipSync(fs.readFileSync(path.join(dir, name))).toString("utf8"))
+        .join("\n");
+      expect(restored).toContain("leftover line");
+    } finally {
+      if (previousMaxMb === undefined) delete process.env.PRISM_AUDIT_LOG_MAX_MB;
+      else process.env.PRISM_AUDIT_LOG_MAX_MB = previousMaxMb;
+    }
+  });
+
   it("rotates the audit trail to .1.gz and starts a fresh file after the byte cap", async () => {
     const dir = makeTmpDir();
     const { createLogger, AUDIT_TRAIL_MAX_BYTES, flushLogRotation } = await loadLogger(dir);

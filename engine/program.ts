@@ -65,6 +65,8 @@ import {
   laneConfidenceFromMetrics,
   passesMeasuredCandidateGates,
   clampEvolvedThresholds,
+  refreshConfigBackedThresholds,
+  LANE_IDS,
   preFilterFailures,
   DEFAULT_MOMENTUM_REFERENCE_BINS,
   DEFAULT_MOMENTUM_SCORE_WEIGHT,
@@ -10116,15 +10118,21 @@ export const program = Effect.gen(function* () {
 
   // ─── Threshold evolution state ────────────────────────────────────────
   const EVOLUTION_COUNT_KEY = "threshold_evolution_count";
-  let evolvedThresholds: EvolvableThresholds = {
+  const configThresholdsFrom = (): EvolvableThresholds => ({
     minFeeIlRatio: config.minFeeIlRatio,
     volumeAuthThreshold: config.volumeAuthThreshold,
     minBinUtilization: config.minBinUtilization,
-  };
+  });
+  // Provenance: true once the global (or a lane's) thresholds came from the DB
+  // or an evolution pass. Config reloads only rebase the values that are still
+  // config-backed, so independently evolved thresholds are never overwritten.
+  let globalThresholdsEvolved = false;
+  let evolvedThresholds: EvolvableThresholds = configThresholdsFrom();
 
   const loadEvolvedThresholds = Effect.gen(function* () {
     const stored = yield* db.getEvolvedThresholds().pipe(Effect.catch(() => Effect.succeed(null)));
     if (!stored) return;
+    globalThresholdsEvolved = true;
     // Persisted thresholds are read verbatim, so a value written before the
     // evolution bands existed (live DB carried volumeAuth 1.01 / feeIl 5.21)
     // would wedge the gates forever: a volume-auth floor above the score's 1.0
@@ -10153,7 +10161,6 @@ export const program = Effect.gen(function* () {
   // position-known sites (thresholdsFor) and at ENTER/pre-filter sites via
   // the prospective lane (branch precedence classifier). The hard fee/IL
   // ENTER floor stays on the static config minimum by design.
-  const LANE_IDS: ReadonlyArray<LaneId> = ["normal", "launch", "fallen-angel", "hot-window"];
   function laneIdOf(mode: string | null | undefined): LaneId {
     return laneIdOfMode(mode);
   }
@@ -10174,6 +10181,25 @@ export const program = Effect.gen(function* () {
     "fallen-angel": evolvedThresholds,
     "hot-window": evolvedThresholds,
   };
+  // Lanes seeded from a persisted GLOBAL row are evolved too (their initial
+  // value is the evolved global, not config); per-lane rows/evolution add more.
+  const evolvedLaneThresholds = new Set<LaneId>(globalThresholdsEvolved ? LANE_IDS : []);
+  /**
+   * Rebase config-backed thresholds after a cycle-boundary config reload.
+   * The screener reads `config` live, but these copies do not: without this a
+   * reloaded VOLUME_AUTH_THRESHOLD/MIN_BIN_UTILIZATION would admit a pool in
+   * the screener and then gate it out in `gatePoolQuality`. Provenance-marked
+   * values (persisted rows or an evolution pass) are preserved.
+   */
+  function refreshThresholdsAfterReload(): void {
+    const refreshed = refreshConfigBackedThresholds(
+      { global: evolvedThresholds, lanes: laneThresholds },
+      { globalEvolved: globalThresholdsEvolved, evolvedLanes: evolvedLaneThresholds },
+      configThresholdsFrom(),
+    );
+    evolvedThresholds = refreshed.global;
+    for (const lane of LANE_IDS) laneThresholds[lane] = refreshed.lanes[lane];
+  }
   function thresholdsFor(pos: PositionRecord): EvolvableThresholds {
     return laneThresholds[laneIdOf(pos.positionMode)];
   }
@@ -10213,7 +10239,10 @@ export const program = Effect.gen(function* () {
         .pipe(Effect.catch(() => Effect.succeed(null)));
       if (raw === null) continue;
       const parsed = parseLaneThresholdsJson(raw);
-      if (parsed !== null) laneThresholds[lane] = parsed;
+      if (parsed !== null) {
+        laneThresholds[lane] = parsed;
+        evolvedLaneThresholds.add(lane);
+      }
     }
   });
 
@@ -10230,6 +10259,7 @@ export const program = Effect.gen(function* () {
         });
         if (!laneResult.changed) continue;
         laneThresholds[lane] = laneResult.thresholds;
+        evolvedLaneThresholds.add(lane);
         yield* db
           .setMetadata(`evolved_thresholds:${lane}`, JSON.stringify(laneResult.thresholds))
           .pipe(Effect.catch(() => Effect.void));
@@ -10261,6 +10291,7 @@ export const program = Effect.gen(function* () {
 
     if (result.changed) {
       evolvedThresholds = result.thresholds;
+      globalThresholdsEvolved = true;
       yield* db.saveEvolvedThresholds(result.thresholds).pipe(Effect.catch(() => Effect.void));
       console.info("[threshold-evolution] Evolved thresholds", {
         minFeeIlRatio: result.thresholds.minFeeIlRatio.toFixed(3),
@@ -14315,6 +14346,7 @@ export const program = Effect.gen(function* () {
     let completedCycle: AgentCycle | null = null;
     return Effect.gen(function* () {
       yield* reloadConfigAtCycleBoundary(config);
+      refreshThresholdsAfterReload();
       coreDataFailuresThisCycle = 0;
       cycleAppliedProposalIds = new Set<string>();
       yield* flushPendingDailyBaselineWrite();

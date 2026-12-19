@@ -9,6 +9,7 @@ import {
   DEFAULT_HTTP_REQUEST_OVERHEAD_BYTES,
   installWireMeter,
   meteredFetch,
+  pendingResponseMeasurementCount,
   recordWebSocketBytes,
   recordWireCacheHit,
   settleWireMeterResponses,
@@ -116,6 +117,39 @@ describe("wire meter pending-response cap", () => {
     // instead of merely dropping the promises from the pending set.
     await settleWireMeterResponses(5);
     expect(pulls.size).toBe(256);
+  });
+
+  it("stops an oversized drain without awaiting a pending clone cancel", async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        if (pulled <= 9) controller.enqueue(chunk);
+        else controller.close();
+      },
+      cancel() {
+        // The tee's clone cancel stays pending until the caller consumes or
+        // cancels the original response — mirroring a large unread body.
+        return new Promise<void>(() => undefined);
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body, { status: 200 })),
+    );
+
+    await meteredFetch("https://api.example.com/oversized");
+    const deadline = Date.now() + 5_000;
+    while (pendingResponseMeasurementCount() > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    // The 8 MiB cap releases the reservation immediately instead of awaiting a
+    // clone cancel that cannot settle until the caller reads its own branch.
+    expect(pendingResponseMeasurementCount()).toBe(0);
+    const stats = snapshotAndResetWireBytes().byKey["api.example.com|GET|/oversized"];
+    expect(stats?.decodedResponseBytes).toBe(8 * 1024 * 1024);
   });
 });
 

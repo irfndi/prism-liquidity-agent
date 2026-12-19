@@ -168,6 +168,28 @@ describe("db-config registry", () => {
     expect(cfg.marketScanMaxBinStep).toBe(100);
   });
 
+  it("normalizes with the caller's reload env instead of the boot process env", () => {
+    // A reload passes its rebuilt layers: inverted DB rows must not normalize
+    // (and silently overwrite) the reloaded MIN=2/MAX=200 pair.
+    const base = asOwner<AppConfig>({
+      ...baseConfig(),
+      marketScanMinBinStep: 2,
+      marketScanMaxBinStep: 200,
+    });
+    const overridden = applyDbConfigOverrides(
+      base,
+      new Map([
+        [dbConfigKey("MARKET_SCAN_MIN_BIN_STEP"), "100"],
+        [dbConfigKey("MARKET_SCAN_MAX_BIN_STEP"), "1"],
+      ]),
+      undefined,
+      { MARKET_SCAN_MIN_BIN_STEP: "2", MARKET_SCAN_MAX_BIN_STEP: "200" },
+    );
+    const cfg = overridden;
+    expect(cfg.marketScanMinBinStep).toBe(2);
+    expect(cfg.marketScanMaxBinStep).toBe(200);
+  });
+
   it("rejects edits to non-allowlisted values (secrets cannot be stored)", () => {
     for (const spec of DB_CONFIG_KEYS) {
       expect(["WALLET_PRIVATE_KEY", "HELIUS_API_KEY", "SOLANA_RPC_URL"]).not.toContain(spec.envKey);

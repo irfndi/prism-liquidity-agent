@@ -85,6 +85,11 @@ const LOGGING_ROTATION_CHUNK_BYTES = 1 << 20; // 1 MiB read chunks
 const LOGGING_GZIP_CHUNK_BYTES = 16 * 1024 * 1024; // bounded zlib output buffer
 let rotationQueue: Promise<void> = Promise.resolve();
 let rotationCounter = 0;
+/** Staged sources with an in-flight compression task (dedupe). */
+const queuedRotationSources = new Set<string>();
+/** Staged sources whose compression failed (retried at the next rotation). */
+const failedRotationSources = new Set<string>();
+let recoveredStagedAuditSources = false;
 
 async function streamGzipToArchive(
   source: string,
@@ -146,14 +151,57 @@ function shiftAuditArchives(auditPathNow: string): void {
 }
 
 function enqueueAuditCompression(source: string, archived: string): void {
+  if (queuedRotationSources.has(source)) return;
+  queuedRotationSources.add(source);
+  failedRotationSources.delete(source);
   rotationQueue = rotationQueue
     .then(async () => {
       await streamGzipToArchive(source, archived, getAuditPath());
+      queuedRotationSources.delete(source);
     })
     .catch(() => {
-      // Rotation/compression failures must never break logging; the stashed
-      // source file is preserved so a later rotation can still archive it.
+      // Rotation/compression failures must never break logging. The staged
+      // source stays on disk AND registered here: the next rotation retries
+      // it (and both maps survive a failed queue entry), so a failed gzip can
+      // never strand a `.rotating-*` file outside archive retention.
+      queuedRotationSources.delete(source);
+      failedRotationSources.add(source);
     });
+}
+
+/**
+ * Retry staged sources whose compression failed, and rediscover them after a
+ * restart. Callers invoke this at the start of a rotation so the retry runs on
+ * the same serialized queue (oldest first) and cannot interleave archive
+ * renames with the fresh rotation. Sources that keep failing stay registered.
+ */
+function retryStagedAuditSources(): void {
+  const auditPathNow = getAuditPath();
+  if (!recoveredStagedAuditSources) {
+    recoveredStagedAuditSources = true;
+    try {
+      const dir = path.dirname(auditPathNow);
+      const prefix = `${path.basename(auditPathNow)}.rotating-`;
+      for (const name of fs.readdirSync(dir)) {
+        if (name.startsWith(prefix)) failedRotationSources.add(path.join(dir, name));
+      }
+    } catch {
+      // Unreadable log dir: nothing to recover.
+    }
+  }
+  for (const source of Array.from(failedRotationSources)) {
+    if (!fs.existsSync(source)) {
+      failedRotationSources.delete(source);
+      continue;
+    }
+    if (AUDIT_LOG_MAX_FILES === 0) {
+      // Retention is disabled: the staged lines are already past their cap.
+      fs.rmSync(source, { force: true });
+      failedRotationSources.delete(source);
+      continue;
+    }
+    enqueueAuditCompression(source, `${auditPathNow}.1.gz`);
+  }
 }
 
 function rotateAuditTrailIfNeeded(): void {
@@ -162,6 +210,9 @@ function rotateAuditTrailIfNeeded(): void {
   try {
     const auditPathNow = getAuditPath();
     if (!fs.existsSync(auditPathNow)) return;
+    // Retry/mop up staged sources from earlier failures (or a previous
+    // process) before this rotation queues its own archive.
+    retryStagedAuditSources();
     if (AUDIT_LOG_MAX_FILES === 0) {
       fs.rmSync(auditPathNow, { force: true });
       auditBytesWritten = 0;

@@ -426,8 +426,12 @@ async function drainMeasuredReader(
     measuredDecoded += decoded;
     recordResponse(meta.target, wireFromDecoded ? decoded : 0, decoded);
     if (measuredDecoded >= MAX_MEASURED_RESPONSE_BYTES) {
-      // Lazy drain cap: stop teeing a body nobody asked us to measure.
-      await reader.cancel();
+      // Lazy drain cap: stop teeing a body nobody asked us to measure. Do NOT
+      // await the clone's cancel: on a large unread response it can stay
+      // pending until the caller consumes/cancels the original, which would
+      // pin this reservation (256 of those stop all response measurement).
+      // Initiate the cancel and let the drain settle now.
+      void reader.cancel().catch(() => undefined);
       return;
     }
   }
@@ -718,6 +722,11 @@ export function recordWebSocketBytes(
     entry.wsReceivedBytes += safeBytes;
     hostEntry.wsReceivedBytes += safeBytes;
   }
+}
+
+/** Number of response drains still being tracked (test/ops observability). */
+export function pendingResponseMeasurementCount(): number {
+  return pendingResponseMeasurements.size;
 }
 
 /** Wait briefly for streamed response counts before a cycle snapshot. */

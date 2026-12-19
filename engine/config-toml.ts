@@ -389,17 +389,26 @@ export interface ConfigLayerMaps {
  * (process env > .env file > config.toml > DB). `shadowed` lists lower
  * layers that also define the key (their values lose) — the fd-truth
  * diagnostic: a key whose file value silently loses to systemd env.
+ *
+ * Empty-string = unset in every layer, matching the runtime loaders
+ * (`applyConfigTomlLayer`, db-config `applySingleDbOverride`), except
+ * INTENTIONAL_EMPTY_KEYS where "" is a real operator value. Filtering here is
+ * what makes `prism config show` report the layer the engine actually uses: an
+ * empty env var must not shadow a config.toml value and then normalize to the
+ * default/tier.
  */
 export function resolveConfigKeySource(key: string, layers: ConfigLayerMaps) {
   const present: Array<{ source: ConfigLayerSource; value: string }> = [];
+  const isSet = (value: string | undefined): value is string =>
+    value !== undefined && (value !== "" || INTENTIONAL_EMPTY_KEYS.has(key));
   const raw = layers.rawEnv?.[key];
-  if (raw !== undefined) present.push({ source: "env", value: raw });
+  if (isSet(raw)) present.push({ source: "env", value: raw });
   const dotEnv = layers.dotEnv?.get(key);
-  if (dotEnv !== undefined) present.push({ source: ".env", value: dotEnv });
+  if (isSet(dotEnv)) present.push({ source: ".env", value: dotEnv });
   const toml = layers.toml?.get(key);
-  if (toml !== undefined) present.push({ source: "config.toml", value: toml });
+  if (isSet(toml)) present.push({ source: "config.toml", value: toml });
   const db = layers.db?.get(key);
-  if (db !== undefined) present.push({ source: "db", value: db });
+  if (isSet(db)) present.push({ source: "db", value: db });
   const [first, ...rest] = present;
   if (first === undefined) return { source: null, value: null, shadowed: [] };
   return { source: first.source, value: first.value, shadowed: rest.map((p) => p.source) };

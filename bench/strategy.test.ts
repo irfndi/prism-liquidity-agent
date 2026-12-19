@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { DLMMStrategy, preFilterFailures, recommendStrategy } from "../engine/strategy-service.js";
+import {
+  DLMMStrategy,
+  preFilterFailures,
+  recommendStrategy,
+  refreshConfigBackedThresholds,
+  type LaneId,
+} from "../engine/strategy-service.js";
 import type { PoolState, BinArray } from "../engine/types.js";
 import { hasMeasuredVolume } from "../engine/types.js";
 
@@ -402,6 +408,66 @@ describe("DLMMStrategy", () => {
       expect(at(-11)).toBe("spot");
       expect(at(12)).toBe("bidask");
       expect(at(-12)).toBe("bidask");
+    });
+  });
+
+  describe("refreshConfigBackedThresholds (hot reload)", () => {
+    const CONFIG = { minFeeIlRatio: 1.2, volumeAuthThreshold: 0.9, minBinUtilization: 0.05 };
+    const NEXT = { minFeeIlRatio: 1.5, volumeAuthThreshold: 0.85, minBinUtilization: 0.1 };
+    const lanes = (value: typeof CONFIG) => ({
+      normal: value,
+      launch: value,
+      "fallen-angel": value,
+      "hot-window": value,
+    });
+
+    it("rebases every config-backed threshold to the reloaded value", () => {
+      const refreshed = refreshConfigBackedThresholds(
+        { global: CONFIG, lanes: lanes(CONFIG) },
+        { globalEvolved: false, evolvedLanes: new Set<LaneId>() },
+        NEXT,
+      );
+      expect(refreshed.global).toEqual(NEXT);
+      expect(refreshed.lanes).toEqual(lanes(NEXT));
+    });
+
+    it("preserves independently evolved globals and lanes", () => {
+      const evolvedGlobal = {
+        minFeeIlRatio: 2.1,
+        volumeAuthThreshold: 0.72,
+        minBinUtilization: 0.3,
+      };
+      const evolvedLaunch = {
+        minFeeIlRatio: 1.8,
+        volumeAuthThreshold: 0.8,
+        minBinUtilization: 0.2,
+      };
+      const refreshed = refreshConfigBackedThresholds(
+        {
+          global: evolvedGlobal,
+          lanes: { ...lanes(CONFIG), launch: evolvedLaunch },
+        },
+        { globalEvolved: true, evolvedLanes: new Set<LaneId>(["launch"]) },
+        NEXT,
+      );
+      expect(refreshed.global).toEqual(evolvedGlobal);
+      expect(refreshed.lanes.launch).toEqual(evolvedLaunch);
+      // Lanes without provenance still take the reloaded config.
+      expect(refreshed.lanes.normal).toEqual(NEXT);
+      expect(refreshed.lanes["fallen-angel"]).toEqual(NEXT);
+      expect(refreshed.lanes["hot-window"]).toEqual(NEXT);
+    });
+
+    it("is a no-op when nothing is config-backed", () => {
+      const evolved = { minFeeIlRatio: 2.1, volumeAuthThreshold: 0.72, minBinUtilization: 0.3 };
+      const all = new Set<LaneId>(["normal", "launch", "fallen-angel", "hot-window"]);
+      const refreshed = refreshConfigBackedThresholds(
+        { global: evolved, lanes: lanes(CONFIG) },
+        { globalEvolved: true, evolvedLanes: all },
+        NEXT,
+      );
+      expect(refreshed.global).toEqual(evolved);
+      expect(refreshed.lanes).toEqual(lanes(CONFIG));
     });
   });
 });

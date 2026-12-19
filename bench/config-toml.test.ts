@@ -350,6 +350,34 @@ describe("resolveConfigKeySource", () => {
       shadowed: [],
     });
   });
+
+  it("treats an empty non-intentional layer as unset and falls through", () => {
+    const emptyEnv = {
+      rawEnv: { VOLUME_AUTH_THRESHOLD: "" },
+      dotEnv: new Map([["VOLUME_AUTH_THRESHOLD", ""]]),
+      toml: new Map([["VOLUME_AUTH_THRESHOLD", "0.85"]]),
+      db: new Map([["VOLUME_AUTH_THRESHOLD", "0.8"]]),
+    };
+    // The loader fills an empty env/dotenv value from config.toml, so `config
+    // show` must attribute the TOML value — not report the default/tier.
+    expect(resolveConfigKeySource("VOLUME_AUTH_THRESHOLD", emptyEnv)).toEqual({
+      source: "config.toml",
+      value: "0.85",
+      shadowed: ["db"],
+    });
+  });
+
+  it("keeps an intentional empty value as the winning layer", () => {
+    const layersWithEmptyStablecoins = {
+      rawEnv: { STABLECOIN_MINTS: "" },
+      toml: new Map([["STABLECOIN_MINTS", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"]]),
+    };
+    expect(resolveConfigKeySource("STABLECOIN_MINTS", layersWithEmptyStablecoins)).toEqual({
+      source: "env",
+      value: "",
+      shadowed: ["config.toml"],
+    });
+  });
 });
 
 describe("parseDotEnvText", () => {

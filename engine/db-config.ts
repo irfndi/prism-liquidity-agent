@@ -1029,17 +1029,24 @@ function resolveBinStepEndNumber(spec: DbConfigSpec, raw: string | undefined): n
   return undefined;
 }
 
-function normalizeBinStepRange(next: AppConfig, overrides: ReadonlyMap<string, string>): AppConfig {
+function normalizeBinStepRange(
+  next: AppConfig,
+  overrides: ReadonlyMap<string, string>,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): AppConfig {
   // ── Market-scan bin-step range cross-check ──────────────────────────────
   // Individual clamps permit MIN > MAX (e.g. MIN=100, MAX=1), which would
   // make every pool fail the bin-step filter. Resolve both ends with the
   // same env > DB > default precedence and normalize an inverted range by
   // raising the max to the min (never narrows the operator's lower bound).
+  // `env` is the caller's EFFECTIVE record: a reload must judge precedence
+  // against its rebuilt layers, not the boot `process.env` snapshot (which
+  // would let inverted DB rows normalize the reloaded values silently).
   const binMinSpec = findDbConfigSpec("MARKET_SCAN_MIN_BIN_STEP");
   const binMaxSpec = findDbConfigSpec("MARKET_SCAN_MAX_BIN_STEP");
   if (binMinSpec === undefined || binMaxSpec === undefined) return next;
   const envOrOverride = (spec: DbConfigSpec): string | undefined => {
-    const envRaw = process.env[spec.envKey];
+    const envRaw = env[spec.envKey];
     // Empty env = unset (bin-step keys are not intentional-empty).
     return envRaw === ""
       ? overrides.get(dbConfigKey(spec.envKey))
@@ -1114,7 +1121,7 @@ export function applyDbConfigOverrides(
   for (const spec of DB_CONFIG_KEYS) {
     next = applySingleDbOverride(next, spec, base, overrides, reportWarning, env);
   }
-  return resolveSystemOneModelDefault(normalizeBinStepRange(next, overrides), base, overrides);
+  return resolveSystemOneModelDefault(normalizeBinStepRange(next, overrides, env), base, overrides);
 }
 
 /**
