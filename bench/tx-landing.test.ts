@@ -194,6 +194,138 @@ describe("sendAndConfirmWithRebroadcast", () => {
     expect(outcome.status).toBe("unknown");
   });
 
+  it("never books a processed-level execution error as failed", async () => {
+    // Regression (P2, review 6425956771): the error branch marked every
+    // non-null `err` durable, so a fork-possible `processed` error returned
+    // `failed` immediately. A skipped block can re-execute the transaction
+    // successfully on a surviving fork, so booking the failure lets a caller
+    // retry a new signature and duplicate the entry/exit.
+    const clock = fakeClock();
+    let statusCalls = 0;
+    const sendPort: TxLandingPort = {
+      send: async () => SIGNATURE,
+      signatureStatus: async () => {
+        statusCalls += 1;
+        return confirmed({
+          confirmationStatus: "processed",
+          confirmations: 0,
+          err: { InstructionError: [0, { Custom: 1 }] },
+        });
+      },
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    expect(outcome.status).toBe("unknown");
+    if (outcome.status === "unknown") {
+      expect(outcome.lastError).toContain("processed level");
+    }
+    // Still polling for a durable level instead of returning on the first read.
+    expect(statusCalls).toBeGreaterThan(1);
+  });
+
+  it("keeps polling a processed-level error until a durable status books it failed", async () => {
+    const clock = fakeClock();
+    let statusCalls = 0;
+    const sendPort: TxLandingPort = {
+      send: async () => SIGNATURE,
+      signatureStatus: async () => {
+        statusCalls += 1;
+        // First read: executed with an error in a fork-possible bank. Second:
+        // the same failure at a rooted level, which IS a terminal outcome.
+        if (statusCalls === 1) {
+          return confirmed({
+            confirmationStatus: "processed",
+            confirmations: 0,
+            err: { InstructionError: [0, { Custom: 1 }] },
+          });
+        }
+        return confirmed({ err: { InstructionError: [0, { Custom: 1 }] } });
+      },
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    expect(outcome.status).toBe("failed");
+    if (outcome.status === "failed") {
+      expect(outcome.error).toContain("InstructionError");
+      expect(outcome.slot).toBe(42);
+    }
+    expect(statusCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it("books a processed-level error as failed from authoritative getTransaction evidence", async () => {
+    const clock = fakeClock();
+    const sendPort: TxLandingPort = {
+      send: async () => SIGNATURE,
+      signatureStatus: async () =>
+        confirmed({
+          confirmationStatus: "processed",
+          confirmations: 0,
+          err: { InstructionError: [0, { Custom: 7 }] },
+        }),
+      // The execution read is durable evidence even while the status read
+      // still only sees the fork-possible level.
+      transaction: async () => ({ meta: { err: { InstructionError: [0, { Custom: 7 }] } } }),
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    expect(outcome.status).toBe("failed");
+    if (outcome.status === "failed") {
+      expect(outcome.error).toContain("Custom");
+      // Transaction-derived failures carry no status slot.
+      expect(outcome.slot).toBeNull();
+    }
+  });
+
+  it("never reports expired after a processed-level error goes unreadable", async () => {
+    const clock = fakeClock();
+    let statusCalls = 0;
+    const sendPort: TxLandingPort = {
+      send: async () => SIGNATURE,
+      signatureStatus: async () => {
+        statusCalls += 1;
+        return statusCalls === 1
+          ? confirmed({
+              confirmationStatus: "processed",
+              confirmations: 0,
+              err: { InstructionError: [0, { Custom: 1 }] },
+            })
+          : null;
+      },
+      blockHeight: async () => 101,
+      transaction: async () => null,
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      lastValidBlockHeight: 100,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    // Expiry is proven, but the fork-possible error observation still means
+    // the signature may land: a retry could duplicate an entry/exit.
+    expect(outcome.status).toBe("unknown");
+  });
+
   it("keeps polling after a send error and lands via a later status", async () => {
     let sends = 0;
     let statusCalls = 0;

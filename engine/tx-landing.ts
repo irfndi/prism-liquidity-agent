@@ -24,6 +24,12 @@ import type { JsonValue } from "./types.js";
  *   (or the legacy finalized shape) or a `getTransaction` execution read. A
  *   `processed` status is fork-possible, so it keeps polling for a durable
  *   level (it still counts as evidence a copy exists and blocks `expired`);
+ * - `failed` requires the SAME durability: a non-null `err` at a
+ *   fork-possible level (a `processed` status) is provisional, because that
+ *   block can be skipped and the transaction may re-execute and succeed on a
+ *   surviving fork. Booking it failed lets a caller retry a new signature and
+ *   duplicate the entry/exit, so a processed-level error only becomes `failed`
+ *   at `confirmed`/`finalized` or from a `getTransaction` execution read;
  * - the final status/transaction check always runs before any non-landed
  *   outcome is returned;
  * - `expired` is reserved for a PROVEN blockhash expiry (a finite block height
@@ -301,7 +307,10 @@ interface StatusVerdict {
   /**
    * True once the observation survives a fork (`confirmed`/`finalized`, or the
    * legacy finalized shape). A `processed` status executed in a bank that can
-   * still be skipped, so it proves a copy exists but not a durable landing.
+   * still be skipped, so it proves a copy exists but not a durable landing —
+   * and a `processed` ERROR is equally provisional: a fork can drop the block
+   * and re-execute the transaction successfully, so booking it failed would
+   * let a caller duplicate the entry/exit with a new signature.
    */
   readonly durable: boolean;
 }
@@ -309,17 +318,10 @@ interface StatusVerdict {
 /**
  * Interpret one signature status. null = not observed yet. A non-null `err`
  * ALWAYS means a failed execution, even when the formatter yields no text
- * (an empty-string error is a valid JsonValue).
+ * (an empty-string error is a valid JsonValue); only a fork-surviving
+ * observation (or `getTransaction` evidence) makes that failure terminal.
  */
 function statusVerdict(status: TxSignatureStatus): StatusVerdict | null {
-  if (status.err !== null && status.err !== undefined) {
-    return {
-      error: landingErrorText(status.err) ?? "transaction failed",
-      slot: status.slot,
-      confirmations: status.confirmations,
-      durable: true,
-    };
-  }
   const confirmation = status.confirmationStatus;
   // `confirmed`/`finalized` are rooted and survive a fork; a status with no
   // confirmationStatus and confirmations:null is the legacy finalized shape
@@ -330,6 +332,14 @@ function statusVerdict(status: TxSignatureStatus): StatusVerdict | null {
     confirmation === "confirmed" ||
     confirmation === "finalized" ||
     (confirmation === undefined && status.confirmations === null);
+  if (status.err !== null && status.err !== undefined) {
+    return {
+      error: landingErrorText(status.err) ?? "transaction failed",
+      slot: status.slot,
+      confirmations: status.confirmations,
+      durable,
+    };
+  }
   const observed = durable || confirmation === "processed" || status.confirmations !== null;
   if (!observed) return null;
   return {
