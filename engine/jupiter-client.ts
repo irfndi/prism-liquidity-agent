@@ -171,8 +171,18 @@ function claimJupiterSlot(): JupiterSlotTicket {
   // a queue that deep is pathological and the 429 breaker should have
   // opened long before it forms.
   if (slotAt - now > MAX_JUPITER_SLOT_WAIT_MS) {
-    nextJupiterSlotAt = now + intervalMs();
-    slotAt = now;
+    // Rebase the WHOLE queue from the current clock, preserving FIFO spacing,
+    // and wake the waiters so their stale timers re-arm. Resetting only the
+    // new ticket would append it behind a head still pointing minutes ahead
+    // (post backward clock jump), so the request would time out before its
+    // turn instead of sending.
+    rescheduleJupiterWaiters(0, now);
+    wakeJupiterWaiters();
+    slotAt =
+      jupiterSlotQueue.length === 0
+        ? now
+        : jupiterSlotQueue[jupiterSlotQueue.length - 1]!.slotAt + intervalMs();
+    nextJupiterSlotAt = slotAt + intervalMs();
   } else {
     nextJupiterSlotAt = slotAt + intervalMs();
   }

@@ -70,7 +70,10 @@ function isAlchemyHost(hostname: string): boolean {
 }
 
 const URL_PATTERN = /https?:\/\/[^\s"<>`]+/gi;
-const URL_USERINFO_TEXT_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/?#\s]*@/g;
+// Anchor the scheme to a run start: without the lookbehind the engine tries
+// every start position inside a long run of scheme-class characters and each
+// scan backtracks toward `://`, so a URL-free letter run costs quadratic time.
+const URL_USERINFO_TEXT_RE = /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/?#\s]*@/g;
 const URL_TRAILING_PUNCTUATION: ReadonlySet<string> = new Set([
   '"',
   "'",
@@ -340,7 +343,7 @@ function splitTrailingPunctuation(match: string): SplitUrlMatch {
  * secret was never masked.
  */
 const SECRET_QUERY_ASSIGNMENT_IN_TEXT =
-  /([?&#;])([^=?&#;\s]+)=("[^"]*"|'[^']*'|[^&#\s]*?)(?=[&#\s]|,(?=https?:\/\/|www\.)|$)/g;
+  /([?&#;])([^=?&#;\s]+)=("[^"]*"|'[^']*'|[^&#\s]*?(?=[&#\s]|,(?=https?:\/\/|www\.)|$))/g;
 
 function maskSecretQueryValuesInText(text: string): string {
   return text.replace(SECRET_QUERY_ASSIGNMENT_IN_TEXT, (match, boundary: string, name: string) =>

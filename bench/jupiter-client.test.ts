@@ -171,6 +171,39 @@ describe("jupiterFetch traffic gate (issue #196 follow-up)", () => {
     expect(fetchCount).toBe(1);
   });
 
+  it("rebases the queued schedule when the wall clock jumps backward (clock anomaly)", async () => {
+    setJupiterGateForTest({ intervalMs: 30 });
+    let fetchCount = 0;
+    mockFetchOnce(() => {
+      fetchCount += 1;
+      return okResponse();
+    });
+
+    // c1 claims the free slot and completes: the next reservation is t0+30.
+    await jupiterFetch("https://api.jup.ag/swap/v1/quote?i=1");
+    expect(fetchCount).toBe(1);
+
+    // c2 reserves t0+30 and waits.
+    const second = jupiterFetch("https://api.jup.ag/swap/v1/quote?i=2");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchCount).toBe(1);
+
+    // The wall clock jumps back 10 minutes. c2's reservation now points ~10
+    // minutes ahead, so a new ticket must not queue behind that stale head —
+    // without the rebase it would wait out its request deadline and fail
+    // without calling fetch.
+    vi.setSystemTime(Date.now() - 10 * 60_000);
+    const third = jupiterFetch("https://api.jup.ag/swap/v1/quote?i=3");
+
+    // The rebased head sends immediately; the new ticket keeps FIFO spacing
+    // and sends one interval later.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchCount).toBe(2);
+    await vi.advanceTimersByTimeAsync(30);
+    await Promise.all([second, third]);
+    expect(fetchCount).toBe(3);
+  });
+
   it("claims pacing slots synchronously — concurrent callers cannot burst (P1)", async () => {
     setJupiterGateForTest({ intervalMs: 30 });
     let fetchCount = 0;

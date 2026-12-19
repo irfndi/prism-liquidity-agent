@@ -331,6 +331,41 @@ describe("unified RPC URL/text redaction", () => {
     );
   });
 
+  it("masks a complete quoted secret value before trailing prose punctuation", () => {
+    // The next-URL boundary belongs to the unquoted alternative only. With the
+    // boundary applied to quoted values too, the closing quote is followed by
+    // `)`, so the quoted branch fails and the unquoted fallback stops at an
+    // internal comma that looks like a pool separator — leaking the suffix.
+    expect(
+      redactRpcText(
+        'fetch (https://rpc.example/?password="alpha,https://beta.example/path"), retry',
+      ),
+    ).toBe("fetch (https://rpc.example/?password=***), retry");
+    expect(
+      redactRpcText("fetch (https://rpc.example/?password='alpha,www.beta.example'), retry"),
+    ).toBe("fetch (https://rpc.example/?password=***), retry");
+    // Non-secret quoted values stay untouched.
+    expect(redactRpcText('rpc https://rpc.example/?cluster="mainnet", retry')).toBe(
+      'rpc https://rpc.example/?cluster="mainnet", retry',
+    );
+  });
+
+  it("anchors the userinfo scheme to a run start — long URL-free runs stay linear", () => {
+    // Without the lookbehind the userinfo pass tries every start position
+    // inside a run of scheme-class characters, so this input grows
+    // quadratically (seconds per 128 KiB). The anchored pattern returns at
+    // once; the generous bound keeps the test stable on loaded CI runners.
+    const text = "a".repeat(131_072);
+    const startedAt = performance.now();
+    const redacted = redactRpcText(text);
+    const elapsedMs = performance.now() - startedAt;
+    expect(redacted).toBe(text);
+    expect(elapsedMs).toBeLessThan(2_000);
+    // A long run that really is a scheme + userinfo still masks from its start.
+    const withUserinfo = `${"a".repeat(50_000)}://user:pass@rpc.example/`;
+    expect(redactRpcText(withUserinfo)).toBe(`${"a".repeat(50_000)}://***@rpc.example/`);
+  });
+
   it("masks userinfo that contains a semicolon-delimited query-like tail", () => {
     // The userinfo itself contains `;token=tail@`; masking that query value
     // first would delete the authority `@` and leave `alice:demo` visible.
