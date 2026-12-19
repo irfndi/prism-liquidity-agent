@@ -1,5 +1,5 @@
 /** Parity tests for engine/semver-utils.ts (the `semver` package replacement).
- *  Expectations were probed against npm semver 7.8 and Bun.semver on Bun 1.4.5:
+ *  Expectations were probed against npm semver 7.8 and Bun.semver on Bun 1.5.0:
  *  Bun.semver.order matches npm ordering for VALID versions but accepts invalid
  *  ones (`01.2.3`, `1.2.3-`, `1.2.3-alpha..1`) and Bun.semver.satisfies passes
  *  garbage ranges — the local strict layer must reject all of those. */
@@ -112,10 +112,10 @@ describe("compareVersions ordering", () => {
     }
   });
 
-  it("answers the doctor runtime gate (>= 1.4.0)", () => {
-    expect(compareVersions("1.4.5", "1.4.0")).toBeGreaterThan(0);
-    expect(compareVersions("1.4.0", "1.4.0")).toBe(0);
-    expect(compareVersions("1.3.9", "1.4.0")).toBeLessThan(0);
+  it("answers the doctor runtime gate (>= 1.5.0)", () => {
+    expect(compareVersions("1.5.0", "1.5.0")).toBe(0);
+    expect(compareVersions("1.5.1", "1.5.0")).toBeGreaterThan(0);
+    expect(compareVersions("1.4.9", "1.5.0")).toBeLessThan(0);
   });
 });
 
@@ -178,7 +178,7 @@ describe("satisfiesRange", () => {
 });
 
 describe("doctor runtime check", () => {
-  it("passes on the current Bun (>= 1.4.0)", () => {
+  it("passes on the current Bun (>= 1.5.0)", () => {
     const result = checkRuntime();
     expect(result.name).toBe("runtime");
     expect(result.status).toBe("pass");

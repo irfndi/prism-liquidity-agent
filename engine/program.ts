@@ -12431,6 +12431,16 @@ export const program = Effect.gen(function* () {
         });
       }
       yield* db.runLifecycleMaintenance().pipe(Effect.catch(() => Effect.void));
+      // Bun 1.5.0's explicit synchronous GC: the prune chunking keeps
+      // transactions small, but the freed pages stay resident until a
+      // collection. Collect once here (daily, not per cycle) so RSS on a
+      // small box drops back to the live set after retention.
+      // The anti-slop typeof rule targets unparsed I/O values; probing a host
+      // runtime capability is the sanctioned exception.
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof
+      if (typeof Bun !== "undefined" && typeof Bun.gc === "function") {
+        Bun.gc(true);
+      }
     });
 
   // ─── Rotation metrics (session-scoped) ─────────────────────────────────

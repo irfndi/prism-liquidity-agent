@@ -212,9 +212,9 @@ interface RunOutcome {
 }
 
 /**
- * Runs vitest ASYNCHRONOUSLY: on Bun 1.4.5, `Bun.spawnSync` blocks the event
- * loop and defers JS signal callbacks until it returns — a SIGTERM during a
- * mutant run could then be handled only after later mutants had started.
+ * Runs vitest ASYNCHRONOUSLY: `Bun.spawnSync` blocks the event loop and
+ * defers JS signal callbacks until it returns — a SIGTERM during a mutant run
+ * could then be handled only after later mutants had started.
  * With async waiting, the handler runs promptly: it records the signal and
  * kills the active child; the awaiting runTests resolves abnormally, the
  * finally restores the mutant file, and the loop stops before any next mutant.

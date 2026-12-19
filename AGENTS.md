@@ -52,7 +52,7 @@ Design of record: `docs/plan/2026-09-18-rust-bend-hybrid.md` (+ follow-ups in `d
 
 ```bash
 bun install
-bun run lint          # tsc --noEmit + oxlint
+bun run lint          # bun check --no-script + oxlint
 bun run format        # oxfmt --write
 bun run test          # vitest (REQUIRES Bun)
 bun run test:tear     # deterministic @anomaly/tear simulations
