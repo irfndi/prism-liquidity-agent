@@ -55,6 +55,7 @@ import {
   CONFIG_VERSION_MARKER,
   isBreakingMigrationPath,
   CAPITAL_TIER_VALUES,
+  CAPITAL_TIER_SIZING_KEYS,
   capitalTierSizingValue,
   resolveCapitalTier,
   type CapitalTier,
@@ -222,16 +223,39 @@ function parseCapitalTier(raw: string): CapitalTier {
   return CAPITAL_TIER_VALUES.find((value) => value === raw) ?? "manual";
 }
 
+/**
+ * Empty string means "unset" for every key except the intentional-empty
+ * allowlist (matching the runtime loaders). Without this `config show` reports
+ * an empty env value while the engine actually uses the next layer (or the
+ * tier), so the command would lie about the running config.
+ */
+function normalizedLayerValue(key: string, value: string | null): string | null {
+  if (value === null) return null;
+  if (value === "" && !INTENTIONAL_EMPTY_KEYS.has(key)) return null;
+  return value;
+}
+
 function effectiveCapitalTier(layers: ConfigLayerMaps): Exclude<CapitalTier, "auto"> {
-  const raw = resolveConfigKeySource("CAPITAL_TIER", layers).value ?? "manual";
+  const raw =
+    normalizedLayerValue("CAPITAL_TIER", resolveConfigKeySource("CAPITAL_TIER", layers).value) ??
+    "manual";
   const tier = parseCapitalTier(raw);
   const paperTrading = (() => {
-    const value = resolveConfigKeySource("PAPER_TRADING", layers).value;
+    const value = normalizedLayerValue(
+      "PAPER_TRADING",
+      resolveConfigKeySource("PAPER_TRADING", layers).value,
+    );
     return value === null ? true : (parseConfigBoolean(value) ?? true);
   })();
   const paperPortfolioUsd = (() => {
-    const value = resolveConfigKeySource("PAPER_PORTFOLIO_USD", layers).value;
-    const parsed = value === null ? Number.NaN : Number(value.trim());
+    const value = normalizedLayerValue(
+      "PAPER_PORTFOLIO_USD",
+      resolveConfigKeySource("PAPER_PORTFOLIO_USD", layers).value,
+    );
+    // Number("") is 0, which would select `micro`; the runtime loader treats
+    // empty as unset and falls back to the documented $10,000 default.
+    if (value === null || value.trim() === "") return 10_000;
+    const parsed = Number(value.trim());
     return Number.isFinite(parsed) ? parsed : 10_000;
   })();
   return resolveCapitalTier(tier, paperTrading, paperPortfolioUsd);
@@ -242,7 +266,7 @@ function tierValueFor(
   resolvedValue: string | null,
   tier: Exclude<CapitalTier, "auto">,
 ): string | null {
-  if (resolvedValue !== null) return null;
+  if (normalizedLayerValue(key, resolvedValue) !== null) return null;
   return capitalTierSizingValue(key, tier);
 }
 
@@ -253,6 +277,7 @@ function provenanceFor(
 ): ShowProvenance {
   const isIntentionalEmpty = INTENTIONAL_EMPTY_KEYS.has(key);
   const resolved = resolveConfigKeySource(key, layers);
+  const effectiveValue = normalizedLayerValue(key, resolved.value);
   const tierValue = tierValueFor(key, resolved.value, tier);
   return {
     env: layerValueOrNull(key, layers.rawEnv?.[key], isIntentionalEmpty),
@@ -260,7 +285,12 @@ function provenanceFor(
     toml: layerValueOrNull(key, layers.toml?.get(key), isIntentionalEmpty),
     db: layerValueOrNull(key, layers.db?.get(key), isIntentionalEmpty),
     tier: tierValue === null ? null : redactConfigValue(key, tierValue),
-    resolved: resolved.source ?? (tierValue === null ? "default" : "tier"),
+    resolved:
+      effectiveValue !== null
+        ? (resolved.source ?? "default")
+        : tierValue === null
+          ? "default"
+          : "tier",
     default: configDefaultFor(key) ?? null,
   };
 }
@@ -279,14 +309,16 @@ function showRowFor(
   includeProvenance = false,
 ): ShowRow {
   const resolved = resolveConfigKeySource(key, layers);
+  const effectiveValue = normalizedLayerValue(key, resolved.value);
   const tierValue = tierValueFor(key, resolved.value, tier);
   const row: ShowRow = {
     key,
-    source: resolved.source ?? (tierValue === null ? null : "tier"),
+    source:
+      effectiveValue !== null ? (resolved.source ?? null) : tierValue !== null ? "tier" : null,
     shadowed: resolved.shadowed,
     display:
-      resolved.value !== null
-        ? redactConfigValue(key, resolved.value)
+      effectiveValue !== null
+        ? redactConfigValue(key, effectiveValue)
         : tierValue !== null
           ? redactConfigValue(key, tierValue)
           : null,
@@ -318,6 +350,12 @@ function buildShowRows(
   ]);
   for (const key of KNOWN_CONFIG_KEYS) {
     if (PROCESS_ENV_AT_STARTUP[key] !== undefined) universe.add(key);
+  }
+  // Tier-derived sizing is part of the running config even when no layer
+  // supplies it; include it so the full output matches `--key MAX_ENTRY_SIZE_USD`
+  // (explicit layer values still win in showRowFor).
+  if (tier !== "manual") {
+    for (const key of CAPITAL_TIER_SIZING_KEYS) universe.add(key);
   }
   return [...universe].sort().map((key) => showRowFor(key, layers, tier, includeProvenance));
 }

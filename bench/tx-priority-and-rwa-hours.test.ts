@@ -360,7 +360,10 @@ describe("market-hours guard", () => {
       expect(isUsEquityMarketOpen(middayUtc), date).toBe(false);
     }
     // Unit-test the holiday predicate independently of the weekday guard.
-    expect(isNyseMarketHoliday(Date.UTC(2027, 11, 31, 15, 0))).toBe(true); // 2028 New Year observed
+    // NYSE does not observe a Friday closure when New Year's Day is a Saturday,
+    // so 2027-12-31 is a regular full session.
+    expect(isNyseMarketHoliday(Date.UTC(2027, 11, 31, 15, 0))).toBe(false);
+    expect(isUsEquityMarketOpen(Date.UTC(2027, 11, 31, 15, 0))).toBe(true);
     expect(isNyseMarketHoliday(Date.UTC(2026, 3, 3, 15, 0))).toBe(true); // Good Friday
     expect(isNyseMarketHoliday(Date.UTC(2026, 3, 6, 15, 0))).toBe(false); // Easter Monday trades
     // A regular session around the holidays stays open.

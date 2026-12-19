@@ -99,6 +99,27 @@ describe("logger fail-open hardening", () => {
     }
   });
 
+  it("keeps the rotated audit source when archive compression fails", async () => {
+    const dir = makeTmpDir();
+    const { createLogger, AUDIT_TRAIL_MAX_BYTES, flushLogRotation } = await loadLogger(dir);
+    const logPath = path.join(dir, "audit-trail.jsonl");
+    fs.writeFileSync(logPath, "");
+    fs.truncateSync(logPath, AUDIT_TRAIL_MAX_BYTES);
+    // Sink construction fails (e.g. ENOSPC on the archive directory).
+    vi.spyOn(fs, "createWriteStream").mockImplementation(() => {
+      throw new Error("ENOSPC");
+    });
+    const logger = createLogger("test");
+    logger.info("after failed rotation");
+    await waitForFileContent(logPath);
+    await flushLogRotation();
+    expect(fs.existsSync(`${logPath}.1.gz`)).toBe(false);
+    // The complete rotated source survives a failed publication so a later
+    // rotation can still archive those lines.
+    const stashed = fs.readdirSync(dir).filter((name) => name.includes(".rotating-"));
+    expect(stashed).toHaveLength(1);
+  });
+
   it("rotates the audit trail to .1.gz and starts a fresh file after the byte cap", async () => {
     const dir = makeTmpDir();
     const { createLogger, AUDIT_TRAIL_MAX_BYTES, flushLogRotation } = await loadLogger(dir);

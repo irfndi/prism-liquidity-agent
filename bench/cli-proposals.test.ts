@@ -42,6 +42,13 @@ function makeEnv(isolatedHome: string) {
   return childEnv;
 }
 
+/** Drop developer-exported keys so a case can establish the unset-input condition. */
+function withoutConfigKeys(env: Record<string, string>, keys: ReadonlyArray<string>) {
+  const next = { ...env };
+  for (const key of keys) delete next[key];
+  return next;
+}
+
 interface ProposalEnvelopeEntry {
   readonly proposalId?: string;
   readonly status?: string;
@@ -240,14 +247,10 @@ describe("prism propose/approve CLI end-to-end", () => {
     const env = makeEnv(isolatedHome);
 
     // Tier provenance: an unset sizing key is attributed to the opted-in tier.
-    const tierShow = runCliText({ ...env, CAPITAL_TIER: "micro" }, [
-      "config",
-      "show",
-      "--sources",
-      "--json",
-      "--key",
-      "MAX_ENTRY_SIZE_USD",
-    ]);
+    const tierShow = runCliText(
+      { ...withoutConfigKeys(env, ["MAX_ENTRY_SIZE_USD"]), CAPITAL_TIER: "micro" },
+      ["config", "show", "--sources", "--json", "--key", "MAX_ENTRY_SIZE_USD"],
+    );
     expect(tierShow.exitCode).toBe(0);
     // SAFETY: `config show --json` emits one JSON object on stdout; the slice
     // starts at its opening brace and the shape below is the documented render.
@@ -260,6 +263,37 @@ describe("prism propose/approve CLI end-to-end", () => {
     expect(parsedTier.MAX_ENTRY_SIZE_USD?.value).toBe("25");
     expect(parsedTier.MAX_ENTRY_SIZE_USD?.provenance?.tier).toBe("25");
     expect(parsedTier.MAX_ENTRY_SIZE_USD?.provenance?.resolved).toBe("tier");
+
+    // Empty string is "unset" (runtime parity): auto + empty portfolio uses the
+    // $10,000 fallback and selects the large tier (500), not micro.
+    const emptyPortfolioShow = runCliText(
+      {
+        ...withoutConfigKeys(env, ["MAX_ENTRY_SIZE_USD", "PAPER_PORTFOLIO_USD", "PAPER_TRADING"]),
+        CAPITAL_TIER: "auto",
+        PAPER_PORTFOLIO_USD: "",
+      },
+      ["config", "show", "--sources", "--json", "--key", "MAX_ENTRY_SIZE_USD"],
+    );
+    expect(emptyPortfolioShow.exitCode).toBe(0);
+    // SAFETY: `config show --json` emits one JSON object on stdout; the slice
+    // starts at its opening brace and the shape below is the documented render.
+    const parsedEmpty = JSON.parse(
+      emptyPortfolioShow.output.slice(emptyPortfolioShow.output.indexOf("{")),
+    ) as { MAX_ENTRY_SIZE_USD?: { value?: string | null } };
+    expect(parsedEmpty.MAX_ENTRY_SIZE_USD?.value).toBe("500");
+
+    // The full row universe includes tier-supplied sizing keys.
+    const fullShow = runCliText(
+      { ...withoutConfigKeys(env, ["MAX_ENTRY_SIZE_USD"]), CAPITAL_TIER: "micro" },
+      ["config", "show", "--sources", "--json"],
+    );
+    expect(fullShow.exitCode).toBe(0);
+    // SAFETY: `config show --json` emits one JSON object keyed by env key.
+    const parsedFull = JSON.parse(fullShow.output.slice(fullShow.output.indexOf("{"))) as Record<
+      string,
+      { value?: string | null } | undefined
+    >;
+    expect(parsedFull["MAX_ENTRY_SIZE_USD"]?.value).toBe("25");
 
     // Secrets never reach stdout, even with per-layer provenance.
     const secretEnv = {

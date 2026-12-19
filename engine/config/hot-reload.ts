@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import { ConfigProvider, Effect } from "effect";
 import type { AppConfig } from "../config-service.js";
-import { reloadConfigSnapshot } from "../config-service.js";
+import { reloadConfigSnapshotStrict } from "../config-service.js";
 import { createLogger } from "../logger.js";
 import {
   INTENTIONAL_EMPTY_KEYS,
   PROCESS_ENV_AT_STARTUP,
+  admitConfigTomlValues,
   loadConfigTomlValues,
   parseDotEnvText,
 } from "../config-toml.js";
@@ -24,6 +25,8 @@ import { HOT_RELOADABLE_CONFIG_FIELD_NAMES } from "./fields.js";
  */
 
 let reloadRequested = false;
+
+const logger = createLogger("config-reload");
 
 /** Record a SIGHUP request (signal handler; never touches config). */
 export function requestConfigReload(): void {
@@ -44,30 +47,52 @@ export function clearConfigReloadRequest(): void {
 /**
  * Effective environment for a reload, rebuilt from the SAME layers/order the
  * startup loader used: raw process env snapshot (systemd/shell) > .env >
- * config.toml. Re-reading the files is what makes `SIGHUP` useful for edited
+ * config.toml. Re-reading the files is what makes SIGHUP useful for edited
  * `.env`/config.toml; using the raw startup snapshot (not the merged live
  * `process.env`) keeps systemd precedence and lets a changed `.env` value win
  * over the boot-time injection.
+ *
+ * A malformed/unreadable `config.toml` or `.env` is a RESOLUTION FAILURE, not
+ * an empty layer: returning empty values would let the reload fall back to code
+ * defaults and silently reset every file-supplied override. The caller keeps
+ * the last-known-good config instead.
  */
-export function resolveHotReloadEnv(): typeof process.env {
-  const env: typeof process.env = { ...PROCESS_ENV_AT_STARTUP };
+export interface HotReloadEnvResolution {
+  readonly env: typeof process.env;
+  /** Non-null when a config file could not be resolved; the reload must keep last-known-good. */
+  readonly error: string | null;
+}
+
+function resolveDotEnvLayer(env: typeof process.env): string | null {
   try {
     const envPath = getPrismEnvPath();
-    if (fs.existsSync(envPath)) {
-      for (const [key, value] of parseDotEnvText(fs.readFileSync(envPath, "utf8"))) {
-        if (env[key] === undefined) env[key] = value;
-      }
+    if (!fs.existsSync(envPath)) return null;
+    for (const [key, value] of parseDotEnvText(fs.readFileSync(envPath, "utf8"))) {
+      if (env[key] === undefined) env[key] = value;
     }
-  } catch {
-    // Fail-open: an unreadable .env keeps the last-known-good config path
-    // alive via the caller's parse-error handling.
+    return null;
+  } catch (error) {
+    return `.env could not be resolved (${error instanceof Error ? error.message : String(error)})`;
   }
-  for (const [key, value] of loadConfigTomlValues(getPrismConfigDir()).values) {
+}
+
+export function resolveHotReloadEnv(): HotReloadEnvResolution {
+  const env: typeof process.env = { ...PROCESS_ENV_AT_STARTUP };
+  const dotEnvError = resolveDotEnvLayer(env);
+  if (dotEnvError !== null) return { env, error: dotEnvError };
+  const tomlLayer = loadConfigTomlValues(getPrismConfigDir());
+  if (tomlLayer.parseError !== null) return { env, error: tomlLayer.parseError };
+  // Startup admission rules: env-only and credential-bearing TOML values are
+  // ignored at boot, so their presence must not register as a changed (and
+  // restart-only) field that blocks an unrelated hot edit during a reload.
+  const admitted = admitConfigTomlValues(tomlLayer.values);
+  for (const warning of admitted.warnings) logger.warn(`[config-reload] ${warning}`);
+  for (const [key, value] of admitted.values) {
     if (env[key] === undefined || (env[key] === "" && !INTENTIONAL_EMPTY_KEYS.has(key))) {
       env[key] = value;
     }
   }
-  return env;
+  return { env, error: null };
 }
 
 export type ConfigReloadPlan =
@@ -178,8 +203,6 @@ export function describeConfigReloadPlan(plan: ConfigReloadPlan): string {
   return `rejected — restart-only fields changed (${plan.restartOnly.join(", ")}); keeping last-known-good config`;
 }
 
-const logger = createLogger("config-reload");
-
 /**
  * Opt-in SIGHUP config reload, consumed at a scan-cycle boundary. The request
  * flag is set by the signal handler; this re-resolves the full config from the
@@ -189,7 +212,7 @@ const logger = createLogger("config-reload");
  */
 export function reloadConfigAtCycleBoundary(
   config: AppConfig,
-  env: typeof process.env = resolveHotReloadEnv(),
+  env?: typeof process.env,
 ): Effect.Effect<void, never, never> {
   if (!consumeConfigReloadRequest()) return Effect.void;
   if (config.configHotReloadEnabled !== true) {
@@ -198,10 +221,18 @@ export function reloadConfigAtCycleBoundary(
     );
     return Effect.void;
   }
-  return reloadConfigSnapshot.pipe(
+  const resolved = env === undefined ? resolveHotReloadEnv() : { env, error: null };
+  if (resolved.error !== null) {
+    logger.warn("[config-reload] failed — keeping last-known-good config", {
+      error: resolved.error,
+    });
+    return Effect.void;
+  }
+  const reloadEnv = resolved.env;
+  return reloadConfigSnapshotStrict(reloadEnv).pipe(
     Effect.provideService(
       ConfigProvider.ConfigProvider,
-      ConfigProvider.fromEnvRecord(env, { preserveEmptyStrings: true }),
+      ConfigProvider.fromEnvRecord(reloadEnv, { preserveEmptyStrings: true }),
     ),
     Effect.map((next) => {
       const plan = planConfigReload(config, next);

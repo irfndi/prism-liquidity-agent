@@ -86,29 +86,48 @@ const LOGGING_GZIP_CHUNK_BYTES = 16 * 1024 * 1024; // bounded zlib output buffer
 let rotationQueue: Promise<void> = Promise.resolve();
 let rotationCounter = 0;
 
-async function streamGzipToArchive(source: string, archived: string): Promise<void> {
+async function streamGzipToArchive(
+  source: string,
+  archived: string,
+  auditPathNow: string,
+): Promise<void> {
   const staging = `${archived}.${process.pid}.${rotationCounter}.tmp`;
+  const sourceStream = fs.createReadStream(source, { highWaterMark: LOGGING_ROTATION_CHUNK_BYTES });
+  // The read stream is created before the sink; a sink-construction failure
+  // would otherwise leave the lazy open with no error listener (an unhandled
+  // ENOENT once the caller's log dir moved on).
+  sourceStream.on("error", () => undefined);
+  let sink: fs.WriteStream | undefined;
   try {
-    await pipeline(
-      fs.createReadStream(source, { highWaterMark: LOGGING_ROTATION_CHUNK_BYTES }),
-      createGzip({ chunkSize: LOGGING_GZIP_CHUNK_BYTES }),
-      fs.createWriteStream(staging, { mode: 0o600 }),
-    );
+    sink = fs.createWriteStream(staging, { mode: 0o600 });
+    await pipeline(sourceStream, createGzip({ chunkSize: LOGGING_GZIP_CHUNK_BYTES }), sink);
     try {
       fs.chmodSync(staging, 0o600);
     } catch {
       // Best-effort permission hardening.
     }
+    // Shift/rename only AFTER the compressed staging file is complete: a failed
+    // gzip must never drop the oldest archive for a file that never publishes.
+    shiftAuditArchives(auditPathNow);
     fs.renameSync(staging, archived);
     try {
       fs.chmodSync(archived, 0o600);
     } catch {
       // Best-effort permission hardening.
     }
+  } catch (error) {
+    // Release both sides so an orphan read-stream open cannot surface as an
+    // unhandled error after the caller's temp/log dir moved on.
+    sourceStream.destroy();
+    sink?.destroy();
+    throw error;
   } finally {
     fs.rmSync(staging, { force: true });
-    fs.rmSync(source, { force: true });
   }
+  // Publication succeeded, so the rotated copy is now redundant. Deleting it
+  // only here (never in `finally`) keeps a failed compression recoverable: the
+  // stashed file stays and a later rotation retries instead of losing lines.
+  fs.rmSync(source, { force: true });
 }
 
 function shiftAuditArchives(auditPathNow: string): void {
@@ -129,11 +148,11 @@ function shiftAuditArchives(auditPathNow: string): void {
 function enqueueAuditCompression(source: string, archived: string): void {
   rotationQueue = rotationQueue
     .then(async () => {
-      shiftAuditArchives(getAuditPath());
-      await streamGzipToArchive(source, archived);
+      await streamGzipToArchive(source, archived, getAuditPath());
     })
     .catch(() => {
-      // Rotation/compression failures must never break logging.
+      // Rotation/compression failures must never break logging; the stashed
+      // source file is preserved so a later rotation can still archive it.
     });
 }
 

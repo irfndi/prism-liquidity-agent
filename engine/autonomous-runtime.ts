@@ -2469,23 +2469,34 @@ export interface OrphanSettlementSweepInput {
 }
 
 /**
- * Pool-leg mints backing the CURRENT wallet's live on-chain positions.
- * getAllPositions has no wallet filter and paper rows share the table, so
- * `paper-*` rows are excluded — a paper position's pool legs must not exempt
- * a live wallet's stranded tokens. The engine's model is one wallet per DB
- * (portfolio/equity math already assumes it), so remaining rows belong to
- * the current wallet.
+ * Mints the tracked open book currently owns. `getAllPositions` has no wallet
+ * filter and paper rows share the table, so `paper-*` rows are excluded — a
+ * paper position's pool legs must not exempt a live wallet's stranded tokens.
+ * The engine's model is one wallet per DB (portfolio/equity math already
+ * assumes it), so remaining rows belong to the current wallet.
+ *
+ * A FAILED read returns null (backing UNKNOWN): the caller must defer the
+ * orphan sweep rather than treat a SQLite failure as an empty book, which would
+ * strip the exclusion and could turn an open position's token leg into a
+ * spurious sell job. A successful empty read still permits normal recovery.
  */
-function loadPositionBackedMints(
+export function loadPositionBackedMints(
   input: OrphanSettlementSweepInput,
-): Effect.Effect<Set<string>, never> {
+): Effect.Effect<Set<string> | null, never> {
   return Effect.gen(function* () {
     const positionBackedMints = new Set<string>();
-    const openPositions = yield* input.db
-      .getAllPositions()
-      .pipe(Effect.catch(() => Effect.succeed([])));
+    const openPositions = yield* input.db.getAllPositions().pipe(
+      Effect.map((rows) => ({ available: true as const, rows })),
+      Effect.catch((error) => {
+        logger.warn("Orphan settlement sweep deferred — open-position book unavailable", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return Effect.succeed({ available: false as const, rows: [] });
+      }),
+    );
+    if (!openPositions.available) return null;
     for (const poolAddress of new Set(
-      openPositions
+      openPositions.rows
         .filter((position) => !position.positionId.startsWith("paper-"))
         .map((position) => position.poolAddress),
     )) {
@@ -2856,6 +2867,8 @@ export function sweepOrphanSettlements(
         .map((job) => job.tokenMint),
     );
     const positionBackedMints = yield* loadPositionBackedMints(input);
+    // Backing unknown: never turn an open position's token leg into a sell job.
+    if (positionBackedMints === null) return [];
     const prices = yield* input.adapter.getTokenPrices(candidates.map(([mint]) => mint)).pipe(
       // Issue #183: a price-fetch failure must not be silent — every
       // holding would read price 0 and be skipped as dust for the cycle

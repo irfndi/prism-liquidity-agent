@@ -36,9 +36,8 @@ import {
 export { snapshotPriceDrift } from "./scan-set.js";
 import { MemoryLive } from "./memory-service.js";
 import {
-  RiskLive,
+  RiskLiveFromConfig,
   type PerPoolAllocationResult,
-  type RiskConfig,
   evaluateAgentProposal,
   evaluateAgentRebalanceCapitalGates,
   evaluateGasGate,
@@ -75,7 +74,7 @@ import {
 import type { EvolvableThresholds, LaneId, LaneOutcomeRecord } from "./strategy-service.js";
 import { BlacklistLive } from "./blacklist-service.js";
 import { AuditLive } from "./audit-service.js";
-import { ScreenerLive, type ScreenerConfig } from "./screener-service.js";
+import { ScreenerLiveFromConfig } from "./screener-service.js";
 import { DbLive, PRICE_SCALE_MIGRATION_KEY } from "./db-service.js";
 import { RevenueConfigServiceLive } from "./revenue-config-service.js";
 import {
@@ -2773,42 +2772,12 @@ type AllServices =
   | AlertService
   | CopySignalService;
 
-function screenerLayerConfig(cfg?: AppConfig): ScreenerConfig {
-  return {
-    minTvlUsd: cfg?.discoveryMinTvlUsd ?? 1_000_000,
-    minFeeRatio: cfg?.discoveryMinFeeRatio ?? 1.5,
-    volumeAuthThreshold: cfg?.volumeAuthThreshold ?? 0.7,
-    minBinUtilization: cfg?.minBinUtilization ?? 0.3,
-  };
-}
-
 /** Micro-capital SOL-budget values resolved once from config (defaults = constants). */
 function resolveMicroSolConfig(cfg: AppConfig) {
   return {
     minEntryLamports: BigInt(cfg.solMinEntryLamports ?? 180_000_000),
     gasReserveLamports: BigInt(cfg.solGasReserveLamports ?? 20_000_000),
     wrapBufferLamports: BigInt(cfg.solWrapBufferLamports ?? 50_000_000),
-    entrySizeFloorUsd: cfg.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD,
-    expectedProfitMinNetUsd: cfg.expectedProfitMinNetUsd ?? 0,
-  };
-}
-
-function riskLayerConfig(cfg?: AppConfig): RiskConfig {
-  const {
-    confidenceThreshold = 0.65,
-    maxRebalanceRangeBins = 50,
-    stopLossPct = 0.15,
-    maxPerPoolAllocationPct = 0.4,
-    maxPositionsPerPool = 2,
-    entrySizeFloorUsd,
-  } = cfg ?? {};
-  return {
-    confidenceThreshold,
-    maxRebalanceRangeBins,
-    stopLossPct,
-    maxPerPoolAllocationPct,
-    maxPositionsPerPool,
-    entrySizeFloorUsd,
   };
 }
 
@@ -2842,9 +2811,11 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
   const meteoraDatapi = Layer.provide(MeteoraDatapiLive, configLayer);
 
   const screenerDeps = Layer.merge(adapter, StrategyLive);
-  const screener = Layer.provide(ScreenerLive(screenerLayerConfig(cfg)), screenerDeps);
+  const screener = Layer.provide(ScreenerLiveFromConfig, Layer.merge(screenerDeps, configLayer));
 
-  const risk = RiskLive(riskLayerConfig(cfg));
+  // Reads the shared ConfigService object per evaluation so SIGHUP hot reloads
+  // update the gates instead of requiring a restart.
+  const risk = Layer.provide(RiskLiveFromConfig, configLayer);
   const blacklist = BlacklistLive({
     deployerBlacklistPath: cfg?.deployerBlacklistPath ?? "./engine/data/deployer-blacklist.json",
     tokenBlacklistPath: cfg?.tokenBlacklistPath ?? "./engine/data/token-blacklist.json",
@@ -9430,25 +9401,24 @@ interface PaperCashLedgerState {
   readonly lockedRentUsd: number;
 }
 
-function loadPaperCashLedger(
+export function loadPaperCashLedger(
   db: DbApi,
   seedUsd: number,
   allPositions: ReadonlyArray<PositionRecord>,
-): Effect.Effect<PaperCashLedgerState, never, never> {
+): Effect.Effect<PaperCashLedgerState, Error, never> {
   return Effect.gen(function* () {
     // AX-PERF: SQL SUM over closed paper rows (the JS reduce below only
-    // needed the total, not every closed row).
-    const closedPaperRealizedUsd = yield* db
-      .getPaperClosedRealizedSum()
-      .pipe(Effect.catch(() => Effect.succeed(0)));
+    // needed the total, not every closed row). Both required reads PROPAGATE:
+    // a read failure must never be booked as zero realized PnL or an empty
+    // event list, because the omitted losses/overhead/rent would inflate the
+    // session's paper cash and could authorize phantom entries.
+    const closedPaperRealizedUsd = yield* db.getPaperClosedRealizedSum();
     const openPaperPositions = allPositions.filter((pos) => pos.positionPubKey === null);
     const openPaperIds = new Set(openPaperPositions.map((pos) => pos.positionId));
     const openPaperById = new Map(openPaperPositions.map((pos) => [pos.positionId, pos]));
     const capitalByPosition = new Map<string, PaperLedgerCapital>();
     for (const poolAddress of new Set(openPaperPositions.map((pos) => pos.poolAddress))) {
-      const events = yield* db
-        .getPositionEvents(poolAddress)
-        .pipe(Effect.catch(() => Effect.succeed([])));
+      const events = yield* db.getPositionEvents(poolAddress);
       replayPaperCapitalEvents(events, openPaperIds, openPaperById, capitalByPosition);
     }
     const openPaperCapitalUsd = openPaperPositions.reduce(
@@ -9547,14 +9517,16 @@ export const program = Effect.gen(function* () {
   const solMinEntryLamports = microSol.minEntryLamports;
   const solGasReserveLamports = microSol.gasReserveLamports;
   const solWrapBufferLamports = microSol.wrapBufferLamports;
-  const entrySizeFloorUsd = microSol.entrySizeFloorUsd;
+  // Read per call: a SIGHUP hot reload may change these at a cycle boundary.
+  const entryFloorUsd = () => config.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
+  const expectedProfitMinNetUsd = () => config.expectedProfitMinNetUsd ?? 0;
   // AX-X min ticket (0/absent = off): finalized sizes below this are skipped,
   // never raised. The static floor can be raised dynamically by a percentage
   // of current equity; the dust floor still wins. Effective floor also bounds
   // SOL-budget resizes below.
   const minEntrySizeUsdFor = (equityUsd: number): number =>
     effectiveMinEntrySizeUsd(
-      entrySizeFloorUsd,
+      entryFloorUsd(),
       dynamicMinEntrySizeUsd({
         equityUsd,
         minEntrySizeUsd: config.minEntrySizeUsd,
@@ -9606,19 +9578,19 @@ export const program = Effect.gen(function* () {
   yield* runPriceScaleBackfill(db, adapter);
 
   // Load persisted positions at startup (keyed by position identity — a pool
-  // may hold several positions).
-  const allPositions = yield* db.getAllPositions().pipe(Effect.catch(() => Effect.succeed([])));
+  // may hold several positions). A read failure is NEVER an empty book: paper
+  // positions cannot be recovered by chain reconciliation, and starting empty
+  // would seed paper cash without the deployed positions. Fail startup instead.
+  const allPositions = yield* db.getAllPositions();
   const trackedPositions = new Map<string, PositionRecord>();
   for (const pos of allPositions) {
     trackedPositions.set(pos.positionId, pos);
   }
   // Unknown closes stay exposed until an authoritative chain read resolves them.
   // They are excluded from getAllPositions, so restore them explicitly at startup.
-  const pendingCloseIds = yield* db
-    .getPendingCloseVerificationPositions()
-    .pipe(Effect.catch(() => Effect.succeed([])));
+  const pendingCloseIds = yield* db.getPendingCloseVerificationPositions();
   for (const positionId of pendingCloseIds) {
-    const pos = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
+    const pos = yield* db.getPosition(positionId);
     if (pos !== null) trackedPositions.set(positionId, pos);
   }
 
@@ -11350,11 +11322,11 @@ export const program = Effect.gen(function* () {
         maxSizeUsd: config.idleRedeployMaxSizeUsd,
         walletFraction: config.entrySizeWalletFraction,
       });
-      if (proposedSizeUsd < entrySizeFloorUsd) {
+      if (proposedSizeUsd < entryFloorUsd()) {
         yield* recordRedeploySkip(
           candidate,
           cycleId,
-          `[idle-redeploy] skipped — widened size $${proposedSizeUsd.toFixed(2)} below $${entrySizeFloorUsd} floor`,
+          `[idle-redeploy] skipped — widened size $${proposedSizeUsd.toFixed(2)} below $${entryFloorUsd()} floor`,
           "[idle-redeploy] proposed size below entry floor",
         );
         return { verdict: "done" } as const;
@@ -13830,7 +13802,7 @@ export const program = Effect.gen(function* () {
       const cycleEquityUsd = Math.max(lastWalletBalanceUsd, 0) + openValueUsd;
       const entryCapConflicts = diagnoseEntryCapConflicts({
         minEntrySizeUsd: config.minEntrySizeUsd,
-        entrySizeFloorUsd,
+        entrySizeFloorUsd: entryFloorUsd(),
         minEntrySizePct: config.minEntrySizePct,
         maxOpenPositions: config.maxOpenPositions,
         maxEntrySizeUsd: config.maxEntrySizeUsd,
@@ -14910,7 +14882,13 @@ export const program = Effect.gen(function* () {
       // (price/24h anchor), the newest row, and W15's `lookback` reference — so
       // the bounded anchor query replaces the full 26h light scan. The full
       // light read remains the fallback for older layers/tests.
-      const anchorLookback = Math.max(2, Math.floor(config.liquidityDrainLookbackSnapshots ?? 2));
+      // The bounded anchor query reads at most 64 rows (matching the config
+      // ceiling): a larger lookback would leave the reference snapshot unfetched
+      // and silently disable the drain signal.
+      const anchorLookback = Math.min(
+        64,
+        Math.max(2, Math.floor(config.liquidityDrainLookbackSnapshots ?? 2)),
+      );
       const previousSnapshots = yield* db.getSnapshotPriceAnchors !== undefined
         ? db.getSnapshotPriceAnchors(
             poolAddress,
@@ -20392,7 +20370,7 @@ export const program = Effect.gen(function* () {
                 walletBalanceUsd,
                 tvlUsd: pool.tvlUsd,
                 maxSizeUsd: maxEntrySizeUsdFor(portfolioValueUsd),
-                floorUsd: entrySizeFloorUsd,
+                floorUsd: entryFloorUsd(),
                 walletFraction: config.entrySizeWalletFraction,
                 tvlFraction: config.entrySizeTvlFraction,
               }),
@@ -20853,11 +20831,11 @@ export const program = Effect.gen(function* () {
             walletBalanceUsd,
             tvlUsd: pool.tvlUsd,
             maxSizeUsd: maxEntrySizeUsdFor(portfolioValueUsd),
-            floorUsd: entrySizeFloorUsd,
+            floorUsd: entryFloorUsd(),
             walletFraction: config.entrySizeWalletFraction,
             tvlFraction: config.entrySizeTvlFraction,
           });
-          if (faProposedSizeUsd < entrySizeFloorUsd) {
+          if (faProposedSizeUsd < entryFloorUsd()) {
             yield* audit
               .recordDecision({
                 timestamp: Date.now(),
@@ -20865,11 +20843,11 @@ export const program = Effect.gen(function* () {
                 poolAddress,
                 action: "ENTER",
                 confidence: 0,
-                reasoning: `[entry-size] FA proposed size $${faProposedSizeUsd.toFixed(2)} below $${entrySizeFloorUsd} floor`,
+                reasoning: `[entry-size] FA proposed size $${faProposedSizeUsd.toFixed(2)} below $${entryFloorUsd()} floor`,
                 metrics,
                 riskResult: {
                   approved: false,
-                  reason: `[entry-size] FA proposed $${faProposedSizeUsd.toFixed(2)} < floor $${entrySizeFloorUsd}`,
+                  reason: `[entry-size] FA proposed $${faProposedSizeUsd.toFixed(2)} < floor $${entryFloorUsd()}`,
                 },
                 executed: false,
                 paperTrading: config.paperTrading,
@@ -21971,7 +21949,7 @@ export const program = Effect.gen(function* () {
                 walletBalanceUsd,
                 tvlUsd: pool.tvlUsd,
                 maxSizeUsd: maxEntrySizeUsdFor(portfolioValueUsd),
-                floorUsd: entrySizeFloorUsd,
+                floorUsd: entryFloorUsd(),
                 walletFraction: config.entrySizeWalletFraction,
                 tvlFraction: config.entrySizeTvlFraction,
               });
@@ -22064,7 +22042,7 @@ export const program = Effect.gen(function* () {
                 txCostUsd: config.harvestTxCostUsdEst,
                 timeInRangePct: candidateTimeInRangePct,
               });
-              if (expected == null || expected <= microSol.expectedProfitMinNetUsd) {
+              if (expected == null || expected <= expectedProfitMinNetUsd()) {
                 return { vetted: false, candidateTimeInRangePct };
               }
               if (!tokenRiskScreeningEnabled(config)) {
@@ -22299,7 +22277,7 @@ export const program = Effect.gen(function* () {
             // letting allocation mislabel it "proposed $0 rounds to zero",
             // and skip its warning-memory upsert (transient wallet state,
             // not a pattern). Audit row only.
-            if (proposedSizeUsd < entrySizeFloorUsd) {
+            if (proposedSizeUsd < entryFloorUsd()) {
               // Slot-aware sizing returns 0 when the global open-position cap
               // is full; give normal-lane rotation its chance before treating
               // the zero size as a dust-floor skip.
@@ -22311,11 +22289,11 @@ export const program = Effect.gen(function* () {
                   poolAddress,
                   action: "ENTER",
                   confidence: 0,
-                  reasoning: `[entry-size] proposed size $${proposedSizeUsd.toFixed(2)} below $${entrySizeFloorUsd} floor — wallet/TVL shares cannot fund a dust entry`,
+                  reasoning: `[entry-size] proposed size $${proposedSizeUsd.toFixed(2)} below $${entryFloorUsd()} floor — wallet/TVL shares cannot fund a dust entry`,
                   metrics,
                   riskResult: {
                     approved: false,
-                    reason: `[entry-size] proposed $${proposedSizeUsd.toFixed(2)} < floor $${entrySizeFloorUsd}`,
+                    reason: `[entry-size] proposed $${proposedSizeUsd.toFixed(2)} < floor $${entryFloorUsd()}`,
                   },
                   executed: false,
                   paperTrading: config.paperTrading,
@@ -22506,7 +22484,7 @@ export const program = Effect.gen(function* () {
                     txCostUsd: config.harvestTxCostUsdEst,
                     timeInRangePct: expectedTimeInRangePct,
                   });
-                  if (expected == null || expected > microSol.expectedProfitMinNetUsd) {
+                  if (expected == null || expected > expectedProfitMinNetUsd()) {
                     return false;
                   }
                   yield* audit
@@ -22566,7 +22544,7 @@ export const program = Effect.gen(function* () {
                 exitImpactPct: null,
                 reserveBudget: reserveSystemOneBudget,
                 releaseBudgetReservation: discardSystemOneBudgetReservation,
-                minSizeUsd: entrySizeFloorUsd,
+                minSizeUsd: entryFloorUsd(),
                 checkExpectedProfit,
               });
               // Only a path that actually attempted a consultation may write

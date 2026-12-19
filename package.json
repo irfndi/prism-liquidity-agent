@@ -22,8 +22,8 @@
   "type": "module",
   "scripts": {
     "start": "bun run start:engine",
-    "dev": "bun run --watch cli/index.ts dev",
-    "start:engine": "bun cli/index.ts dev",
+    "dev": "bun --no-env-file --watch cli/index.ts dev",
+    "start:engine": "bun --no-env-file cli/index.ts dev",
     "compile": "bun scripts/compile-binary.ts",
     "compile:prism": "bun scripts/compile-binary.ts prism",
     "compile:prismd": "bun scripts/compile-binary.ts prismd",

@@ -187,9 +187,23 @@ export function fetchGitHubRelease(
       parseNextLink(response.headers.get("link")),
       token,
     );
-    const filtered = channel === "beta" ? allReleases.filter((r) => r.prerelease) : allReleases;
+    const filtered =
+      channel === "beta"
+        ? allReleases.filter((r) => r.prerelease && isBetaReleaseTag(r.tag_name))
+        : allReleases;
     return yield* requireValidRelease(filtered[0] ?? null, url);
   });
+}
+
+/**
+ * Beta channel = prerelease tags carrying the `-beta` suffix (`vX.Y.Z-beta.N`).
+ * The GitHub `prerelease` flag alone also admits `-dev`/`-rc` builds — every
+ * non-stable channel publishes as a prerelease so `releases/latest` stays
+ * stable — and the installer's channel filter (`grep -- "-${CHANNEL}"`)
+ * deliberately keeps them apart.
+ */
+export function isBetaReleaseTag(tagName: string): boolean {
+  return /-beta(?:[.-]|$)/i.test(tagName);
 }
 
 /** Follow GitHub's Link-header pagination up to 3 pages total, collecting

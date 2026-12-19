@@ -54,6 +54,51 @@ describe("copy-trading signals", () => {
     expect(parsed).toHaveLength(1);
   });
 
+  it("projects boost and staleness from the shared config on every call", async () => {
+    const config = defaultAppConfig({
+      copySignalsEnabled: true,
+      copySignalsEndpoint: "https://feed.example.com/signals",
+      copySignalsToken: "feed-token",
+      copySignalWallets: [wallet],
+      copySignalsStaleMs: 60_000,
+      copySignalsMaxBoost: 0.05,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify([
+              {
+                wallet,
+                poolAddress: "pool",
+                action: "ENTER",
+                confidence: 0.8,
+                observedAt: Date.now() - 2_000,
+              },
+            ]),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+      ),
+    );
+    try {
+      const layer = Layer.provide(CopySignalLive, Layer.succeed(ConfigService, config));
+      const getBoost = () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const signals = yield* CopySignalService;
+            return yield* signals.getBoost("pool", Date.now());
+          }).pipe(Effect.provide(layer)),
+        );
+      expect((await getBoost()).boost).toBe(0.05);
+      // A hot reload mutates the shared object; the next call must honor it.
+      Object.assign(config, { copySignalsMaxBoost: 0 });
+      expect((await getBoost()).boost).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("sends the bearer token only over HTTPS or to a loopback endpoint", () => {
     const tok = { token: "s3cret-token" };
     expect(

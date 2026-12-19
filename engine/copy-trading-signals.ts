@@ -188,15 +188,19 @@ export const CopySignalLive = Layer.effect(
   CopySignalService,
   Effect.gen(function* () {
     const config = yield* ConfigService;
-    const settings: CopySignalConfig = {
+    // Hot reload mutates this shared object; every read below projects it per
+    // call so a SIGHUP can disable signals or change boost/staleness without a
+    // restart.
+    const currentSettings = (): CopySignalConfig => ({
       enabled: config.copySignalsEnabled ?? false,
       endpoint: config.copySignalsEndpoint ?? "",
       token: config.copySignalsToken ?? "",
       wallets: config.copySignalWallets ?? [],
       staleMs: config.copySignalsStaleMs ?? 900_000,
       maxBoost: config.copySignalsMaxBoost ?? MAX_BOOST,
-    };
-    if (settings.enabled && settings.endpoint.length > 0 && settings.token.length === 0) {
+    });
+    const initial = currentSettings();
+    if (initial.enabled && initial.endpoint.length > 0 && initial.token.length === 0) {
       logger.warn(
         "Copy signals enabled but COPY_SIGNALS_TOKEN is unset — prism copy-feed will reject every poll with 401 and no boost will ever apply. Set COPY_SIGNALS_TOKEN to the feed server's token.",
       );
@@ -205,6 +209,7 @@ export const CopySignalLive = Layer.effect(
     // per pool per cycle; the raw feed is shared by every pool in the cycle.
     let cachedFeed: { readonly fetchedAt: number; readonly raw: unknown } | null = null;
     const getBoost = (poolAddress: string, now: number): Effect.Effect<CopySignalResult, never> => {
+      const settings = currentSettings();
       if (!settings.enabled || settings.endpoint.length === 0 || settings.wallets.length === 0) {
         return Effect.succeed({ boost: 0, wallets: [], ignored: 0 });
       }

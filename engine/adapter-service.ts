@@ -4286,7 +4286,11 @@ export const makeAdapterLive = (
         );
       }
 
-      const DLMM_BATCH_CHUNK_SIZE = 40;
+      // Chunk size == client-cache bound: prefetching more clients than the LRU
+      // retains evicts the earliest ones before the scan consumes them, and the
+      // scan then rebuilds each on demand (an eviction cascade that discards the
+      // batch work). A pool beyond the bound is created on demand.
+      const DLMM_BATCH_CHUNK_SIZE = DLMM_CLIENT_CACHE_MAX;
 
       function seedDlmmCache(poolAddress: string, client: MeteoraDlmmClient): void {
         rememberDlmmClient(poolAddress, client);
@@ -4362,9 +4366,11 @@ export const makeAdapterLive = (
        */
       function prefetchDlmms(poolAddresses: readonly string[]): Effect.Effect<void, never> {
         return Effect.gen(function* () {
-          const unique = canonicalPoolAddresses(poolAddresses).filter(
-            (address) => !dlmmClientCache.hasFresh(address),
-          );
+          const unique = canonicalPoolAddresses(poolAddresses)
+            .filter((address) => !dlmmClientCache.hasFresh(address))
+            // Never insert more clients than the LRU can retain: prefetch is a
+            // warming hint, and a larger batch would evict what it just warmed.
+            .slice(0, DLMM_CLIENT_CACHE_MAX);
           for (let offset = 0; offset < unique.length; offset += DLMM_BATCH_CHUNK_SIZE) {
             const chunk = unique.slice(offset, offset + DLMM_BATCH_CHUNK_SIZE);
             yield* prefetchDlmmChunk(chunk);

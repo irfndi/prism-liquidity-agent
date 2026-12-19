@@ -34,6 +34,29 @@ import { resolveSystemOneTarget } from "./systemone-service.js";
 const logger = createLogger("ConfigService");
 let warnedPluralRpcFallback = false;
 
+/**
+ * Strict input validation for SIGHUP reloads. Startup keeps the documented
+ * warn-and-fallback behavior (a bad value must never stop the daemon from
+ * booting); an accepted reload must instead reject invalid input whole and
+ * leave the last-known-good snapshot active, because a committed fallback
+ * silently replaces a value the operator is actively editing.
+ */
+const StrictConfigValidation = Context.Reference<boolean>("prism/StrictConfigValidation", {
+  defaultValue: () => false,
+});
+
+/**
+ * Effective environment record the loader uses for source-presence checks and
+ * DB precedence. Startup defaults to the live `process.env`; a reload provides
+ * the record rebuilt from its own layers, so a value ADDED to (or REMOVED from)
+ * `.env`/`config.toml` is judged on the reloaded stack instead of the boot
+ * snapshot.
+ */
+const ConfigEffectiveEnv = Context.Reference<Readonly<Record<string, string | undefined>>>(
+  "prism/ConfigEffectiveEnv",
+  { defaultValue: () => process.env },
+);
+
 /** One structured record per config value the loader had to override
  *  (garbage, out-of-bounds clamp, inverted band, stale credential). */
 export interface ConfigWarning {
@@ -1796,29 +1819,56 @@ function registerConfigDefault(name: string, applied: string): void {
   registeredConfigDefaults.set(name, applied);
 }
 
+function rejectInvalidConfigInput(name: string, raw: string, fallback: string): void {
+  throw new ConfigError({
+    message:
+      `Invalid ${name} value "${raw}" in the reloaded configuration. ` +
+      `Expected a valid value (the startup fallback would be "${fallback}"); ` +
+      "the reload was rejected and the last-known-good configuration kept.",
+    issues: [{ path: name, message: `Invalid value "${raw}"` }],
+  });
+}
+
+/**
+ * Warning channel for a value the loader had to override. In strict (reload)
+ * mode the same finding REJECTS the reload instead, so a committed fallback can
+ * never masquerade as the operator's value.
+ */
+function warnOrRejectConfigValue(
+  strict: boolean,
+  name: string,
+  raw: string,
+  applied: string,
+): void {
+  if (strict) rejectInvalidConfigInput(name, raw, applied);
+  recordConfigWarning(name, raw, applied);
+}
+
 export function validatedNumber(name: string, min: number, fallback: number, max?: number) {
   registerConfigDefault(name, String(fallback));
-  return Config.String(name).pipe(
-    Effect.map((raw) => {
-      const trimmed = raw.trim();
-      if (trimmed === "") return fallback;
-      const n = Number(trimmed);
-      if (!Number.isFinite(n)) {
-        recordConfigWarning(name, raw, String(fallback));
-        return fallback;
-      }
-      if (n < min) {
-        recordConfigWarning(name, raw, String(min));
-        return min;
-      }
-      if (max !== undefined && n > max) {
-        recordConfigWarning(name, raw, String(max));
-        return max;
-      }
-      return n;
-    }),
-    Effect.orElseSucceed(() => fallback),
-  );
+  return Effect.gen(function* () {
+    const strict = yield* StrictConfigValidation;
+    const raw = yield* Config.String(name).pipe(Effect.orElseSucceed(() => ""));
+    const trimmed = raw.trim();
+    if (trimmed === "") return fallback;
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) {
+      if (strict) rejectInvalidConfigInput(name, raw, String(fallback));
+      recordConfigWarning(name, raw, String(fallback));
+      return fallback;
+    }
+    if (n < min) {
+      if (strict) rejectInvalidConfigInput(name, raw, String(min));
+      recordConfigWarning(name, raw, String(min));
+      return min;
+    }
+    if (max !== undefined && n > max) {
+      if (strict) rejectInvalidConfigInput(name, raw, String(max));
+      recordConfigWarning(name, raw, String(max));
+      return max;
+    }
+    return n;
+  });
 }
 
 /** System One daily budget: the pure parser is shared with the CLI report and
@@ -1826,36 +1876,38 @@ export function validatedNumber(name: string, min: number, fallback: number, max
  *  unlimited opt-in. */
 function validatedNonNegativeOrFallback(name: string, fallback: number) {
   registerConfigDefault(name, String(fallback));
-  return Config.String(name).pipe(
-    Effect.map((raw) => {
-      const parsed = parseSystemOneDailyBudgetUsd(raw);
-      if (parsed === null) {
-        if (raw.trim() !== "") recordConfigWarning(name, raw, String(fallback));
-        return fallback;
+  return Effect.gen(function* () {
+    const strict = yield* StrictConfigValidation;
+    const raw = yield* Config.String(name).pipe(Effect.orElseSucceed(() => ""));
+    const parsed = parseSystemOneDailyBudgetUsd(raw);
+    if (parsed === null) {
+      if (raw.trim() !== "") {
+        if (strict) rejectInvalidConfigInput(name, raw, String(fallback));
+        recordConfigWarning(name, raw, String(fallback));
       }
-      if (Number(raw.trim()) > SYSTEMONE_MAX_DAILY_BUDGET_USD) {
-        recordConfigWarning(name, raw, String(SYSTEMONE_MAX_DAILY_BUDGET_USD));
-      }
-      return parsed;
-    }),
-    Effect.orElseSucceed(() => fallback),
-  );
+      return fallback;
+    }
+    if (Number(raw.trim()) > SYSTEMONE_MAX_DAILY_BUDGET_USD) {
+      recordConfigWarning(name, raw, String(SYSTEMONE_MAX_DAILY_BUDGET_USD));
+    }
+    return parsed;
+  });
 }
 
 export function validatedBoolean(name: string, fallback: boolean) {
   registerConfigDefault(name, String(fallback));
-  return Config.String(name).pipe(
-    Effect.map((raw) => {
-      if (raw.trim() === "") return fallback;
-      const parsed = parseConfigBoolean(raw);
-      if (parsed === undefined) {
-        recordConfigWarning(name, raw, String(fallback));
-        return fallback;
-      }
-      return parsed;
-    }),
-    Effect.orElseSucceed(() => fallback),
-  );
+  return Effect.gen(function* () {
+    const strict = yield* StrictConfigValidation;
+    const raw = yield* Config.String(name).pipe(Effect.orElseSucceed(() => ""));
+    if (raw.trim() === "") return fallback;
+    const parsed = parseConfigBoolean(raw);
+    if (parsed === undefined) {
+      if (strict) rejectInvalidConfigInput(name, raw, String(fallback));
+      recordConfigWarning(name, raw, String(fallback));
+      return fallback;
+    }
+    return parsed;
+  });
 }
 
 /**
@@ -1905,16 +1957,18 @@ export function validatedEnum<T extends string>(
   fallback: T,
 ) {
   registerConfigDefault(name, fallback);
-  return Config.String(name).pipe(
-    Effect.map((raw) => {
-      // SAFETY: the includes() check below establishes membership before use.
-      const candidate = raw as T;
-      if (allowed.includes(candidate)) return candidate;
-      if (raw.trim() !== "") recordConfigWarning(name, raw, fallback);
-      return fallback;
-    }),
-    Effect.orElseSucceed(() => fallback),
-  );
+  return Effect.gen(function* () {
+    const strict = yield* StrictConfigValidation;
+    const raw = yield* Config.String(name).pipe(Effect.orElseSucceed(() => fallback));
+    // SAFETY: the includes() check below establishes membership before use.
+    const candidate = raw as T;
+    if (allowed.includes(candidate)) return candidate;
+    if (raw.trim() !== "") {
+      if (strict) rejectInvalidConfigInput(name, raw, fallback);
+      recordConfigWarning(name, raw, fallback);
+    }
+    return fallback;
+  });
 }
 
 /**
@@ -2115,12 +2169,19 @@ function requireAgentInstanceId(raw: string): Effect.Effect<string> {
  * env/defaults untouched. Skipped entirely in test mode so the suite stays
  * deterministic and DB-free. See engine/db-config.ts.
  */
-function applyDbOverridesIfPresent(cfg: AppConfig, isTest: boolean): AppConfig {
+function applyDbOverridesIfPresent(
+  cfg: AppConfig,
+  isTest: boolean,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): AppConfig {
   if (isTest) return cfg;
   const dbOverrides = readDbConfigOverrides(cfg.sqliteDbPath);
   if (dbOverrides.size === 0) return cfg;
-  return applyDbConfigOverrides(cfg, dbOverrides, (name, raw, applied) =>
-    recordConfigWarning(name, raw, applied),
+  return applyDbConfigOverrides(
+    cfg,
+    dbOverrides,
+    (name, raw, applied) => recordConfigWarning(name, raw, applied),
+    env,
   );
 }
 
@@ -2425,8 +2486,21 @@ const CAPITAL_TIER_SIZING: Readonly<Record<"micro" | "standard" | "large", Capit
   },
 };
 
-function envValueUnset(key: string): boolean {
-  const raw = process.env[key];
+/**
+ * Env keys a non-manual capital tier fills in when the operator leaves them
+ * unset. `prism config show --sources` seeds its row universe with these so the
+ * effective (tier-derived) sizing appears in the full output, not only under
+ * `--key`.
+ */
+export const CAPITAL_TIER_SIZING_KEYS: ReadonlyArray<string> = Object.freeze(
+  Object.keys(CAPITAL_TIER_ENV_FIELD).sort(),
+);
+
+function envValueUnset(
+  key: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  const raw = env[key];
   if (raw === undefined) return true;
   return raw === "" && !INTENTIONAL_EMPTY_KEYS.has(key);
 }
@@ -2466,7 +2540,10 @@ export function capitalTierSizingValue(
  * afterwards, so a DB override still beats the tier). Manual = identity.
  */
 // oxlint-disable-next-line complexity -- one branch per tiered sizing key.
-export function applyCapitalTierDefaults(cfg: AppConfig): AppConfig {
+export function applyCapitalTierDefaults(
+  cfg: AppConfig,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): AppConfig {
   const configuredTier = cfg.capitalTier ?? "manual";
   const tier = resolveCapitalTier(configuredTier, cfg.paperTrading, cfg.paperPortfolioUsd);
   if (tier === "manual") return cfg;
@@ -2479,29 +2556,31 @@ export function applyCapitalTierDefaults(cfg: AppConfig): AppConfig {
   }
   const sizing = CAPITAL_TIER_SIZING[tier];
   const next: AppConfig = { ...cfg };
-  if (envValueUnset("MAX_ENTRY_SIZE_USD")) {
+  if (envValueUnset("MAX_ENTRY_SIZE_USD", env)) {
     Object.assign(next, { maxEntrySizeUsd: sizing.maxEntrySizeUsd });
   }
-  if (envValueUnset("ENTRY_SIZE_FLOOR_USD")) {
+  if (envValueUnset("ENTRY_SIZE_FLOOR_USD", env)) {
     Object.assign(next, { entrySizeFloorUsd: sizing.entrySizeFloorUsd });
   }
-  if (envValueUnset("MIN_ENTRY_SIZE_USD")) {
+  if (envValueUnset("MIN_ENTRY_SIZE_USD", env)) {
     Object.assign(next, { minEntrySizeUsd: sizing.minEntrySizeUsd });
   }
-  if (envValueUnset("MAX_OPEN_POSITIONS")) {
+  if (envValueUnset("MAX_OPEN_POSITIONS", env)) {
     Object.assign(next, { maxOpenPositions: sizing.maxOpenPositions });
   }
-  if (envValueUnset("MAX_POSITIONS_PER_POOL")) {
+  if (envValueUnset("MAX_POSITIONS_PER_POOL", env)) {
     Object.assign(next, { maxPositionsPerPool: sizing.maxPositionsPerPool });
   }
-  if (envValueUnset("MAX_PER_POOL_ALLOCATION_PCT")) {
+  if (envValueUnset("MAX_PER_POOL_ALLOCATION_PCT", env)) {
     Object.assign(next, { maxPerPoolAllocationPct: sizing.maxPerPoolAllocationPct });
   }
   return next;
 }
 
 const loadConfig = Effect.gen(function* () {
-  const isTest = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
+  const env = yield* ConfigEffectiveEnv;
+  const strictReload = yield* StrictConfigValidation;
+  const isTest = env.NODE_ENV === "test" || env.VITEST === "true";
 
   const walletPrivateKey = yield* loadWalletPrivateKey();
   const heliusApiKey = yield* Config.String("HELIUS_API_KEY").pipe(
@@ -2776,6 +2855,10 @@ const loadConfig = Effect.gen(function* () {
     "LIQUIDITY_DRAIN_LOOKBACK_SNAPSHOTS",
     1,
     12,
+    // The bounded anchor query reads at most 64 rows: the reference snapshot is
+    // the Nth-newest, so a larger lookback would have no reference to compare
+    // against and would silently disable the drain signal.
+    64,
   );
 
   const freezeSmartScreening = yield* validatedBoolean("FREEZE_SMART_SCREENING", false);
@@ -3233,12 +3316,14 @@ const loadConfig = Effect.gen(function* () {
   // validatedNumber). This also catches high == 0, since low >= 0.
   const feeDensityBandInverted = feeDensityLowPctRaw >= feeDensityHighPctRaw;
   if (feeDensityBandInverted) {
-    recordConfigWarning(
+    warnOrRejectConfigValue(
+      strictReload,
       "FEE_DENSITY_HIGH_PCT",
       String(feeDensityHighPctRaw),
       String(DEFAULT_FEE_DENSITY_HIGH_PCT),
     );
-    recordConfigWarning(
+    warnOrRejectConfigValue(
+      strictReload,
       "FEE_DENSITY_LOW_PCT",
       String(feeDensityLowPctRaw),
       String(DEFAULT_FEE_DENSITY_LOW_PCT),
@@ -3819,7 +3904,8 @@ const loadConfig = Effect.gen(function* () {
   let marketScanMinBinStep = marketScanMinBinStepRaw;
   let marketScanMaxBinStep = marketScanMaxBinStepRaw;
   if (marketScanMinBinStepRaw > marketScanMaxBinStepRaw) {
-    recordConfigWarning(
+    warnOrRejectConfigValue(
+      strictReload,
       "MARKET_SCAN_MAX_BIN_STEP",
       String(marketScanMaxBinStepRaw),
       String(marketScanMinBinStepRaw),
@@ -3829,16 +3915,36 @@ const loadConfig = Effect.gen(function* () {
   let marketScanMinTurnover = marketScanMinTurnoverRaw;
   let marketScanMaxTurnover = marketScanMaxTurnoverRaw;
   if (marketScanMinTurnoverRaw > marketScanMaxTurnoverRaw) {
-    recordConfigWarning("MARKET_SCAN_MIN_TURNOVER", String(marketScanMinTurnoverRaw), "0.02");
-    recordConfigWarning("MARKET_SCAN_MAX_TURNOVER", String(marketScanMaxTurnoverRaw), "50");
+    warnOrRejectConfigValue(
+      strictReload,
+      "MARKET_SCAN_MIN_TURNOVER",
+      String(marketScanMinTurnoverRaw),
+      "0.02",
+    );
+    warnOrRejectConfigValue(
+      strictReload,
+      "MARKET_SCAN_MAX_TURNOVER",
+      String(marketScanMaxTurnoverRaw),
+      "50",
+    );
     marketScanMinTurnover = 0.02;
     marketScanMaxTurnover = 50;
   }
   let launchScanMinTvlUsd = launchScanMinTvlUsdRaw;
   let launchScanMaxTvlUsd = launchScanMaxTvlUsdRaw;
   if (launchScanMinTvlUsdRaw > launchScanMaxTvlUsdRaw) {
-    recordConfigWarning("LAUNCH_SCAN_MIN_TVL_USD", String(launchScanMinTvlUsdRaw), "5000");
-    recordConfigWarning("LAUNCH_SCAN_MAX_TVL_USD", String(launchScanMaxTvlUsdRaw), "1000000");
+    warnOrRejectConfigValue(
+      strictReload,
+      "LAUNCH_SCAN_MIN_TVL_USD",
+      String(launchScanMinTvlUsdRaw),
+      "5000",
+    );
+    warnOrRejectConfigValue(
+      strictReload,
+      "LAUNCH_SCAN_MAX_TVL_USD",
+      String(launchScanMaxTvlUsdRaw),
+      "1000000",
+    );
     launchScanMinTvlUsd = 5_000;
     launchScanMaxTvlUsd = 1_000_000;
   }
@@ -4733,7 +4839,7 @@ const loadConfig = Effect.gen(function* () {
   // table for keys whose env var is UNSET. Fail-open: a missing/unreadable DB
   // leaves the env/defaults untouched. Skipped entirely in test mode so the
   // suite stays deterministic and DB-free. See engine/db-config.ts.
-  const resolved = applyDbOverridesIfPresent(applyCapitalTierDefaults(cfg), isTest);
+  const resolved = applyDbOverridesIfPresent(applyCapitalTierDefaults(cfg, env), isTest, env);
   // Credentials are checked against the EFFECTIVE target (after the sidecar),
   // so a DB-selected provider is neither falsely warned nor skipped.
   warnMissingSystemOneCredentials(resolved);
@@ -4754,6 +4860,7 @@ export const ConfigLive: Layer.Layer<ConfigService, never, never> = Layer.effect
         // disables the allowlist, CLOUDFLARE_API_TOKEN="" disables System One).
         ConfigProvider.fromEnv({ preserveEmptyStrings: true }),
       ),
+      Effect.provideService(StrictConfigValidation, false),
     );
   }),
 );
@@ -4761,5 +4868,20 @@ export const ConfigLive: Layer.Layer<ConfigService, never, never> = Layer.effect
 /**
  * Fresh config resolution for the opt-in SIGHUP reloader. The caller provides
  * a ConfigProvider, so this stays an Effect (no runPromise-in-Effect).
+ * Startup-compatible (warn-and-fallback) validation with `process.env`
+ * precedence; the strict reload entry point is `reloadConfigSnapshotStrict`.
  */
 export const reloadConfigSnapshot = loadConfig;
+
+/**
+ * Strict reload resolution: an invalid supplied value REJECTS the reload
+ * instead of committing a startup fallback. `env` is the same reconstructed
+ * record the caller hands the ConfigProvider, so capital-tier defaults and DB
+ * precedence read the reloaded layers — never the boot snapshot.
+ */
+export function reloadConfigSnapshotStrict(env: Readonly<Record<string, string | undefined>>) {
+  return loadConfig.pipe(
+    Effect.provideService(ConfigEffectiveEnv, env),
+    Effect.provideService(StrictConfigValidation, true),
+  );
+}

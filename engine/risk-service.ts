@@ -1,6 +1,6 @@
-import { Layer } from "effect";
+import { Effect, Layer } from "effect";
 import { RiskService, type RiskApi, type RiskContext, type RiskResult } from "./services.js";
-import type { AppConfig } from "./config-service.js";
+import { ConfigService, type AppConfig } from "./config-service.js";
 import type {
   ActionType,
   AgentDecision,
@@ -673,6 +673,39 @@ export const RiskLive = (riskConfig: RiskConfig) =>
       },
     } satisfies RiskApi),
   );
+
+/**
+ * Risk gates read these fields from the shared config object on every call, so
+ * a SIGHUP hot reload updates them at a cycle boundary instead of requiring a
+ * restart. Also the legacy constructor shape used by isolated test layers.
+ */
+export function riskConfigFromAppConfig(config: AppConfig): RiskConfig {
+  return {
+    confidenceThreshold: config.confidenceThreshold,
+    maxRebalanceRangeBins: config.maxRebalanceRangeBins,
+    stopLossPct: config.stopLossPct,
+    maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+    maxPositionsPerPool: config.maxPositionsPerPool,
+    entrySizeFloorUsd: config.entrySizeFloorUsd,
+  };
+}
+
+/**
+ * Production risk layer: projects the shared ConfigService object at evaluation
+ * time (`applyConfigReload` mutates it in place), so hot-reloaded thresholds are
+ * actually enforced rather than only reported.
+ */
+export const RiskLiveFromConfig: Layer.Layer<RiskService, never, ConfigService> = Layer.effect(
+  RiskService,
+  Effect.gen(function* () {
+    const config = yield* ConfigService;
+    return RiskService.of({
+      evaluate(decision: AgentDecision, ctx: RiskContext): RiskResult {
+        return evaluateRisk(riskConfigFromAppConfig(config), decision, ctx);
+      },
+    } satisfies RiskApi);
+  }),
+);
 
 // ─── Agent-originated REBALANCE capital-protection gates ─────────────────────
 

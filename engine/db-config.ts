@@ -957,11 +957,16 @@ function applySingleDbOverride(
   base: AppConfig,
   overrides: ReadonlyMap<string, string>,
   reportWarning?: (name: string, raw: string, applied: string) => void,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): AppConfig {
   // Env wins over the DB, always — but an EMPTY env value is "unset" and
   // falls through to the DB row, except INTENTIONAL_EMPTY_KEYS where ""
-  // is itself the operator's value.
-  const envValue = process.env[spec.envKey];
+  // is itself the operator's value. `env` is the caller's EFFECTIVE record:
+  // a reload passes its rebuilt layers so a value added/removed in
+  // `.env`/config.toml changes precedence instead of being judged against the
+  // boot snapshot.
+  const envValue = env[spec.envKey];
+
   if (envValue !== undefined && (envValue !== "" || INTENTIONAL_EMPTY_KEYS.has(spec.envKey))) {
     return next;
   }
@@ -1103,10 +1108,11 @@ export function applyDbConfigOverrides(
   base: AppConfig,
   overrides: ReadonlyMap<string, string>,
   reportWarning?: (name: string, raw: string, applied: string) => void,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): AppConfig {
   let next: AppConfig = base;
   for (const spec of DB_CONFIG_KEYS) {
-    next = applySingleDbOverride(next, spec, base, overrides, reportWarning);
+    next = applySingleDbOverride(next, spec, base, overrides, reportWarning, env);
   }
   return resolveSystemOneModelDefault(normalizeBinStepRange(next, overrides), base, overrides);
 }

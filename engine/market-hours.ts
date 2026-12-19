@@ -63,8 +63,9 @@ function newYorkClock(nowMs: number): NewYorkClock | null {
  * observed on the following Monday. The 13:00 ET early-close sessions are in
  * `NYSE_EARLY_CLOSE_2026_2028` below.
  *
- * 2028 New Year's Day falls on Saturday, so the observed closure is Friday
- * 2027-12-31 (listed once, under 2027).
+ * New Year's Day is the documented exception: NYSE does not observe a Friday
+ * closure when Jan 1 falls on a Saturday, so 2027-12-31 is a regular session
+ * and 2028 has no New Year's Day closure at all.
  */
 export const NYSE_HOLIDAYS_2026_2028: ReadonlyArray<string> = Object.freeze([
   // 2026
@@ -89,7 +90,6 @@ export const NYSE_HOLIDAYS_2026_2028: ReadonlyArray<string> = Object.freeze([
   "2027-09-06", // Labor Day
   "2027-11-25", // Thanksgiving
   "2027-12-24", // Christmas observed (Dec 25 is Sat)
-  "2027-12-31", // New Year's Day 2028 observed (Jan 1 is Sat)
   // 2028
   "2028-01-17", // Martin Luther King Jr. Day
   "2028-02-21", // Presidents' Day

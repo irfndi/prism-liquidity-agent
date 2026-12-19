@@ -132,6 +132,40 @@ describe("AlertService", () => {
     }
   });
 
+  it("re-reads the cooldown from the shared config after a hot reload", async () => {
+    const { posts, restore } = capturePosts();
+    try {
+      const config = defaultAppConfig({
+        alertsEnabled: true,
+        alertCooldownMinutes: 120,
+        alertFeeMilestoneUsd: 10,
+      });
+      const layer = Layer.provide(
+        AlertLive,
+        Layer.merge(DbLive(dbPath), Layer.succeed(ConfigService, config)),
+      );
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const alerts = yield* AlertService;
+          const alert = {
+            type: "range_warning" as const,
+            severity: "warning" as const,
+            message: "Range 80% consumed",
+            poolAddress: POOL,
+          };
+          yield* alerts.sendAlert(alert);
+          yield* alerts.sendAlert(alert);
+          // `applyConfigReload` mutates the shared object in place.
+          Object.assign(config, { alertCooldownMinutes: 0 });
+          yield* alerts.sendAlert(alert);
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(posts).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  });
+
   it("tracks cooldowns independently per pool", async () => {
     const { posts, restore } = capturePosts();
     try {

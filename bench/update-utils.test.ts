@@ -1,8 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { Effect } from "effect";
 import {
+  fetchGitHubRelease,
   githubReleaseToInfo,
   channelManifestToInfo,
   getPlatformKey,
+  isBetaReleaseTag,
 } from "../engine/update-utils.js";
 
 describe("update-utils", () => {
@@ -245,5 +248,62 @@ describe("update-utils", () => {
       const info = channelManifestToInfo(manifest);
       expect(info.commit).toBe("");
     });
+  });
+});
+
+describe("beta channel selection", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("recognizes only -beta tags as beta releases", () => {
+    expect(isBetaReleaseTag("v0.8.0-beta.2")).toBe(true);
+    expect(isBetaReleaseTag("v0.8.0-beta")).toBe(true);
+    expect(isBetaReleaseTag("v0.8.0-dev.1")).toBe(false);
+    expect(isBetaReleaseTag("v0.8.0-rc.1")).toBe(false);
+    expect(isBetaReleaseTag("v0.8.0")).toBe(false);
+  });
+
+  it("excludes dev and rc prereleases from the beta selector", async () => {
+    // Every non-stable channel publishes as a GitHub prerelease so
+    // `releases/latest` stays stable; the beta selector must still ignore them.
+    const releases = [
+      {
+        tag_name: "v0.8.0-rc.1",
+        html_url: "https://example.com/rc",
+        body: "",
+        published_at: "2026-01-01T00:00:00Z",
+        prerelease: true,
+        assets: [],
+      },
+      {
+        tag_name: "v0.8.0-dev.1",
+        html_url: "https://example.com/dev",
+        body: "",
+        published_at: "2026-01-01T00:00:00Z",
+        prerelease: true,
+        assets: [],
+      },
+      {
+        tag_name: "v0.8.0-beta.2",
+        html_url: "https://example.com/beta",
+        body: "",
+        published_at: "2026-01-01T00:00:00Z",
+        prerelease: true,
+        assets: [],
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify(releases), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      ),
+    );
+    const release = await Effect.runPromise(fetchGitHubRelease("owner/repo", "beta"));
+    expect(release?.tag_name).toBe("v0.8.0-beta.2");
   });
 });

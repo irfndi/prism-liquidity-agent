@@ -175,7 +175,7 @@ describe("BR28 shared GeckoTerminal pacer", () => {
 });
 
 describe("BR28 DLMM.createMultiple prefetch", () => {
-  it("prefetches in chunks of 40 and seeds the client cache (no per-pool create)", async () => {
+  it("prefetches at most the client-cache bound and falls back on demand beyond it", async () => {
     const addresses = Array.from({ length: 41 }, () => Keypair.generate().publicKey.toBase58());
     const batchChunks: Array<ReadonlyArray<string>> = [];
     const singleCreates: string[] = [];
@@ -197,10 +197,12 @@ describe("BR28 DLMM.createMultiple prefetch", () => {
         ]);
       }).pipe(Effect.provide(buildAdapterPrefetchLayer(createDlmm, createMultiple))),
     );
-    expect(batchChunks.map((chunk) => chunk.length)).toEqual([40, 1]);
+    // The LRU holds 32 clients; prefetching more would evict the ones it just
+    // warmed before the scan consumes them (an eviction cascade).
+    expect(batchChunks.map((chunk) => chunk.length)).toEqual([32]);
     expect(batchChunks[0]![0]).toBe(addresses[0]);
-    expect(batchChunks[1]![0]).toBe(addresses[40]);
-    expect(singleCreates).toEqual([]);
+    // Pool 41 was not prefetched, so the scan creates it on demand.
+    expect(singleCreates).toEqual([addresses[40]]);
     expect(scales[0]).toBeCloseTo(0.001);
     expect(scales[1]).toBeCloseTo(0.001);
   });
