@@ -1257,6 +1257,11 @@ export interface FeeConversionLegBook {
    * treating an unknown leg as zero.
    */
   readonly inputUsd?: number | null | undefined;
+  /**
+   * The leg was already in the destination mint (no swap). Excluded from both
+   * sides of the shortfall identity — see `conversionBookUsd`.
+   */
+  readonly passthrough?: boolean | undefined;
 }
 
 export interface FeeConversionShortfallParams {
@@ -1306,6 +1311,11 @@ function conversionBookUsd(params: FeeConversionShortfallParams): number | null 
     // `unresolved` is treated like `failed` here: the swap may have landed, so
     // neither side of the shortfall identity can count its value.
     if (leg.status === "failed" || leg.status === "unresolved") continue;
+    // A passthrough leg never swapped: the claimed tokens are already held in
+    // the destination mint, so it is absent from the swap output too. Counting
+    // its pre-swap mark against an output that excludes it (or prices the same
+    // atomics at a later mark) books price drift as conversion loss.
+    if (leg.passthrough === true) continue;
     const legUsd = leg.inputUsd;
     if (legUsd === null || legUsd === undefined || !Number.isFinite(legUsd) || legUsd < 0) {
       return null;

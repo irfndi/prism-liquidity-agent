@@ -1,4 +1,5 @@
 import { Effect, Fiber, Layer } from "effect";
+import { z } from "zod";
 import {
   ConfigService,
   ConfigLive,
@@ -63,7 +64,6 @@ import {
   computeBinVolatilityStddev,
   isHighVolatility,
   recommendBinRangeForVolatility,
-  dipOffsetBinsForPct,
   recommendStrategy,
   resolveRangeHalfWidth,
   estimateRecoveryProbability,
@@ -567,10 +567,10 @@ import {
   firstCrowdingBlocker,
   isRunnerLaunchEntry,
   resolveEntryGatePlan,
+  resolveRedeployRunnerLane,
   resolveRunnerBandGeometry,
   resolveRunnerDipOffset,
   resolveRunnerEntryGeometry,
-  resolveRunnerSellLadderPlan,
   type CrowdingLeg,
   type GateEntryPlan,
 } from "./cycle/entry-geometry.js";
@@ -1492,16 +1492,48 @@ function stampSystemOneVerdictConsumption(input: {
 // reconcile pass owns the outcome from here. Only a DEFINITE failure retains
 // the proposal for retry. Risk-engine denials are handled separately
 // (reject + drop) before this runs.
+//
+// A consumed proposal must never REAPPEAR when the delete fails: a silent
+// swallow leaves it `approved` and `resolveQueuedProposal` lists it again next
+// cycle (a pending ENTER is not yet in `trackedPositions`, so nothing else
+// blocks the replay). Retry once, then reject the row as a non-replayable
+// marker; only an unavailable status writer is best-effort (warned).
 export const finalizeAppliedProposal = (
-  db: Pick<DbApi, "deleteProposal">,
+  db: Pick<DbApi, "deleteProposal"> & Partial<Pick<DbApi, "setProposalStatus">>,
   appliedQueuedProposalId: string | undefined,
   executed: boolean,
   action: ActionType,
   pendingVerification = false,
-): Effect.Effect<void> =>
-  appliedQueuedProposalId !== undefined && (executed || pendingVerification || action === "HOLD")
-    ? db.deleteProposal(appliedQueuedProposalId).pipe(Effect.catch(() => Effect.void))
-    : Effect.void;
+): Effect.Effect<void> => {
+  if (
+    appliedQueuedProposalId === undefined ||
+    !(executed || pendingVerification || action === "HOLD")
+  ) {
+    return Effect.void;
+  }
+  const consume = (attempt: number): Effect.Effect<void> =>
+    db.deleteProposal(appliedQueuedProposalId).pipe(
+      Effect.catch(() =>
+        attempt === 0
+          ? consume(1)
+          : Effect.sync(() => {
+              logger.warn(
+                "Applied proposal delete failed — marking it rejected so it cannot replay",
+                { proposalId: appliedQueuedProposalId },
+              );
+            }).pipe(
+              Effect.andThen(
+                db.setProposalStatus === undefined
+                  ? Effect.void
+                  : db
+                      .setProposalStatus(appliedQueuedProposalId, "rejected", ["approved"])
+                      .pipe(Effect.catch(() => Effect.void)),
+              ),
+            ),
+      ),
+    );
+  return consume(0);
+};
 
 /**
  * True when an applied proposal changes executable behavior vs the deterministic
@@ -2065,6 +2097,14 @@ interface IdleRedeployCandidate {
   normalEntrySizeUsd: number;
   readonly volatilityStddev: number;
   readonly netDriftBins: number;
+  /**
+   * Runner-lane classification captured ONCE here (same `isMarketRunner`
+   * predicate the in-slot tail uses). Redeploy dispatch must apply the runner
+   * ask/dip policy from this, never from `decision.positionMode` — a redeploy
+   * decision is a standard ENTER with no positionMode, so deriving the lane
+   * from the decision silently funded runners on the wrong side of the book.
+   */
+  readonly runner: boolean;
   /** Bear-lane TA carry (captured at vetting time; redeploy re-derives shape/dip from these). */
   readonly taAthProximity?: number | null | undefined;
   readonly taAtSupport?: boolean | undefined;
@@ -2460,6 +2500,266 @@ function reportUnadoptedExternalPosition(
 }
 
 /**
+ * Durable context for a live ENTER that was SUBMITTED but whose landing could
+ * not be established. Reconciliation matches the discovered on-chain position
+ * by pubkey BEFORE external adoption, so the engine's own entry keeps its cost
+ * basis, lane and signal context instead of becoming a zero-basis external row.
+ * Keyed by position pubkey; deleted once adopted.
+ */
+const PENDING_ENTER_METADATA_PREFIX = "pending-enter:";
+
+interface PendingEnterContext {
+  readonly poolAddress: string;
+  readonly positionPubKey: string;
+  readonly signature: string | null;
+  readonly depositedUsd: number;
+  readonly positionMode: string | null;
+  readonly entryPriceUsd: number | null;
+  readonly entryDipOffsetBins: number | null;
+  readonly entrySolPriceUsd: number | null;
+  readonly entrySignalTimestamp: number | null;
+  readonly entrySignalSnapshotId: number | null;
+  readonly activeBinId: number;
+  readonly quotePriceUsd: number | null;
+  readonly entryStrategySpec: EntryStrategySpec | null;
+  readonly createdAtMs: number;
+}
+
+function pendingEnterMetadataKey(positionPubKey: string): string {
+  return `${PENDING_ENTER_METADATA_PREFIX}${positionPubKey}`;
+}
+
+const PendingEnterContextSchema = z.object({
+  poolAddress: z.string().min(1),
+  positionPubKey: z.string().min(1),
+  signature: z.string().nullable(),
+  depositedUsd: z.number().finite().nonnegative(),
+  positionMode: z.string().nullable(),
+  entryPriceUsd: z.number().finite().nullable(),
+  entryDipOffsetBins: z.number().finite().nullable(),
+  entrySolPriceUsd: z.number().finite().nullable(),
+  entrySignalTimestamp: z.number().finite().nullable(),
+  entrySignalSnapshotId: z.number().finite().nullable(),
+  activeBinId: z.number().finite(),
+  quotePriceUsd: z.number().finite().nullable(),
+  entryStrategySpec: z.enum(["spot", "curve", "bidask"]).nullable(),
+  createdAtMs: z.number().finite(),
+});
+
+/** Parse a stored pending-ENTER context; malformed rows fail closed (null). */
+function parsePendingEnterContext(raw: string | null): PendingEnterContext | null {
+  if (raw === null || raw.length === 0) return null;
+  try {
+    const parsed = PendingEnterContextSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Build the durable context from the decision + entry range at submission time. */
+function buildPendingEnterContext(input: {
+  readonly decision: AgentDecision;
+  readonly pool: LiveExecPool;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly positionPubKey: string;
+  readonly signature: string | null;
+  readonly entryDipOffsetBins: number | undefined;
+  readonly entrySolPriceUsd: number | null;
+  readonly entryStrategySpec: EntryStrategySpec;
+  readonly signalTimestamp: number | undefined;
+  readonly signalSnapshotId: number | undefined;
+}): PendingEnterContext {
+  return {
+    poolAddress: input.decision.poolAddress,
+    positionPubKey: input.positionPubKey,
+    signature: input.signature,
+    depositedUsd: Math.max(0, input.decision.positionSizeUsd ?? 0),
+    positionMode: input.decision.positionMode ?? null,
+    entryPriceUsd: Number.isFinite(input.pool.currentPrice) ? input.pool.currentPrice : null,
+    entryDipOffsetBins: input.entryDipOffsetBins ?? null,
+    entrySolPriceUsd: input.entrySolPriceUsd,
+    entrySignalTimestamp: input.signalTimestamp ?? null,
+    entrySignalSnapshotId: input.signalSnapshotId ?? null,
+    activeBinId: input.pool.activeBinId,
+    quotePriceUsd: poolQuotePriceUsd(input.pool),
+    entryStrategySpec: input.entryStrategySpec,
+    createdAtMs: Date.now(),
+  };
+}
+
+/**
+ * Pending-ENTER context for an unresolved attempt, or null when the identity is
+ * unknown (reconcile can only match by position pubkey).
+ */
+function pendingEnterContextForUnresolved(input: {
+  readonly unresolved: {
+    readonly signature: string | null;
+    readonly positionPubKey: string | null;
+  } | null;
+  readonly decision: AgentDecision;
+  readonly pool: LiveExecPool;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly entryDipOffsetBins: number | undefined;
+  readonly entrySolPriceUsd: number | null;
+  readonly entryStrategySpec: EntryStrategySpec;
+  readonly signalTimestamp: number | undefined;
+  readonly signalSnapshotId: number | undefined;
+}): PendingEnterContext | null {
+  const positionPubKey = input.unresolved?.positionPubKey;
+  if (positionPubKey === null || positionPubKey === undefined) return null;
+  return buildPendingEnterContext({
+    decision: input.decision,
+    pool: input.pool,
+    lowerBinId: input.lowerBinId,
+    upperBinId: input.upperBinId,
+    positionPubKey,
+    signature: input.unresolved?.signature ?? null,
+    entryDipOffsetBins: input.entryDipOffsetBins,
+    entrySolPriceUsd: input.entrySolPriceUsd,
+    entryStrategySpec: input.entryStrategySpec,
+    signalTimestamp: input.signalTimestamp,
+    signalSnapshotId: input.signalSnapshotId,
+  });
+}
+
+/**
+ * Position record for a discovered ENTER the engine itself submitted. The
+ * on-chain range is authoritative; everything else comes from the submission
+ * context so the ledger keeps its real cost basis and lane.
+ */
+function positionRecordFromPendingEnter(
+  pending: PendingEnterContext,
+  pool: PoolState,
+  onChainPos: RangedReconcilablePosition,
+): PositionRecord {
+  const dipEntry = (pending.entryDipOffsetBins ?? 0) !== 0;
+  return {
+    positionId: pending.positionPubKey,
+    poolAddress: pending.poolAddress,
+    positionPubKey: pending.positionPubKey,
+    depositedUsd: pending.depositedUsd,
+    currentValueUsd: pending.depositedUsd,
+    tokenXSymbol: pool.tokenXSymbol,
+    tokenYSymbol: pool.tokenYSymbol,
+    tokenXMint: pool.tokenX,
+    tokenYMint: pool.tokenY,
+    activeBinId: pool.activeBinId,
+    lowerBinId: onChainPos.lowerBinId,
+    upperBinId: onChainPos.upperBinId,
+    timestamp: pending.createdAtMs,
+    outOfRangeSince: null,
+    oorCycleCount: 0,
+    lastFeeClaimAt: pending.createdAtMs,
+    trailingStopThreshold: null,
+    highestValueUsd: null,
+    lastRebalanceAt: 0,
+    paperExitedAt: null,
+    entrySignalTimestamp: pending.entrySignalTimestamp,
+    entrySignalSnapshotId: pending.entrySignalSnapshotId,
+    entryPriceUsd: pending.entryPriceUsd,
+    // Deposit legs were never observed (the adapter response was lost): keep
+    // them unknown rather than fabricating a 50/50 split.
+    entryAmountXUsd: null,
+    entryAmountYUsd: null,
+    cumulativeFeesClaimedUsd: 0,
+    cumulativeRewardsClaimedUsd: 0,
+    closedAt: null,
+    realizedPnlUsd: null,
+    entrySolPriceUsd: pending.entrySolPriceUsd,
+    realizedPnlSol: null,
+    positionMode: pending.positionMode,
+    tpLadderJson: null,
+    invalidationStopPrice: null,
+    launchRunner: dipEntry ? true : null,
+    launchRunnerSteps: dipEntry ? 0 : null,
+    launchRunnerAnchorPrice: dipEntry ? pending.entryPriceUsd : null,
+    valuationAnchorPriceUsd: pending.entryPriceUsd,
+    valuationAnchorBinId: pending.activeBinId,
+    valuationAnchorValueUsd: pending.depositedUsd,
+    valuationAnchorQuotePriceUsd: pending.quotePriceUsd,
+    // Entry overhead was never measured (the adapter response was lost): NULL
+    // keeps realized PnL honest rather than booking rent as profit.
+    entryOverheadUsd: null,
+    entryDistribution: pending.entryStrategySpec,
+    redistributionAnchorBinId: pending.activeBinId,
+  };
+}
+
+/**
+ * Read + validate the pending-ENTER context for one discovered position. A
+ * stored context whose pool does not match the on-chain position is warned
+ * about and treated as external.
+ */
+type PendingEnterResolution =
+  | { readonly kind: "own"; readonly context: PendingEnterContext }
+  | { readonly kind: "external" };
+
+function readPendingEnterContext(
+  db: DbApi,
+  onChainPos: RangedReconcilablePosition,
+): Effect.Effect<PendingEnterResolution, never> {
+  return Effect.gen(function* () {
+    const raw = yield* db
+      .getMetadata(pendingEnterMetadataKey(onChainPos.positionPubKey))
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    const pending = parsePendingEnterContext(raw);
+    if (pending === null) return { kind: "external" };
+    if (pending.poolAddress !== onChainPos.poolAddress) {
+      console.warn(
+        `Reconciling: pending ENTER context for ${onChainPos.positionPubKey} names pool ${pending.poolAddress}, found ${onChainPos.poolAddress} — treating as external`,
+      );
+      return { kind: "external" };
+    }
+    return { kind: "own", context: pending };
+  });
+}
+
+/** Zero-basis row for a position the engine did not submit. */
+function externalPositionRecord(
+  pool: PoolState,
+  onChainPos: RangedReconcilablePosition,
+): PositionRecord {
+  return {
+    positionId: onChainPos.positionPubKey,
+    poolAddress: onChainPos.poolAddress,
+    positionPubKey: onChainPos.positionPubKey,
+    depositedUsd: 0,
+    currentValueUsd: 0,
+    tokenXSymbol: pool.tokenXSymbol,
+    tokenYSymbol: pool.tokenYSymbol,
+    tokenXMint: pool.tokenX,
+    tokenYMint: pool.tokenY,
+    activeBinId: pool.activeBinId,
+    lowerBinId: onChainPos.lowerBinId,
+    upperBinId: onChainPos.upperBinId,
+    timestamp: Date.now(),
+    outOfRangeSince: null,
+    oorCycleCount: 0,
+    lastFeeClaimAt: Date.now(),
+    trailingStopThreshold: null,
+    highestValueUsd: null,
+    lastRebalanceAt: 0,
+    paperExitedAt: null,
+    entrySignalTimestamp: null,
+    entrySignalSnapshotId: null,
+    entryPriceUsd: null,
+    entryAmountXUsd: null,
+    entryAmountYUsd: null,
+    cumulativeFeesClaimedUsd: 0,
+    cumulativeRewardsClaimedUsd: 0,
+    closedAt: null,
+    realizedPnlUsd: null,
+    // Discovered external position: no ENTER was ours, so the entry SOL
+    // price is unknown (NULL) and realizedPnlSol will stay null at close.
+    entrySolPriceUsd: null,
+    realizedPnlSol: null,
+  };
+}
+
+/**
  * Adopt one newly discovered on-chain position (on a scan-set pool, or on any
  * pool when external adoption is on; tombstoned reaped-empty ghosts stay
  * excluded until the bound lapses).
@@ -2488,11 +2788,22 @@ function discoverExternalPosition(
       );
       return;
     }
-    console.warn(
-      adoptedOutsideScanSet
-        ? `Reconciling: adopted external position ${onChainPos.positionPubKey} in ${onChainPos.poolAddress} (pool not in scan set) — adding to tracking`
-        : `Reconciling: discovered external position ${onChainPos.positionPubKey} in ${onChainPos.poolAddress} — adding to tracking`,
-    );
+    // The engine's OWN submitted-but-unresolved ENTER: match it before the
+    // external-adoption path so the ledger keeps the real cost basis, lane and
+    // signal context. Without this, a landed ENTER whose confirmation timed out
+    // was adopted with `depositedUsd: 0` and no entry signal.
+    const pendingResolution = yield* readPendingEnterContext(db, onChainPos);
+    if (pendingResolution.kind === "own") {
+      console.warn(
+        `Reconciling: resolved the engine's pending ENTER ${onChainPos.positionPubKey} in ${onChainPos.poolAddress} — preserving entry context (deposited $${pendingResolution.context.depositedUsd.toFixed(2)})`,
+      );
+    } else {
+      console.warn(
+        adoptedOutsideScanSet
+          ? `Reconciling: adopted external position ${onChainPos.positionPubKey} in ${onChainPos.poolAddress} (pool not in scan set) — adding to tracking`
+          : `Reconciling: discovered external position ${onChainPos.positionPubKey} in ${onChainPos.poolAddress} — adding to tracking`,
+      );
+    }
     const pool = yield* adapter.getPoolState(onChainPos.poolAddress).pipe(
       Effect.catch((err) => {
         console.error("Reconcile: failed to fetch pool state for external position", {
@@ -2504,50 +2815,34 @@ function discoverExternalPosition(
       }),
     );
     if (!pool) return;
-    const pos: PositionRecord = {
-      positionId: onChainPos.positionPubKey,
-      poolAddress: onChainPos.poolAddress,
-      positionPubKey: onChainPos.positionPubKey,
-      depositedUsd: 0,
-      currentValueUsd: 0,
-      tokenXSymbol: pool.tokenXSymbol,
-      tokenYSymbol: pool.tokenYSymbol,
-      tokenXMint: pool.tokenX,
-      tokenYMint: pool.tokenY,
-      activeBinId: pool.activeBinId,
-      lowerBinId: onChainPos.lowerBinId,
-      upperBinId: onChainPos.upperBinId,
-      timestamp: Date.now(),
-      outOfRangeSince: null,
-      oorCycleCount: 0,
-      lastFeeClaimAt: Date.now(),
-      trailingStopThreshold: null,
-      highestValueUsd: null,
-      lastRebalanceAt: 0,
-      paperExitedAt: null,
-      entrySignalTimestamp: null,
-      entrySignalSnapshotId: null,
-      entryPriceUsd: null,
-      entryAmountXUsd: null,
-      entryAmountYUsd: null,
-      cumulativeFeesClaimedUsd: 0,
-      cumulativeRewardsClaimedUsd: 0,
-      closedAt: null,
-      realizedPnlUsd: null,
-      // Discovered external position: no ENTER was ours, so the entry SOL
-      // price is unknown (NULL) and realizedPnlSol will stay null at close.
-      entrySolPriceUsd: null,
-      realizedPnlSol: null,
-    };
+    const pos: PositionRecord =
+      pendingResolution.kind === "own"
+        ? positionRecordFromPendingEnter(pendingResolution.context, pool, onChainPos)
+        : externalPositionRecord(pool, onChainPos);
     trackedPositions.set(onChainPos.positionPubKey, pos);
     yield* persist(`savePosition ${pos.positionId}`, db.savePosition(pos));
-    yield* memory
-      .upsert({
-        category: "warning",
-        content: `External position ${onChainPos.positionPubKey} detected in ${onChainPos.poolAddress} and added to tracking.`,
-        poolAddress: onChainPos.poolAddress,
-      })
-      .pipe(Effect.catch(() => Effect.void));
+    if (pendingResolution.kind === "own") {
+      // One-shot context: the position is tracked now, so a later re-discovery
+      // must not resurrect the pending basis on a reopened row.
+      yield* db
+        .setMetadata(pendingEnterMetadataKey(onChainPos.positionPubKey), "")
+        .pipe(Effect.catch(() => Effect.void));
+      yield* memory
+        .upsert({
+          category: "warning",
+          content: `Pending ENTER ${onChainPos.positionPubKey} in ${onChainPos.poolAddress} confirmed on-chain and adopted with its entry context (deposited $${pendingResolution.context.depositedUsd.toFixed(2)}).`,
+          poolAddress: onChainPos.poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+    } else {
+      yield* memory
+        .upsert({
+          category: "warning",
+          content: `External position ${onChainPos.positionPubKey} detected in ${onChainPos.poolAddress} and added to tracking.`,
+          poolAddress: onChainPos.poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+    }
   });
 }
 
@@ -3909,6 +4204,7 @@ function recordEnterPendingVerification(
   unresolved: { readonly signature: string | null; readonly positionPubKey: string | null },
   error: string | undefined,
   entryOperation: ExecutionOperationRecord | null,
+  pendingEnterContext: PendingEnterContext | null,
 ): Effect.Effect<void, never> {
   const message =
     error ??
@@ -3925,6 +4221,20 @@ function recordEnterPendingVerification(
     // funded retry that would duplicate the entry.
     if (deps.autonomous && entryOperation) {
       yield* markEntryOperationSubmitted(deps.db, entryOperation, unresolved, message);
+    }
+    // Persist the position identity + entry context so reconcile can recognize
+    // its OWN submission and preserve the cost basis/lane instead of adopting a
+    // zero-basis external row. Only a known pubkey can be matched.
+    if (
+      pendingEnterContext !== null &&
+      unresolved.positionPubKey !== null &&
+      pendingEnterContext.positionPubKey === unresolved.positionPubKey
+    ) {
+      yield* persistMetadataIfSupported(
+        deps.db,
+        pendingEnterMetadataKey(unresolved.positionPubKey),
+        JSON.stringify(pendingEnterContext),
+      );
     }
     if (deps.memory !== undefined) {
       const txNote = unresolved.signature === null ? "" : ` (tx ${unresolved.signature})`;
@@ -3955,6 +4265,7 @@ function resolveEnterFailureOutcome(
       readonly positionPubKey: string | null;
     } | null;
   },
+  pendingEnterContext: PendingEnterContext | null,
 ): Effect.Effect<DecisionExecutionResult, never> {
   // An UNRESOLVED landing may have created the position: persist pending
   // verification and freeze further entries this cycle instead of rolling
@@ -3967,6 +4278,7 @@ function resolveEnterFailureOutcome(
       enterResult.unresolved,
       enterResult.error,
       entryOperation,
+      pendingEnterContext,
     ).pipe(
       Effect.as({
         executed: false,
@@ -4020,12 +4332,26 @@ function executeLiveEnterPosition(
       entrySingleSidedSide,
     );
     if (!enterResult.result) {
+      // Only a known position identity can be matched by reconcile later.
+      const pendingEnterContext = pendingEnterContextForUnresolved({
+        unresolved: enterResult.unresolved,
+        decision,
+        pool,
+        lowerBinId: recommended.lowerBinId,
+        upperBinId: recommended.upperBinId,
+        entryDipOffsetBins,
+        entrySolPriceUsd: solPriceOrNull(liveCycleSolPriceUsd(deps)),
+        entryStrategySpec,
+        signalTimestamp,
+        signalSnapshotId,
+      });
       return yield* resolveEnterFailureOutcome(
         deps,
         decision,
         preparation,
         entryOperation,
         enterResult,
+        pendingEnterContext,
       );
     }
     // Entry overhead = adapter-measured rent/fee/wrap PLUS prep-swap cost
@@ -10136,14 +10462,18 @@ export const program = Effect.gen(function* () {
 
   function resolveRedeployDip(
     candidate: IdleRedeployCandidate,
-    decision: AgentDecision,
+    _decision: AgentDecision,
   ): RedeployDipPlan {
-    // Runner mode (Heart Attack): LAUNCH-lane entries anchor the range below
-    // the active bin. Bear-lane TA dip (support shift / limit proxy) otherwise.
-    const isRunnerLaunchEntry =
-      config.launchRunnerModeEnabled === true &&
-      decision.positionMode === "launch" &&
-      launchScanPools.has(candidate.pool.address);
+    // Runner mode (Heart Attack): the lane is a property of the POOL (captured
+    // at candidate time), not of a decision — a redeploy decision never carries
+    // `positionMode`, so reading it here always missed the runner lane and
+    // funded the opposite side of the book. The paper SOL deep-bid research
+    // lane shares the same runner eligibility.
+    const isRunnerLaunchEntry = resolveRedeployRunnerLane({
+      runner: candidate.runner,
+      launchRunnerModeEnabled: config.launchRunnerModeEnabled,
+      researchActive: solBidResearchActive(config.solBidResearchEnabled, config.paperTrading),
+    });
     if (!isRunnerLaunchEntry) {
       return {
         entryDipOffsetBins: candidate.taDip?.dipOffsetBins ?? 0,
@@ -10151,35 +10481,11 @@ export const program = Effect.gen(function* () {
         isRunnerLaunchEntry: false,
       };
     }
-    const dip = dipOffsetBinsForPct(candidate.pool.binStep, config.launchRunnerDipPct ?? 0.12);
     return {
-      entryDipOffsetBins: dip,
-      // A below-market dip band is funded single-sided in the quote leg (Y);
-      // forcing X lands 0/0 on-chain.
-      entrySingleSidedSide: dip !== 0 ? "y" : undefined,
+      entryDipOffsetBins: 0,
+      entrySingleSidedSide: undefined,
       isRunnerLaunchEntry: true,
     };
-  }
-
-  /** Runner redeploy width within the operator cap and below the active bin. */
-  function redeployRunnerHalfWidth(dipOffsetBins: number): number {
-    return Math.max(
-      1,
-      Math.min(
-        config.launchRunnerHalfWidthBins ?? 5,
-        Math.abs(dipOffsetBins) - 1,
-        Math.floor((config.maxRebalanceRangeBins ?? 100) / 2),
-      ),
-    );
-  }
-
-  /** Explicit ask band when the applied runner sell ladder is on. */
-  function redeploySellLadderBounds(
-    ladder: ReturnType<typeof resolveRunnerSellLadderPlan>,
-  ): { readonly lowerBinId: number; readonly upperBinId: number } | null {
-    if (ladder?.applied !== true) return null;
-    if (ladder.lowerBinId === null || ladder.upperBinId === null) return null;
-    return { lowerBinId: ladder.lowerBinId, upperBinId: ladder.upperBinId };
   }
 
   /** Pure execution-plan resolution for a redeploy ENTER (shape + range + dip offset). */
@@ -10199,34 +10505,33 @@ export const program = Effect.gen(function* () {
       minPriceCoveragePct: config.minRangeHalfWidthPct,
     });
     const dipPlan = resolveRedeployDip(candidate, decision);
-    // RUNNER_SELL_LADDER is a lane policy, not an in-slot-only option: an
-    // eligible runner admitted through idle redeploy must take the SAME
-    // above-market single-sided-X ask band as the in-slot path. Leaving this
-    // dispatcher on the dip policy would commit the redeployed capital to the
-    // opposite side of the book.
-    const ladder = dipPlan.isRunnerLaunchEntry
-      ? resolveRunnerSellLadderPlan(config, candidate.pool.activeBinId, true)
-      : null;
-    const sellLadderBounds = redeploySellLadderBounds(ladder);
-    if (sellLadderBounds !== null && ladder?.halfWidthBins != null) {
-      return {
-        entryStrategySpec,
-        entryDipOffsetBins: ladder.dipOffsetBins ?? 0,
-        entrySingleSidedSide: "x",
-        effectiveEntryHalfWidth: ladder.halfWidthBins,
-        entryRangeBounds: sellLadderBounds,
-      };
+    if (dipPlan.isRunnerLaunchEntry) {
+      // RUNNER_SELL_LADDER / research lane policy is resolved by the ONE shared
+      // geometry kernel: an above-market ask when the sell ladder is applied, a
+      // below-market research bid when the paper deep-bid lane is active, and
+      // the dip band otherwise. Delegating keeps this dispatcher and the in-slot
+      // tail on the same side of the book.
+      const geometry = resolveRunnerEntryGeometry(
+        config,
+        candidate.pool.binStep,
+        candidate.pool.activeBinId,
+        true,
+      );
+      if (geometry !== null) {
+        return {
+          entryStrategySpec,
+          entryDipOffsetBins: geometry.dipOffsetBins,
+          entrySingleSidedSide: geometry.singleSidedSide,
+          effectiveEntryHalfWidth: geometry.halfWidthBins ?? entryRangeHalfWidth,
+          entryRangeBounds: geometry.bounds ?? undefined,
+        };
+      }
     }
-    // Runner width stays within the operator's risk cap AND wholly below the
-    // active bin (width clamped to |dip offset| - 1).
-    const effectiveEntryHalfWidth = dipPlan.isRunnerLaunchEntry
-      ? redeployRunnerHalfWidth(dipPlan.entryDipOffsetBins)
-      : entryRangeHalfWidth;
     return {
       entryStrategySpec,
       entryDipOffsetBins: dipPlan.entryDipOffsetBins,
       entrySingleSidedSide: dipPlan.entrySingleSidedSide,
-      effectiveEntryHalfWidth,
+      effectiveEntryHalfWidth: entryRangeHalfWidth,
       entryRangeBounds: undefined,
     };
   }
@@ -13033,6 +13338,15 @@ export const program = Effect.gen(function* () {
     readonly datapiStats: MeteoraPoolStats | null;
     /** Universe print time when stats came from cache; null = fresh detail just fetched. */
     readonly datapiStatsObservedAtMs: number | null;
+    /**
+     * True only when the stats verdict is a PRESERVED DISCOVERY FALLBACK (a
+     * universe row reused, or a suspicious cached row kept after a failed detail
+     * refresh). This is the blacklist-quarantine provenance — deliberately
+     * separate from `datapiStatsObservedAtMs`, which also marks an ordinary
+     * cache hit on a REAL detail response (that one carries no quarantine
+     * exemption). Null/absent provenance fails toward "fresh".
+     */
+    readonly datapiStatsPreservedDiscoveryFallback: boolean;
     readonly poolFeeAprPct: number;
     readonly runnerAprOutlier: boolean;
     readonly runnerConsecutiveCount: number;
@@ -13226,6 +13540,8 @@ export const program = Effect.gen(function* () {
       readonly observedAtMs: number | null;
       /** Expected gap between DISTINCT prints of this source (null = scan cadence). */
       readonly printIntervalMs: number | null;
+      /** True when this is a preserved DISCOVERY verdict (not a real detail read). */
+      readonly preservedDiscoveryFallback: boolean;
     },
     never
   > {
@@ -13251,6 +13567,9 @@ export const program = Effect.gen(function* () {
           stats: cachedEntry.stats,
           observedAtMs: cachedEntry.fetchedAtMs,
           printIntervalMs: config.marketScanRefreshIntervalMs ?? 1_800_000,
+          // A universe list row is discovery provenance: its blacklist verdict
+          // stays non-terminal (quarantine) until a real detail response.
+          preservedDiscoveryFallback: true,
         };
       }
       // Print identity: a 30s-cached Data API row re-served to several scans is
@@ -13270,15 +13589,23 @@ export const program = Effect.gen(function* () {
           stats: cachedEntry!.stats,
           observedAtMs: cachedEntry!.fetchedAtMs,
           printIntervalMs: config.marketScanRefreshIntervalMs ?? 1_800_000,
+          // Preserved after a FAILED detail refresh: the verdict blocks entry but
+          // is not terminal, so it must not quarantine the candidate.
+          preservedDiscoveryFallback: true,
         };
       }
       const observedAtMs = observation?.observedAtMs ?? null;
       return {
         stats,
         observedAtMs,
-        // A cache hit is a distinct print every TTL; a fresh fetch follows the
-        // scan cadence (null).
-        printIntervalMs: observedAtMs !== null ? DATAPI_POOL_STATS_CACHE_TTL_MS : null,
+        // The Data API service caches detail rows for 30s, so DISTINCT detail
+        // prints are 30s apart whether or not THIS read happened to hit that
+        // cache. Keying the window off the cache hit made the same print count
+        // in a 20s window on a fresh fetch and a 40s window on the next read.
+        printIntervalMs: DATAPI_POOL_STATS_CACHE_TTL_MS,
+        // A real detail response (even one served from the service cache) is
+        // current verdict provenance, never a preserved discovery fallback.
+        preservedDiscoveryFallback: false,
       };
     });
   }
@@ -13348,6 +13675,7 @@ export const program = Effect.gen(function* () {
       readonly stats: MeteoraPoolStats | null;
       readonly observedAtMs: number | null;
       readonly printIntervalMs: number | null;
+      readonly preservedDiscoveryFallback: boolean;
     },
   ): Effect.Effect<PoolStatsOutcome, Error> {
     // oxlint-disable-next-line complexity -- one ordered stats/enrichment pipeline.
@@ -13358,6 +13686,7 @@ export const program = Effect.gen(function* () {
         stats: datapiStats,
         observedAtMs: statsObservedAtMs,
         printIntervalMs: statsPrintIntervalMs,
+        preservedDiscoveryFallback: statsPreservedDiscoveryFallback,
       } = preResolvedDatapi ?? (yield* resolveDatapiStats(poolAddress));
       // BR25b: hydrate the adapter token-metadata cache from the already-
       // fetched Data API row (mint + symbol + decimals) before getPoolState
@@ -13425,6 +13754,7 @@ export const program = Effect.gen(function* () {
         pool,
         datapiStats,
         datapiStatsObservedAtMs: statsObservedAtMs,
+        datapiStatsPreservedDiscoveryFallback: statsPreservedDiscoveryFallback,
         poolFeeAprPct,
         runnerAprOutlier,
         runnerConsecutiveCount,
@@ -13594,7 +13924,7 @@ export const program = Effect.gen(function* () {
     poolFeeAprPct: number,
     runnerConsecutiveCount: number,
     runnerAprOutlier: boolean,
-    blacklistVerdictFromCache: boolean,
+    preservedDiscoveryFallback: boolean,
   ): Effect.Effect<
     { rejections: ReadonlyArray<AgentDecision> | null; mintAuthorityRunnerExempt: boolean },
     never
@@ -13633,10 +13963,12 @@ export const program = Effect.gen(function* () {
         // The only verdict quarantined on the candidate: a third-party
         // blacklist that is never exempted by any config flag, so there is no
         // operator action that could legitimately rehabilitate it. A verdict
-        // preserved from an unexpired universe row after a FAILED detail
-        // refresh blocks entry but is NOT terminal — a later successful
-        // detail response with explicit false clears it.
-        if (isBlacklisted && !blacklistVerdictFromCache) {
+        // preserved from a DISCOVERY fallback (an unexpired universe row, or a
+        // suspicious cached row kept after a FAILED detail refresh) blocks entry
+        // but is NOT terminal — a later successful detail response with explicit
+        // false clears it. A cache hit on a real detail response is current
+        // verdict provenance and DOES quarantine.
+        if (isBlacklisted && !preservedDiscoveryFallback) {
           yield* rejectCandidatesForPool(poolAddress, blacklistReason);
         }
         return {
@@ -15813,6 +16145,7 @@ export const program = Effect.gen(function* () {
             binArray: degradedBinArray,
             datapiStats: null,
             datapiStatsObservedAtMs: null,
+            datapiStatsPreservedDiscoveryFallback: false,
             poolFeeAprPct: 0,
             runnerAprOutlier: false,
             isMarketRunner: (_addr: string) => false,
@@ -19142,6 +19475,7 @@ export const program = Effect.gen(function* () {
               }),
               volatilityStddev,
               netDriftBins,
+              runner: isMarketRunner(poolAddress),
               taAthProximity: poolTaSignal?.athProximity ?? null,
               taAtSupport: poolTaSignal?.atSupport ?? false,
               taDip: poolTaDip,
@@ -20624,6 +20958,7 @@ export const program = Effect.gen(function* () {
                 normalEntrySizeUsd,
                 volatilityStddev,
                 netDriftBins,
+                runner: isMarketRunner(poolAddress),
                 taAthProximity: poolTaSignal?.athProximity ?? null,
                 taAtSupport: poolTaSignal?.atSupport ?? false,
                 taDip: poolTaDip,
@@ -23362,6 +23697,7 @@ export const program = Effect.gen(function* () {
                 readonly stats: MeteoraPoolStats | null;
                 readonly observedAtMs: number | null;
                 readonly printIntervalMs: number | null;
+                readonly preservedDiscoveryFallback: boolean;
               }
             | undefined;
           if (!hasHeldPosition) {
@@ -23376,7 +23712,10 @@ export const program = Effect.gen(function* () {
                     ? "Meteora Data API flags pool as blacklisted"
                     : "Meteora Data API blacklist flag is missing or invalid";
               if (blacklistReason !== null) {
-                if (measured.isBlacklisted === true && preResolved.observedAtMs === null) {
+                // Only a PRESERVED DISCOVERY verdict (universe row / failed
+                // detail refresh) is non-terminal; a real detail response —
+                // even one served from the service cache — quarantines.
+                if (measured.isBlacklisted === true && !preResolved.preservedDiscoveryFallback) {
                   yield* rejectCandidatesForPool(poolAddress, blacklistReason);
                 }
                 logger.warn("Pool rejected by safety screening", {
@@ -23427,6 +23766,7 @@ export const program = Effect.gen(function* () {
             pool,
             datapiStats,
             datapiStatsObservedAtMs,
+            datapiStatsPreservedDiscoveryFallback,
             poolFeeAprPct,
             runnerAprOutlier,
             runnerConsecutiveCount,
@@ -23449,7 +23789,7 @@ export const program = Effect.gen(function* () {
             poolFeeAprPct,
             runnerConsecutiveCount,
             runnerAprOutlier,
-            datapiStatsObservedAtMs !== null,
+            datapiStatsPreservedDiscoveryFallback,
           );
           const safetyRejected = safetyScreen.rejections !== null;
           const mintAuthorityRunnerExempt = safetyScreen.mintAuthorityRunnerExempt;

@@ -263,6 +263,23 @@ export function isSendRpcFailoverError<T>(err: T): boolean {
   return isRpcNetworkError(err) || isAuthOrQuotaError(err) || isEndpointCapabilityError(err);
 }
 
+/**
+ * A raw-send failure that cannot PROVE the signed bytes never reached a
+ * provider (the request may have been forwarded before the response was lost).
+ *
+ * Definite non-sends are excluded: a circuit-breaker refusal never issued the
+ * request, and auth/quota/capability rejections are answered by the provider
+ * before forwarding. Everything else classified as a transport/endpoint failure
+ * (timeout, reset, 5xx, fetch failure) is ambiguous: the transaction may still
+ * land, so the caller must keep its signature and treat the outcome as
+ * unresolved instead of rolling back / retrying a replacement.
+ */
+export function isAmbiguousSendFailure<T>(err: T): boolean {
+  if (isCircuitBreakerOpenError(err)) return false;
+  if (isAuthOrQuotaError(err) || isEndpointCapabilityError(err)) return false;
+  return isRpcNetworkError(err);
+}
+
 /** HTTP-level: 429 (rate limit), any other 4xx client error (a provider
  * rejecting the request — e.g. DRPC's "chain is not available on free plan"
  * 400), and 5xx server errors. All of these mean the ENDPOINT cannot serve

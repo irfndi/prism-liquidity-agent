@@ -5,6 +5,7 @@ import { DbLive } from "../engine/db-service.js";
 import { reconcilePositions } from "../engine/program.js";
 import type { AdapterApi, MemoryApi } from "../engine/services.js";
 import type { PositionRecord } from "../engine/db-service.js";
+import { makePool } from "./helpers.js";
 
 function run<T, E, R>(effect: Effect.Effect<T, E, R>, layer: Layer.Layer<R, never, never>): T {
   return Effect.runSync(Effect.provide(effect, layer));
@@ -761,6 +762,127 @@ describe("reconcilePositions — integration", () => {
         expect(result.succeeded).toBe(true);
         expect(result.unresolvedPoolAddresses.has("unresolved-pool")).toBe(true);
         expect(trackedPositions.has("external-pubkey")).toBe(false);
+      }),
+      dbLayer,
+    );
+  });
+
+  it("preserves entry context when reconciling the engine's own pending ENTER", () => {
+    // Regression (discussion r4989862917): an ENTER that landed after its
+    // confirmation timed out was adopted as a zero-basis EXTERNAL row, losing
+    // the cost basis, lane and entry signal. The pending context is matched by
+    // position pubkey before external adoption.
+    const dbLayer = DbLive(":memory:");
+    const pubkey = "pending-enter-pubkey";
+    const context = {
+      poolAddress: "pending-enter-pool",
+      positionPubKey: pubkey,
+      signature: "synthetic-enter-signature",
+      depositedUsd: 42.5,
+      positionMode: "launch",
+      entryPriceUsd: 123.45,
+      entryDipOffsetBins: -5,
+      entrySolPriceUsd: 100,
+      entrySignalTimestamp: 1_700_000_000_000,
+      entrySignalSnapshotId: 7,
+      activeBinId: 5_000,
+      quotePriceUsd: 150,
+      entryStrategySpec: "bidask",
+      createdAtMs: 1_700_000_001_000,
+    };
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.setMetadata(`pending-enter:${pubkey}`, JSON.stringify(context));
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () =>
+            Effect.succeed([
+              {
+                poolAddress: "pending-enter-pool",
+                positionPubKey: pubkey,
+                lowerBinId: 4_990,
+                upperBinId: 5_010,
+              },
+            ]),
+          getPoolState: () =>
+            Effect.succeed(
+              makePool({
+                address: "pending-enter-pool",
+                tokenYPriceUsd: 150,
+              }),
+            ),
+        });
+        const trackedPositions = new Map<string, PositionRecord>();
+        const result = yield* reconcilePositions(adapter, db, makeMockMemory(), trackedPositions, [
+          "pending-enter-pool",
+        ]);
+        expect(result.succeeded).toBe(true);
+        const pos = trackedPositions.get(pubkey);
+        expect(pos).toBeDefined();
+        expect(pos!.depositedUsd).toBe(42.5);
+        expect(pos!.entryPriceUsd).toBe(123.45);
+        expect(pos!.entrySolPriceUsd).toBe(100);
+        expect(pos!.positionMode).toBe("launch");
+        expect(pos!.entrySignalTimestamp).toBe(1_700_000_000_000);
+        expect(pos!.entrySignalSnapshotId).toBe(7);
+        expect(pos!.timestamp).toBe(1_700_000_001_000);
+        expect(pos!.entryDistribution).toBe("bidask");
+        expect(pos!.valuationAnchorValueUsd).toBe(42.5);
+        expect(pos!.redistributionAnchorBinId).toBe(5_000);
+        // The deposit legs were never observed: they stay unknown, never a
+        // fabricated split.
+        expect(pos!.entryAmountXUsd).toBeNull();
+        expect(pos!.entryAmountYUsd).toBeNull();
+        // One-shot: the context must not survive adoption.
+        const raw = yield* db.getMetadata(`pending-enter:${pubkey}`);
+        expect(raw).toBe("");
+      }),
+      dbLayer,
+    );
+  });
+
+  it("still adopts an unrelated position with a zero basis", () => {
+    const dbLayer = DbLive(":memory:");
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        // A pending context for ANOTHER pubkey must not leak its basis.
+        yield* db.setMetadata(
+          "pending-enter:other-pending-pubkey",
+          JSON.stringify({
+            poolAddress: "external-pool",
+            positionPubKey: "other-pending-pubkey",
+            signature: null,
+            depositedUsd: 99,
+            positionMode: null,
+            entryPriceUsd: 1,
+            entryDipOffsetBins: null,
+            entrySolPriceUsd: null,
+            entrySignalTimestamp: null,
+            entrySignalSnapshotId: null,
+            activeBinId: 5_000,
+            quotePriceUsd: null,
+            entryStrategySpec: null,
+            createdAtMs: Date.now(),
+          }),
+        );
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () =>
+            Effect.succeed([
+              {
+                poolAddress: "external-pool",
+                positionPubKey: "truly-external",
+                lowerBinId: 4_980,
+                upperBinId: 5_020,
+              },
+            ]),
+          getPoolState: () => Effect.succeed(makePool({ address: "external-pool" })),
+        });
+        const trackedPositions = new Map<string, PositionRecord>();
+        yield* reconcilePositions(adapter, db, makeMockMemory(), trackedPositions, [
+          "external-pool",
+        ]);
+        expect(trackedPositions.get("truly-external")?.depositedUsd).toBe(0);
       }),
       dbLayer,
     );

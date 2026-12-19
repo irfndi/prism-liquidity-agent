@@ -1024,6 +1024,57 @@ describe("Adapter swap safety wiring", () => {
     }
   });
 
+  it("keeps a signed swap UNRESOLVED when the send response is lost", async () => {
+    // Regression (discussion r4989862895): the signature was only known from
+    // the send RESPONSE, so a lost response recorded the leg as a definite
+    // failure — even though the provider may have forwarded and landed it.
+    const outputMint = Keypair.generate().publicKey.toBase58();
+    const amountAtomic = 1_000_000n;
+    const txBase64 = emptyVersionedSwapTxBase64(WALLET);
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      if (requestUrl(url).includes("/swap/v1/quote")) {
+        return new Response(JSON.stringify(jupiterQuote(SOL_MINT, outputMint, amountAtomic)));
+      }
+      return new Response(JSON.stringify({ swapTransaction: txBase64 }));
+    });
+    let sentBytes: Uint8Array | null = null;
+    vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue(
+      asNever({
+        context: { slot: 1 },
+        value: { err: null, logs: [], unitsConsumed: 1 },
+      }),
+    );
+    // SAFETY: web3.js's mock signature resolves a signature; this fixture
+    // intentionally rejects with a transport error instead.
+    vi.spyOn(Connection.prototype, "sendRawTransaction").mockImplementation((async (
+      serialized: Uint8Array,
+    ) => {
+      sentBytes = Uint8Array.from(serialized);
+      throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+    }) as never);
+    try {
+      const result = await runGenericSwap(makeAdapterLayer(), SOL_MINT, outputMint, amountAtomic);
+      expect(result._tag).toBe("Failure");
+      expect(sentBytes).not.toBeNull();
+      if (result._tag === "Failure") {
+        // SAFETY: the failure assertion below pins the tagged error shape this
+        // suite expects; the cast only exposes its optional fields for probing.
+        const failure = result.failure as Error & {
+          readonly _tag?: string;
+          readonly signature?: string;
+        };
+        expect(failure._tag).toBe("TxUnresolvedError");
+        const expectedSignature = bs58.encode(
+          VersionedTransaction.deserialize(sentBytes!).signatures[0]!,
+        );
+        expect(failure.signature).toBe(expectedSignature);
+        expect(failure.message).toContain("send response lost");
+      }
+    } finally {
+      restore();
+    }
+  });
+
   it("rejects a malicious remote swap tx before signing/sending", async () => {
     const outputMint = Keypair.generate().publicKey.toBase58();
     const amountAtomic = 1_000_000n;

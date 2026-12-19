@@ -110,7 +110,13 @@ export function resolveRunnerEntryGeometry(
   runnerLaunchEntry: boolean,
 ): RunnerEntryGeometry | null {
   if (!runnerLaunchEntry) return null;
-  const ladder = resolveRunnerSellLadderPlan(config, activeBinId, true);
+  // The isolated paper SOL deep-bid research lane owns its geometry: when it is
+  // active, the sell ladder is NOT consulted, so an approved deep bid is never
+  // replaced by an above-market X ask (the experiment would fund the opposite
+  // side of the book from the one its gate approved). Ordinary runners with the
+  // sell-ladder flag still get the X ask.
+  const researchActive = solBidResearchActive(config.solBidResearchEnabled, config.paperTrading);
+  const ladder = researchActive ? null : resolveRunnerSellLadderPlan(config, activeBinId, true);
   if (ladder?.applied === true && ladder.lowerBinId !== null && ladder.upperBinId !== null) {
     return {
       dipOffsetBins: ladder.dipOffsetBins ?? 0,
@@ -314,10 +320,25 @@ export function crowdingLegsForExecutionPlan(input: {
 }
 
 /**
+ * Runner eligibility for an IDLE-REDEPLOY candidate. The lane is a property of
+ * the POOL (captured at candidate time), never of the redeploy decision — a
+ * redeploy decision carries no `positionMode`, so deriving the lane from it
+ * always missed the runner and funded the opposite side of the book.
+ */
+export function resolveRedeployRunnerLane(input: {
+  readonly runner: boolean;
+  readonly launchRunnerModeEnabled: boolean | undefined;
+  readonly researchActive: boolean;
+}): boolean {
+  if (!input.runner) return false;
+  return input.launchRunnerModeEnabled === true || input.researchActive;
+}
+
+/**
  * Opt-in sell-ladder plan for a runner entry (null when the lane is off or the
  * decision is not a runner entry).
  */
-export function resolveRunnerSellLadderPlan(
+function resolveRunnerSellLadderPlan(
   config: RunnerSellLadderConfig,
   activeBinId: number,
   runnerLaunchEntry: boolean,

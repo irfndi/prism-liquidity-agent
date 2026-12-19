@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { Effect } from "effect";
 import {
+  isAmbiguousSendFailure,
   isRateLimitError,
   isRetriableError,
   isRpcNetworkError,
@@ -10,6 +11,7 @@ import {
   retryEffectWithBackoff,
   safeErrorMessage,
   CircuitBreaker,
+  CircuitBreakerOpenError,
 } from "../engine/adapter-retry.js";
 
 const fromPromise = <T>(fn: () => Promise<T>): Effect.Effect<T, Error> =>
@@ -511,5 +513,33 @@ describe("RateLimitCooldown", () => {
     cooldown.clear();
     expect(cooldown.isCooling(1_500)).toBe(false);
     expect(cooldown.remainingMs(1_500)).toBe(0);
+  });
+});
+
+// ── isAmbiguousSendFailure ────────────────────────────────────────
+
+describe("isAmbiguousSendFailure", () => {
+  it("treats transport/endpoint failures as ambiguous (a copy may have landed)", () => {
+    expect(isAmbiguousSendFailure(new Error("RPC request timeout after 15s"))).toBe(true);
+    expect(isAmbiguousSendFailure(Object.assign(new Error("reset"), { code: "ECONNRESET" }))).toBe(
+      true,
+    );
+    expect(isAmbiguousSendFailure({ code: 503, message: "service unavailable" })).toBe(true);
+    expect(isAmbiguousSendFailure(Object.assign(new Error("429"), { code: 429 }))).toBe(true);
+  });
+
+  it("treats proven non-sends as definite", () => {
+    // Circuit breaker open: the request was never issued.
+    expect(
+      isAmbiguousSendFailure(new CircuitBreakerOpenError({ message: "All RPC circuits are OPEN" })),
+    ).toBe(false);
+    // Provider answered with an auth/quota rejection before forwarding.
+    expect(isAmbiguousSendFailure({ code: 401, message: "unauthorized" })).toBe(false);
+    // Unsupported method: nothing was submitted.
+    expect(isAmbiguousSendFailure({ code: -32601, message: "method not found" })).toBe(false);
+    // Simulation/preflight rejection is a definite refusal.
+    expect(isAmbiguousSendFailure(new Error("Transaction simulation failed: custom error"))).toBe(
+      false,
+    );
   });
 });

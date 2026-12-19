@@ -244,6 +244,13 @@ export interface FeeConversionLegResult {
   readonly signature: string | null;
   readonly error: string | null;
   /**
+   * The leg's mint was already the destination mint: nothing swapped, so the
+   * amount is reported here but excluded from the swap-output total and from
+   * the conversion-shortfall book (pricing the same held atomics at two marks
+   * fabricated price-drift debits).
+   */
+  readonly passthrough?: boolean;
+  /**
    * Pre-swap USD value of this leg's claimed amount, priced on the shared
    * conversion-time basis for every leg. The engine subtracts conversion
    * slippage only against the legs that actually converted, so a failed leg

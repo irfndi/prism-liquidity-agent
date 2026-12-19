@@ -319,7 +319,9 @@ function readClosedPositions(db: DbApi): Effect.Effect<ReadonlyArray<PositionRec
 
 function readOpenPositions(db: DbApi): Effect.Effect<ReadonlyArray<PositionRecord>, never> {
   return db.getAllPositions().pipe(
-    Effect.map((rows) => [...rows].slice(0, REPORT_MAX_OPEN_POSITIONS)),
+    // Keep the FULL open-position population here: coverage is computed from
+    // it, and only rendering may drop rows. Slicing before coverage made
+    // `omittedOpenPositions` under-report positions the range bars never showed.
     Effect.catch(() => Effect.succeed<ReadonlyArray<PositionRecord>>([])),
   );
 }
@@ -502,7 +504,13 @@ function snapshotPoolSelection(
   const omittedClosedPositions = eligibleClosed.filter((position) =>
     omitted(position.poolAddress),
   ).length;
-  const omittedOpenPositions = open.filter((position) => omitted(position.poolAddress)).length;
+  // Open positions are rendered under their own cap. A position dropped by it
+  // is omitted from the report exactly like one on an unindexed pool, so it
+  // must be counted (and block `complete`) instead of disappearing silently.
+  const renderedOpenCount = Math.min(open.length, REPORT_MAX_OPEN_POSITIONS);
+  const omittedOpenPositions = open.filter(
+    (position, index) => index >= renderedOpenCount || omitted(position.poolAddress),
+  ).length;
   return {
     pools,
     coverage: {
@@ -511,7 +519,10 @@ function snapshotPoolSelection(
       omittedClosedPositions,
       omittedOpenPositions,
       maxPools: REPORT_MAX_SNAPSHOT_POOLS,
-      complete: ordered.length === pools.length,
+      complete:
+        ordered.length === pools.length &&
+        omittedClosedPositions === 0 &&
+        omittedOpenPositions === 0,
     },
   };
 }
@@ -531,7 +542,14 @@ export function buildReportAnalytics(
     const open = yield* readOpenPositions(input.db);
     const windowStartMs = nowMs - REPORT_SNAPSHOT_LOOKBACK_MS;
     const selection = snapshotPoolSelection(closed, open, windowStartMs);
-    const index = yield* readSnapshots(input.db, selection.pools, windowStartMs, nowMs);
+    // Read extra close-price context BEFORE the lookback window: a close just
+    // inside the window can have its only valid baseline print just outside it
+    // (e.g. a close at W+1m anchored by a print at W−1m). Trimming it made the
+    // post-close fallback measure from a later, different baseline and report a
+    // fabricated markout. Reference eligibility stays restricted to the window
+    // (`insideSnapshotWindow`); only the context read widens.
+    const snapshotQueryStartMs = windowStartMs - REPORT_CLOSE_PRICE_MAX_GAP_MS;
+    const index = yield* readSnapshots(input.db, selection.pools, snapshotQueryStartMs, nowMs);
     const observations = observationIndex(index);
     const floors = index.observationFloorByPool;
     const entryRows = markoutRowsFor(closed, observations, floors, "entry", windowStartMs);
@@ -560,7 +578,7 @@ export function buildReportAnalytics(
         ...emptyCharts(),
         pnlSparkline: renderPnlSparkline(daily.map((row) => row.pnlUsd)),
         dailyHeatmap: renderDailyCalendarHeatmap(daily),
-        positionRangeBars: positionRangeBars(open, index),
+        positionRangeBars: positionRangeBars(open.slice(0, REPORT_MAX_OPEN_POSITIONS), index),
       },
       meteoraHistory,
     };

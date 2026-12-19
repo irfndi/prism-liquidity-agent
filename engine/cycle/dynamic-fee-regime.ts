@@ -244,12 +244,9 @@ function repeatedPrintVerdict(
 export function observeDynamicFeeRegime(input: DynamicFeeRegimeInput): DynamicFeeRegimeVerdict {
   if (!input.config.enabled) return unknownVerdict();
   const printAt = finitePrintTime(input.observedAtMs);
-  const repeated = repeatedPrintVerdict(input.poolAddress, printAt);
-  if (repeated !== null) {
-    // Same cached print (or an older one re-served): this cycle carries no new
-    // fee observation, so it must not count toward a confirmation run.
-    return repeated;
-  }
+  // Validate the inputs BEFORE deduplication: a cached print identity must never
+  // re-serve a blocking/exit verdict for a cycle whose fee inputs are unknown.
+  // Dedup only applies to repeated KNOWN prints.
   const ratio = computeDynamicFeeVolRatio({
     dynamicFeePct: input.dynamicFeePct,
     baseFeePct: input.baseFeePct,
@@ -262,6 +259,12 @@ export function observeDynamicFeeRegime(input: DynamicFeeRegimeInput): DynamicFe
     rememberRatio(input.poolAddress, Number.NaN);
     lastPrintByPool.delete(input.poolAddress);
     return unknownVerdict();
+  }
+  const repeated = repeatedPrintVerdict(input.poolAddress, printAt);
+  if (repeated !== null) {
+    // Same cached print (or an older one re-served): this cycle carries no new
+    // fee observation, so it must not count toward a confirmation run.
+    return repeated;
   }
   const history = rememberRatio(input.poolAddress, ratio);
   const resolved = resolveDynamicFeeRegimeConfig(input.config);

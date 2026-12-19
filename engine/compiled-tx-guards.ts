@@ -48,7 +48,7 @@ export interface MutableMessageParts {
     numReadonlyUnsignedAccounts: number;
   };
   readonly staticAccountKeys: PublicKey[];
-  readonly compiledInstructions: MessageCompiledInstruction[];
+  compiledInstructions: MessageCompiledInstruction[];
 }
 
 export interface CompiledGuardOptions {
@@ -94,6 +94,22 @@ function lowestCompiledComputeUnitLimit(parts: MutableMessageParts): number {
   return limit;
 }
 
+/**
+ * A v0 message lays address-lookup accounts out AFTER its static keys: every
+ * compiled account index at or above the static-key count names a lookup-table
+ * account. Inserting a new static key at that position shifts all of those
+ * references by one, so they must be rewritten before the push — otherwise a
+ * marker-enabled swap silently reads the wrong lookup account.
+ */
+function shiftLookupAccountIndexes(parts: MutableMessageParts, insertedAt: number): void {
+  const remap = (index: number): number => (index >= insertedAt ? index + 1 : index);
+  parts.compiledInstructions = parts.compiledInstructions.map((instruction) => ({
+    ...instruction,
+    programIdIndex: remap(instruction.programIdIndex),
+    accountKeyIndexes: instruction.accountKeyIndexes.map(remap),
+  }));
+}
+
 function ensureReadonlyUnsignedStaticKey(
   message: MessageV0,
   parts: MutableMessageParts,
@@ -109,6 +125,11 @@ function ensureReadonlyUnsignedStaticKey(
     return existing;
   }
   const index = parts.staticAccountKeys.length;
+  // Lookup references only exist when the message carries table lookups; the
+  // rewrite is scoped to that case so a lookup-less message is untouched.
+  if (message.addressTableLookups.length > 0) {
+    shiftLookupAccountIndexes(parts, index);
+  }
   parts.staticAccountKeys.push(pubkey);
   parts.header.numReadonlyUnsignedAccounts += 1;
   return index;
@@ -168,11 +189,14 @@ function applyCompiledJitoDontFront(
   message: MessageV0,
   originalKeyCount: number,
 ): boolean {
-  const target = parts.compiledInstructions.find((instruction) => {
+  // Capture the INDEX, not the object: appending the marker key remaps lookup
+  // indexes by rebuilding `compiledInstructions`, so a pre-remap object
+  // reference would receive the marker while the emitted message kept none.
+  const targetIndex = parts.compiledInstructions.findIndex((instruction) => {
     const program = parts.staticAccountKeys[instruction.programIdIndex];
     return program !== undefined && !program.equals(ComputeBudgetProgram.programId);
   });
-  if (target === undefined) return false;
+  if (targetIndex === -1) return false;
   const jitoIndex = ensureReadonlyUnsignedStaticKey(
     message,
     parts,
@@ -184,6 +208,8 @@ function applyCompiledJitoDontFront(
       "Jito don't-front marker conflicts with an existing signer/writable account — refusing to submit an unmarked transaction",
     );
   }
+  const target = parts.compiledInstructions[targetIndex];
+  if (target === undefined) return false;
   if (target.accountKeyIndexes.includes(jitoIndex)) return false;
   target.accountKeyIndexes.push(jitoIndex);
   return true;

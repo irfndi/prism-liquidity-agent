@@ -45,6 +45,12 @@ import type { JsonValue } from "./types.js";
  *   failover-eligible failure. A {@link TxSendRefusedError} (endpoint refusal)
  *   stops without fallback, preserving the adapter's send policy: the same
  *   signed payload is never handed to a provider the submitter withheld it from.
+ *   Refusal is tracked per PAYLOAD, not per attempt: once the dedicated endpoint
+ *   refused these bytes, later rebroadcasts keep retrying the dedicated port but
+ *   can never reach the read pool with them;
+ * - `alreadySubmitted` starts the helper in the state after a successful send:
+ *   status is read first, and the bytes are only re-sent once the rebroadcast
+ *   interval is due and the outcome is still provisional.
  *
  * The RPC port is function-shaped so callers can wire `Connection` methods
  * (dedicated send RPC + read-pool fallback) without this module importing
@@ -104,6 +110,14 @@ export interface SendAndConfirmParams {
   readonly serialized: Uint8Array;
   /** Signature of those bytes (caller knows it after signing). */
   readonly signature: string;
+  /**
+   * The caller already submitted these bytes successfully (the send response
+   * returned its signature). The helper then reads status FIRST and only
+   * re-sends when the rebroadcast interval is due and the outcome is still
+   * provisional — a stalled resend can never delay a confirmation the read
+   * endpoint could already serve.
+   */
+  readonly alreadySubmitted?: boolean;
   /** Dedicated send RPC. */
   readonly sendPort: TxLandingPort;
   /**
@@ -202,6 +216,58 @@ export function isAlreadyProcessedError(message: string): boolean {
 }
 
 /**
+ * Classification of one HTTP confirmation poll (`getSignatureStatuses`).
+ *
+ * The adapter's non-rebroadcast poller applies the SAME durability rules as the
+ * landing monitor: `confirmed`/`finalized` (or the legacy finalized shape) are
+ * terminal, while a `processed` observation is provisional — a fork can skip
+ * that bank, so an error there may re-execute successfully and an error-free
+ * execution may still root. Booking either terminal lets a caller retry a new
+ * signature and duplicate the entry/exit.
+ */
+export type ConfirmationVerdict =
+  | { readonly kind: "landed" }
+  | { readonly kind: "failed"; readonly error: JsonValue }
+  | { readonly kind: "provisional" }
+  | { readonly kind: "not_found" };
+
+export function httpConfirmationVerdict(
+  status: TxSignatureStatus | null | undefined,
+): ConfirmationVerdict {
+  if (status === null || status === undefined) return { kind: "not_found" };
+  if (status.err !== null && status.err !== undefined) {
+    return statusIsDurable(status)
+      ? { kind: "failed", error: status.err }
+      : { kind: "provisional" };
+  }
+  if (statusIsDurable(status)) return { kind: "landed" };
+  return statusIsObserved(status) ? { kind: "provisional" } : { kind: "not_found" };
+}
+
+/** `confirmed`/`finalized`, or the legacy finalized shape (null confirmations). */
+function statusIsDurable(status: TxSignatureStatus): boolean {
+  return (
+    status.confirmationStatus === "confirmed" ||
+    status.confirmationStatus === "finalized" ||
+    (status.confirmationStatus === undefined && status.confirmations === null)
+  );
+}
+
+/** Any fork-possible execution evidence (a `processed` bank). */
+function statusIsObserved(status: TxSignatureStatus): boolean {
+  return status.confirmationStatus === "processed" || status.confirmations !== null;
+}
+
+/**
+ * At a PROVEN blockhash expiry, `expired` additionally requires that no copy
+ * was ever observed at a fork-possible level: that copy may already be rooted
+ * on a bank the read cannot see, so a retry could duplicate the entry/exit.
+ */
+export function blockhashExpiryIsConclusive(provisionalObserved: boolean): boolean {
+  return !provisionalObserved;
+}
+
+/**
  * The submission endpoint REFUSED the signed bytes: a policy/preflight
  * rejection, not a transport failure. The adapter's send policy stops here
  * instead of re-sending on the read pool, and this helper preserves that
@@ -227,6 +293,8 @@ interface SendAttempt {
   readonly attempts: number;
   readonly lastError: string | null;
   readonly alreadyProcessed: boolean;
+  /** The endpoint refused these bytes (policy/preflight), not a transport error. */
+  readonly refused: boolean;
 }
 
 async function tryPortSend(
@@ -258,10 +326,16 @@ async function tryPortSend(
  * Send once on the dedicated port, then on the read-pool fallback when the
  * dedicated leg failed with a FAILOVER-ELIGIBLE error. An already-processed
  * reply short-circuits as a hint; a refusal stops without fallback.
+ *
+ * `payloadRefused` is PAYLOAD scope: a refusal observed on an earlier attempt
+ * keeps the read pool unreachable for these bytes on every later rebroadcast
+ * (the dedicated port is still retried). A refusal on THIS attempt returns
+ * `refused: true` so the caller can persist that scope.
  */
 async function sendOnce(
   params: SendAndConfirmParams,
   options: TxLandingSendOptions,
+  payloadRefused: boolean,
 ): Promise<SendAttempt> {
   const dedicated = await tryPortSend(params.sendPort, params.serialized, options);
   if (dedicated.sent || dedicated.alreadyProcessed) {
@@ -269,24 +343,37 @@ async function sendOnce(
       attempts: 1,
       lastError: dedicated.error,
       alreadyProcessed: dedicated.alreadyProcessed,
+      refused: !dedicated.failoverAllowed,
     };
   }
   const readPort = params.readPort;
   if (
+    payloadRefused ||
     !dedicated.failoverAllowed ||
     readPort === undefined ||
     readPort.send === params.sendPort.send
   ) {
-    return { attempts: 1, lastError: dedicated.error, alreadyProcessed: false };
+    return {
+      attempts: 1,
+      lastError: dedicated.error,
+      alreadyProcessed: false,
+      refused: !dedicated.failoverAllowed,
+    };
   }
   const fallback = await tryPortSend(readPort, params.serialized, options);
   if (fallback.sent || fallback.alreadyProcessed) {
-    return { attempts: 2, lastError: fallback.error, alreadyProcessed: fallback.alreadyProcessed };
+    return {
+      attempts: 2,
+      lastError: fallback.error,
+      alreadyProcessed: fallback.alreadyProcessed,
+      refused: false,
+    };
   }
   return {
     attempts: 2,
     lastError: fallback.error ?? dedicated.error,
     alreadyProcessed: false,
+    refused: !fallback.failoverAllowed,
   };
 }
 
@@ -624,12 +711,19 @@ export async function sendAndConfirmWithRebroadcast(
   let alreadyProcessedEvidence = false;
   /** Fork-possible (processed-level) status evidence; never booked as landed. */
   let provisionalObserved = false;
+  /** Payload-scoped refusal: these bytes may never reach the read pool. */
+  let payloadRefused = false;
   const sendOptions = landingSendOptions(params);
 
-  const first = await sendOnce(params, sendOptions);
-  sendAttempts += first.attempts;
-  lastError = first.lastError;
-  alreadyProcessedEvidence = first.alreadyProcessed;
+  // An already-submitted transaction starts in the post-send state: the first
+  // action is a status read, not another send.
+  if (params.alreadySubmitted !== true) {
+    const first = await sendOnce(params, sendOptions, false);
+    sendAttempts += first.attempts;
+    lastError = first.lastError;
+    alreadyProcessedEvidence = first.alreadyProcessed;
+    payloadRefused = first.refused;
+  }
   let nextRebroadcastAt = startedAt + rebroadcastMs;
 
   const elapsed = (): number => Math.max(0, now() - startedAt);
@@ -653,10 +747,11 @@ export async function sendAndConfirmWithRebroadcast(
     await sleep(Math.min(loopMs, Math.max(0, maxWaitMs - elapsed())));
     if (elapsed() >= maxWaitMs) break;
     if (now() >= nextRebroadcastAt) {
-      const retry = await sendOnce(params, sendOptions);
+      const retry = await sendOnce(params, sendOptions, payloadRefused);
       sendAttempts += retry.attempts;
       lastError = retry.lastError ?? lastError;
       alreadyProcessedEvidence = alreadyProcessedEvidence || retry.alreadyProcessed;
+      payloadRefused = payloadRefused || retry.refused;
       nextRebroadcastAt = now() + rebroadcastMs;
     }
   }

@@ -966,6 +966,42 @@ describe("finalizeAppliedProposal", () => {
     await Effect.runPromise(finalizeAppliedProposal(agentState, undefined, true, "ENTER"));
     expect(dequeued).toEqual([]);
   });
+
+  it("retries a failed delete once before giving up", async () => {
+    // Regression (discussion r4989862912): a swallowed delete failure left the
+    // proposal `approved`, so the next cycle listed it again. A pending ENTER is
+    // not yet in trackedPositions, so nothing blocked the replay.
+    const dequeued: string[] = [];
+    let calls = 0;
+    const db = {
+      deleteProposal: (id: string) =>
+        Effect.suspend(() => {
+          calls += 1;
+          return calls === 1
+            ? Effect.fail(new Error("database busy"))
+            : Effect.sync(() => {
+                dequeued.push(id);
+              });
+        }),
+    };
+    await Effect.runPromise(finalizeAppliedProposal(db, "p-1", true, "ENTER"));
+    expect(calls).toBe(2);
+    expect(dequeued).toEqual(["p-1"]);
+  });
+
+  it("marks the proposal non-replayable when the delete keeps failing", async () => {
+    const rejected: Array<{ readonly id: string; readonly status: string }> = [];
+    const db = {
+      deleteProposal: () => Effect.fail(new Error("database down")),
+      setProposalStatus: (id: string, status: "approved" | "rejected") =>
+        Effect.sync(() => {
+          rejected.push({ id, status });
+          return true;
+        }),
+    };
+    await Effect.runPromise(finalizeAppliedProposal(db, "p-1", false, "ENTER", true));
+    expect(rejected).toEqual([{ id: "p-1", status: "rejected" }]);
+  });
 });
 
 describe("decisionChangesExecutableBehavior", () => {

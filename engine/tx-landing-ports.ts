@@ -164,10 +164,13 @@ export function buildLandingPorts(
 
 /**
  * Map one landing outcome onto the adapter's confirmation contract. Only
- * `landed` succeeds; `expired` and `unknown` are DIFFERENT failures because an
- * `unknown` transaction may still land (callers must never resubmit it), so it
- * is a typed `TxUnresolvedError` carrying the signature rather than a generic
- * Error a caller could mistake for a retryable rejection.
+ * `landed` succeeds. `failed` and `expired` are PROVEN outcomes and map to a
+ * typed `TxConfirmError` (`execution_failed` / `expired`) so the adapter's
+ * classifier keeps them definite — a plain `Error` there would be reclassified
+ * as unresolved, turning a proven fee-swap/ENTER failure into pending
+ * verification. `unknown` is a DIFFERENT failure: the transaction may still
+ * land (callers must never resubmit it), so it is a typed `TxUnresolvedError`
+ * carrying the signature rather than a generic Error.
  * Exported so the wiring tests can pin the terminal-outcome mapping.
  */
 export function landingOutcomeToConfirmation(
@@ -178,12 +181,20 @@ export function landingOutcomeToConfirmation(
     case "landed":
       return Effect.succeed({ value: { err: null } });
     case "failed":
-      return Effect.fail(new Error(outcome.error));
+      return Effect.fail(
+        new TxConfirmError({
+          message: outcome.error,
+          signature,
+          reason: "execution_failed",
+        }),
+      );
     case "expired":
       return Effect.fail(
-        new Error(
-          `Transaction ${signature} expired without landing (block height ${outcome.blockHeight ?? "unknown"})`,
-        ),
+        new TxConfirmError({
+          message: `Transaction ${signature} expired without landing (block height ${outcome.blockHeight ?? "unknown"})`,
+          signature,
+          reason: "expired",
+        }),
       );
     case "unknown":
       return Effect.fail(

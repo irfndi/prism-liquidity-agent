@@ -716,4 +716,28 @@ describe("fee conversion shortfall kernel", () => {
       feeConversionShortfallUsd({ outputUsd: 4.5, bookedNetFeesUsd: 5, legs: [] }),
     ).toBeCloseTo(0.5, 6);
   });
+
+  it("excludes a passthrough leg from both sides of the shortfall identity", () => {
+    // Regression (discussion r4989862909): a leg whose mint already IS the
+    // destination never swaps, but its pre-swap mark was booked while its
+    // atomics were priced again at a later mark — price drift on tokens still
+    // held in the wallet became a fabricated conversion debit.
+    const passthrough = { status: "converted" as const, inputUsd: 2, passthrough: true };
+    expect(
+      feeConversionShortfallUsd({
+        outputUsd: 4.5,
+        bookedNetFeesUsd: 6.5,
+        legs: [convertedLeg, passthrough],
+      }),
+    ).toBeCloseTo(0.3, 6);
+    // The passthrough leg's input is NOT in the book even when the output mark
+    // moves: the debit changes only by the swapped leg's own shortfall.
+    expect(
+      feeConversionShortfallUsd({
+        outputUsd: 4,
+        bookedNetFeesUsd: 6.5,
+        legs: [convertedLeg, passthrough],
+      }),
+    ).toBeCloseTo(0.8, 6);
+  });
 });

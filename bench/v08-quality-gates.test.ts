@@ -47,6 +47,8 @@ import { resolvePaperLadderSplit } from "../engine/program.js";
 import {
   crowdingLegsForExecutionPlan,
   resolveEntryGatePlan,
+  resolveRedeployRunnerLane,
+  resolveRunnerEntryGeometry,
 } from "../engine/cycle/entry-geometry.js";
 import { TxUnresolvedError } from "../engine/errors.js";
 import type { ValuedBinUsd } from "../engine/fee-capture.js";
@@ -316,6 +318,123 @@ describe("dynamic-fee regime", () => {
     // next print starts a fresh streak instead of resuming the old one.
     for (let index = 0; index < 600; index += 1) observe(`pool-${index}`, 0.01);
     expect(observe("pool-long", 0.0004, 0.01).feeDeath.consecutiveTicks).toBe(1);
+  });
+
+  it("never re-serves a cached verdict when the fee inputs are unknown", () => {
+    // Regression (discussion r4989862903): dedupe ran BEFORE ratio validation,
+    // so the same observation identity with null fee inputs re-served the prior
+    // blocking/exit verdict instead of resetting the streak and reporting
+    // unknown.
+    const confirmOnce = dynamicFeeRegimeGateConfig({
+      dynamicFeeRegimeEnabled: true,
+      feeDeathConfirmTicks: 1,
+      feeDeathRatioFloor: 0.05,
+    });
+    const printAt = 1_700_000_200_000;
+    const low = observeDynamicFeeRegime({
+      config: confirmOnce,
+      poolAddress: "pool-unknown-cache",
+      dynamicFeePct: 0.0004,
+      baseFeePct: 0.01,
+      observedAtMs: printAt,
+    });
+    expect(low.exitSignal).toBe(true);
+    expect(low.blockEnter).toBe(true);
+
+    const unknown = observeDynamicFeeRegime({
+      config: confirmOnce,
+      poolAddress: "pool-unknown-cache",
+      dynamicFeePct: null,
+      baseFeePct: 0.01,
+      observedAtMs: printAt,
+    });
+    expect(unknown.ratio).toBeNull();
+    expect(unknown.blockEnter).toBe(false);
+    expect(unknown.exitSignal).toBe(false);
+    expect(unknown.reason).toContain("unknown");
+
+    // The unknown observation breaks the streak: the same print is a NEW tick.
+    const reread = observeDynamicFeeRegime({
+      config: confirmOnce,
+      poolAddress: "pool-unknown-cache",
+      dynamicFeePct: 0.0004,
+      baseFeePct: 0.01,
+      observedAtMs: printAt + 30_000,
+    });
+    expect(reread.feeDeath.consecutiveTicks).toBe(1);
+  });
+});
+
+describe("runner entry geometry (research lane precedence)", () => {
+  const baseConfig = {
+    runnerSellLadderEnabled: true,
+    runnerSellLadderGapBins: 1,
+    runnerSellLadderHalfWidthBins: 5,
+    maxRebalanceRangeBins: 200,
+    solBidResearchEnabled: false,
+    paperTrading: true,
+    solBidResearchDepthPct: 0.15,
+    launchRunnerDipPct: 0.12,
+    launchRunnerHalfWidthBins: 5,
+  };
+  const ACTIVE_BIN = 5_000;
+  const BIN_STEP = 25;
+
+  it("keeps the approved SOL deep bid when the research lane is active", () => {
+    // Regression (discussion r4989862906): the sell ladder was consulted first,
+    // so enabling both flags replaced an approved deep bid with an above-market
+    // X ask — the paper experiment funded the opposite side of the book.
+    const geometry = resolveRunnerEntryGeometry(
+      { ...baseConfig, solBidResearchEnabled: true },
+      BIN_STEP,
+      ACTIVE_BIN,
+      true,
+    );
+    expect(geometry).not.toBeNull();
+    expect(geometry!.singleSidedSide).toBe("y");
+    expect(geometry!.bounds).toBeNull();
+    expect(geometry!.dipOffsetBins).toBeLessThan(0);
+  });
+
+  it("still gives ordinary runners the above-market X ask", () => {
+    const geometry = resolveRunnerEntryGeometry(baseConfig, BIN_STEP, ACTIVE_BIN, true);
+    expect(geometry).not.toBeNull();
+    expect(geometry!.singleSidedSide).toBe("x");
+    expect(geometry!.bounds).not.toBeNull();
+    expect(geometry!.bounds!.lowerBinId).toBeGreaterThan(ACTIVE_BIN);
+  });
+
+  it("derives the redeploy runner lane from the POOL, not the decision", () => {
+    // A redeploy decision carries no positionMode; the lane must come from the
+    // candidate's captured `runner` classification.
+    expect(
+      resolveRedeployRunnerLane({
+        runner: true,
+        launchRunnerModeEnabled: undefined,
+        researchActive: false,
+      }),
+    ).toBe(false);
+    expect(
+      resolveRedeployRunnerLane({
+        runner: true,
+        launchRunnerModeEnabled: true,
+        researchActive: false,
+      }),
+    ).toBe(true);
+    expect(
+      resolveRedeployRunnerLane({
+        runner: true,
+        launchRunnerModeEnabled: false,
+        researchActive: true,
+      }),
+    ).toBe(true);
+    expect(
+      resolveRedeployRunnerLane({
+        runner: false,
+        launchRunnerModeEnabled: true,
+        researchActive: true,
+      }),
+    ).toBe(false);
   });
 });
 

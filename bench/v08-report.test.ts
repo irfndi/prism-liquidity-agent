@@ -27,7 +27,10 @@ import { DbService } from "../engine/services.js";
 import type { PoolSnapshot } from "../engine/types.js";
 import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";
 import { binPriceFromSnapshot } from "../engine/cycle/position-mark.js";
-import { REPORT_CLOSE_PRICE_MAX_GAP_MS } from "../engine/report-limits.js";
+import {
+  REPORT_CLOSE_PRICE_MAX_GAP_MS,
+  REPORT_MAX_OPEN_POSITIONS,
+} from "../engine/report-limits.js";
 import { formatReportText } from "../cli/report.js";
 import { formatHistoryCharts } from "../cli/portfolio.js";
 import { makeBinArray, makePosition } from "./helpers.js";
@@ -174,6 +177,75 @@ describe("report analytics (seeded ledger)", () => {
     expect(text).toContain("coverage: 40/45 eligible pools indexed");
     expect(text).toContain("5 omitted by the 40-pool cap");
     expect(text).toContain("5 closed positions");
+  });
+
+  it("counts open positions omitted by the render cap in coverage", async () => {
+    // Regression (discussion r4989862940): the open population was sliced to
+    // the render cap BEFORE coverage was computed, so the report claimed
+    // complete coverage while the range-bar block omitted positions.
+    const layer = DbLive(":memory:");
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      for (let index = 0; index <= REPORT_MAX_OPEN_POSITIONS; index += 1) {
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: POOL,
+            positionId: `open-cap-${index}`,
+            depositedUsd: 10,
+            currentValueUsd: 10,
+            entryPriceUsd: 150,
+            timestamp: ENTRY_OPENED_AT,
+            lowerBinId: 4990,
+            upperBinId: 5010,
+          }),
+        );
+      }
+      return yield* buildReportAnalytics({ db, nowMs: NOW });
+    });
+    const report = await Effect.runPromise(Effect.provide(effect, layer));
+    expect(report.markouts.coverage.indexedPools).toBe(1);
+    expect(report.markouts.coverage.omittedOpenPositions).toBe(1);
+    expect(report.markouts.coverage.complete).toBe(false);
+  });
+
+  it("keeps a close-price baseline that sits just before the lookback window", async () => {
+    // Regression (discussion r4989862943): a close just inside the window can
+    // be anchored by a print just OUTSIDE it. Trimming that print made the
+    // post-close fallback measure from a later baseline (−10% instead of −21%).
+    const layer = DbLive(":memory:");
+    const windowStart = NOW - 7 * 24 * 3_600_000;
+    const closedAt = windowStart + 60_000;
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      const closePool = "PoolV08ReportClose1111111111111111111111111";
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: closePool,
+          positionId: "close-baseline",
+          positionPubKey: "close-baseline",
+          depositedUsd: 100,
+          currentValueUsd: 100,
+          entryPriceUsd: 100,
+          timestamp: closedAt - 3_600_000,
+          closedAt,
+          realizedPnlUsd: 0,
+        }),
+      );
+      // The only baseline the close describes sits one minute BEFORE the window.
+      yield* db.saveSnapshot(snapshot(windowStart - 60_000, 100, closePool));
+      yield* db.saveSnapshot(snapshot(closedAt + 60_000, 110, closePool));
+      yield* db.saveSnapshot(snapshot(closedAt + 16 * 60_000, 121, closePool));
+      return yield* buildReportAnalytics({ db, nowMs: NOW });
+    });
+    const report = await Effect.runPromise(Effect.provide(effect, layer));
+    const exitCohort = report.markouts.exitCohorts.find((cohort) => cohort.cohort === "normal");
+    expect(exitCohort).toBeDefined();
+    const fifteen = exitCohort!.horizons.find((horizon) => horizon.key === "15m");
+    expect(fifteen?.stats.count).toBe(1);
+    // (121 / 100 − 1) with the exit sign flip.
+    expect(fifteen?.stats.meanPct).toBeCloseTo(-21);
+    // Reference eligibility is unchanged: the entry sits before the window.
+    expect(report.markouts.entryRows).toBe(0);
   });
 
   it("marks coverage complete when every eligible pool is indexed", async () => {

@@ -21,10 +21,13 @@ import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import {
   buildLandingPorts,
+  landingOutcomeToConfirmation,
   landingReadBudgetMs,
+  unresolvedOnConfirmFailure,
   type TxLandingRpc,
 } from "../engine/tx-landing-ports.js";
 import { sendAndConfirmWithRebroadcast, TxSendRefusedError } from "../engine/tx-landing.js";
+import { TxConfirmError, TxUnresolvedError } from "../engine/errors.js";
 
 interface Recorded {
   readonly method: string;
@@ -241,5 +244,66 @@ describe("landing send failover policy", () => {
       skipPreflight: true,
     });
     expect(calls.some((call) => call.method === "sendOnReadPool")).toBe(true);
+  });
+});
+
+describe("landing outcome classification through the adapter", () => {
+  it("keeps proven failures definite so ENTER takes rollback and fee legs fail", async () => {
+    // Regression (discussion r4989862948): `failed`/`expired` were plain Errors,
+    // so the adapter's post-submission classifier upgraded a PROVEN failure to
+    // `TxUnresolvedError` — a proven ENTER failure became pending verification
+    // and a proven fee-swap failure became an unresolved leg.
+    const failed = await Effect.runPromise(
+      Effect.flip(
+        landingOutcomeToConfirmation("sig-failed", {
+          status: "failed",
+          signature: "sig-failed",
+          error: "InstructionError: custom program error",
+          slot: 42,
+          sendAttempts: 1,
+          elapsedMs: 10,
+        }),
+      ),
+    );
+    expect(failed).toBeInstanceOf(TxConfirmError);
+    if (!(failed instanceof TxConfirmError)) throw new Error("expected TxConfirmError");
+    expect(failed.reason).toBe("execution_failed");
+    expect(unresolvedOnConfirmFailure("sig-failed", failed)).toBe(failed);
+
+    const expired = await Effect.runPromise(
+      Effect.flip(
+        landingOutcomeToConfirmation("sig-expired", {
+          status: "expired",
+          signature: "sig-expired",
+          lastError: null,
+          blockHeight: 101,
+          sendAttempts: 1,
+          elapsedMs: 10,
+        }),
+      ),
+    );
+    expect(expired).toBeInstanceOf(TxConfirmError);
+    if (!(expired instanceof TxConfirmError)) throw new Error("expected TxConfirmError");
+    expect(expired.reason).toBe("expired");
+    expect(unresolvedOnConfirmFailure("sig-expired", expired)).toBe(expired);
+  });
+
+  it("keeps an unresolved landing unresolved", async () => {
+    const unknown = await Effect.runPromise(
+      Effect.flip(
+        landingOutcomeToConfirmation("sig-unknown", {
+          status: "unknown",
+          signature: "sig-unknown",
+          lastError: "processed level",
+          blockHeight: null,
+          sendAttempts: 1,
+          elapsedMs: 10,
+        }),
+      ),
+    );
+    expect(unknown).toBeInstanceOf(TxUnresolvedError);
+    if (!(unknown instanceof TxUnresolvedError)) throw new Error("expected TxUnresolvedError");
+    expect(unknown.signature).toBe("sig-unknown");
+    expect(unresolvedOnConfirmFailure("sig-unknown", unknown)).toBe(unknown);
   });
 });
