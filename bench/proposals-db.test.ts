@@ -5,6 +5,7 @@ import { DbService, type DbApi } from "../engine/services.js";
 import { markProposalConsumed } from "../engine/execution-helpers.js";
 import { proposalConsumedMetadataKey } from "../engine/proposal-consumed.js";
 import type { AgentProposal } from "../engine/types.js";
+import { asOwner } from "./helpers.js";
 
 function makeProposal(
   proposalId: string,
@@ -164,44 +165,84 @@ describe("DbService proposals queue", () => {
     const proposedAt = Date.now();
     await withDb((db) =>
       Effect.gen(function* () {
-        yield* db.insertProposal(
-          makeProposal("p-race", "pool1", {
-            proposedAt,
-            // Still inside expiresAt: only the proposedAt+staleMs window elapsed.
-            expiresAt: proposedAt + 10 * staleMs,
-          }),
-          50,
-          staleMs,
-        );
+        const race = makeProposal("p-race", "pool1", {
+          proposedAt,
+          // Still inside expiresAt: only the proposedAt+staleMs window elapsed.
+          expiresAt: proposedAt + 10 * staleMs,
+        });
+        yield* db.insertProposal(race, 50, staleMs);
         const afterWindow = proposedAt + staleMs + 1;
-        expect(yield* db.approveProposalIfFresh("p-race", afterWindow, staleMs)).toBe(false);
+        expect(yield* db.approveProposalIfFresh(race, staleMs, () => afterWindow)).toBe(false);
         expect((yield* db.getProposal("p-race"))?.status).toBe("pending");
 
         // Expired `expiresAt` is likewise refused atomically.
-        yield* db.insertProposal(
-          makeProposal("p-expired", "pool2", {
-            proposedAt,
-            expiresAt: proposedAt + 5_000,
-          }),
-          50,
-          staleMs,
-        );
-        expect(yield* db.approveProposalIfFresh("p-expired", proposedAt + 6_000, staleMs)).toBe(
+        const expired = makeProposal("p-expired", "pool2", {
+          proposedAt,
+          expiresAt: proposedAt + 5_000,
+        });
+        yield* db.insertProposal(expired, 50, staleMs);
+        expect(yield* db.approveProposalIfFresh(expired, staleMs, () => proposedAt + 6_000)).toBe(
           false,
         );
         expect((yield* db.getProposal("p-expired"))?.status).toBe("pending");
 
         // A still-fresh pending row approves through the same atomic path.
-        yield* db.insertProposal(
-          makeProposal("p-fresh", "pool3", {
-            proposedAt,
-            expiresAt: proposedAt + staleMs,
-          }),
-          50,
-          staleMs,
-        );
-        expect(yield* db.approveProposalIfFresh("p-fresh", proposedAt, staleMs)).toBe(true);
+        const fresh = makeProposal("p-fresh", "pool3", {
+          proposedAt,
+          expiresAt: proposedAt + staleMs,
+        });
+        yield* db.insertProposal(fresh, 50, staleMs);
+        expect(yield* db.approveProposalIfFresh(fresh, staleMs, () => proposedAt)).toBe(true);
         expect((yield* db.getProposal("p-fresh"))?.status).toBe("approved");
+      }),
+    );
+  });
+
+  it("samples the approval clock inside the IMMEDIATE write transaction", async () => {
+    const staleMs = 1_800_000;
+    const proposedAt = Date.now();
+    await withDb((db) =>
+      Effect.gen(function* () {
+        const proposal = makeProposal("p-lock", "pool1", {
+          proposedAt,
+          expiresAt: proposedAt + 60_000,
+        });
+        yield* db.insertProposal(proposal, 50, staleMs);
+        const live = asOwner<{ inTransaction: boolean }>(db.db);
+        let sampledInTransaction = false;
+        expect(
+          yield* db.approveProposalIfFresh(proposal, staleMs, () => {
+            sampledInTransaction = live.inTransaction;
+            return proposedAt;
+          }),
+        ).toBe(true);
+        expect(sampledInTransaction).toBe(true);
+      }),
+    );
+  });
+
+  it("binds approval to the reviewed proposal instance, not just its id", async () => {
+    const staleMs = 1_800_000;
+    const reviewedAt = Date.now();
+    await withDb((db) =>
+      Effect.gen(function* () {
+        const reviewed = makeProposal("p-rebind", "pool1", {
+          proposedAt: reviewedAt,
+          expiresAt: reviewedAt + staleMs,
+        });
+        yield* db.insertProposal(reviewed, 50, staleMs);
+        // A client retry retires the row and re-creates it under the SAME id.
+        yield* db.deleteProposal("p-rebind");
+        const replacement = makeProposal("p-rebind", "pool1", {
+          proposedAt: reviewedAt + 1_000,
+          expiresAt: reviewedAt + 2 * staleMs,
+        });
+        yield* db.insertProposal(replacement, 50, staleMs);
+
+        // The human approved the OLD instance; the replacement must stay pending.
+        expect(yield* db.approveProposalIfFresh(reviewed, staleMs)).toBe(false);
+        expect((yield* db.getProposal("p-rebind"))?.status).toBe("pending");
+        expect(yield* db.approveProposalIfFresh(replacement, staleMs)).toBe(true);
       }),
     );
   });

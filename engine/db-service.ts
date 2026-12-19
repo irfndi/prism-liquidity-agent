@@ -2847,22 +2847,30 @@ export const DbLive = (dbPath?: string) =>
             return changes > 0;
           }),
 
-        approveProposalIfFresh: (proposalId, now, staleMs) =>
+        approveProposalIfFresh: (proposal, staleMs, now = Date.now) =>
           tryDb(() => {
-            // Freshness is part of the UPDATE, not a prior SELECT: between the
-            // CLI read and this write the proposal can cross `proposedAt +
-            // staleMs` or `expiresAt`, and approving it there would violate
-            // StaleProposalNeverApproved. `now <=` both bounds == not stale.
-            const changes = runOne(
-              db,
-              "UPDATE proposals SET status = 'approved', approved_at = ? WHERE proposal_id = ? AND status = 'pending' AND expires_at >= ? AND proposed_at + ? >= ?",
-              now,
-              proposalId,
-              now,
-              staleMs,
-              now,
-            );
-            return changes > 0;
+            // BEGIN IMMEDIATE acquires the SQLite write lock BEFORE the clock
+            // is sampled: a concurrent writer can otherwise stretch the wait
+            // past `expiresAt` while the predicates still use a pre-wait time.
+            // The WHERE also binds the REVIEWED row's timestamps, so a
+            // replacement under the same id can never be approved.
+            return db
+              .transaction(() => {
+                const approvedAt = now();
+                const changes = runOne(
+                  db,
+                  "UPDATE proposals SET status = 'approved', approved_at = ? WHERE proposal_id = ? AND status = 'pending' AND proposed_at = ? AND expires_at = ? AND expires_at >= ? AND proposed_at + ? >= ?",
+                  approvedAt,
+                  proposal.proposalId,
+                  proposal.proposedAt,
+                  proposal.expiresAt,
+                  approvedAt,
+                  staleMs,
+                  approvedAt,
+                );
+                return changes > 0;
+              })
+              .immediate();
           }),
 
         deleteProposal: (proposalId) =>

@@ -55,14 +55,21 @@ describe("daily_drawdown latch pass", () => {
     }
   });
 
-  it("re-arms a persistent breach only on a LATER pass", () => {
-    // Canary rollover resolves even while breached; the same pass must not
-    // re-arm. The next pass (pause no longer active) may arm again.
-    const rollover = decideDailyDrawdownPass(
+  it("canary rollover keeps a still-breached pause latched instead of resolving", () => {
+    // Rollover alone is not recovery evidence: resolving here would let the
+    // execution gate admit actions while the reseeded drawdown still breaches.
+    const rolloverBreached = decideDailyDrawdownPass(
       input({ mode: "canary", dayRolledOver: true, dailyDrawdownPct: 15 }),
     );
-    expect(rollover).toEqual({ resolve: true, arm: false });
+    expect(rolloverBreached).toEqual({ resolve: false, arm: false });
 
+    // The pause stays active across the pass; it clears only on real recovery.
+    const rolloverRecovered = decideDailyDrawdownPass(
+      input({ mode: "canary", dayRolledOver: true, dailyDrawdownPct: 4 }),
+    );
+    expect(rolloverRecovered).toEqual({ resolve: true, arm: false });
+
+    // A later pass may arm again when a NEW breach appears after resolution.
     const nextPass = decideDailyDrawdownPass(
       input({ mode: "canary", pauseStatus: "none", dailyDrawdownPct: 15 }),
     );

@@ -361,11 +361,7 @@ function transitionProposal(
       // Freshness is enforced INSIDE the conditional UPDATE: the row can cross
       // the staleness window between the read above and the write, and
       // approving it then would violate StaleProposalNeverApproved.
-      const approved = yield* db.approveProposalIfFresh(
-        proposalId,
-        Date.now(),
-        config.agentProposalStaleMs,
-      );
+      const approved = yield* db.approveProposalIfFresh(proposal, config.agentProposalStaleMs);
       if (approved) return { proposalId, status: "approved" };
       return failedApprovalResult(
         proposalId,

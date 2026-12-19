@@ -2149,6 +2149,20 @@ describeIf("lean parity AX-P risk gate 6 (position size)", () => {
       expectedAdjustedC: 0,
       reasonTag: "is below the",
     },
+    // Zero size at a ZERO floor: the dust branch cannot catch it, so the
+    // explicit non-positive guard rejects (kernel: size_c = 0).
+    {
+      action: "ENTER",
+      sizeUsd: 0,
+      floorUsd: 0,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 2,
+      expectedApproved: false,
+      expectedAdjustedC: 0,
+      reasonTag: "positive finite",
+    },
     {
       action: "ENTER",
       sizeUsd: -50,

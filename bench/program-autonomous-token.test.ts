@@ -222,7 +222,8 @@ describe("autonomous token runtime policy", () => {
       }),
     ).toBe(true);
 
-    // Canary auto-clears at the day-boundary rollover even while still breached.
+    // Canary does NOT clear on rollover while the reseeded drawdown still
+    // breaches: resolving here would hand an unpaused wallet to execution.
     expect(
       shouldAutoResolveDailyDrawdownPause({
         mode: "canary",
@@ -230,9 +231,9 @@ describe("autonomous token runtime policy", () => {
         maxDailyDrawdownPct: 5,
         dayRolledOver: true,
       }),
-    ).toBe(true);
+    ).toBe(false);
 
-    // Canary also clears as soon as the drawdown recovers below the threshold.
+    // Canary clears as soon as the drawdown recovers below the threshold.
     expect(
       shouldAutoResolveDailyDrawdownPause({
         mode: "canary",
