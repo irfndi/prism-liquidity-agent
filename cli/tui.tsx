@@ -1,41 +1,57 @@
-import { execFile } from "node:child_process";
 import { createCliRenderer } from "@opentui/core";
 import { render, useKeyboard } from "@opentui/solid";
-import { createSignal, onCleanup } from "solid-js";
-import { extractStatusJson, parseWatchStatus, type WatchStatus } from "./watch.js";
+import { Show, createSignal, onCleanup } from "solid-js";
+import {
+  INITIAL_WATCH_STATE,
+  applyWatchResult,
+  fetchWatchStatus,
+  type WatchState,
+  type WatchStatus,
+} from "./watch.js";
 
 /**
  * `prism tui` — full-screen dashboard on the same TUI stack as OpenCode's
  * own TUI (github.com/anomalyco/opencode → @opentui/core + @opentui/solid
  * + solid-js), instead of a forked or hand-rolled terminal UI. Data comes
- * from the same `prism status --json` payload as `prism watch` (the
- * pipe/CI fallback) and the OpenCode TUI plugin (packages/opencode-prism).
+ * from the same `prism status --json --offline` payload as `prism watch`
+ * (the pipe/CI fallback) and the OpenCode TUI plugin (packages/opencode-prism).
+ * Transient poll errors keep the last good frame visible with a stale badge.
  */
 
 const GREEN = "#7ee787";
 const RED = "#f85149";
+const YELLOW = "#d29922";
 const DIM = "#8b949e";
-
-function fetchStatus(): Promise<WatchStatus | null> {
-  return new Promise((resolve) => {
-    execFile(
-      process.execPath,
-      [process.argv[1] ?? "", "status", "--json"],
-      { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 },
-      (error, stdout) => {
-        if (error) {
-          resolve(null);
-          return;
-        }
-        const json = extractStatusJson(stdout);
-        resolve(json !== null ? parseWatchStatus(json) : null);
-      },
-    );
-  });
-}
 
 function signedUsd(value: number): string {
   return `${value >= 0 ? "+" : "-"}$${Math.abs(value).toFixed(2)}`;
+}
+
+interface SummaryFigures {
+  readonly pnl: number;
+  readonly pnlPct: number;
+  readonly realized: number;
+  readonly netIfClosed: number;
+  readonly open: number;
+}
+
+const EMPTY_FIGURES: SummaryFigures = {
+  pnl: 0,
+  pnlPct: 0,
+  realized: 0,
+  netIfClosed: 0,
+  open: 0,
+};
+
+function summaryFigures(status: WatchStatus | null): SummaryFigures {
+  if (status === null) return EMPTY_FIGURES;
+  return {
+    pnl: status.totalUnrealizedPnlUsd,
+    pnlPct: status.totalUnrealizedPnlPct,
+    realized: status.realizedPnlUsd,
+    netIfClosed: status.netIfClosedUsd,
+    open: status.positions.length,
+  };
 }
 
 function PositionRow(props: { readonly pos: WatchStatus["positions"][number] }) {
@@ -49,6 +65,7 @@ function PositionRow(props: { readonly pos: WatchStatus["positions"][number] }) 
       </span>{" "}
       age {pos.age}
       {pos.outOfRange ? " OOR" : ""}
+      {pos.pendingClose ? " PENDING CLOSE" : ""}
     </text>
   );
 }
@@ -66,58 +83,158 @@ function DecisionRow(props: { readonly decision: WatchStatus["recentDecisions"][
 }
 
 function SummaryLine(props: { readonly status: WatchStatus | null }) {
-  const status = props.status;
-  const pnl = status?.totalUnrealizedPnlUsd ?? 0;
+  // Read the changing prop INSIDE JSX expressions: a component-body read runs
+  // once and would pin the first snapshot forever.
+  const figures = () => summaryFigures(props.status);
   return (
     <text>
       Unrealized:{" "}
-      <span style={{ fg: pnl >= 0 ? GREEN : RED }}>
-        {signedUsd(pnl)} ({(status?.totalUnrealizedPnlPct ?? 0).toFixed(1)}%)
+      <span style={{ fg: figures().pnl >= 0 ? GREEN : RED }}>
+        {signedUsd(figures().pnl)} ({figures().pnlPct.toFixed(1)}%)
       </span>{" "}
-      · Open: {status?.positions.length ?? 0}
+      · Realized: {signedUsd(figures().realized)} · Net if closed:{" "}
+      {signedUsd(figures().netIfClosed)} · Open: {figures().open}
     </text>
   );
 }
 
-function App() {
-  const [status, setStatus] = createSignal<WatchStatus | null>(null);
+function StaleBanner(props: { readonly state: WatchState }) {
+  return (
+    <Show when={props.state.staleSince}>
+      {(since) => (
+        <text fg={YELLOW}>
+          STALE: poll failing for {Math.max(0, Math.round((Date.now() - since()) / 1000))}s —
+          showing last good snapshot (retrying; r refresh)
+        </text>
+      )}
+    </Show>
+  );
+}
+
+function SafetyBanner(props: { readonly status: WatchStatus | null }) {
+  return (
+    <Show when={props.status?.safetyPaused === true}>
+      <text fg={RED}>
+        ⚠ SAFETY PAUSE ACTIVE: {props.status?.safetyPauseReason || "unknown reason"} — inspect then
+        `prism resume`
+      </text>
+    </Show>
+  );
+}
+
+function PendingProposalBanner(props: { readonly status: WatchStatus | null }) {
+  return (
+    <Show when={(props.status?.pendingProposals ?? 0) > 0}>
+      <text fg={YELLOW}>
+        ⚠ Pending proposals: {props.status?.pendingProposals ?? 0} pending /{" "}
+        {props.status?.approvedProposals ?? 0} approved — run `prism proposals`
+      </text>
+    </Show>
+  );
+}
+
+function HeartbeatBanner(props: { readonly status: WatchStatus | null }) {
+  return (
+    <Show when={props.status?.stale === true}>
+      <text fg={YELLOW}>
+        ⚠ Engine heartbeat stale (last cycle {props.status?.lastCycleAt ?? "never"})
+      </text>
+    </Show>
+  );
+}
+
+function Header(props: { readonly loading: boolean; readonly status: WatchStatus | null }) {
+  return (
+    <>
+      <text fg={GREEN}>
+        Prism{props.loading ? " — loading…" : ""} · {props.status?.instanceId ?? "no snapshot"} ·{" "}
+        {props.status?.paperTrading === false ? "LIVE" : "PAPER"}
+      </text>
+      <text fg={DIM}>
+        Engine: {props.status?.running === true ? "running" : "stopped"} · DB:{" "}
+        {props.status?.dbPath ?? "?"}
+      </text>
+    </>
+  );
+}
+
+function PositionsPanel(props: { readonly status: WatchStatus | null }) {
+  // Reactive conditional: the first successful poll must replace the
+  // unavailable message, so the null branch cannot be a component-body return.
+  return (
+    <Show
+      when={props.status}
+      fallback={
+        <text fg={DIM}>Status payload unavailable — waiting for the engine DB to respond.</text>
+      }
+    >
+      {(status) => {
+        const positions = () => status().positions;
+        const decisions = () => status().recentDecisions.slice(0, 5);
+        return (
+          <>
+            {positions().map((pos) => (
+              <PositionRow pos={pos} />
+            ))}
+            <Show when={positions().length === 0}>
+              <text> No open positions.</text>
+            </Show>
+            <text> </text>
+            <text fg={DIM}>Recent decisions:</text>
+            {decisions().map((d) => (
+              <DecisionRow decision={d} />
+            ))}
+            <Show when={decisions().length === 0}>
+              <text> No recent decisions.</text>
+            </Show>
+          </>
+        );
+      }}
+    </Show>
+  );
+}
+
+function createWatchPolling() {
+  const [state, setState] = createSignal<WatchState>(INITIAL_WATCH_STATE);
   const [loading, setLoading] = createSignal(true);
+  let inFlight = false;
   const refresh = () => {
-    void fetchStatus().then((next) => {
-      setStatus(next);
-      setLoading(false);
-    });
+    if (inFlight) return;
+    inFlight = true;
+    void fetchWatchStatus()
+      .then((next) => setState((prev) => applyWatchResult(prev, next, Date.now())))
+      .finally(() => {
+        inFlight = false;
+        setLoading(false);
+      });
   };
-  refresh();
-  const timer = setInterval(refresh, 5_000);
-  onCleanup(() => clearInterval(timer));
+  return { state, loading, refresh };
+}
+
+function bindKeyboard(refresh: () => void): void {
   useKeyboard((key) => {
     if (key.name === "q" || key.name === "escape") process.exit(0);
     if (key.name === "r") refresh();
   });
+}
 
-  const current = () => status();
-  const positions = () => current()?.positions ?? [];
-  const decisions = () => (current()?.recentDecisions ?? []).slice(0, 5);
+function App() {
+  const { state, loading, refresh } = createWatchPolling();
+  refresh();
+  const timer = setInterval(refresh, 5_000);
+  onCleanup(() => clearInterval(timer));
+  bindKeyboard(refresh);
+  const current = () => state().status;
   return (
     <box flexDirection="column" padding={1}>
-      <text fg={GREEN}>Prism{loading() ? " — loading…" : ""}</text>
-      <text fg={DIM}>
-        Engine: {current()?.running === true ? "running" : "stopped"} · DB:{" "}
-        {current()?.dbPath ?? "?"}
-      </text>
+      <Header loading={loading()} status={current()} />
+      <StaleBanner state={state()} />
+      <SafetyBanner status={current()} />
+      <PendingProposalBanner status={current()} />
+      <HeartbeatBanner status={current()} />
       <SummaryLine status={current()} />
       <text> </text>
-      {positions().map((pos) => (
-        <PositionRow pos={pos} />
-      ))}
-      {positions().length === 0 ? <text> No open positions.</text> : null}
-      <text> </text>
-      <text fg={DIM}>Recent decisions:</text>
-      {decisions().map((d) => (
-        <DecisionRow decision={d} />
-      ))}
-      {decisions().length === 0 ? <text> No recent decisions.</text> : null}
+      <PositionsPanel status={current()} />
       <text> </text>
       <text fg={DIM}>r refresh · q quit</text>
     </box>
@@ -138,9 +255,6 @@ export async function runTui(): Promise<void> {
     await render(() => <App />, renderer);
     await renderer.closed;
   } catch (err) {
-    // Bundle installs resolve the native OpenTUI package on demand; if it
-    // is unavailable (offline, partial cache), degrade to prism watch
-    // with the reason instead of a raw module-resolution stack.
     console.error(
       `prism tui unavailable: ${err instanceof Error ? err.message : String(err)}\n` +
         "Use `prism watch` (same data) or run from a source checkout with `bun install`.",

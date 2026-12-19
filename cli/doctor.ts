@@ -6,8 +6,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   statSync,
 } from "fs";
+import path from "node:path";
+import { Database } from "bun:sqlite";
 import { getCurrentVersion } from "../engine/version.js";
 import { compareVersions } from "../engine/semver-utils.js";
 import {
@@ -16,9 +19,15 @@ import {
   getPrismDbPath,
   getPrismEnvPath,
   getPrismLogsDir,
+  getPrismLogsPath,
 } from "../engine/paths.js";
 import { isSourceInstall } from "../engine/install-method.js";
-import { probeVecAvailability, vecRemediationHint, type VecProbeResult } from "../engine/db.js";
+import {
+  probeVecAvailability,
+  setupCustomSQLite,
+  vecRemediationHint,
+  type VecProbeResult,
+} from "../engine/db.js";
 import {
   normalizeHeliusUrl,
   normalizeHeliusUrlList,
@@ -37,11 +46,15 @@ import {
 } from "../engine/config-service.js";
 import { DB_CONFIG_KEYS } from "../engine/db-config.js";
 import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "../engine/config-conflicts.js";
+import { ENTRY_SIZE_FLOOR_USD } from "../engine/entry-sizing.js";
 import { shouldDiscoverPools } from "../engine/pool-policy.js";
 import { loadConfigTomlValues, parseDotEnvText } from "../engine/config-toml.js";
 import { loadKeystoreSecretKeyBase58 } from "../engine/wallet-keystore.js";
 import { getApiBaseUrl, prismApiPost, readCredentials } from "./api.js";
 import { readTelemetryPreference } from "../engine/telemetry-preference.js";
+import { activeDaemonLock, readLockfile } from "./lockfile.js";
+import { redactSecrets } from "../engine/logger.js";
+import { nearestKnownKey } from "./config.js";
 import { SOL_MINT } from "../engine/constants.js";
 import { parseDefillamaCoinData } from "../engine/defillama-service.js";
 import { parseDexscreenerTokenPrices } from "../engine/dexscreener-service.js";
@@ -63,12 +76,18 @@ export interface DoctorCheck {
   readonly name: string;
   readonly status: DoctorStatus;
   readonly message: string;
+  /** True only when --fix actually repaired this check. */
+  readonly fixed?: boolean;
+  /** True when the issue is manual-only (never auto-fixed by --fix). */
+  readonly manual?: boolean;
 }
 
 export interface DoctorReport {
   readonly ok: boolean;
   readonly version: string;
   readonly checks: ReadonlyArray<DoctorCheck>;
+  readonly fixRequested?: boolean;
+  readonly fixedCount?: number;
 }
 
 interface DoctorOptions {
@@ -77,8 +96,24 @@ interface DoctorOptions {
   skipNetwork?: boolean;
 }
 
-function check(name: string, status: DoctorStatus, message: string): DoctorCheck {
-  return { name, status, message };
+interface DoctorCheckDraft {
+  name: string;
+  status: DoctorStatus;
+  message: string;
+  fixed?: boolean;
+  manual?: boolean;
+}
+
+function check(
+  name: string,
+  status: DoctorStatus,
+  message: string,
+  flags: { readonly fixed?: boolean; readonly manual?: boolean } = {},
+): DoctorCheck {
+  const draft: DoctorCheckDraft = { name, status, message };
+  if (flags.fixed === true) draft.fixed = true;
+  if (flags.manual === true) draft.manual = true;
+  return draft;
 }
 
 // Unified boolean parsing (engine/config-service.ts): false/off/no/0/n = live;
@@ -101,15 +136,29 @@ function readRpcEnv(): RpcEnv {
   };
 }
 
-function checkDirectory(name: string, directory: string, fix: boolean): DoctorCheck {
+export function checkDirectory(name: string, directory: string, fix: boolean): DoctorCheck {
   try {
-    if (!existsSync(directory)) {
+    const existed = existsSync(directory);
+    let repaired = false;
+    if (!existed) {
       if (!fix) return check(name, "fail", `${directory} is missing; run prism doctor --fix`);
       mkdirSync(directory, { recursive: true, mode: 0o700 });
+      repaired = true;
     }
-    if (fix) chmodSync(directory, 0o700);
+    if (fix) {
+      const mode = statSync(directory).mode & 0o777;
+      if (mode !== 0o700) {
+        chmodSync(directory, 0o700);
+        repaired = true;
+      }
+    }
     accessSync(directory, constants.R_OK | constants.W_OK | constants.X_OK);
-    return check(name, "pass", `${directory} is present and writable`);
+    return check(
+      name,
+      "pass",
+      `${directory} is present and writable${repaired ? " (repaired to 0700)" : ""}`,
+      { fixed: repaired },
+    );
   } catch {
     return check(name, "fail", `${directory} is not writable`);
   }
@@ -619,15 +668,15 @@ function entryCapPassCheck(
  */
 export function checkEntryCapConfig(config: EntryCapDoctorConfig): DoctorCheck {
   const minTicket = config.minEntrySizeUsd ?? 0;
+  const entrySizeFloorUsd = config.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
   const minTicketPct = config.minEntrySizePct ?? 0;
+  const effectiveMinTicket = Math.max(minTicket, entrySizeFloorUsd);
   const equityUsd = config.paperTrading ? config.paperPortfolioUsd : undefined;
   const conflicts = diagnoseEntryCapConflicts({
-    entrySizeFloorUsd: config.entrySizeFloorUsd,
+    entrySizeFloorUsd,
     minEntrySizeUsd: minTicket,
     minEntrySizePct: minTicketPct,
-    ...(config.maxOpenPositions !== undefined
-      ? { maxOpenPositions: config.maxOpenPositions }
-      : undefined),
+    maxOpenPositions: config.maxOpenPositions,
     maxEntrySizeUsd: config.maxEntrySizeUsd,
     maxEntrySizePct: config.maxEntrySizePct,
     maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
@@ -647,10 +696,10 @@ export function checkEntryCapConfig(config: EntryCapDoctorConfig): DoctorCheck {
   if (conflicts.length > 0) {
     return check("entry-cap", "warn", conflicts.map(formatEntryCapConflict).join(" | "));
   }
-  if (minTicket <= 0 && minTicketPct <= 0) {
+  if (effectiveMinTicket <= 0 && minTicketPct <= 0) {
     return check("entry-cap", "pass", "MIN_ENTRY_SIZE_USD / MIN_ENTRY_SIZE_PCT disabled (0)");
   }
-  return entryCapPassCheck(config, minTicket, equityUsd);
+  return entryCapPassCheck(config, effectiveMinTicket, equityUsd);
 }
 
 export interface UnknownKeysByLayer {
@@ -671,6 +720,273 @@ export function findUnknownConfigKeys(
   return out;
 }
 
+/** Known process-env PRISM_* keys that are runtime/path knobs, not config. */
+const KNOWN_PROCESS_ENV_PRISM_KEYS: ReadonlySet<string> = new Set([
+  "PRISM_AGENT_ID",
+  "PRISM_ALLOW_DIRECT",
+  "PRISM_API_URL",
+  "PRISM_BIN",
+  "PRISM_BIN_DIR",
+  "PRISM_CALLER_CWD",
+  "PRISM_CHANNEL",
+  "PRISM_CONFIG_DIR",
+  "PRISM_CREDENTIALS_FILE",
+  "PRISM_DAMM_RECORDER_DB",
+  "PRISM_DATA_DIR",
+  "PRISM_ENV_PATH",
+  "PRISM_ERROR_ENDPOINT",
+  "PRISM_ERROR_REPORTING",
+  "PRISM_FEEDBACK_OPT_OUT",
+  "PRISM_INSTALL_DIR",
+  "PRISM_LOGS_DIR",
+  "PRISM_PAYLOAD",
+  "PRISM_PLATFORM",
+  "PRISM_RELEASE_PUBKEY_FILE",
+  "PRISM_REPO",
+  "PRISM_SKIP_SETUP",
+  "PRISM_TARBALL_INSTALL",
+  "PRISM_TELEMETRY",
+  "PRISM_VEC0_PATH",
+  "PRISM_VERSION",
+  "PRISM_WIRE_METER",
+  "PRISM_WRAPPER_BIN",
+]);
+
+/** Unknown PRISM_* keys present in process.env (typos / retired knobs). */
+export function findUnknownProcessEnvKeys(
+  env: Readonly<Record<string, string | undefined>>,
+  knownConfig: ReadonlySet<string>,
+  allowed: ReadonlySet<string> = KNOWN_PROCESS_ENV_PRISM_KEYS,
+): string[] {
+  return Object.keys(env)
+    .filter((key) => key.startsWith("PRISM_") && !allowed.has(key) && !knownConfig.has(key))
+    .sort();
+}
+
+/** SQLite PRAGMA quick_check on the local database (read-only). */
+export function checkSqliteIntegrity(dbPath: string = getPrismDbPath()): DoctorCheck {
+  if (!existsSync(dbPath)) {
+    return check(
+      "sqlite-integrity",
+      "pass",
+      `${dbPath} not created yet; integrity check runs automatically once the database exists`,
+    );
+  }
+  try {
+    // Read-write handle: PRAGMA quick_check performs no writes, and Bun's
+    // custom-SQLite (extension-capable) binding rejects readonly opens of
+    // WAL databases on macOS with SQLITE_CANTOPEN.
+    setupCustomSQLite();
+    const db = new Database(dbPath);
+    try {
+      const rows = db.query<{ quick_check: string }, []>("PRAGMA quick_check").all();
+      const failures = rows.map((row) => row.quick_check).filter((value) => value !== "ok");
+      if (rows.length > 0 && failures.length === 0) {
+        return check("sqlite-integrity", "pass", "SQLite PRAGMA quick_check: ok");
+      }
+      return check(
+        "sqlite-integrity",
+        "fail",
+        `SQLite PRAGMA quick_check reported corruption: ${failures.slice(0, 3).join("; ")} (manual recovery required; not auto-fixed)`,
+        { manual: true },
+      );
+    } finally {
+      db.close();
+    }
+  } catch (err) {
+    return check(
+      "sqlite-integrity",
+      "fail",
+      `SQLite PRAGMA quick_check failed: ${err instanceof Error ? err.message : String(err)} (manual: verify SQLITE_DB_PATH / permissions)`,
+      { manual: true },
+    );
+  }
+}
+
+/** Stale dev.lock detection (lock owner no longer the live engine). Manual-only. */
+export function checkStaleLockfile(configDir: string = getPrismConfigDir()): DoctorCheck {
+  // Resolve the SAME directory the engine writes its lock into
+  // (getPrismConfigDir handles a source checkout with a local .env);
+  // getPrismUserConfigDir would miss that lock.
+  const lockfilePath = path.join(configDir, "dev.lock");
+  if (!existsSync(lockfilePath)) {
+    return check("dev-lockfile", "pass", "No dev.lock present (engine not running)");
+  }
+  const lock = readLockfile(lockfilePath);
+  if (lock === null) {
+    return check(
+      "dev-lockfile",
+      "warn",
+      `dev.lock at ${lockfilePath} is unreadable/malformed; remove it manually (not auto-fixed)`,
+      { manual: true },
+    );
+  }
+  if (activeDaemonLock(lockfilePath) !== null) {
+    return check("dev-lockfile", "pass", `Engine lock held by running process pid ${lock.pid}`);
+  }
+  return check(
+    "dev-lockfile",
+    "warn",
+    `Stale dev.lock: pid ${lock.pid} is not the running engine (${lockfilePath}); remove it manually or start a new engine (not auto-fixed)`,
+    { manual: true },
+  );
+}
+
+function permissionTargets(cwd: string = process.cwd()): string[] {
+  const dbPath = getPrismDbPath();
+  const logsPath = getPrismLogsPath();
+  const targets = [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, logsPath, `${logsPath}.1`];
+  try {
+    for (const entry of readdirSync(cwd, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith("prism-backup-")) continue;
+      const backupDir = path.join(cwd, entry.name);
+      targets.push(backupDir);
+      try {
+        for (const nested of readdirSync(backupDir, { withFileTypes: true })) {
+          if (nested.isFile()) targets.push(path.join(backupDir, nested.name));
+        }
+      } catch {
+        // best-effort scan only
+      }
+    }
+  } catch {
+    // cwd scan is best-effort; core DB/log targets still checked
+  }
+  return targets;
+}
+
+/** DB/log/backup file permissions: warn when group/other bits are set (POSIX). */
+function looseFileMode(target: string): string | null {
+  if (!existsSync(target)) return null;
+  try {
+    const stats = statSync(target);
+    if (!stats.isFile()) return null;
+    const mode = stats.mode & 0o777;
+    if ((mode & 0o077) === 0) return null;
+    return `${target} (${mode.toString(8).padStart(4, "0")})`;
+  } catch {
+    return null;
+  }
+}
+
+interface PermissionAudit {
+  readonly insecure: ReadonlyArray<string>;
+  readonly repaired: number;
+}
+
+function auditPermissions(targets: ReadonlyArray<string>, fix: boolean): PermissionAudit {
+  const insecure: string[] = [];
+  let repaired = 0;
+  for (const target of targets) {
+    const loose = looseFileMode(target);
+    if (loose === null) continue;
+    if (!fix) {
+      insecure.push(loose);
+      continue;
+    }
+    try {
+      chmodSync(target, 0o600);
+      repaired += 1;
+    } catch {
+      insecure.push(loose);
+    }
+  }
+  return { insecure, repaired };
+}
+
+export function checkFilePermissions(
+  options: {
+    readonly paths?: ReadonlyArray<string> | undefined;
+    readonly fix?: boolean | undefined;
+  } = {},
+): DoctorCheck {
+  if (process.platform === "win32") {
+    return check("file-permissions", "pass", "POSIX file permissions not applicable on win32");
+  }
+  const targets = options.paths ?? permissionTargets();
+  const { insecure, repaired } = auditPermissions(targets, options.fix === true);
+  if (insecure.length > 0) {
+    const detail = `${insecure.slice(0, 4).join(", ")}${insecure.length > 4 ? " …" : ""}`;
+    return check(
+      "file-permissions",
+      "warn",
+      `${insecure.length} file(s) have permissions looser than 0600: ${detail} — run 'prism doctor --fix'`,
+    );
+  }
+  if (repaired > 0) {
+    return check(
+      "file-permissions",
+      "pass",
+      `Repaired permissions to 0600 for ${repaired} DB/log/backup file(s)`,
+      { fixed: true },
+    );
+  }
+  return check(
+    "file-permissions",
+    "pass",
+    "DB/log/backup files use restrictive permissions (0600)",
+  );
+}
+
+const PUBLIC_RPC_HOSTS: ReadonlySet<string> = new Set([
+  "api.mainnet-beta.solana.com",
+  "api.mainnet.solana.com",
+  "solana-rpc.publicnode.com",
+  "solana.api.pocket.network",
+]);
+
+function publicRpcHost(url: string): string | null {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return PUBLIC_RPC_HOSTS.has(host) ? host : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface TxHistoryDoctorConfig {
+  readonly txHistoryReconcileEnabled?: boolean | undefined;
+  readonly txHistoryRpcUrl?: string | undefined;
+  readonly txHistoryRpcFallbackUrl?: string | undefined;
+  readonly solanaRpcUrl?: string | undefined;
+  readonly solanaRpcFallbackUrl?: string | undefined;
+}
+
+/** Warn when TX_HISTORY_RECONCILE_ENABLED targets public RPC endpoints. */
+export function checkTxHistoryRpcConfig(config: TxHistoryDoctorConfig): DoctorCheck {
+  if (config.txHistoryReconcileEnabled !== true) {
+    return check(
+      "tx-history-rpc",
+      "pass",
+      "TX_HISTORY_RECONCILE_ENABLED is disabled (opt-in sweep)",
+    );
+  }
+  const urls = parseRpcPoolUrls(
+    config.txHistoryRpcUrl ?? config.solanaRpcUrl ?? "",
+    config.txHistoryRpcFallbackUrl ?? config.solanaRpcFallbackUrl ?? "",
+  );
+  const publicHosts = [
+    ...new Set(urls.map(publicRpcHost).filter((host): host is string => host !== null)),
+  ];
+  if (publicHosts.length > 0) {
+    return check(
+      "tx-history-rpc",
+      "warn",
+      `TX_HISTORY_RECONCILE_ENABLED=true uses public RPC host(s) ${publicHosts.join(", ")} (rate limits/no SLA); set TX_HISTORY_RPC_URL to a private endpoint for reliable backfill (manual config change; not auto-fixed)`,
+      { manual: true },
+    );
+  }
+  if (urls.length === 0) {
+    return check(
+      "tx-history-rpc",
+      "warn",
+      "TX_HISTORY_RECONCILE_ENABLED=true but no RPC URL resolved; set SOLANA_RPC_URL or TX_HISTORY_RPC_URL",
+      { manual: true },
+    );
+  }
+  return check("tx-history-rpc", "pass", "TX-history reconcile uses private RPC endpoint(s)");
+}
+
 function checkUnknownConfigKeys(): DoctorCheck {
   try {
     const known = new Set<string>([...KNOWN_CONFIG_KEYS, ...DB_CONFIG_KEYS.map((s) => s.envKey)]);
@@ -680,11 +996,33 @@ function checkUnknownConfigKeys(): DoctorCheck {
       : [];
     const tomlKeys = [...loadConfigTomlValues(getPrismConfigDir()).values.keys()];
     const unknown = findUnknownConfigKeys({ ".env": dotEnvKeys, "config.toml": tomlKeys }, known);
-    if (unknown.length === 0) {
-      return check("config-unknown-keys", "pass", "No unknown config keys in .env/config.toml");
+    const unknownProcessEnv = findUnknownProcessEnvKeys(process.env, known);
+    if (unknown.length === 0 && unknownProcessEnv.length === 0) {
+      return check(
+        "config-unknown-keys",
+        "pass",
+        "No unknown config keys in .env/config.toml/process.env",
+      );
     }
-    const detail = unknown.map((u) => `${u.layer}: ${u.keys.join(", ")}`).join("; ");
-    return check("config-unknown-keys", "warn", `Unknown keys (not read by engine): ${detail}`);
+    const parts = [
+      ...unknown.map((u) => `${u.layer}: ${u.keys.join(", ")}`),
+      ...(unknownProcessEnv.length > 0
+        ? [
+            `process.env: ${unknownProcessEnv
+              .map(
+                (key) =>
+                  `${key}${nearestKnownKey(key) !== undefined ? ` (did you mean ${nearestKnownKey(key)}?)` : ""}`,
+              )
+              .join(", ")}`,
+          ]
+        : []),
+    ];
+    return check(
+      "config-unknown-keys",
+      "warn",
+      `Unknown keys (not read by engine): ${parts.join("; ")} (manual config edit; not auto-fixed)`,
+      { manual: true },
+    );
   } catch (err) {
     return check(
       "config-unknown-keys",
@@ -778,6 +1116,13 @@ async function checkConfig(loaded?: LoadedDoctorConfig): Promise<DoctorCheck[]> 
         marketScanMintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
       }),
       checkConfigWarnings(),
+      checkTxHistoryRpcConfig({
+        txHistoryReconcileEnabled: config.txHistoryReconcileEnabled,
+        txHistoryRpcUrl: config.txHistoryRpcUrl,
+        txHistoryRpcFallbackUrl: config.txHistoryRpcFallbackUrl,
+        solanaRpcUrl: config.solanaRpcUrl,
+        solanaRpcFallbackUrl: config.solanaRpcFallbackUrl,
+      }),
     ];
   } catch (error) {
     return [
@@ -805,6 +1150,9 @@ function collectLocalChecks(fix: boolean, sourceInstall: boolean): DoctorCheck[]
       ? checkFileAccess("database", getPrismDbPath())
       : check("database", "warn", `${getPrismDbPath()} will be created on first run`),
   );
+  checks.push(checkSqliteIntegrity());
+  checks.push(checkStaleLockfile());
+  checks.push(checkFilePermissions({ fix: repair }));
   checks.push(checkMemory());
   checks.push(checkNativeBindings());
   checks.push(checkUnknownConfigKeys());
@@ -957,21 +1305,37 @@ async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
   checks.push(await checkRegistration());
   checks.push(checkTelemetry());
 
-  return {
-    ok: checks.every((item) => item.status !== "fail"),
+  const safeChecks = checks.map((item) => ({ ...item, message: redactSecrets(item.message) }));
+  const report: DoctorReport = {
+    ok: safeChecks.every((item) => item.status !== "fail"),
     version: getCurrentVersion(),
-    checks,
+    checks: safeChecks,
   };
+  if (fix) {
+    return {
+      ...report,
+      fixRequested: true,
+      fixedCount: safeChecks.filter((c) => c.fixed === true).length,
+    };
+  }
+  return report;
 }
 
 function formatCheckLine(item: DoctorCheck): string {
   const label = item.status === "pass" ? "PASS" : item.status === "warn" ? "WARN" : "FAIL";
-  return `${label} ${item.name}: ${item.message}`;
+  const suffix = item.fixed === true ? " [fixed]" : item.manual === true ? " [manual]" : "";
+  return `${label} ${item.name}: ${item.message}${suffix}`;
 }
 
 function printHumanReport(report: DoctorReport): void {
   console.log(`Prism doctor ${report.version}`);
   for (const item of report.checks) console.log(formatCheckLine(item));
+  if (report.fixRequested === true) {
+    console.log(`Auto-fixed: ${report.fixedCount ?? 0} check(s).`);
+    if (report.checks.some((item) => item.manual === true && item.status !== "pass")) {
+      console.log("Manual-only issues above were not auto-fixed (see messages).");
+    }
+  }
   console.log(report.ok ? "Doctor passed." : "Doctor found blocking issues.");
 }
 

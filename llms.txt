@@ -19,19 +19,25 @@
 ## Agent surfaces (harness control: CLI canonical, MCP read+propose)
 
 - Skill (canonical): `skills/prism/SKILL.md` (also linked at `.agents/skills/prism`)
-- CLI proposal queue (canonical write path, always one JSON envelope, exit 0/1 with `code`):
-  - `prism propose` — JSON file (`--file`) or stdin; `--dry-run` validates only; `--id <proposalId>` idempotency key
+- CLI proposal queue (canonical write path, always one JSON envelope with `ok`/`instanceId`/`paperTrading`/`code`/`remediation`, exit 0/1 with `code`):
+  - `prism propose` — JSON file (`--file`) or stdin; `--dry-run` validates only; `--id <proposalId>` idempotency key; `--source-agent <agent>` harness attribution (`t3-code`, `opencode`, `claude-code`, `codex`, `hermes`, `openbot`, `muse`, ...)
   - `prism proposals` — list queue (`--pool`, `--status pending|approved|rejected`)
   - `prism approve <id>...` / `prism reject <id>...` — human boundary (approve refuses stale rows)
   - `prism close <positionId>` — direct on-chain EXIT, bypasses the queue (incident path)
-- MCP (in-tree, harness-spawned): `prism mcp` stdio server (official SDK, DB-backed; works with daemon stopped, no wallet key). Tools: `prism_status`, `prism_positions`, `prism_decisions`, `prism_policy` (read-only), `prism_propose` (write, idempotent `proposalId`), `prism_pending_proposals`. NO approve tool — approval is CLI-only by design.
-- HTTP read API (opt-in, loopback, GET-only): `AGENT_HTTP_PORT` — GET /health (open), /status /positions /decisions /config /agent-policy. No POST endpoints; writes go through the DB queue.
+  - `approved_exists` conflicts return structured `conflict` metadata naming the blocking approved row
+- MCP (in-tree, harness-spawned): `prism mcp` stdio server (official SDK, DB-backed; works with daemon stopped, no wallet key). Read-only tools never mutate SQLite; structured errors return `isError: true` with `{ ok: false, code, error, remediation, instanceId, paperTrading }`. Tools: `prism_status`, `prism_positions`, `prism_decisions` (compact; `limit`, `action`, `poolAddress`), `prism_policy`, `prism_pending_proposals`, `prism_diagnostics`, `prism_health`, `prism_settlements`, `prism_managed_pools` (read-only); `prism_propose` (write, idempotent `proposalId`, `sourceAgent`), `prism_feedback` (sanitized GitHub report/draft; submit only with `submit: true` + authenticated `gh`). NO approve tool — approval is CLI-only by design.
+- HTTP read API (opt-in, loopback, GET-only): `AGENT_HTTP_PORT` — GET /health (heartbeat freshness + DB readability), /status (real SQLite realized PnL), /positions, /decisions, /proposals, /diagnostics, /settlements, /config, /agent-policy. No POST endpoints; writes go through the DB queue.
+- Unified read model: `prism status --json [--offline] [--limit N]`, MCP, HTTP, `prism tui`, and `prism watch` share the same DB-backed projection: `instanceId`, `paperTrading`, active + pending-close positions, `realizedPnlUsd`, `safetyPause`, pending proposals summary, pending settlements count/notional, `lastCycle` health (`timestamp`, `budgetSkipped`, `rpc429s`, `stale`), diagnostics, `netIfClosedUsd`.
+- Feedback/issues: `prism feedback --github --category bug|improvement|profitability|ux|ax --title ... --body ... [--dry-run] [--json]` — strictly sanitized diagnostic bundle (redacts API keys, URL query/userinfo tokens, private keys, wallet addresses, exact USD balances, local usernames/home paths `~`); returns sanitized markdown + pre-filled GitHub URL; submits via `gh issue create` only when `--github` is explicit and `gh` is authenticated.
+- Forensics/drift: `prism forensics --json`, `prism audit-pnl --json`, `prism audit-ledger --json`, `prism doctor --json` (SQLite `PRAGMA quick_check`, stale `dev.lock`, file perms, tx-history public RPC, unknown `PRISM_*`/config typos, ENTRY_SIZE_FLOOR_USD/hot-window conflicts; honest `--fix`).
 - Proposal queue: SQLite `proposals` table (migration v36). Modes `AGENT_PROPOSAL_MODE=autonomous` (default; stored, never applied) | `supervised` (ENTER/REBALANCE need `prism approve`; EXIT free). Kept env: `AGENT_HTTP_PORT`, `AGENT_PROPOSAL_MODE`, `AGENT_PROPOSAL_MAX_QUEUE_SIZE`, `AGENT_PROPOSAL_STALE_MS` (default 1800000), `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT`, `AGENT_PROPOSAL_MIN_CONFIDENCE`, `AGENT_INSTANCE_ID`.
-- CLI JSON conventions: `prism status --json`, `portfolio --json`, `doctor --json`, `update --json`; exit codes 0 ok / 1 failure / 2 update-applied-restart-required
-- TUI: `prism tui` (full-screen OpenTUI/Solid dashboard — same stack as OpenCode's own TUI; interactive terminal required), `prism watch` (any terminal incl. pipes, dependency-free live dashboard), and the OpenCode TUI plugin `packages/opencode-prism/` (`/prism` route + footer pill inside OpenCode)
+- CLI JSON conventions: `prism status --json`, `portfolio --json`, `doctor --json`, `update --json`; `--json` stdout is pure JSON (logger/banners routed to stderr); exit codes 0 ok / 1 failure / 2 update-applied-restart-required
+- TUI: `prism tui` (full-screen OpenTUI/Solid dashboard — same stack as OpenCode's own TUI; interactive terminal required; preserves last good frame + stale badge), `prism watch` (any terminal incl. pipes, dependency-free live dashboard, safety-pause/proposal banners, non-TTY ANSI-free), and the OpenCode TUI plugin `packages/opencode-prism/` (`/prism` route + footer pill inside OpenCode)
+- Operator playbooks (humans + OpenCode/Claude Code/Codex/T3 Code/Hermes/OpenBot/Muse): `skills/prism/references/operator-playbooks.md`
 
 ## Docs
 
+- Operator playbooks: skills/prism/references/operator-playbooks.md
 - Agent harness guide (journeys, proposal safety order, anti-patterns): docs/agent-harness.md
 - Environment variables (human reference; truth is engine/config-service.ts): docs/environment.md
 - CLI reference: docs/cli.md — Install: docs/install.md

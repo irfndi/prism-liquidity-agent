@@ -674,6 +674,8 @@ export interface AgentProposal extends AgentDecision {
   readonly expiresAt: number;
   /** Surface that enqueued the proposal (`prism propose` CLI or `prism mcp`). */
   readonly source: "cli" | "mcp";
+  /** Harness attribution (T3 Code, OpenCode, Claude Code, Hermes, Muse, ...). */
+  readonly sourceAgent?: string;
   readonly originalAction?: ActionType;
   readonly originalConfidence?: number;
   readonly status: "pending" | "approved" | "rejected";

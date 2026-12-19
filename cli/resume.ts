@@ -1,25 +1,19 @@
 import { Command } from "commander";
-import { Effect, Layer } from "effect";
-import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
-import { DbLive } from "../engine/db-service.js";
+import { Effect } from "effect";
+import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import { DbService, type DbApi } from "../engine/services.js";
-import { getPrismDbPath } from "../engine/paths.js";
 import {
   REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY,
   trailingRealizedPnlSumUsd,
 } from "../engine/pnl-halt.js";
 import { resolveEffectivePubkey } from "./wallet.js";
+import { buildCliDbConfigLayer, resolveCliDbPath } from "./runtime.js";
 
 class ResumeCommandError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ResumeCommandError";
   }
-}
-
-function buildProgram(): Layer.Layer<DbService | ConfigService, Error, never> {
-  const dbLayer = DbLive(process.env.SQLITE_DB_PATH ?? getPrismDbPath());
-  return Layer.merge(dbLayer, ConfigLive);
 }
 
 function effectiveWalletPubkey(): string | null {
@@ -127,7 +121,7 @@ unchanged (safety pause only).`,
           }
 
           yield* resolveSafetyPause(db, config, walletPubkey);
-        }).pipe(Effect.provide(buildProgram())),
+        }).pipe(Effect.provide(buildCliDbConfigLayer(resolveCliDbPath()))),
       );
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);

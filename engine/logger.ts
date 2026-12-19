@@ -383,6 +383,38 @@ function serializeEntry(entry: LogEntry): string {
   }
 }
 
+let forceConsoleToStderr = false;
+
+/**
+ * Route logger console echoes to stderr. CLI commands that emit a pure JSON
+ * document on stdout call this whenever `--json` is passed, so info/debug
+ * lines can never corrupt machine-readable output (audit-trail writes are
+ * unchanged).
+ */
+export function setLoggerConsoleTarget(target: "stdout" | "stderr"): void {
+  forceConsoleToStderr = target === "stderr";
+}
+
+export function isLoggerConsoleOnStderr(): boolean {
+  return forceConsoleToStderr;
+}
+
+function echoConsoleLine(level: LogLevel, line: string, data?: LoggableData): void {
+  if (level === "error") {
+    console.error(line, data ?? "");
+    return;
+  }
+  if (level === "warn") {
+    console.warn(line, data ?? "");
+    return;
+  }
+  if (forceConsoleToStderr) {
+    console.error(line, data ?? "");
+    return;
+  }
+  console.log(line, data ?? "");
+}
+
 function echoLogLine(level: LogLevel, line: string, data?: LoggableData): void {
   // AX-PERF: debug lines are audit-file-only when stdout is not a TTY.
   // Piped contexts (engine.log redirect, systemd, agent capture, tests)
@@ -391,13 +423,7 @@ function echoLogLine(level: LogLevel, line: string, data?: LoggableData): void {
   // still records every level; info/warn/error always echo.
   if (level !== "debug" || IS_TTY) {
     try {
-      if (level === "error") {
-        console.error(line, data ?? "");
-      } else if (level === "warn") {
-        console.warn(line, data ?? "");
-      } else {
-        console.log(line, data ?? "");
-      }
+      echoConsoleLine(level, line, data);
     } catch {
       // Console echoing is display-only; never let a closed/patched stream break emit.
     }

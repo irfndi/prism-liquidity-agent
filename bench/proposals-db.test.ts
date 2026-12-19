@@ -36,10 +36,13 @@ async function withDb<A>(f: (db: DbApi) => Effect.Effect<A, Error>): Promise<A> 
 }
 
 describe("DbService proposals queue", () => {
-  it("enqueues and lists back pending proposals", async () => {
+  it("enqueues and lists back pending proposals with sourceAgent attribution", async () => {
     const listed = await withDb((db) =>
       Effect.gen(function* () {
-        const result = yield* db.insertProposal(makeProposal("p-1"), 50);
+        const result = yield* db.insertProposal(
+          makeProposal("p-1", "pool1", { sourceAgent: "t3-code" }),
+          50,
+        );
         expect(result).toEqual({ status: "enqueued" });
         return yield* db.listProposals({ statuses: ["pending"] });
       }),
@@ -47,6 +50,7 @@ describe("DbService proposals queue", () => {
     expect(listed).toHaveLength(1);
     expect(listed[0]?.proposalId).toBe("p-1");
     expect(listed[0]?.positionSizeUsd).toBe(100);
+    expect(listed[0]?.sourceAgent).toBe("t3-code");
   });
 
   it("replaces an older pending proposal for the same pool", async () => {
@@ -86,8 +90,24 @@ describe("DbService proposals queue", () => {
       Effect.gen(function* () {
         yield* db.insertProposal(makeProposal("p-1", "pool1"), 50);
         expect(yield* db.setProposalStatus("p-1", "approved")).toBe(true);
-        const result = yield* db.insertProposal(makeProposal("p-2", "pool1"), 50);
-        expect(result).toEqual({ status: "rejected", reason: "approved_exists" });
+        const result = yield* db.insertProposal(
+          makeProposal("p-2", "pool1", { sourceAgent: "opencode" }),
+          50,
+        );
+        expect(result).toMatchObject({
+          status: "rejected",
+          reason: "approved_exists",
+          conflict: {
+            poolAddress: "pool1",
+            existingProposalId: "p-1",
+            existingStatus: "approved",
+            existingSource: "cli",
+            existingSourceAgent: null,
+            existingAction: "ENTER",
+            requestedSource: "cli",
+            requestedSourceAgent: "opencode",
+          },
+        });
         const stored = yield* db.getProposal("p-1");
         expect(stored?.status).toBe("approved");
       }),
