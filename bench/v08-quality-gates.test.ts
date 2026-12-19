@@ -55,6 +55,7 @@ import { isMajorPair } from "../engine/market-gate.js";
 
 const MEME_MINT = "MemeMint1111111111111111111111111111111111111";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const TOKEN2_MINT = "TokenTwoMint1111111111111111111111111111111";
 
 function bins(activeBinId: number, existingUsd: number, halfWidth = 20): ValuedBinUsd[] {
   return Array.from({ length: halfWidth * 2 + 1 }, (_, index) => ({
@@ -417,6 +418,12 @@ describe("holder-cluster gate", () => {
     return { ...baseRugCheckReport(), ...overrides };
   }
 
+  /** The mint a RugCheck fetch targets (the helper accepts string | URL | Request). */
+  function fetchedMint(input: string | URL | Request): string {
+    const url = input instanceof Request ? input.url : input.toString();
+    return url.includes(TOKEN2_MINT) ? TOKEN2_MINT : MEME_MINT;
+  }
+
   it("skips major pairs without any fetch", async () => {
     let fetched = 0;
     const gate = await evaluateHolderClusterGate({
@@ -509,6 +516,106 @@ describe("holder-cluster gate", () => {
     });
     expect(gate.blocked).toBe(true);
     expect(gate.verdict?.blockers.some((b) => b.includes("strict lane"))).toBe(true);
+  });
+
+  it("screens exactly the non-major leg when the partner leg is a major", async () => {
+    const fetched: string[] = [];
+    const gate = await evaluateHolderClusterGate({
+      config: clusterConfig,
+      pool,
+      stablecoinMints: stablecoins,
+      ticketUsd: 200,
+      fetchImpl: async (input) => {
+        fetched.push(fetchedMint(input));
+        return Response.json(report());
+      },
+    });
+    expect(gate.blocked).toBe(false);
+    expect(fetched).toEqual([MEME_MINT]);
+    expect(gate.legs.map((leg) => leg.mint)).toEqual([MEME_MINT]);
+  });
+
+  it("screens BOTH non-major legs and blocks when only the second leg is rugged", async () => {
+    const twoLegPool = {
+      ...pool,
+      tokenX: MEME_MINT,
+      tokenY: TOKEN2_MINT,
+      tokenXSymbol: "MEME",
+      tokenYSymbol: "TWO",
+    };
+    const fetched: string[] = [];
+    const gate = await evaluateHolderClusterGate({
+      config: clusterConfig,
+      pool: twoLegPool,
+      stablecoinMints: stablecoins,
+      ticketUsd: 200,
+      fetchImpl: async (input) => {
+        const seen = fetchedMint(input);
+        fetched.push(seen);
+        return Response.json(report({ mint: seen, rugged: seen === TOKEN2_MINT }));
+      },
+    });
+    // Token X passes, token Y is rugged: the pool must still be rejected.
+    expect(fetched).toHaveLength(2);
+    expect(gate.legs.map((leg) => leg.mint)).toEqual([MEME_MINT, TOKEN2_MINT]);
+    expect(gate.legs[0]?.verdict.blockEnter).toBe(false);
+    expect(gate.blocked).toBe(true);
+    expect(gate.screenedMint).toBe(TOKEN2_MINT);
+    expect(gate.verdict?.blockers).toContain("rugged");
+    expect(gate.reason).toContain(TOKEN2_MINT);
+  });
+
+  it("admits a two-non-major pool only when every leg passes", async () => {
+    const twoLegPool = {
+      ...pool,
+      tokenX: MEME_MINT,
+      tokenY: TOKEN2_MINT,
+      tokenXSymbol: "MEME",
+      tokenYSymbol: "TWO",
+    };
+    const fetched: string[] = [];
+    const gate = await evaluateHolderClusterGate({
+      config: clusterConfig,
+      pool: twoLegPool,
+      stablecoinMints: stablecoins,
+      ticketUsd: 200,
+      fetchImpl: async (input) => {
+        const seen = fetchedMint(input);
+        fetched.push(seen);
+        return Response.json(report({ mint: seen }));
+      },
+    });
+    expect(fetched).toEqual([MEME_MINT, TOKEN2_MINT]);
+    expect(gate.blocked).toBe(false);
+    expect(gate.legs).toHaveLength(2);
+    expect(gate.verdict?.blockEnter).toBe(false);
+    expect(gate.reason).toContain(MEME_MINT);
+    expect(gate.reason).toContain(TOKEN2_MINT);
+  });
+
+  it("keeps fail-open unknown handling per leg outside strict lanes", async () => {
+    const twoLegPool = {
+      ...pool,
+      tokenX: MEME_MINT,
+      tokenY: TOKEN2_MINT,
+      tokenXSymbol: "MEME",
+      tokenYSymbol: "TWO",
+    };
+    const gate = await evaluateHolderClusterGate({
+      config: clusterConfig,
+      pool: twoLegPool,
+      stablecoinMints: stablecoins,
+      ticketUsd: 200,
+      fetchImpl: async (input) => {
+        if (fetchedMint(input) === TOKEN2_MINT) throw new Error("rugcheck down");
+        return Response.json(report({ mint: MEME_MINT }));
+      },
+    });
+    // One leg's outage must not block outside strict lanes, and must not stop
+    // the healthy leg's verdict from being evaluated.
+    expect(gate.blocked).toBe(false);
+    expect(gate.legs).toHaveLength(2);
+    expect(gate.legs[1]?.verdict.unknownSignals.length).toBeGreaterThan(0);
   });
 });
 

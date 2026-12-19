@@ -17,14 +17,17 @@ import {
  * `engine/rugcheck-service.ts` into the safety pipeline, after the
  * blacklist/freeze gates).
  *
- * The screen reads ONE RugCheck report for the pool's non-major leg (an hour
- * TTL cache keeps a scan loop from hammering the public API) and turns its
- * distribution facts into one opt-in verdict. Major pairs (SOL/stables on both
- * legs) skip entirely: their holder distribution carries no rug signal.
+ * The screen reads one RugCheck report per NON-MAJOR leg — BOTH legs when
+ * neither is major, because a paired memecoin can be the rugged or clustered
+ * one even when its partner passes (an hour TTL cache per mint keeps a scan
+ * loop from hammering the public API). Every leg's distribution facts become
+ * its own opt-in verdict, and the pool is blocked when ANY screened leg blocks.
+ * Major pairs (SOL/stables on both legs) skip entirely: their holder
+ * distribution carries no rug signal.
  *
- * Fail-open by default: a RugCheck outage leaves the decision unchanged, and
- * only lanes the operator lists as `strict` treat unknown facts as unsafe.
- * ENTER-only by contract — EXIT never consults it.
+ * Fail-open by default: a RugCheck outage leaves that leg unknown and the
+ * decision unchanged, and only lanes the operator lists as `strict` treat
+ * unknown facts as unsafe. ENTER-only by contract — EXIT never consults it.
  *
  * The ticket used for the materiality test is the configured MAX entry size
  * (a conservative upper bound: a smaller ticket can only be less material).
@@ -84,16 +87,24 @@ export interface HolderClusterGateInput {
   readonly lane?: string | undefined;
   readonly rugcheckBaseUrl?: string | undefined;
   readonly fetchImpl?: FetchLike | undefined;
-  /** Pre-fetched report (tests / callers that already hold one). */
-  readonly report?: RugCheckReport | null | undefined;
-  readonly reportProvided?: boolean | undefined;
+}
+
+/** One screened non-major leg: its mint, display label, and verdict. */
+export interface HolderClusterLegResult {
+  readonly mint: string;
+  readonly label: string;
+  readonly verdict: HolderClusterVerdict;
 }
 
 export interface HolderClusterGateResult {
   readonly blocked: boolean;
   readonly reason: string;
+  /** The blocking leg's mint (first screened leg when nothing blocks). */
   readonly screenedMint: string | null;
+  /** The blocking leg's verdict (first screened leg when nothing blocks). */
   readonly verdict: HolderClusterVerdict | null;
+  /** Every screened non-major leg, in pool order. */
+  readonly legs: ReadonlyArray<HolderClusterLegResult>;
 }
 
 /** Resolve operator knobs to the concrete kernel verdict config. */
@@ -109,25 +120,25 @@ export function holderClusterVerdictConfig(config: HolderClusterGateConfig): Hol
   };
 }
 
-/** The non-major leg RugCheck should screen (null when both legs are major). */
-export function holderClusterScreenedMint(
+/** The non-major legs RugCheck should screen (empty when both legs are major). */
+export function holderClusterScreenedMints(
   pool: Pick<HolderClusterPoolFacts, "tokenX" | "tokenY">,
   stablecoinMints: ReadonlySet<string>,
-): string | null {
-  if (!isStableOrSol(pool.tokenX, stablecoinMints)) return pool.tokenX;
-  if (!isStableOrSol(pool.tokenY, stablecoinMints)) return pool.tokenY;
-  return null;
+): ReadonlyArray<string> {
+  const mints: string[] = [];
+  if (!isStableOrSol(pool.tokenX, stablecoinMints)) mints.push(pool.tokenX);
+  if (!isStableOrSol(pool.tokenY, stablecoinMints)) mints.push(pool.tokenY);
+  return mints;
 }
 
 function pass(reason: string, screenedMint: string | null): HolderClusterGateResult {
-  return { blocked: false, reason, screenedMint, verdict: null };
+  return { blocked: false, reason, screenedMint, verdict: null, legs: [] };
 }
 
 function fetchReport(
   input: HolderClusterGateInput,
   screenedMint: string,
 ): Promise<RugCheckReport | null> {
-  if (input.reportProvided === true) return Promise.resolve(input.report ?? null);
   const baseUrl = input.rugcheckBaseUrl ?? "";
   return getCachedRugCheckReport(screenedMint, {
     baseUrl,
@@ -141,10 +152,32 @@ function screenedLabel(input: HolderClusterGateInput, screenedMint: string): str
   return `${symbol ?? screenedMint} (${screenedMint})`;
 }
 
+function legReason(leg: HolderClusterLegResult): string {
+  return `[holder-cluster] ${leg.label}: ${leg.verdict.reason}`;
+}
+
 /**
- * Evaluate the opt-in holder-cluster screen. Runs the RugCheck lookup only
- * when the gate is enabled AND the pair has a non-major leg; any transport
- * failure yields the unknown report (fail open unless a strict lane).
+ * Combine per-leg verdicts: the pool is blocked when ANY screened leg blocks,
+ * and the reason names only the blocking legs. With no blocker the first leg
+ * (pool order) is reported so single-leg callers keep their old shape.
+ */
+function gateResult(legs: ReadonlyArray<HolderClusterLegResult>): HolderClusterGateResult {
+  const blocking = legs.filter((leg) => leg.verdict.blockEnter);
+  const focus = blocking[0] ?? legs[0];
+  return {
+    blocked: blocking.length > 0,
+    reason: (blocking.length > 0 ? blocking : legs).map(legReason).join("; "),
+    screenedMint: focus?.mint ?? null,
+    verdict: focus?.verdict ?? null,
+    legs,
+  };
+}
+
+/**
+ * Evaluate the opt-in holder-cluster screen. Runs one RugCheck lookup per
+ * non-major leg (both when neither leg is major) and blocks when any leg
+ * fails; any transport failure yields that leg's unknown report (fail open
+ * unless a strict lane).
  */
 export async function evaluateHolderClusterGate(
   input: HolderClusterGateInput,
@@ -153,24 +186,26 @@ export async function evaluateHolderClusterGate(
   if (isMajorPair(input.pool.tokenX, input.pool.tokenY, input.stablecoinMints)) {
     return pass("major pair", null);
   }
-  const screenedMint = holderClusterScreenedMint(input.pool, input.stablecoinMints);
-  if (screenedMint === null) return pass("major pair", null);
-  const report = await fetchReport(input, screenedMint);
-  const verdict = holderClusterVerdict(
-    report,
-    {
-      mcapUsd: null,
-      ticketUsd: input.ticketUsd,
-      poolTvlUsd: input.pool.tvlUsd,
-      isMajorPair: false,
-      lane: input.lane,
-    },
-    holderClusterVerdictConfig(input.config),
-  );
-  return {
-    blocked: verdict.blockEnter,
-    reason: `[holder-cluster] ${screenedLabel(input, screenedMint)}: ${verdict.reason}`,
-    screenedMint,
-    verdict,
-  };
+  const screenedMints = holderClusterScreenedMints(input.pool, input.stablecoinMints);
+  if (screenedMints.length === 0) return pass("major pair", null);
+  const legs: HolderClusterLegResult[] = [];
+  for (const screenedMint of screenedMints) {
+    const report = await fetchReport(input, screenedMint);
+    legs.push({
+      mint: screenedMint,
+      label: screenedLabel(input, screenedMint),
+      verdict: holderClusterVerdict(
+        report,
+        {
+          mcapUsd: null,
+          ticketUsd: input.ticketUsd,
+          poolTvlUsd: input.pool.tvlUsd,
+          isMajorPair: false,
+          lane: input.lane,
+        },
+        holderClusterVerdictConfig(input.config),
+      ),
+    });
+  }
+  return gateResult(legs);
 }

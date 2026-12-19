@@ -274,6 +274,95 @@ describe("portfolio history charts", () => {
   });
 });
 
+describe("report aggregates over the full closed ledger", () => {
+  const BULK_POOL = "PoolV08ReportBulk111111111111111111111111111";
+  const CLOSES = 240;
+  const STEP_MS = 3 * 60 * 60 * 1000;
+
+  function closedAtOf(index: number): number {
+    return NOW - (index + 1) * STEP_MS;
+  }
+
+  /** Newest-first index: the OLDEST 40 closes carry the large PnL. */
+  function pnlOf(index: number): number {
+    return index >= CLOSES - 40 ? 100 : 1;
+  }
+
+  async function seedBulkLedger(): Promise<ReportAnalytics> {
+    const layer = DbLive(":memory:");
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      for (let index = 0; index < CLOSES; index += 1) {
+        const closedAt = closedAtOf(index);
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: BULK_POOL,
+            positionId: `bulk-${index}`,
+            positionPubKey: `bulk-${index}`,
+            depositedUsd: 10,
+            currentValueUsd: 10,
+            entryPriceUsd: 150,
+            timestamp: closedAt - 2 * 60 * 60 * 1000,
+            entrySolPriceUsd: 100,
+            realizedPnlUsd: pnlOf(index),
+            closedAt,
+          }),
+        );
+      }
+      return yield* buildReportAnalytics({ db, nowMs: NOW });
+    });
+    return Effect.runPromise(Effect.provide(effect, layer));
+  }
+
+  it("keeps every close in capital-time and the daily charts past 200 rows", async () => {
+    const report = await seedBulkLedger();
+    // 40 oldest × $100 + 200 newest × $1. A 200-row newest-first window would
+    // report $200 and 166.67 capital-days from only a subset of the ledger.
+    expect(report.capitalTime.totalPnlUsd).toBeCloseTo(4_200);
+    expect(report.capitalTime.capitalDays).toBeCloseTo(200, 6);
+    // 240 closes every 3h span 30 days: five Monday-first ISO weeks, starting
+    // with the week of the OLDEST close. A truncated set starts a week later.
+    const heatmapWeeks = report.charts.dailyHeatmap.split("\n");
+    expect(heatmapWeeks).toHaveLength(5);
+    expect(heatmapWeeks[0]).toContain("2026-11-16");
+    expect(report.charts.pnlSparkline.length).toBeGreaterThan(0);
+    // No snapshots were seeded, so markouts must stay unknown, not fabricated.
+    expect(report.markouts.entryRows).toBe(0);
+    expect(report.markouts.exitRows).toBe(0);
+  }, 30_000);
+
+  it("never measures a markout from a reference older than the snapshot lookback", async () => {
+    const layer = DbLive(":memory:");
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: BULK_POOL,
+          positionId: "stale-reference",
+          positionPubKey: "stale-reference",
+          depositedUsd: 100,
+          currentValueUsd: 100,
+          entryPriceUsd: 150,
+          timestamp: NOW - 10 * 24 * 3_600_000,
+          closedAt: NOW - 9 * 24 * 3_600_000,
+          realizedPnlUsd: 3,
+        }),
+      );
+      // The only snapshot is inside the lookback window, days after both the
+      // entry and the close: measuring from it would report a +100% "15m"
+      // markout for a reference no stored print describes.
+      yield* db.saveSnapshot(snapshot(NOW - 2 * 24 * 3_600_000, 300, BULK_POOL));
+      return yield* buildReportAnalytics({ db, nowMs: NOW });
+    });
+    const report = await Effect.runPromise(Effect.provide(effect, layer));
+    expect(report.markouts.entryRows).toBe(0);
+    expect(report.markouts.exitRows).toBe(0);
+    expect(report.markouts.entryCohorts).toEqual([]);
+    // The close itself still counts in the aggregate blocks.
+    expect(report.capitalTime.totalPnlUsd).toBeCloseTo(3);
+  });
+});
+
 interface ReportJson {
   readonly generatedAtMs?: number;
   readonly markouts?: { readonly entryCohorts?: ReadonlyArray<unknown> };

@@ -38,12 +38,17 @@ import {
  *   anchored to the close-time price observation (never the entry price); a
  *   horizon with no snapshot at/after the target time — or a close with no
  *   observation near `closedAt` — is UNKNOWN, never interpolated. Markout
- *   rows are built from CLOSED ledger rows (the PnL the report attributes).
+ *   rows are built from CLOSED ledger rows (the PnL the report attributes),
+ *   restricted to references inside the snapshot lookback window: a reference
+ *   older than every stored snapshot has no print that describes it, so it
+ *   would otherwise be "measured" against a much later price.
  * - capital-time: time-weighted deployed capital and return per capital-day
- *   from CLOSED ledger rows (realized PnL only — unpriced rows are excluded,
- *   so a partial history understates rather than fabricates).
- * - charts: ASCII sparkline/heatmap for daily realized PnL plus a price-range
- *   bar per open position (entry `E` vs current `C`).
+ *   from the FULL closed ledger (realized PnL only — unpriced rows are
+ *   excluded, so a partial history understates rather than fabricates). No
+ *   row cap: older closes are real capital-time and must stay in the aggregate.
+ * - charts: ASCII sparkline/heatmap for daily realized PnL over the full
+ *   closed ledger, plus a price-range bar per open position (entry `E` vs
+ *   current `C`).
  *
  * Meteora Data API history is GROSS LP PnL (`provenance:
  * "meteora-datapi-gross"`) and is reported as a separate block that never
@@ -51,8 +56,14 @@ import {
  * the CLI/MCP surfaces never fail on a long-idle DB.
  */
 
-/** Bounded reads: analytics is a report, not an unbounded table scan. */
-export const REPORT_MAX_CLOSED_POSITIONS = 200;
+/**
+ * Bounded reads for the data structures that are genuinely unbounded per
+ * report: open positions (a working set), the number of pools whose snapshots
+ * are read, and snapshot rows per pool. The CLOSED ledger itself is read in
+ * full — `getClosedPositions` returns every closed row regardless, so slicing
+ * it after the fact only dropped older closes from the aggregates (making
+ * capital-time and the daily PnL charts describe a subset of the ledger).
+ */
 export const REPORT_MAX_OPEN_POSITIONS = 100;
 export const REPORT_MAX_SNAPSHOT_POOLS = 40;
 export const REPORT_SNAPSHOT_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -140,6 +151,15 @@ function observationsOf(
     .sort((left, right) => left.atMs - right.atMs);
 }
 
+/** Price observations per pool, built once: a long ledger reuses each array. */
+function observationIndex(
+  index: SnapshotIndex,
+): ReadonlyMap<string, ReadonlyArray<PriceObservation>> {
+  const byPool = new Map<string, ReadonlyArray<PriceObservation>>();
+  for (const [pool, snapshots] of index.byPool) byPool.set(pool, observationsOf(snapshots));
+  return byPool;
+}
+
 /**
  * Exit-price observation for a close: the last snapshot at or before
  * `closedAtMs`, else the first one after it, and only while it sits inside
@@ -185,39 +205,66 @@ function exitReference(
   return { atMs: closedAtMs, price: closePrice.price };
 }
 
+/** Reference time for a markout side, before the price is resolved. */
+function referenceTimeOf(position: PositionRecord, side: "entry" | "exit"): number | null {
+  return side === "entry" ? position.timestamp : (position.closedAt ?? position.paperExitedAt);
+}
+
+/**
+ * Snapshot lookback guard. A reference outside the window has no stored print
+ * describing it: measuring from the first in-window observation would report a
+ * days-later move as a 15m markout, so the row stays UNKNOWN instead.
+ */
+function insideSnapshotWindow(referenceMs: number | null, windowStartMs: number): boolean {
+  return referenceMs != null && Number.isFinite(referenceMs) && referenceMs >= windowStartMs;
+}
+
+function markoutRowFor(
+  position: PositionRecord,
+  observations: ReadonlyArray<PriceObservation>,
+  side: "entry" | "exit",
+  windowStartMs: number,
+): MarkoutRow | null {
+  const referenceMs = referenceTimeOf(position, side);
+  if (!insideSnapshotWindow(referenceMs, windowStartMs)) return null;
+  const reference =
+    side === "entry" ? entryReference(position) : exitReference(position, observations);
+  if (reference === null) return null;
+  return {
+    cohort: cohortOf(position.positionMode),
+    atMs: reference.atMs,
+    price: reference.price,
+    side,
+    observations,
+  };
+}
+
 function markoutRowsFor(
   positions: ReadonlyArray<PositionRecord>,
-  index: SnapshotIndex,
+  observationsByPool: ReadonlyMap<string, ReadonlyArray<PriceObservation>>,
   side: "entry" | "exit",
+  windowStartMs: number,
 ): MarkoutRow[] {
   const rows: MarkoutRow[] = [];
   for (const position of positions) {
-    const observations = observationsOf(index.byPool.get(position.poolAddress));
-    if (observations.length === 0) continue;
-    const reference =
-      side === "entry" ? entryReference(position) : exitReference(position, observations);
-    if (reference === null) continue;
-    rows.push({
-      cohort: cohortOf(position.positionMode),
-      atMs: reference.atMs,
-      price: reference.price,
-      side,
-      observations,
-    });
+    const observations = observationsByPool.get(position.poolAddress);
+    if (observations === undefined || observations.length === 0) continue;
+    const row = markoutRowFor(position, observations, side, windowStartMs);
+    if (row !== null) rows.push(row);
   }
   return rows;
 }
 
 function readClosedPositions(db: DbApi): Effect.Effect<ReadonlyArray<PositionRecord>, never> {
   return db.getClosedPositions().pipe(
+    // Newest-first only orders the snapshot pool priority; the set itself is
+    // kept whole so every aggregate sees the same trade population.
     Effect.map((rows) =>
-      [...rows]
-        .sort((left, right) => {
-          const leftAt = left.closedAt ?? left.paperExitedAt ?? 0;
-          const rightAt = right.closedAt ?? right.paperExitedAt ?? 0;
-          return rightAt - leftAt;
-        })
-        .slice(0, REPORT_MAX_CLOSED_POSITIONS),
+      [...rows].sort((left, right) => {
+        const leftAt = left.closedAt ?? left.paperExitedAt ?? 0;
+        const rightAt = right.closedAt ?? right.paperExitedAt ?? 0;
+        return rightAt - leftAt;
+      }),
     ),
     Effect.catch(() => Effect.succeed<ReadonlyArray<PositionRecord>>([])),
   );
@@ -379,12 +426,14 @@ export function buildReportAnalytics(
     const nowMs = input.nowMs ?? Date.now();
     const closed = yield* readClosedPositions(input.db);
     const open = yield* readOpenPositions(input.db);
+    const windowStartMs = nowMs - REPORT_SNAPSHOT_LOOKBACK_MS;
     const pools = [
       ...new Set([...closed.map((p) => p.poolAddress), ...open.map((p) => p.poolAddress)]),
     ].slice(0, REPORT_MAX_SNAPSHOT_POOLS);
-    const index = yield* readSnapshots(input.db, pools, nowMs - REPORT_SNAPSHOT_LOOKBACK_MS, nowMs);
-    const entryRows = markoutRowsFor(closed, index, "entry");
-    const exitRows = markoutRowsFor(closed, index, "exit");
+    const index = yield* readSnapshots(input.db, pools, windowStartMs, nowMs);
+    const observations = observationIndex(index);
+    const entryRows = markoutRowsFor(closed, observations, "entry", windowStartMs);
+    const exitRows = markoutRowsFor(closed, observations, "exit", windowStartMs);
     const daily = dailyPnlRows(closed, 30, nowMs);
     const meteoraHistory = yield* readMeteoraHistory(
       input.walletAddress,

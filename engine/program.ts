@@ -15521,7 +15521,6 @@ export const program = Effect.gen(function* () {
         ticketUsd: config.maxEntrySizeUsd ?? 500,
         lane,
         rugcheckBaseUrl,
-        reportProvided: false,
       }),
     ).pipe(
       Effect.catch(() => Effect.succeed(null)),
