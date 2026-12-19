@@ -12,18 +12,20 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   ComputeBudgetProgram,
   Keypair,
+  PACKET_DATA_SIZE,
   TransactionInstruction,
   TransactionMessage,
+  VersionedTransaction,
 } from "@solana/web3.js";
 import type { JsonValue } from "../engine/types.js";
 import {
   cappedPriorityFeeMicroLamports,
   clearDynamicPriorityFeeCache,
-  DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
   decodeSetComputeUnitLimitData,
   dynamicPriorityFeeCacheSize,
   estimateDynamicPriorityFeeMicroLamports,
   MAX_TRANSACTION_COMPUTE_UNITS,
+  nextDynamicPriorityFeeRaw,
   prioritizationFeePercentile,
   resolveComputeUnitLimit,
   resolveComputeUnitLimitFromMessage,
@@ -32,9 +34,19 @@ import {
   resolveLastComputeUnitLimitFromMessage,
   scanComputeUnitLimits,
   scanMessageComputeUnitLimits,
+  selectedPriorityFeeInstruction,
   type PriorityFeeRpcFetcher,
   type PriorityFeeRpcRequest,
+  type PriorityFeeSelection,
+  JITO_DONTFRONT_PUBKEY,
 } from "../engine/tx-priority.js";
+import {
+  OutboundGuardError,
+  applyVersionedTransactionGuards,
+} from "../engine/compiled-tx-guards.js";
+
+/** Mirrors the module-private DEFAULT_MAX_PRIORITY_FEE_LAMPORTS. */
+const FEE_CEILING_LAMPORTS = 100_000;
 
 function limitIx(units: number): TransactionInstruction {
   return ComputeBudgetProgram.setComputeUnitLimit({ units });
@@ -62,13 +74,13 @@ describe("compute-unit limit scan (conservative max + diagnostic last)", () => {
       cappedPriorityFeeMicroLamports({
         computeUnitLimit: resolveComputeUnitLimit(instructions),
         microLamports: 10_000_000,
-        maxFeeLamports: DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
+        maxFeeLamports: FEE_CEILING_LAMPORTS,
       }),
     );
     // 1_000_000 CU at 100k lamports caps at 100_000 micro-lamports/CU. Pricing
     // the smaller 350k limit would allow 285_714 and break the lamport ceiling.
     expect(price).toBe(100_000);
-    expect((1_000_000 * price) / 1_000_000).toBeLessThanOrEqual(DEFAULT_MAX_PRIORITY_FEE_LAMPORTS);
+    expect((1_000_000 * price) / 1_000_000).toBeLessThanOrEqual(FEE_CEILING_LAMPORTS);
     // The smallest-limit read priced 350k and allowed 285_714/CU: 2.857× the
     // correct cap price, i.e. fees up to ~2.857× the configured ceiling.
     const stalePrice = 285_714;
@@ -385,5 +397,175 @@ describe("dynamic priority-fee estimator", () => {
     expect(method).toBe("getRecentPrioritizationFees");
     expect(estimate.source).toBe("percentile");
     expect(estimate.microLamports).toBe(500);
+  });
+});
+
+describe("dynamic fee cache transitions and application", () => {
+  it("retires the cached estimate on failure or static fallback", () => {
+    expect(nextDynamicPriorityFeeRaw(null)).toBeNull();
+    expect(nextDynamicPriorityFeeRaw(undefined)).toBeNull();
+    expect(
+      nextDynamicPriorityFeeRaw({ source: "static-fallback", rawMicroLamports: 25_000 }),
+    ).toBeNull();
+    expect(nextDynamicPriorityFeeRaw({ source: "percentile", rawMicroLamports: 325 })).toBe(325);
+    // A valid ZERO estimate is a real "pay nothing" print, not a missing one.
+    expect(nextDynamicPriorityFeeRaw({ source: "helius", rawMicroLamports: 0 })).toBe(0);
+    expect(
+      nextDynamicPriorityFeeRaw({ source: "percentile", rawMicroLamports: Number.NaN }),
+    ).toBeNull();
+  });
+
+  const selection = (overrides: Partial<PriorityFeeSelection> = {}): PriorityFeeSelection => ({
+    dynamicMicroLamports: null,
+    microLamports: 0,
+    exitMicroLamports: 0,
+    maxFeeLamports: FEE_CEILING_LAMPORTS,
+    ...overrides,
+  });
+
+  function decodedPrice(data: Uint8Array): number {
+    expect(data[0]).toBe(3);
+    return (
+      ((data[1] ?? 0) | ((data[2] ?? 0) << 8) | ((data[3] ?? 0) << 16) | ((data[4] ?? 0) << 24)) >>>
+      0
+    );
+  }
+
+  it("selects the dynamic price even when both static prices are zero", () => {
+    const instruction = selectedPriorityFeeInstruction(
+      MAX_TRANSACTION_COMPUTE_UNITS,
+      selection({ dynamicMicroLamports: 5_000 }),
+    );
+    expect(instruction).toBeDefined();
+    expect(decodedPrice(instruction!.data)).toBe(5_000);
+  });
+
+  it("keeps the exit-specific static price for closes and adds nothing for the static zero", () => {
+    const exit = selectedPriorityFeeInstruction(
+      200_000,
+      selection({ microLamports: 1_000, exitMicroLamports: 4_000, isExit: true }),
+    );
+    expect(decodedPrice(exit!.data)).toBe(4_000);
+    expect(selectedPriorityFeeInstruction(200_000, selection())).toBeUndefined();
+    // A valid dynamic ZERO is an explicit zero-price decision: consumers replace
+    // any transaction-supplied price with it, so a stale nonzero price cannot
+    // stay active when the estimate says "pay nothing".
+    const dynamicZero = selectedPriorityFeeInstruction(
+      200_000,
+      selection({ dynamicMicroLamports: 0, microLamports: 9_000 }),
+    );
+    expect(dynamicZero).toBeDefined();
+    expect(dynamicZero!.programId.equals(ComputeBudgetProgram.programId)).toBe(true);
+    expect(decodedPrice(dynamicZero!.data)).toBe(0);
+  });
+
+  it("applies the dynamic estimate to a compiled versioned transaction", () => {
+    // Regression: the compiled path used the static-only price and returned
+    // early when both statics were zero, so a cached estimate never reached
+    // versioned Jupiter swaps.
+    const message = v0Message([limitIx(400_000)]);
+    const tx = new VersionedTransaction(message);
+    const guarded = applyVersionedTransactionGuards(tx, false, false, {
+      outboundGuardsEnabled: true,
+      jitoDontFrontEnabled: false,
+      priorityFee: selection({ dynamicMicroLamports: 5_000 }),
+    });
+    expect(guarded).not.toBe(tx);
+    const fee = guarded.message.compiledInstructions.find(
+      (instruction) =>
+        guarded.message.staticAccountKeys[instruction.programIdIndex]?.equals(
+          ComputeBudgetProgram.programId,
+        ) === true && instruction.data[0] === 3,
+    );
+    expect(fee).toBeDefined();
+    expect(decodedPrice(fee!.data)).toBe(5_000);
+  });
+
+  it("leaves a versioned transaction untouched when no fee is warranted", () => {
+    const tx = new VersionedTransaction(v0Message([limitIx(400_000)]));
+    const guarded = applyVersionedTransactionGuards(tx, false, false, {
+      outboundGuardsEnabled: true,
+      jitoDontFrontEnabled: false,
+      priorityFee: selection(),
+    });
+    expect(guarded).toBe(tx);
+  });
+});
+
+describe("compiled outbound guards fail closed on the Jito marker", () => {
+  const fee = (): PriorityFeeSelection => ({
+    dynamicMicroLamports: 5_000,
+    microLamports: 0,
+    exitMicroLamports: 0,
+    maxFeeLamports: 100_000,
+  });
+
+  function packedMessage(keyCount: number, dataLength: number) {
+    const instruction = new TransactionInstruction({
+      programId: Keypair.generate().publicKey,
+      keys: Array.from({ length: keyCount }, () => ({
+        pubkey: Keypair.generate().publicKey,
+        isSigner: false,
+        isWritable: false,
+      })),
+      data: Buffer.alloc(dataLength, 1),
+    });
+    return v0Message([limitIx(400_000), instruction]);
+  }
+
+  /** Data length whose FEE-guarded packet fills the wire exactly. */
+  function exactPacketDataLength(): number {
+    for (let length = 0; length <= 700; length += 1) {
+      const tx = new VersionedTransaction(packedMessage(20, length));
+      const guarded = applyVersionedTransactionGuards(tx, false, false, {
+        outboundGuardsEnabled: true,
+        jitoDontFrontEnabled: false,
+        priorityFee: fee(),
+      });
+      if (guarded.serialize().length === PACKET_DATA_SIZE) return length;
+    }
+    throw new Error("no data length fills the packet exactly");
+  }
+
+  it("refuses a transaction the marker would push over the packet limit", () => {
+    // Regression (review 6426055928 / finding #3): the old guard returned the
+    // ORIGINAL transaction on overflow, so a large swap was signed and sent with
+    // JITO_DONTFRONT_ENABLED on but no marker.
+    const dataLength = exactPacketDataLength();
+    const tx = new VersionedTransaction(packedMessage(20, dataLength));
+    expect(() =>
+      applyVersionedTransactionGuards(tx, false, true, {
+        outboundGuardsEnabled: true,
+        jitoDontFrontEnabled: true,
+        priorityFee: fee(),
+      }),
+    ).toThrow(OutboundGuardError);
+  });
+
+  it("control: a fee-only guard still falls back to the original on overflow", () => {
+    const dataLength = exactPacketDataLength();
+    const tx = new VersionedTransaction(packedMessage(20, dataLength));
+    const guarded = applyVersionedTransactionGuards(tx, false, false, {
+      outboundGuardsEnabled: true,
+      jitoDontFrontEnabled: false,
+      priorityFee: fee(),
+    });
+    expect(guarded.serialize().length).toBe(PACKET_DATA_SIZE);
+  });
+
+  it("refuses a marker that conflicts with an existing writable account", () => {
+    const instruction = new TransactionInstruction({
+      programId: Keypair.generate().publicKey,
+      keys: [{ pubkey: JITO_DONTFRONT_PUBKEY, isSigner: false, isWritable: true }],
+      data: Buffer.alloc(1),
+    });
+    const tx = new VersionedTransaction(v0Message([limitIx(400_000), instruction]));
+    expect(() =>
+      applyVersionedTransactionGuards(tx, false, true, {
+        outboundGuardsEnabled: true,
+        jitoDontFrontEnabled: true,
+        priorityFee: fee(),
+      }),
+    ).toThrow(OutboundGuardError);
   });
 });

@@ -27,6 +27,7 @@ import { CYCLE_HEALTH_METADATA_KEY, parseCycleHealth } from "./cycle-health.js";
 import { getPrismUserConfigDir } from "./paths.js";
 import { parseRuleIdsJson } from "./rule-attribution.js";
 import { computeCapitalEfficiency, type CapitalEfficiency } from "./capital-efficiency.js";
+import { buildReportAnalytics, type ReportAnalytics } from "./report-analytics.js";
 import { isPaperParityProfile } from "./execution-reality.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { activeDaemonLock } from "./lock-record.js";
@@ -54,6 +55,12 @@ export interface HarnessReadModelInput {
   /** Explicit SOL price; omitted = last stored cycle-health figure. */
   readonly solPriceUsd?: number | null | undefined;
   readonly configDir?: string | undefined;
+  /**
+   * Include the profitability analytics block (markouts + capital-time +
+   * ASCII charts). Opt-in so `prism status` JSON stays byte-identical unless a
+   * caller asks for it (no live Data API fetch in this path).
+   */
+  readonly includeAnalytics?: boolean | undefined;
 }
 
 export interface HarnessSafetyPauseView {
@@ -276,6 +283,8 @@ export interface HarnessReadModel {
   };
   readonly realizedPnlUsd: number;
   readonly netIfClosedUsd: number;
+  /** Profitability analytics (only when `includeAnalytics` was requested). */
+  readonly analytics?: ReportAnalytics | undefined;
 }
 
 export interface HarnessPortfolioContext {
@@ -1156,6 +1165,10 @@ export function readHarnessReadModel(
       slotsMax: config.maxOpenPositions,
     });
     const paperFidelity = isPaperParityProfile(config);
+    const analytics =
+      input.includeAnalytics === true
+        ? yield* buildReportAnalytics({ db, nowMs: now, walletAddress: null })
+        : undefined;
 
     return {
       ok: true as const,
@@ -1201,6 +1214,7 @@ export function readHarnessReadModel(
       },
       realizedPnlUsd,
       netIfClosedUsd: summary.netIfClosedUsd,
+      analytics,
     };
   });
 }

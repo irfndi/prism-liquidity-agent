@@ -7,14 +7,18 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  blockhashExpiryIsConclusive,
   DEFAULT_REBROADCAST_INTERVAL_MS,
+  httpConfirmationVerdict,
   landingErrorText,
   isAlreadyProcessedError,
   sendAndConfirmWithRebroadcast,
+  TxSendRefusedError,
   type TxLandingPort,
   type TxLandingSendOptions,
   type TxSignatureStatus,
 } from "../engine/tx-landing.js";
+import { TxSendAmbiguityError } from "../engine/errors.js";
 
 const SIGNATURE = "5syntheticSignature1111111111111111111111111111111111111111111111111";
 const BYTES = Uint8Array.from([1, 2, 3, 4]);
@@ -77,8 +81,10 @@ describe("sendAndConfirmWithRebroadcast", () => {
     });
     expect(sent).toHaveLength(1);
     expect(sent[0]).toBe(BYTES);
-    // The helper owns retries: the RPC must never re-send on its own.
-    expect(options).toEqual([{ maxRetries: 0, skipPreflight: true }]);
+    // The helper owns retries: the RPC must never re-send on its own. The
+    // payload is not refused yet, so a port with an internal read-pool fallback
+    // may still use it.
+    expect(options).toEqual([{ maxRetries: 0, skipPreflight: true, allowReadPoolFallback: true }]);
   });
 
   it("rebroadcasts every ~2s until a later status read confirms", async () => {
@@ -191,6 +197,138 @@ describe("sendAndConfirmWithRebroadcast", () => {
     });
     // Expiry is proven, but a blind negative read cannot undo the observed
     // copy: a caller retrying `expired` could duplicate an entry/exit.
+    expect(outcome.status).toBe("unknown");
+  });
+
+  it("never books a processed-level execution error as failed", async () => {
+    // Regression (P2, review 6425956771): the error branch marked every
+    // non-null `err` durable, so a fork-possible `processed` error returned
+    // `failed` immediately. A skipped block can re-execute the transaction
+    // successfully on a surviving fork, so booking the failure lets a caller
+    // retry a new signature and duplicate the entry/exit.
+    const clock = fakeClock();
+    let statusCalls = 0;
+    const sendPort: TxLandingPort = {
+      send: async () => SIGNATURE,
+      signatureStatus: async () => {
+        statusCalls += 1;
+        return confirmed({
+          confirmationStatus: "processed",
+          confirmations: 0,
+          err: { InstructionError: [0, { Custom: 1 }] },
+        });
+      },
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    expect(outcome.status).toBe("unknown");
+    if (outcome.status === "unknown") {
+      expect(outcome.lastError).toContain("processed level");
+    }
+    // Still polling for a durable level instead of returning on the first read.
+    expect(statusCalls).toBeGreaterThan(1);
+  });
+
+  it("keeps polling a processed-level error until a durable status books it failed", async () => {
+    const clock = fakeClock();
+    let statusCalls = 0;
+    const sendPort: TxLandingPort = {
+      send: async () => SIGNATURE,
+      signatureStatus: async () => {
+        statusCalls += 1;
+        // First read: executed with an error in a fork-possible bank. Second:
+        // the same failure at a rooted level, which IS a terminal outcome.
+        if (statusCalls === 1) {
+          return confirmed({
+            confirmationStatus: "processed",
+            confirmations: 0,
+            err: { InstructionError: [0, { Custom: 1 }] },
+          });
+        }
+        return confirmed({ err: { InstructionError: [0, { Custom: 1 }] } });
+      },
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    expect(outcome.status).toBe("failed");
+    if (outcome.status === "failed") {
+      expect(outcome.error).toContain("InstructionError");
+      expect(outcome.slot).toBe(42);
+    }
+    expect(statusCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it("books a processed-level error as failed from authoritative getTransaction evidence", async () => {
+    const clock = fakeClock();
+    const sendPort: TxLandingPort = {
+      send: async () => SIGNATURE,
+      signatureStatus: async () =>
+        confirmed({
+          confirmationStatus: "processed",
+          confirmations: 0,
+          err: { InstructionError: [0, { Custom: 7 }] },
+        }),
+      // The execution read is durable evidence even while the status read
+      // still only sees the fork-possible level.
+      transaction: async () => ({ meta: { err: { InstructionError: [0, { Custom: 7 }] } } }),
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    expect(outcome.status).toBe("failed");
+    if (outcome.status === "failed") {
+      expect(outcome.error).toContain("Custom");
+      // Transaction-derived failures carry no status slot.
+      expect(outcome.slot).toBeNull();
+    }
+  });
+
+  it("never reports expired after a processed-level error goes unreadable", async () => {
+    const clock = fakeClock();
+    let statusCalls = 0;
+    const sendPort: TxLandingPort = {
+      send: async () => SIGNATURE,
+      signatureStatus: async () => {
+        statusCalls += 1;
+        return statusCalls === 1
+          ? confirmed({
+              confirmationStatus: "processed",
+              confirmations: 0,
+              err: { InstructionError: [0, { Custom: 1 }] },
+            })
+          : null;
+      },
+      blockHeight: async () => 101,
+      transaction: async () => null,
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      lastValidBlockHeight: 100,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    // Expiry is proven, but the fork-possible error observation still means
+    // the signature may land: a retry could duplicate an entry/exit.
     expect(outcome.status).toBe("unknown");
   });
 
@@ -593,6 +731,41 @@ describe("sendAndConfirmWithRebroadcast", () => {
     expect(outcome.status).toBe("landed");
   });
 
+  it("bounds the post-ceiling probes with one shared budget", async () => {
+    // Regression: each post-ceiling read (height, status, transaction) got the
+    // full per-read timeout independently, so an outage could keep the helper
+    // pending ~3× a read budget past the wait ceiling.
+    const clock = fakeClock();
+    let statusCalls = 0;
+    const sendPort: TxLandingPort = {
+      send: async () => SIGNATURE,
+      signatureStatus: async () => {
+        statusCalls += 1;
+        return null;
+      },
+      blockHeight: async () => 90,
+      // Never resolves: only the shared budget can end the wait.
+      transaction: () => new Promise(() => {}),
+    };
+    const startedAt = Date.now();
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 4_000,
+      lastValidBlockHeight: 100,
+      finalCheckBudgetMs: 25,
+    });
+    const wallMs = Date.now() - startedAt;
+    expect(outcome.status).toBe("unknown");
+    expect(wallMs).toBeLessThan(1_000);
+    // The status read STILL ran (a bounded read is unknown evidence, never
+    // skipped proof of non-execution).
+    expect(statusCalls).toBeGreaterThanOrEqual(2);
+  });
+
   it("reports an on-chain execution error as failed, with the decoded error", async () => {
     const clock = fakeClock();
     const sendPort: TxLandingPort = {
@@ -650,5 +823,201 @@ describe("sendAndConfirmWithRebroadcast", () => {
     expect(landingErrorText(null)).toBeNull();
     expect(landingErrorText("boom")).toBe("boom");
     expect(landingErrorText({ Custom: 7 })).toContain("Custom");
+  });
+});
+
+describe("already-submitted start", () => {
+  it("reads status before touching the submission endpoint", async () => {
+    // Regression (discussion r4989862881): the adapter called the monitor after
+    // its original send returned a signature, so the monitor re-sent first and a
+    // stalled submission endpoint delayed a confirmation the read could serve.
+    const clock = fakeClock();
+    const sends: Uint8Array[] = [];
+    const sendPort: TxLandingPort = {
+      send: async (serialized) => {
+        sends.push(serialized);
+        return SIGNATURE;
+      },
+      signatureStatus: async () => confirmed(),
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      alreadySubmitted: true,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    expect(outcome).toMatchObject({ status: "landed", via: "status", sendAttempts: 0 });
+    expect(sends).toHaveLength(0);
+  });
+
+  it("re-sends the same bytes only once the interval is due and the outcome is provisional", async () => {
+    const clock = fakeClock();
+    const sends: Uint8Array[] = [];
+    let statusCalls = 0;
+    const sendPort: TxLandingPort = {
+      send: async (serialized) => {
+        sends.push(serialized);
+        return SIGNATURE;
+      },
+      signatureStatus: async () => {
+        statusCalls += 1;
+        if (statusCalls < 3) {
+          return confirmed({ confirmationStatus: "processed", confirmations: 0 });
+        }
+        return confirmed();
+      },
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      alreadySubmitted: true,
+      rebroadcastIntervalMs: 2_000,
+      pollIntervalMs: 2_000,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 60_000,
+    });
+    expect(outcome.status).toBe("landed");
+    // First loop read happens BEFORE any send; the rebroadcast at 2s follows it.
+    expect(statusCalls).toBeGreaterThanOrEqual(3);
+    expect(sends.length).toBeGreaterThanOrEqual(1);
+    expect(sends.every((bytes) => bytes === BYTES)).toBe(true);
+  });
+});
+
+describe("payload-scoped send refusal", () => {
+  it("withholds the read pool when an ambiguous outcome carries a refusal", async () => {
+    // Regression (discussion r4990206886): a combined ambiguity+refusal was
+    // failover-eligible, so the monitor handed the refused bytes to the read
+    // pool. The outcome must stay UNRESOLVED while the read pool is withheld.
+    const clock = fakeClock();
+    const readSends: Uint8Array[] = [];
+    const sendPort: TxLandingPort = {
+      send: async () => {
+        throw new TxSendAmbiguityError({
+          message:
+            "an earlier send attempt may have forwarded the bytes (socket hang up); the final error does not prove non-submission",
+          cause: new Error("Transaction simulation failed: custom program error 0x1"),
+          readPoolWithheld: true,
+        });
+      },
+      signatureStatus: async () => null,
+    };
+    const readPort: TxLandingPort = {
+      send: async (serialized) => {
+        readSends.push(serialized);
+        return SIGNATURE;
+      },
+      signatureStatus: async () => null,
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      readPort,
+      rebroadcastIntervalMs: 1_000,
+      pollIntervalMs: 1_000,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 5_000,
+    });
+    expect(readSends).toHaveLength(0);
+    expect(outcome.status).toBe("unknown");
+  });
+
+  it("keeps the read pool unreachable after an earlier refusal", async () => {
+    // Regression (discussion r4989862951): the refusal only guarded the attempt
+    // that observed it. A later rebroadcast with a transport-eligible error
+    // could hand the SAME signed bytes to the read pool.
+    const clock = fakeClock();
+    let dedicatedCalls = 0;
+    const dedicatedOptions: TxLandingSendOptions[] = [];
+    const readSends: Uint8Array[] = [];
+    const sendPort: TxLandingPort = {
+      send: async (_serialized, sendOptions) => {
+        dedicatedCalls += 1;
+        dedicatedOptions.push(sendOptions);
+        if (dedicatedCalls === 1) throw new TxSendRefusedError("block engine refused the payload");
+        throw new Error("socket hang up");
+      },
+      signatureStatus: async () => null,
+      blockHeight: async () => 90,
+    };
+    const readPort: TxLandingPort = {
+      send: async (serialized) => {
+        readSends.push(serialized);
+        return SIGNATURE;
+      },
+      signatureStatus: async () => null,
+    };
+    await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      readPort,
+      rebroadcastIntervalMs: 1_000,
+      pollIntervalMs: 1_000,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 8_000,
+    });
+    expect(dedicatedCalls).toBeGreaterThanOrEqual(2);
+    expect(readSends).toHaveLength(0);
+    // The refusal is PAYLOAD scope, and it also rides into the dedicated port's
+    // send options: a port whose OWN internal failover reaches the read pool
+    // (the adapter's dedicated send legs) must withhold it too
+    // (r4990069352). Before the refusal the flag is still open.
+    expect(dedicatedOptions[0]?.allowReadPoolFallback).toBe(true);
+    expect(dedicatedOptions.slice(1).every((opts) => opts.allowReadPoolFallback === false)).toBe(
+      true,
+    );
+  });
+});
+
+describe("HTTP confirmation verdicts", () => {
+  it("settles only durable statuses", () => {
+    expect(httpConfirmationVerdict(confirmed())).toEqual({ kind: "landed" });
+    expect(httpConfirmationVerdict(confirmed({ confirmationStatus: "finalized" }))).toEqual({
+      kind: "landed",
+    });
+    expect(
+      httpConfirmationVerdict(confirmed({ confirmationStatus: undefined, confirmations: null })),
+    ).toEqual({ kind: "landed" });
+    expect(httpConfirmationVerdict(null)).toEqual({ kind: "not_found" });
+    expect(httpConfirmationVerdict(undefined)).toEqual({ kind: "not_found" });
+  });
+
+  it("keeps processed-level outcomes provisional, including errors", () => {
+    // Regression (discussions r4989862884/r4989862887): the non-rebroadcast
+    // poller returned a processed-level err as a definite failure and treated
+    // an error-free processed status as safely expirable. A fork can skip that
+    // bank, so both are provisional.
+    expect(
+      httpConfirmationVerdict(confirmed({ confirmationStatus: "processed", confirmations: 0 })),
+    ).toEqual({ kind: "provisional" });
+    expect(
+      httpConfirmationVerdict(
+        confirmed({
+          confirmationStatus: "processed",
+          confirmations: 0,
+          err: { InstructionError: [0, { Custom: 1 }] },
+        }),
+      ),
+    ).toEqual({ kind: "provisional" });
+  });
+
+  it("reports a durable execution error as definite", () => {
+    expect(
+      httpConfirmationVerdict(confirmed({ err: { InstructionError: [0, { Custom: 7 }] } })),
+    ).toEqual({ kind: "failed", error: { InstructionError: [0, { Custom: 7 }] } });
+  });
+
+  it("only treats blockhash expiry as conclusive without provisional evidence", () => {
+    expect(blockhashExpiryIsConclusive(false)).toBe(true);
+    expect(blockhashExpiryIsConclusive(true)).toBe(false);
   });
 });

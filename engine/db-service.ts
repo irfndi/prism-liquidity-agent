@@ -38,6 +38,7 @@ import { bigintReplacer } from "./bigint-json.js";
 import { randomUUID } from "crypto";
 import { PersistenceContractError } from "./errors.js";
 import { auditRows, readClosedPositionsSince } from "./pnl-audit.js";
+import { PROPOSAL_CONSUMED_METADATA_PREFIX } from "./proposal-consumed.js";
 import type { VenueId } from "./venue.js";
 
 /**
@@ -463,6 +464,36 @@ function cleanupOrphanProposalAgents(db: Database): void {
   );
 }
 
+/**
+ * Retry the cleanup of CONSUMED proposals whose delete and status writes both
+ * failed. Their durable marker proves the daemon already dispatched the row, so
+ * once storage accepts writes again the row must stop counting toward the queue
+ * limit or blocking a same-pool proposal with `approved_exists` — the engine no
+ * longer dispatches it.
+ *
+ * The retry is the STATUS write the consumer could not complete, not a delete:
+ * the row (and its marker) stay as history/replay evidence, so an idempotent
+ * retry carrying the same proposal id still returns the stored row instead of
+ * resurrecting a consumed intent as a fresh pending one.
+ */
+function retireConsumedProposals(db: Database): void {
+  const idOffset = PROPOSAL_CONSUMED_METADATA_PREFIX.length + 1;
+  runOne(
+    db,
+    "UPDATE proposals SET status = 'rejected' WHERE status = 'approved' AND proposal_id IN (SELECT substr(key, ?) FROM metadata WHERE key LIKE ?)",
+    idOffset,
+    `${PROPOSAL_CONSUMED_METADATA_PREFIX}%`,
+  );
+  // A marker whose row is gone for another reason is pure metadata weight: it
+  // guards nothing it could still replay.
+  runOne(
+    db,
+    "DELETE FROM metadata WHERE key LIKE ? AND substr(key, ?) NOT IN (SELECT proposal_id FROM proposals)",
+    `${PROPOSAL_CONSUMED_METADATA_PREFIX}%`,
+    idOffset,
+  );
+}
+
 function narrowProposalStatus(status: string): AgentProposal["status"] {
   return status === "approved" || status === "rejected" ? status : "pending";
 }
@@ -794,6 +825,11 @@ function insertProposalInTransaction(
   for (const expiredId of expiredIds) {
     runOne(db, "DELETE FROM metadata WHERE key = ?", proposalAgentMetaKey(expiredId));
   }
+  // A consumed row whose delete/status write failed still reads `approved`.
+  // Now that storage accepts writes, retire it before the same-pool and
+  // capacity checks so it can neither block a new proposal nor hold a queue
+  // slot (the marker stays: same-id retries must not resurrect the intent).
+  retireConsumedProposals(db);
   const samePool = queryProposalRows(
     db,
     "WHERE p.pool_address = ? AND p.status IN ('pending', 'approved') AND p.expires_at >= ? AND p.proposed_at + ? >= ?",

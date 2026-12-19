@@ -1242,3 +1242,85 @@ export function resolveCompoundTargetUsd(input: {
   if (!Number.isFinite(input.headroomUsd) || input.headroomUsd <= 0) return 0;
   return Math.min(input.netFeesUsd, input.headroomUsd);
 }
+
+/** One claimed-fee leg's conversion outcome, as booked by the adapter. */
+export interface FeeConversionLegBook {
+  /**
+   * `unresolved` = the leg swap was broadcast but its landing could not be
+   * established, so its value belongs to neither side of the shortfall identity.
+   */
+  readonly status: "converted" | "skipped" | "failed" | "unresolved";
+  /**
+   * Pre-swap USD value of this leg's claimed amount, priced on the SAME basis
+   * (immediately before the legs convert) for every leg. Absent/null when the
+   * leg could not be priced — the shortfall then stays unbooked rather than
+   * treating an unknown leg as zero.
+   */
+  readonly inputUsd?: number | null | undefined;
+  /**
+   * The leg was already in the destination mint (no swap). Excluded from both
+   * sides of the shortfall identity — see `conversionBookUsd`.
+   */
+  readonly passthrough?: boolean | undefined;
+}
+
+export interface FeeConversionShortfallParams {
+  /** Post-swap USD value of everything that actually converted. */
+  readonly outputUsd: number | null | undefined;
+  /**
+   * Claim-time USD booked for EVERY leg (already credited to cumulative fees).
+   * Used only when the caller reports no per-leg detail.
+   */
+  readonly bookedNetFeesUsd: number;
+  /** Per-leg conversion outcomes; failed legs do not contribute to `outputUsd`. */
+  readonly legs: ReadonlyArray<FeeConversionLegBook>;
+}
+
+/**
+ * USD actually lost to a fee-leg conversion (slippage + swap fees + price
+ * drift on the converted legs), for debit against `cumulativeFeesClaimedUsd`.
+ *
+ * `outputUsd` values only the legs that converted, so the book side must be the
+ * SAME legs **on the SAME basis**: a failed leg's claimed tokens are still in
+ * the wallet (they were swept into it by the claim), and subtracting its value
+ * would book retained proceeds as a loss. Every non-failed leg is therefore
+ * booked at its per-leg pre-swap USD (`inputUsd`, priced immediately before the
+ * legs convert) in EVERY path — all-legs-converted and partial-failure alike.
+ * Switching to the claim-time TOTAL only when a sibling failed made the same
+ * converted proceeds receive different debits based on the sibling's status;
+ * the consistent conversion-time basis also means the debit includes the price
+ * move between claim and conversion (real forgone value on converted legs).
+ * If any non-failed leg is unpriceable the shortfall is left at 0 — never
+ * overstated. With no per-leg detail the claim-time total is the only book.
+ */
+export function feeConversionShortfallUsd(params: FeeConversionShortfallParams): number {
+  const output = params.outputUsd;
+  if (output === null || output === undefined || !Number.isFinite(output) || output < 0) return 0;
+  if (!Number.isFinite(params.bookedNetFeesUsd) || params.bookedNetFeesUsd <= 0) return 0;
+  const bookUsd = conversionBookUsd(params);
+  if (bookUsd === null) return 0;
+  return Math.max(0, bookUsd - output);
+}
+
+function conversionBookUsd(params: FeeConversionShortfallParams): number | null {
+  // No per-leg detail: the claim-time total describes exactly what was
+  // credited, and every leg is presumed converted.
+  if (params.legs.length === 0) return params.bookedNetFeesUsd;
+  let bookUsd = 0;
+  for (const leg of params.legs) {
+    // `unresolved` is treated like `failed` here: the swap may have landed, so
+    // neither side of the shortfall identity can count its value.
+    if (leg.status === "failed" || leg.status === "unresolved") continue;
+    // A passthrough leg never swapped: the claimed tokens are already held in
+    // the destination mint, so it is absent from the swap output too. Counting
+    // its pre-swap mark against an output that excludes it (or prices the same
+    // atomics at a later mark) books price drift as conversion loss.
+    if (leg.passthrough === true) continue;
+    const legUsd = leg.inputUsd;
+    if (legUsd === null || legUsd === undefined || !Number.isFinite(legUsd) || legUsd < 0) {
+      return null;
+    }
+    bookUsd += legUsd;
+  }
+  return bookUsd;
+}

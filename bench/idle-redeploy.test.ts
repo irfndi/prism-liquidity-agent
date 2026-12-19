@@ -1191,3 +1191,64 @@ describe("program — AX-X min ticket", () => {
     expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
   }, 15_000);
 });
+
+// ─── Idle-redeploy ENTER quality-gate parity (review P2 / Major) ─────────────
+//
+// Failure mode: the in-slot ENTER tail skips a pool on the sibling /
+// dynamic-fee / bin-crowding gates AFTER the redeploy candidate is captured,
+// and the redeploy pass used to dispatch its own (wider) ticket without
+// re-running them — spending idle capital on the exact entry the gate blocked.
+describe("program — idle-redeploy ENTER quality-gate parity (review)", () => {
+  it("blocks the redeploy on the same bin-crowding gate that skipped the in-slot ENTER", async () => {
+    // A dense incumbent book (±30 bins, $1.5M USD per bin) makes both tickets
+    // hopeless on pro-rata share, and the fetched window fully covers the plan.
+    const crowdedBins = {
+      lowerBinId: 4970,
+      upperBinId: 5029,
+      activeBinId: 5000,
+      reservesKnown: true,
+      bins: Array.from({ length: 60 }, (_, index) => ({
+        binId: 4970 + index,
+        price: 150,
+        reserveX: 10_000_000_000_000n,
+        reserveY: 10_000_000_000_000n,
+        liquiditySupply: 1_000_000_000_000n,
+      })),
+    };
+    const layer = makeProgramLayer({
+      adapter: makeProgramAdapter(
+        { [POOL]: makePool({ address: POOL }) },
+        { getBinArray: () => Effect.succeed(crowdedBins) },
+      ),
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(makeDatapiStats({ tokenXPriceUsd: 150, tokenYPriceUsd: 1 })),
+      },
+      configOverrides: {
+        watchlistPools: [POOL],
+        idleRedeployEnabled: true,
+        idleRedeployThresholdUsd: 500,
+        idleRedeployMaxSizeUsd: 2000,
+        maxPositionsPerPool: 2,
+        maxOpenPositions: 5,
+        binCrowdingEnabled: true,
+      },
+    });
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const { positions, decisions } = await runOneCycle(layer as never);
+
+    // Neither the in-slot ENTER nor the redeploy may fund the crowded range.
+    expect(positions).toHaveLength(0);
+    expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+    const crowdingSkips = decisions.filter(
+      (d) => d.reasoning.includes("[bin-crowding]") && !d.executed && d.poolAddress === POOL,
+    );
+    // BOTH screens audited: the in-slot skip and the redeploy-path skip.
+    expect(crowdingSkips.length).toBeGreaterThanOrEqual(2);
+    expect(
+      crowdingSkips.some(
+        (d) => d.reasoning.includes("[idle-redeploy]") && d.reasoning.includes("[bin-crowding]"),
+      ),
+    ).toBe(true);
+  }, 20_000);
+});

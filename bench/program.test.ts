@@ -18,6 +18,9 @@ import {
 import { resolveEnterDailyFeesUsd } from "../engine/fee-capture.js";
 import type { AgentDecision } from "../engine/types.js";
 import { EntryPrepError } from "../engine/errors.js";
+import { proposalConsumedState } from "../engine/execution-helpers.js";
+import { DbLive } from "../engine/db-service.js";
+import { DbService } from "../engine/services.js";
 import {
   type AdapterApi,
   type StrategyApi,
@@ -947,10 +950,134 @@ describe("finalizeAppliedProposal", () => {
     expect(dequeued).toEqual([]);
   });
 
+  it("consumes a SUBMITTED-but-unresolved ENTER (never retried)", async () => {
+    // A pending live ENTER may already exist on-chain; leaving the proposal
+    // queued would let the next cycle re-enter and duplicate the position.
+    const { agentState, dequeued } = makeAgentState();
+    await Effect.runPromise(finalizeAppliedProposal(agentState, "p-1", false, "ENTER", true));
+    expect(dequeued).toEqual([["p-1"]]);
+  });
+
+  it("does not let pending verification retain a non-ENTER retry", async () => {
+    const { agentState, dequeued } = makeAgentState();
+    await Effect.runPromise(finalizeAppliedProposal(agentState, "p-1", false, "EXIT", true));
+    expect(dequeued).toEqual([["p-1"]]);
+  });
+
   it("does nothing when no queued proposal was applied", async () => {
     const { agentState, dequeued } = makeAgentState();
     await Effect.runPromise(finalizeAppliedProposal(agentState, undefined, true, "ENTER"));
     expect(dequeued).toEqual([]);
+  });
+
+  it("retries a failed delete once before giving up", async () => {
+    // Regression (discussion r4989862912): a swallowed delete failure left the
+    // proposal `approved`, so the next cycle listed it again. A pending ENTER is
+    // not yet in trackedPositions, so nothing blocked the replay.
+    const dequeued: string[] = [];
+    let calls = 0;
+    const db = {
+      deleteProposal: (id: string) =>
+        Effect.suspend(() => {
+          calls += 1;
+          return calls === 1
+            ? Effect.fail(new Error("database busy"))
+            : Effect.sync(() => {
+                dequeued.push(id);
+              });
+        }),
+    };
+    await Effect.runPromise(finalizeAppliedProposal(db, "p-1", true, "ENTER"));
+    expect(calls).toBe(2);
+    expect(dequeued).toEqual(["p-1"]);
+  });
+
+  it("marks the proposal non-replayable when the delete keeps failing", async () => {
+    const rejected: Array<{ readonly id: string; readonly status: string }> = [];
+    const db = {
+      deleteProposal: () => Effect.fail(new Error("database down")),
+      setProposalStatus: (id: string, status: "approved" | "rejected") =>
+        Effect.sync(() => {
+          rejected.push({ id, status });
+          return true;
+        }),
+    };
+    await Effect.runPromise(finalizeAppliedProposal(db, "p-1", false, "ENTER", true));
+    expect(rejected).toEqual([{ id: "p-1", status: "rejected" }]);
+  });
+
+  it("writes a durable consumed marker when the delete AND the status write fail", async () => {
+    // Regression (discussion r4990058671): with both writes failing the row
+    // stayed `approved`, and the per-cycle applied-id set does not survive the
+    // cycle, so a pending ENTER (absent from trackedPositions) could replay.
+    const markers: string[] = [];
+    const db = {
+      deleteProposal: () => Effect.fail(new Error("database down")),
+      setProposalStatus: () => Effect.fail(new Error("database down")),
+      setMetadata: (key: string) =>
+        Effect.sync(() => {
+          markers.push(key);
+        }),
+    };
+    await Effect.runPromise(finalizeAppliedProposal(db, "p-1", false, "ENTER", true));
+    expect(markers).toHaveLength(1);
+    expect(markers[0]).toContain("p-1");
+  });
+
+  it("does not write the consumed marker when the status write succeeded", async () => {
+    const markers: string[] = [];
+    const db = {
+      deleteProposal: () => Effect.fail(new Error("database down")),
+      setProposalStatus: () => Effect.succeed(true),
+      setMetadata: (key: string) =>
+        Effect.sync(() => {
+          markers.push(key);
+        }),
+    };
+    await Effect.runPromise(finalizeAppliedProposal(db, "p-1", false, "ENTER", true));
+    expect(markers).toEqual([]);
+  });
+
+  it("keeps the consumed marker readable so the replay filter sees it", async () => {
+    // End-to-end of the two ends: the marker written by finalizeAppliedProposal
+    // is exactly what resolveQueuedProposal consults before re-applying a row
+    // that still reads `approved`.
+    const layer = DbLive(":memory:");
+    const consumed = await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* finalizeAppliedProposal(
+          {
+            ...db,
+            deleteProposal: () => Effect.fail(new Error("database down")),
+            setProposalStatus: () => Effect.fail(new Error("database down")),
+          },
+          "p-consumed",
+          false,
+          "ENTER",
+          true,
+        );
+        const before = yield* proposalConsumedState(db, "p-consumed");
+        const unrelated = yield* proposalConsumedState(db, "p-other");
+        return { before, unrelated };
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(consumed).toEqual({ before: "consumed", unrelated: "not_consumed" });
+  });
+
+  it("reports an UNKNOWN marker state when the metadata read fails", async () => {
+    // Regression (discussion r4990206892): a failed marker read used to read as
+    // "not consumed", letting an approved row replay an ENTER that may already
+    // exist on-chain. Unknown must fail closed at the selector.
+    const state = await Effect.runPromise(
+      proposalConsumedState(
+        {
+          getMetadata: () => Effect.fail(new Error("database busy")),
+        },
+        "p-unknown",
+      ),
+    );
+    expect(state).toBe("unknown");
   });
 });
 

@@ -18,6 +18,7 @@ import {
   readHarnessReadModel,
   type HarnessReadModel,
 } from "../engine/harness-read-model.js";
+import { buildReportAnalytics } from "../engine/report-analytics.js";
 import {
   GITHUB_FEEDBACK_CATEGORIES,
   buildGithubFeedbackReport,
@@ -374,6 +375,44 @@ async function main(): Promise<void> {
           instanceId: model.instanceId,
           paperTrading: model.paperTrading,
           positions: jsonOf(positions),
+        });
+      } catch (err) {
+        return structuredErrorResult(
+          ctx,
+          "db_unreadable",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          remediationForCode("db_unreadable"),
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "prism_report",
+    {
+      title: "Prism profitability report",
+      description:
+        "Read-only profitability analytics from the local ledger: entry/exit markout cohorts (15m/1h/4h from stored snapshots), capital-time metrics (average deployed, capital-days, return per capital-day), ASCII charts (PnL sparkline, daily heatmap, per-position range bars), and an optional Meteora Data API GROSS history block (provenance meteora-datapi-gross; never net realized PnL).",
+      inputSchema: {
+        wallet: z.string().optional(),
+        includeHistory: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ wallet, includeHistory }) => {
+      try {
+        const report = await runtime.runPromise(
+          buildReportAnalytics({
+            db: ctx.db,
+            walletAddress: wallet ?? null,
+            includeMeteoraHistory: includeHistory === true,
+          }),
+        );
+        return jsonResult({
+          ok: true,
+          instanceId: ctx.instanceId,
+          paperTrading: ctx.config.paperTrading,
+          report: jsonRecordOf(report),
         });
       } catch (err) {
         return structuredErrorResult(

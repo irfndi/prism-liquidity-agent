@@ -76,12 +76,11 @@ export const FILE_CAPS: ReadonlyMap<string, number> = new Map([
  * stale (`stale-provisional`) and must be deleted, so the exception cannot
  * outlive the over-cap window it was written for.
  *
- * `cli/report.ts` is the reporting module PR C extracts from the CLI; it may
- * land above the default cap before the phase-6 `cli/commands/*` split.
+ * Empty today: `cli/report.ts` landed at 186 lines, so its provisional entry
+ * was removed in the same change (the reporting split stays under the default
+ * cap). The mechanism stays for the remaining phase extractions.
  */
-export const PROVISIONAL_CAPS: ReadonlyMap<string, number> = new Map([
-  ["cli/report.ts", DEFAULT_MAX_LINES + HEADROOM_LINES],
-]);
+export const PROVISIONAL_CAPS: ReadonlyMap<string, number> = new Map([]);
 
 export interface FileLineCount {
   readonly path: string;

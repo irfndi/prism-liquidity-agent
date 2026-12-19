@@ -204,6 +204,17 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./portfolio.js")).portfolioCommand]),
   },
   {
+    tokens: ["report"],
+    stubs: [
+      {
+        name: "report",
+        options: true,
+        description: "Profitability analytics: markouts, capital-time, and ASCII charts",
+      },
+    ],
+    load: exported(async () => [(await import("./report.js")).reportCommand]),
+  },
+  {
     tokens: ["close"],
     stubs: [
       {

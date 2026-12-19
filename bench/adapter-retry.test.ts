@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { Effect } from "effect";
 import {
+  isAmbiguousSendFailure,
   isRateLimitError,
   isRetriableError,
   isRpcNetworkError,
@@ -10,7 +11,10 @@ import {
   retryEffectWithBackoff,
   safeErrorMessage,
   CircuitBreaker,
+  CircuitBreakerOpenError,
+  SendSubmissionEvidence,
 } from "../engine/adapter-retry.js";
+import { TxSendAmbiguityError } from "../engine/errors.js";
 
 const fromPromise = <T>(fn: () => Promise<T>): Effect.Effect<T, Error> =>
   // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
@@ -511,5 +515,91 @@ describe("RateLimitCooldown", () => {
     cooldown.clear();
     expect(cooldown.isCooling(1_500)).toBe(false);
     expect(cooldown.remainingMs(1_500)).toBe(0);
+  });
+});
+
+// ── isAmbiguousSendFailure ────────────────────────────────────────
+
+describe("isAmbiguousSendFailure", () => {
+  it("treats transport/endpoint failures as ambiguous (a copy may have landed)", () => {
+    expect(isAmbiguousSendFailure(new Error("RPC request timeout after 15s"))).toBe(true);
+    expect(isAmbiguousSendFailure(Object.assign(new Error("reset"), { code: "ECONNRESET" }))).toBe(
+      true,
+    );
+    expect(isAmbiguousSendFailure({ code: 503, message: "service unavailable" })).toBe(true);
+    expect(isAmbiguousSendFailure(Object.assign(new Error("429"), { code: 429 }))).toBe(true);
+  });
+
+  it("treats proven non-sends as definite", () => {
+    // Circuit breaker open: the request was never issued.
+    expect(
+      isAmbiguousSendFailure(new CircuitBreakerOpenError({ message: "All RPC circuits are OPEN" })),
+    ).toBe(false);
+    // Provider answered with an auth/quota rejection before forwarding.
+    expect(isAmbiguousSendFailure({ code: 401, message: "unauthorized" })).toBe(false);
+    // Unsupported method: nothing was submitted.
+    expect(isAmbiguousSendFailure({ code: -32601, message: "method not found" })).toBe(false);
+    // Simulation/preflight rejection is a definite refusal.
+    expect(isAmbiguousSendFailure(new Error("Transaction simulation failed: custom error"))).toBe(
+      false,
+    );
+  });
+
+  it("recognizes a multi-leg operation that preserved an earlier ambiguity", () => {
+    expect(
+      isAmbiguousSendFailure(
+        new TxSendAmbiguityError({
+          message: "an earlier send attempt may have forwarded the bytes",
+        }),
+      ),
+    ).toBe(true);
+  });
+});
+
+// ── SendSubmissionEvidence ────────────────────────────────────────
+
+describe("SendSubmissionEvidence", () => {
+  it("keeps a definite refusal definite when no earlier attempt could have submitted", () => {
+    const evidence = new SendSubmissionEvidence();
+    const refusal = new Error("Transaction simulation failed: custom program error 0x1");
+    expect(evidence.record(refusal)).toBe(false);
+    expect(evidence.terminal(refusal)).toBe(refusal);
+  });
+
+  it("preserves an earlier ambiguity when a later provider refuses", () => {
+    // Regression (discussion r4990058665): the refusal only proves the LATER
+    // provider never submitted; the timed-out copy may still land.
+    const evidence = new SendSubmissionEvidence();
+    const ambiguous = Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+    const refusal = new Error("Transaction simulation failed: custom program error 0x1");
+    expect(evidence.record(ambiguous)).toBe(true);
+    const terminal = evidence.terminal(refusal);
+    expect(terminal).toBeInstanceOf(TxSendAmbiguityError);
+    expect(terminal.message).toContain("socket hang up");
+    // The refusal stays attached as the cause (evidence chain).
+    expect(terminal.cause).toBe(refusal);
+    // Routing is carried SEPARATELY from the ambiguity: the read pool must not
+    // receive the bytes a provider refused (discussion r4990206886).
+    const ambiguity = terminal instanceof TxSendAmbiguityError ? terminal : null;
+    expect(ambiguity?.readPoolWithheld).toBe(true);
+  });
+
+  it("preserves an earlier ambiguity through a circuit-breaker error", () => {
+    const evidence = new SendSubmissionEvidence();
+    evidence.record(new Error("RPC request timeout after 15s"));
+    const breaker = new CircuitBreakerOpenError({ message: "All RPC circuits are OPEN" });
+    const terminal = evidence.terminal(breaker);
+    expect(terminal).toBeInstanceOf(TxSendAmbiguityError);
+    // A breaker means the endpoint is unavailable, not that the payload was
+    // refused: the read-pool fallback stays open.
+    const ambiguity = terminal instanceof TxSendAmbiguityError ? terminal : null;
+    expect(ambiguity?.readPoolWithheld).toBeFalsy();
+  });
+
+  it("leaves an ambiguous terminal error unchanged", () => {
+    const evidence = new SendSubmissionEvidence();
+    evidence.record(Object.assign(new Error("reset"), { code: "ECONNRESET" }));
+    const second = Object.assign(new Error("service unavailable"), { code: 503 });
+    expect(evidence.terminal(second)).toBe(second);
   });
 });

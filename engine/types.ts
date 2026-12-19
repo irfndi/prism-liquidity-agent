@@ -225,6 +225,14 @@ export interface PoolState {
    */
   baseFeePct?: number | null | undefined;
   /**
+   * Per-pool VARIABLE fee percent from the Data API (`dynamic_fee_pct`),
+   * datapi only. This is the variable component ALONE (R28): the regime load is
+   * `dynamicFeePct / baseFeePct`, never `(dynamic − base) / base`. Null/
+   * undefined when the API omits it — the dynamic-fee regime gates then report
+   * unknown rather than a fabricated ratio.
+   */
+  dynamicFeePct?: number | null | undefined;
+  /**
    * Exact local base-fee fraction from the loaded DLMM client's zero-RPC
    * `getFeeInfo()` (or `DLMM.calculateFeeInfo`). Feeds modeled secondary/
    * heuristic fee estimates instead of the crude `0.0025 + binStep/1e4`

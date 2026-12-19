@@ -1,5 +1,5 @@
 import { Data } from "effect";
-import type { EntryPreparationOutcome } from "./services.js";
+import type { EntryPreparationOutcome, FeeConversionLegResult } from "./services.js";
 
 export class ConfigError extends Data.TaggedError("ConfigError")<{
   readonly message: string;
@@ -9,6 +9,73 @@ export class ConfigError extends Data.TaggedError("ConfigError")<{
 export class AdapterError extends Data.TaggedError("AdapterError")<{
   readonly message: string;
   readonly poolAddress?: string;
+  readonly cause?: unknown;
+  /**
+   * Per-leg fee-conversion evidence when the conversion produced no output:
+   * the caller records every attempted leg instead of a mint-less aggregate.
+   */
+  readonly legResults?: ReadonlyArray<FeeConversionLegResult>;
+}> {}
+
+/**
+ * A transaction was BROADCAST but its landing could not be established (the
+ * landing monitor could not prove execution or expiry). It may still land, so
+ * callers must never resubmit a replacement — the signature is carried so the
+ * outcome can be persisted as pending verification.
+ */
+export class TxUnresolvedError extends Data.TaggedError("TxUnresolvedError")<{
+  readonly message: string;
+  readonly signature: string;
+  readonly cause?: unknown;
+}> {}
+
+/**
+ * A multi-provider send operation ended without a definitive outcome because an
+ * EARLIER attempt may already have forwarded the signed bytes (timeout, reset,
+ * 5xx) even though the LAST provider answered with a definite refusal or a
+ * circuit-breaker error. The bytes may still land, so this is a stronger form
+ * of {@link TxUnresolvedError}: callers must keep the signature and never
+ * resubmit a replacement, and a later provider-local refusal must not erase the
+ * earlier ambiguous submission.
+ */
+export class TxSendAmbiguityError extends Data.TaggedError("TxSendAmbiguityError")<{
+  readonly message: string;
+  readonly cause?: unknown;
+  /**
+   * The FINAL provider answered with a definite refusal (not a transport error
+   * or breaker): the outcome stays unresolved because an earlier attempt may
+   * have forwarded the bytes, but the refused payload must not be handed to the
+   * read pool. Separate bit from the ambiguity itself so neither routing rule
+   * erases the other.
+   */
+  readonly readPoolWithheld?: boolean;
+}> {}
+
+/**
+ * Confirmation did not settle. `expired` is a PROVEN non-landing (safe to
+ * retry), `execution_failed` is a PROVEN on-chain failure, and `timeout` is
+ * ambiguous (the transaction may still land) and callers must upgrade it to
+ * `TxUnresolvedError` rather than resubmit.
+ */
+export class TxConfirmError extends Data.TaggedError("TxConfirmError")<{
+  readonly message: string;
+  readonly signature: string;
+  readonly reason: "expired" | "timeout" | "execution_failed";
+}> {}
+
+/**
+ * A live ENTER was submitted but not resolved. Mirrors `PositionCloseError`'s
+ * contract on the entry side: `unknown` means the position may exist on-chain
+ * (never roll back, never resubmit); `not_submitted` means nothing left the
+ * wallet. `positionPubKey` is the pre-generated position identity.
+ */
+export class PositionEnterError extends Data.TaggedError("PositionEnterError")<{
+  readonly message: string;
+  readonly poolAddress: string;
+  readonly positionPubKey: string;
+  readonly outcome: "unknown" | "not_submitted";
+  readonly stage: "build" | "send" | "confirm" | "post_broadcast";
+  readonly submittedTxSignature: string | null;
   readonly cause?: unknown;
 }> {}
 
@@ -114,4 +181,35 @@ export function underlyingErrorMessage<T>(err: T): string {
   }
   if (deepest !== null) return deepest;
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Find a `PositionEnterError` through adapter/Effect error wrappers.
+ *
+ * The production adapter may surface the structural ENTER outcome inside an
+ * `AdapterError` (or an Effect `UnknownException`), so checking only the outer
+ * error would send an ambiguous funded ENTER down the definite-failure path
+ * (rollback + retry → duplicate entry). Walk the `cause` chain; a cycle is
+ * guarded by `seen`.
+ */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- error boundary: adapter/Effect failures arrive as arbitrary wrapped values (AdapterError, UnknownException, plain Errors), each checked structurally below.
+export function positionEnterErrorFrom(err: unknown): PositionEnterError | null {
+  let current: unknown = err;
+  const seen = new Set<unknown>();
+  while (
+    current !== null &&
+    current !== undefined &&
+    current instanceof Object &&
+    !seen.has(current)
+  ) {
+    seen.add(current);
+    if (current instanceof PositionEnterError) return current;
+    if (!("cause" in current)) {
+      current = undefined;
+      continue;
+    }
+    // SAFETY: the `in` guard above proves this object carries a `cause` member.
+    current = (current as { readonly cause: unknown }).cause;
+  }
+  return null;
 }

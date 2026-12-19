@@ -1,0 +1,237 @@
+import { Command } from "commander";
+import { Effect } from "effect";
+import { AdapterService, DbService } from "../engine/services.js";
+import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";
+import { buildCliPortfolioLayer, isJsonCliInvocation } from "./runtime.js";
+
+/**
+ * `prism report` — read-only profitability analytics.
+ *
+ * Blocks: markouts (entry/exit cohorts at 15m/1h/4h), capital-time metrics
+ * (average deployed, capital-days, return per capital-day), and ASCII charts
+ * (daily PnL sparkline/heatmap, per-position `E`/`C` range bars). The optional
+ * `--live-history` flag adds the Meteora Data API GROSS LP history, always
+ * tagged with its `meteora-datapi-gross` provenance and never merged into net
+ * realized PnL.
+ *
+ * JSON output is stable and additive: existing fields never change meaning.
+ */
+
+function formatUsd(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "n/a";
+  const sign = value < 0 ? "-" : value > 0 ? "+" : "";
+  return `${sign}$${Math.abs(value).toFixed(2)}`;
+}
+
+/** SOL amounts are small (a $20 ticket is ~0.15 SOL): 2dp would render 0. */
+function formatSol(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "n/a";
+  const sign = value < 0 ? "-" : value > 0 ? "+" : "";
+  return `${sign}${Math.abs(value).toFixed(4)} SOL`;
+}
+
+function formatPct(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "n/a";
+  return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
+}
+
+function cohortLine(
+  label: string,
+  horizons: ReportAnalytics["markouts"]["entryCohorts"][number]["horizons"],
+): string {
+  const parts = horizons.map((horizon) => {
+    const stats = horizon.stats;
+    if (stats.count === 0) return `${horizon.key} n=0`;
+    return (
+      `${horizon.key} n=${stats.count} mean ${formatPct(stats.meanPct)}` +
+      ` ±${stats.standardErrorPct === null ? "n/a" : stats.standardErrorPct.toFixed(2)}` +
+      ` win ${stats.winRatePct === null ? "n/a" : `${stats.winRatePct.toFixed(0)}%`}`
+    );
+  });
+  return `  ${label}: ${parts.join(" · ")}`;
+}
+
+/**
+ * Coverage line for a pool-capped snapshot read. A truncated cohort must never
+ * read as the whole ledger, so the omitted pools/positions are named — and the
+ * two omission reasons stay distinct: positions beyond the range-bar RENDER cap
+ * only lose a bar (open positions contribute no cohort statistics), while
+ * closed positions on unindexed pools are genuinely missing from the cohorts.
+ */
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function formatCoverageLine(coverage: ReportAnalytics["markouts"]["coverage"]): string | null {
+  if (coverage.complete) return null;
+  const reasons: string[] = [];
+  if (coverage.omittedPools > 0) {
+    const detail: string[] = [];
+    if (coverage.omittedClosedPositions > 0) {
+      detail.push(plural(coverage.omittedClosedPositions, "closed position"));
+    }
+    if (coverage.omittedOpenPositions > 0) {
+      detail.push(plural(coverage.omittedOpenPositions, "open position"));
+    }
+    reasons.push(
+      `${coverage.omittedPools} omitted by the ${coverage.maxPools}-pool cap` +
+        (detail.length > 0 ? ` (${detail.join(", ")})` : ""),
+    );
+  } else if (coverage.omittedOpenPositions > 0) {
+    reasons.push(`${plural(coverage.omittedOpenPositions, "open position")} on unindexed pools`);
+  }
+  if (coverage.rangeCapOmittedOpenPositions > 0) {
+    reasons.push(
+      `${plural(coverage.rangeCapOmittedOpenPositions, "open position")} beyond the ` +
+        `${coverage.maxOpenPositions}-position range-bar render cap`,
+    );
+  }
+  // The pool cap is the ONLY omission this line can prove: snapshot retention
+  // can also drop a close baseline (an omitted exit the cohort silently lacks)
+  // without appearing in `omittedClosedPositions`, so the assurance must not
+  // claim the closed cohorts are complete.
+  const effect =
+    coverage.omittedClosedPositions > 0
+      ? "cohort summaries understate those trades"
+      : "range bars only — no closed positions omitted by the pool cap";
+  return (
+    `  coverage: ${coverage.indexedPools}/${coverage.indexedPools + coverage.omittedPools} eligible pools indexed — ` +
+    `${reasons.join("; ")}; ${effect}`
+  );
+}
+
+function formatMarkoutSection(markouts: ReportAnalytics["markouts"]): string[] {
+  const lines = [`Markouts (priced rows: entry ${markouts.entryRows}, exit ${markouts.exitRows})`];
+  const coverage = formatCoverageLine(markouts.coverage);
+  if (coverage !== null) lines.push(coverage);
+  if (markouts.entryCohorts.length === 0) {
+    lines.push("  no entry cohorts with stored snapshot observations");
+  }
+  for (const cohort of markouts.entryCohorts) {
+    lines.push(cohortLine(`entry ${cohort.cohort}`, cohort.horizons));
+  }
+  for (const cohort of markouts.exitCohorts) {
+    lines.push(cohortLine(`exit ${cohort.cohort}`, cohort.horizons));
+  }
+  return lines;
+}
+
+function formatCapitalSection(capital: ReportAnalytics["capitalTime"]): string[] {
+  const capitalDays = capital.capitalDays === null ? "n/a" : capital.capitalDays.toFixed(2);
+  const timeInMarket =
+    capital.timeInMarketPct === null ? "n/a" : `${capital.timeInMarketPct.toFixed(0)}%`;
+  const lines = [
+    `Capital-time (window ${capital.windowDays.toFixed(1)}d): avg deployed ` +
+      `${formatUsd(capital.averageDeployedUsd)} · capital-days ${capitalDays} · ` +
+      `return/capital-day ${formatPct(capital.returnOnCapitalDaysPct)} · ` +
+      `time-in-market ${timeInMarket}`,
+  ];
+  if (capital.windowDays > 0) {
+    lines.push(
+      `  realized PnL in window ${formatUsd(capital.totalPnlUsd)} (${formatSol(capital.totalPnlSol)})`,
+    );
+  }
+  return lines;
+}
+
+function formatChartsSection(charts: ReportAnalytics["charts"]): string[] {
+  const lines: string[] = [];
+  if (charts.pnlSparkline.length > 0) lines.push(`  PnL sparkline: ${charts.pnlSparkline}`);
+  if (charts.dailyHeatmap.length > 0) {
+    lines.push("  Daily heatmap:");
+    for (const row of charts.dailyHeatmap.split("\n")) lines.push(`    ${row}`);
+  }
+  if (charts.positionRangeBars.length > 0) {
+    lines.push("  Position range bars (E=entry, C=current):");
+    for (const bar of charts.positionRangeBars) {
+      lines.push(`    ${bar.poolName} ${bar.bar}`);
+    }
+  }
+  return lines;
+}
+
+function formatMeteoraHistorySection(history: ReportAnalytics["meteoraHistory"]): string[] {
+  if (!history.available) {
+    return [
+      `Meteora history: not fetched (opt in with --live-history). Provenance: ${history.provenance}.`,
+    ];
+  }
+  return [
+    `Meteora history (${history.provenance} — gross LP PnL, NOT net realized):`,
+    `  portfolio total: gross USD ${formatUsd(history.portfolioTotal?.grossLpPnlUsd ?? null)} · gross SOL ${history.portfolioTotal?.grossLpPnlSol ?? "n/a"}`,
+  ];
+}
+
+/** Human-readable report body (exported for CLI tests). */
+export function formatReportText(
+  report: ReportAnalytics,
+  options: { readonly charts?: boolean } = {},
+): string {
+  const lines: string[] = [];
+  lines.push(`Profitability report — ${new Date(report.generatedAtMs).toISOString()}`);
+  lines.push("");
+  lines.push(...formatMarkoutSection(report.markouts));
+  lines.push("");
+  lines.push(...formatCapitalSection(report.capitalTime));
+  if (options.charts === true) lines.push(...formatChartsSection(report.charts));
+  lines.push("");
+  lines.push(...formatMeteoraHistorySection(report.meteoraHistory));
+  return lines.join("\n");
+}
+
+interface ReportCommandOptions {
+  readonly json?: boolean;
+  readonly charts?: boolean;
+  readonly liveHistory?: boolean;
+}
+
+export const reportCommand = new Command("report")
+  .description("Profitability analytics: markouts, capital-time, and ASCII charts")
+  .option("-j, --json", "Output as JSON")
+  .option("--charts", "Include ASCII charts in human output")
+  .option(
+    "--live-history",
+    "Include Meteora Data API gross LP history (network; gross provenance, never net PnL)",
+  )
+  .addHelpText(
+    "after",
+    `\nExamples:
+  $ prism report                 # Markouts + capital-time + charts
+  $ prism report --json          # Stable JSON for scripts and harnesses
+  $ prism report --live-history  # Add the Data API GROSS history block
+
+The report reads only the local SQLite ledger (plus the optional keyless
+Data API history fetch). Gross history is tagged "meteora-datapi-gross" and is
+never merged into realized PnL.\n`,
+  )
+  .action(async function (this: Command, opts: ReportCommandOptions) {
+    const allOpts = this.optsWithGlobals();
+    const isJson = opts.json === true || allOpts.json === true || isJsonCliInvocation();
+    const program = buildCliPortfolioLayer();
+    try {
+      const report = await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          const adapter = yield* AdapterService;
+          const wallet = adapter.hasWallet() ? adapter.getWalletAddress() : null;
+          return yield* buildReportAnalytics({
+            db,
+            walletAddress: wallet,
+            includeMeteoraHistory: opts.liveHistory === true,
+          });
+        }).pipe(Effect.provide(program)),
+      );
+      if (isJson) {
+        console.log(JSON.stringify(report, null, 2));
+        return;
+      }
+      console.log(formatReportText(report, { charts: opts.charts === true }));
+      if (opts.charts !== true) {
+        console.log("\n(Tip: pass --charts for the full ASCII chart section.)");
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`✗ Failed to build report: ${message}`);
+      process.exit(1);
+    }
+  });

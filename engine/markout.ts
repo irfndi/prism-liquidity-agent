@@ -81,11 +81,17 @@ function firstObservationAtOrAfter(
  * an entry is measured as (future − reference)/reference, an exit as the
  * negative (a lower price after selling is a positive markout — the seller
  * avoided the decline).
+ *
+ * `observationFloorMs` is the oldest observation the caller still holds: when
+ * a bounded history was trimmed, a horizon whose target falls at/before the
+ * floor lost the print that describes it, so the horizon is UNKNOWN instead of
+ * measuring a much later price as a short-horizon move.
  */
 export function computeHorizonMarkout(
   reference: MarkoutReference,
   observations: ReadonlyArray<PriceObservation>,
   horizonMs: number,
+  observationFloorMs?: number | null,
 ): MarkoutHorizonResult {
   const unknown: MarkoutHorizonResult = {
     horizonMs,
@@ -95,7 +101,16 @@ export function computeHorizonMarkout(
   };
   if (!Number.isFinite(reference.atMs) || !positivePrice(reference.price)) return unknown;
   if (!Number.isFinite(horizonMs) || horizonMs <= 0) return unknown;
-  const observation = firstObservationAtOrAfter(observations, reference.atMs + horizonMs);
+  const targetMs = reference.atMs + horizonMs;
+  if (
+    observationFloorMs !== null &&
+    observationFloorMs !== undefined &&
+    Number.isFinite(observationFloorMs) &&
+    targetMs <= observationFloorMs
+  ) {
+    return unknown;
+  }
+  const observation = firstObservationAtOrAfter(observations, targetMs);
   if (observation === null) return unknown;
   const rawPct = ((observation.price - reference.price) / reference.price) * 100;
   return {
@@ -109,6 +124,11 @@ export function computeHorizonMarkout(
 export interface MarkoutRow extends MarkoutReference {
   readonly cohort: string;
   readonly observations: ReadonlyArray<PriceObservation>;
+  /**
+   * Oldest retained observation for this row's pool. Horizons targeting at/
+   * before it are UNKNOWN (their print was discarded by the history limit).
+   */
+  readonly observationFloorMs?: number | undefined;
 }
 
 export interface MarkoutStats {
@@ -189,7 +209,12 @@ export function summarizeMarkoutsByCohort(
         horizonMs: horizon.horizonMs,
         stats: summarizeValues(
           cohortRows.flatMap((row) => {
-            const markout = computeHorizonMarkout(row, row.observations, horizon.horizonMs);
+            const markout = computeHorizonMarkout(
+              row,
+              row.observations,
+              horizon.horizonMs,
+              row.observationFloorMs,
+            );
             return markout.markoutPct === null ? [] : [markout.markoutPct];
           }),
         ),

@@ -8,7 +8,7 @@ import {
 import type { JsonValue } from "./types.js";
 
 /** Default hard cap on total priority fee per transaction: 0.0001 SOL. */
-export const DEFAULT_MAX_PRIORITY_FEE_LAMPORTS = 100_000;
+const DEFAULT_MAX_PRIORITY_FEE_LAMPORTS = 100_000;
 /** Default per-CU priority fee price: 0 = no priority-fee instruction added. */
 export const DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS = 0;
 /** Solana's maximum transaction compute-unit limit; the conservative cap basis. */
@@ -69,12 +69,82 @@ export function cappedPriorityFeeMicroLamports(params: CappedPriorityFeeParams):
  * so the default (`PRIORITY_FEE_MICRO_LAMPORTS=0`) adds no instructions at all.
  * The requested price is always clamped to the hard `maxFeeLamports` cap.
  */
-export function buildCappedPriorityFeeInstructions(
+function buildCappedPriorityFeeInstructions(
   params: CappedPriorityFeeParams,
 ): TransactionInstruction[] {
   const microLamports = cappedPriorityFeeMicroLamports(params);
   if (microLamports === 0) return [];
   return [ComputeBudgetProgram.setComputeUnitPrice({ microLamports })];
+}
+
+/** Inputs for the per-transaction priority-fee selection (legacy + compiled). */
+export interface PriorityFeeSelection {
+  /** Live RPC estimate; null = no valid estimate (use the static policy). */
+  readonly dynamicMicroLamports: number | null;
+  /** Configured base price per CU. */
+  readonly microLamports: number;
+  /** Configured EXIT price per CU (wins over `microLamports` for exits). */
+  readonly exitMicroLamports: number;
+  readonly maxFeeLamports: number;
+  /** True for a position close: the exit-specific static price applies. */
+  readonly isExit?: boolean;
+}
+
+/**
+ * The ONE priority-fee instruction a transaction gets. The legacy instruction
+ * path and the compiled (versioned) message path both call this, so a cached
+ * dynamic estimate is applied identically to legacy and v0 transactions — a
+ * static-price-only early return would silently skip the estimate on every
+ * Jupiter/swap v0 message.
+ *
+ * A dynamic estimate (including a valid ZERO) always wins. A dynamic ZERO
+ * returns an explicit zero-price instruction: both consumers REPLACE any
+ * transaction-supplied `SetComputeUnitPrice` with it, so a previous nonzero
+ * price cannot stay active when the estimate (or the lamport cap) says zero.
+ * Without the explicit instruction the prior price would survive silently.
+ * The static path keeps its disabled semantics: a zero static price adds no
+ * instruction and leaves the transaction unchanged.
+ */
+export function selectedPriorityFeeInstruction(
+  computeUnitLimit: number,
+  selection: PriorityFeeSelection,
+): TransactionInstruction | undefined {
+  if (selection.dynamicMicroLamports !== null) {
+    const capped = buildCappedPriorityFeeInstructions({
+      computeUnitLimit,
+      microLamports: selection.dynamicMicroLamports,
+      maxFeeLamports: selection.maxFeeLamports,
+    });
+    return capped[0] ?? ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 0 });
+  }
+  if (selection.microLamports <= 0 && selection.exitMicroLamports <= 0) return undefined;
+  return buildCappedPriorityFeeInstructions({
+    computeUnitLimit,
+    microLamports: selection.microLamports,
+    maxFeeLamports: selection.maxFeeLamports,
+    isExit: selection.isExit === true,
+    exitMicroLamports: selection.exitMicroLamports,
+  })[0];
+}
+
+/**
+ * Cache transition for the adapter's dynamic-fee slot after one estimator run.
+ *
+ * Returns the price to cache, or null when the estimate must be RETIRED: a
+ * provider failure or a `static-fallback` estimate means the RPC cannot price
+ * the current market, so the configured static policy (including the
+ * exit-specific price) takes over again instead of freezing a stale estimate
+ * forever. A valid ZERO estimate is kept — it is a real "pay nothing" reading,
+ * not a missing one.
+ */
+export function nextDynamicPriorityFeeRaw(
+  estimate: { readonly source: string; readonly rawMicroLamports: number } | null | undefined,
+): number | null {
+  if (estimate === null || estimate === undefined) return null;
+  if (estimate.source === "static-fallback") return null;
+  if (!Number.isFinite(estimate.rawMicroLamports)) return null;
+  const raw = Math.round(estimate.rawMicroLamports);
+  return Number.isFinite(raw) && raw >= 0 ? raw : null;
 }
 
 /**
@@ -654,4 +724,40 @@ export async function estimateDynamicPriorityFeeMicroLamports(
 ): Promise<number | bigint> {
   const estimate = await resolveDynamicPriorityFeeEstimate(params);
   return estimate.microLamports;
+}
+
+export interface TxGuardConfig {
+  readonly priorityFeeMicroLamports: number;
+  readonly exitPriorityFeeMicroLamports: number;
+  readonly maxPriorityFeeLamports: number;
+  readonly jitoDontFrontEnabled: boolean;
+  readonly outboundGuardsEnabled: boolean;
+}
+
+/** Resolve the outbound guard config (exported for the wiring tests). */
+export function resolveTxGuardConfig(config: {
+  readonly priorityFeeMicroLamports?: number;
+  readonly exitPriorityFeeMicroLamports?: number;
+  readonly maxPriorityFeeLamports?: number;
+  readonly jitoDontFrontEnabled?: boolean;
+  readonly dynamicPriorityFeeEnabled?: boolean;
+}): TxGuardConfig {
+  const priorityFeeMicroLamports = config.priorityFeeMicroLamports ?? 0;
+  const exitPriorityFeeMicroLamports = config.exitPriorityFeeMicroLamports ?? 0;
+  const maxPriorityFeeLamports = config.maxPriorityFeeLamports ?? DEFAULT_MAX_PRIORITY_FEE_LAMPORTS;
+  const jitoDontFrontEnabled = config.jitoDontFrontEnabled === true;
+  const dynamicPriorityFeeEnabled = config.dynamicPriorityFeeEnabled === true;
+  return {
+    priorityFeeMicroLamports,
+    exitPriorityFeeMicroLamports,
+    maxPriorityFeeLamports,
+    jitoDontFrontEnabled,
+    // The dynamic estimator adds a ComputeBudget instruction on its own, so
+    // the outbound guard pass must run even when both static prices are 0.
+    outboundGuardsEnabled:
+      priorityFeeMicroLamports > 0 ||
+      exitPriorityFeeMicroLamports > 0 ||
+      jitoDontFrontEnabled ||
+      dynamicPriorityFeeEnabled,
+  };
 }

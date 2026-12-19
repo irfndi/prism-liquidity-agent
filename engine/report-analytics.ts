@@ -1,0 +1,600 @@
+import { Effect } from "effect";
+import type { DbApi } from "./services.js";
+import type { PositionRecord } from "./db-service.js";
+import type { PoolSnapshot } from "./types.js";
+import {
+  MARKOUT_HORIZONS,
+  summarizeMarkoutsByCohort,
+  type CohortMarkoutSummary,
+  type MarkoutRow,
+  type PriceObservation,
+} from "./markout.js";
+import {
+  METEORA_HISTORY_PROVENANCE,
+  computeCapitalTimeMetrics,
+  getMeteoraPortfolio,
+  getMeteoraPortfolioTotal,
+  type CapitalInterval,
+  type CapitalTimeMetrics,
+  type MeteoraHistoryClientOptions,
+  type MeteoraPortfolioPage,
+  type MeteoraPortfolioTotal,
+} from "./meteora-history-service.js";
+import {
+  REPORT_CLOSE_PRICE_MAX_GAP_MS,
+  REPORT_MAX_OPEN_POSITIONS,
+  REPORT_MAX_SNAPSHOT_POOLS,
+  REPORT_SNAPSHOT_LOOKBACK_MS,
+  REPORT_SNAPSHOT_MAX_ROWS_PER_POOL,
+} from "./report-limits.js";
+import { binPriceFromSnapshot } from "./cycle/position-mark.js";
+import {
+  renderDailyCalendarHeatmap,
+  renderPnlSparkline,
+  renderPositionRangeBar,
+  type DailyPnlRow,
+} from "./ascii-charts.js";
+
+/**
+ * Read-only profitability analytics for `prism report`, the MCP `prism_report`
+ * tool, and the portfolio CLI's optional charts section.
+ *
+ * Three independent blocks, each with explicit provenance:
+ *
+ * - markouts: post-entry (and sign-adjusted post-exit) price moves at
+ *   15m/1h/4h from stored pool snapshots, grouped by lane cohort. An exit is
+ *   anchored to the close-time price observation (never the entry price); a
+ *   horizon with no snapshot at/after the target time — or a close with no
+ *   observation near `closedAt` — is UNKNOWN, never interpolated. Markout
+ *   coverage: the snapshot read is pooled-capped (REPORT_MAX_SNAPSHOT_POOLS),
+ *   and the block reports indexed/omitted pools + positions so a truncated
+ *   cohort is never presented as the whole ledger;
+ *   rows are built from CLOSED ledger rows (the PnL the report attributes),
+ *   restricted to references inside the snapshot lookback window: a reference
+ *   older than every stored snapshot has no print that describes it, so it
+ *   would otherwise be "measured" against a much later price.
+ * - capital-time: time-weighted deployed capital and return per capital-day
+ *   from the FULL closed ledger (realized PnL only — unpriced rows are
+ *   excluded, so a partial history understates rather than fabricates). No
+ *   row cap: older closes are real capital-time and must stay in the aggregate.
+ * - charts: ASCII sparkline/heatmap for daily realized PnL over the full
+ *   closed ledger, plus a price-range bar per open position (entry `E` vs
+ *   current `C`).
+ *
+ * Meteora Data API history is GROSS LP PnL (`provenance:
+ * "meteora-datapi-gross"`) and is reported as a separate block that never
+ * merges into net realized PnL. Every DB read is fail-open (empty block) so
+ * the CLI/MCP surfaces never fail on a long-idle DB.
+ */
+
+/**
+ * Snapshot-read coverage for the markout/chart blocks. The report reads
+ * snapshots for at most `REPORT_MAX_SNAPSHOT_POOLS` pools; when the eligible
+ * set is larger, the omitted pools are REPORTED here instead of silently
+ * dropping trades from the cohort summaries (a truncation nobody could see
+ * made recent trades look absent).
+ */
+export interface ReportSnapshotCoverage {
+  /** Pools whose snapshots were read this report. */
+  readonly indexedPools: number;
+  /** Markout-eligible pools the cap omitted (0 = full coverage). */
+  readonly omittedPools: number;
+  /** Closed positions on omitted pools: absent from every cohort summary. */
+  readonly omittedClosedPositions: number;
+  /** Open positions on omitted (unindexed) pools: absent from the range-bar block. */
+  readonly omittedOpenPositions: number;
+  /**
+   * Open positions dropped by the RANGE-BAR RENDER cap
+   * (REPORT_MAX_OPEN_POSITIONS) — a display bound, not a cohort truncation:
+   * open positions contribute no cohort statistics.
+   */
+  readonly rangeCapOmittedOpenPositions: number;
+  /** The applied pool cap (REPORT_MAX_SNAPSHOT_POOLS). */
+  readonly maxPools: number;
+  /** The applied range-bar cap (REPORT_MAX_OPEN_POSITIONS). */
+  readonly maxOpenPositions: number;
+  /** True when every eligible pool and every open position was rendered. */
+  readonly complete: boolean;
+}
+
+export interface ReportMarkoutBlock {
+  readonly horizons: ReadonlyArray<{ readonly key: string; readonly horizonMs: number }>;
+  /** One summary per lane cohort (sorted); empty counts are honest zeros. */
+  readonly entryCohorts: ReadonlyArray<CohortMarkoutSummary>;
+  readonly exitCohorts: ReadonlyArray<CohortMarkoutSummary>;
+  readonly entryRows: number;
+  readonly exitRows: number;
+  /** Snapshot-read coverage: never silent about an omitted pool. */
+  readonly coverage: ReportSnapshotCoverage;
+}
+
+export interface ReportChartsBlock {
+  /** Sparkline over the daily realized PnL series (chronological). */
+  readonly pnlSparkline: string;
+  /** Calendar heatmap (Monday-first ISO weeks), empty when no priced days. */
+  readonly dailyHeatmap: string;
+  /** `E`/`C` bar per open position. */
+  readonly positionRangeBars: ReadonlyArray<{
+    readonly poolAddress: string;
+    readonly poolName: string;
+    readonly bar: string;
+  }>;
+}
+
+export interface ReportMeteoraHistoryBlock {
+  readonly available: boolean;
+  readonly provenance: typeof METEORA_HISTORY_PROVENANCE;
+  readonly portfolioTotal: MeteoraPortfolioTotal | null;
+  readonly portfolio: MeteoraPortfolioPage | null;
+  readonly note: string;
+}
+
+export interface ReportAnalytics {
+  readonly generatedAtMs: number;
+  readonly markouts: ReportMarkoutBlock;
+  readonly capitalTime: CapitalTimeMetrics;
+  readonly charts: ReportChartsBlock;
+  readonly meteoraHistory: ReportMeteoraHistoryBlock;
+}
+
+export interface ReportAnalyticsInput {
+  readonly db: DbApi;
+  readonly nowMs?: number | undefined;
+  /** Wallet for the optional Meteora Data API gross-history block. */
+  readonly walletAddress?: string | null | undefined;
+  /** Include the keyless Data API history fetch (network); default false. */
+  readonly includeMeteoraHistory?: boolean | undefined;
+  readonly meteoraHistoryOptions?: MeteoraHistoryClientOptions | undefined;
+}
+
+interface SnapshotIndex {
+  readonly byPool: ReadonlyMap<string, ReadonlyArray<PoolSnapshot>>;
+  /**
+   * Per-pool oldest retained observation timestamp, present only when the
+   * per-pool row cap discarded earlier snapshots. Markout horizons targeting
+   * at/before this instant lost the print that describes them.
+   */
+  readonly observationFloorByPool: ReadonlyMap<string, number>;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const METEORA_HISTORY_NOTE =
+  "gross LP/token-leg PnL from the Meteora Data API — NOT comparable to net realized PnL (no swap costs, settlement slippage, rent, or gas)";
+
+function finitePositive(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function cohortOf(positionMode: string | null | undefined): string {
+  return positionMode ?? "normal";
+}
+
+function observationsOf(
+  snapshots: ReadonlyArray<PoolSnapshot> | undefined,
+): ReadonlyArray<PriceObservation> {
+  if (snapshots === undefined) return [];
+  return snapshots
+    .map((snapshot) => ({ atMs: snapshot.timestamp, price: snapshot.currentPrice }))
+    .filter((observation) => Number.isFinite(observation.atMs) && observation.price > 0)
+    .sort((left, right) => left.atMs - right.atMs);
+}
+
+/** Price observations per pool, built once: a long ledger reuses each array. */
+function observationIndex(
+  index: SnapshotIndex,
+): ReadonlyMap<string, ReadonlyArray<PriceObservation>> {
+  const byPool = new Map<string, ReadonlyArray<PriceObservation>>();
+  for (const [pool, snapshots] of index.byPool) byPool.set(pool, observationsOf(snapshots));
+  return byPool;
+}
+
+/**
+ * Exit-price observation for a close: the last snapshot at or before
+ * `closedAtMs`, else the first one after it, and only while it sits inside
+ * `REPORT_CLOSE_PRICE_MAX_GAP_MS`. Markouts are measured from the price the
+ * position actually exited at; the entry price is the wrong baseline as soon
+ * as the price moved, and a stale snapshot is not the exit price either.
+ * `observations` is ascending (see `observationsOf`).
+ *
+ * `observationFloorMs` (oldest RETAINED row after the history cap) makes a
+ * discarded close print UNKNOWN: when no retained observation sits at/before
+ * `closedAtMs` but older rows were discarded, the print that would have been
+ * the baseline is gone — the first post-close row is a DIFFERENT baseline and
+ * measuring from it would fabricate a markout. With no floor (nothing trimmed)
+ * the post-close fallback is the documented proxy.
+ */
+function closePriceObservation(
+  observations: ReadonlyArray<PriceObservation>,
+  closedAtMs: number,
+  observationFloorMs?: number,
+): PriceObservation | null {
+  const nearestBefore = observations.filter((observation) => observation.atMs <= closedAtMs).at(-1);
+  if (
+    nearestBefore !== undefined &&
+    closedAtMs - nearestBefore.atMs <= REPORT_CLOSE_PRICE_MAX_GAP_MS
+  ) {
+    return nearestBefore;
+  }
+  if (nearestBefore === undefined && observationFloorMs !== undefined) {
+    // Retention discarded every print at/before the close: the baseline is
+    // unknown, never the next post-close price.
+    return null;
+  }
+  const nearestAfter = observations.find((observation) => observation.atMs > closedAtMs);
+  if (nearestAfter === undefined) return null;
+  return nearestAfter.atMs - closedAtMs <= REPORT_CLOSE_PRICE_MAX_GAP_MS ? nearestAfter : null;
+}
+
+function entryReference(position: PositionRecord): PriceObservation | null {
+  const price = finitePositive(position.entryPriceUsd);
+  return price === null ? null : { atMs: position.timestamp, price };
+}
+
+/**
+ * Exit reference: the close TIME (so horizons are post-exit) with the
+ * close-time PRICE (so the sign-adjusted move is measured from what the
+ * position actually exited at). A close whose baseline print was trimmed by
+ * retention is UNKNOWN rather than re-based on a later observation.
+ */
+function exitReference(
+  position: PositionRecord,
+  observations: ReadonlyArray<PriceObservation>,
+  observationFloorMs?: number,
+): PriceObservation | null {
+  const closedAtMs = position.closedAt ?? position.paperExitedAt;
+  if (closedAtMs == null || !Number.isFinite(closedAtMs)) return null;
+  const closePrice = closePriceObservation(observations, closedAtMs, observationFloorMs);
+  if (closePrice === null) return null;
+  return { atMs: closedAtMs, price: closePrice.price };
+}
+
+/** Reference time for a markout side, before the price is resolved. */
+function referenceTimeOf(position: PositionRecord, side: "entry" | "exit"): number | null {
+  return side === "entry" ? position.timestamp : (position.closedAt ?? position.paperExitedAt);
+}
+
+/**
+ * Snapshot lookback guard. A reference outside the window has no stored print
+ * describing it: measuring from the first in-window observation would report a
+ * days-later move as a 15m markout, so the row stays UNKNOWN instead.
+ */
+function insideSnapshotWindow(referenceMs: number | null, windowStartMs: number): boolean {
+  return referenceMs != null && Number.isFinite(referenceMs) && referenceMs >= windowStartMs;
+}
+
+function markoutRowFor(
+  position: PositionRecord,
+  observations: ReadonlyArray<PriceObservation>,
+  side: "entry" | "exit",
+  windowStartMs: number,
+  observationFloorMs: number | undefined,
+): MarkoutRow | null {
+  const referenceMs = referenceTimeOf(position, side);
+  if (!insideSnapshotWindow(referenceMs, windowStartMs)) return null;
+  const reference =
+    side === "entry"
+      ? entryReference(position)
+      : exitReference(position, observations, observationFloorMs);
+  if (reference === null) return null;
+  return {
+    cohort: cohortOf(position.positionMode),
+    atMs: reference.atMs,
+    price: reference.price,
+    side,
+    observations,
+    ...(observationFloorMs !== undefined ? { observationFloorMs } : undefined),
+  };
+}
+
+function markoutRowsFor(
+  positions: ReadonlyArray<PositionRecord>,
+  observationsByPool: ReadonlyMap<string, ReadonlyArray<PriceObservation>>,
+  observationFloorByPool: ReadonlyMap<string, number>,
+  side: "entry" | "exit",
+  windowStartMs: number,
+): MarkoutRow[] {
+  const rows: MarkoutRow[] = [];
+  for (const position of positions) {
+    const observations = observationsByPool.get(position.poolAddress);
+    if (observations === undefined || observations.length === 0) continue;
+    const row = markoutRowFor(
+      position,
+      observations,
+      side,
+      windowStartMs,
+      observationFloorByPool.get(position.poolAddress),
+    );
+    if (row !== null) rows.push(row);
+  }
+  return rows;
+}
+
+function readClosedPositions(db: DbApi): Effect.Effect<ReadonlyArray<PositionRecord>, never> {
+  return db.getClosedPositions().pipe(
+    // Newest-first only orders the snapshot pool priority; the set itself is
+    // kept whole so every aggregate sees the same trade population.
+    Effect.map((rows) =>
+      [...rows].sort((left, right) => {
+        const leftAt = left.closedAt ?? left.paperExitedAt ?? 0;
+        const rightAt = right.closedAt ?? right.paperExitedAt ?? 0;
+        return rightAt - leftAt;
+      }),
+    ),
+    Effect.catch(() => Effect.succeed<ReadonlyArray<PositionRecord>>([])),
+  );
+}
+
+function readOpenPositions(db: DbApi): Effect.Effect<ReadonlyArray<PositionRecord>, never> {
+  return db.getAllPositions().pipe(
+    // Keep the FULL open-position population here: coverage is computed from
+    // it, and only rendering may drop rows. Slicing before coverage made
+    // `omittedOpenPositions` under-report positions the range bars never showed.
+    Effect.catch(() => Effect.succeed<ReadonlyArray<PositionRecord>>([])),
+  );
+}
+
+function readSnapshots(
+  db: DbApi,
+  pools: ReadonlyArray<string>,
+  startMs: number,
+  endMs: number,
+): Effect.Effect<SnapshotIndex, never> {
+  return Effect.gen(function* () {
+    const byPool = new Map<string, ReadonlyArray<PoolSnapshot>>();
+    const observationFloorByPool = new Map<string, number>();
+    for (const pool of pools) {
+      if (byPool.size >= REPORT_MAX_SNAPSHOT_POOLS) break;
+      const rows = yield* db
+        .getLightSnapshots(pool, startMs, endMs)
+        .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<PoolSnapshot>>([])));
+      // Retention keeps the NEWEST rows. When trimming discards older rows
+      // their timestamps are the floor: a horizon anchored before it has no
+      // surviving observation and must stay UNKNOWN rather than be measured
+      // against a much later price.
+      const discarded = rows.slice(0, Math.max(0, rows.length - REPORT_SNAPSHOT_MAX_ROWS_PER_POOL));
+      const lastDiscarded = discarded.at(-1);
+      if (lastDiscarded !== undefined && Number.isFinite(lastDiscarded.timestamp)) {
+        observationFloorByPool.set(pool, lastDiscarded.timestamp);
+      }
+      byPool.set(pool, rows.slice(-REPORT_SNAPSHOT_MAX_ROWS_PER_POOL));
+    }
+    return { byPool, observationFloorByPool };
+  });
+}
+
+function dailyPnlRows(
+  closed: ReadonlyArray<PositionRecord>,
+  days: number,
+  nowMs: number,
+): DailyPnlRow[] {
+  const startMs = nowMs - days * DAY_MS;
+  const totals = new Map<string, number>();
+  for (const position of closed) {
+    const closedAt = position.closedAt ?? position.paperExitedAt;
+    const pnl = position.realizedPnlUsd;
+    if (closedAt === null || closedAt < startMs) continue;
+    if (pnl === null || !Number.isFinite(pnl)) continue;
+    const day = new Date(closedAt).toISOString().slice(0, 10);
+    totals.set(day, (totals.get(day) ?? 0) + pnl);
+  }
+  return [...totals.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([date, pnlUsd]) => ({ date, pnlUsd }));
+}
+
+function capitalIntervals(closed: ReadonlyArray<PositionRecord>): CapitalInterval[] {
+  const intervals: CapitalInterval[] = [];
+  for (const position of closed) {
+    const closedAt = position.closedAt ?? position.paperExitedAt;
+    if (closedAt === null || !(position.depositedUsd > 0)) continue;
+    intervals.push({
+      depositedUsd: position.depositedUsd,
+      openedAtMs: position.timestamp,
+      closedAtMs: closedAt,
+      pnlUsd: position.realizedPnlUsd,
+      pnlSol: position.realizedPnlSol ?? null,
+      entrySolPriceUsd: position.entrySolPriceUsd ?? null,
+    });
+  }
+  return intervals;
+}
+
+function positionRangeBars(
+  open: ReadonlyArray<PositionRecord>,
+  index: SnapshotIndex,
+): ReportChartsBlock["positionRangeBars"] {
+  const bars: Array<{ poolAddress: string; poolName: string; bar: string }> = [];
+  for (const position of open) {
+    const entryPrice = finitePositive(position.entryPriceUsd);
+    const latest = index.byPool.get(position.poolAddress)?.at(-1);
+    if (entryPrice === null || latest === undefined) continue;
+    const lowerPrice = binPriceFromSnapshot(latest, position.lowerBinId);
+    const upperPrice = binPriceFromSnapshot(latest, position.upperBinId);
+    if (lowerPrice === null || upperPrice === null) continue;
+    const bar = renderPositionRangeBar(
+      entryPrice,
+      latest.currentPrice,
+      Math.min(lowerPrice, upperPrice),
+      Math.max(lowerPrice, upperPrice),
+    );
+    if (bar.length === 0) continue;
+    bars.push({
+      poolAddress: position.poolAddress,
+      poolName: `${position.tokenXSymbol}/${position.tokenYSymbol}`,
+      bar,
+    });
+  }
+  return bars;
+}
+
+function emptyCharts(): ReportChartsBlock {
+  return { pnlSparkline: "", dailyHeatmap: "", positionRangeBars: [] };
+}
+
+const NO_METEORA_HISTORY: ReportMeteoraHistoryBlock = {
+  available: false,
+  provenance: METEORA_HISTORY_PROVENANCE,
+  portfolioTotal: null,
+  portfolio: null,
+  note: METEORA_HISTORY_NOTE,
+};
+
+function readMeteoraHistory(
+  walletAddress: string | null | undefined,
+  options: MeteoraHistoryClientOptions | undefined,
+  include: boolean,
+): Effect.Effect<ReportMeteoraHistoryBlock, never> {
+  const wallet = walletAddress?.trim() ?? "";
+  if (!include || wallet.length === 0) return Effect.succeed(NO_METEORA_HISTORY);
+  return Effect.gen(function* () {
+    const clientOptions = options ?? {};
+    const portfolioTotal = yield* Effect.promise(() =>
+      getMeteoraPortfolioTotal(wallet, clientOptions),
+    );
+    const portfolio = yield* Effect.promise(() => getMeteoraPortfolio(wallet, {}, clientOptions));
+    const block: ReportMeteoraHistoryBlock = {
+      available: portfolioTotal !== null || portfolio !== null,
+      provenance: METEORA_HISTORY_PROVENANCE,
+      portfolioTotal,
+      portfolio,
+      note: METEORA_HISTORY_NOTE,
+    };
+    return block;
+  }).pipe(Effect.catch(() => Effect.succeed(NO_METEORA_HISTORY)));
+}
+
+interface SnapshotPoolSelection {
+  readonly pools: string[];
+  readonly coverage: ReportSnapshotCoverage;
+}
+
+/** A close can still contribute a markout reference inside the lookback window. */
+function markoutEligible(position: PositionRecord, windowStartMs: number): boolean {
+  return (
+    insideSnapshotWindow(position.timestamp, windowStartMs) ||
+    insideSnapshotWindow(position.closedAt ?? position.paperExitedAt, windowStartMs)
+  );
+}
+
+/**
+ * Which pools get their snapshots read, under `REPORT_MAX_SNAPSHOT_POOLS` — and
+ * what that cap omitted.
+ *
+ * Open positions come FIRST: a working set whose range bar is the report's
+ * live signal must never be starved by a long closed ledger. Remaining
+ * capacity goes to closed pools that can still contribute a markout reference
+ * (an entry or exit inside the lookback window); closed pools older than the
+ * window cannot be measured and never take a slot.
+ *
+ * The full eligible ordering is built before the cap applies, so the caller
+ * can report exactly how many pools/positions were left out instead of
+ * presenting a truncated cohort as the whole ledger.
+ */
+function snapshotPoolSelection(
+  closed: ReadonlyArray<PositionRecord>,
+  open: ReadonlyArray<PositionRecord>,
+  windowStartMs: number,
+): SnapshotPoolSelection {
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const consider = (poolAddress: string): void => {
+    if (seen.has(poolAddress)) return;
+    seen.add(poolAddress);
+    ordered.push(poolAddress);
+  };
+  for (const position of open) consider(position.poolAddress);
+  const eligibleClosed = closed.filter((position) => markoutEligible(position, windowStartMs));
+  for (const position of eligibleClosed) consider(position.poolAddress);
+  const pools = ordered.slice(0, REPORT_MAX_SNAPSHOT_POOLS);
+  const indexed = new Set(pools);
+  const omitted = (poolAddress: string): boolean => !indexed.has(poolAddress);
+  const omittedClosedPositions = eligibleClosed.filter((position) =>
+    omitted(position.poolAddress),
+  ).length;
+  // Open positions are rendered under their own cap. A position dropped by it
+  // is omitted from the report exactly like one on an unindexed pool, so it
+  // must be counted (and block `complete`) instead of disappearing silently —
+  // but it is a RENDER cap, not a cohort truncation: open positions never enter
+  // the closed cohorts, so the formatter must not claim they understate trades.
+  const renderedOpenCount = Math.min(open.length, REPORT_MAX_OPEN_POSITIONS);
+  const omittedOpenPositions = open.filter(
+    (position, index) => index < renderedOpenCount && omitted(position.poolAddress),
+  ).length;
+  const rangeCapOmittedOpenPositions = open.length - renderedOpenCount;
+  return {
+    pools,
+    coverage: {
+      indexedPools: pools.length,
+      omittedPools: ordered.length - pools.length,
+      omittedClosedPositions,
+      omittedOpenPositions,
+      rangeCapOmittedOpenPositions,
+      maxPools: REPORT_MAX_SNAPSHOT_POOLS,
+      maxOpenPositions: REPORT_MAX_OPEN_POSITIONS,
+      complete:
+        ordered.length === pools.length &&
+        omittedClosedPositions === 0 &&
+        omittedOpenPositions === 0 &&
+        rangeCapOmittedOpenPositions === 0,
+    },
+  };
+}
+
+/**
+ * Build the analytics report. Every block degrades independently: a failed
+ * snapshot read yields empty charts/markouts, a failed closed-position read
+ * yields empty capital-time numbers, and the Data API block is skipped unless
+ * explicitly requested.
+ */
+export function buildReportAnalytics(
+  input: ReportAnalyticsInput,
+): Effect.Effect<ReportAnalytics, never> {
+  return Effect.gen(function* () {
+    const nowMs = input.nowMs ?? Date.now();
+    const closed = yield* readClosedPositions(input.db);
+    const open = yield* readOpenPositions(input.db);
+    const windowStartMs = nowMs - REPORT_SNAPSHOT_LOOKBACK_MS;
+    const selection = snapshotPoolSelection(closed, open, windowStartMs);
+    // Read extra close-price context BEFORE the lookback window: a close just
+    // inside the window can have its only valid baseline print just outside it
+    // (e.g. a close at W+1m anchored by a print at W−1m). Trimming it made the
+    // post-close fallback measure from a later, different baseline and report a
+    // fabricated markout. Reference eligibility stays restricted to the window
+    // (`insideSnapshotWindow`); only the context read widens.
+    const snapshotQueryStartMs = windowStartMs - REPORT_CLOSE_PRICE_MAX_GAP_MS;
+    const index = yield* readSnapshots(input.db, selection.pools, snapshotQueryStartMs, nowMs);
+    const observations = observationIndex(index);
+    const floors = index.observationFloorByPool;
+    const entryRows = markoutRowsFor(closed, observations, floors, "entry", windowStartMs);
+    const exitRows = markoutRowsFor(closed, observations, floors, "exit", windowStartMs);
+    const daily = dailyPnlRows(closed, 30, nowMs);
+    const meteoraHistory = yield* readMeteoraHistory(
+      input.walletAddress,
+      input.meteoraHistoryOptions,
+      input.includeMeteoraHistory === true,
+    );
+    return {
+      generatedAtMs: nowMs,
+      markouts: {
+        horizons: MARKOUT_HORIZONS.map((horizon) => ({
+          key: horizon.key,
+          horizonMs: horizon.horizonMs,
+        })),
+        entryCohorts: summarizeMarkoutsByCohort(entryRows),
+        exitCohorts: summarizeMarkoutsByCohort(exitRows),
+        entryRows: entryRows.length,
+        exitRows: exitRows.length,
+        coverage: selection.coverage,
+      },
+      capitalTime: computeCapitalTimeMetrics(capitalIntervals(closed), { nowMs }),
+      charts: {
+        ...emptyCharts(),
+        pnlSparkline: renderPnlSparkline(daily.map((row) => row.pnlUsd)),
+        dailyHeatmap: renderDailyCalendarHeatmap(daily),
+        positionRangeBars: positionRangeBars(open.slice(0, REPORT_MAX_OPEN_POSITIONS), index),
+      },
+      meteoraHistory,
+    };
+  });
+}

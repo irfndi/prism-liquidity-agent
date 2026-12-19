@@ -19,9 +19,9 @@ import { BN } from "@coral-xyz/anchor";
 import bs58 from "bs58";
 import {
   appendJitoDontFrontAccount,
-  buildCappedPriorityFeeInstructions,
-  DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
   JITO_DONTFRONT_PUBKEY,
+  selectedPriorityFeeInstruction,
+  type PriorityFeeSelection,
 } from "../engine/tx-priority.js";
 import {
   evaluateRwaMarketHoursGate,
@@ -39,6 +39,7 @@ import {
 } from "../engine/config-toml.js";
 import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
 import { AdapterService } from "../engine/services.js";
+import { TxUnresolvedError } from "../engine/errors.js";
 import { AdapterLive, makeAdapterLive, type MeteoraDlmmClient } from "../engine/adapter-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
@@ -49,72 +50,51 @@ import { unsupportedDlmmMethods } from "./dlmm-test-double.js";
 
 // ─── Pure hard-capped priority fees ──────────────────────────────────────────
 
+const MAX_PRIORITY_FEE_LAMPORTS = 100_000;
+
+function feeSelection(overrides: Partial<PriorityFeeSelection> = {}): PriorityFeeSelection {
+  return {
+    dynamicMicroLamports: null,
+    microLamports: 0,
+    exitMicroLamports: 0,
+    maxFeeLamports: MAX_PRIORITY_FEE_LAMPORTS,
+    ...overrides,
+  };
+}
+
+/** Decoded price of the one instruction the shared selector returns. */
+function selectedPrice(
+  computeUnitLimit: number,
+  overrides: Partial<PriorityFeeSelection> = {},
+): number | null {
+  const instruction = selectedPriorityFeeInstruction(computeUnitLimit, feeSelection(overrides));
+  if (instruction === undefined) return null;
+  return Number(ComputeBudgetInstruction.decodeSetComputeUnitPrice(instruction).microLamports);
+}
+
 describe("tx-priority hard-capped priority fees", () => {
-  it("adds zero instructions when priority fees are disabled (default inert)", () => {
+  it("adds no instruction when priority fees are disabled (default inert)", () => {
+    expect(selectedPriorityFeeInstruction(200_000, feeSelection())).toBeUndefined();
     expect(
-      buildCappedPriorityFeeInstructions({
-        computeUnitLimit: 200_000,
-        microLamports: 0,
-        maxFeeLamports: DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
-      }),
-    ).toEqual([]);
-    expect(
-      buildCappedPriorityFeeInstructions({
-        computeUnitLimit: 200_000,
-        microLamports: 0,
-        maxFeeLamports: 100_000,
-        isExit: true,
-        exitMicroLamports: 0,
-      }),
-    ).toEqual([]);
+      selectedPriorityFeeInstruction(200_000, feeSelection({ isExit: true, exitMicroLamports: 0 })),
+    ).toBeUndefined();
   });
 
   it("clamps an absurdly huge microLamports request to the hard lamport cap", () => {
     const computeUnitLimit = 200_000;
-    const maxFeeLamports = DEFAULT_MAX_PRIORITY_FEE_LAMPORTS;
-    const instructions = buildCappedPriorityFeeInstructions({
-      computeUnitLimit,
-      microLamports: Number.MAX_SAFE_INTEGER,
-      maxFeeLamports,
-    });
-    expect(instructions).toHaveLength(1);
-    const decoded = ComputeBudgetInstruction.decodeSetComputeUnitPrice(instructions[0]!);
-    const price = Number(decoded.microLamports);
-    expect(price).toBeGreaterThan(0);
-    expect((computeUnitLimit * price) / 1_000_000).toBeLessThanOrEqual(maxFeeLamports);
+    const price = selectedPrice(computeUnitLimit, { microLamports: Number.MAX_SAFE_INTEGER });
+    expect(price).not.toBeNull();
+    expect(price!).toBeGreaterThan(0);
+    expect((computeUnitLimit * price!) / 1_000_000).toBeLessThanOrEqual(MAX_PRIORITY_FEE_LAMPORTS);
     // 100000 lamports * 1e6 / 200000 CU = 500000 micro-lamports/CU.
     expect(price).toBe(500_000);
   });
 
   it("uses exitMicroLamports for exits and falls back to the general price otherwise", () => {
-    const exitOnly = buildCappedPriorityFeeInstructions({
-      computeUnitLimit: 100_000,
-      microLamports: 0,
-      maxFeeLamports: 100_000,
-      isExit: true,
-      exitMicroLamports: 50_000,
-    });
-    expect(exitOnly).toHaveLength(1);
+    expect(selectedPrice(100_000, { isExit: true, exitMicroLamports: 50_000 })).toBe(50_000);
+    expect(selectedPrice(100_000, { isExit: false, exitMicroLamports: 50_000 })).toBeNull();
     expect(
-      Number(ComputeBudgetInstruction.decodeSetComputeUnitPrice(exitOnly[0]!).microLamports),
-    ).toBe(50_000);
-    const nonExit = buildCappedPriorityFeeInstructions({
-      computeUnitLimit: 100_000,
-      microLamports: 0,
-      maxFeeLamports: 100_000,
-      isExit: false,
-      exitMicroLamports: 50_000,
-    });
-    expect(nonExit).toEqual([]);
-    const fallback = buildCappedPriorityFeeInstructions({
-      computeUnitLimit: 100_000,
-      microLamports: 25_000,
-      maxFeeLamports: 100_000,
-      isExit: true,
-      exitMicroLamports: 0,
-    });
-    expect(
-      Number(ComputeBudgetInstruction.decodeSetComputeUnitPrice(fallback[0]!).microLamports),
+      selectedPrice(100_000, { isExit: true, exitMicroLamports: 0, microLamports: 25_000 }),
     ).toBe(25_000);
   });
 
@@ -125,26 +105,20 @@ describe("tx-priority hard-capped priority fees", () => {
         fc.integer({ min: 0, max: Number.MAX_SAFE_INTEGER }),
         fc.integer({ min: 1, max: 1_000_000_000 }),
         (computeUnitLimit, microLamports, maxFeeLamports) => {
-          const instructions = buildCappedPriorityFeeInstructions({
-            computeUnitLimit,
-            microLamports,
-            maxFeeLamports,
-          });
+          const price = selectedPrice(computeUnitLimit, { microLamports, maxFeeLamports });
           if (microLamports === 0) {
-            expect(instructions).toEqual([]);
+            expect(price).toBeNull();
             return;
           }
           const maxAllowed = Math.floor((maxFeeLamports * 1_000_000) / computeUnitLimit);
           if (maxAllowed === 0) {
-            expect(instructions).toEqual([]);
+            expect(price).toBeNull();
             return;
           }
-          expect(instructions).toHaveLength(1);
-          const decoded = ComputeBudgetInstruction.decodeSetComputeUnitPrice(instructions[0]!);
-          const price = Number(decoded.microLamports);
-          expect(price).toBeGreaterThan(0);
-          expect(price).toBeLessThanOrEqual(microLamports);
-          expect((computeUnitLimit * price) / 1_000_000).toBeLessThanOrEqual(maxFeeLamports);
+          expect(price).not.toBeNull();
+          expect(price!).toBeGreaterThan(0);
+          expect(price!).toBeLessThanOrEqual(microLamports);
+          expect((computeUnitLimit * price!) / 1_000_000).toBeLessThanOrEqual(maxFeeLamports);
         },
       ),
       { numRuns: 500 },
@@ -651,6 +625,16 @@ function mockSwapRpc(onSend?: (rawTransaction: Uint8Array) => void): void {
   });
 }
 
+/** True when a typed `TxUnresolvedError` sits anywhere in the cause chain. */
+function isTxUnresolvedInCauseChain(err: Error): boolean {
+  let current: Error | undefined = err;
+  while (current !== undefined) {
+    if (current instanceof TxUnresolvedError) return true;
+    current = current.cause instanceof Error ? current.cause : undefined;
+  }
+  return false;
+}
+
 function priceInstructionFromLegacy(tx: Transaction): TransactionInstruction | undefined {
   return tx.instructions.find(
     (instruction) =>
@@ -709,6 +693,57 @@ describe("adapter tx-submission routing + capped priority/Jito wiring", () => {
       expect(sendEndpoints).toEqual(["https://private-send.example/rpc"]);
       expect(readEndpoints.length).toBeGreaterThan(0);
       expect(new Set(readEndpoints)).toEqual(new Set(["https://read.example.com"]));
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  it("keeps a send UNRESOLVED when a later provider refuses after an ambiguous attempt", async () => {
+    // Regression (discussion r4990058665): the ambiguity checks classified only
+    // the FINAL send error. Endpoint A could receive the bytes and lose the
+    // response, then endpoint B answers with a definite preflight refusal — B's
+    // error proves only that B never submitted, so the swap must stay
+    // unresolved (never a retryable "not sent"), and the read pool must not be
+    // handed the bytes a provider already refused.
+    const restoreFetch = mockJupiterSwap(makeLegacySwapFixture([makeDummyIx()]));
+    const sendEndpoints: string[] = [];
+    const readSends: string[] = [];
+    vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue(
+      asOwner<never>({ context: { slot: 1 }, value: { err: null, logs: [], unitsConsumed: 1 } }),
+    );
+    vi.spyOn(Connection.prototype, "sendRawTransaction").mockImplementation(function (
+      this: Connection,
+    ) {
+      const endpoint = this.rpcEndpoint;
+      if (endpoint === "https://send-a.example/rpc") {
+        sendEndpoints.push(endpoint);
+        throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+      }
+      if (endpoint === "https://send-b.example/rpc") {
+        sendEndpoints.push(endpoint);
+        throw new Error("Transaction simulation failed: custom program error 0x1");
+      }
+      readSends.push(endpoint);
+      return Promise.resolve("read-pool-sig");
+    });
+    try {
+      const failure = await runSwap(
+        makeSwapLayer({
+          solanaSendTxRpcUrl: "https://send-a.example/rpc,https://send-b.example/rpc",
+        }),
+      ).then(
+        () => null,
+        (err: Error) => err,
+      );
+      expect(sendEndpoints).toEqual(["https://send-a.example/rpc", "https://send-b.example/rpc"]);
+      expect(readSends).toHaveLength(0);
+      // The outer adapter wrapper carries the typed unresolved outcome in its
+      // cause chain; the MESSAGE must be the ambiguity notice, never B's
+      // refusal text (which would read as a definite non-send).
+      expect(failure).toBeInstanceOf(Error);
+      if (failure === null) throw new Error("expected the send to fail");
+      expect(failure.message).toContain("send response lost");
+      expect(isTxUnresolvedInCauseChain(failure)).toBe(true);
     } finally {
       restoreFetch();
     }

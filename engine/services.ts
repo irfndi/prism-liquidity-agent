@@ -225,6 +225,41 @@ export interface TokenMetadataHint {
   readonly decimals: number;
 }
 
+/**
+ * One claimed-fee leg's conversion outcome. `skipped` legs (zero amount or the
+ * target mint itself) carry `error: null`; a failed swap carries the message so
+ * the engine can warn without losing the other leg's proceeds.
+ */
+export interface FeeConversionLegResult {
+  readonly mint: string;
+  readonly amountAtomic: string;
+  /**
+   * `unresolved` = the swap was BROADCAST but its landing could not be
+   * established: it may still land, so the leg is neither a known conversion
+   * nor a known non-conversion (never booked as a failed leg's retained
+   * tokens). `signature` carries the submitted tx when known.
+   */
+  readonly status: "converted" | "skipped" | "failed" | "unresolved";
+  readonly outputAtomic: string | null;
+  readonly signature: string | null;
+  readonly error: string | null;
+  /**
+   * The leg's mint was already the destination mint: nothing swapped, so the
+   * amount is reported here but excluded from the swap-output total and from
+   * the conversion-shortfall book (pricing the same held atomics at two marks
+   * fabricated price-drift debits).
+   */
+  readonly passthrough?: boolean;
+  /**
+   * Pre-swap USD value of this leg's claimed amount, priced on the shared
+   * conversion-time basis for every leg. The engine subtracts conversion
+   * slippage only against the legs that actually converted, so a failed leg
+   * still sitting in the wallet is never booked as a loss. null = unpriceable
+   * (the shortfall is then not booked).
+   */
+  readonly inputUsd?: number | null;
+}
+
 export interface AdapterApi {
   readonly hasWallet: () => boolean;
   readonly getWalletAddress: () => string | null;
@@ -672,6 +707,12 @@ export interface AdapterApi {
     poolAddress: string,
     positionPubKey: string,
   ) => Effect.Effect<number | null, Error>;
+  /**
+   * One fee-conversion leg outcome (Token-X / Token-Y → destination mint).
+   * Reported per leg so a partial harvest is visible: a failed leg still
+   * leaves the other leg's proceeds converted, and the engine records a
+   * structured warning + audit event instead of silently swallowing it.
+   */
   readonly convertClaimedFees?: (
     poolAddress: string,
     destination: "accumulate-quote" | "accumulate-sol",
@@ -680,9 +721,17 @@ export interface AdapterApi {
   ) => Effect.Effect<
     {
       destination: "accumulate-quote" | "accumulate-sol";
-      outputAtomic: bigint;
+      /**
+       * Destination-mint total ACTUALLY received, or null when any converted
+       * leg's receipt could not be measured: pricing the measured subtotal as
+       * complete understates proceeds and the engine would book the difference
+       * as a conversion loss.
+       */
+      outputAtomic: bigint | null;
       outputUsd: number | null;
       txSignatures: ReadonlyArray<string>;
+      /** Per-leg outcomes when the adapter reports them (new adapters). */
+      legResults?: ReadonlyArray<FeeConversionLegResult>;
     },
     Error
   >;
@@ -906,89 +955,12 @@ export class StrategyService extends Context.Service<StrategyService, StrategyAp
 
 // ─── Meteora Data API Service ────────────────────────────────────────────────
 
-/** Real pool statistics from the Meteora Data API (dlmm.datapi.meteora.ag). */
-export interface MeteoraPoolStats {
-  readonly address: string;
-  readonly name: string;
-  readonly tvlUsd: number;
-  readonly volume24hUsd: number;
-  readonly fees24hUsd: number;
-  readonly apr: number;
-  readonly apy: number;
-  readonly currentPrice: number;
-  readonly feeTvlRatio24h: number | null;
-  readonly feeTvlRatio12h: number | null;
-  readonly feeTvlRatio4h: number | null;
-  readonly feeTvlRatio2h: number | null;
-  readonly feeTvlRatio1h: number | null;
-  /**
-   * Live fee/TVL over the last 30 minutes, as a PERCENT (the Data API's own
-   * unit for `fee_tvl_ratio`). The hot-pool scanners key on this window: a
-   * pool printing here is earning now, not over a day.
-   */
-  readonly feeTvlRatio30m: number | null;
-  readonly dynamicFeePct: number | null;
-  readonly baseFeePct: number | null;
-  readonly hasFarm: boolean | null;
-  /**
-   * Farm reward APR from the Data API (`farm_apr`), annualized percent — the
-   * same convention as the engine's enriched `PoolState.apr`. Null when the
-   * API omits it (schema drift) or the pool has no farm.
-   */
-  readonly farmApr: number | null;
-  /** Farm reward APY from the Data API (`farm_apy`), annualized percent. */
-  readonly farmApy: number | null;
-  readonly isBlacklisted: boolean | null;
-  readonly tokenXFreezeAuthorityDisabled: boolean | null;
-  readonly tokenYFreezeAuthorityDisabled: boolean | null;
-  /**
-   * Jupiter verification status per token leg (`token_x/y.is_verified`). The
-   * disambiguator between "risky freeze authority" and a legitimate
-   * freeze-authority token (USDC/USDT/cbBTC report `is_verified: true` while
-   * keeping freeze authority set). Read directly by the safety screener from
-   * `datapiStats` — deliberately NOT lifted onto `PoolState` by
-   * `enrichPoolWithDatapi`. Null when the API omits it (schema drift).
-   */
-  readonly tokenXVerified: boolean | null;
-  readonly tokenYVerified: boolean | null;
-  /** Data API token symbols (`token_x/y.symbol`); null when the payload
-   *  omits them. Used by enrichment to replace mint-prefix fallback symbols
-   *  on PoolState. Required: both production constructors always set them. */
-  readonly tokenXSymbol: string | null;
-  readonly tokenYSymbol: string | null;
-  /** Data API token mint addresses (`token_x/y.address`); null when omitted. */
-  readonly tokenXMint: string | null;
-  readonly tokenYMint: string | null;
-  /** Data API token decimals (`token_x/y.decimals`); null when omitted or
-   *  invalid. Consumed to hydrate the adapter token-metadata cache. */
-  readonly tokenXDecimals: number | null;
-  readonly tokenYDecimals: number | null;
-  /** Per-token USD prices (`token_x/y.price`, #325); null when the payload
-   *  omits them or they are not finite-positive. The Y price is the quote
-   *  price paper marks convert with. Required: both production constructors
-   *  (detail parse, discovered-row synthesis) always set them. */
-  readonly tokenXPriceUsd: number | null;
-  readonly tokenYPriceUsd: number | null;
-}
-
-export interface MeteoraDatapiApi {
-  /**
-   * Fetch real stats for one pool. Never fails: on any network/HTTP/schema
-   * error it logs a warning and returns null so callers fall back to
-   * heuristic metrics without crashing the scan cycle.
-   */
-  readonly getPoolData: (poolAddress: string) => Effect.Effect<MeteoraPoolStats | null, never>;
-  /**
-   * Batch-fetch detail stats for up to 100 pools per request via the Data
-   * API's server-side `filter_by=pool_address=[a,b,...]` filter. Warms the
-   * per-pool stats cache so subsequent `getPoolData` calls hit it. Missing
-   * addresses are not breaker failures; a failed batch falls back to
-   * single-pool fetches. Never fails; optional so test doubles stay valid.
-   */
-  readonly getPoolsData?: (
-    addresses: readonly string[],
-  ) => Effect.Effect<ReadonlyMap<string, MeteoraPoolStats>, never>;
-}
+export type {
+  MeteoraDatapiApi,
+  MeteoraDatapiObservation,
+  MeteoraPoolStats,
+} from "./datapi-contract.js";
+import type { MeteoraDatapiApi } from "./datapi-contract.js";
 
 export class MeteoraDatapiService extends Context.Service<MeteoraDatapiService, MeteoraDatapiApi>()(
   "MeteoraDatapiService",
