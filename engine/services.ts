@@ -237,6 +237,13 @@ export interface FeeConversionLegResult {
   readonly outputAtomic: string | null;
   readonly signature: string | null;
   readonly error: string | null;
+  /**
+   * Pre-swap USD value of this leg's claimed amount, priced at conversion time.
+   * The engine subtracts conversion slippage only against the legs that
+   * actually converted, so a failed leg still sitting in the wallet is never
+   * booked as a loss. null = unpriceable (the shortfall is then not booked).
+   */
+  readonly inputUsd?: number | null;
 }
 
 export interface AdapterApi {

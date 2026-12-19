@@ -26,7 +26,9 @@ import {
 } from "./cycle/dynamic-fee-regime.js";
 import {
   evaluateSiblingGuard,
+  rememberSiblingVampTick,
   siblingGuardGateConfig,
+  siblingVampHistoryFor,
   type SiblingGuardVerdict,
 } from "./cycle/sibling-guard.js";
 import type { PairRoutePool } from "./sibling-pool.js";
@@ -171,6 +173,7 @@ import {
   compoundAllocationHeadroomUsd,
   effectiveMinRebalanceNetBenefitUsd,
   expectedEnterProfitUsd,
+  feeConversionShortfallUsd,
   resolveCompoundTargetUsd,
   resolveEnterDailyFeesUsd,
   liveCloseCostsUsd,
@@ -16597,16 +16600,32 @@ export const program = Effect.gen(function* () {
           fees24hUsd: rank.pool.fees24hUsd,
         }));
       }
+      const siblingCandidate: PairRoutePool = {
+        address: poolAddress,
+        tvlUsd: pool.tvlUsd,
+        volume24hUsd: pool.volume24hUsd,
+        fees24hUsd: pool.fees24hUsd,
+      };
+      const siblingPeers = knownPairSiblings(pool);
+      const siblingObservedAtMs = Date.now();
       const siblingGuard: SiblingGuardVerdict = evaluateSiblingGuard({
         config: siblingGuardGateConfig(config),
-        candidate: {
-          address: poolAddress,
-          tvlUsd: pool.tvlUsd,
-          volume24hUsd: pool.volume24hUsd,
-          fees24hUsd: pool.fees24hUsd,
-        },
-        siblings: knownPairSiblings(pool),
+        candidate: siblingCandidate,
+        siblings: siblingPeers,
+        // Vampire confirmation is tick-counted: without the persisted ring
+        // every cycle would start the streak at 1 and the warning could never
+        // fire. Read the PRIOR ticks, evaluate, then record this observation.
+        vampHistory: siblingPeers === null ? undefined : siblingVampHistoryFor(poolAddress),
+        nowMs: siblingObservedAtMs,
       });
+      if (siblingPeers !== null) {
+        rememberSiblingVampTick({
+          poolAddress,
+          candidate: siblingCandidate,
+          siblings: siblingPeers,
+          observedAtMs: siblingObservedAtMs,
+        });
+      }
 
       // Decision rules
       const feeIlRatio = metrics.feeIlRatio;
@@ -25609,10 +25628,16 @@ export const program = Effect.gen(function* () {
                 .pipe(Effect.catch(() => Effect.void));
             }).pipe(Effect.catch(() => Effect.void));
           }
-          function conversionShortfallUsd(outputUsd: number | null, bookedUsd: number): number {
-            if (outputUsd == null || !Number.isFinite(outputUsd)) return 0;
-            if (!Number.isFinite(bookedUsd)) return 0;
-            return Math.max(0, bookedUsd - outputUsd);
+          function conversionShortfallUsd(
+            outputUsd: number | null,
+            bookedUsd: number,
+            legs: ReadonlyArray<FeeConversionLegResult>,
+          ): number {
+            return feeConversionShortfallUsd({
+              outputUsd,
+              bookedNetFeesUsd: bookedUsd,
+              legs,
+            });
           }
           return Effect.gen(function* () {
             const liveConversion = adapter.convertClaimedFees
@@ -25639,10 +25664,17 @@ export const program = Effect.gen(function* () {
             // cumulativeFeesClaimedUsd at their pre-swap mint value, but the
             // swap keeps slippage + Jupiter fees. Without this debit the loss
             // vanishes from realized PnL entirely (at $5 sizes one conversion
-            // can cost more than the claim). Paper mode never converts (no tx).
+            // can cost more than the claim). Only the legs that CONVERTED are
+            // compared — a failed leg's tokens stay in the wallet, so debiting
+            // its value would book retained proceeds as a loss.
+            // Paper mode never converts (no tx).
             yield* bookConversionShortfall(
               converted,
-              conversionShortfallUsd(converted.outputUsd, bookedNetFeesUsd),
+              conversionShortfallUsd(
+                converted.outputUsd,
+                bookedNetFeesUsd,
+                converted.legResults ?? [],
+              ),
             );
           });
         }

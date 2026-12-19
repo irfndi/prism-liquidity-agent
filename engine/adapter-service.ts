@@ -78,11 +78,8 @@ import {
   resolveComputeUnitLimit,
   resolveDynamicPriorityFeeEstimate,
 } from "./tx-priority.js";
-import {
-  sendAndConfirmWithRebroadcast,
-  type TxLandingOutcome,
-  type TxLandingPort,
-} from "./tx-landing.js";
+import { sendAndConfirmWithRebroadcast, type TxLandingOutcome } from "./tx-landing.js";
+import { buildLandingPorts, type TxLandingRpc } from "./tx-landing-ports.js";
 import {
   DLMM_PROGRAM_ID,
   POSITION_HEAD_SLICE,
@@ -3855,56 +3852,70 @@ export const makeAdapterLive = (
         signature: string,
         lastValidBlockHeight?: number,
       ): Effect.Effect<{ readonly value: { readonly err: unknown } }, Error> {
-        const conn = sendRpcEndpoints[0]?.conn ?? rpcEndpoints[0]?.conn ?? null;
-        if (conn === null) {
+        if (rpcEndpoints.length === 0 && sendRpcEndpoints.length === 0) {
           return Effect.fail(
             new Error(`No RPC connection available to confirm transaction ${signature}`),
           );
         }
         const retained = signedTxBytesBySignature.get(signature);
-        const port: TxLandingPort = {
-          send: async (serialized, options) => {
-            if (retained === undefined) {
-              throw new Error("signed transaction bytes unavailable for rebroadcast");
-            }
-            await conn.sendRawTransaction(serialized, {
-              skipPreflight: options.skipPreflight,
-              preflightCommitment: "confirmed",
-            });
-            return signature;
-          },
-          signatureStatus: async (sig) => {
-            const response = await conn.getSignatureStatuses([sig], {
-              searchTransactionHistory: true,
-            });
-            const status = response.value[0];
-            if (status === null || status === undefined) return null;
-            return {
-              slot: status.slot,
-              confirmations: status.confirmations,
-              err: status.err ?? null,
-              ...(status.confirmationStatus !== undefined
-                ? { confirmationStatus: status.confirmationStatus }
-                : undefined),
-            };
-          },
-          blockHeight: () => conn.getBlockHeight("confirmed"),
-          transaction: async (sig) => {
-            const tx = await conn.getTransaction(sig, {
-              maxSupportedTransactionVersion: 0,
-              commitment: "confirmed",
-            });
-            if (tx === null) return null;
-            return { meta: tx.meta === null ? null : { err: tx.meta.err ?? null } };
-          },
+        const sendOptions = { skipPreflight: true, preflightCommitment: "confirmed" as const };
+        // Reads MUST NOT use the submission connection: a send-only endpoint
+        // (e.g. the Jito Block Engine URL) cannot serve status/height/tx reads,
+        // so a landed transaction would read as absent after the wait. Every
+        // read goes through rpcCall — the read RPC pool with provider rotation
+        // and the 15s timeout wrapper — while sends stay on the send port with
+        // the read pool as their documented fallback.
+        const landingRpc: TxLandingRpc = {
+          sendOnSendPool: (serialized, skipPreflight) =>
+            retained === undefined
+              ? Effect.fail(new Error("signed transaction bytes unavailable for rebroadcast"))
+              : sendRpcEndpoints.length === 0
+                ? rpcCall((conn) =>
+                    conn.sendRawTransaction(serialized, {
+                      ...sendOptions,
+                      skipPreflight,
+                    }),
+                  )
+                : sendRawTransaction(serialized, { ...sendOptions, skipPreflight }),
+          sendOnReadPool: (serialized, skipPreflight) =>
+            rpcCall((conn) =>
+              conn.sendRawTransaction(serialized, { ...sendOptions, skipPreflight }),
+            ),
+          signatureStatus: (sig) =>
+            rpcCall(async (conn) => {
+              const response = await conn.getSignatureStatuses([sig], {
+                searchTransactionHistory: true,
+              });
+              const status = response.value[0];
+              if (status === null || status === undefined) return null;
+              return {
+                slot: status.slot,
+                confirmations: status.confirmations,
+                err: status.err ?? null,
+                ...(status.confirmationStatus !== undefined
+                  ? { confirmationStatus: status.confirmationStatus }
+                  : undefined),
+              };
+            }),
+          blockHeight: () => rpcCall((conn) => conn.getBlockHeight("confirmed")),
+          transaction: (sig) =>
+            rpcCall(async (conn) => {
+              const tx = await conn.getTransaction(sig, {
+                maxSupportedTransactionVersion: 0,
+                commitment: "confirmed",
+              });
+              if (tx === null) return null;
+              return { meta: tx.meta === null ? null : { err: tx.meta.err ?? null } };
+            }),
         };
+        const ports = buildLandingPorts(landingRpc);
         return Effect.tryPromise({
           try: () =>
             sendAndConfirmWithRebroadcast({
               serialized: retained ?? new Uint8Array(),
               signature,
-              sendPort: port,
-              readPort: port,
+              sendPort: ports.sendPort,
+              readPort: ports.readPort,
               ...(lastValidBlockHeight !== undefined ? { lastValidBlockHeight } : undefined),
               rebroadcastIntervalMs: 2_000,
               pollIntervalMs: 1_500,
@@ -9206,6 +9217,7 @@ export const makeAdapterLive = (
         inputMints: ReadonlyArray<string>,
         amounts: ReadonlyArray<number>,
         targetMint: string,
+        inputUsdByMint: ReadonlyMap<string, number>,
       ): Effect.Effect<
         {
           readonly signatures: string[];
@@ -9223,12 +9235,43 @@ export const makeAdapterLive = (
             const amount = amounts[index];
             if (mint === undefined || amount === undefined || amount <= 0) continue;
             const leg = yield* convertFeeLegOutcome(poolAddress, mint, amount, targetMint);
-            legResults.push(leg);
+            legResults.push({ ...leg, inputUsd: inputUsdByMint.get(mint) ?? null });
             if (leg.status === "failed" || leg.outputAtomic === null) continue;
             if (leg.signature !== null) signatures.push(leg.signature);
             outputAtomic += BigInt(leg.outputAtomic);
           }
           return { signatures, outputAtomic, legResults };
+        });
+      }
+
+      /**
+       * Pre-swap USD value of each claimed-fee leg, for the conversion-shortfall
+       * debit. Inputs are the NET claim amounts (what the conversion legs
+       * receive, and what `netFeesUsd` booked). Fail-open: an unpriceable leg
+       * maps to no entry, so the engine leaves the shortfall unbooked instead of
+       * treating it as zero-value.
+       */
+      function priceClaimInputLegsUsd(
+        meta: PoolImmutableMeta,
+        netFeeXAtomic: number,
+        netFeeYAtomic: number,
+      ): Effect.Effect<ReadonlyMap<string, number>, never> {
+        return Effect.gen(function* () {
+          const prices = yield* fetchTokenPrices([meta.tokenXMint, meta.tokenYMint]).pipe(
+            Effect.catch(() => Effect.succeed<Record<string, number>>({})),
+          );
+          const priced = new Map<string, number>();
+          const legs: ReadonlyArray<readonly [string, number, number]> = [
+            [meta.tokenXMint, netFeeXAtomic, meta.tokenXDecimals],
+            [meta.tokenYMint, netFeeYAtomic, meta.tokenYDecimals],
+          ];
+          for (const [mint, amountAtomic, decimals] of legs) {
+            const price = prices[mint];
+            if (price === undefined || !Number.isFinite(price) || price <= 0) continue;
+            const usd = finiteUsdOrNull((amountAtomic / 10 ** decimals) * price);
+            if (usd !== null) priced.set(mint, usd);
+          }
+          return priced;
         });
       }
 
@@ -11383,11 +11426,17 @@ export const makeAdapterLive = (
             // other leg's proceeds. The failure is recorded structurally so the
             // engine can warn + audit it (cash left in the wallet as Token-X
             // is a real, visible outcome — not a silent swallow).
+            // Each leg's PRE-swap USD is attached so the engine debits
+            // conversion slippage only against legs that actually converted.
+            // `feeX`/`feeY` here are the NET claim amounts (the engine passes
+            // `result.netFeeX`/`netFeeY`), matching the booked `netFeesUsd`.
+            const inputUsdByMint = yield* priceClaimInputLegsUsd(meta, feeX, feeY);
             const converted = yield* convertFeeLegs(
               poolAddress,
               [meta.tokenXMint, meta.tokenYMint],
               [feeX, feeY],
               targetMint,
+              inputUsdByMint,
             );
             if (converted.outputAtomic === 0n)
               return yield* Effect.fail(

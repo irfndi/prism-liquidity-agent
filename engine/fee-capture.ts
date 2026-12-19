@@ -1242,3 +1242,59 @@ export function resolveCompoundTargetUsd(input: {
   if (!Number.isFinite(input.headroomUsd) || input.headroomUsd <= 0) return 0;
   return Math.min(input.netFeesUsd, input.headroomUsd);
 }
+
+/** One claimed-fee leg's conversion outcome, as booked by the adapter. */
+export interface FeeConversionLegBook {
+  readonly status: "converted" | "skipped" | "failed";
+  /**
+   * Pre-swap USD value of this leg's claimed amount. Absent/null when the leg
+   * could not be priced — the shortfall then stays unbooked rather than
+   * treating an unknown leg as zero.
+   */
+  readonly inputUsd?: number | null | undefined;
+}
+
+export interface FeeConversionShortfallParams {
+  /** Post-swap USD value of everything that actually converted. */
+  readonly outputUsd: number | null | undefined;
+  /** Claim-time USD booked for EVERY leg (already credited to cumulative fees). */
+  readonly bookedNetFeesUsd: number;
+  /** Per-leg conversion outcomes; failed legs do not contribute to `outputUsd`. */
+  readonly legs: ReadonlyArray<FeeConversionLegBook>;
+}
+
+/**
+ * USD actually lost to a fee-leg conversion (slippage + swap fees), for debit
+ * against `cumulativeFeesClaimedUsd`.
+ *
+ * `outputUsd` values only the legs that converted, so the book side must be the
+ * SAME legs: a failed leg's claimed tokens are still in the wallet (they were
+ * swept into it by the claim), and subtracting its full value would book
+ * retained proceeds as a loss. When a leg failed the book is therefore the
+ * summed pre-swap value of the non-failed legs (settled, same-mint and
+ * converted alike); if any of those is unpriceable the shortfall is left at 0 —
+ * never overstated. With no failed leg the claim-time total is exact and used
+ * as-is (the pre-existing behaviour).
+ */
+export function feeConversionShortfallUsd(params: FeeConversionShortfallParams): number {
+  const output = params.outputUsd;
+  if (output === null || output === undefined || !Number.isFinite(output) || output < 0) return 0;
+  if (!Number.isFinite(params.bookedNetFeesUsd) || params.bookedNetFeesUsd <= 0) return 0;
+  const bookUsd = conversionBookUsd(params);
+  if (bookUsd === null) return 0;
+  return Math.max(0, bookUsd - output);
+}
+
+function conversionBookUsd(params: FeeConversionShortfallParams): number | null {
+  if (!params.legs.some((leg) => leg.status === "failed")) return params.bookedNetFeesUsd;
+  let bookUsd = 0;
+  for (const leg of params.legs) {
+    if (leg.status === "failed") continue;
+    const legUsd = leg.inputUsd;
+    if (legUsd === null || legUsd === undefined || !Number.isFinite(legUsd) || legUsd < 0) {
+      return null;
+    }
+    bookUsd += legUsd;
+  }
+  return bookUsd;
+}

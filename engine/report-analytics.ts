@@ -34,8 +34,11 @@ import {
  * Three independent blocks, each with explicit provenance:
  *
  * - markouts: post-entry (and sign-adjusted post-exit) price moves at
- *   15m/1h/4h from stored pool snapshots, grouped by lane cohort. A horizon
- *   with no snapshot at/after the target time is UNKNOWN, never interpolated.
+ *   15m/1h/4h from stored pool snapshots, grouped by lane cohort. An exit is
+ *   anchored to the close-time price observation (never the entry price); a
+ *   horizon with no snapshot at/after the target time — or a close with no
+ *   observation near `closedAt` — is UNKNOWN, never interpolated. Markout
+ *   rows are built from CLOSED ledger rows (the PnL the report attributes).
  * - capital-time: time-weighted deployed capital and return per capital-day
  *   from CLOSED ledger rows (realized PnL only — unpriced rows are excluded,
  *   so a partial history understates rather than fabricates).
@@ -54,6 +57,13 @@ export const REPORT_MAX_OPEN_POSITIONS = 100;
 export const REPORT_MAX_SNAPSHOT_POOLS = 40;
 export const REPORT_SNAPSHOT_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 export const REPORT_SNAPSHOT_MAX_ROWS_PER_POOL = 2_000;
+/**
+ * Widest gap between `closedAt` and the snapshot used as the exit price. The
+ * ledger stores no exit price, so a close is anchored to the price observation
+ * around the close; beyond this window there is no observation describing the
+ * exit and the row stays UNKNOWN rather than falling back to the entry price.
+ */
+export const REPORT_CLOSE_PRICE_MAX_GAP_MS = 60 * 60 * 1000;
 
 export interface ReportMarkoutBlock {
   readonly horizons: ReadonlyArray<{ readonly key: string; readonly horizonMs: number }>;
@@ -130,6 +140,51 @@ function observationsOf(
     .sort((left, right) => left.atMs - right.atMs);
 }
 
+/**
+ * Exit-price observation for a close: the last snapshot at or before
+ * `closedAtMs`, else the first one after it, and only while it sits inside
+ * `REPORT_CLOSE_PRICE_MAX_GAP_MS`. Markouts are measured from the price the
+ * position actually exited at; the entry price is the wrong baseline as soon
+ * as the price moved, and a stale snapshot is not the exit price either.
+ * `observations` is ascending (see `observationsOf`).
+ */
+function closePriceObservation(
+  observations: ReadonlyArray<PriceObservation>,
+  closedAtMs: number,
+): PriceObservation | null {
+  const nearestBefore = observations.filter((observation) => observation.atMs <= closedAtMs).at(-1);
+  if (
+    nearestBefore !== undefined &&
+    closedAtMs - nearestBefore.atMs <= REPORT_CLOSE_PRICE_MAX_GAP_MS
+  ) {
+    return nearestBefore;
+  }
+  const nearestAfter = observations.find((observation) => observation.atMs > closedAtMs);
+  if (nearestAfter === undefined) return null;
+  return nearestAfter.atMs - closedAtMs <= REPORT_CLOSE_PRICE_MAX_GAP_MS ? nearestAfter : null;
+}
+
+function entryReference(position: PositionRecord): PriceObservation | null {
+  const price = finitePositive(position.entryPriceUsd);
+  return price === null ? null : { atMs: position.timestamp, price };
+}
+
+/**
+ * Exit reference: the close TIME (so horizons are post-exit) with the
+ * close-time PRICE (so the sign-adjusted move is measured from what the
+ * position actually exited at).
+ */
+function exitReference(
+  position: PositionRecord,
+  observations: ReadonlyArray<PriceObservation>,
+): PriceObservation | null {
+  const closedAtMs = position.closedAt ?? position.paperExitedAt;
+  if (closedAtMs == null || !Number.isFinite(closedAtMs)) return null;
+  const closePrice = closePriceObservation(observations, closedAtMs);
+  if (closePrice === null) return null;
+  return { atMs: closedAtMs, price: closePrice.price };
+}
+
 function markoutRowsFor(
   positions: ReadonlyArray<PositionRecord>,
   index: SnapshotIndex,
@@ -137,16 +192,11 @@ function markoutRowsFor(
 ): MarkoutRow[] {
   const rows: MarkoutRow[] = [];
   for (const position of positions) {
-    const reference =
-      side === "entry"
-        ? { atMs: position.timestamp, price: finitePositive(position.entryPriceUsd) }
-        : {
-            atMs: position.closedAt ?? position.paperExitedAt,
-            price: finitePositive(position.entryPriceUsd),
-          };
-    if (reference.atMs == null || reference.price == null) continue;
     const observations = observationsOf(index.byPool.get(position.poolAddress));
     if (observations.length === 0) continue;
+    const reference =
+      side === "entry" ? entryReference(position) : exitReference(position, observations);
+    if (reference === null) continue;
     rows.push({
       cohort: cohortOf(position.positionMode),
       atMs: reference.atMs,

@@ -4,6 +4,12 @@
  * Failure modes enumerated before the code:
  * - a horizon with no snapshot at/after the target time must stay UNKNOWN
  *   (count 0, null stats), never interpolated;
+ * - an exit markout must be anchored to the price the position actually exited
+ *   at (the snapshot around `closedAt`), never to the entry price — measuring
+ *   a post-exit move from the entry price double-counts the position's own
+ *   gain and flips the sign of the result;
+ * - a close with no snapshot near `closedAt` must stay UNKNOWN rather than
+ *   falling back to a stale/entry price;
  * - unpriced closes must not enter capital-time or the daily heatmap;
  * - the Meteora Data API block must carry `meteora-datapi-gross` and never be
  *   mistaken for net realized PnL (it stays unavailable unless requested);
@@ -22,6 +28,7 @@ import type { PoolSnapshot } from "../engine/types.js";
 import {
   buildReportAnalytics,
   binPriceFromSnapshot,
+  REPORT_CLOSE_PRICE_MAX_GAP_MS,
   type ReportAnalytics,
 } from "../engine/report-analytics.js";
 import { formatReportText } from "../cli/report.js";
@@ -35,9 +42,9 @@ const NOW = Date.UTC(2026, 11, 19, 12, 0, 0);
 const ENTRY_OPENED_AT = NOW - 6 * 3_600_000;
 const ENTRY_CLOSED_AT = NOW - 26 * 3_600_000;
 
-function snapshot(atMs: number, currentPrice: number): PoolSnapshot {
+function snapshot(atMs: number, currentPrice: number, poolAddress = POOL): PoolSnapshot {
   return {
-    poolAddress: POOL,
+    poolAddress,
     timestamp: atMs,
     activeBinId: 5000,
     tvlUsd: 100_000,
@@ -113,9 +120,12 @@ describe("report analytics (seeded ledger)", () => {
     expect(byKey.get("15m")?.meanPct).toBeCloseTo(2);
     expect(byKey.get("1h")?.meanPct).toBeCloseTo(4);
     expect(byKey.get("4h")?.meanPct).toBeCloseTo(6);
-    // Exit markout is sign-adjusted: the post-close print (+6%) reads −6%.
+    // Exit markout is sign-adjusted AND anchored to the close-time price: the
+    // close sits at ENTRY+2h, so the nearest observation at/before it is the
+    // +70m print (156). The next print (159) is +1.92% from 156 — not +6% from
+    // the 150 entry price — and the sign flips because the position sold.
     expect(report.markouts.exitRows).toBe(1);
-    expect(report.markouts.exitCohorts[0]?.horizons[0]?.stats.meanPct).toBeCloseTo(-6);
+    expect(report.markouts.exitCohorts[0]?.horizons[0]?.stats.meanPct).toBeCloseTo(-1.923, 3);
     expect(report.capitalTime.capitalDays).not.toBeNull();
     expect(report.capitalTime.totalPnlUsd).toBeCloseTo(4);
     expect(report.charts.pnlSparkline.length).toBeGreaterThan(0);
@@ -152,6 +162,86 @@ describe("report analytics (seeded ledger)", () => {
     expect(binPriceFromSnapshot({ currentPrice: 0, activeBinId: 5000, binStep: 10 }, 5000)).toBe(
       null,
     );
+  });
+});
+
+describe("exit markout anchoring (close-time price)", () => {
+  const CLOSE_POOL = "PoolV08CloseMarkout1111111111111111111111111";
+
+  async function buildCloseReport(input: {
+    readonly closedAt: number;
+    readonly snapshots: ReadonlyArray<readonly [number, number]>;
+  }): Promise<ReportAnalytics> {
+    const layer = DbLive(":memory:");
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: CLOSE_POOL,
+          positionId: "close-markout",
+          positionPubKey: "close-markout",
+          depositedUsd: 100,
+          currentValueUsd: 100,
+          entryPriceUsd: 150,
+          timestamp: NOW - 8 * 3_600_000,
+          closedAt: input.closedAt,
+          realizedPnlUsd: 6,
+        }),
+      );
+      for (const [atMs, price] of input.snapshots) {
+        yield* db.saveSnapshot(snapshot(atMs, price, CLOSE_POOL));
+      }
+      return yield* buildReportAnalytics({ db, nowMs: NOW });
+    });
+    return Effect.runPromise(Effect.provide(effect, layer));
+  }
+
+  it("measures the post-exit move from the exit price, at the exit time", async () => {
+    const closedAt = NOW - 2 * 3_600_000;
+    const report = await buildCloseReport({
+      closedAt,
+      snapshots: [
+        [closedAt - 5 * 60_000, 156], // close-time observation
+        [closedAt + 12 * 60_000, 159], // before the 15m horizon — must not qualify
+        [closedAt + 20 * 60_000, 159.4], // first print at/after close + 15m
+      ],
+    });
+    expect(report.markouts.exitRows).toBe(1);
+    const horizon = report.markouts.exitCohorts[0]?.horizons[0];
+    // (159.4 − 156) / 156 = +2.18% from the EXIT price, sign-flipped because
+    // the position sold. Anchoring on the 150 entry price would report −6.3%.
+    expect(horizon?.stats.count).toBe(1);
+    expect(horizon?.stats.meanPct).toBeCloseTo(-2.179, 3);
+    expect(report.markouts.exitCohorts[0]?.horizons[2]?.stats.count).toBe(0);
+  });
+
+  it("falls forward to the first observation after the close when none precedes it", async () => {
+    const closedAt = NOW - 2 * 3_600_000;
+    const report = await buildCloseReport({
+      closedAt,
+      snapshots: [
+        [closedAt + 30 * 60_000, 157],
+        [closedAt + 2 * 3_600_000, 160],
+      ],
+    });
+    expect(report.markouts.exitRows).toBe(1);
+    // 15m resolves to the close+30m print itself (flat from the exit price),
+    // and 1h to close+2h: (160 − 157) / 157 = +1.91% → −1.91%.
+    expect(report.markouts.exitCohorts[0]?.horizons[0]?.stats.meanPct).toBeCloseTo(-0, 6);
+    expect(report.markouts.exitCohorts[0]?.horizons[1]?.stats.meanPct).toBeCloseTo(-1.911, 3);
+  });
+
+  it("leaves the exit markout unknown when no observation sits near the close", async () => {
+    const closedAt = NOW - 2 * 3_600_000;
+    const report = await buildCloseReport({
+      closedAt,
+      snapshots: [[closedAt - REPORT_CLOSE_PRICE_MAX_GAP_MS - 60_000, 140]],
+    });
+    // The only observation precedes the close by more than the allowed gap, so
+    // there is no price that describes the exit: the row stays UNKNOWN instead
+    // of falling back to the entry price.
+    expect(report.markouts.exitRows).toBe(0);
+    expect(report.markouts.entryRows).toBe(1);
   });
 });
 

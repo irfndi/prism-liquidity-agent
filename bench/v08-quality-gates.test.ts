@@ -31,7 +31,15 @@ import {
   observeDynamicFeeRegime,
   resetDynamicFeeRegime,
 } from "../engine/cycle/dynamic-fee-regime.js";
-import { evaluateSiblingGuard, siblingGuardGateConfig } from "../engine/cycle/sibling-guard.js";
+import {
+  evaluateSiblingGuard,
+  rememberSiblingVampTick,
+  resetSiblingVampHistory,
+  siblingGuardGateConfig,
+  siblingVampHistoryFor,
+  siblingVampHistoryPoolCount,
+  SIBLING_VAMP_MAX_HISTORY,
+} from "../engine/cycle/sibling-guard.js";
 import {
   evaluateHolderClusterGate,
   holderClusterGateConfig,
@@ -201,6 +209,13 @@ describe("dynamic-fee regime", () => {
 });
 
 describe("sibling-pool guard", () => {
+  beforeEach(() => {
+    resetSiblingVampHistory();
+  });
+  afterEach(() => {
+    resetSiblingVampHistory();
+  });
+
   const candidate = {
     address: "Candidate1111111111111111111111111111111111",
     tvlUsd: 100_000,
@@ -213,6 +228,28 @@ describe("sibling-pool guard", () => {
     volume24hUsd: 1_000_000,
     fees24hUsd: 5_000,
   };
+
+  /** One cycle's worth of wiring: read prior ticks, evaluate, record this tick. */
+  function guardCycle(input: {
+    readonly candidate: typeof candidate;
+    readonly siblings: ReadonlyArray<typeof candidate>;
+    readonly observedAtMs: number;
+  }) {
+    const verdict = evaluateSiblingGuard({
+      config: siblingGuardGateConfig({ siblingPoolGuardEnabled: true }),
+      candidate: input.candidate,
+      siblings: input.siblings,
+      vampHistory: siblingVampHistoryFor(input.candidate.address),
+      nowMs: input.observedAtMs,
+    });
+    rememberSiblingVampTick({
+      poolAddress: input.candidate.address,
+      candidate: input.candidate,
+      siblings: input.siblings,
+      observedAtMs: input.observedAtMs,
+    });
+    return verdict;
+  }
 
   it("passes when disabled or when siblings are unknown", () => {
     expect(
@@ -251,23 +288,88 @@ describe("sibling-pool guard", () => {
     expect(verdict.skipEnter).toBe(false);
   });
 
-  it("warns on a confirmed lower-fee sibling vampire without blocking", () => {
+  it("confirms a default two-tick vampire only on the second persisted observation", () => {
     const vampire = {
       address: "Vampire111111111111111111111111111111111111",
       tvlUsd: 100_000,
       volume24hUsd: 600_000,
       fees24hUsd: 1_200, // cheaper fee tier (0.2% vs 0.6%)
     };
-    const verdict = evaluateSiblingGuard({
-      config: siblingGuardGateConfig({
-        siblingPoolGuardEnabled: true,
-        siblingVampConfirmationTicks: 1,
-      }),
-      candidate: { ...candidate, volume24hUsd: 600_000, fees24hUsd: 3_600 },
+    const watched = { ...candidate, volume24hUsd: 600_000, fees24hUsd: 3_600 };
+    const t0 = 1_000_000;
+    const first = guardCycle({ candidate: watched, siblings: [vampire], observedAtMs: t0 });
+    // One tick can never confirm (the kernel's default is 2 consecutive
+    // scans), and the tick is remembered for the next cycle.
+    expect(first.vamp?.detected).toBe(false);
+    expect(first.vampWarning).toBeNull();
+    expect(siblingVampHistoryFor(watched.address)).toHaveLength(1);
+    const second = guardCycle({
+      candidate: watched,
       siblings: [vampire],
+      observedAtMs: t0 + 60_000,
     });
-    expect(verdict.vamp?.detected).toBe(true);
-    expect(verdict.vampWarning).toContain("[sibling-vamp]");
+    expect(second.vamp?.detected).toBe(true);
+    expect(second.vamp?.consecutiveTicks).toBe(2);
+    expect(second.vampWarning).toContain("[sibling-vamp]");
+    expect(second.skipEnter).toBe(false);
+  });
+
+  it("resets a vampire streak when the confirmation tick gap is exceeded", () => {
+    const vampire = {
+      address: "VampireGap111111111111111111111111111111111",
+      tvlUsd: 100_000,
+      volume24hUsd: 600_000,
+      fees24hUsd: 1_200,
+    };
+    const watched = { ...candidate, volume24hUsd: 600_000, fees24hUsd: 3_600 };
+    const t0 = 2_000_000;
+    guardCycle({ candidate: watched, siblings: [vampire], observedAtMs: t0 });
+    // The kernel's default max tick gap is 15 minutes; a scan gap beyond it
+    // must not bridge into a confirmed streak.
+    const stale = guardCycle({
+      candidate: watched,
+      siblings: [vampire],
+      observedAtMs: t0 + 20 * 60_000,
+    });
+    expect(stale.vamp?.detected).toBe(false);
+    expect(stale.vampWarning).toBeNull();
+  });
+
+  it("bounds the per-pool observation ring and the tracked-pool count", () => {
+    const vampire = {
+      address: "VampireBound11111111111111111111111111111111",
+      tvlUsd: 100_000,
+      volume24hUsd: 600_000,
+      fees24hUsd: 1_200,
+    };
+    const watched = { ...candidate, volume24hUsd: 600_000, fees24hUsd: 3_600 };
+    for (let index = 0; index < SIBLING_VAMP_MAX_HISTORY + 4; index += 1) {
+      guardCycle({
+        candidate: watched,
+        siblings: [vampire],
+        observedAtMs: 3_000_000 + index * 60_000,
+      });
+    }
+    expect(siblingVampHistoryFor(watched.address).length).toBe(SIBLING_VAMP_MAX_HISTORY);
+    // A tick with no known siblings is not stored: it could only break streaks.
+    const before = siblingVampHistoryFor(watched.address).length;
+    expect(before).toBeGreaterThan(0);
+    rememberSiblingVampTick({
+      poolAddress: watched.address,
+      candidate: watched,
+      siblings: [],
+      observedAtMs: 5_000_000,
+    });
+    expect(siblingVampHistoryFor(watched.address).length).toBe(before);
+    for (let index = 0; index < 300; index += 1) {
+      guardCycle({
+        candidate: { ...watched, address: `PoolBound${index}1111111111111111111111111111111111` },
+        siblings: [vampire],
+        observedAtMs: 4_000_000 + index * 1_000,
+      });
+    }
+    // 300 tracked pools > the 256-pool cap; the LRU keeps the newest.
+    expect(siblingVampHistoryPoolCount()).toBeLessThanOrEqual(256);
   });
 });
 

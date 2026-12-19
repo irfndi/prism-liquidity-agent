@@ -44,6 +44,7 @@ import {
   observeDynamicFeeRegime,
   resetDynamicFeeRegime,
 } from "../engine/cycle/dynamic-fee-regime.js";
+import { feeConversionShortfallUsd } from "../engine/fee-capture.js";
 import { SOL_MINT } from "../engine/constants.js";
 
 const POOL = "PoolV08Wiring111111111111111111111111111111111";
@@ -479,6 +480,7 @@ describe("fee harvest per-leg failure recovery", () => {
                   outputAtomic: "2000000",
                   signature: "swap-ok",
                   error: null,
+                  inputUsd: 4.8,
                 },
                 {
                   mint: MEME_MINT,
@@ -487,6 +489,7 @@ describe("fee harvest per-leg failure recovery", () => {
                   outputAtomic: null,
                   signature: null,
                   error: "jupiter route unavailable",
+                  inputUsd: 0.2,
                 },
               ],
             }),
@@ -557,10 +560,82 @@ describe("fee harvest per-leg failure recovery", () => {
     );
     expect(failure, JSON.stringify(events.map((event) => event.metadata))).toBeDefined();
     expect(failure!.metadata).toContain("jupiter route unavailable");
-    const accumulation = events.find(
+    const accumulations = events.filter(
       (event) => event.metadata !== null && event.metadata.includes("fee_accumulation"),
     );
-    expect(accumulation).toBeDefined();
+    expect(accumulations.length).toBeGreaterThan(0);
+    // The shortfall is measured ONLY against the leg that converted
+    // (4.8 booked − 4.5 received = 0.3). Including the failed MEME leg's 0.2
+    // — whose tokens are still in the wallet — would debit 0.5 and book
+    // retained proceeds as a conversion loss.
+    for (const accumulation of accumulations) {
+      // SAFETY: the engine writes this metadata as JSON and the filter above
+      // matched its `kind` tag, so the shape asserted here is the contract
+      // under test; a parse failure IS the regression.
+      const metadata = JSON.parse(accumulation.metadata!) as {
+        kind: string;
+        conversionShortfallUsd: number;
+      };
+      expect(metadata.kind).toBe("fee_accumulation");
+      expect(metadata.conversionShortfallUsd).toBeCloseTo(0.3, 6);
+    }
     expect(memory.some((entry) => entry.content.includes("Fee conversion failed"))).toBe(true);
   }, 20_000);
+});
+
+describe("fee conversion shortfall kernel", () => {
+  const convertedLeg = { status: "converted" as const, inputUsd: 4.8 };
+  const failedLeg = { status: "failed" as const, inputUsd: 0.2 };
+
+  it("books the full claim-time gap when every leg converted", () => {
+    expect(
+      feeConversionShortfallUsd({
+        outputUsd: 4.5,
+        bookedNetFeesUsd: 5,
+        legs: [convertedLeg, { status: "converted", inputUsd: 0.2 }],
+      }),
+    ).toBeCloseTo(0.5, 6);
+  });
+
+  it("excludes a failed leg from the book side (tokens stay in the wallet)", () => {
+    expect(
+      feeConversionShortfallUsd({
+        outputUsd: 4.5,
+        bookedNetFeesUsd: 5,
+        legs: [convertedLeg, failedLeg],
+      }),
+    ).toBeCloseTo(0.3, 6);
+  });
+
+  it("counts a same-mint skipped leg as converted (it contributed output)", () => {
+    expect(
+      feeConversionShortfallUsd({
+        outputUsd: 4.5,
+        bookedNetFeesUsd: 5,
+        legs: [convertedLeg, { status: "skipped", inputUsd: 0.6 }, failedLeg],
+      }),
+    ).toBeCloseTo(0.9, 6);
+  });
+
+  it("never overstates when a non-failed leg cannot be priced", () => {
+    expect(
+      feeConversionShortfallUsd({
+        outputUsd: 4.5,
+        bookedNetFeesUsd: 5,
+        legs: [{ status: "converted", inputUsd: null }, failedLeg],
+      }),
+    ).toBe(0);
+  });
+
+  it("stays silent on unknown output or a converted value above the book", () => {
+    expect(
+      feeConversionShortfallUsd({ outputUsd: null, bookedNetFeesUsd: 5, legs: [failedLeg] }),
+    ).toBe(0);
+    expect(
+      feeConversionShortfallUsd({ outputUsd: 6, bookedNetFeesUsd: 5, legs: [convertedLeg] }),
+    ).toBe(0);
+    expect(
+      feeConversionShortfallUsd({ outputUsd: Number.NaN, bookedNetFeesUsd: 5, legs: [failedLeg] }),
+    ).toBe(0);
+  });
 });

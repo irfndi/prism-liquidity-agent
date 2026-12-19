@@ -37,6 +37,73 @@ export interface SiblingGuardConfig {
   readonly vampConfirmationTicks?: number | undefined;
 }
 
+/**
+ * Bounded per-pool observation memory for vampire confirmation.
+ *
+ * Confirmation is TICK-COUNTED (`detectSiblingVamp` needs consecutive
+ * observations), so a stateless caller that passes no history can never
+ * confirm one: every cycle starts the streak at 1. The ring keeps the recent
+ * pair observations (newest first) per candidate pool, mirroring the
+ * `dynamic-fee-regime.ts` bounded ring so a long-running daemon cannot grow
+ * RSS with one array per discovered pool.
+ */
+export const SIBLING_VAMP_MAX_POOLS = 256;
+/** Observations retained per candidate pool (newest first). */
+export const SIBLING_VAMP_MAX_HISTORY = 8;
+
+const vampHistoryByPool = new Map<string, SiblingVampTick[]>();
+
+/** Test/maintenance hook. */
+export function resetSiblingVampHistory(): void {
+  vampHistoryByPool.clear();
+}
+
+/** Current tracked pool count (bounded; diagnostics/tests). */
+export function siblingVampHistoryPoolCount(): number {
+  return vampHistoryByPool.size;
+}
+
+/**
+ * Prior pair observations for one candidate pool, newest first. Callers pass
+ * this as `vampHistory` BEFORE recording the current tick, so the current
+ * observation is never compared against itself.
+ */
+export function siblingVampHistoryFor(poolAddress: string): ReadonlyArray<SiblingVampTick> {
+  return vampHistoryByPool.get(poolAddress) ?? [];
+}
+
+export interface SiblingVampObservationInput {
+  readonly poolAddress: string;
+  readonly candidate: PairRoutePool;
+  /** Known sibling pools observed in this same tick (empty = nothing to keep). */
+  readonly siblings: ReadonlyArray<PairRoutePool>;
+  readonly observedAtMs: number;
+}
+
+/**
+ * Record one pool-cycle's pair observation. Ticks that cannot describe a
+ * vampire (no known siblings) are not stored — an empty tick would otherwise
+ * break every streak for free. LRU-capped like the dynamic-fee ring.
+ */
+export function rememberSiblingVampTick(input: SiblingVampObservationInput): void {
+  if (input.siblings.length === 0) return;
+  const tick: SiblingVampTick = {
+    observedAtMs: input.observedAtMs,
+    pools: [input.candidate, ...input.siblings],
+  };
+  const prior = vampHistoryByPool.get(input.poolAddress) ?? [];
+  const next = [tick, ...prior].slice(0, SIBLING_VAMP_MAX_HISTORY);
+  // Refresh recency (Map preserves insertion order) and evict the oldest
+  // tracked pool beyond the cap.
+  vampHistoryByPool.delete(input.poolAddress);
+  vampHistoryByPool.set(input.poolAddress, next);
+  while (vampHistoryByPool.size > SIBLING_VAMP_MAX_POOLS) {
+    const oldest = vampHistoryByPool.keys().next().value;
+    if (oldest === undefined) break;
+    vampHistoryByPool.delete(oldest);
+  }
+}
+
 export interface SiblingGuardInput {
   readonly config: SiblingGuardConfig;
   /** The candidate pool's own economic facts. */
