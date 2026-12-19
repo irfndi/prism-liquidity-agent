@@ -126,7 +126,9 @@ describe("parseRugCheckReport extended fields", () => {
       risks: [],
     });
     expect(parsed?.insiderPct).toBeNull();
-    expect(parsed?.singleOwnerPct).toBe(5);
+    // A missing owner cannot be clustered by address: the derived cluster
+    // share stays unknown instead of presenting a per-address lower bound.
+    expect(parsed?.singleOwnerPct).toBeNull();
   });
 
   it("keeps a partially classified insider set unknown", () => {

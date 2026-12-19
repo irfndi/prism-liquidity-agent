@@ -209,6 +209,64 @@ describe("parseRugCheckReport", () => {
     }
   });
 
+  it("keeps the derived owner cluster unknown when a holder owner is blank", () => {
+    // Regression (#discussion_r4987435442): a valid address/pct row with a
+    // blank owner used to be grouped under the shared "" key, letting unrelated
+    // holders fabricate a single-owner cluster and block an eligible entry.
+    for (const blankOwner of ["", "   ", null, undefined]) {
+      const r = parseRugCheckReport({
+        mint: "blank-owner-mint",
+        topHolders: [
+          { address: "holder-A", owner: blankOwner, pct: 10, insider: true },
+          { address: "holder-B", owner: blankOwner, pct: 10, insider: false },
+        ],
+      })!;
+      expect(r.singleOwnerPct).toBeNull();
+      // Blank owners do not invalidate row-level facts: top-10 and insider
+      // stay measured from the valid address/pct/insider fields.
+      expect(r.top10HolderPct).toBe(20);
+      expect(r.insiderPct).toBe(10);
+    }
+  });
+
+  it("does not post a known owner cluster beside a blank-owner holder", () => {
+    const mixed = parseRugCheckReport({
+      mint: "mixed-owner-mint",
+      topHolders: [
+        { address: "holder-A", owner: "owner-cluster", pct: 10 },
+        { address: "holder-B", owner: "  ", pct: 20 },
+      ],
+    })!;
+    // The blank-owner holder may belong to the same cluster, so the known 10%
+    // must not be posted as the measured largest cluster.
+    expect(mixed.singleOwnerPct).toBeNull();
+    expect(mixed.top10HolderPct).toBe(30);
+
+    const owned = parseRugCheckReport({
+      mint: "owned-cluster-mint",
+      topHolders: [
+        { address: "holder-A", owner: "owner-cluster", pct: 10 },
+        { address: "holder-B", owner: "owner-cluster", pct: 20 },
+      ],
+    })!;
+    expect(owned.singleOwnerPct).toBe(30);
+  });
+
+  it("keeps explicit owner-share scalars ahead of a blank-owner holder", () => {
+    for (const explicit of [{ singleOwnerPct: 42 }, { ownerPercentage: 42 }]) {
+      const r = parseRugCheckReport({
+        mint: "blank-owner-explicit-mint",
+        topHolders: [
+          { address: "holder-A", owner: "", pct: 10 },
+          { address: "holder-B", pct: 20 },
+        ],
+        ...explicit,
+      })!;
+      expect(r.singleOwnerPct).toBe(42);
+      expect(r.top10HolderPct).toBe(30);
+    }
+  });
+
   it("reports the derived insider share only for a fully classified population", () => {
     const r = parseRugCheckReport({
       mint: "abc",

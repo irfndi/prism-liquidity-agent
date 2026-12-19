@@ -172,6 +172,15 @@ function readNonEmptyString<T>(value: T): string | null {
   return s !== null && s.length > 0 ? s : null;
 }
 
+/** Holder owner as a cluster key: blank/whitespace is "owner unknown" (null),
+ *  never a key of its own — unrelated holders would merge under "". */
+function readOwnerString<T>(value: T): string | null {
+  const s = readString(value);
+  if (s === null) return null;
+  const trimmed = s.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /** Parse the raw `risks` array; non-object entries are skipped. */
 function parseRugCheckRisks<T>(raw: T): RugCheckRisk[] {
   const risks: RugCheckRisk[] = [];
@@ -223,7 +232,7 @@ function parseRugCheckTopHolders<T>(raw: T): ParsedTopHolders {
     }
     holders.push({
       address,
-      owner: readString(h.owner),
+      owner: readOwnerString(h.owner),
       pct,
       insider: readBoolean(h.insider),
     });
@@ -251,7 +260,9 @@ function sumInsiderPct(
 }
 
 /** Largest single-owner cluster share from top holders (owner groups the
- *  associated wallets; a null owner degrades to the holder address). */
+ *  associated wallets). An unknown owner cannot be clustered: grouping it by
+ *  address (or under a shared blank key) would present an understated or
+ *  inflated share as measured, so the derived share stays unknown. */
 function singleOwnerClusterPct(
   holders: ReadonlyArray<RugCheckTopHolder>,
   complete: boolean,
@@ -262,8 +273,10 @@ function singleOwnerClusterPct(
   if (holders.length === 0) return null;
   const byOwner = new Map<string, number>();
   for (const holder of holders) {
-    const owner = holder.owner ?? holder.address;
-    byOwner.set(owner, (byOwner.get(owner) ?? 0) + holder.pct);
+    // A missing owner may belong to any existing cluster (or to another
+    // unknown-owner wallet), so the largest cluster cannot be bounded.
+    if (holder.owner === null) return null;
+    byOwner.set(holder.owner, (byOwner.get(holder.owner) ?? 0) + holder.pct);
   }
   let max = 0;
   for (const pct of byOwner.values()) {
