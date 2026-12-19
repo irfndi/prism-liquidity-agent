@@ -2261,15 +2261,17 @@ describeIf("lean parity AX-P risk gate 6 (position size)", () => {
       expectedAdjustedC: 200,
       reasonTag: "All risk checks passed",
     },
+    // Missing ENTER size fails closed: no numeric branch can cap it, and the
+    // kernel sees size_c = 0 < floor_c (its zero-size dust branch).
     {
       action: "ENTER",
       portfolioUsd: 10_000,
       pct: 0.4,
       positions: [],
-      expectedCode: 0,
-      expectedApproved: true,
+      expectedCode: 2,
+      expectedApproved: false,
       expectedAdjustedC: 0,
-      reasonTag: "All risk checks passed",
+      reasonTag: "positive finite",
     },
     // Non-finite size: NaN/+Infinity pass the floor leg (comparisons false)
     // and reject at the finite check; -Infinity floors first.
@@ -2409,7 +2411,7 @@ describeIf("lean parity AX-P risk gate 6 (position size)", () => {
     const exposureUsd = openPositions
       .filter((p) => p.poolAddress === AXP_POOL)
       .reduce((sum, p) => sum + p.currentValueUsd, 0);
-    const applies = v.action === "ENTER" && v.sizeUsd !== undefined;
+    const applies = v.action === "ENTER";
     const finiteOk = axpFiniteOk(v, exposureUsd, floorUsd);
     const exposureC = Number.isFinite(exposureUsd) ? Math.max(0, Math.round(exposureUsd * 100)) : 0;
     // Non-finite floor has no Nat cents; project floorC = sizeC so the
