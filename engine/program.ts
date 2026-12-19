@@ -12861,6 +12861,7 @@ export const program = Effect.gen(function* () {
   // early return. Prunes expired memories, both snapshot tables (Meteora +
   // isolated Raydium), and old audit rows at most once per day.
   const runDueSnapshotRetention = (nowForPrune: number): Effect.Effect<void, never> =>
+    // oxlint-disable-next-line complexity -- one retention block per store.
     Effect.gen(function* () {
       if (nowForPrune - lastSnapshotPruneAt <= SNAPSHOT_PRUNE_INTERVAL_MS) return;
       lastSnapshotPruneAt = nowForPrune;
@@ -12910,6 +12911,16 @@ export const program = Effect.gen(function* () {
           });
         }
         yield* pruneSystemOneReservationsIfSupported(systemOneCutoff, systemOneRetentionDays);
+      }
+      // Bun 1.5.0's explicit synchronous GC: the prune chunking keeps
+      // transactions small, but the freed pages stay resident until a
+      // collection. Collect once here (daily, not per cycle) so RSS on a
+      // small box drops back to the live set after retention.
+      // The anti-slop typeof rule targets unparsed I/O values; probing a host
+      // runtime capability is the sanctioned exception.
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof
+      if (typeof Bun !== "undefined" && typeof Bun.gc === "function") {
+        Bun.gc(true);
       }
     });
 

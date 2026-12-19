@@ -2,10 +2,12 @@
 // Compile a fresh tsdown bundle into a self-contained linux-x64 binary via
 // `bun build --compile` (box deploy target). Runs under plain bun, no new deps.
 //
-// `bun build --compile` has an open upstream bug (oven-sh/bun#42664: circular
-// module initializers can be emitted out of order) that this repo hits via
-// @coral-xyz/anchor's bundled ESM output — the compiled binary can crash on
-// startup with `ReferenceError: exports_esm is not defined` even though the
+// `bun build --compile` has an open upstream bug (oven-sh/bun#42664, tracked
+// with oven-sh/bun#51171: circular module initializers can be emitted out of
+// order) that this repo hits via @coral-xyz/anchor's bundled ESM output. Bun
+// 1.5.0 still reproduces it: the compiled binary crashes on startup with
+// `ReferenceError: exports_esm is not defined` in the JIT path and
+// `ReferenceError: exports is not defined` in the AOT path, even though the
 // same tsdown bundle runs fine under plain `bun <entry>.mjs`. Every build
 // this script produces is smoke-tested when possible (see smokeTest below)
 // so a broken artifact can never ship silently.

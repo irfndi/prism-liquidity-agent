@@ -2,13 +2,13 @@
   "name": "@prism-liquidity-agent/cloudflare",
   "version": "1.0.0",
   "description": "Cloudflare Workers for Prism DLMM platform",
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "workspaces": [
     "infra"
   ],
   "type": "module",
   "engines": {
-    "bun": ">=1.4.0"
+    "bun": ">=1.5.0"
   },
   "scripts": {
     "dev": "bun run --cwd infra dev",

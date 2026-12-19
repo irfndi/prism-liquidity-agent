@@ -211,9 +211,9 @@ export function checkRuntime(): DoctorCheck {
       `Bun runtime not detected (running under Node ${process.version})`,
     );
   }
-  return compareVersions(Bun.version, "1.4.0") >= 0
+  return compareVersions(Bun.version, "1.5.0") >= 0
     ? check("runtime", "pass", `Bun ${Bun.version}`)
-    : check("runtime", "fail", `Bun ${Bun.version} is below 1.4.0`);
+    : check("runtime", "fail", `Bun ${Bun.version} is below 1.5.0`);
 }
 
 function effectiveRpcPool(primary: string, fallback: string, helius: string): string[] {

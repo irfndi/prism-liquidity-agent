@@ -35,7 +35,8 @@
     "test": "bun --bun vitest run",
     "test:watch": "bun --bun vitest",
     "test:tear": "tear test bench/bidask-flip.tear.ts bench/copy-signal-feed.tear.ts bench/dexscreener-cache.tear.ts bench/hot-window-enter.tear.ts bench/oor-cooldown-rotation.tear.ts bench/proposal-queue-races.tear.ts bench/public-data-client.tear.ts bench/public-provider-breaker.tear.ts bench/safety-pause-lifecycle.tear.ts bench/settlement-lifecycle.tear.ts bench/settlement-sweep-double-count.tear.ts bench/token-metadata-cache.tear.ts bench/tp-ladder.tear.ts --runs 200",
-    "lint": "tsc --noEmit && oxlint engine ops bench cli scripts",
+    "lint": "bun check --no-script && oxlint engine ops bench cli scripts",
+    "typecheck:tsc": "tsc --noEmit",
     "format": "oxfmt --write engine ops bench cli scripts",
     "format:check": "oxfmt --check engine ops bench cli scripts",
     "check:toolchain": "bun run scripts/check-toolchain.ts",
@@ -79,7 +80,7 @@
     "@types/node": "^26.6.12",
     "@vitest/coverage-istanbul": "^5.1.2",
     "bigint-buffer": "^1.1.5",
-    "bun-types": "1.4.5",
+    "bun-types": "1.5.0",
     "everystate": "^0.4.13",
     "fast-check": "^5.0.1",
     "oxfmt": "0.83.0",
@@ -93,7 +94,7 @@
     "typescript": "$typescript"
   },
   "engines": {
-    "bun": ">=1.4.0"
+    "bun": ">=1.5.0"
   },
-  "packageManager": "bun@1.4.5"
+  "packageManager": "bun@1.5.0"
 }
