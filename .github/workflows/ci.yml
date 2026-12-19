@@ -37,7 +37,7 @@ permissions:
 # linker and shared global store. (Cloudflare R2 is deprecated for
 # distribution — account billing; releases publish to GitHub.)
 env:
-  BUN_VERSION: 1.4.5
+  BUN_VERSION: 1.5.0
 
 jobs:
   # Typecheck, lint, format and the toolchain matrix. Split from the tests so a
@@ -184,10 +184,12 @@ jobs:
           env -u HOME PATH="$PATH" scripts/prism.sh --version
 
   # Compiled binaries are informational only: `bun build --compile` hits
-  # oven-sh/bun#42664 via @coral-xyz/anchor's bundled ESM output, and the same
-  # tsdown bundle runs fine un-compiled. Reporting a red check for a known
-  # upstream bug trains people to ignore red, so this job separates the two:
-  # the known signature is a notice, anything else still fails.
+  # oven-sh/bun#42664 (tracked with oven-sh/bun#51171) via @coral-xyz/anchor's
+  # bundled ESM output, and the same tsdown bundle runs fine un-compiled. Bun
+  # 1.5.0 still reproduces it (`exports_esm is not defined` in the JIT path,
+  # `exports is not defined` in the AOT path). Reporting a red check for a
+  # known upstream bug trains people to ignore red, so this job separates the
+  # two: the known signature is a notice, anything else still fails.
   compiled-binaries:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -217,10 +219,12 @@ jobs:
         run: bun run scripts/generate-vec-embed.ts linux x64
 
       # Compiled-binary gate: scripts/compile-binary.ts self-verifies every
-      # build it produces. The known upstream crash (oven-sh/bun#42664, the
-      # anchor ESM initializer) is reported as a notice instead of a red check,
-      # because the un-compiled bundle is the supported artifact. Any other
-      # failure still fails the job.
+      # build it produces. The known upstream crash (oven-sh/bun#42664, tracked
+      # with oven-sh/bun#51171 — the anchor ESM initializer, still unfixed in
+      # Bun 1.5.0: `exports_esm is not defined` in JIT, `exports is not defined`
+      # in AOT) is reported as a notice instead of a red check, because the
+      # un-compiled bundle is the supported artifact. Any other failure still
+      # fails the job.
       #
       # Both bundles are built here: the CLI one for `prism`, and the engine one
       # for `prismd` (the split out of `build` dropped it once, and the job
@@ -231,8 +235,8 @@ jobs:
           bunx --bun tsdown --config tsdown.cli.config.ts
           for profile in prism prismd; do
             if ! out=$(bun scripts/compile-binary.ts "$profile" 2>&1); then
-              if grep -q "exports_esm is not defined" <<<"$out"; then
-                echo "::notice title=oven-sh/bun#42664::${profile} hits the known anchor ESM initializer bug; the un-compiled bundle is the supported artifact"
+              if grep -Eq "exports_esm is not defined|exports is not defined" <<<"$out"; then
+                echo "::notice title=oven-sh/bun#42664 (tracked with #51171)::${profile} hits the known anchor ESM initializer bug; the un-compiled bundle is the supported artifact"
                 continue
               fi
               printf '%s\n' "$out"
@@ -260,7 +264,9 @@ jobs:
           persist-credentials: false
 
       - name: Install stable toolchain
-        run: rustup toolchain install stable --profile minimal
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup component add clippy --toolchain stable
 
       # The cached ~/.elan freezes the prover toolchain; the key tracks
       # native/lean/lean-toolchain so a toolchain bump is a deliberate change.
@@ -288,6 +294,12 @@ jobs:
 
       - name: Check formatting
         run: cargo +stable fmt --check --manifest-path native/rust/Cargo.toml
+
+      # Deny warnings so a new lint cannot land quietly: the host is at zero
+      # clippy warnings since #510, and `--all-targets` covers the test/bench
+      # targets the plain build skips.
+      - name: Clippy (deny warnings)
+        run: cargo +stable clippy --manifest-path native/rust/Cargo.toml --all-targets -- -D warnings
 
       - name: Run Rust tests
         run: |

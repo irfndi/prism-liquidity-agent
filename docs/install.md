@@ -70,7 +70,7 @@ prism link-telegram   # generates a LINK-<16 hex char> code (10 min expiry)
 
 ## Prerequisites
 
-- **Bun 1.4.0+** — [Install Bun](https://bun.sh/docs/installation) (the one-liner installer can do this for you)
+- **Bun 1.5.0+** — [Install Bun](https://bun.sh/docs/installation) (the one-liner installer can do this for you)
 - **Git** — only for contributor source installs
 - **Solana wallet** (optional) — only needed for live trading; paper trading works without one
 - **Private Solana RPC URL** — required for reliable live trading; Helius is optional

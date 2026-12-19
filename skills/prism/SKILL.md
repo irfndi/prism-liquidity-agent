@@ -9,7 +9,7 @@ description: >
   Solana", "start the trading agent", proposing or approving a trade, or
   closing a position.
 license: MIT
-compatibility: Requires Bun >= 1.4.0 and the `prism` CLI. Any Solana RPC works (Helius key optional — pass it via env, never argv).
+compatibility: Requires Bun >= 1.5.0 and the `prism` CLI. Any Solana RPC works (Helius key optional — pass it via env, never argv).
 metadata:
   chain: solana
   protocol: meteora-dlmm

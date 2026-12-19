@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- [Bun](https://bun.sh) >= 1.4.0
+- [Bun](https://bun.sh) >= 1.5.0
 
 ## Setup
 
@@ -20,7 +20,7 @@ bun run setup          # interactive .env wizard
 | `bun run dev` | Run agent with hot reload |
 | `bun run backtest` | Run historical simulation |
 | `bun run test` | Run vitest suite |
-| `bun run lint` | tsc --noEmit + oxlint (engine ops bench cli) |
+| `bun run lint` | bun check --no-script + oxlint (engine ops bench cli) |
 | `bun run format` | oxfmt --write (engine ops bench cli) |
 | `bun run build` | tsdown -> dist/index.mjs |
 | `bun run check:toolchain` | verify coupled pins (effect/tsgo, oxlint band, dlmm SDK, anti-slop bundles) |

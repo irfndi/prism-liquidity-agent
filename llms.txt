@@ -1,7 +1,7 @@
 # Prism
 
 > Prism is an autonomous liquidity agent for Solana Meteora DLMM pools. It runs
-> locally (Bun >= 1.4.0), paper-trades by default, and can execute live on-chain
+> locally (Bun >= 1.5.0), paper-trades by default, and can execute live on-chain
 > only with an explicit wallet key and PAPER_TRADING=false. Deterministic rules
 > + risk gates decide HOLD/REBALANCE/EXIT/ENTER. An external harness may steer
 > it one-way via the CLI/MCP proposal queue (stored, human-approved in
