@@ -10,6 +10,12 @@
 #
 # Paths are Go regexes matched against file paths; TOML literal single-quoted
 # strings keep the backslashes intact (basic strings would reject `\.`).
+#
+# Literal fixture exceptions are ANCHORED (`^...$`): gitleaks matches these
+# allowlist regexes against the extracted secret value, so an unanchored
+# substring would suppress a longer, real-looking key that merely contains the
+# fixture text. Anchors keep "suppress this exact placeholder" intact while a
+# longer value is still reported.
 
 [extend]
 useDefault = true
@@ -21,22 +27,22 @@ regexes = [
   'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', # USDC
   'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', # USDT
   'So11111111111111111111111111111111111111112',  # SOL/wSOL
-  '2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv', # public meme mint in native/rust fixtures
+  '^2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv$', # public meme mint in native/rust fixtures
   # Documentation curl examples use an explicit placeholder token.
-  'sk-prism-xxx',
+  '^sk-prism-xxx$',
   # Synthetic test literals: Helius-shaped secrets, a fake send-tx UUID, and a
   # deliberately unpriceable mint label. These are string fixtures asserted on
   # by the redaction tests, never credentials. Kept as exact values instead of
   # a whole-file allowlist so a real key in the same file is still caught.
-  'helius-secret-1234567890',
-  'helius-api-secret-0123456789',
-  'helius-secret-cli-123456',
-  '8f2e1c00-1234-4567-890a-abcdef012345',
-  'key123456789',
-  'unpriceable-1',
+  '^helius-secret-1234567890$',
+  '^helius-api-secret-0123456789$',
+  '^helius-secret-cli-123456$',
+  '^8f2e1c00-1234-4567-890a-abcdef012345$',
+  '^key123456789$',
+  '^unpriceable-1$',
   # `feeTvlRatio1h` is a numeric identifier in the launch helper; the generic
   # api-key rule reads the camelCase suffix as a key name.
-  'feeTvlRatio1h',
+  '^feeTvlRatio1h$',
 ]
 paths = [
   'engine/db-config\.ts$',
@@ -50,5 +56,6 @@ paths = [
   'native/rust/fixtures/.*\.json$',
   # Build output (gitignored) can contain bundled SDK strings that trip the
   # generic key rule; CI's secret-scan job scans the checkout, which has no dist.
-  'dist/.*',
+  # The leading boundary keeps `notdist/` (an unrelated directory name) in scope.
+  '(^|/)dist/',
 ]

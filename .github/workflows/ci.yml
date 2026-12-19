@@ -106,12 +106,13 @@ jobs:
       - name: Agent evals
         run: bun run test:evals --quiet
 
-  # Secret scan: directory mode, matching the local gate exactly
-  # (`gitleaks dir . --config .gitleaks.toml`). The binary is pinned by version
-  # AND SHA-256 so a changed release asset cannot silently alter what runs.
-  # Scanning the checked-out tree (not git history) keeps the job fast and
-  # blocks the content a PR actually introduces; .gitleaks.toml allowlists the
-  # confirmed synthetic fixtures and public mint addresses.
+  # Secret scan in BOTH gitleaks modes. `dir .` sees the checked-out tree; one
+  # commit that adds a secret and a later commit that removes it leaves the tree
+  # clean while the leaked commit stays in the PR history, so `git` mode scans
+  # the commit range this run introduces as well. The binary is pinned by
+  # version AND SHA-256 so a changed release asset cannot silently alter what
+  # runs; .gitleaks.toml allowlists the confirmed synthetic fixtures and public
+  # mint addresses (anchored values, directory-bounded paths).
   secret-scan:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -123,6 +124,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # Full history: the commit-range scan needs the PR base and head.
+          fetch-depth: 0
 
       - name: Install gitleaks
         run: |
@@ -133,6 +136,22 @@ jobs:
 
       - name: Scan working tree for secrets
         run: /tmp/gitleaks dir . --config .gitleaks.toml --redact --verbose
+
+      # PRs scan base..head; pushes scan before..after. A brand-new branch (all
+      # zeros) falls back to the head commit's full history rather than an empty
+      # range, which gitleaks would reject.
+      - name: Scan the introduced commit range for secrets
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BASE_SHA}" ] || [ "${BASE_SHA}" = "0000000000000000000000000000000000000000" ]; then
+            RANGE="${HEAD_SHA}"
+          else
+            RANGE="${BASE_SHA}..${HEAD_SHA}"
+          fi
+          /tmp/gitleaks git --config .gitleaks.toml --redact --verbose --log-opts="${RANGE}"
 
   # The coverage gate (istanbul thresholds in vitest.config.ts). Sharding with
   # coverage would need a blob merge for a ~45 s saving; the suite runs whole

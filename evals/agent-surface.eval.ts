@@ -16,20 +16,23 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import { BlacklistLive } from "../engine/blacklist-service.js";
 import { sanitizeFeedbackText } from "../engine/github-feedback.js";
 import { BlacklistService } from "../engine/services.js";
 import { type EvalCheck, assert, assertEqual, assertMatch, assertNoMatch } from "./lib/harness.js";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+// `fileURLToPath` decodes percent-escapes (a checkout under a path with spaces
+// arrives as `%20` from `.pathname`, and every directory read then misses).
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 function read(relativePath: string): string {
-  return readFileSync(`${ROOT}${relativePath}`, "utf8");
+  return readFileSync(join(ROOT, relativePath), "utf8");
 }
 
 function cliSources(): string[] {
-  const dir = `${ROOT}cli`;
+  const dir = join(ROOT, "cli");
   return readdirSync(dir)
     .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
     .map((name) => readFileSync(join(dir, name), "utf8"));

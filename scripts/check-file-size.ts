@@ -13,6 +13,10 @@
  *   - an allowlisted file that drops below the default cap MUST be removed
  *     from the allowlist in the same change, otherwise the entry is stale and
  *     the gate fails
+ *   - a provisional cap (a file a parallel change is expected to create) is
+ *     only an exception while the file is actually over the default cap: once
+ *     it exists below `DEFAULT_MAX_LINES` the entry is stale too, so the
+ *     provisional exception cannot become permanent
  *
  * The ratchet only ever tightens: lowering a cap is always allowed, raising
  * one needs an explicit review of this file. The split plan that burns the
@@ -65,7 +69,9 @@ export const FILE_CAPS: ReadonlyMap<string, number> = new Map([
 /**
  * Caps for files that a parallel change is expected to create. Unlike
  * `FILE_CAPS`, a missing file is not stale: the cap only applies once the file
- * exists. Remove the entry when the file lands and its size settles.
+ * exists. Once it does exist at or below `DEFAULT_MAX_LINES` the entry is
+ * stale (`stale-provisional`) and must be deleted, so the exception cannot
+ * outlive the over-cap window it was written for.
  *
  * `cli/report.ts` is the reporting module PR C extracts from the CLI; it may
  * land above the default cap before the phase-6 `cli/commands/*` split.
@@ -83,7 +89,12 @@ export interface FileSizeViolation {
   readonly path: string;
   readonly lines: number;
   readonly cap: number;
-  readonly reason: "over-cap" | "new-god-file" | "stale-allowlist" | "missing-allowlisted-file";
+  readonly reason:
+    | "over-cap"
+    | "new-god-file"
+    | "stale-allowlist"
+    | "stale-provisional"
+    | "missing-allowlisted-file";
 }
 
 export interface FileSizeReport {
@@ -96,7 +107,8 @@ export interface FileSizeReport {
  * Pure ratchet evaluation: `files` are the scanned production modules (tests
  * already excluded), `caps` and `provisional` are the allowlists. Missing
  * provisional files are ignored by design; missing/undersized allowlisted
- * files are stale entries.
+ * files are stale entries, and so is a provisional file that now fits the
+ * default cap.
  */
 export function evaluateFileSizes(
   files: ReadonlyArray<FileLineCount>,
@@ -150,7 +162,7 @@ function allowlistViolations(
   return violations;
 }
 
-/** A provisional cap applies only once the expected file exists. */
+/** A provisional cap applies only while the expected file is over the default. */
 function provisionalViolations(
   provisional: ReadonlyMap<string, number>,
   byPath: ReadonlyMap<string, number>,
@@ -158,8 +170,14 @@ function provisionalViolations(
   const violations: FileSizeViolation[] = [];
   for (const [path, cap] of provisional) {
     const lines = byPath.get(path);
-    if (lines !== undefined && lines > cap) {
+    if (lines === undefined) continue;
+    if (lines > cap) {
       violations.push({ path, lines, cap, reason: "over-cap" });
+    } else if (lines <= DEFAULT_MAX_LINES) {
+      // The file landed and already fits the default cap: keeping the
+      // provisional exception would let it regrow above 2,000 lines without CI
+      // failing, so the entry is stale and must be deleted.
+      violations.push({ path, lines, cap, reason: "stale-provisional" });
     }
   }
   return violations;
@@ -230,6 +248,11 @@ function main(): void {
       console.error(
         `${violation.path}: ${violation.lines} lines is below the ${DEFAULT_MAX_LINES}-line default cap ` +
           `but still has a ${violation.cap}-line allowlist entry. Delete the stale entry.`,
+      );
+    } else if (violation.reason === "stale-provisional") {
+      console.error(
+        `${violation.path}: ${violation.lines} lines no longer needs the ${violation.cap}-line ` +
+          `provisional cap (the default cap is ${DEFAULT_MAX_LINES}). Delete the provisional entry.`,
       );
     } else {
       console.error(

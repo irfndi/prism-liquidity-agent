@@ -14,12 +14,16 @@
  * Zero network access; reads tracked files only.
  */
 import { lstatSync, readFileSync, readlinkSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { type EvalCheck, assert, assertEqual, assertMatch, assertNoMatch } from "./lib/harness.js";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+// `fileURLToPath` decodes percent-escapes (a checkout under a path with spaces
+// arrives as `%20` from `.pathname`, and every filesystem read then misses).
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 function read(relativePath: string): string {
-  return readFileSync(`${ROOT}${relativePath}`, "utf8");
+  return readFileSync(join(ROOT, relativePath), "utf8");
 }
 
 const packageVersion = (): string => {
@@ -88,7 +92,7 @@ export const docsChecks: readonly EvalCheck[] = [
     name: "AGENTS.md is the single instruction source (CLAUDE/GEMINI symlinks)",
     run() {
       for (const name of ["CLAUDE.md", "GEMINI.md"]) {
-        const path = `${ROOT}${name}`;
+        const path = join(ROOT, name);
         assert(lstatSync(path).isSymbolicLink(), `${name} must be a symlink to AGENTS.md`);
         assertEqual(readlinkSync(path), "AGENTS.md", `${name} target`);
       }

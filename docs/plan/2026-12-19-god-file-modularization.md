@@ -71,8 +71,10 @@ internal use that never left their module.
      `config-service.ts`, `db-service.ts` so parallel CLI/engine work can land
      before Phases 1–6 tighten them);
    - a provisional 2,400-line cap for `cli/report.ts`, which a parallel change
-     is expected to create — the cap applies once the file exists, and a
-     missing provisional file is not a stale entry;
+     is expected to create — the cap applies once the file exists, a missing
+     provisional file is not a stale entry, and an existing file at or below
+     the 2,000-line default makes the entry stale (`stale-provisional`), so
+     the exception cannot outlive the over-cap window that justified it;
    - stale-entry failure when an allowlisted file drops below 2,000 lines, so
      the allowlist can only shrink.
 3. `scripts/check-unused-exports.ts` + `bun run check:unused-exports`:
@@ -82,13 +84,23 @@ internal use that never left their module.
    - `scripts/unused-exports-baseline.json` records the measured debt; a new
      dead export fails, and a baseline entry that becomes used (or disappears)
      is stale and also fails. Regenerate only with `--write-baseline` after
-     deleting symbols.
+     deleting symbols;
+   - the CI gate is the **value-export** audit: `--include-types` (with the
+     separate `types` list in the baseline) is opt-in, so an unused type export
+     or a stale type-baseline entry does not fail the default run. Run
+     `bun run check:unused-exports --include-types` locally when touching type
+     surfaces; phase exit criteria below only claim the value surface.
 4. `bench/check-file-size-and-exports.test.ts`: negative controls for both
-   gates (new god file, cap overflow, stale allowlist, test-only importer,
-   namespace import, barrel re-export, stale baseline/exclusion).
-5. CI `secret-scan` job (gitleaks 8.30.1, directory mode) with a `.gitleaks.toml`
-   allowlist for the confirmed synthetic fixtures (Helius-shaped test literals,
-   public Solana mints, a config registry key name).
+   gates (new god file, cap overflow, stale allowlist, stale provisional cap,
+   test-only importer, namespace import, barrel re-export, stale
+   baseline/exclusion, comment/string/template lookalikes that must not fool
+   the export scanner).
+5. CI `secret-scan` job (gitleaks 8.30.1) with a `.gitleaks.toml` allowlist for
+   the confirmed synthetic fixtures (Helius-shaped test literals, public Solana
+   mints, a config registry key name). It runs BOTH `gitleaks dir .` (working
+   tree) and `gitleaks git` over the PR/push commit range, so a secret added in
+   one commit and removed in a later one is still caught; literal exceptions are
+   anchored (`^...$`) and path exceptions use a directory boundary.
 6. `evals/` offline agent contract suite (`bun run test:evals`, ~40 ms, zero
    network): docs structure, Effect v4 / local-first direction, documented
    safety invariants mapped to exported guard symbols, advertised CLI/MCP
@@ -147,7 +159,9 @@ internal use that never left their module.
   bump.
 - Existing sizes are measured and frozen; `engine/program.ts` and friends gain
   no new room beyond the documented +400 temporary headroom.
-- Exit criteria: all gates green; new god files and new dead exports fail CI.
+- Exit criteria: all gates green; new god files and new dead **value**
+  exports fail CI (`--include-types` remains an on-demand local audit, so
+  type-only dead code is not a Phase 0 gate).
 
 ### Phase 1 — Pure leaf extraction
 
@@ -205,9 +219,11 @@ Ratchet at phase close: `engine/program.ts ≤ 22,000`,
   decision and reason. Divergences are classified (lifecycle/W15 exits,
   evolved thresholds, per-lane thresholds, hot-window/rotation) and must not
   grow.
-- `program.ts` target: **< 2,000 lines**. The ratchet cap is set to the
-  measured result at phase close; if the phase splits into two PRs, the
-  intermediate cap still declines.
+- `program.ts` target: **< 2,000 lines**. Once the file is under the default
+  cap, its `FILE_CAPS` entry is deleted in the same change (a cap below 2,000
+  is a stale allowlist entry and `check:file-size` rejects it); until then the
+  entry only declines. If the phase splits into two PRs, the intermediate cap
+  still declines.
 
 ### Phase 4 — Split `makeAdapterLive` by capability
 
@@ -271,7 +287,7 @@ acceptance criteria, not estimates.
 | `oxlint` | `1.97.0` | 1.x | **hold** | Same `@effect/tsgo` support matrix as TypeScript; `effect-tsgo patch` must stay applied. |
 | `vitest` (cloudflare) | `4.1.12` | 5.1.2 | **hold** | `@cloudflare/vitest-pool-workers@0.23.0` (latest) peers `vitest ^4.1.0`; a v5 bump fails peer resolution and the workers pool. Revisit when the pool publishes v5 support. |
 | `tsdown` | `^0.23.10` | `0.23.11` | **bump** | Patch release; `bun run build` + `check:toolchain` remain green. |
-| Rust crates | `native/rust/Cargo.toml` | semver-compatible | **bump lock only** | `cargo update` stays within declared ranges; no major bumps without a full Rust + Lean parity run. See `docs/toolchain.md`. |
+| Rust crates | `native/rust/Cargo.toml` | semver-compatible | **bump lock only** | `cargo update` stays within declared ranges; no major bumps without a full Rust + Lean parity run. The pinned matrix lives in `scripts/check-toolchain.ts`. |
 
 No Cloudflare deployment, D1/KV/R2/Vectorize migration, or npm publish is
 involved in any decision above.

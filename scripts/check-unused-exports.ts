@@ -22,9 +22,13 @@
  *     unlisted dead export fails, and a baseline entry that becomes used (or
  *     disappears) is stale and also fails — the ledger only shrinks
  *
- * The parser is a regex/line scanner, not a TypeScript program: the repo pins
- * the native TS 7 preview, which ships no compiler API to import. It handles
- * the declaration forms this codebase uses and documents the limits here.
+ * The parser is a small lexer plus statement scanner, not a TypeScript program:
+ * the repo pins the native TS 7 preview, which ships no compiler API to import.
+ * `codeOnly` blanks comments and string/template/regex literals while keeping
+ * byte offsets, so declaration-like text inside them can never invent an
+ * export; import/re-export statements are parsed one at a time, so a clause
+ * never consumes a later statement's `from`. It handles the declaration forms
+ * this codebase uses and documents the limits here.
  *
  * Usage:
  *   bun run scripts/check-unused-exports.ts          # human report
@@ -131,58 +135,386 @@ function lineAt(content: string, index: number): number {
   return content.slice(0, index).split("\n").length;
 }
 
-/** Names in a `{ a, b as c }` specifier block (the `type` modifier is dropped). */
-function specifierNames(body: string): string[] {
-  const names: string[] = [];
-  for (const part of body.split(",")) {
-    const cleaned = part.replace(/^\s*type\s+/, "").trim();
-    if (cleaned.length === 0) continue;
-    const imported = cleaned.split(/\s+as\s+/)[0] ?? cleaned;
-    if (imported.length > 0) names.push(imported);
-  }
-  return names;
+function isIdentStart(char: string | undefined): char is string {
+  return char !== undefined && /[A-Za-z_$]/.test(char);
 }
 
-/** Exported name of one `a` / `a as b` / `type T as U` specifier. */
-function exportedSpecifierName(part: string): string | undefined {
-  const cleaned = part.replace(/^\s*type\s+/, "").trim();
-  if (cleaned.length === 0) return undefined;
-  const alias = /\bas\s+([A-Za-z_$][\w$]*)\s*$/.exec(cleaned);
-  return alias?.[1] ?? cleaned.split(/\s+/)[0];
+function isIdentPart(char: string | undefined): char is string {
+  return char !== undefined && /[\w$]/.test(char);
+}
+
+function isQuote(char: string | undefined): char is string {
+  return char === '"' || char === "'";
+}
+
+/** Keywords after which a `/` starts a regex literal, not a division. */
+const REGEX_KEYWORDS = new Set([
+  "await",
+  "case",
+  "delete",
+  "do",
+  "else",
+  "in",
+  "instanceof",
+  "new",
+  "of",
+  "return",
+  "throw",
+  "typeof",
+  "void",
+  "yield",
+]);
+
+/** Punctuation after which a `/` starts a regex literal, not a division. */
+const REGEX_PUNCTUATION = "(,=:[!&|?{};+-*%~^<>";
+
+function regexAllowed(previous: string): boolean {
+  if (previous.length === 0) return true;
+  if (isIdentStart(previous[0])) return REGEX_KEYWORDS.has(previous);
+  return previous.length === 1 && REGEX_PUNCTUATION.includes(previous);
+}
+
+/** End index (exclusive) of a string literal starting at `start`. */
+function skipString(source: string, start: number): number {
+  const quote = source[start];
+  let index = start + 1;
+  while (index < source.length) {
+    if (source[index] === "\\") {
+      index += 2;
+      continue;
+    }
+    if (source[index] === quote) return index + 1;
+    index += 1;
+  }
+  return source.length;
+}
+
+/** End index (exclusive) of a template literal starting at `start`. */
+function skipTemplate(source: string, start: number): number {
+  let index = start + 1;
+  while (index < source.length) {
+    const char = source[index];
+    if (char === "\\") {
+      index += 2;
+      continue;
+    }
+    if (char === "`") return index + 1;
+    if (char === "$" && source[index + 1] === "{") {
+      index = skipTemplateExpression(source, index + 2);
+      continue;
+    }
+    index += 1;
+  }
+  return source.length;
+}
+
+/** Index just past a `//` comment (its newline is not consumed). */
+function skipLineComment(source: string, start: number): number {
+  const end = source.indexOf("\n", start);
+  return end === -1 ? source.length : end;
+}
+
+/** Index just past a slash-star block comment, or the end of the file. */
+function skipBlockComment(source: string, start: number): number {
+  const end = source.indexOf("*/", start + 2);
+  return end === -1 ? source.length : end + 2;
+}
+
+/** End index of a slash-prefixed comment starting at `index`, if there is one. */
+function skipCommentAt(source: string, index: number): number | undefined {
+  if (source[index] !== "/") return undefined;
+  if (source[index + 1] === "/") return skipLineComment(source, index);
+  if (source[index + 1] === "*") return skipBlockComment(source, index);
+  return undefined;
+}
+
+/** End index (exclusive) of a `${ ... }` template expression body. */
+function skipTemplateExpression(source: string, start: number): number {
+  let depth = 1;
+  let index = start;
+  while (index < source.length) {
+    const char = source[index];
+    if (char === "\\") {
+      index += 2;
+      continue;
+    }
+    if (isQuote(char)) {
+      index = skipString(source, index);
+      continue;
+    }
+    if (char === "`") {
+      index = skipTemplate(source, index);
+      continue;
+    }
+    const commentEnd = skipCommentAt(source, index);
+    if (commentEnd !== undefined) {
+      index = commentEnd;
+      continue;
+    }
+    if (char === "{") depth += 1;
+    if (char === "}") {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+    index += 1;
+  }
+  return source.length;
+}
+
+/** Index just past the flags of the regex whose closing slash is at `slashIndex`. */
+function regexEnd(source: string, slashIndex: number): number {
+  let end = slashIndex + 1;
+  while (end < source.length && /[a-z]/i.test(source[end] ?? "")) end += 1;
+  return end;
+}
+
+/** End index (exclusive) of a regex literal, or `start + 1` for a division. */
+function skipRegex(source: string, start: number): number {
+  let index = start + 1;
+  let inClass = false;
+  while (index < source.length) {
+    const char = source[index];
+    if (char === "\\") {
+      index += 2;
+      continue;
+    }
+    if (char === "\n") return start + 1;
+    if (char === "[") {
+      inClass = true;
+      index += 1;
+      continue;
+    }
+    if (char === "]") {
+      inClass = false;
+      index += 1;
+      continue;
+    }
+    if (char === "/" && !inClass) return regexEnd(source, index);
+    index += 1;
+  }
+  return start + 1;
+}
+
+/** A lexer region that gets blanked: comments and literal interiors. */
+interface MaskSpan {
+  readonly end: number;
+  readonly blankFrom: number;
+  readonly blankTo: number;
+  /** Token the lexer should remember, or undefined to keep the current one. */
+  readonly previous: string | undefined;
+}
+
+/** A `//` or slash-star comment starting at `index`, if there is one. */
+function maskComment(source: string, index: number): MaskSpan | undefined {
+  const char = source[index];
+  const next = source[index + 1];
+  if (char !== "/" || (next !== "/" && next !== "*")) return undefined;
+  const end = next === "/" ? skipLineComment(source, index) : skipBlockComment(source, index);
+  return { end, blankFrom: index, blankTo: end, previous: undefined };
+}
+
+/** A string, template literal, or regex literal starting at `index`. */
+function maskLiteral(source: string, index: number, previous: string): MaskSpan | undefined {
+  const char = source[index];
+  if (isQuote(char)) {
+    const end = skipString(source, index);
+    return { end, blankFrom: index + 1, blankTo: end - 1, previous: char };
+  }
+  if (char === "`") {
+    const end = skipTemplate(source, index);
+    return { end, blankFrom: index + 1, blankTo: end - 1, previous: char };
+  }
+  if (char !== "/" || !regexAllowed(previous)) return undefined;
+  const end = skipRegex(source, index);
+  return end > index + 1
+    ? { end, blankFrom: index + 1, blankTo: end - 1, previous: "/" }
+    : undefined;
+}
+
+/** The comment or literal starting at `index`, if any. */
+function maskSpan(source: string, index: number, previous: string): MaskSpan | undefined {
+  return maskComment(source, index) ?? maskLiteral(source, index, previous);
+}
+
+/** Next identifier, number, or punctuation character of the unblanked source. */
+function nextToken(source: string, index: number): Token {
+  const char = source[index] ?? "";
+  if (isIdentStart(char)) {
+    let end = index + 1;
+    while (isIdentPart(source[end])) end += 1;
+    return { value: source.slice(index, end), end };
+  }
+  if (/[0-9]/.test(char)) {
+    let end = index + 1;
+    while (/[\w.]/.test(source[end] ?? "")) end += 1;
+    return { value: source.slice(index, end), end };
+  }
+  return { value: char, end: index + 1 };
+}
+
+function blankRange(chars: string[], from: number, to: number): void {
+  const stop = Math.min(to, chars.length);
+  for (let index = from; index < stop; index += 1) {
+    if (chars[index] !== "\n") chars[index] = " ";
+  }
+}
+
+/**
+ * Blank comments, strings, template literals and regex literals (newlines are
+ * kept) so the statement scanners only ever see code. Offsets are preserved,
+ * so line numbers and quoted module specifiers can still be read from
+ * `source` at the same index.
+ */
+export function codeOnly(source: string): string {
+  const chars = source.split("");
+  let previous = "";
+  let index = 0;
+  while (index < source.length) {
+    index = skipSpace(source, index);
+    if (index >= source.length) break;
+    const span = maskSpan(source, index, previous);
+    if (span === undefined) {
+      const token = nextToken(source, index);
+      previous = token.value;
+      index = token.end;
+      continue;
+    }
+    blankRange(chars, span.blankFrom, span.blankTo);
+    previous = span.previous ?? previous;
+    index = span.end;
+  }
+  return chars.join("");
+}
+
+interface Token {
+  readonly value: string;
+  readonly end: number;
+}
+
+function readIdentifier(text: string, index: number): Token | undefined {
+  if (!isIdentStart(text[index])) return undefined;
+  let end = index + 1;
+  while (isIdentPart(text[end])) end += 1;
+  return { value: text.slice(index, end), end };
+}
+
+function skipSpace(text: string, index: number): number {
+  let cursor = index;
+  while (cursor < text.length && /\s/.test(text[cursor] ?? "")) cursor += 1;
+  return cursor;
+}
+
+/** Read a quoted literal from `text`, taking its value from the raw `source`. */
+function readQuoted(
+  text: string,
+  source: string,
+  index: number,
+): { readonly value: string; readonly end: number } | undefined {
+  const quote = text[index];
+  if (!isQuote(quote)) return undefined;
+  let end = index + 1;
+  while (end < text.length && text[end] !== quote) end += 1;
+  if (end >= text.length) return undefined;
+  return { value: source.slice(index + 1, end), end: end + 1 };
+}
+
+interface Specifier {
+  /** Name in the source module (`import { a as b }`, `export { a as b } from`). */
+  readonly source: string;
+  /** Exported name of a local `export { ... }` block. */
+  readonly alias: string | undefined;
+  readonly isType: boolean;
+}
+
+/** Specifiers inside a `{ ... }` block; comments are already blanked. */
+function readSpecifierBlock(
+  text: string,
+  open: number,
+): { readonly specifiers: readonly Specifier[]; readonly end: number } | undefined {
+  const close = text.indexOf("}", open + 1);
+  if (close === -1) return undefined;
+  const specifiers: Specifier[] = [];
+  for (const part of text.slice(open + 1, close).split(",")) {
+    const words = part
+      .trim()
+      .split(/\s+/)
+      .filter((word) => word.length > 0);
+    if (words.length === 0) continue;
+    const isType = words[0] === "type";
+    const names = isType ? words.slice(1) : words;
+    const source = names[0];
+    if (source === undefined || !/^[A-Za-z_$][\w$]*$/.test(source)) continue;
+    const alias = names[1] === "as" && names[2] !== undefined ? names[2] : undefined;
+    specifiers.push({ source, alias, isType });
+  }
+  return { specifiers, end: close + 1 };
 }
 
 /** `export const/function/class/interface/type` declarations. */
-function declarationSymbols(path: string, content: string): ExportedSymbol[] {
+function declarationSymbols(path: string, code: string): ExportedSymbol[] {
   const declaration =
     /^export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(const|let|var|function\*?|class|interface|type|enum|namespace|module)\s+([A-Za-z_$][\w$]*)/gm;
   const symbols: ExportedSymbol[] = [];
-  for (const match of content.matchAll(declaration)) {
+  for (const match of code.matchAll(declaration)) {
     const keyword = match[1] ?? "";
     const name = match[2];
     if (name === undefined) continue;
     const kind = keyword === "interface" || keyword === "type" ? "type" : "value";
-    symbols.push({ module: path, name, line: lineAt(content, match.index), kind });
+    symbols.push({ module: path, name, line: lineAt(code, match.index), kind });
   }
   return symbols;
 }
 
+interface ExportBlock {
+  /** Index of the `export` keyword, for line numbers. */
+  readonly index: number;
+  /** Position of the `{` that opens the specifier block. */
+  readonly start: number;
+  readonly isType: boolean;
+}
+
+/** The `export { ... }` block opened at `index`, if this statement is one. */
+function exportBlockAt(code: string, index: number): ExportBlock | undefined {
+  const base = skipSpace(code, index + "export".length);
+  const modifier = readIdentifier(code, base);
+  if (modifier?.value === "type") {
+    const start = skipSpace(code, modifier.end);
+    return code[start] === "{" ? { index, start, isType: true } : undefined;
+  }
+  return code[base] === "{" ? { index, start: base, isType: false } : undefined;
+}
+
+/** Every `export { ... }` block in a module. */
+function exportBlocks(code: string): ExportBlock[] {
+  const blocks: ExportBlock[] = [];
+  for (const match of code.matchAll(/^export\b/gm)) {
+    const block = exportBlockAt(code, match.index);
+    if (block !== undefined) blocks.push(block);
+  }
+  return blocks;
+}
+
+/** The `from` keyword after a specifier block, when the statement is a re-export. */
+function fromKeyword(code: string, start: number): Token | undefined {
+  const from = readIdentifier(code, skipSpace(code, start));
+  return from?.value === "from" ? from : undefined;
+}
+
 /** `export { a, b as c }` blocks that are not re-exports. */
-function namedExportSymbols(path: string, content: string): ExportedSymbol[] {
-  // Block specifiers cannot contain `}`; inspect what follows the closing
-  // brace instead of a lookahead, which would backtrack into a later block.
-  const named = /^export\s+(type\s+)?\{([^}]*)\}/gm;
+function namedExportSymbols(path: string, code: string): ExportedSymbol[] {
   const symbols: ExportedSymbol[] = [];
-  for (const match of content.matchAll(named)) {
-    const after = content.slice((match.index ?? 0) + match[0].length);
-    if (/^\s*from\b/.test(after)) continue;
-    const blockIsType = (match[1] ?? "").length > 0;
-    const line = lineAt(content, match.index);
-    for (const part of (match[2] ?? "").split(",")) {
-      const explicitType = /^\s*type\s+/.test(part);
-      const name = exportedSpecifierName(part);
-      if (name === undefined) continue;
-      const kind = blockIsType || explicitType ? "type" : "value";
-      symbols.push({ module: path, name, line, kind });
+  for (const block of exportBlocks(code)) {
+    const parsed = readSpecifierBlock(code, block.start);
+    if (parsed === undefined) continue;
+    if (fromKeyword(code, parsed.end) !== undefined) continue;
+    const line = lineAt(code, block.index);
+    for (const specifier of parsed.specifiers) {
+      symbols.push({
+        module: path,
+        name: specifier.alias ?? specifier.source,
+        line,
+        kind: block.isType || specifier.isType ? "type" : "value",
+      });
     }
   }
   return symbols;
@@ -190,7 +522,8 @@ function namedExportSymbols(path: string, content: string): ExportedSymbol[] {
 
 /** Exported symbols declared by a module (re-exports excluded — they are edges). */
 export function exportedSymbols(path: string, content: string): ExportedSymbol[] {
-  return [...declarationSymbols(path, content), ...namedExportSymbols(path, content)];
+  const code = codeOnly(content);
+  return [...declarationSymbols(path, code), ...namedExportSymbols(path, code)];
 }
 
 interface ImportEdge {
@@ -217,71 +550,223 @@ function compact(edges: ReadonlyArray<ImportEdge | undefined>): ImportEdge[] {
   return edges.filter((candidate): candidate is ImportEdge => candidate !== undefined);
 }
 
-/** `import { a } from "x"` / `import type { T } from "x"` / namespace imports. */
-function namedImportEdges(path: string, content: string, known: ReadonlySet<string>): ImportEdge[] {
-  const pattern = /\bimport\s+(?:type\s+)?([\s\S]*?)\bfrom\s+["']([^"']+)["']/g;
+interface ImportStatement {
+  readonly specifier: string;
+  readonly names: readonly string[];
+  readonly all: boolean;
+  readonly end: number;
+}
+
+/** Accumulated import-clause state while scanning up to `from`. */
+interface ClauseState {
+  readonly names: string[];
+  all: boolean;
+  sawBlock: boolean;
+}
+
+type ClauseStep =
+  | { readonly kind: "block"; readonly names: readonly string[]; readonly end: number }
+  | { readonly kind: "from"; readonly end: number }
+  | { readonly kind: "skip"; readonly end: number }
+  | { readonly kind: "all"; readonly end: number };
+
+function readBlockStep(text: string, index: number): ClauseStep | undefined {
+  const block = readSpecifierBlock(text, index);
+  if (block === undefined) return undefined;
+  return {
+    kind: "block",
+    names: block.specifiers.map((specifier) => specifier.source),
+    end: block.end,
+  };
+}
+
+function readWordStep(text: string, index: number): ClauseStep | undefined {
+  const token = readIdentifier(text, index);
+  if (token === undefined) return undefined;
+  if (token.value === "from") return { kind: "from", end: token.end };
+  if (token.value === "type") return { kind: "skip", end: token.end };
+  // A default-import binding is opaque to the checker: mark the module used.
+  return { kind: "all", end: token.end };
+}
+
+/**
+ * The next token of an import clause. Comments and strings are already blanked;
+ * anything outside the clause grammar (`;`, `=`, `(`, …) ends the parse.
+ */
+function readClauseStep(text: string, index: number): ClauseStep | undefined {
+  const char = text[index];
+  if (char === undefined) return undefined;
+  if (/\s/.test(char)) return { kind: "skip", end: index + 1 };
+  if (char === "{") return readBlockStep(text, index);
+  if (char === "*") return { kind: "all", end: index + 1 };
+  if (char === ",") return { kind: "skip", end: index + 1 };
+  return readWordStep(text, index);
+}
+
+function applyClauseStep(state: ClauseState, step: ClauseStep): void {
+  if (step.kind === "block") {
+    state.sawBlock = true;
+    for (const name of step.names) state.names.push(name);
+    return;
+  }
+  if (step.kind === "all") state.all = true;
+}
+
+/** Parse the clause after `import` up to and including its `from "..."`. */
+function parseImportClause(
+  text: string,
+  source: string,
+  start: number,
+): ImportStatement | undefined {
+  const state: ClauseState = { names: [], all: false, sawBlock: false };
+  let index = start;
+  const limit = Math.min(text.length, start + 4000);
+  while (index < limit) {
+    const step = readClauseStep(text, index);
+    if (step === undefined) return undefined;
+    if (step.kind === "from") {
+      const quoted = readQuoted(text, source, skipSpace(text, step.end));
+      if (quoted === undefined) return undefined;
+      return {
+        specifier: quoted.value,
+        names: state.names,
+        all: state.all || !state.sawBlock,
+        end: quoted.end,
+      };
+    }
+    applyClauseStep(state, step);
+    index = step.end;
+  }
+  return undefined;
+}
+
+/** `import "./x.js"` — a side-effect module load. */
+function parseSideEffectImport(
+  text: string,
+  source: string,
+  index: number,
+): ImportStatement | undefined {
+  const quoted = readQuoted(text, source, index);
+  return quoted === undefined
+    ? undefined
+    : { specifier: quoted.value, names: [], all: true, end: quoted.end };
+}
+
+/** `import("./x.js")` — the checker cannot see which members are read. */
+function parseDynamicImport(
+  text: string,
+  source: string,
+  open: number,
+): ImportStatement | undefined {
+  const quoted = readQuoted(text, source, skipSpace(text, open + 1));
+  if (quoted === undefined) return undefined;
+  const close = skipSpace(text, quoted.end);
+  return text[close] === ")"
+    ? { specifier: quoted.value, names: [], all: true, end: close + 1 }
+    : undefined;
+}
+
+/**
+ * Parse one `import ...` statement starting at `start`. Returns undefined for
+ * `import.meta` and for anything that is not a module import. The scan stops
+ * at this statement's own `from "..."`, so a side-effect import can never
+ * consume a later statement's specifier across intervening code.
+ */
+function parseImportStatement(
+  text: string,
+  source: string,
+  start: number,
+): ImportStatement | undefined {
+  const after = skipSpace(text, start + "import".length);
+  const char = text[after];
+  if (char === ".") return undefined;
+  if (isQuote(char)) return parseSideEffectImport(text, source, after);
+  if (char === "(") return parseDynamicImport(text, source, after);
+  return parseImportClause(text, source, after);
+}
+
+/** Every `import` statement: named, namespace, default, side-effect, and dynamic. */
+function importStatementEdges(
+  path: string,
+  content: string,
+  code: string,
+  known: ReadonlySet<string>,
+): ImportEdge[] {
   const edges: Array<ImportEdge | undefined> = [];
-  for (const match of content.matchAll(pattern)) {
-    const clause = match[1] ?? "";
-    const braces = /\{([\s\S]*?)\}/.exec(clause);
-    const all = /\*\s+as\s+[A-Za-z_$][\w$]*/.test(clause) || braces === null;
+  for (const match of code.matchAll(/\bimport\b/g)) {
+    const statement = parseImportStatement(code, content, match.index);
+    if (statement === undefined) continue;
     edges.push(
-      edge(path, targetOf(path, match[2] ?? "", known), specifierNames(braces?.[1] ?? ""), all),
+      edge(path, targetOf(path, statement.specifier, known), statement.names, statement.all),
     );
   }
   return compact(edges);
 }
 
-/** `import "./x.js"` — a side-effect module load. */
-function sideEffectEdges(path: string, content: string, known: ReadonlySet<string>): ImportEdge[] {
-  const pattern = /\bimport\s+["']([^"']+)["']/g;
-  return compact(
-    [...content.matchAll(pattern)].map((match) =>
-      edge(path, targetOf(path, match[1] ?? "", known), [], true),
-    ),
-  );
-}
-
-/** `export { a } from "x"` / `export type { T } from "x"`. */
-function namedReExportEdges(
+/** `export { a as b } from "x"` — an edge, not a local symbol. */
+function namedReExportEdge(
   path: string,
   content: string,
+  code: string,
+  block: ExportBlock,
   known: ReadonlySet<string>,
-): ImportEdge[] {
-  const pattern = /^export\s+(?:type\s+)?\{([^}]*)\}\s*from\s*["']([^"']+)["']/gm;
-  return compact(
-    [...content.matchAll(pattern)].map((match) =>
-      edge(path, targetOf(path, match[2] ?? "", known), specifierNames(match[1] ?? ""), false),
-    ),
+): ImportEdge | undefined {
+  const parsed = readSpecifierBlock(code, block.start);
+  if (parsed === undefined) return undefined;
+  const from = fromKeyword(code, parsed.end);
+  if (from === undefined) return undefined;
+  const quoted = readQuoted(code, content, skipSpace(code, from.end));
+  if (quoted === undefined) return undefined;
+  return edge(
+    path,
+    targetOf(path, quoted.value, known),
+    parsed.specifiers.map((specifier) => specifier.source),
+    false,
   );
 }
 
-/** `export * from "x"` / `export * as ns from "x"`. */
+/** The module of `export * from "x"` / `export * as ns from "x"`. */
+function starSpecifier(code: string, content: string, index: number): string | undefined {
+  let cursor = skipSpace(code, index + 1);
+  const as = readIdentifier(code, cursor);
+  if (as?.value === "as") {
+    const namespace = readIdentifier(code, skipSpace(code, as.end));
+    if (namespace === undefined) return undefined;
+    cursor = namespace.end;
+  }
+  const from = fromKeyword(code, cursor);
+  if (from === undefined) return undefined;
+  return readQuoted(code, content, skipSpace(code, from.end))?.value;
+}
+
 function starReExportEdges(
   path: string,
   content: string,
+  code: string,
   known: ReadonlySet<string>,
 ): ImportEdge[] {
-  const pattern = /^export\s+\*(?:\s+as\s+[A-Za-z_$][\w$]*)?\s+from\s*["']([^"']+)["']/gm;
-  return compact(
-    [...content.matchAll(pattern)].map((match) =>
-      edge(path, targetOf(path, match[1] ?? "", known), [], true),
-    ),
-  );
+  const edges: Array<ImportEdge | undefined> = [];
+  for (const match of code.matchAll(/^export\b/gm)) {
+    const after = skipSpace(code, match.index + "export".length);
+    if (code[after] !== "*") continue;
+    const specifier = starSpecifier(code, content, after);
+    if (specifier === undefined) continue;
+    edges.push(edge(path, targetOf(path, specifier, known), [], true));
+  }
+  return compact(edges);
 }
 
-/** `import("./x.js")` — the checker cannot see which members are read. */
-function dynamicImportEdges(
+/** `export { a } from "x"` / `export type { T } from "x"` / `export * from "x"`. */
+function reExportEdges(
   path: string,
   content: string,
+  code: string,
   known: ReadonlySet<string>,
 ): ImportEdge[] {
-  const pattern = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
-  return compact(
-    [...content.matchAll(pattern)].map((match) =>
-      edge(path, targetOf(path, match[1] ?? "", known), [], true),
-    ),
+  const named = exportBlocks(code).map((block) =>
+    namedReExportEdge(path, content, code, block, known),
   );
+  return [...compact(named), ...starReExportEdges(path, content, code, known)];
 }
 
 /**
@@ -294,12 +779,10 @@ export function importEdges(
   content: string,
   known: ReadonlySet<string>,
 ): ImportEdge[] {
+  const code = codeOnly(content);
   return [
-    ...namedImportEdges(path, content, known),
-    ...sideEffectEdges(path, content, known),
-    ...namedReExportEdges(path, content, known),
-    ...starReExportEdges(path, content, known),
-    ...dynamicImportEdges(path, content, known),
+    ...importStatementEdges(path, content, code, known),
+    ...reExportEdges(path, content, code, known),
   ];
 }
 

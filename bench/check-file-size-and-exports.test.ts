@@ -17,12 +17,14 @@ import {
   isRatchetedPath,
 } from "../scripts/check-file-size.js";
 import {
+  codeOnly,
   evaluateExports,
   exportedSymbols,
   isProductionModule,
   isReportedModule,
   resolveSpecifier,
 } from "../scripts/check-unused-exports.js";
+import { manifestVersion, syncSkillVersion } from "../scripts/sync-skill-version.js";
 
 const lines = (path: string, count: number) => ({ path, lines: count });
 
@@ -77,6 +79,21 @@ describe("file-size ratchet", () => {
     const provisional = new Map([["cli/report.ts", 2_400]]);
     const report = evaluateFileSizes([lines("cli/report.ts", 2_401)], new Map(), provisional);
     expect(report.violations[0]).toMatchObject({ reason: "over-cap", cap: 2_400 });
+  });
+
+  it("fails a provisional entry whose file now fits the default cap", () => {
+    const provisional = new Map([["cli/report.ts", 2_400]]);
+    for (const count of [DEFAULT_MAX_LINES, DEFAULT_MAX_LINES - 1]) {
+      const report = evaluateFileSizes([lines("cli/report.ts", count)], new Map(), provisional);
+      expect(report.ok).toBe(false);
+      expect(report.violations).toEqual([
+        { path: "cli/report.ts", lines: count, cap: 2_400, reason: "stale-provisional" },
+      ]);
+    }
+    // Between the default cap and the provisional cap the exception is live.
+    expect(
+      evaluateFileSizes([lines("cli/report.ts", DEFAULT_MAX_LINES + 1)], new Map(), provisional).ok,
+    ).toBe(true);
   });
 
   it("counts lines like wc -l and scopes the scan to production modules", () => {
@@ -198,6 +215,79 @@ describe("unused-export audit", () => {
     ]);
   });
 
+  it("ignores declarations and imports written inside comments or strings", () => {
+    const content = [
+      "/**",
+      " * export const fromComment = 1;",
+      " */",
+      "// export const fromLineComment = 1;",
+      "const help = `",
+      "export const fromTemplate = 1;",
+      "`;",
+      'const quoted = "export const fromString = 1;";',
+      "const pattern = /\\bimport\\s+[\"']/;",
+      "export const real = 1;",
+    ].join("\n");
+    expect(exportedSymbols("engine/lookalike.ts", content).map((symbol) => symbol.name)).toEqual([
+      "real",
+    ]);
+    expect(codeOnly('const x = "export const y";').includes("export")).toBe(false);
+  });
+
+  it("keeps comments out of named import, re-export, and local export specifiers", () => {
+    const modules = new Map([
+      ["engine/a.ts", "export const real = 1;\n"],
+      [
+        "engine/b.ts",
+        [
+          "import {",
+          "  /* required for the side effect */ real,",
+          '} from "./a.js";',
+          "console.log(real);",
+        ].join("\n"),
+      ],
+    ]);
+    const report = evaluateExports(modules, { baseline: new Map(), exclusions: new Map() });
+    expect(report.unused).toHaveLength(0);
+    expect(report.ok).toBe(true);
+
+    const local = ["const internal = 1;", "export { /* reason */ internal as renamed };"].join(
+      "\n",
+    );
+    expect(exportedSymbols("engine/c.ts", local).map((symbol) => symbol.name)).toEqual(["renamed"]);
+  });
+
+  it("does not let a side-effect import swallow the next import declaration", () => {
+    const modules = new Map([
+      ["engine/a.ts", "export const real = 1;\n"],
+      [
+        "engine/b.ts",
+        [
+          'import "./init.js";',
+          "const options = {};",
+          'import { real } from "./a.js";',
+          "console.log(options, real);",
+        ].join("\n"),
+      ],
+    ]);
+    const report = evaluateExports(modules, { baseline: new Map(), exclusions: new Map() });
+    expect(report.newUnused).toEqual([]);
+    expect(report.ok).toBe(true);
+  });
+
+  it("treats a commented multiline re-export as an edge, not a symbol", () => {
+    const modules = new Map([
+      ["engine/a.ts", "export const moved = 1;\n"],
+      [
+        "engine/barrel.ts",
+        ["export {", "  /* keep this comment */ moved,", '} from "./a.js";'].join("\n"),
+      ],
+    ]);
+    const report = evaluateExports(modules, { baseline: new Map(), exclusions: new Map() });
+    expect(report.unused).toHaveLength(0);
+    expect(exportedSymbols("engine/barrel.ts", modules.get("engine/barrel.ts") ?? "")).toEqual([]);
+  });
+
   it("resolves .js, extensionless, and directory specifiers", () => {
     const known = new Set(["engine/a.ts", "engine/dir/index.ts", "cli/b.tsx"]);
     expect(resolveSpecifier("engine/x.ts", "./a.js", known)).toBe("engine/a.ts");
@@ -213,5 +303,38 @@ describe("unused-export audit", () => {
     expect(isProductionModule("bench/a.ts")).toBe(false);
     expect(isReportedModule("engine/a.ts")).toBe(true);
     expect(isReportedModule("ops/backtest.ts")).toBe(false);
+  });
+});
+
+describe("skill version sync", () => {
+  const skill = [
+    "---",
+    "name: prism",
+    'version: "0.7.3"',
+    "description: >",
+    "  Operate Prism.",
+    "---",
+    "",
+    "# Prism",
+  ].join("\n");
+
+  it("rewrites only the frontmatter version and is idempotent", () => {
+    const synced = syncSkillVersion(skill, "0.8.0");
+    expect(synced).toBeTypeOf("string");
+    expect(synced).toContain('version: "0.8.0"');
+    expect(synced).not.toContain('version: "0.7.3"');
+    expect(synced?.replace('version: "0.8.0"', 'version: "0.7.3"')).toBe(skill);
+    expect(syncSkillVersion(synced ?? "", "0.8.0")).toBe(synced);
+  });
+
+  it("refuses a skill without a versioned frontmatter", () => {
+    expect(syncSkillVersion("# Prism\n", "0.8.0")).toBeUndefined();
+    expect(syncSkillVersion("---\nname: prism\n---\n", "0.8.0")).toBeUndefined();
+  });
+
+  it("validates the package manifest version", () => {
+    expect(manifestVersion({ version: "1.2.3" })).toBe("1.2.3");
+    expect(() => manifestVersion({ version: "" })).toThrow(/non-empty string version/);
+    expect(() => manifestVersion({})).toThrow(/non-empty string version/);
   });
 });
