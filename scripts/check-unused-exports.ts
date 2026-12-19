@@ -25,8 +25,10 @@
  *     dead keys instead of admitting new debt. The read-only audit also
  *     compares both key sets with the PR base (`GITHUB_BASE_REF`, else
  *     `origin/main`): a PR that adds a dead export AND its seed fails, while a
- *     subset of the base ledger passes. A base that predates the ledger is the
- *     explicit first seeding.
+ *     subset of the base ledger passes. A base that resolves but predates the
+ *     ledger is the explicit first seeding; a base that cannot be resolved at
+ *     all is a hard failure whenever CI supplied `GITHUB_BASE_REF`, so a
+ *     missing fetch cannot silently disable the growth guard.
  *
  * The parser is a small lexer plus statement scanner, not a TypeScript program:
  * the repo pins the native TS 7 preview, which ships no compiler API to import.
@@ -1474,36 +1476,84 @@ export function ledgerGrowth(current: LoadedBaseline, base: LoadedBaseline): Led
 }
 
 /** Base ref for the ledger comparison: CI's PR target, else the default branch. */
-function baseLedgerRef(): string {
-  const baseBranch = process.env.GITHUB_BASE_REF?.trim();
+function baseLedgerRef(env: Readonly<Record<string, string | undefined>>): string {
+  const baseBranch = env.GITHUB_BASE_REF?.trim();
   return baseBranch !== undefined && baseBranch.length > 0 ? `origin/${baseBranch}` : "origin/main";
 }
 
-interface BaseLedger {
-  readonly ref: string;
-  readonly ledger: LoadedBaseline;
+/** True when CI announced the PR's base branch, which makes the guard mandatory. */
+function requiresBaseRef(env: Readonly<Record<string, string | undefined>>): boolean {
+  return (env.GITHUB_BASE_REF?.trim() ?? "").length > 0;
 }
 
-function loadBaseBaseline(): BaseLedger | undefined {
-  const ref = baseLedgerRef();
+/** Run one git command; undefined when git exits non-zero (missing ref or path). */
+type GitRunner = (args: ReadonlyArray<string>) => string | undefined;
+
+const runGit: GitRunner = (args) => {
   try {
-    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
-      stdio: "ignore",
-    });
-  } catch {
-    return undefined;
-  }
-  let raw: string;
-  try {
-    raw = execFileSync("git", ["show", `${ref}:${BASELINE_FILE}`], {
+    return execFileSync("git", args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
   } catch {
-    // The base predates the ledger: initial seeding is explicit, not growth.
     return undefined;
   }
+};
+
+interface BaseLedger {
+  readonly ref: string;
+  /** `undefined` when the base predates the ledger (explicit first seeding). */
+  readonly ledger: LoadedBaseline | undefined;
+}
+
+/**
+ * Read the base revision's ledger. `undefined` means the ref itself is absent
+ * from this checkout, which is different from a ref that resolves but has no
+ * ledger file: the latter is the first PR introducing the ledger.
+ */
+function loadBaseBaseline(ref: string, run: GitRunner): BaseLedger | undefined {
+  if (run(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) === undefined) return undefined;
+  const raw = run(["show", `${ref}:${BASELINE_FILE}`]);
+  if (raw === undefined) return { ref, ledger: undefined };
   return { ref, ledger: decodeBaseline(raw, `${ref}:${BASELINE_FILE}`) };
+}
+
+/** Current-vs-base growth, or an explicit reason no comparison happened. */
+export type BaseGrowth =
+  | { readonly kind: "guarded"; readonly ref: string; readonly growth: LedgerGrowth }
+  | { readonly kind: "seeded"; readonly ref: string }
+  | { readonly kind: "missing"; readonly ref: string };
+
+/** Resolve the base ledger and compare its key sets with the checkout's. */
+export function resolveBaseGrowth(
+  baseline: LoadedBaseline,
+  env: Readonly<Record<string, string | undefined>>,
+  run: GitRunner,
+): BaseGrowth {
+  const ref = baseLedgerRef(env);
+  const base = loadBaseBaseline(ref, run);
+  if (base === undefined) return { kind: "missing", ref };
+  if (base.ledger === undefined) return { kind: "seeded", ref };
+  return { kind: "guarded", ref, growth: ledgerGrowth(baseline, base.ledger) };
+}
+
+/**
+ * A PR run must compare against its base. Treating an unresolved ref like a
+ * base that predates the ledger would let a PR add a dead export and its seed
+ * together and still pass; only local runs (no `GITHUB_BASE_REF`) may proceed
+ * without an `origin/main`.
+ */
+export function baseGuardError(
+  growth: BaseGrowth,
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  if (growth.kind !== "missing" || !requiresBaseRef(env)) return undefined;
+  const branch = growth.ref.replace(/^origin\//, "");
+  return (
+    `cannot resolve base ref ${growth.ref}: the unused-export ledger guard compares ` +
+    `against the PR base. Fetch it first (\`git fetch --no-tags --depth=1 origin ` +
+    `"+refs/heads/${branch}:refs/remotes/origin/${branch}"\`); CI does this in the lint job.`
+  );
 }
 
 interface BaselineWrite {
@@ -1638,16 +1688,27 @@ function reportSuccess(report: ExportReport): void {
   );
 }
 
-/** Current-vs-base growth, or undefined when the base has no ledger yet. */
+/** Current-vs-base growth, or undefined when no base comparison applies. */
 interface LedgerGuard {
   readonly growth: LedgerGrowth;
   readonly ref: string;
 }
 
-function baseGrowth(baseline: LoadedBaseline): LedgerGuard | undefined {
-  const base = loadBaseBaseline();
-  if (base === undefined) return undefined;
-  return { growth: ledgerGrowth(baseline, base.ledger), ref: base.ref };
+interface GuardResolution {
+  readonly guard: LedgerGuard | undefined;
+  readonly error: string | undefined;
+}
+
+/** Resolve the guard, failing closed when CI's PR base ref cannot be loaded. */
+function resolveGuard(baseline: LoadedBaseline, args: ReadonlySet<string>): GuardResolution {
+  if (args.has("--write-baseline")) return { guard: undefined, error: undefined };
+  const base = resolveBaseGrowth(baseline, process.env, runGit);
+  const error = baseGuardError(base, process.env);
+  if (error !== undefined) return { guard: undefined, error };
+  return {
+    guard: base.kind === "guarded" ? { growth: base.growth, ref: base.ref } : undefined,
+    error: undefined,
+  };
 }
 
 function emitJson(
@@ -1664,7 +1725,13 @@ function main(): void {
   const args = new Set(process.argv.slice(2));
   const includeTypes = args.has("--include-types");
   const baseline = loadBaseline();
-  const guard = args.has("--write-baseline") ? undefined : baseGrowth(baseline);
+  const resolved = resolveGuard(baseline, args);
+  if (resolved.error !== undefined) {
+    console.error(resolved.error);
+    process.exitCode = 1;
+    return;
+  }
+  const guard = resolved.guard;
   const growthFailed = guard !== undefined && reportLedgerGrowth(guard.growth, guard.ref);
   const report = evaluateExports(trackedModules(), {
     baseline: baseline.values,

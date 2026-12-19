@@ -15,8 +15,10 @@
  *     never by making the fixture file invisible to the scanner, and the CI
  *     history scan must keep `-m` so merge-conflict secrets stay scannable.
  */
+import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
@@ -26,6 +28,7 @@ import {
   isRatchetedPath,
 } from "../scripts/check-file-size.js";
 import {
+  baseGuardError,
   codeOnly,
   evaluateExports,
   exportedSymbols,
@@ -33,6 +36,7 @@ import {
   isReportedModule,
   ledgerGrowth,
   nextBaseline,
+  resolveBaseGrowth,
   resolveSpecifier,
 } from "../scripts/check-unused-exports.js";
 import { manifestVersion, syncSkillVersion } from "../scripts/sync-skill-version.js";
@@ -669,6 +673,41 @@ describe("unused-export ledger", () => {
     expect(next.file.types).toEqual([]);
     expect(next.dropped).toBe(2);
     expect(next.ignored).toEqual(["engine/b.ts::fresh"]);
+  });
+});
+
+describe("unused-export ledger base guard", () => {
+  const empty = { values: new Map<string, string>(), types: new Map<string, string>() };
+  const pullRequest = { GITHUB_BASE_REF: "main" };
+
+  it("fails closed when CI cannot resolve the PR base ref", () => {
+    // `fetch-depth: 1` leaves no `origin/main`; silently skipping the growth
+    // guard would let a PR add a dead export and its seed together.
+    const growth = resolveBaseGrowth(empty, pullRequest, () => undefined);
+    expect(growth).toEqual({ kind: "missing", ref: "origin/main" });
+    expect(baseGuardError(growth, pullRequest)).toContain("cannot resolve base ref origin/main");
+    // A local run without GITHUB_BASE_REF stays lenient: no origin/main fetch.
+    expect(baseGuardError(growth, {})).toBeUndefined();
+  });
+
+  it("allows a resolved base that predates the ledger", () => {
+    // First PR introducing the ledger: the base commit exists but has no file.
+    const run = (args: ReadonlyArray<string>) =>
+      args[0] === "rev-parse" ? "abc1234\n" : undefined;
+    const growth = resolveBaseGrowth(empty, pullRequest, run);
+    expect(growth).toEqual({ kind: "seeded", ref: "origin/main" });
+    expect(baseGuardError(growth, pullRequest)).toBeUndefined();
+  });
+
+  it("exits 1 from the real CLI when the CI base ref is absent", () => {
+    const root = fileURLToPath(new URL("..", import.meta.url));
+    const result = spawnSync(process.execPath, ["scripts/check-unused-exports.ts", "--quiet"], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_BASE_REF: "phase0-missing-base-ref" },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("cannot resolve base ref origin/phase0-missing-base-ref");
   });
 });
 

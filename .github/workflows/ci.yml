@@ -52,6 +52,16 @@ jobs:
         with:
           persist-credentials: false
 
+      # The unused-export ledger guard diffs the PR's ledger against its base
+      # (`origin/$GITHUB_BASE_REF`). The default shallow checkout contains only
+      # the merge ref, and the guard must not silently skip when the base is
+      # missing, so fetch the base branch explicitly before the audit runs.
+      - name: Fetch PR base ref
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
