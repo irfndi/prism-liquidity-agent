@@ -70,10 +70,6 @@ function isAlchemyHost(hostname: string): boolean {
 }
 
 const URL_PATTERN = /https?:\/\/[^\s"<>`]+/gi;
-// Anchor the scheme to a run start: without the lookbehind the engine tries
-// every start position inside a long run of scheme-class characters and each
-// scan backtracks toward `://`, so a URL-free letter run costs quadratic time.
-const URL_USERINFO_TEXT_RE = /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/?#\s]*@/g;
 const URL_TRAILING_PUNCTUATION: ReadonlySet<string> = new Set([
   '"',
   "'",
@@ -309,9 +305,94 @@ export function rpcUrlContainsSecret(
   }
 }
 
+const AUTHORITY_TERMINATORS: ReadonlySet<string> = new Set([
+  "/",
+  "?",
+  "#",
+  '"',
+  "'",
+  "`",
+  ",",
+  ")",
+  "]",
+  "}",
+  "<",
+  ">",
+]);
+
+function isSchemeChar(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2b ||
+    code === 0x2d ||
+    code === 0x2e
+  );
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isAuthorityTerminator(ch: string): boolean {
+  return AUTHORITY_TERMINATORS.has(ch) || /\s/.test(ch);
+}
+
+/** Walk back from a `://` separator to the token's first ASCII letter. */
+function schemeStartBefore(text: string, separator: number): number {
+  let runStart = separator;
+  while (runStart > 0 && isSchemeChar(text.charCodeAt(runStart - 1))) runStart -= 1;
+  let schemeStart = runStart;
+  while (schemeStart < separator && !isAsciiLetter(text.charCodeAt(schemeStart))) {
+    schemeStart += 1;
+  }
+  return schemeStart;
+}
+
+function authorityEndFrom(text: string, start: number): number {
+  let end = start;
+  while (end < text.length && !isAuthorityTerminator(text.charAt(end))) end += 1;
+  return end;
+}
+
+/**
+ * Mask `user:pass@` in every `scheme://` authority of arbitrary text.
+ *
+ * One forward pass: `indexOf("://")` finds each separator, a bounded backward
+ * walk recovers the scheme token, and the authority scan resumes after the
+ * separator, so the total work is O(n) with no backtracking (a URL-free
+ * 128 KiB run costs one `indexOf` scan). The token's leading non-letters stay
+ * prose, so `1https://alice:pass@host` masks `alice:pass` and keeps the `1`;
+ * a `://` without an ASCII letter in its token is not a URL and stays
+ * untouched. An `@` only masks inside the authority, so a path `@handle`
+ * (`https://rpc.example/path/@handle`) is never read as userinfo.
+ */
+function maskUserinfoInText(text: string): string {
+  let out = "";
+  let copied = 0;
+  let searchFrom = 0;
+  while (searchFrom < text.length) {
+    const separator = text.indexOf("://", searchFrom);
+    if (separator === -1) break;
+    const schemeStart = schemeStartBefore(text, separator);
+    if (schemeStart === separator) {
+      searchFrom = separator + 3;
+      continue;
+    }
+    const authorityStart = separator + 3;
+    const authorityEnd = authorityEndFrom(text, authorityStart);
+    const atIndex = text.lastIndexOf("@", authorityEnd - 1);
+    searchFrom = authorityEnd;
+    if (atIndex <= authorityStart) continue;
+    out += `${text.slice(copied, authorityStart)}***@`;
+    copied = atIndex + 1;
+  }
+  return copied === 0 ? text : out + text.slice(copied);
+}
+
 function redactTextFallback(text: string): string {
-  return text
-    .replace(URL_USERINFO_TEXT_RE, "$1***@")
+  return maskUserinfoInText(text)
     .replace(/([?&#])[^?#\s]*/g, (match, boundary: string) =>
       redactQueryString(`${boundary}${match.slice(1)}`),
     )
@@ -357,17 +438,14 @@ export function redactRpcText(text: string): string {
   // itself contain `;token=...@host`; masking that query assignment first
   // would delete the authority `@`, URL parsing would fail, and the fallback
   // userinfo pass (which requires `@`) could no longer hide `alice:demo`.
-  return maskSecretQueryValuesInText(text.replace(URL_USERINFO_TEXT_RE, "$1***@")).replace(
-    URL_PATTERN,
-    (match) => {
-      const { core, trailing } = splitTrailingPunctuation(match);
-      // A comma-separated RPC pool matches as one URL string; redact each leg
-      // independently so a second leg's userinfo is not hidden inside the
-      // first leg's parsed path.
-      const legs = core.split(/,(?=https?:\/\/)/i);
-      return legs.map((leg) => redactRpcUrl(leg)).join(",") + trailing;
-    },
-  );
+  return maskSecretQueryValuesInText(maskUserinfoInText(text)).replace(URL_PATTERN, (match) => {
+    const { core, trailing } = splitTrailingPunctuation(match);
+    // A comma-separated RPC pool matches as one URL string; redact each leg
+    // independently so a second leg's userinfo is not hidden inside the
+    // first leg's parsed path.
+    const legs = core.split(/,(?=https?:\/\/)/i);
+    return legs.map((leg) => redactRpcUrl(leg)).join(",") + trailing;
+  });
 }
 
 /** Env keys whose configured URL values must be redacted as exact strings. */

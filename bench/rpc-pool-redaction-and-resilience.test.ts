@@ -350,20 +350,43 @@ describe("unified RPC URL/text redaction", () => {
     );
   });
 
-  it("anchors the userinfo scheme to a run start — long URL-free runs stay linear", () => {
-    // Without the lookbehind the userinfo pass tries every start position
-    // inside a run of scheme-class characters, so this input grows
-    // quadratically (seconds per 128 KiB). The anchored pattern returns at
-    // once; the generous bound keeps the test stable on loaded CI runners.
+  it("masks userinfo behind a digit-prefixed scheme", () => {
+    expect(redactRpcText("1https://alice:pass;token=tail@rpc.example/")).toBe(
+      "1https://***@rpc.example/",
+    );
+    const redacted = redactRpcText("1https://alice:pass;token=tail@rpc.example/");
+    expect(redacted).not.toContain("alice");
+    expect(redacted).not.toContain("pass");
+    expect(redactRpcText("retry 1wss://alice:pass;token=tail@rpc.example/ now")).toBe(
+      "retry 1wss://***@rpc.example/ now",
+    );
+  });
+
+  it("masks userinfo in a single linear pass — 128 KiB URL-free run stays fast", () => {
+    // The previous lookbehind regex skipped `1https://` and rescanned long
+    // scheme-class runs (quadratic per 128 KiB). The indexOf scanner is one
+    // forward pass, so the generous bound only has to exclude rescanning.
     const text = "a".repeat(131_072);
     const startedAt = performance.now();
     const redacted = redactRpcText(text);
     const elapsedMs = performance.now() - startedAt;
     expect(redacted).toBe(text);
-    expect(elapsedMs).toBeLessThan(2_000);
+    expect(elapsedMs).toBeLessThan(5);
     // A long run that really is a scheme + userinfo still masks from its start.
     const withUserinfo = `${"a".repeat(50_000)}://user:pass@rpc.example/`;
     expect(redactRpcText(withUserinfo)).toBe(`${"a".repeat(50_000)}://***@rpc.example/`);
+  });
+
+  it("never treats an @ in a URL path or query as userinfo", () => {
+    const pathHandle = "https://rpc.example/path/@handle";
+    expect(redactRpcText(pathHandle)).toBe(pathHandle);
+    expect(redactRpcText("see (https://rpc.example/path/@handle), ok")).toBe(
+      "see (https://rpc.example/path/@handle), ok",
+    );
+    expect(redactRpcText("https://rpc.example/?next=a@b")).toBe("https://rpc.example/?next=a@b");
+    expect(redactRpcText("(https://a:1@one.example/rpc), 1https://b:2@two.example/rpc")).toBe(
+      "(https://***@one.example/rpc), 1https://***@two.example/rpc",
+    );
   });
 
   it("masks userinfo that contains a semicolon-delimited query-like tail", () => {
