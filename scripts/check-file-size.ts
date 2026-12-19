@@ -10,12 +10,15 @@
  *   - files already above the cap are allowlisted at their exact current size
  *     (plus a temporary, explicitly reasoned headroom while a parallel change
  *     is in flight) and may only shrink from there
- *   - an allowlisted file that drops below the default cap MUST be removed
- *     from the allowlist in the same change, otherwise the entry is stale and
- *     the gate fails
+ *   - an allowlisted file that drops to the default cap or below MUST be
+ *     removed from the allowlist in the same change, otherwise the entry is
+ *     stale and the gate fails. The boundary is inclusive: at exactly
+ *     `DEFAULT_MAX_LINES` the entry is already redundant (the file passes the
+ *     default cap), and keeping it would let the file regrow past 2,000 lines
+ *     while CI stayed green
  *   - a provisional cap (a file a parallel change is expected to create) is
  *     only an exception while the file is actually over the default cap: once
- *     it exists below `DEFAULT_MAX_LINES` the entry is stale too, so the
+ *     it exists at or below `DEFAULT_MAX_LINES` the entry is stale too, so the
  *     provisional exception cannot become permanent
  *
  * The ratchet only ever tightens: lowering a cap is always allowed, raising
@@ -153,9 +156,12 @@ function allowlistViolations(
       violations.push({ path, lines: 0, cap, reason: "missing-allowlisted-file" });
     } else if (lines > cap) {
       violations.push({ path, lines, cap, reason: "over-cap" });
-    } else if (lines < DEFAULT_MAX_LINES) {
+    } else if (lines <= DEFAULT_MAX_LINES) {
       // The file no longer needs an exception: leaving the entry would let it
-      // silently regrow up to the stale cap.
+      // silently regrow up to the stale cap. At exactly the default cap the
+      // entry is already redundant (`newGodFileViolations` exempts it), so the
+      // boundary is inclusive — otherwise the file could grow past 2,000 lines
+      // again while the stale cap kept CI green.
       violations.push({ path, lines, cap, reason: "stale-allowlist" });
     }
   }

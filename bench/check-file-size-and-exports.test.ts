@@ -8,7 +8,14 @@
  *     symbol with no production importer, and must not flag imports from
  *     tests, namespace imports, or barrel re-exports (the false-positive
  *     classes that would make the gate unusable).
+ *   - the lexer must not let a division, a regex literal, JSX text, or a long
+ *     comment hide (or invent) an export: each case below is a review finding
+ *     reduced to one module pair.
+ *   - the secret-scan allowlist must suppress captured public mints by VALUE,
+ *     never by making the fixture file invisible to the scanner, and the CI
+ *     history scan must keep `-m` so merge-conflict secrets stay scannable.
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_MAX_LINES,
@@ -22,6 +29,7 @@ import {
   exportedSymbols,
   isProductionModule,
   isReportedModule,
+  nextBaseline,
   resolveSpecifier,
 } from "../scripts/check-unused-exports.js";
 import { manifestVersion, syncSkillVersion } from "../scripts/sync-skill-version.js";
@@ -64,6 +72,30 @@ describe("file-size ratchet", () => {
     const report = evaluateFileSizes([lines("engine/shrunk.ts", 1_999)], caps, new Map());
     expect(report.ok).toBe(false);
     expect(report.violations[0]?.reason).toBe("stale-allowlist");
+  });
+
+  it("fails an allowlist entry at exactly the default cap", () => {
+    // At the boundary the entry is already redundant, and keeping it would let
+    // the file regrow past 2,000 lines with CI green.
+    const caps = new Map([["engine/services.ts", 2_353]]);
+    const report = evaluateFileSizes(
+      [lines("engine/services.ts", DEFAULT_MAX_LINES)],
+      caps,
+      new Map(),
+    );
+    expect(report.ok).toBe(false);
+    expect(report.violations).toEqual([
+      {
+        path: "engine/services.ts",
+        lines: DEFAULT_MAX_LINES,
+        cap: 2_353,
+        reason: "stale-allowlist",
+      },
+    ]);
+    // One line over the default cap is a live exception again.
+    expect(
+      evaluateFileSizes([lines("engine/services.ts", DEFAULT_MAX_LINES + 1)], caps, new Map()).ok,
+    ).toBe(true);
   });
 
   it("fails a missing allowlisted file but ignores a missing provisional file", () => {
@@ -297,12 +329,268 @@ describe("unused-export audit", () => {
     expect(resolveSpecifier("engine/x.ts", "effect", known)).toBeNull();
   });
 
+  it("prefers a file over a directory index for an extensionless specifier", () => {
+    // tsc and Bun both pick `part.tsx`; crediting `part/index.ts` instead marks
+    // the real export unused.
+    const known = new Set(["engine/part.tsx", "engine/part/index.ts"]);
+    expect(resolveSpecifier("engine/x.ts", "./part", known)).toBe("engine/part.tsx");
+    const modules = new Map([
+      ["engine/part.tsx", "export const live = 1;\n"],
+      ["engine/part/index.ts", "export const other = 1;\n"],
+      ["engine/use.ts", 'import { live } from "./part";\nconsole.log(live);\n'],
+    ]);
+    expect(evaluateExports(modules, { baseline: new Map(), exclusions: new Map() }).unused).toEqual(
+      [expect.objectContaining({ module: "engine/part/index.ts", name: "other" })],
+    );
+  });
+
   it("scopes production and reported modules correctly", () => {
     expect(isProductionModule("engine/a.ts")).toBe(true);
     expect(isProductionModule("engine/a.test.ts")).toBe(false);
     expect(isProductionModule("bench/a.ts")).toBe(false);
     expect(isReportedModule("engine/a.ts")).toBe(true);
     expect(isReportedModule("ops/backtest.ts")).toBe(false);
+  });
+});
+
+/**
+ * Lexer findings from review: each test is the smallest program that used to
+ * hide (or fabricate) an export, so a future "simplification" of the lexer
+ * fails here instead of silently disabling the gate.
+ */
+describe("unused-export lexer context", () => {
+  const unusedNames = (modules: ReadonlyArray<readonly [string, string]>): string[] =>
+    evaluateExports(new Map(modules), { baseline: new Map(), exclusions: new Map() }).unused.map(
+      (symbol) => `${symbol.module}::${symbol.name}`,
+    );
+
+  it("keeps an import after an identifier named `of` used as a divisor", () => {
+    // `of` is in the keyword list for `for..of`, but here it is a variable and
+    // the slash is division: treating `./a.js` as a regex body dropped the edge.
+    const modules = [
+      ["engine/a.ts", "export const value = 1;\n"],
+      ["engine/b.ts", ["const of = 2;", 'void (of / (await import("./a.js")).value);'].join("\n")],
+    ] as const;
+    expect(unusedNames(modules)).toEqual([]);
+  });
+
+  it("recognizes a regex literal after a control-flow header", () => {
+    // After `if (ready)` the slash starts a regex, so the quote inside it is
+    // not a string opener that would mask the next line's export.
+    const content = ['if (ready) /["]/.test(text);', "export const real = 1;"].join("\n");
+    expect(exportedSymbols("engine/a.ts", content).map((symbol) => symbol.name)).toEqual(["real"]);
+    expect(codeOnly(content).includes("export const real")).toBe(true);
+  });
+
+  it("keeps a division after a call's closing paren", () => {
+    const content = ["const half = total() / 2;", "export const real = 1;"].join("\n");
+    expect(exportedSymbols("engine/a.ts", content).map((symbol) => symbol.name)).toEqual(["real"]);
+  });
+
+  it("recognizes a regex literal inside a template interpolation", () => {
+    const content = ['const text = `${/["]/.source}`;', "export const real = 1;"].join("\n");
+    expect(exportedSymbols("engine/a.ts", content).map((symbol) => symbol.name)).toEqual(["real"]);
+  });
+
+  it("keeps imports written inside a template interpolation", () => {
+    const modules = [
+      ["engine/a.ts", "export const value = 1;\n"],
+      ["engine/b.ts", 'const text = `${(await import("./a.js")).value}`;\n'],
+    ] as const;
+    expect(unusedNames(modules)).toEqual([]);
+  });
+
+  it("does not treat JSX text as a string literal", () => {
+    const content = ["const label = <text>Don't</text>;", "export const real = 1;"].join("\n");
+    expect(exportedSymbols("engine/label.tsx", content).map((symbol) => symbol.name)).toEqual([
+      "real",
+    ]);
+  });
+
+  it("keeps JSX expression bodies as code", () => {
+    const content = ["export const view = <Box n={compute(1)} />;", "export const after = 1;"].join(
+      "\n",
+    );
+    expect(exportedSymbols("engine/view.tsx", content).map((symbol) => symbol.name)).toEqual([
+      "view",
+      "after",
+    ]);
+  });
+
+  it("reads `type` as a binding when no name follows it", () => {
+    const modules = [
+      ["engine/a.ts", "export const type = 1;\n"],
+      ["engine/b.ts", 'import { type } from "./a.js";\nconsole.log(type);\n'],
+    ] as const;
+    expect(unusedNames(modules)).toEqual([]);
+    expect(exportedSymbols("engine/c.ts", "const type = 1;\nexport { type as renamed };")).toEqual([
+      { module: "engine/c.ts", name: "renamed", line: 2, kind: "value" },
+    ]);
+  });
+
+  it("still reads `type` as the modifier when a name follows it", () => {
+    expect(
+      exportedSymbols(
+        "engine/a.ts",
+        'export type { Shape } from "./x.js";\nexport { type A as B };',
+      ),
+    ).toEqual([{ module: "engine/a.ts", name: "B", line: 2, kind: "type" }]);
+  });
+
+  it("recognizes an indented top-level export but not an object property", () => {
+    const content = [
+      "const registry = { export: 1 };",
+      "  export const indented = 2;",
+      "const exportLike = { nested: { export: 3 } };",
+      "export function named() {}",
+    ].join("\n");
+    expect(exportedSymbols("engine/a.ts", content).map((symbol) => symbol.name)).toEqual([
+      "indented",
+      "named",
+    ]);
+  });
+
+  it("treats `from` as a delimiter only after the import clause", () => {
+    const modules = [
+      ["engine/a.ts", "export const value = 1;\n"],
+      ["engine/b.ts", 'import from, { value } from "./a.js";\nconsole.log(from, value);\n'],
+    ] as const;
+    expect(unusedNames(modules)).toEqual([]);
+  });
+
+  it("does not lose an edge behind a long comment", () => {
+    const padding = "/* " + " ".repeat(4_000) + " */";
+    const modules = [
+      ["engine/a.ts", "export const value = 1;\n"],
+      ["engine/b.ts", `import { value } ${padding} from "./a.js";\nconsole.log(value);\n`],
+    ] as const;
+    expect(unusedNames(modules)).toEqual([]);
+  });
+
+  it("does not treat a property access as an import", () => {
+    const modules = [
+      ["engine/a.ts", "export const value = 1;\n"],
+      ["engine/b.ts", 'const api = { import: () => 1 };\napi.import("./a.js");\n'],
+    ] as const;
+    expect(unusedNames(modules)).toEqual(["engine/a.ts::value"]);
+  });
+
+  it("reports a dead export whose only mentions are strings", () => {
+    const modules = [
+      [
+        "engine/a.ts",
+        'export const value = 1;\nconst text = "import { value } from \\"./a.js\\"";\n',
+      ],
+    ] as const;
+    expect(unusedNames(modules)).toEqual(["engine/a.ts::value"]);
+  });
+});
+
+describe("unused-export ledger", () => {
+  it("keeps value and type seeds separate in the opt-in type audit", () => {
+    // The interface became an unused constant: the stale type seed must not
+    // accept it just because module and name still match.
+    const modules = new Map([["engine/a.ts", "export const Thing = 1;\n"]]);
+    const report = evaluateExports(modules, {
+      baseline: new Map(),
+      baselineTypes: new Map([["engine/a.ts::Thing", "seed"]]),
+      exclusions: new Map(),
+      includeTypes: true,
+    });
+    expect(report.ok).toBe(false);
+    expect(report.newUnused).toEqual([
+      { module: "engine/a.ts", name: "Thing", line: 1, kind: "value" },
+    ]);
+    expect(report.staleBaseline).toEqual(["engine/a.ts::Thing [type]"]);
+    // The value-only CI run has no type seed to satisfy either.
+    expect(
+      evaluateExports(modules, {
+        baseline: new Map(),
+        baselineTypes: new Map([["engine/a.ts::Thing", "seed"]]),
+        exclusions: new Map(),
+      }).newUnused.map((symbol) => symbol.name),
+    ).toEqual(["Thing"]);
+  });
+
+  it("accepts an unchanged type seed", () => {
+    const modules = new Map([["engine/a.ts", "export interface Thing { x: number }\n"]]);
+    const report = evaluateExports(modules, {
+      baseline: new Map(),
+      baselineTypes: new Map([["engine/a.ts::Thing", "seed"]]),
+      exclusions: new Map(),
+      includeTypes: true,
+    });
+    expect(report.ok).toBe(true);
+  });
+
+  it("seeds the full ledger when no baseline exists", () => {
+    const report = evaluateExports(
+      new Map([
+        ["engine/a.ts", "export const dead = 1;\n"],
+        ["engine/b.ts", "export interface Shape { x: number }\n"],
+      ]),
+      { baseline: new Map(), exclusions: new Map(), includeTypes: true },
+    );
+    const next = nextBaseline(report);
+    expect(next.seeded).toBe(true);
+    expect(next.file.values).toEqual(["engine/a.ts::dead"]);
+    expect(next.file.types).toEqual(["engine/b.ts::Shape"]);
+  });
+
+  it("regenerates shrink-only: stale keys leave, new debt never enters", () => {
+    const report = evaluateExports(
+      new Map([
+        ["engine/a.ts", "export const kept = 1;\n"],
+        ["engine/b.ts", "export const fresh = 1;\n"],
+      ]),
+      { baseline: new Map(), exclusions: new Map() },
+    );
+    const next = nextBaseline(report, {
+      values: new Map([
+        ["engine/a.ts::kept", "seed"],
+        ["engine/b.ts::deleted", "seed"],
+      ]),
+      types: new Map([["engine/c.ts::Gone", "seed"]]),
+    });
+    expect(next.seeded).toBe(false);
+    expect(next.file.values).toEqual(["engine/a.ts::kept"]);
+    expect(next.file.types).toEqual([]);
+    expect(next.dropped).toBe(2);
+    expect(next.ignored).toEqual(["engine/b.ts::fresh"]);
+  });
+});
+
+describe("secret-scan allowlist", () => {
+  const root = new URL("..", import.meta.url);
+  const read = (path: string) => readFileSync(new URL(path, root), "utf8");
+
+  it("suppresses captured mints by value, never by hiding the fixture file", () => {
+    // SAFETY: .gitleaks.toml is this repo's own config; the allowlist shape is
+    // asserted by the expectations below (a missing array fails this test).
+    const { allowlist } = Bun.TOML.parse(read(".gitleaks.toml")) as {
+      allowlist: { regexes: string[]; paths: string[] };
+    };
+    // A path entry would prune the whole fixture from `gitleaks dir`, so a
+    // credential copied into it would never be scanned.
+    expect(allowlist.paths.filter((path) => path.includes("fixtures"))).toEqual([]);
+    const fixture = read("native/rust/fixtures/screener-page.json");
+    const mints = new Set(
+      [...fixture.matchAll(/"(?:tokenX|tokenY)":\s*"([1-9A-HJ-NP-Za-km-z]{32,44})"/g)].map(
+        (match) => match[1] ?? "",
+      ),
+    );
+    expect(mints.size).toBeGreaterThan(0);
+    const allowlisted = allowlist.regexes.map((source) => new RegExp(source));
+    const unlisted = [...mints].filter((mint) => !allowlisted.some((re) => re.test(mint)));
+    expect(unlisted).toEqual([]);
+  });
+
+  it("keeps merge diffs in the CI history scan", () => {
+    const workflow = read(".github/workflows/ci.yml");
+    // `git log -p` emits no diff for a merge commit; without `-m` a secret
+    // introduced by a conflict resolution and removed later is invisible.
+    expect(workflow).toContain('--log-opts="-m ${RANGE}"');
+    expect(workflow).toContain("gitleaks dir .");
   });
 });
 

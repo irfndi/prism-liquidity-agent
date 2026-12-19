@@ -20,20 +20,40 @@
  *     `SURFACE_EXCLUSIONS` with a reason; barrels still contribute import edges
  *   - dead exports present on origin/main are recorded in `BASELINE`; a NEW
  *     unlisted dead export fails, and a baseline entry that becomes used (or
- *     disappears) is stale and also fails — the ledger only shrinks
+ *     disappears) is stale and also fails — the ledger only shrinks, so
+ *     `--write-baseline` intersects the checked-in ledger with the currently
+ *     dead keys instead of admitting new debt
  *
  * The parser is a small lexer plus statement scanner, not a TypeScript program:
  * the repo pins the native TS 7 preview, which ships no compiler API to import.
- * `codeOnly` blanks comments and string/template/regex literals while keeping
- * byte offsets, so declaration-like text inside them can never invent an
- * export; import/re-export statements are parsed one at a time, so a clause
- * never consumes a later statement's `from`. It handles the declaration forms
- * this codebase uses and documents the limits here.
+ * The lexer is token-context aware where spelling alone is not enough:
+ *
+ *   - `codeOnly` blanks comments and the interiors of strings, template text,
+ *     regex literals, and JSX text while keeping byte offsets. Code inside
+ *     `${...}` and JSX `{...}` stays visible: an import there is a real import
+ *   - a `/` is a regex only where an expression may start: after a control-flow
+ *     header's `)` or a block's `}`, never after a value. `of`/`in` are not
+ *     regex-introducing keywords, so `void (of / (await import("./a.js")).value)`
+ *     keeps its import
+ *   - `.tsx` JSX text is masked, while attribute and child expressions stay
+ *     code, so an apostrophe in `<text>Don't</text>` cannot open a string
+ *   - top-level `export` is recognized by brace depth, not column position, so
+ *     an indented statement export is still audited (and `export` inside a
+ *     block, class body, or object literal is not)
+ *   - import/re-export statements are parsed one at a time against their own
+ *     grammar (comments are trivia, not a character limit), so a clause can
+ *     never consume a later statement's `from` and a long comment cannot drop
+ *     a valid edge
+ *
+ * It handles the declaration forms this codebase uses and documents the limits
+ * here.
  *
  * Usage:
- *   bun run scripts/check-unused-exports.ts          # human report
- *   bun run scripts/check-unused-exports.ts --quiet  # failures only
- *   bun run scripts/check-unused-exports.ts --json   # machine-readable report
+ *   bun run scripts/check-unused-exports.ts                   # human report
+ *   bun run scripts/check-unused-exports.ts --quiet           # failures only
+ *   bun run scripts/check-unused-exports.ts --json            # machine-readable
+ *   bun run scripts/check-unused-exports.ts --include-types   # types too
+ *   bun run scripts/check-unused-exports.ts --write-baseline  # shrink ledger
  *
  * Exit code 1 on a new dead export, a stale baseline entry, or an unused
  * surface exclusion.
@@ -111,6 +131,10 @@ export function isReportedModule(path: string): boolean {
 /**
  * Resolve a relative specifier against a known module set, mirroring the
  * NodeNext `.js`-specifier convention used by the import-boundary checker.
+ *
+ * An extensionless specifier resolves to a FILE before a directory index: the
+ * toolchain picks `part.tsx` over `part/index.ts`, so the resolver must too or
+ * the audit would credit the wrong module and report the real one unused.
  */
 export function resolveSpecifier(
   fromFile: string,
@@ -125,9 +149,8 @@ export function resolveSpecifier(
     const stem = base.slice(0, -jsSuffix[0].length);
     for (const ext of SOURCE_EXTENSIONS) candidates.push(`${stem}${ext}`);
   }
-  for (const ext of SOURCE_EXTENSIONS) {
-    candidates.push(`${base}${ext}`, join(base, `index${ext}`));
-  }
+  for (const ext of SOURCE_EXTENSIONS) candidates.push(`${base}${ext}`);
+  for (const ext of SOURCE_EXTENSIONS) candidates.push(join(base, `index${ext}`));
   return candidates.find((candidate) => known.has(candidate)) ?? null;
 }
 
@@ -147,17 +170,20 @@ function isQuote(char: string | undefined): char is string {
   return char === '"' || char === "'";
 }
 
-/** Keywords after which a `/` starts a regex literal, not a division. */
+/**
+ * Keywords after which a `/` starts a regex literal, not a division. `of` and
+ * `in` are deliberately absent: they are ordinary identifiers far more often
+ * (`const of = ...`, `x.in`), and reading the spelling as a keyword masked the
+ * real import in `void (of / (await import("./a.js")).value)`.
+ */
 const REGEX_KEYWORDS = new Set([
   "await",
   "case",
   "delete",
   "do",
   "else",
-  "in",
   "instanceof",
   "new",
-  "of",
   "return",
   "throw",
   "typeof",
@@ -166,43 +192,21 @@ const REGEX_KEYWORDS = new Set([
 ]);
 
 /** Punctuation after which a `/` starts a regex literal, not a division. */
-const REGEX_PUNCTUATION = "(,=:[!&|?{};+-*%~^<>";
+const REGEX_PUNCTUATION = "(,=:[!&|?{;+-*%~^<>";
 
-function regexAllowed(previous: string): boolean {
-  if (previous.length === 0) return true;
-  if (isIdentStart(previous[0])) return REGEX_KEYWORDS.has(previous);
-  return previous.length === 1 && REGEX_PUNCTUATION.includes(previous);
-}
+/** Control-flow keywords whose closing `)` may precede a regex or JSX. */
+const CONTROL_KEYWORDS = new Set(["catch", "for", "if", "switch", "while", "with"]);
 
 /** End index (exclusive) of a string literal starting at `start`. */
 function skipString(source: string, start: number): number {
-  const quote = source[start];
+  const quote = source.charAt(start);
   let index = start + 1;
   while (index < source.length) {
-    if (source[index] === "\\") {
+    if (source.charAt(index) === "\\") {
       index += 2;
       continue;
     }
-    if (source[index] === quote) return index + 1;
-    index += 1;
-  }
-  return source.length;
-}
-
-/** End index (exclusive) of a template literal starting at `start`. */
-function skipTemplate(source: string, start: number): number {
-  let index = start + 1;
-  while (index < source.length) {
-    const char = source[index];
-    if (char === "\\") {
-      index += 2;
-      continue;
-    }
-    if (char === "`") return index + 1;
-    if (char === "$" && source[index + 1] === "{") {
-      index = skipTemplateExpression(source, index + 2);
-      continue;
-    }
+    if (source.charAt(index) === quote) return index + 1;
     index += 1;
   }
   return source.length;
@@ -222,49 +226,16 @@ function skipBlockComment(source: string, start: number): number {
 
 /** End index of a slash-prefixed comment starting at `index`, if there is one. */
 function skipCommentAt(source: string, index: number): number | undefined {
-  if (source[index] !== "/") return undefined;
-  if (source[index + 1] === "/") return skipLineComment(source, index);
-  if (source[index + 1] === "*") return skipBlockComment(source, index);
+  if (source.charAt(index) !== "/") return undefined;
+  if (source.charAt(index + 1) === "/") return skipLineComment(source, index);
+  if (source.charAt(index + 1) === "*") return skipBlockComment(source, index);
   return undefined;
-}
-
-/** End index (exclusive) of a `${ ... }` template expression body. */
-function skipTemplateExpression(source: string, start: number): number {
-  let depth = 1;
-  let index = start;
-  while (index < source.length) {
-    const char = source[index];
-    if (char === "\\") {
-      index += 2;
-      continue;
-    }
-    if (isQuote(char)) {
-      index = skipString(source, index);
-      continue;
-    }
-    if (char === "`") {
-      index = skipTemplate(source, index);
-      continue;
-    }
-    const commentEnd = skipCommentAt(source, index);
-    if (commentEnd !== undefined) {
-      index = commentEnd;
-      continue;
-    }
-    if (char === "{") depth += 1;
-    if (char === "}") {
-      depth -= 1;
-      if (depth === 0) return index + 1;
-    }
-    index += 1;
-  }
-  return source.length;
 }
 
 /** Index just past the flags of the regex whose closing slash is at `slashIndex`. */
 function regexEnd(source: string, slashIndex: number): number {
   let end = slashIndex + 1;
-  while (end < source.length && /[a-z]/i.test(source[end] ?? "")) end += 1;
+  while (end < source.length && /[a-z]/i.test(source.charAt(end))) end += 1;
   return end;
 }
 
@@ -273,135 +244,480 @@ function skipRegex(source: string, start: number): number {
   let index = start + 1;
   let inClass = false;
   while (index < source.length) {
-    const char = source[index];
+    const char = source.charAt(index);
     if (char === "\\") {
       index += 2;
       continue;
     }
     if (char === "\n") return start + 1;
-    if (char === "[") {
-      inClass = true;
-      index += 1;
-      continue;
-    }
-    if (char === "]") {
-      inClass = false;
-      index += 1;
-      continue;
-    }
-    if (char === "/" && !inClass) return regexEnd(source, index);
+    if (char === "[") inClass = true;
+    else if (char === "]") inClass = false;
+    else if (char === "/" && !inClass) return regexEnd(source, index);
     index += 1;
   }
   return start + 1;
 }
 
-/** A lexer region that gets blanked: comments and literal interiors. */
-interface MaskSpan {
-  readonly end: number;
-  readonly blankFrom: number;
-  readonly blankTo: number;
-  /** Token the lexer should remember, or undefined to keep the current one. */
-  readonly previous: string | undefined;
+/** Skip whitespace, which is all a blanked comment leaves behind. */
+function skipSpace(text: string, index: number): number {
+  let cursor = index;
+  while (cursor < text.length && /\s/.test(text.charAt(cursor))) cursor += 1;
+  return cursor;
 }
 
-/** A `//` or slash-star comment starting at `index`, if there is one. */
-function maskComment(source: string, index: number): MaskSpan | undefined {
-  const char = source[index];
-  const next = source[index + 1];
-  if (char !== "/" || (next !== "/" && next !== "*")) return undefined;
-  const end = next === "/" ? skipLineComment(source, index) : skipBlockComment(source, index);
-  return { end, blankFrom: index, blankTo: end, previous: undefined };
+/** Previous significant token, plus whether a `/` may start a regex here. */
+interface TokenContext {
+  readonly regexAllowed: boolean;
 }
 
-/** A string, template literal, or regex literal starting at `index`. */
-function maskLiteral(source: string, index: number, previous: string): MaskSpan | undefined {
-  const char = source[index];
-  if (isQuote(char)) {
-    const end = skipString(source, index);
-    return { end, blankFrom: index + 1, blankTo: end - 1, previous: char };
+const EXPRESSION_START: TokenContext = { regexAllowed: true };
+const VALUE_END: TokenContext = { regexAllowed: false };
+
+/**
+ * Context after `previous`. A `/` is a regex only where an expression may
+ * start: after a control-flow header's `)` or a block's `}`, never after a
+ * value (identifier, number, string, regex, `]`, or a call's `)`).
+ */
+function contextAfter(previous: string, afterControlParen: boolean): TokenContext {
+  if (previous.length === 0) return EXPRESSION_START;
+  if (previous === ")") return afterControlParen ? EXPRESSION_START : VALUE_END;
+  if (previous === "}") return EXPRESSION_START;
+  if (isIdentStart(previous.charAt(0))) {
+    return REGEX_KEYWORDS.has(previous) ? EXPRESSION_START : VALUE_END;
   }
-  if (char === "`") {
-    const end = skipTemplate(source, index);
-    return { end, blankFrom: index + 1, blankTo: end - 1, previous: char };
-  }
-  if (char !== "/" || !regexAllowed(previous)) return undefined;
-  const end = skipRegex(source, index);
-  return end > index + 1
-    ? { end, blankFrom: index + 1, blankTo: end - 1, previous: "/" }
-    : undefined;
+  return REGEX_PUNCTUATION.includes(previous) && previous.length === 1
+    ? EXPRESSION_START
+    : VALUE_END;
 }
 
-/** The comment or literal starting at `index`, if any. */
-function maskSpan(source: string, index: number, previous: string): MaskSpan | undefined {
-  return maskComment(source, index) ?? maskLiteral(source, index, previous);
-}
-
-/** Next identifier, number, or punctuation character of the unblanked source. */
-function nextToken(source: string, index: number): Token {
-  const char = source[index] ?? "";
-  if (isIdentStart(char)) {
-    let end = index + 1;
-    while (isIdentPart(source[end])) end += 1;
-    return { value: source.slice(index, end), end };
-  }
-  if (/[0-9]/.test(char)) {
-    let end = index + 1;
-    while (/[\w.]/.test(source[end] ?? "")) end += 1;
-    return { value: source.slice(index, end), end };
-  }
-  return { value: char, end: index + 1 };
-}
-
-function blankRange(chars: string[], from: number, to: number): void {
-  const stop = Math.min(to, chars.length);
-  for (let index = from; index < stop; index += 1) {
-    if (chars[index] !== "\n") chars[index] = " ";
-  }
+/** True when `<` here starts JSX rather than a comparison or a generic list. */
+function jsxAllowed(context: TokenContext, next: string | undefined): boolean {
+  return context.regexAllowed && (next === ">" || isIdentStart(next));
 }
 
 /**
- * Blank comments, strings, template literals and regex literals (newlines are
- * kept) so the statement scanners only ever see code. Offsets are preserved,
- * so line numbers and quoted module specifiers can still be read from
- * `source` at the same index.
+ * Mutable scan state. `chars` is the masked copy of `source`; `journal` records
+ * every blanked span so a JSX parse that turns out not to be JSX can roll back
+ * exactly what it masked.
  */
-export function codeOnly(source: string): string {
-  const chars = source.split("");
-  let previous = "";
-  let index = 0;
+interface Scanner {
+  readonly source: string;
+  readonly chars: string[];
+  readonly jsx: boolean;
+  readonly journal: Array<readonly [number, number]>;
+}
+
+/** Replace a span with spaces, keeping newlines so line numbers stay valid. */
+function maskSpan(scanner: Scanner, from: number, to: number): void {
+  const stop = Math.min(to, scanner.chars.length);
+  for (let index = from; index < stop; index += 1) {
+    if (scanner.chars[index] !== "\n") scanner.chars[index] = " ";
+  }
+  scanner.journal.push([from, stop]);
+}
+
+function journalMark(scanner: Scanner): number {
+  return scanner.journal.length;
+}
+
+/** Undo every mask after `mark` (a failed JSX attempt blanked code that is code). */
+function rollback(scanner: Scanner, mark: number): void {
+  for (const [from, to] of scanner.journal.splice(mark)) {
+    for (let index = from; index < to; index += 1) {
+      scanner.chars[index] = scanner.source.charAt(index);
+    }
+  }
+}
+
+/** Blank a template literal's text; `${...}` bodies stay code. */
+function maskTemplate(scanner: Scanner, start: number): number {
+  const { source } = scanner;
+  let index = start + 1;
+  while (index < source.length) {
+    const char = source.charAt(index);
+    if (char === "\\") {
+      maskSpan(scanner, index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (char === "`") return index + 1;
+    if (char === "$" && source.charAt(index + 1) === "{") {
+      // The delimiters are not code, but the expression between them is.
+      maskSpan(scanner, index, index + 2);
+      const end = scanCode(scanner, index + 2, true);
+      if (end >= source.length) return source.length;
+      maskSpan(scanner, end, end + 1);
+      index = end + 1;
+      continue;
+    }
+    maskSpan(scanner, index, index + 1);
+    index += 1;
+  }
+  return source.length;
+}
+
+interface JsxTag {
+  readonly end: number;
+  readonly closing: boolean;
+  readonly selfClosing: boolean;
+}
+
+/** Blank a JSX tag's name (`Box`, `svg:path`, `My.Component`); return its end. */
+function scanJsxName(scanner: Scanner, start: number): number {
+  const { source } = scanner;
+  let cursor = start;
+  while (cursor < source.length && /[\w$.:-]/.test(source.charAt(cursor))) {
+    maskSpan(scanner, cursor, cursor + 1);
+    cursor += 1;
+  }
+  return cursor;
+}
+
+/**
+ * Fine the closing `>` of a tag, blanking attribute scaffolding and attribute
+ * strings while keeping `{...}` attribute expressions as code.
+ */
+function scanJsxAttributes(scanner: Scanner, start: number): JsxTag | undefined {
+  const { source } = scanner;
+  let cursor = start;
+  while (cursor < source.length) {
+    const char = source.charAt(cursor);
+    if (char === ">") {
+      maskSpan(scanner, cursor, cursor + 1);
+      return { end: cursor + 1, closing: false, selfClosing: false };
+    }
+    if (char === "/" && source.charAt(cursor + 1) === ">") {
+      maskSpan(scanner, cursor, cursor + 2);
+      return { end: cursor + 2, closing: false, selfClosing: true };
+    }
+    if (char === "{") {
+      maskSpan(scanner, cursor, cursor + 1);
+      const end = scanCode(scanner, cursor + 1, true);
+      if (end >= source.length) return undefined;
+      maskSpan(scanner, end, end + 1);
+      cursor = end + 1;
+      continue;
+    }
+    if (isQuote(char)) {
+      const end = skipString(source, cursor);
+      maskSpan(scanner, cursor + 1, end - 1);
+      cursor = end;
+      continue;
+    }
+    maskSpan(scanner, cursor, cursor + 1);
+    cursor += 1;
+  }
+  return undefined;
+}
+
+/**
+ * Mask one `<tag ...>` starting at `start`. Attribute values and scaffolding
+ * are blanked; `{...}` attribute expressions stay code. Returns undefined (with
+ * the masks rolled back) when this `<` is not JSX after all.
+ */
+function readJsxTag(scanner: Scanner, start: number): JsxTag | undefined {
+  const { source } = scanner;
+  const mark = journalMark(scanner);
+  let cursor = start + 1; // past `<`
+  maskSpan(scanner, start, cursor);
+  const closing = source.charAt(cursor) === "/";
+  if (closing) {
+    maskSpan(scanner, cursor, cursor + 1);
+    cursor += 1;
+  }
+  if (source.charAt(cursor) === ">") {
+    // Fragment: `<>` or `</>`.
+    maskSpan(scanner, cursor, cursor + 1);
+    return { end: cursor + 1, closing, selfClosing: false };
+  }
+  if (!isIdentStart(source.charAt(cursor))) {
+    rollback(scanner, mark);
+    return undefined;
+  }
+  cursor = scanJsxName(scanner, cursor);
+  if (closing) {
+    const after = skipSpace(source, cursor);
+    if (source.charAt(after) !== ">") {
+      rollback(scanner, mark);
+      return undefined;
+    }
+    maskSpan(scanner, cursor, after + 1);
+    return { end: after + 1, closing: true, selfClosing: false };
+  }
+  const tag = scanJsxAttributes(scanner, cursor);
+  if (tag === undefined) rollback(scanner, mark);
+  return tag;
+}
+
+/**
+ * Blank JSX children from `start` until the element closes, keeping `{...}`
+ * child expressions as code. Returns the index after the closing tag.
+ */
+function scanJsxChildren(scanner: Scanner, start: number): number | undefined {
+  const { source } = scanner;
+  let open = 1;
+  let index = start;
+  while (index < source.length) {
+    const char = source.charAt(index);
+    if (char === "<") {
+      const tag = readJsxTag(scanner, index);
+      if (tag === undefined) {
+        // A bare `<` in text (`1 < 2`): text, not markup.
+        maskSpan(scanner, index, index + 1);
+        index += 1;
+        continue;
+      }
+      index = tag.end;
+      if (tag.closing) {
+        open -= 1;
+        if (open === 0) return index;
+      } else if (!tag.selfClosing) {
+        open += 1;
+      }
+      continue;
+    }
+    if (char === "{") {
+      maskSpan(scanner, index, index + 1);
+      const end = scanCode(scanner, index + 1, true);
+      if (end >= source.length) return undefined;
+      maskSpan(scanner, end, end + 1);
+      index = end + 1;
+      continue;
+    }
+    maskSpan(scanner, index, index + 1);
+    index += 1;
+  }
+  return undefined;
+}
+
+/**
+ * Mask one JSX element starting at `start` (a `<`). Returns the end index, or
+ * undefined when this `<` is not JSX — in which case nothing stays masked and
+ * the caller treats `<` as punctuation.
+ */
+function maskJsxElement(scanner: Scanner, start: number): number | undefined {
+  const mark = journalMark(scanner);
+  const first = readJsxTag(scanner, start);
+  if (first === undefined || first.closing) {
+    rollback(scanner, mark);
+    return undefined;
+  }
+  if (first.selfClosing) return first.end;
+  const end = scanJsxChildren(scanner, first.end);
+  if (end === undefined) rollback(scanner, mark);
+  return end;
+}
+
+/** One masked atom of code: where it ends and the context/token it leaves. */
+interface Atom {
+  readonly end: number;
+  readonly context: TokenContext;
+  readonly token: string;
+}
+
+/** A string literal at `index`. */
+function maskStringAt(scanner: Scanner, index: number): Atom {
+  const end = skipString(scanner.source, index);
+  maskSpan(scanner, index + 1, end - 1);
+  const token = scanner.source.charAt(index);
+  return { end, context: contextAfter(token, false), token };
+}
+
+/** A template literal at `index`. */
+function maskTemplateAt(scanner: Scanner, index: number): Atom {
+  const end = maskTemplate(scanner, index);
+  return { end, context: contextAfter("`", false), token: "`" };
+}
+
+/** A regex literal at `index`, when the context allows one. */
+function maskRegexAt(scanner: Scanner, index: number): Atom | undefined {
+  const end = skipRegex(scanner.source, index);
+  if (end <= index + 1) return undefined;
+  maskSpan(scanner, index + 1, end - 1);
+  return { end, context: contextAfter("/", false), token: "/" };
+}
+
+/** A JSX element at `index`, when the context allows one. */
+function maskJsxAt(scanner: Scanner, index: number): Atom | undefined {
+  const end = maskJsxElement(scanner, index);
+  return end === undefined ? undefined : { end, context: contextAfter(">", false), token: ">" };
+}
+
+/** Blank the comment or literal starting at `index`, if any. */
+function maskAtom(
+  scanner: Scanner,
+  index: number,
+  context: TokenContext,
+  lastToken: string,
+): Atom | undefined {
+  const { source, jsx } = scanner;
+  const commentEnd = skipCommentAt(source, index);
+  if (commentEnd !== undefined) {
+    maskSpan(scanner, index, commentEnd);
+    return { end: commentEnd, context, token: lastToken };
+  }
+  const char = source.charAt(index);
+  if (isQuote(char)) return maskStringAt(scanner, index);
+  if (char === "`") return maskTemplateAt(scanner, index);
+  if (char === "/" && context.regexAllowed) return maskRegexAt(scanner, index);
+  if (jsx && char === "<" && jsxAllowed(context, source.charAt(index + 1))) {
+    return maskJsxAt(scanner, index);
+  }
+  return undefined;
+}
+
+/** One structural step over `{`, `}`, `(`, or `)`. */
+interface BraceStep {
+  readonly stop: boolean;
+  readonly index: number;
+  readonly depth: number;
+  readonly context: TokenContext;
+  readonly token: string;
+}
+
+/** Step over a brace/paren at `index`, or undefined for any other character. */
+function stepBrace(
+  char: string,
+  index: number,
+  braceDepth: number,
+  stopAtBrace: boolean,
+  parens: boolean[],
+  lastToken: string,
+): BraceStep | undefined {
+  if (char === "{") {
+    return {
+      stop: false,
+      index: index + 1,
+      depth: braceDepth + 1,
+      context: contextAfter(char, false),
+      token: char,
+    };
+  }
+  if (char === "}") {
+    if (stopAtBrace && braceDepth === 0) {
+      return { stop: true, index, depth: braceDepth, context: EXPRESSION_START, token: char };
+    }
+    return {
+      stop: false,
+      index: index + 1,
+      depth: Math.max(0, braceDepth - 1),
+      context: contextAfter(char, false),
+      token: char,
+    };
+  }
+  if (char === "(") {
+    parens.push(CONTROL_KEYWORDS.has(lastToken));
+    return {
+      stop: false,
+      index: index + 1,
+      depth: braceDepth,
+      context: contextAfter(char, false),
+      token: char,
+    };
+  }
+  if (char === ")") {
+    return {
+      stop: false,
+      index: index + 1,
+      depth: braceDepth,
+      context: contextAfter(char, parens.pop() ?? false),
+      token: char,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Blank comments, strings, template text, regex literals, and JSX text, keeping
+ * newlines so line numbers stay valid. Code inside `${...}` and JSX `{...}`
+ * stays visible. With `stopAtBrace`, returns the index of the `}` that closes
+ * the enclosing expression; otherwise returns the end of the source.
+ */
+function scanCode(scanner: Scanner, start: number, stopAtBrace: boolean): number {
+  const { source } = scanner;
+  let index = start;
+  let braceDepth = 0;
+  let context: TokenContext = EXPRESSION_START;
+  let lastToken = "";
+  const parens: boolean[] = [];
   while (index < source.length) {
     index = skipSpace(source, index);
     if (index >= source.length) break;
-    const span = maskSpan(source, index, previous);
-    if (span === undefined) {
-      const token = nextToken(source, index);
-      previous = token.value;
-      index = token.end;
+    const atom = maskAtom(scanner, index, context, lastToken);
+    if (atom !== undefined) {
+      index = atom.end;
+      context = atom.context;
+      lastToken = atom.token;
       continue;
     }
-    blankRange(chars, span.blankFrom, span.blankTo);
-    previous = span.previous ?? previous;
-    index = span.end;
+    const brace = stepBrace(
+      source.charAt(index),
+      index,
+      braceDepth,
+      stopAtBrace,
+      parens,
+      lastToken,
+    );
+    if (brace === undefined) {
+      const token = nextToken(source, index);
+      index = token.end;
+      context = contextAfter(token.value, false);
+      lastToken = token.value;
+      continue;
+    }
+    if (brace.stop) return brace.index;
+    index = brace.index;
+    braceDepth = brace.depth;
+    context = brace.context;
+    lastToken = brace.token;
   }
-  return chars.join("");
+  return source.length;
 }
 
+/** A lexed token: its text and the index just past it. */
 interface Token {
   readonly value: string;
   readonly end: number;
 }
 
-function readIdentifier(text: string, index: number): Token | undefined {
-  if (!isIdentStart(text[index])) return undefined;
-  let end = index + 1;
-  while (isIdentPart(text[end])) end += 1;
-  return { value: text.slice(index, end), end };
+/** Next identifier, number, or punctuation character of the unblanked source. */
+function nextToken(source: string, index: number): Token {
+  const char = source.charAt(index);
+  if (isIdentStart(char)) {
+    let end = index + 1;
+    while (end < source.length && isIdentPart(source.charAt(end))) end += 1;
+    return { value: source.slice(index, end), end };
+  }
+  if (/[0-9]/.test(char)) {
+    let end = index + 1;
+    while (end < source.length && /[\w.]/.test(source.charAt(end))) end += 1;
+    return { value: source.slice(index, end), end };
+  }
+  return { value: char, end: index + 1 };
 }
 
-function skipSpace(text: string, index: number): number {
-  let cursor = index;
-  while (cursor < text.length && /\s/.test(text[cursor] ?? "")) cursor += 1;
-  return cursor;
+/**
+ * Blank comments, strings, template text, regex literals and JSX text
+ * (newlines are kept) so the statement scanners only ever see code. Offsets are
+ * preserved, so line numbers and quoted module specifiers can still be read
+ * from `source` at the same index. Pass `jsx` for `.tsx` input.
+ */
+export function codeOnly(source: string, options: { readonly jsx?: boolean } = {}): string {
+  const scanner: Scanner = {
+    source,
+    chars: source.split(""),
+    jsx: options.jsx ?? false,
+    journal: [],
+  };
+  scanCode(scanner, 0, false);
+  return scanner.chars.join("");
+}
+
+function readIdentifier(text: string, index: number): Token | undefined {
+  if (!isIdentStart(text.charAt(index))) return undefined;
+  let end = index + 1;
+  while (end < text.length && isIdentPart(text.charAt(end))) end += 1;
+  return { value: text.slice(index, end), end };
 }
 
 /** Read a quoted literal from `text`, taking its value from the raw `source`. */
@@ -410,10 +726,10 @@ function readQuoted(
   source: string,
   index: number,
 ): { readonly value: string; readonly end: number } | undefined {
-  const quote = text[index];
+  const quote = text.charAt(index);
   if (!isQuote(quote)) return undefined;
   let end = index + 1;
-  while (end < text.length && text[end] !== quote) end += 1;
+  while (end < text.length && text.charAt(end) !== quote) end += 1;
   if (end >= text.length) return undefined;
   return { value: source.slice(index + 1, end), end: end + 1 };
 }
@@ -426,6 +742,39 @@ interface Specifier {
   readonly isType: boolean;
 }
 
+/**
+ * One specifier at `start`. `type` is the type modifier only when a real name
+ * follows it (`{ type Shape }`); in `{ type }` and `{ type as renamed }` it is
+ * the binding itself, so the name (and alias) survive parsing instead of
+ * collapsing to an empty edge.
+ */
+function readSpecifier(
+  text: string,
+  start: number,
+): { readonly specifier: Specifier; readonly end: number } | undefined {
+  const first = readIdentifier(text, skipSpace(text, start));
+  if (first === undefined) return undefined;
+  let isType = false;
+  let name = first;
+  if (first.value === "type") {
+    const next = readIdentifier(text, skipSpace(text, first.end));
+    if (next !== undefined && next.value !== "as") {
+      isType = true;
+      name = next;
+    }
+  }
+  let cursor = skipSpace(text, name.end);
+  const as = readIdentifier(text, cursor);
+  let alias: string | undefined;
+  if (as?.value === "as") {
+    const renamed = readIdentifier(text, skipSpace(text, as.end));
+    if (renamed === undefined) return undefined;
+    alias = renamed.value;
+    cursor = renamed.end;
+  }
+  return { specifier: { source: name.value, alias, isType }, end: cursor };
+}
+
 /** Specifiers inside a `{ ... }` block; comments are already blanked. */
 function readSpecifierBlock(
   text: string,
@@ -434,33 +783,69 @@ function readSpecifierBlock(
   const close = text.indexOf("}", open + 1);
   if (close === -1) return undefined;
   const specifiers: Specifier[] = [];
-  for (const part of text.slice(open + 1, close).split(",")) {
-    const words = part
-      .trim()
-      .split(/\s+/)
-      .filter((word) => word.length > 0);
-    if (words.length === 0) continue;
-    const isType = words[0] === "type";
-    const names = isType ? words.slice(1) : words;
-    const source = names[0];
-    if (source === undefined || !/^[A-Za-z_$][\w$]*$/.test(source)) continue;
-    const alias = names[1] === "as" && names[2] !== undefined ? names[2] : undefined;
-    specifiers.push({ source, alias, isType });
+  let cursor = open + 1;
+  while (cursor < close) {
+    cursor = skipSpace(text, cursor);
+    while (text.charAt(cursor) === ",") cursor = skipSpace(text, cursor + 1);
+    if (cursor >= close) break;
+    const parsed = readSpecifier(text, cursor);
+    if (parsed === undefined) break;
+    specifiers.push(parsed.specifier);
+    cursor = parsed.end;
   }
   return { specifiers, end: close + 1 };
 }
 
+/**
+ * Brace depth before every index of already-masked `code`. The masker blanks
+ * `${`/`}` and JSX scaffolding, so the visible braces balance exactly.
+ */
+function braceDepths(code: string): Int32Array {
+  const depths = new Int32Array(code.length + 1);
+  let depth = 0;
+  for (let index = 0; index < code.length; index += 1) {
+    depths[index] = depth;
+    const char = code.charAt(index);
+    if (char === "{") depth += 1;
+    else if (char === "}") depth = Math.max(0, depth - 1);
+  }
+  depths[code.length] = depth;
+  return depths;
+}
+
+/**
+ * Indices of `export` keywords that start a top-level statement. Depth, not
+ * column position, decides: an indented `export const` at file scope counts,
+ * while one inside a block, class body, or object literal does not.
+ */
+function topLevelExportIndices(code: string): number[] {
+  const depths = braceDepths(code);
+  const indices: number[] = [];
+  for (const match of code.matchAll(/\bexport\b/g)) {
+    const index = match.index;
+    if ((depths[index] ?? 0) !== 0) continue;
+    // `obj.export` is a property name, not a statement.
+    if (previousSignificant(code, index) === ".") continue;
+    indices.push(index);
+  }
+  return indices;
+}
+
+const DECLARATION =
+  /\s*(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(const|let|var|function\*?|class|interface|type|enum|namespace|module)\s+([A-Za-z_$][\w$]*)/y;
+
 /** `export const/function/class/interface/type` declarations. */
 function declarationSymbols(path: string, code: string): ExportedSymbol[] {
-  const declaration =
-    /^export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(const|let|var|function\*?|class|interface|type|enum|namespace|module)\s+([A-Za-z_$][\w$]*)/gm;
   const symbols: ExportedSymbol[] = [];
-  for (const match of code.matchAll(declaration)) {
+  for (const index of topLevelExportIndices(code)) {
+    DECLARATION.lastIndex = index + "export".length;
+    const match = DECLARATION.exec(code);
+    if (match === null) continue;
     const keyword = match[1] ?? "";
     const name = match[2];
     if (name === undefined) continue;
     const kind = keyword === "interface" || keyword === "type" ? "type" : "value";
-    symbols.push({ module: path, name, line: lineAt(code, match.index), kind });
+    symbols.push({ module: path, name, line: lineAt(code, index), kind });
   }
   return symbols;
 }
@@ -479,16 +864,16 @@ function exportBlockAt(code: string, index: number): ExportBlock | undefined {
   const modifier = readIdentifier(code, base);
   if (modifier?.value === "type") {
     const start = skipSpace(code, modifier.end);
-    return code[start] === "{" ? { index, start, isType: true } : undefined;
+    return code.charAt(start) === "{" ? { index, start, isType: true } : undefined;
   }
-  return code[base] === "{" ? { index, start: base, isType: false } : undefined;
+  return code.charAt(base) === "{" ? { index, start: base, isType: false } : undefined;
 }
 
-/** Every `export { ... }` block in a module. */
+/** Every top-level `export { ... }` block in a module. */
 function exportBlocks(code: string): ExportBlock[] {
   const blocks: ExportBlock[] = [];
-  for (const match of code.matchAll(/^export\b/gm)) {
-    const block = exportBlockAt(code, match.index);
+  for (const index of topLevelExportIndices(code)) {
+    const block = exportBlockAt(code, index);
     if (block !== undefined) blocks.push(block);
   }
   return blocks;
@@ -522,7 +907,7 @@ function namedExportSymbols(path: string, code: string): ExportedSymbol[] {
 
 /** Exported symbols declared by a module (re-exports excluded — they are edges). */
 export function exportedSymbols(path: string, content: string): ExportedSymbol[] {
-  const code = codeOnly(content);
+  const code = codeOnly(content, { jsx: path.endsWith(".tsx") });
   return [...declarationSymbols(path, code), ...namedExportSymbols(path, code)];
 }
 
@@ -557,85 +942,115 @@ interface ImportStatement {
   readonly end: number;
 }
 
+/** One piece of an import clause. */
+type ClausePart =
+  | { readonly kind: "space"; readonly end: number }
+  | { readonly kind: "comma"; readonly end: number }
+  | { readonly kind: "star"; readonly end: number }
+  | { readonly kind: "block"; readonly names: readonly string[]; readonly end: number }
+  | { readonly kind: "from"; readonly end: number }
+  | { readonly kind: "type"; readonly end: number }
+  | { readonly kind: "binding"; readonly end: number }
+  | { readonly kind: "end" };
+
+const CLAUSE_END: ClausePart = { kind: "end" };
+
+/** The next piece of an import clause at `index`. */
+function readClausePart(text: string, index: number): ClausePart {
+  const char = text.charAt(index);
+  if (/\s/.test(char)) return { kind: "space", end: index + 1 };
+  if (char === ",") return { kind: "comma", end: index + 1 };
+  if (char === "*") return { kind: "star", end: index + 1 };
+  if (char === ";") return CLAUSE_END;
+  if (char === "{") {
+    const block = readSpecifierBlock(text, index);
+    if (block === undefined) return CLAUSE_END;
+    return { kind: "block", names: block.specifiers.map((spec) => spec.source), end: block.end };
+  }
+  const token = readIdentifier(text, index);
+  if (token === undefined) return CLAUSE_END;
+  if (token.value === "from") return { kind: "from", end: token.end };
+  if (token.value === "type") return { kind: "type", end: token.end };
+  return { kind: "binding", end: token.end };
+}
+
 /** Accumulated import-clause state while scanning up to `from`. */
 interface ClauseState {
   readonly names: string[];
   all: boolean;
   sawBlock: boolean;
+  first: boolean;
 }
 
-type ClauseStep =
-  | { readonly kind: "block"; readonly names: readonly string[]; readonly end: number }
-  | { readonly kind: "from"; readonly end: number }
-  | { readonly kind: "skip"; readonly end: number }
-  | { readonly kind: "all"; readonly end: number };
+/** Fold one clause piece into the state; `from`/`end` are handled by the caller. */
+function applyClausePart(state: ClauseState, part: ClausePart): void {
+  if (part.kind === "space") return;
+  // A leading `type` is the type-only modifier (`import type { X }`), not a
+  // binding: the named block after it still narrows the edge.
+  if (part.kind === "type" && state.first) {
+    state.first = false;
+    return;
+  }
+  if (part.kind === "comma") {
+    state.first = false;
+    return;
+  }
+  if (part.kind === "block") {
+    state.sawBlock = true;
+    state.first = false;
+    state.names.push(...part.names);
+    return;
+  }
+  // `star`, `binding`, and a non-leading `type` all make the module opaque: a
+  // default binding or namespace is a value the checker cannot see through.
+  state.all = true;
+  state.first = false;
+}
 
-function readBlockStep(text: string, index: number): ClauseStep | undefined {
-  const block = readSpecifierBlock(text, index);
-  if (block === undefined) return undefined;
+/** Read the `from "...".` tail; `all` is set when no named block narrowed it. */
+function finishImportClause(
+  text: string,
+  source: string,
+  index: number,
+  state: ClauseState,
+): ImportStatement | undefined {
+  const quoted = readQuoted(text, source, skipSpace(text, index));
+  if (quoted === undefined) return undefined;
   return {
-    kind: "block",
-    names: block.specifiers.map((specifier) => specifier.source),
-    end: block.end,
+    specifier: quoted.value,
+    names: state.names,
+    all: state.all || !state.sawBlock,
+    end: quoted.end,
   };
 }
 
-function readWordStep(text: string, index: number): ClauseStep | undefined {
-  const token = readIdentifier(text, index);
-  if (token === undefined) return undefined;
-  if (token.value === "from") return { kind: "from", end: token.end };
-  if (token.value === "type") return { kind: "skip", end: token.end };
-  // A default-import binding is opaque to the checker: mark the module used.
-  return { kind: "all", end: token.end };
-}
-
 /**
- * The next token of an import clause. Comments and strings are already blanked;
- * anything outside the clause grammar (`;`, `=`, `(`, …) ends the parse.
+ * Parse the clause after `import` up to and including its `from "..."`.
+ *
+ * The walk is grammar-driven, not length-limited: a comment full of spaces is
+ * trivia, so a valid clause keeps its edge however far `from` sits. A `from`
+ * that is the clause's FIRST token is the default binding (`import from, { x }
+ * from "./a.js"`), not the delimiter. Anything outside the clause grammar ends
+ * the parse without an edge, so a clause can never reach into a later
+ * statement.
  */
-function readClauseStep(text: string, index: number): ClauseStep | undefined {
-  const char = text[index];
-  if (char === undefined) return undefined;
-  if (/\s/.test(char)) return { kind: "skip", end: index + 1 };
-  if (char === "{") return readBlockStep(text, index);
-  if (char === "*") return { kind: "all", end: index + 1 };
-  if (char === ",") return { kind: "skip", end: index + 1 };
-  return readWordStep(text, index);
-}
-
-function applyClauseStep(state: ClauseState, step: ClauseStep): void {
-  if (step.kind === "block") {
-    state.sawBlock = true;
-    for (const name of step.names) state.names.push(name);
-    return;
-  }
-  if (step.kind === "all") state.all = true;
-}
-
-/** Parse the clause after `import` up to and including its `from "..."`. */
 function parseImportClause(
   text: string,
   source: string,
   start: number,
 ): ImportStatement | undefined {
-  const state: ClauseState = { names: [], all: false, sawBlock: false };
+  const state: ClauseState = { names: [], all: false, sawBlock: false, first: true };
   let index = start;
-  const limit = Math.min(text.length, start + 4000);
-  while (index < limit) {
-    const step = readClauseStep(text, index);
-    if (step === undefined) return undefined;
-    if (step.kind === "from") {
-      const quoted = readQuoted(text, source, skipSpace(text, step.end));
-      if (quoted === undefined) return undefined;
-      return {
-        specifier: quoted.value,
-        names: state.names,
-        all: state.all || !state.sawBlock,
-        end: quoted.end,
-      };
+  while (index < text.length) {
+    const part = readClausePart(text, index);
+    if (part.kind === "end") return undefined;
+    if (part.kind === "from" && !state.first) {
+      return finishImportClause(text, source, part.end, state);
     }
-    applyClauseStep(state, step);
-    index = step.end;
+    // A leading `from` is the default binding's name, so it falls through to
+    // `applyClausePart` exactly like any other opaque binding.
+    applyClausePart(state, part);
+    index = part.end;
   }
   return undefined;
 }
@@ -661,7 +1076,7 @@ function parseDynamicImport(
   const quoted = readQuoted(text, source, skipSpace(text, open + 1));
   if (quoted === undefined) return undefined;
   const close = skipSpace(text, quoted.end);
-  return text[close] === ")"
+  return text.charAt(close) === ")"
     ? { specifier: quoted.value, names: [], all: true, end: close + 1 }
     : undefined;
 }
@@ -678,11 +1093,18 @@ function parseImportStatement(
   start: number,
 ): ImportStatement | undefined {
   const after = skipSpace(text, start + "import".length);
-  const char = text[after];
+  const char = text.charAt(after);
   if (char === ".") return undefined;
   if (isQuote(char)) return parseSideEffectImport(text, source, after);
   if (char === "(") return parseDynamicImport(text, source, after);
   return parseImportClause(text, source, after);
+}
+
+/** Previous significant character of `code`, for property-name detection. */
+function previousSignificant(code: string, index: number): string | undefined {
+  let previous = index - 1;
+  while (previous >= 0 && /\s/.test(code.charAt(previous))) previous -= 1;
+  return previous >= 0 ? code.charAt(previous) : undefined;
 }
 
 /** Every `import` statement: named, namespace, default, side-effect, and dynamic. */
@@ -694,6 +1116,8 @@ function importStatementEdges(
 ): ImportEdge[] {
   const edges: Array<ImportEdge | undefined> = [];
   for (const match of code.matchAll(/\bimport\b/g)) {
+    // `obj.import` is a property name, not a module import.
+    if (previousSignificant(code, match.index) === ".") continue;
     const statement = parseImportStatement(code, content, match.index);
     if (statement === undefined) continue;
     edges.push(
@@ -739,6 +1163,7 @@ function starSpecifier(code: string, content: string, index: number): string | u
   return readQuoted(code, content, skipSpace(code, from.end))?.value;
 }
 
+/** `export type * from "x"` and `export * from "x"`. */
 function starReExportEdges(
   path: string,
   content: string,
@@ -746,9 +1171,11 @@ function starReExportEdges(
   known: ReadonlySet<string>,
 ): ImportEdge[] {
   const edges: Array<ImportEdge | undefined> = [];
-  for (const match of code.matchAll(/^export\b/gm)) {
-    const after = skipSpace(code, match.index + "export".length);
-    if (code[after] !== "*") continue;
+  for (const index of topLevelExportIndices(code)) {
+    let after = skipSpace(code, index + "export".length);
+    const modifier = readIdentifier(code, after);
+    if (modifier?.value === "type") after = skipSpace(code, modifier.end);
+    if (code.charAt(after) !== "*") continue;
     const specifier = starSpecifier(code, content, after);
     if (specifier === undefined) continue;
     edges.push(edge(path, targetOf(path, specifier, known), [], true));
@@ -779,7 +1206,7 @@ export function importEdges(
   content: string,
   known: ReadonlySet<string>,
 ): ImportEdge[] {
-  const code = codeOnly(content);
+  const code = codeOnly(content, { jsx: path.endsWith(".tsx") });
   return [
     ...importStatementEdges(path, content, code, known),
     ...reExportEdges(path, content, code, known),
@@ -833,15 +1260,37 @@ function unusedExports(
   return unused.sort((a, b) => a.module.localeCompare(b.module) || a.name.localeCompare(b.name));
 }
 
-function mergedBaseline(
+/**
+ * Ledger key. Category is part of the identity: `engine/a.ts::Thing` seeded as
+ * a type must not be satisfied by a value export that now holds the name, or a
+ * deleted interface whose name became a dead constant would pass the opt-in
+ * type audit.
+ */
+function ledgerKey(kind: ExportedSymbol["kind"], module: string, name: string): string {
+  return `${kind}\u0000${module}::${name}`;
+}
+
+function displayKey(key: string): string {
+  const [kind, rest] = key.split("\u0000");
+  return kind === "type" ? `${rest} [type]` : (rest ?? key);
+}
+
+/** Seed set keyed by category + module + name. */
+function baselineLedger(
   values: ReadonlyMap<string, string>,
   types: ReadonlyMap<string, string>,
   includeTypes: boolean,
-): ReadonlyMap<string, string> {
-  if (!includeTypes) return values;
-  const merged = new Map(values);
-  for (const [key, reason] of types) merged.set(key, reason);
-  return merged;
+): Set<string> {
+  const ledger = new Set<string>();
+  for (const key of values.keys()) ledger.add(`value\u0000${key}`);
+  if (includeTypes) {
+    for (const key of types.keys()) ledger.add(`type\u0000${key}`);
+  }
+  return ledger;
+}
+
+function auditedLedger(symbols: ReadonlyArray<ExportedSymbol>): Set<string> {
+  return new Set(symbols.map((symbol) => ledgerKey(symbol.kind, symbol.module, symbol.name)));
 }
 
 /** Pure audit: same inputs, same report. */
@@ -856,7 +1305,7 @@ export function evaluateExports(
 ): ExportReport {
   const exclusions = options.exclusions ?? SURFACE_EXCLUSIONS;
   const includeTypes = options.includeTypes ?? false;
-  const baseline = mergedBaseline(
+  const baseline = baselineLedger(
     options.baseline ?? BASELINE,
     options.baselineTypes ?? BASELINE,
     includeTypes,
@@ -867,9 +1316,14 @@ export function evaluateExports(
   const used = usedKeys(collectEdges(modules, known), exportsByModule);
   const unused = unusedExports(exportsByModule, used, exclusions);
   const audited = includeTypes ? unused : unused.filter((symbol) => symbol.kind === "value");
-  const newUnused = audited.filter((symbol) => !baseline.has(`${symbol.module}::${symbol.name}`));
-  const unusedKeys = new Set(audited.map((symbol) => `${symbol.module}::${symbol.name}`));
-  const staleBaseline = [...baseline.keys()].filter((key) => !unusedKeys.has(key)).sort();
+  const auditedKeys = auditedLedger(audited);
+  const newUnused = audited.filter(
+    (symbol) => !baseline.has(ledgerKey(symbol.kind, symbol.module, symbol.name)),
+  );
+  const staleBaseline = [...baseline]
+    .filter((key) => !auditedKeys.has(key))
+    .map(displayKey)
+    .sort();
   const staleExclusions = [...exclusions.keys()].filter((path) => !known.has(path)).sort();
 
   return {
@@ -902,17 +1356,76 @@ export function loadBaseline(path: string = BASELINE_PATH): LoadedBaseline {
   return { values: toMap(raw.values), types: toMap(raw.types) };
 }
 
-function writeBaseline(report: ExportReport): void {
-  const values = report.unused.filter((symbol) => symbol.kind === "value");
-  const types = report.unused.filter((symbol) => symbol.kind === "type");
-  const file: BaselineFile = {
-    values: values.map((symbol) => `${symbol.module}::${symbol.name}`),
-    types: types.map((symbol) => `${symbol.module}::${symbol.name}`),
+interface BaselineWrite {
+  readonly file: BaselineFile;
+  readonly dropped: number;
+  readonly ignored: ReadonlyArray<string>;
+  readonly seeded: boolean;
+}
+
+/** Category → the current dead keys of that category. */
+function currentDeadKeys(report: ExportReport): BaselineFile {
+  const keys = (kind: ExportedSymbol["kind"]): string[] =>
+    report.unused
+      .filter((symbol) => symbol.kind === kind)
+      .map((symbol) => `${symbol.module}::${symbol.name}`);
+  return { values: keys("value"), types: keys("type") };
+}
+
+interface Intersection {
+  readonly kept: string[];
+  readonly dropped: string[];
+  readonly ignored: string[];
+}
+
+/** Keep seeded keys still dead, drop seeded keys now alive, ignore unseeded debt. */
+function intersectLedger(seeded: ReadonlyArray<string>, dead: ReadonlyArray<string>): Intersection {
+  const deadKeys = new Set(dead);
+  const seededKeys = new Set(seeded);
+  return {
+    kept: seeded.filter((key) => deadKeys.has(key)),
+    dropped: seeded.filter((key) => !deadKeys.has(key)),
+    ignored: dead.filter((key) => !seededKeys.has(key)),
   };
-  writeFileSync(BASELINE_PATH, `${JSON.stringify(file, null, 2)}\n`);
+}
+
+/**
+ * Compute the next ledger. Initial seeding (no checked-in file) writes every
+ * current dead export; routine regeneration is SHRINK-ONLY — each category is
+ * intersected with the currently dead keys of that category, so deleting one
+ * seeded export and adding a different dead one can never quietly bless the new
+ * name. Delete the file to re-seed deliberately.
+ */
+export function nextBaseline(report: ExportReport, existing?: LoadedBaseline): BaselineWrite {
+  const current = currentDeadKeys(report);
+  if (existing === undefined) {
+    return { file: current, dropped: 0, ignored: [], seeded: true };
+  }
+  const values = intersectLedger([...existing.values.keys()], current.values);
+  const types = intersectLedger([...existing.types.keys()], current.types);
+  return {
+    file: { values: values.kept, types: types.kept },
+    dropped: values.dropped.length + types.dropped.length,
+    ignored: [...values.ignored, ...types.ignored].sort(),
+    seeded: false,
+  };
+}
+
+function writeBaseline(report: ExportReport, existing?: LoadedBaseline): void {
+  const next = nextBaseline(report, existing);
+  writeFileSync(BASELINE_PATH, `${JSON.stringify(next.file, null, 2)}\n`);
+  const mode = next.seeded ? "seeded" : "regenerated (shrink-only)";
   console.log(
-    `wrote ${BASELINE_PATH} (${file.values.length} value seeds, ${file.types.length} type seeds)`,
+    `wrote ${BASELINE_PATH} ${mode}: ${next.file.values.length} value seeds, ` +
+      `${next.file.types.length} type seeds (${next.dropped} stale removed)`,
   );
+  if (next.ignored.length > 0) {
+    console.error(
+      `${next.ignored.length} newly dead export(s) NOT added to the ledger ` +
+        `(regeneration is shrink-only; delete the export instead):\n  ` +
+        `${next.ignored.join("\n  ")}`,
+    );
+  }
 }
 
 function trackedModules(): Map<string, string> {
@@ -961,6 +1474,7 @@ function reportSuccess(report: ExportReport): void {
 function main(): void {
   const args = new Set(process.argv.slice(2));
   const includeTypes = args.has("--include-types");
+  const hasLedger = existsSync(BASELINE_PATH);
   const baseline = loadBaseline();
   const report = evaluateExports(trackedModules(), {
     baseline: baseline.values,
@@ -968,7 +1482,7 @@ function main(): void {
     includeTypes,
   });
   if (args.has("--write-baseline")) {
-    writeBaseline(report);
+    writeBaseline(report, hasLedger ? baseline : undefined);
     return;
   }
   if (args.has("--json")) {

@@ -109,10 +109,15 @@ jobs:
   # Secret scan in BOTH gitleaks modes. `dir .` sees the checked-out tree; one
   # commit that adds a secret and a later commit that removes it leaves the tree
   # clean while the leaked commit stays in the PR history, so `git` mode scans
-  # the commit range this run introduces as well. The binary is pinned by
+  # the commit range this run introduces as well. The range scan runs with
+  # `-m` (separate merge diffs): `git log -p` emits NO diff for a merge commit,
+  # so a secret introduced by a conflict resolution — present in neither parent,
+  # removed by a later commit — is invisible to both the tree scan and a plain
+  # range scan. Verified against gitleaks 8.30.1 on a disposable repo: plain
+  # range = 0 findings, same range with `-m` = 1. The binary is pinned by
   # version AND SHA-256 so a changed release asset cannot silently alter what
-  # runs; .gitleaks.toml allowlists the confirmed synthetic fixtures and public
-  # mint addresses (anchored values, directory-bounded paths).
+  # runs; .gitleaks.toml allowlists confirmed synthetic fixture VALUES plus a
+  # few structural paths, never a file that holds captured data.
   secret-scan:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -151,7 +156,7 @@ jobs:
           else
             RANGE="${BASE_SHA}..${HEAD_SHA}"
           fi
-          /tmp/gitleaks git --config .gitleaks.toml --redact --verbose --log-opts="${RANGE}"
+          /tmp/gitleaks git --config .gitleaks.toml --redact --verbose --log-opts="-m ${RANGE}"
 
   # The coverage gate (istanbul thresholds in vitest.config.ts). Sharding with
   # coverage would need a blob merge for a ~45 s saving; the suite runs whole

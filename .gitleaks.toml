@@ -1,8 +1,9 @@
 # gitleaks configuration — mirrors the .gitguardian.yaml suppression convention.
 #
 # All entries here are confirmed FALSE POSITIVES, not real secrets:
-#   - Public Solana mint addresses (USDC/USDT/wSOL) in test fixtures and
-#     helpers look like high-entropy keys to the generic-api-key rule.
+#   - Public Solana mint addresses (USDC/USDT/wSOL, and the mints captured in
+#     the Rust screener fixture) look like high-entropy keys to the
+#     generic-api-key rule.
 #   - `sk-prism-xxx` curl examples in docs are explicit placeholders.
 #   - `config.<UPPER_SNAKE_CASE>` DB-config registry keys look like API-key env
 #     var names (e.g. FALLEN_ANGEL_MAX_TOP10_HOLDER_PCT) but are key NAMES in a
@@ -10,8 +11,12 @@
 #
 # Paths are Go regexes matched against file paths; TOML literal single-quoted
 # strings keep the backslashes intact (basic strings would reject `\.`).
+# Paths stay only for files whose rule-shaped text is structural (registry keys,
+# documentation prose, build output). NEVER allowlist a path that holds captured
+# data: in `dir` mode gitleaks prunes a matching file from the walk entirely, so
+# a credential copied into that file would never be scanned.
 #
-# Literal fixture exceptions are ANCHORED (`^...$`): gitleaks matches these
+# Fixture exceptions are ANCHORED exact values (`^...$`): gitleaks matches these
 # allowlist regexes against the extracted secret value, so an unanchored
 # substring would suppress a longer, real-looking key that merely contains the
 # fixture text. Anchors keep "suppress this exact placeholder" intact while a
@@ -27,13 +32,35 @@ regexes = [
   'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', # USDC
   'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', # USDT
   'So11111111111111111111111111111111111111112',  # SOL/wSOL
-  '^2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv$', # public meme mint in native/rust fixtures
+  # Public mints captured in native/rust/fixtures/screener-page.json (token
+  # legs of public Meteora pools). Enumerated as exact values instead of a path
+  # allowlist: the fixture is scanned line by line like any other file, so a
+  # credential accidentally copied into it is still reported. Regenerating the
+  # fixture adds the new public mints here — that is the intended review step,
+  # not a reason to widen the exception.
+  '^27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4$',
+  '^2aYxvDB3JvJwzGRiDWeiSk1rGpGQj8s2w66dVQvhcKmF$',
+  '^2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv$',
+  '^3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh$',
+  '^3iQL8BFS2vE7mww4ehAqQHAsbmRNCrPxizWAT2Zfyr9y$',
+  '^6SjVTj1VGwFSXn7wEjwFm77LvACeTqB7sQUebYKX8Ds5$',
+  '^9gP2kCy3wA1ctvYWQk75guqXuHfrEomqydHLtcTCqiLa$',
+  '^BPxxfRCXkUVhig4HS1Lh7kZqV6SPJhzfEk4x6fVBjPCy$',
+  '^CWZ6BsdnjkDVTGkmL6bGbJXXig6ceef12KvyGQW14cMt$',
+  '^DrZ26cKJDksVRWib3DVVsjo9eeXccc7hKhDJviiYEEZY$',
+  '^J9BcrQfX4p9D1bvLzRNCbMDv8f44a9LFdeqNE4Yk2WMD$',
+  '^KMNo3nJsBXfcpJTVhZcXLW7RmTwTt4GVFE7suUBo9sS$',
+  '^SiLVFMgD3eD2rgK628NbTBq9MnuJF5FW2CRaVyTB35L$',
+  '^jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v$',
+  '^oreoU2P8bN6jkk3jbaiVxYnG1dCXcYxwhwyK9jSybcp$',
+  '^soKqZS9pASwBNS46G388nhK7XVtPaTyReffXEd3zora$',
+  '^uniHfuPhEQSrtpzXpJZDCSq53yaejKKpNhFUiKoHKHV$',
   # Documentation curl examples use an explicit placeholder token.
   '^sk-prism-xxx$',
   # Synthetic test literals: Helius-shaped secrets, a fake send-tx UUID, and a
   # deliberately unpriceable mint label. These are string fixtures asserted on
-  # by the redaction tests, never credentials. Kept as exact values instead of
-  # a whole-file allowlist so a real key in the same file is still caught.
+  # by the redaction tests, never credentials. Kept as exact values instead of a
+  # whole-file allowlist so a real key in the same file is still caught.
   '^helius-secret-1234567890$',
   '^helius-api-secret-0123456789$',
   '^helius-secret-cli-123456$',
@@ -51,9 +78,6 @@ paths = [
   'ops/backtest\.ts$',
   'docs/agent-harness\.md$',
   'cloudflare/README\.md$',
-  # Captured public Meteora pool pages: token mints are public on-chain data,
-  # never credentials. The fixture is regenerated from the API, not hand-edited.
-  'native/rust/fixtures/.*\.json$',
   # Build output (gitignored) can contain bundled SDK strings that trip the
   # generic key rule; CI's secret-scan job scans the checkout, which has no dist.
   # The leading boundary keeps `notdist/` (an unrelated directory name) in scope.

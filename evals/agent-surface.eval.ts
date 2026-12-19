@@ -38,14 +38,30 @@ function cliSources(): string[] {
     .map((name) => readFileSync(join(dir, name), "utf8"));
 }
 
-/** Every top-level/subcommand token the CLI actually registers. */
+/**
+ * Every command the CLI registers at the ROOT (`prism <cmd>`), derived from
+ * root-level registrations only:
+ *
+ *   - `program.command("name ...")` — registrars that receive the root program
+ *   - `export const nameCommand = new Command("name")` — the module convention
+ *     for a root command added with `program.addCommand(...)`
+ *   - `tokens: [...]` — the lazy-dispatch group table in `cli/index.ts`
+ *
+ * Subcommands are deliberately excluded. `config show`, `wallet show`,
+ * `telemetry status`, and friends are registered on a named parent command
+ * (`configCommand.addCommand(showCommand)`, `const showCommand = new Command(…)`),
+ * so an agent doc advertising `prism show` must fail this check instead of
+ * passing on `config`'s child registration.
+ */
 export function registeredCommands(sources: ReadonlyArray<string>): Set<string> {
   const commands = new Set<string>();
   for (const source of sources) {
-    for (const match of source.matchAll(/new Command\("([a-z][a-z0-9-]*)"\)/g)) {
+    for (const match of source.matchAll(/\bprogram\s*\.command\(\s*"([a-z][a-z0-9-]*)/g)) {
       commands.add(match[1] ?? "");
     }
-    for (const match of source.matchAll(/\.command\("([a-z][a-z0-9-]*)/g)) {
+    for (const match of source.matchAll(
+      /export\s+const\s+[A-Za-z_$][\w$]*Command\s*=\s*new Command\(\s*"([a-z][a-z0-9-]*)"\)/g,
+    )) {
       commands.add(match[1] ?? "");
     }
     for (const match of source.matchAll(/tokens:\s*\[([^\]]*)\]/g)) {
@@ -58,11 +74,41 @@ export function registeredCommands(sources: ReadonlyArray<string>): Set<string> 
   return commands;
 }
 
-/** MCP tool names registered by `cli/mcp.ts`. */
+/**
+ * MCP tool names registered by `cli/mcp.ts`.
+ *
+ * The first `server.registerTool(...)` argument is normally a string literal,
+ * but a name bound to a constant (`const name = "prism_approve"`) would slip
+ * past a literal-only matcher — and the no-approval check would never see it.
+ * Resolve identifier names against `const x = "…"` in the same source, and
+ * throw when a registration cannot be resolved: an unparseable registration is
+ * a hole in the surface audit, not a reason to skip the tool.
+ */
 export function registeredMcpTools(source: string): Set<string> {
-  return new Set(
-    [...source.matchAll(/server\.registerTool\(\s*"([^"]+)"/g)].map((match) => match[1] ?? ""),
-  );
+  const constants = new Map<string, string>();
+  for (const match of source.matchAll(
+    /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*["']([^"']+)["']/g,
+  )) {
+    constants.set(match[1] ?? "", match[2] ?? "");
+  }
+  const tools = new Set<string>();
+  for (const match of source.matchAll(/server\.registerTool\(\s*([^,\n]+)/g)) {
+    const argument = (match[1] ?? "").trim();
+    const literal = /^["']([^"']+)["']$/.exec(argument);
+    if (literal !== null) {
+      tools.add(literal[1] ?? "");
+      continue;
+    }
+    const identifier = /^[A-Za-z_$][\w$]*$/.exec(argument);
+    const resolved = identifier === null ? undefined : constants.get(identifier[0]);
+    if (resolved === undefined) {
+      throw new Error(
+        `cannot resolve the MCP tool name registered as \`server.registerTool(${argument}, ...)\``,
+      );
+    }
+    tools.add(resolved);
+  }
+  return tools;
 }
 
 /** Backticked `prism <command>` tokens an agent doc advertises (top-level only). */
@@ -100,6 +146,47 @@ function difference(left: ReadonlySet<string>, right: ReadonlySet<string>): stri
 }
 
 export const agentSurfaceChecks: readonly EvalCheck[] = [
+  {
+    name: "root command extraction ignores subcommands",
+    run() {
+      // A subcommand registered on a named parent is not `prism <cmd>`, so an
+      // agent doc advertising `prism show` must not pass on `config show`.
+      const sources = [
+        'program.command("dev");',
+        'const showCommand = new Command("show");',
+        'configCommand.addCommand(showCommand).command("set");',
+        'export const statusCommand = new Command("status");',
+        'const groups = [{ tokens: ["config", "status"] }];',
+      ];
+      const registered = registeredCommands(sources);
+      assert(registered.has("dev"), "a `program.command(...)` registration is root-level");
+      assert(registered.has("status"), "an exported `new Command(...)` is a root command");
+      assert(registered.has("config"), "group tokens are root commands");
+      assert(!registered.has("show"), "`show` is a subcommand of `config`, not a root command");
+      assert(!registered.has("set"), "chained `.command()` on a parent is a subcommand");
+    },
+  },
+  {
+    name: "MCP tool extraction resolves constants and fails closed on the unknown",
+    run() {
+      const source = [
+        'const approveName = "prism_approve";',
+        "server.registerTool(approveName, {}, async () => ({}));",
+        'server.registerTool("prism_status", {}, async () => ({}));',
+      ].join("\n");
+      const tools = registeredMcpTools(source);
+      assert(tools.has("prism_approve"), "a constant-bound tool name must be resolved");
+      assert(tools.has("prism_status"), "a literal tool name must be found");
+      // An unresolvable registration is a hole in the audit, not a skip.
+      let failed = false;
+      try {
+        registeredMcpTools("server.registerTool(dynamicName(), {}, async () => ({}));");
+      } catch {
+        failed = true;
+      }
+      assert(failed, "an unresolvable MCP tool registration must fail the eval");
+    },
+  },
   {
     name: "every advertised CLI command is registered",
     run() {

@@ -287,7 +287,7 @@ acceptance criteria, not estimates.
 | `oxlint` | `1.97.0` | 1.x | **hold** | Same `@effect/tsgo` support matrix as TypeScript; `effect-tsgo patch` must stay applied. |
 | `vitest` (cloudflare) | `4.1.12` | 5.1.2 | **hold** | `@cloudflare/vitest-pool-workers@0.23.0` (latest) peers `vitest ^4.1.0`; a v5 bump fails peer resolution and the workers pool. Revisit when the pool publishes v5 support. |
 | `tsdown` | `^0.23.10` | `0.23.11` | **bump** | Patch release; `bun run build` + `check:toolchain` remain green. |
-| Rust crates | `native/rust/Cargo.toml` | semver-compatible | **bump lock only** | `cargo update` stays within declared ranges; no major bumps without a full Rust + Lean parity run. The pinned matrix lives in `scripts/check-toolchain.ts`. |
+| Rust crates | `native/rust/Cargo.toml` | semver-compatible | **bump lock only** | `cargo update` stays within declared ranges; no major bumps without a full Rust + Lean parity run. Resolved crate versions live in `native/rust/Cargo.lock` (e.g. `smallvec` at `native/rust/Cargo.lock:1104`); `scripts/check-toolchain.ts` pins toolchains, not a crate matrix. |
 
 No Cloudflare deployment, D1/KV/R2/Vectorize migration, or npm publish is
 involved in any decision above.
