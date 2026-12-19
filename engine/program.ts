@@ -7383,6 +7383,13 @@ function buildKillSwitchCooldown(
   };
 }
 
+/**
+ * Pools whose cooldown write failed this process. ENTER is rejected
+ * fail-closed for them until an arm write succeeds (the read-back row would
+ * otherwise look "off cooldown").
+ */
+const poolCooldownWriteFailures = new Set<string>();
+
 /** Trailing-sum kill-switch arm: persist a cooldown per tripped pool. */
 function armTrailingPnlCooldowns(args: {
   db: DbApi;
@@ -7413,7 +7420,18 @@ function armTrailingPnlCooldowns(args: {
         args.thresholdUsd,
         observationMarker,
       );
-      yield* args.db.setPoolCooldown(cooldown).pipe(Effect.catch(() => Effect.void));
+      const armed = yield* args.db.setPoolCooldown(cooldown).pipe(
+        Effect.map(() => true),
+        Effect.catch(() => Effect.succeed(false)),
+      );
+      if (!armed) {
+        poolCooldownWriteFailures.add(trip.poolAddress);
+        console.warn(
+          `[pool-pnl-kill-switch] Pool ${trip.poolAddress} cooldown write FAILED — ENTER blocked fail-closed until the arm persists`,
+        );
+        continue;
+      }
+      poolCooldownWriteFailures.delete(trip.poolAddress);
       console.warn(
         `[pool-pnl-kill-switch] Pool ${trip.poolAddress} cooled down until ${new Date(cooldown.cooldownUntil).toISOString()} — trailing realized PnL $${trip.realizedPnlUsd.toFixed(2)} across ${trip.positionIds.length} closes`,
       );
@@ -7453,7 +7471,18 @@ function armConsecutiveLossCooldowns(args: {
           `net $${trip.realizedPnlUsd.toFixed(2)} (max ${args.maxConsecLosses})`,
         consecutiveOorExits: existing?.consecutiveOorExits ?? 0,
       };
-      yield* args.db.setPoolCooldown(cooldown).pipe(Effect.catch(() => Effect.void));
+      const armed = yield* args.db.setPoolCooldown(cooldown).pipe(
+        Effect.map(() => true),
+        Effect.catch(() => Effect.succeed(false)),
+      );
+      if (!armed) {
+        poolCooldownWriteFailures.add(trip.poolAddress);
+        console.warn(
+          `[pool-pnl-kill-switch-consec] Pool ${trip.poolAddress} cooldown write FAILED — ENTER blocked fail-closed until the arm persists`,
+        );
+        continue;
+      }
+      poolCooldownWriteFailures.delete(trip.poolAddress);
       console.warn(
         `[pool-pnl-kill-switch-consec] Pool ${trip.poolAddress} cooled down until ${new Date(cooldown.cooldownUntil).toISOString()} — ${trip.streakLength} consecutive priced losses net $${trip.realizedPnlUsd.toFixed(2)}`,
       );
@@ -12911,10 +12940,9 @@ export const program = Effect.gen(function* () {
   const discardSystemOneBudgetReservation = (requestId: string): Promise<void> => {
     const drop = db.deleteSystemOneBudgetReservation;
     if (drop === undefined) return Promise.resolve();
-    return Effect.runPromise(drop(requestId)).then(
-      () => undefined,
-      () => undefined,
-    );
+    // Let the service retry/report a failed cleanup; a refused call must not
+    // silently survive as a billable reservation after restart.
+    return Effect.runPromise(drop(requestId)).then(() => undefined);
   };
 
   function logPendingSystemOneFailure(
@@ -20133,6 +20161,31 @@ export const program = Effect.gen(function* () {
       // block new ENTERs (a DB read outage cannot safely admit them).
       function checkEnterCooldownGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
         if (enterGateRejected) return Effect.succeed(true);
+        if (poolCooldownWriteFailures.has(poolAddress)) {
+          // The arm write failed this process: the persisted read would look
+          // off-cooldown, so reject the ENTER rather than re-enter a tripped pool.
+          return audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId,
+              poolAddress,
+              action: "ENTER",
+              confidence: 0,
+              reasoning:
+                "[cooldown-gate] cooldown write failed — ENTER rejected fail-closed for this process",
+              metrics,
+              riskResult: {
+                approved: false,
+                reason: "[cooldown-gate] cooldown write failed",
+              },
+              executed: false,
+              paperTrading: config.paperTrading,
+            })
+            .pipe(
+              Effect.catch(() => Effect.void),
+              Effect.map(() => true),
+            );
+        }
         return Effect.gen(function* () {
           const cooldownRead = yield* db.getPoolCooldown(poolAddress).pipe(
             Effect.map((cooldown) => ({ ok: true as const, cooldown })),

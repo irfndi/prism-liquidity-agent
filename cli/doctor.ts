@@ -1228,7 +1228,7 @@ export function checkSystemOne(
     return check(
       "system-one",
       "warn",
-      `SYSTEMONE_BASE_URL=${baseUrl === "" ? "(provider default)" : baseUrl} fails the transport check — use HTTPS (cleartext HTTP is allowed only for keyless localhost/Ollama); consults are skipped (fail-open)`,
+      "SYSTEMONE_BASE_URL fails the transport check — use HTTPS (cleartext HTTP is allowed only for keyless localhost/Ollama); consults are skipped (fail-open). The URL value is redacted because it may contain credentials.",
     );
   }
   const stressHalveEnabled =

@@ -185,6 +185,15 @@ describe("parseDbConfigValue", () => {
     expect(parseDbConfigValue(spec, "maybe")).toBeNull();
   });
 
+  it("rejects a negative System One daily budget but keeps explicit 0 unlimited", () => {
+    const spec = findDbConfigSpec("SYSTEMONE_DAILY_BUDGET_USD");
+    if (spec === undefined) throw new Error("SYSTEMONE_DAILY_BUDGET_USD spec missing");
+    expect(parseDbConfigValue(spec, "-1")).toBeNull();
+    expect(parseDbConfigValue(spec, "0")).toBe(0);
+    expect(parseDbConfigValue(spec, "5")).toBe(5);
+    expect(parseDbConfigValue(spec, "99999")).toBe(1_000);
+  });
+
   it("parses numbers and clamps to bounds", () => {
     const num = { envKey: "X", kind: "number", field: "minPoolTvlUsd", min: 0 } as const;
     expect(parseDbConfigValue(num, "25000")).toBe(25_000);

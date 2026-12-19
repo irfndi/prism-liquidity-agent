@@ -476,15 +476,30 @@ describe("System One stress-halve program wiring", () => {
       return batchWorkersAiResponse(byPrefix.prefixes, byPrefix.stressByPrefix);
     });
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
       const db = yield* DbService;
+      // Bounded synchronization: wait until BOTH pool verdicts are persisted
+      // (the batch flush runs at the scan boundary), then interrupt the loop.
+      // Elapsed time alone is not readiness.
+      const waitForPersistedBatch = Effect.gen(function* () {
+        for (let attempt = 0; attempt < 200; attempt++) {
+          const persisted = yield* db.getSystemOneVerdicts
+            ? db.getSystemOneVerdicts(0)
+            : Effect.succeed([]);
+          if (persisted.filter((verdict) => !verdict.fromCache).length >= 2) return;
+          yield* Effect.sleep(50);
+        }
+      });
+      yield* Effect.raceFirst(program, waitForPersistedBatch);
       const verdicts = yield* db.getSystemOneVerdicts
         ? db.getSystemOneVerdicts(0)
         : Effect.succeed([]);
       const stats = yield* db.getSystemOneDailyStats
         ? db.getSystemOneDailyStats(0)
         : Effect.succeed({ calls: 0, estimatedSpendUsd: 0 });
-      return { verdicts, stats };
+      const reservations = yield* db.getSystemOneBudgetReservations
+        ? db.getSystemOneBudgetReservations(0)
+        : Effect.succeed([]);
+      return { verdicts, stats, reservations };
     });
     const outcome = await Effect.runPromise(
       asOwner<
@@ -498,7 +513,11 @@ describe("System One stress-halve program wiring", () => {
               readonly requestId?: string | null;
               readonly budgetReservedAtMs?: number | null;
             }>;
-            stats: { calls: number };
+            stats: { calls: number; estimatedSpendUsd: number };
+            reservations: ReadonlyArray<{
+              readonly requestId: string;
+              readonly estimatedCostUsd: number | null;
+            }>;
           },
           Error,
           never
@@ -523,7 +542,10 @@ describe("System One stress-halve program wiring", () => {
         (v) => v.budgetReservedAtMs !== null && v.budgetReservedAtMs !== undefined,
       ),
     ).toBe(true);
+    expect(outcome.reservations).toHaveLength(1);
+    expect(outcome.reservations[0]?.requestId).toBe(requestId);
     expect(outcome.stats.calls).toBe(1);
+    expect(outcome.stats.estimatedSpendUsd).toBeGreaterThan(0);
   }, 20_000);
 
   it("halves every eligible paper ENTER in a multi-pool sizing-enabled scan", async () => {

@@ -555,8 +555,14 @@ function providerAliases(
       const endpoint = endpointProviderIdentity(baseUrl);
       return endpoint === null ? ["systemone-compat", "openai-compatible"] : [endpoint];
     }
-    // Explicit compat providers (ollama/openrouter/typesafe/openai) must not
-    // inherit another provider's catalog pricing or limits.
+    // Explicit compat providers must not inherit another provider's catalog
+    // pricing or limits. When an endpoint override is present, its identity
+    // must match the selected alias; an unknown/custom endpoint gets no
+    // provider-specific catalog data.
+    if (baseUrl !== null && baseUrl !== undefined && baseUrl.trim() !== "") {
+      const endpoint = endpointProviderIdentity(baseUrl);
+      if (endpoint === null || endpoint !== selected) return [];
+    }
     return [selected];
   }
   return [selected, ...base.filter((alias) => alias !== selected)];
@@ -638,6 +644,12 @@ export function resolveSystemOneModelCapabilities(
         upstreamModelId: originalModelId,
       }
     : normalizedModel;
+  // A qualified id only shares the suffix profile's non-billing defaults.
+  // Exact built-ins / declared aliases keep their rates; a qualified model is
+  // unpriced unless the catalog has an exact entry for it.
+  const pricingBase: SystemOneModelProfile = preserveQualifiedId
+    ? fallbackProfileForProvider(resolvedProvider, originalModelId)
+    : normalizedModel;
   const catalog = overrides.modelsDev ?? null;
   const dev =
     catalog === null
@@ -665,19 +677,20 @@ export function resolveSystemOneModelCapabilities(
     inputUsdPerMillion:
       dev?.inputUsdPerMillion !== null && dev?.inputUsdPerMillion !== undefined
         ? dev.inputUsdPerMillion
-        : builtIn.inputUsdPerMillion,
+        : pricingBase.inputUsdPerMillion,
     outputUsdPerMillion:
       dev?.outputUsdPerMillion !== null && dev?.outputUsdPerMillion !== undefined
         ? dev.outputUsdPerMillion
-        : (builtIn.outputUsdPerMillion ?? null),
+        : (pricingBase.outputUsdPerMillion ?? null),
     cachedInputUsdPerMillion:
       dev?.cachedInputUsdPerMillion !== null && dev?.cachedInputUsdPerMillion !== undefined
         ? dev.cachedInputUsdPerMillion
-        : builtIn.cachedInputUsdPerMillion,
+        : pricingBase.cachedInputUsdPerMillion,
     zeroDataRetention:
       dev?.zeroDataRetention !== null && dev?.zeroDataRetention !== undefined
         ? dev.zeroDataRetention
         : builtIn.zeroDataRetention,
+    local: pricingBase.local,
   };
   const questionOverride = positiveOverride(overrides.maxQuestionsPerCall);
   const contextOverride = positiveOverride(overrides.maxContextTokens);

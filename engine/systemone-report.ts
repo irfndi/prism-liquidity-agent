@@ -30,6 +30,8 @@ export interface SystemOneReportVerdictRow {
   readonly timestamp: number;
   /** Budget-reservation timestamp charged before transport (falls back to timestamp). */
   readonly budgetReservedAtMs?: number | null | undefined;
+  /** Shared batch request identity, when recorded. */
+  readonly requestId?: string | null | undefined;
   readonly poolAddress: string;
   readonly positionId: string | null;
   readonly provider: string;
@@ -48,12 +50,20 @@ export interface SystemOneReportVerdictRow {
   readonly observedEvents?: SystemOneObservedEventLabels | null | undefined;
 }
 
+export interface SystemOneReportReservationRow {
+  readonly requestId: string;
+  readonly reservedAtMs: number;
+  readonly estimatedCostUsd: number | null;
+}
+
 export interface SystemOneReportOptions {
   readonly days: number;
   readonly minSamples: number;
   readonly threshold: number;
   readonly dailyBudgetUsd: number;
   readonly nowMs: number;
+  /** Durable pre-dispatch reservations (full request cost, one per request). */
+  readonly reservations?: ReadonlyArray<SystemOneReportReservationRow> | undefined;
 }
 
 export interface SystemOneReliabilityBucket {
@@ -406,11 +416,33 @@ export function buildSystemOneReport(
     row.estimatedCostUsd !== null && Number.isFinite(row.estimatedCostUsd)
       ? Math.max(0, row.estimatedCostUsd)
       : 0;
-  const estimatedSpendUsd = billableRows.reduce((sum, row) => sum + rowCostUsd(row), 0);
+  // Durable reservations carry the full request cost and are counted once per
+  // request; verdict shares are added only for requests without a reservation
+  // (partial batch persistence must not understate spend).
+  const reservations = options.reservations ?? [];
+  const reservedRequestIds = new Set(reservations.map((row) => row.requestId));
+  const reservationCostUsd = (row: SystemOneReportReservationRow): number =>
+    row.estimatedCostUsd !== null && Number.isFinite(row.estimatedCostUsd)
+      ? Math.max(0, row.estimatedCostUsd)
+      : 0;
+  const uncoveredVerdicts = billableRows.filter(
+    (row) =>
+      row.requestId === null ||
+      row.requestId === undefined ||
+      row.requestId === "" ||
+      !reservedRequestIds.has(row.requestId),
+  );
+  const estimatedSpendUsd =
+    reservations.reduce((sum, row) => sum + reservationCostUsd(row), 0) +
+    uncoveredVerdicts.reduce((sum, row) => sum + rowCostUsd(row), 0);
   const dayStart = Math.floor(options.nowMs / 86_400_000) * 86_400_000;
-  const spendTodayUsd = billableRows
-    .filter((row) => (row.budgetReservedAtMs ?? row.timestamp) >= dayStart)
-    .reduce((sum, row) => sum + rowCostUsd(row), 0);
+  const spendTodayUsd =
+    reservations
+      .filter((row) => row.reservedAtMs >= dayStart)
+      .reduce((sum, row) => sum + reservationCostUsd(row), 0) +
+    uncoveredVerdicts
+      .filter((row) => (row.budgetReservedAtMs ?? row.timestamp) >= dayStart)
+      .reduce((sum, row) => sum + rowCostUsd(row), 0);
   const closed = collectClosedSamples(rows);
   const calibrationSamples = collectCalibrationSamples(rows);
   const samplesByNoul: Record<NoulKey, Array<{ prediction: number; outcome: number }>> = {
@@ -551,6 +583,7 @@ interface DbReportRow {
   readonly id: number;
   readonly timestamp: number;
   readonly budget_reserved_at_ms: number | null;
+  readonly request_id: string | null;
   readonly pool_address: string;
   readonly position_id: string | null;
   readonly ladder_pair_id: string | null;
@@ -702,6 +735,7 @@ function reportPositionFromRow(
   };
 }
 
+// oxlint-disable-next-line complexity -- flat row projection across nullable columns.
 function mapReportRow(
   row: DbReportRow,
   ladderPositions: Map<string, SystemOneReportPosition>,
@@ -713,6 +747,7 @@ function mapReportRow(
     id: Number(row.id),
     timestamp: Number(row.timestamp),
     budgetReservedAtMs: toNumberOrNull(row.budget_reserved_at_ms),
+    requestId: row.request_id === null ? null : String(row.request_id),
     poolAddress: String(row.pool_address),
     positionId: row.position_id === null ? null : String(row.position_id),
     provider: String(row.provider),
@@ -756,7 +791,7 @@ export function readSystemOneReportRows(
     // SAFETY: the SELECT below projects exactly the DbReportRow columns.
     const rows = db
       .query(
-        `SELECT v.id, v.timestamp, v.budget_reserved_at_ms,
+        `SELECT v.id, v.timestamp, v.budget_reserved_at_ms, v.request_id,
                 v.pool_address, v.position_id, v.ladder_pair_id,
                 v.provider, v.model,
                 v.contract_version, v.from_cache, v.provider_attempted, v.failure,
@@ -784,6 +819,48 @@ export function readSystemOneReportRows(
     );
     const ladderPositions = loadLadderPairPositions(db, ladderPairIds);
     return rows.map((row) => mapReportRow(row, ladderPositions));
+  } catch (error) {
+    if (error instanceof Error && isMissingReportTableOrDbError(error)) return [];
+    throw error;
+  } finally {
+    db.close();
+  }
+}
+
+/** Durable pre-dispatch reservations for the report window (missing table -> []). */
+export function readSystemOneReportReservations(
+  dbPath: string,
+  sinceMs: number,
+): ReadonlyArray<SystemOneReportReservationRow> {
+  if (!existsSync(dbPath)) return [];
+  let db: Database;
+  try {
+    db = new Database(dbPath, { readonly: true });
+  } catch (error) {
+    if (error instanceof Error && isMissingReportTableOrDbError(error)) return [];
+    throw error;
+  }
+  try {
+    // SAFETY: the SELECT projects exactly the three columns asserted here.
+    const rows = db
+      .query(
+        `SELECT request_id, reserved_at_ms, estimated_cost_usd
+         FROM systemone_budget_reservations
+         WHERE reserved_at_ms >= ?
+         ORDER BY reserved_at_ms ASC, request_id ASC`,
+      )
+      .all(sinceMs) as ReadonlyArray<{
+      readonly request_id: string | null;
+      readonly reserved_at_ms: number | null;
+      readonly estimated_cost_usd: number | null;
+    }>;
+    return rows
+      .filter((row) => row.request_id !== null && row.request_id !== "")
+      .map((row) => ({
+        requestId: String(row.request_id),
+        reservedAtMs: Number(row.reserved_at_ms ?? 0),
+        estimatedCostUsd: toNumberOrNull(row.estimated_cost_usd),
+      }));
   } catch (error) {
     if (error instanceof Error && isMissingReportTableOrDbError(error)) return [];
     throw error;

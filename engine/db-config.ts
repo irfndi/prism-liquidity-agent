@@ -73,6 +73,8 @@ export interface DbConfigSpec {
   readonly field: string;
   readonly min?: number;
   readonly max?: number;
+  /** Reject a negative value instead of clamping it to `min` (0 = unlimited). */
+  readonly rejectNegative?: boolean;
   /** Fallback used only by the bin-step range cross-check (env > DB > default). */
   readonly default?: number;
 }
@@ -757,6 +759,7 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     field: "systemOneDailyBudgetUsd",
     min: 0,
     max: 1_000,
+    rejectNegative: true,
   },
   // Harness proposal knobs (mode is the supervised/autonomous switch).
   {
@@ -900,6 +903,7 @@ function clampDbConfigNumber(spec: DbConfigSpec, value: number): number {
   return value;
 }
 
+// oxlint-disable-next-line complexity -- per-kind parser matrix.
 export function parseDbConfigValue(
   spec: DbConfigSpec,
   raw: string,
@@ -919,6 +923,7 @@ export function parseDbConfigValue(
   if (spec.kind === "pubkey-list") return parsePubkeyListDbConfigValue(trimmed);
   const value = Number(trimmed);
   if (!Number.isFinite(value)) return null;
+  if (spec.rejectNegative === true && value < 0) return null;
   return clampDbConfigNumber(spec, value);
 }
 

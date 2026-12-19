@@ -658,10 +658,14 @@ describe("multi-provider adapters + strict validation", () => {
       systemOneProvider: "openrouter",
       systemOneModel: "acme/jev-1.14",
       systemOneApiKey: "or-key",
+      // Unpriced remote: only an explicit zero cap admits it.
+      systemOneDailyBudgetUsd: 0,
     };
     const caps = resolveSystemOneModelCapabilities("openrouter", "acme/jev-1.14");
     expect(caps.id).toBe("acme/jev-1.14");
     expect(caps.upstreamModelId).toBe("acme/jev-1.14");
+    // Suffix limits are shared; billing is NOT inherited from `jev-1.14`.
+    expect(caps.inputUsdPerMillion).toBeNull();
 
     const seenModels: string[] = [];
     const chatResponse = (): Response =>
@@ -689,6 +693,8 @@ describe("multi-provider adapters + strict validation", () => {
       systemOneModel: "acme/jev-1.14",
       systemOneBaseUrl: "https://compat.example/v1/systemone",
       systemOneApiKey: "typesafe-key",
+      // Unpriced remote: only an explicit zero cap admits it.
+      systemOneDailyBudgetUsd: 0,
     };
     const batch = await consultSystemOneBatch([poolA, poolB], batchConfig, {
       fetchImpl: async (_input, init) => {
@@ -743,6 +749,19 @@ describe("multi-provider adapters + strict validation", () => {
     expect(openrouter.contextWindowTokens).toBe(1_000);
     expect(openrouter.inputUsdPerMillion).toBe(1);
     expect(openrouter.pricingSource).toBe("models.dev");
+
+    // An explicitly selected provider alias is validated against the endpoint
+    // too: OpenRouter pricing does not follow a custom host.
+    const explicitCustomHost = resolveSystemOneModelCapabilities("openrouter", "shared-model", {
+      modelsDev: catalog,
+      baseUrl: "https://custom.example/v1/chat/completions",
+    });
+    expect(explicitCustomHost.pricingSource).not.toBe("models.dev");
+    const explicitOpenRouterHost = resolveSystemOneModelCapabilities("openrouter", "shared-model", {
+      modelsDev: catalog,
+      baseUrl: "https://openrouter.ai/api/v1/chat/completions",
+    });
+    expect(explicitOpenRouterHost.inputUsdPerMillion).toBe(1);
   });
 
   it("preserves catalog aliases in the on-disk cache", async () => {
@@ -1667,6 +1686,43 @@ describe("SQLite persistence + prism systemone report E2E", () => {
       expect(spendReport.verdicts.spendTodayUsd).toBeCloseTo(0.001, 10);
       expect(spendReport.verdicts.total).toBe(3);
       expect(spendReport.verdicts.cacheHits).toBe(1);
+
+      // Durable reservations are charged once at their full cost; surviving
+      // per-pool verdict shares for the same request are not added on top.
+      const reservedRow: SystemOneReportVerdictRow = {
+        ...rows[0]!,
+        id: 9,
+        requestId: "req-reserved",
+        estimatedCostUsd: 0.0004,
+      };
+      const reservationReport = buildSystemOneReport([reservedRow], {
+        days: 30,
+        minSamples: 1,
+        threshold: 0.35,
+        dailyBudgetUsd: 5,
+        nowMs: fixedNow,
+        reservations: [
+          { requestId: "req-reserved", reservedAtMs: fixedNow - 1_000, estimatedCostUsd: 0.01 },
+        ],
+      });
+      expect(reservationReport.verdicts.estimatedSpendUsd).toBeCloseTo(0.01, 10);
+      expect(reservationReport.verdicts.spendTodayUsd).toBeCloseTo(0.01, 10);
+      const yesterdayReport = buildSystemOneReport([reservedRow], {
+        days: 30,
+        minSamples: 1,
+        threshold: 0.35,
+        dailyBudgetUsd: 5,
+        nowMs: fixedNow,
+        reservations: [
+          {
+            requestId: "req-reserved",
+            reservedAtMs: fixedNow - 36 * 3_600_000,
+            estimatedCostUsd: 0.01,
+          },
+        ],
+      });
+      expect(yesterdayReport.verdicts.estimatedSpendUsd).toBeCloseTo(0.01, 10);
+      expect(yesterdayReport.verdicts.spendTodayUsd).toBe(0);
 
       // Lossless cohorts produce a null (not NaN) profit-factor delta.
       const winRows: ReadonlyArray<SystemOneReportVerdictRow> = [

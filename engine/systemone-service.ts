@@ -14,6 +14,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { createLogger } from "./logger.js";
 import type { FetchLike } from "./token-risk-service.js";
 import type { JsonValue } from "./services.js";
 import {
@@ -40,6 +41,7 @@ import {
   releaseSystemOneBudgetReservation,
   systemOneFetch,
   SystemOneLocalRefusalError,
+  SystemOnePreDispatchAbortError,
 } from "./systemone-gate.js";
 import {
   chunkSystemOneQuestions,
@@ -69,6 +71,7 @@ export function systemOneEndpoint(accountId: string, model: string = SYSTEMONE_M
   return `https://api.cloudflare.com/client/v4/accounts/${accountId.trim()}/ai/run/${modelPath}`;
 }
 const TEST_ENV = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
+const logger = createLogger("systemone-service");
 
 export interface SystemOneConfigLike {
   readonly systemOneEnabled?: boolean | undefined;
@@ -594,6 +597,7 @@ export function systemOneTransportSecurityIssue(target: ResolvedSystemOneTarget)
   return transportSecurityFailure(buildRequestUrl(target, caps), authHeadersFor(target, caps));
 }
 
+// oxlint-disable-next-line complexity -- pre-dispatch/local-refusal/timeout/error classification.
 async function executeTransport(input: ExecuteTransportInput): Promise<ExecuteTransportOutcome> {
   const securityFailure = transportSecurityFailure(input.envelope.url, input.envelope.headers);
   if (securityFailure !== null) {
@@ -628,6 +632,10 @@ async function executeTransport(input: ExecuteTransportInput): Promise<ExecuteTr
   } catch (error) {
     if (error instanceof SystemOneLocalRefusalError) {
       return { failure: "rate_limited", answers: null, providerAttempted: false };
+    }
+    // Pacing-wait abort: no provider call, no provider quota, no breaker hit.
+    if (error instanceof SystemOnePreDispatchAbortError) {
+      return { failure: "timeout", answers: null, providerAttempted: false };
     }
     const timedOut =
       controller.signal.aborted || (error instanceof Error && error.name === "AbortError");
@@ -680,12 +688,18 @@ async function recordBudgetReservation(
 async function discardBudgetReservation(
   options: SystemOneConsultOptions,
   requestId: string,
-): Promise<void> {
-  try {
-    await options.releaseBudgetReservation?.(requestId);
-  } catch {
-    // Fail-open; the in-memory release below is authoritative this process.
+): Promise<boolean> {
+  const drop = options.releaseBudgetReservation;
+  if (drop === undefined) return true;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await drop(requestId);
+      return true;
+    } catch {
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
   }
+  return false;
 }
 
 export interface SystemOneBatchOutcome {
@@ -837,6 +851,10 @@ export async function consultSystemOneJudgments(
   ) {
     return disabledJudgments("limit");
   }
+  // Proven local refusal: never book a reservation for a URL the transport
+  // check rejects (an aborted/refused call must not survive a restart as paid).
+  const securityFailure = transportSecurityFailure(envelope.url, envelope.headers);
+  if (securityFailure !== null) return disabledJudgments(securityFailure);
   const nowMs = options.nowMs ?? Date.now();
   const budget = tryConsumeCallBudget(config, nowMs, envelope.estimatedCostUsd);
   if (!budget.allowed) return budgetBlockedJudgments();
@@ -858,7 +876,15 @@ export async function consultSystemOneJudgments(
   });
   if (!outcome.providerAttempted) {
     releaseSystemOneBudgetReservation({ nowMs, estimatedCostUsd: budget.reservedCostUsd });
-    await discardBudgetReservation(options, requestId);
+    const released = await discardBudgetReservation(options, requestId);
+    if (!released) {
+      logger.warn(
+        "SystemOne local refusal cleanup failed — reservation retained for reconciliation",
+        {
+          requestId,
+        },
+      );
+    }
     return disabledJudgments(outcome.failure ?? "rate_limited");
   }
   if (outcome.failure !== null || outcome.answers === null) {
@@ -1075,6 +1101,13 @@ export async function consultSystemOneBatch(
       }
       continue;
     }
+    const securityFailure = transportSecurityFailure(envelope.url, envelope.headers);
+    if (securityFailure !== null) {
+      for (const poolIndex of chunk.poolIndices) {
+        results[poolIndex] = disabledJudgments(securityFailure);
+      }
+      continue;
+    }
     const budget = tryConsumeCallBudget(config, dispatchAtMs, envelope.estimatedCostUsd);
     if (!budget.allowed) {
       for (const poolIndex of chunk.poolIndices) {
@@ -1108,7 +1141,15 @@ export async function consultSystemOneBatch(
         nowMs: dispatchAtMs,
         estimatedCostUsd: budget.reservedCostUsd,
       });
-      await discardBudgetReservation(options, requestId);
+      const released = await discardBudgetReservation(options, requestId);
+      if (!released) {
+        logger.warn(
+          "SystemOne local refusal cleanup failed — reservation retained for reconciliation",
+          {
+            requestId,
+          },
+        );
+      }
       const refused = disabledJudgments(outcome.failure ?? "rate_limited");
       for (const poolIndex of chunk.poolIndices) results[poolIndex] = refused;
       continue;

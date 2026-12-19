@@ -226,9 +226,8 @@ describe("consultSystemOneJudgments", () => {
     );
     expect(refused.providerAttempted).toBe(false);
     expect(refused.failure).toBe("insecure_url");
-    expect(refusedEvents[0]?.startsWith("reserve:")).toBe(true);
-    expect(refusedEvents[1]?.startsWith("release:")).toBe(true);
-    expect(refusedEvents).not.toContain("fetch");
+    // Transport validation runs BEFORE booking: no durable row to clean up.
+    expect(refusedEvents).toEqual([]);
   });
 
   it("defers a paid call when the durable reservation write fails", async () => {

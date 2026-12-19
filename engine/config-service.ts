@@ -22,7 +22,11 @@ import {
   defaultSystemOneModelForProvider,
   normalizeSystemOneProvider,
 } from "./systemone-models.js";
-import { SYSTEMONE_DEFAULT_DAILY_BUDGET_USD } from "./systemone-contract.js";
+import {
+  parseSystemOneDailyBudgetUsd,
+  SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
+  SYSTEMONE_MAX_DAILY_BUDGET_USD,
+} from "./systemone-contract.js";
 import { resolveSystemOneTarget } from "./systemone-service.js";
 
 const logger = createLogger("ConfigService");
@@ -2236,25 +2240,22 @@ export function validatedNumber(name: string, min: number, fallback: number, max
   );
 }
 
-/** Non-negative amount where `0` is a meaningful "unlimited" opt-in. A
- *  negative value is invalid and keeps the finite default instead of
- *  clamping to 0 (which would silently disable the cap). */
-function validatedNonNegativeOrFallback(name: string, fallback: number, max: number) {
+/** System One daily budget: the pure parser is shared with the CLI report and
+ *  the DB sidecar. Negative/invalid keeps the finite default; only `0` is the
+ *  unlimited opt-in. */
+function validatedNonNegativeOrFallback(name: string, fallback: number) {
   registerConfigDefault(name, String(fallback));
   return Config.String(name).pipe(
     Effect.map((raw) => {
-      const trimmed = raw.trim();
-      if (trimmed === "") return fallback;
-      const n = Number(trimmed);
-      if (!Number.isFinite(n) || n < 0) {
-        recordConfigWarning(name, raw, String(fallback));
+      const parsed = parseSystemOneDailyBudgetUsd(raw);
+      if (parsed === null) {
+        if (raw.trim() !== "") recordConfigWarning(name, raw, String(fallback));
         return fallback;
       }
-      if (n > max) {
-        recordConfigWarning(name, raw, String(max));
-        return max;
+      if (Number(raw.trim()) > SYSTEMONE_MAX_DAILY_BUDGET_USD) {
+        recordConfigWarning(name, raw, String(SYSTEMONE_MAX_DAILY_BUDGET_USD));
       }
-      return n;
+      return parsed;
     }),
     Effect.orElseSucceed(() => fallback),
   );
@@ -2665,7 +2666,6 @@ function loadSystemOneSettings(paperTrading: boolean): Effect.Effect<SystemOneSe
     const systemOneDailyBudgetUsd = yield* validatedNonNegativeOrFallback(
       "SYSTEMONE_DAILY_BUDGET_USD",
       SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
-      1_000,
     );
     const trimmedAccountId = cloudflareAccountId.trim();
     const trimmedToken = cloudflareApiToken.trim();

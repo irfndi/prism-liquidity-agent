@@ -2393,11 +2393,29 @@ export const DbLive = (dbPath?: string) =>
             try: () => {
               const row = queryOne<{ calls: number | null; spend: number | null }>(
                 db,
-                `SELECT COUNT(DISTINCT COALESCE(request_id, 'verdict:' || id)) AS calls,
-                        COALESCE(SUM(estimated_cost_usd), 0) AS spend
-                 FROM systemone_verdicts
-                 WHERE COALESCE(budget_reserved_at_ms, timestamp) >= ?
-                   AND from_cache = 0 AND provider_attempted = 1`,
+                `WITH reservations AS (
+                   SELECT request_id AS rid, estimated_cost_usd AS cost
+                   FROM systemone_budget_reservations
+                   WHERE reserved_at_ms >= ?
+                 ),
+                 verdicts AS (
+                   SELECT COALESCE(request_id, 'verdict:' || id) AS rid,
+                          estimated_cost_usd AS cost
+                   FROM systemone_verdicts
+                   WHERE COALESCE(budget_reserved_at_ms, timestamp) >= ?
+                     AND from_cache = 0 AND provider_attempted = 1
+                     AND (
+                       request_id IS NULL
+                       OR request_id NOT IN (SELECT rid FROM reservations)
+                     )
+                 )
+                 SELECT COUNT(DISTINCT rid) AS calls, COALESCE(SUM(cost), 0) AS spend
+                 FROM (
+                   SELECT * FROM reservations
+                   UNION ALL
+                   SELECT * FROM verdicts
+                 )`,
+                sinceMs,
                 sinceMs,
               );
               return {

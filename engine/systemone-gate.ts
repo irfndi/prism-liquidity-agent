@@ -444,11 +444,17 @@ function claimSystemOneSlot() {
 /** The single choke point for every System One request in the process.
  *  Injected fakes (tests, offline replay) bypass pacing/breaker via the
  *  service, but budget checks still run there. */
+/** Caller aborted while pacing: the provider was never contacted. */
+export class SystemOnePreDispatchAbortError extends Error {
+  constructor() {
+    super("System One request aborted before dispatch");
+    this.name = "AbortError";
+  }
+}
+
 function throwIfAbortedSignal(signal: AbortSignal | null | undefined): void {
   if (signal?.aborted !== true) return;
-  const error = new Error("System One request aborted");
-  error.name = "AbortError";
-  throw error;
+  throw new SystemOnePreDispatchAbortError();
 }
 
 export async function systemOneFetch(

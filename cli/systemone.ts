@@ -6,9 +6,13 @@ import {
   parseDbConfigValue,
   readDbConfigOverrides,
 } from "../engine/db-config.js";
-import { SYSTEMONE_DEFAULT_DAILY_BUDGET_USD } from "../engine/systemone-contract.js";
+import {
+  parseSystemOneDailyBudgetUsd,
+  SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
+} from "../engine/systemone-contract.js";
 import {
   buildSystemOneReport,
+  readSystemOneReportReservations,
   readSystemOneReportRows,
   SYSTEMONE_REPORT_DEFAULT_DAYS,
   SYSTEMONE_REPORT_DEFAULT_MIN_SAMPLES,
@@ -57,11 +61,7 @@ function parseThresholdOption(raw: string): number {
 }
 
 function parseDailyBudget(raw: string | undefined): number {
-  const trimmed = (raw ?? "").trim();
-  if (trimmed === "") return SYSTEMONE_DEFAULT_DAILY_BUDGET_USD;
-  const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed)) return SYSTEMONE_DEFAULT_DAILY_BUDGET_USD;
-  return Math.min(1_000, Math.max(0, parsed));
+  return parseSystemOneDailyBudgetUsd(raw) ?? SYSTEMONE_DEFAULT_DAILY_BUDGET_USD;
 }
 
 function resolveEffectiveDailyBudget(dbPath: string): number {
@@ -167,12 +167,14 @@ export const reportCommand = new Command("report")
       const dbPath = options.db ?? process.env.SQLITE_DB_PATH ?? getPrismDbPath();
       try {
         const rows = readSystemOneReportRows(dbPath, sinceMs);
+        const reservations = readSystemOneReportReservations(dbPath, sinceMs);
         const report = buildSystemOneReport(rows, {
           days,
           minSamples,
           threshold,
           dailyBudgetUsd: resolveEffectiveDailyBudget(dbPath),
           nowMs,
+          reservations,
         });
         if (options.json === true) {
           console.log(JSON.stringify({ ok: true, ...report, report }, null, 2));
