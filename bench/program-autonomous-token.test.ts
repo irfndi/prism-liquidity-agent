@@ -2351,7 +2351,38 @@ describe("issue #166 settlement recovery", () => {
     expect(isTransientSettlementError(new Error("HTTP/1.1 500 Internal Server Error"))).toBe(true);
     expect(isTransientSettlementError(new Error("request failed with status code 429"))).toBe(true);
     expect(isTransientSettlementError(new Error("HTTP Error: Too Many Requests"))).toBe(true);
+    // An unavailable price read is a temporary provider/read failure, not a
+    // deterministic quote failure: keep the job's scheduled retry.
+    expect(isTransientSettlementError(new Error("SOL price unavailable"))).toBe(true);
+    expect(isTransientSettlementError(new Error("token price read failed"))).toBe(true);
     expect(isTransientSettlementError(null)).toBe(false);
+  });
+
+  it("keeps an unexpired settlement retryable when the SOL price read is unavailable", async () => {
+    const job = settlementJob({ expiresAt: 1_000_000 });
+    const savedJobs: SettlementJobRecord[] = [];
+    const adapter = makeAdapter(
+      {},
+      {
+        // A temporary provider miss: the sale is still executable, only the
+        // USD valuation of its destination is unavailable.
+        getTokenPrices: () => Effect.succeed({ "token-1": 1 }),
+        getTokenDecimals: () => Effect.succeed(6),
+        getTokenBalance: () => Effect.succeed(1_000_000_000_000_000_000n),
+        quoteSwap: () => Effect.fail(new Error("must not quote while unpriced")),
+        prepareSwap: () => Effect.fail(new Error("unused")),
+        simulateSwap: () => Effect.fail(new Error("unused")),
+        submitSwap: () => Effect.fail(new Error("unused")),
+      },
+    );
+
+    const [processed] = await runSettlementProcessor([job], adapter, savedJobs, "live");
+
+    expect(processed).toMatchObject({
+      status: "retryable",
+      nextRetryAt: expect.any(Number),
+    });
+    expect(processed?.error).toContain("SOL price unavailable");
   });
 
   it("terminalizes a rate-limited settlement once the max-pending window passes (bounded retries)", async () => {

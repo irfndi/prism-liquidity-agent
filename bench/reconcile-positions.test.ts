@@ -876,6 +876,64 @@ describe("reconcilePositions — integration", () => {
         expect(trackedPositions.has("stale-pubkey")).toBe(false);
         const all = yield* db.getAllPositions();
         expect(all.some((position) => position.positionPubKey === "stale-pubkey")).toBe(false);
+
+        // Next reconcile pass: the pending marker is gone, but the Data API
+        // still lists the same stale row. Absence evidence must outlive the
+        // pass that proved it — otherwise the stale row reopens the ledger
+        // with a zero basis.
+        const second = yield* reconcilePositions(adapter, db, memory, trackedPositions, ["pool1"]);
+        expect(second.succeeded).toBe(true);
+        expect(trackedPositions.has("stale-pubkey")).toBe(false);
+        const afterSecond = yield* db.getAllPositions();
+        expect(afterSecond.some((position) => position.positionPubKey === "stale-pubkey")).toBe(
+          false,
+        );
+
+        // Both feeds failing keeps the tombstone in place.
+        const bothFail = makeMockAdapter({
+          getAllWalletPositions: () => Effect.fail(new Error("RPC 429")),
+          getWalletPositionsFromDatapi: () => Effect.fail(new Error("Data API 503")),
+          getPositionAccountExists: () => Effect.succeed(false),
+        });
+        const failed = yield* reconcilePositions(bothFail, db, memory, trackedPositions, ["pool1"]);
+        expect(failed.succeeded).toBe(false);
+        expect(trackedPositions.has("stale-pubkey")).toBe(false);
+
+        // A FRESH chain read showing the pubkey present is the only evidence
+        // that clears the tombstone and allows re-adoption.
+        const chainPresent = makeMockAdapter({
+          getAllWalletPositions: () =>
+            Effect.succeed([
+              {
+                poolAddress: "pool1",
+                positionPubKey: "stale-pubkey",
+                lowerBinId: 4980,
+                upperBinId: 5020,
+              },
+            ]),
+          getPositionAccountExists: () => Effect.succeed(true),
+          getPoolState: () =>
+            Effect.succeed({
+              address: "pool1",
+              tokenX: "SOL",
+              tokenY: "USDC",
+              tokenXSymbol: "SOL",
+              tokenYSymbol: "USDC",
+              tvlUsd: 100_000,
+              volume24hUsd: 30_000,
+              fees24hUsd: 300,
+              apr: 60,
+              activeBinId: 5000,
+              binStep: 10,
+              currentPrice: 150,
+              timestamp: Date.now(),
+            }),
+        });
+        const readmitted = yield* reconcilePositions(chainPresent, db, memory, trackedPositions, [
+          "pool1",
+        ]);
+        expect(readmitted.succeeded).toBe(true);
+        expect(trackedPositions.has("stale-pubkey")).toBe(true);
       }),
       dbLayer,
     );

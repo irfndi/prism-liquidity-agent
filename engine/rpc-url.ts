@@ -37,6 +37,27 @@ const SECRET_PATH_MARKERS: ReadonlySet<string> = new Set([
   "key",
 ]);
 
+/**
+ * Hosts whose URL path carries the provider credential token. Diagnostics mask
+ * any opaque path token everywhere; config-refusal ("credential evidence")
+ * only counts one on a known credential position like these.
+ */
+const PROVIDER_CREDENTIAL_HOST_SUFFIXES: ReadonlyArray<string> = [
+  "alchemy.com",
+  "quiknode.pro",
+  "rpcpool.com",
+  "chainstack.com",
+  "helius-rpc.com",
+  "drpc.org",
+];
+
+function isKnownCredentialProviderHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return PROVIDER_CREDENTIAL_HOST_SUFFIXES.some(
+    (suffix) => host === suffix || host.endsWith(`.${suffix}`),
+  );
+}
+
 const URL_PATTERN = /https?:\/\/[^\s"<>`]+/gi;
 const URL_TRAILING_PUNCTUATION: ReadonlySet<string> = new Set([
   '"',
@@ -63,16 +84,65 @@ export function isSecretQueryParamName(name: string): boolean {
   return SECRET_QUERY_PARAM_NAMES.has(safeDecode(name).toLowerCase());
 }
 
+const QUERY_FIELD_DELIMITERS: ReadonlySet<string> = new Set(["?", "&", ";", "#"]);
+
+interface QueryFieldName {
+  readonly name: string;
+  readonly end: number;
+}
+
+function readQueryFieldName(search: string, start: number): QueryFieldName {
+  let end = start;
+  while (end < search.length) {
+    const ch = search.charAt(end);
+    if (ch === "=" || QUERY_FIELD_DELIMITERS.has(ch) || /\s/.test(ch)) break;
+    end += 1;
+  }
+  return { name: search.slice(start, end), end };
+}
+
+/** A secret value runs to the next `&`/`#`/whitespace: passwords may contain `;`. */
+function secretValueEnd(search: string, start: number): number {
+  let end = start;
+  while (end < search.length) {
+    const ch = search.charAt(end);
+    if (ch === "&" || ch === "#" || /\s/.test(ch)) break;
+    end += 1;
+  }
+  return end;
+}
+
 function redactQueryString(search: string): string {
   if (search === "" || search === "?") return search;
-  // `&`, `;` and `#` all separate query/fragment fields; the delimiter is
-  // preserved so `?network=mainnet;token=DEMO` and `#token=DEMO` mask the
-  // credential instead of folding it into the previous value.
-  return search.replace(
-    /([?&;#]?)([^=?&;#\s]+)=([^&;#\s]*)/g,
-    (match: string, delimiter: string, rawName: string) =>
-      isSecretQueryParamName(rawName) ? `${delimiter}${rawName}=***` : match,
-  );
+  // `&`, `;` and `#` all separate fields for DETECTION, so
+  // `?network=mainnet;token=DEMO` and `#token=DEMO` still identify the
+  // credential. A secret VALUE, however, runs to the next `&`/`#`/whitespace:
+  // a bare suffix after a semicolon is part of that value, never a new field.
+  let out = "";
+  let index = 0;
+  while (index < search.length) {
+    const ch = search.charAt(index);
+    if (!QUERY_FIELD_DELIMITERS.has(ch)) {
+      out += ch;
+      index += 1;
+      continue;
+    }
+    out += ch;
+    const field = readQueryFieldName(search, index + 1);
+    if (search.charAt(field.end) !== "=") {
+      out += field.name;
+      index = field.end;
+      continue;
+    }
+    if (!isSecretQueryParamName(field.name)) {
+      out += `${field.name}=`;
+      index = field.end + 1;
+      continue;
+    }
+    out += `${field.name}=***`;
+    index = secretValueEnd(search, field.end + 1);
+  }
+  return out;
 }
 
 function looksLikeSecretPathToken(segment: string, allowUuidPaths: boolean): boolean {
@@ -126,6 +196,41 @@ function redactPath(hostname: string, pathname: string, allowUuidPaths = false):
   return segments.join("/");
 }
 
+/**
+ * Credential evidence in a path (config refusal): the segment must follow a
+ * credential marker, be the provider's documented credential slot (Alchemy
+ * `/v2/<key>`, QuickNode/Triton/Chainstack path tokens), or be named by a
+ * secret query param. A bare opaque-looking segment on an arbitrary host is
+ * NOT evidence — a public feed/tenant id (16-digit hex, UUID) must stay
+ * usable from config.toml.
+ */
+function hasMarkerCredential(segments: ReadonlyArray<string>): boolean {
+  return segments.some(
+    (segment, index) =>
+      SECRET_PATH_MARKERS.has(segment.toLowerCase()) && (segments[index + 1] ?? "") !== "",
+  );
+}
+
+function hasAlchemyV2Credential(hostname: string, segments: ReadonlyArray<string>): boolean {
+  if (!hostname.toLowerCase().includes("alchemy")) return false;
+  return segments.some(
+    (segment, index) =>
+      index >= 2 && (segments[index - 1] ?? "").toLowerCase() === "v2" && segment !== "",
+  );
+}
+
+function pathHasCredentialEvidence(hostname: string, pathname: string): boolean {
+  if (pathname === "" || pathname === "/") return false;
+  const segments = pathname.split("/").map(safeDecode);
+  if (hasMarkerCredential(segments) || hasAlchemyV2Credential(hostname, segments)) {
+    return true;
+  }
+  return (
+    isKnownCredentialProviderHost(hostname) &&
+    segments.some((segment) => looksLikeSecretPathToken(segment, false))
+  );
+}
+
 /** Mask a single URL's credential-bearing userinfo, path segments and query params. */
 export function redactRpcUrl(raw: string): string {
   try {
@@ -149,22 +254,34 @@ export function redactRpcUrl(raw: string): string {
  * True when a URL embeds credentials in userinfo, path or query.
  * `allowUuidPaths` keeps UUID path segments public (config-refusal evidence
  * should not reject a keyless feed/tenant id); diagnostics always mask them.
+ * `requireCredentialEvidence` drops the bare-opaque-path-token heuristic —
+ * config refusal needs userinfo, a secret query param, or a documented
+ * provider credential position, while diagnostics keep masking every token.
  */
-function urlHasSecretParts(url: URL, allowUuidPaths: boolean): boolean {
+function urlHasSecretParts(
+  url: URL,
+  allowUuidPaths: boolean,
+  requireCredentialEvidence: boolean,
+): boolean {
   if (url.username !== "" || url.password !== "") return true;
-  if (redactPath(url.hostname, url.pathname, allowUuidPaths) !== url.pathname) return true;
-  return redactQueryString(url.search) !== url.search;
+  if (redactQueryString(url.search) !== url.search) return true;
+  if (redactQueryString(url.hash) !== url.hash) return true;
+  if (requireCredentialEvidence) {
+    return pathHasCredentialEvidence(url.hostname, url.pathname);
+  }
+  return redactPath(url.hostname, url.pathname, allowUuidPaths) !== url.pathname;
 }
 
 export function rpcUrlContainsSecret(
   raw: string,
-  options?: { readonly allowUuidPaths?: boolean },
+  options?: { readonly allowUuidPaths?: boolean; readonly requireCredentialEvidence?: boolean },
 ): boolean {
   const allowUuidPaths = options?.allowUuidPaths === true;
+  const requireCredentialEvidence = options?.requireCredentialEvidence === true;
   try {
     const url = new URL(raw);
     if (url.protocol !== "http:" && url.protocol !== "https:") return false;
-    return urlHasSecretParts(url, allowUuidPaths);
+    return urlHasSecretParts(url, allowUuidPaths, requireCredentialEvidence);
   } catch {
     return (
       /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#\s]*@/.test(raw) ||
@@ -180,10 +297,8 @@ export function rpcUrlContainsSecret(
 function redactTextFallback(text: string): string {
   return text
     .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/?#\s]*@/g, "$1***@")
-    .replace(
-      /([?&#;])([^=?&#;\s]+)=([^&#\s]*)/g,
-      (match, boundary: string, rawName: string, _value: string) =>
-        isSecretQueryParamName(rawName) ? `${boundary}${rawName}=***` : match,
+    .replace(/([?&#])[^?#\s]*/g, (match, boundary: string) =>
+      redactQueryString(`${boundary}${match.slice(1)}`),
     )
     .replace(/(api[-_]?key\s*\/)[^/?#\s"'<>]+/gi, "$1***");
 }
@@ -236,22 +351,28 @@ function secretValuesForConfiguredLeg(raw: string): ReadonlyArray<string> {
 /**
  * Exact-string redaction for configured secret values. RPC URL lists are
  * split on commas so each leg is scrubbed even when the full list is not
- * printed verbatim. Very short values are skipped to avoid redacting
- * ordinary words.
+ * printed verbatim. Candidates are collected across all keys and replaced
+ * longest-first: a primary URL can be a prefix of a credential-bearing
+ * fallback URL, and replacing the shorter one first would destroy the longer
+ * match and leak its credential suffix.
  */
 export function redactConfiguredSecrets(
   text: string,
   keys: ReadonlyArray<string>,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
-  let out = text;
+  const candidates = new Set<string>();
   for (const key of keys) {
     const raw = env[key];
     if (raw === undefined) continue;
     for (const secret of secretValuesForConfiguredLeg(raw)) {
       if (secret.length < 8) continue;
-      out = out.split(secret).join("[REDACTED]");
+      candidates.add(secret);
     }
+  }
+  let out = text;
+  for (const secret of [...candidates].sort((a, b) => b.length - a.length)) {
+    out = out.split(secret).join("[REDACTED]");
   }
   return out;
 }

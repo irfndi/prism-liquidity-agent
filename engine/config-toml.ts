@@ -439,10 +439,17 @@ export function configValueContainsSecret(value: string): boolean {
       value
         .split(/[\s,]+/)
         .filter((part) => part.includes("://"))
-        // UUID path segments can be public feed/tenant ids; config refusal
-        // requires explicit credential evidence (userinfo / secret param /
-        // known provider credential position), unlike diagnostic masking.
-        .some((part) => rpcUrlContainsSecret(part, { allowUuidPaths: true }))
+        // Config refusal requires CREDENTIAL EVIDENCE (userinfo / secret
+        // param / documented provider credential position), unlike
+        // diagnostic masking which also masks any opaque path token. A public
+        // feed or tenant id (e.g. a 16-digit hex path segment) must stay
+        // usable from config.toml.
+        .some((part) =>
+          rpcUrlContainsSecret(part, {
+            allowUuidPaths: true,
+            requireCredentialEvidence: true,
+          }),
+        )
     );
   }
   return false;

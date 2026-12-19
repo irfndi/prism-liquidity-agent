@@ -191,11 +191,12 @@ function runCycle(opts: {
   readonly config?: Partial<AppConfig>;
   readonly seed?: (db: Effect.Success<typeof DbService>) => Effect.Effect<void, Error>;
   readonly poolOverrides?: Partial<ReturnType<typeof makePool>>;
+  readonly adapter?: ReturnType<typeof makeAdapter>;
   readonly wrapDb?: (base: DbApi) => Partial<DbApi>;
 }): Promise<CycleResult> {
   const restore = mockGeckoDaily(opts.bars, opts.meta === undefined ? undefined : opts.meta);
   const layer = makeTestLayer({
-    adapter: makeAdapter({ [POOL]: supportPool(opts.poolOverrides) }),
+    adapter: opts.adapter ?? makeAdapter({ [POOL]: supportPool(opts.poolOverrides) }),
     datapi: supportDatapi(),
     configOverrides: { ...BASE_CONFIG, ...opts.config },
     ...(opts.wrapDb !== undefined ? { wrapDb: opts.wrapDb } : undefined),
@@ -449,6 +450,77 @@ describe("support-range program E2E (paper cycle config gating)", () => {
       disabled.decisions.some(
         (d) => d.poolAddress === POOL && d.reasoning.includes("[support-range"),
       ),
+    ).toBe(false);
+  });
+
+  it("keeps the age-based timebox active during a pool-read outage", async () => {
+    resetGeckoOhlcvCache();
+    const expected = supportExpectedPlan();
+    const entryMeta = buildSupportRangeEntryMeta(expected, POOL_PRICE, 1_000);
+    const seeded = makePosition({
+      positionId: "paper-support-range-timebox-outage",
+      poolAddress: POOL,
+      depositedUsd: 100,
+      currentValueUsd: 100,
+      lowerBinId: expected.lowerBinId,
+      upperBinId: expected.upperBinId,
+      entryPriceUsd: 190,
+      entryAmountXUsd: 50,
+      entryAmountYUsd: 50,
+      timestamp: Date.now() - 2 * 3_600_000,
+      activeBinId: ACTIVE_BIN,
+    });
+    const out = await runCycle({
+      bars: SUPPORT_FOUND_BARS,
+      adapter: makeAdapter(
+        {},
+        {
+          // Every live pool read fails: the degraded context may only fall
+          // back to the cached snapshot below.
+          getPoolState: () => Effect.fail(new Error("rpc down")),
+        },
+      ),
+      config: {
+        supportRangeEnabled: true,
+        supportRangeMaxHoldMs: 3_600_000,
+        maxPositionLossPct: 0,
+        trailingStopPct: 0.99,
+      },
+      seed: (db) =>
+        Effect.gen(function* () {
+          yield* db.saveSnapshot({
+            poolAddress: POOL,
+            timestamp: Date.now() - 60_000,
+            activeBinId: ACTIVE_BIN,
+            tvlUsd: 200_000,
+            volume24hUsd: 800_000,
+            fees24hUsd: 15_000,
+            apr: 30,
+            // A cached crash print: if the stale price voted, support
+            // invalidation would fire. It must not.
+            currentPrice: 1,
+            binStep: BIN_STEP,
+            tokenXSymbol: "SOL",
+            tokenYSymbol: "USDC",
+            binArray: { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: ACTIVE_BIN },
+            statsSource: "datapi",
+          });
+          yield* db.savePosition(seeded);
+          yield* db.setMetadata(
+            supportRangeMetaKey(seeded.positionId),
+            serializeSupportRangeEntryMeta(entryMeta),
+          );
+        }),
+    });
+    const exits = out.decisions.filter(
+      (decision) => decision.poolAddress === POOL && decision.action === "EXIT",
+    );
+    expect(exits.length, JSON.stringify(out.decisions)).toBeGreaterThan(0);
+    expect(exits.some((decision) => decision.reasoning.includes("[support-range-timebox]"))).toBe(
+      true,
+    );
+    expect(
+      exits.some((decision) => decision.reasoning.includes("[support-range-invalidation]")),
     ).toBe(false);
   });
 

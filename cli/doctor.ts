@@ -43,7 +43,12 @@ import {
   ConfigLive,
   type AppConfig,
 } from "../engine/config-service.js";
-import { RPC_SECRET_ENV_KEYS, redactConfiguredSecrets, redactRpcText } from "../engine/rpc-url.js";
+import {
+  RPC_SECRET_ENV_KEYS,
+  rpcUrlContainsSecret,
+  redactConfiguredSecrets,
+  redactRpcText,
+} from "../engine/rpc-url.js";
 import { DB_CONFIG_KEYS } from "../engine/db-config.js";
 import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "../engine/config-conflicts.js";
 import { ENTRY_SIZE_FLOOR_USD } from "../engine/entry-sizing.js";
@@ -317,9 +322,41 @@ async function readHealthPayload(
   return { ok: true, status };
 }
 
-async function probeRpcEndpoint(
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
+
+/**
+ * Transport safety for doctor RPC probes: the API key rides in the URL, so a
+ * remote cleartext (http://) endpoint would send it in the first request
+ * (`redirect: "error"` only prevents later hops). HTTPS is always safe; plain
+ * HTTP is limited to explicitly supported credential-free loopback endpoints
+ * (local validators).
+ */
+export function probeTransportError(raw: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return "invalid RPC URL";
+  }
+  if (url.protocol === "https:") return null;
+  if (url.protocol !== "http:") return `unsupported RPC URL scheme ${url.protocol} — use https://`;
+  if (!isLoopbackHost(url.hostname)) {
+    return "refusing to probe a remote cleartext HTTP RPC URL — credentials would be sent unencrypted; use https://";
+  }
+  if (rpcUrlContainsSecret(raw)) {
+    return "refusing to probe a loopback RPC URL that embeds credentials over cleartext HTTP; use https://";
+  }
+  return null;
+}
+
+export async function probeRpcEndpoint(
   url: string,
 ): Promise<{ ok: boolean; status: number; error?: string }> {
+  const transportError = probeTransportError(url);
+  if (transportError !== null) return { ok: false, status: 0, error: transportError };
   try {
     const res = await fetch(url, {
       method: "POST",

@@ -177,6 +177,10 @@ async function waitJupiterSlot(
   // instead of refreshing the ban), or the caller's signal may have fired.
   await sleepWithAbort(Math.min(waitMs, intervalMs()), signal);
   if (Date.now() < lane.cooldownUntil) {
+    // The breaker opened while this caller was waiting: abandon the request
+    // AND its pacing reservation — otherwise the abandoned slot queues later
+    // callers behind dead air for a request that will never be sent.
+    releaseJupiterSlot(slotAt);
     return syntheticRateLimitedResponse();
   }
   if (signal !== undefined && signal.aborted) {

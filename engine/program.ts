@@ -236,6 +236,7 @@ import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import type { PositionRecord } from "./db-service.js";
 import {
+  advanceEquityPeak,
   applyCompoundToCostBasis,
   computeHodlValueUsd,
   computeRealizedPnlSol,
@@ -2323,11 +2324,32 @@ function closeExternallyAbsent(
   return Effect.gen(function* () {
     const recorded = yield* saveCloseResolutionEvent(db, pos, "chain_absent", source);
     if (!recorded) return false;
-    return yield* db.closePosition(pos.positionId, null).pipe(
+    const closed = yield* db.closePosition(pos.positionId, null).pipe(
       Effect.as(true),
       Effect.catch(() => Effect.succeed(false)),
     );
+    if (closed && pos.positionPubKey !== null) {
+      // Absence evidence must outlive this pass: the Data API feed lags, so
+      // without a durable tombstone the next reconcile can re-adopt the same
+      // stale row and reopen the ledger with a zero basis. Cleared only by a
+      // fresh chain read that shows the pubkey present again.
+      yield* db
+        .setMetadata(chainAbsentPubkeyKey(pos.positionPubKey), String(Date.now()))
+        .pipe(Effect.catch(() => Effect.void));
+    }
+    return closed;
   });
+}
+
+/** Durable proof that a direct chain probe found this position account absent. */
+const CHAIN_ABSENT_PUBKEY_PREFIX = "chain_absent_pubkey:";
+
+function chainAbsentPubkeyKey(pubkey: string): string {
+  return `${CHAIN_ABSENT_PUBKEY_PREFIX}${pubkey}`;
+}
+
+function hasChainAbsentTombstone(tombstone: string | null): tombstone is string {
+  return tombstone !== null && tombstone !== "";
 }
 
 function resolvePendingCloses(
@@ -2672,10 +2694,36 @@ function reconcileUntrackedPosition(
   unresolvedPoolAddresses: Set<string>,
   watchedPoolSet: ReadonlySet<string>,
   adoptExternalPositions: boolean,
+  chainConfirmed: boolean,
   onChainPos: ReconcilablePosition,
   paperMode = false,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
+    const tombstone = yield* db
+      .getMetadata(chainAbsentPubkeyKey(onChainPos.positionPubKey))
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    if (hasChainAbsentTombstone(tombstone)) {
+      if (!chainConfirmed) {
+        // A direct chain probe proved this account absent; only the lagging
+        // Data API still lists it. Re-adopting would reopen the closed ledger
+        // row with a zero basis (and could reset its fee totals).
+        console.warn(
+          `Reconciling: skipping adoption of ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} — a direct chain probe proved it absent; waiting for fresh chain presence`,
+        );
+        yield* memory
+          .upsert({
+            category: "warning",
+            content: `Position ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} skipped during Data API reconcile: a direct chain probe previously proved it absent. Re-admission requires a fresh on-chain read.`,
+            poolAddress: onChainPos.poolAddress,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        return;
+      }
+      // Fresh chain presence supersedes the absence evidence.
+      yield* db
+        .setMetadata(chainAbsentPubkeyKey(onChainPos.positionPubKey), "")
+        .pipe(Effect.catch(() => Effect.void));
+    }
     const lowerBinId = onChainPos.lowerBinId;
     const upperBinId = onChainPos.upperBinId;
     if (lowerBinId === null || upperBinId === null) {
@@ -2826,6 +2874,7 @@ export function reconcilePositions(
         unresolvedPoolAddresses,
         watchedPoolSet,
         adoptExternalPositions,
+        source === "chain",
         onChainPos,
         paperMode,
       );
@@ -9670,6 +9719,7 @@ export const program = Effect.gen(function* () {
   let shutdownStarted = false;
   let shutdownSignalCount = 0;
   let cycleInFlight = false;
+  let startupReconcileFiber: Fiber.Fiber<PositionReconcileResult, never> | null = null;
   let initialCycleFiber: Fiber.Fiber<void, never> | null = null;
   let schedulerFiber: Fiber.Fiber<void, never> | null = null;
   let orcaPaperRefreshFiber: Fiber.Fiber<void, never> | null = null;
@@ -9689,7 +9739,6 @@ export const program = Effect.gen(function* () {
       deadlineMs: SHUTDOWN_DRAIN_DEADLINE_MS,
       cycleInFlight,
     });
-    const pnl = computeCycleUnrealizedPnl(trackedPositions);
     Effect.runFork(
       runGracefulShutdown({
         signal,
@@ -9697,10 +9746,23 @@ export const program = Effect.gen(function* () {
         deadlineMs: SHUTDOWN_DRAIN_DEADLINE_MS,
         pollIntervalMs: 100,
         log: (message, data) => logger.warn(message, data ?? {}),
-        interruptScheduler: () => interruptEngineFibers([initialCycleFiber, schedulerFiber]),
+        // The startup wallet reconcile runs in its own fiber (tracked from
+        // signal install): include it so a SIGTERM during RPC startup either
+        // drains or is interrupted + joined before resources close.
+        interruptScheduler: () =>
+          interruptEngineFibers([startupReconcileFiber, initialCycleFiber, schedulerFiber]),
         interruptOrca: () => interruptOrcaPaperRefreshLoop(orcaPaperRefreshFiber),
+        // Compute the status INSIDE the callback: the drain may have closed a
+        // position after this handler was installed, so both the count and the
+        // unrealized PnL must be read post-interrupt.
         postStoppedStatus: () =>
-          postEngineStatus("stopped", trackedPositions.size, pnl).pipe(
+          Effect.sync(() => ({
+            count: trackedPositions.size,
+            pnl: computeCycleUnrealizedPnl(trackedPositions),
+          })).pipe(
+            Effect.flatMap(({ count, pnl: stoppedPnl }) =>
+              postEngineStatus("stopped", count, stoppedPnl),
+            ),
             Effect.timeout("4 seconds"),
             Effect.asVoid,
             Effect.catchCause(() => Effect.void),
@@ -11110,18 +11172,34 @@ export const program = Effect.gen(function* () {
       }
     });
 
-  const initialReconcileResult = yield* reconcilePositions(
-    adapter,
-    db,
-    memory,
-    trackedPositions,
-    [...new Set([...approvedPoolAddresses, ...marketScanPools, ...autonomousCandidatePools])],
-    config.reconcileAdoptExternalPositions !== false,
-    // Paper books never adopt chain positions (even scan-set pools): a paper
-    // profile that happens to carry a wallet key would otherwise book the
-    // live wallet's positions as $0-basis shadow rows (2026-12-12).
-    config.paperTrading === true,
+  // Startup reconcile runs in a tracked fiber so a SIGTERM arriving while it
+  // waits on RPC drains (cycleInFlight) or interrupts + joins it before any
+  // shared resource is closed. Without the fiber the handler saw
+  // cycleInFlight=false and no interruptible startup work.
+  cycleInFlight = true;
+  const startupReconcile = yield* Effect.forkChild(
+    reconcilePositions(
+      adapter,
+      db,
+      memory,
+      trackedPositions,
+      [...new Set([...approvedPoolAddresses, ...marketScanPools, ...autonomousCandidatePools])],
+      config.reconcileAdoptExternalPositions !== false,
+      // Paper books never adopt chain positions (even scan-set pools): a paper
+      // profile that happens to carry a wallet key would otherwise book the
+      // live wallet's positions as $0-basis shadow rows (2026-12-12).
+      config.paperTrading === true,
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          cycleInFlight = false;
+        }),
+      ),
+    ),
   );
+  startupReconcileFiber = startupReconcile;
+  const initialReconcileResult = yield* Fiber.join(startupReconcile);
+  startupReconcileFiber = null;
   refreshPoolsToScan(initialReconcileResult);
 
   // Seed the agent state snapshot with current positions before exposing the
@@ -16655,10 +16733,12 @@ export const program = Effect.gen(function* () {
             entryAmountXUsd: pos.entryAmountXUsd,
             entryAmountYUsd: pos.entryAmountYUsd,
           });
-          const highest = pos.highestValueUsd ?? pos.depositedUsd;
-          if (equityValueUsd > highest) {
-            pos.highestValueUsd = equityValueUsd;
-          }
+          pos.highestValueUsd = advanceEquityPeak({
+            highestValueUsd: pos.highestValueUsd ?? null,
+            depositedUsd: pos.depositedUsd,
+            equityValueUsd,
+            valueMarkKnown: pos.valueMarkKnown === true,
+          });
           // Paper auto-compound simulation helpers (see accruePaperPositionFees).
           function paperAutoCompoundActive(): boolean {
             return (
@@ -16796,9 +16876,14 @@ export const program = Effect.gen(function* () {
           // cannot disappear into a floor. Do NOT touch currentValueUsd:
           // unrealized PnL already sums claimed fees (pnl.ts), so crediting
           // the value column too would double-add.
-          function accruePaperPositionFees(): Effect.Effect<void, never> {
+          function accruePaperPositionFees(markInputsFresh: boolean): Effect.Effect<void, never> {
             // oxlint-disable-next-line complexity -- fee + optional farm-reward accrual with provenance metadata.
             return Effect.gen(function* () {
+              // A paper mark priced from cached/snapshot pool inputs must not
+              // book fee income (or compound it) from market data the engine
+              // did not read this cycle. Skip before the stamp so the next
+              // fresh cycle accrues from the stored timestamp (capped 2x).
+              if (!markInputsFresh) return;
               if (!(
                 config.paperTrading &&
                 pos.positionPubKey == null &&
@@ -16984,7 +17069,7 @@ export const program = Effect.gen(function* () {
             });
           }
 
-          yield* accruePaperPositionFees();
+          yield* accruePaperPositionFees(markInputsFresh);
           yield* updatePaperShadowHedge(paperMarkDetails);
           // AX-PERF: narrow cycle-state write (mark/peak/fees/OOR) instead
           // of the 39-column savePosition upsert for every held position
@@ -17392,6 +17477,9 @@ export const program = Effect.gen(function* () {
        *  exempt from the generic trailing stop, so without this a runner
        *  that doubled gives the gain back to the timebox/drawdown exits. */
       function evaluateLaunchTpExit(pos: PositionRecord): LifecycleExit | null {
+        // Mark-dependent: without a verified current mark (failed live read /
+        // cached paper inputs) the equity figure is unknown, not a profit.
+        if (pos.valueMarkKnown !== true) return null;
         const triggered = launchEquityTakeProfitTriggered({
           currentValueUsd: pos.currentValueUsd,
           cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
@@ -17430,9 +17518,13 @@ export const program = Effect.gen(function* () {
           // Seed the drawdown peak from the deposit: highestValueUsd stays
           // null until the position appreciates, so an initial 25% loss
           // would otherwise never trip the drawdown gate. A stale (blind)
-          // mark disables ONLY this mark-dependent rule so the remaining
-          // mark-independent rules (timebox, volume-decay, fee-IL) still run.
-          peakValueUsd: isStaleRead(pos) ? null : (pos.highestValueUsd ?? pos.depositedUsd),
+          // mark OR an unknown mark provenance disables ONLY this
+          // mark-dependent rule so the remaining mark-independent rules
+          // (timebox, volume-decay, fee-IL) still run.
+          peakValueUsd:
+            isStaleRead(pos) || pos.valueMarkKnown !== true
+              ? null
+              : (pos.highestValueUsd ?? pos.depositedUsd),
           // Fee-purity: a modeled ratio (gecko/heuristic, feeIlRatioKnown
           // false) must never fire the launch fee-il exit — null skips the
           // rule, mirroring the normal chain's feeIlRatioKnown guard.
@@ -18838,6 +18930,7 @@ export const program = Effect.gen(function* () {
 
       function resolveSupportRangeLifecycleExitForPosition(
         pos: PositionRecord,
+        currentPrice: number = pool.currentPrice,
       ): Effect.Effect<LifecycleExit | null, never> {
         if (!supportRangeActive(config.supportRangeEnabled, config.paperTrading)) {
           return Effect.succeed(null);
@@ -18851,7 +18944,7 @@ export const program = Effect.gen(function* () {
             enabled: true,
             meta,
             positionTimestampMs: pos.timestamp,
-            currentPrice: pool.currentPrice,
+            currentPrice,
             nowMs: Date.now(),
             invalidationStopPct: numberOrDefault(config.supportRangeInvalidationStopPct, 0.08),
             maxHoldMs: numberOrDefault(config.supportRangeMaxHoldMs, 0),
@@ -24586,12 +24679,18 @@ export const program = Effect.gen(function* () {
         pos: PositionRecord,
       ): Effect.Effect<PoolStateExitContext, Error> {
         if (!poolStateFresh) {
-          return Effect.succeed({
-            ilDominance: null,
-            faLifecycle: null,
-            tpTargetLifecycle: null,
-            supportRangeLifecycle: null,
-            bonusStage: null,
+          return Effect.gen(function* () {
+            return {
+              ilDominance: null,
+              faLifecycle: null,
+              tpTargetLifecycle: null,
+              // The support-range lifecycle is metadata + age based: the
+              // price-dependent invalidation leg stays disabled without a
+              // fresh price (0 = unavailable), but the timebox must still
+              // fire during a pool-read outage.
+              supportRangeLifecycle: yield* resolveSupportRangeLifecycleExitForPosition(pos, 0),
+              bonusStage: null,
+            };
           });
         }
         return Effect.gen(function* () {
@@ -25331,22 +25430,26 @@ export const program = Effect.gen(function* () {
 
   // ─── Run initial cycle and schedule ────────────────────────────────────────
 
+  // Lifecycle-owned Orca paper refresh: polls at the Orca interval regardless
+  // of the Meteora scan cadence. Forked from the PROGRAM fiber (not the
+  // initial cycle) so it survives past the first scan; `forkChild` under a
+  // short-lived `initialCycle` would end the loop after cycle one. The
+  // callback still enforces both config gates, the in-flight guard, and the
+  // refresh interval; shutdown interrupts the loop.
+  orcaPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({
+    enabled: config.orcaPaperEnabled === true,
+    paperTrading: config.paperTrading === true,
+    intervalMs: config.orcaPaperRefreshIntervalMs,
+    isShuttingDown: () => shuttingDown,
+    refresh: (nowMs) => scheduleOrcaPaperRefresh(nowMs),
+  });
+
   cycleInFlight = true;
   // The initial cycle runs in a stored fiber (not inline): a shutdown signal
   // during startup must be able to interrupt it after the drain deadline —
   // `schedulerFiber` does not exist yet at that point.
   const initialCycle = Effect.gen(function* () {
     yield* memory.initialize().pipe(Effect.catch(() => Effect.void));
-    // Lifecycle-owned Orca paper refresh: polls at the Orca interval regardless
-    // of the Meteora scan cadence. The callback still enforces both config gates,
-    // the in-flight guard, and the refresh interval; shutdown interrupts the loop.
-    orcaPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({
-      enabled: config.orcaPaperEnabled === true,
-      paperTrading: config.paperTrading === true,
-      intervalMs: config.orcaPaperRefreshIntervalMs,
-      isShuttingDown: () => shuttingDown,
-      refresh: (nowMs) => scheduleOrcaPaperRefresh(nowMs),
-    });
     if (shuttingDown) return;
     // Run first cycle
     yield* runScanCycle();

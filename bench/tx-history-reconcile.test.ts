@@ -1833,6 +1833,66 @@ describe("tx-history multi-RPC failover", () => {
     expect(fetchCallsAtSleep[sleepsAfterFirst]).toBe(callsAfterFirst);
     expect(sleeps[sleepsAfterFirst]).toBeGreaterThan(0);
   });
+
+  it("fails promptly before the next dispatch when every leg is auth-quarantined", async () => {
+    const { sleeps, sleep } = sleepsOf();
+    let calls = 0;
+    const fetchImpl: FetchLike = async () => {
+      calls += 1;
+      return new Response(null, { status: 401 });
+    };
+    const chain = poolChain(fetchImpl, sleep);
+    await expect(chain.getSignaturesForAddress(WALLET, { limit: 1000 })).rejects.toThrow(
+      "HTTP 401",
+    );
+    const callsAfterFirst = calls;
+    expect(callsAfterFirst).toBe(2);
+    // Second logical call must not sleep through the 30-minute quarantine:
+    // the pre-dispatch check fails fast while every leg is auth-quarantined.
+    await expect(chain.getSignaturesForAddress(WALLET, { limit: 1000 })).rejects.toThrow(
+      /auth-quarantined/,
+    );
+    expect(calls).toBe(callsAfterFirst);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("keeps a transiently parked alternative retryable when another leg is auth-quarantined", async () => {
+    const fixedNow = Date.parse("2026-12-13T00:00:00Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      const sleeps: number[] = [];
+      const sleep = (ms: number) => {
+        sleeps.push(ms);
+        vi.setSystemTime(Date.now() + ms);
+        return Promise.resolve();
+      };
+      let primaryCalls = 0;
+      let fallbackCalls = 0;
+      const fetchImpl: FetchLike = async (input) => {
+        const url = fetchInputUrl(input);
+        if (url === PRIMARY) {
+          primaryCalls += 1;
+          return primaryCalls === 1
+            ? new Response(null, { status: 429, headers: { "Retry-After": "1" } })
+            : signaturesOk();
+        }
+        fallbackCalls += 1;
+        return new Response(null, { status: 401 });
+      };
+      const chain = poolChain(fetchImpl, sleep);
+      const page = await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+      // The short rate-limit parking on the primary is retryable: the call
+      // waited out its one second and succeeded instead of failing on the
+      // fallback's auth quarantine.
+      expect(page.endpointId).toBe("0");
+      expect(sleeps).toEqual([1_000]);
+      expect(primaryCalls).toBe(2);
+      expect(fallbackCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("tx-history RPC pacing", () => {

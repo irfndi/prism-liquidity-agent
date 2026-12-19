@@ -240,6 +240,35 @@ describe("jupiterFetch traffic gate (issue #196 follow-up)", () => {
     expect(fetchCount).toBe(2);
   });
 
+  it("releases the pacing slot when a lane cooldown ends a wait", async () => {
+    setJupiterGateForTest({ intervalMs: 30, baseCooldownMs: 60_000 });
+    let fetchCount = 0;
+    mockFetchOnce(() => {
+      fetchCount += 1;
+      return new Promise((resolve) => setTimeout(() => resolve(rateLimitedResponse()), 10));
+    });
+
+    // c1 claims the free slot and gets a 429 at t+10, opening the execution
+    // breaker. c2 is already waiting for the t+30 slot; when it wakes it
+    // abandons the request AND its slot reservation.
+    const c1 = jupiterFetch("https://api.jup.ag/swap/v1/quote");
+    const c2 = jupiterFetch("https://api.jup.ag/swap/v1/quote");
+    await vi.advanceTimersByTimeAsync(10);
+    await c1;
+    await vi.advanceTimersByTimeAsync(20);
+    const blocked = await c2;
+    expect(blocked.status).toBe(429);
+    expect(fetchCount).toBe(1);
+
+    // The advisory lane has no cooldown; the released slot lets it send now
+    // instead of waiting behind the abandoned reservation.
+    const advisory = jupiterFetch("https://api.jup.ag/tokens/v2/search", undefined, "advisory");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchCount).toBe(2);
+    await vi.advanceTimersByTimeAsync(10);
+    await advisory;
+  });
+
   it("an aborted waiter leaves no reservation — later callers are not queued behind it (P1)", async () => {
     setJupiterGateForTest({ intervalMs: 30 });
     let fetchCount = 0;

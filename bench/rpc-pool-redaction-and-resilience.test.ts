@@ -22,6 +22,7 @@ import {
   redactConfigValue,
 } from "../engine/config-toml.js";
 import { redactSecrets } from "../engine/logger.js";
+import { probeRpcEndpoint, probeTransportError } from "../cli/doctor.js";
 import {
   ConfigLive,
   ConfigService,
@@ -267,11 +268,83 @@ describe("unified RPC URL/text redaction", () => {
     );
   });
 
+  it("masks the COMPLETE secret value when a password contains semicolons", () => {
+    expect(redactRpcUrl("https://rpc.example/?password=pa;ss&cluster=mainnet")).toBe(
+      "https://rpc.example/?password=***&cluster=mainnet",
+    );
+    // A semicolon-delimited credential still masks everything to the next
+    // `&`/`#`; a bare suffix is part of that value, never a new field.
+    expect(redactRpcUrl("https://rpc.example/?password=pa;ss;word")).toBe(
+      "https://rpc.example/?password=***",
+    );
+    expect(redactRpcUrl("https://rpc.example/?token=a=b&cluster=mainnet")).toBe(
+      "https://rpc.example/?token=***&cluster=mainnet",
+    );
+    // The non-URL fallback (URL parse failure) gets the same treatment.
+    expect(redactRpcUrl("rpc ?password=pa;ss")).toBe("rpc ?password=***");
+    expect(redactRpcText("boom https://rpc.example/?password=pa;ss end")).not.toContain("pa;ss");
+    expect(redactConfigValue("SOLANA_RPC_URL", "https://rpc.example/?password=pa;ss&x=1")).toBe(
+      "https://rpc.example/?password=***&x=1",
+    );
+  });
+
+  it("redacts a longer configured fallback URL before its shorter primary prefix", () => {
+    const env = {
+      SOLANA_RPC_URL: "https://prefix.example/opaque",
+      SOLANA_RPC_FALLBACK_URL: "https://prefix.example/opaque/secret-tail",
+    };
+    const text =
+      "fallback https://prefix.example/opaque/secret-tail and primary https://prefix.example/opaque";
+    const out = redactConfiguredSecrets(text, RPC_SECRET_ENV_KEYS, env);
+    expect(out).not.toContain("secret-tail");
+    expect(out).not.toContain("opaque");
+    // The shorter URL on its own is still masked.
+    expect(
+      redactConfiguredSecrets("only https://prefix.example/opaque", RPC_SECRET_ENV_KEYS, env),
+    ).toBe("only [REDACTED]");
+  });
+
+  it("refuses remote cleartext RPC probes before sending the embedded credential", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    expect(probeTransportError("https://rpc.example/?api-key=SECRET")).toBeNull();
+    expect(probeTransportError("http://127.0.0.1:8899")).toBeNull();
+    expect(probeTransportError("http://localhost:8899/rpc")).toBeNull();
+    expect(probeTransportError("http://127.0.0.1:8899/?token=SECRET")).not.toBeNull();
+    expect(probeTransportError("http://rpc.example/?api-key=SECRET")).not.toBeNull();
+    await expect(probeRpcEndpoint("http://rpc.example/?api-key=SECRET")).resolves.toMatchObject({
+      ok: false,
+      status: 0,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it("keeps UUID paths public for config refusal but masks them in diagnostics", () => {
     const feed = "https://feed.example/feeds/123e4567-e89b-12d3-a456-426614174000";
     expect(configValueContainsSecret(feed)).toBe(false);
     expect(rpcUrlContainsSecret(feed)).toBe(true);
     expect(redactRpcUrl(feed)).toBe("https://feed.example/feeds/***");
+  });
+
+  it("treats a bare hex feed id as public for config refusal but masks it in diagnostics", () => {
+    const feed = "https://feed.example/feeds/0123456789abcdef";
+    // A 16-digit hex segment is not credential evidence by itself...
+    expect(configValueContainsSecret(feed)).toBe(false);
+    // ...but diagnostics still mask the opaque path token.
+    expect(rpcUrlContainsSecret(feed)).toBe(true);
+    expect(redactRpcUrl(feed)).toBe("https://feed.example/feeds/***");
+    // Documented provider credential positions still refuse.
+    expect(
+      configValueContainsSecret(
+        "https://abc123.quiknode.pro/0123456789abcdef0123456789abcdef01234567/",
+      ),
+    ).toBe(true);
+    expect(configValueContainsSecret("https://rpc.example/api-key/secret")).toBe(true);
+    expect(configValueContainsSecret("https://mainnet.helius-rpc.com/?api-key=K")).toBe(true);
+    const env: Record<string, string | undefined> = {};
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    applyConfigTomlLayer(new Map([["COPY_SIGNALS_ENDPOINT", feed]]), env);
+    expect(env["COPY_SIGNALS_ENDPOINT"]).toBe(feed);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("masks exact configured URLs before URL normalization lowercases the host", () => {
@@ -1142,8 +1215,35 @@ describe("graceful SIGTERM cycle drain", () => {
     expect(handlerIndex).toBeGreaterThan(-1);
     expect(initialCycleIndex).toBeGreaterThan(-1);
     expect(handlerIndex).toBeLessThan(initialCycleIndex);
-    // The drain callback must include the startup fiber, not only the
-    // scheduler created after the first cycle.
-    expect(source).toContain("interruptEngineFibers([initialCycleFiber, schedulerFiber])");
+    // The drain callback must include the startup reconcile + initial scan
+    // fiber, not only the scheduler created after the first cycle.
+    expect(source).toContain(
+      "interruptEngineFibers([startupReconcileFiber, initialCycleFiber, schedulerFiber])",
+    );
+    expect(source).toContain("startupReconcileFiber = startupReconcile;");
+    expect(source).toContain("Fiber.join(startupReconcile)");
+  });
+
+  it("forks the Orca refresh loop from the program fiber, not inside the initial cycle", () => {
+    const source = readFileSync("engine/program.ts", "utf8");
+    const programStart = source.indexOf("export const program = Effect.gen");
+    const forkIndex = source.indexOf(
+      "orcaPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({",
+      programStart,
+    );
+    const initialCycleIndex = source.indexOf("const initialCycle = Effect.gen", programStart);
+    const initialCycleEnd = source.indexOf(
+      "initialCycleFiber = yield* Effect.forkChild(initialCycle)",
+      initialCycleIndex,
+    );
+    expect(programStart).toBeGreaterThan(-1);
+    expect(forkIndex).toBeGreaterThan(programStart);
+    expect(initialCycleIndex).toBeGreaterThan(forkIndex);
+    expect(initialCycleEnd).toBeGreaterThan(initialCycleIndex);
+    // forkChild ties the loop to its parent: inside the short-lived initial
+    // cycle it would die after the first scan.
+    expect(source.slice(initialCycleIndex, initialCycleEnd)).not.toContain(
+      "forkOrcaPaperRefreshLoop",
+    );
   });
 });

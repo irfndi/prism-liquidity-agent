@@ -696,15 +696,15 @@ function atomicUsd(amountAtomic: bigint, decimals: number, priceUsd: number): nu
 /**
  * Issue #166: classifies a settlement failure as transient (retryable) vs
  * definitively terminal. HTTP 408/425/429/5xx from the quote/swap API and
- * network-level failures (timeouts, resets, DNS, aborts) are transient by
- * definition — a rate limit clears, a connection recovers. Anything else
- * (insufficient funds, invalid params, malformed payloads) will not fix
- * itself by retrying.
+ * network-level failures (timeouts, resets, DNS, aborts, unavailable price
+ * reads) are transient by definition — a rate limit clears, a connection
+ * recovers, a price feed returns. Anything else (insufficient funds, invalid
+ * params, malformed payloads) will not fix itself by retrying.
  */
 const TRANSIENT_HTTP_STATUS =
   /(?:failed|HTTP):?\s*(408|425|429|5\d{2})\b|HTTP\/\d(?:\.\d)?\s+(408|425|429|5\d{2})\b|status code (408|425|429|5\d{2})\b/i;
 const TRANSIENT_NETWORK =
-  /fetch failed|timeout|timed out|timedout|aborted|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|connection refused|connection reset|network error|too many requests|circuit breaker (?:is )?open|all rpc provider circuits are open|no (?:eligible|available) rpc endpoint|all rpc endpoints (?:are )?(?:open|parked|unavailable)/i;
+  /fetch failed|timeout|timed out|timedout|aborted|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|connection refused|connection reset|network error|too many requests|circuit breaker (?:is )?open|all rpc provider circuits are open|no (?:eligible|available) rpc endpoint|all rpc endpoints (?:are )?(?:open|parked|unavailable)|sol price unavailable|token prices? unavailable|price read (?:failed|unavailable)/i;
 
 export function isTransientSettlementError<T>(error: T): boolean {
   const message = error instanceof Error ? error.message : String(error);

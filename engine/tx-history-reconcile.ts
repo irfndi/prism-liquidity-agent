@@ -1477,6 +1477,12 @@ interface RpcEndpointState {
   readonly url: string;
   /** Wall-clock ms until this leg is skipped again (429/5xx parking). */
   parkedUntilMs: number;
+  /**
+   * Wall-clock ms until this leg's auth/quota quarantine expires (0 = none).
+   * Distinct from `parkedUntilMs`: a short rate-limit parking on another leg
+   * is a retryable alternative even while this one is auth-quarantined.
+   */
+  authQuarantinedUntilMs: number;
 }
 
 interface RpcEndpointPool {
@@ -1509,7 +1515,7 @@ function resolveTxHistoryRpcMinIntervalMs(value: number | undefined): number {
 
 function createRpcEndpointPool(urls: readonly string[], minIntervalMs = 0): RpcEndpointPool {
   return {
-    endpoints: urls.map((url) => ({ url, parkedUntilMs: 0 })),
+    endpoints: urls.map((url) => ({ url, parkedUntilMs: 0, authQuarantinedUntilMs: 0 })),
     cursor: 0,
     minIntervalMs: Number.isFinite(minIntervalMs) ? Math.max(0, minIntervalMs) : 0,
     nextRequestAtMs: 0,
@@ -1546,6 +1552,19 @@ function pickRpcEndpoint(pool: RpcEndpointPool, nowMs: number): RpcEndpointState
 
 function hasUnparkedEndpoint(pool: RpcEndpointPool, nowMs: number): boolean {
   return pool.endpoints.some((endpoint) => endpoint.parkedUntilMs <= nowMs);
+}
+
+/**
+ * True when at least one leg can still serve this call: either it is
+ * unparked, or it is parked only by transient backoff (its auth quarantine
+ * has expired) and will free on its own. Auth/quota-quarantined legs are not
+ * alternatives — waiting out their long window on every call starves the
+ * sweep, so callers fail fast once no retryable leg remains.
+ */
+function hasRetryableEndpoint(pool: RpcEndpointPool, nowMs: number): boolean {
+  return pool.endpoints.some(
+    (endpoint) => endpoint.parkedUntilMs <= nowMs || endpoint.authQuarantinedUntilMs <= nowMs,
+  );
 }
 
 function earliestParkedUntilMs(pool: RpcEndpointPool): number {
@@ -1622,13 +1641,19 @@ async function parkFailedEndpoint(args: {
   /** Auth/quota failures: fail the call once no eligible leg remains instead
    *  of sleeping through the 30-minute quarantine on every retry round. */
   readonly failFastWhenNoEndpointRemains?: boolean;
+  /** This failure was 401/402/403 — mark the leg auth-quarantined, distinct
+   *  from a transient rate-limit parking so short backoffs stay retryable. */
+  readonly authQuarantine?: boolean;
 }): Promise<number> {
   const virtualNowMs = Math.max(args.virtualNowMs, Date.now());
   args.failed.parkedUntilMs = virtualNowMs + args.delayMs;
+  if (args.authQuarantine === true) {
+    args.failed.authQuarantinedUntilMs = args.failed.parkedUntilMs;
+  }
   const endpointIndex = args.pool.endpoints.indexOf(args.failed);
   if (
     args.failFastWhenNoEndpointRemains === true &&
-    !hasUnparkedEndpoint(args.pool, virtualNowMs)
+    !hasRetryableEndpoint(args.pool, virtualNowMs)
   ) {
     const status = args.context.status;
     throw new Error(
@@ -1679,6 +1704,13 @@ async function waitBeforeDispatch(args: {
 }): Promise<number> {
   const nowMs = Math.max(args.virtualNowMs, Date.now());
   const allParked = !hasUnparkedEndpoint(args.pool, nowMs);
+  // Every leg is auth/quota-quarantined: sleeping the 30-minute window on
+  // every logical call would keep the sweep "active" while making no
+  // progress. Fail promptly; a leg parked only by short transient backoff is
+  // still retryable and keeps the normal wait below.
+  if (allParked && !hasRetryableEndpoint(args.pool, nowMs)) {
+    throw new Error(`tx-history RPC ${args.method} failed — every endpoint is auth-quarantined`);
+  }
   const parkingWaitMs = allParked ? Math.max(0, earliestParkedUntilMs(args.pool) - nowMs) : 0;
   const pacingWaitMs =
     args.pool.minIntervalMs > 0 ? Math.max(0, args.pool.nextRequestAtMs - nowMs) : 0;
@@ -1876,6 +1908,7 @@ async function postJsonRpcLocked(
         virtualNowMs,
         context: { status: response.status },
         failFastWhenNoEndpointRemains: authOrQuota,
+        authQuarantine: authOrQuota,
       });
       continue;
     }
@@ -1896,6 +1929,7 @@ async function postJsonRpcLocked(
       continue;
     }
     endpoint.parkedUntilMs = 0;
+    endpoint.authQuarantinedUntilMs = 0;
     return { body: parsed, endpointIndex: pool.endpoints.indexOf(endpoint) };
   }
 }

@@ -382,6 +382,23 @@ export function applyCompoundToCostBasis(input: {
   return { depositedUsd, currentValueUsd, highestValueUsd: highest };
 }
 
+/**
+ * Trailing-stop equity peak. ONLY a verified mark may raise the peak: an
+ * unknown mark (a failed live read, or a paper mark priced from cached pool
+ * inputs) is not evidence of value, and raising the peak from it would make
+ * later fresh marks look like drawdown breaches.
+ */
+export function advanceEquityPeak(input: {
+  readonly highestValueUsd: number | null;
+  readonly depositedUsd: number;
+  readonly equityValueUsd: number;
+  readonly valueMarkKnown: boolean;
+}): number | null {
+  if (!input.valueMarkKnown) return input.highestValueUsd;
+  const highest = input.highestValueUsd ?? input.depositedUsd;
+  return input.equityValueUsd > highest ? input.equityValueUsd : input.highestValueUsd;
+}
+
 // ─── Portfolio equity (issue #149) ───────────────────────────────────────────
 //
 // The wallet's liquid balance (SOL + SPL across Token Program and Token-2022)
