@@ -25,6 +25,8 @@ import type {
   SafetyPauseRecord,
   SettlementJobRecord,
   TokenCandidateRecord,
+  SystemOneBudgetReservationInput,
+  SystemOneBudgetReservationRecord,
   SystemOneVerdictInput,
   SystemOneVerdictRecord,
 } from "./types.js";
@@ -1868,6 +1870,16 @@ export interface DbApi {
   readonly getSystemOneDailyStats?: (
     sinceMs: number,
   ) => Effect.Effect<{ readonly calls: number; readonly estimatedSpendUsd: number }, Error>;
+  /** Durable pre-dispatch budget reservation keyed by provider request id. */
+  readonly saveSystemOneBudgetReservation?: (
+    record: SystemOneBudgetReservationInput,
+  ) => Effect.Effect<void, Error>;
+  /** Drop a reservation proven never to have reached the provider. */
+  readonly deleteSystemOneBudgetReservation?: (requestId: string) => Effect.Effect<void, Error>;
+  /** Reservation rows since a cutoff, oldest first (restart hydration). */
+  readonly getSystemOneBudgetReservations?: (
+    sinceMs: number,
+  ) => Effect.Effect<ReadonlyArray<SystemOneBudgetReservationRecord>, Error>;
   /**
    * One-time price-scale backfill: rescale legacy raw (pricePerLamport)
    * `entry_price_usd` and `current_price` rows to real (pricePerToken) units

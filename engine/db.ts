@@ -1714,6 +1714,28 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       `);
     },
   },
+  {
+    // Durable pre-dispatch budget reservations: the full paid-call cost is
+    // recorded BEFORE transport, so a crash or a failed per-pool verdict
+    // insert cannot restore spent budget after restart. One row per request.
+    // Separate from v47 so branch databases already at v47 get the table.
+    version: 48,
+    name: "systemone_budget_reservations",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS systemone_budget_reservations (
+          request_id TEXT PRIMARY KEY,
+          reserved_at_ms INTEGER NOT NULL,
+          estimated_cost_usd REAL,
+          logged_at INTEGER NOT NULL
+        );
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_systemone_budget_reservations_reserved
+          ON systemone_budget_reservations(reserved_at_ms);
+      `);
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

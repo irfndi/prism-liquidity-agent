@@ -1,12 +1,15 @@
 // oxlint-disable anti-slop/no-shape-in-symbol-names -- contract fixes deposit_shape_clear.
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  buildSystemOneEnvelope,
   consultSystemOneJudgments,
   SYSTEMONE_DISABLED,
   resolveSystemOneCredentials,
+  resolveSystemOneTarget,
   type SystemOneConfigLike,
   type SystemOnePoolState,
 } from "../engine/systemone-service.js";
+import { resolveSystemOneModelCapabilities } from "../engine/systemone-models.js";
 import type { FetchLike } from "../engine/token-risk-service.js";
 import {
   resetSystemOneGateForTest,
@@ -286,6 +289,117 @@ describe("consultSystemOneJudgments", () => {
     expect(out.ok).toBe(false);
     expect(out.failure).toBe("timeout");
     expect(Date.now() - startedAt).toBeLessThan(5_000);
+  });
+});
+
+describe("System One endpoint pricing + durable reservation order", () => {
+  const pool: SystemOnePoolState = {
+    poolAddress: "pool",
+    tokenXSymbol: "SOL",
+    tokenYSymbol: "USDC",
+    tvlUsd: 100000,
+    volume24hUsd: 50000,
+    fees24hUsd: 100,
+    statsSource: "datapi",
+    volumeAuthenticityKnown: true,
+    feeIlRatioKnown: true,
+    binUtilizationKnown: true,
+    feeIlRatio: 2,
+    volumeAuthenticity: 0.9,
+    binUtilization: 0.5,
+    volatilityStddev: 1.5,
+    netDriftBins: 2,
+    activeBinId: 100,
+    binStep: 20,
+  };
+
+  it("does not apply local-model free pricing to a hosted endpoint", () => {
+    const hosted = resolveSystemOneTarget({
+      systemOneEnabled: true,
+      systemOneProvider: "systemone-compat",
+      systemOneModel: "nemotron-3.5-decision",
+      systemOneApiKey: "key",
+      systemOneBaseUrl: "https://hosted.example/v1/chat/completions",
+    });
+    expect(hosted.missingCredentials).toEqual([]);
+    const caps = resolveSystemOneModelCapabilities(hosted.providerIdentity, hosted.model, {
+      baseUrl: hosted.baseUrl,
+    });
+    const envelope = buildSystemOneEnvelope({
+      target: hosted,
+      caps,
+      contractPayload: { probe: true },
+      questionCount: 1,
+    });
+    expect(envelope.estimatedCostUsd).toBeNull();
+
+    const keylessHosted = resolveSystemOneTarget({
+      systemOneEnabled: true,
+      systemOneProvider: "systemone-compat",
+      systemOneModel: "nemotron-3.5-decision",
+      systemOneBaseUrl: "https://hosted.example/v1/chat/completions",
+    });
+    expect(keylessHosted.missingCredentials).toContain("SYSTEMONE_API_KEY");
+
+    const local = resolveSystemOneTarget({
+      systemOneEnabled: true,
+      systemOneProvider: "ollama",
+      systemOneModel: "nemotron-3.5-decision",
+      systemOneBaseUrl: "http://127.0.0.1:11434/v1/chat/completions",
+    });
+    expect(local.missingCredentials).toEqual([]);
+  });
+
+  it("reserves durable budget before transport and releases proven local refusals", async () => {
+    const events: string[] = [];
+    const out = await consultSystemOneJudgments(
+      pool,
+      {
+        systemOneEnabled: true,
+        cloudflareAccountId: "acct",
+        cloudflareApiToken: "key",
+      },
+      {
+        fetchImpl: async () => {
+          events.push("fetch");
+          return jsonResponse(200, { model: "clef-2", answers: fullAnswers() });
+        },
+        reserveBudget: (notice) => {
+          events.push(`reserve:${notice.requestId.length > 0 ? "id" : "missing"}`);
+        },
+        releaseBudgetReservation: () => {
+          events.push("release");
+        },
+      },
+    );
+    expect(out.ok).toBe(true);
+    expect(events).toEqual(["reserve:id", "fetch"]);
+
+    events.length = 0;
+    const refused = await consultSystemOneJudgments(
+      pool,
+      {
+        systemOneEnabled: true,
+        systemOneProvider: "systemone-compat",
+        systemOneModel: "jev-1.14",
+        systemOneApiKey: "key",
+        systemOneBaseUrl: "http://remote.example/v1/chat/completions",
+      },
+      {
+        fetchImpl: async () => {
+          events.push("fetch");
+          throw new Error("must not fetch a rejected transport");
+        },
+        reserveBudget: () => {
+          events.push("reserve");
+        },
+        releaseBudgetReservation: () => {
+          events.push("release");
+        },
+      },
+    );
+    expect(refused.failure).toBe("insecure_url");
+    expect(events).toEqual(["reserve", "release"]);
   });
 });
 

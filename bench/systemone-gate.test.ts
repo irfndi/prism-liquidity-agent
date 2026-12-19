@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { consultSystemOneJudgments, SYSTEMONE_DISABLED } from "../engine/systemone-service.js";
 import type { SystemOnePoolState } from "../engine/systemone-contract.js";
-import { asFetch } from "./helpers.js";
+import { asFetch, isolateSystemOneEnv } from "./helpers.js";
 import {
   checkSystemOneCallBudget,
   hydrateSystemOneBudgetFromRecords,
@@ -13,6 +13,7 @@ import {
   recordSystemOneSpend,
   releaseSystemOneBudgetReservation,
   resetSystemOneBudgetForTest,
+  restoreSystemOneBreakerState,
   serializeSystemOneBreakerState,
   setSystemOneGateForTest,
   systemOneBreakerState,
@@ -71,6 +72,17 @@ function rateLimitedResponse(): Response {
   });
 }
 
+let restoreSystemOneEnv: (() => void) | undefined;
+
+beforeEach(() => {
+  restoreSystemOneEnv = isolateSystemOneEnv();
+});
+
+afterEach(() => {
+  restoreSystemOneEnv?.();
+  restoreSystemOneEnv = undefined;
+});
+
 describe("systemOneFetch traffic gate", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -122,6 +134,31 @@ describe("systemOneFetch traffic gate", () => {
     await vi.advanceTimersByTimeAsync(25);
     await second;
     expect(fetchCount).toBe(2);
+  });
+
+  it("skips the fetch when the caller aborts during the pacing wait", async () => {
+    setSystemOneGateForTest({ intervalMs: 50 });
+    let fetchCount = 0;
+    mockFetchOnce(() => {
+      fetchCount += 1;
+      return okResponse();
+    });
+
+    const first = await systemOneFetch(
+      "https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/cloudflare/clef-2",
+      { method: "POST" },
+    );
+    expect(first.status).toBe(200);
+    expect(fetchCount).toBe(1);
+
+    const controller = new AbortController();
+    const second = systemOneFetch(
+      "https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/cloudflare/clef-2",
+      { method: "POST", signal: controller.signal },
+    );
+    controller.abort();
+    await expect(second).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchCount).toBe(1);
   });
 
   it("fails fast with a synthetic 429 while the breaker cooldown is open", async () => {
@@ -310,6 +347,50 @@ describe("System One budget + persisted breaker state", () => {
     const stats = systemOneGateStats(nowMs);
     expect(stats.callsThisHour).toBe(2);
     expect(stats.spendTodayUsd).toBeCloseTo(0.005, 10);
+  });
+
+  it("charges the full durable reservation once, never its per-pool shares on top", () => {
+    const nowMs = Date.parse("2026-12-20T00:30:00.000Z");
+    hydrateSystemOneBudgetFromRecords(
+      [
+        {
+          timestamp: nowMs - 10 * 60_000,
+          budgetReservedAtMs: nowMs - 5 * 60_000,
+          requestId: "batch-reserved",
+          fromCache: false,
+          providerAttempted: true,
+          estimatedCostUsd: 0.01,
+          budgetReservation: true,
+        },
+        // Surviving per-pool share from the same request: must not add.
+        {
+          timestamp: nowMs - 9 * 60_000,
+          budgetReservedAtMs: nowMs - 5 * 60_000,
+          requestId: "batch-reserved",
+          fromCache: false,
+          providerAttempted: true,
+          estimatedCostUsd: 0.006,
+        },
+        {
+          timestamp: nowMs - 8 * 60_000,
+          budgetReservedAtMs: nowMs - 5 * 60_000,
+          requestId: "batch-reserved",
+          fromCache: false,
+          providerAttempted: true,
+          estimatedCostUsd: 0.004,
+        },
+      ],
+      nowMs,
+    );
+    const stats = systemOneGateStats(nowMs);
+    expect(stats.callsThisHour).toBe(1);
+    expect(stats.spendTodayUsd).toBeCloseTo(0.01, 10);
+  });
+
+  it("restores the failure streak after an expired cooldown", () => {
+    restoreSystemOneBreakerState({ cooldownUntil: 1_000, failures: 3 }, 5_000);
+    expect(systemOneBreakerState()).toEqual({ cooldownUntil: 0, failures: 3 });
+    expect(isSystemOneBreakerOpen(5_000)).toBe(false);
   });
 
   it("publishes breaker state and reports unknown when persisted state is absent", () => {

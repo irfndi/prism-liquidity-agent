@@ -30,6 +30,7 @@ import type {
   TokenCandidateState,
   ActionType,
   AgentProposal,
+  SystemOneBudgetReservationRecord,
   SystemOneVerdictRecord,
 } from "./types.js";
 import { DbService, type DbApi, type EnqueueProposalResult, type JsonValue } from "./services.js";
@@ -2126,6 +2127,13 @@ export const DbLive = (dbPath?: string) =>
               const limit = Number.isFinite(chunkSize)
                 ? Math.max(1, Math.floor(chunkSize ?? 5000))
                 : 5000;
+              // Reservations share the verdict retention window (small table,
+              // one row per paid call); prune before the chunked verdict sweep.
+              runOne(
+                db,
+                `DELETE FROM systemone_budget_reservations WHERE reserved_at_ms < ?`,
+                olderThanMs,
+              );
               let total = 0;
               while (true) {
                 const changes = runOne(
@@ -2171,13 +2179,59 @@ export const DbLive = (dbPath?: string) =>
                 `SELECT COUNT(DISTINCT COALESCE(request_id, 'verdict:' || id)) AS calls,
                         COALESCE(SUM(estimated_cost_usd), 0) AS spend
                  FROM systemone_verdicts
-                 WHERE timestamp >= ? AND from_cache = 0 AND provider_attempted = 1`,
+                 WHERE COALESCE(budget_reserved_at_ms, timestamp) >= ?
+                   AND from_cache = 0 AND provider_attempted = 1`,
                 sinceMs,
               );
               return {
                 calls: Number(row?.calls ?? 0),
                 estimatedSpendUsd: Number(row?.spend ?? 0),
               };
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        saveSystemOneBudgetReservation: (record) =>
+          Effect.try({
+            try: () => {
+              runOne(
+                db,
+                `INSERT INTO systemone_budget_reservations (
+                   request_id, reserved_at_ms, estimated_cost_usd, logged_at
+                 ) VALUES (?, ?, ?, ?)
+                 ON CONFLICT(request_id) DO NOTHING`,
+                record.requestId,
+                record.reservedAtMs,
+                record.estimatedCostUsd,
+                record.loggedAt,
+              );
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        deleteSystemOneBudgetReservation: (requestId) =>
+          Effect.try({
+            try: () => {
+              runOne(
+                db,
+                `DELETE FROM systemone_budget_reservations WHERE request_id = ?`,
+                requestId,
+              );
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        getSystemOneBudgetReservations: (sinceMs) =>
+          Effect.try({
+            try: () => {
+              const rows = queryAll<DbRow>(
+                db,
+                `SELECT * FROM systemone_budget_reservations
+                 WHERE reserved_at_ms >= ?
+                 ORDER BY reserved_at_ms ASC, request_id ASC`,
+                sinceMs,
+              );
+              return rows.map(rowToSystemOneBudgetReservation);
             },
             catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
@@ -3417,6 +3471,15 @@ function rowToSystemOneVerdict(row: DbRow): SystemOneVerdictRecord {
     stressScore: nullableNumberColumn(row.stress_score),
     threshold: nullableNumberColumn(row.threshold),
     providerAttempted: Number(row.provider_attempted ?? 0) !== 0,
+  };
+}
+
+function rowToSystemOneBudgetReservation(row: DbRow): SystemOneBudgetReservationRecord {
+  return {
+    requestId: String(row.request_id ?? ""),
+    reservedAtMs: Number(row.reserved_at_ms ?? 0),
+    estimatedCostUsd: nullableNumberColumn(row.estimated_cost_usd),
+    loggedAt: Number(row.logged_at ?? 0),
   };
 }
 

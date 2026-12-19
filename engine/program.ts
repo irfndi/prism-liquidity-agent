@@ -117,6 +117,7 @@ import {
   consultSystemOneBatch,
   consultSystemOneJudgments,
   resolveSystemOneTarget,
+  type SystemOneBudgetReservationNotice,
   type SystemOneConfigLike,
 } from "./systemone-service.js";
 import {
@@ -136,6 +137,7 @@ import {
   systemOneCachedSuccessVerdict,
   systemOneCachedVerdictWithAge,
   systemOneStoreVerdict,
+  type SystemOneBudgetRecord,
 } from "./systemone-gate.js";
 import { SYSTEMONE_VERDICT_RETENTION_DAYS } from "./systemone-report.js";
 import {
@@ -1115,6 +1117,11 @@ export interface SystemOneFetchInput {
   readonly exitImpactPct?: number | null | undefined;
   /** Failed refreshes keep an unexpired successful cache entry in place. */
   readonly refreshCachePolicy?: "replace" | "preserve-success" | undefined;
+  /** Durable budget-reservation sink (awaited before the paid provider call). */
+  readonly reserveBudget?:
+    | ((notice: SystemOneBudgetReservationNotice) => void | Promise<void>)
+    | undefined;
+  readonly releaseBudgetReservation?: ((requestId: string) => void | Promise<void>) | undefined;
 }
 
 /** Single SystemOne consult + cache store under the coarse regime key.
@@ -1147,10 +1154,17 @@ export function fetchSystemOneVerdict(
     oorState: input.oorState ?? null,
   });
   return Effect.promise(() =>
-    consultSystemOneJudgments(state, {
-      ...input.systemOneConfig,
-      systemOneEnabled: true,
-    }),
+    consultSystemOneJudgments(
+      state,
+      {
+        ...input.systemOneConfig,
+        systemOneEnabled: true,
+      },
+      {
+        reserveBudget: input.reserveBudget,
+        releaseBudgetReservation: input.releaseBudgetReservation,
+      },
+    ),
   ).pipe(
     Effect.catch(() => Effect.succeed(null)),
     Effect.map((judgments) => {
@@ -1211,6 +1225,11 @@ export interface NormalEnterSizeInput {
   readonly cooldownActive?: boolean | undefined;
   readonly recentPoolLossStreak?: number | undefined;
   readonly exitImpactPct?: number | null | undefined;
+  /** Durable budget-reservation sink for the fresh re-consult. */
+  readonly reserveBudget?:
+    | ((notice: SystemOneBudgetReservationNotice) => void | Promise<void>)
+    | undefined;
+  readonly releaseBudgetReservation?: ((requestId: string) => void | Promise<void>) | undefined;
   /** Halve floor (micro profiles); defaults to ENTRY_SIZE_FLOOR_USD. */
   readonly minSizeUsd?: number | undefined;
   readonly checkExpectedProfit: (sizeUsd: number) => Effect.Effect<boolean, never>;
@@ -1263,6 +1282,8 @@ export function resolveNormalEnterSize(
         recentPoolLossStreak: input.recentPoolLossStreak,
         exitImpactPct: input.exitImpactPct,
         refreshCachePolicy: "preserve-success",
+        reserveBudget: input.reserveBudget,
+        releaseBudgetReservation: input.releaseBudgetReservation,
       });
       if (fresh !== null) {
         if (fresh.ok) {
@@ -1358,6 +1379,7 @@ function hydrateSystemOneGateState(
   db: DbApi,
   state: SystemOneGateHydration,
 ): Effect.Effect<void, never> {
+  // oxlint-disable-next-line complexity -- ledger + breaker hydration with fail-closed retries.
   return Effect.gen(function* () {
     const nowMs = Date.now();
     if (!state.budgetHydrated) {
@@ -1378,7 +1400,40 @@ function hydrateSystemOneGateState(
           }),
         );
         if (read.ok) {
-          hydrateSystemOneBudgetFromRecords(read.rows, nowMs);
+          // Durable reservations carry the full paid-call cost and are read
+          // FIRST so a partially written per-pool verdict set can never
+          // restore less than was charged. A reservation-read failure defers
+          // paid consults (fail closed) instead of undercounting spend.
+          const reservationRecords: SystemOneBudgetRecord[] = [];
+          const getReservations = db.getSystemOneBudgetReservations;
+          if (getReservations !== undefined) {
+            const reservations = yield* getReservations(sinceMs).pipe(
+              Effect.map((rows) => ({ ok: true as const, rows })),
+              Effect.catch((error) => {
+                logger.warn(
+                  "SystemOne budget reservation read failed — paid consultations deferred",
+                  {
+                    error: error instanceof Error ? error.message : String(error),
+                  },
+                );
+                return Effect.succeed({ ok: false as const, rows: [] });
+              }),
+            );
+            if (!reservations.ok) return;
+            for (const row of reservations.rows) {
+              if (row.estimatedCostUsd !== null && !Number.isFinite(row.estimatedCostUsd)) continue;
+              reservationRecords.push({
+                timestamp: row.reservedAtMs,
+                budgetReservedAtMs: row.reservedAtMs,
+                requestId: row.requestId,
+                fromCache: false,
+                providerAttempted: true,
+                estimatedCostUsd: row.estimatedCostUsd,
+                budgetReservation: true,
+              });
+            }
+          }
+          hydrateSystemOneBudgetFromRecords([...reservationRecords, ...read.rows], nowMs);
           state.budgetHydrated = true;
         }
       }
@@ -1413,17 +1468,19 @@ function stampSystemOneVerdictConsumption(input: {
   readonly halveApplied: boolean;
   readonly stressScore: number | null;
   readonly threshold: number;
-}): Effect.Effect<void, never> {
+}): Effect.Effect<boolean, never> {
   const update = input.db.updateSystemOneVerdictConsumption;
-  if (update === undefined) return Effect.void;
+  // False = consumption is unconfirmed, so the caller must not link this row
+  // to a position (the link would claim a halve the row never recorded).
+  if (update === undefined) return Effect.succeed(false);
   return update({
     verdictId: input.verdictId,
     halveApplied: input.halveApplied,
     stressScore: input.stressScore,
     threshold: input.threshold,
   }).pipe(
-    Effect.map(() => undefined),
-    Effect.catch(() => Effect.succeed(undefined)),
+    Effect.map(() => true),
+    Effect.catch(() => Effect.succeed(false)),
   );
 }
 
@@ -12729,6 +12786,22 @@ export const program = Effect.gen(function* () {
   >();
   const persistSystemOneGateStateIfReady = (): Effect.Effect<void, never> =>
     systemOneGateHydration.breakerRestored ? persistSystemOneGateState(db) : Effect.void;
+  const reserveSystemOneBudget = (notice: SystemOneBudgetReservationNotice): Promise<void> => {
+    const save = db.saveSystemOneBudgetReservation;
+    if (save === undefined) return Promise.resolve();
+    return Effect.runPromise(save({ ...notice, loggedAt: Date.now() })).then(
+      () => undefined,
+      () => undefined,
+    );
+  };
+  const discardSystemOneBudgetReservation = (requestId: string): Promise<void> => {
+    const drop = db.deleteSystemOneBudgetReservation;
+    if (drop === undefined) return Promise.resolve();
+    return Effect.runPromise(drop(requestId)).then(
+      () => undefined,
+      () => undefined,
+    );
+  };
 
   function logPendingSystemOneFailure(
     item: PendingSystemOneConsult,
@@ -12814,16 +12887,25 @@ export const program = Effect.gen(function* () {
       const items = [...pending.values()];
       const target = resolveSystemOneTarget(config);
       const outcome = yield* Effect.promise(async () => {
+        const consultOptions = {
+          reserveBudget: reserveSystemOneBudget,
+          releaseBudgetReservation: discardSystemOneBudgetReservation,
+        };
         if (items.length === 1 && items[0] !== undefined) {
-          const single = await consultSystemOneJudgments(items[0].state, {
-            ...config,
-            systemOneEnabled: true,
-          });
+          const single = await consultSystemOneJudgments(
+            items[0].state,
+            {
+              ...config,
+              systemOneEnabled: true,
+            },
+            consultOptions,
+          );
           return { results: [single], provider: target.provider, model: target.model };
         }
         return consultSystemOneBatch(
           items.map((item) => item.state),
           { ...config, systemOneEnabled: true },
+          consultOptions,
         );
       }).pipe(Effect.catch(() => Effect.succeed(null)));
       if (outcome === null) return;
@@ -13545,12 +13627,20 @@ export const program = Effect.gen(function* () {
         heldPools: heldPoolAddresses.size,
       });
     };
+    // oxlint-disable-next-line complexity -- per-pool scan loop with budget/sizing gates.
     return Effect.gen(function* () {
       let budgetSkipped = 0;
       // Single-pool scans keep the immediate consult (same-cycle soft gate);
       // multi-pool scans batch eligible cache misses at the scan boundary.
+      // The paper stress halve is the only sizing consumer: deferred batch
+      // verdicts arrive AFTER sizing, so a sizing-enabled scan must consult
+      // inline per pool to halve the same cycle.
+      const systemOneSizingEnabled =
+        config.paperTrading === true && config.systemOneStressHalveEnabled === true;
       systemOneBatchQueue =
-        poolsToScan.length > 1 ? new Map<string, PendingSystemOneConsult>() : null;
+        poolsToScan.length > 1 && !systemOneSizingEnabled
+          ? new Map<string, PendingSystemOneConsult>()
+          : null;
       const candidatePoolAddresses = poolsToScan.filter(
         (poolAddress) => !heldPoolAddresses.has(poolAddress),
       );
@@ -17963,6 +18053,8 @@ export const program = Effect.gen(function* () {
             cooldownActive: systemOneCooldownActive,
             recentPoolLossStreak: systemOneLossStreak ?? undefined,
             exitImpactPct: null,
+            reserveBudget: reserveSystemOneBudget,
+            releaseBudgetReservation: discardSystemOneBudgetReservation,
           });
           yield* persistSystemOneGateStateIfReady();
           if (judgments === null) return idleSystemOneConsult;
@@ -21910,6 +22002,8 @@ export const program = Effect.gen(function* () {
                 cooldownActive: systemOneCooldownActive,
                 recentPoolLossStreak: systemOneLossStreak ?? undefined,
                 exitImpactPct: null,
+                reserveBudget: reserveSystemOneBudget,
+                releaseBudgetReservation: discardSystemOneBudgetReservation,
                 minSizeUsd: entrySizeFloorUsd,
                 checkExpectedProfit,
               });
@@ -21968,14 +22062,17 @@ export const program = Effect.gen(function* () {
                     config,
                   );
                 } else if (systemOneConsult.verdictId !== null) {
-                  yield* stampSystemOneVerdictConsumption({
+                  const consumed = yield* stampSystemOneVerdictConsumption({
                     db,
                     verdictId: systemOneConsult.verdictId,
                     halveApplied: enterSize.halved,
                     stressScore: enterSize.judgments?.regimeStressNoul ?? null,
                     threshold: systemOneThreshold,
                   });
-                  sizingVerdictId = systemOneConsult.verdictId;
+                  // Link only a row whose consumption fields actually landed;
+                  // an unconfirmed update must not produce a linked row that
+                  // reports halve_applied=false. ENTER itself stays fail-open.
+                  sizingVerdictId = consumed ? systemOneConsult.verdictId : null;
                 }
               }
               systemOneSizingVerdictIdForEnter = sizingVerdictId;

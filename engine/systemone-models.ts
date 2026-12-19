@@ -246,12 +246,16 @@ export interface SystemOneCapabilityOverrides {
   readonly maxQuestionsPerCall?: number | null | undefined;
   readonly maxContextTokens?: number | null | undefined;
   readonly modelsDev?: ModelsDevCatalog | null | undefined;
+  /** Resolved request endpoint; binds catalog pricing to the actual provider. */
+  readonly baseUrl?: string | null | undefined;
 }
 
 export interface SystemOneResolvedCapabilities extends SystemOneModelProfile {
   readonly capabilitySource: "built-in" | "models.dev";
   readonly overriddenQuestionsPerCall: boolean;
   readonly overriddenContextWindow: boolean;
+  /** Where USD rates came from; local-profile pricing is only valid on-device. */
+  readonly pricingSource: "built-in" | "models.dev" | "none";
 }
 
 const CLOUDFLARE_PROVIDER_ALIASES = new Set([
@@ -491,9 +495,36 @@ function normalizeProviderIdentity(raw: string): string {
   return raw.trim().toLowerCase().replace(/_/g, "-");
 }
 
+function isLocalHostname(host: string): boolean {
+  const lower = host.toLowerCase();
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "::1" || lower === "[::1]";
+}
+
+/** Provider identity implied by a resolved endpoint (null = unknown/custom). */
+function endpointProviderIdentity(baseUrl: string | null | undefined): string | null {
+  if (baseUrl === null || baseUrl === undefined || baseUrl.trim() === "") return null;
+  let host: string;
+  try {
+    host = new URL(baseUrl).hostname;
+  } catch {
+    return null;
+  }
+  if (isLocalHostname(host)) return "ollama";
+  const lower = host.toLowerCase();
+  if (lower === "openrouter.ai" || lower.endsWith(".openrouter.ai")) return "openrouter";
+  if (lower === "typesafe.ai" || lower.endsWith(".typesafe.ai")) return "typesafe";
+  return null;
+}
+
+function isGenericCompatIdentity(selected: string): boolean {
+  return selected === "" || selected === "systemone-compat" || selected === "compat";
+}
+
+// oxlint-disable-next-line complexity -- endpoint/protocol alias matrix.
 function providerAliases(
   provider: SystemOneProtocol,
   providerIdentity: string,
+  baseUrl: string | null | undefined,
 ): ReadonlyArray<string> {
   const base =
     provider === "cloudflare-workers-ai"
@@ -510,13 +541,23 @@ function providerAliases(
             "local",
           ];
   const selected = normalizeProviderIdentity(providerIdentity);
-  if (selected === "") return base;
+  if (selected === "") {
+    // No provider hint: only the endpoint can name the catalog provider.
+    const endpoint = endpointProviderIdentity(baseUrl);
+    return endpoint === null ? base : [endpoint];
+  }
   if (provider === "systemone-compat") {
-    const generic =
-      selected === "systemone-compat" || selected === "compat" || selected === "openai-compatible";
+    // Generic compat aliases describe "any OpenAI-compatible endpoint" and
+    // must not borrow a named provider's pricing. Bind catalog identity to
+    // the resolved endpoint, and fall back to base catalog data only.
+    if (isGenericCompatIdentity(selected)) {
+      if (baseUrl === null || baseUrl === undefined || baseUrl.trim() === "") return base;
+      const endpoint = endpointProviderIdentity(baseUrl);
+      return endpoint === null ? ["systemone-compat", "openai-compatible"] : [endpoint];
+    }
     // Explicit compat providers (ollama/openrouter/typesafe/openai) must not
     // inherit another provider's catalog pricing or limits.
-    return generic ? base : [selected];
+    return [selected];
   }
   return [selected, ...base.filter((alias) => alias !== selected)];
 }
@@ -539,9 +580,10 @@ function findModelsDevInfo(
   provider: SystemOneProtocol,
   providerIdentity: string,
   model: string,
+  baseUrl: string | null | undefined,
 ): ModelsDevModelInfo | null {
   const ids = catalogModelIdsForLookup(model);
-  const aliases = providerAliases(provider, providerIdentity);
+  const aliases = providerAliases(provider, providerIdentity, baseUrl);
   for (const providerId of aliases) {
     for (const id of ids) {
       const hit = catalog[`${providerId}::${id}`];
@@ -567,6 +609,16 @@ function positiveOverride(value: number | null | undefined): number | null {
  * (context window, pricing, ZDR, question ceiling) + operator overrides.
  */
 // oxlint-disable-next-line complexity -- layered resolution: built-in + models.dev + operator overrides.
+function shouldPreserveQualifiedModelId(model: string): boolean {
+  const lower = model.trim().toLowerCase();
+  if (lower === "" || !lower.includes("/")) return false;
+  // Explicit aliases (e.g. @cf/cloudflare/clef-2) are rewritten to the
+  // built-in profile id; other qualified ids (acme/jev-1.14) are the actual
+  // provider model and must survive normalization.
+  return !MODEL_ALIASES.has(lower);
+}
+
+// oxlint-disable-next-line complexity -- layered resolution: built-in + models.dev + operator overrides.
 export function resolveSystemOneModelCapabilities(
   provider: string,
   model: string,
@@ -575,12 +627,29 @@ export function resolveSystemOneModelCapabilities(
   const resolvedProvider = normalizeSystemOneProvider(provider);
   const providerIdentity = normalizeProviderIdentity(provider) || resolvedProvider;
   const originalModelId = model.trim();
-  const builtIn =
+  const normalizedModel =
     builtInSystemOneModelProfile(model) ??
     fallbackProfileForProvider(resolvedProvider, originalModelId);
+  const preserveQualifiedId =
+    shouldPreserveQualifiedModelId(originalModelId) && normalizedModel.id !== originalModelId;
+  const builtIn: SystemOneModelProfile = preserveQualifiedId
+    ? {
+        ...normalizedModel,
+        id: originalModelId,
+        upstreamModelId: originalModelId,
+      }
+    : normalizedModel;
   const catalog = overrides.modelsDev ?? null;
   const dev =
-    catalog === null ? null : findModelsDevInfo(catalog, resolvedProvider, providerIdentity, model);
+    catalog === null
+      ? null
+      : findModelsDevInfo(
+          catalog,
+          resolvedProvider,
+          providerIdentity,
+          model,
+          overrides.baseUrl ?? null,
+        );
   const base: SystemOneModelProfile = {
     ...builtIn,
     provider: builtIn.provider,
@@ -623,6 +692,12 @@ export function resolveSystemOneModelCapabilities(
       dev.zeroDataRetention !== null)
       ? "models.dev"
       : "built-in";
+  const pricingSource: "built-in" | "models.dev" | "none" =
+    dev?.inputUsdPerMillion !== null && dev?.inputUsdPerMillion !== undefined
+      ? "models.dev"
+      : base.inputUsdPerMillion !== null
+        ? "built-in"
+        : "none";
   return {
     ...base,
     maxQuestionsPerCall: Math.max(1, Math.floor(maxQuestionsPerCall)),
@@ -630,6 +705,7 @@ export function resolveSystemOneModelCapabilities(
     capabilitySource: source,
     overriddenQuestionsPerCall: questionOverride !== null,
     overriddenContextWindow: contextOverride !== null,
+    pricingSource,
   };
 }
 
@@ -677,12 +753,17 @@ export function defaultModelsDevCachePath(): string {
   return join(getPrismDataDir(), SYSTEMONE_MODELS_DEV_CACHE_FILENAME);
 }
 
-interface ModelsDevCacheFile {
-  readonly fetchedAt: number;
-  readonly models: ReadonlyArray<ModelsDevModelInfo>;
+interface ModelsDevCacheModel extends ModelsDevModelInfo {
+  /** Catalog alias key (provider::model key) preserved for alias rows. */
+  readonly key: string;
 }
 
-function toJsonValue(value: ModelsDevModelInfo): JsonValue {
+interface ModelsDevCacheFile {
+  readonly fetchedAt: number;
+  readonly models: ReadonlyArray<ModelsDevCacheModel>;
+}
+
+function toJsonValue(value: ModelsDevModelInfo) {
   return {
     providerId: value.providerId,
     modelId: value.modelId,
@@ -695,6 +776,7 @@ function toJsonValue(value: ModelsDevModelInfo): JsonValue {
   };
 }
 
+// oxlint-disable-next-line complexity -- fail-open cache parse with per-field validation.
 function readCacheFile(cachePath: string): ModelsDevCacheFile | null {
   if (!existsSync(cachePath)) return null;
   try {
@@ -705,14 +787,20 @@ function readCacheFile(cachePath: string): ModelsDevCacheFile | null {
     const fetchedAt = asFiniteNumber(record.fetchedAt);
     const modelsRaw = record.models;
     if (fetchedAt === null || !Array.isArray(modelsRaw)) return null;
-    const models: ModelsDevModelInfo[] = [];
+    const models: ModelsDevCacheModel[] = [];
     for (const item of modelsRaw) {
       const node = asRecord(item);
       if (node === null) continue;
       const providerId = asString(node.providerId);
       const modelId = asString(node.modelId);
-      if (providerId === null || modelId === null) continue;
+      const key =
+        asString(node.key) ??
+        (providerId !== null && modelId !== null
+          ? `${providerId.toLowerCase()}::${modelId.toLowerCase()}`
+          : null);
+      if (providerId === null || modelId === null || key === null) continue;
       models.push({
+        key,
         providerId,
         modelId,
         contextWindowTokens: positiveOrNull(asFiniteNumber(node.contextWindowTokens)),
@@ -732,7 +820,7 @@ function readCacheFile(cachePath: string): ModelsDevCacheFile | null {
 function cacheToCatalog(cache: ModelsDevCacheFile): ModelsDevCatalog {
   const out = new Map<string, ModelsDevModelInfo>();
   for (const info of cache.models) {
-    out.set(`${info.providerId.toLowerCase()}::${info.modelId.toLowerCase()}`, info);
+    out.set(info.key, info);
   }
   return Object.fromEntries(out);
 }
@@ -743,7 +831,7 @@ function writeCacheFile(cachePath: string, cache: ModelsDevCacheFile): void {
     const tempPath = `${cachePath}.tmp`;
     const payload: JsonValue = {
       fetchedAt: cache.fetchedAt,
-      models: cache.models.map(toJsonValue),
+      models: cache.models.map((model) => ({ ...toJsonValue(model), key: model.key })),
     };
     writeFileSync(tempPath, JSON.stringify(payload), { mode: 0o600 });
     renameSync(tempPath, cachePath);
@@ -802,8 +890,9 @@ export async function loadModelsDevCapabilities(
   if (catalog === null) {
     return cached === null ? null : cacheToCatalog(cached);
   }
-  const entries: ModelsDevModelInfo[] = catalogEntries(catalog).map((entry) => ({
-    ...entry,
+  const entries: ModelsDevCacheModel[] = Object.entries(catalog).map(([key, info]) => ({
+    key,
+    ...info,
   }));
   writeCacheFile(cachePath, { fetchedAt: nowMs, models: entries });
   return catalog;

@@ -8,7 +8,7 @@
  * helper, asserting the executed ENTER's audited reasoning and the persisted
  * position's deposited basis.
  */
-import { describe, expect, it, vi, afterEach } from "vitest";
+import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
@@ -27,7 +27,14 @@ import {
   resetSystemOneGateForTest,
   resetSystemOneVerdictCacheForTest,
 } from "../engine/systemone-gate.js";
-import { makeAdapter, makeDatapiStats, makePool, makeTestLayer, asOwner } from "./helpers.js";
+import {
+  isolateSystemOneEnv,
+  makeAdapter,
+  makeDatapiStats,
+  makePool,
+  makeTestLayer,
+  asOwner,
+} from "./helpers.js";
 
 // Unique addresses per scenario: the System One verdict cache is process-wide
 // and keyed by pool address, so sharing one address would leak a prior
@@ -235,7 +242,15 @@ async function runLaunchPool(
   return { outcome, fetchSpy };
 }
 
+let restoreSystemOneEnv: (() => void) | undefined;
+
+beforeEach(() => {
+  restoreSystemOneEnv = isolateSystemOneEnv();
+});
+
 afterEach(() => {
+  restoreSystemOneEnv?.();
+  restoreSystemOneEnv = undefined;
   vi.restoreAllMocks();
   resetSystemOneGateForTest();
 });
@@ -373,7 +388,10 @@ describe("System One stress-halve program wiring", () => {
       const stats = yield* db.getSystemOneDailyStats
         ? db.getSystemOneDailyStats(0)
         : Effect.succeed({ calls: 0, estimatedSpendUsd: 0 });
-      return { verdicts, stats };
+      const reservations = yield* db.getSystemOneBudgetReservations
+        ? db.getSystemOneBudgetReservations(0)
+        : Effect.succeed([]);
+      return { verdicts, stats, reservations };
     });
     const outcome = await Effect.runPromise(
       asOwner<
@@ -386,6 +404,10 @@ describe("System One stress-halve program wiring", () => {
               readonly budgetReservedAtMs?: number | null;
             }>;
             stats: { calls: number };
+            reservations: ReadonlyArray<{
+              readonly requestId: string;
+              readonly estimatedCostUsd: number | null;
+            }>;
           },
           Error,
           never
@@ -405,6 +427,11 @@ describe("System One stress-halve program wiring", () => {
       ),
     ).toBe(true);
     expect(outcome.stats.calls).toBe(1);
+    // The full request cost is durably reserved for the same request before
+    // per-pool verdict rows exist.
+    expect(outcome.reservations).toHaveLength(1);
+    expect(outcome.reservations[0]?.requestId).toBe(requestId);
+    expect(outcome.reservations[0]?.estimatedCostUsd ?? null).not.toBeNull();
   }, 20_000);
 
   it("never halves a live (paperTrading=false) normal-lane ENTER", async () => {

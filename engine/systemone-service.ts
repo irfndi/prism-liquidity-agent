@@ -247,8 +247,9 @@ export function resolveSystemOneTarget(
   } else if (provider === "gemini-decisions") {
     if (apiKey === "") missing.push("GEMINI_API_KEY");
   } else {
-    const modelProfile = resolveSystemOneModelCapabilities(rawProvider, model);
-    const local = modelProfile.local === true || isLocalBaseUrl(baseUrl);
+    // Readiness keys off the RESOLVED endpoint, never the model profile: a
+    // local built-in model pointed at a hosted override still needs a key.
+    const local = isLocalBaseUrl(baseUrl);
     if (!local && apiKey === "") missing.push("SYSTEMONE_API_KEY");
     if (baseUrl === "") missing.push("SYSTEMONE_BASE_URL");
   }
@@ -376,7 +377,9 @@ function authHeadersFor(
 
 export function buildSystemOneEnvelope(input: {
   readonly target: ResolvedSystemOneTarget;
-  readonly caps: SystemOneModelProfile;
+  readonly caps: SystemOneModelProfile & {
+    readonly pricingSource?: "built-in" | "models.dev" | "none" | undefined;
+  };
   readonly contractPayload: JsonValue;
   readonly questionCount: number;
 }): SystemOneRequestEnvelope {
@@ -388,13 +391,15 @@ export function buildSystemOneEnvelope(input: {
   const bodyText = JSON.stringify(body);
   const estimatedInputTokens = estimateTokens(bodyText);
   const estimatedOutputTokens = input.questionCount * 16;
-  const knownFreeLocal = input.caps.local === true || isLocalBaseUrl(input.target.baseUrl);
-  const estimatedCostUsd = estimateCostUsd(
-    input.caps,
-    estimatedInputTokens,
-    estimatedOutputTokens,
-    knownFreeLocal,
-  );
+  const endpointLocal = isLocalBaseUrl(input.target.baseUrl);
+  // Local-profile pricing (a built-in `inputUsdPerMillion: 0`) is only valid
+  // when the request actually stays on-device; a hosted override must not
+  // inherit it. A models.dev price for the same model is endpoint-agnostic.
+  const pricingUsable =
+    input.caps.local !== true || endpointLocal || input.caps.pricingSource === "models.dev";
+  const estimatedCostUsd = pricingUsable
+    ? estimateCostUsd(input.caps, estimatedInputTokens, estimatedOutputTokens, endpointLocal)
+    : null;
   return { url, headers, bodyText, estimatedInputTokens, estimatedCostUsd };
 }
 
@@ -577,6 +582,18 @@ function transportSecurityFailure(url: string, headers: SystemOneHeaders): strin
   return "insecure_url";
 }
 
+/**
+ * Doctor/diagnostic seam: the same transport URL check the request path uses,
+ * evaluated against the resolved target and its auth headers. Returns null
+ * when the endpoint is acceptable.
+ */
+export function systemOneTransportSecurityIssue(target: ResolvedSystemOneTarget): string | null {
+  const caps = resolveSystemOneModelCapabilities(target.providerIdentity, target.model, {
+    baseUrl: target.baseUrl,
+  });
+  return transportSecurityFailure(buildRequestUrl(target, caps), authHeadersFor(target, caps));
+}
+
 async function executeTransport(input: ExecuteTransportInput): Promise<ExecuteTransportOutcome> {
   const securityFailure = transportSecurityFailure(input.envelope.url, input.envelope.headers);
   if (securityFailure !== null) {
@@ -618,11 +635,49 @@ async function executeTransport(input: ExecuteTransportInput): Promise<ExecuteTr
   }
 }
 
+export interface SystemOneBudgetReservationNotice {
+  readonly requestId: string;
+  readonly reservedAtMs: number;
+  readonly estimatedCostUsd: number | null;
+}
+
 export interface SystemOneConsultOptions {
   readonly fetchImpl?: FetchLike | undefined;
   readonly modelsDevCatalog?: ModelsDevCatalog | null | undefined;
   readonly modelsDevFetchImpl?: FetchLike | undefined;
   readonly nowMs?: number | undefined;
+  /**
+   * Durable budget-reservation sink, awaited before the paid provider call.
+   * A crash/verdict-write failure after this point still restores spent
+   * budget on the next start. Fail-open (trading never blocks on the ledger).
+   */
+  readonly reserveBudget?:
+    | ((notice: SystemOneBudgetReservationNotice) => void | Promise<void>)
+    | undefined;
+  /** Drop a reservation proven never to have reached the provider. */
+  readonly releaseBudgetReservation?: ((requestId: string) => void | Promise<void>) | undefined;
+}
+
+async function recordBudgetReservation(
+  options: SystemOneConsultOptions,
+  notice: SystemOneBudgetReservationNotice,
+): Promise<void> {
+  try {
+    await options.reserveBudget?.(notice);
+  } catch {
+    // Durable metering is best-effort; the in-memory gate still counts it.
+  }
+}
+
+async function discardBudgetReservation(
+  options: SystemOneConsultOptions,
+  requestId: string,
+): Promise<void> {
+  try {
+    await options.releaseBudgetReservation?.(requestId);
+  } catch {
+    // Fail-open; the in-memory release below is authoritative this process.
+  }
 }
 
 export interface SystemOneBatchOutcome {
@@ -670,6 +725,7 @@ async function resolveCapabilitiesForConsult(
       "SYSTEMONE_MAX_CONTEXT_TOKENS",
     ),
     modelsDev: catalog,
+    baseUrl: target.baseUrl,
   };
   const caps = resolveSystemOneModelCapabilities(target.providerIdentity, target.model, overrides);
   return { caps, timeoutMs: target.timeoutMs };
@@ -777,6 +833,11 @@ export async function consultSystemOneJudgments(
   const budget = tryConsumeCallBudget(config, nowMs, envelope.estimatedCostUsd);
   if (!budget.allowed) return budgetBlockedJudgments();
   const requestId = randomUUID();
+  await recordBudgetReservation(options, {
+    requestId,
+    reservedAtMs: nowMs,
+    estimatedCostUsd: budget.reservedCostUsd,
+  });
   const outcome = await executeTransport({
     envelope,
     fetchImpl: fetchImplFor(options),
@@ -784,6 +845,7 @@ export async function consultSystemOneJudgments(
   });
   if (!outcome.providerAttempted) {
     releaseSystemOneBudgetReservation({ nowMs, estimatedCostUsd: budget.reservedCostUsd });
+    await discardBudgetReservation(options, requestId);
     return disabledJudgments(outcome.failure ?? "rate_limited");
   }
   if (outcome.failure !== null || outcome.answers === null) {
@@ -1010,6 +1072,11 @@ export async function consultSystemOneBatch(
       continue;
     }
     const requestId = randomUUID();
+    await recordBudgetReservation(options, {
+      requestId,
+      reservedAtMs: dispatchAtMs,
+      estimatedCostUsd: budget.reservedCostUsd ?? envelope.estimatedCostUsd,
+    });
     const outcome = await executeTransport({
       envelope,
       fetchImpl: fetchImplFor(options),
@@ -1020,6 +1087,7 @@ export async function consultSystemOneBatch(
         nowMs: dispatchAtMs,
         estimatedCostUsd: budget.reservedCostUsd,
       });
+      await discardBudgetReservation(options, requestId);
       const refused = disabledJudgments(outcome.failure ?? "rate_limited");
       for (const poolIndex of chunk.poolIndices) results[poolIndex] = refused;
       continue;

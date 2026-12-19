@@ -49,7 +49,10 @@ import {
   defaultSystemOneModelForProvider,
   normalizeSystemOneProvider,
 } from "../engine/systemone-models.js";
-import { resolveSystemOneTarget } from "../engine/systemone-service.js";
+import {
+  resolveSystemOneTarget,
+  systemOneTransportSecurityIssue,
+} from "../engine/systemone-service.js";
 import type { JsonValue } from "../engine/services.js";
 import { Effect } from "effect";
 import bs58 from "bs58";
@@ -869,6 +872,15 @@ export function checkSystemOne(
       "system-one",
       "warn",
       `SYSTEMONE_ENABLED=true but ${missing.join(", ")} missing in .env — shadow consults are skipped (fail-open); add them to .env`,
+    );
+  }
+  // Same transport check the request path applies before any provider call:
+  // HTTPS everywhere, cleartext HTTP only for keyless loopback inference.
+  if (systemOneTransportSecurityIssue(target) !== null) {
+    return check(
+      "system-one",
+      "warn",
+      `SYSTEMONE_BASE_URL=${baseUrl === "" ? "(provider default)" : baseUrl} fails the transport check — use HTTPS (cleartext HTTP is allowed only for keyless localhost/Ollama); consults are skipped (fail-open)`,
     );
   }
   const stressHalveEnabled =

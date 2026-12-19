@@ -169,13 +169,11 @@ export function restoreSystemOneBreakerState(
   state: SystemOneBreakerState,
   nowMs = Date.now(),
 ): void {
-  if (state.cooldownUntil > nowMs) {
-    breakerCooldownUntil = state.cooldownUntil;
-    breakerFailures = Math.max(0, Math.floor(state.failures));
-    return;
-  }
-  breakerCooldownUntil = 0;
-  breakerFailures = 0;
+  // Cooldown expiry only permits the next attempt; it does not clear the
+  // failure streak. Restoring the streak keeps post-restart escalation on the
+  // same tier the pre-restart process would have used.
+  breakerCooldownUntil = state.cooldownUntil > nowMs ? state.cooldownUntil : 0;
+  breakerFailures = Math.max(0, Math.floor(state.failures));
 }
 
 /** Persisted-status helper: null when no persisted state exists (unknown). */
@@ -298,6 +296,8 @@ export interface SystemOneBudgetRecord {
   readonly fromCache: boolean;
   readonly providerAttempted?: boolean | undefined;
   readonly estimatedCostUsd?: number | null | undefined;
+  /** True for a durable pre-dispatch reservation row (full request cost). */
+  readonly budgetReservation?: boolean | undefined;
 }
 
 function billableAttemptTimestamp(record: SystemOneBudgetRecord, nowMs: number): number | null {
@@ -310,6 +310,7 @@ function billableAttemptTimestamp(record: SystemOneBudgetRecord, nowMs: number):
   return Number.isFinite(effective) && effective <= nowMs ? effective : null;
 }
 
+// oxlint-disable-next-line complexity -- reservation/verdict dedupe for calls and spend.
 export function hydrateSystemOneBudgetFromRecords(
   records: ReadonlyArray<SystemOneBudgetRecord>,
   nowMs = Date.now(),
@@ -321,6 +322,18 @@ export function hydrateSystemOneBudgetFromRecords(
     const at = billableAttemptTimestamp(record, nowMs);
     if (at === null) continue;
     billable.push({ record, at });
+  }
+  const reservedRequestIds = new Set<string>();
+  for (const entry of billable) {
+    const requestId = entry.record.requestId;
+    if (
+      entry.record.budgetReservation === true &&
+      requestId !== null &&
+      requestId !== undefined &&
+      requestId !== ""
+    ) {
+      reservedRequestIds.add(requestId);
+    }
   }
   const seenRequestIds = new Set<string>();
   const callTimes: number[] = [];
@@ -336,6 +349,20 @@ export function hydrateSystemOneBudgetFromRecords(
   spendDay = utcDay(nowMs);
   spendTodayUsd = billable.reduce((sum, entry) => {
     if (entry.at < dayStart) return sum;
+    const requestId = entry.record.requestId;
+    // A durable reservation carries the FULL request cost. When present,
+    // per-pool verdict rows for that request must not add their shares on
+    // top of it (double count); without a reservation they remain the only
+    // cost record and still sum exactly to the batch estimate.
+    if (
+      requestId !== null &&
+      requestId !== undefined &&
+      requestId !== "" &&
+      reservedRequestIds.has(requestId) &&
+      entry.record.budgetReservation !== true
+    ) {
+      return sum;
+    }
     return sum + (finiteNonNegativeNumber(entry.record.estimatedCostUsd) ?? 0);
   }, 0);
 }
@@ -394,10 +421,18 @@ function claimSystemOneSlot() {
 /** The single choke point for every System One request in the process.
  *  Injected fakes (tests, offline replay) bypass pacing/breaker via the
  *  service, but budget checks still run there. */
+function throwIfAbortedSignal(signal: AbortSignal | null | undefined): void {
+  if (signal?.aborted !== true) return;
+  const error = new Error("System One request aborted");
+  error.name = "AbortError";
+  throw error;
+}
+
 export async function systemOneFetch(
   input: string | URL | Request,
   init?: RequestInit,
 ): Promise<Response> {
+  throwIfAbortedSignal(init?.signal);
   if (Date.now() < breakerCooldownUntil) {
     throw new SystemOneLocalRefusalError();
   }
@@ -415,6 +450,8 @@ export async function systemOneFetch(
       };
       signal?.addEventListener("abort", onAbort, { once: true });
     });
+    // The caller gave up while we were pacing: never reach the provider.
+    throwIfAbortedSignal(init?.signal);
     if (Date.now() < breakerCooldownUntil) {
       throw new SystemOneLocalRefusalError();
     }

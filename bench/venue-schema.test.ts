@@ -59,12 +59,12 @@ function expectVenueColumns(db: Database): void {
 }
 
 describe("venue-neutral position/pool schema (migration v42)", () => {
-  it("fresh database has the v42 columns and records migrations through 47", () => {
+  it("fresh database has the v42 columns and records migrations through 48", () => {
     const db = createDatabase(":memory:");
     try {
       expectVenueColumns(db);
       expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 47,
+        version: 48,
       });
       expect(db.query("SELECT name FROM _migrations WHERE version = 42").get()).toEqual({
         name: "venue_neutral_position_pool_schema",
@@ -102,7 +102,7 @@ describe("venue-neutral position/pool schema (migration v42)", () => {
       try {
         expectVenueColumns(db);
         expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-          version: 47,
+          version: 48,
         });
         expect(
           db.query("SELECT venue FROM positions WHERE position_id = 'legacy-position'").get(),
@@ -121,7 +121,7 @@ describe("venue-neutral position/pool schema (migration v42)", () => {
       const reopened = createDatabase(dbPath);
       try {
         expect(reopened.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-          version: 47,
+          version: 48,
         });
         expect(
           reopened.query("SELECT venue FROM positions WHERE position_id = 'legacy-position'").get(),

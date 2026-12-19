@@ -47,7 +47,7 @@ import {
   type SystemOneReport,
   type SystemOneReportVerdictRow,
 } from "../engine/systemone-report.js";
-import { makeBinArray, makePool, makePosition } from "./helpers.js";
+import { isolateSystemOneEnv, makeBinArray, makePool, makePosition } from "./helpers.js";
 import type { FetchLike } from "../engine/token-risk-service.js";
 
 const CLI = join(fileURLToPath(new URL("..", import.meta.url)), "cli", "index.ts");
@@ -155,13 +155,18 @@ function okResponse(answers: Record<string, JsonValue>): Response {
   });
 }
 
+let restoreSystemOneEnv: (() => void) | undefined;
+
 beforeEach(() => {
+  restoreSystemOneEnv = isolateSystemOneEnv();
   resetSystemOneGateForTest();
   resetSystemOneVerdictCacheForTest();
   resetSystemOneBudgetForTest();
 });
 
 afterEach(() => {
+  restoreSystemOneEnv?.();
+  restoreSystemOneEnv = undefined;
   resetSystemOneGateForTest();
   resetSystemOneVerdictCacheForTest();
   resetSystemOneBudgetForTest();
@@ -306,6 +311,40 @@ describe("models.dev capability + limit guardrails", () => {
     expect(envelope.estimatedCostUsd).toBeCloseTo(expected, 12);
   });
 
+  it("binds catalog pricing to the resolved compat endpoint", () => {
+    // SAFETY: JSON.parse yields a JSON value graph by definition.
+    const catalog = parseModelsDevCatalog(
+      JSON.parse(
+        JSON.stringify({
+          openrouter: {
+            id: "openrouter",
+            models: {
+              "jev-1.14": {
+                id: "jev-1.14",
+                limit: { context: 10_000 },
+                cost: { input: 9, output: 9 },
+              },
+            },
+          },
+        }),
+      ) as JsonValue,
+    );
+    const custom = resolveSystemOneModelCapabilities("systemone-compat", "jev-1.14", {
+      modelsDev: catalog,
+      baseUrl: "https://custom.example/v1/systemone",
+    });
+    // Unknown custom endpoint identity: never borrow OpenRouter pricing.
+    expect(custom.inputUsdPerMillion).toBe(0.042);
+    expect(custom.contextWindowTokens).toBe(262_144);
+
+    const explicit = resolveSystemOneModelCapabilities("systemone-compat", "jev-1.14", {
+      modelsDev: catalog,
+      baseUrl: "https://openrouter.ai/api/v1/chat/completions",
+    });
+    expect(explicit.inputUsdPerMillion).toBe(9);
+    expect(explicit.contextWindowTokens).toBe(10_000);
+  });
+
   it("lazy-fetches models.dev with a 24h disk cache and fail-open behavior", async () => {
     const dir = mkdtempSync(join(tmpdir(), "prism-models-dev-"));
     const cachePath = join(dir, "models-dev-cache.json");
@@ -318,6 +357,12 @@ describe("models.dev capability + limit guardrails", () => {
             limit: { context: 200_000 },
             cost: { input: 0.12, cache_read: 0.012 },
             zdr: true,
+          },
+          // Catalog alias: the public name differs from the row's model id.
+          stable: {
+            id: "release-1",
+            limit: { context: 1_234 },
+            cost: { input: 0.5 },
           },
         },
       },
@@ -359,6 +404,13 @@ describe("models.dev capability + limit guardrails", () => {
       });
       expect(second).not.toBeNull();
       expect(offlineCalls).toBe(0);
+      // Alias index survives the disk-cache round trip: the public `stable`
+      // name still resolves to its row (`release-1`) after a warm read.
+      expect(
+        resolveSystemOneModelCapabilities("openai", "stable", {
+          modelsDev: second,
+        }).contextWindowTokens,
+      ).toBe(1_234);
 
       const expired = await loadModelsDevCapabilities({
         cachePath,
@@ -604,6 +656,13 @@ describe("multi-provider adapters + strict validation", () => {
     const caps = resolveSystemOneModelCapabilities("systemone-compat", "acme/custom-decision");
     expect(caps.id).toBe("acme/custom-decision");
     expect(caps.upstreamModelId).toBe("acme/custom-decision");
+
+    // A qualified id whose suffix matches a built-in keeps the configured id
+    // (caps from the built-in profile) instead of silently rewriting it.
+    const qualifiedBuiltIn = resolveSystemOneModelCapabilities("systemone-compat", "acme/jev-1.14");
+    expect(qualifiedBuiltIn.id).toBe("acme/jev-1.14");
+    expect(qualifiedBuiltIn.upstreamModelId).toBe("acme/jev-1.14");
+    expect(qualifiedBuiltIn.inputUsdPerMillion).toBe(0.042);
     let seenModel = "";
     const fetchImpl: FetchLike = async (_input, init) => {
       // SAFETY: service serializes a JSON string body.
@@ -1549,9 +1608,22 @@ describe("SQLite persistence + prism systemone report E2E", () => {
         const dbService = yield* DbService;
         const saveVerdict = dbService.saveSystemOneVerdict;
         const prune = dbService.pruneSystemOneVerdicts;
-        if (saveVerdict === undefined || prune === undefined) {
-          throw new Error("System One prune method missing");
+        const saveReservation = dbService.saveSystemOneBudgetReservation;
+        const listReservations = dbService.getSystemOneBudgetReservations;
+        if (
+          saveVerdict === undefined ||
+          prune === undefined ||
+          saveReservation === undefined ||
+          listReservations === undefined
+        ) {
+          throw new Error("System One prune/reservation method missing");
         }
+        yield* saveReservation({
+          requestId: "old-reservation",
+          reservedAtMs: now - 120 * 86_400_000,
+          estimatedCostUsd: 0.01,
+          loggedAt: now - 120 * 86_400_000,
+        });
         yield* saveVerdict({
           timestamp: now - 120 * 86_400_000,
           cycleId: "old-cycle",
@@ -1572,10 +1644,57 @@ describe("SQLite persistence + prism systemone report E2E", () => {
           threshold: null,
           providerAttempted: true,
         });
-        return yield* prune(now - 90 * 86_400_000, 2);
+        const pruned = yield* prune(now - 90 * 86_400_000, 2);
+        const reservations = yield* listReservations(0);
+        return { pruned, reservations };
       });
       const pruned = await Effect.runPromise(pruneEffect.pipe(Effect.provide(DbLive(dbPath))));
-      expect(pruned).toBe(1);
+      expect(pruned.pruned).toBe(1);
+      expect(pruned.reservations).toHaveLength(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("systemone budget reservation persistence", () => {
+  it("stores one durable row per request, lists it, and drops proven refusals", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-systemone-reservations-"));
+    const dbPath = join(dir, "prism.db");
+    const db = createDatabase(dbPath);
+    db.close();
+    try {
+      const effect = Effect.gen(function* () {
+        const dbService = yield* DbService;
+        const save = dbService.saveSystemOneBudgetReservation;
+        const list = dbService.getSystemOneBudgetReservations;
+        const drop = dbService.deleteSystemOneBudgetReservation;
+        if (save === undefined || list === undefined || drop === undefined) {
+          throw new Error("System One reservation methods missing from DbApi");
+        }
+        yield* save({
+          requestId: "req-1",
+          reservedAtMs: 1_000,
+          estimatedCostUsd: 0.02,
+          loggedAt: 1_100,
+        });
+        // Idempotent on the request id (a retried write keeps the original).
+        yield* save({
+          requestId: "req-1",
+          reservedAtMs: 2_000,
+          estimatedCostUsd: 0.09,
+          loggedAt: 2_100,
+        });
+        const rows = yield* list(0);
+        yield* drop("req-1");
+        const afterDrop = yield* list(0);
+        return { rows, afterDrop };
+      });
+      const result = await Effect.runPromise(effect.pipe(Effect.provide(DbLive(dbPath))));
+      expect(result.rows).toHaveLength(1);
+      expect(result.rows[0]?.reservedAtMs).toBe(1_000);
+      expect(result.rows[0]?.estimatedCostUsd).toBeCloseTo(0.02, 10);
+      expect(result.afterDrop).toHaveLength(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

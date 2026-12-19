@@ -870,3 +870,13 @@ export interface SystemOneVerdictInput {
 export interface SystemOneVerdictRecord extends SystemOneVerdictInput {
   readonly id: number;
 }
+
+/** Durable pre-dispatch budget reservation (one row per paid provider call). */
+export interface SystemOneBudgetReservationInput {
+  readonly requestId: string;
+  readonly reservedAtMs: number;
+  readonly estimatedCostUsd: number | null;
+  readonly loggedAt: number;
+}
+
+export interface SystemOneBudgetReservationRecord extends SystemOneBudgetReservationInput {}

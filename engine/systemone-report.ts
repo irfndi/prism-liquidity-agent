@@ -28,6 +28,8 @@ export interface SystemOneObservedEventLabels {
 export interface SystemOneReportVerdictRow {
   readonly id: number;
   readonly timestamp: number;
+  /** Budget-reservation timestamp charged before transport (falls back to timestamp). */
+  readonly budgetReservedAtMs?: number | null | undefined;
   readonly poolAddress: string;
   readonly positionId: string | null;
   readonly provider: string;
@@ -407,7 +409,7 @@ export function buildSystemOneReport(
   const estimatedSpendUsd = billableRows.reduce((sum, row) => sum + rowCostUsd(row), 0);
   const dayStart = Math.floor(options.nowMs / 86_400_000) * 86_400_000;
   const spendTodayUsd = billableRows
-    .filter((row) => row.timestamp >= dayStart)
+    .filter((row) => (row.budgetReservedAtMs ?? row.timestamp) >= dayStart)
     .reduce((sum, row) => sum + rowCostUsd(row), 0);
   const closed = collectClosedSamples(rows);
   const calibrationSamples = collectCalibrationSamples(rows);
@@ -548,6 +550,7 @@ export function buildSystemOneReport(
 interface DbReportRow {
   readonly id: number;
   readonly timestamp: number;
+  readonly budget_reserved_at_ms: number | null;
   readonly pool_address: string;
   readonly position_id: string | null;
   readonly ladder_pair_id: string | null;
@@ -709,6 +712,7 @@ function mapReportRow(
   return {
     id: Number(row.id),
     timestamp: Number(row.timestamp),
+    budgetReservedAtMs: toNumberOrNull(row.budget_reserved_at_ms),
     poolAddress: String(row.pool_address),
     positionId: row.position_id === null ? null : String(row.position_id),
     provider: String(row.provider),
@@ -752,7 +756,8 @@ export function readSystemOneReportRows(
     // SAFETY: the SELECT below projects exactly the DbReportRow columns.
     const rows = db
       .query(
-        `SELECT v.id, v.timestamp, v.pool_address, v.position_id, v.ladder_pair_id,
+        `SELECT v.id, v.timestamp, v.budget_reserved_at_ms,
+                v.pool_address, v.position_id, v.ladder_pair_id,
                 v.provider, v.model,
                 v.contract_version, v.from_cache, v.provider_attempted, v.failure,
                 v.estimated_cost_usd, v.judgments_json, v.stress_score, v.threshold,

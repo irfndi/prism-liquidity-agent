@@ -2236,6 +2236,30 @@ export function validatedNumber(name: string, min: number, fallback: number, max
   );
 }
 
+/** Non-negative amount where `0` is a meaningful "unlimited" opt-in. A
+ *  negative value is invalid and keeps the finite default instead of
+ *  clamping to 0 (which would silently disable the cap). */
+function validatedNonNegativeOrFallback(name: string, fallback: number, max: number) {
+  registerConfigDefault(name, String(fallback));
+  return Config.String(name).pipe(
+    Effect.map((raw) => {
+      const trimmed = raw.trim();
+      if (trimmed === "") return fallback;
+      const n = Number(trimmed);
+      if (!Number.isFinite(n) || n < 0) {
+        recordConfigWarning(name, raw, String(fallback));
+        return fallback;
+      }
+      if (n > max) {
+        recordConfigWarning(name, raw, String(max));
+        return max;
+      }
+      return n;
+    }),
+    Effect.orElseSucceed(() => fallback),
+  );
+}
+
 export function validatedBoolean(name: string, fallback: boolean) {
   registerConfigDefault(name, String(fallback));
   return Config.String(name).pipe(
@@ -2613,9 +2637,8 @@ function loadSystemOneSettings(paperTrading: boolean): Effect.Effect<SystemOneSe
       120,
       10_000,
     );
-    const systemOneDailyBudgetUsd = yield* validatedNumber(
+    const systemOneDailyBudgetUsd = yield* validatedNonNegativeOrFallback(
       "SYSTEMONE_DAILY_BUDGET_USD",
-      0,
       SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
       1_000,
     );
@@ -2623,24 +2646,6 @@ function loadSystemOneSettings(paperTrading: boolean): Effect.Effect<SystemOneSe
     const trimmedToken = cloudflareApiToken.trim();
     const trimmedApiKey = systemOneApiKey.trim();
     const trimmedGeminiKey = geminiApiKey.trim();
-    if (systemOneEnabled) {
-      const missing = systemOneMissingCredentials(
-        systemOneProvider,
-        systemOneModel,
-        systemOneBaseUrl.trim(),
-        trimmedAccountId,
-        trimmedToken,
-        trimmedApiKey,
-        trimmedGeminiKey,
-      );
-      if (missing.length > 0) {
-        recordConfigWarning(
-          "SYSTEMONE_ENABLED",
-          "true",
-          `skipped (missing credentials: ${missing.join(", ")})`,
-        );
-      }
-    }
     if (systemOneStressHalveEnabled && !paperTrading) {
       recordConfigWarning(
         "SYSTEMONE_STRESS_HALVE_ENABLED",
@@ -2737,6 +2742,7 @@ function assertHedgeShadowPaperOnly(
   );
 }
 
+// oxlint-disable-next-line complexity -- one branch per config key; splitting hides the layered precedence.
 const loadConfig = Effect.gen(function* () {
   const isTest = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 
@@ -4972,7 +4978,28 @@ const loadConfig = Effect.gen(function* () {
   // table for keys whose env var is UNSET. Fail-open: a missing/unreadable DB
   // leaves the env/defaults untouched. Skipped entirely in test mode so the
   // suite stays deterministic and DB-free. See engine/db-config.ts.
-  return applyDbOverridesIfPresent(cfg, isTest);
+  const resolved = applyDbOverridesIfPresent(cfg, isTest);
+  // Credentials are checked against the EFFECTIVE target (after the sidecar),
+  // so a DB-selected provider is neither falsely warned nor skipped.
+  if (resolved.systemOneEnabled) {
+    const missing = systemOneMissingCredentials(
+      resolved.systemOneProvider ?? "cloudflare-workers-ai",
+      resolved.systemOneModel ?? "",
+      (resolved.systemOneBaseUrl ?? "").trim(),
+      (resolved.cloudflareAccountId ?? "").trim(),
+      (resolved.cloudflareApiToken ?? "").trim(),
+      (resolved.systemOneApiKey ?? "").trim(),
+      (resolved.geminiApiKey ?? "").trim(),
+    );
+    if (missing.length > 0) {
+      recordConfigWarning(
+        "SYSTEMONE_ENABLED",
+        "true",
+        `skipped (missing credentials: ${missing.join(", ")})`,
+      );
+    }
+  }
+  return resolved;
 });
 
 // v4's default ConfigProvider snapshots process.env once per process; snapshot
