@@ -16592,6 +16592,7 @@ export const program = Effect.gen(function* () {
       function refreshPositionValue(
         pos: PositionRecord,
         pool: PoolState,
+        markInputsFresh: boolean,
       ): Effect.Effect<void, never> {
         return Effect.gen(function* () {
           const realMark =
@@ -16634,8 +16635,14 @@ export const program = Effect.gen(function* () {
           pos.currentValueUsd = estimatedValue;
           // Provenance for P&L-gated exits: a live fallback (HODL/deposit) is
           // NOT a valuation of what a close would withdraw, while paper's
-          // fallback is exactly the mark its settlement books.
-          pos.valueMarkKnown = realMark !== null || pos.positionPubKey == null;
+          // fallback is exactly the mark its settlement books. The paper mark
+          // is priced from `pool.currentPrice`, so it is only a CURRENT
+          // valuation when `markInputsFresh` holds — a mark computed from a
+          // cached/snapshot pool is stale and must not vote (the loss cap and
+          // trailing stop would otherwise close on an old print after the
+          // market recovered). A live mark read fresh from chain stays
+          // authoritative either way.
+          pos.valueMarkKnown = realMark !== null || (pos.positionPubKey == null && markInputsFresh);
           // Peak tracks the trailing-stop EQUITY stock (mark + banked fees
           // net of recompounded), not the fee-blind principal mark — see
           // trailingEquityUsd. Legacy mark-only peaks are ≤ equity peaks, so
@@ -17024,7 +17031,7 @@ export const program = Effect.gen(function* () {
           if (poolState === null) return;
           for (const pos of held) {
             yield* trackPositionRange(pos, poolState).pipe(Effect.catch(() => Effect.void));
-            yield* refreshPositionValue(pos, poolState).pipe(Effect.catch(() => Effect.void));
+            yield* refreshPositionValue(pos, poolState, true).pipe(Effect.catch(() => Effect.void));
           }
         });
       }
@@ -18987,7 +18994,7 @@ export const program = Effect.gen(function* () {
       // getPositionValueUsd is optional in the service contract (test mocks)
       // and never fails — null falls through to the price-anchored mark.
       for (const pos of poolPositions) {
-        yield* refreshPositionValue(pos, pool);
+        yield* refreshPositionValue(pos, pool, poolStateFresh);
       }
       // Derive this cycle's stale set from the tracker (live mode only —
       // paper marks are local, so the guard is a no-op in paper trading).

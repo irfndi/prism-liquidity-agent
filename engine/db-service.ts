@@ -74,9 +74,10 @@ export interface PositionRecord {
   /**
    * Runtime-only provenance for currentValueUsd, stamped by the per-cycle
    * value refresh: true when the mark values the holdings a close would
-   * withdraw (the live on-chain position value, or the paper CLMM/settlement
-   * mark). False for a live fallback (HODL/deposit) — P&L-gated rules must
-   * treat that as unknown. Not persisted.
+   * withdraw at CURRENT market inputs (a fresh on-chain position value, or a
+   * paper CLMM/settlement mark priced from a fresh pool state). False for a
+   * live fallback (HODL/deposit) or a paper mark priced from a cached pool
+   * state — P&L-gated rules must treat that as unknown. Not persisted.
    */
   valueMarkKnown?: boolean;
   /**

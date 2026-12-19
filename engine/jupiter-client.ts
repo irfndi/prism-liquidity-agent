@@ -8,11 +8,14 @@
 // capital-locked the wallet. This gate:
 //   1. paces ALL Jupiter traffic to a safe sustained rate (slot
 //      reservation, same pattern as the GeckoTerminal 2.1s pacing), and
-//   2. opens a process-wide escalating cooldown on 429, honoring the
-//      documented x-ratelimit-reset backoff target (no Retry-After header
-//      exists). While the cooldown is open every Jupiter request fails fast
-//      with a synthetic 429 — zero network traffic, so a ban can never be
-//      refreshed by retry loops.
+//   2. opens an escalating 429 cooldown PER LANE (advisory / execution),
+//      honoring the documented x-ratelimit-reset backoff target (no
+//      Retry-After header exists). While a lane's cooldown is open, that
+//      lane's requests fail fast with a synthetic 429 — zero network
+//      traffic, so a ban can never be refreshed by retry loops. The slot
+//      schedule is shared (one bucket), so the two lanes cannot double the
+//      aggregate send rate, while an advisory 429 never suppresses urgent
+//      execution (settlement sells, entry-prep swaps).
 
 // 0.4 RPS sustained — comfortably under the 0.5 RPS keyless refill rate.
 // Keyed and keyless BOTH pace at this safe rate: field evidence 2026-09 shows
@@ -100,12 +103,6 @@ function syntheticRateLimitedResponse(): Response {
   });
 }
 
-/**
- * The single choke point for every api.jup.ag request in the process.
- * Replace `fetch(url, init)` with `jupiterFetch(url, init)` at Jupiter call
- * sites so pacing and the 429 breaker apply process-wide (the bucket is
- * shared across endpoints — per-site throttles would not protect it).
- */
 /** Clamp the x-ratelimit-reset backoff target so a malformed or far-future
  *  stamp can never wedge the breaker (no self-heal) for hours or days. */
 function clampedResetMs(resetHeader: string | null): number {
