@@ -3,7 +3,6 @@ import type { EntryStrategyType } from "../types.js";
 import { recordConfigWarning } from "./warnings.js";
 
 const logger = createLogger("ConfigService");
-let warnedPluralRpcFallback = false;
 
 /**
  * Pure config parsing: booleans, RPC URL pools, comma-separated lists,
@@ -113,18 +112,8 @@ export function keylessPublicRpcOverride(rawUrl: string): string | null {
   return maskHeliusUrl(rawUrl.trim());
 }
 
-export function resolveConfiguredRpcFallbackInput(singular: string, plural: string): string {
-  if (plural.trim() !== "" && !warnedPluralRpcFallback) {
-    warnedPluralRpcFallback = true;
-    logger.warn(
-      "SOLANA_RPC_FALLBACK_URLS is deprecated — use SOLANA_RPC_FALLBACK_URL (both are merged)",
-    );
-  }
-  return mergeConfiguredRpcLists(singular, plural);
-}
-
 /**
- * Resolve the RPC fallback URL. An explicit `SOLANA_RPC_FALLBACK_URL(S)` always
+ * Resolve the RPC fallback URL. An explicit `SOLANA_RPC_FALLBACK_URL` always
  * wins. Otherwise ONLY a keyless public primary gets independent free
  * capacity: PublicNode and Pocket Network for a Solana Labs public primary,
  * otherwise the other two free providers. Paid/keyed/custom primaries get NO
@@ -186,17 +175,6 @@ export function resolveTxHistoryRpcFallbackUrl(
   if (configuredFallback.trim() !== "") return configuredFallback;
   if (configuredPrimary.trim() !== "") return "";
   return adapterFallback;
-}
-
-function mergeConfiguredRpcLists(...values: readonly string[]): string {
-  const legs: string[] = [];
-  for (const value of values) {
-    for (const part of value.split(",")) {
-      const trimmed = part.trim();
-      if (trimmed !== "") legs.push(trimmed);
-    }
-  }
-  return legs.join(",");
 }
 
 /**
