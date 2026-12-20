@@ -20,6 +20,9 @@ export interface PendingEnterContext {
   readonly signature: string | null;
   readonly depositedUsd: number;
   readonly positionMode: string | null;
+  /** Runner-lane provenance captured at dispatch (NOT derived from the dip
+   *  offset at reconcile): true only for an actual launch/runner entry. */
+  readonly launchRunner: boolean | null;
   readonly entryPriceUsd: number | null;
   readonly entryDipOffsetBins: number | null;
   readonly entrySolPriceUsd: number | null;
@@ -48,6 +51,9 @@ const PendingEnterContextSchema = z.object({
   signature: z.string().nullable(),
   depositedUsd: z.number().finite().nonnegative(),
   positionMode: z.string().nullable(),
+  // Rows written before runner provenance was captured default to null
+  // (not a runner) rather than discarding the whole basis on parse.
+  launchRunner: z.boolean().nullable().default(null),
   entryPriceUsd: z.number().finite().nullable(),
   entryDipOffsetBins: z.number().finite().nullable(),
   entrySolPriceUsd: z.number().finite().nullable(),

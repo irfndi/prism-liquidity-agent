@@ -4,8 +4,11 @@
 import { describe, it, expect } from "vitest";
 import {
   applyMintAuthorityRunnerCap,
+  isLaunchRunnerPosition,
   launchPositionExit,
   launchEntrySizeUsd,
+  scaleInBandLeg,
+  scaleInTopUpLegUsd,
   scaleInTopUpUsd,
   shouldScaleInRunner,
   shouldScaleInWinner,
@@ -349,5 +352,45 @@ describe("scaleInTopUpUsd", () => {
     expect(
       scaleInTopUpUsd({ walletUsd: -50, sizePct: 0.25, poolCapUsd: 100, maxTopUpUsd: 100 }),
     ).toBe(0);
+  });
+});
+
+describe("scale-in band leg (SDK depositOnlyY/depositOnlyX, favorX=false)", () => {
+  it("funds a wholly below-market dip band in Y only (upper == active included)", () => {
+    expect(scaleInBandLeg({ activeBinId: 5000, newLowerBinId: 4867, newUpperBinId: 4877 })).toBe(
+      "y",
+    );
+    expect(scaleInBandLeg({ activeBinId: 5000, newLowerBinId: 4990, newUpperBinId: 5000 })).toBe(
+      "y",
+    );
+    expect(scaleInTopUpLegUsd("y", 100)).toEqual({ xUsd: 0, yUsd: 100 });
+  });
+
+  it("funds a wholly above-market band in X only", () => {
+    expect(scaleInBandLeg({ activeBinId: 5000, newLowerBinId: 5001, newUpperBinId: 5010 })).toBe(
+      "x",
+    );
+    expect(scaleInTopUpLegUsd("x", 100)).toEqual({ xUsd: 100, yUsd: 0 });
+  });
+
+  it("splits a centered (winner) band evenly across both legs", () => {
+    expect(scaleInBandLeg({ activeBinId: 5000, newLowerBinId: 4999, newUpperBinId: 5001 })).toBe(
+      "both",
+    );
+    // Lower edge exactly at the active bin is still two-sided (favorX=false).
+    expect(scaleInBandLeg({ activeBinId: 5000, newLowerBinId: 5000, newUpperBinId: 5001 })).toBe(
+      "both",
+    );
+    expect(scaleInTopUpLegUsd("both", 100)).toEqual({ xUsd: 50, yUsd: 50 });
+  });
+});
+
+describe("isLaunchRunnerPosition (proper runner identity)", () => {
+  it("requires flag AND launch mode — a dip-entry flag alone is not provenance", () => {
+    expect(isLaunchRunnerPosition({ launchRunner: true, positionMode: "launch" })).toBe(true);
+    expect(isLaunchRunnerPosition({ launchRunner: true, positionMode: null })).toBe(false);
+    expect(isLaunchRunnerPosition({ launchRunner: true, positionMode: "normal" })).toBe(false);
+    expect(isLaunchRunnerPosition({ launchRunner: null, positionMode: "launch" })).toBe(false);
+    expect(isLaunchRunnerPosition({})).toBe(false);
   });
 });

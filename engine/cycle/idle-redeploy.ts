@@ -804,6 +804,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
           entryStrategySpec,
           entryDipOffsetBins: geometry.dipOffsetBins,
           entrySingleSidedSide: geometry.singleSidedSide,
+          isRunnerLaunchEntry: true,
           effectiveEntryHalfWidth: geometry.halfWidthBins ?? entryRangeHalfWidth,
           entryRangeBounds: geometry.bounds ?? undefined,
         };
@@ -813,6 +814,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
       entryStrategySpec,
       entryDipOffsetBins: dipPlan.entryDipOffsetBins,
       entrySingleSidedSide: dipPlan.entrySingleSidedSide,
+      isRunnerLaunchEntry: dipPlan.isRunnerLaunchEntry,
       effectiveEntryHalfWidth: entryRangeHalfWidth,
       entryRangeBounds: undefined,
     };
@@ -1102,6 +1104,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
             entryRangeBounds: plan.entryRangeBounds,
             entryDipOffsetBins: plan.entryDipOffsetBins,
             entrySingleSidedSide: plan.entrySingleSidedSide,
+            launchRunner: plan.isRunnerLaunchEntry,
             ladderEnabled: rt.config.ladderEnabled ?? false,
             ladderTightMult: rt.config.ladderTightMult ?? 0.6,
             ladderWideMult: rt.config.ladderWideMult ?? 1.6,
@@ -1240,6 +1243,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
                 entryRangeBounds: plan.entryRangeBounds,
                 entryDipOffsetBins: plan.entryDipOffsetBins,
                 entrySingleSidedSide: plan.entrySingleSidedSide,
+                launchRunner: plan.isRunnerLaunchEntry,
                 reconcileRequestedPools: rt.reconcileRequestedPools,
                 memory: rt.memory,
                 unpricedExitWarnedPools: rt.unpricedExitWarnedPools,

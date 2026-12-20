@@ -766,7 +766,15 @@ describe("executePaper paper/live parity", () => {
     expect(result.executed).toBe(true);
     // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
     const pos = [...trackedPositions.values()][0] as
-      | { lowerBinId: number; upperBinId: number; entryAmountXUsd: number; entryAmountYUsd: number }
+      | {
+          lowerBinId: number;
+          upperBinId: number;
+          entryAmountXUsd: number;
+          entryAmountYUsd: number;
+          launchRunner: boolean | null;
+          launchRunnerSteps: number | null;
+          launchRunnerAnchorPrice: number | null;
+        }
       | undefined;
     expect(pos?.lowerBinId).toBe(5000 - 5 - 13);
     expect(pos?.upperBinId).toBe(5000 + 5 - 13);
@@ -774,6 +782,82 @@ describe("executePaper paper/live parity", () => {
     // quote Y (depositing X into bins below the active bin lands 0/0 on-chain).
     expect(pos?.entryAmountXUsd).toBe(0);
     expect(pos?.entryAmountYUsd).toBe(1000);
+    // A dip offset alone is NOT runner provenance: without the dispatcher's
+    // launchRunner flag this normal dip entry must not be seeded as a
+    // launch runner (it would inherit scale-in/bonus suppression).
+    expect(pos?.launchRunner).toBeNull();
+    expect(pos?.launchRunnerSteps).toBeNull();
+    expect(pos?.launchRunnerAnchorPrice).toBeNull();
+  });
+
+  it("paper ENTER seeds launch-runner fields only with dispatcher runner provenance", () => {
+    const poolAddress = "TestPoolRunnerSeed11111111111111111111111111";
+    const strategy: StrategyApi = {
+      computeMetrics: () => {
+        throw new Error("not used");
+      },
+      checkVolumeAuthenticity: () => ({ score: 1, flags: [] }),
+      computeBinUtilization: () => 1,
+      computeFeeIlRatio: () => 1,
+      recommendBinRange: (
+        activeBinId: number,
+        _binStep: number,
+        halfWidthOverride?: number,
+        dip?: number,
+      ) => ({
+        lowerBinId: activeBinId - (halfWidthOverride ?? 20) + (dip ?? 0),
+        upperBinId: activeBinId + (halfWidthOverride ?? 20) + (dip ?? 0),
+      }),
+      passesPreFilter: () => true,
+    };
+    const db = asOwner<DbApi>({
+      savePosition: () => Effect.void,
+      savePositionEvent: () => Effect.void,
+    });
+    const trackedPositions = new Map();
+    const result = Effect.runSync(
+      executePaper(
+        {
+          db,
+          trackedPositions,
+          strategy,
+          entryStrategySpec: "spot",
+          entryRangeHalfWidth: 5,
+          entryDipOffsetBins: -13,
+          entrySingleSidedSide: "y",
+          launchRunner: true,
+        },
+        // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+        {
+          action: "ENTER",
+          poolAddress,
+          confidence: 0.8,
+          reasoning: "test",
+          positionSizeUsd: 1000,
+          positionMode: "launch",
+        } as AgentDecision,
+        {
+          activeBinId: 5000,
+          binStep: 10,
+          tokenXSymbol: "SOL",
+          tokenYSymbol: "USDC",
+          currentPrice: 150,
+        },
+      ),
+    );
+    expect(result.executed).toBe(true);
+    // SAFETY: the executed mock entry inserts exactly one tracked position carrying these fields.
+    const pos = [...trackedPositions.values()][0] as
+      | {
+          launchRunner: boolean | null;
+          launchRunnerSteps: number | null;
+          launchRunnerAnchorPrice: number | null;
+        }
+      | undefined;
+    // A true launch/runner dip entry retains runner eligibility.
+    expect(pos?.launchRunner).toBe(true);
+    expect(pos?.launchRunnerSteps).toBe(0);
+    expect(pos?.launchRunnerAnchorPrice).toBe(150);
   });
 });
 

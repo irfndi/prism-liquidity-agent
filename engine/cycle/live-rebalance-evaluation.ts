@@ -19,6 +19,7 @@ import {
   rebalanceDirectionOk,
   redistributionAnchorBinId,
 } from "../rebalance-policy.js";
+import { isLaunchRunnerPosition } from "../launch-position.js";
 import { evaluateGasGate } from "../risk-service.js";
 import {
   RUNNER_CHASE_UP_EVERY_BINS,
@@ -769,8 +770,7 @@ export function installRebalanceEvaluationHelpers(
   function chaseRunnerEligible(pos: PositionRecord): boolean {
     return (
       rt.config.runnerChaseUpEnabled === true &&
-      pos.launchRunner === true &&
-      pos.positionMode === "launch" &&
+      isLaunchRunnerPosition(pos) &&
       !(rt.config.paperTrading && pos.positionPubKey !== null)
     );
   }
@@ -832,8 +832,7 @@ export function installRebalanceEvaluationHelpers(
   function runnerRelistEligible(pos: PositionRecord): boolean {
     return (
       rt.config.runnerRelistAboveEnabled === true &&
-      pos.launchRunner === true &&
-      pos.positionMode === "launch" &&
+      isLaunchRunnerPosition(pos) &&
       // Paper repositioning must never reshape a live-tracked row.
       !(rt.config.paperTrading && pos.positionPubKey !== null)
     );
@@ -1108,7 +1107,7 @@ export function installRebalanceEvaluationHelpers(
     // out-of-range and rebalance it back around the active bin, defeating
     // the ladder before it fills. The launch lifecycle owns pre-fill
     // runner exits; the trailing stop stays as a generic safety net.
-    const isRunnerPosition = pos.launchRunner === true && pos.positionMode === "launch";
+    const isRunnerPosition = isLaunchRunnerPosition(pos);
     /** Net-bleed verdict, suppressed on a blind mark (vol exit still fires). */
     function runnerBleedUnlessStale() {
       return frame.isStaleRead(pos)

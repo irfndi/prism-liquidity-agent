@@ -164,7 +164,10 @@ function inactive(clearStage: boolean, reason: string): BonusStageVerdict {
 function bonusEligible(facts: BonusStageFacts): boolean {
   if (!facts.enabled) return false;
   if (facts.entryDistribution !== "bidask") return false;
-  if (facts.positionMode === "launch" || facts.launchRunner === true) return false;
+  // Launch lane owns its positions (proper runners are launch-mode by
+  // provenance). The launchRunner flag ALONE must not suppress the normal
+  // lane: legacy rows stored it for any dip-offset entry.
+  if (facts.positionMode === "launch") return false;
   if (!Number.isFinite(facts.activeBinId)) return false;
   if (!(facts.activeBinId < facts.lowerBinId && facts.activeBinId <= facts.upperBinId)) {
     return false;

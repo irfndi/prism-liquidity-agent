@@ -162,6 +162,7 @@ export function installDecisionExecutionHelpers(
       const entrySingleSidedSide = dispatchDerived.entrySingleSidedSide;
       const effectiveEntryHalfWidth = dispatchDerived.effectiveEntryHalfWidth;
       const entryRangeBounds = dispatchDerived.entryRangeBounds;
+      const launchRunner = dispatchDerived.launchRunner;
 
       // Hybrid live EXIT for a paper-tracked position.
       function runPaperExitLive(): Effect.Effect<void, Error> {
@@ -183,6 +184,7 @@ export function installDecisionExecutionHelpers(
               entryRangeBounds,
               entryDipOffsetBins,
               entrySingleSidedSide,
+              launchRunner,
               reconcileRequestedPools: rt.reconcileRequestedPools,
               memory: rt.memory,
               unpricedExitWarnedPools: rt.unpricedExitWarnedPools,
@@ -231,6 +233,7 @@ export function installDecisionExecutionHelpers(
               entryRangeBounds,
               entryDipOffsetBins,
               entrySingleSidedSide,
+              launchRunner,
               ladderEnabled: rt.config.ladderEnabled ?? false,
               ladderTightMult: rt.config.ladderTightMult ?? 0.6,
               ladderWideMult: rt.config.ladderWideMult ?? 1.6,
@@ -270,6 +273,7 @@ export function installDecisionExecutionHelpers(
               entryRangeBounds,
               entryDipOffsetBins,
               entrySingleSidedSide,
+              launchRunner,
               reconcileRequestedPools: rt.reconcileRequestedPools,
               memory: rt.memory,
               unpricedExitWarnedPools: rt.unpricedExitWarnedPools,
@@ -375,6 +379,7 @@ export function installDecisionExecutionHelpers(
             autonomousCandidateId,
             entryDipOffsetBins: 0,
             entrySingleSidedSide: undefined,
+            launchRunner: false,
             effectiveEntryHalfWidth,
             entryRangeBounds: supportRangeBounds,
           };
@@ -383,6 +388,9 @@ export function installDecisionExecutionHelpers(
           autonomousCandidateId,
           entryDipOffsetBins,
           entrySingleSidedSide,
+          // Runner provenance is the lane eligibility resolved above — NOT
+          // the dip offset (normal TA/TP-rearm entries carry dip offsets).
+          launchRunner: runnerLaunchEntry,
           effectiveEntryHalfWidth,
           // The applied runner sell ladder is an EXPLICIT above-market band:
           // dispatch and the crowding gate use these bounds, and the

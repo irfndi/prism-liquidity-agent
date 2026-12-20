@@ -134,6 +134,8 @@ export interface LiveExecDeps {
   entryRangeBounds?: { readonly lowerBinId: number; readonly upperBinId: number } | undefined;
   entryDipOffsetBins?: number;
   entrySingleSidedSide?: EntrySingleSidedSide | undefined;
+  /** Runner-lane provenance from the dispatcher (launch/runner lane only). */
+  launchRunner?: boolean;
   reconcileRequestedPools?: Set<string>;
   memory?: MemoryApi;
   unpricedExitWarnedPools?: Set<string>;
