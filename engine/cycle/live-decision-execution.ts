@@ -15,7 +15,12 @@ import { DecisionExecPool, resolveDecisionExecPool } from "../paper-ledger.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { supportRangeBoundsUsable, supportRangeMaxWidthBins } from "../support-range.js";
 import { AgentDecision, EntrySingleSidedSide } from "../types.js";
-import { MAX_CANDIDATE_CACHE_ENTRIES, MAX_ENTRY_BACKOFF_ENTRIES, logger } from "./cycle-support.js";
+import {
+  MAX_CANDIDATE_CACHE_ENTRIES,
+  MAX_ENTRY_BACKOFF_ENTRIES,
+  logger,
+  poolCooldownWriteFailures,
+} from "./cycle-support.js";
 import { isRunnerLaunchEntry, resolveRunnerEntryGeometry } from "./entry-geometry.js";
 import { saveSignalSnapshotForDecision } from "./execution-context.js";
 import { finalAuditPositionIds } from "./live-exit-settlement.js";
@@ -80,7 +85,19 @@ export function installDecisionExecutionHelpers(
         return Effect.gen(function* () {
           const pendingCooldown = yield* frame.resolveExitCooldown(decision, pos);
           if (pendingCooldown) {
-            yield* rt.db.setPoolCooldown(pendingCooldown).pipe(Effect.catch(() => Effect.void));
+            const persisted = yield* rt.db.setPoolCooldown(pendingCooldown).pipe(
+              Effect.as(true),
+              Effect.catch(() => Effect.succeed(false)),
+            );
+            if (!persisted) {
+              poolCooldownWriteFailures.add(pendingCooldown.poolAddress);
+              logger.warn(
+                "[cooldown-gate] cooldown write FAILED — ENTER blocked fail-closed for this process until a cooldown arm persists",
+                { pool: pendingCooldown.poolAddress },
+              );
+              return;
+            }
+            poolCooldownWriteFailures.delete(pendingCooldown.poolAddress);
           }
         });
       }

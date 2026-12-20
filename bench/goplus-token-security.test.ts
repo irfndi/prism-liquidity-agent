@@ -270,17 +270,22 @@ describe("goplus-token-security", () => {
     expect(result.get(USDC_MINT)?.trusted).toBe(false);
   });
 
-  it("(8c) stale hard-risk signals survive a failed refresh after the 30-minute TTL (fail-open)", async () => {
+  it("(8c) stale hard-risk signals survive repeated failed refreshes after the 30-minute TTL (fail-open)", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
+      const t0 = Date.now();
       await consultGoPlusTokenSecurity([USDC_MINT], CONFIG, {
         fetchImpl: goPlusFetch({ [USDC_MINT]: { none_transferable: "1" } }),
       });
-      vi.setSystemTime(Date.now() + 31 * 60_000);
-      const stale = await consultGoPlusTokenSecurity([USDC_MINT], CONFIG, {
-        fetchImpl: failFetch(),
-      });
-      expect(stale.get(USDC_MINT)?.noneTransferable).toBe(true);
+      // Two consecutive outage consults past TTL: pruning the expired entry on
+      // the first failure would drop the hard-risk flag for the second.
+      for (const offsetMin of [31, 62]) {
+        vi.setSystemTime(t0 + offsetMin * 60_000);
+        const stale = await consultGoPlusTokenSecurity([USDC_MINT], CONFIG, {
+          fetchImpl: failFetch(),
+        });
+        expect(stale.get(USDC_MINT)?.noneTransferable).toBe(true);
+      }
     } finally {
       vi.useRealTimers();
     }

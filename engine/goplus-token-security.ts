@@ -344,13 +344,6 @@ function storeGoPlusFetched(
   }
 }
 
-/** Prune TTL-expired entries so the cache cannot grow without bound. */
-function pruneGoPlusCache(ttlMs: number, now: number): void {
-  for (const [mint, entry] of mintCache) {
-    if (now - entry.fetchedAt >= ttlMs) mintCache.delete(mint);
-  }
-}
-
 export async function consultGoPlusTokenSecurity(
   mints: ReadonlyArray<string>,
   config: GoPlusConfigLike,
@@ -380,7 +373,10 @@ export async function consultGoPlusTokenSecurity(
     }
   }
 
-  pruneGoPlusCache(ttlMs, now);
+  // Expired entries stay cached as the stale-on-failure fallback (the
+  // 1000-entry insertion-order cap bounds memory). TTL still forces a
+  // refresh attempt on every consult; pruning here would drop hard-risk
+  // signals after the first failed refresh during a prolonged outage.
 
   return result;
 }

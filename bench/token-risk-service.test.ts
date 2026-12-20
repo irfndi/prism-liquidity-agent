@@ -305,18 +305,22 @@ describe("token-risk-service", () => {
     }
   });
 
-  it("downgrades expired verification after refresh failure but retains stale hard-risk flags", async () => {
+  it("downgrades expired verification after refresh failure but retains stale hard-risk flags across repeated failed consults", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const t0 = Date.now();
       await consultTokenRisks([USDC_MINT], ENABLED, {
         fetchImpl: okFetch([{ address: USDC_MINT, isVerified: true, audit: { isSus: true } }]),
       });
-      vi.setSystemTime(t0 + 31 * 60_000);
 
-      const stale = await consultTokenRisks([USDC_MINT], ENABLED, { fetchImpl: failFetch() });
-      expect(stale.get(USDC_MINT)?.isVerified).toBeNull();
-      expect(stale.get(USDC_MINT)?.isSus).toBe(true);
+      // Two consecutive outage consults past TTL: pruning the expired entry on
+      // the first failure would drop isSus for the second and fail open.
+      for (const offsetMin of [31, 62]) {
+        vi.setSystemTime(t0 + offsetMin * 60_000);
+        const stale = await consultTokenRisks([USDC_MINT], ENABLED, { fetchImpl: failFetch() });
+        expect(stale.get(USDC_MINT)?.isVerified).toBeNull();
+        expect(stale.get(USDC_MINT)?.isSus).toBe(true);
+      }
     } finally {
       vi.useRealTimers();
     }

@@ -125,6 +125,17 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
   > {
     const { candidate, cycleId } = ctx;
     return Effect.gen(function* () {
+      // [regime-gate] systemic-stress herding blocks NEW capital in every
+      // lane, including idle redeploy (EXIT/REBALANCE stay free).
+      if (rt.cycleHerdingBlock) {
+        yield* rt.recordRedeploySkip(
+          candidate,
+          cycleId,
+          "[regime-gate] cross-pool herding above threshold — systemic-stress window, no new capital",
+          "[regime-gate] herding",
+        );
+        return { verdict: "done" } as const;
+      }
       // Follow-up 3655404926: a pool whose EXIT executed earlier THIS cycle may
       // NOT re-enter in the same cycle — the no-exit-and-reenter invariant.
       if (ctx.executedExitPools.has(candidate.poolAddress)) {

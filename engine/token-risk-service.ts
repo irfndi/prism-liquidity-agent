@@ -423,15 +423,6 @@ async function awaitSharedRefreshes(
   }
 }
 
-/** Prune TTL-expired entries so the cache cannot grow without bound across
- *  scan cycles. Runs after the fetch/resolve pass so a stale signal served
- *  for this consult (fail-open) is not removed mid-flight. */
-function pruneExpiredCacheEntries(ttlMs: number, now: number): void {
-  for (const [mint, entry] of cache) {
-    if (now - entry.fetchedAt >= ttlMs) cache.delete(mint);
-  }
-}
-
 /** Merge GoPlus contract-level hard-risk (Wave 20). GoPlus runs independently
  *  of the Jupiter switch/result — a mint Jupiter omits but GoPlus hard-flags
  *  still gets a signal, so a contract-level rug signal can never be masked by
@@ -497,7 +488,10 @@ async function resolveJupiterSignals(
     }
     if (ownRefreshPromise !== null) await ownRefreshPromise;
   }
-  pruneExpiredCacheEntries(ttlMs, now);
+  // Expired real entries stay cached as the stale-on-failure fallback (the
+  // 1000-entry insertion-order cap bounds memory). Pruning them here would
+  // drop hard-risk signals after the first failed refresh so subsequent
+  // outage consults silently fail open.
 }
 
 /**
