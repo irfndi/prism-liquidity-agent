@@ -53,6 +53,7 @@ import {
   isNetBleedCandidate,
   isNetBleedInRange,
   netBleedFires,
+  resolveNetBleedMinAgeMs,
   resolveRunnerHalfWidth,
   resolveRunnerSizeUsd,
 } from "./launch-helpers.js";
@@ -88,8 +89,8 @@ export function installRebalanceEvaluationHelpers(
     // in-range position; RUNNER_NET_FLOOR_PCT applies to ENTER/rotation only.
     // Age grace: cap at 15m so a fresh dip-entry runner is never churn-killed
     // at 2m, while honoring a shorter explicit maturity (0 in tests).
-    const minObsMs = Math.min(
-      rt.config.minYieldExitAgeMs ?? DEFAULT_NET_BLEED_MIN_AGE_MS,
+    const minObsMs = resolveNetBleedMinAgeMs(
+      rt.config.minYieldExitAgeMs,
       DEFAULT_NET_BLEED_MIN_AGE_MS,
     );
     const positionAgeMs = Date.now() - pos.timestamp;

@@ -93,8 +93,18 @@ import {
   isNetBleedInRange,
   launchEquityTakeProfitTriggered,
   netBleedFires,
+  resolveNetBleedMinAgeMs,
   trailingEquityUsd,
 } from "../engine/cycle/launch-helpers.js";
+import {
+  evaluateRunnerRelist,
+  isProvablyUnfilledSingleSidedY,
+  planChaseUpRange,
+} from "../engine/runner-chase-relist.js";
+import {
+  DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
+  resolveRealizedTimeInRangeMinTrackedMs,
+} from "../engine/range-stats.js";
 import {
   adjustedRebalanceBenefitUsd,
   rebalanceDirectionOk,
@@ -7025,5 +7035,301 @@ describeIf("lean parity marketplace config packs + copy-signal v2 (#500)", () =>
       );
       expect(lean, c.label).toBe(`${accepted}:true`);
     }
+  });
+});
+
+describeIf("lean parity runner dip-entry lifecycle + observation-window floors", () => {
+  const bool = (value: boolean): string => (value ? "True{}" : "False{}");
+
+  it("provably_unfilled_single_sided_y matches isProvablyUnfilledSingleSidedY on fill-evidence vectors", () => {
+    const vectors = [
+      {
+        entryX: 0,
+        entryY: 1000,
+        fees: 0,
+        rewards: 0,
+        active: 5000,
+        upper: 4882,
+        paper: true,
+        neverRange: true,
+        liveX: 0,
+        liveY: 0,
+      },
+      {
+        entryX: 0,
+        entryY: 1000,
+        fees: 0,
+        rewards: 0,
+        active: 5000,
+        upper: 4882,
+        paper: true,
+        neverRange: false,
+        liveX: 0,
+        liveY: 0,
+      },
+      {
+        entryX: 0,
+        entryY: 1000,
+        fees: 1,
+        rewards: 0,
+        active: 5000,
+        upper: 4882,
+        paper: true,
+        neverRange: true,
+        liveX: 0,
+        liveY: 0,
+      },
+      {
+        entryX: 0,
+        entryY: 1000,
+        fees: 0,
+        rewards: 1,
+        active: 5000,
+        upper: 4882,
+        paper: true,
+        neverRange: true,
+        liveX: 0,
+        liveY: 0,
+      },
+      {
+        entryX: 0,
+        entryY: 1000,
+        fees: 0,
+        rewards: 0,
+        active: 4882,
+        upper: 4882,
+        paper: true,
+        neverRange: true,
+        liveX: 0,
+        liveY: 0,
+      },
+      {
+        entryX: 0,
+        entryY: 1000,
+        fees: 0,
+        rewards: 0,
+        active: 4800,
+        upper: 4882,
+        paper: true,
+        neverRange: true,
+        liveX: 0,
+        liveY: 0,
+      },
+      {
+        entryX: 500,
+        entryY: 500,
+        fees: 0,
+        rewards: 0,
+        active: 5000,
+        upper: 4882,
+        paper: true,
+        neverRange: true,
+        liveX: 0,
+        liveY: 0,
+      },
+      {
+        entryX: 0,
+        entryY: 0,
+        fees: 0,
+        rewards: 0,
+        active: 5000,
+        upper: 4882,
+        paper: true,
+        neverRange: true,
+        liveX: 0,
+        liveY: 0,
+      },
+      {
+        entryX: 0,
+        entryY: 1000,
+        fees: 0,
+        rewards: 0,
+        active: -198,
+        upper: -206,
+        paper: false,
+        neverRange: false,
+        liveX: 0,
+        liveY: 100,
+      },
+      {
+        entryX: 0,
+        entryY: 1000,
+        fees: 0,
+        rewards: 0,
+        active: -198,
+        upper: -206,
+        paper: false,
+        neverRange: false,
+        liveX: 10,
+        liveY: 90,
+      },
+      {
+        entryX: 0,
+        entryY: 1000,
+        fees: 0,
+        rewards: 0,
+        active: -198,
+        upper: -206,
+        paper: false,
+        neverRange: false,
+        liveX: 0,
+        liveY: 0,
+      },
+      // Paper ignores live holdings: paperNeverInRange is the paper proof.
+      {
+        entryX: 0,
+        entryY: 1000,
+        fees: 0,
+        rewards: 0,
+        active: 5000,
+        upper: 4882,
+        paper: true,
+        neverRange: true,
+        liveX: 10,
+        liveY: 0,
+      },
+    ] as const;
+    for (const v of vectors) {
+      const ts = isProvablyUnfilledSingleSidedY({
+        entryAmountXUsd: v.entryX / 100,
+        entryAmountYUsd: v.entryY / 100,
+        cumulativeFeesClaimedUsd: v.fees / 100,
+        cumulativeRewardsClaimedUsd: v.rewards / 100,
+        activeBinId: v.active,
+        upperBinId: v.upper,
+        paperTrading: v.paper,
+        paperNeverInRange: v.neverRange,
+        liveAmountXAtomic: BigInt(v.liveX),
+        liveAmountYAtomic: BigInt(v.liveY),
+      });
+      const lean = runLeanBool(
+        `K.provably_unfilled_single_sided_y(${v.entryX}n, ${v.entryY}n, ${v.fees}n, ${v.rewards}n, ${v.active}n, ${v.upper}n, ${bool(v.paper)}, ${bool(v.neverRange)}, ${v.liveX}n, ${v.liveY}n)`,
+      );
+      expect(lean, JSON.stringify(v)).toBe(ts);
+    }
+  });
+
+  it("plan_chase_up_band matches planChaseUpRange on signed Int bin vectors", () => {
+    const vectors = [
+      { active: 5000, dip: -13, half: 5 },
+      { active: -198, dip: -13, half: 5 },
+      { active: -17, dip: -25, half: 4 },
+      { active: 5000, dip: 0, half: 5 },
+      { active: 5000, dip: 10, half: 5 },
+      { active: 5000, dip: -5, half: 5 },
+      { active: 5000, dip: -13, half: 0 },
+      { active: 5000, dip: -13, half: -2 },
+      { active: 0, dip: -1, half: 1 },
+      { active: 0, dip: -2, half: 1 },
+      { active: 10, dip: -100, half: 100 },
+      { active: 10, dip: -101, half: 100 },
+    ] as const;
+    for (const v of vectors) {
+      const ts = planChaseUpRange({
+        activeBinId: v.active,
+        dipOffsetBins: v.dip,
+        halfWidthBins: v.half,
+      });
+      const expected = ts === null ? "none" : `${ts.newLowerBinId}:${ts.newUpperBinId}`;
+      const lean = runLeanText(`K.plan_chase_up_band(${v.active}n, ${v.dip}n, ${v.half}n)`);
+      expect(lean, JSON.stringify(v)).toBe(expected);
+    }
+  });
+
+  it("runner_relist_action matches evaluateRunnerRelist 0/1/2 truth table", () => {
+    const vectors = [
+      { filled: false, paper: true, forceable: true, active: 5010, lower: 4980, upper: 5000 },
+      { filled: false, paper: false, forceable: true, active: 4900, lower: 4980, upper: 5000 },
+      { filled: true, paper: true, forceable: false, active: 4900, lower: 4980, upper: 5000 },
+      { filled: true, paper: false, forceable: false, active: 4900, lower: 4980, upper: 5000 },
+      { filled: true, paper: true, forceable: false, active: 4980, lower: 4980, upper: 5000 },
+      { filled: true, paper: true, forceable: false, active: 4990, lower: 4980, upper: 5000 },
+      { filled: true, paper: true, forceable: false, active: 5000, lower: 4980, upper: 5000 },
+      { filled: true, paper: true, forceable: false, active: 5010, lower: 4980, upper: 5000 },
+      { filled: true, paper: false, forceable: true, active: 5010, lower: 4980, upper: 5000 },
+      { filled: true, paper: false, forceable: false, active: 5010, lower: 4980, upper: 5000 },
+      { filled: true, paper: false, forceable: false, active: -198, lower: -216, upper: -206 },
+      { filled: true, paper: true, forceable: false, active: -198, lower: -216, upper: -206 },
+    ] as const;
+    for (const v of vectors) {
+      const verdict = evaluateRunnerRelist({
+        filled: v.filled,
+        activeBinId: v.active,
+        lowerBinId: v.lower,
+        upperBinId: v.upper,
+        paperTrading: v.paper,
+        legForceableLive: v.forceable,
+      });
+      const actionable = v.paper || v.forceable;
+      const expectedAction = !v.filled
+        ? "hold"
+        : v.active < v.lower
+          ? "dump"
+          : v.active > v.upper
+            ? actionable
+              ? "relist"
+              : "blocked-live"
+            : "hold";
+      const code = expectedAction === "relist" ? 2 : expectedAction === "dump" ? 1 : 0;
+      const lean = runLeanNat(
+        `K.runner_relist_action(${bool(v.filled)}, ${bool(actionable)}, ${v.active}n, ${v.lower}n, ${v.upper}n)`,
+      );
+      expect(verdict.action, JSON.stringify(v)).toBe(expectedAction);
+      expect(Number(lean), JSON.stringify(v)).toBe(code);
+    }
+  });
+
+  it("realized_tir_min_tracked_ms + net_bleed_min_age_ms match observation-window floors", () => {
+    const tirVectors = [
+      { scan: 60000, floor: 900000, hasOverride: false, override: 0 },
+      { scan: 600000, floor: 900000, hasOverride: false, override: 43200000 },
+      { scan: 60000, floor: 900000, hasOverride: true, override: 0 },
+      { scan: 60000, floor: 900000, hasOverride: true, override: 60000 },
+      { scan: 60000, floor: 900000, hasOverride: true, override: 43200000 },
+      { scan: 600000, floor: 900000, hasOverride: true, override: 43200000 },
+      { scan: 0, floor: 0, hasOverride: false, override: 0 },
+      { scan: 1000, floor: 0, hasOverride: true, override: 2000 },
+      { scan: 1000, floor: 0, hasOverride: true, override: 1000 },
+    ] as const;
+    for (const v of tirVectors) {
+      const ts = resolveRealizedTimeInRangeMinTrackedMs({
+        scanIntervalMs: v.scan,
+        defaultFloorMs: v.floor,
+        overrideMs: v.hasOverride ? v.override : undefined,
+      });
+      const lean = runLeanNat(
+        `K.realized_tir_min_tracked_ms(${v.scan}n, ${v.floor}n, ${bool(v.hasOverride)}, ${v.override}n)`,
+      );
+      expect(Number(lean), JSON.stringify(v)).toBe(ts);
+    }
+    expect(DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS).toBe(900000);
+    expect(resolveRealizedTimeInRangeMinTrackedMs({ scanIntervalMs: 60000 })).toBe(900000);
+    expect(resolveRealizedTimeInRangeMinTrackedMs({ scanIntervalMs: 600000 })).toBe(3000000);
+    expect(resolveRealizedTimeInRangeMinTrackedMs({ scanIntervalMs: 60000, overrideMs: 0 })).toBe(
+      0,
+    );
+    expect(
+      resolveRealizedTimeInRangeMinTrackedMs({ scanIntervalMs: 60000, overrideMs: 43200000 }),
+    ).toBe(900000);
+
+    const netAgeVectors = [
+      { floor: 900000, hasOverride: false, override: 0 },
+      { floor: 900000, hasOverride: true, override: 0 },
+      { floor: 900000, hasOverride: true, override: 60000 },
+      { floor: 900000, hasOverride: true, override: 43200000 },
+      { floor: 0, hasOverride: true, override: 0 },
+      { floor: 1000, hasOverride: true, override: 500 },
+    ] as const;
+    for (const v of netAgeVectors) {
+      const ts = resolveNetBleedMinAgeMs(v.hasOverride ? v.override : undefined, v.floor);
+      const lean = runLeanNat(
+        `K.net_bleed_min_age_ms(${v.floor}n, ${bool(v.hasOverride)}, ${v.override}n)`,
+      );
+      expect(Number(lean), JSON.stringify(v)).toBe(ts);
+    }
+    expect(DEFAULT_NET_BLEED_MIN_AGE_MS).toBe(900000);
+    expect(resolveNetBleedMinAgeMs(undefined)).toBe(900000);
+    expect(resolveNetBleedMinAgeMs(0)).toBe(0);
+    expect(resolveNetBleedMinAgeMs(43200000)).toBe(900000);
   });
 });

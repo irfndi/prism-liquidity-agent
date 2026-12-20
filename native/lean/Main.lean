@@ -55,6 +55,10 @@ private def renderOptPair : Option (Nat × Nat) → String
   | none => "none"
   | some (a, b) => s!"{a}:{b}"
 
+private def renderOptSignedPair : Option (Int × Int) → String
+  | none => "none"
+  | some (a, b) => s!"{a}:{b}"
+
 /-- Proposal execution modes (`AgentProposalMode`): string form used by the probe CLI. -/
 private def parseProposalMode (s : String) : Option ProposalMode :=
   match s with
@@ -1307,6 +1311,45 @@ private def runKernel : String → List String → Option String
       let result :=
         config_pack_install_ok forbiddenKey nonPaperTokenMode paperTradingFalse
       return toString result.1 ++ ":" ++ toString result.2
+  -- Runner dip-entry lifecycle + realized observation-window floors.
+  | "provably_unfilled_single_sided_y", [a, b, c, d, e, f, g, h, i, j] => do
+      let entryX ← parseNat a
+      let entryY ← parseNat b
+      let fees ← parseNat c
+      let rewards ← parseNat d
+      let active ← parseSigned e
+      let upper ← parseSigned f
+      let paper ← parseBool g
+      let neverRange ← parseBool h
+      let liveX ← parseNat i
+      let liveY ← parseNat j
+      return
+        toString
+          (provably_unfilled_single_sided_y entryX entryY fees rewards active upper paper
+            neverRange liveX liveY)
+  | "plan_chase_up_band", [a, b, c] => do
+      let active ← parseSigned a
+      let dip ← parseSigned b
+      let half ← parseSigned c
+      return renderOptSignedPair (plan_chase_up_band active dip half)
+  | "runner_relist_action", [a, b, c, d, e] => do
+      let filled ← parseBool a
+      let actionable ← parseBool b
+      let active ← parseSigned c
+      let lower ← parseSigned d
+      let upper ← parseSigned e
+      return toString (runner_relist_action filled actionable active lower upper)
+  | "realized_tir_min_tracked_ms", [a, b, c, d] => do
+      let scan ← parseNat a
+      let floor ← parseNat b
+      let hasOverride ← parseBool c
+      let override ← parseNat d
+      return toString (realized_tir_min_tracked_ms scan floor hasOverride override)
+  | "net_bleed_min_age_ms", [a, b, c] => do
+      let floor ← parseNat a
+      let hasOverride ← parseBool b
+      let override ← parseNat c
+      return toString (net_bleed_min_age_ms floor hasOverride override)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

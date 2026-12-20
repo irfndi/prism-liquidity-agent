@@ -1881,3 +1881,73 @@ def config_pack_install_ok
   if forbidden_key || nonpaper_token_mode || paper_trading_false
   then (false, true)
   else (true, true)
+
+/-! ## Runner dip-entry lifecycle + realized observation-window floors
+
+Ported from `engine/runner-chase-relist.ts`
+(`isProvablyUnfilledSingleSidedY` / `planChaseUpRange` /
+`evaluateRunnerRelist`), `engine/range-stats.ts`
+(`resolveRealizedTimeInRangeMinTrackedMs`) and
+`engine/cycle/launch-helpers.ts` (`resolveNetBleedMinAgeMs`). -/
+
+/-- Provably unfilled single-sided-Y dip entry
+(`isProvablyUnfilledSingleSidedY`): entry legs are quote-only (X = 0, Y > 0),
+no fees/rewards ever booked, the active bin sits strictly above the range
+(`upper < active`), and — paper — the position was never observed in range,
+or — live — on-chain holdings stay Y-only (X = 0, Y > 0: a fill converts Y→X).
+Money amounts are cents (Nat), atomic holdings Nat, bins signed Int. -/
+def provably_unfilled_single_sided_y
+    (entry_x_c entry_y_c fees_c rewards_c : Nat)
+    (active upper : Int)
+    (paper_trading paper_never_in_range : Bool)
+    (live_x live_y : Nat) : Bool :=
+  decide (entry_x_c = 0) && decide (0 < entry_y_c) &&
+    decide (fees_c = 0) && decide (rewards_c = 0) &&
+    decide (upper < active) &&
+    (if paper_trading then paper_never_in_range
+     else decide (live_x = 0) && decide (0 < live_y))
+
+/-- Chase-up target band (`planChaseUpRange`) over signed Int bins: a strictly
+negative dip offset and positive half width, with the re-anchored upper edge
+still strictly below the active bin (`newUpper < active`) and
+`newLower < newUpper`. Returns none on any invalid / non-below-market input. -/
+def plan_chase_up_band
+    (active dip_offset half_width : Int) : Option (Int × Int) :=
+  if decide (dip_offset < 0) && decide (1 ≤ half_width) then
+    let new_upper := active + dip_offset + half_width
+    let new_lower := active + dip_offset - half_width
+    if decide (new_upper < active) && decide (new_lower < new_upper) then
+      some (new_lower, new_upper)
+    else none
+  else none
+
+/-- Post-fill runner relist verdict (`evaluateRunnerRelist`) in the 0/1/2
+truth table: 0 = hold (blocked-live also projects to 0 = no relist), 1 = dump
+(below range: drift still down), 2 = relist (above range, filled,
+actionable). Unfilled hops hold first; below-range never relists; in-range
+holds. -/
+def runner_relist_action
+    (filled actionable : Bool) (active lower upper : Int) : Nat :=
+  if filled then
+    (if decide (active < lower) then 1
+     else if decide (upper < active) then
+       (if actionable then 2 else 0)
+     else 0)
+  else 0
+
+/-- Realized time-in-range observation-window floor
+(`resolveRealizedTimeInRangeMinTrackedMs`): `max (5 * scan_interval_ms)
+default_floor_ms`, optionally clamped DOWN by an explicit override (0 disables
+the floor in tests); `min` never inflates above the base. -/
+def realized_tir_min_tracked_ms
+    (scan_interval_ms default_floor_ms : Nat) (has_override : Bool)
+    (override_ms : Nat) : Nat :=
+  let base := max (5 * scan_interval_ms) default_floor_ms
+  if has_override then min base override_ms else base
+
+/-- `[net-bleed]` minimum-age floor (`resolveNetBleedMinAgeMs`): the default
+15m floor, optionally clamped DOWN by an explicit `MIN_YIELD_EXIT_AGE_MS`
+override (including 0 in tests); never inflated above the default. -/
+def net_bleed_min_age_ms
+    (default_floor_ms : Nat) (has_override : Bool) (override_ms : Nat) : Nat :=
+  if has_override then min default_floor_ms override_ms else default_floor_ms

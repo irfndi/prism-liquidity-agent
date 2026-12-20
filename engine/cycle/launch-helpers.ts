@@ -210,6 +210,26 @@ export function isIlDominant(
  */
 export const DEFAULT_NET_BLEED_MIN_AGE_MS = 15 * 60_000;
 
+/**
+ * Effective `[net-bleed]` minimum age: the 15m default floor, optionally
+ * SHORTENED by an explicit `MIN_YIELD_EXIT_AGE_MS` override (including 0 in
+ * tests); an override can only clamp the floor down, never inflate it.
+ * Lean twin: `net_bleed_min_age_ms` in Kernels.lean.
+ */
+export function resolveNetBleedMinAgeMs(
+  overrideMs: number | undefined,
+  defaultFloorMs: number = DEFAULT_NET_BLEED_MIN_AGE_MS,
+): number {
+  const floor =
+    Number.isFinite(defaultFloorMs) && defaultFloorMs >= 0
+      ? defaultFloorMs
+      : DEFAULT_NET_BLEED_MIN_AGE_MS;
+  if (overrideMs === undefined || !Number.isFinite(overrideMs) || overrideMs < 0) {
+    return floor;
+  }
+  return Math.min(overrideMs, floor);
+}
+
 /** Runner net-bleed candidacy (measured fees only; unmeasured size fails closed). */
 export function isNetBleedCandidate(
   launchRunner: boolean | null | undefined,

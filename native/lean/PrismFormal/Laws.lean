@@ -3987,3 +3987,241 @@ theorem config_pack_install_ok_iff_safe :
         !(forbidden || (nonpaper || paperFalse)) := by
   intro forbidden nonpaper paperFalse
   cases forbidden <;> cases nonpaper <;> cases paperFalse <;> rfl
+
+/-! ## Runner dip-entry lifecycle + realized observation-window floors -/
+
+theorem provably_unfilled_single_sided_y_requires_above_range :
+    ∀ (ex ey fees rewards : Nat) (active upper : Int) (paper neverRange : Bool)
+      (lx ly : Nat),
+      active ≤ upper →
+      provably_unfilled_single_sided_y ex ey fees rewards active upper paper neverRange
+        lx ly = false := by
+  intro ex ey fees rewards active upper paper neverRange lx ly hle
+  have hnot : ¬ (upper < active) := by omega
+  simp [provably_unfilled_single_sided_y, hnot]
+
+theorem provably_unfilled_single_sided_y_zero_fees_required :
+    ∀ (ex ey rewards fees : Nat) (active upper : Int) (paper neverRange : Bool)
+      (lx ly : Nat),
+      0 < fees →
+      provably_unfilled_single_sided_y ex ey fees rewards active upper paper neverRange
+        lx ly = false := by
+  intro ex ey rewards fees active upper paper neverRange lx ly hfees
+  have hne : fees ≠ 0 := Nat.ne_of_gt hfees
+  simp [provably_unfilled_single_sided_y, hne]
+
+theorem provably_unfilled_single_sided_y_zero_rewards_required :
+    ∀ (ex ey fees rewards : Nat) (active upper : Int) (paper neverRange : Bool)
+      (lx ly : Nat),
+      0 < rewards →
+      provably_unfilled_single_sided_y ex ey fees rewards active upper paper neverRange
+        lx ly = false := by
+  intro ex ey fees rewards active upper paper neverRange lx ly hrw
+  have hne : rewards ≠ 0 := Nat.ne_of_gt hrw
+  simp [provably_unfilled_single_sided_y, hne]
+
+theorem provably_unfilled_single_sided_y_live_x_zero_required :
+    ∀ (ex ey fees rewards : Nat) (active upper : Int) (neverRange : Bool)
+      (lx ly : Nat),
+      0 < lx →
+      provably_unfilled_single_sided_y ex ey fees rewards active upper false neverRange
+        lx ly = false := by
+  intro ex ey fees rewards active upper neverRange lx ly hx
+  have hne : lx ≠ 0 := Nat.ne_of_gt hx
+  simp [provably_unfilled_single_sided_y, hne]
+
+theorem provably_unfilled_single_sided_y_paper_witness :
+    provably_unfilled_single_sided_y 0 1000 0 0 5000 4882 true true 0 0 = true := by
+  decide
+
+theorem provably_unfilled_single_sided_y_live_y_only_witness :
+    provably_unfilled_single_sided_y 0 1000 0 0 (-198) (-206) false false 0 100 = true := by
+  decide
+
+theorem provably_unfilled_single_sided_y_in_range_witness :
+    provably_unfilled_single_sided_y 0 1000 0 0 4882 4882 true true 0 0 = false := by
+  decide
+
+theorem plan_chase_up_band_nonnegative_dip_none :
+    ∀ (active half dip : Int),
+      0 ≤ dip → plan_chase_up_band active dip half = none := by
+  intro active half dip hge
+  have hnot : ¬ (dip < 0) := by omega
+  simp [plan_chase_up_band, hnot]
+
+theorem plan_chase_up_band_nonpositive_half_width_none :
+    ∀ (active dip half : Int),
+      half ≤ 0 → plan_chase_up_band active dip half = none := by
+  intro active dip half hle
+  have hnot : ¬ (1 ≤ half) := by omega
+  simp [plan_chase_up_band, hnot]
+
+theorem plan_chase_up_band_witness :
+    plan_chase_up_band 5000 (-13) 5 = some (4982, 4992) := by
+  decide
+
+theorem plan_chase_up_band_reaches_active_none :
+    plan_chase_up_band 5000 (-5) 5 = none := by
+  decide
+
+theorem plan_chase_up_band_planned_below_active :
+    ∀ (active dip half lower upper : Int),
+      plan_chase_up_band active dip half = some (lower, upper) →
+        upper < active ∧ lower ≤ upper := by
+  intro active dip half lower upper h
+  unfold plan_chase_up_band at h
+  by_cases hguard : (decide (dip < 0) && decide (1 ≤ half)) = true
+  · rw [ite_eq_left hguard] at h
+    dsimp only at h
+    by_cases hinner :
+        (decide (active + dip + half < active) &&
+          decide (active + dip - half < active + dip + half)) = true
+    · rw [ite_eq_left hinner] at h
+      injection h with hpair
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hinner
+      have hlo : lower = active + dip - half :=
+        (congrArg Prod.fst hpair).symm
+      have hup : upper = active + dip + half :=
+        (congrArg Prod.snd hpair).symm
+      omega
+    · rw [ite_eq_right hinner] at h
+      cases h
+  · rw [ite_eq_right hguard] at h
+    cases h
+
+theorem runner_relist_unfilled_holds :
+    ∀ (actionable : Bool) (active lower upper : Int),
+      runner_relist_action false actionable active lower upper = 0 := by
+  intro actionable active lower upper
+  unfold runner_relist_action
+  simp
+
+theorem runner_relist_unfilled_never_relists :
+    ∀ (actionable : Bool) (active lower upper : Int),
+      runner_relist_action false actionable active lower upper ≠ 2 := by
+  intro actionable active lower upper
+  rw [runner_relist_unfilled_holds]
+  decide
+
+theorem runner_relist_below_range_never_relists :
+    ∀ (filled actionable : Bool) (active lower upper : Int),
+      active < lower →
+      runner_relist_action filled actionable active lower upper ≠ 2 := by
+  intro filled actionable active lower upper hlt
+  unfold runner_relist_action
+  cases filled <;> simp [hlt]
+
+theorem runner_relist_in_range_holds :
+    ∀ (filled actionable : Bool) (active lower upper : Int),
+      lower ≤ active → active ≤ upper →
+      runner_relist_action filled actionable active lower upper = 0 := by
+  intro filled actionable active lower upper hlo hhi
+  have hlt : ¬ (active < lower) := by omega
+  have hgt : ¬ (upper < active) := by omega
+  unfold runner_relist_action
+  cases filled <;> simp [hlt, hgt]
+
+theorem runner_relist_above_range_filled_actionable_relists :
+    ∀ (active lower upper : Int),
+      lower ≤ upper → upper < active →
+      runner_relist_action true true active lower upper = 2 := by
+  intro active lower upper hlu hact
+  have hlt : ¬ (active < lower) := by omega
+  unfold runner_relist_action
+  simp [hlt, hact]
+
+theorem runner_relist_above_range_not_actionable_holds :
+    ∀ (active lower upper : Int),
+      lower ≤ upper → upper < active →
+      runner_relist_action true false active lower upper = 0 := by
+  intro active lower upper hlu hact
+  have hlt : ¬ (active < lower) := by omega
+  unfold runner_relist_action
+  simp [hlt, hact]
+
+theorem realized_tir_min_tracked_ms_default_floor :
+    ∀ (scan defaultFloor override : Nat),
+      realized_tir_min_tracked_ms scan defaultFloor false override =
+        max (5 * scan) defaultFloor := by
+  intro scan defaultFloor override
+  simp [realized_tir_min_tracked_ms]
+
+theorem realized_tir_min_tracked_ms_default_15m_witness :
+    realized_tir_min_tracked_ms 60000 900000 false 43200000 = 900000 := by
+  decide
+
+theorem realized_tir_min_tracked_ms_long_scan_5x_floors :
+    realized_tir_min_tracked_ms 600000 900000 false 0 = 3000000 := by
+  decide
+
+theorem realized_tir_min_tracked_ms_zero_override_clamps_zero :
+    ∀ (scan defaultFloor : Nat),
+      realized_tir_min_tracked_ms scan defaultFloor true 0 = 0 := by
+  intro scan defaultFloor
+  unfold realized_tir_min_tracked_ms
+  simp
+
+theorem realized_tir_min_tracked_ms_high_override_never_inflates :
+    ∀ (scan defaultFloor override : Nat),
+      max (5 * scan) defaultFloor ≤ override →
+      realized_tir_min_tracked_ms scan defaultFloor true override =
+        max (5 * scan) defaultFloor := by
+  intro scan defaultFloor override hge
+  unfold realized_tir_min_tracked_ms
+  rw [ite_eq_left rfl, Nat.min_eq_left hge]
+
+theorem realized_tir_min_tracked_ms_12h_override_does_not_inflate :
+    realized_tir_min_tracked_ms 60000 900000 true 43200000 = 900000 := by
+  decide
+
+theorem realized_tir_min_tracked_ms_small_override_shortens :
+    realized_tir_min_tracked_ms 60000 900000 true 60000 = 60000 := by
+  decide
+
+theorem realized_tir_min_tracked_ms_never_exceeds_base :
+    ∀ (scan defaultFloor override : Nat) (hasOverride : Bool),
+      realized_tir_min_tracked_ms scan defaultFloor hasOverride override ≤
+        max (5 * scan) defaultFloor := by
+  intro scan defaultFloor override hasOverride
+  unfold realized_tir_min_tracked_ms
+  split
+  · exact Nat.min_le_left _ _
+  · exact Nat.le_refl _
+
+theorem net_bleed_min_age_ms_default_floor :
+    ∀ (defaultFloor override : Nat),
+      net_bleed_min_age_ms defaultFloor false override = defaultFloor := by
+  intro defaultFloor override
+  simp [net_bleed_min_age_ms]
+
+theorem net_bleed_min_age_ms_zero_override_clamps_zero :
+    ∀ (defaultFloor : Nat),
+      net_bleed_min_age_ms defaultFloor true 0 = 0 := by
+  intro defaultFloor
+  unfold net_bleed_min_age_ms
+  simp
+
+theorem net_bleed_min_age_ms_high_override_never_inflates :
+    ∀ (defaultFloor override : Nat),
+      defaultFloor ≤ override →
+      net_bleed_min_age_ms defaultFloor true override = defaultFloor := by
+  intro defaultFloor override hge
+  unfold net_bleed_min_age_ms
+  rw [ite_eq_left rfl, Nat.min_eq_left hge]
+
+theorem net_bleed_min_age_ms_12h_override_witness :
+    net_bleed_min_age_ms 900000 true 43200000 = 900000 := by
+  decide
+
+theorem net_bleed_min_age_ms_zero_override_witness :
+    net_bleed_min_age_ms 900000 true 0 = 0 := by
+  decide
+
+theorem net_bleed_min_age_ms_never_exceeds_floor :
+    ∀ (defaultFloor override : Nat) (hasOverride : Bool),
+      net_bleed_min_age_ms defaultFloor hasOverride override ≤ defaultFloor := by
+  intro defaultFloor override hasOverride
+  unfold net_bleed_min_age_ms
+  split
+  · exact Nat.min_le_left _ _
+  · exact Nat.le_refl _

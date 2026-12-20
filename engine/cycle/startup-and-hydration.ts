@@ -25,6 +25,7 @@ import {
   DEFAULT_COLD_START_IN_RANGE_PCT,
   DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
   estimateEmpiricalTimeInRange,
+  resolveRealizedTimeInRangeMinTrackedMs,
   timeInRangeFractionFromStats,
 } from "../range-stats.js";
 import {
@@ -193,16 +194,11 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
       coldStartPrior: rt.coldStartInRangePrior(),
     }).timeInRangePct;
   rt.resolvePositionRealizedTimeInRangePct = (positionId: string): number | null => {
-    const baseMinTrackedMs = Math.max(
-      (rt.config.scanIntervalMs ?? 60_000) * 5,
-      DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
-    );
-    // Economic-exit maturity can only shorten the default grace (0 disables
-    // it in tests); it never makes a 1m observation window trustworthy.
-    const minTrackedMs = Math.min(
-      rt.config.minYieldExitAgeMs ?? baseMinTrackedMs,
-      baseMinTrackedMs,
-    );
+    const minTrackedMs = resolveRealizedTimeInRangeMinTrackedMs({
+      scanIntervalMs: rt.config.scanIntervalMs,
+      defaultFloorMs: DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
+      overrideMs: rt.config.minYieldExitAgeMs,
+    });
     const fraction = timeInRangeFractionFromStats(
       rt.positionRangeStatsCache.get(positionId),
       minTrackedMs,
