@@ -3468,3 +3468,352 @@ theorem jupiter_v2_rfq_jupiterz_with_original_passes :
 theorem jupiter_v2_rfq_non_rfq_passes :
     ∀ (has_original : Bool), jupiter_v2_rfq_gate false has_original = true := by
   intro h; cases h <;> decide
+
+/-! ## Jupiter Swap V2 net output + fail-closed route/verifier gates -/
+
+/-- Platform-fee rate is monotone in the bps input on the clamped range. -/
+private theorem jupiter_v2_fee_from_rate_mono (gross : Nat) {f1 f2 : Nat} (h : f1 ≤ f2) :
+    jupiter_v2_fee_from_rate gross f1 ≤ jupiter_v2_fee_from_rate gross f2 := by
+  unfold jupiter_v2_fee_from_rate
+  have hmin : min f1 10000 ≤ min f2 10000 := min_const_right_mono f1 f2 10000 h
+  have h1 : (min f1 10000) * 100 ≤ (min f2 10000) * 100 :=
+    Nat.mul_le_mul_right 100 hmin
+  have h2 : gross * ((min f1 10000) * 100) ≤ gross * ((min f2 10000) * 100) :=
+    Nat.mul_le_mul_left gross h1
+  exact Nat.div_le_div_right h2
+
+/-- Platform fee is monotone in the bps input (gross-clamped). -/
+private theorem jupiter_v2_platform_fee_mono (gross extra_fee : Nat) {f1 f2 : Nat}
+    (h : f1 ≤ f2) :
+    jupiter_v2_platform_fee gross f1 extra_fee ≤
+      jupiter_v2_platform_fee gross f2 extra_fee := by
+  unfold jupiter_v2_platform_fee
+  exact min_right_mono gross _ _
+    (Nat.add_le_add (jupiter_v2_fee_from_rate_mono gross h) (Nat.le_refl extra_fee))
+
+/-- Output after fees is antitone in the fee bps input. -/
+private theorem jupiter_v2_after_fees_antitone (gross extra_fee : Nat) {f1 f2 : Nat}
+    (h : f1 ≤ f2) :
+    jupiter_v2_after_fees gross f2 extra_fee ≤
+      jupiter_v2_after_fees gross f1 extra_fee := by
+  unfold jupiter_v2_after_fees
+  have hfee := jupiter_v2_platform_fee_mono gross extra_fee h
+  omega
+
+/-- Landing-adjusted output is antitone in the fee bps input. -/
+private theorem jupiter_v2_landing_adjusted_antitone_fee
+    (gross extra_fee landing : Nat) {f1 f2 : Nat} (h : f1 ≤ f2) :
+    jupiter_v2_landing_adjusted gross f2 extra_fee landing ≤
+      jupiter_v2_landing_adjusted gross f1 extra_fee landing := by
+  unfold jupiter_v2_landing_adjusted
+  have h1 := jupiter_v2_after_fees_antitone gross extra_fee h
+  exact Nat.div_le_div_right (Nat.mul_le_mul_right (min landing 1_000_000) h1)
+
+/-- Net expected output is antitone in the fee bps input: increasing the V2
+swap/platform fee can never increase net V2 output, so it can never flip a
+non-winning V2 route into a winner. -/
+theorem jupiter_v2_net_out_fee_antitone :
+    ∀ (gross extra_fee priority_out landing f1 f2 : Nat), f1 ≤ f2 →
+      jupiter_v2_net_out gross f2 extra_fee priority_out landing ≤
+        jupiter_v2_net_out gross f1 extra_fee priority_out landing := by
+  intro gross extra_fee priority_out landing f1 f2 h
+  unfold jupiter_v2_net_out
+  have hla := jupiter_v2_landing_adjusted_antitone_fee gross extra_fee landing h
+  omega
+
+/-- Net expected output is antitone in the priority fee: increasing the V2
+priority fee can never increase net V2 output (zero-clamped below). -/
+theorem jupiter_v2_net_out_priority_fee_antitone :
+    ∀ (gross fee_bps extra_fee landing p1 p2 : Nat), p1 ≤ p2 →
+      jupiter_v2_net_out gross fee_bps extra_fee p2 landing ≤
+        jupiter_v2_net_out gross fee_bps extra_fee p1 landing := by
+  intro gross fee_bps extra_fee landing p1 p2 h
+  unfold jupiter_v2_net_out
+  omega
+
+theorem jupiter_v2_net_out_zero_fees_keeps_gross :
+    jupiter_v2_net_out 1000 0 0 0 1_000_000 = 1000 := by decide
+
+theorem jupiter_v2_net_out_platform_fee_concrete :
+    jupiter_v2_net_out 10000 100 0 0 1_000_000 = 9900 := by decide
+
+theorem jupiter_v2_net_out_priority_clamps_to_zero :
+    jupiter_v2_net_out 1000 0 0 2000 1_000_000 = 0 := by decide
+
+/-- A V2 net output equal to V1 can never be preferred (tie is fallback). -/
+theorem jupiter_v2_tie_never_preferred :
+    ∀ (net min_bps : Nat), jupiter_v2_prefers_v2 net net min_bps = false := by
+  intro net min_bps
+  have hlt : ¬ net < net := by omega
+  unfold jupiter_v2_prefers_v2
+  simp [hlt]
+
+/-- A V2 net output ≤ V1 net output can never be preferred. -/
+theorem jupiter_v2_net_le_v1_never_preferred :
+    ∀ (v2 v1 min_bps : Nat), v2 ≤ v1 → jupiter_v2_prefers_v2 v2 v1 min_bps = false := by
+  intro v2 v1 min_bps h
+  have hnot : ¬ v1 < v2 := by omega
+  unfold jupiter_v2_prefers_v2
+  simp [hnot]
+
+/-- When the improvement is below the configured minimum margin, V2 is never
+preferred (healthy V1 stays). -/
+theorem jupiter_v2_below_min_margin_never_preferred :
+    ∀ (v2 v1 min_bps : Nat), 0 < min_bps →
+      (v2 - v1) * 10000 < min_bps * v1 →
+      jupiter_v2_prefers_v2 v2 v1 min_bps = false := by
+  intro v2 v1 min_bps hpos hbelow
+  have hnz : min_bps ≠ 0 := by omega
+  have hnotle : ¬ (min_bps * v1 ≤ (v2 - v1) * 10000) := by omega
+  have hzero : decide (min_bps = 0) = false := decide_eq_false_iff_not.mpr hnz
+  have hle : decide (min_bps * v1 ≤ (v2 - v1) * 10000) = false :=
+    decide_eq_false_iff_not.mpr hnotle
+  unfold jupiter_v2_prefers_v2
+  simp [hzero, hle]
+
+theorem jupiter_v2_prefers_v2_strict_improvement :
+    jupiter_v2_prefers_v2 6666 6600 0 = true := by decide
+
+theorem jupiter_v2_prefers_v2_meets_min_margin_exact :
+    jupiter_v2_prefers_v2 6666 6600 100 = true := by decide
+
+theorem jupiter_v2_prefers_v2_below_min_margin :
+    jupiter_v2_prefers_v2 6665 6600 100 = false := by decide
+
+theorem jupiter_v2_prefers_v2_tie_concrete :
+    jupiter_v2_prefers_v2 6600 6600 0 = false := by decide
+
+/-- Quote gate requires every trust/freshness/improvement condition. -/
+theorem jupiter_v2_quote_gate_verification_false :
+    ∀ (fee expiry improves : Bool), jupiter_v2_quote_gate false fee expiry improves = false := by decide
+
+theorem jupiter_v2_quote_gate_fee_unknown_false :
+    ∀ (verified expiry improves : Bool),
+      jupiter_v2_quote_gate verified false expiry improves = false := by decide
+
+theorem jupiter_v2_quote_gate_expired_false :
+    ∀ (verified fee improves : Bool),
+      jupiter_v2_quote_gate verified fee false improves = false := by decide
+
+theorem jupiter_v2_quote_gate_all_true :
+    jupiter_v2_quote_gate true true true true = true := by decide
+
+/-- Off mode never selects the executable V2 route (returns v1). -/
+theorem jupiter_v2_route_select_off_never_v2 :
+    ∀ (available verified fee expiry improves : Bool),
+      jupiter_v2_route_select 0 available verified fee expiry improves = 0 := by
+  intro a v f e i
+  simp [jupiter_v2_route_select]
+
+/-- Unknown modes fail closed to v1 (never select V2). -/
+theorem jupiter_v2_route_select_mode4_falls_back_v1 :
+    ∀ (available verified fee expiry improves : Bool),
+      jupiter_v2_route_select 4 available verified fee expiry improves = 0 := by
+  intro a v f e i
+  simp [jupiter_v2_route_select]
+
+theorem jupiter_v2_route_select_mode99_falls_back_v1 :
+    ∀ (available verified fee expiry improves : Bool),
+      jupiter_v2_route_select 99 available verified fee expiry improves = 0 := by
+  intro a v f e i
+  simp [jupiter_v2_route_select]
+
+/-- Shadow mode is observational only: it never authorizes live V2 execution. -/
+theorem jupiter_v2_route_select_shadow_never_live :
+    ∀ (available verified fee expiry improves : Bool),
+      jupiter_v2_route_select 1 available verified fee expiry improves ≠ 3 := by
+  intro a v f e i
+  cases a <;> cases v <;> cases f <;> cases e <;> cases i <;> decide
+
+theorem jupiter_v2_route_select_shadow_verified_improves_is_shadow :
+    jupiter_v2_route_select 1 true true true true true = 2 := by decide
+
+/-- Canary/live execute only when every gate passes. -/
+theorem jupiter_v2_route_select_canary_all_gates_is_live :
+    jupiter_v2_route_select 2 true true true true true = 3 := by decide
+
+theorem jupiter_v2_route_select_live_all_gates_is_live :
+    jupiter_v2_route_select 3 true true true true true = 3 := by decide
+
+/-- Any failed local verification check falls back to v1 (never V2). -/
+theorem jupiter_v2_route_select_verification_failure_falls_back :
+    ∀ (mode : Nat) (available fee expiry improves : Bool),
+      (mode = 1 ∨ mode = 2 ∨ mode = 3) → available = true →
+      jupiter_v2_route_select mode available false fee expiry improves = 1 := by
+  intro mode available fee expiry improves hm ha
+  rcases hm with rfl | rfl | rfl <;>
+    simp [jupiter_v2_route_select, jupiter_v2_quote_gate, ha]
+
+/-- Unknown fee always fails closed to fallback-v1 (never selects V2). -/
+theorem jupiter_v2_route_select_fee_unknown_falls_back :
+    ∀ (mode : Nat) (available verified expiry improves : Bool),
+      (mode = 1 ∨ mode = 2 ∨ mode = 3) → available = true →
+      jupiter_v2_route_select mode available verified false expiry improves = 1 := by
+  intro mode available verified expiry improves hm ha
+  rcases hm with rfl | rfl | rfl <;>
+    simp [jupiter_v2_route_select, jupiter_v2_quote_gate, ha]
+
+/-- Expired/invalid quote always fails closed to fallback-v1. -/
+theorem jupiter_v2_route_select_expired_quote_falls_back :
+    ∀ (mode : Nat) (available verified fee improves : Bool),
+      (mode = 1 ∨ mode = 2 ∨ mode = 3) → available = true →
+      jupiter_v2_route_select mode available verified fee false improves = 1 := by
+  intro mode available verified fee improves hm ha
+  rcases hm with rfl | rfl | rfl <;>
+    simp [jupiter_v2_route_select, jupiter_v2_quote_gate, ha]
+
+/-- A failed gate (verification, unknown fee, or expired quote) never yields
+the executable V2 route, for any mode or availability state. -/
+theorem jupiter_v2_route_select_failed_gate_never_live :
+    ∀ (mode : Nat) (available verified fee expiry improves : Bool),
+      (verified = false ∨ fee = false ∨ expiry = false) →
+      jupiter_v2_route_select mode available verified fee expiry improves ≠ 3 := by
+  intro mode available verified fee expiry improves h
+  have hg : jupiter_v2_quote_gate verified fee expiry improves = false := by
+    rcases h with hv | hf | he
+    · rw [hv]; simp [jupiter_v2_quote_gate]
+    · rw [hf]; simp [jupiter_v2_quote_gate]
+    · rw [he]; simp [jupiter_v2_quote_gate]
+  by_cases h0 : mode = 0
+  · subst h0; simp [jupiter_v2_route_select]
+  by_cases h1 : mode = 1
+  · subst h1; cases available <;> simp [jupiter_v2_route_select, hg]
+  by_cases h2 : mode = 2
+  · subst h2; cases available <;> simp [jupiter_v2_route_select, hg]
+  by_cases h3 : mode = 3
+  · subst h3; cases available <;> simp [jupiter_v2_route_select, hg]
+  · simp [jupiter_v2_route_select, h0, h1, h2, h3]
+
+/-- V1 message carrying ANY ComputeBudget instruction always fails the V1
+fee-cap check (M1 bypass protection: the instruction cannot slip a dynamic
+priority fee past the validated transactionConfig cap). -/
+theorem jupiter_v2_v1_compute_budget_instruction_always_rejects :
+    ∀ (config_fee_ok : Bool),
+      jupiter_v2_v1_fee_cap_ok config_fee_ok true = false := by
+  intro config_fee_ok
+  simp [jupiter_v2_v1_fee_cap_ok]
+
+/-- V1 fee-cap check also fails closed when the config fee cap itself fails. -/
+theorem jupiter_v2_v1_config_fee_cap_failure_rejects :
+    ∀ (has_compute_budget_instruction : Bool),
+      jupiter_v2_v1_fee_cap_ok false has_compute_budget_instruction = false := by
+  intro has_cb
+  simp [jupiter_v2_v1_fee_cap_ok]
+
+theorem jupiter_v2_v1_clean_config_passes :
+    jupiter_v2_v1_fee_cap_ok true false = true := by decide
+
+/-- Version-aware fee cap: v1 enforces the config cap AND rejects any
+ComputeBudget instruction in the message. -/
+theorem jupiter_v2_fee_cap_v1_compute_budget_always_rejects :
+    ∀ (config_fee_ok legacy_ok : Bool) (limit price max_fee : Nat),
+      jupiter_v2_fee_cap_ok true config_fee_ok true legacy_ok limit price max_fee = false := by
+  intro config_fee_ok legacy_ok limit price max_fee
+  simp [jupiter_v2_fee_cap_ok, jupiter_v2_v1_fee_cap_ok]
+
+/-- Legacy/v0 fee cap: instruction-level validity is required. -/
+theorem jupiter_v2_legacy_fee_cap_invalid_instructions_reject :
+    ∀ (limit price max_fee : Nat),
+      jupiter_v2_legacy_fee_cap_ok false limit price max_fee = false := by
+  intro limit price max_fee
+  simp [jupiter_v2_legacy_fee_cap_ok]
+
+/-- Legacy/v0 fee cap: at the exact ceil boundary the cap passes. -/
+theorem jupiter_v2_legacy_fee_cap_exact_boundary_passes :
+    jupiter_v2_legacy_fee_cap_ok true 200000 1000 200 = true := by decide
+
+/-- Legacy/v0 fee cap: one lamport below the total priority fee rejects. -/
+theorem jupiter_v2_legacy_fee_cap_one_below_rejects :
+    jupiter_v2_legacy_fee_cap_ok true 200000 1000 199 = false := by decide
+
+/-- Unified fee-cap gate rejects a v1 message with a ComputeBudget
+instruction regardless of the other flags. -/
+theorem jupiter_v2_fee_cap_ok_v1_compute_budget_rejects_any_legacy :
+    ∀ (config_fee_ok legacy_ok : Bool) (limit price max_fee : Nat),
+      jupiter_v2_fee_cap_ok true config_fee_ok true legacy_ok limit price max_fee =
+        jupiter_v2_v1_fee_cap_ok config_fee_ok true := by
+  intro config_fee_ok legacy_ok limit price max_fee
+  rfl
+
+/-- Non-RFQ messages ignore digest equality in the submission gate. -/
+theorem jupiter_v2_rfq_submit_live_signed_verified_passes :
+    ∀ (o c : Nat),
+      jupiter_v2_rfq_submit_ok 3 false true true o c = true := by
+  intro o c
+  simp [jupiter_v2_rfq_submit_ok]
+
+/-- RFQ (immutability required) submits only byte-identical message digests. -/
+theorem jupiter_v2_rfq_submit_requires_immutable_bytes :
+    ∀ (mode : Nat) (signed verified : Bool) (o c : Nat), o ≠ c →
+      jupiter_v2_rfq_submit_ok mode true signed verified o c = false := by
+  intro mode signed verified o c hne
+  have hbytes : jupiter_v2_rfq_bytes_immutable o c = false := by
+    unfold jupiter_v2_rfq_bytes_immutable
+    simp [hne]
+  simp [jupiter_v2_rfq_submit_ok, hbytes]
+
+/-- Mutated RFQ bytes fail verification even in live mode with a signed,
+verified transaction. -/
+theorem jupiter_v2_rfq_mutated_bytes_never_submit :
+    ∀ (signed verified : Bool) (o c : Nat), o ≠ c →
+      jupiter_v2_rfq_submit_ok 3 true signed verified o c = false := by
+  intro signed verified o c hne
+  have h := jupiter_v2_rfq_submit_requires_immutable_bytes 3 signed verified o c hne
+  exact h
+
+/-- RFQ bytes equality passes the immutability check. -/
+theorem jupiter_v2_rfq_identical_bytes_immutable :
+    ∀ (digest : Nat), jupiter_v2_rfq_bytes_immutable digest digest = true := by
+  intro digest
+  simp [jupiter_v2_rfq_bytes_immutable]
+
+/-- Any non-live mode (off/shadow/canary/unknown) never submits, regardless of
+signatures, verification, or byte immutability. -/
+theorem jupiter_v2_rfq_submit_non_live_never_submits :
+    ∀ (mode : Nat) (requires_immutability signed verified : Bool) (o c : Nat),
+      mode ≠ 3 → jupiter_v2_rfq_submit_ok mode requires_immutability signed verified o c = false := by
+  intro mode req signed verified o c hm
+  have hdec : decide (mode = 3) = false := decide_eq_false_iff_not.mpr hm
+  simp [jupiter_v2_rfq_submit_ok, hdec]
+
+/-- Off mode never submits. -/
+theorem jupiter_v2_rfq_submit_off_never_submits :
+    ∀ (requires_immutability signed verified : Bool) (o c : Nat),
+      jupiter_v2_rfq_submit_ok 0 requires_immutability signed verified o c = false := by
+  intro req signed verified o c
+  simp [jupiter_v2_rfq_submit_ok]
+
+/-- Shadow mode never submits. -/
+theorem jupiter_v2_rfq_submit_shadow_never_submits :
+    ∀ (requires_immutability signed verified : Bool) (o c : Nat),
+      jupiter_v2_rfq_submit_ok 1 requires_immutability signed verified o c = false := by
+  intro req signed verified o c
+  simp [jupiter_v2_rfq_submit_ok]
+
+/-- Canary mode never submits through this strict gate. -/
+theorem jupiter_v2_rfq_submit_canary_never_submits :
+    ∀ (requires_immutability signed verified : Bool) (o c : Nat),
+      jupiter_v2_rfq_submit_ok 2 requires_immutability signed verified o c = false := by
+  intro req signed verified o c
+  simp [jupiter_v2_rfq_submit_ok]
+
+/-- Unsigned transactions never submit, even live/verified/immutable. -/
+theorem jupiter_v2_rfq_submit_unsigned_never_submits :
+    ∀ (mode : Nat) (requires_immutability verified : Bool) (o c : Nat),
+      jupiter_v2_rfq_submit_ok mode requires_immutability false verified o c = false := by
+  intro mode req verified o c
+  simp [jupiter_v2_rfq_submit_ok]
+
+/-- Unverified transactions never submit, even live/signed/immutable. -/
+theorem jupiter_v2_rfq_submit_unverified_never_submits :
+    ∀ (mode : Nat) (requires_immutability signed : Bool) (o c : Nat),
+      jupiter_v2_rfq_submit_ok mode requires_immutability signed false o c = false := by
+  intro mode req signed o c
+  simp [jupiter_v2_rfq_submit_ok]
+
+/-- Live + signed + verified + immutable RFQ bytes may submit. -/
+theorem jupiter_v2_rfq_submit_live_valid_rfq_passes :
+    ∀ (digest : Nat),
+      jupiter_v2_rfq_submit_ok 3 true true true digest digest = true := by
+  intro digest
+  simp [jupiter_v2_rfq_submit_ok, jupiter_v2_rfq_bytes_immutable]

@@ -17,7 +17,8 @@
 # the RPC retry/circuit-breaker model, the TA-exhaustion gate model (incl.
 # the minimum-hold-floor control), the tx-history backfill watermark model,
 # the anchor-relative redistribution (Reshape) model, the stale-position-read
-# guard (StaleRead) model, the paper-only Raydium/Orca/DLMM Pro lanes, the
+# guard (StaleRead) model, the Jupiter Swap V2 quote→verify→compare→fallback
+# state machine, the paper-only Raydium/Orca/DLMM Pro lanes, the
 # Raydium CLMM live seam, and Venue — each with the negative control that
 # proves the model still detects the defect it was written for. (Also called by
 # scripts/verify.sh and CI.)
@@ -103,6 +104,10 @@ run_must_fail Policy.tla PolicyBuggy.cfg "buggy policy" NoEconomicExitOnPositive
 run_must_pass VersionPolicy.tla VersionPolicyFixed.cfg "VersionPolicyFixed (enter-only halt, non-ENTER never blocked, fail-open)"
 run_must_fail VersionPolicy.tla VersionPolicyExitBlockBuggy.cfg "buggy version policy EXIT block" NoNonEnterActionBlocked
 run_must_fail VersionPolicy.tla VersionPolicyFailClosedBuggy.cfg "buggy version policy fail-closed" FailOpenNeverBlocksEnter
+
+run_must_pass JupiterSwapV2.tla JupiterSwapV2Fixed.cfg "JupiterSwapV2Fixed (off/shadow never submit, fee caps, RFQ immutability, fallback)"
+run_must_fail JupiterSwapV2.tla JupiterSwapV2FeeCapBypassBuggy.cfg "buggy jupiter-v2 v1 ComputeBudget fee-cap bypass" SubmittedOnlyWithValidFeeCap
+run_must_fail JupiterSwapV2.tla JupiterSwapV2RfqMutatedBuggy.cfg "buggy jupiter-v2 mutated RFQ bytes" SubmittedOnlyUnmutatedRfq
 
 run_must_pass TaExhaustion.tla TaExhaustionFixed.cfg "TA-exhaustion fixed losing gate"
 run_must_pass TaExhaustion.tla TaExhaustionWin.cfg "TA-exhaustion profitable liveness"
