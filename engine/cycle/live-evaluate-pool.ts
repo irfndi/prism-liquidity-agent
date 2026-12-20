@@ -363,6 +363,8 @@ function runEvaluatePool(
     };
     frame.systemOneOorState = null;
     frame.systemOneCooldownActive = false;
+    frame.systemOneOnChainFreezeEnabled = null;
+    frame.systemOneCacheKey = "";
     // Wave 9: resolve the entry/rebalance range half-width once per
     // pool-cycle — static baseline (ENTRY_RANGE_HALF_WIDTH_BINS or the
     // binStep tier), scaled by σ when VOLATILITY_ADAPTIVE_RANGES is on.

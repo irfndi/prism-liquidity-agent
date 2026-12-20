@@ -12,8 +12,8 @@ import { Schema } from "effect";
 import type { EntryStrategySpec } from "./types.js";
 import type { JsonValue } from "./types.js";
 
-export const SYSTEMONE_CONTRACT_VERSION = "2026-12-18.v2";
-export const SYSTEMONE_STATE_SCHEMA_VERSION = 2;
+export const SYSTEMONE_CONTRACT_VERSION = "2026-12-20.v3";
+export const SYSTEMONE_STATE_SCHEMA_VERSION = 3;
 export const SYSTEMONE_DEFAULT_HALVE_THRESHOLD = 0.35;
 export const SYSTEMONE_DEFAULT_DAILY_BUDGET_USD = 5;
 export const SYSTEMONE_MAX_DAILY_BUDGET_USD = 1_000;
@@ -206,6 +206,11 @@ export function selectSystemOneQuestionsForPool(
     }
   }
   return selected;
+}
+
+/** Deterministic token for a selected question set (order-insensitive, deduped). */
+export function systemOneQuestionSetKey(questionIds: ReadonlyArray<SystemOneQuestionId>): string {
+  return `q:${[...new Set(questionIds)].sort().join(",")}`;
 }
 
 export const SYSTEMONE_DEPOSIT_CHOICES: ReadonlyArray<EntryStrategySpec> = [

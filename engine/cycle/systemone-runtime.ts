@@ -16,8 +16,11 @@ import {
 import {
   SYSTEMONE_CONTRACT_VERSION,
   SYSTEMONE_THRESHOLDS,
+  selectSystemOneQuestionsForPool,
   type SystemOneJudgments,
   type SystemOnePoolState,
+  type SystemOneQuestionId,
+  type SystemOneQuestionSelectionOptions,
 } from "../systemone-contract.js";
 import {
   hydrateSystemOneBudgetFromRecords,
@@ -94,6 +97,8 @@ export interface SystemOneShadowInputs {
   readonly exitImpactPct?: number | null | undefined;
   readonly poolAgeHours?: number | null | undefined;
   readonly holders?: number | null | undefined;
+  /** On-chain freeze authority observed for either leg (null/undefined = unknown). */
+  readonly onChainFreezeEnabled?: boolean | null | undefined;
 }
 
 // oxlint-disable-next-line complexity -- measured-only state projection with optional safety signals.
@@ -110,10 +115,16 @@ export function buildSystemOneShadowState(inputs: SystemOneShadowInputs): System
   };
   const isVerified =
     stats === null ? null : aggregateLegFlag(stats.tokenXVerified, stats.tokenYVerified);
-  const freezeDisabled =
+  const dataApiFreezeDisabled =
     stats === null
       ? null
       : aggregateLegFlag(stats.tokenXFreezeAuthorityDisabled, stats.tokenYFreezeAuthorityDisabled);
+  const freezeDisabled =
+    inputs.onChainFreezeEnabled === true || dataApiFreezeDisabled === false
+      ? false
+      : dataApiFreezeDisabled === null && inputs.onChainFreezeEnabled === false
+        ? true
+        : dataApiFreezeDisabled;
   return {
     poolAddress: inputs.poolAddress,
     tokenXSymbol: inputs.pool.tokenXSymbol,
@@ -154,6 +165,7 @@ export function systemOneCacheKeyForPool(input: {
   readonly netDriftBins: number;
   readonly volatilityStddev: number;
   readonly oorState: string | null;
+  readonly questionIds: ReadonlyArray<SystemOneQuestionId>;
 }): string {
   const target = resolveSystemOneTarget(input.config);
   return systemOneCacheKey({
@@ -168,6 +180,7 @@ export function systemOneCacheKeyForPool(input: {
     feeIlRatioKnown: hasMeasuredFees(input.metrics),
     volumeAuthenticityKnown: hasMeasuredVolume(input.metrics),
     oorState: input.oorState,
+    questionIds: input.questionIds,
   });
 }
 
@@ -368,6 +381,10 @@ export interface SystemOneFetchInput {
   readonly cooldownActive?: boolean | undefined;
   readonly recentPoolLossStreak?: number | undefined;
   readonly exitImpactPct?: number | null | undefined;
+  /** On-chain freeze authority observed for either leg (null/undefined = unknown). */
+  readonly onChainFreezeEnabled?: boolean | null | undefined;
+  /** Optional question selection scope; folded into the cache key. */
+  readonly questionOptions?: SystemOneQuestionSelectionOptions | undefined;
   /** Failed refreshes keep an unexpired successful cache entry in place. */
   readonly refreshCachePolicy?: "replace" | "preserve-success" | undefined;
   /** Durable budget-reservation sink (awaited before the paid provider call). */
@@ -402,7 +419,9 @@ export function fetchSystemOneVerdict(
     cooldownActive: input.cooldownActive,
     recentPoolLossStreak: input.recentPoolLossStreak,
     exitImpactPct: input.exitImpactPct,
+    onChainFreezeEnabled: input.onChainFreezeEnabled,
   });
+  const questionIds = selectSystemOneQuestionsForPool(state, input.questionOptions);
   const target = resolveSystemOneTarget(input.systemOneConfig);
   const cacheKey = systemOneCacheKeyForPool({
     config: input.systemOneConfig,
@@ -411,6 +430,7 @@ export function fetchSystemOneVerdict(
     netDriftBins: input.netDriftBins,
     volatilityStddev: input.volatilityStddev,
     oorState: input.oorState ?? null,
+    questionIds,
   });
   return Effect.promise(() =>
     consultSystemOneJudgments(
@@ -422,6 +442,7 @@ export function fetchSystemOneVerdict(
       {
         reserveBudget: input.reserveBudget,
         releaseBudgetReservation: input.releaseBudgetReservation,
+        questionOptions: input.questionOptions,
       },
     ),
   ).pipe(

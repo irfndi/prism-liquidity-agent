@@ -2,20 +2,26 @@
 // deposit_shape_clear question id and its depositShapeClearNoul projection.
 import {
   chmodSync,
+  closeSync,
+  constants as fsConstants,
   existsSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import { Schema } from "effect";
-import type { SystemOneJudgments } from "./systemone-contract.js";
+import type { SystemOneJudgments, SystemOneQuestionId } from "./systemone-contract.js";
 import {
   SYSTEMONE_CONTRACT_VERSION,
   SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
+  systemOneQuestionSetKey,
 } from "./systemone-contract.js";
 import type { JsonValue } from "./types.js";
 // ─── System One API traffic gate ──────────────────────────────────────────────
@@ -532,6 +538,8 @@ export interface SystemOneCacheState {
   readonly feeIlRatioKnown?: boolean | undefined;
   readonly volumeAuthenticityKnown?: boolean | undefined;
   readonly oorState?: string | null | undefined;
+  /** Selected question ids for this consultation (scope token in the key). */
+  readonly questionIds?: ReadonlyArray<SystemOneQuestionId> | undefined;
 }
 
 export interface SystemOneCacheKeyInput extends SystemOneCacheState {
@@ -572,7 +580,9 @@ export function systemOneCoarseStateFingerprint(state: SystemOneCacheState): str
   ].join("");
   const oor =
     state.oorState === "out_of_range" ? "out" : state.oorState === "in_range" ? "in" : "?";
-  return `${state.statsSource ?? "?"}|${driftBucket(state.netDriftBins)}|${volatilityBucket(state.volatilityStddev)}|${flags}|${oor}`;
+  const questionSet =
+    state.questionIds === undefined ? "q:?" : systemOneQuestionSetKey(state.questionIds);
+  return `${state.statsSource ?? "?"}|${driftBucket(state.netDriftBins)}|${volatilityBucket(state.volatilityStddev)}|${flags}|${oor}|${questionSet}`;
 }
 
 function isCacheKeyInput(value: SystemOneCacheKeyInput | string): value is SystemOneCacheKeyInput {
@@ -616,6 +626,8 @@ export function systemOneCacheKey(
 }
 
 function storeCacheRow(key: string, row: SystemOneCacheRow): void {
+  const existing = systemOneVerdictCache.get(key);
+  if (existing !== undefined && existing.at > row.at) return;
   if (systemOneVerdictCache.has(key)) systemOneVerdictCache.delete(key);
   while (systemOneVerdictCache.size >= Math.max(1, maxCacheEntries)) {
     const oldest = systemOneVerdictCache.keys().next().value;
@@ -746,8 +758,17 @@ function resolveSharedCachePath(configuredPath: string | undefined): string {
   return (process.env.SYSTEMONE_SHARED_CACHE_PATH ?? "").trim();
 }
 
+function sharedCachePathIsSymlink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 function sharedCacheSignature(path: string): string | null {
   try {
+    if (lstatSync(path).isSymbolicLink()) return null;
     const stat = statSync(path);
     return `${stat.mtimeMs}:${stat.size}`;
   } catch {
@@ -760,15 +781,17 @@ function readSharedCacheFile(
   path: string,
   nowMs: number,
   ttlMs: number,
+  options: { readonly allowFuture?: boolean | undefined } = {},
 ): Map<string, SystemOneCacheRow> | null {
   try {
+    if (sharedCachePathIsSymlink(path)) return null;
     if (!existsSync(path)) return null;
     const decoded = Schema.decodeUnknownSync(SharedCacheFileSchema)(readFileSync(path, "utf8"));
     const rows = new Map<string, SystemOneCacheRow>();
     for (const [key, entry] of Object.entries(decoded.entries)) {
       if (!Number.isFinite(entry.at) || !entry.judgments.ok) continue;
       const age = nowMs - entry.at;
-      if (age < 0 || age >= ttlMs) continue;
+      if ((age < 0 && options.allowFuture !== true) || age >= ttlMs) continue;
       rows.set(key, { at: entry.at, judgments: judgmentsFromStored(entry.judgments) });
     }
     return rows;
@@ -782,25 +805,45 @@ function writeSharedCacheFile(
   entries: ReadonlyMap<string, SystemOneCacheRow>,
   nowMs: number,
 ): void {
+  if (sharedCachePathIsSymlink(path)) return;
   let tempPath: string | null = null;
+  let fd: number | null = null;
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const kept = [...entries.entries()]
       .filter(([, row]) => {
         const age = nowMs - row.at;
-        return row.judgments.ok && age >= 0 && age < SHARED_CACHE_MAX_AGE_MS;
+        // Future timestamps are newer concurrent-writer rows: keep them.
+        return row.judgments.ok && age < SHARED_CACHE_MAX_AGE_MS;
       })
       .sort((a, b) => a[1].at - b[1].at)
       .slice(-SHARED_CACHE_MAX_ENTRIES);
     const record: Record<string, { readonly at: number; readonly judgments: SystemOneJudgments }> =
       {};
     for (const [key, row] of kept) record[key] = { at: row.at, judgments: row.judgments };
-    tempPath = `${path}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(tempPath, JSON.stringify({ version: 1, entries: record }), { mode: 0o600 });
+    tempPath = `${path}.${process.pid}.${Date.now()}.${randomBytes(8).toString("hex")}.tmp`;
+    fd = openSync(
+      tempPath,
+      fsConstants.O_WRONLY |
+        fsConstants.O_CREAT |
+        fsConstants.O_EXCL |
+        (fsConstants.O_NOFOLLOW ?? 0),
+      0o600,
+    );
+    writeFileSync(fd, JSON.stringify({ version: 1, entries: record }));
+    closeSync(fd);
+    fd = null;
     chmodSync(tempPath, 0o600);
     renameSync(tempPath, path);
     tempPath = null;
   } catch {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // fail-open: cache is an optimization only
+      }
+    }
     if (tempPath !== null) {
       try {
         unlinkSync(tempPath);
@@ -816,10 +859,15 @@ function persistSharedVerdict(
   key: string,
   row: SystemOneCacheRow,
   nowMs: number,
-): void {
-  const entries = readSharedCacheFile(path, nowMs, SHARED_CACHE_MAX_AGE_MS) ?? new Map();
-  entries.set(key, row);
+): SystemOneCacheRow | null {
+  if (sharedCachePathIsSymlink(path)) return null;
+  const entries =
+    readSharedCacheFile(path, nowMs, SHARED_CACHE_MAX_AGE_MS, { allowFuture: true }) ?? new Map();
+  const existing = entries.get(key);
+  const winner = existing !== undefined && existing.at > row.at ? existing : row;
+  entries.set(key, winner);
   writeSharedCacheFile(path, entries, nowMs);
+  return winner;
 }
 
 function maybeLoadSharedCache(path: string, nowMs: number, ttlMs: number): void {
@@ -916,9 +964,14 @@ export function systemOneStoreVerdict(
   sharedCachePath?: string,
 ): void {
   const row: SystemOneCacheRow = { at: nowMs, judgments };
+  const existing = systemOneVerdictCache.get(key);
+  if (existing !== undefined && existing.at > row.at) return;
   storeCacheRow(key, row);
   const path = resolveSharedCachePath(sharedCachePath);
-  if (judgments.ok && path !== "") persistSharedVerdict(path, key, row, nowMs);
+  if (judgments.ok && path !== "") {
+    const winner = persistSharedVerdict(path, key, row, nowMs);
+    if (winner !== null && winner.at > row.at) storeCacheRow(key, winner);
+  }
 }
 
 /** Test hook: clear the verdict cache and shared-cache read debounce state. */

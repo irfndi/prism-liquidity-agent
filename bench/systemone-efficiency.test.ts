@@ -2,11 +2,21 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { JsonValue } from "../engine/types.js";
+import type { JsonValue, PoolMetrics } from "../engine/types.js";
 import {
   SYSTEMONE_DISABLED,
   SYSTEMONE_POOL_QUESTION_IDS,
@@ -16,6 +26,7 @@ import {
   type SystemOneJudgments,
   type SystemOnePoolState,
   type SystemOneQuestionId,
+  type SystemOneQuestionSelectionOptions,
 } from "../engine/systemone-contract.js";
 import { resolveSystemOneModelCapabilities } from "../engine/systemone-models.js";
 import {
@@ -37,14 +48,16 @@ import {
   type SystemOneCacheKeyInput,
 } from "../engine/systemone-gate.js";
 import {
+  buildSystemOneShadowState,
   hydrateSystemOneIfEnabled,
   persistSystemOneVerdict,
+  systemOneCacheKeyForPool,
 } from "../engine/cycle/systemone-runtime.js";
 import { createDatabase } from "../engine/db.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { checkSystemOneReportSchema } from "../engine/systemone-report.js";
-import { isolateSystemOneEnv } from "./helpers.js";
+import { isolateSystemOneEnv, makeBinArray, makeDatapiStats, makePool } from "./helpers.js";
 import type { FetchLike } from "../engine/token-risk-service.js";
 
 const CLI = join(fileURLToPath(new URL("..", import.meta.url)), "cli", "index.ts");
@@ -318,7 +331,7 @@ describe("System One regime cache buckets", () => {
     return systemOneCacheKey({
       provider: "cloudflare-workers-ai",
       model: "clef-2",
-      contractVersion: "v2",
+      contractVersion: "v3",
       poolAddress: "poolRegime",
       statsSource: "datapi",
       volatilityStddev: 1,
@@ -352,6 +365,108 @@ describe("System One regime cache buckets", () => {
     expect(cacheKeyFor({ oorState: "out_of_range" })).not.toBe(
       cacheKeyFor({ oorState: "in_range" }),
     );
+  });
+});
+
+describe("System One selected question set cache key", () => {
+  const pool = makePool({ address: "poolQuestionScope" });
+  const metrics: PoolMetrics = {
+    pool,
+    binArray: makeBinArray(),
+    tvlVelocity: 0,
+    feeIlRatio: 2,
+    volumeAuthenticity: 0.9,
+    binUtilization: 0.5,
+    provenance: "datapi",
+    binUtilizationKnown: true,
+    farmAprPct: null,
+    netDriftBins: 2,
+  };
+  function keyFor(state: SystemOnePoolState, options?: SystemOneQuestionSelectionOptions): string {
+    return systemOneCacheKeyForPool({
+      config: CLOUDFLARE_CONFIG,
+      pool,
+      metrics,
+      netDriftBins: 2,
+      volatilityStddev: 1.5,
+      oorState: state.oorState ?? null,
+      questionIds: selectSystemOneQuestionsForPool(state, options),
+    });
+  }
+
+  it("busts on freeze/unverified selection and never serves a cached core null", () => {
+    const coreState = makePoolState(0, { freezeDisabled: true, isVerified: true });
+    const freezeState = makePoolState(0, { freezeDisabled: false, isVerified: false });
+    const coreKey = keyFor(coreState);
+    const freezeKey = keyFor(freezeState);
+    expect(coreKey).not.toBe(freezeKey);
+    expect(coreKey).not.toContain("token_legit_ambiguous");
+    expect(freezeKey).toContain("token_legit_ambiguous");
+
+    const rotationKey = keyFor(coreState, { includeRotation: true });
+    expect(rotationKey).not.toBe(coreKey);
+    expect(rotationKey).toContain("rotation_worth_churn");
+
+    const coreJudgments: SystemOneJudgments = {
+      ...SYSTEMONE_DISABLED,
+      ok: true,
+      failure: null,
+      tokenLegitAmbiguousNoul: null,
+    };
+    systemOneStoreVerdict(coreKey, coreJudgments, 1_000);
+    expect(systemOneCachedVerdict(freezeKey, 1_000)).toBeNull();
+  });
+
+  it("marks freeze-enabled from on-chain authority even when Data API says disabled", () => {
+    const state = buildSystemOneShadowState({
+      poolAddress: pool.address,
+      pool,
+      metrics,
+      volatilityStddev: 1.2,
+      netDriftBins: 3,
+      recentBinCount: 4,
+      datapiStats: makeDatapiStats({
+        tokenXVerified: false,
+        tokenYVerified: true,
+        tokenXFreezeAuthorityDisabled: true,
+        tokenYFreezeAuthorityDisabled: true,
+      }),
+      onChainFreezeEnabled: true,
+    });
+    expect(state.freezeDisabled).toBe(false);
+    expect(state.isVerified).toBe(false);
+    expect(selectSystemOneQuestionsForPool(state)).toContain("token_legit_ambiguous");
+
+    const noOnChainFreeze = buildSystemOneShadowState({
+      poolAddress: pool.address,
+      pool,
+      metrics,
+      volatilityStddev: 1.2,
+      netDriftBins: 3,
+      recentBinCount: 4,
+      datapiStats: makeDatapiStats({
+        tokenXVerified: false,
+        tokenXFreezeAuthorityDisabled: true,
+        tokenYFreezeAuthorityDisabled: true,
+      }),
+      onChainFreezeEnabled: false,
+    });
+    expect(noOnChainFreeze.freezeDisabled).toBe(true);
+
+    const dataApiFrozen = buildSystemOneShadowState({
+      poolAddress: pool.address,
+      pool,
+      metrics,
+      volatilityStddev: 1.2,
+      netDriftBins: 3,
+      recentBinCount: 4,
+      datapiStats: makeDatapiStats({
+        tokenXFreezeAuthorityDisabled: true,
+        tokenYFreezeAuthorityDisabled: false,
+      }),
+      onChainFreezeEnabled: false,
+    });
+    expect(dataApiFrozen.freezeDisabled).toBe(false);
   });
 });
 
@@ -436,6 +551,77 @@ describe("System One shared local verdict cache", () => {
     resetSystemOneVerdictCacheForTest();
     expect(() => systemOneStoreVerdict(key, okJudgments, now, badPath)).not.toThrow();
     expect(systemOneCachedVerdict(key, now, ttlMs, undefined, badPath)).toEqual(okJudgments);
+  });
+
+  it("refuses to read or write a symlinked shared cache path", () => {
+    const now = 1_000_000;
+    const ttlMs = 45 * 60_000;
+    const key = sharedKey();
+    mkdirSync(join(dir, "cache"), { recursive: true });
+    const target = join(dir, "target.json");
+    writeFileSync(
+      target,
+      JSON.stringify({ version: 1, entries: { [key]: { at: now, judgments: okJudgments } } }),
+      { mode: 0o600 },
+    );
+    const linkPath = join(dir, "link.json");
+    symlinkSync(target, linkPath);
+    const before = readFileSync(target, "utf8");
+
+    resetSystemOneVerdictCacheForTest();
+    expect(systemOneCachedVerdict(key, now + 500, ttlMs, undefined, linkPath)).toBeNull();
+    expect(() => systemOneStoreVerdict(key, okJudgments, now, linkPath)).not.toThrow();
+    expect(readFileSync(target, "utf8")).toBe(before);
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+  });
+
+  it("merges shared entries newest-wins and never resurrects an older row", () => {
+    const now = 1_000_000;
+    const ttlMs = 45 * 60_000;
+    const key = sharedKey();
+    const otherKey = systemOneCacheKey({
+      provider: "cloudflare-workers-ai",
+      model: "clef-2",
+      poolAddress: "poolSharedOther",
+      statsSource: "datapi",
+      volatilityStddev: 1,
+      netDriftBins: 0,
+      oorState: "in_range",
+    });
+    const newer: SystemOneJudgments = { ...okJudgments, regimeStressNoul: 0.77 };
+    const older: SystemOneJudgments = { ...okJudgments, regimeStressNoul: 0.11 };
+    mkdirSync(join(dir, "cache"), { recursive: true });
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: 1,
+        entries: {
+          [key]: { at: now + 5_000, judgments: newer },
+          [otherKey]: { at: now - 1_000, judgments: older },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    // A stale writer must not overwrite the newer on-disk row, and the
+    // in-memory cache resolves to the newer winner.
+    systemOneStoreVerdict(key, older, now, path);
+    expect(systemOneCachedVerdict(key, now + 6_000, ttlMs)).toEqual(newer);
+    resetSystemOneVerdictCacheForTest();
+    const onDisk = parseJson<{
+      readonly version: number;
+      readonly entries: Readonly<
+        Record<string, { readonly at: number; readonly judgments: SystemOneJudgments }>
+      >;
+    }>(readFileSync(path, "utf8"));
+    expect(onDisk.entries[key]?.at).toBe(now + 5_000);
+    expect(onDisk.entries[key]?.judgments.regimeStressNoul).toBe(0.77);
+    expect(onDisk.entries[otherKey]?.at).toBe(now - 1_000);
+
+    // Newer store wins, then an older in-memory store cannot replace it.
+    systemOneStoreVerdict(key, newer, now + 10_000, path);
+    systemOneStoreVerdict(key, older, now + 1_000, path);
+    expect(systemOneCachedVerdict(key, now + 10_001, ttlMs)).toEqual(newer);
   });
 });
 
