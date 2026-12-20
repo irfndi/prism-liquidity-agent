@@ -172,7 +172,7 @@ material):
 | `prism_settlements` | read-only | Settlement jobs + pending count/notional summary |
 | `prism_managed_pools` | read-only | Managed pools with sources + lane flags |
 | `prism_report` | read-only | Profitability report: markout cohorts (with snapshot pool-coverage reporting), capital-time, ASCII charts, optional Data API GROSS history (never net realized PnL) |
-| `prism_feedback` | write (external) | Sanitized GitHub issue report/draft; submits only with `submit: true` + authenticated `gh` |
+| `prism_feedback` | read-only | Sanitized GitHub issue report draft; never submits externally (human runs `prism feedback --github`) |
 
 Read-only MCP tools never mutate SQLite (expired rows filtered in SELECT,
 never pruned during reads); errors return `isError: true` with

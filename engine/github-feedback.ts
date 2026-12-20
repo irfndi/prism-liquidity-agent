@@ -5,6 +5,7 @@ import type { AppConfig } from "./config-service.js";
 import type { HarnessReadModel } from "./harness-read-model.js";
 import { getCurrentVersion } from "./version.js";
 import { detectInstallMethod } from "./install-method.js";
+import { SECRET_ENV_KEYS } from "./logger.js";
 
 /**
  * Automated GitHub improvement/bug feedback reporting (`prism feedback
@@ -100,27 +101,6 @@ export interface GithubIssueSubmission {
   readonly issueUrl: string | null;
   readonly reason?: string;
 }
-
-const SECRET_ENV_KEYS: ReadonlyArray<string> = [
-  "WALLET_PRIVATE_KEY",
-  "HELIUS_API_KEY",
-  "CLOUDFLARE_API_TOKEN",
-  "CLOUDFLARE_ACCOUNT_ID",
-  "TELEGRAM_BOT_TOKEN",
-  "TELEGRAM_WEBHOOK_SECRET",
-  "BOT_API_SECRET",
-  "JUPITER_API_KEY",
-  "COINGECKO_API_KEY",
-  "PYTH_API_KEY",
-  "GITHUB_TOKEN",
-  "GH_TOKEN",
-  "PRISM_API_KEY",
-  "SOLANA_RPC_URL",
-  "SOLANA_RPC_FALLBACK_URL",
-  "SOLANA_SEND_TX_RPC_URL",
-  "TX_HISTORY_RPC_URL",
-  "TX_HISTORY_RPC_FALLBACK_URL",
-];
 
 const GENERIC_USERNAMES = new Set(["root", "admin", "user", "runner", "ubuntu", "node", "test"]);
 

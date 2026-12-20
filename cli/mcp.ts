@@ -24,7 +24,6 @@ import {
   buildGithubFeedbackReport,
   collectFeedbackDiagnostics,
   isGithubFeedbackCategory,
-  submitGithubIssue,
   type GithubFeedbackCategory,
 } from "../engine/github-feedback.js";
 import { buildCliAuditLayer, resolveCliConfigDir, resolveCliDbPath } from "./runtime.js";
@@ -752,32 +751,26 @@ async function main(): Promise<void> {
   server.registerTool(
     "prism_feedback",
     {
-      title: "Report Prism feedback",
+      title: "Draft Prism feedback report",
       description:
-        "Build a strictly sanitized GitHub improvement/bug report from local diagnostics (secrets, wallet addresses, balances, and local paths redacted). submit=true creates the issue via authenticated gh CLI; otherwise returns the sanitized markdown + pre-filled GitHub issue URL.",
+        "Build a strictly sanitized GitHub improvement/bug report draft from local diagnostics (secrets, wallet addresses, balances, and local paths redacted). Draft-only over MCP: returns sanitized markdown + a pre-filled GitHub issue URL and never submits or runs external commands. A human can submit a draft with `prism feedback --github`.",
       inputSchema: {
         category: z.enum(GITHUB_FEEDBACK_CATEGORIES),
         title: z.string().min(1),
         body: z.string().optional(),
-        submit: z.boolean().optional(),
-        dryRun: z.boolean().optional(),
         includeConfig: z.boolean().optional(),
       },
       annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        openWorldHint: true,
+        readOnlyHint: true,
       },
     },
-    async ({ category, title, body, submit, dryRun, includeConfig }) => {
+    async ({ category, title, body, includeConfig }) => {
       try {
         return jsonResult(
           await runFeedbackTool(runtime, ctx, {
             category,
             title,
             body,
-            submit: submit === true,
-            dryRun: dryRun === true,
             includeConfig: includeConfig === true,
           }),
         );
@@ -786,7 +779,7 @@ async function main(): Promise<void> {
           ctx,
           "feedback_error",
           mcpErrorMessage(err instanceof Error ? err : null),
-          "Check category (bug|improvement|profitability|ux|ax) and local DB path; for submission run `gh auth login`.",
+          "Check category (bug|improvement|profitability|ux|ax) and local DB path.",
         );
       }
     },
@@ -807,8 +800,6 @@ interface FeedbackToolInput {
   readonly category: string;
   readonly title: string;
   readonly body: string | undefined;
-  readonly submit: boolean;
-  readonly dryRun: boolean;
   readonly includeConfig: boolean;
 }
 
@@ -822,9 +813,8 @@ function resolveFeedbackCategory(category: string): GithubFeedbackCategory {
 function buildFeedbackToolPayload(
   model: HarnessReadModel,
   report: ReturnType<typeof buildGithubFeedbackReport>,
-  submission: ReturnType<typeof submitGithubIssue> | null,
 ) {
-  const base = {
+  return {
     ok: true,
     instanceId: model.instanceId,
     paperTrading: model.paperTrading,
@@ -834,12 +824,11 @@ function buildFeedbackToolPayload(
     markdown: report.markdown,
     url: report.url,
     prefilledUrl: report.prefilledUrl,
-    submitted: submission?.submitted ?? false,
-    mode: submission?.mode ?? "draft",
-    issueUrl: submission?.issueUrl ?? null,
+    submitted: false,
+    mode: "draft",
+    issueUrl: null,
     diagnostics: jsonOf(report.diagnostics),
   };
-  return submission?.reason !== undefined ? { ...base, reason: submission.reason } : base;
 }
 
 async function runFeedbackTool(runtime: PromiseRunner, ctx: McpContext, input: FeedbackToolInput) {
@@ -856,11 +845,7 @@ async function runFeedbackTool(runtime: PromiseRunner, ctx: McpContext, input: F
     body: input.body,
     diagnostics,
   });
-  const submission =
-    input.submit && !input.dryRun
-      ? submitGithubIssue({ title: report.title, markdown: report.markdown })
-      : null;
-  return buildFeedbackToolPayload(model, report, submission);
+  return buildFeedbackToolPayload(model, report);
 }
 
 export const mcpCommand = new Command("mcp")

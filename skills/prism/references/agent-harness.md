@@ -42,10 +42,10 @@ top-K, eligible candidates, launch radar, held).
 Read-only: `prism_status`, `prism_positions`, `prism_decisions` (filters:
 `poolAddress`, `action`, `limit`), `prism_policy`, `prism_pending_proposals`,
 `prism_diagnostics`, `prism_health`, `prism_settlements`, `prism_managed_pools`.
+Read-only: `prism_feedback` (sanitized GitHub report draft; returns markdown +
+pre-filled issue URL, never submits externally).
 Write: `prism_propose` (idempotent via `proposalId`, optional `sourceAgent`
-attribution, structured `approved_exists` conflict metadata),
-`prism_feedback` (sanitized GitHub report/draft; submits only with
-`submit: true` and authenticated `gh`).
+attribution, structured `approved_exists` conflict metadata).
 **No approve tool** — approval is `prism approve` CLI only, so a loop
 cannot self-approve. Read-only tools never prune/mutate SQLite; structured
 errors return `isError: true` with `{ ok: false, code, error, remediation,

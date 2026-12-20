@@ -23,7 +23,7 @@ git clone https://github.com/irfndi/prism-liquidity-agent.git
 cd prism-liquidity-agent
 bun install
 bun link                                  # expose the prism wrapper on PATH
-prism setup --non-interactive --helius-key=$HELIUS_KEY
+HELIUS_API_KEY=$HELIUS_KEY prism setup --non-interactive
 prism dev                                 # paper trading (default)
 ```
 
@@ -35,7 +35,7 @@ prism report --charts
 prism portfolio history --charts
 ```
 
-`HELIUS_API_KEY=$HELIUS_KEY prism setup --non-interactive` is the preferred form because environment variables keep secrets out of shell history and process arguments; the `--helius-key` flag is also supported. Prebuilt release bundles are available through the installer in [docs/install.md](docs/install.md).
+Secrets must be supplied via environment variables (`HELIUS_API_KEY`, `JUPITER_API_KEY`, keyed `SOLANA_RPC_URL`); secret argv flags are not accepted so keys never appear in shell history or process arguments. Prebuilt release bundles are available through the installer in [docs/install.md](docs/install.md).
 
 ## Architecture
 

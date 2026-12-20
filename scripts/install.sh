@@ -594,7 +594,7 @@ if [ -z "$SKIP_SETUP" ]; then
     # Non-TTY (agent/CI/curl|bash): never hang on the wizard — print the
     # exact non-interactive invocation instead (AX P0-4).
     log_warn "Non-interactive shell detected — skipping wizard. Configure with:"
-    echo "    prism setup --non-interactive --rpc-url=<URL> [--helius-key=<KEY>] [--wallet-key-file=<PATH>]"
+    echo "    HELIUS_API_KEY=<KEY> prism setup --non-interactive [--rpc-url=<keyless URL>] [--wallet-key-file=<PATH>]"
   else
     log_step "Setup not run. Run 'prism setup' to configure RPC providers locally."
   fi

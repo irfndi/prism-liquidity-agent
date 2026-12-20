@@ -14,10 +14,12 @@ import { fileURLToPath } from "url";
 
 import {
   buildEnvContent,
+  cliRpcUrlSecretError,
   resolvePoolSource,
   looksLikePlaceholderKey,
   maskedRpcHost,
   setupSummaryLines,
+  setupCommand,
   type SetupAnswers,
 } from "../cli/setup.js";
 import { isLiveMode, evaluateFirstRunGate } from "../cli/dev-preflight.js";
@@ -107,6 +109,41 @@ const baseAnswers: SetupAnswers = {
 };
 
 describe("setup buildEnvContent hygiene", () => {
+  it("refuses credential-bearing RPC URLs passed via argv flags while allowing keyless URLs", () => {
+    expect(cliRpcUrlSecretError("--rpc-url", "https://rpc.example.com")).toBeNull();
+    expect(cliRpcUrlSecretError("--rpc-url", undefined)).toBeNull();
+    expect(
+      cliRpcUrlSecretError("--rpc-url", "https://mainnet.helius-rpc.com/?api-key=secret-key"),
+    ).toContain("SOLANA_RPC_URL");
+    expect(cliRpcUrlSecretError("--rpc-url", "https://user:pass@rpc.example.com")).toContain(
+      "SOLANA_RPC_URL",
+    );
+    expect(
+      cliRpcUrlSecretError(
+        "--rpc-url",
+        "https://rpc.example.com,https://user:pass@other.example.com",
+      ),
+    ).toContain("SOLANA_RPC_URL");
+    expect(
+      cliRpcUrlSecretError(
+        "--rpc-fallback-url",
+        "https://rpc.example.com,https://mainnet.helius-rpc.com/?api-key=secret-key",
+      ),
+    ).toContain("SOLANA_RPC_FALLBACK_URL");
+    expect(
+      cliRpcUrlSecretError("--rpc-fallback-url", "https://rpc.example.com,https://x.example.com"),
+    ).toBeNull();
+    expect(
+      cliRpcUrlSecretError(
+        "--rpc-fallback-url",
+        "https://rpc.example.com,https://x.example/?token=abc",
+      ),
+    ).toContain("SOLANA_RPC_FALLBACK_URL");
+    const optionNames = setupCommand.options.map((option) => option.long);
+    expect(optionNames).not.toContain("--helius-key");
+    expect(optionNames).not.toContain("--jupiter-api-key");
+  });
+
   it("writes only HELIUS_API_KEY (no derived SOLANA_RPC_URL) and no active strategy pins", () => {
     const content = buildEnvContent(baseAnswers);
     expect(content.split("\n")[0]).toBe("# prism-config-version: 2");

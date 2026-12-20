@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 type JsonRecord = { [key: string]: JsonValue };
@@ -106,6 +106,36 @@ describe("AlertService", () => {
       expect(posts[0]!.body.poolAddress).toBe(POOL);
     } finally {
       restore();
+    }
+  });
+
+  it("refuses an insecure PRISM_API_URL without sending the alert or leaking the key", async () => {
+    const { posts, restore } = capturePosts();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubEnv("PRISM_API_URL", "http://evil.example");
+    try {
+      const layer = makeAlertLayer(dbPath);
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const alerts = yield* AlertService;
+          yield* alerts.sendAlert({
+            type: "position_out_of_range",
+            severity: "critical",
+            message: "Position out of range on SOL/USDC",
+            poolAddress: POOL,
+          });
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(posts).toHaveLength(0);
+      expect(
+        warnSpy.mock.calls.some((args) =>
+          args.some((arg) => String(arg).includes("insecure PRISM_API_URL")),
+        ),
+      ).toBe(true);
+    } finally {
+      restore();
+      warnSpy.mockRestore();
+      vi.unstubAllEnvs();
     }
   });
 
