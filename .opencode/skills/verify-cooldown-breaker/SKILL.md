@@ -196,7 +196,7 @@ A check you have never seen fail proves nothing.
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `cooldown_low_yield_ms`, `cooldown_ms`, `next_oor_exit_count`, `cooldown_merge_until`, `cooldown_merge_oor_count`, `consec_streak`, `consec_trip` + laws + parity |
 | `bench/cooldown-density.test.ts`, `bench/property-cooldown.test.ts`, `bench/pool-pnl-kill-switch.test.ts` | real-code companion tests (not formal) |
 
-Last confirmed in sync at commit: `085e9e8`.
+Last confirmed in sync at commit: `84453a7`.
 
 Move that commit forward only after re-running `bun run verify:tla` (and the
 Lean parity command) and reading `Cooldown.tla` against the cited cooldown/
