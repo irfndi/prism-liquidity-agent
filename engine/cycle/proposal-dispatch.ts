@@ -279,6 +279,14 @@ export function resolveNormalEnterSize(
 // marker; when the status write ALSO fails the row is still `approved`, so a
 // durable consumed marker is written as the last-resort non-replayable
 // evidence. Only a definite execution failure retains the proposal for retry.
+//
+// When delete, reject AND the marker write all fail (or setMetadata is
+// absent), consumption is NOT durable: the surviving approved row would read
+// as not_consumed next cycle and dispatch a second ENTER/REBALANCE. That
+// outcome FAILS this effect instead of returning normally, so callers escalate
+// it (see finalizeAppliedProposalOrBlock) rather than treating the proposal as
+// consumed. Returning success here was the replay gap: "a replay is possible"
+// was only logged.
 export const finalizeAppliedProposal = (
   db: Pick<DbApi, "deleteProposal"> &
     Partial<Pick<DbApi, "setProposalStatus"> & Pick<DbApi, "setMetadata">>,
@@ -286,41 +294,128 @@ export const finalizeAppliedProposal = (
   executed: boolean,
   action: ActionType,
   pendingVerification = false,
-): Effect.Effect<void> => {
+): Effect.Effect<void, Error> => {
   if (
     appliedQueuedProposalId === undefined ||
     !(executed || pendingVerification || action === "HOLD")
   ) {
     return Effect.void;
   }
-  const rejectSurvivingRow = (): Effect.Effect<void> =>
+  const proposalId = appliedQueuedProposalId;
+  const rejectSurvivingRow = (): Effect.Effect<void, Error> =>
     Effect.gen(function* () {
       logger.warn("Applied proposal delete failed — marking it rejected so it cannot replay", {
-        proposalId: appliedQueuedProposalId,
+        proposalId,
       });
       let rejected = false;
       if (db.setProposalStatus !== undefined) {
-        rejected = yield* db
-          .setProposalStatus(appliedQueuedProposalId, "rejected", ["approved"])
-          .pipe(
-            Effect.map((changed) => changed === true),
-            Effect.catch(() => Effect.succeed(false)),
-          );
+        rejected = yield* db.setProposalStatus(proposalId, "rejected", ["approved"]).pipe(
+          Effect.map((changed) => changed === true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
       }
       if (rejected) return;
-      const marked = yield* markProposalConsumed(db, appliedQueuedProposalId);
+      const marked = yield* markProposalConsumed(db, proposalId);
+      if (!marked) {
+        logger.warn(
+          "Applied proposal row survived and no consumed marker could be written — consumption is not durable; failing closed so the proposal cannot be re-dispatched",
+          { proposalId },
+        );
+        return yield* Effect.fail(
+          new Error(
+            `proposal ${proposalId} consumption could not be made durable (delete, reject and consumed-marker writes all failed)`,
+          ),
+        );
+      }
       logger.warn(
-        marked
-          ? "Applied proposal row survived (delete + status write failed) — durable consumed marker written so it cannot replay"
-          : "Applied proposal row survived and no consumed marker could be written — a replay is possible",
-        { proposalId: appliedQueuedProposalId },
+        "Applied proposal row survived (delete + status write failed) — durable consumed marker written so it cannot replay",
+        { proposalId },
       );
     });
-  const consume = (attempt: number): Effect.Effect<void> =>
+  const consume = (attempt: number): Effect.Effect<void, Error> =>
     db
-      .deleteProposal(appliedQueuedProposalId)
+      .deleteProposal(proposalId)
       .pipe(Effect.catch(() => (attempt === 0 ? consume(1) : rejectSurvivingRow())));
   return consume(0);
+};
+
+/**
+ * The set of applied proposals whose execution already dispatched but whose
+ * consumption could not be made durable. Lazily created so runtimes built
+ * without the startup initializer still fail closed instead of dereferencing
+ * an absent set.
+ */
+export function unconsumedBlockedProposalSet(rt: {
+  unconsumedAppliedProposalIds?: Set<string> | undefined;
+}): Set<string> {
+  return (rt.unconsumedAppliedProposalIds ??= new Set<string>());
+}
+
+/**
+ * Finalize an applied proposal for a scan-cycle call site. A durable failure
+ * (finalizeAppliedProposal failing) does NOT abort the surrounding pool —
+ * audit/post-execution bookkeeping still runs — but the proposal id is
+ * recorded in the runtime blocked set. Resolvers consult that set before
+ * dispatch and retry consumption instead of executing again, so an
+ * unresolved ENTER/REBALANCE can never replay while its row/marker writes
+ * keep failing. Definite execution failures are no-ops here (the proposal
+ * stays queued for a normal retry, unblocked).
+ */
+export const finalizeAppliedProposalOrBlock = (
+  db: Pick<DbApi, "deleteProposal"> &
+    Partial<Pick<DbApi, "setProposalStatus"> & Pick<DbApi, "setMetadata">>,
+  blockedProposalIds: Set<string>,
+  appliedQueuedProposalId: string | undefined,
+  executed: boolean,
+  action: ActionType,
+  pendingVerification = false,
+): Effect.Effect<void, never> => {
+  if (
+    appliedQueuedProposalId === undefined ||
+    !(executed || pendingVerification || action === "HOLD")
+  ) {
+    return Effect.void;
+  }
+  const proposalId = appliedQueuedProposalId;
+  return finalizeAppliedProposal(db, proposalId, executed, action, pendingVerification).pipe(
+    Effect.catch((err) =>
+      Effect.sync(() => {
+        blockedProposalIds.add(proposalId);
+        logger.warn(
+          "Applied proposal consumption failed — proposal blocked from re-dispatch until consumption retries succeed",
+          {
+            proposalId,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        );
+      }),
+    ),
+  );
+};
+
+/**
+ * Retry consumption for a blocked proposal (resolver path). Returns true only
+ * when consumption became durable this attempt (row deleted/rejected or the
+ * consumed marker written) and the id leaves the blocked set. A failed retry
+ * keeps the id blocked. Resolvers must return null (never dispatch) for a
+ * blocked proposal whether or not this attempt cleared it: the execution
+ * already happened, so dispatching again would be a second execution.
+ */
+export const retryBlockedProposalConsumption = (
+  db: Pick<DbApi, "deleteProposal"> &
+    Partial<Pick<DbApi, "setProposalStatus"> & Pick<DbApi, "setMetadata">>,
+  blockedProposalIds: Set<string>,
+  proposalId: string,
+  action: ActionType,
+): Effect.Effect<boolean, never> => {
+  if (!blockedProposalIds.has(proposalId)) return Effect.succeed(false);
+  return finalizeAppliedProposal(db, proposalId, true, action, true).pipe(
+    Effect.map(() => {
+      blockedProposalIds.delete(proposalId);
+      return true;
+    }),
+    Effect.catch(() => Effect.succeed(false)),
+  );
 };
 
 /**

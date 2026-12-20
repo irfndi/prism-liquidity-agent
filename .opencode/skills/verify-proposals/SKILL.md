@@ -38,6 +38,10 @@ The DB-backed proposal queue (`cli/proposals.ts`, `engine/proposal-schema.ts`,
   failed marker read is UNKNOWN and skips dispatch fail-closed; an unresolved
   (`pendingVerification`) dispatch is consumed before any later attempt, and
   retiring a consumed approved row keeps the marker (`ProposalConsumption.tla`).
+  When the delete, reject and consumed-marker writes all fail, finalization
+  fails closed and the proposal is blocked from re-dispatch until a
+  resolver-side consumption retry succeeds (no second ENTER/REBALANCE
+  execution while unresolved).
 
 If this breaks, an LLM/harness loop can self-approve stale proposals, cancel a
 human approval, overflow the queue, downgrade a capital-protection EXIT,
@@ -65,14 +69,14 @@ already-dispatched proposal (duplicate live ENTER).
     `ProposalsAutonomousApplyBuggy.cfg` (`AutonomousNeverApplies`).
 - `native/tla/ProposalConsumption.tla` — proposal-consumption protocol:
   `Approve`, `Dispatch(read)`, `FinalizeHold`, `FinalizeHoldLostMarker`,
-  `FinalizeClean`, `RetireConsumed`; invariants `TypeInvariant`,
-  `AtMostOnceExecution`, `ConsumedMarkerDurable`.
-  Configs: `ProposalConsumptionFixed.cfg` (must pass);
-  negative controls `ProposalConsumptionUnknownBuggy.cfg` and
+  `RetryBlockedConsumption`, `FinalizeClean`, `RetireConsumed`; invariants
+  `TypeInvariant`, `AtMostOnceExecution`, `ConsumedMarkerDurable`. The fixed
+  config enables marker-write failure (`MarkerWriteCanFail = TRUE`): the
+  finalizer blocks re-dispatch until consumption retries durably, so
+  at-most-once holds unconditionally. Configs: `ProposalConsumptionFixed.cfg`
+  (must pass); negative controls `ProposalConsumptionUnknownBuggy.cfg` and
   `ProposalConsumptionMarkerWriteBuggy.cfg` (both must fail exactly
-  `AtMostOnceExecution`). Explicit model precondition: the fixed config sets
-  `MarkerWriteCanFail = FALSE`; if delete, reject AND the last-resort marker
-  write all fail, replay is possible (the runtime logs "a replay is possible").
+  `AtMostOnceExecution`).
 - `scripts/tla-verify.sh` registers the `Proposals` and `ProposalConsumption`
   models and all ten configs (`ProposalsFixed` + six controls +
   `ProposalConsumptionFixed` + two controls); the registry check fails on any
@@ -119,11 +123,12 @@ bun run verify:tla
 
 Pass:
 
-- `ProposalsFixed` and `ProposalConsumptionFixed` report `ok: … holds`;
+- `ProposalsFixed` and `ProposalConsumptionFixed` (with
+  `MarkerWriteCanFail = TRUE`) report `ok: … holds`;
 - each of the six `Proposals` and two `ProposalConsumption` negative controls
   exits 12 and violates **exactly** its named invariant;
-- the script reports the complete `.cfg` registry (`115 configs executed, 0
-  Java` at the time of writing) and all other TLA+ models still pass.
+- the script reports the complete `.cfg` registry (all configs executed, 0
+  Java at the time of writing) and all other TLA+ models still pass.
 
 Diagnose with native everystate output (no Java):
 
@@ -154,7 +159,10 @@ writes the reachable state graph merged on `VAR` as JSON.
    - `AtMostOnceExecution` → `proposalConsumedState` treats a failed marker
      read as `not_consumed`, or `finalizeAppliedProposal` stops consuming an
      unresolved (`pendingVerification`) dispatch / writing the durable marker,
-     or `resolveQueuedProposal` no longer skips consumed/unknown rows.
+     or `resolveQueuedProposal` no longer skips consumed/unknown rows; or a
+     lost marker write no longer blocks re-dispatch (finalizer back to
+     log-and-return-normally). Restore the fail-closed block in
+     `finalizeAppliedProposalOrBlock` + resolver retry.
    - `ConsumedMarkerDurable` → a consumed marker was cleared or retired with
      the row.
    - A buggy config passing (exit 0) → the model stopped detecting its defect;
@@ -198,13 +206,17 @@ The negative controls run on every `verify:tla`. On a scratch edit:
   dispatched at most once across approve/dispatch/finalize/retire transitions;
   failed marker read is unknown and fail-closed; unresolved
   `pendingVerification` finalization writes the marker; retirement keeps the
-  marker. Limitation: `MarkerWriteCanFail` models the all-writes-failed path
-  as an explicit must-fail control; the fixed guarantee assumes the durable
-  marker write succeeds.
+  marker; when the marker write fails the finalizer blocks re-dispatch until
+  a resolver-side consumption retry succeeds (`MarkerWriteCanFail = TRUE` in
+  the fixed config). Limitation: no process-restart transition — the runtime
+  block is in-process, so a restart while all writes keep failing relies on
+  the marker read failing closed / stale expiry, not on the blocked set.
 - **Not modeled**: CLI JSON envelopes/exit codes, idempotent `proposalId`
   retry concurrency beyond the ON CONFLICT semantics, confidence floor/sizing/
   range/targeting validation gates 5–8, DB transactions/SQLite races (covered
-  by `bench/proposals-db.test.ts` and `bench/proposal-queue-races.tear.ts`).
+  by `bench/proposals-db.test.ts`, `bench/proposal-queue-races.tear.ts`,
+  `bench/cli-proposals.test.ts`, `bench/cli-mcp.test.ts`, and
+  `bench/program.test.ts`).
 - **Not covered**: HTTP status API proposal listing filters, queue prune
   retention across process restarts, and the historical provenance fields
   (`originalAction`/`originalConfidence` preservation in execution) beyond the
@@ -222,11 +234,18 @@ The negative controls run on every `verify:tla`. On a scratch edit:
 | `cli/proposals.ts` | reviewed target: `proposeCommand`, `approveOrRejectCommand`, `transitionProposal` |
 | `engine/proposal-schema.ts` | `isProposalStale` |
 | `engine/risk-service.ts` | `evaluateAgentProposal`, `checkProposalStructuralGates` |
-| `engine/cycle/proposal-dispatch.ts`, `engine/cycle/live-decision-risk.ts`, `engine/cycle/idle-redeploy.ts`, `engine/cycle/live-pool-screening.ts` | `shouldHoldForSupervisedApproval`, `finalizeAppliedProposal`, `resolveQueuedProposal`, `applyDecisionProposal`, `findPendingProposal`, supervised overlay |
-| `engine/execution-helpers.ts`, `engine/proposal-consumed.ts` | `proposalConsumedState`, `markProposalConsumed`, consumed metadata key |
-| `bench/cli-proposals.test.ts`, `bench/cli-mcp.test.ts`, `bench/proposals-db.test.ts`, `bench/risk-service.test.ts`, `bench/program.test.ts`, `bench/multi-position.test.ts`, `bench/proposal-queue-races.tear.ts`, `bench/v08-enter-unresolved.test.ts` | real-code companion tests (not formal) |
+| `engine/cycle/proposal-dispatch.ts`, `engine/cycle/live-decision-risk.ts`, `engine/cycle/idle-redeploy.ts`, `engine/cycle/live-pool-screening.ts` | `shouldHoldForSupervisedApproval`, `finalizeAppliedProposal`, `finalizeAppliedProposalOrBlock`, `retryBlockedProposalConsumption`, `unconsumedBlockedProposalSet`, `resolveQueuedProposal`, `applyDecisionProposal`, `findPendingProposal`, supervised overlay, resolver blocked-retry |
+| `engine/execution-helpers.ts`, `engine/proposal-consumed.ts` | `proposalConsumedState` (3-valued), `markProposalConsumed`, consumed metadata key |
+| `native/tla/ProposalConsumption.tla` | `Approve`, `Dispatch(read)`, `FinalizeHold`, `FinalizeHoldLostMarker`, `RetryBlockedConsumption`, `FinalizeClean`, `RetireConsumed`; invariants `AtMostOnceExecution`, `ConsumedMarkerDurable`, `TypeInvariant` |
+| `native/tla/ProposalConsumption*.cfg` | fixed (marker-write failure enabled with `MarkerWriteCanFail = TRUE`, must pass) + unknown-replay and ignored-marker-failure negative controls (must fail `AtMostOnceExecution`) |
+| `bench/cli-proposals.test.ts`, `bench/cli-mcp.test.ts`, `bench/proposals-db.test.ts`, `bench/risk-service.test.ts`, `bench/program.test.ts`, `bench/multi-position.test.ts`, `bench/proposal-queue-races.tear.ts`, `bench/v08-enter-unresolved.test.ts` | real-code companion tests (not formal); `bench/program.test.ts` also carries the marker-write-failure journeys (fail-closed effect, blocked set, clean retry, injected + real DB) |
 
-Last confirmed in sync at commit: `f65eac5`.
+Last confirmed in sync at commit: `f65eac5` for the `Proposals.tla` model;
+the `ProposalConsumption.tla` fail-closed rows were rechecked on the
+consumed-marker fail-closed change (targeted everystate: fixed passes with
+`MarkerWriteCanFail = TRUE`, both buggy controls violate exactly
+`AtMostOnceExecution`; targeted vitest in `bench/program.test.ts` /
+`bench/proposals-db.test.ts` / `bench/cli-proposals.test.ts`).
 
 Move that commit forward only after re-running `bun run verify:tla` and reading
 `Proposals.tla` and `ProposalConsumption.tla` against the cited queue,

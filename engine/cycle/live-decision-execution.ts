@@ -37,7 +37,11 @@ import {
   shouldRefreshWalletAfter,
   walletRefreshFailureBlocksEntries,
 } from "./program-policy.js";
-import { finalizeAppliedProposal, findEligibleAutonomousCandidateId } from "./proposal-dispatch.js";
+import {
+  finalizeAppliedProposalOrBlock,
+  findEligibleAutonomousCandidateId,
+  unconsumedBlockedProposalSet,
+} from "./proposal-dispatch.js";
 import { Effect } from "effect";
 import type { RiskResult } from "../services.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
@@ -442,7 +446,13 @@ export function installDecisionExecutionHelpers(
               poolAddress: frame.poolAddress,
             })
             .pipe(Effect.catch(() => Effect.void));
-          yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+          yield* finalizeAppliedProposalOrBlock(
+            rt.db,
+            unconsumedBlockedProposalSet(rt),
+            appliedQueuedProposalId,
+            false,
+            decision.action,
+          );
           frame.finalDecisions.push(decision);
           return { done: true };
         });
@@ -514,7 +524,13 @@ export function installDecisionExecutionHelpers(
               poolAddress: frame.poolAddress,
             })
             .pipe(Effect.catch(() => Effect.void));
-          yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+          yield* finalizeAppliedProposalOrBlock(
+            rt.db,
+            unconsumedBlockedProposalSet(rt),
+            appliedQueuedProposalId,
+            false,
+            decision.action,
+          );
           frame.finalDecisions.push(decision);
           return { done: true };
         });
@@ -854,8 +870,9 @@ export function installDecisionExecutionHelpers(
       // Paper-validation-blocked and definite failed executions retain for
       // retry; a SUBMITTED-but-unresolved ENTER is consumed (never retried)
       // because it may already exist on-chain.
-      yield* finalizeAppliedProposal(
+      yield* finalizeAppliedProposalOrBlock(
         rt.db,
+        unconsumedBlockedProposalSet(rt),
         appliedQueuedProposalId,
         executed,
         decision.action,

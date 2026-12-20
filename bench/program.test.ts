@@ -10,6 +10,8 @@ import {
   executeLive,
   executePaper,
   finalizeAppliedProposal,
+  finalizeAppliedProposalOrBlock,
+  retryBlockedProposalConsumption,
   isProposalStale,
   decisionChangesExecutableBehavior,
   recordAppliedProposalRiskDenial,
@@ -1153,6 +1155,136 @@ describe("finalizeAppliedProposal", () => {
       }).pipe(Effect.provide(layer)),
     );
     expect(consumed).toEqual({ before: "consumed", unrelated: "not_consumed" });
+  });
+
+  it("FAILS CLOSED when delete, reject and the consumed-marker write all fail", async () => {
+    // The surviving approved row would read as not_consumed next cycle and
+    // replay a submitted-but-unresolved ENTER. Finalization must fail the
+    // effect instead of only logging that a replay is possible.
+    const db = {
+      deleteProposal: () => Effect.fail(new Error("database down")),
+      setProposalStatus: () => Effect.fail(new Error("database down")),
+      setMetadata: () => Effect.fail(new Error("metadata write failed")),
+    };
+    await expect(
+      Effect.runPromise(finalizeAppliedProposal(db, "p-1", false, "ENTER", true)),
+    ).rejects.toThrow(/consumption could not be made durable/);
+  });
+
+  it("FAILS CLOSED when setMetadata is absent and delete/reject fail", async () => {
+    const db = {
+      deleteProposal: () => Effect.fail(new Error("database down")),
+      setProposalStatus: () => Effect.fail(new Error("database down")),
+    };
+    await expect(
+      Effect.runPromise(finalizeAppliedProposal(db, "p-1", false, "ENTER", true)),
+    ).rejects.toThrow(/consumption could not be made durable/);
+  });
+
+  it("blocks re-dispatch while marker persistence fails, then cleanly retries consumption once it succeeds", async () => {
+    // Injected-failure journey mirroring the resolver contract: the first
+    // finalize blocks the proposal id; a resolver-side retry while storage
+    // still fails leaves it blocked (no second dispatch); once the marker
+    // write succeeds the retry consumes it and unblocks.
+    let markerWritable = false;
+    const markers: string[] = [];
+    const db = {
+      deleteProposal: () => Effect.fail(new Error("database down")),
+      setProposalStatus: () => Effect.fail(new Error("database down")),
+      setMetadata: (key: string) =>
+        markerWritable
+          ? Effect.sync(() => {
+              markers.push(key);
+            })
+          : Effect.fail(new Error("metadata write failed")),
+    };
+    const blocked = new Set<string>();
+    await Effect.runPromise(
+      finalizeAppliedProposalOrBlock(db, blocked, "p-1", false, "ENTER", true),
+    );
+    expect([...blocked]).toEqual(["p-1"]);
+    expect(markers).toEqual([]);
+
+    const clearedWhileFailing = await Effect.runPromise(
+      retryBlockedProposalConsumption(db, blocked, "p-1", "ENTER"),
+    );
+    expect(clearedWhileFailing).toBe(false);
+    expect(blocked.has("p-1")).toBe(true);
+
+    markerWritable = true;
+    const cleared = await Effect.runPromise(
+      retryBlockedProposalConsumption(db, blocked, "p-1", "ENTER"),
+    );
+    expect(cleared).toBe(true);
+    expect(blocked.has("p-1")).toBe(false);
+    expect(markers).toHaveLength(1);
+    expect(markers[0]).toContain("p-1");
+  });
+
+  it("does not block a definite execution failure (normal retry retained)", async () => {
+    const blocked = new Set<string>();
+    const db = {
+      deleteProposal: () => Effect.fail(new Error("database down")),
+      setProposalStatus: () => Effect.fail(new Error("database down")),
+      setMetadata: () => Effect.fail(new Error("metadata write failed")),
+    };
+    await Effect.runPromise(finalizeAppliedProposalOrBlock(db, blocked, "p-1", false, "ENTER"));
+    expect(blocked.size).toBe(0);
+  });
+
+  it("blocks a real-DB proposal while metadata writes fail and consumes it cleanly on retry", async () => {
+    const layer = DbLive(":memory:");
+    const journey = await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const blocked = new Set<string>();
+        const failingDb = {
+          ...db,
+          deleteProposal: () => Effect.fail(new Error("database down")),
+          setProposalStatus: () => Effect.fail(new Error("database down")),
+          setMetadata: () => Effect.fail(new Error("metadata write failed")),
+        };
+        yield* finalizeAppliedProposalOrBlock(failingDb, blocked, "p-db", false, "ENTER", true);
+        const blockedWhileFailing = blocked.has("p-db");
+        const clearedWhileFailing = yield* retryBlockedProposalConsumption(
+          failingDb,
+          blocked,
+          "p-db",
+          "ENTER",
+        );
+        const stateWhileFailing = yield* proposalConsumedState(db, "p-db");
+        // Storage recovers for the marker write only (delete/status still
+        // failing): the retry must land the durable marker in the real DB.
+        const markerOnlyDb = {
+          ...db,
+          deleteProposal: () => Effect.fail(new Error("database down")),
+          setProposalStatus: () => Effect.fail(new Error("database down")),
+        };
+        const cleared = yield* retryBlockedProposalConsumption(
+          markerOnlyDb,
+          blocked,
+          "p-db",
+          "ENTER",
+        );
+        const stateAfter = yield* proposalConsumedState(db, "p-db");
+        return {
+          blockedWhileFailing,
+          clearedWhileFailing,
+          stateWhileFailing,
+          cleared,
+          stillBlockedAfter: blocked.has("p-db"),
+          stateAfter,
+        };
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(journey).toEqual({
+      blockedWhileFailing: true,
+      clearedWhileFailing: false,
+      stateWhileFailing: "not_consumed",
+      cleared: true,
+      stillBlockedAfter: false,
+      stateAfter: "consumed",
+    });
   });
 
   it("reports an UNKNOWN marker state when the metadata read fails", async () => {

@@ -57,9 +57,11 @@ import {
 } from "./program-policy.js";
 import {
   decisionChangesExecutableBehavior,
-  finalizeAppliedProposal,
+  finalizeAppliedProposalOrBlock,
   recordAppliedProposalRiskDenial,
+  retryBlockedProposalConsumption,
   shouldHoldForSupervisedApproval,
+  unconsumedBlockedProposalSet,
 } from "./proposal-dispatch.js";
 import { resizeEnterToFreeSol } from "./sol-budget.js";
 import { Effect } from "effect";
@@ -113,6 +115,26 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         rt.findPendingProposal(proposals, frame.poolAddress, rt.config.agentProposalStaleMs, now) ??
         null;
       if (found === null || rt.cycleAppliedProposalIds.has(found.proposalId)) return null;
+      // A proposal whose execution dispatched but whose consumption never
+      // became durable is blocked: retry consumption here and never
+      // re-dispatch it this cycle (recovery cleans the row/marker up; a
+      // second execution would duplicate the position).
+      const blockedProposalIds = unconsumedBlockedProposalSet(rt);
+      if (blockedProposalIds.has(found.proposalId)) {
+        const cleared = yield* retryBlockedProposalConsumption(
+          rt.db,
+          blockedProposalIds,
+          found.proposalId,
+          found.action,
+        );
+        logger.warn(
+          cleared
+            ? "Blocked proposal consumption retried successfully — proposal will not be re-dispatched"
+            : "Blocked proposal consumption still failing — proposal remains blocked from re-dispatch (fail closed)",
+          { pool: frame.poolAddress, proposalId: found.proposalId },
+        );
+        return null;
+      }
       // A row whose consumption failed to delete/reject can still read
       // `approved`; the durable consumed marker keeps it from replaying. A
       // FAILED marker read is unknown, not permission (fail closed): skip
@@ -603,7 +625,13 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
                 poolAddress: frame.poolAddress,
               })
               .pipe(Effect.catch(() => Effect.void));
-            yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+            yield* finalizeAppliedProposalOrBlock(
+              rt.db,
+              unconsumedBlockedProposalSet(rt),
+              appliedQueuedProposalId,
+              false,
+              decision.action,
+            );
             frame.finalDecisions.push(decision);
             return { done: true };
           }
@@ -659,7 +687,13 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
               poolAddress: frame.poolAddress,
             })
             .pipe(Effect.catch(() => Effect.void));
-          yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+          yield* finalizeAppliedProposalOrBlock(
+            rt.db,
+            unconsumedBlockedProposalSet(rt),
+            appliedQueuedProposalId,
+            false,
+            decision.action,
+          );
           frame.finalDecisions.push(decision);
           return { done: true };
         });
@@ -702,7 +736,13 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
               poolAddress: frame.poolAddress,
             })
             .pipe(Effect.catch(() => Effect.void));
-          yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+          yield* finalizeAppliedProposalOrBlock(
+            rt.db,
+            unconsumedBlockedProposalSet(rt),
+            appliedQueuedProposalId,
+            false,
+            decision.action,
+          );
           frame.finalDecisions.push(decision);
           return { done: true };
         });
@@ -824,7 +864,13 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           // An applied queued proposal follows the failed-execution
           // contract: retained (executed=false) for retry next cycle —
           // capacity may free up (EXIT, fee accrual, top-up).
-          yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+          yield* finalizeAppliedProposalOrBlock(
+            rt.db,
+            unconsumedBlockedProposalSet(rt),
+            appliedQueuedProposalId,
+            false,
+            decision.action,
+          );
           frame.finalDecisions.push(decision);
           return { done: true };
         });
@@ -859,7 +905,13 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           yield* rt.memory
             .upsert({ category: "warning", content: memoryContent, poolAddress: frame.poolAddress })
             .pipe(Effect.catch(() => Effect.void));
-          yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+          yield* finalizeAppliedProposalOrBlock(
+            rt.db,
+            unconsumedBlockedProposalSet(rt),
+            appliedQueuedProposalId,
+            false,
+            decision.action,
+          );
           frame.finalDecisions.push(decision);
           return { done: true };
         });

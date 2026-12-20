@@ -122,9 +122,12 @@ export {
 export {
   decisionChangesExecutableBehavior,
   finalizeAppliedProposal,
+  finalizeAppliedProposalOrBlock,
   recordAppliedProposalRiskDenial,
   resolveNormalEnterSize,
+  retryBlockedProposalConsumption,
   shouldHoldForSupervisedApproval,
+  unconsumedBlockedProposalSet,
 } from "./cycle/proposal-dispatch.js";
 export type { NormalEnterSize, NormalEnterSizeInput } from "./cycle/proposal-dispatch.js";
 export { computeLedgerExitRealized, ledgerPricingUnresolved } from "./cycle/settlement-ledger.js";

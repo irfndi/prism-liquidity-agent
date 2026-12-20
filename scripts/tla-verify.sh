@@ -260,9 +260,9 @@ run_must_fail Proposals.tla ProposalsExitDowngradeBuggy.cfg "buggy proposals EXI
 run_must_fail Proposals.tla ProposalsNonEnterPromotionBuggy.cfg "buggy proposals non-ENTER promotion" NonEnterNeverPromoted
 run_must_fail Proposals.tla ProposalsAutonomousApplyBuggy.cfg "buggy proposals autonomous apply" AutonomousNeverApplies
 
-run_must_pass ProposalConsumption.tla ProposalConsumptionFixed.cfg "ProposalConsumptionFixed (3-valued marker, fail-closed unknown read, pendingVerification hold)"
+run_must_pass ProposalConsumption.tla ProposalConsumptionFixed.cfg "ProposalConsumptionFixed (3-valued marker, fail-closed unknown read, marker-write failure blocks re-dispatch)"
 run_must_fail ProposalConsumption.tla ProposalConsumptionUnknownBuggy.cfg "buggy proposal unknown-marker replay" AtMostOnceExecution
-run_must_fail ProposalConsumption.tla ProposalConsumptionMarkerWriteBuggy.cfg "buggy proposal lost marker write" AtMostOnceExecution
+run_must_fail ProposalConsumption.tla ProposalConsumptionMarkerWriteBuggy.cfg "buggy proposal ignored marker-write failure" AtMostOnceExecution
 
 run_must_pass TxLanding.tla TxLandingFixed.cfg "TxLandingFixed (processed provisional, durable errors, proven expiry, already-processed evidence, refusal isolation)"
 run_must_fail TxLanding.tla TxLandingProcessedErrorBuggy.cfg "buggy tx-landing processed-error terminal" NoDuplicateSubmitAfterProvisionalError
