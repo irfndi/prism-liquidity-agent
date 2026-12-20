@@ -1622,6 +1622,60 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
     },
   },
   {
+    // Paper-only Meteora DLMM Pro simulated positions, isolated from the
+    // Meteora `positions` table, the Raydium/Orca paper books, and live
+    // execution. Nothing in live execution reads or writes this table; it
+    // exists solely for the opt-in paper observability/prototype lane
+    // (DLMM_PRO_PAPER_ENABLED + PAPER_TRADING).
+    version: 49,
+    name: "dlmm_pro_paper_positions",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS dlmm_pro_paper_positions (
+          position_id TEXT PRIMARY KEY,
+          pool_address TEXT NOT NULL,
+          venue TEXT NOT NULL,
+          pair_name TEXT NOT NULL,
+          token_x_mint TEXT NOT NULL,
+          token_x_symbol TEXT,
+          token_x_decimals INTEGER,
+          token_y_mint TEXT NOT NULL,
+          token_y_symbol TEXT,
+          token_y_decimals INTEGER,
+          entry_price_native REAL NOT NULL,
+          entry_quote_price_usd REAL,
+          entry_tick INTEGER,
+          lower_tick INTEGER,
+          upper_tick INTEGER,
+          tick_spacing INTEGER,
+          lower_price REAL NOT NULL,
+          upper_price REAL NOT NULL,
+          deposited_usd REAL NOT NULL,
+          current_value_usd REAL NOT NULL,
+          cumulative_fees_usd REAL NOT NULL,
+          entry_fee_apr_pct REAL,
+          entry_tvl_usd REAL NOT NULL,
+          entry_fee_rate_ppm INTEGER,
+          entry_pool_age_hours REAL,
+          opened_at INTEGER NOT NULL,
+          last_accrued_at INTEGER NOT NULL,
+          closed_at INTEGER,
+          close_reason TEXT,
+          realized_pnl_usd REAL
+        );
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_dlmm_pro_paper_positions_open
+          ON dlmm_pro_paper_positions(closed_at, opened_at);
+      `);
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_dlmm_pro_paper_positions_pool_open
+          ON dlmm_pro_paper_positions(pool_address)
+          WHERE closed_at IS NULL;
+      `);
+    },
+  },
+  {
     // Leg mints + direct-leg atomics for accounting truth: orphan settlement
     // attribution needs the pool's authoritative token mints on the closed
     // row, and a direct-leg price outage at exit must not permanently null

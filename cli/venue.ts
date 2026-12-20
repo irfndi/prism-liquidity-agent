@@ -15,6 +15,7 @@ const SUPPORTED_VENUES: ReadonlyArray<VenueId> = [
   "raydium-clmm",
   "orca-whirlpool",
   "meteora-damm-v2",
+  "meteora-dlmm-pro",
 ];
 
 function parsePubkey(value: string): string {
@@ -52,6 +53,24 @@ function formatNotFound(result: VenueInspectNotFound): string {
   ].join("\n");
 }
 
+function formatTriageMetricLines(triage: VenueInspectFound["triage"]): string[] {
+  const tickSpacing = triage.tickSpacing === null ? "—" : String(triage.tickSpacing);
+  const spacingBps = triage.spacingBps === null ? "—" : String(triage.spacingBps);
+  const scheduledFee =
+    triage.scheduledFeeAveragePct === null ? "—" : `${triage.scheduledFeeAveragePct.toFixed(4)}%`;
+  const horizon =
+    triage.scheduledFeeHoldHorizonHours === null
+      ? "—"
+      : `${triage.scheduledFeeHoldHorizonHours.toFixed(1)}h`;
+  const eligibility =
+    triage.poolEnterEligible === null ? "n/a" : triage.poolEnterEligible ? "eligible" : "blocked";
+  return [
+    `ticks: spacing=${tickSpacing} spacingBps=${spacingBps} nativeLimitOrders=${triage.supportsNativeLimitOrders ? "yes" : "no"}`,
+    `scheduled fee: average=${scheduledFee} over ${horizon} hold horizon`,
+    `enter eligibility: ${eligibility}`,
+  ];
+}
+
 function formatFound(result: VenueInspectFound): string {
   const { snapshot, triage } = result;
   const lines = [
@@ -62,6 +81,7 @@ function formatFound(result: VenueInspectFound): string {
     `stats: source=${snapshot.statsSource} tvl=${unknownOr(snapshot.tvlUsd)} volume24h=${unknownOr(snapshot.volume24hUsd)} fees24h=${unknownOr(snapshot.fees24hUsd)} apr=${unknownOr(snapshot.aprPct, "%")}`,
     `tokens: X=${snapshot.tokenX.symbol ?? "unknown"}(${snapshot.tokenX.mint}) Y=${snapshot.tokenY.symbol ?? "unknown"}(${snapshot.tokenY.mint})`,
     `liquidity: ${triage.liquidityKind}`,
+    ...formatTriageMetricLines(triage),
     `safety metadata complete: ${triage.safetyMetadataComplete ? "yes" : "no"}`,
     ...formatWarningSection("source warnings:", snapshot.warnings),
     ...formatWarningSection("triage warnings:", triage.warnings),
@@ -103,7 +123,7 @@ async function runInspect(
 }
 
 export const venueCommand = new Command("venue")
-  .description("Read-only multi-venue pool inspection (Raydium, Orca, Meteora DAMM v2)")
+  .description("Read-only multi-venue pool inspection (Raydium, Orca, Meteora DLMM Pro, DAMM v2)")
   .addCommand(
     new Command("inspect")
       .description("Inspect one pool read-only through official venue APIs (no wallet, no tx)")

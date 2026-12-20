@@ -460,6 +460,22 @@ All **strategy entry screens** in this section are **opt-in and ENTER-only by co
 | `ORCA_PAPER_STOP_LOSS_PCT` | `0.15` | Paper exit stop-loss threshold on equity under deposited basis (fraction, 0.01–1). |
 | `ORCA_PAPER_MAX_HOLD_HOURS` | `12` | Paper timebox exit after this many hours (1–720). |
 | `ORCA_PAPER_POOLS` | `` | Optional comma-separated Orca Whirlpool pool addresses to observe (pubkey-validated, fail-closed); empty = top-pools list from the Orca API. |
+| `DLMM_PRO_API_URL` | `` | Base-URL override for the keyless read-only Meteora DLMM Pro API client; empty = built-in default `https://dlmm-pro-api.meteora.ag`. No wallet/DB/tx. |
+| `DLMM_PRO_PAPER_ENABLED` | `false` | Opt-in paper-only Meteora DLMM Pro simulation lane. Requires `PAPER_TRADING=true`; persists simulated positions only in the isolated `dlmm_pro_paper_positions` table and never touches wallets, live execution, Meteora positions, or Meteora paper cash. |
+| `DLMM_PRO_PAPER_PORTFOLIO_USD` | `1000` | Virtual starting portfolio (USD) for the paper-only DLMM Pro book (min 10). |
+| `DLMM_PRO_PAPER_ENTRY_SIZE_USD` | `100` | Simulated entry size (USD) per DLMM Pro paper position (min 10). |
+| `DLMM_PRO_PAPER_MAX_OPEN_POSITIONS` | `3` | Max simultaneous open paper-only DLMM Pro positions (1–20). |
+| `DLMM_PRO_PAPER_TOP_K` | `20` | Top DLMM Pro pools fetched/considered per paper lane refresh (1–100); ignored when `DLMM_PRO_PAPER_POOLS` is set. |
+| `DLMM_PRO_PAPER_REFRESH_INTERVAL_MS` | `60000` | Paper lane refresh interval in ms (min 10000). |
+| `DLMM_PRO_PAPER_MIN_TVL_USD` | `20000` | Paper entry admission floor: minimum pool TVL (USD). |
+| `DLMM_PRO_PAPER_MIN_FEE_APR_PCT` | `50` | Paper entry admission floor: minimum scheduled expected fee APR percent (time-weighted average fee over the hold horizon × real 24h volume / TVL, never a transient cliff print). |
+| `DLMM_PRO_PAPER_MIN_POOL_AGE_HOURS` | `24` | Paper entry admission floor: minimum pool age (hours; unknown age fails closed). |
+| `DLMM_PRO_PAPER_HOLD_HORIZON_HOURS` | `12` | Expected hold horizon (hours) used to average the scheduled fee curve for admission and accrual (1–720). |
+| `DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT` | `0.15` | Simulated DLMM Pro price range half-width as a fraction of entry price (0.01–0.99). |
+| `DLMM_PRO_PAPER_TAKE_PROFIT_PCT` | `0.1` | Paper exit take-profit threshold on equity over deposited basis (fraction). |
+| `DLMM_PRO_PAPER_STOP_LOSS_PCT` | `0.15` | Paper exit stop-loss threshold on equity under deposited basis (fraction, 0.01–1). |
+| `DLMM_PRO_PAPER_MAX_HOLD_HOURS` | `12` | Paper timebox exit after this many hours (1–720). |
+| `DLMM_PRO_PAPER_POOLS` | `` | Optional comma-separated Meteora DLMM Pro pool addresses to observe (pubkey-validated, fail-closed); empty = top-pools list from the DLMM Pro API. |
 | `RAYDIUM_LIVE_ENABLED` | `false` | Raydium CLMM live-execution seam (adapter not wired into the scan loop; actions additionally require `PAPER_TRADING=false`, a wallet key, and an injected SDK port). Raydium CLMM is `paper-only` in `engine/venues/registry.ts`, so config validation forces this flag off with a warning. Enabling it alone changes nothing — see `docs/raydium-live-clmm.md`. |
 
 

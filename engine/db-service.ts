@@ -27,7 +27,12 @@ export {
   VEC_MEMORY_MAX_ROWS,
 };
 export { readLatestRaydiumSnapshotsReadOnly } from "./db/snapshots.js";
-export { readOrcaPaperBookReadOnly, readRaydiumPaperBookReadOnly } from "./db/paper.js";
+export {
+  readDlmmProPaperBookReadOnly,
+  readOrcaPaperBookReadOnly,
+  readRaydiumPaperBookReadOnly,
+  resetDlmmProPaperBook,
+} from "./db/paper.js";
 export type {
   HarnessPositionSnapshot,
   PositionEventRecord,

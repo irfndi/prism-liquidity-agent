@@ -1562,6 +1562,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         yield* rt.refreshRaydiumRadar(Date.now());
         yield* rt.scheduleRaydiumPaperRefresh(Date.now());
         yield* rt.scheduleOrcaPaperRefresh(Date.now());
+        yield* rt.scheduleDlmmProPaperRefresh(Date.now());
         cycle.completedAt = Date.now();
         yield* rt.persistCycleHealth(cycle);
         return;
@@ -1609,6 +1610,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       yield* rt.refreshRaydiumRadar(Date.now());
       yield* rt.scheduleRaydiumPaperRefresh(Date.now());
       yield* rt.scheduleOrcaPaperRefresh(Date.now());
+      yield* rt.scheduleDlmmProPaperRefresh(Date.now());
     }).pipe(
       Effect.ensuring(
         Effect.promise(async () => {
@@ -1703,6 +1705,8 @@ export function initPostCycleState(rt: LiveProgramRuntime): Effect.Effect<void, 
     rt.raydiumPaperRefreshInFlight = false;
     rt.lastOrcaPaperRefreshAt = 0;
     rt.orcaPaperRefreshInFlight = false;
+    rt.lastDlmmProPaperRefreshAt = 0;
+    rt.dlmmProPaperRefreshInFlight = false;
     // ─── Rotation metrics (session-scoped) ─────────────────────────────────
     // Counters since process start for the high-frequency-rotation profile:
     // ENTER/EXIT executions and the average age of tracked positions. Logged

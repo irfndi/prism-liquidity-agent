@@ -106,8 +106,8 @@ describe("read-only venue inspector", () => {
       poolAddress: POOL,
       attempted: INSPECTABLE_VENUES,
     });
-    // One Raydium probe + Orca + DAMM v2 = 3 HTTP requests, not 5.
-    expect(calls).toBe(3);
+    // One Raydium probe + Orca + DAMM v2 + DLMM Pro = 4 HTTP requests, not 6.
+    expect(calls).toBe(4);
   });
 
   it("rejects a snapshot whose venue does not match an explicit Raydium selection", async () => {
@@ -160,5 +160,54 @@ describe("read-only venue inspector", () => {
     expect(result.snapshot.venue).toBe("meteora-damm-v2");
     expect(result.triage.mechanics.feeAccounting).toBe("claimable-fees");
     expect(result.triage.mechanics.supportsLockOrVesting).toBe(true);
+  });
+
+  it("finds a Meteora DLMM Pro pool when requested and reports ticks/scheduled fee/limit orders", async () => {
+    const fetchImpl: FetchLike = async (input) => {
+      expect(requestUrl(input)).toBe(`https://dlmm-pro-api.meteora.ag/pools/${POOL}`);
+      return jsonResponse(
+        JSON.stringify({
+          address: POOL,
+          tokenX: { mint: "MintX", symbol: "SOL", decimals: 9 },
+          tokenY: { mint: "MintY", symbol: "USDC", decimals: 6 },
+          price: 100,
+          currentTick: 0,
+          tickSpacing: 4,
+          tvl: 500_000,
+          volume: { "24h": 100_000 },
+          feeSchedule: {
+            mode: "time_linear",
+            cliffFeePct: 10,
+            floorFeePct: 0.05,
+            periodSeconds: 3600,
+            decayPerPeriodPct: 2,
+          },
+          activationTime: 1_700_000_000,
+          isActive: true,
+          circuitBreakerTripped: false,
+          actionsDisabled: false,
+          createdAt: 1_699_000_000,
+        }),
+      );
+    };
+    const result = await inspectVenuePool(POOL, {
+      venue: "meteora-dlmm-pro",
+      fetchImpl,
+      holdHorizonMs: 2 * 3_600_000,
+    });
+    expect(result.found).toBe(true);
+    if (!result.found) return;
+    expect(result.snapshot.venue).toBe("meteora-dlmm-pro");
+    expect(result.triage.venueLabel).toBe("Meteora DLMM Pro");
+    expect(result.triage.liquidityKind).toBe("ticks");
+    expect(result.triage.tickSpacing).toBe(4);
+    expect(result.triage.spacingBps).toBe(4);
+    expect(result.triage.supportsNativeLimitOrders).toBe(true);
+    expect(result.triage.scheduledFeeAveragePct).toBeGreaterThan(0);
+    expect(result.triage.scheduledFeeHoldHorizonHours).toBe(2);
+    expect(result.triage.poolEnterEligible).toBe(true);
+    expect(result.triage.warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("scheduled fee is a cliff")]),
+    );
   });
 });

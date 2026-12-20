@@ -22,6 +22,7 @@ export function loadLaunchVenuesSection(
     validatedBoolean,
     validatedEnum,
     dieIfNonFiniteNumberEnv,
+    parsePublicKeyList,
     warnOrRejectConfigValue,
   } = helpers;
   return Effect.gen(function* () {
@@ -211,6 +212,83 @@ export function loadLaunchVenuesSection(
     const orcaPaperMaxHoldHours = yield* validatedNumber("ORCA_PAPER_MAX_HOLD_HOURS", 1, 12, 720);
     const orcaPaperPoolsRaw = yield* Config.String("ORCA_PAPER_POOLS").pipe(
       Effect.orElseSucceed(() => ""),
+    );
+    const dlmmProApiUrl = yield* Config.String("DLMM_PRO_API_URL").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const dlmmProPaperEnabled = yield* validatedBoolean("DLMM_PRO_PAPER_ENABLED", false);
+    const dlmmProPaperPortfolioUsd = yield* validatedNumber(
+      "DLMM_PRO_PAPER_PORTFOLIO_USD",
+      10,
+      1000,
+      1_000_000,
+    );
+    const dlmmProPaperEntrySizeUsd = yield* validatedNumber(
+      "DLMM_PRO_PAPER_ENTRY_SIZE_USD",
+      10,
+      100,
+      100_000,
+    );
+    const dlmmProPaperMaxOpenPositions = yield* validatedNumber(
+      "DLMM_PRO_PAPER_MAX_OPEN_POSITIONS",
+      1,
+      3,
+      20,
+    );
+    const dlmmProPaperTopK = yield* validatedNumber("DLMM_PRO_PAPER_TOP_K", 1, 20, 100);
+    const dlmmProPaperRefreshIntervalMs = yield* validatedNumber(
+      "DLMM_PRO_PAPER_REFRESH_INTERVAL_MS",
+      10_000,
+      60_000,
+      86_400_000,
+    );
+    const dlmmProPaperMinTvlUsd = yield* validatedNumber("DLMM_PRO_PAPER_MIN_TVL_USD", 0, 20_000);
+    const dlmmProPaperMinFeeAprPct = yield* validatedNumber(
+      "DLMM_PRO_PAPER_MIN_FEE_APR_PCT",
+      0,
+      50,
+    );
+    const dlmmProPaperMinPoolAgeHours = yield* validatedNumber(
+      "DLMM_PRO_PAPER_MIN_POOL_AGE_HOURS",
+      0,
+      24,
+    );
+    const dlmmProPaperHoldHorizonHours = yield* validatedNumber(
+      "DLMM_PRO_PAPER_HOLD_HORIZON_HOURS",
+      1,
+      12,
+      720,
+    );
+    const dlmmProPaperRangeHalfWidthPct = yield* validatedNumber(
+      "DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT",
+      0.01,
+      0.15,
+      0.99,
+    );
+    const dlmmProPaperTakeProfitPct = yield* validatedNumber(
+      "DLMM_PRO_PAPER_TAKE_PROFIT_PCT",
+      0.01,
+      0.1,
+      10,
+    );
+    const dlmmProPaperStopLossPct = yield* validatedNumber(
+      "DLMM_PRO_PAPER_STOP_LOSS_PCT",
+      0.01,
+      0.15,
+      1,
+    );
+    const dlmmProPaperMaxHoldHours = yield* validatedNumber(
+      "DLMM_PRO_PAPER_MAX_HOLD_HOURS",
+      1,
+      12,
+      720,
+    );
+    const dlmmProPaperPoolsRaw = yield* Config.String("DLMM_PRO_PAPER_POOLS").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const dlmmProPaperPools = yield* parsePublicKeyList(
+      dlmmProPaperPoolsRaw,
+      "DLMM_PRO_PAPER_POOLS",
     );
     const raydiumLiveEnabled = resolveRaydiumLiveEnabled(
       yield* validatedBoolean("RAYDIUM_LIVE_ENABLED", false),
@@ -449,6 +527,22 @@ export function loadLaunchVenuesSection(
         orcaPaperTakeProfitPct,
         orcaPaperStopLossPct,
         orcaPaperMaxHoldHours,
+        dlmmProApiUrl,
+        dlmmProPaperEnabled,
+        dlmmProPaperPortfolioUsd,
+        dlmmProPaperEntrySizeUsd,
+        dlmmProPaperMaxOpenPositions,
+        dlmmProPaperTopK,
+        dlmmProPaperRefreshIntervalMs,
+        dlmmProPaperMinTvlUsd,
+        dlmmProPaperMinFeeAprPct,
+        dlmmProPaperMinPoolAgeHours,
+        dlmmProPaperHoldHorizonHours,
+        dlmmProPaperRangeHalfWidthPct,
+        dlmmProPaperTakeProfitPct,
+        dlmmProPaperStopLossPct,
+        dlmmProPaperMaxHoldHours,
+        dlmmProPaperPools,
         raydiumLiveEnabled,
         launchExecutionEnabled,
         launchMaxOpenPositions,

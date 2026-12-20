@@ -1,7 +1,11 @@
 import type { Effect } from "effect";
-import type { OrcaPaperPositionRecord, RaydiumPaperPositionRecord } from "../types.js";
+import type {
+  DlmmProPaperPositionRecord,
+  OrcaPaperPositionRecord,
+  RaydiumPaperPositionRecord,
+} from "../types.js";
 
-/** Isolated paper-only venue position ledgers (Raydium CLMM + Orca Whirlpool). */
+/** Isolated paper-only venue position ledgers (Raydium CLMM, Orca Whirlpool, DLMM Pro). */
 export interface DbPaperApi {
   /** Upsert one paper-only Raydium CLMM position row (isolated ledger). */
   readonly saveRaydiumPaperPosition: (
@@ -20,6 +24,17 @@ export interface DbPaperApi {
   /** All paper-only Orca positions (open + closed), newest opened first. */
   readonly getOrcaPaperPositions: () => Effect.Effect<
     ReadonlyArray<OrcaPaperPositionRecord>,
+    Error
+  >;
+
+  /** Upsert one paper-only Meteora DLMM Pro position row (isolated ledger). */
+  readonly saveDlmmProPaperPosition: (
+    position: DlmmProPaperPositionRecord,
+  ) => Effect.Effect<void, Error>;
+
+  /** All paper-only DLMM Pro positions (open + closed), newest opened first. */
+  readonly getDlmmProPaperPositions: () => Effect.Effect<
+    ReadonlyArray<DlmmProPaperPositionRecord>,
     Error
   >;
 }

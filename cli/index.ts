@@ -410,6 +410,16 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./orca-paper.js")).orcaPaperCommand]),
   },
   {
+    tokens: ["dlmm-pro-paper"],
+    stubs: [
+      {
+        name: "dlmm-pro-paper",
+        description: "Inspect or reset the opt-in paper-only Meteora DLMM Pro book",
+      },
+    ],
+    load: exported(async () => [(await import("./dlmm-pro-paper.js")).dlmmProPaperCommand]),
+  },
+  {
     tokens: ["pool", "lp", "share"],
     stubs: [
       {
@@ -452,7 +462,8 @@ const GROUPS: readonly CommandGroup[] = [
     stubs: [
       {
         name: "venue",
-        description: "Read-only multi-venue pool inspection (Raydium, Orca, Meteora DAMM v2)",
+        description:
+          "Read-only multi-venue pool inspection (Raydium, Orca, Meteora DLMM Pro, DAMM v2)",
       },
     ],
     load: exported(async () => [(await import("./venue.js")).venueCommand]),

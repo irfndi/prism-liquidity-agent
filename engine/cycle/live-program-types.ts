@@ -25,6 +25,8 @@ import type {
 import type { IdleRedeployCandidate, PositionReconcileResult } from "./position-reconcile.js";
 import type { PendingSystemOneConsult, SystemOneGateHydration } from "./systemone-runtime.js";
 import type { PositionRecord } from "../db-service.js";
+import type { DlmmProPoolObservation } from "../dlmm-pro-market-service.js";
+import type { evaluateDlmmProPaperLane } from "../dlmm-pro-paper-service.js";
 import type { DexscreenerPoolStats } from "../dexscreener-service.js";
 import type { DiscoveredStatsCache } from "../discovered-stats-cache.js";
 import type { EntryFailureBackoff } from "../entry-backoff.js";
@@ -41,6 +43,7 @@ import type { RaydiumPoolObservation } from "../raydium-market-service.js";
 import type { evaluateRaydiumPaperLane } from "../raydium-paper-service.js";
 import type { PerPoolAllocationResult } from "../risk-service.js";
 import type {
+  DlmmProMarketApi,
   EntryPrepService,
   MeteoraDatapiObservation,
   MeteoraPoolStats,
@@ -63,6 +66,7 @@ import type {
   AgentDecision,
   AgentProposal,
   BinArray,
+  DlmmProPaperPositionRecord,
   EntryStrategySpec,
   EntryStrategyType,
   OrcaPaperPositionRecord,
@@ -108,6 +112,7 @@ export interface LiveProgramRuntime {
   dexscreenerOption: import("effect/Option").Option<import("../services.js").DexScreenerApi>;
   raydiumMarketOption: import("effect/Option").Option<RaydiumMarketApi>;
   orcaMarketOption: import("effect/Option").Option<OrcaMarketApi>;
+  dlmmProMarketOption: import("effect/Option").Option<DlmmProMarketApi>;
   alertSvc: import("../services.js").AlertApi;
   copySignalsOption: import("effect/Option").Option<
     import("../copy-trading-signals.js").CopySignalApi
@@ -170,6 +175,7 @@ export interface LiveProgramRuntime {
   initialCycleFiber: Fiber.Fiber<void, never> | null;
   schedulerFiber: Fiber.Fiber<void, never> | null;
   orcaPaperRefreshFiber: Fiber.Fiber<void, never> | null;
+  dlmmProPaperRefreshFiber: Fiber.Fiber<void, never> | null;
   handleShutdownSignal: (signal: string) => void;
   onSigint: () => void;
   onSigterm: () => void;
@@ -593,6 +599,27 @@ export interface LiveProgramRuntime {
   orcaPaperRefreshInFlight: boolean;
   refreshOrcaPaperLane: (now: number, intervalMs: number) => Effect.Effect<void, never>;
   scheduleOrcaPaperRefresh: (now: number) => Effect.Effect<void, never>;
+  resolveDlmmProPaperObservations: (
+    dlmmProMarket: DlmmProMarketApi,
+    existingPositions: ReadonlyArray<DlmmProPaperPositionRecord>,
+    topK: number,
+  ) => Effect.Effect<ReadonlyArray<DlmmProPoolObservation>, never>;
+  persistDlmmProPaperRows: (rows: ReadonlyArray<DlmmProPaperPositionRecord>) => Effect.Effect<
+    {
+      readonly saved: ReadonlyArray<DlmmProPaperPositionRecord>;
+      readonly failed: number;
+    },
+    never
+  >;
+  logDlmmProPaperChanges: (
+    changes: ReturnType<typeof evaluateDlmmProPaperLane>,
+    savedRows: ReadonlyArray<DlmmProPaperPositionRecord>,
+    existingPositions: ReadonlyArray<DlmmProPaperPositionRecord>,
+  ) => void;
+  lastDlmmProPaperRefreshAt: number;
+  dlmmProPaperRefreshInFlight: boolean;
+  refreshDlmmProPaperLane: (now: number, intervalMs: number) => Effect.Effect<void, never>;
+  scheduleDlmmProPaperRefresh: (now: number) => Effect.Effect<void, never>;
   pruneSystemOneReservationsIfSupported: (
     cutoffMs: number,
     retentionDays: number,
