@@ -12,6 +12,7 @@ import {
   dustSettlementRecord,
   earlySettlementResult,
   isSkippableSettlementJob,
+  persistenceFailedJob,
   reconciliationJob,
   requireSettlementSwapOps,
   resolveBroadcastSettlement,
@@ -302,15 +303,30 @@ function quoteAndSubmitSettlement(
     const prepared = yield* ops.prepareSwap(quote);
     yield* ops.simulateSwap(prepared);
     const nativeBefore = yield* input.adapter.getNativeSolBalance();
-    yield* input.db.saveSettlementJob({
-      ...job,
-      status: "prepared",
-      attempts: job.attempts + 1,
-      confirmedOutputAtomic: null,
-      outputUsd: null,
-      executionCostUsd: null,
-      updatedAt: input.now,
-    });
+    const preparedSave = yield* input.db
+      .saveSettlementJob({
+        ...job,
+        status: "prepared",
+        attempts: job.attempts + 1,
+        confirmedOutputAtomic: null,
+        outputUsd: null,
+        executionCostUsd: null,
+        updatedAt: input.now,
+      })
+      .pipe(Effect.result);
+    if (preparedSave._tag === "Failure") {
+      logger.warn(
+        "[settlement-persist-failed] prepared status persist failed — keeping job retryable",
+        {
+          jobId: job.id,
+          error:
+            preparedSave.failure instanceof Error
+              ? preparedSave.failure.message
+              : String(preparedSave.failure),
+        },
+      );
+      return persistenceFailedJob(job, input.now, preparedSave.failure);
+    }
     let submitted = false;
     let capturedSignature: string | null = null;
     let capturedConfirmedOutputAtomic = 0n;
@@ -388,6 +404,7 @@ export function processOneSettlementJob(
   job: SettlementJobRecord,
 ): Effect.Effect<SettlementJobRecord | null, never> {
   return Effect.gen(function* () {
+    if (isSkippableSettlementJob(job, input.now)) return job;
     if (job.chunkRemainderAtomic != null && job.status !== "confirmed") {
       const retried = yield* retryPendingChunkRemainder(input, job);
       const persisted = yield* input.db.saveSettlementJob(retried).pipe(
@@ -396,7 +413,6 @@ export function processOneSettlementJob(
       );
       return persisted ? retried : null;
     }
-    if (isSkippableSettlementJob(job, input.now)) return job;
     const result = yield* Effect.gen(function* () {
       const broadcast = yield* resolveBroadcastSettlement(input, job);
       if (broadcast) return broadcast;

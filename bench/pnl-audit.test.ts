@@ -152,7 +152,7 @@ describe("persistence", () => {
     db.exec(`
       CREATE TABLE positions (
         position_id TEXT PRIMARY KEY, closed_at INTEGER, position_pubkey TEXT,
-        deposited_usd REAL, realized_pnl_usd REAL, entry_overhead_usd REAL,
+        deposited_usd REAL, realized_pnl_usd REAL, realized_pnl_sol REAL, entry_overhead_usd REAL,
         cumulative_fees_claimed_usd REAL, cumulative_rewards_claimed_usd REAL
       );
       CREATE TABLE position_events (
@@ -166,7 +166,7 @@ describe("persistence", () => {
   it("reads closed positions with their EXIT leg", () => {
     const db = makeDb();
     db.exec(`
-      INSERT INTO positions VALUES ('p1', ${AFTER_FIX}, 'pub', 19.88, 3.0, 3.0, 0.0, 0.0);
+      INSERT INTO positions VALUES ('p1', ${AFTER_FIX}, 'pub', 19.88, 3.0, 0.0, 3.0, 0.0, 0.0);
       INSERT INTO position_events VALUES ('e1', 'pool', 'p1', 'EXIT', 22.88, NULL, '{"modeledCostsUsd":0}', 1);
     `);
     const rows = readClosedPositions(db);
@@ -179,13 +179,18 @@ describe("persistence", () => {
   it("voids a rent-unaccounted row to NULL and tags the EXIT, idempotently", () => {
     const db = makeDb();
     db.exec(`
-      INSERT INTO positions VALUES ('p1', ${AFTER_FIX}, 'pub', 19.88, 3.0, NULL, 0.0, 0.0);
+      INSERT INTO positions VALUES ('p1', ${AFTER_FIX}, 'pub', 19.88, 3.0, 0.05, NULL, 0.0, 0.0);
       INSERT INTO position_events VALUES ('e1', 'pool', 'p1', 'EXIT', 22.88, NULL, '{"modeledCostsUsd":0}', 1);
     `);
     const audit = auditRows(readClosedPositions(db));
     expect(applyRentBackfill(db, audit.rentBackfill)).toBe(1);
     const after = readClosedPositions(db);
     expect(after[0]?.realizedPnlUsd).toBeNull();
+    // SAFETY: the query selects the realized_pnl_sol column from the fixture table.
+    const solRow = db
+      .query("SELECT realized_pnl_sol FROM positions WHERE position_id = 'p1'")
+      .get() as { realized_pnl_sol: number | null };
+    expect(solRow.realized_pnl_sol).toBeNull();
     // SAFETY: 'e1' was inserted above with a metadata JSON object, so the
     // single projected column is a non-null TEXT value.
     const meta = db.query("SELECT metadata FROM position_events WHERE id = 'e1'").get() as {
@@ -204,7 +209,7 @@ describe("writer -> auditor round trip (end to end)", () => {
     db.exec(`
       CREATE TABLE positions (
         position_id TEXT PRIMARY KEY, closed_at INTEGER, position_pubkey TEXT,
-        deposited_usd REAL, realized_pnl_usd REAL, entry_overhead_usd REAL,
+        deposited_usd REAL, realized_pnl_usd REAL, realized_pnl_sol REAL, entry_overhead_usd REAL,
         cumulative_fees_claimed_usd REAL, cumulative_rewards_claimed_usd REAL
       );
       CREATE TABLE position_events (
@@ -230,7 +235,7 @@ describe("writer -> auditor round trip (end to end)", () => {
 
     db.exec(`
       INSERT INTO positions VALUES (
-        'p1', ${AFTER_FIX}, 'LivePubkey111', ${deposit}, ${realized}, ${overhead},
+        'p1', ${AFTER_FIX}, 'LivePubkey111', ${deposit}, ${realized}, 0.0, ${overhead},
         ${sweptFee}, 0.0
       );
       INSERT INTO position_events VALUES (
@@ -257,7 +262,7 @@ describe("writer -> auditor round trip (end to end)", () => {
     const db = makeDb();
     // No overhead recorded, withdrawal gross of rent: the exact 2026-11 row.
     db.exec(`
-      INSERT INTO positions VALUES ('p2', ${AFTER_FIX}, 'LivePubkey222', 19.88, 3.0, NULL, 0.0, 0.0);
+      INSERT INTO positions VALUES ('p2', ${AFTER_FIX}, 'LivePubkey222', 19.88, 3.0, 0.05, NULL, 0.0, 0.0);
       INSERT INTO position_events VALUES ('e2', 'pool', 'p2', 'EXIT', 22.88, NULL, '{}', 1);
     `);
     const audit = auditRows(readClosedPositions(db));

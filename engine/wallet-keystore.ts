@@ -49,9 +49,18 @@ export function loadKeystoreSecretKeyBase58(): string | null {
     checkKeystorePermissions(keystorePath);
     // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
     const data = JSON.parse(fs.readFileSync(keystorePath, "utf-8")) as { secretKey?: unknown };
-    if (!Array.isArray(data.secretKey) || data.secretKey.length === 0) return null;
-    // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
-    return bs58.encode(Uint8Array.from(data.secretKey as number[]));
+    if (!Array.isArray(data.secretKey) || data.secretKey.length !== 64) return null;
+    if (
+      !data.secretKey.every((value): value is number => {
+        if (Object.prototype.toString.call(value) !== "[object Number]") return false;
+        // SAFETY: the Number tag check above proves a number primitive.
+        const byte = value as number;
+        return Number.isInteger(byte) && byte >= 0 && byte <= 255;
+      })
+    ) {
+      return null;
+    }
+    return bs58.encode(Uint8Array.from(data.secretKey));
   } catch {
     return null;
   }

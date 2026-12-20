@@ -202,7 +202,9 @@ export function resolveDecisionExecPool(
       tokenYSymbol: targetPool.tokenYSymbol,
       tokenX: targetPool.tokenX,
       tokenY: targetPool.tokenY,
+      tokenXPriceUsd: targetPool.tokenXPriceUsd,
       tokenYPriceUsd: targetPool.tokenYPriceUsd,
+      tvlUsd: targetPool.tvlUsd,
       currentPrice: targetPool.currentPrice,
     })),
     Effect.catch(() =>
@@ -213,6 +215,8 @@ export function resolveDecisionExecPool(
               binStep: 0,
               tokenXSymbol: pos.tokenXSymbol,
               tokenYSymbol: pos.tokenYSymbol,
+              ...(pos.tokenXMint != null ? { tokenX: pos.tokenXMint } : undefined),
+              ...(pos.tokenYMint != null ? { tokenY: pos.tokenYMint } : undefined),
               currentPrice: pos.entryPriceUsd ?? 0,
             }
           : currentPool,

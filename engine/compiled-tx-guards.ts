@@ -82,16 +82,20 @@ function compiledComputeUnitLimit(instruction: MessageCompiledInstruction): numb
   return units > 0 ? units : null;
 }
 
-function lowestCompiledComputeUnitLimit(parts: MutableMessageParts): number {
-  let limit = MAX_TRANSACTION_COMPUTE_UNITS;
+function conservativeCompiledComputeUnitLimit(parts: MutableMessageParts): number {
+  // Price against the LARGEST explicit limit (matching tx-priority.ts's
+  // resolveComputeUnitLimit): a smaller limit would under-price the fee and
+  // let the worst-case fee exceed maxFeeLamports.
+  let highest = 0;
   for (const instruction of parts.compiledInstructions) {
     const program = parts.staticAccountKeys[instruction.programIdIndex];
     if (program === undefined) continue;
     if (!program.equals(ComputeBudgetProgram.programId)) continue;
     const units = compiledComputeUnitLimit(instruction);
-    if (units !== null && units < limit) limit = units;
+    if (units !== null && units > highest) highest = units;
   }
-  return limit;
+  if (highest <= 0) return MAX_TRANSACTION_COMPUTE_UNITS;
+  return Math.min(MAX_TRANSACTION_COMPUTE_UNITS, highest);
 }
 
 /**
@@ -155,7 +159,7 @@ function applyCompiledPriorityFee(
   selection: PriorityFeeSelection,
 ): boolean {
   const feeInstruction: TransactionInstruction | undefined = selectedPriorityFeeInstruction(
-    lowestCompiledComputeUnitLimit(parts),
+    conservativeCompiledComputeUnitLimit(parts),
     { ...selection, isExit },
   );
   if (feeInstruction === undefined) return false;

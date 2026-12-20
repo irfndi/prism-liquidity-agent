@@ -388,9 +388,19 @@ export function sweepOrphanSettlements(
         !isDirectCashWalletMint(mint, input.stablecoinMints) && holding.amountAtomic > 0n,
     );
     if (candidates.length === 0) return [];
-    const existingJobs = yield* input.db
+    const existingJobsResult = yield* input.db
       .listSettlementJobs(input.walletAddress, input.agentInstanceId)
-      .pipe(Effect.catch(() => Effect.succeed([])));
+      .pipe(
+        Effect.map((jobs) => ({ available: true as const, jobs })),
+        Effect.catch((error) => {
+          logger.warn("Orphan settlement sweep deferred — settlement job ledger unavailable", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return Effect.succeed({ available: false as const, jobs: [] });
+        }),
+      );
+    if (!existingJobsResult.available) return [];
+    const existingJobs = existingJobsResult.jobs;
     // Two distinct backing sources (issue #201): ACTIVE settlement jobs own
     // their mint outright (an in-flight job is handling it — never double
     // sell). POSITION legs do NOT reserve wallet-held balances of the same

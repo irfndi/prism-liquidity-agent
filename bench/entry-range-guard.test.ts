@@ -15,7 +15,7 @@ describe("resolveEntryRangeSupport", () => {
       depositYAtomic: 1_000n,
       forcedSide: "y",
     });
-    expect(out).toEqual({ ok: true, maxActiveBinSlippageBins: 29 });
+    expect(out).toEqual({ ok: true, maxActiveBinSlippageBins: 21 });
   });
 
   it("rejects the 2026-12-15 incident shape: forced single-sided-X in a below-market band", () => {
@@ -218,7 +218,7 @@ describe("resolveEntryRangeSupport", () => {
     const out = resolveEntryRangeSupport({
       activeBinId: 10_000,
       lowerBinId: 0,
-      upperBinId: 9_999,
+      upperBinId: 9_900,
       depositXAtomic: 0n,
       depositYAtomic: 1n,
       forcedSide: "y",

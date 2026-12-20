@@ -329,7 +329,10 @@ function ed25519PublicKeyFromText(text: string): KeyObject {
 }
 
 function resolvePublicKeyMaterial(material: ConfigPackKeyMaterial): KeyObject {
-  if (isNodeKeyObject(material)) return material;
+  if (isNodeKeyObject(material)) {
+    if (material.type !== "public") throw new Error("expected an Ed25519 public key");
+    return material;
+  }
   if (Buffer.isBuffer(material) && material.length === 32) {
     return rawEd25519PublicKey(material);
   }
@@ -338,15 +341,33 @@ function resolvePublicKeyMaterial(material: ConfigPackKeyMaterial): KeyObject {
   return createPublicKey(material);
 }
 
+// oxlint-disable-next-line complexity -- key-type guards for string/Buffer/KeyObject material.
 function parseEd25519PublicKey(material: ConfigPackKeyMaterial): KeyObject {
   const text = readString(material);
   if (text !== null && containsPrivateKeyMarker(text)) {
     throw new ConfigPackError("invalid_key", "public key material must not contain a private key");
   }
+  if (isNodeKeyObject(material) && material.type !== "public") {
+    throw new ConfigPackError("invalid_key", "public key material must be a public key");
+  }
+  if (Buffer.isBuffer(material)) {
+    if (containsPrivateKeyMarker(material.toString("utf8"))) {
+      throw new ConfigPackError(
+        "invalid_key",
+        "public key material must not contain a private key",
+      );
+    }
+    try {
+      createPrivateKey(material);
+      throw new ConfigPackError("invalid_key", "public key material must not be a private key");
+    } catch (error) {
+      if (error instanceof ConfigPackError) throw error;
+      // Not a private key — continue with public-key parsing.
+    }
+  }
   let key: KeyObject;
   try {
-    const resolved = resolvePublicKeyMaterial(material);
-    key = resolved.type === "public" ? resolved : createPublicKey(resolved);
+    key = resolvePublicKeyMaterial(material);
   } catch (error) {
     throw new ConfigPackError(
       "invalid_key",

@@ -120,6 +120,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     if (
       // Mark-projection gate (HODL − currentValue): never vote on a blind mark.
       !frame.isStaleRead(pos) &&
+      pos.valueMarkKnown === true &&
       rt.config.ilProtectionEnabled === true &&
       pos.outOfRangeSince !== null &&
       pos.entryAmountXUsd != null &&

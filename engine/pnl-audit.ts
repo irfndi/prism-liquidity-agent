@@ -351,7 +351,9 @@ export function readClosedPositionsSince(db: Database, sinceMs: number): AuditRo
  */
 export function applyRentBackfill(db: Database, positionIds: readonly string[]): number {
   if (positionIds.length === 0) return 0;
-  const update = db.query("UPDATE positions SET realized_pnl_usd = NULL WHERE position_id = ?");
+  const update = db.query(
+    "UPDATE positions SET realized_pnl_usd = NULL, realized_pnl_sol = NULL WHERE position_id = ?",
+  );
   const tag = db.query(
     `UPDATE position_events
         SET metadata = json_set(COALESCE(metadata, '{}'), '$.pricing', 'rentUnaccounted')

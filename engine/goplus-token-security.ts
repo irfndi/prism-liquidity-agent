@@ -214,6 +214,7 @@ export async function fetchGoPlusAccessToken(
 
 // ─── Token security fetch ─────────────────────────────────────────────────────
 
+// oxlint-disable-next-line complexity -- chunk loop + response shape validation.
 export async function fetchGoPlusTokenSecurity(
   mints: ReadonlyArray<string>,
   accessToken: string,
@@ -237,7 +238,9 @@ export async function fetchGoPlusTokenSecurity(
     }
     // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
     const resultMap = (body as { result?: unknown }).result;
-    if (!isNonNullObject(resultMap)) continue;
+    if (!isNonNullObject(resultMap) || Array.isArray(resultMap)) {
+      throw new Error("GoPlus token security API response missing result map");
+    }
     // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
     for (const [mint, entry] of Object.entries(resultMap as Record<string, RawGoPlusEntry>)) {
       const parsed = parseGoPlusEntry(mint, entry);

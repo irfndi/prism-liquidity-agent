@@ -328,7 +328,7 @@ async function refreshTokens(
   toFetch: readonly string[],
   request: FetchTokenRisksOptions,
   result: Map<string, TokenRiskSignal>,
-): Promise<void> {
+): Promise<boolean> {
   try {
     const fetched = await fetchTokenRisks(toFetch, request);
     const fetchedAt = Date.now();
@@ -345,11 +345,13 @@ async function refreshTokens(
         result.delete(mint);
       }
     }
+    return true;
   } catch (err) {
     logger.warn("Jupiter token risk fetch failed — serving cached signals (fail-open)", {
       mints: toFetch.length,
       error: err instanceof Error ? err.message : String(err),
     });
+    return false;
   }
 }
 
@@ -362,30 +364,33 @@ async function refreshTokens(
  * scan set) coalesce with the per-pool consults that race it: Jupiter slots
  * are claimed only by the owner, never duplicated by waiters.
  */
-const inFlightRefreshes = new Map<string, Promise<void>>();
+const inFlightRefreshes = new Map<string, Promise<boolean>>();
 
 async function refreshTokensTracked(
   toFetch: readonly string[],
   request: FetchTokenRisksOptions,
   result: Map<string, TokenRiskSignal>,
-): Promise<void> {
-  let resolveInFlight: () => void = () => undefined;
-  const inFlight = new Promise<void>((resolve) => {
+): Promise<boolean> {
+  let resolveInFlight: (succeeded: boolean) => void = () => undefined;
+  const inFlight = new Promise<boolean>((resolve) => {
     resolveInFlight = resolve;
   });
   for (const mint of toFetch) inFlightRefreshes.set(mint, inFlight);
+  let succeeded = false;
   try {
-    await refreshTokens(toFetch, request, result);
+    succeeded = await refreshTokens(toFetch, request, result);
   } catch {
     // refreshTokens already fail-opens fetch errors; this guards the
     // never-throw contract (owner and waiters alike) against any unexpected
     // throw — both proceed to serve whatever the cache holds.
+    succeeded = false;
   } finally {
     for (const mint of toFetch) {
       if (inFlightRefreshes.get(mint) === inFlight) inFlightRefreshes.delete(mint);
     }
-    resolveInFlight();
+    resolveInFlight(succeeded);
   }
+  return succeeded;
 }
 
 /** Await the in-flight refreshes owning `sharedMints`, then serve whatever
@@ -397,12 +402,15 @@ async function awaitSharedRefreshes(
   sharedMints: readonly string[],
   ttlMs: number,
   result: Map<string, TokenRiskSignal>,
-): Promise<void> {
+): Promise<boolean> {
   const sharedPromises = sharedMints.flatMap((mint) => {
     const pending = inFlightRefreshes.get(mint);
     return pending === undefined ? [] : [pending];
   });
-  await Promise.allSettled(sharedPromises);
+  const settled = await Promise.allSettled(sharedPromises);
+  const allSucceeded = settled.every(
+    (entry) => entry.status === "fulfilled" && entry.value === true,
+  );
   const staleCopies = new Map(
     sharedMints.flatMap((mint) => {
       const stale = result.get(mint);
@@ -421,6 +429,7 @@ async function awaitSharedRefreshes(
     const stale = staleCopies.get(mint);
     if (stale !== undefined) result.set(mint, stale);
   }
+  return allSucceeded;
 }
 
 /** Merge GoPlus contract-level hard-risk (Wave 20). GoPlus runs independently
@@ -483,10 +492,17 @@ async function resolveJupiterSignals(
       ownMints.length > 0
         ? refreshTokensTracked(ownMints, buildJupiterFetchOptions(options), result)
         : null;
+    let refreshesSucceeded = true;
     if (sharedMints.length > 0) {
-      await awaitSharedRefreshes(sharedMints, ttlMs, result);
+      refreshesSucceeded =
+        (await awaitSharedRefreshes(sharedMints, ttlMs, result)) && refreshesSucceeded;
     }
-    if (ownRefreshPromise !== null) await ownRefreshPromise;
+    if (ownRefreshPromise !== null) {
+      refreshesSucceeded = (await ownRefreshPromise) && refreshesSucceeded;
+    }
+    // A failed refresh must not prune expired cached signals: they are the
+    // fail-closed stale fallback served by the next failing consult too.
+    if (!refreshesSucceeded) return;
   }
   // Expired real entries stay cached as the stale-on-failure fallback (the
   // 1000-entry insertion-order cap bounds memory). Pruning them here would

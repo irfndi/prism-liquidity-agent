@@ -323,7 +323,7 @@ export class HttpStatusServer {
         ...(this.readModel === undefined ? { source: "snapshot" } : { source: "db" }),
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = redactSecrets(error instanceof Error ? error.message : String(error));
       return Response.json(
         {
           ok: false,

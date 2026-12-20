@@ -35,16 +35,28 @@ function blacklistFileSignature(path: string): string | null {
   }
 }
 
-function readBlacklistSet(path: string): Set<string> | null {
+type BlacklistReadResult =
+  | { readonly kind: "loaded"; readonly values: Set<string> }
+  | { readonly kind: "read-error" }
+  | { readonly kind: "parse-error" };
+
+function readBlacklistSet(path: string): BlacklistReadResult {
+  let raw: string;
   try {
-    // SAFETY: JSON.parse returns only JSON primitives, arrays, and objects.
-    const parsed = JSON.parse(fs.readFileSync(path, "utf-8")) as JsonValue;
-    const entries = parseBlacklistEntries(parsed);
-    if (entries === null) throw new Error("expected a JSON array of strings");
-    return entries;
+    raw = fs.readFileSync(path, "utf-8");
   } catch (err) {
     console.error(`Failed to load blacklist from ${path}: ${String(err)}`);
-    return null;
+    return { kind: "read-error" };
+  }
+  try {
+    // SAFETY: JSON.parse returns only JSON primitives, arrays, and objects.
+    const parsed = JSON.parse(raw) as JsonValue;
+    const entries = parseBlacklistEntries(parsed);
+    if (entries === null) throw new Error("expected a JSON array of strings");
+    return { kind: "loaded", values: entries };
+  } catch (err) {
+    console.error(`Failed to load blacklist from ${path}: ${String(err)}`);
+    return { kind: "parse-error" };
   }
 }
 
@@ -61,8 +73,19 @@ function createBlacklistSet(path: string, defaultSet: ReadonlyArray<string>): ()
       return;
     }
     const loaded = readBlacklistSet(path);
-    if (loaded !== null) values = loaded;
-    loadedSignature = signature;
+    if (loaded.kind === "loaded") {
+      values = loaded.values;
+      loadedSignature = signature;
+      return;
+    }
+    if (loaded.kind === "parse-error") {
+      // Malformed replacement: retain the last valid set and record the
+      // signature so we do not re-read/log it on every lookup.
+      loadedSignature = signature;
+      return;
+    }
+    // Transient read error: leave loadedSignature unchanged so the next
+    // lookup retries once the file becomes readable again.
   }
 
   refresh();

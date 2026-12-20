@@ -116,22 +116,32 @@ function checkConfidenceGate(riskConfig: RiskConfig, decision: AgentDecision): R
   return null;
 }
 
+/** True when a decision deploys fresh wallet capital: ENTER, or a REBALANCE
+ *  carrying a top-up (runner scale-in). Plain REBALANCE reshapes existing
+ *  liquidity without new exposure. */
+function deploysFreshCapital(decision: AgentDecision): boolean {
+  return (
+    decision.action === "ENTER" ||
+    (decision.action === "REBALANCE" && decision.rebalanceParams?.topUp !== undefined)
+  );
+}
+
 // 2a. Rolling realized-PnL loss halt — REALIZED_PNL_HALT_*. When the engine's
 // trailing realized PnL over the last N closed positions nets below the
 // configured threshold (computed once per cycle; REALIZED_PNL_HALT_ENABLED),
-// stop DEPLOYING NEW CAPITAL everywhere: every new-capital ENTER across every
-// lane (normal, market, runner, launch, idle-redeploy, fallen-angel, agent
-// proposals) funnels through risk.evaluate, so this single gate covers them
-// all. It is the anti-bleed breaker for high-frequency churn lanes that burn
-// swap/spread cost + IL faster than fee capture (live: 50% win rate at -2.7%
-// ROI on a pool churned hundreds of times/day). EXIT already returned at gate
-// 1, and REBALANCE (position management, no new exposure) is left free, so
-// capital protection and position reshaping are never blocked. The boolean is
+// stop DEPLOYING NEW CAPITAL everywhere: every new-capital ENTER and every
+// fresh-capital REBALANCE top-up across every lane funnels through
+// risk.evaluate, so this single gate covers them all. It is the anti-bleed
+// breaker for high-frequency churn lanes that burn swap/spread cost + IL
+// faster than fee capture (live: 50% win rate at -2.7% ROI on a pool churned
+// hundreds of times/day). EXIT already returned at gate 1, and plain
+// REBALANCE (position management, no new exposure) is left free, so capital
+// protection and position reshaping are never blocked. The boolean is
 // recomputed each cycle from the DB and auto-lifts when the strategy recovers.
 // Fail-open: absent/false (env disabled or legacy backtest callers) never
 // halts.
 function checkRollingPnlHaltGate(decision: AgentDecision, ctx: RiskContext): RiskResult | null {
-  if (decision.action === "ENTER" && ctx.rollingRealizedPnlHalted === true) {
+  if (deploysFreshCapital(decision) && ctx.rollingRealizedPnlHalted === true) {
     return {
       approved: false,
       reason:
@@ -169,7 +179,7 @@ function checkPerPoolPositionCapGate(
 
 // 4. Drawdown check
 function checkDrawdownGate(decision: AgentDecision, ctx: RiskContext): RiskResult | null {
-  if (decision.action !== "ENTER") {
+  if (!deploysFreshCapital(decision)) {
     return null;
   }
   if (!Number.isFinite(ctx.portfolioValueUsd) || !Number.isFinite(ctx.recentPnlUsd)) {
@@ -325,6 +335,7 @@ function rebalanceRangeExemptFromContainment(
 }
 
 // 7. REBALANCE: validate bin range
+// oxlint-disable-next-line complexity -- explicit finite/integer, ordering, width and containment branches.
 function checkRebalanceRangeGate(
   riskConfig: RiskConfig,
   decision: AgentDecision,
@@ -334,6 +345,12 @@ function checkRebalanceRangeGate(
     return null;
   }
   const { newLowerBinId, newUpperBinId } = decision.rebalanceParams;
+  if (!Number.isInteger(newLowerBinId) || !Number.isInteger(newUpperBinId)) {
+    return {
+      approved: false,
+      reason: "Invalid rebalance range: bin IDs must be finite integers",
+    };
+  }
   if (newUpperBinId <= newLowerBinId) {
     return {
       approved: false,
@@ -392,9 +409,22 @@ function isDefensiveProposalAction(
 
 // Slippage is intentionally excluded: the proposal schema does not accept it
 // (buildProposal hardcodes 0 while deterministic decisions use 50), and it is
-// never read during execution — only the bin range alters execution.
+// never read during execution. Capital/containment flags ARE risk-relevant.
+function topUpEqual(a: RebalanceParams, b: RebalanceParams): boolean {
+  if (a.topUp === undefined && b.topUp === undefined) return true;
+  if (a.topUp === undefined || b.topUp === undefined) return false;
+  return (
+    a.topUp.amountXAtomic === b.topUp.amountXAtomic &&
+    a.topUp.amountYAtomic === b.topUp.amountYAtomic
+  );
+}
+
 const rebalanceParamsEqual = (a: RebalanceParams, b: RebalanceParams): boolean =>
-  a.newLowerBinId === b.newLowerBinId && a.newUpperBinId === b.newUpperBinId;
+  a.newLowerBinId === b.newLowerBinId &&
+  a.newUpperBinId === b.newUpperBinId &&
+  a.allowOutsideActiveBin === b.allowOutsideActiveBin &&
+  a.topUpUsd === b.topUpUsd &&
+  topUpEqual(a, b);
 
 function buildAgentValidatedDecision(
   proposal: AgentProposal,
@@ -537,12 +567,12 @@ function checkProposalConfidenceGate(
   const original = ctx.originalDecision;
   const needsFloor =
     !preservesOriginalDecision(proposal, original) && !isDefensiveDowngrade(proposal, original);
-  if (
-    needsFloor &&
-    (!Number.isFinite(proposal.confidence) ||
-      proposal.confidence < config.agentProposalMinConfidence ||
-      proposal.confidence > 1)
-  ) {
+  // Finiteness and [0, 1] bounds are enforced for every proposal; the waiver
+  // only relaxes the minimum-confidence floor for defensive downgrades.
+  if (!Number.isFinite(proposal.confidence) || proposal.confidence < 0 || proposal.confidence > 1) {
+    return `Confidence ${proposal.confidence} must be finite and between 0 and 1`;
+  }
+  if (needsFloor && proposal.confidence < config.agentProposalMinConfidence) {
     return (
       `Confidence ${proposal.confidence} must be finite and between ` +
       `${config.agentProposalMinConfidence} and 1`
@@ -593,8 +623,10 @@ function checkExitProposalPositionGate(proposal: AgentProposal, ctx: RiskContext
   if (proposal.action !== "EXIT") return null;
   if (hasOpenPoolPosition(ctx.openPositions, proposal.poolAddress)) return null;
   // An echoed deterministic EXIT on an unheld pool is a no-op, not a bad
-  // proposal — only reject advisor-initiated exits with no position.
-  if (proposal.originalAction === "EXIT") return null;
+  // proposal — only reject advisor-initiated exits with no position. The
+  // trusted original decision governs, not a spoofable originalAction field.
+  const originalAction = ctx.originalDecision?.action ?? proposal.originalAction;
+  if (originalAction === "EXIT") return null;
   return `Cannot EXIT pool ${proposal.poolAddress} — no open position`;
 }
 

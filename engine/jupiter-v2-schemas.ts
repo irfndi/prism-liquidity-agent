@@ -359,7 +359,7 @@ function orderExpectationError(
   if (expected?.slippageBps !== undefined && quote.slippageBps !== expected.slippageBps) {
     return "slippageBps does not match request";
   }
-  if (expected?.taker !== undefined && quote.taker !== null && quote.taker !== expected.taker) {
+  if (expected?.taker !== undefined && quote.taker !== expected.taker) {
     return "taker does not match request";
   }
   return null;

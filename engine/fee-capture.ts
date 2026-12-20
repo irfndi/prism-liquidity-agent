@@ -381,7 +381,7 @@ export interface PaperAccrualResolution {
  */
 export interface PaperAccrualShareInput {
   /** Trailing-24h pool fees, USD (measured tier + legacy base). */
-  readonly fees24hUsd: number;
+  readonly fees24hUsd?: number | null | undefined;
   /** Stable daily fee estimate (stableDailyFeesUsd); null = unavailable. */
   readonly stableDailyFeesUsd?: number | null | undefined;
   readonly tvlUsd: number;
@@ -462,7 +462,7 @@ function measuredTierResolution(
   // min(raw24h, stable) basis; fall back to the raw 24h print only when the
   // stable windows are unavailable/unusable. A measured zero stays zero.
   const raw =
-    Number.isFinite(input.fees24hUsd) && input.fees24hUsd >= 0
+    input.fees24hUsd != null && Number.isFinite(input.fees24hUsd) && input.fees24hUsd >= 0
       ? input.fees24hUsd
       : Number.POSITIVE_INFINITY;
   const stable = usableStableBase(input.stableDailyFeesUsd)
@@ -526,7 +526,10 @@ function legacyTierResolution(
       : ctx.flatShare;
   return {
     share: ctx.inRange ? share : 0,
-    baseFeesUsd: input.fees24hUsd,
+    baseFeesUsd:
+      input.fees24hUsd != null && Number.isFinite(input.fees24hUsd) && input.fees24hUsd >= 0
+        ? input.fees24hUsd
+        : 0,
     source: "legacy",
     poolPerBinUsd: null,
     rangeBinsUsd: null,

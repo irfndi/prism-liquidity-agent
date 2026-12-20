@@ -322,7 +322,7 @@ export function route(
   request: { readonly method: string; readonly path: string; readonly body: string },
 ): FeedReply {
   const now = options.now();
-  if (request.path === "/health") {
+  if (request.path === "/health" && request.method === "GET") {
     pruneState(state, options, now);
     return {
       status: 200,
