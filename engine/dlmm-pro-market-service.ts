@@ -120,12 +120,17 @@ const observationCache = new BoundedTtlCache<DlmmProPoolObservation>(MAX_OBSERVA
 const listCache = new BoundedTtlCache<ReadonlyArray<DlmmProPoolObservation>>(
   MAX_LIST_CACHE_ENTRIES,
 );
-const poolRequestCache = new BoundedTtlCache<DlmmProPoolObservation | null>(
+interface DlmmProRequestOutcome<T> {
+  readonly data: T;
+  readonly cacheable: boolean;
+}
+
+const poolRequestCache = new BoundedTtlCache<DlmmProRequestOutcome<DlmmProPoolObservation | null>>(
   MAX_OBSERVATION_CACHE_ENTRIES,
 );
-const listRequestCache = new BoundedTtlCache<ReadonlyArray<DlmmProPoolObservation> | null>(
-  MAX_LIST_CACHE_ENTRIES,
-);
+const listRequestCache = new BoundedTtlCache<
+  DlmmProRequestOutcome<ReadonlyArray<DlmmProPoolObservation> | null>
+>(MAX_LIST_CACHE_ENTRIES);
 
 interface MutableDlmmProRequestOptions {
   baseUrl?: string;
@@ -169,20 +174,40 @@ async function getDlmmProObservation(
   const cached = observationCache.get(cacheKey);
   if (cached !== undefined) return cached;
   try {
-    return await poolRequestCache.getOrFetch(cacheKey, REQUEST_CACHE_TTL_MS, async () => {
-      if (!marketBreaker.canTry()) return null;
-      await marketPacer.wait();
-      const snapshot = await fetchDlmmProPoolReadOnly(address, readonlyOpts(options));
-      if (snapshot === null) {
-        marketBreaker.recordFailure();
-        return null;
-      }
-      marketBreaker.recordSuccess();
-      const observation = observationFromSnapshot(snapshot, options.observedAtMs);
-      if (observation === null) return null;
-      observationCache.set(cacheKey, observation, OBSERVATION_CACHE_TTL_MS);
-      return observation;
-    });
+    const outcome = await poolRequestCache.getOrFetch(
+      cacheKey,
+      REQUEST_CACHE_TTL_MS,
+      async () => {
+        if (!marketBreaker.canTry()) return { data: null, cacheable: false };
+        let recorded = false;
+        try {
+          await marketPacer.wait();
+          const snapshot = await fetchDlmmProPoolReadOnly(address, readonlyOpts(options));
+          if (snapshot === null) {
+            marketBreaker.recordFailure();
+            recorded = true;
+            return { data: null, cacheable: true };
+          }
+          marketBreaker.recordSuccess();
+          recorded = true;
+          const observation = observationFromSnapshot(snapshot, options.observedAtMs);
+          if (observation === null) return { data: null, cacheable: true };
+          observationCache.set(cacheKey, observation, OBSERVATION_CACHE_TTL_MS);
+          return { data: observation, cacheable: true };
+        } catch (error) {
+          // Guarantee the trial records an outcome on unexpected throws.
+          if (!recorded) marketBreaker.recordFailure();
+          logger.warn("DLMM Pro observation fetch failed", {
+            pool: address,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return { data: null, cacheable: true };
+        }
+      },
+      Date.now(),
+      (value) => value.cacheable,
+    );
+    return outcome.data;
   } catch (error) {
     logger.warn("DLMM Pro observation fetch failed", {
       pool: address,
@@ -203,23 +228,40 @@ async function getDlmmProTopObservations(
   const cached = listCache.get(cacheKey);
   if (cached !== undefined) return cached;
   try {
-    const request = await listRequestCache.getOrFetch(cacheKey, REQUEST_CACHE_TTL_MS, async () => {
-      if (!marketBreaker.canTry()) return null;
-      await marketPacer.wait();
-      const snapshots = await fetchDlmmProPoolsReadOnly(bounded, readonlyOpts(options));
-      if (snapshots.length === 0) {
-        marketBreaker.recordFailure();
-        return null;
-      }
-      marketBreaker.recordSuccess();
-      const observations = snapshots
-        .map((snapshot) => observationFromSnapshot(snapshot, options.observedAtMs))
-        .filter((observation): observation is DlmmProPoolObservation => observation !== null);
-      const sorted = sortObservations(observations);
-      listCache.set(cacheKey, sorted, OBSERVATION_CACHE_TTL_MS);
-      return sorted;
-    });
-    return request ?? [];
+    const outcome = await listRequestCache.getOrFetch(
+      cacheKey,
+      REQUEST_CACHE_TTL_MS,
+      async () => {
+        if (!marketBreaker.canTry()) return { data: null, cacheable: false };
+        let recorded = false;
+        try {
+          await marketPacer.wait();
+          const snapshots = await fetchDlmmProPoolsReadOnly(bounded, readonlyOpts(options));
+          if (snapshots.length === 0) {
+            marketBreaker.recordFailure();
+            recorded = true;
+            return { data: null, cacheable: true };
+          }
+          marketBreaker.recordSuccess();
+          recorded = true;
+          const observations = snapshots
+            .map((snapshot) => observationFromSnapshot(snapshot, options.observedAtMs))
+            .filter((observation): observation is DlmmProPoolObservation => observation !== null);
+          const sorted = sortObservations(observations);
+          listCache.set(cacheKey, sorted, OBSERVATION_CACHE_TTL_MS);
+          return { data: sorted, cacheable: true };
+        } catch (error) {
+          if (!recorded) marketBreaker.recordFailure();
+          logger.warn("DLMM Pro top-pools fetch failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return { data: null, cacheable: true };
+        }
+      },
+      Date.now(),
+      (value) => value.cacheable,
+    );
+    return outcome.data ?? [];
   } catch (error) {
     logger.warn("DLMM Pro top-pools fetch failed", {
       error: error instanceof Error ? error.message : String(error),

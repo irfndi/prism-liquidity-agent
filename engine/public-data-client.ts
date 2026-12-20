@@ -80,29 +80,58 @@ export class RequestPacer {
   }
 }
 
-/** Fail-fast provider breaker; one trial is allowed after the cooldown. */
+const DEFAULT_HALF_OPEN_TRIAL_LEASE_MS = 30_000;
+
+/**
+ * Fail-fast provider breaker; one trial is allowed after the cooldown.
+ *
+ * A claimed half-open trial carries a lease: if the caller never records an
+ * outcome (throws, returns early, or is abandoned), the lease expires and the
+ * next `canTry()` reclaims the trial instead of wedging the breaker forever.
+ * The reclaiming call records a late outcome through the ordinary
+ * `recordSuccess()`/`recordFailure()` paths, exactly as the abandoned trial
+ * would have.
+ */
 export class PublicProviderBreaker {
   private consecutiveFailures = 0;
   private openUntil = 0;
   private halfOpenTrialInFlight = false;
+  private halfOpenTrialStartedAt = 0;
 
   constructor(
     private readonly failureThreshold: number,
     private readonly cooldownMs: number,
+    private readonly halfOpenTrialLeaseMs: number = DEFAULT_HALF_OPEN_TRIAL_LEASE_MS,
   ) {}
 
   canTry(nowMs: number = Date.now()): boolean {
     if (this.openUntil === 0) return true;
     if (nowMs < this.openUntil) return false;
-    if (this.halfOpenTrialInFlight) return false;
+    if (this.halfOpenTrialInFlight && nowMs - this.halfOpenTrialStartedAt < this.leaseMs()) {
+      return false;
+    }
+    // Claim — or reclaim an abandoned, lease-expired — the half-open trial.
     this.halfOpenTrialInFlight = true;
+    this.halfOpenTrialStartedAt = nowMs;
     return true;
+  }
+
+  /**
+   * Release a claimed half-open trial without recording an outcome (the
+   * caller abandoned it). The cooldown is unchanged, so the next `canTry()`
+   * at or after `openUntil` claims a fresh trial immediately. No-op when no
+   * trial is claimed.
+   */
+  releaseTrial(): void {
+    this.halfOpenTrialInFlight = false;
+    this.halfOpenTrialStartedAt = 0;
   }
 
   recordSuccess(): void {
     this.consecutiveFailures = 0;
     this.openUntil = 0;
     this.halfOpenTrialInFlight = false;
+    this.halfOpenTrialStartedAt = 0;
   }
 
   recordFailure(nowMs: number = Date.now()): void {
@@ -111,11 +140,19 @@ export class PublicProviderBreaker {
       this.openUntil = nowMs + this.cooldownMs;
     }
     this.halfOpenTrialInFlight = false;
+    this.halfOpenTrialStartedAt = 0;
   }
 
   reset(): void {
     this.consecutiveFailures = 0;
     this.openUntil = 0;
     this.halfOpenTrialInFlight = false;
+    this.halfOpenTrialStartedAt = 0;
+  }
+
+  private leaseMs(): number {
+    return Number.isFinite(this.halfOpenTrialLeaseMs) && this.halfOpenTrialLeaseMs > 0
+      ? this.halfOpenTrialLeaseMs
+      : DEFAULT_HALF_OPEN_TRIAL_LEASE_MS;
   }
 }
