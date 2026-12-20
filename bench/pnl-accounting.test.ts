@@ -1949,6 +1949,9 @@ describe("live lifecycle PnL accounting", () => {
           trackedPositions,
           entryPrep: liveEntryPrep,
           solPriceUsd: 150,
+          // #620: SOL-denominated PnL keys off the validated live cycle price
+          // only — the config price above no longer denominates it.
+          cycleSolPriceUsd: 150,
           entryStrategySpec: "spot" as const,
           ...(options.attributed === true
             ? {

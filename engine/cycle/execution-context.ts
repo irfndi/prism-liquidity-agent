@@ -10,6 +10,7 @@
 
 import { PositionRecord } from "../db-service.js";
 import { type LiveCloseCostsParams } from "../fee-capture.js";
+import { solPriceOrNull } from "../pnl.js";
 import {
   type AdapterApi,
   type DbApi,
@@ -122,10 +123,12 @@ export interface LiveExecDeps {
   entryPrep: EntryPrepApi;
   solPriceUsd: number;
   /**
-   * Cycle SOL price (USD/SOL) for SOL-denominated realized PnL: stamped as
-   * `entrySolPriceUsd` at ENTER and used as the exit SOL price at close.
-   * Callers pass the per-cycle live price (`entrySolPriceUsd`, floored at
-   * config) when available; absent → falls back to `solPriceUsd` (config).
+   * Full validated live cycle SOL price (USD/SOL) for SOL-denominated
+   * realized PnL: stamped as `entrySolPriceUsd` at ENTER and used as the
+   * exit SOL price at close. Callers pass the per-cycle LIVE price as-is
+   * (never the budget-capped `min(config, live)` reserve estimate).
+   * Absent/invalid → SOL realized stays NULL; `solPriceUsd` (config) is
+   * NOT a fallback for PnL denomination (issue #620).
    */
   cycleSolPriceUsd?: number;
   entryStrategySpec: EntryStrategySpec;
@@ -181,10 +184,13 @@ export interface LiveExecPool {
 /** Live EXIT result data (adapter withdrawal + sweep accounting). */
 export type LiveExitResultData = Effect.Success<ReturnType<AdapterApi["exitPosition"]>>;
 
-/** SOL price for this cycle's live ENTER stamp / EXIT conversion: the cycle
- *  live price when the caller supplied one, else the config price. */
-export function liveCycleSolPriceUsd(deps: LiveExecDeps): number {
-  return deps.cycleSolPriceUsd ?? deps.solPriceUsd;
+/** SOL price for this cycle's live ENTER stamp / EXIT conversion: the
+ *  validated full live cycle price when the caller supplied one, else null
+ *  (unknown → SOL-denominated realized stays NULL). The config price
+ *  (`deps.solPriceUsd`) never denominates realized PnL — it remains the
+ *  conservative budget/gas estimate input only (issue #620). */
+export function liveCycleSolPriceUsd(deps: LiveExecDeps): number | null {
+  return solPriceOrNull(deps.cycleSolPriceUsd);
 }
 
 /** Entry/exit SOL prices for a live close: entry from the position's ENTER

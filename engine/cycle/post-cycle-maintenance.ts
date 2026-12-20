@@ -642,8 +642,12 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         maxSwapSlippageBps: rt.config.maxSwapSlippageBps,
         settlementMaxImpactPct: rt.config.settlementMaxImpactPct,
         settlementDustUsd: autonomousExecution.settlementDustUsd,
-        // AX-R: exit SOL price for the settlement-fill realized twin.
-        solPriceUsd: rt.entrySolPriceUsd > 0 ? rt.entrySolPriceUsd : rt.config.solPriceUsd,
+        // AX-R / #620: exit SOL price for the settlement-fill realized twin —
+        // the full validated live cycle price, never the budget-capped
+        // reserve estimate or the config fallback. Absent → SOL twin NULL.
+        ...(rt.liveCycleSolPriceUsd !== null
+          ? { solPriceUsd: rt.liveCycleSolPriceUsd }
+          : undefined),
         ...settlementCloseCosts,
       });
       // Issue #196 (clock skew): evaluate the overdue age against the SAME
@@ -1009,6 +1013,8 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   // SOL budget for SOL-funded entries. One read, reused by every ENTER
   // gate this cycle; a failed read leaves the budget UNKNOWN and the gate
   // skips entries fail-closed (never commit SOL the engine cannot confirm).
+  // The same live price read also resolves the full cycle price for
+  // SOL-denominated realized PnL in EVERY live mode (issue #620).
   function refreshCycleSolBudget(): Effect.Effect<void, never> {
     return Effect.gen(function* () {
       // The USD→lamports estimate keys off the LIVE SOL price (conservatively
@@ -1019,44 +1025,70 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       // cycle-top wallet snapshot already priced SOL).
       rt.entrySolBudgetLamports = 0n;
       rt.entrySolPriceUsd = 0;
-      if (rt.adapter.hasWallet() && !rt.config.paperTrading && rt.solFundedEntryMode) {
-        const nativeSol = yield* rt.adapter.getNativeSolBalance().pipe(
-          Effect.map((lamports) => ({ ok: true as const, lamports })),
-          Effect.catch(() => Effect.succeed({ ok: false as const, lamports: 0n })),
-        );
+      rt.liveCycleSolPriceUsd = null;
+      // Hybrid paper-exit-live closes execute on-chain too, so they also
+      // denominate at the live price; the budget branch below stays
+      // live-only.
+      const fetchLiveSolPrice =
+        rt.adapter.hasWallet() && (!rt.config.paperTrading || rt.config.paperModeExitLive === true);
+      if (fetchLiveSolPrice) {
         const liveSolPrice = yield* rt.adapter
           .getTokenPrices([SOL_MINT], { useFallback: false })
           .pipe(
             Effect.map((prices) => prices[SOL_MINT]),
             Effect.catch(() => Effect.succeed(undefined)),
           );
-        const priceOk =
-          liveSolPrice != null &&
-          Number.isFinite(liveSolPrice) &&
-          liveSolPrice > 0 &&
-          // config.solPriceUsd is validated with min 0 (0 = unset); a zero
-          // config price would zero the USD→lamports reservation below and
-          // let entries past the gate that consume the full position size.
-          rt.config.solPriceUsd > 0;
-        if (nativeSol.ok && priceOk) {
-          rt.entrySolBudgetLamports = freeEntrySolLamports(
-            nativeSol.lamports,
-            rt.solGasReserveLamports,
-          );
-          // min(config, live) is the conservative direction: a lower price
-          // prices the same USD entry at MORE lamports (over-estimate is safe).
-          rt.entrySolPriceUsd = Math.min(rt.config.solPriceUsd, liveSolPrice);
-          rt.entrySolBudgetKnown = true;
-        } else {
-          rt.entrySolBudgetKnown = false;
-          logger.warn(
-            !nativeSol.ok
-              ? "Native SOL balance unavailable — SOL-funded entries skipped this cycle (fail closed)"
-              : "SOL price unavailable or unset — SOL-funded entries skipped this cycle (fail closed)",
-          );
-        }
+        // Issue #620: the FULL validated live price denominates realized PnL
+        // (ENTER stamp + every live close) in every live mode — USDC-funded
+        // included. Never the budget cap below, never the config fallback:
+        // unavailable/invalid stays null so SOL realized stays NULL while
+        // USD realized is unaffected.
+        rt.liveCycleSolPriceUsd = solPriceOrNull(liveSolPrice);
+        yield* resolveSolFundedBudget(liveSolPrice);
       } else {
         rt.entrySolBudgetKnown = false;
+      }
+    });
+  }
+  // SOL-funded reserve budget from the already-fetched live price (issue
+  // #170): native balance minus gas reserve, estimate priced at
+  // min(config, live). Any other mode leaves the budget unknown.
+  function resolveSolFundedBudget(liveSolPrice: number | undefined): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      if (!rt.solFundedEntryMode || rt.config.paperTrading) {
+        rt.entrySolBudgetKnown = false;
+        return;
+      }
+      const nativeSol = yield* rt.adapter.getNativeSolBalance().pipe(
+        Effect.map((lamports) => ({ ok: true as const, lamports })),
+        Effect.catch(() => Effect.succeed({ ok: false as const, lamports: 0n })),
+      );
+      const priceOk =
+        liveSolPrice != null &&
+        Number.isFinite(liveSolPrice) &&
+        liveSolPrice > 0 &&
+        // config.solPriceUsd is validated with min 0 (0 = unset); a zero
+        // config price would zero the USD→lamports reservation below and
+        // let entries past the gate that consume the full position size.
+        rt.config.solPriceUsd > 0;
+      if (nativeSol.ok && priceOk) {
+        rt.entrySolBudgetLamports = freeEntrySolLamports(
+          nativeSol.lamports,
+          rt.solGasReserveLamports,
+        );
+        // min(config, live) is the conservative direction for the RESERVE
+        // estimate only: a lower price prices the same USD entry at MORE
+        // lamports (over-estimate is safe). This capped value must never
+        // denominate realized PnL — `liveCycleSolPriceUsd` does.
+        rt.entrySolPriceUsd = Math.min(rt.config.solPriceUsd, liveSolPrice);
+        rt.entrySolBudgetKnown = true;
+      } else {
+        rt.entrySolBudgetKnown = false;
+        logger.warn(
+          !nativeSol.ok
+            ? "Native SOL balance unavailable — SOL-funded entries skipped this cycle (fail closed)"
+            : "SOL price unavailable or unset — SOL-funded entries skipped this cycle (fail closed)",
+        );
       }
     });
   }

@@ -719,6 +719,10 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // Live SOL price the estimate keys off (0 = unknown → budget unknown →
     // entries skipped fail-closed). Set together with the budget at cycle start.
     rt.entrySolPriceUsd = 0;
+    // Full validated live SOL price for SOL-denominated realized PnL (null =
+    // unknown this cycle → realizedPnlSol stays NULL). Refreshed at cycle
+    // start from the live price read, independent of the budget cap above.
+    rt.liveCycleSolPriceUsd = null;
     // SOL-funded entries (autonomous canary/live) buy pool-token deficits with
     // SOL swaps; plain live entries are USDC-funded and only need SOL for gas,
     // which the top-up mechanism handles per entry. The batch reserve gate

@@ -278,7 +278,10 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       thresholdPct: rt.config.launchTakeProfitPct ?? 0,
       denomination: rt.config.launchTakeProfitDenomination ?? "usd",
       entrySolPriceUsd: pos.entrySolPriceUsd ?? null,
-      exitSolPriceUsd: effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd),
+      // #620: SOL denomination keys off the full validated live cycle price
+      // (unknown → trigger disabled), never the budget-capped reserve
+      // estimate or the config fallback.
+      exitSolPriceUsd: rt.liveCycleSolPriceUsd,
     });
     if (!triggered) return null;
     return {

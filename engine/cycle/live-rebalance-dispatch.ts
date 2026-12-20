@@ -279,10 +279,11 @@ export function executeLive(
     entryPrep: EntryPrepApi;
     solPriceUsd: number;
     /**
-     * Cycle SOL price (USD/SOL) for SOL-denominated realized PnL: stamped as
-     * `entrySolPriceUsd` at ENTER and used as the exit SOL price at close.
-     * Callers pass the per-cycle live price (`entrySolPriceUsd`, floored at
-     * config) when available; absent → falls back to `solPriceUsd` (config).
+     * Full validated live cycle SOL price (USD/SOL) for SOL-denominated
+     * realized PnL: stamped as `entrySolPriceUsd` at ENTER and used as the
+     * exit SOL price at close. Callers pass the per-cycle LIVE price as-is
+     * (never the budget-capped reserve estimate); absent/invalid → SOL
+     * realized stays NULL — `solPriceUsd` (config) is not a PnL fallback.
      */
     cycleSolPriceUsd?: number;
     entryStrategySpec: EntryStrategySpec;
