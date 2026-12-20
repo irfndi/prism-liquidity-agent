@@ -1,0 +1,920 @@
+import { Effect } from "effect";
+import type { Database } from "bun:sqlite";
+import { auditRows, readClosedPositionsSince } from "../pnl-audit.js";
+import type { PnlAudit } from "../pnl-audit.js";
+import type { HarnessPositionSnapshot, PositionRecord } from "./position-types.js";
+import { rowToPosition } from "./position-types.js";
+import {
+  DbRow,
+  nullableNumberColumn,
+  orNull,
+  queryAll,
+  queryOne,
+  requireOneChange,
+  runOne,
+  tryDb,
+  writeBooleanColumn,
+} from "./context.js";
+
+interface PositionStore {
+  readonly savePosition: (pos: {
+    positionId: string;
+    poolAddress: string;
+    positionPubKey: string | null;
+    depositedUsd: number;
+    currentValueUsd: number;
+    tokenXSymbol: string;
+    tokenYSymbol: string;
+    tokenXMint?: string | null | undefined;
+    tokenYMint?: string | null | undefined;
+    activeBinId: number;
+    lowerBinId: number;
+    upperBinId: number;
+    timestamp: number;
+    outOfRangeSince: number | null;
+    oorCycleCount: number;
+    lastFeeClaimAt: number;
+    trailingStopThreshold: number | null;
+    highestValueUsd: number | null;
+    lastRebalanceAt: number;
+    paperExitedAt: number | null;
+    entrySignalTimestamp: number | null;
+    entrySignalSnapshotId: number | null;
+    entryPriceUsd: number | null;
+    entryAmountXUsd: number | null;
+    entryAmountYUsd: number | null;
+    cumulativeFeesClaimedUsd: number;
+    cumulativeRewardsClaimedUsd: number;
+    closedAt: number | null;
+    realizedPnlUsd: number | null;
+    entrySolPriceUsd?: number | null;
+    realizedPnlSol?: number | null;
+    positionMode?: string | null;
+    tpLadderJson?: string | null;
+    invalidationStopPrice?: number | null;
+    launchRunner?: boolean | null;
+    launchRunnerSteps?: number | null;
+    launchRunnerAnchorPrice?: number | null;
+    valuationAnchorPriceUsd?: number | null;
+    valuationAnchorBinId?: number | null;
+    valuationAnchorValueUsd?: number | null;
+    valuationAnchorQuotePriceUsd?: number | null;
+    entryOverheadUsd?: number | null | undefined;
+    settlementCloseSolProceedsUsd?: number | null | undefined;
+    settlementDirectLegProceedsUsd?: number | null | undefined;
+    settlementDirectLegAtomicsJson?: string | null | undefined;
+    entryDistribution?: string | null | undefined;
+    redistributionAnchorBinId?: number | null | undefined;
+  }) => Effect.Effect<void, Error>;
+  readonly getPosition: (positionId: string) => Effect.Effect<
+    {
+      positionId: string;
+      poolAddress: string;
+      positionPubKey: string | null;
+      depositedUsd: number;
+      currentValueUsd: number;
+      tokenXSymbol: string;
+      tokenYSymbol: string;
+      tokenXMint?: string | null | undefined;
+      tokenYMint?: string | null | undefined;
+      activeBinId: number;
+      lowerBinId: number;
+      upperBinId: number;
+      timestamp: number;
+      outOfRangeSince: number | null;
+      oorCycleCount: number;
+      lastFeeClaimAt: number;
+      trailingStopThreshold: number | null;
+      highestValueUsd: number | null;
+      lastRebalanceAt: number;
+      paperExitedAt: number | null;
+      entrySignalTimestamp: number | null;
+      entrySignalSnapshotId: number | null;
+      entryPriceUsd: number | null;
+      entryAmountXUsd: number | null;
+      entryAmountYUsd: number | null;
+      cumulativeFeesClaimedUsd: number;
+      cumulativeRewardsClaimedUsd: number;
+      closedAt: number | null;
+      realizedPnlUsd: number | null;
+      entrySolPriceUsd?: number | null;
+      realizedPnlSol?: number | null;
+      positionMode?: string | null;
+      tpLadderJson?: string | null;
+      invalidationStopPrice?: number | null;
+      launchRunner?: boolean | null;
+      launchRunnerSteps?: number | null;
+      launchRunnerAnchorPrice?: number | null;
+      valuationAnchorPriceUsd?: number | null;
+      valuationAnchorBinId?: number | null;
+      valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
+      entryOverheadUsd?: number | null | undefined;
+      settlementCloseSolProceedsUsd?: number | null | undefined;
+      settlementDirectLegProceedsUsd?: number | null | undefined;
+      settlementDirectLegAtomicsJson?: string | null | undefined;
+      closePendingVerificationAt?: number | null | undefined;
+      entryDistribution?: string | null | undefined;
+      redistributionAnchorBinId?: number | null | undefined;
+    } | null,
+    Error
+  >;
+  readonly getAllPositions: () => Effect.Effect<
+    ReadonlyArray<{
+      positionId: string;
+      poolAddress: string;
+      positionPubKey: string | null;
+      depositedUsd: number;
+      currentValueUsd: number;
+      tokenXSymbol: string;
+      tokenYSymbol: string;
+      tokenXMint?: string | null | undefined;
+      tokenYMint?: string | null | undefined;
+      activeBinId: number;
+      lowerBinId: number;
+      upperBinId: number;
+      timestamp: number;
+      outOfRangeSince: number | null;
+      oorCycleCount: number;
+      lastFeeClaimAt: number;
+      trailingStopThreshold: number | null;
+      highestValueUsd: number | null;
+      lastRebalanceAt: number;
+      paperExitedAt: number | null;
+      entrySignalTimestamp: number | null;
+      entrySignalSnapshotId: number | null;
+      entryPriceUsd: number | null;
+      entryAmountXUsd: number | null;
+      entryAmountYUsd: number | null;
+      cumulativeFeesClaimedUsd: number;
+      cumulativeRewardsClaimedUsd: number;
+      closedAt: number | null;
+      realizedPnlUsd: number | null;
+      entrySolPriceUsd?: number | null;
+      realizedPnlSol?: number | null;
+      positionMode?: string | null;
+      tpLadderJson?: string | null;
+      invalidationStopPrice?: number | null;
+      launchRunner?: boolean | null;
+      launchRunnerSteps?: number | null;
+      launchRunnerAnchorPrice?: number | null;
+      valuationAnchorPriceUsd?: number | null;
+      valuationAnchorBinId?: number | null;
+      valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
+      entryOverheadUsd?: number | null | undefined;
+      settlementCloseSolProceedsUsd?: number | null | undefined;
+      settlementDirectLegProceedsUsd?: number | null | undefined;
+      settlementDirectLegAtomicsJson?: string | null | undefined;
+      closePendingVerificationAt?: number | null | undefined;
+    }>,
+    Error
+  >;
+  readonly getPaperExitedPositions: () => Effect.Effect<
+    ReadonlyArray<{
+      positionId: string;
+      poolAddress: string;
+      positionPubKey: string | null;
+      depositedUsd: number;
+      currentValueUsd: number;
+      tokenXSymbol: string;
+      tokenYSymbol: string;
+      tokenXMint?: string | null | undefined;
+      tokenYMint?: string | null | undefined;
+      activeBinId: number;
+      lowerBinId: number;
+      upperBinId: number;
+      timestamp: number;
+      outOfRangeSince: number | null;
+      oorCycleCount: number;
+      lastFeeClaimAt: number;
+      trailingStopThreshold: number | null;
+      highestValueUsd: number | null;
+      lastRebalanceAt: number;
+      paperExitedAt: number | null;
+      entrySignalTimestamp: number | null;
+      entrySignalSnapshotId: number | null;
+      entryPriceUsd: number | null;
+      entryAmountXUsd: number | null;
+      entryAmountYUsd: number | null;
+      cumulativeFeesClaimedUsd: number;
+      cumulativeRewardsClaimedUsd: number;
+      closedAt: number | null;
+      realizedPnlUsd: number | null;
+      entrySolPriceUsd?: number | null;
+      realizedPnlSol?: number | null;
+      positionMode?: string | null;
+      tpLadderJson?: string | null;
+      invalidationStopPrice?: number | null;
+      launchRunner?: boolean | null;
+      launchRunnerSteps?: number | null;
+      launchRunnerAnchorPrice?: number | null;
+      valuationAnchorPriceUsd?: number | null;
+      valuationAnchorBinId?: number | null;
+      valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
+      entryOverheadUsd?: number | null | undefined;
+      settlementCloseSolProceedsUsd?: number | null | undefined;
+      settlementDirectLegProceedsUsd?: number | null | undefined;
+      settlementDirectLegAtomicsJson?: string | null | undefined;
+      closePendingVerificationAt?: number | null | undefined;
+    }>,
+    Error
+  >;
+  readonly getClosedPnlObservations?: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly positionId: string;
+      readonly poolAddress: string;
+      readonly realizedPnlUsd: number | null;
+    }>,
+    Error
+  >;
+  readonly getClosedPositions: () => Effect.Effect<
+    ReadonlyArray<{
+      positionId: string;
+      poolAddress: string;
+      positionPubKey: string | null;
+      depositedUsd: number;
+      currentValueUsd: number;
+      tokenXSymbol: string;
+      tokenYSymbol: string;
+      tokenXMint?: string | null | undefined;
+      tokenYMint?: string | null | undefined;
+      activeBinId: number;
+      lowerBinId: number;
+      upperBinId: number;
+      timestamp: number;
+      outOfRangeSince: number | null;
+      oorCycleCount: number;
+      lastFeeClaimAt: number;
+      trailingStopThreshold: number | null;
+      highestValueUsd: number | null;
+      lastRebalanceAt: number;
+      paperExitedAt: number | null;
+      entrySignalTimestamp: number | null;
+      entrySignalSnapshotId: number | null;
+      entryPriceUsd: number | null;
+      entryAmountXUsd: number | null;
+      entryAmountYUsd: number | null;
+      cumulativeFeesClaimedUsd: number;
+      cumulativeRewardsClaimedUsd: number;
+      closedAt: number | null;
+      realizedPnlUsd: number | null;
+      entrySolPriceUsd?: number | null;
+      realizedPnlSol?: number | null;
+      positionMode?: string | null;
+      tpLadderJson?: string | null;
+      invalidationStopPrice?: number | null;
+      launchRunner?: boolean | null;
+      launchRunnerSteps?: number | null;
+      launchRunnerAnchorPrice?: number | null;
+      valuationAnchorPriceUsd?: number | null;
+      valuationAnchorBinId?: number | null;
+      valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
+      entryOverheadUsd?: number | null | undefined;
+      settlementCloseSolProceedsUsd?: number | null | undefined;
+      settlementDirectLegProceedsUsd?: number | null | undefined;
+      settlementDirectLegAtomicsJson?: string | null | undefined;
+      closePendingVerificationAt?: number | null | undefined;
+    }>,
+    Error
+  >;
+  readonly getRecentClosedRealizations: (input: {
+    readonly limit: number;
+    readonly useSol: boolean;
+    readonly sinceClosedAtMs?: number | undefined;
+  }) => Effect.Effect<
+    ReadonlyArray<{
+      readonly realizedPnlUsd: number | null;
+      readonly realizedPnlSol: number | null;
+      readonly closedAt: number | null;
+    }>,
+    Error
+  >;
+  readonly getDailyRealizedPnlSum: (dayStartMs: number) => Effect.Effect<number, Error>;
+  readonly getRealizedPnlTotal?: () => Effect.Effect<number, Error>;
+  readonly readHarnessPositionSnapshot?: () => Effect.Effect<HarnessPositionSnapshot, Error>;
+  readonly getDailyRealizedPnlSumSol?:
+    | ((dayStartMs: number) => Effect.Effect<number, Error>)
+    | undefined;
+  readonly getHotWindowRealizedSumSince: (dayStartMs: number) => Effect.Effect<number, Error>;
+  readonly getLatestHotWindowLossCloseAt?: (
+    poolAddress: string,
+    sinceMs: number,
+  ) => Effect.Effect<number | null, Error>;
+  readonly countPoolClosedEntriesOpenedOnDay: (
+    poolAddress: string,
+    dayStartMs: number,
+  ) => Effect.Effect<number, Error>;
+  readonly getPaperClosedRealizedSum: () => Effect.Effect<number, Error>;
+  readonly auditRecentCloses?: (sinceMs: number) => Effect.Effect<PnlAudit | null, Error>;
+  readonly deletePosition: (positionId: string) => Effect.Effect<void, Error>;
+  readonly markPaperExited: (positionId: string) => Effect.Effect<void, Error>;
+  readonly closePosition: (
+    positionId: string,
+    realizedPnlUsd: number | null,
+    realizedPnlSol?: number | null,
+    currentValueUsd?: number | null,
+  ) => Effect.Effect<void, Error>;
+  readonly markClosePendingVerification: (
+    positionId: string,
+    at: number,
+  ) => Effect.Effect<void, Error>;
+  readonly clearClosePendingVerification: (positionId: string) => Effect.Effect<void, Error>;
+  readonly getPendingCloseVerificationPositions: () => Effect.Effect<ReadonlyArray<string>, Error>;
+  readonly updatePositionValue: (
+    positionId: string,
+    currentValueUsd: number,
+    highestValueUsd?: number,
+  ) => Effect.Effect<void, Error>;
+  readonly updatePositionCycleState: (
+    positionId: string,
+    state: {
+      readonly currentValueUsd: number;
+      readonly highestValueUsd: number | null;
+      readonly cumulativeFeesClaimedUsd: number;
+      readonly outOfRangeSince: number | null;
+      readonly oorCycleCount: number;
+    },
+  ) => Effect.Effect<void, Error>;
+}
+
+export function createPositionStore(db: Database): PositionStore {
+  return {
+    // Migration v41 venue identity + venue-neutral descriptor: venue is a
+    // full-replace identity field (omitted normalizes to 'meteora-dlmm'),
+    // and the nullable descriptor columns are full-replace so lock /
+    // exit-blocked state can be cleared back to NULL.
+    savePosition: (pos: PositionRecord) =>
+      tryDb(() => {
+        runOne(
+          db,
+          `INSERT INTO positions (
+              position_id, pool_address, position_pubkey, deposited_usd, current_value_usd,
+              token_x_symbol, token_y_symbol, token_x_mint, token_y_mint,
+              active_bin_id, lower_bin_id, upper_bin_id,
+              timestamp, out_of_range_since, oor_cycle_count, last_fee_claim_at,
+              trailing_stop_threshold, highest_value_usd, last_rebalance_at, paper_exited_at,
+              entry_signal_timestamp,
+              entry_signal_snapshot_id,
+              entry_price_usd, entry_amount_x_usd, entry_amount_y_usd,
+              cumulative_fees_claimed_usd, cumulative_rewards_claimed_usd,
+              closed_at, realized_pnl_usd,
+              position_mode, tp_ladder_json, invalidation_stop_price, launch_runner,
+              launch_runner_steps, launch_runner_anchor_price,
+              valuation_anchor_price_usd, valuation_anchor_bin_id, valuation_anchor_value_usd,
+              valuation_anchor_quote_price_usd,
+              entry_overhead_usd, entry_sol_price_usd, realized_pnl_sol,
+              settlement_close_sol_proceeds_usd, settlement_direct_leg_proceeds_usd,
+              settlement_direct_leg_atomics_json,
+              entry_distribution, redistribution_anchor_bin_id,
+              venue, position_kind, nft_mint, nft_token_account, lp_mint, lower_tick,
+              upper_tick, tick_spacing, liquidity_atomic, locked_liquidity_atomic,
+              exit_blocked_reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(position_id) DO UPDATE SET
+              pool_address = excluded.pool_address,
+              position_pubkey = COALESCE(excluded.position_pubkey, positions.position_pubkey),
+              deposited_usd = excluded.deposited_usd,
+              current_value_usd = excluded.current_value_usd,
+              token_x_symbol = excluded.token_x_symbol,
+              token_y_symbol = excluded.token_y_symbol,
+              token_x_mint = COALESCE(excluded.token_x_mint, positions.token_x_mint),
+              token_y_mint = COALESCE(excluded.token_y_mint, positions.token_y_mint),
+              active_bin_id = excluded.active_bin_id,
+              lower_bin_id = excluded.lower_bin_id,
+              upper_bin_id = excluded.upper_bin_id,
+              timestamp = excluded.timestamp,
+              out_of_range_since = excluded.out_of_range_since,
+              oor_cycle_count = excluded.oor_cycle_count,
+              last_fee_claim_at = excluded.last_fee_claim_at,
+              trailing_stop_threshold = excluded.trailing_stop_threshold,
+              highest_value_usd = excluded.highest_value_usd,
+              last_rebalance_at = excluded.last_rebalance_at,
+              paper_exited_at = excluded.paper_exited_at,
+              entry_signal_timestamp = excluded.entry_signal_timestamp,
+              entry_signal_snapshot_id = excluded.entry_signal_snapshot_id,
+              entry_price_usd = COALESCE(excluded.entry_price_usd, positions.entry_price_usd),
+              entry_amount_x_usd = COALESCE(excluded.entry_amount_x_usd, positions.entry_amount_x_usd),
+              entry_amount_y_usd = COALESCE(excluded.entry_amount_y_usd, positions.entry_amount_y_usd),
+              cumulative_fees_claimed_usd = excluded.cumulative_fees_claimed_usd,
+              cumulative_rewards_claimed_usd = excluded.cumulative_rewards_claimed_usd,
+              closed_at = excluded.closed_at,
+              realized_pnl_usd = excluded.realized_pnl_usd,
+              position_mode = COALESCE(excluded.position_mode, positions.position_mode),
+              tp_ladder_json = COALESCE(excluded.tp_ladder_json, positions.tp_ladder_json),
+              invalidation_stop_price = COALESCE(
+                excluded.invalidation_stop_price,
+                positions.invalidation_stop_price
+              ),
+              launch_runner = COALESCE(excluded.launch_runner, positions.launch_runner),
+              launch_runner_steps = COALESCE(excluded.launch_runner_steps, positions.launch_runner_steps),
+              launch_runner_anchor_price = COALESCE(
+                excluded.launch_runner_anchor_price,
+                positions.launch_runner_anchor_price
+              ),
+              valuation_anchor_price_usd = COALESCE(
+                excluded.valuation_anchor_price_usd,
+                positions.valuation_anchor_price_usd
+              ),
+              valuation_anchor_bin_id = COALESCE(
+                excluded.valuation_anchor_bin_id,
+                positions.valuation_anchor_bin_id
+              ),
+              valuation_anchor_value_usd = COALESCE(
+                excluded.valuation_anchor_value_usd,
+                positions.valuation_anchor_value_usd
+              ),
+              -- Quote price is paired with the anchor price print (#325): a
+              -- re-stamp (non-null price) replaces it even with NULL (unknown
+              -- at the new print); otherwise the stamped quote is kept.
+              valuation_anchor_quote_price_usd = CASE
+                WHEN excluded.valuation_anchor_price_usd IS NOT NULL
+                THEN excluded.valuation_anchor_quote_price_usd
+                ELSE positions.valuation_anchor_quote_price_usd
+              END,
+              entry_overhead_usd = COALESCE(
+                excluded.entry_overhead_usd,
+                positions.entry_overhead_usd
+              ),
+              entry_sol_price_usd = COALESCE(
+                excluded.entry_sol_price_usd,
+                positions.entry_sol_price_usd
+              ),
+              realized_pnl_sol = excluded.realized_pnl_sol,
+              settlement_close_sol_proceeds_usd = COALESCE(
+                excluded.settlement_close_sol_proceeds_usd,
+                positions.settlement_close_sol_proceeds_usd
+              ),
+              settlement_direct_leg_proceeds_usd = COALESCE(
+                excluded.settlement_direct_leg_proceeds_usd,
+                positions.settlement_direct_leg_proceeds_usd
+              ),
+              settlement_direct_leg_atomics_json = COALESCE(
+                excluded.settlement_direct_leg_atomics_json,
+                positions.settlement_direct_leg_atomics_json
+              ),
+              entry_distribution = COALESCE(
+                excluded.entry_distribution,
+                positions.entry_distribution
+              ),
+              redistribution_anchor_bin_id = COALESCE(
+                excluded.redistribution_anchor_bin_id,
+                positions.redistribution_anchor_bin_id
+              ),
+              venue = excluded.venue,
+              position_kind = excluded.position_kind,
+              nft_mint = excluded.nft_mint,
+              nft_token_account = excluded.nft_token_account,
+              lp_mint = excluded.lp_mint,
+              lower_tick = excluded.lower_tick,
+              upper_tick = excluded.upper_tick,
+              tick_spacing = excluded.tick_spacing,
+              liquidity_atomic = excluded.liquidity_atomic,
+              locked_liquidity_atomic = excluded.locked_liquidity_atomic,
+              exit_blocked_reason = excluded.exit_blocked_reason`,
+          pos.positionId,
+          pos.poolAddress,
+          pos.positionPubKey,
+          pos.depositedUsd,
+          pos.currentValueUsd,
+          pos.tokenXSymbol,
+          pos.tokenYSymbol,
+          orNull(pos.tokenXMint),
+          orNull(pos.tokenYMint),
+          pos.activeBinId,
+          pos.lowerBinId,
+          pos.upperBinId,
+          pos.timestamp,
+          pos.outOfRangeSince,
+          pos.oorCycleCount,
+          pos.lastFeeClaimAt,
+          pos.trailingStopThreshold,
+          pos.highestValueUsd,
+          pos.lastRebalanceAt,
+          pos.paperExitedAt,
+          pos.entrySignalTimestamp,
+          pos.entrySignalSnapshotId,
+          pos.entryPriceUsd,
+          pos.entryAmountXUsd,
+          pos.entryAmountYUsd,
+          pos.cumulativeFeesClaimedUsd,
+          pos.cumulativeRewardsClaimedUsd,
+          pos.closedAt,
+          pos.realizedPnlUsd,
+          orNull(pos.positionMode),
+          orNull(pos.tpLadderJson),
+          orNull(pos.invalidationStopPrice),
+          writeBooleanColumn(pos.launchRunner),
+          orNull(pos.launchRunnerSteps),
+          orNull(pos.launchRunnerAnchorPrice),
+          orNull(pos.valuationAnchorPriceUsd),
+          orNull(pos.valuationAnchorBinId),
+          orNull(pos.valuationAnchorValueUsd),
+          orNull(pos.valuationAnchorQuotePriceUsd),
+          orNull(pos.entryOverheadUsd),
+          orNull(pos.entrySolPriceUsd),
+          orNull(pos.realizedPnlSol),
+          orNull(pos.settlementCloseSolProceedsUsd),
+          orNull(pos.settlementDirectLegProceedsUsd),
+          orNull(pos.settlementDirectLegAtomicsJson),
+          orNull(pos.entryDistribution),
+          orNull(pos.redistributionAnchorBinId),
+          pos.venue ?? "meteora-dlmm",
+          orNull(pos.positionKind),
+          orNull(pos.nftMint),
+          orNull(pos.nftTokenAccount),
+          orNull(pos.lpMint),
+          orNull(pos.lowerTick),
+          orNull(pos.upperTick),
+          orNull(pos.tickSpacing),
+          orNull(pos.liquidityAtomic),
+          orNull(pos.lockedLiquidityAtomic),
+          orNull(pos.exitBlockedReason),
+        );
+      }),
+
+    getPosition: (positionId) =>
+      tryDb(() => {
+        const row = queryOne<DbRow>(
+          db,
+          "SELECT * FROM positions WHERE position_id = ?",
+          positionId,
+        );
+        return row ? rowToPosition(row) : null;
+      }),
+
+    getAllPositions: () =>
+      tryDb(() => {
+        const rows = queryAll<DbRow>(
+          db,
+          "SELECT * FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL AND close_pending_verification_at IS NULL",
+        );
+        return rows.map(rowToPosition);
+      }),
+
+    getPaperExitedPositions: () =>
+      tryDb(() => {
+        const rows = queryAll<DbRow>(
+          db,
+          "SELECT * FROM positions WHERE paper_exited_at IS NOT NULL ORDER BY paper_exited_at DESC",
+        );
+        return rows.map(rowToPosition);
+      }),
+
+    // AX-PERF: the pool kill switches and System One loss-streak input
+    // only need identity + realized USD. Project those three columns
+    // instead of materializing the whole closed ledger (~40 cols/row,
+    // unbounded lifetime history).
+    getClosedPnlObservations: () =>
+      Effect.try({
+        try: () => {
+          const rows = queryAll<DbRow>(
+            db,
+            `SELECT position_id, pool_address, realized_pnl_usd FROM positions
+                 WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL
+                 ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC, rowid DESC`,
+          );
+          return rows.map((row) => ({
+            positionId: String(row.position_id ?? ""),
+            poolAddress: String(row.pool_address ?? ""),
+            realizedPnlUsd: nullableNumberColumn(row.realized_pnl_usd),
+          }));
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    getClosedPositions: () =>
+      Effect.try({
+        try: () => {
+          const rows = queryAll<DbRow>(
+            db,
+            `SELECT * FROM positions
+                 WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL
+                 ORDER BY COALESCE(closed_at, paper_exited_at) DESC`,
+          );
+          return rows.map(rowToPosition);
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    // AX-PERF: SQL-side window for the rolling halt — newest known
+    // realizations only (finite bounds mirror the JS Number.isFinite
+    // filter; SQLite stores NaN as NULL so IS NOT NULL covers it).
+    getRecentClosedRealizations: ({ limit, useSol, sinceClosedAtMs }) =>
+      tryDb(() => {
+        // M1 (review): config clamps the window to >=1 but never floors;
+        // a fractional LIMIT bound throws SQLITE_MISMATCH in bun:sqlite
+        // (silently fail-opening the halt). Legacy JS floored — mirror it.
+        const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 1;
+        const col = useSol ? "realized_pnl_sol" : "realized_pnl_usd";
+        const rows = queryAll<DbRow>(
+          db,
+          `SELECT realized_pnl_usd, realized_pnl_sol,
+                      COALESCE(closed_at, paper_exited_at) AS closed_at
+               FROM positions
+               WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                 AND ${col} IS NOT NULL AND ${col} > -1e308 AND ${col} < 1e308
+                 AND (? IS NULL OR COALESCE(closed_at, paper_exited_at) > ?)
+               ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC
+               LIMIT ?`,
+          sinceClosedAtMs ?? null,
+          sinceClosedAtMs ?? null,
+          safeLimit,
+        );
+        return rows.map((r) => ({
+          realizedPnlUsd: r.realized_pnl_usd == null ? null : Number(r.realized_pnl_usd),
+          realizedPnlSol: r.realized_pnl_sol == null ? null : Number(r.realized_pnl_sol),
+          closedAt: r.closed_at == null ? null : Number(r.closed_at),
+        }));
+      }),
+
+    getDailyRealizedPnlSum: (dayStartMs) =>
+      Effect.try({
+        try: () => {
+          const row = queryOne<{ s: number }>(
+            db,
+            `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
+                 WHERE closed_at IS NOT NULL AND closed_at >= ?
+                   AND realized_pnl_usd IS NOT NULL
+                   AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
+            dayStartMs,
+          );
+          return Number(row?.s ?? 0);
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    getRealizedPnlTotal: () =>
+      Effect.try({
+        try: () => {
+          const row = queryOne<{ s: number }>(
+            db,
+            `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
+                 WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                   AND realized_pnl_usd IS NOT NULL
+                   AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
+          );
+          return Number(row?.s ?? 0);
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    readHarnessPositionSnapshot: () =>
+      Effect.try({
+        try: () =>
+          db.transaction(() => {
+            const activeRows = queryAll<DbRow>(
+              db,
+              "SELECT * FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL AND close_pending_verification_at IS NULL",
+            );
+            const pendingRows = queryAll<DbRow>(
+              db,
+              "SELECT * FROM positions WHERE close_pending_verification_at IS NOT NULL AND closed_at IS NULL AND paper_exited_at IS NULL",
+            );
+            const usdRow = queryOne<{ s: number }>(
+              db,
+              `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
+                   WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                     AND realized_pnl_usd IS NOT NULL
+                     AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
+            );
+            const solRow = queryOne<{ s: number | null; n: number }>(
+              db,
+              `SELECT SUM(realized_pnl_sol) AS s, COUNT(realized_pnl_sol) AS n FROM positions
+                   WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                     AND realized_pnl_sol IS NOT NULL
+                     AND realized_pnl_sol > -1e308 AND realized_pnl_sol < 1e308`,
+            );
+            const solKnown =
+              solRow !== null && Number(solRow.n) > 0 && solRow.s !== null
+                ? Number(solRow.s)
+                : null;
+            return {
+              activePositions: activeRows.map(rowToPosition),
+              pendingClosePositions: pendingRows.map(rowToPosition),
+              closedRealizedPnlUsd: Number(usdRow?.s ?? 0),
+              closedRealizedPnlSol:
+                solKnown !== null && Number.isFinite(solKnown) ? solKnown : null,
+            };
+          })(),
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    getDailyRealizedPnlSumSol: (dayStartMs) =>
+      Effect.try({
+        try: () => {
+          const row = queryOne<{ s: number }>(
+            db,
+            `SELECT COALESCE(SUM(realized_pnl_sol), 0) AS s FROM positions
+                 WHERE closed_at IS NOT NULL AND closed_at >= ?
+                   AND realized_pnl_sol IS NOT NULL
+                   AND realized_pnl_sol > -1e308 AND realized_pnl_sol < 1e308`,
+            dayStartMs,
+          );
+          return Number(row?.s ?? 0);
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    getHotWindowRealizedSumSince: (dayStartMs) =>
+      tryDb(() => {
+        const row = queryOne<{ s: number }>(
+          db,
+          `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
+               WHERE position_mode = 'hot-window'
+                 AND COALESCE(closed_at, paper_exited_at) >= ?
+                 AND COALESCE(closed_at, paper_exited_at) < ?
+                 AND (realized_pnl_usd IS NULL OR (realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308))`,
+          dayStartMs,
+          dayStartMs + 86_400_000,
+        );
+        return Number(row?.s ?? 0);
+      }),
+
+    getLatestHotWindowLossCloseAt: (poolAddress, sinceMs) =>
+      tryDb(() => {
+        const row = queryOne<{ latest: number | null }>(
+          db,
+          `SELECT MAX(COALESCE(closed_at, paper_exited_at)) AS latest FROM positions
+               WHERE position_mode = 'hot-window'
+                 AND pool_address = ?
+                 AND COALESCE(closed_at, paper_exited_at) >= ?
+                 AND realized_pnl_usd IS NOT NULL
+                 AND realized_pnl_usd < 0
+                 AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
+          poolAddress,
+          sinceMs,
+        );
+        return row?.latest === null || row?.latest === undefined ? null : Number(row.latest);
+      }),
+
+    countPoolClosedEntriesOpenedOnDay: (poolAddress, dayStartMs) =>
+      tryDb(() => {
+        // Hot-window closes are exempt from the churn guard (program.ts
+        // explicitly skips them for open rows too); keep NULL and every
+        // other position_mode counted.
+        const row = queryOne<{ n: number }>(
+          db,
+          `SELECT COUNT(*) AS n FROM positions
+               WHERE pool_address = ?
+                 AND (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                 AND (position_mode IS NULL OR position_mode <> 'hot-window')
+                 AND timestamp >= ? AND timestamp < ?`,
+          poolAddress,
+          dayStartMs,
+          dayStartMs + 86_400_000,
+        );
+        return Number(row?.n ?? 0);
+      }),
+
+    getPaperClosedRealizedSum: () =>
+      tryDb(() => {
+        const row = queryOne<{ s: number }>(
+          db,
+          `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
+               WHERE position_pubkey IS NULL
+                 AND (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                 AND realized_pnl_usd IS NOT NULL
+                 AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
+        );
+        return Number(row?.s ?? 0);
+      }),
+
+    auditRecentCloses: (sinceMs) =>
+      tryDb(() => {
+        // Fail-open by contract (DbApi declares `never`): a failed audit
+        // read must never break the scan cycle. It resolves null (NOT an
+        // empty audit) so the caller retains its watermark and retries
+        // the same window next cycle — returning an empty audit here
+        // would let the caller advance past closes it never checked.
+        // Logged loudly: a silently-swallowed throw would disable the
+        // invariant forever while looking clean.
+        try {
+          return auditRows(readClosedPositionsSince(db, sinceMs));
+        } catch (error) {
+          console.error("[db] auditRecentCloses failed; cycle PnL audit deferred", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return null;
+        }
+      }),
+
+    deletePosition: (positionId) =>
+      tryDb(() => {
+        runOne(db, "DELETE FROM positions WHERE position_id = ?", positionId);
+      }),
+
+    markPaperExited: (positionId) =>
+      tryDb(() => {
+        runOne(
+          db,
+          "UPDATE positions SET paper_exited_at = ? WHERE position_id = ?",
+          Date.now(),
+          positionId,
+        );
+      }),
+
+    closePosition: (positionId, realizedPnlUsd, realizedPnlSol, currentValueUsd) =>
+      Effect.try({
+        try: () => {
+          requireOneChange(
+            runOne(
+              db,
+              "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, current_value_usd = COALESCE(?, current_value_usd), close_pending_verification_at = NULL WHERE position_id = ?",
+              Date.now(),
+              realizedPnlUsd,
+              realizedPnlSol ?? null,
+              currentValueUsd ?? null,
+              positionId,
+            ),
+            `closePosition ${positionId}`,
+          );
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    markClosePendingVerification: (positionId, at) =>
+      Effect.try({
+        try: () => {
+          requireOneChange(
+            runOne(
+              db,
+              "UPDATE positions SET close_pending_verification_at = ? WHERE position_id = ?",
+              at,
+              positionId,
+            ),
+            `markClosePendingVerification ${positionId}`,
+          );
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    clearClosePendingVerification: (positionId) =>
+      Effect.try({
+        try: () => {
+          requireOneChange(
+            runOne(
+              db,
+              "UPDATE positions SET close_pending_verification_at = NULL WHERE position_id = ?",
+              positionId,
+            ),
+            `clearClosePendingVerification ${positionId}`,
+          );
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    getPendingCloseVerificationPositions: () =>
+      tryDb(() => {
+        const rows = queryAll<DbRow>(
+          db,
+          "SELECT position_id FROM positions WHERE close_pending_verification_at IS NOT NULL",
+        );
+        return rows.map((row) => String(row.position_id));
+      }),
+
+    updatePositionValue: (positionId, currentValueUsd, highestValueUsd) =>
+      tryDb(() => {
+        if (highestValueUsd !== undefined) {
+          runOne(
+            db,
+            "UPDATE positions SET current_value_usd = ?, highest_value_usd = ? WHERE position_id = ?",
+            currentValueUsd,
+            highestValueUsd,
+            positionId,
+          );
+        } else {
+          runOne(
+            db,
+            "UPDATE positions SET current_value_usd = ? WHERE position_id = ?",
+            currentValueUsd,
+            positionId,
+          );
+        }
+      }),
+
+    // AX-PERF: narrow per-cycle write — only the columns the mark
+    // refresh (current/highest/fees) and range tracker (OOR) mutate.
+    updatePositionCycleState: (positionId, state) =>
+      tryDb(() => {
+        runOne(
+          db,
+          `UPDATE positions SET
+                 current_value_usd = ?,
+                 highest_value_usd = ?,
+                 cumulative_fees_claimed_usd = ?,
+                 out_of_range_since = ?,
+                 oor_cycle_count = ?
+               WHERE position_id = ?`,
+          state.currentValueUsd,
+          state.highestValueUsd,
+          state.cumulativeFeesClaimedUsd,
+          state.outOfRangeSince,
+          state.oorCycleCount,
+          positionId,
+        );
+      }),
+  };
+}

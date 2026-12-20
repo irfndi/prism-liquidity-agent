@@ -52,15 +52,14 @@ export const HEADROOM_LINES = 400;
  *
  * Measured on origin/main at fffa185d (2026-12-19). Phase 1B (adapter/config
  * leaf extraction) tightened `adapter-service` and `config-service` to their
- * measured close sizes. The +400 headroom stays on program/db only: parallel
- * PR C is editing those files before phases 1-6 land, and the ratchet must not
- * block it. Tighten each cap to the real line count as the phase lands.
+ * measured close sizes. The +400 headroom stays on program only: parallel
+ * PR C is editing it before phases 1-6 land, and the ratchet must not block
+ * it. Tighten each cap to the real line count as the phase lands.
  */
 export const FILE_CAPS: ReadonlyMap<string, number> = new Map([
-  // ── Phase 1-4 targets (temporary +400 headroom on program/db) ─────────────
+  // ── Phase 1-4 targets (temporary +400 headroom on program) ────────────────
   ["engine/program.ts", 25590 + HEADROOM_LINES],
   ["engine/config-service.ts", 4488],
-  ["engine/db-service.ts", 4227 + HEADROOM_LINES],
   // ── Declining allowlist: exact current size, shrink only ──────────────────
   ["ops/backtest.ts", 3284],
   ["engine/autonomous-runtime.ts", 2922],

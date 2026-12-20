@@ -1,0 +1,320 @@
+import { Effect } from "effect";
+import { Database } from "bun:sqlite";
+import type { OrcaPaperPositionRecord, RaydiumPaperPositionRecord } from "../types.js";
+import {
+  DbRow,
+  nullableNumberColumn,
+  nullableTextColumn,
+  numberColumn,
+  orNull,
+  parseRaydiumVenue,
+  queryAll,
+  queryOne,
+  runOne,
+  textColumn,
+} from "./context.js";
+
+function rowToRaydiumPaperPosition(row: DbRow): RaydiumPaperPositionRecord {
+  return {
+    positionId: textColumn(row.position_id, ""),
+    poolAddress: textColumn(row.pool_address, ""),
+    venue: parseRaydiumVenue(row.venue),
+    pairName: textColumn(row.pair_name, ""),
+    tokenAMint: textColumn(row.token_a_mint, ""),
+    tokenASymbol: textColumn(row.token_a_symbol, ""),
+    tokenADecimals: numberColumn(row.token_a_decimals, 0),
+    tokenBMint: textColumn(row.token_b_mint, ""),
+    tokenBSymbol: textColumn(row.token_b_symbol, ""),
+    tokenBDecimals: numberColumn(row.token_b_decimals, 0),
+    entryPriceNative: numberColumn(row.entry_price_native, 0),
+    entryQuotePriceUsd: nullableNumberColumn(row.entry_quote_price_usd),
+    lowerPrice: numberColumn(row.lower_price, 0),
+    upperPrice: numberColumn(row.upper_price, 0),
+    depositedUsd: numberColumn(row.deposited_usd, 0),
+    currentValueUsd: numberColumn(row.current_value_usd, 0),
+    cumulativeFeesUsd: numberColumn(row.cumulative_fees_usd, 0),
+    entryFeeAprPct: nullableNumberColumn(row.entry_fee_apr_pct),
+    entryTvlUsd: numberColumn(row.entry_tvl_usd, 0),
+    entryFeeRate: nullableNumberColumn(row.entry_fee_rate),
+    entryPoolAgeHours: nullableNumberColumn(row.entry_pool_age_hours),
+    openedAt: numberColumn(row.opened_at, 0),
+    lastAccruedAt: numberColumn(row.last_accrued_at, 0),
+    closedAt: nullableNumberColumn(row.closed_at),
+    closeReason: nullableTextColumn(row.close_reason),
+    realizedPnlUsd: nullableNumberColumn(row.realized_pnl_usd),
+  };
+}
+
+function rowToOrcaPaperPosition(row: DbRow): OrcaPaperPositionRecord {
+  return {
+    positionId: textColumn(row.position_id, ""),
+    poolAddress: textColumn(row.pool_address, ""),
+    venue: "orca-whirlpool",
+    pairName: textColumn(row.pair_name, ""),
+    tokenXMint: textColumn(row.token_x_mint, ""),
+    tokenXSymbol: nullableTextColumn(row.token_x_symbol),
+    tokenXDecimals: nullableNumberColumn(row.token_x_decimals),
+    tokenYMint: textColumn(row.token_y_mint, ""),
+    tokenYSymbol: nullableTextColumn(row.token_y_symbol),
+    tokenYDecimals: nullableNumberColumn(row.token_y_decimals),
+    entryPriceNative: numberColumn(row.entry_price_native, 0),
+    entryQuotePriceUsd: nullableNumberColumn(row.entry_quote_price_usd),
+    entryTick: nullableNumberColumn(row.entry_tick),
+    lowerTick: nullableNumberColumn(row.lower_tick),
+    upperTick: nullableNumberColumn(row.upper_tick),
+    tickSpacing: nullableNumberColumn(row.tick_spacing),
+    lowerPrice: numberColumn(row.lower_price, 0),
+    upperPrice: numberColumn(row.upper_price, 0),
+    depositedUsd: numberColumn(row.deposited_usd, 0),
+    currentValueUsd: numberColumn(row.current_value_usd, 0),
+    cumulativeFeesUsd: numberColumn(row.cumulative_fees_usd, 0),
+    entryFeeAprPct: nullableNumberColumn(row.entry_fee_apr_pct),
+    entryTvlUsd: numberColumn(row.entry_tvl_usd, 0),
+    entryFeeRatePpm: nullableNumberColumn(row.entry_fee_rate_ppm),
+    entryPoolAgeHours: nullableNumberColumn(row.entry_pool_age_hours),
+    openedAt: numberColumn(row.opened_at, 0),
+    lastAccruedAt: numberColumn(row.last_accrued_at, 0),
+    closedAt: nullableNumberColumn(row.closed_at),
+    closeReason: nullableTextColumn(row.close_reason),
+    realizedPnlUsd: nullableNumberColumn(row.realized_pnl_usd),
+  };
+}
+
+/**
+ * Read the paper-only Orca book directly from an existing SQLite file
+ * WITHOUT migrations, WAL switching, chmod, or any write. A missing table
+ * (pre-v44 database) returns [].
+ */
+export function readOrcaPaperBookReadOnly(dbPath: string): ReadonlyArray<OrcaPaperPositionRecord> {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const table = queryOne<{ name: string }>(
+      db,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'orca_paper_positions'",
+    );
+    if (table === null) return [];
+    const rows = queryAll<DbRow>(
+      db,
+      "SELECT * FROM orca_paper_positions ORDER BY opened_at DESC, position_id ASC",
+    );
+    return rows.map(rowToOrcaPaperPosition);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Read the paper-only Raydium book directly from an existing SQLite file
+ * WITHOUT migrations, WAL switching, chmod, or any write. A missing table
+ * (pre-v43 database) returns [].
+ */
+export function readRaydiumPaperBookReadOnly(
+  dbPath: string,
+): ReadonlyArray<RaydiumPaperPositionRecord> {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const table = queryOne<{ name: string }>(
+      db,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'raydium_paper_positions'",
+    );
+    if (table === null) return [];
+    const rows = queryAll<DbRow>(
+      db,
+      "SELECT * FROM raydium_paper_positions ORDER BY opened_at DESC, position_id ASC",
+    );
+    return rows.map(rowToRaydiumPaperPosition);
+  } finally {
+    db.close();
+  }
+}
+
+interface PaperStore {
+  readonly saveRaydiumPaperPosition: (
+    position: RaydiumPaperPositionRecord,
+  ) => Effect.Effect<void, Error>;
+  readonly getRaydiumPaperPositions: () => Effect.Effect<
+    ReadonlyArray<RaydiumPaperPositionRecord>,
+    Error
+  >;
+  readonly saveOrcaPaperPosition: (position: OrcaPaperPositionRecord) => Effect.Effect<void, Error>;
+  readonly getOrcaPaperPositions: () => Effect.Effect<
+    ReadonlyArray<OrcaPaperPositionRecord>,
+    Error
+  >;
+}
+
+export function createPaperStore(db: Database): PaperStore {
+  return {
+    saveRaydiumPaperPosition: (position) =>
+      Effect.try({
+        try: () => {
+          runOne(
+            db,
+            `INSERT INTO raydium_paper_positions (
+                  position_id, pool_address, venue, pair_name,
+                  token_a_mint, token_a_symbol, token_a_decimals,
+                  token_b_mint, token_b_symbol, token_b_decimals,
+                  entry_price_native, entry_quote_price_usd, lower_price, upper_price,
+                  deposited_usd, current_value_usd, cumulative_fees_usd,
+                  entry_fee_apr_pct, entry_tvl_usd, entry_fee_rate, entry_pool_age_hours,
+                  opened_at, last_accrued_at, closed_at, close_reason, realized_pnl_usd
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(position_id) DO UPDATE SET
+                  pool_address = excluded.pool_address,
+                  venue = excluded.venue,
+                  pair_name = excluded.pair_name,
+                  token_a_mint = excluded.token_a_mint,
+                  token_a_symbol = excluded.token_a_symbol,
+                  token_a_decimals = excluded.token_a_decimals,
+                  token_b_mint = excluded.token_b_mint,
+                  token_b_symbol = excluded.token_b_symbol,
+                  token_b_decimals = excluded.token_b_decimals,
+                  entry_price_native = excluded.entry_price_native,
+                  entry_quote_price_usd = excluded.entry_quote_price_usd,
+                  lower_price = excluded.lower_price,
+                  upper_price = excluded.upper_price,
+                  deposited_usd = excluded.deposited_usd,
+                  current_value_usd = excluded.current_value_usd,
+                  cumulative_fees_usd = excluded.cumulative_fees_usd,
+                  entry_fee_apr_pct = excluded.entry_fee_apr_pct,
+                  entry_tvl_usd = excluded.entry_tvl_usd,
+                  entry_fee_rate = excluded.entry_fee_rate,
+                  entry_pool_age_hours = excluded.entry_pool_age_hours,
+                  opened_at = excluded.opened_at,
+                  last_accrued_at = excluded.last_accrued_at,
+                  closed_at = excluded.closed_at,
+                  close_reason = excluded.close_reason,
+                  realized_pnl_usd = excluded.realized_pnl_usd`,
+            position.positionId,
+            position.poolAddress,
+            position.venue,
+            position.pairName,
+            position.tokenAMint,
+            position.tokenASymbol,
+            position.tokenADecimals,
+            position.tokenBMint,
+            position.tokenBSymbol,
+            position.tokenBDecimals,
+            position.entryPriceNative,
+            orNull(position.entryQuotePriceUsd),
+            position.lowerPrice,
+            position.upperPrice,
+            position.depositedUsd,
+            position.currentValueUsd,
+            position.cumulativeFeesUsd,
+            orNull(position.entryFeeAprPct),
+            position.entryTvlUsd,
+            orNull(position.entryFeeRate),
+            orNull(position.entryPoolAgeHours),
+            position.openedAt,
+            position.lastAccruedAt,
+            orNull(position.closedAt),
+            orNull(position.closeReason),
+            orNull(position.realizedPnlUsd),
+          );
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    getRaydiumPaperPositions: () =>
+      Effect.try({
+        try: () =>
+          queryAll<DbRow>(
+            db,
+            "SELECT * FROM raydium_paper_positions ORDER BY opened_at DESC, position_id ASC",
+          ).map(rowToRaydiumPaperPosition),
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    saveOrcaPaperPosition: (position) =>
+      Effect.try({
+        try: () => {
+          runOne(
+            db,
+            `INSERT INTO orca_paper_positions (
+                  position_id, pool_address, venue, pair_name,
+                  token_x_mint, token_x_symbol, token_x_decimals,
+                  token_y_mint, token_y_symbol, token_y_decimals,
+                  entry_price_native, entry_quote_price_usd,
+                  entry_tick, lower_tick, upper_tick, tick_spacing,
+                  lower_price, upper_price,
+                  deposited_usd, current_value_usd, cumulative_fees_usd,
+                  entry_fee_apr_pct, entry_tvl_usd, entry_fee_rate_ppm, entry_pool_age_hours,
+                  opened_at, last_accrued_at, closed_at, close_reason, realized_pnl_usd
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(position_id) DO UPDATE SET
+                  pool_address = excluded.pool_address,
+                  venue = excluded.venue,
+                  pair_name = excluded.pair_name,
+                  token_x_mint = excluded.token_x_mint,
+                  token_x_symbol = excluded.token_x_symbol,
+                  token_x_decimals = excluded.token_x_decimals,
+                  token_y_mint = excluded.token_y_mint,
+                  token_y_symbol = excluded.token_y_symbol,
+                  token_y_decimals = excluded.token_y_decimals,
+                  entry_price_native = excluded.entry_price_native,
+                  entry_quote_price_usd = excluded.entry_quote_price_usd,
+                  entry_tick = excluded.entry_tick,
+                  lower_tick = excluded.lower_tick,
+                  upper_tick = excluded.upper_tick,
+                  tick_spacing = excluded.tick_spacing,
+                  lower_price = excluded.lower_price,
+                  upper_price = excluded.upper_price,
+                  deposited_usd = excluded.deposited_usd,
+                  current_value_usd = excluded.current_value_usd,
+                  cumulative_fees_usd = excluded.cumulative_fees_usd,
+                  entry_fee_apr_pct = excluded.entry_fee_apr_pct,
+                  entry_tvl_usd = excluded.entry_tvl_usd,
+                  entry_fee_rate_ppm = excluded.entry_fee_rate_ppm,
+                  entry_pool_age_hours = excluded.entry_pool_age_hours,
+                  opened_at = excluded.opened_at,
+                  last_accrued_at = excluded.last_accrued_at,
+                  closed_at = excluded.closed_at,
+                  close_reason = excluded.close_reason,
+                  realized_pnl_usd = excluded.realized_pnl_usd`,
+            position.positionId,
+            position.poolAddress,
+            position.venue,
+            position.pairName,
+            position.tokenXMint,
+            orNull(position.tokenXSymbol),
+            orNull(position.tokenXDecimals),
+            position.tokenYMint,
+            orNull(position.tokenYSymbol),
+            orNull(position.tokenYDecimals),
+            position.entryPriceNative,
+            orNull(position.entryQuotePriceUsd),
+            orNull(position.entryTick),
+            orNull(position.lowerTick),
+            orNull(position.upperTick),
+            orNull(position.tickSpacing),
+            position.lowerPrice,
+            position.upperPrice,
+            position.depositedUsd,
+            position.currentValueUsd,
+            position.cumulativeFeesUsd,
+            orNull(position.entryFeeAprPct),
+            position.entryTvlUsd,
+            orNull(position.entryFeeRatePpm),
+            orNull(position.entryPoolAgeHours),
+            position.openedAt,
+            position.lastAccruedAt,
+            orNull(position.closedAt),
+            orNull(position.closeReason),
+            orNull(position.realizedPnlUsd),
+          );
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    getOrcaPaperPositions: () =>
+      Effect.try({
+        try: () =>
+          queryAll<DbRow>(
+            db,
+            "SELECT * FROM orca_paper_positions ORDER BY opened_at DESC, position_id ASC",
+          ).map(rowToOrcaPaperPosition),
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+  };
+}
