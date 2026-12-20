@@ -1,6 +1,6 @@
 ---
 name: verify-settlement-composition
-description: Check the settlement proceeds composition and ledger accounting identities (close-SOL leg added once, NULL unless every priced leg confirmed, rolling halt honesty). Use when touching engine/autonomous-runtime.ts settlement finalization (settlementGroupRealizedUsd, settlementDirectProceedsUsd, finalizeOneSettlementGroup), engine/pnl.ts realized-PnL helpers, native/tla/Ledger.tla, or the settlement configs under native/tla/.
+description: Check the settlement proceeds composition and ledger accounting identities (close-SOL leg added once, NULL unless every priced leg confirmed, rolling halt honesty). Use when touching engine/autonomous/settlement-actualization.ts settlement finalization (settlementGroupRealizedUsd, settlementDirectProceedsUsd, finalizeOneSettlementGroup), engine/autonomous/settlement-execution.ts quote/chunk probes, engine/pnl.ts realized-PnL helpers, native/tla/Ledger.tla, or the settlement configs under native/tla/.
 ---
 
 # Verify settlement composition
@@ -52,10 +52,14 @@ leg and booked −$8.99 against −$0.85 chain truth. Both inverted the ledger.
   naming the expected invariant; the registry check fails if any `.cfg` under
   `native/tla/` is unregistered.
 - Engine source the model mirrors (read alongside any change):
-  `engine/autonomous-runtime.ts` `settlementGroupRealizedUsd`,
+  `engine/autonomous/settlement-actualization.ts` `settlementGroupRealizedUsd`,
   `settlementDirectProceedsUsd`, `settlementJobsFullyPriced`,
-  `effectiveSettlementRealized`, `finalizeOneSettlementGroup`; `engine/pnl.ts`
-  `computeNetRealizedPnlUsd`; `engine/db-service.ts` `finalizeSettlementGroup`.
+  `effectiveSettlementRealized`, `planSettlementActualization`,
+  `settlementActualizationResidualUsd`, `hasUnconfirmedSettlementSibling`,
+  `finalizeOneSettlementGroup`; `engine/autonomous/settlement-execution.ts`
+  `settlementQuoteShortfallPct`, `settlementProbeChunk`/`settlementProbeRemainder`;
+  `engine/pnl.ts` `computeNetRealizedPnlUsd`; `engine/db-service.ts`
+  `finalizeSettlementGroup`.
 - Real-code companion tests (not proof):
   `bench/program-autonomous-token.test.ts` (settlement composition, v39
   direct-leg, actualization, overhead gates, both-legs-or-NULL) and
@@ -87,9 +91,10 @@ projected on a variable (for example `settled`, `finalizations`, `actualized`,
    invariant → `WindowSeq`/`RollingHalted`/`HaltUpdate`/`Override` drifted.
 2. **Confirm against the engine, not only the model.** Compare the failing
    transition with `settlementGroupRealizedUsd` in
-   `engine/autonomous-runtime.ts` and the identity in `engine/pnl.ts`. If the
-   engine changed, update the model's algebra *before* changing tests; the
-   negative control must keep failing on the defect it names.
+   `engine/autonomous/settlement-actualization.ts` and the identity in
+   `engine/pnl.ts`. If the engine changed, update the model's algebra *before*
+   changing tests; the negative control must keep failing on the defect it
+   names.
 3. **Real bug = restore the engine fix.** Never weaken an invariant or
    delete a negative control to get green. If a new settlement feature is
    intended, extend the model and add fixed + buggy configs for it (and keep
@@ -149,15 +154,17 @@ projected on a variable (for example `settled`, `finalizations`, `actualized`,
 | `native/tla/LedgerSettlementFixed.cfg`, `LedgerSettlementBuggy.cfg`, `LedgerFixed.cfg`, `LedgerBuggy.cfg`, `LedgerOverheadBuggy.cfg` | fixed and negative-control constant sets |
 | `native/tla/Settlement.tla`, `SettlementFixed.cfg`, `SettlementDoubleCountBuggy.cfg`, `SettlementSiblingBuggy.cfg`, `SettlementChunkBuggy.cfg` | v39/v35 direct-leg composition, sibling-wait, actualization residual, dyadic chunk invariants and negative controls |
 | `scripts/tla-verify.sh` | ledger/settlement fixed-pass and buggy-must-fail entries + .cfg registry completeness check |
-| `engine/autonomous-runtime.ts` | reviewed invariants target: `settlementDirectProceedsUsd`, `settlementGroupRealizedUsd`, `settlementJobsFullyPriced`, `effectiveSettlementRealized`, `planSettlementActualization`, `settlementActualizationResidualUsd`, `hasUnconfirmedSettlementSibling`, `finalizeOneSettlementGroup`, `settlementQuoteShortfallPct`, `settlementProbeChunk`/`settlementProbeRemainder` (v39/v35 composition, residual, sibling/wait, and chunk conservation are modeled; SOL denomination/DB persistence are not) |
+| `engine/autonomous/settlement-actualization.ts` | reviewed invariants target: `settlementDirectProceedsUsd`, `settlementGroupRealizedUsd`, `settlementJobsFullyPriced`, `effectiveSettlementRealized`, `planSettlementActualization`, `settlementActualizationResidualUsd`, `hasUnconfirmedSettlementSibling`, `finalizeOneSettlementGroup` (v39/v35 composition, residual, sibling/wait modeled; SOL denomination/DB persistence are not) |
+| `engine/autonomous/settlement-execution.ts` | reviewed invariants target: `settlementQuoteShortfallPct`, `settlementProbeChunk`/`settlementProbeRemainder` (chunk conservation and dyadic probe floor modeled) |
 | `engine/pnl.ts` | `computeNetRealizedPnlUsd` (ledger identity) |
 | `bench/program-autonomous-token.test.ts`, `bench/pnl-accounting.test.ts`, `bench/ax-x-sale-impact-guard.test.ts` | real-code companion tests (not formal) |
 
 Last confirmed in sync at commit: `085e9e8`.
 
 Move that commit forward only after re-running the check **and** reading
-`settlementGroupRealizedUsd` in `engine/autonomous-runtime.ts`, `Ledger.tla`'s
-settlement lane, and `Settlement.tla` to confirm the models still describe them.
+`settlementGroupRealizedUsd` in `engine/autonomous/settlement-actualization.ts`,
+`Ledger.tla`'s settlement lane, and `Settlement.tla` to confirm the models
+still describe them.
 If the settlement composition changed, extend the model and add the
 corresponding buggy control first; do not claim coverage that is not in the
 models.

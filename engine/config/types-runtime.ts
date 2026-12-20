@@ -1,0 +1,404 @@
+/** Integration, venue, token-risk, and System One configuration fields. */
+export interface AppConfigRuntime {
+  // ─── Orca paper-only Whirlpool lane (simulation; NO live execution) ──────
+  // Opt-in prototype. Runs ONLY when PAPER_TRADING=true and
+  // ORCA_PAPER_ENABLED=true; positions live in the isolated
+  // `orca_paper_positions` table. Never touches wallet, live execution,
+  // Meteora positions, or Meteora paper cash.
+  readonly orcaPaperEnabled?: boolean;
+  readonly orcaPaperPortfolioUsd?: number;
+  readonly orcaPaperEntrySizeUsd?: number;
+  readonly orcaPaperMaxOpenPositions?: number;
+  readonly orcaPaperTopK?: number;
+  readonly orcaPaperRefreshIntervalMs?: number;
+  readonly orcaPaperMinTvlUsd?: number;
+  readonly orcaPaperMinFeeAprPct?: number;
+  readonly orcaPaperMinPoolAgeHours?: number;
+  readonly orcaPaperRangeHalfWidthPct?: number;
+  readonly orcaPaperTakeProfitPct?: number;
+  readonly orcaPaperStopLossPct?: number;
+  readonly orcaPaperMaxHoldHours?: number;
+  /** Explicit Orca pools to observe (comma-separated pubkeys). Empty = top-pools list. */
+  readonly orcaPaperPools?: ReadonlyArray<string>;
+  readonly orcaApiUrl?: string;
+  // ─── Raydium CLMM live execution (DEFAULT OFF; adapter not wired) ────────
+  // Explicit operator opt-in for the Raydium CLMM live adapter seam
+  // (engine/raydium-clmm-live.ts). Default false; even when true, live
+  // actions additionally require PAPER_TRADING=false, a wallet key, and
+  // an injected SDK execution port (engine/venue-execution.ts gate).
+  // Nothing flips live by this flag alone — see docs/raydium-live-clmm.md.
+  readonly raydiumLiveEnabled?: boolean;
+
+  // ─── Launch Mode v2: execution lane ──────────────────────────────────────
+  // Launch-gated pools flow through a separate time-boxed lane with
+  // launch-specific exits. OFF by default — only effective when
+  // launchScanEnabled is also on.
+  /** Master switch for launch EXECUTION (radar-only v1 stays OFF here).
+   *  Default false; only effective when launchScanEnabled is true. */
+  readonly launchExecutionEnabled?: boolean;
+  /** Max simultaneous launch positions portfolio-wide (separate counter
+   *  from MAX_OPEN_POSITIONS). Default 3 (1..30). */
+  readonly launchMaxOpenPositions?: number;
+  /** Hard USD cap per launch entry (the sizing formula's cap term).
+   *  Default $100 (min 10). */
+  readonly launchPositionMaxSizeUsd?: number;
+  /** Launch position time-box: exit when held this many hours regardless of
+   *  P&L. Default 6 (1..72). */
+  readonly launchTimeboxHours?: number;
+  // ── Hot-window capture lane ────────────────────────────────────────────────
+  /** Master switch for the high-frequency hot-window capture lane. OFF by
+   *  default; opt-in and fully reversible. Enters only pools currently
+   *  printing fees (measured 1h Data-API fee ratio) within a depth band so a
+   *  tiny entry captures a meaningful share, holds at most a short timebox,
+   *  and exits — bounded by a daily trip budget and a daily loss halt. */
+  readonly hotWindowEnabled?: boolean;
+  /** USD entry per hot hold. Default $30 (5..500). */
+  readonly hotWindowEntrySizeUsd?: number;
+  /** Max pool TVL for a hot entry — beyond this depth an entry's share is too
+   *  thin for a short hold to pay for its round-trip churn. Default $25k. */
+  readonly hotWindowMaxPoolTvlUsd?: number;
+  /** Min pool TVL for a hot entry — below this is dust/rug zone. Default $500. */
+  readonly hotWindowMinPoolTvlUsd?: number;
+  /** Data-API `fee_tvl_ratio` 1h floor (%/h) that counts as "printing now".
+   *  Default 1.0. Measured fees only. */
+  readonly hotWindowPrintingRatio1h?: number;
+  /** Min share (entry / pool tvl) for an economic hold. Default 0.005 (0.5%). */
+  readonly hotWindowMinSharePct?: number;
+  /** Max share — never whale a small pool. Default 0.05 (5%). */
+  readonly hotWindowMaxSharePct?: number;
+  /** Max in-range hold before a timed EXIT. Default 30 min. */
+  readonly hotWindowHoldMaxMs?: number;
+  /** Max hot ENTERs per day (trip budget). Default 30. */
+  readonly hotWindowMaxTripsPerDay?: number;
+  /** Halt the lane when today's realized hot PnL falls below this. Default $3. */
+  readonly hotWindowDailyLossHaltUsd?: number;
+  /** Concurrent hot positions cap. Default 2. */
+  readonly hotWindowMaxOpen?: number;
+  /** Hot re-entry block after a losing hot close on the same pool (ms).
+   *  Default 1h; 0 disables. Evaluated at ENTER from the closed row, so
+   *  settlement-actualized losses count. */
+  readonly hotWindowReentryBlockMs?: number;
+  /** Deposit shape for hot-window entries (spot | curve | bidask). Default spot. */
+  readonly hotWindowEntryStrategyType?: "spot" | "curve" | "bidask";
+  /** Absolute 1m traded-volume floor for the short-window hot trigger (USD;
+   *  0 disables). Used with HOT_WINDOW_MIN_VOLUME_5M_USD. */
+  readonly hotWindowMinVolume1mUsd?: number;
+  /** Absolute 5m traded-volume floor for the short-window hot trigger (USD;
+   *  0 disables). */
+  readonly hotWindowMinVolume5mUsd?: number;
+  /** Bid-ask flip-up lane: on an OOR-below bid-ask position, withdraw the token
+   *  bag and re-list bid-ask asks above market. Default false. */
+  readonly bidaskFlipEnabled?: boolean;
+  /** Override half-width (bins) for the flip range; 0 = resolved range half-width. */
+  readonly bidaskFlipHalfWidthBins?: number;
+  /** Bins cleared above the active bin for the flip ask ladder. Default 1. */
+  readonly bidaskFlipGapBins?: number;
+  /** Minimum measured fee density per day (fees24h/tvl) required to flip; 0 = off. */
+  readonly bidaskFlipMinFeeDensity?: number;
+  /** Block flips when known ~24h price change is at/below −this fraction; 0 = off. */
+  readonly bidaskFlipMaxDrawdown24hPct?: number;
+  /** Minimum time between flips on a position (ms). Default 30 min. */
+  readonly bidaskFlipCooldownMs?: number;
+  /** Bonus-stage lane: hold the token side on an OOR-below bid-ask position
+   *  touching supertrend/support, with a time-box + invalidation stop. */
+  readonly bonusStageEnabled?: boolean;
+  /** Maximum bonus-stage hold from first trigger (ms). Default 4h. */
+  readonly bonusStageMaxHoldMs?: number;
+  /** Invalidate bonus stage when price falls this fraction below support. */
+  readonly bonusStageInvalidationStopPct?: number;
+  /** Relative tolerance around supertrend/support considered "touching". */
+  readonly bonusStageSupportTolerancePct?: number;
+  /** TP re-arm: after a take-profit EXIT, skip the pool cooldown and re-arm a
+   *  below-market single-sided quote bid ladder on the next ENTER. */
+  readonly tpRearmEnabled?: boolean;
+  /** How long a TP re-arm stamp stays valid (ms). Default 1h. */
+  readonly tpRearmWindowMs?: number;
+  /** Below-market dip fraction for the re-arm range. Default 0.03. */
+  readonly tpRearmDipPct?: number;
+  /** Volume-decay exit: exit when current 1h fees fall below this fraction
+   *  of the position's observed peak. Default 0.1 (10%). */
+  readonly launchVolumeDecayExitPct?: number;
+  /** Hard drawdown stop from the position's peak value. Default 0.25. */
+  readonly launchExitDrawdownPct?: number;
+  /** Launch equity take-profit fraction (0 = off, default): EXIT a launch
+   *  position when mark + banked fees/rewards reach this fraction above the
+   *  deposited basis. */
+  readonly launchTakeProfitPct?: number;
+  /** Denomination for the launch equity take-profit: "usd" (default) or
+   *  "sol" (SOL-beta stripped; unknown SOL prices disable the trigger). */
+  readonly launchTakeProfitDenomination?: "usd" | "sol";
+  /** Toxic-gap shadow signal (HawkFi MEV-Boost toxic-bin kernel): when the
+   *  pool price deviates from the Jupiter reference beyond the fee band,
+   *  flow is likely informed. Shadow-only (log + audit detail) until
+   *  calibration proves lift — never gates execution. Default OFF. */
+  readonly toxicGapEnabled?: boolean;
+  readonly toxicGapMaxReferenceAgeMs?: number;
+  readonly toxicGapExcessThresholdBps?: number;
+  /**
+   * Paper-only SOL deep-bid research lane (decoded SOL-only bot playbook).
+   * Master switch; config load DIES when enabled outside PAPER_TRADING so a
+   * research profile can never run its lane live. Default false.
+   */
+  readonly solBidResearchEnabled?: boolean;
+  /** Lower-edge price drop from the active bin for the deep flat bid band
+   *  (fraction; default 0.71, bounded 0.05..0.95). */
+  readonly solBidResearchDepthPct?: number;
+  /** Modeled Jupiter exit shortfall on the acquired token-X leg only
+   *  (fraction; default 0.03, bounded 0..0.5). Paper research close cost. */
+  readonly solBidResearchExitSwapCostPct?: number;
+  /** Runner mode (Heart Attack) knobs — launch entries anchored below market
+   *  with shakeout-tolerant stops. OFF by default. */
+  readonly launchRunnerModeEnabled?: boolean;
+  readonly launchRunnerDipPct?: number;
+  readonly launchRunnerDrawdownPct?: number;
+  readonly launchRunnerHalfWidthBins?: number;
+  /** Runner scale-in knobs (Heart Attack step 2). */
+  readonly launchRunnerScaleInEnabled?: boolean;
+  /** Winner scale-in: size UP a runner rising a full step above anchor with
+   *  positive equity (mirror of dip scale-in; shares step/size/max knobs). */
+  readonly launchWinnerScaleInEnabled?: boolean;
+  readonly launchRunnerScaleInStepPct?: number;
+  readonly launchRunnerScaleInSizePct?: number;
+  readonly launchRunnerScaleInMaxSteps?: number;
+  /** Runner chase-up: re-anchor a provably UNFILLED single-sided dip band as
+   *  price rises away (interval-exempt). OFF by default; see
+   *  engine/runner-chase-relist.ts for the fill-proof guards. */
+  readonly runnerChaseUpEnabled?: boolean;
+  readonly runnerChaseUpEveryBins?: number;
+  /** Runner relist-above: after a dip position FILLS and price bounces above
+   *  the range, relist the acquired token above market. PAPER lane only on
+   *  the current adapter (no force-single-sided-Y) — live stays blocked.
+   *  OFF by default. */
+  readonly runnerRelistAboveEnabled?: boolean;
+  /** Wash forensics master switch. */
+  readonly launchWashForensicsEnabled?: boolean;
+  // ─── Profitability analytics + execution-quality gates (v0.8) ─────────────
+  /** Active-bin crowding ENTER gate. OFF by default; ENTER-only by contract. */
+  readonly binCrowdingEnabled?: boolean;
+  /** Block when the visit-weighted pro-rata share is below this (default 0.35). */
+  readonly binCrowdingMinWeightedShare?: number;
+  /** Block when the worst (most contested) in-range bin share is below this
+   *  (default 0.65). */
+  readonly binCrowdingMinWorstBinShare?: number;
+  /** Block when more than this many in-range bins are contested (default 4). */
+  readonly binCrowdingMaxContestedBins?: number;
+  /** Visit-decay scale for the crowding weights, in bins (default 10). */
+  readonly binCrowdingHorizonBins?: number;
+  /** Per-pool dynamic-fee regime (burst damper + fee death). OFF by default. */
+  readonly dynamicFeeRegimeEnabled?: boolean;
+  /** Self-percentile above which a dynamic-fee print is a burst (default 95). */
+  readonly feeBurstPercentile?: number;
+  /** Minimum print history before the burst damper engages (default 8). */
+  readonly feeBurstMinHistory?: number;
+  /** Dynamic-fee ratio below which an observation counts as fee-dead (0.05). */
+  readonly feeDeathRatioFloor?: number;
+  /** Consecutive fee-dead observations required for fee death (default 3). */
+  readonly feeDeathConfirmTicks?: number;
+  /** Pair-level sibling route-share / vampire ENTER guard. OFF by default. */
+  readonly siblingPoolGuardEnabled?: boolean;
+  /** Holder-cluster / thin-LP RugCheck screen after blacklist/freeze. OFF. */
+  readonly holderClusterScreeningEnabled?: boolean;
+  readonly holderClusterMaxTop10Pct?: number;
+  readonly holderClusterMaxInsiderPct?: number;
+  readonly holderClusterMaxSingleOwnerPct?: number;
+  readonly holderClusterMinLpProviders?: number;
+  readonly holderClusterTicketTvlPct?: number;
+  /** Lanes where unknown holder facts block ENTER (default: none). */
+  readonly holderClusterStrictLanes?: ReadonlyArray<string>;
+  /** Dynamic priority-fee estimator (RPC-derived, clamped). OFF by default. */
+  readonly dynamicPriorityFeeEnabled?: boolean;
+  /** Sign-once rebroadcast + authoritative final landing check. OFF by default. */
+  readonly txLandingRebroadcastEnabled?: boolean;
+  /** Runner entries choose an above-market single-sided-X sell ladder. OFF. */
+  readonly runnerSellLadderEnabled?: boolean;
+  /** Empty bins above the active bin before the first ask (default 1). */
+  readonly runnerSellLadderGapBins?: number;
+  /** Half-width of the runner ask band in bins (default 5). */
+  readonly runnerSellLadderHalfWidthBins?: number;
+  readonly deployerBlacklistPath: string;
+  readonly tokenBlacklistPath: string;
+  readonly sqliteDbPath: string;
+  readonly enableSnapshotCapture: boolean;
+  /** Days of pool_snapshots history to keep; older rows are pruned daily. Default 14. */
+  readonly snapshotRetentionDays: number;
+  /** Days of audit decision rows to keep; older rows are pruned daily with the snapshot prune. Default 30; optional like other late additions so standalone fixtures omitting it keep compiling. */
+  readonly auditRetentionDays?: number;
+  /** Days of signal_snapshots rows to keep; older rows are pruned daily in chunks. Default 30. */
+  readonly signalSnapshotRetentionDays?: number;
+  // Auto-update settings
+  readonly autoUpdate: boolean;
+  readonly updateCheckIntervalMs: number;
+  readonly updateChannel: "stable" | "beta" | "dev" | "canary";
+  readonly updateGithubRepo: string;
+  // Force auto-update settings
+  readonly forceUpdateEnabled: boolean;
+  readonly forceUpdateAfterDays: number;
+  readonly githubToken: string;
+  readonly feedbackOptOut: boolean;
+  // Allow paper mode to exit live positions (opt-in escape hatch)
+  readonly paperModeExitLive: boolean;
+  // Meteora DLMM pool-discovery API URL. Override with METEORA_POOLS_URL
+  // env var; falls back to the official DLMM Data API (dlmm.datapi.meteora.ag)
+  // if the env var is unset or empty.
+  readonly meteoraPoolsUrl: string;
+  readonly meteoraDatapiBaseUrl: string;
+  readonly stablecoinMints?: ReadonlySet<string>;
+  readonly depegAbsoluteUsd?: number;
+  readonly depegRelativePct?: number;
+  readonly liquidityDrainPct?: number;
+  readonly liquidityDrainLookbackSnapshots?: number;
+
+  // ─── Freeze screening / IL protection (Wave 17) ───────────────────────────
+  // Optional (not required) so the many standalone test fixtures that omit new
+  // fields keep compiling; loadConfig always sets all four. Absent = safe off.
+  /** Smart freeze screening: pass UNTRUSTED freeze-enabled pools to the
+   *  pipeline (audit reason + warning memory) instead of hard-rejecting.
+   *  Default false (strict reject = today's fail-closed behavior). */
+  readonly freezeSmartScreening?: boolean;
+  /** Master switch for IL-protection gates (ENTER fee/IL floor +
+   *  IL-dominance fast EXIT). Default true. */
+  readonly ilProtectionEnabled?: boolean;
+  /** IL-dominance fast EXIT fires when IL (USD) > cumulative fees claimed ×
+   *  this factor and the position is out of range. Default 2. */
+  readonly ilDominanceExitFactor?: number;
+  /** Minimum IL (USD) before the IL-dominance fast EXIT may fire. Default 5. */
+  readonly ilDominanceMinUsd?: number;
+  /** A position whose real mark falls below this USD value is closed as dust
+   *  (`[dust-cleanup]` EXIT, confidence 1) — it occupies a per-pool slot and
+   *  risk budget but can never pay its way. Default 5; 0 disables the rule. */
+  readonly dustExitUsd?: number;
+
+  // ─── Token-risk overlay (Wave 18) ───────────────────────────────────────────
+  // Optional so standalone test fixtures that omit new fields keep compiling;
+  // loadConfig always sets both. Guard contract: `jupiterTokenRiskEnabled !==
+  // false` (production default true; the test fixture pins false to isolate the
+  // existing ~80 test files). Absent = overlay active.
+  /** Master switch for the Jupiter/Data-API token-risk overlay used by the
+   *  freeze-screening seam and ENTER gating. Default true. */
+  readonly jupiterTokenRiskEnabled?: boolean;
+  /** Minutes a Jupiter token-risk signal is cached before refresh. Default 30. */
+  readonly jupiterTokenRiskCacheTtlMin?: number;
+
+  // ─── GoPlus token security (Wave 20) ─────────────────────────────────────────
+  // Optional so standalone test fixtures keep compiling; loadConfig always sets
+  // all three. GoPlus corroborates the Jupiter overlay with contract-level
+  // Solana token-security detection (honeypot/close/mutable-balance). Fail-open
+  // like Jupiter: unknown/disabled/failed signals never block entry.
+  /** GoPlus app_key. Empty = GoPlus disabled (the overlay skips its consult). */
+  readonly goPlusApiKey?: string;
+  /** GoPlus app_secret, used to SHA1-sign the access-token request. */
+  readonly goPlusApiSecret?: string;
+  /** Master switch for the GoPlus token-security consult. Default true. */
+  readonly goPlusTokenRiskEnabled?: boolean;
+  /** Minutes a GoPlus token-security signal is cached before refresh. Default 30. */
+  readonly goPlusTokenRiskCacheTtlMin?: number;
+
+  /** Master switch for the GeckoTerminal secondary pool-stats source (tried when
+   *  the Meteora Data API is down). Default true; absent = gecko active. The
+   *  test fixture pins false (like jupiterTokenRiskEnabled) so the existing
+   *  program tests never touch the network and stay byte-identical. */
+  readonly geckoTerminalEnabled?: boolean;
+
+  /** Master switch for the DexScreener parallel pool-stats source (tried when
+   *  both the Data API and GeckoTerminal are unavailable). Default true; absent
+   *  = active. Same trust posture as gecko (measured volume/TVL, modeled fees,
+   *  no safety signals). */
+  readonly dexscreenerEnabled?: boolean;
+  /** Keyless DefiLlama coin-price/metadata fallback. Defaults to true. */
+  readonly defillamaEnabled?: boolean;
+
+  // ─── Direct-process.env knobs, now layered through loadConfig ─────────────
+  // These were historically read straight from process.env inside leaf
+  // services (adapter Jupiter/CoinGecko keys, embeddings backend, Prism
+  // cloud URL/credentials, the sqlite-vec extension path, and the
+  // secondary-price-source base URLs). loadConfig now resolves them through
+  // the same env > .env > config.yaml > defaults chain (NOT DB-settable:
+  // credentials and traffic-redirecting URLs stay out of DB_CONFIG_KEYS).
+  // Empty string = the owning service's built-in default (its resolvers
+  // already treat "" that way). Optional for fixture compatibility.
+  /** Jupiter swap API key (loadConfig-layered). Empty = keyless tier. */
+  readonly jupiterApiKey?: string;
+  /** CoinGecko API key for the adapter price fallback. Empty = keyless. */
+  readonly coingeckoApiKey?: string;
+  /** Prism cloud API base URL (alerts/feedback). Empty = service default. */
+  readonly prismApiUrl?: string;
+  /** Credentials file path override. Empty = ~/.config/prism/credentials.json. */
+  readonly prismCredentialsFile?: string;
+  /** sqlite-vec extension path override (PRISM_VEC0_PATH). */
+  readonly prismVec0Path?: string;
+  /** GeckoTerminal API base URL override. Empty = service default. */
+  readonly geckoTerminalApiUrl?: string;
+  /** Raydium API v3 base URL override (read-only market data). Empty = default. */
+  readonly raydiumApiUrl?: string;
+  /** DexScreener pool API base URL override. Empty = service default. */
+  readonly dexscreenerApiUrl?: string;
+  /** DexScreener token-prices API base URL override. Empty = default. */
+  readonly dexscreenerTokenApiUrl?: string;
+  /** DefiLlama coins API base URL override. Empty = service default. */
+  readonly defillamaCoinsApiUrl?: string;
+  /** RugCheck API base URL override. Empty = service default. */
+  readonly rugcheckApiUrl?: string;
+
+  // ─── Pyth Hermes price feeds ─────────────────────────────────────────────────
+  // Optional so standalone test fixtures that omit new fields keep compiling;
+  // loadConfig always sets all four. SERVICE-ONLY: the poller layer is
+  // available but NO decision code consumes it yet (consumer wiring is a
+  // deliberate follow-up). Guard contract: `pythEnabled !== false` (absent
+  // field = active for hand-built fixtures; loadConfig defaults false).
+  /** Master switch for the Pyth Hermes price poller. Default false (loadConfig). */
+  readonly pythEnabled?: boolean;
+  /** Optional Hermes API key (Authorization: Bearer). Empty = public access,
+   *  which Pyth ends shortly after 2026-07-31; a key is required after that. */
+  readonly pythApiKey?: string;
+  /** Max age of a Hermes publish_time before the price is treated as stale
+   *  (→ null). Default 60000, min 5000. */
+  readonly pythMaxStalenessMs?: number;
+  /** Hermes base URL. Default https://hermes.pyth.network. */
+  readonly pythBaseUrl?: string;
+
+  // ─── System One shadow judgments (Clef-2 decision model) ─────────────
+  // Optional so standalone test fixtures that omit new fields keep compiling;
+  // loadConfig always sets all. SHADOW-ONLY: the consult runs alongside the
+  // deterministic gates and only logs SystemOne-vs-heuristic deltas — it never
+  // drives ENTER/EXIT. Guard contract: `systemOneEnabled === true` (default
+  // false; absent = disabled) AND Cloudflare account id + token, else skipped.
+  // The model's cadence is decoupled from the scan loop by the verdict cache
+  // TTL (`systemOneCacheTtlMs`): engine cycles do not multiply model calls.
+  // Paper-only soft gate (SYSTEMONE_STRESS_HALVE_*): when enabled, a
+  // normal-lane ENTER whose stress >= threshold halves its size — never
+  // vetoes, never touches runner/launch lanes, fail-open on !ok.
+  /** Master switch for the System One shadow consult. Default false. */
+  readonly systemOneEnabled?: boolean;
+  /** System One provider protocol: cloudflare-workers-ai | gemini-decisions | systemone-compat. */
+  readonly systemOneProvider?: string;
+  /** System One model id (default depends on provider). */
+  readonly systemOneModel?: string;
+  /** Optional provider endpoint override (OpenRouter/Ollama/TypeSafe/Gemini base or full URL). */
+  readonly systemOneBaseUrl?: string;
+  /** Generic System One API key (OpenRouter/TypeSafe/compat; Gemini falls back to GEMINI_API_KEY). */
+  readonly systemOneApiKey?: string;
+  /** Gemini API key for the gemini-decisions provider. */
+  readonly geminiApiKey?: string;
+  /** Cloudflare account id for the Workers AI REST endpoint. Empty = skipped. */
+  readonly cloudflareAccountId?: string;
+  /** Cloudflare API token (Workers AI Read/Edit). Empty = skipped. */
+  readonly cloudflareApiToken?: string;
+  /** Per-attempt timeout (ms). Default 10000. */
+  readonly systemOneTimeoutMs?: number;
+  /** Verdict cache TTL (ms) — the model's effective refresh cadence. Default 45 min. */
+  readonly systemOneCacheTtlMs?: number;
+  /** Paper-only soft gate: halve normal ENTER size on stress. Default false. */
+  readonly systemOneStressHalveEnabled?: boolean;
+  /** Stress threshold for the halve. Default 0.35 (A-tune→B-validate). */
+  readonly systemOneStressHalveThreshold?: number;
+  /** Lazy models.dev capability overlay. Default true; only fetched when enabled. */
+  readonly systemOneModelsDevEnabled?: boolean;
+  /** Operator override for max questions per provider call (0 = model profile cap). */
+  readonly systemOneMaxQuestionsPerCall?: number;
+  /** Operator override for context window token budget (0 = model profile cap). */
+  readonly systemOneMaxContextTokens?: number;
+  /** Rolling hourly call cap (default 120). */
+  readonly systemOneMaxCallsPerHour?: number;
+  /** Daily USD spend cap (default 5; 0 = unlimited). */
+  readonly systemOneDailyBudgetUsd?: number;
+}

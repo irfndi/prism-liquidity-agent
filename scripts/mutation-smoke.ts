@@ -102,7 +102,7 @@ const MUTANTS: ReadonlyArray<Mutant> = [
   },
   {
     name: "settlement actualization: residual identity adds realized instead of subtracting",
-    file: "engine/autonomous-runtime.ts",
+    file: "engine/autonomous/settlement-actualization.ts",
     search:
       "input.withdrawnNetUsd +\n    input.priorFeesUsd +\n    input.rewardsUsd -\n    input.depositedUsd -\n    input.actualRealizedUsd",
     replace:
@@ -111,7 +111,7 @@ const MUTANTS: ReadonlyArray<Mutant> = [
   },
   {
     name: "settlement proceeds: v39 direct-leg total ignored (falls back to v35 SOL-only)",
-    file: "engine/autonomous-runtime.ts",
+    file: "engine/autonomous/settlement-actualization.ts",
     search: "const directLegUsd = position.settlementDirectLegProceedsUsd;",
     replace: "const directLegUsd = null;",
     tests: ["bench/program-autonomous-token.test.ts"],
@@ -139,21 +139,21 @@ const MUTANTS: ReadonlyArray<Mutant> = [
   },
   {
     name: "safety pause: EXIT blocked alongside new-capital actions",
-    file: "engine/autonomous-runtime.ts",
+    file: "engine/autonomous/safety-pauses.ts",
     search: 'return action === "EXIT" || action === "HOLD";',
     replace: 'return action === "HOLD";',
     tests: ["bench/program-autonomous-token.test.ts"],
   },
   {
     name: "safety pause: shadow mode starts blocking decisions",
-    file: "engine/autonomous-runtime.ts",
+    file: "engine/autonomous/safety-pauses.ts",
     search: 'if (autonomousMode === "shadow") return null;',
     replace: 'if (autonomousMode === "shadow" && false) return null;',
     tests: ["bench/program-autonomous-token.test.ts"],
   },
   {
     name: "settlement both-legs-or-NULL: $0-output positive-intent leg accepted",
-    file: "engine/autonomous-runtime.ts",
+    file: "engine/autonomous/settlement-actualization.ts",
     search: "(!jobHasPositiveIntent(job) || job.outputUsd > 0)",
     replace: "(!jobHasPositiveIntent(job) || job.outputUsd >= 0)",
     tests: [
@@ -163,7 +163,7 @@ const MUTANTS: ReadonlyArray<Mutant> = [
   },
   {
     name: "settlement both-legs-or-NULL: unpriced direct leg treated as priced",
-    file: "engine/autonomous-runtime.ts",
+    file: "engine/autonomous/settlement-actualization.ts",
     search: "const directPriced = directProceedsUsd !== null;",
     replace: "const directPriced = true;",
     tests: ["bench/program-autonomous-token.test.ts"],

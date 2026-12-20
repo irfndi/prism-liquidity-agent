@@ -1,0 +1,686 @@
+import { Config, Effect } from "effect";
+import { ENTRY_SIZE_CAP_USD, ENTRY_SIZE_FLOOR_USD } from "../../entry-sizing.js";
+import { createLogger } from "../../logger.js";
+import type { EntryStrategyType } from "../../types.js";
+import {
+  FEE_DESTINATION_VALUES,
+  parseEntryStrategyTypeOrUndefined,
+  resolveFeeDensityCooldownMinMs,
+  type FeeDestination,
+} from "../parse.js";
+import type { ConfigLoadHelpers } from "../load-helpers.js";
+
+const logger = createLogger("ConfigService");
+
+export function loadStrategySection(
+  helpers: ConfigLoadHelpers,
+  paperTrading: boolean,
+  strictReload: boolean,
+) {
+  const {
+    validatedNumber,
+    validatedBoolean,
+    validatedEnum,
+    loadAgentProposalMode,
+    parsePublicKeyList,
+    assertSupportRangePaperOnly,
+    assertHedgeShadowPaperOnly,
+    resolveSupportRangeExtendedLowerPct,
+    warnOrRejectConfigValue,
+  } = helpers;
+  return Effect.gen(function* () {
+    // ─── F1: Gas-aware rebalancing ──────────────────────────────────────────────
+    // Measured: an atomic DLMM rebalance is 1-3 base-fee txs (5,000 lamports
+    // each, no priority-fee instruction anywhere in the adapter) — ~0.000015 SOL.
+    // 0.00003 leaves 2x headroom. The old 0.01 default (~$1.50 phantom gas)
+    // gated compounding/rebalancing behind ~$2 of fees that never clear at
+    // realistic sizes, so FEE_DESTINATION=compound was a no-op in practice.
+    const rebalanceGasCostSol = yield* validatedNumber("REBALANCE_GAS_COST_SOL", 0, 0.00003);
+    // Hard-capped priority fees: default OFF/inert (0 micro-lamports adds no
+    // instruction). MAX_PRIORITY_FEE_LAMPORTS is the per-tx safety ceiling
+    // (100000 lamports = 0.0001 SOL); exits may use their own price.
+    const priorityFeeMicroLamports = yield* validatedNumber(
+      "PRIORITY_FEE_MICRO_LAMPORTS",
+      0,
+      0,
+      10_000_000,
+    );
+    const exitPriorityFeeMicroLamports = yield* validatedNumber(
+      "EXIT_PRIORITY_FEE_MICRO_LAMPORTS",
+      0,
+      0,
+      10_000_000,
+    );
+    const maxPriorityFeeLamports = yield* validatedNumber(
+      "MAX_PRIORITY_FEE_LAMPORTS",
+      0,
+      100_000,
+      1_000_000_000,
+    );
+    const jitoDontFrontEnabled = yield* validatedBoolean("JITO_DONTFRONT_ENABLED", false);
+    const solPriceUsd = yield* validatedNumber("SOL_PRICE_USD", 0, 150, 10_000);
+    const gasAwareMinDaysOfFeesPaidAhead = yield* validatedNumber(
+      "GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD",
+      0,
+      3,
+    );
+
+    // ─── F2: Volatility-adjusted range sizing ───────────────────────────────────
+    const volatilityExitStddev = yield* validatedNumber("VOLATILITY_EXIT_STDDEV", 0, 5);
+    const volatilityLookbackSnapshots = yield* validatedNumber(
+      "VOLATILITY_LOOKBACK_SNAPSHOTS",
+      3,
+      12,
+    );
+    const volatilityWideHalfWidthBins = yield* validatedNumber(
+      "VOLATILITY_WIDE_HALF_WIDTH_BINS",
+      5,
+      50,
+    );
+
+    // ─── Wave 9: Volatility-adaptive range width ──────────────────────────────
+    // 0 = unset → binStep-tiered baseline (25/20/15); >0 = static base that
+    // adaptation scales. Bounded at use by the MAX_REBALANCE_RANGE_BINS cap.
+    const entryRangeHalfWidthBins = Math.floor(
+      yield* validatedNumber("ENTRY_RANGE_HALF_WIDTH_BINS", 0, 0, 200),
+    );
+    const volatilityAdaptiveRanges = yield* validatedBoolean("VOLATILITY_ADAPTIVE_RANGES", true);
+    // Profitability floor for fine-binStep pools: the resolved range half-width is
+    // never narrower than the bins needed to span this percent of price each side
+    // (see strategy-service.ts halfWidthForPriceCoveragePct). The binStep-tier
+    // baseline (25/20/15) caps fine-bin pools (SOL/USDC binStep 4) at ~±1-2%
+    // price coverage, which cannot hold a 40%+ swing — the pool bleeds unbounded
+    // IL (the honest backtest measured SOL/USDC at −$1158 net on a fixed 25-bin
+    // range, IL ~$1157). A 5% price-coverage floor lifts those pools to a range
+    // that actually holds the price path: the measured IL collapses to ~$40 and
+    // the pool turns positive even under a concentration-aware fee model that
+    // dilutes a wide position's active-bin fee share by refWidth÷effectiveWidth
+    // (+$122 with dilution vs +$567 with the optimistic width-independent model).
+    // It leaves coarse pools untouched (their 25-bin baseline already spans 5-13%),
+    // is bounded by the MAX_REBALANCE_RANGE_BINS half-cap, and clamps to [0,50].
+    // 0 disables the floor (pre-Wave flat bin-count behavior).
+    const minRangeHalfWidthPct = yield* validatedNumber("MIN_RANGE_HALF_WIDTH_PCT", 0, 5, 50);
+
+    // ─── Opt-in support-anchored asymmetric range (paper-first A/B) ───────────
+    const supportRangeEnabled = yield* validatedBoolean("SUPPORT_RANGE_ENABLED", false);
+    const supportRangeDefaultLowerPct = yield* validatedNumber(
+      "SUPPORT_RANGE_DEFAULT_LOWER_PCT",
+      0.05,
+      0.5,
+      0.95,
+    );
+    const supportRangeExtendedLowerPctRaw = yield* validatedNumber(
+      "SUPPORT_RANGE_EXTENDED_LOWER_PCT",
+      0.05,
+      0.7,
+      0.95,
+    );
+    // Fail-closed band: the widened band can never be narrower than the default.
+    const supportRangeExtendedLowerPct = resolveSupportRangeExtendedLowerPct(
+      supportRangeExtendedLowerPctRaw,
+      supportRangeDefaultLowerPct,
+    );
+    const supportRangeUpperPct = yield* validatedNumber("SUPPORT_RANGE_UPPER_PCT", 0, 0.05, 0.5);
+    const supportRangeAthExtremeProximity = yield* validatedNumber(
+      "SUPPORT_RANGE_ATH_EXTREME_PROXIMITY",
+      0.5,
+      0.95,
+      1,
+    );
+    const supportRangeInvalidationStopPct = yield* validatedNumber(
+      "SUPPORT_RANGE_INVALIDATION_STOP_PCT",
+      0,
+      0.08,
+      0.5,
+    );
+    const supportRangeMaxHoldMs = yield* validatedNumber(
+      "SUPPORT_RANGE_MAX_HOLD_MS",
+      0,
+      0,
+      30 * 24 * 60 * 60 * 1000,
+    );
+    yield* assertSupportRangePaperOnly(supportRangeEnabled, paperTrading);
+
+    // ─── Paper-only Shadow Hedge & Net-After-Hedge Attribution ────────────────
+    // Money-neutral simulation overlay (shadow attribution only): defaults OFF,
+    // explicit mint allowlist (empty = nothing hedgeable), conservative -10%
+    // APR funding drag unless measured. Config load refuses live enablement.
+    const hedgeShadowEnabled = yield* validatedBoolean("HEDGE_SHADOW_ENABLED", false);
+    const hedgeShadowRatio = yield* validatedNumber("HEDGE_SHADOW_RATIO", 0, 1.0, 1);
+    const hedgeShadowRebalanceBandPct = yield* validatedNumber(
+      "HEDGE_SHADOW_REBALANCE_BAND_PCT",
+      0.001,
+      0.1,
+      1,
+    );
+    const hedgeShadowFundingAprPct = yield* validatedNumber(
+      "HEDGE_SHADOW_FUNDING_APR_PCT",
+      -1000,
+      -10,
+      1000,
+    );
+    const hedgeShadowFeeBps = yield* validatedNumber("HEDGE_SHADOW_FEE_BPS", 0, 4, 1000);
+    const hedgeShadowSlippageBps = yield* validatedNumber("HEDGE_SHADOW_SLIPPAGE_BPS", 0, 5, 1000);
+    const hedgeShadowMinNotionalUsd = yield* validatedNumber("HEDGE_SHADOW_MIN_NOTIONAL_USD", 0, 5);
+    const hedgeShadowAllowlistMintsRaw = yield* Config.String("HEDGE_SHADOW_ALLOWLIST_MINTS").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const hedgeShadowAllowlistMints = new Set(
+      yield* parsePublicKeyList(hedgeShadowAllowlistMintsRaw, "HEDGE_SHADOW_ALLOWLIST_MINTS"),
+    );
+    yield* assertHedgeShadowPaperOnly(hedgeShadowEnabled, paperTrading);
+
+    // ─── F3: Fee compounding / auto-reinvest ─────────────────────────────────────
+    const autoCompoundFees = yield* validatedBoolean("AUTO_COMPOUND_FEES", false);
+    const minCompoundFeesUsd = yield* validatedNumber("MIN_COMPOUND_FEES_USD", 0, 0.5);
+    const compoundGasBufferUsd = yield* validatedNumber("COMPOUND_GAS_BUFFER_USD", 0, 0.05);
+    // Uniform warn+fallback (validatedEnum): an unknown destination falls
+    // back to "compound" with a ConfigWarning instead of dying at startup —
+    // consistent with every other enum knob in this loader.
+    const feeDestination: FeeDestination = yield* validatedEnum(
+      "FEE_DESTINATION",
+      FEE_DESTINATION_VALUES,
+      "compound",
+    );
+
+    // ─── F4: OOR recovery prediction ─────────────────────────────────────────────
+    const oorRecoveryLookbackCycles = yield* validatedNumber("OOR_RECOVERY_LOOKBACK_CYCLES", 3, 10);
+    const oorRecoveryHoldThreshold = yield* validatedNumber("OOR_RECOVERY_HOLD_THRESHOLD", 0, 0.6);
+    const oorRecoveryForceRebalanceThreshold = yield* validatedNumber(
+      "OOR_RECOVERY_FORCE_REBALANCE_THRESHOLD",
+      0,
+      0.2,
+    );
+
+    // ─── F5: Multi-pool allocation ──────────────────────────────────────────────
+    const maxPerPoolAllocationPct = yield* validatedNumber(
+      "MAX_PER_POOL_ALLOCATION_PCT",
+      0,
+      0.4,
+      1.0,
+    );
+    const maxOpenPositions = yield* validatedNumber("MAX_OPEN_POSITIONS", 1, 3);
+    // Normal-lane sub-cap (AX-I): 0 = unlimited (global cap only). Launch /
+    // fallen-angel / hot-window lanes keep their own sub-caps regardless.
+    const normalLaneMaxOpenPositions = yield* validatedNumber(
+      "NORMAL_LANE_MAX_OPEN_POSITIONS",
+      0,
+      0,
+      10_000,
+    );
+    const maxPositionsPerPool = yield* validatedNumber("MAX_POSITIONS_PER_POOL", 1, 2);
+    // Hard USD ceiling per conservative entry (the sizing formula's cap term).
+    // Raisable for high-frequency rotation profiles where the default $500
+    // constant would cap deployed capital per position.
+    const maxEntrySizeUsd = yield* validatedNumber(
+      "MAX_ENTRY_SIZE_USD",
+      ENTRY_SIZE_FLOOR_USD,
+      ENTRY_SIZE_CAP_USD,
+    );
+    const entrySizeFloorUsd = yield* validatedNumber(
+      "ENTRY_SIZE_FLOOR_USD",
+      0,
+      ENTRY_SIZE_FLOOR_USD,
+      50,
+    );
+    const entrySizeWalletFraction = yield* validatedNumber(
+      "ENTRY_SIZE_WALLET_FRACTION",
+      0.01,
+      0.5,
+      1,
+    );
+    const entrySizeTvlFraction = yield* validatedNumber(
+      "ENTRY_SIZE_TVL_FRACTION",
+      0.0001,
+      0.005,
+      0.1,
+    );
+    // AX-X min ticket: 0 = disabled (preserves legacy behavior exactly).
+    const minEntrySizeUsd = yield* validatedNumber("MIN_ENTRY_SIZE_USD", 0, 0, 100_000);
+    // Dynamic ticket bounds: fractions of current equity; 0 = off (static
+    // MIN_ENTRY_SIZE_USD / MAX_ENTRY_SIZE_USD behavior unchanged).
+    const minEntrySizePct = yield* validatedNumber("MIN_ENTRY_SIZE_PCT", 0, 0, 1);
+    const maxEntrySizePct = yield* validatedNumber("MAX_ENTRY_SIZE_PCT", 0, 0, 1);
+    const entrySizingMode = yield* validatedEnum(
+      "ENTRY_SIZING_MODE",
+      ["slot-aware", "wallet-fraction"] as const,
+      "wallet-fraction",
+    );
+    // AX-X exit-impact probe (hot-window/runner lanes; normal lane opt-in):
+    // quote-only, fail-open.
+    const exitImpactEnabled = yield* validatedBoolean("EXIT_IMPACT_ENABLED", true);
+    const exitImpactNormalLaneEnabled = yield* validatedBoolean(
+      "EXIT_IMPACT_NORMAL_LANE_ENABLED",
+      false,
+    );
+    const exitImpactMaxPct = yield* validatedNumber("EXIT_IMPACT_MAX_PCT", 0, 0.05, 1);
+    const solMinEntryLamports = yield* validatedNumber(
+      "SOL_MIN_ENTRY_LAMPORTS",
+      0,
+      180_000_000,
+      1_000_000_000,
+    );
+    const solGasReserveLamports = yield* validatedNumber(
+      "SOL_GAS_RESERVE_LAMPORTS",
+      0,
+      20_000_000,
+      1_000_000_000,
+    );
+    const solWrapBufferLamports = yield* validatedNumber(
+      "SOL_WRAP_BUFFER_LAMPORTS",
+      0,
+      50_000_000,
+      1_000_000_000,
+    );
+    const expectedProfitMinNetUsd = yield* validatedNumber("EXPECTED_PROFIT_MIN_NET_USD", -5, 0, 0);
+    // Clamped to [0, 30d]: unbounded values silently disable the gate
+    // (expected → +inf) or, near 0, block every measured ENTER. 0 = legacy proxy.
+    const expectedProfitHoldingMs = yield* validatedNumber(
+      "EXPECTED_PROFIT_HOLDING_MS",
+      0,
+      0,
+      30 * 24 * 60 * 60 * 1000,
+    );
+    const expectedProfitColdStartInRangePct = yield* validatedNumber(
+      "EXPECTED_PROFIT_COLD_START_IN_RANGE_PCT",
+      0,
+      0.65,
+      0.99,
+    );
+
+    // ─── Idle-capital auto-redeploy (opt-in) ─────────────────────────────────
+    const idleRedeployEnabled = yield* validatedBoolean("IDLE_REDEPLOY_ENABLED", false);
+    const idleRedeployThresholdUsd = yield* validatedNumber("IDLE_REDEPLOY_THRESHOLD_USD", 0, 500);
+    const idleRedeployMaxSizeUsd = yield* validatedNumber("IDLE_REDEPLOY_MAX_SIZE_USD", 0, 2000);
+
+    // ─── Rolling realized-PnL loss halt ─────────────────────────────────────────
+    const realizedPnLHaltEnabled = yield* validatedBoolean("REALIZED_PNL_HALT_ENABLED", false);
+    const realizedPnLHaltWindow = yield* validatedNumber("REALIZED_PNL_HALT_WINDOW", 1, 100);
+    const realizedPnLHaltThresholdUsd = yield* validatedNumber(
+      "REALIZED_PNL_HALT_THRESHOLD_USD",
+      -Number.MAX_SAFE_INTEGER,
+      -20,
+    );
+    // SOL denomination switch (AX-R): 0 = disabled (USD halt). Only a negative
+    // value activates the SOL-denominated window sum.
+    const realizedPnLHaltThresholdSol = yield* validatedNumber(
+      "REALIZED_PNL_HALT_SOL_THRESHOLD",
+      -Number.MAX_SAFE_INTEGER,
+      0,
+    );
+
+    // ─── Pool-local realized-PnL kill switch ─────────────────────────────────
+    const poolPnlKillSwitchEnabled = yield* validatedBoolean("POOL_PNL_KILL_SWITCH_ENABLED", false);
+    const poolPnlKillSwitchMinClosedPositions = yield* validatedNumber(
+      "POOL_PNL_KILL_SWITCH_MIN_CLOSED_POSITIONS",
+      1,
+      10,
+    );
+    const poolPnlKillSwitchThresholdUsd = yield* validatedNumber(
+      "POOL_PNL_KILL_SWITCH_THRESHOLD_USD",
+      -Number.MAX_SAFE_INTEGER,
+      -15,
+      0,
+    );
+    const poolPnlKillSwitchCooldownMs = yield* validatedNumber(
+      "POOL_PNL_KILL_SWITCH_COOLDOWN_MS",
+      1,
+      48 * 60 * 60 * 1000,
+      30 * 24 * 60 * 60 * 1000,
+    );
+    // AX-X consecutive-loss breaker: 0 = off. Its cooldown defaults to the
+    // resolved trailing-sum cooldown above so one knob governs both trips
+    // unless the operator overrides it.
+    const poolPnlKillSwitchMaxConsecLosses = yield* validatedNumber(
+      "POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES",
+      0,
+      0,
+      100,
+    );
+    const poolPnlKillSwitchConsecCooldownMs = yield* validatedNumber(
+      "POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS",
+      1,
+      poolPnlKillSwitchCooldownMs,
+      30 * 24 * 60 * 60 * 1000,
+    );
+
+    // ─── F6: Paper-trading validation period ────────────────────────────────────
+    const paperValidationMinDays = yield* validatedNumber("PAPER_VALIDATION_MIN_DAYS", 0, 7);
+    const paperValidationEnforce = yield* validatedBoolean("PAPER_VALIDATION_ENFORCE", false);
+
+    // ─── F7: Pool cooldown after failed exits ───────────────────────────────────
+    const oorCooldownMs = yield* validatedNumber("OOR_COOLDOWN_MS", 0, 4 * 60 * 60 * 1000);
+    const repeatOorCooldownMs = yield* validatedNumber(
+      "REPEAT_OOR_COOLDOWN_MS",
+      0,
+      12 * 60 * 60 * 1000,
+    );
+    const maxOorCooldownExits = yield* validatedNumber("MAX_OOR_COOLDOWN_EXITS", 1, 3);
+
+    // Same-pool re-entry churn throttle — arms a cooldown on every exit.
+    const minReentryCooldownMs = yield* validatedNumber(
+      "MIN_REENTRY_COOLDOWN_MS",
+      0,
+      2 * 60 * 60 * 1000,
+    );
+
+    // ─── Fee-density-driven low-yield exit cooldowns ────────────────────────────
+    const feeDensityCooldowns = yield* validatedBoolean("FEE_DENSITY_COOLDOWNS", true);
+    const DEFAULT_FEE_DENSITY_COOLDOWN_MIN_MS = 60 * 60 * 1000;
+    const feeDensityCooldownMinMsRaw = yield* validatedNumber(
+      "FEE_DENSITY_COOLDOWN_MIN_MS",
+      0,
+      DEFAULT_FEE_DENSITY_COOLDOWN_MIN_MS,
+    );
+    // The floor must sit strictly below the static duration. An inverted
+    // relationship (min >= static) would swap the settings' meanings —
+    // high-density exits getting the static duration and thin pools the larger
+    // "minimum" — so clamp the floor just under the static value (same warn
+    // channel as validatedNumber / the band guard below). OOR_COOLDOWN_MS
+    // itself is left untouched; when the static duration is 0 the floor is
+    // pinned at 0 (cooldown.ts's guard then returns the static duration for
+    // every density in that degenerate case).
+    const feeDensityCooldownMinMs = resolveFeeDensityCooldownMinMs(
+      feeDensityCooldownMinMsRaw,
+      oorCooldownMs,
+    );
+    const DEFAULT_FEE_DENSITY_HIGH_PCT = 0.005;
+    const DEFAULT_FEE_DENSITY_LOW_PCT = 0.0005;
+    const feeDensityHighPctRaw = yield* validatedNumber(
+      "FEE_DENSITY_HIGH_PCT",
+      0,
+      DEFAULT_FEE_DENSITY_HIGH_PCT,
+    );
+    const feeDensityLowPctRaw = yield* validatedNumber(
+      "FEE_DENSITY_LOW_PCT",
+      0,
+      DEFAULT_FEE_DENSITY_LOW_PCT,
+    );
+    // An inverted (or collapsed) band breaks the interpolation; fall back to
+    // defaults for BOTH so the pair stays sane (same warn channel as
+    // validatedNumber). This also catches high == 0, since low >= 0.
+    const feeDensityBandInverted = feeDensityLowPctRaw >= feeDensityHighPctRaw;
+    if (feeDensityBandInverted) {
+      warnOrRejectConfigValue(
+        strictReload,
+        "FEE_DENSITY_HIGH_PCT",
+        String(feeDensityHighPctRaw),
+        String(DEFAULT_FEE_DENSITY_HIGH_PCT),
+      );
+      warnOrRejectConfigValue(
+        strictReload,
+        "FEE_DENSITY_LOW_PCT",
+        String(feeDensityLowPctRaw),
+        String(DEFAULT_FEE_DENSITY_LOW_PCT),
+      );
+      logger.warn(
+        "FEE_DENSITY_LOW_PCT must be below FEE_DENSITY_HIGH_PCT; using defaults for both",
+        {
+          feeDensityHighPct: feeDensityHighPctRaw,
+          feeDensityLowPct: feeDensityLowPctRaw,
+          fallback: {
+            feeDensityHighPct: DEFAULT_FEE_DENSITY_HIGH_PCT,
+            feeDensityLowPct: DEFAULT_FEE_DENSITY_LOW_PCT,
+          },
+        },
+      );
+    }
+    const feeDensityHighPct = feeDensityBandInverted
+      ? DEFAULT_FEE_DENSITY_HIGH_PCT
+      : feeDensityHighPctRaw;
+    const feeDensityLowPct = feeDensityBandInverted
+      ? DEFAULT_FEE_DENSITY_LOW_PCT
+      : feeDensityLowPctRaw;
+
+    // ─── External harness proposals (CLI/MCP queue) ──────────────────────
+    const agentHttpPort = yield* validatedNumber("AGENT_HTTP_PORT", 0, 0, 65_535);
+    const agentProposalMode = yield* loadAgentProposalMode();
+    const agentProposalMaxQueueSize = yield* validatedNumber(
+      "AGENT_PROPOSAL_MAX_QUEUE_SIZE",
+      1,
+      50,
+      1000,
+    );
+    const agentProposalStaleMs = yield* validatedNumber(
+      "AGENT_PROPOSAL_STALE_MS",
+      10_000,
+      1_800_000,
+      1_800_000,
+    );
+    const agentProposalMaxPositionSizePct = yield* validatedNumber(
+      "AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT",
+      0,
+      0.4,
+      1.0,
+    );
+    const agentProposalMinConfidence = yield* validatedNumber(
+      "AGENT_PROPOSAL_MIN_CONFIDENCE",
+      0,
+      0.65,
+      1.0,
+    );
+
+    // ─── Threshold evolution ─────────────────────────────────────────────
+    const evolutionInterval = yield* validatedNumber("EVOLUTION_INTERVAL", 1, 5, 100);
+    const evolutionMaxChangePct = yield* validatedNumber(
+      "EVOLUTION_MAX_CHANGE_PCT",
+      0.01,
+      0.2,
+      1.0,
+    );
+
+    const signalWeightWindowDays = yield* validatedNumber("SIGNAL_WEIGHT_WINDOW_DAYS", 7, 60);
+    const signalWeightMinOutcomes = yield* validatedNumber("SIGNAL_WEIGHT_MIN_OUTCOMES", 3, 10);
+    const signalWeightBoostFactor = yield* validatedNumber(
+      "SIGNAL_WEIGHT_BOOST_FACTOR",
+      1.0,
+      1.05,
+      2.0,
+    );
+    const signalWeightDecayFactor = yield* validatedNumber(
+      "SIGNAL_WEIGHT_DECAY_FACTOR",
+      0.5,
+      0.95,
+      1.0,
+    );
+    const signalWeightFloor = yield* validatedNumber("SIGNAL_WEIGHT_FLOOR", 0.1, 0.3, 1.0);
+    const signalWeightCeiling = yield* validatedNumber("SIGNAL_WEIGHT_CEILING", 1.0, 2.5, 5.0);
+    const weightedEntryScoreThreshold = yield* validatedNumber(
+      "WEIGHTED_ENTRY_SCORE_THRESHOLD",
+      0.1,
+      1.8,
+    );
+    const autoSwapEntry = yield* validatedBoolean("AUTO_SWAP_ENTRY", false);
+    const validEntryStrategyTypes = ["spot", "curve", "bidask", "auto"] as const;
+    const entryStrategyType: EntryStrategyType = yield* validatedEnum(
+      "ENTRY_STRATEGY_TYPE",
+      validEntryStrategyTypes,
+      "spot",
+    );
+    const launchEntryStrategyTypeRaw = yield* Config.String("LAUNCH_ENTRY_STRATEGY_TYPE").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const launchEntryStrategyType = parseEntryStrategyTypeOrUndefined(
+      launchEntryStrategyTypeRaw,
+      validEntryStrategyTypes,
+    );
+
+    // ─── Proactive Telegram alerts (Wave 5) ───────────────────────────────────
+    const alertsEnabled = yield* validatedBoolean("ALERTS_ENABLED", true);
+    // ─── LM farm reward claims (Wave 8) ───────────────────────────────────────
+    const farmRewardsEnabled = yield* validatedBoolean("FARM_REWARDS_ENABLED", true);
+    const ataRentReclaimEnabled = yield* validatedBoolean("ATA_RENT_RECLAIM_ENABLED", true);
+    const reconcileAdoptExternalPositions = yield* validatedBoolean(
+      "RECONCILE_ADOPT_EXTERNAL_POSITIONS",
+      true,
+    );
+    const txHistoryReconcileEnabled = yield* validatedBoolean(
+      "TX_HISTORY_RECONCILE_ENABLED",
+      false,
+    );
+    const txHistoryLookbackDays = yield* validatedNumber("TX_HISTORY_LOOKBACK_DAYS", 1, 30, 365);
+    const txHistoryIntervalMs = yield* validatedNumber(
+      "TX_HISTORY_INTERVAL_MS",
+      60_000,
+      3_600_000,
+      86_400_000,
+    );
+    const txHistoryMaxSigsPerSweep = yield* validatedNumber(
+      "TX_HISTORY_MAX_SIGS_PER_SWEEP",
+      100,
+      5000,
+      50_000,
+    );
+    const txHistoryRpcMinIntervalMs = yield* validatedNumber(
+      "TX_HISTORY_RPC_MIN_INTERVAL_MS",
+      0,
+      250,
+      10_000,
+    );
+    const copySignalsEnabled = yield* validatedBoolean("COPY_SIGNALS_ENABLED", false);
+    const copySignalsEndpoint = yield* Config.String("COPY_SIGNALS_ENDPOINT").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const copySignalsToken = yield* Config.String("COPY_SIGNALS_TOKEN").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const copySignalWalletsRaw = yield* Config.String("COPY_SIGNAL_WALLETS").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    // Same fail-closed contract as WATCHLIST_POOLS: a garbage wallet entry
+    // dies at startup with a per-entry message instead of feeding the copy
+    // signal allowlist unvalidated.
+    const copySignalWallets = yield* parsePublicKeyList(
+      copySignalWalletsRaw,
+      "COPY_SIGNAL_WALLETS",
+    );
+    const copySignalsStaleMs = yield* validatedNumber(
+      "COPY_SIGNALS_STALE_MS",
+      60_000,
+      900_000,
+      86_400_000,
+    );
+    const copySignalsMaxBoost = yield* validatedNumber("COPY_SIGNALS_MAX_BOOST", 0, 0.05, 0.05);
+    const alertCooldownMinutes = yield* validatedNumber("ALERT_COOLDOWN_MINUTES", 1, 120);
+    const alertFeeMilestoneUsd = yield* validatedNumber("ALERT_FEE_MILESTONE_USD", 0.01, 10);
+
+    return {
+      fields: {
+        priorityFeeMicroLamports,
+        exitPriorityFeeMicroLamports,
+        maxPriorityFeeLamports,
+        jitoDontFrontEnabled,
+        rebalanceGasCostSol,
+        solPriceUsd,
+        gasAwareMinDaysOfFeesPaidAhead,
+        volatilityExitStddev,
+        volatilityLookbackSnapshots,
+        volatilityWideHalfWidthBins,
+        entryRangeHalfWidthBins,
+        volatilityAdaptiveRanges,
+        minRangeHalfWidthPct,
+        supportRangeEnabled,
+        supportRangeDefaultLowerPct,
+        supportRangeExtendedLowerPct,
+        supportRangeUpperPct,
+        supportRangeAthExtremeProximity,
+        supportRangeInvalidationStopPct,
+        supportRangeMaxHoldMs,
+        hedgeShadowEnabled,
+        hedgeShadowRatio,
+        hedgeShadowRebalanceBandPct,
+        hedgeShadowFundingAprPct,
+        hedgeShadowFeeBps,
+        hedgeShadowSlippageBps,
+        hedgeShadowMinNotionalUsd,
+        hedgeShadowAllowlistMints,
+        autoCompoundFees,
+        minCompoundFeesUsd,
+        compoundGasBufferUsd,
+        feeDestination,
+        oorRecoveryLookbackCycles,
+        oorRecoveryHoldThreshold,
+        oorRecoveryForceRebalanceThreshold,
+        maxPerPoolAllocationPct,
+        maxOpenPositions,
+        normalLaneMaxOpenPositions,
+        maxPositionsPerPool,
+        maxEntrySizeUsd,
+        maxEntrySizePct,
+        entrySizingMode,
+        entrySizeFloorUsd,
+        entrySizeWalletFraction,
+        entrySizeTvlFraction,
+        minEntrySizeUsd,
+        minEntrySizePct,
+        exitImpactEnabled,
+        exitImpactNormalLaneEnabled,
+        exitImpactMaxPct,
+        solMinEntryLamports,
+        solGasReserveLamports,
+        solWrapBufferLamports,
+        expectedProfitMinNetUsd,
+        expectedProfitHoldingMs,
+        expectedProfitColdStartInRangePct,
+        paperValidationMinDays,
+        paperValidationEnforce,
+        oorCooldownMs,
+        repeatOorCooldownMs,
+        maxOorCooldownExits,
+        minReentryCooldownMs,
+        feeDensityCooldowns,
+        feeDensityCooldownMinMs,
+        feeDensityHighPct,
+        feeDensityLowPct,
+        agentHttpPort,
+        agentProposalMode,
+        agentProposalMaxQueueSize,
+        agentProposalStaleMs,
+        agentProposalMaxPositionSizePct,
+        agentProposalMinConfidence,
+        evolutionInterval,
+        evolutionMaxChangePct,
+        signalWeightWindowDays,
+        signalWeightMinOutcomes,
+        signalWeightBoostFactor,
+        signalWeightDecayFactor,
+        signalWeightFloor,
+        signalWeightCeiling,
+        weightedEntryScoreThreshold,
+        autoSwapEntry,
+        entryStrategyType,
+        launchEntryStrategyType,
+        idleRedeployEnabled,
+        idleRedeployThresholdUsd,
+        idleRedeployMaxSizeUsd,
+        realizedPnLHaltEnabled,
+        realizedPnLHaltWindow,
+        realizedPnLHaltThresholdUsd,
+        realizedPnLHaltThresholdSol,
+        poolPnlKillSwitchEnabled,
+        poolPnlKillSwitchMinClosedPositions,
+        poolPnlKillSwitchThresholdUsd,
+        poolPnlKillSwitchCooldownMs,
+        poolPnlKillSwitchMaxConsecLosses,
+        poolPnlKillSwitchConsecCooldownMs,
+        farmRewardsEnabled,
+        ataRentReclaimEnabled,
+        reconcileAdoptExternalPositions,
+        txHistoryReconcileEnabled,
+        txHistoryLookbackDays,
+        txHistoryIntervalMs,
+        txHistoryMaxSigsPerSweep,
+        txHistoryRpcMinIntervalMs,
+        alertsEnabled,
+        alertCooldownMinutes,
+        alertFeeMilestoneUsd,
+        copySignalsEnabled,
+        copySignalsEndpoint,
+        copySignalsToken,
+        copySignalWallets,
+        copySignalsStaleMs,
+        copySignalsMaxBoost,
+      },
+    };
+  });
+}
