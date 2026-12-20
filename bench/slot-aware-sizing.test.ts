@@ -104,6 +104,39 @@ describe("computeSlotAwareEntrySizeUsd", () => {
     ).toBe(60);
   });
 
+  it("fails closed to 0 on non-finite TVL/allocation caps while absent or +Infinity caps stay unbounded", () => {
+    const base = {
+      walletBalanceUsd: 100,
+      gasReserveUsd: 0,
+      remainingSlots: 2,
+      minTicketUsd: 10,
+      maxEntryUsd: 500,
+      maxPoolAllocationUsd: 20,
+      tvlCapUsd: 500,
+    };
+    for (const bad of [Number.NaN, Number.NEGATIVE_INFINITY]) {
+      expect(computeSlotAwareEntrySizeUsd({ ...base, tvlCapUsd: undefined, poolTvlUsd: bad })).toBe(
+        0,
+      );
+      expect(computeSlotAwareEntrySizeUsd({ ...base, tvlCapUsd: bad })).toBe(0);
+      expect(computeSlotAwareEntrySizeUsd({ ...base, maxPoolAllocationUsd: bad })).toBe(0);
+    }
+    expect(
+      computeSlotAwareEntrySizeUsd({
+        ...base,
+        maxPoolAllocationUsd: undefined,
+        tvlCapUsd: undefined,
+      }),
+    ).toBe(50);
+    expect(
+      computeSlotAwareEntrySizeUsd({
+        ...base,
+        maxPoolAllocationUsd: Number.POSITIVE_INFINITY,
+        tvlCapUsd: Number.POSITIVE_INFINITY,
+      }),
+    ).toBe(50);
+  });
+
   it("reduces slotsToFill cleanly when caps leave the ticket below minTicket", () => {
     // 3 fundable slots, but the $20 per-pool cap cannot meet the $25 minimum:
     // every slot reduced to 1 still cannot fund a ticket → 0.

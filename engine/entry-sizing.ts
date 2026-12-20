@@ -188,9 +188,11 @@ export interface SlotAwareEntrySizeInput {
 }
 
 function finiteNonNegativeOrInfinity(value: number | null | undefined): number {
+  // Absent caps mean unbounded; invalid caps (NaN, -Infinity) fail closed to 0
+  // instead of silently widening the entry.
   if (value == null) return Number.POSITIVE_INFINITY;
-  if (!Number.isFinite(value))
-    return value === Number.POSITIVE_INFINITY ? value : Number.POSITIVE_INFINITY;
+  if (value === Number.POSITIVE_INFINITY) return Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(value)) return 0;
   return Math.max(0, value);
 }
 
