@@ -584,7 +584,7 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `RPC_MIN_INTERVAL_MS` | `250` | See engine/config-service.ts for semantics; default from code. |
 | `RUNNER_APR_OUTLIER_ENABLED` | `false` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
 | `RUNNER_APR_OUTLIER_PERCENTILE` | `0.98` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
-| `RUNNER_NET_FLOOR_PCT` | `1` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
+| `RUNNER_NET_FLOOR_PCT` | `1` | Runner ENTER/rotation net-yield floor (%/day). Applies only to ENTER/rotation gates; the `[net-bleed]` EXIT fires only on genuine in-range observed positions with strictly negative signed net (`< 0%/day`, unfloored), never on a clamped-zero floor. |
 | `RUNNER_PRESET_ENABLED` | `false` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
 | `RUNNER_SWAP_COST_PCT` | `0.005` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
 | `SETTLEMENT_DUST_USD` | `0.1` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |

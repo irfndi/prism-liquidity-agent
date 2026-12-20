@@ -780,28 +780,44 @@ export interface NetFeeWithCostsParams {
   readonly maxExitsPerDay: number;
 }
 
+function nonNegativeFinite(value: number): boolean {
+  return Number.isFinite(value) && value >= 0;
+}
+
+function validSignedNetInputs(params: NetFeeWithCostsParams): boolean {
+  const positive = [
+    params.poolTvlUsd,
+    params.positionSizeUsd,
+    params.rangeHalfWidthBins,
+    params.binStep,
+    params.timeInRangePct,
+  ];
+  const nonNegative = [
+    params.fees24hUsd,
+    params.volatilityStddev,
+    params.swapCostPct,
+    params.harvestCostUsd,
+    params.conversionCostPct ?? 0,
+    params.maxExitsPerDay,
+  ];
+  return positive.every(finitePositive) && nonNegative.every(nonNegativeFinite);
+}
+
 /**
- * Net expected daily fee velocity per deployed dollar, after every cost the
- * churn model can name: capture share (concentration) → gross, conversion
- * haircut, minus daily harvest and churn costs (swap + IL per OOR exit).
- * Floored at 0 — a position whose churn cost exceeds its gross capture signals
- * 0, never a fabricated positive edge. This is the runner's "no bleeds" gate.
+ * Raw (unfloored) signed net daily fee velocity per deployed dollar, after
+ * every cost the churn model can name: capture share (concentration) → gross,
+ * conversion haircut, minus daily harvest and churn costs (swap + IL per OOR
+ * exit). Positive is net-positive carry; negative is true net bleed (costs
+ * exceed gross capture — including a measured `fees24hUsd === 0`, which is
+ * valid input and prices negative once costs are charged).
+ *
+ * Returns null when any required input is non-finite or invalid (non-positive
+ * TVL / size / half-width / binStep / timeInRangePct, or negative/non-finite
+ * fees or costs) — unknown, never zero masquerading as breakeven.
  */
-export function netFeeVelocityUsdWithCosts(params: NetFeeWithCostsParams): number {
-  if (
-    !finitePositive(params.fees24hUsd) ||
-    !finitePositive(params.positionSizeUsd) ||
-    !finitePositive(params.timeInRangePct) ||
-    !allFinite([
-      params.harvestCostUsd,
-      params.swapCostPct,
-      params.volatilityStddev,
-      params.maxExitsPerDay,
-      params.conversionCostPct,
-    ])
-  ) {
-    return 0;
-  }
+export function runnerSignedNetVelocityUsd(params: NetFeeWithCostsParams): number | null {
+  if (!validSignedNetInputs(params)) return null;
+  const conversionCost = params.conversionCostPct ?? 0;
   const share = activeShareEstimate({
     positionSizeUsd: params.positionSizeUsd,
     poolTvlUsd: params.poolTvlUsd,
@@ -809,8 +825,8 @@ export function netFeeVelocityUsdWithCosts(params: NetFeeWithCostsParams): numbe
     binStep: params.binStep,
   });
   const gross = params.fees24hUsd * share * clamp01(params.timeInRangePct);
-  const capturedAfterConversion = gross * (1 - clamp01(params.conversionCostPct ?? 0));
-  const harvest = Math.max(params.harvestCostUsd, 0);
+  const capturedAfterConversion = gross * (1 - clamp01(conversionCost));
+  const harvest = params.harvestCostUsd;
   const churn = churnCostDailyUsd({
     positionSizeUsd: params.positionSizeUsd,
     rangeHalfWidthBins: params.rangeHalfWidthBins,
@@ -820,13 +836,25 @@ export function netFeeVelocityUsdWithCosts(params: NetFeeWithCostsParams): numbe
     maxExitsPerDay: params.maxExitsPerDay,
   });
   const net = capturedAfterConversion - harvest - churn;
-  return Number.isFinite(net) ? Math.max(net / params.positionSizeUsd, 0) : 0;
+  return Number.isFinite(net) ? net / params.positionSizeUsd : null;
 }
 
 /**
- * The same net velocity, expressed as a daily percent of the position
+ * Net expected daily fee velocity per deployed dollar, clipped at 0 (ENTER /
+ * rotation callers keep the pre-signed-model floor behavior: unknown and
+ * negative both read 0). The signed underlying lives in
+ * `runnerSignedNetVelocityUsd`; the `[net-bleed]` EXIT guard reads it directly
+ * so true negative carry is visible instead of clamped to breakeven.
+ */
+export function netFeeVelocityUsdWithCosts(params: NetFeeWithCostsParams): number {
+  const signed = runnerSignedNetVelocityUsd(params);
+  return signed === null ? 0 : Math.max(signed, 0);
+}
+
+/**
+ * The floored net velocity, expressed as a daily percent of the position
  * (netFeeVelocityUsdWithCosts × 100). This is the signal the runner ENTER gate
- * and the [net-bleed] continuation guard compare against a floor.
+ * and rotation model compare against a floor.
  */
 export function runnerNetDailyPctAfterCosts(params: NetFeeWithCostsParams): number {
   return netFeeVelocityUsdWithCosts(params) * 100;

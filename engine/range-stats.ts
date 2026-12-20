@@ -327,11 +327,24 @@ export function advancePositionRangeStats(
   };
 }
 
-/** Realized lifetime in-range fraction in [0,1]; null when not yet observed. */
+/**
+ * Minimum realized observation window before lifetime range counters are
+ * trusted over the empirical estimate: a freshly opened below-spot dip band
+ * records one 60s out-of-range observation (inRangeMs=0) and would otherwise
+ * report 0% time-in-range and be net-bleed-exited minutes after entry.
+ */
+export const DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS = 15 * 60_000;
+
+/**
+ * Realized lifetime in-range fraction in [0,1]; null when not yet observed or
+ * when `minTrackedMs > 0` and the observed window is shorter than it.
+ */
 export function timeInRangeFractionFromStats(
   stats: PositionRangeStats | null | undefined,
+  minTrackedMs = 0,
 ): number | null {
   if (stats == null || !(stats.trackedRangeMs > 0)) return null;
+  if (minTrackedMs > 0 && stats.trackedRangeMs < minTrackedMs) return null;
   if (!Number.isFinite(stats.inRangeMs) || stats.inRangeMs < 0) return null;
   return Math.min(1, Math.max(0, stats.inRangeMs / stats.trackedRangeMs));
 }

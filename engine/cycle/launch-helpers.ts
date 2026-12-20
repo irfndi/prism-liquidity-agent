@@ -198,6 +198,18 @@ export function isIlDominant(
   return ilUsd > 0 && ilUsd > feesClaimedUsd * (exitFactor ?? 2) && ilUsd > (minUsd ?? 5);
 }
 
+/**
+ * Minimum runner age before `[net-bleed]` may economically exit it. A
+ * support-range / below-spot launch entry opens out of range by design
+ * (waiting for a dip fill) and earns zero fees until filled; the older
+ * `minYieldExitAgeMs` (default 12h) was too long as a hard floor here, so
+ * this 15-minute floor keeps the churn guard fast without killing a fresh
+ * dip-entry position at 2 minutes (its first 60s range observation reads 0%).
+ * Callers cap the effective floor at this value while honoring a shorter
+ * explicitly configured `MIN_YIELD_EXIT_AGE_MS` (including 0 in tests).
+ */
+export const DEFAULT_NET_BLEED_MIN_AGE_MS = 15 * 60_000;
+
 /** Runner net-bleed candidacy (measured fees only; unmeasured size fails closed). */
 export function isNetBleedCandidate(
   launchRunner: boolean | null | undefined,
@@ -206,13 +218,69 @@ export function isNetBleedCandidate(
   feeIlRatioKnown: boolean,
   currentValueUsd: number,
   depositedUsd: number,
+  positionAgeMs?: number,
+  minAgeMs: number = DEFAULT_NET_BLEED_MIN_AGE_MS,
 ): boolean {
+  if (positionAgeMs !== undefined && !(positionAgeMs >= minAgeMs)) return false;
   return (
     launchRunner === true &&
     positionMode === "launch" &&
     runnerEnabled === true &&
     feeIlRatioKnown &&
     (currentValueUsd ?? depositedUsd ?? 0) > 0
+  );
+}
+
+/**
+ * DLMM bin-range containment: the active bin lies inside the position's
+ * inclusive `[lowerBinId, upperBinId]` range. Bin IDs are signed integers
+ * (e.g. `-216..-206`), hence the finiteness guard before the comparisons.
+ * Above-range is an unfilled dip bid / round-tripped SOL (no IL or fee
+ * bleed); below-range is directional price risk owned by the drawdown/
+ * loss-cap/OOR exits — neither may fire the fee-velocity `[net-bleed]` gate.
+ */
+export function isNetBleedInRange(
+  activeBinId: number,
+  lowerBinId: number,
+  upperBinId: number,
+): boolean {
+  return (
+    Number.isFinite(activeBinId) &&
+    Number.isFinite(lowerBinId) &&
+    Number.isFinite(upperBinId) &&
+    lowerBinId <= activeBinId &&
+    activeBinId <= upperBinId
+  );
+}
+
+/**
+ * Complete `[net-bleed]` EXIT predicate (pure mirror of the Lean
+ * `net_bleed_fires` kernel): fires iff the runner candidacy/maturity gate
+ * holds, fees are measured, the position is genuinely in range, a realized
+ * observation exists, its time-in-range is strictly positive, and the
+ * unfloored signed net daily yield is known and strictly negative. Unknown
+ * (`null`) or non-negative carry is quiet; `RUNNER_NET_FLOOR_PCT` only
+ * applies to ENTER/rotation, never this exit.
+ */
+export function netBleedFires(input: {
+  readonly candidate: boolean;
+  readonly measured: boolean;
+  readonly inRange: boolean;
+  readonly observed: boolean;
+  readonly timeInRangePct: number | null;
+  readonly signedNetPct: number | null;
+}): boolean {
+  return (
+    input.candidate &&
+    input.measured &&
+    input.inRange &&
+    input.observed &&
+    input.timeInRangePct !== null &&
+    Number.isFinite(input.timeInRangePct) &&
+    input.timeInRangePct > 0 &&
+    input.signedNetPct !== null &&
+    Number.isFinite(input.signedNetPct) &&
+    input.signedNetPct < 0
   );
 }
 

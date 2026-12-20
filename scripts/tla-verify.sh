@@ -210,6 +210,13 @@ run_must_fail SystemOneBudget.tla SystemOneBudgetBuggy.cfg "buggy System One spl
 run_must_pass SettlementLedger.tla SettlementLedgerFixed.cfg "SettlementLedgerFixed (failed ledger read creates no orphan job, readable empty ledger permits)"
 run_must_fail SettlementLedger.tla SettlementLedgerBuggy.cfg "buggy settlement ledger fallback" NoJobOnUnreadableLedger
 
+run_must_pass NetBleed.tla NetBleedFixed.cfg "NetBleedFixed (in-range, genuine observation, known strictly-negative signed net)"
+run_must_pass NetBleed.tla NetBleedWin.cfg "NetBleedWin (genuine in-range negative-carry runner eventually closes)"
+run_must_fail NetBleed.tla NetBleedGraceOnlyBuggy.cfg "buggy net-bleed grace-only above-range kill" NetBleedRequiresInRange
+run_must_fail NetBleed.tla NetBleedNoGraceBuggy.cfg "buggy net-bleed no observation/grace" NetBleedNeedsObservation
+run_must_fail NetBleed.tla NetBleedClampZeroBuggy.cfg "buggy net-bleed clamped-zero floor" NetBleedImpliesNegativeNet
+run_must_fail NetBleed.tla NetBleedUnknownVotesBuggy.cfg "buggy net-bleed unknown inputs vote" NetBleedUnknownQuiet
+
 # Registry completeness: every .cfg under native/tla/ must be registered and
 # executed above. An unregistered config would silently drop a model or a
 # negative control from the gate.

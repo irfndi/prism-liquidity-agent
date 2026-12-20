@@ -685,6 +685,52 @@ theorem runner_negative_drift_vs_positive_floor_rejects : (runner_admitted (true
 
 theorem signed_ge_nonnegative_clears_negative_floor : (signed_ge (false) (0) (true) (8)) = true := by decide
 
+/-! ## Runner `[net-bleed]` Model 1: in-range, observed, signed-negative only -/
+
+theorem net_bleed_etchy_above_range_not_in_range :
+    (net_bleed_in_range (-198) (-216) (-206)) = false := by decide
+
+theorem net_bleed_in_range_inclusive :
+    (net_bleed_in_range (-198) (-206) (-190)) = true ∧
+    (net_bleed_in_range (-216) (-216) (-206)) = true ∧
+    (net_bleed_in_range (-206) (-216) (-206)) = true := by decide
+
+theorem net_bleed_above_range_never_fires :
+    ∀ (candidate measured obs_ok tir_pos inputs_known signed_neg : Bool),
+      (net_bleed_fires candidate measured
+        (net_bleed_in_range (-198) (-216) (-206)) obs_ok tir_pos inputs_known signed_neg) = false := by decide
+
+theorem net_bleed_below_range_never_fires :
+    ∀ (candidate measured obs_ok tir_pos inputs_known signed_neg : Bool),
+      (net_bleed_fires candidate measured
+        (net_bleed_in_range (-220) (-216) (-206)) obs_ok tir_pos inputs_known signed_neg) = false := by decide
+
+theorem net_bleed_requires_observation :
+    ∀ (candidate measured in_range tir_pos inputs_known signed_neg : Bool),
+      (net_bleed_fires candidate measured in_range (false) tir_pos inputs_known signed_neg) = false := by decide
+
+theorem net_bleed_requires_positive_time_in_range :
+    ∀ (candidate measured in_range obs_ok inputs_known signed_neg : Bool),
+      (net_bleed_fires candidate measured in_range obs_ok (false) inputs_known signed_neg) = false := by decide
+
+theorem net_bleed_unknown_quiet :
+    ∀ (candidate measured in_range obs_ok tir_pos signed_neg : Bool),
+      (net_bleed_fires candidate measured in_range obs_ok tir_pos (false) signed_neg) = false := by decide
+
+theorem net_bleed_zero_net_quiet :
+    (net_bleed_signed_negative 100 60 40) = false ∧
+    (net_bleed_fires (true) (true) (net_bleed_in_range (-198) (-206) (-190))
+      (true) (true) (true) (net_bleed_signed_negative 100 60 40)) = false := by decide
+
+theorem net_bleed_genuine_in_range_bleed_fires :
+    (net_bleed_signed_negative 50 60 40) = true ∧
+    (net_bleed_fires (true) (true) (net_bleed_in_range (-198) (-206) (-190))
+      (true) (true) (true) (net_bleed_signed_negative 50 60 40)) = true := by decide
+
+theorem net_bleed_non_candidate_never_fires :
+    ∀ (measured in_range obs_ok tir_pos inputs_known signed_neg : Bool),
+      (net_bleed_fires (false) measured in_range obs_ok tir_pos inputs_known signed_neg) = false := by decide
+
 theorem halt_blocks_enter_only : ∀ (h : Bool), (halt_blocks_enter (true) (h)) = h := by decide
 
 theorem halt_never_blocks_non_enter : ∀ (h : Bool), (halt_blocks_enter (false) (h)) = false := by decide

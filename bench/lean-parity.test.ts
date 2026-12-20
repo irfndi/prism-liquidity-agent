@@ -87,8 +87,12 @@ import {
   trailingRealizedPnlSumUsd,
 } from "../engine/pnl-halt.js";
 import {
+  DEFAULT_NET_BLEED_MIN_AGE_MS,
   computeTrailingDrawdown,
+  isNetBleedCandidate,
+  isNetBleedInRange,
   launchEquityTakeProfitTriggered,
+  netBleedFires,
   trailingEquityUsd,
 } from "../engine/cycle/launch-helpers.js";
 import {
@@ -1148,6 +1152,261 @@ describeIf("lean parity", () => {
         `K.ta_maturity_h(${leanBool(v.floor)}, ${Math.round(v.accrued * 100)}n, ${Math.round(v.rt * 100)}n, ${v.ageH}n, ${v.fallbackH}n, ${v.staticH}n)`,
       );
       expect(Number(lean) * H).toBe(tsMs);
+    }
+  });
+
+  it("net-bleed Model 1 kernels match TS range/signed/gate (ETCHY/SOL above-range negative bins)", () => {
+    const rangeVectors = [
+      { active: -198, lower: -216, upper: -206, expected: false }, // ETCHY/SOL above range
+      { active: -220, lower: -216, upper: -206, expected: false }, // below range
+      { active: -216, lower: -216, upper: -206, expected: true }, // lower edge
+      { active: -206, lower: -216, upper: -206, expected: true }, // upper edge
+      { active: -198, lower: -206, upper: -190, expected: true }, // inside negative
+      { active: 5000, lower: 4980, upper: 5020, expected: true },
+      { active: 5021, lower: 4980, upper: 5020, expected: false },
+      { active: 4979, lower: 4980, upper: 5020, expected: false },
+      { active: 5000, lower: 5000, upper: 5000, expected: true },
+    ] as const;
+    for (const v of rangeVectors) {
+      expect(isNetBleedInRange(v.active, v.lower, v.upper)).toBe(v.expected);
+      const lean = runLeanBool(`K.net_bleed_in_range(${v.active}n, ${v.lower}n, ${v.upper}n)`);
+      expect(lean).toBe(v.expected);
+    }
+  });
+
+  it("net-bleed signed-net kernel matches strict negative carry (zero net quiet)", () => {
+    const signedVectors = [
+      { gross: 0, harvest: 0, churn: 0, expected: false },
+      { gross: 100, harvest: 60, churn: 40, expected: false }, // exact zero net
+      { gross: 99, harvest: 60, churn: 40, expected: true },
+      { gross: 101, harvest: 60, churn: 40, expected: false },
+      { gross: 50, harvest: 60, churn: 40, expected: true },
+      { gross: 500, harvest: 0, churn: 0, expected: false },
+    ] as const;
+    for (const v of signedVectors) {
+      const lean = runLeanBool(
+        `K.net_bleed_signed_negative(${v.gross}n, ${v.harvest}n, ${v.churn}n)`,
+      );
+      expect(lean).toBe(v.expected);
+    }
+  });
+
+  it("net-bleed complete gate kernel is the conjunction of all seven guards", () => {
+    const boolVectors = [
+      {
+        candidate: true,
+        measured: true,
+        inRange: true,
+        obsOk: true,
+        tirPos: true,
+        inputsKnown: true,
+        signedNeg: true,
+      },
+      {
+        candidate: false,
+        measured: true,
+        inRange: true,
+        obsOk: true,
+        tirPos: true,
+        inputsKnown: true,
+        signedNeg: true,
+      },
+      {
+        candidate: true,
+        measured: false,
+        inRange: true,
+        obsOk: true,
+        tirPos: true,
+        inputsKnown: true,
+        signedNeg: true,
+      },
+      {
+        candidate: true,
+        measured: true,
+        inRange: false,
+        obsOk: true,
+        tirPos: true,
+        inputsKnown: true,
+        signedNeg: true,
+      },
+      {
+        candidate: true,
+        measured: true,
+        inRange: true,
+        obsOk: false,
+        tirPos: true,
+        inputsKnown: true,
+        signedNeg: true,
+      },
+      {
+        candidate: true,
+        measured: true,
+        inRange: true,
+        obsOk: true,
+        tirPos: false,
+        inputsKnown: true,
+        signedNeg: true,
+      },
+      {
+        candidate: true,
+        measured: true,
+        inRange: true,
+        obsOk: true,
+        tirPos: true,
+        inputsKnown: false,
+        signedNeg: true,
+      },
+      {
+        candidate: true,
+        measured: true,
+        inRange: true,
+        obsOk: true,
+        tirPos: true,
+        inputsKnown: true,
+        signedNeg: false,
+      },
+    ] as const;
+    for (const v of boolVectors) {
+      const expected =
+        v.candidate &&
+        v.measured &&
+        v.inRange &&
+        v.obsOk &&
+        v.tirPos &&
+        v.inputsKnown &&
+        v.signedNeg;
+      const lean = runLeanBool(
+        `K.net_bleed_fires(${leanBool(v.candidate)}, ${leanBool(v.measured)}, ${leanBool(v.inRange)}, ${leanBool(v.obsOk)}, ${leanBool(v.tirPos)}, ${leanBool(v.inputsKnown)}, ${leanBool(v.signedNeg)})`,
+      );
+      expect(lean).toBe(expected);
+    }
+  });
+
+  it("net-bleed complete gate parity on ETCHY/SOL and dummy scenarios", () => {
+    const minObsMs = Math.min(43_200_000, DEFAULT_NET_BLEED_MIN_AGE_MS);
+    expect(minObsMs).toBe(15 * 60_000);
+    const scenarioVectors = [
+      // fresh 2m in-range observed negative: candidate age grace blocks
+      {
+        ageMs: 2 * 60_000,
+        active: -198,
+        lower: -206,
+        upper: -190,
+        timeInRangePct: 1,
+        signedNetPct: -5,
+        expected: false,
+      },
+      // ETCHY/SOL above-range unfilled bid at 26.2m with observed/negative: range blocks
+      {
+        ageMs: 26.2 * 60_000,
+        active: -198,
+        lower: -216,
+        upper: -206,
+        timeInRangePct: 1,
+        signedNetPct: -5,
+        expected: false,
+      },
+      // below-range active < lower
+      {
+        ageMs: 16 * 60_000,
+        active: -220,
+        lower: -216,
+        upper: -206,
+        timeInRangePct: 1,
+        signedNetPct: -5,
+        expected: false,
+      },
+      // unknown realized observation
+      {
+        ageMs: 16 * 60_000,
+        active: -198,
+        lower: -206,
+        upper: -190,
+        timeInRangePct: null,
+        signedNetPct: -5,
+        expected: false,
+      },
+      // zero realized time-in-range
+      {
+        ageMs: 16 * 60_000,
+        active: -198,
+        lower: -206,
+        upper: -190,
+        timeInRangePct: 0,
+        signedNetPct: -5,
+        expected: false,
+      },
+      // clamped zero net (old 0 < floor 1% bug)
+      {
+        ageMs: 16 * 60_000,
+        active: -198,
+        lower: -206,
+        upper: -190,
+        timeInRangePct: 1,
+        signedNetPct: 0,
+        expected: false,
+      },
+      // positive carry below floor (floor is ENTER/rotation only)
+      {
+        ageMs: 16 * 60_000,
+        active: -198,
+        lower: -206,
+        upper: -190,
+        timeInRangePct: 1,
+        signedNetPct: 0.5,
+        expected: false,
+      },
+      // unknown signed-net inputs
+      {
+        ageMs: 16 * 60_000,
+        active: -198,
+        lower: -206,
+        upper: -190,
+        timeInRangePct: 1,
+        signedNetPct: null,
+        expected: false,
+      },
+      // genuine in-range observed negative signed carry
+      {
+        ageMs: 16 * 60_000,
+        active: -198,
+        lower: -206,
+        upper: -190,
+        timeInRangePct: 1,
+        signedNetPct: -5.75,
+        expected: true,
+      },
+    ] as const;
+    for (const v of scenarioVectors) {
+      const candidate = isNetBleedCandidate(
+        true,
+        "launch",
+        true,
+        true,
+        1_000,
+        1_000,
+        v.ageMs,
+        minObsMs,
+      );
+      const inRange = isNetBleedInRange(v.active, v.lower, v.upper);
+      const obsOk = v.timeInRangePct !== null;
+      const tirPos =
+        v.timeInRangePct !== null && Number.isFinite(v.timeInRangePct) && v.timeInRangePct > 0;
+      const inputsKnown = v.signedNetPct !== null && Number.isFinite(v.signedNetPct);
+      const signedNeg = inputsKnown && v.signedNetPct! < 0;
+      const ts = netBleedFires({
+        candidate,
+        measured: true,
+        inRange,
+        observed: obsOk,
+        timeInRangePct: v.timeInRangePct,
+        signedNetPct: v.signedNetPct,
+      });
+      expect(ts).toBe(v.expected);
+      const lean = runLeanBool(
+        `K.net_bleed_fires(${leanBool(candidate)}, ${leanBool(true)}, ${leanBool(inRange)}, ${leanBool(obsOk)}, ${leanBool(tirPos)}, ${leanBool(inputsKnown)}, ${leanBool(signedNeg)})`,
+      );
+      expect(lean).toBe(ts);
     }
   });
 
