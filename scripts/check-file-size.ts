@@ -42,9 +42,6 @@ import { existsSync, readFileSync } from "node:fs";
 /** Default cap for every production module not listed in `FILE_CAPS`. */
 export const DEFAULT_MAX_LINES = 2000;
 
-/** Extra lines a parallel change in flight is allowed before the ratchet tightens. */
-export const HEADROOM_LINES = 400;
-
 /**
  * Existing over-cap modules and their current maximum size. Caps are exact
  * unless a comment says otherwise. Every entry must be deleted once the file
@@ -52,13 +49,13 @@ export const HEADROOM_LINES = 400;
  *
  * Measured on origin/main at fffa185d (2026-12-19). Phase 1B (adapter/config
  * leaf extraction) tightened `adapter-service` and `config-service` to their
- * measured close sizes. The +400 headroom stays on program only: parallel
- * PR C is editing it before phases 1-6 land, and the ratchet must not block
- * it. Tighten each cap to the real line count as the phase lands.
+ * measured close sizes; Phase 1A (program prefix extraction) tightened
+ * `program` to its measured close size. Tighten each cap to the real line count
+ * as the phase lands.
  */
 export const FILE_CAPS: ReadonlyMap<string, number> = new Map([
-  // ── Phase 1-4 targets (temporary +400 headroom on program) ────────────────
-  ["engine/program.ts", 25590 + HEADROOM_LINES],
+  // ── Phase 1-4 targets ─────────────────────────────────────────────────────
+  ["engine/program.ts", 17862],
   // ── Declining allowlist: exact current size, shrink only ──────────────────
   ["ops/backtest.ts", 3284],
   ["engine/services.ts", 2353],
