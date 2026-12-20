@@ -514,7 +514,7 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `DEXSCREENER_API_URL` | `` | Base-URL override for the DexScreener API; empty = built-in default. |
 | `DEXSCREENER_TOKEN_API_URL` | `` | Base-URL override for the DexScreener token API; empty = built-in default. |
 | `JUPITER_API_KEY` | `` | Optional Jupiter API key (keyed/keyless pace identically in code). |
-| `PRISM_API_URL` | `` | Prism Cloud API base URL override (alerts/feedback); empty = built-in default. |
+| `PRISM_API_URL` | `` | Prism Cloud API base URL override (alerts/feedback/engine status); empty = built-in default. https required (http only for loopback); insecure values are refused fail-closed. |
 | `PRISM_CREDENTIALS_FILE` | `` | Credentials file path override; empty = `<config-dir>/credentials.json`. |
 | `PRISM_VEC0_PATH` | `` | sqlite-vec extension path override; empty = bundled/embedded fallback. |
 | `RUGCHECK_API_URL` | `` | Base-URL override for the RugCheck API; empty = built-in default. |
@@ -621,7 +621,7 @@ wallets (or N strategy profiles) as N processes, each forked BEFORE launch
 PRISM_CONFIG_DIR=~/.config/prism-wallet2 PRISM_DATA_DIR=~/.local/share/prism-wallet2 \
   prism wallet generate        # or: prism wallet import --file <kp.json>
 PRISM_CONFIG_DIR=~/.config/prism-wallet2 PRISM_DATA_DIR=~/.local/share/prism-wallet2 \
-  prism setup --non-interactive --rpc-url=<URL>
+  SOLANA_RPC_URL="<keyed URL>" prism setup --non-interactive
 PRISM_CONFIG_DIR=~/.config/prism-wallet2 PRISM_DATA_DIR=~/.local/share/prism-wallet2 \
   prism dev
 ```

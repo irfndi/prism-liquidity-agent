@@ -29,7 +29,7 @@ Pick the option that matches your use case:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
-prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL"
+SOLANA_RPC_URL="$SOLANA_RPC_URL" prism setup --non-interactive
 prism doctor
 prism dev                                                  # start paper trading
 ```
@@ -41,7 +41,7 @@ multi-device support, and Telegram monitoring.
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
 prism register                                              # get API key from cloud
-prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL"
+SOLANA_RPC_URL="$SOLANA_RPC_URL" prism setup --non-interactive
 prism dev
 ```
 
@@ -96,8 +96,8 @@ Then:
 ```bash
 export PATH="$HOME/.local/bin:$PATH"   # if not already on PATH
 
-# Required for reliable live trading:
-prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com
+# Required for reliable live trading (keyed RPC URLs stay in env, never argv):
+SOLANA_RPC_URL=https://your-paid-rpc.example.com prism setup --non-interactive
 prism doctor
 prism dev                               # start paper trading
 ```
@@ -203,11 +203,12 @@ Everything else is **preconfigured** with sensible defaults:
 #### Agent-driven setup (non-interactive)
 
 ```bash
-prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com \
-  --rpc-fallback-url=https://your-second-rpc.example.com
+SOLANA_RPC_URL=https://your-paid-rpc.example.com \
+SOLANA_RPC_FALLBACK_URL=https://your-second-rpc.example.com \
+prism setup --non-interactive
 
 # Or use a non-Helius primary provider:
-prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com
+SOLANA_RPC_URL=https://your-paid-rpc.example.com prism setup --non-interactive
 ```
 
 ### 4. Start Trading

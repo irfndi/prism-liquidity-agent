@@ -450,7 +450,10 @@ export function createSwaps(
     });
   }
 
-  function decodeAndSignSwapTransaction(transactionBase64: string): Effect.Effect<
+  function decodeAndSignSwapTransaction(
+    transactionBase64: string,
+    swapMints: { readonly inputMint: string; readonly outputMint: string },
+  ): Effect.Effect<
     {
       readonly transactionBase64: string;
       readonly transactionFormat: "legacy" | "versioned";
@@ -489,7 +492,7 @@ export function createSwaps(
         legacyError = err instanceof Error ? err : new Error(String(err));
       }
       if (legacy !== null) {
-        const verification = verifyRemoteSwapTransaction(legacy, activeWallet.publicKey);
+        const verification = verifyRemoteSwapTransaction(legacy, activeWallet.publicKey, swapMints);
         if (!verification.ok) {
           const reasons = verification.reasons.join("; ");
           logger.warn("Rejected remote Jupiter swap transaction", {
@@ -530,7 +533,11 @@ export function createSwaps(
         return yield* Effect.fail(versionedResult.failure);
       }
       const versioned = versionedResult.success;
-      const verification = verifyRemoteSwapTransaction(versioned, activeWallet.publicKey);
+      const verification = verifyRemoteSwapTransaction(
+        versioned,
+        activeWallet.publicKey,
+        swapMints,
+      );
       if (!verification.ok) {
         const reasons = verification.reasons.join("; ");
         logger.warn("Rejected remote Jupiter swap transaction", {
@@ -610,7 +617,10 @@ export function createSwaps(
           ),
         );
       }
-      const signed = yield* decodeAndSignSwapTransaction(payload.swapTransaction);
+      const signed = yield* decodeAndSignSwapTransaction(payload.swapTransaction, {
+        inputMint: quote.request.inputMint,
+        outputMint: quote.request.outputMint,
+      });
       const lastValidBlockHeight = parsePositiveIntegerField(payload.lastValidBlockHeight);
       const preparedAt = Date.now();
       prunePreparedState(preparedAt);

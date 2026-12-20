@@ -21,7 +21,8 @@ description: Check the Jupiter Swap V2 quote → verify → compare → execute/
   output atomic units, clamping at 0. Increasing the V2 fee or priority fee
   never increases V2 net output and can never flip a tie/non-improvement into
   a preferred route.
-- The V1 message fee-cap check validates `transactionConfig` priority fee and
+- The V1 message fee-cap check validates `transactionConfig` priority fee
+  (finite non-negative safe integer, capped without truncation) and
   compute-unit limit **and rejects any ComputeBudget program instruction in a
   v1 message** (fail-closed; prevents a hostile `SetComputeUnitPrice` /
   `SetComputeUnitLimit` from bypassing `maxPriorityFeeLamports` — the M1
@@ -69,6 +70,10 @@ transactions when the operator only enabled observation.
   fail-closed `fallback-v1` on missing wallet/`off`/transport/order errors.
 - `engine/jupiter-v2-schemas.ts` — strict parsers for `/order`, `/build`,
   `/execute` and expiry timestamp normalization.
+- `engine/jupiter-v2-client.ts` — raw HTTP client (`fetchJupiterV2Order`,
+  `fetchJupiterV2Build`, `executeJupiterV2Order`): request validation +
+  response-envelope parsing only; `executeJupiterV2Order` is unwired from
+  every live execution path.
 - `engine/adapter/live/swaps-and-quotes.ts` — shadow probe wiring gated on
   `JUPITER_SWAP_V2_MODE=shadow` (config enum currently `off` | `shadow`).
 - Formal:
@@ -155,8 +160,12 @@ live V2 execution wiring is not enabled by the current shadow-only config enum.
 
 ## Last confirmed in sync
 
-2026-12-20 — Wave 6B-1 (#498 §2): added `jupiter_v2_net_out` /
+2026-12-20 — re-scanned at base `d8c3168`; `jupiter_v2_net_out` /
 `jupiter_v2_prefers_v2` / `jupiter_v2_route_select` / fee-cap and RFQ
-kernels+laws, differential parity vectors against the compiled kernels,
+kernels+laws, differential parity vectors against the compiled kernels, and
 `JupiterSwapV2.tla` with fixed + fee-cap-bypass + RFQ-mutated negative
-controls, and the `verify-jupiter-v2` skill.
+controls still match the cited TS. Follow-up fix `ea920c2` (with `05b1910`)
+rejects non-integer/unsafe v1 `transactionConfig.priorityFee` values instead
+of truncating them before the cap check, with a regression test in
+`bench/jupiter-v2.test.ts`; re-ran `verify:tla`, `verify:lean`,
+`bench/jupiter-v2.test.ts`, and `bench/lean-parity.test.ts`.

@@ -103,11 +103,12 @@ remediation, instanceId, paperTrading }`. `prism_status` / `/status` / TUI /
 watch share the DB-backed read model (`instanceId`, `paperTrading`, active +
 pending-close positions, real `realizedPnlUsd`, safety pause, pending
 proposals summary, settlements count/notional, `lastCycle` health,
-diagnostics, `netIfClosedUsd`). `prism_feedback` / `prism feedback --github`
+diagnostics, `netIfClosedUsd`). `prism_feedback` (MCP) is draft-only: it
 builds a strictly sanitized GitHub issue report (redacts API keys, URL
 query/userinfo tokens, private keys, wallet addresses, exact USD balances,
-local usernames/home paths) and submits only when explicitly requested with
-an authenticated `gh` CLI.
+local usernames/home paths) and returns markdown + a pre-filled issue URL
+without external writes. `prism feedback --github` (human CLI) submits only
+when explicitly requested with an authenticated `gh` CLI.
 
 Modes (`AGENT_PROPOSAL_MODE`, default `autonomous`; anything else falls
 back to `autonomous`):

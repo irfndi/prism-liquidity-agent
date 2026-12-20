@@ -120,7 +120,7 @@ export async function requireRegistered(validate = false): Promise<PrismCredenti
   const detail = await ensureCredentialsValid(credentials.apiKey);
   if (detail !== null) {
     throw new Error(
-      `Stored Prism credentials are invalid or unavailable. Run 'prism login <key>'.${detail}`,
+      `Stored Prism credentials are invalid or unavailable. Run 'prism login'.${detail}`,
     );
   }
   return credentials;

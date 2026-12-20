@@ -61,7 +61,7 @@ export function checkRpc(): DoctorCheck {
       paperTrading ? "warn" : "fail",
       paperTrading
         ? "No SOLANA_RPC_URL or HELIUS_API_KEY configured — engine defaults to the keyless public RPC (rate-limited); run 'prism setup' to set a provider"
-        : "No SOLANA_RPC_URL or HELIUS_API_KEY configured — live trading requires an RPC provider (run 'prism setup --non-interactive --rpc-url=<URL>')",
+        : "No SOLANA_RPC_URL or HELIUS_API_KEY configured — live trading requires an RPC provider (set SOLANA_RPC_URL or HELIUS_API_KEY and run 'prism setup --non-interactive')",
     );
   }
   const normalizedPrimary = normalizeHeliusUrl(effectivePrimary, helius).url;
@@ -223,7 +223,7 @@ export async function checkRpcConnectivity(): Promise<DoctorCheck> {
     return check(
       "rpc-connectivity",
       "fail",
-      `Primary RPC unreachable: ${primaryResult.error} — run 'prism setup --non-interactive --rpc-url=<URL>' or check SOLANA_RPC_URL/HELIUS_API_KEY`,
+      `Primary RPC unreachable: ${primaryResult.error} — check SOLANA_RPC_URL/HELIUS_API_KEY and re-run 'prism setup --non-interactive'`,
     );
   }
 

@@ -1,6 +1,6 @@
 ---
 name: verify-orca-paper
-description: Check the paper-only Orca Whirlpool simulation lane invariants (paper-only gate, one-open-per-pool/max-open/no same-cycle re-entry, signed-realized virtual cash, realized close-cost identity, exit precedence, admission floors, fee/close-cost kernels) against TLA+ fixed/buggy configs, Lean laws/parity vectors, and the lane tests. Use when touching engine/orca-paper-service.ts, refreshOrcaPaperLane/paper-lane helpers in engine/program.ts, orca_paper_positions migration/db methods, native/tla/OrcaPaper*, native/lean orca_* kernels/Laws, or bench/lean-parity.test.ts.
+description: Check the paper-only Orca Whirlpool simulation lane invariants (paper-only gate, one-open-per-pool/max-open/no same-cycle re-entry, signed-realized virtual cash, realized close-cost identity, exit precedence, admission floors, fee/close-cost kernels) against TLA+ fixed/buggy configs, Lean laws/parity vectors, and the lane tests. Use when touching engine/orca-paper-service.ts, refreshOrcaPaperLane/paper-lane helpers in engine/cycle/scan-universe.ts, engine/orca-paper-refresh-loop.ts, orca_paper_positions migration/db methods, native/tla/OrcaPaper*, native/lean orca_* kernels/Laws, or bench/lean-parity.test.ts.
 ---
 
 # Verify Orca paper lane
@@ -50,20 +50,27 @@ overstates returns and poisons promotion decisions.
 - `engine/orca-paper-service.ts` — Orca-specific admission/tick-bound/row
   mapping facade over the kernel:
   `evaluateOrcaPaperLane`, `evaluateOrcaPaperExit`,
-  `computeOrcaPaperFeeAccrual`, `computeOrcaClmmFeeShare`,
-  `isOrcaPaperCandidate`, `orcaPaperConfigFrom`,
-  `summarizeOrcaPaperBook` (pure math re-exported from the kernel).
-- `engine/program.ts` — `refreshOrcaPaperLane` / `scheduleOrcaPaperRefresh`
-  and helpers (`resolveOrcaPaperObservations`, `persistOrcaPaperRows`,
-  `logOrcaPaperChanges`): background fire-and-forget scheduling off the
-  scan scheduler, gate/throttle, read-failure skip, close-before-entry
-  persistence ordering, write result filtering.
-- `engine/db.ts` migration v44 + `engine/db-service.ts`:
-  `orca_paper_positions` table, partial unique open-per-pool index,
-  `saveOrcaPaperPosition` (`ON CONFLICT(position_id) DO UPDATE`),
-  `getOrcaPaperPositions`, `readOrcaPaperBookReadOnly`.
-- `engine/config-service.ts` — `ORCA_PAPER_*` flags/defaults/ranges
-  (`orcaPaperConfigFrom` mirrors them for the pure lane).
+  `computeOrcaPaperFeeAccrual`, `computeOrcaWhirlpoolFeeShare`,
+  `computeOrcaWhirlpoolLpValueUsd`, `isOrcaPaperCandidate`,
+  `orcaPaperConfigFrom`, `summarizeOrcaPaperBook` (pure math re-exported from
+  the kernel).
+- `engine/cycle/scan-universe.ts` — `refreshOrcaPaperLane` /
+  `scheduleOrcaPaperRefresh` and helpers (`resolveOrcaPaperObservations`,
+  `persistOrcaPaperRows`, `logOrcaPaperChanges`): background
+  fire-and-forget scheduling off the scan scheduler, gate/throttle,
+  read-failure skip, close-before-entry persistence ordering, write result
+  filtering. `engine/orca-paper-refresh-loop.ts` +
+  `engine/cycle/program-lifecycle.ts` fork a lifecycle-owned loop at the
+  configured Orca cadence independently of the Meteora scan interval (both
+  paper gates, single-flight guard, shutdown interrupt).
+- `engine/db.ts` migration v44 + `engine/db/paper.ts` +
+  `engine/db-service.ts`: `orca_paper_positions` table, partial unique
+  open-per-pool index, `saveOrcaPaperPosition`
+  (`ON CONFLICT(position_id) DO UPDATE`), `getOrcaPaperPositions`,
+  `readOrcaPaperBookReadOnly`.
+- `engine/config/sections/launch-venues.ts` + `engine/config/fields.ts` —
+  `ORCA_PAPER_*` flags/defaults/ranges (`orcaPaperConfigFrom` mirrors them
+  for the pure lane).
 - `cli/orca-paper.ts` — read-only report (`prism orca-paper`).
 - Formal:
   - `native/tla/OrcaPaper.tla` — invariants `PaperOnlyGate`,
@@ -88,7 +95,7 @@ overstates returns and poisons promotion decisions.
 ## Run the check
 
 ```bash
-bun run verify:tla && bun run verify:lean && bun run test -- bench/orca-paper-service.test.ts bench/orca-paper-e2e.test.ts bench/orca-paper-cli.test.ts bench/lean-parity.test.ts
+bun run verify:tla && bun run verify:lean && bun run test -- bench/orca-paper-service.test.ts bench/orca-paper-e2e.test.ts bench/orca-paper-cli.test.ts bench/orca-paper-refresh-loop.test.ts bench/lean-parity.test.ts
 ```
 
 Pass:
@@ -101,8 +108,10 @@ Pass:
 - `bench/lean-parity.test.ts` passes with 0 skipped (Orca blocks included) (build Lean first
   or set `LEAN_PARITY_REQUIRED=1` to fail closed on a missing binary);
 - the three Orca paper test files pass (pure math/decision/fuzz, program/DB
-  isolation including failed-close capacity skip and missing-observation
-  timebox, spawned CLI report).
+  isolation including failed-close capacity skip, missing-observation timebox
+  and row-write failure fail-open, spawned CLI report) and
+  `bench/orca-paper-refresh-loop.test.ts` covers the lifecycle-owned cadence
+  loop and its both-gates fork rule.
 
 Read every TLA+ result with everystate's native diagnostics (zero Java):
 `node_modules/.bin/everystate -json -config native/tla/OrcaPaperFixed.cfg native/tla/OrcaPaper.tla`
@@ -131,7 +140,7 @@ variable (for example `openPools`, `realizedUsd`, `cash`) as JSON.
    - TS test failures for stale-observation timebox, read-failure skip,
      duplicate dedupe, non-finite config, or range bounds → restore the
      fail-closed behavior in `engine/orca-paper-service.ts` /
-     `engine/program.ts`; do not weaken the regression tests.
+     `engine/cycle/scan-universe.ts`; do not weaken the regression tests.
 2. **Confirm against the real code, not only the model.** Open the cited TS
    functions and check the model/model-scope still describes them. If the
    behavior intentionally changed, update `OrcaPaper.tla` + fixed/buggy
@@ -147,6 +156,8 @@ code should be caught by the companion tests:
 
 - remove the `paperTrading !== true` guard in `scheduleOrcaPaperRefresh` or
   the TLA gate → gate test / `PaperOnlyGate` fails;
+- drop either paper gate from `forkOrcaPaperRefreshLoop` → refresh-loop
+  test fails;
 - clamp realized losses with `Math.max(0, realizedPnlUsd)` in
   `computePaperEntryCapacity` → signed-loss test fails (`OrcaPaperBuggy`
   models this class);
@@ -191,14 +202,19 @@ Revert scratch breaks and re-run the command above.
 
 | Covered files                                                                                               | Covered symbols                                                                                                                                                                                                                                                                                              |
 | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `engine/orca-paper-service.ts` + `engine/venues/clmm-paper-kernel.ts`                                    | `evaluateOrcaPaperLane`, `advanceOpenPositionBook`, `computePaperEntryCapacity`, `openPaperCandidates`, `updateOpenPosition`, `evaluateOrcaPaperExit`, `computeOrcaPaperFeeAccrual`, `computeOrcaClmmFeeShare`, `isOrcaPaperCandidate`, `orcaPaperConfigFrom`, `summarizeOrcaPaperBook`, shared kernel geometry/mark/fee/book helpers |
-| `engine/program.ts`                                                                                         | `refreshOrcaPaperLane`, `resolveOrcaPaperObservations`, `persistOrcaPaperRows`, `logOrcaPaperChanges`                                                                                                                                                                                            |
-| `engine/db.ts`, `engine/db-service.ts`                                                                      | migration v44 `orca_paper_positions` + partial unique index; `saveOrcaPaperPosition`, `getOrcaPaperPositions`, `readOrcaPaperBookReadOnly`                                                                                                                                                       |
-| `engine/config-service.ts`                                                                                  | `ORCA_PAPER_*` loaders/defaults/bounds                                                                                                                                                                                                                                                                    |
+| `engine/orca-paper-service.ts` + `engine/venues/clmm-paper-kernel.ts`                                    | `evaluateOrcaPaperLane`, `advanceOpenPositionBook`, `computePaperEntryCapacity`, `openPaperCandidates`, `updateOpenPosition`, `evaluateOrcaPaperExit`, `computeOrcaPaperFeeAccrual`, `computeOrcaWhirlpoolFeeShare`, `computeOrcaWhirlpoolLpValueUsd`, `isOrcaPaperCandidate`, `orcaPaperConfigFrom`, `summarizeOrcaPaperBook`, shared kernel geometry/mark/fee/book helpers |
+| `engine/cycle/scan-universe.ts`                                                                             | `refreshOrcaPaperLane`, `scheduleOrcaPaperRefresh`, `resolveOrcaPaperObservations`, `persistOrcaPaperRows`, `logOrcaPaperChanges`                                                                                                                                                                |
+| `engine/orca-paper-refresh-loop.ts`, `engine/cycle/program-lifecycle.ts`                                     | `runOrcaPaperRefreshLoop`, `forkOrcaPaperRefreshLoop`, `interruptOrcaPaperRefreshLoop`, lifecycle fork at the configured cadence                                                                                                                                                                     |
+| `engine/db.ts`, `engine/db/paper.ts`, `engine/db-service.ts`                                                 | migration v44 `orca_paper_positions` + partial unique index; `saveOrcaPaperPosition`, `getOrcaPaperPositions`, `readOrcaPaperBookReadOnly`                                                                                                                                                       |
+| `engine/config/sections/launch-venues.ts`, `engine/config/fields.ts`                                         | `ORCA_PAPER_*` loaders/defaults/bounds                                                                                                                                                                                                                                                                    |
 | `native/tla/OrcaPaper.tla` + configs                                                                     | 9 invariants, 3 pass + 3 negative-control configs                                                                                                                                                                                                                                                            |
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts`   | `orca_*` kernels, 54 laws, 3 parity blocks                                                                                                                                                                                                                                                              |
-| `bench/orca-paper-service.test.ts`, `bench/orca-paper-e2e.test.ts`, `bench/orca-paper-cli.test.ts` | real-code companion tests (math/exit boundaries/quote scaling, program/DB isolation, capacity skip, timebox, CLI formatting)                                                                                                                                                                                  |
+| `bench/orca-paper-service.test.ts`, `bench/orca-paper-e2e.test.ts`, `bench/orca-paper-cli.test.ts`, `bench/orca-paper-refresh-loop.test.ts` | real-code companion tests (math/exit boundaries/quote scaling, program/DB isolation, capacity skip, timebox, row-write failure fail-open, CLI formatting, lifecycle cadence loop)                                                                                                                             |
 
-Last confirmed in sync at commit: `55081f4`. Move that marker forward only
-after re-running the check and reading the cited code/TLA/Lean sources to
-confirm the models still describe them.
+Last confirmed in sync at commit: `17ccad8` (base `d8c3168` + the
+row-write-failure companion test). Re-ran `verify:tla`, `verify:lean`, the
+Orca paper + refresh-loop tests, and `bench/lean-parity.test.ts`, then re-read
+the cited code/TLA/Lean sources: fixed stale `engine/program.ts` paths and
+the `computeOrcaWhirlpoolFeeShare`/`computeOrcaWhirlpoolLpValueUsd` symbol
+names. Move that marker forward only after re-running the check and reading
+the cited code/TLA/Lean sources to confirm the models still describe them.

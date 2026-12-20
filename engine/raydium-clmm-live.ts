@@ -575,7 +575,7 @@ export function createRaydiumClmmLiveAdapter(deps: RaydiumClmmLiveDeps): VenueEx
         poolId: raw.poolId,
         personalPosition: raw.personalPosition,
         nftMint: raw.nftMint,
-        liquidityAtomic: decreaseLiquidity ? raw.liquidityAtomic : "0",
+        liquidityAtomic: decreaseLiquidity ? liquidity.toString() : "0",
         amountMinAAtomic: decreaseLiquidity ? amountMinX : "0",
         amountMinBAtomic: decreaseLiquidity ? amountMinY : "0",
       });
@@ -947,12 +947,19 @@ export function createRaydiumClmmLiveAdapter(deps: RaydiumClmmLiveDeps): VenueEx
       if (raw === null) {
         throw new Error("[raydium-live] claimFees refused: position not found on-chain");
       }
-      const feeX = parseAtomicOrNull(raw.tokenFeeOwedAAtomic) ?? 0n;
-      const feeY = parseAtomicOrNull(raw.tokenFeeOwedBAtomic) ?? 0n;
-      const rewardTotal = raw.rewardOwed.reduce(
-        (sum, reward) => sum + (parseAtomicOrNull(reward.amountAtomic) ?? 0n),
-        0n,
-      );
+      const feeX = parseAtomicOrNull(raw.tokenFeeOwedAAtomic);
+      const feeY = parseAtomicOrNull(raw.tokenFeeOwedBAtomic);
+      if (feeX === null || feeY === null) {
+        throw new Error("[raydium-live] claimFees refused: owed balances are unreadable");
+      }
+      let rewardTotal = 0n;
+      for (const reward of raw.rewardOwed) {
+        const amount = parseAtomicOrNull(reward.amountAtomic);
+        if (amount === null) {
+          throw new Error("[raydium-live] claimFees refused: owed balances are unreadable");
+        }
+        rewardTotal += amount;
+      }
       if (feeX === 0n && feeY === 0n && rewardTotal === 0n) {
         // Idempotent no-op: collecting nothing owed must not burn a tx.
         return { txSignatures: [], feeXAtomic: "0", feeYAtomic: "0", feesUsd: 0, rewards: [] };
@@ -991,8 +998,13 @@ export function createRaydiumClmmLiveAdapter(deps: RaydiumClmmLiveDeps): VenueEx
       if (raw === null) {
         throw new Error("[raydium-live] closePosition refused: position not found on-chain");
       }
+      const liquidity = parseAtomicOrNull(raw.liquidityAtomic);
+      if (liquidity === null) {
+        // Never treat an unreadable liquidity counter as zero: that would skip
+        // the full-liquidity decrease and burn a live NFT position.
+        throw new Error("[raydium-live] closePosition refused: position liquidity is unreadable");
+      }
       const info = await fetchPoolInfoOrNull(raw.poolId);
-      const liquidity = parseAtomicOrNull(raw.liquidityAtomic) ?? 0n;
       // Pre-close principal snapshot (the amounts the decrease will return).
       const principal = await computePrincipalAtomics(raw, info);
       const withdrawnX = addPendingAtomic(principal.x, parseAtomicOrNull(raw.tokenFeeOwedAAtomic));

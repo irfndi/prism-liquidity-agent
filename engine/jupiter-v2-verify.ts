@@ -418,13 +418,31 @@ function resolveOneInstruction(args: {
   };
 }
 
+// oxlint-disable-next-line complexity -- maps every v1 reason family to a structured V2 violation code.
 function mapBaseReasonToCode(reason: string): JupiterV2ViolationCode {
   const lower = reason.toLowerCase();
   if (lower.includes("signer") || lower.includes("fee payer") || lower.includes("feepayer")) {
     return "signer_mismatch";
   }
   if (lower.includes("unexpected program")) return "disallowed_program";
+  if (
+    lower.includes("spl approve") ||
+    lower.includes("setauthority") ||
+    lower.includes("authority mutation") ||
+    lower.includes("closeaccount authority")
+  ) {
+    return "unauthorized_authority_mutation";
+  }
   if (lower.includes("unauthorized systemprogram.transfer")) return "unauthorized_transfer";
+  if (
+    lower.includes("unauthorized spl transfer") ||
+    lower.includes("spl burn") ||
+    lower.includes("transferfeeextension") ||
+    lower.includes("withdrawexcesslamports")
+  ) {
+    return "unauthorized_transfer";
+  }
+  if (lower.includes("expected wallet")) return "recipient_mismatch";
   if (lower.includes("unresolved") || lower.includes("out of range")) {
     return "unresolved_lookup_account";
   }
@@ -491,6 +509,10 @@ function checkProgramAllowlist(
   }
 }
 
+function isValidV1PriorityFee(priorityFee: number): boolean {
+  return Number.isFinite(priorityFee) && priorityFee >= 0 && Number.isSafeInteger(priorityFee);
+}
+
 function checkV1ComputeBudgetConfig(args: {
   readonly message: VersionedMessage;
   readonly maxPriorityFeeLamports: bigint;
@@ -513,13 +535,13 @@ function checkV1ComputeBudgetConfig(args: {
     }
   }
   if (config.priorityFee !== null) {
-    if (!Number.isFinite(config.priorityFee) || config.priorityFee < 0) {
+    if (!isValidV1PriorityFee(config.priorityFee)) {
       addViolation(
         violations,
         "compute_budget_invalid",
         `v1 transaction priorityFee ${config.priorityFee} is invalid`,
       );
-    } else if (BigInt(Math.trunc(config.priorityFee)) > maxPriorityFeeLamports) {
+    } else if (BigInt(config.priorityFee) > maxPriorityFeeLamports) {
       addViolation(
         violations,
         "priority_fee_exceeded",
@@ -1194,6 +1216,10 @@ export function verifyJupiterV2Transaction(
     const base = verifyRemoteSwapTransaction(tx, wallet, {
       allowedProgramIds: input.allowedProgramIds,
       allowedTransferDestinations: feeAccountKey !== null ? [feeAccountKey] : undefined,
+      addressLookupTables: input.addressLookupTables,
+      inputMint: input.inputMint,
+      outputMint: input.outputMint,
+      recipient: recipient?.toBase58(),
     });
     if (!base.ok) {
       for (const reason of base.reasons) {

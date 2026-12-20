@@ -4,7 +4,7 @@
 \* Purpose: prove the accounting property the live system violated on
 \* 2026-11-26, and pin the halt to the semantics `engine/pnl-halt.ts`
 \* (`rollingRealizedPnlHaltedFromCloses`, driven per cycle by
-\* `evaluateCycleRealizedPnlHalt` in `engine/program.ts`):
+\* `evaluateCycleRealizedPnlHalt` in `engine/cycle/post-cycle-maintenance.ts`):
 \*
 \*   - the close history is a sequence, oldest first (the TS newest-first
 \*     DB order only decides which end the window slices);
@@ -39,7 +39,7 @@
 \* override legitimately clears a halt, so re-arming is stated as the
 \* safety invariant PostOverrideRearm below instead.
 \*
-\* Settlement composition (v35, `engine/autonomous-runtime.ts`
+\* Settlement composition (v35, `engine/autonomous/settlement-actualization.ts`
 \* `settlementGroupRealizedUsd`/`finalizeSettlementGroups`): a close whose
 \* withdrawal pricing was NULL can be filled in from its settlement group --
 \* the direct close-SOL leg (`settlementCloseSolProceedsUsd`, stored on the

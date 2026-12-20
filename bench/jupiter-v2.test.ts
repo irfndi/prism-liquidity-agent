@@ -815,6 +815,15 @@ describe("verifyJupiterV2Transaction invariants", () => {
       true,
     );
 
+    const fractionalOverCap = verifyJupiterV2Transaction({
+      ...baseVerifyInput(),
+      transaction: buildV1([swapInstruction()], { ...validConfig, priorityFee: 500_000.5 }),
+    });
+    expect(fractionalOverCap.ok).toBe(false);
+    expect(
+      fractionalOverCap.violations.some((violation) => violation.code === "compute_budget_invalid"),
+    ).toBe(true);
+
     const hostile = verifyJupiterV2Transaction({
       ...baseVerifyInput(),
       transaction: buildV1(
@@ -1109,6 +1118,53 @@ describe("verifyJupiterV2Transaction invariants", () => {
     expect(
       unresolved.violations.some((violation) => violation.code === "unresolved_lookup_account"),
     ).toBe(true);
+  });
+
+  it("resolves ALT-loaded SPL destinations in the shared v1 verifier", () => {
+    const destination = getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), WALLET.publicKey);
+    const source = getAssociatedTokenAddressSync(new PublicKey(USDC_MINT), WALLET.publicKey);
+    const tableKey = Keypair.generate().publicKey;
+    const table = new AddressLookupTableAccount({
+      key: tableKey,
+      state: {
+        deactivationSlot: BigInt("18446744073709551615"),
+        lastExtendedSlot: 100,
+        lastExtendedSlotStartIndex: 0,
+        addresses: [destination],
+      },
+    });
+    const data = Buffer.alloc(9);
+    data[0] = 3;
+    data.writeBigUInt64LE(1_000n, 1);
+    const transfer = new TransactionInstruction({
+      programId: TOKEN_PROGRAM_ID,
+      keys: [
+        { pubkey: source, isSigner: false, isWritable: true },
+        { pubkey: destination, isSigner: false, isWritable: true },
+        { pubkey: WALLET.publicKey, isSigner: true, isWritable: false },
+      ],
+      data,
+    });
+    const tx = buildV0([...validSwapInstructions().slice(0, 2), transfer], {
+      lookups: [table],
+    });
+    expect(tx.message.addressTableLookups).not.toHaveLength(0);
+    const tables = new Map([[tableKey.toBase58(), [destination.toBase58()]]]);
+    const options = { inputMint: USDC_MINT, outputMint: SOL_MINT };
+    expect(verifyRemoteSwapTransaction(tx, WALLET.publicKey, options).ok).toBe(false);
+    expect(
+      verifyRemoteSwapTransaction(tx, WALLET.publicKey, {
+        ...options,
+        addressLookupTables: tables,
+      }),
+    ).toEqual({ ok: true, kind: "versioned", reasons: [] });
+    expect(
+      verifyJupiterV2Transaction({
+        ...baseVerifyInput(),
+        transaction: tx,
+        addressLookupTables: tables,
+      }),
+    ).toEqual({ ok: true, violations: [] });
   });
 
   it("enforces JupiterZ RFQ last-look immutability (no mutation, signing OK)", () => {

@@ -13,6 +13,7 @@ import {
 } from "./services.js";
 import { createLogger } from "./logger.js";
 import { getPrismUserConfigDir } from "./paths.js";
+import { isSecureEndpointUrl } from "./endpoint-url.js";
 
 const log = createLogger("alert-service");
 
@@ -109,7 +110,13 @@ function postAlert(
   installId: string | null,
   alert: EngineAlert,
 ): Effect.Effect<void, never> {
-  const baseUrl = process.env.PRISM_API_URL ?? DEFAULT_API_BASE_URL;
+  const baseUrl = (process.env.PRISM_API_URL ?? "").trim() || DEFAULT_API_BASE_URL;
+  if (!isSecureEndpointUrl(baseUrl)) {
+    log.warn(
+      "Refusing insecure PRISM_API_URL for alert delivery — https required (http only for loopback); alert not sent",
+    );
+    return Effect.void;
+  }
   const headers: AlertHeaders = {
     "Content-Type": "application/json",
     Authorization: `Bearer ${apiKey}`,

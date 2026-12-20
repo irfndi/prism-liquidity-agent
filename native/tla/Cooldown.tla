@@ -2,8 +2,9 @@
 \* Formal model of the pool cooldown + breaker state machine
 \* (`engine/cooldown.ts` computeCooldownForExit/nextOorExitCount,
 \* `engine/pool-pnl-kill-switch.ts` findConsecutiveLossTrips /
-\* findPoolPnlKillSwitchTrips, `engine/program.ts` buildKillSwitchCooldown /
-\* setPoolCooldown / cooldown gate / EXIT precedence):
+\* findPoolPnlKillSwitchTrips, `engine/cycle/program-policy.ts`
+\* buildKillSwitchCooldown / armTrailingPnlCooldowns / armConsecutiveLossCooldowns,
+\* `engine/cycle/live-entry-gates.ts` checkEnterCooldownGate / EXIT precedence):
 \*
 \*   - OOR exits escalate the persisted counter (`nextOorExitCount("oor")`)
 \*     and switch from OorMs to RepeatOorMs once count+1 reaches

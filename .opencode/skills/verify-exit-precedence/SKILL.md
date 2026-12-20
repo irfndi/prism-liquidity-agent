@@ -29,8 +29,9 @@ gate chain.
 - Each gate helper below it: `checkConfidenceGate`,
   `checkRollingPnlHaltGate`, `checkPerPoolPositionCapGate`, `checkDrawdownGate`,
   `checkStopLossGate`, `checkPositionSizeGate`, `checkRebalanceRangeGate`.
-- `engine/services.ts` `RiskContext` and `engine/risk-service.ts` `RiskConfig`
-  are the input contract.
+- `engine/contracts/strategy-and-risk.ts` `RiskContext` (re-exported from
+  `engine/services.ts`) and `engine/risk-service.ts` `RiskConfig` are the input
+  contract.
 
 ## Run the check
 
@@ -90,11 +91,11 @@ A check you have never seen fail proves nothing.
 | Covered files | Covered symbols |
 | --- | --- |
 | `engine/risk-service.ts` | `evaluateRisk`, the seven `check*Gate` helpers |
-| `engine/services.ts` | `RiskContext` |
+| `engine/contracts/strategy-and-risk.ts` (re-exported via `engine/services.ts`) | `RiskContext` |
 | `engine/types.ts` | `AgentDecision`, `Position` |
 | `native/tla/PositionsRisk.tla` + configs | complementary EXIT/REBALANCE hostile-gate model |
 
-Last confirmed in sync at commit: `085e9e8`.
+Last confirmed in sync at commit: `f65eac5`.
 
 Move that commit forward only after re-running the check **and** reading
 `evaluateRisk` to confirm the EXIT branch still precedes every gate. If the gate
