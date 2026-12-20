@@ -2940,3 +2940,130 @@ theorem settlement_retry_nonprepared_transient_terminal_boundary :
       settlement_retry_state prepared_no_sig true true = 0 := by
   intro p
   cases p <;> rfl
+
+/-! ## Version policy enter-only halt (#499) -/
+
+/-- Action kernel soundness: blocking is exact — only action code 1 (ENTER)
+while `blocksEnter` is true. Every non-ENTER action and every fail-open state
+returns false. -/
+theorem version_policy_blocks_action_iff :
+    ∀ (action : Nat) (blocksEnter : Bool),
+      versionPolicyBlocksAction action blocksEnter = true ↔
+        action = 1 ∧ blocksEnter = true := by
+  intro action blocksEnter
+  unfold versionPolicyBlocksAction
+  by_cases h : action = 1
+  · simp [h]
+  · simp [h]
+
+/-- EXIT, settled, claimed, reconciled, rebalanced, held or closed actions are
+NEVER blocked, whatever the policy state. -/
+theorem version_policy_non_enter_never_blocked :
+    ∀ (action : Nat) (blocksEnter : Bool),
+      action ≠ 1 → versionPolicyBlocksAction action blocksEnter = false := by
+  intro action blocksEnter hne
+  unfold versionPolicyBlocksAction
+  have hfalse : decide (action = 1) = false := by simp [hne]
+  simp [hfalse]
+
+theorem version_policy_exit_never_blocked :
+    ∀ (blocksEnter : Bool), versionPolicyBlocksAction 2 blocksEnter = false := by
+  intro b
+  exact version_policy_non_enter_never_blocked 2 b (by decide)
+
+theorem version_policy_rebalance_never_blocked :
+    ∀ (blocksEnter : Bool), versionPolicyBlocksAction 3 blocksEnter = false := by
+  intro b
+  exact version_policy_non_enter_never_blocked 3 b (by decide)
+
+theorem version_policy_hold_never_blocked :
+    ∀ (blocksEnter : Bool), versionPolicyBlocksAction 4 blocksEnter = false := by
+  intro b
+  exact version_policy_non_enter_never_blocked 4 b (by decide)
+
+theorem version_policy_settlement_never_blocked :
+    ∀ (blocksEnter : Bool), versionPolicyBlocksAction 5 blocksEnter = false := by
+  intro b
+  exact version_policy_non_enter_never_blocked 5 b (by decide)
+
+theorem version_policy_claim_never_blocked :
+    ∀ (blocksEnter : Bool), versionPolicyBlocksAction 6 blocksEnter = false := by
+  intro b
+  exact version_policy_non_enter_never_blocked 6 b (by decide)
+
+theorem version_policy_reconcile_never_blocked :
+    ∀ (blocksEnter : Bool), versionPolicyBlocksAction 7 blocksEnter = false := by
+  intro b
+  exact version_policy_non_enter_never_blocked 7 b (by decide)
+
+theorem version_policy_close_never_blocked :
+    ∀ (blocksEnter : Bool), versionPolicyBlocksAction 8 blocksEnter = false := by
+  intro b
+  exact version_policy_non_enter_never_blocked 8 b (by decide)
+
+/-- Disabled policy never blocks ENTER. -/
+theorem version_policy_disabled_never_blocks_enter :
+    ∀ (override valid fresh verified inGrace below : Bool),
+      versionPolicyBlocksEnter false override valid fresh verified inGrace below = false := by
+  intro o v f ve g b
+  simp [versionPolicyBlocksEnter]
+
+/-- Air-gapped operator override never blocks ENTER. -/
+theorem version_policy_override_never_blocks_enter :
+    ∀ (enabled valid fresh verified inGrace below : Bool),
+      versionPolicyBlocksEnter enabled true valid fresh verified inGrace below = false := by
+  intro e v f ve g b
+  simp [versionPolicyBlocksEnter]
+
+/-- Invalid schema/signature policy state never blocks ENTER. -/
+theorem version_policy_invalid_never_blocks_enter :
+    ∀ (enabled override fresh verified inGrace below : Bool),
+      versionPolicyBlocksEnter enabled override false fresh verified inGrace below = false := by
+  intro e o f ve g b
+  simp [versionPolicyBlocksEnter]
+
+/-- Stale cache never blocks ENTER. -/
+theorem version_policy_stale_never_blocks_enter :
+    ∀ (enabled override valid verified inGrace below : Bool),
+      versionPolicyBlocksEnter enabled override valid false verified inGrace below = false := by
+  intro e o v ve g b
+  simp [versionPolicyBlocksEnter]
+
+/-- Unverified policy state (no key / missing or bad signature) never blocks ENTER. -/
+theorem version_policy_unverified_never_blocks_enter :
+    ∀ (enabled override valid fresh inGrace below : Bool),
+      versionPolicyBlocksEnter enabled override valid fresh false inGrace below = false := by
+  intro e o v f g b
+  simp [versionPolicyBlocksEnter]
+
+/-- In-grace policy never blocks ENTER. -/
+theorem version_policy_grace_never_blocks_enter :
+    ∀ (enabled override valid fresh verified below : Bool),
+      versionPolicyBlocksEnter enabled override valid fresh verified true below = false := by
+  intro e o v f ve b
+  simp [versionPolicyBlocksEnter]
+
+/-- `version >= minSupported` never blocks ENTER. -/
+theorem version_policy_supported_never_blocks_enter :
+    ∀ (enabled override valid fresh verified inGrace : Bool),
+      versionPolicyBlocksEnter enabled override valid fresh verified inGrace false = false := by
+  intro e o v f ve g
+  simp [versionPolicyBlocksEnter]
+
+/-- Verified + valid + fresh + past-grace + version < minSupported (and not
+disabled/overridden) blocks ENTER — and the action kernel blocks code 1. -/
+theorem version_policy_verified_fresh_past_grace_below_blocks_enter :
+    versionPolicyBlocksEnter true false true true true false true = true := by
+  decide
+
+theorem version_policy_enter_blocked_when_halted :
+    versionPolicyBlocksAction 1
+      (versionPolicyBlocksEnter true false true true true false true) = true := by
+  decide
+
+/-- A verified, valid, fresh, past-grace policy at/below minSupported does not
+block ENTER (semver guard complement). -/
+theorem version_policy_verified_past_grace_supported_no_halt :
+    versionPolicyBlocksAction 1
+      (versionPolicyBlocksEnter true false true true true false false) = false := by
+  decide

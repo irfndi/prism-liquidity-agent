@@ -2,6 +2,11 @@ import { Effect } from "effect";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { RaydiumVenue } from "../types.js";
 import type { VenueId } from "../venue.js";
+import {
+  assertCompatibleDbSchemaVersion,
+  MAX_SUPPORTED_DB_MIGRATION_VERSION,
+  type SchemaVersionMismatchError,
+} from "../harness-contracts.js";
 
 export const PRICE_SCALE_MIGRATION_KEY = "price_scale_v2";
 
@@ -42,6 +47,32 @@ export function runOne(db: Database, sql: string, ...params: unknown[]): number 
 
 export function requireOneChange(changes: number, entity: string): void {
   if (changes !== 1) throw new Error(`${entity} affected ${changes} rows; expected exactly one`);
+}
+
+/**
+ * Forward-safety guard for DB open: an older binary must refuse a database
+ * migrated by a newer Prism binary instead of silently writing against a
+ * schema it does not understand. Missing `_migrations` (fresh/pre-migration
+ * database) is compatible.
+ */
+function readMaxAppliedMigrationVersion(db: Database): number | null {
+  try {
+    const row = queryOne<{ v: number | null }>(db, "SELECT MAX(version) AS v FROM _migrations");
+    if (row === null || row.v === null || row.v === undefined) return null;
+    const version = Number(row.v);
+    return Number.isFinite(version) ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+export function assertCompatibleDatabaseSchema(
+  db: Database,
+): Effect.Effect<void, SchemaVersionMismatchError> {
+  return assertCompatibleDbSchemaVersion(
+    readMaxAppliedMigrationVersion(db),
+    MAX_SUPPORTED_DB_MIGRATION_VERSION,
+  );
 }
 
 /** Chunked retention pruning: bounded transactions keep WAL/RAM flat on small hosts. */

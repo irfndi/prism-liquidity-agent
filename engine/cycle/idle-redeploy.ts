@@ -22,6 +22,7 @@ import {
 import { EntryPrepService } from "../services.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { recommendStrategy, resolveRangeHalfWidth } from "../strategy-service.js";
+import { resolveStoredVersionPolicy, versionPolicyBlocksAction } from "../version-policy.js";
 import { buildTpLadder, serializeTpLadder } from "../tp-ladder.js";
 import {
   AgentCycle,
@@ -977,6 +978,41 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
       : (gate.reason ??
           `[range-width] resolved half-width ${effectiveEntryHalfWidth} bins below MIN_RANGE_HALF_WIDTH_PCT ${rt.config.minRangeHalfWidthPct}% — idle redeploy skipped`);
   }
+  /**
+   * Version policy enter-only halt for the idle-redeploy ENTER path (normal
+   * in-slot ENTERs share `prepareEnterExecution`). Capacity-style skip:
+   * audited `[version-gate]` decision + warning memory, never an execution
+   * failure/backoff, never a process exit, never blocks EXIT/REBALANCE/etc.
+   */
+  function checkRedeployVersionPolicy(
+    ctx: RedeployCandidateContext,
+    decision: AgentDecision,
+  ): Effect.Effect<boolean, never> {
+    return Effect.gen(function* () {
+      if (decision.action !== "ENTER") return false;
+      const evaluation = yield* resolveStoredVersionPolicy(rt.config, rt.db, Date.now());
+      if (!versionPolicyBlocksAction(decision.action, evaluation)) {
+        if (evaluation.status === "grace" && evaluation.graceEndsAtMs !== null) {
+          decision.reasoning += ` [version-gate] grace window active until ${new Date(evaluation.graceEndsAtMs).toISOString()} (minSupported ${evaluation.policy?.minSupported ?? "unknown"}); ENTER allowed`;
+        }
+        return false;
+      }
+      const reason = `[version-gate] ${evaluation.reason ?? "version policy halts new ENTERs"} — redeploy ENTER skipped (enter-only halt; EXIT/REBALANCE/settlements/claims/reconcile continue normally; not an execution failure)`;
+      idleRedeployLogger.warn("Idle redeploy skipped by version gate", {
+        pool: ctx.candidate.poolAddress,
+        reason: evaluation.reason,
+      });
+      yield* rt.recordRedeploySkip(ctx.candidate, ctx.cycleId, reason, reason);
+      yield* rt.memory
+        .upsert({
+          category: "warning",
+          content: `Idle redeploy skipped for ${ctx.candidate.poolAddress}: ${reason}`,
+          poolAddress: ctx.candidate.poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      return true;
+    });
+  }
   function dispatchRedeployExecution(
     ctx: RedeployCandidateContext,
     decision: AgentDecision,
@@ -985,6 +1021,16 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
   ): Effect.Effect<RedeployDispatchOutcome, never, EntryPrepService> {
     const { candidate } = ctx;
     return Effect.gen(function* () {
+      const versionBlocked = yield* checkRedeployVersionPolicy(ctx, decision);
+      if (versionBlocked) {
+        return {
+          verdict: "next",
+          executed: false,
+          executionError: undefined,
+          positionIds: [],
+          pendingVerification: false,
+        };
+      }
       const plan = rt.resolveRedeployExecutionPlan(ctx, decision);
       const widthReject = rt.redeployRangeWidthRejectReason(
         candidate,

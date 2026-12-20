@@ -26,6 +26,48 @@ The acpx install guide is maintained independently at
 `.agents/skills/prism-install.md`; update that file directly when changing
 acpx installation guidance.
 
+## Frozen envelope contracts (1.x compatibility)
+
+All machine surfaces are frozen in `engine/harness-contracts.ts` and checked by
+the golden E2E suite `bench/harness-envelopes-golden.test.ts` (writes its
+repeatable artifact under `bench/tmp-e2e/`):
+
+- **CLI JSON envelopes:** `prism status --json`, `prism portfolio --json`,
+  `prism proposals --json`, `prism audit-pnl --json`, `prism report --json`
+  (`schemaVersion: 1`, additive-only).
+- **MCP stdio tool catalog (`prism mcp`):** exact tool names, input JSON
+  schemas, and read-only annotations; `prism_approve` (or any approve-like
+  tool) must never be exposed — approval stays a human CLI boundary.
+- **HTTP status API GET endpoints:** `/health`, `/status`, `/positions`,
+  `/decisions`, `/proposals`, `/diagnostics`, `/settlements`, `/config`,
+  `/agent-policy`; all write methods are rejected with 405. `/config` never
+  includes wallet keys, API keys, or RPC URLs.
+
+Compatibility policy (`HARNESS_ENVELOPE_SCHEMA_VERSION = 1`): within 1.x,
+envelopes may only add fields. Existing field names, types, and meanings never
+change or disappear; consumers must ignore unknown fields. Removing, renaming,
+or retyping a field (or changing its semantics) requires a schema-version bump
+(2.0) and updated golden contracts. MCP tool names/input schemas and the HTTP
+route catalog are exact — adding or removing a tool/endpoint is an intentional
+contract update covered by the golden suite.
+
+**DB schema forward-safety:** an older binary refuses to open a database whose
+`_migrations` max version is newer than the binary's compiled schema
+(`MAX_SUPPORTED_DB_MIGRATION_VERSION`), failing with `SchemaVersionMismatchError`
+and an actionable upgrade message (`prism update`). Fresh/pre-migration
+databases remain compatible.
+
+## Privacy-safe shareable PnL card
+
+`prism report --card [outputPath]` writes a self-contained dark-mode SVG card
+(`engine/pnl-card.ts`) with net realized PnL % in USD and SOL, win rate /
+profit factor, closed-trade count, claimed fees vs net IL-adjusted PnL, top
+lane/bin-step badge, and generated timestamp. Use `--card -` to write the SVG
+to stdout, or omit the path for `prism-pnl-card.svg`. The card never renders
+wallet addresses, pubkeys, RPC URLs, API keys, hostnames, or local paths; every
+dynamic string is redacted and XML-escaped. Covered by `bench/pnl-card.test.ts`.
+Default `prism report` output is unchanged.
+
 ## Proposal queue and modes
 
 Proposals live in the SQLite `proposals` table (migration v36). A row is

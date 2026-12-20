@@ -230,9 +230,16 @@ export interface AppConfigRuntime {
   readonly updateCheckIntervalMs: number;
   readonly updateChannel: "stable" | "beta" | "dev" | "canary";
   readonly updateGithubRepo: string;
-  // Force auto-update settings
+  // Force auto-update settings (legacy threshold now arms an enter-only halt)
   readonly forceUpdateEnabled: boolean;
   readonly forceUpdateAfterDays: number;
+  // Signed remote version policy (version-policy.json schema v1): halts new
+  // ENTERs only after a grace window; EXIT/settlement/claim/reconcile stay free.
+  readonly versionPolicyEnabled?: boolean;
+  readonly versionPolicyUrl?: string;
+  readonly versionPolicyCacheMaxAgeMs?: number;
+  readonly versionPolicyOverride?: boolean;
+  readonly versionPolicyRequireSignature?: boolean;
   readonly githubToken: string;
   readonly feedbackOptOut: boolean;
   // Allow paper mode to exit live positions (opt-in escape hatch)

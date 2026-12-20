@@ -521,8 +521,13 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `FLASH_MIN_SPIKE_RATIO` | `1.2` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
 | `FLASH_MIN_VOLUME_USD` | `10000` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
 | `FLASH_VOLUME_TRIGGER_ENABLED` | `false` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
-| `FORCE_UPDATE_AFTER_DAYS` | `14` | Update-check tuning. |
-| `FORCE_UPDATE_ENABLED` | `false` | Update-check tuning. |
+| `FORCE_UPDATE_AFTER_DAYS` | `14` | **Deprecated** update-check tuning: after this many days with a newer release, records an enter-only halt (new ENTERs blocked; EXIT/REBALANCE/settlement/claims/reconcile keep running). Never exits the process. |
+| `FORCE_UPDATE_ENABLED` | `false` | **Deprecated** update-check tuning: enables the legacy install-age enter-only halt (never a process shutdown). Prefer the signed `VERSION_POLICY_*` policy and preview with `prism update --check-policy`. |
+| `VERSION_POLICY_ENABLED` | `true` | Refresh and enforce signed `version-policy.json` (schema v1). Fail-open on fetch/schema/signature/staleness failure or `VERSION_POLICY_OVERRIDE=true`; halts ONLY new ENTERs (EXIT/settlement/claims/reconcile/`prism close` stay free). |
+| `VERSION_POLICY_URL` | `` | Explicit policy asset URL (https; sibling `.sig` verified with Ed25519). Empty uses `https://github.com/<UPDATE_GITHUB_REPO>/releases/latest/download/version-policy.json`. |
+| `VERSION_POLICY_CACHE_MAX_AGE_MS` | `259200000` | Cached policy staleness window (72h default); older cache fails open. |
+| `VERSION_POLICY_OVERRIDE` | `false` | Air-gapped operator override: disables version/force-update enter-only halts completely (fail-open). |
+| `VERSION_POLICY_REQUIRE_SIGNATURE` | `true` | Require a valid Ed25519 signature from the embedded `VERSION_POLICY_PUBKEY_PEM`; invalid/missing signature or unembedded key fails open. `false` explicitly accepts unsigned policies. |
 | `GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD` | `3` | See engine/config-service.ts for semantics; default from code. |
 | `GITHUB_TOKEN` | `` | Update-check tuning. |
 | `GOPLUS_API_KEY` | `` | See engine/config-service.ts for semantics; default from code. |

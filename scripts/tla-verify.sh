@@ -100,6 +100,10 @@ run_must_fail Ledger.tla LedgerSettlementBuggy.cfg "buggy settlement composition
 run_must_pass Policy.tla PolicyFixed.cfg "PolicyFixed (safety precedence, no positive-carry exit, rotation gating)"
 run_must_fail Policy.tla PolicyBuggy.cfg "buggy policy" NoEconomicExitOnPositiveCarry
 
+run_must_pass VersionPolicy.tla VersionPolicyFixed.cfg "VersionPolicyFixed (enter-only halt, non-ENTER never blocked, fail-open)"
+run_must_fail VersionPolicy.tla VersionPolicyExitBlockBuggy.cfg "buggy version policy EXIT block" NoNonEnterActionBlocked
+run_must_fail VersionPolicy.tla VersionPolicyFailClosedBuggy.cfg "buggy version policy fail-closed" FailOpenNeverBlocksEnter
+
 run_must_pass TaExhaustion.tla TaExhaustionFixed.cfg "TA-exhaustion fixed losing gate"
 run_must_pass TaExhaustion.tla TaExhaustionWin.cfg "TA-exhaustion profitable liveness"
 run_must_pass TaExhaustion.tla TaExhaustionToxic.cfg "TA-exhaustion profit-only blocks losing close"

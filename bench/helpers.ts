@@ -323,6 +323,13 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     updateGithubRepo: "",
     forceUpdateEnabled: false,
     forceUpdateAfterDays: 14,
+    // Pinned false (production loadConfig default is true) so existing program
+    // suites never attempt a version-policy fetch; version-gate tests opt in.
+    versionPolicyEnabled: false,
+    versionPolicyUrl: "",
+    versionPolicyCacheMaxAgeMs: 259_200_000,
+    versionPolicyOverride: false,
+    versionPolicyRequireSignature: true,
     githubToken: "",
     feedbackOptOut: false,
     paperModeExitLive: false,
