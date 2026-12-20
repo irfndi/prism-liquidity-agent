@@ -1,6 +1,6 @@
 ---
 name: verify-positions-risk
-description: Check the multi-pool × multi-position risk state machine (per-pool and global position caps, aggregate per-pool exposure headroom, EXIT always approved under hostile gates, ENTER-only gates never block REBALANCE, cooldown blocks ENTER only, no same-cycle re-entry) with native everystate TLA+ fixed/buggy configs and complementary risk-gate tests. Use when touching engine/risk-service.ts evaluateRisk/evaluatePerPoolAllocation, engine/program.ts ENTER/EXIT/REBALANCE/cooldown branches, native/tla/PositionsRisk*, or the risk-gate Lean kernels/parity.
+description: Check the multi-pool × multi-position risk state machine (per-pool and global position caps, aggregate per-pool exposure headroom, EXIT always approved under hostile gates, ENTER-only gates never block REBALANCE, cooldown blocks ENTER only, no same-cycle re-entry) with native everystate TLA+ fixed/buggy configs and complementary risk-gate tests. Use when touching engine/risk-service.ts evaluateRisk/evaluatePerPoolAllocation, engine/cycle/live-entry-gates.ts or live-pool-signals.ts ENTER/EXIT/REBALANCE/cooldown branches, native/tla/PositionsRisk*, or the risk-gate Lean kernels/parity.
 ---
 
 # Verify positions & risk state machine
@@ -36,20 +36,23 @@ position reshaping during a halt.
   - `PositionsRiskFixed.cfg` (must pass);
   - negative controls (must fail exactly one invariant):
     `PositionsRiskPoolCapBuggy.cfg` (`PoolCountWithinCap`),
+    `PositionsRiskTotalCapBuggy.cfg` (`TotalOpenWithinCap`),
     `PositionsRiskExposureBuggy.cfg` (`PoolExposureWithinCap`),
     `PositionsRiskExitGateBuggy.cfg` (`ExitAlwaysAllowed`),
     `PositionsRiskRebalanceGateBuggy.cfg`
     (`EnterOnlyGatesNeverBlockRebalance`),
     `PositionsRiskCooldownBuggy.cfg` (`CooldownBlocksEnter`),
     `PositionsRiskReentryBuggy.cfg` (`NoSameCycleReentry`).
-- `scripts/tla-verify.sh` registers the model and all seven configs; its
+- `scripts/tla-verify.sh` registers the model and all eight configs; its
   registry check fails if any `.cfg` in `native/tla/` is unregistered.
 - Engine source the model mirrors (read alongside any change):
-  `engine/risk-service.ts` — `evaluateRisk`, `checkRollingPnlHaltGate`,
-  `checkPerPoolPositionCapGate`, `checkDrawdownGate`, `checkPositionSizeGate`,
-  `evaluatePerPoolAllocation`; `engine/program.ts` —
-  `checkEnterCooldownGate`, the same-cycle exit/re-entry guards, and the EXIT
-  branch ahead of risk evaluation.
+  `engine/risk-service.ts` — `evaluateRisk` (EXIT branch first),
+  `checkRollingPnlHaltGate`, `checkPerPoolPositionCapGate`,
+  `checkDrawdownGate`, `checkPositionSizeGate`, `evaluatePerPoolAllocation`;
+  `engine/cycle/live-entry-gates.ts` — `checkEnterCooldownGate`,
+  `checkEnterPoolEligibility` (same-cycle exit/re-entry and per-pool cap
+  guards); `engine/cycle/live-evaluate-pool.ts` — `poolExitFired` per-cycle
+  flag; `engine/cycle/live-pool-signals.ts` — `resolveExitCooldown`.
 - Complementary Lean kernels + parity (pure subsets):
   `native/lean/PrismFormal/Kernels.lean` — `alloc_approved_c`,
   `alloc_adjusted_c`, `size_gate_c`, `halt_blocks_enter`,
@@ -75,10 +78,10 @@ bun run verify:tla
 Pass:
 
 - `PositionsRiskFixed` reports `ok: … holds`;
-- each of the six negative controls exits 12 and violates **exactly** its named
-  invariant;
+- each of the seven negative controls exits 12 and violates **exactly** its
+  named invariant;
 - all other TLA+ models still pass and the script reports the complete `.cfg`
-  registry (`69 configs executed, 0 Java` at the time of writing).
+  registry (`115 configs executed, 0 Java` at the time of writing).
 
 Diagnose a counterexample without Java using everystate's native output:
 
@@ -97,7 +100,8 @@ Read every TLA+ result with this native everystate output (no Java tooling).
    - `PoolCountWithinCap` → `checkPerPoolPositionCapGate` /
      `evaluatePerPoolAllocation` per-pool count cap drifted, or the TLA
      `IgnorePoolCap` path was taken; restore the cap check.
-   - `TotalOpenWithinCap` → `MAX_OPEN_POSITIONS` guard in allocation drifted.
+   - `TotalOpenWithinCap` → `MAX_OPEN_POSITIONS` guard in allocation drifted,
+     or the TLA `IgnoreTotalCap` path was taken.
    - `PoolExposureWithinCap` → aggregate per-pool exposure headroom formula
      (`portfolioValueUsd × maxPerPoolAllocationPct − existingPoolExposureUsd`
      across all positions of the pool, floored at 0) drifted, or gate 6 stopped
@@ -128,9 +132,10 @@ companion check on a scratch edit:
 1. Move `checkConfidenceGate` above the EXIT branch in `evaluateRisk` →
    `bench/risk-exit-precedence.test.ts` fails; the `PositionsRiskExitGateBuggy`
    model class shows the same defect.
-2. Remove the same-cycle exclusion or cooldown guard in `engine/program.ts` →
-   the corresponding engine test fails and the TLA negative control still
-   demonstrates the invariant is detectable.
+2. Remove the same-cycle exclusion or cooldown guard in
+   `engine/cycle/live-entry-gates.ts` → the corresponding engine test fails
+   and the TLA negative control still demonstrates the invariant is
+   detectable.
 3. Revert the scratch edit and re-run the command above.
 
 A check you have never seen fail proves nothing.
@@ -148,7 +153,11 @@ A check you have never seen fail proves nothing.
 - **Not modeled**: actual on-chain execution/slippage, fee/IL/volume/auth
   arithmetic (covered by engine tests and other Lean kernels), the separate
   stop-loss gate's REBALANCE rejection (intentional), drawdown numeric math,
-  multi-wallet/portfolio composition, and persistence of `pool_cooldowns`.
+  multi-wallet/portfolio composition, persistence of `pool_cooldowns`,
+  cooldown-ledger read failure (modeled in `Cooldown.tla` /
+  `verify-cooldown-breaker`), stale-read add blocking, and the allocation
+  gate's clamp-to-headroom adjustment (the model rejects an oversized deposit
+  instead of modeling the clamp to remaining headroom).
 - **Not covered**: execution failures after approval, reconcile adoption of
   external positions, and the full decision tree (covered by
   `bench/multi-position.test.ts`, `bench/risk-exit-precedence.test.ts`,
@@ -159,14 +168,14 @@ A check you have never seen fail proves nothing.
 | Covered files | Covered symbols |
 | --- | --- |
 | `native/tla/PositionsRisk.tla` | `AttemptEnter`, `AttemptExit`, `AttemptRebalance`, `Tick`, `SetHostile`; invariants `PoolCountWithinCap`, `TotalOpenWithinCap`, `PoolExposureWithinCap`, `ExitAlwaysAllowed`, `EnterOnlyGatesNeverBlockRebalance`, `CooldownBlocksEnter`, `NoSameCycleReentry`, `TypeInvariant` |
-| `native/tla/PositionsRisk*.cfg` | fixed + six negative-control constant sets |
+| `native/tla/PositionsRisk*.cfg` | fixed + seven negative-control constant sets (incl. `PositionsRiskTotalCapBuggy.cfg`) |
 | `scripts/tla-verify.sh` | registration, `run_must_pass`/`run_must_fail`, `.cfg` registry completeness check |
-| `engine/risk-service.ts` | reviewed target: `evaluateRisk`, `checkRollingPnlHaltGate`, `checkPerPoolPositionCapGate`, `checkDrawdownGate`, `checkPositionSizeGate`, `evaluatePerPoolAllocation` |
-| `engine/program.ts` | reviewed target: ENTER cooldown gate, same-cycle exit/re-entry exclusion, EXIT precedence path |
+| `engine/risk-service.ts` | reviewed target: `evaluateRisk` (EXIT gate 1), `checkRollingPnlHaltGate`, `checkPerPoolPositionCapGate`, `checkDrawdownGate`, `checkPositionSizeGate`, `evaluatePerPoolAllocation` |
+| `engine/cycle/live-entry-gates.ts`, `engine/cycle/live-evaluate-pool.ts`, `engine/cycle/live-pool-signals.ts` | reviewed target: `checkEnterCooldownGate`, `checkEnterPoolEligibility` same-cycle/per-pool guards, `poolExitFired`, `resolveExitCooldown` |
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `alloc_approved_c`, `alloc_adjusted_c`, `size_gate_c`, `halt_blocks_enter`, `pool_count_blocks_enter`, `enter_gate`, `mark_exit_fires` + parity |
 | `bench/risk-exit-precedence.test.ts` | constructive real-function EXIT-precedence matrix (companion test) |
 
-Last confirmed in sync at commit: `085e9e8`.
+Last confirmed in sync at commit: `f65eac5`.
 
 Move that commit forward only after re-running `bun run verify:tla` and reading
 `PositionsRisk.tla` against the cited `evaluateRisk`/ENTER/EXIT/REBALANCE/
