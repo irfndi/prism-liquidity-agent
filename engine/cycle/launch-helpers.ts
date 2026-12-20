@@ -231,6 +231,59 @@ export function isNetBleedCandidate(
   );
 }
 
+/**
+ * DLMM bin-range containment: the active bin lies inside the position's
+ * inclusive `[lowerBinId, upperBinId]` range. Bin IDs are signed integers
+ * (e.g. `-216..-206`), hence the finiteness guard before the comparisons.
+ * Above-range is an unfilled dip bid / round-tripped SOL (no IL or fee
+ * bleed); below-range is directional price risk owned by the drawdown/
+ * loss-cap/OOR exits — neither may fire the fee-velocity `[net-bleed]` gate.
+ */
+export function isNetBleedInRange(
+  activeBinId: number,
+  lowerBinId: number,
+  upperBinId: number,
+): boolean {
+  return (
+    Number.isFinite(activeBinId) &&
+    Number.isFinite(lowerBinId) &&
+    Number.isFinite(upperBinId) &&
+    lowerBinId <= activeBinId &&
+    activeBinId <= upperBinId
+  );
+}
+
+/**
+ * Complete `[net-bleed]` EXIT predicate (pure mirror of the Lean
+ * `net_bleed_fires` kernel): fires iff the runner candidacy/maturity gate
+ * holds, fees are measured, the position is genuinely in range, a realized
+ * observation exists, its time-in-range is strictly positive, and the
+ * unfloored signed net daily yield is known and strictly negative. Unknown
+ * (`null`) or non-negative carry is quiet; `RUNNER_NET_FLOOR_PCT` only
+ * applies to ENTER/rotation, never this exit.
+ */
+export function netBleedFires(input: {
+  readonly candidate: boolean;
+  readonly measured: boolean;
+  readonly inRange: boolean;
+  readonly observed: boolean;
+  readonly timeInRangePct: number | null;
+  readonly signedNetPct: number | null;
+}): boolean {
+  return (
+    input.candidate &&
+    input.measured &&
+    input.inRange &&
+    input.observed &&
+    input.timeInRangePct !== null &&
+    Number.isFinite(input.timeInRangePct) &&
+    input.timeInRangePct > 0 &&
+    input.signedNetPct !== null &&
+    Number.isFinite(input.signedNetPct) &&
+    input.signedNetPct < 0
+  );
+}
+
 /** Runner size for net-yield math (0 when unmeasurable). */
 export function resolveRunnerSizeUsd(currentValueUsd: number, depositedUsd: number): number {
   return currentValueUsd ?? depositedUsd ?? 0;

@@ -13,7 +13,11 @@ import { type DepegLiquiditySignals } from "../depeg-liquidity-detector.js";
 import { isEntryFundingConditionError } from "../entry-backoff.js";
 import { dynamicMaxEntrySizeUsd, dynamicMinEntrySizeUsd } from "../entry-sizing.js";
 import { taggedExitReason } from "../exit-reason.js";
-import { runnerNetAprPct, runnerNetDailyPctAfterCosts } from "../fee-capture.js";
+import {
+  runnerNetAprPct,
+  runnerNetDailyPctAfterCosts,
+  runnerSignedNetVelocityUsd,
+} from "../fee-capture.js";
 import { countUniversePageRequests } from "../market-gate.js";
 import { DEFAULT_ROTATION_APR_MULT, DEFAULT_RUNNER_MIN_DRIFT_BINS } from "../market-runner.js";
 import {
@@ -486,7 +490,35 @@ export function resolveTpLadderSpread(
   };
 }
 
-/** Net-daily-yield after churn/IL/swap/conversion costs for a candidate size. */
+function positionNetVelocityParams(
+  fees24hUsd: number,
+  poolTvlUsd: number,
+  positionSizeUsd: number,
+  halfWidthBins: number,
+  binStep: number,
+  volatilityStddev: number,
+  swapCostPct: number | undefined,
+  harvestCostUsd: number | undefined,
+  conversionCostPct: number | undefined,
+  scanIntervalMs: number | undefined,
+  timeInRangePct: number,
+) {
+  return {
+    fees24hUsd,
+    poolTvlUsd,
+    positionSizeUsd,
+    rangeHalfWidthBins: halfWidthBins,
+    binStep,
+    volatilityStddev,
+    swapCostPct: swapCostPct ?? 0.005,
+    harvestCostUsd: harvestCostUsd ?? 0.01,
+    conversionCostPct: conversionCostPct ?? 0.05,
+    timeInRangePct,
+    maxExitsPerDay: 86_400_000 / (scanIntervalMs ?? 600_000),
+  };
+}
+
+/** Floored net-daily-yield after churn/IL/swap/conversion costs (ENTER/rotation floor). */
 export function computePositionNetDailyPct(
   fees24hUsd: number,
   poolTvlUsd: number,
@@ -500,19 +532,57 @@ export function computePositionNetDailyPct(
   scanIntervalMs: number | undefined,
   timeInRangePct: number,
 ): number {
-  return runnerNetDailyPctAfterCosts({
-    fees24hUsd,
-    poolTvlUsd,
-    positionSizeUsd,
-    rangeHalfWidthBins: halfWidthBins,
-    binStep,
-    volatilityStddev,
-    swapCostPct: swapCostPct ?? 0.005,
-    harvestCostUsd: harvestCostUsd ?? 0.01,
-    conversionCostPct: conversionCostPct ?? 0.05,
-    timeInRangePct,
-    maxExitsPerDay: 86_400_000 / (scanIntervalMs ?? 600_000),
-  });
+  return runnerNetDailyPctAfterCosts(
+    positionNetVelocityParams(
+      fees24hUsd,
+      poolTvlUsd,
+      positionSizeUsd,
+      halfWidthBins,
+      binStep,
+      volatilityStddev,
+      swapCostPct,
+      harvestCostUsd,
+      conversionCostPct,
+      scanIntervalMs,
+      timeInRangePct,
+    ),
+  );
+}
+
+/**
+ * Unfloored signed net-daily-yield percent after churn/IL/swap/conversion
+ * costs: negative is true net bleed, zero/positive is not. Null when any
+ * required input is unknown/invalid (never fabricated breakeven).
+ */
+export function computePositionSignedNetDailyPct(
+  fees24hUsd: number,
+  poolTvlUsd: number,
+  positionSizeUsd: number,
+  halfWidthBins: number,
+  binStep: number,
+  volatilityStddev: number,
+  swapCostPct: number | undefined,
+  harvestCostUsd: number | undefined,
+  conversionCostPct: number | undefined,
+  scanIntervalMs: number | undefined,
+  timeInRangePct: number,
+): number | null {
+  const signed = runnerSignedNetVelocityUsd(
+    positionNetVelocityParams(
+      fees24hUsd,
+      poolTvlUsd,
+      positionSizeUsd,
+      halfWidthBins,
+      binStep,
+      volatilityStddev,
+      swapCostPct,
+      harvestCostUsd,
+      conversionCostPct,
+      scanIntervalMs,
+      timeInRangePct,
+    ),
+  );
+  return signed === null ? null : signed * 100;
 }
 
 /** True when either Jupiter or configured GoPlus token-risk screening can answer. */

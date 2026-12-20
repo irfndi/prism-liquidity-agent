@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import * as fc from "fast-check";
 import {
   activeShareEstimate,
   bandWidthPctFromBins,
@@ -17,6 +18,7 @@ import {
   resolvePaperAccrualShare,
   runnerNetAprPct,
   runnerNetDailyPctAfterCosts,
+  runnerSignedNetVelocityUsd,
   stableDailyFeesUsd,
   valueBinsUsd,
 } from "../engine/fee-capture.js";
@@ -462,6 +464,162 @@ describe("runner churn / IL / swap cost model (no-bleed gate)", () => {
     expect(netFeeVelocityUsdWithCosts({ ...base, fees24hUsd: 0 })).toBe(0);
     expect(netFeeVelocityUsdWithCosts({ ...base, positionSizeUsd: 0 })).toBe(0);
     expect(netFeeVelocityUsdWithCosts({ ...base, fees24hUsd: Number.NaN })).toBe(0);
+  });
+
+  it("runnerSignedNetVelocityUsd: unfloored signed carrier (negative when costs exceed gross, zero fees valid)", () => {
+    const base = {
+      fees24hUsd: 1_000,
+      poolTvlUsd: 5_000,
+      positionSizeUsd: 1_000,
+      rangeHalfWidthBins: 2,
+      binStep: 20,
+      volatilityStddev: 50,
+      swapCostPct: 0.005,
+      harvestCostUsd: 0.5,
+      timeInRangePct: 1,
+      maxExitsPerDay: 200,
+    };
+    const bleed = runnerSignedNetVelocityUsd(base);
+    expect(bleed).not.toBeNull();
+    expect(bleed!).toBeLessThan(0);
+    expect(netFeeVelocityUsdWithCosts(base)).toBe(0);
+    // A measured zero fee print is valid input: with costs it prices negative.
+    const zeroFees = runnerSignedNetVelocityUsd({ ...base, fees24hUsd: 0 });
+    expect(zeroFees).not.toBeNull();
+    expect(zeroFees!).toBeLessThan(0);
+    expect(netFeeVelocityUsdWithCosts({ ...base, fees24hUsd: 0 })).toBe(0);
+  });
+
+  it("runnerSignedNetVelocityUsd: fails closed (null) on invalid/non-finite inputs", () => {
+    const base = {
+      fees24hUsd: 1_000,
+      poolTvlUsd: 100_000,
+      positionSizeUsd: 1_000,
+      rangeHalfWidthBins: 20,
+      binStep: 10,
+      volatilityStddev: 5,
+      swapCostPct: 0.005,
+      harvestCostUsd: 0.1,
+      conversionCostPct: 0.05,
+      timeInRangePct: 0.9,
+      maxExitsPerDay: 200,
+    };
+    expect(runnerSignedNetVelocityUsd({ ...base, poolTvlUsd: 0 })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, poolTvlUsd: -1 })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, positionSizeUsd: 0 })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, rangeHalfWidthBins: 0 })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, rangeHalfWidthBins: -1 })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, binStep: 0 })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, timeInRangePct: 0 })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, timeInRangePct: -0.1 })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, timeInRangePct: Number.NaN })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, fees24hUsd: -1 })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, fees24hUsd: Number.NaN })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, harvestCostUsd: -1 })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, swapCostPct: -0.01 })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, conversionCostPct: -0.01 })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, volatilityStddev: -1 })).toBeNull();
+    expect(runnerSignedNetVelocityUsd({ ...base, maxExitsPerDay: Number.NaN })).toBeNull();
+  });
+
+  it("property: netFeeVelocityUsdWithCosts is exactly the 0-floored signed velocity across valid inputs", async () => {
+    const positive = fc.double({ min: 1e-6, max: 1_000_000, noNaN: true, noDefaultInfinity: true });
+    const nonNegative = fc.double({
+      min: 0,
+      max: 1_000_000,
+      noNaN: true,
+      noDefaultInfinity: true,
+    });
+    const fraction = fc.double({ min: 0, max: 1, noNaN: true, noDefaultInfinity: true });
+    const paramsArb = fc.record({
+      fees24hUsd: nonNegative,
+      poolTvlUsd: positive,
+      positionSizeUsd: positive,
+      rangeHalfWidthBins: fc.double({ min: 1e-6, max: 500, noNaN: true, noDefaultInfinity: true }),
+      binStep: fc.integer({ min: 1, max: 200 }),
+      volatilityStddev: fc.double({ min: 0, max: 100, noNaN: true, noDefaultInfinity: true }),
+      swapCostPct: fraction,
+      harvestCostUsd: nonNegative,
+      conversionCostPct: fraction,
+      timeInRangePct: fc.double({
+        min: 1e-6,
+        max: 1,
+        noNaN: true,
+        noDefaultInfinity: true,
+      }),
+      maxExitsPerDay: fc.integer({ min: 1, max: 2_000 }),
+    });
+    await fc.assert(
+      fc.property(paramsArb, (params) => {
+        const signed = runnerSignedNetVelocityUsd(params);
+        expect(signed).not.toBeNull();
+        expect(Number.isFinite(signed!)).toBe(true);
+        expect(netFeeVelocityUsdWithCosts(params)).toBe(signed === null ? 0 : Math.max(signed, 0));
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  it("property: higher fees or lower costs never turn a non-bleed into a bleed and are monotone", async () => {
+    const positive = fc.double({ min: 1e-6, max: 100_000, noNaN: true, noDefaultInfinity: true });
+    const nonNegative = fc.double({ min: 0, max: 100_000, noNaN: true, noDefaultInfinity: true });
+    const fraction = fc.double({ min: 0, max: 1, noNaN: true, noDefaultInfinity: true });
+    const paramsArb = fc.record({
+      fees24hUsd: nonNegative,
+      poolTvlUsd: positive,
+      positionSizeUsd: positive,
+      rangeHalfWidthBins: fc.double({ min: 1e-6, max: 500, noNaN: true, noDefaultInfinity: true }),
+      binStep: fc.integer({ min: 1, max: 200 }),
+      volatilityStddev: fc.double({ min: 0, max: 100, noNaN: true, noDefaultInfinity: true }),
+      swapCostPct: fraction,
+      harvestCostUsd: nonNegative,
+      conversionCostPct: fraction,
+      timeInRangePct: fc.double({
+        min: 1e-6,
+        max: 1,
+        noNaN: true,
+        noDefaultInfinity: true,
+      }),
+      maxExitsPerDay: fc.integer({ min: 1, max: 2_000 }),
+    });
+    const EPS = 1e-9;
+    await fc.assert(
+      fc.property(
+        paramsArb,
+        positive,
+        fraction,
+        fraction,
+        fraction,
+        (params, feeDelta, harvestScale, swapScale, conversionScale) => {
+          const baseSigned = runnerSignedNetVelocityUsd(params);
+          expect(baseSigned).not.toBeNull();
+          const baseBleed = baseSigned !== null && baseSigned < 0;
+          const higherFees = runnerSignedNetVelocityUsd({
+            ...params,
+            fees24hUsd: params.fees24hUsd + feeDelta,
+          });
+          const lowerHarvest = runnerSignedNetVelocityUsd({
+            ...params,
+            harvestCostUsd: params.harvestCostUsd * harvestScale,
+          });
+          const lowerSwap = runnerSignedNetVelocityUsd({
+            ...params,
+            swapCostPct: params.swapCostPct * swapScale,
+          });
+          const lowerConversion = runnerSignedNetVelocityUsd({
+            ...params,
+            conversionCostPct: params.conversionCostPct * conversionScale,
+          });
+          for (const improved of [higherFees, lowerHarvest, lowerSwap, lowerConversion]) {
+            expect(improved).not.toBeNull();
+            expect(improved!).toBeGreaterThanOrEqual(baseSigned! - EPS);
+            // Bleed status is monotone: a non-bleed cannot become a bleed.
+            if (!baseBleed) expect(improved! < 0).toBe(false);
+          }
+        },
+      ),
+      { numRuns: 300 },
+    );
   });
 });
 

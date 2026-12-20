@@ -538,18 +538,30 @@ def signed_ge (a_neg : Bool) (a_mag : Nat) (b_neg : Bool) (b_mag : Nat) : Bool :
   | true, false => decide (a_mag = 0) && decide (b_mag = 0)
   | true, true => decide (a_mag ≤ b_mag)
 
-/-- Runner `[net-bleed]` EXIT gate (`isNetBleedCandidate` +
-`evaluateRunnerNetBleed`): fires iff candidate conditions hold AND the
-position age has reached the maturity floor AND net daily yield is strictly
-below the floor. `net` is a signed (negative?, magnitude) pair in hundredths
-of %/day; `floor_mag` is the non-negative floor magnitude. Age inputs are
-milliseconds as Nat. A fresh dip-entry runner (age 2m < 15m) can never fire
-even at 0% realized time-in-range; once mature, `net < floor` still exits. -/
+/-- DLMM bin-range containment for `[net-bleed]`: active bin inside
+`[lower, upper]` inclusive. DLMM bin IDs are signed Ints (e.g. -216..-206).
+Above-range (active > upper) is an unfilled dip bid / round-tripped SOL with
+no IL or fee bleed; below-range (active < lower) is directional price risk. -/
+def net_bleed_in_range (active lower upper : Int) : Bool :=
+  decide (lower ≤ active) && decide (active ≤ upper)
+
+/-- Signed net-bleed: gross capture (cents) strictly below harvest + churn
+costs (cents). Equality (zero net) and positive net are quiet. -/
+def net_bleed_signed_negative (gross_c harvest_c churn_c : Nat) : Bool :=
+  decide (gross_c < harvest_c + churn_c)
+
+/-- Complete runner `[net-bleed]` EXIT gate (`isNetBleedCandidate` +
+`evaluateRunnerNetBleed`): fires iff the runner candidacy/maturity gate
+holds AND fees are measured AND the active bin is genuinely in range AND a
+realized observation exists AND time-in-range is strictly positive AND the
+signed-net inputs are known AND the signed net is strictly negative. Unknown
+inputs, zero/non-negative carry, and above/below-range positions never fire.
+Age/observation maturity is projected into `candidate` (isNetBleedCandidate
+with the 15m-capped min age); `obs_ok` is the realized observation window and
+`tir_pos` its strictly-positive time-in-range. -/
 def net_bleed_fires
-    (candidate : Bool) (age_ms min_age_ms : Nat)
-    (net_neg : Bool) (net_mag floor_mag : Nat) : Bool :=
-  candidate && decide (min_age_ms ≤ age_ms) &&
-    !signed_ge net_neg net_mag false floor_mag
+    (candidate measured in_range obs_ok tir_pos inputs_known signed_neg : Bool) : Bool :=
+  candidate && measured && in_range && obs_ok && tir_pos && inputs_known && signed_neg
 
 /-- Narrow AX-X predicate matching `engine/scan-set.ts:isKnownFallingKnife`:
 unknown bin drift, a non-major leg, and a known negative price change whose

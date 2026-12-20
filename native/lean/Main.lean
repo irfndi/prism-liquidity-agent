@@ -404,14 +404,27 @@ private def runKernel : String → List String → Option String
       let bn ← parseBool c
       let bm ← parseNat d
       return toString (signed_ge an am bn bm)
-  | "net_bleed_fires", [a, b, c, d, e, f] => do
+  | "net_bleed_in_range", [a, b, c] => do
+      let active ← parseSigned a
+      let lower ← parseSigned b
+      let upper ← parseSigned c
+      return toString (net_bleed_in_range active lower upper)
+  | "net_bleed_signed_negative", [a, b, c] => do
+      let gross ← parseNat a
+      let harvest ← parseNat b
+      let churn ← parseNat c
+      return toString (net_bleed_signed_negative gross harvest churn)
+  | "net_bleed_fires", [a, b, c, d, e, f, g] => do
       let candidate ← parseBool a
-      let ageMs ← parseNat b
-      let minAgeMs ← parseNat c
-      let netNeg ← parseBool d
-      let netMag ← parseNat e
-      let floorMag ← parseNat f
-      return toString (net_bleed_fires candidate ageMs minAgeMs netNeg netMag floorMag)
+      let measured ← parseBool b
+      let inRange ← parseBool c
+      let obsOk ← parseBool d
+      let tirPos ← parseBool e
+      let inputsKnown ← parseBool f
+      let signedNeg ← parseBool g
+      return
+        toString
+          (net_bleed_fires candidate measured inRange obsOk tirPos inputsKnown signedNeg)
   | "falling_knife_blocks", [a, b, c, d, e, f] => do
       let driftKnown ← parseBool a
       let hasNonMajor ← parseBool b
