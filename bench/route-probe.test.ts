@@ -4,6 +4,7 @@ import {
   isDefinitiveUnroutableQuoteError,
   routeProbeAmountAtomic,
   routeProbeNegativeTtlMs,
+  routeProbePositiveTtlMs,
 } from "../engine/route-probe.js";
 
 describe("route probe sizing", () => {
@@ -34,6 +35,16 @@ describe("routeProbeNegativeTtlMs", () => {
   });
 });
 
+describe("routeProbePositiveTtlMs", () => {
+  it("bounds positive route-probe TTL to [30m, 60m] and scales with scan interval", () => {
+    expect(routeProbePositiveTtlMs(0)).toBe(30 * 60_000);
+    expect(routeProbePositiveTtlMs(Number.NaN)).toBe(30 * 60_000);
+    expect(routeProbePositiveTtlMs(60_000)).toBe(30 * 60_000);
+    expect(routeProbePositiveTtlMs(600_000)).toBe(60 * 60_000);
+    expect(routeProbePositiveTtlMs(15 * 60_000)).toBe(60 * 60_000);
+  });
+});
+
 describe("isDefinitiveUnroutableQuoteError", () => {
   it("accepts definitive unroutable verdicts for negative caching", () => {
     expect(
@@ -45,7 +56,15 @@ describe("isDefinitiveUnroutableQuoteError", () => {
         }),
       ),
     ).toBe(true);
-    for (const errorCode of ["COULD_NOT_FIND_ANY_ROUTE", "TOKEN_NOT_TRADABLE", "NO_ROUTES_FOUND"]) {
+    for (const errorCode of [
+      "COULD_NOT_FIND_ANY_ROUTE",
+      "TOKEN_NOT_TRADABLE",
+      "NO_ROUTES_FOUND",
+      "ROUTE_NOT_FOUND",
+      "NOT_TRADABLE",
+      "NO_ROUTE",
+      "route_mismatch",
+    ]) {
       expect(
         isDefinitiveUnroutableQuoteError(
           new SwapQuoteError({
@@ -56,11 +75,27 @@ describe("isDefinitiveUnroutableQuoteError", () => {
         ),
       ).toBe(true);
     }
+    expect(isDefinitiveUnroutableQuoteError(new Error("HTTP 400: COULD_NOT_FIND_ANY_ROUTE"))).toBe(
+      true,
+    );
+  });
+
+  it("rejects generic HTTP 400 validation errors from negative caching", () => {
+    expect(
+      isDefinitiveUnroutableQuoteError(
+        new SwapQuoteError({
+          message: "Jupiter quote failed: 400",
+          status: 400,
+          errorCode: "INVALID_PARAMETER",
+        }),
+      ),
+    ).toBe(false);
     expect(
       isDefinitiveUnroutableQuoteError(
         new SwapQuoteError({ message: "Jupiter quote failed: 400", status: 400 }),
       ),
-    ).toBe(true);
+    ).toBe(false);
+    expect(isDefinitiveUnroutableQuoteError(new Error("HTTP 400: Invalid parameter"))).toBe(false);
   });
 
   it("rejects transient quote failures (429/5xx/network/timeout)", () => {

@@ -3,6 +3,7 @@ import {
   evaluateCandidateHealth,
   transitionCandidate,
   type CandidatePolicy,
+  type CandidateRouteStatus,
 } from "./candidate-policy.js";
 import { SOL_MINT } from "./constants.js";
 import type { ScreenedPool, TokenPriceEvidence } from "./services.js";
@@ -15,6 +16,7 @@ export interface AdvanceScreenedCandidatesInput {
   readonly existingCandidates: ReadonlyArray<TokenCandidateRecord>;
   readonly priceEvidence: ReadonlyArray<TokenPriceEvidence>;
   readonly routeAvailableMints: ReadonlySet<string>;
+  readonly deferredRouteMints: ReadonlySet<string>;
   readonly now: number;
   readonly policy: CandidatePolicy;
   readonly maxMarketDataAgeMs: number;
@@ -36,6 +38,19 @@ function candidateId(
   tokenMint: string,
 ): string {
   return `${walletAddress}:${agentInstanceId}:${poolAddress}:${tokenMint}`;
+}
+
+function resolveRouteStatus(
+  pool: ScreenedPool,
+  routeAvailableMints: ReadonlySet<string>,
+  deferredRouteMints: ReadonlySet<string>,
+): CandidateRouteStatus {
+  const nonSolLegs = [pool.tokenX, pool.tokenY].filter((mint) => mint !== SOL_MINT);
+  if (nonSolLegs.some((mint) => !routeAvailableMints.has(mint) && !deferredRouteMints.has(mint))) {
+    return "unavailable";
+  }
+  if (nonSolLegs.some((mint) => deferredRouteMints.has(mint))) return "pending";
+  return "available";
 }
 
 /** Advances screened pools through candidate health and returns newly eligible pools. */
@@ -69,8 +84,10 @@ export function advanceScreenedCandidates(
           requiredMints: [pool.tokenX, pool.tokenY],
           now: input.now,
           maxMarketDataAgeMs: input.maxMarketDataAgeMs,
-          routeAvailable: [pool.tokenX, pool.tokenY].every(
-            (mint) => mint === SOL_MINT || input.routeAvailableMints.has(mint),
+          routeStatus: resolveRouteStatus(
+            pool,
+            input.routeAvailableMints,
+            input.deferredRouteMints,
           ),
           screenerAccepted: true,
           marketDataAvailable:

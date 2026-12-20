@@ -34,7 +34,7 @@ function healthyScan(observedAt: number) {
       requiredMints: ["mint-1"],
       now: observedAt,
       maxMarketDataAgeMs: 300_000,
-      routeAvailable: true,
+      routeStatus: "available" as const,
       screenerAccepted: true,
       marketDataAvailable: true,
     }),
@@ -69,6 +69,63 @@ describe("candidate lifecycle", () => {
     expect(isCandidateEligible(candidate, policy)).toBe(true);
   });
 
+  it("preserves an observing streak and count while a route probe is pending", () => {
+    // Given
+    let candidate = createTokenCandidate({ ...candidateIdentity, firstSeenAt: 0 });
+    for (const observedAt of [1, 2, 3]) {
+      candidate = transitionCandidate(candidate, healthyScan(observedAt), policy);
+    }
+
+    // When
+    const pendingHealth = evaluateCandidateHealth({
+      safety: { kind: "safe" },
+      priceEvidence: strictPriceEvidence(4),
+      requiredMints: ["mint-1"],
+      now: 4,
+      maxMarketDataAgeMs: 300_000,
+      routeStatus: "pending",
+      screenerAccepted: true,
+      marketDataAvailable: true,
+    });
+    const pendingCandidate = transitionCandidate(
+      candidate,
+      { kind: "scan", observedAt: 4, health: pendingHealth },
+      policy,
+    );
+
+    // Then
+    expect(pendingHealth).toEqual({ kind: "pending", reason: "route_probe_deferred" });
+    expect(pendingCandidate).toMatchObject({
+      state: "observing",
+      healthyScanCount: 3,
+      eligibleAt: null,
+      lastSeenAt: 4,
+    });
+  });
+
+  it("keeps an eligible candidate eligible while a route probe is pending", () => {
+    // Given
+    const eligible = eligibleCandidate();
+
+    // When
+    const pending = transitionCandidate(
+      eligible,
+      {
+        kind: "scan",
+        observedAt: 3_600_001,
+        health: { kind: "pending", reason: "route_probe_deferred" },
+      },
+      policy,
+    );
+
+    // Then
+    expect(pending).toMatchObject({
+      state: "eligible",
+      healthyScanCount: eligible.healthyScanCount,
+      eligibleAt: eligible.eligibleAt,
+    });
+  });
+
   it("resets a healthy streak on transient price, route, or market-data failures", () => {
     // Given
     let candidate = createTokenCandidate({ ...candidateIdentity, firstSeenAt: 0 });
@@ -82,7 +139,7 @@ describe("candidate lifecycle", () => {
       requiredMints: ["mint-1"],
       now: 3,
       maxMarketDataAgeMs: 300_000,
-      routeAvailable: false,
+      routeStatus: "unavailable" as const,
       screenerAccepted: true,
       marketDataAvailable: false,
     });
@@ -109,7 +166,7 @@ describe("candidate lifecycle", () => {
         priceEvidence: [
           { mint: "mint-1", priceUsd: 2.5, observedAt: 0, fallbackUsed: false as const },
         ],
-        routeAvailable: true,
+        routeStatus: "available" as const,
         screenerAccepted: true,
         marketDataAvailable: true,
         now: 300_001,
@@ -120,7 +177,7 @@ describe("candidate lifecycle", () => {
       "unavailable price evidence",
       {
         priceEvidence: [],
-        routeAvailable: true,
+        routeStatus: "available" as const,
         screenerAccepted: true,
         marketDataAvailable: true,
       },
@@ -130,7 +187,7 @@ describe("candidate lifecycle", () => {
       "unavailable route",
       {
         priceEvidence: strictPriceEvidence(1),
-        routeAvailable: false,
+        routeStatus: "unavailable" as const,
         screenerAccepted: true,
         marketDataAvailable: true,
       },
@@ -140,7 +197,7 @@ describe("candidate lifecycle", () => {
       "rejected screener result",
       {
         priceEvidence: strictPriceEvidence(1),
-        routeAvailable: true,
+        routeStatus: "available" as const,
         screenerAccepted: false,
         marketDataAvailable: true,
       },
@@ -150,7 +207,7 @@ describe("candidate lifecycle", () => {
       "unavailable market data",
       {
         priceEvidence: strictPriceEvidence(1),
-        routeAvailable: true,
+        routeStatus: "available" as const,
         screenerAccepted: true,
         marketDataAvailable: false,
       },
@@ -182,7 +239,7 @@ describe("candidate lifecycle", () => {
       requiredMints: ["mint-1"],
       now: 1,
       maxMarketDataAgeMs: 300_000,
-      routeAvailable: true,
+      routeStatus: "available" as const,
       screenerAccepted: true,
       marketDataAvailable: true,
     });
@@ -286,7 +343,7 @@ describe("candidate lifecycle", () => {
       requiredMints: ["mint-1", "mint-2"],
       now: 300_001,
       maxMarketDataAgeMs: 300_000,
-      routeAvailable: true,
+      routeStatus: "available" as const,
       screenerAccepted: true,
       marketDataAvailable: true,
     });
@@ -306,7 +363,7 @@ describe("candidate lifecycle", () => {
       requiredMints: [],
       now: 1,
       maxMarketDataAgeMs: 300_000,
-      routeAvailable: true,
+      routeStatus: "available" as const,
       screenerAccepted: true,
       marketDataAvailable: true,
     });

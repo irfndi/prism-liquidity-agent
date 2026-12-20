@@ -5,47 +5,47 @@ export const ROUTE_PROBE_NOTIONAL_USD = 1;
 /** Floor/cap for caching negative route-probe results (`available: false`). */
 const ROUTE_PROBE_NEGATIVE_TTL_FLOOR_MS = 5 * 60_000;
 const ROUTE_PROBE_NEGATIVE_TTL_CAP_MS = 10 * 60_000;
+/** Floor/cap for caching positive route-probe results (`available: true`). */
+const ROUTE_PROBE_POSITIVE_TTL_FLOOR_MS = 30 * 60_000;
+const ROUTE_PROBE_POSITIVE_TTL_CAP_MS = 60 * 60_000;
 
 const UNROUTABLE_QUOTE_PATTERNS: readonly RegExp[] = [
   /could[_ -]?not[_ -]?find[_ -]?any[_ -]?route/i,
   /token[_ -]?not[_ -]?tradable/i,
+  /(?:^|[^a-z])not[_ -]?tradable(?:[^a-z]|$)/i,
   /no[_ -]?routes?[_ -]?found/i,
   /no[_ -]?usable[_ -]?route/i,
   /no[_ -]?route[_ -]?found/i,
   /route[_ -]?not[_ -]?found/i,
+  /(?:^|[^a-z])no[_-]route(?:[^a-z]|$)/i,
   /unroutable/i,
   /no[_ -]?trade[_ -]?route/i,
+  /route[_ -]?mismatch/i,
 ];
 
 function textIndicatesUnroutable(text: string): boolean {
   return UNROUTABLE_QUOTE_PATTERNS.some((pattern) => pattern.test(text));
 }
 
-function parseJupiterQuoteStatus(message: string): number | null {
-  const match = /Jupiter quote failed:\s*(\d{3})\b/.exec(message);
-  if (match === null) return null;
-  const status = Number(match[1]);
-  return Number.isFinite(status) ? status : null;
-}
-
 function quoteErrorNodeIsDefinitive(error: Error): boolean {
   if (error instanceof SwapValidationError) return error.reason === "route_mismatch";
   if (error instanceof SwapQuoteError) {
-    if (error.status === 400) return true;
+    // HTTP 400 is not definitive by itself: bad amounts/params and upstream
+    // validation errors reuse the status. Require a known unroutable code.
     return textIndicatesUnroutable(`${error.errorCode ?? ""} ${error.message}`);
   }
-  if (parseJupiterQuoteStatus(error.message) === 400) return true;
   return textIndicatesUnroutable(error.message);
 }
 
 /**
  * True only when a quote error is a DEFINITIVE unroutable verdict that is safe
  * to cache negatively: a `SwapValidationError` with `route_mismatch` (quote
- * returned no usable route) or a Jupiter HTTP 400 response whose body carries
- * a known unroutable code (`COULD_NOT_FIND_ANY_ROUTE`, `TOKEN_NOT_TRADABLE`,
- * `NO_ROUTES_FOUND`). Transient 429/5xx/timeout/network failures return false
- * so route-probe callers retry the mint next cycle instead of poisoning route
- * availability with a long negative TTL.
+ * returned no usable route) or an error whose message/code carries a known
+ * unroutable signal (`COULD_NOT_FIND_ANY_ROUTE`, `TOKEN_NOT_TRADABLE`,
+ * `NO_ROUTES_FOUND`, `ROUTE_NOT_FOUND`, `NO_ROUTE`, `route_mismatch`).
+ * Transient 429/5xx/timeout/network failures and generic HTTP 400 validation
+ * errors return false so route-probe callers retry the mint next cycle instead
+ * of poisoning route availability with a negative TTL.
  */
 export function isDefinitiveUnroutableQuoteError(error: Error): boolean {
   const seen = new Set<Error>();
@@ -70,6 +70,20 @@ export function routeProbeNegativeTtlMs(scanIntervalMs: number): number {
   return Math.min(
     Math.max(intervalMs * 5, ROUTE_PROBE_NEGATIVE_TTL_FLOOR_MS),
     ROUTE_PROBE_NEGATIVE_TTL_CAP_MS,
+  );
+}
+
+/**
+ * Bounded TTL for a positive route-probe cache entry: six scan intervals
+ * (minimum 30 minutes) so a healthy routable mint survives a full rotation
+ * across the candidate set, capped at one hour so availability is
+ * re-validated periodically.
+ */
+export function routeProbePositiveTtlMs(scanIntervalMs: number): number {
+  const intervalMs = Number.isFinite(scanIntervalMs) && scanIntervalMs > 0 ? scanIntervalMs : 0;
+  return Math.min(
+    Math.max(intervalMs * 6, ROUTE_PROBE_POSITIVE_TTL_FLOOR_MS),
+    ROUTE_PROBE_POSITIVE_TTL_CAP_MS,
   );
 }
 
