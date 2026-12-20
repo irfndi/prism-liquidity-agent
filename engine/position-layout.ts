@@ -49,6 +49,15 @@ export const POSITION_SHARES_SLICE = {
 export const POSITION_HEAD_SLICE = { offset: 0, length: 40 } as const;
 /** Tail slice covering lower_bin_id + upper_bin_id. */
 export const POSITION_TAIL_SLICE = { offset: POSITION_LOWER_BIN_OFFSET, length: 8 } as const;
+/**
+ * Single-slice mark read: offset 0 through the tail (7912 + 8 = 7920 B).
+ * One getAccountInfo replaces the former head+tail pair; the decoder below
+ * splits the buffer locally with the same validation as the two-slice path.
+ */
+export const POSITION_MARK_FULL_SLICE = {
+  offset: 0,
+  length: POSITION_LOWER_BIN_OFFSET + POSITION_TAIL_SLICE.length,
+} as const;
 
 export function positionV2Filter(): GetProgramAccountsFilter {
   return {
@@ -157,6 +166,19 @@ export function decodePositionMarkSlices(
     upperBinId: range.upperBinId,
     liquidityShares,
   };
+}
+
+/**
+ * Decode the single-slice mark read (7920 B from offset 0). Exact-length
+ * validated, then split into the shares head and the tail range locally —
+ * identical accept/reject semantics to decodePositionMarkSlices.
+ */
+export function decodePositionMarkSlice(data: Uint8Array): PositionMarkSlices | null {
+  if (data.length !== POSITION_MARK_FULL_SLICE.length) return null;
+  return decodePositionMarkSlices(
+    data.subarray(0, POSITION_SHARES_SLICE.length),
+    data.subarray(POSITION_LOWER_BIN_OFFSET, POSITION_MARK_FULL_SLICE.length),
+  );
 }
 
 export interface PositionBinAmounts {

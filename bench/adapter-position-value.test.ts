@@ -14,6 +14,8 @@ import { BIN_ARRAY_BINS_OFFSET, BIN_SLOT_SIZE, deriveBinArrayPda } from "../engi
 import {
   DLMM_PROGRAM_ID,
   POSITION_LIQUIDITY_SHARES_OFFSET,
+  POSITION_LOWER_BIN_OFFSET,
+  POSITION_MARK_FULL_SLICE,
   POSITION_SHARES_SLICE,
   POSITION_V2_DISCRIMINATOR,
 } from "../engine/position-layout.js";
@@ -502,6 +504,10 @@ function mockMarkFetch(
   }
   const head = opts.headOverride ?? encodeMarkShares(scenario);
   const tail = encodeMarkTail(scenario);
+  // Single-slice mark read: one 7920 B buffer carrying head at 0, tail at 7912.
+  const fullMark = Buffer.alloc(POSITION_MARK_FULL_SLICE.length);
+  head.copy(fullMark, 0);
+  tail.copy(fullMark, POSITION_LOWER_BIN_OFFSET);
   const arrayBuffers = new Map<number, Buffer>();
   const getArrayBuffer = (arrayIndex: number): Buffer => {
     let buf = arrayBuffers.get(arrayIndex);
@@ -542,11 +548,8 @@ function mockMarkFetch(
     if (!opts.serveSlices) return rpcNullAccount(request.id);
     if (request.method !== "getAccountInfo") return rpcNullAccount(request.id);
     if (pubkey === positionAddressForMark()) {
-      if (slice?.offset === 0 && slice.length === POSITION_SHARES_SLICE.length) {
-        return rpcAccountInfo(request.id, head);
-      }
-      if (slice?.offset === 7912 && slice.length === 8) {
-        return rpcAccountInfo(request.id, tail);
+      if (slice?.offset === 0 && slice.length === POSITION_MARK_FULL_SLICE.length) {
+        return rpcAccountInfo(request.id, fullMark);
       }
       return rpcNullAccount(request.id);
     }
@@ -701,7 +704,13 @@ describe("BR23 sliced position-mark parity (via adapter.getPositionValueUsd)", (
         offset: BIN_ARRAY_BINS_OFFSET + 6 * BIN_SLOT_SIZE,
         length: BIN_SLOT_SIZE,
       });
-      expect(calls.filter((call) => call.pubkey === POSITION_ADDRESS)).toHaveLength(2);
+      // Single-slice mark read: exactly ONE position getAccountInfo (7920 B).
+      const positionCalls = calls.filter((call) => call.pubkey === POSITION_ADDRESS);
+      expect(positionCalls).toHaveLength(1);
+      expect(positionCalls[0]?.slice).toEqual({
+        offset: 0,
+        length: POSITION_MARK_FULL_SLICE.length,
+      });
     } finally {
       restore();
     }

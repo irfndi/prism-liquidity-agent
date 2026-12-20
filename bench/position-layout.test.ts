@@ -13,6 +13,7 @@ import {
   POSITION_HEAD_SLICE,
   POSITION_LIQUIDITY_SHARES_OFFSET,
   POSITION_LOWER_BIN_OFFSET,
+  POSITION_MARK_FULL_SLICE,
   POSITION_OWNER_OFFSET,
   POSITION_SHARES_SLICE,
   POSITION_TAIL_SLICE,
@@ -20,6 +21,7 @@ import {
   computePositionBinTotals,
   decodePositionHead,
   decodePositionLiquidityShares,
+  decodePositionMarkSlice,
   decodePositionMarkSlices,
   decodePositionTail,
   positionLbPairFilter,
@@ -45,6 +47,9 @@ describe("PositionV2 layout (BR3)", () => {
     expect(POSITION_LOWER_BIN_OFFSET).toBe(8 + 32 + 32 + 70 * 16 + 70 * 48 + 70 * 48);
     expect(POSITION_HEAD_SLICE).toEqual({ offset: 0, length: 40 });
     expect(POSITION_TAIL_SLICE).toEqual({ offset: POSITION_LOWER_BIN_OFFSET, length: 8 });
+    // Single-slice mark read: offset 0 through the tail end (7912 + 8).
+    expect(POSITION_MARK_FULL_SLICE).toEqual({ offset: 0, length: 7920 });
+    expect(POSITION_MARK_FULL_SLICE.length).toBe(POSITION_LOWER_BIN_OFFSET + 8);
   });
 
   it("filters target discriminator@0, lb_pair@8, owner@40 (SDK-verbatim)", () => {
@@ -138,6 +143,36 @@ describe("PositionV2 mark slices + totals math (BR23)", () => {
 
     expect(decodePositionMarkSlices(head.subarray(0, 64), tail)).toBeNull();
     expect(decodePositionMarkSlices(head, tail.subarray(0, 4))).toBeNull();
+  });
+
+  it("decodes the single 7920 B mark slice identically to the head+tail pair and rejects partial reads", () => {
+    const shares = Array.from({ length: 70 }, () => 0n);
+    shares[0] = 11n;
+    shares[5] = 22n;
+    const head = sharesHead(shares);
+    const tail = Buffer.alloc(8);
+    tail.writeInt32LE(5000, 0);
+    tail.writeInt32LE(5005, 4);
+    const full = Buffer.alloc(POSITION_MARK_FULL_SLICE.length);
+    head.copy(full, 0);
+    tail.copy(full, POSITION_LOWER_BIN_OFFSET);
+
+    const viaPair = decodePositionMarkSlices(head, tail);
+    const viaSlice = decodePositionMarkSlice(full);
+    expect(viaSlice?.lbPair.toBase58()).toBe(viaPair?.lbPair.toBase58());
+    expect(viaSlice?.lowerBinId).toBe(5000);
+    expect(viaSlice?.upperBinId).toBe(5005);
+    expect(viaSlice?.liquidityShares).toEqual(viaPair?.liquidityShares);
+
+    // Exact-length gate: head-only, tail-cut, and over-long reads are anomalous.
+    expect(decodePositionMarkSlice(full.subarray(0, POSITION_SHARES_SLICE.length))).toBeNull();
+    expect(
+      decodePositionMarkSlice(full.subarray(0, POSITION_MARK_FULL_SLICE.length - 1)),
+    ).toBeNull();
+    expect(decodePositionMarkSlice(Buffer.alloc(POSITION_MARK_FULL_SLICE.length + 1))).toBeNull();
+    const reversed = Buffer.from(full);
+    reversed.writeInt32LE(5010, POSITION_LOWER_BIN_OFFSET);
+    expect(decodePositionMarkSlice(reversed)).toBeNull();
   });
 
   it("computes exact floor(share * bin / supply) totals and fails closed on missing bins", () => {
