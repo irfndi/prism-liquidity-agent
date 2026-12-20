@@ -42,6 +42,7 @@ export interface SystemOneSettings {
  * or the service hub).
  */
 export interface ConfigLoadHelpers {
+  readonly registerConfigDefault: (name: string, applied: string) => void;
   readonly validatedNumber: (
     name: string,
     min: number,

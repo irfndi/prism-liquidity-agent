@@ -1,0 +1,21 @@
+{
+  "mode": "ultra",
+  "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "outputMint": "So11111111111111111111111111111111111111112",
+  "inAmount": "1000000000",
+  "outAmount": "6640000000",
+  "otherAmountThreshold": "6606800000",
+  "slippageBps": 50,
+  "router": "dflow",
+  "requestId": "req-dflow-1",
+  "transaction": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAQACBHm1Vi6P5lT5QHixEuipi6eQH4U65pW+1+DjkQutBJZkhQ8tbgKkevgk0Jq2ncQtcMsoy/okn7fuV7nSVsEnYu8DBkZv5SEXMv/srbpyw5vnvIzlu8X3EmssQ5s6QAAAAAR51VvyMcBu7nTFbs5oFQf9sbLeo/SOUQKxzaJWvBOPAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyADAgAFAkANAwACAAkD6AMAAAAAAAADAgABBAECAwQA",
+  "feeBps": 25,
+  "prioritizationFeeLamports": 8000,
+  "priceImpact": -0.03,
+  "transactionVersion": 0,
+  "lastValidBlockHeight": "345678900",
+  "taker": "9C6hybhQ6Aycep9jaUnP6uL9ZYvDjUp1aSkFWPUFJtpj",
+  "totalTime": 42,
+  "signatureFeePayer": "9C6hybhQ6Aycep9jaUnP6uL9ZYvDjUp1aSkFWPUFJtpj",
+  "gasless": false
+}

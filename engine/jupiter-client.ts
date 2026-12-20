@@ -35,6 +35,130 @@ const BREAKER_MAX_COOLDOWN_MS = 60 * 60_000;
 
 export type JupiterLane = "advisory" | "execution";
 
+/**
+ * Per-endpoint traffic bucket for credit-budget telemetry. Buckets do NOT
+ * partition pacing or the 429 breaker: api.jup.ag enforces one shared bucket,
+ * so pacing and lane breakers stay process/lane-wide (issue #196 invariant).
+ */
+export type JupiterEndpointBucket =
+  | "v1"
+  | "v2-order"
+  | "v2-build"
+  | "v2-execute"
+  | "price"
+  | "tokens";
+
+const JUPITER_ENDPOINT_BUCKETS: ReadonlyArray<JupiterEndpointBucket> = [
+  "v1",
+  "v2-order",
+  "v2-build",
+  "v2-execute",
+  "price",
+  "tokens",
+];
+
+export interface JupiterBucketMetrics {
+  /** Calls admitted through `jupiterFetch` attributed to this bucket. */
+  readonly requests: number;
+  /** 429 responses returned to callers (upstream or breaker fail-fast). */
+  readonly rateLimited429s: number;
+  /** Upstream 429s that armed/escalated the lane breaker for this bucket. */
+  readonly breakerTrips: number;
+}
+
+export interface JupiterLaneMetrics {
+  readonly failures: number;
+  readonly cooldownUntil: number;
+}
+
+export interface JupiterClientMetrics {
+  readonly buckets: Readonly<Record<JupiterEndpointBucket, JupiterBucketMetrics>>;
+  readonly lanes: Readonly<Record<JupiterLane, JupiterLaneMetrics>>;
+}
+
+type MutableBucketMetrics = { requests: number; rateLimited429s: number; breakerTrips: number };
+type BucketMetricsState = Record<JupiterEndpointBucket, MutableBucketMetrics>;
+
+function freshBucketMetrics(): BucketMetricsState {
+  return {
+    v1: { requests: 0, rateLimited429s: 0, breakerTrips: 0 },
+    "v2-order": { requests: 0, rateLimited429s: 0, breakerTrips: 0 },
+    "v2-build": { requests: 0, rateLimited429s: 0, breakerTrips: 0 },
+    "v2-execute": { requests: 0, rateLimited429s: 0, breakerTrips: 0 },
+    price: { requests: 0, rateLimited429s: 0, breakerTrips: 0 },
+    tokens: { requests: 0, rateLimited429s: 0, breakerTrips: 0 },
+  };
+}
+
+let bucketMetrics: BucketMetricsState = freshBucketMetrics();
+
+function bucketSnapshot(bucket: JupiterEndpointBucket): JupiterBucketMetrics {
+  const current = bucketMetrics[bucket];
+  return {
+    requests: current.requests,
+    rateLimited429s: current.rateLimited429s,
+    breakerTrips: current.breakerTrips,
+  };
+}
+
+/** Structured per-bucket + per-lane telemetry snapshot (defensive copy). */
+export function getJupiterClientMetrics(): JupiterClientMetrics {
+  return {
+    buckets: {
+      v1: bucketSnapshot("v1"),
+      "v2-order": bucketSnapshot("v2-order"),
+      "v2-build": bucketSnapshot("v2-build"),
+      "v2-execute": bucketSnapshot("v2-execute"),
+      price: bucketSnapshot("price"),
+      tokens: bucketSnapshot("tokens"),
+    },
+    lanes: {
+      advisory: { ...laneStates.advisory },
+      execution: { ...laneStates.execution },
+    },
+  };
+}
+
+/** Optional 4th argument: a bare endpoint bucket tag or an options object. */
+export type JupiterFetchBucketOption =
+  | JupiterEndpointBucket
+  | { readonly endpointBucket?: JupiterEndpointBucket };
+
+function isStringValue<T>(value: T): value is T & string {
+  return Object.prototype.toString.call(value) === "[object String]";
+}
+
+function isBucketOptionString(
+  option: JupiterFetchBucketOption | undefined,
+): option is JupiterEndpointBucket {
+  return Object.prototype.toString.call(option) === "[object String]";
+}
+
+function requestUrlOf(input: string | URL | Request): string {
+  if (isStringValue(input)) return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+}
+
+function inferEndpointBucket(input: string | URL | Request): JupiterEndpointBucket {
+  const url = requestUrlOf(input);
+  if (url.includes("/swap/v2/order")) return "v2-order";
+  if (url.includes("/swap/v2/build")) return "v2-build";
+  if (url.includes("/swap/v2/execute")) return "v2-execute";
+  if (url.includes("/price/")) return "price";
+  if (url.includes("/tokens/")) return "tokens";
+  return "v1";
+}
+
+function resolveEndpointBucket(
+  input: string | URL | Request,
+  option: JupiterFetchBucketOption | undefined,
+): JupiterEndpointBucket {
+  const explicit = isBucketOptionString(option) ? option : option?.endpointBucket;
+  if (explicit !== undefined && JUPITER_ENDPOINT_BUCKETS.includes(explicit)) return explicit;
+  return inferEndpointBucket(input);
+}
+
 interface JupiterLaneState {
   cooldownUntil: number;
   failures: number;
@@ -92,6 +216,7 @@ export function setJupiterGateForTest(options: JupiterGateTestOptions): void {
 
 export function resetJupiterGateForTest(): void {
   laneStates = { advisory: freshLaneState(), execution: freshLaneState() };
+  bucketMetrics = freshBucketMetrics();
   nextJupiterSlotAt = 0;
   for (const ticket of jupiterSlotQueue) ticket.active = false;
   jupiterSlotQueue = [];
@@ -134,9 +259,14 @@ function clampedResetMs(resetHeader: string | null): number {
  *  target); a success after the cooldown clears the breaker (half-open).
  *  State is per lane so advisory 429s (token-risk prefetch) never trip the
  *  breaker that gates urgent execution (settlement sells, entry-prep swaps). */
-function recordJupiterResponse(lane: JupiterLaneState, response: Response): void {
+function recordJupiterResponse(
+  lane: JupiterLaneState,
+  response: Response,
+  bucket: MutableBucketMetrics,
+): void {
   if (response.status === 429) {
     lane.failures += 1;
+    bucket.breakerTrips += 1;
     const cooldownMs = Math.min(
       baseCooldownMs() * 2 ** (lane.failures - 1),
       BREAKER_MAX_COOLDOWN_MS,
@@ -320,18 +450,27 @@ export async function jupiterFetch(
   input: string | URL | Request,
   init?: RequestInit,
   lane: JupiterLane = "execution",
+  bucketOption?: JupiterFetchBucketOption,
 ): Promise<Response> {
+  const bucket = resolveEndpointBucket(input, bucketOption);
+  const counters = bucketMetrics[bucket];
+  counters.requests += 1;
   const state = laneStates[lane];
   // Fail fast while the 429 cooldown is open — no network traffic, so a ban
   // cannot be refreshed by retry loops.
   if (Date.now() < state.cooldownUntil) {
+    counters.rateLimited429s += 1;
     return syntheticRateLimitedResponse();
   }
   const ticket = claimJupiterSlot();
   const waiting = await waitJupiterSlot(state, ticket, init?.signal ?? undefined);
-  if (waiting !== null) return waiting;
+  if (waiting !== null) {
+    counters.rateLimited429s += 1;
+    return waiting;
+  }
   const response = await fetch(input, init);
-  recordJupiterResponse(state, response);
+  recordJupiterResponse(state, response, counters);
+  if (response.status === 429) counters.rateLimited429s += 1;
   return response;
 }
 
