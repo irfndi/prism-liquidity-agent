@@ -28,6 +28,7 @@ export {
   PUBLICNODE_SOLANA_RPC_URL,
   POCKET_SOLANA_RPC_URL,
   DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS,
+  isKeylessPublicRpcUrl,
   isSolanaLabsPublicRpcUrl,
   resolveRpcFallbackUrl,
   resolveTxHistoryRpcUrl,

@@ -5,7 +5,7 @@ import {
   normalizeHeliusUrlList,
   parseRpcPoolUrls,
   resolveRpcFallbackUrl,
-  isSolanaLabsPublicRpcUrl,
+  isKeylessPublicRpcUrl,
   parseConfigBoolean,
 } from "../../engine/config-service.js";
 import { rpcUrlContainsSecret } from "../../engine/rpc-url.js";
@@ -65,11 +65,15 @@ export function checkRpc(): DoctorCheck {
     );
   }
   const normalizedPrimary = normalizeHeliusUrl(effectivePrimary, helius).url;
-  if (isSolanaLabsPublicRpcUrl(normalizedPrimary)) {
+  if (isKeylessPublicRpcUrl(normalizedPrimary)) {
+    const heliusHint =
+      helius && isNonHeliusPrimary(primary)
+        ? " (HELIUS_API_KEY is set — unset SOLANA_RPC_URL to prefer Helius as the primary RPC)"
+        : "";
     return check(
       "rpc",
       paperTrading ? "warn" : "fail",
-      "Public Solana RPC is configured; use a paid/private provider for live trading",
+      `Public Solana RPC is configured; use a paid/private provider for live trading${heliusHint}`,
     );
   }
   const effectiveFallback = resolveRpcFallbackUrl(fallback, normalizedPrimary, false);

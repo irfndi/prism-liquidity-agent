@@ -31,6 +31,7 @@ import {
   checkHeliusApiKey,
   FALLEN_ANGEL_PREREQ_MESSAGE,
 } from "../cli/doctor.js";
+import { checkRpc } from "../cli/lib/doctor-rpc.js";
 import {
   runMigrate,
   runRollback,
@@ -397,6 +398,25 @@ describe("doctor checks", () => {
       known,
     );
     expect(found).toEqual([{ layer: ".env", keys: ["NOPE_KEY"] }]);
+  });
+
+  it("fails live on any keyless public primary and hints at an unused Helius key", async () => {
+    await withEnv(
+      {
+        PAPER_TRADING: "false",
+        HELIUS_API_KEY: "key123456789",
+        SOLANA_RPC_URL: "https://solana-rpc.publicnode.com",
+        SOLANA_RPC_FALLBACK_URL: "https://api.mainnet-beta.solana.com",
+        SOLANA_RPC_FALLBACK_URLS: undefined,
+      },
+      () => {
+        const result = checkRpc();
+        expect(result.status).toBe("fail");
+        expect(result.message).toContain("Public Solana RPC is configured");
+        expect(result.message).toContain("HELIUS_API_KEY is set");
+        expect(result.message).not.toContain("key123456789");
+      },
+    );
   });
 
   it("Helius key failure downgrades to WARN when primary RPC is non-Helius", async () => {
