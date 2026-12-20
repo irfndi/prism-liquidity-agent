@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import type { Database, SQLQueryBindings } from "bun:sqlite";
+import type { Database, SQLQueryBindings, Statement } from "bun:sqlite";
 import type { RaydiumVenue } from "../types.js";
 import type { VenueId } from "../venue.js";
 import {
@@ -15,12 +15,40 @@ export type DbRow = Record<string, SqlValue>;
 
 export type SqlValue = string | number | bigint | boolean | null | Uint8Array;
 
+/**
+ * Per-connection prepared-statement cache. `db.query()` compiles a fresh
+ * SQLite statement on every call (measured ~2.7x slower for writes and ~25%
+ * slower for reads than reusing a prepared statement), and the hot scan loop
+ * repeats the same queries and inserts every cycle. SQL strings here are
+ * static module-level constants (or bounded table-name interpolation), so the
+ * cache stays small for the lifetime of the connection.
+ */
+const statementCache = new WeakMap<Database, Map<string, Statement<unknown, SQLQueryBindings[]>>>();
+
+function cachedStatement<T>(db: Database, sql: string): Statement<T, SQLQueryBindings[]> {
+  let cache = statementCache.get(db);
+  if (cache === undefined) {
+    cache = new Map();
+    statementCache.set(db, cache);
+  }
+  // SAFETY: the cache holds statements prepared from this exact SQL string on
+  // the same connection; the generic row type is supplied by the caller.
+  let statement = cache.get(sql) as Statement<T, SQLQueryBindings[]> | undefined;
+  if (statement === undefined) {
+    statement = db.prepare<T, SQLQueryBindings[]>(sql);
+    // SAFETY: a Statement with a different generic ReturnType is only read
+    // through the same SQL text and connection; the cache erases the row type.
+    cache.set(sql, statement as Statement<unknown, SQLQueryBindings[]>);
+  }
+  return statement;
+}
+
 export function queryOne<T>(db: Database, sql: string, ...params: SQLQueryBindings[]): T | null {
-  return db.query<T, SQLQueryBindings[]>(sql).get(...params);
+  return cachedStatement<T>(db, sql).get(...params);
 }
 
 export function queryAll<T>(db: Database, sql: string, ...params: SQLQueryBindings[]): T[] {
-  return db.query<T, SQLQueryBindings[]>(sql).all(...params);
+  return cachedStatement<T>(db, sql).all(...params);
 }
 
 /**
@@ -38,11 +66,9 @@ export function tryDb<T>(run: () => T): Effect.Effect<T, Error> {
 }
 
 export function runOne(db: Database, sql: string, ...params: unknown[]): number {
-  // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-  const result = (db.run as (sql: string, ...params: unknown[]) => { changes: number | bigint })(
-    sql,
-    ...params,
-  );
+  // SAFETY: callers pass bun:sqlite bindings; the previous db.run call
+  // accepted the same unknown[] spread.
+  const result = cachedStatement<unknown>(db, sql).run(...(params as SQLQueryBindings[]));
   return Number(result.changes);
 }
 

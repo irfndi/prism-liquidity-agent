@@ -47,6 +47,69 @@ function collectTaCloses(ticks: ReadonlyArray<HistoryTick>, tickIndex: number): 
   return taCloses;
 }
 
+function resolveTaRoundTripCostUsd(
+  cfg: BacktestConfig,
+  ageMs: number,
+  positionSizeUsd: number,
+): number {
+  // Defaults mirror the LIVE populated config values (config-service
+  // always populates them): swap 0.005, harvest 0.01, tx 0.001. Defaulting
+  // to 0 here would collapse the maturity floor to the static fallback and
+  // never let the dynamic break-even bind (BR8 review HIGH).
+  return liveCloseCostsUsd({
+    positionSizeUsd,
+    ageDays: ageMs / 86_400_000,
+    swapCostPct: cfg.taRoundTripSwapCostPct ?? 0.005,
+    harvestCostUsd: cfg.taRoundTripHarvestCostUsd ?? 0.01,
+    txCostUsd: cfg.taRoundTripTxCostUsd ?? 0.001,
+  });
+}
+
+function resolveTaMinHoldMs(
+  cfg: BacktestConfig,
+  ageMs: number,
+  positionFeesUsd: number,
+  roundTripCostUsd: number,
+  staticMinHoldMs: number,
+): number {
+  const configuredFallback = cfg.minYieldExitAgeMs;
+  const fallbackMs =
+    configuredFallback !== undefined && Number.isFinite(configuredFallback)
+      ? configuredFallback
+      : 43_200_000;
+  return resolveTaMaturityFloorMs({
+    enabled: cfg.taMaturityFloor ?? true,
+    ageMs,
+    accruedFeesUsd: positionFeesUsd,
+    roundTripCostUsd,
+    fallbackMs,
+    staticMinHoldMs,
+  });
+}
+
+function resolveTaProjectionCloseCostUsd(args: {
+  readonly cfg: BacktestConfig;
+  readonly ticks: ReadonlyArray<HistoryTick>;
+  readonly tickIndex: number;
+  readonly entryTimestamp: number;
+  readonly positionSizeUsd: number;
+  readonly positionFeesUsd: number;
+  readonly replayPosition: { readonly currentValueUsd: number } | undefined;
+}): number {
+  // Settlement-aligned projection cost (BR8 review): the exact amount
+  // resolveCloseCostUsd would debit if the position closed at this tick's
+  // mark — projection and settlement can never disagree.
+  const tick = args.ticks[args.tickIndex]!;
+  return resolveCloseCostUsd(args.cfg, {
+    positionSizeUsd: args.positionSizeUsd,
+    exitNotionalUsd: args.replayPosition?.currentValueUsd ?? args.positionSizeUsd,
+    grossFeesUsd: args.positionFeesUsd,
+    tickTimestampMs: tick.pool.timestamp,
+    entryTimestampMs: args.entryTimestamp,
+    pool: tick.pool,
+  });
+}
+
 export function buildTaInputs(inputs: {
   readonly cfg: BacktestConfig;
   readonly ticks: ReadonlyArray<HistoryTick>;
@@ -59,48 +122,40 @@ export function buildTaInputs(inputs: {
 }) {
   const { cfg, ticks, tickIndex, hasPosition, entryTimestamp, positionSizeUsd, positionFeesUsd } =
     inputs;
-  const replayPosition = inputs.replayPosition;
   const ageMs = hasPosition ? Math.max(ticks[tickIndex]!.pool.timestamp - entryTimestamp, 0) : 0;
   const base = resolveTaExhaustionPolicy({
     enabled: cfg.taExhaustionEnabled,
     rsiThreshold: cfg.taRsiThreshold,
     minHoldMs: cfg.taMinHoldMs,
   });
-  // Defaults mirror the LIVE populated config values (config-service
-  // always populates them): swap 0.005, harvest 0.01, tx 0.001. Defaulting
-  // to 0 here would collapse the maturity floor to the static fallback and
-  // never let the dynamic break-even bind (BR8 review HIGH).
-  const roundTripCostUsd = liveCloseCostsUsd({
-    positionSizeUsd,
-    ageDays: ageMs / 86_400_000,
-    swapCostPct: cfg.taRoundTripSwapCostPct ?? 0.005,
-    harvestCostUsd: cfg.taRoundTripHarvestCostUsd ?? 0.01,
-    txCostUsd: cfg.taRoundTripTxCostUsd ?? 0.001,
-  });
-  const minHoldMs = resolveTaMaturityFloorMs({
-    enabled: cfg.taMaturityFloor ?? true,
+  const roundTripCostUsd = resolveTaRoundTripCostUsd(cfg, ageMs, positionSizeUsd);
+  const minHoldMs = resolveTaMinHoldMs(
+    cfg,
     ageMs,
-    accruedFeesUsd: positionFeesUsd,
+    positionFeesUsd,
     roundTripCostUsd,
-    fallbackMs:
-      cfg.minYieldExitAgeMs !== undefined && Number.isFinite(cfg.minYieldExitAgeMs)
-        ? cfg.minYieldExitAgeMs
-        : 43_200_000,
-    staticMinHoldMs: base.minHoldMs,
-  });
-  // Settlement-aligned projection cost (BR8 review): the exact amount
-  // resolveCloseCostUsd would debit if the position closed at this tick's
-  // mark — projection and settlement can never disagree.
-  const taProjectionCloseCostUsd = resolveCloseCostUsd(cfg, {
-    positionSizeUsd,
-    exitNotionalUsd: replayPosition?.currentValueUsd ?? positionSizeUsd,
-    grossFeesUsd: positionFeesUsd,
-    tickTimestampMs: ticks[tickIndex]!.pool.timestamp,
-    entryTimestampMs: entryTimestamp,
-    pool: ticks[tickIndex]!.pool,
-  });
+    base.minHoldMs,
+  );
+  // TA exit inputs are consumed only when the policy is enabled and a
+  // position is held: skip the closes-ring scan/lookback sort and the
+  // projection close-cost model on every ENTER-side tick and whenever TA
+  // exhaustion is disabled. An empty closes ring is equivalent for the
+  // disabled/no-position cases (the vote is gated on policy.enabled and the
+  // exit chain only runs for held positions).
+  const taActive = base.enabled && hasPosition;
+  const taProjectionCloseCostUsd = taActive
+    ? resolveTaProjectionCloseCostUsd({
+        cfg,
+        ticks,
+        tickIndex,
+        entryTimestamp,
+        positionSizeUsd,
+        positionFeesUsd,
+        replayPosition: inputs.replayPosition,
+      })
+    : 0;
   return {
-    taCloses: collectTaCloses(ticks, tickIndex),
+    taCloses: taActive ? collectTaCloses(ticks, tickIndex) : [],
     positionAgeMs: ageMs,
     taPolicy: { ...base, minHoldMs },
     taProjectionCloseCostUsd,

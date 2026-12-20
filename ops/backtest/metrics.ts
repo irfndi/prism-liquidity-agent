@@ -254,11 +254,20 @@ export function trailingMedianTickDeltaMs(
   tickIndex: number,
 ): number {
   const deltas: number[] = [];
+  let allEqual = true;
+  let firstDelta = 0;
   for (let j = Math.max(1, tickIndex - 69); j <= tickIndex; j++) {
     const d = ticks[j]!.pool.timestamp - ticks[j - 1]!.pool.timestamp;
-    if (d > 0) deltas.push(d);
+    if (d > 0) {
+      if (deltas.length === 0) firstDelta = d;
+      else if (d !== firstDelta) allEqual = false;
+      deltas.push(d);
+    }
   }
   if (deltas.length === 0) return 600_000;
+  // Regular-cadence histories (the common replay/synthetic case) have one
+  // distinct delta; the median is that value without sorting.
+  if (allEqual) return firstDelta;
   deltas.sort((a, b) => a - b);
   return deltas[Math.floor(deltas.length / 2)]!;
 }

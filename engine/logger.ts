@@ -341,12 +341,17 @@ export function redactSecrets(text: string): string {
   // Exact configured values first: `redactRpcText` lowercases hostnames, so a
   // configured `https://RPC.example/opaque` would no longer match verbatim.
   let out = redactConfiguredSecrets(text, SECRET_ENV_KEYS);
+  // Fast path: URL-credential redaction only applies to text containing a
+  // query `=` assignment or an `http(s)://` URL. Most log fields are plain
+  // prose/identifiers; skip both regex passes and the follow-up exact pass.
+  if (out.indexOf("=") === -1 && out.indexOf("://") === -1) return out;
   out = redactRpcText(out).replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
   return redactConfiguredSecrets(out, SECRET_ENV_KEYS).replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
 }
 
 function isStringChunk(chunk: string | Uint8Array): chunk is string {
-  return Object.prototype.toString.call(chunk) === "[object String]";
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- WriteStream chunk type is a closed string|Uint8Array union.
+  return typeof chunk === "string";
 }
 
 function redactOutputChunk(chunk: string | Uint8Array, encoding?: BufferEncoding): string {
@@ -494,21 +499,23 @@ function sanitizeData(
   seen: WeakSet<object>,
   depth: number,
 ): LoggableData {
-  const tag = Object.prototype.toString.call(value);
-  if (tag === "[object String]") {
-    // SAFETY: the toString tag check establishes a string primitive.
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- caller-owned log data may hold JS primitives before the object walk.
+  const valueType = typeof value;
+  if (valueType === "string") {
+    // SAFETY: valueType === "string" establishes the string primitive.
     return redactSecrets(value as string);
   }
-  if (tag === "[object Number]" || tag === "[object Boolean]") {
-    // SAFETY: the toString tag check establishes a number or boolean primitive.
+  if (valueType === "number" || valueType === "boolean") {
+    // SAFETY: valueType establishes the number|boolean primitive.
     return value as number | boolean;
   }
   if (value === null) return null;
-  if (tag === "[object BigInt]") {
-    // SAFETY: the toString tag check establishes a bigint primitive.
+  if (valueType === "bigint") {
+    // SAFETY: valueType === "bigint" establishes the bigint primitive.
     return (value as bigint).toString();
   }
-  // SAFETY: the tag branches above handled strings, primitives, null, and bigints.
+  // SAFETY: the typeof branches above handled strings, numbers, booleans,
+  // null, and bigints; the remaining values are objects/functions/symbols.
   return sanitizeObject(value as LoggableData, seen, depth);
 }
 
@@ -586,10 +593,17 @@ function buildSafeData(data: LoggableData | undefined): LoggableData | undefined
   }
 }
 
+const LEVEL_LABEL = {
+  debug: "[DEBUG]",
+  info: "[INFO ]",
+  warn: "[WARN ]",
+  error: "[ERROR]",
+} as const;
+
 function formatConsoleLine(entry: LogEntry): string {
-  const color = COLOR_ENABLED ? LEVEL_COLOR[entry.level] : "";
-  const reset = COLOR_ENABLED ? RESET : "";
-  const tag = `${color}[${entry.level.toUpperCase().padEnd(5)}]${reset}`;
+  const tag = COLOR_ENABLED
+    ? `${LEVEL_COLOR[entry.level]}${LEVEL_LABEL[entry.level]}${RESET}`
+    : LEVEL_LABEL[entry.level];
   const comp = COLOR_ENABLED ? `\x1b[35m[${entry.component}]${RESET}` : `[${entry.component}]`;
   return `${entry.ts} ${tag} ${comp} ${entry.msg}`;
 }

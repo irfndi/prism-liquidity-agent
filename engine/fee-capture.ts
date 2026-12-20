@@ -883,6 +883,15 @@ const FEE_WINDOW_DAY_FACTORS = {
   "24h": 1,
 } satisfies Record<FeeWindowLabel, number>;
 
+const FEE_WINDOW_LABELS = [
+  "30m",
+  "1h",
+  "2h",
+  "4h",
+  "12h",
+  "24h",
+] as const satisfies ReadonlyArray<FeeWindowLabel>;
+
 /**
  * Conservative daily fee USD: the minimum across usable windows, each
  * normalized to daily dollars (ratioPct/100 × tvl × windowFactor). Null when
@@ -895,8 +904,7 @@ export function stableDailyFeesUsd(
 ): number | null {
   if (windows == null || !(tvlUsd > 0)) return null;
   let stable: number | null = null;
-  // SAFETY: FEE_WINDOW_DAY_FACTORS is a literal keyed by every FeeWindowLabel, so Object.keys returns exactly those labels.
-  for (const label of Object.keys(FEE_WINDOW_DAY_FACTORS) as ReadonlyArray<FeeWindowLabel>) {
+  for (const label of FEE_WINDOW_LABELS) {
     const ratio = windows[label];
     if (ratio == null || !Number.isFinite(ratio) || ratio < 0) continue;
     const daily = (ratio / 100) * tvlUsd * FEE_WINDOW_DAY_FACTORS[label];

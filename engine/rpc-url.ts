@@ -457,6 +457,10 @@ function maskSecretQueryValuesInText(text: string): string {
 
 /** Redact every URL embedded in arbitrary text (logs, error messages, stacks). */
 export function redactRpcText(text: string): string {
+  // Fast path: every transformation below needs either a query `=` assignment
+  // or an `http(s)://` URL. Plain log messages (the common case) skip all
+  // regex scans untouched.
+  if (text.indexOf("=") === -1 && text.indexOf("://") === -1) return text;
   // Mask userinfo BEFORE the text-level query pre-mask. A userinfo value can
   // itself contain `;token=...@host`; masking that query assignment first
   // would delete the authority `@`, URL parsing would fail, and the fallback
@@ -500,23 +504,72 @@ function secretValuesForConfiguredLeg(raw: string): ReadonlyArray<string> {
  * fallback URL, and replacing the shorter one first would destroy the longer
  * match and leak its credential suffix.
  */
-export function redactConfiguredSecrets(
-  text: string,
+interface ConfiguredSecretCache {
+  readonly keysRef: ReadonlyArray<string>;
+  readonly values: ReadonlyArray<string | undefined>;
+  readonly secrets: ReadonlyArray<string>;
+}
+
+const configuredSecretCache = new WeakMap<object, ConfiguredSecretCache>();
+
+/**
+ * Sorted (longest-first) configured secret candidates, cached per environment
+ * object and key list. Logger emits call this several times per line; without
+ * the cache every emit re-reads/splits/sorts every configured env secret.
+ * The cache is validated against the current env values on every call so a
+ * changed secret is picked up immediately.
+ */
+function cachedSecretsStillValid(
+  cached: ConfiguredSecretCache,
   keys: ReadonlyArray<string>,
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): string {
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  if (cached.keysRef !== keys || cached.values.length !== keys.length) return false;
+  for (let index = 0; index < keys.length; index += 1) {
+    if (cached.values[index] !== env[keys[index]!]) return false;
+  }
+  return true;
+}
+
+function buildConfiguredSecretCache(
+  keys: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+): ConfiguredSecretCache {
+  const values: Array<string | undefined> = [];
   const candidates = new Set<string>();
   for (const key of keys) {
     const raw = env[key];
+    values.push(raw);
     if (raw === undefined) continue;
     for (const secret of secretValuesForConfiguredLeg(raw)) {
       if (secret.length < 8) continue;
       candidates.add(secret);
     }
   }
+  return { keysRef: keys, values, secrets: [...candidates].sort((a, b) => b.length - a.length) };
+}
+
+function configuredSecretValues(
+  keys: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<string> {
+  const cached = configuredSecretCache.get(env);
+  if (cached !== undefined && cachedSecretsStillValid(cached, keys, env)) return cached.secrets;
+  const built = buildConfiguredSecretCache(keys, env);
+  configuredSecretCache.set(env, built);
+  return built.secrets;
+}
+
+export function redactConfiguredSecrets(
+  text: string,
+  keys: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  if (text.length === 0) return text;
+  const secrets = configuredSecretValues(keys, env);
   let out = text;
-  for (const secret of [...candidates].sort((a, b) => b.length - a.length)) {
-    out = out.split(secret).join("[REDACTED]");
+  for (const secret of secrets) {
+    if (out.includes(secret)) out = out.replaceAll(secret, "[REDACTED]");
   }
   return out;
 }

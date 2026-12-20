@@ -249,7 +249,6 @@ export function runBacktestFromTicks(
   function evaluateTickPreFilter(
     tick: HistoryTick,
     metrics: ReturnType<typeof strategy.computeMetrics>,
-    auth: ReturnType<typeof strategy.checkVolumeAuthenticity>,
   ): string | null {
     // Empty bin array => bin utilization is UNKNOWN, not 0. The paper DB stores
     // bins:[] for every snapshot row, so treating it as 0 rejects every tick
@@ -272,9 +271,12 @@ export function runBacktestFromTicks(
     // unchanged. The TVL floor stays the static 50k literal — the evolved
     // threshold set has no TVL member (candidate-gate TVL is cfg.minPoolTvlUsd).
     const { authThreshold, binUtilThreshold } = resolvePreFilterThresholds(cfg);
+    // computeMetrics already ran the same checkVolumeAuthenticity(pool,
+    // datapi-only fees) and stored its score; reuse it instead of re-scoring.
+    const authScore = metrics.volumeAuthenticity;
     const preFilterPass = strategy.passesPreFilter(
       tick.pool,
-      auth.score,
+      authScore,
       metrics.binUtilization,
       cfg.minPoolTvlUsd ?? 50_000,
       authThreshold,
@@ -288,7 +290,7 @@ export function runBacktestFromTicks(
     return tagPreFilterRejection(
       tick.pool.tvlUsd,
       hasMeasuredVolume(metrics),
-      auth.score,
+      authScore,
       authThreshold,
     );
   }
@@ -535,12 +537,17 @@ export function runBacktestFromTicks(
       positionFeesUsd,
       replayPosition,
     });
-    const yieldMature = buildYieldMature({
-      cfg,
-      positionSizeUsd,
-      positionFeesUsd,
-      positionAgeMs: taInputs.positionAgeMs,
-    });
+    // Maturity gates only run on held-position exits; skip the close-cost
+    // model on ENTER-side ticks (replayPosition undefined).
+    const yieldMature =
+      replayPosition === undefined
+        ? false
+        : buildYieldMature({
+            cfg,
+            positionSizeUsd,
+            positionFeesUsd,
+            positionAgeMs: taInputs.positionAgeMs,
+          });
     return evaluateReplayPool({
       poolAddress: tick.pool.address,
       activeBinId: tick.pool.activeBinId,
@@ -595,13 +602,19 @@ export function runBacktestFromTicks(
       volumeAuthThreshold: cfg.volumeAuthThreshold,
       yieldRegressionPct: cfg.yieldRegressionPct,
       holdBiasEnabled: cfg.holdBiasEnabled,
-      expectedProfit: buildExpectedProfitInputs({
-        cfg,
-        ticks,
-        tick,
-        tickIndex,
-        effectiveHalfWidth,
-      }),
+      // Expected-profit gates ENTER only; when a position is held the decision
+      // is EXIT/HOLD and the field is never consulted (reject is discarded for
+      // non-ENTER actions), so skip its empirical time-in-range/volatility work.
+      expectedProfit:
+        replayPosition === undefined
+          ? buildExpectedProfitInputs({
+              cfg,
+              ticks,
+              tick,
+              tickIndex,
+              effectiveHalfWidth,
+            })
+          : undefined,
     });
   }
 
@@ -632,7 +645,6 @@ export function runBacktestFromTicks(
   function skipTickForHotEnterOrPrefilter(
     tick: HistoryTick,
     metrics: ReturnType<typeof strategy.computeMetrics>,
-    auth: ReturnType<typeof strategy.checkVolumeAuthenticity>,
   ): boolean {
     const hotResult = tryHotWindowEnter(tick, portfolioValue);
     if (hotResult !== null) {
@@ -646,7 +658,7 @@ export function runBacktestFromTicks(
       }
       return true;
     }
-    const rejectionTag = evaluateTickPreFilter(tick, metrics, auth);
+    const rejectionTag = evaluateTickPreFilter(tick, metrics);
     const effectiveRejection = hasPosition && isHotHeld() ? null : rejectionTag;
     return handlePrefilterRejection(tick, effectiveRejection);
   }
@@ -678,11 +690,8 @@ export function runBacktestFromTicks(
       ),
       tickStatsSource(previousTick),
     );
-    // Match computeMetrics' wiring so this standalone auth score stays consistent
-    // with metrics.volumeAuthenticity: fees are measured only under the Data API.
-    const auth = strategy.checkVolumeAuthenticity(tick.pool, tick.pool.statsSource === "datapi");
 
-    if (skipTickForHotEnterOrPrefilter(tick, metrics, auth)) continue;
+    if (skipTickForHotEnterOrPrefilter(tick, metrics)) continue;
 
     const inRange = isBinInRange(tick.pool.activeBinId, currentLowerBinId, currentUpperBinId);
     // Live order (refreshPositionValue): ratchet the EQUITY peak on the
