@@ -228,6 +228,7 @@ import {
   SOL_USDC_AMM_V4_POOL,
 } from "./fixtures/raydium.js";
 import { shouldScaleInRunner, shouldScaleInWinner } from "../engine/launch-position.js";
+import { evaluateRwaMarketHoursGate } from "../engine/market-hours.js";
 import { drawdownPct, solDailyDrawdownBreached } from "../engine/sol-equity.js";
 import { findConsecutiveLossTrips } from "../engine/pool-pnl-kill-switch.js";
 import {
@@ -7331,5 +7332,57 @@ describeIf("lean parity runner dip-entry lifecycle + observation-window floors",
     expect(resolveNetBleedMinAgeMs(undefined)).toBe(900000);
     expect(resolveNetBleedMinAgeMs(0)).toBe(0);
     expect(resolveNetBleedMinAgeMs(43200000)).toBe(900000);
+  });
+
+  it("rwa market-hours ENTER-block + EXIT kernels match evaluateRwaMarketHoursGate", () => {
+    const rwaMint = "RwaMint1111111111111111111111111111111111111";
+    const otherMint = "OtherMint111111111111111111111111111111111111";
+    const times = [
+      Date.UTC(2026, 0, 15, 15, 0), // Thu 10:00 EST → open
+      Date.UTC(2026, 0, 17, 15, 0), // Sat → closed
+      Date.UTC(2026, 0, 15, 20, 50), // Thu 15:50 EST → inside 15m pre-close buffer
+      Date.UTC(2026, 10, 26, 15, 0), // Thanksgiving (NYSE holiday) → closed
+    ] as const;
+    for (const enabled of [false, true]) {
+      for (const isRwa of [false, true]) {
+        for (const nowMs of times) {
+          for (const hasOpenPosition of [false, true]) {
+            const tokenXMint = isRwa ? rwaMint : otherMint;
+            const gate = evaluateRwaMarketHoursGate({
+              nowMs,
+              tokenXMint,
+              tokenYMint: otherMint,
+              rwaMints: new Set([rwaMint]),
+              enabled,
+              preCloseBufferMinutes: 15,
+              hasOpenPosition,
+            });
+            const probe = evaluateRwaMarketHoursGate({
+              nowMs,
+              tokenXMint: rwaMint,
+              tokenYMint: otherMint,
+              rwaMints: new Set([rwaMint]),
+              enabled: true,
+              preCloseBufferMinutes: 15,
+              hasOpenPosition: false,
+            });
+            const marketOpen = !probe.blockEnter;
+            const label = JSON.stringify({ enabled, isRwa, nowMs, hasOpenPosition, marketOpen });
+            expect(
+              runLeanBool(
+                `K.rwa_market_hours_blocks_enter(${bool(enabled)}, ${bool(isRwa)}, ${bool(marketOpen)})`,
+              ),
+              label,
+            ).toBe(gate.blockEnter);
+            expect(
+              runLeanBool(
+                `K.rwa_market_hours_exits(${bool(enabled)}, ${bool(isRwa)}, ${bool(marketOpen)}, ${bool(hasOpenPosition)})`,
+              ),
+              label,
+            ).toBe(gate.recommendExit);
+          }
+        }
+      }
+    }
   });
 });

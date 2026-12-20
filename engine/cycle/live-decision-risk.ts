@@ -39,6 +39,7 @@ import {
   resolveEntryGatePlan,
 } from "./entry-geometry.js";
 import { targetPositionId } from "./live-exit-settlement.js";
+import { rwaMarketHoursEnterBlockReason } from "./rwa-market-hours-gate.js";
 import {
   buildProposalToEvaluate,
   capEntrySizeToPercentageCeiling,
@@ -63,10 +64,39 @@ import { resizeEnterToFreeSol } from "./sol-budget.js";
 import { Effect } from "effect";
 import type { ValuedBinUsd } from "../fee-capture.js";
 import type { PaperLadderSplit } from "../paper-ledger.js";
-import type { RiskResult } from "../services.js";
+import type { RiskContext, RiskResult } from "../services.js";
 import type { CrowdingLeg, GateEntryPlan } from "./entry-geometry.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+
+/** [rwa-market-closed] ENTER gate shared by the normal tail and idle-redeploy. */
+function applyRwaMarketHoursEnterGate(
+  frame: LivePoolFrame,
+  rt: LiveProgramRuntime,
+  decision: AgentDecision,
+): string | null {
+  if (decision.action !== "ENTER") return null;
+  const reason = rwaMarketHoursEnterBlockReason(Date.now(), frame.pool, rt.config);
+  if (reason === null) return null;
+  decision.reasoning = `${reason} — ${decision.reasoning}`;
+  return reason;
+}
+
+/** Risk verdict resolution for one decision (RWA block, pause, HOLD, evaluate). */
+function resolveDecisionRiskResult(
+  rt: LiveProgramRuntime,
+  decision: AgentDecision,
+  riskCtx: RiskContext,
+  pauseBlockReason: string | null,
+  rwaBlockReason: string | null,
+): RiskResult {
+  if (rwaBlockReason !== null) return { approved: false, reason: rwaBlockReason };
+  if (pauseBlockReason !== null) return { approved: false, reason: pauseBlockReason };
+  if (decision.action === "HOLD") {
+    return { approved: true, reason: "HOLD — no execution; risk gates skipped" };
+  }
+  return rt.risk.evaluate(decision, riskCtx);
+}
 
 export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
   // Supervised proposal resolve: latest approved DB-queue proposal for
@@ -418,12 +448,18 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         rt.activeSafetyPause,
         decision.action,
       );
-      const riskResult: RiskResult =
-        pauseBlockReason === null
-          ? decision.action === "HOLD"
-            ? { approved: true, reason: "HOLD — no execution; risk gates skipped" }
-            : rt.risk.evaluate(decision, riskCtx)
-          : { approved: false, reason: pauseBlockReason };
+      // [rwa-market-closed] opt-in RWA guard: every ENTER lane (normal,
+      // launch/runner, hot-window, fallen-angel, idle-redeploy and applied
+      // agent proposals) passes through this risk tail, so the closed-session
+      // block + audit tag live here once. Disabled/non-RWA/open stays inert.
+      const rwaBlockReason = applyRwaMarketHoursEnterGate(frame, rt, decision);
+      const riskResult: RiskResult = resolveDecisionRiskResult(
+        rt,
+        decision,
+        riskCtx,
+        pauseBlockReason,
+        rwaBlockReason,
+      );
 
       // Apply risk-adjusted position size cap
       if (riskResult.adjustedSizeUsd && decision.action === "ENTER") {
