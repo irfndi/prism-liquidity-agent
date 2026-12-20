@@ -269,6 +269,9 @@ export interface HarnessReadModel {
   readonly safetyPause: HarnessSafetyPauseView | null;
   /** True when the safety-pause read failed (absence is then unknown). */
   readonly safetyPauseReadFailed: boolean;
+  /** True when any position-ledger read failed (empty positions / $0
+   *  realized are then unknown, not a counted zero). */
+  readonly positionsReadFailed: boolean;
   readonly settlements: HarnessSettlementSummary;
   readonly lastCycle: HarnessLastCycle;
   readonly managedPools: ReadonlyArray<HarnessManagedPool>;
@@ -494,16 +497,22 @@ export function readPositionSnapshot(db: DbApi): Effect.Effect<HarnessPositionSn
   return readPositionSnapshotFallback(db);
 }
 
-function readPositionSnapshotFallback(db: DbApi): Effect.Effect<HarnessPositionSnapshot, never> {
+function readPendingClosePositions(
+  db: DbApi,
+  active: ReadonlyArray<PositionRecord>,
+  pendingIds: ReadonlyArray<string>,
+): Effect.Effect<{ pending: PositionRecord[]; fetchFailed: boolean }, never> {
   return Effect.gen(function* () {
-    const active = yield* db.getAllPositions().pipe(Effect.catch(() => Effect.succeed([])));
-    const pendingIds = yield* db
-      .getPendingCloseVerificationPositions()
-      .pipe(Effect.catch(() => Effect.succeed([])));
     const pending: PositionRecord[] = [];
+    let fetchFailed = false;
     for (const positionId of pendingIds) {
       if (active.some((row) => row.positionId === positionId)) continue;
-      const row = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
+      const rowRead = yield* db.getPosition(positionId).pipe(
+        Effect.map((row) => ({ ok: true as const, row })),
+        Effect.catch(() => Effect.succeed({ ok: false as const, row: null })),
+      );
+      if (!rowRead.ok) fetchFailed = true;
+      const row = rowRead.row;
       if (row === null) continue;
       // A close can commit between the id list and this fetch: a row that is
       // already closed/paper-exited is NOT open exposure.
@@ -511,7 +520,36 @@ function readPositionSnapshotFallback(db: DbApi): Effect.Effect<HarnessPositionS
       // SAFETY: DbApi.getPosition returns the persisted position row shape; PositionRecord adds optional venue fields absent on legacy rows.
       pending.push(row as PositionRecord);
     }
-    const closed = yield* db.getClosedPositions().pipe(Effect.catch(() => Effect.succeed([])));
+    return { pending, fetchFailed };
+  });
+}
+
+function readPositionSnapshotFallback(db: DbApi): Effect.Effect<HarnessPositionSnapshot, never> {
+  return Effect.gen(function* () {
+    // A failed read is NOT an empty ledger: record each failure in
+    // `readFailed` so health/status can say "unknown" instead of reporting
+    // zero open exposure and $0 realized PnL.
+    const emptyPositions: ReadonlyArray<PositionRecord> = [];
+    const activeRead = yield* db.getAllPositions().pipe(
+      Effect.map((rows) => ({ ok: true as const, rows })),
+      Effect.catch(() => Effect.succeed({ ok: false as const, rows: emptyPositions })),
+    );
+    const active = activeRead.rows;
+    const emptyIds: ReadonlyArray<string> = [];
+    const pendingIdsRead = yield* db.getPendingCloseVerificationPositions().pipe(
+      Effect.map((ids) => ({ ok: true as const, ids })),
+      Effect.catch(() => Effect.succeed({ ok: false as const, ids: emptyIds })),
+    );
+    const { pending, fetchFailed: pendingFetchFailed } = yield* readPendingClosePositions(
+      db,
+      active,
+      pendingIdsRead.ids,
+    );
+    const closedRead = yield* db.getClosedPositions().pipe(
+      Effect.map((rows) => ({ ok: true as const, rows })),
+      Effect.catch(() => Effect.succeed({ ok: false as const, rows: null })),
+    );
+    const closed = closedRead.rows ?? [];
     const closedRealizedPnlUsd = closed.reduce(
       (sum, row) =>
         row.realizedPnlUsd !== null && Number.isFinite(row.realizedPnlUsd)
@@ -527,6 +565,7 @@ function readPositionSnapshotFallback(db: DbApi): Effect.Effect<HarnessPositionS
       pendingClosePositions: pending,
       closedRealizedPnlUsd,
       closedRealizedPnlSol: knownSol.length > 0 ? knownSol.reduce((sum, v) => sum + v, 0) : null,
+      readFailed: !activeRead.ok || !pendingIdsRead.ok || pendingFetchFailed || !closedRead.ok,
     };
   });
 }
@@ -817,6 +856,7 @@ function mapRecentDecisions(
   }));
 }
 
+// oxlint-disable-next-line complexity -- one diagnostic block per read-failure/heartbeat condition.
 function buildDiagnostics(
   config: AppConfig,
   summary: HarnessPortfolioSummary,
@@ -825,6 +865,7 @@ function buildDiagnostics(
   now: number,
   safetyPauseReadFailed: boolean,
   settlementsReadFailed: boolean,
+  positionsReadFailed: boolean,
 ): HarnessDiagnostic[] {
   const equityForEntryCap = config.paperTrading
     ? config.paperPortfolioUsd
@@ -877,6 +918,18 @@ function buildDiagnostics(
       recommendations: [
         "Run `prism doctor --json` for SQLite integrity/permission checks",
         "Retry once the database is readable; do not assume the engine is unpaused",
+      ],
+    });
+  }
+  if (positionsReadFailed) {
+    diagnostics.push({
+      code: "positions-unreadable",
+      severity: "warn",
+      message:
+        "Position ledger could not be fully read; an empty position list here does not prove there is no open exposure",
+      recommendations: [
+        "Run `prism doctor --json` for SQLite integrity/permission checks",
+        "Retry once the database is readable before concluding positions are clear",
       ],
     });
   }
@@ -1156,6 +1209,7 @@ export function readHarnessReadModel(
       now,
       autonomous.safetyPauseReadFailed,
       autonomous.settlementsReadFailed,
+      positionSnapshot.readFailed,
     );
     const capitalEfficiency = computeCapitalEfficiency({
       positions,
@@ -1200,6 +1254,7 @@ export function readHarnessReadModel(
       diagnostics,
       safetyPause,
       safetyPauseReadFailed: autonomous.safetyPauseReadFailed,
+      positionsReadFailed: positionSnapshot.readFailed,
       settlements: settlementSummary,
       lastCycle,
       managedPools: buildManagedPools(config, projectedPositions, candidatesJson),

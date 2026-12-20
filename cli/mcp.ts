@@ -648,9 +648,10 @@ async function main(): Promise<void> {
       try {
         const model = await readModel(runtime, ctx, { decisionLimit: 1 });
         // Absence of a heartbeat is not health: `healthy` requires evidence of
-        // a KNOWN, fresh cycle, and a failed safety-pause/settlement read
-        // leaves state unknown. dbReadable stays true for a readable DB.
-        const readFailed = model.safetyPauseReadFailed || model.settlements.readFailed;
+        // a KNOWN, fresh cycle, and a failed safety-pause/settlement/position
+        // read leaves state unknown. dbReadable stays true for a readable DB.
+        const readFailed =
+          model.safetyPauseReadFailed || model.settlements.readFailed || model.positionsReadFailed;
         const healthy =
           model.lastCycle.timestampMs !== null && !model.lastCycle.stale && !readFailed;
         return jsonResult({
@@ -660,6 +661,7 @@ async function main(): Promise<void> {
           readFailed,
           safetyPauseReadFailed: model.safetyPauseReadFailed,
           settlementsReadFailed: model.settlements.readFailed,
+          positionsReadFailed: model.positionsReadFailed,
           version: getCurrentVersion(),
           instanceId: model.instanceId,
           paperTrading: model.paperTrading,

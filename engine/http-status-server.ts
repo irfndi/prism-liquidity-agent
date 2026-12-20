@@ -256,6 +256,7 @@ export class HttpStatusServer {
       diagnostics: [],
       safetyPause: null,
       safetyPauseReadFailed: false,
+      positionsReadFailed: false,
       settlements: {
         pendingCount: 0,
         pendingNotionalUsd: 0,
@@ -301,9 +302,11 @@ export class HttpStatusServer {
     try {
       const model = await this.resolveModel(snapshot, { decisionLimit: 1 });
       // A missing heartbeat is not health: `healthy` needs a KNOWN, fresh
-      // cycle, and a failed safety-pause/settlement read leaves state unknown
-      // rather than proving it clear. dbReadable stays true for a readable DB.
-      const readFailed = model.safetyPauseReadFailed || model.settlements.readFailed;
+      // cycle, and a failed safety-pause/settlement/position read leaves
+      // state unknown rather than proving it clear. dbReadable stays true
+      // for a readable DB.
+      const readFailed =
+        model.safetyPauseReadFailed || model.settlements.readFailed || model.positionsReadFailed;
       const healthy = model.lastCycle.timestampMs !== null && !model.lastCycle.stale && !readFailed;
       return Response.json({
         ok: healthy,
@@ -313,6 +316,7 @@ export class HttpStatusServer {
         readFailed,
         safetyPauseReadFailed: model.safetyPauseReadFailed,
         settlementsReadFailed: model.settlements.readFailed,
+        positionsReadFailed: model.positionsReadFailed,
         uptimeMs: Date.now() - snapshot.programStartTime,
         version: getCurrentVersion(),
         instanceId: model.instanceId,
@@ -368,7 +372,7 @@ export class HttpStatusServer {
       const positions = pool
         ? snapshot.positions.filter((p) => p.poolAddress === pool)
         : snapshot.positions;
-      return Response.json({ ok: true, positions });
+      return Response.json({ ok: true, positionsReadFailed: false, positions });
     }
     const model = await this.resolveModel(snapshot, { decisionLimit: 1 });
     const positions =
@@ -377,6 +381,7 @@ export class HttpStatusServer {
       ok: true,
       instanceId: model.instanceId,
       paperTrading: model.paperTrading,
+      positionsReadFailed: model.positionsReadFailed,
       positions,
     });
   }

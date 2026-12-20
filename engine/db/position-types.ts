@@ -29,6 +29,12 @@ export interface HarnessPositionSnapshot {
   readonly pendingClosePositions: ReadonlyArray<PositionRecord>;
   readonly closedRealizedPnlUsd: number;
   readonly closedRealizedPnlSol: number | null;
+  /**
+   * True when any ledger read behind this snapshot failed and the arrays /
+   * totals above are best-effort (possibly empty) rather than the counted
+   * truth. Callers must not mistake a failed read for zero positions.
+   */
+  readonly readFailed: boolean;
 }
 
 export interface PositionRecord {

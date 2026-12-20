@@ -704,6 +704,7 @@ export function createPositionStore(db: Database): PositionStore {
               closedRealizedPnlUsd: Number(usdRow?.s ?? 0),
               closedRealizedPnlSol:
                 solKnown !== null && Number.isFinite(solKnown) ? solKnown : null,
+              readFailed: false,
             };
           })(),
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),

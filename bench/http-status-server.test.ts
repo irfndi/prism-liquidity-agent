@@ -7,6 +7,8 @@ import { HttpStatusServer } from "../engine/http-status-server.js";
 import { AUTONOMOUS_TOKEN_CONFIG_DEFAULTS, type AppConfig } from "../engine/config-service.js";
 import type { AgentStateApi } from "../engine/services.js";
 import type { PrismStateSnapshot } from "../engine/state-service.js";
+import { CYCLE_HEALTH_METADATA_KEY, serializeCycleHealth } from "../engine/cycle-health.js";
+import { makeDb } from "./helpers.js";
 
 /**
  * Ephemeral port allocation. Fixed ports (18776+) collide with developer
@@ -340,6 +342,121 @@ describe("HttpStatusServer", () => {
       expect(post.status).toBe(405);
       const health = await fetch(`http://127.0.0.1:${port}/health`);
       expect(health.status).toBe(200);
+    } finally {
+      await Effect.runPromise(server.stop());
+    }
+  });
+
+  it("reports unhealthy with positionsReadFailed when the position ledger read fails", async () => {
+    const port = ephemeralPort();
+    const freshHeartbeat = serializeCycleHealth({
+      timestamp: Date.now(),
+      budgetSkipped: 0,
+      rpc429s: 0,
+      scanCount: 1,
+    });
+    const db = makeDb({
+      getAllPositions: () => Effect.fail(new Error("ledger read exploded")),
+      getClosedPositions: () => Effect.succeed([]),
+      getMetadata: (key: string) =>
+        Effect.succeed(key === CYCLE_HEALTH_METADATA_KEY ? freshHeartbeat : null),
+    });
+    const server = new HttpStatusServer(
+      baseConfig({ agentHttpPort: port }),
+      mockAgentState(baseSnapshot()),
+      { db },
+    );
+    await Effect.runPromise(server.start());
+    try {
+      // SAFETY: test-only narrowing of this server's own /health JSON response.
+      const health = (await (await fetch(`http://127.0.0.1:${port}/health`)).json()) as {
+        ok: boolean;
+        healthy: boolean;
+        positionsReadFailed: boolean;
+        readFailed: boolean;
+      };
+      expect(health.positionsReadFailed).toBe(true);
+      expect(health.readFailed).toBe(true);
+      expect(health.healthy).toBe(false);
+      expect(health.ok).toBe(false);
+
+      // SAFETY: test-only narrowing of this server's own /status JSON response.
+      const status = (await (await fetch(`http://127.0.0.1:${port}/status`)).json()) as {
+        positionsReadFailed: boolean;
+        positions: ReadonlyArray<unknown>;
+        diagnostics: ReadonlyArray<{ code: string }>;
+      };
+      expect(status.positionsReadFailed).toBe(true);
+      expect(status.positions).toEqual([]);
+      expect(status.diagnostics.map((d) => d.code)).toContain("positions-unreadable");
+
+      // SAFETY: test-only narrowing of this server's own /positions JSON response.
+      const positions = (await (await fetch(`http://127.0.0.1:${port}/positions`)).json()) as {
+        positionsReadFailed: boolean;
+      };
+      expect(positions.positionsReadFailed).toBe(true);
+    } finally {
+      await Effect.runPromise(server.stop());
+    }
+  });
+
+  it("reports healthy with positionsReadFailed=false for a genuinely empty ledger", async () => {
+    const port = ephemeralPort();
+    const freshHeartbeat = serializeCycleHealth({
+      timestamp: Date.now(),
+      budgetSkipped: 0,
+      rpc429s: 0,
+      scanCount: 1,
+    });
+    const db = makeDb({
+      getAllPositions: () => Effect.succeed([]),
+      getClosedPositions: () => Effect.succeed([]),
+      getSafetyPause: () => Effect.succeed(null),
+      listSettlementJobs: () => Effect.succeed([]),
+      getMetadata: (key: string) =>
+        Effect.succeed(key === CYCLE_HEALTH_METADATA_KEY ? freshHeartbeat : null),
+    });
+    const server = new HttpStatusServer(
+      baseConfig({ agentHttpPort: port }),
+      mockAgentState(baseSnapshot()),
+      { db },
+    );
+    await Effect.runPromise(server.start());
+    try {
+      // SAFETY: test-only narrowing of this server's own /health JSON response.
+      const health = (await (await fetch(`http://127.0.0.1:${port}/health`)).json()) as {
+        ok: boolean;
+        healthy: boolean;
+        positionsReadFailed: boolean;
+        readFailed: boolean;
+      };
+      expect(health.positionsReadFailed).toBe(false);
+      expect(health.readFailed).toBe(false);
+      expect(health.healthy).toBe(true);
+      expect(health.ok).toBe(true);
+    } finally {
+      await Effect.runPromise(server.stop());
+    }
+  });
+
+  it("flags positionsReadFailed when only the closed-ledger read fails", async () => {
+    const port = ephemeralPort();
+    const db = makeDb({
+      getAllPositions: () => Effect.succeed([]),
+      getClosedPositions: () => Effect.fail(new Error("closed ledger exploded")),
+    });
+    const server = new HttpStatusServer(
+      baseConfig({ agentHttpPort: port }),
+      mockAgentState(baseSnapshot()),
+      { db },
+    );
+    await Effect.runPromise(server.start());
+    try {
+      // SAFETY: test-only narrowing of this server's own /status JSON response.
+      const status = (await (await fetch(`http://127.0.0.1:${port}/status`)).json()) as {
+        positionsReadFailed: boolean;
+      };
+      expect(status.positionsReadFailed).toBe(true);
     } finally {
       await Effect.runPromise(server.stop());
     }

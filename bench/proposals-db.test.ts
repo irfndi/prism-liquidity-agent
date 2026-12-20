@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { Effect } from "effect";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { DbLive } from "../engine/db-service.js";
 import { DbService, type DbApi } from "../engine/services.js";
 import { markProposalConsumed } from "../engine/execution-helpers.js";
@@ -243,6 +246,71 @@ describe("DbService proposals queue", () => {
         expect(yield* db.approveProposalIfFresh(reviewed, staleMs)).toBe(false);
         expect((yield* db.getProposal("p-rebind"))?.status).toBe("pending");
         expect(yield* db.approveProposalIfFresh(replacement, staleMs)).toBe(true);
+      }),
+    );
+  });
+
+  it("bound reject transitions only the reviewed pending row", async () => {
+    await withDb((db) =>
+      Effect.gen(function* () {
+        const reviewed = makeProposal("p-reject");
+        yield* db.insertProposal(reviewed, 50);
+        expect(yield* db.rejectProposalIfBound(reviewed)).toBe(true);
+        expect((yield* db.getProposal("p-reject"))?.status).toBe("rejected");
+        // Second reject of the same incarnation: no longer pending.
+        expect(yield* db.rejectProposalIfBound(reviewed)).toBe(false);
+        expect(yield* db.rejectProposalIfBound(makeProposal("p-missing"))).toBe(false);
+      }),
+    );
+  });
+
+  it("bound reject never kills a replacement reusing the same id (file-backed)", async () => {
+    // The 626 race: the CLI reads a pending row, the row is deleted and a new
+    // proposal is recreated under the SAME id before the reject write lands.
+    // The reject must bind the reviewed timestamps, not just the reusable id.
+    const staleMs = 1_800_000;
+    const reviewedAt = Date.now();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-proposal-reject-race-"));
+    const dbPath = path.join(dir, "prism.db");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          const reviewed = makeProposal("p-rebind-reject", "pool1", {
+            proposedAt: reviewedAt,
+            expiresAt: reviewedAt + staleMs,
+          });
+          yield* db.insertProposal(reviewed, 50, staleMs);
+          yield* db.deleteProposal("p-rebind-reject");
+          const replacement = makeProposal("p-rebind-reject", "pool1", {
+            proposedAt: reviewedAt + 1_000,
+            expiresAt: reviewedAt + 2 * staleMs,
+          });
+          yield* db.insertProposal(replacement, 50, staleMs);
+
+          // Stale reject intent against the OLD incarnation: replacement survives.
+          expect(yield* db.rejectProposalIfBound(reviewed)).toBe(false);
+          expect((yield* db.getProposal("p-rebind-reject"))?.status).toBe("pending");
+          expect((yield* db.getProposal("p-rebind-reject"))?.proposedAt).toBe(reviewedAt + 1_000);
+
+          // Rejecting the reviewed replacement itself works.
+          expect(yield* db.rejectProposalIfBound(replacement)).toBe(true);
+          expect((yield* db.getProposal("p-rebind-reject"))?.status).toBe("rejected");
+        }).pipe(Effect.provide(DbLive(dbPath))),
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("bound reject refuses an approved row", async () => {
+    await withDb((db) =>
+      Effect.gen(function* () {
+        const approved = makeProposal("p-approved-reject");
+        yield* db.insertProposal(approved, 50);
+        expect(yield* db.setProposalStatus("p-approved-reject", "approved")).toBe(true);
+        expect(yield* db.rejectProposalIfBound(approved)).toBe(false);
+        expect((yield* db.getProposal("p-approved-reject"))?.status).toBe("approved");
       }),
     );
   });

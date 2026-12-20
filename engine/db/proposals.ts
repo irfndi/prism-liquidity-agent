@@ -319,6 +319,9 @@ interface ProposalStore {
     staleMs: number,
     now?: () => number,
   ) => Effect.Effect<boolean, Error>;
+  readonly rejectProposalIfBound: (
+    proposal: Pick<AgentProposal, "proposalId" | "proposedAt" | "expiresAt">,
+  ) => Effect.Effect<boolean, Error>;
   readonly deleteProposal: (proposalId: string) => Effect.Effect<void, Error>;
   readonly pruneProposals: (now: number, staleMs: number) => Effect.Effect<void, Error>;
 }
@@ -416,6 +419,26 @@ export function createProposalStore(db: Database): ProposalStore {
               approvedAt,
               staleMs,
               approvedAt,
+            );
+            return changes > 0;
+          })
+          .immediate();
+      }),
+
+    rejectProposalIfBound: (proposal) =>
+      tryDb(() => {
+        // Mirror approve's identity binding without its freshness window:
+        // the reviewed row's timestamps fence the UPDATE, so a row deleted
+        // and recreated under the same id can never be rejected by a stale
+        // reject intent issued against the previous incarnation.
+        return db
+          .transaction(() => {
+            const changes = runOne(
+              db,
+              "UPDATE proposals SET status = 'rejected', approved_at = NULL WHERE proposal_id = ? AND status = 'pending' AND proposed_at = ? AND expires_at = ?",
+              proposal.proposalId,
+              proposal.proposedAt,
+              proposal.expiresAt,
             );
             return changes > 0;
           })

@@ -340,8 +340,10 @@ function failedApprovalResult(
 
 /**
  * One approve/reject transition for one proposal id. Approval uses the atomic
- * freshness UPDATE; on a lost race the row is re-read so the envelope reports
- * `stale` vs `not_pending` truthfully.
+ * freshness UPDATE and rejection the atomic timestamp-bound UPDATE; on a lost
+ * race the row is re-read so the envelope reports `stale` vs `not_pending`
+ * truthfully. Both writes bind the reviewed row's timestamps, so neither can
+ * transition a replacement recreated under the same id after the read.
  */
 function transitionProposal(
   db: DbApi,
@@ -369,9 +371,14 @@ function transitionProposal(
         config.agentProposalStaleMs,
       );
     }
-    const rejected = yield* db.setProposalStatus(proposalId, "rejected", ["pending"]);
+    const rejected = yield* db.rejectProposalIfBound(proposal);
     if (rejected) return { proposalId, status: "rejected" };
-    return { proposalId, status: proposal.status, code: "not_pending" };
+    // Lost race: the reviewed incarnation is gone (transitioned, deleted, or
+    // replaced under the same id). Re-read so the envelope names the truth
+    // instead of echoing the stale pre-read status.
+    const latest: AgentProposal | null = yield* db.getProposal(proposalId);
+    if (latest === null) return { proposalId, status: "missing", code: "not_found" };
+    return { proposalId, status: latest.status, code: "not_pending" };
   });
 }
 

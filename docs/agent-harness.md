@@ -95,7 +95,17 @@ superseded; `replacedIds` listed), or rejected `queue_full` /
 re-proposing; the error carries structured `conflict` metadata naming the
 blocking approved row and a `remediation` hint). Envelopes include `ok`,
 `instanceId`, `paperTrading`, `code`, `remediation`. Approve/reject failures
-carry `code` values `not_found`, `not_pending`, or `stale`.
+carry `code` values `not_found`, `not_pending`, or `stale`. Both transitions
+bind the reviewed row's `proposedAt`/`expiresAt` in the same UPDATE, so a
+proposal deleted and recreated under the same id can never be approved or
+rejected by a stale human intent issued against the previous incarnation.
+
+Health (`/health`, MCP `prism_health`) is `healthy: false` whenever any
+ledger read behind the snapshot failed — safety pause, settlements, or
+positions (`positionsReadFailed: true`, also on `/status`, `/positions`, and
+the shared read model, with a `positions-unreadable` diagnostic). An empty
+position list with `positionsReadFailed: false` is the only "zero positions"
+signal; a failed read never masquerades as a healthy empty ledger.
 
 Read-only MCP tools never mutate SQLite (expired rows are filtered
 SQL-side); MCP errors return `isError: true` with `{ ok: false, code, error,
