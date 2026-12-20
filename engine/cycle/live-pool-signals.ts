@@ -30,7 +30,13 @@ import { resolveSystemOneTarget } from "../systemone-service.js";
 import { TA_EXHAUSTION_MIN_POINTS } from "../ta-exhaustion.js";
 import { TA_SIGNAL_MIN_POINTS, assessTaSignal } from "../ta-signals.js";
 import { AgentDecision, PoolSnapshot, PoolState, hasMeasuredFees } from "../types.js";
-import { booleanOrNull, numberOrDefault, numberOrNull, stringOrNull } from "./cycle-support.js";
+import {
+  booleanOrNull,
+  logger,
+  numberOrDefault,
+  numberOrNull,
+  stringOrNull,
+} from "./cycle-support.js";
 import { classifyExitCooldownTrigger, resolveFeeDensityPerDay } from "./program-policy.js";
 import {
   buildSystemOneShadowHeuristic,
@@ -571,9 +577,19 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
     if (rt.config.tpRearmEnabled !== true) return Effect.succeed(false);
     if (exitReasonTag(exitDecision.reasoning) !== "tp-target") return Effect.succeed(false);
     return Effect.gen(function* () {
-      yield* rt.db
+      const stamped = yield* rt.db
         .setMetadata(`tp_rearm:${targetPoolAddress}`, String(Date.now()))
-        .pipe(Effect.catch(() => Effect.void));
+        .pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+      if (!stamped) {
+        logger.warn(
+          "[tp-rearm] re-arm stamp write failed — falling back to the normal exit cooldown",
+          { pool: targetPoolAddress },
+        );
+        return false;
+      }
       console.info(
         `[tp-rearm] Pool ${targetPoolAddress} TP exit — cooldown skipped, below-market re-arm armed (${numberOrDefault(rt.config.tpRearmWindowMs, 3_600_000)}ms)`,
       );

@@ -464,12 +464,46 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       return true;
     });
   }
+  // [regime-gate] herding ENTER damper — ORCA's crash signature:
+  // scanned pools moving in lockstep (high pairwise correlation /
+  // edge density) marks systemic stress, exactly when rugs cluster
+  // and freshly opened LP positions bleed. Blocks NEW entries for
+  // THIS cycle only, every lane (a rotation executed under herding
+  // churns capital twice inside the danger window); EXIT/REBALANCE
+  // are untouched. Fail-open: unknown regime never blocks.
+  function checkRegimeEnterGate(): Effect.Effect<boolean, never> {
+    return Effect.gen(function* () {
+      if (!rt.cycleHerdingBlock) return false;
+      console.info(
+        `[regime-gate] Blocking ENTER ${frame.poolAddress} — cross-pool herding above threshold`,
+      );
+      yield* rt.audit
+        .recordDecision({
+          timestamp: Date.now(),
+          cycleId: frame.cycleId,
+          poolAddress: frame.poolAddress,
+          action: "ENTER",
+          confidence: 0,
+          reasoning:
+            "[regime-gate] cross-pool herding above threshold — systemic-stress window, no new capital",
+          metrics: frame.metrics,
+          riskResult: {
+            approved: false,
+            reason: "[regime-gate] herding",
+          },
+          executed: false,
+          paperTrading: rt.config.paperTrading,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      return true;
+    });
+  }
   // ── ENTER slot: one per pool per cycle, under the per-pool cap ──────
   // A pool already exiting this cycle never re-enters in the same cycle;
   // the count cap (MAX_POSITIONS_PER_POOL) bounds stacked positions while
   // the allocation gate bounds their aggregate exposure.
   // The hot lane uses its own fee/depth admission, but must share wallet,
-  // cooldown and token failure guards before it can reach execution.
+  // cooldown, token failure and regime guards before it can reach execution.
   function removeRawEnterDecisions(): void {
     for (let i = frame.rawDecisions.length - 1; i >= 0; i--) {
       if (frame.rawDecisions[i]?.action === "ENTER") frame.rawDecisions.splice(i, 1);
@@ -491,6 +525,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       rejected = yield* frame.checkEnterBackoffGate(rejected);
       rejected = yield* frame.checkEnterCooldownGate(rejected);
       rejected = yield* frame.checkEnterWashGate(rejected);
+      if (!rejected) rejected = yield* checkRegimeEnterGate();
       if (rejected) frame.removeRawEnterDecisions();
     });
   }
@@ -501,22 +536,23 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
   // token-risk and the risk tail still run verbatim. The decision
   // carries the FA lifecycle (ladder + invalidation) so execution
   // stamps the position row.
+  function currentFallenAngelSignal() {
+    if (rt.config.fallenAngelEnabled !== true || frame.solBidResearch) return null;
+    const faSignal = rt.fallenAngelSignals.get(frame.poolAddress);
+    if (faSignal === undefined) return null;
+    const openFaPositions = Array.from(rt.trackedPositions.values()).filter(
+      (p) => p.positionMode === "fallen-angel",
+    ).length;
+    return openFaPositions >= (rt.config.fallenAngelMaxPositions ?? 2) ? null : faSignal;
+  }
   function evaluateFallenAngelEnter(enterGateRejected: boolean): Effect.Effect<boolean, never> {
     if (enterGateRejected) return Effect.succeed(true);
     return Effect.gen(function* () {
-      const faSignal = rt.fallenAngelSignals.get(frame.poolAddress);
-      const openFaPositions = Array.from(rt.trackedPositions.values()).filter(
-        (p) => p.positionMode === "fallen-angel",
-      ).length;
-      const faMaxPositions = rt.config.fallenAngelMaxPositions ?? 2;
-      if (
-        rt.config.fallenAngelEnabled !== true ||
-        frame.solBidResearch ||
-        faSignal === undefined ||
-        openFaPositions >= faMaxPositions
-      ) {
-        return false;
-      }
+      const faSignal = currentFallenAngelSignal();
+      if (faSignal === null) return false;
+      // The FA branch consumes the ENTER slot before the shared quality
+      // gates run, so it must consult the regime gate itself (every lane).
+      if (yield* checkRegimeEnterGate()) return true;
       const faLadder = resolveFallenAngelLadder(
         frame.pool.currentPrice,
         rt.config.fallenAngelTpRungs,
@@ -658,41 +694,6 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       }
 
       if (yield* checkRunnerDriftGate()) return true;
-
-      // [regime-gate] herding ENTER damper — ORCA's crash signature:
-      // scanned pools moving in lockstep (high pairwise correlation /
-      // edge density) marks systemic stress, exactly when rugs cluster
-      // and freshly opened LP positions bleed. Blocks NEW entries for
-      // THIS cycle only, every lane (a rotation executed under herding
-      // churns capital twice inside the danger window); EXIT/REBALANCE
-      // are untouched. Fail-open: unknown regime never blocks.
-      function checkRegimeEnterGate(): Effect.Effect<boolean, never> {
-        return Effect.gen(function* () {
-          if (!rt.cycleHerdingBlock) return false;
-          console.info(
-            `[regime-gate] Blocking ENTER ${frame.poolAddress} — cross-pool herding above threshold`,
-          );
-          yield* rt.audit
-            .recordDecision({
-              timestamp: Date.now(),
-              cycleId: frame.cycleId,
-              poolAddress: frame.poolAddress,
-              action: "ENTER",
-              confidence: 0,
-              reasoning:
-                "[regime-gate] cross-pool herding above threshold — systemic-stress window, no new capital",
-              metrics: frame.metrics,
-              riskResult: {
-                approved: false,
-                reason: "[regime-gate] herding",
-              },
-              executed: false,
-              paperTrading: rt.config.paperTrading,
-            })
-            .pipe(Effect.catch(() => Effect.void));
-          return true;
-        });
-      }
 
       if (yield* checkRegimeEnterGate()) return true;
 

@@ -452,6 +452,19 @@ export function evaluateAgentProposal(
 // passes; value-producing helpers return the value or the rejection reason.
 // Rejection order must stay: 1-4 → 5 → 7 → 8 → targeting.
 
+// The claimed originalAction is harness-supplied; the trusted original
+// decision is authoritative when present. Either can identify a safety EXIT
+// being downgraded or a non-ENTER decision being promoted.
+function canonicalProposalOriginalAction(
+  proposal: AgentProposal,
+  ctx: RiskContext,
+): ActionType | undefined {
+  const claimed = proposal.originalAction;
+  const trusted = ctx.originalDecision?.action;
+  if (claimed === "EXIT" || trusted === "EXIT") return "EXIT";
+  return trusted ?? claimed;
+}
+
 // 1-4. Structural gates: known action, evaluated pool, EXIT downgrade and
 // ENTER promotion bans.
 function checkProposalStructuralGates(proposal: AgentProposal, ctx: RiskContext): string | null {
@@ -461,7 +474,8 @@ function checkProposalStructuralGates(proposal: AgentProposal, ctx: RiskContext)
   if (proposal.poolAddress !== ctx.poolAddress) {
     return `Proposal poolAddress ${proposal.poolAddress} does not match evaluated pool ${ctx.poolAddress}`;
   }
-  if (proposal.originalAction === "EXIT" && proposal.action !== "EXIT") {
+  const originalAction = canonicalProposalOriginalAction(proposal, ctx);
+  if (originalAction === "EXIT" && proposal.action !== "EXIT") {
     return "Cannot downgrade a safety EXIT to a non-EXIT action";
   }
   // Non-ENTER actions may not be promoted to ENTER. HOLD→REBALANCE and
@@ -469,12 +483,8 @@ function checkProposalStructuralGates(proposal: AgentProposal, ctx: RiskContext)
   // Callers in `full`/`supervised` must still re-run capital-protection gates
   // (min interval, gas, recovery) before applying agent-originated REBALANCE —
   // see evaluateAgentRebalanceCapitalGates.
-  if (
-    proposal.originalAction !== undefined &&
-    proposal.originalAction !== "ENTER" &&
-    proposal.action === "ENTER"
-  ) {
-    return `Cannot promote ${proposal.originalAction} to ENTER`;
+  if (originalAction !== undefined && originalAction !== "ENTER" && proposal.action === "ENTER") {
+    return `Cannot promote ${originalAction} to ENTER`;
   }
   return null;
 }

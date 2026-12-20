@@ -656,6 +656,96 @@ describe("evaluateAgentProposal", () => {
     expect(result.reason).toMatch(/Cannot promote/);
   });
 
+  it("cannot downgrade a trusted safety EXIT when the proposal forges originalAction", () => {
+    const result = evaluateAgentProposal(
+      makeProposal({
+        action: "HOLD",
+        poolAddress: "pool1",
+        confidence: 0.9,
+        originalAction: "HOLD",
+      }),
+      makeContext({
+        originalDecision: {
+          action: "EXIT",
+          poolAddress: "pool1",
+          confidence: 1,
+          reasoning: "[safety] deterministic exit",
+        },
+      }),
+      makeConfig(),
+    );
+    expect(result.valid).toBe(false);
+    expect(result.reason).toMatch(/Cannot downgrade/);
+  });
+
+  it("cannot promote to ENTER when the trusted original decision is not ENTER", () => {
+    const result = evaluateAgentProposal(
+      makeProposal({
+        action: "ENTER",
+        poolAddress: "pool1",
+        positionSizeUsd: 1_000,
+        confidence: 0.9,
+        originalAction: "ENTER",
+      }),
+      makeContext({
+        originalDecision: {
+          action: "HOLD",
+          poolAddress: "pool1",
+          confidence: 0.9,
+          reasoning: "deterministic hold",
+        },
+      }),
+      makeConfig(),
+    );
+    expect(result.valid).toBe(false);
+    expect(result.reason).toMatch(/Cannot promote HOLD to ENTER/);
+  });
+
+  it("cannot downgrade a trusted safety EXIT by forging originalAction", () => {
+    const result = evaluateAgentProposal(
+      makeProposal({
+        action: "HOLD",
+        poolAddress: "pool1",
+        confidence: 0.9,
+        originalAction: "HOLD",
+      }),
+      makeContext({
+        originalDecision: {
+          action: "EXIT",
+          poolAddress: "pool1",
+          confidence: 1,
+          reasoning: "[safety] deterministic exit",
+        },
+      }),
+      makeConfig(),
+    );
+    expect(result.valid).toBe(false);
+    expect(result.reason).toMatch(/Cannot downgrade/);
+  });
+
+  it("cannot promote to ENTER when the trusted original is non-ENTER but claimed originalAction forges ENTER", () => {
+    const result = evaluateAgentProposal(
+      makeProposal({
+        action: "ENTER",
+        poolAddress: "pool1",
+        confidence: 0.9,
+        positionSizeUsd: 1_000,
+        originalAction: "ENTER",
+      }),
+      makeContext({
+        originalDecision: {
+          action: "HOLD",
+          poolAddress: "pool1",
+          confidence: 0.9,
+          reasoning: "deterministic hold",
+        },
+      }),
+      makeConfig(),
+    );
+    expect(result.valid).toBe(false);
+    expect(result.reason).toMatch(/Cannot promote HOLD to ENTER/);
+  });
+
   it("rejects ENTER without positionSizeUsd", () => {
     const result = evaluateAgentProposal(
       makeProposal({ action: "ENTER", poolAddress: "pool1" }),
