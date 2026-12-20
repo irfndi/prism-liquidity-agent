@@ -67,6 +67,16 @@ export interface DbProposalsApi {
     now?: () => number,
   ) => Effect.Effect<boolean, Error>;
 
+  /** Atomically reject the REVIEWED pending row: the WHERE binds the row's
+   *  proposal timestamps (not just its reusable id), so a row deleted and
+   *  recreated under the same id can never be rejected by a stale review.
+   *  Freshness is deliberately NOT a predicate — rejecting a stale pending
+   *  row is harmless and stays allowed. False when the id is unknown, no
+   *  longer pending, or no longer the reviewed instance. */
+  readonly rejectProposalIfReviewed: (
+    proposal: Pick<AgentProposal, "proposalId" | "proposedAt" | "expiresAt">,
+  ) => Effect.Effect<boolean, Error>;
+
   /** Consume an applied proposal (executed) — row is deleted. */
   readonly deleteProposal: (proposalId: string) => Effect.Effect<void, Error>;
 

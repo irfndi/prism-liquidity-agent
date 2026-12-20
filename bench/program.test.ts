@@ -230,6 +230,7 @@ describe("executeLive", () => {
       getProposal: () => Effect.succeed(null),
       setProposalStatus: () => Effect.succeed(true),
       approveProposalIfFresh: () => Effect.succeed(false),
+      rejectProposalIfReviewed: () => Effect.succeed(false),
       deleteProposal: () => Effect.void,
       pruneProposals: () => Effect.void,
       saveFeeClaim: () => Effect.void,

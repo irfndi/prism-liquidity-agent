@@ -763,6 +763,7 @@ export function makeDb(overrides: Partial<DbApi> = {}): DbApi {
     getProposal: () => unmocked("getProposal"),
     setProposalStatus: () => unmocked("setProposalStatus"),
     approveProposalIfFresh: () => unmocked("approveProposalIfFresh"),
+    rejectProposalIfReviewed: () => unmocked("rejectProposalIfReviewed"),
     deleteProposal: () => Effect.void,
     pruneProposals: () => Effect.void,
     saveFeeClaim: () => unmocked("saveFeeClaim"),
