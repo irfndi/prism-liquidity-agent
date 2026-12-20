@@ -177,9 +177,9 @@ const MUTANTS: ReadonlyArray<Mutant> = [
   },
   {
     name: "proposal approved-protection: same-pool insert replaces a human-approved row",
-    file: "engine/db-service.ts",
-    search: 'if (samePool.some((p) => p.status === "approved")) {',
-    replace: 'if (samePool.some((p) => p.status === "rejected")) {',
+    file: "engine/db/proposals.ts",
+    search: 'const approved = samePool.find((row) => row.status === "approved");',
+    replace: 'const approved = samePool.find((row) => row.status === "rejected");',
     tests: ["bench/proposals-db.test.ts"],
   },
   {

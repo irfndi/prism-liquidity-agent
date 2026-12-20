@@ -446,6 +446,8 @@ export interface RunProgramCycleOptions {
   readonly settleMs?: number;
   /** Optional stop predicate evaluated at each cycle-complete boundary. */
   readonly until?: () => boolean;
+  /** Fail the effect on fallback timeout instead of returning as if a cycle completed. */
+  readonly requireCycleComplete?: boolean;
 }
 
 /**
@@ -500,6 +502,13 @@ export function runProgramCycle<R, E>(
           fallback,
         ),
       ).pipe(Effect.ensuring(Fiber.interrupt(fiber)));
+      if (timedOut && options.requireCycleComplete === true) {
+        return yield* Effect.die(
+          new Error(
+            `runProgramCycle timed out after ${fallbackMs}ms before observing ${targetCycles} scan cycle(s) complete`,
+          ),
+        );
+      }
       if (!timedOut && settleMs > 0) yield* Effect.sleep(settleMs);
     }).pipe(Effect.ensuring(restoreConsole));
   });
