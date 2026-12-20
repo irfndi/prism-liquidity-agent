@@ -1,6 +1,9 @@
 import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
-import { DexScreenerService, type JsonValue } from "./services.js";
+import { DexScreenerService, type DexscreenerPoolStats } from "./contracts/market-and-external.js";
+import type { JsonValue } from "./types.js";
+
+export type { DexscreenerPoolStats } from "./contracts/market-and-external.js";
 import { BoundedTtlCache, PublicProviderBreaker, RequestPacer } from "./public-data-client.js";
 
 /**
@@ -98,18 +101,6 @@ export function setDexscreenerRequestIntervalMsForTest(ms: number): void {
 /** The `fetch` call surface the module needs (bare signature, mirroring the
  *  gecko service so the global fetch and an injected fake are both assignable). */
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
-
-/** Real pool stats resolved from DexScreener. Reuses the same shape as the
- *  gecko service (`GeckoPoolStats`) so the resolver and enricher treat both
- *  secondary sources uniformly. `tvlUsd` is null when the pool has no usable
- *  liquidity — the caller treats that as "unavailable" and falls through. */
-export interface DexscreenerPoolStats {
-  readonly tvlUsd: number | null;
-  readonly volume24hUsd: number;
-  readonly fees24hUsd: number;
-  readonly basePriceUsd: number | null;
-  readonly quotePriceUsd: number | null;
-}
 
 interface RawVolume {
   readonly h24: unknown;

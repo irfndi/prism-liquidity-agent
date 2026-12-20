@@ -66,22 +66,12 @@ const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts"] as const;
  * This is a temporary, explicitly reviewed exception: a stale entry FAILS the
  * check (the cycle is gone, so the allowlist must be deleted), and every
  * entry must name the owning PR plus the follow-up.
+ *
+ * Empty since Phase 2 moved the service contracts into `engine/contracts/*`
+ * and eliminated the 17-module type-only SCC. Do not add entries: a move that
+ * creates a cycle is a design bug.
  */
-const ALLOWED_CYCLES = new Map<string, string>([
-  [
-    "engine/adapter-retry.ts|engine/config-service.ts|engine/config-toml.ts|" +
-      "engine/copy-trading-signals.ts|engine/db-config.ts|engine/db-service.ts|" +
-      "engine/dexscreener-service.ts|engine/errors.ts|engine/gecko-terminal-service.ts|" +
-      "engine/orca-market-service.ts|engine/raydium-market-service.ts|engine/services.ts|" +
-      "engine/strategy-service.ts|engine/systemone-contract.ts|engine/systemone-gate.ts|" +
-      "engine/systemone-models.ts|engine/systemone-service.ts",
-    "type-only services.ts hub: every edge OUT of services.ts is `import type` " +
-      "(pool-stat / service-result shapes it re-exports), so there is no runtime cycle. " +
-      "Follow-up: move those shapes into types.ts and drop the hub imports. PR #515 owns " +
-      "the db-service HarnessPositionSnapshot edge. The key is the FULL component, so a " +
-      "module joining or leaving the hub fails this check instead of slipping through.",
-  ],
-]);
+const ALLOWED_CYCLES = new Map<string, string>([]);
 
 /**
  * Sorted, de-duplicated SCC membership joined by "|": the allowlist identity.
@@ -368,7 +358,9 @@ function main(): void {
   const cycleFailed = reportCycles(findImportCycles(cycleFiles), quiet);
   if (boundaryFailed || cycleFailed) process.exit(1);
   if (!quiet)
-    console.log(`import boundaries ok (${files.length} files scanned, no disallowed cycles)`);
+    console.log(
+      `import boundaries ok (${files.length} files scanned, 0 cycles, 0 allowlisted SCCs)`,
+    );
 }
 
 if (import.meta.main) main();

@@ -3,7 +3,7 @@ import { AUTH_QUOTA_QUARANTINE_MS } from "../adapter-retry.js";
 import { DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS, parseRpcPoolUrls } from "../config-service.js";
 import type { FetchLike } from "../helius-transactions.js";
 import { createLogger } from "../logger.js";
-import type { JsonValue } from "../services.js";
+import type { JsonValue } from "../types.js";
 import { computeWalletTokenDeltasFromBalances, type RawTokenBalanceEntry } from "./dlmm-decode.js";
 import type {
   RawInstruction,

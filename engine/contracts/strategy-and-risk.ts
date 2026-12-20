@@ -1,0 +1,246 @@
+import { Context } from "effect";
+import type { Effect } from "effect";
+import type { EntryPrepError } from "../errors.js";
+import type {
+  AgentDecision,
+  BinArray,
+  EntryPreparationOutcome,
+  EntrySingleSidedSide,
+  MemoryEntry,
+  PoolMetrics,
+  PoolState,
+  Position,
+  PriceDriftContext,
+} from "../types.js";
+
+// ─── Entry Prep Service ───────────────────────────────────────────────────────
+
+export interface EntryPrepApi {
+  readonly prepareEntryTokens: (
+    poolAddress: string,
+    positionSizeUsd: number,
+    opts?: { readonly onlySide?: EntrySingleSidedSide },
+  ) => Effect.Effect<EntryPreparationOutcome | undefined, EntryPrepError>;
+}
+
+export class EntryPrepService extends Context.Service<EntryPrepService, EntryPrepApi>()(
+  "EntryPrepService",
+) {}
+
+// ─── Strategy Service ────────────────────────────────────────────────────────
+
+export interface EvolvableThresholds {
+  readonly minFeeIlRatio: number;
+  readonly volumeAuthThreshold: number;
+  readonly minBinUtilization: number;
+}
+
+export interface OutcomeRecord {
+  readonly feeIlRatio: number;
+  readonly volumeAuthenticity: number;
+  readonly binUtilization: number;
+  readonly pnlUsd: number;
+  readonly outcomeRecordedAt: number;
+  /**
+   * Provenance known-flags (schema v34): whether the matching signal was
+   * MEASURED at entry. Evolution consumers exclude the row from THAT signal's
+   * lift/quartile when its flag is `false` (modeled/heuristic/unknown values
+   * never train). Absent = direct in-memory construction (tests/pure
+   * callers asserting known values) — DB-sourced rows always carry explicit
+   * booleans, with legacy rows persisted as `false`.
+   */
+  readonly feeIlKnown?: boolean | undefined;
+  readonly volumeAuthKnown?: boolean | undefined;
+  readonly binUtilKnown?: boolean | undefined;
+}
+
+/** Outcome with its producing lane (AX-I; null/absent = normal lane). */
+export interface LaneOutcomeRecord extends OutcomeRecord {
+  readonly positionMode?: string | null | undefined;
+}
+
+export interface StrategyApi {
+  readonly computeMetrics: (
+    pool: PoolState,
+    binArray: BinArray,
+    previousTvlUsd: number,
+    priceDrift?: PriceDriftContext,
+    previousStatsSource?: PoolState["statsSource"],
+  ) => PoolMetrics;
+  readonly checkVolumeAuthenticity: (
+    pool: PoolState,
+    feesMeasured: boolean,
+  ) => {
+    score: number;
+    flags: ReadonlyArray<string>;
+  };
+  readonly computeBinUtilization: (binArray: BinArray) => number;
+  readonly computeFeeIlRatio: (
+    pool: PoolState,
+    binArray: BinArray,
+    priceDrift?: PriceDriftContext,
+  ) => number;
+  readonly recommendBinRange: (
+    activeBinId: number,
+    binStep: number,
+    halfWidthOverride?: number,
+    dipOffsetBins?: number,
+  ) => { lowerBinId: number; upperBinId: number };
+  readonly passesPreFilter: (
+    pool: PoolState,
+    authScore: number,
+    binUtilization: number,
+    minTvlUsd: number,
+    minAuthScore: number,
+    minBinUtilization: number,
+    authKnown?: boolean,
+    binUtilizationKnown?: boolean,
+  ) => boolean;
+}
+
+export class StrategyService extends Context.Service<StrategyService, StrategyApi>()(
+  "StrategyService",
+) {}
+
+// ─── Memory Service ──────────────────────────────────────────────────────────
+
+export interface MemoryApi {
+  readonly initialize: () => Effect.Effect<void, Error>;
+  readonly upsert: (
+    entry: Omit<MemoryEntry, "id" | "createdAt" | "expiresAt">,
+  ) => Effect.Effect<void, Error>;
+  readonly getRelevantContext: (
+    query: string,
+    topK?: number,
+    poolAddress?: string,
+  ) => Effect.Effect<ReadonlyArray<MemoryEntry>, Error>;
+  readonly pruneExpired: () => Effect.Effect<number, Error>;
+  readonly recordOutcome: (
+    poolAddress: string,
+    action: string,
+    pnlUsd: number,
+    context: string,
+  ) => Effect.Effect<void, Error>;
+}
+
+export class MemoryService extends Context.Service<MemoryService, MemoryApi>()("MemoryService") {}
+
+// ─── Risk Service ────────────────────────────────────────────────────────────
+
+export interface RiskContext {
+  readonly openPositions: ReadonlyArray<Position>;
+  readonly portfolioValueUsd: number;
+  readonly recentPnlUsd: number;
+  readonly poolAddress: string;
+  readonly originalDecision?: AgentDecision;
+  /** Current pool active bin; used to reject REBALANCE ranges that miss the market. */
+  readonly activeBinId?: number;
+  /**
+   * Identity of the position the decision targets (Position.id). When set,
+   * position-bound gates (stop-loss) match it instead of falling back to the
+   * first position on the pool — required when a pool holds multiple
+   * positions.
+   */
+  readonly positionId?: string | undefined;
+  /**
+   * Per-call override for the global MAX_OPEN_POSITIONS cap. The launch lane
+   * (Launch Mode v2) passes Infinity — its own launchMaxOpenPositions counter
+   * governs, and launch entries must not consume normal slots or be blocked
+   * by the normal cap. Normal decisions omit it (config default applies).
+   */
+  readonly maxOpenPositions?: number | undefined;
+  /**
+   * Per-cycle rolling realized-PnL halt (REALIZED_PNL_HALT_*). When true (and
+   * the halt is enabled in config), every new-capital ENTER across ALL lanes
+   * (normal, market, runner, launch, idle-redeploy, fallen-angel, proposals) is
+   * rejected at the execution gate — the engine stops deploying capital while
+   * its trailing realized PnL nets below the halt threshold. EXIT and REBALANCE
+   * are never blocked (capital protection / position management stay free).
+   * Recomputed each cycle from the DB; auto-lifts on recovery. Optional so
+   * legacy/backtest callers fail open to NOT halted.
+   */
+  readonly rollingRealizedPnlHalted?: boolean | undefined;
+}
+
+export interface RiskResult {
+  readonly approved: boolean;
+  readonly reason: string;
+  readonly adjustedSizeUsd?: number;
+}
+
+export interface RiskApi {
+  readonly evaluate: (decision: AgentDecision, ctx: RiskContext) => RiskResult;
+}
+
+export class RiskService extends Context.Service<RiskService, RiskApi>()("RiskService") {}
+
+// ─── Blacklist Service ───────────────────────────────────────────────────────
+
+export interface BlacklistApi {
+  readonly isDeployerBlacklisted: (deployer: string) => boolean;
+  readonly isTokenBlacklisted: (mint: string) => boolean;
+  readonly checkPool: (
+    poolAddress: string,
+    tokenXMint: string,
+    tokenYMint: string,
+    tokenXDeployer?: string,
+    tokenYDeployer?: string,
+  ) => Effect.Effect<void, Error>;
+}
+
+export class BlacklistService extends Context.Service<BlacklistService, BlacklistApi>()(
+  "BlacklistService",
+) {}
+
+// ─── Audit Service ───────────────────────────────────────────────────────────
+
+export interface DecisionRecord {
+  readonly timestamp: number;
+  readonly cycleId: string;
+  readonly poolAddress: string;
+  readonly action: string;
+  readonly confidence: number;
+  readonly reasoning: string;
+  readonly metrics?: PoolMetrics | undefined;
+  readonly riskResult: RiskResult;
+  readonly executed: boolean;
+  readonly paperTrading: boolean;
+  readonly txSignature?: string | undefined;
+  readonly error?: string | undefined;
+  readonly ruleIds?: readonly string[] | undefined;
+  readonly policyVersion?: string | undefined;
+  readonly positionId?: string | null | undefined;
+}
+
+export interface AuditApi {
+  readonly recordDecision: (record: DecisionRecord) => Effect.Effect<void, Error>;
+  readonly getRecentDecisions: (
+    limit?: number,
+  ) => Effect.Effect<ReadonlyArray<DecisionRecord>, Error>;
+}
+
+export class AuditService extends Context.Service<AuditService, AuditApi>()("AuditService") {}
+
+// ─── Screener Service ────────────────────────────────────────────────────────
+
+export interface ScreenedPool {
+  readonly address: string;
+  readonly tvlUsd: number;
+  readonly volume24hUsd: number;
+  readonly fees24hUsd: number;
+  readonly apr: number;
+  readonly feeIlRatio: number;
+  readonly volumeAuth: number;
+  readonly binUtilization: number;
+  readonly tokenX: string;
+  readonly tokenY: string;
+  readonly createdAtMs?: number;
+}
+
+export interface ScreenerApi {
+  readonly screenPools: (scanOrdinal?: number) => Effect.Effect<ReadonlyArray<ScreenedPool>, Error>;
+}
+
+export class ScreenerService extends Context.Service<ScreenerService, ScreenerApi>()(
+  "ScreenerService",
+) {}

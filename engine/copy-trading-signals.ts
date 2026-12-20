@@ -1,32 +1,24 @@
 import { Effect, Layer } from "effect";
-import { ConfigService } from "./config-service.js";
-import { CopySignalService } from "./services.js";
+import { ConfigService } from "./contracts/core.js";
+import {
+  CopySignalService,
+  type CopySignalApi,
+  type CopySignalObservation,
+  type CopySignalResult,
+} from "./contracts/market-and-external.js";
 import type { AgentDecision } from "./types.js";
 import { createLogger } from "./logger.js";
 import { retryEffectWithBackoff } from "./adapter-retry.js";
 
+export type {
+  CopySignalApi,
+  CopySignalObservation,
+  CopySignalResult,
+} from "./contracts/market-and-external.js";
+
 const logger = createLogger("copy-signals");
 const MAX_BOOST = 0.05;
 const WALLET_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-
-export type CopySignalObservation = {
-  readonly wallet: string;
-  readonly poolAddress: string;
-  readonly action: "ENTER" | "HOLD" | "REBALANCE";
-  readonly confidence: number;
-  readonly observedAt: number;
-  readonly signature?: string;
-};
-
-export type CopySignalApi = {
-  readonly getBoost: (poolAddress: string, now: number) => Effect.Effect<CopySignalResult, never>;
-};
-
-export type CopySignalResult = {
-  readonly boost: number;
-  readonly wallets: ReadonlyArray<string>;
-  readonly ignored: number;
-};
 
 type CopySignalConfig = {
   readonly enabled: boolean;

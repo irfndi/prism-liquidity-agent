@@ -1,5 +1,5 @@
 import { Data } from "effect";
-import type { EntryPreparationOutcome, FeeConversionLegResult } from "./services.js";
+import type { EntryPreparationOutcome, FeeConversionLegResult } from "./types.js";
 
 export class ConfigError extends Data.TaggedError("ConfigError")<{
   readonly message: string;

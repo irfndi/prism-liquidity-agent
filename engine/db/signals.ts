@@ -1,27 +1,8 @@
 import { Effect } from "effect";
 import type { Database } from "bun:sqlite";
 import type { SignalSnapshot, SignalWeights } from "../types.js";
+import type { EvolvableThresholds, LaneOutcomeRecord } from "../contracts/strategy-and-risk.js";
 import { DbRow, queryAll, queryOne, runOne, tryDb } from "./context.js";
-
-// Structural twins of the evolution types owned by engine/strategy-service.ts:
-// importing that module would pull this store into the services/config SCC.
-interface EvolvableThresholds {
-  readonly minFeeIlRatio: number;
-  readonly volumeAuthThreshold: number;
-  readonly minBinUtilization: number;
-}
-
-interface LaneOutcomeRecord {
-  readonly feeIlRatio: number;
-  readonly volumeAuthenticity: number;
-  readonly binUtilization: number;
-  readonly pnlUsd: number;
-  readonly outcomeRecordedAt: number;
-  readonly feeIlKnown?: boolean | undefined;
-  readonly volumeAuthKnown?: boolean | undefined;
-  readonly binUtilKnown?: boolean | undefined;
-  readonly positionMode?: string | null | undefined;
-}
 
 interface SignalStore {
   readonly saveSignalSnapshot: (snapshot: SignalSnapshot) => Effect.Effect<number, Error>;

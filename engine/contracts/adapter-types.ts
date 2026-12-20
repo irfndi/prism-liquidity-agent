@@ -1,0 +1,171 @@
+import type { JsonValue } from "../types.js";
+import type { PoolKind } from "../pool-kind.js";
+
+/** Data API fee/volume window labels (rolling windows over the last N). */
+export type DiscoveredWindow = "30m" | "1h" | "2h" | "4h" | "12h" | "24h";
+
+export interface DiscoveredPool {
+  readonly address: string;
+  readonly tvlUsd: number;
+  readonly volume24hUsd: number;
+  readonly fees24hUsd: number;
+  readonly apr: number;
+  readonly binStep: number;
+  /** Venue kind when the discovery source reports one. Absent = unknown;
+   *  the market gate rejects known non-dlmm rows fail-closed (shadow-only
+   *  until a venue adapter exists) instead of feeding them to bin math. */
+  readonly poolKind?: PoolKind | undefined;
+  /** Unified spacing in bps (binStep for dlmm, tickSpacing for CLMM venues). */
+  readonly spacingBps?: number | undefined;
+  /** 1h fee/volume/ratio from the Data API list payload. Optional so legacy
+   *  mappers/tests compile unchanged; the launch radar gate needs them. */
+  readonly volume1hUsd?: number;
+  readonly fees1hUsd?: number;
+  readonly feeYield1hPct?: number;
+  /** Rolling-window fee-yield curves (fee_tvl_ratio per window), for the
+   *  radar's multi-timeframe probes (30m/1h/2h/4h/12h/24h). Optional;
+   *  absent when the payload carries no windows. */
+  readonly feeYieldWindows?: Readonly<Partial<Record<DiscoveredWindow, number>>>;
+  /** Rolling-window volume curves, same labels. Optional. */
+  readonly volumeWindows?: Readonly<Partial<Record<DiscoveredWindow, number>>>;
+  readonly baseFeePct?: number;
+  /** Farm/dynamic-fee fields from the list payload (BR7: universe-row reuse
+   *  for per-pool datapi stats needs farm parity with the detail payload). */
+  readonly hasFarm?: boolean;
+  readonly farmAprPct?: number;
+  readonly dynamicFeePct?: number;
+  /** List-row blacklist flag (BR10 review): carried verbatim because a
+   *  custom METEORA_POOLS_URL may omit the server-side blacklist filter —
+   *  synthesizing stats must never launder a blacklisted row to clean. */
+  readonly isBlacklisted?: boolean;
+  readonly tokenX: string;
+  readonly tokenY: string;
+  readonly createdAtMs?: number;
+  // Token-safety metadata straight from the Data API list payload. Optional
+  // so legacy mappers/tests compile unchanged; the market gate uses it to
+  // pre-filter risky legs (unverified, freeze-enabled, dust holder counts)
+  // BEFORE they burn scan cycles. Absent fields fail open — the per-pool
+  // safety screen (blacklist/freeze/token-risk overlay) still runs on ENTER.
+  readonly tokenXSymbol?: string;
+  readonly tokenYSymbol?: string;
+  /** Token decimals from the list payload; optional so legacy fixtures keep
+   *  compiling. Used to hydrate the adapter metadata cache without probes. */
+  readonly tokenXDecimals?: number;
+  readonly tokenYDecimals?: number;
+  readonly tokenXVerified?: boolean;
+  readonly tokenYVerified?: boolean;
+  readonly tokenXFreezeDisabled?: boolean;
+  readonly tokenYFreezeDisabled?: boolean;
+  readonly tokenXHolders?: number;
+  readonly tokenYHolders?: number;
+  /** Per-token USD prices from the list payload (`token_x/y.price`, #325).
+   *  Optional so legacy mappers/tests compile unchanged; absent = unknown. */
+  readonly tokenXPriceUsd?: number;
+  readonly tokenYPriceUsd?: number;
+  /** Leg market caps (USD) from the Data API list payload. Optional so
+   *  legacy mappers/tests compile unchanged; the market gate's established-
+   *  coin floor (bear lane) reads them. Absent/zero fails open there. */
+  readonly tokenXMarketCapUsd?: number;
+  readonly tokenYMarketCapUsd?: number;
+  /** True when the leg mint carries a Token-2022 transfer-fee extension with
+   *  a non-zero fee (Robinhood rule 4 tax screen). Optional so legacy
+   *  mappers/tests compile unchanged; absent fails open (no fee assumed) and
+   *  the per-pool screen still gates ENTER. */
+  readonly tokenXTransferFeeEnabled?: boolean;
+  readonly tokenYTransferFeeEnabled?: boolean;
+}
+
+export interface SwapRequest {
+  readonly inputMint: string;
+  readonly outputMint: string;
+  readonly amountAtomic: bigint;
+  readonly slippageBps: number;
+  /** Jupiter traffic lane: advisory probes must not trip the execution breaker. */
+  readonly jupiterLane?: "advisory" | "execution";
+}
+
+export interface SwapQuote {
+  readonly request: SwapRequest;
+  readonly outAmountAtomic: bigint;
+  readonly minimumOutAmountAtomic: bigint;
+  readonly priceImpactBps: number;
+  readonly quotedAt: number;
+  readonly route: ReadonlyArray<{
+    readonly inputMint: string;
+    readonly outputMint: string;
+  }>;
+  readonly rawQuote: JsonValue;
+}
+
+export interface PreparedSwap {
+  readonly quote: SwapQuote;
+  readonly transactionBase64: string;
+  readonly transactionFormat: "legacy" | "versioned";
+  readonly preparedAt: number;
+  /** Jupiter-reported blockhash expiry (used to fail fast on expired swaps). */
+  readonly lastValidBlockHeight?: number;
+}
+
+export interface AtaRentReclaimOptions {
+  readonly dryRun?: boolean;
+  readonly includeWsol?: boolean;
+  readonly batchSize?: number;
+}
+
+export interface AtaRentReclaimResult {
+  readonly skipped: boolean;
+  readonly reason: string | null;
+  readonly dryRun: boolean;
+  readonly includeWsol: boolean;
+  readonly candidateCount: number;
+  readonly reclaimedAccounts: ReadonlyArray<{
+    readonly address: string;
+    readonly mint: string;
+    readonly programId: "token" | "token-2022";
+    readonly lamports: number;
+  }>;
+  readonly skippedAccounts: ReadonlyArray<{
+    readonly address: string;
+    readonly mint: string;
+    readonly programId: "token" | "token-2022";
+    readonly reason: string;
+  }>;
+  readonly batchCount: number;
+  readonly txSignatures: ReadonlyArray<string>;
+  readonly reclaimedLamports: number;
+}
+
+export interface SwapSimulation {
+  readonly successful: true;
+  readonly logs: ReadonlyArray<string>;
+  readonly unitsConsumed: number | null;
+}
+
+export interface SwapStatus {
+  readonly state: "not_found" | "processed" | "confirmed" | "finalized" | "failed";
+  readonly error: string | null;
+}
+
+export interface TokenPriceEvidence {
+  readonly mint: string;
+  readonly priceUsd: number;
+  readonly observedAt: number;
+  readonly fallbackUsed: false;
+}
+
+export interface WalletValuationSnapshot {
+  readonly walletBalanceUsd: number;
+  /**
+   * Live SOL price (USD/SOL) from the SAME cached wallet snapshot observation
+   * as walletBalanceUsd (never the config fallback, never the 1h last-known
+   * wallet grace price); null when SOL was not live-priced in that snapshot.
+   */
+  readonly solPriceUsd: number | null;
+}
+
+/** One token-metadata hint derived from a Data API pool row. */
+export interface TokenMetadataHint {
+  readonly mint: string;
+  readonly symbol: string;
+  readonly decimals: number;
+}

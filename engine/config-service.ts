@@ -73,6 +73,8 @@ import {
 } from "./systemone-contract.js";
 import { resolveSystemOneTarget } from "./systemone-service.js";
 import type { AppConfig } from "./config/types.js";
+import { ConfigService } from "./contracts/core.js";
+export { ConfigService } from "./contracts/core.js";
 import type { ConfigLoadHelpers, SystemOneSettings } from "./config/load-helpers.js";
 import { loadCoreRpcSection } from "./config/sections/core-rpc.js";
 import { loadIntegrationsSection } from "./config/sections/integrations.js";
@@ -105,8 +107,6 @@ const ConfigEffectiveEnv = Context.Reference<Readonly<Record<string, string | un
   "prism/ConfigEffectiveEnv",
   { defaultValue: () => process.env },
 );
-
-export class ConfigService extends Context.Service<ConfigService, AppConfig>()("ConfigService") {}
 
 // ─── Migration substrate (prism config migrate) ─────────────────────────────
 // Plain-data exports the CLI migration consumes: every env var this module

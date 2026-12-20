@@ -4,7 +4,7 @@ import { parseEnv } from "node:util";
 import { getPrismConfigDir } from "./paths.js";
 import { isSecretQueryParamName, redactRpcText, rpcUrlContainsSecret } from "./rpc-url.js";
 import { isSecretConfigKey } from "./config/fields.js";
-import type { JsonValue } from "./services.js";
+import type { JsonValue } from "./types.js";
 
 /**
  * TOML tuning layer for configuration.

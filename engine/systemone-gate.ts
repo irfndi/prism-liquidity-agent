@@ -3,7 +3,7 @@ import {
   SYSTEMONE_CONTRACT_VERSION,
   SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
 } from "./systemone-contract.js";
-import type { JsonValue } from "./services.js";
+import type { JsonValue } from "./types.js";
 // ─── System One API traffic gate ──────────────────────────────────────────────
 // All System One provider traffic routes through this choke point: sustained
 // pacing, an escalating breaker (429, 5xx, timeouts, transport errors, and

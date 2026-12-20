@@ -1,5 +1,10 @@
 import { Layer } from "effect";
-import { StrategyService, type StrategyApi } from "./services.js";
+import {
+  StrategyService,
+  type EvolvableThresholds,
+  type OutcomeRecord,
+  type StrategyApi,
+} from "./contracts/strategy-and-risk.js";
 import type {
   BinArray,
   EntryStrategySpec,
@@ -11,6 +16,12 @@ import type {
 } from "./types.js";
 import { hasCompatibleMeasuredStatsSource, hasMeasuredFees, hasMeasuredVolume } from "./types.js";
 import { TA_ATH_BIDASK_PROXIMITY } from "./ta-signals.js";
+
+export type {
+  EvolvableThresholds,
+  LaneOutcomeRecord,
+  OutcomeRecord,
+} from "./contracts/strategy-and-risk.js";
 
 /**
  * Upper bound for the fee/IL ratio. Also the value reported when observed
@@ -590,31 +601,6 @@ export function recommendStrategy(args: {
 
 // ─── Adaptive threshold evolution ────────────────────────────────────────────
 
-export interface EvolvableThresholds {
-  readonly minFeeIlRatio: number;
-  readonly volumeAuthThreshold: number;
-  readonly minBinUtilization: number;
-}
-
-export interface OutcomeRecord {
-  readonly feeIlRatio: number;
-  readonly volumeAuthenticity: number;
-  readonly binUtilization: number;
-  readonly pnlUsd: number;
-  readonly outcomeRecordedAt: number;
-  /**
-   * Provenance known-flags (schema v34): whether the matching signal was
-   * MEASURED at entry. Evolution consumers exclude the row from THAT signal's
-   * lift/quartile when its flag is `false` (modeled/heuristic/unknown values
-   * never train). Absent = direct in-memory construction (tests/pure
-   * callers asserting known values) — DB-sourced rows always carry explicit
-   * booleans, with legacy rows persisted as `false`.
-   */
-  readonly feeIlKnown?: boolean | undefined;
-  readonly volumeAuthKnown?: boolean | undefined;
-  readonly binUtilKnown?: boolean | undefined;
-}
-
 /** Signal legs an outcome can train (excludes pnl/timestamp/known-flags). */
 export type OutcomeSignalKey = keyof Omit<
   OutcomeRecord,
@@ -639,11 +625,6 @@ function knownOutcomesForSignal(
   signalKey: OutcomeSignalKey,
 ): Array<OutcomeRecord> {
   return outcomes.filter((o) => outcomeKnownForSignal(o, signalKey));
-}
-
-/** Outcome with its producing lane (AX-I; null/absent = normal lane). */
-export interface LaneOutcomeRecord extends OutcomeRecord {
-  readonly positionMode?: string | null | undefined;
 }
 
 /**

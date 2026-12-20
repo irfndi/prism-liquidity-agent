@@ -5,9 +5,10 @@
  * negative-control discipline exists to prevent).
  */
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   allowedCycleReason,
   brokenRule,
@@ -203,5 +204,22 @@ describe("cycle allowlist identity (negative controls)", () => {
     // cycle is stale, and the check must FAIL until the entry is deleted.
     expect(staleAllowedKeys([], allowed)).toEqual(["engine/a.ts|engine/b.ts"]);
     expect(staleAllowedKeys([], new Map())).toEqual([]);
+  });
+
+  it("keeps engine/, cli/, and ops/ cycle-free with zero allowlist entries", () => {
+    const root = fileURLToPath(new URL("../", import.meta.url));
+    const tsFiles = (relDir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(path.join(root, relDir), { withFileTypes: true })) {
+        const rel = `${relDir}/${entry.name}`;
+        if (entry.isDirectory()) out.push(...tsFiles(rel));
+        else if (entry.isFile() && /\.(?:ts|tsx|mts)$/.test(entry.name)) {
+          out.push(path.join(root, rel));
+        }
+      }
+      return out;
+    };
+    const files = ["engine", "cli", "ops"].flatMap(tsFiles).sort();
+    expect(findImportCycles(files)).toEqual([]);
   });
 });
