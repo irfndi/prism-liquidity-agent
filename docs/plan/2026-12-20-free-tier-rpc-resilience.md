@@ -209,6 +209,28 @@ All changes keep fail-closed hard safety and EXIT evaluation unchanged.
    - `sticky` remains the default (paid primary behavior unchanged). Auth/quota
      quarantines and legacy 401/402/403 parking are preserved.
 
+6. **Wallet position snapshot cache + Helius `getProgramAccountsV2`**
+   (`engine/adapter/live/program-accounts.ts`,
+   `engine/adapter/live/wallet-and-positions.ts`).
+   - On Helius endpoints, wallet position discovery uses raw
+     `getProgramAccountsV2` (1 credit/page, cursor pagination, optional
+     `withContext`) through the same metered Connection; unsupported-method/
+     params errors fall back to legacy `getProgramAccounts` (10 credits), and
+     non-Helius providers always keep the standard web3 call.
+   - One wallet-wide position head+tail snapshot is shared by
+     `getAllWalletPositions` (reconcile), `getWalletPositionHeads` (external
+     close reconcile), and the ATA-reclaim exclusion read for half the scan
+     interval (capped at 4 minutes, invalidated and generation-guarded on
+     every mutating tx). This collapses 3 `getProgramAccounts` + 2 tail
+     `getMultipleAccounts` calls per cycle to one discovery read + tail batch
+     (~29 credits saved per 32-pool cycle on V2 vs legacy).
+
+7. **ATA-reclaim wallet-account cache** (`wallet-and-positions.ts`).
+   - Empty-ATA rent reclaim no longer pays two `getTokenAccountsByOwner` reads
+     every steady-state cycle: the enumerated account list is cached for 10
+     minutes and cleared on every mutating tx (each selected ATA is still
+     re-checked on-chain before close).
+
 ## 4. Expected effect (from measured demand; verify live via wire meter)
 
 | Source | Before (sample) | After code change (expected) |
