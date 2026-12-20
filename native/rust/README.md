@@ -114,6 +114,13 @@ divergence); Lean kernel calls shell the `prism-kernels`
 CLI via `std::process`; System One uses the reqwest blocking client with rustls and
 returns only a soft regime-stress score.
 
+**Differential recording tooling (evaluated 2026-12-20):** `rust-anything`
+v6.3.0 was evaluated in a temp spike for TS-behavior recording + held-out fuzz
+gating of pure TS→Rust twins (pilot: `engine/ta-exhaustion.ts` indicators —
+464 recorded + 456 held-out cases, gate green; napi crossing was slower for
+small functions). Not wired into CI yet; findings, caveats, and proposed
+pilots: `docs/plan/2026-12-20-rust-anything-evaluation.md`.
+
 ## Lean kernel wiring (real)
 Wired shadows (capacity/decision/risk/sizing/halt/drawdown/band-health/gas/recovery/interval/paper/cooldown/vol-exit/entry-shape/range-width/il-dominance/loss-magnitude) + per-tick Lean wrappers (drift_rejects, clamp_thr, evolve_thr, fee_known, fee_exit_fires, enter_blocked, capital_exit, ta_exhausted, accrual_allowed, exit_order dry-run with real TA vote, loss_magnitude_fires, dust_exit_fires) + startup health-check, PLUS four unit-tested-only twins with no tick call (`ep_lane_admits`, `supertrend_break_above`/`supertrend_atr`, `ep_exit_bypass` — see the bullet below) + loopback status (`AGENT_HTTP_PORT`, 0=disabled; `GET /health` open, `GET /status` static shape, loopback-only std listener, never blocks ticks) in `src/main.rs` shell the `prism-kernels` CLI (compiled from
 `native/lean/Main.lean`; the binary needs no on-disk kernel sources at
