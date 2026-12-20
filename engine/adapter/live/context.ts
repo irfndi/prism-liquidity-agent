@@ -34,6 +34,7 @@ import {
   isAmbiguousSendFailure,
   isAuthOrQuotaError,
   isCircuitBreakerFailure,
+  isCircuitBreakerOpenError,
   isRateLimitError,
   isRpcNetworkError,
   isSendRpcFailoverError,
@@ -1083,25 +1084,38 @@ export function createAdapterRuntimeContext(
       });
     }
 
+    type PrefetchDlmmBatch =
+      | { readonly ok: true; readonly clients: ReadonlyArray<MeteoraDlmmClient> }
+      | { readonly ok: false; readonly skipped: boolean };
+
     function prefetchDlmmChunk(chunk: ReadonlyArray<string>): Effect.Effect<void, never> {
       return Effect.gen(function* () {
         const pubkeys = chunk.map((address) => new PublicKey(address));
-        const clients = yield* rpcCall((conn) => createDlmmMultiple(conn, pubkeys)).pipe(
+        const batch = yield* rpcCall((conn) => createDlmmMultiple(conn, pubkeys)).pipe(
+          Effect.map((clients): PrefetchDlmmBatch => ({ ok: true, clients })),
           Effect.catch((err) => {
+            if (isCircuitBreakerOpenError(err)) {
+              logger.warn("DLMM batch prefetch skipped — RPC circuits open", {
+                pools: chunk.length,
+                error: err instanceof Error ? err.message : String(err),
+              });
+              return Effect.succeed<PrefetchDlmmBatch>({ ok: false, skipped: true });
+            }
             logger.warn("DLMM batch prefetch failed — falling back to single creates", {
               pools: chunk.length,
               error: err instanceof Error ? err.message : String(err),
             });
-            return Effect.succeed(null);
+            return Effect.succeed<PrefetchDlmmBatch>({ ok: false, skipped: false });
           }),
         );
-        if (clients === null) {
+        if (!batch.ok) {
+          if (batch.skipped) return;
           for (let i = 0; i < chunk.length; i += 1) {
             yield* prefetchSingleDlmm(chunk[i]!, pubkeys[i]!);
           }
           return;
         }
-        yield* distributePrefetchedDlmmClients(chunk, pubkeys, clients);
+        yield* distributePrefetchedDlmmClients(chunk, pubkeys, batch.clients);
       });
     }
 

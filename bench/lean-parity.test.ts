@@ -5347,6 +5347,23 @@ describeIf("lean parity wave3/wave4 financial & safety invariants", () => {
         ]),
         forbidden: false,
       },
+      {
+        name: "benign MetadataPointer",
+        bytes: token2022MintBytes([
+          {
+            type: EXTENSION_TYPE_NUMBERS.MetadataPointer,
+            data: zeroExtensionData(EXTENSION_TYPE_NUMBERS.MetadataPointer),
+          },
+        ]),
+        forbidden: false,
+      },
+      {
+        name: "benign TokenMetadata",
+        bytes: token2022MintBytes([
+          { type: EXTENSION_TYPE_NUMBERS.TokenMetadata, data: Buffer.alloc(16) },
+        ]),
+        forbidden: false,
+      },
       { name: "benign empty stream", bytes: token2022MintBytes([]), forbidden: false },
       { name: "benign bare header", bytes: plainMintHeader(), forbidden: false },
     ];

@@ -596,6 +596,34 @@ describe("Token-2022 raw TLV safety gate (all dangerous extensions)", () => {
     ).toBe(false);
   });
 
+  it("accepts benign MetadataPointer + TokenMetadata extensions while rejecting unknown types", () => {
+    expect(
+      screenToken2022Mint({
+        owner,
+        data: token2022MintBytes([
+          {
+            type: EXTENSION_TYPE_NUMBERS.MetadataPointer,
+            data: zeroExtensionData(EXTENSION_TYPE_NUMBERS.MetadataPointer),
+          },
+        ]),
+      }),
+    ).toMatchObject({ decodable: true, safe: true, rejectReasons: [] });
+    expect(
+      screenToken2022Mint({
+        owner,
+        data: token2022MintBytes([
+          { type: EXTENSION_TYPE_NUMBERS.TokenMetadata, data: Buffer.alloc(16) },
+        ]),
+      }),
+    ).toMatchObject({ decodable: true, safe: true, rejectReasons: [] });
+    expect(
+      screenToken2022Mint({
+        owner,
+        data: token2022MintBytes([{ type: 99, data: Buffer.alloc(0) }]),
+      }).safe,
+    ).toBe(false);
+  });
+
   it("adapter getMintAuthorities fails closed when raw Token-2022 decode fails", async () => {
     const mint = Keypair.generate().publicKey;
     vi.spyOn(Connection.prototype, "getMultipleAccountsInfo").mockResolvedValue(

@@ -16,6 +16,7 @@ import {
 import { ConfigService } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
+import { CircuitBreakerOpenError } from "../engine/adapter-retry.js";
 import { program } from "../engine/program.js";
 import {
   clearGeckoCacheForTest,
@@ -226,6 +227,25 @@ describe("BR28 DLMM.createMultiple prefetch", () => {
     );
     expect(singleCreates).toEqual(addresses);
     expect(scale).toBeCloseTo(0.001);
+  });
+
+  it("skips single DLMM.create fallbacks when the batch fails with open RPC circuits", async () => {
+    const addresses = Array.from({ length: 2 }, () => Keypair.generate().publicKey.toBase58());
+    const singleCreates: string[] = [];
+    const createDlmm: DlmmCreate = async (_connection, publicKey) => {
+      singleCreates.push(publicKey.toBase58());
+      return fakeDlmmClient(publicKey);
+    };
+    const createMultiple: DlmmCreateMultiple = async () => {
+      throw new CircuitBreakerOpenError({ message: "All RPC provider circuits are OPEN" });
+    };
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        yield* adapter.prefetchDlmms!(addresses);
+      }).pipe(Effect.provide(buildAdapterPrefetchLayer(createDlmm, createMultiple))),
+    );
+    expect(singleCreates).toEqual([]);
   });
 
   it("serves decimals from immutable metadata after the full-client TTL expires", async () => {
