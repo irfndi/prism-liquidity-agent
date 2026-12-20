@@ -1,0 +1,55 @@
+{
+  "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "outputMint": "So11111111111111111111111111111111111111112",
+  "inAmount": "1000000000",
+  "outAmount": "6660000000",
+  "otherAmountThreshold": "6626700000",
+  "slippageBps": 50,
+  "priceImpactPct": "0.0004",
+  "computeBudgetInstructions": [
+    {
+      "programId": "ComputeBudget111111111111111111111111111111",
+      "accounts": [],
+      "data": "AkANAwA="
+    },
+    {
+      "programId": "ComputeBudget111111111111111111111111111111",
+      "accounts": [],
+      "data": "A1DDAAAAAAAA"
+    }
+  ],
+  "setupInstructions": [],
+  "swapInstruction": {
+    "programId": "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+    "accounts": [
+      {
+        "pubkey": "9C6hybhQ6Aycep9jaUnP6uL9ZYvDjUp1aSkFWPUFJtpj",
+        "isWritable": true,
+        "isSigner": true
+      },
+      {
+        "pubkey": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "isWritable": true,
+        "isSigner": false
+      }
+    ],
+    "data": "AQIDBA=="
+  },
+  "cleanupInstruction": null,
+  "otherInstructions": [],
+  "tipInstruction": null,
+  "addressesByLookupTableAddress": null,
+  "transactionVersion": 0,
+  "computeUnitPrice": "50000",
+  "blockhashWithMetadata": {
+    "blockhash": [
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+      27, 28, 29, 30, 31, 32
+    ],
+    "lastValidBlockHeight": 345678900,
+    "fetchedAt": {
+      "secs_since_epoch": 1787000000,
+      "nanos_since_epoch": 0
+    }
+  }
+}

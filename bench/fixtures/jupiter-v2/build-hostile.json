@@ -1,0 +1,22 @@
+{
+  "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "outputMint": "not-a-pubkey",
+  "inAmount": "1000000000",
+  "outAmount": "0",
+  "otherAmountThreshold": "10",
+  "slippageBps": 50,
+  "computeBudgetInstructions": "not-an-array",
+  "setupInstructions": [],
+  "otherInstructions": [],
+  "swapInstruction": {
+    "programId": "also-not-a-pubkey",
+    "accounts": [
+      {
+        "pubkey": "x",
+        "isWritable": "yes",
+        "isSigner": false
+      }
+    ],
+    "data": "@@@"
+  }
+}

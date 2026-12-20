@@ -1,8 +1,36 @@
 import { Config, Effect } from "effect";
 import type { ConfigLoadHelpers } from "../load-helpers.js";
+import { recordConfigWarning } from "../warnings.js";
+
+const DEFAULT_JUPITER_SWAP_V2_BASE_URL = "https://api.jup.ag/swap/v2";
+const JUPITER_SWAP_V2_MODES = ["off", "shadow"] as const;
+
+/** Validated HTTPS base URL; malformed/non-HTTPS values fall back with a warning. */
+function validatedJupiterV2BaseUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === "") return DEFAULT_JUPITER_SWAP_V2_BASE_URL;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.hostname.length === 0 ||
+      parsed.username.length > 0 ||
+      parsed.password.length > 0 ||
+      parsed.search.length > 0 ||
+      parsed.hash.length > 0
+    ) {
+      recordConfigWarning("JUPITER_SWAP_V2_BASE_URL", raw, DEFAULT_JUPITER_SWAP_V2_BASE_URL);
+      return DEFAULT_JUPITER_SWAP_V2_BASE_URL;
+    }
+    return trimmed.replace(/\/+$/, "");
+  } catch {
+    recordConfigWarning("JUPITER_SWAP_V2_BASE_URL", raw, DEFAULT_JUPITER_SWAP_V2_BASE_URL);
+    return DEFAULT_JUPITER_SWAP_V2_BASE_URL;
+  }
+}
 
 export function loadIntegrationsSection(helpers: ConfigLoadHelpers, paperTrading: boolean) {
-  const { validatedNumber, validatedBoolean, loadSystemOneSettings } = helpers;
+  const { validatedNumber, validatedBoolean, validatedEnum, loadSystemOneSettings } = helpers;
   return Effect.gen(function* () {
     const freezeSmartScreening = yield* validatedBoolean("FREEZE_SMART_SCREENING", false);
     const ilProtectionEnabled = yield* validatedBoolean("IL_PROTECTION_ENABLED", true);
@@ -15,6 +43,22 @@ export function loadIntegrationsSection(helpers: ConfigLoadHelpers, paperTrading
       "JUPITER_TOKEN_RISK_CACHE_TTL_MIN",
       1,
       30,
+    );
+
+    // Jupiter Swap V2 groundwork (disabled by default; shadow is observational only).
+    const jupiterSwapV2Mode = yield* validatedEnum(
+      "JUPITER_SWAP_V2_MODE",
+      JUPITER_SWAP_V2_MODES,
+      "off",
+    );
+    const jupiterSwapV2BaseUrlRaw = yield* Config.String("JUPITER_SWAP_V2_BASE_URL").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const jupiterSwapV2BaseUrl = validatedJupiterV2BaseUrl(jupiterSwapV2BaseUrlRaw);
+    const jupiterSwapV2MaxPriorityFeeLamports = yield* validatedNumber(
+      "JUPITER_SWAP_V2_MAX_PRIORITY_FEE_LAMPORTS",
+      0,
+      500_000,
     );
 
     const goPlusApiKey = yield* Config.String("GOPLUS_API_KEY").pipe(
@@ -99,6 +143,9 @@ export function loadIntegrationsSection(helpers: ConfigLoadHelpers, paperTrading
         dustExitUsd,
         jupiterTokenRiskEnabled,
         jupiterTokenRiskCacheTtlMin,
+        jupiterSwapV2Mode,
+        jupiterSwapV2BaseUrl,
+        jupiterSwapV2MaxPriorityFeeLamports,
         goPlusApiKey,
         goPlusApiSecret,
         goPlusTokenRiskEnabled,

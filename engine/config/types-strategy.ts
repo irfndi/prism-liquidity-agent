@@ -1,8 +1,24 @@
 import type { AgentProposalMode, EntryStrategyType } from "../types.js";
 import type { EntrySizingMode, FeeDestination } from "./parse.js";
 
+/** Jupiter Swap API V2 mode: off (default) or observational shadow A/B only. */
+export type JupiterSwapV2Mode = "off" | "shadow";
+
 /** Strategy, sizing, lifecycle, and analytics-gate configuration fields. */
 export interface AppConfigStrategy {
+  // ─── Jupiter Swap V2 groundwork (Issue #498 §2) ────────────────────────────
+  /** `off` (default) | `shadow` (observational `/order` A/B + local verify,
+   *  never signs/submits; live V2 execution is NOT enabled in this groundwork).
+   *  Optional so standalone fixtures keep compiling; unknown values fall back
+   *  to `off`. */
+  readonly jupiterSwapV2Mode?: JupiterSwapV2Mode | undefined;
+  /** HTTPS base URL for Swap V2 (`/order`, `/build`, `/execute`). Default
+   *  `https://api.jup.ag/swap/v2`; non-HTTPS/malformed values fall back. */
+  readonly jupiterSwapV2BaseUrl?: string | undefined;
+  /** Hard total priority-fee cap in lamports for locally verified V2
+   *  transactions (default 500000 = 0.0005 SOL). */
+  readonly jupiterSwapV2MaxPriorityFeeLamports?: number | undefined;
+
   // ─── F1: Gas-aware rebalancing ──────────────────────────────────────────────
   /** Estimated SOL cost of a single rebalance tx (entry + close). */
   readonly rebalanceGasCostSol: number;

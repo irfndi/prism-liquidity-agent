@@ -333,7 +333,6 @@
     "engine/support-range.ts::SUPPORT_RANGE_EXTENDED_LOWER_PCT",
     "engine/support-range.ts::SUPPORT_RANGE_MIN_SIDE_BINS",
     "engine/support-range.ts::supportRangeWidthOk",
-    "engine/swap-tx-verify.ts::ALLOWED_SWAP_PROGRAM_IDS",
     "engine/systemone-contract.ts::aggregateRegimeStress",
     "engine/systemone-contract.ts::annotateSystemOneProposalSanity",
     "engine/systemone-contract.ts::buildSystemOnePoolStatePayload",
