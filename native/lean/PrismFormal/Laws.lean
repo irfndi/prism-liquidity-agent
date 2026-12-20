@@ -2764,12 +2764,25 @@ theorem token2022_unknown_extension_rejects :
       kind ≠ t22_transfer_fee_config → kind ≠ t22_default_account_state →
         kind ≠ t22_non_transferable → kind ≠ t22_permanent_delegate →
           kind ≠ t22_transfer_hook → kind ≠ t22_pausable_config →
-            (kind, flag) ∈ entries → token2022_tlv_rejects entries allow = true := by
-  intro entries allow flag kind h1 h2 h3 h4 h5 h6 hmem
+            kind ≠ t22_metadata_pointer → kind ≠ t22_token_metadata →
+              (kind, flag) ∈ entries → token2022_tlv_rejects entries allow = true := by
+  intro entries allow flag kind h1 h2 h3 h4 h5 h6 h7 h8 hmem
   refine token2022_tlv_rejects_of_mem entries allow kind flag hmem ?_
   unfold token2022_entry_rejects
   rw [ite_eq_right h4, ite_eq_right h3, ite_eq_right h5, ite_eq_right h2,
-    ite_eq_right h6, ite_eq_right h1]
+    ite_eq_right h6, ite_eq_right h1, ite_eq_right h7, ite_eq_right h8]
+
+/-- Benign MetadataPointer metadata extensions are always admitted. -/
+theorem token2022_metadata_pointer_accepts :
+    ∀ (flag allow : Bool), token2022_entry_rejects t22_metadata_pointer flag allow = false := by
+  intro flag allow
+  cases flag <;> cases allow <;> decide
+
+/-- Benign TokenMetadata metadata extensions are always admitted. -/
+theorem token2022_token_metadata_accepts :
+    ∀ (flag allow : Bool), token2022_entry_rejects t22_token_metadata flag allow = false := by
+  intro flag allow
+  cases flag <;> cases allow <;> decide
 
 /-- The operator fee opt-in exempts only the TransferFeeConfig payload. -/
 theorem token2022_fee_opt_in_exempts_fee_config :

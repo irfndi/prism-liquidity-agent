@@ -14,6 +14,7 @@ import { ConfigService } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
 import { BIN_ARRAY_BINS_OFFSET, BIN_SLOT_SIZE } from "../engine/bin-layout.js";
+import { CircuitBreakerOpenError } from "../engine/adapter-retry.js";
 import {
   setWireMeterEnabled,
   settleWireMeterResponses,
@@ -627,6 +628,33 @@ describe("BR19/21 batched active-bin prefetch and cached bin prices", () => {
       );
     } finally {
       rpc.restore();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("prefetchActiveSlices skips per-pool fallbacks when RPC circuits are open", async () => {
+    const pools = Array.from({ length: 3 }, () => Keypair.generate().publicKey.toBase58());
+    const batchSpy = vi
+      .spyOn(Connection.prototype, "getMultipleAccountsInfo")
+      .mockRejectedValue(
+        new CircuitBreakerOpenError({ message: "All RPC provider circuits are OPEN" }),
+      );
+    const singleSpy = vi.spyOn(Connection.prototype, "getAccountInfo");
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            yield* adapter.prefetchActiveSlices!(pools);
+          }),
+          makeBrAdapterLayer(),
+        ),
+      );
+      expect(batchSpy).toHaveBeenCalledTimes(1);
+      expect(singleSpy).not.toHaveBeenCalled();
+    } finally {
+      batchSpy.mockRestore();
+      singleSpy.mockRestore();
       vi.restoreAllMocks();
     }
   });

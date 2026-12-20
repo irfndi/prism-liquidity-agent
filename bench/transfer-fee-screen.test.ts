@@ -481,7 +481,7 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
       EXTENSION_TYPE_NUMBERS.MintCloseAuthority,
       mintCloseAuthorityData(PublicKey.default),
     ],
-    ["TokenMetadata-variable", EXTENSION_TYPE_NUMBERS.TokenMetadata, Buffer.alloc(16)],
+    ["unknown type 99", 99, Buffer.alloc(0)],
   ] as const)("rejects unsupported extension %s fail-closed", (_name, type, data) => {
     const result = screenToken2022Mint({
       owner: TOKEN_2022_PROGRAM_ID,
@@ -489,6 +489,60 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
     });
     expect(result.safe).toBe(false);
     expect(result.rejectReasons.join(" ").toLowerCase()).toContain("unsupported");
+  });
+
+  it("accepts benign MetadataPointer and TokenMetadata extensions", () => {
+    const metadataPointer = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: token2022MintBytes([
+        {
+          type: EXTENSION_TYPE_NUMBERS.MetadataPointer,
+          data: zeroExtensionData(EXTENSION_TYPE_NUMBERS.MetadataPointer),
+        },
+      ]),
+    });
+    expect(metadataPointer.decodable).toBe(true);
+    expect(metadataPointer.safe).toBe(true);
+    expect(metadataPointer.rejectReasons).toEqual([]);
+    expect(metadataPointer.extensions).toContain("MetadataPointer");
+
+    const tokenMetadata = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: token2022MintBytes([
+        { type: EXTENSION_TYPE_NUMBERS.TokenMetadata, data: Buffer.alloc(16) },
+      ]),
+    });
+    expect(tokenMetadata.decodable).toBe(true);
+    expect(tokenMetadata.safe).toBe(true);
+    expect(tokenMetadata.rejectReasons).toEqual([]);
+    expect(tokenMetadata.extensions).toContain("TokenMetadata");
+  });
+
+  it("keeps malformed metadata TLV entries and dangerous siblings fail-closed", () => {
+    // Truncated MetadataPointer data must still fail TLV length validation.
+    const malformedPointer = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: token2022MintBytes([
+        { type: EXTENSION_TYPE_NUMBERS.MetadataPointer, data: Buffer.alloc(4) },
+      ]),
+    });
+    expect(malformedPointer.safe).toBe(false);
+
+    // A benign metadata extension must not exempt a dangerous sibling.
+    const delegateWithMetadata = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: token2022MintBytes([
+        { type: EXTENSION_TYPE_NUMBERS.MetadataPointer, data: Buffer.alloc(64) },
+        {
+          type: EXTENSION_TYPE_NUMBERS.PermanentDelegate,
+          data: permanentDelegateData(PublicKey.default),
+        },
+      ]),
+    });
+    expect(delegateWithMetadata.safe).toBe(false);
+    expect(delegateWithMetadata.rejectReasons.join(" ").toLowerCase()).toContain(
+      "permanent delegate",
+    );
   });
 
   it("fails closed on Token-2022 decode failure (short/truncated/unknown type)", () => {
