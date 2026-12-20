@@ -192,6 +192,10 @@ export interface LiveProgramRuntime {
   lastKnownPoolStates: Map<string, PoolState>;
   staleReadThresholds: StalePositionReadThresholds;
   activeSafetyPause: import("../types.js").SafetyPauseRecord | null;
+  /** True while an armed settlement_overdue pause lives only in memory
+   * because its saveSafetyPause write failed (issue #598); the settlement
+   * phase retries the write instead of letting a DB re-read clear it. */
+  settlementPauseWritePending: boolean;
   consecutiveCoreDataFailures: number;
   consecutiveExecutionFailures: number;
   executionFailuresThisCycle: number;
