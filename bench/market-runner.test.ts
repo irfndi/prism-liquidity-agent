@@ -2,7 +2,6 @@
  * the lowest-APR rotation exit. */
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_ROTATION_ARM_TTL_MS,
   DEFAULT_RUNNER_MIN_DRIFT_BINS,
   consecutiveAboveFloorObservations,
   isMarketRunnerAprQualified,
@@ -18,6 +17,7 @@ import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
 
 const RUNNER = "runnerPool11111111111111111111111111111111111111";
 const FLAT = "flatPool22222222222222222222222222222222222222222";
+const DEFAULT_ROTATION_ARM_TTL_MS = 1_800_000;
 const pools = new Set([RUNNER, FLAT]);
 
 function classify(overrides: Partial<Parameters<typeof isMarketRunnerPool>[0]> = {}) {

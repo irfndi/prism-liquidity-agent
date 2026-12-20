@@ -15,7 +15,7 @@ import { runnerNetAprPct } from "./fee-capture.js";
 
 export const DEFAULT_RUNNER_MIN_FEE_APR = 500;
 export const DEFAULT_ROTATION_APR_MULT = 5;
-export const DEFAULT_ROTATION_ARM_TTL_MS = 1_800_000;
+const DEFAULT_ROTATION_ARM_TTL_MS = 1_800_000;
 export const MAX_RUNNER_CONFIRM_CYCLES = 4;
 /** Default runner drift floor: matches the normal-lane drift-gate default
  *  (MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS = -8). A runner below this floor is a
