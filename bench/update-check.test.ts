@@ -8,6 +8,7 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { checkForAutoUpdate } from "../engine/update-check.js";
 import {
+  persistVersionPolicyForceHalt,
   versionPolicyCache,
   versionPolicyCachedAt,
   versionPolicyForceHalt,
@@ -273,6 +274,95 @@ describe("checkForAutoUpdate", () => {
           source: "version-policy",
           requiredVersion: "999.0.0",
         });
+      }).pipe(Effect.provide(layer)),
+    );
+  });
+
+  it("clears a disabled force-update halt before the interval early return while preserving remote cache", async () => {
+    const now = Date.now();
+    const raw = JSON.stringify({
+      schemaVersion: 1,
+      channel: "stable",
+      minSupported: "999.0.0",
+      recommended: "999.0.0",
+      graceDays: 0,
+      publishedAt: new Date(now - 86_400_000).toISOString(),
+    });
+    const layer = buildLayer({
+      forceUpdateEnabled: false,
+      updateCheckIntervalMs: 86_400_000,
+      versionPolicyEnabled: true,
+      versionPolicyUrl: "https://policy.example/version-policy.json",
+    });
+    await runAsync(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.setMetadata("lastUpdateCheckAt", String(now));
+        yield* db.setMetadata("versionPolicyCache", raw);
+        yield* persistVersionPolicyForceHalt(db, {
+          active: true,
+          source: "force-update",
+          requiredVersion: "9.0.0",
+          reason: "old force halt",
+          recordedAtMs: now,
+        });
+        yield* checkForAutoUpdate(yield* ConfigService, db);
+        expect(exitSpy).not.toHaveBeenCalled();
+        expect(yield* versionPolicyForceHalt(db)).toBeNull();
+        expect(yield* versionPolicyCache(db)).toBe(raw);
+      }).pipe(Effect.provide(layer)),
+    );
+  });
+
+  it("clears a disabled force-update halt on the disabled-update early return", async () => {
+    const now = Date.now();
+    const layer = buildLayer({
+      forceUpdateEnabled: false,
+      updateCheckIntervalMs: 0,
+      versionPolicyEnabled: false,
+    });
+    await runAsync(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* persistVersionPolicyForceHalt(db, {
+          active: true,
+          source: "force-update",
+          requiredVersion: "9.0.0",
+          reason: "old force halt",
+          recordedAtMs: now,
+        });
+        yield* checkForAutoUpdate(yield* ConfigService, db);
+        expect(exitSpy).not.toHaveBeenCalled();
+        expect(yield* versionPolicyForceHalt(db)).toBeNull();
+      }).pipe(Effect.provide(layer)),
+    );
+  });
+
+  it("clears a disabled force-update halt before a failed release lookup", async () => {
+    const now = Date.now();
+    globalThis.fetch = asFetch(
+      vi.fn(async () => {
+        throw new Error("network down");
+      }),
+    );
+    const layer = buildLayer({
+      forceUpdateEnabled: false,
+      updateCheckIntervalMs: 0,
+      versionPolicyEnabled: false,
+    });
+    await runAsync(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* persistVersionPolicyForceHalt(db, {
+          active: true,
+          source: "force-update",
+          requiredVersion: "9.0.0",
+          reason: "old force halt",
+          recordedAtMs: now,
+        });
+        yield* checkForAutoUpdate(yield* ConfigService, db);
+        expect(exitSpy).not.toHaveBeenCalled();
+        expect(yield* versionPolicyForceHalt(db)).toBeNull();
       }).pipe(Effect.provide(layer)),
     );
   });

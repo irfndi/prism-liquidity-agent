@@ -19,7 +19,6 @@ import {
   versionPolicyFirstObservedAt,
   versionPolicyForceHalt,
   type VersionPolicyEvaluation,
-  type VersionPolicyForceHaltRecord,
 } from "./version-policy.js";
 import { readFileSync } from "fs";
 import { join } from "path";
@@ -182,6 +181,7 @@ function applyFetchedVersionPolicy(
       cacheMaxAgeMs: config.versionPolicyCacheMaxAgeMs ?? DEFAULT_VERSION_POLICY_CACHE_MAX_AGE_MS,
       requireSignature: config.versionPolicyRequireSignature !== false,
       publicKeyPem,
+      forceUpdateEnabled: config.forceUpdateEnabled,
     };
     const candidate = evaluateVersionPolicy({ ...evaluationContext, forceHalt: null });
     if (candidate.policy === null) {
@@ -200,7 +200,7 @@ function applyFetchedVersionPolicy(
       ...evaluationContext,
       forceHalt: existingForceHalt,
     });
-    yield* recordRefreshedVersionPolicyState(db, finalEvaluation, existingForceHalt, nowMs);
+    yield* recordRefreshedVersionPolicyState(db, candidate, nowMs);
     return finalEvaluation;
   });
 }
@@ -225,22 +225,17 @@ function logVersionPolicyFetchFallback(
 function recordRefreshedVersionPolicyState(
   db: DbApi,
   evaluation: VersionPolicyEvaluation,
-  existingForceHalt: VersionPolicyForceHaltRecord | null,
   nowMs: number,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     if (evaluation.status === "halted" && evaluation.policy !== null) {
-      const keepLegacyForceUpdate =
-        existingForceHalt?.active === true && existingForceHalt.source === "force-update";
-      if (!keepLegacyForceUpdate) {
-        yield* persistVersionPolicyForceHalt(db, {
-          active: true,
-          source: "version-policy",
-          requiredVersion: evaluation.policy.minSupported,
-          reason: evaluation.reason ?? "version policy requires a newer version",
-          recordedAtMs: nowMs,
-        });
-      }
+      yield* persistVersionPolicyForceHalt(db, {
+        active: true,
+        source: "version-policy",
+        requiredVersion: evaluation.policy.minSupported,
+        reason: evaluation.reason ?? "version policy requires a newer version",
+        recordedAtMs: nowMs,
+      });
       logVersionPolicyEnterHalt(evaluation);
       return;
     }
@@ -305,6 +300,13 @@ export function checkForAutoUpdate(config: AppConfig, db: DbApi): Effect.Effect<
   return Effect.gen(function* () {
     const now = Date.now();
 
+    // Restarting with FORCE_UPDATE_ENABLED=false must clear any legacy
+    // force-update halt BEFORE every early return (interval, disabled update
+    // checks, network failure), while preserving the remote policy cache.
+    if (config.forceUpdateEnabled === false) {
+      yield* clearVersionPolicyForceHaltIfSource(db, "force-update");
+    }
+
     const lastCheckRaw = yield* db.getMetadata("lastUpdateCheckAt");
     const lastCheckAt = lastCheckRaw ? Number(lastCheckRaw) : 0;
     if (now - lastCheckAt < config.updateCheckIntervalMs) {
@@ -358,8 +360,6 @@ export function checkForAutoUpdate(config: AppConfig, db: DbApi): Effect.Effect<
         release.version,
         now,
       );
-    } else {
-      yield* clearVersionPolicyForceHaltIfSource(db, "force-update");
     }
 
     yield* db.setMetadata("lastUpdateCheckAt", String(now));

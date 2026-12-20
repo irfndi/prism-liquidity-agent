@@ -23,8 +23,9 @@
  * Offline nodes that first observe an already-old policy still receive the
  * full configured `graceDays` from their first observation (the persisted
  * `versionPolicyFirstObservedAt` clock), while nodes that observed it at
- * publication use `publishedAt`. After the deadline `status` becomes
- * `"halted"` and `blocksEnter` is true.
+ * publication use `publishedAt`. A missing/unreadable observation clock or an
+ * unrepresentable deadline fails open (never shortens/skips grace). After the
+ * deadline `status` becomes `"halted"` and `blocksEnter` is true.
  */
 
 import { createPublicKey, verify } from "node:crypto";
@@ -37,6 +38,7 @@ import { getCurrentVersion } from "./version.js";
 const log = createLogger("version-policy");
 
 const MS_PER_DAY = 86_400_000;
+const MAX_DATE_MS = 8.64e15;
 const VERSION_POLICY_FETCH_TIMEOUT_MS = 10_000;
 const VERSION_POLICY_DEFAULT_CACHE_MAX_AGE_MS = 259_200_000;
 
@@ -53,8 +55,19 @@ const VERSION_POLICY_METADATA_KEYS = {
   signature: "versionPolicySignature",
   cachedAt: "versionPolicyCachedAt",
   firstObservedAt: "versionPolicyFirstObservedAt",
-  forceHalt: "versionPolicyForceHalt",
+  // Legacy single-record key, read-only for compatibility with older builds.
+  forceHaltLegacy: "versionPolicyForceHalt",
+  // Per-source keys: clearing one source can never clobber the other across
+  // concurrent processes.
+  forceHaltForceUpdate: "versionPolicyForceHalt:force-update",
+  forceHaltRemote: "versionPolicyForceHalt:remote",
 } as const;
+
+function forceHaltKeyForSource(source: VersionPolicyForceHaltRecord["source"]): string {
+  return source === "force-update"
+    ? VERSION_POLICY_METADATA_KEYS.forceHaltForceUpdate
+    : VERSION_POLICY_METADATA_KEYS.forceHaltRemote;
+}
 
 const VersionPolicyJsonSchema = Schema.fromJsonString(
   Schema.Struct({
@@ -109,6 +122,12 @@ export interface VersionPolicyForceHaltRecord {
 export interface VersionPolicyDatabase {
   readonly getMetadata: (key: string) => Effect.Effect<string | null, Error>;
   readonly setMetadata: (key: string, value: string) => Effect.Effect<void, Error>;
+  /** Optional single-transaction batch writer (DbApi provides it). */
+  readonly setMetadataBatch?:
+    | ((
+        entries: ReadonlyArray<{ readonly key: string; readonly value: string }>,
+      ) => Effect.Effect<void, Error>)
+    | undefined;
 }
 
 export interface VersionPolicyConfigLike {
@@ -117,6 +136,7 @@ export interface VersionPolicyConfigLike {
   readonly versionPolicyCacheMaxAgeMs?: number | undefined;
   readonly versionPolicyOverride?: boolean | undefined;
   readonly versionPolicyRequireSignature?: boolean | undefined;
+  readonly forceUpdateEnabled?: boolean | undefined;
   readonly updateGithubRepo: string;
 }
 
@@ -133,6 +153,8 @@ export interface EvaluateVersionPolicyInput {
   readonly requireSignature: boolean;
   readonly publicKeyPem: string;
   readonly forceHalt?: VersionPolicyForceHaltRecord | null | undefined;
+  /** Legacy force-update halt is ignored when explicitly disabled. */
+  readonly forceUpdateEnabled?: boolean | undefined;
 }
 
 export interface FetchedVersionPolicy {
@@ -164,6 +186,22 @@ function disabledEvaluation(reason: string): VersionPolicyEvaluation {
   };
 }
 
+const ISO_DATE_PREFIX = /^([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:T|$)/;
+
+/** Reject impossible calendar dates (`2026-02-30` normalizes to March 2). */
+function isValidPublishedAt(raw: string): boolean {
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return false;
+  const match = ISO_DATE_PREFIX.exec(raw.trim());
+  if (match === null) return false;
+  const parsed = new Date(ms);
+  return (
+    parsed.getUTCFullYear() === Number(match[1]) &&
+    parsed.getUTCMonth() + 1 === Number(match[2]) &&
+    parsed.getUTCDate() === Number(match[3])
+  );
+}
+
 function parseVersionPolicyDocument(raw: string): VersionPolicyDocument | null {
   try {
     const decoded = Schema.decodeUnknownSync(VersionPolicyJsonSchema)(raw);
@@ -171,7 +209,7 @@ function parseVersionPolicyDocument(raw: string): VersionPolicyDocument | null {
     if (!Number.isInteger(decoded.graceDays) || decoded.graceDays < 0 || decoded.graceDays > 365) {
       return null;
     }
-    if (!Number.isFinite(Date.parse(decoded.publishedAt))) return null;
+    if (!isValidPublishedAt(decoded.publishedAt)) return null;
     return {
       schemaVersion: 1,
       channel: decoded.channel,
@@ -221,6 +259,7 @@ function safeCompareVersions(a: string, b: string): number | null {
 function forceUpdateHaltEvaluation(
   input: EvaluateVersionPolicyInput,
 ): VersionPolicyEvaluation | null {
+  if (input.forceUpdateEnabled === false) return null;
   const halt = input.forceHalt;
   if (halt?.active !== true || halt.source !== "force-update") return null;
   const cmp = safeCompareVersions(input.currentVersion, halt.requiredVersion);
@@ -281,21 +320,43 @@ function resolveTrustedPolicy(input: EvaluateVersionPolicyInput): TrustedPolicy 
   return { ok: true, policy };
 }
 
-function graceDeadlineMs(policy: VersionPolicyDocument, firstObservedAtMs: number | null): number {
+function validObservationClockMs(firstObservedAtMs: number | null): number | null {
+  if (
+    firstObservedAtMs === null ||
+    !Number.isFinite(firstObservedAtMs) ||
+    firstObservedAtMs <= 0 ||
+    Math.abs(firstObservedAtMs) > MAX_DATE_MS
+  ) {
+    return null;
+  }
+  return firstObservedAtMs;
+}
+
+function isRepresentableDateMs(ms: number): boolean {
+  return (
+    Number.isFinite(ms) && Math.abs(ms) <= MAX_DATE_MS && !Number.isNaN(new Date(ms).getTime())
+  );
+}
+
+function graceDeadlineMs(policy: VersionPolicyDocument, observedMs: number): number | null {
   const publishedAtMs = Date.parse(policy.publishedAt);
-  const observed =
-    firstObservedAtMs !== null && Number.isFinite(firstObservedAtMs) && firstObservedAtMs > 0
-      ? firstObservedAtMs
-      : null;
-  const anchorMs = observed !== null ? Math.max(publishedAtMs, observed) : publishedAtMs;
-  return anchorMs + policy.graceDays * MS_PER_DAY;
+  const anchorMs = Math.max(publishedAtMs, observedMs);
+  const deadlineMs = anchorMs + policy.graceDays * MS_PER_DAY;
+  return isRepresentableDateMs(deadlineMs) ? deadlineMs : null;
 }
 
 function evaluateGracePhase(
   input: EvaluateVersionPolicyInput,
   policy: VersionPolicyDocument,
 ): VersionPolicyEvaluation {
-  const graceEndsAtMs = graceDeadlineMs(policy, input.firstObservedAtMs);
+  const observedMs = validObservationClockMs(input.firstObservedAtMs);
+  if (observedMs === null) {
+    return disabledEvaluation("version policy observation clock unavailable");
+  }
+  const graceEndsAtMs = graceDeadlineMs(policy, observedMs);
+  if (graceEndsAtMs === null) {
+    return disabledEvaluation("version policy grace deadline out of range");
+  }
   const inGrace = input.nowMs < graceEndsAtMs;
   const deadlineIso = new Date(graceEndsAtMs).toISOString();
   const phase = inGrace ? "grace active until" : "grace ended at";
@@ -313,12 +374,12 @@ function evaluateGracePhase(
  * every unavailable/unverifiable/stale input returns `blocksEnter: false`.
  */
 export function evaluateVersionPolicy(input: EvaluateVersionPolicyInput): VersionPolicyEvaluation {
-  if (!input.enabled) return disabledEvaluation("version policy disabled");
   if (input.override) {
     return disabledEvaluation("VERSION_POLICY_OVERRIDE=true (air-gapped operator override)");
   }
   const forceHalt = forceUpdateHaltEvaluation(input);
   if (forceHalt !== null) return forceHalt;
+  if (!input.enabled) return disabledEvaluation("version policy disabled");
   const trusted = resolveTrustedPolicy(input);
   if (!trusted.ok) return trusted.evaluation;
   const policy = trusted.policy;
@@ -398,13 +459,28 @@ function parseForceHaltRecord(raw: string | null): VersionPolicyForceHaltRecord 
   }
 }
 
-/** Persisted enter-only halt metadata record, or null. */
+function readForceHaltForSource(
+  db: VersionPolicyDatabase,
+  source: VersionPolicyForceHaltRecord["source"],
+): Effect.Effect<VersionPolicyForceHaltRecord | null, never> {
+  return Effect.gen(function* () {
+    const dedicatedRaw = yield* readMetadata(db, forceHaltKeyForSource(source));
+    if (dedicatedRaw !== null) return parseForceHaltRecord(dedicatedRaw);
+    const legacyRaw = yield* readMetadata(db, VERSION_POLICY_METADATA_KEYS.forceHaltLegacy);
+    const legacy = parseForceHaltRecord(legacyRaw);
+    return legacy !== null && legacy.source === source ? legacy : null;
+  });
+}
+
+/** Active persisted enter-only halt record, or null (legacy + per-source keys). */
 export function versionPolicyForceHalt(
   db: VersionPolicyDatabase,
 ): Effect.Effect<VersionPolicyForceHaltRecord | null, never> {
-  return readMetadata(db, VERSION_POLICY_METADATA_KEYS.forceHalt).pipe(
-    Effect.map(parseForceHaltRecord),
-  );
+  return Effect.gen(function* () {
+    const forceUpdate = yield* readForceHaltForSource(db, "force-update");
+    if (forceUpdate !== null) return forceUpdate;
+    return yield* readForceHaltForSource(db, "version-policy");
+  });
 }
 
 function readVersionPolicySignature(
@@ -413,7 +489,12 @@ function readVersionPolicySignature(
   return readMetadata(db, VERSION_POLICY_METADATA_KEYS.signature);
 }
 
-/** Persist a verified policy payload + signature/timestamps. Never fails. */
+/**
+ * Persist a verified policy payload + signature/timestamps in ONE atomic
+ * batch (when the DB exposes `setMetadataBatch`) so a crash/interleaving can
+ * never leave a new payload paired with a stale observation clock. Falls back
+ * to sequential writes only for minimal test DBs without a batch writer.
+ */
 export function persistVersionPolicyCache(
   db: VersionPolicyDatabase,
   input: {
@@ -423,48 +504,43 @@ export function persistVersionPolicyCache(
     readonly firstObservedAtMs: number;
   },
 ): Effect.Effect<void, never> {
+  const entries: ReadonlyArray<{ readonly key: string; readonly value: string }> = [
+    { key: VERSION_POLICY_METADATA_KEYS.cache, value: input.raw },
+    { key: VERSION_POLICY_METADATA_KEYS.signature, value: input.signature ?? "" },
+    { key: VERSION_POLICY_METADATA_KEYS.cachedAt, value: String(input.fetchedAtMs) },
+    { key: VERSION_POLICY_METADATA_KEYS.firstObservedAt, value: String(input.firstObservedAtMs) },
+  ];
+  if (db.setMetadataBatch !== undefined) {
+    return db.setMetadataBatch(entries).pipe(Effect.catch(() => Effect.void));
+  }
   return Effect.gen(function* () {
-    yield* db
-      .setMetadata(VERSION_POLICY_METADATA_KEYS.cache, input.raw)
-      .pipe(Effect.catch(() => Effect.void));
-    yield* db
-      .setMetadata(VERSION_POLICY_METADATA_KEYS.signature, input.signature ?? "")
-      .pipe(Effect.catch(() => Effect.void));
-    yield* db
-      .setMetadata(VERSION_POLICY_METADATA_KEYS.cachedAt, String(input.fetchedAtMs))
-      .pipe(Effect.catch(() => Effect.void));
-    yield* db
-      .setMetadata(VERSION_POLICY_METADATA_KEYS.firstObservedAt, String(input.firstObservedAtMs))
-      .pipe(Effect.catch(() => Effect.void));
+    for (const entry of entries) {
+      yield* db.setMetadata(entry.key, entry.value).pipe(Effect.catch(() => Effect.void));
+    }
   });
 }
 
-/** Persist the enter-only halt record (source force-update or version-policy). */
+/** Persist the enter-only halt record under its per-source metadata key. */
 export function persistVersionPolicyForceHalt(
   db: VersionPolicyDatabase,
   record: VersionPolicyForceHaltRecord,
 ): Effect.Effect<void, never> {
   return db
-    .setMetadata(VERSION_POLICY_METADATA_KEYS.forceHalt, JSON.stringify(record))
+    .setMetadata(forceHaltKeyForSource(record.source), JSON.stringify(record))
     .pipe(Effect.catch(() => Effect.void));
 }
 
 /**
- * Clear the persisted halt record only when it belongs to `source`, so a
- * version-policy refresh never clears a legacy force-update halt (and vice
- * versa); unrelated operator state is preserved.
+ * Clear only this source's dedicated halt key. The other source's key is
+ * untouched (cross-process interleaving can never erase the other source's
+ * write); writing an empty dedicated value also masks any legacy single-key
+ * record without a read-modify-write race.
  */
 export function clearVersionPolicyForceHaltIfSource(
   db: VersionPolicyDatabase,
   source: VersionPolicyForceHaltRecord["source"],
 ): Effect.Effect<void, never> {
-  return Effect.gen(function* () {
-    const existing = yield* versionPolicyForceHalt(db);
-    if (existing === null || existing.source !== source) return;
-    yield* db
-      .setMetadata(VERSION_POLICY_METADATA_KEYS.forceHalt, "")
-      .pipe(Effect.catch(() => Effect.void));
-  });
+  return db.setMetadata(forceHaltKeyForSource(source), "").pipe(Effect.catch(() => Effect.void));
 }
 
 /**
@@ -501,6 +577,7 @@ export function resolveStoredVersionPolicy(
       requireSignature: config.versionPolicyRequireSignature !== false,
       publicKeyPem,
       forceHalt,
+      forceUpdateEnabled: config.forceUpdateEnabled,
     });
   });
 }

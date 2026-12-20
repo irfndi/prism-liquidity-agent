@@ -5432,7 +5432,7 @@ describeIf("lean parity version policy #499 (enter-only halt)", () => {
       raw: state.valid ? policyFor(state.inGrace) : "{not-valid-json",
       signature: null,
       cachedAtMs: state.fresh ? NOW : NOW - 300_000_000,
-      firstObservedAtMs: null,
+      firstObservedAtMs: NOW,
       cacheMaxAgeMs: 259_200_000,
       requireSignature: !state.verified,
       publicKeyPem: "",

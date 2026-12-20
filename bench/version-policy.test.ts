@@ -12,8 +12,11 @@ import { DbService, AuditService, type DbApi } from "../engine/services.js";
 import { program } from "../engine/program.js";
 import {
   VERSION_POLICY_PUBKEY_PEM,
+  clearVersionPolicyForceHaltIfSource,
   evaluateVersionPolicy,
   fetchVersionPolicy,
+  persistVersionPolicyCache,
+  persistVersionPolicyForceHalt,
   resolveStoredVersionPolicy,
   versionPolicyBlocksAction,
   versionPolicyCache,
@@ -21,7 +24,9 @@ import {
   versionPolicyFirstObservedAt,
   versionPolicyForceHalt,
   type EvaluateVersionPolicyInput,
+  type VersionPolicyDatabase,
   type VersionPolicyDocument,
+  type VersionPolicyForceHaltRecord,
 } from "../engine/version-policy.js";
 import { refreshVersionPolicyCache } from "../engine/update-check.js";
 import {
@@ -85,6 +90,7 @@ function baseInput(
     requireSignature: true,
     publicKeyPem,
     forceHalt: null,
+    forceUpdateEnabled: true,
     ...overrides,
   };
 }
@@ -211,6 +217,8 @@ describe("version policy pure evaluation + signature security", () => {
       JSON.stringify({ ...policyDocument(), graceDays: 1.5 }),
       JSON.stringify({ ...policyDocument(), graceDays: 999 }),
       JSON.stringify({ ...policyDocument(), publishedAt: "not-a-date" }),
+      JSON.stringify({ ...policyDocument(), publishedAt: "2026-02-30T00:00:00.000Z" }),
+      JSON.stringify({ ...policyDocument(), publishedAt: "2025-02-29T00:00:00.000Z" }),
       JSON.stringify({ ...policyDocument(), notesUrl: 42 }),
     ];
     for (const raw of invalidDocs) {
@@ -219,6 +227,46 @@ describe("version policy pure evaluation + signature security", () => {
       expect(result.blocksEnter).toBe(false);
       expect(result.policy).toBeNull();
     }
+  });
+
+  it("accepts a valid leap-day publishedAt and rejects an impossible calendar date", () => {
+    const leapRaw = policyJson({ publishedAt: "2024-02-29T00:00:00.000Z" });
+    const leap = evaluateVersionPolicy(
+      baseInput({ raw: leapRaw, signature: signPayload(leapRaw) }),
+    );
+    expect(leap.status).toBe("grace");
+    expect(leap.blocksEnter).toBe(false);
+
+    const impossibleRaw = policyJson({ publishedAt: "2026-02-30T00:00:00.000Z" });
+    const impossible = evaluateVersionPolicy(
+      baseInput({ raw: impossibleRaw, signature: signPayload(impossibleRaw) }),
+    );
+    expect(impossible.status).toBe("disabled");
+    expect(impossible.blocksEnter).toBe(false);
+  });
+
+  it("fails open when the observation clock is missing and when the grace deadline is unrepresentable", () => {
+    const noClock = evaluateVersionPolicy(baseInput({ firstObservedAtMs: null }));
+    expect(noClock.status).toBe("disabled");
+    expect(noClock.blocksEnter).toBe(false);
+    expect(noClock.reason).toContain("observation clock unavailable");
+
+    const zeroClock = evaluateVersionPolicy(baseInput({ firstObservedAtMs: 0 }));
+    expect(zeroClock.status).toBe("disabled");
+    expect(zeroClock.blocksEnter).toBe(false);
+
+    const maxDateIso = new Date(8.64e15).toISOString();
+    const overflowRaw = policyJson({ publishedAt: maxDateIso, graceDays: 1 });
+    const overflow = evaluateVersionPolicy(
+      baseInput({
+        raw: overflowRaw,
+        signature: signPayload(overflowRaw),
+        firstObservedAtMs: NOW,
+      }),
+    );
+    expect(overflow.status).toBe("disabled");
+    expect(overflow.blocksEnter).toBe(false);
+    expect(overflow.reason).toContain("grace deadline out of range");
   });
 
   it("fails open on disabled policy, override, missing cache and stale cache", () => {
@@ -329,6 +377,52 @@ describe("version policy pure evaluation + signature security", () => {
     );
     expect(overridden.status).toBe("disabled");
     expect(overridden.blocksEnter).toBe(false);
+  });
+
+  it("keeps force-update halt independent of VERSION_POLICY_ENABLED, override-first, and respects forceUpdateEnabled", () => {
+    const forceHalt: VersionPolicyForceHaltRecord = {
+      active: true,
+      source: "force-update",
+      requiredVersion: "9.0.0",
+      reason: "install is 15 days old",
+      recordedAtMs: NOW,
+    };
+    const policyDisabled = evaluateVersionPolicy(
+      baseInput({
+        enabled: false,
+        raw: null,
+        signature: null,
+        forceUpdateEnabled: true,
+        forceHalt,
+      }),
+    );
+    expect(policyDisabled.status).toBe("halted");
+    expect(policyDisabled.blocksEnter).toBe(true);
+
+    const overridden = evaluateVersionPolicy(
+      baseInput({
+        enabled: false,
+        override: true,
+        raw: null,
+        signature: null,
+        forceUpdateEnabled: true,
+        forceHalt,
+      }),
+    );
+    expect(overridden.status).toBe("disabled");
+    expect(overridden.blocksEnter).toBe(false);
+
+    const forceDisabled = evaluateVersionPolicy(
+      baseInput({
+        enabled: false,
+        raw: null,
+        signature: null,
+        forceUpdateEnabled: false,
+        forceHalt,
+      }),
+    );
+    expect(forceDisabled.status).toBe("disabled");
+    expect(forceDisabled.blocksEnter).toBe(false);
   });
 
   it("versionPolicyBlocksAction blocks ONLY ENTER", () => {
@@ -687,6 +781,163 @@ describe("fetchVersionPolicy + metadata persistence", () => {
     );
     expect(disabled.status).toBe("disabled");
     expect(disabled.blocksEnter).toBe(false);
+  });
+
+  it("resolveStoredVersionPolicy fails open without firstObservedAt and respects forceUpdateEnabled for legacy halts", async () => {
+    const raw = policyJson({
+      graceDays: 0,
+      publishedAt: new Date(NOW - 10 * MS_PER_DAY).toISOString(),
+    });
+    const noClock = await withDb((db) =>
+      Effect.gen(function* () {
+        yield* db.setMetadata("versionPolicyCache", raw);
+        yield* db.setMetadata("versionPolicySignature", signPayload(raw));
+        yield* db.setMetadata("versionPolicyCachedAt", String(NOW));
+        return yield* resolveStoredVersionPolicy(policyConfig(), db, NOW, {
+          currentVersion: "0.7.3",
+          publicKeyPem,
+        });
+      }),
+    );
+    expect(noClock.status).toBe("disabled");
+    expect(noClock.blocksEnter).toBe(false);
+
+    const legacyForce: VersionPolicyForceHaltRecord = {
+      active: true,
+      source: "force-update",
+      requiredVersion: "9.0.0",
+      reason: "legacy force halt",
+      recordedAtMs: NOW,
+    };
+    const forceOn = await withDb((db) =>
+      Effect.gen(function* () {
+        yield* db.setMetadata("versionPolicyForceHalt", JSON.stringify(legacyForce));
+        return yield* resolveStoredVersionPolicy(
+          policyConfig({ versionPolicyEnabled: false, forceUpdateEnabled: true }),
+          db,
+          NOW,
+          { currentVersion: "0.7.3", publicKeyPem },
+        );
+      }),
+    );
+    expect(forceOn.status).toBe("halted");
+    expect(forceOn.blocksEnter).toBe(true);
+
+    const forceOff = await withDb((db) =>
+      Effect.gen(function* () {
+        yield* db.setMetadata("versionPolicyForceHalt", JSON.stringify(legacyForce));
+        return yield* resolveStoredVersionPolicy(
+          policyConfig({ versionPolicyEnabled: false, forceUpdateEnabled: false }),
+          db,
+          NOW,
+          { currentVersion: "0.7.3", publicKeyPem },
+        );
+      }),
+    );
+    expect(forceOff.status).toBe("disabled");
+    expect(forceOff.blocksEnter).toBe(false);
+  });
+});
+
+describe("metadata persistence helpers", () => {
+  it("persists the policy cache in one atomic setMetadataBatch call, with sequential fallback", async () => {
+    const batchCalls: Array<ReadonlyArray<{ readonly key: string; readonly value: string }>> = [];
+    const singleCalls: Array<{ readonly key: string; readonly value: string }> = [];
+    const batchDb: VersionPolicyDatabase = {
+      getMetadata: () => Effect.succeed(null),
+      setMetadata: (key, value) => {
+        singleCalls.push({ key, value });
+        return Effect.void;
+      },
+      setMetadataBatch: (entries) => {
+        batchCalls.push(entries);
+        return Effect.void;
+      },
+    };
+    await Effect.runPromise(
+      persistVersionPolicyCache(batchDb, {
+        raw: '{"a":1}',
+        signature: "sig",
+        fetchedAtMs: NOW,
+        firstObservedAtMs: NOW - 5,
+      }),
+    );
+    expect(batchCalls).toHaveLength(1);
+    expect(batchCalls[0]).toEqual([
+      { key: "versionPolicyCache", value: '{"a":1}' },
+      { key: "versionPolicySignature", value: "sig" },
+      { key: "versionPolicyCachedAt", value: String(NOW) },
+      { key: "versionPolicyFirstObservedAt", value: String(NOW - 5) },
+    ]);
+    expect(singleCalls).toHaveLength(0);
+
+    const fallbackDb: VersionPolicyDatabase = {
+      getMetadata: () => Effect.succeed(null),
+      setMetadata: (key, value) => {
+        singleCalls.push({ key, value });
+        return Effect.void;
+      },
+    };
+    await Effect.runPromise(
+      persistVersionPolicyCache(fallbackDb, {
+        raw: '{"a":1}',
+        signature: "sig",
+        fetchedAtMs: NOW,
+        firstObservedAtMs: NOW - 5,
+      }),
+    );
+    expect(singleCalls).toHaveLength(4);
+  });
+
+  it("isolates per-source halt keys against clear interleaving and reads legacy records", async () => {
+    const store = new Map<string, string>();
+    const db: VersionPolicyDatabase = {
+      getMetadata: (key) => Effect.succeed(store.get(key) ?? null),
+      setMetadata: (key, value) =>
+        Effect.sync(() => {
+          store.set(key, value);
+        }),
+    };
+    const forceRecord: VersionPolicyForceHaltRecord = {
+      active: true,
+      source: "force-update",
+      requiredVersion: "9.0.0",
+      reason: "legacy force halt",
+      recordedAtMs: NOW,
+    };
+    const remoteRecord: VersionPolicyForceHaltRecord = {
+      active: true,
+      source: "version-policy",
+      requiredVersion: "9.1.0",
+      reason: "remote policy halt",
+      recordedAtMs: NOW + 1,
+    };
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* persistVersionPolicyForceHalt(db, forceRecord);
+        yield* persistVersionPolicyForceHalt(db, remoteRecord);
+        expect(store.get("versionPolicyForceHalt:force-update")).toContain("force-update");
+        expect(store.get("versionPolicyForceHalt:remote")).toContain("version-policy");
+        expect(yield* versionPolicyForceHalt(db)).toEqual(forceRecord);
+
+        yield* clearVersionPolicyForceHaltIfSource(db, "version-policy");
+        expect(yield* versionPolicyForceHalt(db)).toEqual(forceRecord);
+
+        yield* clearVersionPolicyForceHaltIfSource(db, "force-update");
+        expect(yield* versionPolicyForceHalt(db)).toBeNull();
+
+        yield* persistVersionPolicyForceHalt(db, forceRecord);
+        yield* persistVersionPolicyForceHalt(db, remoteRecord);
+        yield* clearVersionPolicyForceHaltIfSource(db, "force-update");
+        expect(yield* versionPolicyForceHalt(db)).toEqual(remoteRecord);
+      }),
+    );
+
+    store.clear();
+    store.set("versionPolicyForceHalt", JSON.stringify(forceRecord));
+    expect(await Effect.runPromise(versionPolicyForceHalt(db))).toEqual(forceRecord);
+    await Effect.runPromise(clearVersionPolicyForceHaltIfSource(db, "force-update"));
+    expect(await Effect.runPromise(versionPolicyForceHalt(db))).toBeNull();
   });
 });
 
