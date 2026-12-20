@@ -1596,9 +1596,14 @@ def token2022_screen_safe
 /-! ## Stats-source comparability (drain / TVL-velocity guard)
 
 `hasCompatibleMeasuredStatsSource` in `engine/types.ts`: two observations are
-comparable only when both come from the SAME measured provider. Source ids:
-0 = unknown/heuristic/legacy, 1 = datapi, 2 = geckoterminal. A source switch or
-an unknown/heuristic observation is never comparable. -/
+comparable only when both come from the SAME measured provider. Source ids
+(host encoding, pinned by the TS parity probes in `bench/lean-parity.test.ts`):
+1 = datapi, 2 = geckoterminal, and 0 = every unmeasured source (heuristic,
+unknown/undefined, legacy) — the conflation is sound here because neither
+kernel can distinguish unmeasured sources and both read false for all of
+them. Any other id (> 2) is likewise unmeasured/fail-closed: hosts must never
+emit it, but the kernel treats it as unmeasured rather than measured. A source
+switch or an unknown/heuristic observation is never comparable. -/
 
 def stats_source_measured (id : Nat) : Bool :=
   id = 1 || id = 2
