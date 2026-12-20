@@ -18,7 +18,53 @@ export type {
 
 const logger = createLogger("copy-signals");
 const MAX_BOOST = 0.05;
+/** Backoff (bounded by the stale window) after a failed feed fetch so one
+ *  outage cannot re-hammer the feed with retries for every pool decision. */
+const FEED_FAILURE_BACKOFF_MS = 30_000;
 const WALLET_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+interface CachedFeed {
+  readonly fetchedAt: number;
+  readonly raw: unknown;
+  readonly key: string;
+}
+
+interface FeedFailure {
+  readonly retryAt: number;
+  readonly key: string;
+}
+
+type FeedSource =
+  | { readonly kind: "fresh"; readonly raw: unknown }
+  | { readonly kind: "backoff" }
+  | { readonly kind: "miss" };
+
+function feedCacheKey(settings: Pick<CopySignalConfig, "endpoint" | "token">): string {
+  return `${settings.endpoint}\u0000${settings.token}`;
+}
+
+function feedFailureBackoffMs(settings: Pick<CopySignalConfig, "staleMs">): number {
+  return Number.isFinite(settings.staleMs) && settings.staleMs >= 0
+    ? Math.min(settings.staleMs, FEED_FAILURE_BACKOFF_MS)
+    : 0;
+}
+
+function resolveFeedSource(
+  cachedFeed: CachedFeed | null,
+  feedFailure: FeedFailure | null,
+  feedKey: string,
+  now: number,
+  staleMs: number,
+): FeedSource {
+  const fresh =
+    cachedFeed !== null &&
+    cachedFeed.key === feedKey &&
+    now >= cachedFeed.fetchedAt &&
+    now - cachedFeed.fetchedAt < staleMs;
+  if (fresh && cachedFeed !== null) return { kind: "fresh", raw: cachedFeed.raw };
+  const backsOff = feedFailure !== null && feedFailure.key === feedKey && now < feedFailure.retryAt;
+  return backsOff ? { kind: "backoff" } : { kind: "miss" };
+}
 
 type CopySignalConfig = {
   readonly enabled: boolean;
@@ -199,28 +245,38 @@ export const CopySignalLive = Layer.effect(
     }
     // Fetch the signal feed at most once per staleness window instead of once
     // per pool per cycle; the raw feed is shared by every pool in the cycle.
-    let cachedFeed: { readonly fetchedAt: number; readonly raw: unknown } | null = null;
+    // A failed fetch is negative-cached for a short backoff too: without it an
+    // unreachable feed re-ran its retry/timeout budget for EVERY pool decision
+    // in the cycle (the default feed timeout is 10s), stalling the scan loop.
+    let cachedFeed: CachedFeed | null = null;
+    let feedFailure: FeedFailure | null = null;
     const getBoost = (poolAddress: string, now: number): Effect.Effect<CopySignalResult, never> => {
       const settings = currentSettings();
       if (!settings.enabled || settings.endpoint.length === 0 || settings.wallets.length === 0) {
         return Effect.succeed({ boost: 0, wallets: [], ignored: 0 });
       }
+      const feedKey = feedCacheKey(settings);
       const fetchFeed = (): Effect.Effect<unknown, Error> =>
         fetchSignals(settings).pipe(
           Effect.map((raw) => {
-            cachedFeed = { fetchedAt: now, raw };
+            cachedFeed = { fetchedAt: now, raw, key: feedKey };
+            feedFailure = null;
             return raw;
           }),
         );
+      const source = resolveFeedSource(cachedFeed, feedFailure, feedKey, now, settings.staleMs);
       const feed =
-        cachedFeed !== null && now - cachedFeed.fetchedAt < settings.staleMs
-          ? Effect.succeed(cachedFeed.raw)
-          : fetchFeed();
+        source.kind === "fresh"
+          ? Effect.succeed(source.raw)
+          : source.kind === "backoff"
+            ? Effect.succeed({ signals: [] })
+            : fetchFeed();
       return feed.pipe(
         Effect.map((raw) => {
+          const parsed = parseCopySignalPayload(raw);
           const allowed = new Set(settings.wallets);
           const seen = new Set<string>();
-          const valid = parseCopySignalPayload(raw).filter((signal) => {
+          const valid = parsed.filter((signal) => {
             const key = `${signal.wallet}:${signal.poolAddress}:${signal.action}:${signal.signature ?? `${signal.wallet}:${signal.poolAddress}:${signal.observedAt}`}`;
             const accepted =
               signal.poolAddress === poolAddress &&
@@ -235,13 +291,16 @@ export const CopySignalLive = Layer.effect(
           return {
             boost: Math.min(settings.maxBoost, wallets.length > 0 ? MAX_BOOST : 0),
             wallets,
-            ignored: parseCopySignalPayload(raw).length - valid.length,
+            ignored: parsed.length - valid.length,
           };
         }),
         Effect.catch((error) =>
           Effect.sync(() => {
+            const backoffMs = feedFailureBackoffMs(settings);
+            feedFailure = { retryAt: now + backoffMs, key: feedKey };
             logger.warn("Copy-signal fetch failed; continuing without boost", {
               error: String(error),
+              retryAfterMs: backoffMs,
             });
             return { boost: 0, wallets: [], ignored: 0 };
           }),

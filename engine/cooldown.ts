@@ -21,6 +21,8 @@
  * get the static duration and thin pools the larger "minimum".
  */
 
+import type { PoolCooldown } from "./types.js";
+
 export type ExitCooldownTrigger = "oor" | "low-yield";
 
 /** The subset of AppConfig the cooldown math reads. */
@@ -102,4 +104,43 @@ export function computeCooldownForExit(request: ExitCooldownRequest): number {
  */
 export function nextOorExitCount(trigger: ExitCooldownTrigger, existing: number): number {
   return trigger === "oor" ? existing + 1 : existing;
+}
+
+function finiteNonNegative(value: number): number {
+  return Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+/**
+ * Merge a freshly computed pool-cooldown write with the existing persisted row.
+ *
+ * `setPoolCooldown` is an INSERT OR REPLACE, so a writer that returns a shorter
+ * horizon silently shortens an active cooldown (two positions on one pool: an
+ * OOR exit arms 4h, then a trailing/low-yield exit with a 2h churn throttle
+ * overwrites it to 2h). Every cooldown writer merges by max horizon — the
+ * longer horizon and its reason win, and the OOR escalation counter is
+ * monotonic by max as well. Non-finite persisted values fall back to the
+ * candidate instead of poisoning the merge.
+ */
+export function mergePoolCooldown(
+  existing: PoolCooldown | null,
+  candidate: PoolCooldown,
+): PoolCooldown {
+  const candidateUntil = finiteNonNegative(candidate.cooldownUntil);
+  const candidateCount = finiteNonNegative(candidate.consecutiveOorExits);
+  if (existing === null) {
+    return {
+      ...candidate,
+      cooldownUntil: candidateUntil,
+      consecutiveOorExits: candidateCount,
+    };
+  }
+  const existingUntil = finiteNonNegative(existing.cooldownUntil);
+  const existingCount = finiteNonNegative(existing.consecutiveOorExits);
+  const keepExistingHorizon = existingUntil > candidateUntil;
+  return {
+    poolAddress: candidate.poolAddress,
+    cooldownUntil: Math.max(existingUntil, candidateUntil),
+    reason: keepExistingHorizon ? existing.reason : candidate.reason,
+    consecutiveOorExits: Math.max(existingCount, candidateCount),
+  };
 }

@@ -27,6 +27,7 @@ import {
   type CopySignalV2Verdict,
 } from "../engine/copy-signal-v2.js";
 import {
+  pruneV2Envelopes,
   route,
   validateObservation,
   type FeedOptions,
@@ -667,6 +668,25 @@ describe("copy-signal v2 signed wire envelope", () => {
     expect(v2Signals).toHaveLength(1);
     expect(v2Signals?.[0]?.seq).toBe(1);
     expect(v2Signals?.[0]?.observedAt).toBe(NOW + 1_000);
+
+    const health = route(state, options, { method: "GET", path: "/health", body: "" });
+    expect(health.status).toBe(200);
+    // SAFETY: the /health route always returns its HealthVerdict body.
+    const verdict = health.body as {
+      readonly ok: boolean;
+      readonly ageMs: number | null;
+    };
+    expect(verdict.ok).toBe(true);
+    expect(verdict.ageMs).toBe(0);
+  });
+
+  it("keeps the newest v2 envelopes by observedAt when maxEntries truncates", () => {
+    const keys = makeKeyPair();
+    const older = signed(keys, { seq: 1, observedAt: NOW - 5_000 });
+    const newest = signed(keys, { seq: 2, observedAt: NOW });
+    const kept = pruneV2Envelopes([newest, older], NOW, 60_000, 1);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]?.seq).toBe(2);
   });
 
   it("uses the configured maxFutureSkewMs for feed retention maintenance", () => {

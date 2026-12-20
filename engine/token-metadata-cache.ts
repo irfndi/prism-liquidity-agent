@@ -45,15 +45,21 @@ export interface TokenMetadataDb {
   setMetadata: (key: string, value: string) => Effect.Effect<void, Error>;
 }
 
-/** True when the entry is older than the soft-refresh threshold. */
+/** True when the entry is older than the soft-refresh threshold. A timestamp
+ *  in the future (clock rollback / corrupt persisted cache) is treated as
+ *  refreshable rather than trusted indefinitely. */
 export function shouldRefresh(fetchedAt: number, now: number): boolean {
   if (!Number.isFinite(fetchedAt) || !Number.isFinite(now)) return true;
+  if (fetchedAt > now) return true;
   return now - fetchedAt > TOKEN_META_SOFT_REFRESH_MS;
 }
 
-/** True when the entry is older than the hard TTL and unfit for reuse. */
+/** True when the entry is older than the hard TTL and unfit for reuse. A
+ *  future timestamp fails closed (stale) so a clock rollback or corrupt cache
+ *  cannot extend the TTL indefinitely. */
 export function isStale(fetchedAt: number, now: number): boolean {
   if (!Number.isFinite(fetchedAt) || !Number.isFinite(now)) return true;
+  if (fetchedAt > now) return true;
   return now - fetchedAt > TOKEN_META_HARD_TTL_MS;
 }
 

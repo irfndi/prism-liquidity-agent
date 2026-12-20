@@ -6,6 +6,7 @@ import {
   consecutiveAboveFloorObservations,
   isMarketRunnerAprQualified,
   isMarketRunnerPool,
+  isRotationArmValid,
   lowestAprHeldPosition,
   resolveRotationRunnerSizeUsd,
   runnerDriftGateRejects,
@@ -16,6 +17,7 @@ import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
 
 const RUNNER = "runnerPool11111111111111111111111111111111111111";
 const FLAT = "flatPool22222222222222222222222222222222222222222";
+const DEFAULT_ROTATION_ARM_TTL_MS = 1_800_000;
 const pools = new Set([RUNNER, FLAT]);
 
 function classify(overrides: Partial<Parameters<typeof isMarketRunnerPool>[0]> = {}) {
@@ -503,6 +505,63 @@ describe("shouldRotate (APR multiplier gate)", () => {
         { positionId: "flat-position", poolAddress: FLAT, feeAprPct: 25, tvlUsd: 1_000_000 },
         undefined,
       ),
+    ).toBe(false);
+  });
+});
+
+describe("isRotationArmValid (arm freshness / fail-closed TTL)", () => {
+  const now = 10_000_000;
+  const stats = new Map([[RUNNER, { feeAprPct: 1_000, tvlUsd: 100_000, measured: true }]]);
+  const arm = (at: number, kind: "runner" | "normal" = "runner"): string =>
+    kind === "runner"
+      ? JSON.stringify({ runner: RUNNER, at })
+      : JSON.stringify({
+          runner: RUNNER,
+          at,
+          kind: "normal",
+          requiredNetAprPct: 0,
+          challengerSizeUsd: 100,
+          harvestCostUsd: 1,
+          conversionCostPct: 0,
+          timeInRangePct: 0.5,
+        });
+  const valid = (raw: string, nowMs = now, armTtlMs?: number): boolean =>
+    isRotationArmValid({
+      raw,
+      nowMs,
+      armTtlMs,
+      poolAprByAddress: stats,
+      runnerMinFeeApr: 500,
+    });
+
+  it("accepts a fresh arm inside the TTL window", () => {
+    expect(valid(arm(now - 1_000))).toBe(true);
+    expect(valid(arm(now - DEFAULT_ROTATION_ARM_TTL_MS + 1))).toBe(true);
+    expect(valid(arm(now - 1_000, "normal"))).toBe(true);
+  });
+
+  it("rejects an arm stamped in the future instead of extending its TTL", () => {
+    // Clock rollback or hand-edited rotarm metadata must not keep the arm
+    // fresh for as long as the timestamp sits ahead of the wall clock.
+    expect(valid(arm(now + 60_000))).toBe(false);
+    expect(valid(arm(now + 60_000, "normal"))).toBe(false);
+    expect(valid(arm(now + 1))).toBe(false);
+  });
+
+  it("rejects arms at/past the TTL, missing runner qualification, and invalid TTLs", () => {
+    expect(valid(arm(now))).toBe(true);
+    expect(valid(arm(now - DEFAULT_ROTATION_ARM_TTL_MS))).toBe(false);
+    expect(valid(arm(now - 1_000, "normal"), now, 1_000)).toBe(false);
+    expect(valid(arm(now - 1_000, "normal"), now, 0)).toBe(false);
+    expect(valid(arm(now - 1_000, "normal"), now, Number.NaN)).toBe(false);
+    const lowApr = new Map([[RUNNER, { feeAprPct: 100, tvlUsd: 100_000, measured: true }]]);
+    expect(
+      isRotationArmValid({
+        raw: arm(now - 1_000),
+        nowMs: now,
+        poolAprByAddress: lowApr,
+        runnerMinFeeApr: 500,
+      }),
     ).toBe(false);
   });
 });

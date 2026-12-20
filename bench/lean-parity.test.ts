@@ -171,7 +171,7 @@ import {
   settlementProbeRemainder,
   settlementQuoteShortfallPct,
 } from "../engine/autonomous-runtime.js";
-import { computeCooldownForExit, nextOorExitCount } from "../engine/cooldown.js";
+import { computeCooldownForExit, mergePoolCooldown, nextOorExitCount } from "../engine/cooldown.js";
 import { cappedPriorityFeeMicroLamports } from "../engine/tx-priority.js";
 import {
   decomposePnl,
@@ -4747,6 +4747,59 @@ describeIf("lean parity formal P0 wiring + placement kernels", () => {
       expect(runLeanNat(`K.next_oor_exit_count(${lb(isOor)}, ${v.existing}n)`)).toBe(
         BigInt(nextOorExitCount(v.trigger, v.existing)),
       );
+    }
+  });
+
+  it("mergePoolCooldown matches Lean cooldown merge kernels", () => {
+    const mergeCases = [
+      { existing: null, candidateUntil: 100, candidateCount: 1 },
+      {
+        existing: { cooldownUntil: 100, consecutiveOorExits: 2 },
+        candidateUntil: 60,
+        candidateCount: 1,
+      },
+      {
+        existing: { cooldownUntil: 60, consecutiveOorExits: 1 },
+        candidateUntil: 300,
+        candidateCount: 2,
+      },
+      {
+        existing: { cooldownUntil: 43_200_000, consecutiveOorExits: 3 },
+        candidateUntil: 3_600_000,
+        candidateCount: 3,
+      },
+      {
+        existing: { cooldownUntil: 0, consecutiveOorExits: 0 },
+        candidateUntil: 0,
+        candidateCount: 0,
+      },
+    ];
+    for (const c of mergeCases) {
+      const existing =
+        c.existing === null
+          ? null
+          : {
+              poolAddress: "pool-parity",
+              cooldownUntil: c.existing.cooldownUntil,
+              reason: "existing",
+              consecutiveOorExits: c.existing.consecutiveOorExits,
+            };
+      const merged = mergePoolCooldown(existing, {
+        poolAddress: "pool-parity",
+        cooldownUntil: c.candidateUntil,
+        reason: "candidate",
+        consecutiveOorExits: c.candidateCount,
+      });
+      expect(
+        runLeanNat(
+          `K.cooldown_merge_until(${existing?.cooldownUntil ?? 0}n, ${c.candidateUntil}n)`,
+        ),
+      ).toBe(BigInt(merged.cooldownUntil));
+      expect(
+        runLeanNat(
+          `K.cooldown_merge_oor_count(${existing?.consecutiveOorExits ?? 0}n, ${c.candidateCount}n)`,
+        ),
+      ).toBe(BigInt(merged.consecutiveOorExits));
     }
   });
 });

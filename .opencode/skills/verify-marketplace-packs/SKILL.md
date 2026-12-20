@@ -31,7 +31,10 @@ description: Check the marketplace config-pack and copy-signal v2 invariants (st
   (`action: null`) unless local EXIT is active. Creator EXIT maps to EXIT at
   confidence 1. Trusted feed maintenance preserves accepted future-skewed
   envelopes within `maxFutureSkewMs` on POST and GET and prunes expired
-  envelopes plus retention/`maxEntries` overflow.
+  envelopes plus retention/`maxEntries` overflow (overflow keeps the newest
+  rows by `observedAt`, not arrival order). `/health` clamps a future-skewed
+  newest envelope's age to 0 (never a negative `ageMs`) and stays honest for
+  empty/stale feeds.
 - **Offline CLI modes honour `--feed-id`.** Both `--verify-signal` and
   `--compile-signal` bind `expectedFeedId` when `--feed-id` is supplied and
   reject a valid envelope signed for another feed. `--verify-pack --profile`
@@ -63,7 +66,9 @@ makes a POST return 202 while GET forgets the signal.
   (`compileFollowerCopySignalV2`, `compileVerifiedEnvelope`,
   `clampSignalWeight`, default `DEFAULT_COPY_SIGNAL_V2_MAX_FUTURE_SKEW_MS`).
 - `engine/copy-signal-feed.ts` — HTTP feed routes, additive v2 acceptance,
-  `pruneV2Envelopes` (retention + expiry + `maxFutureSkewMs`).
+  `pruneV2Envelopes` (retention + expiry + `maxFutureSkewMs`, newest-by-
+  `observedAt` overflow), `evaluateHealth` (non-negative age for accepted
+  future-skewed envelopes), plus the v1 `prune` path.
 - `cli/copy-feed.ts` — local server + offline sign/verify/compile/verify-pack
   modes (`--feed-id` binding in verify/compile; prepared-TOML diff preview;
   SIGINT/SIGTERM pruning passes `v2.maxFutureSkewMs`).
@@ -145,4 +150,8 @@ the cryptographic envelope, CLI modes, feed routes, and calendar dates.
 `CopySignalV2AndPack` fixed + three negative-control configs, the
 `verify-marketplace-packs` skill, future-skew envelope retention, CLI
 `--feed-id` verify/compile binding, prepared-install-TOML diff preview, and
-timezone-offset-independent ISO calendar date validation.
+timezone-offset-independent ISO calendar date validation. Re-checked
+2026-12-20 after clamping future-skew `/health` ages to 0 and keeping newest
+rows by `observedAt` on retention overflow (`bench/copy-signal-feed-v2.tear.ts`,
+`bench/copy-signal-feed.test.ts`, `bench/copy-signal-v2.test.ts`); the
+signature/expiry/replay/cap/EXIT/pack bounds above are unchanged.

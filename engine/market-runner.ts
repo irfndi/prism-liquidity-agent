@@ -15,6 +15,7 @@ import { runnerNetAprPct } from "./fee-capture.js";
 
 export const DEFAULT_RUNNER_MIN_FEE_APR = 500;
 export const DEFAULT_ROTATION_APR_MULT = 5;
+const DEFAULT_ROTATION_ARM_TTL_MS = 1_800_000;
 export const MAX_RUNNER_CONFIRM_CYCLES = 4;
 /** Default runner drift floor: matches the normal-lane drift-gate default
  *  (MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS = -8). A runner below this floor is a
@@ -380,11 +381,22 @@ function rotationArmTimeInRangeOk(arm: RotationArmMetadata): boolean {
   );
 }
 
+/** True when `armAt` sits in (nowMs - ttlMs, nowMs]: an arm stamped in the
+ *  future (clock rollback or hand-edited metadata) is NOT fresh — a negative
+ *  age must never extend the TTL indefinitely. */
+function isFreshRotationArm(armAt: number, nowMs: number, armTtlMs: number | undefined): boolean {
+  if (!Number.isFinite(armAt) || !Number.isFinite(nowMs)) return false;
+  const ttlMs = armTtlMs ?? DEFAULT_ROTATION_ARM_TTL_MS;
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0) return false;
+  const ageMs = nowMs - armAt;
+  return ageMs >= 0 && ageMs < ttlMs;
+}
+
 function rotationArmPassesRunnerGate(
   arm: RotationArmMetadata,
   input: RotationArmValidityInput,
+  armFresh: boolean,
 ): boolean {
-  const armFresh = input.nowMs - arm.at < (input.armTtlMs ?? 1_800_000);
   const runnerStats = input.poolAprByAddress?.get(arm.runner);
   const runnerApr = runnerStats?.feeAprPct ?? 0;
   return (
@@ -481,9 +493,9 @@ function normalRotationArmIsValid(
 export function isRotationArmValid(input: RotationArmValidityInput): boolean {
   const arm = parseRotationArm(input.raw);
   if (arm === null) return false;
-  const armFresh = input.nowMs - arm.at < (input.armTtlMs ?? 1_800_000);
+  const armFresh = isFreshRotationArm(arm.at, input.nowMs, input.armTtlMs);
   if (arm.kind !== "normal") {
-    return rotationArmPassesRunnerGate(arm, input);
+    return rotationArmPassesRunnerGate(arm, input, armFresh);
   }
   const challengerStats = input.poolAprByAddress?.get(arm.runner);
   const challengerApr = challengerStats?.feeAprPct ?? 0;

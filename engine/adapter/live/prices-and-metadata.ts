@@ -367,7 +367,16 @@ export function resolveMetadataPriceLayer(
   const metadataPrice = metaEntry?.meta.priceUsd;
   if (!isQuotablePrice(metadataPrice)) return false;
   const metadataFetchedAt = metaEntry?.meta.priceFetchedAt;
-  if (metadataFetchedAt !== undefined && Date.now() - metadataFetchedAt > priceCacheTtlMs) {
+  const now = Date.now();
+  // A promoted metadata price must carry a real, non-future observation time:
+  // missing timestamps (legacy/corrupt cache) or a clock-skewed future stamp
+  // would otherwise bypass the price TTL and the wallet last-known grace.
+  if (
+    metadataFetchedAt === undefined ||
+    !Number.isFinite(metadataFetchedAt) ||
+    metadataFetchedAt > now ||
+    now - metadataFetchedAt > priceCacheTtlMs
+  ) {
     tokenMetaCache.delete(mint);
     return false;
   }
@@ -375,7 +384,7 @@ export function resolveMetadataPriceLayer(
   // wallet last-known-price grace window measures from when the price was
   // actually observed, not when it was promoted from metadata (which could
   // otherwise extend the 1h grace by up to the metadata TTL).
-  cachePrice(mint, metadataPrice, metadataFetchedAt ?? Date.now());
+  cachePrice(mint, metadataPrice, metadataFetchedAt);
   prices[mint] = metadataPrice;
   return true;
 }
