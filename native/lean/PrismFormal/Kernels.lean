@@ -97,6 +97,20 @@ Cold start (known=false) and disabled never block; EXIT precedence untouched. -/
 def ta_enter_blocked (enabled known extended_top broken_support : Bool) : Bool :=
   enabled && (known && (extended_top || broken_support))
 
+/-- RWA market-hours ENTER gate (`evaluateRwaMarketHoursGate`): blocks iff
+the guard is enabled AND a pool leg is a configured RWA mint AND the US
+equity session is closed (pre-close buffer/holiday/early close projected
+into `market_open`). Disabled, non-RWA, and open-session pools never block. -/
+def rwa_market_hours_blocks_enter (enabled is_rwa market_open : Bool) : Bool :=
+  enabled && is_rwa && !market_open
+
+/-- RWA market-hours deterministic EXIT: a closed-session RWA pool exits every
+open position; no open position, open session, disabled, or non-RWA never
+exits. Mark-independent by construction (no price/mark input). -/
+def rwa_market_hours_exits
+    (enabled is_rwa market_open has_open_position : Bool) : Bool :=
+  rwa_market_hours_blocks_enter enabled is_rwa market_open && has_open_position
+
 /-- Pure-bool exit-order gate (NOT wired into `checkDeterministicExits`):
 TP-ladder hit wins over TA-exhaustion, which wins over any loss-side signal. -/
 def exit_order (tp_hit ta_hit loss_hit : Bool) : Nat :=

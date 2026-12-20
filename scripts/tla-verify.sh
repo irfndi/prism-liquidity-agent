@@ -223,6 +223,12 @@ run_must_fail RunnerDipLifecycle.tla DipNetBleedUnfilledBuggy.cfg "buggy dip net
 run_must_fail RunnerDipLifecycle.tla DipChaseFilledBuggy.cfg "buggy dip chase-up filled" ChaseUpOnlyProvablyUnfilled
 run_must_fail RunnerDipLifecycle.tla DipRelistUnfilledBuggy.cfg "buggy dip relist unfilled" RelistOnlyFilled
 
+run_must_pass RwaMarketHours.tla RwaMarketHoursFixed.cfg "RwaMarketHoursFixed (closed RWA blocks ENTER + exits open positions, mark-independent)"
+run_must_pass RwaMarketHours.tla RwaMarketHoursOpenFixed.cfg "RwaMarketHoursOpenFixed (open US session allows ENTER, no EXIT)"
+run_must_fail RwaMarketHours.tla RwaMarketHoursIgnoreEnterBuggy.cfg "buggy rwa guard ignores closed-session ENTER block" ClosedRwaBlocksEnter
+run_must_fail RwaMarketHours.tla RwaMarketHoursExitWithoutOpenBuggy.cfg "buggy rwa guard exits without an open position" ExitRequiresOpenPosition
+run_must_fail RwaMarketHours.tla RwaMarketHoursBlockWhenOpenBuggy.cfg "buggy rwa guard blocks open-session ENTER" OpenSessionNeverBlocks
+
 # Registry completeness: every .cfg under native/tla/ must be registered and
 # executed above. An unregistered config would silently drop a model or a
 # negative control from the gate.

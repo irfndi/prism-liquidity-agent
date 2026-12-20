@@ -76,6 +76,7 @@ import {
   trailingEquityUsd,
 } from "./launch-helpers.js";
 import { quoteAdjustedHodlUsd } from "./position-mark.js";
+import { rwaMarketHoursExitReason } from "./rwa-market-hours-gate.js";
 import {
   bonusStageExitReason,
   bonusStageIsActive,
@@ -1356,31 +1357,53 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       };
     });
   }
+  // Stale-read hard limit: exit at confidence 1 (the exit path re-reads fresh
+  // chain state; EXIT is never gated on approval or mark quality). Runs BEFORE
+  // the hot-window skip and avoids duplicating an EXIT the hot lane already
+  // emitted for this position this cycle.
+  function pushStaleForcedExit(pos: PositionRecord): boolean {
+    if (!frame.staleForcedExitIds.has(pos.positionId)) return false;
+    const alreadyExiting = frame.rawDecisions.some(
+      (decision) => decision.action === "EXIT" && decision.positionId === pos.positionId,
+    );
+    if (!alreadyExiting) {
+      frame.rawDecisions.push(
+        frame.conf1PositionExit(
+          pos,
+          staleReadForcedExitReasoning(frame.staleSinceMsByPosition.get(pos.positionId) ?? 0),
+        ),
+      );
+      frame.poolExitFired = true;
+    }
+    return true;
+  }
+  // Deterministic RWA session-risk exit: fires before the hot-window skip
+  // (hot-window positions are still RWA exposure) and before every
+  // mark-dependent exit, never covering an existing EXIT. Hard
+  // capital-protection order above stays untouched.
+  function pushRwaMarketHoursExit(pos: PositionRecord, reason: string | null): boolean {
+    if (reason === null) return false;
+    const alreadyExiting = frame.rawDecisions.some(
+      (decision) => decision.action === "EXIT" && decision.positionId === pos.positionId,
+    );
+    if (!alreadyExiting) {
+      frame.rawDecisions.push(frame.conf1PositionExit(pos, reason));
+      frame.poolExitFired = true;
+    }
+    return true;
+  }
   // Phase 1: per-position EXIT evaluation.
   function runPhase1ExitEvaluation(): Effect.Effect<void, Error> {
     return Effect.gen(function* () {
+      // [rwa-market-closed] opt-in RWA guard: while the US equity session is
+      // closed, every open position in an RWA pool exits at confidence 1.
+      // Time/pool-mint based only (mark-independent), so a cached pool state
+      // or failed mark cannot suppress the session-risk exit. Computed once
+      // per pool, after the stale-read forced-exit arm below.
+      const rwaExitReason = rwaMarketHoursExitReason(Date.now(), frame.pool, rt.config);
       for (const pos of frame.poolPositions) {
-        // Stale-read hard limit: reads have failed past the forced-exit
-        // threshold — exit at confidence 1 (the exit path re-reads fresh
-        // chain state; EXIT is never gated on approval or mark quality).
-        // Runs BEFORE the hot-window skip (hot-window marks are read on
-        // chain too) and avoids duplicating an EXIT the hot lane already
-        // emitted for this position this cycle.
-        if (frame.staleForcedExitIds.has(pos.positionId)) {
-          const alreadyExiting = frame.rawDecisions.some(
-            (decision) => decision.action === "EXIT" && decision.positionId === pos.positionId,
-          );
-          if (!alreadyExiting) {
-            frame.rawDecisions.push(
-              frame.conf1PositionExit(
-                pos,
-                staleReadForcedExitReasoning(frame.staleSinceMsByPosition.get(pos.positionId) ?? 0),
-              ),
-            );
-            frame.poolExitFired = true;
-          }
-          continue;
-        }
+        if (pushStaleForcedExit(pos)) continue;
+        if (pushRwaMarketHoursExit(pos, rwaExitReason)) continue;
         if (frame.hotLane !== null && pos.positionMode === "hot-window") continue;
         // Price-triggered exits read pool.currentPrice: a cached pool
         // state must not fire them (the mark itself may still be fresh

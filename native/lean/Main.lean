@@ -235,6 +235,17 @@ private def runKernel : String → List String → Option String
       let t ← parseBool c
       let s ← parseBool d
       return toString (ta_enter_blocked e k t s)
+  | "rwa_market_hours_blocks_enter", [a, b, c] => do
+      let enabled ← parseBool a
+      let isRwa ← parseBool b
+      let marketOpen ← parseBool c
+      return toString (rwa_market_hours_blocks_enter enabled isRwa marketOpen)
+  | "rwa_market_hours_exits", [a, b, c, d] => do
+      let enabled ← parseBool a
+      let isRwa ← parseBool b
+      let marketOpen ← parseBool c
+      let hasOpen ← parseBool d
+      return toString (rwa_market_hours_exits enabled isRwa marketOpen hasOpen)
   | "exit_order", [a, b, c] => do
       let x ← parseBool a
       let y ← parseBool b

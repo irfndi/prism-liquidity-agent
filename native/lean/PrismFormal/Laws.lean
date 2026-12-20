@@ -79,6 +79,34 @@ theorem ta_gate_broken_blocks : ∀ (e : Bool), (ta_enter_blocked (true) (true) 
 
 theorem ta_gate_calm_allows : (ta_enter_blocked (true) (true) (false) (false)) = false := by decide
 
+/-- RWA market-hours guard: disabled is inert for both ENTER and EXIT. -/
+theorem rwa_gate_disabled_quiet :
+    ∀ (is_rwa market_open has_open_position : Bool),
+      (rwa_market_hours_blocks_enter false is_rwa market_open) = false ∧
+        (rwa_market_hours_exits false is_rwa market_open has_open_position) = false := by decide
+
+/-- RWA market-hours guard: a non-RWA pool is inert for both ENTER and EXIT. -/
+theorem rwa_gate_non_rwa_quiet :
+    ∀ (enabled market_open has_open_position : Bool),
+      (rwa_market_hours_blocks_enter enabled false market_open) = false ∧
+        (rwa_market_hours_exits enabled false market_open has_open_position) = false := by decide
+
+/-- RWA market-hours guard: an open US session allows ENTER and never exits. -/
+theorem rwa_gate_open_allows :
+    ∀ (enabled is_rwa has_open_position : Bool),
+      (rwa_market_hours_blocks_enter enabled is_rwa true) = false ∧
+        (rwa_market_hours_exits enabled is_rwa true has_open_position) = false := by decide
+
+/-- RWA market-hours guard: closed session + enabled RWA pool blocks ENTER. -/
+theorem rwa_gate_closed_rwa_blocks_enter :
+    (rwa_market_hours_blocks_enter true true false) = true := by decide
+
+/-- RWA market-hours guard: closed-session EXIT fires iff a position is open. -/
+theorem rwa_gate_closed_rwa_exits_iff_open_position :
+    ∀ (has_open_position : Bool),
+      (rwa_market_hours_exits true true false has_open_position) = has_open_position := by
+  decide
+
 /-- TP-ladder hit strictly dominates TA-exhaustion and any loss-side signal. -/
 theorem exit_order_tp_wins_over_all : ∀ (ta loss : Bool), (exit_order (true) (ta) (loss)) = 1 := by decide
 

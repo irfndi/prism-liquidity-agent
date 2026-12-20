@@ -168,7 +168,6 @@
     "engine/market-gate.ts::SOL_MINT",
     "engine/market-gate.ts::unorderedPairKey",
     "engine/market-hours.ts::DEFAULT_RWA_PRE_CLOSE_BUFFER_MINUTES",
-    "engine/market-hours.ts::evaluateRwaMarketHoursGate",
     "engine/market-hours.ts::isNyseEarlyClose",
     "engine/market-hours.ts::isNyseMarketHoliday",
     "engine/market-hours.ts::isUsEquityMarketOpen",

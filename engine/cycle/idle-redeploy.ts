@@ -49,6 +49,7 @@ import {
 } from "./entry-geometry.js";
 import { finalAuditPositionIds } from "./live-exit-settlement.js";
 import { executeLive } from "./live-rebalance-dispatch.js";
+import { rwaMarketHoursEnterBlockReason } from "./rwa-market-hours-gate.js";
 import { executePaper } from "./paper-execution.js";
 import {
   IdleRedeployCandidate,
@@ -553,13 +554,28 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         rt.activeSafetyPause,
         decision.action,
       );
+      // [rwa-market-closed] idle-redeploy carries its own risk tail (it does
+      // not pass through live-decision-risk), so the same opt-in RWA ENTER
+      // block is applied here with the identical audited reason tag.
+      const rwaBlockReason =
+        decision.action === "ENTER"
+          ? rwaMarketHoursEnterBlockReason(Date.now(), ctx.candidate.pool, rt.config)
+          : null;
+      if (rwaBlockReason !== null) {
+        decision = {
+          ...decision,
+          reasoning: `${rwaBlockReason} — ${decision.reasoning}`,
+        };
+      }
       const riskResult: RiskResult =
-        pauseBlockReason === null
-          ? rt.risk.evaluate(decision, riskCtx)
-          : {
-              approved: false,
-              reason: pauseBlockReason,
-            };
+        rwaBlockReason !== null
+          ? { approved: false, reason: rwaBlockReason }
+          : pauseBlockReason === null
+            ? rt.risk.evaluate(decision, riskCtx)
+            : {
+                approved: false,
+                reason: pauseBlockReason,
+              };
       if (riskResult.adjustedSizeUsd) {
         decision = {
           ...decision,
