@@ -1,0 +1,475 @@
+import { randomUUID } from "crypto";
+import { Effect } from "effect";
+import { SOL_MINT } from "../constants.js";
+import { createLogger } from "../logger.js";
+import type { AdapterApi, DbApi } from "../services.js";
+import type { SettlementJobRecord } from "../types.js";
+import { nextSettlementRetryAt } from "./safety-pauses.js";
+import { atomicUsd } from "./settlement-retry.js";
+
+const logger = createLogger("autonomous-runtime");
+
+export interface OrphanSettlementSweepInput {
+  readonly adapter: AdapterApi;
+  readonly db: DbApi;
+  readonly walletAddress: string;
+  readonly agentInstanceId: string;
+  readonly settlementMaxPendingMs: number;
+  readonly settlementDustUsd: number;
+  readonly now: number;
+  /** Allowlisted stablecoins are direct cash (like SOL) and must not be sold by settlement jobs. */
+  readonly stablecoinMints?: ReadonlySet<string> | undefined;
+}
+
+/**
+ * Mints the tracked open book currently owns. `getAllPositions` has no wallet
+ * filter and paper rows share the table, so `paper-*` rows are excluded — a
+ * paper position's pool legs must not exempt a live wallet's stranded tokens.
+ * The engine's model is one wallet per DB (portfolio/equity math already
+ * assumes it), so remaining rows belong to the current wallet.
+ *
+ * A FAILED read returns null (backing UNKNOWN): the caller must defer the
+ * orphan sweep rather than treat a SQLite failure as an empty book, which would
+ * strip the exclusion and could turn an open position's token leg into a
+ * spurious sell job. A successful empty read still permits normal recovery.
+ */
+export function loadPositionBackedMints(
+  input: OrphanSettlementSweepInput,
+): Effect.Effect<Set<string> | null, never> {
+  return Effect.gen(function* () {
+    const positionBackedMints = new Set<string>();
+    const openPositions = yield* input.db.getAllPositions().pipe(
+      Effect.map((rows) => ({ available: true as const, rows })),
+      Effect.catch((error) => {
+        logger.warn("Orphan settlement sweep deferred — open-position book unavailable", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return Effect.succeed({ available: false as const, rows: [] });
+      }),
+    );
+    if (!openPositions.available) return null;
+    for (const poolAddress of new Set(
+      openPositions.rows
+        .filter((position) => !position.positionId.startsWith("paper-"))
+        .map((position) => position.poolAddress),
+    )) {
+      const state = yield* input.adapter
+        .getPoolState(poolAddress)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      if (state) {
+        positionBackedMints.add(state.tokenX);
+        positionBackedMints.add(state.tokenY);
+      }
+    }
+    return positionBackedMints;
+  });
+}
+
+/**
+ * Latest terminal row per mint eligible for in-place revival (upsert on id,
+ * so attempts carry over and backoff escalates across generations instead of
+ * growing ~1 row per max-pending window). Terminal rows carrying a
+ * txSignature are the operator-reconciliation bucket (swap signature never
+ * became visible) — reviving them would re-poll a dead signature forever, so
+ * only signature-less terminal rows are auto-revived.
+ */
+function terminalOrphanByMint(
+  existingJobs: ReadonlyArray<SettlementJobRecord>,
+): Map<string, SettlementJobRecord> {
+  return new Map<string, SettlementJobRecord>(
+    existingJobs
+      .filter(
+        (job) =>
+          job.status === "terminal" &&
+          job.confirmedOutputAtomic === null &&
+          job.txSignature === null,
+      )
+      .map((job) => [job.tokenMint, job]),
+  );
+}
+
+/** Dust check for the orphan sweep: unknown value counts as $0 (issue #183). */
+function isOrphanDust(
+  amountAtomic: bigint,
+  decimals: number,
+  priceUsd: number,
+  settlementDustUsd: number,
+): boolean {
+  if (settlementDustUsd <= 0) return false;
+  if (priceUsd <= 0) return true;
+  return atomicUsd(amountAtomic, decimals, priceUsd) < settlementDustUsd;
+}
+
+/**
+ * Direct-cash wallet mints are never swept into sell jobs: SOL (already native
+ * cash) and allowlisted stablecoins (swapping $1 cash into SOL only burns
+ * slippage). Mirrors program.ts positiveAttributions' direct-cash policy.
+ */
+function isDirectCashWalletMint(
+  mint: string,
+  stablecoinMints: ReadonlySet<string> | undefined,
+): boolean {
+  return mint === SOL_MINT || stablecoinMints?.has(mint) === true;
+}
+
+/**
+ * Recently closed positions eligible for orphan-sweep attribution: a stranded
+ * token balance matching one of the position's persisted pool-leg mints can
+ * be attributed back to the originating close (and actualized) instead of
+ * being silently dropped under `orphan:<uuid>`.
+ */
+export const ORPHAN_SETTLEMENT_ATTRIBUTION_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export interface OrphanAttributionPosition {
+  readonly positionId: string;
+  readonly poolAddress: string;
+  readonly positionPubKey: string | null;
+  readonly closedAt: number | null;
+  readonly tokenXMint?: string | null | undefined;
+  readonly tokenYMint?: string | null | undefined;
+}
+
+export interface OrphanAttributionTarget {
+  readonly positionId: string;
+  readonly poolAddress: string;
+}
+
+/**
+ * Unique closed-position match for an orphan-swept mint. Ambiguous matches
+ * (multiple recently closed positions with the same leg mint) fail closed to
+ * no attribution rather than guessing and double-crediting a position.
+ */
+export function matchOrphanMintToClosedPosition(
+  closedPositions: ReadonlyArray<OrphanAttributionPosition>,
+  mint: string,
+  now: number,
+  windowMs = ORPHAN_SETTLEMENT_ATTRIBUTION_WINDOW_MS,
+): OrphanAttributionTarget | null {
+  const matches = closedPositions.filter(
+    (position) =>
+      position.positionPubKey !== null &&
+      !position.positionId.startsWith("paper-") &&
+      position.closedAt !== null &&
+      position.closedAt >= now - windowMs &&
+      (position.tokenXMint === mint || position.tokenYMint === mint),
+  );
+  if (matches.length !== 1) return null;
+  const match = matches[0]!;
+  return { positionId: match.positionId, poolAddress: match.poolAddress };
+}
+
+/**
+ * Builds the sweep job for one wallet holding, or null when it must stay put
+ * (direct-cash SOL/stablecoin, empty, owned by an active job, position-backed
+ * without stranded-terminal evidence, or dust). A stranded-terminal row is
+ * revived in place, selling what the wallet actually holds now.
+ */
+function orphanHoldingSweepable(
+  mint: string,
+  holding: { readonly amountAtomic: bigint; readonly decimals: number },
+  activeJobMints: ReadonlySet<string>,
+  positionBackedMints: ReadonlySet<string>,
+  terminalByMint: ReadonlyMap<string, SettlementJobRecord>,
+  priceUsd: number,
+  settlementDustUsd: number,
+  stablecoinMints: ReadonlySet<string> | undefined,
+): boolean {
+  if (isDirectCashWalletMint(mint, stablecoinMints) || holding.amountAtomic <= 0n) return false;
+  if (activeJobMints.has(mint)) return false;
+  // A position-backed mint is still swept when a stranded-terminal job
+  // exists for it (issue #201): the terminal job's unspent balance is
+  // wallet-held excess the sweep must recover.
+  if (positionBackedMints.has(mint) && !terminalByMint.has(mint)) return false;
+  return !isOrphanDust(holding.amountAtomic, holding.decimals, priceUsd, settlementDustUsd);
+}
+
+/**
+ * Revived amount = what the wallet holds, capped at what the terminal job was
+ * ORIGINALLY authorized to sell. A revival hands the sale to the wallet-wide
+ * orphan sweep; the balance clamp downstream checks availability, not
+ * authorization, so an unbounded revival could sell wallet-held tokens that
+ * back another open position (or belong to a different flow). Selling less
+ * than the authorized amount is correct when a concurrent flow consumed part
+ * of it; the remainder stays wallet-held for the next sweep generation.
+ */
+function revivedSettlementAmount(
+  terminal: SettlementJobRecord,
+  holding: { readonly amountAtomic: bigint },
+): string {
+  let authorized: bigint;
+  try {
+    authorized = BigInt(terminal.amountAtomic);
+  } catch {
+    return holding.amountAtomic.toString();
+  }
+  if (authorized <= 0n) return holding.amountAtomic.toString();
+  return (holding.amountAtomic < authorized ? holding.amountAtomic : authorized).toString();
+}
+
+function reviveOrphanJob(
+  terminal: SettlementJobRecord,
+  holding: { readonly amountAtomic: bigint },
+  now: number,
+  settlementMaxPendingMs: number,
+  attribution: OrphanAttributionTarget | null,
+): SettlementJobRecord {
+  const revived: SettlementJobRecord = {
+    ...terminal,
+    status: "pending",
+    attempts: terminal.attempts + 1,
+    // Sell what the wallet holds now, never more than this job was
+    // authorized to sell (see revivedSettlementAmount).
+    amountAtomic: revivedSettlementAmount(terminal, holding),
+    // A revived terminal row reuses the retry schedule's exponential backoff
+    // (attempts carries over), never `now`: a persistent deterministic
+    // failure must not re-quote on every sweep.
+    nextRetryAt: nextSettlementRetryAt(now, terminal.attempts + 1),
+    expiresAt: now + settlementMaxPendingMs,
+    // A revival is a new attempt generation with a fresh window. Keeping the
+    // ORIGINAL createdAt would make the overdue check (`now - createdAt`)
+    // report a brand-new job as hours stale and arm settlement_overdue for
+    // work that just started. `attempts` still carries over, so backoff keeps
+    // escalating across generations.
+    createdAt: now,
+    error: null,
+    updatedAt: now,
+  };
+  return terminal.positionId.startsWith("orphan:") && attribution !== null
+    ? {
+        ...revived,
+        positionId: attribution.positionId,
+        poolAddress: attribution.poolAddress,
+      }
+    : revived;
+}
+
+function newOrphanJob(input: {
+  readonly mint: string;
+  readonly holding: { readonly amountAtomic: bigint };
+  readonly walletAddress: string;
+  readonly agentInstanceId: string;
+  readonly settlementMaxPendingMs: number;
+  readonly now: number;
+  readonly attribution: OrphanAttributionTarget | null;
+}): SettlementJobRecord {
+  const id = randomUUID();
+  return {
+    id,
+    walletAddress: input.walletAddress,
+    agentInstanceId: input.agentInstanceId,
+    positionId: input.attribution?.positionId ?? `orphan:${id}`,
+    poolAddress: input.attribution?.poolAddress ?? "",
+    tokenMint: input.mint,
+    amountAtomic: input.holding.amountAtomic.toString(),
+    destinationAsset: "SOL",
+    status: "pending",
+    attempts: 0,
+    nextRetryAt: input.now,
+    txSignature: null,
+    confirmedOutputAtomic: null,
+    outputUsd: null,
+    executionCostUsd: null,
+    finalizedAt: null,
+    realizedPnlUsd: null,
+    chunkRemainderAtomic: null,
+    expiresAt: input.now + input.settlementMaxPendingMs,
+    error: null,
+    createdAt: input.now,
+    updatedAt: input.now,
+  };
+}
+
+function nextOrphanSweepJob(
+  mint: string,
+  holding: { readonly amountAtomic: bigint; readonly decimals: number },
+  activeJobMints: ReadonlySet<string>,
+  positionBackedMints: ReadonlySet<string>,
+  terminalByMint: ReadonlyMap<string, SettlementJobRecord>,
+  priceUsd: number,
+  walletAddress: string,
+  agentInstanceId: string,
+  settlementDustUsd: number,
+  settlementMaxPendingMs: number,
+  now: number,
+  stablecoinMints: ReadonlySet<string> | undefined,
+  attribution: OrphanAttributionTarget | null,
+): SettlementJobRecord | null {
+  const sweepable = orphanHoldingSweepable(
+    mint,
+    holding,
+    activeJobMints,
+    positionBackedMints,
+    terminalByMint,
+    priceUsd,
+    settlementDustUsd,
+    stablecoinMints,
+  );
+  if (!sweepable) return null;
+  const terminal = terminalByMint.get(mint);
+  if (terminal) {
+    return reviveOrphanJob(terminal, holding, now, settlementMaxPendingMs, attribution);
+  }
+  return newOrphanJob({
+    mint,
+    holding,
+    walletAddress,
+    agentInstanceId,
+    settlementMaxPendingMs,
+    now,
+    attribution,
+  });
+}
+
+/**
+ * Issue #166: a SOL-funded entry that fails after the swap leaves the bought
+ * token stranded in the wallet with no position and no recovery path once its
+ * rollback settlement died. Each cycle this compares wallet holdings against
+ * the mints that are actually accounted for (position legs, active settlement
+ * jobs) and re-enqueues a fresh sell-settlement job for everything else.
+ * Dust below `settlementDustUsd` stays put; unpriceable tokens are treated as
+ * dust too (value unknown ⇒ $0 for sweep purposes — issue #183: quoting an
+ * unquotable mint 400s forever, so enqueuing them was an infinite retry loop)
+ * and re-qualify automatically once a price resolves. Fail-open end to
+ * end: a holdings read, pool-state fetch, or price fetch failure skips only
+ * its own contribution and never blocks the cycle. RPC cost is gated —
+ * position legs are only fetched when candidate mints actually exist, and
+ * holdings come from the wallet balance's existing 30s cached snapshot.
+ */
+/**
+ * Persists swept jobs and returns only the ones the database accepted.
+ *
+ * A job whose write failed must NOT be processed: the sale would move tokens
+ * with no durable row, and the next sweep can only re-enqueue what the wallet
+ * still holds — so a sold balance becomes an unaudited transfer that survives
+ * only in chain history. Skipping leaves the balance untouched for a clean
+ * retry on the next cycle.
+ */
+export function persistSweptSettlementJobs(
+  db: Pick<DbApi, "saveSettlementJob">,
+  jobs: ReadonlyArray<SettlementJobRecord>,
+): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
+  return Effect.gen(function* () {
+    const persisted: SettlementJobRecord[] = [];
+    for (const job of jobs) {
+      const saved = yield* db.saveSettlementJob(job).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false)),
+      );
+      if (saved) {
+        persisted.push(job);
+        continue;
+      }
+      logger.warn("Settlement job not persisted — not processing, sweep retries next cycle", {
+        jobId: job.id,
+        mint: job.tokenMint,
+      });
+    }
+    return persisted;
+  });
+}
+
+/** How long after a broadcast a terminal job's mint stays reserved from orphan sweeping. */
+const BROADCAST_LANDING_GRACE_MS = 600_000;
+
+export function sweepOrphanSettlements(
+  input: OrphanSettlementSweepInput,
+): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
+  return Effect.gen(function* () {
+    if (!input.adapter.hasWallet()) return [];
+    const holdings = yield* input.adapter
+      .getWalletHoldings()
+      .pipe(
+        Effect.catch(() =>
+          Effect.succeed(new Map<string, { amountAtomic: bigint; decimals: number }>()),
+        ),
+      );
+    const candidates = [...holdings.entries()].filter(
+      ([mint, holding]) =>
+        !isDirectCashWalletMint(mint, input.stablecoinMints) && holding.amountAtomic > 0n,
+    );
+    if (candidates.length === 0) return [];
+    const existingJobs = yield* input.db
+      .listSettlementJobs(input.walletAddress, input.agentInstanceId)
+      .pipe(Effect.catch(() => Effect.succeed([])));
+    // Two distinct backing sources (issue #201): ACTIVE settlement jobs own
+    // their mint outright (an in-flight job is handling it — never double
+    // sell). POSITION legs do NOT reserve wallet-held balances of the same
+    // mint — position liquidity lives in the position account, not the
+    // wallet — so they only suppress the sweep when no stranded-terminal
+    // evidence exists for the mint (a terminal job with unspent balance is
+    // proof the wallet-held excess was never sold; it wins over position
+    // backing so the sweep revives it with the live wallet amount).
+    // Terminal rows carrying a txSignature reserve their mint only while
+    // the broadcast could still land: a swap's recent blockhash expires
+    // on-chain within ~90s of broadcast, so reservation is time-bounded by
+    // BROADCAST_LANDING_GRACE_MS measured from the job's last update (its
+    // terminalization attempt ≈ broadcast recency). Past the grace window
+    // the tx provably cannot land and the #166 fresh-sale recovery proceeds;
+    // inside it, a fresh competing sale could double-sell if the original
+    // lands. Unresolved-broadcast visibility also lives in `prism status`'s
+    // expired-unresolved line.
+    const activeJobMints = new Set<string>(
+      existingJobs
+        .filter(
+          (job) =>
+            (job.status !== "terminal" && job.status !== "confirmed") ||
+            (job.status === "terminal" &&
+              job.txSignature !== null &&
+              job.updatedAt >= input.now - BROADCAST_LANDING_GRACE_MS),
+        )
+        .map((job) => job.tokenMint),
+    );
+    const positionBackedMints = yield* loadPositionBackedMints(input);
+    // Backing unknown: never turn an open position's token leg into a sell job.
+    if (positionBackedMints === null) return [];
+    const prices = yield* input.adapter.getTokenPrices(candidates.map(([mint]) => mint)).pipe(
+      // Issue #183: a price-fetch failure must not be silent — every
+      // holding would read price 0 and be skipped as dust for the cycle
+      // (a quiet multi-cycle sweep stall is otherwise unobservable; the
+      // processor path treats the same failure as retryable).
+      Effect.catch((err) => {
+        logger.warn(
+          "Orphan sweep price fetch failed — unpriceable holdings treated as dust this cycle",
+          {
+            candidateCount: candidates.length,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        );
+        return Effect.succeed<Record<string, number>>({});
+      }),
+    );
+    const terminalByMint = terminalOrphanByMint(existingJobs);
+    const closedLedger = yield* input.db.getClosedPositions().pipe(
+      Effect.map((rows) => ({ available: true as const, rows })),
+      Effect.catch((error) => {
+        logger.warn("Orphan settlement sweep deferred — closed-position ledger unavailable", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return Effect.succeed({ available: false as const, rows: [] });
+      }),
+    );
+    if (!closedLedger.available) return [];
+    const closedPositions = closedLedger.rows;
+    const jobs: SettlementJobRecord[] = [];
+    for (const [mint, holding] of holdings) {
+      const attribution = matchOrphanMintToClosedPosition(closedPositions, mint, input.now);
+      const swept = nextOrphanSweepJob(
+        mint,
+        holding,
+        activeJobMints,
+        positionBackedMints,
+        terminalByMint,
+        prices[mint] ?? 0,
+        input.walletAddress,
+        input.agentInstanceId,
+        input.settlementDustUsd,
+        input.settlementMaxPendingMs,
+        input.now,
+        input.stablecoinMints,
+        attribution,
+      );
+      if (swept) jobs.push(swept);
+    }
+    return jobs;
+  });
+}

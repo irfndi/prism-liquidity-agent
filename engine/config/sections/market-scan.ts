@@ -1,0 +1,606 @@
+import { Config, Effect } from "effect";
+import { MAX_RUNNER_CONFIRM_CYCLES } from "../../market-runner.js";
+import { normalizeMarketScanPageSize, parsePctList } from "../parse.js";
+import type { ConfigLoadHelpers, MarketScanBandInputs } from "../load-helpers.js";
+
+export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
+  const { validatedNumber, validatedBoolean, validatedEnum } = helpers;
+  return Effect.gen(function* () {
+    // ─── Fallen-angel mode (Wave 19) ───────────────────────────────────────────
+    const fallenAngelEnabled = yield* validatedBoolean("FALLEN_ANGEL_ENABLED", false);
+    const fallenAngelMinTvlUsd = yield* validatedNumber("FALLEN_ANGEL_MIN_TVL_USD", 0, 50_000);
+    const fallenAngelMinDrawdownPct = yield* validatedNumber(
+      "FALLEN_ANGEL_MIN_DRAWDOWN_PCT",
+      0,
+      0.6,
+      1,
+    );
+    const fallenAngelMaxDrawdownPct = yield* validatedNumber(
+      "FALLEN_ANGEL_MAX_DRAWDOWN_PCT",
+      0,
+      0.95,
+      1,
+    );
+    const fallenAngelVolBaselineMin = yield* validatedNumber(
+      "FALLEN_ANGEL_VOL_BASELINE_MIN",
+      0,
+      0.02,
+    );
+    const fallenAngelVolBaselineMax = yield* validatedNumber(
+      "FALLEN_ANGEL_VOL_BASELINE_MAX",
+      0,
+      0.35,
+    );
+    const fallenAngelMaxRugcheckScore = yield* validatedNumber(
+      "FALLEN_ANGEL_MAX_RUGCHECK_SCORE",
+      0,
+      60,
+      100,
+    );
+    const fallenAngelMinHolders = yield* validatedNumber("FALLEN_ANGEL_MIN_HOLDERS", 1, 300);
+    const fallenAngelMaxTop10HolderPct = yield* validatedNumber(
+      "FALLEN_ANGEL_MAX_TOP10_HOLDER_PCT",
+      0,
+      0.5,
+      1,
+    );
+    const fallenAngelTpRungs = parsePctList(
+      "FALLEN_ANGEL_TP_RUNGS",
+      yield* Config.String("FALLEN_ANGEL_TP_RUNGS").pipe(
+        Effect.orElseSucceed(() => "0.15,0.30,0.50"),
+      ),
+      [0.15, 0.3, 0.5],
+    );
+    const fallenAngelTpFractions = parsePctList(
+      "FALLEN_ANGEL_TP_FRACTIONS",
+      yield* Config.String("FALLEN_ANGEL_TP_FRACTIONS").pipe(
+        Effect.orElseSucceed(() => "0.4,0.3,0.3"),
+      ),
+      [0.4, 0.3, 0.3],
+    );
+    const fallenAngelInvalidationStopPct = yield* validatedNumber(
+      "FALLEN_ANGEL_INVALIDATION_STOP_PCT",
+      0,
+      0.25,
+      1,
+    );
+    const fallenAngelMaxPositions = yield* validatedNumber("FALLEN_ANGEL_MAX_POSITIONS", 1, 2);
+
+    // New feature configs
+    const stopLossPct = yield* validatedNumber("STOP_LOSS_PCT", 0, 0.15);
+    const trailingStopPct = yield* validatedNumber("TRAILING_STOP_PCT", 0, 0.1);
+    const trailingStopConfirmCycles = yield* validatedNumber(
+      "TRAILING_STOP_CONFIRM_CYCLES",
+      1,
+      2,
+      10,
+    );
+    const oorGracePeriodCycles = yield* validatedNumber("OOR_GRACE_PERIOD_CYCLES", 0, 3);
+    const feeClaimIntervalMs = yield* validatedNumber(
+      "FEE_CLAIM_INTERVAL_MS",
+      0,
+      24 * 60 * 60 * 1000,
+    );
+    const enablePoolDiscovery = yield* validatedBoolean("ENABLE_POOL_DISCOVERY", false);
+    const discoveryMinTvlUsd = yield* validatedNumber("DISCOVERY_MIN_TVL_USD", 0, 1_000_000);
+    const discoveryMinFeeRatio = yield* validatedNumber("DISCOVERY_MIN_FEE_RATIO", 0, 1.5);
+    const marketScanEnabled = yield* validatedBoolean("MARKET_SCAN_ENABLED", false);
+    const marketScanRefreshIntervalMs = yield* validatedNumber(
+      "MARKET_SCAN_REFRESH_INTERVAL_MS",
+      60_000,
+      30 * 60_000,
+    );
+    const marketScanUniversePages = yield* validatedNumber("MARKET_SCAN_UNIVERSE_PAGES", 1, 3, 10);
+    const marketScanUniversePageSizeRaw = yield* validatedNumber(
+      "MARKET_SCAN_UNIVERSE_PAGE_SIZE",
+      0,
+      0,
+      1000,
+    );
+    const marketScanUniversePageSize = normalizeMarketScanPageSize(marketScanUniversePageSizeRaw);
+    // Unset/garbage sort fetches BOTH axes (TVL-desc + fee/TVL-desc, deduped)
+    // in the adapter, so hot small-TVL pools enter the fetched universe
+    // automatically; MARKET_SCAN_UNIVERSE_SORT=fee keeps the single-axis
+    // fee fetch. The "tvl" fallback value is the both-axes trigger.
+    const marketScanUniverseSort = yield* validatedEnum(
+      "MARKET_SCAN_UNIVERSE_SORT",
+      ["tvl", "fee"] as const,
+      "tvl",
+    );
+    const marketScanUniverseCreatedAxis = yield* validatedBoolean(
+      "MARKET_SCAN_UNIVERSE_CREATED_AXIS",
+      true,
+    );
+    const marketScanMinTvlUsd = yield* validatedNumber("MARKET_SCAN_MIN_TVL_USD", 0, 50_000);
+    const marketScanMaxTvlUsd = yield* validatedNumber(
+      "MARKET_SCAN_MAX_TVL_USD",
+      0,
+      0,
+      100_000_000,
+    );
+    const marketScanMinTurnoverRaw = yield* validatedNumber("MARKET_SCAN_MIN_TURNOVER", 0, 0.02);
+    const marketScanMaxTurnoverRaw = yield* validatedNumber("MARKET_SCAN_MAX_TURNOVER", 0, 50);
+    const marketScanMinFeeApr = yield* validatedNumber("MARKET_SCAN_MIN_FEE_APR", 0, 100);
+    // Flat SOL/stable majors need a higher measured APR than the general market
+    // floor — historical ledger: two SOL/USDC pools ≈ −$217 all-time.
+    const marketScanMajorMinFeeApr = yield* validatedNumber(
+      "MARKET_SCAN_MAJOR_MIN_FEE_APR",
+      0,
+      200,
+    );
+    // Market-runner lane: when enabled, market-scan pools whose fee APR clears
+    // the runner floor enter with the LAUNCH posture (time-boxed, dip-anchored,
+    // 0.25 drawdown, scale-in) instead of the flat normal posture — the engine
+    // holds HIGH-YIELD pools rather than flat majors. Rotation exits the lowest-
+    // APR held position when the portfolio is full and a much hotter runner is
+    // available. OFF by default; paper-first.
+    const runnerPresetEnabled = yield* validatedBoolean("RUNNER_PRESET_ENABLED", false);
+
+    const marketScanRunnerEnabled = yield* validatedBoolean("MARKET_SCAN_RUNNER_ENABLED", false);
+    const marketScanRunnerMinFeeApr = yield* validatedNumber(
+      "MARKET_SCAN_RUNNER_MIN_FEE_APR",
+      0,
+      500,
+    );
+    // Runner drift floor: a runner whose net active-bin drift sits below this
+    // floor is a sustained decliner, not a dip — the runner lane's dip-ladder
+    // premise is buying the shakeout WITHIN a healthy rising pool, not buying a
+    // pool already bleeding for hours. Mirrors the normal-lane drift gate's
+    // default. Clamped at 0 so it can never reject on a positive floor.
+    const marketScanRunnerMinDriftBins = yield* validatedNumber(
+      "MARKET_SCAN_RUNNER_MIN_DRIFT_BINS",
+      -100,
+      -8,
+      0,
+    );
+    const marketScanRotationEnabled = yield* validatedBoolean(
+      "MARKET_SCAN_ROTATION_ENABLED",
+      false,
+    );
+    const marketScanRotationAprMult = yield* validatedNumber("MARKET_SCAN_ROTATION_APR_MULT", 1, 5);
+    const normalLaneRotationEnabled = yield* validatedBoolean(
+      "NORMAL_LANE_ROTATION_ENABLED",
+      false,
+    );
+    const normalLaneRotationAprMult = yield* validatedNumber("NORMAL_LANE_ROTATION_APR_MULT", 1, 3);
+    // Runner admission + rotation superiority must persist across this many
+    // consecutive above-floor APR observations (rule: no single-cycle spikes).
+    const marketScanRunnerConfirmCycles = yield* validatedNumber(
+      "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
+      1,
+      2,
+      MAX_RUNNER_CONFIRM_CYCLES,
+    );
+    // TTL for the rotation arm: the incumbent EXIT executes only while the
+    // runner's admission is still fresh (cancel-and-preserve semantics).
+    const marketScanRotationArmMs = yield* validatedNumber(
+      "MARKET_SCAN_ROTATION_ARM_MS",
+      60_000,
+      1_800_000,
+    );
+    // G7: deterministic EXIT when a tracked position's measured fee APR drops
+    // below its entry-time APR × this fraction (self-healing flat majors).
+    const yieldRegressionExitPct = yield* validatedNumber("YIELD_REGRESSION_EXIT_PCT", 0, 0.5);
+    // G3 net-fee capture model: conversion + harvest costs subtracted from
+    // expected fees before the runner comparison votes.
+    const feeCaptureConversionCostPct = yield* validatedNumber(
+      "FEE_CAPTURE_CONVERSION_COST_PCT",
+      0,
+      0.05,
+    );
+    const feeCaptureHarvestCostUsd = yield* validatedNumber(
+      "FEE_CAPTURE_HARVEST_COST_USD",
+      0,
+      0.01,
+    );
+    // Cost-aware runner gate: per-swap cost + a net-daily-yield floor the runner
+    // must clear AFTER churn/IL/swap costs. The floor is the "no bleeds" rule —
+    // a runner that cannot clear it is never entered, or is exited early.
+    const runnerSwapCostPct = yield* validatedNumber("RUNNER_SWAP_COST_PCT", 0, 0.005, 0.1);
+    const runnerNetFloorPct = yield* validatedNumber("RUNNER_NET_FLOOR_PCT", 0, 1, 100);
+    // ── Regime gate (ORCA-inspired, paper-first, advisory-only) ────────────
+    // Herding damper: block NEW ENTERs while scanned pools move in lockstep
+    // (systemic stress — the window where rugs cluster). Fail-open: unknown
+    // correlation state never blocks; exits are never affected.
+    const regimeHerdingGateEnabled = yield* validatedBoolean("REGIME_HERDING_GATE_ENABLED", false);
+    const regimeHerdingEdgeThreshold = yield* validatedNumber(
+      "REGIME_HERDING_EDGE_THRESHOLD",
+      0.5,
+      0.8,
+      1,
+    );
+    const regimeHerdingCorrThreshold = yield* validatedNumber(
+      "REGIME_HERDING_CORR_THRESHOLD",
+      0.3,
+      0.6,
+      1,
+    );
+    // Euphoria damper (runner lane): reject a runner whose current measured APR
+    // is a vertical spike vs its OWN recent history (top-percentile self-rank).
+    // Durable high APR is flat-high and passes; blow-off tops fail.
+    const runnerAprOutlierEnabled = yield* validatedBoolean("RUNNER_APR_OUTLIER_ENABLED", false);
+    const runnerAprOutlierPercentile = yield* validatedNumber(
+      "RUNNER_APR_OUTLIER_PERCENTILE",
+      0.5,
+      0.98,
+      0.999,
+    );
+
+    // ── Flash volume trigger (hot-window lane, paper-first) ────────────────
+    // Fees lag volume: a measured burst against a pool's OWN trailing snapshot
+    // baseline is the EARLY entry signal while the 1h fee ratio still lags its
+    // floor. Signal source is the pool_snapshots history we already persist —
+    // zero new API load. Measured stats only; default OFF.
+    const flashVolumeTriggerEnabled = yield* validatedBoolean(
+      "FLASH_VOLUME_TRIGGER_ENABLED",
+      false,
+    );
+    const flashMinSpikeRatio = yield* validatedNumber("FLASH_MIN_SPIKE_RATIO", 1, 1.2, 20);
+    const flashBaselineWindow = yield* validatedNumber("FLASH_BASELINE_WINDOW", 3, 8, 24);
+    const flashMinVolumeUsd = yield* validatedNumber("FLASH_MIN_VOLUME_USD", 0, 10_000, 10_000_000);
+
+    // ── Churn circuit breaker + hold bias (2026-08-22 audit) ───────────────
+    // All-time losses concentrated in two churned pools (−$163/221 trades and
+    // −$64.76/125 trades) while a passive replay of the same pool nets +$17:
+    // trade COUNT is the damage mechanism. Cap same-pool re-entries per UTC
+    // day BEFORE the bleed accumulates, and let in-range positions keep
+    // collecting fees instead of being recycled by fee-trend exits.
+    const churnMaxEntriesPerPoolPerDay = yield* validatedNumber(
+      "CHURN_MAX_ENTRIES_PER_POOL_PER_DAY",
+      0,
+      4,
+      100,
+    );
+    const holdBiasEnabled = yield* validatedBoolean("HOLD_BIAS_ENABLED", false);
+    // Laddering: tight+wide split for fee capture vs buffer. Default OFF — when ON an ENTER
+    // is executed as two positions (half size each) with scaled half-widths, reusing the
+    // existing MAX_POSITIONS_PER_POOL=2 capacity. Tight leg harvests fees, wide leg survives chop.
+    const ladderEnabled = yield* validatedBoolean("LADDER_ENABLED", false);
+    const ladderTightMult = yield* validatedNumber("LADDER_TIGHT_MULT", 0.1, 0.6, 2);
+    const ladderWideMult = yield* validatedNumber("LADDER_WIDE_MULT", 0.1, 1.6, 3);
+    // Volume+fees focus: absolute activity floors keep the scan universe on
+    // pools with real fee dollars and real volume (honeypot counter-signal).
+    const marketScanMinFees24hUsd = yield* validatedNumber(
+      "MARKET_SCAN_MIN_FEES_24H_USD",
+      0,
+      0,
+      1_000_000,
+    );
+    const marketScanMinVolume24hUsd = yield* validatedNumber(
+      "MARKET_SCAN_MIN_VOLUME_24H_USD",
+      0,
+      0,
+      100_000_000,
+    );
+
+    // G4 economic harvest gate: claim only when net proceeds clear the floor
+    // and estimated tx cost stays under the fraction of gross fees.
+    // Measured claim cost: one base-fee DLMM tx (5,000 lamports ≈ $0.0005 at
+    // $100 SOL), two when the platform-fee split transfer rides along. The old
+    // $1 floor / $0.005 estimate blocked every sub-$1 claim — i.e. every claim
+    // a small position ever accumulates mid-hold — while the real cost is
+    // three orders of magnitude smaller. Floor $0.02 keeps dust polling out
+    // without stranding economic claims; unswept fees still credit at exit.
+    const harvestMinNetUsd = yield* validatedNumber("HARVEST_MIN_NET_USD", 0, 0.02);
+    const harvestMaxCostPct = yield* validatedNumber("HARVEST_MAX_COST_PCT", 0, 0.15);
+    const harvestTxCostUsdEst = yield* validatedNumber("HARVEST_TX_COST_USD_EST", 0, 0.001);
+    // G5 transfer-tax screen: reject legs with an enabled Token-2022
+    // transfer-fee extension unless explicitly allowed.
+    const allowTransferFeeTokens = yield* validatedBoolean("ALLOW_TRANSFER_FEE_TOKENS", false);
+    // G6 token-level failure breaker: a failed EXIT on a token blocks new
+    // entries into any pool holding that token for this window.
+    const tokenFailureBlockMs = yield* validatedNumber("TOKEN_FAILURE_BLOCK_MS", 60_000, 3_600_000);
+    // Rug detection: a position closed at a catastrophic realized loss marks a
+    // rug/drained token — block re-entry into its non-stable legs (the base
+    // leg is never blocked) for a longer window than the failure breaker.
+    const rugExitLossPct = yield* validatedNumber("RUG_EXIT_LOSS_PCT", 0.05, 0.5, 1);
+    const rugTokenBlockMs = yield* validatedNumber(
+      "RUG_TOKEN_BLOCK_MS",
+      3_600_000,
+      604_800_000,
+      2_592_000_000,
+    );
+    // ── TA / filter-quality (forensics-driven, paper-first) ────────────────
+    // Economic EXITs (fee/IL < 0.5, yield-regression) must not fire before fees
+    // can accrue. Capital-protection exits (trailing stop, TVL drop, W15, IL
+    // dominance, dust, position-loss-cap) stay age-free. Default 12h (ledger:
+    // best expectancy in the 12–24h band; 4–12h was the weak zone).
+    const minYieldExitAgeMs = yield* validatedNumber(
+      "MIN_YIELD_EXIT_AGE_MS",
+      0,
+      43_200_000,
+      172_800_000,
+    );
+    // Hard age backstop, independent of measured-fee status. Default 7 days:
+    // looser than the cross-wallet-validated <1d sweet spot on purpose — this
+    // is the last-resort net for positions the economic exits can't see
+    // (unmeasured fee source), not the primary hold-time lever. Clamped
+    // [1h, 30 days]; 0 disables.
+    const maxPositionAgeMs = yield* validatedNumber(
+      "MAX_POSITION_AGE_MS",
+      0,
+      604_800_000,
+      2_592_000_000,
+    );
+    // Fee-starvation exit: old AND earning nothing is dead capital, not patience.
+    const feeStarvationAgeMs = yield* validatedNumber(
+      "FEE_STARVATION_AGE_MS",
+      0,
+      259_200_000,
+      2_592_000_000,
+    );
+    const feeStarvationMinFeesUsd = yield* validatedNumber(
+      "FEE_STARVATION_MIN_FEES_USD",
+      0,
+      1,
+      100,
+    );
+    // Left-tail hard stop: mark PnL ≤ -(deposited × pct) → EXIT. Default 35%.
+    const maxPositionLossPct = yield* validatedNumber("MAX_POSITION_LOSS_PCT", 0, 0.35, 1);
+    // Stale-read guard (2026-12-14): a blind fallback mark must never vote on
+    // mark-projection exits. 5 min stale / 30 min forced exit; 0 disables.
+    const positionStaleReadMs = yield* validatedNumber(
+      "POSITION_STALE_READ_MS",
+      0,
+      300_000,
+      86_400_000,
+    );
+    const positionStaleExitMs = yield* validatedNumber(
+      "POSITION_STALE_EXIT_MS",
+      0,
+      1_800_000,
+      86_400_000,
+    );
+    // B: momentum/timing ENTER gate + confidence boost — the throughput fix.
+    // ENTER rejected when the recent active-bin drift is strongly negative
+    // (cascading price); positive drift boosts the confidence so a feeIl ~2
+    // pool with real upward momentum crosses the 0.65 floor without lowering
+    // the threshold for static pools.
+    const marketScanMaxNegativeDriftBins = yield* validatedNumber(
+      "MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS",
+      -100,
+      -8,
+      0, // clamp at 0: a positive floor would reject every normal ENTER (drift < +N)
+    );
+    const entryMomentumConfBoost = yield* validatedNumber("ENTRY_MOMENTUM_CONF_BOOST", 0, 0.05);
+    const entryMomentumReferenceBins = yield* validatedNumber(
+      "ENTRY_MOMENTUM_REFERENCE_BINS",
+      1,
+      20,
+    );
+    const entryMomentumScoreWeight = yield* validatedNumber("ENTRY_MOMENTUM_SCORE_WEIGHT", 0, 0.15);
+    // C: take-profit for normal positions (winrate — lock profits instead of
+    // waiting for a loss-side exit). Single-rung full exit at the target.
+    const takeProfitEnabled = yield* validatedBoolean("TAKE_PROFIT_ENABLED", false);
+    const takeProfitPct = yield* validatedNumber("TAKE_PROFIT_PCT", 0.01, 0.15); // 0 would build an at-entry rung -> instant zero-profit EXIT
+    // TA-exhaustion EXIT policy (#237): the trigger is price-only, so its
+    // threshold and hold floor are operator-tunable. The exit is always
+    // profit-only (known non-negative projected P&L); losses are left to the
+    // loss-side capital-protection gates.
+    const taExhaustionEnabled = yield* validatedBoolean("TA_EXHAUSTION_ENABLED", true);
+    const taExhaustionRsiThreshold = yield* validatedNumber(
+      "TA_EXHAUSTION_RSI_THRESHOLD",
+      50,
+      90,
+      100,
+    );
+    const taExhaustionMinHoldMs = yield* validatedNumber(
+      "TA_EXHAUSTION_MIN_HOLD_MS",
+      0,
+      0,
+      604_800_000,
+    );
+    const taExhaustionMinNetUsd = yield* validatedNumber(
+      "TA_EXHAUSTION_MIN_NET_USD",
+      0,
+      0,
+      1_000_000,
+    );
+    const taExhaustionMaturityFloor = yield* validatedBoolean("TA_EXHAUSTION_MATURITY_FLOOR", true);
+    // Bear-market TA lane (AMA playbook): Bollinger/Supertrend/Fib ENTER damper
+    // + profit-lock EXIT + ATH bidask / support spot shape picks. Fail-open on
+    // cold history; the limit proxy is a dip-anchored single-sided entry, never
+    // a W14 limit order.
+    const taGateEnabled = yield* validatedBoolean("TA_GATE_ENABLED", true);
+    const taLimitProxyEnabled = yield* validatedBoolean("TA_LIMIT_PROXY_ENABLED", true);
+    const taLimitProxyMaxTurnover = yield* validatedNumber(
+      "TA_LIMIT_PROXY_MAX_TURNOVER",
+      0,
+      0.1,
+      50,
+    );
+    const taLimitDipPct = yield* validatedNumber("TA_LIMIT_DIP_PCT", 0.005, 0.03, 0.25);
+    const taAthBidaskThreshold = yield* validatedNumber("TA_ATH_BIDASK_THRESHOLD", 0.8, 0.95, 1);
+    // D: backtest replay fidelity — empty-bin snapshots must not reject every
+    // tick (paper DB stores bins:[] so the replay admitted nothing).
+    const backtestTolerateEmptyBins = yield* validatedBoolean("BACKTEST_TOLERATE_EMPTY_BINS", true);
+    const marketScanTopK = yield* validatedNumber("MARKET_SCAN_TOP_K", 1, 30, 200);
+    const marketScanMaxPools = yield* validatedNumber("MARKET_SCAN_MAX_POOLS", 1, 60, 500);
+    const marketScanMaxPoolsPerPair = yield* validatedNumber(
+      "MARKET_SCAN_MAX_POOLS_PER_PAIR",
+      0,
+      2,
+      200,
+    );
+    const marketScanExcludeStablePairs = yield* validatedBoolean(
+      "MARKET_SCAN_EXCLUDE_STABLE_PAIRS",
+      false,
+    );
+    const marketScanMinHolders = yield* validatedNumber("MARKET_SCAN_MIN_HOLDERS", 0, 1000);
+    const marketScanMinTokenMarketCapUsd = yield* validatedNumber(
+      "MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD",
+      0,
+      0,
+      1_000_000_000_000,
+    );
+    const marketScanRequireRenouncedMint = yield* validatedBoolean(
+      "MARKET_SCAN_REQUIRE_RENOUNCED_MINT",
+      true,
+    );
+    const marketScanVerifiedExemptMinTvlUsd = yield* validatedNumber(
+      "MARKET_SCAN_VERIFIED_EXEMPT_MIN_TVL_USD",
+      0,
+      100_000,
+    );
+    // AX-R: size-capped mint-authority runner exemption (default OFF). The cap
+    // is validated like its neighbors; 0 disables the exemption end-to-end
+    // (screen never exempts, and sizing rejects rather than clamps).
+    const marketScanAllowMintAuthorityRunner = yield* validatedBoolean(
+      "MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER",
+      false,
+    );
+    const marketScanMintAuthorityRunnerMaxSizeUsd = yield* validatedNumber(
+      "MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD",
+      0,
+      25,
+    );
+    const marketScanMinPoolAgeHours = yield* validatedNumber(
+      "MARKET_SCAN_MIN_POOL_AGE_HOURS",
+      0,
+      24,
+      24 * 30,
+    );
+    const marketScanMinBinStepRaw = yield* validatedNumber("MARKET_SCAN_MIN_BIN_STEP", 0, 2, 100);
+    const marketScanMaxBinStepRaw = yield* validatedNumber(
+      "MARKET_SCAN_MAX_BIN_STEP",
+      1,
+      200,
+      2000,
+    );
+    const launchScanEnabled = yield* validatedBoolean("LAUNCH_SCAN_ENABLED", false);
+    const launchScanRefreshIntervalMs = yield* validatedNumber(
+      "LAUNCH_SCAN_REFRESH_INTERVAL_MS",
+      10_000,
+      120_000,
+    );
+    const launchScanTopK = yield* validatedNumber("LAUNCH_SCAN_TOP_K", 1, 30, 200);
+    const launchScanUniverseSize = yield* validatedNumber(
+      "LAUNCH_SCAN_UNIVERSE_SIZE",
+      1,
+      100,
+      1000,
+    );
+    const launchScanMinTvlUsdRaw = yield* validatedNumber("LAUNCH_SCAN_MIN_TVL_USD", 0, 5_000);
+    const launchScanMaxTvlUsdRaw = yield* validatedNumber("LAUNCH_SCAN_MAX_TVL_USD", 0, 1_000_000);
+
+    const fields = {
+      stopLossPct,
+      trailingStopPct,
+      trailingStopConfirmCycles,
+      oorGracePeriodCycles,
+      feeClaimIntervalMs,
+      enablePoolDiscovery,
+      discoveryMinTvlUsd,
+      discoveryMinFeeRatio,
+      marketScanEnabled,
+      marketScanRefreshIntervalMs,
+      marketScanUniversePages,
+      marketScanUniversePageSize,
+      marketScanUniverseSort,
+      marketScanUniverseCreatedAxis,
+      marketScanMinTvlUsd,
+      marketScanMaxTvlUsd,
+      marketScanMinFeeApr,
+      marketScanMajorMinFeeApr,
+      marketScanRunnerEnabled,
+      runnerPresetEnabled,
+      marketScanRunnerMinFeeApr,
+      marketScanRunnerMinDriftBins,
+      marketScanRotationEnabled,
+      marketScanRotationAprMult,
+      normalLaneRotationEnabled,
+      normalLaneRotationAprMult,
+      marketScanRunnerConfirmCycles,
+      marketScanRotationArmMs,
+      yieldRegressionExitPct,
+      feeCaptureConversionCostPct,
+      feeCaptureHarvestCostUsd,
+      runnerSwapCostPct,
+      runnerNetFloorPct,
+      harvestMinNetUsd,
+      harvestMaxCostPct,
+      harvestTxCostUsdEst,
+      regimeHerdingGateEnabled,
+      regimeHerdingEdgeThreshold,
+      regimeHerdingCorrThreshold,
+      runnerAprOutlierEnabled,
+      runnerAprOutlierPercentile,
+      flashVolumeTriggerEnabled,
+      flashMinSpikeRatio,
+      flashBaselineWindow,
+      flashMinVolumeUsd,
+      churnMaxEntriesPerPoolPerDay,
+      holdBiasEnabled,
+      ladderEnabled,
+      ladderTightMult,
+      ladderWideMult,
+      marketScanMinFees24hUsd,
+      marketScanMinVolume24hUsd,
+      allowTransferFeeTokens,
+      tokenFailureBlockMs,
+      rugExitLossPct,
+      rugTokenBlockMs,
+      minYieldExitAgeMs,
+      maxPositionAgeMs,
+      feeStarvationAgeMs,
+      feeStarvationMinFeesUsd,
+      maxPositionLossPct,
+      positionStaleReadMs,
+      positionStaleExitMs,
+      marketScanMaxNegativeDriftBins,
+      entryMomentumConfBoost,
+      entryMomentumReferenceBins,
+      entryMomentumScoreWeight,
+      takeProfitEnabled,
+      takeProfitPct,
+      taExhaustionEnabled,
+      taExhaustionRsiThreshold,
+      taExhaustionMinHoldMs,
+      taExhaustionMinNetUsd,
+      taExhaustionMaturityFloor,
+      taGateEnabled,
+      taLimitProxyEnabled,
+      taLimitProxyMaxTurnover,
+      taLimitDipPct,
+      taAthBidaskThreshold,
+      backtestTolerateEmptyBins,
+      marketScanTopK,
+      marketScanMaxPools,
+      marketScanMaxPoolsPerPair,
+      marketScanExcludeStablePairs,
+      marketScanMinHolders,
+      marketScanMinTokenMarketCapUsd,
+      marketScanRequireRenouncedMint,
+      marketScanVerifiedExemptMinTvlUsd,
+      marketScanAllowMintAuthorityRunner,
+      marketScanMintAuthorityRunnerMaxSizeUsd,
+      marketScanMinPoolAgeHours,
+      launchScanEnabled,
+      launchScanRefreshIntervalMs,
+      launchScanTopK,
+      launchScanUniverseSize,
+      fallenAngelEnabled,
+      fallenAngelMinTvlUsd,
+      fallenAngelMinDrawdownPct,
+      fallenAngelMaxDrawdownPct,
+      fallenAngelVolBaselineMin,
+      fallenAngelVolBaselineMax,
+      fallenAngelMaxRugcheckScore,
+      fallenAngelMinHolders,
+      fallenAngelMaxTop10HolderPct,
+      fallenAngelTpRungs,
+      fallenAngelTpFractions,
+      fallenAngelInvalidationStopPct,
+      fallenAngelMaxPositions,
+    };
+    const bandInputs: MarketScanBandInputs = {
+      marketScanMinBinStepRaw,
+      marketScanMaxBinStepRaw,
+      marketScanMinTurnoverRaw,
+      marketScanMaxTurnoverRaw,
+      launchScanMinTvlUsdRaw,
+      launchScanMaxTvlUsdRaw,
+    };
+    return { fields, bandInputs };
+  });
+}

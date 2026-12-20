@@ -1,0 +1,383 @@
+import { Config, Effect } from "effect";
+import type { RebalanceDirection } from "../../rebalance-policy.js";
+import {
+  AUTONOMOUS_TOKEN_CONFIG_DEFAULTS,
+  CAPITAL_TIER_VALUES,
+  normalizeHeliusUrlList,
+  resolveConfiguredRpcFallbackInput,
+  resolvePrimaryRpcUrl,
+  resolveRpcFallbackUrl,
+  resolveTxHistoryRpcFallbackUrl,
+  resolveTxHistoryRpcUrl,
+} from "../parse.js";
+import type { ConfigLoadHelpers } from "../load-helpers.js";
+
+export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) {
+  const {
+    validatedNumber,
+    validatedBoolean,
+    validatedEnum,
+    dieIfNotIntegerEnv,
+    parseAutonomousTokenMode,
+    loadWalletPrivateKey,
+    requireAgentInstanceId,
+    assertSolBidResearchPaperOnly,
+  } = helpers;
+  return Effect.gen(function* () {
+    const walletPrivateKey = yield* loadWalletPrivateKey();
+    const heliusApiKey = yield* Config.String("HELIUS_API_KEY").pipe(
+      Effect.orElseSucceed(() => (isTest ? "test-helius-key" : "")),
+    );
+    const heliusDasDisabled = yield* validatedBoolean("HELIUS_DAS_DISABLED", false);
+    const solanaRpcUrlRaw = yield* Config.String("SOLANA_RPC_URL").pipe(
+      Effect.orElseSucceed(() =>
+        isTest ? "https://example.com" : "https://api.mainnet-beta.solana.com",
+      ),
+    );
+    const solanaRpcFallbackUrlRaw = yield* Config.String("SOLANA_RPC_FALLBACK_URL").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    // Plural alias support: merge both so operators who set only the plural
+    // spelling are never silently ignored; singular is documented.
+    const solanaRpcFallbackUrlsRaw = yield* Config.String("SOLANA_RPC_FALLBACK_URLS").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const solanaRpcFallbackUrlInput = resolveConfiguredRpcFallbackInput(
+      solanaRpcFallbackUrlRaw,
+      solanaRpcFallbackUrlsRaw,
+    );
+
+    // If no SOLANA_RPC_URL is configured but a Helius key is present, prefer
+    // Helius over the public Solana RPC for reliability.
+    const solanaRpcUrl = normalizeHeliusUrlList(
+      resolvePrimaryRpcUrl(solanaRpcUrlRaw, isTest, heliusApiKey),
+      heliusApiKey,
+    );
+    const solanaSendTxRpcUrlRaw = yield* Config.String("SOLANA_SEND_TX_RPC_URL").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    // Dedicated private tx-submission endpoint (Jito Block Engine / Helius
+    // SWQoS / private RPC). Env-only secret: never from config.toml/DB, masked
+    // in logs/CLI. Empty/unset routes sends through the read RPC pool.
+    const solanaSendTxRpcUrl = normalizeHeliusUrlList(solanaSendTxRpcUrlRaw.trim(), heliusApiKey);
+
+    // Default the RPC fallback to keyless public providers ONLY for keyless
+    // public primaries (see resolveRpcFallbackUrl). A paid/keyed primary gets no
+    // silent public fallback — only an explicit SOLANA_RPC_FALLBACK_URL(S).
+    const solanaRpcFallbackUrl = normalizeHeliusUrlList(
+      resolveRpcFallbackUrl(solanaRpcFallbackUrlInput, solanaRpcUrl, isTest),
+      heliusApiKey,
+    );
+    const txHistoryRpcUrlRaw = yield* Config.String("TX_HISTORY_RPC_URL").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const txHistoryRpcFallbackUrlRaw = yield* Config.String("TX_HISTORY_RPC_FALLBACK_URL").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    // Dedicated TX-history RPC slots are separate from the adapter pool: keyless
+    // history sweeps only need getSignaturesForAddress/getTransaction, while the
+    // adapter's wallet-holding reads require support for programId-filtered
+    // getTokenAccountsByOwner that some public nodes lack. Empty/unset slots
+    // default to the adapter's resolved endpoint URLs (pre-existing behavior).
+    const txHistoryRpcUrl = normalizeHeliusUrlList(
+      resolveTxHistoryRpcUrl(txHistoryRpcUrlRaw, solanaRpcUrl),
+      heliusApiKey,
+    );
+    const txHistoryRpcFallbackUrl = normalizeHeliusUrlList(
+      resolveTxHistoryRpcFallbackUrl(
+        txHistoryRpcFallbackUrlRaw,
+        txHistoryRpcUrlRaw,
+        solanaRpcFallbackUrl,
+      ),
+      heliusApiKey,
+    );
+    // Rate-limit pacing for Solana RPC. The documented public endpoint allows
+    // ~4 req/s per method, so 250ms leaves headroom. Pacing is per endpoint in
+    // the adapter: adding independent providers multiplies aggregate capacity.
+    const rpcMinIntervalMs = yield* validatedNumber("RPC_MIN_INTERVAL_MS", 0, 250, 10_000);
+    // DLMM.create costs 1-2 Solana RPC reads per pool; the lbPair immutable
+    // fields do not change, so a longer TTL skips re-creation on repeat cycles.
+    // AX-PERF: default 300s → 1800s. The cached DLMM instance's consumed
+    // fields (mints, binStep, decimals) are immutable on-chain; dynamic
+    // values (active bin, bins, reserves, position values) are read fresh
+    // via the sliced-RPC paths and never served from this cache, and the
+    // tx-building paths (ENTER, both REBALANCEs) call refetchStates() on
+    // the cached instance before building instructions, so a stale
+    // lbPair.activeId can never reach a deposit/rebalance. A 30-min TTL
+    // cuts SDK create crawls ~6x on cold-pool rotations.
+    const dlmmCacheTtlMs = yield* validatedNumber(
+      "DLMM_CACHE_TTL_MS",
+      60_000,
+      1_800_000,
+      3_600_000,
+    );
+    const paperTrading = yield* validatedBoolean("PAPER_TRADING", true);
+    const wireMeterEnabled = yield* validatedBoolean("PRISM_WIRE_METER", true);
+    const configHotReloadEnabled = yield* validatedBoolean("CONFIG_HOT_RELOAD_ENABLED", false);
+    const capitalTier = yield* validatedEnum("CAPITAL_TIER", CAPITAL_TIER_VALUES, "manual");
+    const autonomousTokenModeRaw = yield* Config.String("AUTONOMOUS_TOKEN_MODE").pipe(
+      Effect.orElseSucceed(() => AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.autonomousTokenMode),
+    );
+    const autonomousTokenMode = yield* parseAutonomousTokenMode(autonomousTokenModeRaw);
+    const candidateMinHealthyScans = Math.floor(
+      yield* validatedNumber(
+        "CANDIDATE_MIN_HEALTHY_SCANS",
+        1,
+        AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.candidateMinHealthyScans,
+      ),
+    );
+    const candidateMinObservationMs = yield* validatedNumber(
+      "CANDIDATE_MIN_OBSERVATION_MS",
+      0,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.candidateMinObservationMs,
+    );
+    const candidateScanLimit = Math.floor(
+      yield* validatedNumber(
+        "CANDIDATE_SCAN_LIMIT",
+        1,
+        AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.candidateScanLimit,
+      ),
+    );
+    const candidateMinPoolAgeMs = yield* validatedNumber(
+      "CANDIDATE_MIN_POOL_AGE_MS",
+      0,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.candidateMinPoolAgeMs,
+    );
+    const maxMarketDataAgeMs = yield* validatedNumber(
+      "MAX_MARKET_DATA_AGE_MS",
+      1,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxMarketDataAgeMs,
+    );
+    const maxSwapSlippageBpsRaw = yield* Config.String("MAX_SWAP_SLIPPAGE_BPS").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    yield* dieIfNotIntegerEnv("MAX_SWAP_SLIPPAGE_BPS", maxSwapSlippageBpsRaw);
+    const configuredMaxSwapSlippageBps = yield* validatedNumber(
+      "MAX_SWAP_SLIPPAGE_BPS",
+      0,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxSwapSlippageBps,
+      10_000,
+    );
+    const maxSwapSlippageBps = Math.min(configuredMaxSwapSlippageBps, 50);
+    const maxSwapPriceImpactBps = yield* validatedNumber(
+      "MAX_SWAP_PRICE_IMPACT_BPS",
+      0,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxSwapPriceImpactBps,
+      10_000,
+    );
+    const settlementMaxImpactPct = yield* validatedNumber(
+      "SETTLEMENT_MAX_IMPACT_PCT",
+      0,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.settlementMaxImpactPct,
+      100,
+    );
+    const settlementDustUsd = yield* validatedNumber(
+      "SETTLEMENT_DUST_USD",
+      0,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.settlementDustUsd,
+    );
+    const settlementMaxPendingMs = yield* validatedNumber(
+      "SETTLEMENT_MAX_PENDING_MS",
+      1,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.settlementMaxPendingMs,
+    );
+    const maxDailyDrawdownPct = yield* validatedNumber(
+      "MAX_DAILY_DRAWDOWN_PCT",
+      0,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxDailyDrawdownPct,
+      100,
+    );
+    // SOL-denominated daily drawdown (docs/plan/2026-12-15-sol-denominated-
+    // drawdown-and-pnl.md): telemetry seeding defaults ON (observability
+    // only — persists a baseline, never blocks); gate enforcement defaults
+    // OFF and needs a positive MAX_SOL_DAILY_DRAWDOWN_PCT. USD behavior is
+    // unchanged unless the operator explicitly enables the SOL gate.
+    const solDailyDrawdownTelemetryEnabled = yield* validatedBoolean(
+      "SOL_DAILY_DRAWDOWN_TELEMETRY_ENABLED",
+      true,
+    );
+    const solDailyDrawdownEnabled = yield* validatedBoolean("SOL_DAILY_DRAWDOWN_ENABLED", false);
+    const maxSolDailyDrawdownPct = yield* validatedNumber("MAX_SOL_DAILY_DRAWDOWN_PCT", 0, 0, 100);
+    const maxConsecutiveExecutionFailures = Math.floor(
+      yield* validatedNumber(
+        "MAX_CONSECUTIVE_EXECUTION_FAILURES",
+        1,
+        AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxConsecutiveExecutionFailures,
+      ),
+    );
+    const agentInstanceIdRaw = yield* Config.String("AGENT_INSTANCE_ID").pipe(
+      Effect.orElseSucceed(() => AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.agentInstanceId),
+    );
+    const agentInstanceId = yield* requireAgentInstanceId(agentInstanceIdRaw);
+    const scanIntervalMs = yield* validatedNumber("SCAN_INTERVAL_MS", 10_000, 600_000, 3_600_000);
+    const scanCycleBudgetMs = yield* validatedNumber("SCAN_CYCLE_BUDGET_MS", 0, 0, 3_600_000);
+    const minPoolTvlUsd = yield* validatedNumber("MIN_POOL_TVL_USD", 0, 50_000);
+    const minFeeIlRatio = yield* validatedNumber("MIN_FEE_IL_RATIO", 0, 1.2, 10);
+    const tvlDropExitPct = yield* validatedNumber("TVL_DROP_EXIT_PCT", 0, 0.3, 1);
+    const volumeAuthThreshold = yield* validatedNumber("VOLUME_AUTH_THRESHOLD", 0, 0.7, 1);
+    const minRebalanceIntervalMs = yield* validatedNumber(
+      "MIN_REBALANCE_INTERVAL_MS",
+      0,
+      24 * 60 * 60 * 1000,
+    );
+    const rebalanceGraceFloorMs = yield* validatedNumber("REBALANCE_GRACE_FLOOR_MS", 0, 3_600_000);
+    const minRebalanceNetBenefitUsd = yield* validatedNumber(
+      "MIN_REBALANCE_NET_BENEFIT_USD",
+      0,
+      10,
+    );
+    const minRebalanceNetBenefitPct = yield* validatedNumber(
+      "MIN_REBALANCE_NET_BENEFIT_PCT",
+      0,
+      0,
+      1,
+    );
+    const rebalanceCrystallizationFactor = yield* validatedNumber(
+      "REBALANCE_CRYSTALLIZATION_FACTOR",
+      0,
+      1,
+      2,
+    );
+    const rebalanceDirection: RebalanceDirection = yield* validatedEnum(
+      "REBALANCE_DIRECTION",
+      ["both", "up", "down"] as const,
+      "both",
+    );
+    const redistributionTriggerBins = Math.floor(
+      yield* validatedNumber("REDISTRIBUTION_TRIGGER_BINS", 0, 0, 51),
+    );
+    const redistributionMinIntervalMs = yield* validatedNumber(
+      "REDISTRIBUTION_MIN_INTERVAL_MS",
+      0,
+      3_600_000,
+      86_400_000,
+    );
+    const redistributionFlipBufferBins = Math.floor(
+      yield* validatedNumber("REDISTRIBUTION_FLIP_BUFFER_BINS", 0, 0, 20),
+    );
+    const confidenceThreshold = yield* validatedNumber("CONFIDENCE_THRESHOLD", 0, 0.65, 1);
+    const paperPortfolioUsd = yield* validatedNumber("PAPER_PORTFOLIO_USD", 1, 10_000);
+    // W3-FIDELITY paper execution-reality knobs. Defaults match live-parity
+    // (`isPaperParityProfile`); 0 selects the idealized-sandbox behavior.
+    const paperExitShortfallBps = yield* validatedNumber("PAPER_EXIT_SHORTFALL_BPS", 0, 50, 1000);
+    const paperRentLockLamports = yield* validatedNumber(
+      "PAPER_RENT_LOCK_LAMPORTS",
+      0,
+      45_000_000,
+      1_000_000_000,
+    );
+    const paperPriorityFeeUsd = yield* validatedNumber("PAPER_PRIORITY_FEE_USD", 0, 0.001, 10);
+    const paperUseLiveSolPrice = yield* validatedBoolean("PAPER_USE_LIVE_SOL_PRICE", true);
+    const minBinUtilization = yield* validatedNumber("MIN_BIN_UTILIZATION", 0, 0.3, 1);
+    const maxRebalanceRangeBins = yield* validatedNumber("MAX_REBALANCE_RANGE_BINS", 1, 200, 200);
+    // Paper-only SOL deep-bid research lane (engine/sol-bid-research.ts). The
+    // hard paper-only guard dies at config load when the switch is on outside
+    // PAPER_TRADING — the research profile can never run a live strategy.
+    const solBidResearchEnabled = yield* validatedBoolean("SOL_BID_RESEARCH_ENABLED", false);
+    const solBidResearchDepthPct = yield* validatedNumber(
+      "SOL_BID_RESEARCH_DEPTH_PCT",
+      0.05,
+      0.71,
+      0.95,
+    );
+    const solBidResearchExitSwapCostPct = yield* validatedNumber(
+      "SOL_BID_RESEARCH_EXIT_SWAP_COST_PCT",
+      0,
+      0.03,
+      0.5,
+    );
+    yield* assertSolBidResearchPaperOnly(solBidResearchEnabled, paperTrading);
+    const watchlistPoolsRaw = yield* Config.String("WATCHLIST_POOLS").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    // Default = the verified stablecoin mints (USDC, USDT, PYUSD). An explicit
+    // empty value (STABLECOIN_MINTS=) is present, not absent, so it disables the
+    // allowlist (empty set). Entries are pubkey-validated below, fail-closed.
+    const stablecoinMintsRaw = yield* Config.String("STABLECOIN_MINTS").pipe(
+      Effect.orElseSucceed(
+        () =>
+          "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v,Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB,2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
+      ),
+    );
+    const depegAbsoluteUsd = yield* validatedNumber("DEPEG_ABSOLUTE_USD", 0.001, 0.02);
+    const depegRelativePct = yield* validatedNumber("DEPEG_RELATIVE_PCT", 0.001, 0.02);
+    const liquidityDrainPct = yield* validatedNumber("LIQUIDITY_DRAIN_PCT", 0.01, 0.9);
+    const liquidityDrainLookbackSnapshots = yield* validatedNumber(
+      "LIQUIDITY_DRAIN_LOOKBACK_SNAPSHOTS",
+      1,
+      12,
+      // The bounded anchor query reads at most 64 rows: the reference snapshot is
+      // the Nth-newest, so a larger lookback would have no reference to compare
+      // against and would silently disable the drain signal.
+      64,
+    );
+
+    return {
+      fields: {
+        walletPrivateKey,
+        heliusApiKey,
+        heliusDasDisabled,
+        solanaRpcUrl,
+        solanaRpcFallbackUrl,
+        solanaSendTxRpcUrl,
+        rpcMinIntervalMs,
+        dlmmCacheTtlMs,
+        paperTrading,
+        wireMeterEnabled,
+        configHotReloadEnabled,
+        capitalTier,
+        autonomousTokenMode,
+        candidateMinHealthyScans,
+        candidateMinObservationMs,
+        candidateScanLimit,
+        candidateMinPoolAgeMs,
+        maxMarketDataAgeMs,
+        maxSwapSlippageBps,
+        maxSwapPriceImpactBps,
+        settlementMaxImpactPct,
+        settlementDustUsd,
+        settlementMaxPendingMs,
+        maxDailyDrawdownPct,
+        solDailyDrawdownTelemetryEnabled,
+        solDailyDrawdownEnabled,
+        maxSolDailyDrawdownPct,
+        maxConsecutiveExecutionFailures,
+        agentInstanceId,
+        scanIntervalMs,
+        scanCycleBudgetMs,
+        minPoolTvlUsd,
+        minFeeIlRatio,
+        tvlDropExitPct,
+        volumeAuthThreshold,
+        minRebalanceIntervalMs,
+        rebalanceGraceFloorMs,
+        minRebalanceNetBenefitUsd,
+        minRebalanceNetBenefitPct,
+        rebalanceCrystallizationFactor,
+        rebalanceDirection,
+        redistributionTriggerBins,
+        redistributionMinIntervalMs,
+        redistributionFlipBufferBins,
+        confidenceThreshold,
+        paperPortfolioUsd,
+        paperExitShortfallBps,
+        paperRentLockLamports,
+        paperPriorityFeeUsd,
+        paperUseLiveSolPrice,
+        minBinUtilization,
+        maxRebalanceRangeBins,
+        solBidResearchEnabled,
+        solBidResearchDepthPct,
+        solBidResearchExitSwapCostPct,
+        depegAbsoluteUsd,
+        depegRelativePct,
+        liquidityDrainPct,
+        liquidityDrainLookbackSnapshots,
+        txHistoryRpcUrl,
+        txHistoryRpcFallbackUrl,
+      },
+      watchlistPoolsRaw,
+      stablecoinMintsRaw,
+    };
+  });
+}

@@ -405,6 +405,19 @@ function finiteNumber(raw: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+function configLoaderText(): string {
+  const paths = ["engine/config-service.ts"];
+  if (existsSync("engine/config/sections")) {
+    for (const file of readdirSync("engine/config/sections").sort()) {
+      if (file.endsWith(".ts")) paths.push(`engine/config/sections/${file}`);
+    }
+  }
+  return paths
+    .filter((path) => existsSync(path))
+    .map((path) => readFileSync(path, "utf8"))
+    .join("\n");
+}
+
 /**
  * Numeric `validatedNumber` defaults from engine/config-service.ts, keyed by
  * env var name. Whitespace is normalized first so multi-line calls parse;
@@ -414,8 +427,9 @@ function finiteNumber(raw: string): number | null {
  */
 function validatedNumberDefaults(): Map<string, number> {
   const defaults = new Map<string, number>();
-  if (!existsSync("engine/config-service.ts")) return defaults;
-  const normalized = readFileSync("engine/config-service.ts", "utf8").replace(/\s+/g, " ");
+  const text = configLoaderText();
+  if (text === "") return defaults;
+  const normalized = text.replace(/\s+/g, " ");
   const call = /validatedNumber\(\s*"([A-Z][A-Z0-9_]*)"\s*,([^)]*)\)/g;
   for (const match of normalized.matchAll(call)) {
     const args = (match[2] ?? "").split(",");
@@ -466,8 +480,8 @@ function envExampleValueViolations(): Violation[] {
  */
 function configServiceEnvNames(): Set<string> {
   const names = new Set<string>();
-  if (!existsSync("engine/config-service.ts")) return names;
-  const text = readFileSync("engine/config-service.ts", "utf8");
+  const text = configLoaderText();
+  if (text === "") return names;
   const loader =
     /(?:validatedNumber|validatedBoolean|validatedEnum|loadLayeredString|Config\.(?:Boolean|String|Number))\(\s*"([A-Z][A-Z0-9_]*)"/g;
   for (const match of text.matchAll(loader)) names.add(match[1] ?? "");
@@ -482,8 +496,9 @@ interface NumberBounds {
 /** `validatedNumber` bounds, sample-parsed like `validatedNumberDefaults`. */
 function validatedNumberBounds(): Map<string, NumberBounds> {
   const bounds = new Map<string, NumberBounds>();
-  if (!existsSync("engine/config-service.ts")) return bounds;
-  const normalized = readFileSync("engine/config-service.ts", "utf8").replace(/\s+/g, " ");
+  const text = configLoaderText();
+  if (text === "") return bounds;
+  const normalized = text.replace(/\s+/g, " ");
   const call = /validatedNumber\(\s*"([A-Z][A-Z0-9_]*)"\s*,([^)]*)\)/g;
   for (const match of normalized.matchAll(call)) {
     const args = (match[2] ?? "").split(",");

@@ -1,0 +1,803 @@
+import { Effect } from "effect";
+import { SOL_MINT } from "../constants.js";
+import { liveCloseCostsUsd } from "../fee-capture.js";
+import { createLogger } from "../logger.js";
+import {
+  computeNetRealizedPnlUsd,
+  computeRealizedPnlSol,
+  hasMeasuredEntryOverhead,
+} from "../pnl.js";
+import type { DbApi, JsonValue } from "../services.js";
+import type { SettlementJobRecord } from "../types.js";
+import { processOneSettlementJob } from "./settlement-execution.js";
+import { atomicUsd, type SettlementProcessorInput } from "./settlement-retry.js";
+
+const logger = createLogger("autonomous-runtime");
+
+interface EffectiveRealizedPosition {
+  readonly realizedPnlUsd: number | null;
+  readonly positionPubKey: string | null;
+  readonly entryOverheadUsd?: number | null | undefined;
+  readonly realizedPnlSol?: number | null | undefined;
+  readonly entrySolPriceUsd?: number | null | undefined;
+  readonly settlementCloseSolProceedsUsd?: number | null | undefined;
+  readonly settlementDirectLegProceedsUsd?: number | null | undefined;
+  readonly settlementDirectLegAtomicsJson?: string | null | undefined;
+}
+
+/**
+ * Issue #205: the exit's withdrawal-based realized PnL is authoritative once
+ * resolved — never clobber it with a settlement-output-derived figure. The
+ * settlement can be PARTIAL (observed: $24.38 sold of a $41.91 withdrawal
+ * recomputed a correct +$0.78 exit into -$16.78). Only fill the NULL case
+ * (exit pricing was unresolved) — and never when the null means UNKNOWN
+ * ENTRY OVERHEAD: settlement output excludes the rent refund, so deriving
+ * realized from it on an overhead-unknown row books a gross-of-rent figure
+ * (the #243 defect through the settlement door). Unknown overhead stays
+ * unknown.
+ *
+ * AX-X actualization narrows this: a FULLY priced group (every gate in
+ * `settlementGroupRealizedUsd`) whose actual differs from the booked figure
+ * by more than the audit epsilon REVISES it (see
+ * `planSettlementActualization`) — booked spot pricing cannot see sale
+ * slippage, so a fully confirmed sale is the truer figure. Revision still
+ * requires the EXIT event's withdrawn value (the residual-cost identity
+ * cannot be made exact without it) and a measured entry overhead.
+ */
+function effectiveSettlementRealized(
+  position: EffectiveRealizedPosition,
+  settlementRealizedPnlUsd: number | null,
+): number | null {
+  if (position.realizedPnlUsd !== null) return position.realizedPnlUsd;
+  // Null settlement figure = the group did not fully price (e.g. a leg sold
+  // for $0 output): both-legs-or-NULL, never fill from a partial group.
+  if (settlementRealizedPnlUsd === null) return null;
+  // A stored 0 overhead is legacy-unmeasured, not measured (see pnl.ts).
+  const overheadUnknown =
+    position.positionPubKey !== null && !hasMeasuredEntryOverhead(position.entryOverheadUsd);
+  return overheadUnknown ? null : settlementRealizedPnlUsd;
+}
+
+/** Audit-identity epsilon (mirrors pnl-audit.ts): smaller diffs never revise. */
+const SETTLEMENT_ACTUALIZATION_MIN_DELTA_USD = 0.05;
+
+/** Position shape the actualization planner needs (a superset of the fill view). */
+interface ActualizationPosition extends EffectiveRealizedPosition {
+  readonly positionId: string;
+  readonly depositedUsd: number;
+  readonly cumulativeFeesClaimedUsd: number;
+  readonly cumulativeRewardsClaimedUsd: number;
+}
+
+/** Planned settlement actualization handed to the db layer (see services.ts). */
+interface SettlementActualizationPlan {
+  readonly fromUsd: number;
+  readonly toUsd: number;
+  readonly fromSol: number | null;
+  readonly toSol: number | null;
+  readonly residualModeledCostsUsd: number;
+  readonly negativeResidual: boolean;
+}
+
+/** One stored position event as the actualization planner reads it. */
+interface StoredPositionEventView {
+  readonly event: string;
+  readonly valueUsd: number | null;
+  readonly feesUsd: number | null;
+  readonly metadata: string | null;
+}
+
+/** Withdrawn-net (EXIT value_usd) of the FIRST exit — mirrors the audit query. */
+function firstExitWithdrawnNetUsd(events: ReadonlyArray<StoredPositionEventView>): number | null {
+  const exit = events.find((event) => event.event === "EXIT");
+  if (!exit || exit.valueUsd === null || !Number.isFinite(exit.valueUsd)) return null;
+  return exit.valueUsd;
+}
+
+/** CLAIM kind of a stored event's metadata, or null when unreadable. */
+function storedEventKind(metadata: string | null): string | null {
+  if (metadata === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(metadata);
+    if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
+    // SAFETY: The preceding branch establishes a plain JSON object at this I/O boundary.
+    const kind = (parsed as { readonly kind?: JsonValue }).kind;
+    if (Object.prototype.toString.call(kind) !== "[object String]") return null;
+    // SAFETY: The preceding branch establishes the asserted primitive type before this operation.
+    return kind as string;
+  } catch {
+    return null;
+  }
+}
+
+/** Exit-sweep fees credited AFTER realized (mirrors the audit's sweep sum). */
+function sweepFeeUsdFromEvents(events: ReadonlyArray<StoredPositionEventView>): number {
+  let total = 0;
+  for (const event of events) {
+    if (event.event !== "CLAIM" || storedEventKind(event.metadata) !== "exit_sweep") continue;
+    if (event.feesUsd !== null && Number.isFinite(event.feesUsd)) total += event.feesUsd;
+  }
+  return total;
+}
+
+/** Priced exit-sweep rewards credited AFTER realized (inside the sale total, not prior fees). */
+function sweepRewardUsdFromEvents(events: ReadonlyArray<StoredPositionEventView>): number {
+  let total = 0;
+  for (const event of events) {
+    if (event.event !== "CLAIM" || storedEventKind(event.metadata) !== "exit_sweep_reward")
+      continue;
+    if (event.valueUsd !== null && Number.isFinite(event.valueUsd)) total += event.valueUsd;
+  }
+  return total;
+}
+
+interface PriorCumulatives {
+  readonly priorFeesUsd: number;
+  readonly priorRewardsUsd: number;
+}
+
+/**
+ * Split the post-sweep cumulatives back into their PRIOR values. The exit
+ * sweeps are already inside the exit withdrawal / settlement sale proceeds,
+ * and the ledger credits them into the cumulatives only after booking;
+ * adding the full lifetime totals to sale-derived proceeds double-counts the
+ * sweep. (The audit/actualization residual still subtracts the swept FEE
+ * from fees — it rides inside withdrawnNetUsd — while swept REWARDS stay in
+ * cumulativeRewardsClaimedUsd because withdrawnNetUsd excludes LM rewards.)
+ */
+function priorCumulativesFromEvents(
+  position: {
+    readonly cumulativeFeesClaimedUsd: number;
+    readonly cumulativeRewardsClaimedUsd: number;
+  },
+  events: ReadonlyArray<StoredPositionEventView>,
+): PriorCumulatives {
+  return {
+    priorFeesUsd: Math.max(0, position.cumulativeFeesClaimedUsd - sweepFeeUsdFromEvents(events)),
+    priorRewardsUsd: Math.max(
+      0,
+      position.cumulativeRewardsClaimedUsd - sweepRewardUsdFromEvents(events),
+    ),
+  };
+}
+
+/**
+ * Residual modeled costs that make the audit identity exact for the actual:
+ * `actual = withdrawnNet + priorFees + rewards − deposit − residual`.
+ * Prior fees exclude the exit sweep (already inside the withdrawal and
+ * credited into the cumulative only after realized was computed).
+ */
+function settlementActualizationResidualUsd(input: {
+  readonly withdrawnNetUsd: number;
+  readonly priorFeesUsd: number;
+  readonly rewardsUsd: number;
+  readonly depositedUsd: number;
+  readonly actualRealizedUsd: number;
+}): number {
+  return (
+    input.withdrawnNetUsd +
+    input.priorFeesUsd +
+    input.rewardsUsd -
+    input.depositedUsd -
+    input.actualRealizedUsd
+  );
+}
+
+/**
+ * Plan a revision of a booked realized from a fully priced settlement
+ * group, or null when the booked figure stands (no group figure, small
+ * diff, unknown overhead, or no EXIT withdrawal to anchor the identity).
+ * Reads the position's events (fail-open to none) only when the diff
+ * already clears the threshold.
+ */
+function planSettlementActualization(
+  position: ActualizationPosition,
+  settlementRealizedPnlUsd: number | null,
+  exitSolPriceUsd: number | null | undefined,
+  events: ReadonlyArray<StoredPositionEventView>,
+  priorFeesUsd: number,
+): SettlementActualizationPlan | null {
+  const bookedUsd = position.realizedPnlUsd;
+  if (bookedUsd === null || settlementRealizedPnlUsd === null) return null;
+  if (Math.abs(settlementRealizedPnlUsd - bookedUsd) <= SETTLEMENT_ACTUALIZATION_MIN_DELTA_USD) {
+    return null;
+  }
+  const overheadUnknown =
+    position.positionPubKey !== null && !hasMeasuredEntryOverhead(position.entryOverheadUsd);
+  if (overheadUnknown) return null;
+  const withdrawnNetUsd = firstExitWithdrawnNetUsd(events);
+  if (withdrawnNetUsd === null) return null;
+  const residualModeledCostsUsd = settlementActualizationResidualUsd({
+    withdrawnNetUsd,
+    priorFeesUsd,
+    rewardsUsd: position.cumulativeRewardsClaimedUsd,
+    depositedUsd: position.depositedUsd,
+    actualRealizedUsd: settlementRealizedPnlUsd,
+  });
+  if (!Number.isFinite(residualModeledCostsUsd)) return null;
+  const toSol = computeRealizedPnlSol({
+    proceedsUsd: settlementRealizedPnlUsd + position.depositedUsd,
+    basisUsd: position.depositedUsd,
+    entrySolPriceUsd: position.entrySolPriceUsd,
+    exitSolPriceUsd,
+  });
+  // A negative residual means the sale beat the spot booking (price rose
+  // between close and sale, or the spot leg underpriced): the actual is
+  // still booked, but the fiction is flagged — never silently clamped.
+  const negativeResidual = residualModeledCostsUsd < -SETTLEMENT_ACTUALIZATION_MIN_DELTA_USD;
+  const plan: SettlementActualizationPlan = {
+    fromUsd: bookedUsd,
+    toUsd: settlementRealizedPnlUsd,
+    fromSol: position.realizedPnlSol ?? null,
+    toSol,
+    residualModeledCostsUsd,
+    negativeResidual,
+  };
+  if (negativeResidual) {
+    logger.warn(
+      "[settlement-actualized-negative-residual] actualized realized implies negative modeled costs — booked as-is, identity residual flagged",
+      {
+        position: position.positionId,
+        fromUsd: plan.fromUsd,
+        toUsd: plan.toUsd,
+        residualModeledCostsUsd,
+      },
+    );
+  } else {
+    logger.info("[settlement-actualized] revising booked realized from confirmed sale proceeds", {
+      position: position.positionId,
+      fromUsd: plan.fromUsd,
+      toUsd: plan.toUsd,
+      residualModeledCostsUsd,
+    });
+  }
+  return plan;
+}
+
+/** True when a job intended to sell a positive amount (unparseable = positive, fail-closed). */
+function jobHasPositiveIntent(job: SettlementJobRecord): boolean {
+  try {
+    return BigInt(job.amountAtomic) > 0n;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * SOL-denominated realized PnL for a settlement finalize (AX-R). Follows the
+ * SAME effective-source rule as USD: computed only for a settlement fill-in;
+ * otherwise the exit-time SOL booking is preserved verbatim. Derive proceeds
+ * from the effective USD result so both denominations share one identity.
+ */
+function settlementFinalizeRealizedPnlSol(input: {
+  readonly position: EffectiveRealizedPosition & {
+    readonly depositedUsd: number;
+    readonly cumulativeFeesClaimedUsd: number;
+    readonly cumulativeRewardsClaimedUsd: number;
+  };
+  readonly effectiveRealizedPnlUsd: number | null;
+  readonly exitSolPriceUsd: number | null | undefined;
+}): number | null {
+  const settlementIsSource =
+    input.position.realizedPnlUsd === null && input.effectiveRealizedPnlUsd !== null;
+  if (!settlementIsSource) return input.position.realizedPnlSol ?? null;
+  return computeRealizedPnlSol({
+    proceedsUsd: input.effectiveRealizedPnlUsd + input.position.depositedUsd,
+    basisUsd: input.position.depositedUsd,
+    entrySolPriceUsd: input.position.entrySolPriceUsd,
+    exitSolPriceUsd: input.exitSolPriceUsd,
+  });
+}
+
+/** A stored close SOL component counts as priced only when finite and non-negative. */
+function isPricedCloseSolProceeds(value: number | null | undefined): boolean {
+  return value != null && Number.isFinite(value) && value >= 0;
+}
+
+interface StoredDirectLegAtomicPart {
+  readonly mint: string;
+  readonly amountAtomic: string;
+  readonly decimals?: number | undefined;
+}
+
+interface StoredDirectLegAtomics {
+  readonly nativeSolAtomic: string;
+  readonly legs: ReadonlyArray<StoredDirectLegAtomicPart>;
+  readonly rewards: ReadonlyArray<StoredDirectLegAtomicPart>;
+}
+
+type JsonRecord = { readonly [key: string]: JsonValue };
+
+function asJsonRecord(value: JsonValue): JsonRecord | null {
+  if (Object.prototype.toString.call(value) !== "[object Object]") return null;
+  // SAFETY: The tag check above establishes a plain JSON object before indexing.
+  return value as JsonRecord;
+}
+
+function jsonString(value: JsonValue | undefined): string | null {
+  if (value === undefined || Object.prototype.toString.call(value) !== "[object String]") {
+    return null;
+  }
+  // SAFETY: The tag check above establishes a JSON string value.
+  return value as string;
+}
+
+function jsonNonNegativeInt(value: JsonValue | undefined): number | null {
+  if (value === undefined || Object.prototype.toString.call(value) !== "[object Number]") {
+    return null;
+  }
+  // SAFETY: The tag check above establishes a JSON number value.
+  const number = value as number;
+  if (!Number.isInteger(number) || number < 0 || number > 255) return null;
+  return number;
+}
+
+function parseNonNegativeAtomicString(value: JsonValue | undefined): bigint | null {
+  const text = jsonString(value);
+  if (text === null) return null;
+  try {
+    const amount = BigInt(text);
+    return amount >= 0n ? amount : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseStoredDirectLegPart(item: JsonValue): StoredDirectLegAtomicPart | null {
+  const part = asJsonRecord(item);
+  if (part === null) return null;
+  const mint = jsonString(part.mint);
+  const amountAtomic = jsonString(part.amountAtomic);
+  if (mint === null || mint.length === 0 || amountAtomic === null) return null;
+  if (parseNonNegativeAtomicString(part.amountAtomic) === null) return null;
+  if (part.decimals === undefined || part.decimals === null) {
+    return { mint, amountAtomic };
+  }
+  const decimals = jsonNonNegativeInt(part.decimals);
+  if (decimals === null) return null;
+  return { mint, amountAtomic, decimals };
+}
+
+function parseStoredDirectLegParts(
+  value: JsonValue | undefined,
+): ReadonlyArray<StoredDirectLegAtomicPart> | null {
+  if (!Array.isArray(value)) return null;
+  const parts: StoredDirectLegAtomicPart[] = [];
+  for (const item of value) {
+    const part = parseStoredDirectLegPart(item);
+    if (part === null) return null;
+    parts.push(part);
+  }
+  return parts;
+}
+
+function parseStoredDirectLegAtomics(
+  json: string | null | undefined,
+): StoredDirectLegAtomics | null {
+  if (json == null || json === "") return null;
+  let parsed: JsonValue;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  const record = asJsonRecord(parsed);
+  if (record === null) return null;
+  if (parseNonNegativeAtomicString(record.nativeSolAtomic) === null) return null;
+  const legs = parseStoredDirectLegParts(record.legs);
+  const rewards = parseStoredDirectLegParts(record.rewards);
+  if (legs === null || rewards === null) return null;
+  const nativeSolAtomic = jsonString(record.nativeSolAtomic);
+  if (nativeSolAtomic === null) return null;
+  return { nativeSolAtomic, legs, rewards };
+}
+
+function usableDirectPrice(price: number | undefined): number | null {
+  return price != null && Number.isFinite(price) && price > 0 ? price : null;
+}
+
+function resolveRepriceSolPrice(
+  configuredSolPrice: number | undefined,
+  fetchedSolPrice: number | undefined,
+): number | null {
+  return usableDirectPrice(configuredSolPrice) ?? usableDirectPrice(fetchedSolPrice) ?? null;
+}
+
+function resolvePartDecimals(
+  input: SettlementProcessorInput,
+  part: StoredDirectLegAtomicPart,
+): Effect.Effect<number | null, never> {
+  if (part.decimals !== undefined) return Effect.succeed(part.decimals);
+  return input.adapter.getTokenDecimals(part.mint).pipe(
+    Effect.map((decimals) =>
+      Number.isInteger(decimals) && decimals >= 0 && decimals <= 255 ? decimals : null,
+    ),
+    Effect.catch(() => Effect.succeed(null)),
+  );
+}
+
+function priceDirectAtomicPart(
+  input: SettlementProcessorInput,
+  part: StoredDirectLegAtomicPart,
+  fetchedPrices: Readonly<Record<string, number>>,
+): Effect.Effect<number | null, never> {
+  const amount = parseNonNegativeAtomicString(part.amountAtomic);
+  if (amount === null) return Effect.succeed(null);
+  if (amount === 0n) return Effect.succeed(0);
+  const price = usableDirectPrice(fetchedPrices[part.mint]);
+  if (price === null) return Effect.succeed(null);
+  return resolvePartDecimals(input, part).pipe(
+    Effect.map((decimals) => {
+      if (decimals === null) return null;
+      const usd = atomicUsd(amount, decimals, price);
+      return Number.isFinite(usd) && usd >= 0 ? usd : null;
+    }),
+  );
+}
+
+/**
+ * Reprices a direct leg whose exit-time USD was unpriceable from persisted
+ * atomics, or returns `undefined` when the existing direct-leg figure is
+ * already priced/absent (no override). Fetches mint prices via the adapter;
+ * any missing price/decimals yields null (both-legs-or-NULL), never partial.
+ */
+function repriceDirectLegFromAtomics(
+  input: SettlementProcessorInput,
+  position: EffectiveRealizedPosition,
+): Effect.Effect<number | null | undefined, never> {
+  if (isPricedCloseSolProceeds(position.settlementDirectLegProceedsUsd)) {
+    return Effect.succeed(undefined);
+  }
+  const atomics = parseStoredDirectLegAtomics(position.settlementDirectLegAtomicsJson);
+  if (atomics === null) return Effect.succeed(undefined);
+  const parts = [...atomics.legs, ...atomics.rewards];
+  const mints = [...new Set([SOL_MINT, ...parts.map((part) => part.mint)])];
+  return Effect.gen(function* () {
+    const fetched = yield* input.adapter
+      .getTokenPrices(mints, { useFallback: false })
+      .pipe(Effect.catch(() => Effect.succeed<Record<string, number>>({})));
+    const solPrice = resolveRepriceSolPrice(input.solPriceUsd, fetched[SOL_MINT]);
+    if (solPrice === null) return null;
+    const nativeAtomic = parseNonNegativeAtomicString(atomics.nativeSolAtomic);
+    if (nativeAtomic === null) return null;
+    let total = nativeAtomic > 0n ? atomicUsd(nativeAtomic, 9, solPrice) : 0;
+    for (const part of parts) {
+      const partUsd = yield* priceDirectAtomicPart(input, part, fetched);
+      if (partUsd === null) return null;
+      total += partUsd;
+    }
+    return Number.isFinite(total) && total >= 0 ? total : null;
+  });
+}
+
+/**
+ * Direct-leg component of settlement proceeds: the v39 direct-leg total
+ * (native SOL delta incl. rent refund + stablecoin legs) when present,
+ * else the legacy v35 close-SOL leg. Null when neither is priced — the
+ * group then stays NULL rather than fabricating the missing leg.
+ */
+function settlementDirectProceedsUsd(position: EffectiveRealizedPosition): number | null {
+  const directLegUsd = position.settlementDirectLegProceedsUsd;
+  if (directLegUsd != null) return isPricedCloseSolProceeds(directLegUsd) ? directLegUsd : null;
+  const closeSolUsd = position.settlementCloseSolProceedsUsd;
+  return isPricedCloseSolProceeds(closeSolUsd) ? (closeSolUsd ?? null) : null;
+}
+
+/** Every job's output and execution cost is finite, and positive-intent legs sold for positive output. */
+function settlementJobsFullyPriced(
+  jobs: ReadonlyArray<SettlementJobRecord & { outputUsd: number; executionCostUsd: number }>,
+): boolean {
+  return jobs.every(
+    (job) =>
+      Number.isFinite(job.outputUsd) &&
+      Number.isFinite(job.executionCostUsd) &&
+      (!jobHasPositiveIntent(job) || job.outputUsd > 0),
+  );
+}
+
+/**
+ * Settlement-derived realized PnL for a completed group, or null when any
+ * component is unpriced. Job output is the post-swap SOL delta for non-SOL
+ * legs; the close's direct legs are stored on the position and added once:
+ * the v39 direct-leg total (native SOL delta incl. rent refund + stablecoin
+ * legs) when present, else the legacy v35 direct SOL leg. The rent refund
+ * inside the direct total is then removed with the measured entry overhead.
+ * Settlement slippage already lives in `outputUsd` (the execution-cost terms
+ * cancel), while gas, claims, and entry overhead debit proceeds. A priced
+ * gross below the measured overhead stays null rather than booking the
+ * floored remainder. Both-legs-or-NULL: a job that intended to sell a
+ * positive amount but confirmed with $0/non-finite output valued that leg
+ * at $0 — filling from the group total would book the missing leg as a loss,
+ * and a missing direct-leg component likewise nulls the group.
+ */
+function settlementGroupRealizedUsd(input: {
+  readonly position: EffectiveRealizedPosition & {
+    readonly depositedUsd: number;
+    readonly cumulativeFeesClaimedUsd: number;
+    readonly cumulativeRewardsClaimedUsd: number;
+  };
+  /** Cumulative fees/rewards BEFORE the exit sweeps (sweeps are inside the sale proceeds). */
+  readonly priorFeesUsd: number;
+  readonly priorRewardsUsd: number;
+  readonly jobs: ReadonlyArray<
+    SettlementJobRecord & { outputUsd: number; executionCostUsd: number }
+  >;
+  readonly outputUsd: number;
+  readonly executionCostUsd: number;
+  readonly closeCostsUsd: number;
+}): number | null {
+  const directProceedsUsd = settlementDirectProceedsUsd(input.position);
+  const directPriced = directProceedsUsd !== null;
+  const settlementProceedsUsd = input.outputUsd + (directProceedsUsd ?? 0);
+  const entryOverheadUsd = hasMeasuredEntryOverhead(input.position.entryOverheadUsd)
+    ? (input.position.entryOverheadUsd ?? 0)
+    : 0;
+  const grossProceedsUsd = settlementProceedsUsd + input.executionCostUsd;
+  const overheadCovered = entryOverheadUsd === 0 || grossProceedsUsd >= entryOverheadUsd;
+  const realizedPnlUsd = computeNetRealizedPnlUsd({
+    finalValueUsd: settlementProceedsUsd + input.executionCostUsd,
+    cumulativeFeesClaimedUsd: input.priorFeesUsd,
+    cumulativeRewardsClaimedUsd: input.priorRewardsUsd,
+    costBasisUsd: input.position.depositedUsd,
+    settlementCostUsd: input.executionCostUsd,
+    executionCostUsd: input.closeCostsUsd + entryOverheadUsd,
+  });
+  const outputsFullyPriced =
+    settlementJobsFullyPriced(input.jobs) && directPriced && overheadCovered;
+  return outputsFullyPriced ? realizedPnlUsd : null;
+}
+
+type CompleteSettlementJob = SettlementJobRecord & {
+  outputUsd: number;
+  executionCostUsd: number;
+};
+
+/** Jobs with both money fields recorded, or null when any job is incomplete. */
+function completeConfirmedJobs(
+  jobs: ReadonlyArray<SettlementJobRecord>,
+): ReadonlyArray<CompleteSettlementJob> | null {
+  const completeJobs = jobs.filter(
+    (job): job is CompleteSettlementJob => job.outputUsd !== null && job.executionCostUsd !== null,
+  );
+  return completeJobs.length === jobs.length ? completeJobs : null;
+}
+
+/** Effective realized figures for one group: actualization wins, else #205 fill/booked. */
+function resolveFinalizeRealized(
+  input: SettlementProcessorInput,
+  position: ActualizationPosition,
+  settlementRealizedPnlUsd: number | null,
+  events: ReadonlyArray<StoredPositionEventView>,
+  priorFeesUsd: number,
+) {
+  // AX-X actualization: a fully priced group reprices a booked figure
+  // whose spot withdrawal never saw the sale slippage. Any other case
+  // keeps the #205 rule (booked stands; settlement only fills NULL).
+  const settlementActualization = planSettlementActualization(
+    position,
+    settlementRealizedPnlUsd,
+    input.solPriceUsd ?? null,
+    events,
+    priorFeesUsd,
+  );
+  const effectiveRealizedPnlUsd = settlementActualization
+    ? settlementActualization.toUsd
+    : effectiveSettlementRealized(position, settlementRealizedPnlUsd);
+  const realizedPnlSol = settlementActualization
+    ? settlementActualization.toSol
+    : settlementFinalizeRealizedPnlSol({
+        position,
+        effectiveRealizedPnlUsd,
+        exitSolPriceUsd: input.solPriceUsd ?? null,
+      });
+  return { effectiveRealizedPnlUsd, realizedPnlSol, settlementActualization };
+}
+
+/**
+ * True when a same-position settlement job exists in the DB outside this
+ * processed group without being confirmed — e.g. an impact-chunk remainder
+ * queued moments ago. Finalizing the processed subset would book a partial
+ * sale as the whole group, so the group waits for the sibling. A failed
+ * list read falls open to the processed-only view (legacy behavior).
+ */
+function hasUnconfirmedSettlementSibling(
+  input: SettlementProcessorInput,
+  jobs: ReadonlyArray<SettlementJobRecord>,
+): Effect.Effect<boolean, never> {
+  const first = jobs[0];
+  if (!first) return Effect.succeed(false);
+  const groupIds = new Set(jobs.map((job) => job.id));
+  return input.db.listSettlementJobs(first.walletAddress, first.agentInstanceId).pipe(
+    Effect.map((all) =>
+      all.some(
+        (job) =>
+          job.positionId === first.positionId &&
+          !groupIds.has(job.id) &&
+          job.status !== "confirmed",
+      ),
+    ),
+    Effect.catch(() => Effect.succeed(false)),
+  );
+}
+
+function collectSettlementGroupJobs(
+  input: SettlementProcessorInput,
+  positionId: string,
+  processedJobs: ReadonlyArray<SettlementJobRecord>,
+): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
+  return Effect.gen(function* () {
+    if (processedJobs.length === 0) return [];
+    const first = processedJobs[0]!;
+    // Include every durable job for this position (previously finalized jobs +
+    // newly attributed orphan jobs) so re-actualization composes the full
+    // proceeds picture instead of only the latest subset.
+    const listed = yield* input.db
+      .listSettlementJobs(first.walletAddress, first.agentInstanceId)
+      .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<SettlementJobRecord>>([])));
+    const byId = new Map<string, SettlementJobRecord>();
+    for (const job of [...listed, ...processedJobs]) {
+      if (job.positionId === positionId) byId.set(job.id, job);
+    }
+    return [...byId.values()];
+  });
+}
+
+function settlementGroupReady(jobs: ReadonlyArray<SettlementJobRecord>): boolean {
+  if (jobs.length === 0) return false;
+  if (jobs.every((job) => job.finalizedAt !== null)) return false;
+  return !jobs.some((job) => job.status !== "confirmed" || job.chunkRemainderAtomic != null);
+}
+
+function loadSettlementEvents(
+  input: SettlementProcessorInput,
+  positionId: string,
+): Effect.Effect<ReadonlyArray<StoredPositionEventView>, never> {
+  return input.db
+    .getPositionEventsByPosition(positionId)
+    .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<StoredPositionEventView>>([])));
+}
+
+function closeCostsForSettlement(
+  input: SettlementProcessorInput,
+  positionAgeMs: number,
+  depositedUsd: number,
+): number {
+  return liveCloseCostsUsd({
+    positionSizeUsd: depositedUsd,
+    ageDays: Math.max(positionAgeMs, 0) / 86_400_000,
+    swapCostPct: 0,
+    harvestCostUsd: input.liveClaimTxCostUsd ?? 0,
+    txCostUsd: input.liveCloseTxCostUsd ?? 0,
+  });
+}
+
+function buildFinalizeBase(
+  input: SettlementProcessorInput,
+  positionId: string,
+  position: NonNullable<Effect.Success<ReturnType<DbApi["getPosition"]>>>,
+  jobs: ReadonlyArray<SettlementJobRecord>,
+  resolved: ReturnType<typeof resolveFinalizeRealized>,
+  repricedDirectLegUsd: number | null | undefined,
+) {
+  const base = {
+    positionId,
+    realizedPnlUsd: resolved.effectiveRealizedPnlUsd,
+    realizedPnlSol: resolved.realizedPnlSol,
+    jobIds: jobs.map((job) => job.id),
+    finalizedAt: input.now,
+    signalSnapshotId: position.entrySignalSnapshotId,
+  };
+  return repricedDirectLegUsd === undefined
+    ? base
+    : { ...base, settlementDirectLegProceedsUsd: repricedDirectLegUsd };
+}
+
+function persistSettlementFinalize(
+  input: SettlementProcessorInput,
+  finalizeBase: ReturnType<typeof buildFinalizeBase>,
+  actualization: ReturnType<typeof resolveFinalizeRealized>["settlementActualization"],
+): Effect.Effect<void, never> {
+  const write = actualization
+    ? input.db.finalizeSettlementGroup({ ...finalizeBase, settlementActualization: actualization })
+    : input.db.finalizeSettlementGroup(finalizeBase);
+  return write.pipe(Effect.catch(() => Effect.void));
+}
+
+function finalizeSettlementPosition(
+  input: SettlementProcessorInput,
+  positionId: string,
+  jobs: ReadonlyArray<SettlementJobRecord>,
+  completeJobs: ReadonlyArray<CompleteSettlementJob>,
+  position: NonNullable<Effect.Success<ReturnType<DbApi["getPosition"]>>>,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const repricedDirectLegUsd = yield* repriceDirectLegFromAtomics(input, position);
+    const effectivePosition =
+      repricedDirectLegUsd === undefined
+        ? position
+        : { ...position, settlementDirectLegProceedsUsd: repricedDirectLegUsd };
+    const events = yield* loadSettlementEvents(input, positionId);
+    const { priorFeesUsd, priorRewardsUsd } = priorCumulativesFromEvents(position, events);
+    const outputUsd = completeJobs.reduce((sum, job) => sum + job.outputUsd, 0);
+    const executionCostUsd = completeJobs.reduce((sum, job) => sum + job.executionCostUsd, 0);
+    const closeCostsUsd = closeCostsForSettlement(
+      input,
+      input.now - position.timestamp,
+      position.depositedUsd,
+    );
+    const settlementRealizedPnlUsd = settlementGroupRealizedUsd({
+      position: effectivePosition,
+      priorFeesUsd,
+      priorRewardsUsd,
+      jobs: completeJobs,
+      outputUsd,
+      executionCostUsd,
+      closeCostsUsd,
+    });
+    const resolved = resolveFinalizeRealized(
+      input,
+      effectivePosition,
+      settlementRealizedPnlUsd,
+      events,
+      priorFeesUsd,
+    );
+    const finalizeBase = buildFinalizeBase(
+      input,
+      positionId,
+      position,
+      jobs,
+      resolved,
+      repricedDirectLegUsd,
+    );
+    yield* persistSettlementFinalize(input, finalizeBase, resolved.settlementActualization);
+  });
+}
+
+/** Finalizes one position's settlement group when every job confirmed with money fields. */
+function finalizeOneSettlementGroup(
+  input: SettlementProcessorInput,
+  positionId: string,
+  processedJobs: ReadonlyArray<SettlementJobRecord>,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const jobs = yield* collectSettlementGroupJobs(input, positionId, processedJobs);
+    if (!settlementGroupReady(jobs)) return;
+    if (yield* hasUnconfirmedSettlementSibling(input, jobs)) return;
+    const completeJobs = completeConfirmedJobs(jobs);
+    if (completeJobs === null) return;
+    const position = yield* input.db
+      .getPosition(positionId)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    if (!position) return;
+    yield* finalizeSettlementPosition(input, positionId, jobs, completeJobs, position);
+  });
+}
+
+/** Finalizes positions whose every settlement job confirmed (settlement fills NULL realized; a fully priced group may actualize a booked figure — see planSettlementActualization). */
+function finalizeSettlementGroups(
+  input: SettlementProcessorInput,
+  processed: ReadonlyArray<SettlementJobRecord>,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const byPosition = Map.groupBy(processed, (job) => job.positionId);
+    for (const [positionId, jobs] of byPosition) {
+      yield* finalizeOneSettlementGroup(input, positionId, jobs);
+    }
+  });
+}
+
+/** Processes due settlement jobs and finalizes positions whose settlements completed. */
+export function processSettlementJobs(
+  input: SettlementProcessorInput,
+): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
+  return Effect.gen(function* () {
+    if (input.mode === "off" || input.mode === "shadow") return input.jobs;
+    const processed: SettlementJobRecord[] = [];
+    for (const job of input.jobs) {
+      const result = yield* processOneSettlementJob(input, job);
+      if (result) processed.push(result);
+    }
+    yield* finalizeSettlementGroups(input, processed);
+    return processed;
+  });
+}

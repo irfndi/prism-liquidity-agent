@@ -1338,7 +1338,7 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
     name: "paper trading default is still true in config truth",
     run() {
       assertMatch(
-        read("engine/config-service.ts"),
+        read("engine/config/sections/core-rpc.ts"),
         /validatedBoolean\("PAPER_TRADING",\s*true\)/,
         "PAPER_TRADING must default to true (paper-first)",
       );
