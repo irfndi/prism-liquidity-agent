@@ -58,7 +58,7 @@ describe("shipped profiles vs config-service", () => {
     const envNames = configServiceEnvNames();
     expect(envNames.size).toBeGreaterThan(100);
     // Non-vacuous: the shipped TOML profiles actually parse entries.
-    expect(profileFiles()).toHaveLength(11);
+    expect(profileFiles()).toHaveLength(12);
     for (const rel of profileFiles()) {
       expect(parseProfile(rel).size, rel).toBeGreaterThan(0);
     }
@@ -85,6 +85,23 @@ describe("shipped profiles vs config-service", () => {
         const enabled = switches.some((s) => entries.get(s) === "true");
         expect(enabled, `${rel}: ${key} needs ${switches.join("/")}=true`).toBe(true);
       }
+    }
+  });
+
+  it("paper-sol-bid-shallow is the single-variable shallow A/B of paper-sol-bid", () => {
+    const deep = parseProfile("profiles/paper-sol-bid.toml");
+    const shallow = parseProfile("profiles/paper-sol-bid-shallow.toml");
+    for (const map of [deep, shallow]) {
+      expect(map.get("PAPER_TRADING")).toBe("true");
+      expect(map.get("SOL_BID_RESEARCH_ENABLED")).toBe("true");
+    }
+    expect(deep.get("SOL_BID_RESEARCH_DEPTH_PCT")).toBe("0.71");
+    expect(shallow.get("SOL_BID_RESEARCH_DEPTH_PCT")).toBe("0.30");
+    const keys = [...new Set([...deep.keys(), ...shallow.keys()])]
+      .filter((key) => key !== "SOL_BID_RESEARCH_DEPTH_PCT")
+      .sort();
+    for (const key of keys) {
+      expect(shallow.get(key), `A/B drift on ${key}`).toBe(deep.get(key));
     }
   });
 
