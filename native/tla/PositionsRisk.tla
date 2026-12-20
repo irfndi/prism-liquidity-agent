@@ -1,7 +1,8 @@
 ---- MODULE PositionsRisk ----
 \* Formal model of the multi-pool × multi-position risk state machine
 \* (`engine/risk-service.ts` evaluateRisk + evaluatePerPoolAllocation +
-\* `engine/program.ts` exit cooldown/no-same-cycle-reentry):
+\* `engine/cycle/live-entry-gates.ts` checkEnterCooldownGate / same-cycle
+\* exit-re-entry guard, `engine/cycle/live-pool-signals.ts` exit cooldown arm):
 \*
 \*   - ENTER is gated by every enter-only gate: the hostile gate state
 \*     (rolling PnL halt / drawdown / confidence), the per-pool position cap
@@ -21,6 +22,8 @@
 \* Defect constants (each isolates exactly one invariant):
 \*   IgnorePoolCap      = TRUE -> poolCount can exceed MaxPerPool
 \*                               (PoolCountWithinCap).
+\*   IgnoreTotalCap     = TRUE -> total open count can exceed MaxOpen
+\*                               (TotalOpenWithinCap).
 \*   IgnoreExposureCap  = TRUE -> newDeposit bypasses the aggregate exposure
 \*                               headroom (PoolExposureWithinCap).
 \*   ExitGateBug        = TRUE -> hostile gates block EXIT
@@ -35,6 +38,7 @@
 \* Run:
 \*   bunx everystate -config PositionsRiskFixed.cfg PositionsRisk.tla
 \*   bunx everystate -config PositionsRiskPoolCapBuggy.cfg PositionsRisk.tla
+\*   bunx everystate -config PositionsRiskTotalCapBuggy.cfg PositionsRisk.tla
 \*   bunx everystate -config PositionsRiskExposureBuggy.cfg PositionsRisk.tla
 \*   bunx everystate -config PositionsRiskExitGateBuggy.cfg PositionsRisk.tla
 \*   bunx everystate -config PositionsRiskRebalanceGateBuggy.cfg PositionsRisk.tla
@@ -51,6 +55,7 @@ CONSTANTS
   CooldownLen,       \* exit cooldown duration in cycles (0 = no cooldown)
   MaxCycle,          \* bounded clock
   IgnorePoolCap,     \* defect: bypass per-pool position cap
+  IgnoreTotalCap,    \* defect: bypass global open-position cap
   IgnoreExposureCap, \* defect: bypass aggregate exposure headroom
   ExitGateBug,       \* defect: hostile gate blocks EXIT
   RebalanceGateBug,  \* defect: hostile gate blocks REBALANCE
@@ -118,7 +123,7 @@ AttemptEnter(p, deposit) ==
       cooldownOk == (~cooldownActive \/ CooldownBypass)
       reentryOk == (~sameCycle \/ ReentryBypass)
       poolCapOk == (preCount < MaxPerPool \/ IgnorePoolCap)
-      totalCapOk == TotalOpen < MaxOpen
+      totalCapOk == (TotalOpen < MaxOpen \/ IgnoreTotalCap)
       exposureOk == (preExposure + deposit <= ExposureCap \/ IgnoreExposureCap)
       allowed == enterGateOk /\ cooldownOk /\ reentryOk /\ poolCapOk
                  /\ totalCapOk /\ exposureOk

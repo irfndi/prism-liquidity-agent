@@ -746,8 +746,9 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         position: PositionRecord,
       ): AgentDecision | null {
         if (rt.config.taGateEnabled === false) return null;
-        // Profit-lock prices the mark: never lock (or claim) profit on a blind mark.
-        if (frame.isStaleRead(position)) return null;
+        // Profit-lock prices the mark: never lock (or claim) profit on a blind
+        // mark or an unknown-provenance mark (cached/snapshot paper inputs).
+        if (frame.isStaleRead(position) || position.valueMarkKnown !== true) return null;
         const netPnlUsd =
           position.currentValueUsd +
           position.cumulativeFeesClaimedUsd +

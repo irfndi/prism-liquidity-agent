@@ -1,9 +1,10 @@
 ---- MODULE Proposals ----
 \* Formal model of the external-harness proposal queue + apply validation
-\* (`engine/db-service.ts` insertProposal/setProposalStatus/pruneProposals,
+\* (`engine/db/proposals.ts` insertProposal/setProposalStatus/pruneProposals,
 \* `cli/proposals.ts` propose/approve/reject, `engine/risk-service.ts`
-\* evaluateAgentProposal structural gates, `engine/program.ts`
-\* shouldHoldForSupervisedApproval / proposal-mode application):
+\* evaluateAgentProposal structural gates, `engine/cycle/proposal-dispatch.ts`
+\* shouldHoldForSupervisedApproval, `engine/cycle/live-decision-risk.ts`
+\* proposal-mode application):
 \*
 \*   - Queue transitions: pending -> approved (approve) or rejected (reject);
 \*     stale pending is deleted by prune and stale approved is rejected;
