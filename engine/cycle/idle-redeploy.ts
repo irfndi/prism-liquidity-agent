@@ -793,13 +793,28 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
       // below-market research bid when the paper deep-bid lane is active, and
       // the dip band otherwise. Delegating keeps this dispatcher and the in-slot
       // tail on the same side of the book.
-      const geometry = resolveRunnerEntryGeometry(
+      const geometryResult = resolveRunnerEntryGeometry(
         rt.config,
         candidate.pool.binStep,
         candidate.pool.activeBinId,
         true,
       );
-      if (geometry !== null) {
+      if (geometryResult?.ok === false) {
+        // Infeasible approved band: carry the reason so dispatch skips the
+        // redeploy fail-closed. The shape fields below are inert placeholders
+        // (never funded) — substituting the normal range would pollute the
+        // research book with an entry the lane never approved.
+        return {
+          entryStrategySpec,
+          entryDipOffsetBins: 0,
+          entrySingleSidedSide: undefined,
+          effectiveEntryHalfWidth: entryRangeHalfWidth,
+          entryRangeBounds: undefined,
+          infeasibleReason: geometryResult.reason,
+        };
+      }
+      if (geometryResult !== null) {
+        const geometry = geometryResult.geometry;
         return {
           entryStrategySpec,
           entryDipOffsetBins: geometry.dipOffsetBins,
@@ -1006,6 +1021,27 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
           `[range-width] resolved half-width ${effectiveEntryHalfWidth} bins below MIN_RANGE_HALF_WIDTH_PCT ${rt.config.minRangeHalfWidthPct}% — idle redeploy skipped`);
   }
   /**
+   * Infeasible approved runner band (paper SOL deep-bid research): skip the
+   * redeploy fail-closed (audited + warning memory, never an execution
+   * failure) instead of funding the normal range carried by the inert plan
+   * placeholders. True when the redeploy was blocked.
+   */
+  function checkRedeploySolBidBand(
+    ctx: RedeployCandidateContext,
+    plan: RedeployExecutionPlan,
+  ): Effect.Effect<boolean, never> {
+    return Effect.gen(function* () {
+      if (plan.infeasibleReason == null) return false;
+      const reason = `[idle-redeploy] ${plan.infeasibleReason} — ENTER skipped (requested SOL-bid research band is infeasible; refusing to fund the normal entry range)`;
+      yield* rt.skipRedeployQualityGate(
+        ctx,
+        reason,
+        `Idle redeploy skipped for ${ctx.candidate.poolAddress}: ${reason} — the approved research band cannot be funded as specified.`,
+      );
+      return true;
+    });
+  }
+  /**
    * Version policy enter-only halt for the idle-redeploy ENTER path (normal
    * in-slot ENTERs share `prepareEnterExecution`). Capacity-style skip:
    * audited `[version-gate]` decision + warning memory, never an execution
@@ -1047,6 +1083,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
     signalSnapshotId: number | null,
   ): Effect.Effect<RedeployDispatchOutcome, never, EntryPrepService> {
     const { candidate } = ctx;
+    // oxlint-disable-next-line complexity -- ordered redeploy dispatch: version and SOL-bid band gates, width/quality gates, then paper/live execution.
     return Effect.gen(function* () {
       const versionBlocked = yield* checkRedeployVersionPolicy(ctx, decision);
       if (versionBlocked) {
@@ -1059,6 +1096,16 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         };
       }
       const plan = rt.resolveRedeployExecutionPlan(ctx, decision);
+      const bandBlocked = yield* checkRedeploySolBidBand(ctx, plan);
+      if (bandBlocked) {
+        return {
+          verdict: "next",
+          executed: false,
+          executionError: undefined,
+          positionIds: [],
+          pendingVerification: false,
+        };
+      }
       const widthReject = rt.redeployRangeWidthRejectReason(
         candidate,
         decision,

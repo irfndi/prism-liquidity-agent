@@ -789,6 +789,10 @@ private def runKernel : String → List String → Option String
       let required ← parseNat a
       let maxWidth ← parseNat b
       return toString (sol_bid_width_ok required maxWidth)
+  | "sol_bid_entry_admitted", [a, b] => do
+      let researchActive ← parseBool a
+      let bandOk ← parseBool b
+      return toString (sol_bid_entry_admitted researchActive bandOk)
   | "sol_bid_fill_evidence", [a, b, c] => do
       let inBand ← parseBool a
       let fees ← parseBool b

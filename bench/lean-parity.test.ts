@@ -240,6 +240,7 @@ import {
   toNat,
 } from "./lean-parity-harness.js";
 import {
+  resolveSolBidBand,
   solBidObservationIsFilled,
   solBidPaperCloseCostsUsd,
   solBidResearchActive,
@@ -4091,6 +4092,37 @@ describeIf("lean parity sol-bid research lane", () => {
         solBidWidthFeasible(required, maxWidth),
       );
     }
+  });
+
+  // Issue #618: when the research lane is active, a band that TS resolves as
+  // infeasible (too wide for the cap, or invalid inputs) blocks admission
+  // outright — no normal-range fallback. Outside the lane the band is never
+  // consulted.
+  it("entry admission blocks an infeasible research band (no fallback)", () => {
+    const bandCases = [
+      { binStep: 200, depthPct: 0.71, maxWidthBins: 201 }, // feasible
+      { binStep: 100, depthPct: 0.71, maxWidthBins: 201 }, // feasible (paper cap)
+      { binStep: 100, depthPct: 0.71, maxWidthBins: 11 }, // width-exceeded
+      { binStep: 10, depthPct: 0.71, maxWidthBins: 201 }, // width-exceeded
+      { binStep: 0, depthPct: 0.71, maxWidthBins: 201 }, // invalid-input
+      { binStep: 100, depthPct: 0, maxWidthBins: 201 }, // invalid-input (zero depth)
+      { binStep: 100, depthPct: 1, maxWidthBins: 201 }, // invalid-input
+    ] as const;
+    for (const [enabled, paper] of gateVectors) {
+      const researchActive = solBidResearchActive(enabled, paper);
+      for (const bandInput of bandCases) {
+        const bandOk = resolveSolBidBand(bandInput).feasible;
+        const args = `${solBidBoolLit(researchActive)}, ${solBidBoolLit(bandOk)}`;
+        expect(runLeanBool(`K.sol_bid_entry_admitted(${args})`)).toBe(!researchActive || bandOk);
+      }
+    }
+    // The discriminating vectors: active lane + infeasible band must block.
+    expect(
+      runLeanBool(`K.sol_bid_entry_admitted(${solBidBoolLit(true)}, ${solBidBoolLit(false)})`),
+    ).toBe(false);
+    expect(
+      runLeanBool(`K.sol_bid_entry_admitted(${solBidBoolLit(true)}, ${solBidBoolLit(true)})`),
+    ).toBe(true);
   });
 
   it("fill evidence matches TS", () => {
