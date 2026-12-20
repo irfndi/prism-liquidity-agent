@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.2
+
+### Patch Changes
+
+- b768c1e: Rename the Bun-compiled TypeScript engine output to `dist/bin/prism-engine` (profile `engine`) so it no longer collides with the Rust `prismd` shadow host and its release asset; build compiled binaries to a temporary path and publish only after the smoke test passes (with an isolated smoke environment and startup-exit detection); add `--bun <path>` / `PRISM_BUN_BIN` to test candidate Bun builds; and stop staging unverified compiled binaries into release tarballs.
+- ebc95fb: Fail closed in `computeSlotAwareEntrySizeUsd`: non-finite TVL/allocation caps (NaN or -Infinity) now resolve to a 0 cap instead of being treated as unbounded, so invalid inputs cannot widen an entry past the configured caps. Absent and +Infinity caps keep their existing unbounded behavior.
+- e2be7a8: Add the PAPER-ONLY `profiles/paper-sol-bid-shallow.toml` research profile — a single-variable shallow (`SOL_BID_RESEARCH_DEPTH_PCT = 0.30`) A/B counterpart to `profiles/paper-sol-bid.toml` (`0.71`) for the wide one-sided Spot depth hypothesis (positions down to about −30% vs deeper bands). Every other key is identical to the deep profile; the lane stays paper-only by code (config load dies outside `PAPER_TRADING=true`).
+- dcb9e78: Speed up hot paths with measured before/after benchmarks: cache prepared SQLite statements per connection (writes ~1.2-1.55x faster, read paths ~1.05-1.08x), skip redundant secret-redaction work and cache configured-secret candidates in the logger (~1.75x per log emit), compute strategy bin stats in one pass (~1.5x), and skip unused TA/maturity/expected-profit replay inputs plus the regular-cadence median sort in the backtest simulator (~1.55x faster with byte-identical replay output).
+- 32745f2: Add a first-class `opencode-go` System One provider for Gemini Decision 2 via the OpenCode Go subscription endpoint (`SYSTEMONE_PROVIDER=opencode-go`, `OPENCODE_API_KEY`, optional `OPENCODE_ORG_ID`), support OpenCode Go responses and built-in `gemini-decision-2` capabilities, and clean up System One observability: local breaker/budget/limit refusals are no longer persisted as failed verdicts and are reported separately as `localSkips` excluded from total/failed/failureRate, while persisted breaker state is scoped per provider/model so switching providers cannot inherit an unrelated cooldown or failure streak.
+- 1e001b5: Wire the opt-in RWA market-hours guard into the live decision loop: while the US equity session is closed (including the pre-close buffer and NYSE holidays/early closes), every ENTER path on a pool holding an `RWA_MINTS` leg is rejected with an audited `[rwa-market-closed]` decision (normal, launch/runner, hot-window, fallen-angel, idle-redeploy and applied agent proposals, paper and live) and every open position on that pool receives a deterministic confidence-1 EXIT independent of mark freshness. Disabled default stays fully inert; docs and notes now match the wired behavior.
+
 ## 0.9.1
 
 ### Patch Changes
