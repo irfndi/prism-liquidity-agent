@@ -57,7 +57,13 @@ function stripControlCharacters(value: string): string {
   let cleaned = "";
   for (const character of value) {
     const code = character.codePointAt(0) ?? 0;
-    cleaned += code < 32 || code === 127 ? " " : character;
+    const invalidXml =
+      code < 32 ||
+      code === 127 ||
+      (code >= 0xd800 && code <= 0xdfff) ||
+      code === 0xfffe ||
+      code === 0xffff;
+    cleaned += invalidXml ? " " : character;
   }
   return cleaned.replace(/\s+/g, " ").trim();
 }
@@ -69,31 +75,33 @@ function stripControlCharacters(value: string): string {
  */
 function redactSensitiveText(value: string): string {
   let cleaned = stripControlCharacters(value);
-  cleaned = cleaned.replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, "[redacted]");
+  cleaned = cleaned.replace(/\b(?:https?|wss?|ftp|file):\/\/[^\s"'<>]+/gi, "[redacted]");
+  cleaned = cleaned.replace(/\bBearer\s+\S+/gi, "[redacted]");
   cleaned = cleaned.replace(
-    /\b(?:api[-_]?key|token|secret|password|authorization|bearer)\s*[=:]\s*[^\s&"'<>]+/gi,
+    /\b(?:api[-_]?key|token|secret|password|authorization|bearer|private[-_]?key)\s*[=:]\s*["']?[^\s&"'<>]+["']?/gi,
     "[redacted]",
   );
-  cleaned = cleaned.replace(/\bBearer\s+\S+/gi, "[redacted]");
-  cleaned = cleaned.replace(/(?:^|\s)(?:~\/|\.{1,2}\/|\/|[A-Za-z]:\\)[^\s"'<>]+/g, " [redacted]");
+  // Path chars may include parenthesized components like `archive(2026)`;
+  // exclude bare parens so an enclosing `(/path)` wrapper stays untouched.
+  cleaned = cleaned.replace(
+    /(?:^|[\s(=[{"'`,;:])(?:~\/|\.{1,2}\/|\/|[A-Za-z]:[\\/])(?:[^\s"'<>()]|\([^()\s"'<>]*\))*/g,
+    " [redacted]",
+  );
   cleaned = cleaned.replace(
     /(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])/g,
     "[redacted]",
   );
   cleaned = cleaned.replace(
-    /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|io|xyz|dev|app|co|ai|ag|fun|so|tv|me|info|biz|gov|edu|cloud|site|online|sh|gg|fi|exchange)\b/gi,
+    /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}\b/gi,
     "[redacted]",
   );
+  cleaned = cleaned.replace(/\b(?:localhost|(?:\d{1,3}\.){3}\d{1,3})\b/gi, "[redacted]");
   cleaned = cleaned.replace(
     /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]*(?:secret|api[-_]?key|token|password)[A-Za-z0-9_-]*(?![A-Za-z0-9_-])/gi,
     "[redacted]",
   );
   cleaned = cleaned.replace(/(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g, "[redacted]");
   return cleaned.trim();
-}
-
-function safeText(value: string): string {
-  return escapeXml(redactSensitiveText(value));
 }
 
 function resolvePeriodLabel(options: PnlCardOptions): string {
@@ -126,6 +134,23 @@ function formatSol(value: number | null): string {
 function formatPct(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return "n/a";
   return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
+}
+
+function formatCount(value: number): string {
+  return Number.isFinite(value) ? String(Math.trunc(value)) : "n/a";
+}
+
+function formatBinStep(value: number | null): string {
+  return value !== null && Number.isFinite(value) ? String(Math.trunc(value)) : "n/a";
+}
+
+function formatGrossSubtext(grossProfitUsd: number, grossLossUsd: number): string {
+  if (!Number.isFinite(grossProfitUsd) || !Number.isFinite(grossLossUsd)) return "n/a";
+  return `+$${Math.abs(grossProfitUsd).toFixed(2)} / -$${Math.abs(grossLossUsd).toFixed(2)}`;
+}
+
+function positiveColor(value: number): string {
+  return Number.isFinite(value) && value > 0 ? COLOR_POSITIVE : COLOR_NEUTRAL;
 }
 
 function formatWinRate(value: number | null): string {
@@ -211,18 +236,18 @@ export function renderPnlCardSvg(report: ReportAnalytics, options: PnlCardOption
   const solPct = formatPct(performance.netRealizedPnlSolPct);
   const netColor = pnlColor(performance.netRealizedPnlUsd);
   const solColor = pnlColor(performance.netRealizedPnlSolPct);
-  const feesColor = performance.claimedFeesUsd > 0 ? COLOR_POSITIVE : COLOR_NEUTRAL;
-  const rewardsColor = performance.claimedRewardsUsd > 0 ? COLOR_POSITIVE : COLOR_NEUTRAL;
+  const feesColor = positiveColor(performance.claimedFeesUsd);
+  const rewardsColor = positiveColor(performance.claimedRewardsUsd);
   const ilColor = pnlColor(performance.netIlAdjustedPnlUsd);
-  const topLane = safeText(performance.topLane ?? "n/a");
-  const topBinStep =
-    performance.topBinStep === null ? "n/a" : String(Math.trunc(performance.topBinStep));
+  const topLaneText = redactSensitiveText(performance.topLane ?? "n/a");
+  const topLane = escapeXml(topLaneText.length > 0 ? topLaneText : "n/a");
+  const topBinStep = formatBinStep(performance.topBinStep);
   const pricedSubtext =
     performance.unpricedTrades > 0
-      ? `${performance.pricedTrades} priced · ${performance.unpricedTrades} unpriced`
-      : `${performance.pricedTrades} priced`;
-  const grossSubtext = `+$${performance.grossProfitUsd.toFixed(2)} / -$${performance.grossLossUsd.toFixed(2)}`;
-  const winSubtext = `${performance.wins}W / ${performance.losses}L`;
+      ? `${formatCount(performance.pricedTrades)} priced · ${formatCount(performance.unpricedTrades)} unpriced`
+      : `${formatCount(performance.pricedTrades)} priced`;
+  const grossSubtext = formatGrossSubtext(performance.grossProfitUsd, performance.grossLossUsd);
+  const winSubtext = `${formatCount(performance.wins)}W / ${formatCount(performance.losses)}L`;
   const profitFactor = formatProfitFactor(
     performance.grossProfitUsd,
     performance.grossLossUsd,
@@ -259,7 +284,7 @@ export function renderPnlCardSvg(report: ReportAnalytics, options: PnlCardOption
     statCard({
       x: 64,
       label: "Closed Trades",
-      value: escapeXml(String(performance.closedTrades)),
+      value: escapeXml(formatCount(performance.closedTrades)),
       subtext: escapeXml(pricedSubtext),
     }),
     statCard({

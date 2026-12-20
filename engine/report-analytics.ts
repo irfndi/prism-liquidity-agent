@@ -392,6 +392,10 @@ function readSnapshots(
   });
 }
 
+function isSaneLedgerTimestamp(value: number | null | undefined, nowMs: number): value is number {
+  return value != null && Number.isFinite(value) && Math.abs(value) <= 8.64e15 && value <= nowMs;
+}
+
 function dailyPnlRows(
   closed: ReadonlyArray<PositionRecord>,
   days: number,
@@ -402,7 +406,7 @@ function dailyPnlRows(
   for (const position of closed) {
     const closedAt = position.closedAt ?? position.paperExitedAt;
     const pnl = position.realizedPnlUsd;
-    if (closedAt === null || closedAt < startMs) continue;
+    if (!isSaneLedgerTimestamp(closedAt, nowMs) || closedAt < startMs) continue;
     if (pnl === null || !Number.isFinite(pnl)) continue;
     const day = new Date(closedAt).toISOString().slice(0, 10);
     totals.set(day, (totals.get(day) ?? 0) + pnl);
@@ -412,14 +416,23 @@ function dailyPnlRows(
     .map(([date, pnlUsd]) => ({ date, pnlUsd }));
 }
 
-function capitalIntervals(closed: ReadonlyArray<PositionRecord>): CapitalInterval[] {
+function capitalIntervals(closed: ReadonlyArray<PositionRecord>, nowMs: number): CapitalInterval[] {
   const intervals: CapitalInterval[] = [];
   for (const position of closed) {
     const closedAt = position.closedAt ?? position.paperExitedAt;
-    if (closedAt === null || !(position.depositedUsd > 0)) continue;
+    const openedAt = position.timestamp;
+    if (
+      !isSaneLedgerTimestamp(closedAt, nowMs) ||
+      !isSaneLedgerTimestamp(openedAt, nowMs) ||
+      openedAt > closedAt ||
+      !Number.isFinite(position.depositedUsd) ||
+      !(position.depositedUsd > 0)
+    ) {
+      continue;
+    }
     intervals.push({
       depositedUsd: position.depositedUsd,
-      openedAtMs: position.timestamp,
+      openedAtMs: openedAt,
       closedAtMs: closedAt,
       pnlUsd: position.realizedPnlUsd,
       pnlSol: position.realizedPnlSol ?? null,
@@ -478,10 +491,14 @@ function readMeteoraHistory(
   if (!include || wallet.length === 0) return Effect.succeed(NO_METEORA_HISTORY);
   return Effect.gen(function* () {
     const clientOptions = options ?? {};
-    const portfolioTotal = yield* Effect.promise(() =>
-      getMeteoraPortfolioTotal(wallet, clientOptions),
-    );
-    const portfolio = yield* Effect.promise(() => getMeteoraPortfolio(wallet, {}, clientOptions));
+    const portfolioTotal = yield* Effect.tryPromise({
+      try: () => getMeteoraPortfolioTotal(wallet, clientOptions),
+      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+    });
+    const portfolio = yield* Effect.tryPromise({
+      try: () => getMeteoraPortfolio(wallet, {}, clientOptions),
+      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+    });
     const block: ReportMeteoraHistoryBlock = {
       available: portfolioTotal !== null || portfolio !== null,
       provenance: METEORA_HISTORY_PROVENANCE,
@@ -806,7 +823,13 @@ export function buildReportAnalytics(
   input: ReportAnalyticsInput,
 ): Effect.Effect<ReportAnalytics, never> {
   return Effect.gen(function* () {
-    const nowMs = input.nowMs ?? Date.now();
+    const requestedNow = input.nowMs;
+    const nowMs =
+      requestedNow !== undefined &&
+      Number.isFinite(requestedNow) &&
+      Math.abs(requestedNow) <= 8.64e15
+        ? requestedNow
+        : Date.now();
     const closed = yield* readClosedPositions(input.db);
     const open = yield* readOpenPositions(input.db);
     const windowStartMs = nowMs - REPORT_SNAPSHOT_LOOKBACK_MS;
@@ -844,7 +867,7 @@ export function buildReportAnalytics(
         exitRows: exitRows.length,
         coverage: selection.coverage,
       },
-      capitalTime: computeCapitalTimeMetrics(capitalIntervals(closed), { nowMs }),
+      capitalTime: computeCapitalTimeMetrics(capitalIntervals(closed, nowMs), { nowMs }),
       charts: {
         ...emptyCharts(),
         pnlSparkline: renderPnlSparkline(daily.map((row) => row.pnlUsd)),
