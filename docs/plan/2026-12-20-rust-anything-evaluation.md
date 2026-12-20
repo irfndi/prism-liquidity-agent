@@ -100,8 +100,8 @@ Install outside the repo:
 ```sh
 mkdir -p /tmp/opencode/ra && cd /tmp/opencode/ra
 npm init -y >/dev/null && npm install rust-anything@6.3.0
-export PATH="$HOME/.cargo/bin:$PATH"   # if cargo lives in ~/.cargo/bin
-./node_modules/.bin/rust-anything --version   # 6.3.0
+export PATH="$HOME/.cargo/bin:/tmp/opencode/ra/node_modules/.bin:$PATH"   # cargo (if in ~/.cargo/bin) + local CLI
+rust-anything --version   # 6.3.0
 ```
 
 Node loader for Bun `.js`→`.ts` imports (for `profile`/`worth-it`/`record` against engine TS without copying):
@@ -117,10 +117,30 @@ export async function resolve(specifier, context, nextResolve) {
   }
   return nextResolve(specifier, context);
 }
-// register with: node --import /tmp/opencode/ra/register-loader.mjs ...
 ```
 
-Then e.g. `rust-anything analyze . --include 'engine/ta-exhaustion.ts'`, `rust-anything worth-it . -- node --import /tmp/opencode/ra/register-loader.mjs <workload.mjs>`, `rust-anything profile . --json -- node ...`, or bridge in a temp copy (`bridge <root> engine/ta-exhaustion.ts --kind napi -o <root>/rust/ta-exhaustion-rs --keep "<export>: reason"`), record (`record . --count 40 --inputs inputs.jsonl --float-tolerance 1e-9`), implement `src/port.rs`, `build`, `diff`, `gate`. For this repo, pass an explicit file path (whole-engine analyze merges into one cyclic unit), supply realistic array inputs with `--inputs` (generated arrays are only 0–3 items), and never point it at live env/DB/keys.
+Register that loader with Node 20+ via a tiny entry module:
+
+```js
+// /tmp/opencode/ra/register-loader.mjs
+import { register } from "node:module";
+register("./ts-js-loader.mjs", import.meta.url);
+```
+
+Then run repository-targeted commands from this repository's root, e.g.:
+
+```sh
+cd /path/to/prism-liquidity-agent
+rust-anything analyze . --include 'engine/ta-exhaustion.ts'
+# worth-it / profile:
+rust-anything worth-it . -- node --import /tmp/opencode/ra/register-loader.mjs <workload.mjs>
+# bridge in a temp copy:
+rust-anything bridge <root> engine/ta-exhaustion.ts --kind napi -o <root>/rust/ta-exhaustion-rs --keep "<export>: reason"
+rust-anything record . --count 40 --inputs inputs.jsonl --float-tolerance 1e-9
+# implement src/port.rs, then build, diff, gate
+```
+
+For this repo, pass an explicit file path (whole-engine analyze merges into one cyclic unit), supply realistic array inputs with `--inputs` (generated arrays are only 0–3 items), and never point it at live env/DB/keys.
 
 ## Caveats
 
