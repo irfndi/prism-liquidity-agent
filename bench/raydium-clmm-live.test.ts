@@ -520,6 +520,24 @@ describe("Raydium CLMM live adapter increase / decrease / claim", () => {
     expect(result.feesUsd).toBe(0);
     expect(fake.callsTo("decreaseLiquidity")).toHaveLength(0);
   });
+
+  it("claimFees refuses unreadable owed balances instead of treating them as zero", async () => {
+    const variants = [
+      seedRawPosition({ tokenFeeOwedAAtomic: "bad", tokenFeeOwedBAtomic: "0" }),
+      seedRawPosition({
+        tokenFeeOwedAAtomic: "0",
+        tokenFeeOwedBAtomic: "0",
+        rewardOwed: [{ mint: FAKE_MINT_A, amountAtomic: "bad" }],
+      }),
+    ];
+    for (const position of variants) {
+      const fake = createFakeRaydiumClmmPort();
+      fake.positions.push(position);
+      const adapter = makeAdapter(fake);
+      await expect(adapter.claimFees(REF)).rejects.toThrow(/owed balances are unreadable/);
+      expect(fake.callsTo("decreaseLiquidity")).toHaveLength(0);
+    }
+  });
 });
 
 describe("Raydium CLMM live adapter close", () => {
@@ -636,6 +654,18 @@ describe("Raydium CLMM live adapter close", () => {
     expect(result.grossWithdrawnUsd).toBeCloseTo(162);
     expect(result.withdrawnUsd).toBeNull();
     expect(result.realizedPnlUsd).toBeNull();
+  });
+
+  it("refuses a close when position liquidity is unreadable instead of treating it as zero", async () => {
+    const fake = seededFake();
+    fake.positions[0] = seedRawPosition({ liquidityAtomic: "bad" });
+    const adapter = makeAdapter(fake);
+    await expect(adapter.closePosition(CLOSE_REQUEST)).rejects.toThrow(
+      /position liquidity is unreadable/,
+    );
+    expect(fake.callsTo("decreaseLiquidity")).toHaveLength(0);
+    expect(fake.callsTo("closePosition")).toHaveLength(0);
+    expect(fake.positions).toHaveLength(1);
   });
 
   it("a failed NFT close after a landed decrease surfaces the partial-close state", async () => {
