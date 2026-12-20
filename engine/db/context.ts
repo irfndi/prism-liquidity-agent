@@ -4,6 +4,7 @@ import type { RaydiumVenue } from "../types.js";
 import type { VenueId } from "../venue.js";
 import {
   assertCompatibleDbSchemaVersion,
+  dbSchemaCompatibilityError,
   MAX_SUPPORTED_DB_MIGRATION_VERSION,
   type SchemaVersionMismatchError,
 } from "../harness-contracts.js";
@@ -59,11 +60,24 @@ function readMaxAppliedMigrationVersion(db: Database): number | null {
   try {
     const row = queryOne<{ v: number | null }>(db, "SELECT MAX(version) AS v FROM _migrations");
     if (row === null || row.v === null || row.v === undefined) return null;
-    const version = Number(row.v);
-    return Number.isFinite(version) ? version : null;
-  } catch {
-    return null;
+    // A corrupt/non-numeric version flows through as NaN so the compatibility
+    // check fails closed ("could not be compared") instead of treating the DB
+    // as fresh.
+    return Number(row.v);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such table:\s*(?:main\.)?_migrations\b/i.test(message)) return null;
+    // `_migrations` exists but its metadata is unreadable (e.g. no `version`
+    // column) or SQLite failed the read. Fail closed before any PRAGMA writes.
+    return Number.NaN;
   }
+}
+
+export function databaseSchemaMismatchError(db: Database): SchemaVersionMismatchError | null {
+  return dbSchemaCompatibilityError(
+    readMaxAppliedMigrationVersion(db),
+    MAX_SUPPORTED_DB_MIGRATION_VERSION,
+  );
 }
 
 export function assertCompatibleDatabaseSchema(

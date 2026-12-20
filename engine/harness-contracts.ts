@@ -37,39 +37,44 @@ export class SchemaVersionMismatchError extends Schema.TaggedError<
 }) {}
 
 /**
- * Pure forward-safety guard: a database whose highest applied migration is
+ * Pure forward-safety check: a database whose highest applied migration is
  * newer than the binary's compiled schema must not be opened. Unknown
  * (`null`/`undefined`) means no `_migrations` table yet — a fresh DB is safe.
+ * Returns the typed error to raise, or null when compatible.
  */
+export function dbSchemaCompatibilityError(
+  dbMaxMigrationVersion: number | null | undefined,
+  binaryMaxMigrationVersion: number,
+): SchemaVersionMismatchError | null {
+  if (dbMaxMigrationVersion == null) return null;
+  if (!Number.isFinite(dbMaxMigrationVersion) || !Number.isFinite(binaryMaxMigrationVersion)) {
+    return new SchemaVersionMismatchError({
+      message:
+        "Database schema version could not be compared with this binary's supported schema version. " +
+        "Verify the SQLite database and upgrade Prism (`prism update`) before continuing.",
+      dbSchemaVersion: Number.isFinite(dbMaxMigrationVersion) ? dbMaxMigrationVersion : -1,
+      binarySchemaVersion: Number.isFinite(binaryMaxMigrationVersion)
+        ? binaryMaxMigrationVersion
+        : -1,
+    });
+  }
+  if (dbMaxMigrationVersion <= binaryMaxMigrationVersion) return null;
+  return new SchemaVersionMismatchError({
+    message:
+      `Database schema version v${dbMaxMigrationVersion} was migrated by a newer Prism binary ` +
+      `(this binary supports up to v${binaryMaxMigrationVersion}). Refusing to open it: ` +
+      "upgrade Prism (`prism update`, or install the latest release) before using this database.",
+    dbSchemaVersion: dbMaxMigrationVersion,
+    binarySchemaVersion: binaryMaxMigrationVersion,
+  });
+}
+
 export function assertCompatibleDbSchemaVersion(
   dbMaxMigrationVersion: number | null | undefined,
   binaryMaxMigrationVersion: number,
 ): Effect.Effect<void, SchemaVersionMismatchError> {
-  if (dbMaxMigrationVersion == null) return Effect.void;
-  if (!Number.isFinite(dbMaxMigrationVersion) || !Number.isFinite(binaryMaxMigrationVersion)) {
-    return Effect.fail(
-      new SchemaVersionMismatchError({
-        message:
-          "Database schema version could not be compared with this binary's supported schema version. " +
-          "Verify the SQLite database and upgrade Prism (`prism update`) before continuing.",
-        dbSchemaVersion: Number.isFinite(dbMaxMigrationVersion) ? dbMaxMigrationVersion : -1,
-        binarySchemaVersion: Number.isFinite(binaryMaxMigrationVersion)
-          ? binaryMaxMigrationVersion
-          : -1,
-      }),
-    );
-  }
-  if (dbMaxMigrationVersion <= binaryMaxMigrationVersion) return Effect.void;
-  return Effect.fail(
-    new SchemaVersionMismatchError({
-      message:
-        `Database schema version v${dbMaxMigrationVersion} was migrated by a newer Prism binary ` +
-        `(this binary supports up to v${binaryMaxMigrationVersion}). Refusing to open it: ` +
-        "upgrade Prism (`prism update`, or install the latest release) before using this database.",
-      dbSchemaVersion: dbMaxMigrationVersion,
-      binarySchemaVersion: binaryMaxMigrationVersion,
-    }),
-  );
+  const error = dbSchemaCompatibilityError(dbMaxMigrationVersion, binaryMaxMigrationVersion);
+  return error === null ? Effect.void : Effect.fail(error);
 }
 
 // ─── Envelope contract descriptors + runtime validator ──────────────────────
@@ -287,7 +292,7 @@ function validateFields(
     }
     const fieldValue = value[key];
     if (fieldValue === undefined) {
-      issues.push(`${path}.${key}: missing required field`);
+      if (contract.optional !== true) issues.push(`${path}.${key}: missing required field`);
       continue;
     }
     validateFieldValue(fieldValue, contract, `${path}.${key}`, issues);
@@ -605,11 +610,31 @@ export const CLI_ENVELOPE_CONTRACTS: Readonly<Record<CliEnvelopeCommand, Harness
     },
   };
 
+/** Failure envelope shared by the proposal-queue CLI commands (`ok: false` + `code`). */
+export const CLI_ERROR_ENVELOPE_CONTRACT: HarnessEnvelopeContract = {
+  name: "CLI error envelope",
+  fields: {
+    ok: bool({ literal: false }),
+    instanceId: str(),
+    paperTrading: bool(),
+    code: str(),
+    error: str(),
+    message: str(),
+    remediation: str(),
+    conflict: optional(field("object")),
+  },
+};
+
 export function validateCliEnvelope(
   command: CliEnvelopeCommand,
   value: JsonValue,
 ): EnvelopeValidationResult {
-  return validateHarnessEnvelope(CLI_ENVELOPE_CONTRACTS[command], value);
+  const primary = validateHarnessEnvelope(CLI_ENVELOPE_CONTRACTS[command], value);
+  if (primary.ok) return primary;
+  if (isJsonObject(value) && value.ok === false && hasOwn(value, "code")) {
+    return validateHarnessEnvelope(CLI_ERROR_ENVELOPE_CONTRACT, value);
+  }
+  return primary;
 }
 
 // ─── MCP stdio tool catalog + input/response contracts ──────────────────────
@@ -917,6 +942,25 @@ export const MCP_TOOL_CONTRACTS: ReadonlyArray<McpToolContract> = [
       includeConfig: { type: "boolean" },
     },
     required: ["category", "title"],
+    response: {
+      name: "mcp prism_feedback",
+      fields: {
+        ok: bool(),
+        instanceId: str(),
+        paperTrading: bool(),
+        category: str(),
+        title: str(),
+        body: str(),
+        markdown: str(),
+        url: str(),
+        prefilledUrl: str(),
+        submitted: bool(),
+        mode: str(),
+        issueUrl: nullable(str()),
+        diagnostics: field("object"),
+        reason: optional(str()),
+      },
+    },
   },
 ];
 
@@ -1149,6 +1193,21 @@ export function validateMcpToolCatalog(tools: JsonValue): EnvelopeValidationResu
   return { ok: issues.length === 0, issues };
 }
 
+/** Failure envelope emitted by MCP tools (`isError: true`, `ok: false` + `code`). */
+export const MCP_ERROR_ENVELOPE_CONTRACT: HarnessEnvelopeContract = {
+  name: "MCP error envelope",
+  fields: {
+    ok: bool({ literal: false }),
+    code: str(),
+    error: str(),
+    message: str(),
+    remediation: str(),
+    instanceId: str(),
+    paperTrading: bool(),
+    conflict: optional(field("object")),
+  },
+};
+
 /** Validate one MCP tool response payload against its frozen envelope contract. */
 export function validateMcpResponseEnvelope(
   toolName: string,
@@ -1158,7 +1217,12 @@ export function validateMcpResponseEnvelope(
   if (contract === undefined) {
     return { ok: false, issues: [`tools.${toolName}: no frozen response contract`] };
   }
-  return validateHarnessEnvelope(contract, value);
+  const primary = validateHarnessEnvelope(contract, value);
+  if (primary.ok) return primary;
+  if (isJsonObject(value) && value.ok === false && hasOwn(value, "code")) {
+    return validateHarnessEnvelope(MCP_ERROR_ENVELOPE_CONTRACT, value);
+  }
+  return primary;
 }
 
 // ─── HTTP status API GET endpoints + error envelope ─────────────────────────
