@@ -9,7 +9,10 @@ import { markProposalConsumed } from "../execution-helpers.js";
 import { parseJsonMetadata } from "../paper-ledger.js";
 import { getPrismUserConfigDir } from "../paths.js";
 import { type DbApi, type MeteoraPoolStats } from "../services.js";
-import { type SystemOneJudgments } from "../systemone-contract.js";
+import {
+  type SystemOneJudgments,
+  type SystemOneQuestionSelectionOptions,
+} from "../systemone-contract.js";
 import {
   type SystemOneBudgetReservationNotice,
   type SystemOneConfigLike,
@@ -159,6 +162,10 @@ export interface NormalEnterSizeInput {
   readonly cooldownActive?: boolean | undefined;
   readonly recentPoolLossStreak?: number | undefined;
   readonly exitImpactPct?: number | null | undefined;
+  /** On-chain freeze authority observed for either leg (null/undefined = unknown). */
+  readonly onChainFreezeEnabled?: boolean | null | undefined;
+  /** Optional question selection scope; folded into the cache key. */
+  readonly questionOptions?: SystemOneQuestionSelectionOptions | undefined;
   /** Durable budget-reservation sink for the fresh re-consult. */
   readonly reserveBudget?:
     | ((notice: SystemOneBudgetReservationNotice) => void | Promise<void>)
@@ -215,6 +222,8 @@ export function resolveNormalEnterSize(
         cooldownActive: input.cooldownActive,
         recentPoolLossStreak: input.recentPoolLossStreak,
         exitImpactPct: input.exitImpactPct,
+        onChainFreezeEnabled: input.onChainFreezeEnabled,
+        questionOptions: input.questionOptions,
         refreshCachePolicy: "preserve-success",
         reserveBudget: input.reserveBudget,
         releaseBudgetReservation: input.releaseBudgetReservation,

@@ -24,6 +24,7 @@ import {
   supportRangeMaxWidthBins,
   supportRangeMetaKey,
 } from "../support-range.js";
+import { selectSystemOneQuestionsForPool } from "../systemone-contract.js";
 import { systemOneCachedVerdictWithAge } from "../systemone-gate.js";
 import { resolveSystemOneTarget } from "../systemone-service.js";
 import { TA_EXHAUSTION_MIN_POINTS } from "../ta-exhaustion.js";
@@ -71,6 +72,19 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
     // Launch Mode v2: launch-gated pools are managed pools once the
     // execution lane is enabled (empty set on the default path).
     rt.launchScanPools.has(frame.poolAddress);
+  // Cached adapter read (1h mint-authority TTL): on-chain freeze authority
+  // closes the Data-API-null/disabled gap for the freeze-token question scope.
+  function resolveOnChainFreezeEnabled(): Effect.Effect<boolean | null, never> {
+    return Effect.gen(function* () {
+      const [resultX, resultY] = yield* Effect.all([
+        Effect.result(rt.adapter.getMintAuthorities(frame.pool.tokenX)),
+        Effect.result(rt.adapter.getMintAuthorities(frame.pool.tokenY)),
+      ]);
+      if (resultX._tag === "Success" && resultX.success.freezeAuthority != null) return true;
+      if (resultY._tag === "Success" && resultY.success.freezeAuthority != null) return true;
+      return resultX._tag === "Success" && resultY._tag === "Success" ? false : null;
+    });
+  }
   // Module-scope fetch (below): consult + store under one cache key so
   // the shadow path and the ENTER-slot fresh re-consult share it.
   function runSystemOneShadowLog(): Effect.Effect<SystemOneConsult, never> {
@@ -100,6 +114,23 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         .getPoolCooldown(frame.poolAddress)
         .pipe(Effect.catch(() => Effect.succeed(null)));
       frame.systemOneCooldownActive = cooldown !== null && cooldown.cooldownUntil > Date.now();
+      frame.systemOneOnChainFreezeEnabled = yield* resolveOnChainFreezeEnabled();
+      const state = buildSystemOneShadowState({
+        poolAddress: frame.poolAddress,
+        pool: frame.pool,
+        metrics: frame.metrics,
+        volatilityStddev: frame.volatilityStddev,
+        netDriftBins: frame.netDriftBins,
+        recentBinCount: frame.recentBins.length,
+        datapiStats: frame.datapiStats,
+        oorState: frame.systemOneOorState,
+        rangeHalfWidthBins: frame.rangeHalfWidth,
+        cooldownActive: frame.systemOneCooldownActive,
+        recentPoolLossStreak: frame.systemOneLossStreak ?? undefined,
+        exitImpactPct: null,
+        onChainFreezeEnabled: frame.systemOneOnChainFreezeEnabled,
+      });
+      const questionIds = selectSystemOneQuestionsForPool(state);
       const cacheKey = systemOneCacheKeyForPool({
         config: rt.config,
         pool: frame.pool,
@@ -107,11 +138,15 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         netDriftBins: frame.netDriftBins,
         volatilityStddev: frame.volatilityStddev,
         oorState: frame.systemOneOorState,
+        questionIds,
       });
+      frame.systemOneCacheKey = cacheKey;
       const cached = systemOneCachedVerdictWithAge(
         cacheKey,
         Date.now(),
         rt.config.systemOneCacheTtlMs ?? 45 * 60_000,
+        undefined,
+        rt.config.systemOneSharedCachePath,
       );
       if (cached !== null) {
         return {
@@ -132,20 +167,6 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         maxNegativeDriftBins: rt.config.marketScanMaxNegativeDriftBins,
       });
       if (rt.systemOneBatchQueue !== null) {
-        const state = buildSystemOneShadowState({
-          poolAddress: frame.poolAddress,
-          pool: frame.pool,
-          metrics: frame.metrics,
-          volatilityStddev: frame.volatilityStddev,
-          netDriftBins: frame.netDriftBins,
-          recentBinCount: frame.recentBins.length,
-          datapiStats: frame.datapiStats,
-          oorState: frame.systemOneOorState,
-          rangeHalfWidthBins: frame.rangeHalfWidth,
-          cooldownActive: frame.systemOneCooldownActive,
-          recentPoolLossStreak: frame.systemOneLossStreak ?? undefined,
-          exitImpactPct: null,
-        });
         rt.systemOneBatchQueue.set(cacheKey, {
           poolAddress: frame.poolAddress,
           cacheKey,
@@ -176,6 +197,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         cooldownActive: frame.systemOneCooldownActive,
         recentPoolLossStreak: frame.systemOneLossStreak ?? undefined,
         exitImpactPct: null,
+        onChainFreezeEnabled: frame.systemOneOnChainFreezeEnabled,
         reserveBudget: rt.reserveSystemOneBudget,
         releaseBudgetReservation: rt.discardSystemOneBudgetReservation,
       });
@@ -193,6 +215,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
           judgments,
           halveApplied: false,
           threshold: rt.config.systemOneStressHalveThreshold ?? 0.35,
+          cacheKey,
         },
         rt.config,
       );

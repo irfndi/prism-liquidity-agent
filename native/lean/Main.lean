@@ -1210,6 +1210,64 @@ private def runKernel : String → List String → Option String
       let router ← parseBool a
       let original ← parseBool b
       return toString (jupiter_v2_rfq_gate router original)
+  -- Jupiter Swap V2 net output + route selection + fee-cap/RFQ gates.
+  | "jupiter_v2_net_out", [a, b, c, d, e] => do
+      let gross ← parseNat a
+      let feeBps ← parseNat b
+      let extraFee ← parseNat c
+      let priorityOut ← parseNat d
+      let landingMicros ← parseNat e
+      return toString (jupiter_v2_net_out gross feeBps extraFee priorityOut landingMicros)
+  | "jupiter_v2_prefers_v2", [a, b, c] => do
+      let v2Net ← parseNat a
+      let v1Net ← parseNat b
+      let minImprovementBps ← parseNat c
+      return toString (jupiter_v2_prefers_v2 v2Net v1Net minImprovementBps)
+  | "jupiter_v2_route_select", [a, b, c, d, e, f] => do
+      let mode ← parseNat a
+      let available ← parseBool b
+      let verified ← parseBool c
+      let feeKnown ← parseBool d
+      let expiryOk ← parseBool e
+      let improves ← parseBool f
+      return toString
+        (jupiter_v2_route_select mode available verified feeKnown expiryOk improves)
+  | "jupiter_v2_v1_fee_cap_ok", [a, b] => do
+      let configFeeOk ← parseBool a
+      let hasComputeBudgetInstruction ← parseBool b
+      return toString (jupiter_v2_v1_fee_cap_ok configFeeOk hasComputeBudgetInstruction)
+  | "jupiter_v2_legacy_fee_cap_ok", [a, b, c, d] => do
+      let instructionsValid ← parseBool a
+      let effectiveLimit ← parseNat b
+      let maxPrice ← parseNat c
+      let maxFeeLamports ← parseNat d
+      return toString
+        (jupiter_v2_legacy_fee_cap_ok instructionsValid effectiveLimit maxPrice maxFeeLamports)
+  | "jupiter_v2_fee_cap_ok", [a, b, c, d, e, f, g] => do
+      let isV1 ← parseBool a
+      let configFeeOk ← parseBool b
+      let hasComputeBudgetInstruction ← parseBool c
+      let legacyInstructionsValid ← parseBool d
+      let effectiveLimit ← parseNat e
+      let maxPrice ← parseNat f
+      let maxFeeLamports ← parseNat g
+      return toString
+        (jupiter_v2_fee_cap_ok isV1 configFeeOk hasComputeBudgetInstruction
+          legacyInstructionsValid effectiveLimit maxPrice maxFeeLamports)
+  | "jupiter_v2_rfq_bytes_immutable", [a, b] => do
+      let originalDigest ← parseNat a
+      let candidateDigest ← parseNat b
+      return toString (jupiter_v2_rfq_bytes_immutable originalDigest candidateDigest)
+  | "jupiter_v2_rfq_submit_ok", [a, b, c, d, e, f] => do
+      let mode ← parseNat a
+      let requiresImmutability ← parseBool b
+      let signed ← parseBool c
+      let verified ← parseBool d
+      let originalDigest ← parseNat e
+      let candidateDigest ← parseNat f
+      return toString
+        (jupiter_v2_rfq_submit_ok mode requiresImmutability signed verified originalDigest
+          candidateDigest)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

@@ -394,6 +394,8 @@ export interface AppConfigRuntime {
   readonly systemOneTimeoutMs?: number;
   /** Verdict cache TTL (ms) — the model's effective refresh cadence. Default 45 min. */
   readonly systemOneCacheTtlMs?: number;
+  /** Optional cross-profile shared local verdict cache file (empty = disabled). */
+  readonly systemOneSharedCachePath?: string;
   /** Paper-only soft gate: halve normal ENTER size on stress. Default false. */
   readonly systemOneStressHalveEnabled?: boolean;
   /** Stress threshold for the halve. Default 0.35 (A-tune→B-validate). */

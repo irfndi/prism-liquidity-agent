@@ -770,9 +770,40 @@ function isMissingReportTableOrDbError(error: Error): boolean {
   const message = error.message.toLowerCase();
   return (
     message.includes("no such table: systemone_verdicts") ||
+    message.includes("no such table: systemone_budget_reservations") ||
     message.includes("unable to open database file") ||
     message.includes("cannot open database")
   );
+}
+
+export interface SystemOneReportSchemaStatus {
+  readonly ready: boolean;
+  readonly missingTables: ReadonlyArray<string>;
+}
+
+/** Check whether the System One report tables exist in a DB file. */
+export function checkSystemOneReportSchema(dbPath: string): SystemOneReportSchemaStatus {
+  const required = ["systemone_verdicts", "systemone_budget_reservations"] as const;
+  if (!existsSync(dbPath)) return { ready: false, missingTables: required };
+  try {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      // SAFETY: the SELECT projects exactly the `name` column read below.
+      const rows = db
+        .query(
+          `SELECT name FROM sqlite_master
+           WHERE type = 'table' AND name IN ('systemone_verdicts', 'systemone_budget_reservations')`,
+        )
+        .all() as ReadonlyArray<{ readonly name: string }>;
+      const present = new Set(rows.map((row) => row.name));
+      const missingTables = required.filter((name) => !present.has(name));
+      return { ready: missingTables.length === 0, missingTables };
+    } finally {
+      db.close();
+    }
+  } catch {
+    return { ready: false, missingTables: required };
+  }
 }
 
 export function readSystemOneReportRows(

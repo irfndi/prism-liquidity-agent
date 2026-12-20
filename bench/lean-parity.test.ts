@@ -45,7 +45,7 @@ import {
   resolveCompoundTargetUsd,
   stableDailyFeesUsd,
 } from "../engine/fee-capture.js";
-import { USDC_MINT } from "../engine/constants.js";
+import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import {
   evaluateDlmmProPaperLane,
   type DlmmProPaperConfig,
@@ -178,7 +178,16 @@ import {
   zeroExtensionData,
 } from "./token2022-mint-fixtures.js";
 import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
-import { PublicKey } from "@solana/web3.js";
+import {
+  ComputeBudgetProgram,
+  Keypair,
+  MessageV1,
+  PublicKey,
+  TransactionInstruction,
+  TransactionMessage,
+  VersionedTransaction,
+  type TransactionConfig,
+} from "@solana/web3.js";
 import { computeExitImpactPct, exceedsExitImpactPct } from "../engine/exit-impact.js";
 import {
   FALLING_KNIFE_DROP_PCT,
@@ -235,7 +244,16 @@ import {
   versionPolicyBlocksAction,
   type EvaluateVersionPolicyInput,
 } from "../engine/version-policy.js";
-import { resolveJupiterV2ModeRoute } from "../engine/jupiter-v2-route.js";
+import {
+  compareV2AgainstV1Route,
+  computeJupiterV2NetOutputBreakdown,
+  resolveJupiterV2ModeRoute,
+} from "../engine/jupiter-v2-route.js";
+import {
+  JupiterV2VerificationError,
+  assertRfqTransactionUnmodified,
+  verifyJupiterV2Transaction,
+} from "../engine/jupiter-v2-verify.js";
 
 const LEAN = isLeanAvailable();
 const describeIf = LEAN ? describe : describe.skip;
@@ -5916,3 +5934,605 @@ describeIf("lean parity Jupiter Swap V2 route + fail-closed verifier gates", () 
     expect(runLeanBool("K.jupiter_v2_rfq_gate(True{}, True{})")).toBe(true);
   });
 });
+
+describeIf(
+  "lean parity Jupiter Swap V2 net output, route selection, fee caps, and RFQ gates",
+  () => {
+    const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
+    const JUPITER_PROGRAM_ID = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+    const TEST_BLOCKHASH = "4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw";
+    const NOW_MS = Date.UTC(2026, 11, 20, 12, 0, 0);
+    const WALLET = Keypair.fromSeed(Uint8Array.from({ length: 32 }, (_, index) => index + 1));
+
+    const swapInstruction = (): TransactionInstruction =>
+      new TransactionInstruction({
+        programId: new PublicKey(JUPITER_PROGRAM_ID),
+        keys: [{ pubkey: WALLET.publicKey, isSigner: true, isWritable: true }],
+        data: Buffer.from([1, 2, 3, 4]),
+      });
+
+    const buildV0 = (instructions: ReadonlyArray<TransactionInstruction>): VersionedTransaction => {
+      const message = new TransactionMessage({
+        payerKey: WALLET.publicKey,
+        recentBlockhash: TEST_BLOCKHASH,
+        instructions: [...instructions],
+      }).compileToV0Message();
+      return new VersionedTransaction(message);
+    };
+
+    const buildV1 = (
+      instructions: ReadonlyArray<TransactionInstruction>,
+      transactionConfig: TransactionConfig,
+    ): VersionedTransaction => {
+      const legacy = new TransactionMessage({
+        payerKey: WALLET.publicKey,
+        recentBlockhash: TEST_BLOCKHASH,
+        instructions: [...instructions],
+      }).compileToLegacyMessage();
+      const message = new MessageV1({
+        header: legacy.header,
+        staticAccountKeys: legacy.staticAccountKeys,
+        recentBlockhash: legacy.recentBlockhash,
+        compiledInstructions: legacy.compiledInstructions,
+        transactionConfig,
+      });
+      return new VersionedTransaction(message);
+    };
+
+    const baseVerifyInput = (transaction: VersionedTransaction) => ({
+      transaction,
+      wallet: WALLET.publicKey,
+      inputMint: USDC_MINT,
+      outputMint: SOL_MINT,
+      inAmountAtomic: 1_000_000n,
+      minimumOutAmountAtomic: 1_000_000n,
+      maxPriorityFeeLamports: 500_000,
+      maxComputeUnitPriceMicroLamports: 500_000,
+      nowMs: NOW_MS,
+    });
+
+    const fnv1a64 = (bytes: Uint8Array): bigint => {
+      let hash = 0xcbf29ce484222325n;
+      const prime = 0x100000001b3n;
+      const mask = (1n << 64n) - 1n;
+      for (const byte of bytes) {
+        hash = ((hash ^ BigInt(byte)) * prime) & mask;
+      }
+      return hash;
+    };
+
+    it("jupiter_v2_net_out matches computeJupiterV2NetOutputBreakdown netOutAtomic", () => {
+      const vectors = [
+        { gross: 6_666_666_667n, feeBps: 0, extra: 0n, priority: 5_000n, landing: 1_000_000 },
+        { gross: 10_000n, feeBps: 100, extra: 0n, priority: 0n, landing: 1_000_000 },
+        { gross: 10_000n, feeBps: 100, extra: 500n, priority: 1_000n, landing: 500_000 },
+        { gross: 10_000n, feeBps: 1, extra: 0n, priority: 0n, landing: 250_000 },
+        { gross: 1_234_567n, feeBps: 25, extra: 1_000n, priority: 2_000n, landing: 750_000 },
+        { gross: 0n, feeBps: 100, extra: 100n, priority: 0n, landing: 1_000_000 },
+        { gross: 10_000n, feeBps: 10_000, extra: 0n, priority: 0n, landing: 1_000_000 },
+        { gross: 10_000n, feeBps: 10_001, extra: 0n, priority: 0n, landing: 1_000_000 },
+        { gross: 10_000n, feeBps: 100, extra: 0n, priority: 20_000n, landing: 1_000_000 },
+        { gross: 10_000n, feeBps: 100, extra: 0n, priority: 0n, landing: 0 },
+        { gross: 10_000n, feeBps: 0, extra: 20_000n, priority: 0n, landing: 1_000_000 },
+      ] as const;
+      for (const v of vectors) {
+        const breakdown = computeJupiterV2NetOutputBreakdown(
+          {
+            outAmount: v.gross,
+            feeBps: v.feeBps,
+            prioritizationFeeLamports: Number(v.priority),
+            outputMint: SOL_MINT,
+          },
+          {
+            priorityFeeLamports: Number(v.priority),
+            landingProbability: v.landing / 1_000_000,
+            extraFeeOutAtomic: v.extra,
+            outputAtomicPerLamport: 1,
+          },
+        );
+        const lean = runLeanNat(
+          `K.jupiter_v2_net_out(${v.gross}n, ${v.feeBps}n, ${v.extra}n, ${v.priority}n, ${v.landing}n)`,
+        );
+        expect(
+          lean,
+          `gross=${v.gross.toString()} fee=${v.feeBps} extra=${v.extra.toString()} priority=${v.priority.toString()} landing=${v.landing}`,
+        ).toBe(breakdown.netOutAtomic);
+      }
+
+      // Fee and priority-fee monotonicity (kernel laws: fee/priority increase can
+      // never increase net out; tie or lower net never prefers V2).
+      const feeLo = runLeanNat("K.jupiter_v2_net_out(1000000n, 10n, 0n, 0n, 1000000n)");
+      const feeHi = runLeanNat("K.jupiter_v2_net_out(1000000n, 250n, 0n, 0n, 1000000n)");
+      expect(feeHi <= feeLo).toBe(true);
+      const prioLo = runLeanNat("K.jupiter_v2_net_out(1000000n, 10n, 0n, 100n, 1000000n)");
+      const prioHi = runLeanNat("K.jupiter_v2_net_out(1000000n, 10n, 0n, 5000n, 1000000n)");
+      expect(prioHi <= prioLo).toBe(true);
+    });
+
+    // oxlint-disable-next-line complexity -- exhaustive mode × fail-closed gate table.
+    it("jupiter_v2_route_select matches compare + resolveJupiterV2ModeRoute fail-closed table", () => {
+      const modeCode = (mode: string): number =>
+        mode === "off"
+          ? 0
+          : mode === "shadow"
+            ? 1
+            : mode === "canary"
+              ? 2
+              : mode === "live"
+                ? 3
+                : 4;
+      const actionCode = (decision: ReturnType<typeof resolveJupiterV2ModeRoute>): number => {
+        switch (decision) {
+          case "v1":
+            return 0;
+          case "fallback-v1":
+            return 1;
+          case "shadow":
+            return 2;
+          case "v2-live":
+            return 3;
+        }
+      };
+      const modes = ["off", "shadow", "canary", "live", "unknown"] as const;
+      for (const mode of modes) {
+        for (const quoteAvailable of [false, true]) {
+          for (const verificationOk of [false, true]) {
+            for (const feeKnown of [false, true]) {
+              for (const expiryOk of [false, true]) {
+                for (const improvesV1 of [false, true]) {
+                  const baseQuote = {
+                    inputMint: USDC_MINT,
+                    outputMint: SOL_MINT,
+                    inAmount: "1000000",
+                    outAmount: improvesV1 ? "1100000" : "1000000",
+                    otherAmountThreshold: "1000",
+                    slippageBps: 10,
+                    prioritizationFeeLamports: 0,
+                    priceImpactBps: 0,
+                    expireAt: expiryOk ? "2099-01-01T00:00:00.000Z" : "2020-01-01T00:00:00.000Z",
+                  };
+                  const quoteWithFee = feeKnown ? { ...baseQuote, feeBps: 0 } : baseQuote;
+                  const quote = quoteAvailable ? quoteWithFee : null;
+                  const verification = verificationOk
+                    ? { ok: true, violations: [] }
+                    : {
+                        ok: false,
+                        violations: [{ code: "disallowed_program", message: "test" }],
+                      };
+                  const comparison = compareV2AgainstV1Route(
+                    quote,
+                    { outAmountAtomic: 1_000_000n },
+                    {
+                      nowMs: NOW_MS,
+                      verification,
+                      maxPriorityFeeLamports: 500_000,
+                      maxSlippageBps: 50,
+                      maxPriceImpactBps: 100,
+                    },
+                  );
+                  const route = resolveJupiterV2ModeRoute({
+                    mode,
+                    quoteAvailable,
+                    verificationOk,
+                    improvesV1: comparison.decision === "v2",
+                  });
+                  const lean = runLeanNat(
+                    `K.jupiter_v2_route_select(${modeCode(mode)}n, ${boolLit(quoteAvailable)}, ${boolLit(verificationOk)}, ${boolLit(feeKnown)}, ${boolLit(expiryOk)}, ${boolLit(improvesV1)})`,
+                  );
+                  expect(
+                    Number(lean),
+                    `mode=${mode} available=${String(quoteAvailable)} verified=${String(verificationOk)} feeKnown=${String(feeKnown)} expiryOk=${String(expiryOk)} improves=${String(improvesV1)}`,
+                  ).toBe(actionCode(route));
+                }
+              }
+            }
+          }
+        }
+      }
+    });
+
+    it("jupiter_v2_prefers_v2 matches compareV2AgainstV1Route net-output preference", () => {
+      const tsPrefersV2 = (v2Net: bigint, v1Net: bigint, minImprovementBps: number): boolean => {
+        const result = compareV2AgainstV1Route(
+          {
+            inputMint: USDC_MINT,
+            outputMint: SOL_MINT,
+            inAmount: 1_000n,
+            outAmount: v2Net,
+            otherAmountThreshold: 1n,
+            slippageBps: 10,
+            feeBps: 0,
+            prioritizationFeeLamports: 0,
+            priceImpactBps: 0,
+            expireAt: "2099-01-01T00:00:00.000Z",
+          },
+          v1Net > 0n ? { outAmountAtomic: v1Net } : { outAmountAtomic: 1n },
+          {
+            nowMs: NOW_MS,
+            verification: { ok: true, violations: [] },
+            maxPriorityFeeLamports: 500_000,
+            maxSlippageBps: 50,
+            maxPriceImpactBps: 100,
+            minImprovementBps,
+            v1PriorityFeeLamports: v1Net > 0n ? 0 : 1,
+          },
+        );
+        return result.decision === "v2";
+      };
+      const vectors = [
+        [1100n, 1000n, 0],
+        [1100n, 1100n, 0],
+        [1000n, 1100n, 0],
+        [1100n, 1000n, 1000],
+        [1101n, 1000n, 1000],
+        [1099n, 1000n, 1000],
+        [101n, 100n, 99],
+        [100n, 100n, 100],
+        [1n, 0n, 0],
+        [100n, 0n, 0],
+        [5000n, 5000n, 1],
+        [1_000_001n, 1_000_000n, 0],
+      ] as const;
+      for (const [v2Net, v1Net, minBps] of vectors) {
+        const expected = tsPrefersV2(v2Net, v1Net, minBps);
+        const lean = runLeanBool(`K.jupiter_v2_prefers_v2(${v2Net}n, ${v1Net}n, ${minBps}n)`);
+        expect(lean, `v2=${v2Net.toString()} v1=${v1Net.toString()} minBps=${minBps}`).toBe(
+          expected,
+        );
+      }
+    });
+
+    it("jupiter_v2 fee-cap gates match verifyJupiterV2Transaction (V1 ComputeBudget rejection + legacy cap)", () => {
+      const feeCapCodes = new Set([
+        "priority_fee_exceeded",
+        "compute_budget_invalid",
+        "compute_unit_price_exceeded",
+      ]);
+      const instructionValidityCodes = new Set([
+        "compute_budget_invalid",
+        "compute_unit_price_exceeded",
+      ]);
+      const tsFeeCapOk = (result: ReturnType<typeof verifyJupiterV2Transaction>): boolean =>
+        !result.violations.some((violation) => feeCapCodes.has(violation.code));
+
+      const validConfig: TransactionConfig = {
+        computeUnitLimit: 200_000,
+        heapSize: null,
+        loadedAccountsDataSizeLimit: null,
+        priorityFee: 5_000,
+      };
+      const v1Vectors: ReadonlyArray<{
+        readonly label: string;
+        readonly instructions: ReadonlyArray<TransactionInstruction>;
+        readonly config: TransactionConfig;
+        readonly configFeeOk: boolean;
+        readonly expectedInstructionsValid: boolean;
+        readonly expectedAccepted: boolean;
+      }> = [
+        {
+          label: "v1-valid-config",
+          instructions: [swapInstruction()],
+          config: validConfig,
+          configFeeOk: true,
+          expectedInstructionsValid: true,
+          expectedAccepted: true,
+        },
+        {
+          label: "v1-priority-over-cap",
+          instructions: [swapInstruction()],
+          config: { ...validConfig, priorityFee: 600_000 },
+          configFeeOk: false,
+          expectedInstructionsValid: true,
+          expectedAccepted: false,
+        },
+        {
+          label: "v1-invalid-compute-limit",
+          instructions: [swapInstruction()],
+          config: { ...validConfig, computeUnitLimit: 2_000_000 },
+          configFeeOk: false,
+          expectedInstructionsValid: false,
+          expectedAccepted: false,
+        },
+        {
+          label: "v1-hostile-compute-budget-instruction",
+          instructions: [
+            ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1_000_000_000n }),
+            swapInstruction(),
+          ],
+          config: { ...validConfig, priorityFee: 0 },
+          configFeeOk: true,
+          expectedInstructionsValid: false,
+          expectedAccepted: false,
+        },
+      ];
+      for (const v of v1Vectors) {
+        const hasComputeBudgetInstruction = v.instructions.some((instruction) =>
+          instruction.programId.equals(ComputeBudgetProgram.programId),
+        );
+        const result = verifyJupiterV2Transaction({
+          ...baseVerifyInput(buildV1(v.instructions, v.config)),
+        });
+        const actualInstructionsValid = !result.violations.some((violation) =>
+          instructionValidityCodes.has(violation.code),
+        );
+        expect(actualInstructionsValid, `${v.label} instructionsValid`).toBe(
+          v.expectedInstructionsValid,
+        );
+        expect(result.ok, `${v.label} accepted`).toBe(v.expectedAccepted);
+        expect(tsFeeCapOk(result), `${v.label} feeCapOk`).toBe(v.expectedAccepted);
+        const kernelV1 = runLeanBool(
+          `K.jupiter_v2_v1_fee_cap_ok(${boolLit(v.configFeeOk)}, ${boolLit(hasComputeBudgetInstruction)})`,
+        );
+        expect(kernelV1, v.label).toBe(v.expectedAccepted);
+        const kernelUnified = runLeanBool(
+          `K.jupiter_v2_fee_cap_ok(True{}, ${boolLit(v.configFeeOk)}, ${boolLit(hasComputeBudgetInstruction)}, ${boolLit(v.expectedInstructionsValid)}, 0n, 0n, 0n)`,
+        );
+        expect(kernelUnified, v.label).toBe(v.expectedAccepted);
+      }
+
+      const legacyVectors: ReadonlyArray<{
+        readonly label: string;
+        readonly instructions: ReadonlyArray<TransactionInstruction>;
+        readonly maxFeeLamports: number;
+        readonly maxUnitPrice: number;
+        readonly effectiveLimit: number;
+        readonly maxPrice: number;
+        readonly expectedInstructionsValid: boolean;
+        readonly expectedAccepted: boolean;
+      }> = [
+        {
+          label: "v0-valid",
+          instructions: [
+            ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }),
+            ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1_000 }),
+            swapInstruction(),
+          ],
+          maxFeeLamports: 500_000,
+          maxUnitPrice: 500_000,
+          effectiveLimit: 200_000,
+          maxPrice: 1_000,
+          expectedInstructionsValid: true,
+          expectedAccepted: true,
+        },
+        {
+          label: "v0-total-priority-fee-over-cap",
+          instructions: [
+            ComputeBudgetProgram.setComputeUnitLimit({ units: 1_000_000 }),
+            ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1_000_000 }),
+            swapInstruction(),
+          ],
+          maxFeeLamports: 500_000,
+          maxUnitPrice: 2_000_000,
+          effectiveLimit: 1_000_000,
+          maxPrice: 1_000_000,
+          expectedInstructionsValid: true,
+          expectedAccepted: false,
+        },
+        {
+          label: "v0-unit-price-over-cap",
+          instructions: [
+            ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }),
+            ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1_000_000 }),
+            swapInstruction(),
+          ],
+          maxFeeLamports: 500_000,
+          maxUnitPrice: 500_000,
+          effectiveLimit: 200_000,
+          maxPrice: 1_000_000,
+          expectedInstructionsValid: false,
+          expectedAccepted: false,
+        },
+        {
+          label: "v0-duplicate-limit-instructions",
+          instructions: [
+            ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }),
+            ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }),
+            ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1_000 }),
+            swapInstruction(),
+          ],
+          maxFeeLamports: 500_000,
+          maxUnitPrice: 500_000,
+          effectiveLimit: 400_000,
+          maxPrice: 1_000,
+          expectedInstructionsValid: false,
+          expectedAccepted: false,
+        },
+        {
+          label: "v0-exact-fee-cap",
+          instructions: [
+            ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }),
+            ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 500_000 }),
+            swapInstruction(),
+          ],
+          maxFeeLamports: 100_000,
+          maxUnitPrice: 500_000,
+          effectiveLimit: 200_000,
+          maxPrice: 500_000,
+          expectedInstructionsValid: true,
+          expectedAccepted: true,
+        },
+        {
+          label: "v0-one-below-fee-cap",
+          instructions: [
+            ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }),
+            ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 500_000 }),
+            swapInstruction(),
+          ],
+          maxFeeLamports: 99_999,
+          maxUnitPrice: 500_000,
+          effectiveLimit: 200_000,
+          maxPrice: 500_000,
+          expectedInstructionsValid: true,
+          expectedAccepted: false,
+        },
+      ];
+      for (const v of legacyVectors) {
+        const result = verifyJupiterV2Transaction({
+          ...baseVerifyInput(buildV0(v.instructions)),
+          maxPriorityFeeLamports: v.maxFeeLamports,
+          maxComputeUnitPriceMicroLamports: v.maxUnitPrice,
+        });
+        const actualInstructionsValid = !result.violations.some((violation) =>
+          instructionValidityCodes.has(violation.code),
+        );
+        expect(actualInstructionsValid, `${v.label} instructionsValid`).toBe(
+          v.expectedInstructionsValid,
+        );
+        expect(result.ok, `${v.label} accepted`).toBe(v.expectedAccepted);
+        expect(tsFeeCapOk(result), `${v.label} feeCapOk`).toBe(v.expectedAccepted);
+        const kernelLegacy = runLeanBool(
+          `K.jupiter_v2_legacy_fee_cap_ok(${boolLit(v.expectedInstructionsValid)}, ${v.effectiveLimit}n, ${v.maxPrice}n, ${v.maxFeeLamports}n)`,
+        );
+        expect(kernelLegacy, v.label).toBe(v.expectedAccepted);
+        const kernelUnified = runLeanBool(
+          `K.jupiter_v2_fee_cap_ok(False{}, True{}, False{}, ${boolLit(v.expectedInstructionsValid)}, ${v.effectiveLimit}n, ${v.maxPrice}n, ${v.maxFeeLamports}n)`,
+        );
+        expect(kernelUnified, v.label).toBe(v.expectedAccepted);
+      }
+    });
+
+    // oxlint-disable-next-line complexity -- original/mutated × router × mode × signed matrix.
+    it("jupiter_v2 RFQ immutability + submit gate match verify/assertRfqTransactionUnmodified", () => {
+      const original = buildV0([swapInstruction()]);
+      const originalBase64 = Buffer.from(original.serialize()).toString("base64");
+      const signed = new VersionedTransaction(original.message);
+      signed.sign([WALLET]);
+      const mutated = buildV0([
+        new TransactionInstruction({
+          programId: new PublicKey(JUPITER_PROGRAM_ID),
+          keys: [{ pubkey: WALLET.publicKey, isSigner: true, isWritable: true }],
+          data: Buffer.from([9, 9, 9]),
+        }),
+      ]);
+
+      expect(() => assertRfqTransactionUnmodified(originalBase64, signed)).not.toThrow();
+      let thrown: unknown;
+      try {
+        assertRfqTransactionUnmodified(originalBase64, mutated);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(JupiterV2VerificationError);
+      const thrownCodes =
+        thrown instanceof JupiterV2VerificationError
+          ? thrown.violations.map((violation) => violation.code)
+          : [];
+      expect(thrownCodes).toEqual(["rfq_transaction_modified"]);
+
+      const originalDigest = fnv1a64(original.message.serialize());
+      const signedDigest = fnv1a64(signed.message.serialize());
+      const mutatedDigest = fnv1a64(mutated.message.serialize());
+      expect(signedDigest).toBe(originalDigest);
+      expect(mutatedDigest).not.toBe(originalDigest);
+      expect(
+        runLeanBool(`K.jupiter_v2_rfq_bytes_immutable(${originalDigest}n, ${originalDigest}n)`),
+      ).toBe(true);
+      expect(
+        runLeanBool(`K.jupiter_v2_rfq_bytes_immutable(${originalDigest}n, ${signedDigest}n)`),
+      ).toBe(true);
+      expect(
+        runLeanBool(`K.jupiter_v2_rfq_bytes_immutable(${originalDigest}n, ${mutatedDigest}n)`),
+      ).toBe(false);
+      expect(
+        runLeanBool("K.jupiter_v2_rfq_submit_ok(3n, True{}, True{}, True{}, 111n, 222n)"),
+      ).toBe(false);
+
+      const mutatedVerify = verifyJupiterV2Transaction({
+        ...baseVerifyInput(mutated),
+        router: "jupiterz",
+        originalOrderTransactionBase64: originalBase64,
+      });
+      expect(mutatedVerify.ok).toBe(false);
+      expect(
+        mutatedVerify.violations.some((violation) => violation.code === "rfq_transaction_modified"),
+      ).toBe(true);
+      const originalVerify = verifyJupiterV2Transaction({
+        ...baseVerifyInput(signed),
+        router: "jupiterz",
+        originalOrderTransactionBase64: originalBase64,
+      });
+      expect(originalVerify.ok).toBe(true);
+
+      const candidateCases: ReadonlyArray<{
+        readonly label: string;
+        readonly tx: VersionedTransaction;
+        readonly router: string;
+        readonly original: string | undefined;
+        readonly requiresImmutability: boolean;
+      }> = [
+        {
+          label: "rfq-original",
+          tx: signed,
+          router: "jupiterz",
+          original: originalBase64,
+          requiresImmutability: true,
+        },
+        {
+          label: "rfq-mutated",
+          tx: mutated,
+          router: "jupiterz",
+          original: originalBase64,
+          requiresImmutability: true,
+        },
+        {
+          label: "non-rfq-mutated-no-original",
+          tx: mutated,
+          router: "metis",
+          original: undefined,
+          requiresImmutability: false,
+        },
+        {
+          label: "non-rfq-mutated-with-original",
+          tx: mutated,
+          router: "metis",
+          original: originalBase64,
+          requiresImmutability: false,
+        },
+        {
+          label: "rfq-original-without-verification-source",
+          tx: signed,
+          router: "jupiterz",
+          original: undefined,
+          requiresImmutability: true,
+        },
+      ];
+      const modeCode = (mode: string): number =>
+        mode === "off"
+          ? 0
+          : mode === "shadow"
+            ? 1
+            : mode === "canary"
+              ? 2
+              : mode === "live"
+                ? 3
+                : 4;
+      for (const c of candidateCases) {
+        const verifyBase = { ...baseVerifyInput(c.tx), router: c.router };
+        const verifyResult =
+          c.original === undefined
+            ? verifyJupiterV2Transaction(verifyBase)
+            : verifyJupiterV2Transaction({
+                ...verifyBase,
+                originalOrderTransactionBase64: c.original,
+              });
+        const candidateDigest = fnv1a64(c.tx.message.serialize());
+        for (const mode of ["off", "shadow", "canary", "live", "unknown"] as const) {
+          for (const signedFlag of [false, true]) {
+            const expected =
+              mode === "live" &&
+              signedFlag &&
+              verifyResult.ok &&
+              (!c.requiresImmutability || originalDigest === candidateDigest);
+            const lean = runLeanBool(
+              `K.jupiter_v2_rfq_submit_ok(${modeCode(mode)}n, ${boolLit(c.requiresImmutability)}, ${boolLit(signedFlag)}, ${boolLit(verifyResult.ok)}, ${originalDigest}n, ${candidateDigest}n)`,
+            );
+            expect(
+              lean,
+              `${c.label} mode=${mode} signed=${String(signedFlag)} verified=${String(verifyResult.ok)}`,
+            ).toBe(expected);
+          }
+        }
+      }
+    });
+  },
+);

@@ -1378,6 +1378,7 @@ export function runEnterSlotPhase(
               cooldownActive: frame.systemOneCooldownActive,
               recentPoolLossStreak: frame.systemOneLossStreak ?? undefined,
               exitImpactPct: null,
+              onChainFreezeEnabled: frame.systemOneOnChainFreezeEnabled,
               reserveBudget: rt.reserveSystemOneBudget,
               releaseBudgetReservation: rt.discardSystemOneBudgetReservation,
               minSizeUsd: rt.entryFloorUsd(),
@@ -1393,6 +1394,7 @@ export function runEnterSlotPhase(
             }
             if (enterSize === null) return true;
             const systemOneThreshold = rt.config.systemOneStressHalveThreshold ?? 0.35;
+            const systemOneCacheKey = frame.systemOneCacheKey;
             if (enterSize.failedRefreshJudgments !== null) {
               yield* persistSystemOneVerdict(
                 {
@@ -1406,6 +1408,7 @@ export function runEnterSlotPhase(
                   judgments: enterSize.failedRefreshJudgments,
                   halveApplied: false,
                   threshold: systemOneThreshold,
+                  cacheKey: systemOneCacheKey,
                 },
                 rt.config,
               );
@@ -1425,6 +1428,7 @@ export function runEnterSlotPhase(
                     judgments: enterSize.judgments,
                     halveApplied: enterSize.halved,
                     threshold: systemOneThreshold,
+                    cacheKey: systemOneCacheKey,
                   },
                   rt.config,
                 );

@@ -12,8 +12,8 @@ import { Schema } from "effect";
 import type { EntryStrategySpec } from "./types.js";
 import type { JsonValue } from "./types.js";
 
-export const SYSTEMONE_CONTRACT_VERSION = "2026-12-18.v2";
-export const SYSTEMONE_STATE_SCHEMA_VERSION = 2;
+export const SYSTEMONE_CONTRACT_VERSION = "2026-12-20.v3";
+export const SYSTEMONE_STATE_SCHEMA_VERSION = 3;
 export const SYSTEMONE_DEFAULT_HALVE_THRESHOLD = 0.35;
 export const SYSTEMONE_DEFAULT_DAILY_BUDGET_USD = 5;
 export const SYSTEMONE_MAX_DAILY_BUDGET_USD = 1_000;
@@ -69,8 +69,8 @@ export const SYSTEMONE_QUESTIONS: Readonly<Record<SystemOneQuestionId, SystemOne
     type: "choice",
     instructions: "Which DLMM deposit distribution best fits this pool regime?",
     criteria: {
-      spot: "Uniform distribution; high-volatility chop or no clear trend",
-      curve: "Concentrated around the active bin; calm/mean-reverting",
+      spot: "Uniform; high-volatility chop or no clear trend",
+      curve: "Concentrated around active bin; calm/mean-reverting",
       bidask: "Edge-weighted; dominant directional trend",
     },
   },
@@ -78,71 +78,71 @@ export const SYSTEMONE_QUESTIONS: Readonly<Record<SystemOneQuestionId, SystemOne
     id: "deposit_shape_clear",
     type: "noul",
     instructions:
-      "Is the appropriate deposit shape unambiguous from the measured state (clear trend or calm range) rather than mixed/transitional?",
+      "Is the best deposit shape unambiguous from measured state (clear trend or calm range), not mixed/transitional?",
   },
   toxic_flow: {
     id: "toxic_flow",
     type: "noul",
     instructions:
-      "Is current volume toxic directional flow LPs should avoid (rather than organic fee-rich trading)?",
+      "Is current volume toxic directional flow LPs should avoid rather than organic fee-rich trading?",
   },
   recovery_hold: {
     id: "recovery_hold",
     type: "noul",
     instructions:
-      "If out of range, is near-term mean reversion back into range likely enough to hold rather than rebalance?",
+      "If out of range, is near-term mean reversion into range likely enough to hold rather than rebalance?",
   },
   oor_mean_revert: {
     id: "oor_mean_revert",
     type: "noul",
     instructions:
-      "Is the current out-of-range excursion likely to mean-revert into the position range within one holding window?",
+      "Is this out-of-range excursion likely to mean-revert into range within one holding window?",
   },
   drain_risk: {
     id: "drain_risk",
     type: "noul",
     instructions:
-      "Is there active liquidity-drain or TVL-collapse risk (reserves or volume disappearing) that should pause new capital?",
+      "Is there active liquidity-drain or TVL-collapse risk (reserves/volume disappearing) that should pause new capital?",
   },
   wash_manipulation: {
     id: "wash_manipulation",
     type: "noul",
     instructions:
-      "Does the volume/fee profile suggest wash trading, manipulation, or other inorganic flow?",
+      "Does volume/fee profile suggest wash trading, manipulation, or other inorganic flow?",
   },
   spike_exhaustion: {
     id: "spike_exhaustion",
     type: "noul",
     instructions:
-      "Is the fee/volume spike exhausted or mean-reverting (spike shape) rather than durable fee production?",
+      "Is the fee/volume spike exhausted or mean-reverting rather than durable fee production?",
   },
   rotation_worth_churn: {
     id: "rotation_worth_churn",
     type: "noul",
     instructions:
-      "After entry/exit friction and measured net APR, is churning the current position into this candidate worth the round-trip cost?",
+      "After entry/exit friction and measured net APR, is churning into this candidate worth round-trip cost?",
   },
   token_legit_ambiguous: {
     id: "token_legit_ambiguous",
     type: "noul",
     instructions:
-      "For an unknown/unverified token leg with freeze authority enabled, is the token likely legitimate enough to admit rather than reject?",
+      "For an unverified token leg with freeze enabled, is it likely legitimate enough to admit rather than reject?",
   },
   proposal_sanity: {
     id: "proposal_sanity",
     type: "noul",
     instructions:
-      "Is this incoming proposal structurally sensible and consistent with risk limits and current state (not hallucinated or unsafe)?",
+      "Is this proposal structurally sensible and consistent with risk limits/current state (not hallucinated/unsafe)?",
   },
   alert_severity: {
     id: "alert_severity",
     type: "choice",
     instructions: "Classify the operational alert's severity for operator attention.",
     criteria: {
-      noise: "Informational or ignorable; no operator action needed",
+      noise: "Informational/ignorable; no operator action",
       info: "Noteworthy context, no urgent action",
       action_needed: "Operator should review or act soon",
-      critical: "Capital-safety or execution incident requiring immediate attention",
+      critical: "Capital-safety or execution incident; immediate attention",
     },
   },
 };
@@ -161,6 +161,57 @@ export const SYSTEMONE_POOL_QUESTION_IDS: ReadonlyArray<SystemOneQuestionId> = [
   "proposal_sanity",
   "alert_severity",
 ];
+
+export interface SystemOneQuestionSelectionOptions {
+  /** Ask proposal sanity for a candidate proposal (default false). */
+  readonly includeProposal?: boolean | undefined;
+  /** Ask alert severity for an operational alert (default false). */
+  readonly includeAlert?: boolean | undefined;
+  /** Ask rotation churn comparison when rotating candidate vs held (default false). */
+  readonly includeRotation?: boolean | undefined;
+}
+
+/**
+ * Context-scoped question set: only the questions whose inputs are relevant
+ * to this pool's state are billed. Core regime/stress/deposit questions are
+ * always asked; OOR, freeze-unverified-token, proposal, alert, and rotation
+ * questions are included only when their state/consumer applies.
+ */
+// oxlint-disable-next-line complexity -- explicit per-question relevance rules.
+export function selectSystemOneQuestionsForPool(
+  pool: SystemOnePoolState,
+  options: SystemOneQuestionSelectionOptions = {},
+): ReadonlyArray<SystemOneQuestionId> {
+  const selected: SystemOneQuestionId[] = [];
+  for (const id of SYSTEMONE_POOL_QUESTION_IDS) {
+    switch (id) {
+      case "recovery_hold":
+      case "oor_mean_revert":
+        if (pool.oorState === "out_of_range") selected.push(id);
+        break;
+      case "token_legit_ambiguous":
+        if (pool.freezeDisabled === false && pool.isVerified !== true) selected.push(id);
+        break;
+      case "proposal_sanity":
+        if (options.includeProposal === true) selected.push(id);
+        break;
+      case "alert_severity":
+        if (options.includeAlert === true) selected.push(id);
+        break;
+      case "rotation_worth_churn":
+        if (options.includeRotation === true) selected.push(id);
+        break;
+      default:
+        selected.push(id);
+    }
+  }
+  return selected;
+}
+
+/** Deterministic token for a selected question set (order-insensitive, deduped). */
+export function systemOneQuestionSetKey(questionIds: ReadonlyArray<SystemOneQuestionId>): string {
+  return `q:${[...new Set(questionIds)].sort().join(",")}`;
+}
 
 export const SYSTEMONE_DEPOSIT_CHOICES: ReadonlyArray<EntryStrategySpec> = [
   "spot",
@@ -275,21 +326,23 @@ export interface SystemOnePoolStatePayload {
   readonly address: string;
   readonly pair: string;
   readonly tvlUsd: number;
+  /** Always explicit: null means unmeasured, never modeled. */
   readonly volume24hUsd: number | null;
+  /** Always explicit: null means unmeasured/modeled, never a fact. */
   readonly fees24hUsd: number | null;
   readonly statsSource: string;
-  readonly feeYieldWindows: JsonValue;
-  readonly tvlVelocity: number | null;
-  readonly poolAgeHours: number | null;
-  readonly holders: number | null;
-  readonly isVerified: boolean | null;
-  readonly freezeDisabled: boolean | null;
-  readonly recentPoolLossStreak: number | null;
-  readonly cooldownActive: boolean;
-  readonly recentBinCount: number;
-  readonly oorState: string | null;
-  readonly rangeHalfWidthBins: number | null;
-  readonly exitImpactPct: number | null;
+  readonly feeYieldWindows?: JsonValue;
+  readonly tvlVelocity?: number;
+  readonly poolAgeHours?: number;
+  readonly holders?: number;
+  readonly isVerified?: boolean;
+  readonly freezeDisabled?: boolean;
+  readonly recentPoolLossStreak?: number;
+  readonly cooldownActive?: boolean;
+  readonly recentBinCount?: number;
+  readonly oorState?: string;
+  readonly rangeHalfWidthBins?: number;
+  readonly exitImpactPct?: number;
   readonly measured: {
     readonly volumeAuthenticityKnown: boolean;
     readonly feeIlRatioKnown: boolean;
@@ -301,14 +354,19 @@ function finiteOrNull(value: number | null | undefined): number | null {
   return value !== undefined && value !== null && Number.isFinite(value) ? value : null;
 }
 
+function finiteOrUndefined(value: number | null | undefined): number | undefined {
+  const finite = finiteOrNull(value);
+  return finite === null ? undefined : finite;
+}
+
 function measuredOrNull(known: boolean, value: number | null | undefined): number | null {
   return known ? finiteOrNull(value) : null;
 }
 
 function feeWindowsPayload(
   windows: Readonly<Partial<Record<string, number>>> | null | undefined,
-): JsonValue {
-  if (windows === undefined || windows === null) return null;
+): JsonValue | undefined {
+  if (windows === undefined || windows === null) return undefined;
   const out: Record<string, number> = {};
   for (const [key, value] of Object.entries(windows)) {
     if (value !== undefined && Number.isFinite(value)) out[key] = value;
@@ -316,44 +374,70 @@ function feeWindowsPayload(
   return out;
 }
 
+type MutablePoolPayload = {
+  -readonly [K in keyof SystemOnePoolStatePayload]: SystemOnePoolStatePayload[K];
+};
+
 /**
- * Pool state block sent to the model. MEASURED-ONLY discipline: modeled or
- * unmeasured fees (feeIlRatioKnown=false) are emitted as null, never as facts.
+ * Pool state block sent to the model. Null optional fields are omitted from
+ * the wire state; MEASURED-ONLY discipline stays explicit: unmeasured/modeled
+ * volume/fees are emitted as null (never facts) plus the `measured` flags.
  */
+// oxlint-disable-next-line complexity -- optional-field omission checks across every state knob.
 export function buildSystemOnePoolStatePayload(
   pool: SystemOnePoolState,
 ): SystemOnePoolStatePayload {
   const feesKnown = pool.feeIlRatioKnown === true;
-  return {
+  const payload: MutablePoolPayload = {
     address: pool.poolAddress,
     pair: `${pool.tokenXSymbol}/${pool.tokenYSymbol}`,
     tvlUsd: pool.tvlUsd,
     volume24hUsd: measuredOrNull(pool.volumeAuthenticityKnown === true, pool.volume24hUsd),
     fees24hUsd: measuredOrNull(feesKnown, pool.fees24hUsd),
     statsSource: pool.statsSource ?? "unknown",
-    feeYieldWindows: feeWindowsPayload(pool.feeYieldWindows),
-    tvlVelocity: finiteOrNull(pool.tvlVelocity),
-    poolAgeHours: finiteOrNull(pool.poolAgeHours),
-    holders: finiteOrNull(pool.holders),
-    isVerified: pool.isVerified ?? null,
-    freezeDisabled: pool.freezeDisabled ?? null,
-    recentPoolLossStreak:
-      pool.recentPoolLossStreak !== undefined &&
-      Number.isFinite(pool.recentPoolLossStreak) &&
-      pool.recentPoolLossStreak >= 0
-        ? Math.floor(pool.recentPoolLossStreak)
-        : null,
-    cooldownActive: pool.cooldownActive === true,
-    recentBinCount: pool.recentBinCount ?? 0,
-    oorState: pool.oorState ?? null,
-    rangeHalfWidthBins: finiteOrNull(pool.rangeHalfWidthBins),
-    exitImpactPct: finiteOrNull(pool.exitImpactPct),
     measured: {
       volumeAuthenticityKnown: pool.volumeAuthenticityKnown,
       feeIlRatioKnown: feesKnown,
       binUtilizationKnown: pool.binUtilizationKnown,
     },
   };
+  const feeYieldWindows = feeWindowsPayload(pool.feeYieldWindows);
+  if (feeYieldWindows !== undefined) payload.feeYieldWindows = feeYieldWindows;
+  const tvlVelocity = finiteOrUndefined(pool.tvlVelocity);
+  if (tvlVelocity !== undefined) payload.tvlVelocity = tvlVelocity;
+  const poolAgeHours = finiteOrUndefined(pool.poolAgeHours);
+  if (poolAgeHours !== undefined) payload.poolAgeHours = poolAgeHours;
+  const holders = finiteOrUndefined(pool.holders);
+  if (holders !== undefined) payload.holders = holders;
+  if (pool.isVerified !== undefined && pool.isVerified !== null) {
+    payload.isVerified = pool.isVerified;
+  }
+  if (pool.freezeDisabled !== undefined && pool.freezeDisabled !== null) {
+    payload.freezeDisabled = pool.freezeDisabled;
+  }
+  if (
+    pool.recentPoolLossStreak !== undefined &&
+    Number.isFinite(pool.recentPoolLossStreak) &&
+    pool.recentPoolLossStreak >= 0
+  ) {
+    payload.recentPoolLossStreak = Math.floor(pool.recentPoolLossStreak);
+  }
+  if (pool.cooldownActive === true) payload.cooldownActive = true;
+  if (
+    pool.recentBinCount !== undefined &&
+    Number.isFinite(pool.recentBinCount) &&
+    pool.recentBinCount > 0
+  ) {
+    payload.recentBinCount = Math.floor(pool.recentBinCount);
+  }
+  if (pool.oorState !== undefined && pool.oorState !== null && pool.oorState !== "") {
+    payload.oorState = pool.oorState;
+  }
+  const rangeHalfWidthBins = finiteOrUndefined(pool.rangeHalfWidthBins);
+  if (rangeHalfWidthBins !== undefined) payload.rangeHalfWidthBins = rangeHalfWidthBins;
+  const exitImpactPct = finiteOrUndefined(pool.exitImpactPct);
+  if (exitImpactPct !== undefined) payload.exitImpactPct = exitImpactPct;
+  return payload;
 }
 
 export interface SystemOneHeuristicPayload {
@@ -365,45 +449,84 @@ export interface SystemOneHeuristicPayload {
   readonly binStep: number;
 }
 
+type SystemOneUnitKey = keyof typeof SYSTEMONE_STATE_UNITS;
+
 export interface SystemOneStatePayload {
   readonly schemaVersion: number;
   readonly contractVersion: string;
   readonly pool: SystemOnePoolStatePayload;
   readonly heuristic: SystemOneHeuristicPayload;
-  readonly units: Readonly<Record<string, string>>;
+  readonly units: Readonly<Partial<Record<SystemOneUnitKey, string>>>;
 }
 
 export const SYSTEMONE_STATE_UNITS = {
   tvlUsd: "USD",
-  volume24hUsd: "USD per 24h (null when modeled/unmeasured)",
-  fees24hUsd: "USD per 24h (null when fees are modeled/unmeasured)",
-  feeYieldWindows: "fee/TVL percent per rolling window",
-  tvlVelocity: "fractional TVL change since previous snapshot",
-  poolAgeHours: "hours since pool creation",
+  volume24hUsd: "USD/24h; null=unmeasured",
+  fees24hUsd: "USD/24h; null=unmeasured/modeled",
+  feeYieldWindows: "fee/TVL % per window",
+  tvlVelocity: "fractional TVL change",
+  poolAgeHours: "pool age hours",
   holders: "holder count",
-  volatilityStddevBins: "standard deviation of active bin over lookback",
-  netDriftBins: "net active-bin drift over recent history",
+  volatilityStddevBins: "active-bin stddev bins",
+  netDriftBins: "net active-bin drift bins",
   binStep: "basis points per bin",
-  rangeHalfWidthBins: "bins each side of active",
-  exitImpactPct: "fraction of spot lost on worst-case exit",
-  recentBinCount: "number of recent bin observations",
-  recentPoolLossStreak: "consecutive priced losing closes on this pool (null when unknown)",
+  rangeHalfWidthBins: "bins each side active",
+  exitImpactPct: "fraction of spot lost",
+  recentBinCount: "recent bin observations",
+  recentPoolLossStreak: "consecutive pool loss closes",
 } as const satisfies Readonly<Record<string, string>>;
 
+const SYSTEMONE_STATE_UNIT_KEYS: ReadonlyArray<SystemOneUnitKey> = [
+  "tvlUsd",
+  "volume24hUsd",
+  "fees24hUsd",
+  "feeYieldWindows",
+  "tvlVelocity",
+  "poolAgeHours",
+  "holders",
+  "volatilityStddevBins",
+  "netDriftBins",
+  "binStep",
+  "rangeHalfWidthBins",
+  "exitImpactPct",
+  "recentBinCount",
+  "recentPoolLossStreak",
+];
+
+function unitsForPresentFields(
+  records: ReadonlyArray<object>,
+): Readonly<Partial<Record<SystemOneUnitKey, string>>> {
+  const present = new Set<string>();
+  for (const record of records) {
+    for (const key of Object.keys(record)) present.add(key);
+  }
+  const units: Partial<Record<SystemOneUnitKey, string>> = {};
+  for (const key of SYSTEMONE_STATE_UNIT_KEYS) {
+    if (present.has(key)) units[key] = SYSTEMONE_STATE_UNITS[key];
+  }
+  return units;
+}
+
+function heuristicPayloadFor(pool: SystemOnePoolState): SystemOneHeuristicPayload {
+  return {
+    feeIlRatio: pool.feeIlRatioKnown ? finiteOrNull(pool.feeIlRatio) : null,
+    volumeAuthenticity: finiteOrNull(pool.volumeAuthenticity) ?? 0,
+    binUtilization: finiteOrNull(pool.binUtilization) ?? 0,
+    volatilityStddevBins: finiteOrNull(pool.volatilityStddev) ?? 0,
+    netDriftBins: finiteOrNull(pool.netDriftBins),
+    binStep: pool.binStep,
+  };
+}
+
 export function buildSystemOneStatePayload(pool: SystemOnePoolState): SystemOneStatePayload {
+  const poolPayload = buildSystemOnePoolStatePayload(pool);
+  const heuristic = heuristicPayloadFor(pool);
   return {
     schemaVersion: SYSTEMONE_STATE_SCHEMA_VERSION,
     contractVersion: SYSTEMONE_CONTRACT_VERSION,
-    pool: buildSystemOnePoolStatePayload(pool),
-    heuristic: {
-      feeIlRatio: pool.feeIlRatioKnown ? finiteOrNull(pool.feeIlRatio) : null,
-      volumeAuthenticity: finiteOrNull(pool.volumeAuthenticity) ?? 0,
-      binUtilization: finiteOrNull(pool.binUtilization) ?? 0,
-      volatilityStddevBins: finiteOrNull(pool.volatilityStddev) ?? 0,
-      netDriftBins: finiteOrNull(pool.netDriftBins),
-      binStep: pool.binStep,
-    },
-    units: SYSTEMONE_STATE_UNITS,
+    pool: poolPayload,
+    heuristic,
+    units: unitsForPresentFields([poolPayload, heuristic]),
   };
 }
 
@@ -420,7 +543,7 @@ export interface SystemOneBatchStatePayload {
     readonly poolCount: number;
     readonly protocol: "single-pass-batch";
   };
-  readonly units: Readonly<Record<string, string>>;
+  readonly units: Readonly<Partial<Record<SystemOneUnitKey, string>>>;
   readonly pools: Readonly<Record<string, SystemOneBatchPoolStatePayload>>;
 }
 
@@ -441,11 +564,24 @@ function toJsonValueFromJsonText(jsonText: string): JsonValue {
   return parsed;
 }
 
-export function buildSystemOneSingleRequest(pool: SystemOnePoolState, model: string): JsonValue {
-  const questions: Record<string, JsonValue> = {};
-  for (const id of SYSTEMONE_POOL_QUESTION_IDS) {
-    questions[id] = questionPayload(SYSTEMONE_QUESTIONS[id]);
+function addPoolQuestions(
+  questions: Record<string, JsonValue>,
+  prefix: string,
+  pool: SystemOnePoolState,
+  options: SystemOneQuestionSelectionOptions | undefined,
+): void {
+  for (const id of selectSystemOneQuestionsForPool(pool, options)) {
+    questions[`${prefix}${id}`] = questionPayload(SYSTEMONE_QUESTIONS[id]);
   }
+}
+
+export function buildSystemOneSingleRequest(
+  pool: SystemOnePoolState,
+  model: string,
+  options?: SystemOneQuestionSelectionOptions,
+): JsonValue {
+  const questions: Record<string, JsonValue> = {};
+  addPoolQuestions(questions, "", pool, options);
   const state = buildSystemOneStatePayload(pool);
   return toJsonValueFromJsonText(
     JSON.stringify({
@@ -466,18 +602,18 @@ export function buildSystemOneBatchRequest(
   pools: ReadonlyArray<SystemOnePoolState>,
   model: string,
   generatedAtMs: number,
+  options?: SystemOneQuestionSelectionOptions,
 ): JsonValue {
   const poolStates: Record<string, JsonValue> = {};
   const questions: Record<string, JsonValue> = {};
+  const unitRecords: object[] = [];
   pools.forEach((pool, index) => {
     const prefix = `p${index}`;
-    const state = buildSystemOneStatePayload(pool);
-    poolStates[prefix] = toJsonValueFromJsonText(
-      JSON.stringify({ pool: state.pool, heuristic: state.heuristic }),
-    );
-    for (const id of SYSTEMONE_POOL_QUESTION_IDS) {
-      questions[`${prefix}__${id}`] = questionPayload(SYSTEMONE_QUESTIONS[id]);
-    }
+    const poolPayload = buildSystemOnePoolStatePayload(pool);
+    const heuristic = heuristicPayloadFor(pool);
+    unitRecords.push(poolPayload, heuristic);
+    poolStates[prefix] = toJsonValueFromJsonText(JSON.stringify({ pool: poolPayload, heuristic }));
+    addPoolQuestions(questions, `${prefix}__`, pool, options);
   });
   const state: SystemOneBatchStatePayload = {
     schemaVersion: SYSTEMONE_STATE_SCHEMA_VERSION,
@@ -487,7 +623,7 @@ export function buildSystemOneBatchRequest(
       poolCount: pools.length,
       protocol: "single-pass-batch",
     },
-    units: SYSTEMONE_STATE_UNITS,
+    units: unitsForPresentFields(unitRecords),
     pools: {},
   };
   return toJsonValueFromJsonText(
@@ -558,7 +694,7 @@ function decodeChoiceAnswer(
 
 export interface SystemOneValidatedAnswers {
   readonly ok: true;
-  readonly answers: Readonly<Record<SystemOneQuestionId, SystemOneDecodedAnswer>>;
+  readonly answers: Readonly<Partial<Record<SystemOneQuestionId, SystemOneDecodedAnswer>>>;
 }
 export interface SystemOneInvalidAnswers {
   readonly ok: false;
@@ -594,16 +730,11 @@ export function validateSystemOneAnswers(
     if (result === null) return { ok: false, failure: "invalid" };
     decoded[id] = result;
   }
-  // SAFETY: the loop above validated every required question id before this
-  // point, so all keys of the full question set are populated.
-  return {
-    ok: true,
-    answers: decoded as Record<SystemOneQuestionId, SystemOneDecodedAnswer>,
-  };
+  return { ok: true, answers: decoded };
 }
 
 function noulOf(
-  answers: Readonly<Record<string, SystemOneDecodedAnswer>>,
+  answers: Readonly<Partial<Record<SystemOneQuestionId, SystemOneDecodedAnswer>>>,
   id: SystemOneQuestionId,
 ): number | null {
   const answer = answers[id];
@@ -611,7 +742,7 @@ function noulOf(
 }
 
 function choiceOf(
-  answers: Readonly<Record<string, SystemOneDecodedAnswer>>,
+  answers: Readonly<Partial<Record<SystemOneQuestionId, SystemOneDecodedAnswer>>>,
   id: SystemOneQuestionId,
 ): { readonly choice: string; readonly confidence: number | null } | null {
   const answer = answers[id];
@@ -633,9 +764,9 @@ export function aggregateRegimeStress(
   return Math.max(...values);
 }
 
-// oxlint-disable-next-line complexity -- single projection of the full fixed contract; splitting hides field coverage.
+// oxlint-disable-next-line complexity -- single projection of the fixed contract; splitting hides field coverage.
 export function judgmentsFromValidatedAnswers(
-  answers: Readonly<Record<SystemOneQuestionId, SystemOneDecodedAnswer>>,
+  answers: Readonly<Partial<Record<SystemOneQuestionId, SystemOneDecodedAnswer>>>,
   estimatedCostUsd: number | null,
 ): SystemOneJudgments {
   const deposit = choiceOf(answers, "deposit_pick");
@@ -682,29 +813,31 @@ export function judgmentsFromValidatedAnswers(
   };
 }
 
-/** Parse one single-pool answers object strictly. */
+/** Parse one single-pool answers object strictly for the requested questions. */
 export function parseSystemOneJudgmentsAnswers(
   answers: { readonly [key: string]: JsonValue },
   estimatedCostUsd: number | null = null,
+  questionIds: ReadonlyArray<SystemOneQuestionId> = SYSTEMONE_POOL_QUESTION_IDS,
 ): SystemOneJudgments {
-  const validated = validateSystemOneAnswers(answers, SYSTEMONE_POOL_QUESTION_IDS);
+  const validated = validateSystemOneAnswers(answers, questionIds);
   if (!validated.ok) return disabledJudgments("invalid");
   return judgmentsFromValidatedAnswers(validated.answers, estimatedCostUsd);
 }
 
-/** Parse namespaced batch answers for pool index i strictly. */
+/** Parse namespaced batch answers for pool index i strictly for its requested questions. */
 export function parseSystemOneBatchJudgments(
   answers: { readonly [key: string]: JsonValue },
   poolIndex: number,
   estimatedCostUsd: number | null = null,
+  questionIds: ReadonlyArray<SystemOneQuestionId> = SYSTEMONE_POOL_QUESTION_IDS,
 ): SystemOneJudgments {
   const prefixed: Record<string, JsonValue> = {};
   const prefix = `p${poolIndex}__`;
-  for (const id of SYSTEMONE_POOL_QUESTION_IDS) {
+  for (const id of questionIds) {
     const value = answers[`${prefix}${id}`];
     if (value !== undefined) prefixed[id] = value;
   }
-  const validated = validateSystemOneAnswers(prefixed, SYSTEMONE_POOL_QUESTION_IDS);
+  const validated = validateSystemOneAnswers(prefixed, questionIds);
   if (!validated.ok) return disabledJudgments("invalid");
   return judgmentsFromValidatedAnswers(validated.answers, estimatedCostUsd);
 }

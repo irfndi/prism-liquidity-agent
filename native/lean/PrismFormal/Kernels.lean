@@ -1689,3 +1689,125 @@ def jupiter_v2_sim_gate (require_sim complete : Bool) : Bool :=
 transaction bytes; other routers do not. -/
 def jupiter_v2_rfq_gate (is_jupiterz has_original : Bool) : Bool :=
   !is_jupiterz || has_original
+
+/-! ## Jupiter Swap V2 net output + fail-closed comparison/verifier gates
+
+Ported from `engine/jupiter-v2-route.ts` (`computeJupiterV2NetOutputBreakdown`
+/ `compareV2AgainstV1Route` / `resolveJupiterV2ModeRoute`) and
+`engine/jupiter-v2-verify.ts` (`inspectComputeBudget`,
+`assertRfqTransactionUnmodified`). Amounts are integer atomic units (Nat),
+fees in basis points (0..10000), landing probability in millionths
+(1_000_000 = 1.0), RFQ digests are Nat byte-contents hashes (equality models
+byte-for-byte message equality). -/
+
+/-- Platform fee in output atomic units: bps (clamped 0..10000) applied to
+gross, floored, plus fixed extra fee. Matches `feeFromRate + extraFee` in
+`computeJupiterV2NetOutputBreakdown` on exact integer inputs. -/
+def jupiter_v2_fee_from_rate (gross fee_bps : Nat) : Nat :=
+  (gross * ((min fee_bps 10000) * 100)) / 1_000_000
+
+/-- Platform fee clamped to the gross output (never below zero net). -/
+def jupiter_v2_platform_fee (gross fee_bps extra_fee : Nat) : Nat :=
+  min gross (jupiter_v2_fee_from_rate gross fee_bps + extra_fee)
+
+/-- Output remaining after the platform fee. -/
+def jupiter_v2_after_fees (gross fee_bps extra_fee : Nat) : Nat :=
+  gross - jupiter_v2_platform_fee gross fee_bps extra_fee
+
+/-- Landing-probability adjusted output (`afterFees × micros / 1_000_000`),
+with probability clamped to [0, 1_000_000]. -/
+def jupiter_v2_landing_adjusted (gross fee_bps extra_fee landing_micros : Nat) : Nat :=
+  (jupiter_v2_after_fees gross fee_bps extra_fee * min landing_micros 1_000_000) / 1_000_000
+
+/-- Net expected V2 swap output in output atomic units after platform fee
+(bps + extra fee), landing probability adjustment, and priority fee converted
+to output units. Saturating subtraction clamps at 0, matching the TS
+`computeJupiterV2NetOutputBreakdown(...).netOutAtomic` arithmetic. -/
+def jupiter_v2_net_out
+    (gross fee_bps extra_fee priority_out landing_micros : Nat) : Nat :=
+  jupiter_v2_landing_adjusted gross fee_bps extra_fee landing_micros - priority_out
+
+/-- V2-preferred comparison gate (`compareV2AgainstV1Route`): strictly better
+net output with a positive v1 baseline (TS requires non-null deltaBps), and
+either no minimum-improvement floor or the floor satisfied in bps
+(cross-multiplied exact: `min_bps * v1 ≤ (v2 - v1) * 10000`). A tie or lower
+net output never prefers V2. -/
+def jupiter_v2_prefers_v2
+    (v2_net v1_net min_improvement_bps : Nat) : Bool :=
+  decide (0 < v1_net) && decide (v1_net < v2_net) &&
+    (decide (min_improvement_bps = 0) ||
+      decide (min_improvement_bps * v1_net ≤ (v2_net - v1_net) * 10000))
+
+/-- Quote eligibility conjunction: local verification passed, fee known,
+fresh/unexpired, and improves v1. -/
+def jupiter_v2_quote_gate
+    (verification_ok fee_known expiry_ok improves_v1 : Bool) : Bool :=
+  verification_ok && fee_known && expiry_ok && improves_v1
+
+/-- Route selection decision with fail-closed gates (codes match
+`jupiter_v2_route_action`: 0 = v1, 1 = fallback-v1, 2 = shadow observe-only,
+3 = v2-live). Mode codes: 0 off, 1 shadow, 2 canary, 3 live; unknown modes
+fail closed to v1. Missing quote is normal v1; a present quote with unknown
+fee, expired/invalid quote, failed local invariant verification, or no v1
+improvement fails closed to fallback-v1 and never selects v2. -/
+def jupiter_v2_route_select
+    (mode : Nat) (quote_available verification_ok fee_known expiry_ok improves_v1 : Bool) : Nat :=
+  if mode = 0 then 0
+  else if mode = 1 then
+    if quote_available then
+      (if jupiter_v2_quote_gate verification_ok fee_known expiry_ok improves_v1 then 2 else 1)
+    else 0
+  else if mode = 2 then
+    if quote_available then
+      (if jupiter_v2_quote_gate verification_ok fee_known expiry_ok improves_v1 then 3 else 1)
+    else 0
+  else if mode = 3 then
+    if quote_available then
+      (if jupiter_v2_quote_gate verification_ok fee_known expiry_ok improves_v1 then 3 else 1)
+    else 0
+  else 0
+
+/-- V1 message fee-cap check (`inspectComputeBudget` v1 branch): requires the
+validated `transactionConfig` fee cap AND absence of any ComputeBudget program
+instruction. The fail-closed instruction check prevents a hostile
+SetComputeUnitPrice/SetComputeUnitLimit instruction from bypassing
+`maxPriorityFeeLamports` (the M1 bypass caught in PR #539 review). -/
+def jupiter_v2_v1_fee_cap_ok
+    (config_fee_ok has_compute_budget_instruction : Bool) : Bool :=
+  config_fee_ok && !has_compute_budget_instruction
+
+/-- Legacy/v0 message fee-cap check: instruction-level validity (limit/price
+formats, ranges, duplicate rejection, per-unit price cap) plus
+`ceil(effectiveLimit × maxPrice / 1_000_000) ≤ max_fee_lamports`. -/
+def jupiter_v2_legacy_fee_cap_ok
+    (instructions_valid : Bool) (effective_limit max_price max_fee_lamports : Nat) : Bool :=
+  instructions_valid &&
+    decide ((effective_limit * max_price + 999_999) / 1_000_000 ≤ max_fee_lamports)
+
+/-- Version-aware fee-cap gate: v1 uses the config + no-ComputeBudget gate;
+legacy/v0 uses the compute-budget instruction cap. -/
+def jupiter_v2_fee_cap_ok
+    (is_v1 config_fee_ok has_compute_budget_instruction legacy_instructions_valid : Bool)
+    (effective_limit max_price max_fee_lamports : Nat) : Bool :=
+  match is_v1 with
+  | true => jupiter_v2_v1_fee_cap_ok config_fee_ok has_compute_budget_instruction
+  | false =>
+      jupiter_v2_legacy_fee_cap_ok legacy_instructions_valid effective_limit max_price
+        max_fee_lamports
+
+/-- JupiterZ RFQ last-look immutability: candidate message digest must equal
+the original `/order` transaction message digest exactly; any byte mutation
+changes it and fails closed. -/
+def jupiter_v2_rfq_bytes_immutable (original_digest candidate_digest : Nat) : Bool :=
+  decide (original_digest = candidate_digest)
+
+/-- RFQ submission gate: only `live` mode (code 3) may submit, and only a
+signed, locally verified transaction whose RFQ message bytes are immutable
+when the router requires immutability. Unknown/shadow/off modes, missing
+signature, verification failure, and any byte mutation fail closed. -/
+def jupiter_v2_rfq_submit_ok
+    (mode_code : Nat) (requires_immutability signed verified : Bool)
+    (original_digest candidate_digest : Nat) : Bool :=
+  decide (mode_code = 3) && signed && verified &&
+    (!requires_immutability ||
+      jupiter_v2_rfq_bytes_immutable original_digest candidate_digest)
