@@ -75,6 +75,7 @@ import type { AdapterApi, AtaRentReclaimOptions, AtaRentReclaimResult } from "..
 import type { AdapterRuntimeContext } from "./context.js";
 import { KNOWN_MINT_DECIMALS, type PricesRuntime } from "./prices-and-metadata.js";
 import { slicedBytes, type BinSlicesRuntime } from "./bin-slices.js";
+import { fetchProgramAccountsWithContextOn } from "./program-accounts.js";
 
 /**
  * Wallet balances/valuation, SPL holdings, on-chain position discovery and
@@ -249,6 +250,64 @@ export function createWalletAndPositions(
       readonly upperBinId: number | null;
     }
 
+    // Wallet-wide position discovery is read by three paths in the same scan
+    // cycle: reconcilePositions (getAllWalletPositions), per-pool external-close
+    // reconcile (getWalletPositionHeads), and the ATA rent-reclaim exclusion
+    // check (getAllWalletPositions). They used to pay 3 x getProgramAccounts +
+    // 2 x position-tail getMultipleAccounts every cycle. Share one wallet-wide
+    // snapshot for half the scan interval (capped at 4 min, invalidated
+    // immediately on any mutating tx) so all three read the same chain state
+    // and pay one discovery read per cycle. The TTL never crosses into a normal
+    // next cycle even with a slow fetch, while covering the current cycle's
+    // reconcile -> valuation -> post-cycle ATA-reclaim span at long cadences.
+    const WALLET_POSITION_SNAPSHOT_CACHE_MAX_TTL_MS = 240_000;
+    const WALLET_POSITION_SNAPSHOT_CACHE_MIN_TTL_MS = 2_000;
+    function resolveWalletPositionSnapshotCacheTtlMs(): number {
+      const scanIntervalMs = config.scanIntervalMs;
+      const scan =
+        scanIntervalMs !== undefined && Number.isFinite(scanIntervalMs) && scanIntervalMs > 0
+          ? scanIntervalMs
+          : 60_000;
+      return Math.min(
+        WALLET_POSITION_SNAPSHOT_CACHE_MAX_TTL_MS,
+        Math.max(WALLET_POSITION_SNAPSHOT_CACHE_MIN_TTL_MS, Math.floor(scan * 0.5)),
+      );
+    }
+    interface WalletPositionSnapshotCacheEntry {
+      readonly walletAddress: string;
+      readonly fetchedAt: number;
+      readonly slot: number;
+      readonly heads: ReadonlyArray<PositionHeadRow>;
+      readonly slices: ReadonlyArray<PositionSliceRow>;
+    }
+    interface WalletPositionHeadsCacheEntry {
+      readonly walletAddress: string;
+      readonly fetchedAt: number;
+      readonly slot: number;
+      readonly heads: ReadonlyArray<PositionHeadRow>;
+    }
+    let walletPositionSnapshotCache: WalletPositionSnapshotCacheEntry | undefined;
+    let walletPositionHeadsCache: WalletPositionHeadsCacheEntry | undefined;
+    let walletPositionSnapshotGeneration = 0;
+
+    function freshWalletPositionSnapshot(
+      walletAddress: string,
+    ): WalletPositionSnapshotCacheEntry | null {
+      const entry = walletPositionSnapshotCache;
+      if (entry === undefined || entry.walletAddress !== walletAddress) return null;
+      if (Date.now() - entry.fetchedAt >= resolveWalletPositionSnapshotCacheTtlMs()) return null;
+      return entry;
+    }
+
+    function freshWalletPositionHeads(walletAddress: string): PositionHeadRead | null {
+      const snapshot = freshWalletPositionSnapshot(walletAddress);
+      if (snapshot !== null) return { slot: snapshot.slot, rows: snapshot.heads };
+      const entry = walletPositionHeadsCache;
+      if (entry === undefined || entry.walletAddress !== walletAddress) return null;
+      if (Date.now() - entry.fetchedAt >= resolveWalletPositionSnapshotCacheTtlMs()) return null;
+      return { slot: entry.slot, rows: entry.heads };
+    }
+
     /**
      * Identity-only reconcile reads use the head slice alone. Range reads
      * pair that contextual head with a tail read pinned to its slot on the
@@ -263,7 +322,26 @@ export function createWalletAndPositions(
       walletAddress: string | null,
       lbPairAddress?: string,
     ): Effect.Effect<PositionHeadRead, Error> {
-      return rpcCall((conn) => fetchPositionHeadsOn(conn, walletAddress, lbPairAddress));
+      const cacheable = walletAddress !== null && lbPairAddress === undefined;
+      if (walletAddress !== null && cacheable) {
+        const cached = freshWalletPositionHeads(walletAddress);
+        if (cached !== null) return Effect.succeed(cached);
+      }
+      const generation = walletPositionSnapshotGeneration;
+      return rpcCall((conn) => fetchPositionHeadsOn(conn, walletAddress, lbPairAddress)).pipe(
+        Effect.tap((read) =>
+          Effect.sync(() => {
+            if (!cacheable || walletAddress === null) return;
+            if (generation !== walletPositionSnapshotGeneration) return;
+            walletPositionHeadsCache = {
+              walletAddress,
+              fetchedAt: Date.now(),
+              slot: read.slot,
+              heads: read.rows,
+            };
+          }),
+        ),
+      );
     }
 
     async function fetchPositionHeadsOn(
@@ -280,28 +358,27 @@ export function createWalletAndPositions(
       if (lbPairAddress !== undefined) {
         filters.push(positionLbPairFilter(new PublicKey(lbPairAddress)));
       }
-      const response = await conn.getProgramAccounts(DLMM_PROGRAM_ID, {
-        encoding: "base64",
+      const response = await fetchProgramAccountsWithContextOn(conn, {
+        programId: DLMM_PROGRAM_ID,
         filters,
         dataSlice: walletAddress === null ? { offset: 0, length: 72 } : { ...POSITION_HEAD_SLICE },
-        withContext: true,
       });
       const rows: PositionHeadRow[] = [];
-      for (const head of response.value) {
+      for (const head of response.rows) {
         // SAFETY: encoding:"base64" returns Buffer data at runtime
         // (verified live); slicedBytes also handles the [b64,enc] tuple.
-        const bytes = slicedBytes(head.account.data as Buffer);
+        const bytes = slicedBytes(head.data as Buffer);
         const pool = decodePositionHead(bytes);
         if (pool !== null) {
           const owner = walletAddress === null ? decodePositionOwner(bytes) : null;
           rows.push({
-            pubkey: head.pubkey,
+            pubkey: new PublicKey(head.pubkey),
             poolAddress: pool.toBase58(),
             owner: owner?.toBase58(),
           });
         }
       }
-      return { slot: response.context.slot, rows };
+      return { slot: response.slot, rows };
     }
 
     async function fetchPositionTailsOn(
@@ -346,11 +423,23 @@ export function createWalletAndPositions(
       return tails;
     }
 
+    interface PositionSlicesRead {
+      readonly slot: number;
+      readonly heads: ReadonlyArray<PositionHeadRow>;
+      readonly slices: ReadonlyArray<PositionSliceRow>;
+    }
+
     function fetchPositionSlices(
       walletAddress: string | null,
       lbPairAddress?: string,
     ): Effect.Effect<{ slot: number; rows: ReadonlyArray<PositionSliceRow> }, Error> {
-      return rpcCall(async (conn) => {
+      const cacheable = walletAddress !== null && lbPairAddress === undefined;
+      if (walletAddress !== null && cacheable) {
+        const cached = freshWalletPositionSnapshot(walletAddress);
+        if (cached !== null) return Effect.succeed({ slot: cached.slot, rows: cached.slices });
+      }
+      const generation = walletPositionSnapshotGeneration;
+      return rpcCall(async (conn): Promise<PositionSlicesRead> => {
         const { slot, rows: headRows } = await fetchPositionHeadsOn(
           conn,
           walletAddress,
@@ -359,7 +448,8 @@ export function createWalletAndPositions(
         const tails = await fetchPositionTailsOn(conn, slot, headRows);
         return {
           slot,
-          rows: headRows.map((row) => {
+          heads: headRows,
+          slices: headRows.map((row) => {
             const tail = tails.get(row.pubkey.toBase58());
             return {
               pubkey: row.pubkey.toBase58(),
@@ -370,7 +460,23 @@ export function createWalletAndPositions(
             };
           }),
         };
-      });
+      }).pipe(
+        Effect.tap((read) =>
+          Effect.sync(() => {
+            if (!cacheable || walletAddress === null) return;
+            if (generation !== walletPositionSnapshotGeneration) return;
+            walletPositionSnapshotCache = {
+              walletAddress,
+              fetchedAt: Date.now(),
+              slot: read.slot,
+              heads: read.heads,
+              slices: read.slices,
+            };
+            walletPositionHeadsCache = undefined;
+          }),
+        ),
+        Effect.map((read) => ({ slot: read.slot, rows: read.slices })),
+      );
     }
     const WALLET_BALANCE_CACHE_TTL_MS = 30_000;
     const tokenBalanceCache = new Map<string, { value: bigint; expiresAt: number }>();
@@ -1179,10 +1285,36 @@ export function createWalletAndPositions(
       );
     }
 
+    // Empty-ATA rent reclaim runs once per scan cycle, but the wallet's token
+    // account set changes only on transactions. Cache the enumerated accounts
+    // across steady-state cycles (invalidated on every mutating tx, and each
+    // selected ATA is still re-checked on-chain before any close transaction)
+    // so two getTokenAccountsByOwner calls are not paid every cycle for an
+    // unchanged wallet.
+    const ATA_RECLAIM_WALLET_ACCOUNTS_CACHE_TTL_MS = 10 * 60_000;
+    let ataReclaimWalletAccountsCache:
+      | {
+          readonly walletAddress: string;
+          readonly fetchedAt: number;
+          readonly accounts: ReadonlyArray<WalletTokenAccountForReclaim>;
+        }
+      | undefined;
+    let ataReclaimWalletAccountsGeneration = 0;
+
     function readAtaReclaimWalletAccounts(
       walletPubkey: PublicKey,
     ): Effect.Effect<ReadonlyArray<WalletTokenAccountForReclaim>, Error> {
       return Effect.gen(function* () {
+        const walletAddress = walletPubkey.toBase58();
+        const cached = ataReclaimWalletAccountsCache;
+        if (
+          cached !== undefined &&
+          cached.walletAddress === walletAddress &&
+          Date.now() - cached.fetchedAt < ATA_RECLAIM_WALLET_ACCOUNTS_CACHE_TTL_MS
+        ) {
+          return cached.accounts;
+        }
+        const generation = ataReclaimWalletAccountsGeneration;
         const byAddress = new Map<string, WalletTokenAccountForReclaim>();
         for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
           const response = yield* rpcCall((conn) =>
@@ -1198,7 +1330,15 @@ export function createWalletAndPositions(
             if (decoded !== null) byAddress.set(decoded.address, decoded);
           }
         }
-        return [...byAddress.values()];
+        const accounts = [...byAddress.values()];
+        if (generation === ataReclaimWalletAccountsGeneration) {
+          ataReclaimWalletAccountsCache = {
+            walletAddress,
+            fetchedAt: Date.now(),
+            accounts,
+          };
+        }
+        return accounts;
       });
     }
 
@@ -1521,6 +1661,11 @@ export function createWalletAndPositions(
         positionValueCache.clear();
         positionDataCache.clear();
         positionDataGeneration += 1;
+        walletPositionSnapshotCache = undefined;
+        walletPositionHeadsCache = undefined;
+        walletPositionSnapshotGeneration += 1;
+        ataReclaimWalletAccountsCache = undefined;
+        ataReclaimWalletAccountsGeneration += 1;
       }),
     );
 

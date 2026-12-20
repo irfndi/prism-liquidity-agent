@@ -58,7 +58,10 @@ function makeFakeDlmm(): MeteoraDlmmClient {
 
 const walletKeypair = Keypair.generate();
 
-function makeAdapterLayer(scanIntervalMs = 600_000): Layer.Layer<AdapterService, never, never> {
+function makeAdapterLayer(
+  scanIntervalMs = 600_000,
+  overrides: Parameters<typeof defaultAppConfig>[0] = {},
+): Layer.Layer<AdapterService, never, never> {
   const configLayer = Layer.succeed(
     ConfigService,
     defaultAppConfig({
@@ -70,6 +73,7 @@ function makeAdapterLayer(scanIntervalMs = 600_000): Layer.Layer<AdapterService,
       paperTrading: false,
       solPriceUsd: 150,
       scanIntervalMs,
+      ...overrides,
     }),
   );
   const auditLayer = Layer.provide(AuditLive, DbLive(":memory:"));
@@ -550,6 +554,79 @@ describe("BR21 bin-window transport optimization", () => {
       expect(activeSliceCalls).toHaveLength(2);
     } finally {
       stub.restore();
+    }
+  });
+
+  it("learns batch-incapable endpoints (Pocket 400) without breaker strikes and routes later batches to capable legs", async () => {
+    let fakeNow = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const activeId = 5035;
+    const calls: Array<{ readonly kind: "single" | "batch"; readonly url: string }> = [];
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const req = new Request(input, init);
+        const text = await req.text();
+        // SAFETY: stub parses only this test's own client JSON-RPC request strings.
+        const body = JSON.parse(text) as AdvancedStubBody | AdvancedStubBody[];
+        if (Array.isArray(body)) {
+          calls.push({ kind: "batch", url: req.url });
+          if (req.url.includes("primary.example.com")) {
+            return new Response(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: null,
+                error: {
+                  code: -32600,
+                  message:
+                    "invalid request: invalid request: solana: missing or empty method field",
+                },
+              }),
+              { status: 400 },
+            );
+          }
+          return new Response(
+            JSON.stringify(body.map((entry) => advancedAccountObject(entry, () => activeId))),
+            { status: 200 },
+          );
+        }
+        calls.push({ kind: "single", url: req.url });
+        return new Response(JSON.stringify(advancedAccountObject(body, () => activeId)), {
+          status: 200,
+        });
+      }),
+    );
+    try {
+      const layer = makeAdapterLayer(60_000, {
+        solanaRpcUrl: "https://primary.example.com",
+        solanaRpcFallbackUrl: "https://fallback.example.com",
+        rpcMinIntervalMs: 0,
+      });
+      const outputs = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            const first = yield* adapter.getBinArray(POOL);
+            fakeNow += 121_000;
+            const second = yield* adapter.getBinArray(POOL);
+            return { first, second };
+          }),
+          layer,
+        ),
+      );
+      expect(outputs.first.bins).toHaveLength(41);
+      expect(outputs.second.bins).toHaveLength(41);
+      // First batch: primary 400 -> fallback succeeds without breaker strike.
+      // Second batch (next cycle): primary is learned batch-incapable and skipped.
+      expect(calls.filter((c) => c.kind === "batch" && c.url.includes("primary"))).toHaveLength(1);
+      expect(calls.filter((c) => c.kind === "batch" && c.url.includes("fallback"))).toHaveLength(2);
+      // Single reads keep using the healthy primary (no breaker opened).
+      const primarySingles = calls.filter((c) => c.kind === "single" && c.url.includes("primary"));
+      expect(primarySingles.length).toBeGreaterThanOrEqual(4);
+    } finally {
+      globalThis.fetch = originalFetch;
+      vi.restoreAllMocks();
     }
   });
 

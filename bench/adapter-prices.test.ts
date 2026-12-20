@@ -255,22 +255,13 @@ describe("AdapterService wallet balance reconciliation", () => {
     }
   });
 
-  it("keeps null and undecodable raw mint RPC responses unknown and uncached", async () => {
+  it("keeps null and undecodable raw mint RPC responses unknown and caches the failure briefly", async () => {
     let calls = 0;
     let parsedCalls = 0;
     const mint = Keypair.generate().publicKey.toBase58();
     vi.spyOn(Connection.prototype, "getMultipleAccountsInfo").mockImplementation(async () => {
       calls += 1;
-      if (calls === 1) return [null];
-      return [
-        {
-          executable: false,
-          lamports: 1,
-          owner: TOKEN_PROGRAM_ID,
-          rentEpoch: 0,
-          data: Buffer.alloc(0),
-        },
-      ];
+      return [null];
     });
     vi.spyOn(Connection.prototype, "getParsedAccountInfo").mockImplementation(async () => {
       parsedCalls += 1;
@@ -289,7 +280,9 @@ describe("AdapterService wallet balance reconciliation", () => {
     const { first, second } = await Effect.runPromise(program);
     expect(first._tag).toBe("Failure");
     expect(second._tag).toBe("Failure");
-    expect(calls).toBe(2);
+    // The 60s negative cache collapses the repeated safety read on the same
+    // mint across pools/cycles while still surfacing the identical failure.
+    expect(calls).toBe(1);
     // Raw-decode path only: jsonParsed fallback is never trusted/consulted.
     expect(parsedCalls).toBe(0);
   });

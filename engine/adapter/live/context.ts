@@ -35,6 +35,7 @@ import {
   isAuthOrQuotaError,
   isCircuitBreakerFailure,
   isCircuitBreakerOpenError,
+  isJsonRpcBatchUnsupportedError,
   isRateLimitError,
   isRpcNetworkError,
   isSendRpcFailoverError,
@@ -106,6 +107,8 @@ export interface AdapterRuntimeContext {
     opts?: {
       readonly allowRateLimitedEndpoints?: boolean;
       readonly skipBackoffRetry?: boolean;
+      /** Route only through endpoints known to accept JSON-RPC batch arrays. */
+      readonly requiresBatch?: boolean;
     },
   ) => Effect.Effect<T, Error>;
   readonly paceAnyRpc: () => Effect.Effect<void>;
@@ -188,6 +191,8 @@ export function createAdapterRuntimeContext(
       readonly breaker: CircuitBreaker;
       readonly rateLimitCooldown: RateLimitCooldown;
       readonly tier: "primary" | "fallback" | "send";
+      /** Learned per endpoint: false after a JSON-RPC batch rejection. */
+      supportsBatch: boolean;
       nextRpcStartAt: number;
     }
     const createRpcEndpoint = (url: string, tier: RpcEndpoint["tier"]): RpcEndpoint => ({
@@ -198,6 +203,7 @@ export function createAdapterRuntimeContext(
       breaker: new CircuitBreaker({ failureThreshold: 3, resetTimeoutMs: 30_000 }),
       rateLimitCooldown: new RateLimitCooldown(),
       tier,
+      supportsBatch: true,
       nextRpcStartAt: 0,
     });
     const rpcEndpoints: RpcEndpoint[] = rpcPoolUrls.map((url) =>
@@ -223,6 +229,9 @@ export function createAdapterRuntimeContext(
       : null;
 
     const DLMM_CACHE_TTL_MS = 30 * 60 * 1000;
+    // Opt-in free-tier pooling: sticky keeps paid primary traffic on the
+    // primary tier; spread lets all healthy configured providers share load.
+    const rpcPoolStrategy = config.rpcPoolStrategy ?? "sticky";
     const dlmmCacheTtlMs = config.dlmmCacheTtlMs ?? DLMM_CACHE_TTL_MS;
     const rpcIntervalMs = config.rpcMinIntervalMs ?? RPC_MIN_INTERVAL_MS;
     let rpcRoundRobinCursor = 0;
@@ -242,10 +251,26 @@ export function createAdapterRuntimeContext(
       return paceRpc(endpoint);
     }
 
-    function pickRpcEndpointInTier(
-      tier: RpcEndpoint["tier"],
+    function endpointSkipped(
+      endpoint: RpcEndpoint,
       excluded: ReadonlySet<RpcEndpoint>,
       allowCooling: boolean,
+      requiresBatch: boolean,
+      now: number,
+    ): boolean {
+      return (
+        excluded.has(endpoint) ||
+        endpoint.breaker.getState() === "OPEN" ||
+        (requiresBatch && !endpoint.supportsBatch) ||
+        (!allowCooling && endpoint.rateLimitCooldown.isCooling(now))
+      );
+    }
+
+    function pickRpcEndpointInTier(
+      tier: RpcEndpoint["tier"] | null,
+      excluded: ReadonlySet<RpcEndpoint>,
+      allowCooling: boolean,
+      requiresBatch: boolean,
     ): RpcEndpoint | null {
       const now = Date.now();
       let best: RpcEndpoint | null = null;
@@ -254,14 +279,8 @@ export function createAdapterRuntimeContext(
       for (let offset = 0; offset < rpcEndpoints.length; offset += 1) {
         const index = (rpcRoundRobinCursor + offset) % rpcEndpoints.length;
         const endpoint = rpcEndpoints[index]!;
-        if (endpoint.tier !== tier) continue;
-        if (
-          excluded.has(endpoint) ||
-          endpoint.breaker.getState() === "OPEN" ||
-          (!allowCooling && endpoint.rateLimitCooldown.isCooling(now))
-        ) {
-          continue;
-        }
+        if (tier !== null && endpoint.tier !== tier) continue;
+        if (endpointSkipped(endpoint, excluded, allowCooling, requiresBatch, now)) continue;
         const waitMs = Math.max(0, endpoint.nextRpcStartAt - now);
         if (waitMs < bestWaitMs) {
           best = endpoint;
@@ -278,23 +297,30 @@ export function createAdapterRuntimeContext(
      * the primary leg(s); fallback legs are consulted only while every
      * primary leg is cooling/open. As soon as a primary leg recovers
      * (cooldown expires / breaker goes HALF_OPEN) traffic returns to it.
+     * Spread mode (opt-in, free multi-provider pools) treats every healthy
+     * configured provider as capacity and picks the least-waiting leg.
      */
     function pickRpcEndpoint(
       excluded: ReadonlySet<RpcEndpoint>,
       allowCooling: boolean,
+      requiresBatch: boolean,
     ): RpcEndpoint | null {
-      const primary = pickRpcEndpointInTier("primary", excluded, allowCooling);
+      if (rpcPoolStrategy === "spread") {
+        return pickRpcEndpointInTier(null, excluded, allowCooling, requiresBatch);
+      }
+      const primary = pickRpcEndpointInTier("primary", excluded, allowCooling, requiresBatch);
       if (primary !== null) return primary;
-      return pickRpcEndpointInTier("fallback", excluded, allowCooling);
+      return pickRpcEndpointInTier("fallback", excluded, allowCooling, requiresBatch);
     }
 
     function selectRpcEndpoint(
       excluded: ReadonlySet<RpcEndpoint>,
       allowRateLimitedEndpoints = false,
+      requiresBatch = false,
     ): RpcEndpoint | null {
-      const fresh = pickRpcEndpoint(excluded, false);
+      const fresh = pickRpcEndpoint(excluded, false, requiresBatch);
       if (fresh !== null || !allowRateLimitedEndpoints) return fresh;
-      return pickRpcEndpoint(excluded, true);
+      return pickRpcEndpoint(excluded, true, requiresBatch);
     }
 
     function paceHeliusRequest(): Effect.Effect<void> {
@@ -320,9 +346,11 @@ export function createAdapterRuntimeContext(
       opts?: {
         readonly allowRateLimitedEndpoints?: boolean;
         readonly skipBackoffRetry?: boolean;
+        readonly requiresBatch?: boolean;
       },
     ): Effect.Effect<T, Error> {
       const allowRateLimited = opts?.allowRateLimitedEndpoints === true;
+      const requiresBatch = opts?.requiresBatch === true;
       const run = (endpoint: RpcEndpoint): Effect.Effect<T, Error> =>
         endpoint.breaker.execute(
           paceRpc(endpoint).pipe(
@@ -342,7 +370,7 @@ export function createAdapterRuntimeContext(
       const tried = new Set<RpcEndpoint>();
       const tryBestEndpoint = (): Effect.Effect<T, Error> =>
         Effect.suspend(() => {
-          const endpoint = selectRpcEndpoint(tried, allowRateLimited);
+          const endpoint = selectRpcEndpoint(tried, allowRateLimited, requiresBatch);
           if (endpoint === null) {
             return Effect.fail(
               new CircuitBreakerOpenError({
@@ -365,6 +393,18 @@ export function createAdapterRuntimeContext(
                 endpoint.rateLimitCooldown.trip(err);
               } else if (isAuthOrQuotaError(err)) {
                 endpoint.rateLimitCooldown.trip(err, Date.now(), AUTH_QUOTA_QUARANTINE_MS);
+              } else if (requiresBatch && isJsonRpcBatchUnsupportedError(err)) {
+                // A provider that rejects a JSON-RPC batch array returns 400.
+                // Disable batch on that endpoint permanently (no breaker
+                // strike, no 30s rate-limit park) and rotate to a batch-capable
+                // leg; the caller falls back to individual reads if none exist.
+                endpoint.supportsBatch = false;
+                logger.warn("RPC endpoint rejected JSON-RPC batch — disabling batch for endpoint", {
+                  url: redactRpcUrl(endpoint.url),
+                  error: redactRpcText(err.message),
+                });
+                if (tried.size < rpcEndpoints.length) return tryBestEndpoint();
+                return Effect.fail(err);
               }
               if (tried.size < rpcEndpoints.length && isRpcNetworkError(err)) {
                 return Effect.sync(() =>
@@ -945,11 +985,14 @@ export function createAdapterRuntimeContext(
      * decoded state) and were previously retained for the whole TTL across
      * every scanned pool. Bound them to the recently-used active set: an LRU
      * touch moves a pool to the newest slot, and eviction DELETES the map
-     * entry so the client (and its Program) becomes collectable. Pools outside
-     * the bound re-create on demand; their immutable metadata stays in the
-     * separate bounded cache below.
+     * entry so the client (and its Program) becomes collectable. The bound
+     * must exceed the live active scan set (MARKET_SCAN_TOP_K default 30,
+     * frequently configured 80-120) — a 32-entry LRU thrashed on every
+     * sequential scan, rebuilding two getMultipleAccounts per evicted pool
+     * every cycle. 128 covers the configured 80-pool box plus candidates
+     * while keeping worst-case client memory bounded.
      */
-    const DLMM_CLIENT_CACHE_MAX = 32;
+    const DLMM_CLIENT_CACHE_MAX = 128;
     const POOL_META_CACHE_MAX = 2000;
     const POOL_META_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
