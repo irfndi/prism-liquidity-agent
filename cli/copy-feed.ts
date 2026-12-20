@@ -155,6 +155,7 @@ function runVerifySignal(options: ServeOptions): void {
   const verdict = copySignalV2.verifyCopySignalV2(raw, {
     nowMs: parseNowMs(options.nowMs),
     publicKeyPem,
+    expectedFeedId: options.feedId,
   });
   printJson(verdict);
   if (!verdict.ok) process.exitCode = 1;
@@ -166,7 +167,11 @@ function runCompileSignal(options: ServeOptions): void {
   const raw = readRequiredFile(signalPath, "signal file");
   const publicKeyPem = readRequiredFile(pubkeyPath, "creator public key file");
   const nowMs = parseNowMs(options.nowMs);
-  const verdict = copySignalV2.verifyCopySignalV2(raw, { nowMs, publicKeyPem });
+  const verdict = copySignalV2.verifyCopySignalV2(raw, {
+    nowMs,
+    publicKeyPem,
+    expectedFeedId: options.feedId,
+  });
   const candidate = copySignalV2.compileFollowerCopySignalV2(verdict, {
     localMaxEntrySizeUsd: parseLocalMaxEntrySizeUsd(options.localMaxEntrySizeUsd),
     localExit: options.localExit === true,
@@ -175,6 +180,7 @@ function runCompileSignal(options: ServeOptions): void {
     publicKeyPem,
   });
   printJson({ verified: verdict.ok, verdict, candidate });
+  if (!verdict.ok) process.exitCode = 1;
 }
 
 function runVerifyPack(options: ServeOptions): void {
@@ -207,7 +213,7 @@ function runVerifyPack(options: ServeOptions): void {
     return;
   }
   const currentProfile = readRequiredFile(options.profile, "current profile file");
-  const diff = configPack.diffConfigPack(currentProfile, verdict.pack.profileToml);
+  const diff = configPack.diffConfigPack(currentProfile, installToml);
   printJson({ ok: true, pack: verdict.pack, parsedKeys, installToml, diff, ...trustFields });
 }
 
@@ -275,6 +281,7 @@ function runServer(options: ServeOptions): void {
           now,
           feed.retentionMs,
           feed.maxEntries,
+          feed.v2?.maxFutureSkewMs,
         );
       }
       server.close(() => process.exit(0));

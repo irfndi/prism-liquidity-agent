@@ -18,10 +18,10 @@
 # the minimum-hold-floor control), the tx-history backfill watermark model,
 # the anchor-relative redistribution (Reshape) model, the stale-position-read
 # guard (StaleRead) model, the Jupiter Swap V2 quote→verify→compare→fallback
-# state machine, the paper-only Raydium/Orca/DLMM Pro lanes, the
-# Raydium CLMM live seam, and Venue — each with the negative control that
-# proves the model still detects the defect it was written for. (Also called by
-# scripts/verify.sh and CI.)
+# state machine, the marketplace copy-signal v2 + config pack model, the
+# paper-only Raydium/Orca/DLMM Pro lanes, the Raydium CLMM live seam, and Venue
+# — each with the negative control that proves the model still detects the
+# defect it was written for. (Also called by scripts/verify.sh and CI.)
 #
 # everystate is a lockfile-pinned devDependency; the launcher ships a native
 # binary for each supported platform, so no JDK or mutable jar download is
@@ -108,6 +108,11 @@ run_must_fail VersionPolicy.tla VersionPolicyFailClosedBuggy.cfg "buggy version 
 run_must_pass JupiterSwapV2.tla JupiterSwapV2Fixed.cfg "JupiterSwapV2Fixed (off/shadow never submit, fee caps, RFQ immutability, fallback)"
 run_must_fail JupiterSwapV2.tla JupiterSwapV2FeeCapBypassBuggy.cfg "buggy jupiter-v2 v1 ComputeBudget fee-cap bypass" SubmittedOnlyWithValidFeeCap
 run_must_fail JupiterSwapV2.tla JupiterSwapV2RfqMutatedBuggy.cfg "buggy jupiter-v2 mutated RFQ bytes" SubmittedOnlyUnmutatedRfq
+
+run_must_pass CopySignalV2AndPack.tla CopySignalV2AndPackFixed.cfg "CopySignalV2AndPackFixed (local EXIT sovereign, cap only scales down, invalid signals fail open, unsafe packs rejected)"
+run_must_fail CopySignalV2AndPack.tla CopySignalV2ExitOverrideBuggy.cfg "buggy copy-signal v2 local-exit override" LocalExitAlwaysSovereign
+run_must_fail CopySignalV2AndPack.tla CopySignalV2CapScaleUpBuggy.cfg "buggy copy-signal v2 cap scale-up" EffectiveCapWithinLocalCap
+run_must_fail CopySignalV2AndPack.tla ConfigPackLiveBypassBuggy.cfg "buggy config pack live bypass" UnsafePackNeverInstalled
 
 run_must_pass TaExhaustion.tla TaExhaustionFixed.cfg "TA-exhaustion fixed losing gate"
 run_must_pass TaExhaustion.tla TaExhaustionWin.cfg "TA-exhaustion profitable liveness"

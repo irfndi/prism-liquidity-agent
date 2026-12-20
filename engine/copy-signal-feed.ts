@@ -21,6 +21,7 @@ import { timingSafeEqual } from "node:crypto";
 import { Schema } from "effect";
 import {
   COPY_SIGNAL_V2_SCHEMA_VERSION,
+  DEFAULT_COPY_SIGNAL_V2_MAX_FUTURE_SKEW_MS,
   evaluateCopySignalV2,
   type CopySignalReplayGuard,
   type CopySignalV2Envelope,
@@ -95,16 +96,24 @@ export function prune(
   return fresh.length > maxEntries ? fresh.slice(fresh.length - maxEntries) : fresh;
 }
 
-/** Drop v2 envelopes past retention, keep the newest `maxEntries`. */
+/** Drop expired v2 envelopes and those past retention, keeping the newest `maxEntries`. */
 export function pruneV2Envelopes(
   envelopes: readonly CopySignalV2Envelope[],
   now: number,
   retentionMs: number,
   maxEntries: number,
+  maxFutureSkewMs: number | undefined = DEFAULT_COPY_SIGNAL_V2_MAX_FUTURE_SKEW_MS,
 ): CopySignalV2Envelope[] {
+  const skew =
+    maxFutureSkewMs === undefined
+      ? DEFAULT_COPY_SIGNAL_V2_MAX_FUTURE_SKEW_MS
+      : Number.isFinite(maxFutureSkewMs) && maxFutureSkewMs >= 0
+        ? maxFutureSkewMs
+        : 0;
   const fresh = envelopes.filter((envelope) => {
     const ageMs = now - envelope.observedAt;
-    return ageMs >= 0 && ageMs <= retentionMs;
+    const futureSkewMs = envelope.observedAt - now;
+    return ageMs <= retentionMs && futureSkewMs <= skew && now <= envelope.expiresAt;
   });
   return fresh.length > maxEntries ? fresh.slice(fresh.length - maxEntries) : fresh;
 }
@@ -241,6 +250,7 @@ function publishV2(state: FeedState, options: FeedOptions, body: string, now: nu
     now,
     options.retentionMs,
     options.maxEntries,
+    v2.maxFutureSkewMs,
   );
   return {
     status: 202,
@@ -256,6 +266,7 @@ function pruneState(state: FeedState, options: FeedOptions, now: number): void {
       now,
       options.retentionMs,
       options.maxEntries,
+      options.v2?.maxFutureSkewMs,
     );
   }
 }
@@ -278,6 +289,7 @@ export function publish(state: FeedState, options: FeedOptions, body: string): F
       now,
       options.retentionMs,
       options.maxEntries,
+      options.v2?.maxFutureSkewMs,
     );
   }
   return {

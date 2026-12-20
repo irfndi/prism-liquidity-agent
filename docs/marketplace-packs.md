@@ -50,7 +50,10 @@ A schema-v1 pack is a versioned, creator-signed TOML profile plus metadata:
   1970-9999), engine compatibility
   (`currentEngineVersion >= minEngineVersion`), profile safety, digest match,
   and signature (optionally pinned to `trustedPubkeyPem`). It returns either
-  `{ ok: true, pack, parsedKeys }` or `{ ok: false, code, reason }`.
+  `{ ok: true, pack, parsedKeys }` or `{ ok: false, code, reason }`. ISO
+  `createdAt` validation checks the local calendar triple independently of the
+  timezone offset, so `2026-12-20T00:30:00+02:00` is accepted while
+  `2026-02-30T00:30:00+02:00` is rejected.
 
 ### Strict strategy allowlist and paper-first invariant
 
@@ -87,12 +90,14 @@ const pack = buildConfigPack(input, ed25519PrivateKey);
 const verdict = verifyConfigPack(pack, { currentEngineVersion: "0.8.0" });
 if (verdict.ok) {
   const toml = preparePackInstallToml(verdict.pack); // PAPER_TRADING=true forced
-  const preview = diffConfigPack(currentProfileToml, verdict.pack.profileToml);
+  const preview = diffConfigPack(currentProfileToml, toml);
 }
 ```
 
 `diffConfigPack` is a pure deterministic preview returning sorted `{ added,
-changed, removed }` arrays.
+changed, removed }` arrays. Pass the prepared install TOML so a profile without
+`PAPER_TRADING` (or with `PAPER_TRADING = false`) previews the forced
+`PAPER_TRADING = true` change instead of a removal.
 
 Offline verification is available locally through `cli/copy-feed.ts`:
 
@@ -174,8 +179,12 @@ schema-v2 signed envelopes; `GET /signals` returns `{ signals, v2Signals? }`
 and health counts both safely. Optional `expectedFeedId` (CLI `--feed-id <id>`)
 binds the feed to a feed id: a valid creator-signed envelope for any other
 `feedId` is rejected with 400 without advancing the replay guard. Without v2
+configuration, without v2
 configuration, v2 POSTs are rejected with 400 while all v1 behavior is unchanged.
-SIGINT/SIGTERM shutdown prunes both v1 observations and v2 envelopes.
+Feed maintenance keeps v2 envelopes within the retention window and the
+accepted future-skew allowance (`maxFutureSkewMs`), prunes expired envelopes,
+and enforces `maxEntries`; SIGINT/SIGTERM shutdown prunes both v1 observations
+and v2 envelopes with the same skew window.
 
 `cli/copy-feed.ts` local modes:
 
@@ -192,4 +201,18 @@ prism copy-feed --compile-signal envelope.json --creator-pubkey-file creator.pub
 
 Private keys are read only from a local file path supplied by the operator;
 no wallet key is ever sent to a feed, logged, or required by the v1/v2 feed
-server.
+server. Optional `--feed-id <id>` binds `--verify-signal` and `--compile-signal`
+as well as the server, rejecting a valid envelope signed for another feed.
+
+### Formal coverage
+
+- `native/tla/CopySignalV2AndPack.tla` with `CopySignalV2AndPackFixed.cfg` and
+  negative controls `CopySignalV2ExitOverrideBuggy.cfg`,
+  `CopySignalV2CapScaleUpBuggy.cfg`, and `ConfigPackLiveBypassBuggy.cfg`
+  (registered in `scripts/tla-verify.sh`).
+- Lean kernels `copy_signal_v2_effective_cap`,
+  `copy_signal_v2_follower_action`, and `config_pack_install_ok` in
+  `native/lean/PrismFormal/Kernels.lean` with laws in `Laws.lean` and
+  differential parity vectors in `bench/lean-parity.test.ts`.
+- `verify-marketplace-packs` skill:
+  `.opencode/skills/verify-marketplace-packs/SKILL.md`.

@@ -374,14 +374,19 @@ function isValidIsoCalendarDate(raw: string): boolean {
   const match = ISO_DATE_PREFIX.exec(trimmed);
   if (match === null) return false;
   const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
   if (year < MIN_CREATED_AT_YEAR || year > MAX_CREATED_AT_YEAR) return false;
   const ms = Date.parse(trimmed);
   if (!Number.isFinite(ms)) return false;
-  const parsed = new Date(ms);
+  // Validate the calendar triple independently of any timezone offset: a valid
+  // ISO timestamp such as `2026-12-20T00:30:00+02:00` intentionally maps to the
+  // previous UTC date while its local calendar date is 2026-12-20.
+  const calendar = new Date(Date.UTC(year, month - 1, day));
   return (
-    parsed.getUTCFullYear() === year &&
-    parsed.getUTCMonth() + 1 === Number(match[2]) &&
-    parsed.getUTCDate() === Number(match[3])
+    calendar.getUTCFullYear() === year &&
+    calendar.getUTCMonth() + 1 === month &&
+    calendar.getUTCDate() === day
   );
 }
 

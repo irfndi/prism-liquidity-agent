@@ -212,6 +212,8 @@ describe("signed strategy config packs", () => {
 
     for (const impossible of [
       "2026-02-30T00:00:00.000Z",
+      "2026-02-30T00:30:00+02:00",
+      "2026-02-30T00:00:00Z",
       "2026-13-01T00:00:00.000Z",
       "+275760-09-13T00:00:00.000Z",
       "1969-12-31T23:59:59.000Z",
@@ -230,6 +232,10 @@ describe("signed strategy config packs", () => {
       buildConfigPack(packInput({ createdAt: "9999-12-31T23:59:59.999Z" }), keys.privateKey)
         .createdAt,
     ).toBe("9999-12-31T23:59:59.999Z");
+    const offsetDate = "2026-12-20T00:30:00+02:00";
+    const offsetPack = buildConfigPack(packInput({ createdAt: offsetDate }), keys.privateKey);
+    expect(offsetPack.createdAt).toBe(offsetDate);
+    expect(verifyOk(offsetPack).pack.createdAt).toBe(offsetDate);
     const validPack = buildConfigPack(packInput(), keys.privateKey);
     const forgedDate = verifyConfigPack(
       { ...validPack, createdAt: "2026-02-30T00:00:00.000Z" },
@@ -237,6 +243,12 @@ describe("signed strategy config packs", () => {
     );
     expect(forgedDate.ok).toBe(false);
     if (!forgedDate.ok) expect(forgedDate.code).toBe("invalid_date");
+    const forgedOffsetDate = verifyConfigPack(
+      { ...validPack, createdAt: "2026-02-30T00:30:00+02:00" },
+      { currentEngineVersion: "0.8.0" },
+    );
+    expect(forgedOffsetDate.ok).toBe(false);
+    if (!forgedOffsetDate.ok) expect(forgedOffsetDate.code).toBe("invalid_date");
     expect(
       buildConfigPack(packInput({ createdAt: "2024-02-29T00:00:00.000Z" }), keys.privateKey)
         .createdAt,
@@ -375,6 +387,19 @@ describe("signed strategy config packs", () => {
     expect(diffConfigPack(current, next)).toEqual(diff);
   });
 
+  it("diffs a prepared install profile so omitted PAPER_TRADING is forced true", () => {
+    const keys = makeKeyPair();
+    const pack = buildConfigPack(packInput(), keys.privateKey);
+    const installToml = preparePackInstallToml(pack);
+    const diff = diffConfigPack("PAPER_TRADING = false\nSCAN_INTERVAL_MS = 60000\n", installToml);
+    expect(diff.changed).toContainEqual({
+      key: "PAPER_TRADING",
+      from: "false",
+      to: "true",
+    });
+    expect(diff.removed.map((entry) => entry.key)).not.toContain("PAPER_TRADING");
+  });
+
   it("verifies a signed pack locally through the copy-feed CLI", () => {
     const keys = makeKeyPair();
     const pack = buildConfigPack(packInput(), keys.privateKey);
@@ -382,12 +407,23 @@ describe("signed strategy config packs", () => {
     tmpRoots.push(root);
     const packPath = path.join(root, "pack.json");
     const profilePath = path.join(root, "config.toml");
+    const liveProfilePath = path.join(root, "live-config.toml");
     fs.writeFileSync(packPath, JSON.stringify(pack, null, 2));
     fs.writeFileSync(
       profilePath,
       ["SCAN_INTERVAL_MS = 60000", "MAX_OPEN_POSITIONS = 3", "TRAILING_STOP_PCT = 0.1", ""].join(
         "\n",
       ),
+    );
+    fs.writeFileSync(
+      liveProfilePath,
+      [
+        "PAPER_TRADING = false",
+        "SCAN_INTERVAL_MS = 60000",
+        "MAX_OPEN_POSITIONS = 3",
+        "TRAILING_STOP_PCT = 0.1",
+        "",
+      ].join("\n"),
     );
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries({
@@ -440,6 +476,38 @@ describe("signed strategy config packs", () => {
     expect(parsed.diff.added.map((entry) => entry.key)).toContain("MAX_ENTRY_SIZE_USD");
     expect(parsed.diff.changed.map((entry) => entry.key)).toContain("MAX_OPEN_POSITIONS");
     expect(parsed.diff.removed.map((entry) => entry.key)).toContain("TRAILING_STOP_PCT");
+    expect(parsed.diff.added.map((entry) => entry.key)).toContain("PAPER_TRADING");
+
+    const liveProfileResult = Bun.spawnSync(
+      [
+        process.execPath,
+        CLI,
+        "copy-feed",
+        "--verify-pack",
+        packPath,
+        "--profile",
+        liveProfilePath,
+        "--current-version",
+        "0.8.0",
+      ],
+      { env, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(liveProfileResult.exitCode).toBe(0);
+    const liveParsed = parseCliJson<{
+      ok: boolean;
+      diff: {
+        added: Array<{ key: string }>;
+        changed: Array<{ key: string; from: string; to: string }>;
+        removed: Array<{ key: string }>;
+      };
+    }>(new TextDecoder().decode(liveProfileResult.stdout));
+    expect(liveParsed.ok).toBe(true);
+    expect(liveParsed.diff.changed).toContainEqual({
+      key: "PAPER_TRADING",
+      from: "false",
+      to: "true",
+    });
+    expect(liveParsed.diff.removed.map((entry) => entry.key)).not.toContain("PAPER_TRADING");
 
     const publicPath = path.join(root, "creator.pub.pem");
     fs.writeFileSync(publicPath, keys.publicKeyPem);

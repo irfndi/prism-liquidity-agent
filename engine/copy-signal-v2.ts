@@ -143,7 +143,7 @@ interface MutableSignalPayload {
 }
 
 const COPY_SIGNAL_V2_SIGNING_DOMAIN = "prism-copy-signal-v2:";
-const DEFAULT_MAX_FUTURE_SKEW_MS = 60_000;
+export const DEFAULT_COPY_SIGNAL_V2_MAX_FUTURE_SKEW_MS = 60_000;
 const MAX_DATE_MS = 8.64e15;
 const BASE58_KEY_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const FEED_ID_PATTERN = /^[A-Za-z0-9._:@-]{1,128}$/;
@@ -549,7 +549,7 @@ export function signCopySignalV2(
 }
 
 function resolveMaxSkew(raw: number | undefined): Resolution<number> {
-  if (raw === undefined) return { ok: true, value: DEFAULT_MAX_FUTURE_SKEW_MS };
+  if (raw === undefined) return { ok: true, value: DEFAULT_COPY_SIGNAL_V2_MAX_FUTURE_SKEW_MS };
   if (!Number.isFinite(raw) || raw < 0) {
     return fail("invalid_options", "maxFutureSkewMs must be a finite non-negative number");
   }

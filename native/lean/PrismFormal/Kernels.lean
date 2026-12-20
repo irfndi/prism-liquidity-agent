@@ -1811,3 +1811,48 @@ def jupiter_v2_rfq_submit_ok
   decide (mode_code = 3) && signed && verified &&
     (!requires_immutability ||
       jupiter_v2_rfq_bytes_immutable original_digest candidate_digest)
+
+/-! ## Marketplace config packs and copy-signal v2 (issue #500, Wave 6B-3)
+
+Ported from `engine/copy-signal-v2.ts` (`compileFollowerCopySignalV2` /
+`compileVerifiedEnvelope`) and `engine/config-pack.ts`
+(`validateProfileEntry`, `preparePackInstallToml`). -/
+
+/-- v2 follower effective entry cap in cents. A valid signal's bounded weight
+is basis points in `(0, 10000]` and scales the follower's local cap DOWN only
+(floor(localCap × weight / 10000) ≤ localCap) — it is never a USD amount.
+Invalid/unverified signals and out-of-range weights (0 or > 10000) fail closed
+to 0. -/
+def copy_signal_v2_effective_cap
+    (valid_signal : Bool) (local_cap_c weight_bps : Nat) : Nat :=
+  if valid_signal && decide (0 < weight_bps) && decide (weight_bps ≤ 10000)
+  then (local_cap_c * weight_bps) / 10000
+  else 0
+
+/-- Follower action code: 0 = null (no hint — fail open to the local engine),
+1 = ENTER, 2 = HOLD, 3 = REBALANCE, 4 = EXIT. Follower local EXIT is sovereign
+(always wins over every creator action), an unverified/expired/replayed signal
+fails open to null unless local EXIT, and a valid creator EXIT maps to EXIT. -/
+def copy_signal_v2_follower_action
+    (local_exit valid_signal : Bool) (creator_action : Nat) : Nat :=
+  match local_exit with
+  | true => 4
+  | false =>
+      match valid_signal, creator_action with
+      | false, _ => 0
+      | true, 1 => 1
+      | true, 2 => 2
+      | true, 3 => 3
+      | true, 4 => 4
+      | true, _ => 0
+
+/-- Config pack install verdict pair: `(install_ok, installed_paper_trading)`.
+A forbidden key, non-paper `AUTONOMOUS_TOKEN_MODE` (not off/shadow), or
+`PAPER_TRADING=false` rejects the pack (`install_ok = false`). The installed
+`PAPER_TRADING` component is ALWAYS `true` (the install layer forcibly writes
+`PAPER_TRADING = true`, mirroring `preparePackInstallToml`). -/
+def config_pack_install_ok
+    (forbidden_key nonpaper_token_mode paper_trading_false : Bool) : Bool × Bool :=
+  if forbidden_key || nonpaper_token_mode || paper_trading_false
+  then (false, true)
+  else (true, true)

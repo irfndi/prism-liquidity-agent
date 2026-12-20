@@ -634,6 +634,73 @@ describe("copy-signal v2 signed wire envelope", () => {
     expect(state.v2Envelopes).toHaveLength(1);
   });
 
+  it("retains future-skewed v2 envelopes within the accepted skew window on POST and GET", () => {
+    const keys = makeKeyPair();
+    const state: FeedState = { observations: [] };
+    const options: FeedOptions = {
+      token: "feed-token",
+      retentionMs: 3_600_000,
+      maxEntries: 50,
+      staleMs: 60_000,
+      now: () => NOW,
+      v2: {
+        trustedCreatorPubkeyPem: keys.publicKeyPem,
+        replayGuard: new CopySignalReplayGuard(),
+      },
+    };
+    const future = signed(keys, {
+      seq: 1,
+      observedAt: NOW + 1_000,
+      expiresAt: NOW + 60_000,
+    });
+    const post = route(state, options, {
+      method: "POST",
+      path: "/signals",
+      body: JSON.stringify(future),
+    });
+    expect(post.status).toBe(202);
+    expect(state.v2Envelopes).toHaveLength(1);
+
+    const get = route(state, options, { method: "GET", path: "/signals", body: "" });
+    expect(get.status).toBe(200);
+    const v2Signals = "v2Signals" in get.body ? get.body.v2Signals : undefined;
+    expect(v2Signals).toHaveLength(1);
+    expect(v2Signals?.[0]?.seq).toBe(1);
+    expect(v2Signals?.[0]?.observedAt).toBe(NOW + 1_000);
+  });
+
+  it("uses the configured maxFutureSkewMs for feed retention maintenance", () => {
+    const keys = makeKeyPair();
+    const state: FeedState = { observations: [] };
+    const options: FeedOptions = {
+      token: "feed-token",
+      retentionMs: 3_600_000,
+      maxEntries: 50,
+      staleMs: 60_000,
+      now: () => NOW,
+      v2: {
+        trustedCreatorPubkeyPem: keys.publicKeyPem,
+        replayGuard: new CopySignalReplayGuard(),
+        maxFutureSkewMs: 120_000,
+      },
+    };
+    const future = signed(keys, {
+      seq: 1,
+      observedAt: NOW + 70_000,
+      expiresAt: NOW + 180_000,
+    });
+    const post = route(state, options, {
+      method: "POST",
+      path: "/signals",
+      body: JSON.stringify(future),
+    });
+    expect(post.status).toBe(202);
+    const get = route(state, options, { method: "GET", path: "/signals", body: "" });
+    const v2Signals = "v2Signals" in get.body ? get.body.v2Signals : undefined;
+    expect(v2Signals).toHaveLength(1);
+    expect(v2Signals?.[0]?.observedAt).toBe(NOW + 70_000);
+  });
+
   it("prunes both v1 observations and v2 envelopes on route maintenance", () => {
     const keys = makeKeyPair();
     const state: FeedState = {
@@ -777,6 +844,63 @@ describe("copy-signal v2 signed wire envelope", () => {
     expect(localExit.candidate.action).toBe("EXIT");
     expect(localExit.candidate.confidence).toBe(1);
     expect(localExit.candidate.localExitSovereign).toBe(true);
+
+    const mismatchVerifyRun = runCli([
+      "--verify-signal",
+      envelopePath,
+      "--creator-pubkey-file",
+      publicPath,
+      "--feed-id",
+      "wrong-feed",
+      "--now-ms",
+      String(NOW),
+    ]);
+    expect(mismatchVerifyRun.exitCode).toBe(1);
+    verifyCode(
+      parseCliJson<CopySignalV2Verdict>(new TextDecoder().decode(mismatchVerifyRun.stdout)),
+      "feed_mismatch",
+    );
+
+    const mismatchCompileRun = runCli([
+      "--compile-signal",
+      envelopePath,
+      "--creator-pubkey-file",
+      publicPath,
+      "--local-max-entry-size-usd",
+      "400",
+      "--feed-id",
+      "wrong-feed",
+      "--now-ms",
+      String(NOW),
+    ]);
+    expect(mismatchCompileRun.exitCode).toBe(1);
+    const mismatchCompiled = parseCliJson<{
+      verified: boolean;
+      verdict: CopySignalV2Verdict;
+      candidate: { action: string | null; effectiveCapUsd: number };
+    }>(new TextDecoder().decode(mismatchCompileRun.stdout));
+    expect(mismatchCompiled.verified).toBe(false);
+    verifyCode(mismatchCompiled.verdict, "feed_mismatch");
+    expect(mismatchCompiled.candidate.action).toBeNull();
+    expect(mismatchCompiled.candidate.effectiveCapUsd).toBe(0);
+
+    const matchingFeedCompileRun = runCli([
+      "--compile-signal",
+      envelopePath,
+      "--creator-pubkey-file",
+      publicPath,
+      "--local-max-entry-size-usd",
+      "400",
+      "--feed-id",
+      FEED_ID,
+      "--now-ms",
+      String(NOW),
+    ]);
+    expect(matchingFeedCompileRun.exitCode).toBe(0);
+    expect(
+      parseCliJson<{ verified: boolean }>(new TextDecoder().decode(matchingFeedCompileRun.stdout))
+        .verified,
+    ).toBe(true);
 
     fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
     fs.writeFileSync(
