@@ -1,5 +1,7 @@
 import { Command } from "commander";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import * as configPack from "../engine/config-pack.js";
 import {
   bearerFrom,
   prune,
@@ -9,7 +11,10 @@ import {
   type FeedOptions,
   type FeedReply,
   type FeedState,
+  type FeedV2Options,
 } from "../engine/copy-signal-feed.js";
+import * as copySignalV2 from "../engine/copy-signal-v2.js";
+import { getCurrentVersion } from "../engine/version.js";
 
 interface ServeOptions {
   readonly port?: string;
@@ -17,6 +22,18 @@ interface ServeOptions {
   readonly retentionHours?: string;
   readonly maxEntries?: string;
   readonly staleMs?: string;
+  readonly creatorPubkeyFile?: string;
+  readonly signSignal?: string;
+  readonly signKeyFile?: string;
+  readonly verifySignal?: string;
+  readonly compileSignal?: string;
+  readonly localMaxEntrySizeUsd?: string;
+  readonly localExit?: boolean;
+  readonly nowMs?: string;
+  readonly verifyPack?: string;
+  readonly profile?: string;
+  readonly packPubkeyFile?: string;
+  readonly currentVersion?: string;
 }
 
 const DEFAULT_RETENTION_HOURS = 24;
@@ -56,12 +73,198 @@ function positiveNumber(raw: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function printJson<T>(value: T): void {
+  const serialized = JSON.stringify(value, null, 2);
+  console.log(serialized ?? "null");
+}
+
+function errorMessage<T>(error: T): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function readRequiredFile(path: string, label: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    throw new Error(`${label} unreadable (${errorMessage(error)})`);
+  }
+}
+
+function parseJsonText<T>(text: string, label: string): T {
+  try {
+    // SAFETY: JSON comes from an operator-supplied file and every caller validates the shape at its parser boundary.
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(`${label} is not valid JSON`);
+  }
+}
+
+function parseNowMs(raw: string | undefined): number {
+  if (raw === undefined) return Date.now();
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) throw new Error("--now-ms must be a finite number");
+  return parsed;
+}
+
+function parseLocalMaxEntrySizeUsd(raw: string | undefined): number {
+  if (raw === undefined) return 0;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    throw new Error("--local-max-entry-size-usd must be a finite number");
+  }
+  return parsed;
+}
+
+function requireOption(value: string | undefined, flag: string): string {
+  if (value === undefined || value.length === 0) {
+    throw new Error(`${flag} is required`);
+  }
+  return value;
+}
+
+function finishOffline(run: () => void): void {
+  try {
+    run();
+  } catch (error) {
+    process.exitCode = 1;
+    printJson({ ok: false, reason: errorMessage(error) });
+  }
+}
+
+function runSignSignal(options: ServeOptions): void {
+  const payloadPath = requireOption(options.signSignal, "--sign-signal");
+  const keyPath = requireOption(options.signKeyFile, "--sign-key-file with --sign-signal");
+  const keyPem = readRequiredFile(keyPath, "signing key file");
+  const payload = parseJsonText<copySignalV2.CopySignalV2Payload>(
+    readRequiredFile(payloadPath, "signal payload file"),
+    "signal payload file",
+  );
+  const envelope = copySignalV2.signCopySignalV2(payload, keyPem);
+  printJson(envelope);
+}
+
+function runVerifySignal(options: ServeOptions): void {
+  const signalPath = requireOption(options.verifySignal, "--verify-signal");
+  const pubkeyPath = requireOption(options.creatorPubkeyFile, "--creator-pubkey-file");
+  const raw = readRequiredFile(signalPath, "signal file");
+  const publicKeyPem = readRequiredFile(pubkeyPath, "creator public key file");
+  const verdict = copySignalV2.verifyCopySignalV2(raw, {
+    nowMs: parseNowMs(options.nowMs),
+    publicKeyPem,
+  });
+  printJson(verdict);
+  if (!verdict.ok) process.exitCode = 1;
+}
+
+function runCompileSignal(options: ServeOptions): void {
+  const signalPath = requireOption(options.compileSignal, "--compile-signal");
+  const pubkeyPath = requireOption(options.creatorPubkeyFile, "--creator-pubkey-file");
+  const raw = readRequiredFile(signalPath, "signal file");
+  const publicKeyPem = readRequiredFile(pubkeyPath, "creator public key file");
+  const nowMs = parseNowMs(options.nowMs);
+  const verdict = copySignalV2.verifyCopySignalV2(raw, { nowMs, publicKeyPem });
+  const candidate = copySignalV2.compileFollowerCopySignalV2(verdict, {
+    localMaxEntrySizeUsd: parseLocalMaxEntrySizeUsd(options.localMaxEntrySizeUsd),
+    localExit: options.localExit === true,
+    nowMs,
+    feedHealthy: verdict.ok,
+    publicKeyPem,
+  });
+  printJson({ verified: verdict.ok, verdict, candidate });
+}
+
+function runVerifyPack(options: ServeOptions): void {
+  const packPath = requireOption(options.verifyPack, "--verify-pack");
+  const raw = readRequiredFile(packPath, "config pack file");
+  const trustedPubkeyPem =
+    options.packPubkeyFile === undefined
+      ? undefined
+      : readRequiredFile(options.packPubkeyFile, "trusted pack public key file");
+  const verdict = configPack.verifyConfigPack(raw, {
+    currentEngineVersion: options.currentVersion ?? getCurrentVersion(),
+    trustedPubkeyPem,
+  });
+  if (!verdict.ok) {
+    process.exitCode = 1;
+    printJson({ ok: false, code: verdict.code, reason: verdict.reason });
+    return;
+  }
+  const installToml = configPack.preparePackInstallToml(verdict.pack);
+  const parsedKeys: Record<string, string> = Object.fromEntries(verdict.parsedKeys);
+  if (options.profile === undefined) {
+    printJson({ ok: true, pack: verdict.pack, parsedKeys, installToml });
+    return;
+  }
+  const currentProfile = readRequiredFile(options.profile, "current profile file");
+  const diff = configPack.diffConfigPack(currentProfile, verdict.pack.profileToml);
+  printJson({ ok: true, pack: verdict.pack, parsedKeys, installToml, diff });
+}
+
+function buildFeedV2Options(options: ServeOptions): FeedV2Options | undefined {
+  if (options.creatorPubkeyFile === undefined) return undefined;
+  return {
+    trustedCreatorPubkeyPem: readRequiredFile(options.creatorPubkeyFile, "creator public key file"),
+    replayGuard: new copySignalV2.CopySignalReplayGuard(),
+  };
+}
+
+function runServer(options: ServeOptions): void {
+  const token = process.env.COPY_SIGNALS_TOKEN ?? "";
+  if (token.length === 0) {
+    // Fail closed at startup: serving an open feed is never the intended state.
+    console.error(
+      "copy-feed: COPY_SIGNALS_TOKEN is required — refusing to serve an unauthenticated signal feed",
+    );
+    process.exitCode = 1;
+    return;
+  }
+  const feed: FeedOptions = {
+    token,
+    retentionMs: positiveNumber(options.retentionHours, DEFAULT_RETENTION_HOURS) * 3_600_000,
+    maxEntries: Math.max(1, positiveNumber(options.maxEntries, DEFAULT_MAX_ENTRIES)),
+    staleMs: positiveNumber(options.staleMs, DEFAULT_STALE_MS),
+    now: () => Date.now(),
+    v2: buildFeedV2Options(options),
+  };
+  const state: FeedState = { observations: [] };
+  const port = Math.max(1, positiveNumber(options.port, 8787));
+  const host = options.host ?? "127.0.0.1";
+
+  const server = createServer((request, response) => {
+    const presented = bearerFrom(request.headers.authorization ?? null);
+    if (!tokenMatches(presented, feed.token)) {
+      send(response, UNAUTHORIZED);
+      return;
+    }
+    const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    if (request.method !== "POST") {
+      send(response, route(state, feed, { method: request.method ?? "GET", path, body: "" }));
+      return;
+    }
+    void readBody(request)
+      .then((body) => send(response, route(state, feed, { method: "POST", path, body })))
+      .catch((error: Error) => {
+        send(response, { status: 400, body: { ok: false, reason: error.message } });
+      });
+  });
+
+  server.listen(port, host, () => {
+    console.log(
+      `copy-feed listening on http://${host}:${port} (retention ${feed.retentionMs / 3_600_000}h)`,
+    );
+  });
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(signal, () => {
+      state.observations = prune(state.observations, Date.now(), feed.retentionMs, feed.maxEntries);
+      server.close(() => process.exit(0));
+    });
+  }
+}
+
 /**
- * The copy-signal feed server.
- *
- * Replaces the unversioned `prism-copy-signals` worker whose source lived in a
- * deleted directory (issue #250). Shipped in the CLI bundle, so every release
- * distributes the producer together with the consumer.
+ * The copy-signal feed server, plus local offline helpers for signed
+ * copy-signal v2 envelopes and signed strategy config packs (Mode B / Mode A
+ * local foundations). Existing v1 feed behavior is unchanged.
  */
 export const copyFeedCommand = new Command("copy-feed")
   .description("Serve the copy-trading signal feed consumed by COPY_SIGNALS_ENDPOINT")
@@ -74,59 +277,53 @@ export const copyFeedCommand = new Command("copy-feed")
   )
   .option("--max-entries <n>", "Keep at most this many observations", String(DEFAULT_MAX_ENTRIES))
   .option("--stale-ms <n>", "Health reports stale above this age", String(DEFAULT_STALE_MS))
+  .option(
+    "--creator-pubkey-file <path>",
+    "Verify signed copy-signal v2 envelopes against this Ed25519 SPKI PEM public key (enables POST v2)",
+  )
+  .option(
+    "--sign-signal <path>",
+    "Sign an unsigned copy-signal v2 payload JSON file with --sign-key-file and print the envelope",
+  )
+  .option("--sign-key-file <path>", "Ed25519 private key PEM file for --sign-signal")
+  .option(
+    "--verify-signal <path>",
+    "Verify a copy-signal v2 envelope JSON file and print the verdict",
+  )
+  .option(
+    "--compile-signal <path>",
+    "Verify and compile a copy-signal v2 envelope into a follower candidate",
+  )
+  .option(
+    "--local-max-entry-size-usd <n>",
+    "Follower local entry cap used by --compile-signal",
+    "0",
+  )
+  .option("--local-exit", "Simulate a local follower EXIT decision for --compile-signal")
+  .option("--now-ms <n>", "Override current epoch-ms time for offline verification/compile")
+  .option("--verify-pack <path>", "Verify a signed strategy config pack JSON file")
+  .option("--profile <path>", "Current profile TOML for --verify-pack diff preview")
+  .option(
+    "--pack-pubkey-file <path>",
+    "Optional trusted Ed25519 SPKI PEM public key for --verify-pack",
+  )
+  .option("--current-version <version>", "Override current engine version for --verify-pack")
   .action((options: ServeOptions) => {
-    const token = process.env.COPY_SIGNALS_TOKEN ?? "";
-    if (token.length === 0) {
-      // Fail closed at startup: serving an open feed is never the intended state.
-      console.error(
-        "copy-feed: COPY_SIGNALS_TOKEN is required — refusing to serve an unauthenticated signal feed",
-      );
-      process.exitCode = 1;
+    if (options.signSignal !== undefined) {
+      finishOffline(() => runSignSignal(options));
       return;
     }
-    const feed: FeedOptions = {
-      token,
-      retentionMs: positiveNumber(options.retentionHours, DEFAULT_RETENTION_HOURS) * 3_600_000,
-      maxEntries: Math.max(1, positiveNumber(options.maxEntries, DEFAULT_MAX_ENTRIES)),
-      staleMs: positiveNumber(options.staleMs, DEFAULT_STALE_MS),
-      now: () => Date.now(),
-    };
-    const state: FeedState = { observations: [] };
-    const port = Math.max(1, positiveNumber(options.port, 8787));
-    const host = options.host ?? "127.0.0.1";
-
-    const server = createServer((request, response) => {
-      const presented = bearerFrom(request.headers.authorization ?? null);
-      if (!tokenMatches(presented, feed.token)) {
-        send(response, UNAUTHORIZED);
-        return;
-      }
-      const path = new URL(request.url ?? "/", "http://localhost").pathname;
-      if (request.method !== "POST") {
-        send(response, route(state, feed, { method: request.method ?? "GET", path, body: "" }));
-        return;
-      }
-      void readBody(request)
-        .then((body) => send(response, route(state, feed, { method: "POST", path, body })))
-        .catch((error: Error) => {
-          send(response, { status: 400, body: { ok: false, reason: error.message } });
-        });
-    });
-
-    server.listen(port, host, () => {
-      console.log(
-        `copy-feed listening on http://${host}:${port} (retention ${feed.retentionMs / 3_600_000}h)`,
-      );
-    });
-    for (const signal of ["SIGINT", "SIGTERM"] as const) {
-      process.on(signal, () => {
-        state.observations = prune(
-          state.observations,
-          Date.now(),
-          feed.retentionMs,
-          feed.maxEntries,
-        );
-        server.close(() => process.exit(0));
-      });
+    if (options.verifySignal !== undefined) {
+      finishOffline(() => runVerifySignal(options));
+      return;
     }
+    if (options.compileSignal !== undefined) {
+      finishOffline(() => runCompileSignal(options));
+      return;
+    }
+    if (options.verifyPack !== undefined) {
+      finishOffline(() => runVerifyPack(options));
+      return;
+    }
+    finishOffline(() => runServer(options));
   });

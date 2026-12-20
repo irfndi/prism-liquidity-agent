@@ -1,0 +1,180 @@
+# Marketplace Local Foundations: Config Packs and Copy-Signal v2
+
+Wave 6B-3 (Part of #500) adds the local-first cryptographic foundations for the
+Creator & Copy-LP Marketplace. Everything here runs inside the local Prism
+binary: **zero Cloudflare deployments, zero cloud/billing calls, and nothing
+auto-enables live trading.**
+
+- **Mode A — signed strategy config packs:** `engine/config-pack.ts`
+- **Mode B — signed copy-signal v2 wire envelope:** `engine/copy-signal-v2.ts`
+- **Additive feed/CLI integration:** `engine/copy-signal-feed.ts`, `cli/copy-feed.ts`
+- **Tests:** `bench/config-pack.test.ts`, `bench/copy-signal-v2.test.ts`
+
+## Mode A — Signed Strategy Config Packs
+
+A schema-v1 pack is a versioned, creator-signed TOML profile plus metadata:
+
+```json
+{
+  "schemaVersion": 1,
+  "packId": "sol-runner-conservative",
+  "version": "1.0.0",
+  "title": "Conservative SOL runner",
+  "description": "Optional notes",
+  "creatorHandle": "@alice",
+  "creatorPubkeyPem": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n",
+  "minEngineVersion": "0.8.0",
+  "createdAt": "2026-12-20T00:00:00.000Z",
+  "changelog": "Optional changelog",
+  "profileToml": "SCAN_INTERVAL_MS = 60000\n...",
+  "sha256": "64-lowercase-hex-characters",
+  "signature": "base64-ed25519-signature-over-the-sha256-digest"
+}
+```
+
+### Canonical digest and signature
+
+- `profileToml` is parsed through `engine/config-toml.ts` and re-emitted as a
+  deterministic, key-sorted, sanitized TOML text by `buildConfigPack`.
+- The SHA-256 digest (`sha256`) is computed over deterministic canonical JSON
+  of the unsigned pack fields (sorted keys, excluding `sha256` and
+  `signature`).
+- `signature` is the Ed25519 signature over the UTF-8 hex digest string using
+  `node:crypto`. `creatorPubkeyPem` is always derived from the supplied
+  Ed25519 private key during `buildConfigPack`; verification also accepts the
+  public key as a raw 32-byte Ed25519 key in base64 or hex (or base64 DER).
+- `verifyConfigPack(rawPack, { currentEngineVersion, trustedPubkeyPem? })`
+  never throws on untrusted input. It validates schema, calendar date
+  (`createdAt` must be a real ISO date), engine compatibility
+  (`currentEngineVersion >= minEngineVersion`), profile safety, digest match,
+  and signature (optionally pinned to `trustedPubkeyPem`). It returns either
+  `{ ok: true, pack, parsedKeys }` or `{ ok: false, code, reason }`.
+
+### Strict strategy allowlist and paper-first invariant
+
+Pack profiles are accepted only for known, non-secret strategy keys and fail
+closed (reject, never silently strip) on:
+
+- wallet/private keys (`WALLET_*`, `*PRIVATE_KEY*`),
+- provider credentials and secrets (`HELIUS_*`, `*API_KEY*`, `*SECRET*`,
+  `*TOKEN`),
+- RPC and infra/authority keys (`RPC_*`, `*_RPC_*`, `CLOUDFLARE_*`,
+  `TELEGRAM_*`, `VERSION_POLICY_*`, `FORCE_UPDATE_*`, `UPDATE_*`,
+  `PRISM_*`),
+- live-trading enables (`LIVE_*`, `RAYDIUM_LIVE_ENABLED`,
+  `PAPER_MODE_EXIT_LIVE`),
+- URLs, endpoints, paths, files, directories, hosts, ports, and values that
+  embed `://`, secret-looking parameters, or absolute/home/env paths.
+
+**Paper-first:** a pack can never disable paper trading. `PAPER_TRADING=false`
+is rejected by `buildConfigPack` and `verifyConfigPack` with
+`paper_only_violation`. `preparePackInstallToml` always writes
+`PAPER_TRADING = true` at the installed profile layer, even if the input tried
+to set otherwise. Promoting a profile to live trading remains an explicit
+local operator action outside packs.
+
+### Local pack workflow
+
+```ts
+import { buildConfigPack, verifyConfigPack, diffConfigPack, preparePackInstallToml } from "./engine/config-pack.js";
+
+const pack = buildConfigPack(input, ed25519PrivateKey);
+const verdict = verifyConfigPack(pack, { currentEngineVersion: "0.8.0" });
+if (verdict.ok) {
+  const toml = preparePackInstallToml(verdict.pack); // PAPER_TRADING=true forced
+  const preview = diffConfigPack(currentProfileToml, verdict.pack.profileToml);
+}
+```
+
+`diffConfigPack` is a pure deterministic preview returning sorted `{ added,
+changed, removed }` arrays.
+
+Offline verification is available locally through `cli/copy-feed.ts`:
+
+```bash
+prism copy-feed --verify-pack pack.json --current-version 0.8.0
+prism copy-feed --verify-pack pack.json --profile config.toml
+```
+
+Optional flags: `--pack-pubkey-file <pem>` pins the trusted creator key. The
+command prints one JSON envelope (`ok`, `pack`, `parsedKeys`, paper-forced
+`installToml`, and optional `diff`) and exits non-zero on rejection.
+
+## Mode B — Copy-Signal v2 Signed Wire Envelope
+
+Schema-v2 wire envelope:
+
+```json
+{
+  "schemaVersion": 2,
+  "feedId": "sol-runner-feed",
+  "seq": 1,
+  "creatorHandle": "@alice",
+  "creatorWallet": "<solana-base58>",
+  "poolAddress": "<solana-base58>",
+  "action": "ENTER",
+  "confidence": 0.8,
+  "range": { "lowerBinId": -12, "upperBinId": 18 },
+  "shape": "curve",
+  "weight": 0.5,
+  "observedAt": 1800000000000,
+  "expiresAt": 1800000060000,
+  "signature": "<base64-ed25519-signature>"
+}
+```
+
+- `action` is one of `ENTER`, `HOLD`, `REBALANCE`, `EXIT`; `shape` (optional)
+  is `spot`, `curve`, `bidask`, or `auto`; `weight` is an optional fraction in
+  `(0, 1]` of the follower's local cap — **never a USD size**.
+- `observedAt`/`expiresAt` are epoch-ms; `expiresAt` must be greater than
+  `observedAt`.
+- Canonical signing payload: JSON with sorted keys, prefixed with the versioned
+  domain separator `prism-copy-signal-v2:` (including `schemaVersion: 2`).
+  `signCopySignalV2` produces the envelope; `verifyCopySignalV2` and
+  `evaluateCopySignalV2` verify signature, schema, expiry (`nowMs > expiresAt`),
+  future-skewed `observedAt` (default 60s), optional expected feed binding, and
+  replay/out-of-order `seq` via `CopySignalReplayGuard` (only `seq > lastSeenSeq`
+  is accepted; rejected signals never advance the guard).
+- Unknown fields and invalid payloads are rejected rather than coerced.
+
+### Follower sovereignty and fail-open compilation
+
+`compileFollowerCopySignalV2(signal, context)` compiles a verified v2 signal
+into a follower candidate:
+
+- **Sizing cap only scales down:** `effectiveCapUsd = min(localCapUsd,
+  localCapUsd * weight)`; a signal can never exceed the follower's local
+  `MAX_ENTRY_SIZE_USD`-style cap.
+- **Creator `EXIT`** maps to a follower EXIT hint at confidence `1.0`.
+- **Local `EXIT` is always sovereign:** if the follower's own engine says
+  `EXIT`, creator `ENTER`/`HOLD`/`REBALANCE` never downgrades or blocks it.
+- **Fail-open:** feed outage (`feedHealthy: false`), missing/invalid/stale
+  signals, failed verification verdicts, invalid signatures (when
+  `publicKeyPem` + `nowMs` are supplied), or unknown local caps return
+  `action: null` so the local engine continues unimpeded.
+
+### Feed and CLI integration (v1-compatible)
+
+`engine/copy-signal-feed.ts` keeps the v1 HTTP contract intact (`GET/POST
+/signals`, `GET /health`, bearer `COPY_SIGNALS_TOKEN`). When configured with a
+trusted creator public key and replay guard, `POST /signals` also accepts
+schema-v2 signed envelopes; `GET /signals` returns `{ signals, v2Signals? }`
+and health counts both safely. Without v2 configuration, v2 POSTs are rejected
+with 400 while all v1 behavior is unchanged.
+
+`cli/copy-feed.ts` local modes:
+
+```bash
+# Serve v1 + verified v2 envelopes (enables POST v2 when pubkey is configured)
+prism copy-feed --creator-pubkey-file creator.pub.pem
+
+# Offline producer/follower helpers
+prism copy-feed --sign-signal payload.json --sign-key-file creator.key
+prism copy-feed --verify-signal envelope.json --creator-pubkey-file creator.pub.pem --now-ms 1800000000000
+prism copy-feed --compile-signal envelope.json --creator-pubkey-file creator.pub.pem --local-max-entry-size-usd 400 --now-ms 1800000000000
+prism copy-feed --compile-signal envelope.json --creator-pubkey-file creator.pub.pem --local-exit --now-ms 1800000000000
+```
+
+Private keys are read only from a local file path supplied by the operator;
+no wallet key is ever sent to a feed, logged, or required by the v1/v2 feed
+server.
