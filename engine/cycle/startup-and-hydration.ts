@@ -627,7 +627,6 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
               rt.autonomousExecution.agentInstanceId,
             )
             .pipe(Effect.catch(() => Effect.succeed(null)));
-    rt.settlementOverduePausePersistPending = false;
     rt.consecutiveCoreDataFailures = 0;
     rt.consecutiveExecutionFailures = 0;
     // Execution failures recorded in the CURRENT scan cycle (reset at cycle
