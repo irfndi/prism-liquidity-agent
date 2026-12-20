@@ -1630,3 +1630,31 @@ def versionPolicyBlocksAction (action : Nat) (blocks_enter : Bool) : Bool :=
 def versionPolicyBlocksEnter
     (enabled override valid fresh verified inGrace versionBelow : Bool) : Bool :=
   enabled && !override && valid && fresh && verified && !inGrace && versionBelow
+
+/-! ## Jupiter Swap V2 route selection + fail-closed verifier gates
+
+`resolveJupiterV2ModeRoute` in `engine/jupiter-v2-route.ts`: mode codes
+0 = off, 1 = shadow, 2 = canary, 3 = live; action codes
+0 = v1 (disabled/unavailable), 1 = fallback-v1, 2 = shadow (observe only),
+3 = v2-live (execute V2). Unknown modes fail closed to v1. -/
+
+def jupiter_v2_route_action (mode : Nat) (quote_available verified improves : Bool) : Nat :=
+  match mode with
+  | 0 => 0
+  | 1 =>
+      if quote_available then (if verified && improves then 2 else 1) else 0
+  | 2 =>
+      if quote_available then (if verified && improves then 3 else 1) else 0
+  | 3 =>
+      if quote_available then (if verified && improves then 3 else 1) else 0
+  | _ => 0
+
+/-- `requireSimulation` gate: incomplete/missing simulated deltas fail closed
+when required; optional simulation metadata may be absent otherwise. -/
+def jupiter_v2_sim_gate (require_sim complete : Bool) : Bool :=
+  !require_sim || complete
+
+/-- JupiterZ RFQ immutability gate: RFQ orders require the original `/order`
+transaction bytes; other routers do not. -/
+def jupiter_v2_rfq_gate (is_jupiterz has_original : Bool) : Bool :=
+  !is_jupiterz || has_original

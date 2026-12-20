@@ -1156,6 +1156,21 @@ private def runKernel : String → List String → Option String
       let versionBelow ← parseBool g
       return toString
         (versionPolicyBlocksEnter enabled override valid fresh verified inGrace versionBelow)
+  -- Jupiter Swap V2 route selection + fail-closed verifier gates.
+  | "jupiter_v2_route_action", [a, b, c, d] => do
+      let mode ← parseNat a
+      let available ← parseBool b
+      let verified ← parseBool c
+      let improves ← parseBool d
+      return toString (jupiter_v2_route_action mode available verified improves)
+  | "jupiter_v2_sim_gate", [a, b] => do
+      let required ← parseBool a
+      let complete ← parseBool b
+      return toString (jupiter_v2_sim_gate required complete)
+  | "jupiter_v2_rfq_gate", [a, b] => do
+      let router ← parseBool a
+      let original ← parseBool b
+      return toString (jupiter_v2_rfq_gate router original)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do
