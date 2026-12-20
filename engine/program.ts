@@ -12,6 +12,7 @@ import { GeckoTerminalLive } from "./gecko-terminal-service.js";
 import { HttpStatusServerLive } from "./http-status-server.js";
 import { MemoryLive } from "./memory-service.js";
 import { MeteoraDatapiLive } from "./meteora-datapi-service.js";
+import { DlmmProMarketLive } from "./dlmm-pro-market-service.js";
 import { OrcaMarketLive } from "./orca-market-service.js";
 import { isProposalStale } from "./proposal-schema.js";
 import { RaydiumMarketLive } from "./raydium-market-service.js";
@@ -32,6 +33,7 @@ import {
   HttpStatusServerService,
   EntryPrepService,
   MeteoraDatapiService,
+  DlmmProMarketService,
   OrcaMarketService,
   RaydiumMarketService,
   GeckoTerminalService,
@@ -158,6 +160,7 @@ type AllServices =
   | GeckoTerminalService
   | DexScreenerService
   | RaydiumMarketService
+  | DlmmProMarketService
   | OrcaMarketService
   | AlertService
   | CopySignalService;
@@ -224,7 +227,8 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
   const raydiumMarket = Layer.provide(RaydiumMarketLive, configLayer);
   const merged11e = Layer.merge(merged11d, raydiumMarket);
   const orcaMarket = Layer.provide(OrcaMarketLive, configLayer);
-  const merged11e2 = Layer.merge(merged11e, orcaMarket);
+  const dlmmProMarket = Layer.provide(DlmmProMarketLive, configLayer);
+  const merged11e2 = Layer.merge(Layer.merge(merged11e, orcaMarket), dlmmProMarket);
   const merged11f = merged11e2;
 
   const agentStateLayer = buildAgentStateLayer();
@@ -264,6 +268,7 @@ export const program = Effect.gen(function* () {
   const dexscreenerOption = yield* Effect.serviceOption(DexScreenerService);
   const raydiumMarketOption = yield* Effect.serviceOption(RaydiumMarketService);
   const orcaMarketOption = yield* Effect.serviceOption(OrcaMarketService);
+  const dlmmProMarketOption = yield* Effect.serviceOption(DlmmProMarketService);
   const alertSvc = yield* AlertService;
   const copySignalsOption = yield* Effect.serviceOption(CopySignalService);
 
@@ -290,6 +295,7 @@ export const program = Effect.gen(function* () {
     dexscreenerOption,
     raydiumMarketOption,
     orcaMarketOption,
+    dlmmProMarketOption,
     alertSvc,
     copySignalsOption,
   } as LiveProgramRuntime;

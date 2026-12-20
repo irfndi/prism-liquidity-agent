@@ -1,5 +1,6 @@
 import { Context } from "effect";
 import type { Effect } from "effect";
+import type { EnterEligibility, FeeSchedule } from "../pool-kind.js";
 import type { JsonValue, RaydiumSnapshotToken, RaydiumVenue } from "../types.js";
 import type { MeteoraDatapiApi } from "../datapi-contract.js";
 
@@ -204,6 +205,61 @@ export interface OrcaMarketApi {
 
 export class OrcaMarketService extends Context.Service<OrcaMarketService, OrcaMarketApi>()(
   "OrcaMarketService",
+) {}
+
+// ─── Meteora DLMM Pro Market Service (read-only) ────────────────────────────
+
+export interface DlmmProPoolTokenInfo {
+  readonly mint: string;
+  readonly symbol: string | null;
+  readonly decimals: number | null;
+}
+
+export interface DlmmProPoolObservation {
+  readonly protocol: "dlmm-pro";
+  readonly venue: "meteora-dlmm-pro";
+  readonly poolAddress: string;
+  readonly pairName: string;
+  readonly tokenX: DlmmProPoolTokenInfo;
+  readonly tokenY: DlmmProPoolTokenInfo;
+  /** tokenY per tokenX (human units); null when unknowable. */
+  readonly priceNative: number | null;
+  readonly currentTick: number | null;
+  readonly tickSpacing: number | null;
+  readonly spacingBps: number | null;
+  readonly tvlUsd: number | null;
+  readonly volume24hUsd: number | null;
+  readonly fees24hUsd: number | null;
+  readonly feeSchedule: FeeSchedule | null;
+  readonly activationTimeMs: number | null;
+  readonly isActive: boolean | null;
+  readonly circuitBreakerTripped: boolean | null;
+  readonly actionsDisabled: boolean | null;
+  readonly poolEnterEligibility: EnterEligibility;
+  readonly supportsNativeLimitOrders: boolean;
+  readonly feePctNow: number | null;
+  readonly expectedAverageFeePct: number | null;
+  readonly expectedFeeAprPct: number | null;
+  readonly expectedFees24hUsd: number | null;
+  readonly tokenXPriceUsd: number | null;
+  readonly tokenYPriceUsd: number | null;
+  readonly poolCreatedAtMs: number | null;
+  readonly poolAgeHours: number | null;
+  readonly observedAt: number;
+  readonly holdHorizonMs: number;
+  readonly statsSource: "dlmm-pro-api";
+  readonly warnings: ReadonlyArray<string>;
+}
+
+export interface DlmmProMarketApi {
+  readonly getPool: (poolAddress: string) => Effect.Effect<DlmmProPoolObservation | null, never>;
+  readonly getTopPools: (
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<DlmmProPoolObservation>, never>;
+}
+
+export class DlmmProMarketService extends Context.Service<DlmmProMarketService, DlmmProMarketApi>()(
+  "DlmmProMarketService",
 ) {}
 
 // ─── Alert Service (proactive Telegram push alerts) ─────────────────────────

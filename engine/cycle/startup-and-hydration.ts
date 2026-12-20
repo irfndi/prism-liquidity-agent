@@ -137,7 +137,11 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
             rt.initialCycleFiber,
             rt.schedulerFiber,
           ]),
-        interruptOrca: () => interruptOrcaPaperRefreshLoop(rt.orcaPaperRefreshFiber),
+        interruptOrca: () =>
+          Effect.gen(function* () {
+            yield* interruptOrcaPaperRefreshLoop(rt.orcaPaperRefreshFiber);
+            yield* interruptOrcaPaperRefreshLoop(rt.dlmmProPaperRefreshFiber);
+          }),
         // Compute the status INSIDE the callback: the drain may have closed a
         // position after this handler was installed, so both the count and the
         // unrealized PnL must be read post-interrupt.
@@ -582,6 +586,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     rt.initialCycleFiber = null;
     rt.schedulerFiber = null;
     rt.orcaPaperRefreshFiber = null;
+    rt.dlmmProPaperRefreshFiber = null;
     process.on("SIGINT", rt.onSigint);
     process.on("SIGTERM", rt.onSigterm);
     // Realized lifetime time-in-range counters (metadata-persisted); hydrated

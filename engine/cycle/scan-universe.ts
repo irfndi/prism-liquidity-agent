@@ -24,6 +24,11 @@ import {
   summarizeRejections,
 } from "../market-gate.js";
 import {
+  evaluateDlmmProPaperLane,
+  dlmmProPaperConfigFrom,
+  summarizeDlmmProPaperBook,
+} from "../dlmm-pro-paper-service.js";
+import {
   evaluateOrcaPaperLane,
   orcaPaperConfigFrom,
   summarizeOrcaPaperBook,
@@ -41,6 +46,7 @@ import { getCachedRugCheckReport } from "../rugcheck-service.js";
 import { buildActiveScanSet } from "../scan-set.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import {
+  DlmmProPaperPositionRecord,
   OrcaPaperPositionRecord,
   RaydiumPaperPositionRecord,
   TokenCandidateRecord,
@@ -69,10 +75,17 @@ import { Effect } from "effect";
 import type { GeckoOhlcvSignals } from "../gecko-ohlcv-service.js";
 import type { LaunchPoolRank } from "../launch-gate.js";
 import type { MarketPoolRank } from "../market-gate.js";
+import type { DlmmProPoolObservation } from "../dlmm-pro-market-service.js";
 import type { OrcaPoolObservation } from "../orca-market-service.js";
 import type { RaydiumPoolObservation } from "../raydium-market-service.js";
 import type { RugCheckReport } from "../rugcheck-service.js";
-import type { DiscoveredPool, OrcaMarketApi, RaydiumMarketApi, ScreenedPool } from "../services.js";
+import type {
+  DiscoveredPool,
+  DlmmProMarketApi,
+  OrcaMarketApi,
+  RaydiumMarketApi,
+  ScreenedPool,
+} from "../services.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 /**
@@ -1195,6 +1208,236 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       );
       yield* Effect.forkChild(refresh, { startImmediately: true });
     });
+  // ─── Meteora DLMM Pro paper-only lane (simulation; NO live execution) ──
+  // Opt-in prototype guarded by BOTH DLMM_PRO_PAPER_ENABLED=true and
+  // PAPER_TRADING=true. Reads DLMM Pro observations via the read-only
+  // service, advances simulated positions in the isolated
+  // `dlmm_pro_paper_positions` ledger, and never touches wallet, live
+  // adapter, Meteora positions, paper cash, risk gates, Meteora audit
+  // decisions, or the Raydium/Orca books.
+  function resolveDlmmProPaperObservations(
+    dlmmProMarket: DlmmProMarketApi,
+    existingPositions: ReadonlyArray<DlmmProPaperPositionRecord>,
+    topK: number,
+  ): Effect.Effect<ReadonlyArray<DlmmProPoolObservation>, never> {
+    return Effect.gen(function* () {
+      const observationsByPool = new Map<string, DlmmProPoolObservation>();
+      const configuredPools = rt.config.dlmmProPaperPools ?? [];
+      if (configuredPools.length > 0) {
+        for (const poolAddress of configuredPools) {
+          const fresh = yield* dlmmProMarket.getPool(poolAddress);
+          if (fresh !== null) observationsByPool.set(fresh.poolAddress, fresh);
+        }
+      } else {
+        const topPools = yield* dlmmProMarket.getTopPools(topK);
+        for (const pool of topPools) observationsByPool.set(pool.poolAddress, pool);
+      }
+      for (const position of existingPositions) {
+        if (position.closedAt !== null || observationsByPool.has(position.poolAddress)) continue;
+        const fresh = yield* dlmmProMarket.getPool(position.poolAddress);
+        if (fresh !== null) observationsByPool.set(fresh.poolAddress, fresh);
+      }
+      return [...observationsByPool.values()];
+    });
+  }
+  function persistDlmmProPaperRows(
+    rows: ReadonlyArray<DlmmProPaperPositionRecord>,
+    expectedGeneration: number,
+  ): Effect.Effect<
+    {
+      readonly saved: ReadonlyArray<DlmmProPaperPositionRecord>;
+      readonly failed: number;
+      readonly staleGeneration: boolean;
+    },
+    never
+  > {
+    return Effect.gen(function* () {
+      const saved: DlmmProPaperPositionRecord[] = [];
+      let failed = 0;
+      let staleGeneration = false;
+      for (const row of rows) {
+        const result = yield* Effect.result(
+          rt.db.saveDlmmProPaperPositionIfGeneration(row, expectedGeneration),
+        );
+        if (result._tag === "Failure") {
+          failed += 1;
+          continue;
+        }
+        if (!result.success) {
+          staleGeneration = true;
+          break;
+        }
+        saved.push(row);
+      }
+      if (failed > 0) {
+        logger.warn("DLMM Pro paper lane: failed to persist paper rows", {
+          failed,
+          total: rows.length,
+        });
+      }
+      return { saved, failed, staleGeneration };
+    });
+  }
+  function warnDlmmProPaperResetDuringRefresh(): void {
+    logger.warn("DLMM Pro paper lane: book reset during refresh — discarding stale writes");
+  }
+  function persistDlmmProPaperChanges(
+    changes: ReturnType<typeof evaluateDlmmProPaperLane>,
+    generation: number,
+  ): Effect.Effect<
+    {
+      readonly savedRows: ReadonlyArray<DlmmProPaperPositionRecord>;
+      readonly stale: boolean;
+    },
+    never
+  > {
+    return Effect.gen(function* () {
+      // Persist closes before spending their released capacity on entries.
+      // If any close write fails, the old open row still occupies a slot and
+      // cash in the DB, so do not persist entries admitted on that capacity.
+      // Every write is generation-gated so an interleaved reset wins.
+      const activeSaved = yield* rt.persistDlmmProPaperRows(changes.activeUpdates, generation);
+      if (activeSaved.staleGeneration) return { savedRows: [], stale: true };
+      const closedSaved = yield* rt.persistDlmmProPaperRows(changes.closedPositions, generation);
+      if (closedSaved.staleGeneration) return { savedRows: [], stale: true };
+      let openedSaved: ReadonlyArray<DlmmProPaperPositionRecord> = [];
+      if (closedSaved.failed > 0) {
+        if (changes.openedPositions.length > 0) {
+          logger.warn(
+            "DLMM Pro paper lane: skipping new entries because close persistence failed",
+            {
+              failedCloses: closedSaved.failed,
+              skippedEntries: changes.openedPositions.length,
+            },
+          );
+        }
+      } else {
+        const opened = yield* rt.persistDlmmProPaperRows(changes.openedPositions, generation);
+        if (opened.staleGeneration) return { savedRows: [], stale: true };
+        openedSaved = opened.saved;
+      }
+      return {
+        savedRows: [...activeSaved.saved, ...closedSaved.saved, ...openedSaved],
+        stale: false,
+      };
+    });
+  }
+  function logDlmmProPaperChanges(
+    changes: ReturnType<typeof evaluateDlmmProPaperLane>,
+    savedRows: ReadonlyArray<DlmmProPaperPositionRecord>,
+    existingPositions: ReadonlyArray<DlmmProPaperPositionRecord>,
+  ): void {
+    const savedIds = new Set(savedRows.map((row) => row.positionId));
+    const book = [
+      ...existingPositions.filter((position) => !savedIds.has(position.positionId)),
+      ...savedRows,
+    ];
+    const summary = summarizeDlmmProPaperBook(book);
+    logger.info("DLMM Pro paper", {
+      opened: changes.openedPositions
+        .filter((position) => savedIds.has(position.positionId))
+        .map((position) => ({
+          positionId: position.positionId,
+          pool: position.poolAddress,
+          pair: position.pairName,
+          depositedUsd: position.depositedUsd,
+          entryPriceNative: position.entryPriceNative,
+          entryFeeAprPct: position.entryFeeAprPct,
+        })),
+      closed: changes.closed
+        .filter((closed) => savedIds.has(closed.positionId))
+        .map((closed) => ({
+          positionId: closed.positionId,
+          pool: closed.poolAddress,
+          reason: closed.reason,
+          realizedPnlUsd: closed.realizedPnlUsd,
+          closeCostsUsd: closed.closeCostsUsd,
+        })),
+      summary: {
+        openPositions: summary.openPositions,
+        openUnrealizedPnlUsd: summary.openUnrealizedPnlUsd,
+        realizedPnlUsd: summary.realizedPnlUsd,
+      },
+    });
+  }
+  rt.refreshDlmmProPaperLane = (now: number, intervalMs: number): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      if (rt.dlmmProMarketOption._tag !== "Some") return;
+      const generationResult = yield* Effect.result(rt.db.getDlmmProPaperGeneration());
+      if (generationResult._tag === "Failure") {
+        logger.warn("DLMM Pro paper lane skipped: could not read paper-book generation", {
+          error: String(generationResult.failure),
+        });
+        return;
+      }
+      const generation = generationResult.success;
+      const readResult = yield* Effect.result(rt.db.getDlmmProPaperPositions());
+      if (readResult._tag === "Failure") {
+        // Never reset the book to empty on a read failure: that would restore
+        // full virtual cash and slots while real rows still exist.
+        logger.warn("DLMM Pro paper lane skipped: could not read paper book", {
+          error: String(readResult.failure),
+        });
+        return;
+      }
+      const existingPositions = readResult.success;
+      const topK = Math.trunc(rt.config.dlmmProPaperTopK ?? 20);
+      const observations = yield* rt.resolveDlmmProPaperObservations(
+        rt.dlmmProMarketOption.value,
+        existingPositions,
+        topK,
+      );
+      if (observations.length === 0) {
+        logger.warn(
+          "DLMM Pro paper lane: no observations returned — evaluating stored marks for exits only",
+        );
+      }
+      const changes = evaluateDlmmProPaperLane({
+        now,
+        config: dlmmProPaperConfigFrom(rt.config, intervalMs),
+        positions: existingPositions,
+        observations,
+      });
+      // Persist closes before spending their released capacity on entries.
+      // If any close write fails, the old open row still occupies a slot and
+      // cash in the DB, so do not persist entries admitted on that capacity.
+      // Every write is generation-gated so an interleaved reset wins.
+      const persisted = yield* persistDlmmProPaperChanges(changes, generation);
+      if (persisted.stale) {
+        warnDlmmProPaperResetDuringRefresh();
+        return;
+      }
+      if (persisted.savedRows.length > 0) {
+        rt.logDlmmProPaperChanges(changes, persisted.savedRows, existingPositions);
+      }
+    });
+  rt.scheduleDlmmProPaperRefresh = (now: number): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      if (rt.config.dlmmProPaperEnabled !== true) return;
+      if (rt.dlmmProPaperRefreshInFlight) return;
+      const intervalMs = Math.max(rt.config.dlmmProPaperRefreshIntervalMs ?? 60_000, 10_000);
+      if (now - rt.lastDlmmProPaperRefreshAt < intervalMs) return;
+      rt.lastDlmmProPaperRefreshAt = now;
+      if (rt.config.paperTrading !== true) {
+        logger.warn("DLMM Pro paper lane skipped: PAPER_TRADING=false (paper-only prototype)");
+        return;
+      }
+      // Registry guard: Meteora DLMM Pro is paper-only by construction.
+      assertVenueExecutionMode("meteora-dlmm-pro", true);
+      if (rt.dlmmProMarketOption._tag !== "Some") {
+        logger.warn("DLMM Pro paper lane: service not provided — skipping");
+        return;
+      }
+      rt.dlmmProPaperRefreshInFlight = true;
+      const refresh = rt.refreshDlmmProPaperLane(now, intervalMs).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            rt.dlmmProPaperRefreshInFlight = false;
+          }),
+        ),
+      );
+      yield* Effect.forkChild(refresh, { startImmediately: true });
+    });
   rt.rejectCandidatesForPool = rejectCandidatesForPool;
   rt.pruneClosedPaperFeeAccruals = pruneClosedPaperFeeAccruals;
   rt.shouldKeepLastUniverse = shouldKeepLastUniverse;
@@ -1204,6 +1447,9 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
   rt.resolveOrcaPaperObservations = resolveOrcaPaperObservations;
   rt.persistOrcaPaperRows = persistOrcaPaperRows;
   rt.logOrcaPaperChanges = logOrcaPaperChanges;
+  rt.resolveDlmmProPaperObservations = resolveDlmmProPaperObservations;
+  rt.persistDlmmProPaperRows = persistDlmmProPaperRows;
+  rt.logDlmmProPaperChanges = logDlmmProPaperChanges;
 }
 
 export function initScanUniverseState(rt: LiveProgramRuntime): Effect.Effect<void, Error> {

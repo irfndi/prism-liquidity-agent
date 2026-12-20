@@ -11,12 +11,17 @@ import type { VenueId } from "./venue.js";
 import type { VenuePoolSnapshot } from "./venue-model.js";
 import { buildVenueTriageReport, type VenueTriageReport } from "./venue-triage.js";
 import { getDammV2Pool } from "./venues/damm-v2-readonly.js";
+import { fetchDlmmProPoolReadOnly } from "./venues/dlmm-pro-readonly.js";
 import { getOrcaPool } from "./venues/orca-readonly.js";
 import { getRaydiumPool } from "./venues/raydium-readonly.js";
 import type { FetchLike, ReadonlyRequestOptions } from "./venues/readonly-http.js";
 
 export interface VenueInspectOptions extends ReadonlyRequestOptions {
   readonly venue?: VenueId | undefined;
+  /** Horizon for scheduled-fee averages (DLMM Pro inspector; default 12h). */
+  readonly holdHorizonMs?: number | undefined;
+  /** Base URL override for the DLMM Pro read-only API (`DLMM_PRO_API_URL`). */
+  readonly baseUrl?: string | undefined;
 }
 
 export interface VenueInspectFound {
@@ -45,6 +50,7 @@ export const INSPECTABLE_VENUES: ReadonlyArray<VenueId> = [
   "raydium-clmm",
   "orca-whirlpool",
   "meteora-damm-v2",
+  "meteora-dlmm-pro",
 ];
 
 const RAYDIUM_VENUES: ReadonlySet<VenueId> = new Set<VenueId>([
@@ -57,6 +63,7 @@ function fetcherFor(venue: VenueId): PoolFetcher | null {
   if (RAYDIUM_VENUES.has(venue)) return getRaydiumPool;
   if (venue === "orca-whirlpool") return getOrcaPool;
   if (venue === "meteora-damm-v2") return getDammV2Pool;
+  if (venue === "meteora-dlmm-pro") return fetchDlmmProPoolReadOnly;
   return null;
 }
 
@@ -68,7 +75,7 @@ interface Attempt {
 async function probe(
   venues: ReadonlyArray<VenueId>,
   poolAddress: string,
-  options: ReadonlyRequestOptions | undefined,
+  options: VenueInspectOptions | undefined,
 ): Promise<Attempt> {
   const uniqueFetchers = new Map<PoolFetcher, VenueId[]>();
   for (const venue of venues) {

@@ -1039,6 +1039,47 @@ def orca_realized_gain_c (value_c fees_c close_c deposit_c : Nat) : Nat :=
 /-- Paper realized loss magnitude in cents: the mirror shortfall. -/
 def orca_realized_loss_c (value_c fees_c close_c deposit_c : Nat) : Nat :=
   (close_c + deposit_c) - (value_c + fees_c)
+
+/-! ## DLMM Pro paper-only lane
+
+Ported from `engine/dlmm-pro-paper-service.ts` (paper simulation only) and
+the scheduled-fee/access gates in `engine/venues/dlmm-pro-readonly.ts`.
+Admission is fail-closed: unknown access state, pre-activation, or an unknown
+scheduled-fee APR rejects; the floor is evaluated on the remaining-hold
+time-weighted scheduled fee. The refresh host never persists new entries when
+close persistence failed, and a reset generation change discards stale writes. -/
+
+/-- Lane gate (`scheduleDlmmProPaperRefresh` + `refreshDlmmProPaperLane`):
+the paper-only DLMM Pro lane runs iff enabled AND paper trading. -/
+def dlmm_pro_paper_runs (enabled paper : Bool) : Bool := enabled && paper
+
+/-- Access-state admission projection (`hasOpenAccessState` +
+`readEnterEligibility`): active flag, known/elapsed activation, clear
+breaker/actions and eligibility must all be confirmed true. Unknown access
+state projects to false and rejects fail-closed (so does pre-activation). -/
+def dlmm_pro_access_open
+    (is_active activation_known activated breaker_clear actions_clear eligible : Bool) : Bool :=
+  is_active && activation_known && activated && breaker_clear && actions_clear && eligible
+
+/-- Scheduled-fee APR floor check on the remaining-hold average: unknown or
+below-floor fails closed. -/
+def dlmm_pro_fee_floor_ok (fee_apr_known : Bool) (fee_apr fee_apr_floor : Nat) : Bool :=
+  fee_apr_known && decide (fee_apr_floor ≤ fee_apr)
+
+/-- Candidate admission (`hasValidDlmmProAdmission` + `meetsClmmPaperMarketFloors`):
+basic pool fields, open access, positive volume, known fee APR at/above the
+configured floor, and known age/TVL at/above their floors. -/
+def dlmm_pro_candidate_admitted
+    (basic_fields access_open volume_pos fee_apr_known age_known : Bool)
+    (fee_apr fee_apr_floor tvl tvl_floor age age_floor : Nat) : Bool :=
+  basic_fields && access_open && volume_pos && age_known &&
+    dlmm_pro_fee_floor_ok fee_apr_known fee_apr fee_apr_floor &&
+    decide (tvl_floor ≤ tvl) && decide (age_floor ≤ age)
+
+/-- Entry-persistence gate (`refreshDlmmProPaperLane`): an entry is persisted
+only when one was wanted AND no close persistence failed. -/
+def dlmm_pro_entry_allowed_after_close (close_failed entry_wanted : Bool) : Bool :=
+  entry_wanted && !close_failed
 /-- Live-execution gate (`evaluateVenueLiveGate` in engine/venue-execution.ts,
 as wired by `raydiumLiveGateFromConfig`): a live Raydium CLMM action runs
 iff the operator flag is on AND paper trading is off AND a wallet is present

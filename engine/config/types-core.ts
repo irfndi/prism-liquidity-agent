@@ -478,4 +478,28 @@ export interface AppConfigCore {
   readonly raydiumPaperTakeProfitPct?: number;
   readonly raydiumPaperStopLossPct?: number;
   readonly raydiumPaperMaxHoldHours?: number;
+
+  // ─── Meteora DLMM Pro paper-only lane (simulation; NO live execution) ────
+  // Opt-in paper-first lane. Runs ONLY when PAPER_TRADING=true and
+  // DLMM_PRO_PAPER_ENABLED=true; positions live in the isolated
+  // `dlmm_pro_paper_positions` table. Never touches wallet, live execution,
+  // Meteora positions, or Meteora paper cash.
+  readonly dlmmProPaperEnabled?: boolean;
+  readonly dlmmProPaperPortfolioUsd?: number;
+  readonly dlmmProPaperEntrySizeUsd?: number;
+  readonly dlmmProPaperMaxOpenPositions?: number;
+  readonly dlmmProPaperTopK?: number;
+  readonly dlmmProPaperRefreshIntervalMs?: number;
+  readonly dlmmProPaperMinTvlUsd?: number;
+  readonly dlmmProPaperMinFeeAprPct?: number;
+  readonly dlmmProPaperMinPoolAgeHours?: number;
+  readonly dlmmProPaperHoldHorizonHours?: number;
+  readonly dlmmProPaperRangeHalfWidthPct?: number;
+  readonly dlmmProPaperTakeProfitPct?: number;
+  readonly dlmmProPaperStopLossPct?: number;
+  readonly dlmmProPaperMaxHoldHours?: number;
+  /** Explicit DLMM Pro pools to observe (comma-separated pubkeys). Empty = top-pools list. */
+  readonly dlmmProPaperPools?: ReadonlyArray<string>;
+  /** Optional base-URL override for the keyless DLMM Pro read-only API. */
+  readonly dlmmProApiUrl?: string;
 }

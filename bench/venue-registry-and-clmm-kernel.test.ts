@@ -240,16 +240,18 @@ describe("venue protocol capabilities registry", () => {
     expect(VENUE_REGISTRY_VERSION).toBe(1);
     expect(VENUE_IDS).toEqual([
       "meteora-dlmm",
+      "meteora-dlmm-pro",
       "raydium-clmm",
       "orca-whirlpool",
       "meteora-damm-v2",
     ]);
     expect(Object.keys(VENUE_REGISTRY).sort()).toEqual([...VENUE_IDS].sort());
-    expect(listVenues()).toHaveLength(4);
+    expect(listVenues()).toHaveLength(5);
     expect(listVenues().map((spec) => spec.id)).toEqual([...VENUE_IDS]);
 
     const programIds: Record<VenueId, string> = {
       "meteora-dlmm": "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+      "meteora-dlmm-pro": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
       "raydium-clmm": "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
       "orca-whirlpool": "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
       "meteora-damm-v2": "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
@@ -268,9 +270,20 @@ describe("venue protocol capabilities registry", () => {
       expect(spec.defaultMinRangeHalfWidthPct).toBeLessThan(1);
     }
     expect(VENUE_REGISTRY["meteora-dlmm"].liquidityModel).toBe("dlmm-bins");
+    expect(VENUE_REGISTRY["meteora-dlmm-pro"].liquidityModel).toBe("clmm-ticks");
     expect(VENUE_REGISTRY["raydium-clmm"].liquidityModel).toBe("clmm-ticks");
     expect(VENUE_REGISTRY["orca-whirlpool"].liquidityModel).toBe("clmm-ticks");
     expect(VENUE_REGISTRY["meteora-damm-v2"].liquidityModel).toBe("cpmm-dynamic");
+    const dlmmPro = VENUE_REGISTRY["meteora-dlmm-pro"];
+    expect(dlmmPro.programId).toBe("dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n");
+    expect(dlmmPro.executionMode).toBe("paper-only");
+    expect(dlmmPro.supportsLiveExecution).toBe(false);
+    expect(dlmmPro.supportsPaperExecution).toBe(true);
+    expect(dlmmPro.maxBinsOrTicksPerPosition).toBe(45);
+    expect(dlmmPro.feeClaimModel).toBe("claimable-fees");
+    expect(dlmmPro.dataSources).toContain("dlmm-pro-api");
+    expect(dlmmPro.dataSources).toContain("solana-rpc");
+    expect(dlmmPro.dataSources).not.toContain("meteora-datapi");
   });
 
   it("fails closed on unknown venue ids and specs only Meteora DLMM as live", () => {
@@ -286,10 +299,12 @@ describe("venue protocol capabilities registry", () => {
       expect(VENUE_REGISTRY[id].supportsBinSlices).toBe(id === "meteora-dlmm");
       expect(VENUE_REGISTRY[id].supportsAutoCompound).toBe(id === "meteora-dlmm");
     }
+    expect(isLiveExecutionSupported("meteora-dlmm-pro")).toBe(false);
     expect(isLiveExecutionSupported("unknown-venue")).toBe(false);
     expect(isLiveExecutionSupported("")).toBe(false);
     expect(VENUE_REGISTRY["raydium-clmm"].supportsActiveTickFeeEstimate).toBe(true);
     expect(VENUE_REGISTRY["orca-whirlpool"].supportsActiveTickFeeEstimate).toBe(true);
+    expect(VENUE_REGISTRY["meteora-dlmm-pro"].supportsActiveTickFeeEstimate).toBe(true);
     expect(VENUE_REGISTRY["meteora-dlmm"].supportsActiveTickFeeEstimate).toBe(false);
     expect(VENUE_REGISTRY["meteora-damm-v2"].supportsActiveTickFeeEstimate).toBe(false);
   });
@@ -299,7 +314,12 @@ describe("venue protocol capabilities registry", () => {
       expect(assertVenueExecutionMode(id, true)).toBe(VENUE_REGISTRY[id]);
     }
     expect(assertVenueExecutionMode("meteora-dlmm", false)).toBe(VENUE_REGISTRY["meteora-dlmm"]);
-    for (const id of ["raydium-clmm", "orca-whirlpool", "meteora-damm-v2"] as const) {
+    for (const id of [
+      "meteora-dlmm-pro",
+      "raydium-clmm",
+      "orca-whirlpool",
+      "meteora-damm-v2",
+    ] as const) {
       expect(() => assertVenueExecutionMode(id, false)).toThrow(
         /paper-only.*live execution is disabled by construction/,
       );

@@ -193,6 +193,34 @@ describe("fee schedules (DLMM Pro cliff-decay economics)", () => {
     expect(expectedAverageFeePct(linear, Number.NaN)).toBeNull();
     expect(expectedAverageFeePct({ ...linear, periodSeconds: -1 }, 100)).toBeNull();
   });
+
+  it("expectedAverageFeePct: extreme exponential decay fractions stay finite and never hang", () => {
+    const slowExponential = (decayFractionPerPeriod: number): FeeSchedule => ({
+      mode: "time_exponential",
+      cliffFeePct: 10,
+      floorFeePct: 0.1,
+      periodSeconds: 3600,
+      decayFractionPerPeriod,
+    });
+    // 1e-3: kFloor = 4603 (floor 0.1 reached at period 4603, still above at 4602).
+    const thousandth = slowExponential(1e-3);
+    expect(feePctAt(thousandth, 3600 * 4602)).toBeGreaterThan(0.1);
+    expect(feePctAt(thousandth, 3600 * 4603)).toBe(0.1);
+    expect(expectedAverageFeePct(thousandth, 3600 * 5000)).not.toBeNull();
+
+    // 1e-16: kFloor exceeds Number.MAX_SAFE_INTEGER — must terminate and stay finite.
+    const tiny = slowExponential(1e-16);
+    expect(feePctAt(tiny, 0)).toBe(10);
+    const tinyAverage = expectedAverageFeePct(tiny, 3600);
+    expect(tinyAverage).not.toBeNull();
+    expect(Number.isFinite(tinyAverage ?? Number.NaN)).toBe(true);
+    expect(tinyAverage).toBeCloseTo(10, 8);
+
+    // 1e-17: 1 - fraction rounds to 1 (unrepresentable decay) — rejected fail-closed.
+    const unrepresentable = slowExponential(1e-17);
+    expect(feePctAt(unrepresentable, 0)).toBeNull();
+    expect(expectedAverageFeePct(unrepresentable, 3600)).toBeNull();
+  });
 });
 
 describe("poolEnterEligibility (trapped-capital guard)", () => {

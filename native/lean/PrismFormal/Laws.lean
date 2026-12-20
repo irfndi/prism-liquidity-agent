@@ -1462,6 +1462,59 @@ theorem orca_loss_is_not_a_gain : (orca_realized_gain_c (8000) (0) (100) (10000)
 theorem orca_flat_trip_no_costs_no_gain : (orca_realized_gain_c (10000) (0) (0) (10000)) = 0 := by decide
 
 theorem orca_flat_trip_no_costs_no_loss : (orca_realized_loss_c (10000) (0) (0) (10000)) = 0 := by decide
+
+/-! ## DLMM Pro paper-only lane -/
+
+theorem dlmm_pro_disabled_never_runs : ∀ (p : Bool), (dlmm_pro_paper_runs (false) (p)) = false := by intro p; rfl
+
+theorem dlmm_pro_live_never_runs : ∀ (e : Bool), (dlmm_pro_paper_runs (e) (false)) = false := by decide
+
+theorem dlmm_pro_runs_iff_both : ∀ (e p : Bool), (dlmm_pro_paper_runs (e) (p)) = ((e) && (p)) := by intro e p; rfl
+
+theorem dlmm_pro_runs_when_enabled_paper : (dlmm_pro_paper_runs (true) (true)) = true := by decide
+
+theorem dlmm_pro_access_unknown_eligibility_rejects : ∀ (a k t b c : Bool), (dlmm_pro_access_open (a) (k) (t) (b) (c) (false)) = false := by
+  intro a k t b c
+  simp [dlmm_pro_access_open]
+
+theorem dlmm_pro_access_unknown_activation_rejects : ∀ (a t b c e : Bool), (dlmm_pro_access_open (a) (false) (t) (b) (c) (e)) = false := by
+  intro a t b c e
+  simp [dlmm_pro_access_open]
+
+theorem dlmm_pro_access_pre_activation_rejects : ∀ (a k b c e : Bool), (dlmm_pro_access_open (a) (k) (false) (b) (c) (e)) = false := by
+  intro a k b c e
+  simp [dlmm_pro_access_open]
+
+theorem dlmm_pro_access_unknown_breaker_rejects : ∀ (a k t c e : Bool), (dlmm_pro_access_open (a) (k) (t) (false) (c) (e)) = false := by
+  intro a k t c e
+  simp [dlmm_pro_access_open]
+
+theorem dlmm_pro_access_all_confirmed_open : (dlmm_pro_access_open (true) (true) (true) (true) (true) (true)) = true := by decide
+
+theorem dlmm_pro_fee_unknown_rejects : ∀ (f : Nat), (dlmm_pro_fee_floor_ok (false) (f) (0)) = false := by
+  intro f
+  simp [dlmm_pro_fee_floor_ok]
+
+theorem dlmm_pro_fee_below_floor_rejects : (dlmm_pro_fee_floor_ok (true) (4999) (5000)) = false := by decide
+
+theorem dlmm_pro_fee_at_floor_admits : (dlmm_pro_fee_floor_ok (true) (5000) (5000)) = true := by decide
+
+theorem dlmm_pro_candidate_fee_floor_rejects :
+    (dlmm_pro_candidate_admitted (true) (true) (true) (true) (true) (4999) (5000) (20000) (20000) (2400) (2400)) = false := by decide
+
+theorem dlmm_pro_candidate_unknown_fee_rejects :
+    (dlmm_pro_candidate_admitted (true) (true) (true) (false) (true) (9000) (5000) (20000) (20000) (2400) (2400)) = false := by decide
+
+theorem dlmm_pro_candidate_at_floors_admits :
+    (dlmm_pro_candidate_admitted (true) (true) (true) (true) (true) (5000) (5000) (20000) (20000) (2400) (2400)) = true := by decide
+
+theorem dlmm_pro_entry_blocked_after_failed_close : ∀ (w : Bool), (dlmm_pro_entry_allowed_after_close (true) (w)) = false := by
+  intro w
+  simp [dlmm_pro_entry_allowed_after_close]
+
+theorem dlmm_pro_entry_allowed_when_close_ok : ∀ (w : Bool), (dlmm_pro_entry_allowed_after_close (false) (w)) = w := by
+  intro w
+  simp [dlmm_pro_entry_allowed_after_close]
 theorem raydium_live_disabled_never_runs : ∀ (p w pt : Bool), (raydium_live_runs (false) (p) (w) (pt)) = false := by decide
 
 theorem raydium_live_paper_never_runs : ∀ (e w pt : Bool), (raydium_live_runs (e) (true) (w) (pt)) = false := by decide
