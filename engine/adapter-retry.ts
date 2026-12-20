@@ -184,7 +184,7 @@ const FETCH_FAILURE_PHRASES: readonly string[] = [
 // status) or "HTTP 502 Bad Gateway"; both are endpoint-level failures.
 const HTTP_STATUS_MESSAGE_PATTERN = /(?:^|\s)(?:HTTP\s+)?[45]\d{2}\b/;
 
-function isCircuitBreakerOpenError<T>(err: T): boolean {
+export function isCircuitBreakerOpenError<T>(err: T): boolean {
   return (
     isObject(err) &&
     (err["tag"] === "CircuitBreakerOpenError" || err["name"] === "CircuitBreakerOpenError")
@@ -220,8 +220,25 @@ function numericHttpStatus<T>(err: T): number | null {
   return null;
 }
 
+const BATCH_ACCOUNT_LIMIT_PATTERNS: ReadonlyArray<RegExp> = [
+  /maximum of \d+ accounts/i,
+  /too many accounts/i,
+];
+
+/**
+ * Provider per-request account-count limit (e.g. `-32602` / "A maximum of 10
+ * accounts is allowed"). The request was valid but too wide for this leg's
+ * batch cap, so it is an endpoint capability failure — not an auth/quota
+ * rejection that deserves a long quarantine or breaker strike.
+ */
+function isBatchAccountLimitError<T>(err: T): boolean {
+  if (!hasMessage(err)) return false;
+  return BATCH_ACCOUNT_LIMIT_PATTERNS.some((pattern) => pattern.test(err.message));
+}
+
 /** 401/403 (bad key) and 402 (credits exhausted): park the leg for a long window. */
 export function isAuthOrQuotaError<T>(err: T): boolean {
+  if (isBatchAccountLimitError(err)) return false;
   if (hasCode(err) && AUTH_QUOTA_STATUSES.has(err.code)) return true;
   const status = numericHttpStatus(err);
   if (status !== null && AUTH_QUOTA_STATUSES.has(status)) return true;
@@ -251,9 +268,10 @@ const CAPABILITY_MESSAGE_PHRASES: ReadonlyArray<string> = [
   "not available on this endpoint",
 ];
 
-/** JSON-RPC method-not-found / provider-disabled capability failures rotate to the next leg. */
+/** JSON-RPC method-not-found / provider-disabled / batch-limit capability failures rotate to the next leg. */
 export function isEndpointCapabilityError<T>(err: T): boolean {
   if (hasCode(err) && err.code === -32601) return true;
+  if (isBatchAccountLimitError(err)) return true;
   if (!hasMessage(err)) return false;
   const msg = err.message.toLowerCase();
   return CAPABILITY_MESSAGE_PHRASES.some((phrase) => msg.includes(phrase));

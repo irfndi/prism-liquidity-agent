@@ -1,302 +1,108 @@
-# Prism
+<p align="center"><img src="assets/prism-hero.jpg" alt="Prism autonomous Solana DLMM liquidity engine" width="100%" /></p>
 
-![License](https://img.shields.io/badge/license-MIT-blue)
-![Runtime](https://img.shields.io/badge/runtime-Bun_1.4-black)
-![Chain](https://img.shields.io/badge/chain-Solana-9945FF)
+<h1 align="center">Prism v0.8</h1>
 
-An autonomous liquidity agent that watches liquidity pools on Solana (currently Meteora DLMM), reasons over live on-chain data, and rebalances positions before they bleed.
+<p align="center">
+  <a href="https://github.com/irfndi/prism-liquidity-agent/actions/workflows/ci.yml"><img src="https://github.com/irfndi/prism-liquidity-agent/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status" /></a>
+  <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
+  <img src="https://img.shields.io/badge/Bun-1.5-black" alt="Bun 1.5" />
+  <img src="https://img.shields.io/badge/Solana-Meteora_DLMM-9945FF" alt="Solana / Meteora DLMM" />
+  <img src="https://img.shields.io/badge/Lean_4_%2B_TLA%2B-Verified-16a34a" alt="Lean 4 + TLA+ Verified" />
+</p>
 
-## What it does
+<p align="center">Prism is an autonomous, formally verified liquidity engine for Solana Meteora DLMM pools that paper-trades locally by default and executes live only when you opt in.</p>
 
-Concentrated liquidity earns fees only when the active price bin sits inside your range. When the market drifts, your position silently collects impermanent loss instead. Most LPs either do not notice or react too late.
+Concentrated liquidity earns fees only while the active bin stays inside the position range. Prism observes Meteora DLMM pools, scores volume authenticity and fee/IL quality, and runs a deterministic decision loop that rebalances or exits before range drift bleeds the position. Every on-chain action passes through ordered risk gates before a transaction is built. Live execution is Meteora DLMM only; Raydium and Orca lanes are read-only or paper-only.
 
-Prism fixes this with a rule-based agent that runs every 10 minutes, checks every pool in your watchlist, and either **holds**, **shifts the range**, **pulls liquidity entirely**, or **enters new pools**.
+## Quick start
 
-Every cycle follows the same sequence:
-
-```
-1. recall     -> query memory for past patterns on this pool
-2. observe    -> fetch pool state, bin array, volume authenticity
-3. reason     -> compute fee/IL ratio, bin drift, TVL velocity
-4. simulate   -> if REBALANCE, estimate IL cost before committing
-5. record     -> write new observations back to memory
-6. decide     -> HOLD | REBALANCE | EXIT | ENTER
-```
-
-The decision is intercepted by a risk gate before anything happens on-chain. Confidence below threshold, drawdown above limit, or a position cap breach -- any of these blocks execution and logs a warning to memory so future cycles are aware.
-
-## Memory
-
-The agent remembers. Every outcome -- fee earned, IL incurred, bad pool flagged -- gets stored in an SQLite vector table (`sqlite-vec`) and retrieved by cosine similarity on the next relevant cycle. Entries expire automatically (90 days for patterns, 60 for warnings, 180 for outcomes).
-
-This is what makes it self-improving: it gets slower to enter pools it has been burned by before, and faster to recognize patterns it has profited from.
-
-## Volume authenticity
-
-Before any decision, the agent scores each pool's volume on a 0-1 scale. Volume/TVL ratio above 10x, fee rate outside the 0.02%-2% band, or low TVL with outsized volume all push the score down. Pools below 0.70 are skipped entirely. This alone filters most of the wash-traded noise on DLMM.
-
-## Pool stats sources
-
-Volume, TVL and fees come from the first source that answers, and the pool is tagged with where they came from:
-
-1. **Meteora Data API** — real TVL/volume/fees, and the only source of the safety signals (blacklist / freeze / verification / farm) and of *measured* fees.
-2. **DexScreener** — real 24h volume and liquidity TVL from the keyless public API, used when the Data API returns nothing.
-3. **GeckoTerminal** — real 24h volume and reserve TVL from the keyless public API, used when both sources above return nothing.
-4. **Heuristic** — on-chain reserves × a modeled turnover. The last-resort safety net for a total API outage; it fabricates volume/fees.
-
-Secondary-source fees are modeled (real volume × the pool's binStep base fee rate — GeckoTerminal's own fee field is null for concentrated-liquidity pools), so modeled and fabricated fees never vote in any gate: fee/IL, volume-authenticity fee-band, paper accrual, and confidence all treat unmeasured fees as *unknown* (skip, never act on the model in either direction). Volume and TVL from DexScreener/GeckoTerminal are real and do count. Under the heuristic (both volume and fees fabricated), a pool is held — not entered, not force-exited on made-up numbers.
-
-## Quickstart
-
-**One-liner install — latest stable bundle** (recommended for most users; installs Bun if needed, downloads a compiled bundle for your platform, and drops a `prism` wrapper on your PATH):
+Paper trading is the default. No Cloudflare account, registration, or wallet key is required to configure Prism and run the local agent.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
-export PATH="$HOME/.local/bin:$PATH"   # if not already on PATH
-prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com
-prism dev                               # paper trading by default
-```
-
-> **Security note:** the `main` branch URL is mutable. For reproducible installs, use the pinned release version below (which runs the installer from a tagged release) or download the installer and verify its SHA-256 against the release notes before executing it.
-
-**One-liner install — pinned release version** (reproducible; no git required):
-
-```bash
-# Replace 1.2.3 with the released version you want (omit PRISM_VERSION for latest)
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh \
-  | PRISM_VERSION=1.2.3 bash
-export PATH="$HOME/.local/bin:$PATH"
-prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com
-prism dev
-```
-
-Use the pinned form when you need a specific release version (CI, reproducible deploys, air-gapped networks without git). The `prism update` command will still pull newer release bundles for you.
-
-**Manual install from source** (only if you're working ON Prism itself — contributors, CI):
-
-```bash
-git clone https://github.com/irfndi/prism-liquidity-agent
+git clone https://github.com/irfndi/prism-liquidity-agent.git
 cd prism-liquidity-agent
 bun install
-prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com
-bun run dev          # during development (routes through cli/index.ts dev)
-prism dev              # or the CLI directly in a source checkout
+bun link                                  # expose the prism wrapper on PATH
+prism setup --non-interactive --helius-key=$HELIUS_KEY
+prism dev                                 # paper trading (default)
 ```
 
-Existing installs: do not re-run setup over a working layout — see
-`docs/environment.md` ("Migrating an existing box") and run
-`prism config migrate --dry-run` first.
-
-Development requires Bun >= 1.5.0. The checked-in `bunfig.toml` files use Bun's
-isolated linker and shared global virtual store, reducing duplicated dependency
-materialization across the root, Cloudflare workspace, and worktrees.
-
-The bundle-install paths (one-liner and pinned release) create a `prism` wrapper on `PATH`. The wrapper is a thin shim that sets `PRISM_INSTALL_DIR` and `PRISM_VEC0_PATH`, then runs the compiled bundle with `bun`, so the install root and config are resolved consistently regardless of where you invoke it from. The source workflow runs `bun run dev` directly and does not create `~/.local/bin/prism`.
-
-### Agent operating contract
-
-Agents operating Prism should use the installed `prism` wrapper as the product boundary. The installer is the supported global install: it places a verified platform bundle under `~/.prism` and the command under `~/.local/bin/prism`.
+Inspect the local ledger from another terminal:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh \
-  | PRISM_SKIP_SETUP=1 bash
-export PATH="$HOME/.local/bin:$PATH"
-prism version
 prism doctor
-prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com
-prism dev
+prism report --charts
+prism portfolio history --charts
 ```
 
-Use `prism update --check-only` and `prism update` for upgrades. Do not edit the checkout, run `bun run dev`, or run `bun install` while operating an installed agent. `bun install` and source edits are for Prism development only.
+`HELIUS_API_KEY=$HELIUS_KEY prism setup --non-interactive` is the preferred form because environment variables keep secrets out of shell history and process arguments; the `--helius-key` flag is also supported. Prebuilt release bundles are available through the installer in [docs/install.md](docs/install.md).
 
-`bun add --global prism` is not a supported command because this project is not published as an npm package named `prism`. A GitHub global install such as `bun add --global github:irfndi/prism-liquidity-agent#<release-tag>` is a source fallback, not the production path; it does not provide the platform bundle or the release installer's checksum guarantee.
+## Architecture
 
-### Canary builds
+<p align="center"><img src="assets/prism-architecture.jpg" alt="Prism verified hybrid architecture" width="100%" /></p>
 
-Every merge to `main` that passes CI publishes a canary build -- the latest code, rebuilt and pushed as the rolling GitHub prerelease `canary`, like Bun's own canary channel. A canary is versioned `<next patch>-canary.<UTC timestamp>-<sha8>`; the release's `manifest.json` asset is uploaded last and always tracks the newest build (Cloudflare R2 is deprecated for distribution -- account billing).
+Prism has three layers, and the TypeScript engine under `engine/` is the source of truth.
 
-```bash
-prism update --canary       # move to the latest canary build
-```
+### 1. Market and on-chain data
 
-Canary builds are not for production. They run exactly what is on `main` right now under the rolling `canary` prerelease tag and GitHub Release, with no stable semver tag or GPG signature. The updater still verifies every SHA-256 checksum. Use them to test an unreleased fix or feature before it ships.
+- **Four-tier pool stats:** Meteora Data API, then DexScreener, then GeckoTerminal, then a heuristic fallback. Only the Data API provides measured fees and safety signals (blacklist, freeze, verification, farm). Secondary sources publish real volume and TVL with modeled fees, and those modeled or fabricated fees are excluded from every gate, accrual, and confidence score.
+- **Safety screening:** blacklist gates are never exempted. Freeze-authority legs pass only through the stablecoin allowlist, a verified-token overlay, or explicit smart screening. Jupiter and GoPlus hard-risk signals are checked before any exemption. A raw-TLV Token-2022 gate rejects dangerous extensions and fee-bearing or live-authority transfer-fee configs unless explicitly allowed.
+- **On-chain reads:** real per-bin reserves and positions come from Meteora DLMM reads, with sliced and batched RPC requests to keep wire bytes bounded.
 
-To go back, run plain `prism update`: the next stable release supersedes the canary version and pulls you back onto the stable channel.
+### 2. Deterministic decision core
 
-### For AI Agents (OpenClaw, Hermes, acpx, custom agents)
+- **Fixed precedence:** `EXIT -> REBALANCE -> HOLD -> ENTER`. EXIT is always approved first, HOLD executes nothing, and at most one ENTER is allowed per pool per cycle with no same-cycle re-entry after an exit.
+- **Ordered risk gates:** confidence floor, rolling PnL halt, per-pool position cap, portfolio drawdown, stop-loss, per-pool allocation headroom, and rebalance range limits; execution-tail checks add wallet SOL reserve, minimum ticket size, exit-impact probe, and safety pauses. Risk rejections are recorded as decisions, not execution failures.
+- **Formal backing:** the shared decision, accounting, risk, sizing, settlement, and venue invariants are proven in Lean 4 (746 theorems over 207 kernels) and modeled in TLA+ (20 specs, 84 configurations, including must-fail negative controls). Both gates run in CI on every change.
+- **Paper-first parity:** the same decision and risk kernel runs in paper, live, and replay paths; profiles under `profiles/` select opt-in lanes such as runner, launch, fallen-angel, hot-window, and support-range.
 
-Prism is agent-friendly by design. The CLI is the operating boundary. Setup and development run locally with a Helius key in `.env`; registration is optional and only enables cloud account features. Telegram remains optional.
+### 3. Execution and observability
 
-```bash
-# Pinned release — reproducible, no git, fastest for agents
-# Replace 1.2.3 with the released version you want
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh \
-  | PRISM_VERSION=1.2.3 bash
-export PATH="$HOME/.local/bin:$PATH"
+- **Local-first state:** SQLite ledger plus `sqlite-vec` memory, with bounded retention, mode `0600` files, and offline maintenance through `prism db compact`.
+- **Settlement and accounting:** realized PnL comes from the actual withdrawal, with entry overhead measured on the same basis, both legs priced or NULL, direct-leg settlement composition, a quoted-vs-spot sale-impact guard, and sale-derived actualization. `prism audit-pnl` and `prism audit-ledger` exit 1 on ledger drift.
+- **Surfaces:** `prism dev`, `prism report`, `prism portfolio history --charts`, `prism status --json --offline`, the `prism mcp` stdio server, and an optional loopback read-only HTTP API on `AGENT_HTTP_PORT`.
+- **Rust shadow host:** `prismd` under `native/rust/` is a paper-first shadow host that mirrors selected decisions and Lean kernels while the TypeScript engine remains authoritative.
 
-# Or latest stable bundle
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
-export PATH="$HOME/.local/bin:$PATH"
+## Core capabilities
 
-prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL" # Helius key goes in .env
-prism doctor
-prism dev                                         # start paper trading
-```
+| Capability | What it does | Key surfaces |
+| --- | --- | --- |
+| **Market scan and entry lanes** | `MARKET_SCAN_ENABLED=true` scans the Meteora universe, ranks pools by stable fee APR across fee/TVL windows, and turns `WATCHLIST_POOLS` into an optional overlay. Runner admission and rotation require persistence and use measured fees only. Profiles under `profiles/` enable opt-in lanes such as runner, launch, hot-window, fallen-angel, bid-ask, and support-range. | `prism config profile <path.toml>`, `prism dev` |
+| **Safety and Token-2022 screening** | Blacklist gates are never exempted. Freeze-authority legs pass only through `STABLECOIN_MINTS`, a verified overlay, or `FREEZE_SMART_SCREENING`; Jupiter and GoPlus hard-risk signals are checked before exemptions. A raw-TLV Token-2022 gate rejects PermanentDelegate, NonTransferable, DefaultAccountState(Frozen), TransferHook, unknown extensions, and active Pausable or TransferFee configs (benign MetadataPointer and TokenMetadata extensions are allowed; transfer fees only with `ALLOW_TRANSFER_FEE_TOKENS=true`), failing closed on mint RPC or decode errors. | `prism doctor`, `prism dev` |
+| **Settlement actualization and accounting truth** | Realized PnL is computed from the actual withdrawal plus prior claimed fees and rewards minus cost basis, with entry overhead measured on the same basis and close costs debited. Settlement sales use a quoted-vs-spot shortfall guard (`SETTLEMENT_MAX_IMPACT_PCT`, default 5%) with dyadic chunking, and finalization revises a booked figure by more than $0.05 to the sale-derived actual. Unpriced closes record NULL, never zero; USD and SOL PnL are tracked separately. | `prism audit-pnl`, `prism audit-ledger`, `prism report` |
+| **VPS memory and wire budget** | Bounded LRU DLMM clients cap retained client state; SQLite uses a 4 MB page cache, no mmap, file temp store, and a 32 MiB WAL ceiling; retention prunes run in bounded chunks with row caps; logs rotate as gzip archives. `PRISM_WIRE_METER` (default `1`) reports request and response bytes per host and RPC method, while sliced and batched RPC reads reduce traffic. Systemd units set `MemoryMax` and `CPUQuota`, and `prism backup`, `prism restore`, and `prism db compact` cover host moves and maintenance. | `prism backup`, `prism restore`, `prism db compact` |
+| **CLI and agent harness** | Harness writes enter the SQLite proposal queue as inert rows. `prism propose`, `prism proposals`, `prism approve`, and `prism reject` are the canonical write path, with one JSON envelope per call. `prism mcp` serves read, propose, and feedback tools over stdio and has no approve tool. `AGENT_PROPOSAL_MODE=autonomous` (default) stores proposals without applying them; `supervised` applies only human-approved, non-stale rows after full re-validation, and deterministic EXITs never need approval. `prism report` returns markout cohorts, capital-time metrics, and ASCII charts. | `prism propose`, `prism approve`, `prism mcp`, `prism report` |
 
-If `prism` is not on `PATH` after the one-liner install, invoke the CLI directly:
+## Formal verification and quality gates
 
-```bash
-prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL"
-prism doctor
-prism dev
-```
+| Gate | Command or workflow | Coverage |
+| --- | --- | --- |
+| Lean 4 proofs | `bun run verify:lean` | 746 theorems over 207 kernels with zero `sorry` or `axiom`; the compiled `prism-kernels` binary drives TypeScript differential parity vectors. |
+| TLA+ models | `bun run verify:tla` | 20 specs and 84 configurations (31 must-pass fixed models and 53 must-fail negative controls) on Everystate with zero Java, no JDK, and no mutable jar download. |
+| Mutation smoke | `bun run test:mutation` | 20 curated mutants across accounting, risk, cooldown, sizing, settlement, TA, and proposal safety; every mutant must be killed (weekly and on-demand CI). |
+| Import boundaries | `bun run check:boundaries` | Layering rules and Tarjan SCC cycle detection across `engine/`, `cli/`, and `ops/`: 0 cycles and 0 allowlisted SCCs. |
+| File-size ratchet | `bun run check:file-size` | Production modules capped at 2,000 lines with a shrink-only allowlist; currently 0 allowlisted files. |
+| Agent contract evals | `bun run test:evals` | Offline docs, CLI, MCP parity, and safety fixtures with zero network access. |
+| Secret scan | [CI Secret Scan workflow](.github/workflows/secret-scan.yml) | Pinned gitleaks 8.30.1 scans the working tree and the introduced commit range, including merge diffs. |
+| Full gate | `bun run verify` | Toolchain, boundaries, file-size, unused exports, lint, format, docs audit, production build, Lean, tests, evals, deterministic Tear models, Rust host tests when cargo is present, and TLA+. |
 
-Common agent commands:
+## Documentation index
 
-| Command                                                          | Purpose                                                           |
-| ---------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `prism setup` / `prism setup --non-interactive --rpc-url=...` | Write `.env` (RPC providers, watchlist, optional API key)       |
-| `prism doctor [--fix]`                                           | Validate environment, providers, local state, and optional cloud account |
-| `prism dev`                                                      | Start the local trading agent (paper by default)                  |
-| `prism backtest --days 7`                                        | Run a historical simulation against synthetic data                |
-| `prism backtest --source replay --days 7 --pools <addr>`         | Replay live on-chain snapshots through the strategy               |
-| `prism register`                                                 | Create an optional cloud account and store its API key           |
-| `prism feedback "..."`                                          | Store structured feedback in Prism Cloud D1                      |
-| `prism issue "..."`                                             | Store an issue in Prism Cloud D1                                  |
-| `prism whoami`                                                   | Show current user / API key info (requires `register`)            |
-| `prism link-telegram`                                            | Issue a `LINK-<16 hex>` code to link `@prism_agent_bot` (optional)  |
-| `prism update`                                                   | Self-update from GitHub Releases (with smoke tests + rollback)    |
-| `prism wallet {generate,import,show}`                            | Non-custodial local keypair (required for live trading)           |
+| Document | Contents |
+| --- | --- |
+| [docs/install.md](docs/install.md) | Installer, prerequisites, setup paths, and optional cloud or Telegram layers. |
+| [docs/cli.md](docs/cli.md) | CLI command reference, options, and core environment summary. |
+| [docs/environment.md](docs/environment.md) | Environment variables, defaults, and configuration layers; canonical source is `engine/config-service.ts`. |
+| [docs/strategy-reference.md](docs/strategy-reference.md) | Pointer to the normative strategy and decision-loop details in `AGENTS.md` and `docs/environment.md`. |
+| [docs/agent-harness.md](docs/agent-harness.md) | Harness integration surfaces, proposal queue safety order, and operator workflows. |
+| [docs/state-machines.md](docs/state-machines.md) | Engine state machines, invariants, reachable transitions, fixes, and open findings. |
+| [docs/versioning.md](docs/versioning.md) | Changesets policy, version PR flow, tags, releases, and canary builds. |
+| [AGENTS.md](AGENTS.md) | Repository conventions, decision loop, architecture, testing, and config truth for contributors and agent harnesses. |
 
-For the bundle-install paths (one-liner and pinned release), do NOT manually edit `.env` or bypass the `prism` wrapper — always invoke `prism` so the install root and config directories are resolved consistently. If you are developing on Prism from source, use `bun run dev` directly instead; the source workflow does not create `~/.local/bin/prism` or run `install.sh`. See [docs/agent-harness.md](docs/agent-harness.md) for the full agent guide and common anti-patterns.
+Additional references: [llms.txt](llms.txt) for the machine-readable index, [skills/prism/SKILL.md](skills/prism/SKILL.md) for the agent operating contract, [native/rust/README.md](native/rust/README.md) for the Rust shadow host, and [docs/migration-2gb-host.md](docs/migration-2gb-host.md) for the 2 GB host runbook.
 
-To run the historical simulation:
+## Security and risk disclaimer
 
-```bash
-bun run backtest                              # synthetic, 7 days
-bun run backtest --days 30 --pools <addr>    # custom range
-```
+Prism is open-source software provided under the MIT License, without warranty. Live trading on Solana is experimental and can lose funds through smart-contract bugs, oracle and pricing errors, slippage, MEV, RPC outages, token freeze or transfer-fee behavior, and network congestion. Paper trading is the default; live execution requires an explicit wallet key and `PAPER_TRADING=false`. Run `prism doctor`, start in paper mode, review the risk gates and position caps, and test with small size before committing real capital. This is not financial advice.
 
-### Replay backtest from live snapshots
-
-Set `ENABLE_SNAPSHOT_CAPTURE=true` while the agent runs in paper mode. Every cycle dumps the full pool state + bin array into `pool_snapshots` in SQLite. Later, replay that real on-chain data through the strategy:
-
-```bash
-bun run backtest --source replay --db ./prism.db --days 7 --pools <addr>
-```
-
-## Configuration
-
-Key `.env` variables:
-
-| Variable                  | Default      | Description                              |
-| ------------------------- | ------------ | ---------------------------------------- |
-| `WATCHLIST_POOLS`         | --           | Comma-separated pool addresses           |
-| `ENABLE_POOL_DISCOVERY`   | `false`      | Opt-in automatic discovery; live mode should use approved watchlist pools |
-| `DISCOVERY_MIN_TVL_USD`    | `1000000`    | Minimum TVL for automatic discovery     |
-| `PAPER_TRADING`           | `true`       | Disable to execute on-chain              |
-| `MIN_POOL_TVL_USD`        | `50000`      | Skip pools below this TVL                |
-| `VOLUME_AUTH_THRESHOLD`   | `0.70`       | Skip pools below this authenticity score |
-| `SCAN_INTERVAL_MS`        | `600000`     | Scan frequency (default 10 min)          |
-| `CONFIDENCE_THRESHOLD`    | `0.65`       | Minimum agent confidence to act          |
-| `TRAILING_STOP_PCT`       | `0.10`       | Drawdown from peak that triggers EXIT    |
-| `SQLITE_DB_PATH`          | data dir     | SQLite database file path (default resolves under the Prism data dir; `prism doctor` shows it) |
-| `ENABLE_SNAPSHOT_CAPTURE` | `false`      | Dump pool snapshots to DB (paper only)   |
-| `MAX_POSITIONS_PER_POOL`  | `2`          | Concurrent positions per pool (Wave 10)  |
-| `ENTRY_STRATEGY_TYPE`     | `spot`       | Deposit shape: spot\|curve\|bidask\|auto |
-| `VOLATILITY_ADAPTIVE_RANGES` | `true`    | Scale range width by realized volatility (set false for static widths) |
-| `FARM_REWARDS_ENABLED`    | `true`       | Claim LM farm rewards periodically       |
-| `FEE_DESTINATION`         | `compound`   | Fee routing: compound\|accumulate-quote\|accumulate-sol |
-| `ALERTS_ENABLED`          | `true`       | Proactive Telegram alert delivery        |
-| `COPY_SIGNALS_ENABLED`    | `false`      | Opt-in copy-trading signal boost         |
-| `STABLECOIN_MINTS`        | `USDC/USDT/PYUSD` | Trusted stablecoin mints exempt from freeze screening + depeg detection (allowlist); empty disables |
-| `FREEZE_SMART_SCREENING`  | `false`      | Pass untrusted freeze-enabled pools on instead of rejecting |
-| `IL_PROTECTION_ENABLED`   | `true`       | IL gates: entry fee/IL floor + IL-dominance EXIT |
-| `MIN_FEE_IL_RATIO`        | `1.2`        | Min fee/IL to hold; ENTER floor when IL protection is on |
-| `IL_DOMINANCE_EXIT_FACTOR` | `2`         | IL (USD) over fees × this triggers EXIT when out of range |
-| `IL_DOMINANCE_MIN_USD`    | `5`          | Minimum IL (USD) before the IL-dominance EXIT |
-| `JUPITER_TOKEN_RISK_ENABLED` | `true`    | Jupiter/Data-API token-risk overlay (freeze + ENTER gate) |
-| `JUPITER_TOKEN_RISK_CACHE_TTL_MIN` | `30` | Minutes a token-risk signal is cached (min 1) |
-
-Live entries that fail because the wallet lacks a pool token are backed off
-exponentially for that pool, starting at 30 minutes and capped at 6 hours.
-RPC requests are paced, wallet balances are cached briefly within the adapter,
-and scan logs report decided, executed, and failed pools separately.
-`failed` counts processing or execution failures; risk and backoff gates are
-rejected decisions recorded in the audit trail, not execution failures.
-
-## Agent harness control (CLI + MCP)
-
-Prism never connects back to a harness. The external harness owns its loop, context compaction, and scheduling; it drives Prism one-way through the `prism` CLI and the in-tree MCP server. Harness writes are inert rows in the SQLite `proposals` queue until a human approves them and the daemon re-validates them next cycle — no proposal can bypass the deterministic gates or `risk.evaluate`. Full journeys: [docs/agent-harness.md](docs/agent-harness.md); machine-readable index: [`llms.txt`](llms.txt); skill: `skills/prism/SKILL.md`.
-
-- **Propose (canonical write path):** `prism propose` (JSON via `--file` or stdin, `--dry-run` to validate only, `--id` for idempotent retries), `prism proposals` to list the queue, `prism approve <id>` / `prism reject <id>` as the human boundary. Always a JSON envelope on stdout; exit 0 = ok, 1 = failure with a `code` field.
-- **Incident close:** `prism close <positionId>` exits directly on-chain, bypassing the queue. Deterministic `EXIT`s in the scan loop never require approval either.
-- **MCP:** `prism mcp` serves stdio tools `prism_status`, `prism_positions`, `prism_decisions`, `prism_policy` (read-only), `prism_propose` (write, idempotent), and `prism_pending_proposals`. There is deliberately **no approve tool** — approval is CLI-only, so a loop cannot self-approve. No wallet key is needed.
-- **HTTP (read-only):** `AGENT_HTTP_PORT` (default `0` = disabled) serves GET-only `/health`, `/status`, `/positions`, `/decisions`, `/config`, `/agent-policy` on loopback. POST propose/approve no longer exist.
-
-Proposal modes (`AGENT_PROPOSAL_MODE`, default `autonomous`): `autonomous` stores proposals but never applies them (the deterministic chain runs alone); `supervised` applies only human-approved, non-stale proposals — `ENTER`/`REBALANCE` need approval, deterministic `EXIT` stays free. On apply the daemon re-runs structural/confidence/sizing/range/targeting validation plus the hard fee/IL and drift floors, then the unchanged risk gates.
-
-| Variable | Default | Description |
-| -------- | ------- | ----------- |
-| `AGENT_HTTP_PORT` | `0` | Read-only HTTP status API port (`0` disables) |
-| `AGENT_PROPOSAL_MODE` | `autonomous` | `autonomous` (never applied) or `supervised` (approved-only) |
-| `AGENT_PROPOSAL_MAX_QUEUE_SIZE` | `50` | Max queued proposals retained |
-| `AGENT_PROPOSAL_STALE_MS` | `1800000` | Proposal validity window (30 min) |
-| `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT` | `0.4` | Max proposal size as portfolio fraction |
-| `AGENT_PROPOSAL_MIN_CONFIDENCE` | `0.65` | Minimum proposal confidence |
-| `AGENT_INSTANCE_ID` | `primary` | Autonomous-mode instance id |
-
-## Messaging summary
-
-When your harness owns messaging channels (Telegram, WhatsApp, Discord, Slack, etc.), it can call:
-
-```bash
-prism status --message
-```
-
-This returns a short markdown summary with emojis and bullets, formatted for chat apps. Prism never sends messages directly; the harness forwards summaries and alerts to the user's preferred channel.
-
-## Risk gates
-
-Decisions pass through checks in order before any on-chain action:
-
-1. EXIT -> always approved (capital protection beats the confidence gate)
-2. Confidence below `CONFIDENCE_THRESHOLD` -> reject
-3. Max concurrent positions reached -> reject ENTER
-   - Multiple positions per pool are allowed; `MAX_POSITIONS_PER_POOL` and
-     `MAX_PER_POOL_ALLOCATION_PCT` cap same-pool exposure and aggregate allocation.
-4. Portfolio drawdown > 10% -> pause new entries
-5. Stop-loss triggered (`STOP_LOSS_PCT` exceeded) -> reject HOLD/REBALANCE
-6. Position size > `MAX_PER_POOL_ALLOCATION_PCT` (default 40%) of portfolio -> cap and allow
-7. Rebalance range > `MAX_REBALANCE_RANGE_BINS` -> reject REBALANCE
-
-HOLD executes nothing, so it skips risk evaluation entirely. Deterministic EXIT conditions only fire for pools with a tracked position.
-
-### Entry and IL-protection gates (run inside the decision loop)
-
-- **Entry fee/IL floor** (`IL_PROTECTION_ENABLED` + `MIN_FEE_IL_RATIO`): when IL protection is on, ENTER is rejected when the pool's fee/IL ratio is below the minimum — entry fees must beat estimated IL. The ratio is never unknown, so this fails closed on 0.
-- **Token-risk gate** (`JUPITER_TOKEN_RISK_ENABLED`): ENTER is rejected when either leg carries a Jupiter hard-risk signal (aggregated suspicious-audit flag, or a low organic score). Advisory and fail-open — unknown signals never block. Freeze-screening works the same way: freeze-authority tokens on `STABLECOIN_MINTS` are exempt, and other freeze tokens pass when Data-API- or Jupiter-verified instead of being rejected by design.
-- **IL-dominance EXIT**: while a position is out of range, if its impermanent loss (USD) exceeds cumulative claimed fees × `IL_DOMINANCE_EXIT_FACTOR` and `IL_DOMINANCE_MIN_USD`, the position exits immediately.
-
-### Rebalance-specific gates (run inside the decision loop, not at execution)
-
-- **Gas-aware** (`GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD`): skip REBALANCE when the on-chain gas cost would not be repaid by N days of position fees (default 3 days)
-- **Volatility-adjusted sizing** (`VOLATILITY_EXIT_STDDEV`): if recent active-bin stddev exceeds the threshold AND drift > 60%, EXIT to wallet instead of REBALANCE
-- **OOR recovery prediction** (`OOR_RECOVERY_HOLD_THRESHOLD`): if mean-reversion probability > threshold, HOLD and wait for the price to come back; below `OOR_RECOVERY_FORCE_REBALANCE_THRESHOLD`, REBALANCE regardless
-- **Multi-pool allocation** (`MAX_PER_POOL_ALLOCATION_PCT`): ENTER is capped so a single pool cannot exceed this percentage of the portfolio.
-- **Open-positions concurrency** (`MAX_OPEN_POSITIONS`): ENTER is rejected when this many positions are already open.
-- **Same-pool exposure** (`MAX_POSITIONS_PER_POOL` and `MAX_PER_POOL_ALLOCATION_PCT`): multiple positions in one pool are allowed up to the configured count and aggregate allocation cap.
-
-### Live-trading gate
-
-- **Paper-trading validation** (`PAPER_VALIDATION_MIN_DAYS` × `PAPER_VALIDATION_ENFORCE`): when `enforce=true`, live ENTER is blocked until the engine has accumulated N days of paper trading. Day count persists in the metadata table across restarts.
-
-## Stack
-
-- **Runtime**: Bun >= 1.5.0
-- **Strategy**: Rule-based engine with DLMM probes
-- **Memory**: SQLite + sqlite-vec, 30-day recency decay
-- **On-chain**: `@meteora-ag/dlmm` SDK, Helius RPC
-- **Config**: Effect-TS Config module with `orElseSucceed` fallbacks; every value has a sensible default and test mode auto-injects dummy API keys
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full component map and agent loop.
+Never commit `.env`, wallet private keys, API keys, or credential-bearing RPC URLs. Secrets belong only in `.env` with mode `0600` or in the process environment for services; `config.toml` and the database sidecar are for non-secret settings. Release bundles verify SHA-256 checksums, and the Secret Scan workflow runs gitleaks on every pull request and push to `main`.

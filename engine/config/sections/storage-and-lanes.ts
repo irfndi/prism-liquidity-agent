@@ -46,6 +46,21 @@ export function loadStorageAndLanesSection(
     );
     const forceUpdateEnabled = yield* validatedBoolean("FORCE_UPDATE_ENABLED", false);
     const forceUpdateAfterDays = yield* validatedNumber("FORCE_UPDATE_AFTER_DAYS", 1, 14);
+    const versionPolicyEnabled = yield* validatedBoolean("VERSION_POLICY_ENABLED", true);
+    const versionPolicyUrl = yield* Config.String("VERSION_POLICY_URL").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const versionPolicyCacheMaxAgeMs = yield* validatedNumber(
+      "VERSION_POLICY_CACHE_MAX_AGE_MS",
+      60_000,
+      259_200_000,
+      2_592_000_000,
+    );
+    const versionPolicyOverride = yield* validatedBoolean("VERSION_POLICY_OVERRIDE", false);
+    const versionPolicyRequireSignature = yield* validatedBoolean(
+      "VERSION_POLICY_REQUIRE_SIGNATURE",
+      true,
+    );
 
     const githubToken = yield* Config.String("GITHUB_TOKEN").pipe(Effect.orElseSucceed(() => ""));
     const feedbackOptOut = yield* validatedBoolean("PRISM_FEEDBACK_OPT_OUT", false);
@@ -254,6 +269,11 @@ export function loadStorageAndLanesSection(
         updateGithubRepo,
         forceUpdateEnabled,
         forceUpdateAfterDays,
+        versionPolicyEnabled,
+        versionPolicyUrl,
+        versionPolicyCacheMaxAgeMs,
+        versionPolicyOverride,
+        versionPolicyRequireSignature,
         githubToken,
         feedbackOptOut,
         paperModeExitLive,

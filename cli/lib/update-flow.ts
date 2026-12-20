@@ -1,7 +1,7 @@
 /** Update check flow: channel selection, announcements, JSON output, restart notice. */
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import {
   compareVersions,
   isValidVersion,
@@ -9,6 +9,21 @@ import {
   type ReleaseInfo,
 } from "../../engine/update-utils.js";
 import { getPrismConfigDir } from "../../engine/paths.js";
+import { ConfigLive, ConfigService } from "../../engine/config-service.js";
+import { DbLive } from "../../engine/db-service.js";
+import { DbService } from "../../engine/services.js";
+import {
+  VERSION_POLICY_PUBKEY_PEM,
+  resolveStoredVersionPolicy,
+  versionPolicyBlocksAction,
+  versionPolicyForceHalt,
+  type VersionPolicyDocument,
+  type VersionPolicyEvaluation,
+  type VersionPolicyForceHaltRecord,
+} from "../../engine/version-policy.js";
+import { refreshVersionPolicyCache } from "../../engine/update-check.js";
+import { getCurrentVersion } from "../../engine/version.js";
+import { resolveCliDbPath } from "../runtime.js";
 import { activeDaemonLock, findRunningEngineProcess } from "../lockfile.js";
 import { logger, UpdateAbort, type UpdateOptions } from "./update-common.js";
 
@@ -189,6 +204,139 @@ export interface UpdateErrorInfo {
   readonly message: string;
   readonly abort: boolean;
   readonly exitCode: number;
+}
+
+interface VersionPolicyPreview {
+  readonly currentVersion: string;
+  readonly status: VersionPolicyEvaluation["status"];
+  readonly blocksEnter: boolean;
+  readonly enterAllowed: boolean;
+  readonly reason: string | null;
+  readonly graceEndsAtMs: number | null;
+  readonly graceEndsAt: string | null;
+  readonly minSupported: string | null;
+  readonly recommended: string | null;
+  readonly policy: VersionPolicyDocument | null;
+  readonly versionPolicyEnabled: boolean;
+  readonly versionPolicyOverride: boolean;
+  readonly signingKeyEmbedded: boolean;
+  readonly forceHalt: VersionPolicyForceHaltRecord | null;
+}
+
+/** Load the effective version policy, refreshing the verified remote cache when enabled. */
+async function loadVersionPolicyPreview(): Promise<VersionPolicyPreview> {
+  const program = Effect.gen(function* () {
+    const db = yield* DbService;
+    const config = yield* ConfigService;
+    const nowMs = Date.now();
+    const enabled = config.versionPolicyEnabled !== false;
+    const override = config.versionPolicyOverride === true;
+    const evaluation =
+      enabled && !override
+        ? yield* refreshVersionPolicyCache(config, db, { nowMs })
+        : yield* resolveStoredVersionPolicy(config, db, nowMs);
+    const forceHalt = yield* versionPolicyForceHalt(db);
+    return {
+      currentVersion: getCurrentVersion(),
+      status: evaluation.status,
+      blocksEnter: evaluation.blocksEnter,
+      enterAllowed: !versionPolicyBlocksAction("ENTER", evaluation),
+      reason: evaluation.reason,
+      graceEndsAtMs: evaluation.graceEndsAtMs,
+      graceEndsAt:
+        evaluation.graceEndsAtMs === null ? null : new Date(evaluation.graceEndsAtMs).toISOString(),
+      minSupported: evaluation.policy?.minSupported ?? null,
+      recommended: evaluation.policy?.recommended ?? null,
+      policy: evaluation.policy,
+      versionPolicyEnabled: enabled,
+      versionPolicyOverride: override,
+      signingKeyEmbedded: VERSION_POLICY_PUBKEY_PEM.trim() !== "",
+      forceHalt,
+    } satisfies VersionPolicyPreview;
+  });
+  return Effect.runPromise(
+    Effect.provide(program, Layer.merge(DbLive(resolveCliDbPath()), ConfigLive)),
+  );
+}
+
+function versionPolicyPreviewPolicyLines(preview: VersionPolicyPreview): string[] {
+  const lines: string[] = [];
+  if (preview.minSupported !== null) {
+    const recommended = preview.recommended !== null ? ` (recommended ${preview.recommended})` : "";
+    lines.push(`Minimum supported: ${preview.minSupported}${recommended}`);
+  }
+  if (preview.graceEndsAt !== null) lines.push(`Grace ends: ${preview.graceEndsAt}`);
+  if (preview.reason !== null) lines.push(`Reason: ${preview.reason}`);
+  if (preview.policy?.notesUrl !== undefined) lines.push(`Notes: ${preview.policy.notesUrl}`);
+  return lines;
+}
+
+function versionPolicyPreviewConfigLines(preview: VersionPolicyPreview): string[] {
+  const lines: string[] = [];
+  if (preview.versionPolicyOverride) lines.push("Override: VERSION_POLICY_OVERRIDE=true");
+  if (!preview.versionPolicyEnabled) lines.push("Version policy disabled");
+  if (!preview.signingKeyEmbedded) {
+    lines.push(
+      "Signing key: not embedded (unverified policies fail open unless signature is not required)",
+    );
+  }
+  if (preview.forceHalt !== null) {
+    lines.push(
+      `Persisted halt: ${preview.forceHalt.source} → ${preview.forceHalt.requiredVersion} (${preview.forceHalt.reason})`,
+    );
+  }
+  return lines;
+}
+
+/** `prism update --check-policy [--json]`: preview current vs active/fetched policy. */
+async function reportVersionPolicyCheck(asJson: boolean): Promise<void> {
+  const preview = await loadVersionPolicyPreview();
+  if (asJson) {
+    console.log(
+      JSON.stringify({
+        currentVersion: preview.currentVersion,
+        policyStatus: preview.status,
+        blocksEnter: preview.blocksEnter,
+        enterAllowed: preview.enterAllowed,
+        reason: preview.reason,
+        graceEndsAtMs: preview.graceEndsAtMs,
+        graceEndsAt: preview.graceEndsAt,
+        minSupported: preview.minSupported,
+        recommended: preview.recommended,
+        policy: preview.policy,
+        versionPolicyEnabled: preview.versionPolicyEnabled,
+        versionPolicyOverride: preview.versionPolicyOverride,
+        signingKeyEmbedded: preview.signingKeyEmbedded,
+        forceHalt: preview.forceHalt,
+      }),
+    );
+    return;
+  }
+  const enterState = preview.enterAllowed
+    ? "ENTER allowed"
+    : "ENTER halted (enter-only; EXIT/settlement/claim/reconcile stay allowed)";
+  console.log(
+    [
+      `Current version: ${preview.currentVersion}`,
+      `Version policy: ${preview.status} — ${enterState}`,
+      ...versionPolicyPreviewPolicyLines(preview),
+      ...versionPolicyPreviewConfigLines(preview),
+    ].join("\n"),
+  );
+}
+
+/** Run the `--check-policy` preview, mapping failures onto the update JSON error path. */
+export async function runCheckPolicyCommand(asJson: boolean, current: string): Promise<void> {
+  try {
+    await reportVersionPolicyCheck(asJson);
+  } catch (err) {
+    const info: UpdateErrorInfo = {
+      message: err instanceof Error ? err.message : String(err),
+      abort: false,
+      exitCode: 1,
+    };
+    process.exitCode = reportUpdateError(info, asJson, current);
+  }
 }
 
 export function reportUpdateError(info: UpdateErrorInfo, asJson: boolean, current: string): number {
