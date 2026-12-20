@@ -11,6 +11,7 @@
 // functions in engine/program.ts cited per vector.
 
 import { describe, it, expect } from "vitest";
+import { generateKeyPairSync } from "node:crypto";
 import {
   clampThreshold,
   nudgeThreshold,
@@ -254,6 +255,20 @@ import {
   assertRfqTransactionUnmodified,
   verifyJupiterV2Transaction,
 } from "../engine/jupiter-v2-verify.js";
+import {
+  COPY_SIGNAL_V2_SCHEMA_VERSION,
+  compileFollowerCopySignalV2,
+  signCopySignalV2,
+  verifyCopySignalV2,
+  type CopySignalV2Payload,
+  type FollowerCopySignalV2Input,
+} from "../engine/copy-signal-v2.js";
+import {
+  buildConfigPack,
+  preparePackInstallToml,
+  type ConfigPackInput,
+} from "../engine/config-pack.js";
+import { parseConfigTomlText } from "../engine/config-toml.js";
 
 const LEAN = isLeanAvailable();
 const describeIf = LEAN ? describe : describe.skip;
@@ -6536,3 +6551,220 @@ describeIf(
     });
   },
 );
+
+describeIf("lean parity marketplace config packs + copy-signal v2 (#500)", () => {
+  const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
+  const NOW = 1_800_000_000_000;
+  const WALLET = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
+  const POOL = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYsLVL9zYtAWWM";
+  const FEED_ID = "sol-runner-feed";
+  const keys = generateKeyPairSync("ed25519");
+  const publicKeyPem = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
+  const ACTIONS = ["ENTER", "HOLD", "REBALANCE", "EXIT"] as const;
+  const ACTION_CODES: Readonly<Record<(typeof ACTIONS)[number], number>> = {
+    ENTER: 1,
+    HOLD: 2,
+    REBALANCE: 3,
+    EXIT: 4,
+  };
+  const actionCode = (action: (typeof ACTIONS)[number] | null): number =>
+    action === null ? 0 : ACTION_CODES[action];
+  const payload = (overrides: Partial<CopySignalV2Payload> = {}): CopySignalV2Payload => ({
+    schemaVersion: COPY_SIGNAL_V2_SCHEMA_VERSION,
+    feedId: FEED_ID,
+    seq: 1,
+    creatorHandle: "@alice",
+    creatorWallet: WALLET,
+    poolAddress: POOL,
+    action: "ENTER",
+    confidence: 0.8,
+    observedAt: NOW - 1_000,
+    expiresAt: NOW + 60_000,
+    ...overrides,
+  });
+  const signed = (overrides: Partial<CopySignalV2Payload> = {}) =>
+    signCopySignalV2(payload(overrides), keys.privateKey);
+
+  it("copy_signal_v2_effective_cap matches compileFollowerCopySignalV2 cap scaling", () => {
+    for (const localCapUsd of [300, 500]) {
+      for (const weight of [0.01, 0.25, 0.5, 1]) {
+        const verdict = verifyCopySignalV2(signed({ weight }), {
+          nowMs: NOW,
+          publicKeyPem,
+        });
+        expect(verdict.ok).toBe(true);
+        const candidate = compileFollowerCopySignalV2(verdict, {
+          localMaxEntrySizeUsd: localCapUsd,
+          localExit: false,
+          nowMs: NOW,
+          publicKeyPem,
+        });
+        expect(candidate.action).toBe("ENTER");
+        const weightBps = Math.round(weight * 10000);
+        const localCapC = Math.round(localCapUsd * 100);
+        const lean = runLeanNat(
+          `K.copy_signal_v2_effective_cap(True{}, ${localCapC}n, ${weightBps}n)`,
+        );
+        expect(Number(lean), `cap=${localCapUsd} weight=${weight}`).toBe(
+          Math.round(candidate.effectiveCapUsd * 100),
+        );
+        expect(Number(lean)).toBeLessThanOrEqual(localCapC);
+      }
+    }
+
+    for (const badWeight of [0, 1.5]) {
+      const candidate = compileFollowerCopySignalV2(
+        { ...signed(), weight: badWeight },
+        {
+          localMaxEntrySizeUsd: 500,
+          localExit: false,
+          nowMs: NOW,
+          publicKeyPem,
+        },
+      );
+      expect(candidate.action).toBeNull();
+      expect(candidate.effectiveCapUsd).toBe(0);
+      const weightBps = Math.round(badWeight * 10000);
+      expect(
+        Number(runLeanNat(`K.copy_signal_v2_effective_cap(True{}, 50000n, ${weightBps}n)`)),
+      ).toBe(0);
+    }
+
+    const unverified = compileFollowerCopySignalV2(
+      { ...signed(), confidence: 0.5 },
+      {
+        localMaxEntrySizeUsd: 500,
+        localExit: false,
+        nowMs: NOW,
+        publicKeyPem,
+      },
+    );
+    expect(unverified.action).toBeNull();
+    expect(unverified.effectiveCapUsd).toBe(0);
+    expect(Number(runLeanNat("K.copy_signal_v2_effective_cap(False{}, 50000n, 5000n)"))).toBe(0);
+  });
+
+  it("copy_signal_v2_follower_action matches compileFollowerCopySignalV2 sovereignty/fail-open", () => {
+    for (const action of ACTIONS) {
+      const verdict = verifyCopySignalV2(signed({ action }), {
+        nowMs: NOW,
+        publicKeyPem,
+      });
+      expect(verdict.ok).toBe(true);
+      for (const localExit of [false, true]) {
+        const candidate = compileFollowerCopySignalV2(verdict, {
+          localMaxEntrySizeUsd: 500,
+          localExit,
+          nowMs: NOW,
+          publicKeyPem,
+        });
+        const lean = runLeanNat(
+          `K.copy_signal_v2_follower_action(${boolLit(localExit)}, True{}, ${ACTION_CODES[action]}n)`,
+        );
+        expect(Number(lean), `localExit=${String(localExit)} action=${action}`).toBe(
+          actionCode(candidate.action),
+        );
+        if (localExit) expect(candidate.action).toBe("EXIT");
+      }
+    }
+
+    const invalidInputs: ReadonlyArray<{ label: string; input: FollowerCopySignalV2Input }> = [
+      {
+        label: "expired",
+        input: {
+          ok: true,
+          envelope: signed({ observedAt: NOW - 120_000, expiresAt: NOW - 1_000 }),
+        },
+      },
+      {
+        label: "replayed",
+        input: { ok: false, code: "replay_or_out_of_order", reason: "replayed" },
+      },
+      {
+        label: "unverified",
+        input: { ...signed(), confidence: 0.99 },
+      },
+    ];
+    for (const { label, input } of invalidInputs) {
+      for (const localExit of [false, true]) {
+        const candidate = compileFollowerCopySignalV2(input, {
+          localMaxEntrySizeUsd: 500,
+          localExit,
+          nowMs: NOW,
+          publicKeyPem,
+        });
+        const lean = runLeanNat(
+          `K.copy_signal_v2_follower_action(${boolLit(localExit)}, False{}, 4n)`,
+        );
+        expect(Number(lean), `${label} localExit=${String(localExit)}`).toBe(
+          actionCode(candidate.action),
+        );
+        expect(candidate.action).toBe(localExit ? "EXIT" : null);
+      }
+    }
+  });
+
+  it("config_pack_install_ok matches pack acceptance and forced PAPER_TRADING", () => {
+    const base: Omit<ConfigPackInput, "profileToml"> = {
+      packId: "sol-runner-conservative",
+      version: "1.0.0",
+      title: "Conservative SOL runner",
+      creatorHandle: "@alice",
+      minEngineVersion: "0.8.0",
+      createdAt: "2026-12-20T00:00:00.000Z",
+    };
+    const profile = "SCAN_INTERVAL_MS = 60000\nMAX_OPEN_POSITIONS = 4\n";
+    const cases = [
+      {
+        label: "clean",
+        forbidden: false,
+        nonpaper: false,
+        paperFalse: false,
+        profileToml: profile,
+      },
+      {
+        label: "forbidden-key",
+        forbidden: true,
+        nonpaper: false,
+        paperFalse: false,
+        profileToml: `${profile}WALLET_PRIVATE_KEY = "secret"\n`,
+      },
+      {
+        label: "nonpaper-token-mode",
+        forbidden: false,
+        nonpaper: true,
+        paperFalse: false,
+        profileToml: `${profile}AUTONOMOUS_TOKEN_MODE = "live"\n`,
+      },
+      {
+        label: "paper-trading-false",
+        forbidden: false,
+        nonpaper: false,
+        paperFalse: true,
+        profileToml: `${profile}PAPER_TRADING = false\n`,
+      },
+    ] as const;
+
+    for (const c of cases) {
+      let accepted = false;
+      let forcedPaper: string | null = null;
+      try {
+        const built = buildConfigPack({ ...base, profileToml: c.profileToml }, keys.privateKey);
+        accepted = true;
+        const installToml = preparePackInstallToml(built);
+        forcedPaper = parseConfigTomlText(installToml).values.get("PAPER_TRADING") ?? null;
+      } catch {
+        accepted = false;
+      }
+      if (accepted) expect(forcedPaper, c.label).toBe("true");
+      if (c.paperFalse) {
+        const rawForced = parseConfigTomlText(preparePackInstallToml(c.profileToml));
+        expect(rawForced.values.get("PAPER_TRADING"), c.label).toBe("true");
+      }
+      const lean = runLeanText(
+        `K.config_pack_install_ok(${boolLit(c.forbidden)}, ${boolLit(c.nonpaper)}, ${boolLit(c.paperFalse)})`,
+      );
+      expect(lean, c.label).toBe(`${accepted}:true`);
+    }
+  });
+});

@@ -3817,3 +3817,127 @@ theorem jupiter_v2_rfq_submit_live_valid_rfq_passes :
       jupiter_v2_rfq_submit_ok 3 true true true digest digest = true := by
   intro digest
   simp [jupiter_v2_rfq_submit_ok, jupiter_v2_rfq_bytes_immutable]
+
+/-! ## Marketplace config packs and copy-signal v2 (#500, Wave 6B-3) -/
+
+/-- A valid bounded weight can only scale the follower's local cap DOWN (never
+above it); invalid signals and out-of-range weights stay within the cap (0). -/
+theorem copy_signal_v2_effective_cap_le_local :
+    ∀ (valid : Bool) (cap weight : Nat),
+      copy_signal_v2_effective_cap valid cap weight ≤ cap := by
+  intro valid cap weight
+  unfold copy_signal_v2_effective_cap
+  by_cases hcond : (valid && decide (0 < weight) && decide (weight ≤ 10000)) = true
+  · rw [ite_eq_left hcond]
+    have hle : weight ≤ 10000 := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+      exact hcond.2
+    have hmul : cap * weight ≤ cap * 10000 := Nat.mul_le_mul_left cap hle
+    have hdiv : cap * weight / 10000 ≤ cap * 10000 / 10000 := Nat.div_le_div_right hmul
+    have hcancel : cap * 10000 / 10000 = cap := by
+      rw [Nat.mul_comm cap 10000]
+      exact Nat.mul_div_cancel_left cap (by decide : 0 < 10000)
+    omega
+  · rw [ite_eq_right hcond]
+    omega
+
+theorem copy_signal_v2_effective_cap_invalid_zero :
+    ∀ (cap weight : Nat), copy_signal_v2_effective_cap false cap weight = 0 := by
+  intro cap weight
+  simp [copy_signal_v2_effective_cap]
+
+theorem copy_signal_v2_effective_cap_zero_weight_zero :
+    ∀ (valid : Bool) (cap : Nat), copy_signal_v2_effective_cap valid cap 0 = 0 := by
+  intro valid cap
+  cases valid <;> simp [copy_signal_v2_effective_cap]
+
+theorem copy_signal_v2_effective_cap_weight_above_max_zero :
+    ∀ (valid : Bool) (cap weight : Nat), 10000 < weight →
+      copy_signal_v2_effective_cap valid cap weight = 0 := by
+  intro valid cap weight hgt
+  have hle : ¬ weight ≤ 10000 := by omega
+  cases valid <;> simp [copy_signal_v2_effective_cap, hle]
+
+theorem copy_signal_v2_effective_cap_at_max_weight_is_cap :
+    ∀ (cap : Nat), copy_signal_v2_effective_cap true cap 10000 = cap := by
+  intro cap
+  simp [copy_signal_v2_effective_cap]
+
+theorem copy_signal_v2_effective_cap_concrete_quarter :
+    copy_signal_v2_effective_cap true 50000 2500 = 12500 := by decide
+
+theorem copy_signal_v2_effective_cap_concrete_sub_unit :
+    copy_signal_v2_effective_cap true 50000 100 = 500 := by decide
+
+theorem copy_signal_v2_effective_cap_concrete_full :
+    copy_signal_v2_effective_cap true 30000 10000 = 30000 := by decide
+
+theorem copy_signal_v2_effective_cap_concrete_out_of_range :
+    copy_signal_v2_effective_cap true 50000 15000 = 0 := by decide
+
+/-- Follower local EXIT is sovereign for every creator action and validity. -/
+theorem copy_signal_v2_local_exit_always_wins :
+    ∀ (valid : Bool) (creator : Nat),
+      copy_signal_v2_follower_action true valid creator = 4 := by
+  intro valid creator
+  rfl
+
+theorem copy_signal_v2_invalid_without_local_exit_fails_open :
+    ∀ (creator : Nat), copy_signal_v2_follower_action false false creator = 0 := by
+  intro creator
+  rfl
+
+theorem copy_signal_v2_invalid_with_local_exit_stays_exit :
+    ∀ (creator : Nat), copy_signal_v2_follower_action true false creator = 4 := by
+  intro creator
+  rfl
+
+/-- A valid creator EXIT maps to follower EXIT (with or without local EXIT). -/
+theorem copy_signal_v2_valid_exit_maps_to_exit :
+    ∀ (localExit : Bool), copy_signal_v2_follower_action localExit true 4 = 4 := by
+  intro localExit
+  cases localExit <;> rfl
+
+theorem copy_signal_v2_valid_hints_pass_through :
+    copy_signal_v2_follower_action false true 1 = 1 ∧
+      copy_signal_v2_follower_action false true 2 = 2 ∧
+      copy_signal_v2_follower_action false true 3 = 3 := by decide
+
+theorem copy_signal_v2_unknown_creator_action_fails_open :
+    copy_signal_v2_follower_action false true 5 = 0 := by decide
+
+/-- Pack install is rejected for a forbidden key, non-paper token mode, or
+PAPER_TRADING=false, and the installed PAPER_TRADING flag is always true. -/
+theorem config_pack_install_rejects_forbidden_key :
+    ∀ (nonpaper paperFalse : Bool),
+      config_pack_install_ok true nonpaper paperFalse = (false, true) := by
+  intro nonpaper paperFalse
+  cases nonpaper <;> cases paperFalse <;> rfl
+
+theorem config_pack_install_rejects_nonpaper_token_mode :
+    ∀ (forbidden paperFalse : Bool),
+      config_pack_install_ok forbidden true paperFalse = (false, true) := by
+  intro forbidden paperFalse
+  cases forbidden <;> cases paperFalse <;> rfl
+
+theorem config_pack_install_rejects_paper_trading_false :
+    ∀ (forbidden nonpaper : Bool),
+      config_pack_install_ok forbidden nonpaper true = (false, true) := by
+  intro forbidden nonpaper
+  cases forbidden <;> cases nonpaper <;> rfl
+
+theorem config_pack_install_accepts_clean_pack :
+    config_pack_install_ok false false false = (true, true) := by decide
+
+theorem config_pack_install_paper_trading_always_true :
+    ∀ (forbidden nonpaper paperFalse : Bool),
+      (config_pack_install_ok forbidden nonpaper paperFalse).2 = true := by
+  intro forbidden nonpaper paperFalse
+  cases forbidden <;> cases nonpaper <;> cases paperFalse <;> rfl
+
+theorem config_pack_install_ok_iff_safe :
+    ∀ (forbidden nonpaper paperFalse : Bool),
+      (config_pack_install_ok forbidden nonpaper paperFalse).1 =
+        !(forbidden || (nonpaper || paperFalse)) := by
+  intro forbidden nonpaper paperFalse
+  cases forbidden <;> cases nonpaper <;> cases paperFalse <;> rfl

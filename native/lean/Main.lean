@@ -1268,6 +1268,24 @@ private def runKernel : String → List String → Option String
       return toString
         (jupiter_v2_rfq_submit_ok mode requiresImmutability signed verified originalDigest
           candidateDigest)
+  -- Marketplace config packs and copy-signal v2 (#500).
+  | "copy_signal_v2_effective_cap", [a, b, c] => do
+      let validSignal ← parseBool a
+      let localCap ← parseNat b
+      let weightBps ← parseNat c
+      return toString (copy_signal_v2_effective_cap validSignal localCap weightBps)
+  | "copy_signal_v2_follower_action", [a, b, c] => do
+      let localExit ← parseBool a
+      let validSignal ← parseBool b
+      let creatorAction ← parseNat c
+      return toString (copy_signal_v2_follower_action localExit validSignal creatorAction)
+  | "config_pack_install_ok", [a, b, c] => do
+      let forbiddenKey ← parseBool a
+      let nonPaperTokenMode ← parseBool b
+      let paperTradingFalse ← parseBool c
+      let result :=
+        config_pack_install_ok forbiddenKey nonPaperTokenMode paperTradingFalse
+      return toString result.1 ++ ":" ++ toString result.2
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do
