@@ -35,8 +35,15 @@ const DAY_MS = 86_400_000;
 const OPEN_POSITIONS_KEY = "tx_history_open_positions";
 const UNRESOLVED_ATTEMPTS_PREFIX = "tx_history_unresolved_attempts:";
 const PRUNED_ATTEMPTS_PREFIX = "tx_history_pruned_attempts:";
+const UNDECODABLE_ATTEMPTS_PREFIX = "tx_history_undecodable_attempts:";
+/** Quarantine record key: value is the bounded deterministic decode reason. */
+const UNDECODABLE_PREFIX = "tx_history_undecodable:";
 /** Consecutive clean sweeps an all-endpoints-null tx is retried before terminal pruned. */
 const PRUNED_TX_MAX_ATTEMPTS = 3;
+/** Sweeps a deterministically undecodable tx is retried before quarantine-skip. */
+const UNDECODABLE_TX_MAX_ATTEMPTS = 3;
+/** Cap on the persisted quarantine reason so a poisoned signature stays a small audit record. */
+const UNDECODABLE_REASON_MAX_CHARS = 300;
 
 function emptyResult(status: TxHistorySweepStatus, reason?: string): TxHistorySweepResult {
   const result: MutableSweepResult = {
@@ -48,6 +55,7 @@ function emptyResult(status: TxHistorySweepStatus, reason?: string): TxHistorySw
     skippedPolicy: 0,
     skippedTombstone: 0,
     skippedPruned: 0,
+    skippedUndecodable: 0,
     skippedUnresolved: 0,
     unresolved: 0,
     closeOnly: 0,
@@ -68,6 +76,7 @@ interface MutableSweepResult {
   skippedPolicy: number;
   skippedTombstone: number;
   skippedPruned: number;
+  skippedUndecodable: number;
   skippedUnresolved: number;
   unresolved: number;
   closeOnly: number;
@@ -142,6 +151,81 @@ async function classifyNullRawTransaction(
 
 function clearPrunedAttempts(db: TxHistoryDb, signature: string): Promise<void> {
   return clearMetadataKey(db, `${PRUNED_ATTEMPTS_PREFIX}${signature}`);
+}
+
+/**
+ * Deterministic per-signature decode/shape failures: errors raised while
+ * parsing ONE transaction's already-received body/meta (envelope schema,
+ * one-sided or malformed pre/post token balances, balance mint/decimals
+ * disagreement). The same signature replays the same bytes/meta on every
+ * endpoint, so retrying forever wedges the watermark. Transport failures
+ * (network throws, HTTP/JSON-RPC statuses, malformed JSON bodies, endpoint
+ * capability/quarantine errors) are endpoint-wide, not per-signature, and
+ * deliberately do NOT match — they stay transient failures.
+ */
+const DETERMINISTIC_DECODE_ERROR_PATTERNS: readonly RegExp[] = [
+  /getTransaction returned an error or malformed body/,
+  /only one of pre\/postTokenBalances/,
+  /malformed meta/,
+  /tx-history (?:pre|post)TokenBalances entry/,
+  /tx-history token balance/,
+  /decimals disagree/,
+];
+
+function isDeterministicDecodeError(cause: unknown): boolean {
+  const text = collectErrorTexts(cause).join(" | ");
+  return DETERMINISTIC_DECODE_ERROR_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+function undecodableReason(cause: unknown): string {
+  return collectErrorTexts(cause).join(" | ").slice(0, UNDECODABLE_REASON_MAX_CHARS);
+}
+
+/** "0" is the clearMetadataKey fallback when the db has no delete — treat as absent. */
+async function readUndecodableQuarantine(
+  db: TxHistoryDb,
+  signature: string,
+): Promise<string | null> {
+  const raw = await db.getMetadata(`${UNDECODABLE_PREFIX}${signature}`);
+  return raw === null || raw === "" || raw === "0" ? null : raw;
+}
+
+/** A successful read proves the signature decodable: drop attempts + any stale quarantine. */
+async function clearUndecodableState(db: TxHistoryDb, signature: string): Promise<void> {
+  await clearMetadataKey(db, `${UNDECODABLE_ATTEMPTS_PREFIX}${signature}`);
+  await clearMetadataKey(db, `${UNDECODABLE_PREFIX}${signature}`);
+}
+
+/**
+ * Bounded quarantine ledger for one deterministic decode failure: while the
+ * retry budget remains the failure stays transient ("failure", watermark
+ * retained); at the bound the signature is quarantined — the bounded reason
+ * is persisted under `tx_history_undecodable:<signature>` BEFORE the attempt
+ * counter clears, so the skip is auditable and replay never burns the budget
+ * twice. An already-quarantined signature short-circuits on replay.
+ */
+async function recordUndecodableAttempt(
+  db: TxHistoryDb,
+  signature: string,
+  cause: unknown,
+): Promise<"failure" | "quarantined"> {
+  if ((await readUndecodableQuarantine(db, signature)) !== null) return "quarantined";
+  const attemptsKey = `${UNDECODABLE_ATTEMPTS_PREFIX}${signature}`;
+  const rawAttempts = await db.getMetadata(attemptsKey);
+  const parsed = Number(rawAttempts ?? "0");
+  const attempts = (Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0) + 1;
+  if (attempts >= UNDECODABLE_TX_MAX_ATTEMPTS) {
+    const reason = undecodableReason(cause);
+    logger.warn(
+      "tx-history transaction failed deterministic decode on every retry — quarantining signature (audited skip, watermark may pass)",
+      { signature, attempts, reason },
+    );
+    await db.setMetadata(`${UNDECODABLE_PREFIX}${signature}`, reason);
+    await clearMetadataKey(db, attemptsKey);
+    return "quarantined";
+  }
+  await db.setMetadata(attemptsKey, String(attempts));
+  return "failure";
 }
 
 /** Mid-scan endpoint switches tolerated via window restart before giving up. */
@@ -267,14 +351,28 @@ export function isDlmmCandidate(tx: EnhancedTransaction): boolean {
   return text.includes("meteora") || text.includes("dlmm") || text.includes("liquidity");
 }
 
+/**
+ * Enhanced token deltas, or null when token measurement is incomplete
+ * (unattributable transfer or decimals disagreement): null is "unmeasured",
+ * never a partial list relabelled as measured. A native-only reason (missing
+ * fee payer) leaves tokenComplete true and the measured deltas stand.
+ */
 function serializeTokenDeltas(
   tx: EnhancedTransaction,
   wallet: string,
-): readonly SerializedTokenDelta[] {
-  return computeWalletTransactionDelta(tx, wallet).tokenDeltas.map((delta) => ({
-    mint: delta.mint,
-    amountAtomic: delta.amountAtomic.toString(),
-    decimals: delta.decimals,
+): readonly SerializedTokenDelta[] | null {
+  const delta = computeWalletTransactionDelta(tx, wallet);
+  if (!delta.tokenComplete) {
+    logger.warn(
+      "tx-history enhanced token deltas incomplete — recording leg as unmeasured (null)",
+      { signature: tx.signature, reasons: delta.reasons.join(" | ").slice(0, 300) },
+    );
+    return null;
+  }
+  return delta.tokenDeltas.map((d) => ({
+    mint: d.mint,
+    amountAtomic: d.amountAtomic.toString(),
+    decimals: d.decimals,
   }));
 }
 
@@ -288,6 +386,8 @@ interface CandidateFetch {
   readonly failures: number;
   /** Permanently pruned transactions (all endpoints returned result:null). */
   readonly pruned: number;
+  /** Deterministically undecodable transactions quarantined after bounded retries. */
+  readonly undecodable: number;
 }
 
 async function fetchEnhancedCandidates(
@@ -302,13 +402,20 @@ async function fetchEnhancedCandidates(
   if (enhanced.length !== new Set(signatures).size)
     throw new Error("Helius enhanced fetch returned fewer transactions than requested");
   const candidates: { signature: string; timestampMs: number }[] = [];
-  const deltasBySignature = new Map<string, readonly SerializedTokenDelta[]>();
+  const deltasBySignature = new Map<string, readonly SerializedTokenDelta[] | null>();
   for (const tx of enhanced) {
     if (!isDlmmCandidate(tx)) continue;
     candidates.push({ signature: tx.signature, timestampMs: tx.timestampMs });
     deltasBySignature.set(tx.signature, serializeTokenDeltas(tx, wallet));
   }
-  return { candidates, deltasBySignature, rawBySignature: new Map(), failures: 0, pruned: 0 };
+  return {
+    candidates,
+    deltasBySignature,
+    rawBySignature: new Map(),
+    failures: 0,
+    pruned: 0,
+    undecodable: 0,
+  };
 }
 
 /**
@@ -319,7 +426,10 @@ async function fetchEnhancedCandidates(
  * timestamp) count as `failures` instead of aborting the scan — the sweep
  * then reports partial and retains the watermark, replaying next time. An
  * all-endpoints-null transaction is permanently pruned (`pruned`), a terminal
- * skip that does not block the watermark.
+ * skip that does not block the watermark. A deterministically undecodable
+ * transaction is retried within a bounded budget and then quarantined
+ * (`undecodable`, audited in metadata) — also a terminal skip, so one poisoned
+ * signature can never wedge newer closes behind it forever.
  */
 async function fetchKeylessCandidates(
   chain: TxHistoryChain,
@@ -332,6 +442,7 @@ async function fetchKeylessCandidates(
   const rawBySignature = new Map<string, RawWalletTransaction>();
   let failures = 0;
   let pruned = 0;
+  let undecodable = 0;
   for (const ref of refs) {
     const classified = await classifyKeylessRef(chain, ref, wallet, db);
     if (classified === "failure") {
@@ -342,6 +453,10 @@ async function fetchKeylessCandidates(
       pruned += 1;
       continue;
     }
+    if (classified === "quarantined") {
+      undecodable += 1;
+      continue;
+    }
     if (classified === "skip") continue;
     candidates.push({
       signature: ref.signature,
@@ -350,7 +465,7 @@ async function fetchKeylessCandidates(
     deltasBySignature.set(ref.signature, classified.raw.tokenDeltas ?? null);
     rawBySignature.set(ref.signature, classified.raw);
   }
-  return { candidates, deltasBySignature, rawBySignature, failures, pruned };
+  return { candidates, deltasBySignature, rawBySignature, failures, pruned, undecodable };
 }
 
 interface KeylessCandidateRef {
@@ -361,25 +476,31 @@ interface KeylessCandidateRef {
 /**
  * Classify one signature for the keyless scan: "failure" = transient
  * fetch/decode error, a DLMM candidate with no block time on either source
- * (counts as a failure — never invent an event time), or an all-endpoints-null
- * transaction still inside its bounded retry budget; "pruned" = every
- * endpoint returned result:null and the bounded retry budget is exhausted
- * (permanently unreadable, terminal skip so it cannot wedge the watermark);
- * "skip" = read fine but not a candidate (non-DLMM or a known on-chain
- * failure, which executed nothing); otherwise the timed candidate raw
- * transaction.
+ * (counts as a failure — never invent an event time), an all-endpoints-null
+ * transaction still inside its bounded retry budget, or a deterministic
+ * decode failure still inside its bounded quarantine budget; "pruned" =
+ * every endpoint returned result:null and the bounded retry budget is
+ * exhausted (permanently unreadable, terminal skip so it cannot wedge the
+ * watermark); "quarantined" = a deterministic per-signature decode/shape
+ * failure whose bounded budget is exhausted (audited in metadata, terminal
+ * skip — the same bytes/meta fail on every endpoint, so the watermark must
+ * be allowed past it); "skip" = read fine but not a candidate (non-DLMM or
+ * a known on-chain failure, which executed nothing); otherwise the timed
+ * candidate raw transaction.
  */
 async function classifyKeylessRef(
   chain: TxHistoryChain,
   ref: SignatureRef,
   wallet: string,
   db: TxHistoryDb,
-): Promise<KeylessCandidateRef | "skip" | "pruned" | "failure"> {
+): Promise<KeylessCandidateRef | "skip" | "pruned" | "quarantined" | "failure"> {
   let raw: RawWalletTransaction | null;
   try {
     raw = await chain.fetchRawTransaction(ref.signature, wallet);
-  } catch {
-    return "failure";
+  } catch (err) {
+    return isDeterministicDecodeError(err)
+      ? recordUndecodableAttempt(db, ref.signature, err)
+      : "failure";
   }
   if (raw === null) {
     return (await classifyNullRawTransaction(db, ref.signature)) === "pruned"
@@ -387,6 +508,7 @@ async function classifyKeylessRef(
       : "failure";
   }
   await clearPrunedAttempts(db, ref.signature);
+  await clearUndecodableState(db, ref.signature);
   if (raw.failed === true) return "skip";
   if (!rawTransactionHasDlmmInstruction(raw)) return "skip";
   const blockTimeSec = raw.blockTimeSec ?? ref.blockTimeSec;
@@ -454,6 +576,35 @@ function eventsForRawTransaction(
   return events;
 }
 
+type CandidateRawFetch = RawWalletTransaction | "failure" | "pruned" | "quarantined";
+
+/**
+ * First raw fetch for an enhanced candidate: a throw is a per-signature read
+ * failure (deferred writes, watermark retained), not a sweep abort — and a
+ * deterministic decode failure feeds the same bounded quarantine ledger as
+ * the keyless scan. An all-endpoints-null result retries within the bounded
+ * pruned budget before becoming a terminal skip.
+ */
+async function fetchCandidateRaw(
+  chain: TxHistoryChain,
+  signature: string,
+  wallet: string,
+  db: TxHistoryDb,
+): Promise<CandidateRawFetch> {
+  let raw: RawWalletTransaction | null;
+  try {
+    raw = await chain.fetchRawTransaction(signature, wallet);
+  } catch (err) {
+    if (!isDeterministicDecodeError(err)) return "failure";
+    return recordUndecodableAttempt(db, signature, err);
+  }
+  if (raw === null)
+    return (await classifyNullRawTransaction(db, signature)) === "pruned" ? "pruned" : "failure";
+  await clearPrunedAttempts(db, signature);
+  await clearUndecodableState(db, signature);
+  return raw;
+}
+
 async function buildEvents(
   chain: TxHistoryChain,
   candidates: CandidateFetch["candidates"],
@@ -465,31 +616,34 @@ async function buildEvents(
   readonly events: readonly TxHistoryEvent[];
   readonly failures: number;
   readonly pruned: number;
+  readonly undecodable: number;
 }> {
   const events: TxHistoryEvent[] = [];
   let failures = 0;
   let pruned = 0;
+  let undecodable = 0;
   for (const candidate of candidates) {
     // Keyless detection already fetched this raw transaction — reuse it
     // instead of spending a second `getTransaction` per candidate.
-    let raw: RawWalletTransaction | null;
+    let raw: RawWalletTransaction;
     const prefetched = rawBySignature.get(candidate.signature);
     if (prefetched !== undefined) {
       raw = prefetched;
     } else {
-      raw = await chain.fetchRawTransaction(candidate.signature, wallet);
-      if (raw === null) {
-        // All standard-RPC legs returned result:null. Retry within a small
-        // bounded budget before treating the transaction as permanently
-        // pruned — transient shared-RPC lag must not drop a fresh close.
-        if ((await classifyNullRawTransaction(db, candidate.signature)) === "pruned") {
-          pruned += 1;
-        } else {
-          failures += 1;
-        }
+      const fetched = await fetchCandidateRaw(chain, candidate.signature, wallet, db);
+      if (fetched === "failure") {
+        failures += 1;
         continue;
       }
-      await clearPrunedAttempts(db, candidate.signature);
+      if (fetched === "pruned") {
+        pruned += 1;
+        continue;
+      }
+      if (fetched === "quarantined") {
+        undecodable += 1;
+        continue;
+      }
+      raw = fetched;
     }
     // Failed on-chain: its instructions executed nothing — no lifecycle
     // events, and not an unreadable transaction either (we read it fine).
@@ -502,7 +656,7 @@ async function buildEvents(
       ),
     );
   }
-  return { events, failures, pruned };
+  return { events, failures, pruned, undecodable };
 }
 
 // ─── Sweep: inserting closed-missed rows ─────────────────────────────────────
@@ -881,7 +1035,7 @@ async function resolveSweepCounters(
  * after UNRESOLVED_POOL_MAX_ATTEMPTS clean sweeps the row is terminally
  * skipped (`skippedUnresolved`) instead of wedging the watermark forever.
  * Transient resolvePool failures block completion but never consume that
- * budget. Policy/tombstone/known/pruned skips are terminal classifications and
+ * budget. Policy/tombstone/known/pruned/quarantined-undecodable skips are terminal classifications and
  * do not block.
  */
 function sweepCompletes(
@@ -933,10 +1087,17 @@ async function executeTxHistorySweep(
     // they leave no row, so retrying them next sweep is already safe.
     const readFailures = fetched.failures + built.failures;
     const skippedPruned = fetched.pruned + built.pruned;
+    const skippedUndecodable = fetched.undecodable + built.undecodable;
     if (skippedPruned > 0) {
       logger.warn("tx-history skipped permanently pruned transaction(s) in window", {
         skippedPruned,
       });
+    }
+    if (skippedUndecodable > 0) {
+      logger.warn(
+        "tx-history skipped quarantined undecodable transaction(s) in window (see tx_history_undecodable:* metadata)",
+        { skippedUndecodable },
+      );
     }
     const counters = await resolveSweepCounters(deps, state.closed, readFailures);
     const newestSignature = refs[0]?.signature ?? null;
@@ -958,6 +1119,7 @@ async function executeTxHistorySweep(
       skippedPolicy: counters.policy,
       skippedTombstone: counters.tombstone,
       skippedPruned,
+      skippedUndecodable,
       skippedUnresolved: counters.skippedUnresolved,
       unresolved: counters.unresolved,
       closeOnly: state.closeOnly,

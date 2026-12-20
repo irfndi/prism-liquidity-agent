@@ -164,6 +164,11 @@ export interface TxHistorySweepResult {
   readonly skippedTombstone: number;
   /** Permanently pruned transactions skipped without blocking the watermark. */
   readonly skippedPruned: number;
+  /**
+   * Deterministically undecodable transactions quarantined after bounded
+   * retries (audited in metadata) and skipped without blocking the watermark.
+   */
+  readonly skippedUndecodable: number;
   /** Pools that stayed unresolvable past the bounded retry budget. */
   readonly skippedUnresolved: number;
   readonly unresolved: number;
