@@ -2,9 +2,11 @@
 \* Formal model of the stale-position-read guard:
 \*   engine/stale-position-read.ts  (effectiveStaleExitMs,
 \*     StalePositionReadTracker.recordFailure / recordSuccess / status)
-\*   engine/program.ts              (recordChainReadOutcome, the stale set
-\*     derived each cycle via status(), forced EXIT at confidence 1, and the
-\*     mark-dependent EXIT legs suppressed while stale / adds blocked).
+\*   engine/cycle/live-pool-valuation.ts (recordChainReadOutcome,
+\*     refreshPositionValue valueMarkKnown), live-evaluate-pool.ts (stale set
+\*     derived each cycle via status()), live-exit-evaluation.ts / live-rebalance-
+\*     evaluation.ts / live-entry-gates.ts (mark-dependent EXIT legs suppressed
+\*     while stale, forced EXIT at confidence 1, adds/repositions blocked).
 \*
 \* The 2026-12-14 field incident (CLAUDIA/USDC): the live position-value read
 \* failed cycle after cycle, the decision loop kept the HODL-anchored blind

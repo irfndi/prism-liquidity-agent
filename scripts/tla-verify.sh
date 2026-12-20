@@ -169,6 +169,7 @@ run_must_fail Settlement.tla SettlementChunkBuggy.cfg "buggy settlement chunk dr
 
 run_must_pass PositionsRisk.tla PositionsRiskFixed.cfg "PositionsRiskFixed (per-pool/global caps, aggregate exposure, EXIT precedence, cooldown, no re-entry)"
 run_must_fail PositionsRisk.tla PositionsRiskPoolCapBuggy.cfg "buggy positions per-pool cap" PoolCountWithinCap
+run_must_fail PositionsRisk.tla PositionsRiskTotalCapBuggy.cfg "buggy positions total-open cap" TotalOpenWithinCap
 run_must_fail PositionsRisk.tla PositionsRiskExposureBuggy.cfg "buggy positions exposure cap" PoolExposureWithinCap
 run_must_fail PositionsRisk.tla PositionsRiskExitGateBuggy.cfg "buggy positions EXIT gate" ExitAlwaysAllowed
 run_must_fail PositionsRisk.tla PositionsRiskRebalanceGateBuggy.cfg "buggy positions REBALANCE gate" EnterOnlyGatesNeverBlockRebalance

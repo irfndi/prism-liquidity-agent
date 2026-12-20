@@ -41,6 +41,7 @@ interface ScenarioOptions {
   readonly cycles: number;
   readonly seedSnapshotPrice?: number;
   readonly seedSnapshotFeesUsd?: number;
+  readonly seedCloses?: ReadonlyArray<number>;
 }
 
 function runScenario(options: ScenarioOptions): Promise<MarkProvenanceResult> {
@@ -62,8 +63,26 @@ function runScenario(options: ScenarioOptions): Promise<MarkProvenanceResult> {
   const layer = makeTestLayer({ adapter, configOverrides: options.config });
   const test = Effect.gen(function* () {
     const db = yield* DbService;
-    if (options.seedSnapshotPrice !== undefined) {
-      const now = Date.now();
+    const now = Date.now();
+    if (options.seedCloses !== undefined) {
+      for (const [index, close] of options.seedCloses.entries()) {
+        yield* db.saveSnapshot({
+          poolAddress: options.pool,
+          timestamp: now - (options.seedCloses.length - index) * 30_000,
+          activeBinId: 5000,
+          tvlUsd: 100_000,
+          volume24hUsd: 30_000,
+          fees24hUsd: options.seedSnapshotFeesUsd ?? 4_000,
+          apr: 60,
+          currentPrice: close,
+          binStep: 10,
+          tokenXSymbol: "SOL",
+          tokenYSymbol: "USDC",
+          binArray: makeBinArray(),
+          statsSource: "datapi",
+        });
+      }
+    } else if (options.seedSnapshotPrice !== undefined) {
       yield* db.saveSnapshot({
         poolAddress: options.pool,
         timestamp: now - 60_000,
@@ -375,6 +394,60 @@ describe("launch fee/IL provenance", () => {
     expect(
       fresh.decisions.some(
         (decision) => decision.action === "EXIT" && decision.reasoning.includes("[launch-fee-il]"),
+      ),
+      JSON.stringify(fresh.decisions),
+    ).toBe(true);
+  });
+});
+
+describe("TA profit-lock provenance", () => {
+  // Scaled extended-top closes (%B >= 1, Supertrend down); latest price 141.195
+  // lifts the paper CLMM mark above the $1,000 deposit so profit-lock would
+  // vote if a cached mark were trusted.
+  const TA_PROFIT_LOCK_CLOSES = [
+    100, 98.975, 100.078, 99.28, 97.395, 98.735, 96.822, 96.433, 95.349, 94.886, 96.694, 96.35,
+    95.207, 93.562, 94.122, 96.081, 97.649, 95.713, 94.395, 92.993, 92.578, 91.953, 92.71, 92.486,
+    91.141, 92.873, 90.912, 91.783, 91.874, 91.279, 93.164, 92.01, 92.755, 92.193, 91.203, 92.354,
+    91.701, 91.745, 92.702, 92.702, 94.13,
+  ].map((price) => price * 1.5);
+  const latestPrice = TA_PROFIT_LOCK_CLOSES.at(-1)!;
+
+  it("requires a verified mark for TA profit-lock (cached paper mark stays silent, fresh fires)", async () => {
+    const position = paperPosition({ positionId: "paper-ta-profit-lock-provenance" });
+    const config = baseConfig({
+      paperTrading: true,
+      taGateEnabled: true,
+      taExhaustionEnabled: false,
+      maxPositionLossPct: 0,
+      trailingStopPct: 0.99,
+      launchTimeboxHours: 100,
+    });
+    const cached = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 2,
+      poolStateAt: () => null,
+      seedCloses: TA_PROFIT_LOCK_CLOSES,
+      config,
+    });
+    expect(
+      cached.decisions.some(
+        (decision) => decision.action === "EXIT" && decision.reasoning.includes("[ta-profit-lock]"),
+      ),
+      JSON.stringify(cached.decisions),
+    ).toBe(false);
+
+    const fresh = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 2,
+      poolStateAt: () => basePool(latestPrice),
+      seedCloses: TA_PROFIT_LOCK_CLOSES,
+      config,
+    });
+    expect(
+      fresh.decisions.some(
+        (decision) => decision.action === "EXIT" && decision.reasoning.includes("[ta-profit-lock]"),
       ),
       JSON.stringify(fresh.decisions),
     ).toBe(true);

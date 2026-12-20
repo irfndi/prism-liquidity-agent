@@ -1,6 +1,7 @@
 ---- MODULE Settlement ----
 \* Formal model of the settlement accounting + chunking lanes
-\* (`engine/autonomous-runtime.ts` + `engine/db-service.ts`):
+\* (`engine/autonomous/settlement-actualization.ts`,
+\* `engine/autonomous/settlement-execution.ts`, `engine/db/settlements.ts`):
 \*
 \*   1. Direct-leg composition (v39 + v35 fallback):
 \*      `settlementDirectProceedsUsd` uses the v39 direct-leg total when the
