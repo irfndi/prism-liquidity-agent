@@ -1,0 +1,740 @@
+/**
+ * Periodic fee claiming, harvest gates and reward settlement extracted from program.ts.
+ */
+
+import { PositionRecord } from "../db-service.js";
+import { effectiveSolPriceUsd } from "../entry-sol-budget.js";
+import { AdapterError } from "../errors.js";
+import { persist } from "../execution-helpers.js";
+import {
+  compoundAllocationHeadroomUsd,
+  feeConversionShortfallUsd,
+  resolveCompoundTargetUsd,
+} from "../fee-capture.js";
+import { applyCompoundToCostBasis } from "../pnl.js";
+import { buildRewardClaimMetadata, summarizeRewardClaim } from "../rewards.js";
+import { evaluateCompoundGate } from "../risk-service.js";
+import { logger } from "./cycle-support.js";
+import {
+  buildFeeClaimRow,
+  finiteClaimFeesUsd,
+  hasClaimableFees,
+  hasPlatformFeeSplit,
+  isClaimIntervalElapsed,
+  preservedEntryDistribution,
+} from "./live-rebalance-dispatch.js";
+import { evaluateHarvestGate, evaluateRewardClaimRentFloor } from "./paper-economics.js";
+import { toRiskPosition } from "./position-reconcile.js";
+import { resolveRedeployPortfolioValueUsd } from "./program-policy.js";
+import { randomUUID } from "crypto";
+import { Effect } from "effect";
+import type { FeeConversionLegResult } from "../services.js";
+import type { LiveProgramRuntime } from "./live-program-types.js";
+
+export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
+  rt.claimAllFees = (): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      // Prune stamps for closed/re-keyed positions (leak guard).
+      for (const stampedId of rt.claimPollNextAtMs.keys()) {
+        if (!rt.trackedPositions.has(stampedId)) rt.claimPollNextAtMs.delete(stampedId);
+      }
+      const revenueConfigResult = yield* rt.revenueConfigSvc.getConfig();
+      const platformFeeRate = revenueConfigResult.platformFeeRate;
+      const revenueShareEnabled = revenueConfigResult.revenueShareEnabled;
+      const revenueShareOperatorPct = revenueConfigResult.revenueShareOperatorPct;
+      const tier = revenueConfigResult.tier;
+
+      // Non-null claimFees outcome shared by the per-position claim helpers.
+      type ClaimFeesResult = Exclude<Effect.Success<ReturnType<typeof rt.adapter.claimFees>>, null>;
+
+      // Negative claim-poll cache (map is program-scoped, above): a
+      // harvest-gate skip or a zero-fee claim result used to retry EVERY
+      // scan forever — 3 position fetches per position per scan (rewards
+      // read, gate read, claim read) for zero economic output. Stamp the
+      // next poll instead: at most hourly, or at the configured claim
+      // interval when that is shorter. In-memory only (a restart costs one
+      // extra poll round); a successful claim clears the stamp. Fees never
+      // expire while polling is suppressed — they keep accruing on-chain
+      // and sweep at exit regardless.
+      const claimPollDelayMs =
+        rt.config.feeClaimIntervalMs > 0 ? Math.min(rt.config.feeClaimIntervalMs, 3_600_000) : 0;
+      const stampClaimPoll = (positionId: string): Effect.Effect<void, never> =>
+        Effect.sync(() => {
+          if (claimPollDelayMs > 0) {
+            rt.claimPollNextAtMs.set(positionId, Date.now() + claimPollDelayMs);
+          }
+        });
+      const claimPollDue = (positionId: string): boolean =>
+        Date.now() >= (rt.claimPollNextAtMs.get(positionId) ?? 0);
+      // LM farm rewards ride the same periodic cadence as swap-fee claims.
+      // Extracted so the per-position claim flow stays readable.
+      function settlePositionRewards(pos: PositionRecord): Effect.Effect<void, never> {
+        // oxlint-disable-next-line complexity -- rent-floor gate + claim result bookkeeping.
+        return Effect.gen(function* () {
+          const poolAddress = pos.poolAddress;
+          if (!pos.positionPubKey || !rt.config.farmRewardsEnabled) return;
+          const readRewards = rt.adapter.getClaimableRewardsUsd;
+          if (readRewards !== undefined) {
+            const rewardRead = yield* readRewards(poolAddress, pos.positionPubKey).pipe(
+              Effect.map((usd) => ({ ok: true as const, usd })),
+              Effect.catch(() => Effect.succeed({ ok: false as const, usd: null })),
+            );
+            const floor = evaluateRewardClaimRentFloor(
+              rewardRead.ok ? rewardRead.usd : null,
+              effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd),
+              rt.config.harvestTxCostUsdEst ?? 0.001,
+            );
+            if (!floor.approved) {
+              logger.info(floor.reason, {
+                pool: poolAddress,
+                position: pos.positionId,
+                pendingRewardsUsd: rewardRead.ok ? rewardRead.usd : null,
+                floorUsd: Number.isFinite(floor.floorUsd) ? floor.floorUsd : null,
+              });
+              return;
+            }
+          }
+          const rewardResult = yield* rt.adapter
+            .claimRewards(poolAddress, pos.positionPubKey)
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+          if (rewardResult && !rewardResult.skipped && rewardResult.rewards.length > 0) {
+            const rewardSummary = summarizeRewardClaim(rewardResult.rewards);
+            console.info("Farm rewards claimed", {
+              pool: poolAddress,
+              rewards: rewardResult.rewards,
+              totalUsd: rewardSummary.totalUsd,
+              txSignatures: rewardResult.txSignatures,
+            });
+            pos.cumulativeRewardsClaimedUsd += rewardSummary.totalUsd;
+            // Re-arm the shared claim gate: lastFeeClaimAt means "last
+            // on-chain claim of either kind" — a successful reward claim is
+            // a real claim tx, so the position waits one full interval
+            // before the next claim pass even when swap fees are zero
+            // (their claim path never updates the timestamp on a zero
+            // result, which would otherwise re-fire every scan cycle).
+            pos.lastFeeClaimAt = Date.now();
+            yield* persist(`savePosition ${pos.positionId}`, rt.db.savePosition(pos));
+            yield* rt.db
+              .savePositionEvent({
+                id: randomUUID(),
+                poolAddress,
+                positionPubKey: pos.positionPubKey,
+                positionId: pos.positionId,
+                event: "CLAIM",
+                valueUsd: rewardSummary.totalUsd > 0 ? rewardSummary.totalUsd : null,
+                feesUsd: null,
+                price: null,
+                metadata: buildRewardClaimMetadata({
+                  txSignatures: rewardResult.txSignatures,
+                  rewards: rewardResult.rewards,
+                }),
+                createdAt: Date.now(),
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            if (rewardSummary.unpricedCount > 0) {
+              yield* rt.memory
+                .upsert({
+                  category: "warning",
+                  content: `Claimed ${rewardSummary.unpricedCount} farm reward(s) for ${poolAddress} without USD pricing — raw amounts recorded in position_events.`,
+                  poolAddress,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+            }
+          }
+        });
+      }
+
+      // G4 economic harvest gate (rule: never spend $0.80 to realize $1.00).
+      // Returns proceed=false when the on-chain claim must be skipped this
+      // cycle, plus the pending USD figure (when a reader exists) so the
+      // compound pre-check can reuse the same read without another RPC call.
+      interface HarvestGateCheck {
+        readonly proceed: boolean;
+        readonly pendingUsd: number | null;
+        readonly hasPendingReader: boolean;
+      }
+      function checkHarvestGate(pos: PositionRecord): Effect.Effect<HarvestGateCheck, never> {
+        const poolAddress = pos.poolAddress;
+        const positionPubKey = pos.positionPubKey;
+        if (!positionPubKey) {
+          return Effect.succeed({ proceed: true, pendingUsd: null, hasPendingReader: false });
+        }
+        const getClaimableFeesUsd = rt.adapter.getClaimableFeesUsd;
+        if (!getClaimableFeesUsd) {
+          return Effect.succeed({ proceed: true, pendingUsd: null, hasPendingReader: false });
+        }
+        return Effect.gen(function* () {
+          const read = yield* getClaimableFeesUsd(poolAddress, positionPubKey).pipe(
+            Effect.map((netUsd) => ({ ok: true as const, netUsd })),
+            Effect.catch(() => Effect.succeed({ ok: false as const, netUsd: null })),
+          );
+          if (!read.ok) {
+            console.warn(
+              `[harvest-gate] claim skipped on ${poolAddress} (${pos.positionId}): pending read failed — claim skipped this cycle (poll backs off ≤1h; exit sweep still credits)`,
+            );
+            return { proceed: false, pendingUsd: null, hasPendingReader: true };
+          }
+          const gate = evaluateHarvestGate(read.netUsd, rt.config);
+          if (!gate.approved) {
+            console.warn(
+              `[harvest-gate] claim skipped on ${poolAddress} (${pos.positionId}): ${gate.reason}`,
+            );
+            return { proceed: false, pendingUsd: read.netUsd, hasPendingReader: true };
+          }
+          return { proceed: true, pendingUsd: read.netUsd, hasPendingReader: true };
+        });
+      }
+
+      // One position's full claim cycle: rewards, harvest gate, swap-fee
+      // claim, optional accumulation destination, optional auto-compound.
+      function claimPositionFees(pos: PositionRecord): Effect.Effect<void, never> {
+        const feeDestination = rt.config.feeDestination ?? "compound";
+        const autoCompoundMode =
+          rt.config.autoCompoundFees === true &&
+          rt.config.paperTrading === false &&
+          feeDestination === "compound";
+        function compoundRebalanceGasCostUsd(): number {
+          return (
+            rt.config.rebalanceGasCostSol *
+            effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd)
+          );
+        }
+        function compoundHeadroomUsdFor(): number {
+          const poolExposureUsd = Array.from(rt.trackedPositions.values())
+            .filter((tracked) => tracked.poolAddress === pos.poolAddress)
+            .reduce((sum, tracked) => sum + Math.max(tracked.currentValueUsd, 0), 0);
+          const openPositionsForHeadroom = Array.from(rt.trackedPositions.values()).map(
+            toRiskPosition,
+          );
+          const portfolioValueUsd = resolveRedeployPortfolioValueUsd(
+            rt.config.paperTrading === true,
+            rt.adapter.hasWallet(),
+            rt.paperCashUsd,
+            rt.lastWalletBalanceUsd,
+            openPositionsForHeadroom,
+          );
+          return compoundAllocationHeadroomUsd({
+            portfolioValueUsd,
+            maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
+            poolExposureUsd,
+          });
+        }
+        interface CompoundPrecheckDecision {
+          readonly proceed: boolean;
+          readonly reason: string;
+        }
+        function compoundPrecheck(
+          pendingUsd: number | null,
+          hasPendingReader: boolean,
+          headroomUsd: number,
+        ): CompoundPrecheckDecision {
+          if (!autoCompoundMode) return { proceed: true, reason: "" };
+          if (pos.outOfRangeSince !== null) {
+            return {
+              proceed: false,
+              reason: "position out of range — fees stay pending until in range or exit sweep",
+            };
+          }
+          if (pos.valueMarkKnown === false) {
+            return { proceed: false, reason: "position mark unknown/stale — compounding skipped" };
+          }
+          if (headroomUsd <= 0) {
+            return {
+              proceed: false,
+              reason: "per-pool allocation headroom exhausted — fees stay pending",
+            };
+          }
+          if (hasPendingReader && pendingUsd != null) {
+            const targetUsd = resolveCompoundTargetUsd({
+              netFeesUsd: pendingUsd,
+              headroomUsd,
+            });
+            const gate = evaluateCompoundGate({
+              netFeesUsd: targetUsd,
+              minCompoundFeesUsd: rt.config.minCompoundFeesUsd,
+              compoundGasBufferUsd: rt.config.compoundGasBufferUsd,
+              rebalanceGasCostUsd: compoundRebalanceGasCostUsd(),
+            });
+            if (!gate.approved) {
+              return { proceed: false, reason: gate.reason };
+            }
+          }
+          return { proceed: true, reason: "" };
+        }
+        interface CompoundClaimCheck {
+          readonly skip: boolean;
+          readonly headroomUsd: number;
+        }
+        function maybeSkipCompoundClaim(
+          harvest: HarvestGateCheck,
+        ): Effect.Effect<CompoundClaimCheck, never> {
+          return Effect.gen(function* () {
+            if (!autoCompoundMode) return { skip: false, headroomUsd: 0 };
+            const headroomUsd = compoundHeadroomUsdFor();
+            const precheck = compoundPrecheck(
+              harvest.pendingUsd,
+              harvest.hasPendingReader,
+              headroomUsd,
+            );
+            if (precheck.proceed) return { skip: false, headroomUsd };
+            console.info(
+              `[compound-wait] swap-fee claim skipped on ${pos.poolAddress} (${pos.positionId}) — ${precheck.reason}`,
+            );
+            yield* stampClaimPoll(pos.positionId);
+            return { skip: true, headroomUsd };
+          });
+        }
+        // Fire-and-forget platform-fee report; a delivery failure never blocks the cycle.
+        function reportCollectedFees(
+          poolAddress: string,
+          result: ClaimFeesResult,
+        ): Effect.Effect<void, never> {
+          if (!hasPlatformFeeSplit(result)) return Effect.void;
+          return Effect.forkChild(
+            rt.adapter
+              .reportFeeCollection({
+                poolAddress,
+                ...(pos.positionPubKey != null && { positionPubkey: pos.positionPubKey }),
+                feeX: result.feeX,
+                feeY: result.feeY,
+                platformFeeX: result.platformFeeX,
+                platformFeeY: result.platformFeeY,
+                tier,
+                txSignature: result.txSignature,
+                ...(result.feeTransferTxSignature != null && {
+                  feeTransferTxSignature: result.feeTransferTxSignature,
+                }),
+                ...(result.operatorFeeX != null && {
+                  operatorFeeX: result.operatorFeeX,
+                }),
+                ...(result.operatorFeeY != null && {
+                  operatorFeeY: result.operatorFeeY,
+                }),
+              })
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Effect.sync(() =>
+                    console.error("reportFeeCollection failed", { cause: String(cause) }),
+                  ),
+                ),
+              ),
+          ).pipe(Effect.asVoid);
+        }
+
+        function convertClaimedFees(
+          poolAddress: string,
+          result: ClaimFeesResult,
+          feeDestination: "accumulate-quote" | "accumulate-sol",
+          bookedNetFeesUsd: number,
+        ): Effect.Effect<void, never> {
+          function recordConversionFailure(failure: {
+            readonly mint: string | null;
+            readonly amountAtomic: string | null;
+            readonly error: string;
+            readonly signature?: string | null | undefined;
+            readonly outcome?: "failed" | "unresolved" | undefined;
+          }): Effect.Effect<void, never> {
+            const outcome = failure.outcome ?? "failed";
+            const eventKind =
+              outcome === "unresolved" ? "fee_conversion_unresolved" : "fee_conversion_failure";
+            return Effect.gen(function* () {
+              logger.warn(
+                outcome === "unresolved"
+                  ? "[fee-harvest] claimed-fee conversion unresolved — the swap may still land"
+                  : "[fee-harvest] claimed-fee conversion failed — proceeds left unconverted",
+                {
+                  pool: poolAddress,
+                  position: pos.positionId,
+                  destination: feeDestination,
+                  mint: failure.mint,
+                  amountAtomic: failure.amountAtomic,
+                  signature: failure.signature ?? null,
+                  error: failure.error,
+                },
+              );
+              yield* rt.memory
+                .upsert({
+                  category: "warning",
+                  content: `Fee conversion ${outcome} on ${poolAddress} (${feeDestination}): ${failure.error}`,
+                  poolAddress,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              yield* rt.db
+                .savePositionEvent({
+                  id: randomUUID(),
+                  poolAddress,
+                  positionPubKey: pos.positionPubKey,
+                  positionId: pos.positionId,
+                  event: "CLAIM",
+                  valueUsd: null,
+                  feesUsd: null,
+                  price: null,
+                  metadata: {
+                    kind: eventKind,
+                    outcome,
+                    destination: feeDestination,
+                    mint: failure.mint,
+                    amountAtomic: failure.amountAtomic,
+                    signature: failure.signature ?? null,
+                    error: failure.error,
+                  },
+                  createdAt: Date.now(),
+                })
+                .pipe(Effect.catch(() => Effect.void));
+            });
+          }
+          function recordFailedConversionLegs(
+            legResults: ReadonlyArray<FeeConversionLegResult> | undefined,
+          ): Effect.Effect<void, never> {
+            return Effect.gen(function* () {
+              for (const leg of legResults ?? []) {
+                if (leg.status === "converted" || leg.status === "skipped") continue;
+                yield* recordConversionFailure({
+                  mint: leg.mint,
+                  amountAtomic: leg.amountAtomic,
+                  error:
+                    leg.error ??
+                    (leg.status === "unresolved" ? "conversion unresolved" : "conversion failed"),
+                  signature: leg.signature,
+                  outcome: leg.status === "unresolved" ? "unresolved" : "failed",
+                });
+              }
+            });
+          }
+          function bookConversionShortfall(
+            converted: {
+              readonly outputUsd: number | null;
+              readonly outputAtomic: bigint | null;
+              readonly destination: "accumulate-quote" | "accumulate-sol";
+              readonly txSignatures: ReadonlyArray<string>;
+            },
+            conversionShortfall: number,
+          ): Effect.Effect<void, never> {
+            return Effect.gen(function* () {
+              if (conversionShortfall > 0) {
+                pos.cumulativeFeesClaimedUsd = Math.max(
+                  0,
+                  pos.cumulativeFeesClaimedUsd - conversionShortfall,
+                );
+                yield* persist(`savePosition ${pos.positionId}`, rt.db.savePosition(pos));
+              }
+              yield* rt.db
+                .savePositionEvent({
+                  id: randomUUID(),
+                  poolAddress,
+                  positionPubKey: pos.positionPubKey,
+                  positionId: pos.positionId,
+                  event: "CLAIM",
+                  valueUsd: converted.outputUsd,
+                  feesUsd: null,
+                  price: null,
+                  metadata: {
+                    kind: "fee_accumulation",
+                    destination: converted.destination,
+                    // Null = at least one converted leg's receipt was
+                    // unmeasured; the subtotal is NOT the conversion total.
+                    outputAtomic: converted.outputAtomic?.toString() ?? null,
+                    txSignatures: converted.txSignatures,
+                    conversionShortfallUsd: conversionShortfall,
+                  },
+                  createdAt: Date.now(),
+                })
+                .pipe(Effect.catch(() => Effect.void));
+            }).pipe(Effect.catch(() => Effect.void));
+          }
+          function conversionShortfallUsd(
+            outputUsd: number | null,
+            bookedUsd: number,
+            legs: ReadonlyArray<FeeConversionLegResult>,
+          ): number {
+            return feeConversionShortfallUsd({
+              outputUsd,
+              bookedNetFeesUsd: bookedUsd,
+              legs,
+            });
+          }
+          return Effect.gen(function* () {
+            const liveConversion = rt.adapter.convertClaimedFees
+              ? rt.adapter
+                  .convertClaimedFees(poolAddress, feeDestination, result.netFeeX, result.netFeeY)
+                  .pipe(
+                    Effect.catch((err) =>
+                      Effect.gen(function* () {
+                        // Preserve per-leg evidence: a zero-output conversion
+                        // reports every attempted leg (mint, amount, error,
+                        // signature) instead of one mint-less aggregate.
+                        const legs = err instanceof AdapterError ? (err.legResults ?? []) : [];
+                        if (legs.length > 0) {
+                          yield* recordFailedConversionLegs(legs);
+                        } else {
+                          yield* recordConversionFailure({
+                            mint: null,
+                            amountAtomic: null,
+                            error: err instanceof Error ? err.message : String(err),
+                          });
+                        }
+                        return null;
+                      }),
+                    ),
+                  )
+              : Effect.succeed(null);
+            const conversion = rt.config.paperTrading ? Effect.succeed(null) : liveConversion;
+            const converted = yield* conversion;
+            if (converted === null) return;
+            // Per-leg failures are never silent: one failed leg keeps the
+            // other leg's proceeds, and the failure is recorded as warning
+            // memory + a durable CLAIM event before the success event below.
+            yield* recordFailedConversionLegs(converted.legResults);
+            // Book the conversion shortfall: fees were credited to
+            // cumulativeFeesClaimedUsd at their pre-swap mint value, but the
+            // swap keeps slippage + Jupiter fees. Without this debit the loss
+            // vanishes from realized PnL entirely (at $5 sizes one conversion
+            // can cost more than the claim). Only the legs that CONVERTED are
+            // compared — a failed leg's tokens stay in the wallet, so debiting
+            // its value would book retained proceeds as a loss.
+            // Paper mode never converts (no tx).
+            yield* bookConversionShortfall(
+              converted,
+              conversionShortfallUsd(
+                converted.outputUsd,
+                bookedNetFeesUsd,
+                converted.legResults ?? [],
+              ),
+            );
+          });
+        }
+
+        // F3: fee compounding — if AUTO_COMPOUND_FEES is on and the net
+        // fees cleared the cost threshold, redeposit them into the same range.
+        // The top-up is capped at the remaining per-pool allocation headroom;
+        // any fees beyond the cap stay in the wallet (already credited).
+        function compoundPositionFees(
+          poolAddress: string,
+          netFeesUsd: number,
+          netFeeX: number,
+          netFeeY: number,
+          headroomUsd: number,
+        ): Effect.Effect<void, never> {
+          return Effect.gen(function* () {
+            const positionPubKey = pos.positionPubKey;
+            if (!positionPubKey || !autoCompoundMode) return;
+            const compoundUsd = resolveCompoundTargetUsd({ netFeesUsd, headroomUsd });
+            const compoundGate = evaluateCompoundGate({
+              netFeesUsd: compoundUsd,
+              minCompoundFeesUsd: rt.config.minCompoundFeesUsd,
+              compoundGasBufferUsd: rt.config.compoundGasBufferUsd,
+              rebalanceGasCostUsd: compoundRebalanceGasCostUsd(),
+            });
+            if (!compoundGate.approved) {
+              console.warn(
+                `[compound] skipped for ${poolAddress} (${pos.positionId}): ${compoundGate.reason}`,
+              );
+              return;
+            }
+            const scale = netFeesUsd > 0 ? compoundUsd / netFeesUsd : 0;
+            console.info(
+              `[compound] Redeeming ${compoundUsd.toFixed(2)} of ${netFeesUsd.toFixed(2)} fees back into ${poolAddress} — ${compoundGate.reason}`,
+            );
+            // Atomic rebalance into the same range with the just-claimed
+            // net fees as top-up, so the claimed fees become new liquidity
+            // in the preserved position (no close+reopen).
+            const topUp = {
+              amountXAtomic: BigInt(Math.max(Math.floor(netFeeX * scale), 0)),
+              amountYAtomic: BigInt(Math.max(Math.floor(netFeeY * scale), 0)),
+            };
+            const compoundResult =
+              topUp.amountXAtomic === 0n && topUp.amountYAtomic === 0n
+                ? null
+                : yield* rt.adapter
+                    .rebalancePosition(
+                      poolAddress,
+                      positionPubKey,
+                      pos.lowerBinId,
+                      pos.upperBinId,
+                      topUp,
+                      preservedEntryDistribution(pos),
+                    )
+                    .pipe(
+                      Effect.tap((r) =>
+                        Effect.sync(() =>
+                          console.info("Compound rebalance succeeded", {
+                            pool: poolAddress,
+                            position: r.positionPubKey,
+                          }),
+                        ),
+                      ),
+                      Effect.catch((err) => {
+                        console.warn("Compound rebalance failed", {
+                          pool: poolAddress,
+                          err: err instanceof Error ? err.message : String(err),
+                        });
+                        return Effect.succeed(null);
+                      }),
+                    );
+            if (compoundResult) {
+              if (compoundResult.positionPubKey !== pos.positionId) {
+                // Defensive re-key (same contract as the atomic rebalance
+                // path): the identity and its row move with the pubkey.
+                rt.trackedPositions.delete(pos.positionId);
+                yield* persist(
+                  `deletePosition ${pos.positionId}`,
+                  rt.db.deletePosition(pos.positionId),
+                );
+                pos.positionId = compoundResult.positionPubKey;
+                rt.trackedPositions.set(pos.positionId, pos);
+              }
+              pos.positionPubKey = compoundResult.positionPubKey;
+              pos.lastRebalanceAt = Date.now();
+              // Compounded fees become new cost basis; currentValue/highest
+              // adjust in lockstep so PnL and the trailing stop stay honest
+              // (see applyCompoundToCostBasis in engine/pnl.ts). Only the
+              // compounded portion joins basis; the uncapped remainder stays
+              // credited to cumulative fees.
+              const compounded = applyCompoundToCostBasis({
+                depositedUsd: pos.depositedUsd,
+                currentValueUsd: pos.currentValueUsd,
+                highestValueUsd: pos.highestValueUsd,
+                compoundedFeesUsd: compoundUsd,
+              });
+              pos.depositedUsd = compounded.depositedUsd;
+              pos.currentValueUsd = compounded.currentValueUsd;
+              pos.highestValueUsd = compounded.highestValueUsd;
+              yield* persist(`savePosition ${pos.positionId}`, rt.db.savePosition(pos));
+              yield* rt.db
+                .savePositionEvent({
+                  id: randomUUID(),
+                  poolAddress,
+                  positionPubKey: pos.positionPubKey,
+                  positionId: pos.positionId,
+                  event: "COMPOUND",
+                  valueUsd: compoundUsd,
+                  feesUsd: null,
+                  price: null,
+                  metadata: {
+                    savingsUsd: compoundGate.savingsUsd,
+                    compoundedFeesUsd: compoundUsd,
+                    deferredFeesUsd: Math.max(netFeesUsd - compoundUsd, 0),
+                    headroomUsd,
+                    txSignatures: compoundResult.txSignatures,
+                  },
+                  createdAt: Date.now(),
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              yield* rt.memory
+                .upsert({
+                  category: "pattern",
+                  content: `Auto-compounded $${compoundUsd.toFixed(2)} fees into ${poolAddress} (savings $${compoundGate.savingsUsd.toFixed(2)})`,
+                  poolAddress,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+            }
+          });
+        }
+
+        return Effect.gen(function* () {
+          const poolAddress = pos.poolAddress;
+          if (
+            pos.positionPubKey &&
+            isClaimIntervalElapsed(pos.lastFeeClaimAt, Date.now(), rt.config.feeClaimIntervalMs) &&
+            claimPollDue(pos.positionId)
+          ) {
+            // Harvest gate BEFORE reward settlement: a reward claim re-arms
+            // lastFeeClaimAt=now, which would make the ≤1h poll stamp moot
+            // (next eligibility = max(interval, poll) = 24h default) and
+            // delay the fee claim a full interval whenever rewards claimed.
+            const harvest = yield* checkHarvestGate(pos);
+            if (!harvest.proceed) {
+              yield* stampClaimPoll(pos.positionId);
+              return;
+            }
+            yield* settlePositionRewards(pos);
+            // Auto-compound pre-check: skip the swap-fee claim entirely while
+            // the fees are too small to compound (or the position is out of
+            // range / at its per-pool cap) so they stay pending in the
+            // position instead of being swept to the wallet on every interval.
+            const compoundCheck = yield* maybeSkipCompoundClaim(harvest);
+            if (compoundCheck.skip) return;
+            const result = yield* rt.adapter
+              .claimFees(
+                poolAddress,
+                pos.positionPubKey,
+                platformFeeRate,
+                revenueShareEnabled,
+                revenueShareOperatorPct,
+                revenueConfigResult.feeWalletAddress,
+              )
+              .pipe(
+                Effect.tap((r) =>
+                  Effect.sync(() =>
+                    console.info("Fees claimed", {
+                      pool: poolAddress,
+                      tier,
+                      feeX: r.feeX,
+                      feeY: r.feeY,
+                      platformFeeX: r.platformFeeX,
+                      platformFeeY: r.platformFeeY,
+                      netFeeX: r.netFeeX,
+                      netFeeY: r.netFeeY,
+                      tx: r.txSignature,
+                    }),
+                  ),
+                ),
+                Effect.catch(() => Effect.succeed(null)),
+              );
+            if (!hasClaimableFees(result)) {
+              yield* stampClaimPoll(pos.positionId);
+              return;
+            }
+            rt.claimPollNextAtMs.delete(pos.positionId);
+            // Unknown or non-finite USD stays NULL in the fee ledger and is
+            // treated as zero only for gates that require a numeric input.
+            const netFeesUsd = finiteClaimFeesUsd(result.netFeesUsd);
+            const netFeesUsdForGates = netFeesUsd ?? 0;
+            yield* rt.db
+              .saveFeeClaim(buildFeeClaimRow(poolAddress, pos.positionPubKey, result))
+              .pipe(Effect.catch(() => Effect.void));
+            pos.lastFeeClaimAt = Date.now();
+            pos.cumulativeFeesClaimedUsd += netFeesUsdForGates;
+            yield* persist(`savePosition ${pos.positionId}`, rt.db.savePosition(pos));
+
+            yield* rt.db
+              .savePositionEvent({
+                id: randomUUID(),
+                poolAddress,
+                positionPubKey: pos.positionPubKey,
+                positionId: pos.positionId,
+                event: "CLAIM",
+                valueUsd: null,
+                feesUsd: netFeesUsd,
+                price: null,
+                metadata: {
+                  txSignature: result.txSignature,
+                  feeTransferTxSignature: result.feeTransferTxSignature ?? null,
+                },
+                createdAt: Date.now(),
+              })
+              .pipe(Effect.catch(() => Effect.void));
+
+            yield* reportCollectedFees(poolAddress, result);
+            yield* rt.alertSvc.recordFeeClaim(poolAddress, netFeesUsdForGates);
+            if (feeDestination !== "compound") {
+              yield* convertClaimedFees(poolAddress, result, feeDestination, netFeesUsdForGates);
+              return;
+            }
+            yield* compoundPositionFees(
+              poolAddress,
+              netFeesUsdForGates,
+              result.netFeeX,
+              result.netFeeY,
+              compoundCheck.headroomUsd,
+            );
+          }
+        });
+      }
+
+      for (const pos of rt.trackedPositions.values()) {
+        if (pos.closePendingVerificationAt != null) continue;
+        yield* claimPositionFees(pos);
+      }
+    });
+}

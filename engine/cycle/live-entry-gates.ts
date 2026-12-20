@@ -1,0 +1,940 @@
+/**
+ * ENTER-slot eligibility, wallet/backoff/cooldown/churn/token/wash gates,
+ * fallen-angel ENTER and enter quality gates extracted from program.ts.
+ */
+
+import { evaluateChurnGuard, utcDayStart } from "../churn-guard.js";
+import { computeEntrySizeUsd } from "../entry-sizing.js";
+import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
+import { evaluatePerPoolAllocation } from "../risk-service.js";
+import { isKnownFallingKnife } from "../scan-set.js";
+import {
+  DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
+  driftGateRejected,
+  passesMeasuredCandidateGates,
+  weightedEntryScore,
+} from "../strategy-service.js";
+import { isTaEnterBlocked, resolveTaEntryDip } from "../ta-signals.js";
+import { serializeTpLadder } from "../tp-ladder.js";
+import { hasMeasuredFees, hasMeasuredVolume } from "../types.js";
+import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
+import { IdleRedeployCandidate } from "./position-reconcile.js";
+import {
+  resolveFallenAngelLadder,
+  resolveMomentumScoreArgs,
+  resolveNormalEntryConfidence,
+} from "./program-policy.js";
+import { Effect } from "effect";
+import type { ChurnEntry } from "../churn-guard.js";
+import type { LivePoolFrame } from "./live-pool-types.js";
+import type { LiveProgramRuntime } from "./live-program-types.js";
+
+export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
+  // Quality-gate inputs the idle-redeploy dispatcher re-runs before it
+  // spends idle capital (sibling route/vamp, dynamic-fee regime, bin
+  // crowding). The pass executes outside this pool's cycle scope, so the
+  // verdicts and the bin array captured here are the SAME observations the
+  // in-slot ENTER gates saw this cycle.
+  function redeployQualityGateInputs(): Pick<
+    IdleRedeployCandidate,
+    "siblingGuard" | "dynamicFeeRegime" | "binArray"
+  > {
+    return {
+      siblingGuard: frame.siblingGuard,
+      dynamicFeeRegime: frame.dynamicFeeRegime,
+      binArray: frame.cycleBinArray,
+    };
+  }
+  // Idle-redeploy capture helper (opt-in): the candidate conditions +
+  // weighted-score gate, evaluated for a pool whose ENTER slot was skipped
+  // by the per-pool position cap. Allocation and token-risk are NOT
+  // checked here — dispatch from the pass is structurally impossible for
+  // a pool AT the per-pool cap (risk gate 3a and allocation gate 2 re-run
+  // and re-reject verbatim), so no gate they guard can be bypassed.
+  frame.evaluateIdleRedeployCandidate = (): IdleRedeployCandidate | null => {
+    if (!frame.entryEligible || frame.hotLane !== null) return null;
+    // Idle redeploy is an add: blocked on a pool with a blind-marked position.
+    if (frame.poolHasStaleRead()) return null;
+    if (
+      passesMeasuredCandidateGates(
+        hasMeasuredFees(frame.metrics),
+        frame.feeIlRatio,
+        rt.laneThresholds[frame.prospectiveLane].minFeeIlRatio,
+        hasMeasuredVolume(frame.metrics),
+        frame.volumeAuth,
+        frame.metrics.binUtilizationKnown,
+        frame.binUtilization,
+        frame.pool.tvlUsd,
+        rt.config.minPoolTvlUsd,
+      )
+    ) {
+      const entryScore = weightedEntryScore(
+        frame.momentumMetrics,
+        rt.laneSignalWeights[frame.prospectiveLane],
+        resolveMomentumScoreArgs(
+          rt.config.entryMomentumReferenceBins,
+          rt.config.entryMomentumScoreWeight,
+        ),
+      );
+      if (entryScore > rt.config.weightedEntryScoreThreshold) {
+        return {
+          poolAddress: frame.poolAddress,
+          pool: frame.pool,
+          metrics: frame.metrics,
+          entryScore,
+          feeIlRatio: frame.feeIlRatio,
+          normalEntrySizeUsd: computeEntrySizeUsd({
+            walletBalanceUsd: frame.walletBalanceUsd,
+            tvlUsd: frame.pool.tvlUsd,
+            maxSizeUsd: rt.maxEntrySizeUsdFor(frame.portfolioValueUsd),
+            floorUsd: rt.entryFloorUsd(),
+            walletFraction: rt.config.entrySizeWalletFraction,
+            tvlFraction: rt.config.entrySizeTvlFraction,
+          }),
+          volatilityStddev: frame.volatilityStddev,
+          netDriftBins: frame.netDriftBins,
+          runner: frame.isMarketRunner(frame.poolAddress),
+          taAthProximity: frame.poolTaSignal?.athProximity ?? null,
+          taAtSupport: frame.poolTaSignal?.atSupport ?? false,
+          taDip: frame.poolTaDip,
+          ...frame.redeployQualityGateInputs(),
+        };
+      }
+    }
+    return null;
+  };
+  /** ENTER-slot pool eligibility: no same-cycle exit, cap headroom, managed pool. */
+  function normalLaneEntryEligible(): boolean {
+    return frame.entryEligible && frame.hotLane === null;
+  }
+  function checkEnterPoolEligibility(hotEntry: boolean): boolean {
+    if (!hotEntry && !frame.normalLaneEntryEligible()) return false;
+    // A pool already exiting this cycle never re-enters in the same cycle;
+    // the count cap (MAX_POSITIONS_PER_POOL) bounds stacked positions while
+    // the allocation gate bounds their aggregate exposure.
+    if (frame.poolExitFired || frame.poolPositions.length >= rt.config.maxPositionsPerPool)
+      return false;
+    if (rt.unresolvedPoolAddresses.has(frame.poolAddress)) {
+      logger.warn("Skipping ENTER for unresolved pool", { pool: frame.poolAddress });
+      return false;
+    }
+    // Stale-read add block: never stack new capital on a pool whose held
+    // position's mark is blind (capacity-style skip — re-qualifies on
+    // recovery; exits stay free).
+    if (frame.poolHasStaleRead()) return false;
+    if (!frame.isManagedPoolForEnter()) {
+      logger.info("Skipping ENTER for unmanaged pool", { pool: frame.poolAddress });
+      return false;
+    }
+    return true;
+  }
+  // Fail-closed live-entry gate: until the first SUCCESSFUL chain wallet
+  // read lands, the session seed (config.paperPortfolioUsd) is fiction
+  // and must not size/authorize a live entry (e.g. during an RPC outage
+  // at startup). EXIT is never gated here — capital protection is free.
+  function checkEnterWalletReadGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
+    if (enterGateRejected) return Effect.succeed(true);
+    if (rt.config.paperTrading || rt.walletEverReadSuccessfully) return Effect.succeed(false);
+    return Effect.gen(function* () {
+      frame.cycle.poolsDecided++;
+      yield* rt.audit
+        .recordDecision({
+          timestamp: Date.now(),
+          cycleId: frame.cycleId,
+          poolAddress: frame.poolAddress,
+          action: "ENTER",
+          confidence: 0,
+          reasoning:
+            "[wallet-read] No successful wallet balance read yet — live entries blocked until chain balance is known",
+          metrics: frame.metrics,
+          riskResult: {
+            approved: false,
+            reason: "[wallet-read] No successful wallet balance read yet",
+          },
+          executed: false,
+          paperTrading: rt.config.paperTrading,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      return true;
+    });
+  }
+  // Fail-closed live-entry gate: a failed wallet re-read or an unknown close
+  // makes wallet-plus-position equity uncertain. Block further entries until
+  // the next cycle reconciles chain state; capital-protection exits stay free.
+  function checkEnterWalletRefreshGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
+    if (enterGateRejected) return Effect.succeed(true);
+    if (rt.config.paperTrading || !rt.liveEntriesBlockedRestOfCycle) return Effect.succeed(false);
+    return Effect.gen(function* () {
+      frame.cycle.poolsDecided++;
+      yield* rt.audit
+        .recordDecision({
+          timestamp: Date.now(),
+          cycleId: frame.cycleId,
+          poolAddress: frame.poolAddress,
+          action: "ENTER",
+          confidence: 0,
+          reasoning:
+            "[wallet-refresh] Wallet state is uncertain after an earlier live attempt — further entries blocked until the next cycle keeps allocation caps honest",
+          metrics: frame.metrics,
+          riskResult: {
+            approved: false,
+            reason: "[wallet-refresh] Wallet state is uncertain after an earlier live attempt",
+          },
+          executed: false,
+          paperTrading: rt.config.paperTrading,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      return true;
+    });
+  }
+  // P2 entry backoff: a pool whose normal ENTER failed with an
+  // insufficient-token-balance error retries on backoff, not immediately.
+  function checkEnterBackoffGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
+    if (enterGateRejected) return Effect.succeed(true);
+    const entryBackoff = rt.entryFailureBackoff.get(frame.poolAddress);
+    if (!(entryBackoff && entryBackoff.nextAttemptAt > Date.now())) return Effect.succeed(false);
+    return Effect.gen(function* () {
+      const retryAfterMs = entryBackoff.nextAttemptAt - Date.now();
+      frame.cycle.poolsDecided++;
+      yield* rt.audit
+        .recordDecision({
+          timestamp: Date.now(),
+          cycleId: frame.cycleId,
+          poolAddress: frame.poolAddress,
+          action: "ENTER",
+          confidence: 0,
+          reasoning: `[entry-backoff] entry funding condition; retry in ${Math.ceil(retryAfterMs / 60_000)} minutes`,
+          metrics: frame.metrics,
+          riskResult: {
+            approved: false,
+            reason: "Entry suppressed after entry funding condition",
+          },
+          executed: false,
+          paperTrading: rt.config.paperTrading,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      yield* rt.memory
+        .upsert({
+          category: "warning",
+          content: `Entry suppressed for ${frame.poolAddress} after entry funding condition; retry in ${Math.ceil(retryAfterMs / 60_000)} minutes.`,
+          poolAddress: frame.poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      return true;
+    });
+  }
+  // F7: pool cooldown check — skip ENTER if this pool is on cooldown.
+  // Fail CLOSED on a cooldown read error: an unread active cooldown must
+  // block new ENTERs (a DB read outage cannot safely admit them).
+  function checkEnterCooldownGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
+    if (enterGateRejected) return Effect.succeed(true);
+    if (poolCooldownWriteFailures.has(frame.poolAddress)) {
+      // The arm write failed this process: the persisted read would look
+      // off-cooldown, so reject the ENTER rather than re-enter a tripped pool.
+      return rt.audit
+        .recordDecision({
+          timestamp: Date.now(),
+          cycleId: frame.cycleId,
+          poolAddress: frame.poolAddress,
+          action: "ENTER",
+          confidence: 0,
+          reasoning:
+            "[cooldown-gate] cooldown write failed — ENTER rejected fail-closed for this process",
+          metrics: frame.metrics,
+          riskResult: {
+            approved: false,
+            reason: "[cooldown-gate] cooldown write failed",
+          },
+          executed: false,
+          paperTrading: rt.config.paperTrading,
+        })
+        .pipe(
+          Effect.catch(() => Effect.void),
+          Effect.map(() => true),
+        );
+    }
+    return Effect.gen(function* () {
+      const cooldownRead = yield* rt.db.getPoolCooldown(frame.poolAddress).pipe(
+        Effect.map((cooldown) => ({ ok: true as const, cooldown })),
+        Effect.catch((error) => {
+          logger.warn("[cooldown-gate] cooldown read failed — ENTER rejected fail-closed", {
+            pool: frame.poolAddress,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return Effect.succeed({ ok: false as const, cooldown: null });
+        }),
+      );
+      if (!cooldownRead.ok) {
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "ENTER",
+            confidence: 0,
+            reasoning: "[cooldown-gate] cooldown ledger unreadable — ENTER rejected fail-closed",
+            metrics: frame.metrics,
+            riskResult: {
+              approved: false,
+              reason: "[cooldown-gate] cooldown ledger unavailable",
+            },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        return true;
+      }
+      const cooldown = cooldownRead.cooldown;
+      if (cooldown && Date.now() < cooldown.cooldownUntil) {
+        const remainingH = ((cooldown.cooldownUntil - Date.now()) / 3_600_000).toFixed(1);
+        console.info(
+          `[cooldown-gate] Skipping ENTER ${frame.poolAddress} — on cooldown for ${remainingH}h (reason: ${cooldown.reason})`,
+        );
+        yield* rt.memory
+          .upsert({
+            category: "warning",
+            content: `Pool cooldown blocked ENTER on ${frame.poolAddress}: ${cooldown.reason} (cooldown for ${remainingH}h more)`,
+            poolAddress: frame.poolAddress,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "ENTER",
+            confidence: 0,
+            reasoning: `[cooldown-gate] ${cooldown.reason} — cooldown active for ${remainingH}h`,
+            metrics: frame.metrics,
+            riskResult: { approved: false, reason: `[cooldown-gate] ${cooldown.reason}` },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        return true;
+      }
+      return false;
+    });
+  }
+  // Churn circuit breaker (CHURN_MAX_ENTRIES_PER_POOL_PER_DAY): cap
+  // same-pool re-entries per UTC day BEFORE losses accumulate. Exits are
+  // never restricted; hot-window positions are exempt. Fail-open when
+  // the cap is 0 or history is unreadable.
+  function checkEnterChurnGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
+    if (enterGateRejected) return Effect.succeed(true);
+    if (
+      rt.launchScanPools.has(frame.poolAddress) ||
+      (rt.config.churnMaxEntriesPerPoolPerDay ?? 0) <= 0
+    ) {
+      return Effect.succeed(false);
+    }
+    return Effect.gen(function* () {
+      // AX-PERF: today's closed-entry count from SQL (one pool, one day)
+      // instead of materializing the whole closed ledger per ENTER check.
+      // The guard only counts entries opened today, so closed rows are
+      // represented by their count at today's day-start.
+      const dayStartMs = utcDayStart(Date.now());
+      const closedTodayCount = yield* rt.db
+        .countPoolClosedEntriesOpenedOnDay(frame.poolAddress, dayStartMs)
+        .pipe(Effect.catch(() => Effect.succeed(0)));
+      // Count BOTH closed rows and currently-open tracked positions on
+      // this pool — an ENTER made earlier today that is still open must
+      // consume the daily budget too.
+      const churnHistory: Array<ChurnEntry> = Array.from({ length: closedTodayCount }, () => ({
+        openedAt: dayStartMs,
+        closed: true,
+      }));
+      for (const p of rt.trackedPositions.values()) {
+        if (p.poolAddress === frame.poolAddress && p.positionMode !== "hot-window") {
+          churnHistory.push({ openedAt: p.timestamp, closed: false });
+        }
+      }
+      const churnVerdict = evaluateChurnGuard({
+        history: churnHistory,
+        maxEntriesPerPoolPerDay: rt.config.churnMaxEntriesPerPoolPerDay ?? 0,
+        nowMs: Date.now(),
+      });
+      if (!churnVerdict.blocked) return false;
+      console.info(
+        `[churn-guard] Skipping ENTER ${frame.poolAddress} — ${churnVerdict.todayCount} entries today >= cap ${rt.config.churnMaxEntriesPerPoolPerDay}`,
+      );
+      yield* rt.memory
+        .upsert({
+          category: "warning",
+          content: `Churn guard blocked ENTER on ${frame.poolAddress}: ${churnVerdict.todayCount} entries today >= daily cap ${rt.config.churnMaxEntriesPerPoolPerDay}`,
+          poolAddress: frame.poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      yield* rt.audit
+        .recordDecision({
+          timestamp: Date.now(),
+          cycleId: frame.cycleId,
+          poolAddress: frame.poolAddress,
+          action: "ENTER",
+          confidence: 0,
+          reasoning: `[churn-guard] ${churnVerdict.todayCount} entries today >= cap ${rt.config.churnMaxEntriesPerPoolPerDay} — re-entry rationed`,
+          metrics: frame.metrics,
+          riskResult: {
+            approved: false,
+            reason: `[churn-guard] daily cap ${rt.config.churnMaxEntriesPerPoolPerDay}`,
+          },
+          executed: false,
+          paperTrading: rt.config.paperTrading,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      return true;
+    });
+  }
+  // Token-level execution-failure breaker (Robinhood rule 12): a
+  // genuine live EXIT failure on ANY pool armed `token_block:<mint>`
+  // for its legs — new deployment into a blocked token is rejected
+  // here, before every specialized ENTER branch. Fail-closed on a set
+  // block; fail-open on metadata read errors.
+  function checkEnterTokenBlockGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
+    if (enterGateRejected) return Effect.succeed(true);
+    return Effect.gen(function* () {
+      const blockedToken = yield* rt.findBlockedToken(frame.pool);
+      if (blockedToken === null) return false;
+      frame.cycle.poolsDecided++;
+      const reason =
+        blockedToken.kind === "rug"
+          ? `[token-block] token ${blockedToken.mint} under rug/drain block — ENTER rejected (prior catastrophic loss on a pool holding this leg)`
+          : `[token-block] token ${blockedToken.mint} under execution-failure block — ENTER rejected (failed EXIT route on a pool holding this leg)`;
+      yield* rt.audit
+        .recordDecision({
+          timestamp: Date.now(),
+          cycleId: frame.cycleId,
+          poolAddress: frame.poolAddress,
+          action: "ENTER",
+          confidence: 0,
+          reasoning: reason,
+          metrics: frame.metrics,
+          riskResult: { approved: false, reason },
+          executed: false,
+          paperTrading: rt.config.paperTrading,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      const blockKindLabel =
+        blockedToken.kind === "rug" ? "rug/drain block" : "execution-failure block";
+      yield* rt.memory
+        .upsert({
+          category: "warning",
+          content: `Entry blocked for ${frame.poolAddress}: leg token ${blockedToken.mint} is under a ${blockKindLabel}.`,
+          poolAddress: frame.poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      return true;
+    });
+  }
+  // [wash-forensics] launch ENTER gate — egregious wash evidence
+  // rejects before capital enters a honeypot's volume. Advisory by
+  // default; null (fetch failed, switch off, no sample) fails open.
+  // Runs BEFORE every specialized ENTER branch, only for launch pools.
+  function checkEnterWashGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
+    if (enterGateRejected) return Effect.succeed(true);
+    const washEvidence = rt.washEvidenceByPool.get(frame.poolAddress);
+    if (
+      rt.config.launchWashForensicsEnabled !== true ||
+      rt.config.launchScanEnabled !== true ||
+      rt.config.launchExecutionEnabled !== true ||
+      !rt.launchScanPools.has(frame.poolAddress) ||
+      washEvidence === undefined ||
+      !washEvidence.suspicious
+    ) {
+      return Effect.succeed(false);
+    }
+    return Effect.gen(function* () {
+      yield* rt.audit
+        .recordDecision({
+          timestamp: Date.now(),
+          cycleId: frame.cycleId,
+          poolAddress: frame.poolAddress,
+          action: "ENTER",
+          confidence: 0,
+          reasoning: `[wash-forensics] ${washEvidence.reason}`,
+          metrics: frame.metrics,
+          riskResult: {
+            approved: false,
+            reason: `[wash-forensics] ${washEvidence.reason}`,
+          },
+          executed: false,
+          paperTrading: rt.config.paperTrading,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      return true;
+    });
+  }
+  // ── ENTER slot: one per pool per cycle, under the per-pool cap ──────
+  // A pool already exiting this cycle never re-enters in the same cycle;
+  // the count cap (MAX_POSITIONS_PER_POOL) bounds stacked positions while
+  // the allocation gate bounds their aggregate exposure.
+  // The hot lane uses its own fee/depth admission, but must share wallet,
+  // cooldown and token failure guards before it can reach execution.
+  function removeRawEnterDecisions(): void {
+    for (let i = frame.rawDecisions.length - 1; i >= 0; i--) {
+      if (frame.rawDecisions[i]?.action === "ENTER") frame.rawDecisions.splice(i, 1);
+    }
+  }
+  function gateHotWindowEntry(): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      // Research isolation: hot-window entries never mix into the SOL
+      // deep-bid research book.
+      if (frame.solBidResearch) {
+        frame.removeRawEnterDecisions();
+        return;
+      }
+      if (!frame.hotLane?.some((decision) => decision.action === "ENTER")) return;
+      let rejected = !frame.checkEnterPoolEligibility(true);
+      rejected = yield* frame.checkEnterWalletReadGate(rejected);
+      rejected = yield* frame.checkEnterTokenBlockGate(rejected);
+      rejected = yield* frame.checkEnterWalletRefreshGate(rejected);
+      rejected = yield* frame.checkEnterBackoffGate(rejected);
+      rejected = yield* frame.checkEnterCooldownGate(rejected);
+      rejected = yield* frame.checkEnterWashGate(rejected);
+      if (rejected) frame.removeRawEnterDecisions();
+    });
+  }
+  // ── Fallen-angel ENTER (Wave 19) ───────────────────────────────
+  // A pool that cleared the fallen-angel gate enters on the MEAN-REVERSION
+  // thesis: the fee-harvesting quality gates below do not apply — a deeply
+  // drawn-down token has thin fee/IL by construction. Allocation,
+  // token-risk and the risk tail still run verbatim. The decision
+  // carries the FA lifecycle (ladder + invalidation) so execution
+  // stamps the position row.
+  function evaluateFallenAngelEnter(enterGateRejected: boolean): Effect.Effect<boolean, never> {
+    if (enterGateRejected) return Effect.succeed(true);
+    return Effect.gen(function* () {
+      const faSignal = rt.fallenAngelSignals.get(frame.poolAddress);
+      const openFaPositions = Array.from(rt.trackedPositions.values()).filter(
+        (p) => p.positionMode === "fallen-angel",
+      ).length;
+      const faMaxPositions = rt.config.fallenAngelMaxPositions ?? 2;
+      if (
+        rt.config.fallenAngelEnabled !== true ||
+        frame.solBidResearch ||
+        faSignal === undefined ||
+        openFaPositions >= faMaxPositions
+      ) {
+        return false;
+      }
+      const faLadder = resolveFallenAngelLadder(
+        frame.pool.currentPrice,
+        rt.config.fallenAngelTpRungs,
+        rt.config.fallenAngelTpFractions,
+        rt.config.fallenAngelInvalidationStopPct,
+      );
+      const faProposedSizeUsd = computeEntrySizeUsd({
+        walletBalanceUsd: frame.walletBalanceUsd,
+        tvlUsd: frame.pool.tvlUsd,
+        maxSizeUsd: rt.maxEntrySizeUsdFor(frame.portfolioValueUsd),
+        floorUsd: rt.entryFloorUsd(),
+        walletFraction: rt.config.entrySizeWalletFraction,
+        tvlFraction: rt.config.entrySizeTvlFraction,
+      });
+      if (faProposedSizeUsd < rt.entryFloorUsd()) {
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "ENTER",
+            confidence: 0,
+            reasoning: `[entry-size] FA proposed size $${faProposedSizeUsd.toFixed(2)} below $${rt.entryFloorUsd()} floor`,
+            metrics: frame.metrics,
+            riskResult: {
+              approved: false,
+              reason: `[entry-size] FA proposed $${faProposedSizeUsd.toFixed(2)} < floor $${rt.entryFloorUsd()}`,
+            },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        return true;
+      }
+      const faAllocation = evaluatePerPoolAllocation({
+        proposedDepositUsd: faProposedSizeUsd,
+        portfolioValueUsd: frame.portfolioValueUsd,
+        openPositions: frame.openPositions,
+        maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
+        maxOpenPositions: rt.config.maxOpenPositions,
+        poolAddress: frame.poolAddress,
+        maxPositionsPerPool: rt.config.maxPositionsPerPool,
+      });
+      if (!faAllocation.approved) {
+        console.info(
+          `[fa-alloc-gate] Skipping FA ENTER ${frame.poolAddress} — ${faAllocation.reason}`,
+        );
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "ENTER",
+            confidence: 0,
+            reasoning: `[fa-alloc-gate] ${faAllocation.reason}`,
+            metrics: frame.metrics,
+            riskResult: { approved: false, reason: `[fa-alloc-gate] ${faAllocation.reason}` },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        return true;
+      }
+      if (faLadder === null) return false;
+      frame.rawDecisions.push({
+        action: "ENTER",
+        poolAddress: frame.poolAddress,
+        confidence: 0.75,
+        reasoning: `Fallen-angel: ${faSignal.assetMint} down ${(faSignal.drawdownPct * 100).toFixed(0)}% from ATH, RugCheck-clean, TVL $${frame.pool.tvlUsd.toFixed(0)}`,
+        positionSizeUsd: faAllocation.adjustedDepositUsd,
+        positionMode: "fallen-angel",
+        tpLadderJson: serializeTpLadder(faLadder.ladder) ?? undefined,
+        invalidationStopPrice: faLadder.invalidationPrice,
+      });
+      // Consume the ENTER slot: the FA branch already pushed the
+      // decision, so the quality gates below must not run and push a
+      // duplicate ENTER for the same pool this cycle.
+      return true;
+    });
+  }
+  // Runner-drift / regime / drift / fee-IL quality gates for ENTER.
+  function checkEnterQualityGates(enterGateRejected: boolean): Effect.Effect<boolean, never> {
+    if (enterGateRejected) return Effect.succeed(true);
+    return Effect.gen(function* () {
+      // [runner-drift-gate] a drift-exempt market-runner candidate that is
+      // itself a sustained decliner is rejected with an explicit audit row.
+      // The runner lane's dip-ladder premise is buying the shakeout WITHIN
+      // a healthy rising pool, not buying a pool already bleeding for
+      // hours. This mirrors the normal-lane drift gate's signal so the
+      // rejection is attributable instead of the pool silently falling
+      // through to the generic gate.
+      function checkRunnerDriftGate(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          // AX-X falling knife: drift UNKNOWN (cold bin ring) but the
+          // known ~24h snapshot change is a hard drop on a non-major
+          // pool — the fail-open cold-start path must not admit a pool
+          // already proven to be bleeding over the last day.
+          const knownKnife = isKnownFallingKnife({
+            driftKnown: frame.recentBins.length >= 2,
+            changePct: frame.known24hPriceChangePct,
+            hasNonMajorLeg: frame.poolHasNonMajorLeg,
+          });
+          if (
+            !runnerDriftGateRejects({
+              runnerCandidate: frame.isMarketRunnerCandidate(frame.poolAddress),
+              netDriftBins: frame.netDriftBins,
+              runnerMinDriftBins: rt.config.marketScanRunnerMinDriftBins,
+              knownKnife,
+            })
+          ) {
+            return false;
+          }
+          const knifeReason =
+            frame.known24hPriceChangePct !== null
+              ? `known 24h change ${(frame.known24hPriceChangePct * 100).toFixed(1)}%`
+              : "unknown";
+          console.info(
+            `[runner-drift-gate] Rejecting runner ENTER ${frame.poolAddress} — net drift ${frame.netDriftBins} bins (floor ${rt.config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS}), ${knifeReason}`,
+          );
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: 0,
+              reasoning: `[runner-drift-gate] runner net drift ${frame.netDriftBins} bins below ${rt.config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS} — sustained decliner, not a dip${knownKnife ? `; drift unknown but ${knifeReason} on a non-major pool (falling knife)` : ""}`,
+              metrics: frame.metrics,
+              riskResult: {
+                approved: false,
+                reason: `[runner-drift-gate] drift ${frame.netDriftBins} < ${rt.config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS}`,
+              },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          return true;
+        });
+      }
+
+      if (yield* checkRunnerDriftGate()) return true;
+
+      // [regime-gate] herding ENTER damper — ORCA's crash signature:
+      // scanned pools moving in lockstep (high pairwise correlation /
+      // edge density) marks systemic stress, exactly when rugs cluster
+      // and freshly opened LP positions bleed. Blocks NEW entries for
+      // THIS cycle only, every lane (a rotation executed under herding
+      // churns capital twice inside the danger window); EXIT/REBALANCE
+      // are untouched. Fail-open: unknown regime never blocks.
+      function checkRegimeEnterGate(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          if (!rt.cycleHerdingBlock) return false;
+          console.info(
+            `[regime-gate] Blocking ENTER ${frame.poolAddress} — cross-pool herding above threshold`,
+          );
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: 0,
+              reasoning:
+                "[regime-gate] cross-pool herding above threshold — systemic-stress window, no new capital",
+              metrics: frame.metrics,
+              riskResult: {
+                approved: false,
+                reason: "[regime-gate] herding",
+              },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          return true;
+        });
+      }
+
+      if (yield* checkRegimeEnterGate()) return true;
+
+      // [ta-gate] bear-lane ENTER damper (ta-signals.ts): a known
+      // extended top (Bollinger %B>=1 + Supertrend down) or broken Fib
+      // support rejects the entry before capital commits. Normal lane
+      // only — runner/launch dip premises are exempt (their own drift
+      // floors bind). Fail-open on cold/junk history. On pass with
+      // support proximity, stash the dip plan (support-spot shift or
+      // low-volume limit proxy) for the ENTER push below.
+      function checkTaEnterGate(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          if (rt.config.taGateEnabled === false) return false;
+          if (
+            frame.isMarketRunner(frame.poolAddress) ||
+            rt.launchScanPools.has(frame.poolAddress)
+          ) {
+            return false;
+          }
+          frame.poolTaSignal = yield* frame.loadTaSignal();
+          if (isTaEnterBlocked(true, frame.poolTaSignal)) {
+            const s = frame.poolTaSignal!;
+            console.info(
+              `[ta-gate] Rejecting ENTER ${frame.poolAddress} — extendedTop=${s.extendedTop} brokenSupport=${s.brokenSupport}`,
+            );
+            yield* rt.audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId: frame.cycleId,
+                poolAddress: frame.poolAddress,
+                action: "ENTER",
+                confidence: 0,
+                reasoning: `[ta-gate] ${s.extendedTop ? "extended top (Bollinger %B>=1, Supertrend down)" : "broken support (below deepest Fib level)"} — chasing the top / falling through support, no entry`,
+                metrics: frame.metrics,
+                riskResult: {
+                  approved: false,
+                  reason: `[ta-gate] extendedTop=${s.extendedTop} brokenSupport=${s.brokenSupport}`,
+                },
+                executed: false,
+                paperTrading: rt.config.paperTrading,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            return true;
+          }
+          if (frame.poolTaSignal !== null) {
+            frame.poolTaDip = resolveTaEntryDip({
+              signal: frame.poolTaSignal,
+              currentPrice: frame.pool.currentPrice,
+              turnover: frame.pool.tvlUsd > 0 ? frame.pool.volume24hUsd / frame.pool.tvlUsd : null,
+              binStep: frame.pool.binStep,
+              halfWidthBins: frame.rangeHalfWidth,
+              config: {
+                limitProxyEnabled: rt.config.taLimitProxyEnabled !== false,
+                limitDipPct: rt.config.taLimitDipPct ?? 0.03,
+                maxTurnover: rt.config.taLimitProxyMaxTurnover ?? 0.1,
+              },
+            });
+          }
+          return false;
+        });
+      }
+
+      if (yield* checkTaEnterGate()) return true;
+
+      // [drift-gate] negative-drift ENTER rejection — a pool trending DOWN
+      // hard (net active-bin drift below MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS
+      // over the recent-bin window) is not a momentum entry; reject BEFORE
+      // the candidate conditions so a falling pool cannot clear the
+      // fee/IL quality gates on fees earned before the slide. EXEMPT:
+      // market-runner entries — the dip-ladder fills ON dips by design —
+      // BUT the runner lane now enforces its own drift floor in
+      // `isMarketRunnerPool` (MARKET_SCAN_RUNNER_MIN_DRIFT_BINS), so a
+      // runner below that floor is never admitted here and falls through
+      // to this gate. Launch-lane entries (young pools have no bin history
+      // to drift) stay exempt; fallen-angel consumed the slot above — its
+      // thesis IS post-drawdown entry. Applies to the NORMAL/market lane only.
+      function checkDriftEnterGate(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          if (!(
+            !frame.isMarketRunner(frame.poolAddress) &&
+            !rt.launchScanPools.has(frame.poolAddress) &&
+            driftGateRejected(
+              frame.netDriftBins,
+              rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
+            )
+          )) {
+            return false;
+          }
+          console.info(
+            `[drift-gate] Rejecting ENTER ${frame.poolAddress} — net drift ${frame.netDriftBins} bins < ${rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS}`,
+          );
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: 0,
+              reasoning: `[drift-gate] net drift ${frame.netDriftBins} bins below ${rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS} — falling price, no momentum entry`,
+              metrics: frame.metrics,
+              riskResult: {
+                approved: false,
+                reason: `[drift-gate] drift ${frame.netDriftBins} < ${rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS}`,
+              },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          return true;
+        });
+      }
+
+      if (yield* checkDriftEnterGate()) return true;
+
+      // [fee-il-gate] hard ENTER floor — expected fees must beat IL. Active
+      // only when IL protection is enabled. feeIlRatio is never null
+      // (0-20, strategy-service.ts) so the numeric compare is fail-closed
+      // on 0 for REAL stats; a pool whose fees cannot cover estimated IL
+      // never enters. FULL PRINCIPLE — modeled/fabricated fee/IL is EXCLUDED
+      // from EVERY ENTER gate when feeIlRatioKnown=false (datapi-only).
+      function checkFeeIlEnterGate(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          if (!(
+            rt.config.ilProtectionEnabled === true &&
+            hasMeasuredFees(frame.metrics) &&
+            frame.feeIlRatio < rt.config.minFeeIlRatio
+          )) {
+            return false;
+          }
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: 0,
+              reasoning: `[fee-il-gate] Fee/IL ratio ${frame.feeIlRatio.toFixed(2)} below minimum ${rt.config.minFeeIlRatio} — would-be conf ${resolveNormalEntryConfidence(frame.momentumMetrics, rt.config.entryMomentumReferenceBins, rt.config.entryMomentumConfBoost).toFixed(2)}`,
+              metrics: frame.metrics,
+              riskResult: {
+                approved: false,
+                reason: `[fee-il-gate] Fee/IL ${frame.feeIlRatio.toFixed(2)} < ${rt.config.minFeeIlRatio}`,
+              },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          return true;
+        });
+      }
+
+      if (yield* checkFeeIlEnterGate()) return true;
+      return false;
+    });
+  }
+  // Modeled/fabricated fee/IL (feeIlRatioKnown=false — gecko's binStep
+  // base-rate model, or heuristic) never gates the candidate in EITHER
+  // direction: the Data API exposes per-pool baseFeePct, so the generic
+  // model can OVERSTATE a pool's base fee and the modeled ratio can
+  // OVERSTATE economics — a modeled number gets no vote here. The fee/IL
+  // conjunct is therefore conditional (true when the ratio is unknown) and
+  // the pool is admitted on the MEASURED conditions only — real volume
+  // authenticity, on-chain bin utilization, and TVL. This matches the
+  // [fee-il-gate] floor and the weightedEntryScore fee term above/below,
+  // which also skip the modeled ratio. A heuristic pool still cannot enter:
+  // it fails volumeAuthenticityKnown below.
+  // Measured-candidate + weighted-score gate: admitted on MEASURED conditions only.
+  function evaluateEnterCandidate(enterGateRejected: boolean): Effect.Effect<
+    {
+      readonly rejected: boolean;
+      readonly qualified: boolean;
+      readonly entryScore: number | null;
+    },
+    never
+  > {
+    if (enterGateRejected)
+      return Effect.succeed({ rejected: true, qualified: false, entryScore: null });
+    function recordWeightedScoreRejection(entryScore: number): Effect.Effect<void, never> {
+      return Effect.gen(function* () {
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "ENTER",
+            confidence: 0,
+            reasoning: `[weighted-score] score ${entryScore.toFixed(3)} <= threshold ${rt.config.weightedEntryScoreThreshold} (would-be conf ${resolveNormalEntryConfidence(frame.momentumMetrics, rt.config.entryMomentumReferenceBins, rt.config.entryMomentumConfBoost).toFixed(2)})`,
+            metrics: frame.metrics,
+            riskResult: {
+              approved: false,
+              reason: `[weighted-score] ${entryScore.toFixed(3)} <= ${rt.config.weightedEntryScoreThreshold}`,
+            },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+      });
+    }
+
+    return Effect.gen(function* () {
+      if (
+        passesMeasuredCandidateGates(
+          hasMeasuredFees(frame.metrics),
+          frame.feeIlRatio,
+          rt.laneThresholds[frame.prospectiveLane].minFeeIlRatio,
+          hasMeasuredVolume(frame.metrics),
+          frame.volumeAuth,
+          frame.metrics.binUtilizationKnown,
+          frame.binUtilization,
+          frame.pool.tvlUsd,
+          rt.config.minPoolTvlUsd,
+        )
+      ) {
+        const entryScore = weightedEntryScore(
+          frame.momentumMetrics,
+          rt.laneSignalWeights[frame.prospectiveLane],
+          resolveMomentumScoreArgs(
+            rt.config.entryMomentumReferenceBins,
+            rt.config.entryMomentumScoreWeight,
+          ),
+        );
+        if (entryScore <= rt.config.weightedEntryScoreThreshold) {
+          yield* recordWeightedScoreRejection(entryScore);
+          return { rejected: true, qualified: false, entryScore: null };
+        }
+        return { rejected: false, qualified: true, entryScore };
+      }
+      return { rejected: false, qualified: false, entryScore: null };
+    });
+  }
+  frame.redeployQualityGateInputs = redeployQualityGateInputs;
+  frame.normalLaneEntryEligible = normalLaneEntryEligible;
+  frame.checkEnterPoolEligibility = checkEnterPoolEligibility;
+  frame.checkEnterWalletReadGate = checkEnterWalletReadGate;
+  frame.checkEnterWalletRefreshGate = checkEnterWalletRefreshGate;
+  frame.checkEnterBackoffGate = checkEnterBackoffGate;
+  frame.checkEnterCooldownGate = checkEnterCooldownGate;
+  frame.checkEnterChurnGate = checkEnterChurnGate;
+  frame.checkEnterTokenBlockGate = checkEnterTokenBlockGate;
+  frame.checkEnterWashGate = checkEnterWashGate;
+  frame.removeRawEnterDecisions = removeRawEnterDecisions;
+  frame.gateHotWindowEntry = gateHotWindowEntry;
+  frame.evaluateFallenAngelEnter = evaluateFallenAngelEnter;
+  frame.checkEnterQualityGates = checkEnterQualityGates;
+  frame.evaluateEnterCandidate = evaluateEnterCandidate;
+}

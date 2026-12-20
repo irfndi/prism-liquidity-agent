@@ -1391,50 +1391,63 @@ describe("graceful SIGTERM cycle drain", () => {
   });
 
   it("registers SIGTERM/SIGINT handlers before the initial scan cycle", () => {
-    const source = readFileSync("engine/program.ts", "utf8");
-    const handlerIndex = source.indexOf('process.on("SIGTERM"');
-    const initialCycleIndex = source.indexOf("yield* runScanCycle();");
+    const programSource = readFileSync("engine/program.ts", "utf8");
+    const startupSource = readFileSync("engine/cycle/startup-and-hydration.ts", "utf8");
+    const lifecycleSource = readFileSync("engine/cycle/program-lifecycle.ts", "utf8");
+    const handlerIndex = startupSource.indexOf('process.on("SIGTERM"');
     expect(handlerIndex).toBeGreaterThan(-1);
-    expect(initialCycleIndex).toBeGreaterThan(-1);
-    expect(handlerIndex).toBeLessThan(initialCycleIndex);
+    // program.ts must run startup (which installs the handlers) before the
+    // lifecycle (which starts the initial scan cycle).
+    const startupCall = programSource.indexOf("yield* startupLiveRuntime(rt)");
+    const lifecycleCall = programSource.indexOf("yield* runLiveProgramLifecycle(rt)");
+    expect(startupCall).toBeGreaterThan(-1);
+    expect(lifecycleCall).toBeGreaterThan(startupCall);
+    expect(lifecycleSource).toContain("yield* rt.runScanCycle();");
     // The drain callback must include the startup reconcile + initial scan
     // fiber, not only the scheduler created after the first cycle.
-    expect(source).toContain(
-      "interruptEngineFibers([startupReconcileFiber, initialCycleFiber, schedulerFiber])",
-    );
-    expect(source).toContain("startupReconcileFiber = startupReconcile;");
-    expect(source).toContain("Fiber.join(startupReconcile)");
+    expect(startupSource).toContain("rt.startupReconcileFiber,");
+    expect(startupSource).toContain("rt.initialCycleFiber,");
+    expect(startupSource).toContain("rt.schedulerFiber,");
+    expect(startupSource).toContain("rt.startupReconcileFiber = rt.startupReconcile;");
+    expect(startupSource).toContain("Fiber.join(rt.startupReconcile)");
     // A shutdown signal during startup reconcile must stop progression before
     // the HTTP server starts.
-    const reconcileJoin = source.indexOf(
-      "const initialReconcileResult = yield* Fiber.join(startupReconcile);",
+    const reconcileJoin = startupSource.indexOf(
+      "rt.initialReconcileResult = yield* Fiber.join(rt.startupReconcile);",
     );
-    const shutdownGuard = source.indexOf("if (shuttingDown) return;", reconcileJoin);
-    const refresh = source.indexOf("refreshPoolsToScan(initialReconcileResult);", reconcileJoin);
+    const shutdownGuard = startupSource.indexOf(
+      "if (rt.shuttingDown) return false;",
+      reconcileJoin,
+    );
+    const refresh = startupSource.indexOf(
+      "rt.refreshPoolsToScan(rt.initialReconcileResult);",
+      reconcileJoin,
+    );
     expect(reconcileJoin).toBeGreaterThan(-1);
     expect(shutdownGuard).toBeGreaterThan(reconcileJoin);
     expect(shutdownGuard).toBeLessThan(refresh);
   });
 
   it("forks the Orca refresh loop from the program fiber, not inside the initial cycle", () => {
-    const source = readFileSync("engine/program.ts", "utf8");
-    const programStart = source.indexOf("export const program = Effect.gen");
-    const forkIndex = source.indexOf(
-      "orcaPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({",
-      programStart,
+    const programSource = readFileSync("engine/program.ts", "utf8");
+    const lifecycleSource = readFileSync("engine/cycle/program-lifecycle.ts", "utf8");
+    const programStart = programSource.indexOf("export const program = Effect.gen");
+    expect(programStart).toBeGreaterThan(-1);
+    expect(programSource).toContain("yield* runLiveProgramLifecycle(rt)");
+    const forkIndex = lifecycleSource.indexOf(
+      "rt.orcaPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({",
     );
-    const initialCycleIndex = source.indexOf("const initialCycle = Effect.gen", programStart);
-    const initialCycleEnd = source.indexOf(
-      "initialCycleFiber = yield* Effect.forkChild(initialCycle)",
+    const initialCycleIndex = lifecycleSource.indexOf("rt.initialCycle = Effect.gen");
+    const initialCycleEnd = lifecycleSource.indexOf(
+      "rt.initialCycleFiber = yield* Effect.forkChild(rt.initialCycle)",
       initialCycleIndex,
     );
-    expect(programStart).toBeGreaterThan(-1);
-    expect(forkIndex).toBeGreaterThan(programStart);
+    expect(forkIndex).toBeGreaterThan(-1);
     expect(initialCycleIndex).toBeGreaterThan(forkIndex);
     expect(initialCycleEnd).toBeGreaterThan(initialCycleIndex);
     // forkChild ties the loop to its parent: inside the short-lived initial
     // cycle it would die after the first scan.
-    expect(source.slice(initialCycleIndex, initialCycleEnd)).not.toContain(
+    expect(lifecycleSource.slice(initialCycleIndex, initialCycleEnd)).not.toContain(
       "forkOrcaPaperRefreshLoop",
     );
   });

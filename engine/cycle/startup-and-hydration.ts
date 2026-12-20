@@ -1,0 +1,1021 @@
+/**
+ * Boot, hydration, recovery and shutdown wiring for the live engine.
+ * Extracted move-only from engine/program.ts.
+ */
+
+import {
+  applyEmptyReapBaselineCorrection,
+  loadDailyBaselineSeedContributions,
+  loadDailyEquityBaseline,
+  persistDailyEquityBaseline,
+} from "../autonomous-runtime.js";
+import { setBoundedMap } from "../bounded-collections.js";
+import { PositionRecord } from "../db-service.js";
+import {
+  ENTRY_SIZE_FLOOR_USD,
+  dynamicMaxEntrySizeUsd,
+  dynamicMinEntrySizeUsd,
+  effectiveMinEntrySizeUsd,
+} from "../entry-sizing.js";
+import { errorReporter } from "../error-reporter.js";
+import { interruptOrcaPaperRefreshLoop } from "../orca-paper-refresh-loop.js";
+import { parseJsonMetadata } from "../paper-ledger.js";
+import {
+  DEFAULT_COLD_START_IN_RANGE_PCT,
+  estimateEmpiricalTimeInRange,
+  timeInRangeFractionFromStats,
+} from "../range-stats.js";
+import {
+  SHUTDOWN_DRAIN_DEADLINE_MS,
+  interruptEngineFibers,
+  runGracefulShutdown,
+} from "../shutdown-drain.js";
+import { usdToSol } from "../sol-equity.js";
+import { StalePositionReadTracker } from "../stale-position-read.js";
+import { initialAgentPolicyFromConfig } from "../state-service.js";
+import {
+  EvolvableThresholds,
+  LANE_IDS,
+  LaneId,
+  LaneOutcomeRecord,
+  clampEvolvedThresholds,
+  computeSignalWeights,
+  evolveThresholds,
+  laneIdOfMode,
+  prospectiveLaneId,
+  refreshConfigBackedThresholds,
+} from "../strategy-service.js";
+import { PoolState, SignalWeights } from "../types.js";
+import { MAX_TRACKED_POOL_STATE, logger } from "./cycle-support.js";
+import { loadPaperCashLedger } from "./paper-execution.js";
+import {
+  buildPositionSnapshots,
+  cleanupLegacyPaperPositions,
+  runPriceScaleBackfill,
+} from "./pool-state-hydration.js";
+import { reconcilePositions } from "./position-reconcile.js";
+import { initPostCycleState } from "./post-cycle-maintenance.js";
+import {
+  baselineFigureOrNull,
+  computeCycleUnrealizedPnl,
+  isSolFundedEntryMode,
+  resolveCandidateWallet,
+} from "./program-policy.js";
+import { postEngineStatus } from "./proposal-dispatch.js";
+import { initScanUniverseState } from "./scan-universe.js";
+import { Effect, Fiber } from "effect";
+import type { DailyBaselineSeedContributions } from "../autonomous-runtime.js";
+import type { AppConfig } from "../config-service.js";
+import type { EntryFailureBackoff } from "../entry-backoff.js";
+import type { PositionRangeStats } from "../range-stats.js";
+import type { LaneThresholdsRecord, SignalWeightsRecord } from "./live-program-model.js";
+import type { LiveProgramRuntime } from "./live-program-types.js";
+
+/** Boot/hydration, daily-baseline state, shutdown wiring and threshold/signal-weight helpers extracted from program.ts. */
+
+/** Micro-capital SOL-budget values resolved once from config (defaults = constants). */
+function resolveMicroSolConfig(cfg: AppConfig) {
+  return {
+    minEntryLamports: BigInt(cfg.solMinEntryLamports ?? 180_000_000),
+    gasReserveLamports: BigInt(cfg.solGasReserveLamports ?? 20_000_000),
+    wrapBufferLamports: BigInt(cfg.solWrapBufferLamports ?? 50_000_000),
+  };
+}
+
+export function installStartupHelpers(rt: LiveProgramRuntime): void {
+  // Read per call: a SIGHUP hot reload may change these at a cycle boundary.
+  rt.entryFloorUsd = () => rt.config.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
+  rt.expectedProfitMinNetUsd = () => rt.config.expectedProfitMinNetUsd ?? 0;
+  // AX-X min ticket (0/absent = off): finalized sizes below this are skipped,
+  // never raised. The static floor can be raised dynamically by a percentage
+  // of current equity; the dust floor still wins. Effective floor also bounds
+  // SOL-budget resizes below.
+  rt.minEntrySizeUsdFor = (equityUsd: number): number =>
+    effectiveMinEntrySizeUsd(
+      rt.entryFloorUsd(),
+      dynamicMinEntrySizeUsd({
+        equityUsd,
+        minEntrySizeUsd: rt.config.minEntrySizeUsd,
+        minEntrySizePct: rt.config.minEntrySizePct,
+      }),
+    );
+  rt.maxEntrySizeUsdFor = (equityUsd: number): number =>
+    dynamicMaxEntrySizeUsd({
+      equityUsd,
+      maxEntrySizeUsd: rt.config.maxEntrySizeUsd,
+      maxEntrySizePct: rt.config.maxEntrySizePct,
+    });
+  rt.handleShutdownSignal = (signal: string): void => {
+    rt.shutdownSignalCount += 1;
+    if (rt.shutdownStarted) {
+      logger.warn("Second shutdown signal — forcing immediate exit", {
+        signal,
+        signalCount: rt.shutdownSignalCount,
+      });
+      process.exit(1);
+    }
+    rt.shutdownStarted = true;
+    rt.shuttingDown = true;
+    logger.warn("Received shutdown signal — draining active cycle", {
+      signal,
+      deadlineMs: SHUTDOWN_DRAIN_DEADLINE_MS,
+      cycleInFlight: rt.cycleInFlight,
+    });
+    Effect.runFork(
+      runGracefulShutdown({
+        signal,
+        isCycleInFlight: () => rt.cycleInFlight,
+        deadlineMs: SHUTDOWN_DRAIN_DEADLINE_MS,
+        pollIntervalMs: 100,
+        log: (message, data) => logger.warn(message, data ?? {}),
+        // The startup wallet reconcile runs in its own fiber (tracked from
+        // signal install): include it so a SIGTERM during RPC startup either
+        // drains or is interrupted + joined before resources close.
+        interruptScheduler: () =>
+          interruptEngineFibers([
+            rt.startupReconcileFiber,
+            rt.initialCycleFiber,
+            rt.schedulerFiber,
+          ]),
+        interruptOrca: () => interruptOrcaPaperRefreshLoop(rt.orcaPaperRefreshFiber),
+        // Compute the status INSIDE the callback: the drain may have closed a
+        // position after this handler was installed, so both the count and the
+        // unrealized PnL must be read post-interrupt.
+        postStoppedStatus: () =>
+          Effect.sync(() => ({
+            count: rt.trackedPositions.size,
+            pnl: computeCycleUnrealizedPnl(rt.trackedPositions),
+          })).pipe(
+            Effect.flatMap(({ count, pnl: stoppedPnl }) =>
+              postEngineStatus("stopped", count, stoppedPnl),
+            ),
+            Effect.timeout("4 seconds"),
+            Effect.asVoid,
+            Effect.catchCause(() => Effect.void),
+          ),
+        stopHttp: () => rt.httpStatusServer.stop().pipe(Effect.catch(() => Effect.void)),
+        stopErrorReporter: () =>
+          errorReporter.disposeEffect().pipe(
+            Effect.timeout("2 seconds"),
+            Effect.asVoid,
+            Effect.catchCause(() => Effect.void),
+          ),
+        closeDb: () => (rt.db.closeCleanly !== undefined ? rt.db.closeCleanly() : Effect.void),
+        exit: (code) => process.exit(code),
+      }),
+    );
+  };
+  rt.onSigint = (): void => rt.handleShutdownSignal("SIGINT");
+  rt.onSigterm = (): void => rt.handleShutdownSignal("SIGTERM");
+  rt.removeShutdownListeners = (): void => {
+    process.off("SIGINT", rt.onSigint);
+    process.off("SIGTERM", rt.onSigterm);
+  };
+  rt.coldStartInRangePrior = (): number => {
+    const configured = rt.config.expectedProfitColdStartInRangePct;
+    return configured !== undefined && Number.isFinite(configured)
+      ? configured
+      : DEFAULT_COLD_START_IN_RANGE_PCT;
+  };
+  rt.resolveEmpiricalTimeInRangePct = (
+    activeBinSeries: ReadonlyArray<number>,
+    halfWidthBins: number,
+  ): number =>
+    estimateEmpiricalTimeInRange({
+      activeBinSeries,
+      halfWidthBins,
+      coldStartPrior: rt.coldStartInRangePrior(),
+    }).timeInRangePct;
+  rt.resolvePositionRealizedTimeInRangePct = (positionId: string): number | null => {
+    const fraction = timeInRangeFractionFromStats(rt.positionRangeStatsCache.get(positionId));
+    return fraction === null ? null : fraction;
+  };
+  /** Retry the latest absolute baseline snapshot until metadata persistence succeeds. */
+  function flushPendingDailyBaselineWrite(): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      const pending = rt.pendingDailyBaselineWrite;
+      if (pending === null) return;
+      const persisted = yield* persistDailyEquityBaseline(
+        rt.db,
+        rt.dailyBaselineScope,
+        pending.baseline,
+        pending.seedContributions,
+      );
+      if (persisted && rt.pendingDailyBaselineWrite === pending) {
+        rt.pendingDailyBaselineWrite = null;
+      }
+    });
+  }
+  /** Queue the current in-memory baseline as the absolute write to persist/retry. */
+  function queueDailyBaselinePersist(
+    seedContributions: DailyBaselineSeedContributions | null,
+  ): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      rt.pendingDailyBaselineWrite = {
+        baseline: {
+          day: rt.dailyBaselineDay,
+          equityUsd: rt.dailyBaselineEquityUsd,
+          equitySol: rt.dailyBaselineEquitySol,
+          solPriceUsd: rt.dailyBaselineSolPriceUsd,
+        },
+        ...(seedContributions !== null ? { seedContributions } : undefined),
+      };
+      yield* rt.flushPendingDailyBaselineWrite();
+    });
+  }
+  /** Per-position marks included in the currently seeded baseline equity. */
+  function buildDailySeedContributions(day: string): DailyBaselineSeedContributions {
+    const contributions: Record<string, number> = {};
+    for (const pos of rt.trackedPositions.values()) {
+      contributions[pos.positionId] =
+        Number.isFinite(pos.currentValueUsd) && pos.currentValueUsd > 0 ? pos.currentValueUsd : 0;
+    }
+    return { day, contributions };
+  }
+  /**
+   * SOL twin of the empty-reap baseline correction: the seeded USD
+   * contribution converted at the seed-time SOL price is the position's SOL
+   * baseline contribution. Returns the corrected SOL baseline, or null when
+   * the SOL side is unknown / no correction applies.
+   */
+  function solBaselineAfterEmptyReapCorrection(input: {
+    readonly seededContributionUsd: number | undefined;
+    readonly reapDay: string;
+    readonly positionTimestampMs: number;
+  }): number | null {
+    if (rt.dailyBaselineEquitySol === null || input.seededContributionUsd === undefined)
+      return null;
+    const solContribution = usdToSol(input.seededContributionUsd, rt.dailyBaselineSolPriceUsd);
+    if (solContribution === null) return null;
+    const correctedSol = applyEmptyReapBaselineCorrection({
+      baselineDay: rt.dailyBaselineDay,
+      baselineEquityUsd: rt.dailyBaselineEquitySol,
+      reapDay: input.reapDay,
+      reapMarkUsd: solContribution,
+      isEmptyReap: true,
+      positionTimestampMs: input.positionTimestampMs,
+      seededContributionUsd: solContribution,
+    });
+    return correctedSol.adjusted ? correctedSol.equityUsd : null;
+  }
+  // Empty-reap baseline correction: subtract the position's SEED-TIME
+  // contribution (persisted with the baseline) from today's baseline, once,
+  // on the matching baseline day. The position's latest fallback mark can
+  // change during the day, so subtracting it would over/under-correct the
+  // baseline. Legacy baselines without a persisted contribution map fall back
+  // to the previous mark + seed-instant timestamp guard. Metadata persistence
+  // failures retain the absolute in-memory snapshot and retry later without
+  // reapplying the subtraction.
+  rt.correctDailyBaselineForEmptyReap = (input: {
+    readonly markUsd: number;
+    readonly positionTimestampMs: number;
+    readonly positionId: string;
+  }): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      const reapDayStart = new Date(Date.now()).setUTCHours(0, 0, 0, 0);
+      const reapDay = new Date(reapDayStart).toISOString().slice(0, 10);
+      if (reapDay !== rt.dailyBaselineDay) return;
+      const seedState =
+        rt.dailyBaselineSeedContributions !== null &&
+        rt.dailyBaselineSeedContributions.day === rt.dailyBaselineDay
+          ? rt.dailyBaselineSeedContributions
+          : null;
+      if (seedState !== null) {
+        if (!Object.prototype.hasOwnProperty.call(seedState.contributions, input.positionId)) {
+          return;
+        }
+        const seededContributionUsd = seedState.contributions[input.positionId];
+        const nextContributions = { ...seedState.contributions };
+        delete nextContributions[input.positionId];
+        rt.dailyBaselineSeedContributions = {
+          day: seedState.day,
+          contributions: nextContributions,
+        };
+        const corrected = applyEmptyReapBaselineCorrection({
+          baselineDay: rt.dailyBaselineDay,
+          baselineEquityUsd: rt.dailyBaselineEquityUsd,
+          reapDay,
+          reapMarkUsd: input.markUsd,
+          isEmptyReap: true,
+          positionTimestampMs: input.positionTimestampMs,
+          seededContributionUsd,
+        });
+        if (corrected.adjusted) rt.dailyBaselineEquityUsd = corrected.equityUsd;
+        if (corrected.adjusted) {
+          const nextSolBaseline = rt.solBaselineAfterEmptyReapCorrection({
+            seededContributionUsd,
+            reapDay,
+            positionTimestampMs: input.positionTimestampMs,
+          });
+          if (nextSolBaseline !== null) rt.dailyBaselineEquitySol = nextSolBaseline;
+        }
+        yield* rt.queueDailyBaselinePersist(rt.dailyBaselineSeedContributions);
+        return;
+      }
+      const corrected = applyEmptyReapBaselineCorrection({
+        baselineDay: rt.dailyBaselineDay,
+        baselineEquityUsd: rt.dailyBaselineEquityUsd,
+        reapDay,
+        reapMarkUsd: input.markUsd,
+        isEmptyReap: true,
+        positionTimestampMs: input.positionTimestampMs,
+      });
+      if (!corrected.adjusted) return;
+      rt.dailyBaselineEquityUsd = corrected.equityUsd;
+      yield* rt.queueDailyBaselinePersist(null);
+    });
+  rt.recordExecutionOutcome = (executed: boolean): void => {
+    rt.consecutiveExecutionFailures = executed ? 0 : rt.consecutiveExecutionFailures + 1;
+    if (!executed) rt.executionFailuresThisCycle++;
+  };
+  // Token-level breaker: a genuine live EXIT failure arms `token_block:<mint>`
+  // and a catastrophic realized loss (rug/drain) arms `token_rug_block:<mint>`.
+  // Every ENTER gate checks both legs against active blocks, so a broken exit
+  // route or a drained token blocks new deployment into that TOKEN (any pool
+  // holding it), not just into the pool that failed/rugged. Both keys store an
+  // EXPIRY timestamp (now + window) so each block reason can carry its own
+  // window (failure = tokenFailureBlockMs, rug = rugTokenBlockMs). Reads fail
+  // open (null on error) — a broken read must never freeze entry; a set block
+  // fails closed.
+  rt.findBlockedToken = (pool: {
+    readonly tokenX: string;
+    readonly tokenY: string;
+  }): Effect.Effect<{ mint: string; kind: "execution-failure" | "rug" } | null, never> =>
+    Effect.gen(function* () {
+      const now = Date.now();
+      for (const mint of [pool.tokenX, pool.tokenY]) {
+        const failureRaw = yield* rt.db
+          .getMetadata(`token_block:${mint}`)
+          .pipe(Effect.catch(() => Effect.succeed(null)));
+        if (failureRaw !== null && now < Number(failureRaw)) {
+          return { mint, kind: "execution-failure" };
+        }
+        const rugRaw = yield* rt.db
+          .getMetadata(`token_rug_block:${mint}`)
+          .pipe(Effect.catch(() => Effect.succeed(null)));
+        if (rugRaw !== null && now < Number(rugRaw)) {
+          return { mint, kind: "rug" };
+        }
+      }
+      return null;
+    });
+  rt.readRouteProbeCache = (key: string): boolean | null => {
+    const entry = rt.routeProbeResults.get(key);
+    if (entry === undefined) return null;
+    if (entry.expiresAt > Date.now()) return entry.available;
+    rt.routeProbeResults.delete(key);
+    return null;
+  };
+  rt.pruneRouteProbeCache = (): void => {
+    // Discovery keeps finding new mints; without a sweep, expired entries for
+    // old mints would accumulate for the process lifetime.
+    const now = Date.now();
+    for (const [key, entry] of rt.routeProbeResults) {
+      if (entry.expiresAt <= now) rt.routeProbeResults.delete(key);
+    }
+  };
+  rt.writeRouteProbeCache = (key: string, available: boolean): void => {
+    if (available) {
+      setBoundedMap(
+        rt.routeProbeResults,
+        key,
+        { available, expiresAt: Date.now() + rt.routeProbeCacheTtlMs },
+        5000,
+      );
+    }
+  };
+  rt.pushBinHistory = (poolAddress: string, activeBinId: number): void => {
+    const now = Date.now();
+    const arr = rt.binHistory.get(poolAddress) ?? [];
+    // A long gap between successful pool-state reads (RPC 429 outage) must
+    // not splice stale pre-outage bins into a fresh sigma window — reset the
+    // ring so the next observation is a cold start instead of false volatility.
+    const maxGapMs = Math.max(15 * 60_000, (rt.config.scanIntervalMs ?? 600_000) * 3);
+    const lastPushAt = rt.binHistoryLastPushAt.get(poolAddress);
+    if (lastPushAt !== undefined && now - lastPushAt > maxGapMs) arr.length = 0;
+    arr.push(activeBinId);
+    while (arr.length > rt.binHistoryCap) arr.shift();
+    setBoundedMap(rt.binHistory, poolAddress, arr, MAX_TRACKED_POOL_STATE);
+    setBoundedMap(rt.binHistoryLastPushAt, poolAddress, now, MAX_TRACKED_POOL_STATE);
+  };
+  rt.todayIso = (): string => new Date().toISOString().slice(0, 10);
+  rt.configThresholdsFrom = (): EvolvableThresholds => ({
+    minFeeIlRatio: rt.config.minFeeIlRatio,
+    volumeAuthThreshold: rt.config.volumeAuthThreshold,
+    minBinUtilization: rt.config.minBinUtilization,
+  });
+  // ─── Per-lane evolved thresholds + signal weights (AX-I, AX-L) ─────────
+  // Outcomes carry the producing lane (signal_snapshots.position_mode);
+  // each lane evolves its own thresholds/weights so launch-runner outcomes
+  // cannot tighten the normal lane's gates (and vice versa). Consumed at
+  // position-known sites (thresholdsFor) and at ENTER/pre-filter sites via
+  // the prospective lane (branch precedence classifier). The hard fee/IL
+  // ENTER floor stays on the static config minimum by design.
+  function laneIdOf(mode: string | null | undefined): LaneId {
+    return laneIdOfMode(mode);
+  }
+  function prospectiveLaneFor(
+    poolAddress: string,
+    hotLaneOwnsPool: boolean,
+    isLaunchPool: boolean,
+  ): LaneId {
+    return prospectiveLaneId({
+      hotLaneOwnsPool,
+      isFallenAngel: rt.fallenAngelCandidatePools.has(poolAddress),
+      isLaunch: isLaunchPool || rt.launchScanPools.has(poolAddress),
+    });
+  }
+  /**
+   * Rebase config-backed thresholds after a cycle-boundary config reload.
+   * The screener reads `config` live, but these copies do not: without this a
+   * reloaded VOLUME_AUTH_THRESHOLD/MIN_BIN_UTILIZATION would admit a pool in
+   * the screener and then gate it out in `gatePoolQuality`. Provenance-marked
+   * values (persisted rows or an evolution pass) are preserved.
+   */
+  function refreshThresholdsAfterReload(): void {
+    const refreshed = refreshConfigBackedThresholds(
+      { global: rt.evolvedThresholds, lanes: rt.laneThresholds },
+      { globalEvolved: rt.globalThresholdsEvolved, evolvedLanes: rt.evolvedLaneThresholds },
+      rt.configThresholdsFrom(),
+    );
+    rt.evolvedThresholds = refreshed.global;
+    for (const lane of LANE_IDS) rt.laneThresholds[lane] = refreshed.lanes[lane];
+  }
+  function thresholdsFor(pos: PositionRecord): EvolvableThresholds {
+    return rt.laneThresholds[rt.laneIdOf(pos.positionMode)];
+  }
+  function readFiniteLaneNumber<T>(value: T): number | null {
+    if (Object.prototype.toString.call(value) !== "[object Number]") return null;
+    // SAFETY: The preceding runtime branch establishes the asserted primitive type.
+    const number = value as number;
+    return Number.isFinite(number) ? number : null;
+  }
+  function parseLaneThresholdsJson(raw: string): EvolvableThresholds | null {
+    const parsed = parseJsonMetadata(raw);
+    if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
+    // SAFETY: The tag check above establishes a plain object; fields are re-validated below.
+    const rec = parsed as LaneThresholdsRecord;
+    const minFeeIlRatio = rt.readFiniteLaneNumber(rec.minFeeIlRatio);
+    const volumeAuthThreshold = rt.readFiniteLaneNumber(rec.volumeAuthThreshold);
+    const minBinUtilization = rt.readFiniteLaneNumber(rec.minBinUtilization);
+    if (minFeeIlRatio === null || volumeAuthThreshold === null || minBinUtilization === null) {
+      return null;
+    }
+    return clampEvolvedThresholds({ minFeeIlRatio, volumeAuthThreshold, minBinUtilization });
+  }
+  /** Per-lane evolution pass over the same outcome window as the global one. */
+  rt.evolveLaneThresholds = (outcomes: ReadonlyArray<LaneOutcomeRecord>) =>
+    Effect.gen(function* () {
+      for (const lane of LANE_IDS) {
+        const laneOutcomes = outcomes.filter((o) => rt.laneIdOf(o.positionMode) === lane);
+        const laneResult = evolveThresholds(laneOutcomes, rt.laneThresholds[lane], {
+          maxChangePct: rt.config.evolutionMaxChangePct,
+          minOutcomes: rt.config.evolutionInterval,
+        });
+        if (!laneResult.changed) continue;
+        rt.laneThresholds[lane] = laneResult.thresholds;
+        rt.evolvedLaneThresholds.add(lane);
+        yield* rt.db
+          .setMetadata(`evolved_thresholds:${lane}`, JSON.stringify(laneResult.thresholds))
+          .pipe(Effect.catch(() => Effect.void));
+        console.info("[threshold-evolution] Evolved lane thresholds", {
+          lane,
+          minFeeIlRatio: laneResult.thresholds.minFeeIlRatio.toFixed(3),
+          volumeAuthThreshold: laneResult.thresholds.volumeAuthThreshold.toFixed(3),
+          minBinUtilization: laneResult.thresholds.minBinUtilization.toFixed(3),
+        });
+      }
+    });
+  function parseSignalWeightsJson(raw: string): SignalWeights | null {
+    const parsed = parseJsonMetadata(raw);
+    if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
+    // SAFETY: The tag check above establishes a plain object; fields are re-validated below.
+    const rec = parsed as SignalWeightsRecord;
+    const feeIlRatio = rt.readFiniteLaneNumber(rec.feeIlRatio);
+    const volumeAuthenticity = rt.readFiniteLaneNumber(rec.volumeAuthenticity);
+    const binUtilization = rt.readFiniteLaneNumber(rec.binUtilization);
+    const tvlUsd = rt.readFiniteLaneNumber(rec.tvlUsd);
+    const tvlVelocity = rt.readFiniteLaneNumber(rec.tvlVelocity);
+    const updatedAt = rt.readFiniteLaneNumber(rec.updatedAt);
+    if (
+      feeIlRatio === null ||
+      volumeAuthenticity === null ||
+      binUtilization === null ||
+      tvlUsd === null ||
+      tvlVelocity === null ||
+      updatedAt === null
+    ) {
+      return null;
+    }
+    return { feeIlRatio, volumeAuthenticity, binUtilization, tvlUsd, tvlVelocity, updatedAt };
+  }
+  rt.evolveLaneSignalWeights = (outcomes: ReadonlyArray<LaneOutcomeRecord>) =>
+    Effect.gen(function* () {
+      for (const lane of LANE_IDS) {
+        const laneOutcomes = outcomes.filter((o) => rt.laneIdOf(o.positionMode) === lane);
+        const laneWeights = computeSignalWeights(laneOutcomes, rt.laneSignalWeights[lane], {
+          windowDays: rt.config.signalWeightWindowDays,
+          minOutcomes: rt.config.signalWeightMinOutcomes,
+          boostFactor: rt.config.signalWeightBoostFactor,
+          decayFactor: rt.config.signalWeightDecayFactor,
+          weightFloor: rt.config.signalWeightFloor,
+          weightCeiling: rt.config.signalWeightCeiling,
+        });
+        if (laneWeights.updatedAt === rt.laneSignalWeights[lane].updatedAt) continue;
+        rt.laneSignalWeights[lane] = laneWeights;
+        yield* rt.db
+          .setMetadata(`signal_weights:${lane}`, JSON.stringify(laneWeights))
+          .pipe(Effect.catch(() => Effect.void));
+      }
+    });
+  rt.flushPendingDailyBaselineWrite = flushPendingDailyBaselineWrite;
+  rt.queueDailyBaselinePersist = queueDailyBaselinePersist;
+  rt.buildDailySeedContributions = buildDailySeedContributions;
+  rt.solBaselineAfterEmptyReapCorrection = solBaselineAfterEmptyReapCorrection;
+  rt.laneIdOf = laneIdOf;
+  rt.prospectiveLaneFor = prospectiveLaneFor;
+  rt.refreshThresholdsAfterReload = refreshThresholdsAfterReload;
+  rt.thresholdsFor = thresholdsFor;
+  rt.readFiniteLaneNumber = readFiniteLaneNumber;
+  rt.parseLaneThresholdsJson = parseLaneThresholdsJson;
+  rt.parseSignalWeightsJson = parseSignalWeightsJson;
+}
+
+function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
+  // oxlint-disable-next-line complexity -- boot/hydration sequence preserved from program.ts.
+  return Effect.gen(function* () {
+    // Micro-capital SOL-budget overrides (defaults preserve the constants).
+    rt.microSol = resolveMicroSolConfig(rt.config);
+    rt.solMinEntryLamports = rt.microSol.minEntryLamports;
+    rt.solGasReserveLamports = rt.microSol.gasReserveLamports;
+    rt.solWrapBufferLamports = rt.microSol.wrapBufferLamports;
+    // Rescale legacy raw prices to real units exactly once BEFORE positions are
+    // loaded into memory, so trackedPositions sees the same real prices the DB
+    // now holds (idempotent, all-or-nothing; see runPriceScaleBackfill).
+    yield* runPriceScaleBackfill(rt.db, rt.adapter);
+    // Load persisted positions at startup (keyed by position identity — a pool
+    // may hold several positions). A read failure is NEVER an empty book: paper
+    // positions cannot be recovered by chain reconciliation, and starting empty
+    // would seed paper cash without the deployed positions. Fail startup instead.
+    rt.allPositions = yield* rt.db.getAllPositions();
+    rt.trackedPositions = new Map<string, PositionRecord>();
+    for (const pos of rt.allPositions) {
+      rt.trackedPositions.set(pos.positionId, pos);
+    }
+    // Unknown closes stay exposed until an authoritative chain read resolves them.
+    // They are excluded from getAllPositions, so restore them explicitly at startup.
+    rt.pendingCloseIds = yield* rt.db.getPendingCloseVerificationPositions();
+    for (const positionId of rt.pendingCloseIds) {
+      const pos = yield* rt.db.getPosition(positionId);
+      if (pos !== null) rt.trackedPositions.set(positionId, pos);
+    }
+    // ─── Lifecycle / graceful shutdown state ──────────────────────────────────
+    // Signal handlers are installed BEFORE the initial scan cycle so a startup
+    // SIGTERM drains the active cycle/tx confirmation instead of hard-killing
+    // the process. First signal: drain ≤90s, stop resources, checkpoint + close
+    // DB, exit(0). Second signal: forced immediate exit(1).
+    rt.shuttingDown = false;
+    rt.shutdownStarted = false;
+    rt.shutdownSignalCount = 0;
+    rt.cycleInFlight = false;
+    rt.startupReconcileFiber = null;
+    rt.initialCycleFiber = null;
+    rt.schedulerFiber = null;
+    rt.orcaPaperRefreshFiber = null;
+    process.on("SIGINT", rt.onSigint);
+    process.on("SIGTERM", rt.onSigterm);
+    // Realized lifetime time-in-range counters (metadata-persisted); hydrated
+    // lazily from the DB on each position's first trackPositionRange cycle.
+    rt.positionRangeStatsCache = new Map<string, PositionRangeStats>();
+    rt.entryFailureBackoff = new Map<string, EntryFailureBackoff>();
+    // Stale-read guard (2026-12-14): last successful live position-value read
+    // per position, in-memory only. `refreshPositionValue` records every live
+    // chain read; evaluatePool derives the per-cycle stale set from it.
+    // In-memory by design: a restart re-anchors on its first observed failure,
+    // so a boot during an RPC outage gets the full grace instead of a mass
+    // forced exit on positions whose pre-restart reads were healthy.
+    rt.stalePositionReads = new StalePositionReadTracker();
+    // Last successfully assembled pool state per pool: fallback context for
+    // held-position EXIT evaluation when the entry-gate RPC/bin-array read
+    // fails. Bounded like other pool-keyed maps.
+    rt.lastKnownPoolStates = new Map<string, PoolState>();
+    rt.staleReadThresholds = {
+      staleMs: rt.config.positionStaleReadMs ?? 300_000,
+      staleExitMs: rt.config.positionStaleExitMs ?? 1_800_000,
+    };
+    rt.activeSafetyPause =
+      rt.autonomousExecution === null
+        ? null
+        : yield* rt.db
+            .getSafetyPause(
+              rt.autonomousExecution.walletAddress,
+              rt.autonomousExecution.agentInstanceId,
+            )
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+    rt.consecutiveCoreDataFailures = 0;
+    rt.consecutiveExecutionFailures = 0;
+    // Execution failures recorded in the CURRENT scan cycle (reset at cycle
+    // start) — the recovery signal for the issue #182 execution_failures
+    // pause auto-resolution: while the pause blocks ENTER/REBALANCE the
+    // consecutive counter cannot decay on its own, so a quiet cycle is what
+    // proves the spike passed.
+    rt.executionFailuresThisCycle = 0;
+    rt.coreDataFailuresThisCycle = 0;
+    // Proposal ids already applied THIS cycle (in-slot tail or redeploy):
+    // a retained-after-failure proposal must not re-apply to a second
+    // decision (e.g. another position on the same pool) in the same cycle.
+    rt.cycleAppliedProposalIds = new Set<string>();
+    // Regime-gate verdict for the CURRENT cycle, recomputed at the top of
+    // runScanCycle (module scope: the ENTER gate chain lives in a sibling
+    // function). Advisory-only — see the runScanCycle block for semantics.
+    rt.cycleHerdingBlock = false;
+    rt.dailyBaselineScope = {
+      walletAddress: resolveCandidateWallet(rt.executionWalletAddress),
+      agentInstanceId: rt.config.agentInstanceId,
+    };
+    rt.dailyBaseline = yield* loadDailyEquityBaseline(rt.db, rt.dailyBaselineScope);
+    rt.loadedSeedContributions = yield* loadDailyBaselineSeedContributions(
+      rt.db,
+      rt.dailyBaselineScope,
+    );
+    rt.dailyBaselineDay = rt.dailyBaseline.day;
+    rt.dailyBaselineEquityUsd = rt.dailyBaseline.equityUsd;
+    // SOL-denominated twin baseline (docs/plan/2026-12-15-sol-denominated-
+    // drawdown-and-pnl.md): null = unknown that day (no live SOL price or no
+    // SOL realized sum at seed time); the SOL gate stays quiet while unknown
+    // and the USD baseline/drawdown above are completely unaffected.
+    rt.dailyBaselineEquitySol = baselineFigureOrNull(rt.dailyBaseline.equitySol);
+    rt.dailyBaselineSolPriceUsd = baselineFigureOrNull(rt.dailyBaseline.solPriceUsd);
+    rt.dailyDrawdownPctSol = null;
+    // Live SOL price resolved once per cycle for SOL-equity conversion (null
+    // = unknown this cycle). Only fetched when SOL telemetry or the SOL gate
+    // is enabled; the config SOL_PRICE_USD fallback is never used here.
+    rt.cycleSolPriceUsdForEquity = null;
+    // True only when this cycle's liquid wallet value came from a successful
+    // measurement (live chain read or paper cash ledger) whose SOL price was
+    // captured in the same coherent observation. Unmeasured fallbacks never seed
+    // or compute the SOL baseline/drawdown.
+    rt.cycleWalletValuationMeasured = false;
+    rt.dailyBaselineSeedContributions =
+      rt.loadedSeedContributions !== null && rt.loadedSeedContributions.day === rt.dailyBaseline.day
+        ? rt.loadedSeedContributions
+        : null;
+    rt.pendingDailyBaselineWrite = null;
+    rt.dailyDrawdownPct = 0;
+    rt.scanCount = 0;
+    rt.lastWalletBalanceUsd = rt.config.paperPortfolioUsd;
+    // Latch for the once-per-distinct-state entry-cap config diagnostic.
+    rt.lastEntryCapWarningKey = null;
+    // Paper-cash ledger: the single paper equity source. Seeded from
+    // config.paperPortfolioUsd, then debited per paper ENTER and credited per
+    // paper EXIT settlement via the executor hooks below. Sizing,
+    // idle-capital, allocation and drawdown read cash + open marks — never
+    // seed + open marks (the old double-count inflated a 40% cap to 52%).
+    rt.paperCashUsd = rt.config.paperPortfolioUsd;
+    rt.paperRentLockedUsd = 0;
+    if (rt.config.paperTrading) {
+      const ledger = yield* loadPaperCashLedger(
+        rt.db,
+        rt.config.paperPortfolioUsd,
+        rt.allPositions,
+      );
+      rt.paperCashUsd = ledger.cashUsd;
+      rt.paperRentLockedUsd = ledger.lockedRentUsd;
+    }
+    // False until the first SUCCESSFUL live chain wallet read. The session-local
+    // seed (config.paperPortfolioUsd, default $10,000) is fictional for live mode;
+    // this flag keeps it from ever authorizing a live entry during an RPC outage
+    // before any real balance is known.
+    rt.walletEverReadSuccessfully = false;
+    // Set when a post-transaction wallet re-read FAILS after a successful LIVE
+    // ENTER: trackedPositions already holds the new position while the cycle-top
+    // balance still includes the deployed capital, so the next pool would
+    // double-count (wallet + position) and could authorize exposure above the
+    // allocation cap. Blocks all further entries for the rest of the cycle;
+    // reset at the top wallet read every cycle. EXIT-origin failures do NOT set
+    // it (a stale balance under-counts → gates tighten → the safe direction).
+    rt.liveEntriesBlockedRestOfCycle = false;
+    // Issue #170: per-cycle native-SOL budget for SOL-funded (autonomous
+    // canary/live) entries. Read once at cycle start; each live ENTER commits
+    // its estimated SOL cost and is refreshed from chain after every live
+    // ENTER/EXIT attempt. When unknown (read failed), the gate skips entries
+    // fail-closed — never commit SOL the engine cannot confirm exists.
+    rt.entrySolBudgetLamports = 0n;
+    rt.entrySolBudgetKnown = false;
+    // Live SOL price the estimate keys off (0 = unknown → budget unknown →
+    // entries skipped fail-closed). Set together with the budget at cycle start.
+    rt.entrySolPriceUsd = 0;
+    // SOL-funded entries (autonomous canary/live) buy pool-token deficits with
+    // SOL swaps; plain live entries are USDC-funded and only need SOL for gas,
+    // which the top-up mechanism handles per entry. The batch reserve gate
+    // applies only to the SOL-funded mode (the issue #170 drain scenario).
+    rt.solFundedEntryMode = isSolFundedEntryMode(rt.config.autonomousTokenMode);
+    rt.lastSnapshotPruneAt = 0;
+    // BR5: status-heartbeat throttle. The 46 B report body is trivial, but a
+    // per-cycle POST at fast cadence pays full request/TLS overhead per cycle
+    // (~1 MB/day at 60 s for registered installs; handshakes dominate). A
+    // 15-min cadence keeps liveness semantics with ~99% fewer requests. The
+    // shutdown report bypasses the throttle (separate call site).
+    rt.lastHeartbeatAtMs = 0;
+    rt.HEARTBEAT_MIN_INTERVAL_MS = 900_000;
+    // AX-PERF: fallen-angel discovery previously fetched a fresh discovery
+    // page EVERY cycle (1,440 fetches/day at 60 s cadence, each followed by
+    // per-pool signal consults). A 30-min cadence matches the market
+    // universe refresh; qualified candidates persist in the scan set
+    // between refreshes. Page rotation uses its OWN ordinal advancing by 1
+    // per refresh (review M3): reusing scanOrdinal would sample every ~30th
+    // ordinal, aliasing forever to one page whenever pageCount divides the
+    // stride. The throttle stamps only on a successful (non-empty) fetch,
+    // so a discovery outage retries next cycle instead of burning 30 min.
+    rt.lastFallenAngelRefreshAtMs = 0;
+    rt.fallenAngelPageOrdinal = 0;
+    rt.FALLEN_ANGEL_REFRESH_INTERVAL_MS = 30 * 60_000;
+    // Lower bound (epoch ms) of the next per-cycle PnL audit window. Advances
+    // after every completed audit so closes from cycles that never reach
+    // finalizeScanCycle (empty scan set after the settlement phase) are still
+    // audited by the next finalizing cycle instead of falling between windows.
+    rt.lastPnlAuditAt = 0;
+    // The first cycle's start, captured once: if that cycle (or several) return
+    // early before any audit completes, the opening window must still begin
+    // here — not at the first finalizing cycle's own start.
+    rt.firstPnlAuditBoundary = 0;
+    // F2: per-pool recent active-bin history (in-memory ring buffer; resets on restart)
+    rt.binHistoryCap = Math.max(
+      rt.config.volatilityLookbackSnapshots,
+      rt.config.oorRecoveryLookbackCycles,
+      2,
+    );
+    rt.binHistory = new Map<string, number[]>();
+    rt.binHistoryLastPushAt = new Map<string, number>();
+    // Latest bin step per pool (regime-gate needs it to convert bin deltas into
+    // price-return space; refreshed alongside the bin history).
+    rt.binStepByAddress = new Map<string, number>();
+    // Issue #196 follow-up: route-probe results cache. The autonomous-candidate
+    // refresh probes every non-SOL candidate mint in both directions (SOL→token
+    // and token→SOL) with FIXED probe amounts — identical requests repeated
+    // every cycle, up to ~80 quote calls per cycle (the dominant Jupiter
+    // traffic term, ~70% of the self-inflicted keyless rate-limit pressure).
+    // Successful probes are cached for one scan interval (min 10 min): route
+    // availability is stable, and a miss only re-probes. Failures are NOT
+    // cached — during a Jupiter 429 cooldown the gate fails them fast with
+    // zero network, so a transient ban can never poison route availability.
+    rt.routeProbeResults = new Map<string, { available: boolean; expiresAt: number }>();
+    rt.routeProbeCacheTtlMs = Math.max(rt.config.scanIntervalMs, 10 * 60_000);
+    // F6: paper-trading day counter — persisted in metadata table so it
+    // survives restarts. Increments when the day boundary rolls over.
+    rt.PAPER_DAYS_KEY = "paperTradingDaysAccumulated";
+    rt.PAPER_DAYS_LAST_KEY = "paperTradingLastDayIso";
+    rt.tickPaperDays = Effect.gen(function* () {
+      if (!rt.config.paperTrading) return 0;
+      const lastDay = yield* rt.db
+        .getMetadata(rt.PAPER_DAYS_LAST_KEY)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const today = rt.todayIso();
+      if (lastDay === today) return 0;
+      const stored = yield* rt.db
+        .getMetadata(rt.PAPER_DAYS_KEY)
+        .pipe(Effect.catch(() => Effect.succeed("0")));
+      const current = Number(stored) || 0;
+      const next = current + 1;
+      yield* rt.db
+        .setMetadataBatch([
+          { key: rt.PAPER_DAYS_KEY, value: String(next) },
+          { key: rt.PAPER_DAYS_LAST_KEY, value: today },
+        ])
+        .pipe(Effect.catch(() => Effect.void));
+      if (next % 7 === 0) {
+        console.info(`[paper-validation] ${next} paper days accumulated`);
+      }
+      return next;
+    });
+    rt.readPaperDays = Effect.gen(function* () {
+      const stored = yield* rt.db
+        .getMetadata(rt.PAPER_DAYS_KEY)
+        .pipe(Effect.catch(() => Effect.succeed("0")));
+      return Number(stored) || 0;
+    });
+    // ─── Threshold evolution state ────────────────────────────────────────
+    rt.EVOLUTION_COUNT_KEY = "threshold_evolution_count";
+    // Provenance: true once the global (or a lane's) thresholds came from the DB
+    // or an evolution pass. Config reloads only rebase the values that are still
+    // config-backed, so independently evolved thresholds are never overwritten.
+    rt.globalThresholdsEvolved = false;
+    rt.evolvedThresholds = rt.configThresholdsFrom();
+    rt.loadEvolvedThresholds = Effect.gen(function* () {
+      const stored = yield* rt.db
+        .getEvolvedThresholds()
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      if (!stored) return;
+      rt.globalThresholdsEvolved = true;
+      // Persisted thresholds are read verbatim, so a value written before the
+      // evolution bands existed (live DB carried volumeAuth 1.01 / feeIl 5.21)
+      // would wedge the gates forever: a volume-auth floor above the score's 1.0
+      // ceiling is unsatisfiable. Repair it at startup and write the repair back.
+      const bounded = clampEvolvedThresholds(stored);
+      rt.evolvedThresholds = bounded;
+      if (
+        bounded.minFeeIlRatio !== stored.minFeeIlRatio ||
+        bounded.volumeAuthThreshold !== stored.volumeAuthThreshold ||
+        bounded.minBinUtilization !== stored.minBinUtilization
+      ) {
+        yield* rt.db.saveEvolvedThresholds(bounded).pipe(Effect.catch(() => Effect.void));
+        console.warn("[threshold-evolution] Repaired out-of-band persisted thresholds", {
+          stored,
+          repaired: bounded,
+        });
+      }
+    });
+    yield* rt.loadEvolvedThresholds;
+    rt.laneThresholds = {
+      normal: rt.evolvedThresholds,
+      launch: rt.evolvedThresholds,
+      "fallen-angel": rt.evolvedThresholds,
+      "hot-window": rt.evolvedThresholds,
+    };
+    // Lanes seeded from a persisted GLOBAL row are evolved too (their initial
+    // value is the evolved global, not config); per-lane rows/evolution add more.
+    rt.evolvedLaneThresholds = new Set<LaneId>(rt.globalThresholdsEvolved ? LANE_IDS : []);
+    rt.loadLaneThresholds = Effect.gen(function* () {
+      for (const lane of LANE_IDS) {
+        const raw = yield* rt.db
+          .getMetadata(`evolved_thresholds:${lane}`)
+          .pipe(Effect.catch(() => Effect.succeed(null)));
+        if (raw === null) continue;
+        const parsed = rt.parseLaneThresholdsJson(raw);
+        if (parsed !== null) {
+          rt.laneThresholds[lane] = parsed;
+          rt.evolvedLaneThresholds.add(lane);
+        }
+      }
+    });
+    yield* rt.loadLaneThresholds;
+    rt.tryEvolveThresholds = Effect.gen(function* () {
+      const countStr = yield* rt.db
+        .getMetadata(rt.EVOLUTION_COUNT_KEY)
+        .pipe(Effect.catch(() => Effect.succeed("0")));
+      const count = Number(countStr) || 0;
+
+      if (count < rt.config.evolutionInterval) return;
+
+      const outcomes = yield* rt.db
+        .getClosedPositionOutcomes(1000)
+        .pipe(Effect.catch(() => Effect.succeed([])));
+
+      const result = evolveThresholds(outcomes, rt.evolvedThresholds, {
+        maxChangePct: rt.config.evolutionMaxChangePct,
+        minOutcomes: rt.config.evolutionInterval,
+      });
+
+      if (result.changed) {
+        rt.evolvedThresholds = result.thresholds;
+        rt.globalThresholdsEvolved = true;
+        yield* rt.db.saveEvolvedThresholds(result.thresholds).pipe(Effect.catch(() => Effect.void));
+        console.info("[threshold-evolution] Evolved thresholds", {
+          minFeeIlRatio: result.thresholds.minFeeIlRatio.toFixed(3),
+          volumeAuthThreshold: result.thresholds.volumeAuthThreshold.toFixed(3),
+          minBinUtilization: result.thresholds.minBinUtilization.toFixed(3),
+        });
+
+        const newWeights = computeSignalWeights(outcomes, rt.signalWeights, {
+          windowDays: rt.config.signalWeightWindowDays,
+          minOutcomes: rt.config.signalWeightMinOutcomes,
+          boostFactor: rt.config.signalWeightBoostFactor,
+          decayFactor: rt.config.signalWeightDecayFactor,
+          weightFloor: rt.config.signalWeightFloor,
+          weightCeiling: rt.config.signalWeightCeiling,
+        });
+        if (newWeights.updatedAt !== rt.signalWeights.updatedAt) {
+          rt.signalWeights = newWeights;
+          yield* rt.db.saveSignalWeights(newWeights).pipe(Effect.catch(() => Effect.void));
+          console.info("[signal-weights] Recomputed weights", {
+            feeIlRatio: newWeights.feeIlRatio.toFixed(3),
+            volumeAuthenticity: newWeights.volumeAuthenticity.toFixed(3),
+            binUtilization: newWeights.binUtilization.toFixed(3),
+            tvlUsd: newWeights.tvlUsd.toFixed(3),
+            tvlVelocity: newWeights.tvlVelocity.toFixed(3),
+          });
+        }
+      }
+      yield* rt.evolveLaneThresholds(outcomes);
+      yield* rt.evolveLaneSignalWeights(outcomes);
+      yield* rt.db.setMetadata(rt.EVOLUTION_COUNT_KEY, "0").pipe(Effect.catch(() => Effect.void));
+    });
+    rt.incrementEvolutionCount = Effect.gen(function* () {
+      const countStr = yield* rt.db
+        .getMetadata(rt.EVOLUTION_COUNT_KEY)
+        .pipe(Effect.catch(() => Effect.succeed("0")));
+      const count = Number(countStr) || 0;
+      yield* rt.db
+        .setMetadata(rt.EVOLUTION_COUNT_KEY, String(count + 1))
+        .pipe(Effect.catch(() => Effect.void));
+    });
+    // ─── Signal weights state ─────────────────────────────────────────────
+    rt.DEFAULT_SIGNAL_WEIGHTS = {
+      feeIlRatio: 1.0,
+      volumeAuthenticity: 1.0,
+      binUtilization: 1.0,
+      tvlUsd: 1.0,
+      tvlVelocity: 1.0,
+      updatedAt: Date.now(),
+    };
+    rt.signalWeights = rt.DEFAULT_SIGNAL_WEIGHTS;
+    rt.loadSignalWeights = Effect.gen(function* () {
+      const stored = yield* rt.db.getSignalWeights().pipe(Effect.catch(() => Effect.succeed(null)));
+      if (stored) {
+        rt.signalWeights = stored;
+      }
+    });
+    yield* rt.loadSignalWeights;
+    // Per-lane signal weights (AX-L): seeded from the global row, evolved per
+    // lane from lane outcomes, persisted as signal_weights:<lane>. Global
+    // weights remain the fallback/seed and keep evolving as before.
+    rt.laneSignalWeights = {
+      normal: rt.signalWeights,
+      launch: rt.signalWeights,
+      "fallen-angel": rt.signalWeights,
+      "hot-window": rt.signalWeights,
+    };
+    rt.loadLaneSignalWeights = Effect.gen(function* () {
+      for (const lane of LANE_IDS) {
+        const raw = yield* rt.db
+          .getMetadata(`signal_weights:${lane}`)
+          .pipe(Effect.catch(() => Effect.succeed(null)));
+        if (raw === null) continue;
+        const parsed = rt.parseSignalWeightsJson(raw);
+        if (parsed !== null) rt.laneSignalWeights[lane] = parsed;
+      }
+    });
+    yield* rt.loadLaneSignalWeights;
+    yield* cleanupLegacyPaperPositions(rt.config, rt.db, rt.trackedPositions);
+  });
+}
+
+function startupReconcileAndExpose(rt: LiveProgramRuntime): Effect.Effect<boolean, Error> {
+  return Effect.gen(function* () {
+    // Startup reconcile runs in a tracked fiber so a SIGTERM arriving while it
+    // waits on RPC drains (cycleInFlight) or interrupts + joins it before any
+    // shared resource is closed. Without the fiber the handler saw
+    // cycleInFlight=false and no interruptible startup work.
+    rt.cycleInFlight = true;
+    rt.startupReconcile = yield* Effect.forkChild(
+      reconcilePositions(
+        rt.adapter,
+        rt.db,
+        rt.memory,
+        rt.trackedPositions,
+        [
+          ...new Set([
+            ...rt.approvedPoolAddresses,
+            ...rt.marketScanPools,
+            ...rt.autonomousCandidatePools,
+          ]),
+        ],
+        rt.config.reconcileAdoptExternalPositions !== false,
+        // Paper books never adopt chain positions (even scan-set pools): a paper
+        // profile that happens to carry a wallet key would otherwise book the
+        // live wallet's positions as $0-basis shadow rows (2026-12-12).
+        rt.config.paperTrading === true,
+      ).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            rt.cycleInFlight = false;
+          }),
+        ),
+      ),
+    );
+    rt.startupReconcileFiber = rt.startupReconcile;
+    rt.initialReconcileResult = yield* Fiber.join(rt.startupReconcile);
+    rt.startupReconcileFiber = null;
+    // A SIGTERM during startup reconcile may have finished draining while this
+    // fiber resumed; never start the HTTP server (or anything else) on the way
+    // down. Mirrors the post-initial-scan guard below.
+    if (rt.shuttingDown) return false;
+    rt.refreshPoolsToScan(rt.initialReconcileResult);
+    // Seed the agent state snapshot with current positions before exposing the
+    // Seed the HTTP read snapshot so held pools are visible immediately after
+    // startup (not just after the first scan cycle).
+    yield* rt.agentState
+      .updateSnapshot({ positions: buildPositionSnapshots(rt.trackedPositions.values()) })
+      .pipe(Effect.catch(() => Effect.void));
+    // Seed the resolved policy BEFORE exposing the HTTP API so /agent-policy
+    // never reports initialSnapshot defaults on a non-default config.
+    yield* rt.agentState
+      .setAgentPolicy(initialAgentPolicyFromConfig(rt.config))
+      .pipe(Effect.catch(() => Effect.void));
+    // Start the read-only HTTP status server (proposals go through the
+    // DB queue via `prism propose|approve` / `prism mcp`, not HTTP).
+    yield* rt.httpStatusServer.start().pipe(Effect.catch(() => Effect.void));
+    return true;
+  });
+}
+
+export function startupLiveRuntime(rt: LiveProgramRuntime): Effect.Effect<boolean, Error> {
+  return Effect.gen(function* () {
+    yield* startupCore(rt);
+    yield* initScanUniverseState(rt);
+    const shouldContinue = yield* startupReconcileAndExpose(rt);
+    if (!shouldContinue) return false;
+    yield* initPostCycleState(rt);
+    return true;
+  });
+}

@@ -53,10 +53,7 @@ export const DEFAULT_MAX_LINES = 2000;
  * `program` to its measured close size. Tighten each cap to the real line count
  * as the phase lands.
  */
-export const FILE_CAPS: ReadonlyMap<string, number> = new Map([
-  // ── Phase 1-4 targets ─────────────────────────────────────────────────────
-  ["engine/program.ts", 17862],
-]);
+export const FILE_CAPS: ReadonlyMap<string, number> = new Map([]);
 
 /**
  * Caps for files that a parallel change is expected to create. Unlike

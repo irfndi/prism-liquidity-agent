@@ -1,0 +1,668 @@
+/**
+ * Hot-window lane, drift metrics, strategy-shape resolution and per-decision
+ * tail plumbing extracted from program.ts.
+ */
+
+import { utcDayStart } from "../churn-guard.js";
+import { PositionRecord } from "../db-service.js";
+import { positionsForPool } from "../execution-helpers.js";
+import {
+  computeShortWindowVolumes,
+  detectVolumeSpike,
+  evaluateHotWindowEnter,
+  evaluateHotWindowExit,
+  hotWindowDayKey,
+  isHotLossReentryBlocked,
+  needsHotWindowStatsRefresh,
+} from "../hot-window.js";
+import { DecisionExecPool } from "../paper-ledger.js";
+import { solBidResearchActive } from "../sol-bid-research.js";
+import { computeBinVolatilityStddev, recommendStrategy } from "../strategy-service.js";
+import {
+  AgentDecision,
+  EntryStrategySpec,
+  EntryStrategyType,
+  PoolSnapshot,
+  PoolState,
+} from "../types.js";
+import { logger, numberOrDefault } from "./cycle-support.js";
+import {
+  buildHotEnterReasoning,
+  buildHotWindowVolumeSpike,
+  isHotBurstEntry,
+  resolveHotWindowSizeBand,
+} from "./launch-helpers.js";
+import { Effect } from "effect";
+import type { VolumeSpikeResult } from "../hot-window.js";
+import type { MeteoraPoolStats, RiskResult } from "../services.js";
+import type { TaSignal } from "../ta-signals.js";
+import type { HotWindowCycleConfig, PoolDriftMetrics, TailPosition } from "./live-program-model.js";
+import type { LiveProgramRuntime } from "./live-program-types.js";
+
+export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
+  /** Hot-window daily state: loss-halt flag, day key, consumed trip budget. */
+  function readHotWindowDayState(nowMs: number, dailyLossHaltUsd: number) {
+    return Effect.gen(function* () {
+      // Daily loss halt: sum today's closed hot-window realized PnL.
+      // AX-PERF: SQL-side sum over today's hot-window closes (UTC day window
+      // == hotWindowDayKey equality) instead of the full closed ledger.
+      let halted = false;
+      const dayKey = hotWindowDayKey(nowMs);
+      const todaysRealizedHot = yield* rt.db
+        .getHotWindowRealizedSumSince(utcDayStart(nowMs))
+        .pipe(Effect.catch(() => Effect.succeed(0)));
+      if (todaysRealizedHot < -dailyLossHaltUsd) halted = true;
+      // Trip budget for today.
+      const tripsRaw = yield* rt.db
+        .getMetadata(`hot_trips:${dayKey}`)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const tripsToday = tripsRaw === null ? 0 : Number(tripsRaw) || 0;
+      return { halted, dayKey, tripsToday };
+    });
+  }
+  /** Fresh/requalified hot-window candidate TVL: the data-API print wins when valid. */
+  function hotWindowEffectiveTvlUsd(pool: PoolState, datapiStats: MeteoraPoolStats | null): number {
+    if (datapiStats === null) return pool.tvlUsd;
+    if (!Number.isFinite(datapiStats.tvlUsd) || datapiStats.tvlUsd <= 0) return pool.tvlUsd;
+    return datapiStats.tvlUsd;
+  }
+  /** Exit lifecycle for held hot positions. */
+  function evaluateHotWindowExits(
+    hotPositions: PositionRecord[],
+    hotCfg: HotWindowCycleConfig,
+    nowMs: number,
+    halted: boolean,
+  ): AgentDecision[] {
+    const hotDecisions: Array<AgentDecision> = [];
+    for (const p of hotPositions) {
+      const exitEval = evaluateHotWindowExit({
+        config: hotCfg,
+        ageMs: nowMs - p.timestamp,
+        outOfRangeSince: p.outOfRangeSince,
+        halted,
+      });
+      if (exitEval.exit) {
+        hotDecisions.push({
+          action: "EXIT",
+          poolAddress: p.poolAddress,
+          positionId: p.positionId,
+          confidence: 1,
+          reasoning: `[hot-window:${exitEval.reason}] ${p.positionId} (halted=${halted}, age ${((nowMs - p.timestamp) / 60_000).toFixed(0)}m, hold ${hotCfg.holdMaxMs / 60_000}m)`,
+        });
+      }
+    }
+    return hotDecisions;
+  }
+  /** ENTER a currently-printing, correctly-sized pool (no hot held, no non-hot held). */
+  function qualifyHotWindowEnter(
+    poolAddress: string,
+    pool: PoolState,
+    datapiStats: MeteoraPoolStats | null,
+    hotCfg: HotWindowCycleConfig,
+    nowMs: number,
+    tripsToday: number,
+  ): Effect.Effect<
+    { readonly hotEnter: AgentDecision | null; readonly hotSkipReason: string },
+    never
+  > {
+    return Effect.gen(function* () {
+      // Flash trigger B (volume burst): fees lag volume, so a measured
+      // burst against the pool's OWN trailing snapshot baseline is the
+      // EARLY entry signal while the 1h fee ratio still lags its floor.
+      // Measured stats only (datapi/gecko rows); modeled heuristic volume
+      // never classifies. Fail-open: thin history or unmeasured source →
+      // no verdict → trigger A rules alone.
+      function detectHotVolumeBurst(): Effect.Effect<
+        { readonly verdict: VolumeSpikeResult | null; readonly measuredVolume24h: number | null },
+        never
+      > {
+        return Effect.gen(function* () {
+          if (
+            hotCfg.volumeSpike === undefined ||
+            (pool.statsSource !== "datapi" && pool.statsSource !== "geckoterminal")
+          ) {
+            return { verdict: null, measuredVolume24h: null };
+          }
+          const volWindowMs = Math.max(
+            30 * 60_000,
+            (hotCfg.volumeSpike.baselineWindow + 3) * (rt.config.scanIntervalMs ?? 600_000),
+          );
+          const volSnaps = yield* rt.db
+            .getLightSnapshots(poolAddress, nowMs - volWindowMs, nowMs)
+            .pipe(
+              Effect.catch(() =>
+                // SAFETY: The fallback literal satisfies the declared readonly array type.
+                Effect.succeed([] as ReadonlyArray<PoolSnapshot>),
+              ),
+            );
+          const measuredVols = volSnaps
+            .filter((s) => s.statsSource === "datapi" || s.statsSource === "geckoterminal")
+            .map((s) => s.volume24hUsd);
+          if (measuredVols.length === 0) {
+            return { verdict: null, measuredVolume24h: null };
+          }
+          return {
+            verdict: detectVolumeSpike({
+              volumes: measuredVols,
+              baselineWindow: hotCfg.volumeSpike.baselineWindow,
+              spikeRatio: hotCfg.volumeSpike.spikeRatio,
+              minPoints: hotCfg.volumeSpike.minPoints,
+            }),
+            measuredVolume24h: pool.volume24hUsd,
+          };
+        });
+      }
+
+      function readShortWindowVolumes(): Effect.Effect<
+        { readonly volume1mUsd: number | null; readonly volume5mUsd: number | null },
+        never
+      > {
+        if (hotCfg.shortWindowVolume === undefined) {
+          return Effect.succeed({ volume1mUsd: null, volume5mUsd: null });
+        }
+        if (pool.statsSource !== "datapi" && pool.statsSource !== "geckoterminal") {
+          return Effect.succeed({ volume1mUsd: null, volume5mUsd: null });
+        }
+        return Effect.gen(function* () {
+          const now = Date.now();
+          const snaps = yield* rt.db.getLightSnapshots(poolAddress, now - 10 * 60_000, now).pipe(
+            Effect.catch(() =>
+              // SAFETY: The fallback literal satisfies the declared readonly array type.
+              Effect.succeed([] as ReadonlyArray<PoolSnapshot>),
+            ),
+          );
+          const readings = snaps
+            .filter((s) => s.statsSource === "datapi" || s.statsSource === "geckoterminal")
+            .map((s) => ({ tsMs: s.timestamp, volume24hUsd: s.volume24hUsd }));
+          return computeShortWindowVolumes({
+            readings,
+            nowMs: now,
+            maxStalenessMs: Math.max(5 * 60_000, 2 * (rt.config.scanIntervalMs ?? 600_000)),
+          });
+        });
+      }
+
+      const burst = yield* detectHotVolumeBurst();
+      const volumeSpikeVerdict = burst.verdict;
+      const measuredVolume24h = burst.measuredVolume24h;
+      const shortVolumes = yield* readShortWindowVolumes();
+      const enterEval = evaluateHotWindowEnter({
+        config: hotCfg,
+        feeTvlRatio1h: datapiStats?.feeTvlRatio1h ?? null,
+        tvlUsd: rt.hotWindowEffectiveTvlUsd(pool, datapiStats),
+        volumeSpike: volumeSpikeVerdict,
+        volume24hUsd: measuredVolume24h,
+        volume1mUsd: shortVolumes.volume1mUsd,
+        volume5mUsd: shortVolumes.volume5mUsd,
+      });
+      if (enterEval.qualify) {
+        const burstEntry = isHotBurstEntry(
+          volumeSpikeVerdict,
+          datapiStats?.feeTvlRatio1h,
+          hotCfg.printingRatio1h,
+        );
+        return {
+          hotEnter: {
+            action: "ENTER",
+            poolAddress,
+            confidence: 0.7,
+            reasoning: buildHotEnterReasoning(
+              burstEntry,
+              volumeSpikeVerdict?.ratio ?? null,
+              datapiStats?.feeTvlRatio1h,
+              pool.tvlUsd,
+              enterEval.sizeUsd,
+              tripsToday,
+              hotCfg.maxTripsPerDay,
+            ),
+            positionSizeUsd: enterEval.sizeUsd,
+            positionMode: "hot-window",
+            entryStrategySpec: rt.config.hotWindowEntryStrategyType ?? "spot",
+          } as const,
+          hotSkipReason: "",
+        };
+      }
+      return { hotEnter: null, hotSkipReason: enterEval.rejectReason ?? "rejected" };
+    });
+  }
+  // ── Hot-window capture lane ──────────────────────────────────────────
+  // A config-gated high-frequency lane that ONLY enters a pool currently
+  // printing fees within a depth band so a tiny entry captures a meaningful
+  // share. It fully owns any pool it holds a hot position on or is about to
+  // enter — the generic loop is skipped for owned pools (no double-entry).
+  // Returns decisions to emit, or null to fall through to the generic loop.
+  function buildHotWindowShortWindowVolume():
+    | { readonly minVolume1mUsd: number; readonly minVolume5mUsd: number }
+    | undefined {
+    const minVolume1mUsd = numberOrDefault(rt.config.hotWindowMinVolume1mUsd, 0);
+    const minVolume5mUsd = numberOrDefault(rt.config.hotWindowMinVolume5mUsd, 0);
+    if (!(minVolume1mUsd > 0 && minVolume5mUsd > 0)) return undefined;
+    return { minVolume1mUsd, minVolume5mUsd };
+  }
+  /** Build the hot-window config bundle from operator config (pure). */
+  function buildHotWindowConfig(): HotWindowCycleConfig {
+    return {
+      enabled: true,
+      ...resolveHotWindowSizeBand(
+        rt.config.hotWindowEntrySizeUsd,
+        rt.config.hotWindowMaxPoolTvlUsd,
+        rt.config.hotWindowMinPoolTvlUsd,
+        rt.config.hotWindowPrintingRatio1h,
+      ),
+      minSharePct: rt.config.hotWindowMinSharePct ?? 0.005,
+      maxSharePct: rt.config.hotWindowMaxSharePct ?? 0.05,
+      holdMaxMs: rt.config.hotWindowHoldMaxMs ?? 1_800_000,
+      maxTripsPerDay: rt.config.hotWindowMaxTripsPerDay ?? 30,
+      dailyLossHaltUsd: rt.config.hotWindowDailyLossHaltUsd ?? 3,
+      maxOpen: rt.config.hotWindowMaxOpen ?? 2,
+      lossReentryBlockMs: rt.config.hotWindowReentryBlockMs ?? 3_600_000,
+      volumeSpike: buildHotWindowVolumeSpike(
+        rt.config.flashVolumeTriggerEnabled,
+        rt.config.flashBaselineWindow,
+        rt.config.flashMinSpikeRatio,
+        rt.config.flashMinVolumeUsd,
+      ),
+      shortWindowVolume: rt.buildHotWindowShortWindowVolume(),
+    };
+  }
+  function runHotWindowLane(
+    poolAddress: string,
+    pool: PoolState,
+    datapiStats: MeteoraPoolStats | null,
+    suppressEnter: boolean,
+    datapiStatsObservedAtMs: number | null = null,
+  ): Effect.Effect<ReadonlyArray<AgentDecision> | null, never> {
+    if (rt.config.hotWindowEnabled !== true) return Effect.succeed(null);
+    return Effect.gen(function* () {
+      const nowMs = Date.now();
+      const allPoolPositions = positionsForPool(rt.trackedPositions, poolAddress);
+      const hotPositions = allPoolPositions.filter((p) => p.positionMode === "hot-window");
+      const nonHotHeld = allPoolPositions.filter((p) => p.positionMode !== "hot-window").length > 0;
+      const hotCfg = rt.buildHotWindowConfig();
+      const dayState = yield* rt.readHotWindowDayState(nowMs, hotCfg.dailyLossHaltUsd);
+      // Exit lifecycle for held hot positions.
+      const hotDecisions = rt.evaluateHotWindowExits(hotPositions, hotCfg, nowMs, dayState.halted);
+      /** Refresh stale reused universe stats before a hot-window ENTER (fail closed on failure). */
+      function resolveFreshCandidateStats(): Effect.Effect<
+        { readonly stats: MeteoraPoolStats | null; readonly skipReason: string | null },
+        never
+      > {
+        if (!needsHotWindowStatsRefresh(datapiStatsObservedAtMs, nowMs)) {
+          return Effect.succeed({ stats: datapiStats, skipReason: null });
+        }
+        const observedAgeMs =
+          datapiStatsObservedAtMs !== null ? nowMs - datapiStatsObservedAtMs : null;
+        return Effect.gen(function* () {
+          const fresh = yield* rt.meteoraDatapi.getPoolData(poolAddress);
+          if (fresh === null) {
+            logger.warn(
+              "Hot-window: stale candidate stats could not be refreshed — skipping ENTER",
+              { pool: poolAddress, observedAgeMs },
+            );
+            return { stats: datapiStats, skipReason: "stale-stats-refresh-failed" };
+          }
+          logger.info("Hot-window: refreshed stale candidate stats before ENTER", {
+            pool: poolAddress,
+            observedAgeMs,
+            feeTvlRatio1h: fresh.feeTvlRatio1h,
+            tvlUsd: fresh.tvlUsd,
+          });
+          return { stats: fresh, skipReason: null };
+        });
+      }
+      /** Cheap capacity/day-budget conditions checked before any hot-window refresh. */
+      function hotEnterCapacitySkipReason(
+        hotPositions: PositionRecord[],
+        nonHotHeld: boolean,
+        dayState: { readonly halted: boolean; readonly tripsToday: number },
+        hotCfg: HotWindowCycleConfig,
+      ): string | null {
+        if (hotPositions.length > 0) return "already-holding-hot";
+        if (dayState.halted) return "daily-loss-halt";
+        if (nonHotHeld) return "non-hot-held";
+        const openHot = Array.from(rt.trackedPositions.values()).filter(
+          (p) => p.positionMode === "hot-window",
+        ).length;
+        if (openHot >= hotCfg.maxOpen) return "open-cap";
+        if (dayState.tripsToday >= hotCfg.maxTripsPerDay) return "trip-budget";
+        return null;
+      }
+
+      /** AX-X loss re-entry block: fresh closed-row read, fail-open on errors. */
+      function hotLossReentryBlockReason(
+        hotCfg: HotWindowCycleConfig,
+        nowMs: number,
+      ): Effect.Effect<string | null, never> {
+        if (!(hotCfg.lossReentryBlockMs > 0)) return Effect.succeed(null);
+        const readLatestLoss = rt.db.getLatestHotWindowLossCloseAt;
+        return Effect.gen(function* () {
+          const latestLossCloseAtMs = readLatestLoss
+            ? yield* readLatestLoss(poolAddress, nowMs - hotCfg.lossReentryBlockMs).pipe(
+                Effect.catch(() => Effect.succeed(null)),
+              )
+            : null;
+          return isHotLossReentryBlocked({
+            blockMs: hotCfg.lossReentryBlockMs,
+            latestLossCloseAtMs,
+            nowMs,
+          })
+            ? "loss-reentry-block"
+            : null;
+        });
+      }
+
+      // ENTER a currently-printing, correctly-sized pool (only when this pool
+      // holds no hot position and carries no non-hot position this cycle).
+      function resolveHotEnter(
+        hotPositions: PositionRecord[],
+        nonHotHeld: boolean,
+        dayState: { readonly halted: boolean; readonly tripsToday: number },
+        hotCfg: HotWindowCycleConfig,
+        nowMs: number,
+      ): Effect.Effect<
+        { readonly hotEnter: AgentDecision | null; readonly hotSkipReason: string | null },
+        never
+      > {
+        return Effect.gen(function* () {
+          const capacityReason = hotEnterCapacitySkipReason(
+            hotPositions,
+            nonHotHeld,
+            dayState,
+            hotCfg,
+          );
+          if (capacityReason !== null) return { hotEnter: null, hotSkipReason: capacityReason };
+          const lossReason = yield* hotLossReentryBlockReason(hotCfg, nowMs);
+          if (lossReason !== null) return { hotEnter: null, hotSkipReason: lossReason };
+          const freshStats = yield* resolveFreshCandidateStats();
+          if (freshStats.skipReason !== null) {
+            return { hotEnter: null, hotSkipReason: freshStats.skipReason };
+          }
+          const entered = yield* rt.qualifyHotWindowEnter(
+            poolAddress,
+            pool,
+            freshStats.stats,
+            hotCfg,
+            nowMs,
+            dayState.tripsToday,
+          );
+          if (entered.hotEnter === null) {
+            return { hotEnter: null, hotSkipReason: entered.hotSkipReason };
+          }
+          return { hotEnter: entered.hotEnter, hotSkipReason: null };
+        });
+      }
+
+      // Entry safety rejection blocks NEW entries only — held-position exit
+      // evaluation (timebox/OOR/daily-loss above) always runs. Research mode
+      // also skips new hot admission so a qualifying hot pool cannot leave a
+      // non-null hotLane that blocks the research launch path; held hot exits
+      // still evaluate/return above.
+      const suppressReason = solBidResearchActive(
+        rt.config.solBidResearchEnabled,
+        rt.config.paperTrading,
+      )
+        ? "research-lane-active"
+        : suppressEnter
+          ? "safety-rejected"
+          : null;
+      const hotEnterState =
+        suppressReason !== null
+          ? { hotEnter: null, hotSkipReason: suppressReason }
+          : yield* resolveHotEnter(hotPositions, nonHotHeld, dayState, hotCfg, nowMs);
+      const hotEnter = hotEnterState.hotEnter;
+      const hotSkipReason = hotEnterState.hotSkipReason;
+      // Funnel audit: every pool the lane does not enter gets one
+      // attributable skip line so the idle lane is never a silent black box.
+      if (hotSkipReason !== null) {
+        logger.info("Hot-window skip", {
+          pool: poolAddress,
+          reason: hotSkipReason,
+          feeTvlRatio1h: datapiStats?.feeTvlRatio1h ?? null,
+          tvlUsd: pool.tvlUsd,
+          tripsToday: dayState.tripsToday,
+          openHot: Array.from(rt.trackedPositions.values()).filter(
+            (p) => p.positionMode === "hot-window",
+          ).length,
+        });
+      }
+      // Return hot decisions to the shared execution tail. Generic lifecycle
+      // rules continue managing any non-hot positions on the same pool.
+      if (hotPositions.length > 0 || hotEnter !== null) {
+        if (hotEnter !== null) {
+          hotDecisions.push(hotEnter);
+        }
+        return hotDecisions;
+      }
+      return null;
+    });
+  }
+  function resolvePoolDriftMetrics(
+    binHistory: ReadonlyMap<string, ReadonlyArray<number>>,
+    poolAddress: string,
+    volatilityLookbackSnapshots: number,
+  ): PoolDriftMetrics {
+    const recentBins = binHistory.get(poolAddress) ?? [];
+    // Net active-bin drift over the recent-bin ring — the momentum signal
+    // shared by the entry-shape resolution, the drift gate, and runner
+    // admission. Null when the pool has no bin history (cold start): runner
+    // admission fails OPEN on unknown drift (it cannot prove a decline).
+    const netDriftBins =
+      recentBins.length >= 2 ? recentBins[recentBins.length - 1]! - recentBins[0]! : 0;
+    const lookback = Math.max(2, volatilityLookbackSnapshots);
+    const volatilityBins =
+      recentBins.length > lookback ? recentBins.slice(recentBins.length - lookback) : recentBins;
+    return {
+      netDriftBins,
+      volatilityStddev: computeBinVolatilityStddev(volatilityBins),
+      volatilityBins,
+      recentBins,
+    };
+  }
+  /** Deposit distribution for entries: configured shape as-is; auto picks from volatility regime. */
+  function resolveEntryStrategySpec(
+    entryStrategyType: EntryStrategyType,
+    volatilityStddev: number,
+    highVolThreshold: number,
+    netDriftBins: number,
+    taSignal?: TaSignal | null,
+    athBidaskThreshold?: number,
+  ): EntryStrategySpec {
+    if (entryStrategyType !== "auto") return entryStrategyType;
+    return recommendStrategy({
+      volatilityStddev,
+      highVolThreshold,
+      netDriftBins,
+      athProximity: taSignal?.athProximity ?? null,
+      athBidaskThreshold,
+      atSupport: taSignal?.atSupport ?? false,
+    });
+  }
+  function resolveTailPosition(
+    trackedPositions: Map<string, PositionRecord>,
+    decision: AgentDecision,
+    poolAddress: string,
+  ): TailPosition {
+    const targeted =
+      decision.positionId === undefined ? undefined : trackedPositions.get(decision.positionId);
+    return {
+      pos: targeted?.poolAddress === poolAddress ? targeted : undefined,
+      hasOpenPosition: positionsForPool(trackedPositions, poolAddress).length > 0,
+    };
+  }
+  /**
+   * Per-decision tail: overlay → supervised → risk → execution → audit.
+   * Decisions run sequentially so a queued proposal consumed by one decision
+   * is gone for the next, and executions mutate tracking deterministically
+   * (per-position decisions first, ENTER last). An empty hold short-circuits.
+   */
+  function recordEnteredPositionForSystemOne(input: {
+    readonly cycleId: string;
+    readonly poolAddress: string;
+    readonly positionIds: readonly string[];
+    readonly ladderPairId: string | undefined;
+    readonly sizingVerdictId: number | null;
+  }): Effect.Effect<void, never> {
+    const enteredPositionId = input.positionIds[0];
+    if (enteredPositionId === undefined) return Effect.void;
+    const ladderPairId = input.ladderPairId ?? null;
+    rt.systemOneCycleEnteredPositions.set(`${input.cycleId}:${input.poolAddress}`, {
+      positionId: enteredPositionId,
+      ladderPairId,
+    });
+    if (input.sizingVerdictId === null || rt.db.linkSystemOneVerdictsToPosition === undefined) {
+      return Effect.void;
+    }
+    return rt.db
+      .linkSystemOneVerdictsToPosition({
+        verdictId: input.sizingVerdictId,
+        positionId: enteredPositionId,
+        ladderPairId,
+      })
+      .pipe(
+        Effect.map(() => undefined),
+        Effect.catch(() => Effect.void),
+      );
+  }
+  function processDecisionTail(
+    rawDecisions: ReadonlyArray<AgentDecision>,
+    _poolAddress: string,
+    trackedPositions: Map<string, PositionRecord>,
+    finalDecisions: Array<AgentDecision>,
+    runDecisionPreRisk: (
+      decision: AgentDecision,
+      pos: PositionRecord | undefined,
+      hasOpenPosition: boolean,
+    ) => Effect.Effect<
+      {
+        decision: AgentDecision;
+        appliedQueuedProposalId: string | undefined;
+        appliedAgentProposal: boolean;
+        proposalValidated: boolean;
+        preApplyDecision: AgentDecision | undefined;
+      },
+      Error
+    >,
+    evaluateDecisionRisk: (
+      decision: AgentDecision,
+      pos: PositionRecord | undefined,
+      appliedAgentProposal: boolean,
+      preApplyDecision: AgentDecision | undefined,
+      appliedQueuedProposalId: string | undefined,
+    ) => Effect.Effect<{ decision: AgentDecision; riskResult: RiskResult; denied: boolean }, Error>,
+    executeDecisionTail: (
+      decision: AgentDecision,
+      pos: PositionRecord | undefined,
+      appliedQueuedProposalId: string | undefined,
+    ) => Effect.Effect<
+      {
+        done: boolean;
+        executed: boolean;
+        executionError: string | undefined;
+        executionSkipped: boolean;
+        movedLiveFunds: boolean;
+        pendingVerification: boolean;
+        positionIds: readonly string[];
+        ladderPairId?: string | undefined;
+        targetPool: DecisionExecPool;
+      },
+      Error
+    >,
+    refreshPostExecutionWallet: (
+      decision: AgentDecision,
+      movedLiveFunds: boolean,
+    ) => Effect.Effect<void, Error>,
+    recordPostExecutionAudit: (
+      decision: AgentDecision,
+      executed: boolean,
+      executionError: string | undefined,
+      executionSkipped: boolean,
+      targetPool: DecisionExecPool,
+    ) => Effect.Effect<void, Error>,
+    updatePostExecutionBookkeeping: (
+      decision: AgentDecision,
+      executed: boolean,
+      executionError: string | undefined,
+      pos: PositionRecord | undefined,
+      appliedQueuedProposalId: string | undefined,
+      riskResult: RiskResult,
+      positionIds: readonly string[],
+      targetPool: DecisionExecPool,
+      pendingVerification: boolean,
+    ) => Effect.Effect<void, Error>,
+    cycleId: string,
+    systemOneSizingVerdictId: number | null,
+  ): Effect.Effect<void, Error> {
+    return Effect.gen(function* () {
+      for (const rawDecision of rawDecisions) {
+        let decision = rawDecision;
+        // The position this decision targets (EXIT/REBALANCE/HOLD). ENTER and
+        // the default positionless HOLD have none. Re-resolved against the
+        // live map so executions always act on current state.
+        const { pos, hasOpenPosition } = rt.resolveTailPosition(
+          trackedPositions,
+          decision,
+          decision.poolAddress,
+        );
+        const preRisk = yield* runDecisionPreRisk(decision, pos, hasOpenPosition);
+        decision = preRisk.decision;
+        const riskOutcome = yield* evaluateDecisionRisk(
+          decision,
+          pos,
+          preRisk.appliedAgentProposal,
+          preRisk.preApplyDecision,
+          preRisk.appliedQueuedProposalId,
+        );
+        decision = riskOutcome.decision;
+        const riskResult = riskOutcome.riskResult;
+        if (riskOutcome.denied) continue;
+        const execResult = yield* executeDecisionTail(
+          decision,
+          pos,
+          preRisk.appliedQueuedProposalId,
+        );
+        if (execResult.done) continue;
+        yield* refreshPostExecutionWallet(decision, execResult.movedLiveFunds);
+        yield* recordPostExecutionAudit(
+          decision,
+          execResult.executed,
+          execResult.executionError,
+          execResult.executionSkipped,
+          execResult.targetPool,
+        );
+        yield* updatePostExecutionBookkeeping(
+          decision,
+          execResult.executed,
+          execResult.executionError,
+          pos,
+          preRisk.appliedQueuedProposalId,
+          riskResult,
+          execResult.positionIds,
+          execResult.targetPool,
+          execResult.pendingVerification,
+        );
+        if (execResult.executed && decision.action === "ENTER") {
+          yield* rt.recordEnteredPositionForSystemOne({
+            cycleId,
+            poolAddress: decision.poolAddress,
+            positionIds: execResult.positionIds,
+            ladderPairId: execResult.ladderPairId,
+            sizingVerdictId: systemOneSizingVerdictId,
+          });
+        }
+        finalDecisions.push(decision);
+      }
+    });
+  }
+  rt.readHotWindowDayState = readHotWindowDayState;
+  rt.hotWindowEffectiveTvlUsd = hotWindowEffectiveTvlUsd;
+  rt.evaluateHotWindowExits = evaluateHotWindowExits;
+  rt.qualifyHotWindowEnter = qualifyHotWindowEnter;
+  rt.buildHotWindowShortWindowVolume = buildHotWindowShortWindowVolume;
+  rt.buildHotWindowConfig = buildHotWindowConfig;
+  rt.runHotWindowLane = runHotWindowLane;
+  rt.resolvePoolDriftMetrics = resolvePoolDriftMetrics;
+  rt.resolveEntryStrategySpec = resolveEntryStrategySpec;
+  rt.resolveTailPosition = resolveTailPosition;
+  rt.recordEnteredPositionForSystemOne = recordEnteredPositionForSystemOne;
+  rt.processDecisionTail = processDecisionTail;
+}

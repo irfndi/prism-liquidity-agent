@@ -1,0 +1,983 @@
+/**
+ * Proposal overlay, supervised hold, risk evaluation and ENTER execution
+ * preparation for the per-decision tail extracted from program.ts.
+ */
+
+import { safetyPauseBlockReason } from "../autonomous-runtime.js";
+import { applyCopySignalBoost } from "../copy-trading-signals.js";
+import { PositionRecord } from "../db-service.js";
+import { isBelowMinTicket } from "../entry-sizing.js";
+import {
+  effectiveSolPriceUsd,
+  estimateEntrySolLamports,
+  hasNativeSolLeg,
+} from "../entry-sol-budget.js";
+import { positionsForPool, proposalConsumedState } from "../execution-helpers.js";
+import { valueBinsUsd } from "../fee-capture.js";
+import { resolvePaperLadderSplit } from "../paper-ledger.js";
+import {
+  evaluateAgentProposal,
+  evaluateAgentRebalanceCapitalGates,
+  evaluatePaperValidation,
+} from "../risk-service.js";
+import { solBidResearchActive } from "../sol-bid-research.js";
+import { estimateRecoveryProbability } from "../strategy-service.js";
+import {
+  AgentDecision,
+  AgentProposal,
+  hasMeasuredFees,
+  poolQuotePriceUsd,
+  positivePriceOrNull,
+} from "../types.js";
+import { logger } from "./cycle-support.js";
+import {
+  binCrowdingMetricsSummary,
+  crowdingLegsForExecutionPlan,
+  firstCrowdingBlocker,
+  isRunnerLaunchEntry,
+  resolveEntryGatePlan,
+} from "./entry-geometry.js";
+import { targetPositionId } from "./live-exit-settlement.js";
+import {
+  buildProposalToEvaluate,
+  capEntrySizeToPercentageCeiling,
+  driftHardFloorReason,
+  feeIlHardFloorReason,
+  launchDriftHardFloorReason,
+  minTicketCapDetail,
+  positionRangeChangedOrOpenedAt,
+  preserveExitReasoning,
+  preserveLaunchMarker,
+  rebalanceDailyFeesUsd,
+  resolvePositionSharePct,
+  resolveRebalanceGatePosition,
+} from "./program-policy.js";
+import {
+  decisionChangesExecutableBehavior,
+  finalizeAppliedProposal,
+  recordAppliedProposalRiskDenial,
+  shouldHoldForSupervisedApproval,
+} from "./proposal-dispatch.js";
+import { resizeEnterToFreeSol } from "./sol-budget.js";
+import { Effect } from "effect";
+import type { ValuedBinUsd } from "../fee-capture.js";
+import type { PaperLadderSplit } from "../paper-ledger.js";
+import type { RiskResult } from "../services.js";
+import type { CrowdingLeg, GateEntryPlan } from "./entry-geometry.js";
+import type { LivePoolFrame } from "./live-pool-types.js";
+import type { LiveProgramRuntime } from "./live-program-types.js";
+
+export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
+  // Supervised proposal resolve: latest approved DB-queue proposal for
+  // this pool (autonomous mode never consults proposals).
+  function resolveQueuedProposal(now: number): Effect.Effect<AgentProposal | null, never> {
+    return Effect.gen(function* () {
+      if (rt.config.agentProposalMode !== "supervised") return null;
+      // SAFETY: the catch fallback is an empty list satisfying ReadonlyArray<AgentProposal>.
+      const proposals = yield* rt.db
+        .listProposals({ poolAddress: frame.poolAddress, statuses: ["approved"] })
+        .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<AgentProposal>)));
+      const found =
+        rt.findPendingProposal(proposals, frame.poolAddress, rt.config.agentProposalStaleMs, now) ??
+        null;
+      if (found === null || rt.cycleAppliedProposalIds.has(found.proposalId)) return null;
+      // A row whose consumption failed to delete/reject can still read
+      // `approved`; the durable consumed marker keeps it from replaying. A
+      // FAILED marker read is unknown, not permission (fail closed): skip
+      // the proposal this cycle rather than re-dispatch an entry that may
+      // already exist on-chain.
+      const consumed = yield* proposalConsumedState(rt.db, found.proposalId);
+      if (consumed === "unknown") {
+        logger.warn("Consumed-marker lookup failed — skipping proposal this cycle (fail closed)", {
+          pool: frame.poolAddress,
+          proposalId: found.proposalId,
+        });
+      }
+      return consumed === "not_consumed" ? found : null;
+    });
+  }
+  // Proposal apply: validate an adopted proposal and apply its adjustment.
+  function applyDecisionProposal(
+    decision: AgentDecision,
+    agentProposal: AgentProposal,
+    now: number,
+  ): Effect.Effect<
+    {
+      decision: AgentDecision;
+      preApplyDecision: AgentDecision | undefined;
+      proposalValidated: boolean;
+      appliedAgentProposal: boolean;
+      appliedQueuedProposalId: string | undefined;
+    },
+    never
+  > {
+    return Effect.gen(function* () {
+      let current = decision;
+      let preApplyDecision: AgentDecision | undefined;
+      let proposalValidated = false;
+      let appliedAgentProposal = false;
+      let appliedQueuedProposalId: string | undefined;
+
+      // Supervised commit: apply the validated adjustment.
+      function commitProposalAdjustment(
+        adjustedDecision: AgentDecision,
+      ): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          logger.info("Agent proposal applied", {
+            pool: frame.poolAddress,
+            from: decision.action,
+            to: adjustedDecision.action,
+          });
+          preApplyDecision = decision;
+          const originalAction = decision.action;
+          const deterministicReasoning = decision.reasoning;
+          // Preserve the launch lane marker: an advisor that echoes or
+          // resizes a launch ENTER must not silently drop positionMode
+          // — the launch timebox/decay/drawdown exits key off it.
+          current = preserveLaunchMarker(decision, adjustedDecision);
+          current = preserveExitReasoning(
+            originalAction,
+            decision.action,
+            deterministicReasoning,
+            current,
+          );
+          // Proposal hard-floor (0.2.27): a proposal-applied ENTER must
+          // not bypass the engine's deterministic hard rejections. The
+          // harness (full/supervised) may only operate WITHIN the same
+          // safety envelope the deterministic chain enforces — it can
+          // downgrade, resize, or echo, but it cannot enter a pool the
+          // engine would hard-reject (drift, fee/IL, launch drift).
+          // Re-run the same predicates against the ADJUSTED decision;
+          // any hit forces HOLD with an audited reason.
+          if (decision.action === "ENTER") {
+            const hardRejectReason =
+              feeIlHardFloorReason(
+                rt.config.ilProtectionEnabled,
+                hasMeasuredFees(frame.metrics),
+                frame.feeIlRatio,
+                rt.config.minFeeIlRatio,
+              ) ??
+              driftHardFloorReason(
+                rt.launchScanPools.has(frame.poolAddress),
+                frame.isMarketRunner(frame.poolAddress),
+                frame.netDriftBins,
+                rt.config.marketScanMaxNegativeDriftBins,
+              ) ??
+              launchDriftHardFloorReason(
+                rt.config.launchScanEnabled,
+                frame.netDriftBins,
+                rt.config.marketScanRunnerMinDriftBins,
+              );
+            if (hardRejectReason !== null) {
+              logger.warn("Agent proposal ENTER blocked by hard floor — forcing HOLD", {
+                pool: frame.poolAddress,
+                reason: hardRejectReason,
+              });
+              yield* rt.audit
+                .recordDecision({
+                  timestamp: Date.now(),
+                  cycleId: frame.cycleId,
+                  poolAddress: frame.poolAddress,
+                  action: "HOLD",
+                  confidence: 0,
+                  reasoning: `[proposal-hard-floor] ${hardRejectReason} — agent-proposed ENTER overridden to HOLD`,
+                  metrics: frame.metrics,
+                  riskResult: {
+                    approved: false,
+                    reason: `[proposal-hard-floor] ${hardRejectReason}`,
+                  },
+                  executed: false,
+                  paperTrading: rt.config.paperTrading,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              current = {
+                action: "HOLD",
+                poolAddress: frame.poolAddress,
+                confidence: 0,
+                reasoning: `[proposal-hard-floor] ${hardRejectReason} — agent-proposed ENTER overridden to HOLD`,
+              };
+            }
+          }
+          proposalValidated = true;
+          if (
+            decisionChangesExecutableBehavior(
+              preApplyDecision,
+              decision,
+              rt.config.confidenceThreshold,
+            )
+          ) {
+            appliedAgentProposal = true;
+          }
+
+          // Queued proposals are retained until execution succeeds (or
+          // the applied decision is a non-executing HOLD) so a
+          // transient failure can be retried on the next cycle.
+          // Deterministic risk denials reject/drop the proposal earlier.
+          // No-op echoes still set the id so the queue entry is consumed.
+          appliedQueuedProposalId = agentProposal.proposalId;
+          rt.cycleAppliedProposalIds.add(agentProposal.proposalId);
+        });
+      }
+
+      const proposalToEvaluate = buildProposalToEvaluate(
+        agentProposal,
+        decision.action,
+        decision.confidence,
+      );
+      let validation = evaluateAgentProposal(
+        proposalToEvaluate,
+        {
+          openPositions: frame.openPositions,
+          portfolioValueUsd: frame.portfolioValueUsd,
+          recentPnlUsd: frame.recentPnlUsd,
+          poolAddress: frame.poolAddress,
+          originalDecision: decision,
+          activeBinId: frame.pool.activeBinId,
+        },
+        rt.config,
+      );
+
+      // Re-run deterministic capital-protection gates for agent REBALANCE
+      // so advisors cannot skip min-interval / gas / recovery policy.
+      // The gated position is the adjusted decision's target (inherited
+      // from the deterministic decision by proposal validation).
+      validation = yield* checkProposalRebalanceGates(validation, decision, now);
+
+      function checkProposalRebalanceGates(
+        validation: ReturnType<typeof evaluateAgentProposal>,
+        decision: AgentDecision,
+        now: number,
+      ): Effect.Effect<ReturnType<typeof evaluateAgentProposal>, never> {
+        return Effect.gen(function* () {
+          const gatePos = resolveRebalanceGatePosition(
+            validation.adjustedDecision?.positionId,
+            decision.positionId,
+            rt.trackedPositions,
+          );
+          if (!(
+            validation.valid &&
+            validation.adjustedDecision?.action === "REBALANCE" &&
+            gatePos !== undefined
+          )) {
+            return validation;
+          }
+          const positionCenter = (gatePos.lowerBinId + gatePos.upperBinId) / 2;
+          const oorGraceExpired = gatePos.oorCycleCount >= rt.config.oorGracePeriodCycles;
+          const recoveryProb = estimateRecoveryProbability(
+            frame.recoveryBins,
+            Math.abs(frame.pool.activeBinId - positionCenter),
+          );
+          const positionSharePct = resolvePositionSharePct(
+            frame.pool.tvlUsd,
+            gatePos.currentValueUsd,
+          );
+          const positionDailyFeesUsd = rebalanceDailyFeesUsd({
+            paperTrading: rt.config.paperTrading,
+            feesMeasured: hasMeasuredFees(frame.metrics),
+            fees24hUsd: frame.pool.fees24hUsd,
+            positionSharePct,
+          });
+          const capitalGate = evaluateAgentRebalanceCapitalGates({
+            now,
+            lastRebalanceAt: positionRangeChangedOrOpenedAt(gatePos),
+            minRebalanceIntervalMs: rt.config.minRebalanceIntervalMs,
+            oorGraceExpired,
+            minIntervalFloorMs: rt.config.rebalanceGraceFloorMs ?? 3_600_000,
+            rebalanceGasCostSol: rt.config.rebalanceGasCostSol,
+            solPriceUsd: effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd),
+            positionDailyFeesUsd,
+            minDaysOfFeesPaidAhead: rt.config.gasAwareMinDaysOfFeesPaidAhead,
+            recoveryProbability: recoveryProb,
+            oorRecoveryHoldThreshold: rt.config.oorRecoveryHoldThreshold,
+          });
+          if (!capitalGate.approved) {
+            return { valid: false, reason: capitalGate.reason };
+          }
+          return validation;
+        });
+      }
+
+      function recordProposalRejection(reason: string | undefined): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          logger.warn("Agent proposal rejected", {
+            pool: frame.poolAddress,
+            reason,
+          });
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: `Agent proposal rejected for ${frame.poolAddress}: ${reason}`,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* rt.db
+            .setProposalStatus(agentProposal.proposalId, "rejected")
+            .pipe(Effect.catch(() => Effect.void));
+          yield* rt.agentState
+            .setAgentPolicy({ lastProposalAt: now })
+            .pipe(Effect.catch(() => Effect.void));
+        });
+      }
+
+      if (validation.valid && validation.adjustedDecision) {
+        yield* commitProposalAdjustment(validation.adjustedDecision);
+        yield* rt.agentState
+          .setAgentPolicy({ lastProposalAt: now })
+          .pipe(Effect.catch(() => Effect.void));
+      } else {
+        yield* recordProposalRejection(validation.reason);
+      }
+      return {
+        decision: current,
+        preApplyDecision,
+        proposalValidated,
+        appliedAgentProposal,
+        appliedQueuedProposalId,
+      };
+    });
+  }
+  // Supervised mode: hold ENTER/REBALANCE without an approved proposal.
+  function checkSupervisedHold(
+    decision: AgentDecision,
+    appliedQueuedProposalId: string | undefined,
+  ): Effect.Effect<AgentDecision, never> {
+    return Effect.gen(function* () {
+      let current = decision;
+      if (
+        shouldHoldForSupervisedApproval(
+          rt.config.agentProposalMode,
+          appliedQueuedProposalId !== undefined,
+          decision.action,
+        )
+      ) {
+        logger.info("Supervised mode: holding decision pending approved proposal", {
+          pool: frame.poolAddress,
+          action: decision.action,
+        });
+        current = {
+          ...decision,
+          action: "HOLD",
+          reasoning: `Supervised mode: awaiting approved proposal (held ${decision.action}: ${decision.reasoning})`,
+        };
+      }
+      return current;
+    });
+  }
+  // Copy-signal boost: bounded advisory confidence boost (never EXIT).
+  function applyCopySignalBoostStep(decision: AgentDecision): Effect.Effect<AgentDecision, never> {
+    return Effect.gen(function* () {
+      let current = decision;
+      const copySignalResult =
+        rt.copySignalsOption._tag === "Some"
+          ? yield* rt.copySignalsOption.value.getBoost(frame.poolAddress, Date.now())
+          : { boost: 0, wallets: [], ignored: 0 };
+      if (copySignalResult.boost > 0 && decision.action !== "EXIT") {
+        current = applyCopySignalBoost(
+          decision,
+          copySignalResult,
+          rt.config.copySignalsMaxBoost ?? 0.05,
+        );
+        logger.info("Applied bounded copy-trading signal boost", {
+          pool: frame.poolAddress,
+          boost: copySignalResult.boost,
+          wallets: copySignalResult.wallets.length,
+          ignored: copySignalResult.ignored,
+          paperTrading: rt.config.paperTrading,
+        });
+      }
+      return current;
+    });
+  }
+  // Risk evaluation: ctx + evaluate + resize + denial (denied skips execution).
+  function evaluateDecisionRisk(
+    decision: AgentDecision,
+    pos: PositionRecord | undefined,
+    _appliedAgentProposal: boolean,
+    _preApplyDecision: AgentDecision | undefined,
+    appliedQueuedProposalId: string | undefined,
+  ): Effect.Effect<{ decision: AgentDecision; riskResult: RiskResult; denied: boolean }, Error> {
+    return Effect.gen(function* () {
+      // Risk evaluation. HOLD executes nothing, so risk gates are skipped for
+      // it — every rejection used to write a 60-day warning memory, and those
+      // warnings then suppressed the good-HOLD branch (hasRecentWarning),
+      // feeding a self-sustaining spam loop that flooded vector memory.
+      const riskCtx = {
+        openPositions: frame.openPositions,
+        portfolioValueUsd: frame.portfolioValueUsd,
+        recentPnlUsd: frame.recentPnlUsd,
+        poolAddress: decision.poolAddress,
+        activeBinId: frame.pool.activeBinId,
+        positionId: decision.positionId,
+        rollingRealizedPnlHalted: frame.cycle.rollingRealizedPnlHalted,
+      };
+      // Issue #148: the wallet safety pause is informational in shadow mode
+      // (no-send by design) — it must never block a decision there.
+      const pauseBlockReason = safetyPauseBlockReason(
+        rt.autonomousExecution?.mode,
+        rt.activeSafetyPause,
+        decision.action,
+      );
+      const riskResult: RiskResult =
+        pauseBlockReason === null
+          ? decision.action === "HOLD"
+            ? { approved: true, reason: "HOLD — no execution; risk gates skipped" }
+            : rt.risk.evaluate(decision, riskCtx)
+          : { approved: false, reason: pauseBlockReason };
+
+      // Apply risk-adjusted position size cap
+      if (riskResult.adjustedSizeUsd && decision.action === "ENTER") {
+        decision.positionSizeUsd = riskResult.adjustedSizeUsd;
+        decision.reasoning += ` (size capped to $${riskResult.adjustedSizeUsd.toFixed(0)})`;
+      }
+
+      if (!riskResult.approved) {
+        console.warn("Risk engine rejected", {
+          reason: riskResult.reason,
+          pool: frame.poolAddress,
+        });
+        yield* rt.alertSvc.sendAlert({
+          type: "risk_rejection",
+          severity: "warning",
+          message: `Risk gate rejected ${decision.action} on ${frame.pool.tokenXSymbol}/${frame.pool.tokenYSymbol}: ${riskResult.reason}`,
+          poolAddress: decision.poolAddress,
+          ...(pos !== undefined ? { positionId: pos.positionId } : undefined),
+          data: { action: decision.action, reason: riskResult.reason },
+        });
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: decision.poolAddress,
+            action: decision.action,
+            confidence: decision.confidence,
+            reasoning: decision.reasoning,
+            metrics: frame.metrics,
+            riskResult,
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+            positionId: targetPositionId(decision, pos),
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        yield* rt.memory
+          .upsert({
+            category: "warning",
+            content: `Decision rejected: ${riskResult.reason}. Action: ${decision.action}`,
+            poolAddress: decision.poolAddress,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+
+        // Deterministic risk denial: reject the applied queued proposal
+        // so it is not re-selected next cycle. Transient execution
+        // failures still retry via finalize.
+        yield* recordAppliedProposalRiskDenial(rt.db, appliedQueuedProposalId);
+        frame.finalDecisions.push(decision);
+        const denied: boolean = true;
+        return { decision, riskResult, denied };
+      }
+      return { decision, riskResult, denied: false };
+    });
+  }
+  // ENTER execution prep: live wallet gate, strategy/range logs, SOL budget gate.
+  // done=true means the decision was fully handled (pushed + audited); skip the rest.
+  function prepareEnterExecution(
+    decision: AgentDecision,
+    appliedQueuedProposalId: string | undefined,
+  ): Effect.Effect<{ done: boolean; reservedSolLamports?: bigint }, never> {
+    return Effect.gen(function* () {
+      function checkPaperValidationEnter(): Effect.Effect<{ done: boolean } | null, never> {
+        return Effect.gen(function* () {
+          if (rt.config.paperTrading || decision.action !== "ENTER") return null;
+          const paperDays = yield* rt.readPaperDays;
+          const validation = evaluatePaperValidation({
+            paperTrading: false,
+            paperDaysAccumulated: paperDays,
+            minDays: rt.config.paperValidationMinDays,
+            enforce: rt.config.paperValidationEnforce,
+          });
+          if (validation.warning) {
+            console.warn(`[paper-validation] ${validation.warning}`);
+          }
+          if (validation.approved) return null;
+          console.warn(
+            `[paper-validation] Blocking live ENTER on ${frame.poolAddress} — ${validation.reason}`,
+          );
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: `Paper validation gate blocked live ENTER on ${frame.poolAddress}: ${validation.reason}`,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: decision.action,
+              confidence: decision.confidence,
+              reasoning: `[paper-validation] ${validation.reason}`,
+              metrics: frame.metrics,
+              riskResult: { approved: false, reason: validation.reason },
+              executed: false,
+              paperTrading: false,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          frame.finalDecisions.push(decision);
+          return { done: true };
+        });
+      }
+
+      // AX-X min-ticket expectancy guard: the FINAL size (post risk-cap,
+      // post allocation — this tail is the shared choke point for the
+      // normal, launch, hot-window, and fallen-angel ENTER lanes) is
+      // skipped when positive-but-below MIN_ENTRY_SIZE_USD. Never raised
+      // to meet the floor (that could breach the caps that sized it).
+      // Capacity/policy skip, not a failure: audited + warning memory,
+      // no entry-failure backoff; an applied queued proposal follows the
+      // wallet-reserve contract (retained for retry next cycle).
+      // Percentage ceiling is a GLOBAL ENTER cap: normal, launch,
+      // hot-window, fallen-angel, and idle-redeploy all pass through here
+      // (idle redeploy caps in its own final-size check). The static USD
+      // ceiling remains conservative-lane-only.
+      capEntrySizeToPercentageCeiling(decision, frame.portfolioValueUsd, rt.config.maxEntrySizePct);
+      function checkMinTicketEnter(): Effect.Effect<{ done: boolean } | null, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return null;
+          const minEntrySizeUsd = rt.minEntrySizeUsdFor(frame.portfolioValueUsd);
+          if (!isBelowMinTicket(decision.positionSizeUsd, minEntrySizeUsd)) return null;
+          const sizeUsd = decision.positionSizeUsd ?? 0;
+          const capDetail = minTicketCapDetail(rt.config, frame.portfolioValueUsd);
+          const reason = `[min-ticket] finalized entry size $${sizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — ENTER skipped (sub-minimum tickets ran PF < 1 on-chain; size not raised)${capDetail}`;
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: decision.confidence,
+              reasoning: reason,
+              metrics: frame.metrics,
+              riskResult: { approved: false, reason },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: `Entry skipped for ${frame.poolAddress}: ${reason}`,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+          frame.finalDecisions.push(decision);
+          return { done: true };
+        });
+      }
+
+      const minTicketGate = yield* checkMinTicketEnter();
+      if (minTicketGate) return minTicketGate;
+
+      const paperGate = yield* checkPaperValidationEnter();
+      function checkPaperCashReserve(): Effect.Effect<{ done: boolean } | null, never> {
+        return Effect.gen(function* () {
+          if (
+            !rt.config.paperTrading ||
+            decision.action !== "ENTER" ||
+            decision.positionSizeUsd === undefined
+          ) {
+            return null;
+          }
+          const availableCashUsd = Math.max(rt.paperCashUsd, 0);
+          if (decision.positionSizeUsd <= availableCashUsd) return null;
+          const reason = `[paper-cash] entry $${decision.positionSizeUsd.toFixed(2)} exceeds available paper cash $${availableCashUsd.toFixed(2)} — skipped`;
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: decision.confidence,
+              reasoning: reason,
+              metrics: frame.metrics,
+              riskResult: { approved: false, reason },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: `Entry skipped for ${frame.poolAddress}: ${reason}`,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+          frame.finalDecisions.push(decision);
+          return { done: true };
+        });
+      }
+
+      const paperCashGate = yield* checkPaperCashReserve();
+      if (paperCashGate) return paperCashGate;
+
+      if (paperGate) return paperGate;
+
+      function logEnterTelemetry(): void {
+        if (decision.action === "ENTER" && rt.config.entryStrategyType === "auto") {
+          console.info(
+            `[strategy-shape] auto resolved ${frame.entryStrategySpec} for ${frame.poolAddress}`,
+            {
+              volatilityStddev: frame.volatilityStddev,
+              netDriftBins: frame.netDriftBins,
+            },
+          );
+        }
+        if (decision.action === "ENTER" && rt.config.volatilityAdaptiveRanges) {
+          logger.info(`[adaptive-range] ${frame.poolAddress} halfWidth=${frame.rangeHalfWidth}`, {
+            volatilityStddev: frame.volatilityStddev,
+            binStep: frame.pool.binStep,
+            configuredBaseHalfWidth: rt.config.entryRangeHalfWidthBins,
+          });
+        }
+      }
+
+      logEnterTelemetry();
+
+      // Issue #170: batch wallet-reserve gate. In SOL-funded (autonomous
+      // canary/live) mode the entry spends native SOL for its legs, and
+      // without a batch-level budget the first 1-2 swaps of a qualifying
+      // batch drain the wallet and every later entry fails
+      // INSUFFICIENT_BALANCE_AFTER_SWAP — arming the execution_failures
+      // safety pause and pausing the whole agent. Gate each live ENTER
+      // against the per-cycle SOL budget (free SOL = wallet SOL minus gas
+      // reserve, refreshed after every live mutation): entries that do not
+      // fit are SKIPPED as capacity-limited (audited, never counted as
+      // execution failures), and the pool re-qualifies next cycle. Pools
+      // are scanned in fee-APR-ranked order in market-scan mode, so the
+      // budget funds the highest-APR qualifiers first.
+      function checkEnterSolReserve(): Effect.Effect<
+        { done: boolean; reservedSolLamports?: bigint } | null,
+        never
+      > {
+        return Effect.gen(function* () {
+          if (rt.config.paperTrading || !rt.solFundedEntryMode || decision.action !== "ENTER") {
+            return null;
+          }
+          const entrySizeUsd = decision.positionSizeUsd;
+          if (entrySizeUsd === undefined) return null;
+          const neededLamports = estimateEntrySolLamports({
+            positionSizeUsd: entrySizeUsd,
+            solPriceUsd: rt.entrySolPriceUsd,
+            poolHasSolLeg: hasNativeSolLeg(frame.pool),
+            solFunded: true,
+            minEntryLamports: rt.solMinEntryLamports,
+            wrapBufferLamports: rt.solWrapBufferLamports,
+          });
+          if (rt.entrySolBudgetKnown && neededLamports <= rt.entrySolBudgetLamports) {
+            // Budget is reserved by the execution tail AFTER the
+            // exit-impact gate passes — a skipped entry must not consume
+            // the rest of the cycle's SOL budget.
+            return { done: false, reservedSolLamports: neededLamports };
+          }
+          const budgetHuman = rt.entrySolBudgetKnown
+            ? (Number(rt.entrySolBudgetLamports) / 1e9).toFixed(4)
+            : "unknown";
+          // Capacity-limited, not a failure: shrink the entry to the free
+          // SOL instead of skipping a qualifying pool (never below the $10
+          // floor). Downstream risk/allocation caps re-run on the smaller
+          // size, and the exact estimate is re-checked inside the fit.
+          const resized = rt.entrySolBudgetKnown
+            ? resizeEnterToFreeSol({
+                desiredSizeUsd: entrySizeUsd,
+                freeSolLamports: rt.entrySolBudgetLamports,
+                solPriceUsd: rt.entrySolPriceUsd,
+                poolHasSolLeg: hasNativeSolLeg(frame.pool),
+                minSizeUsd: rt.minEntrySizeUsdFor(frame.portfolioValueUsd),
+                minEntryLamports: rt.solMinEntryLamports,
+                wrapBufferLamports: rt.solWrapBufferLamports,
+              })
+            : null;
+          if (resized !== null) {
+            decision.positionSizeUsd = resized.sizeUsd;
+            logger.info("[wallet-reserve] entry resized to fit free SOL", {
+              pool: frame.poolAddress,
+              desiredSizeUsd: entrySizeUsd,
+              resizedSizeUsd: resized.sizeUsd,
+              freeSol: budgetHuman,
+            });
+            return { done: false, reservedSolLamports: resized.lamports };
+          }
+          const neededHuman = (Number(neededLamports) / 1e9).toFixed(4);
+          const reason = `[wallet-reserve] free SOL ${budgetHuman} < needed ${neededHuman} — entry skipped (capacity-limited, not an error)`;
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: decision.confidence,
+              reasoning: reason,
+              metrics: frame.metrics,
+              riskResult: { approved: false, reason },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: `Entry skipped for ${frame.poolAddress}: free SOL ${budgetHuman} < needed ${neededHuman} — wallet cannot fund the batch; skipped without retry backoff.`,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          // An applied queued proposal follows the failed-execution
+          // contract: retained (executed=false) for retry next cycle —
+          // capacity may free up (EXIT, fee accrual, top-up).
+          yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+          frame.finalDecisions.push(decision);
+          return { done: true };
+        });
+      }
+
+      const solGate = yield* checkEnterSolReserve();
+      if (solGate) return solGate;
+
+      // ─── v0.8 opt-in ENTER quality gates ─────────────────────────────
+      // All three are capacity-style skips (audited + warning memory, no
+      // entry-failure backoff, applied proposals retained for retry), and
+      // all are ENTER-only by contract: EXIT never consults them.
+      function skipForQualityGate(
+        reason: string,
+        memoryContent: string,
+      ): Effect.Effect<{ done: boolean }, never> {
+        return Effect.gen(function* () {
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: decision.confidence,
+              reasoning: reason,
+              metrics: frame.metrics,
+              riskResult: { approved: false, reason },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* rt.memory
+            .upsert({ category: "warning", content: memoryContent, poolAddress: frame.poolAddress })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+          frame.finalDecisions.push(decision);
+          return { done: true };
+        });
+      }
+
+      /** Geometry the dispatch will use (same resolvers; no drift). */
+      function resolveGateEntryPlanForPool(): GateEntryPlan {
+        const runnerPool = frame.isMarketRunner(frame.poolAddress);
+        const researchRunnerEntry =
+          solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) &&
+          decision.positionMode === "launch" &&
+          (rt.launchScanPools.has(frame.poolAddress) || runnerPool);
+        return resolveEntryGatePlan({
+          decision,
+          pool: frame.pool,
+          rangeHalfWidth: frame.rangeHalfWidth,
+          runnerEntry:
+            isRunnerLaunchEntry(
+              rt.config.launchRunnerModeEnabled,
+              decision.positionMode,
+              rt.launchScanPools.has(frame.poolAddress),
+              runnerPool,
+            ) || researchRunnerEntry,
+          config: rt.config,
+          strategy: rt.strategy,
+        });
+      }
+
+      /**
+       * Ranges the PAPER dispatcher would actually fund. With LADDER_ENABLED
+       * an ENTER splits into a tight + wide leg of half size each, so a
+       * single-range crowding verdict would describe a position that is
+       * never opened. Mirrors `paperLadderPlan` (eligibility + capacity)
+       * and returns null when no split applies.
+       */
+      function resolveGatePaperLadderSplit(
+        sizeUsd: number,
+        entryPlan: GateEntryPlan,
+      ): PaperLadderSplit | null {
+        if (rt.config.paperTrading !== true) return null;
+        const poolPositions = positionsForPool(rt.trackedPositions, frame.poolAddress);
+        const liveExited = poolPositions.some(
+          (p) => p.paperExitedAt != null && p.positionPubKey != null,
+        );
+        return resolvePaperLadderSplit({
+          eligible:
+            rt.config.ladderEnabled === true &&
+            !liveExited &&
+            !entryPlan.explicitBounds &&
+            solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) !== true,
+          positionSizeUsd: sizeUsd,
+          capacityOk:
+            rt.trackedPositions.size + 2 <= (rt.config.maxOpenPositions ?? 3) &&
+            poolPositions.length + 2 <= (rt.config.maxPositionsPerPool ?? 2),
+          // SCREEN the width dispatch actually funds: the runner sell ladder
+          // and any other lane geometry replace the normal half-width, and
+          // splitting the normal width screened bins the dispatch never
+          // touches (a verdict on a position that is never opened).
+          halfWidth: entryPlan.halfWidthBins,
+          tightMult: rt.config.ladderTightMult,
+          wideMult: rt.config.ladderWideMult,
+        });
+      }
+
+      /** One range the crowding gate must screen (single or ladder leg). */
+      function crowdingLegsFor(
+        entryPlan: GateEntryPlan,
+        sizeUsd: number,
+        ladderSplit: PaperLadderSplit | null,
+      ): ReadonlyArray<CrowdingLeg> {
+        return crowdingLegsForExecutionPlan({
+          bounds: entryPlan.explicitBounds
+            ? { lowerBinId: entryPlan.lowerBinId, upperBinId: entryPlan.upperBinId }
+            : undefined,
+          dipOffsetBins: entryPlan.dipOffsetBins,
+          halfWidthBins: entryPlan.halfWidthBins,
+          positionSizeUsd: sizeUsd,
+          ladderSplit,
+          strategy: rt.strategy,
+          pool: frame.pool,
+        });
+      }
+
+      function binCrowdingBlocker(
+        legs: ReadonlyArray<CrowdingLeg>,
+        valuedBins: ReadonlyArray<ValuedBinUsd> | null,
+      ): ReturnType<typeof firstCrowdingBlocker> {
+        return firstCrowdingBlocker({
+          legs,
+          valuedBins,
+          config: rt.config,
+          activeBinId: frame.pool.activeBinId,
+          coverageLowerBinId: frame.cycleBinArray?.lowerBinId ?? null,
+          coverageUpperBinId: frame.cycleBinArray?.upperBinId ?? null,
+        });
+      }
+
+      function checkBinCrowdingEnter(): Effect.Effect<{ done: boolean } | null, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return null;
+          if (rt.config.binCrowdingEnabled !== true) return null;
+          const sizeUsd = decision.positionSizeUsd;
+          if (sizeUsd === undefined || !(sizeUsd > 0)) return null;
+          const entryPlan = resolveGateEntryPlanForPool();
+          const valuedBins = yield* resolveGateValuedBins();
+          const ladderSplit = resolveGatePaperLadderSplit(sizeUsd, entryPlan);
+          const blocker = binCrowdingBlocker(
+            crowdingLegsFor(entryPlan, sizeUsd, ladderSplit),
+            valuedBins,
+          );
+          if (blocker === null) return null;
+          const legLabel = ladderSplit === null ? "" : ` ${blocker.label} leg`;
+          const reason = `[bin-crowding]${legLabel} ${blocker.reason}`;
+          return yield* skipForQualityGate(
+            reason,
+            `Entry skipped for ${frame.poolAddress}: ${reason} (${binCrowdingMetricsSummary(blocker.metrics)}) — incumbents already hold the bins this range would occupy.`,
+          );
+        });
+      }
+
+      function checkSiblingRouteEnter(): Effect.Effect<{ done: boolean } | null, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return null;
+          if (frame.siblingGuard.vampWarning !== null) {
+            yield* rt.audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId: frame.cycleId,
+                poolAddress: frame.poolAddress,
+                action: "ENTER",
+                confidence: decision.confidence,
+                reasoning: frame.siblingGuard.vampWarning,
+                metrics: frame.metrics,
+                riskResult: { approved: true, reason: frame.siblingGuard.vampWarning },
+                executed: false,
+                paperTrading: rt.config.paperTrading,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            yield* rt.memory
+              .upsert({
+                category: "warning",
+                content: frame.siblingGuard.vampWarning,
+                poolAddress: frame.poolAddress,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+          }
+          if (!frame.siblingGuard.skipEnter) return null;
+          return yield* skipForQualityGate(
+            frame.siblingGuard.reason,
+            `Entry skipped for ${frame.poolAddress}: ${frame.siblingGuard.reason} (a cheaper-fee sibling dominates the pair route)`,
+          );
+        });
+      }
+
+      function checkDynamicFeeRegimeEnter(): Effect.Effect<{ done: boolean } | null, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return null;
+          if (!frame.dynamicFeeRegime.blockEnter) return null;
+          const reason = `[dynamic-fee] ${frame.dynamicFeeRegime.enterBlockReason ?? frame.dynamicFeeRegime.reason}`;
+          return yield* skipForQualityGate(
+            reason,
+            `Entry skipped for ${frame.poolAddress}: ${reason} — entry economics would ride a transient fee spike or a dead fee regime.`,
+          );
+        });
+      }
+
+      function resolveGateValuedBins(): Effect.Effect<ReadonlyArray<ValuedBinUsd> | null, never> {
+        if (
+          frame.cycleBinArray == null ||
+          frame.cycleBinArray.reservesKnown === false ||
+          frame.cycleBinArray.bins.length === 0
+        ) {
+          return Effect.succeed(null);
+        }
+        const priceX = positivePriceOrNull(frame.pool.tokenXPriceUsd);
+        const priceY = poolQuotePriceUsd(frame.pool);
+        if (priceX == null || priceY == null) return Effect.succeed(null);
+        return Effect.gen(function* () {
+          const decX = yield* rt.adapter
+            .getTokenDecimals(frame.pool.tokenX)
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+          const decY = yield* rt.adapter
+            .getTokenDecimals(frame.pool.tokenY)
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+          return valueBinsUsd({
+            bins: frame.cycleBinArray.bins,
+            tokenXPriceUsd: priceX,
+            tokenYPriceUsd: priceY,
+            tokenXDecimals: decX,
+            tokenYDecimals: decY,
+          });
+        });
+      }
+
+      const siblingGate = yield* checkSiblingRouteEnter();
+      if (siblingGate) return siblingGate;
+      const dynamicFeeGate = yield* checkDynamicFeeRegimeEnter();
+      if (dynamicFeeGate) return dynamicFeeGate;
+      const crowdingGate = yield* checkBinCrowdingEnter();
+      if (crowdingGate) return crowdingGate;
+      return { done: false };
+    });
+  }
+  frame.resolveQueuedProposal = resolveQueuedProposal;
+  frame.applyDecisionProposal = applyDecisionProposal;
+  frame.checkSupervisedHold = checkSupervisedHold;
+  frame.applyCopySignalBoostStep = applyCopySignalBoostStep;
+  frame.evaluateDecisionRisk = evaluateDecisionRisk;
+  frame.prepareEnterExecution = prepareEnterExecution;
+}
