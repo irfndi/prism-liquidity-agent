@@ -278,13 +278,20 @@ const CAPABILITY_MESSAGE_PHRASES: ReadonlyArray<string> = [
 export function isJsonRpcBatchUnsupportedError<T>(err: T): boolean {
   if (!hasMessage(err)) return false;
   const msg = err.message.toLowerCase();
+  // Pocket/Solana rejects a top-level batch array with this exact message.
   if (msg.includes("missing or empty method field")) return true;
+  if (!msg.includes("batch")) return false;
+  // Only explicit batch-protocol rejections are capability failures. Local
+  // response-validation errors (e.g. "RPC batch account slice invalid") must
+  // never learn the endpoint as batch-incapable.
   return (
-    msg.includes("batch") &&
-    (msg.includes("not supported") ||
-      msg.includes("unsupported") ||
-      msg.includes("disabled") ||
-      msg.includes("invalid"))
+    msg.includes("not supported") ||
+    msg.includes("unsupported") ||
+    msg.includes("disabled") ||
+    msg.includes("not allowed") ||
+    msg.includes("invalid request") ||
+    msg.includes("invalid batch") ||
+    msg.includes("batch invalid")
   );
 }
 

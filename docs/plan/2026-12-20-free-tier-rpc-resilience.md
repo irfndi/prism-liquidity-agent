@@ -119,7 +119,7 @@ printed).
 
 | Provider | Free allowance / limits | Key / account | Solana method coverage / caveats | Verdict for Prism free tier |
 | --- | --- | --- | --- | --- |
-| **Helius Free** | **1M credits/month**, **10 RPS RPC**, 2 RPS DAS, 1 RPS `sendTransaction`, 5 RPS `getProgramAccounts`; standard RPC 1 credit, **DAS 10 credits**, **`getProgramAccounts` 10 credits**; 429 on limit, max-usage 429 when credits exhausted | Key required (existing free key) | Full standard RPC incl. `getTokenAccountsByOwner`/`getProgramAccounts`; DAS 10 credits/call | **Not viable as sole primary.** Current box ≈2.3M+ live RPC/month alone; `getProgramAccounts` alone at 2/cycle = ~86k credits/month; DAS would burn 10×. Viable only as low-volume emergency fallback, or live-only after demand is cut to ≲25k calls/day AND `getProgramAccounts` is reduced/offloaded. Keep `HELIUS_DAS_DISABLED=true`. |
+| **Helius Free** | **1M credits/month**, **10 RPS RPC**, 2 RPS DAS, 1 RPS `sendTransaction`, 5 RPS `getProgramAccounts`; standard RPC 1 credit, **DAS 10 credits**, **`getProgramAccounts` 10 credits**; 429 on limit, max-usage 429 when credits exhausted | Key required (existing free key) | Full standard RPC incl. `getTokenAccountsByOwner`/`getProgramAccounts`; DAS 10 credits/call | **Not viable as sole primary.** Current box ≈2.3M+ live RPC/month alone; `getProgramAccounts` alone at 2/cycle = ~864k credits/month; DAS would burn 10×. Viable only as low-volume emergency fallback, or live-only after demand is cut to ≲25k calls/day AND `getProgramAccounts` is reduced/offloaded. Keep `HELIUS_DAS_DISABLED=true`. |
 | **Solana Labs public** (`api.mainnet-beta.solana.com`) | Docs: 100 req/10 s/IP, 40 req/10 s/IP per method, 40 concurrent conns, 100 MB/30 s; no quota. Live response headers on 2026-12-20: `x-ratelimit-rps-limit: 250`, `x-ratelimit-method-limit: 150`, `x-ratelimit-tier: free`; 429 says "Too many requests for a specific RPC call". Not intended for production, no SLA, can block IP/site | Keyless | Full standard RPC; JSON-RPC batch works; no DAS | Usable as one leg of a paced keyless spread; do not rely on it alone. |
 | **PublicNode** (`solana-rpc.publicnode.com`) | No published quota; shared and rate-limited; ToS/llms.txt explicitly permits development **and production** bots/agents, expects normal workloads, says slow down/backoff on 429; **must not circumvent rate limits**; free Allnodes token available for higher limits/archive; no Solana archive | Keyless (optional free token) | Standard RPC; JSON-RPC batch works; `getSignaturesForAddress`/`getTransaction` observed working; no archive | Good keyless leg in a spread; polite pacing required. |
 | **Pocket Network public** (`solana.api.pocket.network`) | Docs: keyless, no account, 2,000 req/IP/min, 10k RPS global; **live response header observed `x-ratelimit-limit: 60`** (conservative: treat as ≤1 RPS/IP until documented otherwise); no quota tiers | Keyless | Standard single RPC reads work; **JSON-RPC batch arrays return 400**; no archive; good for single reads only | Useful keyless leg only after batch bug fix (implemented: adapter learns and skips batch-incapable legs for batch calls). Do not burst. |
@@ -234,20 +234,33 @@ providers, no Helius credit burn):
 # /root/.config/prism/.env
 SOLANA_RPC_URL=https://api.mainnet-beta.solana.com
 SOLANA_RPC_FALLBACK_URL=https://solana-rpc.publicnode.com,https://solana.api.pocket.network
+# Remove any deprecated SOLANA_RPC_FALLBACK_URLS alias too: if it still
+# contains a Helius endpoint the loader may merge it into the effective list.
 HELIUS_DAS_DISABLED=true
 ```
 
 ```toml
 # /root/.config/prism/config.toml (tuning layer)
 RPC_POOL_STRATEGY = "spread"
-RPC_MIN_INTERVAL_MS = 500   # keep polite on shared public endpoints; lower to 250 only after 24h clean
+RPC_MIN_INTERVAL_MS = 1000   # ≤1 start/sec per provider per process (Pocket's conservative IP guide)
 ```
+
+`.env` outranks `config.toml` (process env > `.env` > `config.toml` > DB
+sidecar), so remove or update any conflicting `RPC_POOL_STRATEGY` /
+`RPC_MIN_INTERVAL_MS` in `.env` (including the `sticky`/`250` defaults shown
+in `.env.example`), then verify the effective values with
+`prism config show`. All processes on the box share the same public IP quotas:
+Pocket is conservatively ~1 request/sec per IP, so run live alone or stagger
+the other profiles such that the box collectively starts ≤1 request/sec to
+Pocket (1000 ms pacing per process is only safe when it does not overlap other
+profiles using that endpoint). Verify the effective fallback list contains no
+Helius endpoint.
 
 Notes / options:
 
 - **Do not put the Helius free key into spread rotation.** 1M credits/month is
   far below box demand; `getProgramAccounts` costs 10 credits/call (2/cycle ≈
-  86k credits/month by itself) and DAS costs 10 credits/call. Keep the free key
+  864k credits/month by itself) and DAS costs 10 credits/call. Keep the free key
   as an emergency last-resort/manual fallback only (e.g. explicit fallback with
   `RPC_POOL_STRATEGY=sticky` during an outage), or leave it unused for RPC and
   keep DAS disabled.
@@ -255,7 +268,8 @@ Notes / options:
   (`prism-paper-bin20`, `prism-paper-meme`, `prism-paper-support-range`,
   `prism-paper-symmetric`) while live trades, or stagger them; they share the
   same public per-IP quotas and contributed ~50% of box RPC. If meme stays on,
-  raise its `RPC_MIN_INTERVAL_MS` from 100 to ≥500 and lower top-K/interval.
+  raise its `RPC_MIN_INTERVAL_MS` from 100 to at least 1000 and lower top-K,
+  and increase its `SCAN_INTERVAL_MS` rather than shortening it.
 - **Optional scan-size cuts** if 24 h logs still show pressure:
   `MARKET_SCAN_TOP_K=40–50` / `MARKET_SCAN_MAX_POOLS=50`, keep
   `SCAN_CYCLE_BUDGET_MS=45000` or lower to 20–30 s (held pools always evaluate

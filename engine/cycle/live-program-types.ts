@@ -884,6 +884,7 @@ export interface LiveProgramRuntime {
     runnerConsecutiveCount: number,
     runnerAprOutlier: boolean,
     preservedDiscoveryFallback: boolean,
+    preRunnerOnly?: boolean,
   ) => Effect.Effect<
     {
       rejections: ReadonlyArray<AgentDecision> | null;

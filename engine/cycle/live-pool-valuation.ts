@@ -1029,6 +1029,7 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
             0,
             false,
             preResolvedDatapi?.preservedDiscoveryFallback ?? false,
+            true,
           );
           if (cachedScreen.rejections !== null && cachedScreen.preRunnerRejection) {
             const halt: AgentDecision[] = [];
