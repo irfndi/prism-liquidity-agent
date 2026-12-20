@@ -85,6 +85,8 @@ signatures without asking · one responsibility per function.
 
 Source: `tools/oxlint/anti-slop/` (`.ts` sources + `index.mjs` bundles +
 upstream `*.test.ts` contracts, which need `oxlint/plugins-dev` to execute).
+The rule tests run under Node only (`bun run test:lint-rules`, CI lint job):
+RuleTester throws under Bun, so never add them to the vitest suite.
 Rebuild bundles after any source change — never hand-edit `.mjs`:
 
 ```bash

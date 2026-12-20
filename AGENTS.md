@@ -57,6 +57,7 @@ bun run format        # oxfmt --write
 bun run test          # vitest (REQUIRES Bun)
 bun run test:tear     # deterministic @anomaly/tear simulations
 bun run test:mutation # curated mutation smoke gate (weekly + on-demand)
+bun run test:lint-rules # anti-slop Oxlint rule tests (REQUIRES Node >= 22 — RuleTester refuses Bun; CI lint job pins Node)
 bun run docs:audit    # agent-facing doc claims vs repo truth
 bun run verify:lean   # Lean 4 kernels + proofs (lake build)
 bun run verify:tla    # pure Everystate TLA+ (ZERO Java; fixed + negative controls)

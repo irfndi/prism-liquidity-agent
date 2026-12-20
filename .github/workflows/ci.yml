@@ -38,6 +38,10 @@ permissions:
 # distribution — account billing; releases publish to GitHub.)
 env:
   BUN_VERSION: 1.5.0
+  # Node major for the anti-slop RuleTester suite (`bun run test:lint-rules`):
+  # oxlint's plugins-dev raw-transfer parser requires Node >= 22 (it refuses
+  # Bun outright). 26 matches canary.yml's setup-node pin.
+  NODE_VERSION: 26
 
 jobs:
   # Typecheck, lint, format and the toolchain matrix. Split from the tests so a
@@ -70,6 +74,14 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+
+      # Node runs ONLY the anti-slop rule tests below: RuleTester
+      # (oxlint/plugins-dev) throws under Bun, so the suite stays out of the
+      # Bun/vitest run and executes under pinned Node instead.
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
 
       # Lockfile-keyed: a dependency change invalidates it, a source change
       # reuses the downloaded tarballs. The isolated linker keeps unpacked
@@ -106,6 +118,12 @@ jobs:
 
       - name: Type check + lint
         run: bun run lint
+
+      # Anti-slop Oxlint rule contracts (tools/oxlint/anti-slop/**/*.test.ts):
+      # RuleTester-based, Node-only (see Setup Node.js above). Each file runs
+      # as its own Node process via the runner; a rule regression fails here.
+      - name: Anti-slop rule tests
+        run: bun run test:lint-rules
 
       - name: Format check
         run: bun run format:check
