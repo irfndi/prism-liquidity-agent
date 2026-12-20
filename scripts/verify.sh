@@ -36,6 +36,9 @@ bun run check:unused-exports --quiet
 echo "== 1/5 typecheck + lint =="
 bun run lint
 
+echo "== 1/5 anti-slop rule tests (Node; RuleTester refuses Bun) =="
+bun run test:lint-rules
+
 echo "== 1/5 format =="
 bun run format:check
 
