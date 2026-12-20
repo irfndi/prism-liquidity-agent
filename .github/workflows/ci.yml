@@ -210,10 +210,13 @@ jobs:
           scripts/prism.sh --version
           env -u HOME PATH="$PATH" scripts/prism.sh --version
 
-  # Compiled binaries are informational only: `bun build --compile` hits
+  # Compiled binaries are informational only: released Bun 1.5.0 still hits
   # oven-sh/bun#42664 (tracked with oven-sh/bun#51171) via @coral-xyz/anchor's
-  # bundled ESM output, and the same tsdown bundle runs fine un-compiled. Bun
-  # 1.5.0 still reproduces it (`exports_esm is not defined` in the JIT path,
+  # bundled ESM output, and the same tsdown bundle runs fine un-compiled. The
+  # upstream fix is in the unmerged PR oven-sh/bun#51228 — do not pin CI or
+  # releases to a PR artifact; releases intentionally ship only the Bun-run
+  # tsdown bundle (and the separate Rust prismd shadow binary). Bun 1.5.0
+  # still reproduces it (`exports_esm is not defined` in the JIT path,
   # `exports is not defined` in the AOT path). Reporting a red check for a
   # known upstream bug trains people to ignore red, so this job separates the
   # two: the known signature is a notice, anything else still fails.
@@ -246,24 +249,26 @@ jobs:
         run: bun run scripts/generate-vec-embed.ts linux x64
 
       # Compiled-binary gate: scripts/compile-binary.ts self-verifies every
-      # build it produces. The known upstream crash (oven-sh/bun#42664, tracked
-      # with oven-sh/bun#51171 — the anchor ESM initializer, still unfixed in
-      # Bun 1.5.0: `exports_esm is not defined` in JIT, `exports is not defined`
-      # in AOT) is reported as a notice instead of a red check, because the
-      # un-compiled bundle is the supported artifact. Any other failure still
-      # fails the job.
+      # build it produces and publishes only after the smoke test passes. The
+      # known upstream crash (oven-sh/bun#42664, tracked with #51171 — the
+      # anchor ESM initializer, still unfixed in released Bun 1.5.0, fix in
+      # unmerged PR #51228: `exports_esm is not defined` in JIT, `exports is
+      # not defined` in AOT) is reported as a notice instead of a red check,
+      # because the un-compiled bundle is the supported artifact. Any other
+      # failure still fails the job.
       #
-      # Both bundles are built here: the CLI one for `prism`, and the engine one
-      # for `prismd` (the split out of `build` dropped it once, and the job
-      # failed with "Missing bundle for prismd" — cheap to keep honest).
+      # Both bundles are built here: the CLI one for `prism`, and the engine
+      # one for `prism-engine` (the split out of `build` dropped it once, and
+      # the job failed with "Missing bundle for prism-engine" — cheap to keep
+      # honest).
       - name: Build and smoke-test compiled binaries
         run: |
           bun run build
           bunx --bun tsdown --config tsdown.cli.config.ts
-          for profile in prism prismd; do
+          for profile in prism engine; do
             if ! out=$(bun scripts/compile-binary.ts "$profile" 2>&1); then
               if grep -Eq "exports_esm is not defined|exports is not defined" <<<"$out"; then
-                echo "::notice title=oven-sh/bun#42664 (tracked with #51171)::${profile} hits the known anchor ESM initializer bug; the un-compiled bundle is the supported artifact"
+                echo "::notice title=oven-sh/bun#42664 (tracked with #51171)::${profile} hits the known anchor ESM initializer bug (fix in unmerged #51228); the un-compiled bundle is the supported artifact"
                 continue
               fi
               printf '%s\n' "$out"
