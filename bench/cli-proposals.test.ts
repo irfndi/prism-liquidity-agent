@@ -90,6 +90,56 @@ function runCli(env: Record<string, string>, args: string[]): CliResult {
   return { exitCode: result.exitCode ?? -1, envelope };
 }
 
+interface JourneyStep {
+  readonly step: string;
+  readonly exitCode: number;
+  readonly envelope: CliEnvelope;
+}
+
+/** Step 7: propose on a second pool, reject the pending row once, refuse the re-reject. */
+function runRejectPendingJourney(env: Record<string, string>, isolatedHome: string): JourneyStep[] {
+  const steps: JourneyStep[] = [];
+  const pool2File = path.join(isolatedHome, "proposal2.json");
+  fs.writeFileSync(
+    pool2File,
+    JSON.stringify({
+      action: "ENTER",
+      poolAddress: "So11111111111111111111111111111111111111112",
+      confidence: 0.7,
+      positionSizeUsd: 100,
+      reasoning: "e2e rejectable pick",
+    }),
+  );
+  const third = runCli(env, ["propose", "--id", "e2e-prop-3", "--file", pool2File]);
+  steps.push({ step: "propose-third-other-pool", ...third });
+  expect(third.exitCode).toBe(0);
+  expect(third.envelope).toMatchObject({
+    ok: true,
+    proposalId: "e2e-prop-3",
+    status: "enqueued",
+  });
+
+  const rejectedPending = runCli(env, ["reject", "e2e-prop-3"]);
+  steps.push({ step: "reject-pending-row", ...rejectedPending });
+  expect(rejectedPending.exitCode).toBe(0);
+  expect(rejectedPending.envelope.ok).toBe(true);
+
+  const reRejected = runCli(env, ["reject", "e2e-prop-3"]);
+  steps.push({ step: "re-reject-terminal-row", ...reRejected });
+  expect(reRejected.exitCode).toBe(1);
+  expect(reRejected.envelope.ok).toBe(false);
+  expect(reRejected.envelope.code).toBe("not_pending");
+
+  const listedRejected = runCli(env, ["proposals", "--status", "rejected"]);
+  steps.push({ step: "list-rejected", ...listedRejected });
+  expect(listedRejected.exitCode).toBe(0);
+  const rejectedRows = listedRejected.envelope.proposals ?? [];
+  expect(rejectedRows).toHaveLength(1);
+  expect(rejectedRows[0]?.proposalId).toBe("e2e-prop-3");
+  expect(rejectedRows[0]?.status).toBe("rejected");
+  return steps;
+}
+
 function runCliText(env: Record<string, string>, args: string[]) {
   const result = Bun.spawnSync([process.execPath, CLI, ...args], {
     env,
@@ -234,6 +284,9 @@ describe("prism propose/approve CLI end-to-end", () => {
     journey.push({ step: "reject-approved-row", ...rejected });
     // Approved rows are not pending: reject refuses with not_pending.
     expect(rejected.exitCode).toBe(1);
+
+    // 7. A pending proposal on another pool rejects cleanly (and only once).
+    journey.push(...runRejectPendingJourney(env, isolatedHome));
 
     fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
     const artifact = path.join(ARTIFACT_DIR, "cli-proposals-journey.json");

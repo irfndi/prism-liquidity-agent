@@ -247,6 +247,84 @@ describe("DbService proposals queue", () => {
     );
   });
 
+  it("rejects the reviewed pending instance (normal, stale, and terminal paths)", async () => {
+    const staleMs = 1_800_000;
+    const reviewedAt = Date.now();
+    await withDb((db) =>
+      Effect.gen(function* () {
+        // Normal path: a fresh pending row rejects through the bound transition.
+        const fresh = makeProposal("p-rej-fresh", "pool1", {
+          proposedAt: reviewedAt,
+          expiresAt: reviewedAt + staleMs,
+        });
+        yield* db.insertProposal(fresh, 50, staleMs);
+        expect(yield* db.rejectProposalIfReviewed(fresh)).toBe(true);
+        expect((yield* db.getProposal("p-rej-fresh"))?.status).toBe("rejected");
+        // Second reject of the same (now terminal) instance refuses.
+        expect(yield* db.rejectProposalIfReviewed(fresh)).toBe(false);
+
+        // A stale pending row still rejects: freshness gates approval, not
+        // rejection — dropping an expired intent is harmless.
+        const stale = makeProposal("p-rej-stale", "pool2", {
+          proposedAt: reviewedAt - 3_600_000,
+          expiresAt: reviewedAt - 1_800_000,
+        });
+        yield* db.insertProposal(stale, 50, staleMs);
+        expect(yield* db.rejectProposalIfReviewed(stale)).toBe(true);
+        expect((yield* db.getProposal("p-rej-stale"))?.status).toBe("rejected");
+
+        // An approved row is never rejected through this transition.
+        const approved = makeProposal("p-rej-approved", "pool3", {
+          proposedAt: reviewedAt,
+          expiresAt: reviewedAt + staleMs,
+        });
+        yield* db.insertProposal(approved, 50, staleMs);
+        expect(yield* db.setProposalStatus("p-rej-approved", "approved")).toBe(true);
+        expect(yield* db.rejectProposalIfReviewed(approved)).toBe(false);
+        expect((yield* db.getProposal("p-rej-approved"))?.status).toBe("approved");
+
+        // Unknown id refuses (deleted between review and reject).
+        expect(yield* db.rejectProposalIfReviewed(fresh)).toBe(false);
+        const gone = makeProposal("p-rej-gone", "pool4", {
+          proposedAt: reviewedAt,
+          expiresAt: reviewedAt + staleMs,
+        });
+        yield* db.insertProposal(gone, 50, staleMs);
+        yield* db.deleteProposal("p-rej-gone");
+        expect(yield* db.rejectProposalIfReviewed(gone)).toBe(false);
+        expect(yield* db.getProposal("p-rej-gone")).toBeNull();
+      }),
+    );
+  });
+
+  it("binds rejection to the reviewed proposal instance, not just its id", async () => {
+    const staleMs = 1_800_000;
+    const reviewedAt = Date.now();
+    await withDb((db) =>
+      Effect.gen(function* () {
+        const reviewed = makeProposal("p-rej-rebind", "pool1", {
+          proposedAt: reviewedAt,
+          expiresAt: reviewedAt + staleMs,
+        });
+        yield* db.insertProposal(reviewed, 50, staleMs);
+        // A client retry retires the row and re-creates it under the SAME id.
+        yield* db.deleteProposal("p-rej-rebind");
+        const replacement = makeProposal("p-rej-rebind", "pool1", {
+          proposedAt: reviewedAt + 1_000,
+          expiresAt: reviewedAt + 2 * staleMs,
+        });
+        yield* db.insertProposal(replacement, 50, staleMs);
+
+        // The human rejected the OLD instance; the replacement must stay pending.
+        expect(yield* db.rejectProposalIfReviewed(reviewed)).toBe(false);
+        expect((yield* db.getProposal("p-rej-rebind"))?.status).toBe("pending");
+        // Rejecting the reviewed replacement itself works.
+        expect(yield* db.rejectProposalIfReviewed(replacement)).toBe(true);
+        expect((yield* db.getProposal("p-rej-rebind"))?.status).toBe("rejected");
+      }),
+    );
+  });
+
   it("prune deletes expired pending and rejects expired approved", async () => {
     const now = Date.now();
     await withDb((db) =>
