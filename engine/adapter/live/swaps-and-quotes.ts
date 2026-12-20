@@ -315,6 +315,39 @@ export function createSwaps(
     return headers;
   }
 
+  /**
+   * Extract the provider error code/detail from a failed Jupiter quote body
+   * (e.g. HTTP 400 `COULD_NOT_FIND_ANY_ROUTE` / `TOKEN_NOT_TRADABLE`) while
+   * keeping the quote failure message status-only for stable diagnostics.
+   */
+  async function readJupiterQuoteErrorDetail(response: Response): Promise<string | null> {
+    try {
+      const text = (await response.text()).trim();
+      if (text === "") return null;
+      try {
+        const parsed: unknown = JSON.parse(text);
+        if (isObject(parsed)) {
+          for (const key of ["errorCode", "error", "message", "code"] as const) {
+            const value = parsed[key];
+            if (isStringValue(value) && value.trim() !== "") return value.slice(0, 200);
+          }
+        }
+      } catch {
+        // Plain-text error body: carry it as the detail.
+      }
+      return text.slice(0, 200);
+    } catch {
+      return null;
+    }
+  }
+
+  function quoteFailure(status: number, errorCode: string | null): SwapQuoteError {
+    const message = `Jupiter quote failed: ${status}`;
+    return errorCode === null
+      ? new SwapQuoteError({ message, status })
+      : new SwapQuoteError({ message, status, errorCode });
+  }
+
   function quoteSwap(request: SwapRequest): Effect.Effect<SwapQuote, Error> {
     // oxlint-disable-next-line complexity -- quote validation + detached shadow single-flight branch.
     return Effect.gen(function* () {
@@ -367,9 +400,8 @@ export function createSwaps(
           }),
       });
       if (!response.ok) {
-        return yield* Effect.fail(
-          new SwapQuoteError({ message: `Jupiter quote failed: ${response.status}` }),
-        );
+        const errorCode = yield* Effect.promise(() => readJupiterQuoteErrorDetail(response));
+        return yield* Effect.fail(quoteFailure(response.status, errorCode));
       }
       const payload = yield* Effect.tryPromise(() =>
         // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.

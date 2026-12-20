@@ -271,6 +271,10 @@ export interface LiveProgramRuntime {
     }
   >;
   routeProbeCacheTtlMs: number;
+  routeProbeNegativeTtlMs: number;
+  /** Monotonic selection sequence per mint; oldest-selected mints probe first. */
+  routeProbeLastSelectedSequence: Map<string, number>;
+  routeProbeSelectionSequence: number;
   readRouteProbeCache: (key: string) => boolean | null;
   pruneRouteProbeCache: () => void;
   writeRouteProbeCache: (key: string, available: boolean) => void;

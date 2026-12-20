@@ -325,9 +325,11 @@ export interface TxHistoryStateResult {
   readonly closed: readonly ClosedMissedPosition[];
   readonly stillOpen: number;
   readonly closeOnly: number;
+  /** Open-position state remaining after the fold (for cross-chunk resume). */
+  readonly openPositions: ReadonlyMap<string, OpenPositionState>;
 }
 
-interface OpenPositionState {
+export interface OpenPositionState {
   poolAddress: string | null;
   openedAtMs: number;
   openSignature: string;
@@ -341,7 +343,14 @@ interface OpenPositionState {
 function applyOpenEvent(open: Map<string, OpenPositionState>, event: TxHistoryEvent): void {
   const existing = open.get(event.positionPubKey);
   if (existing !== undefined) {
-    existing.claimSignatures.push(event.signature);
+    // Re-seeing the same open signature is a chunk replay (idempotent), not a
+    // claim activity.
+    if (
+      existing.openSignature !== event.signature &&
+      !existing.claimSignatures.includes(event.signature)
+    ) {
+      existing.claimSignatures.push(event.signature);
+    }
     existing.incomplete = existing.incomplete || event.incompleteTx;
     return;
   }
@@ -388,8 +397,21 @@ function applyCloseEvent(
  * close (the task's state machine); a partial-withdraw-only remove therefore
  * also closes the state — see the residual-gaps note in the sweep docs above.
  */
-export function applyTxHistoryEvents(events: readonly TxHistoryEvent[]): TxHistoryStateResult {
+export function applyTxHistoryEvents(
+  events: readonly TxHistoryEvent[],
+  initialOpen?: ReadonlyMap<string, OpenPositionState>,
+): TxHistoryStateResult {
   const open = new Map<string, OpenPositionState>();
+  for (const [pubkey, state] of initialOpen ?? []) {
+    open.set(pubkey, {
+      ...state,
+      claimSignatures: [...state.claimSignatures],
+      openTokenDeltas:
+        state.openTokenDeltas === null
+          ? null
+          : state.openTokenDeltas.map((delta) => ({ ...delta })),
+    });
+  }
   const closed: ClosedMissedPosition[] = [];
   let closeOnly = 0;
   for (const event of events) {
@@ -402,5 +424,5 @@ export function applyTxHistoryEvents(events: readonly TxHistoryEvent[]): TxHisto
       closeOnly += 1;
     }
   }
-  return { closed, stillOpen: open.size, closeOnly };
+  return { closed, stillOpen: open.size, closeOnly, openPositions: open };
 }

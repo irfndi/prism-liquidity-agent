@@ -20,6 +20,7 @@ import {
 import { errorReporter } from "../error-reporter.js";
 import { interruptOrcaPaperRefreshLoop } from "../orca-paper-refresh-loop.js";
 import { parseJsonMetadata } from "../paper-ledger.js";
+import { routeProbeNegativeTtlMs } from "../route-probe.js";
 import {
   DEFAULT_COLD_START_IN_RANGE_PCT,
   estimateEmpiricalTimeInRange,
@@ -379,14 +380,12 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
     }
   };
   rt.writeRouteProbeCache = (key: string, available: boolean): void => {
-    if (available) {
-      setBoundedMap(
-        rt.routeProbeResults,
-        key,
-        { available, expiresAt: Date.now() + rt.routeProbeCacheTtlMs },
-        5000,
-      );
-    }
+    // Positive routes cache for the full scan TTL; negative results cache for
+    // the shorter bounded negative TTL. Callers only write definitive verdicts
+    // here — transient quote failures skip the cache so healthy mints recover
+    // on the very next cycle.
+    const ttlMs = available ? rt.routeProbeCacheTtlMs : rt.routeProbeNegativeTtlMs;
+    setBoundedMap(rt.routeProbeResults, key, { available, expiresAt: Date.now() + ttlMs }, 5000);
   };
   rt.pushBinHistory = (poolAddress: string, activeBinId: number): void => {
     const now = Date.now();
@@ -756,16 +755,21 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // price-return space; refreshed alongside the bin history).
     rt.binStepByAddress = new Map<string, number>();
     // Issue #196 follow-up: route-probe results cache. The autonomous-candidate
-    // refresh probes every non-SOL candidate mint in both directions (SOL→token
-    // and token→SOL) with FIXED probe amounts — identical requests repeated
-    // every cycle, up to ~80 quote calls per cycle (the dominant Jupiter
-    // traffic term, ~70% of the self-inflicted keyless rate-limit pressure).
-    // Successful probes are cached for one scan interval (min 10 min): route
-    // availability is stable, and a miss only re-probes. Failures are NOT
-    // cached — during a Jupiter 429 cooldown the gate fails them fast with
-    // zero network, so a transient ban can never poison route availability.
+    // refresh probes non-SOL candidate mints in both directions (SOL→token and
+    // token→SOL) with FIXED probe amounts — identical requests that used to
+    // repeat every cycle, up to ~80 quote calls per cycle (the dominant Jupiter
+    // traffic term and the live scan-cycle starvation source). Successful
+    // probes cache for one scan interval (min 10 min); definitive negative
+    // results cache for a shorter bounded negative TTL so unroutable/dead mints
+    // are not re-quoted every cycle, while transient failures are not cached.
+    // A per-cycle fresh-probe cap bounds worst-case cold-cache delay and a
+    // per-mint freshness map rotates deferred mints fairly regardless of
+    // candidate ordering.
     rt.routeProbeResults = new Map<string, { available: boolean; expiresAt: number }>();
     rt.routeProbeCacheTtlMs = Math.max(rt.config.scanIntervalMs, 10 * 60_000);
+    rt.routeProbeNegativeTtlMs = routeProbeNegativeTtlMs(rt.config.scanIntervalMs);
+    rt.routeProbeLastSelectedSequence = new Map<string, number>();
+    rt.routeProbeSelectionSequence = 0;
     // F6: paper-trading day counter — persisted in metadata table so it
     // survives restarts. Increments when the day boundary rolls over.
     rt.PAPER_DAYS_KEY = "paperTradingDaysAccumulated";

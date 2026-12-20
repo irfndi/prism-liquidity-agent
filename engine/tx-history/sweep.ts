@@ -1,3 +1,4 @@
+import { Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { computeWalletTransactionDelta, type EnhancedTransaction } from "../helius-transactions.js";
 import { createLogger } from "../logger.js";
@@ -8,6 +9,7 @@ import {
   rawTransactionHasDlmmInstruction,
   type ClosedMissedPosition,
   type DecodedDlmmInstruction,
+  type OpenPositionState,
   type TxHistoryEvent,
 } from "./dlmm-decode.js";
 import {
@@ -27,7 +29,14 @@ import {
 
 const logger = createLogger("tx-history");
 const SIGNATURE_PAGE_LIMIT = 1000;
+/** Hard page bound so a provider that ignores `until` can never loop forever. */
+const MAX_SIGNATURE_SCAN_PAGES = 200;
 const DAY_MS = 86_400_000;
+const OPEN_POSITIONS_KEY = "tx_history_open_positions";
+const UNRESOLVED_ATTEMPTS_PREFIX = "tx_history_unresolved_attempts:";
+const PRUNED_ATTEMPTS_PREFIX = "tx_history_pruned_attempts:";
+/** Consecutive clean sweeps an all-endpoints-null tx is retried before terminal pruned. */
+const PRUNED_TX_MAX_ATTEMPTS = 3;
 
 function emptyResult(status: TxHistorySweepStatus, reason?: string): TxHistorySweepResult {
   const result: MutableSweepResult = {
@@ -38,6 +47,8 @@ function emptyResult(status: TxHistorySweepStatus, reason?: string): TxHistorySw
     skippedKnown: 0,
     skippedPolicy: 0,
     skippedTombstone: 0,
+    skippedPruned: 0,
+    skippedUnresolved: 0,
     unresolved: 0,
     closeOnly: 0,
     watermarkAdvanced: false,
@@ -56,6 +67,8 @@ interface MutableSweepResult {
   skippedKnown: number;
   skippedPolicy: number;
   skippedTombstone: number;
+  skippedPruned: number;
+  skippedUnresolved: number;
   unresolved: number;
   closeOnly: number;
   watermarkAdvanced: boolean;
@@ -69,20 +82,66 @@ interface CollectedSignatures {
   readonly complete: boolean;
 }
 
-function ingestSignaturePage(
-  page: readonly SignatureRef[],
-  seen: Set<string>,
-  out: SignatureRef[],
-  cutoffMs: number,
-): boolean {
-  let hitCutoff = false;
-  for (const ref of page) {
-    if (seen.has(ref.signature)) continue;
-    seen.add(ref.signature);
-    out.push(ref);
-    if (ref.blockTimeSec !== null && ref.blockTimeSec * 1000 < cutoffMs) hitCutoff = true;
+const PRUNED_CURSOR_ERROR_PATTERNS: readonly RegExp[] = [
+  /-32020\b/,
+  /\binvalid param\b[^|]*\b(?:until|signature|transaction)\b/i,
+  /\buntil\b[^|]*(?:invalid|unknown|not found|not available|pruned|missing)/i,
+  /(?:transaction|signature)[^|]*(?:not found|unknown|missing|not available|pruned|history)/i,
+  /could not find (?:any )?(?:signature|transaction)/i,
+  /no (?:signature|transaction)[^|]*found/i,
+  /signature[^|]*not in[^|]*history/i,
+  /history[^|]*(?:unavailable|pruned)/i,
+  /\bpruned\b/i,
+];
+
+function collectErrorTexts(cause: unknown): string[] {
+  if (!(cause instanceof Error)) return [String(cause)];
+  const texts: string[] = [];
+  const seen = new Set<Error>();
+  let current: Error | null = cause;
+  while (current !== null && !seen.has(current)) {
+    seen.add(current);
+    texts.push(current.message);
+    const next: unknown = current.cause;
+    current = next instanceof Error ? next : null;
   }
-  return hitCutoff;
+  return texts;
+}
+
+function isPrunedUntilCursorError(cause: unknown): boolean {
+  const text = collectErrorTexts(cause).join(" | ");
+  return PRUNED_CURSOR_ERROR_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+function clearMetadataKey(db: TxHistoryDb, key: string): Promise<void> {
+  if (db.deleteMetadata !== undefined) return db.deleteMetadata(key);
+  return db
+    .getMetadata(key)
+    .then((existing) => (existing === null ? undefined : db.setMetadata(key, "0")));
+}
+
+async function classifyNullRawTransaction(
+  db: TxHistoryDb,
+  signature: string,
+): Promise<"retry" | "pruned"> {
+  const key = `${PRUNED_ATTEMPTS_PREFIX}${signature}`;
+  const rawAttempts = await db.getMetadata(key);
+  const parsed = Number(rawAttempts ?? "0");
+  const attempts = (Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0) + 1;
+  if (attempts >= PRUNED_TX_MAX_ATTEMPTS) {
+    logger.warn(
+      "tx-history transaction stayed unreadable on every RPC endpoint — treating as permanently pruned after bounded retries",
+      { signature, attempts },
+    );
+    await clearMetadataKey(db, key);
+    return "pruned";
+  }
+  await db.setMetadata(key, String(attempts));
+  return "retry";
+}
+
+function clearPrunedAttempts(db: TxHistoryDb, signature: string): Promise<void> {
+  return clearMetadataKey(db, `${PRUNED_ATTEMPTS_PREFIX}${signature}`);
 }
 
 /** Mid-scan endpoint switches tolerated via window restart before giving up. */
@@ -105,6 +164,77 @@ function pageDisposition(
   return restarts >= MAX_SIGNATURE_SCAN_RESTARTS ? "give-up" : "restart";
 }
 
+// oxlint-disable-next-line complexity -- endpoint-restart + rolling oldest-chunk collection state machine.
+async function collectSignaturePages(
+  chain: TxHistoryChain,
+  wallet: string,
+  stopSignature: string | null,
+  useUntil: boolean,
+  cutoffMs: number,
+  maxSigs: number,
+): Promise<CollectedSignatures> {
+  const cap = Math.max(1, Math.floor(maxSigs));
+  let seen = new Set<string>();
+  // Keep the OLDEST `cap` signatures seen so far (newest-first stream), so a
+  // capped window processes a contiguous chunk starting right above the
+  // watermark and advances the watermark to that chunk's newest signature.
+  let buffer: SignatureRef[] = [];
+  let before: string | undefined;
+  let scanEndpointId: string | undefined;
+  let restarts = 0;
+  for (let pagesFetched = 0; ; pagesFetched += 1) {
+    if (pagesFetched >= MAX_SIGNATURE_SCAN_PAGES) {
+      throw new Error(
+        `tx-history signature scan exceeded ${MAX_SIGNATURE_SCAN_PAGES} pages without reaching the watermark or lookback cutoff`,
+      );
+    }
+    const options =
+      useUntil && stopSignature !== null
+        ? { before, until: stopSignature, limit: SIGNATURE_PAGE_LIMIT }
+        : { before, limit: SIGNATURE_PAGE_LIMIT };
+    const page = await chain.getSignaturesForAddress(wallet, options);
+    // Different endpoints retain different history depths: a page served by
+    // a new endpoint cannot vouch for the old endpoint's cursor (its empty
+    // end-of-history may just mean shorter retention). Restart the new window
+    // from the head on the new endpoint (`until` still bounds it) instead of
+    // trusting the old cursor.
+    const pageEndpointId = page.endpointId;
+    const disposition = pageDisposition(scanEndpointId, pageEndpointId, restarts);
+    if (disposition === "give-up") return { signatures: [], complete: false };
+    if (disposition === "restart") {
+      restarts += 1;
+      seen = new Set<string>();
+      buffer = [];
+      before = undefined;
+      scanEndpointId = pageEndpointId;
+      continue;
+    }
+    if (pageEndpointId !== undefined) scanEndpointId = pageEndpointId;
+    if (page.signatures.length === 0) return { signatures: buffer, complete: true };
+    let stopHit = false;
+    let hitCutoff = false;
+    for (const ref of page.signatures) {
+      // Forward incremental sync: `until` stops at the watermark, and stopping
+      // here too keeps fakes/endpoints that include it from re-ingesting it.
+      if (stopSignature !== null && ref.signature === stopSignature) {
+        stopHit = true;
+        break;
+      }
+      if (seen.has(ref.signature)) continue;
+      seen.add(ref.signature);
+      buffer.push(ref);
+      if (buffer.length > cap) buffer.shift();
+      if (ref.blockTimeSec !== null && ref.blockTimeSec * 1000 < cutoffMs) hitCutoff = true;
+    }
+    if (stopHit || hitCutoff) return { signatures: buffer, complete: true };
+    if (page.signatures.length < SIGNATURE_PAGE_LIMIT)
+      return { signatures: buffer, complete: true };
+    const last = page.signatures[page.signatures.length - 1];
+    if (last === undefined) return { signatures: buffer, complete: true };
+    before = last.signature;
+  }
+}
+
 async function collectSignatures(
   chain: TxHistoryChain,
   wallet: string,
@@ -112,69 +242,21 @@ async function collectSignatures(
   cutoffMs: number,
   maxSigs: number,
 ): Promise<CollectedSignatures> {
-  let seen = new Set<string>();
-  let out: SignatureRef[] = [];
-  let before: string | undefined = watermark ?? undefined;
-  let scanEndpointId: string | undefined;
-  let restarts = 0;
-  while (true) {
-    const page = await chain.getSignaturesForAddress(wallet, {
-      before,
-      limit: SIGNATURE_PAGE_LIMIT,
-    });
-    // Different endpoints retain different history depths: a page served by
-    // a new endpoint cannot vouch for the old endpoint's cursor (its empty
-    // end-of-history may just mean shorter retention). Restart the window
-    // from the watermark on the new endpoint instead of trusting it.
-    const pageEndpointId = page.endpointId;
-    const disposition = pageDisposition(scanEndpointId, pageEndpointId, restarts);
-    if (disposition === "give-up") return { signatures: out, complete: false };
-    if (disposition === "restart") {
-      restarts += 1;
-      seen = new Set<string>();
-      out = [];
-      before = watermark ?? undefined;
-      scanEndpointId = pageEndpointId;
-      continue;
+  if (watermark !== null) {
+    try {
+      return await collectSignaturePages(chain, wallet, watermark, true, cutoffMs, maxSigs);
+    } catch (err) {
+      if (!isPrunedUntilCursorError(err)) throw err;
+      // A provider that pruned/forgot the watermark signature rejects `until`
+      // forever; retry the window once without `until` (bounded by
+      // maxSigsPerSweep / lookback cutoff) to recover and set a fresh watermark.
+      logger.warn(
+        "tx-history watermark signature was rejected by the RPC (pruned/unknown) — retrying without until to re-establish the watermark",
+        { watermark, error: String(err) },
+      );
     }
-    if (pageEndpointId !== undefined) scanEndpointId = pageEndpointId;
-    const advanced = advanceSignatureScan({
-      signatures: page.signatures,
-      seen,
-      out,
-      cutoffMs,
-      maxSigs,
-    });
-    if ("done" in advanced) return advanced.done;
-    before = advanced.before;
   }
-}
-
-type SignatureScanStep = { readonly done: CollectedSignatures } | { readonly before: string };
-
-/**
- * Ingest one accepted page and decide whether the scan ends (empty page,
- * lookback cutoff, short final page, or the per-sweep cap) or continues
- * from the page's last signature.
- */
-function advanceSignatureScan(args: {
-  readonly signatures: readonly SignatureRef[];
-  readonly seen: Set<string>;
-  readonly out: SignatureRef[];
-  readonly cutoffMs: number;
-  readonly maxSigs: number;
-}): SignatureScanStep {
-  const { signatures, seen, out, cutoffMs, maxSigs } = args;
-  if (signatures.length === 0) return { done: { signatures: out, complete: true } };
-  if (ingestSignaturePage(signatures, seen, out, cutoffMs))
-    return { done: { signatures: out, complete: true } };
-  if (signatures.length < SIGNATURE_PAGE_LIMIT)
-    return { done: { signatures: out, complete: true } };
-  if (out.length >= maxSigs)
-    return { done: { signatures: out.slice(0, maxSigs), complete: false } };
-  const last = signatures[signatures.length - 1];
-  if (last === undefined) return { done: { signatures: out, complete: true } };
-  return { before: last.signature };
+  return collectSignaturePages(chain, wallet, watermark, false, cutoffMs, maxSigs);
 }
 
 // ─── Sweep: enhanced filtering + raw decoding ────────────────────────────────
@@ -204,6 +286,8 @@ interface CandidateFetch {
   readonly rawBySignature: ReadonlyMap<string, RawWalletTransaction>;
   /** Per-signature fetch/decode failures (keyless scan only; enhanced throws). */
   readonly failures: number;
+  /** Permanently pruned transactions (all endpoints returned result:null). */
+  readonly pruned: number;
 }
 
 async function fetchEnhancedCandidates(
@@ -224,30 +308,38 @@ async function fetchEnhancedCandidates(
     candidates.push({ signature: tx.signature, timestampMs: tx.timestampMs });
     deltasBySignature.set(tx.signature, serializeTokenDeltas(tx, wallet));
   }
-  return { candidates, deltasBySignature, rawBySignature: new Map(), failures: 0 };
+  return { candidates, deltasBySignature, rawBySignature: new Map(), failures: 0, pruned: 0 };
 }
 
 /**
  * Keyless candidate detection over standard RPC: fetch every signature's
  * raw transaction, keep the ones carrying a DLMM lifecycle instruction,
  * and take token deltas from the raw transaction's pre/post balances.
- * Per-signature failures (fetch throw, pruned/null transaction, unknown
+ * Transient per-signature failures (fetch throw, DLMM candidate with unknown
  * timestamp) count as `failures` instead of aborting the scan — the sweep
- * then reports partial and retains the watermark, replaying next time.
+ * then reports partial and retains the watermark, replaying next time. An
+ * all-endpoints-null transaction is permanently pruned (`pruned`), a terminal
+ * skip that does not block the watermark.
  */
 async function fetchKeylessCandidates(
   chain: TxHistoryChain,
   refs: readonly SignatureRef[],
   wallet: string,
+  db: TxHistoryDb,
 ): Promise<CandidateFetch> {
   const candidates: { signature: string; timestampMs: number }[] = [];
   const deltasBySignature = new Map<string, readonly SerializedTokenDelta[] | null>();
   const rawBySignature = new Map<string, RawWalletTransaction>();
   let failures = 0;
+  let pruned = 0;
   for (const ref of refs) {
-    const classified = await classifyKeylessRef(chain, ref, wallet);
-    if (classified === null) {
+    const classified = await classifyKeylessRef(chain, ref, wallet, db);
+    if (classified === "failure") {
       failures += 1;
+      continue;
+    }
+    if (classified === "pruned") {
+      pruned += 1;
       continue;
     }
     if (classified === "skip") continue;
@@ -258,7 +350,7 @@ async function fetchKeylessCandidates(
     deltasBySignature.set(ref.signature, classified.raw.tokenDeltas ?? null);
     rawBySignature.set(ref.signature, classified.raw);
   }
-  return { candidates, deltasBySignature, rawBySignature, failures };
+  return { candidates, deltasBySignature, rawBySignature, failures, pruned };
 }
 
 interface KeylessCandidateRef {
@@ -267,28 +359,38 @@ interface KeylessCandidateRef {
 }
 
 /**
- * Classify one signature for the keyless scan: null = unreadable (counts
- * as a failure), "skip" = read fine but not a candidate (non-DLMM or a
- * known on-chain failure, which executed nothing), otherwise the timed
- * candidate raw transaction. A DLMM candidate with no block time on
- * either source is unreadable — never invent an event time.
+ * Classify one signature for the keyless scan: "failure" = transient
+ * fetch/decode error, a DLMM candidate with no block time on either source
+ * (counts as a failure — never invent an event time), or an all-endpoints-null
+ * transaction still inside its bounded retry budget; "pruned" = every
+ * endpoint returned result:null and the bounded retry budget is exhausted
+ * (permanently unreadable, terminal skip so it cannot wedge the watermark);
+ * "skip" = read fine but not a candidate (non-DLMM or a known on-chain
+ * failure, which executed nothing); otherwise the timed candidate raw
+ * transaction.
  */
 async function classifyKeylessRef(
   chain: TxHistoryChain,
   ref: SignatureRef,
   wallet: string,
-): Promise<KeylessCandidateRef | "skip" | null> {
+  db: TxHistoryDb,
+): Promise<KeylessCandidateRef | "skip" | "pruned" | "failure"> {
   let raw: RawWalletTransaction | null;
   try {
     raw = await chain.fetchRawTransaction(ref.signature, wallet);
   } catch {
-    return null;
+    return "failure";
   }
-  if (raw?.failed === true) return "skip";
-  if (raw === null) return null;
+  if (raw === null) {
+    return (await classifyNullRawTransaction(db, ref.signature)) === "pruned"
+      ? "pruned"
+      : "failure";
+  }
+  await clearPrunedAttempts(db, ref.signature);
+  if (raw.failed === true) return "skip";
   if (!rawTransactionHasDlmmInstruction(raw)) return "skip";
   const blockTimeSec = raw.blockTimeSec ?? ref.blockTimeSec;
-  return blockTimeSec === null ? null : { raw, blockTimeSec };
+  return blockTimeSec === null ? "failure" : { raw, blockTimeSec };
 }
 
 /**
@@ -301,6 +403,7 @@ async function fetchCandidates(
   chain: TxHistoryChain,
   refs: readonly SignatureRef[],
   wallet: string,
+  db: TxHistoryDb,
 ): Promise<CandidateFetch> {
   if (chain.fetchEnhanced !== undefined) {
     try {
@@ -315,7 +418,7 @@ async function fetchCandidates(
       });
     }
   }
-  return fetchKeylessCandidates(chain, refs, wallet);
+  return fetchKeylessCandidates(chain, refs, wallet, db);
 }
 
 function eventsForRawTransaction(
@@ -357,18 +460,36 @@ async function buildEvents(
   deltasBySignature: CandidateFetch["deltasBySignature"],
   rawBySignature: CandidateFetch["rawBySignature"],
   wallet: string,
-): Promise<{ readonly events: readonly TxHistoryEvent[]; readonly failures: number }> {
+  db: TxHistoryDb,
+): Promise<{
+  readonly events: readonly TxHistoryEvent[];
+  readonly failures: number;
+  readonly pruned: number;
+}> {
   const events: TxHistoryEvent[] = [];
   let failures = 0;
+  let pruned = 0;
   for (const candidate of candidates) {
     // Keyless detection already fetched this raw transaction — reuse it
     // instead of spending a second `getTransaction` per candidate.
-    const raw =
-      rawBySignature.get(candidate.signature) ??
-      (await chain.fetchRawTransaction(candidate.signature, wallet));
-    if (raw === null) {
-      failures += 1;
-      continue;
+    let raw: RawWalletTransaction | null;
+    const prefetched = rawBySignature.get(candidate.signature);
+    if (prefetched !== undefined) {
+      raw = prefetched;
+    } else {
+      raw = await chain.fetchRawTransaction(candidate.signature, wallet);
+      if (raw === null) {
+        // All standard-RPC legs returned result:null. Retry within a small
+        // bounded budget before treating the transaction as permanently
+        // pruned — transient shared-RPC lag must not drop a fresh close.
+        if ((await classifyNullRawTransaction(db, candidate.signature)) === "pruned") {
+          pruned += 1;
+        } else {
+          failures += 1;
+        }
+        continue;
+      }
+      await clearPrunedAttempts(db, candidate.signature);
     }
     // Failed on-chain: its instructions executed nothing — no lifecycle
     // events, and not an unreadable transaction either (we read it fine).
@@ -381,12 +502,109 @@ async function buildEvents(
       ),
     );
   }
-  return { events, failures };
+  return { events, failures, pruned };
 }
 
 // ─── Sweep: inserting closed-missed rows ─────────────────────────────────────
 
-type InsertOutcome = "inserted" | "known" | "policy" | "tombstone" | "unresolved";
+type InsertOutcome =
+  | "inserted"
+  | "known"
+  | "policy"
+  | "tombstone"
+  | "unresolved"
+  | "transientUnresolved"
+  | "skippedUnresolved";
+
+/**
+ * Consecutive clean-read sweeps an unresolvable pool may block its missed
+ * close before the row is terminally skipped. Transient resolver failures
+ * (throws / read failures) still fail closed without consuming this budget; a
+ * permanently unknown pool must not wedge the watermark and replay the whole
+ * window forever.
+ */
+const UNRESOLVED_POOL_MAX_ATTEMPTS = 3;
+
+interface SerializedOpenPositionState {
+  readonly poolAddress: string | null;
+  readonly openedAtMs: number;
+  readonly openSignature: string;
+  readonly claimSignatures: readonly string[];
+  readonly lowerBinId: number | null;
+  readonly upperBinId: number | null;
+  readonly openTokenDeltas: readonly SerializedTokenDelta[] | null;
+  readonly incomplete: boolean;
+}
+
+const SerializedTokenDeltaSchema = Schema.Struct({
+  mint: Schema.String,
+  amountAtomic: Schema.String,
+  decimals: Schema.Number,
+});
+
+const SerializedOpenPositionStateSchema = Schema.Struct({
+  poolAddress: Schema.NullOr(Schema.String),
+  openedAtMs: Schema.Number,
+  openSignature: Schema.String,
+  claimSignatures: Schema.Array(Schema.String),
+  lowerBinId: Schema.NullOr(Schema.Number),
+  upperBinId: Schema.NullOr(Schema.Number),
+  openTokenDeltas: Schema.NullOr(Schema.Array(SerializedTokenDeltaSchema)),
+  incomplete: Schema.Boolean,
+});
+
+const OpenPositionsJsonSchema = Schema.fromJsonString(
+  Schema.Record(Schema.String, SerializedOpenPositionStateSchema),
+);
+
+function parseOpenPositions(raw: string | null): Map<string, OpenPositionState> {
+  const open = new Map<string, OpenPositionState>();
+  if (raw === null || raw === "") return open;
+  try {
+    const decoded = Schema.decodeUnknownSync(OpenPositionsJsonSchema)(raw);
+    for (const [pubkey, state] of Object.entries(decoded)) {
+      open.set(pubkey, {
+        poolAddress: state.poolAddress,
+        openedAtMs: state.openedAtMs,
+        openSignature: state.openSignature,
+        claimSignatures: [...state.claimSignatures],
+        lowerBinId: state.lowerBinId,
+        upperBinId: state.upperBinId,
+        openTokenDeltas:
+          state.openTokenDeltas === null
+            ? null
+            : state.openTokenDeltas.map((delta) => ({ ...delta })),
+        incomplete: state.incomplete,
+      });
+    }
+  } catch {
+    logger.warn("tx-history saved open-position state is malformed — starting fresh");
+  }
+  return open;
+}
+
+function serializeOpenPositions(open: ReadonlyMap<string, OpenPositionState>): string {
+  const serialized: Record<string, SerializedOpenPositionState> = {};
+  const keys = [...open.keys()].sort((a, b) => a.localeCompare(b));
+  for (const key of keys) {
+    const state = open.get(key);
+    if (state === undefined) continue;
+    serialized[key] = {
+      poolAddress: state.poolAddress,
+      openedAtMs: state.openedAtMs,
+      openSignature: state.openSignature,
+      claimSignatures: [...state.claimSignatures],
+      lowerBinId: state.lowerBinId,
+      upperBinId: state.upperBinId,
+      openTokenDeltas:
+        state.openTokenDeltas === null
+          ? null
+          : state.openTokenDeltas.map((delta) => ({ ...delta })),
+      incomplete: state.incomplete,
+    };
+  }
+  return JSON.stringify(serialized);
+}
 
 function isPoolAllowed(deps: TxHistorySweepDeps, poolAddress: string): boolean {
   return deps.adoptExternalPositions || deps.scanSetPools.has(poolAddress);
@@ -477,17 +695,66 @@ function backfillEvent(
   };
 }
 
+interface InsertSideEffects {
+  readonly attemptsToSet: Map<string, string>;
+  readonly attemptsToClear: Set<string>;
+}
+
 async function insertOneClosed(
   deps: TxHistorySweepDeps,
   closed: ClosedMissedPosition,
+  sideEffects: InsertSideEffects,
 ): Promise<InsertOutcome> {
   if (!isPoolAllowed(deps, closed.poolAddress)) return "policy";
+  const attemptsKey = `${UNRESOLVED_ATTEMPTS_PREFIX}${closed.positionPubKey}`;
   const existing = await deps.db.getPosition(closed.positionPubKey);
-  if (existing !== null) return "known";
+  if (existing !== null) {
+    sideEffects.attemptsToClear.add(attemptsKey);
+    return "known";
+  }
   const tombstone = await deps.db.getMetadata(`reaped_empty:${closed.positionPubKey}`);
-  if (isTombstoned(tombstone)) return "tombstone";
-  const pool = await deps.chain.resolvePool(closed.poolAddress);
-  if (pool === null) return "unresolved";
+  if (isTombstoned(tombstone)) {
+    sideEffects.attemptsToClear.add(attemptsKey);
+    return "tombstone";
+  }
+  let pool: TxHistoryPoolInfo | null;
+  try {
+    pool = await deps.chain.resolvePool(closed.poolAddress);
+  } catch (err) {
+    logger.warn(
+      "tx-history pool lookup failed transiently — retrying without consuming the unresolved-pool budget",
+      {
+        positionPubKey: closed.positionPubKey,
+        poolAddress: closed.poolAddress,
+        error: String(err),
+      },
+    );
+    return "transientUnresolved";
+  }
+  if (pool === null) {
+    const rawAttempts = await deps.db.getMetadata(attemptsKey);
+    const previousAttempts = Number(rawAttempts ?? "0");
+    const attempts =
+      (Number.isFinite(previousAttempts) && previousAttempts > 0
+        ? Math.floor(previousAttempts)
+        : 0) + 1;
+    if (attempts >= UNRESOLVED_POOL_MAX_ATTEMPTS) {
+      logger.warn(
+        "tx-history pool stayed unresolvable — skipping closed row after bounded retries",
+        {
+          positionPubKey: closed.positionPubKey,
+          poolAddress: closed.poolAddress,
+          attempts,
+        },
+      );
+      sideEffects.attemptsToClear.add(attemptsKey);
+      return "skippedUnresolved";
+    }
+    sideEffects.attemptsToSet.set(attemptsKey, String(attempts));
+    return "unresolved";
+  }
+  // A clean pool resolution clears any prior unresolved-attempt counter.
+  sideEffects.attemptsToClear.add(attemptsKey);
   await deps.db.savePosition(buildBackfilledRecord(closed, pool));
   await deps.db.savePositionEvent(backfillEvent(closed, "ENTER"));
   await deps.db.savePositionEvent(backfillEvent(closed, "EXIT"));
@@ -499,7 +766,9 @@ interface InsertCounters {
   known: number;
   policy: number;
   tombstone: number;
+  skippedUnresolved: number;
   unresolved: number;
+  transientUnresolved: number;
   failed: number;
 }
 
@@ -512,13 +781,24 @@ async function insertClosedPositions(
     known: 0,
     policy: 0,
     tombstone: 0,
+    skippedUnresolved: 0,
     unresolved: 0,
+    transientUnresolved: 0,
     failed: 0,
+  };
+  const sideEffects: InsertSideEffects = {
+    attemptsToSet: new Map(),
+    attemptsToClear: new Set(),
   };
   for (const closed of closedList) {
     try {
-      const outcome = await insertOneClosed(deps, closed);
-      counters[outcome] += 1;
+      const outcome = await insertOneClosed(deps, closed, sideEffects);
+      if (outcome === "transientUnresolved") {
+        counters.transientUnresolved += 1;
+        counters.unresolved += 1;
+      } else {
+        counters[outcome] += 1;
+      }
     } catch (err) {
       counters.failed += 1;
       logger.warn("tx-history backfill insert failed for one position", {
@@ -526,6 +806,24 @@ async function insertClosedPositions(
         error: String(err),
       });
     }
+  }
+  // Persist unresolved-pool retry increments only when the sweep had no
+  // failed or transient insert: an unrelated sweep failure must never burn
+  // retry budget. Clearing a resolved/known position's counter is always safe.
+  try {
+    if (counters.failed === 0 && counters.transientUnresolved === 0) {
+      for (const [key, value] of sideEffects.attemptsToSet) {
+        await deps.db.setMetadata(key, value);
+      }
+    }
+    for (const key of sideEffects.attemptsToClear) {
+      await clearMetadataKey(deps.db, key);
+    }
+  } catch (err) {
+    counters.failed += 1;
+    logger.warn("tx-history unresolved-pool metadata update failed — watermark retained", {
+      error: String(err),
+    });
   }
   return counters;
 }
@@ -561,7 +859,9 @@ const DEFERRED_COUNTERS: InsertCounters = {
   known: 0,
   policy: 0,
   tombstone: 0,
+  skippedUnresolved: 0,
   unresolved: 0,
+  transientUnresolved: 0,
   failed: 0,
 };
 
@@ -571,15 +871,18 @@ async function resolveSweepCounters(
   closed: readonly ClosedMissedPosition[],
   readFailures: number,
 ): Promise<InsertCounters> {
-  return readFailures > 0 ? DEFERRED_COUNTERS : insertClosedPositions(deps, closed);
+  return readFailures > 0 ? { ...DEFERRED_COUNTERS } : insertClosedPositions(deps, closed);
 }
 
 /**
- * A sweep completes (and may advance the watermark) only with a complete
- * window, clean reads, and no failed or unresolved writes. An unresolved
- * pool (transient adapter read failure resolving to null) blocks: the
- * close was not written, so advancing would lose it. Policy/tombstone/
- * known skips are terminal classifications and do not block.
+ * A sweep chunk completes (and may advance the watermark) only with a
+ * complete collected window bottom, clean reads, and no failed or unresolved
+ * writes. A genuinely unknown pool blocks within its bounded retry budget:
+ * after UNRESOLVED_POOL_MAX_ATTEMPTS clean sweeps the row is terminally
+ * skipped (`skippedUnresolved`) instead of wedging the watermark forever.
+ * Transient resolvePool failures block completion but never consume that
+ * budget. Policy/tombstone/known/pruned skips are terminal classifications and
+ * do not block.
  */
 function sweepCompletes(
   completeWindow: boolean,
@@ -596,6 +899,7 @@ async function executeTxHistorySweep(
 ): Promise<TxHistorySweepResult> {
   try {
     const watermark = await deps.db.getMetadata(TX_HISTORY_LAST_SIGNATURE_KEY);
+    const pendingOpenPositions = parseOpenPositions(await deps.db.getMetadata(OPEN_POSITIONS_KEY));
     const cutoffMs = nowMs - deps.config.lookbackDays * DAY_MS;
     const collected = await collectSignatures(
       deps.chain,
@@ -605,19 +909,20 @@ async function executeTxHistorySweep(
       deps.config.maxSigsPerSweep,
     );
     const refs = collected.signatures.slice(0, deps.config.maxSigsPerSweep);
-    const completeWindow = collected.complete && refs.length === collected.signatures.length;
-    const fetched = await fetchCandidates(deps.chain, refs, walletAddress);
+    const completeWindow = collected.complete;
+    const fetched = await fetchCandidates(deps.chain, refs, walletAddress, deps.db);
     const built = await buildEvents(
       deps.chain,
       fetched.candidates,
       fetched.deltasBySignature,
       fetched.rawBySignature,
       walletAddress,
+      deps.db,
     );
     const chronological = [...built.events].sort(
       (a, b) => a.timestampMs - b.timestampMs || a.signature.localeCompare(b.signature),
     );
-    const state = applyTxHistoryEvents(chronological);
+    const state = applyTxHistoryEvents(chronological, pendingOpenPositions);
     // Defer ALL writes when any transaction in the window was unread: the
     // fold may have picked a later close (e.g. close_position in C) while
     // the true earlier close (remove_liquidity in unread B) was missing.
@@ -627,10 +932,23 @@ async function executeTxHistorySweep(
     // to the complete-pass result. Insert-phase failures are different:
     // they leave no row, so retrying them next sweep is already safe.
     const readFailures = fetched.failures + built.failures;
+    const skippedPruned = fetched.pruned + built.pruned;
+    if (skippedPruned > 0) {
+      logger.warn("tx-history skipped permanently pruned transaction(s) in window", {
+        skippedPruned,
+      });
+    }
     const counters = await resolveSweepCounters(deps, state.closed, readFailures);
     const newestSignature = refs[0]?.signature ?? null;
     const complete = sweepCompletes(completeWindow, readFailures, counters);
-    if (complete) await advanceWatermark(deps.db, newestSignature, nowMs);
+    if (complete) {
+      // Persist open-position carry-over BEFORE the watermark: if the open
+      // state write fails the watermark is retained and the chunk replays
+      // idempotently; if the watermark write fails the carried opens still
+      // let the next chunk pair across the boundary without loss.
+      await deps.db.setMetadata(OPEN_POSITIONS_KEY, serializeOpenPositions(state.openPositions));
+      await advanceWatermark(deps.db, newestSignature, nowMs);
+    }
     return {
       status: complete ? "complete" : "partial",
       signaturesSeen: refs.length,
@@ -639,6 +957,8 @@ async function executeTxHistorySweep(
       skippedKnown: counters.known,
       skippedPolicy: counters.policy,
       skippedTombstone: counters.tombstone,
+      skippedPruned,
+      skippedUnresolved: counters.skippedUnresolved,
       unresolved: counters.unresolved,
       closeOnly: state.closeOnly,
       watermarkAdvanced: complete,

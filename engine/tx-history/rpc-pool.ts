@@ -90,10 +90,46 @@ const JsonRpcErrorEnvelopeSchema = Schema.Struct({
   ),
 });
 
-/** Numeric JSON-RPC error code in a response body, or null when none parses. */
-function jsonRpcErrorCode<T>(body: T): number | null {
+const HttpErrorBodySchema = Schema.Struct({
+  message: Schema.optional(Schema.String),
+  error: Schema.optional(Schema.NullOr(Schema.Struct({ message: Schema.optional(Schema.String) }))),
+});
+
+interface JsonRpcErrorInfo {
+  readonly code: number;
+  readonly message: string | null;
+}
+
+/** JSON-RPC error code + message in a response body, or null when none parses. */
+function jsonRpcErrorInfo<T>(body: T): JsonRpcErrorInfo | null {
   try {
-    return Schema.decodeUnknownSync(JsonRpcErrorEnvelopeSchema)(body).error?.code ?? null;
+    const decoded = Schema.decodeUnknownSync(JsonRpcErrorEnvelopeSchema)(body);
+    if (decoded.error === null) return null;
+    return { code: decoded.error.code, message: decoded.error.message ?? null };
+  } catch {
+    return null;
+  }
+}
+
+function extractHttpErrorDetail(text: string): string | null {
+  const trimmed = text.trim();
+  if (trimmed === "") return null;
+  try {
+    const decoded = Schema.decodeUnknownSync(HttpErrorBodySchema)(JSON.parse(trimmed));
+    const nested = decoded.error?.message?.trim() ?? "";
+    if (nested !== "") return nested.slice(0, 300);
+    const top = decoded.message?.trim() ?? "";
+    return top === "" ? null : top.slice(0, 300);
+  } catch {
+    // Plain-text error body.
+    return trimmed.slice(0, 300);
+  }
+}
+
+/** Best-effort error detail from a non-OK HTTP response body (never throws). */
+async function readHttpErrorDetail(response: Response): Promise<string | null> {
+  try {
+    return extractHttpErrorDetail(await response.text());
   } catch {
     return null;
   }
@@ -261,6 +297,13 @@ interface RpcEndpointState {
    * is a retryable alternative even while this one is auth-quarantined.
    */
   authQuarantinedUntilMs: number;
+  /**
+   * Wall-clock ms until this leg is deprioritized for `getTransaction`
+   * (retention-shallow: returned JSON-RPC `result: null` for a signature a
+   * sibling endpoint served with a real transaction). Soft only: the leg is
+   * still used when no other eligible leg remains.
+   */
+  transactionShallowUntilMs: number;
 }
 
 export interface RpcEndpointPool {
@@ -293,7 +336,12 @@ export function resolveTxHistoryRpcMinIntervalMs(value: number | undefined): num
 
 export function createRpcEndpointPool(urls: readonly string[], minIntervalMs = 0): RpcEndpointPool {
   return {
-    endpoints: urls.map((url) => ({ url, parkedUntilMs: 0, authQuarantinedUntilMs: 0 })),
+    endpoints: urls.map((url) => ({
+      url,
+      parkedUntilMs: 0,
+      authQuarantinedUntilMs: 0,
+      transactionShallowUntilMs: 0,
+    })),
     cursor: 0,
     minIntervalMs: Number.isFinite(minIntervalMs) ? Math.max(0, minIntervalMs) : 0,
     nextRequestAtMs: 0,
@@ -301,39 +349,55 @@ export function createRpcEndpointPool(urls: readonly string[], minIntervalMs = 0
   };
 }
 
+function isTransactionShallow(endpoint: RpcEndpointState, nowMs: number, method: string): boolean {
+  return method === "getTransaction" && endpoint.transactionShallowUntilMs > nowMs;
+}
+
 function pickRpcEndpoint(
   pool: RpcEndpointPool,
   nowMs: number,
   excluded?: ReadonlySet<number>,
+  method = "",
 ): RpcEndpointState | null {
   const { endpoints } = pool;
   const eligible = (index: number): boolean => excluded?.has(index) !== true;
-  // Round-robin from the cursor over unparked legs first.
-  for (let offset = 0; offset < endpoints.length; offset += 1) {
-    const index = (pool.cursor + offset) % endpoints.length;
-    if (!eligible(index)) continue;
-    const endpoint = endpoints[index]!;
-    if (endpoint.parkedUntilMs <= nowMs) {
+  const pickUnparked = (deprioritizeShallow: boolean): RpcEndpointState | null => {
+    // Round-robin from the cursor over unparked legs first.
+    for (let offset = 0; offset < endpoints.length; offset += 1) {
+      const index = (pool.cursor + offset) % endpoints.length;
+      if (!eligible(index)) continue;
+      const endpoint = endpoints[index]!;
+      if (endpoint.parkedUntilMs > nowMs) continue;
+      if (deprioritizeShallow && isTransactionShallow(endpoint, nowMs, method)) continue;
       pool.cursor = index + 1;
       return endpoint;
     }
-  }
+    return null;
+  };
+  const preferred = pickUnparked(true);
+  if (preferred !== null) return preferred;
+  const unparked = pickUnparked(false);
+  if (unparked !== null) return unparked;
   // Every eligible leg is parked: take the one that frees soonest, scanning
   // in cursor order so every endpoint is compared and ties keep cursor order.
-  let best: RpcEndpointState | null = null;
-  let bestIndex = -1;
-  for (let offset = 0; offset < endpoints.length; offset += 1) {
-    const index = (pool.cursor + offset) % endpoints.length;
-    if (!eligible(index)) continue;
-    const endpoint = endpoints[index]!;
-    if (best === null || endpoint.parkedUntilMs < best.parkedUntilMs) {
-      best = endpoint;
-      bestIndex = index;
+  const pickParked = (deprioritizeShallow: boolean): RpcEndpointState | null => {
+    let best: RpcEndpointState | null = null;
+    let bestIndex = -1;
+    for (let offset = 0; offset < endpoints.length; offset += 1) {
+      const index = (pool.cursor + offset) % endpoints.length;
+      if (!eligible(index)) continue;
+      const endpoint = endpoints[index]!;
+      if (deprioritizeShallow && isTransactionShallow(endpoint, nowMs, method)) continue;
+      if (best === null || endpoint.parkedUntilMs < best.parkedUntilMs) {
+        best = endpoint;
+        bestIndex = index;
+      }
     }
-  }
-  if (best === null) return null;
-  pool.cursor = bestIndex + 1;
-  return best;
+    if (best === null) return null;
+    pool.cursor = bestIndex + 1;
+    return best;
+  };
+  return pickParked(true) ?? pickParked(false);
 }
 
 function hasUnparkedEndpoint(
@@ -594,6 +658,7 @@ async function readJsonBody(response: Response, method: string): Promise<JsonVal
  */
 async function handleJsonRpcErrorCode(args: {
   readonly code: number;
+  readonly rpcMessage?: string | null;
   readonly endpoint: RpcEndpointState;
   readonly attempt: number;
   readonly maxAttempts: number;
@@ -604,7 +669,11 @@ async function handleJsonRpcErrorCode(args: {
   readonly round: number;
   readonly excluded?: ReadonlySet<number>;
 }): Promise<number> {
-  const message = `tx-history RPC ${args.method} failed with JSON-RPC error ${args.code}`;
+  const detail =
+    args.rpcMessage !== null && args.rpcMessage !== undefined && args.rpcMessage.trim() !== ""
+      ? `: ${args.rpcMessage.trim().slice(0, 300)}`
+      : "";
+  const message = `tx-history RPC ${args.method} failed with JSON-RPC error ${args.code}${detail}`;
   if (!isTransientJsonRpcErrorCode(args.code) || args.attempt >= args.maxAttempts)
     throw new Error(message);
   return parkFailedEndpoint({
@@ -688,10 +757,13 @@ export async function postJsonRpc(
   method: string,
   params: readonly JsonValue[],
   sleep: TxHistoryRpcSleep = defaultRpcSleep,
+  excludedEndpoints?: ReadonlySet<number>,
 ): Promise<JsonRpcCallResult> {
   if (pool.endpoints.length === 0)
     throw new Error(`tx-history RPC ${method} has no configured RPC endpoint`);
-  return withPoolRequestLock(pool, () => postJsonRpcLocked(fetchImpl, pool, method, params, sleep));
+  return withPoolRequestLock(pool, () =>
+    postJsonRpcLocked(fetchImpl, pool, method, params, sleep, excludedEndpoints),
+  );
 }
 
 // oxlint-disable-next-line complexity -- per-attempt transport, HTTP, envelope and capability-rotation branches.
@@ -701,6 +773,7 @@ async function postJsonRpcLocked(
   method: string,
   params: readonly JsonValue[],
   sleep: TxHistoryRpcSleep,
+  externalExcluded?: ReadonlySet<number>,
 ): Promise<JsonRpcCallResult> {
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
   const maxAttempts = TX_HISTORY_RPC_MAX_ATTEMPTS * pool.endpoints.length;
@@ -708,6 +781,10 @@ async function postJsonRpcLocked(
   // Endpoints that answered -32601 for THIS logical call. Scoped to the call:
   // the endpoint is not parked, so another method can still use it next call.
   const capabilityRejected = new Set<number>();
+  // Caller-excluded legs (e.g. getTransaction legs that returned result:null)
+  // are skipped for THIS logical call only, without counting as capability
+  // rejections or parking the leg.
+  const excludedEndpoints = new Set<number>(externalExcluded ?? []);
   let virtualNowMs = Date.now();
   for (let attempt = 1; ; attempt++) {
     virtualNowMs = await waitBeforeDispatch({
@@ -717,12 +794,12 @@ async function postJsonRpcLocked(
       method,
       attempt,
       maxAttempts,
-      excluded: capabilityRejected,
+      excluded: excludedEndpoints,
     });
     if (pool.minIntervalMs > 0) {
       pool.nextRequestAtMs = virtualNowMs + pool.minIntervalMs;
     }
-    const endpoint = pickRpcEndpoint(pool, virtualNowMs, capabilityRejected);
+    const endpoint = pickRpcEndpoint(pool, virtualNowMs, excludedEndpoints, method);
     if (endpoint === null) {
       throw new Error(
         `tx-history RPC ${method} failed — every endpoint rejected the method (capability)`,
@@ -747,13 +824,22 @@ async function postJsonRpcLocked(
         sleep,
         virtualNowMs,
         context: { error: String(err) },
-        excluded: capabilityRejected,
+        excluded: excludedEndpoints,
       });
       continue;
     }
     if (!response.ok) {
-      if (!isRetryableRpcStatus(response.status) || attempt >= maxAttempts)
-        throw new Error(`tx-history RPC ${method} failed with HTTP ${response.status}`);
+      const detail =
+        !isRetryableRpcStatus(response.status) || attempt >= maxAttempts
+          ? await readHttpErrorDetail(response)
+          : null;
+      if (!isRetryableRpcStatus(response.status) || attempt >= maxAttempts) {
+        throw new Error(
+          `tx-history RPC ${method} failed with HTTP ${response.status}${
+            detail === null ? "" : `: ${detail}`
+          }`,
+        );
+      }
       const authOrQuota = isAuthQuotaHttpStatus(response.status);
       virtualNowMs = await parkFailedEndpoint({
         pool,
@@ -767,27 +853,29 @@ async function postJsonRpcLocked(
         context: { status: response.status },
         failFastWhenNoEndpointRemains: authOrQuota,
         authQuarantine: authOrQuota,
-        excluded: capabilityRejected,
+        excluded: excludedEndpoints,
       });
       continue;
     }
     const parsed = await readJsonBody(response, method);
-    const errorCode = jsonRpcErrorCode(parsed);
-    if (errorCode !== null) {
-      if (isEndpointCapabilityJsonRpcCode(errorCode)) {
+    const rpcError = jsonRpcErrorInfo(parsed);
+    if (rpcError !== null) {
+      if (isEndpointCapabilityJsonRpcCode(rpcError.code)) {
         // Rotate immediately: no parking, no cooldown sleep. Another method
         // served by this endpoint stays usable in the next logical call.
         rejectCapabilityEndpoint({
           method,
-          code: errorCode,
+          code: rpcError.code,
           endpoint,
           pool,
           rejected: capabilityRejected,
         });
+        excludedEndpoints.add(pool.endpoints.indexOf(endpoint));
         continue;
       }
       virtualNowMs = await handleJsonRpcErrorCode({
-        code: errorCode,
+        code: rpcError.code,
+        rpcMessage: rpcError.message,
         endpoint,
         attempt,
         maxAttempts,
@@ -796,7 +884,7 @@ async function postJsonRpcLocked(
         sleep,
         virtualNowMs,
         round: roundFor(attempt),
-        excluded: capabilityRejected,
+        excluded: excludedEndpoints,
       });
       continue;
     }

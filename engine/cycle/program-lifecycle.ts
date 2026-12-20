@@ -3,6 +3,8 @@
  * scheduler loop extracted from program.ts.
  */
 
+import { Cause, Effect, Fiber, Option } from "effect";
+import { isCircuitBreakerOpenError, isRpcNetworkError } from "../adapter-retry.js";
 import { DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS, parseRpcPoolUrls } from "../config-service.js";
 import { resolveHeliusEnhancedHost } from "../helius-host.js";
 import { forkOrcaPaperRefreshLoop } from "../orca-paper-refresh-loop.js";
@@ -11,18 +13,70 @@ import {
   createHttpTxHistoryChain,
   runTxHistorySweep,
   shouldRunTxHistorySweep,
+  TX_HISTORY_LAST_TS_KEY,
 } from "../tx-history-reconcile.js";
 import { checkForAutoUpdate } from "../update-check.js";
 import { logger } from "./cycle-support.js";
 import { reconcilePositions } from "./position-reconcile.js";
-import { Effect, Fiber } from "effect";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+
+function poolLookupCauseChain(error: Error): Error[] {
+  const chain: Error[] = [];
+  const seen = new Set<Error>();
+  let current: Error | null = error;
+  while (current !== null && !seen.has(current)) {
+    seen.add(current);
+    chain.push(current);
+    const next: unknown = current.cause;
+    current = next instanceof Error ? next : null;
+  }
+  return chain;
+}
+
+/**
+ * A pool-lookup error is permanent only when it proves the pool account does
+ * not exist / is invalid (invalid pubkey, missing account, undecodable pool
+ * data). RPC/network/timeout/breaker failures and unclassified errors stay
+ * transient so the sweep retries them without consuming the unresolved-pool
+ * budget or dropping the close.
+ */
+function poolLookupErrorIsPermanent(error: Error): boolean {
+  const chain = poolLookupCauseChain(error);
+  if (chain.some((node) => isCircuitBreakerOpenError(node) || isRpcNetworkError(node))) {
+    return false;
+  }
+  const text = chain
+    .map((node) => node.message)
+    .join(" | ")
+    .toLowerCase();
+  const transientText =
+    /timeout|timed out|rate limit|too many requests|\b429\b|\b5\d\d\b|fetch failed|econn|enotfound|network|circuit|bad gateway|service unavailable|socket hang up/.test(
+      text,
+    );
+  if (transientText) return false;
+  return /invalid (?:pool|account|public ?key)|accountnotfound|account (?:not found|does not exist|is missing|missing)|could not find account|no account|not found|does not exist|invalid account data|failed to (?:decode|deserialize)|deserializ|discriminator|wrong owner|owner mismatch|has no data|cannot read propert(?:y|ies) of (?:null|undefined)|missing pool|pool missing|unknown pool|no such pool|invalid pool address/.test(
+    text,
+  );
+}
 
 export function runLiveProgramLifecycle(
   rt: LiveProgramRuntime,
 ): Effect.Effect<void, Error, EntryPrepService> {
   return Effect.gen(function* () {
     // ─── Run initial cycle and schedule ────────────────────────────────────────
+
+    // Hydrate the last completed sweep time from persisted metadata so a
+    // restart/auto-update does not immediately launch a redundant full sweep
+    // when one ran recently (invalid/absent values fail open to due-now).
+    const persistedTxHistoryLastTs = yield* rt.db
+      .getMetadata(TX_HISTORY_LAST_TS_KEY)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    const parsedTxHistoryLastTs =
+      persistedTxHistoryLastTs === null ? Number.NaN : Number(persistedTxHistoryLastTs);
+    rt.lastTxHistorySweepAtMs =
+      Number.isFinite(parsedTxHistoryLastTs) && parsedTxHistoryLastTs > 0
+        ? Math.min(parsedTxHistoryLastTs, Date.now())
+        : 0;
 
     // Lifecycle-owned Orca paper refresh: polls at the Orca interval regardless
     // of the Meteora scan cadence. Forked from the PROGRAM fiber (not the
@@ -69,12 +123,12 @@ export function runLiveProgramLifecycle(
     // and never blocks the scan cycle; failures are logged fail-open with the
     // watermark retained (the sweep itself reports failed/partial, never throws
     // on the happy path — the catch-all is belt-and-braces).
-    rt.lastTxHistorySweepAtMs = 0;
     rt.txHistorySweepInFlight = false;
     rt.txHistoryDb = {
       getPosition: (id) => Effect.runPromise(rt.db.getPosition(id)),
       getMetadata: (key) => Effect.runPromise(rt.db.getMetadata(key)),
       setMetadata: (key, value) => Effect.runPromise(rt.db.setMetadata(key, value)),
+      deleteMetadata: (key) => Effect.runPromise(rt.db.deleteMetadata(key)),
       savePosition: (pos) => Effect.runPromise(rt.db.savePosition(pos)),
       savePositionEvent: (event) => Effect.runPromise(rt.db.savePositionEvent(event)),
     };
@@ -127,18 +181,34 @@ export function runLiveProgramLifecycle(
               .find((host) => host !== null) ?? null,
           heliusApiKey: rt.config.heliusApiKey,
           resolvePool: async (poolAddress) => {
-            const pool = await Effect.runPromise(
-              rt.adapter.getPoolState(poolAddress).pipe(Effect.catch(() => Effect.succeed(null))),
+            // Distinguish a genuinely unknown/invalid pool account (returns
+            // null, consuming the bounded unresolved-pool retry budget) from
+            // a transient RPC/transport failure (propagates so the sweep
+            // stays partial without burning that budget or dropping history).
+            const lookup = await Effect.runPromise(
+              rt.adapter.getPoolState(poolAddress).pipe(
+                Effect.map((pool) => ({ ok: true as const, pool })),
+                Effect.catchCause((cause) => {
+                  const error = Option.getOrNull(Cause.findErrorOption(cause));
+                  return Effect.succeed({
+                    ok: false as const,
+                    error: error ?? new Error(`pool state lookup defect: ${Cause.pretty(cause)}`),
+                  });
+                }),
+              ),
             );
-            return pool === null
-              ? null
-              : {
-                  tokenX: pool.tokenX,
-                  tokenY: pool.tokenY,
-                  tokenXSymbol: pool.tokenXSymbol,
-                  tokenYSymbol: pool.tokenYSymbol,
-                  activeBinId: pool.activeBinId,
-                };
+            if (!lookup.ok) {
+              if (poolLookupErrorIsPermanent(lookup.error)) return null;
+              throw lookup.error;
+            }
+            const pool = lookup.pool;
+            return {
+              tokenX: pool.tokenX,
+              tokenY: pool.tokenY,
+              tokenXSymbol: pool.tokenXSymbol,
+              tokenYSymbol: pool.tokenYSymbol,
+              activeBinId: pool.activeBinId,
+            };
           },
         });
         const sweep = Effect.tryPromise(() =>

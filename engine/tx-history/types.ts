@@ -48,6 +48,8 @@ export interface TxHistoryDb {
   getPosition: (positionId: string) => Promise<PositionRecord | null>;
   getMetadata: (key: string) => Promise<string | null>;
   setMetadata: (key: string, value: string) => Promise<void>;
+  /** Optional metadata delete; when absent, callers clear counters to "0". */
+  deleteMetadata?: (key: string) => Promise<void>;
   savePosition: (pos: PositionRecord) => Promise<void>;
   savePositionEvent: (event: TxHistoryPositionEvent) => Promise<void>;
 }
@@ -110,7 +112,11 @@ export interface SignatureRef {
 export interface TxHistoryChain {
   getSignaturesForAddress: (
     wallet: string,
-    opts: { readonly before?: string | undefined; readonly limit: number },
+    opts: {
+      readonly before?: string | undefined;
+      readonly until?: string | undefined;
+      readonly limit: number;
+    },
   ) => Promise<SignaturePage>;
   /**
    * Helius enhanced transactions. OPTIONAL: production chains omit it when
@@ -125,6 +131,12 @@ export interface TxHistoryChain {
     signature: string,
     walletAddress?: string,
   ) => Promise<RawWalletTransaction | null>;
+  /**
+   * Resolve pool display metadata. Resolves `null` ONLY for a genuinely
+   * non-existent/invalid pool account; transient RPC/network failures must
+   * reject so the sweep stays partial without burning the unresolved-pool
+   * retry budget or dropping the close.
+   */
   resolvePool: (poolAddress: string) => Promise<TxHistoryPoolInfo | null>;
 }
 
@@ -150,6 +162,10 @@ export interface TxHistorySweepResult {
   readonly skippedKnown: number;
   readonly skippedPolicy: number;
   readonly skippedTombstone: number;
+  /** Permanently pruned transactions skipped without blocking the watermark. */
+  readonly skippedPruned: number;
+  /** Pools that stayed unresolvable past the bounded retry budget. */
+  readonly skippedUnresolved: number;
   readonly unresolved: number;
   readonly closeOnly: number;
   readonly watermarkAdvanced: boolean;
