@@ -13,7 +13,7 @@ import { parseRpcPoolUrls, type AppConfig } from "../../config-service.js";
 import type { DbApi } from "../../services.js";
 import { createLogger } from "../../logger.js";
 import { BoundedTtlMap } from "../../bounded-ttl-map.js";
-import { meteredFetch } from "../../wire-meter.js";
+import { meteredFetchWithSignal } from "../../wire-meter.js";
 import { recordRpc429Hit } from "../../cycle-health.js";
 import {
   appendJitoDontFrontAccount,
@@ -109,13 +109,23 @@ export interface AdapterRuntimeContext {
       readonly skipBackoffRetry?: boolean;
       /** Route only through endpoints known to accept JSON-RPC batch arrays. */
       readonly requiresBatch?: boolean;
+      /** Per-attempt timeout override (ms); defaults to RPC_REQUEST_TIMEOUT_MS. */
+      readonly timeoutMs?: number;
     },
   ) => Effect.Effect<T, Error>;
   readonly paceAnyRpc: () => Effect.Effect<void>;
-  readonly withRpcTimeout: <T>(effect: Effect.Effect<T, Error>) => Effect.Effect<T, Error>;
+  readonly withRpcTimeout: <T>(
+    effect: Effect.Effect<T, Error>,
+    timeoutMs?: number,
+  ) => Effect.Effect<T, Error>;
   readonly sendRawTransaction: (
     serialized: Uint8Array | Buffer,
-    options: { readonly skipPreflight: boolean; readonly preflightCommitment: "confirmed" },
+    options: {
+      readonly skipPreflight: boolean;
+      readonly preflightCommitment: "confirmed";
+      /** RPC-side send retries forwarded to web3.js; landing sends pin 0. */
+      readonly maxRetries?: number;
+    },
     policy?: { readonly allowReadPoolFallback?: boolean | undefined },
   ) => Effect.Effect<string, Error>;
   readonly sendInstructions: (
@@ -187,7 +197,6 @@ export function createAdapterRuntimeContext(
     const MAX_RETAINED_SIGNED_TXS = 64;
     interface RpcEndpoint {
       readonly url: string;
-      readonly conn: Connection;
       readonly breaker: CircuitBreaker;
       readonly rateLimitCooldown: RateLimitCooldown;
       readonly tier: "primary" | "fallback" | "send";
@@ -195,11 +204,24 @@ export function createAdapterRuntimeContext(
       supportsBatch: boolean;
       nextRpcStartAt: number;
     }
+    /**
+     * Per-attempt Connection whose fetch is bound to the attempt's abort
+     * signal (#623): when `withRpcTimeout` interrupts the attempt, Effect
+     * aborts the `tryPromise` signal and every in-flight (and subsequent,
+     * in a sequential SDK chain) fetch on this connection aborts with it,
+     * instead of leaving the socket running behind the interrupted fiber.
+     * Metering is unchanged — the attempt fetch delegates to the metered
+     * fetch. A fresh Connection per attempt is cheap (no socket until the
+     * first fetch) and keeps concurrent attempts on one endpoint isolated.
+     */
+    function attemptConnection(endpoint: RpcEndpoint, signal: AbortSignal): Connection {
+      return new Connection(endpoint.url, {
+        commitment: "confirmed",
+        fetch: meteredFetchWithSignal(signal),
+      });
+    }
     const createRpcEndpoint = (url: string, tier: RpcEndpoint["tier"]): RpcEndpoint => ({
       url,
-      // Metered fetch: every RPC byte (including SDK-internal DLMM reads
-      // on this connection) is counted into the wire-bytes snapshot.
-      conn: new Connection(url, { commitment: "confirmed", fetch: meteredFetch }),
       breaker: new CircuitBreaker({ failureThreshold: 3, resetTimeoutMs: 30_000 }),
       rateLimitCooldown: new RateLimitCooldown(),
       tier,
@@ -332,11 +354,24 @@ export function createAdapterRuntimeContext(
       }).pipe(Effect.flatMap(Effect.sleep));
     }
 
-    function withRpcTimeout<T>(effect: Effect.Effect<T, Error>): Effect.Effect<T, Error> {
+    /**
+     * Bound one RPC attempt. Interrupting the fiber (timeout) aborts the
+     * signal handed to `Effect.tryPromise` thunks inside the effect, so an
+     * attempt whose thunk declares `(signal) => ...` and wires that signal
+     * to its fetch (the per-attempt Connection below) actually cancels the
+     * underlying request instead of only abandoning the wrapper (#623).
+     * The synthetic timeout error is preserved verbatim so the existing
+     * retriable/network classifiers (and the Resilience model) are
+     * unchanged.
+     */
+    function withRpcTimeout<T>(
+      effect: Effect.Effect<T, Error>,
+      timeoutMs: number = RPC_REQUEST_TIMEOUT_MS,
+    ): Effect.Effect<T, Error> {
       return effect.pipe(
         Effect.timeoutOrElse({
-          duration: RPC_REQUEST_TIMEOUT_MS,
-          orElse: () => Effect.fail(new Error("RPC request timeout after 15s")),
+          duration: timeoutMs,
+          orElse: () => Effect.fail(new Error(`RPC request timeout after ${timeoutMs / 1_000}s`)),
         }),
       );
     }
@@ -347,20 +382,25 @@ export function createAdapterRuntimeContext(
         readonly allowRateLimitedEndpoints?: boolean;
         readonly skipBackoffRetry?: boolean;
         readonly requiresBatch?: boolean;
+        readonly timeoutMs?: number;
       },
     ): Effect.Effect<T, Error> {
       const allowRateLimited = opts?.allowRateLimitedEndpoints === true;
       const requiresBatch = opts?.requiresBatch === true;
+      const attemptTimeoutMs = opts?.timeoutMs ?? RPC_REQUEST_TIMEOUT_MS;
       const run = (endpoint: RpcEndpoint): Effect.Effect<T, Error> =>
         endpoint.breaker.execute(
           paceRpc(endpoint).pipe(
             Effect.andThen(
               withRpcTimeout(
                 Effect.tryPromise({
-                  try: () => fn(endpoint.conn),
+                  // Ordinary (non-rest, non-default) parameter: Effect passes
+                  // the attempt AbortSignal only to thunks that declare it.
+                  try: (signal) => fn(attemptConnection(endpoint, signal)),
                   // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
                   catch: (cause) => cause as Error,
                 }),
+                attemptTimeoutMs,
               ),
             ),
           ),
@@ -457,7 +497,6 @@ export function createAdapterRuntimeContext(
         );
       }
       const retained = signedTxBytesBySignature.get(signature);
-      const sendOptions = { skipPreflight: true, preflightCommitment: "confirmed" as const };
       // Reads MUST NOT use the submission connection: a send-only endpoint
       // (e.g. the Jito Block Engine URL) cannot serve status/height/tx reads,
       // so a landed transaction would read as absent after the wait. Every
@@ -467,38 +506,62 @@ export function createAdapterRuntimeContext(
       // The landing wrapper's outer bound covers the WHOLE rotation budget
       // (per-attempt × read legs + pacing): a shorter timer would interrupt
       // the call before rotation to a healthy leg could run.
+      //
+      // Both send seams honour the FULL TxLandingSendOptions (#621): the
+      // pinned `maxRetries: 0` reaches web3.js (no RPC-side retries past
+      // blockhash expiry — the monitor owns rebroadcast cadence) and also
+      // disables rpcCall's backoff retry for the send, and a deterministic
+      // refusal is wrapped as TxSendRefusedError on BOTH seams so the
+      // monitor never hands refused bytes to the read pool — including
+      // when there is no dedicated send pool and the raw read-pool call
+      // would otherwise have lost the refusal classification.
+      const landingRefusalGate = (
+        effect: Effect.Effect<string, Error>,
+      ): Effect.Effect<string, Error> =>
+        effect.pipe(
+          // Preserve the adapter's failover rule: only a failover-eligible
+          // (or AMBIGUOUS) failure may reach the read pool. A REFUSAL stops
+          // here, and the landing monitor must not hand the same signed
+          // bytes to a provider the submitter withheld them from (the
+          // monitor's own read-pool fallback would). A combined
+          // ambiguity+refusal keeps BOTH facts: the error carries
+          // `readPoolWithheld` so the monitor withholds the read pool
+          // without erasing the unresolved outcome.
+          Effect.catch((err) =>
+            isSendRpcFailoverError(err) || isAmbiguousSendFailure(err)
+              ? Effect.fail(err)
+              : Effect.fail(new TxSendRefusedError(underlyingErrorMessage(err))),
+          ),
+        );
       const landingRpc: TxLandingRpc = {
-        sendOnSendPool: (serialized, skipPreflight, allowReadPoolFallback) =>
+        sendOnSendPool: (serialized, options) =>
           retained === undefined
             ? Effect.fail(new Error("signed transaction bytes unavailable for rebroadcast"))
-            : sendRpcEndpoints.length === 0
-              ? rpcCall((conn) =>
-                  conn.sendRawTransaction(serialized, {
-                    ...sendOptions,
-                    skipPreflight,
-                  }),
-                )
-              : sendRawTransaction(
+            : landingRefusalGate(
+                sendRawTransaction(
                   serialized,
-                  { ...sendOptions, skipPreflight },
-                  { allowReadPoolFallback },
-                ).pipe(
-                  // Preserve the adapter's failover rule: only a failover-
-                  // eligible (or AMBIGUOUS) failure may reach the read pool. A
-                  // REFUSAL stops here, and the landing monitor must not hand
-                  // the same signed bytes to a provider the submitter withheld
-                  // them from (the monitor's own read-pool fallback would).
-                  // A combined ambiguity+refusal keeps BOTH facts: the error
-                  // carries `readPoolWithheld` so the monitor withholds the
-                  // read pool without erasing the unresolved outcome.
-                  Effect.catch((err) =>
-                    isSendRpcFailoverError(err) || isAmbiguousSendFailure(err)
-                      ? Effect.fail(err)
-                      : Effect.fail(new TxSendRefusedError(underlyingErrorMessage(err))),
-                  ),
+                  {
+                    skipPreflight: options.skipPreflight,
+                    preflightCommitment: "confirmed",
+                    maxRetries: 0,
+                  },
+                  { allowReadPoolFallback: options.allowReadPoolFallback },
                 ),
-        sendOnReadPool: (serialized, skipPreflight) =>
-          rpcCall((conn) => conn.sendRawTransaction(serialized, { ...sendOptions, skipPreflight })),
+              ),
+        sendOnReadPool: (serialized, options) =>
+          landingRefusalGate(
+            rpcCall(
+              (conn) =>
+                conn.sendRawTransaction(serialized, {
+                  skipPreflight: options.skipPreflight,
+                  preflightCommitment: "confirmed",
+                  maxRetries: 0,
+                }),
+              // maxRetries:0 — the monitor owns rebroadcast cadence, so the
+              // pool-level backoff retry must not re-send behind its back.
+              { skipBackoffRetry: true },
+            ),
+          ),
         signatureStatus: (sig) =>
           rpcCall(async (conn) => {
             const response = await conn.getSignatureStatuses([sig], {
@@ -706,14 +769,21 @@ export function createAdapterRuntimeContext(
     function runSendOnEndpoint(
       endpoint: RpcEndpoint,
       serialized: Uint8Array | Buffer,
-      options: { readonly skipPreflight: boolean; readonly preflightCommitment: "confirmed" },
+      options: {
+        readonly skipPreflight: boolean;
+        readonly preflightCommitment: "confirmed";
+        readonly maxRetries?: number;
+      },
     ): Effect.Effect<string, Error> {
       return endpoint.breaker.execute(
         paceRpc(endpoint).pipe(
           Effect.andThen(
             withRpcTimeout(
               Effect.tryPromise({
-                try: () => endpoint.conn.sendRawTransaction(serialized, options),
+                // Ordinary parameter: Effect passes the attempt AbortSignal
+                // (aborted when the timeout interrupts) to this thunk.
+                try: (signal) =>
+                  attemptConnection(endpoint, signal).sendRawTransaction(serialized, options),
                 // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
                 catch: (cause) => cause as Error,
               }),
@@ -726,7 +796,11 @@ export function createAdapterRuntimeContext(
 
     function sendRawTransaction(
       serialized: Uint8Array | Buffer,
-      options: { readonly skipPreflight: boolean; readonly preflightCommitment: "confirmed" },
+      options: {
+        readonly skipPreflight: boolean;
+        readonly preflightCommitment: "confirmed";
+        readonly maxRetries?: number;
+      },
       // A payload a provider already REFUSED must never be handed to the read
       // pool: the landing monitor tracks refusal per payload and withholds its
       // own read-port send, and this flag withholds the adapter's internal
@@ -743,15 +817,23 @@ export function createAdapterRuntimeContext(
         // signing, so waiting could only delay submission). Static/cached
         // price until an estimate lands.
         yield* scheduleDynamicPriorityFeeRefresh();
+        // Landing sends pin maxRetries: 0 (#621): the same pin disables the
+        // pool-level backoff retry on every rpcCall-backed leg below, so no
+        // layer re-sends behind the landing monitor's rebroadcast cadence.
+        // Normal sends omit maxRetries and keep the existing retry policy.
+        const readPoolOpts = { skipBackoffRetry: options.maxRetries === 0 } as const;
         if (sendRpcEndpoints.length === 0) {
-          return yield* rpcCall((conn) => conn.sendRawTransaction(serialized, options));
+          return yield* rpcCall(
+            (conn) => conn.sendRawTransaction(serialized, options),
+            readPoolOpts,
+          );
         }
         const fallbackToReadPool = (): Effect.Effect<string, Error> =>
           policy.allowReadPoolFallback === false
             ? Effect.fail(
                 new Error("send legs exhausted; read-pool fallback withheld for a refused payload"),
               )
-            : rpcCall((conn) => conn.sendRawTransaction(serialized, options));
+            : rpcCall((conn) => conn.sendRawTransaction(serialized, options), readPoolOpts);
         const tried = new Set<RpcEndpoint>();
         const trySendEndpoint = (): Effect.Effect<string, Error> =>
           Effect.suspend(() => {
