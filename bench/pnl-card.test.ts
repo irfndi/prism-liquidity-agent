@@ -1,0 +1,345 @@
+/**
+ * Privacy-safe shareable PnL card (`engine/pnl-card.ts` + `prism report --card`).
+ *
+ * Failure modes enumerated before the code:
+ * - malformed SVG when dynamic labels/lane names contain XML metacharacters;
+ * - script/XML injection through adversarial strings;
+ * - wallet address / pubkey / RPC URL / API key / hostname / local path
+ *   leakage from report metadata or labels (the card must never render them);
+ * - missing/null metrics crashing or fabricating numbers;
+ * - wrong fee-vs-IL breakdown math or missing USD/SOL percentages;
+ * - `--card -` stdout polluted by logs or non-SVG output;
+ * - `--card <path>` not writing a valid SVG, or `--json --card` breaking JSON;
+ * - default `prism report` output changed by the new flag.
+ */
+import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Effect } from "effect";
+import { DbLive } from "../engine/db-service.js";
+import { DbService } from "../engine/services.js";
+import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";
+import { renderPnlCardSvg } from "../engine/pnl-card.js";
+import { validateCliEnvelope } from "../engine/harness-contracts.js";
+import type { JsonValue, PoolSnapshot } from "../engine/types.js";
+import { makeBinArray, makePosition } from "./helpers.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.join(__dirname, "..", "cli", "index.ts");
+const POOL = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const NOW = Date.UTC(2026, 11, 19, 12, 0, 0);
+const WALLET = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
+const SECRET_API_KEY = "helius-secret-123";
+const RPC_URL = "https://mainnet.helius-rpc.com/?api-key=helius-secret-123";
+const HOSTNAME = "evil-node.example.com";
+const LOCAL_PATH = "/Users/alice/.config/prism/.env";
+
+function snapshot(atMs: number, binStep: number): PoolSnapshot {
+  return {
+    poolAddress: POOL,
+    timestamp: atMs,
+    activeBinId: 5000,
+    tvlUsd: 100_000,
+    volume24hUsd: 50_000,
+    fees24hUsd: 500,
+    apr: 100,
+    currentPrice: 150,
+    binStep,
+    tokenXSymbol: "SOL",
+    tokenYSymbol: "MEME",
+    statsSource: "datapi",
+    binArray: makeBinArray(),
+  };
+}
+
+async function seedAndBuildReport(): Promise<ReportAnalytics> {
+  const layer = DbLive(":memory:");
+  const effect = Effect.gen(function* () {
+    const db = yield* DbService;
+    yield* db.savePosition(
+      makePosition({
+        poolAddress: POOL,
+        positionId: "pnl-win-1",
+        positionPubKey: "pnl-win-1",
+        depositedUsd: 100,
+        currentValueUsd: 100,
+        entryPriceUsd: 150,
+        timestamp: NOW - 8 * 3_600_000,
+        closedAt: NOW - 4 * 3_600_000,
+        realizedPnlUsd: 30,
+        realizedPnlSol: 0.1,
+        entrySolPriceUsd: 100,
+        cumulativeFeesClaimedUsd: 5,
+        cumulativeRewardsClaimedUsd: 1,
+        positionMode: "launch",
+      }),
+    );
+    yield* db.savePosition(
+      makePosition({
+        poolAddress: POOL,
+        positionId: "pnl-loss",
+        positionPubKey: "pnl-loss",
+        depositedUsd: 100,
+        currentValueUsd: 100,
+        entryPriceUsd: 150,
+        timestamp: NOW - 7 * 3_600_000,
+        closedAt: NOW - 3 * 3_600_000,
+        realizedPnlUsd: -10,
+        realizedPnlSol: -0.04,
+        entrySolPriceUsd: 100,
+        cumulativeFeesClaimedUsd: 2,
+        cumulativeRewardsClaimedUsd: 0,
+        positionMode: "normal",
+      }),
+    );
+    yield* db.savePosition(
+      makePosition({
+        poolAddress: POOL,
+        positionId: "pnl-win-2",
+        positionPubKey: "pnl-win-2",
+        depositedUsd: 100,
+        currentValueUsd: 100,
+        entryPriceUsd: 150,
+        timestamp: NOW - 6 * 3_600_000,
+        closedAt: NOW - 2 * 3_600_000,
+        realizedPnlUsd: 20,
+        realizedPnlSol: 0.07,
+        entrySolPriceUsd: 100,
+        cumulativeFeesClaimedUsd: 3,
+        cumulativeRewardsClaimedUsd: 0,
+        positionMode: "launch",
+      }),
+    );
+    yield* db.saveSnapshot(snapshot(NOW - 60_000, 100));
+    return yield* buildReportAnalytics({ db, nowMs: NOW });
+  });
+  return Effect.runPromise(Effect.provide(effect, layer));
+}
+
+/** Minimal XML well-formedness check: balanced tags + no unescaped angle brackets in text. */
+function expectWellFormedSvg(svg: string): void {
+  expect(svg.startsWith("<svg ")).toBe(true);
+  expect(svg.endsWith("</svg>")).toBe(true);
+  const stack: string[] = [];
+  let index = 0;
+  while (index < svg.length) {
+    const open = svg.indexOf("<", index);
+    if (open === -1) {
+      const tail = svg.slice(index);
+      expect(tail).not.toContain(">");
+      break;
+    }
+    const text = svg.slice(index, open);
+    expect(text).not.toContain(">");
+    const close = svg.indexOf(">", open);
+    expect(close).toBeGreaterThan(open);
+    const tag = svg.slice(open + 1, close);
+    if (tag.startsWith("/")) {
+      const name = tag.slice(1).trim();
+      expect(stack.pop()).toBe(name);
+    } else if (!tag.startsWith("?") && !tag.startsWith("!")) {
+      const name = /^[A-Za-z][A-Za-z0-9:-]*/.exec(tag)?.[0];
+      expect(name).toBeDefined();
+      if (name !== undefined && !tag.endsWith("/")) stack.push(name);
+    }
+    index = close + 1;
+  }
+  expect(stack).toEqual([]);
+}
+
+function expectNoSentinels(text: string, sentinels: ReadonlyArray<string>): void {
+  for (const sentinel of sentinels) {
+    expect(text).not.toContain(sentinel);
+  }
+}
+
+function decode(buffer: Uint8Array): string {
+  return new TextDecoder().decode(buffer);
+}
+
+function makeEnv(isolatedHome: string) {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries({
+    ...process.env,
+    NO_COLOR: "1",
+    HOME: isolatedHome,
+    PRISM_INSTALL_DIR: path.join(isolatedHome, "install"),
+    PRISM_CONFIG_DIR: path.join(isolatedHome, ".config", "prism"),
+    PRISM_DATA_DIR: path.join(isolatedHome, ".local", "share", "prism"),
+    SQLITE_DB_PATH: path.join(isolatedHome, "prism.db"),
+  })) {
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
+function runCli(env: Record<string, string>, args: ReadonlyArray<string>) {
+  const result = Bun.spawnSync([process.execPath, CLI, ...args], {
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 60_000,
+  });
+  return {
+    exitCode: result.exitCode ?? -1,
+    stdout: decode(result.stdout),
+    stderr: decode(result.stderr),
+  };
+}
+
+describe("renderPnlCardSvg", () => {
+  it("renders dual USD/SOL metrics, trade stats, fee-vs-IL breakdown, and escapes adversarial labels", async () => {
+    const report = await seedAndBuildReport();
+    expect(report.schemaVersion).toBe(1);
+    expect(report.performance).toMatchObject({
+      closedTrades: 3,
+      pricedTrades: 3,
+      unpricedTrades: 0,
+      wins: 2,
+      losses: 1,
+      topLane: "launch",
+      topBinStep: 100,
+    });
+    expect(report.performance.netRealizedPnlUsd).toBeCloseTo(40);
+    expect(report.performance.netRealizedPnlPct).toBeCloseTo((40 / 300) * 100);
+    expect(report.performance.netRealizedPnlSol).toBeCloseTo(0.13);
+    expect(report.performance.netRealizedPnlSolPct).toBeCloseTo((0.13 / 3) * 100);
+    expect(report.performance.winRatePct).toBeCloseTo((2 / 3) * 100);
+    expect(report.performance.profitFactor).toBeCloseTo(5);
+    expect(report.performance.claimedFeesUsd).toBeCloseTo(10);
+    expect(report.performance.claimedRewardsUsd).toBeCloseTo(1);
+    expect(report.performance.netIlAdjustedPnlUsd).toBeCloseTo(29);
+
+    const svg = renderPnlCardSvg(report, {
+      periodLabel: 'Q4 2026 "dip" <script>alert("x")</script> & friends',
+      cohortLabel: "launch",
+    });
+    expectWellFormedSvg(svg);
+    expect(svg).toContain("launch · Q4 2026");
+    expect(svg).toContain("+13.33%");
+    expect(svg).toContain("+$40.00");
+    expect(svg).toContain("+4.33%");
+    expect(svg).toContain("+0.1300 SOL");
+    expect(svg).toContain("66.7%");
+    expect(svg).toContain("5.00");
+    expect(svg).toContain(">3</text>");
+    expect(svg).toContain("Claimed Fees");
+    expect(svg).toContain("Net IL-Adjusted PnL (ex-fees)");
+    expect(svg).toContain("+$10.00");
+    expect(svg).toContain("+$29.00");
+    expect(svg).toContain("Claimed Rewards");
+    expect(svg).toContain("+$1.00");
+    expect(svg).toContain("binStep 100");
+    expect(svg).toContain("2026-12-19T12:00:00.000Z");
+    expect(svg).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; friends");
+    expect(svg).not.toContain("<script");
+    expect(svg).not.toContain("</script>");
+    expect(svg).not.toContain("<foreignObject");
+  });
+
+  it("never leaks wallet addresses, secrets, RPC URLs, hostnames, or paths from metadata or labels", async () => {
+    const base = await seedAndBuildReport();
+    const poisoned: ReportAnalytics = {
+      ...base,
+      generatedAtMs: NOW,
+      meteoraHistory: {
+        ...base.meteoraHistory,
+        available: true,
+        note: `${WALLET} ${RPC_URL} ${SECRET_API_KEY} ${HOSTNAME} ${LOCAL_PATH}`,
+        portfolioTotal: {
+          wallet: WALLET,
+          grossLpPnlUsd: 100,
+          grossLpPnlSol: 1,
+          pnlPctChange: 10,
+          pnlSolPctChange: 5,
+          provenance: "meteora-datapi-gross",
+          raw: { wallet: WALLET, rpc: RPC_URL, key: SECRET_API_KEY, path: LOCAL_PATH },
+        },
+      },
+      charts: {
+        ...base.charts,
+        positionRangeBars: [{ poolAddress: WALLET, poolName: "SOL/USDC", bar: "E--C" }],
+      },
+      performance: {
+        ...base.performance,
+        topLane: `${WALLET} ${RPC_URL} ${SECRET_API_KEY} ${HOSTNAME} ${LOCAL_PATH} <img src=x onerror=alert(1)>`,
+      },
+    };
+
+    const svg = renderPnlCardSvg(poisoned, {
+      periodLabel: `Wallet ${WALLET} at ${RPC_URL} ${LOCAL_PATH} ${HOSTNAME}`,
+      generatedAtMs: NOW,
+    });
+    expectWellFormedSvg(svg);
+    expectNoSentinels(svg, [WALLET, SECRET_API_KEY, RPC_URL, HOSTNAME, LOCAL_PATH, "api-key="]);
+    expectNoSentinels(svg, ["DB_PATH", "poolAddress", "SOL/USDC"]);
+    expect(svg).not.toContain("<img");
+    expect(svg).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    expect(svg).toContain("2026-12-19T12:00:00.000Z");
+  });
+
+  it("renders honest n/a values for an empty ledger without crashing", async () => {
+    const layer = DbLive(":memory:");
+    const report = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          return yield* buildReportAnalytics({ db, nowMs: NOW });
+        }),
+        layer,
+      ),
+    );
+    expect(report.performance.closedTrades).toBe(0);
+    expect(report.performance.netRealizedPnlUsd).toBeNull();
+    const svg = renderPnlCardSvg(report);
+    expectWellFormedSvg(svg);
+    expect(svg).toContain("n/a");
+    expect(svg).toContain("Closed Trades");
+    expect(svg).toContain("binStep n/a");
+  });
+});
+
+describe("prism report --card CLI", () => {
+  it("supports stdout ('-'), file output, --json coexistence, and leaves default output unchanged", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-card-cli-"));
+    fs.mkdirSync(path.join(home, "install"), { recursive: true });
+    const env = makeEnv(home);
+
+    // 1. Default report output is unchanged (no SVG emitted).
+    const plain = runCli(env, ["report"]);
+    expect(plain.exitCode).toBe(0);
+    expect(plain.stdout).toContain("Profitability report");
+    expect(plain.stdout).not.toContain("<svg");
+
+    // 2. `--card -` writes ONLY the SVG card to stdout.
+    const stdoutCard = runCli(env, ["report", "--card", "-"]);
+    expect(stdoutCard.exitCode).toBe(0);
+    const stdoutSvg = stdoutCard.stdout.trim();
+    expectWellFormedSvg(stdoutSvg);
+    expect(stdoutSvg).toContain("Net Realized PnL");
+    expectNoSentinels(stdoutSvg, [home, "prism.db"]);
+
+    // 3. `--card <path>` writes the file and keeps human report on stdout.
+    const cardPath = path.join(home, "pnl.svg");
+    const fileCard = runCli(env, ["report", "--charts", "--card", cardPath]);
+    expect(fileCard.exitCode).toBe(0);
+    expect(fs.existsSync(cardPath)).toBe(true);
+    const fileSvg = fs.readFileSync(cardPath, "utf8");
+    expectWellFormedSvg(fileSvg);
+    expect(fileCard.stdout).toContain("Profitability report");
+    expect(fileCard.stdout).not.toContain("<svg");
+
+    // 4. `--json --card <path>` keeps stdout one parseable JSON report.
+    const jsonCardPath = path.join(home, "pnl-json.svg");
+    const jsonCard = runCli(env, ["report", "--json", "--card", jsonCardPath]);
+    expect(jsonCard.exitCode).toBe(0);
+    // SAFETY: our own CLI emits one JSON document on stdout; a parse failure is a test failure.
+    const parsed = JSON.parse(jsonCard.stdout) as JsonValue;
+    const validation = validateCliEnvelope("report", parsed);
+    expect(validation).toEqual({ ok: true, issues: [] });
+    expect(fs.existsSync(jsonCardPath)).toBe(true);
+    expectWellFormedSvg(fs.readFileSync(jsonCardPath, "utf8"));
+  }, 120_000);
+});
