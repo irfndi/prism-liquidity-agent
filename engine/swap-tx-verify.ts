@@ -4,6 +4,7 @@ import {
   SystemProgram,
   Transaction,
   VersionedTransaction,
+  type AddressLookupTableAccount,
   type Message,
 } from "@solana/web3.js";
 import {
@@ -74,12 +75,20 @@ export const ALLOWED_SWAP_PROGRAM_IDS: ReadonlyArray<string> = [
   "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", // pump.fun AMM
 ];
 
+export type SwapLookupTablesInput =
+  | ReadonlyMap<string, ReadonlyArray<string>>
+  | ReadonlyArray<AddressLookupTableAccount>
+  | Readonly<Record<string, ReadonlyArray<string> | undefined>>;
+
 export interface SwapTxVerifyOptions {
   readonly allowedProgramIds?: ReadonlyArray<string> | undefined;
   /** Extra wallet-originated transfer destinations permitted by a caller
    *  (e.g. a configured Jupiter V2 fee account). Wallet, the wallet's wSOL
    *  ATA, and these destinations are allowed; everything else fails closed. */
   readonly allowedTransferDestinations?: ReadonlyArray<string> | undefined;
+  /** Resolved address-lookup tables when the caller has them. Without them,
+   *  versioned instructions touching lookup-loaded accounts fail closed. */
+  readonly addressLookupTables?: SwapLookupTablesInput | undefined;
   /** Quoted swap mints. When supplied, wallet ATAs for both mints join the
    *  allowed destination set and checked output transfers must land in a
    *  wallet output account. */
@@ -334,24 +343,93 @@ function inspectTokenInstruction(args: {
 }
 
 // oxlint-disable-next-line complexity -- ordered instruction/program/system/SPL validation branches.
+function lookupTableAddresses(
+  tables: SwapLookupTablesInput | undefined,
+  tableKey: string,
+): ReadonlyArray<string> | null {
+  if (tables === undefined) return null;
+  if (Array.isArray(tables)) {
+    // SAFETY: Array.isArray establishes the readonly-array branch of the union at runtime.
+    const list = tables as ReadonlyArray<AddressLookupTableAccount>;
+    const match = list.find(
+      (table: AddressLookupTableAccount) => table.key.toBase58() === tableKey,
+    );
+    return match === undefined
+      ? null
+      : match.state.addresses.map((address: PublicKey) => address.toBase58());
+  }
+  if (tables instanceof Map) {
+    // SAFETY: instanceof Map establishes the ReadonlyMap branch of the union at runtime.
+    const map = tables as ReadonlyMap<string, ReadonlyArray<string>>;
+    return map.get(tableKey) ?? null;
+  }
+  // SAFETY: the remaining branch is the plain record form of the union.
+  const record = tables as Readonly<Record<string, ReadonlyArray<string> | undefined>>;
+  return record[tableKey] ?? null;
+}
+
+/** Resolve v0 account keys in Solana's canonical order: static keys, then all
+ *  writable lookup keys across every table, then all readonly lookup keys. */
+function resolveVersionedAccountKeys(
+  message: VersionedTransaction["message"],
+  tables: SwapLookupTablesInput | undefined,
+): ReadonlyArray<PublicKey | null> {
+  const keys: Array<PublicKey | null> = [...(message.staticAccountKeys ?? [])];
+  if (message.version !== 0 || !("addressTableLookups" in message)) return keys;
+  const lookups = message.addressTableLookups;
+  const appendLookupKeys = (
+    indexes: ReadonlyArray<number> | undefined,
+    lookupKey: string,
+  ): void => {
+    const addresses = lookupTableAddresses(tables, lookupKey);
+    for (const index of indexes ?? []) {
+      const raw = addresses?.[index];
+      if (raw === undefined) {
+        keys.push(null);
+        continue;
+      }
+      try {
+        keys.push(new PublicKey(raw));
+      } catch {
+        keys.push(null);
+      }
+    }
+  };
+  for (const lookup of lookups) {
+    appendLookupKeys(lookup.writableIndexes, lookup.accountKey.toBase58());
+  }
+  for (const lookup of lookups) {
+    appendLookupKeys(lookup.readonlyIndexes, lookup.accountKey.toBase58());
+  }
+  return keys;
+}
+
+// oxlint-disable-next-line complexity -- ordered instruction/program/system/SPL validation branches.
 function inspectInstructions(args: {
   readonly instructions: ReadonlyArray<CompiledInstructionLike>;
-  readonly staticKeys: ReadonlyArray<PublicKey>;
+  readonly accountKeys: ReadonlyArray<PublicKey | null>;
   readonly totalKeyCount: number;
   readonly wallet: PublicKey;
   readonly allowedPrograms: ReadonlySet<string>;
   readonly tokenPolicy: TokenTransferPolicy;
   readonly reasons: string[];
 }): void {
-  const { instructions, staticKeys, totalKeyCount, wallet, allowedPrograms, tokenPolicy, reasons } =
-    args;
-  const resolveStatic = (index: number): PublicKey | null =>
-    index >= 0 && index < staticKeys.length ? (staticKeys[index] ?? null) : null;
+  const {
+    instructions,
+    accountKeys,
+    totalKeyCount,
+    wallet,
+    allowedPrograms,
+    tokenPolicy,
+    reasons,
+  } = args;
+  const resolveAccount = (index: number): PublicKey | null =>
+    index >= 0 && index < accountKeys.length ? (accountKeys[index] ?? null) : null;
   for (let i = 0; i < instructions.length; i += 1) {
     const instruction = instructions[i]!;
-    if (instruction.programIdIndex < 0 || instruction.programIdIndex >= staticKeys.length) {
+    if (instruction.programIdIndex < 0 || instruction.programIdIndex >= totalKeyCount) {
       reasons.push(
-        `instruction ${i}: program id index ${instruction.programIdIndex} is not a static account key`,
+        `instruction ${i}: program id index ${instruction.programIdIndex} is not an account key`,
       );
       continue;
     }
@@ -360,7 +438,7 @@ function inspectInstructions(args: {
         reasons.push(`instruction ${i}: account index ${accountIndex} is out of range`);
       }
     }
-    const programId = resolveStatic(instruction.programIdIndex);
+    const programId = resolveAccount(instruction.programIdIndex);
     if (programId === null) {
       reasons.push(`instruction ${i}: program id could not be resolved`);
       continue;
@@ -371,7 +449,7 @@ function inspectInstructions(args: {
     }
     if (programId.equals(TOKEN_PROGRAM_ID) || programId.equals(TOKEN_2022_PROGRAM_ID)) {
       const accounts = instruction.accountKeyIndexes.map((accountIndex) =>
-        resolveStatic(accountIndex),
+        resolveAccount(accountIndex),
       );
       inspectTokenInstruction({
         index: i,
@@ -400,8 +478,8 @@ function inspectInstructions(args: {
       reasons.push(`instruction ${i}: malformed SystemProgram.transfer accounts`);
       continue;
     }
-    const source = resolveStatic(sourceIndex);
-    const destination = resolveStatic(destinationIndex);
+    const source = resolveAccount(sourceIndex);
+    const destination = resolveAccount(destinationIndex);
     if (source === null || destination === null) {
       reasons.push(`instruction ${i}: SystemProgram.transfer uses an unresolved account`);
       continue;
@@ -450,7 +528,7 @@ function verifyLegacyTransaction(
   }
   inspectInstructions({
     instructions: message.compiledInstructions,
-    staticKeys: message.accountKeys,
+    accountKeys: message.accountKeys,
     totalKeyCount: message.accountKeys.length,
     wallet,
     allowedPrograms,
@@ -465,16 +543,12 @@ function verifyVersionedTransaction(
   wallet: PublicKey,
   allowedPrograms: ReadonlySet<string>,
   tokenPolicy: TokenTransferPolicy,
+  addressLookupTables: SwapLookupTablesInput | undefined,
 ): SwapTxVerificationResult {
   const reasons: string[] = [];
   const message = tx.message;
   const staticKeys = message.staticAccountKeys ?? [];
-  const lookups = "addressTableLookups" in message ? message.addressTableLookups : [];
-  const lookupKeyCount = lookups.reduce(
-    (sum, lookup) =>
-      sum + (lookup.writableIndexes?.length ?? 0) + (lookup.readonlyIndexes?.length ?? 0),
-    0,
-  );
+  const accountKeys = resolveVersionedAccountKeys(message, addressLookupTables);
   if (message.header.numRequiredSignatures !== 1) {
     reasons.push(
       `versioned transaction requires ${message.header.numRequiredSignatures} signers; wallet must be the only signer`,
@@ -493,8 +567,8 @@ function verifyVersionedTransaction(
   }
   inspectInstructions({
     instructions: message.compiledInstructions,
-    staticKeys,
-    totalKeyCount: staticKeys.length + lookupKeyCount,
+    accountKeys,
+    totalKeyCount: accountKeys.length,
     wallet,
     allowedPrograms,
     tokenPolicy,
@@ -525,7 +599,13 @@ export function verifyRemoteSwapTransaction(
     recipient,
   });
   if (tx instanceof VersionedTransaction) {
-    return verifyVersionedTransaction(tx, wallet, allowedPrograms, tokenPolicy);
+    return verifyVersionedTransaction(
+      tx,
+      wallet,
+      allowedPrograms,
+      tokenPolicy,
+      options.addressLookupTables,
+    );
   }
   return verifyLegacyTransaction(tx, wallet, allowedPrograms, tokenPolicy);
 }

@@ -30,9 +30,12 @@ async function fetchSecureDownload(
   timeoutMs: number,
 ): Promise<Response> {
   let current = assertSecureDownloadUrl(url, label);
+  // One deadline covers the whole redirect chain; re-creating it per hop
+  // would let a slow multi-redirect download outlive the intended timeout.
+  const signal = AbortSignal.timeout(timeoutMs);
   for (let hop = 0; ; hop++) {
     const response = await fetch(current, {
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
       redirect: "manual",
     });
     if (response.status < 300 || response.status >= 400) {

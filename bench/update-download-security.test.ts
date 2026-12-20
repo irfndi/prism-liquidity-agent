@@ -99,6 +99,47 @@ describe("release download redirect hardening", () => {
     expect(hops).toBeGreaterThan(1);
   });
 
+  it("reuses one timeout signal for every hop in a download redirect chain", async () => {
+    const payload = Buffer.from("prism redirect deadline test payload\n");
+    const checksum = createHash("sha256").update(payload).digest("hex");
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        const url = new URL(request.url);
+        if (url.pathname === "/start") {
+          return new Response(null, { status: 302, headers: { location: "/final" } });
+        }
+        if (url.pathname === "/final") return new Response(payload);
+        if (url.pathname === "/checksum") return new Response(`${checksum}  prism.tar.gz\n`);
+        return new Response("not found", { status: 404 });
+      },
+    });
+    servers.push(server);
+    const seenSignals: Array<AbortSignal | null | undefined> = [];
+    const originalFetch = globalThis.fetch;
+    // SAFETY: the wrapper preserves fetch's exact signature and delegates to the real implementation.
+    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+      seenSignals.push(init?.signal);
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    try {
+      await downloadAndVerify(
+        `http://127.0.0.1:${server.port}/start`,
+        `http://127.0.0.1:${server.port}/checksum`,
+        join(tempDir(), "bundle.tar.gz"),
+        { pubkey: "" },
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    // Bundle redirect hop + final response share one deadline; checksum is a
+    // separate download with its own signal.
+    expect(seenSignals.length).toBeGreaterThanOrEqual(3);
+    expect(seenSignals[0]).toBeDefined();
+    expect(seenSignals[0]).toBe(seenSignals[1]);
+  });
+
   it("does not echo malformed checksum body content in the error", async () => {
     const server = Bun.serve({
       port: 0,

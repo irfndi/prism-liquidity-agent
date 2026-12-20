@@ -34,7 +34,15 @@ interface SetupOptions {
  */
 export function cliRpcUrlSecretError(flag: string, value: string | undefined): string | null {
   if (value === undefined || value.trim() === "") return null;
-  if (!rpcUrlContainsSecret(value.trim(), { requireCredentialEvidence: true })) return null;
+  // A provider list is comma-separated; validate each leg separately so a
+  // credential-bearing second URL cannot hide in the first URL's parsed path.
+  const entries = value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (!entries.some((entry) => rpcUrlContainsSecret(entry, { requireCredentialEvidence: true }))) {
+    return null;
+  }
   const envName = flag === "--rpc-fallback-url" ? "SOLANA_RPC_FALLBACK_URL" : "SOLANA_RPC_URL";
   return `${flag} must not contain embedded credentials — pass the keyed URL via ${envName} instead of argv`;
 }

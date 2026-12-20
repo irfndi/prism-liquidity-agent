@@ -120,6 +120,21 @@ describe("setup buildEnvContent hygiene", () => {
     );
     expect(
       cliRpcUrlSecretError(
+        "--rpc-url",
+        "https://rpc.example.com,https://user:pass@other.example.com",
+      ),
+    ).toContain("SOLANA_RPC_URL");
+    expect(
+      cliRpcUrlSecretError(
+        "--rpc-fallback-url",
+        "https://rpc.example.com,https://mainnet.helius-rpc.com/?api-key=secret-key",
+      ),
+    ).toContain("SOLANA_RPC_FALLBACK_URL");
+    expect(
+      cliRpcUrlSecretError("--rpc-fallback-url", "https://rpc.example.com,https://x.example.com"),
+    ).toBeNull();
+    expect(
+      cliRpcUrlSecretError(
         "--rpc-fallback-url",
         "https://rpc.example.com,https://x.example/?token=abc",
       ),

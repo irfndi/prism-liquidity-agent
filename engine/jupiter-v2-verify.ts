@@ -1212,6 +1212,7 @@ export function verifyJupiterV2Transaction(
     const base = verifyRemoteSwapTransaction(tx, wallet, {
       allowedProgramIds: input.allowedProgramIds,
       allowedTransferDestinations: feeAccountKey !== null ? [feeAccountKey] : undefined,
+      addressLookupTables: input.addressLookupTables,
       inputMint: input.inputMint,
       outputMint: input.outputMint,
       recipient: recipient?.toBase58(),
