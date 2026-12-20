@@ -301,6 +301,49 @@ describe("backtest replay fidelity", () => {
     });
   });
 
+  describe("rebalanced trade PnL accounting", () => {
+    it("counts a rebalance delta once (tradePnls matches portfolio net PnL)", () => {
+      const t0 = 1_800_000_000_000;
+      const ticks = snapshotsToTicks([
+        makeSnapshot({
+          timestamp: t0,
+          activeBinId: 5000,
+          currentPrice: 150,
+          binArray: makeBinArray(5000),
+        }),
+        makeSnapshot({
+          timestamp: t0 + 600_000,
+          activeBinId: 5020,
+          currentPrice: 150 * Math.pow(1.001, 20),
+          binArray: makeBinArray(5020),
+        }),
+        makeSnapshot({
+          timestamp: t0 + 1_200_000,
+          activeBinId: 5040,
+          currentPrice: 150 * Math.pow(1.001, 40),
+          binArray: makeBinArray(5040),
+        }),
+      ]);
+      const result = runBacktestFromTicks(ticks, {
+        ...BASE_CONFIG,
+        halfWidth: 10,
+        driftThreshold: 0.1,
+        minHoldTicks: 1,
+        minNetBenefitUsd: -1e9,
+        maxRebalances: 1,
+        ilProtectionEnabled: false,
+        trailingStopPct: 0.99,
+        entryCostBps: 0,
+        exitCostBps: 0,
+        fixedActionCostUsd: 0,
+      });
+      expect(result.totalRebalances).toBe(1);
+      expect(result.exitsByReason?.["drift"]).toBe(1);
+      expect(result.tradePnls).toHaveLength(1);
+      expect(result.tradePnls[0]!).toBeCloseTo(result.netPnlUsd, 9);
+    }, 15_000);
+  });
+
   it("produces identical synthetic history for the same seed and end time", () => {
     const first = generateMockHistory(
       "SeedPool1111111111111111111111111111111111111",
