@@ -269,6 +269,8 @@ export interface HarnessReadModel {
   readonly safetyPause: HarnessSafetyPauseView | null;
   /** True when the safety-pause read failed (absence is then unknown). */
   readonly safetyPauseReadFailed: boolean;
+  /** True when any position-ledger read failed (exposure/PnL then partial). */
+  readonly positionsReadFailed: boolean;
   readonly settlements: HarnessSettlementSummary;
   readonly lastCycle: HarnessLastCycle;
   readonly managedPools: ReadonlyArray<HarnessManagedPool>;
@@ -484,7 +486,9 @@ export function readHarnessPositions(db: DbApi): Effect.Effect<PositionRecord[],
 /**
  * One consistent position-ledger read. Prefers the DB's single-transaction
  * snapshot (active + pending-close rows and the closed-ledger realized
- * totals); falls back to separate reads for lightweight DbApi mocks.
+ * totals); falls back to separate reads for lightweight DbApi mocks. When a
+ * fallback leg fails, the snapshot carries `readFailed: true` with the
+ * successful legs' partial data — never a silently empty ledger.
  */
 export function readPositionSnapshot(db: DbApi): Effect.Effect<HarnessPositionSnapshot, never> {
   const atomic = db.readHarnessPositionSnapshot;
@@ -494,24 +498,66 @@ export function readPositionSnapshot(db: DbApi): Effect.Effect<HarnessPositionSn
   return readPositionSnapshotFallback(db);
 }
 
-function readPositionSnapshotFallback(db: DbApi): Effect.Effect<HarnessPositionSnapshot, never> {
+type SnapshotRead<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly value: T };
+
+/** A read leg that keeps its failure instead of becoming an empty success. */
+function readLegOrFailed<T>(
+  effect: Effect.Effect<T, Error>,
+  fallback: T,
+): Effect.Effect<SnapshotRead<T>, never> {
+  return effect.pipe(
+    Effect.map((value): SnapshotRead<T> => ({ ok: true, value })),
+    Effect.catch(() =>
+      // SAFETY: the fallback value is only returned alongside ok:false; callers treat that branch as unknown/partial, never as a successful empty read.
+      Effect.succeed<SnapshotRead<T>>({ ok: false, value: fallback }),
+    ),
+  );
+}
+
+function resolvePendingRows(
+  db: DbApi,
+  active: ReadonlyArray<PositionRecord>,
+  pendingIds: ReadonlyArray<string>,
+): Effect.Effect<{ pending: PositionRecord[]; rowReadFailed: boolean }, never> {
   return Effect.gen(function* () {
-    const active = yield* db.getAllPositions().pipe(Effect.catch(() => Effect.succeed([])));
-    const pendingIds = yield* db
-      .getPendingCloseVerificationPositions()
-      .pipe(Effect.catch(() => Effect.succeed([])));
     const pending: PositionRecord[] = [];
+    let rowReadFailed = false;
     for (const positionId of pendingIds) {
       if (active.some((row) => row.positionId === positionId)) continue;
-      const row = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
+      const rowRead = yield* readLegOrFailed(db.getPosition(positionId), null);
+      if (!rowRead.ok) {
+        rowReadFailed = true;
+        continue;
+      }
+      const row = rowRead.value;
+      // A successful null (or an already-closed row) is a close that committed
+      // between the id list and this fetch — not open exposure, not a failure.
       if (row === null) continue;
-      // A close can commit between the id list and this fetch: a row that is
-      // already closed/paper-exited is NOT open exposure.
       if (row.closedAt != null || row.paperExitedAt != null) continue;
       // SAFETY: DbApi.getPosition returns the persisted position row shape; PositionRecord adds optional venue fields absent on legacy rows.
       pending.push(row as PositionRecord);
     }
-    const closed = yield* db.getClosedPositions().pipe(Effect.catch(() => Effect.succeed([])));
+    return { pending, rowReadFailed };
+  });
+}
+
+function readPositionSnapshotFallback(db: DbApi): Effect.Effect<HarnessPositionSnapshot, never> {
+  return Effect.gen(function* () {
+    // Every leg records its own failure: a swallowed error must never become
+    // an empty healthy ledger (issue #628). Successful legs still contribute
+    // their rows/totals; `readFailed` marks the result partial/unknown.
+    const emptyPositions: ReadonlyArray<PositionRecord> = [];
+    const emptyIds: ReadonlyArray<string> = [];
+    const activeRead = yield* readLegOrFailed(db.getAllPositions(), emptyPositions);
+    const pendingIdsRead = yield* readLegOrFailed(
+      db.getPendingCloseVerificationPositions(),
+      emptyIds,
+    );
+    const resolvedPending = yield* resolvePendingRows(db, activeRead.value, pendingIdsRead.value);
+    const closedRead = yield* readLegOrFailed(db.getClosedPositions(), emptyPositions);
+    const closed = closedRead.value;
     const closedRealizedPnlUsd = closed.reduce(
       (sum, row) =>
         row.realizedPnlUsd !== null && Number.isFinite(row.realizedPnlUsd)
@@ -523,10 +569,12 @@ function readPositionSnapshotFallback(db: DbApi): Effect.Effect<HarnessPositionS
       .map((row) => row.realizedPnlSol)
       .filter((v): v is number => v != null && Number.isFinite(v));
     return {
-      activePositions: active,
-      pendingClosePositions: pending,
+      activePositions: activeRead.value,
+      pendingClosePositions: resolvedPending.pending,
       closedRealizedPnlUsd,
       closedRealizedPnlSol: knownSol.length > 0 ? knownSol.reduce((sum, v) => sum + v, 0) : null,
+      readFailed:
+        !activeRead.ok || !pendingIdsRead.ok || resolvedPending.rowReadFailed || !closedRead.ok,
     };
   });
 }
@@ -817,6 +865,52 @@ function mapRecentDecisions(
   }));
 }
 
+/** "Unknown, not empty" diagnostics for each failed ledger read leg. */
+function unreadableDiagnostics(flags: {
+  readonly safetyPauseReadFailed: boolean;
+  readonly settlementsReadFailed: boolean;
+  readonly positionsReadFailed: boolean;
+}): HarnessDiagnostic[] {
+  const diagnostics: HarnessDiagnostic[] = [];
+  if (flags.safetyPauseReadFailed) {
+    diagnostics.push({
+      code: "safety-pause-unreadable",
+      severity: "warn",
+      message:
+        "Safety-pause state could not be read; an active pause may be hidden and engine health is unknown",
+      recommendations: [
+        "Run `prism doctor --json` for SQLite integrity/permission checks",
+        "Retry once the database is readable; do not assume the engine is unpaused",
+      ],
+    });
+  }
+  if (flags.settlementsReadFailed) {
+    diagnostics.push({
+      code: "settlements-unreadable",
+      severity: "warn",
+      message:
+        "Settlement jobs could not be read; an empty list here does not prove there is no pending sweep",
+      recommendations: [
+        "Run `prism doctor --json` for SQLite integrity/permission checks",
+        "Retry once the database is readable before concluding settlements are clear",
+      ],
+    });
+  }
+  if (flags.positionsReadFailed) {
+    diagnostics.push({
+      code: "positions-unreadable",
+      severity: "warn",
+      message:
+        "Position ledger could not be fully read; open exposure and realized PnL are unknown (an empty list here does not prove the book is flat)",
+      recommendations: [
+        "Run `prism doctor --json` for SQLite integrity/permission checks",
+        "Retry once the database is readable before concluding there are no open positions",
+      ],
+    });
+  }
+  return diagnostics;
+}
+
 function buildDiagnostics(
   config: AppConfig,
   summary: HarnessPortfolioSummary,
@@ -825,6 +919,7 @@ function buildDiagnostics(
   now: number,
   safetyPauseReadFailed: boolean,
   settlementsReadFailed: boolean,
+  positionsReadFailed: boolean,
 ): HarnessDiagnostic[] {
   const equityForEntryCap = config.paperTrading
     ? config.paperPortfolioUsd
@@ -868,30 +963,9 @@ function buildDiagnostics(
       ],
     });
   }
-  if (safetyPauseReadFailed) {
-    diagnostics.push({
-      code: "safety-pause-unreadable",
-      severity: "warn",
-      message:
-        "Safety-pause state could not be read; an active pause may be hidden and engine health is unknown",
-      recommendations: [
-        "Run `prism doctor --json` for SQLite integrity/permission checks",
-        "Retry once the database is readable; do not assume the engine is unpaused",
-      ],
-    });
-  }
-  if (settlementsReadFailed) {
-    diagnostics.push({
-      code: "settlements-unreadable",
-      severity: "warn",
-      message:
-        "Settlement jobs could not be read; an empty list here does not prove there is no pending sweep",
-      recommendations: [
-        "Run `prism doctor --json` for SQLite integrity/permission checks",
-        "Retry once the database is readable before concluding settlements are clear",
-      ],
-    });
-  }
+  diagnostics.push(
+    ...unreadableDiagnostics({ safetyPauseReadFailed, settlementsReadFailed, positionsReadFailed }),
+  );
   if (safetyPause !== null && safetyPause.active) {
     diagnostics.push({
       code: "safety-pause-active",
@@ -1156,6 +1230,7 @@ export function readHarnessReadModel(
       now,
       autonomous.safetyPauseReadFailed,
       autonomous.settlementsReadFailed,
+      positionSnapshot.readFailed,
     );
     const capitalEfficiency = computeCapitalEfficiency({
       positions,
@@ -1200,6 +1275,7 @@ export function readHarnessReadModel(
       diagnostics,
       safetyPause,
       safetyPauseReadFailed: autonomous.safetyPauseReadFailed,
+      positionsReadFailed: positionSnapshot.readFailed,
       settlements: settlementSummary,
       lastCycle,
       managedPools: buildManagedPools(config, projectedPositions, candidatesJson),

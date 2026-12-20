@@ -374,6 +374,7 @@ async function main(): Promise<void> {
           ok: true,
           instanceId: model.instanceId,
           paperTrading: model.paperTrading,
+          positionsReadFailed: model.positionsReadFailed,
           positions: jsonOf(positions),
         });
       } catch (err) {
@@ -648,18 +649,21 @@ async function main(): Promise<void> {
       try {
         const model = await readModel(runtime, ctx, { decisionLimit: 1 });
         // Absence of a heartbeat is not health: `healthy` requires evidence of
-        // a KNOWN, fresh cycle, and a failed safety-pause/settlement read
-        // leaves state unknown. dbReadable stays true for a readable DB.
-        const readFailed = model.safetyPauseReadFailed || model.settlements.readFailed;
+        // a KNOWN, fresh cycle, and a failed safety-pause/settlement/position
+        // read leaves state unknown. A failed position-ledger read also makes
+        // the DB unreadable as a ledger (#628).
+        const readFailed =
+          model.positionsReadFailed || model.safetyPauseReadFailed || model.settlements.readFailed;
         const healthy =
           model.lastCycle.timestampMs !== null && !model.lastCycle.stale && !readFailed;
         return jsonResult({
           ok: healthy,
           healthy,
-          dbReadable: true,
+          dbReadable: !model.positionsReadFailed,
           readFailed,
           safetyPauseReadFailed: model.safetyPauseReadFailed,
           settlementsReadFailed: model.settlements.readFailed,
+          positionsReadFailed: model.positionsReadFailed,
           version: getCurrentVersion(),
           instanceId: model.instanceId,
           paperTrading: model.paperTrading,
