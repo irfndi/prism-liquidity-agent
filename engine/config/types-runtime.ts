@@ -376,7 +376,7 @@ export interface AppConfigRuntime {
   // vetoes, never touches runner/launch lanes, fail-open on !ok.
   /** Master switch for the System One shadow consult. Default false. */
   readonly systemOneEnabled?: boolean;
-  /** System One provider protocol: cloudflare-workers-ai | gemini-decisions | systemone-compat. */
+  /** System One provider protocol: cloudflare-workers-ai | gemini-decisions | opencode-go | systemone-compat. */
   readonly systemOneProvider?: string;
   /** System One model id (default depends on provider). */
   readonly systemOneModel?: string;
@@ -386,6 +386,10 @@ export interface AppConfigRuntime {
   readonly systemOneApiKey?: string;
   /** Gemini API key for the gemini-decisions provider. */
   readonly geminiApiKey?: string;
+  /** OpenCode Go subscription key (`oc_sk_...`) for the opencode-go decision provider. */
+  readonly opencodeApiKey?: string;
+  /** Optional OpenCode org id sent as `x-opencode-org-id` (subscription attribution). */
+  readonly opencodeOrgId?: string;
   /** Cloudflare account id for the Workers AI REST endpoint. Empty = skipped. */
   readonly cloudflareAccountId?: string;
   /** Cloudflare API token (Workers AI Read/Edit). Empty = skipped. */

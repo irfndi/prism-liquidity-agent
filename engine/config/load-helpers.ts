@@ -22,6 +22,8 @@ export interface SystemOneSettings {
   readonly systemOneBaseUrl: string;
   readonly systemOneApiKey: string;
   readonly geminiApiKey: string;
+  readonly opencodeApiKey: string;
+  readonly opencodeOrgId: string;
   readonly cloudflareAccountId: string;
   readonly cloudflareApiToken: string;
   readonly systemOneTimeoutMs: number;

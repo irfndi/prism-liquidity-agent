@@ -453,6 +453,7 @@ export function fetchSystemOneVerdict(
       const sharedCachePath = input.systemOneConfig.systemOneSharedCachePath;
       if (!judgments.ok) {
         if (
+          judgments.providerAttempted === true &&
           shouldLogSystemOneFailure(`fresh:${input.poolAddress}:${judgments.failure ?? "error"}`)
         ) {
           logger.info("SystemOne shadow consult skipped/failed", {
@@ -499,6 +500,11 @@ export function persistSystemOneVerdict(
 ): Effect.Effect<number | null, never> {
   const save = input.db.saveSystemOneVerdict;
   if (save === undefined) return Effect.succeed(null);
+  // Local breaker/budget/limit refusals never reached the provider: persisting
+  // them as failed verdicts bloats the ledger and makes the report's
+  // failureRate look like a model outage instead of a local skip. Provider
+  // failures (rate_limited/error/timeout/invalid) still persist.
+  if (input.judgments.providerAttempted !== true) return Effect.succeed(null);
   const target = resolveSystemOneTarget(config);
   const storedJudgments =
     input.cacheKey !== undefined && input.cacheKey !== null && input.cacheKey !== ""
@@ -528,11 +534,21 @@ export function persistSystemOneVerdict(
   }).pipe(Effect.catch(() => Effect.succeed(null)));
 }
 
-export function persistSystemOneGateState(db: DbApi): Effect.Effect<void, never> {
+export function persistSystemOneGateState(
+  db: DbApi,
+  metadataKey: string = SYSTEMONE_BREAKER_STATE_METADATA_KEY,
+): Effect.Effect<void, never> {
   if (db.setMetadata == null) return Effect.void;
   return db
-    .setMetadata(SYSTEMONE_BREAKER_STATE_METADATA_KEY, serializeSystemOneBreakerState())
+    .setMetadata(metadataKey, serializeSystemOneBreakerState())
     .pipe(Effect.catch(() => Effect.void));
+}
+
+/** Provider/model-scoped breaker key: switching providers never inherits an
+ *  unrelated provider's cooldown/failure tier. */
+export function systemOneBreakerStateKeyForConfig(config: SystemOneConfigLike): string {
+  const target = resolveSystemOneTarget(config);
+  return `${SYSTEMONE_BREAKER_STATE_METADATA_KEY}:${target.provider}:${target.model}`;
 }
 
 export interface SystemOneGateHydration {
@@ -611,15 +627,17 @@ export function hydrateSystemOneIfEnabled(
   state: SystemOneGateHydration,
   enabled: boolean,
   cacheTtlMs: number = 45 * 60_000,
+  breakerMetadataKey: string = SYSTEMONE_BREAKER_STATE_METADATA_KEY,
 ): Effect.Effect<void, never> {
   if (!enabled || !systemOneGateNeedsHydration(state)) return Effect.void;
-  return hydrateSystemOneGateState(db, state, cacheTtlMs);
+  return hydrateSystemOneGateState(db, state, cacheTtlMs, breakerMetadataKey);
 }
 
 function hydrateSystemOneGateState(
   db: DbApi,
   state: SystemOneGateHydration,
   cacheTtlMs: number,
+  breakerMetadataKey: string,
 ): Effect.Effect<void, never> {
   // oxlint-disable-next-line complexity -- budget + verdict-cache + breaker hydration sequence.
   return Effect.gen(function* () {
@@ -648,7 +666,7 @@ function hydrateSystemOneGateState(
       if (db.getMetadata == null) {
         state.breakerRestored = true;
       } else {
-        const read = yield* db.getMetadata(SYSTEMONE_BREAKER_STATE_METADATA_KEY).pipe(
+        const read = yield* db.getMetadata(breakerMetadataKey).pipe(
           Effect.map((raw) => ({ ok: true as const, raw })),
           Effect.catch((error) => {
             logger.warn("SystemOne breaker state restore failed — preserving persisted state", {
@@ -664,7 +682,7 @@ function hydrateSystemOneGateState(
         }
       }
     }
-    if (state.breakerRestored) yield* persistSystemOneGateState(db);
+    if (state.breakerRestored) yield* persistSystemOneGateState(db, breakerMetadataKey);
   });
 }
 

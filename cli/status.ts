@@ -12,10 +12,8 @@ import {
 } from "../engine/harness-read-model.js";
 import { readCliSolPriceUsd, readCliWalletBalance } from "./portfolio.js";
 import { type CapitalEfficiency } from "../engine/capital-efficiency.js";
-import {
-  persistedSystemOneBreakerOpen,
-  SYSTEMONE_BREAKER_STATE_METADATA_KEY,
-} from "../engine/systemone-gate.js";
+import { persistedSystemOneBreakerOpen } from "../engine/systemone-gate.js";
+import { systemOneBreakerStateKeyForConfig } from "../engine/cycle/systemone-runtime.js";
 import {
   buildSystemOneStatusSummary,
   type SystemOneStatusSummary,
@@ -687,7 +685,7 @@ running. --offline skips wallet/SOL RPC reads for instant DB-only results.`,
             const persistedBreakerRaw =
               db.getMetadata != null
                 ? yield* db
-                    .getMetadata(SYSTEMONE_BREAKER_STATE_METADATA_KEY)
+                    .getMetadata(systemOneBreakerStateKeyForConfig(config))
                     .pipe(Effect.catch(() => Effect.succeed(null)))
                 : null;
             const systemOne = buildSystemOneStatusSummary({

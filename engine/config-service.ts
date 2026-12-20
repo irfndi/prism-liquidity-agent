@@ -136,6 +136,8 @@ const ENV_ONLY_MIGRATION_KEYS: ReadonlySet<string> = new Set([
   // useless alone, but belongs with credentials in .env (0600), never TOML/DB.
   "CLOUDFLARE_ACCOUNT_ID",
   "GEMINI_API_KEY",
+  "OPENCODE_API_KEY",
+  "OPENCODE_ORG_ID",
   "SYSTEMONE_API_KEY",
 ]);
 
@@ -466,28 +468,8 @@ function applyDbOverridesIfPresent(
   );
 }
 
-function systemOneMissingCredentials(
-  provider: string,
-  model: string,
-  baseUrl: string,
-  cloudflareAccountId: string,
-  cloudflareApiToken: string,
-  apiKey: string,
-  geminiKey: string,
-): ReadonlyArray<string> {
-  return resolveSystemOneTarget(
-    {
-      systemOneEnabled: true,
-      systemOneProvider: provider,
-      systemOneModel: model,
-      systemOneBaseUrl: baseUrl,
-      cloudflareAccountId,
-      cloudflareApiToken,
-      systemOneApiKey: apiKey,
-      geminiApiKey: geminiKey,
-    },
-    {},
-  ).missingCredentials;
+function systemOneMissingCredentials(cfg: AppConfig): ReadonlyArray<string> {
+  return resolveSystemOneTarget(cfg, {}).missingCredentials;
 }
 
 /**
@@ -498,15 +480,7 @@ function systemOneMissingCredentials(
  */
 export function warnMissingSystemOneCredentials(cfg: AppConfig): void {
   if (!cfg.systemOneEnabled) return;
-  const missing = systemOneMissingCredentials(
-    cfg.systemOneProvider ?? "cloudflare-workers-ai",
-    cfg.systemOneModel ?? "",
-    (cfg.systemOneBaseUrl ?? "").trim(),
-    (cfg.cloudflareAccountId ?? "").trim(),
-    (cfg.cloudflareApiToken ?? "").trim(),
-    (cfg.systemOneApiKey ?? "").trim(),
-    (cfg.geminiApiKey ?? "").trim(),
-  );
+  const missing = systemOneMissingCredentials(cfg);
   if (missing.length === 0) return;
   recordConfigWarning(
     "SYSTEMONE_ENABLED",
@@ -543,6 +517,12 @@ function loadSystemOneSettings(paperTrading: boolean): Effect.Effect<SystemOneSe
       Effect.orElseSucceed(() => ""),
     );
     const geminiApiKey = yield* Config.String("GEMINI_API_KEY").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const opencodeApiKey = yield* Config.String("OPENCODE_API_KEY").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const opencodeOrgId = yield* Config.String("OPENCODE_ORG_ID").pipe(
       Effect.orElseSucceed(() => ""),
     );
     const cloudflareAccountId = yield* Config.String("CLOUDFLARE_ACCOUNT_ID").pipe(
@@ -603,6 +583,8 @@ function loadSystemOneSettings(paperTrading: boolean): Effect.Effect<SystemOneSe
     const trimmedToken = cloudflareApiToken.trim();
     const trimmedApiKey = systemOneApiKey.trim();
     const trimmedGeminiKey = geminiApiKey.trim();
+    const trimmedOpencodeApiKey = opencodeApiKey.trim();
+    const trimmedOpencodeOrgId = opencodeOrgId.trim();
     if (systemOneStressHalveEnabled && !paperTrading) {
       recordConfigWarning(
         "SYSTEMONE_STRESS_HALVE_ENABLED",
@@ -617,6 +599,8 @@ function loadSystemOneSettings(paperTrading: boolean): Effect.Effect<SystemOneSe
       systemOneBaseUrl: systemOneBaseUrl.trim(),
       systemOneApiKey: trimmedApiKey,
       geminiApiKey: trimmedGeminiKey,
+      opencodeApiKey: trimmedOpencodeApiKey,
+      opencodeOrgId: trimmedOpencodeOrgId,
       cloudflareAccountId: trimmedAccountId,
       cloudflareApiToken: trimmedToken,
       systemOneTimeoutMs,

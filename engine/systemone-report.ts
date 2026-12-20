@@ -101,6 +101,8 @@ export interface SystemOneReport {
     readonly total: number;
     readonly ok: number;
     readonly failed: number;
+    /** Local breaker/budget/limit refusals never sent to the provider. */
+    readonly localSkips: number;
     readonly failureRate: number | null;
     readonly cacheHits: number;
     readonly cacheHitRate: number | null;
@@ -407,11 +409,15 @@ export function buildSystemOneReport(
   rows: ReadonlyArray<SystemOneReportVerdictRow>,
   options: SystemOneReportOptions,
 ): SystemOneReport {
-  const total = rows.length;
-  const okRows = rows.filter((row) => row.failure === null);
-  const failedRows = rows.filter((row) => row.failure !== null);
-  const cacheHits = rows.filter((row) => row.fromCache).length;
-  const billableRows = rows.filter((row) => !row.fromCache && row.providerAttempted !== false);
+  // Local breaker/budget/limit refusals never reached the provider; count
+  // them separately so failureRate reflects actual provider attempts only.
+  const localSkips = rows.filter((row) => row.providerAttempted === false).length;
+  const attemptedRows = rows.filter((row) => row.providerAttempted !== false);
+  const total = attemptedRows.length;
+  const okRows = attemptedRows.filter((row) => row.failure === null);
+  const failedRows = attemptedRows.filter((row) => row.failure !== null);
+  const cacheHits = attemptedRows.filter((row) => row.fromCache).length;
+  const billableRows = attemptedRows.filter((row) => !row.fromCache);
   const rowCostUsd = (row: SystemOneReportVerdictRow): number =>
     row.estimatedCostUsd !== null && Number.isFinite(row.estimatedCostUsd)
       ? Math.max(0, row.estimatedCostUsd)
@@ -513,7 +519,7 @@ export function buildSystemOneReport(
     ((winRateDelta !== null && winRateDelta > 0) || profitFactorLift);
   const dailyBudgetUsd = options.dailyBudgetUsd;
   const withinDailyBudget = dailyBudgetUsd <= 0 || spendTodayUsd <= dailyBudgetUsd;
-  const linkedVerdicts = rows.filter((row) => row.positionId !== null).length;
+  const linkedVerdicts = attemptedRows.filter((row) => row.positionId !== null).length;
   const failureRate = total === 0 ? null : failedRows.length / total;
   const cacheHitRate = total === 0 ? null : cacheHits / total;
   return {
@@ -526,6 +532,7 @@ export function buildSystemOneReport(
       total,
       ok: okRows.length,
       failed: failedRows.length,
+      localSkips,
       failureRate,
       cacheHits,
       cacheHitRate,

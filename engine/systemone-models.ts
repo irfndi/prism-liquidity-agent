@@ -17,7 +17,11 @@ import { getPrismDataDir } from "./paths.js";
 import type { FetchLike } from "./token-risk-service.js";
 import type { JsonValue } from "./types.js";
 
-export type SystemOneProtocol = "cloudflare-workers-ai" | "gemini-decisions" | "systemone-compat";
+export type SystemOneProtocol =
+  | "cloudflare-workers-ai"
+  | "gemini-decisions"
+  | "opencode-go"
+  | "systemone-compat";
 
 export const SYSTEMONE_MODELS_DEV_URL = "https://models.dev/api.json";
 export const SYSTEMONE_MODELS_DEV_TTL_MS = 24 * 60 * 60_000;
@@ -265,6 +269,14 @@ const CLOUDFLARE_PROVIDER_ALIASES = new Set([
   "cloudflare-workers-ai",
 ]);
 const GEMINI_PROVIDER_ALIASES = new Set(["gemini", "google", "gemini-decisions"]);
+/** OpenCode Go subscription decision models (`gemini-decision-2`, etc.) via the
+ *  OpenCode Go System One endpoint. */
+const OPENCODE_GO_PROVIDER_ALIASES = new Set([
+  "opencode-go",
+  "opencode",
+  "opencode-subs",
+  "opencode-go-decisions",
+]);
 const COMPAT_PROVIDER_ALIASES = new Set([
   "compat",
   "systemone-compat",
@@ -279,11 +291,13 @@ export function normalizeSystemOneProvider(raw: string | undefined | null): Syst
   const value = (raw ?? "").trim().toLowerCase().replace(/_/g, "-");
   if (CLOUDFLARE_PROVIDER_ALIASES.has(value)) return "cloudflare-workers-ai";
   if (GEMINI_PROVIDER_ALIASES.has(value)) return "gemini-decisions";
+  if (OPENCODE_GO_PROVIDER_ALIASES.has(value)) return "opencode-go";
   if (COMPAT_PROVIDER_ALIASES.has(value)) return "systemone-compat";
   return "cloudflare-workers-ai";
 }
 
 export function defaultSystemOneModelForProvider(provider: SystemOneProtocol): string {
+  if (provider === "opencode-go") return "gemini-decision-2";
   if (provider === "gemini-decisions") return "gemini-decision-2";
   if (provider === "systemone-compat") return "jev-1.14";
   return "clef-2";
@@ -314,6 +328,19 @@ function fallbackProfileForProvider(
   model: string,
 ): SystemOneModelProfile {
   if (provider === "gemini-decisions") {
+    return {
+      id: model,
+      provider,
+      protocol: provider,
+      upstreamModelId: model,
+      maxQuestionsPerCall: 1_000,
+      contextWindowTokens: 262_144,
+      scoreLevels: 255,
+      inputUsdPerMillion: null,
+      zeroDataRetention: false,
+    };
+  }
+  if (provider === "opencode-go") {
     return {
       id: model,
       provider,
@@ -531,15 +558,17 @@ function providerAliases(
       ? ["cloudflare-workers-ai", "cloudflare", "workers-ai", "cf"]
       : provider === "gemini-decisions"
         ? ["gemini-decisions", "google", "gemini", "google-ai-studio", "google-ai"]
-        : [
-            "systemone-compat",
-            "typesafe",
-            "openrouter",
-            "ollama",
-            "openai",
-            "openai-compatible",
-            "local",
-          ];
+        : provider === "opencode-go"
+          ? ["opencode-go"]
+          : [
+              "systemone-compat",
+              "typesafe",
+              "openrouter",
+              "ollama",
+              "openai",
+              "openai-compatible",
+              "local",
+            ];
   const selected = normalizeProviderIdentity(providerIdentity);
   if (selected === "") {
     // No provider hint: only the endpoint can name the catalog provider.
@@ -632,9 +661,13 @@ export function resolveSystemOneModelCapabilities(
   const resolvedProvider = normalizeSystemOneProvider(provider);
   const providerIdentity = normalizeProviderIdentity(provider) || resolvedProvider;
   const originalModelId = model.trim();
+  const builtInProfile = builtInSystemOneModelProfile(model);
   const normalizedModel =
-    builtInSystemOneModelProfile(model) ??
-    fallbackProfileForProvider(resolvedProvider, originalModelId);
+    builtInProfile !== null
+      ? resolvedProvider === "opencode-go"
+        ? { ...builtInProfile, provider: resolvedProvider, protocol: resolvedProvider }
+        : builtInProfile
+      : fallbackProfileForProvider(resolvedProvider, originalModelId);
   const preserveQualifiedId =
     shouldPreserveQualifiedModelId(originalModelId) && normalizedModel.id !== originalModelId;
   const builtIn: SystemOneModelProfile = preserveQualifiedId

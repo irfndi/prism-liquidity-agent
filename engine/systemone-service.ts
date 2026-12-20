@@ -81,6 +81,8 @@ export interface SystemOneConfigLike {
   readonly systemOneBaseUrl?: string | undefined;
   readonly systemOneApiKey?: string | undefined;
   readonly geminiApiKey?: string | undefined;
+  readonly opencodeApiKey?: string | undefined;
+  readonly opencodeOrgId?: string | undefined;
   readonly cloudflareAccountId?: string | undefined;
   readonly cloudflareApiToken?: string | undefined;
   readonly systemOneTimeoutMs?: number | undefined;
@@ -97,6 +99,8 @@ export interface SystemOneEnv {
   readonly CLOUDFLARE_ACCOUNT_ID?: string | undefined;
   readonly CLOUDFLARE_API_TOKEN?: string | undefined;
   readonly GEMINI_API_KEY?: string | undefined;
+  readonly OPENCODE_API_KEY?: string | undefined;
+  readonly OPENCODE_ORG_ID?: string | undefined;
   readonly SYSTEMONE_API_KEY?: string | undefined;
   readonly SYSTEMONE_PROVIDER?: string | undefined;
   readonly SYSTEMONE_MODEL?: string | undefined;
@@ -129,6 +133,7 @@ export interface ResolvedSystemOneTarget {
   readonly accountId: string;
   readonly apiToken: string;
   readonly apiKey: string;
+  readonly opencodeOrgId: string;
   readonly timeoutMs: number;
   readonly missingCredentials: ReadonlyArray<string>;
   readonly ready: boolean;
@@ -192,6 +197,7 @@ function defaultBaseUrl(
   model: string,
   rawProviderHint: string,
 ): string {
+  if (provider === "opencode-go") return "https://opencode.ai/inference/go/systemone/v1";
   if (provider === "gemini-decisions") return "https://generativelanguage.googleapis.com";
   if (provider === "systemone-compat") return compatDefaultBaseUrl(model, rawProviderHint);
   return "";
@@ -230,12 +236,16 @@ export function resolveSystemOneTarget(
     config.geminiApiKey === undefined
       ? (env.GEMINI_API_KEY ?? "").trim()
       : config.geminiApiKey.trim();
+  const opencodeApiKey = trimField(config.opencodeApiKey, env, "OPENCODE_API_KEY");
+  const opencodeOrgId = trimField(config.opencodeOrgId, env, "OPENCODE_ORG_ID");
   const apiKey =
     provider === "gemini-decisions"
       ? geminiKey || genericKey
       : provider === "cloudflare-workers-ai"
         ? apiToken
-        : genericKey;
+        : provider === "opencode-go"
+          ? opencodeApiKey || genericKey
+          : genericKey;
   const configuredBase = trimField(config.systemOneBaseUrl, env, "SYSTEMONE_BASE_URL");
   const baseUrl =
     configuredBase === "" ? defaultBaseUrl(provider, model, rawProvider) : configuredBase;
@@ -251,6 +261,8 @@ export function resolveSystemOneTarget(
     if (apiToken === "") missing.push("CLOUDFLARE_API_TOKEN");
   } else if (provider === "gemini-decisions") {
     if (apiKey === "") missing.push("GEMINI_API_KEY");
+  } else if (provider === "opencode-go") {
+    if (apiKey === "") missing.push("OPENCODE_API_KEY");
   } else {
     // Readiness keys off the RESOLVED endpoint, never the model profile: a
     // local built-in model pointed at a hosted override still needs a key.
@@ -269,6 +281,7 @@ export function resolveSystemOneTarget(
     accountId,
     apiToken,
     apiKey,
+    opencodeOrgId,
     timeoutMs,
     missingCredentials: missing,
     ready: enabled && missing.length === 0,
@@ -280,6 +293,41 @@ export interface ResolvedSystemOneCapabilities extends SystemOneResolvedCapabili
   readonly baseUrl: string;
 }
 
+function appendEndpointPath(baseUrl: string, leaf: string): string {
+  try {
+    const parsed = new URL(baseUrl);
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    const nextPath =
+      cleanPath.endsWith(`/${leaf}`) || cleanPath === ""
+        ? cleanPath === ""
+          ? `/${leaf}`
+          : cleanPath
+        : `${cleanPath}/${leaf}`;
+    return `${parsed.origin}${nextPath}${parsed.search}`;
+  } catch {
+    const base = baseUrl.replace(/\/+$/, "");
+    return base.endsWith(`/${leaf}`) ? base : `${base}/${leaf}`;
+  }
+}
+
+function buildGeminiRequestUrl(baseUrl: string): string {
+  try {
+    const parsed = new URL(baseUrl);
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    const nextPath = cleanPath.endsWith("/decisions")
+      ? cleanPath
+      : cleanPath.endsWith("/v1beta")
+        ? `${cleanPath}/decisions`
+        : `${cleanPath}/v1beta/decisions`;
+    return `${parsed.origin}${nextPath}${parsed.search}`;
+  } catch {
+    const base = baseUrl.replace(/\/+$/, "");
+    if (base.endsWith("/decisions")) return base;
+    if (base.endsWith("/v1beta")) return `${base}/decisions`;
+    return `${base}/v1beta/decisions`;
+  }
+}
+
 function buildRequestUrl(target: ResolvedSystemOneTarget, caps: SystemOneModelProfile): string {
   if (target.provider === "cloudflare-workers-ai") {
     if (target.baseUrl !== "") return target.baseUrl;
@@ -288,23 +336,8 @@ function buildRequestUrl(target: ResolvedSystemOneTarget, caps: SystemOneModelPr
       : `@cf/cloudflare/${caps.upstreamModelId}`;
     return `https://api.cloudflare.com/client/v4/accounts/${target.accountId}/ai/run/${modelId}`;
   }
-  if (target.provider === "gemini-decisions") {
-    try {
-      const parsed = new URL(target.baseUrl);
-      const cleanPath = parsed.pathname.replace(/\/+$/, "");
-      const nextPath = cleanPath.endsWith("/decisions")
-        ? cleanPath
-        : cleanPath.endsWith("/v1beta")
-          ? `${cleanPath}/decisions`
-          : `${cleanPath}/v1beta/decisions`;
-      return `${parsed.origin}${nextPath}${parsed.search}`;
-    } catch {
-      const base = target.baseUrl.replace(/\/+$/, "");
-      if (base.endsWith("/decisions")) return base;
-      if (base.endsWith("/v1beta")) return `${base}/decisions`;
-      return `${base}/v1beta/decisions`;
-    }
-  }
+  if (target.provider === "opencode-go") return appendEndpointPath(target.baseUrl, "systemone");
+  if (target.provider === "gemini-decisions") return buildGeminiRequestUrl(target.baseUrl);
   return target.baseUrl;
 }
 
@@ -368,6 +401,12 @@ function authHeadersFor(
   const headers = new Map<string, string>([["Content-Type", "application/json"]]);
   if (target.provider === "cloudflare-workers-ai") {
     headers.set("Authorization", `Bearer ${target.apiToken}`);
+  } else if (target.provider === "opencode-go") {
+    // OpenCode Go subscription System One endpoint. The CDN rejects generic
+    // non-OpenCode user agents; org id is optional subscription attribution.
+    headers.set("Authorization", `Bearer ${target.apiKey}`);
+    headers.set("User-Agent", "opencode/2.6.5");
+    if (target.opencodeOrgId !== "") headers.set("x-opencode-org-id", target.opencodeOrgId);
   } else if (target.provider === "gemini-decisions") {
     headers.set("x-goog-api-key", target.apiKey);
     headers.set("Authorization", `Bearer ${target.apiKey}`);
@@ -948,6 +987,7 @@ function fallbackTargetForPlan(caps: SystemOneResolvedCapabilities): ResolvedSys
     accountId: "",
     apiToken: "",
     apiKey: "",
+    opencodeOrgId: "",
     timeoutMs: 0,
     missingCredentials: [],
     ready: true,
