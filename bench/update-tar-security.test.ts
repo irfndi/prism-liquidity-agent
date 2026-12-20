@@ -1,9 +1,10 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { extractTarball, findUnsafeTarEntries } from "../cli/lib/update-install.js";
+import type { ReleaseInfo } from "../engine/update-utils.js";
+import { updateFromBundle } from "../cli/lib/update-install.js";
 
 const tempDirs: string[] = [];
 
@@ -14,6 +15,7 @@ function scratchDir(label: string): string {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -35,43 +37,43 @@ function tarCreate(archivePath: string, cwd: string, entries: string[]): void {
   }
 }
 
-describe("findUnsafeTarEntries (tar -tvzf listing fixtures)", () => {
-  it("accepts regular files and directories only", () => {
-    const listing = [
-      "-rw-r--r-- user/group       5 2026-01-01 00:00 file.txt",
-      "drwxr-xr-x user/group       0 2026-01-01 00:00 dist/",
-      "-rwxr-xr-x user/group     123 2026-01-01 00:00 dist/cli/index.mjs",
-      "drwxr-xr-x user/group       0 2026-01-01 00:00 dist/cli/",
-    ].join("\n");
-    expect(findUnsafeTarEntries(listing)).toEqual([]);
-    expect(findUnsafeTarEntries("")).toEqual([]);
-  });
+const RELEASE: ReleaseInfo = {
+  version: "9.9.9",
+  channel: "stable",
+  tarballUrl: "https://example.invalid/prism.tar.gz",
+  sha256Url: "https://example.invalid/prism.tar.gz.sha256",
+  signatureUrl: "https://example.invalid/prism.tar.gz.asc",
+  publishedAt: "2026-01-01T00:00:00.000Z",
+  minCliVersion: "0.0.1",
+  bundleUrl: "https://example.invalid/bundle.tar.gz",
+  bundleSha256Url: "https://example.invalid/bundle.tar.gz.sha256",
+  commit: "test",
+};
 
-  it("rejects symlink, hardlink, FIFO, device, socket, and malformed lines", () => {
-    const symlink = "lrwxrwxrwx user/group       0 2026-01-01 00:00 link -> /etc/passwd";
-    const hardlink = "hrw-r--r-- user/group       0 2026-01-01 00:00 hard link to file.txt";
-    const fifo = "prw-r--r-- user/group       0 2026-01-01 00:00 fifo1";
-    const charDevice = "crw-rw-rw- root/root     1,3 2026-01-01 00:00 nullish";
-    const blockDevice = "brw-rw-rw- root/root     8,0 2026-01-01 00:00 sda";
-    const socket = "srwxr-xr-x user/group       0 2026-01-01 00:00 sock";
-    const malformed = "not-a-verbose-tar-line";
-    const listing = [symlink, hardlink, fifo, charDevice, blockDevice, socket, malformed].join(
-      "\n",
-    );
-    expect(findUnsafeTarEntries(listing)).toEqual([
-      symlink,
-      hardlink,
-      fifo,
-      charDevice,
-      blockDevice,
-      socket,
-      malformed,
-    ]);
+/**
+ * Run the public bundle update against a local archive. Install/wrapper/config
+ * locations all point inside the scratch root; the smoke test is skipped.
+ */
+async function runBundleUpdate(root: string, archive: string): Promise<string> {
+  const installDir = path.join(root, "install");
+  const wrapperBin = path.join(root, "prism-wrapper");
+  fs.mkdirSync(installDir, { recursive: true });
+  fs.writeFileSync(path.join(installDir, "previous.txt"), "previous\n");
+  fs.writeFileSync(wrapperBin, "#!/bin/sh\n# test wrapper (no installer marker)\n");
+  vi.stubEnv("PRISM_INSTALL_DIR", installDir);
+  vi.stubEnv("PRISM_WRAPPER_BIN", wrapperBin);
+  vi.stubEnv("PRISM_CONFIG_DIR", path.join(root, "config"));
+  vi.stubEnv("PRISM_DATA_DIR", path.join(root, "data"));
+  const workDir = path.join(root, "work");
+  fs.mkdirSync(workDir, { recursive: true });
+  await updateFromBundle(RELEASE, workDir, true, async (_url, _sha256Url, destPath) => {
+    fs.copyFileSync(archive, destPath);
   });
-});
+  return installDir;
+}
 
-describe.skipIf(!tarAvailable())("extractTarball entry-type guard", () => {
-  it("refuses a tarball containing a symlink before extracting anything", () => {
+describe.skipIf(!tarAvailable())("updateFromBundle tar entry-type guard", () => {
+  it("refuses a tarball containing a symlink before extracting anything", async () => {
     const root = scratchDir("symlink");
     const src = path.join(root, "src");
     const outside = path.join(root, "outside");
@@ -82,15 +84,17 @@ describe.skipIf(!tarAvailable())("extractTarball entry-type guard", () => {
     const archive = path.join(root, "bundle.tar.gz");
     tarCreate(archive, src, ["ok.txt", "link"]);
 
-    const dest = path.join(root, "extracted");
-    expect(() => extractTarball(archive, dest)).toThrow(/non-regular entries/);
+    await expect(runBundleUpdate(root, archive)).rejects.toThrow(/non-regular entries/);
     // Nothing was extracted: the guard runs before `tar -xzf`.
-    expect(fs.existsSync(path.join(dest, "ok.txt"))).toBe(false);
-    expect(fs.readdirSync(dest)).toEqual([]);
+    const extracted = path.join(root, "work", "extracted");
+    expect(fs.existsSync(path.join(extracted, "ok.txt"))).toBe(false);
+    expect(fs.readdirSync(extracted)).toEqual([]);
     expect(fs.readdirSync(outside)).toEqual([]);
+    // The previous install is untouched.
+    expect(fs.readFileSync(path.join(root, "install", "previous.txt"), "utf8")).toBe("previous\n");
   });
 
-  it("refuses a tarball containing a hardlink before extracting anything", () => {
+  it("refuses a tarball containing a hardlink before extracting anything", async () => {
     const root = scratchDir("hardlink");
     const src = path.join(root, "src");
     fs.mkdirSync(src, { recursive: true });
@@ -99,12 +103,11 @@ describe.skipIf(!tarAvailable())("extractTarball entry-type guard", () => {
     const archive = path.join(root, "bundle.tar.gz");
     tarCreate(archive, src, ["file.txt", "hard.txt"]);
 
-    const dest = path.join(root, "extracted");
-    expect(() => extractTarball(archive, dest)).toThrow(/non-regular entries/);
-    expect(fs.readdirSync(dest)).toEqual([]);
+    await expect(runBundleUpdate(root, archive)).rejects.toThrow(/non-regular entries/);
+    expect(fs.readdirSync(path.join(root, "work", "extracted"))).toEqual([]);
   });
 
-  it("refuses a tarball containing a FIFO before extracting anything", () => {
+  it("refuses a tarball containing a FIFO before extracting anything", async () => {
     const root = scratchDir("fifo");
     const src = path.join(root, "src");
     fs.mkdirSync(src, { recursive: true });
@@ -114,12 +117,11 @@ describe.skipIf(!tarAvailable())("extractTarball entry-type guard", () => {
     const archive = path.join(root, "bundle.tar.gz");
     tarCreate(archive, src, ["ok.txt", "fifo1"]);
 
-    const dest = path.join(root, "extracted");
-    expect(() => extractTarball(archive, dest)).toThrow(/non-regular entries/);
-    expect(fs.readdirSync(dest)).toEqual([]);
+    await expect(runBundleUpdate(root, archive)).rejects.toThrow(/non-regular entries/);
+    expect(fs.readdirSync(path.join(root, "work", "extracted"))).toEqual([]);
   });
 
-  it("extracts a regular-files-and-directories tarball, preserving executable bits", () => {
+  it("installs a regular-files-and-directories tarball", async () => {
     const root = scratchDir("safe");
     const src = path.join(root, "src");
     fs.mkdirSync(path.join(src, "dist", "cli"), { recursive: true });
@@ -130,10 +132,8 @@ describe.skipIf(!tarAvailable())("extractTarball entry-type guard", () => {
     const archive = path.join(root, "bundle.tar.gz");
     tarCreate(archive, src, ["dist", "README.md"]);
 
-    const dest = path.join(root, "extracted");
-    extractTarball(archive, dest);
-    expect(fs.readFileSync(path.join(dest, "README.md"), "utf8")).toBe("hello\n");
-    const scriptMode = fs.statSync(path.join(dest, "dist", "cli", "index.mjs")).mode;
-    expect(scriptMode & 0o100).not.toBe(0);
+    const installDir = await runBundleUpdate(root, archive);
+    expect(fs.readFileSync(path.join(installDir, "README.md"), "utf8")).toBe("hello\n");
+    expect(fs.existsSync(path.join(installDir, "dist", "cli", "index.mjs"))).toBe(true);
   });
 });

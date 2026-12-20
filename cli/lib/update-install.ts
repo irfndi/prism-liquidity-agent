@@ -38,7 +38,7 @@ import { downloadAndVerify } from "./update-download.js";
  * that does not parse as a verbose entry at all — is unsafe, so the check
  * fails closed on unrecognized shapes instead of letting them through.
  */
-export function findUnsafeTarEntries(verboseListing: string): string[] {
+function findUnsafeTarEntries(verboseListing: string): string[] {
   return verboseListing
     .split("\n")
     .filter(Boolean)
@@ -48,7 +48,7 @@ export function findUnsafeTarEntries(verboseListing: string): string[] {
     });
 }
 
-export function extractTarball(tarballPath: string, destDir: string): void {
+function extractTarball(tarballPath: string, destDir: string): void {
   mkdirSync(destDir, { recursive: true });
 
   // Defense-in-depth: reject tarballs with path-traversal or absolute entries
@@ -593,6 +593,7 @@ export async function updateFromBundle(
   release: ReleaseInfo,
   workDir: string,
   skipSmokeTest: boolean,
+  downloadBundle: typeof downloadAndVerify = downloadAndVerify,
 ): Promise<void> {
   if (!release.bundleUrl) {
     throw new UpdateAbort(
@@ -606,7 +607,7 @@ export async function updateFromBundle(
 
   // Each platform bundle is signed individually (<bundle>.tar.gz.asc);
   // the manifest-level signatureUrl may name another platform's asset.
-  await downloadAndVerify(release.bundleUrl, release.bundleSha256Url, bundlePath, {
+  await downloadBundle(release.bundleUrl, release.bundleSha256Url, bundlePath, {
     signatureUrl: `${release.bundleUrl}.asc`,
   });
 
