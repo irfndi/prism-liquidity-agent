@@ -79,6 +79,40 @@ export function isSolanaLabsPublicRpcUrl(url: string): boolean {
   }
 }
 
+const KEYLESS_PUBLIC_RPC_HOSTS: ReadonlySet<string> = new Set([
+  "api.mainnet-beta.solana.com",
+  "api.mainnet.solana.com",
+  "solana-rpc.publicnode.com",
+  "solana.api.pocket.network",
+]);
+
+/** True when a single RPC URL is one of the documented keyless public endpoints. */
+export function isKeylessPublicRpcUrl(url: string): boolean {
+  if (isSolanaLabsPublicRpcUrl(url)) return true;
+  try {
+    const parsed = new URL(url.trim());
+    return (
+      parsed.protocol === "https:" && KEYLESS_PUBLIC_RPC_HOSTS.has(parsed.hostname.toLowerCase())
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Masked primary URL when every explicitly configured primary leg is a
+ * keyless public provider; null otherwise. Used to warn when HELIUS_API_KEY is
+ * present but an explicit SOLANA_RPC_URL keeps the primary RPC keyless.
+ */
+export function keylessPublicRpcOverride(rawUrl: string): string | null {
+  const legs = rawUrl
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (legs.length === 0 || !legs.every(isKeylessPublicRpcUrl)) return null;
+  return maskHeliusUrl(rawUrl.trim());
+}
+
 export function resolveConfiguredRpcFallbackInput(singular: string, plural: string): string {
   if (plural.trim() !== "" && !warnedPluralRpcFallback) {
     warnedPluralRpcFallback = true;

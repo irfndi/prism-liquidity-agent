@@ -18,6 +18,8 @@ import {
   clearConfigWarnings,
   parseConfigBoolean,
   parsePctList,
+  PUBLIC_SOLANA_RPC_URL,
+  PUBLICNODE_SOLANA_RPC_URL,
   normalizeHeliusUrl,
   resolveCapitalTier,
   CURRENT_CONFIG_VERSION,
@@ -281,6 +283,41 @@ describe("normalizeHeliusUrl preserves present api-key values", () => {
     );
     expect(url).toContain("api-key=fresh-key");
     expect(normalized).toBe(false);
+  });
+});
+
+describe("HELIUS_API_KEY shadowed by an explicit keyless public SOLANA_RPC_URL", () => {
+  it("records a masked config warning without changing RPC precedence", async () => {
+    vi.stubEnv("HELIUS_API_KEY", "helius-secret-key");
+    vi.stubEnv("SOLANA_RPC_URL", PUBLIC_SOLANA_RPC_URL);
+    const cfg = await loadConfig();
+    const warning = configWarnings.find((w) => w.name === "SOLANA_RPC_URL");
+    expect(warning).toEqual({
+      name: "SOLANA_RPC_URL",
+      raw: PUBLIC_SOLANA_RPC_URL,
+      applied: "HELIUS_API_KEY is set — unset SOLANA_RPC_URL to prefer Helius as the primary RPC",
+    });
+    expect(cfg.solanaRpcUrl).toBe(PUBLIC_SOLANA_RPC_URL);
+    expect(JSON.stringify(warning)).not.toContain("helius-secret-key");
+  });
+
+  it("warns for a comma-separated keyless public primary list too", async () => {
+    vi.stubEnv("HELIUS_API_KEY", "helius-secret-key");
+    vi.stubEnv("SOLANA_RPC_URL", `${PUBLIC_SOLANA_RPC_URL},${PUBLICNODE_SOLANA_RPC_URL}`);
+    await loadConfig();
+    expect(configWarnings.some((w) => w.name === "SOLANA_RPC_URL")).toBe(true);
+  });
+
+  it("stays silent for custom primaries and an unset SOLANA_RPC_URL", async () => {
+    vi.stubEnv("HELIUS_API_KEY", "helius-secret-key");
+    vi.stubEnv("SOLANA_RPC_URL", "https://rpc.example.com");
+    await loadConfig();
+    expect(configWarnings.some((w) => w.name === "SOLANA_RPC_URL")).toBe(false);
+
+    clearConfigWarnings();
+    vi.stubEnv("SOLANA_RPC_URL", "");
+    await loadConfig();
+    expect(configWarnings.some((w) => w.name === "SOLANA_RPC_URL")).toBe(false);
   });
 });
 

@@ -3,6 +3,7 @@ import type { RebalanceDirection } from "../../rebalance-policy.js";
 import {
   AUTONOMOUS_TOKEN_CONFIG_DEFAULTS,
   CAPITAL_TIER_VALUES,
+  keylessPublicRpcOverride,
   normalizeHeliusUrlList,
   resolveConfiguredRpcFallbackInput,
   resolvePrimaryRpcUrl,
@@ -10,6 +11,7 @@ import {
   resolveTxHistoryRpcFallbackUrl,
   resolveTxHistoryRpcUrl,
 } from "../parse.js";
+import { recordConfigWarning } from "../warnings.js";
 import type { ConfigLoadHelpers } from "../load-helpers.js";
 
 export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) {
@@ -53,6 +55,21 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
       resolvePrimaryRpcUrl(solanaRpcUrlRaw, isTest, heliusApiKey),
       heliusApiKey,
     );
+    // An explicit keyless public SOLANA_RPC_URL shadows HELIUS_API_KEY in
+    // resolvePrimaryRpcUrl. Warn instead of silently running live traffic on
+    // the shared public rate limit; do not change precedence (operators may
+    // deliberately choose a public/private endpoint over their Helius key).
+    const heliusKeyConfigured = isTest
+      ? (process.env.HELIUS_API_KEY ?? "").trim().length > 0
+      : heliusApiKey.trim().length > 0;
+    const keylessPrimary = heliusKeyConfigured ? keylessPublicRpcOverride(solanaRpcUrl) : null;
+    if (keylessPrimary !== null) {
+      recordConfigWarning(
+        "SOLANA_RPC_URL",
+        keylessPrimary,
+        "HELIUS_API_KEY is set — unset SOLANA_RPC_URL to prefer Helius as the primary RPC",
+      );
+    }
     const solanaSendTxRpcUrlRaw = yield* Config.String("SOLANA_SEND_TX_RPC_URL").pipe(
       Effect.orElseSucceed(() => ""),
     );

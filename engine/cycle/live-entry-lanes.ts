@@ -1319,7 +1319,8 @@ export function runEnterSlotPhase(
                   txCostUsd: rt.config.harvestTxCostUsdEst,
                   timeInRangePct: expectedTimeInRangePct,
                 });
-                if (expected == null || expected > rt.expectedProfitMinNetUsd()) {
+                const minNetUsd = rt.expectedProfitMinNetUsd();
+                if (expected == null || expected > minNetUsd) {
                   return false;
                 }
                 yield* rt.audit
@@ -1329,11 +1330,11 @@ export function runEnterSlotPhase(
                     poolAddress: frame.poolAddress,
                     action: "ENTER",
                     confidence: 0,
-                    reasoning: `[expected-profit] expected net $${expected.toFixed(2)} over ${(holdingDays * 24).toFixed(1)}h holding period (stable fees $${dailyFeesUsd.toFixed(2)}/day, size $${positionSizeUsd.toFixed(0)}) — fees do not cover entry/exit costs`,
+                    reasoning: `[expected-profit] expected net $${expected.toFixed(2)} <= min $${minNetUsd.toFixed(2)} over ${(holdingDays * 24).toFixed(1)}h holding period (stable fees $${dailyFeesUsd.toFixed(2)}/day, size $${positionSizeUsd.toFixed(0)}) — fees do not cover entry/exit costs`,
                     metrics: frame.metrics,
                     riskResult: {
                       approved: false,
-                      reason: `[expected-profit] net $${expected.toFixed(2)} <= $0 over holding period`,
+                      reason: `[expected-profit] net $${expected.toFixed(2)} <= min $${minNetUsd.toFixed(2)} over holding period`,
                     },
                     executed: false,
                     paperTrading: rt.config.paperTrading,
