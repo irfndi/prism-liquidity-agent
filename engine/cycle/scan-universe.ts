@@ -36,7 +36,7 @@ import {
   raydiumPaperConfigFrom,
   summarizeRaydiumPaperBook,
 } from "../raydium-paper-service.js";
-import { routeProbeAmountAtomic } from "../route-probe.js";
+import { isDefinitiveUnroutableQuoteError, routeProbeAmountAtomic } from "../route-probe.js";
 import { getCachedRugCheckReport } from "../rugcheck-service.js";
 import { buildActiveScanSet } from "../scan-set.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
@@ -65,7 +65,7 @@ import {
   resolveMarketActiveCount,
   resolveUniversePageRequestCount,
 } from "./program-policy.js";
-import { Effect } from "effect";
+import { Cause, Effect, Option } from "effect";
 import type { GeckoOhlcvSignals } from "../gecko-ohlcv-service.js";
 import type { LaunchPoolRank } from "../launch-gate.js";
 import type { MarketPoolRank } from "../market-gate.js";
@@ -77,6 +77,8 @@ import type { LiveProgramRuntime } from "./live-program-types.js";
 
 /** Fresh Jupiter route-probe budget per autonomous-candidate refresh. */
 const MAX_FRESH_ROUTE_PROBES_PER_CYCLE = 2;
+/** Bound the per-mint probe-freshness map to active/recent candidate mints. */
+const MAX_TRACKED_ROUTE_PROBE_MINTS = 5000;
 
 type RouteProbeQuoteSwap = NonNullable<LiveProgramRuntime["adapter"]["quoteSwap"]>;
 
@@ -106,31 +108,37 @@ function readCachedRouteProbeDirections(
 
 function selectFreshRouteProbeMints(
   rt: LiveProgramRuntime,
-  nonSolMints: ReadonlyArray<string>,
   eligibleForProbe: ReadonlySet<string>,
 ): ReadonlyArray<string> {
-  if (eligibleForProbe.size === 0 || nonSolMints.length === 0) {
-    rt.routeProbeCursor = 0;
-    return [];
+  if (eligibleForProbe.size === 0) return [];
+  // Fairness keyed by mint identity, not candidate position: reordering the
+  // candidate list (or an early return on missing decimals) can never starve
+  // a mint. Never-probed mints (-1) come first, ties break on mint address.
+  const candidates = [...eligibleForProbe]
+    .map((mint) => ({
+      mint,
+      lastSelected: rt.routeProbeLastSelectedSequence.get(mint) ?? -1,
+    }))
+    .sort((a, b) => a.lastSelected - b.lastSelected || a.mint.localeCompare(b.mint));
+  const selectedMints = candidates
+    .slice(0, MAX_FRESH_ROUTE_PROBES_PER_CYCLE)
+    .map((candidate) => candidate.mint);
+  for (const mint of selectedMints) {
+    rt.routeProbeSelectionSequence += 1;
+    setBoundedMap(
+      rt.routeProbeLastSelectedSequence,
+      mint,
+      rt.routeProbeSelectionSequence,
+      MAX_TRACKED_ROUTE_PROBE_MINTS,
+    );
   }
-  const start =
-    ((rt.routeProbeCursor % nonSolMints.length) + nonSolMints.length) % nonSolMints.length;
-  const selectedMints: string[] = [];
-  let lastSelectedPos = -1;
-  for (
-    let offset = 0;
-    offset < nonSolMints.length && selectedMints.length < MAX_FRESH_ROUTE_PROBES_PER_CYCLE;
-    offset++
-  ) {
-    const position = (start + offset) % nonSolMints.length;
-    const mint = nonSolMints[position];
-    if (mint !== undefined && eligibleForProbe.has(mint)) {
-      selectedMints.push(mint);
-      lastSelectedPos = position;
-    }
-  }
-  rt.routeProbeCursor = lastSelectedPos >= 0 ? (lastSelectedPos + 1) % nonSolMints.length : 0;
   return selectedMints;
+}
+
+interface RouteDirectionProbeOutcome {
+  readonly available: boolean;
+  /** True only when this verdict is safe to cache (always for success; only definitive unroutable for failure). */
+  readonly cacheable: boolean;
 }
 
 function probeRouteDirection(
@@ -139,16 +147,27 @@ function probeRouteDirection(
   mint: string,
   cachedValue: boolean | null,
   quote: Effect.Effect<unknown, Error>,
-): Effect.Effect<boolean, never> {
-  if (cachedValue !== null) return Effect.succeed(cachedValue);
+): Effect.Effect<RouteDirectionProbeOutcome, never> {
+  if (cachedValue !== null) return Effect.succeed({ available: cachedValue, cacheable: false });
   // catchCause, not catch: a defect (e.g. a sync throw from a malformed mint
   // in the quote path) must degrade to "route unavailable" for this probe,
-  // never fail the whole refresh.
+  // never fail the whole refresh. Transient failures (429/5xx/network/timeout)
+  // return unavailable for THIS cycle without writing a negative cache entry,
+  // so a healthy mint recovers on the very next cycle; only definitive
+  // unroutable verdicts are negatively cached.
   return quote.pipe(
-    Effect.as(true),
-    Effect.catchCause(() => Effect.succeed(false)),
-    Effect.tap((available) =>
-      Effect.sync(() => rt.writeRouteProbeCache(`${direction}:${mint}`, available)),
+    Effect.as<RouteDirectionProbeOutcome>({ available: true, cacheable: true }),
+    Effect.catchCause((cause) => {
+      const error = Option.getOrNull(Cause.findErrorOption(cause));
+      return Effect.succeed<RouteDirectionProbeOutcome>({
+        available: false,
+        cacheable: error !== null && isDefinitiveUnroutableQuoteError(error),
+      });
+    }),
+    Effect.tap((outcome) =>
+      Effect.sync(() => {
+        if (outcome.cacheable) rt.writeRouteProbeCache(`${direction}:${mint}`, outcome.available);
+      }),
     ),
   );
 }
@@ -198,7 +217,7 @@ function probeFreshMintRoutes(
       ),
     ],
     { concurrency: 4 },
-  ).pipe(Effect.map(([solToToken, tokenToSol]) => solToToken && tokenToSol));
+  ).pipe(Effect.map(([solToToken, tokenToSol]) => solToToken.available && tokenToSol.available));
 }
 
 function refreshCandidateRouteAvailability(args: {
@@ -228,7 +247,7 @@ function refreshCandidateRouteAvailability(args: {
     const eligibleForProbe = new Set(
       pendingMints.filter((mint) => (tokenPrices.get(mint) ?? 0) > 0),
     );
-    const selectedMints = selectFreshRouteProbeMints(rt, nonSolMints, eligibleForProbe);
+    const selectedMints = selectFreshRouteProbeMints(rt, eligibleForProbe);
     const deferredByCap = eligibleForProbe.size - selectedMints.length;
     if (deferredByCap > 0) {
       logger.info("Route probes deferred to next cycle", {

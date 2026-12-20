@@ -173,6 +173,10 @@ export class SwapQuoteError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SwapQuoteError", {
   message: Schema.String,
+  /** HTTP status of the failed Jupiter quote response (absent on transport failures). */
+  status: Schema.optionalKey(Schema.Number),
+  /** Provider error code/detail extracted from a failed Jupiter quote body. */
+  errorCode: Schema.optionalKey(Schema.String),
   cause: Schema.optionalKey(Schema.Unknown),
 }) {}
 

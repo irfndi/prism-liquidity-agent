@@ -377,9 +377,9 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   };
   rt.writeRouteProbeCache = (key: string, available: boolean): void => {
     // Positive routes cache for the full scan TTL; negative results cache for
-    // the shorter bounded negative TTL so an unroutable/dead mint is not
-    // re-quoted every scan cycle while a transient provider failure still
-    // expires promptly.
+    // the shorter bounded negative TTL. Callers only write definitive verdicts
+    // here — transient quote failures skip the cache so healthy mints recover
+    // on the very next cycle.
     const ttlMs = available ? rt.routeProbeCacheTtlMs : rt.routeProbeNegativeTtlMs;
     setBoundedMap(rt.routeProbeResults, key, { available, expiresAt: Date.now() + ttlMs }, 5000);
   };
@@ -754,14 +754,17 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // token→SOL) with FIXED probe amounts — identical requests that used to
     // repeat every cycle, up to ~80 quote calls per cycle (the dominant Jupiter
     // traffic term and the live scan-cycle starvation source). Successful
-    // probes cache for one scan interval (min 10 min); negative results cache
-    // for a shorter bounded negative TTL so unroutable/dead mints are not
-    // re-quoted every cycle. A per-cycle fresh-probe cap bounds worst-case
-    // cold-cache delay and a cursor rotates deferred mints fairly.
+    // probes cache for one scan interval (min 10 min); definitive negative
+    // results cache for a shorter bounded negative TTL so unroutable/dead mints
+    // are not re-quoted every cycle, while transient failures are not cached.
+    // A per-cycle fresh-probe cap bounds worst-case cold-cache delay and a
+    // per-mint freshness map rotates deferred mints fairly regardless of
+    // candidate ordering.
     rt.routeProbeResults = new Map<string, { available: boolean; expiresAt: number }>();
     rt.routeProbeCacheTtlMs = Math.max(rt.config.scanIntervalMs, 10 * 60_000);
     rt.routeProbeNegativeTtlMs = routeProbeNegativeTtlMs(rt.config.scanIntervalMs);
-    rt.routeProbeCursor = 0;
+    rt.routeProbeLastSelectedSequence = new Map<string, number>();
+    rt.routeProbeSelectionSequence = 0;
     // F6: paper-trading day counter — persisted in metadata table so it
     // survives restarts. Increments when the day boundary rolls over.
     rt.PAPER_DAYS_KEY = "paperTradingDaysAccumulated";

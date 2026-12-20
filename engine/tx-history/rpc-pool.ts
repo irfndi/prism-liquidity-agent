@@ -90,10 +90,46 @@ const JsonRpcErrorEnvelopeSchema = Schema.Struct({
   ),
 });
 
-/** Numeric JSON-RPC error code in a response body, or null when none parses. */
-function jsonRpcErrorCode<T>(body: T): number | null {
+const HttpErrorBodySchema = Schema.Struct({
+  message: Schema.optional(Schema.String),
+  error: Schema.optional(Schema.NullOr(Schema.Struct({ message: Schema.optional(Schema.String) }))),
+});
+
+interface JsonRpcErrorInfo {
+  readonly code: number;
+  readonly message: string | null;
+}
+
+/** JSON-RPC error code + message in a response body, or null when none parses. */
+function jsonRpcErrorInfo<T>(body: T): JsonRpcErrorInfo | null {
   try {
-    return Schema.decodeUnknownSync(JsonRpcErrorEnvelopeSchema)(body).error?.code ?? null;
+    const decoded = Schema.decodeUnknownSync(JsonRpcErrorEnvelopeSchema)(body);
+    if (decoded.error === null) return null;
+    return { code: decoded.error.code, message: decoded.error.message ?? null };
+  } catch {
+    return null;
+  }
+}
+
+function extractHttpErrorDetail(text: string): string | null {
+  const trimmed = text.trim();
+  if (trimmed === "") return null;
+  try {
+    const decoded = Schema.decodeUnknownSync(HttpErrorBodySchema)(JSON.parse(trimmed));
+    const nested = decoded.error?.message?.trim() ?? "";
+    if (nested !== "") return nested.slice(0, 300);
+    const top = decoded.message?.trim() ?? "";
+    return top === "" ? null : top.slice(0, 300);
+  } catch {
+    // Plain-text error body.
+    return trimmed.slice(0, 300);
+  }
+}
+
+/** Best-effort error detail from a non-OK HTTP response body (never throws). */
+async function readHttpErrorDetail(response: Response): Promise<string | null> {
+  try {
+    return extractHttpErrorDetail(await response.text());
   } catch {
     return null;
   }
@@ -622,6 +658,7 @@ async function readJsonBody(response: Response, method: string): Promise<JsonVal
  */
 async function handleJsonRpcErrorCode(args: {
   readonly code: number;
+  readonly rpcMessage?: string | null;
   readonly endpoint: RpcEndpointState;
   readonly attempt: number;
   readonly maxAttempts: number;
@@ -632,7 +669,11 @@ async function handleJsonRpcErrorCode(args: {
   readonly round: number;
   readonly excluded?: ReadonlySet<number>;
 }): Promise<number> {
-  const message = `tx-history RPC ${args.method} failed with JSON-RPC error ${args.code}`;
+  const detail =
+    args.rpcMessage !== null && args.rpcMessage !== undefined && args.rpcMessage.trim() !== ""
+      ? `: ${args.rpcMessage.trim().slice(0, 300)}`
+      : "";
+  const message = `tx-history RPC ${args.method} failed with JSON-RPC error ${args.code}${detail}`;
   if (!isTransientJsonRpcErrorCode(args.code) || args.attempt >= args.maxAttempts)
     throw new Error(message);
   return parkFailedEndpoint({
@@ -788,8 +829,17 @@ async function postJsonRpcLocked(
       continue;
     }
     if (!response.ok) {
-      if (!isRetryableRpcStatus(response.status) || attempt >= maxAttempts)
-        throw new Error(`tx-history RPC ${method} failed with HTTP ${response.status}`);
+      const detail =
+        !isRetryableRpcStatus(response.status) || attempt >= maxAttempts
+          ? await readHttpErrorDetail(response)
+          : null;
+      if (!isRetryableRpcStatus(response.status) || attempt >= maxAttempts) {
+        throw new Error(
+          `tx-history RPC ${method} failed with HTTP ${response.status}${
+            detail === null ? "" : `: ${detail}`
+          }`,
+        );
+      }
       const authOrQuota = isAuthQuotaHttpStatus(response.status);
       virtualNowMs = await parkFailedEndpoint({
         pool,
@@ -808,14 +858,14 @@ async function postJsonRpcLocked(
       continue;
     }
     const parsed = await readJsonBody(response, method);
-    const errorCode = jsonRpcErrorCode(parsed);
-    if (errorCode !== null) {
-      if (isEndpointCapabilityJsonRpcCode(errorCode)) {
+    const rpcError = jsonRpcErrorInfo(parsed);
+    if (rpcError !== null) {
+      if (isEndpointCapabilityJsonRpcCode(rpcError.code)) {
         // Rotate immediately: no parking, no cooldown sleep. Another method
         // served by this endpoint stays usable in the next logical call.
         rejectCapabilityEndpoint({
           method,
-          code: errorCode,
+          code: rpcError.code,
           endpoint,
           pool,
           rejected: capabilityRejected,
@@ -824,7 +874,8 @@ async function postJsonRpcLocked(
         continue;
       }
       virtualNowMs = await handleJsonRpcErrorCode({
-        code: errorCode,
+        code: rpcError.code,
+        rpcMessage: rpcError.message,
         endpoint,
         attempt,
         maxAttempts,

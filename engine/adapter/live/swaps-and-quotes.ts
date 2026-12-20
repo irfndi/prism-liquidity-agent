@@ -311,6 +311,32 @@ export function createSwaps(
     return headers;
   }
 
+  /**
+   * Extract the provider error code/detail from a failed Jupiter quote body
+   * (e.g. HTTP 400 `COULD_NOT_FIND_ANY_ROUTE` / `TOKEN_NOT_TRADABLE`) while
+   * keeping the quote failure message status-only for stable diagnostics.
+   */
+  async function readJupiterQuoteErrorDetail(response: Response): Promise<string | null> {
+    try {
+      const text = (await response.text()).trim();
+      if (text === "") return null;
+      try {
+        const parsed: unknown = JSON.parse(text);
+        if (isObject(parsed)) {
+          for (const key of ["errorCode", "error", "message", "code"] as const) {
+            const value = parsed[key];
+            if (isStringValue(value) && value.trim() !== "") return value.slice(0, 200);
+          }
+        }
+      } catch {
+        // Plain-text error body: carry it as the detail.
+      }
+      return text.slice(0, 200);
+    } catch {
+      return null;
+    }
+  }
+
   function quoteSwap(request: SwapRequest): Effect.Effect<SwapQuote, Error> {
     return Effect.gen(function* () {
       if (request.amountAtomic <= 0n) {
@@ -362,9 +388,19 @@ export function createSwaps(
           }),
       });
       if (!response.ok) {
-        return yield* Effect.fail(
-          new SwapQuoteError({ message: `Jupiter quote failed: ${response.status}` }),
-        );
+        const errorCode = yield* Effect.promise(() => readJupiterQuoteErrorDetail(response));
+        const failure =
+          errorCode === null
+            ? new SwapQuoteError({
+                message: `Jupiter quote failed: ${response.status}`,
+                status: response.status,
+              })
+            : new SwapQuoteError({
+                message: `Jupiter quote failed: ${response.status}`,
+                status: response.status,
+                errorCode,
+              });
+        return yield* Effect.fail(failure);
       }
       const payload = yield* Effect.tryPromise(() =>
         // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
