@@ -706,10 +706,17 @@ async function insertOneClosed(
   sideEffects: InsertSideEffects,
 ): Promise<InsertOutcome> {
   if (!isPoolAllowed(deps, closed.poolAddress)) return "policy";
+  const attemptsKey = `${UNRESOLVED_ATTEMPTS_PREFIX}${closed.positionPubKey}`;
   const existing = await deps.db.getPosition(closed.positionPubKey);
-  if (existing !== null) return "known";
+  if (existing !== null) {
+    sideEffects.attemptsToClear.add(attemptsKey);
+    return "known";
+  }
   const tombstone = await deps.db.getMetadata(`reaped_empty:${closed.positionPubKey}`);
-  if (isTombstoned(tombstone)) return "tombstone";
+  if (isTombstoned(tombstone)) {
+    sideEffects.attemptsToClear.add(attemptsKey);
+    return "tombstone";
+  }
   let pool: TxHistoryPoolInfo | null;
   try {
     pool = await deps.chain.resolvePool(closed.poolAddress);
@@ -724,7 +731,6 @@ async function insertOneClosed(
     );
     return "transientUnresolved";
   }
-  const attemptsKey = `${UNRESOLVED_ATTEMPTS_PREFIX}${closed.positionPubKey}`;
   if (pool === null) {
     const rawAttempts = await deps.db.getMetadata(attemptsKey);
     const previousAttempts = Number(rawAttempts ?? "0");
@@ -801,23 +807,23 @@ async function insertClosedPositions(
       });
     }
   }
-  // Persist unresolved-pool retry state only when the sweep had no failed or
-  // transient insert: an unrelated sweep failure must never burn retry budget
-  // or drop a close that a later clean sweep would recover.
-  if (counters.failed === 0 && counters.transientUnresolved === 0) {
-    try {
+  // Persist unresolved-pool retry increments only when the sweep had no
+  // failed or transient insert: an unrelated sweep failure must never burn
+  // retry budget. Clearing a resolved/known position's counter is always safe.
+  try {
+    if (counters.failed === 0 && counters.transientUnresolved === 0) {
       for (const [key, value] of sideEffects.attemptsToSet) {
         await deps.db.setMetadata(key, value);
       }
-      for (const key of sideEffects.attemptsToClear) {
-        await clearMetadataKey(deps.db, key);
-      }
-    } catch (err) {
-      counters.failed += 1;
-      logger.warn("tx-history unresolved-pool metadata update failed — watermark retained", {
-        error: String(err),
-      });
     }
+    for (const key of sideEffects.attemptsToClear) {
+      await clearMetadataKey(deps.db, key);
+    }
+  } catch (err) {
+    counters.failed += 1;
+    logger.warn("tx-history unresolved-pool metadata update failed — watermark retained", {
+      error: String(err),
+    });
   }
   return counters;
 }
