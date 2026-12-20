@@ -39,6 +39,56 @@ if [ ! -x "$EVERYSTATE" ]; then
   exit 1
 fi
 
+# Per-config wall-clock bound (seconds; override with TLA_PER_CONFIG_TIMEOUT_S
+# for a slow box or a state-heavy config). A config that exceeds it fails by
+# name instead of hanging the whole gate forever.
+TLA_PER_CONFIG_TIMEOUT_S="${TLA_PER_CONFIG_TIMEOUT_S:-120}"
+case "$TLA_PER_CONFIG_TIMEOUT_S" in
+  ''|*[!0-9]*)
+    echo "FAIL: TLA_PER_CONFIG_TIMEOUT_S must be a positive integer (got: $TLA_PER_CONFIG_TIMEOUT_S)"
+    exit 1
+    ;;
+esac
+if command -v timeout >/dev/null 2>&1; then
+  TIMEOUT_CMD=(timeout "$TLA_PER_CONFIG_TIMEOUT_S")
+else
+  TIMEOUT_CMD=()
+fi
+
+# Registry preflight (fail fast, before any config runs): every .cfg on disk
+# must be registered exactly once in this script, and every .tla spec must
+# have at least one must-pass and one must-fail registration — a spec with
+# only passes proves nothing, and a spec with only fails never proves the
+# fixed model holds. The end-of-run check below re-verifies EXECUTED_CFGS.
+SCRIPT_PATH="$ROOT/scripts/tla-verify.sh"
+ACTUAL_PRE="$(cd "$TLA_DIR" && ls -1 *.cfg | LC_ALL=C sort)"
+REGISTERED_PRE="$(sed -nE 's/^run_must_(pass|fail)[[:space:]]+[^[:space:]]+[[:space:]]+([A-Za-z0-9_]+\.cfg).*/\2/p' "$SCRIPT_PATH" | LC_ALL=C sort)"
+if [ "$ACTUAL_PRE" != "$REGISTERED_PRE" ]; then
+  echo "FAIL: native/tla/ configs and scripts/tla-verify.sh registrations differ (preflight)"
+  echo "--- on disk ---"
+  printf '%s\n' "$ACTUAL_PRE"
+  echo "--- registered ---"
+  printf '%s\n' "$REGISTERED_PRE"
+  exit 1
+fi
+REGISTERED_COUNT="$(printf '%s\n' "$REGISTERED_PRE" | grep -c . || true)"
+UNIQUE_COUNT="$(printf '%s\n' "$REGISTERED_PRE" | LC_ALL=C sort -u | grep -c . || true)"
+if [ "$REGISTERED_COUNT" != "$UNIQUE_COUNT" ]; then
+  echo "FAIL: duplicate config registrations in scripts/tla-verify.sh"
+  printf '%s\n' "$REGISTERED_PRE" | LC_ALL=C sort | uniq -d
+  exit 1
+fi
+for spec_path in "$TLA_DIR"/*.tla; do
+  spec_name="$(basename "$spec_path")"
+  pass_n="$(grep -c "^run_must_pass $spec_name " "$SCRIPT_PATH" || true)"
+  fail_n="$(grep -c "^run_must_fail $spec_name " "$SCRIPT_PATH" || true)"
+  if [ "$pass_n" -lt 1 ] || [ "$fail_n" -lt 1 ]; then
+    echo "FAIL: $spec_name needs >=1 must-pass and >=1 must-fail registration (pass=$pass_n fail=$fail_n)"
+    exit 1
+  fi
+done
+echo "== TLA+ registry preflight ok: $REGISTERED_COUNT configs, every spec has pass+fail =="
+
 # Predictable shared /tmp paths let another local user plant a symlink that a
 # more-privileged verifier would follow and truncate.
 WORK="$(mktemp -d)"
@@ -49,7 +99,16 @@ run_must_pass() {
   EXECUTED_CFGS+=("$cfg")
   local log="$WORK/${cfg%.cfg}-pass.log"
   echo "== TLA+ $label (must pass) =="
-  if ! (cd "$TLA_DIR" && "$EVERYSTATE" -config "$cfg" "$spec" > "$log" 2>&1); then
+  set +e
+  (cd "$TLA_DIR" && "${TIMEOUT_CMD[@]}" "$EVERYSTATE" -config "$cfg" "$spec" > "$log" 2>&1)
+  local rc=$?
+  set -e
+  if [ "$rc" -eq 124 ]; then
+    echo "FAIL: $label timed out after ${TLA_PER_CONFIG_TIMEOUT_S}s (per-config timeout TLA_PER_CONFIG_TIMEOUT_S)"
+    tail -n 30 "$log"
+    exit 1
+  fi
+  if [ "$rc" -ne 0 ]; then
     echo "FAIL: $label violated an invariant or liveness property"
     tail -n 30 "$log"
     exit 1
@@ -63,11 +122,16 @@ run_must_fail() {
   local log="$WORK/${cfg%.cfg}-fail.log"
   echo "== TLA+ $label (must fail) =="
   set +e
-  (cd "$TLA_DIR" && "$EVERYSTATE" -config "$cfg" "$spec" > "$log" 2>&1)
+  (cd "$TLA_DIR" && "${TIMEOUT_CMD[@]}" "$EVERYSTATE" -config "$cfg" "$spec" > "$log" 2>&1)
   local rc=$?
   set -e
   if [ "$rc" -eq 0 ]; then
     echo "FAIL: $label passed — the model cannot detect the regression it was written for"
+    exit 1
+  fi
+  if [ "$rc" -eq 124 ]; then
+    echo "FAIL: $label timed out after ${TLA_PER_CONFIG_TIMEOUT_S}s (per-config timeout TLA_PER_CONFIG_TIMEOUT_S)"
+    tail -n 30 "$log"
     exit 1
   fi
   if [ "$rc" -ne 12 ]; then
@@ -75,13 +139,17 @@ run_must_fail() {
     tail -n 30 "$log"
     exit 1
   fi
-  # Exactly one invariant-violation line, and it must name the expected
-  # invariant: a buggy config that also trips a different invariant would
-  # make the negative control prove the wrong thing.
+  # everystate halts at the FIRST violated invariant (exit 12), so the log
+  # holds exactly one violation line: the first-found one. It must name the
+  # expected invariant. Defects are constructed to violate only their target
+  # invariant; if another invariant were found first, this check fails and
+  # the control is proving the wrong thing. (This does not prove the buggy
+  # model violates no other invariant in unexplored states — everystate
+  # stopped at the first counterexample.)
   local violations
   violations="$(grep -cE 'Invariant [A-Za-z0-9_]+ is violated' "$log" || true)"
   if [ "$violations" -ne 1 ]; then
-    echo "FAIL: $label violated $violations invariants (expected exactly 1: $invariant)"
+    echo "FAIL: $label reported $violations violation lines (expected exactly 1 first-found: $invariant)"
     grep -E 'Invariant [A-Za-z0-9_]+ is violated' "$log" || true
     exit 1
   fi
@@ -90,7 +158,7 @@ run_must_fail() {
     tail -n 30 "$log"
     exit 1
   fi
-  echo "ok: $label violates exactly $invariant"
+  echo "ok: $label first-violates $invariant"
 }
 
 run_must_pass Ledger.tla LedgerFixed.cfg "LedgerFixed (accounting identities + rolling halt/override)"
@@ -121,8 +189,14 @@ run_must_pass TaExhaustion.tla TaExhaustionToxic.cfg "TA-exhaustion profit-only 
 run_must_fail TaExhaustion.tla TaExhaustionBuggy.cfg "buggy TA-exhaustion" NoLossTaClose
 run_must_fail TaExhaustion.tla TaExhaustionHoldBuggy.cfg "buggy TA-exhaustion hold floor" NoImmatureTaClose
 
-run_must_pass Resilience.tla ResilienceFixed.cfg "ResilienceFixed (retry budget and circuit breaker)"
-run_must_fail Resilience.tla ResilienceBuggy.cfg "buggy resilience" LocalErrorDoesNotStrike
+run_must_pass Resilience.tla ResilienceFixed.cfg "ResilienceFixed (retry budget, circuit breaker, parked-leg rotation/rejection)"
+run_must_fail Resilience.tla ResilienceBuggy.cfg "buggy resilience local strike" LocalErrorDoesNotStrike
+run_must_fail Resilience.tla ResilienceCapabilityBuggy.cfg "buggy resilience capability strike" CapabilityNeverStrikes
+run_must_fail Resilience.tla ResilienceAuthQuotaBuggy.cfg "buggy resilience auth-quota strike" AuthQuotaNeverStrikes
+run_must_fail Resilience.tla ResilienceParkedCallBuggy.cfg "buggy resilience parked-leg call" ParkedLegNeverCalled
+run_must_fail Resilience.tla ResilienceAllParkedBuggy.cfg "buggy resilience all-parked call" AllParkedRejectsWithoutCall
+run_must_fail Resilience.tla ResilienceTimeoutBuggy.cfg "buggy resilience timeout not retried" TimeoutRetriedWithinBudget
+run_must_fail Resilience.tla ResilienceAuthNoParkBuggy.cfg "buggy resilience auth-quota no park" AuthQuotaTerminalParksLeg
 
 run_must_pass TxHistory.tla TxHistoryFixed.cfg "TxHistoryFixed (backfill watermark safety, idempotent replay)"
 run_must_fail TxHistory.tla TxHistoryBuggy.cfg "buggy tx-history watermark" WatermarkNeverPastFailure
@@ -230,9 +304,10 @@ run_must_fail RwaMarketHours.tla RwaMarketHoursIgnoreEnterBuggy.cfg "buggy rwa g
 run_must_fail RwaMarketHours.tla RwaMarketHoursExitWithoutOpenBuggy.cfg "buggy rwa guard exits without an open position" ExitRequiresOpenPosition
 run_must_fail RwaMarketHours.tla RwaMarketHoursBlockWhenOpenBuggy.cfg "buggy rwa guard blocks open-session ENTER" OpenSessionNeverBlocks
 
-# Registry completeness: every .cfg under native/tla/ must be registered and
-# executed above. An unregistered config would silently drop a model or a
-# negative control from the gate.
+# Registry completeness (executed set): every .cfg under native/tla/ must
+# have been registered and executed above. The preflight at the top already
+# checks the registrations statically; this re-checks what actually ran. An
+# unregistered config would silently drop a model or a negative control.
 ACTUAL_CFGS="$(cd "$TLA_DIR" && ls -1 *.cfg | LC_ALL=C sort)"
 REGISTERED_CFGS="$(printf '%s\n' "${EXECUTED_CFGS[@]}" | LC_ALL=C sort)"
 if [ "$ACTUAL_CFGS" != "$REGISTERED_CFGS" ]; then
