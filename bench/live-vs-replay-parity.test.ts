@@ -21,7 +21,9 @@ import { evaluateReplayPool, type ReplayEvaluationInput } from "../engine/cycle/
 import { AuditService, DbService } from "../engine/services.js";
 import type { AppConfig } from "../engine/config-service.js";
 import type { PositionRecord } from "../engine/db-service.js";
-import type { PoolMetrics } from "../engine/types.js";
+import type { PoolMetrics, PoolState } from "../engine/types.js";
+import { DLMMStrategy } from "../engine/strategy-service.js";
+import { enrichPoolWithDatapi } from "../engine/meteora-datapi-service.js";
 import {
   asOwner,
   makeAdapter,
@@ -60,20 +62,44 @@ interface LiveOutcome {
   readonly open: ReadonlyArray<PositionRecord>;
 }
 
-async function runLiveCycle(opts: {
-  readonly config?: Partial<AppConfig>;
-  readonly poolOverrides?: Partial<ReturnType<typeof makePool>>;
-  readonly datapiOverrides?: Parameters<typeof makeDatapiStats>[0];
-  readonly position?: Partial<PositionRecord> | null;
-  readonly adapterOverrides?: Parameters<typeof makeAdapter>[1];
-}): Promise<LiveOutcome> {
-  const pool = makePool({
+/** The single scenario pool both the live cycle and replay metrics derive from. */
+function scenarioPool(overrides: Partial<PoolState> = {}): PoolState {
+  return makePool({
     address: POOL,
     tvlUsd: 200_000,
     volume24hUsd: 40_000,
     fees24hUsd: 400,
-    ...opts.poolOverrides,
+    ...overrides,
   });
+}
+
+/**
+ * Replay metrics scored through the production enrichment + strategy path from
+ * the SAME pool/bins scenario the live cycle reads — no hand-written auth or
+ * utilization values that could pass without same-input parity.
+ */
+function scenarioReplayMetrics(overrides: Partial<PoolState> = {}): PoolMetrics {
+  const pool = scenarioPool(overrides);
+  const enriched = enrichPoolWithDatapi(
+    pool,
+    makeDatapiStats({
+      address: POOL,
+      tvlUsd: pool.tvlUsd,
+      volume24hUsd: pool.volume24hUsd,
+      fees24hUsd: pool.fees24hUsd,
+    }),
+  );
+  return DLMMStrategy.computeMetrics(enriched, makeBinArray(pool.activeBinId), 0);
+}
+
+async function runLiveCycle(opts: {
+  readonly config?: Partial<AppConfig>;
+  readonly poolOverrides?: Partial<PoolState>;
+  readonly datapiOverrides?: Parameters<typeof makeDatapiStats>[0];
+  readonly position?: Partial<PositionRecord> | null;
+  readonly adapterOverrides?: Parameters<typeof makeAdapter>[1];
+}): Promise<LiveOutcome> {
+  const pool = scenarioPool(opts.poolOverrides);
   const adapter = makeAdapter({ [POOL]: pool }, opts.adapterOverrides);
   const layer = makeTestLayer({
     adapter,
@@ -105,7 +131,7 @@ async function runLiveCycle(opts: {
     if (opts.position !== null && opts.position !== undefined) {
       yield* db.savePosition(makePosition({ poolAddress: POOL, ...opts.position }));
     }
-    yield* runProgramCycle(program, { fallbackMs: 2_500 });
+    yield* runProgramCycle(program, { fallbackMs: 2_500, requireCycleComplete: true });
     const audit = yield* AuditService;
     const decisions = yield* audit.getRecentDecisions(200);
     const open = yield* db.getAllPositions();
@@ -115,26 +141,6 @@ async function runLiveCycle(opts: {
     asOwner<Effect.Effect<LiveOutcome, Error, never>>(Effect.provide(test, layer)),
   );
 }
-
-const baseReplayMetrics = (overrides: Partial<PoolMetrics> = {}): PoolMetrics => ({
-  pool: makePool({
-    address: POOL,
-    tvlUsd: 200_000,
-    volume24hUsd: 40_000,
-    fees24hUsd: 400,
-    activeBinId: 5000,
-    binStep: 10,
-  }),
-  binArray: makeBinArray(),
-  tvlVelocity: 0,
-  feeIlRatio: 20,
-  volumeAuthenticity: 1,
-  binUtilization: 0.8,
-  provenance: "datapi",
-  binUtilizationKnown: true,
-  farmAprPct: null,
-  ...overrides,
-});
 
 const replayRisk = {
   confidenceThreshold: 0.65,
@@ -147,7 +153,7 @@ const replayRisk = {
 const replayBase = (overrides: Partial<ReplayEvaluationInput> = {}): ReplayEvaluationInput => ({
   poolAddress: POOL,
   activeBinId: 5000,
-  metrics: baseReplayMetrics(),
+  metrics: scenarioReplayMetrics(),
   position: undefined,
   openPositions: [],
   portfolioValueUsd: 10_000,
@@ -186,12 +192,13 @@ function isExecutableAction(action: string): action is "ENTER" | "EXIT" | "REBAL
 }
 
 function liveExecutedVerdict(rows: ReadonlyArray<DecisionRow>): VerdictResult | null {
-  const executed = rows.find((row) => row.executed && isExecutableAction(row.action));
-  if (executed === undefined) return null;
-  return {
-    verdict: isExecutableAction(executed.action) ? executed.action : "HOLD",
-    reasoning: executed.reasoning,
-  };
+  for (const row of rows) {
+    const action = row.action;
+    if (row.executed && isExecutableAction(action)) {
+      return { verdict: action, reasoning: row.reasoning };
+    }
+  }
+  return null;
 }
 
 function liveVerdict(outcome: LiveOutcome, hasPosition: boolean): VerdictResult {
@@ -200,16 +207,27 @@ function liveVerdict(outcome: LiveOutcome, hasPosition: boolean): VerdictResult 
   if (executed !== null) return executed;
   const rejected = rows.find((row) => row.reasoning.includes("[min-ticket]"));
   if (rejected !== undefined) return { verdict: "REJECT_ENTER", reasoning: rejected.reasoning };
+  if (hasPosition) {
+    // A held-position scenario must produce a real HOLD audit row; a missing
+    // evaluation or an un-executed non-HOLD decision can never pass as HOLD.
+    const failedAction = rows.find((row) => row.action !== "HOLD");
+    if (failedAction !== undefined) {
+      throw new Error(
+        `held-position scenario recorded un-executed ${failedAction.action} decision: ${failedAction.reasoning}`,
+      );
+    }
+    const hold = rows.find((row) => row.action === "HOLD" && !row.executed);
+    if (hold === undefined) {
+      throw new Error("held-position scenario recorded no HOLD audit row");
+    }
+    return { verdict: "HOLD", reasoning: hold.reasoning };
+  }
   const row = rows[0];
   if (row === undefined) {
-    return hasPosition
-      ? { verdict: "HOLD", reasoning: "no decision recorded" }
-      : { verdict: "REJECT_ENTER", reasoning: "pre-filter skip (no audit row)" };
+    // Legitimate no-row pre-filter skips stay distinguishable from a HOLD.
+    return { verdict: "REJECT_ENTER", reasoning: "pre-filter skip (no audit row)" };
   }
-  return {
-    verdict: hasPosition ? "HOLD" : "REJECT_ENTER",
-    reasoning: row.reasoning,
-  };
+  return { verdict: "REJECT_ENTER", reasoning: row.reasoning };
 }
 
 function replayVerdict(input: ReplayEvaluationInput): VerdictResult {
@@ -266,21 +284,11 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
   }, 30_000);
 
   it("low-TVL pre-filter reject: live skips ENTER and replay rejects the candidate gate", async () => {
-    const live = await runLiveCycle({ poolOverrides: { tvlUsd: 10_000 } });
+    const poolOverrides: Partial<PoolState> = { tvlUsd: 10_000 };
+    const live = await runLiveCycle({ poolOverrides });
     const liveResult = liveVerdict(live, false);
     const replayResult = replayVerdict(
-      replayBase({
-        metrics: baseReplayMetrics({
-          pool: makePool({
-            address: POOL,
-            tvlUsd: 10_000,
-            volume24hUsd: 40_000,
-            fees24hUsd: 400,
-            activeBinId: 5000,
-            binStep: 10,
-          }),
-        }),
-      }),
+      replayBase({ metrics: scenarioReplayMetrics(poolOverrides) }),
     );
     expect(liveResult.verdict).toBe("REJECT_ENTER");
     expect(replayResult.verdict).toBe("REJECT_ENTER");
@@ -288,10 +296,11 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
   }, 30_000);
 
   it("low-auth pre-filter reject: live skips ENTER and replay rejects the candidate gate", async () => {
-    const live = await runLiveCycle({ poolOverrides: { volume24hUsd: 100 } });
+    const poolOverrides: Partial<PoolState> = { volume24hUsd: 100 };
+    const live = await runLiveCycle({ poolOverrides });
     const liveResult = liveVerdict(live, false);
     const replayResult = replayVerdict(
-      replayBase({ metrics: baseReplayMetrics({ volumeAuthenticity: 0.2 }) }),
+      replayBase({ metrics: scenarioReplayMetrics(poolOverrides) }),
     );
     expect(liveResult.verdict).toBe("REJECT_ENTER");
     expect(replayResult.verdict).toBe("REJECT_ENTER");
@@ -299,9 +308,9 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
   }, 30_000);
 
   it("fee-death exit: live [fee-il] EXIT matches replay [fee-il] EXIT", async () => {
+    const poolOverrides: Partial<PoolState> = { fees24hUsd: 1 };
     const live = await runLiveCycle({
-      poolOverrides: { fees24hUsd: 1 },
-      datapiOverrides: { fees24hUsd: 1 },
+      poolOverrides,
       config: {
         ilProtectionEnabled: true,
         minYieldExitAgeMs: 0,
@@ -324,17 +333,7 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
     const liveResult = liveVerdict(live, true);
     const replayResult = replayVerdict(
       replayBase({
-        metrics: baseReplayMetrics({
-          feeIlRatio: 0.2,
-          pool: makePool({
-            address: POOL,
-            tvlUsd: 200_000,
-            volume24hUsd: 40_000,
-            fees24hUsd: 1,
-            activeBinId: 5000,
-            binStep: 10,
-          }),
-        }),
+        metrics: scenarioReplayMetrics(poolOverrides),
         position: replayPosition(),
         yieldMature: true,
         trailingStopPct: 0.9,
@@ -358,9 +357,9 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
   }, 30_000);
 
   it("rebalance is a classified live-only divergence (replay kernel has no REBALANCE action)", async () => {
+    const poolOverrides: Partial<PoolState> = { fees24hUsd: 2_000 };
     const live = await runLiveCycle({
-      poolOverrides: { activeBinId: 5000, fees24hUsd: 2_000 },
-      datapiOverrides: { fees24hUsd: 2_000 },
+      poolOverrides,
       config: {
         paperTrading: false,
         maxPositionsPerPool: 1,
@@ -425,16 +424,7 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
     const liveResult = liveVerdict(live, true);
     const replayResult = replayVerdict(
       replayBase({
-        metrics: baseReplayMetrics({
-          pool: makePool({
-            address: POOL,
-            tvlUsd: 200_000,
-            volume24hUsd: 40_000,
-            fees24hUsd: 2_000,
-            activeBinId: 5000,
-            binStep: 10,
-          }),
-        }),
+        metrics: scenarioReplayMetrics(poolOverrides),
         position: replayPosition({ lowerBinId: 4900, upperBinId: 4920, outOfRange: true }),
         trailingStopPct: 0.6,
         risk: { ...replayRisk, stopLossPct: 0.6 },
@@ -444,7 +434,7 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
     expect(CLASSIFIED_LIVE_ONLY_DIVERGENCES.has("rebalance-lane")).toBe(true);
     // Replay has no rebalance action: it falls through to HOLD for the same
     // pool state until the driver/replay lane models rebalance.
-    expect(replayResult.verdict).not.toBe(liveResult.verdict);
+    expect(replayResult.verdict).toBe("HOLD");
   }, 30_000);
 
   it("safety-screen reject is a classified live-only divergence (upstream of replay kernel)", async () => {
