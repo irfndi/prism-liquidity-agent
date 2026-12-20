@@ -733,45 +733,6 @@ private def runKernel : String → List String → Option String
       let close ← parseNat c
       let deposit ← parseNat d
       return toString (orca_realized_loss_c value fees close deposit)
-  -- DLMM Pro paper-only lane.
-  | "dlmm_pro_paper_runs", [a, b] => do
-      let enabled ← parseBool a
-      let paper ← parseBool b
-      return toString (dlmm_pro_paper_runs enabled paper)
-  | "dlmm_pro_access_open", [a, b, c, d, e, f] => do
-      let isActive ← parseBool a
-      let activationKnown ← parseBool b
-      let activated ← parseBool c
-      let breakerClear ← parseBool d
-      let actionsClear ← parseBool e
-      let eligible ← parseBool f
-      return toString
-        (dlmm_pro_access_open isActive activationKnown activated breakerClear actionsClear eligible)
-  | "dlmm_pro_fee_floor_ok", [a, b, c] => do
-      let feeAprKnown ← parseBool a
-      let feeApr ← parseNat b
-      let feeAprFloor ← parseNat c
-      return toString (dlmm_pro_fee_floor_ok feeAprKnown feeApr feeAprFloor)
-  | "dlmm_pro_candidate_admitted",
-      [a, b, c, d, e, f, g, h, i, j, k] => do
-      let basicFields ← parseBool a
-      let accessOpen ← parseBool b
-      let volumePos ← parseBool c
-      let feeAprKnown ← parseBool d
-      let ageKnown ← parseBool e
-      let feeApr ← parseNat f
-      let feeAprFloor ← parseNat g
-      let tvl ← parseNat h
-      let tvlFloor ← parseNat i
-      let age ← parseNat j
-      let ageFloor ← parseNat k
-      return toString
-        (dlmm_pro_candidate_admitted basicFields accessOpen volumePos feeAprKnown ageKnown
-          feeApr feeAprFloor tvl tvlFloor age ageFloor)
-  | "dlmm_pro_entry_allowed_after_close", [a, b] => do
-      let closeFailed ← parseBool a
-      let entryWanted ← parseBool b
-      return toString (dlmm_pro_entry_allowed_after_close closeFailed entryWanted)
   -- Raydium CLMM live-execution seam (gate + close sequencing).
   | "raydium_live_runs", [a, b, c, d] => do
       let enabled ← parseBool a
@@ -1141,6 +1102,84 @@ private def runKernel : String → List String → Option String
       let allow ← parseBool allowArg
       let entries ← parseNatPairList rest
       return toString (token2022_screen_safe decodable entries allow)
+  -- DLMM Pro paper-only scheduled-fee lane.
+  | "dlmm_pro_paper_runs", [a, b] => do
+      let en ← parseBool a
+      let paper ← parseBool b
+      return toString (dlmm_pro_paper_runs en paper)
+  | "dlmm_pro_activation_ready", [a, b, c] => do
+      let known ← parseBool a
+      let now ← parseNat b
+      let activation ← parseNat c
+      return toString (dlmm_pro_activation_ready known now activation)
+  | "dlmm_pro_breaker_clear", [a, b, c, d] => do
+      let trippedKnown ← parseBool a
+      let tripped ← parseBool b
+      let actionsKnown ← parseBool c
+      let actionsDisabled ← parseBool d
+      return toString
+        (dlmm_pro_breaker_clear trippedKnown tripped actionsKnown actionsDisabled)
+  | "dlmm_pro_access_open", [a, b, c, d, e, f, g, h, i] => do
+      let isActive ← parseBool a
+      let activationKnown ← parseBool b
+      let eligible ← parseBool c
+      let trippedKnown ← parseBool d
+      let tripped ← parseBool e
+      let actionsKnown ← parseBool f
+      let actionsDisabled ← parseBool g
+      let now ← parseNat h
+      let activation ← parseNat i
+      return toString
+        (dlmm_pro_access_open isActive activationKnown eligible trippedKnown tripped
+          actionsKnown actionsDisabled now activation)
+  | "dlmm_pro_candidate_admitted", [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o,
+      p, q, r, s, t, u, v, w] => do
+      let venueOk ← parseBool a
+      let priceOk ← parseBool b
+      let tickKnown ← parseBool c
+      let scheduleKnown ← parseBool d
+      let isActive ← parseBool e
+      let eligible ← parseBool f
+      let activationKnown ← parseBool g
+      let trippedKnown ← parseBool h
+      let tripped ← parseBool i
+      let actionsKnown ← parseBool j
+      let actionsDisabled ← parseBool k
+      let tvlKnown ← parseBool l
+      let volumePos ← parseBool m
+      let feeKnown ← parseBool n
+      let ageKnown ← parseBool o
+      let now ← parseNat p
+      let activation ← parseNat q
+      let tvl ← parseNat r
+      let feeApr ← parseNat s
+      let age ← parseNat t
+      let tvlFloor ← parseNat u
+      let feeAprFloor ← parseNat v
+      let ageFloor ← parseNat w
+      return toString
+        (dlmm_pro_candidate_admitted venueOk priceOk tickKnown scheduleKnown isActive
+          eligible activationKnown trippedKnown tripped actionsKnown actionsDisabled
+          tvlKnown volumePos feeKnown ageKnown now activation tvl feeApr age tvlFloor
+          feeAprFloor ageFloor)
+  | "dlmm_pro_period_fee", [a, b, c, d] => do
+      let cliff ← parseNat a
+      let floor ← parseNat b
+      let decay ← parseNat c
+      let k ← parseNat d
+      return toString (dlmm_pro_period_fee cliff floor decay k)
+  | "dlmm_pro_sum_fee", [a, b, c, d] => do
+      let cliff ← parseNat a
+      let floor ← parseNat b
+      let decay ← parseNat c
+      let n ← parseNat d
+      return toString (dlmm_pro_sum_fee cliff floor decay n)
+  | "dlmm_pro_avg_fee", [a, b, c, d] => do
+      let cliff ← parseNat a
+      let floor ← parseNat b
+      let decay ← parseNat c
+      let n ← parseNat d
+      return toString (dlmm_pro_avg_fee cliff floor decay n)
   -- Version policy enter-only halt (#499).
   | "versionPolicyBlocksAction", [a, b] => do
       let action ← parseNat a

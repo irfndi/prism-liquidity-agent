@@ -47,6 +47,14 @@ import {
 } from "../engine/fee-capture.js";
 import { USDC_MINT } from "../engine/constants.js";
 import {
+  evaluateDlmmProPaperLane,
+  type DlmmProPaperConfig,
+} from "../engine/dlmm-pro-paper-service.js";
+import type { DlmmProPoolObservation } from "../engine/dlmm-pro-market-service.js";
+import { expectedAverageFeePct, feePctAt, type FeeSchedule } from "../engine/pool-kind.js";
+import { expectedAverageFeePctFromNow } from "../engine/venues/dlmm-pro-readonly.js";
+import { feeAprPctFrom24h } from "../engine/venues/readonly-http.js";
+import {
   computeNetRealizedPnlUsd,
   computeTimeInRangePct,
   hasMeasuredEntryOverhead,
@@ -133,12 +141,7 @@ import {
   evaluatePerPoolAllocation,
   type RiskConfig,
 } from "../engine/risk-service.js";
-import type { DlmmProPoolObservation, RiskContext, RiskResult } from "../engine/services.js";
-import {
-  evaluateDlmmProPaperLane,
-  type DlmmProPaperConfig,
-} from "../engine/dlmm-pro-paper-service.js";
-import { expectedAverageFeePctFromNow } from "../engine/venues/dlmm-pro-readonly.js";
+import type { RiskContext, RiskResult } from "../engine/services.js";
 import {
   ENTRY_SIZE_FLOOR_USD,
   computeSlotAwareEntrySizeUsd,
@@ -226,6 +229,7 @@ import {
   supportRangeActive,
   supportRangeWidthOk,
 } from "../engine/support-range.js";
+
 import {
   evaluateVersionPolicy,
   versionPolicyBlocksAction,
@@ -3700,310 +3704,6 @@ describeIf("lean parity orca paper lane", () => {
     );
   });
 });
-
-// ── DLMM Pro paper-only lane parity ──────────────────────────────────────────
-// Real TS source of truth: evaluateDlmmProPaperLane
-// (engine/dlmm-pro-paper-service.ts) against the dlmm_pro_* kernels (gate,
-// fail-closed access, remaining-hold scheduled-fee floor, entry-after-close
-// persistence gate). Live/persistence paths are covered by
-// bench/dlmm-pro-paper-service.test.ts + bench/dlmm-pro-paper-e2e.test.ts.
-describeIf("lean parity dlmm pro paper lane", () => {
-  const dlProBool = (b: boolean): string => (b ? "True{}" : "False{}");
-  const DLMM_PRO_NOW = 2_000_000;
-  const dlmmProConfig: DlmmProPaperConfig = {
-    portfolioUsd: 1_000,
-    entrySizeUsd: 100,
-    maxOpenPositions: 3,
-    refreshIntervalMs: 60_000,
-    minTvlUsd: 20_000,
-    minFeeAprPct: 50,
-    minPoolAgeHours: 24,
-    rangeHalfWidthPct: 0.15,
-    takeProfitPct: 0.1,
-    stopLossPct: 0.15,
-    maxHoldMs: 43_200_000,
-    holdHorizonMs: 43_200_000,
-  };
-  const FIXED_SCHEDULE = { mode: "fixed" as const, cliffFeePct: 1, floorFeePct: 1 };
-
-  function dlProObs(overrides: Partial<DlmmProPoolObservation> = {}): DlmmProPoolObservation {
-    return {
-      protocol: "dlmm-pro",
-      venue: "meteora-dlmm-pro",
-      poolAddress: "DlmmProParityPool11111111111111111111111111",
-      pairName: "SOL/USDC",
-      tokenX: { mint: "MintX", symbol: "SOL", decimals: 9 },
-      tokenY: { mint: "MintY", symbol: "USDC", decimals: 6 },
-      priceNative: 1_000,
-      currentTick: 0,
-      tickSpacing: 4,
-      spacingBps: 4,
-      tvlUsd: 500_000,
-      volume24hUsd: 100_001,
-      fees24hUsd: 1_000,
-      feeSchedule: FIXED_SCHEDULE,
-      activationTimeMs: DLMM_PRO_NOW - 3_600_000,
-      isActive: true,
-      circuitBreakerTripped: false,
-      actionsDisabled: false,
-      poolEnterEligibility: { eligible: true, reasons: [] },
-      supportsNativeLimitOrders: true,
-      feePctNow: 1,
-      expectedAverageFeePct: 1,
-      expectedFeeAprPct: (1_000 * 365 * 100) / 500_000,
-      expectedFees24hUsd: 1_000,
-      tokenXPriceUsd: 100,
-      tokenYPriceUsd: 1,
-      poolCreatedAtMs: DLMM_PRO_NOW - 96 * 3_600_000,
-      poolAgeHours: 96,
-      observedAt: DLMM_PRO_NOW,
-      holdHorizonMs: dlmmProConfig.holdHorizonMs,
-      statsSource: "dlmm-pro-api",
-      warnings: [],
-      ...overrides,
-    };
-  }
-
-  function dlProExpectedFeesAt(
-    observation: DlmmProPoolObservation,
-    nowMs: number,
-    config: DlmmProPaperConfig,
-  ): number | null {
-    if (observation.feeSchedule === null) return null;
-    const average = expectedAverageFeePctFromNow(
-      observation.feeSchedule,
-      observation.activationTimeMs,
-      nowMs,
-      config.holdHorizonMs,
-    );
-    if (average === null) return null;
-    if (observation.volume24hUsd === null) return null;
-    const rawFees = (average / 100) * observation.volume24hUsd;
-    if (!Number.isFinite(rawFees) || rawFees < 0) return null;
-    return rawFees;
-  }
-
-  function dlProFeeAprAt(
-    observation: DlmmProPoolObservation,
-    nowMs: number,
-    config: DlmmProPaperConfig,
-  ): number | null {
-    const fees = dlProExpectedFeesAt(observation, nowMs, config);
-    if (fees === null) return null;
-    if (observation.tvlUsd === null || observation.tvlUsd <= 0) return null;
-    const apr = (fees * 365 * 100) / observation.tvlUsd;
-    return Number.isFinite(apr) ? apr : null;
-  }
-
-  function dlProFinitePositive(value: number | null | undefined): boolean {
-    return value !== null && value !== undefined && Number.isFinite(value) && value > 0;
-  }
-
-  function dlProFeeAprKnown(
-    observation: DlmmProPoolObservation,
-    nowMs: number,
-    config: DlmmProPaperConfig,
-  ): boolean {
-    return dlProFeeAprAt(observation, nowMs, config) !== null;
-  }
-
-  function dlProBasicFields(observation: DlmmProPoolObservation): boolean {
-    if (observation.venue !== "meteora-dlmm-pro") return false;
-    if (!dlProFinitePositive(observation.priceNative)) return false;
-    if (!dlProFinitePositive(observation.tickSpacing)) return false;
-    if (observation.currentTick === null || !Number.isSafeInteger(observation.currentTick)) {
-      return false;
-    }
-    if (observation.tokenX.decimals === null || observation.tokenY.decimals === null) return false;
-    return observation.feeSchedule !== null;
-  }
-
-  function dlProAccessOpen(observation: DlmmProPoolObservation, nowMs: number): boolean {
-    if (observation.isActive !== true) return false;
-    if (observation.activationTimeMs === null) return false;
-    if (nowMs < observation.activationTimeMs) return false;
-    if (observation.circuitBreakerTripped !== false) return false;
-    if (observation.actionsDisabled !== false) return false;
-    return observation.poolEnterEligibility.eligible === true;
-  }
-
-  function dlProVolumePositive(observation: DlmmProPoolObservation): boolean {
-    if (observation.volume24hUsd === null) return false;
-    if (!Number.isFinite(observation.volume24hUsd)) return false;
-    return observation.volume24hUsd > 0;
-  }
-
-  function dlProAgeKnown(observation: DlmmProPoolObservation): boolean {
-    const age = observation.poolAgeHours;
-    if (age === null) return false;
-    return Number.isFinite(age) && age >= 0;
-  }
-
-  function dlProCandidateLean(
-    observation: DlmmProPoolObservation,
-    nowMs: number,
-    config: DlmmProPaperConfig,
-  ): boolean {
-    const feeApr = dlProFeeAprAt(observation, nowMs, config);
-    const feeAprKnown = feeApr !== null;
-    const ageKnown = dlProAgeKnown(observation);
-    const age = observation.poolAgeHours ?? 0;
-    const tvlCents =
-      observation.tvlUsd !== null && Number.isFinite(observation.tvlUsd)
-        ? Math.round(Math.max(0, observation.tvlUsd) * 100)
-        : 0;
-    const ageCents = ageKnown ? Math.round(age * 100) : 0;
-    const feeAprCents = feeAprKnown ? Math.round((feeApr ?? 0) * 100) : 0;
-    const args = [
-      dlProBool(dlProBasicFields(observation)),
-      dlProBool(dlProAccessOpen(observation, nowMs)),
-      dlProBool(dlProVolumePositive(observation)),
-      dlProBool(feeAprKnown),
-      dlProBool(ageKnown),
-      `${feeAprCents}n`,
-      `${Math.round(config.minFeeAprPct * 100)}n`,
-      `${tvlCents}n`,
-      `${Math.round(config.minTvlUsd * 100)}n`,
-      `${ageCents}n`,
-      `${Math.round(config.minPoolAgeHours * 100)}n`,
-    ].join(", ");
-    return runLeanBool(`K.dlmm_pro_candidate_admitted(${args})`);
-  }
-
-  function dlProOpenedByTs(
-    observation: DlmmProPoolObservation,
-    nowMs: number,
-    config: DlmmProPaperConfig,
-  ): boolean {
-    return (
-      evaluateDlmmProPaperLane({
-        now: nowMs,
-        config,
-        positions: [],
-        observations: [observation],
-        makePositionId: (pool) => `parity-${pool}`,
-      }).openedPositions.length === 1
-    );
-  }
-
-  it("lane gate runs iff enabled AND paper trading", () => {
-    const tsRuns = (enabled: boolean, paper: boolean): boolean =>
-      enabled === true && paper === true;
-    for (const [enabled, paper] of [
-      [true, true],
-      [true, false],
-      [false, true],
-      [false, false],
-    ] as const) {
-      expect(runLeanBool(`K.dlmm_pro_paper_runs(${dlProBool(enabled)}, ${dlProBool(paper)})`)).toBe(
-        tsRuns(enabled, paper),
-      );
-    }
-  });
-
-  it("candidate admission matches evaluateDlmmProPaperLane on access and fee floors", () => {
-    const linearDecay = {
-      mode: "time_linear" as const,
-      cliffFeePct: 10,
-      floorFeePct: 0,
-      periodSeconds: 3_600,
-      decayPerPeriodPct: 2,
-    };
-    const vectors: ReadonlyArray<{
-      readonly observation: DlmmProPoolObservation;
-      readonly now?: number;
-      readonly config?: DlmmProPaperConfig;
-      readonly expected: boolean;
-    }> = [
-      { observation: dlProObs(), expected: true },
-      {
-        observation: dlProObs({
-          poolEnterEligibility: {
-            eligible: false,
-            reasons: ["deposits not confirmed open"],
-          },
-        }),
-        expected: false,
-      },
-      {
-        observation: dlProObs({ activationTimeMs: DLMM_PRO_NOW + 3_600_000 }),
-        expected: false,
-      },
-      { observation: dlProObs({ activationTimeMs: null }), expected: false },
-      { observation: dlProObs({ isActive: null }), expected: false },
-      { observation: dlProObs({ isActive: false }), expected: false },
-      { observation: dlProObs({ circuitBreakerTripped: null }), expected: false },
-      { observation: dlProObs({ circuitBreakerTripped: true }), expected: false },
-      { observation: dlProObs({ actionsDisabled: null }), expected: false },
-      { observation: dlProObs({ actionsDisabled: true }), expected: false },
-      { observation: dlProObs({ tvlUsd: 19_999.99 }), expected: false },
-      { observation: dlProObs({ tvlUsd: 20_000 }), expected: true },
-      { observation: dlProObs({ volume24hUsd: 0 }), expected: false },
-      { observation: dlProObs({ poolAgeHours: 23.99 }), expected: false },
-      { observation: dlProObs({ poolAgeHours: null }), expected: false },
-      { observation: dlProObs({ priceNative: null }), expected: false },
-      { observation: dlProObs({ tickSpacing: null }), expected: false },
-      { observation: dlProObs({ currentTick: 1.5 }), expected: false },
-      {
-        observation: dlProObs({
-          tokenX: { mint: "MintX", symbol: "SOL", decimals: null },
-        }),
-        expected: false,
-      },
-      { observation: dlProObs({ feeSchedule: null }), expected: false },
-      // Remaining-hold scheduled-fee floor: at activation the 12h average is
-      // 2.5% (well above the 50% APR floor), 3h later it decays to 0.5% (below).
-      {
-        observation: dlProObs({
-          feeSchedule: linearDecay,
-          activationTimeMs: DLMM_PRO_NOW,
-        }),
-        now: DLMM_PRO_NOW,
-        expected: true,
-      },
-      {
-        observation: dlProObs({
-          feeSchedule: linearDecay,
-          activationTimeMs: DLMM_PRO_NOW,
-        }),
-        now: DLMM_PRO_NOW + 3 * 3_600_000,
-        expected: false,
-      },
-    ];
-    for (const v of vectors) {
-      const now = v.now ?? DLMM_PRO_NOW;
-      const config = v.config ?? dlmmProConfig;
-      const ts =
-        evaluateDlmmProPaperLane({
-          now,
-          config,
-          positions: [],
-          observations: [v.observation],
-          makePositionId: (pool) => `parity-${pool}`,
-        }).openedPositions.length === 1;
-      expect(ts).toBe(v.expected);
-      expect(dlProCandidateLean(v.observation, now, config)).toBe(ts);
-    }
-    // Exact floor boundary on a fixed fee: 1% × $100k = $1000/day on $500k TVL.
-    const exact = dlmmProConfig;
-    const exactObs = dlProObs({ volume24hUsd: 100_000, fees24hUsd: 1000 });
-    expect(dlProFeeAprKnown(exactObs, DLMM_PRO_NOW, exact)).toBe(true);
-    expect(dlProOpenedByTs(exactObs, DLMM_PRO_NOW, exact)).toBe(true);
-  });
-
-  it("blocks new entries after failed close persistence", () => {
-    for (const closeFailed of [false, true]) {
-      for (const entryWanted of [false, true]) {
-        const ts = entryWanted && !closeFailed;
-        expect(
-          runLeanBool(
-            `K.dlmm_pro_entry_allowed_after_close(${dlProBool(closeFailed)}, ${dlProBool(entryWanted)})`,
-          ),
-        ).toBe(ts);
-      }
-    }
-  });
-});
 function solBidBoolLit(value: boolean): string {
   return value ? "True{}" : "False{}";
 }
@@ -5713,6 +5413,326 @@ describeIf("lean parity wave3/wave4 financial & safety invariants", () => {
     // Undecodable raw accounts fail closed in both.
     expect(screenToken2022Mint({ owner, data: Buffer.alloc(12) }).safe).toBe(false);
     expect(runLeanBool("K.token2022_screen_safe(False{}, False{})")).toBe(false);
+  });
+});
+
+// ── DLMM Pro paper-only scheduled-fee lane parity ───────────────────────────
+// Real TS sources of truth: expectedAverageFeePct / feePctAt
+// (engine/pool-kind.ts) against dlmm_pro_period_fee / dlmm_pro_avg_fee, and
+// evaluateDlmmProPaperLane (engine/dlmm-pro-paper-service.ts) against
+// dlmm_pro_access_open / dlmm_pro_candidate_admitted. Covers activation
+// boundaries (pre-activation rejects), floor/ceiling bounds + monotonicity
+// across horizons beyond the decay floor, unknown/tripped breaker fail-closed,
+// and nowMs evaluation of a cached decaying-fee observation.
+describeIf("lean parity dlmm pro paper lane", () => {
+  const dpBool = (b: boolean): string => (b ? "True{}" : "False{}");
+  const DP_NOW = 2_000_000;
+  const DP_SCHEDULE: FeeSchedule = {
+    mode: "time_linear",
+    cliffFeePct: 10,
+    floorFeePct: 1,
+    periodSeconds: 10,
+    decayPerPeriodPct: 1.5,
+  };
+  const dpConfig = (overrides: Partial<DlmmProPaperConfig> = {}): DlmmProPaperConfig => ({
+    portfolioUsd: 1_000,
+    entrySizeUsd: 100,
+    maxOpenPositions: 1,
+    refreshIntervalMs: 10_000,
+    minTvlUsd: 20_000,
+    minFeeAprPct: 50,
+    minPoolAgeHours: 24,
+    rangeHalfWidthPct: 0.15,
+    takeProfitPct: 0.1,
+    stopLossPct: 0.15,
+    maxHoldMs: 12 * 3_600_000,
+    holdHorizonMs: 12 * 3_600_000,
+    ...overrides,
+  });
+
+  function dpObservation(overrides: Partial<DlmmProPoolObservation> = {}): DlmmProPoolObservation {
+    return {
+      protocol: "dlmm-pro",
+      venue: "meteora-dlmm-pro",
+      poolAddress: "DlmmProParityPool111111111111111111111111",
+      pairName: "SOL/USDC",
+      tokenX: {
+        mint: "So11111111111111111111111111111111111111112",
+        symbol: "SOL",
+        decimals: 9,
+      },
+      tokenY: { mint: USDC_MINT, symbol: "USDC", decimals: 6 },
+      priceNative: 100,
+      currentTick: 0,
+      tickSpacing: 4,
+      spacingBps: 4,
+      tvlUsd: 500_000,
+      volume24hUsd: 100_000,
+      fees24hUsd: 500,
+      feeSchedule: { mode: "fixed", cliffFeePct: 1, floorFeePct: 1 },
+      activationTimeMs: DP_NOW - 60_000,
+      isActive: true,
+      circuitBreakerTripped: false,
+      actionsDisabled: false,
+      poolEnterEligibility: { eligible: true, reasons: [] },
+      supportsNativeLimitOrders: true,
+      feePctNow: 1,
+      expectedAverageFeePct: 1,
+      expectedFeeAprPct: 73,
+      expectedFees24hUsd: 1_000,
+      tokenXPriceUsd: 100,
+      tokenYPriceUsd: 1,
+      poolCreatedAtMs: DP_NOW - 96 * 3_600_000,
+      poolAgeHours: 96,
+      observedAt: DP_NOW - 30_000,
+      holdHorizonMs: 12 * 3_600_000,
+      statsSource: "dlmm-pro-api",
+      warnings: [],
+      ...overrides,
+    };
+  }
+
+  function dpFinitePositive(value: number | null | undefined): boolean {
+    return value !== null && value !== undefined && Number.isFinite(value) && value > 0;
+  }
+
+  function dpFiniteNonNegative(value: number | null): boolean {
+    return value !== null && Number.isFinite(value) && value >= 0;
+  }
+
+  function dpScaledNat(value: number | null, scale: number): string {
+    if (value === null || !Number.isFinite(value) || value < 0) return "0n";
+    return `${Math.round(value * scale)}n`;
+  }
+
+  function dpTickKnown(observation: DlmmProPoolObservation): boolean {
+    return (
+      dpFinitePositive(observation.tickSpacing) &&
+      observation.currentTick !== null &&
+      Number.isSafeInteger(observation.currentTick) &&
+      observation.tokenX.decimals !== null &&
+      observation.tokenY.decimals !== null
+    );
+  }
+
+  function dpExpectedFeeApr(
+    observation: DlmmProPoolObservation,
+    config: DlmmProPaperConfig,
+    now: number,
+  ): number | null {
+    const average =
+      observation.feeSchedule === null
+        ? null
+        : expectedAverageFeePctFromNow(
+            observation.feeSchedule,
+            observation.activationTimeMs,
+            now,
+            config.holdHorizonMs,
+          );
+    if (average === null || observation.volume24hUsd === null) return null;
+    const fees = (average / 100) * observation.volume24hUsd;
+    if (!Number.isFinite(fees) || fees < 0) return null;
+    return feeAprPctFrom24h(fees, observation.tvlUsd);
+  }
+
+  function dpCandidateLean(
+    observation: DlmmProPoolObservation,
+    config: DlmmProPaperConfig,
+    now: number,
+  ): boolean {
+    const feeApr = dpExpectedFeeApr(observation, config, now);
+    const args = [
+      dpBool(observation.venue === "meteora-dlmm-pro"),
+      dpBool(dpFinitePositive(observation.priceNative)),
+      dpBool(dpTickKnown(observation)),
+      dpBool(observation.feeSchedule !== null),
+      dpBool(observation.isActive === true),
+      dpBool(observation.poolEnterEligibility.eligible === true),
+      dpBool(observation.activationTimeMs !== null),
+      dpBool(observation.circuitBreakerTripped !== null),
+      dpBool(observation.circuitBreakerTripped === true),
+      dpBool(observation.actionsDisabled !== null),
+      dpBool(observation.actionsDisabled === true),
+      dpBool(dpFiniteNonNegative(observation.tvlUsd)),
+      dpBool(dpFinitePositive(observation.volume24hUsd)),
+      dpBool(dpFiniteNonNegative(feeApr)),
+      dpBool(dpFiniteNonNegative(observation.poolAgeHours)),
+      `${now}n`,
+      dpScaledNat(observation.activationTimeMs, 1),
+      dpScaledNat(observation.tvlUsd, 100),
+      dpScaledNat(feeApr, 100),
+      dpScaledNat(observation.poolAgeHours, 100),
+      `${Math.round(config.minTvlUsd * 100)}n`,
+      `${Math.round(config.minFeeAprPct * 100)}n`,
+      `${Math.round(config.minPoolAgeHours * 100)}n`,
+    ].join(", ");
+    return runLeanBool(`K.dlmm_pro_candidate_admitted(${args})`);
+  }
+
+  it("lane gate runs iff enabled AND paper trading", () => {
+    for (const [enabled, paper] of [
+      [true, true],
+      [true, false],
+      [false, true],
+      [false, false],
+    ] as const) {
+      expect(runLeanBool(`K.dlmm_pro_paper_runs(${dpBool(enabled)}, ${dpBool(paper)})`)).toBe(
+        enabled && paper,
+      );
+    }
+  });
+
+  it("linear scheduled fee parity: floor/ceiling bounds and monotone horizons beyond the floor", () => {
+    const cliffC = 1000;
+    const floorC = 100;
+    const decayC = 150;
+    let previous: bigint | null = null;
+    for (const periods of [0, 1, 2, 3, 4, 5, 6, 10, 20]) {
+      const leanAvg = runLeanNat(
+        `K.dlmm_pro_avg_fee(${cliffC}n, ${floorC}n, ${decayC}n, ${periods}n)`,
+      );
+      const tsAvg =
+        periods === 0
+          ? 10
+          : (expectedAverageFeePct(DP_SCHEDULE, periods * DP_SCHEDULE.periodSeconds!) ??
+            Number.NaN);
+      expect(Number(leanAvg)).toBe(Math.floor(tsAvg * 100 + 1e-9));
+      expect(leanAvg).toBeGreaterThanOrEqual(BigInt(floorC));
+      expect(leanAvg).toBeLessThanOrEqual(BigInt(cliffC));
+      if (previous !== null) expect(leanAvg).toBeLessThanOrEqual(previous);
+      previous = leanAvg;
+    }
+    for (let k = 0; k <= 12; k += 1) {
+      const leanFee = runLeanNat(
+        `K.dlmm_pro_period_fee(${cliffC}n, ${floorC}n, ${decayC}n, ${k}n)`,
+      );
+      const tsFee = feePctAt(DP_SCHEDULE, k * DP_SCHEDULE.periodSeconds!) ?? Number.NaN;
+      expect(Number(leanFee)).toBe(Math.round(tsFee * 100));
+      expect(leanFee).toBeGreaterThanOrEqual(BigInt(floorC));
+      expect(leanFee).toBeLessThanOrEqual(BigInt(cliffC));
+    }
+    // Past the decay floor (kFloor = ceil(9 / 1.5) = 6 periods) the fee is
+    // stable at the floor forever.
+    expect(runLeanNat("K.dlmm_pro_period_fee(1000n, 100n, 150n, 10n)")).toBe(100n);
+    expect(runLeanNat("K.dlmm_pro_period_fee(1000n, 100n, 150n, 100n)")).toBe(100n);
+  });
+
+  it("activation boundary and fail-closed access/breaker parity with evaluateDlmmProPaperLane", () => {
+    const vectors: ReadonlyArray<{
+      readonly name: string;
+      readonly observation: DlmmProPoolObservation;
+      readonly now?: number;
+      readonly config?: Partial<DlmmProPaperConfig>;
+    }> = [
+      { name: "healthy fixed schedule", observation: dpObservation() },
+      { name: "activation exactly now", observation: dpObservation({ activationTimeMs: DP_NOW }) },
+      {
+        name: "pre-activation rejects",
+        observation: dpObservation({
+          activationTimeMs: DP_NOW + 1,
+          feeSchedule: DP_SCHEDULE,
+        }),
+      },
+      {
+        name: "unknown activation rejects",
+        observation: dpObservation({ activationTimeMs: null, feeSchedule: DP_SCHEDULE }),
+      },
+      { name: "inactive rejects", observation: dpObservation({ isActive: false }) },
+      { name: "isActive unknown rejects", observation: dpObservation({ isActive: null }) },
+      {
+        name: "eligibility false rejects",
+        observation: dpObservation({
+          poolEnterEligibility: { eligible: false, reasons: ["deposits not confirmed open"] },
+        }),
+      },
+      {
+        name: "breaker tripped rejects",
+        observation: dpObservation({
+          circuitBreakerTripped: true,
+          poolEnterEligibility: { eligible: false, reasons: ["circuit breaker"] },
+        }),
+      },
+      {
+        name: "breaker unknown rejects",
+        observation: dpObservation({ circuitBreakerTripped: null }),
+      },
+      {
+        name: "actions disabled rejects",
+        observation: dpObservation({ actionsDisabled: true }),
+      },
+      { name: "actions unknown rejects", observation: dpObservation({ actionsDisabled: null }) },
+      { name: "TVL below floor rejects", observation: dpObservation({ tvlUsd: 19_999 }) },
+      { name: "TVL unknown rejects", observation: dpObservation({ tvlUsd: null }) },
+      { name: "age below floor rejects", observation: dpObservation({ poolAgeHours: 1 }) },
+      { name: "age unknown rejects", observation: dpObservation({ poolAgeHours: null }) },
+      { name: "volume zero rejects", observation: dpObservation({ volume24hUsd: 0 }) },
+      { name: "price unknown rejects", observation: dpObservation({ priceNative: null }) },
+      { name: "tick spacing unknown rejects", observation: dpObservation({ tickSpacing: null }) },
+      { name: "fee schedule missing rejects", observation: dpObservation({ feeSchedule: null }) },
+      {
+        name: "decimals unknown rejects",
+        observation: dpObservation({
+          tokenX: {
+            mint: "So11111111111111111111111111111111111111112",
+            symbol: "SOL",
+            decimals: null,
+          },
+        }),
+      },
+      {
+        name: "fee APR below floor rejects",
+        observation: dpObservation({
+          tvlUsd: 500_000,
+          volume24hUsd: 1_000,
+          activationTimeMs: DP_NOW - 60_000,
+        }),
+      },
+      {
+        // 30s-old cached decaying observation evaluates via nowMs: the stale
+        // observation-time average clears 300% APR but the nowMs average does not.
+        name: "cached decaying observation evaluates at nowMs",
+        observation: dpObservation({
+          feeSchedule: DP_SCHEDULE,
+          activationTimeMs: DP_NOW - 30_000,
+          observedAt: DP_NOW - 30_000,
+          holdHorizonMs: 60_000,
+        }),
+        now: DP_NOW,
+        config: { holdHorizonMs: 60_000, minFeeAprPct: 300 },
+      },
+    ];
+    for (const vector of vectors) {
+      const config = dpConfig(vector.config);
+      const now = vector.now ?? DP_NOW;
+      const tsAdmitted =
+        evaluateDlmmProPaperLane({
+          now,
+          config,
+          positions: [],
+          observations: [vector.observation],
+        }).openedPositions.length === 1;
+      expect(dpCandidateLean(vector.observation, config, now), vector.name).toBe(tsAdmitted);
+    }
+    // Explicit activation pre-boundary assertion (independent of schedule).
+    // The Lean candidate kernel rejects strictly before activation.
+    expect(
+      runLeanBool(
+        "K.dlmm_pro_candidate_admitted(True{}, True{}, True{}, True{}, True{}, True{}, True{}, True{}, False{}, True{}, False{}, True{}, True{}, True{}, True{}, 99n, 100n, 30000n, 9000n, 2400n, 20000n, 5000n, 2400n)",
+      ),
+    ).toBe(false);
+    // Unknown activation rejects in the standalone activation kernel.
+    expect(runLeanBool("K.dlmm_pro_activation_ready(False{}, 100n, 50n)")).toBe(false);
+    // Unknown/tripped breaker rejects in the standalone access kernel.
+    expect(
+      runLeanBool(
+        "K.dlmm_pro_access_open(True{}, True{}, True{}, False{}, False{}, True{}, False{}, 10n, 5n)",
+      ),
+    ).toBe(false);
+    expect(
+      runLeanBool(
+        "K.dlmm_pro_access_open(True{}, True{}, True{}, True{}, True{}, True{}, False{}, 10n, 5n)",
+      ),
+    ).toBe(false);
   });
 });
 

@@ -173,9 +173,10 @@ function normalizeExponentialSchedule(
   if (fraction == null || !Number.isFinite(fraction) || fraction <= 0 || fraction >= 1) {
     return null;
   }
-  // Reject fractions below floating-point resolution (`1 - fraction === 1`):
-  // the decay is unrepresentable and would otherwise imply an infinite horizon.
-  if (1 - fraction >= 1) return null;
+  // 1e-17 rounds `1 - fraction` to exactly 1: log(q) === 0 would make the
+  // floor index uncomputable (and the closed-form geometric sum 0/0). Such a
+  // schedule can never decay in double precision, so fail closed up front.
+  if (!(1 - fraction < 1)) return null;
   return { mode: "time_exponential", fees, periodSeconds, decayFractionPerPeriod: fraction };
 }
 
@@ -220,26 +221,30 @@ function linearFullPeriodsSum(fees: FeePair, decay: number, fullPeriods: number)
   );
 }
 
-function settleKFloor(cliff: number, floor: number, q: number, raw: number): number {
-  let kFloor = Math.ceil(raw);
+function validExponentialKFloorDomain(cliff: number, floor: number, q: number): boolean {
+  return floor > 0 && cliff > 0 && q > 0 && q < 1;
+}
+
+function isValidExponentialKFloorStart(raw: number): boolean {
+  return Number.isFinite(raw) && raw > 0 && Number.isSafeInteger(raw);
+}
+
+function exponentialKFloor(cliff: number, floor: number, q: number): number {
+  if (!validExponentialKFloorDomain(cliff, floor, q)) return Number.POSITIVE_INFINITY;
+  if (cliff <= floor) return 0;
+  const raw = Math.ceil(Math.log(floor / cliff) / Math.log(q));
   // A period count beyond MAX_SAFE_INTEGER would never converge under `+= 1`
   // (and cannot be represented exactly); treat the floor as unreachable.
-  if (!Number.isSafeInteger(kFloor)) return Number.POSITIVE_INFINITY;
+  if (!isValidExponentialKFloorStart(raw)) return Number.POSITIVE_INFINITY;
+  let kFloor = raw;
   // Correct float error at the boundary using the raw (unclamped) fee.
   while (kFloor > 0 && cliff * q ** (kFloor - 1) <= floor) kFloor -= 1;
-  while (cliff * q ** kFloor > floor) {
+  while (Number.isSafeInteger(kFloor)) {
+    if (cliff * q ** kFloor <= floor) break;
     kFloor += 1;
     if (!Number.isSafeInteger(kFloor)) return Number.POSITIVE_INFINITY;
   }
   return kFloor;
-}
-
-function exponentialKFloor(cliff: number, floor: number, q: number): number {
-  if (floor <= 0 || cliff <= 0 || !(q > 0 && q < 1)) return Number.POSITIVE_INFINITY;
-  if (cliff <= floor) return 0;
-  const raw = Math.log(floor / cliff) / Math.log(q);
-  if (!Number.isFinite(raw) || raw <= 0) return Number.POSITIVE_INFINITY;
-  return settleKFloor(cliff, floor, q, raw);
 }
 
 function exponentialFullPeriodsSum(fees: FeePair, fraction: number, fullPeriods: number): number {
