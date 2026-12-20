@@ -70,6 +70,7 @@ import {
   logSystemOneShadowVerdict,
   persistSystemOneGateState,
   persistSystemOneVerdict,
+  systemOneBreakerStateKeyForConfig,
   systemOneGateNeedsHydration,
   systemOneShadowDisagrees,
   systemOneSizingConsumesFreshVerdicts,
@@ -280,7 +281,9 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       }
     });
   rt.persistSystemOneGateStateIfReady = (): Effect.Effect<void, never> =>
-    rt.systemOneGateHydration.breakerRestored ? persistSystemOneGateState(rt.db) : Effect.void;
+    rt.systemOneGateHydration.breakerRestored
+      ? persistSystemOneGateState(rt.db, systemOneBreakerStateKeyForConfig(rt.config))
+      : Effect.void;
   rt.reserveSystemOneBudget = (notice: SystemOneBudgetReservationNotice): Promise<void> => {
     const save = rt.db.saveSystemOneBudgetReservation;
     if (save === undefined) return Promise.resolve();
@@ -300,7 +303,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     judgments: SystemOneJudgments,
     outcome: { readonly provider: string; readonly model: string },
   ): void {
-    if (judgments.ok) return;
+    if (judgments.ok || judgments.providerAttempted !== true) return;
     const failure = judgments.failure ?? "error";
     if (!shouldLogSystemOneFailure(`fresh:${item.poolAddress}:${failure}`)) return;
     logger.info("SystemOne shadow consult skipped/failed", {
@@ -1494,6 +1497,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         rt.systemOneGateHydration,
         systemOneTargetReady(rt.config),
         rt.config.systemOneCacheTtlMs ?? 45 * 60_000,
+        systemOneBreakerStateKeyForConfig(rt.config),
       );
       rt.systemOneCycleEnteredPositions.clear();
       const closedLedgerForCycle = yield* rt.readClosedLedgerForCycle();

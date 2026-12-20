@@ -38,9 +38,12 @@ import {
   type SystemOneConfigLike,
 } from "../engine/systemone-service.js";
 import {
+  SYSTEMONE_BREAKER_STATE_METADATA_KEY,
   hydrateSystemOneVerdictCacheFromRecords,
+  persistedSystemOneBreakerOpen,
   resetSystemOneGateForTest,
   resetSystemOneVerdictCacheForTest,
+  systemOneBreakerState,
   systemOneCacheKey,
   systemOneCachedVerdict,
   systemOneCachedVerdictWithAge,
@@ -51,6 +54,7 @@ import {
   buildSystemOneShadowState,
   hydrateSystemOneIfEnabled,
   persistSystemOneVerdict,
+  systemOneBreakerStateKeyForConfig,
   systemOneCacheKeyForPool,
 } from "../engine/cycle/systemone-runtime.js";
 import { createDatabase } from "../engine/db.js";
@@ -706,6 +710,89 @@ describe("System One startup cache hydration", () => {
       );
       expect(hydrated).toBe(0);
       expect(systemOneCachedVerdict(expiredKey, now)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("skips persisting local refusals and scopes breaker hydration by provider/model", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-systemone-scope-"));
+    const dbPath = join(dir, "prism.db");
+    createDatabase(dbPath).close();
+    try {
+      const localRefusal: SystemOneJudgments = {
+        ...SYSTEMONE_DISABLED,
+        ok: false,
+        failure: "rate_limited",
+        providerAttempted: false,
+      };
+      const providerFailure: SystemOneJudgments = {
+        ...SYSTEMONE_DISABLED,
+        ok: false,
+        failure: "rate_limited",
+        providerAttempted: true,
+      };
+      const opencodeKey = systemOneBreakerStateKeyForConfig({
+        systemOneProvider: "opencode-go",
+        systemOneModel: "gemini-decision-2",
+        opencodeApiKey: "oc-key",
+      });
+      const cloudflareKey = systemOneBreakerStateKeyForConfig(CLOUDFLARE_CONFIG);
+      expect(opencodeKey).toBe("systemone:breaker_state:opencode-go:gemini-decision-2");
+      expect(cloudflareKey).toBe("systemone:breaker_state:cloudflare-workers-ai:clef-2");
+      const effect = Effect.gen(function* () {
+        const db = yield* DbService;
+        if (
+          db.saveSystemOneVerdict === undefined ||
+          db.getSystemOneVerdicts === undefined ||
+          db.setMetadata === undefined ||
+          db.getMetadata === undefined
+        ) {
+          throw new Error("missing db methods");
+        }
+        const baseInput = {
+          db,
+          cycleId: "cycle-scope",
+          poolAddress: "poolScope",
+          statsSource: "datapi",
+          feesMeasured: true,
+          fromCache: false,
+          cacheAgeMs: null,
+          halveApplied: false,
+          threshold: 0.35,
+        };
+        yield* persistSystemOneVerdict(
+          { ...baseInput, judgments: localRefusal },
+          CLOUDFLARE_CONFIG,
+        );
+        yield* persistSystemOneVerdict(
+          { ...baseInput, judgments: providerFailure },
+          CLOUDFLARE_CONFIG,
+        );
+        const rows = yield* db.getSystemOneVerdicts(0);
+        const now = Date.now();
+        yield* db.setMetadata(
+          SYSTEMONE_BREAKER_STATE_METADATA_KEY,
+          JSON.stringify({ cooldownUntil: now + 60_000, failures: 4 }),
+        );
+        resetSystemOneGateForTest();
+        const state = {
+          budgetHydrated: false,
+          breakerRestored: false,
+          verdictCacheHydrated: false,
+        };
+        yield* hydrateSystemOneIfEnabled(db, state, true, 45 * 60_000, opencodeKey);
+        const scopedRaw = yield* db.getMetadata(opencodeKey);
+        const legacyRaw = yield* db.getMetadata(SYSTEMONE_BREAKER_STATE_METADATA_KEY);
+        return { rows, breaker: systemOneBreakerState(), state, scopedRaw, legacyRaw, now };
+      });
+      const result = await Effect.runPromise(effect.pipe(Effect.provide(DbLive(dbPath))));
+      expect(result.rows).toHaveLength(1);
+      expect(result.rows[0]?.failure).toBe("rate_limited");
+      expect(result.rows[0]?.provider).toBe("cloudflare-workers-ai");
+      expect(result.breaker).toEqual({ cooldownUntil: 0, failures: 0 });
+      expect(persistedSystemOneBreakerOpen(result.scopedRaw, result.now)).toBe(false);
+      expect(persistedSystemOneBreakerOpen(result.legacyRaw, result.now)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

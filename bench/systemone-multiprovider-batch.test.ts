@@ -28,6 +28,7 @@ import {
   buildSystemOneEnvelope,
   consultSystemOneBatch,
   consultSystemOneJudgments,
+  extractSystemOneAnswers,
   resolveSystemOneTarget,
   type SystemOneConfigLike,
 } from "../engine/systemone-service.js";
@@ -190,6 +191,14 @@ describe("models.dev capability + limit guardrails", () => {
     expect(gemini.scoreLevels).toBe(255);
     expect(gemini.inputUsdPerMillion).toBe(0.1);
     expect(gemini.protocol).toBe("gemini-decisions");
+
+    const opencode = resolveSystemOneModelCapabilities("opencode-go", "gemini-decision-2");
+    expect(opencode.id).toBe("gemini-decision-2");
+    expect(opencode.protocol).toBe("opencode-go");
+    expect(opencode.maxQuestionsPerCall).toBe(1_000);
+    expect(opencode.contextWindowTokens).toBe(262_144);
+    expect(opencode.scoreLevels).toBe(255);
+    expect(opencode.inputUsdPerMillion).toBe(0.1);
 
     const luna = resolveSystemOneModelCapabilities("systemone-compat", "gpt-6-luna");
     expect(luna.inputUsdPerMillion).toBe(0.1);
@@ -470,6 +479,78 @@ describe("multi-provider adapters + strict validation", () => {
     expect(Object.keys(body.questions).sort()).toEqual(
       [...selectSystemOneQuestionsForPool(makeSystemOnePool())].sort(),
     );
+  });
+
+  it("encodes OpenCode Go Gemini Decision 2 via POST .../systemone with bearer + org headers", async () => {
+    const target = resolveSystemOneTarget(
+      {
+        systemOneEnabled: true,
+        systemOneProvider: "opencode-go",
+        systemOneModel: "",
+        opencodeApiKey: "oc-key",
+        opencodeOrgId: "wrk-org",
+      },
+      {},
+    );
+    expect(target.ready).toBe(true);
+    expect(target.provider).toBe("opencode-go");
+    expect(target.model).toBe("gemini-decision-2");
+    expect(target.baseUrl).toBe("https://opencode.ai/inference/go/systemone/v1");
+    const missing = resolveSystemOneTarget(
+      { systemOneEnabled: true, systemOneProvider: "opencode-go", systemOneModel: "" },
+      {},
+    );
+    expect(missing.missingCredentials).toContain("OPENCODE_API_KEY");
+
+    let seenUrl = "";
+    let seenBody = "";
+    let seenHeaders = new Headers();
+    const fetchImpl: FetchLike = async (input, init) => {
+      seenUrl = inputUrl(input);
+      // SAFETY: service serializes a JSON string body.
+      seenBody = init?.body as string;
+      seenHeaders = new Headers(init?.headers);
+      return okResponse(baseAnswers());
+    };
+    const out = await consultSystemOneJudgments(
+      makeSystemOnePool(),
+      {
+        systemOneEnabled: true,
+        systemOneProvider: "opencode-go",
+        systemOneModel: "gemini-decision-2",
+        opencodeApiKey: "oc-key",
+        opencodeOrgId: "wrk-org",
+      },
+      { fetchImpl },
+    );
+    expect(out.ok).toBe(true);
+    expect(seenUrl).toBe("https://opencode.ai/inference/go/systemone/v1/systemone");
+    expect(seenHeaders.get("authorization")).toBe("Bearer oc-key");
+    expect(seenHeaders.get("x-opencode-org-id")).toBe("wrk-org");
+    expect(seenHeaders.get("user-agent")).toContain("opencode/");
+    const body = parseJson<{ model: string; state: JsonRecord; questions: JsonRecord }>(seenBody);
+    expect(body.model).toBe("gemini-decision-2");
+    expect(body.state).toBeDefined();
+    expect(Object.keys(body.questions).sort()).toEqual(
+      [...selectSystemOneQuestionsForPool(makeSystemOnePool())].sort(),
+    );
+  });
+
+  it("accepts the OpenCode Go system-one response envelope with usage metadata", () => {
+    const parsed = extractSystemOneAnswers({
+      model: "gemini-decision-2",
+      answers: baseAnswers(),
+      usage: {
+        input_tokens: 81,
+        output_tokens: 0,
+        cost: 0,
+        opencode: { billing_source: "go", list_cost: 0.0000081 },
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(Object.keys(parsed.answers)).toContain("deposit_pick");
+    }
   });
 
   it("encodes systemone-compat Decisions and OpenAI-compatible chat completions", async () => {
@@ -1695,7 +1776,8 @@ describe("SQLite persistence + prism systemone report E2E", () => {
       });
       expect(spendReport.verdicts.estimatedSpendUsd).toBeCloseTo(0.001, 10);
       expect(spendReport.verdicts.spendTodayUsd).toBeCloseTo(0.001, 10);
-      expect(spendReport.verdicts.total).toBe(3);
+      expect(spendReport.verdicts.total).toBe(2);
+      expect(spendReport.verdicts.localSkips).toBe(1);
       expect(spendReport.verdicts.cacheHits).toBe(1);
 
       // Durable reservations are charged once at their full cost; surviving

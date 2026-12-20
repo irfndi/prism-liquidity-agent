@@ -23,6 +23,8 @@ export interface DoctorSystemOneRuntimeConfig {
   readonly systemOneBaseUrl?: string | undefined;
   readonly systemOneApiKey?: string | undefined;
   readonly geminiApiKey?: string | undefined;
+  readonly opencodeApiKey?: string | undefined;
+  readonly opencodeOrgId?: string | undefined;
   readonly cloudflareAccountId?: string | undefined;
   readonly cloudflareApiToken?: string | undefined;
   readonly systemOneStressHalveEnabled?: boolean | undefined;
@@ -61,6 +63,8 @@ export function checkSystemOne(
       systemOneBaseUrl: baseUrl,
       systemOneApiKey: effective?.systemOneApiKey ?? env.SYSTEMONE_API_KEY,
       geminiApiKey: effective?.geminiApiKey ?? env.GEMINI_API_KEY,
+      opencodeApiKey: effective?.opencodeApiKey ?? env.OPENCODE_API_KEY,
+      opencodeOrgId: effective?.opencodeOrgId ?? env.OPENCODE_ORG_ID,
       cloudflareAccountId: effective?.cloudflareAccountId ?? env.CLOUDFLARE_ACCOUNT_ID,
       cloudflareApiToken: effective?.cloudflareApiToken ?? env.CLOUDFLARE_API_TOKEN,
     },

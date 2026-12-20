@@ -93,6 +93,7 @@ export function formatSystemOneReportText(report: SystemOneReport): string {
   const lines = [
     `System One report (last ${report.windowDays}d)`,
     `  verdicts: total ${report.verdicts.total} ok ${report.verdicts.ok} failed ${report.verdicts.failed} ` +
+      `localSkips ${report.verdicts.localSkips} ` +
       `failureRate ${formatNullableNumber(report.verdicts.failureRate)} ` +
       `cacheHitRate ${formatNullableNumber(report.verdicts.cacheHitRate)} ` +
       `halveApplied ${report.verdicts.halveApplied}`,
