@@ -29,6 +29,12 @@ export interface HarnessPositionSnapshot {
   readonly pendingClosePositions: ReadonlyArray<PositionRecord>;
   readonly closedRealizedPnlUsd: number;
   readonly closedRealizedPnlSol: number | null;
+  /**
+   * True when any component read failed; the arrays/totals are then PARTIAL
+   * (successful legs only) and an empty list does not prove a flat ledger.
+   * The atomic transaction read never sets this (it fails as a whole).
+   */
+  readonly readFailed: boolean;
 }
 
 export interface PositionRecord {

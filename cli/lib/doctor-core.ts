@@ -65,14 +65,10 @@ interface RpcEnv {
 }
 
 export function readRpcEnv(): RpcEnv {
-  const fallbackParts = [
-    process.env.SOLANA_RPC_FALLBACK_URL?.trim() ?? "",
-    process.env.SOLANA_RPC_FALLBACK_URLS?.trim() ?? "",
-  ].filter((part) => part !== "");
   return {
     primary: process.env.SOLANA_RPC_URL?.trim() ?? "",
     helius: process.env.HELIUS_API_KEY?.trim() ?? "",
-    fallback: fallbackParts.join(","),
+    fallback: process.env.SOLANA_RPC_FALLBACK_URL?.trim() ?? "",
   };
 }
 

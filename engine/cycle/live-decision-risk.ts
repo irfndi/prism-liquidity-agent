@@ -37,6 +37,7 @@ import {
   firstCrowdingBlocker,
   isRunnerLaunchEntry,
   resolveEntryGatePlan,
+  type GateEntryPlanResult,
 } from "./entry-geometry.js";
 import { targetPositionId } from "./live-exit-settlement.js";
 import { rwaMarketHoursEnterBlockReason } from "./rwa-market-hours-gate.js";
@@ -844,7 +845,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       }
 
       /** Geometry the dispatch will use (same resolvers; no drift). */
-      function resolveGateEntryPlanForPool(): GateEntryPlan {
+      function resolveGateEntryPlanForPool(): GateEntryPlanResult {
         const runnerPool = frame.isMarketRunner(frame.poolAddress);
         const researchRunnerEntry =
           solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) &&
@@ -935,13 +936,38 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         });
       }
 
+      /**
+       * Infeasible approved runner band (paper SOL deep-bid research):
+       * capacity-style skip BEFORE any range-screening gate, so no gate ever
+       * screens — and no dispatcher ever funds — the normal range this entry
+       * would otherwise fall back to. Unconditional (not tied to the crowding
+       * toggle): an entry whose band cannot cover the requested depth within
+       * the width cap is never approved, whatever else is enabled.
+       */
+      function checkSolBidBandEnter(): Effect.Effect<{ done: boolean } | null, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return null;
+          const planResult = resolveGateEntryPlanForPool();
+          if (planResult.ok) return null;
+          const reason = `${planResult.reason} — ENTER skipped (requested SOL-bid research band is infeasible; refusing to fund the normal entry range)`;
+          return yield* skipForQualityGate(
+            reason,
+            `Entry skipped for ${frame.poolAddress}: ${reason} — the approved research band cannot be funded as specified.`,
+          );
+        });
+      }
+
       function checkBinCrowdingEnter(): Effect.Effect<{ done: boolean } | null, never> {
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
           if (rt.config.binCrowdingEnabled !== true) return null;
           const sizeUsd = decision.positionSizeUsd;
           if (sizeUsd === undefined || !(sizeUsd > 0)) return null;
-          const entryPlan = resolveGateEntryPlanForPool();
+          const planResult = resolveGateEntryPlanForPool();
+          // Infeasible band: checkSolBidBandEnter already skipped this entry
+          // above, so there is no funded range left to screen.
+          if (!planResult.ok) return null;
+          const entryPlan: GateEntryPlan = planResult.plan;
           const valuedBins = yield* resolveGateValuedBins();
           const ladderSplit = resolveGatePaperLadderSplit(sizeUsd, entryPlan);
           const blocker = binCrowdingBlocker(
@@ -1032,6 +1058,8 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         });
       }
 
+      const solBidBandGate = yield* checkSolBidBandEnter();
+      if (solBidBandGate) return solBidBandGate;
       const siblingGate = yield* checkSiblingRouteEnter();
       if (siblingGate) return siblingGate;
       const dynamicFeeGate = yield* checkDynamicFeeRegimeEnter();

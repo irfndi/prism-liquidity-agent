@@ -57,6 +57,7 @@ bun run format        # oxfmt --write
 bun run test          # vitest (REQUIRES Bun)
 bun run test:tear     # deterministic @anomaly/tear simulations
 bun run test:mutation # curated mutation smoke gate (weekly + on-demand)
+bun run test:lint-rules # anti-slop Oxlint rule tests (REQUIRES Node >= 22 — RuleTester refuses Bun; CI lint job pins Node)
 bun run docs:audit    # agent-facing doc claims vs repo truth
 bun run verify:lean   # Lean 4 kernels + proofs (lake build)
 bun run verify:tla    # pure Everystate TLA+ (ZERO Java; fixed + negative controls)
@@ -405,17 +406,14 @@ isolated, read-only data path and are never added to `marketScanPools`,
   tests (when cargo is installed: `cargo fmt --check` + `cargo test` with
   `LEAN_BIN` pointing at the built kernels), pure Everystate TLA+ (`verify:tla`:
   **ZERO Java** — no JDK needed, no mutable jar download; everystate is a
-  lockfile-pinned devDependency with a native launcher) on every fixed config (`LedgerFixed`, `LedgerSettlementFixed`, `PolicyFixed`, `TaExhaustionFixed`,
-  `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`, `TxHistoryFixed`, `ReshapeFixed`,
-  `ReshapeTriggerZero`, `StaleReadFixed`, `VenueFixed`, `VenueClaimableFixed`, `RaydiumPaperFixed`,
-  `RaydiumPaperGateOff`, `RaydiumPaperDisabled`, `OrcaPaperFixed`,
-  `OrcaPaperGateOff`, `OrcaPaperDisabled`), and everystate on every buggy
-  config (`LedgerBuggy`, `LedgerOverheadBuggy`, `LedgerSettlementBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`,
-  `TaExhaustionHoldBuggy`, `ResilienceBuggy`, `TxHistoryBuggy`, `ReshapeBuggy`, `StaleReadBuggy`,
-  `StaleReadBootBuggy`, `StaleReadAddBuggy`, `VenueEmbeddedFeeBuggy`, `VenuePartialCloseBuggy`,
-  `RaydiumPaperBuggy`, `RaydiumPaperOmitCostsBuggy`, `RaydiumPaperGateBuggy`, `OrcaPaperBuggy`,
-  `OrcaPaperOmitCostsBuggy`, `OrcaPaperGateBuggy`) which **must
-  fail**. The buggy configs are the negative controls — if one ever passes, the model stopped
+  lockfile-pinned devDependency with a native launcher) on every config
+  registered in `scripts/tla-verify.sh` (120 configs under `native/tla/` at
+  this writing; the script preflight-checks — before running anything — that
+  every `.cfg` on disk is registered exactly once and every `.tla` has at
+  least one must-pass and one must-fail control, then executes each config
+  under a per-config timeout, `TLA_PER_CONFIG_TIMEOUT_S` default 120). Every
+  `*Buggy` control **must fail** (everystate halts at the first violated
+  invariant, which must be the control's target). The buggy configs are the negative controls — if one ever passes, the model stopped
   detecting the regression it exists for. A change that cannot pass all gates is not done.
 - **Test quality discipline.** No low-value, snapshot-only, copy-paste, or
   spy-only tests. Prefer E2E tests with a verifiable, repeatable artifact,
@@ -445,10 +443,13 @@ isolated, read-only data path and are never added to `marketScanPools`,
   (EXIT/HOLD/ROTATE decision table, 10,648 observations), `TaExhaustion.tla` (the TA gate's temporal
   contract: profit-only — a losing or unknown projected P&L can never be closed by the TA path,
   measured fee/IL is not an exception — plus the hold floor, honest-gate liveness, and a must-fail
-  pre-#237 control), and `Resilience.tla` (the RPC retry budget + circuit breaker, matching the runtime's two
-  classifiers: `isRpcNetworkError` strikes on rate limits, HTTP 4xx/5xx and transport failures,
-  `isRetriableError` retries the rate-limited class only, a caller-side error does neither, and a
-  refused call never opens the breaker), and `TxHistory.tla` (the tx-history backfill sweep: the
+  pre-#237 control), and `Resilience.tla` (the RPC retry budget + circuit breaker + parked-leg
+  selection, matching the runtime's three classes: `isRetriableError` retries rate-limit/timeout
+  only, `isCircuitBreakerFailure` strikes rate-limit/timeout/endpoint only — capability,
+  auth/quota and caller-side errors never strike — a terminal rate-limit/auth failure parks the
+  leg, a parked leg is rotated past or, when every leg is parked, rejected without a call, and a
+  refused call never opens the breaker; negative controls pin each exclusion), and
+  `TxHistory.tla` (the tx-history backfill sweep: the
   watermark advances only on a complete sweep — never past a failed fetch/decode — replay is
   idempotent via the known-row skip, and a complete sweep eventually reaches the head; the buggy
   config advances on partial failure), `Reshape.tla` (anchor-relative redistribution trigger: null

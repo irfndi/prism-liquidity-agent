@@ -364,7 +364,7 @@ describe("unified RPC URL/text redaction", () => {
     // consuming it whole; both legs survive with only the secret masked.
     expect(
       redactConfigValue(
-        "SOLANA_RPC_FALLBACK_URLS",
+        "SOLANA_RPC_FALLBACK_URL",
         'https://one.example/?cluster=mainnet,https://two.example/?password="hunter2"&cluster=mainnet',
       ),
     ).toBe(
@@ -592,10 +592,12 @@ describe("RPC pool configuration + multi-key Helius", () => {
     );
   });
 
-  it("supports SOLANA_RPC_FALLBACK_URLS plural as a merged alias", async () => {
+  it("reads a comma-separated SOLANA_RPC_FALLBACK_URL list", async () => {
     vi.stubEnv("SOLANA_RPC_URL", "https://paid.example/rpc?api-key=K");
-    vi.stubEnv("SOLANA_RPC_FALLBACK_URL", "https://fb1.example/rpc");
-    vi.stubEnv("SOLANA_RPC_FALLBACK_URLS", "https://fb2.example/rpc, https://fb3.example/rpc");
+    vi.stubEnv(
+      "SOLANA_RPC_FALLBACK_URL",
+      "https://fb1.example/rpc, https://fb2.example/rpc, https://fb3.example/rpc",
+    );
     const cfg = await loadConfig();
     expect(cfg.solanaRpcFallbackUrl).toBe(
       "https://fb1.example/rpc,https://fb2.example/rpc,https://fb3.example/rpc",

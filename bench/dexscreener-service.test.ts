@@ -475,6 +475,24 @@ describe("DexScreener batch token prices", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(urls[0]).toContain(mints.slice(0, 30).join(","));
   });
+
+  it("falls back to the default endpoint when DEXSCREENER_TOKEN_API_URL is empty", async () => {
+    setDexscreenerRequestIntervalMsForTest(0);
+    const previous = process.env.DEXSCREENER_TOKEN_API_URL;
+    process.env.DEXSCREENER_TOKEN_API_URL = "";
+    try {
+      const urls: string[] = [];
+      const fetchImpl = vi.fn((input: string | URL | Request) => {
+        urls.push(input instanceof Request ? input.url : input instanceof URL ? input.href : input);
+        return Promise.resolve(new Response("[]", { status: 200 }));
+      });
+      await getDexscreenerTokenPrices(["MintA"], { fetchImpl });
+      expect(urls).toEqual(["https://api.dexscreener.com/tokens/v1/solana/MintA"]);
+    } finally {
+      if (previous === undefined) delete process.env.DEXSCREENER_TOKEN_API_URL;
+      else process.env.DEXSCREENER_TOKEN_API_URL = previous;
+    }
+  });
 });
 
 describe("getDexscreenerPoolStats request pacing", () => {

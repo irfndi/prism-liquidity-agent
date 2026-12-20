@@ -11,6 +11,7 @@ import {
   persistSweptSettlementJobs,
   processSettlementJobs,
   settlementOverduePauseAction,
+  type SettlementOverduePauseAction,
   shouldAutoResolveCoreDataPause,
   shouldAutoResolveExecutionFailuresPause,
   shouldTriggerSafetyPause,
@@ -49,7 +50,7 @@ import {
   resolveSystemOneTarget,
 } from "../systemone-service.js";
 import { prefetchTokenRisks } from "../token-risk-service.js";
-import { AgentCycle, AgentProposal, SettlementJobRecord } from "../types.js";
+import { AgentCycle, AgentProposal, SafetyPauseRecord, SettlementJobRecord } from "../types.js";
 import { settleWireMeterResponses, snapshotAndResetWireBytes } from "../wire-meter.js";
 import { SNAPSHOT_PRUNE_INTERVAL_MS, idleRedeployLogger, logger } from "./cycle-support.js";
 import { buildPositionSnapshots } from "./pool-state-hydration.js";
@@ -591,6 +592,122 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       }
     });
   }
+  function persistSafetyPause(pause: SafetyPauseRecord): Effect.Effect<boolean, never> {
+    return rt.db.saveSafetyPause(pause).pipe(
+      Effect.map(() => true),
+      Effect.catch(() => Effect.succeed(false)),
+    );
+  }
+
+  /** Retry persisting an armed pause whose earlier write failed; returns
+   * true when the in-memory pause must be kept over the DB re-read. */
+  function retryPendingSettlementPause(args: {
+    readonly walletAddress: string;
+    readonly agentInstanceId: string;
+  }): Effect.Effect<boolean, never> {
+    return Effect.gen(function* () {
+      const pendingPause = rt.activeSafetyPause;
+      if (
+        pendingPause === null ||
+        pendingPause.reason !== "settlement_overdue" ||
+        pendingPause.resolvedAt !== null
+      ) {
+        rt.settlementPauseWritePending = false;
+        return false;
+      }
+      const dbPause = yield* rt.db
+        .getSafetyPause(args.walletAddress, args.agentInstanceId)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      if (
+        dbPause !== null &&
+        dbPause.resolvedAt !== null &&
+        dbPause.resolvedAt > pendingPause.triggeredAt
+      ) {
+        // Resolved externally (e.g. `prism resume`) after our failed arm:
+        // operator intent wins over the stale pending write.
+        rt.activeSafetyPause = dbPause;
+        rt.settlementPauseWritePending = false;
+        return false;
+      }
+      const persisted = yield* persistSafetyPause(pendingPause);
+      if (!persisted) {
+        logger.warn(
+          "[settlement_overdue] safety-pause arm persistence retry failed — keeping the pause armed in memory (fail-closed)",
+          {
+            walletAddress: args.walletAddress,
+            agentInstanceId: args.agentInstanceId,
+            triggeredAt: pendingPause.triggeredAt,
+          },
+        );
+        return true;
+      }
+      rt.settlementPauseWritePending = false;
+      return false;
+    });
+  }
+
+  /**
+   * Apply the settlement_overdue arm/resolve decision without ever letting
+   * a DB re-read overwrite an in-memory pause whose write failed (issue
+   * #598): a failed arm stays armed fail-closed in memory and is retried
+   * next cycle; a failed resolve reverts to armed (an unpersisted resolve
+   * must not lift the pause) and is retried next cycle via the armed +
+   * unstuck resolve path.
+   */
+  function applySettlementOverduePauseAction(args: {
+    readonly pauseAction: SettlementOverduePauseAction;
+    readonly settlementNow: number;
+    readonly walletAddress: string;
+    readonly agentInstanceId: string;
+  }): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      const { pauseAction, settlementNow, walletAddress, agentInstanceId } = args;
+      let keepInMemoryPause = false;
+      if (pauseAction.kind === "arm") {
+        rt.activeSafetyPause = {
+          walletAddress,
+          agentInstanceId,
+          reason: "settlement_overdue",
+          triggeredAt: settlementNow,
+          resolvedAt: null,
+        };
+        const persisted = yield* persistSafetyPause(rt.activeSafetyPause);
+        if (!persisted) {
+          keepInMemoryPause = true;
+          rt.settlementPauseWritePending = true;
+          logger.warn(
+            "[settlement_overdue] safety-pause arm could not be persisted — keeping the pause armed in memory (fail-closed) and retrying next cycle",
+            { walletAddress, agentInstanceId, triggeredAt: settlementNow },
+          );
+        } else {
+          rt.settlementPauseWritePending = false;
+        }
+      } else if (pauseAction.kind === "resolve" && rt.activeSafetyPause !== null) {
+        const armedPause = rt.activeSafetyPause;
+        const resolvedPause = { ...armedPause, resolvedAt: settlementNow };
+        rt.activeSafetyPause = resolvedPause;
+        const persisted = yield* persistSafetyPause(resolvedPause);
+        if (!persisted) {
+          rt.activeSafetyPause = armedPause;
+          keepInMemoryPause = true;
+          logger.warn(
+            "[settlement_overdue] safety-pause resolve could not be persisted — keeping the pause armed (fail-closed) and retrying next cycle",
+            { walletAddress, agentInstanceId, triggeredAt: armedPause.triggeredAt },
+          );
+        } else {
+          rt.settlementPauseWritePending = false;
+        }
+      } else if (rt.settlementPauseWritePending) {
+        keepInMemoryPause = yield* retryPendingSettlementPause({ walletAddress, agentInstanceId });
+      }
+      if (!keepInMemoryPause) {
+        rt.activeSafetyPause = yield* rt.db
+          .getSafetyPause(walletAddress, agentInstanceId)
+          .pipe(Effect.catch(() => Effect.succeed(rt.activeSafetyPause)));
+      }
+    });
+  }
+
   /** Autonomous settlement phase: orphan sweep, job processing, overdue pause.
    * Returns the oldest stuck-settlement age for the cycle safety evaluation. */
   function runCycleSettlementPhase(): Effect.Effect<number, never> {
@@ -661,25 +778,18 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         activePauseResolved:
           rt.activeSafetyPause === null || rt.activeSafetyPause.resolvedAt !== null,
       });
-      if (pauseAction.kind === "arm") {
-        rt.activeSafetyPause = {
-          walletAddress: autonomousExecution.walletAddress,
-          agentInstanceId: autonomousExecution.agentInstanceId,
-          reason: "settlement_overdue",
-          triggeredAt: settlementNow,
-          resolvedAt: null,
-        };
-        yield* rt.db.saveSafetyPause(rt.activeSafetyPause).pipe(Effect.catch(() => Effect.void));
-      } else if (pauseAction.kind === "resolve" && rt.activeSafetyPause !== null) {
-        // Issue #166/#196: a settlement_overdue pause must not outlive the
-        // settlements that raised it — auto-resolve once nothing is in
-        // flight or every job is still progressing per policy.
-        rt.activeSafetyPause = { ...rt.activeSafetyPause, resolvedAt: settlementNow };
-        yield* rt.db.saveSafetyPause(rt.activeSafetyPause).pipe(Effect.catch(() => Effect.void));
-      }
-      rt.activeSafetyPause = yield* rt.db
-        .getSafetyPause(autonomousExecution.walletAddress, autonomousExecution.agentInstanceId)
-        .pipe(Effect.catch(() => Effect.succeed(rt.activeSafetyPause)));
+      // Issue #166/#196: a settlement_overdue pause must not outlive the
+      // settlements that raised it — auto-resolve once nothing is in
+      // flight or every job is still progressing per policy. Issue #598:
+      // the arm/resolve apply tracks write success so a failed persist
+      // keeps the fail-closed in-memory latch instead of being overwritten
+      // by the DB re-read.
+      yield* applySettlementOverduePauseAction({
+        pauseAction,
+        settlementNow,
+        walletAddress: autonomousExecution.walletAddress,
+        agentInstanceId: autonomousExecution.agentInstanceId,
+      });
       return oldestSettlementAgeMs;
     });
   }
@@ -1730,6 +1840,9 @@ export function initPostCycleState(rt: LiveProgramRuntime): Effect.Effect<void, 
       verdictCacheHydrated: false,
     };
     rt.systemOneBatchQueue = null;
+    // Issue #598: no settlement_overdue arm is unpersisted at startup — the
+    // startup hydration already loaded the persisted pause row.
+    rt.settlementPauseWritePending = false;
     rt.systemOneCycleEnteredPositions = new Map<
       string,
       { readonly positionId: string; readonly ladderPairId: string | null }

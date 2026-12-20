@@ -444,7 +444,6 @@ describe("doctor checks", () => {
         HELIUS_API_KEY: "key123456789",
         SOLANA_RPC_URL: "https://solana-rpc.publicnode.com",
         SOLANA_RPC_FALLBACK_URL: "https://api.mainnet-beta.solana.com",
-        SOLANA_RPC_FALLBACK_URLS: undefined,
       },
       () => {
         const result = checkRpc();

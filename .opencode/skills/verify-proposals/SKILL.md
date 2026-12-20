@@ -17,6 +17,12 @@ The DB-backed proposal queue (`cli/proposals.ts`, `engine/proposal-schema.ts`,
   become rejected;
 - `prism approve` refuses a stale proposal (`isProposalStale`), returning
   `stale` without changing status;
+- approve and reject are bound to the REVIEWED row instance
+  (`approveProposalIfFresh` / `rejectProposalIfReviewed` bind
+  `proposed_at`/`expires_at` in the UPDATE): a row deleted and recreated
+  under the same id can be neither approved nor rejected from a stale
+  review, and a lost race re-reads the row (`not_found` / `not_pending` /
+  reject-only `superseded`);
 - re-proposing the same pool replaces pending rows only; an active approved row
   blocks the insert (`approved_exists`) and is never silently cancelled or
   replaced by a proposer; the queue capacity is enforced on active non-stale
@@ -73,7 +79,9 @@ already-dispatched proposal (duplicate live ENTER).
   unregistered `.cfg` under `native/tla/`.
 - Engine source the model mirrors (read alongside any change):
   `engine/db/proposals.ts` `insertProposal`, `setProposalStatus`,
-  `approveProposalIfFresh`, `pruneProposals`, `countActiveProposals`,
+  `approveProposalIfFresh`, `rejectProposalIfReviewed` (timestamp-bound:
+  a row recreated under the same id can be neither approved nor rejected
+  from a stale review), `pruneProposals`, `countActiveProposals`,
   `retireConsumedProposals`; `cli/proposals.ts` `proposeCommand` /
   `approveOrRejectCommand` / `transitionProposal`; `engine/proposal-schema.ts`
   `isProposalStale`; `engine/risk-service.ts` `evaluateAgentProposal` and
@@ -210,7 +218,7 @@ The negative controls run on every `verify:tla`. On a scratch edit:
 | `native/tla/Proposals*.cfg` | fixed + six negative-control constant sets |
 | `native/tla/ProposalConsumption.tla`, `ProposalConsumptionFixed.cfg`, `ProposalConsumptionUnknownBuggy.cfg`, `ProposalConsumptionMarkerWriteBuggy.cfg` | consumption protocol: `Approve`, `Dispatch(read)`, `FinalizeHold`, `FinalizeHoldLostMarker`, `FinalizeClean`, `RetireConsumed`; invariants `AtMostOnceExecution`, `ConsumedMarkerDurable`, `TypeInvariant`; fixed + two negative controls |
 | `scripts/tla-verify.sh` | registration, `run_must_pass`/`run_must_fail`, `.cfg` registry completeness check for both proposal models |
-| `engine/db/proposals.ts` | reviewed target: `insertProposal`, `setProposalStatus`, `approveProposalIfFresh`, `pruneProposals`, `countActiveProposals`, `retireConsumedProposals` |
+| `engine/db/proposals.ts` | reviewed target: `insertProposal`, `setProposalStatus`, `approveProposalIfFresh`, `rejectProposalIfReviewed`, `pruneProposals`, `countActiveProposals`, `retireConsumedProposals` |
 | `cli/proposals.ts` | reviewed target: `proposeCommand`, `approveOrRejectCommand`, `transitionProposal` |
 | `engine/proposal-schema.ts` | `isProposalStale` |
 | `engine/risk-service.ts` | `evaluateAgentProposal`, `checkProposalStructuralGates` |

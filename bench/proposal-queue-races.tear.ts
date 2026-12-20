@@ -152,9 +152,14 @@ const queueHost = host<AppState, Act, Reply, Snap>({
         if (action.op === "approve" && isProposalStale(proposal, STALE_MS, app.now)) {
           return { status: "stale" } as const;
         }
-        const nextStatus = action.op === "approve" ? "approved" : "rejected";
-        const updated = yield* db.setProposalStatus(id, nextStatus, ["pending"]);
-        return { status: updated ? nextStatus : "not_pending" } as const;
+        if (action.op === "reject") {
+          // Timestamp-bound reject (mirrors cli/proposals.ts): only the
+          // reviewed instance may transition.
+          const updated = yield* db.rejectProposalIfReviewed(proposal);
+          return { status: updated ? "rejected" : "not_pending" } as const;
+        }
+        const updated = yield* db.setProposalStatus(id, "approved", ["pending"]);
+        return { status: updated ? "approved" : "not_pending" } as const;
       }),
     );
     if (action.op === "approve" && outcome.status === "approved") {

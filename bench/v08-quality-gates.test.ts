@@ -384,24 +384,78 @@ describe("runner entry geometry (research lane precedence)", () => {
     // Regression (discussion r4989862906): the sell ladder was consulted first,
     // so enabling both flags replaced an approved deep bid with an above-market
     // X ask — the paper experiment funded the opposite side of the book.
-    const geometry = resolveRunnerEntryGeometry(
+    const result = resolveRunnerEntryGeometry(
       { ...baseConfig, solBidResearchEnabled: true },
       BIN_STEP,
       ACTIVE_BIN,
       true,
     );
-    expect(geometry).not.toBeNull();
-    expect(geometry!.singleSidedSide).toBe("y");
-    expect(geometry!.bounds).toBeNull();
-    expect(geometry!.dipOffsetBins).toBeLessThan(0);
+    expect(result).not.toBeNull();
+    expect(result!.ok).toBe(true);
+    if (!result!.ok) return;
+    expect(result!.geometry.singleSidedSide).toBe("y");
+    expect(result!.geometry.bounds).toBeNull();
+    expect(result!.geometry.dipOffsetBins).toBeLessThan(0);
+    // Wholly below market: upper edge sits one bin under the active bin.
+    expect(result!.geometry.dipOffsetBins + result!.geometry.halfWidthBins!).toBe(-1);
   });
 
   it("still gives ordinary runners the above-market X ask", () => {
-    const geometry = resolveRunnerEntryGeometry(baseConfig, BIN_STEP, ACTIVE_BIN, true);
-    expect(geometry).not.toBeNull();
-    expect(geometry!.singleSidedSide).toBe("x");
-    expect(geometry!.bounds).not.toBeNull();
-    expect(geometry!.bounds!.lowerBinId).toBeGreaterThan(ACTIVE_BIN);
+    const result = resolveRunnerEntryGeometry(baseConfig, BIN_STEP, ACTIVE_BIN, true);
+    expect(result).not.toBeNull();
+    expect(result!.ok).toBe(true);
+    if (!result!.ok) return;
+    expect(result!.geometry.singleSidedSide).toBe("x");
+    expect(result!.geometry.bounds).not.toBeNull();
+    expect(result!.geometry.bounds!.lowerBinId).toBeGreaterThan(ACTIVE_BIN);
+  });
+
+  it("returns null for a non-runner entry (no runner geometry at all)", () => {
+    expect(resolveRunnerEntryGeometry(baseConfig, BIN_STEP, ACTIVE_BIN, false)).toBeNull();
+  });
+
+  // Issue #618: an infeasible research band must be represented explicitly so
+  // dispatchers skip the entry — never a neutral geometry a caller can fund
+  // as the normal centered range.
+  it.each([
+    ["width-exceeded", { solBidResearchDepthPct: 0.71, maxRebalanceRangeBins: 200 }, 10],
+    ["width-exceeded", { solBidResearchDepthPct: 0.71, maxRebalanceRangeBins: 10 }, BIN_STEP],
+    ["invalid-input", { solBidResearchDepthPct: 0 }, BIN_STEP],
+    ["invalid-input", { solBidResearchDepthPct: 1 }, BIN_STEP],
+    ["invalid-input", { solBidResearchDepthPct: -0.5 }, BIN_STEP],
+    ["invalid-input", { solBidResearchDepthPct: Number.NaN }, BIN_STEP],
+    ["invalid-input", { solBidResearchDepthPct: 0.71 }, 0],
+    ["invalid-input", { solBidResearchDepthPct: 0.71 }, Number.NaN],
+  ])("fails closed (%s) instead of neutral geometry", (expectedReason, overrides, binStep) => {
+    const result = resolveRunnerEntryGeometry(
+      { ...baseConfig, solBidResearchEnabled: true, ...overrides },
+      binStep,
+      ACTIVE_BIN,
+      true,
+    );
+    expect(result).not.toBeNull();
+    expect(result!.ok).toBe(false);
+    if (result!.ok) return;
+    expect(result!.reason).toContain("[sol-bid-range]");
+    expect(result!.reason).toContain(expectedReason === "invalid-input" ? "invalid" : "needs");
+    // No fallback geometry fields leak alongside the refusal.
+    expect(result).not.toHaveProperty("geometry");
+    expect(result).not.toHaveProperty("dipOffsetBins");
+  });
+
+  it("does not consult the sell ladder to rescue an infeasible research band", () => {
+    const result = resolveRunnerEntryGeometry(
+      {
+        ...baseConfig,
+        solBidResearchEnabled: true,
+        solBidResearchDepthPct: 0.71,
+        maxRebalanceRangeBins: 10,
+      },
+      BIN_STEP,
+      ACTIVE_BIN,
+      true,
+    );
+    expect(result?.ok).toBe(false);
   });
 
   it("derives the redeploy runner lane from the POOL, not the decision", () => {
@@ -961,7 +1015,7 @@ describe("runner sell ladder", () => {
   });
 
   it("screens the applied ask band as EXPLICIT bounds (never re-split by the paper ladder)", () => {
-    const plan = resolveEntryGatePlan({
+    const result = resolveEntryGatePlan({
       decision: {},
       pool: { activeBinId: 5000, binStep: 10 },
       rangeHalfWidth: 20,
@@ -978,6 +1032,9 @@ describe("runner sell ladder", () => {
       },
       strategy: DLMMStrategy,
     });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const plan = result.plan;
     expect(plan.explicitBounds).toBe(true);
     expect(plan.lowerBinId).toBe(5002);
     expect(plan.upperBinId).toBe(5012);
@@ -1005,7 +1062,7 @@ describe("runner sell ladder", () => {
   });
 
   it("reveals via the dip geometry when the operator cap rejects the ask band", () => {
-    const plan = resolveEntryGatePlan({
+    const result = resolveEntryGatePlan({
       decision: {},
       pool: { activeBinId: 5000, binStep: 10 },
       rangeHalfWidth: 20,
@@ -1022,10 +1079,102 @@ describe("runner sell ladder", () => {
       },
       strategy: DLMMStrategy,
     });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
     // The oversized band fails INERT (it is never silently narrowed), and the
     // caller keeps the runner dip geometry for that entry.
-    expect(plan.explicitBounds).toBe(false);
-    expect(plan.dipOffsetBins).toBeLessThan(0);
+    expect(result.plan.explicitBounds).toBe(false);
+    expect(result.plan.dipOffsetBins).toBeLessThan(0);
+  });
+
+  // Issue #618 regression: an infeasible SOL-bid research band must surface
+  // as an explicit refusal — the gate plan must NOT fall back to a normal
+  // recommendBinRange band centered on the active bin.
+  it("refuses the gate plan for an infeasible research band without consulting the normal range", () => {
+    let recommendCalls = 0;
+    const result = resolveEntryGatePlan({
+      decision: {},
+      pool: { activeBinId: 5000, binStep: 25 },
+      rangeHalfWidth: 20,
+      runnerEntry: true,
+      config: {
+        runnerSellLadderEnabled: true,
+        runnerSellLadderGapBins: 1,
+        runnerSellLadderHalfWidthBins: 5,
+        maxRebalanceRangeBins: 10,
+        paperTrading: true,
+        solBidResearchEnabled: true,
+        solBidResearchDepthPct: 0.71,
+        launchRunnerDipPct: 0.12,
+        launchRunnerHalfWidthBins: 5,
+      },
+      strategy: {
+        recommendBinRange: (...args: Parameters<typeof DLMMStrategy.recommendBinRange>) => {
+          recommendCalls += 1;
+          return DLMMStrategy.recommendBinRange(...args);
+        },
+      },
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toContain("[sol-bid-range]");
+    expect(result).not.toHaveProperty("plan");
+    // The normal-range fallback is the bug: it must never even be consulted.
+    expect(recommendCalls).toBe(0);
+  });
+
+  it("keeps a feasible research band wholly below the active bin in the gate plan", () => {
+    const result = resolveEntryGatePlan({
+      decision: {},
+      pool: { activeBinId: 5000, binStep: 200 },
+      rangeHalfWidth: 20,
+      runnerEntry: true,
+      config: {
+        runnerSellLadderEnabled: false,
+        runnerSellLadderGapBins: 1,
+        runnerSellLadderHalfWidthBins: 5,
+        maxRebalanceRangeBins: 200,
+        paperTrading: true,
+        solBidResearchEnabled: true,
+        solBidResearchDepthPct: 0.71,
+        launchRunnerDipPct: 0.12,
+        launchRunnerHalfWidthBins: 5,
+      },
+      strategy: DLMMStrategy,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.plan.upperBinId).toBe(4999);
+    expect(result.plan.lowerBinId).toBeLessThan(result.plan.upperBinId);
+    expect(result.plan.dipOffsetBins).toBeLessThan(0);
+    expect(result.plan.halfWidthBins).toBeGreaterThanOrEqual(1);
+  });
+
+  it("still resolves a normal (non-runner, non-research) entry plan unchanged", () => {
+    const result = resolveEntryGatePlan({
+      decision: {},
+      pool: { activeBinId: 5000, binStep: 25 },
+      rangeHalfWidth: 20,
+      runnerEntry: false,
+      config: {
+        runnerSellLadderEnabled: false,
+        runnerSellLadderGapBins: 1,
+        runnerSellLadderHalfWidthBins: 5,
+        maxRebalanceRangeBins: 200,
+        paperTrading: true,
+        solBidResearchEnabled: true,
+        solBidResearchDepthPct: 0.71,
+        launchRunnerDipPct: 0.12,
+        launchRunnerHalfWidthBins: 5,
+      },
+      strategy: DLMMStrategy,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // Not a runner entry: the research band is never consulted, so even an
+    // infeasible depth cannot block the ordinary centered range.
+    expect(result.plan.lowerBinId).toBe(4980);
+    expect(result.plan.upperBinId).toBe(5020);
   });
 });
 

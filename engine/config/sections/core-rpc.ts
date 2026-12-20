@@ -5,7 +5,6 @@ import {
   CAPITAL_TIER_VALUES,
   keylessPublicRpcOverride,
   normalizeHeliusUrlList,
-  resolveConfiguredRpcFallbackInput,
   resolvePrimaryRpcUrl,
   resolveRpcFallbackUrl,
   resolveTxHistoryRpcFallbackUrl,
@@ -39,15 +38,6 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     const solanaRpcFallbackUrlRaw = yield* Config.String("SOLANA_RPC_FALLBACK_URL").pipe(
       Effect.orElseSucceed(() => ""),
     );
-    // Plural alias support: merge both so operators who set only the plural
-    // spelling are never silently ignored; singular is documented.
-    const solanaRpcFallbackUrlsRaw = yield* Config.String("SOLANA_RPC_FALLBACK_URLS").pipe(
-      Effect.orElseSucceed(() => ""),
-    );
-    const solanaRpcFallbackUrlInput = resolveConfiguredRpcFallbackInput(
-      solanaRpcFallbackUrlRaw,
-      solanaRpcFallbackUrlsRaw,
-    );
 
     // If no SOLANA_RPC_URL is configured but a Helius key is present, prefer
     // Helius over the public Solana RPC for reliability.
@@ -80,9 +70,9 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
 
     // Default the RPC fallback to keyless public providers ONLY for keyless
     // public primaries (see resolveRpcFallbackUrl). A paid/keyed primary gets no
-    // silent public fallback — only an explicit SOLANA_RPC_FALLBACK_URL(S).
+    // silent public fallback — only an explicit SOLANA_RPC_FALLBACK_URL.
     const solanaRpcFallbackUrl = normalizeHeliusUrlList(
-      resolveRpcFallbackUrl(solanaRpcFallbackUrlInput, solanaRpcUrl, isTest),
+      resolveRpcFallbackUrl(solanaRpcFallbackUrlRaw, solanaRpcUrl, isTest),
       heliusApiKey,
     );
     const txHistoryRpcUrlRaw = yield* Config.String("TX_HISTORY_RPC_URL").pipe(

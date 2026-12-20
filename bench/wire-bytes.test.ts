@@ -4,6 +4,7 @@
  * wire reductions in later BR PRs are provable against this golden.
  */
 import { brotliCompressSync, deflateSync, gzipSync, zstdCompressSync } from "node:zlib";
+import { Connection } from "@solana/web3.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_HTTP_REQUEST_OVERHEAD_BYTES,
@@ -420,6 +421,271 @@ describe("wire meter", () => {
     expect(
       snapshotAndResetWireBytes().byKey["rpc.example.com|POST|rpc:getTransaction"]?.count,
     ).toBe(1);
+  });
+
+  it("counts JSON-RPC batch items per method with physical bytes counted once", async () => {
+    const batchBody = JSON.stringify([
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "getAccountInfo",
+        params: ["11111111111111111111111111111111", { encoding: "base64" }],
+      },
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "getAccountInfo",
+        params: ["22222222222222222222222222222222", { encoding: "base64" }],
+      },
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "getBalance",
+        params: ["11111111111111111111111111111111"],
+      },
+    ]);
+    const batchResp = JSON.stringify([
+      { jsonrpc: "2.0", id: 1, result: { value: null } },
+      { jsonrpc: "2.0", id: 2, result: { value: { lamports: 5 } } },
+      { jsonrpc: "2.0", id: 3, result: { value: 42 } },
+    ]);
+    stubFetch(batchResp);
+    const headers = { "content-type": "application/json" };
+    const url = "https://RPC.EXAMPLE.COM/?api-key=SECRETKEY123";
+    await meteredFetch(url, { method: "POST", body: batchBody, headers });
+
+    await settleWireMeterResponses();
+    const snap = snapshotAndResetWireBytes();
+    const key = "rpc.example.com|POST|rpc:batch(len=3)";
+    const bodyBytes = encoder.encode(batchBody).byteLength;
+    const respBytes = encoder.encode(batchResp).byteLength;
+    const wireBytes =
+      bodyBytes +
+      headersByteLength(headers) +
+      encoder.encode(url).byteLength +
+      encoder.encode("POST").byteLength +
+      DEFAULT_HTTP_REQUEST_OVERHEAD_BYTES;
+    // Physical bucket: one HTTP request, full bytes, normalized host.
+    expect(Object.keys(snap.byKey)).toEqual([key]);
+    expect(snap.byKey[key]).toMatchObject({
+      count: 1,
+      requestBodyBytes: bodyBytes,
+      requestWireBytes: wireBytes,
+      responseWireBytes: respBytes,
+      decodedResponseBytes: respBytes,
+    });
+    // Physical totals/byHost count the one HTTP request (batching wins stay
+    // provable as HTTP reductions); bytes are not doubled per item.
+    expect(snap.totals).toMatchObject({
+      count: 1,
+      requestBodyBytes: bodyBytes,
+      requestWireBytes: wireBytes,
+      responseWireBytes: respBytes,
+      decodedResponseBytes: respBytes,
+    });
+    expect(snap.byHost["rpc.example.com"]).toMatchObject({
+      calls: 1,
+      requestBodyBytes: bodyBytes,
+      decodedResponseBytes: respBytes,
+    });
+    const accountInfo = snap.byRpcMethod["rpc.example.com|getAccountInfo"]!;
+    const balance = snap.byRpcMethod["rpc.example.com|getBalance"]!;
+    expect(accountInfo.calls).toBe(2);
+    expect(balance.calls).toBe(1);
+    // Logical per-item total = sum of byRpcMethod calls (3 batch items).
+    expect(accountInfo.calls + balance.calls).toBe(3);
+    expect(accountInfo.requestBodyBytes + balance.requestBodyBytes).toBe(bodyBytes);
+    expect(accountInfo.decodedResponseBytes + balance.decodedResponseBytes).toBe(respBytes);
+    expect(accountInfo.responseWireBytes + balance.responseWireBytes).toBe(respBytes);
+    // Attribution follows per-item serialized size: each getAccountInfo item
+    // (address + config params) outweighs the bare getBalance item.
+    expect(accountInfo.requestBodyBytes / 2).toBeGreaterThan(balance.requestBodyBytes);
+    expect(JSON.stringify(snap)).not.toContain("SECRETKEY123");
+  });
+
+  it("counts malformed batch items in len/totals but no method bucket, and empty batches in byKey", async () => {
+    const batchBody = JSON.stringify([
+      { jsonrpc: "2.0", id: 1, method: "getBalance", params: ["11111111111111111111111111111111"] },
+      { jsonrpc: "2.0", id: 2, params: [] },
+    ]);
+    const batchResp = JSON.stringify([
+      { jsonrpc: "2.0", id: 1, result: { value: 1 } },
+      { jsonrpc: "2.0", id: 2, error: { code: -32600, message: "missing method" } },
+    ]);
+    stubFetch(batchResp);
+    await meteredFetch("https://rpc.example.com/", { method: "POST", body: batchBody });
+
+    await settleWireMeterResponses();
+    const snap = snapshotAndResetWireBytes();
+    const key = "rpc.example.com|POST|rpc:batch(len=2)";
+    expect(snap.byKey[key]?.count).toBe(1);
+    expect(snap.totals.count).toBe(1);
+    expect(Object.keys(snap.byRpcMethod)).toEqual(["rpc.example.com|getBalance"]);
+    expect(snap.byRpcMethod["rpc.example.com|getBalance"]?.calls).toBe(1);
+    // The malformed item's apportioned share is dropped, never reassigned.
+    expect(snap.byRpcMethod["rpc.example.com|getBalance"]?.decodedResponseBytes).toBeLessThan(
+      encoder.encode(batchResp).byteLength,
+    );
+    expect(snap.byKey[key]?.decodedResponseBytes).toBe(encoder.encode(batchResp).byteLength);
+
+    stubFetch("[]");
+    await meteredFetch("https://rpc.example.com/", { method: "POST", body: "[]" });
+    await settleWireMeterResponses();
+    const emptySnap = snapshotAndResetWireBytes();
+    expect(emptySnap.byKey["rpc.example.com|POST|rpc:batch(len=0)"]?.count).toBe(1);
+    expect(emptySnap.byKey["rpc.example.com|POST|rpc:batch(len=0)"]?.requestBodyBytes).toBe(2);
+    expect(emptySnap.totals.count).toBe(1);
+    expect(emptySnap.byRpcMethod).toEqual({});
+  });
+
+  it("keeps plain (non-RPC) array bodies on path keying", async () => {
+    stubFetch("{}");
+    await meteredFetch("https://api.example.com/items", {
+      method: "POST",
+      body: JSON.stringify([1, 2, 3]),
+    });
+
+    await settleWireMeterResponses();
+    const snap = snapshotAndResetWireBytes();
+    expect(Object.keys(snap.byKey)).toEqual(["api.example.com|POST|/items"]);
+    expect(snap.totals.count).toBe(1);
+    expect(snap.byRpcMethod).toEqual({});
+  });
+
+  it("extracts batch methods from the bounded prefix of an oversized batch", async () => {
+    stubFetch(RPC_RESP);
+    const largeBody = JSON.stringify([
+      { jsonrpc: "2.0", id: 1, method: "getTransaction", params: ["x".repeat(40_000)] },
+      { jsonrpc: "2.0", id: 2, method: "getTransaction", params: ["y".repeat(40_000)] },
+    ]);
+    await meteredFetch("https://rpc.example.com/", { method: "POST", body: largeBody });
+
+    await settleWireMeterResponses();
+    const snap = snapshotAndResetWireBytes();
+    expect(snap.byKey["rpc.example.com|POST|rpc:batch(len>=2)"]?.count).toBe(1);
+    expect(snap.totals.count).toBe(1);
+    expect(snap.byRpcMethod["rpc.example.com|getTransaction"]?.calls).toBe(2);
+    expect(snap.byRpcMethod["rpc.example.com|getTransaction"]?.requestBodyBytes).toBe(
+      encoder.encode(largeBody).byteLength,
+    );
+  });
+
+  it("meters web3 _rpcBatchRequest through the injected Connection fetch", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const probe = new Request("http://wire-meter.invalid/", {
+          method: "POST",
+          body: init?.body ?? null,
+        });
+        const bodyText = (await probe.text()) || "[]";
+        // SAFETY: this stub only echoes each request's id back; web3 sends a
+        // JSON array of request objects, verified by the length assertion below.
+        const requests = JSON.parse(bodyText) as ReadonlyArray<{ readonly id?: string | number }>;
+        const response = requests.map((request, index) => ({
+          jsonrpc: "2.0",
+          id: request.id ?? index,
+          result: {
+            value: {
+              data: ["AA==", "base64"],
+              lamports: 1,
+              owner: "11111111111111111111111111111111",
+              executable: false,
+              rentEpoch: 0,
+            },
+          },
+        }));
+        return new Response(JSON.stringify(response), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    const conn = new Connection("https://rpc.example.com/?api-key=SECRETKEY123", {
+      commitment: "confirmed",
+      fetch: meteredFetch,
+    });
+    interface BatchResponseItem {
+      readonly id?: string | number;
+    }
+    interface RpcBatchConnection {
+      readonly _rpcBatchRequest?: (
+        requests: ReadonlyArray<{
+          readonly methodName: string;
+          readonly args: ReadonlyArray<unknown>;
+        }>,
+      ) => Promise<ReadonlyArray<BatchResponseItem>>;
+    }
+    // SAFETY: web3 1.99 Connection exposes `_rpcBatchRequest` at runtime (the
+    // same internal hook engine/adapter/live/bin-slices.ts calls); the
+    // toBeDefined assertion below fails loudly on builds without it.
+    const batchConn = conn as Connection & RpcBatchConnection;
+    expect(batchConn._rpcBatchRequest).toBeDefined();
+    const raw = await batchConn._rpcBatchRequest!([
+      {
+        methodName: "getAccountInfo",
+        args: ["11111111111111111111111111111111", { encoding: "base64" }],
+      },
+      {
+        methodName: "getAccountInfo",
+        args: ["22222222222222222222222222222222", { encoding: "base64" }],
+      },
+    ]);
+    expect(Array.isArray(raw)).toBe(true);
+    expect(raw.length).toBe(2);
+
+    await settleWireMeterResponses();
+    const snap = snapshotAndResetWireBytes();
+    expect(snap.byKey["rpc.example.com|POST|rpc:batch(len=2)"]?.count).toBe(1);
+    expect(snap.byRpcMethod["rpc.example.com|getAccountInfo"]?.calls).toBe(2);
+    expect(snap.totals.count).toBe(1);
+    expect(JSON.stringify(snap)).not.toContain("SECRETKEY123");
+  });
+
+  it("attributes raw-capture batch response bytes per method", async () => {
+    const batchBody = JSON.stringify([
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "getAccountInfo",
+        params: ["11111111111111111111111111111111"],
+      },
+      { jsonrpc: "2.0", id: 2, method: "getBalance", params: ["11111111111111111111111111111111"] },
+    ]);
+    const batchResp = JSON.stringify([
+      { jsonrpc: "2.0", id: 1, result: { value: { data: "x".repeat(400) } } },
+      { jsonrpc: "2.0", id: 2, result: { value: 7 } },
+    ]);
+    const raw = new Uint8Array(gzipSync(encoder.encode(batchResp)));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(raw, {
+            status: 200,
+            headers: { "content-encoding": "gzip", "content-length": String(raw.byteLength) },
+          }),
+      ),
+    );
+    setWireMeterRawCaptureEnabled(true);
+    const response = await meteredFetch("https://rpc.example.com/", {
+      method: "POST",
+      body: batchBody,
+    });
+    expect(await response.text()).toBe(batchResp);
+
+    const snap = snapshotAndResetWireBytes();
+    const key = "rpc.example.com|POST|rpc:batch(len=2)";
+    expect(snap.byKey[key]?.responseWireBytes).toBe(raw.byteLength);
+    expect(snap.byKey[key]?.decodedResponseBytes).toBe(encoder.encode(batchResp).byteLength);
+    const accountInfo = snap.byRpcMethod["rpc.example.com|getAccountInfo"]!;
+    const balance = snap.byRpcMethod["rpc.example.com|getBalance"]!;
+    expect(accountInfo.calls).toBe(1);
+    expect(balance.calls).toBe(1);
+    expect(accountInfo.responseWireBytes + balance.responseWireBytes).toBe(raw.byteLength);
+    expect(accountInfo.decodedResponseBytes + balance.decodedResponseBytes).toBe(
+      encoder.encode(batchResp).byteLength,
+    );
   });
 
   it("counts the decoded body and ignores content-length for compressed responses", async () => {

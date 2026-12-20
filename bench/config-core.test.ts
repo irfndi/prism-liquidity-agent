@@ -466,7 +466,7 @@ describe("migration classification + defaults", () => {
     expect(classifyConfigKeyForMigration("WALLET_PRIVATE_KEY")).toBe("secret-env");
     expect(classifyConfigKeyForMigration("HELIUS_API_KEY")).toBe("secret-env");
     expect(classifyConfigKeyForMigration("SOLANA_RPC_URL")).toBe("secret-env");
-    expect(classifyConfigKeyForMigration("SOLANA_RPC_FALLBACK_URLS")).toBe("secret-env");
+    expect(classifyConfigKeyForMigration("SOLANA_RPC_FALLBACK_URL")).toBe("secret-env");
     expect(classifyConfigKeyForMigration("GITHUB_TOKEN")).toBe("secret-env");
     expect(classifyConfigKeyForMigration("CLOUDFLARE_API_TOKEN")).toBe("secret-env");
     expect(classifyConfigKeyForMigration("CLOUDFLARE_ACCOUNT_ID")).toBe("secret-env");
