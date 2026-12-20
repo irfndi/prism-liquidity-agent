@@ -35,6 +35,7 @@ import {
   type DailyPnlRow,
 } from "./ascii-charts.js";
 import { HARNESS_ENVELOPE_SCHEMA_VERSION } from "./harness-contracts.js";
+import { buildReportLpScore, type ReportLpScoreBlock } from "./lp-score.js";
 
 /**
  * Read-only profitability analytics for `prism report`, the MCP `prism_report`
@@ -164,6 +165,8 @@ export interface ReportAnalytics {
   readonly charts: ReportChartsBlock;
   readonly meteoraHistory: ReportMeteoraHistoryBlock;
   readonly performance: ReportPerformanceSummary;
+  /** Fabriq-aligned internal LP score diagnostic (month-to-date, SOL + USD). */
+  readonly lpScore: ReportLpScoreBlock;
 }
 
 export interface ReportAnalyticsInput {
@@ -876,6 +879,7 @@ export function buildReportAnalytics(
       },
       meteoraHistory,
       performance: computePerformanceSummary(closed, binStepsByPool),
+      lpScore: buildReportLpScore(closed, nowMs),
     };
   });
 }
