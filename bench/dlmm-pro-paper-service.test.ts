@@ -8,8 +8,9 @@ import {
 } from "../engine/dlmm-pro-paper-service.js";
 import type { DlmmProPoolObservation } from "../engine/services.js";
 import type { DlmmProPaperPositionRecord } from "../engine/types.js";
+import { expectedAverageFeePctFromNow } from "../engine/venues/dlmm-pro-readonly.js";
 import { CLMM_PAPER_CLOSE_COST_MODEL } from "../engine/venues/clmm-paper-kernel.js";
-import type { FeeSchedule } from "../engine/pool-kind.js";
+import { feePctAt, type FeeSchedule } from "../engine/pool-kind.js";
 import { defaultAppConfig } from "./helpers.js";
 
 const OBSERVED_AT = Date.parse("2026-12-15T00:00:00Z");
@@ -267,6 +268,70 @@ describe("DLMM Pro paper admission", () => {
     });
     expect(accepted.openedPositions).toHaveLength(1);
     expect(accepted.openedPositions[0]?.entryFeeAprPct).toBeCloseTo(FIXED_EXPECTED_APR, 8);
+  });
+
+  it("evaluates time-dependent scheduled fees at evaluation time, not cached observedAt", () => {
+    const schedule: FeeSchedule = {
+      mode: "time_linear",
+      cliffFeePct: 10,
+      floorFeePct: 0,
+      periodSeconds: 3_600,
+      decayPerPeriodPct: 1,
+    };
+    const staleCached = observation({
+      feeSchedule: schedule,
+      activationTimeMs: OBSERVED_AT,
+      observedAt: OBSERVED_AT,
+      feePctNow: 10,
+      expectedAverageFeePct: 4.75,
+      expectedFees24hUsd: 4_750,
+      expectedFeeAprPct: (4_750 * 365 * 100) / 500_000,
+    });
+    const evalNow = OBSERVED_AT + 5 * 3_600_000;
+    const expectedAvgAtEval =
+      expectedAverageFeePctFromNow(schedule, OBSERVED_AT, evalNow, HOLD_HORIZON_MS) ?? Number.NaN;
+    const expectedFeesAtEval = (expectedAvgAtEval / 100) * 100_000;
+    const expectedAprAtEval = (expectedFeesAtEval * 365 * 100) / 500_000;
+    const staleApr = (4_750 * 365 * 100) / 500_000;
+    expect(expectedAvgAtEval).toBeLessThan(4.75);
+    expect(expectedAprAtEval).toBeLessThan(staleApr);
+
+    // Admission floor sits between the decayed APR and the stale cached APR:
+    // stale observation time would admit, evaluation time must reject.
+    const rejected = evaluateDlmmProPaperLane({
+      now: evalNow,
+      config: paperConfig({ minFeeAprPct: (expectedAprAtEval + staleApr) / 2 }),
+      positions: [],
+      observations: [staleCached],
+    });
+    expect(rejected.openedPositions).toEqual([]);
+
+    // Entry metadata uses evaluation time, not the cached observedAt values.
+    const admitted = evaluateDlmmProPaperLane({
+      now: evalNow,
+      config: paperConfig({ minFeeAprPct: 1 }),
+      positions: [],
+      observations: [staleCached],
+      makePositionId: (pool) => `paper-${pool}`,
+    });
+    expect(admitted.openedPositions).toHaveLength(1);
+    const opened = admitted.openedPositions[0]!;
+    expect(opened.entryFeeAprPct).toBeCloseTo(expectedAprAtEval, 8);
+    expect(opened.entryFeeRatePpm).toBe(
+      Math.round((feePctAt(schedule, 5 * 3_600) ?? Number.NaN) * 10_000),
+    );
+    expect(opened.entryFeeRatePpm).toBe(50_000);
+
+    // Fee accrual for an open position also uses the evaluation-time view.
+    const active = evaluateDlmmProPaperLane({
+      now: evalNow,
+      config: paperConfig({ minFeeAprPct: 1 }),
+      positions: [makePosition({ openedAt: OBSERVED_AT, lastAccruedAt: evalNow - 60_000 })],
+      observations: [staleCached],
+    });
+    expect(active.activeUpdates).toHaveLength(1);
+    const expectedAccrual = expectedFeesAtEval * 0.001 * (60_000 / 86_400_000);
+    expect(active.activeUpdates[0]?.cumulativeFeesUsd).toBeCloseTo(expectedAccrual, 10);
   });
 
   it("respects slots, virtual cash, duplicate observations, and non-finite config", () => {

@@ -1,5 +1,7 @@
 import { Command } from "commander";
+import { Effect } from "effect";
 import { PublicKey } from "@solana/web3.js";
+import { ConfigLive, ConfigService } from "../engine/config-service.js";
 import {
   inspectVenuePool,
   INSPECTABLE_VENUES,
@@ -113,7 +115,15 @@ async function runInspect(
     process.exitCode = 1;
     return;
   }
-  const result = await inspectVenuePool(address, venue !== undefined ? { venue } : {});
+  const config = await Effect.runPromise(
+    Effect.gen(function* () {
+      return yield* ConfigService;
+    }).pipe(Effect.provide(ConfigLive)),
+  );
+  const result = await inspectVenuePool(address, {
+    venue,
+    baseUrl: config.dlmmProApiUrl,
+  });
   if (options.json === true) {
     console.log(JSON.stringify(result));
   } else {

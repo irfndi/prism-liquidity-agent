@@ -162,6 +162,38 @@ describe("read-only venue inspector", () => {
     expect(result.triage.mechanics.supportsLockOrVesting).toBe(true);
   });
 
+  it("honors a configured DLMM Pro API baseUrl override", async () => {
+    const seen: string[] = [];
+    const fetchImpl: FetchLike = async (input) => {
+      seen.push(requestUrl(input));
+      return jsonResponse(
+        JSON.stringify({
+          address: POOL,
+          tokenX: { mint: "MintX", symbol: "SOL", decimals: 9 },
+          tokenY: { mint: "MintY", symbol: "USDC", decimals: 6 },
+          price: 100,
+          currentTick: 0,
+          tickSpacing: 4,
+          tvl: 500_000,
+          volume: { "24h": 100_000 },
+          feeSchedule: { mode: "fixed", cliffFeePct: 1, floorFeePct: 1 },
+          activationTime: 1_700_000_000,
+          isActive: true,
+          circuitBreakerTripped: false,
+          actionsDisabled: false,
+          createdAt: 1_699_000_000,
+        }),
+      );
+    };
+    const result = await inspectVenuePool(POOL, {
+      venue: "meteora-dlmm-pro",
+      fetchImpl,
+      baseUrl: "https://dlmm-pro.custom.example/",
+    });
+    expect(result.found).toBe(true);
+    expect(seen).toEqual([`https://dlmm-pro.custom.example/pools/${POOL}`]);
+  });
+
   it("finds a Meteora DLMM Pro pool when requested and reports ticks/scheduled fee/limit orders", async () => {
     const fetchImpl: FetchLike = async (input) => {
       expect(requestUrl(input)).toBe(`https://dlmm-pro-api.meteora.ag/pools/${POOL}`);
@@ -182,7 +214,7 @@ describe("read-only venue inspector", () => {
             periodSeconds: 3600,
             decayPerPeriodPct: 2,
           },
-          activationTime: 1_700_000_000,
+          activationTime: Math.floor(Date.now() / 1000) - 60,
           isActive: true,
           circuitBreakerTripped: false,
           actionsDisabled: false,

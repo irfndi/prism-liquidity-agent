@@ -195,6 +195,10 @@ function tokenWarnings(token: VenuePoolToken): string[] {
   return warnings;
 }
 
+function isValidTimestampMs(value: number): boolean {
+  return Number.isFinite(value) && Number.isFinite(new Date(value).getTime());
+}
+
 function activationWarnings(
   details: NonNullable<VenuePoolSnapshot["dlmmPro"]>,
   observedAt: number,
@@ -207,6 +211,9 @@ function activationWarnings(
   }
   if (details.activationTimeMs === null) {
     return ["DLMM Pro activation time unknown — deposits fail closed"];
+  }
+  if (!isValidTimestampMs(details.activationTimeMs)) {
+    return ["DLMM Pro activation time is invalid — deposits fail closed"];
   }
   if (observedAt < details.activationTimeMs) {
     return [
@@ -239,11 +246,12 @@ function feeScheduleWarnings(details: NonNullable<VenuePoolSnapshot["dlmmPro"]>)
   }
   if (
     details.feeSchedule.mode === "fixed" ||
-    details.feeSchedule.cliffFeePct <= details.expectedAverageFeePct + 1e-9
+    details.feePctNow === null ||
+    details.feePctNow <= details.expectedAverageFeePct + 1e-9
   ) {
     return [];
   }
-  const currentFee = details.feePctNow ?? details.feeSchedule.cliffFeePct;
+  const currentFee = details.feePctNow;
   const horizonHours = details.holdHorizonMs / 3_600_000;
   return [
     `DLMM Pro scheduled fee is a cliff: ${currentFee.toFixed(4)}% now vs ` +

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AppConfig } from "./config-service.js";
 import type { DlmmProPoolObservation } from "./dlmm-pro-market-service.js";
 import type { DlmmProPaperPositionRecord } from "./types.js";
-import { expectedAverageFeePctFromNow } from "./venues/dlmm-pro-readonly.js";
+import { feePctAtTime, expectedAverageFeePctFromNow } from "./venues/dlmm-pro-readonly.js";
 import {
   alignedTickRangeForPriceBand,
   evaluateClmmPaperLane,
@@ -85,6 +85,7 @@ interface ScheduledFeeMetrics {
 function scheduledFeeMetrics(
   observation: DlmmProPoolObservation,
   holdHorizonMs: number,
+  evaluationNowMs: number,
 ): ScheduledFeeMetrics {
   if (observation.feeSchedule === null) {
     return { expectedAverageFeePct: null, expectedFees24hUsd: null, expectedFeeAprPct: null };
@@ -92,7 +93,7 @@ function scheduledFeeMetrics(
   const expectedAverageFeePct = expectedAverageFeePctFromNow(
     observation.feeSchedule,
     observation.activationTimeMs,
-    observation.observedAt,
+    evaluationNowMs,
     holdHorizonMs,
   );
   if (expectedAverageFeePct === null) {
@@ -114,8 +115,9 @@ function scheduledFeeMetrics(
 function dlmmProObservationView(
   observation: DlmmProPoolObservation,
   holdHorizonMs: number,
+  evaluationNowMs: number,
 ): ClmmPaperObservationView {
-  const metrics = scheduledFeeMetrics(observation, holdHorizonMs);
+  const metrics = scheduledFeeMetrics(observation, holdHorizonMs, evaluationNowMs);
   return normalizeClmmPaperObservation({
     poolAddress: observation.poolAddress,
     priceNative: observation.priceNative,
@@ -141,28 +143,32 @@ function hasBasicPoolFields(observation: DlmmProPoolObservation): boolean {
   );
 }
 
-function hasOpenAccessState(observation: DlmmProPoolObservation): boolean {
+function hasOpenAccessState(observation: DlmmProPoolObservation, evaluationNowMs: number): boolean {
   return (
     observation.isActive === true &&
     observation.activationTimeMs !== null &&
-    observation.observedAt >= observation.activationTimeMs &&
+    evaluationNowMs >= observation.activationTimeMs &&
     observation.circuitBreakerTripped === false &&
     observation.actionsDisabled === false &&
     observation.poolEnterEligibility.eligible === true
   );
 }
 
-function hasValidDlmmProAdmission(observation: DlmmProPoolObservation): boolean {
-  return hasBasicPoolFields(observation) && hasOpenAccessState(observation);
+function hasValidDlmmProAdmission(
+  observation: DlmmProPoolObservation,
+  evaluationNowMs: number,
+): boolean {
+  return hasBasicPoolFields(observation) && hasOpenAccessState(observation, evaluationNowMs);
 }
 
 function isDlmmProPaperCandidate(
   observation: DlmmProPoolObservation,
   config: DlmmProPaperConfig,
+  evaluationNowMs: number,
 ): boolean {
-  if (!hasValidDlmmProAdmission(observation)) return false;
+  if (!hasValidDlmmProAdmission(observation, evaluationNowMs)) return false;
   return meetsClmmPaperMarketFloors(
-    dlmmProObservationView(observation, config.holdHorizonMs),
+    dlmmProObservationView(observation, config.holdHorizonMs, evaluationNowMs),
     config,
   );
 }
@@ -198,7 +204,8 @@ function buildDlmmProPaperPosition(
   if (band === null) return null;
   const { lowerPrice, upperPrice } = band;
   const alignedTicks = alignedTicksForBand(observation, band);
-  const metrics = scheduledFeeMetrics(observation, holdHorizonMs);
+  const metrics = scheduledFeeMetrics(observation, holdHorizonMs, now);
+  const feePctNow = feePctAtTime(observation.feeSchedule, observation.activationTimeMs, now);
   return {
     positionId: makePositionId(observation.poolAddress),
     poolAddress: observation.poolAddress,
@@ -223,7 +230,7 @@ function buildDlmmProPaperPosition(
     cumulativeFeesUsd: 0,
     entryFeeAprPct: metrics.expectedFeeAprPct,
     entryTvlUsd: observation.tvlUsd ?? 0,
-    entryFeeRatePpm: entryFeeRatePpm(observation.feePctNow),
+    entryFeeRatePpm: entryFeeRatePpm(feePctNow),
     entryPoolAgeHours: observation.poolAgeHours,
     openedAt: now,
     lastAccruedAt: now,
@@ -247,9 +254,11 @@ export function evaluateDlmmProPaperLane(
   input: EvaluateDlmmProPaperLaneInput,
 ): DlmmProPaperLaneChanges {
   const config = input.config;
+  const evaluationNow = input.now;
   const adapter: ClmmPaperLaneAdapter<DlmmProPoolObservation, DlmmProPaperPositionRecord> = {
-    viewObservation: (observation) => dlmmProObservationView(observation, config.holdHorizonMs),
-    isCandidate: (observation) => isDlmmProPaperCandidate(observation, config),
+    viewObservation: (observation) =>
+      dlmmProObservationView(observation, config.holdHorizonMs, evaluationNow),
+    isCandidate: (observation) => isDlmmProPaperCandidate(observation, config, evaluationNow),
     buildPosition: (observation, view, laneConfig, now, makePositionId) =>
       buildDlmmProPaperPosition(
         observation,

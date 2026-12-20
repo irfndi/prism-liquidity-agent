@@ -488,6 +488,11 @@ describe("engine DLMM Pro paper lane E2E (isolated, paper-only)", () => {
           Effect.sync(() => {
             saveCalls += 1;
           }),
+        saveDlmmProPaperPositionIfGeneration: () =>
+          Effect.sync(() => {
+            saveCalls += 1;
+            return true;
+          }),
       }),
     });
     await Effect.runPromise(
@@ -529,12 +534,14 @@ describe("engine DLMM Pro paper lane E2E (isolated, paper-only)", () => {
         dlmmProPaperTakeProfitPct: 0.02,
       },
       wrapDb: (base) => ({
-        saveDlmmProPaperPosition: (position) => {
+        saveDlmmProPaperPositionIfGeneration: (position) => {
           if (position.closedAt === null && position.positionId !== closedId) {
             closedWriteAttempts.push(position.positionId);
           }
-          if (position.closedAt !== null) return Effect.fail(new Error("close write failed"));
-          return base.saveDlmmProPaperPosition(position);
+          if (position.closedAt !== null) {
+            return Effect.fail(new Error("close write failed"));
+          }
+          return base.saveDlmmProPaperPositionIfGeneration(position, 0);
         },
       }),
     });
@@ -565,6 +572,64 @@ describe("engine DLMM Pro paper lane E2E (isolated, paper-only)", () => {
       closedAt: null,
     });
   }, 30_000);
+
+  it("discards an in-flight refresh after reset so deleted rows are never resurrected", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dir = mkdtempSync(path.join(tempRoot, "reset-race-"));
+    const dbPath = path.join(dir, "race.db");
+    let resetCalls = 0;
+    const dlmmPro: DlmmProMarketApi = {
+      getPool: (addr) =>
+        Effect.sync(() => {
+          if (resetCalls === 0) {
+            resetCalls += 1;
+            resetDlmmProPaperBook(dbPath);
+          }
+          return observation({ poolAddress: addr });
+        }),
+      getTopPools: () => Effect.succeed([observation()]),
+    };
+    const layer = makeTestLayer({
+      adapter: makeAdapter({}),
+      dlmmPro,
+      dbPath,
+      configOverrides: {
+        watchlistPools: [],
+        ...PAPER_CONFIG_OVERRIDES,
+        dlmmProPaperPools: [PRO_POOL],
+      },
+    });
+    const outcome = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            readonly rows: ReadonlyArray<DlmmProPaperPositionRecord>;
+            readonly generation: number;
+          },
+          Error,
+          never
+        >
+      >(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            yield* db.saveDlmmProPaperPosition(
+              makePaperPosition({ positionId: "dlmm-pro-paper-reset-race" }),
+            );
+            yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
+            return {
+              rows: yield* db.getDlmmProPaperPositions(),
+              generation: yield* db.getDlmmProPaperGeneration(),
+            };
+          }),
+          layer,
+        ),
+      ),
+    );
+    expect(resetCalls).toBe(1);
+    expect(outcome.generation).toBe(1);
+    expect(outcome.rows).toEqual([]);
+  }, 20_000);
 });
 
 function runCli(args: ReadonlyArray<string>, extraEnv: Readonly<Record<string, string>> = {}) {

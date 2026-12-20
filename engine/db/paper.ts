@@ -193,9 +193,30 @@ export function readDlmmProPaperBookReadOnly(
   }
 }
 
+const DLMM_PRO_PAPER_GENERATION_KEY = "dlmm_pro_paper_generation";
+
+function readDlmmProPaperGeneration(db: Database): number {
+  const row = queryOne<{ value: string }>(
+    db,
+    "SELECT value FROM metadata WHERE key = ?",
+    DLMM_PRO_PAPER_GENERATION_KEY,
+  );
+  if (row === null) return 0;
+  const parsed = Number.parseInt(row.value, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+}
+
+function nextDlmmProPaperGeneration(current: number): number {
+  return Number.isSafeInteger(current) && current >= 0 && current < Number.MAX_SAFE_INTEGER
+    ? current + 1
+    : 1;
+}
+
 /**
  * Clear the isolated paper-only DLMM Pro book. Never creates a missing DB
  * (returns 0), never touches any other table, and returns rows deleted.
+ * Bumps the persisted book generation in the same transaction so an in-flight
+ * refresh cannot write stale rows back after a reset.
  */
 export function resetDlmmProPaperBook(dbPath: string): number {
   if (!existsSync(dbPath)) return 0;
@@ -206,10 +227,105 @@ export function resetDlmmProPaperBook(dbPath: string): number {
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'dlmm_pro_paper_positions'",
     );
     if (table === null) return 0;
-    return db.run("DELETE FROM dlmm_pro_paper_positions").changes;
+    const hasMetadata =
+      queryOne<{ name: string }>(
+        db,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'metadata'",
+      ) !== null;
+    let deleted = 0;
+    db.transaction(() => {
+      deleted = db.run("DELETE FROM dlmm_pro_paper_positions").changes;
+      if (!hasMetadata) return;
+      const next = nextDlmmProPaperGeneration(readDlmmProPaperGeneration(db));
+      runOne(
+        db,
+        "INSERT OR REPLACE INTO metadata (key, value, updated_at) VALUES (?, ?, ?)",
+        DLMM_PRO_PAPER_GENERATION_KEY,
+        String(next),
+        Date.now(),
+      );
+    })();
+    return deleted;
   } finally {
     db.close();
   }
+}
+
+function upsertDlmmProPaperPosition(db: Database, position: DlmmProPaperPositionRecord): void {
+  runOne(
+    db,
+    `INSERT INTO dlmm_pro_paper_positions (
+          position_id, pool_address, venue, pair_name,
+          token_x_mint, token_x_symbol, token_x_decimals,
+          token_y_mint, token_y_symbol, token_y_decimals,
+          entry_price_native, entry_quote_price_usd,
+          entry_tick, lower_tick, upper_tick, tick_spacing,
+          lower_price, upper_price,
+          deposited_usd, current_value_usd, cumulative_fees_usd,
+          entry_fee_apr_pct, entry_tvl_usd, entry_fee_rate_ppm, entry_pool_age_hours,
+          opened_at, last_accrued_at, closed_at, close_reason, realized_pnl_usd
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(position_id) DO UPDATE SET
+          pool_address = excluded.pool_address,
+          venue = excluded.venue,
+          pair_name = excluded.pair_name,
+          token_x_mint = excluded.token_x_mint,
+          token_x_symbol = excluded.token_x_symbol,
+          token_x_decimals = excluded.token_x_decimals,
+          token_y_mint = excluded.token_y_mint,
+          token_y_symbol = excluded.token_y_symbol,
+          token_y_decimals = excluded.token_y_decimals,
+          entry_price_native = excluded.entry_price_native,
+          entry_quote_price_usd = excluded.entry_quote_price_usd,
+          entry_tick = excluded.entry_tick,
+          lower_tick = excluded.lower_tick,
+          upper_tick = excluded.upper_tick,
+          tick_spacing = excluded.tick_spacing,
+          lower_price = excluded.lower_price,
+          upper_price = excluded.upper_price,
+          deposited_usd = excluded.deposited_usd,
+          current_value_usd = excluded.current_value_usd,
+          cumulative_fees_usd = excluded.cumulative_fees_usd,
+          entry_fee_apr_pct = excluded.entry_fee_apr_pct,
+          entry_tvl_usd = excluded.entry_tvl_usd,
+          entry_fee_rate_ppm = excluded.entry_fee_rate_ppm,
+          entry_pool_age_hours = excluded.entry_pool_age_hours,
+          opened_at = excluded.opened_at,
+          last_accrued_at = excluded.last_accrued_at,
+          closed_at = excluded.closed_at,
+          close_reason = excluded.close_reason,
+          realized_pnl_usd = excluded.realized_pnl_usd`,
+    position.positionId,
+    position.poolAddress,
+    position.venue,
+    position.pairName,
+    position.tokenXMint,
+    orNull(position.tokenXSymbol),
+    orNull(position.tokenXDecimals),
+    position.tokenYMint,
+    orNull(position.tokenYSymbol),
+    orNull(position.tokenYDecimals),
+    position.entryPriceNative,
+    orNull(position.entryQuotePriceUsd),
+    orNull(position.entryTick),
+    orNull(position.lowerTick),
+    orNull(position.upperTick),
+    orNull(position.tickSpacing),
+    position.lowerPrice,
+    position.upperPrice,
+    position.depositedUsd,
+    position.currentValueUsd,
+    position.cumulativeFeesUsd,
+    orNull(position.entryFeeAprPct),
+    position.entryTvlUsd,
+    orNull(position.entryFeeRatePpm),
+    orNull(position.entryPoolAgeHours),
+    position.openedAt,
+    position.lastAccruedAt,
+    orNull(position.closedAt),
+    orNull(position.closeReason),
+    orNull(position.realizedPnlUsd),
+  );
 }
 
 interface PaperStore {
@@ -228,6 +344,11 @@ interface PaperStore {
   readonly saveDlmmProPaperPosition: (
     position: DlmmProPaperPositionRecord,
   ) => Effect.Effect<void, Error>;
+  readonly saveDlmmProPaperPositionIfGeneration: (
+    position: DlmmProPaperPositionRecord,
+    expectedGeneration: number,
+  ) => Effect.Effect<boolean, Error>;
+  readonly getDlmmProPaperGeneration: () => Effect.Effect<number, Error>;
   readonly getDlmmProPaperPositions: () => Effect.Effect<
     ReadonlyArray<DlmmProPaperPositionRecord>,
     Error
@@ -411,81 +532,28 @@ export function createPaperStore(db: Database): PaperStore {
     saveDlmmProPaperPosition: (position) =>
       Effect.try({
         try: () => {
-          runOne(
-            db,
-            `INSERT INTO dlmm_pro_paper_positions (
-                  position_id, pool_address, venue, pair_name,
-                  token_x_mint, token_x_symbol, token_x_decimals,
-                  token_y_mint, token_y_symbol, token_y_decimals,
-                  entry_price_native, entry_quote_price_usd,
-                  entry_tick, lower_tick, upper_tick, tick_spacing,
-                  lower_price, upper_price,
-                  deposited_usd, current_value_usd, cumulative_fees_usd,
-                  entry_fee_apr_pct, entry_tvl_usd, entry_fee_rate_ppm, entry_pool_age_hours,
-                  opened_at, last_accrued_at, closed_at, close_reason, realized_pnl_usd
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(position_id) DO UPDATE SET
-                  pool_address = excluded.pool_address,
-                  venue = excluded.venue,
-                  pair_name = excluded.pair_name,
-                  token_x_mint = excluded.token_x_mint,
-                  token_x_symbol = excluded.token_x_symbol,
-                  token_x_decimals = excluded.token_x_decimals,
-                  token_y_mint = excluded.token_y_mint,
-                  token_y_symbol = excluded.token_y_symbol,
-                  token_y_decimals = excluded.token_y_decimals,
-                  entry_price_native = excluded.entry_price_native,
-                  entry_quote_price_usd = excluded.entry_quote_price_usd,
-                  entry_tick = excluded.entry_tick,
-                  lower_tick = excluded.lower_tick,
-                  upper_tick = excluded.upper_tick,
-                  tick_spacing = excluded.tick_spacing,
-                  lower_price = excluded.lower_price,
-                  upper_price = excluded.upper_price,
-                  deposited_usd = excluded.deposited_usd,
-                  current_value_usd = excluded.current_value_usd,
-                  cumulative_fees_usd = excluded.cumulative_fees_usd,
-                  entry_fee_apr_pct = excluded.entry_fee_apr_pct,
-                  entry_tvl_usd = excluded.entry_tvl_usd,
-                  entry_fee_rate_ppm = excluded.entry_fee_rate_ppm,
-                  entry_pool_age_hours = excluded.entry_pool_age_hours,
-                  opened_at = excluded.opened_at,
-                  last_accrued_at = excluded.last_accrued_at,
-                  closed_at = excluded.closed_at,
-                  close_reason = excluded.close_reason,
-                  realized_pnl_usd = excluded.realized_pnl_usd`,
-            position.positionId,
-            position.poolAddress,
-            position.venue,
-            position.pairName,
-            position.tokenXMint,
-            orNull(position.tokenXSymbol),
-            orNull(position.tokenXDecimals),
-            position.tokenYMint,
-            orNull(position.tokenYSymbol),
-            orNull(position.tokenYDecimals),
-            position.entryPriceNative,
-            orNull(position.entryQuotePriceUsd),
-            orNull(position.entryTick),
-            orNull(position.lowerTick),
-            orNull(position.upperTick),
-            orNull(position.tickSpacing),
-            position.lowerPrice,
-            position.upperPrice,
-            position.depositedUsd,
-            position.currentValueUsd,
-            position.cumulativeFeesUsd,
-            orNull(position.entryFeeAprPct),
-            position.entryTvlUsd,
-            orNull(position.entryFeeRatePpm),
-            orNull(position.entryPoolAgeHours),
-            position.openedAt,
-            position.lastAccruedAt,
-            orNull(position.closedAt),
-            orNull(position.closeReason),
-            orNull(position.realizedPnlUsd),
-          );
+          upsertDlmmProPaperPosition(db, position);
         },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    saveDlmmProPaperPositionIfGeneration: (position, expectedGeneration) =>
+      Effect.try({
+        try: () => {
+          let saved = false;
+          db.transaction(() => {
+            if (readDlmmProPaperGeneration(db) !== expectedGeneration) return;
+            upsertDlmmProPaperPosition(db, position);
+            saved = true;
+          })();
+          return saved;
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    getDlmmProPaperGeneration: () =>
+      Effect.try({
+        try: () => readDlmmProPaperGeneration(db),
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),
 

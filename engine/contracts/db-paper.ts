@@ -32,6 +32,18 @@ export interface DbPaperApi {
     position: DlmmProPaperPositionRecord,
   ) => Effect.Effect<void, Error>;
 
+  /**
+   * Upsert one DLMM Pro paper row only while the persisted book generation
+   * still equals `expectedGeneration` (false when a reset intervened).
+   */
+  readonly saveDlmmProPaperPositionIfGeneration: (
+    position: DlmmProPaperPositionRecord,
+    expectedGeneration: number,
+  ) => Effect.Effect<boolean, Error>;
+
+  /** Persisted reset generation of the DLMM Pro paper book. */
+  readonly getDlmmProPaperGeneration: () => Effect.Effect<number, Error>;
+
   /** All paper-only DLMM Pro positions (open + closed), newest opened first. */
   readonly getDlmmProPaperPositions: () => Effect.Effect<
     ReadonlyArray<DlmmProPaperPositionRecord>,

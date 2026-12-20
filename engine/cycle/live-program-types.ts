@@ -604,10 +604,14 @@ export interface LiveProgramRuntime {
     existingPositions: ReadonlyArray<DlmmProPaperPositionRecord>,
     topK: number,
   ) => Effect.Effect<ReadonlyArray<DlmmProPoolObservation>, never>;
-  persistDlmmProPaperRows: (rows: ReadonlyArray<DlmmProPaperPositionRecord>) => Effect.Effect<
+  persistDlmmProPaperRows: (
+    rows: ReadonlyArray<DlmmProPaperPositionRecord>,
+    expectedGeneration: number,
+  ) => Effect.Effect<
     {
       readonly saved: ReadonlyArray<DlmmProPaperPositionRecord>;
       readonly failed: number;
+      readonly staleGeneration: boolean;
     },
     never
   >;

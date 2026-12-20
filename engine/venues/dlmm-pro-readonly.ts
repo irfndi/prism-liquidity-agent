@@ -248,7 +248,13 @@ function readScheduleFees(
 }
 
 function validSchedule(schedule: FeeSchedule): FeeSchedule | null {
-  return feePctAt(schedule, 0) === null ? null : schedule;
+  if (feePctAt(schedule, 0) === null) return null;
+  // Exercise the closed-form averaging path at validation time so schedules
+  // that pass point evaluation but overflow/blow up averaging fail closed here.
+  const probeHorizonSeconds = schedule.periodSeconds ?? 1;
+  const average = expectedAverageFeePct(schedule, probeHorizonSeconds);
+  if (average === null || !Number.isFinite(average)) return null;
+  return schedule;
 }
 
 function readFixedSchedule(row: RawDlmmProFeeSchedule): FeeSchedule | null {
@@ -293,14 +299,16 @@ function readFeeSchedule<T>(raw: T): FeeSchedule | null {
   return null;
 }
 
-function feePctAtTime(
+export function feePctAtTime(
   schedule: FeeSchedule | null,
   activationTimeMs: number | null,
   nowMs: number,
 ): number | null {
   if (schedule === null) return null;
   if (schedule.mode === "fixed") return feePctAt(schedule, 0);
-  if (activationTimeMs === null || nowMs < activationTimeMs) return null;
+  if (activationTimeMs === null || !Number.isFinite(nowMs) || nowMs < activationTimeMs) {
+    return null;
+  }
   return feePctAt(schedule, (nowMs - activationTimeMs) / 1000);
 }
 
@@ -308,21 +316,6 @@ function validHorizonSeconds(horizonMs: number): number | null {
   if (!Number.isFinite(horizonMs) || horizonMs <= 0) return null;
   const horizonSeconds = horizonMs / 1000;
   return Number.isFinite(horizonSeconds) && horizonSeconds > 0 ? horizonSeconds : null;
-}
-
-function elapsedSecondsAt(
-  activationTimeMs: number | null | undefined,
-  nowMs: number,
-): number | null {
-  if (
-    activationTimeMs === null ||
-    activationTimeMs === undefined ||
-    !Number.isFinite(activationTimeMs) ||
-    !Number.isFinite(nowMs)
-  ) {
-    return null;
-  }
-  return nowMs <= activationTimeMs ? 0 : (nowMs - activationTimeMs) / 1000;
 }
 
 function normalizeFeeAverage(value: number): number | null {
@@ -348,9 +341,33 @@ function closedFormRemainingAverage(
 /**
  * Time-weighted scheduled fee percent over `[nowMs, nowMs + horizonMs]`.
  * Fixed schedules are activation-independent; decaying schedules require a
- * known activation time (unknown fails closed to null). Uses the shared
- * pool-kind closed-form average: `(E(elapsed+H)*(elapsed+H) - E(elapsed)*elapsed)/H`.
+ * known activation time (unknown fails closed to null). When activation is
+ * after `nowMs`, only the active overlap within `[nowMs, nowMs + horizonMs]`
+ * is averaged (null when that overlap is empty). Uses the shared pool-kind
+ * closed-form average: `(E(elapsed+H)*(elapsed+H) - E(elapsed)*elapsed)/H`.
  */
+function finiteActivationTimeMs(value: number | null | undefined): number | null {
+  return value !== null && value !== undefined && Number.isFinite(value) ? value : null;
+}
+
+function decayingAverageFromNow(
+  schedule: FeeSchedule,
+  activationMs: number,
+  nowMs: number,
+  horizonMs: number,
+  horizonSeconds: number,
+): number | null {
+  const horizonEndMs = nowMs + horizonMs;
+  if (!Number.isFinite(horizonEndMs) || horizonEndMs <= activationMs) return null;
+  if (nowMs < activationMs) {
+    const activeSeconds = (horizonEndMs - activationMs) / 1000;
+    return expectedAverageFeePct(schedule, activeSeconds);
+  }
+  const elapsedSeconds = (nowMs - activationMs) / 1000;
+  if (elapsedSeconds === 0) return expectedAverageFeePct(schedule, horizonSeconds);
+  return closedFormRemainingAverage(schedule, elapsedSeconds, horizonSeconds);
+}
+
 export function expectedAverageFeePctFromNow(
   schedule: FeeSchedule,
   activationTimeMs: number | null | undefined,
@@ -360,10 +377,10 @@ export function expectedAverageFeePctFromNow(
   const horizonSeconds = validHorizonSeconds(horizonMs);
   if (horizonSeconds === null || !Number.isFinite(nowMs)) return null;
   if (schedule.mode === "fixed") return expectedAverageFeePct(schedule, horizonSeconds);
-  const elapsedSeconds = elapsedSecondsAt(activationTimeMs, nowMs);
-  if (elapsedSeconds === null) return null;
-  if (elapsedSeconds === 0) return expectedAverageFeePct(schedule, horizonSeconds);
-  return closedFormRemainingAverage(schedule, elapsedSeconds, horizonSeconds);
+  const activationMs = finiteActivationTimeMs(activationTimeMs);
+  return activationMs === null
+    ? null
+    : decayingAverageFromNow(schedule, activationMs, nowMs, horizonMs, horizonSeconds);
 }
 
 function activationGate(

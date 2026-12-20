@@ -20,6 +20,8 @@ export interface VenueInspectOptions extends ReadonlyRequestOptions {
   readonly venue?: VenueId | undefined;
   /** Horizon for scheduled-fee averages (DLMM Pro inspector; default 12h). */
   readonly holdHorizonMs?: number | undefined;
+  /** Base URL override for the DLMM Pro read-only API (`DLMM_PRO_API_URL`). */
+  readonly baseUrl?: string | undefined;
 }
 
 export interface VenueInspectFound {
@@ -73,7 +75,7 @@ interface Attempt {
 async function probe(
   venues: ReadonlyArray<VenueId>,
   poolAddress: string,
-  options: ReadonlyRequestOptions | undefined,
+  options: VenueInspectOptions | undefined,
 ): Promise<Attempt> {
   const uniqueFetchers = new Map<PoolFetcher, VenueId[]>();
   for (const venue of venues) {

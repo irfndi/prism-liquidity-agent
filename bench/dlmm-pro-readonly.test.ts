@@ -256,6 +256,28 @@ describe("dlmm-pro-readonly fetch + parsing", () => {
     expect(snapshot.dlmmPro?.expectedAverageFeePct).toBe(0.5);
   });
 
+  it("parses extreme exponential decay fractions without hanging and rejects unrepresentable decay", async () => {
+    const schedule = (decayFractionPerPeriod: number) => ({
+      mode: "time_exponential" as const,
+      cliffFeePct: 10,
+      floorFeePct: 0.1,
+      periodSeconds: 3600,
+      decayFractionPerPeriod,
+    });
+    const tiny = await fetchDlmmProPoolReadOnly(POOL, {
+      fetchImpl: fetchJson(fixture({ feeSchedule: schedule(1e-16) })),
+      nowMs: OBSERVED_AT,
+    });
+    expect(tiny?.dlmmPro?.feeSchedule).not.toBeNull();
+    expect(Number.isFinite(tiny?.dlmmPro?.expectedAverageFeePct ?? Number.NaN)).toBe(true);
+    const unrepresentable = await fetchDlmmProPoolReadOnly(POOL, {
+      fetchImpl: fetchJson(fixture({ feeSchedule: schedule(1e-17) })),
+      nowMs: OBSERVED_AT,
+    });
+    expect(unrepresentable?.dlmmPro?.feeSchedule).toBeNull();
+    expect(unrepresentable?.dlmmPro?.expectedAverageFeePct).toBeNull();
+  });
+
   it("keeps malformed fee schedules/numbers explicit null and never throws", async () => {
     for (const badSchedule of [
       { mode: "unknown", cliffFeePct: 1, floorFeePct: 0 },
@@ -413,6 +435,24 @@ describe("dlmm-pro scheduled fee curve", () => {
     expect(expectedAverageFeePctFromNow({ ...linear, periodSeconds: 0 }, 0, 0, 60_000)).toBeNull();
   });
 
+  it("averages only the active overlap when activation is after now (no horizon shift)", () => {
+    // Horizon ends before activation → no active overlap → null.
+    expect(expectedAverageFeePctFromNow(linear, 60_000, 0, 60_000)).toBeNull();
+    expect(expectedAverageFeePctFromNow(linear, 60_000, 0, 30_000)).toBeNull();
+    // Partial overlap [30s, 60s] is averaged over the active sub-interval only,
+    // not silently shifted to [30s, 90s].
+    expect(expectedAverageFeePctFromNow(linear, 30_000, 0, 60_000)).toBeCloseTo(
+      expectedAverageFeePct(linear, 30) ?? Number.NaN,
+      10,
+    );
+    expect(expectedAverageFeePctFromNow(linear, 30_000, 0, 60_000)).not.toBeCloseTo(
+      expectedAverageFeePct(linear, 60) ?? Number.NaN,
+      6,
+    );
+    // Fixed schedules stay activation-independent.
+    expect(expectedAverageFeePctFromNow(fixed, 1_000_000, 0, 60_000)).toBe(2);
+  });
+
   it("reads the current scheduled fee and average at observation time through the snapshot", async () => {
     const activationMs = OBSERVED_AT - 25_000;
     const schedule: FeeSchedule = {
@@ -512,6 +552,39 @@ describe("dlmm-pro fail-closed enter eligibility + triage warnings", () => {
         expect.stringContaining("non-Meteora stats provenance"),
         expect.stringContaining("no atomic rebalance"),
       ]),
+    );
+  });
+
+  it("validates out-of-range activation timestamps instead of throwing in triage", async () => {
+    const snapshot = await snapshotFor({ activationTimeMs: 1e20 });
+    expect(snapshot.dlmmPro?.poolEnterEligibility.eligible).toBe(false);
+    const report = buildVenueTriageReport(snapshot);
+    expect(report.poolEnterEligible).toBe(false);
+    expect(report.warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("activation time is invalid")]),
+    );
+  });
+
+  it("does not warn about a cliff once the scheduled fee has decayed to the floor", async () => {
+    const schedule: FeeSchedule = {
+      mode: "time_linear",
+      cliffFeePct: 10,
+      floorFeePct: 0.05,
+      periodSeconds: 3_600,
+      decayPerPeriodPct: 2,
+    };
+    const decayed = await snapshotFor(
+      {
+        activationTime: Math.floor((OBSERVED_AT - 10 * 3_600_000) / 1000),
+        feeSchedule: schedule,
+      },
+      { holdHorizonMs: 2 * 3_600_000 },
+    );
+    expect(decayed.dlmmPro?.feePctNow).toBe(0.05);
+    expect(decayed.dlmmPro?.expectedAverageFeePct).toBe(0.05);
+    const report = buildVenueTriageReport(decayed);
+    expect(report.warnings.some((warning) => warning.includes("scheduled fee is a cliff"))).toBe(
+      false,
     );
   });
 

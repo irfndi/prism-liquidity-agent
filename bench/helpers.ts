@@ -729,6 +729,8 @@ export function makeDb(overrides: Partial<DbApi> = {}): DbApi {
     saveOrcaPaperPosition: () => unmocked("saveOrcaPaperPosition"),
     getOrcaPaperPositions: () => unmocked("getOrcaPaperPositions"),
     saveDlmmProPaperPosition: () => unmocked("saveDlmmProPaperPosition"),
+    saveDlmmProPaperPositionIfGeneration: () => unmocked("saveDlmmProPaperPositionIfGeneration"),
+    getDlmmProPaperGeneration: () => unmocked("getDlmmProPaperGeneration"),
     getDlmmProPaperPositions: () => unmocked("getDlmmProPaperPositions"),
     pruneSnapshots: () => unmocked("pruneSnapshots"),
     pruneAudit: () => unmocked("pruneAudit"),
@@ -821,6 +823,8 @@ export function makeTestLayer(opts: {
   orca?: OrcaMarketApi;
   raydium?: RaydiumMarketApi;
   configOverrides?: Partial<AppConfig>;
+  /** Optional SQLite path for the in-memory-by-default test DbApi. */
+  dbPath?: string;
   /** Optional test hook to wrap the in-memory DbApi (e.g. inject failures). */
   wrapDb?: (base: DbApi) => Partial<DbApi>;
 }) {
@@ -830,7 +834,7 @@ export function makeTestLayer(opts: {
     agentHttpPort: 0,
     ...opts.configOverrides,
   });
-  const baseDbLayer = DbLive(":memory:");
+  const baseDbLayer = DbLive(opts.dbPath ?? ":memory:");
   const wrapDb = opts.wrapDb;
   const dbLayer = wrapDb
     ? Layer.provide(

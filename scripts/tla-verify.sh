@@ -17,9 +17,9 @@
 # the RPC retry/circuit-breaker model, the TA-exhaustion gate model (incl.
 # the minimum-hold-floor control), the tx-history backfill watermark model,
 # the anchor-relative redistribution (Reshape) model, the stale-position-read
-# guard (StaleRead) model, the paper-only Raydium/Orca lanes, the Raydium
-# CLMM live seam, and Venue — each with the negative control that proves the
-# model still detects the defect it was written for. (Also called by
+# guard (StaleRead) model, the paper-only Raydium/Orca/DLMM Pro lanes, the
+# Raydium CLMM live seam, and Venue — each with the negative control that
+# proves the model still detects the defect it was written for. (Also called by
 # scripts/verify.sh and CI.)
 #
 # everystate is a lockfile-pinned devDependency; the launcher ships a native
@@ -133,6 +133,11 @@ run_must_pass OrcaPaper.tla OrcaPaperDisabled.cfg "OrcaPaperDisabled (ORCA_PAPER
 run_must_fail OrcaPaper.tla OrcaPaperBuggy.cfg "buggy orca-paper clamp-losses cash" AvailableCashMatchesSignedBook
 run_must_fail OrcaPaper.tla OrcaPaperOmitCostsBuggy.cfg "buggy orca-paper omit-close-costs" RealizedMatchesIdentity
 run_must_fail OrcaPaper.tla OrcaPaperGateBuggy.cfg "buggy orca-paper gate bypass" PaperOnlyGate
+run_must_pass DlmmProPaper.tla DlmmProPaperFixed.cfg "DlmmProPaperFixed (fail-closed access/activation/fee-floor/close-persistence admission)"
+run_must_fail DlmmProPaper.tla DlmmProPaperAccessBuggy.cfg "buggy dlmm-pro-paper unknown-access admission" AccessOpenRequired
+run_must_fail DlmmProPaper.tla DlmmProPaperActivationBuggy.cfg "buggy dlmm-pro-paper pre-activation admission" ActivatedRequired
+run_must_fail DlmmProPaper.tla DlmmProPaperFeeBuggy.cfg "buggy dlmm-pro-paper fee-floor bypass" FeeFloorRequired
+run_must_fail DlmmProPaper.tla DlmmProPaperCloseBuggy.cfg "buggy dlmm-pro-paper entry after failed close" NoEntryAfterFailedClose
 run_must_pass RaydiumLive.tla RaydiumLiveFixed.cfg "RaydiumLiveFixed (live gate all preconditions, decrease-then-close, priced booking)"
 run_must_pass RaydiumLive.tla RaydiumLiveUnpricedFixed.cfg "RaydiumLiveUnpricedFixed (gate open but unpriced: realized never books)"
 run_must_fail RaydiumLive.tla RaydiumLiveGateBuggy.cfg "buggy raydium-live gate bypass" NoActionWithoutGate

@@ -733,6 +733,45 @@ private def runKernel : String → List String → Option String
       let close ← parseNat c
       let deposit ← parseNat d
       return toString (orca_realized_loss_c value fees close deposit)
+  -- DLMM Pro paper-only lane.
+  | "dlmm_pro_paper_runs", [a, b] => do
+      let enabled ← parseBool a
+      let paper ← parseBool b
+      return toString (dlmm_pro_paper_runs enabled paper)
+  | "dlmm_pro_access_open", [a, b, c, d, e, f] => do
+      let isActive ← parseBool a
+      let activationKnown ← parseBool b
+      let activated ← parseBool c
+      let breakerClear ← parseBool d
+      let actionsClear ← parseBool e
+      let eligible ← parseBool f
+      return toString
+        (dlmm_pro_access_open isActive activationKnown activated breakerClear actionsClear eligible)
+  | "dlmm_pro_fee_floor_ok", [a, b, c] => do
+      let feeAprKnown ← parseBool a
+      let feeApr ← parseNat b
+      let feeAprFloor ← parseNat c
+      return toString (dlmm_pro_fee_floor_ok feeAprKnown feeApr feeAprFloor)
+  | "dlmm_pro_candidate_admitted",
+      [a, b, c, d, e, f, g, h, i, j, k] => do
+      let basicFields ← parseBool a
+      let accessOpen ← parseBool b
+      let volumePos ← parseBool c
+      let feeAprKnown ← parseBool d
+      let ageKnown ← parseBool e
+      let feeApr ← parseNat f
+      let feeAprFloor ← parseNat g
+      let tvl ← parseNat h
+      let tvlFloor ← parseNat i
+      let age ← parseNat j
+      let ageFloor ← parseNat k
+      return toString
+        (dlmm_pro_candidate_admitted basicFields accessOpen volumePos feeAprKnown ageKnown
+          feeApr feeAprFloor tvl tvlFloor age ageFloor)
+  | "dlmm_pro_entry_allowed_after_close", [a, b] => do
+      let closeFailed ← parseBool a
+      let entryWanted ← parseBool b
+      return toString (dlmm_pro_entry_allowed_after_close closeFailed entryWanted)
   -- Raydium CLMM live-execution seam (gate + close sequencing).
   | "raydium_live_runs", [a, b, c, d] => do
       let enabled ← parseBool a
