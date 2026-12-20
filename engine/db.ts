@@ -1800,6 +1800,24 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       `);
     },
   },
+  {
+    // Atomic settlement-job claim lease (#615): two workers loading the same
+    // due row must not both quote/submit. claim_owner/claim_expires_at are
+    // written ONLY by the conditional claim UPDATE and the fenced release;
+    // the generic saveSettlementJob upsert deliberately never touches them.
+    // Additive; legacy rows stay NULL (unclaimed, immediately claimable).
+    version: 50,
+    name: "settlement_job_claim_lease",
+    up(db) {
+      if (!hasTable(db, "settlement_jobs")) return;
+      if (!hasColumn(db, "settlement_jobs", "claim_owner")) {
+        db.exec("ALTER TABLE settlement_jobs ADD COLUMN claim_owner TEXT");
+      }
+      if (!hasColumn(db, "settlement_jobs", "claim_expires_at")) {
+        db.exec("ALTER TABLE settlement_jobs ADD COLUMN claim_expires_at INTEGER");
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

@@ -34,11 +34,28 @@
 \*      ChunkDriftBug = TRUE models a drifting chunk/remainder split (must
 \*      violate ChunkConservation only).
 \*
+\*   5. Claim-lease fencing (#615, `claimSettlementJob` + the pre-submit
+\*      renew in `processOneSettlementJob`): a worker may acquire+submit only
+\*      when no rival holds an unexpired lease (`otherHeld = FALSE`; an
+\*      expired lease reads as not-held, which is the crash-recovery path).
+\*      ClaimRaceBug = TRUE models both workers acquiring/submitting (must
+\*      violate NoSubmitWithoutClaim only). The SQL atomicity itself is
+\*      covered by real-DB tests, not by this guard algebra.
+\*
+\*   6. Settlement-overdue pause latch (#598, `runCycleSettlementPhase`): an
+\*      armed-in-memory pause blocks entries whether or not its persist
+\*      landed; the DB re-read must not overwrite the latch with the stale
+\*      row. PauseLatchBug = TRUE models the defective re-read overwrite:
+\*      blocked reduces to `armed /\ persisted` (must violate
+\*      UnpersistedPauseStaysArmed only).
+\*
 \* Run:
 \*   bunx everystate -config SettlementFixed.cfg Settlement.tla
 \*   bunx everystate -config SettlementDoubleCountBuggy.cfg Settlement.tla
 \*   bunx everystate -config SettlementSiblingBuggy.cfg Settlement.tla
 \*   bunx everystate -config SettlementChunkBuggy.cfg Settlement.tla
+\*   bunx everystate -config SettlementClaimBuggy.cfg Settlement.tla
+\*   bunx everystate -config SettlementPauseBuggy.cfg Settlement.tla
 
 EXTENDS Naturals, Integers, Sequences
 
@@ -46,10 +63,14 @@ CONSTANTS
   DoubleCountDirectLeg,         \* defect: direct leg added twice
   FinalizeWithUnconfirmedSibling, \* defect: finalize before sibling confirms
   ChunkDriftBug,                \* defect: chunk/remainder conservation broken
+  ClaimRaceBug,                 \* defect: rival claimants both submit (#615)
+  PauseLatchBug,                \* defect: re-read drops unpersisted pause (#598)
   MaxSettled,                   \* bounded direct-leg composition log
   MaxFinalizations,             \* bounded sibling-wait log
   MaxActualizations,            \* bounded actualization log
   MaxChunks,                    \* bounded dyadic chunk log
+  MaxClaims,                    \* bounded claim-lease log
+  MaxPauseSteps,                \* bounded pause-latch log
   MaxAmount                     \* max atomic sale amount in chunk lane (small)
 
 DepositC == 1988
@@ -64,9 +85,11 @@ VARIABLES
   settled,          \* <<src, j1, j2, booked>> direct-leg composition log
   finalizations,    \* <<siblingUnconfirmed, jobsConfirmed, booked>> finalized groups
   actualized,       \* <<withdrawnNet, priorFees, rewards, deposit, actual, residual>>
-  chunks            \* <<amount, divisor, chunk, remainder>>
+  chunks,           \* <<amount, divisor, chunk, remainder>>
+  claims,           \* <<worker, otherHeld, acquired, submitted>> claim-lease log
+  pauseSteps        \* <<armedInMemory, persisted, entriesBlocked>> pause log
 
-vars == <<settled, finalizations, actualized, chunks>>
+vars == <<settled, finalizations, actualized, chunks, claims, pauseSteps>>
 
 \* Direct-leg sources: v39 present priced/unpriced, or absent with v35
 \* priced/unpriced (the legacy fallback).
@@ -108,13 +131,15 @@ Init ==
   /\ finalizations = <<>>
   /\ actualized = <<>>
   /\ chunks = <<>>
+  /\ claims = <<>>
+  /\ pauseSteps = <<>>
 
 \* Direct-leg composition lane: one candidate close settles.
 SettleGroup ==
   /\ Len(settled) < MaxSettled
   /\ \E src \in DirectSources, j1 \in JobKinds, j2 \in JobKinds:
        settled' = Append(settled, <<src, j1, j2, BookComposition(src, j1, j2)>>)
-  /\ UNCHANGED <<finalizations, actualized, chunks>>
+  /\ UNCHANGED <<finalizations, actualized, chunks, claims, pauseSteps>>
 
 \* Sibling-wait lane: a group finalizes. Fixed build refuses to finalize
 \* while an unconfirmed sibling exists; the defective build drops the wait.
@@ -123,7 +148,7 @@ FinalizeGroup ==
   /\ \E sib \in BOOLEAN, booked \in {-1000, 500}:
        /\ (~sib \/ FinalizeWithUnconfirmedSibling)
        /\ finalizations' = Append(finalizations, <<sib, TRUE, booked>>)
-  /\ UNCHANGED <<settled, actualized, chunks>>
+  /\ UNCHANGED <<settled, actualized, chunks, claims, pauseSteps>>
 
 \* Actualization lane: residual costs make the audit identity exact.
 Actualize ==
@@ -131,7 +156,7 @@ Actualize ==
   /\ \E w \in {0, 500}, pf \in {0, 10}, rw \in {0, 20}, dep \in {100, 400}, act \in {-50, 100}:
        LET res == w + pf + rw - dep - act
        IN actualized' = Append(actualized, <<w, pf, rw, dep, act, res>>)
-  /\ UNCHANGED <<settled, finalizations, chunks>>
+  /\ UNCHANGED <<settled, finalizations, chunks, claims, pauseSteps>>
 
 \* Dyadic chunk lane: a probe divisor in {2,4,8} splits the sale amount.
 ChunkSale ==
@@ -141,9 +166,27 @@ ChunkSale ==
            chunk == IF ChunkDriftBug THEN base + 1 ELSE base
            rem == amount - base
        IN chunks' = Append(chunks, <<amount, divisor, chunk, rem>>)
-  /\ UNCHANGED <<settled, finalizations, actualized>>
+  /\ UNCHANGED <<settled, finalizations, actualized, claims, pauseSteps>>
 
-Next == SettleGroup \/ FinalizeGroup \/ Actualize \/ ChunkSale \/ UNCHANGED vars
+\* Claim-lease lane (#615): fixed build acquires (and submits) only when no
+\* rival holds an unexpired lease; the defective build submits regardless.
+ClaimStep ==
+  /\ Len(claims) < MaxClaims
+  /\ \E w \in {"w1", "w2"}, otherHeld \in BOOLEAN:
+       LET acquired == ~otherHeld \/ ClaimRaceBug
+       IN claims' = Append(claims, <<w, otherHeld, acquired, acquired>>)
+  /\ UNCHANGED <<settled, finalizations, actualized, chunks, pauseSteps>>
+
+\* Pause-latch lane (#598): fixed build keeps the armed latch blocking
+\* regardless of persist outcome; the defective re-read overwrite drops it.
+PauseStep ==
+  /\ Len(pauseSteps) < MaxPauseSteps
+  /\ \E armed \in BOOLEAN, persisted \in BOOLEAN:
+       LET blocked == IF PauseLatchBug THEN (armed /\ persisted) ELSE armed
+       IN pauseSteps' = Append(pauseSteps, <<armed, persisted, blocked>>)
+  /\ UNCHANGED <<settled, finalizations, actualized, chunks, claims>>
+
+Next == SettleGroup \/ FinalizeGroup \/ Actualize \/ ChunkSale \/ ClaimStep \/ PauseStep \/ UNCHANGED vars
 
 Spec == Init /\ [][Next]_vars
 
@@ -152,11 +195,22 @@ TypeInvariant ==
   /\ Len(finalizations) <= MaxFinalizations
   /\ Len(actualized) <= MaxActualizations
   /\ Len(chunks) <= MaxChunks
+  /\ Len(claims) <= MaxClaims
+  /\ Len(pauseSteps) <= MaxPauseSteps
   /\ \A i \in DOMAIN settled: settled[i][4] \in Int
   /\ \A i \in DOMAIN finalizations: finalizations[i][2] \in BOOLEAN
   /\ \A i \in DOMAIN chunks:
        /\ chunks[i][1] \in 1..MaxAmount
        /\ chunks[i][2] \in {2, 4, 8}
+  /\ \A i \in DOMAIN claims:
+       /\ claims[i][1] \in {"w1", "w2"}
+       /\ claims[i][2] \in BOOLEAN
+       /\ claims[i][3] \in BOOLEAN
+       /\ claims[i][4] \in BOOLEAN
+  /\ \A i \in DOMAIN pauseSteps:
+       /\ pauseSteps[i][1] \in BOOLEAN
+       /\ pauseSteps[i][2] \in BOOLEAN
+       /\ pauseSteps[i][3] \in BOOLEAN
 
 \* Direct-leg composition matches the v39/v35 + both-legs-or-NULL algebra.
 SettledCompositionMatches ==
@@ -195,5 +249,14 @@ ChunkDustFloorProgress ==
   \A i \in DOMAIN chunks:
     LET e == chunks[i]
     IN (e[2] = 8 /\ e[1] >= 8) => e[3] > 0
+
+\* No worker submits while a rival holds an unexpired claim lease (#615).
+NoSubmitWithoutClaim ==
+  \A i \in DOMAIN claims: claims[i][4] => ~claims[i][2]
+
+\* An armed-but-unpersisted settlement_overdue pause stays latched (#598).
+UnpersistedPauseStaysArmed ==
+  \A i \in DOMAIN pauseSteps:
+    (pauseSteps[i][1] /\ ~pauseSteps[i][2]) => pauseSteps[i][3]
 
 ====
