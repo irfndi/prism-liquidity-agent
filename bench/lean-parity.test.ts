@@ -6206,24 +6206,32 @@ describeIf(
         readonly instructions: ReadonlyArray<TransactionInstruction>;
         readonly config: TransactionConfig;
         readonly configFeeOk: boolean;
+        readonly expectedInstructionsValid: boolean;
+        readonly expectedAccepted: boolean;
       }> = [
         {
           label: "v1-valid-config",
           instructions: [swapInstruction()],
           config: validConfig,
           configFeeOk: true,
+          expectedInstructionsValid: true,
+          expectedAccepted: true,
         },
         {
           label: "v1-priority-over-cap",
           instructions: [swapInstruction()],
           config: { ...validConfig, priorityFee: 600_000 },
           configFeeOk: false,
+          expectedInstructionsValid: true,
+          expectedAccepted: false,
         },
         {
           label: "v1-invalid-compute-limit",
           instructions: [swapInstruction()],
           config: { ...validConfig, computeUnitLimit: 2_000_000 },
           configFeeOk: false,
+          expectedInstructionsValid: false,
+          expectedAccepted: false,
         },
         {
           label: "v1-hostile-compute-budget-instruction",
@@ -6233,6 +6241,8 @@ describeIf(
           ],
           config: { ...validConfig, priorityFee: 0 },
           configFeeOk: true,
+          expectedInstructionsValid: false,
+          expectedAccepted: false,
         },
       ];
       for (const v of v1Vectors) {
@@ -6242,16 +6252,22 @@ describeIf(
         const result = verifyJupiterV2Transaction({
           ...baseVerifyInput(buildV1(v.instructions, v.config)),
         });
-        const expected = tsFeeCapOk(result);
-        expect(result.ok, v.label).toBe(expected);
+        const actualInstructionsValid = !result.violations.some((violation) =>
+          instructionValidityCodes.has(violation.code),
+        );
+        expect(actualInstructionsValid, `${v.label} instructionsValid`).toBe(
+          v.expectedInstructionsValid,
+        );
+        expect(result.ok, `${v.label} accepted`).toBe(v.expectedAccepted);
+        expect(tsFeeCapOk(result), `${v.label} feeCapOk`).toBe(v.expectedAccepted);
         const kernelV1 = runLeanBool(
           `K.jupiter_v2_v1_fee_cap_ok(${boolLit(v.configFeeOk)}, ${boolLit(hasComputeBudgetInstruction)})`,
         );
-        expect(kernelV1, v.label).toBe(expected);
+        expect(kernelV1, v.label).toBe(v.expectedAccepted);
         const kernelUnified = runLeanBool(
-          `K.jupiter_v2_fee_cap_ok(True{}, ${boolLit(v.configFeeOk)}, ${boolLit(hasComputeBudgetInstruction)}, False{}, 0n, 0n, 0n)`,
+          `K.jupiter_v2_fee_cap_ok(True{}, ${boolLit(v.configFeeOk)}, ${boolLit(hasComputeBudgetInstruction)}, ${boolLit(v.expectedInstructionsValid)}, 0n, 0n, 0n)`,
         );
-        expect(kernelUnified, v.label).toBe(expected);
+        expect(kernelUnified, v.label).toBe(v.expectedAccepted);
       }
 
       const legacyVectors: ReadonlyArray<{
@@ -6261,6 +6277,8 @@ describeIf(
         readonly maxUnitPrice: number;
         readonly effectiveLimit: number;
         readonly maxPrice: number;
+        readonly expectedInstructionsValid: boolean;
+        readonly expectedAccepted: boolean;
       }> = [
         {
           label: "v0-valid",
@@ -6273,6 +6291,8 @@ describeIf(
           maxUnitPrice: 500_000,
           effectiveLimit: 200_000,
           maxPrice: 1_000,
+          expectedInstructionsValid: true,
+          expectedAccepted: true,
         },
         {
           label: "v0-total-priority-fee-over-cap",
@@ -6285,6 +6305,8 @@ describeIf(
           maxUnitPrice: 2_000_000,
           effectiveLimit: 1_000_000,
           maxPrice: 1_000_000,
+          expectedInstructionsValid: true,
+          expectedAccepted: false,
         },
         {
           label: "v0-unit-price-over-cap",
@@ -6297,6 +6319,8 @@ describeIf(
           maxUnitPrice: 500_000,
           effectiveLimit: 200_000,
           maxPrice: 1_000_000,
+          expectedInstructionsValid: false,
+          expectedAccepted: false,
         },
         {
           label: "v0-duplicate-limit-instructions",
@@ -6310,6 +6334,8 @@ describeIf(
           maxUnitPrice: 500_000,
           effectiveLimit: 400_000,
           maxPrice: 1_000,
+          expectedInstructionsValid: false,
+          expectedAccepted: false,
         },
         {
           label: "v0-exact-fee-cap",
@@ -6322,6 +6348,8 @@ describeIf(
           maxUnitPrice: 500_000,
           effectiveLimit: 200_000,
           maxPrice: 500_000,
+          expectedInstructionsValid: true,
+          expectedAccepted: true,
         },
         {
           label: "v0-one-below-fee-cap",
@@ -6334,6 +6362,8 @@ describeIf(
           maxUnitPrice: 500_000,
           effectiveLimit: 200_000,
           maxPrice: 500_000,
+          expectedInstructionsValid: true,
+          expectedAccepted: false,
         },
       ];
       for (const v of legacyVectors) {
@@ -6342,19 +6372,22 @@ describeIf(
           maxPriorityFeeLamports: v.maxFeeLamports,
           maxComputeUnitPriceMicroLamports: v.maxUnitPrice,
         });
-        const expected = tsFeeCapOk(result);
-        expect(result.ok, v.label).toBe(expected);
-        const instructionsValid = !result.violations.some((violation) =>
+        const actualInstructionsValid = !result.violations.some((violation) =>
           instructionValidityCodes.has(violation.code),
         );
+        expect(actualInstructionsValid, `${v.label} instructionsValid`).toBe(
+          v.expectedInstructionsValid,
+        );
+        expect(result.ok, `${v.label} accepted`).toBe(v.expectedAccepted);
+        expect(tsFeeCapOk(result), `${v.label} feeCapOk`).toBe(v.expectedAccepted);
         const kernelLegacy = runLeanBool(
-          `K.jupiter_v2_legacy_fee_cap_ok(${boolLit(instructionsValid)}, ${v.effectiveLimit}n, ${v.maxPrice}n, ${v.maxFeeLamports}n)`,
+          `K.jupiter_v2_legacy_fee_cap_ok(${boolLit(v.expectedInstructionsValid)}, ${v.effectiveLimit}n, ${v.maxPrice}n, ${v.maxFeeLamports}n)`,
         );
-        expect(kernelLegacy, v.label).toBe(expected);
+        expect(kernelLegacy, v.label).toBe(v.expectedAccepted);
         const kernelUnified = runLeanBool(
-          `K.jupiter_v2_fee_cap_ok(False{}, True{}, False{}, ${boolLit(instructionsValid)}, ${v.effectiveLimit}n, ${v.maxPrice}n, ${v.maxFeeLamports}n)`,
+          `K.jupiter_v2_fee_cap_ok(False{}, True{}, False{}, ${boolLit(v.expectedInstructionsValid)}, ${v.effectiveLimit}n, ${v.maxPrice}n, ${v.maxFeeLamports}n)`,
         );
-        expect(kernelUnified, v.label).toBe(expected);
+        expect(kernelUnified, v.label).toBe(v.expectedAccepted);
       }
     });
 

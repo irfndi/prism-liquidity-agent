@@ -31,9 +31,13 @@ description: Check the Jupiter Swap V2 quote → verify → compare → execute/
   maxPriorityFeeLamports`.
 - JupiterZ RFQ last-look immutability verifies the candidate message bytes are
   byte-identical to the `/order` transaction; any byte mutation, missing
-  signature, verification failure, or non-live mode fails closed. Raw RFQ
-  submission is gated on live mode + signed + locally verified + immutable
-  bytes.
+  signature, verification failure, or non-live mode fails closed. The strict
+  RFQ submit gate (`live` mode + signed + locally verified + immutable RFQ
+  bytes) is currently encoded in the formal model (Lean
+  `jupiter_v2_rfq_submit_ok` + `native/tla/JupiterSwapV2.tla`) as the contract
+  for future live execution wiring; the raw HTTP client
+  `executeJupiterV2Order` validates only the request/response envelope and
+  remains unwired from every live execution path.
 - Rejection/outage always has a reachable fallback-v1 path (v1 remains the
   default execution lane).
 
