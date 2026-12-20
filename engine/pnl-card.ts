@@ -78,11 +78,13 @@ function redactSensitiveText(value: string): string {
   cleaned = cleaned.replace(/\b(?:https?|wss?|ftp|file):\/\/[^\s"'<>]+/gi, "[redacted]");
   cleaned = cleaned.replace(/\bBearer\s+\S+/gi, "[redacted]");
   cleaned = cleaned.replace(
-    /\b(?:api[-_]?key|token|secret|password|authorization|private[-_]?key)\s*[=:]\s*["']?[^\s&"'<>]+["']?/gi,
+    /\b(?:api[-_]?key|token|secret|password|authorization|bearer|private[-_]?key)\s*[=:]\s*["']?[^\s&"'<>]+["']?/gi,
     "[redacted]",
   );
+  // Path chars may include parenthesized components like `archive(2026)`;
+  // exclude bare parens so an enclosing `(/path)` wrapper stays untouched.
   cleaned = cleaned.replace(
-    /(?:^|[\s(=[{"'`,;:])(?:~\/|\.{1,2}\/|\/|[A-Za-z]:[\\/])[^\s"'<>)]*/g,
+    /(?:^|[\s(=[{"'`,;:])(?:~\/|\.{1,2}\/|\/|[A-Za-z]:[\\/])(?:[^\s"'<>()]|\([^()\s"'<>]*\))*/g,
     " [redacted]",
   );
   cleaned = cleaned.replace(

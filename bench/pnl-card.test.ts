@@ -401,15 +401,99 @@ describe("renderPnlCardSvg", () => {
     expect(svg).toContain("plainX char surrogate");
     expect(svg).toContain("2026-12-19T12:00:00.000Z");
   });
+
+  it("redacts key/value bearer credentials in period, cohort, and top-lane labels", async () => {
+    const base = await seedAndBuildReport();
+    const credential = ["bearer", "abcd1234", "efgh5678"].join("=");
+    const periodSvg = renderPnlCardSvg(base, {
+      periodLabel: `Window ${credential}`,
+      generatedAtMs: NOW,
+    });
+    const cohortSvg = renderPnlCardSvg(base, {
+      periodLabel: "Q4",
+      cohortLabel: `Cohort ${credential}`,
+      generatedAtMs: NOW,
+    });
+    const topLaneSvg = renderPnlCardSvg(
+      {
+        ...base,
+        performance: { ...base.performance, topLane: `Lane ${credential}` },
+      },
+      { generatedAtMs: NOW },
+    );
+    for (const svg of [periodSvg, cohortSvg, topLaneSvg]) {
+      expectWellFormedSvg(svg);
+      expect(svg).not.toContain("abcd1234efgh5678");
+      expect(svg).not.toContain("bearer=");
+      expect(svg).toContain("[redacted]");
+    }
+
+    const colonSvg = renderPnlCardSvg(base, {
+      periodLabel: ["bearer", "abcd1234", "efgh5678"].join(":"),
+      generatedAtMs: NOW,
+    });
+    expectWellFormedSvg(colonSvg);
+    expect(colonSvg).not.toContain("abcd1234efgh5678");
+    expect(colonSvg).not.toContain("bearer:");
+    expect(colonSvg).toContain("[redacted]");
+  });
+
+  it("redacts paths with parenthesized directory components across period, cohort, and top-lane labels", async () => {
+    const base = await seedAndBuildReport();
+    const pathLabel = "/home/alice/archive(2026)/customer-a";
+    // Keep the generated timestamp out of 2026 so the assertion below isolates the path's year.
+    const generatedAtMs = Date.UTC(2030, 0, 1, 12, 0, 0);
+    const periodSvg = renderPnlCardSvg(base, { periodLabel: pathLabel, generatedAtMs });
+    const cohortSvg = renderPnlCardSvg(base, {
+      periodLabel: "Q4",
+      cohortLabel: pathLabel,
+      generatedAtMs,
+    });
+    const topLaneSvg = renderPnlCardSvg(
+      { ...base, performance: { ...base.performance, topLane: pathLabel } },
+      { generatedAtMs },
+    );
+    for (const svg of [periodSvg, cohortSvg, topLaneSvg]) {
+      expectWellFormedSvg(svg);
+      expect(svg).not.toContain("/home/alice");
+      expect(svg).not.toContain("archive");
+      expect(svg).not.toContain("2026");
+      expect(svg).not.toContain("customer-a");
+      expect(svg).toContain("[redacted]");
+    }
+
+    const wrappedSvg = renderPnlCardSvg(base, {
+      periodLabel: "(/home/alice/x) and /home/alice/archive(2026)/customer-a",
+      generatedAtMs,
+    });
+    expectWellFormedSvg(wrappedSvg);
+    expect(wrappedSvg).not.toContain("/home/alice");
+    expect(wrappedSvg).not.toContain("archive");
+    expect(wrappedSvg).not.toContain("2026");
+    expect(wrappedSvg).not.toContain("customer-a");
+  });
 });
 
 describe("buildReportAnalytics edge handling", () => {
-  it("ignores corrupt far-future closed timestamps instead of throwing", async () => {
+  it("ignores corrupt close/open timestamps for capital time without dropping ledger totals", async () => {
     const layer = DbLive(":memory:");
     const report = await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
           const db = yield* DbService;
+          yield* db.savePosition(
+            makePosition({
+              poolAddress: POOL,
+              positionId: "valid-close",
+              positionPubKey: "valid-close",
+              depositedUsd: 100,
+              currentValueUsd: 100,
+              entryPriceUsd: 150,
+              timestamp: NOW - 3 * 3_600_000,
+              closedAt: NOW - 2 * 3_600_000,
+              realizedPnlUsd: 5,
+            }),
+          );
           yield* db.savePosition(
             makePosition({
               poolAddress: POOL,
@@ -423,19 +507,89 @@ describe("buildReportAnalytics edge handling", () => {
               realizedPnlUsd: 10,
             }),
           );
-          // SAFETY: DbLive's `db.db` is the bun:sqlite Database opened by createDatabase; this raw UPDATE seeds a corrupt timestamp for the regression.
+          yield* db.savePosition(
+            makePosition({
+              poolAddress: POOL,
+              positionId: "corrupt-open",
+              positionPubKey: "corrupt-open",
+              depositedUsd: 100,
+              currentValueUsd: 100,
+              entryPriceUsd: 150,
+              timestamp: NOW - 3_600_000,
+              closedAt: NOW - 2 * 3_600_000,
+              realizedPnlUsd: 1,
+            }),
+          );
+          // SAFETY: DbLive's `db.db` is the bun:sqlite Database opened by createDatabase; these raw UPDATEs seed corrupt timestamps for the regression.
           const raw = db.db as Database;
           raw.run("UPDATE positions SET closed_at = ? WHERE position_id = ?", [
             1e300,
             "corrupt-close",
+          ]);
+          raw.run("UPDATE positions SET timestamp = ? WHERE position_id = ?", [
+            -1e300,
+            "corrupt-open",
           ]);
           return yield* buildReportAnalytics({ db, nowMs: NOW });
         }),
         layer,
       ),
     );
-    expect(report.performance.closedTrades).toBe(1);
-    expect(report.performance.netRealizedPnlUsd).toBe(10);
+    expect(report.performance.closedTrades).toBe(3);
+    expect(report.performance.netRealizedPnlUsd).toBe(16);
+    expect(report.capitalTime.windowStartMs).toBe(NOW - 3 * 3_600_000);
+    expect(report.capitalTime.windowEndMs).toBe(NOW);
+    expect(report.capitalTime.capitalDays).toBeCloseTo(100 / 24, 6);
+    expect(report.capitalTime.totalPnlUsd).toBeCloseTo(5);
+    expectWellFormedSvg(renderPnlCardSvg(report));
+  });
+
+  it("keeps Date-valid future closes out of daily PnL buckets while ledger totals still include them", async () => {
+    const futureCloseMs = Date.UTC(2200, 0, 1, 0, 0, 0);
+    const layer = DbLive(":memory:");
+    const report = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          yield* db.savePosition(
+            makePosition({
+              poolAddress: POOL,
+              positionId: "valid-future-test",
+              positionPubKey: "valid-future-test",
+              depositedUsd: 100,
+              currentValueUsd: 100,
+              entryPriceUsd: 150,
+              timestamp: NOW - 3_600_000,
+              closedAt: NOW,
+              realizedPnlUsd: 5,
+            }),
+          );
+          yield* db.savePosition(
+            makePosition({
+              poolAddress: POOL,
+              positionId: "future-close",
+              positionPubKey: "future-close",
+              depositedUsd: 100,
+              currentValueUsd: 100,
+              entryPriceUsd: 150,
+              timestamp: NOW - 3_600_000,
+              closedAt: futureCloseMs,
+              realizedPnlUsd: 10,
+            }),
+          );
+          return yield* buildReportAnalytics({ db, nowMs: NOW });
+        }),
+        layer,
+      ),
+    );
+    expect(report.performance.closedTrades).toBe(2);
+    expect(report.performance.netRealizedPnlUsd).toBe(15);
+    expect(report.charts.pnlSparkline.length).toBe(1);
+    expect(report.charts.dailyHeatmap).toContain("2026-12-14");
+    expect(report.charts.dailyHeatmap).not.toContain("2199");
+    expect(report.charts.dailyHeatmap).not.toContain("2200");
+    expect(report.capitalTime.windowEndMs).toBe(NOW);
+    expect(report.capitalTime.capitalDays).toBeCloseTo(100 / 24, 6);
     expectWellFormedSvg(renderPnlCardSvg(report));
   });
 });

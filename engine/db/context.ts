@@ -64,8 +64,12 @@ function readMaxAppliedMigrationVersion(db: Database): number | null {
     // check fails closed ("could not be compared") instead of treating the DB
     // as fresh.
     return Number(row.v);
-  } catch {
-    return null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such table:\s*(?:main\.)?_migrations\b/i.test(message)) return null;
+    // `_migrations` exists but its metadata is unreadable (e.g. no `version`
+    // column) or SQLite failed the read. Fail closed before any PRAGMA writes.
+    return Number.NaN;
   }
 }
 

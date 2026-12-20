@@ -392,6 +392,10 @@ function readSnapshots(
   });
 }
 
+function isSaneLedgerTimestamp(value: number | null | undefined, nowMs: number): value is number {
+  return value != null && Number.isFinite(value) && Math.abs(value) <= 8.64e15 && value <= nowMs;
+}
+
 function dailyPnlRows(
   closed: ReadonlyArray<PositionRecord>,
   days: number,
@@ -402,9 +406,7 @@ function dailyPnlRows(
   for (const position of closed) {
     const closedAt = position.closedAt ?? position.paperExitedAt;
     const pnl = position.realizedPnlUsd;
-    if (closedAt === null || !Number.isFinite(closedAt) || closedAt < startMs) continue;
-    // Date max range: a corrupt far-future timestamp must not throw out of the report.
-    if (Math.abs(closedAt) > 8.64e15) continue;
+    if (!isSaneLedgerTimestamp(closedAt, nowMs) || closedAt < startMs) continue;
     if (pnl === null || !Number.isFinite(pnl)) continue;
     const day = new Date(closedAt).toISOString().slice(0, 10);
     totals.set(day, (totals.get(day) ?? 0) + pnl);
@@ -414,14 +416,23 @@ function dailyPnlRows(
     .map(([date, pnlUsd]) => ({ date, pnlUsd }));
 }
 
-function capitalIntervals(closed: ReadonlyArray<PositionRecord>): CapitalInterval[] {
+function capitalIntervals(closed: ReadonlyArray<PositionRecord>, nowMs: number): CapitalInterval[] {
   const intervals: CapitalInterval[] = [];
   for (const position of closed) {
     const closedAt = position.closedAt ?? position.paperExitedAt;
-    if (closedAt === null || !(position.depositedUsd > 0)) continue;
+    const openedAt = position.timestamp;
+    if (
+      !isSaneLedgerTimestamp(closedAt, nowMs) ||
+      !isSaneLedgerTimestamp(openedAt, nowMs) ||
+      openedAt > closedAt ||
+      !Number.isFinite(position.depositedUsd) ||
+      !(position.depositedUsd > 0)
+    ) {
+      continue;
+    }
     intervals.push({
       depositedUsd: position.depositedUsd,
-      openedAtMs: position.timestamp,
+      openedAtMs: openedAt,
       closedAtMs: closedAt,
       pnlUsd: position.realizedPnlUsd,
       pnlSol: position.realizedPnlSol ?? null,
@@ -856,7 +867,7 @@ export function buildReportAnalytics(
         exitRows: exitRows.length,
         coverage: selection.coverage,
       },
-      capitalTime: computeCapitalTimeMetrics(capitalIntervals(closed), { nowMs }),
+      capitalTime: computeCapitalTimeMetrics(capitalIntervals(closed, nowMs), { nowMs }),
       charts: {
         ...emptyCharts(),
         pnlSparkline: renderPnlSparkline(daily.map((row) => row.pnlUsd)),

@@ -1033,6 +1033,54 @@ describe("frozen harness envelopes + DB schema guard", () => {
     expect(refusal).toBeInstanceOf(SchemaVersionMismatchError);
     expect(closeCalls).toBeGreaterThanOrEqual(1);
   }, 60_000);
+
+  it("refuses unreadable _migrations metadata before WAL conversion and closes the handle", async () => {
+    const malformedPath = path.join(
+      newIsolatedHome("prism-golden-malformed-migrations-"),
+      "malformed.db",
+    );
+    const malformedRaw = new Database(malformedPath);
+    try {
+      malformedRaw.exec("CREATE TABLE _migrations (foo TEXT);");
+    } finally {
+      malformedRaw.close();
+    }
+
+    const originalCloseDescriptor = Object.getOwnPropertyDescriptor(Database.prototype, "close");
+    // SAFETY: Database.prototype.close is bun:sqlite's close method; capture its unbound function so the spy can wrap and later restore the exact descriptor.
+    const originalClose = originalCloseDescriptor?.value as ((this: Database) => void) | undefined;
+    let closeCalls = 0;
+    Object.defineProperty(Database.prototype, "close", {
+      configurable: true,
+      writable: true,
+      value: function patchedClose(this: Database): void {
+        closeCalls += 1;
+        if (originalClose !== undefined) originalClose.call(this);
+      },
+    });
+    let refusal: Error | null = null;
+    try {
+      createDatabase(malformedPath);
+    } catch (error) {
+      refusal = error instanceof Error ? error : new Error(String(error));
+    } finally {
+      if (originalCloseDescriptor !== undefined) {
+        Object.defineProperty(Database.prototype, "close", originalCloseDescriptor);
+      }
+    }
+    expect(refusal).toBeInstanceOf(SchemaVersionMismatchError);
+    expect(refusal?.message).toContain("could not be compared");
+    expect(closeCalls).toBe(1);
+
+    const inspect = new Database(malformedPath, { readonly: true });
+    try {
+      // SAFETY: PRAGMA journal_mode returns a single row with a `journal_mode` string column.
+      const row = inspect.query("PRAGMA journal_mode").get() as { journal_mode?: string } | null;
+      expect(row?.journal_mode?.toLowerCase()).toBe("delete");
+    } finally {
+      inspect.close();
+    }
+  }, 60_000);
 });
 
 function ephemeralPort(): number {
