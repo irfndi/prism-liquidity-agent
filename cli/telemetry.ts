@@ -5,7 +5,9 @@ import { resolveReportingActive } from "../engine/error-reporter.js";
 import * as fleetTelemetry from "../engine/fleet-telemetry.js";
 import {
   getTelemetryPreferencePath,
+  readTelemetryPreference,
   writeTelemetryPreference,
+  type TelemetryPreferenceWrite,
 } from "../engine/telemetry-preference.js";
 
 /**
@@ -19,6 +21,174 @@ const DESCRIPTION = "Manage local-first, opt-in fleet telemetry consent and spoo
 
 interface JsonOption {
   readonly json?: boolean;
+}
+
+interface DisablePayload {
+  readonly command: "disable";
+  readonly category: fleetTelemetry.FleetTelemetryCategory | null;
+  readonly disabledCategories: ReadonlyArray<fleetTelemetry.FleetTelemetryCategory>;
+  readonly removedEntries: number;
+  readonly spoolWiped: boolean;
+  readonly spoolApplied: boolean;
+  readonly droppedCorruptLines: number;
+  readonly spoolError?: string;
+  readonly errorReportingEnabled?: boolean;
+  readonly preferencePath?: string;
+  readonly consent: fleetTelemetry.FleetTelemetryConsent;
+  readonly status: fleetTelemetry.FleetTelemetryStatus;
+}
+
+interface DisableOptionalFields {
+  spoolError?: string;
+  errorReportingEnabled?: boolean;
+  preferencePath?: string;
+}
+
+interface DisableFailureInfo {
+  readonly code: string;
+  readonly message: string;
+}
+
+interface ResolvedDisableCategory {
+  readonly ok: boolean;
+  readonly category?: fleetTelemetry.FleetTelemetryCategory;
+}
+
+function resolveDisableCategory(
+  options: JsonOption & { readonly category?: string },
+): ResolvedDisableCategory {
+  if (options.category === undefined) return { ok: true };
+  const parsed = parseCategory(options.category);
+  if (parsed === null) {
+    fail(
+      options.json === true,
+      "disable",
+      "invalid_category",
+      `Unknown telemetry category '${options.category}'. Valid: ${categoryList()}`,
+    );
+    return { ok: false };
+  }
+  return { ok: true, category: parsed };
+}
+
+function disableFailureInfo(
+  result: fleetTelemetry.FleetTelemetryDisableResult,
+  category: fleetTelemetry.FleetTelemetryCategory | undefined,
+  preferenceResult: TelemetryPreferenceWrite | null,
+): DisableFailureInfo | null {
+  if (!result.spoolApplied) {
+    return {
+      code: category === undefined ? "spool_wipe_failed" : "spool_purge_failed",
+      message:
+        `Failed to ${category === undefined ? "wipe" : "purge"} the telemetry spool: ` +
+        `${result.error ?? "unknown error"}`,
+    };
+  }
+  if (result.error !== undefined) {
+    return {
+      code: "consent_write_failed",
+      message: `Failed to persist telemetry consent: ${result.error}`,
+    };
+  }
+  if (preferenceResult !== null && !preferenceResult.ok) {
+    return {
+      code: "preference_write_failed",
+      message:
+        `Failed to write client error-reporting preference: ` +
+        `${preferenceResult.error ?? "unknown error"}`,
+    };
+  }
+  return null;
+}
+
+function buildDisablePayload(
+  result: fleetTelemetry.FleetTelemetryDisableResult,
+  category: fleetTelemetry.FleetTelemetryCategory | undefined,
+  preferenceEnabled: boolean,
+  preferencePath: string,
+  status: fleetTelemetry.FleetTelemetryStatus,
+): DisablePayload {
+  const optional: DisableOptionalFields = {};
+  if (result.error !== undefined) optional.spoolError = result.error;
+  if (category === undefined) {
+    optional.errorReportingEnabled = preferenceEnabled;
+    optional.preferencePath = preferencePath;
+  }
+  return {
+    command: "disable",
+    category: category ?? null,
+    disabledCategories: result.disabledCategories,
+    removedEntries: result.removedEntries,
+    spoolWiped: result.spoolWiped,
+    spoolApplied: result.spoolApplied,
+    droppedCorruptLines: result.droppedCorruptLines,
+    consent: result.consent,
+    status,
+    ...optional,
+  };
+}
+
+function reportDisableFailure(
+  options: JsonOption,
+  payload: DisablePayload,
+  failure: DisableFailureInfo,
+  category: fleetTelemetry.FleetTelemetryCategory | undefined,
+  preferenceEnabled: boolean,
+  preferencePath: string,
+): void {
+  if (options.json === true) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          code: failure.code,
+          error: failure.message,
+          ...payload,
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    console.error(`Fleet telemetry disable failed: ${failure.message}`);
+    if (category === undefined) {
+      console.log(
+        `Client error reporting preference: ${
+          preferenceEnabled ? "enabled" : "disabled"
+        } (${preferencePath}).`,
+      );
+    }
+  }
+  process.exitCode = 1;
+}
+
+function reportDisableSuccess(
+  options: JsonOption,
+  payload: DisablePayload,
+  result: fleetTelemetry.FleetTelemetryDisableResult,
+  category: fleetTelemetry.FleetTelemetryCategory | undefined,
+  preferencePath: string,
+): void {
+  if (options.json === true) {
+    console.log(JSON.stringify({ ok: true, ...payload }, null, 2));
+    return;
+  }
+  if (category === undefined) {
+    console.log(
+      `Disabled all fleet telemetry categories; wiped local spool ` +
+        `(${result.removedEntries} event(s) removed).`,
+    );
+    console.log(`Client error reporting preference: disabled (${preferencePath}).`);
+    return;
+  }
+  const corruptNote =
+    result.droppedCorruptLines > 0
+      ? ` Dropped ${result.droppedCorruptLines} corrupt spool line(s).`
+      : "";
+  console.log(
+    `Disabled fleet telemetry category '${category}'; purged ` +
+      `${result.removedEntries} spool event(s).${corruptNote}`,
+  );
 }
 
 function parseCategory(raw: string | undefined): fleetTelemetry.FleetTelemetryCategory | null {
@@ -43,12 +213,11 @@ function fail(json: boolean, command: string, code: string, message: string): vo
   process.exitCode = 1;
 }
 
-function formatStatusText(status: fleetTelemetry.FleetTelemetryStatus): string {
-  const errorTelemetryEnabled = resolveReportingActive(
-    undefined,
-    process.env.PRISM_ERROR_REPORTING,
-    undefined,
-  );
+function formatStatusText(
+  status: fleetTelemetry.FleetTelemetryStatus,
+  preferenceEnabled: boolean,
+  active: boolean,
+): string {
   const lines = [
     "Prism fleet telemetry (local-first, opt-in)",
     `  Master opt-in (${status.masterEnvVar}): ${status.masterEnabled ? "on" : "off"}`,
@@ -57,7 +226,8 @@ function formatStatusText(status: fleetTelemetry.FleetTelemetryStatus): string {
     `  Spool:          ${status.spoolCount} event(s), ${status.spoolBytes} byte(s) (${status.spoolPath})`,
     `  Last sent:      ${status.lastSentAt ?? "never"}`,
     `  Network upload: ${status.networkUploadEnabled ? "enabled" : "disabled"} (${status.uploadMode})`,
-    `  Client errors:  ${errorTelemetryEnabled ? "enabled" : "disabled"} (${getTelemetryPreferencePath()})`,
+    `  Client error reporting: preference=${preferenceEnabled ? "enabled" : "disabled"} ` +
+      `active=${active ? "enabled" : "disabled"} (${getTelemetryPreferencePath()})`,
     "  Categories:",
   ];
   for (const category of fleetTelemetry.FLEET_TELEMETRY_CATEGORIES) {
@@ -69,16 +239,37 @@ function formatStatusText(status: fleetTelemetry.FleetTelemetryStatus): string {
 }
 
 const statusCommand = new Command("status")
-  .description("Show fleet telemetry consent, spool, and local-only status")
+  .description(
+    "Show fleet telemetry consent, spool, client error-reporting preference, and local-only status",
+  )
   .option("-j, --json", "Emit JSON")
   .action((options: JsonOption) => {
     try {
       const status = fleetTelemetry.getTelemetryStatus(undefined, process.env);
+      const preference = readTelemetryPreference();
+      const errorReportingActive = resolveReportingActive(
+        undefined,
+        process.env.PRISM_ERROR_REPORTING,
+        undefined,
+      );
       if (options.json === true) {
-        console.log(JSON.stringify({ ok: true, command: "status", ...status }, null, 2));
+        console.log(
+          JSON.stringify(
+            {
+              ok: true,
+              command: "status",
+              ...status,
+              errorReportingPreferenceEnabled: preference.enabled,
+              errorReportingActive,
+              errorReportingPreferencePath: getTelemetryPreferencePath(),
+            },
+            null,
+            2,
+          ),
+        );
         return;
       }
-      console.log(formatStatusText(status));
+      console.log(formatStatusText(status, preference.enabled, errorReportingActive));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       fail(options.json === true, "status", "status_failed", message);
@@ -86,16 +277,48 @@ const statusCommand = new Command("status")
   });
 
 const enableCommand = new Command("enable")
-  .description("Opt in one fleet telemetry category in local consent")
+  .description(
+    "Enable client error reporting (omit --category) or opt in one fleet telemetry category",
+  )
   .option("--category <category>", `Category: ${categoryList()}`)
   .option("-j, --json", "Emit JSON")
   .action((options: JsonOption & { readonly category?: string }) => {
     if (options.category === undefined) {
-      fail(
-        options.json === true,
-        "enable",
-        "missing_category",
-        `enable requires --category (${categoryList()})`,
+      const preferencePath = getTelemetryPreferencePath();
+      const result = writeTelemetryPreference(true);
+      if (!result.ok) {
+        fail(
+          options.json === true,
+          "enable",
+          "preference_write_failed",
+          `Failed to write client error-reporting preference: ${result.error ?? "unknown error"}`,
+        );
+        return;
+      }
+      if (options.json === true) {
+        console.log(
+          JSON.stringify(
+            {
+              ok: true,
+              command: "enable",
+              scope: "error-reporting",
+              errorReportingEnabled: true,
+              preferencePath,
+              fleetTelemetryNote:
+                `Opt-in fleet telemetry categories require --category <name> ` +
+                `(${categoryList()}); no fleet category was enabled.`,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      console.log("Client error reporting preference enabled.");
+      console.log(`  Preference: ${preferencePath}`);
+      console.log(
+        `  Opt-in fleet telemetry categories require --category <name> ` +
+          `(${categoryList()}); no fleet category was enabled.`,
       );
       return;
     }
@@ -131,58 +354,41 @@ const enableCommand = new Command("enable")
   });
 
 const disableCommand = new Command("disable")
-  .description("Disable one category (purges its spool rows) or all categories (wipes spool)")
+  .description(
+    "Disable one category (purges its spool rows), or all categories (wipes spool + disables client error reporting)",
+  )
   .option("--category <category>", `Category to disable (omit to disable all): ${categoryList()}`)
   .option("-j, --json", "Emit JSON")
   .action((options: JsonOption & { readonly category?: string }) => {
-    let category: fleetTelemetry.FleetTelemetryCategory | undefined;
-    if (options.category !== undefined) {
-      const parsed = parseCategory(options.category);
-      if (parsed === null) {
-        fail(
-          options.json === true,
-          "disable",
-          "invalid_category",
-          `Unknown telemetry category '${options.category}'. Valid: ${categoryList()}`,
-        );
-        return;
-      }
-      category = parsed;
-    }
+    const resolved = resolveDisableCategory(options);
+    if (!resolved.ok) return;
+    const category = resolved.category;
     try {
       const result = fleetTelemetry.disableTelemetry(undefined, category);
+      const preferencePath = getTelemetryPreferencePath();
+      const preferenceResult = category === undefined ? writeTelemetryPreference(false) : null;
       const status = fleetTelemetry.getTelemetryStatus(undefined, process.env);
-      if (options.json === true) {
-        console.log(
-          JSON.stringify(
-            {
-              ok: true,
-              command: "disable",
-              category: category ?? null,
-              disabledCategories: result.disabledCategories,
-              removedEntries: result.removedEntries,
-              spoolWiped: result.spoolWiped,
-              consent: result.consent,
-              status,
-            },
-            null,
-            2,
-          ),
+      const preferenceEnabled = readTelemetryPreference().enabled;
+      const payload = buildDisablePayload(
+        result,
+        category,
+        preferenceEnabled,
+        preferencePath,
+        status,
+      );
+      const failure = disableFailureInfo(result, category, preferenceResult);
+      if (failure !== null) {
+        reportDisableFailure(
+          options,
+          payload,
+          failure,
+          category,
+          preferenceEnabled,
+          preferencePath,
         );
         return;
       }
-      if (category === undefined) {
-        void writeTelemetryPreference(false);
-        console.log(
-          `Disabled all fleet telemetry categories; wiped local spool ` +
-            `(${result.removedEntries} event(s) removed).`,
-        );
-      } else {
-        console.log(
-          `Disabled fleet telemetry category '${category}'; purged ` +
-            `${result.removedEntries} spool event(s).`,
-        );
-      }
+      reportDisableSuccess(options, payload, result, category, preferencePath);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       fail(options.json === true, "disable", "disable_failed", message);

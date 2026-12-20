@@ -154,7 +154,9 @@ function systemOneEvent(timestampMs = FIXED_TIME) {
 function runCli(args: ReadonlyArray<string>, extraEnv: Readonly<Record<string, string>> = {}) {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && key !== "PRISM_TELEMETRY") env[key] = value;
+    if (value !== undefined && key !== "PRISM_TELEMETRY" && key !== "PRISM_ERROR_REPORTING") {
+      env[key] = value;
+    }
   }
   const observed = Bun.spawnSync([process.execPath, CLI, ...args], {
     env: { ...env, NO_COLOR: "1", ...extraEnv },
@@ -282,11 +284,19 @@ describe("fleet telemetry privacy-safe bucketing", () => {
     expect(bucketTimestamp15m(Date.parse("2026-12-20T23:59:59.999Z"))).toBe(
       "2026-12-20T23:45:00.000Z",
     );
+    expect(bucketTimestamp15m(0)).toBe("1970-01-01T00:00:00.000Z");
+    expect(bucketTimestamp15m(Date.UTC(9999, 11, 31, 23, 59, 59, 999))).toBe(
+      "9999-12-31T23:45:00.000Z",
+    );
     expect(() => bucketTimestamp15m(Number.NaN)).toThrow(RangeError);
     expect(() => bucketTimestamp15m(Number.POSITIVE_INFINITY)).toThrow(RangeError);
     expect(() => bucketTimestamp15m(Number.NEGATIVE_INFINITY)).toThrow(RangeError);
     expect(() => bucketTimestamp15m(8_640_000_000_000_001)).toThrow(RangeError);
     expect(() => bucketTimestamp15m(-8_640_000_000_000_001)).toThrow(RangeError);
+    expect(() => bucketTimestamp15m(-1)).toThrow(RangeError);
+    expect(() => bucketTimestamp15m(-8_640_000_000_000_000)).toThrow(RangeError);
+    expect(() => bucketTimestamp15m(8_640_000_000_000_000)).toThrow(RangeError);
+    expect(() => bucketTimestamp15m(Date.UTC(10_000, 0, 1))).toThrow(RangeError);
   });
 
   it("buckets every metric at boundaries and maps invalid values to unknown", () => {
@@ -460,6 +470,8 @@ describe("fleet telemetry event schema + PII invariant", () => {
       { authorization: `Bearer ${lowEntropy}` },
       { note: `https://rpc.example.invalid/${lowEntropy}` },
       { note: `wss://rpc.example.invalid/${lowEntropy}` },
+      { note: "file://local-demo" },
+      { note: "data:text/plain,low-entropy-demo" },
       { note: `Bearer ${lowEntropy}` },
       { note: "api_key=" + lowEntropy },
       { note: "/home/user/.config/prism" },
@@ -560,7 +572,9 @@ describe("fleet telemetry bounded spool + disable semantics", () => {
 
     const scoped = disableTelemetry(dir, "rpc-health");
     expect(scoped.spoolWiped).toBe(false);
+    expect(scoped.spoolApplied).toBe(true);
     expect(scoped.removedEntries).toBe(1);
+    expect(scoped.droppedCorruptLines).toBe(0);
     expect(scoped.disabledCategories).toEqual(["rpc-health"]);
     expect(scoped.consent.categories).toEqual({
       ...ALL_CATEGORIES_DISABLED,
@@ -576,6 +590,7 @@ describe("fleet telemetry bounded spool + disable semantics", () => {
 
     const all = disableTelemetry(dir);
     expect(all.spoolWiped).toBe(true);
+    expect(all.spoolApplied).toBe(true);
     expect(all.removedEntries).toBe(2);
     expect(all.disabledCategories).toEqual([...FLEET_TELEMETRY_CATEGORIES]);
     expect(existsSync(getTelemetrySpoolPath(dir))).toBe(false);
@@ -588,6 +603,59 @@ describe("fleet telemetry bounded spool + disable semantics", () => {
     expect(status.localOnly).toBe(true);
     expect(status.spoolCount).toBe(0);
     expect(status.spoolBytes).toBe(0);
+  });
+
+  it("drops corrupt spool lines on category purge and reports droppedCorruptLines", () => {
+    const dir = makeStateDir("corrupt-purge");
+    enableTelemetryCategory(dir, "pool-intel");
+    enableTelemetryCategory(dir, "rpc-health");
+    const env = { PRISM_TELEMETRY: "1" };
+    expect(enqueueTelemetryEvent(dir, poolEvent(), { env })).toBe(true);
+    expect(enqueueTelemetryEvent(dir, rpcEvent(), { env })).toBe(true);
+    const spoolPath = getTelemetrySpoolPath(dir);
+    const original = readFileSync(spoolPath, "utf8");
+    writeFileSync(
+      spoolPath,
+      `${original}not-json\n${JSON.stringify({ wallet: "a".repeat(16) })}\n`,
+      "utf8",
+    );
+
+    const purged = disableTelemetry(dir, "rpc-health");
+    expect(purged.spoolApplied).toBe(true);
+    expect(purged.removedEntries).toBe(1);
+    expect(purged.droppedCorruptLines).toBe(2);
+    const rawAfter = readFileSync(spoolPath, "utf8");
+    expect(rawAfter).not.toContain("not-json");
+    expect(rawAfter).not.toContain("wallet");
+    const exported = exportTelemetrySpool(dir);
+    expect(exported).toHaveLength(1);
+    expect(parseJsonLine(exported[0] ?? "", "spool row").category).toBe("pool-intel");
+
+    // Even when no targeted rows exist, a purge scrub drops corrupt lines.
+    writeFileSync(spoolPath, `${rawAfter}corrupt-only-line\n`, "utf8");
+    const scrub = disableTelemetry(dir, "rpc-health");
+    expect(scrub.spoolApplied).toBe(true);
+    expect(scrub.removedEntries).toBe(0);
+    expect(scrub.droppedCorruptLines).toBe(1);
+    expect(readFileSync(spoolPath, "utf8")).toBe(rawAfter);
+  });
+
+  it("reports failed spool writes honestly instead of claiming a wipe succeeded", () => {
+    const dir = makeStateDir("wipe-failure");
+    enableTelemetryCategory(dir, "pool-intel");
+    const spoolPath = getTelemetrySpoolPath(dir);
+    mkdirSync(spoolPath);
+    const env = { PRISM_TELEMETRY: "1" };
+
+    expect(enqueueTelemetryEvent(dir, poolEvent(), { env })).toBe(false);
+    const result = disableTelemetry(dir);
+    expect(result.spoolWiped).toBe(false);
+    expect(result.spoolApplied).toBe(false);
+    expect(result.removedEntries).toBe(0);
+    expect(result.droppedCorruptLines).toBe(0);
+    expect(result.error).toBeTruthy();
+    expect(existsSync(spoolPath)).toBe(true);
+    expect(result.consent.categories).toEqual(ALL_CATEGORIES_DISABLED);
   });
 });
 
@@ -656,6 +724,8 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
     expect(status.uploadMode).toBe("local-only");
     expect(status.consentPath).toBe(path.join(dir, "telemetry-consent.json"));
     expect(status.spoolPath).toBe(path.join(dir, "telemetry-spool.ndjson"));
+    expect(status.errorReportingPreferenceEnabled).toBe(true);
+    expect(status.errorReportingActive).toBe(false);
     expect(stringField(status, "installId", "status")).toMatch(UUID_V4_REGEX);
     expect(statSync(path.join(dir, "telemetry-consent.json")).mode & 0o777).toBe(0o600);
 
@@ -665,15 +735,22 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
     expect(humanStatus.stdout).toContain("PRISM_TELEMETRY");
     expect(humanStatus.stdout).toContain("pool-intel");
     expect(humanStatus.stdout).toContain("consent=no");
+    expect(humanStatus.stdout).toContain("Client error reporting: preference=enabled");
     expect(humanStatus.stdout).toContain("disabled");
 
-    const missing = runCli(["telemetry", "enable", "--json"], env);
-    expect(missing.exitCode).toBe(1);
-    expect(parseJsonObject(missing.stdout)).toMatchObject({
-      ok: false,
+    const legacyEnable = runCli(["telemetry", "enable", "--json"], env);
+    expect(legacyEnable.exitCode, legacyEnable.stderr).toBe(0);
+    expect(parseJsonObject(legacyEnable.stdout)).toMatchObject({
+      ok: true,
       command: "enable",
-      code: "missing_category",
+      scope: "error-reporting",
+      errorReportingEnabled: true,
     });
+    const afterLegacyEnable = parseJsonObject(
+      runCli(["telemetry", "status", "--json"], env).stdout,
+    );
+    expect(afterLegacyEnable.errorReportingPreferenceEnabled).toBe(true);
+    expect(afterLegacyEnable.categories).toEqual(ALL_CATEGORIES_DISABLED);
     const invalid = runCli(["telemetry", "enable", "--category", "nope", "--json"], env);
     expect(invalid.exitCode).toBe(1);
     expect(parseJsonObject(invalid.stdout)).toMatchObject({
@@ -772,6 +849,8 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
       code: "invalid_category",
     });
 
+    const spoolPath = path.join(dir, "telemetry-spool.ndjson");
+    writeFileSync(spoolPath, `${readFileSync(spoolPath, "utf8")}corrupt-spool-row\n`, "utf8");
     const scoped = runCli(["telemetry", "disable", "--category", "rpc-health", "--json"], env);
     expect(scoped.exitCode, scoped.stderr).toBe(0);
     expect(parseJsonObject(scoped.stdout)).toMatchObject({
@@ -780,7 +859,10 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
       category: "rpc-health",
       removedEntries: 1,
       spoolWiped: false,
+      spoolApplied: true,
+      droppedCorruptLines: 1,
     });
+    expect(readFileSync(spoolPath, "utf8")).not.toContain("corrupt-spool-row");
     const remaining = runCli(["telemetry", "export"], env);
     expect(remaining.exitCode, remaining.stderr).toBe(0);
     const remainingLines = remaining.stdout.split("\n").filter((line) => line.trim().length > 0);
@@ -797,6 +879,7 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
     expect(disableAll.exitCode, disableAll.stderr).toBe(0);
     expect(disableAll.stdout).toContain("Disabled all fleet telemetry categories");
     expect(disableAll.stdout).toContain("1 event(s) removed");
+    expect(disableAll.stdout).toContain("Client error reporting preference: disabled");
     expect(existsSync(path.join(dir, "telemetry-spool.ndjson"))).toBe(false);
     const emptyExport = runCli(["telemetry", "export"], env);
     expect(emptyExport.exitCode, emptyExport.stderr).toBe(0);
@@ -819,5 +902,105 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
     const humanRotate = runCli(["telemetry", "rotate-id"], env);
     expect(humanRotate.exitCode, humanRotate.stderr).toBe(0);
     expect(humanRotate.stdout).toContain("Rotated fleet telemetry install ID");
+  });
+
+  it("round-trips legacy error reporting via bare enable/disable without touching fleet categories", () => {
+    const dir = makeStateDir("cli-error-reporting-toggle");
+    const env = { PRISM_CONFIG_DIR: dir };
+    const preferencePath = path.join(dir, "telemetry-preference.json");
+
+    const initialStatus = parseJsonObject(runCli(["telemetry", "status", "--json"], env).stdout);
+    expect(initialStatus.errorReportingPreferenceEnabled).toBe(true);
+    expect(initialStatus.categories).toEqual(ALL_CATEGORIES_DISABLED);
+
+    const disableRun = runCli(["telemetry", "disable", "--json"], env);
+    expect(disableRun.exitCode, disableRun.stderr).toBe(0);
+    const disabled = parseJsonObject(disableRun.stdout);
+    expect(disabled).toMatchObject({
+      ok: true,
+      command: "disable",
+      category: null,
+      spoolWiped: true,
+      spoolApplied: true,
+      errorReportingEnabled: false,
+    });
+    expect(parseJsonLine(readFileSync(preferencePath, "utf8"), "preference").enabled).toBe(false);
+    const statusDisabled = parseJsonObject(runCli(["telemetry", "status", "--json"], env).stdout);
+    expect(statusDisabled.errorReportingPreferenceEnabled).toBe(false);
+    expect(statusDisabled.categories).toEqual(ALL_CATEGORIES_DISABLED);
+
+    // Bare enable restores the legacy preference and enables NO fleet category.
+    const enableRun = runCli(["telemetry", "enable", "--json"], env);
+    expect(enableRun.exitCode, enableRun.stderr).toBe(0);
+    expect(parseJsonObject(enableRun.stdout)).toMatchObject({
+      ok: true,
+      command: "enable",
+      scope: "error-reporting",
+      errorReportingEnabled: true,
+    });
+    expect(parseJsonLine(readFileSync(preferencePath, "utf8"), "preference").enabled).toBe(true);
+    const statusEnabled = parseJsonObject(runCli(["telemetry", "status", "--json"], env).stdout);
+    expect(statusEnabled.errorReportingPreferenceEnabled).toBe(true);
+    expect(statusEnabled.categories).toEqual(ALL_CATEGORIES_DISABLED);
+    expect(statusEnabled.enabledCategories).toEqual([]);
+
+    // Scoped category disable purges that category without touching error reporting.
+    expect(
+      runCli(["telemetry", "enable", "--category", "pool-intel", "--json"], env).exitCode,
+    ).toBe(0);
+    const scopedDisable = runCli(
+      ["telemetry", "disable", "--category", "pool-intel", "--json"],
+      env,
+    );
+    expect(scopedDisable.exitCode, scopedDisable.stderr).toBe(0);
+    expect(parseJsonLine(readFileSync(preferencePath, "utf8"), "preference").enabled).toBe(true);
+    const afterScoped = parseJsonObject(runCli(["telemetry", "status", "--json"], env).stdout);
+    expect(afterScoped.errorReportingPreferenceEnabled).toBe(true);
+    expect(afterScoped.categories).toEqual(ALL_CATEGORIES_DISABLED);
+
+    const humanEnable = runCli(["telemetry", "enable"], env);
+    expect(humanEnable.exitCode, humanEnable.stderr).toBe(0);
+    expect(humanEnable.stdout).toContain("Client error reporting preference enabled");
+    expect(humanEnable.stdout).toContain("--category");
+
+    const humanDisable = runCli(["telemetry", "disable"], env);
+    expect(humanDisable.exitCode, humanDisable.stderr).toBe(0);
+    expect(humanDisable.stdout).toContain("Client error reporting preference: disabled");
+    expect(humanDisable.stdout).toContain("Disabled all fleet telemetry categories");
+    const humanStatus = runCli(["telemetry", "status"], env);
+    expect(humanStatus.exitCode, humanStatus.stderr).toBe(0);
+    expect(humanStatus.stdout).toContain("Client error reporting: preference=disabled");
+  });
+
+  it("exits non-zero and reports failure honestly when the spool wipe cannot be applied", () => {
+    const dir = makeStateDir("cli-wipe-failure");
+    const env = { PRISM_CONFIG_DIR: dir };
+    expect(
+      runCli(["telemetry", "enable", "--category", "pool-intel", "--json"], env).exitCode,
+    ).toBe(0);
+    mkdirSync(path.join(dir, "telemetry-spool.ndjson"));
+    const run = runCli(["telemetry", "disable", "--json"], env);
+    expect(run.exitCode).toBe(1);
+    const payload = parseJsonObject(run.stdout);
+    expect(payload).toMatchObject({
+      ok: false,
+      command: "disable",
+      code: "spool_wipe_failed",
+      spoolWiped: false,
+      spoolApplied: false,
+      removedEntries: 0,
+      errorReportingEnabled: false,
+    });
+    expect(stringField(payload, "error", "disable failure").length).toBeGreaterThan(0);
+    expect(
+      parseJsonLine(readFileSync(path.join(dir, "telemetry-preference.json"), "utf8"), "preference")
+        .enabled,
+    ).toBe(false);
+    const status = parseJsonObject(runCli(["telemetry", "status", "--json"], env).stdout);
+    expect(status.categories).toEqual(ALL_CATEGORIES_DISABLED);
+
+    const humanRun = runCli(["telemetry", "disable"], env);
+    expect(humanRun.exitCode).toBe(1);
+    expect(humanRun.stderr).toContain("Fleet telemetry disable failed");
   });
 });

@@ -64,7 +64,7 @@ export interface FleetTelemetryConsent {
 // ─── Privacy-safe buckets ────────────────────────────────────────────────────
 
 const QUARTER_HOUR_MS = 15 * 60 * 1000;
-const MAX_DATE_MS = 8_640_000_000_000_000;
+const FIRST_MS_AFTER_4_DIGIT_YEAR = Date.UTC(10_000, 0, 1);
 const UNKNOWN_BUCKET = "unknown" as const;
 
 const OOR_DURATION_BUCKETS = [
@@ -166,19 +166,16 @@ const ALL_BUCKET_LABELS: ReadonlySet<string> = new Set<string>([
 
 /**
  * Round a timestamp DOWN to its 15-minute UTC boundary (ISO string).
- * Non-finite values and timestamps outside the JavaScript Date range are
- * rejected fail-closed instead of fabricating an epoch date.
+ * Non-finite values, negative timestamps, and timestamps outside the
+ * 4-digit UTC year range (0000-9999) are rejected fail-closed instead of
+ * fabricating an out-of-range epoch date.
  */
 export function bucketTimestamp15m(ms: number): string {
-  if (!Number.isFinite(ms) || Math.abs(ms) > MAX_DATE_MS) {
-    throw new RangeError("timestamp is not a finite in-range Date value");
+  if (!Number.isFinite(ms) || ms < 0 || ms >= FIRST_MS_AFTER_4_DIGIT_YEAR) {
+    throw new RangeError("timestamp must be a non-negative ms value within UTC years 0000-9999");
   }
   const rounded = Math.floor(ms / QUARTER_HOUR_MS) * QUARTER_HOUR_MS;
-  const date = new Date(rounded);
-  if (Number.isNaN(date.getTime())) {
-    throw new RangeError("timestamp is outside the representable Date range");
-  }
-  return date.toISOString();
+  return new Date(rounded).toISOString();
 }
 
 function isFiniteNonNegative(value: number): boolean {
@@ -434,7 +431,7 @@ const FORBIDDEN_TELEMETRY_KEYS: ReadonlySet<string> = new Set([
   "endpoint",
 ]);
 
-const URL_PATTERN = /\b(?:https?|wss?|ftp):/i;
+const URL_PATTERN = /\b(?:https?|wss?|ftp|file|data):/i;
 const SLASH_PATTERN = /[/\\]/;
 const WINDOWS_DRIVE_PATTERN = /^[a-z]:/i;
 const BEARER_PATTERN = /\bbearer\b/i;
@@ -797,43 +794,69 @@ function parseSpoolEventLine(line: string): FleetTelemetryEvent | null {
 
 interface SpoolSnapshot {
   readonly lines: ReadonlyArray<string>;
+  readonly corruptLines: number;
   readonly bytes: number;
 }
 
 function readSpoolSnapshot(stateDir: string | undefined): SpoolSnapshot {
   try {
     const path = getTelemetrySpoolPath(stateDir);
-    if (!existsSync(path)) return { lines: [], bytes: 0 };
+    if (!existsSync(path)) return { lines: [], corruptLines: 0, bytes: 0 };
     const raw = readFileSync(path, "utf8");
     const bytes = Buffer.byteLength(raw, "utf8");
     const validLines: string[] = [];
+    let corruptLines = 0;
     for (const rawLine of raw.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (line.length === 0) continue;
       if (parseSpoolEventLine(line) !== null) validLines.push(line);
+      else corruptLines += 1;
     }
-    return { lines: validLines, bytes };
+    return { lines: validLines, corruptLines, bytes };
   } catch {
-    return { lines: [], bytes: 0 };
+    return { lines: [], corruptLines: 0, bytes: 0 };
   }
 }
 
-function writeSpoolLines(stateDir: string | undefined, lines: ReadonlyArray<string>): void {
+interface SpoolWriteResult {
+  readonly ok: boolean;
+  readonly error?: string;
+}
+
+function writeSpoolLines(
+  stateDir: string | undefined,
+  lines: ReadonlyArray<string>,
+): SpoolWriteResult {
   const path = getTelemetrySpoolPath(stateDir);
   try {
     if (lines.length === 0) {
       if (existsSync(path)) unlinkSync(path);
-      return;
+      return { ok: true };
     }
     writeSecureAtomic(path, `${lines.join("\n")}\n`);
-  } catch {
-    // local spool writes are best-effort and never throw into callers
+    return { ok: true };
+  } catch (error) {
+    // Local spool writes never throw into callers, but failures are reported to them.
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 
 interface SpoolPurgeResult {
   readonly removedEntries: number;
   readonly remaining: number;
+  readonly droppedCorruptLines: number;
+  readonly spoolApplied: boolean;
+  readonly error?: string;
+}
+
+function withTelemetryError<T extends object>(
+  value: T,
+  error: string | undefined,
+): T & { readonly error?: string } {
+  return error === undefined ? value : { ...value, error };
 }
 
 function purgeSpoolForCategory(
@@ -851,8 +874,33 @@ function purgeSpoolForCategory(
       kept.push(line);
     }
   }
-  if (removed > 0) writeSpoolLines(stateDir, kept);
-  return { removedEntries: removed, remaining: kept.length };
+  const droppedCorruptLines = snapshot.corruptLines;
+  if (removed === 0 && droppedCorruptLines === 0) {
+    return {
+      removedEntries: 0,
+      remaining: kept.length,
+      droppedCorruptLines: 0,
+      spoolApplied: true,
+    };
+  }
+  const write = writeSpoolLines(stateDir, kept);
+  if (!write.ok) {
+    return withTelemetryError(
+      {
+        removedEntries: 0,
+        remaining: snapshot.lines.length,
+        droppedCorruptLines: 0,
+        spoolApplied: false,
+      },
+      write.error,
+    );
+  }
+  return {
+    removedEntries: removed,
+    remaining: kept.length,
+    droppedCorruptLines,
+    spoolApplied: true,
+  };
 }
 
 // ─── Effective opt-in gate ───────────────────────────────────────────────────
@@ -881,6 +929,9 @@ export interface FleetTelemetryDisableResult {
   readonly disabledCategories: ReadonlyArray<FleetTelemetryCategory>;
   readonly removedEntries: number;
   readonly spoolWiped: boolean;
+  readonly spoolApplied: boolean;
+  readonly droppedCorruptLines: number;
+  readonly error?: string;
 }
 
 export function setTelemetryCategoryConsent(
@@ -907,6 +958,61 @@ export function enableTelemetryCategory(
   return setTelemetryCategoryConsent(stateDir, category, true);
 }
 
+function disableAllTelemetrySpool(
+  stateDir: string | undefined,
+  consent: FleetTelemetryConsent,
+  targets: ReadonlyArray<FleetTelemetryCategory>,
+  consentError: string | undefined,
+): FleetTelemetryDisableResult {
+  const before = readSpoolSnapshot(stateDir);
+  const write = writeSpoolLines(stateDir, []);
+  if (!write.ok) {
+    return withTelemetryError(
+      {
+        consent,
+        disabledCategories: targets,
+        removedEntries: 0,
+        spoolWiped: false,
+        spoolApplied: false,
+        droppedCorruptLines: 0,
+      },
+      write.error ?? consentError,
+    );
+  }
+  return withTelemetryError(
+    {
+      consent,
+      disabledCategories: targets,
+      removedEntries: before.lines.length,
+      spoolWiped: true,
+      spoolApplied: true,
+      droppedCorruptLines: before.corruptLines,
+    },
+    consentError,
+  );
+}
+
+function disableCategoryTelemetrySpool(
+  stateDir: string | undefined,
+  category: FleetTelemetryCategory,
+  consent: FleetTelemetryConsent,
+  targets: ReadonlyArray<FleetTelemetryCategory>,
+  consentError: string | undefined,
+): FleetTelemetryDisableResult {
+  const purged = purgeSpoolForCategory(stateDir, category);
+  return withTelemetryError(
+    {
+      consent,
+      disabledCategories: targets,
+      removedEntries: purged.removedEntries,
+      spoolWiped: false,
+      spoolApplied: purged.spoolApplied,
+      droppedCorruptLines: purged.droppedCorruptLines,
+    },
+    purged.error ?? consentError,
+  );
+}
+
 export function disableTelemetry(
   stateDir?: string,
   category?: FleetTelemetryCategory,
@@ -922,25 +1028,16 @@ export function disableTelemetry(
     categories,
     updatedAt: new Date().toISOString(),
   };
-  writeConsent(stateDir, next);
-
-  if (category === undefined) {
-    const before = readSpoolSnapshot(stateDir);
-    writeSpoolLines(stateDir, []);
-    return {
-      consent: next,
-      disabledCategories: targets,
-      removedEntries: before.lines.length,
-      spoolWiped: true,
-    };
+  let consentError: string | undefined;
+  try {
+    writeConsent(stateDir, next);
+  } catch (error) {
+    consentError = error instanceof Error ? error.message : String(error);
   }
-  const purged = purgeSpoolForCategory(stateDir, category);
-  return {
-    consent: next,
-    disabledCategories: targets,
-    removedEntries: purged.removedEntries,
-    spoolWiped: false,
-  };
+  if (category === undefined) {
+    return disableAllTelemetrySpool(stateDir, next, targets, consentError);
+  }
+  return disableCategoryTelemetrySpool(stateDir, category, next, targets, consentError);
 }
 
 export function rotateInstallId(stateDir?: string): FleetTelemetryConsent {
@@ -980,7 +1077,6 @@ export function enqueueTelemetryEvent(
   try {
     const validation = validateFleetTelemetryEvent(event);
     if (!validation.ok || validation.event === null) return false;
-    assertNoTelemetryPii(event);
     const normalized = validation.event;
     const env = options.env ?? process.env;
     if (!isFleetTelemetryEnabledForCategory(stateDir, normalized.category, env)) return false;
@@ -989,8 +1085,7 @@ export function enqueueTelemetryEvent(
     const nextLines = [...existing, JSON.stringify(normalized)];
     const bounded =
       nextLines.length > maxEntries ? nextLines.slice(nextLines.length - maxEntries) : nextLines;
-    writeSpoolLines(stateDir, bounded);
-    return true;
+    return writeSpoolLines(stateDir, bounded).ok;
   } catch {
     return false;
   }
