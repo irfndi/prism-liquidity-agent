@@ -39,13 +39,15 @@ A schema-v1 pack is a versioned, creator-signed TOML profile plus metadata:
 - The SHA-256 digest (`sha256`) is computed over deterministic canonical JSON
   of the unsigned pack fields (sorted keys, excluding `sha256` and
   `signature`).
-- `signature` is the Ed25519 signature over the UTF-8 hex digest string using
+- `signature` is the Ed25519 signature over the versioned domain separator
+  `prism-config-pack-v1:` followed by the UTF-8 hex digest string using
   `node:crypto`. `creatorPubkeyPem` is always derived from the supplied
   Ed25519 private key during `buildConfigPack`; verification also accepts the
   public key as a raw 32-byte Ed25519 key in base64 or hex (or base64 DER).
 - `verifyConfigPack(rawPack, { currentEngineVersion, trustedPubkeyPem? })`
   never throws on untrusted input. It validates schema, calendar date
-  (`createdAt` must be a real ISO date), engine compatibility
+  (`createdAt` must be a real ISO date with a standard four-digit year in
+  1970-9999), engine compatibility
   (`currentEngineVersion >= minEngineVersion`), profile safety, digest match,
   and signature (optionally pinned to `trustedPubkeyPem`). It returns either
   `{ ok: true, pack, parsedKeys }` or `{ ok: false, code, reason }`.
@@ -59,8 +61,8 @@ closed (reject, never silently strip) on:
 - provider credentials and secrets (`HELIUS_*`, `*API_KEY*`, `*SECRET*`,
   `*TOKEN`),
 - RPC and infra/authority keys (`RPC_*`, `*_RPC_*`, `CLOUDFLARE_*`,
-  `TELEGRAM_*`, `VERSION_POLICY_*`, `FORCE_UPDATE_*`, `UPDATE_*`,
-  `PRISM_*`),
+  `TELEGRAM_*`, `AGENT_*` harness authority/identity keys, `VERSION_POLICY_*`,
+  `FORCE_UPDATE_*`, `UPDATE_*`, `PRISM_*`),
 - live-trading enables (`LIVE_*`, `RAYDIUM_LIVE_ENABLED`,
   `PAPER_MODE_EXIT_LIVE`),
 - URLs, endpoints, paths, files, directories, hosts, ports, and values that
@@ -68,7 +70,10 @@ closed (reject, never silently strip) on:
 
 **Paper-first:** a pack can never disable paper trading. `PAPER_TRADING=false`
 is rejected by `buildConfigPack` and `verifyConfigPack` with
-`paper_only_violation`. `preparePackInstallToml` always writes
+`paper_only_violation`. `AUTONOMOUS_TOKEN_MODE` is restricted to `off` or
+`shadow` (case-insensitive); `canary`, `live`, and every other value are
+rejected with `paper_only_violation` because they can execute live SOL-funded
+entries and settlement sells. `preparePackInstallToml` always writes
 `PAPER_TRADING = true` at the installed profile layer, even if the input tried
 to set otherwise. Promoting a profile to live trading remains an explicit
 local operator action outside packs.
@@ -96,9 +101,12 @@ prism copy-feed --verify-pack pack.json --current-version 0.8.0
 prism copy-feed --verify-pack pack.json --profile config.toml
 ```
 
-Optional flags: `--pack-pubkey-file <pem>` pins the trusted creator key. The
-command prints one JSON envelope (`ok`, `pack`, `parsedKeys`, paper-forced
-`installToml`, and optional `diff`) and exits non-zero on rejection.
+Optional flags: `--pack-pubkey-file <pem>` pins the trusted creator key. When
+it is omitted, the command warns loudly in human output and prints
+`trustedKeyPinned: false` plus a `warning` field in the JSON envelope
+(`trustedKeyPinned: true` when pinned). The JSON envelope carries `ok`, `pack`,
+`parsedKeys`, paper-forced `installToml`, and optional `diff`; the command
+exits non-zero on rejection.
 
 ## Mode B — Copy-Signal v2 Signed Wire Envelope
 
@@ -149,9 +157,13 @@ into a follower candidate:
 - **Local `EXIT` is always sovereign:** if the follower's own engine says
   `EXIT`, creator `ENTER`/`HOLD`/`REBALANCE` never downgrades or blocks it.
 - **Fail-open:** feed outage (`feedHealthy: false`), missing/invalid/stale
-  signals, failed verification verdicts, invalid signatures (when
-  `publicKeyPem` + `nowMs` are supplied), or unknown local caps return
-  `action: null` so the local engine continues unimpeded.
+  signals, failed verification verdicts, or unknown local caps return
+  `action: null` so the local engine continues unimpeded. A raw (unverified)
+  envelope requires both `publicKeyPem` and a finite `nowMs` in the compile
+  context — omitting either fails open (`action: null`) rather than trusting a
+  forged or expired envelope. A pre-verified `{ ok: true, envelope }` verdict
+  is accepted explicitly, and expiry is still checked whenever `nowMs` is
+  supplied.
 
 ### Feed and CLI integration (v1-compatible)
 
@@ -159,14 +171,17 @@ into a follower candidate:
 /signals`, `GET /health`, bearer `COPY_SIGNALS_TOKEN`). When configured with a
 trusted creator public key and replay guard, `POST /signals` also accepts
 schema-v2 signed envelopes; `GET /signals` returns `{ signals, v2Signals? }`
-and health counts both safely. Without v2 configuration, v2 POSTs are rejected
-with 400 while all v1 behavior is unchanged.
+and health counts both safely. Optional `expectedFeedId` (CLI `--feed-id <id>`)
+binds the feed to a feed id: a valid creator-signed envelope for any other
+`feedId` is rejected with 400 without advancing the replay guard. Without v2
+configuration, v2 POSTs are rejected with 400 while all v1 behavior is unchanged.
+SIGINT/SIGTERM shutdown prunes both v1 observations and v2 envelopes.
 
 `cli/copy-feed.ts` local modes:
 
 ```bash
 # Serve v1 + verified v2 envelopes (enables POST v2 when pubkey is configured)
-prism copy-feed --creator-pubkey-file creator.pub.pem
+prism copy-feed --creator-pubkey-file creator.pub.pem --feed-id sol-runner-feed
 
 # Offline producer/follower helpers
 prism copy-feed --sign-signal payload.json --sign-key-file creator.key

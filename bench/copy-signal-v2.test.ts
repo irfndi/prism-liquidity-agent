@@ -361,6 +361,7 @@ describe("copy-signal v2 signed wire envelope", () => {
       localExit: false,
       nowMs: NOW,
       feedHealthy: true,
+      publicKeyPem: keys.publicKeyPem,
     });
     expect(weighted.action).toBe("ENTER");
     expect(weighted.effectiveCapUsd).toBe(125);
@@ -373,6 +374,7 @@ describe("copy-signal v2 signed wire envelope", () => {
       localCapUsd: 300,
       localExit: false,
       nowMs: NOW,
+      publicKeyPem: keys.publicKeyPem,
     });
     expect(unweighted.action).toBe("ENTER");
     expect(unweighted.effectiveCapUsd).toBe(300);
@@ -382,6 +384,7 @@ describe("copy-signal v2 signed wire envelope", () => {
       maxEntrySizeUsd: 500,
       localExit: false,
       nowMs: NOW,
+      publicKeyPem: keys.publicKeyPem,
     });
     expect(tiny.effectiveCapUsd).toBeLessThanOrEqual(500);
     expect(tiny.effectiveCapUsd).toBeCloseTo(5);
@@ -391,6 +394,7 @@ describe("copy-signal v2 signed wire envelope", () => {
       localMaxEntrySizeUsd: 500,
       localExit: false,
       nowMs: NOW,
+      publicKeyPem: keys.publicKeyPem,
     });
     expect(exitCandidate.action).toBe("EXIT");
     expect(exitCandidate.confidence).toBe(1);
@@ -402,7 +406,13 @@ describe("copy-signal v2 signed wire envelope", () => {
     const enter = signed(keys, { action: "ENTER", weight: 0.5 });
     const hold = signed(keys, { action: "HOLD" });
     const rebalance = signed(keys, { action: "REBALANCE" });
-    const context = { localMaxEntrySizeUsd: 500, localExit: true, nowMs: NOW, feedHealthy: true };
+    const context = {
+      localMaxEntrySizeUsd: 500,
+      localExit: true,
+      nowMs: NOW,
+      feedHealthy: true,
+      publicKeyPem: keys.publicKeyPem,
+    };
     for (const signal of [enter, hold, rebalance]) {
       const compiled = compileFollowerCopySignalV2(signal, context);
       expect(compiled.action).toBe("EXIT");
@@ -413,7 +423,12 @@ describe("copy-signal v2 signed wire envelope", () => {
     expect(sovereignOnNull.action).toBe("EXIT");
     expect(sovereignOnNull.localExitSovereign).toBe(true);
 
-    const normalContext = { localMaxEntrySizeUsd: 500, localExit: false, nowMs: NOW };
+    const normalContext = {
+      localMaxEntrySizeUsd: 500,
+      localExit: false,
+      nowMs: NOW,
+      publicKeyPem: keys.publicKeyPem,
+    };
     const noSignal = compileFollowerCopySignalV2(null, normalContext);
     expect(noSignal.action).toBeNull();
     expect(noSignal.confidence).toBe(0);
@@ -449,8 +464,62 @@ describe("copy-signal v2 signed wire envelope", () => {
     const holdWithoutCap = compileFollowerCopySignalV2(hold, {
       localExit: false,
       nowMs: NOW,
+      publicKeyPem: keys.publicKeyPem,
     });
     expect(holdWithoutCap.action).toBe("HOLD");
+  });
+
+  it("fails open when a raw envelope lacks verification context while still accepting pre-verified verdicts", () => {
+    const keys = makeKeyPair();
+    const valid = signed(keys, { weight: 0.5 });
+    const forged: CopySignalV2Envelope = { ...valid, confidence: 0.99 };
+    const expired = signed(keys, {
+      observedAt: NOW - 120_000,
+      expiresAt: NOW - 1_000,
+    });
+
+    const forgedWithoutKey = compileFollowerCopySignalV2(forged, {
+      localMaxEntrySizeUsd: 500,
+      localExit: false,
+      nowMs: NOW,
+    });
+    expect(forgedWithoutKey.action).toBeNull();
+    expect(forgedWithoutKey.effectiveCapUsd).toBe(0);
+    expect(forgedWithoutKey.reason).toContain("verification context required");
+
+    const expiredWithoutNow = compileFollowerCopySignalV2(expired, {
+      localMaxEntrySizeUsd: 500,
+      localExit: false,
+      publicKeyPem: keys.publicKeyPem,
+    });
+    expect(expiredWithoutNow.action).toBeNull();
+    expect(expiredWithoutNow.effectiveCapUsd).toBe(0);
+    expect(expiredWithoutNow.reason).toContain("verification context required");
+
+    const validWithoutContext = compileFollowerCopySignalV2(valid, {
+      localMaxEntrySizeUsd: 500,
+      localExit: false,
+      nowMs: NOW,
+    });
+    expect(validWithoutContext.action).toBeNull();
+
+    const preverified = verifyCopySignalV2(valid, {
+      nowMs: NOW,
+      publicKeyPem: keys.publicKeyPem,
+    });
+    expect(preverified.ok).toBe(true);
+    const compiledVerified = compileFollowerCopySignalV2(preverified, {
+      localMaxEntrySizeUsd: 400,
+      localExit: false,
+    });
+    expect(compiledVerified.action).toBe("ENTER");
+    expect(compiledVerified.effectiveCapUsd).toBe(200);
+
+    const compiledExpiredVerified = compileFollowerCopySignalV2(
+      { ok: true, envelope: expired },
+      { localMaxEntrySizeUsd: 400, localExit: false, nowMs: NOW },
+    );
+    expect(compiledExpiredVerified.action).toBeNull();
   });
 
   it("accepts v2 envelopes additively on the v1 feed without breaking v1 validation", () => {
@@ -526,6 +595,74 @@ describe("copy-signal v2 signed wire envelope", () => {
       body: JSON.stringify(signed(keys, { seq: 2 })),
     });
     expect(rejected.status).toBe(400);
+  });
+
+  it("rejects valid creator-signed envelopes for a different feedId when expectedFeedId is configured", () => {
+    const keys = makeKeyPair();
+    const guard = new CopySignalReplayGuard();
+    const state: FeedState = { observations: [] };
+    const options: FeedOptions = {
+      token: "feed-token",
+      retentionMs: 3_600_000,
+      maxEntries: 50,
+      staleMs: 60_000,
+      now: () => NOW,
+      v2: {
+        trustedCreatorPubkeyPem: keys.publicKeyPem,
+        replayGuard: guard,
+        expectedFeedId: FEED_ID,
+      },
+    };
+    const wrongFeed = signed(keys, { feedId: "different-feed", seq: 1 });
+    const rejected = route(state, options, {
+      method: "POST",
+      path: "/signals",
+      body: JSON.stringify(wrongFeed),
+    });
+    expect(rejected.status).toBe(400);
+    expect(rejected.body).toEqual({ ok: false, reason: expect.stringContaining("feedId") });
+    expect(guard.lastSeenSeq("different-feed")).toBeNull();
+    expect(state.v2Envelopes ?? []).toHaveLength(0);
+
+    const accepted = route(state, options, {
+      method: "POST",
+      path: "/signals",
+      body: JSON.stringify(signed(keys, { seq: 1 })),
+    });
+    expect(accepted.status).toBe(202);
+    expect(guard.lastSeenSeq(FEED_ID)).toBe(1);
+    expect(state.v2Envelopes).toHaveLength(1);
+  });
+
+  it("prunes both v1 observations and v2 envelopes on route maintenance", () => {
+    const keys = makeKeyPair();
+    const state: FeedState = {
+      observations: [
+        {
+          wallet: WALLET,
+          poolAddress: POOL,
+          action: "ENTER",
+          confidence: 0.5,
+          observedAt: NOW - 7_200_000,
+        },
+      ],
+      v2Envelopes: [
+        signed(keys, { seq: 1, observedAt: NOW - 7_200_000, expiresAt: NOW - 3_600_000 }),
+        signed(keys, { seq: 2 }),
+      ],
+    };
+    const options: FeedOptions = {
+      token: "feed-token",
+      retentionMs: 3_600_000,
+      maxEntries: 50,
+      staleMs: 60_000,
+      now: () => NOW,
+    };
+    const listed = route(state, options, { method: "GET", path: "/signals", body: "" });
+    expect(listed.status).toBe(200);
+    expect(state.observations).toHaveLength(0);
+    expect(state.v2Envelopes).toHaveLength(1);
+    expect(state.v2Envelopes?.[0]?.seq).toBe(2);
   });
 
   it("signs, verifies, and compiles through local copy-feed CLI modes", () => {

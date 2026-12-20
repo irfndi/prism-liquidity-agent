@@ -12,9 +12,10 @@
  *    writes `PAPER_TRADING = true` at the installed profile layer. Moving to
  *    live trading is an explicit local `.env`/operator action.
  *
- * Signature: Ed25519 over the UTF-8 hex SHA-256 digest of the canonical
- * (key-sorted) unsigned pack content. The digest and signature are excluded
- * from the hashed content itself.
+ * Signature: Ed25519 over the versioned domain separator
+ * `prism-config-pack-v1:` followed by the UTF-8 hex SHA-256 digest of the
+ * canonical (key-sorted) unsigned pack content. The digest and signature are
+ * excluded from the hashed content itself.
  */
 import {
   createHash,
@@ -191,7 +192,10 @@ const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const HEX_PUBLIC_KEY_PATTERN = /^[0-9a-fA-F]{64}$/;
 const BASE64_PUBLIC_KEY_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
-const ISO_DATE_PREFIX = /^([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:T|$)/;
+const CONFIG_PACK_SIGNING_DOMAIN = "prism-config-pack-v1:";
+const ISO_DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})(?:T|$)/;
+const MIN_CREATED_AT_YEAR = 1970;
+const MAX_CREATED_AT_YEAR = 9999;
 const MAX_TITLE_LENGTH = 120;
 const MAX_DESCRIPTION_LENGTH = 2000;
 const MAX_CHANGELOG_LENGTH = 4000;
@@ -222,6 +226,7 @@ const FORBIDDEN_PROFILE_KEY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/API_KEY|API_SECRET/, "provider credential"],
   [/^CLOUDFLARE_/, "Cloudflare infrastructure"],
   [/^TELEGRAM_/, "Telegram infrastructure"],
+  [/^AGENT_/, "harness authority/identity"],
   [/^VERSION_POLICY_/, "version-policy authority"],
   [/^LIVE_|^RAYDIUM_LIVE_ENABLED$|^PAPER_MODE_EXIT_LIVE$/, "live-trading enable"],
   [/^FORCE_UPDATE_/, "update authority"],
@@ -365,13 +370,16 @@ function publicKeyFingerprint(key: KeyObject): Buffer {
 
 function isValidIsoCalendarDate(raw: string): boolean {
   if (raw.length === 0 || raw.length > MAX_CREATED_AT_LENGTH) return false;
-  const ms = Date.parse(raw);
-  if (!Number.isFinite(ms)) return false;
-  const match = ISO_DATE_PREFIX.exec(raw.trim());
+  const trimmed = raw.trim();
+  const match = ISO_DATE_PREFIX.exec(trimmed);
   if (match === null) return false;
+  const year = Number(match[1]);
+  if (year < MIN_CREATED_AT_YEAR || year > MAX_CREATED_AT_YEAR) return false;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return false;
   const parsed = new Date(ms);
   return (
-    parsed.getUTCFullYear() === Number(match[1]) &&
+    parsed.getUTCFullYear() === year &&
     parsed.getUTCMonth() + 1 === Number(match[2]) &&
     parsed.getUTCDate() === Number(match[3])
   );
@@ -402,6 +410,15 @@ function looksLikePathOrEnvReference(value: string): boolean {
   return trimmed.startsWith("/") || trimmed.startsWith("~") || trimmed.startsWith("$");
 }
 
+function normalizeAutonomousTokenMode(rawValue: string): string {
+  const normalized = rawValue.trim().toLowerCase();
+  if (normalized === "off" || normalized === "shadow") return normalized;
+  throw new ConfigPackError(
+    "paper_only_violation",
+    "config packs cannot enable live or canary autonomous trading/settlement (AUTONOMOUS_TOKEN_MODE must be off or shadow)",
+  );
+}
+
 function validateProfileEntry(key: string, rawValue: string, forcePaper: boolean): string {
   if (key === "PAPER_TRADING") {
     if (forcePaper) return "true";
@@ -413,12 +430,7 @@ function validateProfileEntry(key: string, rawValue: string, forcePaper: boolean
     }
     return "true";
   }
-  if (key === "AUTONOMOUS_TOKEN_MODE" && rawValue.trim().toLowerCase() === "live") {
-    throw new ConfigPackError(
-      "paper_only_violation",
-      "config packs cannot enable live autonomous trading (AUTONOMOUS_TOKEN_MODE=live)",
-    );
-  }
+  if (key === "AUTONOMOUS_TOKEN_MODE") return normalizeAutonomousTokenMode(rawValue);
   const reason = forbiddenProfileKeyReason(key);
   if (reason !== null) {
     throw new ConfigPackError(
@@ -572,6 +584,10 @@ function digestPackFields(fields: PackFields): string {
   return createHash("sha256").update(canonicalPackContent(fields)).digest("hex");
 }
 
+function packSigningPayload(digest: string): string {
+  return `${CONFIG_PACK_SIGNING_DOMAIN}${digest}`;
+}
+
 function buildPackFields(input: ConfigPackInput, derivedPubkeyPem: string): PackFields {
   if (input.schemaVersion !== undefined && readNumber(input.schemaVersion) !== 1) {
     throw new ConfigPackError(
@@ -629,7 +645,11 @@ export function buildConfigPack(
     profileToml: validated.canonicalProfileToml,
   };
   const sha256 = digestPackFields(finalFields);
-  const signature = sign(null, Buffer.from(sha256, "utf8"), signingKey).toString("base64");
+  const signature = sign(
+    null,
+    Buffer.from(packSigningPayload(sha256), "utf8"),
+    signingKey,
+  ).toString("base64");
   const pack: MutablePack = {
     schemaVersion: finalFields.schemaVersion,
     packId: finalFields.packId,
@@ -733,7 +753,7 @@ function verifySignature(digest: string, signature: string, publicKey: KeyObject
   const signatureBytes = decodeSignature(signature);
   if (signatureBytes === null) return false;
   try {
-    return verify(null, Buffer.from(digest, "utf8"), publicKey, signatureBytes);
+    return verify(null, Buffer.from(packSigningPayload(digest), "utf8"), publicKey, signatureBytes);
   } catch {
     return false;
   }

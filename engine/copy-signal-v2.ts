@@ -12,7 +12,9 @@
  * (never USD) and can only scale the follower's cap DOWN; creator EXIT maps to
  * a confidence-1 EXIT hint; the follower's local EXIT always wins; and any
  * feed outage, staleness, or failed verification fails OPEN (`action: null`)
- * so the local engine keeps running unimpeded.
+ * so the local engine keeps running unimpeded. Raw (unverified) envelopes
+ * require both `publicKeyPem` and a finite `nowMs`; pre-verified verdicts are
+ * accepted but still expiry-checked when `nowMs` is supplied.
  */
 // oxlint-disable anti-slop/no-shape-in-symbol-names -- copy-signal v2 wire contract fixes the
 // optional `shape` field name (spot/curve/bidask/auto, issue #500).
@@ -769,10 +771,12 @@ function resolveRawEnvelope(
 ): EnvelopeResolution {
   const envelope = parseEnvelopeObject(raw);
   if (envelope === null) return { ok: false, reason: "copy-signal v2 envelope is malformed" };
-  if (context.publicKeyPem === undefined) return { ok: true, envelope };
   const nowMs = readNumber(context.nowMs);
-  if (nowMs === null) {
-    return { ok: false, reason: "nowMs is required to verify an unverified envelope" };
+  if (context.publicKeyPem === undefined || nowMs === null) {
+    return {
+      ok: false,
+      reason: "verification context required for raw copy-signal v2 envelope",
+    };
   }
   const verdict = verifyCopySignalV2(envelope, {
     nowMs,

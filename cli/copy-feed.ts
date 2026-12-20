@@ -5,6 +5,7 @@ import * as configPack from "../engine/config-pack.js";
 import {
   bearerFrom,
   prune,
+  pruneV2Envelopes,
   route,
   tokenMatches,
   UNAUTHORIZED,
@@ -23,6 +24,7 @@ interface ServeOptions {
   readonly maxEntries?: string;
   readonly staleMs?: string;
   readonly creatorPubkeyFile?: string;
+  readonly feedId?: string;
   readonly signSignal?: string;
   readonly signKeyFile?: string;
   readonly verifySignal?: string;
@@ -40,6 +42,8 @@ const DEFAULT_RETENTION_HOURS = 24;
 const DEFAULT_MAX_ENTRIES = 500;
 const DEFAULT_STALE_MS = 15 * 60 * 1000;
 const MAX_BODY_BYTES = 256 * 1024;
+const PACK_SELF_DECLARED_KEY_WARNING =
+  "WARNING: verified against pack's self-declared key only; pass --pack-pubkey-file to bind to a trusted creator";
 
 function readBody(request: IncomingMessage): Promise<string> {
   return new Promise((resolvePromise, reject) => {
@@ -180,32 +184,40 @@ function runVerifyPack(options: ServeOptions): void {
     options.packPubkeyFile === undefined
       ? undefined
       : readRequiredFile(options.packPubkeyFile, "trusted pack public key file");
+  const trustedKeyPinned = trustedPubkeyPem !== undefined;
+  const trustFields = trustedKeyPinned
+    ? { trustedKeyPinned: true }
+    : { trustedKeyPinned: false, warning: PACK_SELF_DECLARED_KEY_WARNING };
+  if (!trustedKeyPinned) {
+    console.error(PACK_SELF_DECLARED_KEY_WARNING);
+  }
   const verdict = configPack.verifyConfigPack(raw, {
     currentEngineVersion: options.currentVersion ?? getCurrentVersion(),
     trustedPubkeyPem,
   });
   if (!verdict.ok) {
     process.exitCode = 1;
-    printJson({ ok: false, code: verdict.code, reason: verdict.reason });
+    printJson({ ok: false, code: verdict.code, reason: verdict.reason, ...trustFields });
     return;
   }
   const installToml = configPack.preparePackInstallToml(verdict.pack);
   const parsedKeys: Record<string, string> = Object.fromEntries(verdict.parsedKeys);
   if (options.profile === undefined) {
-    printJson({ ok: true, pack: verdict.pack, parsedKeys, installToml });
+    printJson({ ok: true, pack: verdict.pack, parsedKeys, installToml, ...trustFields });
     return;
   }
   const currentProfile = readRequiredFile(options.profile, "current profile file");
   const diff = configPack.diffConfigPack(currentProfile, verdict.pack.profileToml);
-  printJson({ ok: true, pack: verdict.pack, parsedKeys, installToml, diff });
+  printJson({ ok: true, pack: verdict.pack, parsedKeys, installToml, diff, ...trustFields });
 }
 
 function buildFeedV2Options(options: ServeOptions): FeedV2Options | undefined {
   if (options.creatorPubkeyFile === undefined) return undefined;
-  return {
+  const base: FeedV2Options = {
     trustedCreatorPubkeyPem: readRequiredFile(options.creatorPubkeyFile, "creator public key file"),
     replayGuard: new copySignalV2.CopySignalReplayGuard(),
   };
+  return options.feedId === undefined ? base : { ...base, expectedFeedId: options.feedId };
 }
 
 function runServer(options: ServeOptions): void {
@@ -255,7 +267,16 @@ function runServer(options: ServeOptions): void {
   });
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
-      state.observations = prune(state.observations, Date.now(), feed.retentionMs, feed.maxEntries);
+      const now = Date.now();
+      state.observations = prune(state.observations, now, feed.retentionMs, feed.maxEntries);
+      if (state.v2Envelopes !== undefined) {
+        state.v2Envelopes = pruneV2Envelopes(
+          state.v2Envelopes,
+          now,
+          feed.retentionMs,
+          feed.maxEntries,
+        );
+      }
       server.close(() => process.exit(0));
     });
   }
@@ -280,6 +301,10 @@ export const copyFeedCommand = new Command("copy-feed")
   .option(
     "--creator-pubkey-file <path>",
     "Verify signed copy-signal v2 envelopes against this Ed25519 SPKI PEM public key (enables POST v2)",
+  )
+  .option(
+    "--feed-id <id>",
+    "Require v2 envelopes to carry this feedId (binds --creator-pubkey-file verification)",
   )
   .option(
     "--sign-signal <path>",

@@ -96,7 +96,7 @@ export function prune(
 }
 
 /** Drop v2 envelopes past retention, keep the newest `maxEntries`. */
-function pruneV2Envelopes(
+export function pruneV2Envelopes(
   envelopes: readonly CopySignalV2Envelope[],
   now: number,
   retentionMs: number,
@@ -157,6 +157,8 @@ export interface FeedV2Options {
   readonly trustedCreatorPubkeyPem: string;
   readonly replayGuard: CopySignalReplayGuard;
   readonly maxFutureSkewMs?: number;
+  /** Optional feed binding: reject valid envelopes for any other feedId. */
+  readonly expectedFeedId?: string;
 }
 
 export interface FeedOptions {
@@ -228,6 +230,7 @@ function publishV2(state: FeedState, options: FeedOptions, body: string, now: nu
     publicKeyPem: v2.trustedCreatorPubkeyPem,
     replayGuard: v2.replayGuard,
     maxFutureSkewMs: v2.maxFutureSkewMs,
+    expectedFeedId: v2.expectedFeedId,
   });
   if (!verdict.ok) {
     return { status: 400, body: { ok: false, reason: verdict.reason } };

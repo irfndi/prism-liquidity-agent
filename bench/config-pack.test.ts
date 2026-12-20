@@ -6,7 +6,7 @@
  * forbidden secret/live keys, paper-first install output, deterministic diff
  * previews, and the local `copy-feed --verify-pack` CLI path.
  */
-import { generateKeyPairSync, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -181,6 +181,18 @@ describe("signed strategy config packs", () => {
     expect(wrongTrusted.ok).toBe(false);
     if (!wrongTrusted.ok) expect(wrongTrusted.code).toBe("untrusted_pubkey");
 
+    const bareDigestSignature = sign(
+      null,
+      Buffer.from(pack.sha256, "utf8"),
+      keys.privateKey,
+    ).toString("base64");
+    const missingDomainSeparator = verifyConfigPack(
+      { ...pack, signature: bareDigestSignature },
+      { currentEngineVersion: "0.8.0" },
+    );
+    expect(missingDomainSeparator.ok).toBe(false);
+    if (!missingDomainSeparator.ok) expect(missingDomainSeparator.code).toBe("signature_invalid");
+
     const invalidJson = verifyConfigPack("{not-json", { currentEngineVersion: "0.8.0" });
     expect(invalidJson.ok).toBe(false);
     if (!invalidJson.ok) expect(invalidJson.code).toBe("invalid_schema");
@@ -198,12 +210,26 @@ describe("signed strategy config packs", () => {
     expect(badEngineVersion.ok).toBe(false);
     if (!badEngineVersion.ok) expect(badEngineVersion.code).toBe("invalid_engine_version");
 
-    for (const impossible of ["2026-02-30T00:00:00.000Z", "2026-13-01T00:00:00.000Z"]) {
+    for (const impossible of [
+      "2026-02-30T00:00:00.000Z",
+      "2026-13-01T00:00:00.000Z",
+      "+275760-09-13T00:00:00.000Z",
+      "1969-12-31T23:59:59.000Z",
+      "0001-01-01T00:00:00.000Z",
+    ]) {
       expectPackError(
         () => buildConfigPack(packInput({ createdAt: impossible }), keys.privateKey),
         "invalid_date",
       );
     }
+    expect(
+      buildConfigPack(packInput({ createdAt: "1970-01-01T00:00:00.000Z" }), keys.privateKey)
+        .createdAt,
+    ).toBe("1970-01-01T00:00:00.000Z");
+    expect(
+      buildConfigPack(packInput({ createdAt: "9999-12-31T23:59:59.999Z" }), keys.privateKey)
+        .createdAt,
+    ).toBe("9999-12-31T23:59:59.999Z");
     const validPack = buildConfigPack(packInput(), keys.privateKey);
     const forgedDate = verifyConfigPack(
       { ...validPack, createdAt: "2026-02-30T00:00:00.000Z" },
@@ -235,6 +261,9 @@ describe("signed strategy config packs", () => {
       ['SQLITE_DB_PATH = "/tmp/prism.db"', "forbidden_key"],
       ["PAPER_TRADING = false", "paper_only_violation"],
       ['AUTONOMOUS_TOKEN_MODE = "live"', "paper_only_violation"],
+      ['AUTONOMOUS_TOKEN_MODE = "canary"', "paper_only_violation"],
+      ['AGENT_INSTANCE_ID = "primary"', "forbidden_key"],
+      ['AGENT_PROPOSAL_MODE = "supervised"', "forbidden_key"],
       ['ENTRY_STRATEGY_TYPE = "https://evil.example/x"', "forbidden_key"],
     ];
     for (const [line, expectedCode] of forbiddenLines) {
@@ -254,6 +283,37 @@ describe("signed strategy config packs", () => {
       keys.privateKey,
     );
     expect(verifyOk(explicitPaperTrue).parsedKeys.get("PAPER_TRADING")).toBe("true");
+  });
+
+  it("allows only off or shadow for AUTONOMOUS_TOKEN_MODE and rejects canary/live in build and verify", () => {
+    const keys = makeKeyPair();
+    for (const rejected of ["canary", "CANARY", "live", " later ", "on", ""]) {
+      const profile = `${VALID_PROFILE}AUTONOMOUS_TOKEN_MODE = "${rejected}"\n`;
+      expectPackError(
+        () => buildConfigPack(packInput({ profileToml: profile }), keys.privateKey),
+        "paper_only_violation",
+      );
+    }
+    const valid = buildConfigPack(packInput(), keys.privateKey);
+    for (const rejected of ["canary", "live"]) {
+      const profile = `${VALID_PROFILE}AUTONOMOUS_TOKEN_MODE = "${rejected}"\n`;
+      const verdict = verifyConfigPack(
+        { ...valid, profileToml: profile },
+        { currentEngineVersion: "0.8.0" },
+      );
+      expect(verdict.ok).toBe(false);
+      if (!verdict.ok) expect(verdict.code).toBe("paper_only_violation");
+    }
+    for (const [raw, normalized] of [
+      ["off", "off"],
+      ["shadow", "shadow"],
+      [" OFF ", "off"],
+      ["Shadow", "shadow"],
+    ] as const) {
+      const profile = `${VALID_PROFILE}AUTONOMOUS_TOKEN_MODE = "${raw}"\n`;
+      const pack = buildConfigPack(packInput({ profileToml: profile }), keys.privateKey);
+      expect(verifyOk(pack).parsedKeys.get("AUTONOMOUS_TOKEN_MODE")).toBe(normalized);
+    }
   });
 
   it("always forces PAPER_TRADING=true in the installed profile TOML", () => {
@@ -356,8 +416,14 @@ describe("signed strategy config packs", () => {
     );
     expect(result.exitCode).toBe(0);
     const stdout = new TextDecoder().decode(result.stdout);
+    const stderr = new TextDecoder().decode(result.stderr);
+    const warning =
+      "WARNING: verified against pack's self-declared key only; pass --pack-pubkey-file to bind to a trusted creator";
+    expect(stderr).toContain(warning);
     const parsed = parseCliJson<{
       ok: boolean;
+      trustedKeyPinned: boolean;
+      warning?: string;
       pack: ConfigPackV1;
       installToml: string;
       diff: {
@@ -367,11 +433,42 @@ describe("signed strategy config packs", () => {
       };
     }>(stdout);
     expect(parsed.ok).toBe(true);
+    expect(parsed.trustedKeyPinned).toBe(false);
+    expect(parsed.warning).toBe(warning);
     expect(parsed.pack.sha256).toBe(pack.sha256);
     expect(parsed.installToml).toContain("PAPER_TRADING = true");
     expect(parsed.diff.added.map((entry) => entry.key)).toContain("MAX_ENTRY_SIZE_USD");
     expect(parsed.diff.changed.map((entry) => entry.key)).toContain("MAX_OPEN_POSITIONS");
     expect(parsed.diff.removed.map((entry) => entry.key)).toContain("TRAILING_STOP_PCT");
+
+    const publicPath = path.join(root, "creator.pub.pem");
+    fs.writeFileSync(publicPath, keys.publicKeyPem);
+    const pinnedResult = Bun.spawnSync(
+      [
+        process.execPath,
+        CLI,
+        "copy-feed",
+        "--verify-pack",
+        packPath,
+        "--pack-pubkey-file",
+        publicPath,
+        "--current-version",
+        "0.8.0",
+      ],
+      { env, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(pinnedResult.exitCode).toBe(0);
+    const pinnedStdout = new TextDecoder().decode(pinnedResult.stdout);
+    const pinnedStderr = new TextDecoder().decode(pinnedResult.stderr);
+    expect(pinnedStderr).not.toContain("WARNING:");
+    const pinned = parseCliJson<{
+      ok: boolean;
+      trustedKeyPinned: boolean;
+      warning?: string;
+    }>(pinnedStdout);
+    expect(pinned.ok).toBe(true);
+    expect(pinned.trustedKeyPinned).toBe(true);
+    expect(pinned.warning).toBeUndefined();
 
     fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
     fs.writeFileSync(path.join(ARTIFACT_DIR, "config-pack-verify.json"), stdout);
