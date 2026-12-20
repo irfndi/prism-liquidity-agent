@@ -391,11 +391,22 @@ function approveOrRejectCommand(name: "approve" | "reject", description: string)
             }
           }),
         );
-        const failed = results.some((r) => r.code !== undefined);
-        const base = { ok: !failed, ...metaJson(meta), results: jsonOf(results) };
-        if (failed) {
-          const code = results.find((r) => r.code !== undefined)?.code ?? "error";
-          printEnvelope({ ...base, remediation: remediationForCode(code) });
+        const failedResult = results.find((r) => r.code !== undefined);
+        const base = {
+          ok: failedResult === undefined,
+          ...metaJson(meta),
+          results: jsonOf(results),
+        };
+        if (failedResult !== undefined) {
+          const code = failedResult.code ?? "error";
+          const error = `${name} failed for ${failedResult.proposalId}: ${code}`;
+          printEnvelope({
+            ...base,
+            code,
+            error,
+            message: error,
+            remediation: remediationForCode(code),
+          });
           process.exitCode = 1;
           return;
         }

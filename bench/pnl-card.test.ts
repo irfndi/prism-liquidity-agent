@@ -17,6 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Database } from "bun:sqlite";
 import { Effect } from "effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
@@ -31,8 +32,8 @@ const CLI = path.join(__dirname, "..", "cli", "index.ts");
 const POOL = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const NOW = Date.UTC(2026, 11, 19, 12, 0, 0);
 const WALLET = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
-const SECRET_API_KEY = "helius-secret-123";
-const RPC_URL = "https://mainnet.helius-rpc.com/?api-key=helius-secret-123";
+const SECRET_API_KEY = ["example", "test", "api", "key", "placeholder"].join("-");
+const RPC_URL = ["https://", "rpc.", "example.", "com", "/?", "api-key=", SECRET_API_KEY].join("");
 const HOSTNAME = "evil-node.example.com";
 const LOCAL_PATH = "/Users/alice/.config/prism/.env";
 
@@ -175,13 +176,18 @@ function makeEnv(isolatedHome: string) {
   return env;
 }
 
-function runCli(env: Record<string, string>, args: ReadonlyArray<string>) {
-  const result = Bun.spawnSync([process.execPath, CLI, ...args], {
+function runCli(env: Record<string, string>, args: ReadonlyArray<string>, cwd?: string) {
+  const command = [process.execPath, CLI, ...args];
+  const spawnOptions = {
     env,
-    stdout: "pipe",
-    stderr: "pipe",
+    stdout: "pipe" as const,
+    stderr: "pipe" as const,
     timeout: 60_000,
-  });
+  };
+  const result =
+    cwd === undefined
+      ? Bun.spawnSync(command, spawnOptions)
+      : Bun.spawnSync(command, { ...spawnOptions, cwd });
   return {
     exitCode: result.exitCode ?? -1,
     stdout: decode(result.stdout),
@@ -299,6 +305,139 @@ describe("renderPnlCardSvg", () => {
     expect(svg).toContain("Closed Trades");
     expect(svg).toContain("binStep n/a");
   });
+
+  it("renders honest n/a for non-finite metrics and invalid dates, and handles zero/negative values", async () => {
+    const base = await seedAndBuildReport();
+    const nonFinite: ReportAnalytics = {
+      ...base,
+      generatedAtMs: Number.NaN,
+      performance: {
+        ...base.performance,
+        closedTrades: Number.NaN,
+        pricedTrades: Number.POSITIVE_INFINITY,
+        unpricedTrades: Number.NaN,
+        wins: Number.NaN,
+        losses: Number.POSITIVE_INFINITY,
+        winRatePct: Number.NaN,
+        profitFactor: Number.POSITIVE_INFINITY,
+        grossProfitUsd: Number.NaN,
+        grossLossUsd: Number.POSITIVE_INFINITY,
+        netRealizedPnlUsd: Number.POSITIVE_INFINITY,
+        netRealizedPnlPct: Number.NEGATIVE_INFINITY,
+        netRealizedPnlSol: Number.NaN,
+        netRealizedPnlSolPct: Number.NaN,
+        claimedFeesUsd: Number.NaN,
+        claimedRewardsUsd: Number.NEGATIVE_INFINITY,
+        netIlAdjustedPnlUsd: Number.POSITIVE_INFINITY,
+        topLane: null,
+        topBinStep: Number.NaN,
+      },
+    };
+    const nonFiniteSvg = renderPnlCardSvg(nonFinite);
+    expectWellFormedSvg(nonFiniteSvg);
+    expect(nonFiniteSvg).not.toMatch(/NaN|Infinity|Invalid Date/);
+    expect(nonFiniteSvg).toContain("Generated unknown");
+    expect(nonFiniteSvg).toContain("binStep n/a");
+
+    const zeroAndNegative: ReportAnalytics = {
+      ...base,
+      generatedAtMs: 8.64e15 + 1,
+      performance: {
+        ...base.performance,
+        closedTrades: 0,
+        pricedTrades: 0,
+        unpricedTrades: 0,
+        wins: 0,
+        losses: 0,
+        winRatePct: 0,
+        profitFactor: null,
+        grossProfitUsd: 10,
+        grossLossUsd: 0,
+        netRealizedPnlUsd: -5,
+        netRealizedPnlPct: -10,
+        netRealizedPnlSol: -0.25,
+        netRealizedPnlSolPct: -2.5,
+        claimedFeesUsd: 0,
+        claimedRewardsUsd: 0,
+        netIlAdjustedPnlUsd: -5,
+        topLane: "normal",
+        topBinStep: 0,
+      },
+    };
+    const zeroSvg = renderPnlCardSvg(zeroAndNegative);
+    expectWellFormedSvg(zeroSvg);
+    expect(zeroSvg).not.toMatch(/NaN|Infinity|Invalid Date/);
+    expect(zeroSvg).toContain("Generated unknown");
+    expect(zeroSvg).toContain("-$5.00");
+    expect(zeroSvg).toContain("-10.00%");
+    expect(zeroSvg).toContain("-0.2500 SOL");
+    expect(zeroSvg).toContain("0.0%");
+    expect(zeroSvg).toContain("∞");
+    expect(zeroSvg).toContain("$0.00");
+    expect(zeroSvg).toContain("binStep 0");
+  });
+
+  it("redacts less-common hostnames, IPs, localhost, filesystem paths, and NUL/surrogate controls", async () => {
+    const base = await seedAndBuildReport();
+    const label = [
+      "node.internal.local",
+      "localhost:8899",
+      "10.0.0.7:8899",
+      "C:\\Users\\alice\\.env",
+      "see:/home/alice/secret.txt",
+      "plainX\u0000char\ud800surrogate",
+    ].join(" ");
+    const svg = renderPnlCardSvg(base, { periodLabel: label, generatedAtMs: NOW });
+    expectWellFormedSvg(svg);
+    expectNoSentinels(svg, [
+      "node.internal.local",
+      "localhost",
+      "10.0.0.7",
+      "C:\\Users\\alice",
+      "/home/alice/secret.txt",
+    ]);
+    expect(svg.includes(String.fromCharCode(0))).toBe(false);
+    expect(svg.includes(String.fromCharCode(0xd800))).toBe(false);
+    expect(svg).toContain("plainX char surrogate");
+    expect(svg).toContain("2026-12-19T12:00:00.000Z");
+  });
+});
+
+describe("buildReportAnalytics edge handling", () => {
+  it("ignores corrupt far-future closed timestamps instead of throwing", async () => {
+    const layer = DbLive(":memory:");
+    const report = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          yield* db.savePosition(
+            makePosition({
+              poolAddress: POOL,
+              positionId: "corrupt-close",
+              positionPubKey: "corrupt-close",
+              depositedUsd: 100,
+              currentValueUsd: 100,
+              entryPriceUsd: 150,
+              timestamp: NOW - 3_600_000,
+              closedAt: NOW - 60_000,
+              realizedPnlUsd: 10,
+            }),
+          );
+          // SAFETY: DbLive's `db.db` is the bun:sqlite Database opened by createDatabase; this raw UPDATE seeds a corrupt timestamp for the regression.
+          const raw = db.db as Database;
+          raw.run("UPDATE positions SET closed_at = ? WHERE position_id = ?", [
+            1e300,
+            "corrupt-close",
+          ]);
+          return yield* buildReportAnalytics({ db, nowMs: NOW });
+        }),
+        layer,
+      ),
+    );
+    expect(report.performance.closedTrades).toBe(1);
+    expect(report.performance.netRealizedPnlUsd).toBe(10);
+    expectWellFormedSvg(renderPnlCardSvg(report));
+  });
 });
 
 describe("prism report --card CLI", () => {
@@ -331,7 +470,17 @@ describe("prism report --card CLI", () => {
     expect(fileCard.stdout).toContain("Profitability report");
     expect(fileCard.stdout).not.toContain("<svg");
 
-    // 4. `--json --card <path>` keeps stdout one parseable JSON report.
+    // 4. `--card` without a path writes prism-pnl-card.svg in the current directory.
+    const defaultCardCwd = fs.mkdtempSync(path.join(os.tmpdir(), "prism-card-default-"));
+    const defaultCard = runCli(env, ["report", "--card"], defaultCardCwd);
+    expect(defaultCard.exitCode).toBe(0);
+    const defaultCardPath = path.join(defaultCardCwd, "prism-pnl-card.svg");
+    expect(fs.existsSync(defaultCardPath)).toBe(true);
+    expectWellFormedSvg(fs.readFileSync(defaultCardPath, "utf8"));
+    expect(defaultCard.stdout).toContain("Profitability report");
+    expect(defaultCard.stdout).not.toContain("<svg");
+
+    // 5. `--json --card <path>` keeps stdout one parseable JSON report.
     const jsonCardPath = path.join(home, "pnl-json.svg");
     const jsonCard = runCli(env, ["report", "--json", "--card", jsonCardPath]);
     expect(jsonCard.exitCode).toBe(0);
@@ -341,5 +490,11 @@ describe("prism report --card CLI", () => {
     expect(validation).toEqual({ ok: true, issues: [] });
     expect(fs.existsSync(jsonCardPath)).toBe(true);
     expectWellFormedSvg(fs.readFileSync(jsonCardPath, "utf8"));
+
+    // 6. An unwritable card destination exits 1 with no partial JSON/HTML on stdout.
+    const unwritable = runCli(env, ["report", "--json", "--card", home]);
+    expect(unwritable.exitCode).toBe(1);
+    expect(unwritable.stdout.trim()).toBe("");
+    expect(unwritable.stderr).toContain("Failed to build report");
   }, 120_000);
 });

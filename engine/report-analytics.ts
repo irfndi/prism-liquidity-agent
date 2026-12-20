@@ -402,7 +402,9 @@ function dailyPnlRows(
   for (const position of closed) {
     const closedAt = position.closedAt ?? position.paperExitedAt;
     const pnl = position.realizedPnlUsd;
-    if (closedAt === null || closedAt < startMs) continue;
+    if (closedAt === null || !Number.isFinite(closedAt) || closedAt < startMs) continue;
+    // Date max range: a corrupt far-future timestamp must not throw out of the report.
+    if (Math.abs(closedAt) > 8.64e15) continue;
     if (pnl === null || !Number.isFinite(pnl)) continue;
     const day = new Date(closedAt).toISOString().slice(0, 10);
     totals.set(day, (totals.get(day) ?? 0) + pnl);
@@ -478,10 +480,14 @@ function readMeteoraHistory(
   if (!include || wallet.length === 0) return Effect.succeed(NO_METEORA_HISTORY);
   return Effect.gen(function* () {
     const clientOptions = options ?? {};
-    const portfolioTotal = yield* Effect.promise(() =>
-      getMeteoraPortfolioTotal(wallet, clientOptions),
-    );
-    const portfolio = yield* Effect.promise(() => getMeteoraPortfolio(wallet, {}, clientOptions));
+    const portfolioTotal = yield* Effect.tryPromise({
+      try: () => getMeteoraPortfolioTotal(wallet, clientOptions),
+      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+    });
+    const portfolio = yield* Effect.tryPromise({
+      try: () => getMeteoraPortfolio(wallet, {}, clientOptions),
+      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+    });
     const block: ReportMeteoraHistoryBlock = {
       available: portfolioTotal !== null || portfolio !== null,
       provenance: METEORA_HISTORY_PROVENANCE,
@@ -806,7 +812,13 @@ export function buildReportAnalytics(
   input: ReportAnalyticsInput,
 ): Effect.Effect<ReportAnalytics, never> {
   return Effect.gen(function* () {
-    const nowMs = input.nowMs ?? Date.now();
+    const requestedNow = input.nowMs;
+    const nowMs =
+      requestedNow !== undefined &&
+      Number.isFinite(requestedNow) &&
+      Math.abs(requestedNow) <= 8.64e15
+        ? requestedNow
+        : Date.now();
     const closed = yield* readClosedPositions(input.db);
     const open = yield* readOpenPositions(input.db);
     const windowStartMs = nowMs - REPORT_SNAPSHOT_LOOKBACK_MS;
