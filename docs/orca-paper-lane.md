@@ -240,5 +240,7 @@ modeled the same way:
 - `bench/orca-paper-cli.test.ts` — spawned `prism orca-paper` subprocess
   report E2E (seeded book, tiny-price formatting, closed-order sorting,
   missing DB, legacy DB untouched), artifact in `bench/tmp-e2e/`.
+- `bench/orca-paper-refresh-loop.test.ts` — lifecycle-owned Orca cadence loop
+  (both paper gates, interval floor, shutdown interrupt).
 - Formal: `native/tla/OrcaPaper.tla` + 6 configs, Lean `orca_*` laws,
   `bench/lean-parity.test.ts` (Orca parity blocks).

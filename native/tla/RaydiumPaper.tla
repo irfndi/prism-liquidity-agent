@@ -1,10 +1,12 @@
 ---- MODULE RaydiumPaper ----
 \* Formal model of the paper-only Raydium CLMM lane:
 \*   engine/raydium-paper-service.ts  evaluateRaydiumPaperLane /
-\*     advanceOpenPositionBook / computePaperEntryCapacity /
-\*     openPaperCandidates / evaluateRaydiumPaperExit /
-\*     buildPaperPosition / summarizeRaydiumPaperBook
-\*   engine/program.ts      refreshRaydiumPaperLane (the paper-only gate)
+\*     isRaydiumPaperCandidate / buildRaydiumPaperPosition / raydiumPaperConfigFrom
+\*   engine/venues/clmm-paper-kernel.ts  advanceOpenPositionBook /
+\*     computePaperEntryCapacity / openPaperCandidates / updateOpenPosition /
+\*     evaluateClmmPaperExit (evaluateRaydiumPaperExit alias) /
+\*     summarizeClmmPaperBook (summarizeRaydiumPaperBook alias)
+\*   engine/cycle/scan-universe.ts  scheduleRaydiumPaperRefresh (the paper-only gate)
 \*   engine/db.ts (v43)     raydium_paper_positions, partial unique index
 \*                          idx_raydium_paper_positions_pool_open
 \*
@@ -12,9 +14,9 @@
 \* universe is 2 pools with the book capped at MaxOpenPositions = 1 in
 \* every config, so the slot guard is exercised with a tiny state space):
 \*
-\*   Paper-only gate. `refreshRaydiumPaperLane` returns before any lane
+\*   Paper-only gate. `scheduleRaydiumPaperRefresh` returns before any lane
 \*   work unless RAYDIUM_PAPER_ENABLED=true AND PAPER_TRADING=true
-\*   (program.ts: `raydiumPaperEnabled !== true` -> return;
+\*   (scan-universe.ts: `raydiumPaperEnabled !== true` -> return;
 \*   `paperTrading !== true` -> warn + return). Here GateOpen =
 \*   IgnorePaperGate \/ (PaperEnabled /\ PaperTrading) guards every
 \*   Advance/Exit/Open action, so a disabled or live configuration

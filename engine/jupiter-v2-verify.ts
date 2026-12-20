@@ -491,6 +491,10 @@ function checkProgramAllowlist(
   }
 }
 
+function isValidV1PriorityFee(priorityFee: number): boolean {
+  return Number.isFinite(priorityFee) && priorityFee >= 0 && Number.isSafeInteger(priorityFee);
+}
+
 function checkV1ComputeBudgetConfig(args: {
   readonly message: VersionedMessage;
   readonly maxPriorityFeeLamports: bigint;
@@ -513,13 +517,13 @@ function checkV1ComputeBudgetConfig(args: {
     }
   }
   if (config.priorityFee !== null) {
-    if (!Number.isFinite(config.priorityFee) || config.priorityFee < 0) {
+    if (!isValidV1PriorityFee(config.priorityFee)) {
       addViolation(
         violations,
         "compute_budget_invalid",
         `v1 transaction priorityFee ${config.priorityFee} is invalid`,
       );
-    } else if (BigInt(Math.trunc(config.priorityFee)) > maxPriorityFeeLamports) {
+    } else if (BigInt(config.priorityFee) > maxPriorityFeeLamports) {
       addViolation(
         violations,
         "priority_fee_exceeded",

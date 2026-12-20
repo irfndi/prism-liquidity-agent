@@ -16,7 +16,9 @@ CLMM adapter (`engine/raydium-clmm-live.ts`, NOT wired into the scan loop):
 - reads (pool/list/read/value/claimable) stay available while gated off;
 - close is sequenced decrease-full → NFT-close, and a landed decrease with
   a failed close surfaces as a partial-close error (position open at zero
-  liquidity), never a booked close;
+  liquidity), never a booked close; an unreadable position-liquidity or
+  owed-balance atomic fails closed before any decrease/close/claim port call
+  instead of being treated as zero-liquidity;
 - realized PnL books only when both withdrawn legs priced AND entry
   overhead was like-measured; otherwise NULL (never 0, never last mark),
   and pricing never blocks the close transaction itself;
@@ -43,7 +45,8 @@ double-counted direct leg corrupts settlement actualization.
 - `engine/raydium-clmm-live.ts` — `RaydiumClmmSdkPort`,
   `createUnavailableRaydiumClmmSdkPort`, `createRaydiumClmmLiveAdapter`,
   `raydiumLiveGateFromConfig`.
-- `engine/config-service.ts` — `RAYDIUM_LIVE_ENABLED` (default false).
+- `engine/config/sections/launch-venues.ts` + `engine/config/fields.ts` —
+  `RAYDIUM_LIVE_ENABLED` (default false; composed into `engine/config-service.ts`).
 - Formal:
   - `native/tla/RaydiumLive.tla` — invariants `NoActionWithoutGate`,
     `CloseOnlyAfterDecrease`, `RealizedOnlyWhenPriced`;
@@ -116,12 +119,15 @@ Revert scratch breaks and re-run the command above.
 | Covered files | Covered symbols |
 | --- | --- |
 | `engine/venue-execution.ts` | `evaluateVenueLiveGate`, `priceWithdrawnUsd`, `composeDirectLegProceedsUsd`, `netWithdrawnAfterOverheadUsd`, `computeVenueRealizedUsd`, `positionClosable` |
-| `engine/raydium-clmm-live.ts` | `createRaydiumClmmLiveAdapter`, `createUnavailableRaydiumClmmSdkPort`, `raydiumLiveGateFromConfig`, `raydiumClmmCanRebalance` |
-| `engine/config-service.ts` | `RAYDIUM_LIVE_ENABLED` (default false) |
+| `engine/raydium-clmm-live.ts` | `createRaydiumClmmLiveAdapter`, `createUnavailableRaydiumClmmSdkPort`, `raydiumLiveGateFromConfig`, `raydiumClmmCanRebalance`; strict unreadable-atomic close/claim guards |
+| `engine/config/sections/launch-venues.ts`, `engine/config/fields.ts` | `RAYDIUM_LIVE_ENABLED` (default false; config sections/fields compose into `engine/config-service.ts`) |
 | `native/tla/RaydiumLive.tla`, `RaydiumLiveFixed.cfg`, `RaydiumLiveUnpricedFixed.cfg`, `RaydiumLiveGateBuggy.cfg`, `RaydiumLiveCloseBuggy.cfg`, `RaydiumLiveUnpricedBuggy.cfg` | gate, close-sequencing, priced-booking invariants and negative controls |
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `raydium_live_runs`, `raydium_close_after_decrease`, venue capability/fee/lock kernels + parity vectors |
-| `bench/raydium-clmm-live.test.ts`, `bench/raydium-clmm-live-e2e.test.ts`, `bench/raydium-clmm-fake.ts` | gate-before-port-call, sequencing order, fake-port transcript tests |
+| `bench/raydium-clmm-live.test.ts`, `bench/raydium-clmm-live-e2e.test.ts`, `bench/raydium-clmm-fake.ts` | gate-before-port-call, sequencing order, unreadable-atomic refusal, fake-port transcript tests |
 
-Last confirmed in sync at commit: `085e9e8`. Move that commit forward only
-after re-running the check **and** reading the cited TLA/Lean/TS sources to
-confirm the models still describe them.
+Last confirmed in sync at commit: `09fe7ba` (re-scanned from base `d8c3168`;
+unreadable position liquidity or owed balances now fail closed before any
+decrease/close/claim port call, with a companion test in
+`bench/raydium-clmm-live.test.ts`). Move that commit forward only after
+re-running the check **and** reading the cited TLA/Lean/TS sources to confirm
+the models still describe them.

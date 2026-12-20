@@ -486,4 +486,50 @@ describe("engine Orca paper lane E2E (isolated, paper-only)", () => {
     );
     expect(rows).toEqual([]);
   }, 15_000);
+
+  it("logs and excludes a failed paper row write instead of reporting it as opened", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const now = Date.now();
+    const secondPool = "OrcaPaperWriteFailPool11111111111111111111111";
+    const orca: OrcaMarketApi = {
+      getPool: () => Effect.succeed(null),
+      getTopPools: () =>
+        Effect.succeed([
+          orcaObservation({ feeAprPct: 900 }),
+          orcaObservation({
+            poolAddress: secondPool,
+            pairName: "SECOND/USDC",
+            feeAprPct: 800,
+            priceNative: 10,
+          }),
+        ]),
+    };
+    let saveAttempts = 0;
+    const layer = makeTestLayer({
+      adapter: makeAdapter({}),
+      orca,
+      configOverrides: { watchlistPools: [], ...PAPER_CONFIG_OVERRIDES },
+      wrapDb: (base) => ({
+        saveOrcaPaperPosition: (position) => {
+          saveAttempts += 1;
+          if (saveAttempts === 2) return Effect.fail(new Error("disk full"));
+          return base.saveOrcaPaperPosition(position);
+        },
+      }),
+    });
+    const rows = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<OrcaPaperPositionRecord>, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
+            return yield* (yield* DbService).getOrcaPaperPositions();
+          }),
+          layer,
+        ),
+      ),
+    );
+    expect(saveAttempts).toBe(2);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.openedAt).toBeGreaterThan(now - 1_000);
+  }, 15_000);
 });

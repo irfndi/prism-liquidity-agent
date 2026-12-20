@@ -1,6 +1,6 @@
 ---
 name: verify-raydium-paper
-description: Check the paper-only Raydium CLMM simulation lane invariants (paper-only gate, one-open-per-pool/max-open/no same-cycle re-entry, signed-realized virtual cash, realized close-cost identity, exit precedence, admission floors, fee/close-cost kernels) against TLA+ fixed/buggy configs, Lean laws/parity vectors, and the lane tests. Use when touching engine/raydium-paper-service.ts, refreshRaydiumPaperLane/paper-lane helpers in engine/program.ts, raydium_paper_positions migration/db methods, native/tla/RaydiumPaper*, native/lean raydium_* kernels/Laws, or bench/lean-parity.test.ts.
+description: Check the paper-only Raydium CLMM simulation lane invariants (paper-only gate, one-open-per-pool/max-open/no same-cycle re-entry, signed-realized virtual cash, realized close-cost identity, exit precedence, admission floors, fee/close-cost kernels) against TLA+ fixed/buggy configs, Lean laws/parity vectors, and the lane tests. Use when touching engine/raydium-paper-service.ts, refreshRaydiumPaperLane/paper-lane helpers in engine/cycle/scan-universe.ts, raydium_paper_positions migration/db methods, native/tla/RaydiumPaper*, native/lean raydium_* kernels/Laws, or bench/lean-parity.test.ts.
 ---
 
 # Verify Raydium paper lane
@@ -49,19 +49,23 @@ overstates returns and poisons promotion decisions.
   facade over the kernel:
   `evaluateRaydiumPaperLane`, `evaluateRaydiumPaperExit`,
   `computeRaydiumPaperFeeAccrual`, `computeRaydiumClmmFeeShare`,
-  `isRaydiumPaperCandidate`, `raydiumPaperConfigFrom`,
-  `summarizeRaydiumPaperBook` (pure math re-exported from the kernel).
-- `engine/program.ts` — `refreshRaydiumPaperLane` / `scheduleRaydiumPaperRefresh`
-  and helpers (`resolveRaydiumPaperObservations`, `persistRaydiumPaperRows`,
-  `logRaydiumPaperChanges`): background fire-and-forget scheduling off the
-  scan scheduler, gate/throttle, read-failure skip, close-before-entry
-  persistence ordering, write result filtering.
-- `engine/db.ts` migration v43 + `engine/db-service.ts`:
-  `raydium_paper_positions` table, partial unique open-per-pool index,
-  `saveRaydiumPaperPosition` (`ON CONFLICT(position_id) DO UPDATE`),
-  `getRaydiumPaperPositions`, `readRaydiumPaperBookReadOnly`.
-- `engine/config-service.ts` — `RAYDIUM_PAPER_*` flags/defaults/ranges
-  (`raydiumPaperConfigFrom` mirrors them for the pure lane).
+  `computeRaydiumClmmLpValueUsd`, `isRaydiumPaperCandidate`,
+  `raydiumPaperConfigFrom`, `summarizeRaydiumPaperBook` (pure math re-exported
+  from the kernel).
+- `engine/cycle/scan-universe.ts` — `refreshRaydiumPaperLane` /
+  `scheduleRaydiumPaperRefresh` and helpers (`resolveRaydiumPaperObservations`,
+  `persistRaydiumPaperRows`, `logRaydiumPaperChanges`): background
+  fire-and-forget scheduling off the scan scheduler, gate/throttle,
+  read-failure skip, close-before-entry persistence ordering, write result
+  filtering (scheduled from `engine/cycle/post-cycle-maintenance.ts`).
+- `engine/db.ts` migration v43 + `engine/db/paper.ts` +
+  `engine/db-service.ts`: `raydium_paper_positions` table, partial unique
+  open-per-pool index, `saveRaydiumPaperPosition`
+  (`ON CONFLICT(position_id) DO UPDATE`), `getRaydiumPaperPositions`,
+  `readRaydiumPaperBookReadOnly`.
+- `engine/config/sections/launch-venues.ts` + `engine/config/fields.ts` —
+  `RAYDIUM_PAPER_*` flags/defaults/ranges (`raydiumPaperConfigFrom` mirrors
+  them for the pure lane).
 - `cli/raydium-paper.ts` — read-only report (`prism raydium-paper`).
 - Formal:
   - `native/tla/RaydiumPaper.tla` — invariants `PaperOnlyGate`,
@@ -79,9 +83,13 @@ overstates returns and poisons promotion decisions.
     `raydium_candidate_admitted`, `raydium_exit_reason`, `raydium_sl_hit`,
     `raydium_exit_c`, `raydium_close_costs_c`, `raydium_realized_gain_c`,
     `raydium_realized_loss_c`; laws in `native/lean/PrismFormal/Laws.lean`
-    (52 `raydium_*` theorems); CLI dispatch in `native/lean/Main.lean`.
-  - `bench/lean-parity.test.ts` — 54 TS↔Lean parity vectors over the real
-    `engine/raydium-paper-service.ts` / `paperCloseCostsUsd` functions.
+    (52 paper-lane `raydium_*` theorems; 62 total including the 10
+    `raydium_live_*` / `raydium_close_after_decrease` live-seam laws); CLI
+    dispatch in `native/lean/Main.lean`.
+  - `bench/lean-parity.test.ts` — TS↔Lean parity blocks over the real
+    `engine/raydium-paper-service.ts` / `paperCloseCostsUsd` functions (gate,
+    candidate admission, exit precedence/boundary, close-cost composition)
+    plus the Raydium live seam blocks.
 
 ## Run the check
 
@@ -96,8 +104,9 @@ Pass:
   `RealizedMatchesIdentity`, `PaperOnlyGate`);
 - `verify:lean` builds and `native/lean/.lake/build/bin/prism-kernels main`
   prints `300`;
-- `bench/lean-parity.test.ts` passes 54 tests with 0 skipped (build Lean first
-  or set `LEAN_PARITY_REQUIRED=1` to fail closed on a missing binary);
+- `bench/lean-parity.test.ts` passes with 0 skipped (Raydium paper + live
+  blocks included; build Lean first or set `LEAN_PARITY_REQUIRED=1` to fail
+  closed on a missing binary);
 - the three Raydium paper test files pass (pure math/decision/fuzz, program/DB
   isolation including failed-close capacity skip and missing-observation
   timebox, spawned CLI report).
@@ -129,7 +138,7 @@ variable (for example `openPools`, `realizedUsd`, `cash`) as JSON.
    - TS test failures for stale-observation timebox, read-failure skip,
      duplicate dedupe, non-finite config, or range bounds → restore the
      fail-closed behavior in `engine/raydium-paper-service.ts` /
-     `engine/program.ts`; do not weaken the regression tests.
+     `engine/cycle/scan-universe.ts`; do not weaken the regression tests.
 2. **Confirm against the real code, not only the model.** Open the cited TS
    functions and check the model/model-scope still describes them. If the
    behavior intentionally changed, update `RaydiumPaper.tla` + fixed/buggy
@@ -173,10 +182,11 @@ Revert scratch breaks and re-run the command above.
   index rejection), not in the TLA model.
 - **Modeled (Lean)**: gate, admission predicate, exit precedence/threshold
   cents kernels, close-cost composition cents kernel, realized gain/loss
-  cents kernels; 52 laws; parity vectors. Close-cost kernel floors each term
-  in Nat while TS sums floats (parity exact on exact-division vectors, ±cents
-  off), and exit thresholds use precision-aware inclusive comparisons in TS
-  that match the exact cross-multiplied kernel (boundary tested).
+  cents kernels; 52 paper-lane laws; parity vectors. Close-cost kernel floors
+  each term in Nat while TS sums floats (parity exact on exact-division
+  vectors, ±cents off), and exit thresholds use precision-aware inclusive
+  comparisons in TS that match the exact cross-multiplied kernel (boundary
+  tested).
 - **Not kernelized**: float sqrt LP mark, fee-share/concentration/accrual
   math, and stale-observation/read-failure/duplicate/dedupe/config validation
   paths — covered by `bench/raydium-paper-service.test.ts` /
@@ -189,14 +199,18 @@ Revert scratch breaks and re-run the command above.
 
 | Covered files                                                                                               | Covered symbols                                                                                                                                                                                                                                                                                              |
 | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `engine/raydium-paper-service.ts` + `engine/venues/clmm-paper-kernel.ts`                                    | `evaluateRaydiumPaperLane`, `advanceOpenPositionBook`, `computePaperEntryCapacity`, `openPaperCandidates`, `updateOpenPosition`, `evaluateRaydiumPaperExit`, `computeRaydiumPaperFeeAccrual`, `computeRaydiumClmmFeeShare`, `isRaydiumPaperCandidate`, `raydiumPaperConfigFrom`, `summarizeRaydiumPaperBook`, shared kernel geometry/mark/fee/book helpers |
-| `engine/program.ts`                                                                                         | `refreshRaydiumPaperLane`, `resolveRaydiumPaperObservations`, `persistRaydiumPaperRows`, `logRaydiumPaperChanges`                                                                                                                                                                                            |
-| `engine/db.ts`, `engine/db-service.ts`                                                                      | migration v43 `raydium_paper_positions` + partial unique index; `saveRaydiumPaperPosition`, `getRaydiumPaperPositions`, `readRaydiumPaperBookReadOnly`                                                                                                                                                       |
-| `engine/config-service.ts`                                                                                  | `RAYDIUM_PAPER_*` loaders/defaults/bounds                                                                                                                                                                                                                                                                    |
+| `engine/raydium-paper-service.ts` + `engine/venues/clmm-paper-kernel.ts`                                    | `evaluateRaydiumPaperLane`, `advanceOpenPositionBook`, `computePaperEntryCapacity`, `openPaperCandidates`, `updateOpenPosition`, `evaluateRaydiumPaperExit`, `computeRaydiumPaperFeeAccrual`, `computeRaydiumClmmFeeShare`, `computeRaydiumClmmLpValueUsd`, `isRaydiumPaperCandidate`, `raydiumPaperConfigFrom`, `summarizeRaydiumPaperBook`, shared kernel geometry/mark/fee/book helpers |
+| `engine/cycle/scan-universe.ts`                                                                             | `refreshRaydiumPaperLane`, `scheduleRaydiumPaperRefresh`, `resolveRaydiumPaperObservations`, `persistRaydiumPaperRows`, `logRaydiumPaperChanges`                                                                                                                                                |
+| `engine/db.ts`, `engine/db/paper.ts`, `engine/db-service.ts`                                                 | migration v43 `raydium_paper_positions` + partial unique index; `saveRaydiumPaperPosition`, `getRaydiumPaperPositions`, `readRaydiumPaperBookReadOnly`                                                                                                                                                       |
+| `engine/config/sections/launch-venues.ts`, `engine/config/fields.ts`                                         | `RAYDIUM_PAPER_*` loaders/defaults/bounds                                                                                                                                                                                                                                                                    |
 | `native/tla/RaydiumPaper.tla` + configs                                                                     | 9 invariants, 3 pass + 3 negative-control configs                                                                                                                                                                                                                                                            |
-| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts`   | `raydium_*` kernels, 52 laws, 54 parity vectors                                                                                                                                                                                                                                                              |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts`   | `raydium_*` kernels, 52 paper-lane laws, Raydium paper + live parity blocks                                                                                                                                                                                                                                 |
 | `bench/raydium-paper-service.test.ts`, `bench/raydium-paper-e2e.test.ts`, `bench/raydium-paper-cli.test.ts` | real-code companion tests (math/exit boundaries/quote scaling, program/DB isolation, capacity skip, timebox, CLI formatting)                                                                                                                                                                                  |
 
-Last confirmed in sync at commit: `55081f4`. Move that marker forward only
-after re-running the check and reading the cited code/TLA/Lean sources to
-confirm the models still describe them.
+Last confirmed in sync at commit: `d8c3168`. Re-ran `verify:tla`,
+`verify:lean`, the Raydium paper tests, and `bench/lean-parity.test.ts`, then
+re-read the cited code/TLA/Lean sources: fixed stale `engine/program.ts`
+paths, corrected the paper-law/parity descriptions and symbol names, and
+confirmed the model still matches the shared CLMM paper kernel + scan-universe
+wiring. Move that marker forward only after re-running the check and reading
+the cited code/TLA/Lean sources to confirm the models still describe them.
