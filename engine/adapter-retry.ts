@@ -268,10 +268,31 @@ const CAPABILITY_MESSAGE_PHRASES: ReadonlyArray<string> = [
   "not available on this endpoint",
 ];
 
+/**
+ * JSON-RPC batch rejection (HTTP 400 / -32600). Some keyless providers —
+ * Pocket's public Solana portal among them — reject a top-level batch array
+ * with `solana: missing or empty method field` instead of parsing each item.
+ * That is an endpoint capability gap, not a transient outage: the caller
+ * falls back to individual reads and the adapter disables batch on that leg.
+ */
+export function isJsonRpcBatchUnsupportedError<T>(err: T): boolean {
+  if (!hasMessage(err)) return false;
+  const msg = err.message.toLowerCase();
+  if (msg.includes("missing or empty method field")) return true;
+  return (
+    msg.includes("batch") &&
+    (msg.includes("not supported") ||
+      msg.includes("unsupported") ||
+      msg.includes("disabled") ||
+      msg.includes("invalid"))
+  );
+}
+
 /** JSON-RPC method-not-found / provider-disabled / batch-limit capability failures rotate to the next leg. */
 export function isEndpointCapabilityError<T>(err: T): boolean {
   if (hasCode(err) && err.code === -32601) return true;
   if (isBatchAccountLimitError(err)) return true;
+  if (isJsonRpcBatchUnsupportedError(err)) return true;
   if (!hasMessage(err)) return false;
   const msg = err.message.toLowerCase();
   return CAPABILITY_MESSAGE_PHRASES.some((phrase) => msg.includes(phrase));

@@ -584,6 +584,7 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `REGIME_HERDING_EDGE_THRESHOLD` | `0.8` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
 | `REGIME_HERDING_GATE_ENABLED` | `false` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
 | `RPC_MIN_INTERVAL_MS` | `250` | See engine/config-service.ts for semantics; default from code. |
+| `RPC_POOL_STRATEGY` | `sticky` | RPC pool selection: `sticky` keeps healthy traffic on primary legs and uses configured fallbacks only while every primary is cooling/open; `spread` load-balances across every healthy primary+fallback leg (opt-in for multi-provider keyless free pools). Batch-incapable endpoints are learned and skipped only for JSON-RPC batch calls. |
 | `RUNNER_APR_OUTLIER_ENABLED` | `false` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
 | `RUNNER_APR_OUTLIER_PERCENTILE` | `0.98` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
 | `RUNNER_NET_FLOOR_PCT` | `1` | Runner ENTER/rotation net-yield floor (%/day). Applies only to ENTER/rotation gates; the `[net-bleed]` EXIT fires only on genuine in-range observed positions with strictly negative signed net (`< 0%/day`, unfloored), never on a clamped-zero floor. |

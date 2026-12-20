@@ -112,6 +112,11 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     // ~4 req/s per method, so 250ms leaves headroom. Pacing is per endpoint in
     // the adapter: adding independent providers multiplies aggregate capacity.
     const rpcMinIntervalMs = yield* validatedNumber("RPC_MIN_INTERVAL_MS", 0, 250, 10_000);
+    const rpcPoolStrategy = yield* validatedEnum(
+      "RPC_POOL_STRATEGY",
+      ["sticky", "spread"] as const,
+      "sticky",
+    );
     // DLMM.create costs 1-2 Solana RPC reads per pool; the lbPair immutable
     // fields do not change, so a longer TTL skips re-creation on repeat cycles.
     // AX-PERF: default 300s → 1800s. The cached DLMM instance's consumed
@@ -338,6 +343,7 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         solanaRpcFallbackUrl,
         solanaSendTxRpcUrl,
         rpcMinIntervalMs,
+        rpcPoolStrategy,
         dlmmCacheTtlMs,
         paperTrading,
         wireMeterEnabled,

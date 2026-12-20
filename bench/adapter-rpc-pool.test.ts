@@ -9,7 +9,9 @@ import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
 import { defaultAppConfig } from "./helpers.js";
 
-function adapterLayer(): Layer.Layer<AdapterService, never, never> {
+function adapterLayer(
+  overrides: Parameters<typeof defaultAppConfig>[0] = {},
+): Layer.Layer<AdapterService, never, never> {
   const config = Layer.succeed(
     ConfigService,
     defaultAppConfig({
@@ -18,6 +20,7 @@ function adapterLayer(): Layer.Layer<AdapterService, never, never> {
       rpcMinIntervalMs: 0,
       sqliteDbPath: ":memory:",
       autoUpdate: false,
+      ...overrides,
     }),
   );
   const audit = Layer.provide(AuditLive, DbLive(":memory:"));
@@ -128,5 +131,29 @@ describe("adapter RPC provider routing", () => {
     // of spending three strikes opening the circuit breaker.
     expect(endpoints.filter((url) => url.includes("primary.example.com"))).toHaveLength(1);
     expect(endpoints.filter((url) => url.includes("fallback.example.com"))).toHaveLength(4);
+  });
+
+  it("spreads healthy traffic across primary and fallback endpoints when RPC_POOL_STRATEGY=spread", async () => {
+    const endpoints: string[] = [];
+    vi.spyOn(Connection.prototype, "getMultipleAccountsInfo").mockImplementation(function (
+      this: Connection,
+    ) {
+      endpoints.push(this.rpcEndpoint);
+      return Promise.resolve(mintHeaderResponse());
+    });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        for (let index = 0; index < 4; index += 1) {
+          yield* adapter.getMintAuthorities(Keypair.generate().publicKey.toBase58());
+        }
+      }).pipe(Effect.provide(adapterLayer({ rpcPoolStrategy: "spread" }))),
+    );
+
+    // Spread mode uses every healthy configured provider's independent quota
+    // instead of idling the fallback while the primary is healthy.
+    expect(endpoints.filter((url) => url.includes("primary.example.com"))).toHaveLength(2);
+    expect(endpoints.filter((url) => url.includes("fallback.example.com"))).toHaveLength(2);
   });
 });

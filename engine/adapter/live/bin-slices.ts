@@ -584,17 +584,20 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
   function fetchSlicedAccountBatch(
     queries: ReadonlyArray<SlicedAccountQuery>,
   ): Effect.Effect<ReadonlyArray<Uint8Array | null>, Error> {
-    return rpcCall(async (conn) => {
-      // SAFETY: web3.js 1.99 Connection exposes `_rpcBatchRequest` at
-      // runtime; the undefined guard below handles builds without it.
-      const batchConn = conn as Connection & ConnectionWithRpcBatch;
-      const batchRequest = batchConn._rpcBatchRequest;
-      if (batchRequest === undefined) {
-        return fetchAccountSliceBatchFallback(conn, queries);
-      }
-      const raw = await batchRequest.call(batchConn, buildAccountSliceBatchRequests(queries));
-      return parseBatchAccountSliceResponses(raw, queries);
-    });
+    return rpcCall(
+      async (conn) => {
+        // SAFETY: web3.js 1.99 Connection exposes `_rpcBatchRequest` at
+        // runtime; the undefined guard below handles builds without it.
+        const batchConn = conn as Connection & ConnectionWithRpcBatch;
+        const batchRequest = batchConn._rpcBatchRequest;
+        if (batchRequest === undefined) {
+          return fetchAccountSliceBatchFallback(conn, queries);
+        }
+        const raw = await batchRequest.call(batchConn, buildAccountSliceBatchRequests(queries));
+        return parseBatchAccountSliceResponses(raw, queries);
+      },
+      { requiresBatch: true },
+    );
   }
 
   function freshActiveBinMemoId(poolAddress: string): number | null {

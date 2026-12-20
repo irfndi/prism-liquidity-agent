@@ -631,7 +631,17 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
     runnerAprOutlier: boolean,
     preservedDiscoveryFallback: boolean,
   ): Effect.Effect<
-    { rejections: ReadonlyArray<AgentDecision> | null; mintAuthorityRunnerExempt: boolean },
+    {
+      rejections: ReadonlyArray<AgentDecision> | null;
+      mintAuthorityRunnerExempt: boolean;
+      /**
+       * True only when rejection came from a deterministic pre-runner gate
+       * (Token-2022 raw safety screen or transfer-fee screen). Used solely by
+       * the positionless cached-rejection fast path to skip getPoolState;
+       * runner-exemption-dependent gates never take it.
+       */
+      preRunnerRejection: boolean;
+    },
     never
   > {
     const recordSafetyWarning = (content: string) =>
@@ -679,6 +689,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         return {
           rejections: yield* rejectForSafety(blacklistReason),
           mintAuthorityRunnerExempt: false,
+          preRunnerRejection: false,
         };
       }
       // 2. On-chain mint accounts: mint authority doubles as the documented
@@ -743,6 +754,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         return {
           rejections: yield* rejectForSafety(token2022Reject),
           mintAuthorityRunnerExempt: false,
+          preRunnerRejection: true,
         };
       }
       // G5 transfer-tax screen (rule: abnormal transfer taxes are
@@ -767,7 +779,11 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         // NOT a candidate quarantine: whether a transfer-fee leg is allowed is
         // config-dependent (ALLOW_TRANSFER_FEE_TOKENS), so the verdict must stay
         // re-evaluable. `rejected` has no outgoing edge.
-        return { rejections: yield* rejectForSafety(feeReject), mintAuthorityRunnerExempt: false };
+        return {
+          rejections: yield* rejectForSafety(feeReject),
+          mintAuthorityRunnerExempt: false,
+          preRunnerRejection: true,
+        };
       }
       // ─── Hot-lane rug precondition — mint authority (market-scan/runner) ──
       // A non-trusted leg with a live mint authority (not renounced) lets the
@@ -867,6 +883,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         return {
           rejections: yield* rejectForSafety(mintGate.reject),
           mintAuthorityRunnerExempt: false,
+          preRunnerRejection: false,
         };
       }
       const mintAuthorityRunnerExempt = mintGate.runnerExempt;
@@ -909,6 +926,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         return {
           rejections: yield* rejectForSafety(blacklistRejection),
           mintAuthorityRunnerExempt: false,
+          preRunnerRejection: false,
         };
       }
 
@@ -923,7 +941,11 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         authY,
       );
       if (freezeRejections !== null) {
-        return { rejections: freezeRejections, mintAuthorityRunnerExempt };
+        return {
+          rejections: freezeRejections,
+          mintAuthorityRunnerExempt,
+          preRunnerRejection: false,
+        };
       }
       // 5. Holder-cluster / thin-LP screen (opt-in): reads one RugCheck report
       //    for the non-major leg. Major pairs skip; a transport failure fails
@@ -931,6 +953,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       return {
         rejections: yield* rt.screenHolderClusters(poolAddress, cycleId, pool),
         mintAuthorityRunnerExempt,
+        preRunnerRejection: false,
       };
     });
   }

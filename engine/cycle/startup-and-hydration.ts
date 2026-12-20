@@ -613,6 +613,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // held-position EXIT evaluation when the entry-gate RPC/bin-array read
     // fails. Bounded like other pool-keyed maps.
     rt.lastKnownPoolStates = new Map<string, PoolState>();
+    rt.safetyRejectedAtByPool = new Map<string, number>();
     rt.staleReadThresholds = {
       staleMs: rt.config.positionStaleReadMs ?? 300_000,
       staleExitMs: rt.config.positionStaleExitMs ?? 1_800_000,

@@ -190,6 +190,12 @@ export interface LiveProgramRuntime {
   entryFailureBackoff: Map<string, EntryFailureBackoff>;
   stalePositionReads: StalePositionReadTracker;
   lastKnownPoolStates: Map<string, PoolState>;
+  /**
+   * Pools whose last evaluated safety screen rejected (positionless pools
+   * only). A fresh cycle re-runs the cached-mint screen without re-reading
+   * getPoolState; any held position bypasses this and runs the full path.
+   */
+  safetyRejectedAtByPool: Map<string, number>;
   staleReadThresholds: StalePositionReadThresholds;
   activeSafetyPause: import("../types.js").SafetyPauseRecord | null;
   consecutiveCoreDataFailures: number;
@@ -882,6 +888,7 @@ export interface LiveProgramRuntime {
     {
       rejections: ReadonlyArray<AgentDecision> | null;
       mintAuthorityRunnerExempt: boolean;
+      preRunnerRejection: boolean;
     },
     never
   >;

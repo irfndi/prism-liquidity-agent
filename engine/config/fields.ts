@@ -396,6 +396,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "REGIME_HERDING_GATE_ENABLED",
   "REPEAT_OOR_COOLDOWN_MS",
   "RPC_MIN_INTERVAL_MS",
+  "RPC_POOL_STRATEGY",
   "RUGCHECK_API_URL",
   "RUG_EXIT_LOSS_PCT",
   "RUG_TOKEN_BLOCK_MS",
@@ -683,6 +684,7 @@ export const STATIC_CONFIG_DEFAULTS = {
   LAUNCH_TAKE_PROFIT_DENOMINATION: "usd",
   MARKET_SCAN_UNIVERSE_SORT: "tvl",
   REBALANCE_DIRECTION: "both",
+  RPC_POOL_STRATEGY: "sticky",
   UPDATE_CHANNEL: "stable",
 } satisfies Readonly<Record<string, string>>;
 
