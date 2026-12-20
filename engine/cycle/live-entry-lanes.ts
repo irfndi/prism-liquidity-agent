@@ -50,7 +50,11 @@ import {
   tokenRiskScreeningEnabled,
 } from "./program-policy.js";
 import { resolveNormalEnterSize } from "./proposal-dispatch.js";
-import { persistSystemOneVerdict, stampSystemOneVerdictConsumption } from "./systemone-runtime.js";
+import {
+  persistSystemOneVerdict,
+  stampSystemOneVerdictConsumption,
+  systemOneCacheKeyForPool,
+} from "./systemone-runtime.js";
 import { Effect } from "effect";
 import type { SupportRangePlan } from "../support-range.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
@@ -1393,6 +1397,14 @@ export function runEnterSlotPhase(
             }
             if (enterSize === null) return true;
             const systemOneThreshold = rt.config.systemOneStressHalveThreshold ?? 0.35;
+            const systemOneCacheKey = systemOneCacheKeyForPool({
+              config: rt.config,
+              pool: frame.pool,
+              metrics: frame.metrics,
+              netDriftBins: frame.netDriftBins,
+              volatilityStddev: frame.volatilityStddev,
+              oorState: frame.systemOneOorState,
+            });
             if (enterSize.failedRefreshJudgments !== null) {
               yield* persistSystemOneVerdict(
                 {
@@ -1406,6 +1418,7 @@ export function runEnterSlotPhase(
                   judgments: enterSize.failedRefreshJudgments,
                   halveApplied: false,
                   threshold: systemOneThreshold,
+                  cacheKey: systemOneCacheKey,
                 },
                 rt.config,
               );
@@ -1425,6 +1438,7 @@ export function runEnterSlotPhase(
                     judgments: enterSize.judgments,
                     halveApplied: enterSize.halved,
                     threshold: systemOneThreshold,
+                    cacheKey: systemOneCacheKey,
                   },
                   rt.config,
                 );

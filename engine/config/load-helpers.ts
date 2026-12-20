@@ -26,6 +26,7 @@ export interface SystemOneSettings {
   readonly cloudflareApiToken: string;
   readonly systemOneTimeoutMs: number;
   readonly systemOneCacheTtlMs: number;
+  readonly systemOneSharedCachePath: string;
   readonly systemOneStressHalveEnabled: boolean;
   readonly systemOneStressHalveThreshold: number;
   readonly systemOneModelsDevEnabled: boolean;

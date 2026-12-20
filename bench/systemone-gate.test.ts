@@ -466,7 +466,7 @@ describe("systemOne verdict cache", () => {
       volumeAuthenticityKnown: true,
     });
     expect(base.startsWith("cloudflare-workers-ai:clef-2:v2:poolA:")).toBe(true);
-    // Same coarse bucket (bin tick does not enter the key at all).
+    // Same regime bucket (bin tick / small drift jitter stays cached).
     expect(
       systemOneCacheKey({
         provider: "cloudflare-workers-ai",
@@ -474,7 +474,7 @@ describe("systemOne verdict cache", () => {
         contractVersion: "v2",
         poolAddress: "poolA",
         statsSource: "datapi",
-        netDriftBins: 9,
+        netDriftBins: 6,
         volatilityStddev: 1.5,
         binUtilizationKnown: true,
         feeIlRatioKnown: true,

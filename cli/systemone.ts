@@ -12,6 +12,7 @@ import {
 } from "../engine/systemone-contract.js";
 import {
   buildSystemOneReport,
+  checkSystemOneReportSchema,
   readSystemOneReportReservations,
   readSystemOneReportRows,
   SYSTEMONE_REPORT_DEFAULT_DAYS,
@@ -152,6 +153,7 @@ export const reportCommand = new Command("report")
   )
   .option("-d, --db <path>", "SQLite database path")
   .action(
+    // oxlint-disable-next-line complexity -- option defaults + schema guard + report/format/error envelope.
     (options: {
       readonly json?: boolean;
       readonly days?: number;
@@ -168,6 +170,25 @@ export const reportCommand = new Command("report")
       try {
         const rows = readSystemOneReportRows(dbPath, sinceMs);
         const reservations = readSystemOneReportReservations(dbPath, sinceMs);
+        const schema = checkSystemOneReportSchema(dbPath);
+        if (!schema.ready) {
+          const message =
+            "System One tables not initialized in this database (schema too old or System One never run here). Check SQLITE_DB_PATH or run prism dev/doctor to migrate.";
+          if (options.json === true) {
+            console.log(
+              JSON.stringify({
+                ok: false,
+                code: "report_tables_missing",
+                error: message,
+                missingTables: schema.missingTables,
+              }),
+            );
+          } else {
+            console.error(`System One report unavailable: ${message}`);
+          }
+          process.exitCode = 1;
+          return;
+        }
         const report = buildSystemOneReport(rows, {
           days,
           minSamples,

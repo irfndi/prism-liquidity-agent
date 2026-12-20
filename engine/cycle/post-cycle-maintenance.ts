@@ -328,6 +328,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           judgments: input.judgments,
           halveApplied: false,
           threshold: input.item.threshold,
+          cacheKey: input.item.cacheKey,
         },
         rt.config,
       );
@@ -403,7 +404,12 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         const judgments = outcome.results[index];
         if (item === undefined || judgments === undefined) continue;
         rt.logPendingSystemOneFailure(item, judgments, outcome);
-        systemOneStoreVerdict(item.cacheKey, judgments);
+        systemOneStoreVerdict(
+          item.cacheKey,
+          judgments,
+          Date.now(),
+          rt.config.systemOneSharedCachePath,
+        );
         yield* rt.persistAndLinkFlushedVerdict({ cycleId, item, judgments });
         yield* rt.logFlushedSystemOneSuccess(item, judgments);
       }
@@ -1487,6 +1493,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         rt.db,
         rt.systemOneGateHydration,
         systemOneTargetReady(rt.config),
+        rt.config.systemOneCacheTtlMs ?? 45 * 60_000,
       );
       rt.systemOneCycleEnteredPositions.clear();
       const closedLedgerForCycle = yield* rt.readClosedLedgerForCycle();
@@ -1716,6 +1723,7 @@ export function initPostCycleState(rt: LiveProgramRuntime): Effect.Effect<void, 
     rt.systemOneGateHydration = {
       budgetHydrated: false,
       breakerRestored: false,
+      verdictCacheHydrated: false,
     };
     rt.systemOneBatchQueue = null;
     rt.systemOneCycleEnteredPositions = new Map<

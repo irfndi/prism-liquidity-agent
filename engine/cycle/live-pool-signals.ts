@@ -112,6 +112,8 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         cacheKey,
         Date.now(),
         rt.config.systemOneCacheTtlMs ?? 45 * 60_000,
+        undefined,
+        rt.config.systemOneSharedCachePath,
       );
       if (cached !== null) {
         return {
@@ -193,6 +195,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
           judgments,
           halveApplied: false,
           threshold: rt.config.systemOneStressHalveThreshold ?? 0.35,
+          cacheKey,
         },
         rt.config,
       );

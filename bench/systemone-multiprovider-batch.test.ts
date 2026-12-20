@@ -21,6 +21,7 @@ import {
   annotateSystemOneProposalSanity,
   buildSystemOneSingleRequest,
   disabledJudgments,
+  selectSystemOneQuestionsForPool,
   type SystemOnePoolState,
 } from "../engine/systemone-contract.js";
 import {
@@ -420,13 +421,18 @@ describe("multi-provider adapters + strict validation", () => {
     });
     expect(out.ok).toBe(true);
     expect(out.regimeStressNoul).toBeCloseTo(0.05, 6);
-    expect(out.alertSeverity).toBe("info");
+    // Alert severity is not requested on a normal pool scan; extra answer ignored.
+    expect(out.alertSeverity).toBeNull();
     expect(seenUrl).toBe(
       "https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/cloudflare/clef-2",
     );
     expect(seenBody).toContain('"clef-2"');
-    for (const id of SYSTEMONE_POOL_QUESTION_IDS) {
+    const selected = selectSystemOneQuestionsForPool(makeSystemOnePool());
+    for (const id of selected) {
       expect(seenBody).toContain(`"${id}"`);
+    }
+    for (const id of SYSTEMONE_POOL_QUESTION_IDS.filter((q) => !selected.includes(q))) {
+      expect(seenBody).not.toContain(`"${id}"`);
     }
     expect(JSON.stringify(requestHeaders)).toContain("Bearer cf-token");
   });
@@ -461,7 +467,9 @@ describe("multi-provider adapters + strict validation", () => {
     const body = parseJson<{ model: string; state: JsonRecord; questions: JsonRecord }>(seenBody);
     expect(body.model).toBe("gemini-decision-2");
     expect(body.state).toBeDefined();
-    expect(Object.keys(body.questions).sort()).toEqual([...SYSTEMONE_POOL_QUESTION_IDS].sort());
+    expect(Object.keys(body.questions).sort()).toEqual(
+      [...selectSystemOneQuestionsForPool(makeSystemOnePool())].sort(),
+    );
   });
 
   it("encodes systemone-compat Decisions and OpenAI-compatible chat completions", async () => {
@@ -550,7 +558,7 @@ describe("multi-provider adapters + strict validation", () => {
 
   it("strictly rejects malformed / all-null answers and never caches them as ok:true", async () => {
     const allNull: Record<string, JsonValue> = {};
-    for (const id of SYSTEMONE_POOL_QUESTION_IDS) allNull[id] = null;
+    for (const id of selectSystemOneQuestionsForPool(makeSystemOnePool())) allNull[id] = null;
     const out = await consultSystemOneJudgments(makeSystemOnePool(), cloudflareConfig, {
       fetchImpl: async () => cloudflareResponse(allNull),
     });
@@ -1112,8 +1120,9 @@ describe("state payload hygiene", () => {
     expect(state.recentPoolLossStreak).toBeUndefined();
     const request = buildSystemOneSingleRequest(state, "clef-2");
     const poolRecord = fieldRecord(fieldRecord(asRecord(request), "state"), "pool");
-    expect(poolRecord?.recentPoolLossStreak).toBeNull();
-    expect(poolRecord?.isVerified).toBeNull();
+    // Optional null fields are omitted from the wire state; known false stays explicit.
+    expect(poolRecord).not.toHaveProperty("recentPoolLossStreak");
+    expect(poolRecord).not.toHaveProperty("isVerified");
     expect(poolRecord?.freezeDisabled).toBe(false);
   });
 });
@@ -1160,7 +1169,9 @@ describe("single-pass multi-pool batching + guardrails", () => {
     expect(body.state.cycle.poolCount).toBe(5);
     expect(Object.keys(body.state.pools)).toEqual(["p0", "p1", "p2", "p3", "p4"]);
     expect(body.questions).toHaveProperty("p0__drain_risk");
-    expect(body.questions).toHaveProperty("p4__alert_severity");
+    expect(body.questions).toHaveProperty("p4__spike_exhaustion");
+    expect(body.questions).not.toHaveProperty("p4__alert_severity");
+    expect(body.questions).not.toHaveProperty("p0__proposal_sanity");
     const fullBody = parseJson<{
       state: {
         units: JsonRecord;
@@ -1202,7 +1213,7 @@ describe("single-pass multi-pool batching + guardrails", () => {
     expect(outcome.results.every((result) => result.budgetReservedAtMs === reservedAt)).toBe(true);
   });
 
-  it("auto-chunks 6 pools differently for Clef-2 (2 calls) vs Gemini Decision 2 (1 call)", async () => {
+  it("auto-chunks 11 pools differently for Clef-2 (10+1 calls) vs Gemini Decision 2 (1 call)", async () => {
     function batchFetch(counter: { calls: number }): FetchLike {
       return async (_input, init) => {
         counter.calls += 1;
@@ -1215,7 +1226,7 @@ describe("single-pass multi-pool batching + guardrails", () => {
         return okResponse(answers);
       };
     }
-    const pools = Array.from({ length: 6 }, (_v, index) =>
+    const pools = Array.from({ length: 11 }, (_v, index) =>
       makeSystemOnePool({ poolAddress: `PoolChunk${index}11111111111111111111111111111` }),
     );
     const cfCounter = { calls: 0 };
@@ -1260,7 +1271,7 @@ describe("single-pass multi-pool batching + guardrails", () => {
       model: "clef-2",
       poolAddress: "poolCoarse",
       statsSource: "datapi",
-      netDriftBins: 8,
+      netDriftBins: 6,
       volatilityStddev: 1.1,
       binUtilizationKnown: true,
       feeIlRatioKnown: true,
@@ -1279,7 +1290,7 @@ describe("single-pass multi-pool batching + guardrails", () => {
       }
       return okResponse(answers);
     };
-    const pools = Array.from({ length: 6 }, (_v, index) =>
+    const pools = Array.from({ length: 11 }, (_v, index) =>
       makeSystemOnePool({ poolAddress: `PoolBudget${index}1111111111111111111111111111` }),
     );
     const quotaOutcome = await consultSystemOneBatch(
@@ -1289,8 +1300,8 @@ describe("single-pass multi-pool batching + guardrails", () => {
     );
     expect(calls).toBe(1);
     expect(quotaOutcome.results[0]?.ok).toBe(true);
-    expect(quotaOutcome.results[5]?.ok).toBe(false);
-    expect(quotaOutcome.results[5]?.failure).toBe("budget");
+    expect(quotaOutcome.results[10]?.ok).toBe(false);
+    expect(quotaOutcome.results[10]?.failure).toBe("budget");
 
     resetSystemOneGateForTest();
     resetSystemOneBudgetForTest();
@@ -1299,7 +1310,7 @@ describe("single-pass multi-pool batching + guardrails", () => {
       pools.slice(0, 2),
       {
         ...cloudflareConfig,
-        systemOneMaxQuestionsPerCall: 12,
+        systemOneMaxQuestionsPerCall: 10,
         systemOneMaxCallsPerHour: 100,
         systemOneDailyBudgetUsd: 0.000_001,
       },
@@ -1320,7 +1331,7 @@ describe("single-pass multi-pool batching + guardrails", () => {
       pools.slice(0, 1),
       {
         ...cloudflareConfig,
-        systemOneMaxQuestionsPerCall: 12,
+        systemOneMaxQuestionsPerCall: 10,
         systemOneMaxCallsPerHour: 100,
         systemOneDailyBudgetUsd: 5,
       },
@@ -1336,7 +1347,7 @@ describe("single-pass multi-pool batching + guardrails", () => {
       pools.slice(0, 2),
       {
         ...cloudflareConfig,
-        systemOneMaxQuestionsPerCall: 12,
+        systemOneMaxQuestionsPerCall: 10,
         systemOneMaxCallsPerHour: 100,
         systemOneDailyBudgetUsd: singleCallCost! * 1.5,
       },

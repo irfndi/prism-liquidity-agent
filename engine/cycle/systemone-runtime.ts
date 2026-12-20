@@ -21,6 +21,7 @@ import {
 } from "../systemone-contract.js";
 import {
   hydrateSystemOneBudgetFromRecords,
+  hydrateSystemOneVerdictCacheFromRecords,
   parseSystemOneBreakerState,
   restoreSystemOneBreakerState,
   serializeSystemOneBreakerState,
@@ -30,6 +31,7 @@ import {
   systemOneCacheKey,
   systemOneStoreVerdict,
   type SystemOneBudgetRecord,
+  type SystemOneHydratableVerdictRow,
 } from "../systemone-gate.js";
 import {
   consultSystemOneJudgments,
@@ -427,6 +429,7 @@ export function fetchSystemOneVerdict(
     Effect.map((judgments) => {
       if (judgments === null) return null;
       const cacheTtlMs = input.systemOneConfig.systemOneCacheTtlMs ?? 45 * 60_000;
+      const sharedCachePath = input.systemOneConfig.systemOneSharedCachePath;
       if (!judgments.ok) {
         if (
           shouldLogSystemOneFailure(`fresh:${input.poolAddress}:${judgments.failure ?? "error"}`)
@@ -440,11 +443,13 @@ export function fetchSystemOneVerdict(
         }
         const preserveSuccess =
           input.refreshCachePolicy === "preserve-success" &&
-          systemOneCachedSuccessVerdict(cacheKey, Date.now(), cacheTtlMs) !== null;
-        if (!preserveSuccess) systemOneStoreVerdict(cacheKey, judgments);
+          systemOneCachedSuccessVerdict(cacheKey, Date.now(), cacheTtlMs, sharedCachePath) !== null;
+        if (!preserveSuccess) {
+          systemOneStoreVerdict(cacheKey, judgments, Date.now(), sharedCachePath);
+        }
         return judgments;
       }
-      systemOneStoreVerdict(cacheKey, judgments);
+      systemOneStoreVerdict(cacheKey, judgments, Date.now(), sharedCachePath);
       return judgments;
     }),
   );
@@ -461,6 +466,8 @@ interface SystemOneVerdictPersistInput {
   readonly judgments: SystemOneJudgments;
   readonly halveApplied: boolean;
   readonly threshold: number;
+  /** Coarse cache key embedded in judgments_json for startup cache hydration. */
+  readonly cacheKey?: string | null | undefined;
 }
 
 /** Persist one fresh/cached System One verdict row (fail-open; zero writes when
@@ -472,6 +479,10 @@ export function persistSystemOneVerdict(
   const save = input.db.saveSystemOneVerdict;
   if (save === undefined) return Effect.succeed(null);
   const target = resolveSystemOneTarget(config);
+  const storedJudgments =
+    input.cacheKey !== undefined && input.cacheKey !== null && input.cacheKey !== ""
+      ? { ...input.judgments, cacheKey: input.cacheKey }
+      : input.judgments;
   return save({
     timestamp: Date.now(),
     cycleId: input.cycleId,
@@ -484,7 +495,7 @@ export function persistSystemOneVerdict(
     feesMeasured: input.feesMeasured,
     fromCache: input.fromCache,
     cacheAgeMs: input.cacheAgeMs,
-    judgmentsJson: JSON.stringify(input.judgments),
+    judgmentsJson: JSON.stringify(storedJudgments),
     failure: input.judgments.failure,
     estimatedCostUsd: input.judgments.estimatedCostUsd,
     halveApplied: input.halveApplied,
@@ -506,10 +517,16 @@ export function persistSystemOneGateState(db: DbApi): Effect.Effect<void, never>
 export interface SystemOneGateHydration {
   budgetHydrated: boolean;
   breakerRestored: boolean;
+  verdictCacheHydrated: boolean;
 }
 
 export function systemOneGateNeedsHydration(state: SystemOneGateHydration): boolean {
-  return !state.budgetHydrated || !state.breakerRestored;
+  return !state.budgetHydrated || !state.breakerRestored || !state.verdictCacheHydrated;
+}
+
+interface SystemOneHydrationRows {
+  readonly budgetRecords: ReadonlyArray<SystemOneBudgetRecord>;
+  readonly verdictRows: ReadonlyArray<SystemOneHydratableVerdictRow>;
 }
 
 /**
@@ -522,10 +539,10 @@ export function systemOneGateNeedsHydration(state: SystemOneGateHydration): bool
 function readSystemOneBudgetRows(
   db: DbApi,
   sinceMs: number,
-): Effect.Effect<ReadonlyArray<SystemOneBudgetRecord> | null, never> {
+): Effect.Effect<SystemOneHydrationRows | null, never> {
   return Effect.gen(function* () {
     const getVerdicts = db.getSystemOneVerdicts;
-    if (getVerdicts === undefined) return [];
+    if (getVerdicts === undefined) return { budgetRecords: [], verdictRows: [] };
     const read = yield* getVerdicts(sinceMs).pipe(
       Effect.map((rows) => ({ ok: true as const, rows })),
       Effect.catch((error) => {
@@ -537,7 +554,9 @@ function readSystemOneBudgetRows(
     );
     if (!read.ok) return null;
     const getReservations = db.getSystemOneBudgetReservations;
-    if (getReservations === undefined) return read.rows;
+    if (getReservations === undefined) {
+      return { budgetRecords: read.rows, verdictRows: read.rows };
+    }
     const reservations = yield* getReservations(sinceMs).pipe(
       Effect.map((rows) => ({ ok: true as const, rows })),
       Effect.catch((error) => {
@@ -561,7 +580,7 @@ function readSystemOneBudgetRows(
         budgetReservation: true,
       });
     }
-    return [...reservationRecords, ...read.rows];
+    return { budgetRecords: [...reservationRecords, ...read.rows], verdictRows: read.rows };
   });
 }
 
@@ -570,25 +589,38 @@ export function hydrateSystemOneIfEnabled(
   db: DbApi,
   state: SystemOneGateHydration,
   enabled: boolean,
+  cacheTtlMs: number = 45 * 60_000,
 ): Effect.Effect<void, never> {
   if (!enabled || !systemOneGateNeedsHydration(state)) return Effect.void;
-  return hydrateSystemOneGateState(db, state);
+  return hydrateSystemOneGateState(db, state, cacheTtlMs);
 }
 
 function hydrateSystemOneGateState(
   db: DbApi,
   state: SystemOneGateHydration,
+  cacheTtlMs: number,
 ): Effect.Effect<void, never> {
+  // oxlint-disable-next-line complexity -- budget + verdict-cache + breaker hydration sequence.
   return Effect.gen(function* () {
     const nowMs = Date.now();
-    if (!state.budgetHydrated) {
-      const hourCutoff = nowMs - 60 * 60_000;
-      const dayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
-      const sinceMs = Math.min(hourCutoff, dayStart);
+    const hourCutoff = nowMs - 60 * 60_000;
+    const dayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
+    const cacheCutoff = nowMs - Math.max(0, cacheTtlMs);
+    const sinceMs = Math.min(hourCutoff, dayStart, cacheCutoff);
+    if (!state.budgetHydrated || !state.verdictCacheHydrated) {
       const rows = yield* readSystemOneBudgetRows(db, sinceMs);
       if (rows !== null) {
-        hydrateSystemOneBudgetFromRecords(rows, nowMs);
-        state.budgetHydrated = true;
+        if (!state.budgetHydrated) {
+          hydrateSystemOneBudgetFromRecords(rows.budgetRecords, nowMs);
+          state.budgetHydrated = true;
+        }
+        if (!state.verdictCacheHydrated) {
+          hydrateSystemOneVerdictCacheFromRecords(rows.verdictRows, {
+            nowMs,
+            ttlMs: cacheTtlMs,
+          });
+          state.verdictCacheHydrated = true;
+        }
       }
     }
     if (!state.breakerRestored) {
