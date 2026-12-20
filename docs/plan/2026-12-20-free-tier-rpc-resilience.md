@@ -321,7 +321,18 @@ Notes / options:
   after each restart); per-entry batch errors returned with HTTP 200 are not
   yet learned as endpoint capability (existing fallback still works).
 - Safety-rejection fast path is in-memory; restarting re-reads each pool once
-  (still cached per-mint). Persist/exclude at universe gate is tracked by #591.
+  (still cached per-mint). Persist/exclude at universe gate is implemented by
+  #591 (`engine/universe-safety-exclusion.ts`): deterministic Token-2022 /
+  transfer-fee rejections persist a 24h, mint+config-fingerprinted exclusion
+  in the metadata table; the market gate rejects such pools before ranking
+  (freeing TOP_K slots), `rebuildPoolsToScan` drops positionless excluded
+  pools (held pools always bypass), and prefetches skip them — so later
+  cycles cost zero pool/mint RPC and zero repeat audits for those pools.
+  Transient mint-read failures and runner-exemption-dependent gates never
+  persist an exclusion; expiry or an `ALLOW_TRANSFER_FEE_TOKENS` flip forces
+  a full re-screen. Residual: pausable/default-state/fee-schedule values can
+  change inside the 24h TTL (exclusion still errs toward exclusion, never
+  admission), and `prism scan-diag` does not load persisted exclusions.
 - `getProgramAccounts` (wallet position-head crawl, ~2/cycle even with no open
   positions) is the main Helius-free-credit blocker and a method some free
   providers restrict; reducing/caching it is a separate follow-up.
@@ -349,5 +360,5 @@ credits/month is insufficient as sole primary unless demand drops sharply and
 `getProgramAccounts` credit cost is reduced), and
 [#591](https://github.com/irfndi/prism-liquidity-agent/issues/591)
 (permanently unsupported Token-2022 pools dominating the active set; this
-change removes their repeated `getPoolState` RPC, persistence/exclusion at the
-universe gate remains tracked there).
+change removes their repeated `getPoolState` RPC, and #591 adds the persisted
+universe-gate exclusion described above).
