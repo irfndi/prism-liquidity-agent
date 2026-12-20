@@ -173,6 +173,9 @@ function normalizeExponentialSchedule(
   if (fraction == null || !Number.isFinite(fraction) || fraction <= 0 || fraction >= 1) {
     return null;
   }
+  // Reject fractions below floating-point resolution (`1 - fraction === 1`):
+  // the decay is unrepresentable and would otherwise imply an infinite horizon.
+  if (1 - fraction >= 1) return null;
   return { mode: "time_exponential", fees, periodSeconds, decayFractionPerPeriod: fraction };
 }
 
@@ -217,18 +220,32 @@ function linearFullPeriodsSum(fees: FeePair, decay: number, fullPeriods: number)
   );
 }
 
-function exponentialKFloor(cliff: number, floor: number, q: number): number {
-  if (floor <= 0 || cliff <= 0) return Number.POSITIVE_INFINITY;
-  let kFloor = Math.ceil(Math.log(floor / cliff) / Math.log(q));
+function settleKFloor(cliff: number, floor: number, q: number, raw: number): number {
+  let kFloor = Math.ceil(raw);
+  // A period count beyond MAX_SAFE_INTEGER would never converge under `+= 1`
+  // (and cannot be represented exactly); treat the floor as unreachable.
+  if (!Number.isSafeInteger(kFloor)) return Number.POSITIVE_INFINITY;
   // Correct float error at the boundary using the raw (unclamped) fee.
   while (kFloor > 0 && cliff * q ** (kFloor - 1) <= floor) kFloor -= 1;
-  while (cliff * q ** kFloor > floor) kFloor += 1;
+  while (cliff * q ** kFloor > floor) {
+    kFloor += 1;
+    if (!Number.isSafeInteger(kFloor)) return Number.POSITIVE_INFINITY;
+  }
   return kFloor;
+}
+
+function exponentialKFloor(cliff: number, floor: number, q: number): number {
+  if (floor <= 0 || cliff <= 0 || !(q > 0 && q < 1)) return Number.POSITIVE_INFINITY;
+  if (cliff <= floor) return 0;
+  const raw = Math.log(floor / cliff) / Math.log(q);
+  if (!Number.isFinite(raw) || raw <= 0) return Number.POSITIVE_INFINITY;
+  return settleKFloor(cliff, floor, q, raw);
 }
 
 function exponentialFullPeriodsSum(fees: FeePair, fraction: number, fullPeriods: number): number {
   if (fees.cliff <= 0) return fullPeriods * fees.floor;
   const q = 1 - fraction;
+  if (!(q > 0 && q < 1)) return fullPeriods * fees.cliff;
   const decayingPeriods = Math.min(fullPeriods, exponentialKFloor(fees.cliff, fees.floor, q));
   return (
     (fees.cliff * (1 - q ** decayingPeriods)) / (1 - q) +

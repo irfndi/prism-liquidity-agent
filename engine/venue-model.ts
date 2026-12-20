@@ -8,6 +8,7 @@
  * non-DLMM pools never need synthetic bin fields.
  */
 import type { VenueId } from "./venue.js";
+import type { EnterEligibility, FeeSchedule } from "./pool-kind.js";
 
 /**
  * Stats provenance for read-only venue snapshots. These tags are SEPARATE
@@ -15,7 +16,12 @@ import type { VenueId } from "./venue.js";
  * nothing here is allowed to drive the existing DLMM measured-fee gates until
  * a venue's provenance is promoted with its own verification.
  */
-export type VenueStatsSource = "meteora-datapi" | "raydium-api-v3" | "orca-api-v2" | "unknown";
+export type VenueStatsSource =
+  | "meteora-datapi"
+  | "raydium-api-v3"
+  | "orca-api-v2"
+  | "dlmm-pro-api"
+  | "unknown";
 
 export interface VenuePoolToken {
   readonly mint: string;
@@ -71,6 +77,37 @@ export type VenueLiquidityState =
     };
 
 /**
+ * Meteora DLMM Pro read-only facts not carried by the generic snapshot:
+ * scheduled fee curve, activation/circuit-breaker access state, and the
+ * fail-closed ENTER eligibility computed through `engine/pool-kind.ts`.
+ * Every unknown stays explicitly null; nothing is defaulted.
+ */
+export interface DlmmProPoolDetails {
+  /** tokenY per tokenX human price (source value or exact tick derivation). */
+  readonly priceNative: number | null;
+  readonly tickSpacing: number | null;
+  /** Bps-normalized spacing (`spacingBpsForKind`); tick spacing for Pro. */
+  readonly spacingBps: number | null;
+  readonly feeSchedule: FeeSchedule | null;
+  /** Scheduled LP fee percent at observation time; null when unknowable. */
+  readonly feePctNow: number | null;
+  /** Time-weighted avg scheduled fee pct over `holdHorizonMs` from now. */
+  readonly expectedAverageFeePct: number | null;
+  readonly holdHorizonMs: number;
+  readonly activationTimeMs: number | null;
+  readonly isActive: boolean | null;
+  readonly circuitBreakerTripped: boolean | null;
+  readonly actionsDisabled: boolean | null;
+  readonly poolEnterEligibility: EnterEligibility;
+  readonly supportsNativeLimitOrders: boolean;
+  /** Scheduled-average-fee 24h fees USD (fee% × real volume), null unknown. */
+  readonly expectedFees24hUsd: number | null;
+  /** Annualized fee APR pct from scheduled-average fees / TVL, null unknown. */
+  readonly expectedFeeAprPct: number | null;
+  readonly poolCreatedAtMs: number | null;
+}
+
+/**
  * One normalized read-only pool observation. Token X/Y are the venue's own
  * primary ordering (token0/1, tokenA/B, mintA/B) — callers comparing venues
  * must normalize ordering explicitly, never assume SOL is always X.
@@ -95,6 +132,8 @@ export interface VenuePoolSnapshot {
   readonly observedAt: number;
   /** Endpoint or on-chain source label for audit; never a secret. */
   readonly source: string;
+  /** Meteora DLMM Pro details; absent for all other venues. */
+  readonly dlmmPro?: DlmmProPoolDetails | undefined;
 }
 
 /** Venue-shaped position reference (proposed adapter contract). */

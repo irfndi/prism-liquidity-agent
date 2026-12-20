@@ -472,6 +472,45 @@ export interface OrcaPaperPositionRecord {
   readonly realizedPnlUsd: number | null;
 }
 
+/**
+ * Paper-only Meteora DLMM Pro simulated position (isolated ledger; never live).
+ * Mirrors the Orca paper row shape; the venue's own tick grid/activation rules
+ * are validated before any row is created (see `engine/dlmm-pro-paper-service.ts`).
+ */
+export interface DlmmProPaperPositionRecord {
+  readonly positionId: string;
+  readonly poolAddress: string;
+  readonly venue: "meteora-dlmm-pro";
+  readonly pairName: string;
+  readonly tokenXMint: string;
+  readonly tokenXSymbol: string | null;
+  readonly tokenXDecimals: number | null;
+  readonly tokenYMint: string;
+  readonly tokenYSymbol: string | null;
+  readonly tokenYDecimals: number | null;
+  readonly entryPriceNative: number;
+  /** Quote-token (tokenY) USD price captured at entry; null when unknown. */
+  readonly entryQuotePriceUsd: number | null;
+  readonly entryTick: number | null;
+  readonly lowerTick: number | null;
+  readonly upperTick: number | null;
+  readonly tickSpacing: number | null;
+  readonly lowerPrice: number;
+  readonly upperPrice: number;
+  readonly depositedUsd: number;
+  readonly currentValueUsd: number;
+  readonly cumulativeFeesUsd: number;
+  readonly entryFeeAprPct: number | null;
+  readonly entryTvlUsd: number;
+  readonly entryFeeRatePpm: number | null;
+  readonly entryPoolAgeHours: number | null;
+  readonly openedAt: number;
+  readonly lastAccruedAt: number;
+  readonly closedAt: number | null;
+  readonly closeReason: string | null;
+  readonly realizedPnlUsd: number | null;
+}
+
 /** Paper-only Raydium CLMM simulated position (isolated ledger; never live). */
 export interface RaydiumPaperPositionRecord {
   readonly positionId: string;
