@@ -107,14 +107,19 @@ prism wallet generate
 # Saved to: ~/.config/prism/wallet.json (0600 permissions)
 ```
 
-### `prism wallet import <keypair>`
+### `prism wallet import [--file <path> | --stdin | <keypair-file>]`
 
-Import an existing Solana keypair.
+Import an existing Solana keypair. Inline keypair JSON passed as an
+argument is rejected (secrets on argv are visible to `ps` and shell
+history) — provide the keypair via `--file` or `--stdin`, or pass a
+positional path to an existing keypair file.
 
 ```bash
-prism wallet import "[12,34,56,...]"
-# or
 prism wallet import --file ~/.config/solana/id.json
+# or
+cat ~/.config/solana/id.json | prism wallet import --stdin
+# or (positional file path)
+prism wallet import ~/.config/solana/id.json
 ```
 
 ### `prism wallet show`

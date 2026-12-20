@@ -30,7 +30,25 @@ import {
 } from "./update-common.js";
 import { downloadAndVerify } from "./update-download.js";
 
-function extractTarball(tarballPath: string, destDir: string): void {
+/**
+ * Return verbose `tar -tvzf` lines whose entry type is not a regular file
+ * (`-`) or a directory (`d`). The first character of each verbose line is
+ * the entry type on both GNU tar and bsdtar: `l` symlink, `h` hardlink,
+ * `p` FIFO, `c`/`b` device, `s` socket. Anything else — including a line
+ * that does not parse as a verbose entry at all — is unsafe, so the check
+ * fails closed on unrecognized shapes instead of letting them through.
+ */
+export function findUnsafeTarEntries(verboseListing: string): string[] {
+  return verboseListing
+    .split("\n")
+    .filter(Boolean)
+    .filter((line) => {
+      const entryType = line.charAt(0);
+      return entryType !== "-" && entryType !== "d";
+    });
+}
+
+export function extractTarball(tarballPath: string, destDir: string): void {
   mkdirSync(destDir, { recursive: true });
 
   // Defense-in-depth: reject tarballs with path-traversal or absolute entries
@@ -44,7 +62,28 @@ function extractTarball(tarballPath: string, destDir: string): void {
     );
   }
 
-  runCommand("tar", ["-xzf", tarballPath, "-C", destDir]);
+  // Reject symlink/hardlink/device/FIFO entries before extraction: a link
+  // entry followed by a file written through it could escape destDir on tar
+  // implementations that follow links. Only regular files and directories
+  // may reach extraction.
+  const verboseListing = runCommandOutput("tar", ["-tvzf", tarballPath]);
+  const unsafeEntries = findUnsafeTarEntries(verboseListing);
+  if (unsafeEntries.length > 0) {
+    throw new UpdateAbort(
+      `Tarball contains non-regular entries (symlink/hardlink/device/FIFO): ${unsafeEntries
+        .slice(0, 3)
+        .join(" | ")}`,
+    );
+  }
+
+  runCommand("tar", [
+    "-xzf",
+    tarballPath,
+    "-C",
+    destDir,
+    "--no-same-owner",
+    "--no-same-permissions",
+  ]);
 }
 
 function findBundleRoot(extractedDir: string): string {
