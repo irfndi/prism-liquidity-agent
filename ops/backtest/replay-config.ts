@@ -1,0 +1,182 @@
+/**
+ * Replay configuration: live AppConfig defaults, evolved thresholds, and the
+ * hot-window lane config. Kept pure except the fail-open DB/Config reads.
+ */
+import { Effect } from "effect";
+import { ConfigLive, ConfigService, type AppConfig } from "../../engine/config-service.js";
+import { DbLive } from "../../engine/db-service.js";
+import { createLogger } from "../../engine/logger.js";
+import { DbService } from "../../engine/services.js";
+import { resolveHotWindowSizeBand } from "../../engine/cycle/launch-helpers.js";
+import type { HotWindowConfig } from "../../engine/hot-window.js";
+import { clampEvolvedThresholds, type EvolvableThresholds } from "../../engine/strategy-service.js";
+import type { BacktestConfig } from "./types.js";
+
+const log = createLogger("Backtest");
+
+/**
+ * Resolved hot-window lane config for replay (AX-P), mirroring live
+ * buildHotWindowConfig (program.ts) exactly minus the flash volume spike:
+ * size band via resolveHotWindowSizeBand, then the same operator defaults.
+ * Null when the lane is off (default) so every consumer stays on the
+ * pre-lane path — the synthetic golden cannot move.
+ */
+export function resolveReplayHotWindowConfig(cfg: BacktestConfig): HotWindowConfig | null {
+  if (cfg.hotWindowEnabled !== true) return null;
+  return {
+    enabled: true,
+    ...resolveHotWindowSizeBand(
+      cfg.hotWindowEntrySizeUsd,
+      cfg.hotWindowMaxPoolTvlUsd,
+      cfg.hotWindowMinPoolTvlUsd,
+      cfg.hotWindowPrintingRatio1h,
+    ),
+    minSharePct: cfg.hotWindowMinSharePct ?? 0.005,
+    maxSharePct: cfg.hotWindowMaxSharePct ?? 0.05,
+    holdMaxMs: cfg.hotWindowHoldMaxMs ?? 1_800_000,
+    maxTripsPerDay: cfg.hotWindowMaxTripsPerDay ?? 30,
+    dailyLossHaltUsd: cfg.hotWindowDailyLossHaltUsd ?? 3,
+    maxOpen: cfg.hotWindowMaxOpen ?? 2,
+  };
+}
+
+/**
+ * Fill unset cfg threshold fields from evolved values (AX-P): explicit cfg
+ * wins (the sweep/CLI passthrough pattern), evolved fills the rest, absent
+ * evolved leaves the static defaults to apply downstream. Pure.
+ */
+export function applyEvolvedThresholds(
+  cfg: BacktestConfig,
+  evolved: EvolvableThresholds | null,
+): BacktestConfig {
+  if (evolved === null) return cfg;
+  return {
+    ...cfg,
+    minFeeIlRatio: cfg.minFeeIlRatio ?? evolved.minFeeIlRatio,
+    volumeAuthThreshold: cfg.volumeAuthThreshold ?? evolved.volumeAuthThreshold,
+    minBinUtilization: cfg.minBinUtilization ?? evolved.minBinUtilization,
+  };
+}
+
+/**
+ * Load evolved thresholds from a replay DB's metadata (AX-P), clamped into
+ * the live evolution bands exactly like live loadEvolvedThresholds (a
+ * pre-band row — auth 1.01 / fee-IL 5.21 observed live — must not wedge
+ * replay gates either). Fail-open null on any read error (static defaults).
+ */
+export async function loadEvolvedReplayThresholds(
+  dbPath: string,
+): Promise<EvolvableThresholds | null> {
+  const layer = DbLive(dbPath);
+  const effect = Effect.gen(function* () {
+    const db = yield* DbService;
+    return yield* db.getEvolvedThresholds();
+  });
+  try {
+    const stored = await Effect.runPromise(Effect.provide(effect, layer));
+    return stored === null ? null : clampEvolvedThresholds(stored);
+  } catch (err) {
+    log.warn("Failed to load evolved thresholds — static defaults apply", {
+      dbPath,
+      err: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
+function definedPartial<T extends object>(
+  entries: ReadonlyArray<readonly [keyof T, T[keyof T] | undefined]>,
+): Partial<T> {
+  const out: Partial<T> = {};
+  for (const [key, value] of entries) {
+    if (value !== undefined) {
+      // SAFETY: each tuple is built adjacent to its owning property with that property's value type.
+      out[key] = value as T[keyof T];
+    }
+  }
+  return out;
+}
+
+/**
+ * B4: map the real AppConfig risk/range/execution parameters into replay
+ * defaults so the backtest cannot silently diverge from the live engine's
+ * configured gates and cost model.
+ */
+export function backtestDefaultsFromAppConfig(app: AppConfig): Partial<BacktestConfig> {
+  return definedPartial<BacktestConfig>([
+    ["stopLossPct", app.stopLossPct],
+    ["maxPerPoolAllocationPct", app.maxPerPoolAllocationPct],
+    ["maxRebalanceRangeBins", app.maxRebalanceRangeBins],
+    ["minFeeIlRatio", app.minFeeIlRatio],
+    ["weightedEntryScoreThreshold", app.weightedEntryScoreThreshold],
+    ["confidenceThreshold", app.confidenceThreshold],
+    ["volumeAuthThreshold", app.volumeAuthThreshold],
+    ["minBinUtilization", app.minBinUtilization],
+    ["maxEntrySizeUsd", app.maxEntrySizeUsd],
+    ["maxEntrySizePct", app.maxEntrySizePct],
+    ["entrySizeFloorUsd", app.entrySizeFloorUsd],
+    ["minEntrySizeUsd", app.minEntrySizeUsd],
+    ["minEntrySizePct", app.minEntrySizePct],
+    ["maxNegativeDriftBins", app.marketScanMaxNegativeDriftBins],
+    ["minPoolTvlUsd", app.minPoolTvlUsd],
+    ["momentumReferenceBins", app.entryMomentumReferenceBins],
+    ["momentumConfBoost", app.entryMomentumConfBoost],
+    ["trailingStopPct", app.trailingStopPct],
+    ["trailingStopConfirmCycles", app.trailingStopConfirmCycles],
+    ["minYieldExitAgeMs", app.minYieldExitAgeMs],
+    ["yieldRegressionPct", app.yieldRegressionExitPct],
+    ["ilProtectionEnabled", app.ilProtectionEnabled],
+    ["ilDominanceExitFactor", app.ilDominanceExitFactor],
+    ["ilDominanceMinUsd", app.ilDominanceMinUsd],
+    ["minRebalanceIntervalMs", app.minRebalanceIntervalMs],
+    ["minPriceCoveragePct", app.minRangeHalfWidthPct],
+    ["taExhaustionEnabled", app.taExhaustionEnabled],
+    ["taRsiThreshold", app.taExhaustionRsiThreshold],
+    ["taMinHoldMs", app.taExhaustionMinHoldMs],
+    ["taMaturityFloor", app.taExhaustionMaturityFloor],
+    ["expectedProfitMinNetUsd", app.expectedProfitMinNetUsd],
+    ["expectedProfitHoldingMs", app.expectedProfitHoldingMs],
+    ["taRoundTripSwapCostPct", app.runnerSwapCostPct],
+    ["taRoundTripHarvestCostUsd", app.feeCaptureHarvestCostUsd],
+    ["taRoundTripTxCostUsd", app.harvestTxCostUsdEst],
+    ["taConversionCostPct", app.feeCaptureConversionCostPct],
+    ["paperSwapCostPct", app.runnerSwapCostPct],
+    ["paperTxCostUsd", app.harvestTxCostUsdEst],
+    ["paperPriorityFeeUsd", app.paperPriorityFeeUsd],
+    ["paperRentLockLamports", app.paperRentLockLamports],
+    ["paperExitShortfallBps", app.paperExitShortfallBps],
+    ["paperHarvestCostUsd", app.feeCaptureHarvestCostUsd],
+    ["paperConversionCostPct", app.feeCaptureConversionCostPct],
+    ["paperFeeDestination", app.feeDestination],
+    ["paperUseLiveSolPrice", app.paperUseLiveSolPrice],
+    ["maxExitImpactPct", app.settlementMaxImpactPct],
+    ["solPriceUsd", app.solPriceUsd],
+  ]);
+}
+
+/** Merge AppConfig defaults under explicit cfg fields (undefined cfg never shadows). */
+export function mergeBacktestDefaults(
+  cfg: BacktestConfig,
+  defaults: Partial<BacktestConfig>,
+): BacktestConfig {
+  return { ...defaults, ...cfg };
+}
+
+export async function loadLiveBacktestDefaults(): Promise<Partial<BacktestConfig>> {
+  try {
+    const app = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          return yield* ConfigService;
+        }),
+        ConfigLive,
+      ),
+    );
+    return backtestDefaultsFromAppConfig(app);
+  } catch (err) {
+    log.warn("Failed to load live AppConfig defaults — static replay defaults apply", {
+      err: err instanceof Error ? err.message : String(err),
+    });
+    return {};
+  }
+}
