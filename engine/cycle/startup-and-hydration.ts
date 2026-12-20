@@ -20,7 +20,7 @@ import {
 import { errorReporter } from "../error-reporter.js";
 import { interruptOrcaPaperRefreshLoop } from "../orca-paper-refresh-loop.js";
 import { parseJsonMetadata } from "../paper-ledger.js";
-import { routeProbeNegativeTtlMs } from "../route-probe.js";
+import { routeProbeNegativeTtlMs, routeProbePositiveTtlMs } from "../route-probe.js";
 import {
   DEFAULT_COLD_START_IN_RANGE_PCT,
   estimateEmpiricalTimeInRange,
@@ -759,14 +759,15 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // token→SOL) with FIXED probe amounts — identical requests that used to
     // repeat every cycle, up to ~80 quote calls per cycle (the dominant Jupiter
     // traffic term and the live scan-cycle starvation source). Successful
-    // probes cache for one scan interval (min 10 min); definitive negative
-    // results cache for a shorter bounded negative TTL so unroutable/dead mints
-    // are not re-quoted every cycle, while transient failures are not cached.
-    // A per-cycle fresh-probe cap bounds worst-case cold-cache delay and a
-    // per-mint freshness map rotates deferred mints fairly regardless of
+    // probes cache for a bounded positive TTL (6 scan intervals, 30-60 min) so
+    // a healthy mint survives a full rotation; definitive negative results
+    // cache for a shorter bounded negative TTL (5-10 min) so unroutable/dead
+    // mints are not re-quoted every cycle, while transient failures are not
+    // cached. A per-cycle fresh-probe cap bounds worst-case cold-cache delay
+    // and a per-mint freshness map rotates deferred mints fairly regardless of
     // candidate ordering.
     rt.routeProbeResults = new Map<string, { available: boolean; expiresAt: number }>();
-    rt.routeProbeCacheTtlMs = Math.max(rt.config.scanIntervalMs, 10 * 60_000);
+    rt.routeProbeCacheTtlMs = routeProbePositiveTtlMs(rt.config.scanIntervalMs);
     rt.routeProbeNegativeTtlMs = routeProbeNegativeTtlMs(rt.config.scanIntervalMs);
     rt.routeProbeLastSelectedSequence = new Map<string, number>();
     rt.routeProbeSelectionSequence = 0;

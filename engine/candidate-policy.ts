@@ -21,6 +21,7 @@ export type CandidateSafetyResult =
 
 export type CandidateHealth =
   | { readonly kind: "healthy" }
+  | { readonly kind: "pending"; readonly reason: "route_probe_deferred" }
   | {
       readonly kind: "transient_failure";
       readonly reason:
@@ -32,13 +33,15 @@ export type CandidateHealth =
     }
   | { readonly kind: "hard_safety_failure"; readonly reason: string };
 
+export type CandidateRouteStatus = "available" | "unavailable" | "pending";
+
 export interface CandidateHealthInput {
   readonly safety: CandidateSafetyResult;
   readonly priceEvidence: ReadonlyArray<TokenPriceEvidence>;
   readonly requiredMints: ReadonlyArray<string>;
   readonly now: number;
   readonly maxMarketDataAgeMs: number;
-  readonly routeAvailable: boolean;
+  readonly routeStatus: CandidateRouteStatus;
   readonly screenerAccepted: boolean;
   readonly marketDataAvailable: boolean;
 }
@@ -114,7 +117,7 @@ export function hasFreshPriceEvidence(input: CandidateHealthInput): boolean {
   );
 }
 
-/** Classifies a screened candidate as healthy, transiently unavailable, or unsafe. */
+/** Classifies a screened candidate as healthy, pending, transiently unavailable, or unsafe. */
 export function evaluateCandidateHealth(input: CandidateHealthInput): CandidateHealth {
   switch (input.safety.kind) {
     case "hard_safety_failure":
@@ -135,8 +138,10 @@ export function evaluateCandidateHealth(input: CandidateHealthInput): CandidateH
       reason: hasEvidence ? "price_evidence_stale" : "price_evidence_unavailable",
     };
   }
-  if (!input.routeAvailable) return { kind: "transient_failure", reason: "route_unavailable" };
+  if (input.routeStatus === "unavailable")
+    return { kind: "transient_failure", reason: "route_unavailable" };
   if (!input.screenerAccepted) return { kind: "transient_failure", reason: "screener_rejected" };
+  if (input.routeStatus === "pending") return { kind: "pending", reason: "route_probe_deferred" };
   return { kind: "healthy" };
 }
 
@@ -206,6 +211,23 @@ function recordTransientFailure(
   }
 }
 
+function recordHealthyScanForState(
+  candidate: TokenCandidateRecord,
+  observedAt: number,
+  policy: CandidatePolicy,
+): TokenCandidateRecord {
+  switch (candidate.state) {
+    case "discovered":
+    case "observing":
+    case "eligible":
+      return recordHealthyScan(candidate, observedAt, policy);
+    case "entered":
+    case "cooling_down":
+    case "rejected":
+      return updateSeen(candidate, observedAt, {});
+  }
+}
+
 function recordScan(
   candidate: TokenCandidateRecord,
   observedAt: number,
@@ -223,17 +245,11 @@ function recordScan(
       });
     case "transient_failure":
       return recordTransientFailure(candidate, observedAt);
+    case "pending":
+      // A deferred route probe is not a verdict: preserve state and streak.
+      return updateSeen(candidate, observedAt, {});
     case "healthy":
-      switch (candidate.state) {
-        case "discovered":
-        case "observing":
-        case "eligible":
-          return recordHealthyScan(candidate, observedAt, policy);
-        case "entered":
-        case "cooling_down":
-        case "rejected":
-          return updateSeen(candidate, observedAt, {});
-      }
+      return recordHealthyScanForState(candidate, observedAt, policy);
   }
 }
 

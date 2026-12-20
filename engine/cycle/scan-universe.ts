@@ -233,6 +233,12 @@ function probeFreshMintRoutes(
   ).pipe(Effect.map(([solToToken, tokenToSol]) => solToToken.available && tokenToSol.available));
 }
 
+interface CandidateRouteAvailability {
+  readonly routableMints: ReadonlySet<string>;
+  /** Pending mints deferred past this cycle's fresh-probe cap (not a negative verdict). */
+  readonly deferredMints: ReadonlySet<string>;
+}
+
 function refreshCandidateRouteAvailability(args: {
   readonly rt: LiveProgramRuntime;
   readonly quoteSwap: RouteProbeQuoteSwap;
@@ -242,7 +248,7 @@ function refreshCandidateRouteAvailability(args: {
   readonly fetchProbeDecimals: (
     mints: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyMap<string, number>, never>;
-}): Effect.Effect<Set<string>, never> {
+}): Effect.Effect<CandidateRouteAvailability, never> {
   return Effect.gen(function* () {
     const { rt, quoteSwap, nonSolMints, tokenPrices } = args;
     // Sweep expired route-probe cache entries once per refresh: discovery
@@ -261,10 +267,13 @@ function refreshCandidateRouteAvailability(args: {
       pendingMints.filter((mint) => (tokenPrices.get(mint) ?? 0) > 0),
     );
     const selectedMints = selectFreshRouteProbeMints(rt, eligibleForProbe);
-    const deferredByCap = eligibleForProbe.size - selectedMints.length;
-    if (deferredByCap > 0) {
+    const selectedMintSet = new Set(selectedMints);
+    const deferredMints = new Set(
+      [...eligibleForProbe].filter((mint) => !selectedMintSet.has(mint)),
+    );
+    if (deferredMints.size > 0) {
       logger.info("Route probes deferred to next cycle", {
-        deferredMints: deferredByCap,
+        deferredMints: deferredMints.size,
         probedMints: selectedMints,
         perCycleCap: MAX_FRESH_ROUTE_PROBES_PER_CYCLE,
         pendingMints: eligibleForProbe.size,
@@ -297,7 +306,10 @@ function refreshCandidateRouteAvailability(args: {
       const cached = cachedByDirection.get(mint);
       return cached?.solToToken === true && cached?.tokenToSol === true;
     });
-    return collectRoutableMints(nonSolMints, routeAvailableResults);
+    return {
+      routableMints: collectRoutableMints(nonSolMints, routeAvailableResults),
+      deferredMints,
+    };
   });
 }
 
@@ -642,9 +654,9 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         priceEvidence.map((evidence) => [evidence.mint, evidence.priceUsd]),
       );
       const nonSolMints = mints.filter((mint) => mint !== SOL_MINT);
-      const routeAvailableMints =
+      const routeAvailability: CandidateRouteAvailability =
         rt.adapter.quoteSwap === undefined
-          ? new Set<string>()
+          ? { routableMints: new Set<string>(), deferredMints: new Set<string>() }
           : yield* refreshCandidateRouteAvailability({
               rt,
               quoteSwap: rt.adapter.quoteSwap,
@@ -659,7 +671,8 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         screenedPools: candidatePools,
         existingCandidates: Array.from(rt.autonomousCandidates.values()),
         priceEvidence,
-        routeAvailableMints,
+        routeAvailableMints: routeAvailability.routableMints,
+        deferredRouteMints: routeAvailability.deferredMints,
         now: Date.now(),
         policy: {
           minHealthyScans: rt.config.candidateMinHealthyScans,
