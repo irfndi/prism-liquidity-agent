@@ -222,6 +222,7 @@ function validatePausableConfig(state: MintScreenState): void {
   }
 }
 
+// oxlint-disable-next-line complexity -- explicit per-extension allow/deny dispatch.
 function validateExtension(
   state: MintScreenState,
   entry: ParsedTlvEntry,
@@ -250,6 +251,9 @@ function validateExtension(
     }
     case ExtensionType.NonTransferable:
       state.rejectReasons.push("non-transferable extension present (NonTransferable)");
+      return;
+    case ExtensionType.MetadataPointer:
+    case ExtensionType.TokenMetadata:
       return;
     case ExtensionType.TransferHook: {
       const hook = getTransferHook(state.mint);

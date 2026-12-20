@@ -1509,6 +1509,8 @@ def t22_default_account_state : Nat := 6
 def t22_non_transferable : Nat := 9
 def t22_permanent_delegate : Nat := 12
 def t22_transfer_hook : Nat := 14
+def t22_metadata_pointer : Nat := 18
+def t22_token_metadata : Nat := 19
 def t22_pausable_config : Nat := 26
 
 /-- Per-entry Token-2022 reject decision (`validateExtension` in
@@ -1516,7 +1518,8 @@ engine/token2022-screen.ts). `config_unsafe` is the host-decoded payload
 condition for the conditional kinds: DefaultAccountState state ≠ Initialized
 (Frozen or invalid), PausableConfig paused or authority set, TransferFeeConfig
 charging a fee or holding a live config authority. PermanentDelegate,
-NonTransferable and TransferHook always reject; every unsupported/unknown type
+NonTransferable and TransferHook always reject; benign MetadataPointer and
+TokenMetadata metadata extensions are allowed; every unsupported/unknown type
 fails closed. `allow_transfer_fee` is the explicit operator opt-in, which only
 exempts the TransferFeeConfig payload. -/
 def token2022_entry_rejects (kind : Nat) (config_unsafe allow_transfer_fee : Bool) : Bool :=
@@ -1526,6 +1529,8 @@ def token2022_entry_rejects (kind : Nat) (config_unsafe allow_transfer_fee : Boo
   else if kind = t22_default_account_state then config_unsafe
   else if kind = t22_pausable_config then config_unsafe
   else if kind = t22_transfer_fee_config then config_unsafe && !allow_transfer_fee
+  else if kind = t22_metadata_pointer then false
+  else if kind = t22_token_metadata then false
   else true
 
 /-- Whole-mint TLV decision: any rejecting entry rejects the stream. -/
