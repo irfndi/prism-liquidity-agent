@@ -39,7 +39,7 @@ export const POSITION_LIQUIDITY_SHARE_SIZE = 16;
 /** 8 (disc) + 32 + 32 + 70×16 (liquidity) + 70×48 (rewards) + 70×48 (fees). */
 export const POSITION_LOWER_BIN_OFFSET = 7912;
 /** Shares slice: 8 (disc) + 32 (lb_pair) + 32 (owner) + 70×16 (liquidity). */
-export const POSITION_SHARES_SLICE = {
+const POSITION_SHARES_SLICE = {
   offset: 0,
   length:
     POSITION_LIQUIDITY_SHARES_OFFSET + POSITION_BASE_BIN_COUNT * POSITION_LIQUIDITY_SHARE_SIZE,
@@ -145,10 +145,7 @@ export interface PositionMarkSlices {
  * the full base-range width. Positions wider than the 70-bin base array need
  * extended bin data and return null so the caller takes the SDK fallback.
  */
-export function decodePositionMarkSlices(
-  head: Uint8Array,
-  tail: Uint8Array,
-): PositionMarkSlices | null {
+function decodePositionMarkSlices(head: Uint8Array, tail: Uint8Array): PositionMarkSlices | null {
   if (head.length !== POSITION_SHARES_SLICE.length || tail.length !== POSITION_TAIL_SLICE.length) {
     return null;
   }

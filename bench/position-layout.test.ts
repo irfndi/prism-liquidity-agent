@@ -15,14 +15,12 @@ import {
   POSITION_LOWER_BIN_OFFSET,
   POSITION_MARK_FULL_SLICE,
   POSITION_OWNER_OFFSET,
-  POSITION_SHARES_SLICE,
   POSITION_TAIL_SLICE,
   POSITION_V2_DISCRIMINATOR,
   computePositionBinTotals,
   decodePositionHead,
   decodePositionLiquidityShares,
   decodePositionMarkSlice,
-  decodePositionMarkSlices,
   decodePositionTail,
   positionLbPairFilter,
   positionOwnerFilter,
@@ -90,6 +88,8 @@ describe("PositionV2 layout (BR3)", () => {
   });
 });
 
+const POSITION_SHARES_SLICE = { length: POSITION_LIQUIDITY_SHARES_OFFSET + 70 * 16 };
+
 describe("PositionV2 mark slices + totals math (BR23)", () => {
   function sharesHead(shares: ReadonlyArray<bigint>): Buffer {
     expect(POSITION_SHARES_SLICE.length).toBe(
@@ -126,23 +126,23 @@ describe("PositionV2 mark slices + totals math (BR23)", () => {
     const tail = Buffer.alloc(8);
     tail.writeInt32LE(5000, 0);
     tail.writeInt32LE(5005, 4);
-    const decoded = decodePositionMarkSlices(head, tail);
+    const full = Buffer.alloc(POSITION_MARK_FULL_SLICE.length);
+    head.copy(full, 0);
+    tail.copy(full, POSITION_LOWER_BIN_OFFSET);
+    const decoded = decodePositionMarkSlice(full);
     expect(decoded?.lbPair.toBase58()).toBe(POOL.toBase58());
     expect(decoded?.lowerBinId).toBe(5000);
     expect(decoded?.upperBinId).toBe(5005);
     expect(decoded?.liquidityShares.slice(0, 6)).toEqual([11n, 0n, 0n, 0n, 0n, 22n]);
 
-    const reversed = Buffer.from(tail);
-    reversed.writeInt32LE(5010, 0);
-    reversed.writeInt32LE(5000, 4);
-    expect(decodePositionMarkSlices(head, reversed)).toBeNull();
+    const reversed = Buffer.from(full);
+    reversed.writeInt32LE(5010, POSITION_LOWER_BIN_OFFSET);
+    reversed.writeInt32LE(5000, POSITION_LOWER_BIN_OFFSET + 4);
+    expect(decodePositionMarkSlice(reversed)).toBeNull();
 
-    const wide = Buffer.from(tail);
-    wide.writeInt32LE(5000 + 70, 4);
-    expect(decodePositionMarkSlices(head, wide)).toBeNull();
-
-    expect(decodePositionMarkSlices(head.subarray(0, 64), tail)).toBeNull();
-    expect(decodePositionMarkSlices(head, tail.subarray(0, 4))).toBeNull();
+    const wide = Buffer.from(full);
+    wide.writeInt32LE(5000 + 70, POSITION_LOWER_BIN_OFFSET + 4);
+    expect(decodePositionMarkSlice(wide)).toBeNull();
   });
 
   it("decodes the single 7920 B mark slice identically to the head+tail pair and rejects partial reads", () => {
@@ -157,12 +157,11 @@ describe("PositionV2 mark slices + totals math (BR23)", () => {
     head.copy(full, 0);
     tail.copy(full, POSITION_LOWER_BIN_OFFSET);
 
-    const viaPair = decodePositionMarkSlices(head, tail);
     const viaSlice = decodePositionMarkSlice(full);
-    expect(viaSlice?.lbPair.toBase58()).toBe(viaPair?.lbPair.toBase58());
+    expect(viaSlice?.lbPair.toBase58()).toBe(POOL.toBase58());
     expect(viaSlice?.lowerBinId).toBe(5000);
     expect(viaSlice?.upperBinId).toBe(5005);
-    expect(viaSlice?.liquidityShares).toEqual(viaPair?.liquidityShares);
+    expect(viaSlice?.liquidityShares.slice(0, 6)).toEqual([11n, 0n, 0n, 0n, 0n, 22n]);
 
     // Exact-length gate: head-only, tail-cut, and over-long reads are anomalous.
     expect(decodePositionMarkSlice(full.subarray(0, POSITION_SHARES_SLICE.length))).toBeNull();

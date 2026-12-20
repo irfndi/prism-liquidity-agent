@@ -16,7 +16,6 @@ import {
   POSITION_LIQUIDITY_SHARES_OFFSET,
   POSITION_LOWER_BIN_OFFSET,
   POSITION_MARK_FULL_SLICE,
-  POSITION_SHARES_SLICE,
   POSITION_V2_DISCRIMINATOR,
 } from "../engine/position-layout.js";
 
@@ -395,7 +394,7 @@ const DEFAULT_MARK_BIN = (binId: number) => ({
 });
 
 function encodeMarkShares(scenario: MarkScenario): Buffer {
-  const head = Buffer.alloc(POSITION_SHARES_SLICE.length);
+  const head = Buffer.alloc(POSITION_LIQUIDITY_SHARES_OFFSET + 70 * 16);
   Buffer.from(POSITION_V2_DISCRIMINATOR).copy(head, 0);
   new PublicKey(POOL_ADDRESS).toBuffer().copy(head, 8);
   for (let index = 0; index <= scenario.upperBinId - scenario.lowerBinId; index += 1) {
