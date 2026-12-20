@@ -128,7 +128,14 @@ function parseArgs(argv: readonly string[]): CliArgs {
   return { profile: resolveProfile(positional), bunBin };
 }
 
-const { profile, bunBin } = parseArgs(process.argv.slice(2));
+const { profile, bunBin: parsedBunBin } = parseArgs(process.argv.slice(2));
+// A relative path with a directory component (--bun ./x or PRISM_BUN_BIN)
+// must resolve against the invocation directory; the compile step below runs
+// with cwd=repoRoot. Bare command names stay on PATH.
+const bunBin =
+  parsedBunBin.includes("/") || parsedBunBin.includes(path.sep)
+    ? path.resolve(parsedBunBin)
+    : parsedBunBin;
 const cfg = PROFILES[profile];
 
 const entry = cfg.candidates.map((c) => path.join(repoRoot, c)).find((p) => existsSync(p));

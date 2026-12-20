@@ -138,6 +138,26 @@ describe.skipIf(!canSmoke)("compile-binary artifact publication", () => {
     }
   }, 10_000);
 
+  it("resolves a relative --bun path against the invocation directory", () => {
+    const { root } = makeFixture();
+    try {
+      const result = spawnSync(
+        process.execPath,
+        [join(root, "scripts", "compile-binary.ts"), "prism", "--bun", "../fake-bun"],
+        {
+          cwd: join(root, "scripts"),
+          encoding: "utf8",
+          env: { ...process.env, FAKE_BUN_MODE: "ok-cli" },
+          timeout: 20_000,
+        },
+      );
+      expect(result.status).toBe(0);
+      expect(existsSync(join(root, "dist", "bin", "prism"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("rejects an engine binary that exits before the startup smoke window", () => {
     const { root, fakeBun } = makeFixture();
     try {

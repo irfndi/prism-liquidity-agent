@@ -20,8 +20,10 @@ linux-x64 (verified by running the artifact on this box, in `/tmp`, not
 `dist/cli/index.mjs` / `dist/index.mjs` bundle run un-compiled (`bun ...`) does
 **not** crash — this is specific to the `--compile` step, not the tsdown
 bundle. `scripts/compile-binary.ts` builds to a temporary path, smoke-tests
-every build it produces, and publishes `dist/bin/prism` / `dist/bin/prism-engine`
-only after the smoke passes (fails loud instead of leaving a broken artifact).
+every build on a matching linux-x64 host (cross-host builds skip the smoke
+with a warning), and publishes `dist/bin/prism` / `dist/bin/prism-engine`
+only after the smoke passes on a matching host (fails loud instead of leaving
+a broken artifact; verify a cross-build on the target before use).
 The upstream fix lives in the unmerged PR `oven-sh/bun#51228`; as of this date
 no released Bun contains it, and CI/release must not pin a PR artifact. **Do
 not run the binary-drop sequence below (§3) until a Bun release ships the
@@ -138,8 +140,9 @@ GitHub Release asset / `prismd-linux-x64` CI artifact / on-box `cargo build`
 are all the read-only Rust shadow (§7), NOT the TS engine — they cannot serve
 these profile units or trade. Once a released Bun contains the
 `oven-sh/bun#51228` fix, build the candidate locally with
-`bun run compile:engine` (which smoke-tests before publishing
-`dist/bin/prism-engine`) and use that artifact in the sequence below.
+`bun run compile:engine` (which smoke-tests on a matching linux-x64 host
+before publishing `dist/bin/prism-engine`; otherwise verify on the target)
+and use that artifact in the sequence below.
 
 When unblocked, copy to the box (run where your key works; SSH from this
 workstation works as of 2026-09-23 — `scp`/`ssh root@217.216.35.77` both verified):
