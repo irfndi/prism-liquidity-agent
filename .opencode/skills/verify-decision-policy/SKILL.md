@@ -1,0 +1,144 @@
+---
+name: verify-decision-policy
+description: Check the decision-policy invariants (never exit a positive-carry matured position economically, safety-exit precedence, rotation only out of non-earning positions at a material multiple, supervised-proposal hold layer) and the signed version-policy ENTER-only halt (fail-open, non-ENTER never blocked) against Policy.tla, VersionPolicy.tla, Lean versionPolicyBlocks* laws, and the policy suites. Use when touching engine/policy decision selection, shouldHoldForSupervisedApproval, engine/version-policy.ts, or their call sites in engine/cycle/live-decision-risk.ts and engine/cycle/idle-redeploy.ts.
+---
+
+# Verify decision & version policy
+
+## The promise
+
+Two decision tables, both exhaustive over their observation spaces:
+
+**Policy (EXIT/HOLD/ROTATE + supervised layer):**
+
+- Safety exit beats everything: a set capital-protection trigger
+  (trailing stop, IL dominance, TVL drain) decides `safety-exit`
+  regardless of carry — capital protection is never gated on economics.
+- No economic exit on positive carry: an economic exit requires
+  `matured` (break-even hold) **and** `carry < 0`. The 2026-11 failure
+  (`HOLD_BIAS_ENABLED=false` exiting an earning in-range position on a
+  fee/IL dip) is the regression this invariant exists to prevent.
+- Rotation only out of a non-positive-carry incumbent, only into a
+  challenger whose NET rate beats the incumbent's by `RotationMult`
+  (a forecast never beats a real incumbent for free).
+- Supervised layer: ENTER/REBALANCE are held for human approval in
+  `supervised` mode without an applied approved proposal; EXIT/HOLD are
+  never held; `autonomous` mode never applies proposals; a candidate
+  action is never promoted to ENTER by the gate.
+
+**Version policy (signed, ENTER-only halt):**
+
+- `versionPolicyBlocksAction` blocks **ENTER only**, and only when the
+  policy is enabled, valid (schema + Ed25519 signature), fresh,
+  verified, past grace, unoverridden, and the current version is below
+  `minSupported`. EXIT/REBALANCE/HOLD/SETTLEMENT/CLAIM/RECONCILE/CLOSE
+  are never blocked in any state.
+- Every fail-open state (disabled, override, invalid, stale, unverified,
+  in grace, supported version, fetch failure) never blocks ENTER.
+
+## The harm if it breaks
+
+An economic exit on positive carry pays a round trip to leave a trade
+that was still earning — the 2026-11 live failure. A rotation out of a
+positive-carry incumbent swaps a real earner for a forecast. A version
+gate that blocks EXIT (or fails closed on a fetch outage) strands
+capital behind a policy typo: the box cannot cut losses during the exact
+outage the gate was meant to survive. Conversely a gate that never halts
+when dated silently runs unsupported code the operators intended to stop.
+
+## Where the property lives
+
+- `engine/cycle/evaluate-pool.ts` + the decision selection in
+  `engine/program.ts`: safety → economic → rotate → hold ordering, the
+  carry/maturity inputs; `engine/cycle/proposal-dispatch.ts`:
+  `shouldHoldForSupervisedApproval` (supervised layer).
+- `engine/version-policy.ts`: `evaluateVersionPolicy`,
+  `versionPolicyBlocksAction`, `resolveStoredVersionPolicy`,
+  `versionPolicyForceHalt`; `engine/update-check.ts` force-update halt.
+- Call sites (shared ENTER tail): `engine/cycle/live-decision-risk.ts`
+  and `engine/cycle/idle-redeploy.ts` — both consult
+  `versionPolicyBlocksAction(decision.action, evaluation)`; the block
+  must stay action-checked at every tail, never ENTER-assumed.
+- Formal:
+  - `native/tla/Policy.tla` — invariants `SafetyPrecedence`,
+    `NoEconomicExitOnPositiveCarry`, `EconomicExitNeedsMaturity`,
+    `NeverRotateOutOfPositiveCarry`, `RotationOnlyIfMateriallyBetter`,
+    `SupervisedHoldsWithoutApproval`, `ExitNeverHeldForSupervisedApproval`,
+    `AutonomousNeverAppliesProposals`, `NoNonEnterPromotion`,
+    `ApprovedProposalReleasesHold`; `PolicyFixed.cfg` (pass),
+    `PolicyBuggy.cfg` (`RespectCarry = FALSE` → `NoEconomicExitOnPositiveCarry`).
+  - `native/tla/VersionPolicy.tla` — invariants
+    `NoNonEnterActionBlocked`, `EnterHaltedWhenDated`,
+    `FailOpenNeverBlocksEnter`; `VersionPolicyFixed.cfg` (pass),
+    `VersionPolicyExitBlockBuggy.cfg`, `VersionPolicyFailClosedBuggy.cfg`.
+  - `native/lean/PrismFormal/Kernels.lean`: `versionPolicyBlocksAction`,
+    `versionPolicyBlocksEnter`; 19 `version_policy_*` laws in `Laws.lean`
+    (action-exactness iff, per-action never-blocked, each fail-open state).
+  - `scripts/tla-verify.sh` registers all five configs.
+- Tests: `bench/version-policy.test.ts`, `bench/hold-policy.test.ts`,
+  `bench/pool-policy.test.ts`, `bench/rebalance-policy.test.ts`,
+  `bench/lean-parity.test.ts` (version-policy kernels where vectorized),
+  `bench/program.test.ts` (supervised-hold integration).
+
+## Run the check
+
+```bash
+bun run test -- bench/version-policy.test.ts bench/hold-policy.test.ts bench/pool-policy.test.ts bench/rebalance-policy.test.ts bench/program.test.ts && bun run verify:tla && bun run verify:lean
+```
+
+Pass: the suites pass, `PolicyFixed`/`VersionPolicyFixed` report `ok`,
+each buggy config violates exactly its named invariant, and Lean builds.
+
+## If it fails
+
+1. **Read the invariant.** `NoEconomicExitOnPositiveCarry` → the
+   economic-exit condition lost its `carry < 0` conjunct (or the
+   carry input is floored/clamped positive). `SafetyPrecedence` → a gate
+   moved above the safety branch (also see `verify-exit-precedence`).
+   `NoNonEnterActionBlocked` → a version-policy call site blocks on
+   action-blind `blocksEnter`. `FailOpenNeverBlocksEnter` →
+   `evaluateVersionPolicy` treats a failure state as halted.
+2. **Confirm against the code.** Both models enumerate decision tables;
+   check the real inputs (carry sign, maturity, action enum) still feed
+   the table the shape the model assumes — an input-construction bug
+   (e.g. clamped carry) looks like a model failure but is not one.
+3. **Real break = restore the table.** Never weaken an invariant, delete
+   a buggy control, or lower a Lean law. A genuine policy change updates
+   TLA + Lean + tests together with the new promise stated here.
+
+## Prove the check still works
+
+The three buggy controls run on every `verify:tla`. Scratch breaks the
+suites must catch (revert after): drop `carry < 0` from the economic-exit
+condition; block on `blocksEnter` without the action check in
+`live-decision-risk.ts`; return halted on fetch failure in
+`evaluateVersionPolicy`; hold EXIT for supervised approval.
+
+## Scope and limits
+
+- **Modeled (TLA+)**: exhaustive enumeration of the abstract observation
+  (carry, maturity, safety, challenger/incumbent NET, proposal mode ×
+  action × approval). Real carry/maturity arithmetic and proposal
+  validation are TS-tested.
+- **Modeled (Lean)**: only the version-policy action kernel (19 laws);
+  Policy.tla has no Lean twin — its formal claim is the TLA table plus
+  the TS suites.
+- **Not covered**: proposal structural validation
+  (`evaluateAgentProposal` — see `verify-proposals`), signature
+  verification cryptography (tested, not proven here), and the
+  `verify-exit-precedence` risk-gate ordering (complementary).
+
+## Coverage record
+
+| Covered files | Covered symbols |
+| --- | --- |
+| `engine/cycle/evaluate-pool.ts`, `engine/program.ts`, `engine/cycle/proposal-dispatch.ts` | safety/economic/rotate ordering, `shouldHoldForSupervisedApproval` |
+| `engine/version-policy.ts`, `engine/update-check.ts`, `engine/cycle/live-decision-risk.ts`, `engine/cycle/idle-redeploy.ts` | `evaluateVersionPolicy`, `versionPolicyBlocksAction`, ENTER-tail call sites |
+| `native/tla/Policy.tla`, `native/tla/VersionPolicy.tla` + configs, `scripts/tla-verify.sh` | 10 + 3 invariants, fixed pass + 3 buggy controls |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean` | `versionPolicyBlocksAction`/`versionPolicyBlocksEnter`, 19 laws |
+| `bench/version-policy.test.ts`, `bench/hold-policy.test.ts`, `bench/pool-policy.test.ts`, `bench/rebalance-policy.test.ts`, `bench/program.test.ts` | real-code companion tests |
+
+Last confirmed in sync at commit: `66e6640`. Move that marker forward
+only after re-running the check and reading both decision tables at
+their call sites. New actions entering either table must be added to
+the TLA enumerations first.
