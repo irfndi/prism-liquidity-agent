@@ -2,6 +2,12 @@ import { Effect } from "effect";
 import type { Database } from "bun:sqlite";
 import { auditRows, readClosedPositionsSince } from "../pnl-audit.js";
 import type { PnlAudit } from "../pnl-audit.js";
+import {
+  assertFiniteNonNegative,
+  assertFiniteNumber,
+  assertNonEmptyString,
+  assertValidPositionRecord,
+} from "../invariants.js";
 import type { HarnessPositionSnapshot, PositionRecord } from "./position-types.js";
 import { rowToPosition } from "./position-types.js";
 import {
@@ -348,6 +354,7 @@ export function createPositionStore(db: Database): PositionStore {
     // exit-blocked state can be cleared back to NULL.
     savePosition: (pos: PositionRecord) =>
       tryDb(() => {
+        assertValidPositionRecord(pos, { fn: "savePosition" });
         runOne(
           db,
           `INSERT INTO positions (
@@ -819,6 +826,25 @@ export function createPositionStore(db: Database): PositionStore {
     closePosition: (positionId, realizedPnlUsd, realizedPnlSol, currentValueUsd) =>
       Effect.try({
         try: () => {
+          assertNonEmptyString(positionId, "position.id", { fn: "closePosition" });
+          if (realizedPnlUsd !== null) {
+            assertFiniteNumber(realizedPnlUsd, "position.realizedPnlUsd", {
+              fn: "closePosition",
+              positionId,
+            });
+          }
+          if (realizedPnlSol !== undefined && realizedPnlSol !== null) {
+            assertFiniteNumber(realizedPnlSol, "position.realizedPnlSol", {
+              fn: "closePosition",
+              positionId,
+            });
+          }
+          if (currentValueUsd !== undefined && currentValueUsd !== null) {
+            assertFiniteNonNegative(currentValueUsd, "position.currentValueUsd", {
+              fn: "closePosition",
+              positionId,
+            });
+          }
           requireOneChange(
             runOne(
               db,
@@ -877,7 +903,16 @@ export function createPositionStore(db: Database): PositionStore {
 
     updatePositionValue: (positionId, currentValueUsd, highestValueUsd) =>
       tryDb(() => {
+        assertNonEmptyString(positionId, "position.id", { fn: "updatePositionValue" });
+        assertFiniteNonNegative(currentValueUsd, "position.currentValueUsd", {
+          fn: "updatePositionValue",
+          positionId,
+        });
         if (highestValueUsd !== undefined) {
+          assertFiniteNonNegative(highestValueUsd, "position.highestValueUsd", {
+            fn: "updatePositionValue",
+            positionId,
+          });
           runOne(
             db,
             "UPDATE positions SET current_value_usd = ?, highest_value_usd = ? WHERE position_id = ?",

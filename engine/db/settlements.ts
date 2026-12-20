@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "crypto";
+import { assertValidSettlementInput, InvariantViolationError } from "../invariants.js";
 import type {
   JsonValue,
   SettlementAsset,
@@ -295,6 +296,9 @@ export function createSettlementStore(
     finalizeSettlementGroup: (input) =>
       Effect.try({
         try: () => {
+          assertValidSettlementInput(input.positionId, input.realizedPnlUsd, {
+            fn: "finalizeSettlementGroup",
+          });
           db.transaction(() => {
             const actualization = input.settlementActualization;
             if (actualization) {
@@ -365,9 +369,11 @@ export function createSettlementStore(
           })();
         },
         catch: (error) =>
-          new Error(
-            `finalizeSettlementGroup failed: ${error instanceof Error ? error.message : String(error)}`,
-          ),
+          error instanceof InvariantViolationError
+            ? error
+            : new Error(
+                `finalizeSettlementGroup failed: ${error instanceof Error ? error.message : String(error)}`,
+              ),
       }),
 
     saveSettlementJob: (job) =>
