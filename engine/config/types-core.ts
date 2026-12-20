@@ -1,0 +1,481 @@
+import type { RebalanceDirection } from "../rebalance-policy.js";
+import type { AutonomousTokenMode } from "../types.js";
+import type { CapitalTier } from "./parse.js";
+
+/** Core runtime, RPC, risk, paper, and universe-scan configuration fields. */
+export interface AppConfigCore {
+  readonly walletPrivateKey: string;
+  readonly heliusApiKey: string;
+  /** Skip the keyed Helius DAS `getAsset` metadata fallback (burned under an exhausted free-tier key). Defaults to false. */
+  readonly heliusDasDisabled?: boolean;
+  readonly solanaRpcUrl: string;
+  readonly solanaRpcFallbackUrl: string;
+  /** Dedicated private tx-submission RPC URL (env-only secret). Empty/unset
+   *  routes sendRawTransaction through the read RPC pool; when set, live
+   *  EXIT/ENTER/REBALANCE and settlement swaps submit here while reads stay
+   *  on `solanaRpcUrl`/`solanaRpcFallbackUrl`. */
+  readonly solanaSendTxRpcUrl?: string;
+  /** Priority fee price in micro-lamports per compute unit for live
+   *  transactions. 0 (default) adds no priority-fee instruction. Hard-capped
+   *  by `maxPriorityFeeLamports`. */
+  readonly priorityFeeMicroLamports?: number;
+  /** Override priority fee price for exits/settlement when non-zero; falls
+   *  back to `priorityFeeMicroLamports` otherwise. */
+  readonly exitPriorityFeeMicroLamports?: number;
+  /** Hard safety cap on total priority fee per transaction in lamports
+   *  (default 100000 = 0.0001 SOL). */
+  readonly maxPriorityFeeLamports?: number;
+  /** Append Jito's read-only non-signer dontfront marker to exit/settlement
+   *  transactions. Default false. */
+  readonly jitoDontFrontEnabled?: boolean;
+  /** Opt-in RWA/tokenized-equities market-hours guard (default false). */
+  readonly rwaMarketHoursGuardEnabled?: boolean;
+  /** Mints treated as tokenized equities by the RWA guard. */
+  readonly rwaMints?: ReadonlySet<string>;
+  /** Minutes before 16:00 ET treated as closed (default 15). */
+  readonly rwaPreCloseBufferMinutes?: number;
+  /** Minimum interval between Solana RPC requests (ms). Defaults to 250. */
+  readonly rpcMinIntervalMs?: number;
+  /** DLMM client cache TTL per pool (ms). Defaults to 300000 (5 min). */
+  readonly dlmmCacheTtlMs?: number;
+  readonly paperTrading: boolean;
+  /** Count HTTP/RPC wire bytes in cycle logs. Default true; `0` disables. */
+  readonly wireMeterEnabled?: boolean;
+  /**
+   * Opt-in SIGHUP hot reload (default false). When enabled, a SIGHUP queues a
+   * reload for the next scan-cycle boundary; only hot-reloadable fields swap,
+   * and any restart-only change rejects the whole reload (last-known-good).
+   */
+  readonly configHotReloadEnabled?: boolean;
+  /**
+   * Capital-tier sizing preset (default "manual" = existing behavior). Opt-in
+   * `micro`/`standard`/`large` (or `auto`, derived from the paper portfolio)
+   * fills conservative sizing defaults for keys the operator did not set.
+   */
+  readonly capitalTier?: CapitalTier;
+  readonly autonomousTokenMode: AutonomousTokenMode;
+  readonly candidateMinHealthyScans: number;
+  readonly candidateMinObservationMs: number;
+  readonly candidateScanLimit: number;
+  readonly candidateMinPoolAgeMs: number;
+  readonly maxMarketDataAgeMs: number;
+  readonly maxSwapSlippageBps: number;
+  readonly maxSwapPriceImpactBps: number;
+  /** Settlement sale-impact guard cap (% of the token leg's spot value a
+   *  quoted sale may short before chunking). Default 5 (0..100); 100
+   *  effectively disables the guard. */
+  readonly settlementMaxImpactPct: number;
+  readonly settlementDustUsd: number;
+  readonly settlementMaxPendingMs: number;
+  readonly maxDailyDrawdownPct: number;
+  /**
+   * SOL-denominated daily-drawdown telemetry: seed/persist the SOL day
+   * baseline and compute SOL drawdown (observability only, never blocks).
+   * Default true in loadConfig; absent in standalone fixtures = off.
+   */
+  readonly solDailyDrawdownTelemetryEnabled?: boolean;
+  /**
+   * SOL daily-drawdown gate enforcement (default false). When on, a known
+   * SOL drawdown at/above `maxSolDailyDrawdownPct` arms the same
+   * `daily_drawdown` pause as the USD gate (additive union).
+   */
+  readonly solDailyDrawdownEnabled?: boolean;
+  /** SOL daily-drawdown threshold percent (0 = gate off). */
+  readonly maxSolDailyDrawdownPct?: number;
+  readonly maxConsecutiveExecutionFailures: number;
+  readonly agentInstanceId: string;
+  readonly scanIntervalMs: number;
+  /** Per-cycle wall-clock budget (ms) for NEW-pool evaluations; held pools
+   * always scan. 0/unset = disabled (unbounded candidate tail, pre-AX-X
+   * behaviour). Optional so standalone fixtures that omit it keep compiling. */
+  readonly scanCycleBudgetMs?: number;
+  readonly minPoolTvlUsd: number;
+  readonly minFeeIlRatio: number;
+  readonly tvlDropExitPct: number;
+  readonly volumeAuthThreshold: number;
+  readonly minRebalanceIntervalMs: number;
+  /** Hard floor (ms) under the OOR-grace interval bypass: grace expiry may
+   *  override `minRebalanceIntervalMs` but never this floor, so a trending
+   *  pool cannot rebalance every few minutes. Default 1h; 0 disables. */
+  readonly rebalanceGraceFloorMs?: number;
+  readonly minRebalanceNetBenefitUsd: number;
+  /**
+   * Optional percentage-scaled rebalance benefit threshold (fraction, default
+   * 0 = off): when > 0 the effective threshold is
+   * `min(minRebalanceNetBenefitUsd, max(0.5, ticketUsd × pct))`, so small
+   * tickets do not need a $10 net benefit to justify a rebalance.
+   */
+  readonly minRebalanceNetBenefitPct?: number | undefined;
+  /** Crystallization debit factor (0..2, default 1): the Phase-2 rebalance
+   *  simulation net benefit is debited by this factor × the IL-vs-HODL gap a
+   *  range move would lock in. 0 restores the legacy fee-vs-gas-only gate. */
+  readonly rebalanceCrystallizationFactor?: number;
+  /** Directional rebalance policy for the generic Phase-2 path: "both"
+   *  (default, symmetric recentering), "up" (never chase a falling price
+   *  down), or "down". Runner/launch lanes keep their own repositioning. */
+  readonly rebalanceDirection?: RebalanceDirection;
+  /** Reshape-Liquidity trigger in bins (0 = off, default): when the active
+   *  bin has drifted this far from the reshape anchor while in range, the
+   *  position is reshaped inside its existing bounds (shape preserved). */
+  readonly redistributionTriggerBins?: number;
+  /** Minimum interval between reshapes (ms). Default 1h. */
+  readonly redistributionMinIntervalMs?: number;
+  /** Edge flip buffer in bins (0 = off, default): within this many bins of a
+   *  range edge a reshape flips the distribution to bidask (swing shape). */
+  readonly redistributionFlipBufferBins?: number;
+  readonly confidenceThreshold: number;
+  readonly paperPortfolioUsd: number;
+  /** Paper-only exit settlement shortfall base bps for non-major legs (default 50; 0 = idealized). */
+  readonly paperExitShortfallBps?: number | undefined;
+  /** Paper-only refundable position/bin-array/ATA rent lock in lamports (default 45_000_000; 0 = off). */
+  readonly paperRentLockLamports?: number | undefined;
+  /** Paper-only per-transaction priority fee in USD (default 0.001). */
+  readonly paperPriorityFeeUsd?: number | undefined;
+  /** Paper-only: use the cycle's live SOL price for rent-lock/close valuation (default true). */
+  readonly paperUseLiveSolPrice?: boolean | undefined;
+  readonly minBinUtilization: number;
+  readonly maxRebalanceRangeBins: number;
+  readonly watchlistPools: ReadonlyArray<string>;
+  // New features
+  readonly stopLossPct: number;
+  readonly trailingStopPct: number;
+  /** Consecutive cycles the trailing-stop drawdown must persist before EXIT (anti-phantom). */
+  readonly trailingStopConfirmCycles: number;
+  readonly oorGracePeriodCycles: number;
+  readonly feeClaimIntervalMs: number;
+  readonly enablePoolDiscovery: boolean;
+  readonly discoveryMinTvlUsd: number;
+  readonly discoveryMinFeeRatio: number;
+
+  // ─── Market-scan mode (universe-driven trading) ─────────────────────────
+  // When enabled, the watchlist is OPTIONAL: the engine continuously scans
+  // the top pages of the Meteora universe (by TVL), re-runs the market gate
+  // (TVL / fee APR / volume / token-safety / bin-step) on a refresh cadence,
+  // and trades the top-ranked pools through the normal per-pool gates —
+  // safety screening, metrics, pre-filter, ENTER/HOLD/EXIT, risk. Pools that
+  // stop qualifying fall out of the active set; open positions are always
+  // kept in the scan set so exits never stall. Optional (like the Wave-17
+  // fields) so standalone fixtures that omit them keep compiling; loadConfig
+  // always sets all of them.
+  readonly marketScanEnabled?: boolean;
+  /** How often the universe gate re-runs and the ranked set is rebuilt.
+   *  Default 30 min; minimum 60 s. */
+  readonly marketScanRefreshIntervalMs?: number;
+  /** Top-N pages of the TVL-ranked universe fetched per refresh.
+   *  Default 3 (covers every pool above ~$50-100K TVL). */
+  readonly marketScanUniversePages?: number;
+  /** Rows per universe page (BR1 wire reduction). 0/unset = derived from the
+   *  active-set size: clamp(activeCount × 3, 150, 1000). A positive value is
+   *  an integer override in [1, 1000]. With 3 pages on both sort axes, the
+   *  default topK 30 fetches 3 × 2 × 150 = 900 records/refresh; the old
+   *  fixed 1000 fetched 6,000 (≈456 MB/day decompressed). */
+  readonly marketScanUniversePageSize?: number;
+  /** Universe sort for the market scan: `tvl` (TVL desc, default, large pools
+   *  first) or `fee` (24h fee/TVL ratio desc — surfaces the hot yield pools
+   *  in the first pages, aligning the fetch with the market gate's fee-APR
+   *  ranking and reducing the pages needed to reach the runnable set). */
+  readonly marketScanUniverseSort?: "tvl" | "fee";
+  /** Creation-axis universe fetch (AX-X): also fetch the newest-first page
+   *  (`pool_created_at:desc`) each refresh so <1h-old pools enter the fetched
+   *  universe. Default true; false restores tvl/fee axes only. */
+  readonly marketScanUniverseCreatedAxis?: boolean;
+  /** Minimum TVL for a pool to pass the market gate. Default $50K. */
+  readonly marketScanMinTvlUsd?: number;
+  /** Maximum TVL for market-gate admission; 0 (default) disables. Deep pools
+   *  dilute fee share at small sizes — see MarketGateConfig.maxTvlUsd. */
+  readonly marketScanMaxTvlUsd?: number;
+  /** Volume-turnover admission band (volume24h / tvl): below min = dead pool,
+   *  above max = wash. Defaults 0.02 / 50 (were hardcoded in program.ts). */
+  readonly marketScanMinTurnover?: number;
+  readonly marketScanMaxTurnover?: number;
+  /** Minimum annualized fee/TVL percent for the market gate (fees24h × 365 /
+   *  tvl × 100). Default 100 (only real-yield pools enter the active set). */
+  readonly marketScanMinFeeApr?: number;
+  /**
+   * Extra market-gate fee-APR floor for major pairs (SOL/stable ↔ SOL/stable).
+   * Default 200. 0 disables. Flat majors historically dominated churn PnL.
+   */
+  readonly marketScanMajorMinFeeApr?: number;
+  readonly marketScanRunnerEnabled?: boolean;
+  /**
+   * Opt-in hot-runner preset: the market gate additionally requires a live
+   * 30m fee/TVL window, a coarse bin step, plausible fee-to-volume and real
+   * turnover. Off by default — enabling it changes which pools are selected.
+   */
+  readonly runnerPresetEnabled?: boolean;
+  readonly marketScanRunnerMinFeeApr?: number;
+  /** Minimum net active-bin drift (bins) for runner admission. A runner whose
+   *  drift sits below this floor is a sustained decliner, not a dip — reject
+   *  BEFORE the drift-gate exemption can buy it. Default -8 (matches the
+   *  normal-lane drift floor). */
+  readonly marketScanRunnerMinDriftBins?: number;
+  readonly marketScanRotationEnabled?: boolean;
+  readonly marketScanRotationAprMult?: number;
+  /** Normal-lane challenger rotation: when the portfolio is full, rotate the
+   *  worst measured normal position into a materially better normal candidate. */
+  readonly normalLaneRotationEnabled?: boolean;
+  readonly normalLaneRotationAprMult?: number;
+  readonly marketScanRunnerConfirmCycles?: number;
+  readonly marketScanRotationArmMs?: number;
+  /** Regime-gate master switch: herding ENTER damper. Default false. */
+  readonly regimeHerdingGateEnabled?: boolean;
+  /** Herding block threshold on cross-pool edge density (default 0.8). */
+  readonly regimeHerdingEdgeThreshold?: number;
+  /** Herding block threshold on mean pairwise correlation (default 0.6). */
+  readonly regimeHerdingCorrThreshold?: number;
+  /** Euphoria damper for the runner lane (self-relative APR outlier). Default false. */
+  readonly runnerAprOutlierEnabled?: boolean;
+  /** Self-rank at/above which a runner APR is a spike outlier (default 0.98). */
+  readonly runnerAprOutlierPercentile?: number;
+  /** Arms the volume-burst trigger inside the hot-window lane. Default false. */
+  readonly flashVolumeTriggerEnabled?: boolean;
+  /** Volume burst multiple vs trailing median required (default 2.5). */
+  readonly flashMinSpikeRatio?: number;
+  /** Trailing per-cycle readings forming the spike baseline (default 8). */
+  readonly flashBaselineWindow?: number;
+  /** Minimum current 24h volume (USD) for a burst entry (default 10000). */
+  readonly flashMinVolumeUsd?: number;
+  /** Churn circuit breaker: max ENTERs per pool per UTC day. Default 4.
+   *  0 disables the cap. Exits are never restricted. */
+  readonly churnMaxEntriesPerPoolPerDay?: number;
+  /** Hold-bias master switch: suppress the fee-trend economic EXITs
+   *  (fee/IL < 0.5, volume-authenticity, yield-regression) while a position
+   *  stays in-range, so liquidity keeps collecting fees instead of churning
+   *  round-trips at spread cost. Capital-protection exits (W15, IL
+   *  dominance, dust, TVL drop, trailing stop, lifecycles) are NEVER
+   *  suppressed. Default false. */
+  readonly holdBiasEnabled?: boolean;
+  /** Laddering: split an ENTER into tight+wide positions for fee vs buffer. OFF by default. */
+  readonly ladderEnabled?: boolean;
+  /** Tight leg multiplier on the resolved half-width (e.g. 0.6). */
+  readonly ladderTightMult?: number;
+  /** Wide leg multiplier on the resolved half-width (e.g. 1.6). */
+  readonly ladderWideMult?: number;
+  /** Market-gate absolute 24h fee floor (USD). Focuses the scan universe on
+   *  pools with real fee dollars — percentage APR alone admits micro-pools
+   *  with spectacular ratios but trivial income. Default 0 = disabled. */
+  readonly marketScanMinFees24hUsd?: number;
+  /** Market-gate absolute 24h volume floor (USD). Real sustained volume is
+   *  the honeypot counter-signal. Default 0 = disabled. */
+  readonly marketScanMinVolume24hUsd?: number;
+  readonly yieldRegressionExitPct?: number;
+  readonly feeCaptureConversionCostPct?: number;
+  readonly feeCaptureHarvestCostUsd?: number;
+  /** Per-swap cost (slippage + fees) the runner churn model charges each OOR
+   *  exit's round trip, as a fraction (0.005 = 0.5%). Default 0.005. */
+  readonly runnerSwapCostPct?: number;
+  /** Minimum net daily yield (% of the position) a runner must clear AFTER
+   *  churn/IL/swap costs to enter or keep running; below this the runner
+   *  bleeds and is skipped / exited. Default 1 (%/day). */
+  readonly runnerNetFloorPct?: number;
+  readonly harvestMinNetUsd?: number;
+  readonly harvestMaxCostPct?: number;
+  readonly harvestTxCostUsdEst?: number;
+  readonly allowTransferFeeTokens?: boolean;
+  readonly tokenFailureBlockMs?: number;
+  /** Rug exit = a closed position whose realized PnL ≤ -(depositedUsd × this).
+   *  Default 0.5: a 50%+ realized loss marks a rug/drain and arms the rug-token
+   *  block for the position's non-stable legs. Clamped [0.05, 1]. */
+  readonly rugExitLossPct?: number;
+  /** How long (ms) a rug exit blocks re-entry into the rugged token. Default
+   *  7 days; clamped [1h, 30 days]. Distinct from tokenFailureBlockMs so a
+   *  drained token stays blocked far longer than a transient exit failure. */
+  readonly rugTokenBlockMs?: number;
+  readonly minYieldExitAgeMs?: number;
+  /**
+   * Hard backstop: EXIT once a position has been open this long, regardless
+   * of measured-fee status. 0 disables. Every measured/unmeasured economic
+   * exit (fee/IL, yield-regression) skips when fee data is unmeasured
+   * (heuristic/gecko sources) — this is the only gate that still fires then,
+   * closing the gap that let three positions on one pool ride 12-13 days of
+   * slow bleed with no measured signal ever triggering. Cross-wallet field
+   * research (7 independent high-winrate Meteora LP wallets) unanimously
+   * flags <1 day holding as its own strongest band and 7-30d/30d+ as its
+   * weakest — default is deliberately looser than that sweet spot (this is a
+   * backstop against multi-day drift, not the primary hold-time discipline)
+   * so it never cuts a legitimate multi-day winner short. Launch-mode
+   * positions are exempt (own timebox lifecycle already bounds their age).
+   */
+  readonly maxPositionAgeMs?: number;
+  /**
+   * Fee-starvation exit age: EXIT when a position is older than this AND has
+   * earned less than feeStarvationMinFeesUsd in combined swap fees + rewards.
+   * Default 72h: ledger-verified (zero closes exceed 53h, so no backtest churn;
+   * only survivors and future stuck capital). Clamped [1h, 30 days]; 0 disables.
+   */
+  readonly feeStarvationAgeMs?: number;
+  /** Fee floor below which an old position counts as starved. Default $1. */
+  readonly feeStarvationMinFeesUsd?: number;
+  /**
+   * Left-tail hard stop: EXIT when mark PnL ≤ -(deposited × this). Default 0.35.
+   * 0 disables. Age-free capital protection (independent of trailing stop).
+   */
+  readonly maxPositionLossPct?: number;
+  /**
+   * Stale-read guard (2026-12-14): ms of consecutive failed live
+   * position-value reads before the mark counts as stale — mark-projection
+   * EXITs (TA-exhaustion, trailing stop, loss-cap) are suppressed, adds on
+   * the pool are blocked, and HOLDs carry `[stale-read]`. Default 5 min;
+   * 0 disables. Live mode only (paper marks are local). In-memory per
+   * process: a restart re-anchors on its first observed failure.
+   */
+  readonly positionStaleReadMs?: number;
+  /**
+   * Stale-read hard limit: ms of consecutive failed live reads before a
+   * confidence-1 EXIT is forced (the exit path re-reads fresh chain state).
+   * Default 30 min; 0 disables forced exits (stale marking still applies).
+   * Never precedes `positionStaleReadMs`.
+   */
+  readonly positionStaleExitMs?: number;
+  readonly marketScanMaxNegativeDriftBins?: number;
+  readonly entryMomentumConfBoost?: number;
+  readonly entryMomentumReferenceBins?: number;
+  readonly entryMomentumScoreWeight?: number;
+  readonly takeProfitEnabled?: boolean;
+  readonly takeProfitPct?: number;
+  /** TA-exhaustion EXIT master switch (#237). Default true — preserves the
+   *  pre-#237 always-on behavior; false disables the gate entirely. */
+  readonly taExhaustionEnabled?: boolean;
+  /** RSI(2) strict-overbought trip line (#237). Default 90, bounded [50, 100]. */
+  readonly taExhaustionRsiThreshold?: number;
+  /** Minimum position age before the TA-exhaustion EXIT may fire (#237).
+   *  0 disables the floor (default). */
+  readonly taExhaustionMinHoldMs?: number;
+  /** Required projected net P&L buffer above modeled close costs for the
+   *  TA-exhaustion EXIT, USD. Default 0 (non-negative profit-only gate);
+   *  a positive value requires a profit cushion after all modeled costs. */
+  readonly taExhaustionMinNetUsd?: number;
+  /** Floor the TA exit at the position's dynamic economic maturity
+   *  (break-even hold from realized fees, hold-policy) in addition to
+   *  `taExhaustionMinHoldMs`. Default true: without it the gate fired at
+   *  median 0.9h holds — before fees could cover the round trip — making
+   *  it a price-noise exit that paid certain costs. False restores the
+   *  static-only floor. */
+  readonly taExhaustionMaturityFloor?: boolean;
+  /** Bear-market TA lane master switch (engine/ta-signals.ts): extended-top /
+   *  broken-support ENTER damper + profitable-only TA profit-lock EXIT.
+   *  Default true, fail-open on cold/junk history. */
+  readonly taGateEnabled?: boolean;
+  /** Low-volume limit-proxy dip entries at support (below-market,
+   *  single-sided X; NOT a W14 limit order). Default true. */
+  readonly taLimitProxyEnabled?: boolean;
+  /** Turnover (volume24h/tvl) below which the limit proxy applies. Default 0.1. */
+  readonly taLimitProxyMaxTurnover?: number;
+  /** Limit-proxy dip below market (fraction). Default 0.03, bounded [0.005, 0.25]. */
+  readonly taLimitDipPct?: number;
+  /** ATH proximity at/above which ENTRY_STRATEGY_TYPE=auto flips to bidask.
+   *  Default 0.95, bounded [0.8, 1]. */
+  readonly taAthBidaskThreshold?: number;
+  readonly backtestTolerateEmptyBins?: boolean;
+  /** How many top-ranked market pools are actively scanned each cycle. */
+  readonly marketScanTopK?: number;
+  /** Hard cap on market-scan pools in the active scan set. */
+  readonly marketScanMaxPools?: number;
+  /** Max pools per unordered token pair kept in the market ranking (AX-S
+   *  pair dedup: one pair's bin-step variants must not fill TOP_K). 0 =
+   *  unlimited/disabled. Default 2. */
+  readonly marketScanMaxPoolsPerPair?: number;
+  /** Exclude stable-stable pairs (both legs allowlisted stables, no SOL) from
+   *  market-scan admission. Opt-in, default false. */
+  readonly marketScanExcludeStablePairs?: boolean;
+  /** Minimum holders for a non-stable, non-SOL leg to pass the market gate
+   *  (rug/IL-safety pre-filter; the per-pool token-risk overlay still runs). */
+  readonly marketScanMinHolders?: number;
+  /** Established-coin floor: minimum KNOWN market cap (USD) for a
+   *  non-stable, non-SOL leg to pass the market gate. 0/absent disables. */
+  readonly marketScanMinTokenMarketCapUsd?: number;
+  /** Hot-lane hard gate: reject a market candidate when a non-stable, non-SOL
+   *  leg still has a live mint authority (not renounced) — dev can mint+dump.
+   *  Advisory in the standalone token-risk overlay; here it is a hard reject
+   *  for the market/runner lane. Default true. */
+  readonly marketScanRequireRenouncedMint?: boolean;
+  /** Verified-scale exemption for the renounce gate: a live-mint-authority leg
+   *  is exempt when Data-API-verified AND pool TVL clears this (tokenized
+   *  equities and bridged majors retain mint authority by design). 0 disables
+   *  (strict binary). Default 100000. */
+  readonly marketScanVerifiedExemptMinTvlUsd?: number;
+  /** AX-R size-capped runner exemption for the renounce gate: when on, a
+   *  market-scan RUNNER pool (datapi-measured fee APR at/above the runner
+   *  floor, persistence-confirmed) whose live-mint-authority leg has freeze
+   *  authority disabled and a real holder base is exempted from the renounce
+   *  reject — brand-new memecoin pools carry a live mint authority until the
+   *  dev renounces, which is exactly the hottest runner cohort. The exempt
+   *  entry is size-capped (next field); blacklist/freeze/token-risk gates
+   *  still apply downstream unchanged. Default false (fail-closed). */
+  readonly marketScanAllowMintAuthorityRunner?: boolean;
+  /** AX-R cap (USD) on a mint-authority-exempt runner entry: the launch
+   *  entry size is clamped to this when the pool entered via the runner
+   *  exemption. 0 disables the exemption entirely. Default 25. */
+  readonly marketScanMintAuthorityRunnerMaxSizeUsd?: number;
+  /** Hot-lane hard gate: reject a market candidate younger than this many
+   *  hours (rug-factory filter — brand-new pools are the ruin tail; the runner
+   *  lane should trade proven-age pools only). 0 disables. Default 24. */
+  readonly marketScanMinPoolAgeHours?: number;
+  /** Skip pools with bin step below this (ultra-fine bins churn). Default 2. */
+  readonly marketScanMinBinStep?: number;
+  /** Skip pools with bin step above this. Default 200. */
+  readonly marketScanMaxBinStep?: number;
+
+  // ─── Launch-scan mode (hot-DLMM-pool launch radar) ─────────────────────
+  // When enabled, the engine refreshes a discovery snapshot of the hottest
+  // YOUNG DLMM pools (fee-yield-ranked) and runs them through the pure
+  // launch gate. Radar/screening only in v1 — no execution wiring.
+  readonly launchScanEnabled?: boolean;
+  /** How often the launch radar re-discovers and re-gates. Default 2 min;
+   *  minimum 10 s. */
+  readonly launchScanRefreshIntervalMs?: number;
+  /** Top-N launch pools logged per refresh. Default 30 (1..200). */
+  readonly launchScanTopK?: number;
+  /** Candidate universe fetched per refresh BEFORE gating. Effective fetch
+   *  width is max(this value, LAUNCH_SCAN_TOP_K), so candidates beyond the
+   *  default 100 can fill requested top-K slots when fewer than top-K pass.
+   *  Default 100 (1..1000) — BR2: 500 cost ~0.79 MB raw per 120 s radar
+   *  fetch (≈569 MB/day) for candidates that often do not pass the gate. */
+  readonly launchScanUniverseSize?: number;
+  /** Minimum TVL for a launch pool. Default $5K. */
+  readonly launchScanMinTvlUsd?: number;
+  /** Maximum TVL — above this the pool is established, not a launch. Default $1M. */
+  readonly launchScanMaxTvlUsd?: number;
+  /** Wash guard: reject launch pools with volume1h/tvl above this. Default 50 (was hardcoded). */
+  readonly launchScanMaxTurnover?: number;
+  /** Maximum pool age in hours (from pool creation). Default 24 (1..72). */
+  readonly launchScanMaxAgeHours?: number;
+  /** Minimum 1h volume (USD) for a launch pool. Default $5K. */
+  readonly launchScanMinVolume1hUsd?: number;
+  /** Minimum base fee percent (pool_config.base_fee_pct). Default 1%. */
+  readonly launchScanMinBaseFeePct?: number;
+  /** Skip pools with bin step below this. Default 50. */
+  readonly launchScanMinBinStep?: number;
+  /** Skip pools with bin step above this. Default 200. */
+  readonly launchScanMaxBinStep?: number;
+
+  // ─── Raydium read-only observability radar (NO execution) ───────────────
+  // When enabled, the engine periodically fetches top Raydium pools (Raydium
+  // API v3 + DexScreener age enrichment) and persists them in the isolated
+  // `raydium_pool_snapshots` table. Never adds pools to the scan set or any
+  // Meteora DLMM decision/risk/execution path. Default false.
+  readonly raydiumRadarEnabled?: boolean;
+  /** Raydium radar refresh interval (ms). Default 300000; min 10000. */
+  readonly raydiumRadarRefreshIntervalMs?: number;
+  /** How many top Raydium pools to snapshot per refresh. Default 20 (1..100). */
+  readonly raydiumRadarTopK?: number;
+
+  // ─── Raydium paper-only CLMM lane (simulation; NO live execution) ───────
+  // Opt-in paper-first prototype. Runs ONLY when PAPER_TRADING=true and
+  // RAYDIUM_PAPER_ENABLED=true; positions live in the isolated
+  // `raydium_paper_positions` table. Never touches wallet, live execution,
+  // Meteora positions, or Meteora paper cash.
+  readonly raydiumPaperEnabled?: boolean;
+  readonly raydiumPaperPortfolioUsd?: number;
+  readonly raydiumPaperEntrySizeUsd?: number;
+  readonly raydiumPaperMaxOpenPositions?: number;
+  readonly raydiumPaperTopK?: number;
+  readonly raydiumPaperRefreshIntervalMs?: number;
+  readonly raydiumPaperMinTvlUsd?: number;
+  readonly raydiumPaperMinFeeAprPct?: number;
+  readonly raydiumPaperMinPoolAgeHours?: number;
+  readonly raydiumPaperRangeHalfWidthPct?: number;
+  readonly raydiumPaperTakeProfitPct?: number;
+  readonly raydiumPaperStopLossPct?: number;
+  readonly raydiumPaperMaxHoldHours?: number;
+}

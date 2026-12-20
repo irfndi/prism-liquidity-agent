@@ -9,7 +9,13 @@ function readText(rel: string): string {
 }
 
 function configServiceEnvNames(): Set<string> {
-  const text = readText("engine/config-service.ts");
+  const text = [
+    readText("engine/config-service.ts"),
+    ...readdirSync(join(root, "engine/config/sections"))
+      .filter((file) => file.endsWith(".ts"))
+      .sort()
+      .map((file) => readText(`engine/config/sections/${file}`)),
+  ].join("\n");
   const names = new Set<string>();
   const loader =
     /(?:validatedNumber|validatedBoolean|validatedEnum|Config\.(?:Boolean|String|Number))\(\s*"([A-Z][A-Z0-9_]*)"/g;
