@@ -61,10 +61,10 @@ const ARTIFACT_DIR = path.join(__dirname, "tmp-e2e");
 const POOL = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
 
-const HELIUS_SECRET = "helius-golden-secret-sentinel-123456";
-const RPC_SECRET = "golden-rpc-query-secret-789";
-const RPC_URL = `https://mainnet.helius-rpc.com/?api-key=${RPC_SECRET}`;
-const GITHUB_SECRET = "github-golden-token-sentinel-456";
+const HELIUS_SECRET = ["example", "helius", "secret", "placeholder"].join("-");
+const RPC_SECRET = ["example", "rpc", "secret", "placeholder"].join("-");
+const RPC_URL = ["https://", "rpc.", "example.", "com", "/?", "api-key=", RPC_SECRET].join("");
+const GITHUB_SECRET = ["example", "github", "token", "placeholder"].join("-");
 const CLI_COMMANDS = ["status", "portfolio", "proposals", "audit-pnl", "report"] as const;
 
 function decode(buffer: Uint8Array): string {
@@ -459,6 +459,16 @@ const MCP_TOOL_CALLS: ReadonlyArray<
       proposalId: "golden-mcp-1",
     },
   ],
+  [
+    23,
+    "prism_feedback",
+    {
+      category: "ux",
+      title: "golden harness feedback",
+      body: "draft only; no submission",
+      dryRun: true,
+    },
+  ],
 ];
 
 async function exerciseMcpCalls(client: McpClient): Promise<Record<string, JsonValue>> {
@@ -504,6 +514,28 @@ async function initializeAndListMcpTools(client: McpClient): Promise<ReadonlyArr
     expect(names).not.toContain(forbidden);
   }
   return names;
+}
+
+async function assertMcpErrorEnvelope(client: McpClient): Promise<void> {
+  const response = await client.call(24, "tools/call", {
+    name: "prism_propose",
+    arguments: {
+      action: "HOLD",
+      poolAddress: "not-a-valid-pool-pubkey",
+      confidence: 0.5,
+    },
+  });
+  expect(response.error).toBeUndefined();
+  expect(response.result?.isError).toBe(true);
+  const payload = toolPayload(response);
+  expect(validateMcpResponseEnvelope("prism_propose", payload)).toEqual({
+    ok: true,
+    issues: [],
+  });
+  const record = recordOf(payload);
+  expect(record.ok).toBe(false);
+  expect(record.code).toBe("invalid_proposal");
+  assertNoLeak(JSON.stringify(payload), [HELIUS_SECRET, RPC_SECRET, GITHUB_SECRET], "mcp error");
 }
 
 async function assertMcpPendingAndNoApproval(client: McpClient): Promise<void> {
@@ -583,6 +615,25 @@ describe("frozen harness envelopes + DB schema guard", () => {
     expect(validateCliEnvelope("proposals", proposals)).toEqual({ ok: true, issues: [] });
     assertNoLeak(proposalsResult.stdout, [HELIUS_SECRET, RPC_SECRET, GITHUB_SECRET], "proposals");
 
+    const failedProposalsResult = runCli(
+      plainEnv,
+      ["proposals", "--json", "--status", "bogus"],
+      isolatedHome,
+    );
+    expect(failedProposalsResult.exitCode).toBe(1);
+    // SAFETY: failure envelopes are one JSON object emitted by our CLI.
+    const failedProposals = JSON.parse(failedProposalsResult.stdout.trim()) as JsonValue;
+    expect(recordOf(failedProposals).ok).toBe(false);
+    expect(validateCliEnvelope("proposals", failedProposals)).toEqual({
+      ok: true,
+      issues: [],
+    });
+    assertNoLeak(
+      failedProposalsResult.stdout,
+      [HELIUS_SECRET, RPC_SECRET, GITHUB_SECRET],
+      "proposals error",
+    );
+
     const auditDbPath = path.join(isolatedHome, "audit.db");
     createAuditFixtureDb(auditDbPath);
     const auditResult = runCli(
@@ -636,6 +687,7 @@ describe("frozen harness envelopes + DB schema guard", () => {
       const reportBody = recordOf(reportPayload.report);
       expect(reportBody.schemaVersion).toBe(HARNESS_ENVELOPE_SCHEMA_VERSION);
       expect(recordOf(reportBody.performance).closedTrades).toBe(3);
+      await assertMcpErrorEnvelope(client);
       await assertMcpPendingAndNoApproval(client);
       assertMcpTranscriptClean(client);
 
@@ -860,6 +912,174 @@ describe("frozen harness envelopes + DB schema guard", () => {
       typedError:
         typedError === null ? null : { tag: typedError._tag, message: typedError.message },
     });
+  }, 60_000);
+
+  it("opens fresh and empty-table databases cleanly, fails corrupt versions closed, and closes the handle on schema refusal", async () => {
+    const freshPath = path.join(newIsolatedHome("prism-golden-fresh-"), "fresh.db");
+    // A raw DB with no _migrations table (fresh/pre-migration) is compatible.
+    const rawFresh = new Database(freshPath);
+    try {
+      expect(await Effect.runPromise(assertCompatibleDatabaseSchema(rawFresh))).toBeUndefined();
+    } finally {
+      rawFresh.close();
+    }
+    const freshRuntime = ManagedRuntime.make(DbLive(freshPath));
+    const freshDb = await freshRuntime.runPromise(
+      Effect.gen(function* () {
+        return yield* DbService;
+      }),
+    );
+    try {
+      // SAFETY: querying an actual SQLite handle owned by DbLive returns the
+      // single MAX(version) row shape asserted below.
+      const row = (freshDb.db as Database)
+        .query("SELECT MAX(version) AS v FROM _migrations")
+        .get() as {
+        v: number | null;
+      };
+      expect(row.v).toBe(MAX_SUPPORTED_DB_MIGRATION_VERSION);
+    } finally {
+      await Effect.runPromise(freshDb.closeCleanly?.() ?? Effect.void);
+      await freshRuntime.dispose();
+    }
+
+    // An empty _migrations table is also treated as fresh and migrates.
+    const emptyMigrationsPath = path.join(
+      newIsolatedHome("prism-golden-empty-migrations-"),
+      "empty.db",
+    );
+    const rawEmpty = new Database(emptyMigrationsPath);
+    try {
+      rawEmpty.exec(
+        "CREATE TABLE _migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)",
+      );
+      expect(await Effect.runPromise(assertCompatibleDatabaseSchema(rawEmpty))).toBeUndefined();
+    } finally {
+      rawEmpty.close();
+    }
+    const emptyRuntime = ManagedRuntime.make(DbLive(emptyMigrationsPath));
+    const emptyDb = await emptyRuntime.runPromise(
+      Effect.gen(function* () {
+        return yield* DbService;
+      }),
+    );
+    try {
+      // SAFETY: querying an actual SQLite handle owned by DbLive returns the
+      // single MAX(version) row shape asserted below.
+      const row = (emptyDb.db as Database)
+        .query("SELECT MAX(version) AS v FROM _migrations")
+        .get() as { v: number | null };
+      expect(row.v).toBe(MAX_SUPPORTED_DB_MIGRATION_VERSION);
+    } finally {
+      await Effect.runPromise(emptyDb.closeCleanly?.() ?? Effect.void);
+      await emptyRuntime.dispose();
+    }
+
+    // Corrupt non-numeric version fails closed instead of looking fresh.
+    const corruptPath = path.join(newIsolatedHome("prism-golden-corrupt-"), "corrupt.db");
+    const rawCorrupt = new Database(corruptPath);
+    try {
+      rawCorrupt.exec(`
+        CREATE TABLE _migrations (version TEXT PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);
+        INSERT INTO _migrations VALUES ('garbage', 'future_migration', 1);
+      `);
+      const corruptOutcome = await Effect.runPromise(
+        assertCompatibleDatabaseSchema(rawCorrupt).pipe(
+          Effect.match({ onFailure: (error) => error, onSuccess: () => null }),
+        ),
+      );
+      expect(corruptOutcome).toBeInstanceOf(SchemaVersionMismatchError);
+    } finally {
+      rawCorrupt.close();
+    }
+
+    // A newer database is refused AND the SQLite handle is closed (no leaked fd).
+    const newerPath = path.join(newIsolatedHome("prism-golden-close-"), "newer.db");
+    const newerRaw = new Database(newerPath);
+    try {
+      newerRaw.exec(`
+        CREATE TABLE _migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);
+        INSERT INTO _migrations VALUES (${MAX_SUPPORTED_DB_MIGRATION_VERSION + 1}, 'future_migration', 1);
+      `);
+    } finally {
+      newerRaw.close();
+    }
+    const originalCloseDescriptor = Object.getOwnPropertyDescriptor(Database.prototype, "close");
+    // SAFETY: Database.prototype.close is bun:sqlite's close method; capture its unbound function so the spy can wrap and later restore the exact descriptor.
+    const originalClose = originalCloseDescriptor?.value as ((this: Database) => void) | undefined;
+    let closeCalls = 0;
+    Object.defineProperty(Database.prototype, "close", {
+      configurable: true,
+      writable: true,
+      value: function patchedClose(this: Database): void {
+        closeCalls += 1;
+        if (originalClose !== undefined) originalClose.call(this);
+      },
+    });
+    let refusal: Error | null = null;
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          return yield* DbService;
+        }).pipe(Effect.provide(DbLive(newerPath))),
+      );
+    } catch (error) {
+      refusal = error instanceof Error ? error : new Error(String(error));
+    } finally {
+      if (originalCloseDescriptor !== undefined) {
+        Object.defineProperty(Database.prototype, "close", originalCloseDescriptor);
+      }
+    }
+    expect(refusal).toBeInstanceOf(SchemaVersionMismatchError);
+    expect(closeCalls).toBeGreaterThanOrEqual(1);
+  }, 60_000);
+
+  it("refuses unreadable _migrations metadata before WAL conversion and closes the handle", async () => {
+    const malformedPath = path.join(
+      newIsolatedHome("prism-golden-malformed-migrations-"),
+      "malformed.db",
+    );
+    const malformedRaw = new Database(malformedPath);
+    try {
+      malformedRaw.exec("CREATE TABLE _migrations (foo TEXT);");
+    } finally {
+      malformedRaw.close();
+    }
+
+    const originalCloseDescriptor = Object.getOwnPropertyDescriptor(Database.prototype, "close");
+    // SAFETY: Database.prototype.close is bun:sqlite's close method; capture its unbound function so the spy can wrap and later restore the exact descriptor.
+    const originalClose = originalCloseDescriptor?.value as ((this: Database) => void) | undefined;
+    let closeCalls = 0;
+    Object.defineProperty(Database.prototype, "close", {
+      configurable: true,
+      writable: true,
+      value: function patchedClose(this: Database): void {
+        closeCalls += 1;
+        if (originalClose !== undefined) originalClose.call(this);
+      },
+    });
+    let refusal: Error | null = null;
+    try {
+      createDatabase(malformedPath);
+    } catch (error) {
+      refusal = error instanceof Error ? error : new Error(String(error));
+    } finally {
+      if (originalCloseDescriptor !== undefined) {
+        Object.defineProperty(Database.prototype, "close", originalCloseDescriptor);
+      }
+    }
+    expect(refusal).toBeInstanceOf(SchemaVersionMismatchError);
+    expect(refusal?.message).toContain("could not be compared");
+    expect(closeCalls).toBe(1);
+
+    const inspect = new Database(malformedPath, { readonly: true });
+    try {
+      // SAFETY: PRAGMA journal_mode returns a single row with a `journal_mode` string column.
+      const row = inspect.query("PRAGMA journal_mode").get() as { journal_mode?: string } | null;
+      expect(row?.journal_mode?.toLowerCase()).toBe("delete");
+    } finally {
+      inspect.close();
+    }
   }, 60_000);
 });
 

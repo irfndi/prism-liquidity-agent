@@ -54,8 +54,22 @@ export const DbLive = (dbPath?: string) =>
       // DbLive's historical error channel is `never` (open failures are
       // defects); the schema guard's typed error is converted to a defect so
       // the layer contract stays unchanged while older binaries still refuse
-      // newer schemas.
-      yield* assertCompatibleDatabaseSchema(db).pipe(Effect.orDie);
+      // newer schemas. The SQLite handle opened above must be closed before
+      // refusing the DB so the failed open never leaks a file descriptor.
+      const schemaMismatch = yield* assertCompatibleDatabaseSchema(db).pipe(
+        Effect.match({
+          onFailure: (error) => error,
+          onSuccess: () => null,
+        }),
+      );
+      if (schemaMismatch !== null) {
+        try {
+          db.close();
+        } catch {
+          // Best-effort close before refusing to use the newer schema.
+        }
+        return yield* Effect.die(schemaMismatch);
+      }
       let dbClosed = false;
       const contractError = (input: ContractErrorInput): Error =>
         new PersistenceContractError(input);

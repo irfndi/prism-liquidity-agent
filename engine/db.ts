@@ -4,6 +4,7 @@ import path from "path";
 import fs from "fs";
 import { createLogger } from "./logger.js";
 import { getEmbeddedVec0Path } from "./sqlite-vec-embedded.js";
+import { databaseSchemaMismatchError } from "./db/context.js";
 
 const logger = createLogger("db");
 let sqliteVecEverFailed = false;
@@ -257,6 +258,18 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true, mode: 0o700 });
   ensurePrivateDbFile(dbPath);
   const db = new Database(dbPath);
+  // Forward-safety guard BEFORE any PRAGMA/migration/vec write: an older
+  // binary must refuse a database migrated by a newer binary without touching
+  // it, and must close the handle it just opened.
+  const schemaMismatch = databaseSchemaMismatchError(db);
+  if (schemaMismatch !== null) {
+    try {
+      db.close();
+    } catch {
+      // Best-effort close before refusing the newer schema.
+    }
+    throw schemaMismatch;
+  }
   db.exec("PRAGMA journal_mode = WAL;");
   // R20 (VPS RSS): lean SQLite settings for small hosts. A 16 MB page cache,
   // 256 MB mmap window and MEMORY temp store measured ~40-60 MB of RSS on a

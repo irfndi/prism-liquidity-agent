@@ -172,7 +172,11 @@ export function formatReportText(
   options: { readonly charts?: boolean } = {},
 ): string {
   const lines: string[] = [];
-  lines.push(`Profitability report — ${new Date(report.generatedAtMs).toISOString()}`);
+  const generatedAt =
+    Number.isFinite(report.generatedAtMs) && Math.abs(report.generatedAtMs) <= 8.64e15
+      ? new Date(report.generatedAtMs).toISOString()
+      : "unknown";
+  lines.push(`Profitability report — ${generatedAt}`);
   lines.push("");
   lines.push(...formatMarkoutSection(report.markouts));
   lines.push("");
