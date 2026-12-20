@@ -77,6 +77,13 @@ export interface RedeployExecutionPlan {
         readonly upperBinId: number;
       }
     | undefined;
+  /**
+   * Set when the approved runner band is infeasible (paper SOL deep-bid
+   * research band cannot cover the requested depth within the width cap).
+   * Dispatch MUST skip the redeploy fail-closed — the remaining plan fields
+   * are inert placeholders and must never be funded as the normal range.
+   */
+  readonly infeasibleReason?: string | undefined;
 }
 
 export interface RedeployDipPlan {

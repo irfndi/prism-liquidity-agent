@@ -1687,6 +1687,14 @@ theorem sol_bid_width_over_cap_rejected : (sol_bid_width_ok (71) (70)) = false :
 
 theorem sol_bid_width_exact_required_only : ∀ (required maxWidth : Nat), (sol_bid_width_ok (required) (maxWidth)) = true → 0 < required ∧ required ≤ maxWidth := by intro required maxWidth h; simp [sol_bid_width_ok] at h; exact h
 
+theorem sol_bid_infeasible_band_blocks_research_entry : (sol_bid_entry_admitted (true) (false)) = false := by decide
+
+theorem sol_bid_feasible_band_admits_research_entry : (sol_bid_entry_admitted (true) (true)) = true := by decide
+
+theorem sol_bid_inactive_lane_ignores_band : ∀ (bandOk : Bool), (sol_bid_entry_admitted (false) (bandOk)) = true := by decide
+
+theorem sol_bid_admission_iff : ∀ (researchActive bandOk : Bool), (sol_bid_entry_admitted (researchActive) (bandOk)) = (!researchActive || bandOk) := by decide
+
 theorem sol_bid_fill_in_band_proves : ∀ (fees observed : Bool), (sol_bid_fill_evidence (true) (fees) (observed)) = true := by decide
 
 theorem sol_bid_fill_fees_proves : ∀ (inBand observed : Bool), (sol_bid_fill_evidence (inBand) (true) (observed)) = true := by decide

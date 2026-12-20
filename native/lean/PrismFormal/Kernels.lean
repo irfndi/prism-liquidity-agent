@@ -1179,6 +1179,13 @@ within the configured maximum. -/
 def sol_bid_width_ok (required maxWidth : Nat) : Bool :=
   decide (0 < required) && decide (required ≤ maxWidth)
 
+/-- Entry admission for the research lane: when the lane is active, a
+width-infeasible band BLOCKS the entry outright — there is no fallback to
+the normal entry range. Outside the research lane the band is never
+consulted, so admission is unaffected. -/
+def sol_bid_entry_admitted (researchActive bandOk : Bool) : Bool :=
+  !researchActive || bandOk
+
 /-- Paper fill evidence: band touched/gapped below the upper edge, positive
 booked fees, or a positive in-range snapshot since the current anchor. -/
 def sol_bid_fill_evidence (in_band feesPositive observed : Bool) : Bool :=
