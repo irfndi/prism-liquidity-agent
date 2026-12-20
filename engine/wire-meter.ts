@@ -36,6 +36,23 @@ import { isIP } from "node:net";
  * - Keys are `host|METHOD|template` — hostname only, never the full URL:
  *   Helius API keys ride in the RPC URL query and must never be keyed or
  *   logged. JSON-RPC bodies key on the RPC method (`rpc:getAccountInfo`).
+ * - JSON-RPC batch arrays (top-level `[ ... ]` bodies, e.g. web3's
+ *   `_rpcBatchRequest`, which shares the Connection's injected fetch with
+ *   single calls): the physical HTTP request is keyed once under
+ *   `host|POST|rpc:batch(len=N)` (`len>=N` when only the bounded parse
+ *   prefix was available) with the full request/response bytes counted
+ *   exactly once in `totals`, `byHost` and `byKey` — those counts stay
+ *   HTTP-request counts, so batching wins remain provable as HTTP
+ *   reductions (the `len=N` template carries the item count). Logical
+ *   RPC calls are counted per item in `byRpcMethod` only (one per item
+ *   with a usable method; the sum of its `calls` is the logical call
+ *   total), with that rollup's bytes apportioned across items by
+ *   per-item serialized request size (integer shares summing exactly to
+ *   the physical total), because response streams are drained chunk-wise
+ *   and never buffered or parsed for exact per-item response attribution.
+ *   Items without a usable method count toward the batch length and the
+ *   physical bytes but no per-method bucket. Non-batch calls keep their
+ *   previous accounting exactly.
  * - Per-host and per-RPC-method rollups expose `rpcMethod`, `host`, `calls`,
  *   `requestWireBytes`, `responseWireBytes`, `decodedResponseBytes`,
  *   `cacheHits` so each subsequent BR PR can read exact per-method savings.
@@ -47,7 +64,11 @@ import { isIP } from "node:net";
  */
 
 export type WireHostStats = {
-  /** HTTP request count (legacy name; WebSocket frames do not increment it). */
+  /**
+   * HTTP request count (legacy name; WebSocket frames do not increment it).
+   * A JSON-RPC batch counts once here — its logical per-item count lives in
+   * `byRpcMethod.calls` and in the `rpc:batch(len=N)` key template.
+   */
   readonly count: number;
   /** Encoded request body bytes only. */
   readonly requestBodyBytes: number;
@@ -74,6 +95,11 @@ export type WireHostStats = {
 export type WireMethodStats = {
   readonly host: string;
   readonly rpcMethod: string | null;
+  /**
+   * `byHost` rows count HTTP requests; `byRpcMethod` rows count logical
+   * JSON-RPC calls (one per batch item, so a batch's items sum here even
+   * though the HTTP request counts once in `totals`/`byHost`/`byKey`).
+   */
   readonly calls: number;
   readonly requestBodyBytes: number;
   readonly requestWireBytes: number;
@@ -183,9 +209,20 @@ function isLoopbackHost(hostname: string): boolean {
   );
 }
 
-/** Loopback hosts bucket under `local`; everything else keys by hostname. */
+/**
+ * Loopback hosts bucket under `local`; everything else keys by normalized
+ * hostname (trimmed, lowercased, trailing root dot dropped — never the full
+ * URL, so credentials in the query/path can never key a bucket).
+ */
 function bucketHost(hostname: string): string {
-  return isLoopbackHost(hostname) ? "local" : hostname;
+  const host = hostname.trim().toLowerCase().replace(/\.$/, "");
+  return isLoopbackHost(host) ? "local" : host;
+}
+
+/** Usable RPC method name (trimmed, non-empty), or null for malformed items. */
+function normalizeRpcMethod(method: string): string | null {
+  const trimmed = method.trim();
+  return trimmed === "" ? null : trimmed;
 }
 
 function emptyStats(): MutableWireStats {
@@ -271,8 +308,11 @@ function rpcMethodOf(bodyText: string | null): string | null {
   if (bodyText === null) return null;
   try {
     const parsed: { readonly method?: unknown } = JSON.parse(bodyText);
-    const method: unknown = parsed.method;
-    if (Object.prototype.toString.call(method) === "[object String]") return String(method);
+    const rawMethod: unknown = parsed.method;
+    if (Object.prototype.toString.call(rawMethod) === "[object String]") {
+      const method = normalizeRpcMethod(String(rawMethod));
+      if (method !== null) return method;
+    }
   } catch {
     // Large JSON-RPC requests retain only a bounded prefix; extract the
     // method string from that prefix without parsing the incomplete object.
@@ -280,11 +320,142 @@ function rpcMethodOf(bodyText: string | null): string | null {
   const encodedMethod = /"method"\s*:\s*("(?:\\.|[^"\\])*")/.exec(bodyText)?.[1];
   if (encodedMethod === undefined) return null;
   try {
-    const method: unknown = JSON.parse(encodedMethod);
-    return Object.prototype.toString.call(method) === "[object String]" ? String(method) : null;
+    const decoded: unknown = JSON.parse(encodedMethod);
+    return Object.prototype.toString.call(decoded) === "[object String]"
+      ? normalizeRpcMethod(String(decoded))
+      : null;
   } catch {
     return null;
   }
+}
+
+/** One logical JSON-RPC call inside a batch array body. */
+interface RpcBatchItem {
+  /** Normalized method, or null when the item carries no usable method. */
+  readonly rpcMethod: string | null;
+  /** Attribution weight: per-item serialized size (1 on the prefix path). */
+  readonly weight: number;
+}
+
+interface ParsedRpcBatch {
+  /** Logical item count (`items.length`; a lower bound when `exact` is false). */
+  readonly items: ReadonlyArray<RpcBatchItem>;
+  /** False when only the bounded parse prefix was available. */
+  readonly exact: boolean;
+}
+
+/**
+ * Fields read from a parsed JSON-RPC request item. Runtime values are never
+ * trusted from this type alone: every field read is object-tag checked first.
+ */
+interface ParsedRpcRequestItem {
+  readonly method?: string;
+  readonly jsonrpc?: string;
+}
+
+function isPlainItemObject(item: ParsedRpcRequestItem | null): item is ParsedRpcRequestItem {
+  return item !== null && Object.prototype.toString.call(item) === "[object Object]";
+}
+
+function rpcBatchItemMethod(item: ParsedRpcRequestItem | null): string | null {
+  if (!isPlainItemObject(item)) return null;
+  const rawMethod: string | undefined = item.method;
+  return Object.prototype.toString.call(rawMethod) === "[object String]"
+    ? normalizeRpcMethod(String(rawMethod))
+    : null;
+}
+
+function isRpcBatchItem(item: ParsedRpcRequestItem | null): boolean {
+  return isPlainItemObject(item) && ("method" in item || "jsonrpc" in item);
+}
+
+function rpcBatchItemWeight(item: ParsedRpcRequestItem | null): number {
+  try {
+    const serialized = JSON.stringify(item);
+    if (serialized !== undefined) return Math.max(1, encoder.encode(serialized).byteLength);
+  } catch {
+    // Unserializable items fall back to equal attribution below.
+  }
+  return 1;
+}
+
+/** Batch methods visible in a truncated parse prefix (oversized batches). */
+function rpcBatchItemsFromPrefix(bodyText: string): ReadonlyArray<RpcBatchItem> {
+  const items: RpcBatchItem[] = [];
+  for (const match of bodyText.matchAll(/"method"\s*:\s*("(?:\\.|[^"\\])*")/g)) {
+    const encoded = match[1];
+    if (encoded === undefined) continue;
+    try {
+      const decoded: unknown = JSON.parse(encoded);
+      if (Object.prototype.toString.call(decoded) !== "[object String]") continue;
+      const method = normalizeRpcMethod(String(decoded));
+      if (method !== null) items.push({ rpcMethod: method, weight: 1 });
+    } catch {
+      // Skip an undecodable method token in the truncated prefix.
+    }
+  }
+  return items;
+}
+
+/**
+ * Batch items from a request body text: a top-level JSON array of JSON-RPC
+ * requests. Exact when the bounded prefix is the whole body; otherwise the
+ * methods visible in the prefix are extracted (mirroring `rpcMethodOf`),
+ * so an oversized batch still counts its visible items instead of vanishing.
+ * Non-RPC arrays (no `method`/`jsonrpc` item) return null and keep path keying.
+ */
+function rpcBatchOf(bodyText: string | null): ParsedRpcBatch | null {
+  if (bodyText === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    if (!bodyText.trimStart().startsWith("[")) return null;
+    const items = rpcBatchItemsFromPrefix(bodyText);
+    return items.length === 0 ? null : { items, exact: false };
+  }
+  if (!Array.isArray(parsed)) return null;
+  if (parsed.length === 0) return { items: [], exact: true };
+  // SAFETY: JSON.parse array elements are re-checked at runtime by the
+  // object-tag guards in isRpcBatchItem/rpcBatchItemMethod before any field
+  // is read; this assertion only names the two fields those guards inspect.
+  const requestItems = parsed as ReadonlyArray<ParsedRpcRequestItem | null>;
+  if (!requestItems.some(isRpcBatchItem)) return null;
+  return {
+    items: requestItems.map((item) => ({
+      rpcMethod: rpcBatchItemMethod(item),
+      weight: rpcBatchItemWeight(item),
+    })),
+    exact: true,
+  };
+}
+
+/**
+ * Split `total` across `weights` into integer shares summing exactly to
+ * `total` (largest-remainder, index tie-break — deterministic).
+ */
+function apportionShares(total: number, weights: ReadonlyArray<number>): ReadonlyArray<number> {
+  if (weights.length === 0) return [];
+  const safeTotal = Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
+  if (safeTotal === 0) return weights.map(() => 0);
+  const usable = weights.map((weight) => (Number.isFinite(weight) && weight > 0 ? weight : 0));
+  const totalWeight = usable.reduce((sum, weight) => sum + weight, 0);
+  const effective = totalWeight > 0 ? usable : weights.map(() => 1);
+  const denominator = totalWeight > 0 ? totalWeight : weights.length;
+  const shares = effective.map((weight) => Math.floor((safeTotal * weight) / denominator));
+  let remainder = safeTotal - shares.reduce((sum, share) => sum + share, 0);
+  const order = effective
+    .map((weight, index) => ({
+      index,
+      fraction: (safeTotal * weight) / denominator - (shares[index] ?? 0),
+    }))
+    .sort((a, b) => b.fraction - a.fraction || a.index - b.index);
+  for (const entry of order) {
+    if (remainder <= 0) break;
+    shares[entry.index] = (shares[entry.index] ?? 0) + 1;
+    remainder -= 1;
+  }
+  return shares;
 }
 
 function underlyingFetch(): typeof fetch {
@@ -299,10 +470,13 @@ function underlyingFetch(): typeof fetch {
 }
 
 interface RequestMeta {
+  /** Physical bucket: the RPC method for singles, `rpc:batch(len=N)` for batches. */
   readonly target: WireTarget;
   readonly method: string;
   readonly requestBodyBytes: number;
   readonly requestWireBytes: number;
+  /** Logical batch items, or null for non-batch calls (accounting unchanged). */
+  readonly batchItems: ReadonlyArray<RpcBatchItem> | null;
 }
 
 function requestWireBytesFor(
@@ -328,9 +502,27 @@ function requestMetaFor(
   bodyText: string | null,
 ): RequestMeta {
   const url = new URL(urlText);
+  const host = bucketHost(url.hostname);
+  const requestWireBytes = requestWireBytesFor(urlText, method, headers, bodyBytes);
+  const batch = rpcBatchOf(bodyText);
+  if (batch !== null) {
+    const template = batch.exact
+      ? `rpc:batch(len=${batch.items.length})`
+      : `rpc:batch(len>=${batch.items.length})`;
+    return {
+      target: {
+        key: `${host}|${method.toUpperCase()}|${template}`,
+        host,
+        rpcMethod: null,
+      },
+      method,
+      requestBodyBytes: bodyBytes,
+      requestWireBytes,
+      batchItems: batch.items,
+    };
+  }
   const rpcMethod = rpcMethodOf(bodyText);
   const template = rpcMethod !== null ? `rpc:${rpcMethod}` : templatePath(url.pathname);
-  const host = bucketHost(url.hostname);
   return {
     target: {
       key: `${host}|${method.toUpperCase()}|${template}`,
@@ -339,7 +531,8 @@ function requestMetaFor(
     },
     method,
     requestBodyBytes: bodyBytes,
-    requestWireBytes: requestWireBytesFor(urlText, method, headers, bodyBytes),
+    requestWireBytes,
+    batchItems: null,
   };
 }
 
@@ -367,28 +560,80 @@ async function resolveRequestMeta(
 }
 
 function recordRequest(meta: RequestMeta): void {
-  const update = (stats: MutableWireStats): void => {
-    stats.count += 1;
-    stats.requestBodyBytes += meta.requestBodyBytes;
-    stats.requestWireBytes += meta.requestWireBytes;
+  const update = (
+    stats: MutableWireStats,
+    count: number,
+    bodyBytes: number,
+    wire: number,
+  ): void => {
+    stats.count += count;
+    stats.requestBodyBytes += bodyBytes;
+    stats.requestWireBytes += wire;
   };
-  update(ensureStats(keyCounters, meta.target.key));
-  update(ensureStats(hostCounters, meta.target.host));
-  if (meta.target.rpcMethod !== null) {
-    update(ensureStats(rpcMethodCounters, rpcMethodKey(meta.target.host, meta.target.rpcMethod)));
+  const keyStats = ensureStats(keyCounters, meta.target.key);
+  const hostStats = ensureStats(hostCounters, meta.target.host);
+  if (meta.batchItems === null) {
+    update(keyStats, 1, meta.requestBodyBytes, meta.requestWireBytes);
+    update(hostStats, 1, meta.requestBodyBytes, meta.requestWireBytes);
+    if (meta.target.rpcMethod !== null) {
+      update(
+        ensureStats(rpcMethodCounters, rpcMethodKey(meta.target.host, meta.target.rpcMethod)),
+        1,
+        meta.requestBodyBytes,
+        meta.requestWireBytes,
+      );
+    }
+    return;
   }
+  // Batch: one physical HTTP request in `byKey`/`byHost`/`totals` (the
+  // batching win stays provable as an HTTP reduction; `len=N` in the key
+  // carries the item count), logical per-item calls only per method.
+  // Physical bytes land once on the key/host buckets; per-method bytes are
+  // shares apportioned over ALL items (malformed shares dropped, not reassigned).
+  update(keyStats, 1, meta.requestBodyBytes, meta.requestWireBytes);
+  update(hostStats, 1, meta.requestBodyBytes, meta.requestWireBytes);
+  if (meta.batchItems.length === 0) return;
+  const weights = meta.batchItems.map((item) => item.weight);
+  const bodyShares = apportionShares(meta.requestBodyBytes, weights);
+  const wireShares = apportionShares(meta.requestWireBytes, weights);
+  meta.batchItems.forEach((item, index) => {
+    if (item.rpcMethod === null) return;
+    update(
+      ensureStats(rpcMethodCounters, rpcMethodKey(meta.target.host, item.rpcMethod)),
+      1,
+      bodyShares[index] ?? 0,
+      wireShares[index] ?? 0,
+    );
+  });
 }
 
-function recordResponse(target: WireTarget, wireBytes: number, decodedBytes: number): void {
-  const update = (stats: MutableWireStats): void => {
-    stats.responseWireBytes += wireBytes;
-    stats.decodedResponseBytes += decodedBytes;
+function recordResponse(meta: RequestMeta, wireBytes: number, decodedBytes: number): void {
+  const update = (stats: MutableWireStats, wire: number, decoded: number): void => {
+    stats.responseWireBytes += wire;
+    stats.decodedResponseBytes += decoded;
   };
-  update(ensureStats(keyCounters, target.key));
-  update(ensureStats(hostCounters, target.host));
-  if (target.rpcMethod !== null) {
-    update(ensureStats(rpcMethodCounters, rpcMethodKey(target.host, target.rpcMethod)));
+  update(ensureStats(keyCounters, meta.target.key), wireBytes, decodedBytes);
+  update(ensureStats(hostCounters, meta.target.host), wireBytes, decodedBytes);
+  if (meta.batchItems === null) {
+    if (meta.target.rpcMethod !== null) {
+      update(
+        ensureStats(rpcMethodCounters, rpcMethodKey(meta.target.host, meta.target.rpcMethod)),
+        wireBytes,
+        decodedBytes,
+      );
+    }
+    return;
   }
+  if (meta.batchItems.length === 0) return;
+  const weights = meta.batchItems.map((item) => item.weight);
+  const wireShares = apportionShares(wireBytes, weights);
+  const decodedShares = apportionShares(decodedBytes, weights);
+  meta.batchItems.forEach((item, index) => {
+    if (item.rpcMethod === null) return;
+    const stats = ensureStats(rpcMethodCounters, rpcMethodKey(meta.target.host, item.rpcMethod));
+    stats.responseWireBytes += wireShares[index] ?? 0;
+    stats.decodedResponseBytes += decodedShares[index] ?? 0;
+  });
 }
 
 /** Encoded transfer size from a compressed response, or null when unknown. */
@@ -424,7 +669,7 @@ async function drainMeasuredReader(
     if (next.done || signal.aborted) return;
     const decoded = next.value.byteLength;
     measuredDecoded += decoded;
-    recordResponse(meta.target, wireFromDecoded ? decoded : 0, decoded);
+    recordResponse(meta, wireFromDecoded ? decoded : 0, decoded);
     if (measuredDecoded >= MAX_MEASURED_RESPONSE_BYTES) {
       // Lazy drain cap: stop teeing a body nobody asked us to measure. Do NOT
       // await the clone's cancel: on a large unread response it can stay
@@ -451,7 +696,7 @@ async function countResponseStream(
   signal.addEventListener("abort", abortDrain, { once: true });
   const encodedLength = compressedContentLength(response);
   if (encodedLength !== null) {
-    recordResponse(meta.target, encodedLength, 0);
+    recordResponse(meta, encodedLength, 0);
   }
   try {
     await drainMeasuredReader(meta, reader, signal, encodedLength === null);
@@ -510,7 +755,7 @@ function createDecompressionStream(
 }
 
 function rawCountingStream(
-  target: WireTarget,
+  meta: RequestMeta,
   body: ReadableStream<Uint8Array>,
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader();
@@ -522,7 +767,7 @@ function rawCountingStream(
           controller.close();
           return;
         }
-        recordResponse(target, next.value.byteLength, 0);
+        recordResponse(meta, next.value.byteLength, 0);
         controller.enqueue(next.value);
       } catch (error) {
         controller.error(error);
@@ -534,10 +779,10 @@ function rawCountingStream(
   });
 }
 
-function decodedCountingStream(target: WireTarget): TransformStream<Uint8Array, Uint8Array> {
+function decodedCountingStream(meta: RequestMeta): TransformStream<Uint8Array, Uint8Array> {
   return new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
-      recordResponse(target, 0, chunk.byteLength);
+      recordResponse(meta, 0, chunk.byteLength);
       controller.enqueue(chunk);
     },
   });
@@ -614,7 +859,7 @@ function captureRawResponse(
   response: Response,
 ): Response {
   const encodings = encodingsFor(response.headers.get("content-encoding")) ?? [];
-  let stream = rawCountingStream(meta.target, body);
+  let stream = rawCountingStream(meta, body);
   for (let index = encodings.length - 1; index >= 0; index -= 1) {
     const encoding = encodings[index];
     if (encoding === undefined) continue;
@@ -622,7 +867,7 @@ function captureRawResponse(
     if (format === null) continue;
     stream = stream.pipeThrough(createDecompressionStream(format));
   }
-  stream = stream.pipeThrough(decodedCountingStream(meta.target));
+  stream = stream.pipeThrough(decodedCountingStream(meta));
   return rebuildResponse(trackStreamCompletion(stream), response);
 }
 
@@ -687,8 +932,9 @@ export function setWireMeterRawCaptureEnabled(enabled: boolean): void {
 export function recordWireCacheHit(host: string, rpcMethod: string | null = null): void {
   const bucket = bucketHost(host);
   ensureStats(hostCounters, bucket).cacheHits += 1;
-  if (rpcMethod !== null && rpcMethod !== "") {
-    ensureStats(rpcMethodCounters, rpcMethodKey(bucket, rpcMethod)).cacheHits += 1;
+  const method = rpcMethod === null ? null : normalizeRpcMethod(rpcMethod);
+  if (method !== null) {
+    ensureStats(rpcMethodCounters, rpcMethodKey(bucket, method)).cacheHits += 1;
   }
 }
 
