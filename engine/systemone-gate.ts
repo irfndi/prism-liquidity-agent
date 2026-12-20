@@ -1,7 +1,27 @@
-import type { SystemOneJudgments } from "./systemone-contract.js";
+// oxlint-disable anti-slop/no-shape-in-symbol-names -- the System One contract fixes the
+// deposit_shape_clear question id and its depositShapeClearNoul projection.
+import {
+  chmodSync,
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { randomBytes } from "node:crypto";
+import { dirname } from "node:path";
+import { Schema } from "effect";
+import type { SystemOneJudgments, SystemOneQuestionId } from "./systemone-contract.js";
 import {
   SYSTEMONE_CONTRACT_VERSION,
   SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
+  systemOneQuestionSetKey,
 } from "./systemone-contract.js";
 import type { JsonValue } from "./types.js";
 // ─── System One API traffic gate ──────────────────────────────────────────────
@@ -20,6 +40,10 @@ const HOUR_MS = 60 * 60_000;
 export const SYSTEMONE_BREAKER_STATE_METADATA_KEY = "systemone:breaker_state";
 const FAILURE_LOG_THROTTLE_MS = 5 * 60_000;
 const DEFAULT_MAX_CACHE_ENTRIES = 512;
+const DEFAULT_VERDICT_CACHE_TTL_MS = 45 * 60_000;
+const SHARED_CACHE_MAX_ENTRIES = 512;
+const SHARED_CACHE_MAX_AGE_MS = 24 * 60 * 60_000;
+const SHARED_CACHE_READ_DEBOUNCE_MS = 2_000;
 
 export const SYSTEMONE_NEGATIVE_VERDICT_TTL_MS = 2 * 60_000;
 
@@ -490,18 +514,21 @@ export async function systemOneFetch(
 
 // ─── Verdict cache (token trim) ──────────────────────────────────────────────
 // Keyed by provider:model:contractVersion:pool:coarseStateFingerprint. The
-// coarse fingerprint intentionally ignores exact active-bin ticks so a 1-bin
-// tick does not bust the cache; a regime change (drift bucket, volatility,
-// stats source, measured-flag flip, OOR state) does. Bounded LRU (never
-// clear-whole-map). Failures get a short negative TTL so an outage/invalid
-// response is not retried on every scan cycle, while ok:true is never
-// fabricated for a failed call.
+// coarse fingerprint uses regime-scale buckets (drift/volatility) so trivial
+// jitter stays cached while a real regime transition busts immediately.
+// Bounded LRU (never clear-whole-map). Failures get a short negative TTL so
+// an outage/invalid response is not retried on every scan cycle, while ok:true
+// is never fabricated for a failed call. An optional local shared cache file
+// lets profiles on the same box reuse fresh coarse-regime verdicts (atomic,
+// 0600, bounded, TTL-filtered, fail-open).
 
 interface SystemOneCacheRow {
   readonly at: number;
   readonly judgments: SystemOneJudgments;
 }
 const systemOneVerdictCache = new Map<string, SystemOneCacheRow>();
+const sharedCacheLastReadAt = new Map<string, number>();
+const sharedCacheLastSignature = new Map<string, string | null>();
 
 export interface SystemOneCacheState {
   readonly statsSource?: string | undefined;
@@ -511,6 +538,8 @@ export interface SystemOneCacheState {
   readonly feeIlRatioKnown?: boolean | undefined;
   readonly volumeAuthenticityKnown?: boolean | undefined;
   readonly oorState?: string | null | undefined;
+  /** Selected question ids for this consultation (scope token in the key). */
+  readonly questionIds?: ReadonlyArray<SystemOneQuestionId> | undefined;
 }
 
 export interface SystemOneCacheKeyInput extends SystemOneCacheState {
@@ -524,12 +553,22 @@ function driftBucket(netDriftBins: number | null | undefined): string {
   if (netDriftBins === undefined || netDriftBins === null || !Number.isFinite(netDriftBins)) {
     return "cold";
   }
-  return `d${Math.floor(netDriftBins / 5)}`;
+  if (netDriftBins <= -20) return "d-3";
+  if (netDriftBins <= -8) return "d-2";
+  if (netDriftBins < -3) return "d-1";
+  if (netDriftBins <= 3) return "d0";
+  if (netDriftBins < 8) return "d+1";
+  if (netDriftBins <= 20) return "d+2";
+  return "d+3";
 }
 
 function volatilityBucket(volatilityStddev: number | undefined): string {
   if (volatilityStddev === undefined || !Number.isFinite(volatilityStddev)) return "v?";
-  return `v${Math.floor(Math.max(0, volatilityStddev) / 2)}`;
+  const value = Math.max(0, volatilityStddev);
+  if (value < 2) return "v0";
+  if (value < 6) return "v1";
+  if (value < 15) return "v2";
+  return "v3";
 }
 
 /** Coarse state fingerprint: regime-scale buckets only, no exact bin/price. */
@@ -541,7 +580,9 @@ export function systemOneCoarseStateFingerprint(state: SystemOneCacheState): str
   ].join("");
   const oor =
     state.oorState === "out_of_range" ? "out" : state.oorState === "in_range" ? "in" : "?";
-  return `${state.statsSource ?? "?"}|${driftBucket(state.netDriftBins)}|${volatilityBucket(state.volatilityStddev)}|${flags}|${oor}`;
+  const questionSet =
+    state.questionIds === undefined ? "q:?" : systemOneQuestionSetKey(state.questionIds);
+  return `${state.statsSource ?? "?"}|${driftBucket(state.netDriftBins)}|${volatilityBucket(state.volatilityStddev)}|${flags}|${oor}|${questionSet}`;
 }
 
 function isCacheKeyInput(value: SystemOneCacheKeyInput | string): value is SystemOneCacheKeyInput {
@@ -584,6 +625,18 @@ export function systemOneCacheKey(
   return `${provider}:${model ?? "?"}:${contractVersion ?? SYSTEMONE_CONTRACT_VERSION}:${poolAddress ?? "?"}:${fingerprint}`;
 }
 
+function storeCacheRow(key: string, row: SystemOneCacheRow): void {
+  const existing = systemOneVerdictCache.get(key);
+  if (existing !== undefined && existing.at > row.at) return;
+  if (systemOneVerdictCache.has(key)) systemOneVerdictCache.delete(key);
+  while (systemOneVerdictCache.size >= Math.max(1, maxCacheEntries)) {
+    const oldest = systemOneVerdictCache.keys().next().value;
+    if (oldest === undefined) break;
+    systemOneVerdictCache.delete(oldest);
+  }
+  systemOneVerdictCache.set(key, row);
+}
+
 function touchCacheEntry(key: string, row: SystemOneCacheRow): void {
   systemOneVerdictCache.delete(key);
   systemOneVerdictCache.set(key, row);
@@ -594,11 +647,254 @@ export interface SystemOneCachedVerdictEntry {
   readonly ageMs: number;
 }
 
-export function systemOneCachedVerdictWithAge(
+const NullableNumberSchema = Schema.NullOr(Schema.Number);
+const StoredJudgmentsSchema = Schema.Struct({
+  depositPick: Schema.NullOr(Schema.Literals(["spot", "curve", "bidask"])),
+  depositConfidence: NullableNumberSchema,
+  depositShapeClearNoul: NullableNumberSchema,
+  toxicFlowNoul: NullableNumberSchema,
+  recoveryHoldNoul: NullableNumberSchema,
+  oorMeanRevertNoul: NullableNumberSchema,
+  drainRiskNoul: NullableNumberSchema,
+  washManipulationNoul: NullableNumberSchema,
+  spikeExhaustionNoul: NullableNumberSchema,
+  regimeStressNoul: NullableNumberSchema,
+  rotationWorthChurnNoul: NullableNumberSchema,
+  tokenLegitAmbiguousNoul: NullableNumberSchema,
+  proposalSanityNoul: NullableNumberSchema,
+  alertSeverity: Schema.NullOr(Schema.Literals(["noise", "info", "action_needed", "critical"])),
+  ok: Schema.Boolean,
+  failure: Schema.optional(Schema.NullOr(Schema.String)),
+  estimatedCostUsd: NullableNumberSchema,
+  providerAttempted: Schema.optional(Schema.Boolean),
+  requestId: Schema.optional(Schema.NullOr(Schema.String)),
+  budgetReservedAtMs: Schema.optional(Schema.NullOr(Schema.Number)),
+  cacheKey: Schema.optional(Schema.NullOr(Schema.String)),
+});
+const StoredJudgmentsJsonSchema = Schema.fromJsonString(StoredJudgmentsSchema);
+const SharedCacheEntrySchema = Schema.Struct({
+  at: Schema.Number,
+  judgments: StoredJudgmentsSchema,
+});
+const SharedCacheFileSchema = Schema.fromJsonString(
+  Schema.Struct({
+    version: Schema.Number,
+    entries: Schema.Record(Schema.String, SharedCacheEntrySchema),
+  }),
+);
+
+type StoredJudgments = Schema.Schema.Type<typeof StoredJudgmentsSchema>;
+
+function judgmentsFromStored(decoded: StoredJudgments): SystemOneJudgments {
+  return {
+    depositPick: decoded.depositPick,
+    depositConfidence: decoded.depositConfidence,
+    depositShapeClearNoul: decoded.depositShapeClearNoul,
+    toxicFlowNoul: decoded.toxicFlowNoul,
+    recoveryHoldNoul: decoded.recoveryHoldNoul,
+    oorMeanRevertNoul: decoded.oorMeanRevertNoul,
+    drainRiskNoul: decoded.drainRiskNoul,
+    washManipulationNoul: decoded.washManipulationNoul,
+    spikeExhaustionNoul: decoded.spikeExhaustionNoul,
+    regimeStressNoul: decoded.regimeStressNoul,
+    rotationWorthChurnNoul: decoded.rotationWorthChurnNoul,
+    tokenLegitAmbiguousNoul: decoded.tokenLegitAmbiguousNoul,
+    proposalSanityNoul: decoded.proposalSanityNoul,
+    alertSeverity: decoded.alertSeverity,
+    ok: decoded.ok,
+    failure: decoded.failure ?? null,
+    estimatedCostUsd: decoded.estimatedCostUsd,
+    providerAttempted: decoded.providerAttempted ?? true,
+    requestId: decoded.requestId ?? null,
+    budgetReservedAtMs: decoded.budgetReservedAtMs ?? null,
+  };
+}
+
+function decodeStoredVerdictJson(
+  json: string,
+): { readonly cacheKey: string | null; readonly judgments: SystemOneJudgments } | null {
+  try {
+    const decoded = Schema.decodeUnknownSync(StoredJudgmentsJsonSchema)(json);
+    if (!decoded.ok) return null;
+    const cacheKey = decoded.cacheKey ?? null;
+    return { cacheKey, judgments: judgmentsFromStored(decoded) };
+  } catch {
+    return null;
+  }
+}
+
+export interface SystemOneHydratableVerdictRow {
+  readonly timestamp: number;
+  readonly fromCache?: boolean | undefined;
+  readonly failure: string | null;
+  readonly judgmentsJson: string | null;
+}
+
+/** Rehydrate unexpired ok:true verdicts from SQLite rows into the LRU. */
+// oxlint-disable-next-line complexity -- row validity + TTL + cache-key guards are one linear hydration pass.
+export function hydrateSystemOneVerdictCacheFromRecords(
+  rows: ReadonlyArray<SystemOneHydratableVerdictRow>,
+  options: { readonly nowMs?: number | undefined; readonly ttlMs?: number | undefined } = {},
+): number {
+  const nowMs = options.nowMs ?? Date.now();
+  const ttlMs = options.ttlMs ?? DEFAULT_VERDICT_CACHE_TTL_MS;
+  let hydrated = 0;
+  for (const row of rows) {
+    if (row.fromCache === true || row.failure !== null || row.judgmentsJson === null) continue;
+    if (!Number.isFinite(row.timestamp) || row.timestamp > nowMs) continue;
+    if (nowMs - row.timestamp >= ttlMs) continue;
+    const decoded = decodeStoredVerdictJson(row.judgmentsJson);
+    if (decoded === null || decoded.cacheKey === null) continue;
+    const existing = systemOneVerdictCache.get(decoded.cacheKey);
+    if (existing !== undefined && existing.at >= row.timestamp) continue;
+    storeCacheRow(decoded.cacheKey, { at: row.timestamp, judgments: decoded.judgments });
+    hydrated += 1;
+  }
+  return hydrated;
+}
+
+function resolveSharedCachePath(configuredPath: string | undefined): string {
+  if (configuredPath !== undefined) return configuredPath.trim();
+  return (process.env.SYSTEMONE_SHARED_CACHE_PATH ?? "").trim();
+}
+
+function sharedCachePathIsSymlink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function sharedCacheSignature(path: string): string | null {
+  try {
+    if (lstatSync(path).isSymbolicLink()) return null;
+    const stat = statSync(path);
+    return `${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    return null;
+  }
+}
+
+// oxlint-disable-next-line complexity -- external-file decode + TTL filter + ok-only admission.
+function readSharedCacheFile(
+  path: string,
+  nowMs: number,
+  ttlMs: number,
+  options: { readonly allowFuture?: boolean | undefined } = {},
+): Map<string, SystemOneCacheRow> | null {
+  try {
+    if (sharedCachePathIsSymlink(path)) return null;
+    if (!existsSync(path)) return null;
+    const decoded = Schema.decodeUnknownSync(SharedCacheFileSchema)(readFileSync(path, "utf8"));
+    const rows = new Map<string, SystemOneCacheRow>();
+    for (const [key, entry] of Object.entries(decoded.entries)) {
+      if (!Number.isFinite(entry.at) || !entry.judgments.ok) continue;
+      const age = nowMs - entry.at;
+      if ((age < 0 && options.allowFuture !== true) || age >= ttlMs) continue;
+      rows.set(key, { at: entry.at, judgments: judgmentsFromStored(entry.judgments) });
+    }
+    return rows;
+  } catch {
+    return null;
+  }
+}
+
+function writeSharedCacheFile(
+  path: string,
+  entries: ReadonlyMap<string, SystemOneCacheRow>,
+  nowMs: number,
+): void {
+  if (sharedCachePathIsSymlink(path)) return;
+  let tempPath: string | null = null;
+  let fd: number | null = null;
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const kept = [...entries.entries()]
+      .filter(([, row]) => {
+        const age = nowMs - row.at;
+        // Future timestamps are newer concurrent-writer rows: keep them.
+        return row.judgments.ok && age < SHARED_CACHE_MAX_AGE_MS;
+      })
+      .sort((a, b) => a[1].at - b[1].at)
+      .slice(-SHARED_CACHE_MAX_ENTRIES);
+    const record: Record<string, { readonly at: number; readonly judgments: SystemOneJudgments }> =
+      {};
+    for (const [key, row] of kept) record[key] = { at: row.at, judgments: row.judgments };
+    tempPath = `${path}.${process.pid}.${Date.now()}.${randomBytes(8).toString("hex")}.tmp`;
+    fd = openSync(
+      tempPath,
+      fsConstants.O_WRONLY |
+        fsConstants.O_CREAT |
+        fsConstants.O_EXCL |
+        (fsConstants.O_NOFOLLOW ?? 0),
+      0o600,
+    );
+    writeFileSync(fd, JSON.stringify({ version: 1, entries: record }));
+    closeSync(fd);
+    fd = null;
+    chmodSync(tempPath, 0o600);
+    renameSync(tempPath, path);
+    tempPath = null;
+  } catch {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // fail-open: cache is an optimization only
+      }
+    }
+    if (tempPath !== null) {
+      try {
+        unlinkSync(tempPath);
+      } catch {
+        // fail-open: cache is an optimization only
+      }
+    }
+  }
+}
+
+function persistSharedVerdict(
+  path: string,
   key: string,
-  nowMs = Date.now(),
-  ttlMs: number = 45 * 60_000,
-  negativeTtlMs: number = SYSTEMONE_NEGATIVE_VERDICT_TTL_MS,
+  row: SystemOneCacheRow,
+  nowMs: number,
+): SystemOneCacheRow | null {
+  if (sharedCachePathIsSymlink(path)) return null;
+  const entries =
+    readSharedCacheFile(path, nowMs, SHARED_CACHE_MAX_AGE_MS, { allowFuture: true }) ?? new Map();
+  const existing = entries.get(key);
+  const winner = existing !== undefined && existing.at > row.at ? existing : row;
+  entries.set(key, winner);
+  writeSharedCacheFile(path, entries, nowMs);
+  return winner;
+}
+
+function maybeLoadSharedCache(path: string, nowMs: number, ttlMs: number): void {
+  if (path === "") return;
+  const signature = sharedCacheSignature(path);
+  const lastSignature = sharedCacheLastSignature.get(path);
+  const lastReadAt = sharedCacheLastReadAt.get(path) ?? Number.NEGATIVE_INFINITY;
+  const debounced = nowMs - lastReadAt < SHARED_CACHE_READ_DEBOUNCE_MS;
+  if (signature === lastSignature && debounced) return;
+  sharedCacheLastSignature.set(path, signature);
+  sharedCacheLastReadAt.set(path, nowMs);
+  if (signature === null) return;
+  const rows = readSharedCacheFile(path, nowMs, ttlMs);
+  if (rows === null) return;
+  const sorted = [...rows.entries()].sort((a, b) => a[1].at - b[1].at);
+  for (const [key, row] of sorted) {
+    const existing = systemOneVerdictCache.get(key);
+    if (existing !== undefined && existing.at >= row.at) continue;
+    storeCacheRow(key, row);
+  }
+}
+
+function lookupMemoryRow(
+  key: string,
+  nowMs: number,
+  ttlMs: number,
+  negativeTtlMs: number,
 ): SystemOneCachedVerdictEntry | null {
   const row = systemOneVerdictCache.get(key);
   if (row === undefined) return null;
@@ -612,43 +908,77 @@ export function systemOneCachedVerdictWithAge(
   return { judgments: row.judgments, ageMs: Math.max(0, ageMs) };
 }
 
+export function systemOneCachedVerdictWithAge(
+  key: string,
+  nowMs = Date.now(),
+  ttlMs: number = DEFAULT_VERDICT_CACHE_TTL_MS,
+  negativeTtlMs: number = SYSTEMONE_NEGATIVE_VERDICT_TTL_MS,
+  sharedCachePath?: string,
+): SystemOneCachedVerdictEntry | null {
+  const direct = lookupMemoryRow(key, nowMs, ttlMs, negativeTtlMs);
+  if (direct !== null) return direct;
+  maybeLoadSharedCache(resolveSharedCachePath(sharedCachePath), nowMs, ttlMs);
+  return lookupMemoryRow(key, nowMs, ttlMs, negativeTtlMs);
+}
+
 export function systemOneCachedVerdict(
   key: string,
   nowMs = Date.now(),
-  ttlMs: number = 45 * 60_000,
+  ttlMs: number = DEFAULT_VERDICT_CACHE_TTL_MS,
   negativeTtlMs: number = SYSTEMONE_NEGATIVE_VERDICT_TTL_MS,
+  sharedCachePath?: string,
 ): SystemOneJudgments | null {
-  return systemOneCachedVerdictWithAge(key, nowMs, ttlMs, negativeTtlMs)?.judgments ?? null;
+  return (
+    systemOneCachedVerdictWithAge(key, nowMs, ttlMs, negativeTtlMs, sharedCachePath)?.judgments ??
+    null
+  );
 }
 
-/** Fresh successful cache entry for a key, ignoring negative entries. */
-export function systemOneCachedSuccessVerdict(
+function successMemoryVerdict(
   key: string,
-  nowMs = Date.now(),
-  ttlMs: number = 45 * 60_000,
+  nowMs: number,
+  ttlMs: number,
 ): SystemOneJudgments | null {
   const row = systemOneVerdictCache.get(key);
   if (row === undefined || !row.judgments.ok) return null;
   return nowMs - row.at < ttlMs ? row.judgments : null;
 }
 
+/** Fresh successful cache entry for a key, ignoring negative entries. */
+export function systemOneCachedSuccessVerdict(
+  key: string,
+  nowMs = Date.now(),
+  ttlMs: number = DEFAULT_VERDICT_CACHE_TTL_MS,
+  sharedCachePath?: string,
+): SystemOneJudgments | null {
+  const direct = successMemoryVerdict(key, nowMs, ttlMs);
+  if (direct !== null) return direct;
+  maybeLoadSharedCache(resolveSharedCachePath(sharedCachePath), nowMs, ttlMs);
+  return successMemoryVerdict(key, nowMs, ttlMs);
+}
+
 export function systemOneStoreVerdict(
   key: string,
   judgments: SystemOneJudgments,
   nowMs = Date.now(),
+  sharedCachePath?: string,
 ): void {
-  if (systemOneVerdictCache.has(key)) systemOneVerdictCache.delete(key);
-  while (systemOneVerdictCache.size >= Math.max(1, maxCacheEntries)) {
-    const oldest = systemOneVerdictCache.keys().next().value;
-    if (oldest === undefined) break;
-    systemOneVerdictCache.delete(oldest);
+  const row: SystemOneCacheRow = { at: nowMs, judgments };
+  const existing = systemOneVerdictCache.get(key);
+  if (existing !== undefined && existing.at > row.at) return;
+  storeCacheRow(key, row);
+  const path = resolveSharedCachePath(sharedCachePath);
+  if (judgments.ok && path !== "") {
+    const winner = persistSharedVerdict(path, key, row, nowMs);
+    if (winner !== null && winner.at > row.at) storeCacheRow(key, winner);
   }
-  systemOneVerdictCache.set(key, { at: nowMs, judgments });
 }
 
-/** Test hook: clear the verdict cache. */
+/** Test hook: clear the verdict cache and shared-cache read debounce state. */
 export function resetSystemOneVerdictCacheForTest(): void {
   systemOneVerdictCache.clear();
+  sharedCacheLastReadAt.clear();
+  sharedCacheLastSignature.clear();
 }
 
 /** Test hook: inspect cache size (bounded LRU proof). */

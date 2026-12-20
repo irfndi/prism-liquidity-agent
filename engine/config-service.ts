@@ -563,6 +563,9 @@ function loadSystemOneSettings(paperTrading: boolean): Effect.Effect<SystemOneSe
       45 * 60_000,
       24 * 60 * 60_000,
     );
+    const systemOneSharedCachePathRaw = yield* Config.String("SYSTEMONE_SHARED_CACHE_PATH").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
     const systemOneStressHalveEnabled = yield* validatedBoolean(
       "SYSTEMONE_STRESS_HALVE_ENABLED",
       false,
@@ -618,6 +621,7 @@ function loadSystemOneSettings(paperTrading: boolean): Effect.Effect<SystemOneSe
       cloudflareApiToken: trimmedToken,
       systemOneTimeoutMs,
       systemOneCacheTtlMs,
+      systemOneSharedCachePath: systemOneSharedCachePathRaw.trim(),
       systemOneStressHalveEnabled,
       systemOneStressHalveThreshold,
       systemOneModelsDevEnabled,

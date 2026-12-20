@@ -352,6 +352,8 @@ export interface LivePoolFrame {
   idleSystemOneConsult: SystemOneConsult;
   systemOneOorState: string | null;
   systemOneCooldownActive: boolean;
+  systemOneOnChainFreezeEnabled: boolean | null;
+  systemOneCacheKey: string;
   runSystemOneShadowLog: () => Effect.Effect<SystemOneConsult, never>;
   rangeHalfWidth: number;
   poolTaSignal: TaSignal | null;

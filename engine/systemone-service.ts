@@ -20,16 +20,17 @@ import type { JsonValue } from "./types.js";
 import {
   SYSTEMONE_CONTRACT_VERSION,
   SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
-  SYSTEMONE_POOL_QUESTION_IDS,
   buildSystemOneBatchRequest,
   buildSystemOneSingleRequest,
   disabledJudgments,
   parseSystemOneBatchJudgments,
   parseSystemOneJudgmentsAnswers,
+  selectSystemOneQuestionsForPool,
   SYSTEMONE_DISABLED,
   type SystemOneJudgments,
   type SystemOnePoolState,
   type SystemOneQuestionId,
+  type SystemOneQuestionSelectionOptions,
 } from "./systemone-contract.js";
 import {
   checkSystemOneCallBudget,
@@ -57,7 +58,7 @@ import {
   type SystemOneResolvedCapabilities,
 } from "./systemone-models.js";
 
-export { SYSTEMONE_DISABLED } from "./systemone-contract.js";
+export { SYSTEMONE_DISABLED, SYSTEMONE_POOL_QUESTION_IDS } from "./systemone-contract.js";
 export type { SystemOneJudgments, SystemOnePoolState } from "./systemone-contract.js";
 
 export const SYSTEMONE_MODEL = "clef-2";
@@ -89,6 +90,7 @@ export interface SystemOneConfigLike {
   readonly systemOneMaxCallsPerHour?: number | undefined;
   readonly systemOneDailyBudgetUsd?: number | undefined;
   readonly systemOneCacheTtlMs?: number | undefined;
+  readonly systemOneSharedCachePath?: string | undefined;
 }
 
 export interface SystemOneEnv {
@@ -669,6 +671,8 @@ export interface SystemOneConsultOptions {
     | undefined;
   /** Drop a reservation proven never to have reached the provider. */
   readonly releaseBudgetReservation?: ((requestId: string) => void | Promise<void>) | undefined;
+  /** Context-scoped question selection overrides (rotation/proposal/alert). */
+  readonly questionOptions?: SystemOneQuestionSelectionOptions | undefined;
 }
 
 /** Returns false when a configured durable sink failed to record the cost. */
@@ -837,8 +841,9 @@ export async function consultSystemOneJudgments(
   if (!target.ready) return SYSTEMONE_DISABLED;
   if (isSystemOneBreakerOpen()) return disabledJudgments("rate_limited");
   const { caps, timeoutMs } = await resolveCapabilitiesForConsult(config, target, options);
-  const questionCount = SYSTEMONE_POOL_QUESTION_IDS.length;
-  const payload = buildSystemOneSingleRequest(pool, caps.id);
+  const questionIds = selectSystemOneQuestionsForPool(pool, options.questionOptions);
+  const questionCount = questionIds.length;
+  const payload = buildSystemOneSingleRequest(pool, caps.id, options.questionOptions);
   const envelope = buildSystemOneEnvelope({
     target,
     caps,
@@ -897,7 +902,11 @@ export async function consultSystemOneJudgments(
       budgetReservedAtMs: nowMs,
     });
   }
-  const judgments = parseSystemOneJudgmentsAnswers(outcome.answers, envelope.estimatedCostUsd);
+  const judgments = parseSystemOneJudgmentsAnswers(
+    outcome.answers,
+    envelope.estimatedCostUsd,
+    questionIds,
+  );
   if (!judgments.ok) {
     const failure = judgments.failure ?? "invalid";
     recordSystemOneFailure(failure);
@@ -925,6 +934,7 @@ export interface SystemOneBatchChunk {
   readonly payload: JsonValue;
   readonly estimatedTokens: number;
   readonly questionCount: number;
+  readonly questionIdsByPool: ReadonlyArray<ReadonlyArray<SystemOneQuestionId>>;
 }
 
 function fallbackTargetForPlan(caps: SystemOneResolvedCapabilities): ResolvedSystemOneTarget {
@@ -955,15 +965,16 @@ function chunkPoolsForBatch(
   generatedAtMs: number,
   model: string,
   target: ResolvedSystemOneTarget = fallbackTargetForPlan(caps),
+  questionOptions?: SystemOneQuestionSelectionOptions,
 ): SystemOneBatchPlan {
-  const questionsPerPool = SYSTEMONE_POOL_QUESTION_IDS.length;
-  const poolsByQuestionLimit = Math.floor(caps.maxQuestionsPerCall / questionsPerPool);
-  if (poolsByQuestionLimit < 1) {
-    return {
-      chunks: [],
-      limitFailedIndices: pools.map((_pool, index) => index),
-    };
-  }
+  const questionIdsByPool = pools.map((pool) =>
+    selectSystemOneQuestionsForPool(pool, questionOptions),
+  );
+  const questionCountFor = (indices: ReadonlyArray<number>): number => {
+    let count = 0;
+    for (const poolIndex of indices) count += questionIdsByPool[poolIndex]?.length ?? 0;
+    return count;
+  };
   const chunks: SystemOneBatchChunk[] = [];
   const limitFailedIndices: number[] = [];
   const range = (start: number, end: number): number[] => {
@@ -979,17 +990,17 @@ function chunkPoolsForBatch(
       const pool = pools[poolIndex];
       if (pool !== undefined) selected.push(pool);
     }
-    return buildSystemOneBatchRequest(selected, model, generatedAtMs);
+    return buildSystemOneBatchRequest(selected, model, generatedAtMs, questionOptions);
   };
   const envelopeFor = (indices: ReadonlyArray<number>, payload: JsonValue) =>
     buildSystemOneEnvelope({
       target,
       caps,
       contractPayload: payload,
-      questionCount: indices.length * questionsPerPool,
+      questionCount: questionCountFor(indices),
     });
   const fits = (indices: ReadonlyArray<number>, payload: JsonValue): boolean => {
-    if (indices.length * questionsPerPool > caps.maxQuestionsPerCall) return false;
+    if (questionCountFor(indices) > caps.maxQuestionsPerCall) return false;
     return envelopeFor(indices, payload).estimatedInputTokens <= caps.contextWindowTokens;
   };
   // Greedy packing, but find each chunk's maximum prefix with a binary
@@ -1021,11 +1032,13 @@ function chunkPoolsForBatch(
     }
     const indices = range(start, best);
     const payload = best === start ? singlePayload : payloadFor(indices);
+    const selectedQuestionIds = indices.map((poolIndex) => questionIdsByPool[poolIndex] ?? []);
     chunks.push({
       poolIndices: indices,
       payload,
       estimatedTokens: envelopeFor(indices, payload).estimatedInputTokens,
-      questionCount: indices.length * questionsPerPool,
+      questionCount: questionCountFor(indices),
+      questionIdsByPool: selectedQuestionIds,
     });
     start = best + 1;
   }
@@ -1038,8 +1051,9 @@ export function planSystemOneBatchChunks(
   caps: SystemOneResolvedCapabilities,
   generatedAtMs: number,
   model: string,
+  questionOptions?: SystemOneQuestionSelectionOptions,
 ): ReadonlyArray<SystemOneBatchChunk> {
-  return chunkPoolsForBatch(pools, caps, generatedAtMs, model).chunks;
+  return chunkPoolsForBatch(pools, caps, generatedAtMs, model, undefined, questionOptions).chunks;
 }
 
 /**
@@ -1070,7 +1084,14 @@ export async function consultSystemOneBatch(
   }
   const { caps, timeoutMs } = await resolveCapabilitiesForConsult(config, target, options);
   const generatedAtMs = options.nowMs ?? Date.now();
-  const plan = chunkPoolsForBatch(pools, caps, generatedAtMs, caps.id, target);
+  const plan = chunkPoolsForBatch(
+    pools,
+    caps,
+    generatedAtMs,
+    caps.id,
+    target,
+    options.questionOptions,
+  );
   const results: SystemOneJudgments[] = pools.map(() => SYSTEMONE_DISABLED);
   for (const poolIndex of plan.limitFailedIndices) {
     results[poolIndex] = disabledJudgments("limit");
@@ -1185,7 +1206,12 @@ export async function consultSystemOneBatch(
     let chunkOk = true;
     const chunkResults: SystemOneJudgments[] = [];
     for (let position = 0; position < chunk.poolIndices.length; position++) {
-      const parsed = parseSystemOneBatchJudgments(outcome.answers, position, perPoolCost);
+      const parsed = parseSystemOneBatchJudgments(
+        outcome.answers,
+        position,
+        perPoolCost,
+        chunk.questionIdsByPool[position] ?? [],
+      );
       if (!parsed.ok) {
         chunkOk = false;
         break;

@@ -346,25 +346,22 @@ describe("consultSystemOneJudgments", () => {
     // SAFETY: seenBody is the exact JSON text this service serialized in the same test (captured from the fetch init above).
     const body = JSON.parse(seenBody) as CapturedBody;
     expect(body.model).toBe("clef-2");
-    expect(Object.keys(body.questions)).toEqual(
-      expect.arrayContaining([
-        "deposit_pick",
-        "deposit_shape_clear",
-        "toxic_flow",
-        "recovery_hold",
-        "oor_mean_revert",
-        "drain_risk",
-        "wash_manipulation",
-        "spike_exhaustion",
-        "rotation_worth_churn",
-        "token_legit_ambiguous",
-        "proposal_sanity",
-        "alert_severity",
-      ]),
-    );
+    // In-range verified pool: only the 6 core regime/stress/deposit questions are requested.
+    expect(Object.keys(body.questions).sort()).toEqual([
+      "deposit_pick",
+      "deposit_shape_clear",
+      "drain_risk",
+      "spike_exhaustion",
+      "toxic_flow",
+      "wash_manipulation",
+    ]);
+    expect(body.questions).not.toHaveProperty("alert_severity");
+    expect(body.questions).not.toHaveProperty("proposal_sanity");
     expect(out.ok).toBe(true);
     expect(out.depositPick).toBe("curve");
-    expect(out.recoveryHoldNoul).toBe(0.8);
+    // Unrequested questions stay null even when the provider returns extras.
+    expect(out.recoveryHoldNoul).toBeNull();
+    expect(out.alertSeverity).toBeNull();
     expect(out.regimeStressNoul).toBe(0.05);
   });
 
@@ -384,7 +381,10 @@ describe("consultSystemOneJudgments", () => {
         usage: { input_tokens: 1, output_tokens: 1 },
       }),
     );
-    const out = await consultSystemOneJudgments(pool, config, { fetchImpl });
+    const out = await consultSystemOneJudgments({ ...pool, oorState: "out_of_range" }, config, {
+      fetchImpl,
+      questionOptions: { includeAlert: true },
+    });
     expect(out.ok).toBe(true);
     expect(out.depositPick).toBe("bidask");
     expect(out.depositConfidence).toBe(0.8);

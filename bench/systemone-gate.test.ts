@@ -456,7 +456,7 @@ describe("systemOne verdict cache", () => {
     const base = systemOneCacheKey({
       provider: "cloudflare-workers-ai",
       model: "clef-2",
-      contractVersion: "v2",
+      contractVersion: "v3",
       poolAddress: "poolA",
       statsSource: "datapi",
       netDriftBins: 7,
@@ -465,16 +465,16 @@ describe("systemOne verdict cache", () => {
       feeIlRatioKnown: true,
       volumeAuthenticityKnown: true,
     });
-    expect(base.startsWith("cloudflare-workers-ai:clef-2:v2:poolA:")).toBe(true);
-    // Same coarse bucket (bin tick does not enter the key at all).
+    expect(base.startsWith("cloudflare-workers-ai:clef-2:v3:poolA:")).toBe(true);
+    // Same regime bucket (bin tick / small drift jitter stays cached).
     expect(
       systemOneCacheKey({
         provider: "cloudflare-workers-ai",
         model: "clef-2",
-        contractVersion: "v2",
+        contractVersion: "v3",
         poolAddress: "poolA",
         statsSource: "datapi",
-        netDriftBins: 9,
+        netDriftBins: 6,
         volatilityStddev: 1.5,
         binUtilizationKnown: true,
         feeIlRatioKnown: true,
@@ -485,7 +485,7 @@ describe("systemOne verdict cache", () => {
       systemOneCacheKey({
         provider: "cloudflare-workers-ai",
         model: "clef-2",
-        contractVersion: "v2",
+        contractVersion: "v3",
         poolAddress: "poolA",
         statsSource: "datapi",
         netDriftBins: 13,
@@ -499,7 +499,7 @@ describe("systemOne verdict cache", () => {
       systemOneCacheKey({
         provider: "gemini-decisions",
         model: "gemini-decision-2",
-        contractVersion: "v2",
+        contractVersion: "v3",
         poolAddress: "poolA",
         statsSource: "datapi",
         netDriftBins: 7,
@@ -509,7 +509,7 @@ describe("systemOne verdict cache", () => {
       systemOneCacheKey({
         provider: "cloudflare-workers-ai",
         model: "clef-2",
-        contractVersion: "v2",
+        contractVersion: "v3",
         poolAddress: "poolA",
         statsSource: "geckoterminal",
         netDriftBins: 7,
