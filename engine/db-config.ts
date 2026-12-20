@@ -4,7 +4,7 @@ import { PublicKey } from "@solana/web3.js";
 import { createLogger } from "./logger.js";
 import { setupCustomSQLite } from "./db.js";
 import { INTENTIONAL_EMPTY_KEYS } from "./config-toml.js";
-import type { AppConfig } from "./config-service.js";
+import type { AppConfig } from "./config/types.js";
 import {
   defaultSystemOneModelForProvider,
   normalizeSystemOneProvider,

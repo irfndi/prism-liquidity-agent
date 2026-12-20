@@ -1,6 +1,6 @@
-import type { PositionRecord } from "../db-service.js";
+import type { PositionRecord } from "../db/position-types.js";
 import type { EnhancedTransaction } from "../helius-transactions.js";
-import type { JsonValue } from "../services.js";
+import type { JsonValue } from "../types.js";
 
 export const TX_HISTORY_LAST_SIGNATURE_KEY = "tx_history_last_signature";
 export const TX_HISTORY_LAST_TS_KEY = "tx_history_last_ts";

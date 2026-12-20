@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { createLogger } from "./logger.js";
 import { TxSendAmbiguityError, underlyingErrorMessage } from "./errors.js";
 import { RPC_SECRET_ENV_KEYS, redactConfiguredSecrets, redactRpcText } from "./rpc-url.js";
-import type { JsonValue } from "./services.js";
+import type { JsonValue } from "./types.js";
 
 const logger = createLogger("adapter-retry");
 

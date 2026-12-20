@@ -1,8 +1,10 @@
 import { Effect, Layer } from "effect";
-import { ConfigService } from "./config-service.js";
+import { ConfigService } from "./contracts/core.js";
+import { OrcaMarketService, type OrcaPoolObservation } from "./contracts/market-and-external.js";
 import { createLogger } from "./logger.js";
 import { BoundedTtlCache, PublicProviderBreaker, RequestPacer } from "./public-data-client.js";
-import { OrcaMarketService } from "./services.js";
+
+export type { OrcaPoolObservation, OrcaPoolTokenInfo } from "./contracts/market-and-external.js";
 import type { VenuePoolSnapshot } from "./venue-model.js";
 import { priceFromTick } from "./venue-math.js";
 import { getOrcaPool, getOrcaTopPools, type OrcaRequestOptions } from "./venues/orca-readonly.js";
@@ -51,42 +53,6 @@ const ORCA_BREAKER_FAILURE_THRESHOLD = 3;
 const ORCA_BREAKER_OPEN_MS = 30_000;
 const DEX_BREAKER_FAILURE_THRESHOLD = 3;
 const DEX_BREAKER_OPEN_MS = 60_000;
-
-export interface OrcaPoolTokenInfo {
-  readonly mint: string;
-  readonly symbol: string | null;
-  readonly decimals: number | null;
-}
-
-export interface OrcaPoolObservation {
-  readonly protocol: "orca";
-  readonly venue: "orca-whirlpool";
-  readonly poolAddress: string;
-  readonly pairName: string;
-  readonly tokenX: OrcaPoolTokenInfo;
-  readonly tokenY: OrcaPoolTokenInfo;
-  readonly tvlUsd: number | null;
-  readonly volume24hUsd: number | null;
-  readonly fees24hUsd: number | null;
-  readonly feeAprPct: number | null;
-  /** Real fee tier in parts-per-million (Orca `feeRate` is already ppm). */
-  readonly feeRatePpm: number | null;
-  readonly tickSpacing: number | null;
-  readonly currentTick: number | null;
-  readonly sqrtPriceX64: string | null;
-  readonly activeLiquidity: string | null;
-  readonly adaptiveFee: boolean | null;
-  readonly hasWarning: boolean | null;
-  readonly warnings: ReadonlyArray<string>;
-  /** tokenY per tokenX (human units), tick-derived; null when unknowable. */
-  readonly priceNative: number | null;
-  readonly tokenXPriceUsd: number | null;
-  readonly tokenYPriceUsd: number | null;
-  readonly poolCreatedAtMs: number | null;
-  readonly poolAgeHours: number | null;
-  readonly observedAt: number;
-  readonly statsSource: "orca-api-v2";
-}
 
 export interface OrcaFetchOptions extends Omit<OrcaRequestOptions, "baseUrl"> {
   readonly baseUrl?: string | undefined;

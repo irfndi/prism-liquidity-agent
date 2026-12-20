@@ -1015,3 +1015,66 @@ export interface SystemOneBudgetReservationInput {
 }
 
 export interface SystemOneBudgetReservationRecord extends SystemOneBudgetReservationInput {}
+
+// ─── Adapter fee-conversion / entry-prep result contracts ────────────────────
+
+/**
+ * One claimed-fee leg's conversion outcome. `skipped` legs (zero amount or the
+ * target mint itself) carry `error: null`; a failed swap carries the message so
+ * the engine can warn without losing the other leg's proceeds.
+ */
+export interface FeeConversionLegResult {
+  readonly mint: string;
+  readonly amountAtomic: string;
+  /**
+   * `unresolved` = the swap was BROADCAST but its landing could not be
+   * established: it may still land, so the leg is neither a known conversion
+   * nor a known non-conversion (never booked as a failed leg's retained
+   * tokens). `signature` carries the submitted tx when known.
+   */
+  readonly status: "converted" | "skipped" | "failed" | "unresolved";
+  readonly outputAtomic: string | null;
+  readonly signature: string | null;
+  readonly error: string | null;
+  /**
+   * The leg's mint was already the destination mint: nothing swapped, so the
+   * amount is reported here but excluded from the swap-output total and from
+   * the conversion-shortfall book (pricing the same held atomics at two marks
+   * fabricated price-drift debits).
+   */
+  readonly passthrough?: boolean;
+  /**
+   * Pre-swap USD value of this leg's claimed amount, priced on the shared
+   * conversion-time basis for every leg. The engine subtracts conversion
+   * slippage only against the legs that actually converted, so a failed leg
+   * still sitting in the wallet is never booked as a loss. null = unpriceable
+   * (the shortfall is then not booked).
+   */
+  readonly inputUsd?: number | null;
+}
+
+export interface EntryPreparationReceipt {
+  readonly inputMint: string;
+  readonly outputMint: string;
+  readonly inputAmountAtomic: bigint;
+  readonly acquiredAmountAtomic: bigint;
+  readonly txSignature: string;
+  /**
+   * USD value of the swap INPUT at prep-time prices (null/undefined =
+   * unpriceable or unrecorded). Paired with acquiredUsd + feeUsd so the
+   * caller can book the prep swap's true cost (slippage vs spot + the
+   * on-chain tx fee incl. Jupiter priority fee) into entry overhead —
+   * previously prep swaps settled before the adapter's overhead snapshot
+   * and their cost never entered PnL at all.
+   */
+  readonly inputUsd?: number | null;
+  /** USD value of the ACQUIRED output (balance-delta fill) at prep prices. */
+  readonly acquiredUsd?: number | null;
+  /** On-chain tx fee (meta.fee, incl. priority) in USD; null = unreadable. */
+  readonly feeUsd?: number | null;
+}
+
+export interface EntryPreparationOutcome {
+  readonly status: "complete" | "partial";
+  readonly receipts: ReadonlyArray<EntryPreparationReceipt>;
+}

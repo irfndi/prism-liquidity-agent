@@ -1,6 +1,6 @@
 import { Effect, Layer } from "effect";
 import { createDatabase, runDbLifecycleMaintenance } from "./db.js";
-import { DbService, type DbApi } from "./services.js";
+import { DbService, type DbApi } from "./contracts/db.js";
 import { PersistenceContractError } from "./errors.js";
 import {
   PRICE_SCALE_MIGRATION_KEY,

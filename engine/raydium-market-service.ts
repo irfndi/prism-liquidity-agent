@@ -1,9 +1,20 @@
 import { Effect, Layer } from "effect";
-import { ConfigService } from "./config-service.js";
+import { ConfigService } from "./contracts/core.js";
+import {
+  RaydiumMarketService,
+  type RaydiumPoolObservation,
+  type RaydiumPoolTypeFilter,
+  type RaydiumTokenInfo,
+} from "./contracts/market-and-external.js";
 import { createLogger } from "./logger.js";
 import { BoundedTtlCache, PublicProviderBreaker, RequestPacer } from "./public-data-client.js";
-import { RaydiumMarketService } from "./services.js";
 import { type RaydiumPoolSnapshot, type RaydiumSnapshotToken, type RaydiumVenue } from "./types.js";
+
+export type {
+  RaydiumPoolObservation,
+  RaydiumPoolTypeFilter,
+  RaydiumTokenInfo,
+} from "./contracts/market-and-external.js";
 
 /**
  * Read-only Raydium market-data provider (Raydium API v3, keyless).
@@ -67,7 +78,6 @@ export const RAYDIUM_PROGRAM_IDS = {
   cpmm: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
 } as const;
 
-export type RaydiumPoolTypeFilter = "all" | "concentrated" | "standard";
 export type RaydiumSortField = "default" | "liquidity" | "volume24h" | "fee24h" | "apr24h";
 
 const VENUE_BY_PROGRAM_ID = new Map<string, RaydiumVenue>([
@@ -75,47 +85,6 @@ const VENUE_BY_PROGRAM_ID = new Map<string, RaydiumVenue>([
   [RAYDIUM_PROGRAM_IDS.clmm, "raydium-clmm"],
   [RAYDIUM_PROGRAM_IDS.cpmm, "raydium-cpmm"],
 ]);
-
-export interface RaydiumTokenInfo extends RaydiumSnapshotToken {
-  readonly name: string;
-  readonly tokenProgram: string | null;
-  readonly tags: ReadonlyArray<string>;
-}
-
-export interface RaydiumPoolObservation {
-  readonly protocol: "raydium";
-  readonly venue: RaydiumVenue;
-  readonly poolAddress: string;
-  readonly poolType: string;
-  readonly programId: string;
-  readonly poolTypes: ReadonlyArray<string>;
-  readonly pairName: string;
-  readonly tokenA: RaydiumTokenInfo;
-  readonly tokenB: RaydiumTokenInfo;
-  readonly tvlUsd: number;
-  readonly volume24hUsd: number;
-  readonly fees24hUsd: number;
-  readonly feeAprPct: number | null;
-  readonly aprPct: number | null;
-  readonly rewardAprPct: number | null;
-  readonly feeRate: number | null;
-  readonly tradeFeeRate: number | null;
-  readonly protocolFeeRate: number | null;
-  readonly fundFeeRate: number | null;
-  readonly tickSpacing: number | null;
-  readonly configId: string | null;
-  readonly hasDynamicFee: boolean | null;
-  readonly feeOn: string | null;
-  readonly marketId: string | null;
-  readonly priceNative: number | null;
-  readonly tokenAPriceUsd: number | null;
-  readonly tokenBPriceUsd: number | null;
-  readonly poolCreatedAtMs: number | null;
-  readonly poolAgeHours: number | null;
-  readonly poolAgeSource: "raydium-open-time" | "dexscreener-pair-created-at" | null;
-  readonly observedAt: number;
-  readonly statsSource: "raydium-api-v3";
-}
 
 /** Bare fetch signature so global fetch, Bun fetch, and test fakes all fit. */
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;

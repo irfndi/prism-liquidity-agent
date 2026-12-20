@@ -16,7 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { createLogger } from "./logger.js";
 import type { FetchLike } from "./token-risk-service.js";
-import type { JsonValue } from "./services.js";
+import type { JsonValue } from "./types.js";
 import {
   SYSTEMONE_CONTRACT_VERSION,
   SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,

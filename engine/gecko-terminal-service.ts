@@ -1,7 +1,9 @@
 import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
-import { GeckoTerminalService, type JsonValue } from "./services.js";
-import { positivePriceOrNull, type PoolState } from "./types.js";
+import { GeckoTerminalService, type GeckoPoolStats } from "./contracts/market-and-external.js";
+import { positivePriceOrNull, type JsonValue, type PoolState } from "./types.js";
+
+export type { GeckoPoolStats } from "./contracts/market-and-external.js";
 import {
   resetGeckoPacerForTest,
   setGeckoRequestIntervalMsForTest,
@@ -162,17 +164,6 @@ export function clearGeckoCacheForTest(): void {
  * fake are both assignable without casts.
  */
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
-
-/** Real pool stats resolved from GeckoTerminal. `tvlUsd` is null when the pool
- *  has no usable reserve — the caller treats that as "unavailable" and falls
- *  through to the next source rather than enriching with garbage. */
-export interface GeckoPoolStats {
-  readonly tvlUsd: number | null;
-  readonly volume24hUsd: number;
-  readonly fees24hUsd: number;
-  readonly basePriceUsd: number | null;
-  readonly quotePriceUsd: number | null;
-}
 
 // ─── Response parsing (live-verified semantics) ──────────────────────────────
 

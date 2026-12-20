@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { getPrismDataDir } from "./paths.js";
 import type { FetchLike } from "./token-risk-service.js";
-import type { JsonValue } from "./services.js";
+import type { JsonValue } from "./types.js";
 
 export type SystemOneProtocol = "cloudflare-workers-ai" | "gemini-decisions" | "systemone-compat";
 

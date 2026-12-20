@@ -10,7 +10,7 @@
 // deposit_shape_clear question id and its depositShapeClearNoul projection.
 import { Schema } from "effect";
 import type { EntryStrategySpec } from "./types.js";
-import type { JsonValue } from "./services.js";
+import type { JsonValue } from "./types.js";
 
 export const SYSTEMONE_CONTRACT_VERSION = "2026-12-18.v2";
 export const SYSTEMONE_STATE_SCHEMA_VERSION = 2;

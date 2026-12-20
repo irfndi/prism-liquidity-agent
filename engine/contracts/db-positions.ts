@@ -1,0 +1,476 @@
+import type { Effect } from "effect";
+import type { HarnessPositionSnapshot } from "../db/position-types.js";
+import type { PnlAudit } from "../pnl-audit.js";
+import type { JsonValue } from "../types.js";
+
+/** Position ledger CRUD, per-cycle state, realized-PnL reads, and events. */
+export interface DbPositionsApi {
+  /**
+   * Positions are keyed by position identity, not pool address: the on-chain
+   * position pubkey for live positions, a stable synthetic `paper-…` id for
+   * paper positions. A pool may hold multiple positions; every per-position
+   * method below takes the position id.
+   */
+  readonly savePosition: (pos: {
+    positionId: string;
+    poolAddress: string;
+    positionPubKey: string | null;
+    depositedUsd: number;
+    currentValueUsd: number;
+    tokenXSymbol: string;
+    tokenYSymbol: string;
+    tokenXMint?: string | null | undefined;
+    tokenYMint?: string | null | undefined;
+    activeBinId: number;
+    lowerBinId: number;
+    upperBinId: number;
+    timestamp: number;
+    outOfRangeSince: number | null;
+    oorCycleCount: number;
+    lastFeeClaimAt: number;
+    trailingStopThreshold: number | null;
+    highestValueUsd: number | null;
+    lastRebalanceAt: number;
+    paperExitedAt: number | null;
+    entrySignalTimestamp: number | null;
+    entrySignalSnapshotId: number | null;
+    entryPriceUsd: number | null;
+    entryAmountXUsd: number | null;
+    entryAmountYUsd: number | null;
+    cumulativeFeesClaimedUsd: number;
+    cumulativeRewardsClaimedUsd: number;
+    closedAt: number | null;
+    realizedPnlUsd: number | null;
+    /** SOL price captured at ENTER; null/legacy = unknown. */
+    entrySolPriceUsd?: number | null;
+    /** Realized PnL denominated in SOL; null when unpriced or SOL price unknown. */
+    realizedPnlSol?: number | null;
+    /** Fallen-angel lifecycle state (Wave 19); optional so legacy callers compile. */
+    positionMode?: string | null;
+    tpLadderJson?: string | null;
+    invalidationStopPrice?: number | null;
+    /** Runner-mode entry (Heart Attack); optional so legacy callers compile. */
+    launchRunner?: boolean | null;
+    /** Runner scale-in state; optional so legacy callers compile. */
+    launchRunnerSteps?: number | null;
+    launchRunnerAnchorPrice?: number | null;
+    valuationAnchorPriceUsd?: number | null;
+    valuationAnchorBinId?: number | null;
+    valuationAnchorValueUsd?: number | null;
+    /** Quote-token (token Y) USD price at the valuation-anchor print (#325). */
+    valuationAnchorQuotePriceUsd?: number | null;
+    /** Cash spent beyond the deposit (rent + entry fee + wrap). */
+    entryOverheadUsd?: number | null | undefined;
+    settlementCloseSolProceedsUsd?: number | null | undefined;
+    settlementDirectLegProceedsUsd?: number | null | undefined;
+    settlementDirectLegAtomicsJson?: string | null | undefined;
+    entryDistribution?: string | null | undefined;
+    redistributionAnchorBinId?: number | null | undefined;
+  }) => Effect.Effect<void, Error>;
+
+  readonly getPosition: (positionId: string) => Effect.Effect<
+    {
+      positionId: string;
+      poolAddress: string;
+      positionPubKey: string | null;
+      depositedUsd: number;
+      currentValueUsd: number;
+      tokenXSymbol: string;
+      tokenYSymbol: string;
+      tokenXMint?: string | null | undefined;
+      tokenYMint?: string | null | undefined;
+      activeBinId: number;
+      lowerBinId: number;
+      upperBinId: number;
+      timestamp: number;
+      outOfRangeSince: number | null;
+      oorCycleCount: number;
+      lastFeeClaimAt: number;
+      trailingStopThreshold: number | null;
+      highestValueUsd: number | null;
+      lastRebalanceAt: number;
+      paperExitedAt: number | null;
+      entrySignalTimestamp: number | null;
+      entrySignalSnapshotId: number | null;
+      entryPriceUsd: number | null;
+      entryAmountXUsd: number | null;
+      entryAmountYUsd: number | null;
+      cumulativeFeesClaimedUsd: number;
+      cumulativeRewardsClaimedUsd: number;
+      closedAt: number | null;
+      realizedPnlUsd: number | null;
+      entrySolPriceUsd?: number | null;
+      realizedPnlSol?: number | null;
+      positionMode?: string | null;
+      tpLadderJson?: string | null;
+      invalidationStopPrice?: number | null;
+      launchRunner?: boolean | null;
+      launchRunnerSteps?: number | null;
+      launchRunnerAnchorPrice?: number | null;
+      valuationAnchorPriceUsd?: number | null;
+      valuationAnchorBinId?: number | null;
+      valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
+      entryOverheadUsd?: number | null | undefined;
+      settlementCloseSolProceedsUsd?: number | null | undefined;
+      settlementDirectLegProceedsUsd?: number | null | undefined;
+      settlementDirectLegAtomicsJson?: string | null | undefined;
+      closePendingVerificationAt?: number | null | undefined;
+      entryDistribution?: string | null | undefined;
+      redistributionAnchorBinId?: number | null | undefined;
+    } | null,
+    Error
+  >;
+
+  readonly getAllPositions: () => Effect.Effect<
+    ReadonlyArray<{
+      positionId: string;
+      poolAddress: string;
+      positionPubKey: string | null;
+      depositedUsd: number;
+      currentValueUsd: number;
+      tokenXSymbol: string;
+      tokenYSymbol: string;
+      tokenXMint?: string | null | undefined;
+      tokenYMint?: string | null | undefined;
+      activeBinId: number;
+      lowerBinId: number;
+      upperBinId: number;
+      timestamp: number;
+      outOfRangeSince: number | null;
+      oorCycleCount: number;
+      lastFeeClaimAt: number;
+      trailingStopThreshold: number | null;
+      highestValueUsd: number | null;
+      lastRebalanceAt: number;
+      paperExitedAt: number | null;
+      entrySignalTimestamp: number | null;
+      entrySignalSnapshotId: number | null;
+      entryPriceUsd: number | null;
+      entryAmountXUsd: number | null;
+      entryAmountYUsd: number | null;
+      cumulativeFeesClaimedUsd: number;
+      cumulativeRewardsClaimedUsd: number;
+      closedAt: number | null;
+      realizedPnlUsd: number | null;
+      entrySolPriceUsd?: number | null;
+      realizedPnlSol?: number | null;
+      positionMode?: string | null;
+      tpLadderJson?: string | null;
+      invalidationStopPrice?: number | null;
+      launchRunner?: boolean | null;
+      launchRunnerSteps?: number | null;
+      launchRunnerAnchorPrice?: number | null;
+      valuationAnchorPriceUsd?: number | null;
+      valuationAnchorBinId?: number | null;
+      valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
+      entryOverheadUsd?: number | null | undefined;
+      settlementCloseSolProceedsUsd?: number | null | undefined;
+      settlementDirectLegProceedsUsd?: number | null | undefined;
+      settlementDirectLegAtomicsJson?: string | null | undefined;
+      closePendingVerificationAt?: number | null | undefined;
+    }>,
+    Error
+  >;
+
+  readonly getPaperExitedPositions: () => Effect.Effect<
+    ReadonlyArray<{
+      positionId: string;
+      poolAddress: string;
+      positionPubKey: string | null;
+      depositedUsd: number;
+      currentValueUsd: number;
+      tokenXSymbol: string;
+      tokenYSymbol: string;
+      tokenXMint?: string | null | undefined;
+      tokenYMint?: string | null | undefined;
+      activeBinId: number;
+      lowerBinId: number;
+      upperBinId: number;
+      timestamp: number;
+      outOfRangeSince: number | null;
+      oorCycleCount: number;
+      lastFeeClaimAt: number;
+      trailingStopThreshold: number | null;
+      highestValueUsd: number | null;
+      lastRebalanceAt: number;
+      paperExitedAt: number | null;
+      entrySignalTimestamp: number | null;
+      entrySignalSnapshotId: number | null;
+      entryPriceUsd: number | null;
+      entryAmountXUsd: number | null;
+      entryAmountYUsd: number | null;
+      cumulativeFeesClaimedUsd: number;
+      cumulativeRewardsClaimedUsd: number;
+      closedAt: number | null;
+      realizedPnlUsd: number | null;
+      entrySolPriceUsd?: number | null;
+      realizedPnlSol?: number | null;
+      positionMode?: string | null;
+      tpLadderJson?: string | null;
+      invalidationStopPrice?: number | null;
+      launchRunner?: boolean | null;
+      launchRunnerSteps?: number | null;
+      launchRunnerAnchorPrice?: number | null;
+      valuationAnchorPriceUsd?: number | null;
+      valuationAnchorBinId?: number | null;
+      valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
+      entryOverheadUsd?: number | null | undefined;
+      settlementCloseSolProceedsUsd?: number | null | undefined;
+      settlementDirectLegProceedsUsd?: number | null | undefined;
+      settlementDirectLegAtomicsJson?: string | null | undefined;
+      closePendingVerificationAt?: number | null | undefined;
+    }>,
+    Error
+  >;
+
+  readonly deletePosition: (positionId: string) => Effect.Effect<void, Error>;
+
+  readonly markPaperExited: (positionId: string) => Effect.Effect<void, Error>;
+
+  readonly closePosition: (
+    positionId: string,
+    realizedPnlUsd: number | null,
+    realizedPnlSol?: number | null,
+    /**
+     * Settlement mark to persist on the closed row (paper cost-basis close
+     * during a pool-read outage). Omitted/null keeps the stored value.
+     */
+    currentValueUsd?: number | null,
+  ) => Effect.Effect<void, Error>;
+
+  readonly markClosePendingVerification: (
+    positionId: string,
+    at: number,
+  ) => Effect.Effect<void, Error>;
+
+  readonly clearClosePendingVerification: (positionId: string) => Effect.Effect<void, Error>;
+
+  readonly getPendingCloseVerificationPositions: () => Effect.Effect<ReadonlyArray<string>, Error>;
+
+  /**
+   * Projected closed-position PnL observations (position id, pool, realized
+   * USD only) ordered newest-first. Bounded read for the pool kill switches
+   * and System One loss-streak input; callers fall back to getClosedPositions
+   * when an older layer lacks it.
+   */
+  readonly getClosedPnlObservations?: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly positionId: string;
+      readonly poolAddress: string;
+      readonly realizedPnlUsd: number | null;
+    }>,
+    Error
+  >;
+
+  readonly getClosedPositions: () => Effect.Effect<
+    ReadonlyArray<{
+      positionId: string;
+      poolAddress: string;
+      positionPubKey: string | null;
+      depositedUsd: number;
+      currentValueUsd: number;
+      tokenXSymbol: string;
+      tokenYSymbol: string;
+      tokenXMint?: string | null | undefined;
+      tokenYMint?: string | null | undefined;
+      activeBinId: number;
+      lowerBinId: number;
+      upperBinId: number;
+      timestamp: number;
+      outOfRangeSince: number | null;
+      oorCycleCount: number;
+      lastFeeClaimAt: number;
+      trailingStopThreshold: number | null;
+      highestValueUsd: number | null;
+      lastRebalanceAt: number;
+      paperExitedAt: number | null;
+      entrySignalTimestamp: number | null;
+      entrySignalSnapshotId: number | null;
+      entryPriceUsd: number | null;
+      entryAmountXUsd: number | null;
+      entryAmountYUsd: number | null;
+      cumulativeFeesClaimedUsd: number;
+      cumulativeRewardsClaimedUsd: number;
+      closedAt: number | null;
+      realizedPnlUsd: number | null;
+      entrySolPriceUsd?: number | null;
+      realizedPnlSol?: number | null;
+      positionMode?: string | null;
+      tpLadderJson?: string | null;
+      invalidationStopPrice?: number | null;
+      launchRunner?: boolean | null;
+      launchRunnerSteps?: number | null;
+      launchRunnerAnchorPrice?: number | null;
+      valuationAnchorPriceUsd?: number | null;
+      valuationAnchorBinId?: number | null;
+      valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
+      entryOverheadUsd?: number | null | undefined;
+      settlementCloseSolProceedsUsd?: number | null | undefined;
+      settlementDirectLegProceedsUsd?: number | null | undefined;
+      settlementDirectLegAtomicsJson?: string | null | undefined;
+      closePendingVerificationAt?: number | null | undefined;
+    }>,
+    Error
+  >;
+
+  /**
+   * Newest-first realized-PnL entries for the rolling halt window (AX-PERF):
+   * SQL-side equivalent of filtering `getClosedPositions()` to known
+   * (finite, non-null) realizations for the active denomination, applying the
+   * override baseline (`COALESCE(closed_at, paper_exited_at) > since`), then
+   * taking the newest `limit`. Returns at most `limit` light entries instead
+   * of materializing the whole closed ledger (~40 columns/row, unbounded).
+   */
+  readonly getRecentClosedRealizations: (input: {
+    readonly limit: number;
+    readonly useSol: boolean;
+    readonly sinceClosedAtMs?: number | undefined;
+  }) => Effect.Effect<
+    ReadonlyArray<{
+      readonly realizedPnlUsd: number | null;
+      readonly realizedPnlSol: number | null;
+      readonly closedAt: number | null;
+    }>,
+    Error
+  >;
+
+  /** SUM(realized_pnl_usd) over rows with closed_at >= dayStartMs. */
+  readonly getDailyRealizedPnlSum: (dayStartMs: number) => Effect.Effect<number, Error>;
+
+  /**
+   * SUM(realized_pnl_usd) over every closed/paper-exited row with a finite
+   * known figure. Read-only; optional so lightweight DbApi mocks keep working
+   * (the harness read model falls back to summing getClosedPositions).
+   */
+  readonly getRealizedPnlTotal?: () => Effect.Effect<number, Error>;
+
+  /**
+   * Consistent position ledger snapshot (active + pending-close rows and the
+   * closed-ledger realized totals) from ONE SQLite read transaction, so a
+   * close committing mid-read can neither double-count nor vanish. Optional;
+   * the harness read model falls back to separate reads when absent.
+   */
+  readonly readHarnessPositionSnapshot?: () => Effect.Effect<HarnessPositionSnapshot, Error>;
+
+  /**
+   * SUM(realized_pnl_sol) over rows with closed_at >= dayStartMs (SOL twin
+   * of getDailyRealizedPnlSum, for the SOL daily baseline seed). Optional so
+   * legacy mocks compile unchanged — an absent/failing read leaves the SOL
+   * baseline unknown that day (fail-closed for the SOL gate, USD unchanged).
+   */
+  readonly getDailyRealizedPnlSumSol?:
+    | ((dayStartMs: number) => Effect.Effect<number, Error>)
+    | undefined;
+
+  /** SUM(realized) over hot-window rows closed in [dayStartMs, +1d) (COALESCE
+   *  of closed_at/paper_exited_at; NULL realized counts 0, as SQL SUM does). */
+  readonly getHotWindowRealizedSumSince: (dayStartMs: number) => Effect.Effect<number, Error>;
+
+  /**
+   * Latest COALESCE(closed_at, paper_exited_at) among hot-window rows for
+   * one pool closed at/after `sinceMs` with realized_pnl_usd < 0, or null.
+   * Read at hot ENTER time, so settlement-actualized revisions count.
+   * Optional so legacy mocks compile unchanged — an absent/failing read is
+   * fail-open (no re-entry block).
+   */
+  readonly getLatestHotWindowLossCloseAt?: (
+    poolAddress: string,
+    sinceMs: number,
+  ) => Effect.Effect<number | null, Error>;
+
+  /** Count of CLOSED non-hot-window rows for one pool opened in
+   *  [dayStartMs, +1d) — the closed half of the churn-guard daily entry
+   *  count (hot-window positions are exempt from the churn guard). */
+  readonly countPoolClosedEntriesOpenedOnDay: (
+    poolAddress: string,
+    dayStartMs: number,
+  ) => Effect.Effect<number, Error>;
+
+  /** SUM(realized_pnl_usd) over closed paper rows (position_pubkey IS NULL). */
+  readonly getPaperClosedRealizedSum: () => Effect.Effect<number, Error>;
+
+  /** Events for ONE position (position_id index), oldest first — the
+   *  per-position projection of `getPositionEvents`. */
+  readonly getPositionEventsByPosition: (positionId: string) => Effect.Effect<
+    ReadonlyArray<{
+      id: string;
+      poolAddress: string;
+      positionPubKey: string | null;
+      positionId: string | null;
+      event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
+      valueUsd: number | null;
+      feesUsd: number | null;
+      price: number | null;
+      metadata: string | null;
+      createdAt: number;
+    }>,
+    Error
+  >;
+
+  /** Narrow per-cycle position update (mark + accrued fees + OOR counters):
+   *  writes only the columns `refreshPositionValue`/`trackPositionRange`
+   *  mutate, instead of the 39-column `savePosition` upsert. */
+  readonly updatePositionCycleState: (
+    positionId: string,
+    state: {
+      readonly currentValueUsd: number;
+      readonly highestValueUsd: number | null;
+      readonly cumulativeFeesClaimedUsd: number;
+      readonly outOfRangeSince: number | null;
+      readonly oorCycleCount: number;
+    },
+  ) => Effect.Effect<void, Error>;
+
+  /**
+   * Re-derive realized PnL for positions closed at/after `sinceMs` and report
+   * ledger drift / missing rent provenance (the per-cycle runtime invariant;
+   * see engine/pnl-audit.ts). Resolves null when the read itself failed —
+   * distinguishable from a successful empty audit so the caller can RETAIN
+   * its watermark and retry the same window next cycle instead of silently
+   * skipping the failed window's closes. Never fails as an Effect. Optional
+   * so existing DbApi test doubles stay valid; production DbLive provides it.
+   */
+  readonly auditRecentCloses?: (sinceMs: number) => Effect.Effect<PnlAudit | null, Error>;
+
+  readonly savePositionEvent: (event: {
+    id: string;
+    poolAddress: string;
+    positionPubKey: string | null;
+    positionId: string | null;
+    event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
+    valueUsd: number | null;
+    feesUsd: number | null;
+    price: number | null;
+    metadata?: JsonValue | null;
+    createdAt: number;
+  }) => Effect.Effect<void, Error>;
+
+  readonly getPositionEvents: (
+    poolAddress: string,
+    limit?: number,
+  ) => Effect.Effect<
+    ReadonlyArray<{
+      id: string;
+      poolAddress: string;
+      positionPubKey: string | null;
+      positionId: string | null;
+      event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
+      valueUsd: number | null;
+      feesUsd: number | null;
+      price: number | null;
+      metadata: string | null;
+      createdAt: number;
+    }>,
+    Error
+  >;
+
+  readonly updatePositionValue: (
+    positionId: string,
+    currentValueUsd: number,
+    highestValueUsd?: number,
+  ) => Effect.Effect<void, Error>;
+}
