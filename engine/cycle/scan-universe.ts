@@ -1410,27 +1410,25 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
     {
       readonly saved: ReadonlyArray<DlmmProPaperPositionRecord>;
       readonly failed: number;
-      readonly staleGeneration: boolean;
+      readonly stale: boolean;
     },
     never
   > {
     return Effect.gen(function* () {
       const saved: DlmmProPaperPositionRecord[] = [];
       let failed = 0;
-      let staleGeneration = false;
+      let stale = false;
       for (const row of rows) {
+        if (stale) break;
         const result = yield* Effect.result(
-          rt.db.saveDlmmProPaperPositionIfGeneration(row, expectedGeneration),
+          rt.db.saveDlmmProPaperPositionIfResetGeneration(row, expectedGeneration),
         );
-        if (result._tag === "Failure") {
+        if (result._tag === "Success") {
+          if (result.success) saved.push(row);
+          else stale = true;
+        } else {
           failed += 1;
-          continue;
         }
-        if (!result.success) {
-          staleGeneration = true;
-          break;
-        }
-        saved.push(row);
       }
       if (failed > 0) {
         logger.warn("DLMM Pro paper lane: failed to persist paper rows", {
@@ -1438,51 +1436,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           total: rows.length,
         });
       }
-      return { saved, failed, staleGeneration };
-    });
-  }
-  function warnDlmmProPaperResetDuringRefresh(): void {
-    logger.warn("DLMM Pro paper lane: book reset during refresh — discarding stale writes");
-  }
-  function persistDlmmProPaperChanges(
-    changes: ReturnType<typeof evaluateDlmmProPaperLane>,
-    generation: number,
-  ): Effect.Effect<
-    {
-      readonly savedRows: ReadonlyArray<DlmmProPaperPositionRecord>;
-      readonly stale: boolean;
-    },
-    never
-  > {
-    return Effect.gen(function* () {
-      // Persist closes before spending their released capacity on entries.
-      // If any close write fails, the old open row still occupies a slot and
-      // cash in the DB, so do not persist entries admitted on that capacity.
-      // Every write is generation-gated so an interleaved reset wins.
-      const activeSaved = yield* rt.persistDlmmProPaperRows(changes.activeUpdates, generation);
-      if (activeSaved.staleGeneration) return { savedRows: [], stale: true };
-      const closedSaved = yield* rt.persistDlmmProPaperRows(changes.closedPositions, generation);
-      if (closedSaved.staleGeneration) return { savedRows: [], stale: true };
-      let openedSaved: ReadonlyArray<DlmmProPaperPositionRecord> = [];
-      if (closedSaved.failed > 0) {
-        if (changes.openedPositions.length > 0) {
-          logger.warn(
-            "DLMM Pro paper lane: skipping new entries because close persistence failed",
-            {
-              failedCloses: closedSaved.failed,
-              skippedEntries: changes.openedPositions.length,
-            },
-          );
-        }
-      } else {
-        const opened = yield* rt.persistDlmmProPaperRows(changes.openedPositions, generation);
-        if (opened.staleGeneration) return { savedRows: [], stale: true };
-        openedSaved = opened.saved;
-      }
-      return {
-        savedRows: [...activeSaved.saved, ...closedSaved.saved, ...openedSaved],
-        stale: false,
-      };
+      return { saved, failed, stale };
     });
   }
   function logDlmmProPaperChanges(
@@ -1523,17 +1477,68 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       },
     });
   }
+  function persistDlmmProPaperRefresh(
+    changes: ReturnType<typeof evaluateDlmmProPaperLane>,
+    refreshGeneration: number,
+  ): Effect.Effect<
+    {
+      readonly savedRows: ReadonlyArray<DlmmProPaperPositionRecord>;
+      readonly resetAborted: boolean;
+    },
+    never
+  > {
+    return Effect.gen(function* () {
+      // Persist closes before spending their released capacity on entries.
+      // If any close write fails, the old open row still occupies a slot and
+      // cash in the DB, so do not persist entries admitted on that capacity.
+      const activeSaved = yield* rt.persistDlmmProPaperRows(
+        changes.activeUpdates,
+        refreshGeneration,
+      );
+      if (activeSaved.stale) return { savedRows: [], resetAborted: true };
+      const closedSaved = yield* rt.persistDlmmProPaperRows(
+        changes.closedPositions,
+        refreshGeneration,
+      );
+      const priorSaved = [...activeSaved.saved, ...closedSaved.saved];
+      if (closedSaved.stale) return { savedRows: priorSaved, resetAborted: true };
+      if (closedSaved.failed > 0) {
+        if (changes.openedPositions.length > 0) {
+          logger.warn(
+            "DLMM Pro paper lane: skipping new entries because close persistence failed",
+            {
+              failedCloses: closedSaved.failed,
+              skippedEntries: changes.openedPositions.length,
+            },
+          );
+        }
+        return { savedRows: priorSaved, resetAborted: false };
+      }
+      const openedSaved = yield* rt.persistDlmmProPaperRows(
+        changes.openedPositions,
+        refreshGeneration,
+      );
+      return {
+        savedRows: [...priorSaved, ...openedSaved.saved],
+        resetAborted: openedSaved.stale,
+      };
+    });
+  }
   rt.refreshDlmmProPaperLane = (now: number, intervalMs: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.dlmmProMarketOption._tag !== "Some") return;
-      const generationResult = yield* Effect.result(rt.db.getDlmmProPaperGeneration());
+      // Capture the reset generation BEFORE reading the book / awaiting market
+      // observations: a concurrent `prism dlmm-pro-paper reset` deletes rows
+      // and bumps the generation atomically, so stale refresh writes fail the
+      // conditional generation check and can never resurrect deleted rows.
+      const generationResult = yield* Effect.result(rt.db.getDlmmProPaperResetGeneration());
       if (generationResult._tag === "Failure") {
-        logger.warn("DLMM Pro paper lane skipped: could not read paper-book generation", {
+        logger.warn("DLMM Pro paper lane skipped: could not read reset generation", {
           error: String(generationResult.failure),
         });
         return;
       }
-      const generation = generationResult.success;
+      const refreshGeneration = generationResult.success;
       const readResult = yield* Effect.result(rt.db.getDlmmProPaperPositions());
       if (readResult._tag === "Failure") {
         // Never reset the book to empty on a read failure: that would restore
@@ -1561,13 +1566,12 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         positions: existingPositions,
         observations,
       });
-      // Persist closes before spending their released capacity on entries.
-      // If any close write fails, the old open row still occupies a slot and
-      // cash in the DB, so do not persist entries admitted on that capacity.
-      // Every write is generation-gated so an interleaved reset wins.
-      const persisted = yield* persistDlmmProPaperChanges(changes, generation);
-      if (persisted.stale) {
-        warnDlmmProPaperResetDuringRefresh();
+      const persisted = yield* persistDlmmProPaperRefresh(changes, refreshGeneration);
+      if (persisted.resetAborted) {
+        logger.warn("DLMM Pro paper lane: skipping stale refresh after book reset", {
+          refreshGeneration,
+          skippedEntries: changes.openedPositions.length,
+        });
         return;
       }
       if (persisted.savedRows.length > 0) {

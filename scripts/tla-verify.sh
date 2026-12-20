@@ -137,11 +137,10 @@ run_must_pass OrcaPaper.tla OrcaPaperDisabled.cfg "OrcaPaperDisabled (ORCA_PAPER
 run_must_fail OrcaPaper.tla OrcaPaperBuggy.cfg "buggy orca-paper clamp-losses cash" AvailableCashMatchesSignedBook
 run_must_fail OrcaPaper.tla OrcaPaperOmitCostsBuggy.cfg "buggy orca-paper omit-close-costs" RealizedMatchesIdentity
 run_must_fail OrcaPaper.tla OrcaPaperGateBuggy.cfg "buggy orca-paper gate bypass" PaperOnlyGate
-run_must_pass DlmmProPaper.tla DlmmProPaperFixed.cfg "DlmmProPaperFixed (fail-closed access/activation/fee-floor/close-persistence admission)"
-run_must_fail DlmmProPaper.tla DlmmProPaperAccessBuggy.cfg "buggy dlmm-pro-paper unknown-access admission" AccessOpenRequired
-run_must_fail DlmmProPaper.tla DlmmProPaperActivationBuggy.cfg "buggy dlmm-pro-paper pre-activation admission" ActivatedRequired
-run_must_fail DlmmProPaper.tla DlmmProPaperFeeBuggy.cfg "buggy dlmm-pro-paper fee-floor bypass" FeeFloorRequired
-run_must_fail DlmmProPaper.tla DlmmProPaperCloseBuggy.cfg "buggy dlmm-pro-paper entry after failed close" NoEntryAfterFailedClose
+run_must_pass DlmmProPaper.tla DlmmProPaperFixed.cfg "DlmmProPaperFixed (fail-closed access, close-failure blocks entry, reset generation guards stale refresh)"
+run_must_fail DlmmProPaper.tla DlmmProPaperAccessBuggy.cfg "buggy dlmm-pro-paper access bypass" NoUnsafeEntry
+run_must_fail DlmmProPaper.tla DlmmProPaperCloseFailBuggy.cfg "buggy dlmm-pro-paper failed-close entry" FailedCloseBlocksEntry
+run_must_fail DlmmProPaper.tla DlmmProPaperResetRaceBuggy.cfg "buggy dlmm-pro-paper reset race resurrection" NoStaleResurrection
 run_must_pass RaydiumLive.tla RaydiumLiveFixed.cfg "RaydiumLiveFixed (live gate all preconditions, decrease-then-close, priced booking)"
 run_must_pass RaydiumLive.tla RaydiumLiveUnpricedFixed.cfg "RaydiumLiveUnpricedFixed (gate open but unpriced: realized never books)"
 run_must_fail RaydiumLive.tla RaydiumLiveGateBuggy.cfg "buggy raydium-live gate bypass" NoActionWithoutGate

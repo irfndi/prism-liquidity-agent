@@ -1462,59 +1462,6 @@ theorem orca_loss_is_not_a_gain : (orca_realized_gain_c (8000) (0) (100) (10000)
 theorem orca_flat_trip_no_costs_no_gain : (orca_realized_gain_c (10000) (0) (0) (10000)) = 0 := by decide
 
 theorem orca_flat_trip_no_costs_no_loss : (orca_realized_loss_c (10000) (0) (0) (10000)) = 0 := by decide
-
-/-! ## DLMM Pro paper-only lane -/
-
-theorem dlmm_pro_disabled_never_runs : ∀ (p : Bool), (dlmm_pro_paper_runs (false) (p)) = false := by intro p; rfl
-
-theorem dlmm_pro_live_never_runs : ∀ (e : Bool), (dlmm_pro_paper_runs (e) (false)) = false := by decide
-
-theorem dlmm_pro_runs_iff_both : ∀ (e p : Bool), (dlmm_pro_paper_runs (e) (p)) = ((e) && (p)) := by intro e p; rfl
-
-theorem dlmm_pro_runs_when_enabled_paper : (dlmm_pro_paper_runs (true) (true)) = true := by decide
-
-theorem dlmm_pro_access_unknown_eligibility_rejects : ∀ (a k t b c : Bool), (dlmm_pro_access_open (a) (k) (t) (b) (c) (false)) = false := by
-  intro a k t b c
-  simp [dlmm_pro_access_open]
-
-theorem dlmm_pro_access_unknown_activation_rejects : ∀ (a t b c e : Bool), (dlmm_pro_access_open (a) (false) (t) (b) (c) (e)) = false := by
-  intro a t b c e
-  simp [dlmm_pro_access_open]
-
-theorem dlmm_pro_access_pre_activation_rejects : ∀ (a k b c e : Bool), (dlmm_pro_access_open (a) (k) (false) (b) (c) (e)) = false := by
-  intro a k b c e
-  simp [dlmm_pro_access_open]
-
-theorem dlmm_pro_access_unknown_breaker_rejects : ∀ (a k t c e : Bool), (dlmm_pro_access_open (a) (k) (t) (false) (c) (e)) = false := by
-  intro a k t c e
-  simp [dlmm_pro_access_open]
-
-theorem dlmm_pro_access_all_confirmed_open : (dlmm_pro_access_open (true) (true) (true) (true) (true) (true)) = true := by decide
-
-theorem dlmm_pro_fee_unknown_rejects : ∀ (f : Nat), (dlmm_pro_fee_floor_ok (false) (f) (0)) = false := by
-  intro f
-  simp [dlmm_pro_fee_floor_ok]
-
-theorem dlmm_pro_fee_below_floor_rejects : (dlmm_pro_fee_floor_ok (true) (4999) (5000)) = false := by decide
-
-theorem dlmm_pro_fee_at_floor_admits : (dlmm_pro_fee_floor_ok (true) (5000) (5000)) = true := by decide
-
-theorem dlmm_pro_candidate_fee_floor_rejects :
-    (dlmm_pro_candidate_admitted (true) (true) (true) (true) (true) (4999) (5000) (20000) (20000) (2400) (2400)) = false := by decide
-
-theorem dlmm_pro_candidate_unknown_fee_rejects :
-    (dlmm_pro_candidate_admitted (true) (true) (true) (false) (true) (9000) (5000) (20000) (20000) (2400) (2400)) = false := by decide
-
-theorem dlmm_pro_candidate_at_floors_admits :
-    (dlmm_pro_candidate_admitted (true) (true) (true) (true) (true) (5000) (5000) (20000) (20000) (2400) (2400)) = true := by decide
-
-theorem dlmm_pro_entry_blocked_after_failed_close : ∀ (w : Bool), (dlmm_pro_entry_allowed_after_close (true) (w)) = false := by
-  intro w
-  simp [dlmm_pro_entry_allowed_after_close]
-
-theorem dlmm_pro_entry_allowed_when_close_ok : ∀ (w : Bool), (dlmm_pro_entry_allowed_after_close (false) (w)) = w := by
-  intro w
-  simp [dlmm_pro_entry_allowed_after_close]
 theorem raydium_live_disabled_never_runs : ∀ (p w pt : Bool), (raydium_live_runs (false) (p) (w) (pt)) = false := by decide
 
 theorem raydium_live_paper_never_runs : ∀ (e w pt : Bool), (raydium_live_runs (e) (true) (w) (pt)) = false := by decide
@@ -2941,6 +2888,381 @@ theorem settlement_retry_nonprepared_transient_terminal_boundary :
   intro p
   cases p <;> rfl
 
+/-! ## DLMM Pro paper-only scheduled-fee lane -/
+
+private theorem nat_max_le_of_le {a b c : Nat} (ha : a ≤ c) (hb : b ≤ c) : max a b ≤ c := by
+  by_cases h : a ≤ b
+  · rw [Nat.max_eq_right h]; exact hb
+  · have hba : b ≤ a := by omega
+    rw [Nat.max_eq_left hba]; exact ha
+
+theorem dlmm_pro_disabled_never_runs : ∀ (p : Bool), (dlmm_pro_paper_runs false p) = false := by
+  intro p; rfl
+
+theorem dlmm_pro_live_never_runs : ∀ (e : Bool), (dlmm_pro_paper_runs e false) = false := by
+  intro e; cases e <;> rfl
+
+theorem dlmm_pro_runs_iff_both : ∀ (e p : Bool), (dlmm_pro_paper_runs e p) = (e && p) := by
+  intro e p; rfl
+
+theorem dlmm_pro_activation_unknown_rejects :
+    ∀ (now activation : Nat), dlmm_pro_activation_ready false now activation = false := by
+  intro now activation; rfl
+
+theorem dlmm_pro_activation_pre_rejects :
+    ∀ (known : Bool) (now activation : Nat),
+      now < activation → dlmm_pro_activation_ready known now activation = false := by
+  intro known now activation h
+  unfold dlmm_pro_activation_ready
+  have hnle : ¬ activation ≤ now := by omega
+  simp [decide_eq_false_iff_not.mpr hnle]
+
+theorem dlmm_pro_activation_at_boundary_ready :
+    ∀ (activation : Nat), dlmm_pro_activation_ready true activation activation = true := by
+  intro activation
+  unfold dlmm_pro_activation_ready
+  simp
+
+theorem dlmm_pro_activation_after_ready :
+    ∀ (known : Bool) (now activation : Nat),
+      known = true → activation ≤ now → dlmm_pro_activation_ready known now activation = true := by
+  intro known now activation hk hle
+  unfold dlmm_pro_activation_ready
+  subst hk
+  simp [hle]
+
+theorem dlmm_pro_breaker_unknown_tripped_rejects :
+    ∀ (tripped actions_known actions_disabled : Bool),
+      dlmm_pro_breaker_clear false tripped actions_known actions_disabled = false := by
+  intro tripped actions_known actions_disabled; simp [dlmm_pro_breaker_clear]
+
+theorem dlmm_pro_breaker_unknown_actions_rejects :
+    ∀ (tripped_known tripped actions_disabled : Bool),
+      dlmm_pro_breaker_clear tripped_known tripped false actions_disabled = false := by
+  intro tripped_known tripped actions_disabled; simp [dlmm_pro_breaker_clear]
+
+theorem dlmm_pro_breaker_tripped_rejects :
+    ∀ (tripped_known actions_known actions_disabled : Bool),
+      dlmm_pro_breaker_clear tripped_known true actions_known actions_disabled = false := by
+  intro tripped_known actions_known actions_disabled; simp [dlmm_pro_breaker_clear]
+
+theorem dlmm_pro_breaker_actions_disabled_rejects :
+    ∀ (tripped_known tripped actions_known : Bool),
+      dlmm_pro_breaker_clear tripped_known tripped actions_known true = false := by
+  intro tripped_known tripped actions_known; simp [dlmm_pro_breaker_clear]
+
+theorem dlmm_pro_breaker_clear_admits :
+    dlmm_pro_breaker_clear true false true false = true := by decide
+
+theorem dlmm_pro_access_pre_activation_rejects :
+    ∀ (is_active activation_known eligible tripped_known tripped actions_known actions_disabled : Bool)
+      (now activation : Nat),
+      now < activation →
+        dlmm_pro_access_open is_active activation_known eligible tripped_known tripped
+          actions_known actions_disabled now activation = false := by
+  intro is_active activation_known eligible tripped_known tripped actions_known actions_disabled
+    now activation h
+  have hnle : ¬ activation ≤ now := by omega
+  simp [dlmm_pro_access_open, dlmm_pro_activation_ready, decide_eq_false_iff_not.mpr hnle]
+
+theorem dlmm_pro_access_unknown_activation_rejects :
+    ∀ (is_active eligible tripped_known tripped actions_known actions_disabled : Bool)
+      (now activation : Nat),
+      dlmm_pro_access_open is_active false eligible tripped_known tripped
+        actions_known actions_disabled now activation = false := by
+  intro is_active eligible tripped_known tripped actions_known actions_disabled now activation
+  simp [dlmm_pro_access_open, dlmm_pro_activation_ready]
+
+theorem dlmm_pro_access_inactive_rejects :
+    ∀ (activation_known eligible tripped_known tripped actions_known actions_disabled : Bool)
+      (now activation : Nat),
+      dlmm_pro_access_open false activation_known eligible tripped_known tripped
+        actions_known actions_disabled now activation = false := by
+  intro activation_known eligible tripped_known tripped actions_known actions_disabled now activation
+  simp [dlmm_pro_access_open]
+
+theorem dlmm_pro_access_ineligible_rejects :
+    ∀ (is_active activation_known tripped_known tripped actions_known actions_disabled : Bool)
+      (now activation : Nat),
+      dlmm_pro_access_open is_active activation_known false tripped_known tripped
+        actions_known actions_disabled now activation = false := by
+  intro is_active activation_known tripped_known tripped actions_known actions_disabled now activation
+  simp [dlmm_pro_access_open]
+
+theorem dlmm_pro_access_breaker_tripped_rejects :
+    ∀ (is_active activation_known eligible tripped_known actions_known actions_disabled : Bool)
+      (now activation : Nat),
+      dlmm_pro_access_open is_active activation_known eligible tripped_known true
+        actions_known actions_disabled now activation = false := by
+  intro is_active activation_known eligible tripped_known actions_known actions_disabled now activation
+  simp [dlmm_pro_access_open, dlmm_pro_breaker_clear]
+
+theorem dlmm_pro_access_breaker_unknown_rejects :
+    ∀ (is_active activation_known eligible actions_known actions_disabled : Bool)
+      (now activation : Nat),
+      dlmm_pro_access_open is_active activation_known eligible false false
+        actions_known actions_disabled now activation = false := by
+  intro is_active activation_known eligible actions_known actions_disabled now activation
+  simp [dlmm_pro_access_open, dlmm_pro_breaker_clear]
+
+theorem dlmm_pro_access_actions_disabled_rejects :
+    ∀ (is_active activation_known eligible tripped_known tripped actions_known : Bool)
+      (now activation : Nat),
+      dlmm_pro_access_open is_active activation_known eligible tripped_known tripped
+        actions_known true now activation = false := by
+  intro is_active activation_known eligible tripped_known tripped actions_known now activation
+  simp [dlmm_pro_access_open, dlmm_pro_breaker_clear]
+
+theorem dlmm_pro_access_open_admits :
+    dlmm_pro_access_open true true true true false true false 10 5 = true := by decide
+
+theorem dlmm_pro_candidate_pre_activation_rejects :
+    ∀ (venue_ok price_ok tick_known schedule_known is_active eligible
+        activation_known tripped_known tripped actions_known actions_disabled
+        tvl_known volume_pos fee_known age_known : Bool)
+      (now activation tvl fee_apr age tvl_floor fee_apr_floor age_floor : Nat),
+      now < activation →
+        dlmm_pro_candidate_admitted venue_ok price_ok tick_known schedule_known
+          is_active eligible activation_known tripped_known tripped actions_known
+          actions_disabled tvl_known volume_pos fee_known age_known
+          now activation tvl fee_apr age tvl_floor fee_apr_floor age_floor = false := by
+  intro venue_ok price_ok tick_known schedule_known is_active eligible
+    activation_known tripped_known tripped actions_known actions_disabled
+    tvl_known volume_pos fee_known age_known
+    now activation tvl fee_apr age tvl_floor fee_apr_floor age_floor h
+  have hnle : ¬ activation ≤ now := by omega
+  simp [dlmm_pro_candidate_admitted, dlmm_pro_access_open, dlmm_pro_activation_ready,
+    decide_eq_false_iff_not.mpr hnle]
+
+theorem dlmm_pro_candidate_unknown_access_rejects :
+    ∀ (venue_ok price_ok tick_known schedule_known is_active eligible
+        tripped_known tripped actions_known actions_disabled
+        tvl_known volume_pos fee_known age_known : Bool)
+      (now activation tvl fee_apr age tvl_floor fee_apr_floor age_floor : Nat),
+      dlmm_pro_candidate_admitted venue_ok price_ok tick_known schedule_known
+        is_active eligible false tripped_known tripped actions_known
+        actions_disabled tvl_known volume_pos fee_known age_known
+        now activation tvl fee_apr age tvl_floor fee_apr_floor age_floor = false := by
+  intro venue_ok price_ok tick_known schedule_known is_active eligible
+    tripped_known tripped actions_known actions_disabled
+    tvl_known volume_pos fee_known age_known
+    now activation tvl fee_apr age tvl_floor fee_apr_floor age_floor
+  simp [dlmm_pro_candidate_admitted, dlmm_pro_access_open, dlmm_pro_activation_ready]
+
+theorem dlmm_pro_candidate_breaker_tripped_rejects :
+    ∀ (venue_ok price_ok tick_known schedule_known is_active eligible
+        activation_known tripped_known actions_known actions_disabled
+        tvl_known volume_pos fee_known age_known : Bool)
+      (now activation tvl fee_apr age tvl_floor fee_apr_floor age_floor : Nat),
+      dlmm_pro_candidate_admitted venue_ok price_ok tick_known schedule_known
+        is_active eligible activation_known tripped_known true actions_known
+        actions_disabled tvl_known volume_pos fee_known age_known
+        now activation tvl fee_apr age tvl_floor fee_apr_floor age_floor = false := by
+  intro venue_ok price_ok tick_known schedule_known is_active eligible
+    activation_known tripped_known actions_known actions_disabled
+    tvl_known volume_pos fee_known age_known
+    now activation tvl fee_apr age tvl_floor fee_apr_floor age_floor
+  simp [dlmm_pro_candidate_admitted, dlmm_pro_access_open, dlmm_pro_breaker_clear]
+
+theorem dlmm_pro_candidate_tvl_below_floor_rejects :
+    dlmm_pro_candidate_admitted true true true true true true true true false true false
+      true true true true 10 5 19999 5000 2400 20000 5000 2400 = false := by decide
+
+theorem dlmm_pro_candidate_fee_apr_below_floor_rejects :
+    dlmm_pro_candidate_admitted true true true true true true true true false true false
+      true true true true 10 5 30000 4999 2400 20000 5000 2400 = false := by decide
+
+theorem dlmm_pro_candidate_age_below_floor_rejects :
+    dlmm_pro_candidate_admitted true true true true true true true true false true false
+      true true true true 10 5 30000 9000 2399 20000 5000 2400 = false := by decide
+
+theorem dlmm_pro_candidate_all_valid_admits :
+    dlmm_pro_candidate_admitted true true true true true true true true false true false
+      true true true true 10 5 30000 9000 2400 20000 5000 2400 = true := by decide
+
+theorem dlmm_pro_period_fee_ge_floor :
+    ∀ (cliff floor decay k : Nat), floor ≤ dlmm_pro_period_fee cliff floor decay k := by
+  intro cliff floor decay k
+  unfold dlmm_pro_period_fee
+  exact Nat.le_max_left floor (cliff - decay * k)
+
+theorem dlmm_pro_period_fee_le_cliff :
+    ∀ (cliff floor decay k : Nat), floor ≤ cliff →
+      dlmm_pro_period_fee cliff floor decay k ≤ cliff := by
+  intro cliff floor decay k hfloor
+  unfold dlmm_pro_period_fee
+  exact nat_max_le_of_le hfloor (Nat.sub_le cliff (decay * k))
+
+private theorem dlmm_pro_decay_step_le (decay k : Nat) :
+    decay * (k + 1) ≥ decay * k := by
+  rw [Nat.mul_succ]
+  exact Nat.le_add_right (decay * k) decay
+
+theorem dlmm_pro_period_fee_step_le :
+    ∀ (cliff floor decay k : Nat),
+      dlmm_pro_period_fee cliff floor decay (k + 1) ≤
+        dlmm_pro_period_fee cliff floor decay k := by
+  intro cliff floor decay k
+  unfold dlmm_pro_period_fee
+  have hstep : cliff - decay * (k + 1) ≤ cliff - decay * k :=
+    Nat.sub_le_sub_left (dlmm_pro_decay_step_le decay k) cliff
+  exact nat_max_le_of_le (Nat.le_max_left floor (cliff - decay * k))
+    (Nat.le_trans hstep (Nat.le_max_right floor (cliff - decay * k)))
+
+theorem dlmm_pro_period_fee_antitone :
+    ∀ (cliff floor decay k m : Nat), k ≤ m →
+      dlmm_pro_period_fee cliff floor decay m ≤
+        dlmm_pro_period_fee cliff floor decay k := by
+  intro cliff floor decay k m hkm
+  induction m with
+  | zero =>
+      have hk0 : k = 0 := by omega
+      subst hk0
+      exact Nat.le_refl _
+  | succ m ih =>
+      by_cases hkm' : k ≤ m
+      · exact Nat.le_trans (dlmm_pro_period_fee_step_le cliff floor decay m)
+          (ih hkm')
+      · have hkm_eq : k = m + 1 := by omega
+        subst hkm_eq
+        exact Nat.le_refl _
+
+theorem dlmm_pro_period_fee_floor_stable :
+    ∀ (cliff floor decay k : Nat),
+      dlmm_pro_period_fee cliff floor decay k = floor →
+        dlmm_pro_period_fee cliff floor decay (k + 1) = floor := by
+  intro cliff floor decay k hk
+  unfold dlmm_pro_period_fee at hk ⊢
+  have hle : cliff - decay * k ≤ floor := by
+    rw [← hk]
+    exact Nat.le_max_right floor (cliff - decay * k)
+  have hstep : cliff - decay * (k + 1) ≤ cliff - decay * k :=
+    Nat.sub_le_sub_left (dlmm_pro_decay_step_le decay k) cliff
+  exact Nat.max_eq_left (Nat.le_trans hstep hle)
+
+private theorem dlmm_pro_sum_fee_ge_floor :
+    ∀ (cliff floor decay n : Nat),
+      n * floor ≤ dlmm_pro_sum_fee cliff floor decay n := by
+  intro cliff floor decay n
+  induction n with
+  | zero => simp [dlmm_pro_sum_fee]
+  | succ n ih =>
+      unfold dlmm_pro_sum_fee
+      have hf := dlmm_pro_period_fee_ge_floor cliff floor decay n
+      calc
+        (n + 1) * floor = n * floor + floor := Nat.succ_mul n floor
+        _ ≤ dlmm_pro_sum_fee cliff floor decay n +
+              dlmm_pro_period_fee cliff floor decay n := Nat.add_le_add ih hf
+        _ = dlmm_pro_period_fee cliff floor decay n +
+              dlmm_pro_sum_fee cliff floor decay n := Nat.add_comm _ _
+
+private theorem dlmm_pro_sum_fee_le_cliff :
+    ∀ (cliff floor decay n : Nat), floor ≤ cliff →
+      dlmm_pro_sum_fee cliff floor decay n ≤ n * cliff := by
+  intro cliff floor decay n hfloor
+  induction n with
+  | zero => simp [dlmm_pro_sum_fee]
+  | succ n ih =>
+      unfold dlmm_pro_sum_fee
+      have hf := dlmm_pro_period_fee_le_cliff cliff floor decay n hfloor
+      calc
+        dlmm_pro_period_fee cliff floor decay n +
+            dlmm_pro_sum_fee cliff floor decay n
+            ≤ cliff + n * cliff := Nat.add_le_add hf ih
+        _ = n * cliff + cliff := Nat.add_comm cliff (n * cliff)
+        _ = (n + 1) * cliff := (Nat.succ_mul n cliff).symm
+
+theorem dlmm_pro_avg_fee_ge_floor :
+    ∀ (cliff floor decay n : Nat), floor ≤ cliff →
+      floor ≤ dlmm_pro_avg_fee cliff floor decay (n + 1) := by
+  intro cliff floor decay n hfloor
+  unfold dlmm_pro_avg_fee
+  have hpos : 0 < n + 1 := Nat.succ_pos n
+  rw [Nat.le_div_iff_mul_le hpos]
+  rw [Nat.mul_comm floor (n + 1)]
+  exact dlmm_pro_sum_fee_ge_floor cliff floor decay (n + 1)
+
+theorem dlmm_pro_avg_fee_le_cliff :
+    ∀ (cliff floor decay n : Nat), floor ≤ cliff →
+      dlmm_pro_avg_fee cliff floor decay (n + 1) ≤ cliff := by
+  intro cliff floor decay n hfloor
+  unfold dlmm_pro_avg_fee
+  have hpos : 0 < n + 1 := Nat.succ_pos n
+  rw [Nat.div_le_iff_le_mul hpos]
+  have hsum := dlmm_pro_sum_fee_le_cliff cliff floor decay (n + 1) hfloor
+  rw [Nat.mul_comm (n + 1) cliff] at hsum
+  omega
+
+theorem dlmm_pro_avg_fee_zero_is_cliff :
+    ∀ (cliff floor decay : Nat), dlmm_pro_avg_fee cliff floor decay 0 = cliff := by
+  intro cliff floor decay; rfl
+
+theorem dlmm_pro_period_fee_beyond_floor_vector :
+    dlmm_pro_period_fee 1000 100 150 10 = 100 := by decide
+
+theorem dlmm_pro_avg_fee_beyond_floor_vector :
+    dlmm_pro_avg_fee 1000 100 150 10 = 415 := by decide
+
+private theorem dlmm_pro_sum_fee_ge_last :
+    ∀ (cliff floor decay n : Nat),
+      (n + 1) * dlmm_pro_period_fee cliff floor decay n ≤
+        dlmm_pro_sum_fee cliff floor decay (n + 1) := by
+  intro cliff floor decay n
+  induction n with
+  | zero => simp [dlmm_pro_sum_fee]
+  | succ n ih =>
+      unfold dlmm_pro_sum_fee
+      have hstep := dlmm_pro_period_fee_step_le cliff floor decay n
+      calc
+        (n + 1 + 1) * dlmm_pro_period_fee cliff floor decay (n + 1)
+            = (n + 1) * dlmm_pro_period_fee cliff floor decay (n + 1) +
+                dlmm_pro_period_fee cliff floor decay (n + 1) :=
+              Nat.succ_mul (n + 1) _
+        _ ≤ (n + 1) * dlmm_pro_period_fee cliff floor decay n +
+                dlmm_pro_period_fee cliff floor decay (n + 1) :=
+              Nat.add_le_add_right (Nat.mul_le_mul_left (n + 1) hstep) _
+        _ ≤ dlmm_pro_sum_fee cliff floor decay (n + 1) +
+                dlmm_pro_period_fee cliff floor decay (n + 1) :=
+              Nat.add_le_add_right ih _
+        _ = dlmm_pro_period_fee cliff floor decay (n + 1) +
+                dlmm_pro_sum_fee cliff floor decay (n + 1) := Nat.add_comm _ _
+
+theorem dlmm_pro_avg_fee_step_le :
+    ∀ (cliff floor decay n : Nat),
+      dlmm_pro_avg_fee cliff floor decay (n + 2) ≤
+        dlmm_pro_avg_fee cliff floor decay (n + 1) := by
+  intro cliff floor decay n
+  let k := n + 1
+  let f := dlmm_pro_period_fee cliff floor decay (n + 1)
+  let s := dlmm_pro_sum_fee cliff floor decay (n + 1)
+  have hsum : dlmm_pro_sum_fee cliff floor decay (n + 2) = s + f := by
+    simp only [s, f, dlmm_pro_sum_fee]
+    exact Nat.add_comm _ _
+  have hfk : f * k ≤ s := by
+    have hstep := dlmm_pro_period_fee_step_le cliff floor decay n
+    have hlast := dlmm_pro_sum_fee_ge_last cliff floor decay n
+    have hmul : k * f ≤ k * dlmm_pro_period_fee cliff floor decay n :=
+      Nat.mul_le_mul_left k hstep
+    have hmul' : f * k = k * f := Nat.mul_comm f k
+    rw [hmul']
+    exact Nat.le_trans hmul hlast
+  have hfavg : f ≤ s / k := (Nat.le_div_iff_mul_le (by omega : 0 < k)).mpr hfk
+  have hleft : dlmm_pro_avg_fee cliff floor decay (n + 2) = (s + f) / (k + 1) := by
+    change dlmm_pro_sum_fee cliff floor decay (n + 2) / (n + 2) = (s + f) / (k + 1)
+    rw [hsum]
+  have hright : dlmm_pro_avg_fee cliff floor decay (n + 1) = s / k := by
+    simp [dlmm_pro_avg_fee, s, k]
+  rw [hleft, hright]
+  have hkpos : 0 < k + 1 := by omega
+  rw [Nat.div_le_iff_le_mul hkpos]
+  have hmod := Nat.div_add_mod s k
+  have hmodlt := Nat.mod_lt s (by omega : 0 < k)
+  have hcanc : (s / k) * (k + 1) + (k + 1) - 1 = (s / k) * (k + 1) + k := by omega
+  rw [hcanc]
+  rw [Nat.mul_add (s / k) k 1]
+  rw [Nat.mul_comm (s / k) k]
+  omega
+
 /-! ## Version policy enter-only halt (#499) -/
 
 /-- Action kernel soundness: blocking is exact — only action code 1 (ENTER)
@@ -3067,3 +3389,82 @@ theorem version_policy_verified_past_grace_supported_no_halt :
     versionPolicyBlocksAction 1
       (versionPolicyBlocksEnter true false true true true false false) = false := by
   decide
+
+/-! ## Jupiter Swap V2 route selection + fail-closed verifier gates -/
+
+theorem jupiter_v2_route_off_never_v2 :
+    ∀ (available verified improves : Bool),
+      jupiter_v2_route_action 0 available verified improves = 0 := by
+  intro a v i
+  rfl
+
+theorem jupiter_v2_route_unknown_mode_fail_closed_four :
+    ∀ (available verified improves : Bool),
+      jupiter_v2_route_action 4 available verified improves = 0 := by
+  intro a v i
+  rfl
+
+theorem jupiter_v2_route_unknown_mode_fail_closed_99 :
+    ∀ (available verified improves : Bool),
+      jupiter_v2_route_action 99 available verified improves = 0 := by
+  intro a v i
+  rfl
+
+/-- Shadow mode is observational only: it never selects the executable V2
+route, whatever the quote/verification/improvement inputs are. -/
+theorem jupiter_v2_route_shadow_never_live :
+    ∀ (available verified improves : Bool),
+      jupiter_v2_route_action 1 available verified improves ≠ 3 := by
+  intro a v i
+  cases a <;> cases v <;> cases i <;> decide
+
+theorem jupiter_v2_route_shadow_verified_improves_is_shadow :
+    jupiter_v2_route_action 1 true true true = 2 := by decide
+
+theorem jupiter_v2_route_shadow_unverified_falls_back :
+    ∀ (improves : Bool), jupiter_v2_route_action 1 true false improves = 1 := by
+  intro i; cases i <;> decide
+
+theorem jupiter_v2_route_shadow_non_improving_falls_back :
+    jupiter_v2_route_action 1 true true false = 1 := by decide
+
+/-- Canary/live only execute V2 after verification and a net improvement. -/
+theorem jupiter_v2_route_canary_verified_improves_is_live :
+    jupiter_v2_route_action 2 true true true = 3 := by decide
+
+theorem jupiter_v2_route_live_verified_improves_is_live :
+    jupiter_v2_route_action 3 true true true = 3 := by decide
+
+theorem jupiter_v2_route_canary_unverified_falls_back :
+    ∀ (improves : Bool), jupiter_v2_route_action 2 true false improves = 1 := by
+  intro i; cases i <;> decide
+
+theorem jupiter_v2_route_live_non_improving_falls_back :
+    jupiter_v2_route_action 3 true true false = 1 := by decide
+
+theorem jupiter_v2_route_live_quote_unavailable_is_v1 :
+    ∀ (verified improves : Bool),
+      jupiter_v2_route_action 3 false verified improves = 0 := by
+  intro v i
+  rfl
+
+theorem jupiter_v2_sim_required_incomplete_rejects :
+    jupiter_v2_sim_gate true false = false := by decide
+
+theorem jupiter_v2_sim_complete_passes :
+    ∀ (required : Bool), jupiter_v2_sim_gate required true = true := by
+  intro r; cases r <;> decide
+
+theorem jupiter_v2_sim_not_required_passes :
+    ∀ (complete : Bool), jupiter_v2_sim_gate false complete = true := by
+  intro c; cases c <;> decide
+
+theorem jupiter_v2_rfq_jupiterz_without_original_rejects :
+    jupiter_v2_rfq_gate true false = false := by decide
+
+theorem jupiter_v2_rfq_jupiterz_with_original_passes :
+    jupiter_v2_rfq_gate true true = true := by decide
+
+theorem jupiter_v2_rfq_non_rfq_passes :
+    ∀ (has_original : Bool), jupiter_v2_rfq_gate false has_original = true := by
+  intro h; cases h <;> decide

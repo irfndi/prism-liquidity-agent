@@ -740,8 +740,9 @@ export function makeDb(overrides: Partial<DbApi> = {}): DbApi {
     saveOrcaPaperPosition: () => unmocked("saveOrcaPaperPosition"),
     getOrcaPaperPositions: () => unmocked("getOrcaPaperPositions"),
     saveDlmmProPaperPosition: () => unmocked("saveDlmmProPaperPosition"),
-    saveDlmmProPaperPositionIfGeneration: () => unmocked("saveDlmmProPaperPositionIfGeneration"),
-    getDlmmProPaperGeneration: () => unmocked("getDlmmProPaperGeneration"),
+    saveDlmmProPaperPositionIfResetGeneration: () =>
+      unmocked("saveDlmmProPaperPositionIfResetGeneration"),
+    getDlmmProPaperResetGeneration: () => unmocked("getDlmmProPaperResetGeneration"),
     getDlmmProPaperPositions: () => unmocked("getDlmmProPaperPositions"),
     pruneSnapshots: () => unmocked("pruneSnapshots"),
     pruneAudit: () => unmocked("pruneAudit"),
@@ -833,11 +834,11 @@ export function makeTestLayer(opts: {
   dlmmPro?: DlmmProMarketApi;
   orca?: OrcaMarketApi;
   raydium?: RaydiumMarketApi;
+  /** Optional file-backed DB path (defaults to an in-memory DB). */
+  dbPath?: string;
   configOverrides?: Partial<AppConfig>;
   /** Optional custom screener (defaults to an empty pool list). */
   screener?: ScreenerApi;
-  /** Optional SQLite path for the in-memory-by-default test DbApi. */
-  dbPath?: string;
   /** Optional test hook to wrap the in-memory DbApi (e.g. inject failures). */
   wrapDb?: (base: DbApi) => Partial<DbApi>;
 }) {

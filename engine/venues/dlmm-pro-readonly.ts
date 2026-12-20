@@ -249,12 +249,12 @@ function readScheduleFees(
 
 function validSchedule(schedule: FeeSchedule): FeeSchedule | null {
   if (feePctAt(schedule, 0) === null) return null;
-  // Exercise the closed-form averaging path at validation time so schedules
-  // that pass point evaluation but overflow/blow up averaging fail closed here.
-  const probeHorizonSeconds = schedule.periodSeconds ?? 1;
-  const average = expectedAverageFeePct(schedule, probeHorizonSeconds);
-  if (average === null || !Number.isFinite(average)) return null;
-  return schedule;
+  // Exercise the closed-form average too: an extreme exponential decay that
+  // cannot compute a safe floor index / finite average must be rejected up
+  // front rather than carried as a valid-looking schedule that later fails.
+  const horizonSeconds = schedule.mode === "fixed" ? 1 : Math.max(schedule.periodSeconds ?? 1, 1);
+  const average = expectedAverageFeePct(schedule, horizonSeconds);
+  return average !== null && Number.isFinite(average) ? schedule : null;
 }
 
 function readFixedSchedule(row: RawDlmmProFeeSchedule): FeeSchedule | null {
@@ -299,6 +299,7 @@ function readFeeSchedule<T>(raw: T): FeeSchedule | null {
   return null;
 }
 
+/** Scheduled fee percent at `nowMs`; fixed schedules are activation-independent. */
 export function feePctAtTime(
   schedule: FeeSchedule | null,
   activationTimeMs: number | null,
@@ -306,9 +307,7 @@ export function feePctAtTime(
 ): number | null {
   if (schedule === null) return null;
   if (schedule.mode === "fixed") return feePctAt(schedule, 0);
-  if (activationTimeMs === null || !Number.isFinite(nowMs) || nowMs < activationTimeMs) {
-    return null;
-  }
+  if (activationTimeMs === null || nowMs < activationTimeMs) return null;
   return feePctAt(schedule, (nowMs - activationTimeMs) / 1000);
 }
 
@@ -316,6 +315,22 @@ function validHorizonSeconds(horizonMs: number): number | null {
   if (!Number.isFinite(horizonMs) || horizonMs <= 0) return null;
   const horizonSeconds = horizonMs / 1000;
   return Number.isFinite(horizonSeconds) && horizonSeconds > 0 ? horizonSeconds : null;
+}
+
+function elapsedSecondsAt(
+  activationTimeMs: number | null | undefined,
+  nowMs: number,
+): number | null {
+  if (
+    activationTimeMs === null ||
+    activationTimeMs === undefined ||
+    !Number.isFinite(activationTimeMs) ||
+    !Number.isFinite(nowMs)
+  ) {
+    return null;
+  }
+  if (nowMs < activationTimeMs) return null;
+  return (nowMs - activationTimeMs) / 1000;
 }
 
 function normalizeFeeAverage(value: number): number | null {
@@ -341,33 +356,11 @@ function closedFormRemainingAverage(
 /**
  * Time-weighted scheduled fee percent over `[nowMs, nowMs + horizonMs]`.
  * Fixed schedules are activation-independent; decaying schedules require a
- * known activation time (unknown fails closed to null). When activation is
- * after `nowMs`, only the active overlap within `[nowMs, nowMs + horizonMs]`
- * is averaged (null when that overlap is empty). Uses the shared pool-kind
- * closed-form average: `(E(elapsed+H)*(elapsed+H) - E(elapsed)*elapsed)/H`.
+ * known activation time at or before `nowMs` (unknown or pre-activation fails
+ * closed to null — a pre-activation horizon is never shifted forward to
+ * activation). Uses the shared pool-kind closed-form average:
+ * `(E(elapsed+H)*(elapsed+H) - E(elapsed)*elapsed)/H`.
  */
-function finiteActivationTimeMs(value: number | null | undefined): number | null {
-  return value !== null && value !== undefined && Number.isFinite(value) ? value : null;
-}
-
-function decayingAverageFromNow(
-  schedule: FeeSchedule,
-  activationMs: number,
-  nowMs: number,
-  horizonMs: number,
-  horizonSeconds: number,
-): number | null {
-  const horizonEndMs = nowMs + horizonMs;
-  if (!Number.isFinite(horizonEndMs) || horizonEndMs <= activationMs) return null;
-  if (nowMs < activationMs) {
-    const activeSeconds = (horizonEndMs - activationMs) / 1000;
-    return expectedAverageFeePct(schedule, activeSeconds);
-  }
-  const elapsedSeconds = (nowMs - activationMs) / 1000;
-  if (elapsedSeconds === 0) return expectedAverageFeePct(schedule, horizonSeconds);
-  return closedFormRemainingAverage(schedule, elapsedSeconds, horizonSeconds);
-}
-
 export function expectedAverageFeePctFromNow(
   schedule: FeeSchedule,
   activationTimeMs: number | null | undefined,
@@ -377,10 +370,10 @@ export function expectedAverageFeePctFromNow(
   const horizonSeconds = validHorizonSeconds(horizonMs);
   if (horizonSeconds === null || !Number.isFinite(nowMs)) return null;
   if (schedule.mode === "fixed") return expectedAverageFeePct(schedule, horizonSeconds);
-  const activationMs = finiteActivationTimeMs(activationTimeMs);
-  return activationMs === null
-    ? null
-    : decayingAverageFromNow(schedule, activationMs, nowMs, horizonMs, horizonSeconds);
+  const elapsedSeconds = elapsedSecondsAt(activationTimeMs, nowMs);
+  if (elapsedSeconds === null) return null;
+  if (elapsedSeconds === 0) return expectedAverageFeePct(schedule, horizonSeconds);
+  return closedFormRemainingAverage(schedule, elapsedSeconds, horizonSeconds);
 }
 
 function activationGate(
@@ -439,24 +432,30 @@ function secondsToMs(seconds: number | null): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
+function representableTimestampMs(ms: number | null): number | null {
+  if (ms === null) return null;
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return null;
+  return Number.isNaN(new Date(ms).getTime()) ? null : ms;
+}
+
 function readActivationTimeMs(row: RawDlmmProPool): number | null {
-  return (
+  return representableTimestampMs(
     firstNonNegative([row.activationTimeMs, row.activation_time_ms]) ??
-    secondsToMs(firstNonNegative([row.activationTime, row.activation_time]))
+      secondsToMs(firstNonNegative([row.activationTime, row.activation_time])),
   );
 }
 
 function readPoolCreatedAtMs(row: RawDlmmProPool): number | null {
-  return (
+  return representableTimestampMs(
     firstNonNegative([
       row.createdAtMs,
       row.created_at_ms,
       row.poolCreatedAtMs,
       row.pool_created_at_ms,
     ]) ??
-    secondsToMs(
-      firstNonNegative([row.createdAt, row.created_at, row.poolCreatedAt, row.pool_created_at]),
-    )
+      secondsToMs(
+        firstNonNegative([row.createdAt, row.created_at, row.poolCreatedAt, row.pool_created_at]),
+      ),
   );
 }
 

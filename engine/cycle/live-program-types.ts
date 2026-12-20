@@ -615,7 +615,7 @@ export interface LiveProgramRuntime {
     {
       readonly saved: ReadonlyArray<DlmmProPaperPositionRecord>;
       readonly failed: number;
-      readonly staleGeneration: boolean;
+      readonly stale: boolean;
     },
     never
   >;

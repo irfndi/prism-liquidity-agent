@@ -92,6 +92,9 @@ export function createSwaps(
   const quotedByRawPayload = new WeakMap<object, SwapQuote>();
   const preparedTransactions = new Map<string, number>();
   const simulatedTransactions = new Map<string, number>();
+  // Single-flight cap for detached shadow /order probes: quote bursts drop
+  // overlapping probes instead of queueing unbounded work behind the 2.5s gate.
+  let shadowProbeInFlight = false;
 
   function prunePreparedState(now: number): void {
     for (const [transaction, createdAt] of preparedTransactions) {
@@ -346,6 +349,7 @@ export function createSwaps(
   }
 
   function quoteSwap(request: SwapRequest): Effect.Effect<SwapQuote, Error> {
+    // oxlint-disable-next-line complexity -- quote validation + detached shadow single-flight branch.
     return Effect.gen(function* () {
       if (request.amountAtomic <= 0n) {
         return yield* Effect.fail(
@@ -408,27 +412,38 @@ export function createSwaps(
       quotedByRawPayload.set(quote.rawQuote as object, quote);
       // Observational V2 shadow A/B (default off): detached, advisory-lane,
       // never signs/submits and never alters the v1 quote path.
-      if (config.jupiterSwapV2Mode === "shadow" && wallet) {
+      if (config.jupiterSwapV2Mode === "shadow" && wallet && !shadowProbeInFlight) {
+        shadowProbeInFlight = true;
         const shadowWallet = wallet;
         yield* Effect.forkDetach(
-          Effect.promise(() =>
-            runJupiterV2ShadowComparison({
-              v1Quote: quote,
-              request: {
-                inputMint: request.inputMint,
-                outputMint: request.outputMint,
-                amountAtomic: request.amountAtomic,
-                slippageBps: request.slippageBps,
-                taker: shadowWallet.publicKey.toBase58(),
-              },
-              wallet: shadowWallet.publicKey,
-              baseUrl: config.jupiterSwapV2BaseUrl ?? "https://api.jup.ag/swap/v2",
-              maxPriorityFeeLamports: config.jupiterSwapV2MaxPriorityFeeLamports ?? 500_000,
-              maxSlippageBps: Math.min(config.maxSwapSlippageBps ?? 50, 50),
-              maxPriceImpactBps: Math.min(config.maxSwapPriceImpactBps ?? 100, 100),
-              mode: "shadow",
+          Effect.promise(async () => {
+            try {
+              await runJupiterV2ShadowComparison({
+                v1Quote: quote,
+                request: {
+                  inputMint: request.inputMint,
+                  outputMint: request.outputMint,
+                  amountAtomic: request.amountAtomic,
+                  slippageBps: request.slippageBps,
+                  taker: shadowWallet.publicKey.toBase58(),
+                },
+                wallet: shadowWallet.publicKey,
+                baseUrl: config.jupiterSwapV2BaseUrl ?? "https://api.jup.ag/swap/v2",
+                maxPriorityFeeLamports: config.jupiterSwapV2MaxPriorityFeeLamports ?? 500_000,
+                maxSlippageBps: Math.min(config.maxSwapSlippageBps ?? 50, 50),
+                maxPriceImpactBps: Math.min(config.maxSwapPriceImpactBps ?? 100, 100),
+                mode: "shadow",
+              });
+            } finally {
+              shadowProbeInFlight = false;
+            }
+          }),
+        ).pipe(
+          Effect.catch(() =>
+            Effect.sync(() => {
+              shadowProbeInFlight = false;
             }),
-          ).pipe(Effect.catch(() => Effect.void)),
+          ),
         );
       }
       return quote;

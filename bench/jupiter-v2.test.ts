@@ -17,7 +17,11 @@ import {
   type MessageV0,
   type TransactionConfig,
 } from "@solana/web3.js";
-import { TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import {
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+  getAssociatedTokenAddressSync,
+} from "@solana/spl-token";
 import {
   ConfigLive,
   ConfigService,
@@ -51,7 +55,10 @@ import {
   type JupiterV2OrderQuote,
   type JupiterV2ShadowComparisonInput,
 } from "../engine/jupiter-v2.js";
-import { verifyRemoteSwapTransaction } from "../engine/swap-tx-verify.js";
+import {
+  verifyRemoteSwapTransaction,
+  verifySimulatedSwapDeltas,
+} from "../engine/swap-tx-verify.js";
 import { SOL_MINT } from "../engine/constants.js";
 import type { JsonValue } from "../engine/types.js";
 import { asFetch } from "./helpers.js";
@@ -1472,6 +1479,356 @@ describe("runJupiterV2ShadowComparison", () => {
     const disabled = await runJupiterV2ShadowComparison(shadowInput({ mode: "off" }));
     expect(disabled.decision).toBe("fallback-v1");
     expect(disabled.fallbackReason).toBe("disabled");
+  });
+});
+
+// ─── Security review regressions ────────────────────────────────────────────
+
+describe("Jupiter V2 security and correctness regressions", () => {
+  it("resolves multi-ALT accounts in writable-all-then-readonly-all order and catches a drain via the second ALT", () => {
+    const inputMint = new PublicKey(USDC_MINT);
+    const walletUsdcAta = getAssociatedTokenAddressSync(inputMint, WALLET.publicKey);
+    const firstWritable = Keypair.generate().publicKey;
+    const attacker = Keypair.generate().publicKey;
+    const table1Key = Keypair.generate().publicKey;
+    const table2Key = Keypair.generate().publicKey;
+    const makeTable = (key: PublicKey, addresses: PublicKey[]) =>
+      new AddressLookupTableAccount({
+        key,
+        state: {
+          deactivationSlot: BigInt("18446744073709551615"),
+          lastExtendedSlot: 100,
+          lastExtendedSlotStartIndex: 0,
+          addresses,
+        },
+      });
+    const table1 = makeTable(table1Key, [walletUsdcAta, firstWritable]);
+    const table2 = makeTable(table2Key, [attacker]);
+    const tx = buildV0(
+      [
+        ...validSwapInstructions().slice(0, 2),
+        swapInstruction([
+          { pubkey: firstWritable, isWritable: true },
+          { pubkey: walletUsdcAta, isWritable: false },
+        ]),
+        SystemProgram.transfer({
+          fromPubkey: WALLET.publicKey,
+          toPubkey: attacker,
+          lamports: 5_000_000,
+        }),
+      ],
+      { lookups: [table1, table2] },
+    );
+    const result = verifyJupiterV2Transaction({
+      ...baseVerifyInput(),
+      transaction: tx,
+      addressLookupTables: new Map([
+        [table1Key.toBase58(), [walletUsdcAta.toBase58(), firstWritable.toBase58()]],
+        [table2Key.toBase58(), [attacker.toBase58()]],
+      ]),
+    });
+    expect(result.ok).toBe(false);
+    expect(
+      result.violations.some(
+        (violation) =>
+          violation.code === "unauthorized_transfer" &&
+          violation.message.includes(attacker.toBase58()),
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects CloseAccount to a third party and allows closing back to the wallet", () => {
+    const wsolAta = getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), WALLET.publicKey);
+    const attacker = Keypair.generate().publicKey;
+    const closeInstruction = (destination: PublicKey) =>
+      new TransactionInstruction({
+        programId: TOKEN_PROGRAM_ID,
+        keys: [
+          { pubkey: wsolAta, isSigner: false, isWritable: true },
+          { pubkey: destination, isSigner: false, isWritable: true },
+          { pubkey: WALLET.publicKey, isSigner: true, isWritable: false },
+        ],
+        data: Buffer.from([9]),
+      });
+    const rejected = verifyJupiterV2Transaction({
+      ...baseVerifyInput(),
+      transaction: buildV0([...validSwapInstructions(), closeInstruction(attacker)]),
+    });
+    expect(rejected.ok).toBe(false);
+    expect(
+      rejected.violations.some((violation) => violation.code === "unauthorized_transfer"),
+    ).toBe(true);
+
+    const allowed = verifyJupiterV2Transaction({
+      ...baseVerifyInput(),
+      transaction: buildV0([...validSwapInstructions(), closeInstruction(WALLET.publicKey)]),
+    });
+    expect(allowed).toEqual({ ok: true, violations: [] });
+  });
+
+  it("rejects Burn, BurnChecked, TransferCheckedWithFee, non-wallet WithdrawExcessLamports and unknown token ops", () => {
+    const inputMint = new PublicKey(USDC_MINT);
+    const sourceAta = getAssociatedTokenAddressSync(inputMint, WALLET.publicKey);
+    const attacker = Keypair.generate().publicKey;
+    const attackerAta = getAssociatedTokenAddressSync(inputMint, attacker);
+    const keys = [
+      { pubkey: sourceAta, isSigner: false, isWritable: true },
+      { pubkey: inputMint, isSigner: false, isWritable: false },
+      { pubkey: attackerAta, isSigner: false, isWritable: true },
+      { pubkey: WALLET.publicKey, isSigner: true, isWritable: false },
+    ];
+    const cases: ReadonlyArray<{
+      readonly programId: PublicKey;
+      readonly data: Buffer;
+      readonly keys: TransactionInstruction["keys"];
+      readonly label: string;
+      readonly expectedCode?: string;
+    }> = [
+      {
+        programId: TOKEN_PROGRAM_ID,
+        data: Buffer.from([8, 1, 0, 0, 0, 0, 0, 0, 0]),
+        keys,
+        label: "burn",
+      },
+      {
+        programId: TOKEN_PROGRAM_ID,
+        data: Buffer.from([15, 1, 0, 0, 0, 0, 0, 0, 0, 6]),
+        keys,
+        label: "burnChecked",
+      },
+      {
+        programId: TOKEN_2022_PROGRAM_ID,
+        data: Buffer.from([26, 0, 1, 0, 0, 0, 0, 0, 0, 0, 6]),
+        keys,
+        label: "transferCheckedWithFee",
+      },
+      {
+        programId: TOKEN_2022_PROGRAM_ID,
+        data: Buffer.from([38]),
+        keys: [
+          { pubkey: sourceAta, isSigner: false, isWritable: true },
+          { pubkey: attacker, isSigner: false, isWritable: true },
+          { pubkey: WALLET.publicKey, isSigner: true, isWritable: false },
+        ],
+        label: "withdrawExcessLamportsToThirdParty",
+      },
+      {
+        programId: TOKEN_PROGRAM_ID,
+        data: Buffer.from([99]),
+        keys: [
+          { pubkey: sourceAta, isSigner: false, isWritable: true },
+          { pubkey: WALLET.publicKey, isSigner: true, isWritable: false },
+        ],
+        label: "unknownWalletAuthorizedOp",
+      },
+    ];
+    for (const testCase of cases) {
+      const result = verifyJupiterV2Transaction({
+        ...baseVerifyInput(),
+        transaction: buildV0([
+          ...validSwapInstructions(),
+          new TransactionInstruction({
+            programId: testCase.programId,
+            keys: testCase.keys,
+            data: testCase.data,
+          }),
+        ]),
+      });
+      expect(result.ok, testCase.label).toBe(false);
+      expect(
+        result.violations.some(
+          (violation) => violation.code === (testCase.expectedCode ?? "unauthorized_transfer"),
+        ),
+        testCase.label,
+      ).toBe(true);
+    }
+
+    const safeOps = [17, 1, 16, 18];
+    for (const tag of safeOps) {
+      const result = verifyJupiterV2Transaction({
+        ...baseVerifyInput(),
+        transaction: buildV0([
+          ...validSwapInstructions(),
+          new TransactionInstruction({
+            programId: TOKEN_PROGRAM_ID,
+            keys: [
+              { pubkey: sourceAta, isSigner: false, isWritable: true },
+              { pubkey: WALLET.publicKey, isSigner: true, isWritable: false },
+            ],
+            data: Buffer.from([tag]),
+          }),
+        ]),
+      });
+      expect(result, `safe tag ${tag}`).toEqual({ ok: true, violations: [] });
+    }
+  });
+
+  it("fails closed on empty or partial simulation metadata when requireSimulation is true", () => {
+    const tx = buildV0(validSwapInstructions());
+    const valid = verifyJupiterV2Transaction({
+      ...baseVerifyInput(),
+      transaction: tx,
+      simulation: validSimulationMetadata(),
+      requireSimulation: true,
+    });
+    expect(valid).toEqual({ ok: true, violations: [] });
+
+    const incompleteCases: ReadonlyArray<readonly [string, unknown]> = [
+      ["missing", undefined],
+      ["null", null],
+      ["empty object", {}],
+      [
+        "missing token arrays",
+        {
+          preBalances: [10_000_000_000],
+          postBalances: [10_000_000_000 + 6_660_000_000 - 5_000],
+          fee: 5_000,
+        },
+      ],
+      [
+        "missing native balances",
+        {
+          fee: 5_000,
+          preTokenBalances: [
+            {
+              accountIndex: 1,
+              mint: USDC_MINT,
+              owner: WALLET.publicKey.toBase58(),
+              uiTokenAmount: { amount: "1000000000" },
+            },
+          ],
+          postTokenBalances: [
+            {
+              accountIndex: 1,
+              mint: USDC_MINT,
+              owner: WALLET.publicKey.toBase58(),
+              uiTokenAmount: { amount: "0" },
+            },
+          ],
+        },
+      ],
+      [
+        "all arrays empty",
+        { preBalances: [], postBalances: [], preTokenBalances: [], postTokenBalances: [] },
+      ],
+      [
+        "token arrays without wallet entries",
+        { ...validSimulationMetadata(), preTokenBalances: [], postTokenBalances: [] },
+      ],
+      ["partial token arrays", { ...validSimulationMetadata(), postTokenBalances: null }],
+    ];
+    for (const [label, simulation] of incompleteCases) {
+      const result = verifyJupiterV2Transaction({
+        ...baseVerifyInput(),
+        transaction: tx,
+        // SAFETY: test table holds intentional malformed simulation payload shapes.
+        simulation: simulation as never,
+        requireSimulation: true,
+      });
+      expect(result.ok, label).toBe(false);
+      expect(
+        result.violations.some((violation) => violation.code === "simulation_delta_mismatch"),
+        label,
+      ).toBe(true);
+    }
+
+    const direct = verifySimulatedSwapDeltas({
+      walletAddress: WALLET.publicKey.toBase58(),
+      inputMint: USDC_MINT,
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000_000n,
+      minimumOutAmountAtomic: 6_600_000_000n,
+      metadata: {},
+      requireComplete: true,
+    });
+    expect(direct.ok).toBe(false);
+    expect(direct.reasons.length).toBeGreaterThan(0);
+  });
+
+  it("requires originalOrderTransactionBase64 for JupiterZ RFQ verification", () => {
+    const tx = buildV0(validSwapInstructions());
+    const missing = verifyJupiterV2Transaction({
+      ...baseVerifyInput(),
+      transaction: tx,
+      router: "jupiterz",
+    });
+    expect(missing.ok).toBe(false);
+    expect(
+      missing.violations.some((violation) => violation.code === "rfq_transaction_modified"),
+    ).toBe(true);
+
+    const present = verifyJupiterV2Transaction({
+      ...baseVerifyInput(),
+      transaction: tx,
+      router: "jupiterz",
+      originalOrderTransactionBase64: base64Tx(tx),
+    });
+    expect(present).toEqual({ ok: true, violations: [] });
+  });
+
+  it("emits structured invalid_options violations for empty or whitespace mints", () => {
+    const tx = buildV0(validSwapInstructions());
+    for (const [field, override] of [
+      ["inputMint", { inputMint: "" }],
+      ["inputMint", { inputMint: "   " }],
+      ["outputMint", { outputMint: "" }],
+      ["outputMint", { outputMint: "\t" }],
+    ] as const) {
+      const result = verifyJupiterV2Transaction({
+        ...baseVerifyInput(),
+        transaction: tx,
+        ...override,
+      });
+      expect(result.ok).toBe(false);
+      expect(result.violations.length).toBeGreaterThan(0);
+      expect(
+        result.violations.some(
+          (violation) => violation.code === "invalid_options" && violation.message.includes(field),
+        ),
+      ).toBe(true);
+    }
+  });
+});
+
+describe("Jupiter V2 HTTP client response-body cleanup", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    resetJupiterGateForTest();
+    setJupiterGateForTest({ intervalMs: 0, baseCooldownMs: 60_000 });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetJupiterGateForTest();
+  });
+
+  it("cancels response bodies on 429 and non-OK early returns", async () => {
+    for (const status of [429, 500]) {
+      vi.restoreAllMocks();
+      resetJupiterGateForTest();
+      setJupiterGateForTest({ intervalMs: 0, baseCooldownMs: 60_000 });
+      let cancelled = false;
+      vi.spyOn(globalThis, "fetch").mockImplementation(
+        asFetch(
+          async () =>
+            new Response(
+              new ReadableStream({
+                cancel() {
+                  cancelled = true;
+                },
+              }),
+              { status, headers: { "Content-Type": "application/json" } },
+            ),
+        ),
+      );
+      const result = await fetchJupiterV2Order({
+        inputMint: USDC_MINT,
+        outputMint: SOL_MINT,
+        amountAtomic: 1_000_000_000n,
+        taker: WALLET.publicKey.toBase58(),
+      });
+      expect(result.ok).toBe(false);
+      expect(cancelled, `status ${status}`).toBe(true);
+    }
   });
 });
 

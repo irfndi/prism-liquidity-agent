@@ -642,6 +642,36 @@ export function compareV2AgainstV1Route(
   );
 }
 
+/**
+ * Pure Jupiter Swap V2 mode/route selection table (mirrored by the Lean
+ * `jupiter_v2_route_action` kernel): `off` never attempts V2; `shadow` can
+ * only observe a verified winning quote (never execute V2); `canary`/`live`
+ * execute V2 only when the quote is available, locally verified, and beats
+ * v1. Missing/unknown modes fail closed to v1; unverified or non-improving
+ * quotes fail closed to fallback-v1.
+ */
+export function resolveJupiterV2ModeRoute(input: {
+  readonly mode: string;
+  readonly quoteAvailable: boolean;
+  readonly verificationOk: boolean;
+  readonly improvesV1: boolean;
+}): "v1" | "fallback-v1" | "shadow" | "v2-live" {
+  const modeCode =
+    input.mode === "off"
+      ? 0
+      : input.mode === "shadow"
+        ? 1
+        : input.mode === "canary"
+          ? 2
+          : input.mode === "live"
+            ? 3
+            : -1;
+  if (modeCode <= 0) return "v1";
+  if (!input.quoteAvailable) return "v1";
+  if (!input.verificationOk || !input.improvesV1) return "fallback-v1";
+  return modeCode === 1 ? "shadow" : "v2-live";
+}
+
 /** Router type guard used by comparison telemetry/logging. */
 export function isJupiterV2Router(value: unknown): value is JupiterV2Router {
   return value === "metis" || value === "jupiterz" || value === "dflow" || value === "okx";
