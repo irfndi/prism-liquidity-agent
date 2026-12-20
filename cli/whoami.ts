@@ -24,7 +24,7 @@ export const whoamiCommand = new Command("whoami")
     if (!result.ok || !result.data) {
       console.error("Error: Failed to fetch user info");
       if (result.error) console.error(`  ${result.error}`);
-      console.error("Your stored credentials may be invalid. Run 'prism login <key>' to refresh.");
+      console.error("Your stored credentials may be invalid. Run 'prism login' to refresh.");
       process.exit(1);
     }
 

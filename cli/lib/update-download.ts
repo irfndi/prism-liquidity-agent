@@ -9,17 +9,55 @@ import { RELEASE_GPG_PUBKEY } from "../../engine/release-pubkey.js";
 import { requireSecureEndpointUrl } from "../../engine/endpoint-url.js";
 import { UpdateAbort } from "./update-common.js";
 
-function assertSecureDownloadUrl(url: string, label: string): void {
+const MAX_REDIRECT_HOPS = 5;
+
+function assertSecureDownloadUrl(url: string, label: string): string {
   try {
-    requireSecureEndpointUrl(url, label);
+    return requireSecureEndpointUrl(url, label);
   } catch (err) {
     throw new UpdateAbort(err instanceof Error ? err.message : String(err));
   }
 }
 
+/**
+ * Fetch a release asset while re-validating every redirect hop. The default
+ * `redirect: "follow"` would let an https endpoint bounce the request to plain
+ * http or an internal host without passing the transport-security check.
+ */
+async function fetchSecureDownload(
+  url: string,
+  label: string,
+  timeoutMs: number,
+): Promise<Response> {
+  let current = assertSecureDownloadUrl(url, label);
+  for (let hop = 0; ; hop++) {
+    const response = await fetch(current, {
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: "manual",
+    });
+    if (response.status < 300 || response.status >= 400) {
+      return response;
+    }
+    const location = response.headers.get("location");
+    await response.body?.cancel().catch(() => {});
+    if (!location) {
+      throw new UpdateAbort(`${label} redirect (${response.status}) is missing a Location header`);
+    }
+    if (hop >= MAX_REDIRECT_HOPS) {
+      throw new UpdateAbort(`${label} exceeded ${MAX_REDIRECT_HOPS} redirects`);
+    }
+    let next: string;
+    try {
+      next = new URL(location, current).toString();
+    } catch {
+      throw new UpdateAbort(`${label} redirect points to an invalid URL`);
+    }
+    current = assertSecureDownloadUrl(next, `${label} redirect`);
+  }
+}
+
 async function downloadFile(url: string, dest: string): Promise<void> {
-  assertSecureDownloadUrl(url, "Release download URL");
-  const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+  const response = await fetchSecureDownload(url, "Release download URL", 120_000);
   if (!response.ok) {
     throw new UpdateAbort(`Download failed: ${response.status} ${response.statusText}`);
   }
@@ -38,8 +76,7 @@ function verifyChecksum(bundlePath: string, expectedHash: string): void {
 }
 
 async function fetchAndValidateChecksum(url: string): Promise<string> {
-  assertSecureDownloadUrl(url, "Checksum URL");
-  const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  const response = await fetchSecureDownload(url, "Checksum URL", 15_000);
   if (!response.ok) {
     throw new UpdateAbort(
       `Failed to fetch SHA-256 checksum: ${response.status} ${response.statusText}`,
@@ -51,7 +88,7 @@ async function fetchAndValidateChecksum(url: string): Promise<string> {
   }
   const [expectedHash] = checksumText.split(/\s+/);
   if (!expectedHash || !/^[a-fA-F0-9]{64}$/.test(expectedHash)) {
-    throw new UpdateAbort(`SHA-256 checksum file is malformed: ${checksumText.slice(0, 32)}`);
+    throw new UpdateAbort("SHA-256 checksum file is malformed");
   }
   return expectedHash;
 }

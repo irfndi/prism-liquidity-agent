@@ -11,12 +11,14 @@ prism register
 # Output: API key saved to ~/.config/prism/credentials.json
 ```
 
-### `prism login <key>`
+### `prism login`
 
-Validate an existing API key.
+Validate an existing API key. The key is read from `PRISM_API_KEY`, piped stdin,
+or an interactive hidden prompt — never from argv.
 
 ```bash
-prism login sk-prism-xxxxxxxx
+PRISM_API_KEY=sk-prism-xxxxxxxx prism login
+printf '%s' "$PRISM_API_KEY" | prism login
 # Output: Login successful — user_id: abc123
 ```
 
@@ -36,10 +38,10 @@ HELIUS_API_KEY=... prism setup --non-interactive
 
 **Setup options:**
 - `--non-interactive` — flag/env-driven setup (required in non-TTY shells; interactive setup refuses to hang)
-- `--rpc-url <url>` — primary Solana RPC URL (or `SOLANA_RPC_URL` env)
-- `--helius-key <key>` — Helius API key (or `HELIUS_API_KEY` env; prefer env)
+- `--rpc-url <url>` — primary keyless Solana RPC URL (keyed URLs must use `SOLANA_RPC_URL` env; credential-bearing argv URLs are refused)
+- `--rpc-fallback-url <url>` — optional keyless fallback RPC URL(s) (keyed URLs must use `SOLANA_RPC_FALLBACK_URL` env)
 - `--rpc-url` / `--rpc-fallback-url` accept comma-separated provider lists (deduped + health-routed per leg)
-- `--jupiter-api-key <key>` — optional Jupiter Price API v3 key
+- Secrets (`HELIUS_API_KEY`, `JUPITER_API_KEY`, keyed RPC URLs) are env-only; secret argv flags are not accepted
 - `--wallet-key-file <path>` — Solana wallet keypair file (optional)
 - `--watchlist <pools>` — Comma-separated pool addresses (optional)
 - `--paper-trading` / `--no-paper-trading` — Enable paper trading (default) or live (requires wallet)

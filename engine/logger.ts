@@ -314,14 +314,16 @@ const COLOR_ENABLED =
   process.env.NO_COLOR === undefined;
 const IS_TTY = process.stdout.isTTY === true || process.stderr.isTTY === true;
 
-const SECRET_ENV_KEYS = [
+export const SECRET_ENV_KEYS = [
   "WALLET_PRIVATE_KEY",
   "HELIUS_API_KEY",
   "CLOUDFLARE_API_TOKEN",
+  "CLOUDFLARE_ACCOUNT_ID",
   "GEMINI_API_KEY",
   "OPENCODE_API_KEY",
   "SYSTEMONE_API_KEY",
   "TELEGRAM_BOT_TOKEN",
+  "TELEGRAM_WEBHOOK_SECRET",
   "BOT_API_SECRET",
   "JUPITER_API_KEY",
   "COINGECKO_API_KEY",
@@ -330,6 +332,7 @@ const SECRET_ENV_KEYS = [
   "PYTH_API_KEY",
   "COPY_SIGNALS_TOKEN",
   "GITHUB_TOKEN",
+  "GH_TOKEN",
   "PRISM_API_KEY",
   ...RPC_SECRET_ENV_KEYS,
 ] as const;

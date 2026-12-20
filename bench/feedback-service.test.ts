@@ -243,6 +243,26 @@ describe("feedback service — cloud fallback", () => {
     const result = await Effect.runPromise(program);
     expect(result.kind).toBe("local_only");
   });
+
+  it("refuses an insecure PRISM_API_URL and stores locally without network", async () => {
+    enableCredentials();
+    const fetchMock = vi.fn(async () => new Response("unexpected", { status: 500 }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("PRISM_API_URL", "http://evil.example");
+    try {
+      const layer = buildLayer("");
+      const program = Effect.gen(function* () {
+        const fb = yield* FeedbackService;
+        return yield* fb.submit(makeFeedback({ summary: "Insecure endpoint fallback test" }));
+      }).pipe(Effect.provide(layer));
+
+      const result = await Effect.runPromise(program);
+      expect(result.kind).toBe("local_only");
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 // ─── Opt-out ───────────────────────────────────────────────────────────────

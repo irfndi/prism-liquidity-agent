@@ -104,8 +104,9 @@ never overrides hard EXITs/LAWS.
 
 ## 4. Submitting sanitized improvement/bug reports
 
-Human and agent operators file reports locally; nothing is sent until
-`--github`/`submit: true` is explicitly requested and `gh` is authenticated.
+Human and agent operators file reports locally; nothing is sent until a
+human runs `prism feedback --github` explicitly and `gh` is authenticated.
+MCP `prism_feedback` is draft-only and never invokes `gh`.
 
 ```bash
 # Preview only (default): sanitized markdown + pre-filled GitHub issue URL
@@ -116,7 +117,7 @@ prism feedback --github --category ax --title "..." --body "..." --dry-run --jso
 prism feedback --github --category profitability --title "..." --body "..."
 ```
 
-MCP equivalent: `prism_feedback { category, title, body, submit?, dryRun?,
+MCP equivalent (draft only): `prism_feedback { category, title, body,
 includeConfig? }` (categories: `bug`, `improvement`, `profitability`, `ux`,
 `ax`).
 

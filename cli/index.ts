@@ -91,7 +91,6 @@ const GROUPS: readonly CommandGroup[] = [
     stubs: [
       {
         name: "login",
-        args: "<key>",
         description: "Validate an existing API key and store it locally",
       },
     ],
@@ -655,7 +654,7 @@ program
     "after",
     `
 Quickstart (local-first, paper by default):
-  prism setup --non-interactive --rpc-url=<URL>   # or --helius-key=<KEY>
+  HELIUS_API_KEY=<KEY> prism setup --non-interactive   # or SOLANA_RPC_URL=<keyed URL>
   prism doctor                                    # verify config/RPC/wallet
   prism dev                                       # paper trading (default)
 

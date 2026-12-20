@@ -466,7 +466,6 @@ const MCP_TOOL_CALLS: ReadonlyArray<
       category: "ux",
       title: "golden harness feedback",
       body: "draft only; no submission",
-      dryRun: true,
     },
   ],
 ];

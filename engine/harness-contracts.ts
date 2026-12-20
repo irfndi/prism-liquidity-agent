@@ -995,11 +995,7 @@ export const MCP_TOOL_CONTRACTS: ReadonlyArray<McpToolContract> = [
   },
   {
     name: "prism_feedback",
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      openWorldHint: true,
-    },
+    annotations: readOnly,
     inputFields: {
       category: {
         type: "string",
@@ -1007,8 +1003,6 @@ export const MCP_TOOL_CONTRACTS: ReadonlyArray<McpToolContract> = [
       },
       title: { type: "string", minLength: 1 },
       body: { type: "string" },
-      submit: { type: "boolean" },
-      dryRun: { type: "boolean" },
       includeConfig: { type: "boolean" },
     },
     required: ["category", "title"],

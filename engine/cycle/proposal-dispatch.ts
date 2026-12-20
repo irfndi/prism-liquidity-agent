@@ -31,6 +31,7 @@ import { fetchSystemOneVerdict, resolveSystemOneStressHalve } from "./systemone-
 import { Effect } from "effect";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
+import { isSecureEndpointUrl } from "../endpoint-url.js";
 
 /** Eligible autonomous candidate id for a pool (entered or eligible). */
 export function findEligibleAutonomousCandidateId(
@@ -81,8 +82,14 @@ export function postEngineStatus(
 ): Effect.Effect<boolean> {
   const DEFAULT_API_BASE_URL = "https://prism-api.irfndi.workers.dev";
   const TIMEOUT_MS = 5_000;
+  const baseUrl = (process.env.PRISM_API_URL ?? "").trim() || DEFAULT_API_BASE_URL;
+  if (!isSecureEndpointUrl(baseUrl)) {
+    statusLogger.warn(
+      "Refusing insecure PRISM_API_URL for engine status reporting — https required (http only for loopback); status not sent",
+    );
+    return Effect.succeed(false);
+  }
   return Effect.gen(function* () {
-    const baseUrl = process.env.PRISM_API_URL ?? DEFAULT_API_BASE_URL;
     const apiKey = yield* readEngineStatusApiKey();
     // No credentials: nothing to send — counts as delivered for throttle
     // purposes (retrying every cycle ages nothing but also sends nothing).

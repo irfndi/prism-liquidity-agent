@@ -58,7 +58,7 @@ function preflightWarnings(): void {
     (process.env.HELIUS_API_KEY ?? "").trim() !== "";
   if (!hasRpc) {
     console.warn(
-      "⚠️  No SOLANA_RPC_URL or HELIUS_API_KEY configured — engine falls back to the public RPC (rate-limited). Run 'prism setup --non-interactive --rpc-url=<URL>' to fix.",
+      "⚠️  No SOLANA_RPC_URL or HELIUS_API_KEY configured — engine falls back to the public RPC (rate-limited). Set SOLANA_RPC_URL or HELIUS_API_KEY and run 'prism setup --non-interactive'.",
     );
   }
 }

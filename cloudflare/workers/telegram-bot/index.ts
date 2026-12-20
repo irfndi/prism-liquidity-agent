@@ -248,7 +248,7 @@ function handleRegister(
           `User ID: <code>${escapeHtml(data.user_id)}</code>\n` +
           `API Key: <code>${escapeHtml(data.api_key)}</code>\n\n` +
           `Save your API key securely. Use it with:\n` +
-          `<code>prism login ${escapeHtml(data.api_key.slice(0, 8))}...</code>`,
+          `<code>PRISM_API_KEY=${escapeHtml(data.api_key.slice(0, 8))}... prism login</code>`,
       );
     } else {
       yield* sendMessage(

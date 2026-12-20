@@ -418,13 +418,31 @@ function resolveOneInstruction(args: {
   };
 }
 
+// oxlint-disable-next-line complexity -- maps every v1 reason family to a structured V2 violation code.
 function mapBaseReasonToCode(reason: string): JupiterV2ViolationCode {
   const lower = reason.toLowerCase();
   if (lower.includes("signer") || lower.includes("fee payer") || lower.includes("feepayer")) {
     return "signer_mismatch";
   }
   if (lower.includes("unexpected program")) return "disallowed_program";
+  if (
+    lower.includes("spl approve") ||
+    lower.includes("setauthority") ||
+    lower.includes("authority mutation") ||
+    lower.includes("closeaccount authority")
+  ) {
+    return "unauthorized_authority_mutation";
+  }
   if (lower.includes("unauthorized systemprogram.transfer")) return "unauthorized_transfer";
+  if (
+    lower.includes("unauthorized spl transfer") ||
+    lower.includes("spl burn") ||
+    lower.includes("transferfeeextension") ||
+    lower.includes("withdrawexcesslamports")
+  ) {
+    return "unauthorized_transfer";
+  }
+  if (lower.includes("expected wallet")) return "recipient_mismatch";
   if (lower.includes("unresolved") || lower.includes("out of range")) {
     return "unresolved_lookup_account";
   }
@@ -1194,6 +1212,9 @@ export function verifyJupiterV2Transaction(
     const base = verifyRemoteSwapTransaction(tx, wallet, {
       allowedProgramIds: input.allowedProgramIds,
       allowedTransferDestinations: feeAccountKey !== null ? [feeAccountKey] : undefined,
+      inputMint: input.inputMint,
+      outputMint: input.outputMint,
+      recipient: recipient?.toBase58(),
     });
     if (!base.ok) {
       for (const reason of base.reasons) {

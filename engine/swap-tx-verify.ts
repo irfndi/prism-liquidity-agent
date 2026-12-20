@@ -22,6 +22,21 @@ import { SOL_MINT } from "./constants.js";
 const SYSTEM_TRANSFER_INSTRUCTION = 2;
 const SYSTEM_TRANSFER_WITH_SEED_INSTRUCTION = 11;
 
+const TOKEN_INITIALIZE_ACCOUNT = 1;
+const TOKEN_TRANSFER_INSTRUCTION = 3;
+const TOKEN_APPROVE_INSTRUCTION = 4;
+const TOKEN_SET_AUTHORITY_INSTRUCTION = 6;
+const TOKEN_BURN_INSTRUCTION = 8;
+const TOKEN_CLOSE_ACCOUNT_INSTRUCTION = 9;
+const TOKEN_TRANSFER_CHECKED_INSTRUCTION = 12;
+const TOKEN_APPROVE_CHECKED_INSTRUCTION = 13;
+const TOKEN_BURN_CHECKED_INSTRUCTION = 15;
+const TOKEN_INITIALIZE_ACCOUNT_2 = 16;
+const TOKEN_SYNC_NATIVE = 17;
+const TOKEN_INITIALIZE_ACCOUNT_3 = 18;
+const TOKEN_TRANSFER_FEE_EXTENSION = 26;
+const TOKEN_WITHDRAW_EXCESS_LAMPORTS = 38;
+
 /**
  * Curated allowlist of programs a legitimate Jupiter swap transaction may
  * target: Jupiter's aggregator, SPL Token/Token-2022 + associated token
@@ -65,6 +80,12 @@ export interface SwapTxVerifyOptions {
    *  (e.g. a configured Jupiter V2 fee account). Wallet, the wallet's wSOL
    *  ATA, and these destinations are allowed; everything else fails closed. */
   readonly allowedTransferDestinations?: ReadonlyArray<string> | undefined;
+  /** Quoted swap mints. When supplied, wallet ATAs for both mints join the
+   *  allowed destination set and checked output transfers must land in a
+   *  wallet output account. */
+  readonly inputMint?: string | undefined;
+  readonly outputMint?: string | undefined;
+  readonly recipient?: string | undefined;
 }
 
 export interface SwapTxVerificationResult {
@@ -86,39 +107,244 @@ function readU32LE(data: Uint8Array): number | null {
   );
 }
 
-function isAllowedDestination(
-  destination: PublicKey,
-  wallet: PublicKey,
-  wsolAta: PublicKey,
-  extraDestinations: ReadonlySet<string>,
-): boolean {
-  return (
-    destination.equals(wallet) ||
-    destination.equals(wsolAta) ||
-    extraDestinations.has(destination.toBase58())
+interface TokenTransferPolicy {
+  readonly wallet: PublicKey;
+  readonly walletAtas: ReadonlySet<string>;
+  readonly allowedDestinations: ReadonlySet<string>;
+  readonly expectedOutputDestinations: ReadonlySet<string>;
+  readonly extraDestinations: ReadonlySet<string>;
+  readonly outputMint: PublicKey | null;
+}
+
+function safeAta(mint: PublicKey, owner: PublicKey, programId: PublicKey): PublicKey | null {
+  try {
+    return getAssociatedTokenAddressSync(mint, owner, false, programId);
+  } catch {
+    return null;
+  }
+}
+
+function parseOptionalPolicyPubkey(
+  raw: string | undefined,
+  label: string,
+  reasons: string[],
+): PublicKey | null {
+  if (raw === undefined) return null;
+  try {
+    return new PublicKey(raw);
+  } catch {
+    reasons.push(`${label} is not a valid public key`);
+    return null;
+  }
+}
+
+// oxlint-disable-next-line complexity -- wallet ATA + expected output + fee-account policy set construction.
+function buildTokenTransferPolicy(args: {
+  readonly wallet: PublicKey;
+  readonly extraTransferDestinations: ReadonlySet<string>;
+  readonly inputMint: PublicKey | null;
+  readonly outputMint: PublicKey | null;
+  readonly recipient: PublicKey | null;
+}): TokenTransferPolicy {
+  const { wallet, extraTransferDestinations, inputMint, outputMint, recipient } = args;
+  const solMint = new PublicKey(SOL_MINT);
+  const tokenPrograms = [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID];
+  const mints = [inputMint, outputMint, solMint].filter((mint): mint is PublicKey => mint !== null);
+  const walletAtas = new Set<string>();
+  for (const mint of mints) {
+    for (const programId of tokenPrograms) {
+      const ata = safeAta(mint, wallet, programId);
+      if (ata !== null) walletAtas.add(ata.toBase58());
+    }
+  }
+  const expectedOutputDestinations = new Set<string>();
+  if (outputMint !== null) {
+    if (outputMint.equals(solMint)) expectedOutputDestinations.add(wallet.toBase58());
+    for (const programId of tokenPrograms) {
+      const ata = safeAta(outputMint, wallet, programId);
+      if (ata !== null) expectedOutputDestinations.add(ata.toBase58());
+    }
+  }
+  const allowedDestinations = new Set<string>([
+    wallet.toBase58(),
+    ...walletAtas,
+    ...extraTransferDestinations,
+  ]);
+  if (recipient !== null) {
+    allowedDestinations.add(recipient.toBase58());
+    if (outputMint !== null && outputMint.equals(solMint)) {
+      expectedOutputDestinations.add(recipient.toBase58());
+    }
+    for (const mint of mints) {
+      for (const programId of tokenPrograms) {
+        const ata = safeAta(mint, recipient, programId);
+        if (ata === null) continue;
+        allowedDestinations.add(ata.toBase58());
+        if (outputMint !== null && mint.equals(outputMint)) {
+          expectedOutputDestinations.add(ata.toBase58());
+        }
+      }
+    }
+  }
+  return {
+    wallet,
+    walletAtas,
+    allowedDestinations,
+    expectedOutputDestinations,
+    extraDestinations: extraTransferDestinations,
+    outputMint,
+  };
+}
+
+// oxlint-disable-next-line complexity -- wallet-originated SPL transfer destination + output recipient checks.
+function inspectTokenTransfer(args: {
+  readonly index: number;
+  readonly accounts: ReadonlyArray<PublicKey | null>;
+  readonly checked: boolean;
+  readonly data: Uint8Array;
+  readonly policy: TokenTransferPolicy;
+  readonly reasons: string[];
+}): void {
+  const { index, accounts, checked, data, policy, reasons } = args;
+  if (data.length < (checked ? 10 : 9)) {
+    reasons.push(`instruction ${index}: malformed SPL transfer data`);
+  }
+  const source = accounts[0] ?? null;
+  const mint = checked ? (accounts[1] ?? null) : null;
+  const destination = accounts[checked ? 2 : 1] ?? null;
+  const authority = accounts[checked ? 3 : 2] ?? null;
+  const walletOriginated =
+    (authority !== null && authority.equals(policy.wallet)) ||
+    (source !== null && policy.walletAtas.has(source.toBase58()));
+  if (!walletOriginated) return;
+  if (destination === null) {
+    reasons.push(`instruction ${index}: SPL transfer destination could not be resolved`);
+    return;
+  }
+  const destinationKey = destination.toBase58();
+  if (!policy.allowedDestinations.has(destinationKey)) {
+    reasons.push(
+      `instruction ${index}: unauthorized SPL transfer from wallet to ${destinationKey}`,
+    );
+  }
+  if (
+    checked &&
+    mint !== null &&
+    policy.outputMint !== null &&
+    mint.equals(policy.outputMint) &&
+    !policy.expectedOutputDestinations.has(destinationKey) &&
+    !policy.extraDestinations.has(destinationKey)
+  ) {
+    reasons.push(
+      `instruction ${index}: output ${policy.outputMint.toBase58()} sent to ${destinationKey}, expected wallet/recipient ATA`,
+    );
+  }
+}
+
+// oxlint-disable-next-line complexity -- tag-complete fail-closed SPL/Token-2022 instruction guard.
+function inspectTokenInstruction(args: {
+  readonly index: number;
+  readonly data: Uint8Array;
+  readonly accounts: ReadonlyArray<PublicKey | null>;
+  readonly policy: TokenTransferPolicy;
+  readonly reasons: string[];
+}): void {
+  const { index, data, accounts, policy, reasons } = args;
+  const tag = data[0];
+  if (tag === undefined) {
+    reasons.push(`instruction ${index}: empty SPL token instruction data`);
+    return;
+  }
+  if (tag === TOKEN_APPROVE_INSTRUCTION || tag === TOKEN_APPROVE_CHECKED_INSTRUCTION) {
+    reasons.push(
+      `instruction ${index}: SPL Approve/ApproveChecked delegate mutation is not allowed`,
+    );
+    return;
+  }
+  if (tag === TOKEN_SET_AUTHORITY_INSTRUCTION) {
+    reasons.push(`instruction ${index}: SPL SetAuthority mutation is not allowed`);
+    return;
+  }
+  if (tag === TOKEN_TRANSFER_INSTRUCTION) {
+    inspectTokenTransfer({ index, accounts, checked: false, data, policy, reasons });
+    return;
+  }
+  if (tag === TOKEN_TRANSFER_CHECKED_INSTRUCTION) {
+    inspectTokenTransfer({ index, accounts, checked: true, data, policy, reasons });
+    return;
+  }
+  if (tag === TOKEN_CLOSE_ACCOUNT_INSTRUCTION) {
+    const destination = accounts[1] ?? null;
+    const authority = accounts[2] ?? null;
+    if (destination === null || authority === null) {
+      reasons.push(
+        `instruction ${index}: SPL CloseAccount destination/authority could not be resolved`,
+      );
+      return;
+    }
+    if (!destination.equals(policy.wallet)) {
+      reasons.push(
+        `instruction ${index}: SPL CloseAccount destination ${destination.toBase58()} must be the wallet ${policy.wallet.toBase58()}`,
+      );
+      return;
+    }
+    if (!authority.equals(policy.wallet)) {
+      reasons.push(
+        `instruction ${index}: SPL CloseAccount authority ${authority.toBase58()} is not the wallet`,
+      );
+    }
+    return;
+  }
+  if (tag === TOKEN_BURN_INSTRUCTION || tag === TOKEN_BURN_CHECKED_INSTRUCTION) {
+    reasons.push(`instruction ${index}: SPL Burn/BurnChecked is not allowed`);
+    return;
+  }
+  if (tag === TOKEN_TRANSFER_FEE_EXTENSION) {
+    reasons.push(
+      `instruction ${index}: Token-2022 TransferFeeExtension instruction is not allowed`,
+    );
+    return;
+  }
+  if (tag === TOKEN_WITHDRAW_EXCESS_LAMPORTS) {
+    const destination = accounts[1] ?? null;
+    if (destination === null) {
+      reasons.push(
+        `instruction ${index}: Token-2022 WithdrawExcessLamports destination could not be resolved`,
+      );
+      return;
+    }
+    if (!destination.equals(policy.wallet)) {
+      reasons.push(
+        `instruction ${index}: Token-2022 WithdrawExcessLamports destination ${destination.toBase58()} must be the wallet ${policy.wallet.toBase58()}`,
+      );
+    }
+    return;
+  }
+  if (
+    tag === TOKEN_SYNC_NATIVE ||
+    tag === TOKEN_INITIALIZE_ACCOUNT ||
+    tag === TOKEN_INITIALIZE_ACCOUNT_2 ||
+    tag === TOKEN_INITIALIZE_ACCOUNT_3
+  ) {
+    return;
+  }
+  reasons.push(
+    `instruction ${index}: unrecognized SPL/Token-2022 instruction tag ${tag} is not allowed`,
   );
 }
 
-// oxlint-disable-next-line complexity -- ordered instruction/program/sign-transfer validation branches.
+// oxlint-disable-next-line complexity -- ordered instruction/program/system/SPL validation branches.
 function inspectInstructions(args: {
   readonly instructions: ReadonlyArray<CompiledInstructionLike>;
   readonly staticKeys: ReadonlyArray<PublicKey>;
   readonly totalKeyCount: number;
   readonly wallet: PublicKey;
   readonly allowedPrograms: ReadonlySet<string>;
-  readonly extraTransferDestinations: ReadonlySet<string>;
+  readonly tokenPolicy: TokenTransferPolicy;
   readonly reasons: string[];
 }): void {
-  const {
-    instructions,
-    staticKeys,
-    totalKeyCount,
-    wallet,
-    allowedPrograms,
-    extraTransferDestinations,
-    reasons,
-  } = args;
-  const wsolAta = getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), wallet);
+  const { instructions, staticKeys, totalKeyCount, wallet, allowedPrograms, tokenPolicy, reasons } =
+    args;
   const resolveStatic = (index: number): PublicKey | null =>
     index >= 0 && index < staticKeys.length ? (staticKeys[index] ?? null) : null;
   for (let i = 0; i < instructions.length; i += 1) {
@@ -141,6 +367,19 @@ function inspectInstructions(args: {
     }
     if (!allowedPrograms.has(programId.toBase58())) {
       reasons.push(`instruction ${i}: unexpected program ${programId.toBase58()}`);
+      continue;
+    }
+    if (programId.equals(TOKEN_PROGRAM_ID) || programId.equals(TOKEN_2022_PROGRAM_ID)) {
+      const accounts = instruction.accountKeyIndexes.map((accountIndex) =>
+        resolveStatic(accountIndex),
+      );
+      inspectTokenInstruction({
+        index: i,
+        data: instruction.data,
+        accounts,
+        policy: tokenPolicy,
+        reasons,
+      });
       continue;
     }
     if (!programId.equals(SystemProgram.programId)) continue;
@@ -167,10 +406,7 @@ function inspectInstructions(args: {
       reasons.push(`instruction ${i}: SystemProgram.transfer uses an unresolved account`);
       continue;
     }
-    if (
-      source.equals(wallet) &&
-      !isAllowedDestination(destination, wallet, wsolAta, extraTransferDestinations)
-    ) {
+    if (source.equals(wallet) && !tokenPolicy.allowedDestinations.has(destination.toBase58())) {
       reasons.push(
         `instruction ${i}: unauthorized SystemProgram.transfer from wallet to ${destination.toBase58()}`,
       );
@@ -183,7 +419,7 @@ function verifyLegacyTransaction(
   tx: Transaction,
   wallet: PublicKey,
   allowedPrograms: ReadonlySet<string>,
-  extraTransferDestinations: ReadonlySet<string>,
+  tokenPolicy: TokenTransferPolicy,
 ): SwapTxVerificationResult {
   const reasons: string[] = [];
   let message: Message;
@@ -218,7 +454,7 @@ function verifyLegacyTransaction(
     totalKeyCount: message.accountKeys.length,
     wallet,
     allowedPrograms,
-    extraTransferDestinations,
+    tokenPolicy,
     reasons,
   });
   return { ok: reasons.length === 0, kind: "legacy", reasons };
@@ -228,7 +464,7 @@ function verifyVersionedTransaction(
   tx: VersionedTransaction,
   wallet: PublicKey,
   allowedPrograms: ReadonlySet<string>,
-  extraTransferDestinations: ReadonlySet<string>,
+  tokenPolicy: TokenTransferPolicy,
 ): SwapTxVerificationResult {
   const reasons: string[] = [];
   const message = tx.message;
@@ -261,7 +497,7 @@ function verifyVersionedTransaction(
     totalKeyCount: staticKeys.length + lookupKeyCount,
     wallet,
     allowedPrograms,
-    extraTransferDestinations,
+    tokenPolicy,
     reasons,
   });
   return { ok: reasons.length === 0, kind: "versioned", reasons };
@@ -273,12 +509,25 @@ export function verifyRemoteSwapTransaction(
   wallet: PublicKey,
   options: SwapTxVerifyOptions = {},
 ): SwapTxVerificationResult {
+  const kind = tx instanceof VersionedTransaction ? "versioned" : "legacy";
+  const optionReasons: string[] = [];
   const allowedPrograms = new Set(options.allowedProgramIds ?? ALLOWED_SWAP_PROGRAM_IDS);
   const extraTransferDestinations = new Set(options.allowedTransferDestinations ?? []);
+  const inputMint = parseOptionalPolicyPubkey(options.inputMint, "inputMint", optionReasons);
+  const outputMint = parseOptionalPolicyPubkey(options.outputMint, "outputMint", optionReasons);
+  const recipient = parseOptionalPolicyPubkey(options.recipient, "recipient", optionReasons);
+  if (optionReasons.length > 0) return { ok: false, kind, reasons: optionReasons };
+  const tokenPolicy = buildTokenTransferPolicy({
+    wallet,
+    extraTransferDestinations,
+    inputMint,
+    outputMint,
+    recipient,
+  });
   if (tx instanceof VersionedTransaction) {
-    return verifyVersionedTransaction(tx, wallet, allowedPrograms, extraTransferDestinations);
+    return verifyVersionedTransaction(tx, wallet, allowedPrograms, tokenPolicy);
   }
-  return verifyLegacyTransaction(tx, wallet, allowedPrograms, extraTransferDestinations);
+  return verifyLegacyTransaction(tx, wallet, allowedPrograms, tokenPolicy);
 }
 
 /** Simulation token balance entry shape (subset of RPC pre/postTokenBalances). */
@@ -348,6 +597,20 @@ function walletTokenTotal(
     total += amount;
   }
   return total;
+}
+
+function walletTokenTotalsByMint(
+  balances: ReadonlyArray<SimulatedTokenBalanceLike>,
+  walletAddress: string,
+): Map<string, bigint> | null {
+  const totals = new Map<string, bigint>();
+  for (const entry of balances) {
+    if (entry.owner !== walletAddress) continue;
+    const amount = parseTokenAmount(entry);
+    if (amount === null) return null;
+    totals.set(entry.mint, (totals.get(entry.mint) ?? 0n) + amount);
+  }
+  return totals;
 }
 
 // oxlint-disable-next-line complexity -- strict completeness + input/output delta branches.
@@ -495,6 +758,52 @@ export function verifySimulatedSwapDeltas(
       })
     ) {
       evaluated = true;
+    }
+  }
+  const preToken = metadata.preTokenBalances;
+  const postToken = metadata.postTokenBalances;
+  if (Array.isArray(preToken) && Array.isArray(postToken)) {
+    const unexpectedMints = new Set<string>();
+    for (const entry of [...preToken, ...postToken]) {
+      if (
+        entry.owner === input.walletAddress &&
+        entry.mint !== input.inputMint &&
+        entry.mint !== input.outputMint
+      ) {
+        unexpectedMints.add(entry.mint);
+      }
+    }
+    for (const mint of unexpectedMints) {
+      const pre = walletTokenTotal(preToken, mint, input.walletAddress);
+      const post = walletTokenTotal(postToken, mint, input.walletAddress);
+      if (pre === null || post === null) {
+        reasons.push(`simulated token balance metadata is malformed for mint ${mint}`);
+        continue;
+      }
+      if (post < pre) {
+        reasons.push(
+          `Swap simulation drains unexpected wallet token ${mint}: spent ${(pre - post).toString()}`,
+        );
+      }
+    }
+  }
+  if (Array.isArray(metadata.preTokenBalances) && Array.isArray(metadata.postTokenBalances)) {
+    const preTotals = walletTokenTotalsByMint(metadata.preTokenBalances, input.walletAddress);
+    const postTotals = walletTokenTotalsByMint(metadata.postTokenBalances, input.walletAddress);
+    if (preTotals === null || postTotals === null) {
+      reasons.push("simulated token balance metadata is malformed");
+    } else {
+      const mints = new Set([...preTotals.keys(), ...postTotals.keys()]);
+      for (const mint of mints) {
+        if (mint === input.inputMint || mint === input.outputMint) continue;
+        const pre = preTotals.get(mint) ?? 0n;
+        const post = postTotals.get(mint) ?? 0n;
+        if (post < pre) {
+          reasons.push(
+            `Swap simulation drained ${(pre - post).toString()} of unexpected wallet token mint ${mint}`,
+          );
+        }
+      }
     }
   }
   if (requireComplete && !evaluated) {
