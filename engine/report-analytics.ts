@@ -34,6 +34,7 @@ import {
   renderPositionRangeBar,
   type DailyPnlRow,
 } from "./ascii-charts.js";
+import { HARNESS_ENVELOPE_SCHEMA_VERSION } from "./harness-contracts.js";
 
 /**
  * Read-only profitability analytics for `prism report`, the MCP `prism_report`
@@ -129,12 +130,40 @@ export interface ReportMeteoraHistoryBlock {
   readonly note: string;
 }
 
+export interface ReportPerformanceSummary {
+  readonly closedTrades: number;
+  readonly pricedTrades: number;
+  readonly unpricedTrades: number;
+  readonly wins: number;
+  readonly losses: number;
+  readonly winRatePct: number | null;
+  /** Gross wins / gross losses; null when there are no losses (never divide by zero). */
+  readonly profitFactor: number | null;
+  /** Sum of positive realized PnL across priced closes. */
+  readonly grossProfitUsd: number;
+  /** Absolute sum of negative realized PnL across priced closes (positive magnitude). */
+  readonly grossLossUsd: number;
+  readonly totalDepositedUsd: number;
+  readonly netRealizedPnlUsd: number | null;
+  readonly netRealizedPnlPct: number | null;
+  readonly netRealizedPnlSol: number | null;
+  readonly netRealizedPnlSolPct: number | null;
+  readonly claimedFeesUsd: number;
+  readonly claimedRewardsUsd: number;
+  /** Net realized PnL minus lifetime claimed fees + rewards (price/IL + cost component). */
+  readonly netIlAdjustedPnlUsd: number | null;
+  readonly topLane: string | null;
+  readonly topBinStep: number | null;
+}
+
 export interface ReportAnalytics {
+  readonly schemaVersion: number;
   readonly generatedAtMs: number;
   readonly markouts: ReportMarkoutBlock;
   readonly capitalTime: CapitalTimeMetrics;
   readonly charts: ReportChartsBlock;
   readonly meteoraHistory: ReportMeteoraHistoryBlock;
+  readonly performance: ReportPerformanceSummary;
 }
 
 export interface ReportAnalyticsInput {
@@ -541,6 +570,232 @@ function snapshotPoolSelection(
   };
 }
 
+function finiteNumberOrNull(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) ? value : null;
+}
+
+function finiteOrZero(value: number | null | undefined): number {
+  return value != null && Number.isFinite(value) ? value : 0;
+}
+
+function topByCount<T extends string | number>(
+  counts: ReadonlyMap<T, number>,
+  compare: (left: T, right: T) => number,
+): T | null {
+  let best: T | null = null;
+  let bestCount = -1;
+  for (const [key, count] of counts) {
+    if (count > bestCount || (count === bestCount && best !== null && compare(key, best) < 0)) {
+      best = key;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+type PricedClosedPosition = PositionRecord & { realizedPnlUsd: number };
+
+interface UsdPerformanceTotals {
+  readonly pricedTrades: number;
+  readonly wins: number;
+  readonly losses: number;
+  readonly grossProfitUsd: number;
+  readonly grossLossUsd: number;
+  readonly netRealizedPnlUsd: number | null;
+  readonly totalDepositedUsd: number;
+  readonly claimedFeesUsd: number;
+  readonly claimedRewardsUsd: number;
+}
+
+function computeUsdPerformance(priced: ReadonlyArray<PricedClosedPosition>): UsdPerformanceTotals {
+  let wins = 0;
+  let losses = 0;
+  let grossProfitUsd = 0;
+  let grossLossUsd = 0;
+  let netRealizedPnlUsd = 0;
+  let totalDepositedUsd = 0;
+  let claimedFeesUsd = 0;
+  let claimedRewardsUsd = 0;
+  for (const position of priced) {
+    const pnl = position.realizedPnlUsd;
+    netRealizedPnlUsd += pnl;
+    if (pnl > 0) {
+      wins += 1;
+      grossProfitUsd += pnl;
+    } else if (pnl < 0) {
+      losses += 1;
+      grossLossUsd += Math.abs(pnl);
+    }
+    totalDepositedUsd += finiteOrZero(position.depositedUsd);
+    claimedFeesUsd += finiteOrZero(position.cumulativeFeesClaimedUsd);
+    claimedRewardsUsd += finiteOrZero(position.cumulativeRewardsClaimedUsd);
+  }
+  return {
+    pricedTrades: priced.length,
+    wins,
+    losses,
+    grossProfitUsd,
+    grossLossUsd,
+    netRealizedPnlUsd: priced.length > 0 ? netRealizedPnlUsd : null,
+    totalDepositedUsd,
+    claimedFeesUsd,
+    claimedRewardsUsd,
+  };
+}
+
+interface SolPerformanceTotals {
+  readonly netRealizedPnlSol: number | null;
+  readonly netRealizedPnlSolPct: number | null;
+}
+
+function solBasisForPosition(position: PositionRecord): number | null {
+  const entrySol = finiteNumberOrNull(position.entrySolPriceUsd);
+  const deposited = finiteNumberOrNull(position.depositedUsd);
+  if (entrySol === null || entrySol <= 0 || deposited === null || deposited <= 0) return null;
+  return deposited / entrySol;
+}
+
+function computeSolPerformance(closed: ReadonlyArray<PositionRecord>): SolPerformanceTotals {
+  let solPnlTotal = 0;
+  let solPnlRows = 0;
+  let solMatchedPnl = 0;
+  let solBasis = 0;
+  let solBasisRows = 0;
+  for (const position of closed) {
+    const pnlSol = finiteNumberOrNull(position.realizedPnlSol);
+    if (pnlSol === null) continue;
+    solPnlTotal += pnlSol;
+    solPnlRows += 1;
+    const basis = solBasisForPosition(position);
+    if (basis === null) continue;
+    solBasis += basis;
+    solBasisRows += 1;
+    solMatchedPnl += pnlSol;
+  }
+  return {
+    netRealizedPnlSol: solPnlRows > 0 ? solPnlTotal : null,
+    netRealizedPnlSolPct:
+      solBasisRows > 0 && solBasis > 0 ? (solMatchedPnl / solBasis) * 100 : null,
+  };
+}
+
+interface LaneBinStepTotals {
+  readonly topLane: string | null;
+  readonly topBinStep: number | null;
+}
+
+function positiveBinStep(value: number | undefined): number | null {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function countLanesAndBinSteps(
+  closed: ReadonlyArray<PositionRecord>,
+  binStepsByPool: ReadonlyMap<string, number>,
+): LaneBinStepTotals {
+  const laneCounts = new Map<string, number>();
+  const binStepCounts = new Map<number, number>();
+  for (const position of closed) {
+    const lane = position.positionMode ?? "normal";
+    laneCounts.set(lane, (laneCounts.get(lane) ?? 0) + 1);
+    const binStep = positiveBinStep(binStepsByPool.get(position.poolAddress));
+    if (binStep !== null) binStepCounts.set(binStep, (binStepCounts.get(binStep) ?? 0) + 1);
+  }
+  return {
+    topLane: topByCount(laneCounts, (left, right) => left.localeCompare(right)),
+    topBinStep: topByCount(binStepCounts, (left, right) => left - right),
+  };
+}
+
+/**
+ * Closed-ledger profitability summary (pure): win rate / profit factor over
+ * priced closes, USD and SOL net realized PnL, claimed fees vs the
+ * IL-adjusted (ex-fees) component, and the most common lane/bin step. Unpriced
+ * closes never enter PnL math; absent values stay null, never zero.
+ */
+function computePerformanceSummary(
+  closed: ReadonlyArray<PositionRecord>,
+  binStepsByPool: ReadonlyMap<string, number>,
+): ReportPerformanceSummary {
+  const priced = closed.filter(
+    (position): position is PricedClosedPosition =>
+      position.realizedPnlUsd !== null &&
+      position.realizedPnlUsd !== undefined &&
+      Number.isFinite(position.realizedPnlUsd),
+  );
+  const usd = computeUsdPerformance(priced);
+  const sol = computeSolPerformance(closed);
+  const laneBin = countLanesAndBinSteps(closed, binStepsByPool);
+  const netPct =
+    usd.netRealizedPnlUsd !== null && usd.totalDepositedUsd > 0
+      ? (usd.netRealizedPnlUsd / usd.totalDepositedUsd) * 100
+      : null;
+  const winRatePct = usd.pricedTrades > 0 ? (usd.wins / usd.pricedTrades) * 100 : null;
+  const profitFactor = usd.grossLossUsd > 0 ? usd.grossProfitUsd / usd.grossLossUsd : null;
+  const netIlAdjustedPnlUsd =
+    usd.netRealizedPnlUsd === null
+      ? null
+      : usd.netRealizedPnlUsd - usd.claimedFeesUsd - usd.claimedRewardsUsd;
+
+  return {
+    closedTrades: closed.length,
+    pricedTrades: usd.pricedTrades,
+    unpricedTrades: closed.length - usd.pricedTrades,
+    wins: usd.wins,
+    losses: usd.losses,
+    winRatePct,
+    profitFactor,
+    grossProfitUsd: usd.grossProfitUsd,
+    grossLossUsd: usd.grossLossUsd,
+    totalDepositedUsd: usd.totalDepositedUsd,
+    netRealizedPnlUsd: usd.netRealizedPnlUsd,
+    netRealizedPnlPct: netPct,
+    netRealizedPnlSol: sol.netRealizedPnlSol,
+    netRealizedPnlSolPct: sol.netRealizedPnlSolPct,
+    claimedFeesUsd: usd.claimedFeesUsd,
+    claimedRewardsUsd: usd.claimedRewardsUsd,
+    netIlAdjustedPnlUsd,
+    topLane: laneBin.topLane,
+    topBinStep: laneBin.topBinStep,
+  };
+}
+
+function indexedBinStep(index: SnapshotIndex, pool: string): number | null {
+  return positiveBinStep(index.byPool.get(pool)?.at(-1)?.binStep);
+}
+
+function readLatestBinStep(db: DbApi, pool: string): Effect.Effect<number | null, never> {
+  const readLatest = db.getLatestLightSnapshot ?? db.getLatestSnapshot;
+  if (readLatest === undefined) return Effect.succeed(null);
+  return readLatest(pool).pipe(
+    Effect.map((snapshot) => positiveBinStep(snapshot?.binStep)),
+    Effect.catch(() => Effect.succeed(null)),
+  );
+}
+
+/**
+ * Resolve the latest known bin step for closed-trade pools (bounded to the
+ * report snapshot pool cap). Uses the already-indexed snapshot when available,
+ * otherwise one latest-light-snapshot read per missing pool (fail-open).
+ */
+function readClosedPoolBinSteps(
+  db: DbApi,
+  closed: ReadonlyArray<PositionRecord>,
+  index: SnapshotIndex,
+): Effect.Effect<ReadonlyMap<string, number>, never> {
+  return Effect.gen(function* () {
+    const binSteps = new Map<string, number>();
+    const pools = [...new Set(closed.map((position) => position.poolAddress))].slice(
+      0,
+      REPORT_MAX_SNAPSHOT_POOLS,
+    );
+    for (const pool of pools) {
+      const binStep = indexedBinStep(index, pool) ?? (yield* readLatestBinStep(db, pool));
+      if (binStep !== null) binSteps.set(pool, binStep);
+    }
+    return binSteps;
+  });
+}
+
 /**
  * Build the analytics report. Every block degrades independently: a failed
  * snapshot read yields empty charts/markouts, a failed closed-position read
@@ -569,12 +824,14 @@ export function buildReportAnalytics(
     const entryRows = markoutRowsFor(closed, observations, floors, "entry", windowStartMs);
     const exitRows = markoutRowsFor(closed, observations, floors, "exit", windowStartMs);
     const daily = dailyPnlRows(closed, 30, nowMs);
+    const binStepsByPool = yield* readClosedPoolBinSteps(input.db, closed, index);
     const meteoraHistory = yield* readMeteoraHistory(
       input.walletAddress,
       input.meteoraHistoryOptions,
       input.includeMeteoraHistory === true,
     );
     return {
+      schemaVersion: HARNESS_ENVELOPE_SCHEMA_VERSION,
       generatedAtMs: nowMs,
       markouts: {
         horizons: MARKOUT_HORIZONS.map((horizon) => ({
@@ -595,6 +852,7 @@ export function buildReportAnalytics(
         positionRangeBars: positionRangeBars(open.slice(0, REPORT_MAX_OPEN_POSITIONS), index),
       },
       meteoraHistory,
+      performance: computePerformanceSummary(closed, binStepsByPool),
     };
   });
 }
