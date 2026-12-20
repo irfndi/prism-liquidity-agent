@@ -554,6 +554,26 @@ export function parseJupiterAtomicString(value: unknown): bigint | null {
   return parseAtomicStringStrict(value as string);
 }
 
+const ISO_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?)?$/;
+
+/**
+ * Parse an `expireAt` timestamp (ISO timestamp or numeric epoch) to ms.
+ * Numeric epochs below 1e12 are seconds; at/above 1e12 are milliseconds.
+ */
+export function parseJupiterV2ExpireAtMs(expireAt: string): number | null {
+  const trimmed = expireAt.trim();
+  if (trimmed.length === 0) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const value = Number(trimmed);
+    if (!Number.isSafeInteger(value) || value <= 0) return null;
+    return value < 1_000_000_000_000 ? value * 1000 : value;
+  }
+  if (!ISO_TIMESTAMP_RE.test(trimmed)) return null;
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 /** Type guard: object with string keys only (JSON-decoded payload helper). */
 export function isJupiterJsonObject(value: unknown): value is Readonly<Record<string, JsonValue>> {
   return (

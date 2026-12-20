@@ -7,6 +7,7 @@ import {
   RETENTION_PRUNE_ROW_BUDGET,
   VEC_MEMORY_MAX_AGE_MS,
   VEC_MEMORY_MAX_ROWS,
+  assertCompatibleDatabaseSchema,
   tryDb,
   type ContractErrorInput,
 } from "./db/context.js";
@@ -45,6 +46,11 @@ export const DbLive = (dbPath?: string) =>
     DbService,
     Effect.gen(function* () {
       const db = createDatabase(dbPath);
+      // DbLive's historical error channel is `never` (open failures are
+      // defects); the schema guard's typed error is converted to a defect so
+      // the layer contract stays unchanged while older binaries still refuse
+      // newer schemas.
+      yield* assertCompatibleDatabaseSchema(db).pipe(Effect.orDie);
       let dbClosed = false;
       const contractError = (input: ContractErrorInput): Error =>
         new PersistenceContractError(input);

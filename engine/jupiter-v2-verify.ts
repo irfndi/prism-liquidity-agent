@@ -15,6 +15,7 @@ import {
 } from "@solana/spl-token";
 import bs58 from "bs58";
 import { SOL_MINT } from "./constants.js";
+import { parseJupiterV2ExpireAtMs } from "./jupiter-v2-schemas.js";
 import { MAX_TRANSACTION_COMPUTE_UNITS } from "./tx-priority.js";
 import {
   ALLOWED_SWAP_PROGRAM_IDS,
@@ -197,19 +198,6 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
     if (a[index] !== b[index]) return false;
   }
   return true;
-}
-
-/** Parse an `expireAt` timestamp (ISO timestamp or numeric epoch) to ms. */
-function parseExpireAtMs(expireAt: string): number | null {
-  const trimmed = expireAt.trim();
-  if (trimmed.length === 0) return null;
-  if (/^\d+$/.test(trimmed)) {
-    const value = Number(trimmed);
-    if (!Number.isSafeInteger(value) || value <= 0) return null;
-    return value < 1_000_000_000_000 ? value * 1000 : value;
-  }
-  const parsed = Date.parse(trimmed);
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function isValidBlockhash(value: string): boolean {
@@ -556,8 +544,24 @@ function inspectComputeBudget(args: {
     maxComputeUnitPriceMicroLamports,
     violations,
   } = args;
-  checkV1ComputeBudgetConfig({ message, maxPriorityFeeLamports, violations });
-  if (message.version === 1) return;
+  if (message.version === 1) {
+    checkV1ComputeBudgetConfig({ message, maxPriorityFeeLamports, violations });
+    // V1 messages express compute budget exclusively through `transactionConfig`.
+    // Reject any ComputeBudget program instruction fail-closed: a hostile
+    // SetComputeUnitPrice/SetComputeUnitLimit instruction would otherwise add a
+    // dynamic fee on top of (or instead of) the capped `transactionConfig`
+    // priority fee and bypass `maxPriorityFeeLamports`.
+    for (const instruction of instructions) {
+      if (instruction.programId === null) continue;
+      if (!instruction.programId.equals(ComputeBudgetProgram.programId)) continue;
+      addViolation(
+        violations,
+        "compute_budget_invalid",
+        `instruction ${instruction.index}: v1 transaction message must not include ComputeBudget instructions`,
+      );
+    }
+    return;
+  }
   const limits: number[] = [];
   const prices: bigint[] = [];
   let limitInstructions = 0;
@@ -672,7 +676,7 @@ function checkBlockhashAndExpiry(args: {
     }
   }
   if (options.expireAt !== undefined && options.expireAt !== null) {
-    const expireAtMs = parseExpireAtMs(options.expireAt);
+    const expireAtMs = parseJupiterV2ExpireAtMs(options.expireAt);
     if (expireAtMs === null) {
       addViolation(
         violations,

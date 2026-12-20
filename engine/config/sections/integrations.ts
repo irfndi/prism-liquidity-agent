@@ -30,7 +30,13 @@ function validatedJupiterV2BaseUrl(raw: string): string {
 }
 
 export function loadIntegrationsSection(helpers: ConfigLoadHelpers, paperTrading: boolean) {
-  const { validatedNumber, validatedBoolean, validatedEnum, loadSystemOneSettings } = helpers;
+  const {
+    registerConfigDefault,
+    validatedNumber,
+    validatedBoolean,
+    validatedEnum,
+    loadSystemOneSettings,
+  } = helpers;
   return Effect.gen(function* () {
     const freezeSmartScreening = yield* validatedBoolean("FREEZE_SMART_SCREENING", false);
     const ilProtectionEnabled = yield* validatedBoolean("IL_PROTECTION_ENABLED", true);
@@ -51,6 +57,7 @@ export function loadIntegrationsSection(helpers: ConfigLoadHelpers, paperTrading
       JUPITER_SWAP_V2_MODES,
       "off",
     );
+    registerConfigDefault("JUPITER_SWAP_V2_BASE_URL", DEFAULT_JUPITER_SWAP_V2_BASE_URL);
     const jupiterSwapV2BaseUrlRaw = yield* Config.String("JUPITER_SWAP_V2_BASE_URL").pipe(
       Effect.orElseSucceed(() => ""),
     );

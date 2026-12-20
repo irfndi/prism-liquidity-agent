@@ -749,6 +749,7 @@ export function applyCapitalTierDefaults(
 }
 
 const configLoadHelpers: ConfigLoadHelpers = {
+  registerConfigDefault,
   validatedNumber,
   validatedBoolean,
   validatedEnum,

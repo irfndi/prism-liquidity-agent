@@ -1,7 +1,11 @@
 import { Command } from "commander";
+import { writeFile } from "node:fs/promises";
 import { Effect } from "effect";
 import { AdapterService, DbService } from "../engine/services.js";
 import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";
+import { renderPnlCardSvg, type PnlCardOptions } from "../engine/pnl-card.js";
+import * as harnessContracts from "../engine/harness-contracts.js";
+import type { JsonValue } from "../engine/types.js";
 import { buildCliPortfolioLayer, isJsonCliInvocation } from "./runtime.js";
 
 /**
@@ -183,6 +187,73 @@ interface ReportCommandOptions {
   readonly json?: boolean;
   readonly charts?: boolean;
   readonly liveHistory?: boolean;
+  readonly card?: boolean | string;
+}
+
+const DEFAULT_PNL_CARD_PATH = "prism-pnl-card.svg";
+
+function isStringOption(value: boolean | string): value is string {
+  return Object.prototype.toString.call(value) === "[object String]";
+}
+
+function resolveCardOutputPath(cardOption: boolean | string): string {
+  if (!isStringOption(cardOption)) return DEFAULT_PNL_CARD_PATH;
+  const trimmed = cardOption.trim();
+  return trimmed.length > 0 ? trimmed : DEFAULT_PNL_CARD_PATH;
+}
+
+async function emitPnlCard(report: ReportAnalytics, cardOption: boolean | string): Promise<void> {
+  const outputPath = resolveCardOutputPath(cardOption);
+  const cardOptions: PnlCardOptions = {};
+  const svg = renderPnlCardSvg(report, cardOptions);
+  if (outputPath === "-") {
+    console.log(svg);
+    return;
+  }
+  await writeFile(outputPath, svg, "utf8");
+  console.error(`PnL card written to ${outputPath}`);
+}
+
+async function maybeEmitPnlCard(
+  report: ReportAnalytics,
+  opts: ReportCommandOptions,
+): Promise<boolean> {
+  if (opts.card === undefined || opts.card === false) return false;
+  await emitPnlCard(report, opts.card);
+  return isStringOption(opts.card) && resolveCardOutputPath(opts.card) === "-";
+}
+
+function printJsonReport(report: ReportAnalytics): void {
+  // SAFETY: JSON round-trip yields the exact JSON graph the CLI prints; ReportAnalytics is plain serializable data.
+  const reportJson = JSON.parse(JSON.stringify(report)) as JsonValue;
+  const validation = harnessContracts.validateCliEnvelope("report", reportJson);
+  if (!validation.ok) {
+    throw new Error(`report envelope contract violation: ${validation.issues.join("; ")}`);
+  }
+  console.log(JSON.stringify(report, null, 2));
+}
+
+function printHumanReport(report: ReportAnalytics, charts: boolean): void {
+  console.log(formatReportText(report, { charts }));
+  if (!charts) {
+    console.log("\n(Tip: pass --charts for the full ASCII chart section.)");
+  }
+}
+
+function loadReport(opts: ReportCommandOptions): Promise<ReportAnalytics> {
+  const program = buildCliPortfolioLayer();
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const db = yield* DbService;
+      const adapter = yield* AdapterService;
+      const wallet = adapter.hasWallet() ? adapter.getWalletAddress() : null;
+      return yield* buildReportAnalytics({
+        db,
+        walletAddress: wallet,
+        includeMeteoraHistory: opts.liveHistory === true,
+      });
+    }).pipe(Effect.provide(program)),
+  );
 }
 
 export const reportCommand = new Command("report")
@@ -193,42 +264,35 @@ export const reportCommand = new Command("report")
     "--live-history",
     "Include Meteora Data API gross LP history (network; gross provenance, never net PnL)",
   )
+  .option(
+    "--card [outputPath]",
+    "Write a privacy-safe shareable PnL card SVG (default prism-pnl-card.svg; use '-' for stdout)",
+  )
   .addHelpText(
     "after",
     `\nExamples:
   $ prism report                 # Markouts + capital-time + charts
   $ prism report --json          # Stable JSON for scripts and harnesses
   $ prism report --live-history  # Add the Data API GROSS history block
+  $ prism report --card card.svg # Shareable privacy-safe PnL card SVG
+  $ prism report --card -        # PnL card SVG on stdout
 
 The report reads only the local SQLite ledger (plus the optional keyless
 Data API history fetch). Gross history is tagged "meteora-datapi-gross" and is
-never merged into realized PnL.\n`,
+never merged into realized PnL. The --card SVG contains no wallet addresses,
+pubkeys, RPC URLs, API keys, hostnames, or local paths.\n`,
   )
   .action(async function (this: Command, opts: ReportCommandOptions) {
     const allOpts = this.optsWithGlobals();
     const isJson = opts.json === true || allOpts.json === true || isJsonCliInvocation();
-    const program = buildCliPortfolioLayer();
     try {
-      const report = await Effect.runPromise(
-        Effect.gen(function* () {
-          const db = yield* DbService;
-          const adapter = yield* AdapterService;
-          const wallet = adapter.hasWallet() ? adapter.getWalletAddress() : null;
-          return yield* buildReportAnalytics({
-            db,
-            walletAddress: wallet,
-            includeMeteoraHistory: opts.liveHistory === true,
-          });
-        }).pipe(Effect.provide(program)),
-      );
+      const report = await loadReport(opts);
+      if (await maybeEmitPnlCard(report, opts)) return;
       if (isJson) {
-        console.log(JSON.stringify(report, null, 2));
+        printJsonReport(report);
         return;
       }
-      console.log(formatReportText(report, { charts: opts.charts === true }));
-      if (opts.charts !== true) {
-        console.log("\n(Tip: pass --charts for the full ASCII chart section.)");
-      }
+      printHumanReport(report, opts.charts === true);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`✗ Failed to build report: ${message}`);
