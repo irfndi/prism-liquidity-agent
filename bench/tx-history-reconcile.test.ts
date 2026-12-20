@@ -8,7 +8,11 @@ import {
   PUBLICNODE_SOLANA_RPC_URL,
 } from "../engine/config-service.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
-import type { EnhancedTransaction, FetchLike } from "../engine/helius-transactions.js";
+import {
+  computeWalletTransactionDelta,
+  type EnhancedTransaction,
+  type FetchLike,
+} from "../engine/helius-transactions.js";
 import {
   anchorDiscriminator,
   applyTxHistoryEvents,
@@ -17,6 +21,7 @@ import {
   createRpcTokenDecimalsResolver,
   decodeDlmmInstruction,
   dlmmProgramId,
+  isPermanentDecodeError,
   rawTransactionHasDlmmInstruction,
   resolveTxHistoryRpcUrls,
   runTxHistorySweep,
@@ -2668,5 +2673,294 @@ describe("signature pagination across endpoints", () => {
     expect(result.signaturesSeen).toBe(4);
     expect(result.inserted).toBe(2);
     expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBe(CLOSE_SIG);
+  });
+});
+
+// ─── #630: deterministic decode quarantine ───────────────────────────────────
+
+const DETERMINISTIC_DECODE_MESSAGE =
+  "tx-history token balance has no uiTokenAmount (malformed meta)";
+
+function deterministicChain(): TxHistoryChain {
+  const base = makeKeylessChain();
+  return {
+    ...base,
+    fetchRawTransaction: (signature, wallet) =>
+      signature === CLOSE_SIG
+        ? Promise.reject(new Error(DETERMINISTIC_DECODE_MESSAGE))
+        : base.fetchRawTransaction(signature, wallet),
+  };
+}
+
+describe("#630 deterministic decode quarantine", () => {
+  it("classifies malformed balance/decode errors as permanent and transport errors as transient", () => {
+    expect(isPermanentDecodeError(new Error(DETERMINISTIC_DECODE_MESSAGE))).toBe(true);
+    expect(
+      isPermanentDecodeError(
+        new Error("tx-history RPC getTransaction returned an error or malformed body"),
+      ),
+    ).toBe(true);
+    expect(
+      isPermanentDecodeError(new Error("tx-history token balance entry is missing its owner")),
+    ).toBe(true);
+    expect(
+      isPermanentDecodeError(new Error("tx-history RPC getTransaction failed with HTTP 429")),
+    ).toBe(false);
+    expect(isPermanentDecodeError(new Error("RPC request timeout after 15s"))).toBe(false);
+    expect(isPermanentDecodeError(new TypeError("fetch failed"))).toBe(false);
+    expect(
+      isPermanentDecodeError(new Error("tx-history RPC getTransaction returned malformed JSON")),
+    ).toBe(false);
+  });
+
+  it("quarantines a deterministic decode failure after bounded retries so the watermark advances", async () => {
+    const db = new FakeDb();
+    const chain = deterministicChain();
+    const first = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(first.status).toBe("partial");
+    expect(first.skippedQuarantined).toBe(0);
+    expect(first.watermarkAdvanced).toBe(false);
+    expect(db.metadata.get(`tx_history_decode_attempts:${CLOSE_SIG}`)).toBe("1");
+    expect(db.positions.size).toBe(0);
+    const second = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(second.status).toBe("partial");
+    expect(db.metadata.get(`tx_history_decode_attempts:${CLOSE_SIG}`)).toBe("2");
+    const third = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(third.status).toBe("complete");
+    expect(third.skippedQuarantined).toBe(1);
+    expect(third.watermarkAdvanced).toBe(true);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBe(CLOSE_SIG);
+    expect(db.metadata.has(`tx_history_decode_attempts:${CLOSE_SIG}`)).toBe(false);
+    // The undecodable close books nothing (never fabricated); POS2, whose
+    // transaction read fine, still books in the completing sweep.
+    expect(third.inserted).toBe(1);
+    expect(db.positions.has(POS)).toBe(false);
+    expect(db.positions.has(POS2)).toBe(true);
+  });
+
+  it("never quarantines transient failures — the watermark is retained until they heal", async () => {
+    const base = makeKeylessChain();
+    let failing = true;
+    const chain: TxHistoryChain = {
+      ...base,
+      fetchRawTransaction: (signature, wallet) =>
+        failing && signature === CLOSE_SIG
+          ? Promise.reject(new Error("tx-history RPC getTransaction failed with HTTP 429"))
+          : base.fetchRawTransaction(signature, wallet),
+    };
+    const db = new FakeDb();
+    for (let sweep = 0; sweep < 4; sweep += 1) {
+      const result = await runTxHistorySweep(sweepDeps(db, chain));
+      expect(result.status).toBe("partial");
+      expect(result.skippedQuarantined).toBe(0);
+      expect(result.watermarkAdvanced).toBe(false);
+      expect(db.metadata.has(`tx_history_decode_attempts:${CLOSE_SIG}`)).toBe(false);
+      expect(db.positions.size).toBe(0);
+    }
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBeUndefined();
+    failing = false;
+    const healed = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(healed.status).toBe("complete");
+    expect(healed.inserted).toBe(2);
+    expect(db.positions.has(POS)).toBe(true);
+    expect(db.positions.has(POS2)).toBe(true);
+  });
+
+  it("clears the quarantine counter when the transaction reads before the bound", async () => {
+    const base = makeKeylessChain();
+    let failing = true;
+    const chain: TxHistoryChain = {
+      ...base,
+      fetchRawTransaction: (signature, wallet) =>
+        failing && signature === CLOSE_SIG
+          ? Promise.reject(new Error(DETERMINISTIC_DECODE_MESSAGE))
+          : base.fetchRawTransaction(signature, wallet),
+    };
+    const db = new FakeDb();
+    const first = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(first.status).toBe("partial");
+    expect(db.metadata.get(`tx_history_decode_attempts:${CLOSE_SIG}`)).toBe("1");
+    failing = false;
+    const healed = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(healed.status).toBe("complete");
+    expect(healed.inserted).toBe(2);
+    expect(healed.skippedQuarantined).toBe(0);
+    expect(db.metadata.has(`tx_history_decode_attempts:${CLOSE_SIG}`)).toBe(false);
+    expect(db.positions.has(POS)).toBe(true);
+  });
+
+  it("replay after quarantine is idempotent — no duplicate rows or events", async () => {
+    const db = new FakeDb();
+    const chain = deterministicChain();
+    await runTxHistorySweep(sweepDeps(db, chain));
+    await runTxHistorySweep(sweepDeps(db, chain));
+    const quarantined = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(quarantined.status).toBe("complete");
+    expect(quarantined.skippedQuarantined).toBe(1);
+    const eventsAfterQuarantine = db.events.length;
+    // Watermark lost: the window replays, the quarantined signature re-earns
+    // its quarantine over bounded sweeps, and POS2 is a known row throughout.
+    db.metadata.delete(TX_HISTORY_LAST_SIGNATURE_KEY);
+    await runTxHistorySweep(sweepDeps(db, chain));
+    await runTxHistorySweep(sweepDeps(db, chain));
+    const replayed = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(replayed.status).toBe("complete");
+    expect(replayed.skippedQuarantined).toBe(1);
+    expect(replayed.inserted).toBe(0);
+    expect(replayed.skippedKnown).toBe(1);
+    expect(db.events.length).toBe(eventsAfterQuarantine);
+    expect(db.positions.size).toBe(1);
+    expect(db.positions.has(POS2)).toBe(true);
+    expect(db.positions.has(POS)).toBe(false);
+  });
+
+  it("quarantines deterministic raw-fetch failures on the enhanced path (buildEvents)", async () => {
+    const base = makeChain();
+    const chain: TxHistoryChain = {
+      ...base,
+      fetchRawTransaction: (signature, wallet) =>
+        signature === CLOSE_SIG
+          ? Promise.reject(
+              new Error("tx-history RPC getTransaction returned an error or malformed body"),
+            )
+          : base.fetchRawTransaction(signature, wallet),
+    };
+    const db = new FakeDb();
+    const first = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(first.status).toBe("partial");
+    expect(first.skippedQuarantined).toBe(0);
+    expect(db.positions.size).toBe(0);
+    await runTxHistorySweep(sweepDeps(db, chain));
+    const third = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(third.status).toBe("complete");
+    expect(third.skippedQuarantined).toBe(1);
+    expect(third.watermarkAdvanced).toBe(true);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBe(CLOSE_SIG);
+    expect(db.positions.has(POS2)).toBe(true);
+    expect(db.positions.has(POS)).toBe(false);
+  });
+});
+
+// ─── #632: enhanced-path partial token deltas are unmeasured ────────────────
+
+describe("#632 enhanced partial token deltas", () => {
+  it("computeWalletTransactionDelta splits token completeness from native completeness", () => {
+    const attributable = enhancedTx(OPEN_SIG, 1_799_900, "out");
+    const nativeOnly: EnhancedTransaction = { ...attributable, feePayer: null };
+    const nativeDelta = computeWalletTransactionDelta(nativeOnly, WALLET);
+    expect(nativeDelta.complete).toBe(false);
+    expect(nativeDelta.tokenComplete).toBe(true);
+    expect(nativeDelta.tokenReasons).toEqual([]);
+
+    const partial: EnhancedTransaction = {
+      ...attributable,
+      tokenTransfers: [
+        ...attributable.tokenTransfers,
+        {
+          mint: USDC,
+          fromUserAccount: null,
+          toUserAccount: null,
+          amountAtomic: 5n,
+          decimals: 6,
+        },
+      ],
+    };
+    const partialDelta = computeWalletTransactionDelta(partial, WALLET);
+    expect(partialDelta.complete).toBe(false);
+    expect(partialDelta.tokenComplete).toBe(false);
+    expect(partialDelta.tokenReasons.length).toBeGreaterThan(0);
+  });
+
+  it("records partial enhanced token deltas as null (unmeasured), never as a complete measurement", async () => {
+    const base = makeChain();
+    const chain: TxHistoryChain = {
+      ...base,
+      fetchEnhanced: async (signatures) => {
+        const rows = await base.fetchEnhanced!(signatures);
+        return rows.map((tx) =>
+          tx.signature === OPEN_SIG
+            ? {
+                ...tx,
+                tokenTransfers: [
+                  ...tx.tokenTransfers,
+                  {
+                    mint: USDC,
+                    fromUserAccount: null,
+                    toUserAccount: null,
+                    amountAtomic: 5n,
+                    decimals: 6,
+                  },
+                ],
+              }
+            : tx,
+        );
+      },
+    };
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(result.status).toBe("complete");
+    expect(result.inserted).toBe(2);
+    const enter = db.events.find((e) => e.event === "ENTER" && e.positionId === POS)!;
+    const exit = db.events.find((e) => e.event === "EXIT" && e.positionId === POS)!;
+    // The partial open leg is unmeasured — null, not its partial delta list —
+    // and the lifecycle is honestly flagged incomplete.
+    expect(enter.metadata.tokenDeltas).toBeNull();
+    expect(enter.metadata.complete).toBe(false);
+    // The fully attributable close leg stays a measured delta list.
+    expect(exit.metadata.tokenDeltas).toEqual([
+      { mint: USDC, amountAtomic: "10000000", decimals: 6 },
+    ]);
+  });
+
+  it("keeps measured token deltas when only the native leg is incomplete (missing fee payer)", async () => {
+    const base = makeChain();
+    const chain: TxHistoryChain = {
+      ...base,
+      fetchEnhanced: async (signatures) => {
+        const rows = await base.fetchEnhanced!(signatures);
+        return rows.map((tx) => (tx.signature === OPEN_SIG ? { ...tx, feePayer: null } : tx));
+      },
+    };
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(result.status).toBe("complete");
+    expect(result.inserted).toBe(2);
+    const enter = db.events.find((e) => e.event === "ENTER" && e.positionId === POS)!;
+    expect(enter.metadata.tokenDeltas).toEqual([
+      { mint: USDC, amountAtomic: "-10000000", decimals: 6 },
+    ]);
+  });
+
+  it("nulls decimals-disagreeing enhanced token deltas (partial leg skipped by the delta math)", async () => {
+    const base = makeChain();
+    const chain: TxHistoryChain = {
+      ...base,
+      fetchEnhanced: async (signatures) => {
+        const rows = await base.fetchEnhanced!(signatures);
+        return rows.map((tx) =>
+          tx.signature === OPEN_SIG
+            ? {
+                ...tx,
+                tokenTransfers: [
+                  ...tx.tokenTransfers,
+                  {
+                    mint: USDC,
+                    fromUserAccount: WALLET,
+                    toUserAccount: "vault",
+                    amountAtomic: 1n,
+                    decimals: 9,
+                  },
+                ],
+              }
+            : tx,
+        );
+      },
+    };
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(result.status).toBe("complete");
+    const enter = db.events.find((e) => e.event === "ENTER" && e.positionId === POS)!;
+    expect(enter.metadata.tokenDeltas).toBeNull();
+    expect(enter.metadata.complete).toBe(false);
   });
 });

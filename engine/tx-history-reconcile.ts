@@ -35,7 +35,7 @@ export {
   type TxHistoryEvent,
   type TxHistoryStateResult,
 } from "./tx-history/dlmm-decode.js";
-export { isDlmmCandidate, runTxHistorySweep } from "./tx-history/sweep.js";
+export { isDlmmCandidate, isPermanentDecodeError, runTxHistorySweep } from "./tx-history/sweep.js";
 export {
   resolveTxHistoryRpcUrls,
   TX_HISTORY_RPC_MAX_ATTEMPTS,

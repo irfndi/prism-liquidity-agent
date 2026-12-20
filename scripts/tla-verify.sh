@@ -126,6 +126,7 @@ run_must_fail Resilience.tla ResilienceBuggy.cfg "buggy resilience" LocalErrorDo
 
 run_must_pass TxHistory.tla TxHistoryFixed.cfg "TxHistoryFixed (backfill watermark safety, idempotent replay)"
 run_must_fail TxHistory.tla TxHistoryBuggy.cfg "buggy tx-history watermark" WatermarkNeverPastFailure
+run_must_fail TxHistory.tla TxHistoryQuarantineBuggy.cfg "buggy tx-history early quarantine (#630)" QuarantineOnlyAfterBoundedFailures
 
 run_must_pass Reshape.tla ReshapeFixed.cfg "ReshapeFixed (anchor-relative redistribution guards)"
 run_must_pass Reshape.tla ReshapeTriggerZero.cfg "ReshapeTriggerZero (trigger 0 disables redistribution)"

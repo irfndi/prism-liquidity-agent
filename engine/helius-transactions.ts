@@ -39,8 +39,18 @@ export interface WalletTransactionDelta {
   readonly feeLamports: bigint;
   readonly nativeDeltaLamports: bigint;
   readonly tokenDeltas: readonly TokenDelta[];
+  /** True only when BOTH native and token legs measured completely. */
   readonly complete: boolean;
+  /**
+   * Token-leg completeness alone: false when any wallet-attributable token
+   * measurement was skipped/guessed (unattributable owner, decimals
+   * disagreement), even if the native leg is fine — and true when only the
+   * native leg is incomplete (e.g. missing fee payer). Consumers recording
+   * token deltas as measurements must key on this, not `complete`.
+   */
+  readonly tokenComplete: boolean;
   readonly reasons: readonly string[];
+  readonly tokenReasons: readonly string[];
 }
 
 const NullableStringSchema = Schema.Union([Schema.String, Schema.Null]);
@@ -242,7 +252,9 @@ export function computeWalletTransactionDelta(
     nativeDeltaLamports: native.deltaLamports,
     tokenDeltas: tokens.deltas,
     complete: reasons.length === 0,
+    tokenComplete: tokens.reasons.length === 0,
     reasons,
+    tokenReasons: tokens.reasons,
   };
 }
 

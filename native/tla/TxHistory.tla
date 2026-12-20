@@ -56,6 +56,28 @@
 \* TRUE selects the defective build and must violate
 \* WatermarkNeverPastFailure.
 \*
+\* Deterministic decode quarantine (#630): a signature whose fetched bytes
+\* are malformed (keyless balance/meta decode) fails IDENTICALLY forever, so
+\* retrying it wedges the watermark and blocks every newer close behind it.
+\* The runtime counts consecutive deterministic decode failures per signature
+\* (`tx_history_decode_attempts:<sig>`, cleared on a successful read); at the
+\* bound (3 in TS, the `QuarantineAttempts` constant here) the signature is
+\* terminally quarantined — audited, counted in the sweep result, skipped
+\* without blocking the watermark — exactly like the all-endpoints-null
+\* pruned skip. `quarantined` is that terminal set and `decodeAttempts[s]`
+\* the consecutive-failure ghost counter (capped at the bound; a successful
+\* decode resets it). Watermark safety is therefore: every covered signature
+\* was decoded-and-recovered OR terminally quarantined after the bounded
+\* budget — never merely failed. Transient failures never enter the budget
+\* (in the model every DecodeFail increments the counter; the TS classifier
+\* `isPermanentDecodeError` is the admission gate, abstracted here). TS
+\* clears the counter at quarantine, so a non-completing sweep re-earns the
+\* quarantine over later sweeps; the model keeps membership terminal (the
+\* bounded-budget precondition is what the invariants pin, and liveness is
+\* preserved either way). AllowEarlyQuarantine = TRUE selects the defective
+\* build that quarantines before the bound and must violate
+\* QuarantineOnlyAfterBoundedFailures.
+\*
 \* Environment failures (fetch throw, decode skip, insert failure) are
 \* nondeterministic but bounded by MaxFailures across the whole run, which
 \* keeps the model finite: a signature can be failed, then recovered by a
@@ -76,7 +98,9 @@ EXTENDS Naturals, TLC
 CONSTANTS
   NumSigs,           \* chain signatures are 1..NumSigs, oldest first
   MaxFailures,       \* bound on injected fetch/decode/insert failures (run-wide)
-  AdvanceOnPartial   \* TRUE = defective build: advance watermark on partial sweeps
+  AdvanceOnPartial,  \* TRUE = defective build: advance watermark on partial sweeps
+  QuarantineAttempts, \* consecutive deterministic decode failures before quarantine (TS: 3)
+  AllowEarlyQuarantine \* TRUE = defective build: quarantine before the bounded budget
 
 VARIABLES
   watermark,       \* covered prefix length: 0..NumSigs (0 = no watermark)
@@ -91,11 +115,13 @@ VARIABLES
   cursor,          \* next signature to process in the current phase
   sweepFailed,     \* any fetch/decode/insert failure or abort this sweep
   readFailed,      \* a fetch/decode failure this sweep: all writes deferred
-  failuresUsed     \* injected failures consumed so far
+  failuresUsed,    \* injected failures consumed so far
+  quarantined,     \* signatures terminally quarantined after bounded deterministic failures
+  decodeAttempts   \* [Sigs -> 0..QuarantineAttempts] consecutive decode failures (ghost)
 
 vars == <<watermark, prevWatermark, inserted, insertCounts, decoded,
           failedPending, fetched, thisDecoded, phase, cursor, sweepFailed,
-          readFailed, failuresUsed>>
+          readFailed, failuresUsed, quarantined, decodeAttempts>>
 
 Sigs == 1..NumSigs
 
@@ -113,6 +139,8 @@ Init ==
   /\ sweepFailed = FALSE
   /\ readFailed = FALSE
   /\ failuresUsed = 0
+  /\ quarantined = {}
+  /\ decodeAttempts = [s \in Sigs |-> 0]
 
 \* ── Sweep start ──────────────────────────────────────────────────────────────
 
@@ -125,7 +153,7 @@ StartSweep ==
   /\ fetched' = {}
   /\ thisDecoded' = {}
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
-                 failedPending, failuresUsed>>
+                 failedPending, failuresUsed, quarantined, decodeAttempts>>
 
 \* ── Fetching: `collectSignatures` paging (per-signature abstraction) ─────────
 
@@ -136,7 +164,7 @@ FetchOk ==
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
                  failedPending, thisDecoded, phase, sweepFailed, readFailed,
-                 failuresUsed>>
+                 failuresUsed, quarantined, decodeAttempts>>
 
 \* A page fetch throws: `collectSignatures` propagates and the sweep catch
 \* returns "failed" before `fetchCandidates`/`buildEvents` ever run, so no
@@ -153,7 +181,7 @@ FetchAbort ==
   /\ phase' = "inserting"
   /\ cursor' = NumSigs + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
-                 fetched, thisDecoded>>
+                 fetched, thisDecoded, quarantined, decodeAttempts>>
 
 FetchExhausted ==
   /\ phase = "fetching"
@@ -162,39 +190,67 @@ FetchExhausted ==
   /\ cursor' = watermark + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
                  failedPending, fetched, thisDecoded, sweepFailed, readFailed,
-                 failuresUsed>>
+                 failuresUsed, quarantined, decodeAttempts>>
 
 \* ── Decoding: `fetchCandidates` filtering + `buildEvents` raw decode ────────
 
 \* Successful decode: the candidate joins this sweep's insert set, joins the
-\* ever-decoded set, and clears any earlier failure mark (recovery).
+\* ever-decoded set, clears any earlier failure mark (recovery), and resets
+\* the consecutive-decode-failure counter (TS clears
+\* `tx_history_decode_attempts:<sig>` on a successful read). A quarantined
+\* signature is never re-decoded: its bytes fail deterministically.
 DecodeOk ==
   /\ phase = "decoding"
   /\ cursor <= NumSigs
   /\ cursor \in fetched
+  /\ cursor \notin quarantined
   /\ thisDecoded' = thisDecoded \cup {cursor}
   /\ decoded' = decoded \cup {cursor}
   /\ failedPending' = failedPending \ {cursor}
+  /\ decodeAttempts' = [decodeAttempts EXCEPT ![cursor] = 0]
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, fetched,
-                 phase, sweepFailed, readFailed, failuresUsed>>
+                 phase, sweepFailed, readFailed, failuresUsed, quarantined>>
 
 \* Raw fetch returns null (`buildEvents` failures++): the signature's decode
 \* is skipped this sweep and the sweep is marked failed, but processing of
 \* the remaining candidates continues. The sweep is read-failed, so the
-\* inserting phase defers every write (the TS defer-on-read-failure).
+\* inserting phase defers every write (the TS defer-on-read-failure). Each
+\* failure also advances the consecutive-decode-failure counter (capped at
+\* the quarantine bound), the precondition `DecodeQuarantine` consumes.
 DecodeFail ==
   /\ phase = "decoding"
   /\ cursor <= NumSigs
   /\ cursor \in fetched
+  /\ cursor \notin quarantined
   /\ failuresUsed < MaxFailures
   /\ failedPending' = failedPending \cup {cursor}
+  /\ decodeAttempts' = [decodeAttempts EXCEPT ![cursor] =
+        IF @ < QuarantineAttempts THEN @ + 1 ELSE @]
   /\ sweepFailed' = TRUE
   /\ readFailed' = TRUE
   /\ failuresUsed' = failuresUsed + 1
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
-                 fetched, thisDecoded, phase>>
+                 fetched, thisDecoded, phase, quarantined>>
+
+\* Deterministic decode failure past the bounded budget: terminally
+\* quarantined (`classifyDeterministicDecodeFailure` returns "quarantined").
+\* It neither marks the sweep failed nor defers writes — the signature is
+\* skipped forever, audited, and the watermark may advance past it. The
+\* defective build (AllowEarlyQuarantine) admits this at 1 attempt.
+DecodeQuarantine ==
+  /\ phase = "decoding"
+  /\ cursor <= NumSigs
+  /\ cursor \in fetched
+  /\ cursor \notin quarantined
+  /\ decodeAttempts[cursor] >=
+       (IF AllowEarlyQuarantine THEN 1 ELSE QuarantineAttempts)
+  /\ quarantined' = quarantined \cup {cursor}
+  /\ cursor' = cursor + 1
+  /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
+                 failedPending, fetched, thisDecoded, decodeAttempts, phase,
+                 sweepFailed, readFailed, failuresUsed>>
 
 DecodeSkipNotFetched ==
   /\ phase = "decoding"
@@ -203,7 +259,7 @@ DecodeSkipNotFetched ==
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
                  failedPending, fetched, thisDecoded, phase, sweepFailed,
-                 readFailed, failuresUsed>>
+                 readFailed, failuresUsed, quarantined, decodeAttempts>>
 
 DecodeExhausted ==
   /\ phase = "decoding"
@@ -212,7 +268,7 @@ DecodeExhausted ==
   /\ cursor' = watermark + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
                  failedPending, fetched, thisDecoded, sweepFailed, readFailed,
-                 failuresUsed>>
+                 failuresUsed, quarantined, decodeAttempts>>
 
 \* ── Inserting: `insertClosedPositions` ──────────────────────────────────────
 
@@ -226,7 +282,8 @@ InsertOk ==
   /\ insertCounts' = [insertCounts EXCEPT ![cursor] = @ + 1]
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, decoded, failedPending, fetched,
-                 thisDecoded, phase, sweepFailed, readFailed, failuresUsed>>
+                 thisDecoded, phase, sweepFailed, readFailed, failuresUsed,
+                 quarantined, decodeAttempts>>
 
 \* Row insert throws (`counters.failed++`): the row is not recorded and the
 \* sweep is marked failed, so the watermark is retained and the candidate
@@ -242,7 +299,8 @@ InsertFail ==
   /\ failuresUsed' = failuresUsed + 1
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
-                 failedPending, fetched, thisDecoded, phase, readFailed>>
+                 failedPending, fetched, thisDecoded, phase, readFailed,
+                 quarantined, decodeAttempts>>
 
 \* Known-row skip (`insertOneClosed` returns "known"), never-decoded
 \* signatures, and deferred writes on a read-failed sweep (`readFailed`:
@@ -256,7 +314,7 @@ InsertSkip ==
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
                  failedPending, fetched, thisDecoded, phase, sweepFailed,
-                 readFailed, failuresUsed>>
+                 readFailed, failuresUsed, quarantined, decodeAttempts>>
 
 \* ── Sweep end: the watermark decision ───────────────────────────────────────
 
@@ -273,11 +331,12 @@ EndSweep ==
         /\ prevWatermark' = watermark
         /\ phase' = IF complete THEN "done" ELSE "failed"
   /\ UNCHANGED <<inserted, insertCounts, decoded, failedPending, fetched,
-                 thisDecoded, cursor, sweepFailed, readFailed, failuresUsed>>
+                 thisDecoded, cursor, sweepFailed, readFailed, failuresUsed,
+                 quarantined, decodeAttempts>>
 
 Step == StartSweep \/ FetchOk \/ FetchAbort \/ FetchExhausted \/ DecodeOk
-        \/ DecodeFail \/ DecodeSkipNotFetched \/ DecodeExhausted \/ InsertOk
-        \/ InsertFail \/ InsertSkip \/ EndSweep
+        \/ DecodeFail \/ DecodeQuarantine \/ DecodeSkipNotFetched
+        \/ DecodeExhausted \/ InsertOk \/ InsertFail \/ InsertSkip \/ EndSweep
 
 Next == Step \/ UNCHANGED vars
 
@@ -296,16 +355,21 @@ TypeInvariant ==
   /\ sweepFailed \in BOOLEAN
   /\ readFailed \in BOOLEAN
   /\ failuresUsed \in 0..MaxFailures
+  /\ quarantined \subseteq Sigs
+  /\ decodeAttempts \in [Sigs -> 0..QuarantineAttempts]
   /\ \A s \in Sigs: insertCounts[s] \in 0..NumSigs
 
 \* 1. SAFETY (the contract): the watermark never covers a signature that was
 \*    never successfully decoded, nor one whose latest outcome is a
 \*    failure -- a fetch abort, a skipped decode, or (transitively) any
-\*    signature a failed sweep never reached. Advancing past such a
+\*    signature a failed sweep never reached -- UNLESS that signature was
+\*    terminally quarantined after the bounded deterministic-failure budget
+\*    (#630, invariant 7 pins the bound). Advancing past a merely-failed
 \*    signature loses its backfill forever: the next sweep starts AFTER it.
 \*    The AdvanceOnPartial build violates this and only this first.
 WatermarkNeverPastFailure ==
-  \A s \in 1..watermark: s \in decoded /\ s \notin failedPending
+  \A s \in 1..watermark:
+    (s \in decoded /\ s \notin failedPending) \/ s \in quarantined
 
 \* 2. Rows are inserted only from candidates some sweep decoded (possibly a
 \*    partial one -- see the header note) and never while the signature's
@@ -327,8 +391,18 @@ WatermarkMonotone == prevWatermark <= watermark
 
 \* 6. Completeness of an advance: every signature the watermark covers has
 \*    its row inserted (a complete sweep inserts or known-skips its whole
-\*    range; an insert failure would have marked the sweep failed).
-WatermarkCoveredInserted == \A s \in 1..watermark: s \in inserted
+\*    range; an insert failure would have marked the sweep failed) -- or was
+\*    terminally quarantined, the one audited case with no row by design.
+WatermarkCoveredInserted ==
+  \A s \in 1..watermark: s \in inserted \/ s \in quarantined
+
+\* 7. Quarantine bound (#630): a signature enters `quarantined` only after
+\*    `QuarantineAttempts` consecutive decode failures -- never on the first
+\*    failure, and transient failures (which never enter the TS budget, see
+\*    the header abstraction note) cannot quarantine at all. The
+\*    AllowEarlyQuarantine build violates this.
+QuarantineOnlyAfterBoundedFailures ==
+  \A s \in quarantined: decodeAttempts[s] >= QuarantineAttempts
 
 \* Liveness (weak): Once the failure budget is spent, sweeps complete and
 \* the watermark reaches the head. Stated as <>watermark = NumSigs under
