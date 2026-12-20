@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { Effect } from "effect";
 import { AdapterService, DbService } from "../engine/services.js";
 import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";
+import type { ReportLpScoreBlock } from "../engine/lp-score.js";
 import { renderPnlCardSvg, type PnlCardOptions } from "../engine/pnl-card.js";
 import * as harnessContracts from "../engine/harness-contracts.js";
 import type { JsonValue } from "../engine/types.js";
@@ -138,6 +139,49 @@ function formatCapitalSection(capital: ReportAnalytics["capitalTime"]): string[]
   return lines;
 }
 
+function formatLpCoverage(result: ReportLpScoreBlock["sol" | "usd"]): string {
+  const coverage = result.coverage;
+  const dust = coverage.excludedDust > 0 ? `, ${coverage.excludedDust} dust` : "";
+  const incomplete =
+    coverage.excludedIncomplete > 0 ? `, ${coverage.excludedIncomplete} incomplete` : "";
+  return `scored ${coverage.scored}/${coverage.closedInPeriod} closed${dust}${incomplete}`;
+}
+
+function formatDimension(value: number | null): string {
+  return value === null ? "n/a" : value.toFixed(1);
+}
+
+function formatLpScoreLine(
+  label: string,
+  currency: "sol" | "usd",
+  result: ReportLpScoreBlock["sol" | "usd"],
+): string {
+  const coverageText = formatLpCoverage(result);
+  if (result.status === "insufficient_data" || result.score === null) {
+    return `  ${label}: n/a (${coverageText})`;
+  }
+  const dimensions = result.dimensions;
+  const netPnl =
+    currency === "sol" ? formatSol(result.metrics.netPnl) : formatUsd(result.metrics.netPnl);
+  return (
+    `  ${label}: ${result.score.toFixed(1)}/100 — ` +
+    `profit ${formatDimension(dimensions.profitEarned)} · ` +
+    `capital ${formatDimension(dimensions.capitalEfficiency)} · ` +
+    `fee ${formatDimension(dimensions.feeEfficiency)} · ` +
+    `consistency ${formatDimension(dimensions.consistency)} · ` +
+    `loss control ${formatDimension(dimensions.lossControl)} ` +
+    `(net ${netPnl}, ${coverageText}, ${result.status})`
+  );
+}
+
+function formatLpScoreSection(lpScore: ReportLpScoreBlock): string[] {
+  return [
+    `LP score diagnostic (${lpScore.period.label}, internal heuristic — not an official Fabriq score)`,
+    formatLpScoreLine("SOL", "sol", lpScore.sol),
+    formatLpScoreLine("USD", "usd", lpScore.usd),
+  ];
+}
+
 function formatChartsSection(charts: ReportAnalytics["charts"]): string[] {
   const lines: string[] = [];
   if (charts.pnlSparkline.length > 0) lines.push(`  PnL sparkline: ${charts.pnlSparkline}`);
@@ -181,6 +225,8 @@ export function formatReportText(
   lines.push(...formatMarkoutSection(report.markouts));
   lines.push("");
   lines.push(...formatCapitalSection(report.capitalTime));
+  lines.push("");
+  lines.push(...formatLpScoreSection(report.lpScore));
   if (options.charts === true) lines.push(...formatChartsSection(report.charts));
   lines.push("");
   lines.push(...formatMeteoraHistorySection(report.meteoraHistory));

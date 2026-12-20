@@ -469,6 +469,75 @@ const reportPerformanceFields = {
   topBinStep: nullable(num()),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
+const lpScoreDimensionFields = {
+  profitEarned: nullable(num()),
+  capitalEfficiency: nullable(num()),
+  feeEfficiency: nullable(num()),
+  consistency: nullable(num()),
+  lossControl: nullable(num()),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
+const lpScoreMetricFields = {
+  netPnl: nullable(num()),
+  grossProfit: nullable(num()),
+  grossLoss: nullable(num()),
+  profitFactor: nullable(num()),
+  totalDeposits: nullable(num()),
+  returnOnCapitalPct: nullable(num()),
+  winRatePct: nullable(num()),
+  fees: nullable(num()),
+  rewards: nullable(num()),
+  liquidityPnl: nullable(num()),
+  retainedFeePct: nullable(num()),
+  feeShareOfProfit: nullable(num()),
+  profitSource: str(),
+  worstLossPctOfCapital: nullable(num()),
+  maxDrawdownPctOfCapital: nullable(num()),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
+const lpScoreCoverageFields = {
+  closedInPeriod: num(),
+  scored: num(),
+  excludedDust: num(),
+  excludedIncomplete: num(),
+  excludedOpen: num(),
+  excludedOutsidePeriod: num(),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
+const lpScoreEvidenceFields = {
+  activeWeeks: num(),
+  requiredWeeks: num(),
+  factor: num(),
+  level: str(),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
+const lpScoreResultFields = {
+  modelVersion: str(),
+  official: bool({ literal: false }),
+  status: str(),
+  currency: str(),
+  fromMs: nullable(num()),
+  toMs: nullable(num()),
+  score: nullable(num()),
+  dimensions: obj(lpScoreDimensionFields),
+  metrics: obj(lpScoreMetricFields),
+  coverage: obj(lpScoreCoverageFields),
+  evidence: obj(lpScoreEvidenceFields),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
+const lpScoreFields = {
+  modelVersion: str(),
+  official: bool({ literal: false }),
+  note: str(),
+  period: obj({
+    label: str(),
+    fromMs: num(),
+    toMs: num(),
+  }),
+  sol: obj(lpScoreResultFields),
+  usd: obj(lpScoreResultFields),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
 const reportFields = {
   schemaVersion: num({ literal: HARNESS_ENVELOPE_SCHEMA_VERSION }),
   generatedAtMs: num(),
@@ -494,6 +563,7 @@ const reportFields = {
     note: str(),
   }),
   performance: obj(reportPerformanceFields),
+  lpScore: obj(lpScoreFields),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 function readModelFields(portfolioFields: Readonly<Record<string, EnvelopeFieldContract>>) {
