@@ -323,13 +323,16 @@ export class HttpStatusServer {
         ...(this.readModel === undefined ? { source: "snapshot" } : { source: "db" }),
       });
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       return Response.json(
         {
           ok: false,
+          code: "read_model_unavailable",
           healthy: false,
           dbReadable: false,
           stale: null,
-          error: error instanceof Error ? error.message : String(error),
+          error: message,
+          message,
           version: getCurrentVersion(),
         },
         { status: 503 },
