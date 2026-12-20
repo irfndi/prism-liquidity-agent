@@ -1102,6 +1102,21 @@ private def runKernel : String → List String → Option String
       let allow ← parseBool allowArg
       let entries ← parseNatPairList rest
       return toString (token2022_screen_safe decodable entries allow)
+  -- Version policy enter-only halt (#499).
+  | "versionPolicyBlocksAction", [a, b] => do
+      let action ← parseNat a
+      let blocksEnter ← parseBool b
+      return toString (versionPolicyBlocksAction action blocksEnter)
+  | "versionPolicyBlocksEnter", [a, b, c, d, e, f, g] => do
+      let enabled ← parseBool a
+      let override ← parseBool b
+      let valid ← parseBool c
+      let fresh ← parseBool d
+      let verified ← parseBool e
+      let inGrace ← parseBool f
+      let versionBelow ← parseBool g
+      return toString
+        (versionPolicyBlocksEnter enabled override valid fresh verified inGrace versionBelow)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

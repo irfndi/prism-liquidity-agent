@@ -8,6 +8,7 @@ export const logger = createLogger("update");
 /** Parsed flags of the update command (commander supplies the option bag). */
 export interface UpdateOptions {
   checkOnly?: boolean;
+  checkPolicy?: boolean;
   channel?: string;
   canary?: boolean;
   skipSmokeTest?: boolean;

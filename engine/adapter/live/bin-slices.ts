@@ -1,6 +1,7 @@
 import { Connection, PublicKey, type AccountInfo } from "@solana/web3.js";
 import { Effect } from "effect";
 import { createLogger } from "../../logger.js";
+import { isCircuitBreakerOpenError } from "../../adapter-retry.js";
 import {
   BIN_ARRAY_BINS_OFFSET,
   BIN_SLOT_SIZE,
@@ -987,6 +988,10 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     return fallback;
   }
 
+  type PrefetchSliceBatch =
+    | { readonly ok: true; readonly infos: ReadonlyArray<AccountInfo<Buffer> | null> }
+    | { readonly ok: false; readonly skipped: boolean };
+
   /**
    * BR19b: warm the 6 B active-bin slice memo for the whole scan set with
    * one getMultipleAccounts call per ≤100 pools (instead of one
@@ -1010,20 +1015,29 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
       for (let offset = 0; offset < unique.length; offset += PREFETCH_ACTIVE_SLICE_CHUNK_SIZE) {
         const chunk = unique.slice(offset, offset + PREFETCH_ACTIVE_SLICE_CHUNK_SIZE);
         const pubkeys = chunk.map((address) => new PublicKey(address));
-        const infos = yield* rpcCall((conn) =>
+        const batch = yield* rpcCall((conn) =>
           conn.getMultipleAccountsInfo(pubkeys, {
             dataSlice: { ...LB_PAIR_ACTIVE_SLICE },
           }),
         ).pipe(
+          Effect.map((infos): PrefetchSliceBatch => ({ ok: true, infos })),
           Effect.catch((err) => {
+            if (isCircuitBreakerOpenError(err)) {
+              logger.warn("Active-bin slice prefetch skipped — RPC circuits open", {
+                pools: chunk.length,
+                error: err instanceof Error ? err.message : String(err),
+              });
+              return Effect.succeed<PrefetchSliceBatch>({ ok: false, skipped: true });
+            }
             logger.warn("Active-bin slice prefetch failed — falling back to per-pool reads", {
               pools: chunk.length,
               error: err instanceof Error ? err.message : String(err),
             });
-            return Effect.succeed(null);
+            return Effect.succeed<PrefetchSliceBatch>({ ok: false, skipped: false });
           }),
         );
-        const fallback = applyPrefetchedActiveSliceChunk(chunk, infos);
+        if (!batch.ok && batch.skipped) return;
+        const fallback = applyPrefetchedActiveSliceChunk(chunk, batch.ok ? batch.infos : null);
         for (const address of fallback) {
           yield* readActiveSlice(new PublicKey(address), {
             fresh: true,

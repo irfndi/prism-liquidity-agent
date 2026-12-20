@@ -687,6 +687,67 @@ describe("sticky-primary RPC pool failover + quarantine", () => {
     },
   );
 
+  it("rotates batch account-limit 403/-32602 errors without quarantining or tripping the breaker", async () => {
+    const batchLimitError = () =>
+      new Error(
+        '403 Forbidden: {"jsonrpc":"2.0","error":{"code":-32602,"message":"A maximum of 10 accounts is allowed. No limit on a dedicated node: https://www.allnodes.com/sol/host/full-node"}}',
+      );
+    const sample = batchLimitError();
+    expect(isAuthOrQuotaError(sample)).toBe(false);
+    expect(isEndpointCapabilityError(sample)).toBe(true);
+
+    const endpoints: string[] = [];
+    vi.spyOn(Connection.prototype, "getAccountInfo").mockImplementation(async function (
+      this: Connection,
+    ) {
+      endpoints.push(this.rpcEndpoint);
+      if (this.rpcEndpoint === PRIMARY) throw batchLimitError();
+      return null;
+    });
+    const layer = makeRpcAdapterLayer();
+    const pubkey = Keypair.generate().publicKey.toBase58();
+    const calls: string[][] = [];
+    const snapshot = () => {
+      calls.push([...endpoints]);
+      endpoints.length = 0;
+    };
+
+    await runAdapter(layer, (adapter) =>
+      Effect.gen(function* () {
+        yield* adapter.getPositionAccountExists!(pubkey);
+        snapshot();
+        yield* adapter.getPositionAccountExists!(pubkey);
+        snapshot();
+      }),
+    );
+    // Per-call capability rotation: primary is never quarantined for 30m.
+    expect(calls).toEqual([
+      [PRIMARY, FALLBACK],
+      [PRIMARY, FALLBACK],
+    ]);
+
+    vi.restoreAllMocks();
+
+    // Single endpoint: three failures must not open its circuit breaker.
+    let singleCalls = 0;
+    vi.spyOn(Connection.prototype, "getAccountInfo").mockImplementation(async () => {
+      singleCalls += 1;
+      if (singleCalls <= 3) throw batchLimitError();
+      return null;
+    });
+    const singleLayer = makeRpcAdapterLayer({ solanaRpcFallbackUrl: "" });
+    await runAdapter(singleLayer, (adapter) =>
+      Effect.gen(function* () {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          yield* adapter.getPositionAccountExists!(pubkey).pipe(Effect.catch(() => Effect.void));
+        }
+        const present = yield* adapter.getPositionAccountExists!(pubkey);
+        expect(present).toBe(false);
+      }),
+    );
+    expect(singleCalls).toBe(4);
+  });
+
   it("treats -32601 / method-disabled as a capability failure that rotates immediately", async () => {
     const endpoints: string[] = [];
     vi.spyOn(Connection.prototype, "getAccountInfo").mockImplementation(async function (
