@@ -14,6 +14,18 @@ Precedence (highest wins): **process env / systemd `Environment=` > `.env` file 
 - **Runtime tweaks via DB sidecar**: `prism config set KEY VALUE` (allowlist, clamped; takes effect on next engine start; env/yaml shadow it when set).
 - **Verify, don't guess**: `prism config show` prints the effective value per key with its source layer and shadow warnings (secrets redacted); `prism config get KEY` resolves one key. Overlapping keys across systemd drop-ins and `.env` silently resolve to systemd — `config show` is how you catch that.
 
+## Fleet telemetry (local-first, strictly opt-in)
+
+Fleet telemetry (`engine/fleet-telemetry.ts`, `cli/telemetry.ts`) is **OFF by default and local-only** — there is no network upload path. Nothing is collected or enqueued unless BOTH the master env opt-in `PRISM_TELEMETRY` (`1`, `true`, `yes`, `on`, or `y`) AND the specific event category are enabled in the per-profile consent file:
+
+- Consent file: `~/.config/prism/telemetry-consent.json` (`PRISM_CONFIG_DIR` overrides the directory), written atomically with mode `0600`. It stores `schemaVersion`, `consentVersion`, a pseudonymous random UUIDv4 `installId`, per-category booleans (all `false` by default), `updatedAt`, and `lastSentAt`.
+- Categories: `pool-intel` (`pool_observation`), `rpc-health` (`rpc_health`), `systemone-calibration` (`systemone_verdict_outcome`), and `strategy-marketplace` (reserved).
+- Local NDJSON spool: `~/.config/prism/telemetry-spool.ndjson` (mode `0600`), bounded to 500 events (oldest dropped on overflow). Strictly local: no send/upload function exists in this lane.
+- Disabling a category immediately purges that category's spool rows; disabling all categories wipes the entire spool file immediately.
+- CLI: `prism telemetry status [--json]`, `prism telemetry enable --category <category> [--json]`, `prism telemetry disable [--category <category>] [--json]`, `prism telemetry preview [--json]` (works before consent; shows a representative synthetic sample when the spool is empty), `prism telemetry export [--out <path>]` (NDJSON; `--out` writes mode `0600`), and `prism telemetry rotate-id [--json]`.
+
+**Privacy contract — never collected:** wallet pubkeys/addresses, private keys, seed phrases/mnemonics, RPC URLs or API keys, bearer/authorization headers, token balances, USD amounts/PnL, hostnames/domains/IPs, local file paths, raw timestamps, raw metric values, and opaque secret tokens. The fail-closed Zod schema + `assertNoTelemetryPii` accept only bucketed scalar labels (15-minute UTC timestamp buckets and coarse metric buckets), coarse RPC endpoint/status classes, safe venue/stats-source/model/question identifiers, bounded forensics flags, and a single public Solana `poolAddress`; the pseudonymous `installId` is a random UUIDv4. Any forbidden key (`wallet`, `walletPubkey`, `privateKey`, `seed`, `rpcUrl`, `apiKey`, `balance`, `amountUsd`, `pnlUsd`, `hostname`, `path`, `token`, `authorization`, …) or URL/auth/path/secret-shaped string rejects the whole event fail-closed and enqueues nothing.
+
 ## Feature lanes: mass vs profile-selected
 
 Classification is by code default + shipped-profile evidence, not by flag name:
