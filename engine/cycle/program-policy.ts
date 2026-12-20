@@ -863,7 +863,7 @@ export function resolveRebalanceGatePosition(
 
 /** Carry the launch lane marker onto an adjusted ENTER (echo/resize);
  *  a proposal that changes the action away from ENTER wins outright. */
-export function preserveLaunchMarker(
+function preserveLaunchMarker(
   deterministic: AgentDecision,
   adjusted: AgentDecision,
 ): AgentDecision {
@@ -878,7 +878,7 @@ export function preserveLaunchMarker(
 }
 
 /** Preserve deterministic EXIT reasoning across an advisor echo. */
-export function preserveExitReasoning(
+function preserveExitReasoning(
   originalAction: ActionType,
   decisionAction: ActionType,
   deterministicReasoning: string,
