@@ -54,7 +54,9 @@ the bottom of this doc. Meteora DLMM remains the only live venue.
   burns the NFT and refunds rent. A zero-liquidity position with owed
   fees or rewards first runs `decreaseLiquidity(0)` to sweep them before
   the burn; a zero-liquidity position with nothing owed takes the
-  burn-only path. If the decrease lands but the NFT close fails, the
+  burn-only path. An unreadable position-liquidity or owed-balance atomic
+  fails closed before any decrease/close/claim transaction (never coerced to
+  zero). If the decrease lands but the NFT close fails, the
   adapter throws a partial-close error naming the landed decrease tx; the
   position stays open at zero liquidity for reconcile.
 - **Reconcile:** `listWalletPositions` returns the chain-authoritative
@@ -81,8 +83,8 @@ Live actions require ALL of: `RAYDIUM_LIVE_ENABLED=true`,
 (`engine/venues/registry.ts`) marks `raydium-clmm` `paper-only` and fails
 closed, so resolved config validation force-disables `RAYDIUM_LIVE_ENABLED`
 even before the adapter gate runs. Reads are deliberately ungated (read-only
-inspector surface). Wiring the adapter into `program.ts` (a follow-up,
-checklist below) must keep every existing gate in force for Raydium
+inspector surface). Wiring the adapter into the engine scan loop
+(`engine/cycle/`, a follow-up, checklist below) must keep every existing gate in force for Raydium
 pools: token safety (blacklist fail-closed, freeze + stablecoin
 allowlist, Jupiter/GoPlus token-risk overlay, renounced mint authority —
 Raydium carries no Meteora Data API safety payload, so missing metadata
@@ -133,8 +135,8 @@ seam; unknown venue metrics fail closed (skip ENTER, never fabricate).
    on every instruction, explicit slippage minima from caller floors,
    and signing only through the engine's existing wallet path (no SDK
    convenience auto-execute without preflight).
-4. **Engine wiring:** venue router in `program.ts` behind
-   `RAYDIUM_LIVE_ENABLED`; persisted `venue` + NFT descriptor columns
+4. **Engine wiring:** venue router in the engine scan loop (`engine/cycle/`)
+   behind `RAYDIUM_LIVE_ENABLED`; persisted `venue` + NFT descriptor columns
    already exist (migration v42) — position identity, reconcile
    (venue-scoped, chain-authoritative), stale-read tracker keyed by ref,
    and settlement jobs (direct legs + both-legs-or-NULL) wired per venue.

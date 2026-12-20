@@ -1,10 +1,12 @@
 ---- MODULE OrcaPaper ----
 \* Formal model of the paper-only Orca Whirlpool lane:
 \*   engine/orca-paper-service.ts  evaluateOrcaPaperLane /
-\*     advanceOpenPositionBook / computePaperEntryCapacity /
-\*     openPaperCandidates / evaluateOrcaPaperExit /
-\*     buildPaperPosition / summarizeOrcaPaperBook
-\*   engine/program.ts      scheduleOrcaPaperRefresh (the paper-only gate)
+\*     isOrcaPaperCandidate / buildOrcaPaperPosition / orcaPaperConfigFrom
+\*   engine/venues/clmm-paper-kernel.ts  advanceOpenPositionBook /
+\*     computePaperEntryCapacity / openPaperCandidates / updateOpenPosition /
+\*     evaluateClmmPaperExit (evaluateOrcaPaperExit alias) /
+\*     summarizeClmmPaperBook (summarizeOrcaPaperBook alias)
+\*   engine/cycle/scan-universe.ts  scheduleOrcaPaperRefresh (the paper-only gate)
 \*   engine/db.ts (v44)     orca_paper_positions, partial unique index
 \*                          idx_orca_paper_positions_pool_open
 \*
@@ -14,7 +16,7 @@
 \*
 \*   Paper-only gate. `scheduleOrcaPaperRefresh` returns before any lane
 \*   work unless ORCA_PAPER_ENABLED=true AND PAPER_TRADING=true
-\*   (program.ts: `orcaPaperEnabled !== true` -> return;
+\*   (scan-universe.ts: `orcaPaperEnabled !== true` -> return;
 \*   `paperTrading !== true` -> warn + return). Here GateOpen =
 \*   IgnorePaperGate \/ (PaperEnabled /\ PaperTrading) guards every
 \*   Advance/Exit/Open action, so a disabled or live configuration

@@ -179,7 +179,6 @@ schema-v2 signed envelopes; `GET /signals` returns `{ signals, v2Signals? }`
 and health counts both safely. Optional `expectedFeedId` (CLI `--feed-id <id>`)
 binds the feed to a feed id: a valid creator-signed envelope for any other
 `feedId` is rejected with 400 without advancing the replay guard. Without v2
-configuration, without v2
 configuration, v2 POSTs are rejected with 400 while all v1 behavior is unchanged.
 Feed maintenance keeps v2 envelopes within the retention window and the
 accepted future-skew allowance (`maxFutureSkewMs`), prunes expired envelopes,

@@ -44,7 +44,11 @@ timestamp crashes triage.
   `normalizeExponentialSchedule` rejection of precision-collapsed decay.
 - `engine/cycle/scan-universe.ts` — `refreshDlmmProPaperLane` captures the
   reset generation before awaiting observations; conditional persistence and
-  close-failure entry suppression live in helpers.
+  close-failure entry suppression live in helpers. `engine/cycle/program-lifecycle.ts`
+  forks the shared lifecycle-owned refresh loop (`engine/orca-paper-refresh-loop.ts`)
+  at the configured DLMM Pro cadence.
+- `engine/dlmm-pro-market-service.ts` — read-only paced/cached/breaker-gated
+  observations consumed by the paper lane (`getPool` / `getTopPools`).
 - `engine/db/paper.ts` — `resetDlmmProPaperBook` atomic transaction and
   `saveDlmmProPaperPositionIfResetGeneration` conditional transaction.
 - `engine/db.ts` — migration v49 (`dlmm_pro_paper_positions`) is the LAST
@@ -73,11 +77,12 @@ timestamp crashes triage.
 bun run verify:tla && bun run verify:lean && \
   bun run test -- bench/pool-kind.test.ts bench/dlmm-pro-readonly.test.ts \
     bench/dlmm-pro-paper-service.test.ts bench/dlmm-pro-paper-e2e.test.ts \
-    bench/venue-inspect.test.ts bench/migration-chain.test.ts bench/lean-parity.test.ts
+    bench/venue-inspect.test.ts bench/migration-chain.test.ts \
+    bench/orca-paper-refresh-loop.test.ts bench/lean-parity.test.ts
 ```
 
 Pass: every `DlmmProPaper*` line reports `ok`; Lean builds with no `sorry`;
-`prism-kernels main` prints `300`; all seven test files pass with 0 skipped.
+`prism-kernels main` prints `300`; all eight test files pass with 0 skipped.
 
 ## Failure map
 
@@ -106,9 +111,24 @@ by the Raydium/Orca paper configs) and models one paper pool/row and one reset
 race; Lean quantizes fees to hundredths of a percent and models the linear
 schedule average (exponential schedules are covered by JS regression tests).
 
+## Coverage record
+
+| Covered files | Covered symbols |
+| --- | --- |
+| `engine/dlmm-pro-paper-service.ts`, `engine/venues/dlmm-pro-readonly.ts`, `engine/pool-kind.ts`, `engine/dlmm-pro-market-service.ts` | `evaluateDlmmProPaperLane`, `dlmmProPaperConfigFrom`, `summarizeDlmmProPaperBook`, `isDlmmProPaperCandidate` (private), `hasOpenAccessState`, `expectedAverageFeePctFromNow`, `feePctAtTime`, `validSchedule`, `expectedAverageFeePct`, `feePctAt`, `exponentialKFloor`/`normalizeExponentialSchedule`, `DlmmProMarketLive` |
+| `engine/cycle/scan-universe.ts`, `engine/cycle/program-lifecycle.ts`, `engine/orca-paper-refresh-loop.ts` | `refreshDlmmProPaperLane`, `scheduleDlmmProPaperRefresh`, `resolveDlmmProPaperObservations`, `persistDlmmProPaperRows`, `logDlmmProPaperChanges`, reset-generation capture, close-failure entry suppression, lifecycle cadence loop |
+| `engine/db.ts`, `engine/db/paper.ts`, `engine/db-service.ts` | migration v49 `dlmm_pro_paper_positions` (last migration) + partial unique index, `resetDlmmProPaperBook`, `saveDlmmProPaperPositionIfResetGeneration`, `getDlmmProPaperResetGeneration`, `getDlmmProPaperPositions`, `readDlmmProPaperBookReadOnly` |
+| `engine/config/sections/launch-venues.ts`, `engine/config/fields.ts`, `cli/venue.ts`, `cli/dlmm-pro-paper.ts`, `engine/venue-inspect.ts`, `engine/venue-triage.ts` | `DLMM_PRO_*` loaders/defaults/bounds, `dlmmProApiUrl` forwarding, `prism dlmm-pro-paper status/list/history/reset`, activation timestamp guard, `feePctNow` vs expected-average cliff warning |
+| `native/tla/DlmmProPaper.tla` + 4 configs, `scripts/tla-verify.sh` | `NoUnsafeEntry`, `FailedCloseBlocksEntry`, `NoStaleResurrection`; fixed + 3 negative controls |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `dlmm_pro_*` kernels/laws, dispatch, parity block |
+| `bench/pool-kind.test.ts`, `bench/dlmm-pro-readonly.test.ts`, `bench/dlmm-pro-paper-service.test.ts`, `bench/dlmm-pro-paper-e2e.test.ts`, `bench/venue-inspect.test.ts`, `bench/migration-chain.test.ts`, `bench/orca-paper-refresh-loop.test.ts` | real-code companion tests (fee bounds/guards, access fail-closed, activation timestamps/cliff warning, reset race, close-failure entry suppression, CLI report, migration chain, shared loop gates) |
+
 ## Last confirmed in sync
 
-2026-12-20 — PR #537 review fixes: migration v49 last, exponentialKFloor
-guards, reset-generation DB coordination, config URL forwarding, nowMs fee
-evaluation, activation timestamp validation, feePctNow cliff warning,
-pre-activation horizon fail-closed, DlmmProPaper TLA+ + Lean/parity coverage.
+2026-12-20 — re-scanned at base `d8c3168`: PR #537 review fixes retained
+(migration v49 last, exponentialKFloor guards, reset-generation DB
+coordination, config URL forwarding, nowMs fee evaluation, activation
+timestamp validation, feePctNow cliff warning, pre-activation horizon
+fail-closed, DlmmProPaper TLA+ + Lean/parity coverage). Re-ran `verify:tla`,
+`verify:lean`, and the eight test files above; added the coverage record and
+shared lifecycle-loop coverage note.
