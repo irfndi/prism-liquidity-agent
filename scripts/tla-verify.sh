@@ -17,7 +17,8 @@
 # the RPC retry/circuit-breaker model, the TA-exhaustion gate model (incl.
 # the minimum-hold-floor control), the tx-history backfill watermark model,
 # the anchor-relative redistribution (Reshape) model, the stale-position-read
-# guard (StaleRead) model, the Jupiter Swap V2 quote→verify→compare→fallback
+# guard (StaleRead) model, the runner dip-entry lifecycle (fill evidence +
+# net-bleed/chase-up/relist gates), the Jupiter Swap V2 quote→verify→compare→fallback
 # state machine, the marketplace copy-signal v2 + config pack model, the
 # paper-only Raydium/Orca/DLMM Pro lanes, the Raydium CLMM live seam, and Venue
 # — each with the negative control that proves the model still detects the
@@ -216,6 +217,11 @@ run_must_fail NetBleed.tla NetBleedGraceOnlyBuggy.cfg "buggy net-bleed grace-onl
 run_must_fail NetBleed.tla NetBleedNoGraceBuggy.cfg "buggy net-bleed no observation/grace" NetBleedNeedsObservation
 run_must_fail NetBleed.tla NetBleedClampZeroBuggy.cfg "buggy net-bleed clamped-zero floor" NetBleedImpliesNegativeNet
 run_must_fail NetBleed.tla NetBleedUnknownVotesBuggy.cfg "buggy net-bleed unknown inputs vote" NetBleedUnknownQuiet
+
+run_must_pass RunnerDipLifecycle.tla RunnerDipLifecycleFixed.cfg "RunnerDipLifecycleFixed (dip fill evidence, net-bleed/chase-up/relist gates)"
+run_must_fail RunnerDipLifecycle.tla DipNetBleedUnfilledBuggy.cfg "buggy dip net-bleed unfilled" UnfilledNeverFeeExited
+run_must_fail RunnerDipLifecycle.tla DipChaseFilledBuggy.cfg "buggy dip chase-up filled" ChaseUpOnlyProvablyUnfilled
+run_must_fail RunnerDipLifecycle.tla DipRelistUnfilledBuggy.cfg "buggy dip relist unfilled" RelistOnlyFilled
 
 # Registry completeness: every .cfg under native/tla/ must be registered and
 # executed above. An unregistered config would silently drop a model or a

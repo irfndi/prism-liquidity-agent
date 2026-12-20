@@ -336,6 +336,41 @@ export function advancePositionRangeStats(
 export const DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS = 15 * 60_000;
 
 /**
+ * Effective minimum realized observation window before lifetime range
+ * counters are trusted: `max(5 scan intervals, default floor)`, optionally
+ * SHORTENED by an explicit `MIN_YIELD_EXIT_AGE_MS` override (including 0 in
+ * tests). The override can only clamp the window down — it never inflates a
+ * short observation into a trusted one (`min`, never `max`).
+ * Lean twin: `realized_tir_min_tracked_ms` in Kernels.lean.
+ */
+export function resolveRealizedTimeInRangeMinTrackedMs(input: {
+  readonly scanIntervalMs?: number | undefined;
+  readonly defaultFloorMs?: number | undefined;
+  readonly overrideMs?: number | undefined;
+}): number {
+  const scanIntervalMs = finiteNonNegativeOr(input.scanIntervalMs, 60_000);
+  const defaultFloorMs = finiteNonNegativeOr(
+    input.defaultFloorMs,
+    DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
+  );
+  const fiveScanMs = 5 * scanIntervalMs;
+  const baseMinTrackedMs = Math.max(
+    Number.isFinite(fiveScanMs) ? fiveScanMs : defaultFloorMs,
+    defaultFloorMs,
+  );
+  if (!Number.isFinite(input.overrideMs) || (input.overrideMs ?? 0) < 0) {
+    return baseMinTrackedMs;
+  }
+  return Math.min(input.overrideMs ?? baseMinTrackedMs, baseMinTrackedMs);
+}
+
+function finiteNonNegativeOr(value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isFinite(value) || value < 0) return fallback;
+  return value;
+}
+
+/**
  * Realized lifetime in-range fraction in [0,1]; null when not yet observed or
  * when `minTrackedMs > 0` and the observed window is shorter than it.
  */
