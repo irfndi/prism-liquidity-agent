@@ -221,6 +221,11 @@ import {
   supportRangeActive,
   supportRangeWidthOk,
 } from "../engine/support-range.js";
+import {
+  evaluateVersionPolicy,
+  versionPolicyBlocksAction,
+  type EvaluateVersionPolicyInput,
+} from "../engine/version-policy.js";
 
 const LEAN = isLeanAvailable();
 const describeIf = LEAN ? describe : describe.skip;
@@ -5398,5 +5403,118 @@ describeIf("lean parity wave3/wave4 financial & safety invariants", () => {
     // Undecodable raw accounts fail closed in both.
     expect(screenToken2022Mint({ owner, data: Buffer.alloc(12) }).safe).toBe(false);
     expect(runLeanBool("K.token2022_screen_safe(False{}, False{})")).toBe(false);
+  });
+});
+
+describeIf("lean parity version policy #499 (enter-only halt)", () => {
+  const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
+  const NOW = 2_000_000_000_000;
+  const ACTION_CODES: ReadonlyArray<readonly [number, string]> = [
+    [1, "ENTER"],
+    [2, "EXIT"],
+    [3, "REBALANCE"],
+    [4, "HOLD"],
+    [5, "SETTLEMENT"],
+    [6, "CLAIM"],
+    [7, "RECONCILE"],
+    [8, "CLOSE"],
+    [9, "UNKNOWN_ACTION"],
+  ];
+
+  function policyFor(inGrace: boolean): string {
+    return JSON.stringify({
+      schemaVersion: 1,
+      channel: "stable",
+      minSupported: "2.0.0",
+      recommended: "2.1.0",
+      graceDays: inGrace ? 1 : 0,
+      publishedAt: new Date(NOW - 1_000).toISOString(),
+    });
+  }
+
+  function evaluationInput(state: {
+    readonly enabled: boolean;
+    readonly override: boolean;
+    readonly valid: boolean;
+    readonly fresh: boolean;
+    readonly verified: boolean;
+    readonly inGrace: boolean;
+    readonly versionBelow: boolean;
+  }): EvaluateVersionPolicyInput {
+    return {
+      currentVersion: state.versionBelow ? "1.0.0" : "2.0.0",
+      nowMs: NOW,
+      enabled: state.enabled,
+      override: state.override,
+      raw: state.valid ? policyFor(state.inGrace) : "{not-valid-json",
+      signature: null,
+      cachedAtMs: state.fresh ? NOW : NOW - 300_000_000,
+      firstObservedAtMs: NOW,
+      cacheMaxAgeMs: 259_200_000,
+      requireSignature: !state.verified,
+      publicKeyPem: "",
+      forceHalt: null,
+    };
+  }
+
+  it("versionPolicyBlocksAction matches Lean for every action code and halt state", () => {
+    for (const [code, action] of ACTION_CODES) {
+      for (const blocksEnter of [false, true]) {
+        const lean = runLeanBool(`K.versionPolicyBlocksAction(${code}n, ${boolLit(blocksEnter)})`);
+        expect(lean).toBe(versionPolicyBlocksAction(action, { blocksEnter }));
+      }
+    }
+  });
+
+  it("versionPolicyBlocksEnter matches evaluateVersionPolicy over all 128 policy states", () => {
+    for (let mask = 0; mask < 128; mask++) {
+      const bit = (index: number): boolean => ((mask >> index) & 1) === 1;
+      const state = {
+        enabled: bit(0),
+        override: bit(1),
+        valid: bit(2),
+        fresh: bit(3),
+        verified: bit(4),
+        inGrace: bit(5),
+        versionBelow: bit(6),
+      };
+      const lean = runLeanBool(
+        `K.versionPolicyBlocksEnter(${boolLit(state.enabled)}, ${boolLit(state.override)}, ${boolLit(state.valid)}, ${boolLit(state.fresh)}, ${boolLit(state.verified)}, ${boolLit(state.inGrace)}, ${boolLit(state.versionBelow)})`,
+      );
+      expect(evaluateVersionPolicy(evaluationInput(state)).blocksEnter, `state=${mask}`).toBe(lean);
+      expect(lean).toBe(
+        state.enabled &&
+          !state.override &&
+          state.valid &&
+          state.fresh &&
+          state.verified &&
+          !state.inGrace &&
+          state.versionBelow,
+      );
+    }
+  });
+
+  it("Lean non-ENTER never-blocked and halted-blocks-ENTER laws match TS", () => {
+    for (const code of [2, 3, 4, 5, 6, 7, 8]) {
+      expect(runLeanBool(`K.versionPolicyBlocksAction(${code}n, True{})`)).toBe(false);
+    }
+    expect(runLeanBool("K.versionPolicyBlocksAction(1n, True{})")).toBe(true);
+    expect(
+      runLeanBool(
+        "K.versionPolicyBlocksEnter(True{}, False{}, True{}, True{}, True{}, False{}, True{})",
+      ),
+    ).toBe(true);
+    expect(versionPolicyBlocksAction("ENTER", { blocksEnter: true })).toBe(true);
+    for (const action of [
+      "EXIT",
+      "REBALANCE",
+      "HOLD",
+      "SETTLEMENT",
+      "CLAIM",
+      "RECONCILE",
+      "CLOSE",
+    ]) {
+      expect(versionPolicyBlocksAction(action, { blocksEnter: true })).toBe(false);
+    }
   });
 });
