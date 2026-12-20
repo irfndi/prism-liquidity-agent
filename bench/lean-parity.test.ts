@@ -119,15 +119,20 @@ import {
 import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
 import { rebaseAfterEconomicRebalance, trackPositionPeak } from "../ops/backtest.js";
 import {
+  hasCompatibleMeasuredStatsSource,
   hasMeasuredFees,
   hasMeasuredVolume,
+  isMeasuredStatsSource,
   type ActionType,
   type AgentDecision,
   type PoolMetrics,
   type OrcaPaperPositionRecord,
   type Position,
   type RaydiumPaperPositionRecord,
+  type SettlementJobRecord,
+  type StatsSource,
 } from "../engine/types.js";
+import { isTransientSettlementError, retryableJob } from "../engine/autonomous/settlement-retry.js";
 import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
 import {
   computeVenueRealizedUsd,
@@ -7469,5 +7474,189 @@ describeIf("lean parity runner dip-entry lifecycle + observation-window floors",
         }
       }
     }
+  });
+});
+
+// ── Anchors for previously unanchored kernels (B1/B5) ────────────────────────
+// stats_source_measured/comparable and settlement_retry_state had Lean laws
+// but no Main.lean dispatch and no TS parity probe, so TS-side drift was
+// invisible; alloc_headroom_c was dispatched but only exercised indirectly
+// through alloc_approved_c/size_gate_c composites and had no direct law.
+describeIf("lean parity stats-source + settlement-retry + alloc-headroom anchors", () => {
+  const anchorBool = (b: boolean): string => (b ? "True{}" : "False{}");
+
+  // Host encoding pinned in Kernels.lean: datapi -> 1, geckoterminal -> 2,
+  // every unmeasured source -> 0 (heuristic, and undefined = unknown/legacy).
+  // The 0-conflation cannot drift invisibly: isMeasuredStatsSource is false
+  // for both heuristic and undefined, comparability requires measured, so
+  // every (0, *) pairing is false on both sides (exhaustive below).
+  const statsSourceId = (source: StatsSource | undefined): number =>
+    source === "datapi" ? 1 : source === "geckoterminal" ? 2 : 0;
+
+  it("stats_source_measured/comparable match isMeasuredStatsSource + hasCompatibleMeasuredStatsSource (all pairings + invalid ids)", () => {
+    const sources: ReadonlyArray<StatsSource | undefined> = [
+      undefined,
+      "heuristic",
+      "datapi",
+      "geckoterminal",
+    ];
+    for (const source of sources) {
+      expect(
+        runLeanBool(`K.stats_source_measured(${statsSourceId(source)}n)`),
+        JSON.stringify(source),
+      ).toBe(isMeasuredStatsSource(source));
+    }
+    for (const current of sources) {
+      for (const reference of sources) {
+        const label = JSON.stringify([current, reference]);
+        expect(
+          runLeanBool(
+            `K.stats_source_comparable(${statsSourceId(current)}n, ${statsSourceId(reference)}n)`,
+          ),
+          label,
+        ).toBe(hasCompatibleMeasuredStatsSource(current, reference));
+      }
+    }
+    // Invalid ids (>2) are never emitted by the host encoding, but the kernel
+    // fails closed: unmeasured and never comparable, even to itself — the
+    // same verdict TS gives heuristic-vs-heuristic.
+    for (const invalid of [3, 99]) {
+      expect(runLeanBool(`K.stats_source_measured(${invalid}n)`)).toBe(false);
+      expect(runLeanBool(`K.stats_source_comparable(${invalid}n, ${invalid}n)`)).toBe(false);
+      expect(runLeanBool(`K.stats_source_comparable(${invalid}n, 1n)`)).toBe(false);
+      expect(runLeanBool(`K.stats_source_comparable(1n, ${invalid}n)`)).toBe(false);
+    }
+  });
+
+  it("settlement_retry_state matches retryableJob over every input combo (expiry boundary + signed prepared)", () => {
+    // Kernel labels: 0 terminal, 1 retryable, 2 prepared-no-signature.
+    const statusCode = (status: SettlementJobRecord["status"]): number => {
+      if (status === "terminal") return 0;
+      if (status === "retryable") return 1;
+      if (status === "prepared") return 2;
+      throw new Error(`unexpected retryableJob status: ${status}`);
+    };
+    const EXPIRES_AT = 1_000_000;
+    const makeJob = (
+      status: SettlementJobRecord["status"],
+      txSignature: string | null,
+    ): SettlementJobRecord => ({
+      id: "parity-job",
+      walletAddress: "wallet-1",
+      agentInstanceId: "primary",
+      positionId: "pos-1",
+      poolAddress: "pool-1",
+      tokenMint: "mint-1",
+      amountAtomic: "1000",
+      destinationAsset: "SOL",
+      status,
+      attempts: 1,
+      nextRetryAt: null,
+      txSignature,
+      confirmedOutputAtomic: null,
+      outputUsd: null,
+      executionCostUsd: null,
+      finalizedAt: null,
+      realizedPnlUsd: null,
+      expiresAt: EXPIRES_AT,
+      error: null,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    const transientError = new Error("HTTP 429 too many requests");
+    const deterministicError = new Error("insufficient funds for swap");
+    expect(isTransientSettlementError(transientError)).toBe(true);
+    expect(isTransientSettlementError(deterministicError)).toBe(false);
+
+    // prepared_no_sig=true has exactly one physical realization (prepared +
+    // no signature); false is realized by every other shape retryableJob
+    // accepts — including a prepared job WITH a signature, which must NOT
+    // take the ambiguous branch. Expiry sits on the now >= expiresAt
+    // boundary (expired) vs one ms before it (not expired).
+    const realizations: ReadonlyArray<{
+      readonly preparedNoSig: boolean;
+      readonly status: SettlementJobRecord["status"];
+      readonly txSignature: string | null;
+    }> = [
+      { preparedNoSig: true, status: "prepared", txSignature: null },
+      { preparedNoSig: false, status: "prepared", txSignature: "sig-1" },
+      { preparedNoSig: false, status: "pending", txSignature: null },
+      { preparedNoSig: false, status: "retryable", txSignature: null },
+    ];
+    for (const realization of realizations) {
+      for (const transient of [false, true]) {
+        for (const expired of [false, true]) {
+          const now = expired ? EXPIRES_AT : EXPIRES_AT - 1;
+          const result = retryableJob(
+            makeJob(realization.status, realization.txSignature),
+            now,
+            transient ? transientError : deterministicError,
+          );
+          const label = JSON.stringify({ ...realization, transient, expired });
+          expect(
+            runLeanNat(
+              `K.settlement_retry_state(${anchorBool(realization.preparedNoSig)}, ${anchorBool(transient)}, ${anchorBool(expired)})`,
+            ),
+            label,
+          ).toBe(BigInt(statusCode(result.status)));
+        }
+      }
+    }
+  });
+
+  it("alloc_headroom_c matches max(cap-exposure, 0) directly incl. filled/overfilled caps", () => {
+    // [capUsd, exposureUsd] — exact cents; cap<=exposure (filled/overfilled)
+    // saturates to 0, zero cap saturates to 0.
+    const vectors = [
+      [4000, 1000],
+      [4000, 3500],
+      [4000, 4000],
+      [4000, 4500],
+      [0, 0],
+      [0, 500],
+      [4000, 0],
+      [0.01, 0.01],
+      [0.01, 0.02],
+      [250.75, 100.25],
+    ] as const;
+    for (const [capUsd, exposureUsd] of vectors) {
+      const expectedC = Math.max(Math.round(capUsd * 100) - Math.round(exposureUsd * 100), 0);
+      // Direct TS anchor: at pct=1 the compound-headroom helper computes
+      // Math.max(capUsd - max(exposureUsd, 0), 0) (fee-capture.ts), the same
+      // formula risk-service.ts applies to perPoolCapUsd - exposureUsd.
+      const tsHeadroomUsd = compoundAllocationHeadroomUsd({
+        portfolioValueUsd: capUsd,
+        maxPerPoolAllocationPct: 1,
+        poolExposureUsd: exposureUsd,
+      });
+      expect(Math.round(tsHeadroomUsd * 100), JSON.stringify([capUsd, exposureUsd])).toBe(
+        expectedC,
+      );
+      expect(
+        Number(
+          runLeanNat(
+            `K.alloc_headroom_c(${Math.round(capUsd * 100)}n, ${Math.round(exposureUsd * 100)}n)`,
+          ),
+        ),
+        JSON.stringify([capUsd, exposureUsd]),
+      ).toBe(Math.round(tsHeadroomUsd * 100));
+    }
+    // Negative exposure has no Nat form: the host clamps it to 0c.
+    expect(
+      compoundAllocationHeadroomUsd({
+        portfolioValueUsd: 1000,
+        maxPerPoolAllocationPct: 1,
+        poolExposureUsd: -50,
+      }),
+    ).toBe(1000);
+    expect(Number(runLeanNat("K.alloc_headroom_c(100000n, 0n)"))).toBe(100000);
+    // Monotonicity spot-checks on the probe surface (proved generally by
+    // alloc_headroom_mono_cap / alloc_headroom_antitone_exposure).
+    const headroom = (capC: number, exposureC: number): number =>
+      Number(runLeanNat(`K.alloc_headroom_c(${capC}n, ${exposureC}n)`));
+    expect(headroom(1000, 500)).toBeLessThanOrEqual(headroom(2000, 500));
+    expect(headroom(2000, 500)).toBeGreaterThanOrEqual(headroom(2000, 1500));
+    expect(headroom(2000, 2000)).toBe(0);
+    expect(headroom(2000, 2500)).toBe(0);
   });
 });

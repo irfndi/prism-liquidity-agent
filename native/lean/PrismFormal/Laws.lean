@@ -801,6 +801,61 @@ theorem alloc_nonfinite_rejects : (alloc_approved_c (0) (2) (0) (5) (false) (500
 
 theorem alloc_reject_adjusts_zero : (alloc_adjusted_c (2) (2) (2) (5) (true) (50000) (400000) (100000)) = 0 := by decide
 
+/-- Direct `alloc_headroom_c` correctness (B5): headroom is the saturating
+difference `max(0, cap − exposure)` — TS `Math.max(perPoolCapUsd −
+existingPoolExposureUsd, 0)` (risk-service.ts) / `compoundAllocationHeadroomUsd`
+(fee-capture.ts). The composite `alloc_*` laws above only exercised it
+indirectly through approved/adjusted verdicts. -/
+theorem alloc_headroom_eq_saturating_sub :
+    ∀ (cap exposure : Nat), alloc_headroom_c cap exposure = cap - exposure := by
+  intro cap exposure
+  rfl
+
+theorem alloc_headroom_zero_when_filled :
+    ∀ (cap exposure : Nat), cap ≤ exposure → alloc_headroom_c cap exposure = 0 := by
+  intro cap exposure h
+  unfold alloc_headroom_c
+  omega
+
+theorem alloc_headroom_add_exposure_when_under :
+    ∀ (cap exposure : Nat), exposure ≤ cap →
+      alloc_headroom_c cap exposure + exposure = cap := by
+  intro cap exposure h
+  unfold alloc_headroom_c
+  omega
+
+theorem alloc_headroom_positive_when_under :
+    ∀ (cap exposure : Nat), exposure < cap → 0 < alloc_headroom_c cap exposure := by
+  intro cap exposure h
+  unfold alloc_headroom_c
+  omega
+
+theorem alloc_headroom_le_cap :
+    ∀ (cap exposure : Nat), alloc_headroom_c cap exposure ≤ cap := by
+  intro cap exposure
+  unfold alloc_headroom_c
+  omega
+
+theorem alloc_headroom_zero_cap :
+    ∀ (exposure : Nat), alloc_headroom_c 0 exposure = 0 := by
+  intro exposure
+  unfold alloc_headroom_c
+  omega
+
+theorem alloc_headroom_mono_cap :
+    ∀ (cap_lo cap_hi exposure : Nat), cap_lo ≤ cap_hi →
+      alloc_headroom_c cap_lo exposure ≤ alloc_headroom_c cap_hi exposure := by
+  intro cap_lo cap_hi exposure h
+  unfold alloc_headroom_c
+  omega
+
+theorem alloc_headroom_antitone_exposure :
+    ∀ (cap exposure_lo exposure_hi : Nat), exposure_lo ≤ exposure_hi →
+      alloc_headroom_c cap exposure_hi ≤ alloc_headroom_c cap exposure_lo := by
+  intro cap exposure_lo exposure_hi h
+  unfold alloc_headroom_c
+  omega
+
 /-! ## AX-P: risk gate 6 position-size verdict -/
 
 theorem size_gate_non_applicable_passes : ∀ (f : Bool) (s fl c e : Nat), (size_gate_c (false) (f) (s) (fl) (c) (e)) = 0 := by intro f s fl c e; rfl
@@ -3016,6 +3071,42 @@ theorem settlement_retry_nonprepared_transient_terminal_boundary :
       settlement_retry_state prepared_no_sig true true = 0 := by
   intro p
   cases p <;> rfl
+
+/-- Anchoring laws for the parity probes (B1): the measured ids are exactly
+1 (datapi) and 2 (geckoterminal); 0 (unmeasured/unknown/heuristic) and any
+invalid id above 2 are fail-closed unmeasured, and a measured source is
+comparable with itself. -/
+theorem stats_source_measured_datapi : stats_source_measured 1 = true := by decide
+
+theorem stats_source_measured_geckoterminal : stats_source_measured 2 = true := by decide
+
+theorem stats_source_measured_unmeasured_false : stats_source_measured 0 = false := by decide
+
+theorem stats_source_measured_invalid_false : stats_source_measured 3 = false := by decide
+
+theorem stats_source_comparable_same_measured :
+    ∀ (a : Nat), stats_source_measured a = true → stats_source_comparable a a = true := by
+  intro a h
+  unfold stats_source_comparable
+  simp [h]
+
+/-- The retryable outcome (1) is reached only on the single transient,
+unexpired, non-prepared-no-signature branch — every other input terminalizes
+(0) or stays prepared (2). Outcome is always one of the three labels. -/
+theorem settlement_retry_retryable_iff :
+    ∀ (prepared_no_sig transient expired : Bool),
+      settlement_retry_state prepared_no_sig transient expired = 1 ↔
+        prepared_no_sig = false ∧ transient = true ∧ expired = false := by
+  intro p t e
+  cases p <;> cases t <;> cases e <;> decide
+
+theorem settlement_retry_state_range :
+    ∀ (prepared_no_sig transient expired : Bool),
+      settlement_retry_state prepared_no_sig transient expired = 0 ∨
+        settlement_retry_state prepared_no_sig transient expired = 1 ∨
+          settlement_retry_state prepared_no_sig transient expired = 2 := by
+  intro p t e
+  cases p <;> cases t <;> cases e <;> decide
 
 /-! ## DLMM Pro paper-only scheduled-fee lane -/
 

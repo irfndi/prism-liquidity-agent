@@ -1367,6 +1367,24 @@ private def runKernel : String → List String → Option String
       let hasOverride ← parseBool b
       let override ← parseNat c
       return toString (net_bleed_min_age_ms floor hasOverride override)
+  -- Stats-source comparability. Numeric encoding (pinned by TS parity):
+  -- 1 = datapi, 2 = geckoterminal, 0 = any unmeasured source (heuristic /
+  -- unknown / undefined / legacy). Ids > 2 are invalid and fail closed as
+  -- unmeasured in the kernel; hosts encode them as 0.
+  | "stats_source_measured", [a] => do
+      let id ← parseNat a
+      return toString (stats_source_measured id)
+  | "stats_source_comparable", [a, b] => do
+      let current ← parseNat a
+      let reference ← parseNat b
+      return toString (stats_source_comparable current reference)
+  -- Settlement retry state machine (`retryableJob`): 0 = terminal,
+  -- 1 = retryable, 2 = prepared-no-signature (never re-quoted).
+  | "settlement_retry_state", [a, b, c] => do
+      let preparedNoSig ← parseBool a
+      let transient ← parseBool b
+      let expired ← parseBool c
+      return toString (settlement_retry_state preparedNoSig transient expired)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do
