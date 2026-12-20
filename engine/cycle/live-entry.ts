@@ -1,0 +1,856 @@
+/**
+ * Live ENTER execution: plan the operation, gate on the SOL budget, fund the
+ * token legs from SOL, deposit, verify the fill and roll back on failure.
+ */
+
+import {
+  GAS_TOP_UP_USDC,
+  MIN_SOL_FOR_ENTRY_LAMPORTS,
+  MIN_SOL_FOR_GAS_LAMPORTS,
+  SOL_GAS_TOP_UP_THRESHOLD_LAMPORTS,
+  SOL_MINT,
+} from "../constants.js";
+import { PositionRecord } from "../db-service.js";
+import { EntryPrepError, positionEnterErrorFrom } from "../errors.js";
+import {
+  persist,
+  persistMetadataIfSupported,
+  resolveEntryRangeForExecution,
+  type DecisionExecutionResult,
+} from "../execution-helpers.js";
+import {
+  persistSupportRangeEntryMetadata,
+  strategyIdOf,
+  supportRangeEventFields,
+} from "../paper-ledger.js";
+import { type PendingEnterContext } from "../pending-enter-context.js";
+import { solPriceOrNull } from "../pnl.js";
+import {
+  type AdapterApi,
+  type DbApi,
+  type EntryPreparationOutcome,
+  type EntryPreparationReceipt,
+} from "../services.js";
+import {
+  AgentDecision,
+  EntrySingleSidedSide,
+  EntryStrategySpec,
+  ExecutionOperationRecord,
+  poolQuotePriceUsd,
+} from "../types.js";
+import {
+  AutonomousExecutionContext,
+  liveCycleSolPriceUsd,
+  LiveExecDeps,
+  LiveExecPool,
+  operationRecord,
+  settlementJobsForReceipts,
+} from "./execution-context.js";
+import { fillVerifiedMetadataField, warnFillUnverified } from "./live-exit-settlement.js";
+import {
+  pendingEnterContextForUnresolved,
+  rememberPendingEnterContextDurably,
+} from "./position-reconcile.js";
+import { randomUUID } from "crypto";
+import { Effect } from "effect";
+
+/** Planned entry-operation ledger row (autonomous mode only). Null = skipped. */
+export function planLiveEntryOperation(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  poolTokenX: string | undefined,
+): Effect.Effect<
+  { readonly operation: ExecutionOperationRecord | null; readonly fatalError: string | null },
+  never
+> {
+  const autonomous = deps.autonomous;
+  if (!(decision.action === "ENTER" && decision.positionSizeUsd && autonomous && poolTokenX)) {
+    return Effect.succeed({ operation: null, fatalError: null });
+  }
+  return Effect.gen(function* () {
+    const now = Date.now();
+    const operation = operationRecord({
+      context: autonomous,
+      id: randomUUID(),
+      candidateId: null,
+      positionId: null,
+      poolAddress: decision.poolAddress,
+      tokenMint: poolTokenX,
+      operationType: "entry",
+      status: "planned",
+      amountAtomic: null,
+      txSignature: null,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const persisted = yield* deps.db.saveExecutionOperation(operation).pipe(
+      Effect.as(true),
+      Effect.catch(() => Effect.succeed(false)),
+    );
+    if (!persisted) {
+      return {
+        operation: null,
+        fatalError: "Unable to persist entry operation before execution",
+      };
+    }
+    return { operation, fatalError: null };
+  });
+}
+
+/** Live SOL gate: deficit-sized top-up swap, balance read, entry minimum.
+ * A planned entry operation is failed-closed here so the ledger never keeps
+ * a dangling 'planned' row. */
+/**
+ * Align the automatic top-up with the live-entry SOL reserve, sized to the
+ * ACTUAL DEFICIT (plus a slippage/fee buffer), not the full reserve. When the
+ * balance read fails (null), skip the top-up entirely.
+ */
+function topUpSolReserve(
+  adapter: AdapterApi,
+  entryReserveSol: number,
+  solPriceUsd: number,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const preSwapSol = yield* adapter.getNativeSolBalance().pipe(
+      Effect.map((lamports) => Number(lamports) / 1e9),
+      Effect.catch(() => Effect.succeed(null)),
+    );
+    if (preSwapSol === null || preSwapSol >= entryReserveSol) return;
+    const deficitSol = entryReserveSol - preSwapSol;
+    // Prefer a live SOL price from the adapter's price chain over the static
+    // config fallback; a failed lookup falls back to the config value.
+    const liveSolPrice = yield* adapter.getTokenPrices([SOL_MINT], { useFallback: false }).pipe(
+      Effect.map((prices) => prices[SOL_MINT]),
+      Effect.catch(() => Effect.succeed(undefined)),
+    );
+    const effectiveSolPrice = liveSolPrice != null && liveSolPrice > 0 ? liveSolPrice : solPriceUsd;
+    const topUpUsdc =
+      effectiveSolPrice > 0
+        ? Math.max(GAS_TOP_UP_USDC, Math.ceil(deficitSol * effectiveSolPrice * 1.2))
+        : GAS_TOP_UP_USDC;
+    yield* adapter.swapUSDCForSOL(entryReserveSol, topUpUsdc).pipe(Effect.catch(() => Effect.void));
+  });
+}
+
+/** Abandon a planned entry operation (failed) so the ledger keeps no dangling row. */
+function failPlannedEntryOp(
+  db: DbApi,
+  operation: ExecutionOperationRecord,
+  error: string,
+): Effect.Effect<void, never> {
+  return db
+    .saveExecutionOperation({
+      ...operation,
+      status: "failed",
+      error,
+      updatedAt: Date.now(),
+    })
+    .pipe(Effect.catch(() => Effect.void));
+}
+
+export function checkLiveEntrySolGate(
+  deps: LiveExecDeps,
+  solPriceUsd: number,
+  entryOperation: ExecutionOperationRecord | null,
+): Effect.Effect<{ readonly fatalError: string | null }, never> {
+  const autonomous = deps.autonomous;
+  return Effect.gen(function* () {
+    // Align the automatic top-up with the live-entry SOL reserve, but size the
+    // swap to the ACTUAL DEFICIT (plus a slippage/fee buffer), not the full
+    // reserve. When the balance read fails (null), skip the top-up entirely.
+    const entryReserveSol = Number(SOL_GAS_TOP_UP_THRESHOLD_LAMPORTS) / 1e9;
+    yield* topUpSolReserve(deps.adapter, entryReserveSol, solPriceUsd);
+    const nativeBalance = yield* deps.adapter.getNativeSolBalance().pipe(
+      // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
+      Effect.map((lamports) => ({ value: lamports, error: undefined as string | undefined })),
+      Effect.catch((err) =>
+        Effect.succeed({
+          value: null,
+          error: `Unable to read native SOL balance: ${err instanceof Error ? err.message : String(err)}`,
+        }),
+      ),
+    );
+    // A planned entry operation is abandoned here — the ENTER is rejected by
+    // the SOL gate before any on-chain action. Close it out (failed) so the
+    // execution_operations ledger does not retain a dangling 'planned' row.
+    if (nativeBalance.value === null) {
+      const error = nativeBalance.error ?? "Unable to read native SOL balance";
+      if (autonomous && entryOperation) {
+        yield* failPlannedEntryOp(deps.db, entryOperation, error);
+      }
+      return { fatalError: error };
+    }
+    const solBalance = nativeBalance.value;
+    if (solBalance < MIN_SOL_FOR_ENTRY_LAMPORTS) {
+      const availableLamports = Number(solBalance);
+      const neededLamports = Number(MIN_SOL_FOR_ENTRY_LAMPORTS);
+      const reserve = neededLamports - Number(MIN_SOL_FOR_GAS_LAMPORTS);
+      const availableHuman = (availableLamports / 1e9).toFixed(4);
+      const neededHuman = (neededLamports / 1e9).toFixed(4);
+      const reserveHuman = (reserve / 1e9).toFixed(4);
+      console.warn(
+        `Insufficient SOL for ENTER — available ${availableHuman} SOL, need ${neededHuman} SOL ` +
+          `(gas ${(Number(MIN_SOL_FOR_GAS_LAMPORTS) / 1e9).toFixed(4)} + rent/fee reserve ${reserveHuman})`,
+      );
+      const error =
+        `Insufficient SOL for ENTER — available: ${availableHuman} SOL, ` +
+        `needed: ${neededHuman} SOL, ` +
+        `reserve: ${reserveHuman} SOL`;
+      if (autonomous && entryOperation) {
+        yield* failPlannedEntryOp(deps.db, entryOperation, error);
+      }
+      return { fatalError: error };
+    }
+    return { fatalError: null };
+  });
+}
+
+/** Persist rollback settlement jobs + the rollback operation row. Returns persistence ok. */
+function persistRollbackSettlements(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  autonomous: AutonomousExecutionContext,
+  entryOperation: ExecutionOperationRecord,
+  rollbackPositionId: string,
+  receipts: EntryPreparationOutcome["receipts"],
+  opStatus: "retryable" | "failed",
+  opError: string,
+  now: number,
+): Effect.Effect<boolean, never> {
+  return Effect.gen(function* () {
+    let settlementPersisted = true;
+    for (const job of settlementJobsForReceipts({
+      context: autonomous,
+      positionId: rollbackPositionId,
+      poolAddress: decision.poolAddress,
+      receipts,
+      now,
+    })) {
+      yield* deps.db.saveSettlementJob(job).pipe(
+        Effect.catch(() =>
+          Effect.sync(() => {
+            settlementPersisted = false;
+          }),
+        ),
+      );
+      if (!settlementPersisted) {
+        deps.reconcileRequestedPools?.add(decision.poolAddress);
+        yield* deps.db
+          .saveSafetyPause({
+            walletAddress: autonomous.walletAddress,
+            agentInstanceId: autonomous.agentInstanceId,
+            reason: "settlement_persistence_failed",
+            triggeredAt: now,
+            resolvedAt: null,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        break;
+      }
+    }
+    if (settlementPersisted) {
+      yield* deps.db
+        .saveExecutionOperation({
+          ...entryOperation,
+          operationType: "rollback",
+          status: opStatus,
+          error: opError,
+          updatedAt: now,
+        })
+        .pipe(
+          Effect.catch(() =>
+            Effect.sync(() => {
+              settlementPersisted = false;
+            }),
+          ),
+        );
+    }
+    if (!settlementPersisted) {
+      deps.reconcileRequestedPools?.add(decision.poolAddress);
+      yield* deps.db
+        .saveSafetyPause({
+          walletAddress: autonomous.walletAddress,
+          agentInstanceId: autonomous.agentInstanceId,
+          reason: "settlement_persistence_failed",
+          triggeredAt: now,
+          resolvedAt: null,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+    }
+    return settlementPersisted;
+  });
+}
+
+/**
+ * Cash cost of the entry-prep swaps (slippage vs prep-time spot + on-chain
+ * tx fees incl. Jupiter priority fees), summed over receipts. Prep settles
+ * BEFORE the adapter's entry-overhead snapshot, so without this the cost
+ * never entered PnL — at $5 sizes it is 0.4-6% of the position, unbooked.
+ * Returns 0 when no prep ran (no receipts = no swaps), and null when any
+ * receipt is unpriceable — unknown cost must poison entry overhead to
+ * null (realized stays unresolved), never fabricate a zero.
+ */
+export function bookedPrepCostUsd(
+  preparation: EntryPreparationOutcome | null | undefined,
+): number | null {
+  if (!preparation || preparation.receipts.length === 0) return 0;
+  let totalUsd = 0;
+  for (const receipt of preparation.receipts) {
+    const costUsd = prepReceiptCostUsd(receipt);
+    if (costUsd === null) return null;
+    totalUsd += costUsd;
+  }
+  return totalUsd;
+}
+
+/** One receipt's booked cost, or null when any component is unknown. */
+function prepReceiptCostUsd(receipt: EntryPreparationReceipt): number | null {
+  const { inputUsd, acquiredUsd, feeUsd } = receipt;
+  // Zero acquired on a positive input means the fill read lagged the swap
+  // (acquiredFill floors at 0): pricing it as $0 acquired would charge the
+  // FULL input as "cost". Treat as unknown — never as a known zero fill.
+  if (receipt.inputAmountAtomic > 0n && receipt.acquiredAmountAtomic === 0n) return null;
+  if (inputUsd == null || acquiredUsd == null || feeUsd == null) return null;
+  if (!Number.isFinite(inputUsd) || !Number.isFinite(acquiredUsd) || !Number.isFinite(feeUsd)) {
+    return null;
+  }
+  return Math.max(0, inputUsd - acquiredUsd) + feeUsd;
+}
+
+/** Fund the ENTER legs via entry-prep; failed funding persists rollback settlements.
+ * A failed prep never reaches the chain — the ENTER is rejected deterministically. */
+export function prepareLiveEntryTokens(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  entrySingleSidedSide: EntrySingleSidedSide | undefined,
+  entryOperation: ExecutionOperationRecord | null,
+): Effect.Effect<
+  {
+    readonly preparation: EntryPreparationOutcome | null;
+    readonly fatalError: string | null;
+  },
+  never
+> {
+  const autonomous = deps.autonomous;
+  return Effect.gen(function* () {
+    const prepSizeUsd = decision.positionSizeUsd ?? 0;
+    const prepResult = yield* deps.entryPrep
+      .prepareEntryTokens(
+        decision.poolAddress,
+        prepSizeUsd,
+        entrySingleSidedSide !== undefined ? { onlySide: entrySingleSidedSide } : undefined,
+      )
+      .pipe(
+        Effect.matchEffect({
+          onSuccess: (outcome) =>
+            Effect.succeed({
+              outcome: outcome ?? null,
+              partial: null,
+              // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
+              error: undefined as string | undefined,
+            }),
+          onFailure: (err) => {
+            const partial = err instanceof EntryPrepError ? (err.partialPreparation ?? null) : null;
+            return Effect.succeed({
+              outcome: null,
+              partial,
+              error: `Entry token preparation failed: ${err instanceof Error ? err.message : String(err)}`,
+            });
+          },
+        }),
+      );
+    if (prepResult.error) {
+      if (autonomous && entryOperation) {
+        const now = Date.now();
+        yield* persistRollbackSettlements(
+          deps,
+          decision,
+          autonomous,
+          entryOperation,
+          `rollback:${entryOperation.id}`,
+          prepResult.partial?.receipts ?? [],
+          prepResult.partial ? "retryable" : "failed",
+          prepResult.error,
+          now,
+        );
+      }
+      console.warn(prepResult.error, { pool: decision.poolAddress });
+      return { preparation: null, fatalError: prepResult.error };
+    }
+    if (entryOperation) {
+      const preparedOperation = {
+        ...entryOperation,
+        status: "prepared" as const,
+        updatedAt: Date.now(),
+      };
+      yield* deps.db
+        .saveExecutionOperation(preparedOperation)
+        .pipe(Effect.catch(() => Effect.void));
+    }
+    return { preparation: prepResult.outcome, fatalError: null };
+  });
+}
+
+/** Owner contract for the live ENTER position record. */
+interface LivePositionInput {
+  readonly decision: AgentDecision;
+  readonly pool: LiveExecPool;
+  readonly positionPubKey: string;
+  readonly depositedUsd: number;
+  readonly amountXUsd: number;
+  readonly amountYUsd: number;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly entryDipOffsetBins?: number | undefined;
+  readonly signalTimestamp?: number | undefined;
+  readonly signalSnapshotId?: number | undefined;
+  /** Measured cash spent beyond the deposit (rent + fee + wrap). */
+  readonly entryOverheadUsd?: number | null | undefined;
+  /** SOL price at entry for SOL-denominated realized PnL. */
+  readonly entrySolPriceUsd?: number | null | undefined;
+  /** Resolved deposit distribution actually executed (preserved through
+   *  rebalances via the position record). */
+  readonly entryStrategySpec?: EntryStrategySpec | undefined;
+}
+
+/** Entry distribution for the live record: the executed spec wins, then the
+ *  decision's lane-resolved spec, else null (legacy Spot fallback). */
+function liveEntryDistribution(input: LivePositionInput): EntryStrategySpec | null {
+  return input.entryStrategySpec ?? input.decision.entryStrategySpec ?? null;
+}
+
+/** Build the live ENTER PositionRecord from the adapter's executed deposit. */
+function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
+  const { decision, pool } = input;
+  const dipEntry = (input.entryDipOffsetBins ?? 0) !== 0;
+  return {
+    positionId: input.positionPubKey,
+    poolAddress: decision.poolAddress,
+    positionPubKey: input.positionPubKey,
+    depositedUsd: input.depositedUsd,
+    currentValueUsd: input.depositedUsd,
+    tokenXSymbol: pool.tokenXSymbol,
+    tokenYSymbol: pool.tokenYSymbol,
+    tokenXMint: pool.tokenX,
+    tokenYMint: pool.tokenY,
+    activeBinId: pool.activeBinId,
+    lowerBinId: input.lowerBinId,
+    upperBinId: input.upperBinId,
+    timestamp: Date.now(),
+    outOfRangeSince: null,
+    oorCycleCount: 0,
+    lastFeeClaimAt: Date.now(),
+    trailingStopThreshold: null,
+    highestValueUsd: null,
+    lastRebalanceAt: 0,
+    paperExitedAt: null,
+    entrySignalTimestamp: input.signalTimestamp ?? null,
+    entrySignalSnapshotId: input.signalSnapshotId ?? null,
+    entryPriceUsd: pool.currentPrice,
+    entryAmountXUsd: input.amountXUsd,
+    entryAmountYUsd: input.amountYUsd,
+    cumulativeFeesClaimedUsd: 0,
+    cumulativeRewardsClaimedUsd: 0,
+    closedAt: null,
+    realizedPnlUsd: null,
+    entrySolPriceUsd: solPriceOrNull(input.entrySolPriceUsd),
+    realizedPnlSol: null,
+    positionMode: decision.positionMode ?? null,
+    tpLadderJson: decision.tpLadderJson ?? null,
+    invalidationStopPrice: decision.invalidationStopPrice ?? null,
+    launchRunner: dipEntry ? true : null,
+    launchRunnerSteps: dipEntry ? 0 : null,
+    launchRunnerAnchorPrice: dipEntry ? pool.currentPrice : null,
+    // Valuation anchor stamped at ENTER (bin + price + value), mirroring the
+    // paper record: runner chase-up measures drift from this bin, and live
+    // previously left it null so no drift anchor existed on-chain.
+    valuationAnchorPriceUsd: pool.currentPrice,
+    valuationAnchorBinId: pool.activeBinId,
+    valuationAnchorValueUsd: input.depositedUsd,
+    valuationAnchorQuotePriceUsd: poolQuotePriceUsd(pool),
+    entryOverheadUsd: input.entryOverheadUsd,
+    entryDistribution: liveEntryDistribution(input),
+    redistributionAnchorBinId: pool.activeBinId,
+  };
+}
+
+type EnterPositionResult = Effect.Success<ReturnType<AdapterApi["enterPosition"]>>;
+
+/**
+ * Adapter ENTER attempt with success/error settlement (never throws: the
+ * caller branches on result nullability).
+ *
+ * An UNRESOLVED landing is reported structurally: `PositionEnterError` with
+ * `outcome:"unknown"` means the position may exist on-chain, so the caller must
+ * persist pending verification instead of rolling back funded prep swaps and
+ * retrying (a retry would duplicate the entry).
+ */
+function enterPositionAttempt(
+  adapter: AdapterApi,
+  poolAddress: string,
+  lowerBinId: number,
+  upperBinId: number,
+  positionSizeUsd: number,
+  entryStrategySpec: EntryStrategySpec,
+  entrySingleSidedSide: EntrySingleSidedSide | undefined,
+): Effect.Effect<
+  {
+    result: EnterPositionResult | null;
+    error: string | undefined;
+    unresolved: { signature: string | null; positionPubKey: string | null } | null;
+  },
+  never
+> {
+  return adapter
+    .enterPosition(poolAddress, lowerBinId, upperBinId, positionSizeUsd, {
+      strategySpec: entryStrategySpec,
+      ...(entrySingleSidedSide !== undefined
+        ? { forceSingleSided: entrySingleSidedSide }
+        : undefined),
+    })
+    .pipe(
+      Effect.tap((r) =>
+        Effect.sync(() =>
+          console.info("Live position entered", {
+            pool: poolAddress,
+            position: r.positionPubKey,
+            tx: r.txSignature,
+          }),
+        ),
+      ),
+      // SAFETY: the success branch has no error; the explicit annotation widens
+      // the literal to the result contract's optional string field.
+      Effect.map((r) => ({
+        result: r,
+        error: undefined as string | undefined,
+        unresolved: null,
+      })),
+      Effect.catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error("Live ENTER failed", {
+          pool: poolAddress,
+          err: msg,
+        });
+        // Production shape: the adapter may wrap the structural outcome in an
+        // `AdapterError`/`UnknownException`; unwrap before classifying.
+        const enterError = positionEnterErrorFrom(err);
+        const unresolved =
+          enterError !== null && enterError.outcome === "unknown"
+            ? {
+                signature: enterError.submittedTxSignature,
+                positionPubKey: enterError.positionPubKey,
+              }
+            : null;
+        return Effect.succeed({ result: null, error: msg, unresolved });
+      }),
+    );
+}
+
+/** G7 yield-regression baseline for non-launch positions (launch has its own lifecycle). */
+function recordYieldBaseline(
+  db: DbApi,
+  pos: PositionRecord,
+  entryAprPct: number | undefined,
+): Effect.Effect<void, never> {
+  if (pos.positionMode === "launch") return Effect.void;
+  return persistMetadataIfSupported(
+    db,
+    `yieldbase:${pos.positionId}`,
+    JSON.stringify({ entryAprPct: entryAprPct ?? 0, at: Date.now() }),
+  );
+}
+
+/** Confirm the planned entry operation on success (autonomous ledger continuity). */
+function confirmEnterOperation(
+  db: DbApi,
+  entryOperation: ExecutionOperationRecord | null,
+  positionId: string,
+  txSignature: string,
+): Effect.Effect<void, never> {
+  if (!entryOperation) return Effect.void;
+  return db
+    .saveExecutionOperation({
+      ...entryOperation,
+      positionId,
+      status: "confirmed",
+      txSignature,
+      updatedAt: Date.now(),
+    })
+    .pipe(Effect.catch(() => Effect.void));
+}
+
+/** Roll back a failed ENTER (autonomous mode with funding receipts only). */
+function rollbackFailedEnter(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  autonomous: AutonomousExecutionContext | null | undefined,
+  entryOperation: ExecutionOperationRecord | null,
+  preparation: EntryPreparationOutcome | null,
+  error: string | undefined,
+): Effect.Effect<void, never> {
+  if (!autonomous || !entryOperation || !preparation) return Effect.void;
+  return persistRollbackSettlements(
+    deps,
+    decision,
+    autonomous,
+    entryOperation,
+    `rollback:${entryOperation.id}`,
+    preparation.receipts,
+    "retryable",
+    error ?? "Position entry failed after funding swaps",
+    Date.now(),
+  ).pipe(Effect.map(() => undefined));
+}
+
+/** Persist the ENTER operation as SUBMITTED (may still land, never retryable). */
+function markEntryOperationSubmitted(
+  db: DbApi,
+  entryOperation: ExecutionOperationRecord,
+  unresolved: { readonly signature: string | null },
+  message: string,
+): Effect.Effect<void, never> {
+  return db
+    .saveExecutionOperation({
+      ...entryOperation,
+      status: "submitted",
+      txSignature: unresolved.signature,
+      error: message,
+      updatedAt: Date.now(),
+    })
+    .pipe(Effect.catch(() => Effect.void));
+}
+
+/** Persist an UNRESOLVED ENTER as pending verification (never roll it back). */
+function recordEnterPendingVerification(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  unresolved: { readonly signature: string | null; readonly positionPubKey: string | null },
+  error: string | undefined,
+  entryOperation: ExecutionOperationRecord | null,
+  pendingEnterContext: PendingEnterContext | null,
+): Effect.Effect<void, never> {
+  const message =
+    error ??
+    "ENTER submitted but its landing could not be established — pending chain verification";
+  return Effect.gen(function* () {
+    console.warn("Live ENTER unresolved — pending verification", {
+      pool: decision.poolAddress,
+      signature: unresolved.signature,
+      position: unresolved.positionPubKey,
+      err: message,
+    });
+    // Durable: the operation stays SUBMITTED (never 'retryable'), so the
+    // autonomous ledger records "may still land" instead of scheduling a
+    // funded retry that would duplicate the entry.
+    if (deps.autonomous && entryOperation) {
+      yield* markEntryOperationSubmitted(deps.db, entryOperation, unresolved, message);
+    }
+    // Persist the position identity + entry context so reconcile can recognize
+    // its OWN submission and preserve the cost basis/lane instead of adopting a
+    // zero-basis external row. Only a known pubkey can be matched. A failed
+    // write is NOT a definite failure: the context stays available in memory for
+    // reconciliation and the durable write is retried there — the landing is
+    // still unresolved and the ENTER must never be resubmitted.
+    if (
+      pendingEnterContext !== null &&
+      unresolved.positionPubKey !== null &&
+      pendingEnterContext.positionPubKey === unresolved.positionPubKey
+    ) {
+      yield* rememberPendingEnterContextDurably(deps.db, pendingEnterContext);
+    }
+    if (deps.memory !== undefined) {
+      const txNote = unresolved.signature === null ? "" : ` (tx ${unresolved.signature})`;
+      yield* deps.memory
+        .upsert({
+          category: "warning",
+          content: `[entry-pending-verification] ${decision.poolAddress}: ${message}${txNote} — no replacement was submitted; the next reconcile resolves the position.`,
+          poolAddress: decision.poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+    }
+    // Re-read the wallet's real positions next cycle: if the entry landed, the
+    // adopted row becomes the tracked position (never a second entry).
+    deps.reconcileRequestedPools?.add(decision.poolAddress);
+  });
+}
+
+/** Failure branch of a live ENTER: rollback vs pending verification. */
+function resolveEnterFailureOutcome(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  preparation: EntryPreparationOutcome | null,
+  entryOperation: ExecutionOperationRecord | null,
+  enterResult: {
+    readonly error: string | undefined;
+    readonly unresolved: {
+      readonly signature: string | null;
+      readonly positionPubKey: string | null;
+    } | null;
+  },
+  pendingEnterContext: PendingEnterContext | null,
+): Effect.Effect<DecisionExecutionResult, never> {
+  // An UNRESOLVED landing may have created the position: persist pending
+  // verification and freeze further entries this cycle instead of rolling
+  // back the funded prep swaps (a rollback would mark them retryable and the
+  // next cycle would duplicate the on-chain entry).
+  if (enterResult.unresolved !== null) {
+    return recordEnterPendingVerification(
+      deps,
+      decision,
+      enterResult.unresolved,
+      enterResult.error,
+      entryOperation,
+      pendingEnterContext,
+    ).pipe(
+      Effect.as({
+        executed: false,
+        error: enterResult.error,
+        pendingVerification: true,
+      }),
+    );
+  }
+  return rollbackFailedEnter(
+    deps,
+    decision,
+    deps.autonomous,
+    entryOperation,
+    preparation,
+    enterResult.error,
+  ).pipe(Effect.as({ executed: false, error: enterResult.error }));
+}
+
+/** Execute the live ENTER: range, deposit, ledger row, failure rollback. */
+export function executeLiveEnterPosition(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  pool: LiveExecPool,
+  entryStrategySpec: EntryStrategySpec,
+  entryRangeHalfWidth: number | undefined,
+  entryRangeBounds: { readonly lowerBinId: number; readonly upperBinId: number } | undefined,
+  entryDipOffsetBins: number | undefined,
+  entrySingleSidedSide: EntrySingleSidedSide | undefined,
+  signalTimestamp: number | undefined,
+  signalSnapshotId: number | undefined,
+  preparation: EntryPreparationOutcome | null,
+  entryOperation: ExecutionOperationRecord | null,
+): Effect.Effect<DecisionExecutionResult, never> {
+  return Effect.gen(function* () {
+    const positionSizeUsd = decision.positionSizeUsd ?? 0;
+    const recommended = resolveEntryRangeForExecution(
+      deps.strategy,
+      entryRangeBounds,
+      pool.activeBinId,
+      pool.binStep,
+      entryRangeHalfWidth,
+      entryDipOffsetBins,
+    );
+    const enterResult = yield* enterPositionAttempt(
+      deps.adapter,
+      decision.poolAddress,
+      recommended.lowerBinId,
+      recommended.upperBinId,
+      positionSizeUsd,
+      entryStrategySpec,
+      entrySingleSidedSide,
+    );
+    if (!enterResult.result) {
+      // Only a known position identity can be matched by reconcile later.
+      const pendingEnterContext = pendingEnterContextForUnresolved({
+        unresolved: enterResult.unresolved,
+        decision,
+        pool,
+        lowerBinId: recommended.lowerBinId,
+        upperBinId: recommended.upperBinId,
+        entryDipOffsetBins,
+        entrySolPriceUsd: solPriceOrNull(liveCycleSolPriceUsd(deps)),
+        entryStrategySpec,
+        signalTimestamp,
+        signalSnapshotId,
+      });
+      return yield* resolveEnterFailureOutcome(
+        deps,
+        decision,
+        preparation,
+        entryOperation,
+        enterResult,
+        pendingEnterContext,
+      );
+    }
+    // Entry overhead = adapter-measured rent/fee/wrap PLUS prep-swap cost
+    // (slippage + Jupiter fees settle before the adapter snapshot). Either
+    // side unknown → overhead unknown (null), never a fabricated partial.
+    const prepCostUsd = bookedPrepCostUsd(preparation);
+    const adapterOverheadUsd = enterResult.result.entryOverheadUsd ?? null;
+    const entryOverheadUsd =
+      prepCostUsd == null || adapterOverheadUsd == null ? null : adapterOverheadUsd + prepCostUsd;
+    const pos = makeLivePositionRecord({
+      decision,
+      pool,
+      positionPubKey: enterResult.result.positionPubKey,
+      depositedUsd: positionSizeUsd,
+      amountXUsd: enterResult.result.amountXUsd,
+      amountYUsd: enterResult.result.amountYUsd,
+      lowerBinId: recommended.lowerBinId,
+      upperBinId: recommended.upperBinId,
+      entryDipOffsetBins,
+      signalTimestamp,
+      signalSnapshotId,
+      entryOverheadUsd,
+      entrySolPriceUsd: liveCycleSolPriceUsd(deps),
+      entryStrategySpec,
+    });
+    deps.trackedPositions.set(pos.positionId, pos);
+    yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
+    // G7 yield-regression baseline: the entry-time fee APR, recorded for
+    // non-launch positions (launch has its own lifecycle).
+    yield* recordYieldBaseline(deps.db, pos, deps.entryAprPct);
+    yield* deps.db
+      .savePositionEvent({
+        id: randomUUID(),
+        poolAddress: decision.poolAddress,
+        positionPubKey: pos.positionPubKey,
+        positionId: pos.positionId,
+        event: "ENTER",
+        valueUsd: positionSizeUsd,
+        feesUsd: null,
+        price: pool.currentPrice,
+        metadata: {
+          lowerBinId: pos.lowerBinId,
+          upperBinId: pos.upperBinId,
+          txSignature: enterResult.result.txSignature,
+          depositMode: enterResult.result.depositMode,
+          ...fillVerifiedMetadataField(enterResult.result.fillVerified),
+          strategySpec: entryStrategySpec,
+          strategyId: strategyIdOf(pos),
+          ...supportRangeEventFields(decision),
+          entryOverheadUsd: pos.entryOverheadUsd ?? null,
+          prepCostUsd,
+          prepReceipts: (preparation?.receipts ?? []).map((r) => ({
+            inputMint: r.inputMint,
+            outputMint: r.outputMint,
+            inputAmountAtomic: r.inputAmountAtomic.toString(),
+            acquiredAmountAtomic: r.acquiredAmountAtomic.toString(),
+            txSignature: r.txSignature,
+            inputUsd: r.inputUsd ?? null,
+            acquiredUsd: r.acquiredUsd ?? null,
+            feeUsd: r.feeUsd ?? null,
+          })),
+        },
+        createdAt: Date.now(),
+      })
+      .pipe(Effect.catch(() => Effect.void));
+    yield* persistSupportRangeEntryMetadata(deps.db, decision, pos.positionId, pool.currentPrice);
+    if (enterResult.result.fillVerified === false) {
+      yield* warnFillUnverified(deps, decision, pos, enterResult.result.txSignature);
+    }
+    yield* confirmEnterOperation(
+      deps.db,
+      entryOperation,
+      pos.positionId,
+      enterResult.result.txSignature,
+    );
+    return { executed: true, error: undefined, positionIds: [pos.positionId] };
+  });
+}
+
+/** Planned exit-operation ledger row (autonomous mode only). */
