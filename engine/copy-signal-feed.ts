@@ -82,6 +82,18 @@ export function bearerFrom(header: string | null): string | null {
   return match?.[1] ?? null;
 }
 
+/** Keep at most `maxEntries` NEWEST observations by observedAt (not publish
+ *  order — a delayed/out-of-order POST must not push out a fresher signal). */
+function keepNewest<T extends { readonly observedAt: number }>(
+  fresh: readonly T[],
+  maxEntries: number,
+): T[] {
+  if (!(fresh.length > maxEntries)) return [...fresh];
+  const limit = Math.max(0, Math.floor(maxEntries));
+  const sorted = [...fresh].sort((a, b) => a.observedAt - b.observedAt);
+  return sorted.slice(sorted.length - limit);
+}
+
 /** Drop observations past retention, keep the newest `maxEntries`. */
 export function prune(
   observations: readonly CopySignalObservation[],
@@ -93,7 +105,7 @@ export function prune(
     const ageMs = now - observation.observedAt;
     return ageMs >= 0 && ageMs <= retentionMs;
   });
-  return fresh.length > maxEntries ? fresh.slice(fresh.length - maxEntries) : fresh;
+  return keepNewest(fresh, maxEntries);
 }
 
 /** Drop expired v2 envelopes and those past retention, keeping the newest `maxEntries`. */
@@ -115,7 +127,7 @@ export function pruneV2Envelopes(
     const futureSkewMs = envelope.observedAt - now;
     return ageMs <= retentionMs && futureSkewMs <= skew && now <= envelope.expiresAt;
   });
-  return fresh.length > maxEntries ? fresh.slice(fresh.length - maxEntries) : fresh;
+  return keepNewest(fresh, maxEntries);
 }
 
 export interface HealthVerdict {
@@ -149,7 +161,9 @@ export function evaluateHealth(
   let newest = 0;
   for (const observation of observations) newest = Math.max(newest, observation.observedAt);
   for (const envelope of v2Envelopes) newest = Math.max(newest, envelope.observedAt);
-  const ageMs = now - newest;
+  // An accepted v2 envelope may be future-skewed within maxFutureSkewMs;
+  // its age is 0 (freshest possible), never negative.
+  const ageMs = Math.max(0, now - newest);
   if (ageMs > staleMs) {
     return {
       ok: false,

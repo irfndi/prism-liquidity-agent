@@ -969,6 +969,8 @@ private def runKernel : String → List String → Option String
       let isOor ← parseBool a
       let existing ← parseNat b
       return toString (next_oor_exit_count isOor existing)
+  | "cooldown_merge_until", args => runN2 cooldown_merge_until args
+  | "cooldown_merge_oor_count", args => runN2 cooldown_merge_oor_count args
   -- Shadow hedge (#493) kernels.
   | "hedged_net_pnl_c", [a, b, c, d, e] => do
       let lp ← parseOptSigned a

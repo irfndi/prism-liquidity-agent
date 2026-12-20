@@ -200,6 +200,7 @@ run_must_fail Cooldown.tla CooldownOorEscalationBuggy.cfg "buggy cooldown OOR es
 run_must_fail Cooldown.tla CooldownLowYieldResetBuggy.cfg "buggy cooldown low-yield OOR reset" LowYieldPreservesOorCount
 run_must_fail Cooldown.tla CooldownDensityBandBuggy.cfg "buggy cooldown density band" FeeDensityBandMonotone
 run_must_fail Cooldown.tla CooldownHorizonBuggy.cfg "buggy cooldown horizon merge" HorizonMergeIsMax
+run_must_fail Cooldown.tla CooldownExitHorizonBuggy.cfg "buggy cooldown exit horizon replace" HorizonMergeIsMax
 run_must_fail Cooldown.tla CooldownEnterBuggy.cfg "buggy cooldown ENTER block" CooldownBlocksEnter
 run_must_fail Cooldown.tla CooldownExitBuggy.cfg "buggy cooldown EXIT block" CooldownNeverBlocksExit
 run_must_pass Cooldown.tla CooldownLedgerFixed.cfg "CooldownLedgerFixed (failed closed-ledger read blocks ENTER, EXIT independent)"

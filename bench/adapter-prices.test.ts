@@ -352,6 +352,30 @@ describe("AdapterService wallet balance reconciliation", () => {
     expect(promotions).toEqual([{ mint: EXOTIC_MINT, price: 5, fetchedAt: observedAt }]);
   });
 
+  it("rejects a metadata price with a missing or future observation timestamp", () => {
+    const now = Date.now();
+    for (const priceFetchedAt of [undefined, now + 30_000]) {
+      const meta: CacheEntry["meta"] = { symbol: "EXOTIC", decimals: 6, priceUsd: 5 };
+      if (priceFetchedAt !== undefined) meta.priceFetchedAt = priceFetchedAt;
+      const entry: CacheEntry = { meta, fetchedAt: now };
+      const tokenMetaCache = new Map<string, CacheEntry>([[EXOTIC_MINT, entry]]);
+      const prices: Record<string, number> = {};
+      const promotions: Array<{ mint: string; price: number; fetchedAt: number | undefined }> = [];
+      const promoted = resolveMetadataPriceLayer(
+        EXOTIC_MINT,
+        entry,
+        prices,
+        tokenMetaCache,
+        (mint, price, fetchedAt) => promotions.push({ mint, price, fetchedAt }),
+        60_000,
+      );
+      expect(promoted).toBe(false);
+      expect(prices[EXOTIC_MINT]).toBeUndefined();
+      expect(promotions).toEqual([]);
+      expect(tokenMetaCache.has(EXOTIC_MINT)).toBe(false);
+    }
+  });
+
   it("bridges a transient provider miss with the last known price, then fails closed after 1h", async () => {
     // 2026-12-15 field incident: a wallet-held token priced every cycle for
     // 24m then vanished from all providers for one cache refresh; equity fell

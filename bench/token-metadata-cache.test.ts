@@ -64,6 +64,15 @@ describe("shouldRefresh / isStale", () => {
     expect(isStale(Number.POSITIVE_INFINITY, Date.now())).toBe(true);
     expect(shouldRefresh(Number.NaN, Date.now())).toBe(true);
   });
+
+  it("treats future timestamps as stale and refreshable (clock rollback fail-closed)", () => {
+    expect(isStale(fetchedAt + 1, fetchedAt)).toBe(true);
+    expect(shouldRefresh(fetchedAt + 1, fetchedAt)).toBe(true);
+    expect(isStale(fetchedAt + 10 * TOKEN_META_HARD_TTL_MS, fetchedAt)).toBe(true);
+    expect(shouldRefresh(fetchedAt + 10 * TOKEN_META_HARD_TTL_MS, fetchedAt)).toBe(true);
+    expect(isStale(fetchedAt, fetchedAt)).toBe(false);
+    expect(shouldRefresh(fetchedAt, fetchedAt)).toBe(false);
+  });
 });
 
 describe("serialize / deserialize", () => {

@@ -330,12 +330,17 @@ export function createProposalStore(db: Database): ProposalStore {
         try: (): EnqueueProposalResult => {
           const now = proposal.proposedAt;
           let result: EnqueueProposalResult = { status: "enqueued" };
+          // IMMEDIATE acquires the SQLite write lock before the reads in
+          // insertProposalInTransaction (expired sweep, same-pool conflict,
+          // capacity count): a deferred transaction that reads first can
+          // otherwise fail the lock upgrade with SQLITE_BUSY_SNAPSHOT when the
+          // daemon/another CLI writes between the read and the insert.
           db.transaction(() => {
             // Idempotency race: a concurrent retry with the same client
             // id may have landed between the caller's existence check
             // and this insert — report the stored row, never defect.
             result = insertProposalInTransaction(db, proposal, maxQueueSize, staleMs, now);
-          })();
+          }).immediate();
           return result;
         },
         catch: (e) =>

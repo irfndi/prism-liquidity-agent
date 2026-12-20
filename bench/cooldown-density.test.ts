@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   computeCooldownForExit,
+  mergePoolCooldown,
   nextOorExitCount,
   type ExitCooldownConfig,
 } from "../engine/cooldown.js";
+import type { PoolCooldown } from "../engine/types.js";
 
 const HOUR = 60 * 60 * 1000;
 
@@ -199,6 +201,88 @@ describe("cooldown duration math", () => {
         expect(duration).toBeLessThanOrEqual(previous);
         previous = duration;
       }
+    });
+  });
+});
+
+describe("mergePoolCooldown — active horizons are never shortened", () => {
+  const existingLong: PoolCooldown = {
+    poolAddress: "pool-a",
+    cooldownUntil: 20_000,
+    reason: "OOR exit (#2)",
+    consecutiveOorExits: 2,
+  };
+
+  it("returns the candidate when there is no existing cooldown", () => {
+    const candidate: PoolCooldown = {
+      poolAddress: "pool-a",
+      cooldownUntil: 5_000,
+      reason: "Low yield exit",
+      consecutiveOorExits: 0,
+    };
+    expect(mergePoolCooldown(null, candidate)).toEqual(candidate);
+  });
+
+  it("keeps the longer existing horizon and its reason when a later exit is shorter", () => {
+    // Two positions on one pool: OOR armed 4h, then a churn-throttle/low-yield
+    // exit computes a 2h horizon. The persisted active 4h cooldown must stand.
+    const merged = mergePoolCooldown(existingLong, {
+      poolAddress: "pool-a",
+      cooldownUntil: 12_000,
+      reason: "Re-entry cooldown after exit (churn throttle)",
+      consecutiveOorExits: 2,
+    });
+    expect(merged).toEqual({
+      poolAddress: "pool-a",
+      cooldownUntil: 20_000,
+      reason: "OOR exit (#2)",
+      consecutiveOorExits: 2,
+    });
+  });
+
+  it("adopts a longer candidate horizon and its reason", () => {
+    const merged = mergePoolCooldown(existingLong, {
+      poolAddress: "pool-a",
+      cooldownUntil: 30_000,
+      reason: "OOR exit (#3)",
+      consecutiveOorExits: 3,
+    });
+    expect(merged.cooldownUntil).toBe(30_000);
+    expect(merged.reason).toBe("OOR exit (#3)");
+  });
+
+  it("keeps the OOR escalation count monotonic even when the horizon keeps existing", () => {
+    const merged = mergePoolCooldown(existingLong, {
+      poolAddress: "pool-a",
+      cooldownUntil: 5_000,
+      reason: "OOR exit (#3)",
+      consecutiveOorExits: 3,
+    });
+    expect(merged.cooldownUntil).toBe(20_000);
+    expect(merged.reason).toBe("OOR exit (#2)");
+    expect(merged.consecutiveOorExits).toBe(3);
+  });
+
+  it("sanitizes non-finite persisted values to the candidate", () => {
+    const merged = mergePoolCooldown(
+      {
+        poolAddress: "pool-a",
+        cooldownUntil: Number.NaN,
+        reason: "corrupt",
+        consecutiveOorExits: Number.POSITIVE_INFINITY,
+      },
+      {
+        poolAddress: "pool-a",
+        cooldownUntil: 5_000,
+        reason: "Low yield exit",
+        consecutiveOorExits: 1,
+      },
+    );
+    expect(merged).toEqual({
+      poolAddress: "pool-a",
+      cooldownUntil: 5_000,
+      reason: "Low yield exit",
+      consecutiveOorExits: 1,
     });
   });
 });

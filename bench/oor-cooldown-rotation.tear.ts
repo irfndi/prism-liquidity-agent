@@ -1,11 +1,13 @@
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import {
   computeCooldownForExit,
+  mergePoolCooldown,
   nextOorExitCount,
   type ExitCooldownConfig,
   type ExitCooldownTrigger,
 } from "../engine/cooldown.js";
 import { isRotationArmValid } from "../engine/market-runner.js";
+import type { PoolCooldown } from "../engine/types.js";
 
 const HOUR = 3_600_000;
 const BASE_NOW = 10_000_000;
@@ -26,6 +28,7 @@ type DensityPreset = "null" | "high" | "mid" | "low" | "nan";
 type ArmPreset =
   | "freshQualified"
   | "staleQualified"
+  | "futureQualified"
   | "freshLowApr"
   | "freshUnmeasured"
   | "malformed";
@@ -53,6 +56,7 @@ interface LastExit {
   readonly beforeCount: number;
   readonly afterCount: number;
   readonly cooldownMs: number;
+  readonly beforeCooldownUntil: number;
   readonly cooldownUntil: number;
   readonly now: number;
 }
@@ -115,6 +119,12 @@ function applyArmPreset(app: AppState, preset: ArmPreset): void {
       break;
     case "staleQualified":
       app.armAt = app.now - ARM_TTL_MS - 1;
+      app.armRaw = JSON.stringify({ runner: RUNNER_POOL, at: app.armAt });
+      app.armApr = 1_000;
+      app.armMeasured = true;
+      break;
+    case "futureQualified":
+      app.armAt = app.now + 60_000;
       app.armRaw = JSON.stringify({ runner: RUNNER_POOL, at: app.armAt });
       app.armApr = 1_000;
       app.armMeasured = true;
@@ -204,6 +214,7 @@ const rotationHost = host<AppState, Act, Reply, Snap>({
       return { op: "rotationExit" };
     }
     const beforeCount = app.consecutiveOorExits;
+    const beforeCooldownUntil = app.cooldownUntil;
     const density = DENSITY_BY_PRESET[action.density];
     const cooldownMs = computeCooldownForExit({
       trigger: action.trigger,
@@ -211,16 +222,31 @@ const rotationHost = host<AppState, Act, Reply, Snap>({
       config: CONFIG,
       feeDensityPerDay: density,
     });
-    const afterCount = nextOorExitCount(action.trigger, beforeCount);
-    app.consecutiveOorExits = afterCount;
-    app.cooldownUntil = app.now + cooldownMs;
-    app.cooldownReason = action.trigger === "oor" ? "OOR exit" : "Low yield exit";
+    const existingCooldown: PoolCooldown | null =
+      app.cooldownReason === null
+        ? null
+        : {
+            poolAddress: "rotation-pool",
+            cooldownUntil: app.cooldownUntil,
+            reason: app.cooldownReason,
+            consecutiveOorExits: beforeCount,
+          };
+    const merged = mergePoolCooldown(existingCooldown, {
+      poolAddress: "rotation-pool",
+      cooldownUntil: app.now + cooldownMs,
+      reason: action.trigger === "oor" ? "OOR exit" : "Low yield exit",
+      consecutiveOorExits: nextOorExitCount(action.trigger, beforeCount),
+    });
+    app.consecutiveOorExits = merged.consecutiveOorExits;
+    app.cooldownUntil = merged.cooldownUntil;
+    app.cooldownReason = merged.reason;
     app.lastExit = {
       trigger: action.trigger,
       density: action.density,
       beforeCount,
-      afterCount,
+      afterCount: app.consecutiveOorExits,
       cooldownMs,
+      beforeCooldownUntil,
       cooldownUntil: app.cooldownUntil,
       now: app.now,
     };
@@ -248,8 +274,12 @@ function assertRotationConsistency(snap: Snap): void {
     "rotation-arm-cleared-and-terminal-outcome",
     JSON.stringify(rotation),
   );
-  const fresh = rotation.armAt !== null && rotation.now - rotation.armAt < ARM_TTL_MS;
-  const expectedExecuted = rotation.preset === "freshQualified" && fresh;
+  const fresh =
+    rotation.armAt !== null &&
+    rotation.now >= rotation.armAt &&
+    rotation.now - rotation.armAt < ARM_TTL_MS;
+  const qualifies = rotation.preset === "freshQualified" || rotation.preset === "futureQualified";
+  const expectedExecuted = qualifies && fresh;
   assert(
     rotation.executed === expectedExecuted && rotation.canceled === !expectedExecuted,
     "rotation-validity-matches-freshness-and-qualification",
@@ -296,6 +326,7 @@ export default test<Act, undefined, { rotation: typeof rotationHost }>({
       choice<Act>({ op: "advance", byMs: 13 * HOUR }, 2),
       choice<Act>({ op: "armRotation", preset: "freshQualified" }, 3),
       choice<Act>({ op: "armRotation", preset: "staleQualified" }, 2),
+      choice<Act>({ op: "armRotation", preset: "futureQualified" }, 2),
       choice<Act>({ op: "armRotation", preset: "freshLowApr" }, 2),
       choice<Act>({ op: "armRotation", preset: "freshUnmeasured" }, 2),
       choice<Act>({ op: "armRotation", preset: "malformed" }, 2),
@@ -328,6 +359,18 @@ export default test<Act, undefined, { rotation: typeof rotationHost }>({
         "cooldown-duration-matches-trigger-and-density",
         `trigger=${exit.trigger} density=${exit.density} got=${exit.cooldownMs} expected=${expectedMs}`,
       );
+      assert(
+        exit.cooldownUntil >= exit.now + exit.cooldownMs,
+        "cooldown-horizon-at-least-new-duration",
+        `now=${exit.now} cooldownMs=${exit.cooldownMs} cooldownUntil=${exit.cooldownUntil}`,
+      );
+      if (exit.beforeCooldownUntil > exit.now) {
+        assert(
+          exit.cooldownUntil >= exit.beforeCooldownUntil,
+          "active-cooldown-never-shortened",
+          `now=${exit.now} before=${exit.beforeCooldownUntil} after=${exit.cooldownUntil} trigger=${exit.trigger}`,
+        );
+      }
       if (exit.trigger === "oor") {
         const escalated = exit.afterCount >= CONFIG.maxOorCooldownExits;
         const expectedOor = escalated ? CONFIG.repeatOorCooldownMs : CONFIG.oorCooldownMs;

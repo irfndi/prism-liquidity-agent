@@ -189,6 +189,49 @@ const MUTANTS: ReadonlyArray<Mutant> = [
     replace: "if (decision.positionSizeUsd <= maxSize * 2) {",
     tests: ["bench/multi-position.test.ts"],
   },
+  {
+    name: "cooldown merge: shorter exit write replaces active longer horizon",
+    file: "engine/cooldown.ts",
+    search: "cooldownUntil: Math.max(existingUntil, candidateUntil),",
+    replace: "cooldownUntil: candidateUntil,",
+    tests: ["bench/cooldown-density.test.ts"],
+  },
+  {
+    name: "rotation arm freshness: future timestamp accepted as fresh",
+    file: "engine/market-runner.ts",
+    search: "return ageMs >= 0 && ageMs < ttlMs;",
+    replace: "return ageMs < ttlMs;",
+    tests: ["bench/market-runner.test.ts"],
+  },
+  {
+    name: "copy-signal health: future-skewed envelope age left negative",
+    file: "engine/copy-signal-feed.ts",
+    search: "const ageMs = Math.max(0, now - newest);",
+    replace: "const ageMs = now - newest;",
+    tests: ["bench/copy-signal-feed.test.ts", "bench/copy-signal-v2.test.ts"],
+  },
+  {
+    name: "token metadata cache: future fetchedAt trusted as non-stale",
+    file: "engine/token-metadata-cache.ts",
+    search: "if (fetchedAt > now) return true;\n  return now - fetchedAt > TOKEN_META_HARD_TTL_MS;",
+    replace: "return now - fetchedAt > TOKEN_META_HARD_TTL_MS;",
+    tests: ["bench/token-metadata-cache.test.ts"],
+  },
+  {
+    name: "metadata price layer: future priceFetchedAt accepted as fresh",
+    file: "engine/adapter/live/prices-and-metadata.ts",
+    search: "metadataFetchedAt > now ||",
+    replace: "false ||",
+    tests: ["bench/adapter-prices.test.ts"],
+  },
+  {
+    name: "copy-signal consumer: failed feed fetch re-hits feed for every decision",
+    file: "engine/copy-trading-signals.ts",
+    search:
+      "const backsOff = feedFailure !== null && feedFailure.key === feedKey && now < feedFailure.retryAt;",
+    replace: "const backsOff = false;",
+    tests: ["bench/copy-trading-signals.test.ts"],
+  },
 ];
 
 const BASELINE_TESTS: ReadonlyArray<string> = [
@@ -203,6 +246,13 @@ const BASELINE_TESTS: ReadonlyArray<string> = [
   "bench/proposals-db.test.ts",
   "bench/multi-position.test.ts",
   "bench/property-invariants-and-api-fuzz.test.ts",
+  "bench/cooldown-density.test.ts",
+  "bench/market-runner.test.ts",
+  "bench/copy-signal-feed.test.ts",
+  "bench/copy-signal-v2.test.ts",
+  "bench/copy-trading-signals.test.ts",
+  "bench/token-metadata-cache.test.ts",
+  "bench/adapter-prices.test.ts",
 ];
 
 interface RunOutcome {

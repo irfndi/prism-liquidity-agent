@@ -10,7 +10,12 @@ import {
 
 const BASE_NOW = 1_700_000_000_000;
 
-type RawPreset = "valid" | "infinityFetchedAt" | "infinityDecimals" | "infinityPrice";
+type RawPreset =
+  | "valid"
+  | "infinityFetchedAt"
+  | "futureFetchedAt"
+  | "infinityDecimals"
+  | "infinityPrice";
 
 type Act =
   | { op: "load"; preset: RawPreset }
@@ -51,6 +56,7 @@ interface Snap {
 const RAW_BY_PRESET: Record<RawPreset, string> = {
   valid: `[["mintA",{"fetchedAt":${BASE_NOW},"meta":{"symbol":"AAA","decimals":6,"priceUsd":1.25,"priceFetchedAt":${BASE_NOW}}}]]`,
   infinityFetchedAt: '[["mintA",{"fetchedAt":1e999,"meta":{"symbol":"AAA","decimals":6}}]]',
+  futureFetchedAt: `[["mintA",{"fetchedAt":${BASE_NOW + TOKEN_META_HARD_TTL_MS * 100},"meta":{"symbol":"AAA","decimals":6}}]]`,
   infinityDecimals: `[["mintA",{"fetchedAt":${BASE_NOW},"meta":{"symbol":"AAA","decimals":1e999}}]]`,
   infinityPrice: `[["mintA",{"fetchedAt":${BASE_NOW},"meta":{"symbol":"AAA","decimals":6,"priceUsd":1e999}}]]`,
 };
@@ -112,6 +118,52 @@ const metadataHost = host<App, Act, Reply, Snap>({
   }),
 });
 
+function assertEntryValid(entry: Snap["entries"][number]): void {
+  assert(
+    Number.isFinite(entry.fetchedAt),
+    "deserialized-fetchedAt-finite",
+    `mint=${entry.mint} fetchedAt=${entry.fetchedAt}`,
+  );
+  assert(
+    Number.isInteger(entry.decimals) && entry.decimals >= 0,
+    "deserialized-decimals-valid",
+    `mint=${entry.mint} decimals=${entry.decimals}`,
+  );
+  assert(
+    entry.priceUsd === null || (Number.isFinite(entry.priceUsd) && entry.priceUsd >= 0),
+    "deserialized-priceUsd-finite",
+    `mint=${entry.mint} priceUsd=${entry.priceUsd}`,
+  );
+  assert(
+    entry.priceFetchedAt === null || Number.isFinite(entry.priceFetchedAt),
+    "deserialized-priceFetchedAt-finite",
+    `mint=${entry.mint} priceFetchedAt=${entry.priceFetchedAt}`,
+  );
+}
+
+function assertLastCheck(lastCheck: LastCheck): void {
+  if (lastCheck.fetchedAt === null) return;
+  if (lastCheck.fetchedAt > lastCheck.now) {
+    assert(
+      lastCheck.stale === true && lastCheck.refresh === true,
+      "future-fetchedAt-treated-stale-and-refreshable",
+      `now=${lastCheck.now} fetchedAt=${lastCheck.fetchedAt} stale=${String(lastCheck.stale)} refresh=${String(lastCheck.refresh)}`,
+    );
+  }
+  if (lastCheck.now - lastCheck.fetchedAt > TOKEN_META_HARD_TTL_MS) {
+    assert(
+      lastCheck.stale === true,
+      "entry-stale-after-hard-ttl",
+      `now=${lastCheck.now} fetchedAt=${lastCheck.fetchedAt} stale=${lastCheck.stale}`,
+    );
+    assert(
+      lastCheck.refresh === true,
+      "entry-refresh-after-hard-ttl",
+      `now=${lastCheck.now} fetchedAt=${lastCheck.fetchedAt} refresh=${lastCheck.refresh}`,
+    );
+  }
+}
+
 export default test<Act, undefined, { metadata: typeof metadataHost }>({
   id: "token-metadata-cache-persisted-finite-ttl",
   description: "deserialized cache entries must stay finite/valid and expire at the hard TTL",
@@ -121,6 +173,7 @@ export default test<Act, undefined, { metadata: typeof metadataHost }>({
     return [
       choice<Act>({ op: "load", preset: "valid" }, 1),
       choice<Act>({ op: "load", preset: "infinityFetchedAt" }, 3),
+      choice<Act>({ op: "load", preset: "futureFetchedAt" }, 3),
       choice<Act>({ op: "load", preset: "infinityDecimals" }, 2),
       choice<Act>({ op: "load", preset: "infinityPrice" }, 2),
       choice<Act>({ op: "advance", kind: "soft" }, 1),
@@ -134,40 +187,7 @@ export default test<Act, undefined, { metadata: typeof metadataHost }>({
   },
   check(w) {
     const { entries, lastCheck } = w.snapshots.metadata;
-    for (const entry of entries) {
-      assert(
-        Number.isFinite(entry.fetchedAt),
-        "deserialized-fetchedAt-finite",
-        `mint=${entry.mint} fetchedAt=${entry.fetchedAt}`,
-      );
-      assert(
-        Number.isInteger(entry.decimals) && entry.decimals >= 0,
-        "deserialized-decimals-valid",
-        `mint=${entry.mint} decimals=${entry.decimals}`,
-      );
-      assert(
-        entry.priceUsd === null || (Number.isFinite(entry.priceUsd) && entry.priceUsd >= 0),
-        "deserialized-priceUsd-finite",
-        `mint=${entry.mint} priceUsd=${entry.priceUsd}`,
-      );
-      assert(
-        entry.priceFetchedAt === null || Number.isFinite(entry.priceFetchedAt),
-        "deserialized-priceFetchedAt-finite",
-        `mint=${entry.mint} priceFetchedAt=${entry.priceFetchedAt}`,
-      );
-    }
-    if (lastCheck === null || lastCheck.fetchedAt === null) return;
-    if (lastCheck.now - lastCheck.fetchedAt > TOKEN_META_HARD_TTL_MS) {
-      assert(
-        lastCheck.stale === true,
-        "entry-stale-after-hard-ttl",
-        `now=${lastCheck.now} fetchedAt=${lastCheck.fetchedAt} stale=${lastCheck.stale}`,
-      );
-      assert(
-        lastCheck.refresh === true,
-        "entry-refresh-after-hard-ttl",
-        `now=${lastCheck.now} fetchedAt=${lastCheck.fetchedAt} refresh=${lastCheck.refresh}`,
-      );
-    }
+    for (const entry of entries) assertEntryValid(entry);
+    if (lastCheck !== null) assertLastCheck(lastCheck);
   },
 });

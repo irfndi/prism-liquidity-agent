@@ -13,9 +13,11 @@
 \*   - Low-yield exits scale the static duration by fee density: low density
 \*     -> StaticMs, mid -> midpoint of [FloorMs, StaticMs], high -> FloorMs
 \*     (`computeLowYieldCooldownMs`, monotone in density).
-\*   - Consecutive-loss breaker and trailing-sum kill switch each arm the
-\*     SAME persisted pool cooldown with a horizon merge by MAX
-\*     (`buildKillSwitchCooldown`: cooldownUntil = max(existing, desired)).
+\*   - Every persisted cooldown write merges its horizon by MAX with the
+\*     existing row (`mergePoolCooldown` in engine/cooldown.ts): exit writes
+\*     (OOR, low-yield, churn-throttle) and the consecutive-loss breaker /
+\*     trailing-sum kill switch (`buildKillSwitchCooldown`) can never shrink
+\*     an active cooldown. The OOR escalation count is monotonic by max too.
 \*   - Cooldown blocks ENTER only; EXIT is always allowed while cooling
 \*     (capital protection precedes every gate). Unknown priced closes (0)
 \*     neither count toward the streak nor break it.
@@ -29,6 +31,9 @@
 \*                               (FeeDensityBandMonotone)
 \*   ReplaceHorizonBug        -> kill-switch arms desired instead of max horizon
 \*                               (HorizonMergeIsMax)
+\*   ReplaceExitHorizonBug    -> OOR/low-yield exits replace the existing
+\*                               horizon instead of merging by max
+\*                               (HorizonMergeIsMax)
 \*   CooldownAllowsEnter      -> ENTER allowed while the pool is cooling down
 \*                               (CooldownBlocksEnter)
 \*   CooldownBlocksExit       -> EXIT refused while the pool is cooling down
@@ -40,6 +45,7 @@
 \*   bunx everystate -config CooldownLowYieldResetBuggy.cfg Cooldown.tla
 \*   bunx everystate -config CooldownDensityBandBuggy.cfg Cooldown.tla
 \*   bunx everystate -config CooldownHorizonBuggy.cfg Cooldown.tla
+\*   bunx everystate -config CooldownExitHorizonBuggy.cfg Cooldown.tla
 \*   bunx everystate -config CooldownEnterBuggy.cfg Cooldown.tla
 \*   bunx everystate -config CooldownExitBuggy.cfg Cooldown.tla
 
@@ -63,6 +69,7 @@ CONSTANTS
   ResetOorCountOnLowYield,\* defect
   InvertedDensityBand,    \* defect
   ReplaceHorizonBug,      \* defect
+  ReplaceExitHorizonBug,  \* defect: exit-path horizon replace
   CooldownAllowsEnter,    \* defect
   CooldownBlocksExit,     \* defect
   LedgerReadError,        \* the closed-position ledger read failed
@@ -142,32 +149,46 @@ Tick ==
                  lastExisting, lastDesired, lastHorizon,
                  enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger>>
 
-\* OOR exit: increment the persisted counter and choose the escalated repeat
-\* duration once existing + 1 reaches MaxOorExits.
+\* OOR exit: increment the persisted counter, choose the escalated repeat
+\* duration once existing + 1 reaches MaxOorExits, and merge the horizon by
+\* MAX with the existing persisted cooldown (mergePoolCooldown).
 RecordOorExit ==
   LET newCount == oorCount + 1
       expected == IF newCount >= MaxOorExits THEN RepeatOorMs ELSE OorMs
       actual == IF IgnoreOorEscalation THEN OorMs ELSE expected
+      existing == cooldownUntil
+      desired == clock + actual
+      merged == IF ReplaceExitHorizonBug THEN desired ELSE MaxNat(existing, desired)
   IN /\ oorCount < MaxCloses
      /\ oorCount' = newCount
-     /\ cooldownUntil' = clock + actual
+     /\ cooldownUntil' = merged
+     /\ armRecorded' = TRUE
+     /\ lastExisting' = existing
+     /\ lastDesired' = desired
+     /\ lastHorizon' = merged
      /\ oorEscalationBroken' = (oorEscalationBroken \/ (actual /= expected))
      /\ UNCHANGED <<clock, closes, lossStreak, trailingSum, hasPosition,
                     lastDensityClass, lastDensityDuration, lowYieldResetOor,
-                    armRecorded, lastExisting, lastDesired, lastHorizon,
                     enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger>>
 
-\* Low-yield exit: scale duration by fee density; preserve the OOR counter.
+\* Low-yield exit: scale duration by fee density; preserve the OOR counter;
+\* merge the horizon by MAX with the existing persisted cooldown.
 LowYieldExit(class) ==
   LET duration == DensityDuration(class)
+      existing == cooldownUntil
+      desired == clock + duration
+      merged == IF ReplaceExitHorizonBug THEN desired ELSE MaxNat(existing, desired)
   IN /\ lastDensityClass' = class
      /\ lastDensityDuration' = duration
-     /\ cooldownUntil' = clock + duration
+     /\ cooldownUntil' = merged
+     /\ armRecorded' = TRUE
+     /\ lastExisting' = existing
+     /\ lastDesired' = desired
+     /\ lastHorizon' = merged
      /\ oorCount' = IF ResetOorCountOnLowYield THEN 0 ELSE oorCount
      /\ lowYieldResetOor' = (lowYieldResetOor \/ (oorCount' /= oorCount))
      /\ UNCHANGED <<clock, closes, lossStreak, trailingSum, hasPosition,
-                    oorEscalationBroken, armRecorded, lastExisting,
-                    lastDesired, lastHorizon, enteredDuringCooldown,
+                    oorEscalationBroken, enteredDuringCooldown,
                     exitBlockedByCooldown, enteredWithUnreadableLedger>>
 
 \* One priced-close observation: code 0 = unknown/non-finite (neither counts

@@ -21,7 +21,10 @@ The persisted per-pool cooldown path:
 - **Consecutive-loss breaker** (`findConsecutiveLossTrips`) and
   **trailing-sum kill switch** (`findPoolPnlKillSwitchTrips`) arm the same
   pool cooldown and merge horizons by **max(existing, desired)**
-  (`buildKillSwitchCooldown`).
+  (`buildKillSwitchCooldown`). Exit cooldown writes (OOR / low-yield /
+  re-entry churn throttle) use the same horizon merge
+  (`mergePoolCooldown`): a shorter later exit write never shortens an active
+  cooldown, and the persisted OOR count is monotonic by max too.
 - **Cooldown blocks ENTER only**: the ENTER cooldown gate
   (`checkEnterCooldownGate` / cooldown lookup) skips ENTER while active, and
   EXIT is always allowed while cooling (capital protection precedes gates).
@@ -49,24 +52,30 @@ blocked by a cooldown gate.
     `CooldownLowYieldResetBuggy.cfg` (`LowYieldPreservesOorCount`),
     `CooldownDensityBandBuggy.cfg` (`FeeDensityBandMonotone`),
     `CooldownHorizonBuggy.cfg` (`HorizonMergeIsMax`),
+    `CooldownExitHorizonBuggy.cfg` (`HorizonMergeIsMax`),
     `CooldownEnterBuggy.cfg` (`CooldownBlocksEnter`),
     `CooldownExitBuggy.cfg` (`CooldownNeverBlocksExit`).
 - `scripts/tla-verify.sh` registers the model and all seven configs; the
   registry check fails on any unregistered `.cfg` under `native/tla/`.
 - Engine source the model mirrors (read alongside any change):
   `engine/cooldown.ts` `computeCooldownForExit`,
-  `computeLowYieldCooldownMs`, `nextOorExitCount`;
+  `computeLowYieldCooldownMs`, `nextOorExitCount`, `mergePoolCooldown`;
   `engine/pool-pnl-kill-switch.ts` `findConsecutiveLossTrips`,
   `findPoolPnlKillSwitchTrips`; `engine/program.ts` `buildKillSwitchCooldown`,
   `armPoolPnlKillSwitch` / `armConsecutiveLossBreaker`,
-  `checkEnterCooldownGate`, `classifyExitCooldownTrigger`, and the EXIT
-  precedence path.
+  `checkEnterCooldownGate`, `classifyExitCooldownTrigger`,
+  `engine/cycle/live-pool-signals.ts` `resolveExitCooldown` (merged writes),
+  and the EXIT precedence path.
 - Complementary Lean kernels + laws + parity:
   `native/lean/PrismFormal/Kernels.lean` — `cooldown_low_yield_ms`,
-  `cooldown_ms`, `next_oor_exit_count`, `consec_streak`, `consec_trip`,
+  `cooldown_ms`, `next_oor_exit_count`, `cooldown_merge_until`,
+  `cooldown_merge_oor_count`, `consec_streak`, `consec_trip`,
   `halt_blocks_enter`, `capital_exit`; laws in `Laws.lean`
   (`cooldown_low_yield_monotone_density`, OOR escalation/first-principles,
-  `next_oor_exit_count_low_yield_preserves`); differential parity in
+  `next_oor_exit_count_low_yield_preserves`, `cooldown_merge_until_ge_existing`,
+  `cooldown_merge_until_ge_candidate`, `cooldown_merge_until_never_shortens`,
+  `cooldown_merge_oor_count_ge_existing`,
+  `cooldown_merge_oor_count_ge_candidate`); differential parity in
   `bench/lean-parity.test.ts`.
 - Real-code tests: `bench/cooldown-density.test.ts`,
   `bench/property-cooldown.test.ts`, `bench/pool-pnl-kill-switch.test.ts`.
@@ -155,32 +164,36 @@ A check you have never seen fail proves nothing.
 - **Modeled (TLA+)**: single pool, bounded clock 2, bounded closes 3, OOR
   count 0..3, loss streak/trailing sum outcomes code 0/1/2 with
   `RealLoss=60`/`RealWin=100`, `MaxConsecLosses=2`, trailing threshold -150,
-  breaker/kill-switch arms, density classes {low, mid, high} with
-  Static=100 / Floor=40 / mid=70, ENTER/EXIT attempts, ghost violation flags.
-  Detection rules are modeled by updating the streak/sum on priced closes and
-  scanning; the real `findConsecutiveLossTrips`/`findPoolPnlKillSwitchTrips`
-  array/sort/NULL-filtering logic is covered by TS tests.
+  breaker/kill-switch arms, exit cooldown horizon merge (`mergePoolCooldown`),
+  density classes {low, mid, high} with Static=100 / Floor=40 / mid=70,
+  ENTER/EXIT attempts, ghost violation flags. Detection rules are modeled by
+  updating the streak/sum on priced closes and scanning; the real
+  `findConsecutiveLossTrips`/`findPoolPnlKillSwitchTrips` array/sort/NULL-filtering
+  logic is covered by TS tests.
 - **Modeled (Lean, pure)**: `computeCooldownForExit` OOR/low-yield integer
-  kernels, `nextOorExitCount`, density monotonicity/bounds, consecutive-loss
-  streak/trip/provenance laws; exact-division parity vectors against the real
-  TS functions (floor division = documented cent/ms quantization band).
+  kernels, `nextOorExitCount`, `mergePoolCooldown` horizon/count max merges,
+  density monotonicity/bounds, consecutive-loss streak/trip/provenance laws;
+  exact-division parity vectors against the real TS functions (floor division
+  = documented cent/ms quantization band).
 - **Not modeled**: DB persistence (`pool_cooldowns` UPSERT), wall-clock
   timestamps vs cycle abstraction, `MIN_REENTRY_COOLDOWN_MS` churn throttle
-  (every-exit cooldown), TP re-arm, rotation arms, hourly/daily drawdown
-  pauses, and multi-pool concurrency. Covered by `bench/property-cooldown.test.ts`,
-  `bench/cooldown-density.test.ts`, and `bench/pool-pnl-kill-switch.test.ts`.
+  exact duration (every-exit cooldown), TP re-arm, rotation arms, hourly/daily
+  drawdown pauses, and multi-pool concurrency. Covered by
+  `bench/property-cooldown.test.ts`, `bench/cooldown-density.test.ts`,
+  `bench/oor-cooldown-rotation.tear.ts`, and `bench/pool-pnl-kill-switch.test.ts`.
 
 ## Coverage record
 
 | Covered files | Covered symbols |
 | --- | --- |
 | `native/tla/Cooldown.tla` | `RecordOorExit`, `LowYieldExit`, `RecordPricedClose`, `BreakerScan`, `KillSwitchScan`, `ArmCooldown`, `AttemptEnter`, `AttemptExit`, `Tick`; invariants `OorEscalationEscalates`, `LowYieldPreservesOorCount`, `FeeDensityBandMonotone`, `HorizonMergeIsMax`, `CooldownBlocksEnter`, `CooldownNeverBlocksExit`, `TypeInvariant` |
-| `native/tla/Cooldown*.cfg` | fixed + six negative-control constant sets |
+| `native/tla/Cooldown*.cfg` | fixed + seven negative-control constant sets (including `CooldownExitHorizonBuggy.cfg`) |
 | `scripts/tla-verify.sh` | registration, `run_must_pass`/`run_must_fail`, `.cfg` registry completeness check |
-| `engine/cooldown.ts` | `computeCooldownForExit`, `computeLowYieldCooldownMs`, `nextOorExitCount`, `ExitCooldownConfig` |
+| `engine/cooldown.ts` | `computeCooldownForExit`, `computeLowYieldCooldownMs`, `nextOorExitCount`, `mergePoolCooldown`, `ExitCooldownConfig` |
+| `engine/cycle/live-pool-signals.ts` | `resolveExitCooldown` (exit cooldown writes merged via `mergePoolCooldown`) |
 | `engine/pool-pnl-kill-switch.ts` | `findConsecutiveLossTrips`, `findPoolPnlKillSwitchTrips` |
 | `engine/program.ts` | reviewed target: `buildKillSwitchCooldown`, breaker/kill-switch arm helpers, `checkEnterCooldownGate`, `classifyExitCooldownTrigger`, EXIT precedence |
-| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `cooldown_low_yield_ms`, `cooldown_ms`, `next_oor_exit_count`, `consec_streak`, `consec_trip` + laws + parity |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `cooldown_low_yield_ms`, `cooldown_ms`, `next_oor_exit_count`, `cooldown_merge_until`, `cooldown_merge_oor_count`, `consec_streak`, `consec_trip` + laws + parity |
 | `bench/cooldown-density.test.ts`, `bench/property-cooldown.test.ts`, `bench/pool-pnl-kill-switch.test.ts` | real-code companion tests (not formal) |
 
 Last confirmed in sync at commit: `085e9e8`.

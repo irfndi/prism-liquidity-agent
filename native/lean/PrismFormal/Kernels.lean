@@ -811,6 +811,17 @@ def next_oor_exit_count (is_oor : Bool) (existing : Nat) : Nat :=
   | true => existing + 1
   | false => existing
 
+/-- Pool cooldown horizon merge (`mergePoolCooldown`): every persisted write
+(exit cooldown, breaker/kill-switch arm) keeps the longer horizon so an active
+cooldown can never be shortened. -/
+def cooldown_merge_until (existing candidate : Nat) : Nat :=
+  max existing candidate
+
+/-- Pool cooldown OOR-counter merge (`mergePoolCooldown`): every persisted
+write keeps the larger escalation count. -/
+def cooldown_merge_oor_count (existing candidate : Nat) : Nat :=
+  max existing candidate
+
 /-- Observable pin: the runaway fee/IL evolution pins to the ceiling. -/
 def main_pin : Nat := clamp_thr 1392 30 300
 

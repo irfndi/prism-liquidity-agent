@@ -1120,6 +1120,53 @@ theorem cooldown_low_yield_trigger_uses_band : ∀ (existing oor_ms repeat_ms ma
   intro existing oor_ms repeat_ms max_exits d min_ms high low en k
   rfl
 
+theorem cooldown_merge_until_is_max : ∀ (existing candidate : Nat),
+    cooldown_merge_until existing candidate = max existing candidate := by
+  intro existing candidate
+  rfl
+
+theorem cooldown_merge_until_ge_existing : ∀ (existing candidate : Nat),
+    existing ≤ cooldown_merge_until existing candidate := by
+  intro existing candidate
+  exact Nat.le_max_left existing candidate
+
+theorem cooldown_merge_until_ge_candidate : ∀ (existing candidate : Nat),
+    candidate ≤ cooldown_merge_until existing candidate := by
+  intro existing candidate
+  exact Nat.le_max_right existing candidate
+
+theorem cooldown_merge_until_never_shortens : ∀ (existing candidate : Nat),
+    existing ≤ cooldown_merge_until existing candidate ∧
+      candidate ≤ cooldown_merge_until existing candidate := by
+  intro existing candidate
+  constructor
+  · exact Nat.le_max_left existing candidate
+  · exact Nat.le_max_right existing candidate
+
+theorem cooldown_merge_until_comm : ∀ (a b : Nat),
+    cooldown_merge_until a b = cooldown_merge_until b a := by
+  intro a b
+  exact Nat.max_comm a b
+
+theorem cooldown_merge_oor_count_ge_existing : ∀ (existing candidate : Nat),
+    existing ≤ cooldown_merge_oor_count existing candidate := by
+  intro existing candidate
+  exact Nat.le_max_left existing candidate
+
+theorem cooldown_merge_oor_count_ge_candidate : ∀ (existing candidate : Nat),
+    candidate ≤ cooldown_merge_oor_count existing candidate := by
+  intro existing candidate
+  exact Nat.le_max_right existing candidate
+
+theorem cooldown_merge_oor_count_preserves_existing : ∀ (existing : Nat),
+    cooldown_merge_oor_count existing 0 = existing := by
+  intro existing
+  simp [cooldown_merge_oor_count]
+
+theorem cooldown_merge_until_concrete_shorter_candidate_kept : cooldown_merge_until 14400000 3600000 = 14400000 := by decide
+
+theorem cooldown_merge_until_concrete_longer_candidate_wins : cooldown_merge_until 3600000 14400000 = 14400000 := by decide
+
 /-! ## Rebalance crystallization debit -/
 
 theorem rebalance_factor_zero_no_debit : ∀ (net crystallized : Nat), (adjustedRebalanceBenefitCents (net) (0) (crystallized)) = net := by intro net crystallized; simp [adjustedRebalanceBenefitCents]

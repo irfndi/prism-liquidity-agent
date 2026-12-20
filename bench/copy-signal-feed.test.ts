@@ -194,6 +194,23 @@ describe("copy-signal feed", () => {
     );
   });
 
+  it("keeps the newest observations by observedAt when maxEntries truncates an out-of-order feed", () => {
+    const now = 1_800_000_000_000;
+    const newest = observation({ observedAt: now });
+    const older = observation({ observedAt: now - 5_000 });
+    // Delayed POST of the older observation arrives after the newer one.
+    const kept = prune([newest, older], now, 60_000, 1);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]?.observedAt).toBe(now);
+  });
+
+  it("reports a non-negative age for a future-skewed observation", () => {
+    const now = 1_800_000_000_000;
+    const verdict = evaluateHealth([observation({ observedAt: now + 5_000 })], now, 60_000);
+    expect(verdict.ok).toBe(true);
+    expect(verdict.ageMs).toBe(0);
+  });
+
   it("prunes by retention so a stopped producer cannot serve ancient signals", () => {
     const now = 1_800_000_000_000;
     const kept = prune(

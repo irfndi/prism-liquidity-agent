@@ -4,7 +4,7 @@
  */
 
 import { evaluateBonusStage, evaluateBonusStageSupport } from "../bonus-stage.js";
-import { computeCooldownForExit, nextOorExitCount } from "../cooldown.js";
+import { computeCooldownForExit, mergePoolCooldown, nextOorExitCount } from "../cooldown.js";
 import { PositionRecord } from "../db-service.js";
 import { exitReasonTag } from "../exit-reason.js";
 import {
@@ -640,12 +640,12 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         console.info(
           `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — OOR exit #${newOorCount}`,
         );
-        return {
+        return mergePoolCooldown(existingCooldown, {
           poolAddress: targetPoolAddress,
           cooldownUntil,
           reason: `OOR exit (#${newOorCount})`,
           consecutiveOorExits: newOorCount,
-        };
+        });
       } else if (cooldownTrigger === "low-yield") {
         // Fee density is trusted ONLY from the Data API (the only source
         // of measured per-pool fees — same precedent as the paper fee
@@ -667,13 +667,13 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         console.info(
           `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — low yield exit`,
         );
-        return {
+        return mergePoolCooldown(existingCooldown, {
           poolAddress: targetPoolAddress,
           cooldownUntil,
           reason: `Low yield exit`,
           // Preserve the OOR escalation count (see nextOorExitCount).
           consecutiveOorExits: nextOorExitCount("low-yield", existingOorCount),
-        };
+        });
       }
 
       // Same-pool re-entry churn throttle (MIN_REENTRY_COOLDOWN_MS): arm a
@@ -692,12 +692,12 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         console.info(
           `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — re-entry buffer after exit`,
         );
-        return {
+        return mergePoolCooldown(existingCooldown, {
           poolAddress: targetPoolAddress,
           cooldownUntil,
           reason: "Re-entry cooldown after exit (churn throttle)",
           consecutiveOorExits: existingOorCount,
-        };
+        });
       }
       return null;
     });
