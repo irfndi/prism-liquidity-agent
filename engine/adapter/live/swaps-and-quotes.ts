@@ -338,6 +338,13 @@ export function createSwaps(
     }
   }
 
+  function quoteFailure(status: number, errorCode: string | null): SwapQuoteError {
+    const message = `Jupiter quote failed: ${status}`;
+    return errorCode === null
+      ? new SwapQuoteError({ message, status })
+      : new SwapQuoteError({ message, status, errorCode });
+  }
+
   function quoteSwap(request: SwapRequest): Effect.Effect<SwapQuote, Error> {
     return Effect.gen(function* () {
       if (request.amountAtomic <= 0n) {
@@ -390,18 +397,7 @@ export function createSwaps(
       });
       if (!response.ok) {
         const errorCode = yield* Effect.promise(() => readJupiterQuoteErrorDetail(response));
-        const failure =
-          errorCode === null
-            ? new SwapQuoteError({
-                message: `Jupiter quote failed: ${response.status}`,
-                status: response.status,
-              })
-            : new SwapQuoteError({
-                message: `Jupiter quote failed: ${response.status}`,
-                status: response.status,
-                errorCode,
-              });
-        return yield* Effect.fail(failure);
+        return yield* Effect.fail(quoteFailure(response.status, errorCode));
       }
       const payload = yield* Effect.tryPromise(() =>
         // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
