@@ -66,8 +66,22 @@ export interface JupiterV2ShadowComparisonMetrics {
   readonly priorityFeeLamports: number;
   readonly invariantOk: boolean;
   readonly invariantViolations: ReadonlyArray<string>;
+  /** Deduplicated leading verifier codes (e.g. `unresolved_lookup_account`). */
+  readonly topViolationCodes: ReadonlyArray<string>;
   readonly latencyMs: number;
   readonly fallbackReason: string | null;
+}
+
+const TOP_VIOLATION_CODE_LIMIT = 3;
+
+function topViolationCodes(codes: ReadonlyArray<string>): ReadonlyArray<string> {
+  const unique: string[] = [];
+  for (const code of codes) {
+    if (unique.includes(code)) continue;
+    unique.push(code);
+    if (unique.length >= TOP_VIOLATION_CODE_LIMIT) break;
+  }
+  return unique;
 }
 
 function isBigIntValue<T>(value: T): value is T & bigint {
@@ -144,6 +158,7 @@ function makeFallbackMetrics(args: {
   readonly invariantOk?: boolean;
   readonly invariantViolations?: ReadonlyArray<string>;
 }): JupiterV2ShadowComparisonMetrics {
+  const invariantViolations = args.invariantViolations ?? [];
   const metrics: JupiterV2ShadowComparisonMetrics = {
     router: args.router ?? null,
     decision: "fallback-v1",
@@ -152,7 +167,8 @@ function makeFallbackMetrics(args: {
     deltaBps: null,
     priorityFeeLamports: args.priorityFeeLamports ?? 0,
     invariantOk: args.invariantOk ?? false,
-    invariantViolations: args.invariantViolations ?? [],
+    invariantViolations,
+    topViolationCodes: topViolationCodes(invariantViolations),
     latencyMs: Math.max(0, Date.now() - args.startedAt),
     fallbackReason: args.fallbackReason,
   };
@@ -200,6 +216,7 @@ function measureComparison(args: {
     v2LandingProbability: input.v2LandingProbability,
     v1LandingProbability: input.v1LandingProbability,
   });
+  const invariantViolations = verification.violations.map((violation) => violation.code);
   const metrics: JupiterV2ShadowComparisonMetrics = {
     router: order.router,
     decision: comparison.decision,
@@ -208,7 +225,8 @@ function measureComparison(args: {
     deltaBps: comparison.deltaBps,
     priorityFeeLamports: order.prioritizationFeeLamports,
     invariantOk: verification.ok,
-    invariantViolations: verification.violations.map((violation) => violation.code),
+    invariantViolations,
+    topViolationCodes: topViolationCodes(invariantViolations),
     latencyMs: Math.max(0, Date.now() - startedAt),
     fallbackReason: comparison.fallbackReason,
   };
@@ -221,6 +239,7 @@ function measureComparison(args: {
       ...metrics,
       v2NetOutAtomic: metrics.v2NetOutAtomic.toString(),
       v1NetOutAtomic: metrics.v1NetOutAtomic.toString(),
+      topViolationCodes: metrics.topViolationCodes,
       v2OrderBucket: { ...bucketTelemetry },
     },
   );
@@ -298,6 +317,7 @@ export async function runJupiterV2ShadowComparison(
       priorityFeeLamports: 0,
       invariantOk: false,
       invariantViolations: [],
+      topViolationCodes: [],
       latencyMs: Math.max(0, Date.now() - startedAt),
       fallbackReason: "v2_shadow_error",
     };

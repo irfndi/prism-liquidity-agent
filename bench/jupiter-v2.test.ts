@@ -7,6 +7,7 @@ import {
   AddressLookupTableAccount,
   ComputeBudgetProgram,
   Keypair,
+  MessageV1,
   PublicKey,
   SystemProgram,
   Transaction,
@@ -14,6 +15,7 @@ import {
   TransactionMessage,
   VersionedTransaction,
   type MessageV0,
+  type TransactionConfig,
 } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
@@ -42,6 +44,7 @@ import {
   fetchJupiterV2Order,
   parseJupiterV2BuildResponse,
   parseJupiterV2ExecuteResponse,
+  parseJupiterV2ExpireAtMs,
   parseJupiterV2OrderResponse,
   runJupiterV2ShadowComparison,
   verifyJupiterV2Transaction,
@@ -94,6 +97,25 @@ function buildV0(
     recentBlockhash: options.recentBlockhash ?? TEST_BLOCKHASH,
     instructions: [...instructions],
   }).compileToV0Message(options.lookups ? [...options.lookups] : []);
+  return new VersionedTransaction(message);
+}
+
+function buildV1(
+  instructions: ReadonlyArray<TransactionInstruction>,
+  transactionConfig: TransactionConfig,
+): VersionedTransaction {
+  const legacy = new TransactionMessage({
+    payerKey: WALLET.publicKey,
+    recentBlockhash: TEST_BLOCKHASH,
+    instructions: [...instructions],
+  }).compileToLegacyMessage();
+  const message = new MessageV1({
+    header: legacy.header,
+    staticAccountKeys: legacy.staticAccountKeys,
+    recentBlockhash: legacy.recentBlockhash,
+    compiledInstructions: legacy.compiledInstructions,
+    transactionConfig,
+  });
   return new VersionedTransaction(message);
 }
 
@@ -344,6 +366,16 @@ describe("Jupiter Swap V2 schemas and committed fixtures", () => {
     expect(parseJupiterV2ExecuteResponse(readFixture("execute-malformed.json")).ok).toBe(false);
     expect(parseJupiterV2ExecuteResponse({ status: "Failed", code: -1 }).ok).toBe(false);
   });
+
+  it("parses expireAt ISO timestamps and epoch seconds/milliseconds cleanly", () => {
+    expect(parseJupiterV2ExpireAtMs("2099-01-01T00:00:00.000Z")).toBe(Date.UTC(2099, 0, 1));
+    expect(parseJupiterV2ExpireAtMs(" 1893456000 ")).toBe(1_893_456_000_000);
+    expect(parseJupiterV2ExpireAtMs("1893456000000")).toBe(1_893_456_000_000);
+    expect(parseJupiterV2ExpireAtMs("")).toBeNull();
+    expect(parseJupiterV2ExpireAtMs("0")).toBeNull();
+    expect(parseJupiterV2ExpireAtMs("-1")).toBeNull();
+    expect(parseJupiterV2ExpireAtMs("not-a-date")).toBeNull();
+  });
 });
 
 // ─── Config knobs (disabled by default) ─────────────────────────────────────
@@ -367,6 +399,7 @@ describe("Jupiter Swap V2 config knobs", () => {
     );
     expect(configDefaultFor("JUPITER_SWAP_V2_MODE")).toBe("off");
     expect(configDefaultFor("JUPITER_SWAP_V2_MAX_PRIORITY_FEE_LAMPORTS")).toBe("500000");
+    expect(configDefaultFor("JUPITER_SWAP_V2_BASE_URL")).toBe(DEFAULT_JUPITER_V2_BASE_URL);
   });
 
   it("accepts shadow mode + cap override and rejects unknown mode / non-HTTPS URL", async () => {
@@ -750,6 +783,44 @@ describe("verifyJupiterV2Transaction invariants", () => {
     expect(totalResult.ok).toBe(false);
     expect(
       totalResult.violations.some((violation) => violation.code === "priority_fee_exceeded"),
+    ).toBe(true);
+  });
+
+  it("enforces V1 transactionConfig fee caps and rejects ComputeBudget instructions", () => {
+    const validConfig: TransactionConfig = {
+      computeUnitLimit: 200_000,
+      heapSize: null,
+      loadedAccountsDataSizeLimit: null,
+      priorityFee: 5_000,
+    };
+    const valid = verifyJupiterV2Transaction({
+      ...baseVerifyInput(),
+      transaction: buildV1([swapInstruction()], validConfig),
+    });
+    expect(valid).toEqual({ ok: true, violations: [] });
+
+    const overCap = verifyJupiterV2Transaction({
+      ...baseVerifyInput(),
+      transaction: buildV1([swapInstruction()], { ...validConfig, priorityFee: 600_000 }),
+    });
+    expect(overCap.ok).toBe(false);
+    expect(overCap.violations.some((violation) => violation.code === "priority_fee_exceeded")).toBe(
+      true,
+    );
+
+    const hostile = verifyJupiterV2Transaction({
+      ...baseVerifyInput(),
+      transaction: buildV1(
+        [
+          ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1_000_000_000n }),
+          swapInstruction(),
+        ],
+        { ...validConfig, priorityFee: 0 },
+      ),
+    });
+    expect(hostile.ok).toBe(false);
+    expect(
+      hostile.violations.some((violation) => violation.code === "compute_budget_invalid"),
     ).toBe(true);
   });
 
@@ -1165,6 +1236,12 @@ describe("net expected swap output + v2 vs v1 route comparison", () => {
     expect(rawWins.decision).toBe("v2");
     expect(rawWins.v2NetOutAtomic).toBe(6_666_661_667n);
 
+    const rawWithoutFee = fixtureRecord("metis-order.json");
+    delete rawWithoutFee.feeBps;
+    const feeUnknown = compareV2AgainstV1Route(rawWithoutFee, v1Quote(6_600_000_000n), options);
+    expect(feeUnknown.decision).toBe("fallback-v1");
+    expect(feeUnknown.fallbackReason).toBe("fee_unknown");
+
     const unverified = compareV2AgainstV1Route(v2, v1Quote(6_600_000_000n), {
       ...options,
       verification: { ok: false, violations: [{ code: "disallowed_program" }] },
@@ -1301,8 +1378,41 @@ describe("runJupiterV2ShadowComparison", () => {
     expect(invariantFailure.decision).toBe("fallback-v1");
     expect(invariantFailure.invariantOk).toBe(false);
     expect(invariantFailure.invariantViolations).toContain("disallowed_program");
+    expect(invariantFailure.topViolationCodes).toEqual(["disallowed_program"]);
     expect(invariantFailure.fallbackReason).toBe("disallowed_program");
     expect(invariantFailure.router).toBe("metis");
+
+    const lookupAccount = Keypair.generate().publicKey;
+    const tableKey = Keypair.generate().publicKey;
+    const altTx = buildV0(
+      [
+        ...validSwapInstructions().slice(0, 2),
+        new TransactionInstruction({
+          programId: new PublicKey(JUPITER_PROGRAM_ID),
+          keys: [{ pubkey: lookupAccount, isSigner: false, isWritable: true }],
+          data: Buffer.from([1]),
+        }),
+      ],
+      {
+        lookups: [
+          new AddressLookupTableAccount({
+            key: tableKey,
+            state: {
+              deactivationSlot: BigInt("18446744073709551615"),
+              lastExtendedSlot: 100,
+              lastExtendedSlotStartIndex: 0,
+              addresses: [lookupAccount],
+            },
+          }),
+        ],
+      },
+    );
+    payload = { ...fixture, transaction: base64Tx(altTx) };
+    const altFailure = await runJupiterV2ShadowComparison(shadowInput());
+    expect(altFailure.invariantOk).toBe(false);
+    expect(altFailure.invariantViolations).toContain("unresolved_lookup_account");
+    expect(altFailure.topViolationCodes[0]).toBe("unresolved_lookup_account");
+    expect(altFailure.fallbackReason).toBe("unresolved_lookup_account");
   });
 
   it("handles 429 without refreshing the ban loop and keeps the v1 path unaffected", async () => {

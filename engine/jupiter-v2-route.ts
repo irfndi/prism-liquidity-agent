@@ -5,6 +5,7 @@ import {
   DEFAULT_JUPITER_V2_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS,
   DEFAULT_JUPITER_V2_MAX_PRIORITY_FEE_LAMPORTS,
   parseJupiterAtomicString,
+  parseJupiterV2ExpireAtMs,
 } from "./jupiter-v2-schemas.js";
 
 /**
@@ -338,21 +339,26 @@ function parseRawAtomic(value: JsonValue | bigint | undefined): bigint | null {
   return parsed !== null && parsed > 0n ? parsed : null;
 }
 
+type FeeBpsNormalization =
+  | { readonly status: "known"; readonly value: number }
+  | { readonly status: "unknown" }
+  | { readonly status: "invalid" };
+
 // oxlint-disable-next-line complexity -- optional feeBps extraction with fail-closed platformFee fallback.
 function normalizeComparableFeeBps(
   record: Readonly<Record<string, JsonValue>>,
-): number | null | undefined {
+): FeeBpsNormalization {
   const raw = record.feeBps;
   if (raw === undefined || raw === null) {
     const platformFee = record.platformFee;
-    if (!isJsonObject(platformFee)) return undefined;
+    if (!isJsonObject(platformFee)) return { status: "unknown" };
     const nested = platformFee.feeBps;
-    if (nested === undefined || nested === null) return undefined;
-    if (!isFiniteNumber(nested) || nested < 0 || nested > 10_000) return null;
-    return nested;
+    if (nested === undefined || nested === null) return { status: "unknown" };
+    if (!isFiniteNumber(nested) || nested < 0 || nested > 10_000) return { status: "invalid" };
+    return { status: "known", value: nested };
   }
-  if (!isFiniteNumber(raw) || raw < 0 || raw > 10_000) return null;
-  return raw;
+  if (!isFiniteNumber(raw) || raw < 0 || raw > 10_000) return { status: "invalid" };
+  return { status: "known", value: raw };
 }
 
 interface PriceImpactNormalization {
@@ -416,8 +422,9 @@ function normalizeV2ComparableQuote(
   if (otherAmountThreshold > outAmount) return null;
   if (!isFiniteNumber(slippageBps) || !Number.isInteger(slippageBps)) return null;
   if (slippageBps < 0 || slippageBps > 10_000) return null;
-  const feeBps = normalizeComparableFeeBps(value);
-  if (feeBps === null) return null;
+  const fee = normalizeComparableFeeBps(value);
+  if (fee.status === "invalid") return null;
+  const feeBps = fee.status === "known" ? fee.value : null;
   const prioritizationFeeLamports = normalizePrioritizationFee(value);
   if (prioritizationFeeLamports === null) return null;
   const priceImpact = normalizeComparablePriceImpactBps(value);
@@ -443,20 +450,6 @@ function normalizeV2ComparableQuote(
     expireAt: isStringValue(expireAtRaw) ? expireAtRaw : null,
     router: isJupiterV2Router(routerRaw) ? routerRaw : null,
   };
-}
-
-/** Parse an `expireAt` timestamp (ISO timestamp or numeric epoch) to ms. */
-export function parseJupiterV2ExpireAtMs(expireAt: string): number | null {
-  const trimmed = expireAt.trim();
-  if (trimmed.length === 0) return null;
-  if (/^\d+$/.test(trimmed)) {
-    const value = Number(trimmed);
-    if (!Number.isSafeInteger(value) || value <= 0) return null;
-    // Numeric epochs below 1e12 are seconds; above are milliseconds.
-    return value < 1_000_000_000_000 ? value * 1000 : value;
-  }
-  const parsed = Date.parse(trimmed);
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function computeDeltaBps(v2: bigint, v1: bigint): number | null {
@@ -575,6 +568,9 @@ export function compareV2AgainstV1Route(
     if (!Number.isFinite(age) || age < 0 || age > maxQuoteAgeMs) {
       return empty("fallback-v1", "expired");
     }
+  }
+  if (v2Quote.feeBps === undefined || v2Quote.feeBps === null) {
+    return empty("fallback-v1", "fee_unknown");
   }
   const maxPriorityFeeLamports =
     options.maxPriorityFeeLamports ?? DEFAULT_JUPITER_V2_MAX_PRIORITY_FEE_LAMPORTS;
