@@ -654,10 +654,10 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
       expect(params.strategy.singleSidedX).toBe(false);
       expect(params.totalXAmount.toString()).toBe("0");
       expect(params.totalYAmount.toString()).toBe(FULL_Y_ATOMIC);
-      // active 5000, lower 4970 -> 29 bins tolerance before Y compatibility
-      // breaks; the SDK slippage percent is derived from that, not 50.
+      // active 5000, upper 4978 (nearest edge) -> 21 bins tolerance before Y
+      // compatibility breaks; the SDK slippage percent is derived from that, not 50.
       // SAFETY: the SDK params carry the optional slippage percent field set by the adapter.
-      expect((params as { slippage?: number }).slippage).toBeCloseTo(2.89999, 5);
+      expect((params as { slippage?: number }).slippage).toBeCloseTo(2.09999, 5);
     } finally {
       restore();
     }

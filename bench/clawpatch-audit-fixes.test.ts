@@ -14,7 +14,7 @@ import type {
   SettlementJobRecord,
 } from "../engine/types.js";
 import { defaultAppConfig, asOwner, makeAdapter, makeDb, makePosition } from "./helpers.js";
-import { commitProposalDecision } from "../engine/cycle/live-decision-risk.js";
+import { commitProposalDecision } from "../engine/cycle/program-policy.js";
 import { decisionChangesExecutableBehavior } from "../engine/cycle/proposal-dispatch.js";
 import {
   persistenceFailedJob,
