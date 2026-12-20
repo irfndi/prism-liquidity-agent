@@ -15,6 +15,7 @@ import {
   reportRestartRequired,
   reportUpdateError,
   resolveReleaseChannel,
+  runCheckPolicyCommand,
   markVersionInstallTimestamp,
   type UpdateErrorInfo,
 } from "./lib/update-flow.js";
@@ -28,9 +29,32 @@ if (!globalThis.Bun) {
   process.exit(1);
 }
 
+function reportAppliedUpdate(args: {
+  readonly asJson: boolean;
+  readonly current: string;
+  readonly latest: string;
+  readonly channel: string;
+}): void {
+  if (args.asJson) {
+    emitUpdateJson(true, {
+      currentVersion: args.current,
+      latestVersion: args.latest,
+      channel: args.channel,
+      updateAvailable: true,
+      applied: true,
+    });
+    return;
+  }
+  console.log(`✓ Updated to ${args.latest}`);
+}
+
 export const updateCommand = new Command("update")
   .description("Check for and apply updates")
   .option("--check-only", "Only check for updates, don't apply")
+  .option(
+    "--check-policy",
+    "Preview the version policy (minSupported, grace window, whether ENTER is allowed/halted) without updating",
+  )
   .option("--channel <channel>", "Release channel (stable, beta, dev, canary)", "stable")
   .option("--canary", "Update to the latest canary build (latest main-branch build that passed CI)")
   .option("--skip-smoke-test", "Skip post-install smoke test")
@@ -48,6 +72,12 @@ export const updateCommand = new Command("update")
     const options = rawOptions as UpdateOptions;
     const asJson = options.json === true;
     const current = getCurrentVersion();
+
+    if (options.checkPolicy === true) {
+      await runCheckPolicyCommand(asJson, current);
+      return;
+    }
+
     if (!asJson) console.log(`Current version: ${current}`);
 
     let workDir: string | null = null;
@@ -77,17 +107,12 @@ export const updateCommand = new Command("update")
       }
 
       logger.info(`Updated to ${result.latest} (channel ${channel})`);
-      if (asJson) {
-        emitUpdateJson(true, {
-          currentVersion: current,
-          latestVersion: result.latest,
-          channel,
-          updateAvailable: true,
-          applied: true,
-        });
-      } else {
-        console.log(`✓ Updated to ${result.latest}`);
-      }
+      reportAppliedUpdate({
+        asJson,
+        current,
+        latest: result.latest,
+        channel,
+      });
 
       reportRestartRequired();
       markVersionInstallTimestamp();

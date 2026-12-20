@@ -1568,3 +1568,19 @@ def settlement_retry_state
   | false, _, true => 0
   | false, true, false => 1
   | false, false, false => 0
+
+/-! ## Version policy (enter-only halt, issue #499)
+
+Ported from `engine/version-policy.ts`: `versionPolicyBlocksAction` (action
+codes: 1 = ENTER, 2 = EXIT, 3 = REBALANCE, 4 = HOLD, 5 = SETTLEMENT,
+6 = CLAIM, 7 = RECONCILE, 8 = CLOSE) and `versionPolicyBlocksEnter`
+(`evaluateVersionPolicy` state predicate). Only ENTER can ever be blocked;
+every fail-open state (disabled, override, invalid, stale, unverified,
+in-grace, version >= minSupported) returns false. -/
+
+def versionPolicyBlocksAction (action : Nat) (blocks_enter : Bool) : Bool :=
+  decide (action = 1) && blocks_enter
+
+def versionPolicyBlocksEnter
+    (enabled override valid fresh verified inGrace versionBelow : Bool) : Bool :=
+  enabled && !override && valid && fresh && verified && !inGrace && versionBelow

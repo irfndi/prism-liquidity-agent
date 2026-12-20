@@ -7,6 +7,11 @@ import { AUTONOMOUS_TOKEN_CONFIG_DEFAULTS, ConfigService } from "../engine/confi
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { checkForAutoUpdate } from "../engine/update-check.js";
+import {
+  versionPolicyCache,
+  versionPolicyCachedAt,
+  versionPolicyForceHalt,
+} from "../engine/version-policy.js";
 import { asFetch } from "./helpers.js";
 
 function runAsync<T, E>(effect: Effect.Effect<T, E, never>): Promise<T> {
@@ -18,6 +23,9 @@ function buildLayer(
     forceUpdateEnabled: boolean;
     forceUpdateAfterDays: number;
     updateCheckIntervalMs: number;
+    versionPolicyEnabled: boolean;
+    versionPolicyUrl: string;
+    versionPolicyRequireSignature: boolean;
   }> = {},
 ) {
   const mockConfig = Layer.succeed(ConfigService, {
@@ -57,6 +65,11 @@ function buildLayer(
     updateGithubRepo: "irfndi/prism-liquidity-agent",
     forceUpdateEnabled: overrides.forceUpdateEnabled ?? false,
     forceUpdateAfterDays: overrides.forceUpdateAfterDays ?? 14,
+    versionPolicyEnabled: overrides.versionPolicyEnabled ?? false,
+    versionPolicyUrl: overrides.versionPolicyUrl ?? "",
+    versionPolicyCacheMaxAgeMs: 259_200_000,
+    versionPolicyOverride: false,
+    versionPolicyRequireSignature: overrides.versionPolicyRequireSignature ?? true,
     githubToken: "",
     feedbackOptOut: false,
     paperModeExitLive: false,
@@ -160,20 +173,21 @@ describe("checkForAutoUpdate", () => {
     );
   });
 
-  it("forces shutdown when threshold exceeded and force enabled", async () => {
+  it("records an enter-only halt when threshold exceeded and NEVER calls process.exit", async () => {
     globalThis.fetch = asFetch(
-      vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: vi.fn().mockResolvedValue({
-          tag_name: "v999.0.0",
-          html_url: "https://github.com/irfndi/prism-liquidity-agent/releases/tag/v999.0.0",
-          body: "",
-          published_at: new Date().toISOString(),
-          prerelease: false,
-          assets: [],
-        }),
-      }),
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            tag_name: "v999.0.0",
+            html_url: "https://github.com/irfndi/prism-liquidity-agent/releases/tag/v999.0.0",
+            body: "",
+            published_at: new Date().toISOString(),
+            prerelease: false,
+            assets: [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ),
     );
 
     const layer = buildLayer({
@@ -190,7 +204,75 @@ describe("checkForAutoUpdate", () => {
 
         yield* checkForAutoUpdate(yield* ConfigService, db);
 
-        expect(exitSpy).toHaveBeenCalledWith(1);
+        expect(exitSpy).not.toHaveBeenCalled();
+        const halt = yield* versionPolicyForceHalt(db);
+        expect(halt).toMatchObject({
+          active: true,
+          source: "force-update",
+          requiredVersion: "v999.0.0",
+        });
+        expect(halt?.reason).toContain("enter-only");
+      }).pipe(Effect.provide(layer)),
+    );
+  });
+
+  it("refreshes the cached version-policy.json when VERSION_POLICY_ENABLED is true (default)", async () => {
+    const now = Date.now();
+    const policyUrl = "https://policy.example/version-policy.json";
+    const raw = JSON.stringify({
+      schemaVersion: 1,
+      channel: "stable",
+      minSupported: "999.0.0",
+      recommended: "999.0.0",
+      graceDays: 0,
+      publishedAt: new Date(now - 86_400_000).toISOString(),
+    });
+    const calledUrls: string[] = [];
+    globalThis.fetch = asFetch(
+      vi.fn(async (url: string) => {
+        calledUrls.push(url);
+        if (url === policyUrl) return new Response(raw, { status: 200 });
+        if (url === `${policyUrl}.sig`) return new Response("", { status: 404 });
+        if (url.includes("/releases/latest")) {
+          return new Response(
+            JSON.stringify({
+              tag_name: "v0.0.1",
+              html_url: "https://github.com/irfndi/prism-liquidity-agent/releases/tag/v0.0.1",
+              body: "",
+              published_at: new Date(now).toISOString(),
+              prerelease: false,
+              assets: [],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      }),
+    );
+
+    const layer = buildLayer({
+      forceUpdateEnabled: false,
+      updateCheckIntervalMs: 0,
+      versionPolicyEnabled: true,
+      versionPolicyUrl: policyUrl,
+      versionPolicyRequireSignature: false,
+    });
+
+    await runAsync(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* checkForAutoUpdate(yield* ConfigService, db);
+
+        expect(exitSpy).not.toHaveBeenCalled();
+        expect(calledUrls).toContain(policyUrl);
+        expect(yield* versionPolicyCache(db)).toBe(raw);
+        expect(yield* versionPolicyCachedAt(db)).not.toBeNull();
+        const halt = yield* versionPolicyForceHalt(db);
+        expect(halt).toMatchObject({
+          active: true,
+          source: "version-policy",
+          requiredVersion: "999.0.0",
+        });
       }).pipe(Effect.provide(layer)),
     );
   });
