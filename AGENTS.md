@@ -164,6 +164,7 @@ Systemic constraints, not config: (1) **RPC budget** — ~4-8 calls per pool per
 
 - **Meter first, then claim.** `engine/wire-meter.ts` counts HTTP/RPC request and response bytes per `host|METHOD|template` (hostname only, never full URLs or Helius keys; loopback excluded; `PRISM_WIRE_METER=0` disables; `settleWireMeterResponses` before a cycle snapshot). It wraps global `fetch` and the fetch injected into every Solana `Connection` (SDK-internal reads included); per-cycle logs carry the snapshot. Prove wire reductions with the meter instead of asserting them.
 - **Sliced RPC reads and batching.** Read only the slices/bounded pages a decision needs (`getBinsAroundActiveBin`, derived `MARKET_SCAN_UNIVERSE_PAGE_SIZE` budgets, capped crawls), and batch independent work into single calls (batched `fetchTokenPrices`, batched Jupiter token-risk ≤100 mints, `Effect.all` with explicit concurrency where independent). Avoid whole-account/whole-universe fetches on hot paths.
+- **RPC pool strategy, batch-capability learning, and the V2 wallet cache (free-tier resilience, #614).** `RPC_POOL_STRATEGY=sticky` (default) keeps healthy traffic on the primary leg(s) and uses configured fallbacks only while every primary is cooling/open; `spread` (opt-in) load-balances across every healthy primary+fallback leg via the `engine/adapter/live/context.ts` pool — for multi-provider keyless free pools, never a substitute for per-leg pacing. An endpoint that rejects a JSON-RPC batch array is *learned* batch-incapable (`supportsBatch = false`, no breaker strike, no 30 s rate-limit park) and skipped only for batch calls, rotating to a batch-capable leg (the caller falls back to individual reads if none exists) — so one batch-hostile free endpoint cannot cascade circuit-open across the pool; single calls on that leg are unaffected. On Helius endpoints, wallet position discovery uses raw `getProgramAccountsV2` (cursor pagination, `engine/adapter/live/program-accounts.ts`) with fallback to legacy `getProgramAccounts` on unsupported-method/params errors, and the wallet position head+tail snapshot is cached and shared by reconcile, external-close reconcile, and the ATA-reclaim exclusion read for half the scan interval (capped at 4 minutes, generation-guarded and invalidated on every mutating tx) — never serve it across a mutation.
 - **Compression and streaming.** Responses may be compressed — the meter counts decompressed body bytes without buffering the caller's stream; do not buffer or re-read large responses just to measure them. Prefer endpoints/bodies that stay small over paginating after the fact.
 
 ### Wallet balance (walletBalanceUsd)
@@ -407,14 +408,21 @@ isolated, read-only data path and are never added to `marketScanPools`,
   `LEAN_BIN` pointing at the built kernels), pure Everystate TLA+ (`verify:tla`:
   **ZERO Java** — no JDK needed, no mutable jar download; everystate is a
   lockfile-pinned devDependency with a native launcher) on every config
-  registered in `scripts/tla-verify.sh` (120 configs under `native/tla/` at
-  this writing; the script preflight-checks — before running anything — that
-  every `.cfg` on disk is registered exactly once and every `.tla` has at
-  least one must-pass and one must-fail control, then executes each config
-  under a per-config timeout, `TLA_PER_CONFIG_TIMEOUT_S` default 120). Every
-  `*Buggy` control **must fail** (everystate halts at the first violated
-  invariant, which must be the control's target). The buggy configs are the negative controls — if one ever passes, the model stopped
-  detecting the regression it exists for. A change that cannot pass all gates is not done.
+  registered in `scripts/tla-verify.sh` (the registry is the durable census,
+  not a name list or count here: read the header and registrations there).
+  The script preflight-checks — before running anything — that every `.cfg`
+  on disk is registered exactly once and every `.tla` has at least one
+  must-pass and one must-fail control, then executes each config under a
+  per-config timeout (`TLA_PER_CONFIG_TIMEOUT_S`, default 120) and ends with
+  an executed-registry completeness check against every `.cfg` on disk, so an
+  unregistered config fails the gate instead of silently dropping a model or
+  negative control. Every `run_must_pass` fixed config **must hold** and
+  every `run_must_fail` `*Buggy` control **must fail** (exit 12) by first
+  violating exactly its named invariant — everystate halts at the first
+  violated invariant, and the script checks the log names only that target.
+  The buggy configs are the negative controls — if one ever passes, the model
+  stopped detecting the regression it exists for. A change that cannot pass
+  all gates is not done.
 - **Test quality discipline.** No low-value, snapshot-only, copy-paste, or
   spy-only tests. Prefer E2E tests with a verifiable, repeatable artifact,
   `fast-check` property tests, `@anomaly/tear` deterministic simulations
@@ -437,10 +445,19 @@ isolated, read-only data path and are never added to `marketScanPools`,
   no JDK and downloads no mutable jar.
 - Formal assets: `native/lean/PrismFormal/Kernels.lean` + `native/lean/PrismFormal/Laws.lean`
   (strategy + PnL + selection + hold + TA-exhaustion policy + entry-momentum + both-legs-or-NULL
-  booking + min-ticket + falling-knife + cycle-budget laws, proved in
-  Lean 4 with no Mathlib dependency — `decide` for closed/Bool-quantified laws, definitional
-  reduction for Nat laws; a wrong constant makes `lake build` exit 1) and `native/tla/`: `Ledger.tla` (accounting + rolling halt + v35 settlement-proceeds composition: the close-SOL leg added once to confirmed job outputs less overhead/close costs, NULL unless every positive-intent job confirmed with positive output; the settlement buggy config double-counts the close-SOL leg), `Policy.tla`
-  (EXIT/HOLD/ROTATE decision table, 10,648 observations), `TaExhaustion.tla` (the TA gate's temporal
+  booking + min-ticket + falling-knife + cycle-budget laws, proved in Lean 4 with no Mathlib
+  dependency and zero `sorry`: ~510 closed `decide` pins plus quantified laws proved by
+  definitional reduction after `intro`; a wrong constant makes `lake build` exit 1. The
+  strength is uneven by design — not every law models TS behaviour: some kernels pin policy
+  boundaries with no TS counterpart, and TS equivalence is claimed only where
+  `bench/lean-parity.test.ts` carries a parity vector (123 parity tests at the last census).
+  Lean's binary `Nat` has no unary-size limits; the cent/hour quantization caveats documented in
+  `Kernels.lean` stay (they are parity bands vs the TS float code, not prover limits)) and
+  `native/tla/`: `Ledger.tla` (accounting + rolling halt + v35 settlement-proceeds composition:
+  the close-SOL leg added once to confirmed job outputs less overhead/close costs, NULL unless
+  every positive-intent job confirmed with positive output; the settlement buggy config
+  double-counts the close-SOL leg), `Policy.tla` (EXIT/HOLD/ROTATE decision table: safety
+  precedence, no positive-carry exit, rotation gating), `TaExhaustion.tla` (the TA gate's temporal
   contract: profit-only — a losing or unknown projected P&L can never be closed by the TA path,
   measured fee/IL is not an exception — plus the hold floor, honest-gate liveness, and a must-fail
   pre-#237 control), and `Resilience.tla` (the RPC retry budget + circuit breaker + parked-leg
@@ -448,45 +465,55 @@ isolated, read-only data path and are never added to `marketScanPools`,
   only, `isCircuitBreakerFailure` strikes rate-limit/timeout/endpoint only — capability,
   auth/quota and caller-side errors never strike — a terminal rate-limit/auth failure parks the
   leg, a parked leg is rotated past or, when every leg is parked, rejected without a call, and a
-  refused call never opens the breaker; negative controls pin each exclusion), and
-  `TxHistory.tla` (the tx-history backfill sweep: the
-  watermark advances only on a complete sweep — never past a failed fetch/decode — replay is
-  idempotent via the known-row skip, and a complete sweep eventually reaches the head; the buggy
-  config advances on partial failure), `Reshape.tla` (anchor-relative redistribution trigger: null
-  anchor / interval / in-range guards, trigger 0 disables, edge flip re-anchors; the buggy config
-  drops anchor-relative drift), and `StaleRead.tla` (stale position-read tracker: thresholds,
-  boot grace anchors at first failure, mark-dependent exits suppressed while stale, adds blocked,
-  forced exit at the effective threshold; three negative controls), and `Venue.tla` (multi-venue
-  embedded-fee no-double-count + locked/partial exit never booked closed; fixed embedded and
-  claimable-fee configs pass, the double-count and partial-close buggy configs fail). Each has a fixed config that
-  must pass and a buggy config that must fail — the buggy configs are the regression each model
-  exists for. The ledger also
-  includes `LedgerOverheadBuggy.cfg`, which must violate `LedgerMatchesTruePnl`, and
-  `LedgerSettlementBuggy.cfg`, which must violate `SettledMatchesComponents`. Lean's binary
-  `Nat` has no unary-size limits; the cent/hour quantization caveats documented in
-  `Kernels.lean` stay (they are parity bands vs the TS float code, not prover limits).
+  refused call never opens the breaker; negative controls pin each exclusion), `TxHistory.tla`
+  (the tx-history backfill sweep: the watermark advances only on a complete sweep — never past a
+  failed fetch/decode — replay is idempotent via the known-row skip, and a complete sweep
+  eventually reaches the head), `Reshape.tla` (anchor-relative redistribution trigger: null
+  anchor / interval / in-range guards, trigger 0 disables, edge flip re-anchors), `StaleRead.tla`
+  (stale position-read tracker: thresholds, boot grace anchors at first failure, mark-dependent
+  exits suppressed while stale, adds blocked, forced exit at the effective threshold),
+  `Venue.tla` (multi-venue embedded-fee no-double-count + locked/partial exit never booked
+  closed). `Settlement.tla` (v39/v35 direct-leg proceeds added once, sibling-wait finalization,
+  actualization residual identity, dyadic chunk conservation), `SettlementLedger.tla` (a failed
+  ledger read creates no orphan settlement job), `PositionsRisk.tla` (per-pool/global position
+  caps, aggregate per-pool exposure, EXIT always allowed, ENTER-only gates never block
+  REBALANCE, cooldown blocks ENTER only, no same-cycle re-entry), `Proposals.tla` (queue
+  transitions/expiry/replace/queue-full, structural gates, mode application: autonomous never
+  applies, EXIT never downgraded, non-ENTER never promoted), `ProposalConsumption.tla`
+  (3-valued consumed marker, fail-closed unknown read, pendingVerification hold, at-most-once
+  execution), `TxLanding.tla` (processed landing is provisional, durable errors are terminal,
+  expiry only when proven non-execution, refusal isolation), `DailyDrawdownLatch.tla`
+  (recovery-only resolution, unknown SOL state holds, resolve/arm exclusivity), `Cooldown.tla`
+  (OOR escalation preserved across low-yield exits, fee-density band monotone, breaker/kill-switch
+  horizon merge is max, cooldown blocks ENTER only and never EXIT, unreadable ledger blocks
+  ENTER), `SystemOneBudget.tla` (atomic check+reserve and local-refusal rollback),
+  `VersionPolicy.tla` (enter-only halt, non-ENTER never blocked, fail-open), `JupiterSwapV2.tla`
+  (off/shadow never submit live V2; unknown fee, expired or unverified quotes fall back to v1;
+  the v1 ComputeBudget instruction always fails the fee cap; RFQ bytes immutable),
+  `CopySignalV2AndPack.tla` (strict strategy allowlist, paper-trading forced at install, Ed25519
+  envelope verification, feedId binding and future-skew retention; local EXIT sovereign, weight
+  only scales the follower cap down, invalid/expired/replayed signals fail open), `NetBleed.tla`
+  (a negative-carry runner exit needs in-range, a genuine observation and a known
+  strictly-negative signed net; grace-only, clamped-zero and unknown inputs never vote),
+  `RunnerDipLifecycle.tla` (dip fill evidence gates the net-bleed, chase-up and relist paths),
+  `RwaMarketHours.tla` (closed RWA sessions block ENTER and exit open positions
+  mark-independently; open sessions never block), and `DlmmProPaper.tla` (paper-only fail-closed
+  access, a failed close blocks entry, reset generations guard stale refreshes). Every registered
+  fixed config must pass and every registered buggy config must fail by first violating its
+  named invariant — the registrations in `scripts/tla-verify.sh` are the census (see the gate
+  bullet above), and the buggy configs are the regression each model exists for.
   `RaydiumPaper.tla` (paper-only Raydium CLMM lane: paper-only gate, one-open-per-pool,
   slot cap, no same-cycle re-entry, signed-realized virtual cash book, realized close-cost
-  identity, exit precedence; fixed configs `RaydiumPaperFixed`/`RaydiumPaperGateOff`/
-  `RaydiumPaperDisabled` pass and `RaydiumPaperBuggy`/`RaydiumPaperOmitCostsBuggy`/
-  `RaydiumPaperGateBuggy` fail exactly `AvailableCashMatchesSignedBook`/`RealizedMatchesIdentity`/
-  `PaperOnlyGate`), and Lean `raydium_*` kernels (`raydium_paper_runs`, `raydium_candidate_admitted`,
-  `raydium_exit_reason`/`raydium_exit_c`, `raydium_close_costs_c`, `raydium_realized_gain_c`/
-  `raydium_realized_loss_c` + 52 laws) with TS parity vectors in `bench/lean-parity.test.ts`.
-  `OrcaPaper.tla` mirrors it for the paper-only Orca Whirlpool lane (same
-  invariants; fixed configs `OrcaPaperFixed`/`OrcaPaperGateOff`/`OrcaPaperDisabled`
-  pass, `OrcaPaperBuggy`/`OrcaPaperOmitCostsBuggy`/`OrcaPaperGateBuggy` fail exactly
-  `AvailableCashMatchesSignedBook`/`RealizedMatchesIdentity`/`PaperOnlyGate`), with Lean
-  `orca_*` kernels (`orca_paper_runs`, `orca_candidate_admitted` incl. decimals/liquidity/
-  safety projections, `orca_exit_reason`/`orca_exit_c`, `orca_close_costs_c`,
-  `orca_realized_gain_c`/`orca_realized_loss_c` + 54 laws) and TS parity blocks.
+  identity, exit precedence), and Lean `raydium_*` kernels (`raydium_paper_runs`,
+  `raydium_candidate_admitted`, `raydium_exit_reason`/`raydium_exit_c`, `raydium_close_costs_c`,
+  `raydium_realized_gain_c`/`raydium_realized_loss_c`) with TS parity vectors in
+  `bench/lean-parity.test.ts`. `OrcaPaper.tla` mirrors it for the paper-only Orca Whirlpool lane
+  (same invariants), with Lean `orca_*` kernels (`orca_paper_runs`, `orca_candidate_admitted`
+  incl. decimals/liquidity/safety projections, `orca_exit_reason`/`orca_exit_c`,
+  `orca_close_costs_c`, `orca_realized_gain_c`/`orca_realized_loss_c`) and TS parity blocks.
 
   `RaydiumLive.tla` (live Raydium CLMM seam: all-preconditions gate,
-  decrease-then-close sequencing, both-legs-or-NULL booking; fixed configs
-  `RaydiumLiveFixed`/`RaydiumLiveUnpricedFixed` pass and
-  `RaydiumLiveGateBuggy`/`RaydiumLiveCloseBuggy`/`RaydiumLiveUnpricedBuggy`
-  fail exactly `NoActionWithoutGate`/`CloseOnlyAfterDecrease`/
-  `RealizedOnlyWhenPriced`), and Lean `raydium_live_runs`/
+  decrease-then-close sequencing, both-legs-or-NULL booking), and Lean `raydium_live_runs`/
   `raydium_close_after_decrease` kernels + laws with parity vectors.
 - Add a law/spec **before or with** a policy change, not after: the negative-control config is what
   proves the model still detects the failure it was written for.
@@ -550,7 +577,10 @@ exemption on, expected-profit priced over a 1h hold),
 (DRAFT — requires `prism config profile --force`), `profiles/paper-sol-bid.toml`
 (PAPER-ONLY SOL deep-bid research lane; config load dies outside
 `PAPER_TRADING=true`, isolated profile dir — engine `sol-bid-research.ts`),
-`profiles/paper-support-range.toml` (PAPER-ONLY support-anchored asymmetric
+`profiles/paper-sol-bid-shallow.toml` (PAPER-ONLY shallow counterpart to
+`profiles/paper-sol-bid.toml`: identical keys except bid depth 0.30 vs 0.71, for
+the single-variable wide one-sided Spot A/B on $300 paper capital, isolated
+profile dir), `profiles/paper-support-range.toml` (PAPER-ONLY support-anchored asymmetric
 normal-lane range A/B on $300 paper capital; `SUPPORT_RANGE_ENABLED` dies
 outside `PAPER_TRADING=true`; support-invalidation/timebox exits; see
 `docs/support-range-lane.md` + `engine/support-range.ts`), and

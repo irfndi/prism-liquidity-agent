@@ -1,12 +1,24 @@
 # Lean formal kernels (native/lean)
 
 Pure strategy/risk/gate math ported from the TS source of truth
-(`engine/strategy-service.ts`, `engine/program.ts` gates,
+(`engine/strategy-service.ts`, `engine/cycle/live-evaluate-pool.ts` and its
+`engine/cycle/` helpers — `engine/cycle/evaluate-pool.ts`,
+`engine/cycle/live-exit-evaluation.ts`, `engine/cycle/live-entry-gates.ts`,
+`engine/cycle/live-decision-risk.ts`, `engine/cycle/launch-helpers.ts` —
 `engine/ta-exhaustion.ts`, `engine/ta-signals.ts`, `engine/pnl.ts`,
-`engine/hold-policy.ts`, `engine/cycle/launch-helpers.ts`). This directory
-replaces the retired Bend assets (`native/bend/*.bend`, deleted in the Lean
-migration): same fixed-point Nat encoding (hundredths, saturating sub,
-floored division), same law statements, now proved in Lean 4.
+`engine/hold-policy.ts`; `engine/program.ts` is now only wiring/bootstrap).
+This directory replaces the retired Bend assets (`native/bend/*.bend`, deleted
+in the Lean migration): same fixed-point Nat encoding (hundredths, saturating
+sub, floored division), same law statements, now proved in Lean 4.
+
+Strength, honestly: the build is zero-`sorry` with ~510 closed `decide` pins
+plus quantified laws proved by definitional reduction, and TS equivalence is
+claimed only where `bench/lean-parity.test.ts` carries a parity vector (123
+parity tests at the last census). Not every law models TS behaviour — some
+kernels pin policy boundaries (caps, holds, booking identities) that have no
+direct TS counterpart — so a proved law is a proof about its kernel, and only
+a parity vector ties that kernel to the float TS code within its documented
+quantization band.
 
 ## Layout
 

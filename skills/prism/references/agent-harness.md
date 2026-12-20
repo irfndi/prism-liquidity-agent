@@ -26,8 +26,10 @@ Stdout is always one JSON envelope; exit 0 = ok, 1 = failure with `code`
 Proposal JSON fields: `action` (`ENTER`/`EXIT`/`REBALANCE`/`HOLD`),
 `poolAddress`, `confidence` (0–1), `positionSizeUsd` (required for `ENTER`),
 `rebalanceParams` (`{lowerBinId, upperBinId}`, required for `REBALANCE`),
-`reasoning` (optional). Only propose managed pools (watchlist, market-scan
-top-K, eligible candidates, launch radar, held).
+`reasoning` (optional), `sourceAgent` (optional harness attribution, 1–64 chars
+of `[A-Za-z0-9._:@/-]`; the CLI `--source-agent` flag overrides it). Only
+propose managed pools (watchlist, market-scan top-K, eligible candidates,
+launch radar, held).
 
 ## Modes
 
@@ -41,9 +43,11 @@ top-K, eligible candidates, launch radar, held).
 
 Read-only: `prism_status`, `prism_positions`, `prism_decisions` (filters:
 `poolAddress`, `action`, `limit`), `prism_policy`, `prism_pending_proposals`,
-`prism_diagnostics`, `prism_health`, `prism_settlements`, `prism_managed_pools`.
-Read-only: `prism_feedback` (sanitized GitHub report draft; returns markdown +
-pre-filled issue URL, never submits externally).
+`prism_diagnostics`, `prism_health`, `prism_settlements`, `prism_managed_pools`,
+`prism_report` (profitability analytics: markout cohorts, capital-time, ASCII
+charts, optional Data API GROSS history — never net realized PnL),
+`prism_feedback` (sanitized GitHub report draft; returns markdown + pre-filled
+issue URL, never submits externally).
 Write: `prism_propose` (idempotent via `proposalId`, optional `sourceAgent`
 attribution, structured `approved_exists` conflict metadata).
 **No approve tool** — approval is `prism approve` CLI only, so a loop
