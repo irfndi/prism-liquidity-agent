@@ -1,42 +1,54 @@
 # Box prismd deploy (217.216.35.77) — artifacts only, no box mutation from here
 
-Status: the Rust shadow unit is deployed additively. The TS binary-drop path
-remains blocked by `bun#42664`. SSH from this workstation to `217.216.35.77` as
-`root` was verified on 2026-09-23. Nothing here restarts units, touches live DBs,
-or mutates the box unless a step explicitly says "ON the box".
+Status: the Rust shadow unit (`prismd`, §7) is deployed additively. The
+Bun-compiled TS engine binary drop (`prism-engine`; earlier revisions of this
+doc called the TS engine binary `prismd`) remains blocked by
+`oven-sh/bun#42664` in released Bun 1.5.0. A fix exists in the unmerged PR
+`oven-sh/bun#51228`; do not pin CI or releases to a PR artifact. SSH from this
+workstation to `217.216.35.77` as `root` was verified on 2026-09-23. Nothing
+here restarts units, touches live DBs, or mutates the box unless a step
+explicitly says "ON the box".
 
-**BLOCKER (2026-09-18, confirmed): `scripts/build-bundle.ts` /
-`scripts/compile-binary.ts` binaries currently CRASH ON STARTUP.**
+**BLOCKER (still open on released Bun 1.5.0, 2026-12-20):
+`scripts/compile-binary.ts` binaries fail their startup smoke test.**
 `bun build --compile` on this repo's CLI/engine bundle hits an open upstream
 Bun bug (circular module-initializer ordering, `oven-sh/bun#42664`) via
 `@coral-xyz/anchor`'s bundled ESM output: the compiled binary throws
 `ReferenceError: exports_esm is not defined` before doing anything, on both
 linux-x64 (verified by running the artifact on this box, in `/tmp`, not
 `/opt/prism`) and darwin-arm64 (reproduced locally). The equivalent
-`dist/cli/index.mjs` bundle run un-compiled (`bun dist/cli/index.mjs`) does
+`dist/cli/index.mjs` / `dist/index.mjs` bundle run un-compiled (`bun ...`) does
 **not** crash — this is specific to the `--compile` step, not the tsdown
-bundle. `scripts/compile-binary.ts` now smoke-tests every build it produces
-(fails loud instead of shipping a broken artifact) when run on a matching
-host, but as of this wave there is no known fix — only detection. **Do not
-run the binary-drop sequence below (§3) until this is resolved**; the
-existing box units keep running the plain Bun `dist/index.mjs` path
+bundle. `scripts/compile-binary.ts` builds to a temporary path, smoke-tests
+every build on a matching linux-x64 host (cross-host builds skip the smoke
+with a warning), and publishes `dist/bin/prism` / `dist/bin/prism-engine`
+only after the smoke passes on a matching host (fails loud instead of leaving
+a broken artifact; verify a cross-build on the target before use).
+The upstream fix lives in the unmerged PR `oven-sh/bun#51228`; as of this date
+no released Bun contains it, and CI/release must not pin a PR artifact. **Do
+not run the binary-drop sequence below (§3) until a Bun release ships the
+fix**; the existing box units keep running the plain Bun `dist/index.mjs` path
 (`prism-agent`, `prism-paper-bin20`, `prism-paper-growth` — all healthy,
 un-compiled Bun, unaffected by this bug) and that is correctly what they
 should keep doing for now.
 
 Process model (from `docs/plan/2026-09-18-rust-bend-hybrid.md`): **one binary,
-many profiles**. Same `prismd` artifact serves both paper profiles; only the
-env dir + systemd unit differ. Never merge the two profiles into one process
-(A/B control for Jev/evolution is valuable).
+many profiles**. Same `prism-engine` binary serves both paper profiles; only
+the env dir + systemd unit differ. Never merge the two profiles into one
+process (A/B control for Jev/evolution is valuable).
+
+Naming note: `prismd` is ONLY the Rust shadow host (§7, release asset
+`prismd-<version>-linux-x64`). The Bun-compiled TS engine candidate is
+`prism-engine` (`dist/bin/prism-engine`); the two are not interchangeable.
 
 ## 1. Shared-binary layout
 
 ```text
 /opt/prism/
-  prismd                      # current binary (single artifact, both profiles)
+  prism-engine                # current TS engine binary (single artifact, both profiles)
 /opt/prism/releases/
-  prismd-<version>            # versioned drops, e.g. prismd-0.2.39
-  prismd-previous             # symlink or copy of last-good binary (rollback)
+  prism-engine-<version>      # versioned drops, e.g. prism-engine-0.2.39
+  prism-engine-previous       # symlink or copy of last-good binary (rollback)
 ~/.config/prism-paper-bin20/
   .env                        # profile env (runner lane; see profiles/paper-runner.env)
 ~/.config/prism-paper-growth/
@@ -71,13 +83,13 @@ from the env file, not the binary.
 ```ini
 # ~/.config/systemd/user/prism-paper-bin20.service
 [Unit]
-Description=prismd paper-bin20 (runner lane)
+Description=prism-engine paper-bin20 (runner lane)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/opt/prism/prismd
+ExecStart=/opt/prism/prism-engine
 EnvironmentFile=%h/.config/prism-paper-bin20/.env
 Restart=always
 RestartSec=10
@@ -90,13 +102,13 @@ WantedBy=default.target
 ```ini
 # ~/.config/systemd/user/prism-paper-growth.service
 [Unit]
-Description=prismd paper-growth (baseline)
+Description=prism-engine paper-growth (baseline)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/opt/prism/prismd
+ExecStart=/opt/prism/prism-engine
 EnvironmentFile=%h/.config/prism-paper-growth/.env
 Restart=always
 RestartSec=10
@@ -119,37 +131,37 @@ Adjust `systemctl --user` to system units (`/etc/systemd/system/`,
 `sudo systemctl ...`) only if the box already runs them as system units —
 match what exists, do not migrate unit scope as part of a binary drop.
 
-## 3. Binary-drop sequence (one profile at a time, keep A/B)
+## 3. Binary-drop sequence (one profile at a time, keep A/B) — BLOCKED
 
-Preferred source: the `prismd-<version>-linux-x64` GitHub Release asset (built by
-`release.yml` `build-bundles` on linux-x64 alongside the TS tarballs, SHA-256
-checksummed, `gh release upload`). This matches the `prism update` client,
-which reads GitHub Releases. Pre-release fallback: the `prismd-linux-x64` CI
-artifact from the latest green `prismd-binary` run (Actions → CI), or build
-from source ON the box (`cargo build --release --manifest-path
-native/rust/Cargo.toml`). All three are the same fail-open shadow binary with
-no Bun involved, so the `bun#42664` blocker below does NOT apply to this path.
+Source: blocked on `oven-sh/bun#42664`. `release.yml` publishes only the
+un-compiled platform tarballs (run with Bun, the supported distribution) and
+the separate Rust `prismd` shadow host. The `prismd-<version>-linux-x64`
+GitHub Release asset / `prismd-linux-x64` CI artifact / on-box `cargo build`
+are all the read-only Rust shadow (§7), NOT the TS engine — they cannot serve
+these profile units or trade. Once a released Bun contains the
+`oven-sh/bun#51228` fix, build the candidate locally with
+`bun run compile:engine` (which smoke-tests on a matching linux-x64 host
+before publishing `dist/bin/prism-engine`; otherwise verify on the target)
+and use that artifact in the sequence below.
 
-Copy to the box (run where your key works; SSH from this workstation works
-as of 2026-09-23 — `scp`/`ssh root@217.216.35.77` both verified):
+When unblocked, copy to the box (run where your key works; SSH from this
+workstation works as of 2026-09-23 — `scp`/`ssh root@217.216.35.77` both verified):
 
 ```sh
-scp prismd-<version>-linux-x64 prismd-<version>-linux-x64.sha256 <user>@217.216.35.77:/tmp/
+scp dist/bin/prism-engine <user>@217.216.35.77:/tmp/prism-engine-<version>
 ```
 
 ```sh
 cd /tmp
-# Release asset path:
-sha256sum -c prismd-<version>-linux-x64.sha256
 mkdir -p /opt/prism/releases
-cp /opt/prism/prismd /opt/prism/releases/prismd-previous
-cp prismd-<version>-linux-x64 /opt/prism/releases/prismd-<version>
-cp /opt/prism/releases/prismd-<version> /opt/prism/prismd
-chmod +x /opt/prism/prismd
-/opt/prism/prismd --help
-# legacy TS tarball path (blocked by bun#42664 — do NOT use until resolved):
-# sha256sum -c prism-v<version>-linux-x64.tar.gz.sha256
-# tar -xzf prism-v<version>-linux-x64.tar.gz -C /opt/prism/releases/
+cp /opt/prism/prism-engine /opt/prism/releases/prism-engine-previous
+cp prism-engine-<version> /opt/prism/releases/prism-engine-<version>
+cp /opt/prism/releases/prism-engine-<version> /opt/prism/prism-engine
+chmod +x /opt/prism/prism-engine
+# The raw engine binary has no side-effect-free --help/--version flag; use the
+# isolated-env startup smoke pattern in scripts/compile-binary.ts before
+# switching units. The standard release tarball (prism-v<version>-linux-x64.tar.gz,
+# run with Bun) is unaffected by bun#42664 and remains the supported path.
 ```
 
 Restart **bin20 only**, confirm healthy, then growth:
@@ -173,7 +185,7 @@ compare like-for-like (same two profiles, settled scan loop, not mid-cycle):
 
 ```sh
 systemd-cgtop --cpu=memory -n 1 -b | grep -i prism
-ps -o pid,rss,pcpu,etime,args -C prismd
+ps -o pid,rss,pcpu,etime,args -C prism-engine
 ps -o pid,rss,pcpu,etime,args -C bun | grep -i prism
 ```
 
@@ -192,8 +204,8 @@ profile, RSS/CPU at or below pre-drop values.
 Same one-at-a-time rule in reverse:
 
 ```sh
-cp /opt/prism/releases/prismd-previous /opt/prism/prismd
-chmod +x /opt/prism/prismd
+cp /opt/prism/releases/prism-engine-previous /opt/prism/prism-engine
+chmod +x /opt/prism/prism-engine
 systemctl --user restart prism-paper-bin20.service
 sleep 90
 systemctl --user is-active prism-paper-bin20.service

@@ -272,9 +272,13 @@ jobs:
           PLATFORM_KEY="${{ matrix.platform-key }}"
           bun add --no-save "sqlite-vec-${PLATFORM_KEY%%-*}-${PLATFORM_KEY##*-}@0.1.9"
 
+      # Un-compiled Bun-run tarball only: compiled Bun binaries are not shipped
+      # while released Bun hits oven-sh/bun#42664 (fix in unmerged #51228).
       - name: Build bundle
         run: bun run scripts/build-bundle.ts
 
+      # Rust shadow host (read-only decision mirror), distinct from the
+      # Bun-compiled TypeScript engine candidate `prism-engine`.
       - name: Build prismd release binary (linux-x64 deploy target)
         if: matrix.platform-key == 'linux-x64'
         run: |

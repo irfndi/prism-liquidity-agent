@@ -26,7 +26,7 @@
     "start:engine": "bun --no-env-file cli/index.ts dev",
     "compile": "bun scripts/compile-binary.ts",
     "compile:prism": "bun scripts/compile-binary.ts prism",
-    "compile:prismd": "bun scripts/compile-binary.ts prismd",
+    "compile:engine": "bun scripts/compile-binary.ts engine",
     "build": "bun --bun tsdown",
     "setup": "bun cli/index.ts setup",
     "setup:env": "bun run scripts/postinstall.js",

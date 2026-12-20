@@ -85,7 +85,7 @@ What the installer does:
 
 1. Installs Bun if it's not already on `PATH`
 2. Detects your OS and architecture (`linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`)
-3. Downloads the matching compiled bundle (`dist/` engine + CLI, `lib/` native sqlite-vec extension) from GitHub Releases
+3. Downloads the matching prebuilt release bundle (`dist/` engine + CLI, `lib/` native sqlite-vec extension, `skills/`) from GitHub Releases — a tsdown-built JS bundle run by Bun, not a compiled native executable
 4. Verifies the bundle's SHA-256 checksum
 5. Extracts it to `~/.prism` (override with `PRISM_INSTALL_DIR`)
 6. Writes a `prism` wrapper at `~/.local/bin/prism` that sets `PRISM_INSTALL_DIR` and `PRISM_VEC0_PATH`, then runs the bundle with Bun
@@ -148,7 +148,7 @@ bun run dev     # during development only; use `prism dev` for production
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
 ```
 
-This downloads a compiled bundle for your platform, verifies its checksum, and writes the `prism` wrapper to `~/.local/bin/prism`.
+This downloads a prebuilt release bundle for your platform, verifies its checksum, and writes the `prism` wrapper to `~/.local/bin/prism`.
 
 **Manual source install (contributors only):**
 

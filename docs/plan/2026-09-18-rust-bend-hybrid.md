@@ -329,8 +329,8 @@ Immediate deletes/archive (after confirming unused): `.temporary-code/`, stale h
 
 Ship while rewrite starts:
 
-- Add `scripts/compile-binary.ts` wrapping `bun build --compile` for engine+CLI → `prism` / `prismd` native executables for linux-x64 (deploy target).
-- Extend `scripts/build-bundle.ts` release path to prefer the compiled binary over `dist/*.mjs` + Bun runtime on the box.
+- Add `scripts/compile-binary.ts` wrapping `bun build --compile` for engine+CLI → `prism` / `prism-engine` native executables for linux-x64 (deploy target; the TS engine profile was originally named `prismd`, later reserved for the Rust shadow host).
+- Extend `scripts/build-bundle.ts` release path to prefer the compiled binary over `dist/*.mjs` + Bun runtime on the box (deferred: blocked on `oven-sh/bun#42664`; releases ship only the Bun-run tsdown bundle for now).
 - Deploy one compiled binary to verify + growth (same binary, different unit/env). Measure: RSS, CPU%, cold-cycle time vs today’s ~310 MB / ~32%.
 - Do **not** merge verify+growth into one process (A/B control for Jev + evolution is valuable).
 
