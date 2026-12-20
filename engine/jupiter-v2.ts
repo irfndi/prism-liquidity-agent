@@ -186,6 +186,7 @@ function measureComparison(args: {
     nowMs,
     expireAt: order.expireAt,
     router: order.router,
+    originalOrderTransactionBase64: order.transaction,
     quoteRentFeeLamports: order.rentFeeLamports,
     maxRentLamports: input.maxRentLamports,
   });

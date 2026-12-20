@@ -3014,3 +3014,82 @@ theorem version_policy_verified_past_grace_supported_no_halt :
     versionPolicyBlocksAction 1
       (versionPolicyBlocksEnter true false true true true false false) = false := by
   decide
+
+/-! ## Jupiter Swap V2 route selection + fail-closed verifier gates -/
+
+theorem jupiter_v2_route_off_never_v2 :
+    ∀ (available verified improves : Bool),
+      jupiter_v2_route_action 0 available verified improves = 0 := by
+  intro a v i
+  rfl
+
+theorem jupiter_v2_route_unknown_mode_fail_closed_four :
+    ∀ (available verified improves : Bool),
+      jupiter_v2_route_action 4 available verified improves = 0 := by
+  intro a v i
+  rfl
+
+theorem jupiter_v2_route_unknown_mode_fail_closed_99 :
+    ∀ (available verified improves : Bool),
+      jupiter_v2_route_action 99 available verified improves = 0 := by
+  intro a v i
+  rfl
+
+/-- Shadow mode is observational only: it never selects the executable V2
+route, whatever the quote/verification/improvement inputs are. -/
+theorem jupiter_v2_route_shadow_never_live :
+    ∀ (available verified improves : Bool),
+      jupiter_v2_route_action 1 available verified improves ≠ 3 := by
+  intro a v i
+  cases a <;> cases v <;> cases i <;> decide
+
+theorem jupiter_v2_route_shadow_verified_improves_is_shadow :
+    jupiter_v2_route_action 1 true true true = 2 := by decide
+
+theorem jupiter_v2_route_shadow_unverified_falls_back :
+    ∀ (improves : Bool), jupiter_v2_route_action 1 true false improves = 1 := by
+  intro i; cases i <;> decide
+
+theorem jupiter_v2_route_shadow_non_improving_falls_back :
+    jupiter_v2_route_action 1 true true false = 1 := by decide
+
+/-- Canary/live only execute V2 after verification and a net improvement. -/
+theorem jupiter_v2_route_canary_verified_improves_is_live :
+    jupiter_v2_route_action 2 true true true = 3 := by decide
+
+theorem jupiter_v2_route_live_verified_improves_is_live :
+    jupiter_v2_route_action 3 true true true = 3 := by decide
+
+theorem jupiter_v2_route_canary_unverified_falls_back :
+    ∀ (improves : Bool), jupiter_v2_route_action 2 true false improves = 1 := by
+  intro i; cases i <;> decide
+
+theorem jupiter_v2_route_live_non_improving_falls_back :
+    jupiter_v2_route_action 3 true true false = 1 := by decide
+
+theorem jupiter_v2_route_live_quote_unavailable_is_v1 :
+    ∀ (verified improves : Bool),
+      jupiter_v2_route_action 3 false verified improves = 0 := by
+  intro v i
+  rfl
+
+theorem jupiter_v2_sim_required_incomplete_rejects :
+    jupiter_v2_sim_gate true false = false := by decide
+
+theorem jupiter_v2_sim_complete_passes :
+    ∀ (required : Bool), jupiter_v2_sim_gate required true = true := by
+  intro r; cases r <;> decide
+
+theorem jupiter_v2_sim_not_required_passes :
+    ∀ (complete : Bool), jupiter_v2_sim_gate false complete = true := by
+  intro c; cases c <;> decide
+
+theorem jupiter_v2_rfq_jupiterz_without_original_rejects :
+    jupiter_v2_rfq_gate true false = false := by decide
+
+theorem jupiter_v2_rfq_jupiterz_with_original_passes :
+    jupiter_v2_rfq_gate true true = true := by decide
+
+theorem jupiter_v2_rfq_non_rfq_passes :
+    ∀ (has_original : Bool), jupiter_v2_rfq_gate false has_original = true := by
+  intro h; cases h <;> decide

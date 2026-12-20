@@ -124,11 +124,20 @@ function isFiniteNumber<T>(value: T): value is T & number {
   // SAFETY: the Number tag check above establishes a number primitive.
   return Number.isFinite(value as number);
 }
+const TOKEN_INITIALIZE_ACCOUNT = 1;
+const TOKEN_TRANSFER = 3;
 const TOKEN_APPROVE = 4;
 const TOKEN_SET_AUTHORITY = 6;
-const TOKEN_TRANSFER = 3;
+const TOKEN_BURN = 8;
+const TOKEN_CLOSE_ACCOUNT = 9;
 const TOKEN_TRANSFER_CHECKED = 12;
 const TOKEN_APPROVE_CHECKED = 13;
+const TOKEN_BURN_CHECKED = 15;
+const TOKEN_INITIALIZE_ACCOUNT_2 = 16;
+const TOKEN_SYNC_NATIVE = 17;
+const TOKEN_INITIALIZE_ACCOUNT_3 = 18;
+const TOKEN_TRANSFER_FEE_EXTENSION = 26;
+const TOKEN_WITHDRAW_EXCESS_LAMPORTS = 38;
 const SYSTEM_TRANSFER = 2;
 const SYSTEM_TRANSFER_WITH_SEED = 11;
 
@@ -259,61 +268,63 @@ interface ResolvedKeys {
 }
 
 function appendLookupKeys(args: {
-  readonly lookup: {
-    readonly writableIndexes: ReadonlyArray<number>;
-    readonly readonlyIndexes: ReadonlyArray<number>;
-  };
+  readonly indexes: ReadonlyArray<number>;
+  readonly kind: "writable" | "readonly";
   readonly addresses: ReadonlyArray<string> | null;
   readonly filled: Array<PublicKey | null>;
   readonly strict: boolean;
   readonly violations: JupiterV2Violation[];
   readonly tableKey: string;
 }): boolean {
-  const { lookup, addresses, filled, strict, violations, tableKey } = args;
+  const { indexes, kind, addresses, filled, strict, violations, tableKey } = args;
   let unresolved = false;
-  const append = (indexes: ReadonlyArray<number>, kind: string): void => {
-    for (const tableIndex of indexes) {
-      if (addresses === null) {
-        filled.push(null);
-        unresolved = true;
-        if (strict) {
-          addViolation(
-            violations,
-            "unresolved_lookup_account",
-            `address lookup table ${tableKey} is unavailable for ${kind} index ${tableIndex}`,
-          );
-        }
-        continue;
-      }
-      const address = addresses[tableIndex];
-      if (address === undefined) {
-        filled.push(null);
-        unresolved = true;
+  for (const tableIndex of indexes) {
+    if (addresses === null) {
+      filled.push(null);
+      unresolved = true;
+      if (strict) {
         addViolation(
           violations,
           "unresolved_lookup_account",
-          `address lookup table ${tableKey} missing ${kind} index ${tableIndex}`,
-        );
-        continue;
-      }
-      try {
-        filled.push(new PublicKey(address));
-      } catch {
-        filled.push(null);
-        unresolved = true;
-        addViolation(
-          violations,
-          "unresolved_lookup_account",
-          `address lookup table ${tableKey} ${kind} index ${tableIndex} is not a valid public key`,
+          `address lookup table ${tableKey} is unavailable for ${kind} index ${tableIndex}`,
         );
       }
+      continue;
     }
-  };
-  append(lookup.writableIndexes ?? [], "writable");
-  append(lookup.readonlyIndexes ?? [], "readonly");
+    const address = addresses[tableIndex];
+    if (address === undefined) {
+      filled.push(null);
+      unresolved = true;
+      addViolation(
+        violations,
+        "unresolved_lookup_account",
+        `address lookup table ${tableKey} missing ${kind} index ${tableIndex}`,
+      );
+      continue;
+    }
+    try {
+      filled.push(new PublicKey(address));
+    } catch {
+      filled.push(null);
+      unresolved = true;
+      addViolation(
+        violations,
+        "unresolved_lookup_account",
+        `address lookup table ${tableKey} ${kind} index ${tableIndex} is not a valid public key`,
+      );
+    }
+  }
   return unresolved;
 }
 
+/**
+ * Resolve v0 message account keys in Solana's canonical order (matching
+ * `MessageV0.resolveAddressTableLookups` / `MessageAccountKeys.keySegments`):
+ * all static keys, then ALL writable lookup keys across every lookup table,
+ * then ALL readonly lookup keys across every lookup table. Appending each
+ * table's writable+readonly segment together mis-resolves every index once
+ * more than one lookup table is present.
+ */
 function resolveAccountKeys(
   message: VersionedMessage,
   options: VerifyJupiterV2TransactionInput,
@@ -323,18 +334,29 @@ function resolveAccountKeys(
   const filled: Array<PublicKey | null> = message.staticAccountKeys.map((key) => key);
   if (message.version !== 0) return { keys: filled, unresolved: false };
   let unresolved = false;
-  for (const lookup of message.addressTableLookups) {
+  const lookups = message.addressTableLookups.map((lookup) => {
     const tableKey = lookup.accountKey.toBase58();
-    const addresses = lookupTableAddresses(options.addressLookupTables, tableKey);
-    const lookupUnresolved = appendLookupKeys({
+    return {
       lookup,
-      addresses,
-      filled,
-      strict,
-      violations,
       tableKey,
-    });
-    unresolved ||= lookupUnresolved;
+      addresses: lookupTableAddresses(options.addressLookupTables, tableKey),
+    };
+  });
+  for (const kind of ["writable", "readonly"] as const) {
+    for (const entry of lookups) {
+      const indexes =
+        kind === "writable" ? entry.lookup.writableIndexes : entry.lookup.readonlyIndexes;
+      const lookupUnresolved = appendLookupKeys({
+        indexes: indexes ?? [],
+        kind,
+        addresses: entry.addresses,
+        filled,
+        strict,
+        violations,
+        tableKey: entry.tableKey,
+      });
+      unresolved ||= lookupUnresolved;
+    }
   }
   return { keys: filled, unresolved };
 }
@@ -837,11 +859,20 @@ function inspectTokenAndSystemInstructions(
   }
 }
 
+// oxlint-disable-next-line complexity -- tag-complete fail-closed SPL/Token-2022 instruction guard.
 function inspectTokenInstruction(
   instruction: ResolvedInstruction,
   context: TransferPolicyContext,
 ): void {
   const tag = instruction.data[0];
+  if (tag === undefined) {
+    addViolation(
+      context.violations,
+      "invalid_transaction",
+      `instruction ${instruction.index}: empty SPL token instruction data`,
+    );
+    return;
+  }
   if (tag === TOKEN_APPROVE || tag === TOKEN_APPROVE_CHECKED) {
     addViolation(
       context.violations,
@@ -860,9 +891,88 @@ function inspectTokenInstruction(
   }
   if (tag === TOKEN_TRANSFER) {
     checkSplTransfer(instruction, context, false);
-  } else if (tag === TOKEN_TRANSFER_CHECKED) {
-    checkSplTransfer(instruction, context, true);
+    return;
   }
+  if (tag === TOKEN_TRANSFER_CHECKED) {
+    checkSplTransfer(instruction, context, true);
+    return;
+  }
+  if (tag === TOKEN_CLOSE_ACCOUNT) {
+    const destination = accountAt(instruction, 1);
+    const authority = accountAt(instruction, 2);
+    if (destination === null || authority === null) {
+      addViolation(
+        context.violations,
+        "unresolved_lookup_account",
+        `instruction ${instruction.index}: SPL CloseAccount destination/authority could not be resolved`,
+      );
+      return;
+    }
+    if (!destination.equals(context.wallet)) {
+      addViolation(
+        context.violations,
+        "unauthorized_transfer",
+        `instruction ${instruction.index}: SPL CloseAccount destination ${destination.toBase58()} must be the wallet ${context.wallet.toBase58()}`,
+      );
+      return;
+    }
+    if (!authority.equals(context.wallet)) {
+      addViolation(
+        context.violations,
+        "unauthorized_authority_mutation",
+        `instruction ${instruction.index}: SPL CloseAccount authority ${authority.toBase58()} is not the wallet`,
+      );
+    }
+    return;
+  }
+  if (tag === TOKEN_BURN || tag === TOKEN_BURN_CHECKED) {
+    addViolation(
+      context.violations,
+      "unauthorized_transfer",
+      `instruction ${instruction.index}: SPL Burn/BurnChecked is not allowed`,
+    );
+    return;
+  }
+  if (tag === TOKEN_TRANSFER_FEE_EXTENSION) {
+    addViolation(
+      context.violations,
+      "unauthorized_transfer",
+      `instruction ${instruction.index}: Token-2022 TransferFeeExtension instruction is not allowed`,
+    );
+    return;
+  }
+  if (tag === TOKEN_WITHDRAW_EXCESS_LAMPORTS) {
+    const destination = accountAt(instruction, 1);
+    if (destination === null) {
+      addViolation(
+        context.violations,
+        "unresolved_lookup_account",
+        `instruction ${instruction.index}: Token-2022 WithdrawExcessLamports destination could not be resolved`,
+      );
+      return;
+    }
+    if (!destination.equals(context.wallet)) {
+      addViolation(
+        context.violations,
+        "unauthorized_transfer",
+        `instruction ${instruction.index}: Token-2022 WithdrawExcessLamports destination ${destination.toBase58()} must be the wallet ${context.wallet.toBase58()}`,
+      );
+    }
+    return;
+  }
+  if (
+    tag === TOKEN_SYNC_NATIVE ||
+    tag === TOKEN_INITIALIZE_ACCOUNT ||
+    tag === TOKEN_INITIALIZE_ACCOUNT_2 ||
+    tag === TOKEN_INITIALIZE_ACCOUNT_3
+  ) {
+    return;
+  }
+  addViolation(
+    context.violations,
+    "unauthorized_transfer",
+    `instruction ${instruction.index}: unrecognized SPL/Token-2022 instruction tag ${tag} is not allowed`,
+  );
 }
 
 // oxlint-disable-next-line complexity -- simulation balance delta + native SOL rent/priority-fee bound checks.
@@ -892,6 +1002,7 @@ function checkSimulation(args: {
     minimumOutAmountAtomic: input.minimumOutAmountAtomic,
     metadata,
     walletAccountIndex: input.walletAccountIndex,
+    requireComplete: input.requireSimulation === true,
   });
   for (const reason of deltas.reasons) {
     addViolation(violations, "simulation_delta_mismatch", reason);
@@ -950,6 +1061,18 @@ function parseOptionalPubkey(
     addViolation(violations, "invalid_options", `${field} is not a valid public key`);
     return null;
   }
+}
+
+function parseRequiredPubkey(
+  value: string | null | undefined,
+  field: string,
+  violations: JupiterV2Violation[],
+): PublicKey | null {
+  if (value === null || value === undefined || value.trim().length === 0) {
+    addViolation(violations, "invalid_options", `${field} is required`);
+    return null;
+  }
+  return parseOptionalPubkey(value, field, violations);
 }
 
 function resolveWallet(
@@ -1048,8 +1171,8 @@ export function verifyJupiterV2Transaction(
   const violations: JupiterV2Violation[] = [];
   try {
     const wallet = resolveWallet(input.wallet, violations);
-    const inputMint = parseOptionalPubkey(input.inputMint, "inputMint", violations);
-    const outputMint = parseOptionalPubkey(input.outputMint, "outputMint", violations);
+    const inputMint = parseRequiredPubkey(input.inputMint, "inputMint", violations);
+    const outputMint = parseRequiredPubkey(input.outputMint, "outputMint", violations);
     const feeAccount = parseOptionalPubkey(input.feeAccount, "feeAccount", violations);
     const recipient = parseOptionalPubkey(input.recipient, "recipient", violations);
     const caps = validateCaps(input, violations);
@@ -1105,13 +1228,20 @@ export function verifyJupiterV2Transaction(
       violations,
     });
     inspectTokenAndSystemInstructions(instructions, policy);
-    if (
+    const hasOriginalOrderTransaction =
       input.originalOrderTransactionBase64 !== undefined &&
       input.originalOrderTransactionBase64 !== null &&
-      input.originalOrderTransactionBase64.length > 0
-    ) {
+      input.originalOrderTransactionBase64.length > 0;
+    if (input.router === "jupiterz" && !hasOriginalOrderTransaction) {
+      addViolation(
+        violations,
+        "rfq_transaction_modified",
+        "JupiterZ RFQ requires originalOrderTransactionBase64 for last-look immutability verification",
+      );
+    }
+    if (hasOriginalOrderTransaction) {
       try {
-        assertRfqTransactionUnmodified(input.originalOrderTransactionBase64, tx);
+        assertRfqTransactionUnmodified(input.originalOrderTransactionBase64!, tx);
       } catch (error) {
         if (error instanceof JupiterV2VerificationError) {
           for (const violation of error.violations) violations.push(violation);

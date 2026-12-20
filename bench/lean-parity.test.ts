@@ -226,6 +226,7 @@ import {
   versionPolicyBlocksAction,
   type EvaluateVersionPolicyInput,
 } from "../engine/version-policy.js";
+import { resolveJupiterV2ModeRoute } from "../engine/jupiter-v2-route.js";
 
 const LEAN = isLeanAvailable();
 const describeIf = LEAN ? describe : describe.skip;
@@ -5516,5 +5517,73 @@ describeIf("lean parity version policy #499 (enter-only halt)", () => {
     ]) {
       expect(versionPolicyBlocksAction(action, { blocksEnter: true })).toBe(false);
     }
+  });
+});
+
+describeIf("lean parity Jupiter Swap V2 route + fail-closed verifier gates", () => {
+  const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
+  const actionCode = (action: ReturnType<typeof resolveJupiterV2ModeRoute>): number => {
+    switch (action) {
+      case "v1":
+        return 0;
+      case "fallback-v1":
+        return 1;
+      case "shadow":
+        return 2;
+      case "v2-live":
+        return 3;
+    }
+  };
+  const modeCode = (mode: string): number =>
+    mode === "off" ? 0 : mode === "shadow" ? 1 : mode === "canary" ? 2 : mode === "live" ? 3 : 4;
+
+  it("resolveJupiterV2ModeRoute matches jupiter_v2_route_action over the full table", () => {
+    for (const mode of ["off", "shadow", "canary", "live", "unknown"]) {
+      for (const quoteAvailable of [false, true]) {
+        for (const verificationOk of [false, true]) {
+          for (const improvesV1 of [false, true]) {
+            const ts = resolveJupiterV2ModeRoute({
+              mode,
+              quoteAvailable,
+              verificationOk,
+              improvesV1,
+            });
+            const lean = runLeanNat(
+              `K.jupiter_v2_route_action(${modeCode(mode)}n, ${boolLit(quoteAvailable)}, ${boolLit(verificationOk)}, ${boolLit(improvesV1)})`,
+            );
+            expect(
+              Number(lean),
+              `mode=${mode} available=${String(quoteAvailable)} verified=${String(verificationOk)} improves=${String(improvesV1)}`,
+            ).toBe(actionCode(ts));
+          }
+        }
+      }
+    }
+  });
+
+  it("fail-closed simulation + JupiterZ RFQ gates match the Lean kernels", () => {
+    const tsSimGate = (requireSimulation: boolean, complete: boolean): boolean =>
+      !requireSimulation || complete;
+    for (const requireSimulation of [false, true]) {
+      for (const complete of [false, true]) {
+        expect(
+          runLeanBool(`K.jupiter_v2_sim_gate(${boolLit(requireSimulation)}, ${boolLit(complete)})`),
+        ).toBe(tsSimGate(requireSimulation, complete));
+      }
+    }
+    expect(runLeanBool("K.jupiter_v2_sim_gate(True{}, False{})")).toBe(false);
+    expect(runLeanBool("K.jupiter_v2_sim_gate(True{}, True{})")).toBe(true);
+
+    const tsRfqGate = (isJupiterz: boolean, hasOriginal: boolean): boolean =>
+      !isJupiterz || hasOriginal;
+    for (const isJupiterz of [false, true]) {
+      for (const hasOriginal of [false, true]) {
+        expect(
+          runLeanBool(`K.jupiter_v2_rfq_gate(${boolLit(isJupiterz)}, ${boolLit(hasOriginal)})`),
+        ).toBe(tsRfqGate(isJupiterz, hasOriginal));
+      }
+    }
+    expect(runLeanBool("K.jupiter_v2_rfq_gate(True{}, False{})")).toBe(false);
+    expect(runLeanBool("K.jupiter_v2_rfq_gate(True{}, True{})")).toBe(true);
   });
 });
