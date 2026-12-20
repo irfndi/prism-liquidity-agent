@@ -22,6 +22,7 @@ import {
 } from "../risk-service.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { estimateRecoveryProbability } from "../strategy-service.js";
+import { resolveStoredVersionPolicy, versionPolicyBlocksAction } from "../version-policy.js";
 import {
   AgentDecision,
   AgentProposal,
@@ -527,6 +528,57 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           return { done: true };
         });
       }
+
+      // Version policy enter-only halt (version-policy.json / deprecated
+      // FORCE_UPDATE_*): ALL new ENTERs pass through this shared tail. A
+      // policy halt skips the ENTER capacity-style (audited [version-gate],
+      // warning memory, no entry-failure backoff, NEVER a process exit) and
+      // NEVER touches EXIT / REBALANCE / settlement / claims / reconcile.
+      // During a grace window the ENTER proceeds with an audit note appended.
+      function checkVersionPolicyEnter(): Effect.Effect<{ done: boolean } | null, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return null;
+          const evaluation = yield* resolveStoredVersionPolicy(rt.config, rt.db, Date.now());
+          if (versionPolicyBlocksAction(decision.action, evaluation)) {
+            const reason = `[version-gate] ${evaluation.reason ?? "version policy halts new ENTERs"} — new ENTER skipped (enter-only halt; EXIT/REBALANCE/settlements/claims/reconcile continue normally; not an execution failure)`;
+            logger.warn("Enter skipped by version gate", {
+              pool: frame.poolAddress,
+              reason: evaluation.reason,
+            });
+            yield* rt.audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId: frame.cycleId,
+                poolAddress: frame.poolAddress,
+                action: "ENTER",
+                confidence: decision.confidence,
+                reasoning: reason,
+                metrics: frame.metrics,
+                riskResult: { approved: false, reason },
+                executed: false,
+                paperTrading: rt.config.paperTrading,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            yield* rt.memory
+              .upsert({
+                category: "warning",
+                content: `Entry skipped for ${frame.poolAddress}: ${reason}`,
+                poolAddress: frame.poolAddress,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+            frame.finalDecisions.push(decision);
+            return { done: true };
+          }
+          if (evaluation.status === "grace" && evaluation.graceEndsAtMs !== null) {
+            decision.reasoning += ` [version-gate] grace window active until ${new Date(evaluation.graceEndsAtMs).toISOString()} (minSupported ${evaluation.policy?.minSupported ?? "unknown"}); ENTER allowed`;
+          }
+          return null;
+        });
+      }
+
+      const versionGate = yield* checkVersionPolicyEnter();
+      if (versionGate) return versionGate;
 
       // AX-X min-ticket expectancy guard: the FINAL size (post risk-cap,
       // post allocation — this tail is the shared choke point for the
