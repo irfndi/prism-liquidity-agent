@@ -18,7 +18,12 @@
  * paper-only venue is impossible without an explicit registry change.
  */
 
-export type VenueId = "meteora-dlmm" | "raydium-clmm" | "orca-whirlpool" | "meteora-damm-v2";
+export type VenueId =
+  | "meteora-dlmm"
+  | "meteora-dlmm-pro"
+  | "raydium-clmm"
+  | "orca-whirlpool"
+  | "meteora-damm-v2";
 
 export type VenueLiquidityModel = "dlmm-bins" | "clmm-ticks" | "cpmm-dynamic";
 
@@ -29,6 +34,7 @@ export type VenueFeeClaimModel = "claimable-fees" | "embedded-in-lp";
 export type VenueDataSource =
   | "meteora-datapi"
   | "damm-v2-datapi"
+  | "dlmm-pro-api"
   | "raydium-api-v3"
   | "orca-api-v2"
   | "dexscreener"
@@ -59,6 +65,7 @@ export const VENUE_REGISTRY_VERSION = 1 as const;
 
 export const VENUE_IDS: ReadonlyArray<VenueId> = [
   "meteora-dlmm",
+  "meteora-dlmm-pro",
   "raydium-clmm",
   "orca-whirlpool",
   "meteora-damm-v2",
@@ -83,6 +90,25 @@ const VENUE_REGISTRY_RECORD: Readonly<Record<VenueId, VenueCapabilitySpec>> = {
     defaultMinRangeHalfWidthPct: 0.05,
     feeClaimModel: "claimable-fees",
     dataSources: ["meteora-datapi", "dexscreener", "geckoterminal", "solana-rpc", "jupiter"],
+  },
+  "meteora-dlmm-pro": {
+    id: "meteora-dlmm-pro",
+    displayName: "Meteora DLMM Pro",
+    programId: "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+    liquidityModel: "clmm-ticks",
+    executionMode: "paper-only",
+    supportsLiveExecution: false,
+    supportsPaperExecution: true,
+    supportsShadowRecording: true,
+    supportsBinSlices: false,
+    supportsActiveTickFeeEstimate: true,
+    supportsAutoCompound: false,
+    // Multi-range NFT positions are bounded to 45 ranges on DLMM Pro.
+    maxBinsOrTicksPerPosition: 45,
+    // Matches DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT default (0.15).
+    defaultMinRangeHalfWidthPct: 0.15,
+    feeClaimModel: "claimable-fees",
+    dataSources: ["dlmm-pro-api", "solana-rpc", "jupiter"],
   },
   "raydium-clmm": {
     id: "raydium-clmm",

@@ -7,6 +7,7 @@
  * venue mechanics the engine must not assume. It never invents values: any
  * unknown field stays null and adds an explicit warning.
  */
+import { spacingBpsForKind, supportsNativeLimitOrders, type PoolKind } from "./pool-kind.js";
 import type { VenueCapabilities, VenueId } from "./venue.js";
 import { venueById } from "./venue.js";
 import type {
@@ -36,7 +37,34 @@ export interface VenueTriageReport {
   readonly liquidityKind: VenueLiquidityState["kind"];
   /** True only when every safety field the engine's DLMM-style prefilter needs is present. */
   readonly safetyMetadataComplete: boolean;
+  /** Native in-pool limit orders supported by this venue (DLMM Pro only today). */
+  readonly supportsNativeLimitOrders: boolean;
+  readonly tickSpacing: number | null;
+  /** Spacing normalized to bps (binStep/tickSpacing semantics from pool-kind). */
+  readonly spacingBps: number | null;
+  /** Scheduled-fee time-weighted average over the hold horizon (DLMM Pro only). */
+  readonly scheduledFeeAveragePct: number | null;
+  readonly scheduledFeeHoldHorizonHours: number | null;
+  /** Fail-closed ENTER eligibility (activation + circuit breaker), when modeled. */
+  readonly poolEnterEligible: boolean | null;
   readonly warnings: ReadonlyArray<string>;
+}
+
+function poolKindForVenue(venue: VenueId): PoolKind {
+  switch (venue) {
+    case "meteora-dlmm":
+      return "dlmm";
+    case "meteora-dlmm-pro":
+      return "dlmm_pro";
+    case "orca-whirlpool":
+      return "orca_whirlpool";
+    case "raydium-clmm":
+      return "raydium_clmm";
+    case "raydium-amm-v4":
+    case "raydium-cpmm":
+    case "meteora-damm-v2":
+      return "cpmm";
+  }
 }
 
 function safetyFieldMissing(safety: VenuePoolSafety): boolean {
@@ -167,6 +195,91 @@ function tokenWarnings(token: VenuePoolToken): string[] {
   return warnings;
 }
 
+function isValidTimestampMs(value: number): boolean {
+  return Number.isFinite(value) && Number.isFinite(new Date(value).getTime());
+}
+
+function activationWarnings(
+  details: NonNullable<VenuePoolSnapshot["dlmmPro"]>,
+  observedAt: number,
+): string[] {
+  if (details.isActive === null) {
+    return ["DLMM Pro activation status unknown — deposits fail closed"];
+  }
+  if (!details.isActive) {
+    return ["DLMM Pro pool is not active/activated — deposits fail closed"];
+  }
+  if (details.activationTimeMs === null) {
+    return ["DLMM Pro activation time unknown — deposits fail closed"];
+  }
+  if (!isValidTimestampMs(details.activationTimeMs)) {
+    return ["DLMM Pro activation time is invalid — deposits fail closed"];
+  }
+  if (observedAt < details.activationTimeMs) {
+    return [
+      `DLMM Pro pool activates at ${new Date(details.activationTimeMs).toISOString()} — deposits blocked until then`,
+    ];
+  }
+  return [];
+}
+
+function breakerWarnings(details: NonNullable<VenuePoolSnapshot["dlmmPro"]>): string[] {
+  if (details.circuitBreakerTripped === null || details.actionsDisabled === null) {
+    return ["DLMM Pro circuit-breaker/action-disabled status unknown — ENTER fails closed"];
+  }
+  if (details.circuitBreakerTripped || details.actionsDisabled) {
+    return [
+      "DLMM Pro circuit breaker tripped or actions disabled — deposits blocked (capital protection)",
+    ];
+  }
+  return [];
+}
+
+function feeScheduleWarnings(details: NonNullable<VenuePoolSnapshot["dlmmPro"]>): string[] {
+  if (details.feeSchedule === null) {
+    return ["DLMM Pro scheduled fee schedule missing — expected fee over the hold horizon unknown"];
+  }
+  if (details.expectedAverageFeePct === null) {
+    return [
+      "DLMM Pro scheduled-fee average over the hold horizon unknown (activation time missing) — ENTER fails closed",
+    ];
+  }
+  if (
+    details.feeSchedule.mode === "fixed" ||
+    details.feePctNow === null ||
+    details.feePctNow <= details.expectedAverageFeePct + 1e-9
+  ) {
+    return [];
+  }
+  const currentFee = details.feePctNow;
+  const horizonHours = details.holdHorizonMs / 3_600_000;
+  return [
+    `DLMM Pro scheduled fee is a cliff: ${currentFee.toFixed(4)}% now vs ` +
+      `${details.expectedAverageFeePct.toFixed(4)}% average over the ${horizonHours.toFixed(1)}h hold horizon`,
+  ];
+}
+
+function dlmmProWarnings(snapshot: VenuePoolSnapshot): string[] {
+  if (snapshot.venue !== "meteora-dlmm-pro") return [];
+  const details = snapshot.dlmmPro;
+  if (details === undefined) {
+    return ["DLMM Pro scheduled-fee/activation/circuit-breaker state missing — ENTER fails closed"];
+  }
+  const warnings = [
+    ...activationWarnings(details, snapshot.observedAt),
+    ...breakerWarnings(details),
+    ...feeScheduleWarnings(details),
+  ];
+  if (!details.poolEnterEligibility.eligible) {
+    const reasons =
+      details.poolEnterEligibility.reasons.length > 0
+        ? details.poolEnterEligibility.reasons.join("; ")
+        : "eligibility not confirmed";
+    warnings.push(`DLMM Pro ENTER blocked: ${reasons}`);
+  }
+  return warnings;
+}
+
 function marketDataWarnings(snapshot: VenuePoolSnapshot): string[] {
   const warnings: string[] = [];
   if (snapshot.tvlUsd === null) warnings.push("TVL missing — liquidity gate unmeasurable");
@@ -181,9 +294,17 @@ function marketDataWarnings(snapshot: VenuePoolSnapshot): string[] {
 /** Build the read-only triage report from one normalized snapshot. */
 export function buildVenueTriageReport(snapshot: VenuePoolSnapshot): VenueTriageReport {
   const capabilities = venueById(snapshot.venue);
+  const kind = poolKindForVenue(snapshot.venue);
+  const tickSpacing =
+    snapshot.liquidity.kind === "ticks"
+      ? snapshot.liquidity.tickSpacing
+      : (snapshot.dlmmPro?.tickSpacing ?? null);
+  const spacingBps = tickSpacing === null ? null : spacingBpsForKind(kind, tickSpacing);
+  const dlmmPro = snapshot.dlmmPro;
   const warnings = [
     ...new Set([
       ...snapshot.warnings,
+      ...dlmmProWarnings(snapshot),
       ...safetyWarnings(snapshot, capabilities),
       ...mechanicsWarnings(capabilities),
       ...tokenWarnings(snapshot.tokenX),
@@ -211,6 +332,13 @@ export function buildVenueTriageReport(snapshot: VenuePoolSnapshot): VenueTriage
     statsSource: snapshot.statsSource,
     liquidityKind: snapshot.liquidity.kind,
     safetyMetadataComplete: !safetyFieldMissing(snapshot.safety),
+    supportsNativeLimitOrders: supportsNativeLimitOrders(kind),
+    tickSpacing,
+    spacingBps,
+    scheduledFeeAveragePct: dlmmPro?.expectedAverageFeePct ?? null,
+    scheduledFeeHoldHorizonHours:
+      dlmmPro !== undefined && dlmmPro.holdHorizonMs > 0 ? dlmmPro.holdHorizonMs / 3_600_000 : null,
+    poolEnterEligible: dlmmPro === undefined ? null : dlmmPro.poolEnterEligibility.eligible,
     warnings,
   };
 }

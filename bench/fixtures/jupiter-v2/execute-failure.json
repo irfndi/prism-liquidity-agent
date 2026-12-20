@@ -1,0 +1,8 @@
+{
+  "status": "Failed",
+  "slot": "345678901",
+  "error": "Transaction failed to land",
+  "code": -1000,
+  "totalInputAmount": "0",
+  "totalOutputAmount": "0"
+}

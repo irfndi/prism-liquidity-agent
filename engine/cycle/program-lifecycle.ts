@@ -91,6 +91,13 @@ export function runLiveProgramLifecycle(
       isShuttingDown: () => rt.shuttingDown,
       refresh: (nowMs) => rt.scheduleOrcaPaperRefresh(nowMs),
     });
+    rt.dlmmProPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({
+      enabled: rt.config.dlmmProPaperEnabled === true,
+      paperTrading: rt.config.paperTrading === true,
+      intervalMs: rt.config.dlmmProPaperRefreshIntervalMs,
+      isShuttingDown: () => rt.shuttingDown,
+      refresh: (nowMs) => rt.scheduleDlmmProPaperRefresh(nowMs),
+    });
     rt.cycleInFlight = true;
     // The initial cycle runs in a stored fiber (not inline): a shutdown signal
     // during startup must be able to interrupt it after the drain deadline —

@@ -1,0 +1,18 @@
+{
+  "status": "Success",
+  "signature": "BUguQsv2ZuHus54HAFzjdJHzZBkygAjKhEeYwSG19tUfUyvvz3worsdQCdAXDNjakJHioSiyxhFiDJrm8XpSXRA",
+  "slot": "345678901",
+  "code": 0,
+  "totalInputAmount": "1000000000",
+  "totalOutputAmount": "6660000000",
+  "inputAmountResult": "1000000000",
+  "outputAmountResult": "6660000000",
+  "swapEvents": [
+    {
+      "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "inputAmount": "1000000000",
+      "outputMint": "So11111111111111111111111111111111111111112",
+      "outputAmount": "6660000000"
+    }
+  ]
+}

@@ -2,6 +2,7 @@ import { Transaction, VersionedTransaction } from "@solana/web3.js";
 import { Effect } from "effect";
 import { createLogger } from "../../logger.js";
 import { jupiterFetch } from "../../jupiter-client.js";
+import { runJupiterV2ShadowComparison } from "../../jupiter-v2.js";
 import { OutboundGuardError, applyVersionedTransactionGuards } from "../../compiled-tx-guards.js";
 import {
   computeSwapOutputAtomic,
@@ -409,6 +410,31 @@ export function createSwaps(
       const quote = yield* validateQuotePayload(request, payload, Date.now());
       // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
       quotedByRawPayload.set(quote.rawQuote as object, quote);
+      // Observational V2 shadow A/B (default off): detached, advisory-lane,
+      // never signs/submits and never alters the v1 quote path.
+      if (config.jupiterSwapV2Mode === "shadow" && wallet) {
+        const shadowWallet = wallet;
+        yield* Effect.forkDetach(
+          Effect.promise(() =>
+            runJupiterV2ShadowComparison({
+              v1Quote: quote,
+              request: {
+                inputMint: request.inputMint,
+                outputMint: request.outputMint,
+                amountAtomic: request.amountAtomic,
+                slippageBps: request.slippageBps,
+                taker: shadowWallet.publicKey.toBase58(),
+              },
+              wallet: shadowWallet.publicKey,
+              baseUrl: config.jupiterSwapV2BaseUrl ?? "https://api.jup.ag/swap/v2",
+              maxPriorityFeeLamports: config.jupiterSwapV2MaxPriorityFeeLamports ?? 500_000,
+              maxSlippageBps: Math.min(config.maxSwapSlippageBps ?? 50, 50),
+              maxPriceImpactBps: Math.min(config.maxSwapPriceImpactBps ?? 100, 100),
+              mode: "shadow",
+            }),
+          ).pipe(Effect.catch(() => Effect.void)),
+        );
+      }
       return quote;
     });
   }

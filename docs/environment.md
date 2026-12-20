@@ -219,6 +219,9 @@ All **strategy entry screens** in this section are **opt-in and ENTER-only by co
 | `FREEZE_SMART_SCREENING`      | `false`                                                            | Pass untrusted freeze-enabled pools to the quality pipeline (warning memory + audit note) instead of rejecting.    |
 | `JUPITER_TOKEN_RISK_ENABLED`  | `true`                                                             | Enable the Jupiter/Data-API token-risk overlay for freeze adjudication and the ENTER token-risk gate. GoPlus token-security screening runs independently (`GOPLUS_TOKEN_RISK_ENABLED`) even when Jupiter token-risk is disabled. |
 | `JUPITER_TOKEN_RISK_CACHE_TTL_MIN` | `30`                                                            | Minutes a Jupiter token-risk signal is cached before refresh (min 1).                                             |
+| `JUPITER_SWAP_V2_MODE`        | `off`                                                              | Jupiter Swap API V2 groundwork mode: `off` (default) or `shadow` (observational `/order` A/B + local transaction verification, logged only — never signs/submits; live V2 execution is not enabled). Unknown values fall back to `off`. `shadow` shares the process-wide Jupiter pacing queue (`api.jup.ag` slot limiter) with v1 quotes, so high-frequency live profiles should expect additional quote-queue latency when enabling `shadow`. |
+| `JUPITER_SWAP_V2_BASE_URL`    | `https://api.jup.ag/swap/v2`                                       | Validated HTTPS base URL for Swap V2 (`/order`, `/build`, `/execute`); malformed/non-HTTPS values fall back to the default. All calls route through `jupiterFetch` (shared pacing + lane 429 breaker, per-endpoint bucket telemetry). |
+| `JUPITER_SWAP_V2_MAX_PRIORITY_FEE_LAMPORTS` | `500000`                                              | Hard total priority-fee cap in lamports (0.0005 SOL) for locally verified Swap V2 transactions; verification fails closed above the cap. |
 | `IL_PROTECTION_ENABLED`       | `true`                                                             | Master switch for the entry fee/IL floor and the IL-dominance fast EXIT. See IL protection.                        |
 | `MIN_FEE_IL_RATIO`            | `1.2`                                                              | Minimum fee/IL ratio to HOLD; also a hard ENTER floor when IL protection is on (entry fees must beat estimated IL). |
 | `IL_DOMINANCE_EXIT_FACTOR`    | `2`                                                                | IL-dominance EXIT fires when IL (USD) exceeds cumulative-fees × this factor (min 1).                               |
@@ -460,6 +463,22 @@ All **strategy entry screens** in this section are **opt-in and ENTER-only by co
 | `ORCA_PAPER_STOP_LOSS_PCT` | `0.15` | Paper exit stop-loss threshold on equity under deposited basis (fraction, 0.01–1). |
 | `ORCA_PAPER_MAX_HOLD_HOURS` | `12` | Paper timebox exit after this many hours (1–720). |
 | `ORCA_PAPER_POOLS` | `` | Optional comma-separated Orca Whirlpool pool addresses to observe (pubkey-validated, fail-closed); empty = top-pools list from the Orca API. |
+| `DLMM_PRO_API_URL` | `` | Base-URL override for the keyless read-only Meteora DLMM Pro API client; empty = built-in default `https://dlmm-pro-api.meteora.ag`. No wallet/DB/tx. |
+| `DLMM_PRO_PAPER_ENABLED` | `false` | Opt-in paper-only Meteora DLMM Pro simulation lane. Requires `PAPER_TRADING=true`; persists simulated positions only in the isolated `dlmm_pro_paper_positions` table and never touches wallets, live execution, Meteora positions, or Meteora paper cash. |
+| `DLMM_PRO_PAPER_PORTFOLIO_USD` | `1000` | Virtual starting portfolio (USD) for the paper-only DLMM Pro book (min 10). |
+| `DLMM_PRO_PAPER_ENTRY_SIZE_USD` | `100` | Simulated entry size (USD) per DLMM Pro paper position (min 10). |
+| `DLMM_PRO_PAPER_MAX_OPEN_POSITIONS` | `3` | Max simultaneous open paper-only DLMM Pro positions (1–20). |
+| `DLMM_PRO_PAPER_TOP_K` | `20` | Top DLMM Pro pools fetched/considered per paper lane refresh (1–100); ignored when `DLMM_PRO_PAPER_POOLS` is set. |
+| `DLMM_PRO_PAPER_REFRESH_INTERVAL_MS` | `60000` | Paper lane refresh interval in ms (min 10000). |
+| `DLMM_PRO_PAPER_MIN_TVL_USD` | `20000` | Paper entry admission floor: minimum pool TVL (USD). |
+| `DLMM_PRO_PAPER_MIN_FEE_APR_PCT` | `50` | Paper entry admission floor: minimum scheduled expected fee APR percent (time-weighted average fee over the hold horizon × real 24h volume / TVL, never a transient cliff print). |
+| `DLMM_PRO_PAPER_MIN_POOL_AGE_HOURS` | `24` | Paper entry admission floor: minimum pool age (hours; unknown age fails closed). |
+| `DLMM_PRO_PAPER_HOLD_HORIZON_HOURS` | `12` | Expected hold horizon (hours) used to average the scheduled fee curve for admission and accrual (1–720). |
+| `DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT` | `0.15` | Simulated DLMM Pro price range half-width as a fraction of entry price (0.01–0.99). |
+| `DLMM_PRO_PAPER_TAKE_PROFIT_PCT` | `0.1` | Paper exit take-profit threshold on equity over deposited basis (fraction). |
+| `DLMM_PRO_PAPER_STOP_LOSS_PCT` | `0.15` | Paper exit stop-loss threshold on equity under deposited basis (fraction, 0.01–1). |
+| `DLMM_PRO_PAPER_MAX_HOLD_HOURS` | `12` | Paper timebox exit after this many hours (1–720). |
+| `DLMM_PRO_PAPER_POOLS` | `` | Optional comma-separated Meteora DLMM Pro pool addresses to observe (pubkey-validated, fail-closed); empty = top-pools list from the DLMM Pro API. |
 | `RAYDIUM_LIVE_ENABLED` | `false` | Raydium CLMM live-execution seam (adapter not wired into the scan loop; actions additionally require `PAPER_TRADING=false`, a wallet key, and an injected SDK port). Raydium CLMM is `paper-only` in `engine/venues/registry.ts`, so config validation forces this flag off with a warning. Enabling it alone changes nothing — see `docs/raydium-live-clmm.md`. |
 
 

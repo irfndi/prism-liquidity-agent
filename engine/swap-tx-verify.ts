@@ -60,7 +60,11 @@ export const ALLOWED_SWAP_PROGRAM_IDS: ReadonlyArray<string> = [
 ];
 
 export interface SwapTxVerifyOptions {
-  readonly allowedProgramIds?: ReadonlyArray<string>;
+  readonly allowedProgramIds?: ReadonlyArray<string> | undefined;
+  /** Extra wallet-originated transfer destinations permitted by a caller
+   *  (e.g. a configured Jupiter V2 fee account). Wallet, the wallet's wSOL
+   *  ATA, and these destinations are allowed; everything else fails closed. */
+  readonly allowedTransferDestinations?: ReadonlyArray<string> | undefined;
 }
 
 export interface SwapTxVerificationResult {
@@ -86,8 +90,13 @@ function isAllowedDestination(
   destination: PublicKey,
   wallet: PublicKey,
   wsolAta: PublicKey,
+  extraDestinations: ReadonlySet<string>,
 ): boolean {
-  return destination.equals(wallet) || destination.equals(wsolAta);
+  return (
+    destination.equals(wallet) ||
+    destination.equals(wsolAta) ||
+    extraDestinations.has(destination.toBase58())
+  );
 }
 
 // oxlint-disable-next-line complexity -- ordered instruction/program/sign-transfer validation branches.
@@ -97,9 +106,18 @@ function inspectInstructions(args: {
   readonly totalKeyCount: number;
   readonly wallet: PublicKey;
   readonly allowedPrograms: ReadonlySet<string>;
+  readonly extraTransferDestinations: ReadonlySet<string>;
   readonly reasons: string[];
 }): void {
-  const { instructions, staticKeys, totalKeyCount, wallet, allowedPrograms, reasons } = args;
+  const {
+    instructions,
+    staticKeys,
+    totalKeyCount,
+    wallet,
+    allowedPrograms,
+    extraTransferDestinations,
+    reasons,
+  } = args;
   const wsolAta = getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), wallet);
   const resolveStatic = (index: number): PublicKey | null =>
     index >= 0 && index < staticKeys.length ? (staticKeys[index] ?? null) : null;
@@ -149,7 +167,10 @@ function inspectInstructions(args: {
       reasons.push(`instruction ${i}: SystemProgram.transfer uses an unresolved account`);
       continue;
     }
-    if (source.equals(wallet) && !isAllowedDestination(destination, wallet, wsolAta)) {
+    if (
+      source.equals(wallet) &&
+      !isAllowedDestination(destination, wallet, wsolAta, extraTransferDestinations)
+    ) {
       reasons.push(
         `instruction ${i}: unauthorized SystemProgram.transfer from wallet to ${destination.toBase58()}`,
       );
@@ -162,6 +183,7 @@ function verifyLegacyTransaction(
   tx: Transaction,
   wallet: PublicKey,
   allowedPrograms: ReadonlySet<string>,
+  extraTransferDestinations: ReadonlySet<string>,
 ): SwapTxVerificationResult {
   const reasons: string[] = [];
   let message: Message;
@@ -196,6 +218,7 @@ function verifyLegacyTransaction(
     totalKeyCount: message.accountKeys.length,
     wallet,
     allowedPrograms,
+    extraTransferDestinations,
     reasons,
   });
   return { ok: reasons.length === 0, kind: "legacy", reasons };
@@ -205,6 +228,7 @@ function verifyVersionedTransaction(
   tx: VersionedTransaction,
   wallet: PublicKey,
   allowedPrograms: ReadonlySet<string>,
+  extraTransferDestinations: ReadonlySet<string>,
 ): SwapTxVerificationResult {
   const reasons: string[] = [];
   const message = tx.message;
@@ -237,6 +261,7 @@ function verifyVersionedTransaction(
     totalKeyCount: staticKeys.length + lookupKeyCount,
     wallet,
     allowedPrograms,
+    extraTransferDestinations,
     reasons,
   });
   return { ok: reasons.length === 0, kind: "versioned", reasons };
@@ -249,10 +274,11 @@ export function verifyRemoteSwapTransaction(
   options: SwapTxVerifyOptions = {},
 ): SwapTxVerificationResult {
   const allowedPrograms = new Set(options.allowedProgramIds ?? ALLOWED_SWAP_PROGRAM_IDS);
+  const extraTransferDestinations = new Set(options.allowedTransferDestinations ?? []);
   if (tx instanceof VersionedTransaction) {
-    return verifyVersionedTransaction(tx, wallet, allowedPrograms);
+    return verifyVersionedTransaction(tx, wallet, allowedPrograms, extraTransferDestinations);
   }
-  return verifyLegacyTransaction(tx, wallet, allowedPrograms);
+  return verifyLegacyTransaction(tx, wallet, allowedPrograms, extraTransferDestinations);
 }
 
 /** Simulation token balance entry shape (subset of RPC pre/postTokenBalances). */
@@ -284,7 +310,7 @@ export interface VerifySimulatedSwapDeltasInput {
   readonly minimumOutAmountAtomic: bigint;
   readonly metadata: SimulatedSwapBalanceMetadata;
   /** Fee-payer/wallet index in pre/postBalances; verified tx always has wallet at 0. */
-  readonly walletAccountIndex?: number;
+  readonly walletAccountIndex?: number | undefined;
 }
 
 export interface SimulatedSwapDeltaVerification {

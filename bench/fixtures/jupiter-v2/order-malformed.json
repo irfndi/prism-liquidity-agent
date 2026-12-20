@@ -1,0 +1,13 @@
+{
+  "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "outputMint": "So11111111111111111111111111111111111111112",
+  "inAmount": "1000000000",
+  "outAmount": 6666666667,
+  "otherAmountThreshold": "6633333334",
+  "slippageBps": 50,
+  "router": "unknown-router",
+  "requestId": "",
+  "transaction": "not-base64!!",
+  "feeBps": 0,
+  "prioritizationFeeLamports": -1
+}

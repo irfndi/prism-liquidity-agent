@@ -21,11 +21,13 @@ import {
   EntryPrepService,
   MeteoraDatapiService,
   GeckoTerminalService,
+  DlmmProMarketService,
   OrcaMarketService,
   RaydiumMarketService,
   AlertService,
   type AdapterApi,
   type DbApi,
+  type DlmmProMarketApi,
   type MemoryApi,
   type MeteoraDatapiApi,
   type MeteoraPoolStats,
@@ -356,6 +358,9 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     // fires for the existing ~80 test files; feature tests enable it explicitly.
     jupiterTokenRiskEnabled: false,
     jupiterTokenRiskCacheTtlMin: 30,
+    jupiterSwapV2Mode: "off",
+    jupiterSwapV2BaseUrl: "https://api.jup.ag/swap/v2",
+    jupiterSwapV2MaxPriorityFeeLamports: 500_000,
     // Pinned false (production default true) so the gecko secondary stats source
     // never touches the network for the existing program tests; stats-pipeline
     // tests opt in explicitly.
@@ -734,6 +739,10 @@ export function makeDb(overrides: Partial<DbApi> = {}): DbApi {
     getRaydiumPaperPositions: () => unmocked("getRaydiumPaperPositions"),
     saveOrcaPaperPosition: () => unmocked("saveOrcaPaperPosition"),
     getOrcaPaperPositions: () => unmocked("getOrcaPaperPositions"),
+    saveDlmmProPaperPosition: () => unmocked("saveDlmmProPaperPosition"),
+    saveDlmmProPaperPositionIfGeneration: () => unmocked("saveDlmmProPaperPositionIfGeneration"),
+    getDlmmProPaperGeneration: () => unmocked("getDlmmProPaperGeneration"),
+    getDlmmProPaperPositions: () => unmocked("getDlmmProPaperPositions"),
     pruneSnapshots: () => unmocked("pruneSnapshots"),
     pruneAudit: () => unmocked("pruneAudit"),
     pruneSignalSnapshots: () => unmocked("pruneSignalSnapshots"),
@@ -821,11 +830,14 @@ export function makeTestLayer(opts: {
   adapter: AdapterApi;
   memoryRecorded?: RecordedMemory[];
   datapi?: MeteoraDatapiApi;
+  dlmmPro?: DlmmProMarketApi;
   orca?: OrcaMarketApi;
   raydium?: RaydiumMarketApi;
   configOverrides?: Partial<AppConfig>;
   /** Optional custom screener (defaults to an empty pool list). */
   screener?: ScreenerApi;
+  /** Optional SQLite path for the in-memory-by-default test DbApi. */
+  dbPath?: string;
   /** Optional test hook to wrap the in-memory DbApi (e.g. inject failures). */
   wrapDb?: (base: DbApi) => Partial<DbApi>;
 }) {
@@ -835,7 +847,7 @@ export function makeTestLayer(opts: {
     agentHttpPort: 0,
     ...opts.configOverrides,
   });
-  const baseDbLayer = DbLive(":memory:");
+  const baseDbLayer = DbLive(opts.dbPath ?? ":memory:");
   const wrapDb = opts.wrapDb;
   const dbLayer = wrapDb
     ? Layer.provide(
@@ -904,6 +916,13 @@ export function makeTestLayer(opts: {
     Layer.succeed(
       OrcaMarketService,
       opts.orca ?? {
+        getPool: () => Effect.succeed(null),
+        getTopPools: () => Effect.succeed([]),
+      },
+    ),
+    Layer.succeed(
+      DlmmProMarketService,
+      opts.dlmmPro ?? {
         getPool: () => Effect.succeed(null),
         getTopPools: () => Effect.succeed([]),
       },
