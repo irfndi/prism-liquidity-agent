@@ -1,7 +1,8 @@
 import { Command } from "commander";
 import { Effect } from "effect";
 import { PublicKey } from "@solana/web3.js";
-import { ConfigLive, ConfigService } from "../engine/config-service.js";
+import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
+import type { FetchLike } from "../engine/venues/readonly-http.js";
 import {
   inspectVenuePool,
   INSPECTABLE_VENUES,
@@ -96,9 +97,52 @@ export function formatVenueInspection(result: VenueInspectResult): string {
   return result.found ? formatFound(result) : formatNotFound(result);
 }
 
-async function runInspect(
+export interface VenueInspectDeps {
+  readonly fetchImpl?: FetchLike | undefined;
+  readonly dlmmProApiUrl?: string | undefined;
+  readonly loadConfig?: () => Promise<Pick<AppConfig, "dlmmProApiUrl">>;
+}
+
+async function loadVenueConfig(): Promise<Pick<AppConfig, "dlmmProApiUrl">> {
+  return Effect.runPromise(
+    Effect.provide(
+      Effect.gen(function* () {
+        return yield* ConfigService;
+      }),
+      ConfigLive,
+    ),
+  );
+}
+
+interface InspectInvocationOptions {
+  venue?: VenueId;
+  fetchImpl?: FetchLike;
+  dlmmProApiUrl?: string;
+}
+
+function reportInspectInputError(error: Error, json: boolean): void {
+  const message = error.message;
+  if (json) {
+    console.log(JSON.stringify({ ok: false, error: "invalid_input", message }));
+  } else {
+    console.error(message);
+  }
+  process.exitCode = 1;
+}
+
+function printInspectResult(result: VenueInspectResult, json: boolean): void {
+  if (json) {
+    console.log(JSON.stringify(result));
+  } else {
+    console.log(formatVenueInspection(result));
+  }
+  if (!result.found) process.exitCode = 1;
+}
+
+export async function runInspect(
   poolAddress: string,
   options: { venue?: string; json?: boolean },
+  deps: VenueInspectDeps = {},
 ): Promise<void> {
   let address: string;
   let venue: VenueId | undefined;
@@ -106,30 +150,18 @@ async function runInspect(
     address = parsePubkey(poolAddress);
     venue = parseVenue(options.venue);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (options.json === true) {
-      console.log(JSON.stringify({ ok: false, error: "invalid_input", message }));
-    } else {
-      console.error(message);
-    }
-    process.exitCode = 1;
+    const normalized = error instanceof Error ? error : new Error(String(error));
+    reportInspectInputError(normalized, options.json === true);
     return;
   }
-  const config = await Effect.runPromise(
-    Effect.gen(function* () {
-      return yield* ConfigService;
-    }).pipe(Effect.provide(ConfigLive)),
-  );
-  const result = await inspectVenuePool(address, {
-    venue,
-    baseUrl: config.dlmmProApiUrl,
-  });
-  if (options.json === true) {
-    console.log(JSON.stringify(result));
-  } else {
-    console.log(formatVenueInspection(result));
-  }
-  if (!result.found) process.exitCode = 1;
+  const config = await (deps.loadConfig ?? loadVenueConfig)();
+  const dlmmProApiUrl = deps.dlmmProApiUrl ?? config.dlmmProApiUrl;
+  const inspectOptions: InspectInvocationOptions = {};
+  if (venue !== undefined) inspectOptions.venue = venue;
+  if (deps.fetchImpl !== undefined) inspectOptions.fetchImpl = deps.fetchImpl;
+  if (dlmmProApiUrl !== undefined) inspectOptions.dlmmProApiUrl = dlmmProApiUrl;
+  const result = await inspectVenuePool(address, inspectOptions);
+  printInspectResult(result, options.json === true);
 }
 
 export const venueCommand = new Command("venue")

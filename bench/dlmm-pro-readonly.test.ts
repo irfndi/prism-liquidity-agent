@@ -256,28 +256,6 @@ describe("dlmm-pro-readonly fetch + parsing", () => {
     expect(snapshot.dlmmPro?.expectedAverageFeePct).toBe(0.5);
   });
 
-  it("parses extreme exponential decay fractions without hanging and rejects unrepresentable decay", async () => {
-    const schedule = (decayFractionPerPeriod: number) => ({
-      mode: "time_exponential" as const,
-      cliffFeePct: 10,
-      floorFeePct: 0.1,
-      periodSeconds: 3600,
-      decayFractionPerPeriod,
-    });
-    const tiny = await fetchDlmmProPoolReadOnly(POOL, {
-      fetchImpl: fetchJson(fixture({ feeSchedule: schedule(1e-16) })),
-      nowMs: OBSERVED_AT,
-    });
-    expect(tiny?.dlmmPro?.feeSchedule).not.toBeNull();
-    expect(Number.isFinite(tiny?.dlmmPro?.expectedAverageFeePct ?? Number.NaN)).toBe(true);
-    const unrepresentable = await fetchDlmmProPoolReadOnly(POOL, {
-      fetchImpl: fetchJson(fixture({ feeSchedule: schedule(1e-17) })),
-      nowMs: OBSERVED_AT,
-    });
-    expect(unrepresentable?.dlmmPro?.feeSchedule).toBeNull();
-    expect(unrepresentable?.dlmmPro?.expectedAverageFeePct).toBeNull();
-  });
-
   it("keeps malformed fee schedules/numbers explicit null and never throws", async () => {
     for (const badSchedule of [
       { mode: "unknown", cliffFeePct: 1, floorFeePct: 0 },
@@ -289,6 +267,13 @@ describe("dlmm-pro-readonly fetch + parsing", () => {
         decayPerPeriodPct: 1,
       },
       { mode: "time_exponential", cliffFeePct: 1, floorFeePct: 0, periodSeconds: 10 },
+      {
+        mode: "time_exponential",
+        cliffFeePct: 10,
+        floorFeePct: 0.1,
+        periodSeconds: 10,
+        decayFractionPerPeriod: 1e-17,
+      },
       {
         mode: "time_linear",
         cliffFeePct: 0.1,
@@ -424,33 +409,21 @@ describe("dlmm-pro scheduled fee curve", () => {
     }
   });
 
-  it("fails closed on unknown activation for decaying schedules and invalid horizons", () => {
+  it("fails closed on unknown/pre-activation activation for decaying schedules and invalid horizons", () => {
     expect(expectedAverageFeePctFromNow(linear, null, 0, 60_000)).toBeNull();
     expect(expectedAverageFeePctFromNow(exponential, undefined, 0, 60_000)).toBeNull();
     expect(expectedAverageFeePctFromNow(fixed, null, 0, 60_000)).toBe(2);
     expect(expectedAverageFeePctFromNow(linear, 0, 0, 0)).toBeNull();
     expect(expectedAverageFeePctFromNow(linear, 0, 0, -1)).toBeNull();
     expect(expectedAverageFeePctFromNow(linear, 0, Number.NaN, 60_000)).toBeNull();
-    expect(expectedAverageFeePctFromNow(linear, 0, Number.NaN, 60_000)).toBeNull();
     expect(expectedAverageFeePctFromNow({ ...linear, periodSeconds: 0 }, 0, 0, 60_000)).toBeNull();
-  });
-
-  it("averages only the active overlap when activation is after now (no horizon shift)", () => {
-    // Horizon ends before activation → no active overlap → null.
-    expect(expectedAverageFeePctFromNow(linear, 60_000, 0, 60_000)).toBeNull();
-    expect(expectedAverageFeePctFromNow(linear, 60_000, 0, 30_000)).toBeNull();
-    // Partial overlap [30s, 60s] is averaged over the active sub-interval only,
-    // not silently shifted to [30s, 90s].
-    expect(expectedAverageFeePctFromNow(linear, 30_000, 0, 60_000)).toBeCloseTo(
-      expectedAverageFeePct(linear, 30) ?? Number.NaN,
-      10,
-    );
-    expect(expectedAverageFeePctFromNow(linear, 30_000, 0, 60_000)).not.toBeCloseTo(
+    // Pre-activation horizon fails closed instead of shifting to activation.
+    expect(expectedAverageFeePctFromNow(linear, 10_000, 9_999, 60_000)).toBeNull();
+    expect(expectedAverageFeePctFromNow(fixed, 10_000, 9_999, 60_000)).toBe(2);
+    expect(expectedAverageFeePctFromNow(linear, 10_000, 10_000, 60_000)).toBeCloseTo(
       expectedAverageFeePct(linear, 60) ?? Number.NaN,
-      6,
+      12,
     );
-    // Fixed schedules stay activation-independent.
-    expect(expectedAverageFeePctFromNow(fixed, 1_000_000, 0, 60_000)).toBe(2);
   });
 
   it("reads the current scheduled fee and average at observation time through the snapshot", async () => {
@@ -524,6 +497,71 @@ describe("dlmm-pro fail-closed enter eligibility + triage warnings", () => {
     );
   });
 
+  it("fails closed for out-of-range activation timestamps and never throws in triage", async () => {
+    const snapshot = await snapshotFor({
+      activationTimeMs: 1e20,
+      activationTime: undefined,
+    });
+    expect(snapshot.dlmmPro?.activationTimeMs).toBeNull();
+    expect(snapshot.dlmmPro?.poolEnterEligibility.eligible).toBe(false);
+    const report = buildVenueTriageReport(snapshot);
+    expect(report.warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("activation time unknown")]),
+    );
+    // Defense in depth: a manually-built snapshot carrying the invalid value
+    // must not crash buildVenueTriageReport via Date#toISOString.
+    const details = snapshot.dlmmPro;
+    if (details === undefined) expect.fail("fixture must include dlmmPro details");
+    const invalid = { ...snapshot, dlmmPro: { ...details, activationTimeMs: 1e20 } };
+    const invalidReport = buildVenueTriageReport(invalid);
+    expect(invalidReport.warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("invalid or out of range")]),
+    );
+  });
+
+  it("does not emit a cliff-fee warning once the schedule has decayed to its floor", async () => {
+    const schedule: FeeSchedule = {
+      mode: "time_linear",
+      cliffFeePct: 10,
+      floorFeePct: 1,
+      periodSeconds: 10,
+      decayPerPeriodPct: 1,
+    };
+    const snapshot = await snapshotFor(
+      {
+        feeSchedule: schedule,
+        activationTime: Math.floor((OBSERVED_AT - 120_000) / 1000),
+      },
+      { holdHorizonMs: 60_000 },
+    );
+    const report = buildVenueTriageReport(snapshot);
+    expect(snapshot.dlmmPro?.feePctNow).toBe(1);
+    expect(snapshot.dlmmPro?.expectedAverageFeePct).toBe(1);
+    expect(report.warnings.some((warning) => warning.includes("scheduled fee is a cliff"))).toBe(
+      false,
+    );
+  });
+
+  it("fails scheduled average closed for a pre-activation observation", async () => {
+    const schedule: FeeSchedule = {
+      mode: "time_linear",
+      cliffFeePct: 10,
+      floorFeePct: 1,
+      periodSeconds: 10,
+      decayPerPeriodPct: 1,
+    };
+    const snapshot = await snapshotFor({
+      feeSchedule: schedule,
+      activationTime: Math.floor((OBSERVED_AT + 60_000) / 1000),
+    });
+    expect(snapshot.dlmmPro?.feePctNow).toBeNull();
+    expect(snapshot.dlmmPro?.expectedAverageFeePct).toBeNull();
+    expect(snapshot.dlmmPro?.poolEnterEligibility.eligible).toBe(false);
+    expect(buildVenueTriageReport(snapshot).warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("activates at")]),
+    );
+  });
+
   it("reports scheduled average/tick spacing/limit orders and cliff-fee warnings in triage", async () => {
     const schedule: FeeSchedule = {
       mode: "time_linear",
@@ -552,39 +590,6 @@ describe("dlmm-pro fail-closed enter eligibility + triage warnings", () => {
         expect.stringContaining("non-Meteora stats provenance"),
         expect.stringContaining("no atomic rebalance"),
       ]),
-    );
-  });
-
-  it("validates out-of-range activation timestamps instead of throwing in triage", async () => {
-    const snapshot = await snapshotFor({ activationTimeMs: 1e20 });
-    expect(snapshot.dlmmPro?.poolEnterEligibility.eligible).toBe(false);
-    const report = buildVenueTriageReport(snapshot);
-    expect(report.poolEnterEligible).toBe(false);
-    expect(report.warnings).toEqual(
-      expect.arrayContaining([expect.stringContaining("activation time is invalid")]),
-    );
-  });
-
-  it("does not warn about a cliff once the scheduled fee has decayed to the floor", async () => {
-    const schedule: FeeSchedule = {
-      mode: "time_linear",
-      cliffFeePct: 10,
-      floorFeePct: 0.05,
-      periodSeconds: 3_600,
-      decayPerPeriodPct: 2,
-    };
-    const decayed = await snapshotFor(
-      {
-        activationTime: Math.floor((OBSERVED_AT - 10 * 3_600_000) / 1000),
-        feeSchedule: schedule,
-      },
-      { holdHorizonMs: 2 * 3_600_000 },
-    );
-    expect(decayed.dlmmPro?.feePctNow).toBe(0.05);
-    expect(decayed.dlmmPro?.expectedAverageFeePct).toBe(0.05);
-    const report = buildVenueTriageReport(decayed);
-    expect(report.warnings.some((warning) => warning.includes("scheduled fee is a cliff"))).toBe(
-      false,
     );
   });
 

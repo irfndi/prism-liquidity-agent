@@ -194,32 +194,41 @@ describe("fee schedules (DLMM Pro cliff-decay economics)", () => {
     expect(expectedAverageFeePct({ ...linear, periodSeconds: -1 }, 100)).toBeNull();
   });
 
-  it("expectedAverageFeePct: extreme exponential decay fractions stay finite and never hang", () => {
-    const slowExponential = (decayFractionPerPeriod: number): FeeSchedule => ({
+  it("exponential decay floors terminate safely for extreme decay fractions", () => {
+    const slow: FeeSchedule = {
       mode: "time_exponential",
       cliffFeePct: 10,
       floorFeePct: 0.1,
-      periodSeconds: 3600,
-      decayFractionPerPeriod,
-    });
-    // 1e-3: kFloor = 4603 (floor 0.1 reached at period 4603, still above at 4602).
-    const thousandth = slowExponential(1e-3);
-    expect(feePctAt(thousandth, 3600 * 4602)).toBeGreaterThan(0.1);
-    expect(feePctAt(thousandth, 3600 * 4603)).toBe(0.1);
-    expect(expectedAverageFeePct(thousandth, 3600 * 5000)).not.toBeNull();
+      periodSeconds: 1,
+      decayFractionPerPeriod: 1e-3,
+    };
+    // kFloor = ceil(log(0.1/10) / log(0.999)) = 4603 periods.
+    expect(feePctAt(slow, 4602)).toBeGreaterThan(0.1);
+    expect(feePctAt(slow, 4603)).toBe(0.1);
+    const q = 0.999;
+    const expectedSlow = ((10 * (1 - q ** 4603)) / (1 - q) + (5000 - 4603) * 0.1) / 5000;
+    expect(expectedAverageFeePct(slow, 5000)).toBeCloseTo(expectedSlow, 9);
 
-    // 1e-16: kFloor exceeds Number.MAX_SAFE_INTEGER — must terminate and stay finite.
-    const tiny = slowExponential(1e-16);
-    expect(feePctAt(tiny, 0)).toBe(10);
-    const tinyAverage = expectedAverageFeePct(tiny, 3600);
-    expect(tinyAverage).not.toBeNull();
-    expect(Number.isFinite(tinyAverage ?? Number.NaN)).toBe(true);
-    expect(tinyAverage).toBeCloseTo(10, 8);
+    const ultraTiny: FeeSchedule = {
+      mode: "time_exponential",
+      cliffFeePct: 10,
+      floorFeePct: 0.1,
+      periodSeconds: 1,
+      decayFractionPerPeriod: 1e-16,
+    };
+    const ultraAverage = expectedAverageFeePct(ultraTiny, 3600);
+    expect(ultraAverage).not.toBeNull();
+    expect(Number.isFinite(ultraAverage ?? Number.NaN)).toBe(true);
 
-    // 1e-17: 1 - fraction rounds to 1 (unrepresentable decay) — rejected fail-closed.
-    const unrepresentable = slowExponential(1e-17);
-    expect(feePctAt(unrepresentable, 0)).toBeNull();
-    expect(expectedAverageFeePct(unrepresentable, 3600)).toBeNull();
+    const roundedToOne: FeeSchedule = {
+      mode: "time_exponential",
+      cliffFeePct: 10,
+      floorFeePct: 0.1,
+      periodSeconds: 1,
+      decayFractionPerPeriod: 1e-17,
+    };
+    expect(feePctAt(roundedToOne, 0)).toBeNull();
+    expect(expectedAverageFeePct(roundedToOne, 3600)).toBeNull();
   });
 });
 

@@ -17,7 +17,25 @@ import {
   queryOne,
   runOne,
   textColumn,
+  tryDb,
 } from "./context.js";
+
+const DLMM_PRO_PAPER_RESET_GENERATION_KEY = "dlmm_pro_paper_reset_generation";
+
+function parseResetGeneration(value: string | undefined): number {
+  if (value === undefined) return 0;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+}
+
+function readDlmmProPaperResetGeneration(db: Database): number {
+  const row = queryOne<{ value: string }>(
+    db,
+    "SELECT value FROM metadata WHERE key = ?",
+    DLMM_PRO_PAPER_RESET_GENERATION_KEY,
+  );
+  return parseResetGeneration(row?.value);
+}
 
 function rowToRaydiumPaperPosition(row: DbRow): RaydiumPaperPositionRecord {
   return {
@@ -193,59 +211,41 @@ export function readDlmmProPaperBookReadOnly(
   }
 }
 
-const DLMM_PRO_PAPER_GENERATION_KEY = "dlmm_pro_paper_generation";
-
-function readDlmmProPaperGeneration(db: Database): number {
-  const row = queryOne<{ value: string }>(
-    db,
-    "SELECT value FROM metadata WHERE key = ?",
-    DLMM_PRO_PAPER_GENERATION_KEY,
-  );
-  if (row === null) return 0;
-  const parsed = Number.parseInt(row.value, 10);
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
-}
-
-function nextDlmmProPaperGeneration(current: number): number {
-  return Number.isSafeInteger(current) && current >= 0 && current < Number.MAX_SAFE_INTEGER
-    ? current + 1
-    : 1;
-}
-
 /**
  * Clear the isolated paper-only DLMM Pro book. Never creates a missing DB
  * (returns 0), never touches any other table, and returns rows deleted.
- * Bumps the persisted book generation in the same transaction so an in-flight
- * refresh cannot write stale rows back after a reset.
+ * Deletion and the reset-generation bump are atomic in one SQLite transaction
+ * so an in-flight refresh can detect the reset and abort stale writes.
  */
 export function resetDlmmProPaperBook(dbPath: string): number {
   if (!existsSync(dbPath)) return 0;
   const db = new Database(dbPath);
   try {
+    db.exec("PRAGMA busy_timeout = 5000;");
     const table = queryOne<{ name: string }>(
       db,
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'dlmm_pro_paper_positions'",
     );
     if (table === null) return 0;
-    const hasMetadata =
-      queryOne<{ name: string }>(
-        db,
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'metadata'",
-      ) !== null;
-    let deleted = 0;
-    db.transaction(() => {
-      deleted = db.run("DELETE FROM dlmm_pro_paper_positions").changes;
-      if (!hasMetadata) return;
-      const next = nextDlmmProPaperGeneration(readDlmmProPaperGeneration(db));
+    return db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS metadata (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+      `);
+      const deleted = db.run("DELETE FROM dlmm_pro_paper_positions").changes;
+      const nextGeneration = readDlmmProPaperResetGeneration(db) + 1;
       runOne(
         db,
         "INSERT OR REPLACE INTO metadata (key, value, updated_at) VALUES (?, ?, ?)",
-        DLMM_PRO_PAPER_GENERATION_KEY,
-        String(next),
+        DLMM_PRO_PAPER_RESET_GENERATION_KEY,
+        String(nextGeneration),
         Date.now(),
       );
+      return Number(deleted);
     })();
-    return deleted;
   } finally {
     db.close();
   }
@@ -344,11 +344,16 @@ interface PaperStore {
   readonly saveDlmmProPaperPosition: (
     position: DlmmProPaperPositionRecord,
   ) => Effect.Effect<void, Error>;
-  readonly saveDlmmProPaperPositionIfGeneration: (
+  /**
+   * Upsert only when the persisted reset generation still equals
+   * `expectedGeneration` (checked inside the write transaction). Returns false
+   * when a reset intervened so the caller aborts its stale refresh batch.
+   */
+  readonly saveDlmmProPaperPositionIfResetGeneration: (
     position: DlmmProPaperPositionRecord,
     expectedGeneration: number,
   ) => Effect.Effect<boolean, Error>;
-  readonly getDlmmProPaperGeneration: () => Effect.Effect<number, Error>;
+  readonly getDlmmProPaperResetGeneration: () => Effect.Effect<number, Error>;
   readonly getDlmmProPaperPositions: () => Effect.Effect<
     ReadonlyArray<DlmmProPaperPositionRecord>,
     Error
@@ -537,12 +542,18 @@ export function createPaperStore(db: Database): PaperStore {
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),
 
-    saveDlmmProPaperPositionIfGeneration: (position, expectedGeneration) =>
+    saveDlmmProPaperPositionIfResetGeneration: (position, expectedGeneration) =>
       Effect.try({
         try: () => {
           let saved = false;
           db.transaction(() => {
-            if (readDlmmProPaperGeneration(db) !== expectedGeneration) return;
+            if (
+              !Number.isSafeInteger(expectedGeneration) ||
+              expectedGeneration < 0 ||
+              readDlmmProPaperResetGeneration(db) !== expectedGeneration
+            ) {
+              return;
+            }
             upsertDlmmProPaperPosition(db, position);
             saved = true;
           })();
@@ -551,11 +562,7 @@ export function createPaperStore(db: Database): PaperStore {
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),
 
-    getDlmmProPaperGeneration: () =>
-      Effect.try({
-        try: () => readDlmmProPaperGeneration(db),
-        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
-      }),
+    getDlmmProPaperResetGeneration: () => tryDb(() => readDlmmProPaperResetGeneration(db)),
 
     getDlmmProPaperPositions: () =>
       Effect.try({

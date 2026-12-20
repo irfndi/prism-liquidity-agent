@@ -1039,47 +1039,6 @@ def orca_realized_gain_c (value_c fees_c close_c deposit_c : Nat) : Nat :=
 /-- Paper realized loss magnitude in cents: the mirror shortfall. -/
 def orca_realized_loss_c (value_c fees_c close_c deposit_c : Nat) : Nat :=
   (close_c + deposit_c) - (value_c + fees_c)
-
-/-! ## DLMM Pro paper-only lane
-
-Ported from `engine/dlmm-pro-paper-service.ts` (paper simulation only) and
-the scheduled-fee/access gates in `engine/venues/dlmm-pro-readonly.ts`.
-Admission is fail-closed: unknown access state, pre-activation, or an unknown
-scheduled-fee APR rejects; the floor is evaluated on the remaining-hold
-time-weighted scheduled fee. The refresh host never persists new entries when
-close persistence failed, and a reset generation change discards stale writes. -/
-
-/-- Lane gate (`scheduleDlmmProPaperRefresh` + `refreshDlmmProPaperLane`):
-the paper-only DLMM Pro lane runs iff enabled AND paper trading. -/
-def dlmm_pro_paper_runs (enabled paper : Bool) : Bool := enabled && paper
-
-/-- Access-state admission projection (`hasOpenAccessState` +
-`readEnterEligibility`): active flag, known/elapsed activation, clear
-breaker/actions and eligibility must all be confirmed true. Unknown access
-state projects to false and rejects fail-closed (so does pre-activation). -/
-def dlmm_pro_access_open
-    (is_active activation_known activated breaker_clear actions_clear eligible : Bool) : Bool :=
-  is_active && activation_known && activated && breaker_clear && actions_clear && eligible
-
-/-- Scheduled-fee APR floor check on the remaining-hold average: unknown or
-below-floor fails closed. -/
-def dlmm_pro_fee_floor_ok (fee_apr_known : Bool) (fee_apr fee_apr_floor : Nat) : Bool :=
-  fee_apr_known && decide (fee_apr_floor ≤ fee_apr)
-
-/-- Candidate admission (`hasValidDlmmProAdmission` + `meetsClmmPaperMarketFloors`):
-basic pool fields, open access, positive volume, known fee APR at/above the
-configured floor, and known age/TVL at/above their floors. -/
-def dlmm_pro_candidate_admitted
-    (basic_fields access_open volume_pos fee_apr_known age_known : Bool)
-    (fee_apr fee_apr_floor tvl tvl_floor age age_floor : Nat) : Bool :=
-  basic_fields && access_open && volume_pos && age_known &&
-    dlmm_pro_fee_floor_ok fee_apr_known fee_apr fee_apr_floor &&
-    decide (tvl_floor ≤ tvl) && decide (age_floor ≤ age)
-
-/-- Entry-persistence gate (`refreshDlmmProPaperLane`): an entry is persisted
-only when one was wanted AND no close persistence failed. -/
-def dlmm_pro_entry_allowed_after_close (close_failed entry_wanted : Bool) : Bool :=
-  entry_wanted && !close_failed
 /-- Live-execution gate (`evaluateVenueLiveGate` in engine/venue-execution.ts,
 as wired by `raydiumLiveGateFromConfig`): a live Raydium CLMM action runs
 iff the operator flag is on AND paper trading is off AND a wallet is present
@@ -1614,6 +1573,78 @@ def settlement_retry_state
   | false, _, true => 0
   | false, true, false => 1
   | false, false, false => 0
+
+/-! ## DLMM Pro paper-only scheduled-fee lane
+
+Ported from `engine/venues/dlmm-pro-readonly.ts` (activation/circuit-breaker
+access gate + linear scheduled-fee horizon average), `engine/pool-kind.ts`
+(`feePctAt`/`expectedAverageFeePct` linear step), and
+`engine/dlmm-pro-paper-service.ts` (paper-only admission + nowMs evaluation).
+Fees are hundredths of a percent (10000 = 100%), times/periods are whole
+Nat units (the host rounds to the kernel units before probing). The
+activation boundary is inclusive (`now >= activation`) and unknown access or
+a tripped/disabled breaker fails closed. -/
+
+/-- Lane gate (`scheduleDlmmProPaperRefresh`, scan-universe.ts): the paper-only
+DLMM Pro lane runs iff enabled AND paper trading is on. -/
+def dlmm_pro_paper_runs (enabled paper : Bool) : Bool := enabled && paper
+
+/-- Activation readiness: known activation time at or before `now`
+(inclusive boundary, matching `nowMs >= activationTimeMs`). Unknown activation
+or a pre-activation horizon fails closed. -/
+def dlmm_pro_activation_ready
+    (activation_known : Bool) (now activation : Nat) : Bool :=
+  activation_known && decide (activation ≤ now)
+
+/-- Circuit-breaker clearance: both states known AND breaker not tripped AND
+actions not disabled. Any unknown/tripped/disabled state fails closed. -/
+def dlmm_pro_breaker_clear
+    (tripped_known tripped actions_known actions_disabled : Bool) : Bool :=
+  tripped_known && !tripped && actions_known && !actions_disabled
+
+/-- Fail-closed access gate (`hasOpenAccessState` + `poolEnterEligibility`):
+active, eligible, activation-ready, and breaker-clear are all required. -/
+def dlmm_pro_access_open
+    (is_active activation_known eligible tripped_known tripped
+      actions_known actions_disabled : Bool)
+    (now activation : Nat) : Bool :=
+  is_active && eligible &&
+    dlmm_pro_activation_ready activation_known now activation &&
+    dlmm_pro_breaker_clear tripped_known tripped actions_known actions_disabled
+
+/-- Paper admission (`isDlmmProPaperCandidate`): basic pool fields + open
+access + known/positive market fields at/above the TVL/APR/age floors. -/
+def dlmm_pro_candidate_admitted
+    (venue_ok price_ok tick_known schedule_known is_active eligible
+      activation_known tripped_known tripped actions_known actions_disabled
+      tvl_known volume_pos fee_known age_known : Bool)
+    (now activation tvl fee_apr age tvl_floor fee_apr_floor age_floor : Nat) : Bool :=
+  venue_ok && price_ok && tick_known && schedule_known &&
+    dlmm_pro_access_open is_active activation_known eligible tripped_known
+      tripped actions_known actions_disabled now activation &&
+    tvl_known && volume_pos && fee_known && age_known &&
+    decide (tvl_floor ≤ tvl) && decide (fee_apr_floor ≤ fee_apr) &&
+    decide (age_floor ≤ age)
+
+/-- Scheduled fee percent in the k-th period (`feePctAt`: linear decay
+floored at `floor`, `cliff - decay * k` saturating at 0 then max floor). -/
+def dlmm_pro_period_fee (cliff floor decay k : Nat) : Nat :=
+  max floor (cliff - decay * k)
+
+/-- Cumulative scheduled fee percent over the first `n` full periods. -/
+def dlmm_pro_sum_fee (cliff floor decay : Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 =>
+      dlmm_pro_period_fee cliff floor decay n +
+        dlmm_pro_sum_fee cliff floor decay n
+
+/-- Time-weighted average scheduled fee percent over `n` full periods
+(`expectedAverageFeePct` linear schedule, integer division floors); a zero
+horizon is the cliff fee. -/
+def dlmm_pro_avg_fee (cliff floor decay : Nat) : Nat → Nat
+  | 0 => cliff
+  | n + 1 =>
+      dlmm_pro_sum_fee cliff floor decay (n + 1) / (n + 1)
 
 /-! ## Version policy (enter-only halt, issue #499)
 
