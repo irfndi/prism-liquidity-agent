@@ -513,13 +513,17 @@ function checkV1ComputeBudgetConfig(args: {
     }
   }
   if (config.priorityFee !== null) {
-    if (!Number.isFinite(config.priorityFee) || config.priorityFee < 0) {
+    if (
+      !Number.isFinite(config.priorityFee) ||
+      config.priorityFee < 0 ||
+      !Number.isSafeInteger(config.priorityFee)
+    ) {
       addViolation(
         violations,
         "compute_budget_invalid",
         `v1 transaction priorityFee ${config.priorityFee} is invalid`,
       );
-    } else if (BigInt(Math.trunc(config.priorityFee)) > maxPriorityFeeLamports) {
+    } else if (BigInt(config.priorityFee) > maxPriorityFeeLamports) {
       addViolation(
         violations,
         "priority_fee_exceeded",

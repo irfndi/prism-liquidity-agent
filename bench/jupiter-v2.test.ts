@@ -815,6 +815,15 @@ describe("verifyJupiterV2Transaction invariants", () => {
       true,
     );
 
+    const fractionalOverCap = verifyJupiterV2Transaction({
+      ...baseVerifyInput(),
+      transaction: buildV1([swapInstruction()], { ...validConfig, priorityFee: 500_000.5 }),
+    });
+    expect(fractionalOverCap.ok).toBe(false);
+    expect(
+      fractionalOverCap.violations.some((violation) => violation.code === "compute_budget_invalid"),
+    ).toBe(true);
+
     const hostile = verifyJupiterV2Transaction({
       ...baseVerifyInput(),
       transaction: buildV1(
