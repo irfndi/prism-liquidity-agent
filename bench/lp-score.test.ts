@@ -7,14 +7,7 @@ import { Effect } from "effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { buildReportAnalytics } from "../engine/report-analytics.js";
-import {
-  LP_SCORE_MODEL_VERSION,
-  LP_SCORE_WEIGHTS,
-  buildReportLpScore,
-  computeLpScore,
-  type LpScoreInput,
-  type LpScorePosition,
-} from "../engine/lp-score.js";
+import { buildReportLpScore, type LpScoreInput, type LpScorePosition } from "../engine/lp-score.js";
 import { validateCliEnvelope } from "../engine/harness-contracts.js";
 import type { JsonValue } from "../engine/types.js";
 import { formatReportText } from "../cli/report.js";
@@ -25,6 +18,19 @@ const CLI = path.join(__dirname, "..", "cli", "index.ts");
 const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
 const MONTH_START = Date.UTC(2026, 11, 1, 0, 0, 0);
 const NOV_CLOSE = Date.UTC(2026, 10, 30, 23, 0, 0);
+const LP_SCORE_MODEL_VERSION = "prism-lp-diagnostic-v1";
+const LP_SCORE_WEIGHTS = {
+  profitEarned: 0.3,
+  capitalEfficiency: 0.2,
+  feeEfficiency: 0.2,
+  consistency: 0.15,
+  lossControl: 0.15,
+} as const;
+
+function computeLpScore(input: LpScoreInput) {
+  const block = buildReportLpScore(input.positions, NOW);
+  return input.currency === "sol" ? block.sol : block.usd;
+}
 
 function closedPosition(
   overrides: Partial<LpScorePosition> & { readonly closedAt: number },

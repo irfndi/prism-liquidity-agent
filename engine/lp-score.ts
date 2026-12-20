@@ -35,21 +35,21 @@ import type { PositionRecord } from "./db-service.js";
 
 export type LpScoreCurrency = "usd" | "sol";
 
-export const LP_SCORE_MODEL_VERSION = "prism-lp-diagnostic-v1";
-export const LP_SCORE_DUST_USD = 10;
-export const LP_SCORE_NEUTRAL_PNL_FRACTION = 0.0001;
-export const LP_SCORE_REQUIRED_ACTIVE_WEEKS = 4;
-export const LP_SCORE_WEIGHTS = {
+const LP_SCORE_MODEL_VERSION = "prism-lp-diagnostic-v1";
+const LP_SCORE_DUST_USD = 10;
+const LP_SCORE_NEUTRAL_PNL_FRACTION = 0.0001;
+const LP_SCORE_REQUIRED_ACTIVE_WEEKS = 4;
+const LP_SCORE_WEIGHTS = {
   profitEarned: 0.3,
   capitalEfficiency: 0.2,
   feeEfficiency: 0.2,
   consistency: 0.15,
   lossControl: 0.15,
 } as const;
-export const LP_SCORE_REFERENCE_PROFIT = { usd: 100, sol: 1 } as const;
-export const LP_SCORE_REFERENCE_RETURN_PCT = 10;
-export const LP_SCORE_LOSS_CONTROL_DECAY_PCT = 10;
-export const LP_SCORE_NOTE =
+const LP_SCORE_REFERENCE_PROFIT = { usd: 100, sol: 1 } as const;
+const LP_SCORE_REFERENCE_RETURN_PCT = 10;
+const LP_SCORE_LOSS_CONTROL_DECAY_PCT = 10;
+const LP_SCORE_NOTE =
   "Internal Prism diagnostic aligned to Fabriq's documented five-dimension/weights LP score. " +
   "Fabriq does not publish exact dimension formulas, so dimension curves here are heuristic " +
   "for self-review, not an official Fabriq score. Closed positions only, >= $10 known deposits; " +
@@ -623,7 +623,7 @@ function statusForEvidence(evidence: LpScoreEvidence): LpScoreResult["status"] {
  * [fromMs, toMs] closed-at window. Pure: no IO, no clock reads. Invalid rows
  * are counted in coverage and excluded, never coerced to zero.
  */
-export function computeLpScore(input: LpScoreInput): LpScoreResult {
+function computeLpScore(input: LpScoreInput): LpScoreResult {
   const fromMs = finiteOrNull(input.fromMs);
   const toMs = finiteOrNull(input.toMs);
   const currency = input.currency;
@@ -664,7 +664,7 @@ export interface LpScoreWindow {
 }
 
 /** UTC calendar-month start (month-to-date window) containing `nowMs`. */
-export function utcMonthToDateWindow(nowMs: number): LpScoreWindow {
+function utcMonthToDateWindow(nowMs: number): LpScoreWindow {
   const now = Number.isFinite(nowMs) && Math.abs(nowMs) <= 8.64e15 ? nowMs : Date.now();
   const date = new Date(now);
   const fromMs = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
