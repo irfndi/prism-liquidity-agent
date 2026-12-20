@@ -87,7 +87,9 @@ import {
   trailingRealizedPnlSumUsd,
 } from "../engine/pnl-halt.js";
 import {
+  DEFAULT_NET_BLEED_MIN_AGE_MS,
   computeTrailingDrawdown,
+  isNetBleedCandidate,
   launchEquityTakeProfitTriggered,
   trailingEquityUsd,
 } from "../engine/cycle/launch-helpers.js";
@@ -1148,6 +1150,38 @@ describeIf("lean parity", () => {
         `K.ta_maturity_h(${leanBool(v.floor)}, ${Math.round(v.accrued * 100)}n, ${Math.round(v.rt * 100)}n, ${v.ageH}n, ${v.fallbackH}n, ${v.staticH}n)`,
       );
       expect(Number(lean) * H).toBe(tsMs);
+    }
+  });
+
+  it("net-bleed maturity kernel matches fresh-dip-entry grace + mature exit (live churn bug)", () => {
+    const minAgeMs = Math.min(43_200_000, DEFAULT_NET_BLEED_MIN_AGE_MS);
+    expect(minAgeMs).toBe(15 * 60_000);
+    const vectors = [
+      { ageMs: 2 * 60_000, minAgeMs, netPct: 0, floorPct: 1 },
+      { ageMs: 15 * 60_000, minAgeMs, netPct: 0, floorPct: 1 },
+      { ageMs: 15 * 60_000, minAgeMs, netPct: 0.99, floorPct: 1 },
+      { ageMs: 15 * 60_000, minAgeMs, netPct: 1, floorPct: 1 },
+      { ageMs: 15 * 60_000, minAgeMs, netPct: -5, floorPct: 1 },
+      { ageMs: 16 * 60_000, minAgeMs: 0, netPct: 0, floorPct: 1 },
+    ] as const;
+    for (const v of vectors) {
+      const candidate = isNetBleedCandidate(
+        true,
+        "launch",
+        true,
+        true,
+        1_000,
+        1_000,
+        v.ageMs,
+        v.minAgeMs,
+      );
+      const tsFires = candidate && v.netPct < v.floorPct;
+      const netNeg = v.netPct < 0;
+      const netMag = Math.round(Math.abs(v.netPct) * 100);
+      const lean = runLeanBool(
+        `K.net_bleed_fires(${leanBool(candidate)}, ${v.ageMs}n, ${v.minAgeMs}n, ${leanBool(netNeg)}, ${netMag}n, ${Math.round(v.floorPct * 100)}n)`,
+      );
+      expect(lean).toBe(tsFires);
     }
   });
 

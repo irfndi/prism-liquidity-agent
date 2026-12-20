@@ -23,6 +23,7 @@ import { parseJsonMetadata } from "../paper-ledger.js";
 import { routeProbeNegativeTtlMs, routeProbePositiveTtlMs } from "../route-probe.js";
 import {
   DEFAULT_COLD_START_IN_RANGE_PCT,
+  DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
   estimateEmpiricalTimeInRange,
   timeInRangeFractionFromStats,
 } from "../range-stats.js";
@@ -192,7 +193,20 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
       coldStartPrior: rt.coldStartInRangePrior(),
     }).timeInRangePct;
   rt.resolvePositionRealizedTimeInRangePct = (positionId: string): number | null => {
-    const fraction = timeInRangeFractionFromStats(rt.positionRangeStatsCache.get(positionId));
+    const baseMinTrackedMs = Math.max(
+      (rt.config.scanIntervalMs ?? 60_000) * 5,
+      DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
+    );
+    // Economic-exit maturity can only shorten the default grace (0 disables
+    // it in tests); it never makes a 1m observation window trustworthy.
+    const minTrackedMs = Math.min(
+      rt.config.minYieldExitAgeMs ?? baseMinTrackedMs,
+      baseMinTrackedMs,
+    );
+    const fraction = timeInRangeFractionFromStats(
+      rt.positionRangeStatsCache.get(positionId),
+      minTrackedMs,
+    );
     return fraction === null ? null : fraction;
   };
   /** Retry the latest absolute baseline snapshot until metadata persistence succeeds. */

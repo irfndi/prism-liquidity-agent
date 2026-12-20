@@ -404,6 +404,14 @@ private def runKernel : String → List String → Option String
       let bn ← parseBool c
       let bm ← parseNat d
       return toString (signed_ge an am bn bm)
+  | "net_bleed_fires", [a, b, c, d, e, f] => do
+      let candidate ← parseBool a
+      let ageMs ← parseNat b
+      let minAgeMs ← parseNat c
+      let netNeg ← parseBool d
+      let netMag ← parseNat e
+      let floorMag ← parseNat f
+      return toString (net_bleed_fires candidate ageMs minAgeMs netNeg netMag floorMag)
   | "falling_knife_blocks", [a, b, c, d, e, f] => do
       let driftKnown ← parseBool a
       let hasNonMajor ← parseBool b

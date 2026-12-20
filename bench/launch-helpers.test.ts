@@ -9,6 +9,7 @@ import {
   runnerObservationMaxGapMs,
 } from "../engine/market-runner.js";
 import {
+  DEFAULT_NET_BLEED_MIN_AGE_MS,
   buildHotEnterReasoning,
   computeTrailingDrawdown,
   computeUnrealizedPnlPct,
@@ -70,6 +71,19 @@ describe("isNetBleedCandidate", () => {
     expect(isNetBleedCandidate(true, "launch", false, true, 100, 100)).toBe(false);
     expect(isNetBleedCandidate(true, "launch", true, false, 100, 100)).toBe(false);
     expect(isNetBleedCandidate(true, "launch", true, true, 0, 0)).toBe(false);
+  });
+
+  it("requires the 15-minute minimum position age (capped by a shorter configured maturity)", () => {
+    expect(DEFAULT_NET_BLEED_MIN_AGE_MS).toBe(15 * 60_000);
+    const minAgeMs = Math.min(43_200_000, DEFAULT_NET_BLEED_MIN_AGE_MS);
+    expect(minAgeMs).toBe(DEFAULT_NET_BLEED_MIN_AGE_MS);
+    expect(isNetBleedCandidate(true, "launch", true, true, 100, 100, 2 * 60_000, minAgeMs)).toBe(
+      false,
+    );
+    expect(isNetBleedCandidate(true, "launch", true, true, 100, 100, minAgeMs, minAgeMs)).toBe(
+      true,
+    );
+    expect(isNetBleedCandidate(true, "launch", true, true, 100, 100, 60_000, 0)).toBe(true);
   });
 });
 

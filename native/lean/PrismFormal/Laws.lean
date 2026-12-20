@@ -685,6 +685,22 @@ theorem runner_negative_drift_vs_positive_floor_rejects : (runner_admitted (true
 
 theorem signed_ge_nonnegative_clears_negative_floor : (signed_ge (false) (0) (true) (8)) = true := by decide
 
+/-! ## Runner `[net-bleed]` maturity: fresh dip entries are never churn-exited -/
+
+theorem net_bleed_young_dip_entry_holds : (net_bleed_fires (true) (120000) (900000) (false) (0) (100)) = false := by decide
+
+theorem net_bleed_before_grace_holds_at_zero_net : (net_bleed_fires (true) (899999) (900000) (false) (0) (100)) = false := by decide
+
+theorem net_bleed_mature_below_floor_fires : (net_bleed_fires (true) (960000) (900000) (false) (99) (100)) = true := by decide
+
+theorem net_bleed_mature_at_floor_holds : (net_bleed_fires (true) (960000) (900000) (false) (100) (100)) = false := by decide
+
+theorem net_bleed_mature_zero_net_fires : (net_bleed_fires (true) (900000) (900000) (false) (0) (100)) = true := by decide
+
+theorem net_bleed_mature_negative_net_fires : (net_bleed_fires (true) (900000) (900000) (true) (500) (100)) = true := by decide
+
+theorem net_bleed_non_candidate_never_fires : (net_bleed_fires (false) (960000) (0) (false) (0) (100)) = false := by decide
+
 theorem halt_blocks_enter_only : ∀ (h : Bool), (halt_blocks_enter (true) (h)) = h := by decide
 
 theorem halt_never_blocks_non_enter : ∀ (h : Bool), (halt_blocks_enter (false) (h)) = false := by decide

@@ -4,6 +4,7 @@ import { Effect } from "effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService } from "../engine/services.js";
 import {
+  DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
   advancePositionRangeStats,
   computeGeometricTotalWidthPct,
   estimateEmpiricalTimeInRange,
@@ -192,6 +193,33 @@ describe("realized lifetime range counters", () => {
     // Clock skew never moves the timestamp backwards or adds negative time.
     const skewed = advancePositionRangeStats(oor, { nowMs: 100_000, inRange: true });
     expect(skewed).toEqual(oor);
+  });
+
+  it("requires the minimum observation window before trusting realized time-in-range", () => {
+    const windowMs = 15 * 60_000;
+    expect(DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS).toBe(windowMs);
+    const oneMinuteOor = { inRangeMs: 0, trackedRangeMs: 60_000, lastObservedAtMs: 60_000 };
+    // Backwards-compatible default (no minimum) still sees the 60s snapshot.
+    expect(timeInRangeFractionFromStats(oneMinuteOor)).toBe(0);
+    expect(timeInRangeFractionFromStats(oneMinuteOor, windowMs)).toBeNull();
+    expect(
+      timeInRangeFractionFromStats(
+        { inRangeMs: 0, trackedRangeMs: windowMs - 1, lastObservedAtMs: windowMs },
+        windowMs,
+      ),
+    ).toBeNull();
+    expect(
+      timeInRangeFractionFromStats(
+        { inRangeMs: 0, trackedRangeMs: windowMs, lastObservedAtMs: windowMs },
+        windowMs,
+      ),
+    ).toBe(0);
+    expect(
+      timeInRangeFractionFromStats(
+        { inRangeMs: windowMs / 2, trackedRangeMs: windowMs, lastObservedAtMs: windowMs },
+        windowMs,
+      ),
+    ).toBeCloseTo(0.5, 10);
   });
 
   it("parses persisted metadata fail-closed on malformed shapes", () => {

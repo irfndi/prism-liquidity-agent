@@ -49,6 +49,7 @@ import {
 } from "./cycle-support.js";
 import { resolveRunnerBandGeometry } from "./entry-geometry.js";
 import {
+  DEFAULT_NET_BLEED_MIN_AGE_MS,
   isNetBleedCandidate,
   resolveRunnerHalfWidth,
   resolveRunnerSizeUsd,
@@ -84,6 +85,13 @@ export function installRebalanceEvaluationHelpers(
     // IL are charged. When a launched runner no longer clears its
     // net-daily-yield floor after churn/IL/swap costs, exit it rather than
     // keep bleeding. Measured fees only; unmeasured size fails closed.
+    // Cap at 15m so a fresh dip-entry runner is never churn-killed at 2m,
+    // but honor a shorter explicit economic-exit maturity (0 in tests).
+    const minAgeMs = Math.min(
+      rt.config.minYieldExitAgeMs ?? DEFAULT_NET_BLEED_MIN_AGE_MS,
+      DEFAULT_NET_BLEED_MIN_AGE_MS,
+    );
+    const positionAgeMs = Date.now() - pos.timestamp;
     if (
       !isNetBleedCandidate(
         pos.launchRunner,
@@ -92,6 +100,8 @@ export function installRebalanceEvaluationHelpers(
         hasMeasuredFees(frame.metrics),
         pos.currentValueUsd,
         pos.depositedUsd,
+        positionAgeMs,
+        minAgeMs,
       )
     ) {
       return { bleed: false, reason: "" };

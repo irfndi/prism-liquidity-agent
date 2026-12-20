@@ -538,6 +538,19 @@ def signed_ge (a_neg : Bool) (a_mag : Nat) (b_neg : Bool) (b_mag : Nat) : Bool :
   | true, false => decide (a_mag = 0) && decide (b_mag = 0)
   | true, true => decide (a_mag ≤ b_mag)
 
+/-- Runner `[net-bleed]` EXIT gate (`isNetBleedCandidate` +
+`evaluateRunnerNetBleed`): fires iff candidate conditions hold AND the
+position age has reached the maturity floor AND net daily yield is strictly
+below the floor. `net` is a signed (negative?, magnitude) pair in hundredths
+of %/day; `floor_mag` is the non-negative floor magnitude. Age inputs are
+milliseconds as Nat. A fresh dip-entry runner (age 2m < 15m) can never fire
+even at 0% realized time-in-range; once mature, `net < floor` still exits. -/
+def net_bleed_fires
+    (candidate : Bool) (age_ms min_age_ms : Nat)
+    (net_neg : Bool) (net_mag floor_mag : Nat) : Bool :=
+  candidate && decide (min_age_ms ≤ age_ms) &&
+    !signed_ge net_neg net_mag false floor_mag
+
 /-- Narrow AX-X predicate matching `engine/scan-set.ts:isKnownFallingKnife`:
 unknown bin drift, a non-major leg, and a known negative price change whose
 magnitude strictly exceeds the drop floor. Price-change values use 1e-4

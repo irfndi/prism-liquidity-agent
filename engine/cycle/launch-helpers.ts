@@ -198,6 +198,18 @@ export function isIlDominant(
   return ilUsd > 0 && ilUsd > feesClaimedUsd * (exitFactor ?? 2) && ilUsd > (minUsd ?? 5);
 }
 
+/**
+ * Minimum runner age before `[net-bleed]` may economically exit it. A
+ * support-range / below-spot launch entry opens out of range by design
+ * (waiting for a dip fill) and earns zero fees until filled; the older
+ * `minYieldExitAgeMs` (default 12h) was too long as a hard floor here, so
+ * this 15-minute floor keeps the churn guard fast without killing a fresh
+ * dip-entry position at 2 minutes (its first 60s range observation reads 0%).
+ * Callers cap the effective floor at this value while honoring a shorter
+ * explicitly configured `MIN_YIELD_EXIT_AGE_MS` (including 0 in tests).
+ */
+export const DEFAULT_NET_BLEED_MIN_AGE_MS = 15 * 60_000;
+
 /** Runner net-bleed candidacy (measured fees only; unmeasured size fails closed). */
 export function isNetBleedCandidate(
   launchRunner: boolean | null | undefined,
@@ -206,7 +218,10 @@ export function isNetBleedCandidate(
   feeIlRatioKnown: boolean,
   currentValueUsd: number,
   depositedUsd: number,
+  positionAgeMs?: number,
+  minAgeMs: number = DEFAULT_NET_BLEED_MIN_AGE_MS,
 ): boolean {
+  if (positionAgeMs !== undefined && !(positionAgeMs >= minAgeMs)) return false;
   return (
     launchRunner === true &&
     positionMode === "launch" &&
