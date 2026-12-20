@@ -18,7 +18,10 @@
 # the RPC retry/circuit-breaker model, the TA-exhaustion gate model (incl.
 # the minimum-hold-floor control), the tx-history backfill watermark model,
 # the anchor-relative redistribution (Reshape) model, the stale-position-read
-# guard (StaleRead) model, the runner dip-entry lifecycle (fill evidence +
+# guard (StaleRead, incl. mark-provenance peak/accrual/launch gates and
+# forced-exit liveness) model, the mark-independent W15 fast-EXIT
+# (depeg/drain/session/timebox/fee-IL) precedence model, the runner
+# dip-entry lifecycle (fill evidence +
 # net-bleed/chase-up/relist gates), the Jupiter Swap V2 quote→verify→compare→fallback
 # state machine, the marketplace copy-signal v2 + config pack model, the
 # paper-only Raydium/Orca/DLMM Pro lanes, the Raydium CLMM live seam, and Venue
@@ -206,10 +209,20 @@ run_must_pass Reshape.tla ReshapeFixed.cfg "ReshapeFixed (anchor-relative redist
 run_must_pass Reshape.tla ReshapeTriggerZero.cfg "ReshapeTriggerZero (trigger 0 disables redistribution)"
 run_must_fail Reshape.tla ReshapeBuggy.cfg "buggy reshape (origin drift)" RedistributeOnlyAtTrigger
 
-run_must_pass StaleRead.tla StaleReadFixed.cfg "StaleReadFixed (stale/forced thresholds, suppression, adds blocked, boot grace)"
+run_must_pass StaleRead.tla StaleReadFixed.cfg "StaleReadFixed (stale/forced thresholds, suppression, adds blocked, boot grace, mark-provenance peak/accrual/launch gates, timebox, forced-exit liveness)"
 run_must_fail StaleRead.tla StaleReadBuggy.cfg "buggy stale-read suppression" BlindMarkExitNeverFires
 run_must_fail StaleRead.tla StaleReadBootBuggy.cfg "buggy stale-read boot grace" BootGraceAnchorsAtFirstFailure
 run_must_fail StaleRead.tla StaleReadAddBuggy.cfg "buggy stale-read adds blocked" NoStaleAdds
+run_must_fail StaleRead.tla StaleReadPeakBuggy.cfg "buggy stale-read equity peak on unknown mark" UnknownMarkNeverRaisesPeak
+run_must_fail StaleRead.tla StaleReadAccrualBuggy.cfg "buggy stale-read fee accrual on unknown mark" StaleNeverAccrues
+run_must_fail StaleRead.tla StaleReadLaunchTpBuggy.cfg "buggy stale-read launch TP on unknown mark" LaunchTpNeverOnUnknownMark
+run_must_fail StaleRead.tla StaleReadLaunchDrawdownBuggy.cfg "buggy stale-read launch drawdown on stale/unknown mark" LaunchDrawdownNeverOnUnknownMark
+run_must_fail StaleRead.tla StaleReadTimeboxBuggy.cfg "buggy stale-read timebox suppression" TimeboxNeverSuppressedWhileStale
+run_must_fail StaleRead.tla StaleReadForcedBuggy.cfg "buggy stale-read forced-exit block" NoForcedExitBlocked
+
+run_must_pass W15FastExit.tla W15FastExitFixed.cfg "W15FastExitFixed (mark-independent depeg/drain/session/timebox/fee-IL exits fire under stale/hostile gates, EXIT always approved)"
+run_must_fail W15FastExit.tla W15FastExitSuppWhileStaleBuggy.cfg "buggy W15 fast-exit suppressed while stale" MarkIndependentExitNeverSuppressed
+run_must_fail W15FastExit.tla W15FastExitGateBlockBuggy.cfg "buggy W15 fast-exit blocked by ENTER-only gates/cooldown" MarkIndependentExitNeverSuppressed
 
 run_must_pass RaydiumPaper.tla RaydiumPaperFixed.cfg "RaydiumPaperFixed (paper-only gate, slots/signed-realized cash book, exit precedence)"
 run_must_pass RaydiumPaper.tla RaydiumPaperGateOff.cfg "RaydiumPaperGateOff (live PAPER_TRADING=false runs no lane transitions)"
