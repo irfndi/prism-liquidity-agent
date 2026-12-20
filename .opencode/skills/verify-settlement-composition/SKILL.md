@@ -36,15 +36,29 @@ leg and booked −$8.99 against −$0.85 chain truth. Both inverted the ledger.
   `LedgerMatchesTruePnl`, `NoPhantomProfit`. Module header lines 42–68 state
   exactly which engine algebra is modeled (the v35 close-SOL composition).
 - `native/tla/Settlement.tla` — extended settlement model: v39 direct-leg
-  total with v35 close-SOL fallback (`DirectSources`, `DirectValue`,
-  `ExpectedComposition`, `SettledCompositionMatches`), sibling-wait
-  finalization (`NoPrematureFinalization`, `FinalizeRequiresConfirmedJobs`),
-  actualization residual identity (`ActualizationResidualIdentity`), and
-  dyadic sale-impact chunk conservation/⅛ progress (`ChunkConservation`,
-  `ChunkDustFloorProgress`). `SettlementFixed.cfg` passes; negative controls
+  total with v35 close-SOL fallback behind the overhead-cover gate
+  (`DirectSources`, `DirectValue`, `CorePriced`, `OverheadCovered`,
+  `ExpectedComposition`, `SettledCompositionMatches`, `OverheadCoverGate`;
+  `EntryOverheadC = 700` exceeds both direct amounts 600/550, so the
+  overhead branch bites in the fixed build), sibling-wait + confirmed-jobs
+  finalization with `jobsConfirmed` as an existential input
+  (`NoPrematureFinalization`, `FinalizeRequiresConfirmedJobs`),
+  actualization plan gate/residual/negative flag
+  (`ActualizationGateRespected`, `ActualizationResidualIdentity`,
+  `NegativeResidualFlagged`), and dyadic sale-impact chunk
+  conservation/⅛ progress (`ChunkConservation`, `ChunkDustFloorProgress`).
+  `SettlementFixed.cfg` passes; negative controls
   `SettlementDoubleCountBuggy.cfg` (`SettledCompositionMatches`),
-  `SettlementSiblingBuggy.cfg` (`NoPrematureFinalization`), and
-  `SettlementChunkBuggy.cfg` (`ChunkConservation`) fail exactly one each.
+  `SettlementSiblingBuggy.cfg` (`NoPrematureFinalization`),
+  `SettlementChunkBuggy.cfg` (`ChunkConservation`),
+  `SettlementClaimBuggy.cfg` (`NoSubmitWithoutClaim`),
+  `SettlementPauseBuggy.cfg` (`UnpersistedPauseStaysArmed`),
+  `SettlementUnconfirmedJobBuggy.cfg` (`FinalizeRequiresConfirmedJobs`),
+  `SettlementOverheadCoverBuggy.cfg` (`OverheadCoverGate`),
+  `SettlementActualizationDriftBuggy.cfg` (`ActualizationResidualIdentity`),
+  `SettlementActualizationGateBuggy.cfg` (`ActualizationGateRespected`), and
+  `SettlementNegativeResidualBuggy.cfg` (`NegativeResidualFlagged`) fail
+  exactly one each.
 - `native/tla/SettlementLedger.tla` — orphan-settlement sweep's closed-ledger
   gate: `ReadEmpty`, `ReadActive`, `ReadFailure`, `Classify`, `Stutter`;
   invariants `TypeInvariant`, `NoJobOnUnreadableLedger`,
@@ -90,8 +104,10 @@ Pass: `LedgerFixed`, `LedgerSettlementFixed`, `SettlementFixed`, and
 `LedgerSettlementBuggy` exactly `SettledMatchesComponents`,
 `SettlementDoubleCountBuggy` exactly `SettledCompositionMatches`,
 `SettlementSiblingBuggy` exactly `NoPrematureFinalization`,
-`SettlementChunkBuggy` exactly `ChunkConservation`, and
-`SettlementLedgerBuggy` exactly `NoJobOnUnreadableLedger`; the
+`SettlementChunkBuggy` exactly `ChunkConservation`,
+`SettlementLedgerBuggy` exactly `NoJobOnUnreadableLedger`, and each remaining
+Settlement buggy config (claim, pause, unconfirmed-job, overhead-cover,
+actualization drift/gate, negative-residual) exactly its named invariant; the
 settlement/pnl/sale-impact companion tests pass.
 
 Read every TLA+ result with everystate's native diagnostics (zero Java):
@@ -124,20 +140,27 @@ writes the reachable state graph projected on a variable (for example
    intended, extend the model and add fixed + buggy configs for it (and keep
    prior controls passing).
 4. **Extended coverage:** `Settlement.tla` covers the v39 direct-leg column
-   with v35 fallback, actualization residual identity, sibling-wait
-   finalization, and dyadic chunk conservation/⅛ floor progress;
+   with v35 fallback behind the overhead-cover gate, sibling-wait and
+   confirmed-jobs finalization, the actualization plan gate (epsilon diff,
+   measured overhead, withdrawn anchor) with residual identity and
+   negative-residual flag, and dyadic chunk conservation/⅛ floor progress.
    `SettlementLedger.tla` covers the orphan-sweep closed-ledger gate. SOL
-   denomination (`computeRealizedPnlSol`), DB persistence, and the exact
-   runtime conditionals remain outside the TLA models; they stay covered by
-   the companion tests (see Scope and limits).
+   denomination (`computeRealizedPnlSol`), the DB residual rewrite itself,
+   DB persistence, and chunk probe selection remain outside the TLA models;
+   they stay covered by the companion tests (see Scope and limits).
 
 ## Prove the check still works
 
-- TLA negative control: `LedgerSettlementBuggy.cfg` (already in the gate)
+- TLA negative controls: `LedgerSettlementBuggy.cfg` (already in the gate)
   sets `DoubleCountCloseSol = TRUE` and must exit 12 with exactly
   `Invariant SettledMatchesComponents is violated`. On a scratch copy, flip
   that constant into `LedgerSettlementFixed.cfg` to watch the fixed run fail,
-  then revert.
+  then revert. The Settlement controls work the same way per defect
+  constant (`IgnoreOverheadCoverBug`, `FinalizeWithUnconfirmedJobs`,
+  `ActualizationResidualDriftBug`, `ActualizationGateBug`,
+  `SuppressNegativeResidualFlagBug`): flipping one into a scratch copy of
+  `SettlementFixed.cfg` must fail the fixed run on exactly the invariant
+  its buggy config names, then revert.
 - Real-code break: on a scratch edit, add the direct/close-SOL leg a second
   time in `settlementGroupRealizedUsd` (or drop the `settlementJobsFullyPriced`
   guard in the composition) and run
@@ -149,46 +172,40 @@ writes the reachable state graph projected on a variable (for example
 
 ## Scope and limits
 
-- **Modeled (TLA+, `Ledger.tla`)**: v35 settlement lane over closed candidates
+- **Modeled (TLA+)**: `Ledger.tla` settlement lane over closed candidates
   with `closeSol` priced/unpriced, up to 2 jobs of kinds `posConfirmed`,
   `posZero`, `posUnconfirmed`, `zeroIntent`, fixed cents `Deposit=1988`,
   `Rent=300`, `RealLoss=100`, `CloseSolAmt=600`, `JobOutputAmt=500`,
-  `CloseCostsAmt=40`; prior fees/rewards abstracted to 0; job execution costs
-  cancelled algebraically; `MaxSettledCloses=2`. Rolling halt window/baseline
-  over up to 10 closes (`LedgerFixed`) or 3 (`LedgerSettlementFixed`). Note:
-  with `CloseSolAmt=600 > Rent=300` the `gross < Rent` overhead-cover clause
-  is not exercised by the current constants.
-- **Modeled (TLA+, `Settlement.tla`)**: v39 direct-leg source (`DirectLegAmt=600`)
-  with v35 fallback (`CloseSolAmt=550`), priced/unpriced source and up to 2
-  job kinds (`JobOutput=500`), fixed `Deposit=1988`, `EntryOverhead=300`,
-  `CloseCosts=40`; direct leg added once; `FullyPriced` adds the
-  `gross >= EntryOverhead` clause; double-count, sibling-wait and chunk-drift
-  negative controls. Modeling limits: `FinalizeRequiresConfirmedJobs` is
-  structurally true (every modeled finalization record records
-  `jobsConfirmed = TRUE`); the engine's all-jobs-confirmed guard
-  (`settlementGroupReady` / `completeConfirmedJobs`) is tested, not proved.
-  `ActualizationResidualIdentity` holds by construction (the residual is
-  defined from the identity) and has no negative control; the negative-residual
-  threshold/flag and DB residual rewrite are not modeled. The chunk lane
-  models conservation and the ⅛ dust floor, not probe selection, quote-failure
-  fallback, or remainder-job persistence.
+  `CloseCostsAmt=40`; prior fees/rewards abstracted to 0; job execution
+  costs cancelled algebraically; `MaxSettledCloses=2`. Rolling halt
+  window/baseline over up to 10 closes (`LedgerFixed`) or 3
+  (`LedgerSettlementFixed`). Note: in the Ledger lane with `CloseSolAmt=600
+  > Rent=300` the `gross < Rent` overhead-cover clause is not exercised;
+  the Settlement lane exercises it with `EntryOverheadC=700` above both
+  direct amounts. `Settlement.tla` additionally models v39/v35 direct-leg
+  selection, `jobsConfirmed`/sibling inputs to finalization, and the
+  actualization plan inputs (bundled figures-present boolean, measured
+  overhead, withdrawn anchor, epsilon diff pairs incl. diff = epsilon).
 - **Modeled (TLA+, `SettlementLedger.tla`)**: orphan sweep reads the
   closed-position ledger (empty/active/unreadable) and creates a job only when
   readable; failed read defers; readable empty/active permits an eligible
   holding (`HoldingEligible=TRUE` in the configs).
-- **NOT modeled (real tests only)**: exact `settlementGroupRealizedUsd` /
-  `settlementDirectProceedsUsd` / `settlementJobsFullyPriced` code;
-  `repriceDirectLegFromAtomics`; `effectiveSettlementRealized`'s
-  `hasMeasuredEntryOverhead` gate and unknown-overhead NULL (a stored 0 is
-  legacy-unmeasured); AX-X actualization planning (`planSettlementActualization`
-  epsilon/delta threshold, EXIT-event withdrawn lookup, negative-residual
-  reporting, `resolveFinalizeRealized`); `hasUnconfirmedSettlementSibling`
-  read-failure fail-open and chunk remainder persistence retry; the
-  `overheadCovered` clause in the `Settlement` v39/v35 model not biting under
-  current constants; SOL-denominated realized (`computeRealizedPnlSol`); job
-  execution-cost gross-up/cancellation; DB persistence bounds; orphan-sweep
-  attribution/revival/position-backed/dust logic beyond the closed-ledger gate.
-  These are exercised by `bench/program-autonomous-token.test.ts`,
+- **NOT modeled (real tests only)**: the exact engine code paths
+  (`settlementGroupRealizedUsd` / `settlementDirectProceedsUsd` /
+  `settlementJobsFullyPriced`, `repriceDirectLegFromAtomics`); AX-X
+  arbitration in `resolveFinalizeRealized`/`effectiveSettlementRealized`
+  (fill vs booked choice, `hasMeasuredEntryOverhead` gate and
+  unknown-overhead NULL — a stored 0 is legacy-unmeasured);
+  `completeConfirmedJobs` money-field completeness and
+  `settlementGroupReady`'s already-finalized / chunk-remainder conditions
+  beyond the confirmed boolean; `hasUnconfirmedSettlementSibling`
+  read-failure fail-open and chunk remainder persistence retry; the DB
+  residual rewrite/persistence in `finalizeSettlementGroup`; SOL-denominated
+  realized (`computeRealizedPnlSol`); job execution-cost gross-up/cancellation;
+  DB persistence bounds; chunk probe selection (`isUsableProbeChunk`, quote
+  failures, remainder-job persistence); orphan-sweep
+  attribution/revival/position-backed/dust logic beyond the closed-ledger
+  gate. These are exercised by `bench/program-autonomous-token.test.ts`,
   `bench/pnl-accounting.test.ts`, and `bench/ax-x-sale-impact-guard.test.ts`,
   not proved.
 
@@ -198,17 +215,21 @@ writes the reachable state graph projected on a variable (for example
 | --- | --- |
 | `native/tla/Ledger.tla` | settlement lane: `JobKinds`, `JobPriced`, `FullyPriced`, `ComponentSum`, `SettledRealized`, `CloseSettled`, `SettledMatchesComponents`; rolling halt: `WindowSeq`, `RollingHalted`, `HaltUpdate`, `HaltImpliesLoss`, `OverrideClearsHalt`, `PostOverrideRearm`, `LedgerMatchesTruePnl` |
 | `native/tla/LedgerSettlementFixed.cfg`, `LedgerSettlementBuggy.cfg`, `LedgerFixed.cfg`, `LedgerBuggy.cfg`, `LedgerOverheadBuggy.cfg` | fixed and negative-control constant sets |
-| `native/tla/Settlement.tla`, `SettlementFixed.cfg`, `SettlementDoubleCountBuggy.cfg`, `SettlementSiblingBuggy.cfg`, `SettlementChunkBuggy.cfg` | v39/v35 direct-leg composition, sibling-wait, actualization residual, dyadic chunk invariants and negative controls |
+| `native/tla/Settlement.tla`, `SettlementFixed.cfg`, `SettlementDoubleCountBuggy.cfg`, `SettlementSiblingBuggy.cfg`, `SettlementChunkBuggy.cfg`, `SettlementClaimBuggy.cfg`, `SettlementPauseBuggy.cfg`, `SettlementUnconfirmedJobBuggy.cfg`, `SettlementOverheadCoverBuggy.cfg`, `SettlementActualizationDriftBuggy.cfg`, `SettlementActualizationGateBuggy.cfg`, `SettlementNegativeResidualBuggy.cfg` | v39/v35 + overhead-cover composition, sibling-wait + confirmed-jobs, claim-lease and pause-latch lanes, actualization gate/residual/negative-flag, dyadic chunk invariants and negative controls |
 | `native/tla/SettlementLedger.tla`, `SettlementLedgerFixed.cfg`, `SettlementLedgerBuggy.cfg` | orphan-sweep closed-ledger gate (`ReadEmpty`, `ReadActive`, `ReadFailure`, `Classify`; invariants `NoJobOnUnreadableLedger`, `ReadableEmptyLedgerPermitsJobs`, `ReadableActiveLedgerPermitsJobs`) and negative control |
 | `scripts/tla-verify.sh` | ledger/settlement/settlement-ledger fixed-pass and buggy-must-fail entries + .cfg registry completeness check |
-| `engine/autonomous/settlement-actualization.ts` | reviewed invariants target: `settlementDirectProceedsUsd`, `settlementGroupRealizedUsd`, `settlementJobsFullyPriced`, `effectiveSettlementRealized`, `planSettlementActualization`, `settlementActualizationResidualUsd`, `hasUnconfirmedSettlementSibling`, `finalizeOneSettlementGroup` (v39/v35 composition, residual identity, sibling/wait modeled; SOL denomination/DB persistence are not) |
+| `engine/autonomous/settlement-actualization.ts` | reviewed invariants target: `settlementDirectProceedsUsd`, `settlementGroupRealizedUsd`, `settlementJobsFullyPriced`, `settlementGroupReady`/`completeConfirmedJobs`, `effectiveSettlementRealized`, `planSettlementActualization`, `settlementActualizationResidualUsd`, `hasUnconfirmedSettlementSibling`, `finalizeOneSettlementGroup` (v39/v35 + overhead composition, confirmed/sibling guards, actualization gate/residual/flag modeled; fill arbitration, SOL denomination, DB persistence are not) |
 | `engine/autonomous/settlement-execution.ts` | reviewed invariants target: `settlementQuoteShortfallPct`, `settlementProbeChunk`/`settlementProbeRemainder` (chunk conservation and dyadic probe floor modeled) |
 | `engine/autonomous/orphan-settlement.ts` | reviewed invariants target: `sweepOrphanSettlements`, `loadPositionBackedMints` (failed closed-ledger read defers the sweep; readable empty/active permits) |
 | `engine/db/settlements.ts` | `finalizeSettlementGroup` persistence (not modeled) |
 | `engine/pnl.ts` | `computeNetRealizedPnlUsd` (ledger identity) |
 | `bench/program-autonomous-token.test.ts`, `bench/pnl-accounting.test.ts`, `bench/ax-x-sale-impact-guard.test.ts` | real-code companion tests (not formal) |
 
-Last confirmed in sync at commit: `f65eac5`.
+Last confirmed in sync at commit: `f65eac5` (Ledger/SettlementLedger lanes);
+the Settlement.tla strengthening (confirmed-jobs input, overhead-cover gate,
+actualization plan gate/residual/flag) was rechecked against current main on
+the rebase (targeted everystate: fixed holds, each buggy control violates
+exactly its named invariant).
 
 Move that commit forward only after re-running the check **and** reading
 `settlementGroupRealizedUsd` in `engine/autonomous/settlement-actualization.ts`,
