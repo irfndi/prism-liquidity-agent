@@ -2,7 +2,12 @@ import { Effect, Layer } from "effect";
 import { ConfigService } from "./contracts/core.js";
 import { OrcaMarketService, type OrcaPoolObservation } from "./contracts/market-and-external.js";
 import { createLogger } from "./logger.js";
-import { BoundedTtlCache, PublicProviderBreaker, RequestPacer } from "./public-data-client.js";
+import {
+  BoundedTtlCache,
+  PublicProviderBreaker,
+  RequestPacer,
+  type CacheableResult,
+} from "./public-data-client.js";
 
 export type { OrcaPoolObservation, OrcaPoolTokenInfo } from "./contracts/market-and-external.js";
 import type { VenuePoolSnapshot } from "./venue-model.js";
@@ -308,13 +313,35 @@ const orcaBreaker = new PublicProviderBreaker(ORCA_BREAKER_FAILURE_THRESHOLD, OR
 const dexBreaker = new PublicProviderBreaker(DEX_BREAKER_FAILURE_THRESHOLD, DEX_BREAKER_OPEN_MS);
 const observationCache = new BoundedTtlCache<OrcaPoolObservation>(MAX_OBSERVATION_CACHE_ENTRIES);
 const listCache = new BoundedTtlCache<ReadonlyArray<OrcaPoolObservation>>(MAX_LIST_CACHE_ENTRIES);
-const poolRequestCache = new BoundedTtlCache<OrcaPoolObservation | null>(
+const poolRequestCache = new BoundedTtlCache<CacheableResult<OrcaPoolObservation | null>>(
   MAX_OBSERVATION_CACHE_ENTRIES,
 );
-const listRequestCache = new BoundedTtlCache<ReadonlyArray<OrcaPoolObservation> | null>(
-  MAX_LIST_CACHE_ENTRIES,
-);
+const listRequestCache = new BoundedTtlCache<
+  CacheableResult<ReadonlyArray<OrcaPoolObservation> | null>
+>(MAX_LIST_CACHE_ENTRIES);
 const dexRequestCache = new BoundedTtlCache<ReadonlyMap<string, DexPairMeta>>(100);
+
+export function clearOrcaCacheForTest(): void {
+  observationCache.clear();
+  listCache.clear();
+  poolRequestCache.clear();
+  listRequestCache.clear();
+  dexRequestCache.clear();
+  orcaBreaker.reset();
+  dexBreaker.reset();
+  orcaPacer.reset();
+  dexPacer.reset();
+}
+
+export function setOrcaRequestIntervalMsForTest(ms: number): void {
+  orcaPacer.intervalMs = ms;
+  orcaPacer.reset();
+}
+
+export function setOrcaDexRequestIntervalMsForTest(ms: number): void {
+  dexPacer.intervalMs = ms;
+  dexPacer.reset();
+}
 
 interface MutableOrcaRequestOptions {
   baseUrl?: string;
@@ -404,7 +431,7 @@ function sortObservations(
 }
 
 /** Fetch one Orca Whirlpool observation (read-only). Never throws. */
-async function getOrcaObservation(
+export async function getOrcaObservation(
   poolAddress: string,
   options: OrcaFetchOptions = {},
 ): Promise<OrcaPoolObservation | null> {
@@ -413,26 +440,35 @@ async function getOrcaObservation(
   const cacheKey = `${options.baseUrl ?? ""}|${address}`;
   const cached = observationCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  return poolRequestCache.getOrFetch(cacheKey, REQUEST_CACHE_TTL_MS, async () => {
-    if (!orcaBreaker.canTry()) return null;
-    await orcaPacer.wait();
-    const snapshot = await getOrcaPool(address, readonlyOpts(options));
-    if (snapshot === null) {
-      orcaBreaker.recordFailure();
-      return null;
-    }
-    orcaBreaker.recordSuccess();
-    const observation = orcaObservationFromSnapshot(snapshot, options.observedAtMs);
-    if (observation === null) return null;
-    const [enriched] = await enrich([observation], options);
-    if (enriched === undefined) return null;
-    observationCache.set(cacheKey, enriched, OBSERVATION_CACHE_TTL_MS);
-    return enriched;
-  });
+  const outcome = await poolRequestCache.getOrFetch(
+    cacheKey,
+    REQUEST_CACHE_TTL_MS,
+    async () => {
+      // Breaker denial is not a provider result: never cache it, or a trial
+      // that closes the breaker would still serve this key's stale denial.
+      if (!orcaBreaker.canTry()) return { value: null, cacheable: false };
+      await orcaPacer.wait();
+      const snapshot = await getOrcaPool(address, readonlyOpts(options));
+      if (snapshot === null) {
+        orcaBreaker.recordFailure();
+        return { value: null, cacheable: true };
+      }
+      orcaBreaker.recordSuccess();
+      const observation = orcaObservationFromSnapshot(snapshot, options.observedAtMs);
+      if (observation === null) return { value: null, cacheable: true };
+      const [enriched] = await enrich([observation], options);
+      if (enriched === undefined) return { value: null, cacheable: true };
+      observationCache.set(cacheKey, enriched, OBSERVATION_CACHE_TTL_MS);
+      return { value: enriched, cacheable: true };
+    },
+    Date.now(),
+    (result) => result.cacheable,
+  );
+  return outcome.value;
 }
 
 /** Fetch top Orca observations sorted by fee APR desc. Never throws. */
-async function getOrcaTopObservations(
+export async function getOrcaTopObservations(
   limit: number,
   options: OrcaFetchOptions = {},
 ): Promise<ReadonlyArray<OrcaPoolObservation>> {
@@ -440,24 +476,29 @@ async function getOrcaTopObservations(
   const cacheKey = `${options.baseUrl ?? ""}|top|${bounded}`;
   const cached = listCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  const request = listRequestCache.getOrFetch(cacheKey, REQUEST_CACHE_TTL_MS, async () => {
-    if (!orcaBreaker.canTry()) return null;
-    await orcaPacer.wait();
-    const snapshots = await getOrcaTopPools(bounded, readonlyOpts(options));
-    if (snapshots.length === 0) {
-      orcaBreaker.recordFailure();
-      return null;
-    }
-    orcaBreaker.recordSuccess();
-    const observations = snapshots
-      .map((s) => orcaObservationFromSnapshot(s, options.observedAtMs))
-      .filter((o): o is OrcaPoolObservation => o !== null);
-    const enriched = sortObservations(await enrich(observations, options));
-    listCache.set(cacheKey, enriched, OBSERVATION_CACHE_TTL_MS);
-    return enriched;
-  });
-  const result = await request;
-  return result ?? [];
+  const outcome = await listRequestCache.getOrFetch(
+    cacheKey,
+    REQUEST_CACHE_TTL_MS,
+    async () => {
+      if (!orcaBreaker.canTry()) return { value: null, cacheable: false };
+      await orcaPacer.wait();
+      const snapshots = await getOrcaTopPools(bounded, readonlyOpts(options));
+      if (snapshots.length === 0) {
+        orcaBreaker.recordFailure();
+        return { value: null, cacheable: true };
+      }
+      orcaBreaker.recordSuccess();
+      const observations = snapshots
+        .map((s) => orcaObservationFromSnapshot(s, options.observedAtMs))
+        .filter((o): o is OrcaPoolObservation => o !== null);
+      const enriched = sortObservations(await enrich(observations, options));
+      listCache.set(cacheKey, enriched, OBSERVATION_CACHE_TTL_MS);
+      return { value: enriched, cacheable: true };
+    },
+    Date.now(),
+    (result) => result.cacheable,
+  );
+  return outcome.value ?? [];
 }
 
 /**

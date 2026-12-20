@@ -6,7 +6,12 @@ import {
   type DlmmProPoolObservation,
 } from "./contracts/market-and-external.js";
 import { createLogger } from "./logger.js";
-import { BoundedTtlCache, PublicProviderBreaker, RequestPacer } from "./public-data-client.js";
+import {
+  BoundedTtlCache,
+  PublicProviderBreaker,
+  RequestPacer,
+  type CacheableResult,
+} from "./public-data-client.js";
 import type { VenuePoolSnapshot } from "./venue-model.js";
 import {
   fetchDlmmProPoolReadOnly,
@@ -120,12 +125,26 @@ const observationCache = new BoundedTtlCache<DlmmProPoolObservation>(MAX_OBSERVA
 const listCache = new BoundedTtlCache<ReadonlyArray<DlmmProPoolObservation>>(
   MAX_LIST_CACHE_ENTRIES,
 );
-const poolRequestCache = new BoundedTtlCache<DlmmProPoolObservation | null>(
+const poolRequestCache = new BoundedTtlCache<CacheableResult<DlmmProPoolObservation | null>>(
   MAX_OBSERVATION_CACHE_ENTRIES,
 );
-const listRequestCache = new BoundedTtlCache<ReadonlyArray<DlmmProPoolObservation> | null>(
-  MAX_LIST_CACHE_ENTRIES,
-);
+const listRequestCache = new BoundedTtlCache<
+  CacheableResult<ReadonlyArray<DlmmProPoolObservation> | null>
+>(MAX_LIST_CACHE_ENTRIES);
+
+export function clearDlmmProCacheForTest(): void {
+  observationCache.clear();
+  listCache.clear();
+  poolRequestCache.clear();
+  listRequestCache.clear();
+  marketBreaker.reset();
+  marketPacer.reset();
+}
+
+export function setDlmmProRequestIntervalMsForTest(ms: number): void {
+  marketPacer.intervalMs = ms;
+  marketPacer.reset();
+}
 
 interface MutableDlmmProRequestOptions {
   baseUrl?: string;
@@ -159,7 +178,7 @@ function sortObservations(
 }
 
 /** Fetch one DLMM Pro observation (read-only). Never throws. */
-async function getDlmmProObservation(
+export async function getDlmmProObservation(
   poolAddress: string,
   options: DlmmProFetchOptions = {},
 ): Promise<DlmmProPoolObservation | null> {
@@ -169,20 +188,29 @@ async function getDlmmProObservation(
   const cached = observationCache.get(cacheKey);
   if (cached !== undefined) return cached;
   try {
-    return await poolRequestCache.getOrFetch(cacheKey, REQUEST_CACHE_TTL_MS, async () => {
-      if (!marketBreaker.canTry()) return null;
-      await marketPacer.wait();
-      const snapshot = await fetchDlmmProPoolReadOnly(address, readonlyOpts(options));
-      if (snapshot === null) {
-        marketBreaker.recordFailure();
-        return null;
-      }
-      marketBreaker.recordSuccess();
-      const observation = observationFromSnapshot(snapshot, options.observedAtMs);
-      if (observation === null) return null;
-      observationCache.set(cacheKey, observation, OBSERVATION_CACHE_TTL_MS);
-      return observation;
-    });
+    const outcome = await poolRequestCache.getOrFetch(
+      cacheKey,
+      REQUEST_CACHE_TTL_MS,
+      async () => {
+        // Breaker denial is not a provider result: never cache it, or a trial
+        // that closes the breaker would still serve this key's stale denial.
+        if (!marketBreaker.canTry()) return { value: null, cacheable: false };
+        await marketPacer.wait();
+        const snapshot = await fetchDlmmProPoolReadOnly(address, readonlyOpts(options));
+        if (snapshot === null) {
+          marketBreaker.recordFailure();
+          return { value: null, cacheable: true };
+        }
+        marketBreaker.recordSuccess();
+        const observation = observationFromSnapshot(snapshot, options.observedAtMs);
+        if (observation === null) return { value: null, cacheable: true };
+        observationCache.set(cacheKey, observation, OBSERVATION_CACHE_TTL_MS);
+        return { value: observation, cacheable: true };
+      },
+      Date.now(),
+      (result) => result.cacheable,
+    );
+    return outcome.value;
   } catch (error) {
     logger.warn("DLMM Pro observation fetch failed", {
       pool: address,
@@ -193,7 +221,7 @@ async function getDlmmProObservation(
 }
 
 /** Fetch top DLMM Pro observations sorted by scheduled expected fee APR desc. */
-async function getDlmmProTopObservations(
+export async function getDlmmProTopObservations(
   limit: number,
   options: DlmmProFetchOptions = {},
 ): Promise<ReadonlyArray<DlmmProPoolObservation>> {
@@ -203,23 +231,29 @@ async function getDlmmProTopObservations(
   const cached = listCache.get(cacheKey);
   if (cached !== undefined) return cached;
   try {
-    const request = await listRequestCache.getOrFetch(cacheKey, REQUEST_CACHE_TTL_MS, async () => {
-      if (!marketBreaker.canTry()) return null;
-      await marketPacer.wait();
-      const snapshots = await fetchDlmmProPoolsReadOnly(bounded, readonlyOpts(options));
-      if (snapshots.length === 0) {
-        marketBreaker.recordFailure();
-        return null;
-      }
-      marketBreaker.recordSuccess();
-      const observations = snapshots
-        .map((snapshot) => observationFromSnapshot(snapshot, options.observedAtMs))
-        .filter((observation): observation is DlmmProPoolObservation => observation !== null);
-      const sorted = sortObservations(observations);
-      listCache.set(cacheKey, sorted, OBSERVATION_CACHE_TTL_MS);
-      return sorted;
-    });
-    return request ?? [];
+    const outcome = await listRequestCache.getOrFetch(
+      cacheKey,
+      REQUEST_CACHE_TTL_MS,
+      async () => {
+        if (!marketBreaker.canTry()) return { value: null, cacheable: false };
+        await marketPacer.wait();
+        const snapshots = await fetchDlmmProPoolsReadOnly(bounded, readonlyOpts(options));
+        if (snapshots.length === 0) {
+          marketBreaker.recordFailure();
+          return { value: null, cacheable: true };
+        }
+        marketBreaker.recordSuccess();
+        const observations = snapshots
+          .map((snapshot) => observationFromSnapshot(snapshot, options.observedAtMs))
+          .filter((observation): observation is DlmmProPoolObservation => observation !== null);
+        const sorted = sortObservations(observations);
+        listCache.set(cacheKey, sorted, OBSERVATION_CACHE_TTL_MS);
+        return { value: sorted, cacheable: true };
+      },
+      Date.now(),
+      (result) => result.cacheable,
+    );
+    return outcome.value ?? [];
   } catch (error) {
     logger.warn("DLMM Pro top-pools fetch failed", {
       error: error instanceof Error ? error.message : String(error),

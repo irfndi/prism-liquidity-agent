@@ -537,6 +537,68 @@ describe("getRaydiumTopPools / getRaydiumPool (paced, cached, fail-open)", () =>
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
+  it("does not cache a breaker denial: the same pool fetches again once the breaker closes", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-15T00:00:00Z"));
+      let mode: "fail" | "ok" = "fail";
+      const fetchImpl = vi.fn((input: string | URL | Request) => {
+        const url = urlOf(input);
+        if (!raydiumOk(url)) return Promise.resolve(jsonResponse({ pairs: null }));
+        if (mode === "fail") return Promise.resolve(new Response("down", { status: 500 }));
+        return Promise.resolve(jsonResponse(raydiumIdsEnvelope([RBLX_SOL_CLMM_POOL])));
+      });
+      for (const address of ["DenyPool1", "DenyPool2", "DenyPool3"]) {
+        expect(await getRaydiumPool(address, { fetchImpl })).toBeNull();
+      }
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      // 1ms before cooldown ends: a denial for DenyPool4. It must not be
+      // written to the 10s request cache.
+      vi.setSystemTime(Date.now() + 29_999);
+      expect(await getRaydiumPool("DenyPool4", { fetchImpl })).toBeNull();
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      // Cooldown elapsed only 2ms later — still deep inside any 10s denial
+      // TTL. The retry must fetch (ids + dex enrichment), not serve a denial.
+      mode = "ok";
+      vi.setSystemTime(Date.now() + 2);
+      const pool = await getRaydiumPool("DenyPool4", { fetchImpl });
+      expect(pool).not.toBeNull();
+      expect(fetchImpl).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not cache a top-pools breaker denial: the list retries once the breaker closes", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-15T00:00:00Z"));
+      let mode: "fail" | "ok" = "fail";
+      const fetchImpl = vi.fn((input: string | URL | Request) => {
+        const url = urlOf(input);
+        if (!raydiumOk(url)) return Promise.resolve(jsonResponse({ pairs: null }));
+        if (mode === "fail") return Promise.resolve(new Response("down", { status: 500 }));
+        return Promise.resolve(jsonResponse(raydiumListEnvelope([RBLX_SOL_CLMM_POOL])));
+      });
+      for (const address of ["TopDenyPool1", "TopDenyPool2", "TopDenyPool3"]) {
+        expect(await getRaydiumPool(address, { fetchImpl })).toBeNull();
+      }
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      vi.setSystemTime(Date.now() + 29_999);
+      expect(await getRaydiumTopPools(2, { fetchImpl })).toEqual([]);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      mode = "ok";
+      vi.setSystemTime(Date.now() + 2);
+      const pools = await getRaydiumTopPools(2, { fetchImpl });
+      expect(pools).toHaveLength(1);
+      expect(fetchImpl).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("records logical envelope failures toward the 30s breaker and resets on a valid empty array", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.useFakeTimers();

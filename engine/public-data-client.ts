@@ -80,29 +80,56 @@ export class RequestPacer {
   }
 }
 
+/**
+ * Outcome of a request-cache fetch. `cacheable: false` marks a breaker denial
+ * (not a provider result): it must never be written to the request cache, or a
+ * cooldown that another request just closed would still serve the stale denial
+ * for the cache TTL. Real provider outcomes — including failures — stay
+ * cacheable so negative caching and pacing behavior are unchanged.
+ */
+export interface CacheableResult<T> {
+  readonly value: T;
+  readonly cacheable: boolean;
+}
+
+/** Default bound for a claimed half-open trial before it may be re-claimed. */
+const DEFAULT_HALF_OPEN_TRIAL_TIMEOUT_MS = 30_000;
+
 /** Fail-fast provider breaker; one trial is allowed after the cooldown. */
 export class PublicProviderBreaker {
   private consecutiveFailures = 0;
   private openUntil = 0;
-  private halfOpenTrialInFlight = false;
+  private halfOpenTrialStartedAt: number | null = null;
+  private readonly halfOpenTrialTimeoutMs: number;
 
   constructor(
     private readonly failureThreshold: number,
     private readonly cooldownMs: number,
-  ) {}
+    halfOpenTrialTimeoutMs: number = DEFAULT_HALF_OPEN_TRIAL_TIMEOUT_MS,
+  ) {
+    this.halfOpenTrialTimeoutMs =
+      Number.isFinite(halfOpenTrialTimeoutMs) && halfOpenTrialTimeoutMs > 0
+        ? halfOpenTrialTimeoutMs
+        : DEFAULT_HALF_OPEN_TRIAL_TIMEOUT_MS;
+  }
 
   canTry(nowMs: number = Date.now()): boolean {
     if (this.openUntil === 0) return true;
     if (nowMs < this.openUntil) return false;
-    if (this.halfOpenTrialInFlight) return false;
-    this.halfOpenTrialInFlight = true;
+    if (this.halfOpenTrialStartedAt !== null) {
+      // A claimed trial that never recorded an outcome (caller returned or
+      // threw between canTry and recording) must not wedge the breaker
+      // forever: once the trial bound elapses, a fresh trial may be claimed.
+      if (nowMs - this.halfOpenTrialStartedAt < this.halfOpenTrialTimeoutMs) return false;
+    }
+    this.halfOpenTrialStartedAt = nowMs;
     return true;
   }
 
   recordSuccess(): void {
     this.consecutiveFailures = 0;
     this.openUntil = 0;
-    this.halfOpenTrialInFlight = false;
+    this.halfOpenTrialStartedAt = null;
   }
 
   recordFailure(nowMs: number = Date.now()): void {
@@ -110,12 +137,12 @@ export class PublicProviderBreaker {
     if (this.openUntil !== 0 || this.consecutiveFailures >= this.failureThreshold) {
       this.openUntil = nowMs + this.cooldownMs;
     }
-    this.halfOpenTrialInFlight = false;
+    this.halfOpenTrialStartedAt = null;
   }
 
   reset(): void {
     this.consecutiveFailures = 0;
     this.openUntil = 0;
-    this.halfOpenTrialInFlight = false;
+    this.halfOpenTrialStartedAt = null;
   }
 }

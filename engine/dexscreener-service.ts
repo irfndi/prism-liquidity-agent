@@ -185,9 +185,13 @@ function readDexLiquidityUsd(pair: RawDexscreenerPair): number | null {
 }
 
 /** Resolve an optional base-URL override (env, then default) to a clean endpoint. */
-function resolveDexBaseUrl(configured: string | undefined, envUrl: string | undefined): string {
-  const base = (configured ?? envUrl ?? DEFAULT_BASE_URL).trim().replace(/\/+$/, "");
-  return base.length > 0 ? base : DEFAULT_BASE_URL;
+function resolveDexBaseUrl(
+  configured: string | undefined,
+  envUrl: string | undefined,
+  fallback: string = DEFAULT_BASE_URL,
+): string {
+  const base = (configured ?? envUrl ?? fallback).trim().replace(/\/+$/, "");
+  return base.length > 0 ? base : fallback;
 }
 
 /**
@@ -387,9 +391,11 @@ export async function getDexscreenerTokenPrices(
   const result = new Map<string, number>();
   if (uniqueMints.length === 0) return result;
   const request = {
-    baseUrl: (options.baseUrl ?? process.env.DEXSCREENER_TOKEN_API_URL ?? DEFAULT_TOKEN_API_URL)
-      .trim()
-      .replace(/\/+$/, ""),
+    baseUrl: resolveDexBaseUrl(
+      options.baseUrl,
+      process.env.DEXSCREENER_TOKEN_API_URL,
+      DEFAULT_TOKEN_API_URL,
+    ),
     timeoutMs: options.timeoutMs ?? REQUEST_TIMEOUT_MS,
     fetchImpl: options.fetchImpl ?? fetch,
   };

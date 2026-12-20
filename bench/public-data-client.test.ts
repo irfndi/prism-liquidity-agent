@@ -3,6 +3,7 @@ import {
   BoundedTtlCache,
   PublicProviderBreaker,
   RequestPacer,
+  type CacheableResult,
 } from "../engine/public-data-client.js";
 
 describe("BoundedTtlCache", () => {
@@ -64,6 +65,26 @@ describe("BoundedTtlCache", () => {
   });
 });
 
+describe("BoundedTtlCache shouldCache predicate", () => {
+  it("serves cacheable:false outcomes without storing them, so the next call refetches", async () => {
+    const cache = new BoundedTtlCache<CacheableResult<number | null>>(10);
+    let calls = 0;
+    const fetchValue = vi.fn(async (): Promise<CacheableResult<number | null>> => {
+      calls += 1;
+      return calls === 1 ? { value: null, cacheable: false } : { value: 7, cacheable: true };
+    });
+    const first = await cache.getOrFetch("key", 10_000, fetchValue, 1_000, (r) => r.cacheable);
+    expect(first.value).toBeNull();
+    const second = await cache.getOrFetch("key", 10_000, fetchValue, 1_001, (r) => r.cacheable);
+    expect(second.value).toBe(7);
+    expect(fetchValue).toHaveBeenCalledTimes(2);
+    // The cacheable success is stored and served without another fetch.
+    const third = await cache.getOrFetch("key", 10_000, fetchValue, 1_002, (r) => r.cacheable);
+    expect(third.value).toBe(7);
+    expect(fetchValue).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("PublicProviderBreaker", () => {
   it("opens after consecutive failures and allows one trial after cooldown", () => {
     const breaker = new PublicProviderBreaker(3, 1_000);
@@ -86,6 +107,43 @@ describe("PublicProviderBreaker", () => {
     breaker.recordFailure(1_000);
     expect(breaker.canTry(1_500)).toBe(false);
     expect(breaker.canTry(2_000)).toBe(true);
+  });
+
+  it("does not wedge when a half-open trial is abandoned before recording an outcome", () => {
+    const breaker = new PublicProviderBreaker(1, 1_000, 500);
+    breaker.recordFailure(0);
+    // First post-cooldown call claims the trial; no outcome is recorded.
+    expect(breaker.canTry(1_000)).toBe(true);
+    // Still claimed inside the trial bound: no concurrent trial.
+    expect(breaker.canTry(1_400)).toBe(false);
+    // After the bound the abandoned trial may be re-claimed (liveness), and
+    // the fresh claim again admits exactly one trial.
+    expect(breaker.canTry(1_500)).toBe(true);
+    expect(breaker.canTry(1_500)).toBe(false);
+    expect(breaker.canTry(1_999)).toBe(false);
+    expect(breaker.canTry(2_000)).toBe(true);
+    breaker.recordSuccess();
+    expect(breaker.canTry(2_001)).toBe(true);
+  });
+
+  it("falls back to the default trial bound for a non-positive timeout", () => {
+    const breaker = new PublicProviderBreaker(1, 1_000, 0);
+    breaker.recordFailure(0);
+    expect(breaker.canTry(1_000)).toBe(true);
+    // Default bound is 30s: an immediate second claim is still refused.
+    expect(breaker.canTry(2_000)).toBe(false);
+    expect(breaker.canTry(1_000 + 30_000)).toBe(true);
+  });
+
+  it("re-claims after an abandoned trial and closes on the fresh trial outcome", () => {
+    const breaker = new PublicProviderBreaker(1, 1_000, 500);
+    breaker.recordFailure(0);
+    expect(breaker.canTry(1_000)).toBe(true);
+    // Abandoned: caller never recorded an outcome.
+    expect(breaker.canTry(1_600)).toBe(true);
+    breaker.recordFailure(1_600);
+    expect(breaker.canTry(2_000)).toBe(false);
+    expect(breaker.canTry(2_600)).toBe(true);
   });
 });
 

@@ -36,6 +36,10 @@ timestamp crashes triage.
 
 - `engine/dlmm-pro-paper-service.ts` — paper admission over the shared CLMM
   paper kernel; evaluates scheduled fees at `nowMs` (not cached `observedAt`).
+- `engine/dlmm-pro-market-service.ts` — observation fetching: breaker denials
+  are `cacheable: false` in the pool/list request caches, so a denial is never
+  served as a definitive read after the breaker closes (real failures keep
+  negative caching); regression in `bench/dlmm-pro-market-service.test.ts`.
 - `engine/venues/dlmm-pro-readonly.ts` — `expectedAverageFeePctFromNow`
   (pre-activation fails closed), `feePctAtTime`, `validSchedule` (exercises the
   closed-form average), activation/circuit-breaker access gate, timestamp
@@ -112,3 +116,9 @@ schedule average (exponential schedules are covered by JS regression tests).
 guards, reset-generation DB coordination, config URL forwarding, nowMs fee
 evaluation, activation timestamp validation, feePctNow cliff warning,
 pre-activation horizon fail-closed, DlmmProPaper TLA+ + Lean/parity coverage.
+
+2026-12-21 — #603/#604/#605 breaker-denial cache fix (base `b58ce41`):
+`dlmm-pro-market-service` denials are `cacheable: false`; targeted checks
+re-run (DlmmProPaperFixed everystate `ok`, market-service + paper-adjacent
+vitest files). Lean/TLA models unchanged — observation fetching is outside
+their scope.
