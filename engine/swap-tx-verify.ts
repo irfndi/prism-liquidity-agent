@@ -311,6 +311,9 @@ export interface VerifySimulatedSwapDeltasInput {
   readonly metadata: SimulatedSwapBalanceMetadata;
   /** Fee-payer/wallet index in pre/postBalances; verified tx always has wallet at 0. */
   readonly walletAccountIndex?: number | undefined;
+  /** When true, missing/partial simulation metadata (and a run where no delta
+   *  could be evaluated) fails closed instead of acting as a no-op. */
+  readonly requireComplete?: boolean | undefined;
 }
 
 export interface SimulatedSwapDeltaVerification {
@@ -347,6 +350,7 @@ function walletTokenTotal(
   return total;
 }
 
+// oxlint-disable-next-line complexity -- strict completeness + input/output delta branches.
 function verifyTokenMintDelta(args: {
   readonly mint: string;
   readonly role: "input" | "output";
@@ -354,18 +358,39 @@ function verifyTokenMintDelta(args: {
   readonly expected: bigint;
   readonly metadata: SimulatedSwapBalanceMetadata;
   readonly reasons: string[];
-}): void {
-  const { mint, role, walletAddress, expected, metadata, reasons } = args;
+  readonly requireComplete: boolean;
+}): boolean {
+  const { mint, role, walletAddress, expected, metadata, reasons, requireComplete } = args;
   const preAvailable = Array.isArray(metadata.preTokenBalances);
   const postAvailable = Array.isArray(metadata.postTokenBalances);
-  if (!preAvailable && !postAvailable) return;
+  if (requireComplete) {
+    if (!preAvailable || !postAvailable) {
+      reasons.push(`simulated token balance metadata is incomplete for ${role} mint ${mint}`);
+      return false;
+    }
+    const hasWalletEntry =
+      (metadata.preTokenBalances ?? []).some(
+        (entry) => entry.mint === mint && entry.owner === walletAddress,
+      ) ||
+      (metadata.postTokenBalances ?? []).some(
+        (entry) => entry.mint === mint && entry.owner === walletAddress,
+      );
+    if (!hasWalletEntry) {
+      reasons.push(
+        `simulated token balance metadata has no wallet entries for ${role} mint ${mint}`,
+      );
+      return false;
+    }
+  } else if (!preAvailable && !postAvailable) {
+    return false;
+  }
   const pre = preAvailable ? walletTokenTotal(metadata.preTokenBalances, mint, walletAddress) : 0n;
   const post = postAvailable
     ? walletTokenTotal(metadata.postTokenBalances, mint, walletAddress)
     : 0n;
   if (pre === null || post === null) {
     reasons.push("simulated token balance metadata is malformed");
-    return;
+    return false;
   }
   if (role === "input") {
     const spent = pre - post;
@@ -374,7 +399,7 @@ function verifyTokenMintDelta(args: {
         `Swap simulation input spent ${spent.toString()} exceeds quoted input cap ${expected.toString()}`,
       );
     }
-    return;
+    return true;
   }
   const received = post - pre;
   if (received < expected) {
@@ -382,6 +407,7 @@ function verifyTokenMintDelta(args: {
       `Swap simulation output ${received.toString()} below quoted minimumOutAmountAtomic ${expected.toString()}`,
     );
   }
+  return true;
 }
 
 /**
@@ -395,12 +421,18 @@ export function verifySimulatedSwapDeltas(
 ): SimulatedSwapDeltaVerification {
   const reasons: string[] = [];
   const { metadata } = input;
+  const requireComplete = input.requireComplete === true;
   const walletIndex = input.walletAccountIndex ?? 0;
+  const solInvolved = input.inputMint === SOL_MINT || input.outputMint === SOL_MINT;
   const hasNativeBalances =
     Array.isArray(metadata.preBalances) &&
     Array.isArray(metadata.postBalances) &&
     metadata.preBalances.length > walletIndex &&
     metadata.postBalances.length > walletIndex;
+  if (requireComplete && solInvolved && !hasNativeBalances) {
+    reasons.push("simulated SOL balance metadata is missing or incomplete");
+  }
+  let evaluated = false;
   const feeAtomic =
     metadata.fee !== undefined &&
     metadata.fee !== null &&
@@ -417,6 +449,7 @@ export function verifySimulatedSwapDeltas(
       const preLamports = BigInt(Math.trunc(pre));
       const postLamports = BigInt(Math.trunc(post));
       const spent = preLamports - postLamports - feeAtomic;
+      evaluated = true;
       if (spent > input.expectedInputAtomic) {
         reasons.push(
           `Swap simulation input spent ${spent.toString()} SOL lamports exceeds quoted input cap ${input.expectedInputAtomic.toString()}`,
@@ -426,6 +459,7 @@ export function verifySimulatedSwapDeltas(
       const preLamports = BigInt(Math.trunc(pre));
       const postLamports = BigInt(Math.trunc(post));
       const received = postLamports - preLamports + feeAtomic;
+      evaluated = true;
       if (received < input.minimumOutAmountAtomic) {
         reasons.push(
           `Swap simulation output ${received.toString()} lamports below quoted minimumOutAmountAtomic ${input.minimumOutAmountAtomic.toString()}`,
@@ -433,25 +467,38 @@ export function verifySimulatedSwapDeltas(
       }
     }
   }
-  if (input.inputMint !== SOL_MINT || !hasNativeBalances) {
-    verifyTokenMintDelta({
-      mint: input.inputMint,
-      role: "input",
-      walletAddress: input.walletAddress,
-      expected: input.expectedInputAtomic,
-      metadata,
-      reasons,
-    });
+  if (input.inputMint !== SOL_MINT) {
+    if (
+      verifyTokenMintDelta({
+        mint: input.inputMint,
+        role: "input",
+        walletAddress: input.walletAddress,
+        expected: input.expectedInputAtomic,
+        metadata,
+        reasons,
+        requireComplete,
+      })
+    ) {
+      evaluated = true;
+    }
   }
-  if (input.outputMint !== SOL_MINT || !hasNativeBalances) {
-    verifyTokenMintDelta({
-      mint: input.outputMint,
-      role: "output",
-      walletAddress: input.walletAddress,
-      expected: input.minimumOutAmountAtomic,
-      metadata,
-      reasons,
-    });
+  if (input.outputMint !== SOL_MINT) {
+    if (
+      verifyTokenMintDelta({
+        mint: input.outputMint,
+        role: "output",
+        walletAddress: input.walletAddress,
+        expected: input.minimumOutAmountAtomic,
+        metadata,
+        reasons,
+        requireComplete,
+      })
+    ) {
+      evaluated = true;
+    }
+  }
+  if (requireComplete && !evaluated) {
+    reasons.push("simulation balance metadata did not yield any evaluable swap delta");
   }
   return { ok: reasons.length === 0, reasons };
 }

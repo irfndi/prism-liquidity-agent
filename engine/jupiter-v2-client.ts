@@ -124,6 +124,14 @@ interface RawHttpResponse {
   readonly body: unknown;
 }
 
+async function discardResponseBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // Best-effort cleanup: connection release must never mask the HTTP result.
+  }
+}
+
 async function fetchJupiterV2Json(input: {
   readonly url: string;
   readonly init: RequestInit;
@@ -154,6 +162,7 @@ async function fetchJupiterV2Json(input: {
     };
   }
   if (response.status === 429) {
+    await discardResponseBody(response);
     return {
       ok: false,
       error: {
@@ -164,6 +173,7 @@ async function fetchJupiterV2Json(input: {
     };
   }
   if (!response.ok) {
+    await discardResponseBody(response);
     return {
       ok: false,
       error: {

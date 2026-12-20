@@ -33,16 +33,17 @@ export interface DbPaperApi {
   ) => Effect.Effect<void, Error>;
 
   /**
-   * Upsert one DLMM Pro paper row only while the persisted book generation
-   * still equals `expectedGeneration` (false when a reset intervened).
+   * Conditional DLMM Pro paper upsert: writes only when the persisted reset
+   * generation still equals `expectedGeneration` inside the write transaction;
+   * false means a reset intervened and the caller must abort its stale batch.
    */
-  readonly saveDlmmProPaperPositionIfGeneration: (
+  readonly saveDlmmProPaperPositionIfResetGeneration: (
     position: DlmmProPaperPositionRecord,
     expectedGeneration: number,
   ) => Effect.Effect<boolean, Error>;
 
-  /** Persisted reset generation of the DLMM Pro paper book. */
-  readonly getDlmmProPaperGeneration: () => Effect.Effect<number, Error>;
+  /** Current persisted DLMM Pro paper reset generation (0 when unset). */
+  readonly getDlmmProPaperResetGeneration: () => Effect.Effect<number, Error>;
 
   /** All paper-only DLMM Pro positions (open + closed), newest opened first. */
   readonly getDlmmProPaperPositions: () => Effect.Effect<

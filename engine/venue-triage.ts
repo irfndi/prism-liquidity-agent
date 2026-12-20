@@ -195,10 +195,6 @@ function tokenWarnings(token: VenuePoolToken): string[] {
   return warnings;
 }
 
-function isValidTimestampMs(value: number): boolean {
-  return Number.isFinite(value) && Number.isFinite(new Date(value).getTime());
-}
-
 function activationWarnings(
   details: NonNullable<VenuePoolSnapshot["dlmmPro"]>,
   observedAt: number,
@@ -209,15 +205,20 @@ function activationWarnings(
   if (!details.isActive) {
     return ["DLMM Pro pool is not active/activated — deposits fail closed"];
   }
-  if (details.activationTimeMs === null) {
+  const activationTimeMs = details.activationTimeMs;
+  if (activationTimeMs === null) {
     return ["DLMM Pro activation time unknown — deposits fail closed"];
   }
-  if (!isValidTimestampMs(details.activationTimeMs)) {
-    return ["DLMM Pro activation time is invalid — deposits fail closed"];
+  if (
+    !Number.isFinite(activationTimeMs) ||
+    Math.abs(activationTimeMs) > 8.64e15 ||
+    Number.isNaN(new Date(activationTimeMs).getTime())
+  ) {
+    return ["DLMM Pro activation time invalid or out of range — deposits fail closed"];
   }
-  if (observedAt < details.activationTimeMs) {
+  if (observedAt < activationTimeMs) {
     return [
-      `DLMM Pro pool activates at ${new Date(details.activationTimeMs).toISOString()} — deposits blocked until then`,
+      `DLMM Pro pool activates at ${new Date(activationTimeMs).toISOString()} — deposits blocked until then`,
     ];
   }
   return [];
@@ -244,17 +245,17 @@ function feeScheduleWarnings(details: NonNullable<VenuePoolSnapshot["dlmmPro"]>)
       "DLMM Pro scheduled-fee average over the hold horizon unknown (activation time missing) — ENTER fails closed",
     ];
   }
-  if (
-    details.feeSchedule.mode === "fixed" ||
-    details.feePctNow === null ||
-    details.feePctNow <= details.expectedAverageFeePct + 1e-9
-  ) {
+  if (details.feeSchedule.mode === "fixed") return [];
+  const feePctNow = details.feePctNow;
+  // Compare the fee at evaluation time (not the original cliff): once the
+  // schedule has decayed to its floor, feePctNow equals the average and no
+  // cliff warning is warranted.
+  if (feePctNow === null || feePctNow <= details.expectedAverageFeePct + 1e-9) {
     return [];
   }
-  const currentFee = details.feePctNow;
   const horizonHours = details.holdHorizonMs / 3_600_000;
   return [
-    `DLMM Pro scheduled fee is a cliff: ${currentFee.toFixed(4)}% now vs ` +
+    `DLMM Pro scheduled fee is a cliff: ${feePctNow.toFixed(4)}% now vs ` +
       `${details.expectedAverageFeePct.toFixed(4)}% average over the ${horizonHours.toFixed(1)}h hold horizon`,
   ];
 }

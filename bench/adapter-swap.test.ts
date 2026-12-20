@@ -1101,3 +1101,87 @@ describe("AdapterService generic Jupiter swaps", () => {
     }
   });
 });
+
+describe("AdapterService shadow /order probe single-flight", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("drops overlapping detached shadow probes while one is in flight and resumes after it completes", async () => {
+    const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    let shadowFetches = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      // SAFETY: mock fetch receives a URL string from the Jupiter quote client.
+      const target = String(url as unknown);
+      if (target.includes("/swap/v1/quote")) {
+        return new Response(JSON.stringify(jupiterQuote(USDC, SOL_MINT, 1_000_000n)), {
+          status: 200,
+        });
+      }
+      if (target.includes("/swap/v2/order")) {
+        shadowFetches += 1;
+        if (shadowFetches === 1) await firstGate;
+        return new Response("{}", { status: 200 });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    const layer = makeAdapterLayer({ jupiterSwapV2Mode: "shadow" });
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (!adapter.quoteSwap) {
+            return yield* Effect.fail(new Error("generic swap API unavailable"));
+          }
+          const request = {
+            inputMint: USDC,
+            outputMint: SOL_MINT,
+            amountAtomic: 1_000_000n,
+            slippageBps: 50,
+          };
+          const first = yield* adapter.quoteSwap(request);
+          // Let the detached fiber enter fetch.
+          let waited = 0;
+          while (shadowFetches < 1 && waited < 200) {
+            yield* Effect.sleep(5);
+            waited += 5;
+          }
+          const inFlightAfterFirst = shadowFetches;
+          const second = yield* adapter.quoteSwap(request);
+          yield* Effect.sleep(30);
+          const afterOverlappingQuote = shadowFetches;
+          releaseFirst();
+          // Wait for the first probe to finish and reset the single-flight slot.
+          let attempts = 0;
+          let thirdBurstFetches = shadowFetches;
+          while (thirdBurstFetches < 2 && attempts < 20) {
+            yield* Effect.sleep(10);
+            yield* adapter.quoteSwap(request);
+            yield* Effect.sleep(10);
+            thirdBurstFetches = shadowFetches;
+            attempts += 1;
+          }
+          return {
+            inFlightAfterFirst,
+            afterOverlappingQuote,
+            thirdBurstFetches,
+            firstOut: first.outAmountAtomic,
+            secondOut: second.outAmountAtomic,
+          };
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(result.inFlightAfterFirst).toBe(1);
+      expect(result.afterOverlappingQuote).toBe(1);
+      expect(result.thirdBurstFetches).toBeGreaterThanOrEqual(2);
+      expect(result.firstOut).toBe(990_000n);
+      expect(result.secondOut).toBe(990_000n);
+    } finally {
+      releaseFirst();
+      restore();
+    }
+  });
+});

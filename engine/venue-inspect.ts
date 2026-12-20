@@ -11,7 +11,10 @@ import type { VenueId } from "./venue.js";
 import type { VenuePoolSnapshot } from "./venue-model.js";
 import { buildVenueTriageReport, type VenueTriageReport } from "./venue-triage.js";
 import { getDammV2Pool } from "./venues/damm-v2-readonly.js";
-import { fetchDlmmProPoolReadOnly } from "./venues/dlmm-pro-readonly.js";
+import {
+  fetchDlmmProPoolReadOnly,
+  type DlmmProRequestOptions,
+} from "./venues/dlmm-pro-readonly.js";
 import { getOrcaPool } from "./venues/orca-readonly.js";
 import { getRaydiumPool } from "./venues/raydium-readonly.js";
 import type { FetchLike, ReadonlyRequestOptions } from "./venues/readonly-http.js";
@@ -20,8 +23,8 @@ export interface VenueInspectOptions extends ReadonlyRequestOptions {
   readonly venue?: VenueId | undefined;
   /** Horizon for scheduled-fee averages (DLMM Pro inspector; default 12h). */
   readonly holdHorizonMs?: number | undefined;
-  /** Base URL override for the DLMM Pro read-only API (`DLMM_PRO_API_URL`). */
-  readonly baseUrl?: string | undefined;
+  /** Configured DLMM Pro API base URL (`DLMM_PRO_API_URL`). */
+  readonly dlmmProApiUrl?: string | undefined;
 }
 
 export interface VenueInspectFound {
@@ -72,6 +75,17 @@ interface Attempt {
   readonly snapshot: VenuePoolSnapshot | null;
 }
 
+function dlmmProProbeOptions(options: VenueInspectOptions | undefined): DlmmProRequestOptions {
+  const projected: {
+    -readonly [K in keyof DlmmProRequestOptions]: DlmmProRequestOptions[K];
+  } = {};
+  if (options?.dlmmProApiUrl !== undefined) projected.baseUrl = options.dlmmProApiUrl;
+  if (options?.fetchImpl !== undefined) projected.fetchImpl = options.fetchImpl;
+  if (options?.timeoutMs !== undefined) projected.timeoutMs = options.timeoutMs;
+  if (options?.holdHorizonMs !== undefined) projected.holdHorizonMs = options.holdHorizonMs;
+  return projected;
+}
+
 async function probe(
   venues: ReadonlyArray<VenueId>,
   poolAddress: string,
@@ -85,9 +99,12 @@ async function probe(
     if (existing === undefined) uniqueFetchers.set(fetcher, [venue]);
     else existing.push(venue);
   }
-  const probes = [...uniqueFetchers.entries()].map(async ([fetcher]) =>
-    fetcher(poolAddress, options),
-  );
+  const probes = [...uniqueFetchers.entries()].map(async ([fetcher, venueList]) => {
+    if (venueList[0] === "meteora-dlmm-pro") {
+      return fetchDlmmProPoolReadOnly(poolAddress, dlmmProProbeOptions(options));
+    }
+    return fetcher(poolAddress, options);
+  });
   const results = await Promise.all(probes);
   const snapshot = results.find(
     (candidate): candidate is VenuePoolSnapshot =>

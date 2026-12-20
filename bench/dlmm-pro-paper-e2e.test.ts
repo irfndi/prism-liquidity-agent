@@ -488,11 +488,6 @@ describe("engine DLMM Pro paper lane E2E (isolated, paper-only)", () => {
           Effect.sync(() => {
             saveCalls += 1;
           }),
-        saveDlmmProPaperPositionIfGeneration: () =>
-          Effect.sync(() => {
-            saveCalls += 1;
-            return true;
-          }),
       }),
     });
     await Effect.runPromise(
@@ -534,14 +529,12 @@ describe("engine DLMM Pro paper lane E2E (isolated, paper-only)", () => {
         dlmmProPaperTakeProfitPct: 0.02,
       },
       wrapDb: (base) => ({
-        saveDlmmProPaperPositionIfGeneration: (position) => {
+        saveDlmmProPaperPositionIfResetGeneration: (position, generation) => {
           if (position.closedAt === null && position.positionId !== closedId) {
             closedWriteAttempts.push(position.positionId);
           }
-          if (position.closedAt !== null) {
-            return Effect.fail(new Error("close write failed"));
-          }
-          return base.saveDlmmProPaperPositionIfGeneration(position, 0);
+          if (position.closedAt !== null) return Effect.fail(new Error("close write failed"));
+          return base.saveDlmmProPaperPositionIfResetGeneration(position, generation);
         },
       }),
     });
@@ -573,62 +566,48 @@ describe("engine DLMM Pro paper lane E2E (isolated, paper-only)", () => {
     });
   }, 30_000);
 
-  it("discards an in-flight refresh after reset so deleted rows are never resurrected", async () => {
+  it("aborts an in-flight refresh when the paper book is reset during observation fetch", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = mkdtempSync(path.join(tempRoot, "reset-race-"));
-    const dbPath = path.join(dir, "race.db");
-    let resetCalls = 0;
+    const dbPath = path.join(dir, "paper.db");
+    let deletedDuringRefresh = -1;
     const dlmmPro: DlmmProMarketApi = {
-      getPool: (addr) =>
+      getPool: () => Effect.succeed(null),
+      getTopPools: () =>
         Effect.sync(() => {
-          if (resetCalls === 0) {
-            resetCalls += 1;
-            resetDlmmProPaperBook(dbPath);
-          }
-          return observation({ poolAddress: addr });
+          // Reset lands while the refresh is awaiting market observations.
+          deletedDuringRefresh = resetDlmmProPaperBook(dbPath);
+          return [observation({ priceNative: 1_500 })];
         }),
-      getTopPools: () => Effect.succeed([observation()]),
     };
     const layer = makeTestLayer({
       adapter: makeAdapter({}),
       dlmmPro,
       dbPath,
-      configOverrides: {
-        watchlistPools: [],
-        ...PAPER_CONFIG_OVERRIDES,
-        dlmmProPaperPools: [PRO_POOL],
-      },
+      configOverrides: { watchlistPools: [], ...PAPER_CONFIG_OVERRIDES },
     });
-    const outcome = await Effect.runPromise(
-      asOwner<
-        Effect.Effect<
-          {
-            readonly rows: ReadonlyArray<DlmmProPaperPositionRecord>;
-            readonly generation: number;
-          },
-          Error,
-          never
-        >
-      >(
+    const rows = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<DlmmProPaperPositionRecord>, Error, never>>(
         Effect.provide(
           Effect.gen(function* () {
             const db = yield* DbService;
+            const now = Date.now();
             yield* db.saveDlmmProPaperPosition(
-              makePaperPosition({ positionId: "dlmm-pro-paper-reset-race" }),
+              makePaperPosition({
+                positionId: "dlmm-pro-paper-stale-refresh",
+                openedAt: now - 60_000,
+                lastAccruedAt: now - 60_000,
+              }),
             );
             yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
-            return {
-              rows: yield* db.getDlmmProPaperPositions(),
-              generation: yield* db.getDlmmProPaperGeneration(),
-            };
+            return yield* db.getDlmmProPaperPositions();
           }),
           layer,
         ),
       ),
     );
-    expect(resetCalls).toBe(1);
-    expect(outcome.generation).toBe(1);
-    expect(outcome.rows).toEqual([]);
+    expect(deletedDuringRefresh).toBe(1);
+    expect(rows).toEqual([]);
   }, 20_000);
 });
 
