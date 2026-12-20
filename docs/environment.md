@@ -91,7 +91,6 @@ that profile vs the mass features above).
 | `HELIUS_DAS_DISABLED`         | `false`                                                            | Skip the keyed Helius DAS `getAsset` metadata/decimal/price fallback entirely. Use when a free-tier key is exhausted (HTTP 429) and its backoff stalls scan cycles; the keyless standard RPC still resolves decimals for most SPL mints. Gates the shared `fetchHeliusAsset` choke point, so it also suppresses the Helius price and asset paths. |
 | `SOLANA_RPC_URL`              | Helius URL if key present                                          | RPC endpoint (comma-separated for multiple providers). Falls back to public Solana RPC if absent. Distinct embedded Helius `api-key=` values are preserved per leg (never overwritten by `HELIUS_API_KEY`; only keyless Helius legs get it appended). |
 | `SOLANA_RPC_FALLBACK_URL`     | keyless public pool only behind a keyless public primary           | Fallback RPC endpoint(s), comma-separated. Selection is sticky-primary: 100% of traffic stays on primary leg(s) while healthy; fallback legs are used only while every primary leg is cooling/open, and traffic returns to the primary once it recovers. Legs are deduped canonically and health-routed with per-leg pacing/circuit breakers (401/402/403 get a long ~30m quarantine; `-32601`/method-disabled rotates immediately). A paid/keyed primary gets NO automatic public fallback — configure this explicitly. Empty behind a keyless public primary defaults to independent keyless providers. |
-| `SOLANA_RPC_FALLBACK_URLS`    | `""` (deprecated alias)                                            | Deprecated plural alias merged with `SOLANA_RPC_FALLBACK_URL` (both are combined so the plural spelling is never silently ignored; logs a one-time deprecation warning). |
 | `SOLANA_SEND_TX_RPC_URL`      | `""` (unset)                                                       | Env-only secret private tx-submission endpoint(s) (Jito Block Engine / Helius SWQoS / private RPC), comma-separated for a mini send pool; refused from `config.toml`, redacted in logs/CLI. When set, live `sendRawTransaction` calls (EXIT, ENTER, REBALANCE, settlement swaps) try the send legs first and automatically fall back to the read RPC pool on transport/429/5xx/401/402 reusing the same signed tx bytes, while all reads/confirms stay on the read RPC pool. Empty falls back to the read RPC pool. |
 | `PRIORITY_FEE_MICRO_LAMPORTS` | `0`                                                                | Opt-in ComputeBudget priority-fee price (micro-lamports per CU) added to live transactions (ENTER/EXIT/REBALANCE/swaps/claims). Default `0` adds zero instructions (fully inert). Always hard-clamped so `computeUnitLimit * price / 1_000_000 <= MAX_PRIORITY_FEE_LAMPORTS`. |
 | `EXIT_PRIORITY_FEE_MICRO_LAMPORTS` | `0`                                                           | Optional exit/settlement price override (micro-lamports per CU); non-zero uses this for exits, otherwise falls back to `PRIORITY_FEE_MICRO_LAMPORTS`. Same hard cap. |
@@ -514,7 +513,7 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `DEXSCREENER_API_URL` | `` | Base-URL override for the DexScreener API; empty = built-in default. |
 | `DEXSCREENER_TOKEN_API_URL` | `` | Base-URL override for the DexScreener token API; empty = built-in default. |
 | `JUPITER_API_KEY` | `` | Optional Jupiter API key (keyed/keyless pace identically in code). |
-| `PRISM_API_URL` | `` | Prism Cloud API base URL override (alerts/feedback); empty = built-in default. |
+| `PRISM_API_URL` | `` | Prism Cloud API base URL override (alerts/feedback/engine status); empty = built-in default. https required (http only for loopback); insecure values are refused fail-closed. |
 | `PRISM_CREDENTIALS_FILE` | `` | Credentials file path override; empty = `<config-dir>/credentials.json`. |
 | `PRISM_VEC0_PATH` | `` | sqlite-vec extension path override; empty = bundled/embedded fallback. |
 | `RUGCHECK_API_URL` | `` | Base-URL override for the RugCheck API; empty = built-in default. |
@@ -584,6 +583,7 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `REGIME_HERDING_EDGE_THRESHOLD` | `0.8` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
 | `REGIME_HERDING_GATE_ENABLED` | `false` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
 | `RPC_MIN_INTERVAL_MS` | `250` | See engine/config-service.ts for semantics; default from code. |
+| `RPC_POOL_STRATEGY` | `sticky` | RPC pool selection: `sticky` keeps healthy traffic on primary legs and uses configured fallbacks only while every primary is cooling/open; `spread` load-balances across every healthy primary+fallback leg (opt-in for multi-provider keyless free pools). Batch-incapable endpoints are learned and skipped only for JSON-RPC batch calls. |
 | `RUNNER_APR_OUTLIER_ENABLED` | `false` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
 | `RUNNER_APR_OUTLIER_PERCENTILE` | `0.98` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
 | `RUNNER_NET_FLOOR_PCT` | `1` | Runner ENTER/rotation net-yield floor (%/day). Applies only to ENTER/rotation gates; the `[net-bleed]` EXIT fires only on genuine in-range observed positions with strictly negative signed net (`< 0%/day`, unfloored), never on a clamped-zero floor. |
@@ -620,7 +620,7 @@ wallets (or N strategy profiles) as N processes, each forked BEFORE launch
 PRISM_CONFIG_DIR=~/.config/prism-wallet2 PRISM_DATA_DIR=~/.local/share/prism-wallet2 \
   prism wallet generate        # or: prism wallet import --file <kp.json>
 PRISM_CONFIG_DIR=~/.config/prism-wallet2 PRISM_DATA_DIR=~/.local/share/prism-wallet2 \
-  prism setup --non-interactive --rpc-url=<URL>
+  SOLANA_RPC_URL="<keyed URL>" prism setup --non-interactive
 PRISM_CONFIG_DIR=~/.config/prism-wallet2 PRISM_DATA_DIR=~/.local/share/prism-wallet2 \
   prism dev
 ```

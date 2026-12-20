@@ -55,9 +55,12 @@ const POOL_STATS_CACHE_TTL_MS = 30_000;
 const POOL_MISS_CACHE_TTL_MS = 5_000;
 const MAX_POOL_STATS_CACHE_ENTRIES = 500;
 const poolStatsCache = new BoundedTtlCache<DexscreenerPoolStats>(MAX_POOL_STATS_CACHE_ENTRIES);
-const poolRequestCache = new BoundedTtlCache<DexscreenerPoolStats | null>(
-  MAX_POOL_STATS_CACHE_ENTRIES,
-);
+interface DexPoolRequestOutcome {
+  readonly data: DexscreenerPoolStats | null;
+  readonly cacheable: boolean;
+}
+
+const poolRequestCache = new BoundedTtlCache<DexPoolRequestOutcome>(MAX_POOL_STATS_CACHE_ENTRIES);
 /** Conditional-refresh cache: response body + ETag per request URL so a stale
  *  normalized cache entry revalidates with If-None-Match and reuses the body
  *  on a 304 Not Modified (0 response bytes). */
@@ -184,10 +187,18 @@ function readDexLiquidityUsd(pair: RawDexscreenerPair): number | null {
   return liquidity;
 }
 
-/** Resolve an optional base-URL override (env, then default) to a clean endpoint. */
-function resolveDexBaseUrl(configured: string | undefined, envUrl: string | undefined): string {
-  const base = (configured ?? envUrl ?? DEFAULT_BASE_URL).trim().replace(/\/+$/, "");
-  return base.length > 0 ? base : DEFAULT_BASE_URL;
+/**
+ * Resolve an optional base-URL override (env, then default) to a clean
+ * endpoint. An explicitly empty override (configured or env) falls back to
+ * `defaultUrl` instead of producing a malformed relative request URL.
+ */
+function resolveDexBaseUrl(
+  configured: string | undefined,
+  envUrl: string | undefined,
+  defaultUrl: string = DEFAULT_BASE_URL,
+): string {
+  const base = (configured ?? envUrl ?? defaultUrl).trim().replace(/\/+$/, "");
+  return base.length > 0 ? base : defaultUrl;
 }
 
 /**
@@ -351,9 +362,9 @@ async function fetchDexscreenerTokenChunk(
   }
   if (requestedMints.length === 0) return new Map();
   if (!providerBreaker.canTry()) return new Map();
-  await requestPacer.wait();
   const path = encodedMints.join(",");
   try {
+    await requestPacer.wait();
     const response = await options.fetchImpl(`${options.baseUrl}/${path}`, {
       signal: AbortSignal.timeout(options.timeoutMs),
     });
@@ -374,7 +385,11 @@ async function fetchDexscreenerTokenChunk(
   }
 }
 
-/** Fetch up to 30 mints per request from DexScreener's keyless token-pairs API. */
+/**
+ * Fetch up to 30 mints per request from DexScreener's keyless token-pairs API.
+ * No local TTL cache: the adapter's price cache already dedupes to missing
+ * mints before calling, so a second cache layer would only risk staleness.
+ */
 export async function getDexscreenerTokenPrices(
   mints: ReadonlyArray<string>,
   options: {
@@ -387,9 +402,13 @@ export async function getDexscreenerTokenPrices(
   const result = new Map<string, number>();
   if (uniqueMints.length === 0) return result;
   const request = {
-    baseUrl: (options.baseUrl ?? process.env.DEXSCREENER_TOKEN_API_URL ?? DEFAULT_TOKEN_API_URL)
-      .trim()
-      .replace(/\/+$/, ""),
+    // Same empty-env fallback as the pool-stats path: an explicitly empty
+    // DEXSCREENER_TOKEN_API_URL resolves to the default endpoint, not "".
+    baseUrl: resolveDexBaseUrl(
+      options.baseUrl,
+      process.env.DEXSCREENER_TOKEN_API_URL,
+      DEFAULT_TOKEN_API_URL,
+    ),
     timeoutMs: options.timeoutMs ?? REQUEST_TIMEOUT_MS,
     fetchImpl: options.fetchImpl ?? fetch,
   };
@@ -469,15 +488,17 @@ async function fetchDexscreenerPoolStatsUncached(
     readonly timeoutMs?: number;
     readonly fetchImpl?: FetchLike;
   },
-): Promise<DexscreenerPoolStats | null> {
-  if (!providerBreaker.canTry()) return null;
+): Promise<DexPoolRequestOutcome> {
+  // A breaker denial is not a provider result: report it uncacheable so the
+  // request cache never freezes it as a (negative) pool result.
+  if (!providerBreaker.canTry()) return { data: null, cacheable: false };
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const effectiveBase = resolveDexBaseUrl(options.baseUrl, process.env.DEXSCREENER_API_URL);
   const url = `${effectiveBase}/pairs/solana/${poolAddress}`;
-  await requestPacer.wait();
 
   try {
+    await requestPacer.wait();
     const conditional = conditionalCache.get(url);
     const init = buildConditionalInit(conditional, timeoutMs);
     const res = await fetchImpl(url, init);
@@ -486,7 +507,7 @@ async function fetchDexscreenerPoolStatsUncached(
       if (cached !== null) {
         providerBreaker.recordSuccess();
         cachePoolStats(poolAddress, options.baseFeeRate, effectiveBase, cached);
-        return cached;
+        return { data: cached, cacheable: true };
       }
     }
     if (!res.ok) {
@@ -495,23 +516,23 @@ async function fetchDexscreenerPoolStatsUncached(
         pool: poolAddress,
         status: res.status,
       });
-      return null;
+      return { data: null, cacheable: true };
     }
     // SAFETY: the surrounding runtime boundary establishes the asserted JSON payload contract.
     const body = (await res.json()) as JsonValue;
     const parsed = parseUsableDexPoolBody(body, poolAddress, options.baseFeeRate);
     providerBreaker.recordSuccess();
-    if (parsed === null) return null;
+    if (parsed === null) return { data: null, cacheable: true };
     rememberConditional(url, res.headers.get("etag"), body);
     cachePoolStats(poolAddress, options.baseFeeRate, effectiveBase, parsed);
-    return parsed;
+    return { data: parsed, cacheable: true };
   } catch (err) {
     providerBreaker.recordFailure();
     logger.warn("DexScreener fetch failed — falling through to next stats source", {
       pool: poolAddress,
       error: err instanceof Error ? err.message : String(err),
     });
-    return null;
+    return { data: null, cacheable: true };
   }
 }
 
@@ -529,9 +550,14 @@ export async function getDexscreenerPoolStats(
   const cached = poolStatsCache.get(cacheKey);
   if (cached !== undefined) return cached;
   const requestKey = `${cacheKey}|${options.timeoutMs ?? REQUEST_TIMEOUT_MS}`;
-  return poolRequestCache.getOrFetch(requestKey, POOL_MISS_CACHE_TTL_MS, () =>
-    fetchDexscreenerPoolStatsUncached(poolAddress, options),
+  const outcome = await poolRequestCache.getOrFetch(
+    requestKey,
+    POOL_MISS_CACHE_TTL_MS,
+    () => fetchDexscreenerPoolStatsUncached(poolAddress, options),
+    Date.now(),
+    (value) => value.cacheable,
   );
+  return outcome.data;
 }
 
 // ─── Multi-pair batch fetch ──────────────────────────────────────────────────
@@ -629,9 +655,9 @@ async function fetchDexscreenerPoolsChunk(
   const target = prepareDexBatchChunk(chunk);
   if (target === null) return new Map();
   if (!providerBreaker.canTry()) return new Map();
-  await requestPacer.wait();
   const url = `${effectiveBase}/pairs/solana/${target.path}`;
   try {
+    await requestPacer.wait();
     const conditional = conditionalCache.get(url);
     const res = await fetchImpl(url, buildConditionalInit(conditional, timeoutMs));
     if (res.status === 304) {

@@ -103,12 +103,25 @@ export interface RunnerEntryGeometry {
   readonly bounds: { readonly lowerBinId: number; readonly upperBinId: number } | null;
 }
 
+/**
+ * Runner geometry resolution result. `ok:false` means the entry IS a runner
+ * entry but its approved band is infeasible (the paper SOL deep-bid research
+ * band cannot cover the requested depth within the width cap, or its inputs
+ * are invalid). Callers MUST skip the entry fail-closed — substituting the
+ * normal entry range would silently fund a shape the research lane never
+ * approved and pollute the paper A/B. Null (not a runner entry) stays the
+ * only "no runner geometry" outcome.
+ */
+export type RunnerEntryGeometryResult =
+  | { readonly ok: true; readonly geometry: RunnerEntryGeometry }
+  | { readonly ok: false; readonly reason: string };
+
 export function resolveRunnerEntryGeometry(
   config: RunnerSellLadderConfig & RunnerBandConfig,
   binStep: number,
   activeBinId: number,
   runnerLaunchEntry: boolean,
-): RunnerEntryGeometry | null {
+): RunnerEntryGeometryResult | null {
   if (!runnerLaunchEntry) return null;
   // The isolated paper SOL deep-bid research lane owns its geometry: when it is
   // active, the sell ladder is NOT consulted, so an approved deep bid is never
@@ -119,26 +132,27 @@ export function resolveRunnerEntryGeometry(
   const ladder = researchActive ? null : resolveRunnerSellLadderPlan(config, activeBinId, true);
   if (ladder?.applied === true && ladder.lowerBinId !== null && ladder.upperBinId !== null) {
     return {
-      dipOffsetBins: ladder.dipOffsetBins ?? 0,
-      halfWidthBins: ladder.halfWidthBins,
-      singleSidedSide: "x",
-      bounds: { lowerBinId: ladder.lowerBinId, upperBinId: ladder.upperBinId },
+      ok: true,
+      geometry: {
+        dipOffsetBins: ladder.dipOffsetBins ?? 0,
+        halfWidthBins: ladder.halfWidthBins,
+        singleSidedSide: "x",
+        bounds: { lowerBinId: ladder.lowerBinId, upperBinId: ladder.upperBinId },
+      },
     };
   }
   const band = resolveRunnerBandGeometry(config, binStep);
   if (!band.ok) {
-    return {
-      dipOffsetBins: 0,
-      halfWidthBins: null,
-      singleSidedSide: undefined,
-      bounds: null,
-    };
+    return { ok: false, reason: band.reason };
   }
   return {
-    dipOffsetBins: band.dipOffsetBins,
-    halfWidthBins: band.halfWidthBins,
-    singleSidedSide: band.dipOffsetBins !== 0 ? "y" : undefined,
-    bounds: null,
+    ok: true,
+    geometry: {
+      dipOffsetBins: band.dipOffsetBins,
+      halfWidthBins: band.halfWidthBins,
+      singleSidedSide: band.dipOffsetBins !== 0 ? "y" : undefined,
+      bounds: null,
+    },
   };
 }
 
@@ -163,39 +177,48 @@ export interface GateEntryPlan {
   readonly explicitBounds: boolean;
 }
 
-export function resolveEntryGatePlan(input: {
+/**
+ * Gate-plan resolution result. `ok:false` carries the infeasible-runner-band
+ * reason: the quality gates (and dispatch) must skip the entry instead of
+ * screening/funding the normal range the lane never approved.
+ */
+export type GateEntryPlanResult =
+  | { readonly ok: true; readonly plan: GateEntryPlan }
+  | { readonly ok: false; readonly reason: string };
+
+type EntryGatePlanInput = {
   readonly decision: Pick<AgentDecision, "entrySupportRange" | "entryDipOffsetBins">;
   readonly pool: Pick<PoolState, "activeBinId" | "binStep">;
   readonly rangeHalfWidth: number;
   readonly runnerEntry: boolean;
   readonly config: RunnerSellLadderConfig & RunnerBandConfig;
   readonly strategy: Pick<StrategyApi, "recommendBinRange">;
-}): GateEntryPlan {
-  const support = input.decision.entrySupportRange;
-  if (support !== undefined) {
-    return {
-      lowerBinId: support.lowerBinId,
-      upperBinId: support.upperBinId,
-      dipOffsetBins: 0,
-      halfWidthBins: input.rangeHalfWidth,
-      explicitBounds: true,
-    };
-  }
-  const geometry = resolveRunnerEntryGeometry(
-    input.config,
-    input.pool.binStep,
-    input.pool.activeBinId,
-    input.runnerEntry,
-  );
-  if (geometry?.bounds != null) {
-    return {
+};
+
+/** Explicit-bounds (sell ladder) gate plan for an applied runner geometry. */
+function explicitBoundsGatePlan(
+  geometry: RunnerEntryGeometry & {
+    readonly bounds: { readonly lowerBinId: number; readonly upperBinId: number };
+  },
+  rangeHalfWidth: number,
+): GateEntryPlanResult {
+  return {
+    ok: true,
+    plan: {
       lowerBinId: geometry.bounds.lowerBinId,
       upperBinId: geometry.bounds.upperBinId,
       dipOffsetBins: geometry.dipOffsetBins,
-      halfWidthBins: geometry.halfWidthBins ?? input.rangeHalfWidth,
+      halfWidthBins: geometry.halfWidthBins ?? rangeHalfWidth,
       explicitBounds: true,
-    };
-  }
+    },
+  };
+}
+
+/** Dip-band gate plan: runner geometry wins, then the decision's dip fields. */
+function dipGatePlan(
+  geometry: RunnerEntryGeometry | null,
+  input: EntryGatePlanInput,
+): GateEntryPlanResult {
   const dipOffsetBins = geometry?.dipOffsetBins ?? input.decision.entryDipOffsetBins ?? 0;
   const halfWidthBins = geometry?.halfWidthBins ?? input.rangeHalfWidth;
   const bounds = input.strategy.recommendBinRange(
@@ -205,12 +228,54 @@ export function resolveEntryGatePlan(input: {
     dipOffsetBins,
   );
   return {
-    lowerBinId: bounds.lowerBinId,
-    upperBinId: bounds.upperBinId,
-    dipOffsetBins,
-    halfWidthBins,
-    explicitBounds: false,
+    ok: true,
+    plan: {
+      lowerBinId: bounds.lowerBinId,
+      upperBinId: bounds.upperBinId,
+      dipOffsetBins,
+      halfWidthBins,
+      explicitBounds: false,
+    },
   };
+}
+
+/** Runner-geometry gate plan: explicit ladder bounds, dip band, or refusal. */
+function runnerGatePlan(
+  result: RunnerEntryGeometryResult | null,
+  input: EntryGatePlanInput,
+): GateEntryPlanResult {
+  if (result?.ok === false) {
+    return { ok: false, reason: result.reason };
+  }
+  const geometry = result?.geometry ?? null;
+  const bounds = geometry?.bounds ?? null;
+  if (geometry !== null && bounds !== null) {
+    return explicitBoundsGatePlan({ ...geometry, bounds }, input.rangeHalfWidth);
+  }
+  return dipGatePlan(geometry, input);
+}
+
+export function resolveEntryGatePlan(input: EntryGatePlanInput): GateEntryPlanResult {
+  const support = input.decision.entrySupportRange;
+  if (support !== undefined) {
+    return {
+      ok: true,
+      plan: {
+        lowerBinId: support.lowerBinId,
+        upperBinId: support.upperBinId,
+        dipOffsetBins: 0,
+        halfWidthBins: input.rangeHalfWidth,
+        explicitBounds: true,
+      },
+    };
+  }
+  const result = resolveRunnerEntryGeometry(
+    input.config,
+    input.pool.binStep,
+    input.pool.activeBinId,
+    input.runnerEntry,
+  );
+  return runnerGatePlan(result, input);
 }
 
 /** One range the crowding gate must screen (single or ladder leg). */

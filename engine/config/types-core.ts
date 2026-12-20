@@ -36,6 +36,12 @@ export interface AppConfigCore {
   readonly rwaPreCloseBufferMinutes?: number;
   /** Minimum interval between Solana RPC requests (ms). Defaults to 250. */
   readonly rpcMinIntervalMs?: number;
+  /**
+   * RPC pool selection strategy: "sticky" (default) keeps healthy traffic on
+   * primary legs; "spread" load-balances across all healthy configured
+   * primary+fallback legs (recommended for keyless free-provider pools).
+   */
+  readonly rpcPoolStrategy?: "sticky" | "spread";
   /** DLMM client cache TTL per pool (ms). Defaults to 300000 (5 min). */
   readonly dlmmCacheTtlMs?: number;
   readonly paperTrading: boolean;

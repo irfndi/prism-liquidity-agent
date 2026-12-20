@@ -162,12 +162,12 @@ with `scripts/tla-verify.sh` entries:
 - **Lean kernels/laws**: `native/lean/PrismFormal/Kernels.lean` +
   `Laws.lean` define `raydium_paper_runs`, `raydium_candidate_admitted`,
   `raydium_exit_reason`/`raydium_exit_c`, `raydium_close_costs_c`,
-  `raydium_realized_gain_c`/`raydium_realized_loss_c` and 52 `raydium_*` laws;
-  `bench/lean-parity.test.ts` checks 54 parity vectors against the real TS
-  functions (including the inclusive take-profit/stop-loss boundaries). LP
-  mark (including quote-USD scaling)/fee-share/accrual float math and
-  stale-observation/read-failure paths are covered by TS property/E2E tests,
-  not kernelized.
+  `raydium_realized_gain_c`/`raydium_realized_loss_c` and 52 paper-lane
+  `raydium_*` laws; `bench/lean-parity.test.ts` checks the parity blocks
+  against the real TS functions (including the inclusive take-profit/stop-loss
+  boundaries). LP mark (including quote-USD scaling)/fee-share/accrual float
+  math and stale-observation/read-failure paths are covered by TS
+  property/E2E tests, not kernelized.
 - Project check skill and coverage record:
   `.opencode/skills/verify-raydium-paper/SKILL.md`. Run:
   `bun run verify:tla && bun run verify:lean && bun run test -- bench/raydium-paper-service.test.ts bench/raydium-paper-e2e.test.ts bench/raydium-paper-cli.test.ts bench/lean-parity.test.ts`.
@@ -190,4 +190,5 @@ with `scripts/tla-verify.sh` entries:
   subprocess report E2E (seeded book, tiny-price formatting, closed-order
   sorting, missing DB, legacy DB untouched).
 - Formal: `native/tla/RaydiumPaper.tla` + 6 configs, `native/lean/PrismFormal/Kernels.lean`
-  / `Laws.lean` (`raydium_*`), `bench/lean-parity.test.ts` (54 vectors).
+  / `Laws.lean` (`raydium_*`), `bench/lean-parity.test.ts` (Raydium paper/live
+  parity blocks).

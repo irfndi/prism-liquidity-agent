@@ -788,6 +788,160 @@ describe("Remote Jupiter swap transaction verification", () => {
     ).toContain("unexpected program");
   });
 
+  it("rejects SPL authority mutations, wallet token drains, and non-wallet account closes", () => {
+    const attacker = Keypair.generate().publicKey;
+    const inputMint = new PublicKey(USDC_MINT);
+    const outputMint = Keypair.generate().publicKey;
+    const sourceAta = getAssociatedTokenAddressSync(inputMint, WALLET);
+    const attackerAta = getAssociatedTokenAddressSync(inputMint, attacker);
+    const wsolAta = getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), WALLET);
+    const tokenIx = (programId: PublicKey, tag: number, keys: TransactionInstruction["keys"]) => {
+      const data = Buffer.alloc(10);
+      data[0] = tag;
+      data.writeBigUInt64LE(1_000n, 1);
+      data[9] = 6;
+      return new TransactionInstruction({ programId, keys, data });
+    };
+    const build = (instruction: TransactionInstruction) => {
+      const tx = new Transaction({
+        feePayer: WALLET,
+        recentBlockhash: "11111111111111111111111111111111",
+      });
+      tx.add(instruction);
+      return tx;
+    };
+    const mints = { inputMint: USDC_MINT, outputMint: outputMint.toBase58() };
+    const authorityKeys = [
+      { pubkey: sourceAta, isSigner: false, isWritable: true },
+      { pubkey: WALLET, isSigner: true, isWritable: false },
+    ];
+    for (const tag of [4, 6, 13]) {
+      const res = verifyRemoteSwapTransaction(
+        build(tokenIx(TOKEN_PROGRAM_ID, tag, authorityKeys)),
+        WALLET,
+        mints,
+      );
+      expect(res.ok, `tag ${tag}`).toBe(false);
+    }
+
+    const drain = verifyRemoteSwapTransaction(
+      build(
+        tokenIx(TOKEN_PROGRAM_ID, 12, [
+          { pubkey: sourceAta, isSigner: false, isWritable: true },
+          { pubkey: inputMint, isSigner: false, isWritable: false },
+          { pubkey: attackerAta, isSigner: false, isWritable: true },
+          { pubkey: WALLET, isSigner: true, isWritable: false },
+        ]),
+      ),
+      WALLET,
+      mints,
+    );
+    expect(drain.ok).toBe(false);
+    expect(drain.reasons.join(" ").toLowerCase()).toContain("unauthorized spl transfer");
+
+    const selfTransfer = verifyRemoteSwapTransaction(
+      build(
+        tokenIx(TOKEN_PROGRAM_ID, 12, [
+          { pubkey: sourceAta, isSigner: false, isWritable: true },
+          { pubkey: inputMint, isSigner: false, isWritable: false },
+          { pubkey: sourceAta, isSigner: false, isWritable: true },
+          { pubkey: WALLET, isSigner: true, isWritable: false },
+        ]),
+      ),
+      WALLET,
+      mints,
+    );
+    expect(selfTransfer).toEqual({ ok: true, kind: "legacy", reasons: [] });
+
+    const closeToAttacker = verifyRemoteSwapTransaction(
+      build(
+        tokenIx(TOKEN_PROGRAM_ID, 9, [
+          { pubkey: wsolAta, isSigner: false, isWritable: true },
+          { pubkey: attacker, isSigner: false, isWritable: true },
+          { pubkey: WALLET, isSigner: true, isWritable: false },
+        ]),
+      ),
+      WALLET,
+      mints,
+    );
+    expect(closeToAttacker.ok).toBe(false);
+    expect(closeToAttacker.reasons.join(" ").toLowerCase()).toContain("closeaccount destination");
+
+    const closeToWallet = verifyRemoteSwapTransaction(
+      build(
+        tokenIx(TOKEN_PROGRAM_ID, 9, [
+          { pubkey: wsolAta, isSigner: false, isWritable: true },
+          { pubkey: WALLET, isSigner: false, isWritable: false },
+          { pubkey: WALLET, isSigner: true, isWritable: false },
+        ]),
+      ),
+      WALLET,
+      mints,
+    );
+    expect(closeToWallet).toEqual({ ok: true, kind: "legacy", reasons: [] });
+
+    const unknownTag = verifyRemoteSwapTransaction(
+      build(tokenIx(TOKEN_PROGRAM_ID, 99, [])),
+      WALLET,
+      mints,
+    );
+    expect(unknownTag.ok).toBe(false);
+    expect(unknownTag.reasons.join(" ").toLowerCase()).toContain("unrecognized spl");
+  });
+
+  it("rejects simulated drains of wallet tokens outside the quoted input/output mints", () => {
+    const inputMint = Keypair.generate().publicKey.toBase58();
+    const outputMint = Keypair.generate().publicKey.toBase58();
+    const otherMint = Keypair.generate().publicKey.toBase58();
+    const metadata = {
+      preTokenBalances: [
+        {
+          accountIndex: 1,
+          mint: inputMint,
+          owner: WALLET_ADDRESS,
+          uiTokenAmount: { amount: "1000" },
+        },
+        {
+          accountIndex: 2,
+          mint: outputMint,
+          owner: WALLET_ADDRESS,
+          uiTokenAmount: { amount: "0" },
+        },
+        {
+          accountIndex: 3,
+          mint: otherMint,
+          owner: WALLET_ADDRESS,
+          uiTokenAmount: { amount: "500" },
+        },
+      ],
+      postTokenBalances: [
+        {
+          accountIndex: 1,
+          mint: inputMint,
+          owner: WALLET_ADDRESS,
+          uiTokenAmount: { amount: "900" },
+        },
+        {
+          accountIndex: 2,
+          mint: outputMint,
+          owner: WALLET_ADDRESS,
+          uiTokenAmount: { amount: "95" },
+        },
+        { accountIndex: 3, mint: otherMint, owner: WALLET_ADDRESS, uiTokenAmount: { amount: "0" } },
+      ],
+    };
+    const result = verifySimulatedSwapDeltas({
+      walletAddress: WALLET_ADDRESS,
+      inputMint,
+      outputMint,
+      expectedInputAtomic: 100n,
+      minimumOutAmountAtomic: 95n,
+      metadata,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ").toLowerCase()).toContain("unexpected wallet token");
+  });
+
   it("verifies simulated token and SOL balance deltas against input cap and minimumOut", () => {
     const inputMint = Keypair.generate().publicKey.toBase58();
     const outputMint = Keypair.generate().publicKey.toBase58();

@@ -26,6 +26,7 @@ import { isSecureEndpointUrl, requireSecureEndpointUrl } from "../engine/endpoin
 import { getApiBaseUrl } from "../cli/api.js";
 import { createErrorReporter } from "../engine/error-reporter.js";
 import { HttpStatusServer } from "../engine/http-status-server.js";
+import { postEngineStatus } from "../engine/cycle/proposal-dispatch.js";
 import type { AppConfig } from "../engine/config-service.js";
 import type { AgentStateApi } from "../engine/services.js";
 import type { PrismStateSnapshot } from "../engine/state-service.js";
@@ -372,6 +373,34 @@ describe("endpoint, HTTP server and update timestamp hardening", () => {
         min_cli_version: "0.7.0",
       }),
     ).toThrow(/https/);
+  });
+
+  it("refuses an insecure PRISM_API_URL for engine status reporting without sending credentials", async () => {
+    const configDir = scratchDir("engine-status-config");
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(configDir, "credentials.json"),
+      JSON.stringify({ apiKey: "test-status-key", userId: "u1", createdAt: "2026-01-01" }),
+    );
+    vi.stubEnv("PRISM_CONFIG_DIR", configDir);
+    vi.stubEnv("PRISM_API_URL", "http://evil.example");
+    const fetchSpy = vi.fn(async () => new Response("unexpected", { status: 500 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const delivered = await Effect.runPromise(postEngineStatus("running", 1, 2.5));
+      expect(delivered).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(
+        warnSpy.mock.calls.some((args) =>
+          args.some((arg) => String(arg).includes("insecure PRISM_API_URL")),
+        ),
+      ).toBe(true);
+    } finally {
+      warnSpy.mockRestore();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("scopes version-installed-at to the resolved PRISM_CONFIG_DIR", () => {

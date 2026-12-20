@@ -11,21 +11,40 @@ import {
 } from "../engine/paths.js";
 import { CONFIG_VERSION_MARKER, CURRENT_CONFIG_VERSION } from "../engine/config-service.js";
 import { mergeEnvContent } from "./env-merge.js";
+import { rpcUrlContainsSecret } from "../engine/rpc-url.js";
 import bs58 from "bs58";
 
 /** Parsed flags of the setup command (commander supplies the option bag). */
 interface SetupOptions {
   nonInteractive?: boolean;
-  heliusKey?: string;
   rpcUrl?: string;
   rpcFallbackUrl?: string;
-  jupiterApiKey?: string;
   walletKeyFile?: string;
   watchlist?: string;
   paperTrading?: boolean;
   poolSource?: string;
   idleRedeploy?: boolean;
   autoSwapEntry?: boolean;
+}
+
+/**
+ * Returns an actionable error when a CLI RPC URL carries credentials. Secret
+ * flags are not accepted; keyed RPC URLs must come from SOLANA_RPC_URL /
+ * SOLANA_RPC_FALLBACK_URL so keys never appear in process argv or shell history.
+ */
+export function cliRpcUrlSecretError(flag: string, value: string | undefined): string | null {
+  if (value === undefined || value.trim() === "") return null;
+  // A provider list is comma-separated; validate each leg separately so a
+  // credential-bearing second URL cannot hide in the first URL's parsed path.
+  const entries = value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (!entries.some((entry) => rpcUrlContainsSecret(entry, { requireCredentialEvidence: true }))) {
+    return null;
+  }
+  const envName = flag === "--rpc-fallback-url" ? "SOLANA_RPC_FALLBACK_URL" : "SOLANA_RPC_URL";
+  return `${flag} must not contain embedded credentials — pass the keyed URL via ${envName} instead of argv`;
 }
 
 export type PoolSource = "watchlist" | "discovery" | "market-scan";
@@ -109,7 +128,7 @@ function resolveNonInteractiveRpcUrl(
   if (rpcUrl === "" && heliusKey === "") {
     console.error(
       "No RPC configured — engine will use the keyless public Solana RPC (rate-limited; " +
-        "fine for paper, not for live). Set SOLANA_RPC_URL or HELIUS_API_KEY (env) or pass --rpc-url=<URL>.",
+        "fine for paper, not for live). Set SOLANA_RPC_URL or HELIUS_API_KEY (env) or pass a keyless --rpc-url=<URL>.",
     );
   }
   return rpcUrl;
@@ -126,7 +145,17 @@ function requireNonInteractiveWallet(paperTrading: boolean, walletKey: string): 
 }
 
 function loadNonInteractiveAnswers(options: SetupOptions): SetupAnswers {
-  const configuredHeliusKey = firstNonEmpty(options.heliusKey, process.env.HELIUS_API_KEY);
+  for (const [flag, value] of [
+    ["--rpc-url", options.rpcUrl],
+    ["--rpc-fallback-url", options.rpcFallbackUrl],
+  ] as const) {
+    const error = cliRpcUrlSecretError(flag, value);
+    if (error !== null) {
+      console.error(`Error: ${error}`);
+      process.exit(1);
+    }
+  }
+  const configuredHeliusKey = firstNonEmpty(undefined, process.env.HELIUS_API_KEY);
   const rpcUrl = resolveNonInteractiveRpcUrl(
     options.rpcUrl,
     process.env.SOLANA_RPC_URL,
@@ -151,7 +180,7 @@ function loadNonInteractiveAnswers(options: SetupOptions): SetupAnswers {
     paperTrading,
     rpcUrl,
     rpcFallbackUrl: firstNonEmpty(options.rpcFallbackUrl, process.env.SOLANA_RPC_FALLBACK_URL),
-    jupiterApiKey: firstNonEmpty(options.jupiterApiKey, process.env.JUPITER_API_KEY),
+    jupiterApiKey: firstNonEmpty(undefined, process.env.JUPITER_API_KEY),
     poolSource,
     idleRedeploy: options.idleRedeploy === true,
     autoSwapEntry: options.autoSwapEntry === true,
@@ -452,7 +481,7 @@ function validateSetupAnswers(answers: SetupAnswers): void {
   validateRpcUrlList("SOLANA_RPC_FALLBACK_URL", answers.rpcFallbackUrl);
   if (!answers.paperTrading && answers.rpcUrl.trim() === "" && answers.heliusKey.trim() === "") {
     console.error(
-      "Error: live trading (--no-paper-trading) requires an RPC — set SOLANA_RPC_URL or HELIUS_API_KEY (or pass --rpc-url/--helius-key).",
+      "Error: live trading (--no-paper-trading) requires an RPC — set SOLANA_RPC_URL or HELIUS_API_KEY in the environment.",
     );
     process.exit(1);
   }
@@ -515,12 +544,8 @@ export const setupCommand = new Command("setup")
   .description("Configure Prism trading agent")
   .option("--non-interactive", "Run without prompts (for agents/CI)")
   .option(
-    "--helius-key <key>",
-    "Optional Helius API key (prefer the HELIUS_API_KEY env var; this flag also works)",
-  )
-  .option(
     "--rpc-url <url>",
-    "Primary Solana RPC URL (comma-separated for multiple providers; prefer SOLANA_RPC_URL env var)",
+    "Primary keyless Solana RPC URL (comma-separated for multiple providers; keyed URLs must use SOLANA_RPC_URL env)",
   )
   .option(
     "--pool-source <source>",
@@ -536,9 +561,8 @@ export const setupCommand = new Command("setup")
   )
   .option(
     "--rpc-fallback-url <url>",
-    "Optional fallback RPC URL(s) (comma-separated for multiple providers)",
+    "Optional keyless fallback RPC URL(s) (comma-separated; keyed URLs must use SOLANA_RPC_FALLBACK_URL env)",
   )
-  .option("--jupiter-api-key <key>", "Optional Jupiter API key")
   .option("--wallet-key-file <path>", "Path to Solana wallet keypair file (optional)")
   .option("--watchlist <pools>", "Comma-separated pool addresses")
   .option("--paper-trading", "Enable paper trading (default: true)")
@@ -549,7 +573,8 @@ export const setupCommand = new Command("setup")
 Opt-in lanes (FALLEN_ANGEL / HOT_WINDOW / LAUNCH / RUNNER) are profile-selected
 only — enable via a profile (prism config profile ...) or MARKET_SCAN_*/LAUNCH_*
 flags. Setup never enables them by default.
-Secrets: prefer env vars (HELIUS_API_KEY, SOLANA_RPC_URL) over argv flags.`,
+Secrets: env vars only (HELIUS_API_KEY, JUPITER_API_KEY, SOLANA_RPC_URL,
+SOLANA_RPC_FALLBACK_URL); credential-bearing URLs are rejected in argv flags.`,
   )
   .action(async (options) => {
     const isNonInteractive = options.nonInteractive;
@@ -557,7 +582,7 @@ Secrets: prefer env vars (HELIUS_API_KEY, SOLANA_RPC_URL) over argv flags.`,
     if (!isNonInteractive && !process.stdin.isTTY) {
       console.error(
         "Error: stdin is not a terminal — interactive setup would hang. " +
-          "Run: prism setup --non-interactive [--pool-source=market-scan] [--rpc-url=<URL>] [--helius-key=<KEY>] [--wallet-key-file=<PATH>] [--no-paper-trading]",
+          "Run: prism setup --non-interactive [--pool-source=market-scan] [--rpc-url=<keyless URL>] [--wallet-key-file=<PATH>] [--no-paper-trading]",
       );
       process.exit(1);
     }

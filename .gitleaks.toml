@@ -63,6 +63,7 @@ regexes = [
   # by the redaction tests, never credentials. Kept as exact values instead of a
   # whole-file allowlist so a real key in the same file is still caught.
   '^helius-secret-1234567890$',
+  '^helius-health-secret-0123456789$',
   '^helius-api-secret-0123456789$',
   '^helius-secret-cli-123456$',
   '^helius-secret-123$',

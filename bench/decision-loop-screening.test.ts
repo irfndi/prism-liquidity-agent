@@ -849,6 +849,100 @@ describe("BR20 gate-before-RPC fast reject", () => {
     await runOneCycle(layerBelowFloor);
     expect(belowHotFloor.poolStateCalls).toBe(0);
   }, 15_000);
+
+  it("skips getPoolState on repeat cycles for a positionless pool with a persistent safety rejection (still rejected)", async () => {
+    const counters = { poolStateCalls: 0, binArrayCalls: 0 };
+    const baseAdapter = countedAdapter(counters);
+    const layer = makeTestLayer({
+      adapter: {
+        ...baseAdapter,
+        getMintAuthorities: (mint: string) =>
+          Effect.succeed(
+            mint === TOKEN_Y
+              ? {
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                  transferFeeEnabled: false,
+                  tokenProgram: "token-2022" as const,
+                  token2022Safe: false,
+                  token2022RejectReasons: [
+                    "permanent delegate extension present (PermanentDelegate)",
+                  ],
+                  token2022Extensions: ["PermanentDelegate"],
+                }
+              : {
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                  transferFeeEnabled: false,
+                  tokenProgram: "token" as const,
+                  token2022Safe: true,
+                  token2022RejectReasons: [],
+                  token2022Extensions: [],
+                },
+          ),
+      },
+      blacklist: permissiveBlacklist,
+      configOverrides: { scanIntervalMs: 50 },
+    });
+    const test = Effect.gen(function* () {
+      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 5_000 });
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(50);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          ReadonlyArray<{
+            poolAddress: string;
+            reasoning: string;
+            riskResult: { approved: boolean };
+          }>,
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    const forPool = decisions.filter((d) => d.poolAddress === POOL);
+    expect(forPool.length).toBeGreaterThanOrEqual(2);
+    expect(forPool.every((d) => d.reasoning.includes("[token2022-screen]"))).toBe(true);
+    expect(forPool.every((d) => d.riskResult.approved === false)).toBe(true);
+    // Cycle 1 paid getPoolState; cycle 2 reused cached immutable pool metadata
+    // and re-ran the cached-mint safety screen with zero pool RPCs.
+    expect(counters.poolStateCalls).toBe(1);
+    expect(counters.binArrayCalls).toBe(0);
+  }, 20_000);
+
+  it("never uses the cached-rejection fast path while the pool holds a position", async () => {
+    const counters = { poolStateCalls: 0, binArrayCalls: 0 };
+    const baseAdapter = countedAdapter(counters);
+    const layer = makeTestLayer({
+      adapter: {
+        ...baseAdapter,
+        getMintAuthorities: () =>
+          Effect.succeed({
+            mintAuthority: null,
+            freezeAuthority: null,
+            transferFeeEnabled: false,
+            tokenProgram: "token-2022" as const,
+            token2022Safe: false,
+            token2022RejectReasons: ["permanent delegate extension present (PermanentDelegate)"],
+            token2022Extensions: ["PermanentDelegate"],
+          }),
+      },
+      blacklist: permissiveBlacklist,
+      configOverrides: { scanIntervalMs: 50 },
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(makePosition({ poolAddress: POOL, positionPubKey: "held-pos" }));
+      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 5_000 });
+      return counters.poolStateCalls;
+    });
+    const poolStateCalls = await Effect.runPromise(
+      asOwner<Effect.Effect<number, Error, never>>(Effect.provide(test, layer)),
+    );
+    expect(poolStateCalls).toBeGreaterThanOrEqual(2);
+  }, 20_000);
 });
 
 // ─── Wave 17: freeze-authority allowlist + smart screening ───────────────────

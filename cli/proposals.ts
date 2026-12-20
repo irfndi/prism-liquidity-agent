@@ -84,6 +84,8 @@ function remediationForCode(code: string): string {
       return "Check the proposal id with `prism proposals`.";
     case "not_pending":
       return "Only pending proposals can be approved/rejected; inspect `prism proposals --status pending`.";
+    case "superseded":
+      return "The proposal was replaced under the same id after review; list pending proposals and reject the current row by its id.";
     case "usage":
       return "Check command usage with `prism <command> --help`.";
     default:
@@ -339,9 +341,28 @@ function failedApprovalResult(
 }
 
 /**
- * One approve/reject transition for one proposal id. Approval uses the atomic
- * freshness UPDATE; on a lost race the row is re-read so the envelope reports
- * `stale` vs `not_pending` truthfully.
+ * Re-read after a lost reject race: report not_found vs not_pending vs a
+ * replacement row (`superseded`, still pending under the same id) truthfully.
+ */
+function failedRejectResult(
+  proposalId: string,
+  reviewed: AgentProposal,
+  latest: AgentProposal | null,
+): ProposalTransition {
+  if (latest === null) return { proposalId, status: "missing", code: "not_found" };
+  if (latest.status !== "pending") {
+    return { proposalId, status: latest.status, code: "not_pending" };
+  }
+  if (latest.proposedAt !== reviewed.proposedAt || latest.expiresAt !== reviewed.expiresAt) {
+    return { proposalId, status: latest.status, code: "superseded" };
+  }
+  return { proposalId, status: latest.status, code: "not_pending" };
+}
+
+/**
+ * One approve/reject transition for one proposal id. Both transitions use
+ * atomic conditional UPDATEs bound to the reviewed row's timestamps; on a
+ * lost race the row is re-read so the envelope reports truthfully.
  */
 function transitionProposal(
   db: DbApi,
@@ -369,9 +390,12 @@ function transitionProposal(
         config.agentProposalStaleMs,
       );
     }
-    const rejected = yield* db.setProposalStatus(proposalId, "rejected", ["pending"]);
+    // Timestamp-bound reject: a row deleted and recreated under the same id
+    // after the review read must stay pending (never rejected accidentally);
+    // on a lost race the row is re-read so the envelope reports truthfully.
+    const rejected = yield* db.rejectProposalIfReviewed(proposal);
     if (rejected) return { proposalId, status: "rejected" };
-    return { proposalId, status: proposal.status, code: "not_pending" };
+    return failedRejectResult(proposalId, proposal, yield* db.getProposal(proposalId));
   });
 }
 

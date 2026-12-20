@@ -1004,6 +1004,44 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
           }
         }
       }
+      // Cached-rejection fast path: a positionless pool whose previous
+      // evaluation was safety-rejected re-runs the safety screen against its
+      // cached immutable metadata (mints/symbols) and fresh Data API stats.
+      // Mint authority reads stay adapter-cached (short failure negative cache
+      // included), so a still-rejected pool avoids getPoolState's active-bin
+      // RPC on every cycle while keeping the exact rejection audit. Held pools
+      // never take this path; a pool that now passes falls through to the full
+      // getPoolState/quality evaluation.
+      if (!hasHeldPosition) {
+        const rejectedAt = rt.safetyRejectedAtByPool.get(frame.poolAddress);
+        const cachedPool =
+          rejectedAt === undefined ? undefined : rt.lastKnownPoolStates.get(frame.poolAddress);
+        if (rejectedAt !== undefined && cachedPool !== undefined) {
+          const cachedScreen = yield* rt.screenPoolSafety(
+            frame.poolAddress,
+            frame.cycleId,
+            {
+              ...cachedPool,
+              statsSource: preResolvedDatapi?.stats ? "datapi" : cachedPool.statsSource,
+            },
+            preResolvedDatapi?.stats ?? null,
+            0,
+            0,
+            false,
+            preResolvedDatapi?.preservedDiscoveryFallback ?? false,
+            true,
+          );
+          if (cachedScreen.rejections !== null && cachedScreen.preRunnerRejection) {
+            const halt: AgentDecision[] = [];
+            return { halt, safetyRejected: true };
+          }
+          // Only deterministic pre-runner rejections (Token-2022 / transfer
+          // fee) are cached. Any other verdict (runner-exemption-dependent
+          // mint authority, freeze, etc.) falls through to the full path with
+          // the real runner context.
+          rt.safetyRejectedAtByPool.delete(frame.poolAddress);
+        }
+      }
       const stats = yield* rt.resolvePoolStats(frame.poolAddress, preResolvedDatapi);
       const {
         pool,
@@ -1035,6 +1073,16 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         datapiStatsPreservedDiscoveryFallback,
       );
       const safetyRejected = safetyScreen.rejections !== null;
+      if (safetyRejected && safetyScreen.preRunnerRejection) {
+        setBoundedMap(
+          rt.safetyRejectedAtByPool,
+          frame.poolAddress,
+          Date.now(),
+          MAX_TRACKED_POOL_STATE,
+        );
+      } else {
+        rt.safetyRejectedAtByPool.delete(frame.poolAddress);
+      }
       const mintAuthorityRunnerExempt = safetyScreen.mintAuthorityRunnerExempt;
       if (isSafetyBinsSkippable(rt.trackedPositions, frame.poolAddress, safetyRejected)) {
         const halt: AgentDecision[] = [];

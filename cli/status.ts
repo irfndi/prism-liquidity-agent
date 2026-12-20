@@ -179,7 +179,13 @@ function formatSafetyPauseStatus(safetyPause: HarnessSafetyPauseView | null): st
 }
 
 function isEntryCapDiagnostic(diagnostic: HarnessDiagnostic): boolean {
-  return diagnostic.code !== "cycle-stale" && diagnostic.code !== "safety-pause-active";
+  return (
+    diagnostic.code !== "cycle-stale" &&
+    diagnostic.code !== "safety-pause-active" &&
+    diagnostic.code !== "safety-pause-unreadable" &&
+    diagnostic.code !== "settlements-unreadable" &&
+    diagnostic.code !== "positions-unreadable"
+  );
 }
 
 function formatDiagnosticWarning(diagnostic: HarnessDiagnostic): string {
@@ -198,6 +204,11 @@ function statusAlertLines(model: HarnessReadModel): string[] {
   if (model.safetyPause?.active === true) {
     lines.push(
       `  ⚠ SAFETY PAUSE ACTIVE: ${model.safetyPause.reason} (since ${model.safetyPause.triggeredAt})`,
+    );
+  }
+  if (model.positionsReadFailed) {
+    lines.push(
+      "  ⚠ POSITIONS UNREADABLE: position ledger read failed — exposure/realized PnL unknown, do not assume a flat book",
     );
   }
   if (model.proposals.pending > 0) {
@@ -228,7 +239,7 @@ function statusCoreLines(model: HarnessReadModel): string[] {
     `  Instance:    ${model.instanceId}`,
     `  Mode:        ${mode}`,
     `  Database:    ${model.dbPath}`,
-    `  Positions:   ${activeCount} active`,
+    `  Positions:   ${model.positionsReadFailed ? `${activeCount} active (UNKNOWN — ledger read failed)` : `${activeCount} active`}`,
     `  Deposited:   $${summary.totalDepositedUsd.toFixed(2)}`,
     `  Current:     $${summary.totalCurrentValueUsd.toFixed(2)}`,
     ...walletLine,
@@ -318,6 +329,9 @@ function messageAlertLines(model: HarnessReadModel): string[] {
   const lines: string[] = [];
   if (model.safetyPause?.active === true) {
     lines.push("", `⚠️ *SAFETY PAUSE ACTIVE*: ${model.safetyPause.reason}`);
+  }
+  if (model.positionsReadFailed) {
+    lines.push("", "⚠️ *POSITIONS UNREADABLE*: position ledger read failed — exposure/PnL unknown");
   }
   if (model.proposals.pending > 0) {
     lines.push("", `⚠️ Pending proposals: ${model.proposals.pending} (run \`prism proposals\`)`);

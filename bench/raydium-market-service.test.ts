@@ -537,6 +537,60 @@ describe("getRaydiumTopPools / getRaydiumPool (paced, cached, fail-open)", () =>
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
+  it("does not cache a breaker denial as a provider result for the request-cache TTL", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let fakeNow = 1_790_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    try {
+      const failingFetch = vi.fn(() => Promise.resolve(new Response("down", { status: 500 })));
+      for (const address of ["TripPool1", "TripPool2", "TripPool3"]) {
+        expect(await getRaydiumPool(address, { fetchImpl: failingFetch })).toBeNull();
+      }
+      expect(failingFetch).toHaveBeenCalledTimes(3);
+
+      // Cooldown elapsed: this pool reserves the single half-open trial and
+      // its fetch stays pending.
+      fakeNow += 30_001;
+      let releaseTrial: (response: Response) => void = () => {};
+      const trialFetch = vi.fn((input: string | URL | Request) => {
+        if (raydiumOk(urlOf(input))) {
+          return new Promise<Response>((resolve) => {
+            releaseTrial = resolve;
+          });
+        }
+        return Promise.resolve(jsonResponse(dexPairsEnvelope([RBLX_SOL_DEX_PAIR])));
+      });
+      const pendingTrial = getRaydiumPool("TrialPoolA", { fetchImpl: trialFetch });
+      for (let tick = 0; tick < 5; tick++) await new Promise((r) => setTimeout(r, 0));
+      expect(trialFetch).toHaveBeenCalled();
+
+      // Another pool is denied while the trial is in flight and must not
+      // cache that denial as its provider result.
+      const deniedFetch = vi.fn((input: string | URL | Request) =>
+        Promise.resolve(
+          jsonResponse(
+            raydiumOk(urlOf(input))
+              ? raydiumIdsEnvelope([RBLX_SOL_CLMM_POOL])
+              : dexPairsEnvelope([RBLX_SOL_DEX_PAIR]),
+          ),
+        ),
+      );
+      expect(await getRaydiumPool("DeniedPoolB", { fetchImpl: deniedFetch })).toBeNull();
+      expect(deniedFetch).not.toHaveBeenCalled();
+
+      // The trial succeeds and closes the breaker; the denied pool must
+      // fetch now instead of serving the cached denial.
+      releaseTrial(jsonResponse(raydiumIdsEnvelope([RBLX_SOL_CLMM_POOL])));
+      expect(await pendingTrial).not.toBeNull();
+
+      const after = await getRaydiumPool("DeniedPoolB", { fetchImpl: deniedFetch });
+      expect(deniedFetch).toHaveBeenCalled();
+      expect(after).not.toBeNull();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it("records logical envelope failures toward the 30s breaker and resets on a valid empty array", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.useFakeTimers();

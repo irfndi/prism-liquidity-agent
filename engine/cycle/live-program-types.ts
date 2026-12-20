@@ -190,8 +190,18 @@ export interface LiveProgramRuntime {
   entryFailureBackoff: Map<string, EntryFailureBackoff>;
   stalePositionReads: StalePositionReadTracker;
   lastKnownPoolStates: Map<string, PoolState>;
+  /**
+   * Pools whose last evaluated safety screen rejected (positionless pools
+   * only). A fresh cycle re-runs the cached-mint screen without re-reading
+   * getPoolState; any held position bypasses this and runs the full path.
+   */
+  safetyRejectedAtByPool: Map<string, number>;
   staleReadThresholds: StalePositionReadThresholds;
   activeSafetyPause: import("../types.js").SafetyPauseRecord | null;
+  /** True while an armed settlement_overdue pause lives only in memory
+   * because its saveSafetyPause write failed (issue #598); the settlement
+   * phase retries the write instead of letting a DB re-read clear it. */
+  settlementPauseWritePending: boolean;
   consecutiveCoreDataFailures: number;
   consecutiveExecutionFailures: number;
   executionFailuresThisCycle: number;
@@ -878,10 +888,12 @@ export interface LiveProgramRuntime {
     runnerConsecutiveCount: number,
     runnerAprOutlier: boolean,
     preservedDiscoveryFallback: boolean,
+    preRunnerOnly?: boolean,
   ) => Effect.Effect<
     {
       rejections: ReadonlyArray<AgentDecision> | null;
       mintAuthorityRunnerExempt: boolean;
+      preRunnerRejection: boolean;
     },
     never
   >;

@@ -37,6 +37,7 @@ import {
   AUTH_QUOTA_QUARANTINE_MS,
   isAuthOrQuotaError,
   isEndpointCapabilityError,
+  isJsonRpcBatchUnsupportedError,
   isSendRpcFailoverError,
 } from "../engine/adapter-retry.js";
 import { AdapterLive } from "../engine/adapter-service.js";
@@ -363,7 +364,7 @@ describe("unified RPC URL/text redaction", () => {
     // consuming it whole; both legs survive with only the secret masked.
     expect(
       redactConfigValue(
-        "SOLANA_RPC_FALLBACK_URLS",
+        "SOLANA_RPC_FALLBACK_URL",
         'https://one.example/?cluster=mainnet,https://two.example/?password="hunter2"&cluster=mainnet',
       ),
     ).toBe(
@@ -591,10 +592,12 @@ describe("RPC pool configuration + multi-key Helius", () => {
     );
   });
 
-  it("supports SOLANA_RPC_FALLBACK_URLS plural as a merged alias", async () => {
+  it("reads a comma-separated SOLANA_RPC_FALLBACK_URL list", async () => {
     vi.stubEnv("SOLANA_RPC_URL", "https://paid.example/rpc?api-key=K");
-    vi.stubEnv("SOLANA_RPC_FALLBACK_URL", "https://fb1.example/rpc");
-    vi.stubEnv("SOLANA_RPC_FALLBACK_URLS", "https://fb2.example/rpc, https://fb3.example/rpc");
+    vi.stubEnv(
+      "SOLANA_RPC_FALLBACK_URL",
+      "https://fb1.example/rpc, https://fb2.example/rpc, https://fb3.example/rpc",
+    );
     const cfg = await loadConfig();
     expect(cfg.solanaRpcFallbackUrl).toBe(
       "https://fb1.example/rpc,https://fb2.example/rpc,https://fb3.example/rpc",
@@ -771,6 +774,34 @@ describe("sticky-primary RPC pool failover + quarantine", () => {
       }),
     );
     expect(singleCalls).toBe(4);
+  });
+
+  it("learns JSON-RPC batch rejection only from protocol errors, not local slice validation", () => {
+    expect(
+      isJsonRpcBatchUnsupportedError(
+        new Error(
+          '400 Bad Request: {"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request: invalid request: solana: missing or empty method field"}}',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      isJsonRpcBatchUnsupportedError(
+        new Error('RPC batch error: {"code":-32600,"message":"Invalid Request"}'),
+      ),
+    ).toBe(true);
+    expect(isJsonRpcBatchUnsupportedError(new Error("RPC batch account slice invalid"))).toBe(
+      false,
+    );
+    expect(isJsonRpcBatchUnsupportedError(new Error("RPC batch response shape mismatch"))).toBe(
+      false,
+    );
+    expect(
+      isJsonRpcBatchUnsupportedError(
+        new Error(
+          'RPC batch error: {"code":-32602,"message":"A maximum of 10 accounts is allowed."}',
+        ),
+      ),
+    ).toBe(false);
   });
 
   it("treats -32601 / method-disabled as a capability failure that rotates immediately", async () => {

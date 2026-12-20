@@ -146,9 +146,14 @@ export function runEnterSlotPhase(
               // and harvest cost. The selection above and this comparison
               // now share exactly the same units.
               const rotationBand = resolveRunnerBandGeometry(rt.config, frame.pool.binStep);
+              // Infeasible approved band (paper SOL deep-bid research): the
+              // challenger entry will be rejected as un-fundable as approved,
+              // so never rotate a real incumbent out for it — and never
+              // estimate its time-in-range from the normal half-width.
+              if (!rotationBand.ok) return;
               const runnerTimeInRangePct = rt.resolveEmpiricalTimeInRangePct(
                 frame.recentBins,
-                rotationBand.ok ? rotationBand.halfWidthBins : frame.rangeHalfWidth,
+                rotationBand.halfWidthBins,
               );
               const runnerNetApr = runnerNetAprPct({
                 grossAprPct: frame.poolFeeAprPct,

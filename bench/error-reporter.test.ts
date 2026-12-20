@@ -72,6 +72,21 @@ describe("sanitization", () => {
     void r.dispose();
   });
 
+  it("redacts configured provider secrets beyond RPC URLs", () => {
+    const secret = "gemini-provider-secret-0123456789";
+    vi.stubEnv("GEMINI_API_KEY", secret);
+    try {
+      const r = makeReporter();
+      r.report(new Error(`provider request failed with key ${secret}`));
+      const pending = r.getPending();
+      expect(pending[0]?.message).not.toContain(secret);
+      expect(pending[0]?.message).toContain("[REDACTED]");
+      void r.dispose();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("redacts hex private keys (0x-prefixed 64+ hex)", () => {
     const r = makeReporter();
     const hexKey = `0x${"a".repeat(64)}`;

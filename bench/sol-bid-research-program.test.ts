@@ -323,6 +323,27 @@ describe("SOL deep-bid research lane — paper program E2E", () => {
     expect(rejection!.executed).toBe(false);
   }, 15_000);
 
+  // Issue #618: a 71% band at binStep 100 needs 125 bins; capping the risk
+  // range at 10 makes the approved band infeasible. The lane must skip the
+  // entry fail-closed — funding the normal centered range instead would
+  // silently pollute the paper A/B with a shape nobody approved.
+  it("skips the entry fail-closed when the research band is infeasible (no normal-range fallback)", async () => {
+    const { decisions, positions } = await runLaunchEntry(SOL, "SOL", {
+      maxRebalanceRangeBins: 10,
+    });
+    expect(positions).toHaveLength(0);
+    expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+    const rejection = decisions.some(
+      (d) =>
+        d.poolAddress === POOL &&
+        d.action === "ENTER" &&
+        !d.executed &&
+        d.reasoning.includes("[sol-bid-range]") &&
+        d.reasoning.includes("needs"),
+    );
+    expect(rejection, "infeasible-band rejection must be audited").toBe(true);
+  }, 15_000);
+
   it("reprices an unfilled aged bid upward instead of timebox-exiting it", async () => {
     const aged = researchPosition({
       timestamp: Date.now() - 2 * 3_600_000,

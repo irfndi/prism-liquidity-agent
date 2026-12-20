@@ -40,6 +40,12 @@ export interface WalletTransactionDelta {
   readonly nativeDeltaLamports: bigint;
   readonly tokenDeltas: readonly TokenDelta[];
   readonly complete: boolean;
+  /**
+   * Token-only completeness: false when any token transfer was unattributable
+   * or carried disagreeing decimals (its delta is partial/missing). A missing
+   * fee payer makes `complete` false without touching token measurement.
+   */
+  readonly tokenComplete: boolean;
   readonly reasons: readonly string[];
 }
 
@@ -242,6 +248,7 @@ export function computeWalletTransactionDelta(
     nativeDeltaLamports: native.deltaLamports,
     tokenDeltas: tokens.deltas,
     complete: reasons.length === 0,
+    tokenComplete: tokens.reasons.length === 0,
     reasons,
   };
 }

@@ -87,6 +87,42 @@ describe("PublicProviderBreaker", () => {
     expect(breaker.canTry(1_500)).toBe(false);
     expect(breaker.canTry(2_000)).toBe(true);
   });
+
+  it("reclaims an abandoned half-open trial after its lease expires", () => {
+    const breaker = new PublicProviderBreaker(1, 1_000, 2_000);
+    breaker.recordFailure(0);
+    expect(breaker.canTry(1_000)).toBe(true);
+    // Still leased: a concurrent probe is refused.
+    expect(breaker.canTry(2_999)).toBe(false);
+    // Lease expired with no recorded outcome: the trial is reclaimed
+    // instead of wedging the breaker until restart.
+    expect(breaker.canTry(3_000)).toBe(true);
+    expect(breaker.canTry(3_000)).toBe(false);
+    breaker.recordSuccess();
+    expect(breaker.canTry(3_001)).toBe(true);
+  });
+
+  it("releaseTrial frees a claimed trial immediately without recording an outcome", () => {
+    const breaker = new PublicProviderBreaker(1, 1_000, 60_000);
+    breaker.recordFailure(0);
+    expect(breaker.canTry(1_000)).toBe(true);
+    breaker.releaseTrial();
+    // The cooldown is unchanged, so a fresh trial may claim right away.
+    expect(breaker.canTry(1_000)).toBe(true);
+    breaker.recordFailure(1_000);
+    expect(breaker.canTry(1_999)).toBe(false);
+    expect(breaker.canTry(2_000)).toBe(true);
+  });
+
+  it("releaseTrial is a no-op when no trial is claimed and does not close an open breaker", () => {
+    const breaker = new PublicProviderBreaker(1, 1_000);
+    breaker.releaseTrial();
+    expect(breaker.canTry(0)).toBe(true);
+    breaker.recordFailure(0);
+    breaker.releaseTrial();
+    expect(breaker.canTry(999)).toBe(false);
+    expect(breaker.canTry(1_000)).toBe(true);
+  });
 });
 
 describe("RequestPacer", () => {

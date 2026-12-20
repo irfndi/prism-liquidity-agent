@@ -21,7 +21,11 @@ import {
   logger,
   poolCooldownWriteFailures,
 } from "./cycle-support.js";
-import { isRunnerLaunchEntry, resolveRunnerEntryGeometry } from "./entry-geometry.js";
+import {
+  isRunnerLaunchEntry,
+  resolveRunnerEntryGeometry,
+  type RunnerEntryGeometry,
+} from "./entry-geometry.js";
 import { saveSignalSnapshotForDecision } from "./execution-context.js";
 import { finalAuditPositionIds } from "./live-exit-settlement.js";
 import { executeLive } from "./live-rebalance-dispatch.js";
@@ -341,18 +345,37 @@ export function installDecisionExecutionHelpers(
         return { lowerBinId: plan.lowerBinId, upperBinId: plan.upperBinId };
       }
 
+      // Dip fields for dispatch: runner geometry (Heart Attack dip band /
+      // sell ladder / paper SOL deep-bid research band) wins; a non-runner
+      // entry keeps the decision's own dip offset/side. An infeasible
+      // approved band surfaces as `infeasibleReason` — the caller must skip,
+      // never fund the fallback values.
+      function resolveDispatchDipFields(
+        geometry: RunnerEntryGeometry | null,
+        infeasibleReason: string | null,
+      ) {
+        return {
+          entryDipOffsetBins:
+            geometry !== null ? geometry.dipOffsetBins : resolveRunnerEntryDipOffset(),
+          entrySingleSidedSide:
+            geometry !== null ? geometry.singleSidedSide : resolveRunnerEntrySingleSided(),
+          effectiveEntryHalfWidth: geometry?.halfWidthBins ?? frame.rangeHalfWidth,
+          // The applied runner sell ladder is an EXPLICIT above-market band:
+          // dispatch and the crowding gate use these bounds, and the generic
+          // paper ladder split is disabled for it (explicit bounds), so paper
+          // execution funds the same single ask band it screens.
+          entryRangeBounds: geometry?.bounds ?? undefined,
+          infeasibleReason,
+        };
+      }
+
       function resolveDispatchDerived() {
         const autonomousCandidateId = rt.autonomousExecution
           ? findEligibleAutonomousCandidateId(rt.autonomousCandidates, frame.poolAddress)
           : undefined;
-        // Runner mode (Heart Attack): LAUNCH-lane ENTERs anchor the range
-        // below the active bin (a below-market bid ladder that fills on
-        // shakeouts) with a tight half-width band, clamped to the same
-        // full-range cap as the normal entry. Zero offset when off or the
-        // decision is not a launch entry — the conservative lane is unchanged.
-        // Paper SOL deep-bid research: same lane, deep flat band geometry.
-        // The opt-in sell ladder replaces the dip band with an above-market
-        // single-sided-X ask ladder for the same runner lane.
+        // Runner mode (Heart Attack): LAUNCH-lane ENTERs anchor below the
+        // active bin; paper SOL deep-bid research shares the lane with its
+        // deep flat band, and the sell ladder replaces it above market.
         const runnerLaunchEntry =
           isRunnerLaunchEntry(
             rt.config.launchRunnerModeEnabled,
@@ -360,19 +383,16 @@ export function installDecisionExecutionHelpers(
             rt.launchScanPools.has(frame.poolAddress),
             frame.isMarketRunner(frame.poolAddress),
           ) || researchRunnerLaunchEligible();
-        const runnerGeometry = resolveRunnerEntryGeometry(
+        const runnerResult = resolveRunnerEntryGeometry(
           rt.config,
           frame.pool.binStep,
           frame.pool.activeBinId,
           runnerLaunchEntry,
         );
-        const entryDipOffsetBins =
-          runnerGeometry !== null ? runnerGeometry.dipOffsetBins : resolveRunnerEntryDipOffset();
-        const entrySingleSidedSide =
-          runnerGeometry !== null
-            ? runnerGeometry.singleSidedSide
-            : resolveRunnerEntrySingleSided();
-        const effectiveEntryHalfWidth = runnerGeometry?.halfWidthBins ?? frame.rangeHalfWidth;
+        const runnerDerived = resolveDispatchDipFields(
+          runnerResult?.ok === true ? runnerResult.geometry : null,
+          runnerResult?.ok === false ? runnerResult.reason : null,
+        );
         const supportRangeBounds = resolveSupportRangeEntryBounds();
         if (supportRangeBounds !== null) {
           return {
@@ -380,24 +400,52 @@ export function installDecisionExecutionHelpers(
             entryDipOffsetBins: 0,
             entrySingleSidedSide: undefined,
             launchRunner: false,
-            effectiveEntryHalfWidth,
+            effectiveEntryHalfWidth: runnerDerived.effectiveEntryHalfWidth,
             entryRangeBounds: supportRangeBounds,
+            // An explicit support range is the sanctioned shape for this
+            // decision: the runner band geometry is overridden, so its
+            // infeasibility does not block the entry.
+            infeasibleReason: null,
           };
         }
-        return {
-          autonomousCandidateId,
-          entryDipOffsetBins,
-          entrySingleSidedSide,
-          // Runner provenance is the lane eligibility resolved above — NOT
-          // the dip offset (normal TA/TP-rearm entries carry dip offsets).
-          launchRunner: runnerLaunchEntry,
-          effectiveEntryHalfWidth,
-          // The applied runner sell ladder is an EXPLICIT above-market band:
-          // dispatch and the crowding gate use these bounds, and the
-          // generic paper ladder split is disabled for it (explicit bounds),
-          // so paper execution funds the same single ask band it screens.
-          entryRangeBounds: runnerGeometry?.bounds ?? undefined,
-        };
+        return { autonomousCandidateId, launchRunner: runnerLaunchEntry, ...runnerDerived };
+      }
+
+      // Infeasible SOL-bid research band: capacity-style skip (audited, no
+      // execution failure/backoff), mirroring the exit-impact gate. Runs
+      // before the exit-impact probe — there is no exit leg to probe for an
+      // entry whose approved band cannot be funded at all.
+      function checkSolBidBandGate(): Effect.Effect<{ done: boolean }, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return { done: false };
+          const bandReason = dispatchDerived.infeasibleReason;
+          if (bandReason === null) return { done: false };
+          const reason = `${bandReason} — ENTER skipped (requested SOL-bid research band is infeasible; refusing to fund the normal entry range)`;
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: decision.confidence,
+              reasoning: reason,
+              metrics: frame.metrics,
+              riskResult: { approved: false, reason },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: `Entry skipped for ${frame.poolAddress}: ${reason}`,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+          frame.finalDecisions.push(decision);
+          return { done: true };
+        });
       }
 
       // AX-X exit-impact probe: hot-window/runner-launch ENTERs only,
@@ -486,6 +534,19 @@ export function installDecisionExecutionHelpers(
         });
       }
 
+      const solBidBandGate = yield* checkSolBidBandGate();
+      if (solBidBandGate.done)
+        return {
+          done: true,
+          executed: false,
+          executionError: undefined,
+          executionSkipped: false,
+          movedLiveFunds: false,
+          pendingVerification: false,
+          positionIds: [],
+          targetPool,
+        };
+
       const exitImpactGate = yield* checkExitImpactGate();
       if (exitImpactGate.done)
         return {
@@ -500,7 +561,8 @@ export function installDecisionExecutionHelpers(
         };
 
       // The SOL estimate was only reserved during ENTER prep; commit it
-      // now that every pre-dispatch skip (including exit-impact) passed.
+      // now that every pre-dispatch skip (including the SOL-bid band and
+      // exit-impact gates) passed.
       const reservedSolLamports = enterPrep.reservedSolLamports;
       frame.commitReservedSolLamports(reservedSolLamports);
       yield* dispatchDecisionExecution();

@@ -1,9 +1,9 @@
 ---- MODULE ProposalConsumption ----
 \* Formal model of the PR #523 proposal-consumption protocol:
-\* `engine/execution-helpers.ts` proposalConsumedState/proposalConsumedState
+\* `engine/execution-helpers.ts` proposalConsumedState
 \* (3-valued consumed/not_consumed/unknown), markProposalConsumed +
-\* finalizeAppliedProposal, and `engine/db-service.ts`
-\* retireConsumedProposals.
+\* `engine/cycle/proposal-dispatch.ts` finalizeAppliedProposal, and
+\* `engine/db/proposals.ts` retireConsumedProposals.
 \*
 \* Contract:
 \*   - a dispatched proposal is consumed exactly once: the row is deleted, or

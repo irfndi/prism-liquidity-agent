@@ -320,6 +320,32 @@ describe("HttpStatusServer", () => {
     }
   });
 
+  it("redacts configured secrets from /health read-model error responses", async () => {
+    const port = ephemeralPort();
+    const secret = "helius-health-secret-0123456789";
+    const previous = process.env.HELIUS_API_KEY;
+    process.env.HELIUS_API_KEY = secret;
+    const server = new HttpStatusServer(
+      baseConfig({ agentHttpPort: port }),
+      mockAgentState(baseSnapshot()),
+      {
+        readModel: () => Effect.fail(new Error(`health read failed: ${secret}`)),
+      },
+    );
+    await Effect.runPromise(server.start());
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/health`);
+      expect(response.status).toBe(503);
+      const body = await response.text();
+      expect(body).not.toContain(secret);
+      expect(body).toContain("read_model_unavailable");
+    } finally {
+      await Effect.runPromise(server.stop());
+      if (previous === undefined) delete process.env.HELIUS_API_KEY;
+      else process.env.HELIUS_API_KEY = previous;
+    }
+  });
+
   it("serves reads unauthenticated on loopback and rejects writes with 405", async () => {
     const port = ephemeralPort();
     const server = new HttpStatusServer(

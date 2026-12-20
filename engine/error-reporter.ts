@@ -17,7 +17,8 @@ import { join } from "path";
 import { getPrismUserConfigDir } from "./paths.js";
 import { isSecureEndpointUrl } from "./endpoint-url.js";
 import { readTelemetryPreference } from "./telemetry-preference.js";
-import { RPC_SECRET_ENV_KEYS, redactConfiguredSecrets, redactRpcText } from "./rpc-url.js";
+import { redactConfiguredSecrets, redactRpcText } from "./rpc-url.js";
+import { SECRET_ENV_KEYS } from "./logger.js";
 import type { JsonValue } from "./services.js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -152,7 +153,7 @@ function sanitizeMessage(msg: string): string {
   // that logical call (tried-set rotation) so one endpoint's unsupported
   // method never quarantines every method on a single-endpoint pool.
   sanitized = redactRpcText(sanitized).replace(/\*\*\*/g, "[REDACTED]");
-  return redactConfiguredSecrets(sanitized, RPC_SECRET_ENV_KEYS);
+  return redactConfiguredSecrets(sanitized, SECRET_ENV_KEYS);
 }
 
 function sanitizeStack(stack: string): string {

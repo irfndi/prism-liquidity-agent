@@ -530,6 +530,7 @@ async function exerciseMcpReadTools(client: McpClient, dbPath: string): Promise<
     "prism_health",
     "prism_settlements",
     "prism_managed_pools",
+    "prism_feedback",
   ]) {
     expect(tools.find((tool) => tool.name === readOnly)?.annotations?.readOnlyHint).toBe(true);
   }
@@ -635,7 +636,8 @@ async function exerciseMcpFeedback(client: McpClient, home: string, secret: stri
       category: "bug",
       title: `Leak ${secret} $1234.56`,
       body: `see ${POOL_A} and https://user:pass@rpc.example.com/?api-key=${secret} at ${home}/secret`,
-      dryRun: true,
+      // Even a stale caller passing the removed `submit` flag must stay draft-only.
+      submit: true,
     },
   });
   const payload = toolPayload(response);
@@ -754,18 +756,63 @@ describe("MCP + agent HTTP hardening", () => {
     }
   });
 
+  it("prism_feedback is draft-only over MCP and never invokes gh even when submit is passed", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-mcp-feedback-draft-"));
+    fs.mkdirSync(path.join(home, "bin"), { recursive: true });
+    const marker = path.join(home, "gh-was-invoked");
+    const fakeGh = path.join(home, "bin", "gh");
+    fs.writeFileSync(fakeGh, `#!/bin/sh\necho "$@" >> "${marker}"\nexit 0\n`, { mode: 0o755 });
+    const dbPath = path.join(home, "prism.db");
+    await seedMcpData(dbPath);
+    const client = startMcpClient(
+      isolatedEnv(home, { PATH: `${path.join(home, "bin")}:${process.env.PATH ?? ""}` }),
+    );
+    try {
+      await initMcp(client);
+      const response = await client.call(30, "tools/call", {
+        name: "prism_feedback",
+        arguments: {
+          category: "bug",
+          title: "draft only",
+          body: "must not run gh",
+          submit: true,
+          dryRun: false,
+        },
+      });
+      const payload = toolPayload(response);
+      expect(payload).toMatchObject({ ok: true, submitted: false, mode: "draft", issueUrl: null });
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      await client.kill();
+    }
+  }, 120_000);
+
   it("MCP read tools never prune, new tools work, sourceAgent/conflict + sanitized prism_feedback", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-mcp-ax-"));
     fs.mkdirSync(path.join(home, "install"), { recursive: true });
     const dbPath = path.join(home, "prism.db");
     await seedMcpData(dbPath);
     const secret = "helius-secret-1234567890";
-    const client = startMcpClient(isolatedEnv(home, { HELIUS_API_KEY: secret }));
+    const fakeBin = path.join(home, "bin");
+    const ghMarker = path.join(home, "gh-was-called");
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeBin, "gh"),
+      `#!/bin/sh\necho called > "${ghMarker.replaceAll('"', '\\"')}"\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    const client = startMcpClient(
+      isolatedEnv(home, {
+        HELIUS_API_KEY: secret,
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+      }),
+    );
     try {
       await initMcp(client);
       await exerciseMcpReadTools(client, dbPath);
       await exerciseMcpWrites(client);
       await exerciseMcpFeedback(client, home, secret);
+      expect(fs.existsSync(ghMarker)).toBe(false);
       for (const line of client.transcript) {
         expect(() => JSON.parse(line)).not.toThrow();
       }
@@ -935,6 +982,8 @@ function fakeGhRunner(input: {
 describe("feedback sanitization + GitHub reporting", () => {
   it("strictly redacts secrets, URL query/userinfo/paths, quoted JSON keys, addresses, USD balances, home paths", () => {
     const secret = "helius-api-secret-0123456789";
+    const geminiSecret = "gemini-provider-secret-0123456789";
+    const copyToken = "copy-signal-token-0123456789";
     const wallet = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
     const userInfo = ["alice", "hunter2"].join(":");
     const sendTxKey = "8f2e1c00-1234-4567-890a-abcdef012345";
@@ -943,18 +992,26 @@ describe("feedback sanitization + GitHub reporting", () => {
       `url https://${userInfo}@mainnet.helius-rpc.com/?api-key=${secret}&x=1`,
       `send-tx https://rpc.example/${sendTxKey}/`,
       `body {"apiKey":"${secret}"}`,
+      `gemini ${geminiSecret}`,
+      `copy ${copyToken}`,
       `wallet ${wallet} private ${"5".repeat(88)}`,
       `arr [${Array.from({ length: 64 }, (_, i) => i).join(",")}]`,
       "balance $1,234.56 and 42.5 USDC, equity: 999.99",
       "path /Users/alice/secret/file.txt user alice",
     ].join("\n");
     const sanitized = withEnvValue("HELIUS_API_KEY", secret, () =>
-      withEnvValue("USER", "alice", () =>
-        sanitizeFeedbackText(sample, { homeDir: "/Users/alice" }),
+      withEnvValue("GEMINI_API_KEY", geminiSecret, () =>
+        withEnvValue("COPY_SIGNALS_TOKEN", copyToken, () =>
+          withEnvValue("USER", "alice", () =>
+            sanitizeFeedbackText(sample, { homeDir: "/Users/alice" }),
+          ),
+        ),
       ),
     );
     for (const leak of [
       secret,
+      geminiSecret,
+      copyToken,
       "hunter2",
       "alice",
       "/Users/",

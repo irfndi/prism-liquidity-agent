@@ -177,7 +177,7 @@ describe("BR28 shared GeckoTerminal pacer", () => {
 
 describe("BR28 DLMM.createMultiple prefetch", () => {
   it("prefetches at most the client-cache bound and falls back on demand beyond it", async () => {
-    const addresses = Array.from({ length: 41 }, () => Keypair.generate().publicKey.toBase58());
+    const addresses = Array.from({ length: 129 }, () => Keypair.generate().publicKey.toBase58());
     const batchChunks: Array<ReadonlyArray<string>> = [];
     const singleCreates: string[] = [];
     const createDlmm: DlmmCreate = async (_connection, publicKey) => {
@@ -194,18 +194,44 @@ describe("BR28 DLMM.createMultiple prefetch", () => {
         yield* adapter.prefetchDlmms!(addresses);
         return yield* Effect.all([
           adapter.getPriceScale!(addresses[0]!),
-          adapter.getPriceScale!(addresses[40]!),
+          adapter.getPriceScale!(addresses[128]!),
         ]);
       }).pipe(Effect.provide(buildAdapterPrefetchLayer(createDlmm, createMultiple))),
     );
-    // The LRU holds 32 clients; prefetching more would evict the ones it just
+    // The LRU holds 128 clients; prefetching more would evict the ones it just
     // warmed before the scan consumes them (an eviction cascade).
-    expect(batchChunks.map((chunk) => chunk.length)).toEqual([32]);
+    expect(batchChunks.map((chunk) => chunk.length)).toEqual([128]);
     expect(batchChunks[0]![0]).toBe(addresses[0]);
-    // Pool 41 was not prefetched, so the scan creates it on demand.
-    expect(singleCreates).toEqual([addresses[40]]);
+    // Pool 129 was not prefetched, so the scan creates it on demand.
+    expect(singleCreates).toEqual([addresses[128]]);
     expect(scales[0]).toBeCloseTo(0.001);
     expect(scales[1]).toBeCloseTo(0.001);
+  });
+
+  it("keeps an 80-pool active scan set warm across cycles with the 128-client bound", async () => {
+    const addresses = Array.from({ length: 80 }, () => Keypair.generate().publicKey.toBase58());
+    const batchChunks: Array<ReadonlyArray<string>> = [];
+    let singleCreates = 0;
+    const createDlmm: DlmmCreate = async (_connection, publicKey) => {
+      singleCreates += 1;
+      return fakeDlmmClient(publicKey);
+    };
+    const createMultiple: DlmmCreateMultiple = async (_connection, pubkeys) => {
+      batchChunks.push(pubkeys.map((key) => key.toBase58()));
+      return pubkeys.map((key) => fakeDlmmClient(key));
+    };
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        yield* adapter.prefetchDlmms!(addresses);
+        // Next cycle: every pool is still fresh in the LRU, so the prefetch
+        // is a no-op. A 32-entry bound thrashed the tail and re-paid RPCs.
+        yield* adapter.prefetchDlmms!(addresses);
+        yield* adapter.getPriceScale!(addresses[79]!);
+      }).pipe(Effect.provide(buildAdapterPrefetchLayer(createDlmm, createMultiple))),
+    );
+    expect(batchChunks.map((chunk) => chunk.length)).toEqual([80]);
+    expect(singleCreates).toBe(0);
   });
 
   it("falls back cleanly to single DLMM.create when the batch errors", async () => {

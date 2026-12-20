@@ -1,6 +1,6 @@
 ---- MODULE SettlementLedger ----
 \* Formal model of the orphan-settlement sweep's closed-ledger gate
-\* (`engine/autonomous-runtime.ts` sweepOrphanSettlements): the sweep may
+\* (`engine/autonomous/orphan-settlement.ts` sweepOrphanSettlements): the sweep may
 \* create a new orphan job only when the closed-position ledger was read
 \* successfully. A readable EMPTY ledger is a valid state and still permits
 \* an eligible holding; an unreadable ledger defers every new job.

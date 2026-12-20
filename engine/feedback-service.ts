@@ -18,6 +18,7 @@ import {
 import { getCurrentVersion } from "./version.js";
 import { detectInstallMethod } from "./install-method.js";
 import { getPrismUserConfigDir } from "./paths.js";
+import { isSecureEndpointUrl } from "./endpoint-url.js";
 
 const logger = createLogger("feedback");
 
@@ -28,7 +29,7 @@ const FEEDBACK_LIMITS = {
   duplicateCooldownMs: 24 * 60 * 60 * 1000,
 } as const;
 
-const DEFAULT_CLOUD_FEEDBACK_URL = "https://prism-api.irfndi.workers.dev/v1/feedback";
+const DEFAULT_CLOUD_FEEDBACK_BASE_URL = "https://prism-api.irfndi.workers.dev";
 
 interface CloudFeedbackPayload {
   id: string;
@@ -216,9 +217,10 @@ type CloudFeedbackResult =
   | { readonly authFailure: true }
   | null;
 
-function resolveCloudFeedbackUrl(envApiUrl: string | undefined): string {
-  if (!envApiUrl) return DEFAULT_CLOUD_FEEDBACK_URL;
-  return `${envApiUrl}/v1/feedback`;
+function resolveCloudFeedbackUrl(envApiUrl: string | undefined): string | null {
+  const base = envApiUrl?.trim() || DEFAULT_CLOUD_FEEDBACK_BASE_URL;
+  if (!isSecureEndpointUrl(base)) return null;
+  return `${base.replace(/\/+$/, "")}/v1/feedback`;
 }
 
 function duplicateCooldownResult(local: FeedbackEntry | null, now: number): FeedbackResult | null {
@@ -405,22 +407,31 @@ export const FeedbackLive = Layer.effect(
           return limited;
         }
 
-        const cloudResult = yield* submitCloudFeedback(
-          resolveCloudFeedbackUrl(process.env.PRISM_API_URL),
-          buildCloudPayload(
-            randomUUID(),
-            agentId,
-            feedback.category,
-            feedback.severity,
-            feedback.summary,
-            feedback.details,
-            feedback.relatedFiles,
-            context,
-            hash,
-            reportedAt,
-          ),
-          apiKey,
-        );
+        const cloudUrl = resolveCloudFeedbackUrl(process.env.PRISM_API_URL);
+        if (cloudUrl === null) {
+          logger.warn(
+            "Refusing insecure PRISM_API_URL for feedback — https required (http only for loopback); storing feedback locally",
+          );
+        }
+        const cloudResult =
+          cloudUrl === null
+            ? null
+            : yield* submitCloudFeedback(
+                cloudUrl,
+                buildCloudPayload(
+                  randomUUID(),
+                  agentId,
+                  feedback.category,
+                  feedback.severity,
+                  feedback.summary,
+                  feedback.details,
+                  feedback.relatedFiles,
+                  context,
+                  hash,
+                  reportedAt,
+                ),
+                apiKey,
+              );
         const entry = buildStoredFeedbackEntry(
           `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           agentId,
