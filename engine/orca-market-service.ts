@@ -308,12 +308,17 @@ const orcaBreaker = new PublicProviderBreaker(ORCA_BREAKER_FAILURE_THRESHOLD, OR
 const dexBreaker = new PublicProviderBreaker(DEX_BREAKER_FAILURE_THRESHOLD, DEX_BREAKER_OPEN_MS);
 const observationCache = new BoundedTtlCache<OrcaPoolObservation>(MAX_OBSERVATION_CACHE_ENTRIES);
 const listCache = new BoundedTtlCache<ReadonlyArray<OrcaPoolObservation>>(MAX_LIST_CACHE_ENTRIES);
-const poolRequestCache = new BoundedTtlCache<OrcaPoolObservation | null>(
+interface OrcaRequestOutcome<T> {
+  readonly data: T;
+  readonly cacheable: boolean;
+}
+
+const poolRequestCache = new BoundedTtlCache<OrcaRequestOutcome<OrcaPoolObservation | null>>(
   MAX_OBSERVATION_CACHE_ENTRIES,
 );
-const listRequestCache = new BoundedTtlCache<ReadonlyArray<OrcaPoolObservation> | null>(
-  MAX_LIST_CACHE_ENTRIES,
-);
+const listRequestCache = new BoundedTtlCache<
+  OrcaRequestOutcome<ReadonlyArray<OrcaPoolObservation> | null>
+>(MAX_LIST_CACHE_ENTRIES);
 const dexRequestCache = new BoundedTtlCache<ReadonlyMap<string, DexPairMeta>>(100);
 
 interface MutableOrcaRequestOptions {
@@ -338,6 +343,35 @@ function resolveDexBaseUrl(configured: string | undefined): string {
   return base.length > 0 ? base : DEFAULT_DEX_BASE_URL;
 }
 
+/** Fetch one DexScreener metadata chunk; true when the breaker denied it. */
+async function fetchDexMetaChunk(
+  chunk: ReadonlyArray<string>,
+  dexBaseUrl: string,
+  fetchImpl: FetchLike,
+  timeoutMs: number,
+  result: Map<string, DexPairMeta>,
+): Promise<boolean> {
+  if (!dexBreaker.canTry()) return true;
+  try {
+    await dexPacer.wait();
+    const url = `${dexBaseUrl}/pairs/solana/${chunk.map((a) => encodeURIComponent(a)).join(",")}`;
+    const response = await fetchImpl(url, {
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) {
+      dexBreaker.recordFailure();
+      return false;
+    }
+    const body: unknown = await response.json();
+    dexBreaker.recordSuccess();
+    for (const [addr, meta] of parseDexPairsForOrca(body)) result.set(addr, meta);
+  } catch {
+    dexBreaker.recordFailure();
+  }
+  return false;
+}
+
 async function fetchDexMeta(
   poolAddresses: ReadonlyArray<string>,
   options: OrcaFetchOptions,
@@ -351,28 +385,15 @@ async function fetchDexMeta(
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const result = new Map<string, DexPairMeta>();
+  let denied = false;
   for (let start = 0; start < unique.length; start += DEXSCREENER_BATCH_SIZE) {
     const chunk = unique.slice(start, start + DEXSCREENER_BATCH_SIZE);
-    if (!dexBreaker.canTry()) break;
-    await dexPacer.wait();
-    try {
-      const url = `${dexBaseUrl}/pairs/solana/${chunk.map((a) => encodeURIComponent(a)).join(",")}`;
-      const response = await fetchImpl(url, {
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: { Accept: "application/json" },
-      });
-      if (!response.ok) {
-        dexBreaker.recordFailure();
-        continue;
-      }
-      const body: unknown = await response.json();
-      dexBreaker.recordSuccess();
-      for (const [addr, meta] of parseDexPairsForOrca(body)) result.set(addr, meta);
-    } catch {
-      dexBreaker.recordFailure();
-    }
+    denied = await fetchDexMetaChunk(chunk, dexBaseUrl, fetchImpl, timeoutMs, result);
+    if (denied) break;
   }
-  dexRequestCache.set(cacheKey, result, REQUEST_CACHE_TTL_MS);
+  // A breaker denial is not a provider result: never cache the partial map it
+  // produced, or the denial shadows recovery for the request-cache TTL.
+  if (!denied) dexRequestCache.set(cacheKey, result, REQUEST_CACHE_TTL_MS);
   return result;
 }
 
@@ -413,22 +434,43 @@ async function getOrcaObservation(
   const cacheKey = `${options.baseUrl ?? ""}|${address}`;
   const cached = observationCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  return poolRequestCache.getOrFetch(cacheKey, REQUEST_CACHE_TTL_MS, async () => {
-    if (!orcaBreaker.canTry()) return null;
-    await orcaPacer.wait();
-    const snapshot = await getOrcaPool(address, readonlyOpts(options));
-    if (snapshot === null) {
-      orcaBreaker.recordFailure();
-      return null;
-    }
-    orcaBreaker.recordSuccess();
-    const observation = orcaObservationFromSnapshot(snapshot, options.observedAtMs);
-    if (observation === null) return null;
-    const [enriched] = await enrich([observation], options);
-    if (enriched === undefined) return null;
-    observationCache.set(cacheKey, enriched, OBSERVATION_CACHE_TTL_MS);
-    return enriched;
-  });
+  const outcome = await poolRequestCache.getOrFetch(
+    cacheKey,
+    REQUEST_CACHE_TTL_MS,
+    async () => {
+      if (!orcaBreaker.canTry()) return { data: null, cacheable: false };
+      let recorded = false;
+      try {
+        await orcaPacer.wait();
+        const snapshot = await getOrcaPool(address, readonlyOpts(options));
+        if (snapshot === null) {
+          orcaBreaker.recordFailure();
+          recorded = true;
+          return { data: null, cacheable: true };
+        }
+        orcaBreaker.recordSuccess();
+        recorded = true;
+        const observation = orcaObservationFromSnapshot(snapshot, options.observedAtMs);
+        if (observation === null) return { data: null, cacheable: true };
+        const [enriched] = await enrich([observation], options);
+        if (enriched === undefined) return { data: null, cacheable: true };
+        observationCache.set(cacheKey, enriched, OBSERVATION_CACHE_TTL_MS);
+        return { data: enriched, cacheable: true };
+      } catch (error) {
+        // Guarantee the half-open trial records an outcome even if the fetch
+        // or enrichment throws unexpectedly.
+        if (!recorded) orcaBreaker.recordFailure();
+        logger.warn("Orca observation fetch failed — returning no market data", {
+          pool: address,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { data: null, cacheable: true };
+      }
+    },
+    Date.now(),
+    (value) => value.cacheable,
+  );
+  return outcome.data;
 }
 
 /** Fetch top Orca observations sorted by fee APR desc. Never throws. */
@@ -440,24 +482,40 @@ async function getOrcaTopObservations(
   const cacheKey = `${options.baseUrl ?? ""}|top|${bounded}`;
   const cached = listCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  const request = listRequestCache.getOrFetch(cacheKey, REQUEST_CACHE_TTL_MS, async () => {
-    if (!orcaBreaker.canTry()) return null;
-    await orcaPacer.wait();
-    const snapshots = await getOrcaTopPools(bounded, readonlyOpts(options));
-    if (snapshots.length === 0) {
-      orcaBreaker.recordFailure();
-      return null;
-    }
-    orcaBreaker.recordSuccess();
-    const observations = snapshots
-      .map((s) => orcaObservationFromSnapshot(s, options.observedAtMs))
-      .filter((o): o is OrcaPoolObservation => o !== null);
-    const enriched = sortObservations(await enrich(observations, options));
-    listCache.set(cacheKey, enriched, OBSERVATION_CACHE_TTL_MS);
-    return enriched;
-  });
-  const result = await request;
-  return result ?? [];
+  const outcome = await listRequestCache.getOrFetch(
+    cacheKey,
+    REQUEST_CACHE_TTL_MS,
+    async () => {
+      if (!orcaBreaker.canTry()) return { data: null, cacheable: false };
+      let recorded = false;
+      try {
+        await orcaPacer.wait();
+        const snapshots = await getOrcaTopPools(bounded, readonlyOpts(options));
+        if (snapshots.length === 0) {
+          orcaBreaker.recordFailure();
+          recorded = true;
+          return { data: null, cacheable: true };
+        }
+        orcaBreaker.recordSuccess();
+        recorded = true;
+        const observations = snapshots
+          .map((s) => orcaObservationFromSnapshot(s, options.observedAtMs))
+          .filter((o): o is OrcaPoolObservation => o !== null);
+        const enriched = sortObservations(await enrich(observations, options));
+        listCache.set(cacheKey, enriched, OBSERVATION_CACHE_TTL_MS);
+        return { data: enriched, cacheable: true };
+      } catch (error) {
+        if (!recorded) orcaBreaker.recordFailure();
+        logger.warn("Orca top-pools fetch failed — returning no market data", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { data: null, cacheable: true };
+      }
+    },
+    Date.now(),
+    (value) => value.cacheable,
+  );
+  return outcome.data ?? [];
 }
 
 /**

@@ -703,12 +703,27 @@ const observationCache = new BoundedTtlCache<RaydiumPoolObservation>(MAX_OBSERVA
 const listCache = new BoundedTtlCache<ReadonlyArray<RaydiumPoolObservation>>(
   MAX_LIST_CACHE_ENTRIES,
 );
-const poolRequestCache = new BoundedTtlCache<RaydiumPoolObservation | null>(
+interface RaydiumRequestOutcome<T> {
+  readonly data: T;
+  readonly cacheable: boolean;
+}
+
+type RaydiumEnvelopeOutcome =
+  | { readonly status: "ok"; readonly envelope: RawRaydiumEnvelope }
+  | { readonly status: "denied" }
+  | { readonly status: "failed" };
+
+interface DexPairsOutcome {
+  readonly data: ReadonlyMap<string, DexscreenerPairMetadata>;
+  readonly denied: boolean;
+}
+
+const poolRequestCache = new BoundedTtlCache<RaydiumRequestOutcome<RaydiumPoolObservation | null>>(
   MAX_OBSERVATION_CACHE_ENTRIES,
 );
-const listRequestCache = new BoundedTtlCache<ReadonlyArray<RaydiumPoolObservation> | null>(
-  MAX_LIST_CACHE_ENTRIES,
-);
+const listRequestCache = new BoundedTtlCache<
+  RaydiumRequestOutcome<ReadonlyArray<RaydiumPoolObservation> | null>
+>(MAX_LIST_CACHE_ENTRIES);
 const dexRequestCache = new BoundedTtlCache<ReadonlyMap<string, DexscreenerPairMetadata>>(100);
 
 export function clearRaydiumCacheForTest(): void {
@@ -774,11 +789,11 @@ async function requestRaydiumEnvelope(
   url: string,
   timeoutMs: number,
   fetchImpl: FetchLike,
-): Promise<RawRaydiumEnvelope | null> {
-  if (!raydiumBreaker.canTry()) return null;
-  await raydiumPacer.wait();
+): Promise<RaydiumEnvelopeOutcome> {
+  if (!raydiumBreaker.canTry()) return { status: "denied" };
   const origin = sanitizeProviderOrigin(url);
   try {
+    await raydiumPacer.wait();
     const response = await fetchImpl(url, {
       signal: AbortSignal.timeout(timeoutMs),
       headers: { Accept: "application/json" },
@@ -789,24 +804,24 @@ async function requestRaydiumEnvelope(
         origin,
         status: response.status,
       });
-      return null;
+      return { status: "failed" };
     }
     const body: unknown = await response.json();
     if (!isNonNullObject(body)) {
       raydiumBreaker.recordFailure();
       logger.warn("Raydium API returned a non-object payload", { origin });
-      return null;
+      return { status: "failed" };
     }
     // SAFETY: the non-null object check above establishes the envelope shape;
     // the caller validates success/data and records breaker success/failure.
-    return body as RawRaydiumEnvelope;
+    return { status: "ok", envelope: body as RawRaydiumEnvelope };
   } catch (err) {
     raydiumBreaker.recordFailure();
     logger.warn("Raydium API request failed — returning no market data", {
       origin,
       error: sanitizeErrorForLog(err),
     });
-    return null;
+    return { status: "failed" };
   }
 }
 
@@ -814,10 +829,10 @@ async function requestDexPairs(
   url: string,
   timeoutMs: number,
   fetchImpl: FetchLike,
-): Promise<ReadonlyMap<string, DexscreenerPairMetadata>> {
-  if (!dexBreaker.canTry()) return new Map();
-  await dexPacer.wait();
+): Promise<DexPairsOutcome> {
+  if (!dexBreaker.canTry()) return { data: new Map(), denied: true };
   try {
+    await dexPacer.wait();
     const response = await fetchImpl(url, {
       signal: AbortSignal.timeout(timeoutMs),
       headers: { Accept: "application/json" },
@@ -827,7 +842,7 @@ async function requestDexPairs(
       logger.warn("DexScreener metadata unavailable — keeping Raydium-only fields", {
         status: response.status,
       });
-      return new Map();
+      return { data: new Map(), denied: false };
     }
     const body: unknown = await response.json();
     if (!hasDexPairsArray(body)) {
@@ -835,16 +850,16 @@ async function requestDexPairs(
       logger.warn(
         "DexScreener metadata returned a malformed payload — keeping Raydium-only fields",
       );
-      return new Map();
+      return { data: new Map(), denied: false };
     }
     dexBreaker.recordSuccess();
-    return parseDexscreenerPairsMetadata(body);
+    return { data: parseDexscreenerPairsMetadata(body), denied: false };
   } catch (err) {
     dexBreaker.recordFailure();
     logger.warn("DexScreener metadata request failed — keeping Raydium-only fields", {
       error: sanitizeErrorForLog(err),
     });
-    return new Map();
+    return { data: new Map(), denied: false };
   }
 }
 
@@ -869,12 +884,16 @@ async function fetchDexMetadata(
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const result = new Map<string, DexscreenerPairMetadata>();
+  let denied = false;
   for (const chunk of chunkAddresses(unique)) {
     const url = `${dexBaseUrl}/pairs/solana/${chunk.map((a) => encodeURIComponent(a)).join(",")}`;
     const parsed = await requestDexPairs(url, timeoutMs, fetchImpl);
-    for (const [address, meta] of parsed) result.set(address, meta);
+    if (parsed.denied) denied = true;
+    for (const [address, meta] of parsed.data) result.set(address, meta);
   }
-  dexRequestCache.set(cacheKey, result, REQUEST_CACHE_TTL_MS);
+  // A breaker denial is not a provider result: do not cache the (partial)
+  // map it produced or recovery stays shadowed for the request-cache TTL.
+  if (!denied) dexRequestCache.set(cacheKey, result, REQUEST_CACHE_TTL_MS);
   return result;
 }
 
@@ -909,28 +928,38 @@ export async function getRaydiumPool(
   const cacheKey = `${apiBaseUrl}|${dexBaseUrl}|${address}`;
   const cached = observationCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  return poolRequestCache.getOrFetch(cacheKey, REQUEST_CACHE_TTL_MS, async () => {
-    const observedAtMs = options.observedAtMs ?? Date.now();
-    const url = `${apiBaseUrl}/pools/info/ids?ids=${encodeURIComponent(address)}`;
-    const envelope = await requestRaydiumEnvelope(
-      url,
-      options.timeoutMs ?? REQUEST_TIMEOUT_MS,
-      options.fetchImpl ?? fetch,
-    );
-    if (envelope === null) return null;
-    const parsed = parseRaydiumPoolIdsResponse(envelope, observedAtMs);
-    if (parsed === null) {
-      raydiumBreaker.recordFailure();
-      return null;
-    }
-    raydiumBreaker.recordSuccess();
-    const pool = parsed[0] ?? null;
-    if (pool === null) return null;
-    const [enriched] = await enrichObservations([pool], options);
-    if (enriched === undefined) return null;
-    observationCache.set(cacheKey, enriched, OBSERVATION_CACHE_TTL_MS);
-    return enriched;
-  });
+  const outcome = await poolRequestCache.getOrFetch(
+    cacheKey,
+    REQUEST_CACHE_TTL_MS,
+    async () => {
+      const observedAtMs = options.observedAtMs ?? Date.now();
+      const url = `${apiBaseUrl}/pools/info/ids?ids=${encodeURIComponent(address)}`;
+      const result = await requestRaydiumEnvelope(
+        url,
+        options.timeoutMs ?? REQUEST_TIMEOUT_MS,
+        options.fetchImpl ?? fetch,
+      );
+      // A breaker denial is not a provider result: never cache it, or a
+      // cooldown another request just closed still serves this stale denial.
+      if (result.status === "denied") return { data: null, cacheable: false };
+      if (result.status === "failed") return { data: null, cacheable: true };
+      const parsed = parseRaydiumPoolIdsResponse(result.envelope, observedAtMs);
+      if (parsed === null) {
+        raydiumBreaker.recordFailure();
+        return { data: null, cacheable: true };
+      }
+      raydiumBreaker.recordSuccess();
+      const pool = parsed[0] ?? null;
+      if (pool === null) return { data: null, cacheable: true };
+      const [enriched] = await enrichObservations([pool], options);
+      if (enriched === undefined) return { data: null, cacheable: true };
+      observationCache.set(cacheKey, enriched, OBSERVATION_CACHE_TTL_MS);
+      return { data: enriched, cacheable: true };
+    },
+    Date.now(),
+    (value) => value.cacheable,
+  );
+  return outcome.data;
 }
 
 /**
@@ -950,29 +979,35 @@ export async function getRaydiumTopPools(
   const cacheKey = `${apiBaseUrl}|${dexBaseUrl}|${poolType}|${sortField}|${pageSize}`;
   const cached = listCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  const request = listRequestCache.getOrFetch(cacheKey, REQUEST_CACHE_TTL_MS, async () => {
-    const observedAtMs = options.observedAtMs ?? Date.now();
-    const url =
-      `${apiBaseUrl}/pools/info/list?poolType=${poolType}&poolSortField=${sortField}` +
-      `&sortType=desc&pageSize=${pageSize}&page=1`;
-    const envelope = await requestRaydiumEnvelope(
-      url,
-      options.timeoutMs ?? REQUEST_TIMEOUT_MS,
-      options.fetchImpl ?? fetch,
-    );
-    if (envelope === null) return null;
-    const parsed = parseRaydiumPoolListResponse(envelope, observedAtMs);
-    if (parsed === null) {
-      raydiumBreaker.recordFailure();
-      return null;
-    }
-    raydiumBreaker.recordSuccess();
-    const enriched = await enrichObservations(parsed, options);
-    listCache.set(cacheKey, enriched, OBSERVATION_CACHE_TTL_MS);
-    return enriched;
-  });
-  const result = await request;
-  return result ?? [];
+  const outcome = await listRequestCache.getOrFetch(
+    cacheKey,
+    REQUEST_CACHE_TTL_MS,
+    async () => {
+      const observedAtMs = options.observedAtMs ?? Date.now();
+      const url =
+        `${apiBaseUrl}/pools/info/list?poolType=${poolType}&poolSortField=${sortField}` +
+        `&sortType=desc&pageSize=${pageSize}&page=1`;
+      const result = await requestRaydiumEnvelope(
+        url,
+        options.timeoutMs ?? REQUEST_TIMEOUT_MS,
+        options.fetchImpl ?? fetch,
+      );
+      if (result.status === "denied") return { data: null, cacheable: false };
+      if (result.status === "failed") return { data: null, cacheable: true };
+      const parsed = parseRaydiumPoolListResponse(result.envelope, observedAtMs);
+      if (parsed === null) {
+        raydiumBreaker.recordFailure();
+        return { data: null, cacheable: true };
+      }
+      raydiumBreaker.recordSuccess();
+      const enriched = await enrichObservations(parsed, options);
+      listCache.set(cacheKey, enriched, OBSERVATION_CACHE_TTL_MS);
+      return { data: enriched, cacheable: true };
+    },
+    Date.now(),
+    (value) => value.cacheable,
+  );
+  return outcome.data ?? [];
 }
 
 // ─── Effect service wiring ───────────────────────────────────────────────────
