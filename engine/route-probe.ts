@@ -1,5 +1,23 @@
 export const ROUTE_PROBE_NOTIONAL_USD = 1;
 
+/** Floor/cap for caching negative route-probe results (`available: false`). */
+const ROUTE_PROBE_NEGATIVE_TTL_FLOOR_MS = 5 * 60_000;
+const ROUTE_PROBE_NEGATIVE_TTL_CAP_MS = 10 * 60_000;
+
+/**
+ * Bounded TTL for a negative route-probe cache entry: at least ~5 scan
+ * intervals (never under 5 minutes) and always capped at 10 minutes so a
+ * transient provider hiccup cannot poison route availability for long, while
+ * an unroutable mint is not re-quoted every 60s scan cycle.
+ */
+export function routeProbeNegativeTtlMs(scanIntervalMs: number): number {
+  const intervalMs = Number.isFinite(scanIntervalMs) && scanIntervalMs > 0 ? scanIntervalMs : 0;
+  return Math.min(
+    Math.max(intervalMs * 5, ROUTE_PROBE_NEGATIVE_TTL_FLOOR_MS),
+    ROUTE_PROBE_NEGATIVE_TTL_CAP_MS,
+  );
+}
+
 function isValidProbeInput(priceUsd: number, decimals: number, notionalUsd: number): boolean {
   return (
     Number.isFinite(priceUsd) &&

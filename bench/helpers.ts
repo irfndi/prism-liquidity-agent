@@ -31,6 +31,7 @@ import {
   type MeteoraPoolStats,
   type OrcaMarketApi,
   type RaydiumMarketApi,
+  type ScreenerApi,
 } from "../engine/services.js";
 
 // ─── Pool & Bin ──────────────────────────────────────────────────────────────
@@ -816,6 +817,8 @@ export function makeTestLayer(opts: {
   orca?: OrcaMarketApi;
   raydium?: RaydiumMarketApi;
   configOverrides?: Partial<AppConfig>;
+  /** Optional custom screener (defaults to an empty pool list). */
+  screener?: ScreenerApi;
   /** Optional test hook to wrap the in-memory DbApi (e.g. inject failures). */
   wrapDb?: (base: DbApi) => Partial<DbApi>;
 }) {
@@ -859,7 +862,7 @@ export function makeTestLayer(opts: {
       checkPool: () => Effect.void,
     }),
     Layer.provide(AuditLive, dbLayer),
-    Layer.succeed(ScreenerService, { screenPools: () => Effect.succeed([]) }),
+    Layer.succeed(ScreenerService, opts.screener ?? { screenPools: () => Effect.succeed([]) }),
     dbLayer,
     Layer.succeed(RevenueConfigService, {
       getConfig: () =>

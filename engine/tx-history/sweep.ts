@@ -38,6 +38,8 @@ function emptyResult(status: TxHistorySweepStatus, reason?: string): TxHistorySw
     skippedKnown: 0,
     skippedPolicy: 0,
     skippedTombstone: 0,
+    skippedPruned: 0,
+    skippedUnresolved: 0,
     unresolved: 0,
     closeOnly: 0,
     watermarkAdvanced: false,
@@ -56,6 +58,8 @@ interface MutableSweepResult {
   skippedKnown: number;
   skippedPolicy: number;
   skippedTombstone: number;
+  skippedPruned: number;
+  skippedUnresolved: number;
   unresolved: number;
   closeOnly: number;
   watermarkAdvanced: boolean;
@@ -74,9 +78,13 @@ function ingestSignaturePage(
   seen: Set<string>,
   out: SignatureRef[],
   cutoffMs: number,
+  stopSignature: string | null,
 ): boolean {
   let hitCutoff = false;
   for (const ref of page) {
+    // Forward incremental sync: `until` stops at the watermark, and stopping
+    // here too keeps fakes/endpoints that include it from re-ingesting it.
+    if (stopSignature !== null && ref.signature === stopSignature) return true;
     if (seen.has(ref.signature)) continue;
     seen.add(ref.signature);
     out.push(ref);
@@ -114,18 +122,24 @@ async function collectSignatures(
 ): Promise<CollectedSignatures> {
   let seen = new Set<string>();
   let out: SignatureRef[] = [];
-  let before: string | undefined = watermark ?? undefined;
+  // Incremental sync is FORWARD from the watermark: `until` asks the RPC for
+  // signatures NEWER than the already-processed watermark (newest-first),
+  // while `before` only paginates older pages within the new window.
+  const until: string | undefined = watermark ?? undefined;
+  let before: string | undefined;
   let scanEndpointId: string | undefined;
   let restarts = 0;
   while (true) {
     const page = await chain.getSignaturesForAddress(wallet, {
       before,
+      ...(until !== undefined ? { until } : undefined),
       limit: SIGNATURE_PAGE_LIMIT,
     });
     // Different endpoints retain different history depths: a page served by
     // a new endpoint cannot vouch for the old endpoint's cursor (its empty
-    // end-of-history may just mean shorter retention). Restart the window
-    // from the watermark on the new endpoint instead of trusting it.
+    // end-of-history may just mean shorter retention). Restart the new window
+    // from the head on the new endpoint (`until` still bounds it) instead of
+    // trusting the old cursor.
     const pageEndpointId = page.endpointId;
     const disposition = pageDisposition(scanEndpointId, pageEndpointId, restarts);
     if (disposition === "give-up") return { signatures: out, complete: false };
@@ -133,7 +147,7 @@ async function collectSignatures(
       restarts += 1;
       seen = new Set<string>();
       out = [];
-      before = watermark ?? undefined;
+      before = undefined;
       scanEndpointId = pageEndpointId;
       continue;
     }
@@ -144,6 +158,7 @@ async function collectSignatures(
       out,
       cutoffMs,
       maxSigs,
+      stopSignature: watermark,
     });
     if ("done" in advanced) return advanced.done;
     before = advanced.before;
@@ -163,10 +178,11 @@ function advanceSignatureScan(args: {
   readonly out: SignatureRef[];
   readonly cutoffMs: number;
   readonly maxSigs: number;
+  readonly stopSignature: string | null;
 }): SignatureScanStep {
-  const { signatures, seen, out, cutoffMs, maxSigs } = args;
+  const { signatures, seen, out, cutoffMs, maxSigs, stopSignature } = args;
   if (signatures.length === 0) return { done: { signatures: out, complete: true } };
-  if (ingestSignaturePage(signatures, seen, out, cutoffMs))
+  if (ingestSignaturePage(signatures, seen, out, cutoffMs, stopSignature))
     return { done: { signatures: out, complete: true } };
   if (signatures.length < SIGNATURE_PAGE_LIMIT)
     return { done: { signatures: out, complete: true } };
@@ -204,6 +220,8 @@ interface CandidateFetch {
   readonly rawBySignature: ReadonlyMap<string, RawWalletTransaction>;
   /** Per-signature fetch/decode failures (keyless scan only; enhanced throws). */
   readonly failures: number;
+  /** Permanently pruned transactions (all endpoints returned result:null). */
+  readonly pruned: number;
 }
 
 async function fetchEnhancedCandidates(
@@ -224,16 +242,18 @@ async function fetchEnhancedCandidates(
     candidates.push({ signature: tx.signature, timestampMs: tx.timestampMs });
     deltasBySignature.set(tx.signature, serializeTokenDeltas(tx, wallet));
   }
-  return { candidates, deltasBySignature, rawBySignature: new Map(), failures: 0 };
+  return { candidates, deltasBySignature, rawBySignature: new Map(), failures: 0, pruned: 0 };
 }
 
 /**
  * Keyless candidate detection over standard RPC: fetch every signature's
  * raw transaction, keep the ones carrying a DLMM lifecycle instruction,
  * and take token deltas from the raw transaction's pre/post balances.
- * Per-signature failures (fetch throw, pruned/null transaction, unknown
+ * Transient per-signature failures (fetch throw, DLMM candidate with unknown
  * timestamp) count as `failures` instead of aborting the scan — the sweep
- * then reports partial and retains the watermark, replaying next time.
+ * then reports partial and retains the watermark, replaying next time. An
+ * all-endpoints-null transaction is permanently pruned (`pruned`), a terminal
+ * skip that does not block the watermark.
  */
 async function fetchKeylessCandidates(
   chain: TxHistoryChain,
@@ -244,10 +264,15 @@ async function fetchKeylessCandidates(
   const deltasBySignature = new Map<string, readonly SerializedTokenDelta[] | null>();
   const rawBySignature = new Map<string, RawWalletTransaction>();
   let failures = 0;
+  let pruned = 0;
   for (const ref of refs) {
     const classified = await classifyKeylessRef(chain, ref, wallet);
-    if (classified === null) {
+    if (classified === "failure") {
       failures += 1;
+      continue;
+    }
+    if (classified === "pruned") {
+      pruned += 1;
       continue;
     }
     if (classified === "skip") continue;
@@ -258,7 +283,7 @@ async function fetchKeylessCandidates(
     deltasBySignature.set(ref.signature, classified.raw.tokenDeltas ?? null);
     rawBySignature.set(ref.signature, classified.raw);
   }
-  return { candidates, deltasBySignature, rawBySignature, failures };
+  return { candidates, deltasBySignature, rawBySignature, failures, pruned };
 }
 
 interface KeylessCandidateRef {
@@ -267,28 +292,30 @@ interface KeylessCandidateRef {
 }
 
 /**
- * Classify one signature for the keyless scan: null = unreadable (counts
- * as a failure), "skip" = read fine but not a candidate (non-DLMM or a
- * known on-chain failure, which executed nothing), otherwise the timed
- * candidate raw transaction. A DLMM candidate with no block time on
- * either source is unreadable — never invent an event time.
+ * Classify one signature for the keyless scan: "failure" = transient
+ * fetch/decode error or a DLMM candidate with no block time on either source
+ * (counts as a failure — never invent an event time), "pruned" = every
+ * endpoint returned result:null (permanently unreadable, terminal skip so it
+ * cannot wedge the watermark), "skip" = read fine but not a candidate
+ * (non-DLMM or a known on-chain failure, which executed nothing), otherwise
+ * the timed candidate raw transaction.
  */
 async function classifyKeylessRef(
   chain: TxHistoryChain,
   ref: SignatureRef,
   wallet: string,
-): Promise<KeylessCandidateRef | "skip" | null> {
+): Promise<KeylessCandidateRef | "skip" | "pruned" | "failure"> {
   let raw: RawWalletTransaction | null;
   try {
     raw = await chain.fetchRawTransaction(ref.signature, wallet);
   } catch {
-    return null;
+    return "failure";
   }
-  if (raw?.failed === true) return "skip";
-  if (raw === null) return null;
+  if (raw === null) return "pruned";
+  if (raw.failed === true) return "skip";
   if (!rawTransactionHasDlmmInstruction(raw)) return "skip";
   const blockTimeSec = raw.blockTimeSec ?? ref.blockTimeSec;
-  return blockTimeSec === null ? null : { raw, blockTimeSec };
+  return blockTimeSec === null ? "failure" : { raw, blockTimeSec };
 }
 
 /**
@@ -357,9 +384,14 @@ async function buildEvents(
   deltasBySignature: CandidateFetch["deltasBySignature"],
   rawBySignature: CandidateFetch["rawBySignature"],
   wallet: string,
-): Promise<{ readonly events: readonly TxHistoryEvent[]; readonly failures: number }> {
+): Promise<{
+  readonly events: readonly TxHistoryEvent[];
+  readonly failures: number;
+  readonly pruned: number;
+}> {
   const events: TxHistoryEvent[] = [];
   let failures = 0;
+  let pruned = 0;
   for (const candidate of candidates) {
     // Keyless detection already fetched this raw transaction — reuse it
     // instead of spending a second `getTransaction` per candidate.
@@ -367,7 +399,9 @@ async function buildEvents(
       rawBySignature.get(candidate.signature) ??
       (await chain.fetchRawTransaction(candidate.signature, wallet));
     if (raw === null) {
-      failures += 1;
+      // All standard-RPC legs returned result:null for this transaction:
+      // permanently pruned, terminal skip (not a transient read failure).
+      pruned += 1;
       continue;
     }
     // Failed on-chain: its instructions executed nothing — no lifecycle
@@ -381,12 +415,26 @@ async function buildEvents(
       ),
     );
   }
-  return { events, failures };
+  return { events, failures, pruned };
 }
 
 // ─── Sweep: inserting closed-missed rows ─────────────────────────────────────
 
-type InsertOutcome = "inserted" | "known" | "policy" | "tombstone" | "unresolved";
+type InsertOutcome =
+  | "inserted"
+  | "known"
+  | "policy"
+  | "tombstone"
+  | "unresolved"
+  | "skippedUnresolved";
+
+/**
+ * Consecutive clean-read sweeps an unresolvable pool may block its missed
+ * close before the row is terminally skipped. Transient resolver failures
+ * (throws / read failures) still fail closed; a permanently unknown pool must
+ * not wedge the watermark and replay the whole window forever.
+ */
+const UNRESOLVED_POOL_MAX_ATTEMPTS = 3;
 
 function isPoolAllowed(deps: TxHistorySweepDeps, poolAddress: string): boolean {
   return deps.adoptExternalPositions || deps.scanSetPools.has(poolAddress);
@@ -487,7 +535,28 @@ async function insertOneClosed(
   const tombstone = await deps.db.getMetadata(`reaped_empty:${closed.positionPubKey}`);
   if (isTombstoned(tombstone)) return "tombstone";
   const pool = await deps.chain.resolvePool(closed.poolAddress);
-  if (pool === null) return "unresolved";
+  if (pool === null) {
+    const attemptsKey = `tx_history_unresolved_attempts:${closed.positionPubKey}`;
+    const rawAttempts = await deps.db.getMetadata(attemptsKey);
+    const previousAttempts = Number(rawAttempts ?? "0");
+    const attempts =
+      (Number.isFinite(previousAttempts) && previousAttempts > 0
+        ? Math.floor(previousAttempts)
+        : 0) + 1;
+    await deps.db.setMetadata(attemptsKey, String(attempts));
+    if (attempts >= UNRESOLVED_POOL_MAX_ATTEMPTS) {
+      logger.warn(
+        "tx-history pool stayed unresolvable — skipping closed row after bounded retries",
+        {
+          positionPubKey: closed.positionPubKey,
+          poolAddress: closed.poolAddress,
+          attempts,
+        },
+      );
+      return "skippedUnresolved";
+    }
+    return "unresolved";
+  }
   await deps.db.savePosition(buildBackfilledRecord(closed, pool));
   await deps.db.savePositionEvent(backfillEvent(closed, "ENTER"));
   await deps.db.savePositionEvent(backfillEvent(closed, "EXIT"));
@@ -499,6 +568,7 @@ interface InsertCounters {
   known: number;
   policy: number;
   tombstone: number;
+  skippedUnresolved: number;
   unresolved: number;
   failed: number;
 }
@@ -512,6 +582,7 @@ async function insertClosedPositions(
     known: 0,
     policy: 0,
     tombstone: 0,
+    skippedUnresolved: 0,
     unresolved: 0,
     failed: 0,
   };
@@ -561,6 +632,7 @@ const DEFERRED_COUNTERS: InsertCounters = {
   known: 0,
   policy: 0,
   tombstone: 0,
+  skippedUnresolved: 0,
   unresolved: 0,
   failed: 0,
 };
@@ -577,9 +649,11 @@ async function resolveSweepCounters(
 /**
  * A sweep completes (and may advance the watermark) only with a complete
  * window, clean reads, and no failed or unresolved writes. An unresolved
- * pool (transient adapter read failure resolving to null) blocks: the
- * close was not written, so advancing would lose it. Policy/tombstone/
- * known skips are terminal classifications and do not block.
+ * pool (transient adapter read failure resolving to null) blocks within its
+ * bounded retry budget: after UNRESOLVED_POOL_MAX_ATTEMPTS clean sweeps the
+ * row is terminally skipped (`skippedUnresolved`) instead of wedging the
+ * watermark forever. Policy/tombstone/known/pruned skips are terminal
+ * classifications and do not block.
  */
 function sweepCompletes(
   completeWindow: boolean,
@@ -627,6 +701,12 @@ async function executeTxHistorySweep(
     // to the complete-pass result. Insert-phase failures are different:
     // they leave no row, so retrying them next sweep is already safe.
     const readFailures = fetched.failures + built.failures;
+    const skippedPruned = fetched.pruned + built.pruned;
+    if (skippedPruned > 0) {
+      logger.warn("tx-history skipped permanently pruned transaction(s) in window", {
+        skippedPruned,
+      });
+    }
     const counters = await resolveSweepCounters(deps, state.closed, readFailures);
     const newestSignature = refs[0]?.signature ?? null;
     const complete = sweepCompletes(completeWindow, readFailures, counters);
@@ -639,6 +719,8 @@ async function executeTxHistorySweep(
       skippedKnown: counters.known,
       skippedPolicy: counters.policy,
       skippedTombstone: counters.tombstone,
+      skippedPruned,
+      skippedUnresolved: counters.skippedUnresolved,
       unresolved: counters.unresolved,
       closeOnly: state.closeOnly,
       watermarkAdvanced: complete,

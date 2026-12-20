@@ -1,4 +1,5 @@
 import { fetchEnhancedTransactions, type FetchLike } from "../helius-transactions.js";
+import { createLogger } from "../logger.js";
 import {
   createRpcEndpointPool,
   decodeSignaturesEnvelope,
@@ -18,7 +19,11 @@ import type {
   TxHistoryPoolInfo,
 } from "./types.js";
 
-type SignaturePageOptions = { limit: number; before?: string };
+type SignaturePageOptions = { limit: number; before?: string; until?: string };
+
+const logger = createLogger("tx-history");
+/** How long a leg that returned result:null for a peer-retrieved signature is deprioritized for getTransaction. */
+const TX_HISTORY_SHALLOW_TX_DEMOTION_MS = 10 * 60_000;
 
 interface SignatureEndpointPin {
   endpointIndex: number | undefined;
@@ -30,10 +35,15 @@ async function fetchSignaturesViaRpc(
   input: HttpTxHistoryChainInput,
   fetchImpl: FetchLike,
   wallet: string,
-  opts: { readonly before?: string | undefined; readonly limit: number },
+  opts: {
+    readonly before?: string | undefined;
+    readonly until?: string | undefined;
+    readonly limit: number;
+  },
 ): Promise<SignaturePage> {
   const pageOptions: SignaturePageOptions = { limit: opts.limit };
   if (opts.before !== undefined) pageOptions.before = opts.before;
+  if (opts.until !== undefined) pageOptions.until = opts.until;
   // Pin pagination to the endpoint that served the previous page: endpoint
   // history depths differ, so pages of one scan must not hop legs. If the
   // pinned leg is parked/failing, rotation serves the page from another
@@ -65,6 +75,8 @@ async function fetchRawViaRpc(
   // try each untried leg once before reporting the transaction missing.
   // Transport/envelope failures inside postJsonRpc already rotate; a throw
   // here means the pool budget is exhausted and propagates fail-closed.
+  const startCursor = pool.cursor;
+  const nullEndpointIndexes = new Set<number>();
   for (let legsTried = 0; legsTried < pool.endpoints.length; legsTried++) {
     const result = await postJsonRpc(
       fetchImpl,
@@ -75,12 +87,39 @@ async function fetchRawViaRpc(
         { encoding: "jsonParsed", commitment: "confirmed", maxSupportedTransactionVersion: 0 },
       ],
       input.sleep,
+      nullEndpointIndexes,
     );
     const decoded = decodeTransactionEnvelope(result.body);
-    if (decoded !== null)
+    if (decoded !== null) {
+      // Sticky winner: start the next signature on the leg that just served
+      // a real transaction instead of rotating back to a shallow leg.
+      pool.cursor = result.endpointIndex;
+      const nowMs = Date.now();
+      const newlyDemoted: number[] = [];
+      for (const endpointIndex of nullEndpointIndexes) {
+        const endpoint = pool.endpoints[endpointIndex];
+        if (endpoint === undefined) continue;
+        const alreadyDemoted = endpoint.transactionShallowUntilMs > nowMs;
+        endpoint.transactionShallowUntilMs = nowMs + TX_HISTORY_SHALLOW_TX_DEMOTION_MS;
+        if (!alreadyDemoted) newlyDemoted.push(endpointIndex);
+      }
+      if (newlyDemoted.length > 0) {
+        logger.warn(
+          "tx-history getTransaction leg returned null while a sibling served the transaction — deprioritizing shallow leg(s)",
+          {
+            endpointIndexes: newlyDemoted,
+            demotionMs: TX_HISTORY_SHALLOW_TX_DEMOTION_MS,
+          },
+        );
+      }
       return normalizeDecodedTransaction(decoded, signature, walletAddress ?? input.walletAddress);
+    }
+    nullEndpointIndexes.add(result.endpointIndex);
     pool.cursor = result.endpointIndex + 1;
   }
+  // Every leg returned null: the transaction is genuinely pruned/absent.
+  // Do not blame any leg; restore the previous sticky cursor.
+  pool.cursor = startCursor;
   return null;
 }
 

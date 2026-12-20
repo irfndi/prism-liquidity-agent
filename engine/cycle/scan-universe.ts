@@ -75,6 +75,200 @@ import type { RugCheckReport } from "../rugcheck-service.js";
 import type { DiscoveredPool, OrcaMarketApi, RaydiumMarketApi, ScreenedPool } from "../services.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
+/** Fresh Jupiter route-probe budget per autonomous-candidate refresh. */
+const MAX_FRESH_ROUTE_PROBES_PER_CYCLE = 2;
+
+type RouteProbeQuoteSwap = NonNullable<LiveProgramRuntime["adapter"]["quoteSwap"]>;
+
+interface CachedRouteProbeDirections {
+  readonly solToToken: boolean | null;
+  readonly tokenToSol: boolean | null;
+}
+
+function readCachedRouteProbeDirections(
+  rt: LiveProgramRuntime,
+  nonSolMints: ReadonlyArray<string>,
+) {
+  const cachedByDirection = new Map<string, CachedRouteProbeDirections>();
+  const pendingMints: string[] = [];
+  for (const mint of nonSolMints) {
+    const cached = {
+      solToToken: rt.readRouteProbeCache(`sol-to-token:${mint}`),
+      tokenToSol: rt.readRouteProbeCache(`token-to-sol:${mint}`),
+    };
+    cachedByDirection.set(mint, cached);
+    const knownFalse = cached.solToToken === false || cached.tokenToSol === false;
+    const knownTrue = cached.solToToken === true && cached.tokenToSol === true;
+    if (!knownFalse && !knownTrue) pendingMints.push(mint);
+  }
+  return { cachedByDirection, pendingMints };
+}
+
+function selectFreshRouteProbeMints(
+  rt: LiveProgramRuntime,
+  nonSolMints: ReadonlyArray<string>,
+  eligibleForProbe: ReadonlySet<string>,
+): ReadonlyArray<string> {
+  if (eligibleForProbe.size === 0 || nonSolMints.length === 0) {
+    rt.routeProbeCursor = 0;
+    return [];
+  }
+  const start =
+    ((rt.routeProbeCursor % nonSolMints.length) + nonSolMints.length) % nonSolMints.length;
+  const selectedMints: string[] = [];
+  let lastSelectedPos = -1;
+  for (
+    let offset = 0;
+    offset < nonSolMints.length && selectedMints.length < MAX_FRESH_ROUTE_PROBES_PER_CYCLE;
+    offset++
+  ) {
+    const position = (start + offset) % nonSolMints.length;
+    const mint = nonSolMints[position];
+    if (mint !== undefined && eligibleForProbe.has(mint)) {
+      selectedMints.push(mint);
+      lastSelectedPos = position;
+    }
+  }
+  rt.routeProbeCursor = lastSelectedPos >= 0 ? (lastSelectedPos + 1) % nonSolMints.length : 0;
+  return selectedMints;
+}
+
+function probeRouteDirection(
+  rt: LiveProgramRuntime,
+  direction: "sol-to-token" | "token-to-sol",
+  mint: string,
+  cachedValue: boolean | null,
+  quote: Effect.Effect<unknown, Error>,
+): Effect.Effect<boolean, never> {
+  if (cachedValue !== null) return Effect.succeed(cachedValue);
+  // catchCause, not catch: a defect (e.g. a sync throw from a malformed mint
+  // in the quote path) must degrade to "route unavailable" for this probe,
+  // never fail the whole refresh.
+  return quote.pipe(
+    Effect.as(true),
+    Effect.catchCause(() => Effect.succeed(false)),
+    Effect.tap((available) =>
+      Effect.sync(() => rt.writeRouteProbeCache(`${direction}:${mint}`, available)),
+    ),
+  );
+}
+
+function probeFreshMintRoutes(
+  rt: LiveProgramRuntime,
+  quoteSwap: RouteProbeQuoteSwap,
+  mint: string,
+  input: {
+    readonly solAtomic: bigint;
+    readonly tokenPrice: number;
+    readonly decimals: number | undefined;
+    readonly cached: CachedRouteProbeDirections | undefined;
+  },
+): Effect.Effect<boolean, never> {
+  const tokenAtomic =
+    input.decimals === undefined ? 0n : routeProbeAmountAtomic(input.tokenPrice, input.decimals);
+  if (input.solAtomic === 0n || tokenAtomic === 0n) return Effect.succeed(false);
+  const slippageBps = rt.config.maxSwapSlippageBps;
+  return Effect.all(
+    [
+      probeRouteDirection(
+        rt,
+        "sol-to-token",
+        mint,
+        input.cached?.solToToken ?? null,
+        quoteSwap({
+          inputMint: SOL_MINT,
+          outputMint: mint,
+          amountAtomic: input.solAtomic,
+          slippageBps,
+          jupiterLane: "advisory",
+        }),
+      ),
+      probeRouteDirection(
+        rt,
+        "token-to-sol",
+        mint,
+        input.cached?.tokenToSol ?? null,
+        quoteSwap({
+          inputMint: mint,
+          outputMint: SOL_MINT,
+          amountAtomic: tokenAtomic,
+          slippageBps,
+          jupiterLane: "advisory",
+        }),
+      ),
+    ],
+    { concurrency: 4 },
+  ).pipe(Effect.map(([solToToken, tokenToSol]) => solToToken && tokenToSol));
+}
+
+function refreshCandidateRouteAvailability(args: {
+  readonly rt: LiveProgramRuntime;
+  readonly quoteSwap: RouteProbeQuoteSwap;
+  readonly nonSolMints: ReadonlyArray<string>;
+  readonly tokenPrices: ReadonlyMap<string, number>;
+  readonly fetchSolPriceUsd: () => Effect.Effect<number, never>;
+  readonly fetchProbeDecimals: (
+    mints: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, number>, never>;
+}): Effect.Effect<Set<string>, never> {
+  return Effect.gen(function* () {
+    const { rt, quoteSwap, nonSolMints, tokenPrices } = args;
+    // Sweep expired route-probe cache entries once per refresh: discovery
+    // keeps finding new mints, so without pruning expired keys would
+    // accumulate for the process lifetime.
+    rt.pruneRouteProbeCache();
+    // Read cached route verdicts synchronously for EVERY candidate mint:
+    // both directions cached resolves without any Jupiter quote, and a
+    // cached negative (either direction unavailable) resolves false.
+    const { cachedByDirection, pendingMints } = readCachedRouteProbeDirections(rt, nonSolMints);
+    // Bound FRESH Jupiter quotes per cycle: uncached mints beyond the cap
+    // defer to later cycles instead of serializing 16-19 probes through
+    // Jupiter's FIFO gate and starving the scan budget. Rotate through the
+    // full candidate order so every pending mint is probed fairly.
+    const eligibleForProbe = new Set(
+      pendingMints.filter((mint) => (tokenPrices.get(mint) ?? 0) > 0),
+    );
+    const selectedMints = selectFreshRouteProbeMints(rt, nonSolMints, eligibleForProbe);
+    const deferredByCap = eligibleForProbe.size - selectedMints.length;
+    if (deferredByCap > 0) {
+      logger.info("Route probes deferred to next cycle", {
+        deferredMints: deferredByCap,
+        probedMints: selectedMints,
+        perCycleCap: MAX_FRESH_ROUTE_PROBES_PER_CYCLE,
+        pendingMints: eligibleForProbe.size,
+      });
+    }
+    const selectedResults = new Map<string, boolean>();
+    if (selectedMints.length > 0) {
+      const solPrice = yield* args.fetchSolPriceUsd();
+      const solAtomic = routeProbeAmountAtomic(solPrice, 9);
+      const probeCandidates =
+        solAtomic === 0n ? [] : selectedMints.filter((mint) => (tokenPrices.get(mint) ?? 0) > 0);
+      const decimalsByMint = yield* args.fetchProbeDecimals(probeCandidates);
+      yield* Effect.all(
+        probeCandidates.map((mint) =>
+          probeFreshMintRoutes(rt, quoteSwap, mint, {
+            solAtomic,
+            tokenPrice: tokenPrices.get(mint) ?? 0,
+            decimals: decimalsByMint.get(mint),
+            cached: cachedByDirection.get(mint),
+          }).pipe(
+            Effect.tap((available) => Effect.sync(() => selectedResults.set(mint, available))),
+          ),
+        ),
+        { concurrency: 4 },
+      );
+    }
+    const routeAvailableResults = nonSolMints.map((mint) => {
+      const selected = selectedResults.get(mint);
+      if (selected !== undefined) return selected;
+      const cached = cachedByDirection.get(mint);
+      return cached?.solToToken === true && cached?.tokenToSol === true;
+    });
+    return collectRoutableMints(nonSolMints, routeAvailableResults);
+  });
+}
+
 /**
 
  * Universe refresh, market-scan, watchlist/candidate scan-set assembly and the
@@ -412,71 +606,21 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         });
       }
 
-      let routeAvailableMints = new Set<string>();
-      if (rt.adapter.quoteSwap !== undefined) {
-        const quoteSwap = rt.adapter.quoteSwap;
-        const nonSolMints = mints.filter((mint) => mint !== SOL_MINT);
-        const solPrice = yield* fetchSolPriceUsd();
-        const tokenPrices = new Map(
-          priceEvidence.map((evidence) => [evidence.mint, evidence.priceUsd]),
-        );
-        const decimalsByMint = yield* fetchProbeDecimals(nonSolMints);
-        // Sweep expired route-probe cache entries once per refresh: discovery
-        // keeps finding new mints, so without pruning expired keys would
-        // accumulate for the process lifetime.
-        rt.pruneRouteProbeCache();
-        const routeProbes = nonSolMints.map((mint) => {
-          const tokenPrice = tokenPrices.get(mint) ?? 0;
-          const decimals = decimalsByMint.get(mint);
-          const solAtomic = routeProbeAmountAtomic(solPrice, 9);
-          const tokenAtomic =
-            decimals === undefined ? 0n : routeProbeAmountAtomic(tokenPrice, decimals);
-          if (solAtomic === 0n || tokenAtomic === 0n) return Effect.succeed(false);
-          const probeRoute = (
-            direction: "sol-to-token" | "token-to-sol",
-            quote: Effect.Effect<unknown, Error>,
-          ): Effect.Effect<boolean, never> => {
-            const key = `${direction}:${mint}`;
-            const cached = rt.readRouteProbeCache(key);
-            if (cached !== null) return Effect.succeed(cached);
-            // catchCause, not catch: a defect (e.g. a sync throw from a
-            // malformed mint in the quote path) must degrade to "route
-            // unavailable" for this probe, never fail the whole refresh.
-            return quote.pipe(
-              Effect.as(true),
-              Effect.catchCause(() => Effect.succeed(false)),
-              Effect.tap((available) => Effect.sync(() => rt.writeRouteProbeCache(key, available))),
-            );
-          };
-          return Effect.all(
-            [
-              probeRoute(
-                "sol-to-token",
-                quoteSwap({
-                  inputMint: SOL_MINT,
-                  outputMint: mint,
-                  amountAtomic: solAtomic,
-                  slippageBps: rt.config.maxSwapSlippageBps,
-                  jupiterLane: "advisory",
-                }),
-              ),
-              probeRoute(
-                "token-to-sol",
-                quoteSwap({
-                  inputMint: mint,
-                  outputMint: SOL_MINT,
-                  amountAtomic: tokenAtomic,
-                  slippageBps: rt.config.maxSwapSlippageBps,
-                  jupiterLane: "advisory",
-                }),
-              ),
-            ],
-            { concurrency: 4 },
-          ).pipe(Effect.map(([solToToken, tokenToSol]) => solToToken && tokenToSol));
-        });
-        const routeAvailableResults = yield* Effect.all(routeProbes, { concurrency: 4 });
-        routeAvailableMints = collectRoutableMints(nonSolMints, routeAvailableResults);
-      }
+      const priceEvidenceByMint = new Map(
+        priceEvidence.map((evidence) => [evidence.mint, evidence.priceUsd]),
+      );
+      const nonSolMints = mints.filter((mint) => mint !== SOL_MINT);
+      const routeAvailableMints =
+        rt.adapter.quoteSwap === undefined
+          ? new Set<string>()
+          : yield* refreshCandidateRouteAvailability({
+              rt,
+              quoteSwap: rt.adapter.quoteSwap,
+              nonSolMints,
+              tokenPrices: priceEvidenceByMint,
+              fetchSolPriceUsd,
+              fetchProbeDecimals,
+            });
       const advanced = advanceScreenedCandidates({
         walletAddress: rt.autonomousCandidateWallet,
         agentInstanceId: rt.config.agentInstanceId,

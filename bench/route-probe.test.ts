@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { routeProbeAmountAtomic } from "../engine/route-probe.js";
+import { routeProbeAmountAtomic, routeProbeNegativeTtlMs } from "../engine/route-probe.js";
 
 describe("route probe sizing", () => {
   it("converts the bounded USD notional using token decimals", () => {
@@ -15,5 +15,16 @@ describe("route probe sizing", () => {
     expect(routeProbeAmountAtomic(0, 6)).toBe(0n);
     expect(routeProbeAmountAtomic(1, -1)).toBe(0n);
     expect(routeProbeAmountAtomic(1, 19)).toBe(0n);
+  });
+});
+
+describe("routeProbeNegativeTtlMs", () => {
+  it("bounds negative route-probe TTL to [5m, 10m] and scales with scan interval", () => {
+    expect(routeProbeNegativeTtlMs(0)).toBe(5 * 60_000);
+    expect(routeProbeNegativeTtlMs(Number.NaN)).toBe(5 * 60_000);
+    expect(routeProbeNegativeTtlMs(60_000)).toBe(5 * 60_000);
+    expect(routeProbeNegativeTtlMs(90_000)).toBe(450_000);
+    expect(routeProbeNegativeTtlMs(120_000)).toBe(10 * 60_000);
+    expect(routeProbeNegativeTtlMs(600_000)).toBe(10 * 60_000);
   });
 });

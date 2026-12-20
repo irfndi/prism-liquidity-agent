@@ -265,6 +265,8 @@ export interface LiveProgramRuntime {
     }
   >;
   routeProbeCacheTtlMs: number;
+  routeProbeNegativeTtlMs: number;
+  routeProbeCursor: number;
   readRouteProbeCache: (key: string) => boolean | null;
   pruneRouteProbeCache: () => void;
   writeRouteProbeCache: (key: string, available: boolean) => void;

@@ -110,7 +110,11 @@ export interface SignatureRef {
 export interface TxHistoryChain {
   getSignaturesForAddress: (
     wallet: string,
-    opts: { readonly before?: string | undefined; readonly limit: number },
+    opts: {
+      readonly before?: string | undefined;
+      readonly until?: string | undefined;
+      readonly limit: number;
+    },
   ) => Promise<SignaturePage>;
   /**
    * Helius enhanced transactions. OPTIONAL: production chains omit it when
@@ -150,6 +154,10 @@ export interface TxHistorySweepResult {
   readonly skippedKnown: number;
   readonly skippedPolicy: number;
   readonly skippedTombstone: number;
+  /** Permanently pruned transactions skipped without blocking the watermark. */
+  readonly skippedPruned: number;
+  /** Pools that stayed unresolvable past the bounded retry budget. */
+  readonly skippedUnresolved: number;
   readonly unresolved: number;
   readonly closeOnly: number;
   readonly watermarkAdvanced: boolean;

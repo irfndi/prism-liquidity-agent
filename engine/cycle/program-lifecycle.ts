@@ -11,6 +11,7 @@ import {
   createHttpTxHistoryChain,
   runTxHistorySweep,
   shouldRunTxHistorySweep,
+  TX_HISTORY_LAST_TS_KEY,
 } from "../tx-history-reconcile.js";
 import { checkForAutoUpdate } from "../update-check.js";
 import { logger } from "./cycle-support.js";
@@ -23,6 +24,19 @@ export function runLiveProgramLifecycle(
 ): Effect.Effect<void, Error, EntryPrepService> {
   return Effect.gen(function* () {
     // ─── Run initial cycle and schedule ────────────────────────────────────────
+
+    // Hydrate the last completed sweep time from persisted metadata so a
+    // restart/auto-update does not immediately launch a redundant full sweep
+    // when one ran recently (invalid/absent values fail open to due-now).
+    const persistedTxHistoryLastTs = yield* rt.db
+      .getMetadata(TX_HISTORY_LAST_TS_KEY)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    const parsedTxHistoryLastTs =
+      persistedTxHistoryLastTs === null ? Number.NaN : Number(persistedTxHistoryLastTs);
+    rt.lastTxHistorySweepAtMs =
+      Number.isFinite(parsedTxHistoryLastTs) && parsedTxHistoryLastTs > 0
+        ? Math.min(parsedTxHistoryLastTs, Date.now())
+        : 0;
 
     // Lifecycle-owned Orca paper refresh: polls at the Orca interval regardless
     // of the Meteora scan cadence. Forked from the PROGRAM fiber (not the
@@ -62,7 +76,6 @@ export function runLiveProgramLifecycle(
     // and never blocks the scan cycle; failures are logged fail-open with the
     // watermark retained (the sweep itself reports failed/partial, never throws
     // on the happy path — the catch-all is belt-and-braces).
-    rt.lastTxHistorySweepAtMs = 0;
     rt.txHistorySweepInFlight = false;
     rt.txHistoryDb = {
       getPosition: (id) => Effect.runPromise(rt.db.getPosition(id)),

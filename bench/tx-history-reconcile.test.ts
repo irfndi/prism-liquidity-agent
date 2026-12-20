@@ -159,9 +159,18 @@ function makeChain(options: FakeChainOptions = {}): TxHistoryChain {
   ]);
   return {
     getSignaturesForAddress: (_wallet, opts) => {
-      const start =
-        opts.before === undefined ? 0 : refs.findIndex((r) => r.signature === opts.before) + 1;
-      return Promise.resolve({ signatures: refs.slice(start, start + opts.limit) });
+      const beforeIndex =
+        opts.before === undefined ? -1 : refs.findIndex((r) => r.signature === opts.before);
+      if (opts.before !== undefined && beforeIndex === -1) {
+        return Promise.resolve({ signatures: [] });
+      }
+      const start = beforeIndex + 1;
+      const untilIndex =
+        opts.until === undefined ? -1 : refs.findIndex((r) => r.signature === opts.until);
+      const end = untilIndex === -1 ? refs.length : untilIndex;
+      return Promise.resolve({
+        signatures: refs.slice(start, Math.min(start + opts.limit, end)),
+      });
     },
     fetchEnhanced: (signatures) =>
       Promise.resolve(
@@ -778,15 +787,22 @@ describe("runTxHistorySweep", () => {
     expect(db.events.some((e) => e.positionId === POS)).toBe(false);
   });
 
-  it("does not advance the watermark when a raw fetch fails or the cap truncates", async () => {
+  it("skips a permanently pruned (all-endpoints-null) transaction without wedging the watermark", async () => {
     const db = new FakeDb();
-    const failed = await runTxHistorySweep(
+    const pruned = await runTxHistorySweep(
       sweepDeps(db, makeChain({ missingRaw: new Set([CLOSE_SIG]) })),
     );
-    expect(failed.status).toBe("partial");
-    expect(failed.watermarkAdvanced).toBe(false);
-    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBeUndefined();
+    expect(pruned.status).toBe("complete");
+    expect(pruned.skippedPruned).toBe(1);
+    expect(pruned.watermarkAdvanced).toBe(true);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBe(CLOSE_SIG);
+    // The unreadable close is skipped, never fabricated: POS stays open while
+    // POS2 (whose full add+remove read fine) still books.
+    expect(db.positions.has(POS)).toBe(false);
+    expect(db.positions.has(POS2)).toBe(true);
+  });
 
+  it("does not advance the watermark when the per-sweep signature cap truncates", async () => {
     const capped = await runTxHistorySweep(
       sweepDeps(new FakeDb(), makeChain(), { config: { ...CONFIG, maxSigsPerSweep: 2 } }),
     );
@@ -925,7 +941,9 @@ describe("runTxHistorySweep", () => {
     // Second sweep: the watermark bounds the window at the newest signature,
     // and every re-collected pubkey is already a known row.
     expect(outcome.second.inserted).toBe(0);
-    expect(outcome.second.skippedKnown).toBeGreaterThanOrEqual(1);
+    // Forward paging from the watermark returns no signatures newer than it.
+    expect(outcome.second.signaturesSeen).toBe(0);
+    expect(outcome.second.skippedKnown).toBe(0);
     // Third sweep (watermark lost): both pubkeys are known rows — no dupes.
     expect(outcome.third.inserted).toBe(0);
     expect(outcome.third.skippedKnown).toBe(2);
@@ -940,6 +958,47 @@ describe("runTxHistorySweep", () => {
     const posExit = outcome.events.find((e) => e.event === "EXIT" && e.positionId === POS);
     expect(posExit?.metadata).toContain(CLAIM_SIG);
     expect(outcome.closed.every((p) => p.realizedPnlUsd === null)).toBe(true);
+  });
+
+  it("pages forward from the watermark with until instead of before", async () => {
+    const db = new FakeDb();
+    const NEW_SIG = "sig-newer";
+    const seenOpts: Array<{
+      readonly before?: string | undefined;
+      readonly until?: string | undefined;
+    }> = [];
+    const base = makeKeylessChain();
+    const causalChain: TxHistoryChain = {
+      ...base,
+      getSignaturesForAddress: (_wallet, opts) => {
+        seenOpts.push({ before: opts.before, until: opts.until });
+        if (opts.until !== undefined) {
+          return Promise.resolve({
+            signatures: [{ signature: NEW_SIG, blockTimeSec: 1_799_999 }],
+          });
+        }
+        return base.getSignaturesForAddress(_wallet, opts);
+      },
+      fetchRawTransaction: (signature, wallet) =>
+        signature === NEW_SIG
+          ? Promise.resolve({
+              signature: NEW_SIG,
+              blockTimeSec: 1_799_999,
+              instructions: [{ programId: "11111111111111111111111111111111", accounts: [] }],
+            })
+          : base.fetchRawTransaction(signature, wallet),
+    };
+    const first = await runTxHistorySweep(sweepDeps(db, causalChain));
+    expect(first.status).toBe("complete");
+    expect(seenOpts[0]).toEqual({ before: undefined, until: undefined });
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBe(CLOSE_SIG);
+
+    const second = await runTxHistorySweep(sweepDeps(db, causalChain));
+    expect(second.status).toBe("complete");
+    expect(seenOpts[1]).toEqual({ before: undefined, until: CLOSE_SIG });
+    expect(second.signaturesSeen).toBe(1);
+    expect(second.watermarkAdvanced).toBe(true);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBe(NEW_SIG);
   });
 });
 
@@ -1122,9 +1181,18 @@ function makeKeylessChain(
   ]);
   return {
     getSignaturesForAddress: (_wallet, opts) => {
-      const start =
-        opts.before === undefined ? 0 : refs.findIndex((r) => r.signature === opts.before) + 1;
-      return Promise.resolve({ signatures: refs.slice(start, start + opts.limit) });
+      const beforeIndex =
+        opts.before === undefined ? -1 : refs.findIndex((r) => r.signature === opts.before);
+      if (opts.before !== undefined && beforeIndex === -1) {
+        return Promise.resolve({ signatures: [] });
+      }
+      const start = beforeIndex + 1;
+      const untilIndex =
+        opts.until === undefined ? -1 : refs.findIndex((r) => r.signature === opts.until);
+      const end = untilIndex === -1 ? refs.length : untilIndex;
+      return Promise.resolve({
+        signatures: refs.slice(start, Math.min(start + opts.limit, end)),
+      });
     },
     fetchRawTransaction: (signature) => {
       if (options.throwOn?.has(signature) === true)
@@ -1272,6 +1340,30 @@ describe("keyless sweep (no enhanced fetcher)", () => {
     expect(db.positions.has(POS)).toBe(true);
   });
 
+  it("skips a permanently unresolved pool after bounded attempts so the watermark can advance", async () => {
+    const base = makeKeylessChain();
+    const chain: TxHistoryChain = {
+      ...base,
+      resolvePool: (poolAddress) =>
+        poolAddress === POOL ? Promise.resolve(null) : base.resolvePool(poolAddress),
+    };
+    const db = new FakeDb();
+    const first = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(first.status).toBe("partial");
+    expect(first.unresolved).toBe(1);
+    expect(first.watermarkAdvanced).toBe(false);
+    const second = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(second.status).toBe("partial");
+    expect(second.unresolved).toBe(1);
+    expect(second.watermarkAdvanced).toBe(false);
+    const third = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(third.status).toBe("complete");
+    expect(third.unresolved).toBe(0);
+    expect(third.skippedUnresolved).toBe(1);
+    expect(third.watermarkAdvanced).toBe(true);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBe(CLOSE_SIG);
+  });
+
   it("failed on-chain transactions decode no lifecycle events and are not failures", async () => {
     const base = makeKeylessChain();
     const chain: TxHistoryChain = {
@@ -1290,6 +1382,23 @@ describe("keyless sweep (no enhanced fetcher)", () => {
     expect(result.inserted).toBe(1);
     expect(db.positions.has(POS2)).toBe(true);
     expect(db.positions.has(POS)).toBe(false);
+  });
+
+  it("skips an all-endpoints-null (pruned) transaction without wedging the watermark", async () => {
+    const base = makeKeylessChain();
+    const chain: TxHistoryChain = {
+      ...base,
+      fetchRawTransaction: (signature, wallet) =>
+        Promise.resolve(
+          signature === CLOSE_SIG ? null : base.fetchRawTransaction(signature, wallet),
+        ),
+    };
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(result.status).toBe("complete");
+    expect(result.skippedPruned).toBe(1);
+    expect(result.watermarkAdvanced).toBe(true);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBe(CLOSE_SIG);
   });
 
   it("unknown block times on both sources fail closed (no invented event time)", async () => {
@@ -1817,6 +1926,78 @@ describe("tx-history multi-RPC failover", () => {
     const fetchImpl: FetchLike = async () => Response.json({ jsonrpc: "2.0", id: 1, result: null });
     const chain = poolChain(fetchImpl, sleep);
     await expect(chain.fetchRawTransaction(CLOSE_SIG, WALLET)).resolves.toBeNull();
+  });
+
+  it("pins getTransaction to the winning leg and demotes legs that returned result:null for that signature", async () => {
+    const { sleep } = sleepsOf();
+    const SHALLOW_A = "https://shallow-a.example";
+    const SHALLOW_B = "https://shallow-b.example";
+    const GOOD = "https://good.example";
+    const calls: string[] = [];
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = fetchInputUrl(input);
+      calls.push(url);
+      // SAFETY: postJsonRpc writes a JSON string body carrying method.
+      const body = JSON.parse(init?.body as string) as { method?: string };
+      if (body.method === "getSignaturesForAddress") {
+        return signaturesOk();
+      }
+      if (url === GOOD) {
+        return standardRpcTxResponse({
+          instructions: [removeIx()],
+          preTokenBalances: [],
+          postTokenBalances: [],
+        });
+      }
+      return Response.json({ jsonrpc: "2.0", id: 1, result: null });
+    };
+    const chain = createHttpTxHistoryChain({
+      rpcUrls: [SHALLOW_A, SHALLOW_B, GOOD],
+      rpcMinIntervalMs: 0,
+      enhancedHost: null,
+      heliusApiKey: "",
+      fetchImpl,
+      sleep,
+      resolvePool: () => Promise.resolve(null),
+    });
+
+    const first = await chain.fetchRawTransaction(CLOSE_SIG, WALLET);
+    expect(first?.instructions).toHaveLength(1);
+    expect(calls).toEqual([SHALLOW_A, SHALLOW_B, GOOD]);
+
+    // A signature page moves the shared cursor; the demoted shallow legs are
+    // still skipped for getTransaction so the next signature goes straight to
+    // the winning leg (one call, not a 3x fanout).
+    calls.length = 0;
+    const page = await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+    expect(page.endpointId).toBe("2");
+    calls.length = 0;
+    const second = await chain.fetchRawTransaction(CLOSE_SIG, WALLET);
+    expect(second?.instructions).toHaveLength(1);
+    expect(calls).toEqual([GOOD]);
+  });
+
+  it("all-legs-null is treated as pruned without demoting any leg", async () => {
+    const { sleep } = sleepsOf();
+    const callsByUrl = new Map<string, number>();
+    const fetchImpl: FetchLike = async (input) => {
+      const url = fetchInputUrl(input);
+      callsByUrl.set(url, (callsByUrl.get(url) ?? 0) + 1);
+      return Response.json({ jsonrpc: "2.0", id: 1, result: null });
+    };
+    const chain = createHttpTxHistoryChain({
+      rpcUrls: ["https://null-a.example", "https://null-b.example"],
+      rpcMinIntervalMs: 0,
+      enhancedHost: null,
+      heliusApiKey: "",
+      fetchImpl,
+      sleep,
+      resolvePool: () => Promise.resolve(null),
+    });
+    await expect(chain.fetchRawTransaction("pruned-1", WALLET)).resolves.toBeNull();
+    await expect(chain.fetchRawTransaction("pruned-2", WALLET)).resolves.toBeNull();
+    expect(callsByUrl.get("https://null-a.example")).toBe(2);
+    expect(callsByUrl.get("https://null-b.example")).toBe(2);
   });
 
   it("parking deadlines count from failure time, not call start (slow 429)", async () => {
