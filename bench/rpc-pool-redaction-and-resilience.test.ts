@@ -273,6 +273,31 @@ describe("unified RPC URL/text redaction", () => {
     );
   });
 
+  it("configured-secret cache tracks env value changes and removals", () => {
+    const keys = ["SOLANA_RPC_URL"] as const;
+    vi.stubEnv("SOLANA_RPC_URL", "https://first.example/secret-token-1111111111");
+    expect(redactConfiguredSecrets("https://first.example/secret-token-1111111111", keys)).toBe(
+      "[REDACTED]",
+    );
+    vi.stubEnv("SOLANA_RPC_URL", "https://second.example/secret-token-2222222222");
+    expect(redactConfiguredSecrets("https://second.example/secret-token-2222222222", keys)).toBe(
+      "[REDACTED]",
+    );
+    expect(redactConfiguredSecrets("https://first.example/secret-token-1111111111", keys)).toBe(
+      "https://first.example/secret-token-1111111111",
+    );
+    vi.stubEnv("SOLANA_RPC_URL", "");
+    expect(redactConfiguredSecrets("https://second.example/secret-token-2222222222", keys)).toBe(
+      "https://second.example/secret-token-2222222222",
+    );
+
+    vi.stubEnv("WALLET_PRIVATE_KEY", "first-secret-value-123456");
+    expect(redactSecrets("key first-secret-value-123456")).toBe("key [REDACTED]");
+    vi.stubEnv("WALLET_PRIVATE_KEY", "second-secret-value-654321");
+    expect(redactSecrets("key first-secret-value-123456")).toBe("key first-secret-value-123456");
+    expect(redactSecrets("key second-secret-value-654321")).toBe("key [REDACTED]");
+  });
+
   it("masks fragment/semicolon creds, refresh tokens and every comma-separated pool leg", () => {
     expect(redactRpcUrl("https://rpc.example/#token=DEMO")).toBe("https://rpc.example/#token=***");
     expect(redactRpcUrl("https://rpc.example/v1?network=mainnet;token=DEMO&refresh_token=RT")).toBe(

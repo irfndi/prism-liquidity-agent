@@ -49,29 +49,58 @@ function impermanentLossFraction(priceRatio: number): number {
   return Math.abs((2 * Math.sqrt(priceRatio)) / (1 + priceRatio) - 1);
 }
 
+interface BinStats {
+  readonly concentrationMultiplier: number;
+  readonly activeCount: number;
+  readonly anyStocked: boolean;
+}
+
+/**
+ * Single-pass bin-array scan shared by computeMetrics: liquidity-weighted
+ * concentration multiplier, stocked-bin count for utilization, and the
+ * stocked-bin indicator for binUtilizationKnown. The previous implementation
+ * walked the bins three times per pool (filter allocation + .some + IL scan).
+ */
+function computeBinStats(binArray: BinArray): BinStats {
+  if (binArray.reservesKnown === false) {
+    return { concentrationMultiplier: 1, activeCount: 0, anyStocked: false };
+  }
+  let weightSum = 0;
+  let distanceSum = 0;
+  let activeCount = 0;
+  let anyStocked = false;
+  for (const b of binArray.bins) {
+    const weight = Number(b.liquiditySupply);
+    if (Number.isFinite(weight) && weight > 0) {
+      weightSum += weight;
+      distanceSum += weight * Math.abs(b.binId - binArray.activeBinId);
+      // Positive liquiditySupply implies the bin is stocked: avoid the
+      // bigint comparisons on the common populated-bin path.
+      activeCount += 1;
+      anyStocked = true;
+    } else if (b.reserveX > 0n || b.reserveY > 0n || b.liquiditySupply > 0n) {
+      activeCount += 1;
+      anyStocked = true;
+    }
+  }
+  let concentrationMultiplier = 1;
+  if (weightSum > 0) {
+    const effectiveHalfWidth = Math.max(distanceSum / weightSum, 1);
+    concentrationMultiplier = Math.min(
+      Math.max(CONCENTRATION_REFERENCE_HALF_WIDTH / effectiveHalfWidth, 1),
+      MAX_CONCENTRATION_MULTIPLIER,
+    );
+  }
+  return { concentrationMultiplier, activeCount, anyStocked };
+}
+
 /**
  * Liquidity-weighted mean distance (in bins) of stocked bins from the active
  * bin, expressed as an IL amplification factor vs the reference half-width.
  * Returns 1 when bin reserves are unknown or no bin holds liquidity.
  */
 function computeConcentrationMultiplier(binArray: BinArray): number {
-  if (binArray.reservesKnown === false) return 1;
-
-  let weightSum = 0;
-  let distanceSum = 0;
-  for (const b of binArray.bins) {
-    const weight = Number(b.liquiditySupply);
-    if (!Number.isFinite(weight) || weight <= 0) continue;
-    weightSum += weight;
-    distanceSum += weight * Math.abs(b.binId - binArray.activeBinId);
-  }
-  if (weightSum <= 0) return 1;
-
-  const effectiveHalfWidth = Math.max(distanceSum / weightSum, 1);
-  return Math.min(
-    Math.max(CONCENTRATION_REFERENCE_HALF_WIDTH / effectiveHalfWidth, 1),
-    MAX_CONCENTRATION_MULTIPLIER,
-  );
+  return computeBinStats(binArray).concentrationMultiplier;
 }
 
 /**
@@ -94,8 +123,20 @@ export function estimateDailyIlUsd(
   binArray: BinArray,
   priceDrift?: PriceDriftContext,
 ): number {
-  const concentration = computeConcentrationMultiplier(binArray);
+  return estimateDailyIlUsdWithConcentration(
+    pool,
+    binArray,
+    priceDrift,
+    computeConcentrationMultiplier(binArray),
+  );
+}
 
+function estimateDailyIlUsdWithConcentration(
+  pool: PoolState,
+  binArray: BinArray,
+  priceDrift: PriceDriftContext | undefined,
+  concentration: number,
+): number {
   const previousPrice = priceDrift?.previousPrice;
   const previousTimestamp = priceDrift?.previousTimestamp;
   const hasDrift =
@@ -117,6 +158,56 @@ export function estimateDailyIlUsd(
   const assumedDailyDrift = (binStepBps / 10_000) * BIN_STEP_DRIFT_PROXY_PER_DAY;
   const ilDailyFraction = impermanentLossFraction(1 + assumedDailyDrift) * concentration;
   return pool.tvlUsd * ilDailyFraction;
+}
+
+function feeIlRatioFromIlDailyUsd(pool: PoolState, estimatedIlDailyUsd: number): number {
+  if (estimatedIlDailyUsd <= 0) return pool.fees24hUsd > 0 ? MAX_FEE_IL_RATIO : 0;
+  return Math.min(pool.fees24hUsd / estimatedIlDailyUsd, MAX_FEE_IL_RATIO);
+}
+
+function feeIlRatioFromBinStats(
+  pool: PoolState,
+  binArray: BinArray,
+  priceDrift: PriceDriftContext | undefined,
+  binStats: BinStats,
+): number {
+  if (pool.tvlUsd === 0) return 0;
+  const estimatedIlDailyUsd = estimateDailyIlUsdWithConcentration(
+    pool,
+    binArray,
+    priceDrift,
+    binStats.concentrationMultiplier,
+  );
+  return feeIlRatioFromIlDailyUsd(pool, estimatedIlDailyUsd);
+}
+
+function binIsStocked(bin: BinArray["bins"][number]): boolean {
+  return bin.reserveX > 0n || bin.reserveY > 0n || bin.liquiditySupply > 0n;
+}
+
+function countStockedBins(bins: BinArray["bins"]): number {
+  let active = 0;
+  for (const b of bins) {
+    if (binIsStocked(b)) active += 1;
+  }
+  return active;
+}
+
+function isValidCaptureOverride(captured: number | undefined): captured is number {
+  return captured != null && Number.isFinite(captured) && captured >= 0 && captured <= 1;
+}
+
+function resolveBinUtilization(
+  binArray: BinArray,
+  binStats: BinStats,
+  capturedOverride: number | undefined,
+  hasCaptureOverride: boolean,
+): number {
+  if (binArray.reservesKnown === false) return 0;
+  if (binArray.bins.length === 0) {
+    return hasCaptureOverride && capturedOverride !== undefined ? capturedOverride : 0;
+  }
+  return binStats.activeCount / binArray.bins.length;
 }
 
 /**
@@ -161,8 +252,8 @@ export const DLMMStrategy: StrategyApi = {
     previousStatsSource?: StatsSource,
   ): PoolMetrics {
     const tvlVelocity = computeTvlVelocity(pool, previousTvlUsd, previousStatsSource);
-
-    const feeIlRatio = DLMMStrategy.computeFeeIlRatio(pool, binArray, priceDrift);
+    const binStats = computeBinStats(binArray);
+    const feeIlRatio = feeIlRatioFromBinStats(pool, binArray, priceDrift, binStats);
     // Fees are MEASURED only under the Data API (real per-pool fee data) — the
     // same definition as hasMeasuredFees below. Gecko's fees are a binStep
     // base-rate MODEL, so the fee-rate-band component of volume authenticity
@@ -172,16 +263,17 @@ export const DLMMStrategy: StrategyApi = {
       pool,
       pool.statsSource === "datapi",
     );
-    const binUtilization = DLMMStrategy.computeBinUtilization(binArray);
     // Capture-time scalar (v30) counts as measured utilization for replay
     // ticks whose stored bin array is the lightweight empty-bins form:
     // the value WAS computed from full bins live (BR12 calibration).
     const capturedOverride = binArray.binUtilizationOverride;
-    const hasCaptureOverride =
-      capturedOverride != null &&
-      Number.isFinite(capturedOverride) &&
-      capturedOverride >= 0 &&
-      capturedOverride <= 1;
+    const hasCaptureOverride = isValidCaptureOverride(capturedOverride);
+    const binUtilization = resolveBinUtilization(
+      binArray,
+      binStats,
+      capturedOverride,
+      hasCaptureOverride,
+    );
 
     return {
       pool,
@@ -216,9 +308,7 @@ export const DLMMStrategy: StrategyApi = {
       // understating IL and inflating fee/IL — the exact failure the
       // fee/IL-EXIT bin guard exists to prevent. No stocked bins → unknown.
       binUtilizationKnown:
-        binArray.reservesKnown !== false &&
-        (hasCaptureOverride ||
-          binArray.bins.some((b) => b.liquiditySupply > 0n || b.reserveX > 0n || b.reserveY > 0n)),
+        binArray.reservesKnown !== false && (hasCaptureOverride || binStats.anyStocked),
       // Farm APR only flows from the Data API overlay: a pool with a farm but
       // an unknown APR reports 0 (known farm, no rate), non-farm/unknown null.
       farmAprPct: pool.hasFarm === true ? (pool.farmAprPct ?? 0) : null,
@@ -227,10 +317,7 @@ export const DLMMStrategy: StrategyApi = {
 
   computeFeeIlRatio(pool: PoolState, binArray: BinArray, priceDrift?: PriceDriftContext): number {
     if (pool.tvlUsd === 0) return 0;
-
-    const estimatedIlDailyUsd = estimateDailyIlUsd(pool, binArray, priceDrift);
-    if (estimatedIlDailyUsd <= 0) return pool.fees24hUsd > 0 ? MAX_FEE_IL_RATIO : 0;
-    return Math.min(pool.fees24hUsd / estimatedIlDailyUsd, MAX_FEE_IL_RATIO);
+    return feeIlRatioFromIlDailyUsd(pool, estimateDailyIlUsd(pool, binArray, priceDrift));
   },
 
   checkVolumeAuthenticity(pool: PoolState, feesMeasured: boolean): VolumeAuthResult {
@@ -288,16 +375,10 @@ export const DLMMStrategy: StrategyApi = {
       // capture-time scalar (v30) — that value WAS measured live from full
       // bins, so it is the honest utilization, not a fabrication.
       const captured = binArray.binUtilizationOverride;
-      return captured != null && Number.isFinite(captured) && captured >= 0 && captured <= 1
-        ? captured
-        : 0;
+      return isValidCaptureOverride(captured) ? captured : 0;
     }
 
-    const active = binArray.bins.filter(
-      (b) => b.reserveX > 0n || b.reserveY > 0n || b.liquiditySupply > 0n,
-    ).length;
-
-    return active / total;
+    return countStockedBins(binArray.bins) / total;
   },
 
   recommendBinRange(

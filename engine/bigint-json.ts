@@ -2,10 +2,8 @@
 // the value graph may contain bigints (e.g. DLMM SDK PoolMetrics, BinArray).
 // Standard JSON.stringify throws on bigint; this is the standard workaround.
 export function bigintReplacer<T>(_key: string, value: T): string | T {
-  return Object.prototype.toString.call(value) === "[object BigInt]"
-    ? // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-      (value as bigint).toString()
-    : value;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JSON.stringify replacer boundary: values are serialized JS primitives/objects.
+  return typeof value === "bigint" ? value.toString() : value;
 }
 
 export function stringifySafe<T>(value: T, space?: string | number): string {
@@ -17,9 +15,10 @@ export function stringifySafe<T>(value: T, space?: string | number): string {
 const BIGINT_FIELDS = new Set(["reserveX", "reserveY", "liquiditySupply", "liquidityShares"]);
 
 export function bigintReviver<T>(key: string, value: T): string | bigint | T {
-  if (Object.prototype.toString.call(value) === "[object String]" && BIGINT_FIELDS.has(key)) {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JSON.parse reviver boundary: parsed JSON values are primitives/objects.
+  if (typeof value === "string" && BIGINT_FIELDS.has(key)) {
     try {
-      // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
+      // SAFETY: the typeof guard above establishes a string primitive.
       return BigInt(value as string);
     } catch {
       return value;

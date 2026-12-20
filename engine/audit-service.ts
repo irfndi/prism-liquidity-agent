@@ -83,13 +83,13 @@ function parseRiskResult(json: string | null): RiskResult {
 }
 
 function readBoolean<T>(value: T): boolean | null {
-  // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
-  return Object.prototype.toString.call(value) === "[object Boolean]" ? (value as boolean) : null;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- DB-sourced riskResultJson parse boundary: JSON primitives only.
+  return typeof value === "boolean" ? value : null;
 }
 
 function readString<T>(value: T): string | null {
-  // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
-  return Object.prototype.toString.call(value) === "[object String]" ? (value as string) : null;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- DB-sourced riskResultJson parse boundary: JSON primitives only.
+  return typeof value === "string" ? value : null;
 }
 
 export const AuditLive = Layer.effect(
