@@ -10,7 +10,12 @@ import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { PositionCloseError } from "../errors.js";
 import { persist, recordSignalOutcomeIfKnown, rugBlockMints } from "../execution-helpers.js";
-import { AgentDecision, ExecutionOperationRecord, SettlementJobRecord } from "../types.js";
+import {
+  AgentDecision,
+  ExecutionOperationRecord,
+  SettlementJobRecord,
+  type DirectLegAtomics,
+} from "../types.js";
 import { EMPTY_REAP_REDISCOVERY_COOLDOWN_MS, logger, MAX_WARNED_POOLS } from "./cycle-support.js";
 import {
   AutonomousExecutionContext,
@@ -33,7 +38,17 @@ import {
   unpricedPricing,
 } from "./settlement-ledger.js";
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+
+const parseBigIntOption = Option.liftThrowable((value: string) => BigInt(value));
+const stringifyJsonOption = Option.liftThrowable((value: DirectLegAtomics) => {
+  const json = JSON.stringify(value);
+  return json === undefined ? null : json;
+});
+
+function parseBigIntOrNull(value: string): bigint | null {
+  return Option.getOrNull(parseBigIntOption(value));
+}
 
 export function targetPositionId(
   decision: AgentDecision,
@@ -467,11 +482,8 @@ export function warnFillUnverified(
 /** True for a parseable atomic amount strictly above zero. */
 function isPositiveAtomic(amountAtomic: string | undefined): boolean {
   if (amountAtomic === undefined) return false;
-  try {
-    return BigInt(amountAtomic) > 0n;
-  } catch {
-    return false;
-  }
+  const amount = parseBigIntOrNull(amountAtomic);
+  return amount !== null && amount > 0n;
 }
 
 /**
@@ -607,12 +619,8 @@ function settlementCloseSolProceedsUsd(
 ): number | null {
   const amountAtomic = withdrawnSolLegAtomic(exitResultData, tokenX, tokenY);
   if (amountAtomic === undefined) return null;
-  let amount: bigint;
-  try {
-    amount = BigInt(amountAtomic);
-  } catch {
-    return null;
-  }
+  const amount = parseBigIntOrNull(amountAtomic);
+  if (amount === null) return null;
   if (amount === 0n) return 0;
   if (amount < 0n || !(exitSolPriceUsd > 0)) return null;
   const proceedsUsd = atomicToUnits(amount, 9) * exitSolPriceUsd;
@@ -635,11 +643,7 @@ function settlementDirectLegStamp(
   const directLegAtomics = exitResultData.directLegAtomics ?? null;
   let directLegAtomicsJson: string | null = null;
   if (directLegAtomics !== null) {
-    try {
-      directLegAtomicsJson = JSON.stringify(directLegAtomics);
-    } catch {
-      directLegAtomicsJson = null;
-    }
+    directLegAtomicsJson = Option.getOrNull(stringifyJsonOption(directLegAtomics));
   }
   const adapterDirect = exitResultData.directLegProceedsUsd;
   if (adapterDirect === undefined) {

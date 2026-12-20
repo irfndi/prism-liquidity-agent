@@ -46,25 +46,22 @@ export function findEligibleAutonomousCandidateId(
  * when the user has not registered — a normal condition, not an error, so status
  * reporting simply no-ops.
  */
-const readEngineStatusApiKey = (): string | null => {
-  const credentialsFile = join(getPrismUserConfigDir(), "credentials.json");
-  if (!existsSync(credentialsFile)) return null;
-  let raw: string;
-  try {
-    raw = readFileSync(credentialsFile, "utf-8");
-  } catch {
-    // Sync fs bridge: an unreadable credentials file is an opt-out, never a
-    // cycle failure. JSON parsing goes through the shared safe helper.
-    return null;
-  }
-  const parsed = parseJsonMetadata(raw);
-  return Object.prototype.toString.call(parsed) === "[object Object]" &&
-    // SAFETY: the tag check above proves a plain object; the API key tag is checked next.
-    Object.prototype.toString.call((parsed as { apiKey?: unknown }).apiKey) === "[object String]"
-    ? // SAFETY: the string tag check above narrows the field to a string.
-      (parsed as { apiKey: string }).apiKey
-    : null;
-};
+const readEngineStatusApiKey = (): Effect.Effect<string | null> =>
+  Effect.try({
+    try: () => {
+      const credentialsFile = join(getPrismUserConfigDir(), "credentials.json");
+      if (!existsSync(credentialsFile)) return null;
+      const parsed = parseJsonMetadata(readFileSync(credentialsFile, "utf-8"));
+      return Object.prototype.toString.call(parsed) === "[object Object]" &&
+        // SAFETY: the tag check above proves a plain object; the API key tag is checked next.
+        Object.prototype.toString.call((parsed as { apiKey?: unknown }).apiKey) ===
+          "[object String]"
+        ? // SAFETY: the string tag check above narrows the field to a string.
+          (parsed as { apiKey: string }).apiKey
+        : null;
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  }).pipe(Effect.catch(() => Effect.succeed(null)));
 
 /**
  * Post the engine's current status to the Prism Cloud API so the Telegram bot's
@@ -83,7 +80,7 @@ export function postEngineStatus(
   const TIMEOUT_MS = 5_000;
   return Effect.gen(function* () {
     const baseUrl = process.env.PRISM_API_URL ?? DEFAULT_API_BASE_URL;
-    const apiKey = yield* Effect.sync(readEngineStatusApiKey);
+    const apiKey = yield* readEngineStatusApiKey();
     // No credentials: nothing to send — counts as delivered for throttle
     // purposes (retrying every cycle ages nothing but also sends nothing).
     if (apiKey == null) return true;

@@ -512,6 +512,7 @@ import {
   normalEntryRangeReasonSuffix,
   paperCloseCostDepsFromConfig,
   paperRebalanceCostsUsd,
+  parseJsonMetadata,
   resolveDecisionExecPool,
   resolvePaperCloseCostsUsd,
   resolvePaperLadderSplit,
@@ -1559,21 +1560,17 @@ export const program = Effect.gen(function* () {
     return Number.isFinite(number) ? number : null;
   }
   function parseLaneThresholdsJson(raw: string): EvolvableThresholds | null {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
-      // SAFETY: The tag check above establishes a plain object; fields are re-validated below.
-      const rec = parsed as LaneThresholdsRecord;
-      const minFeeIlRatio = readFiniteLaneNumber(rec.minFeeIlRatio);
-      const volumeAuthThreshold = readFiniteLaneNumber(rec.volumeAuthThreshold);
-      const minBinUtilization = readFiniteLaneNumber(rec.minBinUtilization);
-      if (minFeeIlRatio === null || volumeAuthThreshold === null || minBinUtilization === null) {
-        return null;
-      }
-      return clampEvolvedThresholds({ minFeeIlRatio, volumeAuthThreshold, minBinUtilization });
-    } catch {
+    const parsed = parseJsonMetadata(raw);
+    if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
+    // SAFETY: The tag check above establishes a plain object; fields are re-validated below.
+    const rec = parsed as LaneThresholdsRecord;
+    const minFeeIlRatio = readFiniteLaneNumber(rec.minFeeIlRatio);
+    const volumeAuthThreshold = readFiniteLaneNumber(rec.volumeAuthThreshold);
+    const minBinUtilization = readFiniteLaneNumber(rec.minBinUtilization);
+    if (minFeeIlRatio === null || volumeAuthThreshold === null || minBinUtilization === null) {
       return null;
     }
+    return clampEvolvedThresholds({ minFeeIlRatio, volumeAuthThreshold, minBinUtilization });
   }
 
   const loadLaneThresholds = Effect.gen(function* () {
@@ -1716,31 +1713,27 @@ export const program = Effect.gen(function* () {
     readonly updatedAt?: unknown;
   }
   function parseSignalWeightsJson(raw: string): SignalWeights | null {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
-      // SAFETY: The tag check above establishes a plain object; fields are re-validated below.
-      const rec = parsed as SignalWeightsRecord;
-      const feeIlRatio = readFiniteLaneNumber(rec.feeIlRatio);
-      const volumeAuthenticity = readFiniteLaneNumber(rec.volumeAuthenticity);
-      const binUtilization = readFiniteLaneNumber(rec.binUtilization);
-      const tvlUsd = readFiniteLaneNumber(rec.tvlUsd);
-      const tvlVelocity = readFiniteLaneNumber(rec.tvlVelocity);
-      const updatedAt = readFiniteLaneNumber(rec.updatedAt);
-      if (
-        feeIlRatio === null ||
-        volumeAuthenticity === null ||
-        binUtilization === null ||
-        tvlUsd === null ||
-        tvlVelocity === null ||
-        updatedAt === null
-      ) {
-        return null;
-      }
-      return { feeIlRatio, volumeAuthenticity, binUtilization, tvlUsd, tvlVelocity, updatedAt };
-    } catch {
+    const parsed = parseJsonMetadata(raw);
+    if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
+    // SAFETY: The tag check above establishes a plain object; fields are re-validated below.
+    const rec = parsed as SignalWeightsRecord;
+    const feeIlRatio = readFiniteLaneNumber(rec.feeIlRatio);
+    const volumeAuthenticity = readFiniteLaneNumber(rec.volumeAuthenticity);
+    const binUtilization = readFiniteLaneNumber(rec.binUtilization);
+    const tvlUsd = readFiniteLaneNumber(rec.tvlUsd);
+    const tvlVelocity = readFiniteLaneNumber(rec.tvlVelocity);
+    const updatedAt = readFiniteLaneNumber(rec.updatedAt);
+    if (
+      feeIlRatio === null ||
+      volumeAuthenticity === null ||
+      binUtilization === null ||
+      tvlUsd === null ||
+      tvlVelocity === null ||
+      updatedAt === null
+    ) {
       return null;
     }
+    return { feeIlRatio, volumeAuthenticity, binUtilization, tvlUsd, tvlVelocity, updatedAt };
   }
   const loadLaneSignalWeights = Effect.gen(function* () {
     for (const lane of LANE_IDS) {
@@ -5664,19 +5657,26 @@ export const program = Effect.gen(function* () {
             cycle.poolsFailed++;
             coreDataFailuresThisCycle++;
             console.error("Error processing pool", { poolAddress, err: String(err) });
-            try {
-              errorReporter.report(err instanceof Error ? err : new Error(String(err)), {
-                severity: "medium",
-                cycleId: cycle.cycleId,
-                poolAddress,
-              });
-            } catch (telemetryError) {
-              console.warn("Error reporter failed while recording pool failure", {
-                poolAddress,
-                error: String(telemetryError),
-              });
-            }
-            return Effect.succeed(null);
+            return Effect.try({
+              try: () => {
+                errorReporter.report(err instanceof Error ? err : new Error(String(err)), {
+                  severity: "medium",
+                  cycleId: cycle.cycleId,
+                  poolAddress,
+                });
+              },
+              catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+            }).pipe(
+              Effect.catch((telemetryError) =>
+                Effect.sync(() => {
+                  console.warn("Error reporter failed while recording pool failure", {
+                    poolAddress,
+                    error: String(telemetryError),
+                  });
+                }),
+              ),
+              Effect.as(null),
+            );
           }),
         );
         if (decisions && decisions.length > 0) {
@@ -6179,13 +6179,9 @@ export const program = Effect.gen(function* () {
 
   function parseAprObsRing(raw: string | null): Array<{ at: number; apr: number }> {
     if (!raw) return [];
-    try {
-      // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-      const parsed = JSON.parse(raw) as Array<{ at: number; apr: number }>;
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
+    const parsed = parseJsonMetadata(raw);
+    // SAFETY: the array shape is the ring's own writer contract (recordRunnerAprObservation).
+    return Array.isArray(parsed) ? (parsed as Array<{ at: number; apr: number }>) : [];
   }
 
   function runnerAprMaxGapMs(printIntervalMs: number | null): number {
@@ -10104,11 +10100,11 @@ export const program = Effect.gen(function* () {
             .pipe(Effect.catch(() => Effect.succeed(null)));
           let entryAprPct: number | null = null;
           if (baselineRaw) {
-            try {
-              // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-              entryAprPct = (JSON.parse(baselineRaw) as { entryAprPct: number }).entryAprPct;
-            } catch {
-              entryAprPct = null;
+            const parsedBaseline = parseJsonMetadata(baselineRaw);
+            if (Object.prototype.toString.call(parsedBaseline) === "[object Object]") {
+              // SAFETY: the tag check proves a plain object; the field is re-validated below.
+              const baseline = parsedBaseline as { entryAprPct?: unknown };
+              entryAprPct = readFiniteLaneNumber(baseline.entryAprPct);
             }
           }
           const regressionPct = config.yieldRegressionExitPct ?? 0.5;
