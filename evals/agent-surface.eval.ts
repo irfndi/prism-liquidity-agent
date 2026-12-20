@@ -825,15 +825,16 @@ function functionBody(blanked: string, name: string): string | undefined {
 }
 
 /**
- * Production pre-ENTER pool-safety screen invariants (`engine/program.ts`).
+ * Production pre-ENTER pool-safety screen invariants (`engine/cycle/live-pool-screening.ts`,
+ * `engine/cycle/live-pool-valuation.ts`, `engine/cycle/live-evaluate-pool.ts`).
  *
  * The gate lives in `screenPoolSafety` — there is no separate screener module:
  * Data-API flags, on-chain authorities, Token-2022 extensions, transfer tax,
  * mint authority, the operator token/deployer blacklist, and freeze-authority
  * adjudication all run there before any ENTER. Driving the real
- * `BlacklistService` proves the gate rejects; it cannot prove `program.ts`
- * still *calls* it, still classifies a hit as a rejection, or still feeds that
- * verdict into the ENTER slot. Those are the regressions this audit pins:
+ * `BlacklistService` proves the gate rejects; it cannot prove the live scan
+ * loop still *calls* it, still classifies a hit as a rejection, or still feeds
+ * that verdict into the ENTER slot. Those are the regressions this audit pins:
  *
  *   1. the screen closes over the `BlacklistService` handle;
  *   2. it calls `blacklist.checkPool(...)`;
@@ -855,7 +856,7 @@ export function assertSafetyScreenWiring(programSource: string): void {
   const screen = functionBody(blanked, "screenPoolSafety");
   assert(
     screen !== undefined,
-    "engine/program.ts must keep `screenPoolSafety(...)`: it is the only backstop that rejects a blacklisted pool before ENTER (AGENTS.md, decision-loop step 2)",
+    "engine/cycle/live-pool-screening.ts must keep `screenPoolSafety(...)`: it is the only backstop that rejects a blacklisted pool before ENTER (AGENTS.md, decision-loop step 2)",
   );
   assertMatch(
     blanked,
@@ -896,7 +897,7 @@ export function assertSafetyScreenWiring(programSource: string): void {
   );
   assertMatch(
     blanked,
-    /const\s+safetyScreen\s*=\s*yield\*\s*screenPoolSafety\(/,
+    /const\s+safetyScreen\s*=\s*yield\*\s*(?:rt\s*\.\s*)?screenPoolSafety\(/,
     "the scan loop must run the safety screen before evaluating the pool",
   );
   assertMatch(
@@ -921,17 +922,17 @@ export function assertSafetyScreenWiring(programSource: string): void {
   );
   assertMatch(
     maintainedGates,
-    /\breturn\s+runPoolEntryGates\(\)/,
+    /\breturn\s+(?:frame\s*\.\s*)?runPoolEntryGates\(\)/,
     "the maintained gate wrapper must return the real gate result, not a synthetic pass-through",
   );
   assertMatch(
     blanked,
-    /const\s+safetyRejected\s*=\s*entryGates\s*\.\s*safetyRejected\s*;/,
+    /(?:const\s+|(?:frame\s*\.\s*)?)safetyRejected\s*=\s*(?:frame\s*\.\s*)?entryGates\s*\.\s*safetyRejected\s*;/,
     "the scan loop must take `safetyRejected` from the entry-gate result",
   );
   assertMatch(
     blanked,
-    /enterGateRejected\s*=\s*gateDegraded\s*\|\|\s*safetyRejected\s*\|\|/,
+    /(?:frame\s*\.\s*)?enterGateRejected\s*=\s*(?:frame\s*\.\s*)?gateDegraded\s*\|\|\s*(?:frame\s*\.\s*)?safetyRejected\s*\|\|/,
     "`safetyRejected` must seed the durable ENTER gate (`enterGateRejected`)",
   );
 }
@@ -1328,7 +1329,14 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
         );
         // The service is only half the contract: the production caller has to
         // invoke it, classify the hit, and gate ENTER on the verdict.
-        assertSafetyScreenWiring(read("engine/program.ts"));
+        assertSafetyScreenWiring(
+          [
+            read("engine/program.ts"),
+            read("engine/cycle/live-pool-screening.ts"),
+            read("engine/cycle/live-pool-valuation.ts"),
+            read("engine/cycle/live-evaluate-pool.ts"),
+          ].join("\n"),
+        );
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

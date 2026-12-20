@@ -1,0 +1,1209 @@
+/**
+ * Per-position REBALANCE/HOLD evaluation helpers (volatility exits, runner
+ * chase/relist, redistribution, bidask flip, bonus hold) extracted from
+ * program.ts.
+ */
+
+import { evaluateBidaskFlip } from "../bidask-flip.js";
+import { SOL_MINT } from "../constants.js";
+import { PositionRecord } from "../db-service.js";
+import { effectiveSolPriceUsd } from "../entry-sol-budget.js";
+import { persistMetadataIfSupported } from "../execution-helpers.js";
+import { taggedExitReason } from "../exit-reason.js";
+import { effectiveMinRebalanceNetBenefitUsd, resolveEnterDailyFeesUsd } from "../fee-capture.js";
+import { rangeWidthGateCheck } from "../range-stats.js";
+import {
+  adjustedRebalanceBenefitUsd,
+  crystallizedIlUsd,
+  planRedistribution,
+  rebalanceDirectionOk,
+  redistributionAnchorBinId,
+} from "../rebalance-policy.js";
+import { evaluateGasGate } from "../risk-service.js";
+import {
+  RUNNER_CHASE_UP_EVERY_BINS,
+  isProvablyUnfilledSingleSidedY,
+  planRunnerChaseUp,
+  planRunnerRelistForFacts,
+} from "../runner-chase-relist.js";
+import {
+  solBidFillAnchorKey,
+  solBidFillMarkerMatches,
+  solBidFillMetadataKey,
+  solBidObservationIsFilled,
+} from "../sol-bid-research.js";
+import { staleReadHoldReasoning } from "../stale-position-read.js";
+import {
+  estimateRecoveryProbability,
+  laneConfidenceFromMetrics,
+  recommendBinRangeForVolatility,
+  shouldHoldForRecovery,
+} from "../strategy-service.js";
+import { AgentDecision, hasMeasuredFees } from "../types.js";
+import {
+  booleanOrNull,
+  logger,
+  numberOrDefault,
+  numberOrNull,
+  stringOrNull,
+} from "./cycle-support.js";
+import { resolveRunnerBandGeometry } from "./entry-geometry.js";
+import {
+  isNetBleedCandidate,
+  resolveRunnerHalfWidth,
+  resolveRunnerSizeUsd,
+} from "./launch-helpers.js";
+import { preservedEntryDistribution } from "./live-rebalance-dispatch.js";
+import { estimatePaperRebalanceBenefit } from "./paper-economics.js";
+import {
+  bonusStageIsActive,
+  computePositionNetDailyPct,
+  positionRangeChangedOrOpenedAt,
+  rebalanceDailyFeesUsd,
+  rebalanceFloorSatisfied,
+  resolveFeeDensityPerDay,
+  resolvePositionSharePct,
+} from "./program-policy.js";
+import { Effect } from "effect";
+import type { BidaskFlipFacts } from "../bidask-flip.js";
+import type { BonusStageVerdict } from "../bonus-stage.js";
+import type { ChaseUpPlan } from "../runner-chase-relist.js";
+import type { LivePoolFrame } from "./live-pool-types.js";
+import type { RunnerNetBleed } from "./live-program-model.js";
+import type { LiveProgramRuntime } from "./live-program-types.js";
+
+export function installRebalanceEvaluationHelpers(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): void {
+  function evaluateRunnerNetBleed(pos: PositionRecord, positionHalfWidth: number): RunnerNetBleed {
+    // Cost-aware runner guard ("no bleeds at all"): the launch lifecycle owns
+    // a runner's timebox / volume-decay / drawdown exits, but NONE of those
+    // name the churn cost of a volatile pool — a runner can sit in-range,
+    // accrue fees, and still net-negative once OOR-exit swap cost + realized
+    // IL are charged. When a launched runner no longer clears its
+    // net-daily-yield floor after churn/IL/swap costs, exit it rather than
+    // keep bleeding. Measured fees only; unmeasured size fails closed.
+    if (
+      !isNetBleedCandidate(
+        pos.launchRunner,
+        pos.positionMode,
+        rt.config.marketScanRunnerEnabled,
+        hasMeasuredFees(frame.metrics),
+        pos.currentValueUsd,
+        pos.depositedUsd,
+      )
+    ) {
+      return { bleed: false, reason: "" };
+    }
+    {
+      const sizeUsd = resolveRunnerSizeUsd(pos.currentValueUsd, pos.depositedUsd);
+      const posHalfWidth = resolveRunnerHalfWidth(positionHalfWidth, frame.rangeHalfWidth);
+      const floorPct = rt.config.runnerNetFloorPct ?? 1;
+      const stableDailyFees =
+        resolveEnterDailyFeesUsd(
+          frame.datapiStats,
+          frame.pool.tvlUsd,
+          frame.pool.statsSource,
+          frame.pool.fees24hUsd,
+        ) ?? frame.pool.fees24hUsd;
+      const realizedTimeInRange = rt.resolvePositionRealizedTimeInRangePct(pos.positionId);
+      const timeInRangePct =
+        realizedTimeInRange ?? rt.resolveEmpiricalTimeInRangePct(frame.recentBins, posHalfWidth);
+      const netPct = computePositionNetDailyPct(
+        stableDailyFees,
+        frame.pool.tvlUsd,
+        sizeUsd,
+        posHalfWidth,
+        frame.pool.binStep,
+        frame.volatilityStddev,
+        rt.config.runnerSwapCostPct,
+        rt.config.feeCaptureHarvestCostUsd,
+        rt.config.feeCaptureConversionCostPct,
+        rt.config.scanIntervalMs,
+        timeInRangePct,
+      );
+      if (netPct < floorPct) {
+        return {
+          bleed: true,
+          reason: `[net-bleed] runner net ${netPct.toFixed(2)}%/day < floor ${floorPct}%/day after churn/IL/swap/conversion cost — exiting to stop the bleed`,
+        };
+      }
+    }
+    return { bleed: false, reason: "" };
+  }
+  /** Net-bleed + volatility EXIT gates for Phase 2 (runners exempt from vol). */
+  function volatilitySignalVerified(pos: PositionRecord): boolean {
+    if (frame.isStaleRead(pos)) return false;
+    const now = Date.now();
+    const maxAgeMs = Math.max(5 * 60_000, (rt.config.scanIntervalMs ?? 600_000) * 2);
+    if (Number.isFinite(frame.pool.timestamp) && Math.abs(now - frame.pool.timestamp) > maxAgeMs) {
+      return false;
+    }
+    if (frame.cycleBinArray.reservesKnown === false || frame.cycleBinArray.bins.length === 0)
+      return false;
+    const lastPushAt = rt.binHistoryLastPushAt.get(frame.poolAddress);
+    if (lastPushAt === undefined || Math.abs(now - lastPushAt) > maxAgeMs) return false;
+    return true;
+  }
+  function volatilityExitEligible(
+    isRunnerPosition: boolean,
+    highVol: boolean,
+    driftPct: number,
+    timeSinceRebal: number,
+    oorGraceExpired: boolean,
+  ): boolean {
+    if (isRunnerPosition || !highVol || !(driftPct > 0.6)) return false;
+    return timeSinceRebal >= rt.config.minRebalanceIntervalMs || oorGraceExpired;
+  }
+  function volatilityExitDecision(
+    pos: PositionRecord,
+    isRunnerPosition: boolean,
+    highVol: boolean,
+    driftPct: number,
+    timeSinceRebal: number,
+    oorGraceExpired: boolean,
+  ): Effect.Effect<AgentDecision | null, never> {
+    if (
+      !frame.volatilityExitEligible(
+        isRunnerPosition,
+        highVol,
+        driftPct,
+        timeSinceRebal,
+        oorGraceExpired,
+      )
+    ) {
+      return Effect.succeed(null);
+    }
+    return Effect.gen(function* () {
+      if (!frame.volatilitySignalVerified(pos)) {
+        logger.warn(
+          "Volatility exit suppressed — pool-state/bin reads unverified (stale or blind); other EXIT gates remain active",
+          {
+            pool: frame.poolAddress,
+            position: pos.positionId,
+            stalePositionRead: frame.isStaleRead(pos),
+            binReservesKnown: frame.cycleBinArray.reservesKnown !== false,
+            binCount: frame.cycleBinArray.bins.length,
+            poolStateAgeMs: Number.isFinite(frame.pool.timestamp)
+              ? Date.now() - frame.pool.timestamp
+              : null,
+          },
+        );
+        return null;
+      }
+      console.info(
+        `[vol-gate] EXITING ${frame.poolAddress} (${pos.positionId}) — high volatility (stddev=${frame.volatilityStddev.toFixed(2)}, threshold=${rt.config.volatilityExitStddev}). Drift=${(driftPct * 100).toFixed(0)}%`,
+      );
+      if (!frame.poolExitFired) {
+        yield* rt.memory
+          .upsert({
+            category: "warning",
+            content: `Volatility-gate EXIT for ${frame.poolAddress}: stddev=${frame.volatilityStddev.toFixed(2)} over ${frame.volatilityBins.length} snapshots`,
+            poolAddress: frame.poolAddress,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+      }
+      return {
+        action: "EXIT",
+        poolAddress: frame.poolAddress,
+        positionId: pos.positionId,
+        confidence: 0.8,
+        reasoning: taggedExitReason(
+          "volatility",
+          `High volatility (σ=${frame.volatilityStddev.toFixed(2)}) + ${(driftPct * 100).toFixed(0)}% drift — exit to wallet rather than rebalancing into new range`,
+        ),
+      } as const;
+    });
+  }
+  function decidePhase2Exit(
+    pos: PositionRecord,
+    isRunnerPosition: boolean,
+    highVol: boolean,
+    driftPct: number,
+    timeSinceRebal: number,
+    oorGraceExpired: boolean,
+    runnerNetBleed: boolean,
+    runnerNetBleedReason: string,
+  ): Effect.Effect<AgentDecision | null, Error> {
+    return Effect.gen(function* () {
+      if (runnerNetBleed) {
+        console.info(
+          `[net-bleed] EXITING ${frame.poolAddress} (${pos.positionId}) — ${runnerNetBleedReason}`,
+        );
+        if (!frame.poolExitFired) {
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: `Cost-aware runner exit for ${frame.poolAddress}: ${runnerNetBleedReason}`,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+        }
+        return {
+          action: "EXIT",
+          poolAddress: frame.poolAddress,
+          positionId: pos.positionId,
+          confidence: 1,
+          reasoning: runnerNetBleedReason,
+        } as const;
+      }
+      return yield* frame.volatilityExitDecision(
+        pos,
+        isRunnerPosition,
+        highVol,
+        driftPct,
+        timeSinceRebal,
+        oorGraceExpired,
+      );
+    });
+  }
+  /** REBALANCE evaluation for Phase 2 (simulation-first, gas + recovery gates). */
+  function runPhase2Rebalance(
+    pos: PositionRecord,
+    driftPct: number,
+    positionCenter: number,
+  ): Effect.Effect<AgentDecision | null, never> {
+    return Effect.gen(function* () {
+      // Wave 9: adaptive mode replaces the binary high-vol widening with
+      // the continuous σ-scaled width; disabled keeps the legacy behavior.
+      function recommendRebalanceRange() {
+        if (rt.config.volatilityAdaptiveRanges) {
+          return rt.strategy.recommendBinRange(
+            frame.pool.activeBinId,
+            frame.pool.binStep,
+            frame.rangeHalfWidth,
+          );
+        }
+        if (!frame.highVol) {
+          return rt.strategy.recommendBinRange(
+            frame.pool.activeBinId,
+            frame.pool.binStep,
+            frame.rangeHalfWidth,
+          );
+        }
+        return recommendBinRangeForVolatility(
+          frame.pool.activeBinId,
+          frame.pool.binStep,
+          true,
+          rt.config.volatilityWideHalfWidthBins,
+          rt.config.entryRangeHalfWidthBins > 0 ? rt.config.entryRangeHalfWidthBins : undefined,
+        );
+      }
+
+      const recommended = recommendRebalanceRange();
+      // Geometric total-width gate (MIN_RANGE_HALF_WIDTH_PCT): refuse a
+      // rebalance whose resolved range is truncated below the requested
+      // coverage (Meteora 70-bin cap on fine-binStep pools).
+      const recommendedHalfWidth = Math.max(
+        0,
+        (recommended.upperBinId - recommended.lowerBinId) / 2,
+      );
+      const widthGate = rangeWidthGateCheck({
+        binStep: frame.pool.binStep,
+        halfWidthBins: recommendedHalfWidth,
+        minRangeHalfWidthPct: rt.config.minRangeHalfWidthPct,
+      });
+      if (!widthGate.ok) {
+        const reason =
+          widthGate.reason ??
+          `[range-width] resolved half-width ${recommendedHalfWidth} bins below MIN_RANGE_HALF_WIDTH_PCT ${rt.config.minRangeHalfWidthPct}% — REBALANCE skipped`;
+        console.info(`[range-width] Holding ${frame.poolAddress} — ${reason}`);
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "HOLD",
+            confidence: 0,
+            reasoning: reason,
+            metrics: frame.metrics,
+            riskResult: { approved: false, reason },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+            positionId: pos.positionId,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        return null;
+      }
+      // Directional policy: an up-only lane never chases a falling price
+      // into a fresh range (that crystallizes IL into the bleed); the
+      // recovery/EXIT gates own the downside path instead.
+      const recommendedCenter = (recommended.lowerBinId + recommended.upperBinId) / 2;
+      if (
+        !rebalanceDirectionOk(
+          rt.config.rebalanceDirection ?? "both",
+          recommendedCenter - positionCenter,
+        )
+      ) {
+        console.info(
+          `[rebalance-direction] Holding ${frame.poolAddress} — direction ${rt.config.rebalanceDirection ?? "both"} refuses move to center ${recommendedCenter} from ${positionCenter}`,
+        );
+        return null;
+      }
+      // Simulation-first: live mode runs the SDK's atomic-rebalance
+      // simulation against the real position; on any simulation/transport
+      // failure the gate fails closed (no rebalance this cycle).
+      function simulateRebalanceOutcome(recommended: {
+        readonly lowerBinId: number;
+        readonly upperBinId: number;
+      }) {
+        if (rt.config.paperTrading) {
+          return Effect.succeed(
+            estimatePaperRebalanceBenefit({
+              // Modeled/fabricated fees must never manufacture a paper
+              // rebalance benefit — unmeasured → 0 fees → benefit < 0.
+              fees24hUsd: hasMeasuredFees(frame.metrics) ? frame.pool.fees24hUsd : 0,
+              poolTvlUsd: frame.pool.tvlUsd,
+              positionSizeUsd: pos.currentValueUsd,
+              activeBinId: frame.pool.activeBinId,
+              currentLowerBinId: pos.lowerBinId,
+              currentUpperBinId: pos.upperBinId,
+              newLowerBinId: recommended.lowerBinId,
+              newUpperBinId: recommended.upperBinId,
+              binStep: frame.pool.binStep,
+              holdingDays: Math.max(rt.config.gasAwareMinDaysOfFeesPaidAhead, 1),
+              rebalanceCostUsd:
+                rt.config.rebalanceGasCostSol *
+                effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd),
+            }),
+          );
+        }
+        if (!pos.positionPubKey) return Effect.succeed(null);
+        return rt.adapter
+          .simulateRebalance(
+            frame.poolAddress,
+            pos.positionPubKey,
+            recommended.lowerBinId,
+            recommended.upperBinId,
+            preservedEntryDistribution(pos),
+          )
+          .pipe(
+            Effect.catch((err) =>
+              Effect.sync(() => {
+                logger.warn("Rebalance simulation failed — holding position (fail-closed)", {
+                  pool: frame.poolAddress,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+                return null;
+              }),
+            ),
+          );
+      }
+
+      const sim = yield* simulateRebalanceOutcome(recommended);
+      if (sim === null) {
+        yield* rt.memory
+          .upsert({
+            category: "warning",
+            content: `Rebalance simulation unavailable for ${frame.poolAddress} — rebalance skipped this cycle`,
+            poolAddress: frame.poolAddress,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        return null;
+      }
+      // Crystallization debit: the simulation prices fees vs gas but not
+      // the reversible IL (HODL − mark) this move would lock in. The
+      // recovery-force path below still bypasses the benefit gate —
+      // when price will not recover, the IL is sunk either way.
+      const crystallizedUsd = crystallizedIlUsd(
+        frame.computePositionHodlUsd(pos),
+        pos.currentValueUsd,
+      );
+      const adjustedNetBenefitUsd = adjustedRebalanceBenefitUsd(
+        sim.netBenefitUsd,
+        crystallizedUsd,
+        rt.config.rebalanceCrystallizationFactor ?? 1,
+      );
+      console.info(
+        `[rebalance-sim] ${frame.poolAddress} source=${sim.source} fees=$${sim.estimatedFeesUsd.toFixed(2)} cost=$${sim.estimatedCostUsd.toFixed(2)} net=$${sim.netBenefitUsd.toFixed(2)} crystallized=$${crystallizedUsd.toFixed(2)} adjusted=$${adjustedNetBenefitUsd.toFixed(2)}`,
+      );
+      // F1: gas-aware gate — skip rebalance when gas cost > N days of position fees
+      // Use currentValueUsd (not depositedUsd) so the share reflects the
+      // position's present value. Unknown value falls back to 0 which
+      // makes the gas gate reject — a conservative default.
+      const positionSharePct = resolvePositionSharePct(frame.pool.tvlUsd, pos.currentValueUsd);
+      const positionDailyFeesUsd = rebalanceDailyFeesUsd({
+        paperTrading: rt.config.paperTrading,
+        feesMeasured: hasMeasuredFees(frame.metrics),
+        fees24hUsd: frame.pool.fees24hUsd,
+        positionSharePct,
+      });
+      const gasGate = evaluateGasGate({
+        rebalanceGasCostSol: rt.config.rebalanceGasCostSol,
+        solPriceUsd: effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd),
+        positionDailyFeesUsd,
+        minDaysOfFeesPaidAhead: rt.config.gasAwareMinDaysOfFeesPaidAhead,
+      });
+      if (!gasGate.approved) {
+        console.info(
+          `[gas-gate] Holding ${frame.poolAddress} — ${gasGate.reason} (gas=$${gasGate.gasCostUsd.toFixed(2)}, threshold=$${gasGate.feesThresholdUsd.toFixed(2)})`,
+        );
+        yield* rt.memory
+          .upsert({
+            category: "warning",
+            content: `Gas-aware rebalance gate held ${frame.poolAddress}: ${gasGate.reason}`,
+            poolAddress: frame.poolAddress,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "HOLD",
+            confidence: 0,
+            reasoning: `[gas-gate] ${gasGate.reason}`,
+            metrics: frame.metrics,
+            riskResult: { approved: false, reason: `[gas-gate] ${gasGate.reason}` },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+            positionId: pos.positionId,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        return null;
+      }
+      // F4: OOR recovery probability — if the recent bin path is
+      // mean-reverting enough to plausibly recover, hold rather than
+      // rebalance. Otherwise rebalance as usual.
+      const recoveryProb = estimateRecoveryProbability(
+        frame.recoveryBins,
+        Math.abs(frame.pool.activeBinId - positionCenter),
+      );
+      const holdForRecovery = shouldHoldForRecovery(
+        recoveryProb,
+        rt.config.oorRecoveryHoldThreshold,
+      );
+      if (holdForRecovery) {
+        console.info(
+          `[recovery-gate] Holding ${frame.poolAddress} — recovery prob ${recoveryProb.toFixed(2)} >= ${rt.config.oorRecoveryHoldThreshold}`,
+        );
+        yield* rt.memory
+          .upsert({
+            category: "pattern",
+            content: `OOR recovery prediction held ${frame.poolAddress}: probability ${recoveryProb.toFixed(2)}`,
+            poolAddress: frame.poolAddress,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "HOLD",
+            confidence: recoveryProb,
+            reasoning: `[recovery-gate] probability ${recoveryProb.toFixed(2)} >= ${rt.config.oorRecoveryHoldThreshold} — expecting mean-reversion`,
+            metrics: frame.metrics,
+            riskResult: {
+              approved: false,
+              reason: `[recovery-gate] probability ${recoveryProb.toFixed(2)} above hold threshold`,
+            },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+            positionId: pos.positionId,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        return null;
+      }
+      function buildPhase2RebalanceDecision(
+        recoveryProb: number,
+        netBenefitUsd: number,
+      ): AgentDecision | null {
+        const effectiveMinNetBenefitUsd = effectiveMinRebalanceNetBenefitUsd({
+          configuredUsd: rt.config.minRebalanceNetBenefitUsd,
+          pct: rt.config.minRebalanceNetBenefitPct,
+          ticketUsd: pos.currentValueUsd,
+        });
+        if (
+          netBenefitUsd <= effectiveMinNetBenefitUsd &&
+          recoveryProb > rt.config.oorRecoveryForceRebalanceThreshold
+        ) {
+          return null;
+        }
+        const forceRebalance = recoveryProb <= rt.config.oorRecoveryForceRebalanceThreshold;
+        return {
+          action: "REBALANCE",
+          poolAddress: frame.poolAddress,
+          positionId: pos.positionId,
+          confidence: laneConfidenceFromMetrics(frame.metrics, 0.7, 0.1, 0.9),
+          reasoning: forceRebalance
+            ? `[recovery-gate] force-rebalance — probability ${recoveryProb.toFixed(2)} <= ${rt.config.oorRecoveryForceRebalanceThreshold}. Drift ${(driftPct * 100).toFixed(0)}%`
+            : `Drift ${(driftPct * 100).toFixed(0)}%. Net benefit: $${netBenefitUsd.toFixed(2)}`,
+          rebalanceParams: {
+            newLowerBinId: recommended.lowerBinId,
+            newUpperBinId: recommended.upperBinId,
+            slippageBps: 50,
+          },
+        } as const;
+      }
+
+      return buildPhase2RebalanceDecision(recoveryProb, adjustedNetBenefitUsd);
+    });
+  }
+  /** HOLD — a healthy fee/IL position with no recent warnings stays put. */
+  function decidePhase2Hold(
+    pos: PositionRecord,
+    decision: AgentDecision | null,
+  ): AgentDecision | null {
+    // Stale-read HOLD: the mark is blind, so the only honest decision is
+    // a tagged HOLD (mark gates suppressed upstream, adds blocked).
+    if (decision === null && frame.isStaleRead(pos)) {
+      return {
+        action: "HOLD",
+        poolAddress: frame.poolAddress,
+        positionId: pos.positionId,
+        confidence: laneConfidenceFromMetrics(frame.metrics, 0.5, 0.05, 0.9),
+        reasoning: staleReadHoldReasoning(frame.staleSinceMsByPosition.get(pos.positionId) ?? 0),
+      };
+    }
+    // HOLD — a held position with a healthy fee/IL and no recent warnings
+    // stays put; anything else falls through to the pool's default HOLD.
+    if (
+      !decision &&
+      frame.feeIlRatio > rt.thresholdsFor(pos).minFeeIlRatio &&
+      !frame.hasRecentWarning
+    ) {
+      return {
+        action: "HOLD",
+        poolAddress: frame.poolAddress,
+        positionId: pos.positionId,
+        confidence: laneConfidenceFromMetrics(frame.metrics, 0.6, 0.05, 0.9),
+        reasoning: `Fee/IL ${frame.feeIlRatio.toFixed(2)} above threshold. Holding.`,
+      };
+    }
+    return decision;
+  }
+  /**
+   * Runner chase-up (flag-gated, default OFF): re-anchor a PROVABLY
+   * UNFILLED single-sided dip band below market once price has risen
+   * `runnerChaseUpEveryBins` from the anchor bin. Interval-exempt by
+   * placement (runner branch runs before the generic interval gate and
+   * the generic block excludes runners anyway). Fill proof is
+   * fail-closed: paper requires zero booked fees/rewards; live requires
+   * zero claimable fees in the SDK simulation AND Y-only (quote) holdings
+   * on-chain — any unknown fails closed. The fee-accrual gates (gas /
+   * recovery / net-benefit) are deliberately NOT applied: an unfilled
+   * position earns no fees by definition, so those gates could never
+   * pass; the simulation gate above and the downstream risk.evaluate
+   * (range validation, safety pause) still run unchanged.
+   */
+  /**
+   * Paper in-range evidence, durable across cycles: a dip band starts
+   * out-of-range (above its upper bin), so the FIRST OOR stint begins at
+   * entry; `trackPositionRange` resets the stint on any in-range scan.
+   * A current stint that began within ~2 scan intervals of entry proves
+   * the position was never observed in-range (never filled in paper's
+   * cycle-sampled model) — unlike zero booked fees, which an unmeasured
+   * (non-datapi) source also produces for a filled position. The
+   * converse is NOT proof of a fill: a delayed first scan (>2 intervals
+   * after entry, e.g. engine downtime) also returns false here, which
+   * merely fails chase closed. Relist fill evidence is positive-only
+   * (see `paperInRangeObservedFromSnapshots`).
+   */
+  function paperNeverInRangeSinceEntry(pos: PositionRecord): boolean {
+    if (pos.outOfRangeSince === null) return false;
+    const sinceEntryMs = pos.outOfRangeSince - pos.timestamp;
+    const windowMs = 2 * Math.max(1, rt.config.scanIntervalMs);
+    return sinceEntryMs >= 0 && sinceEntryMs <= windowMs;
+  }
+  /**
+   * POSITIVE paper in-range evidence for the relist fork: a pool snapshot
+   * since entry with the active bin inside the position's range. The
+   * negation of `paperNeverInRangeSinceEntry` is NOT proof of a fill —
+   * a delayed first scan (engine down / pool unscanned for >2 intervals
+   * after entry) also yields false there. Snapshots are only captured
+   * when the pool is scanned, so no in-range snapshot ⇒ no positive
+   * evidence ⇒ relist stays unproven (fees>0 remains the other proof).
+   * Range changed since entry (`lastRebalanceAt > 0`) makes current
+   * bounds vs old snapshots unsound → no evidence.
+   */
+  function paperInRangeObservedFromSnapshots(pos: PositionRecord): Effect.Effect<boolean, never> {
+    return Effect.gen(function* () {
+      if (pos.lastRebalanceAt > 0) return false;
+      // AX-PERF: SQL EXISTS over the position's lifetime instead of
+      // loading every snapshot since entry to run `.some` over them.
+      return yield* rt.db
+        .existsSnapshotInBinRange(
+          frame.poolAddress,
+          pos.timestamp,
+          Date.now(),
+          pos.lowerBinId,
+          pos.upperBinId,
+        )
+        .pipe(Effect.catch(() => Effect.succeed(false)));
+    });
+  }
+  /**
+   * Paper fill evidence for the SOL deep-bid research lane. The band is
+   * opened wholly below market, so any later active bin at/below the upper
+   * edge (including a gap-down below the lower edge), positive accrued
+   * fees, or an in-range snapshot since the current anchor proves a fill.
+   * A fill observed at any scan is persisted as an anchor-scoped metadata
+   * marker so a gap-down that recovers above the band before the next
+   * in-range snapshot stays filled; authorized paper re-anchors clear the
+   * marker (and the stored anchor identity also rejects stale values).
+   * Snapshot queries start after the latest re-anchor so old-range prints
+   * can never be mistaken for a fill of the moved band.
+   */
+  function paperSolBidFilled(pos: PositionRecord): Effect.Effect<boolean, never> {
+    return Effect.gen(function* () {
+      const markerKey = solBidFillMetadataKey(pos.positionId);
+      const storedMarker = yield* rt.db
+        .getMetadata(markerKey)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      if (solBidFillMarkerMatches(storedMarker, pos)) return true;
+      const anchorStart = Math.max(
+        pos.timestamp,
+        pos.lastRebalanceAt > 0 ? pos.lastRebalanceAt + 1 : 0,
+      );
+      const inRangeObserved =
+        anchorStart > Date.now()
+          ? false
+          : yield* rt.db
+              .existsSnapshotInBinRange(
+                frame.poolAddress,
+                anchorStart,
+                Date.now(),
+                pos.lowerBinId,
+                pos.upperBinId,
+              )
+              .pipe(Effect.catch(() => Effect.succeed(false)));
+      const observed = solBidObservationIsFilled({
+        activeBinId: frame.pool.activeBinId,
+        upperBinId: pos.upperBinId,
+        cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+        inRangeObservedSinceAnchor: inRangeObserved,
+      });
+      if (observed) {
+        yield* persistMetadataIfSupported(rt.db, markerKey, solBidFillAnchorKey(pos));
+      }
+      return observed;
+    });
+  }
+  /**
+   * Live fill proof for chase-up: the SDK simulation FIRST (it refetches
+   * states and reads the position fresh; raw claimable-fee atomics come
+   * from that same snapshot — the USD estimate is 0 for unpriceable
+   * legs), THEN a fresh uncached holdings read. Any missing
+   * method/read/simulation, timeout, or positive claimable fee fails
+   * closed. Paper needs no on-chain proof beyond the record predicate
+   * (no on-chain account exists).
+   */
+  function proveLiveUnfilledForChase(
+    pos: PositionRecord,
+    planned: ChaseUpPlan,
+  ): Effect.Effect<
+    {
+      readonly ok: boolean;
+      readonly amountXAtomic: bigint | null;
+      readonly amountYAtomic: bigint | null;
+    },
+    never
+  > {
+    if (rt.config.paperTrading) {
+      return Effect.succeed({ ok: true, amountXAtomic: null, amountYAtomic: null });
+    }
+    return Effect.gen(function* () {
+      if (!pos.positionPubKey || rt.adapter.getPositionTokenAmounts === undefined) {
+        return { ok: false, amountXAtomic: null, amountYAtomic: null };
+      }
+      const sim = yield* rt.adapter
+        .simulateRebalance(
+          frame.poolAddress,
+          pos.positionPubKey,
+          planned.newLowerBinId,
+          planned.newUpperBinId,
+        )
+        .pipe(
+          Effect.catch(() => Effect.succeed(null)),
+          Effect.timeoutOrElse({
+            duration: "15 seconds",
+            orElse: () => Effect.succeed(null),
+          }),
+        );
+      if (sim === null) return { ok: false, amountXAtomic: null, amountYAtomic: null };
+      const feesZero =
+        sim.claimableFeeXAtomic !== undefined && sim.claimableFeeYAtomic !== undefined
+          ? sim.claimableFeeXAtomic === 0n && sim.claimableFeeYAtomic === 0n
+          : sim.estimatedFeesUsd === 0;
+      if (!feesZero) return { ok: false, amountXAtomic: null, amountYAtomic: null };
+      const amounts = yield* rt.adapter
+        .getPositionTokenAmounts(frame.poolAddress, pos.positionPubKey)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      if (amounts === null) return { ok: false, amountXAtomic: null, amountYAtomic: null };
+      return {
+        ok: true,
+        amountXAtomic: amounts.amountXAtomic,
+        amountYAtomic: amounts.amountYAtomic,
+      };
+    });
+  }
+  /** Chase eligibility: flag on, launch runner, and (paper) never a
+   *  live-tracked row — paper repositioning must not reshape one. */
+  function chaseRunnerEligible(pos: PositionRecord): boolean {
+    return (
+      rt.config.runnerChaseUpEnabled === true &&
+      pos.launchRunner === true &&
+      pos.positionMode === "launch" &&
+      !(rt.config.paperTrading && pos.positionPubKey !== null)
+    );
+  }
+  function researchChaseBlockedByFill(pos: PositionRecord): Effect.Effect<boolean, never> {
+    // A gap-down fill that recovered above the band proves filled via the
+    // persisted marker; never re-anchor/chase a filled research bid.
+    return frame.solBidResearch ? frame.paperSolBidFilled(pos) : Effect.succeed(false);
+  }
+  function maybeChaseUpRunner(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
+    return Effect.gen(function* () {
+      if (!frame.chaseRunnerEligible(pos)) return null;
+      if (yield* frame.researchChaseBlockedByFill(pos)) return null;
+      const band = resolveRunnerBandGeometry(rt.config, frame.pool.binStep);
+      if (!band.ok) return null;
+      const planned = planRunnerChaseUp({
+        anchorBinId: pos.valuationAnchorBinId ?? pos.activeBinId,
+        activeBinId: frame.pool.activeBinId,
+        everyBins: rt.config.runnerChaseUpEveryBins ?? RUNNER_CHASE_UP_EVERY_BINS,
+        dipOffsetBins: band.dipOffsetBins,
+        halfWidthBins: band.halfWidthBins,
+      });
+      if (planned === null) return null;
+      const proof = yield* frame.proveLiveUnfilledForChase(pos, planned);
+      const unfilled = isProvablyUnfilledSingleSidedY({
+        entryAmountXUsd: pos.entryAmountXUsd,
+        entryAmountYUsd: pos.entryAmountYUsd,
+        cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+        cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+        activeBinId: frame.pool.activeBinId,
+        upperBinId: pos.upperBinId,
+        paperTrading: rt.config.paperTrading,
+        paperNeverInRange: frame.paperNeverInRangeSinceEntry(pos),
+        liveAmountXAtomic: proof.amountXAtomic,
+        liveAmountYAtomic: proof.amountYAtomic,
+      });
+      if (!proof.ok || !unfilled) return null;
+      return {
+        action: "REBALANCE",
+        poolAddress: frame.poolAddress,
+        positionId: pos.positionId,
+        confidence: 0.9,
+        reasoning: `[runner-chase-up] unfilled single-sided dip band re-anchored below market after +${planned.driftBins}-bin up-drift (interval-exempt)`,
+        rebalanceParams: {
+          newLowerBinId: planned.newLowerBinId,
+          newUpperBinId: planned.newUpperBinId,
+          slippageBps: rt.config.maxSwapSlippageBps ?? 50,
+          allowOutsideActiveBin: true,
+        },
+      } as const;
+    });
+  }
+  /**
+   * Runner relist-above (flag-gated, default OFF). A FILLED below-market
+   * dip position (funded single-sided in quote Y) whose price bounced back
+   * above the range holds the acquired base token X; it relists that
+   * token above market as a REBALANCE of the tracked row. Dump verdicts
+   * fall through: the launch/generic exits own the dump.
+   */
+  function runnerRelistEligible(pos: PositionRecord): boolean {
+    return (
+      rt.config.runnerRelistAboveEnabled === true &&
+      pos.launchRunner === true &&
+      pos.positionMode === "launch" &&
+      // Paper repositioning must never reshape a live-tracked row.
+      !(rt.config.paperTrading && pos.positionPubKey !== null)
+    );
+  }
+  function maybeRelistRunner(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
+    return Effect.gen(function* () {
+      if (!frame.runnerRelistEligible(pos)) return null;
+      const relistBand = resolveRunnerBandGeometry(rt.config, frame.pool.binStep);
+      if (!relistBand.ok) return null;
+      const paperInRangeObserved = yield* frame.paperInRangeObservedFromSnapshots(pos);
+      const plan = planRunnerRelistForFacts({
+        entryAmountXUsd: pos.entryAmountXUsd,
+        entryAmountYUsd: pos.entryAmountYUsd,
+        cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+        activeBinId: frame.pool.activeBinId,
+        lowerBinId: pos.lowerBinId,
+        upperBinId: pos.upperBinId,
+        paperTrading: rt.config.paperTrading,
+        tokenXMint: frame.pool.tokenX,
+        tokenYMint: frame.pool.tokenY,
+        solMint: SOL_MINT,
+        stableMints: rt.config.stablecoinMints ?? new Set<string>(),
+        halfWidthBins: relistBand.halfWidthBins,
+        paperInRangeObserved,
+      });
+      if (plan.kind === "blocked-live") {
+        logger.info(
+          "[runner-relist] live relist blocked — acquired leg cannot be force-deposited",
+          { pool: frame.poolAddress, position: pos.positionId, leg: plan.acquiredLeg },
+        );
+        return null;
+      }
+      if (plan.kind !== "relist") return null;
+      return {
+        action: "REBALANCE",
+        poolAddress: frame.poolAddress,
+        positionId: pos.positionId,
+        confidence: 0.9,
+        reasoning: `[runner-relist] filled dip position relisted above market`,
+        rebalanceParams: {
+          newLowerBinId: plan.range.newLowerBinId,
+          newUpperBinId: plan.range.newUpperBinId,
+          slippageBps: rt.config.maxSwapSlippageBps ?? 50,
+          allowOutsideActiveBin: true,
+        },
+      } as const;
+    });
+  }
+  /**
+   * Redistribution (HawkFi Reshape-Liquidity kernel): redistribute inside the SAME
+   * bounds when the active bin has drifted `redistributionTriggerBins` from the
+   * anchor recorded at the last range-establishing event. The range never
+   * moves — unlike a Phase-2 rebalance this does not chase price with the
+   * bounds, so it cannot crystallize IL the way HFL-style range-chasing
+   * does. Near an edge (within the flip buffer) the distribution flips to
+   * bidask (swing shape); otherwise the preserved entry shape is kept.
+   * Deliberately bypasses the fee/benefit gates like runner chase-up:
+   * an in-range reshape's value is distribution, not fee harvest — the
+   * downstream risk.evaluate chain still runs unchanged. OFF unless
+   * REDISTRIBUTION_TRIGGER_BINS > 0. Runner positions excluded (their lanes own
+   * repositioning).
+   */
+  function maybeRedistributePosition(
+    pos: PositionRecord,
+    isRunnerPosition: boolean,
+    timeSinceRebal: number,
+  ): AgentDecision | null {
+    if (isRunnerPosition) return null;
+    const triggerBins = rt.config.redistributionTriggerBins ?? 0;
+    const plan = planRedistribution({
+      activeBinId: frame.pool.activeBinId,
+      anchorBinId: redistributionAnchorBinId(pos),
+      lowerBinId: pos.lowerBinId,
+      upperBinId: pos.upperBinId,
+      triggerBins,
+      intervalSatisfied: timeSinceRebal >= (rt.config.redistributionMinIntervalMs ?? 3_600_000),
+      flipBufferBins: rt.config.redistributionFlipBufferBins ?? 0,
+    });
+    if (plan === null) return null;
+    return {
+      action: "REBALANCE",
+      poolAddress: frame.poolAddress,
+      positionId: pos.positionId,
+      confidence: 0.9,
+      reasoning: `[redistribution] active bin drifted ${plan.driftBins} bins from anchor (trigger ${triggerBins}) — redistributing inside existing range${plan.flipped ? " (edge flip to bidask)" : ""}`,
+      rebalanceParams: {
+        newLowerBinId: pos.lowerBinId,
+        newUpperBinId: pos.upperBinId,
+        slippageBps: rt.config.maxSwapSlippageBps ?? 50,
+        strategySpec: plan.distribution ?? preservedEntryDistribution(pos),
+      },
+    } as const;
+  }
+  /** Generic Phase-2 rebalance gate (runner positions excluded — their
+   *  chase/relist/scale-in lanes own them). */
+  function phase2RebalanceDue(args: {
+    readonly isRunnerPosition: boolean;
+    readonly driftPct: number;
+    readonly oorGraceExpired: boolean;
+    readonly intervalSatisfied: boolean;
+    readonly floorSatisfied: boolean;
+  }): boolean {
+    return (
+      !args.isRunnerPosition &&
+      (args.driftPct > 0.6 || args.oorGraceExpired) &&
+      args.intervalSatisfied &&
+      args.floorSatisfied
+    );
+  }
+  /** Chase (unfilled) then relist (filled) — mutually exclusive by proof. */
+  function maybeRunnerReposition(
+    pos: PositionRecord,
+    isRunnerPosition: boolean,
+  ): Effect.Effect<AgentDecision | null, never> {
+    return Effect.gen(function* () {
+      if (!isRunnerPosition) return null;
+      const chased = yield* frame.maybeChaseUpRunner(pos);
+      if (chased) return chased;
+      return yield* frame.maybeRelistRunner(pos);
+    });
+  }
+  /** Reposition is an add on a blind-marked position: blocked while stale. */
+  function maybeRunnerRepositionUnlessStale(
+    pos: PositionRecord,
+    isRunnerPosition: boolean,
+  ): Effect.Effect<AgentDecision | null, never> {
+    return frame.isStaleRead(pos)
+      ? Effect.succeed(null)
+      : frame.maybeRunnerReposition(pos, isRunnerPosition);
+  }
+  function bidaskFlipHalfWidth(): number {
+    const maxHalf = Math.max(
+      1,
+      Math.floor(numberOrDefault(rt.config.maxRebalanceRangeBins, 200) / 2),
+    );
+    const configuredHalf = numberOrDefault(rt.config.bidaskFlipHalfWidthBins, 0);
+    if (configuredHalf > 0) return Math.min(Math.floor(configuredHalf), maxHalf);
+    return Math.min(Math.floor(frame.rangeHalfWidth), maxHalf);
+  }
+  function buildBidaskFlipFacts(
+    pos: PositionRecord,
+    bonusStage: BonusStageVerdict | null,
+  ): BidaskFlipFacts {
+    return {
+      enabled: true,
+      entryDistribution: stringOrNull(pos.entryDistribution),
+      positionMode: stringOrNull(pos.positionMode),
+      launchRunner: booleanOrNull(pos.launchRunner),
+      paperTrading: rt.config.paperTrading,
+      positionPubKey: pos.positionPubKey,
+      staleRead: frame.isStaleRead(pos),
+      activeBinId: frame.pool.activeBinId,
+      lowerBinId: pos.lowerBinId,
+      upperBinId: pos.upperBinId,
+      timeSinceRebalanceMs: Date.now() - positionRangeChangedOrOpenedAt(pos),
+      cooldownMs: numberOrDefault(rt.config.bidaskFlipCooldownMs, 1_800_000),
+      feeDensityPerDay: resolveFeeDensityPerDay(
+        frame.pool.statsSource,
+        frame.pool.tvlUsd,
+        frame.pool.fees24hUsd,
+      ),
+      minFeeDensityPerDay: numberOrDefault(rt.config.bidaskFlipMinFeeDensity, 0),
+      known24hPriceChangePct: numberOrNull(frame.known24hPriceChangePct),
+      maxDrawdown24hPct: numberOrDefault(rt.config.bidaskFlipMaxDrawdown24hPct, 0.25),
+      bonusStageActive: bonusStageIsActive(bonusStage),
+      halfWidthBins: frame.bidaskFlipHalfWidth(),
+      gapBins: numberOrDefault(rt.config.bidaskFlipGapBins, 1),
+    };
+  }
+  function bidaskFlipDecision(
+    pos: PositionRecord,
+    bonusStage: BonusStageVerdict | null,
+  ): AgentDecision | null {
+    const decision = evaluateBidaskFlip(frame.buildBidaskFlipFacts(pos, bonusStage));
+    if (!decision.flip || decision.range === null) return null;
+    return {
+      action: "REBALANCE",
+      poolAddress: frame.poolAddress,
+      positionId: pos.positionId,
+      confidence: 0.9,
+      reasoning: decision.reason,
+      rebalanceParams: {
+        newLowerBinId: decision.range.newLowerBinId,
+        newUpperBinId: decision.range.newUpperBinId,
+        slippageBps: numberOrDefault(rt.config.maxSwapSlippageBps, 50),
+        allowOutsideActiveBin: true,
+        strategySpec: "bidask",
+      },
+    } as const;
+  }
+  /**
+   * Bid-ask flip-up: an OOR-below bid-ask position holding the base token
+   * is re-listed as a bid-ask ask ladder ABOVE market (a REBALANCE with
+   * allowOutsideActiveBin). Runs after every EXIT gate and is suppressed
+   * while the bonus stage owns the token-side hold.
+   */
+  function maybeBidaskFlip(
+    pos: PositionRecord,
+    bonusStage: BonusStageVerdict | null,
+  ): Effect.Effect<AgentDecision | null, never> {
+    if (rt.config.bidaskFlipEnabled !== true) return Effect.succeed(null);
+    return Effect.succeed(frame.bidaskFlipDecision(pos, bonusStage));
+  }
+  function maybeRunnerRepositionOrFlip(
+    pos: PositionRecord,
+    isRunnerPosition: boolean,
+    bonusStage: BonusStageVerdict | null,
+  ): Effect.Effect<AgentDecision | null, never> {
+    return Effect.gen(function* () {
+      const runnerReposition = yield* frame.maybeRunnerRepositionUnlessStale(pos, isRunnerPosition);
+      if (runnerReposition) return runnerReposition;
+      return yield* frame.maybeBidaskFlip(pos, bonusStage);
+    });
+  }
+  function bonusStageForPosition(positionId: string): BonusStageVerdict | null {
+    const stage = frame.bonusStageByPosition.get(positionId);
+    return stage === undefined ? null : stage;
+  }
+  function bonusStageHoldDecision(
+    pos: PositionRecord,
+    bonusStage: BonusStageVerdict | null,
+  ): AgentDecision | null {
+    if (!bonusStageIsActive(bonusStage) || bonusStage === null) return null;
+    return {
+      action: "HOLD",
+      poolAddress: frame.poolAddress,
+      positionId: pos.positionId,
+      confidence: 0.5,
+      reasoning: bonusStage.reason,
+    };
+  }
+  function maybePhase2GenericRebalance(
+    pos: PositionRecord,
+    isRunnerPosition: boolean,
+    timeSinceRebal: number,
+    oorGraceExpired: boolean,
+    driftPct: number,
+    positionCenter: number,
+  ): Effect.Effect<AgentDecision | null, Error> {
+    return Effect.gen(function* () {
+      const intervalSatisfied =
+        timeSinceRebal >= rt.config.minRebalanceIntervalMs || oorGraceExpired;
+      const floorSatisfied = rebalanceFloorSatisfied(
+        oorGraceExpired,
+        timeSinceRebal,
+        numberOrDefault(rt.config.rebalanceGraceFloorMs, 3_600_000),
+      );
+      if (
+        !frame.isStaleRead(pos) &&
+        frame.phase2RebalanceDue({
+          isRunnerPosition,
+          driftPct,
+          oorGraceExpired,
+          intervalSatisfied,
+          floorSatisfied,
+        })
+      ) {
+        return yield* frame.runPhase2Rebalance(pos, driftPct, positionCenter);
+      }
+      return null;
+    });
+  }
+  /** Phase 2 decision for one position: net-bleed/vol EXITs, rebalance, HOLD. */
+  function decidePhase2Position(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
+    const positionCenter = (pos.lowerBinId + pos.upperBinId) / 2;
+    const positionHalfWidth = (pos.upperBinId - pos.lowerBinId) / 2;
+    const driftPct = Math.abs(frame.pool.activeBinId - positionCenter) / (positionHalfWidth || 1);
+    const timeSinceRebal = Date.now() - positionRangeChangedOrOpenedAt(pos);
+    const oorGraceExpired = pos.oorCycleCount >= rt.config.oorGracePeriodCycles;
+    // Runner (Heart Attack): the dip band is deliberately below market —
+    // the generic OOR/vol/rebalance machinery would see the position as
+    // out-of-range and rebalance it back around the active bin, defeating
+    // the ladder before it fills. The launch lifecycle owns pre-fill
+    // runner exits; the trailing stop stays as a generic safety net.
+    const isRunnerPosition = pos.launchRunner === true && pos.positionMode === "launch";
+    /** Net-bleed verdict, suppressed on a blind mark (vol exit still fires). */
+    function runnerBleedUnlessStale() {
+      return frame.isStaleRead(pos)
+        ? { bleed: false, reason: "" }
+        : frame.evaluateRunnerNetBleed(pos, positionHalfWidth);
+    }
+
+    const bonusStage = frame.bonusStageForPosition(pos.positionId);
+    return Effect.gen(function* () {
+      const bonusHold = frame.bonusStageHoldDecision(pos, bonusStage);
+      if (bonusHold !== null) return bonusHold;
+      // Net-bleed sizes off the mark — suppressed on a blind mark; the
+      // volatility exit below prices pool drift only and still fires.
+      const bleed = runnerBleedUnlessStale();
+      const exitDecision = yield* frame.decidePhase2Exit(
+        pos,
+        isRunnerPosition,
+        frame.highVol,
+        driftPct,
+        timeSinceRebal,
+        oorGraceExpired,
+        bleed.bleed,
+        bleed.reason,
+      );
+      if (exitDecision) return exitDecision;
+      // Runner chase-up / relist-above then bid-ask flip-up (flag-gated):
+      // reposition lanes run AFTER every exit gate above and are blocked
+      // while the mark is stale (capacity-style re-qualifies on recovery).
+      const reposition = yield* frame.maybeRunnerRepositionOrFlip(
+        pos,
+        isRunnerPosition,
+        bonusStage,
+      );
+      if (reposition) return reposition;
+      // Redistribution (in-range) before range-moving rebalance:
+      // while price is still inside the range, fixing the distribution
+      // is strictly less invasive than moving the bounds.
+      const redistributionDecision = frame.maybeRedistributePosition(
+        pos,
+        isRunnerPosition,
+        timeSinceRebal,
+      );
+      if (redistributionDecision) return redistributionDecision;
+      const rebalanced = yield* frame.maybePhase2GenericRebalance(
+        pos,
+        isRunnerPosition,
+        timeSinceRebal,
+        oorGraceExpired,
+        driftPct,
+        positionCenter,
+      );
+      if (rebalanced) return rebalanced;
+      return frame.decidePhase2Hold(pos, null);
+    });
+  }
+  // Phase 2: runner net-bleed/vol evaluation per undecided position.
+  function runPhase2Evaluation(): Effect.Effect<void, Error> {
+    return Effect.gen(function* () {
+      for (const pos of frame.poolPositions) {
+        if (frame.hotLane !== null && pos.positionMode === "hot-window") continue;
+        if (frame.decidedPositionIds.has(pos.positionId)) continue;
+        const decision = yield* frame.decidePhase2Position(pos);
+        if (decision) {
+          frame.rawDecisions.push(decision);
+          if (decision.action === "EXIT") frame.poolExitFired = true;
+        }
+      }
+    });
+  }
+  // Default HOLD: no decision produced anything — hold (or stop when gated).
+  function pushDefaultHold(enterGateRejected: boolean): Effect.Effect<{ empty: boolean }, never> {
+    return Effect.gen(function* () {
+      if (frame.rawDecisions.length === 0 && !enterGateRejected) {
+        const stalePos = frame.poolPositions.find((p) => frame.stalePositionIds.has(p.positionId));
+        frame.rawDecisions.push({
+          action: "HOLD",
+          poolAddress: frame.poolAddress,
+          confidence: 0.5,
+          reasoning:
+            stalePos !== undefined
+              ? staleReadHoldReasoning(frame.staleSinceMsByPosition.get(stalePos.positionId) ?? 0)
+              : `No strong signal. Fee/IL: ${frame.feeIlRatio.toFixed(2)}`,
+        });
+      }
+      if (frame.rawDecisions.length === 0) {
+        // An ENTER gate rejected with nothing else to do — mirror the legacy
+        // early-return (the rejection was already audited by the gate).
+        return { empty: true };
+      }
+      return { empty: false };
+    });
+  }
+  frame.evaluateRunnerNetBleed = evaluateRunnerNetBleed;
+  frame.volatilitySignalVerified = volatilitySignalVerified;
+  frame.volatilityExitEligible = volatilityExitEligible;
+  frame.volatilityExitDecision = volatilityExitDecision;
+  frame.decidePhase2Exit = decidePhase2Exit;
+  frame.runPhase2Rebalance = runPhase2Rebalance;
+  frame.decidePhase2Hold = decidePhase2Hold;
+  frame.paperNeverInRangeSinceEntry = paperNeverInRangeSinceEntry;
+  frame.paperInRangeObservedFromSnapshots = paperInRangeObservedFromSnapshots;
+  frame.paperSolBidFilled = paperSolBidFilled;
+  frame.proveLiveUnfilledForChase = proveLiveUnfilledForChase;
+  frame.chaseRunnerEligible = chaseRunnerEligible;
+  frame.researchChaseBlockedByFill = researchChaseBlockedByFill;
+  frame.maybeChaseUpRunner = maybeChaseUpRunner;
+  frame.runnerRelistEligible = runnerRelistEligible;
+  frame.maybeRelistRunner = maybeRelistRunner;
+  frame.maybeRedistributePosition = maybeRedistributePosition;
+  frame.phase2RebalanceDue = phase2RebalanceDue;
+  frame.maybeRunnerReposition = maybeRunnerReposition;
+  frame.maybeRunnerRepositionUnlessStale = maybeRunnerRepositionUnlessStale;
+  frame.bidaskFlipHalfWidth = bidaskFlipHalfWidth;
+  frame.buildBidaskFlipFacts = buildBidaskFlipFacts;
+  frame.bidaskFlipDecision = bidaskFlipDecision;
+  frame.maybeBidaskFlip = maybeBidaskFlip;
+  frame.maybeRunnerRepositionOrFlip = maybeRunnerRepositionOrFlip;
+  frame.bonusStageForPosition = bonusStageForPosition;
+  frame.bonusStageHoldDecision = bonusStageHoldDecision;
+  frame.maybePhase2GenericRebalance = maybePhase2GenericRebalance;
+  frame.decidePhase2Position = decidePhase2Position;
+  frame.runPhase2Evaluation = runPhase2Evaluation;
+  frame.pushDefaultHold = pushDefaultHold;
+}

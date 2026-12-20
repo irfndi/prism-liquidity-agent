@@ -1,0 +1,861 @@
+/**
+ * Per-decision execution tail, post-execution wallet/audit/bookkeeping and
+ * pre-risk orchestration extracted from program.ts.
+ */
+
+import { setBoundedMap } from "../bounded-collections.js";
+import { transitionCandidate } from "../candidate-policy.js";
+import { SOL_MINT } from "../constants.js";
+import { PositionRecord } from "../db-service.js";
+import { isEntryFundingConditionError, nextEntryFailureBackoff } from "../entry-backoff.js";
+import { freeEntrySolLamports, hasNativeSolLeg } from "../entry-sol-budget.js";
+import { probeExitImpactQuote, resolveExitImpactProbe } from "../exit-impact.js";
+import { hotWindowDayKey } from "../hot-window.js";
+import { DecisionExecPool, resolveDecisionExecPool } from "../paper-ledger.js";
+import { solBidResearchActive } from "../sol-bid-research.js";
+import { supportRangeBoundsUsable, supportRangeMaxWidthBins } from "../support-range.js";
+import { AgentDecision, EntrySingleSidedSide } from "../types.js";
+import { MAX_CANDIDATE_CACHE_ENTRIES, MAX_ENTRY_BACKOFF_ENTRIES, logger } from "./cycle-support.js";
+import { isRunnerLaunchEntry, resolveRunnerEntryGeometry } from "./entry-geometry.js";
+import { saveSignalSnapshotForDecision } from "./execution-context.js";
+import { finalAuditPositionIds } from "./live-exit-settlement.js";
+import { executeLive } from "./live-rebalance-dispatch.js";
+import { executePaper } from "./paper-execution.js";
+import { clearRebalanceRangeStatsCache } from "./pool-state-hydration.js";
+import {
+  isCapacityExecutionFailure,
+  shouldPaperExitGoLive,
+  shouldRefreshWalletAfter,
+  walletRefreshFailureBlocksEntries,
+} from "./program-policy.js";
+import { finalizeAppliedProposal, findEligibleAutonomousCandidateId } from "./proposal-dispatch.js";
+import { Effect } from "effect";
+import type { RiskResult } from "../services.js";
+import type { LivePoolFrame } from "./live-pool-types.js";
+import type { LiveProgramRuntime } from "./live-program-types.js";
+
+export function installDecisionExecutionHelpers(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): void {
+  function commitReservedSolLamports(reserved: bigint | undefined): void {
+    if (reserved !== undefined && reserved > 0n) rt.entrySolBudgetLamports -= reserved;
+  }
+  function refundReservedSolLamportsOnSkip(
+    reserved: bigint | undefined,
+    executionSkipped: boolean,
+  ): void {
+    if (executionSkipped && reserved !== undefined && reserved > 0n) {
+      rt.entrySolBudgetLamports += reserved;
+    }
+  }
+  // Decision execution: EXIT cooldown, signal snapshot, ENTER prep, dispatch.
+  // done=true means the decision was fully handled; skip the rest.
+  function executeDecisionTail(
+    decision: AgentDecision,
+    pos: PositionRecord | undefined,
+    appliedQueuedProposalId: string | undefined,
+  ): Effect.Effect<
+    {
+      done: boolean;
+      executed: boolean;
+      executionError: string | undefined;
+      executionSkipped: boolean;
+      movedLiveFunds: boolean;
+      pendingVerification: boolean;
+      positionIds: readonly string[];
+      ladderPairId?: string | undefined;
+      targetPool: DecisionExecPool;
+    },
+    Error
+  > {
+    return Effect.gen(function* () {
+      // EXIT cooldown: persist the post-exit re-entry cooldown ONLY after
+      // a confirmed close. Arming on the mere decision let evaporated
+      // EXITs (no tracked position, nothing closed, no tx) suppress
+      // legitimate re-entries for hours — live-forensiced 2026-08: 27
+      // ghost rotation EXITs armed churn-throttle cooldowns on an empty
+      // pool. Failed exits re-arm on the retry cycle that actually closes.
+      function resolveDecisionExitCooldown(): Effect.Effect<void, Error> {
+        return Effect.gen(function* () {
+          const pendingCooldown = yield* frame.resolveExitCooldown(decision, pos);
+          if (pendingCooldown) {
+            yield* rt.db.setPoolCooldown(pendingCooldown).pipe(Effect.catch(() => Effect.void));
+          }
+        });
+      }
+
+      const signalTimestamp = Date.now();
+      const targetPool = yield* resolveDecisionExecPool(
+        rt.adapter,
+        decision,
+        pos,
+        frame.pool,
+        frame.poolAddress,
+      );
+      const targetPoolAddress = decision.poolAddress;
+      const signalSnapshotId = yield* saveSignalSnapshotForDecision(rt.db, {
+        action: decision.action,
+        poolAddress: targetPoolAddress,
+        timestamp: signalTimestamp,
+        metrics: frame.metrics,
+        tvlUsd: frame.pool.tvlUsd,
+        volatilityStddev: frame.volatilityStddev,
+        binStep: frame.pool.binStep,
+        confidence: decision.confidence,
+        positionMode: decision.positionMode ?? null,
+      });
+
+      // Execute
+      let executed = false;
+      let executionError: string | undefined = undefined;
+      let executionSkipped = false;
+      let pendingVerification = false;
+      let positionIds: readonly string[] = [];
+      let ladderPairId: string | undefined = undefined;
+
+      // F6: paper-trading validation gate — only blocks ENTER, runs only in live mode
+      const enterPrep = yield* frame.prepareEnterExecution(decision, appliedQueuedProposalId);
+      if (enterPrep.done)
+        return {
+          done: true,
+          executed: false,
+          executionError: undefined,
+          executionSkipped: false,
+          movedLiveFunds: false,
+          pendingVerification: false,
+          positionIds: [],
+          targetPool,
+        };
+
+      const paperExitShouldGoLive = shouldPaperExitGoLive({
+        paperTrading: rt.config.paperTrading,
+        action: decision.action,
+        positionPubKey: pos?.positionPubKey,
+        paperModeExitLive: rt.config.paperModeExitLive,
+      });
+
+      // True when this decision ran through the live executor and therefore
+      // may have moved funds wallet<->position; only then do we re-read the
+      // wallet so later pools in the same cycle don't double-count capital.
+      let movedLiveFunds = false;
+      const dispatchDerived = resolveDispatchDerived();
+      const autonomousCandidateId = dispatchDerived.autonomousCandidateId;
+      const entryDipOffsetBins = dispatchDerived.entryDipOffsetBins;
+      const entrySingleSidedSide = dispatchDerived.entrySingleSidedSide;
+      const effectiveEntryHalfWidth = dispatchDerived.effectiveEntryHalfWidth;
+      const entryRangeBounds = dispatchDerived.entryRangeBounds;
+
+      // Hybrid live EXIT for a paper-tracked position.
+      function runPaperExitLive(): Effect.Effect<void, Error> {
+        return Effect.gen(function* () {
+          console.warn(
+            `[PAPER] PAPER_MODE_EXIT_LIVE is enabled — executing live EXIT for ${targetPoolAddress}`,
+          );
+          const liveResult = yield* executeLive(
+            {
+              adapter: rt.adapter,
+              strategy: rt.strategy,
+              db: rt.db,
+              revenueConfigSvc: rt.revenueConfigSvc,
+              trackedPositions: rt.trackedPositions,
+              entryPrep: frame.entryPrep,
+              solPriceUsd: rt.config.solPriceUsd,
+              entryStrategySpec: decision.entryStrategySpec ?? frame.entryStrategySpec,
+              entryRangeHalfWidth: effectiveEntryHalfWidth,
+              entryRangeBounds,
+              entryDipOffsetBins,
+              entrySingleSidedSide,
+              reconcileRequestedPools: rt.reconcileRequestedPools,
+              memory: rt.memory,
+              unpricedExitWarnedPools: rt.unpricedExitWarnedPools,
+              onEmptyReap: ({ markUsd, positionTimestampMs, positionId }) =>
+                rt.correctDailyBaselineForEmptyReap({
+                  markUsd,
+                  positionTimestampMs,
+                  positionId,
+                }),
+              ...rt.runnerDispatchDeps(decision.poolAddress),
+              ...rt.harvestDispatchDeps(),
+              ...rt.liveCostDispatchDeps(),
+              ...rt.rugDispatchDeps(),
+              ...(autonomousCandidateId !== undefined
+                ? { candidateId: autonomousCandidateId }
+                : undefined),
+              ...(rt.autonomousExecution ? { autonomous: rt.autonomousExecution } : undefined),
+            },
+            decision,
+            targetPool,
+            signalTimestamp,
+            signalSnapshotId ?? undefined,
+          );
+          executed = liveResult.executed;
+          executionError = liveResult.error;
+          executionSkipped = liveResult.skipped === true;
+          positionIds = liveResult.positionIds ?? [];
+          movedLiveFunds = !executionSkipped;
+        });
+      }
+
+      // Paper executor (no chain interaction).
+      function runPaperExecution(): Effect.Effect<void, Error> {
+        return Effect.gen(function* () {
+          console.info("[PAPER] Would execute", {
+            action: decision.action,
+            pool: targetPoolAddress,
+          });
+          const paperResult = yield* executePaper(
+            {
+              db: rt.db,
+              trackedPositions: rt.trackedPositions,
+              strategy: rt.strategy,
+              entryStrategySpec: decision.entryStrategySpec ?? frame.entryStrategySpec,
+              entryRangeHalfWidth: effectiveEntryHalfWidth,
+              entryRangeBounds,
+              entryDipOffsetBins,
+              entrySingleSidedSide,
+              ladderEnabled: rt.config.ladderEnabled ?? false,
+              ladderTightMult: rt.config.ladderTightMult ?? 0.6,
+              ladderWideMult: rt.config.ladderWideMult ?? 1.6,
+              maxOpenPositions: rt.config.maxOpenPositions,
+              maxPositionsPerPool: rt.config.maxPositionsPerPool,
+              poolStateFresh: frame.poolStateFresh,
+              ...rt.runnerDispatchDeps(decision.poolAddress),
+              ...rt.paperCostDispatchDeps(),
+              ...rt.rugDispatchDeps(),
+            },
+            decision,
+            targetPool,
+            signalTimestamp,
+            signalSnapshotId ?? undefined,
+          );
+          executed = paperResult.executed;
+          executionError = paperResult.error;
+          positionIds = paperResult.positionIds ?? [];
+          ladderPairId = paperResult.ladderPairId;
+        });
+      }
+
+      // Live executor (chain interaction).
+      function runLiveExecution(): Effect.Effect<void, Error> {
+        return Effect.gen(function* () {
+          const liveResult = yield* executeLive(
+            {
+              adapter: rt.adapter,
+              strategy: rt.strategy,
+              db: rt.db,
+              revenueConfigSvc: rt.revenueConfigSvc,
+              trackedPositions: rt.trackedPositions,
+              entryPrep: frame.entryPrep,
+              solPriceUsd: rt.config.solPriceUsd,
+              entryStrategySpec: decision.entryStrategySpec ?? frame.entryStrategySpec,
+              entryRangeHalfWidth: effectiveEntryHalfWidth,
+              entryRangeBounds,
+              entryDipOffsetBins,
+              entrySingleSidedSide,
+              reconcileRequestedPools: rt.reconcileRequestedPools,
+              memory: rt.memory,
+              unpricedExitWarnedPools: rt.unpricedExitWarnedPools,
+              onEmptyReap: ({ markUsd, positionTimestampMs, positionId }) =>
+                rt.correctDailyBaselineForEmptyReap({
+                  markUsd,
+                  positionTimestampMs,
+                  positionId,
+                }),
+              ...rt.runnerDispatchDeps(decision.poolAddress),
+              ...rt.harvestDispatchDeps(),
+              ...rt.liveCostDispatchDeps(),
+              ...rt.rugDispatchDeps(),
+              ...(autonomousCandidateId !== undefined
+                ? { candidateId: autonomousCandidateId }
+                : undefined),
+              ...(rt.autonomousExecution ? { autonomous: rt.autonomousExecution } : undefined),
+            },
+            decision,
+            targetPool,
+            signalTimestamp,
+            signalSnapshotId ?? undefined,
+          );
+          executed = liveResult.executed;
+          executionError = liveResult.error;
+          executionSkipped = liveResult.skipped === true;
+          positionIds = liveResult.positionIds ?? [];
+          movedLiveFunds = !executionSkipped;
+          if (liveResult.pendingVerification === true) {
+            pendingVerification = true;
+            rt.liveEntriesBlockedRestOfCycle = true;
+          }
+        });
+      }
+
+      // Dispatch derived values: candidate id + runner-lane entry shape.
+      function researchRunnerLaunchEligible(): boolean {
+        return (
+          solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) &&
+          decision.positionMode === "launch" &&
+          (rt.launchScanPools.has(frame.poolAddress) || frame.isMarketRunner(frame.poolAddress))
+        );
+      }
+
+      function resolveRunnerEntryDipOffset(): number {
+        return decision.entryDipOffsetBins ?? 0;
+      }
+      function resolveRunnerEntrySingleSided(): EntrySingleSidedSide | undefined {
+        const side = decision.entrySingleSidedSide;
+        return side === "x" || side === "y" ? side : undefined;
+      }
+      function resolveSupportRangeEntryBounds(): {
+        lowerBinId: number;
+        upperBinId: number;
+      } | null {
+        const plan = decision.entrySupportRange;
+        if (plan === undefined || decision.positionMode !== undefined) return null;
+        if (rt.config.supportRangeEnabled !== true) return null;
+        const usable = supportRangeBoundsUsable(
+          plan,
+          frame.pool.activeBinId,
+          supportRangeMaxWidthBins(rt.config.maxRebalanceRangeBins),
+        );
+        if (!usable) return null;
+        return { lowerBinId: plan.lowerBinId, upperBinId: plan.upperBinId };
+      }
+
+      function resolveDispatchDerived() {
+        const autonomousCandidateId = rt.autonomousExecution
+          ? findEligibleAutonomousCandidateId(rt.autonomousCandidates, frame.poolAddress)
+          : undefined;
+        // Runner mode (Heart Attack): LAUNCH-lane ENTERs anchor the range
+        // below the active bin (a below-market bid ladder that fills on
+        // shakeouts) with a tight half-width band, clamped to the same
+        // full-range cap as the normal entry. Zero offset when off or the
+        // decision is not a launch entry — the conservative lane is unchanged.
+        // Paper SOL deep-bid research: same lane, deep flat band geometry.
+        // The opt-in sell ladder replaces the dip band with an above-market
+        // single-sided-X ask ladder for the same runner lane.
+        const runnerLaunchEntry =
+          isRunnerLaunchEntry(
+            rt.config.launchRunnerModeEnabled,
+            decision.positionMode,
+            rt.launchScanPools.has(frame.poolAddress),
+            frame.isMarketRunner(frame.poolAddress),
+          ) || researchRunnerLaunchEligible();
+        const runnerGeometry = resolveRunnerEntryGeometry(
+          rt.config,
+          frame.pool.binStep,
+          frame.pool.activeBinId,
+          runnerLaunchEntry,
+        );
+        const entryDipOffsetBins =
+          runnerGeometry !== null ? runnerGeometry.dipOffsetBins : resolveRunnerEntryDipOffset();
+        const entrySingleSidedSide =
+          runnerGeometry !== null
+            ? runnerGeometry.singleSidedSide
+            : resolveRunnerEntrySingleSided();
+        const effectiveEntryHalfWidth = runnerGeometry?.halfWidthBins ?? frame.rangeHalfWidth;
+        const supportRangeBounds = resolveSupportRangeEntryBounds();
+        if (supportRangeBounds !== null) {
+          return {
+            autonomousCandidateId,
+            entryDipOffsetBins: 0,
+            entrySingleSidedSide: undefined,
+            effectiveEntryHalfWidth,
+            entryRangeBounds: supportRangeBounds,
+          };
+        }
+        return {
+          autonomousCandidateId,
+          entryDipOffsetBins,
+          entrySingleSidedSide,
+          effectiveEntryHalfWidth,
+          // The applied runner sell ladder is an EXPLICIT above-market band:
+          // dispatch and the crowding gate use these bounds, and the
+          // generic paper ladder split is disabled for it (explicit bounds),
+          // so paper execution funds the same single ask band it screens.
+          entryRangeBounds: runnerGeometry?.bounds ?? undefined,
+        };
+      }
+
+      // AX-X exit-impact probe: hot-window/runner-launch ENTERs only,
+      // sized final (post risk-cap, post SOL resize), pre-execution.
+      // The worst-case exit leg is quote-sold via Jupiter (never
+      // submitted); impact above EXIT_IMPACT_MAX_PCT skips the entry
+      // capacity-style (audited, no failure/backoff). Unavailable
+      // quotes fail OPEN with a warn + reasoning audit note.
+      function checkExitImpactGate(): Effect.Effect<{ done: boolean }, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return { done: false };
+          if (rt.config.exitImpactEnabled === false) return { done: false };
+          if (rt.config.autonomousTokenMode === "shadow") return { done: false };
+          const probe = resolveExitImpactProbe({
+            lane: decision.positionMode,
+            normalLaneEnabled: rt.config.exitImpactNormalLaneEnabled === true,
+            positionSizeUsd: decision.positionSizeUsd,
+            singleSided: entrySingleSidedSide !== undefined,
+            solFundedQuoteDeposit: rt.solFundedEntryMode && hasNativeSolLeg(frame.pool),
+            tokenXMint: frame.pool.tokenX,
+            tokenYMint: frame.pool.tokenY,
+            tokenXPriceUsd: frame.pool.tokenXPriceUsd,
+            tokenYPriceUsd: frame.pool.tokenYPriceUsd,
+            majorMints: new Set([SOL_MINT, ...(rt.config.stablecoinMints ?? [])]),
+          });
+          if (probe === null) return { done: false };
+          const outcome = yield* probeExitImpactQuote(
+            {
+              quoteSwap: rt.adapter.quoteSwap,
+              getTokenDecimals: rt.adapter.getTokenDecimals,
+              maxSwapSlippageBps: rt.config.maxSwapSlippageBps,
+            },
+            probe,
+            rt.config.exitImpactMaxPct,
+          );
+          if (outcome.status === "unavailable") {
+            logger.warn("[exit-impact] probe unavailable — proceeding fail-open", {
+              pool: frame.poolAddress,
+              lane: decision.positionMode,
+              reason: outcome.reason,
+            });
+            decision.reasoning += ` [exit-impact unavailable: ${outcome.reason} — proceeded fail-open]`;
+            return { done: false };
+          }
+          if (outcome.status === "within") return { done: false };
+          const maxPct = rt.config.exitImpactMaxPct ?? 0.05;
+          const reason = `[exit-impact] quoted exit impact ${(outcome.impactPct * 100).toFixed(1)}% exceeds EXIT_IMPACT_MAX_PCT ${(maxPct * 100).toFixed(1)}% (sell $${probe.sellAmountUsd.toFixed(2)} ${probe.sellMint.slice(0, 4)}… quoted $${outcome.quotedOutputUsd.toFixed(2)}) — ENTER skipped (exit leg cannot be sold near spot)`;
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: decision.confidence,
+              reasoning: reason,
+              metrics: frame.metrics,
+              riskResult: { approved: false, reason },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: `Entry skipped for ${frame.poolAddress}: ${reason}`,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* finalizeAppliedProposal(rt.db, appliedQueuedProposalId, false, decision.action);
+          frame.finalDecisions.push(decision);
+          return { done: true };
+        });
+      }
+
+      function dispatchDecisionExecution(): Effect.Effect<void, Error> {
+        return Effect.gen(function* () {
+          if (paperExitShouldGoLive) {
+            yield* runPaperExitLive();
+          } else if (rt.config.paperTrading) {
+            yield* runPaperExecution();
+          } else if (rt.config.autonomousTokenMode === "shadow" && decision.action !== "HOLD") {
+            executionSkipped = true;
+          } else {
+            yield* runLiveExecution();
+          }
+        });
+      }
+
+      const exitImpactGate = yield* checkExitImpactGate();
+      if (exitImpactGate.done)
+        return {
+          done: true,
+          executed: false,
+          executionError: undefined,
+          executionSkipped: false,
+          movedLiveFunds: false,
+          pendingVerification: false,
+          positionIds: [],
+          targetPool,
+        };
+
+      // The SOL estimate was only reserved during ENTER prep; commit it
+      // now that every pre-dispatch skip (including exit-impact) passed.
+      const reservedSolLamports = enterPrep.reservedSolLamports;
+      frame.commitReservedSolLamports(reservedSolLamports);
+      yield* dispatchDecisionExecution();
+      clearRebalanceRangeStatsCache(
+        decision,
+        pos,
+        executed,
+        executionError,
+        rt.positionRangeStatsCache,
+      );
+      frame.refundReservedSolLamportsOnSkip(reservedSolLamports, executionSkipped);
+      if (decision.action === "EXIT" && executed && executionError === undefined) {
+        yield* resolveDecisionExitCooldown();
+      }
+      return {
+        done: false,
+        executed,
+        executionError,
+        executionSkipped,
+        movedLiveFunds,
+        pendingVerification,
+        positionIds,
+        ladderPairId,
+        targetPool,
+      };
+    });
+  }
+  // Post-execution wallet refresh (live mutations only).
+  function refreshPostExecutionWallet(
+    decision: AgentDecision,
+    movedLiveFunds: boolean,
+  ): Effect.Effect<void, Error> {
+    return Effect.gen(function* () {
+      // After any live ENTER/EXIT attempt, funds may have moved even when the
+      // result is unknown. Re-read the wallet so later pools do not combine a
+      // stale balance with updated or pending exposure. The adapter invalidates
+      // its balance caches on every exit attempt. A REBALANCE with a top-up
+      // spends fresh wallet capital (scale-in), so it must refresh too.
+      // Paper cycles never refresh from chain — gated on !paperTrading so a
+      // hybrid live EXIT (PAPER_MODE_EXIT_LIVE) cannot replace the paper
+      // portfolio with real chain funds mid-cycle and size later paper pools
+      // against an unrelated wallet balance.
+      if (!rt.config.paperTrading && shouldRefreshWalletAfter(decision, movedLiveFunds)) {
+        const refreshed = yield* rt.readCoherentLiveWalletValuation().pipe(
+          Effect.map((value) => ({ ...value, measured: true as const })),
+          Effect.catch(() => {
+            // An ENTER/scale-in failure may have deployed capital while the
+            // stale balance still counts it; block further entries so later
+            // pools cannot double-count and breach the allocation cap. An
+            // EXIT only returns cash, so an EXIT-origin failure leaves the
+            // cycle-top balance conservative (never overstates capacity);
+            // an unknown close is blocked separately by its pending marker.
+            if (walletRefreshFailureBlocksEntries(decision)) {
+              rt.liveEntriesBlockedRestOfCycle = true;
+              logger.warn(
+                "Wallet balance refresh failed after a live capital deployment — blocking further entries this cycle",
+                { pool: frame.poolAddress },
+              );
+            } else {
+              logger.warn("Wallet re-read after live execution failed; keeping cycle-top balance", {
+                pool: frame.poolAddress,
+              });
+            }
+            return Effect.succeed({
+              walletBalanceUsd: rt.lastWalletBalanceUsd,
+              solPriceUsd: null,
+              measured: false as const,
+            });
+          }),
+        );
+        rt.applyRefreshedWalletValuation(refreshed);
+      }
+
+      // Issue #170: refresh the batch SOL budget from chain after ANY live
+      // ENTER/EXIT attempt — executed entries consumed SOL (committed below),
+      // a failed ENTER may still have landed a partial prep swap, and an
+      // EXIT may have returned SOL. The adapter invalidates balance caches
+      // after mutating txs, so this is one fresh read when funds moved and a
+      // cache hit otherwise. A failed read fails closed: budget 0 blocks
+      // further SOL-funded entries this cycle rather than over-committing.
+      if (!rt.config.paperTrading && rt.solFundedEntryMode && movedLiveFunds) {
+        rt.entrySolBudgetLamports = yield* rt.adapter.getNativeSolBalance().pipe(
+          Effect.map((lamports) => freeEntrySolLamports(lamports, rt.solGasReserveLamports)),
+          Effect.catch(() => Effect.succeed(0n)),
+        );
+        rt.entrySolBudgetKnown = true;
+      }
+    });
+  }
+  // Post-execution candidate + audit record.
+  function recordPostExecutionAudit(
+    decision: AgentDecision,
+    executed: boolean,
+    executionError: string | undefined,
+    executionSkipped: boolean,
+    targetPool: DecisionExecPool,
+  ): Effect.Effect<void, Error> {
+    return Effect.gen(function* () {
+      function confirmEnteredCandidate(): Effect.Effect<void, Error> {
+        return Effect.gen(function* () {
+          if (!(executed && decision.action === "ENTER" && rt.autonomousExecution)) return;
+          const candidate = [...rt.autonomousCandidates.values()].find(
+            (item) => item.poolAddress === frame.poolAddress && item.state === "eligible",
+          );
+          if (!candidate) return;
+          const enteredCandidate = transitionCandidate(
+            candidate,
+            { kind: "entry_confirmed", occurredAt: Date.now() },
+            {
+              minHealthyScans: rt.config.candidateMinHealthyScans,
+              minObservationMs: rt.config.candidateMinObservationMs,
+            },
+          );
+          setBoundedMap(
+            rt.autonomousCandidates,
+            enteredCandidate.id,
+            enteredCandidate,
+            MAX_CANDIDATE_CACHE_ENTRIES,
+          );
+          yield* rt.db.saveTokenCandidate(enteredCandidate).pipe(Effect.catch(() => Effect.void));
+        });
+      }
+
+      yield* confirmEnteredCandidate();
+      // Token-level execution-failure breaker (Robinhood rule 12): arm
+      // `token_block:<mint>` for both legs after a genuine live EXIT failure.
+      function armTokenFailureBlock(): Effect.Effect<void, Error> {
+        return Effect.gen(function* () {
+          if (decision.action !== "EXIT" || rt.config.paperTrading) return;
+          const expiresAt = Date.now() + (rt.config.tokenFailureBlockMs ?? 3_600_000);
+          const mints = [targetPool.tokenX, targetPool.tokenY].filter(
+            (mint): mint is string => mint !== undefined && mint !== "",
+          );
+          for (const mint of mints) {
+            yield* rt.db.setMetadata(`token_block:${mint}`, String(expiresAt)).pipe(
+              Effect.catch((err) =>
+                Effect.sync(() =>
+                  logger.warn("Failed to record token execution-failure block", {
+                    pool: decision.poolAddress,
+                    mint,
+                    error: String(err),
+                  }),
+                ),
+              ),
+            );
+          }
+        });
+      }
+
+      if (decision.action !== "HOLD" && !executionSkipped) {
+        if (executed) {
+          frame.cycle.poolsExecuted++;
+          rt.recordExecutionOutcome(true);
+          if (decision.action === "ENTER") rt.sessionEntriesExecuted++;
+          else if (decision.action === "EXIT") rt.sessionExitsExecuted++;
+        } else if (
+          // Issue #170: in SOL-funded mode, an ENTER failing on a funding
+          // condition (insufficient token balance after swap / insufficient
+          // SOL / insufficient USDC) is a wallet-capacity outcome, not an
+          // execution error — the batch wallet-reserve gate prevents the
+          // over-commitment that used to cause it, and what remains is a
+          // race or a small-wallet reality. It must NOT arm the
+          // execution_failures safety pause (which paused the whole agent
+          // for hours on a $54 wallet) and is not counted as a pool failure.
+          // The entry-failure backoff still arms below, so the pool is not
+          // retried for 30min-6h. Scoped to solFundedEntryMode: in plain
+          // live (USDC-funded) mode the batch gate does not run, so funding
+          // failures there keep their pause-breaker teeth.
+          !isCapacityExecutionFailure(decision.action, rt.solFundedEntryMode, executionError)
+        ) {
+          frame.cycle.poolsFailed++;
+          rt.recordExecutionOutcome(false);
+          // Token-level execution-failure breaker (Robinhood rule 12): a
+          // genuine live EXIT failure means the route OUT of this pool's
+          // legs is broken — block new deployment into ANY pool holding
+          // either leg for the configured window (see findBlockedToken on
+          // the ENTER gates). Stores the block EXPIRY so the failure window
+          // and the rug window can differ per key. Paper skips and
+          // risk/capacity outcomes never reach this branch; only the same
+          // classification that arms the execution_failures pause. A
+          // metadata write failure fails open (warn) — never breaks a cycle.
+          yield* armTokenFailureBlock();
+        }
+      }
+    });
+  }
+  // Post-execution bookkeeping: EXIT settle, backoff, candidates.
+  function updatePostExecutionBookkeeping(
+    decision: AgentDecision,
+    executed: boolean,
+    executionError: string | undefined,
+    pos: PositionRecord | undefined,
+    appliedQueuedProposalId: string | undefined,
+    riskResult: RiskResult,
+    positionIds: readonly string[],
+    targetPool: DecisionExecPool,
+    pendingVerification: boolean,
+  ): Effect.Effect<void, Error> {
+    return Effect.gen(function* () {
+      function coolExitCandidate(): Effect.Effect<void, Error> {
+        return Effect.gen(function* () {
+          if (!(executed && decision.action === "EXIT")) return;
+          const targetPoolAddress = decision.poolAddress;
+          const candidate = [...rt.autonomousCandidates.values()].find(
+            (item) => item.poolAddress === targetPoolAddress && item.state === "entered",
+          );
+          if (candidate) {
+            const coolingCandidate = transitionCandidate(
+              candidate,
+              {
+                kind: "cooldown_started",
+                occurredAt: Date.now(),
+                cooldownUntil: Date.now() + rt.config.oorCooldownMs,
+              },
+              {
+                minHealthyScans: rt.config.candidateMinHealthyScans,
+                minObservationMs: rt.config.candidateMinObservationMs,
+              },
+            );
+            setBoundedMap(
+              rt.autonomousCandidates,
+              coolingCandidate.id,
+              coolingCandidate,
+              MAX_CANDIDATE_CACHE_ENTRIES,
+            );
+            yield* rt.db.saveTokenCandidate(coolingCandidate).pipe(Effect.catch(() => Effect.void));
+          }
+          // Follow-up 3655404926: record every executed EXIT (deterministic or
+          // agent-adjusted) so the redeploy pass cannot re-enter this pool the
+          // same cycle once the freed slot re-passes the position-count checks.
+          frame.executedExitPools.add(targetPoolAddress);
+          yield* rt.alertSvc.sendAlert({
+            type: "exit_executed",
+            severity: "critical",
+            message: `EXIT executed on ${targetPool.tokenXSymbol}/${targetPool.tokenYSymbol}: ${decision.reasoning}`,
+            poolAddress: targetPoolAddress,
+            ...(pos !== undefined ? { positionId: pos.positionId } : undefined),
+            data: { reasoning: decision.reasoning, paperTrading: rt.config.paperTrading },
+          });
+        });
+      }
+
+      yield* coolExitCandidate();
+      function syncEntryPostExecution(): Effect.Effect<void, Error> {
+        return Effect.gen(function* () {
+          if (decision.action === "ENTER" && isEntryFundingConditionError(executionError)) {
+            const backoff = nextEntryFailureBackoff(rt.entryFailureBackoff.get(frame.poolAddress));
+            setBoundedMap(
+              rt.entryFailureBackoff,
+              frame.poolAddress,
+              backoff,
+              MAX_ENTRY_BACKOFF_ENTRIES,
+            );
+            logger.warn("Entry suppressed after entry funding condition", {
+              pool: frame.poolAddress,
+              retryAfterMs: backoff.nextAttemptAt - Date.now(),
+              failures: backoff.failures,
+            });
+            return;
+          }
+          if (!(decision.action === "ENTER" && executed)) return;
+          rt.entryFailureBackoff.delete(frame.poolAddress);
+          if (decision.positionMode === "hot-window") {
+            const tripKey = `hot_trips:${hotWindowDayKey(Date.now())}`;
+            const previousTrips = yield* rt.db
+              .getMetadata(tripKey)
+              .pipe(Effect.catch(() => Effect.succeed(null)));
+            yield* rt.db
+              .setMetadata(tripKey, String((Number(previousTrips) || 0) + 1))
+              .pipe(Effect.catch(() => Effect.void));
+          }
+          // Follow-up 3655404934: the candidate captured this pool's normal entry
+          // size BEFORE the overlay; `full` mode can enlarge and execute it. Sync
+          // the FINAL executed size (post-overlay, post-risk-cap) back onto the
+          // candidate so the redeploy widened-size guard compares against the
+          // position really opened, not a stale pre-overlay figure.
+          const executedSizeUsd = decision.positionSizeUsd;
+          if (executedSizeUsd === undefined) return;
+          const redeployCandidate = frame.idleRedeployCandidates.find(
+            (c) => c.poolAddress === frame.poolAddress,
+          );
+          if (redeployCandidate) redeployCandidate.normalEntrySizeUsd = executedSizeUsd;
+        });
+      }
+
+      yield* syncEntryPostExecution();
+
+      // Risk-rejected paths reject/drop the proposal before this point.
+      // Paper-validation-blocked and definite failed executions retain for
+      // retry; a SUBMITTED-but-unresolved ENTER is consumed (never retried)
+      // because it may already exist on-chain.
+      yield* finalizeAppliedProposal(
+        rt.db,
+        appliedQueuedProposalId,
+        executed,
+        decision.action,
+        pendingVerification,
+      );
+
+      // Audit after execution. Ladder ENTERs emit one row per created position.
+      for (const positionId of finalAuditPositionIds(decision, pos, positionIds)) {
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: decision.poolAddress,
+            action: decision.action,
+            confidence: decision.confidence,
+            reasoning: decision.reasoning,
+            metrics: frame.metrics,
+            riskResult,
+            executed,
+            error: executionError,
+            paperTrading: rt.config.paperTrading,
+            positionId,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+      }
+
+      // Threshold evolution: increment counter on EXIT, try evolve at interval
+      if (decision.action === "EXIT" && executed) {
+        yield* rt.incrementEvolutionCount.pipe(Effect.catch(() => Effect.void));
+        yield* rt.tryEvolveThresholds.pipe(Effect.catch(() => Effect.void));
+      }
+    });
+  }
+  // Decision pre-risk: supervised proposal apply + copy-signal boost.
+  function runDecisionPreRisk(
+    decision: AgentDecision,
+    _pos: PositionRecord | undefined,
+    _hasOpenPosition: boolean,
+  ): Effect.Effect<
+    {
+      decision: AgentDecision;
+      appliedQueuedProposalId: string | undefined;
+      appliedAgentProposal: boolean;
+      proposalValidated: boolean;
+      preApplyDecision: AgentDecision | undefined;
+    },
+    Error
+  > {
+    return Effect.gen(function* () {
+      let appliedQueuedProposalId: string | undefined;
+      let appliedAgentProposal = false;
+      let proposalValidated = false;
+      let preApplyDecision: AgentDecision | undefined;
+      if (rt.config.agentProposalMode === "supervised") {
+        const now = Date.now();
+        const agentProposal = yield* frame.resolveQueuedProposal(now);
+        if (agentProposal) {
+          const applied = yield* frame.applyDecisionProposal(decision, agentProposal, now);
+          decision = applied.decision;
+          preApplyDecision = applied.preApplyDecision;
+          proposalValidated = applied.proposalValidated;
+          appliedAgentProposal = applied.appliedAgentProposal;
+          appliedQueuedProposalId = applied.appliedQueuedProposalId;
+        }
+      }
+
+      // Supervised mode gates execution on human approval: without an applied
+      // approved proposal, ENTER/REBALANCE decisions are held until one is
+      // available. Deterministic EXITs are exempt — they are safety actions
+      // the engine keeps final authority over.
+      decision = yield* frame.checkSupervisedHold(decision, appliedQueuedProposalId);
+
+      decision = yield* frame.applyCopySignalBoostStep(decision);
+      return {
+        decision,
+        appliedQueuedProposalId,
+        appliedAgentProposal,
+        proposalValidated,
+        preApplyDecision,
+      };
+    });
+  }
+  frame.commitReservedSolLamports = commitReservedSolLamports;
+  frame.refundReservedSolLamportsOnSkip = refundReservedSolLamportsOnSkip;
+  frame.executeDecisionTail = executeDecisionTail;
+  frame.refreshPostExecutionWallet = refreshPostExecutionWallet;
+  frame.recordPostExecutionAudit = recordPostExecutionAudit;
+  frame.updatePostExecutionBookkeeping = updatePostExecutionBookkeeping;
+  frame.runDecisionPreRisk = runDecisionPreRisk;
+}

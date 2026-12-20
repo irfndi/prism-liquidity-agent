@@ -1359,7 +1359,14 @@ describe("agent-surface eval root commands", () => {
 
 describe("agent-surface eval safety wiring", () => {
   const programSource = () =>
-    readFileSync(fileURLToPath(new URL("../engine/program.ts", import.meta.url)), "utf8");
+    [
+      "../engine/program.ts",
+      "../engine/cycle/live-pool-screening.ts",
+      "../engine/cycle/live-pool-valuation.ts",
+      "../engine/cycle/live-evaluate-pool.ts",
+    ]
+      .map((path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8"))
+      .join("\n");
 
   /**
    * A complete wiring fixture: the service handle, the screen, the scan-loop
