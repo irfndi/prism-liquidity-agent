@@ -296,7 +296,7 @@ const GROUPS: readonly CommandGroup[] = [
     stubs: [
       {
         name: "telemetry",
-        description: "Inspect or control Prism client error telemetry",
+        description: "Manage local-first, opt-in fleet telemetry consent and spool",
       },
     ],
     load: exported(async () => [(await import("./telemetry.js")).telemetryCommand]),
