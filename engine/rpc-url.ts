@@ -479,7 +479,6 @@ export function redactRpcText(text: string): string {
 export const RPC_SECRET_ENV_KEYS = [
   "SOLANA_RPC_URL",
   "SOLANA_RPC_FALLBACK_URL",
-  "SOLANA_RPC_FALLBACK_URLS",
   "TX_HISTORY_RPC_URL",
   "TX_HISTORY_RPC_FALLBACK_URL",
   "SOLANA_SEND_TX_RPC_URL",

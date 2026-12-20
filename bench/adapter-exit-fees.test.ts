@@ -716,6 +716,78 @@ describe("AdapterService.claimFees netFeesUsd", () => {
     }
   });
 
+  it("prices both legs of the net claim mint-based with per-leg decimals", async () => {
+    dlmmState.current = makeFakeDlmm({
+      positionData: makePositionData({
+        feeX: new BN(500_000_000), // 0.5 X (9 dec)
+        feeY: new BN(100_000_000), // 100 Y (6 dec)
+      }),
+    });
+    mockRpcSendPipeline();
+    const restore = mockPrices({
+      [TOKEN_X.toBase58()]: 150,
+      [TOKEN_Y.toBase58()]: 1,
+    });
+    try {
+      const result = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.claimFees(POOL_ADDRESS, POSITION_ADDRESS);
+        }),
+      );
+      // 0.5 × 150 + 100 × 1 = 175 — per-leg decimals/prices, never
+      // (rawX + rawY) × one price (lamports + base-units would bill billions).
+      expect(result.netFeesUsd).toBeCloseTo(175, 6);
+      expect(result.netFeesUsd).toBeLessThan(1000);
+    } finally {
+      restore();
+    }
+  });
+
+  it("returns null netFeesUsd when the X leg alone is unpriceable", async () => {
+    dlmmState.current = makeFakeDlmm({
+      positionData: makePositionData({
+        feeX: new BN(500_000_000),
+        feeY: new BN(100_000_000),
+      }),
+    });
+    mockRpcSendPipeline();
+    const restore = mockPrices({ [TOKEN_Y.toBase58()]: 1 });
+    try {
+      const result = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.claimFees(POOL_ADDRESS, POSITION_ADDRESS);
+        }),
+      );
+      expect(result.netFeesUsd).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("returns null netFeesUsd when the Y leg alone is unpriceable", async () => {
+    dlmmState.current = makeFakeDlmm({
+      positionData: makePositionData({
+        feeX: new BN(500_000_000),
+        feeY: new BN(100_000_000),
+      }),
+    });
+    mockRpcSendPipeline();
+    const restore = mockPrices({ [TOKEN_X.toBase58()]: 150 });
+    try {
+      const result = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.claimFees(POOL_ADDRESS, POSITION_ADDRESS);
+        }),
+      );
+      expect(result.netFeesUsd).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
   it("records an overflowing net claim USD value as unknown", async () => {
     dlmmState.current = makeFakeDlmm({
       positionData: makePositionData({ feeY: new BN(25_000_000) }),
