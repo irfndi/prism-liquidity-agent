@@ -19,6 +19,10 @@
 \*     (OOR, low-yield, churn-throttle) and the consecutive-loss breaker /
 \*     trailing-sum kill switch (`buildKillSwitchCooldown`) can never shrink
 \*     an active cooldown. The OOR escalation count is monotonic by max too.
+\*     When the existing-row read FAILS at an arm site, no merge is possible:
+\*     the arm defers and leaves the persisted row untouched (ENTER is
+\*     latched fail-closed in-process, modeled there by TS tests) instead of
+\*     treating the unreadable row as empty and writing the desired horizon.
 \*   - Cooldown blocks ENTER only; EXIT is always allowed while cooling
 \*     (capital protection precedes every gate). Unknown priced closes (0)
 \*     neither count toward the streak nor break it.
@@ -39,6 +43,13 @@
 \*                               (CooldownBlocksEnter)
 \*   CooldownBlocksExit       -> EXIT refused while the pool is cooling down
 \*                               (CooldownNeverBlocksExit)
+\*   ArmOnReadErrorBug        -> (with CooldownReadError) an arm whose
+\*                               existing-row read failed merges against a
+\*                               presumed-empty row and writes the desired
+\*                               horizon, shrinking a longer persisted one
+\*                               (ArmNeverShrinksOnReadError). The fixed
+\*                               model defers the arm: the persisted row is
+\*                               untouched until a readable merge persists.
 \*
 \* Run:
 \*   bunx everystate -config CooldownFixed.cfg Cooldown.tla
@@ -49,6 +60,8 @@
 \*   bunx everystate -config CooldownExitHorizonBuggy.cfg Cooldown.tla
 \*   bunx everystate -config CooldownEnterBuggy.cfg Cooldown.tla
 \*   bunx everystate -config CooldownExitBuggy.cfg Cooldown.tla
+\*   bunx everystate -config CooldownReadFailFixed.cfg Cooldown.tla
+\*   bunx everystate -config CooldownReadFailBuggy.cfg Cooldown.tla
 
 EXTENDS Naturals, TLC
 
@@ -74,7 +87,9 @@ CONSTANTS
   CooldownAllowsEnter,    \* defect
   CooldownBlocksExit,     \* defect
   LedgerReadError,        \* the closed-position ledger read failed
-  LedgerErrorAllowsEnter  \* defect: read error treated as "no cooldown"
+  LedgerErrorAllowsEnter, \* defect: read error treated as "no cooldown"
+  CooldownReadError,      \* the existing-cooldown read at an arm site failed
+  ArmOnReadErrorBug       \* defect: arm writes desired despite the failed read
 
 VARIABLES
   clock,                  \* logical now 0..MaxClock
@@ -94,13 +109,19 @@ VARIABLES
   lastHorizon,            \* ghost: horizon after merge
   enteredDuringCooldown,  \* ghost: ENTER succeeded while cooling
   exitBlockedByCooldown,  \* ghost: EXIT refused while cooling
-  enteredWithUnreadableLedger  \* ghost: ENTER succeeded after a failed read
+  enteredWithUnreadableLedger, \* ghost: ENTER succeeded after a failed read
+  lastArmReadKnown,       \* ghost: last recorded arm merged a known row
+  readErrorArmRecorded,   \* ghost: an arm was attempted on a failed read
+  readErrorExisting,      \* ghost: persisted horizon before that arm
+  readErrorHorizon        \* ghost: horizon after that arm
 
 vars == <<clock, oorCount, cooldownUntil, closes, lossStreak, trailingSum,
           hasPosition, lastDensityClass, lastDensityDuration,
           oorEscalationBroken, lowYieldResetOor, armRecorded, lastExisting,
           lastDesired, lastHorizon, enteredDuringCooldown,
-          exitBlockedByCooldown, enteredWithUnreadableLedger>>
+          exitBlockedByCooldown, enteredWithUnreadableLedger,
+          lastArmReadKnown, readErrorArmRecorded, readErrorExisting,
+          readErrorHorizon>>
 
 MaxNat(a, b) == IF a >= b THEN a ELSE b
 CoolingDown == clock < cooldownUntil
@@ -140,6 +161,10 @@ Init ==
   /\ enteredDuringCooldown = FALSE
   /\ exitBlockedByCooldown = FALSE
   /\ enteredWithUnreadableLedger = FALSE
+  /\ lastArmReadKnown = TRUE
+  /\ readErrorArmRecorded = FALSE
+  /\ readErrorExisting = 0
+  /\ readErrorHorizon = 0
 
 Tick ==
   /\ clock < MaxClock
@@ -148,7 +173,9 @@ Tick ==
                  hasPosition, lastDensityClass, lastDensityDuration,
                  oorEscalationBroken, lowYieldResetOor, armRecorded,
                  lastExisting, lastDesired, lastHorizon,
-                 enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger>>
+                 enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger,
+                 lastArmReadKnown, readErrorArmRecorded, readErrorExisting,
+                 readErrorHorizon>>
 
 \* OOR exit: increment the persisted counter, choose the escalated repeat
 \* duration once existing + 1 reaches MaxOorExits, and merge the horizon by
@@ -160,17 +187,20 @@ RecordOorExit ==
       existing == cooldownUntil
       desired == clock + actual
       merged == IF ReplaceExitHorizonBug THEN desired ELSE MaxNat(existing, desired)
-  IN /\ oorCount < MaxCloses
+  IN /\ ~CooldownReadError
+     /\ oorCount < MaxCloses
      /\ oorCount' = newCount
      /\ cooldownUntil' = merged
      /\ armRecorded' = TRUE
+     /\ lastArmReadKnown' = TRUE
      /\ lastExisting' = existing
      /\ lastDesired' = desired
      /\ lastHorizon' = merged
      /\ oorEscalationBroken' = (oorEscalationBroken \/ (actual /= expected))
      /\ UNCHANGED <<clock, closes, lossStreak, trailingSum, hasPosition,
                     lastDensityClass, lastDensityDuration, lowYieldResetOor,
-                    enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger>>
+                    enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger,
+                    readErrorArmRecorded, readErrorExisting, readErrorHorizon>>
 
 \* Low-yield exit: scale duration by fee density; preserve the OOR counter;
 \* merge the horizon by MAX with the existing persisted cooldown.
@@ -179,10 +209,12 @@ LowYieldExit(class) ==
       existing == cooldownUntil
       desired == clock + duration
       merged == IF ReplaceExitHorizonBug THEN desired ELSE MaxNat(existing, desired)
-  IN /\ lastDensityClass' = class
+  IN /\ ~CooldownReadError
+     /\ lastDensityClass' = class
      /\ lastDensityDuration' = duration
      /\ cooldownUntil' = merged
      /\ armRecorded' = TRUE
+     /\ lastArmReadKnown' = TRUE
      /\ lastExisting' = existing
      /\ lastDesired' = desired
      /\ lastHorizon' = merged
@@ -190,7 +222,8 @@ LowYieldExit(class) ==
      /\ lowYieldResetOor' = (lowYieldResetOor \/ (oorCount' /= oorCount))
      /\ UNCHANGED <<clock, closes, lossStreak, trailingSum, hasPosition,
                     oorEscalationBroken, enteredDuringCooldown,
-                    exitBlockedByCooldown, enteredWithUnreadableLedger>>
+                    exitBlockedByCooldown, enteredWithUnreadableLedger,
+                    readErrorArmRecorded, readErrorExisting, readErrorHorizon>>
 
 \* One priced-close observation: code 0 = unknown/non-finite (neither counts
 \* nor breaks the streak), 1 = priced loss, 2 = priced win/flat (resets).
@@ -206,22 +239,122 @@ RecordPricedClose(code) ==
   /\ UNCHANGED <<clock, oorCount, cooldownUntil, hasPosition,
                  lastDensityClass, lastDensityDuration, oorEscalationBroken,
                  lowYieldResetOor, armRecorded, lastExisting, lastDesired,
-                 lastHorizon, enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger>>
+                 lastHorizon, enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger,
+                 lastArmReadKnown, readErrorArmRecorded, readErrorExisting, readErrorHorizon>>
 
-\* Shared persisted cooldown arm with horizon merge by MAX.
+\* Shared persisted cooldown arm with horizon merge by MAX. On a failed
+\* existing-row read the readable arm is unreachable (see the *OnReadError
+\* actions below): no merge can be computed against an unknown row.
 ArmCooldown(desiredUntil) ==
   LET existing == cooldownUntil
       merged == IF ReplaceHorizonBug THEN desiredUntil
                 ELSE MaxNat(existing, desiredUntil)
-  IN /\ cooldownUntil' = merged
+  IN /\ ~CooldownReadError
+     /\ cooldownUntil' = merged
      /\ armRecorded' = TRUE
+     /\ lastArmReadKnown' = TRUE
      /\ lastExisting' = existing
      /\ lastDesired' = desiredUntil
      /\ lastHorizon' = merged
      /\ UNCHANGED <<clock, oorCount, closes, lossStreak, trailingSum,
                     hasPosition, lastDensityClass, lastDensityDuration,
                     oorEscalationBroken, lowYieldResetOor,
+                    enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger,
+                    readErrorArmRecorded, readErrorExisting, readErrorHorizon>>
+
+\* Pre-existing persisted horizon, seeded once before the read outage: the
+\* row was written by an earlier readable arm, so it is a real horizon the
+\* read-error arms must never shrink. Seed-only modeling device, enabled
+\* only in CooldownReadError configs.
+SeedExistingCooldown(value) ==
+  /\ CooldownReadError
+  /\ cooldownUntil = 0
+  /\ value \in {StaticMs, KillSwitchCooldownMs, RepeatOorMs}
+  /\ cooldownUntil' = value
+  /\ armRecorded' = TRUE
+  /\ lastArmReadKnown' = TRUE
+  /\ lastExisting' = value
+  /\ lastDesired' = value
+  /\ lastHorizon' = value
+  /\ UNCHANGED <<clock, oorCount, closes, lossStreak, trailingSum,
+                 hasPosition, lastDensityClass, lastDensityDuration,
+                 oorEscalationBroken, lowYieldResetOor,
+                 enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger,
+                 readErrorArmRecorded, readErrorExisting, readErrorHorizon>>
+
+\* Read-failure breaker/kill-switch arm: the existing row is unreadable, so
+\* no max can be computed. Fixed: defer (persisted horizon untouched).
+\* ArmOnReadErrorBug: merge against a presumed-empty row and write the
+\* desired horizon (setPoolCooldown INSERT OR REPLACE), shrinking any
+\* longer persisted horizon.
+ArmCooldownOnReadError(desiredUntil) ==
+  LET existing == cooldownUntil
+      merged == IF ArmOnReadErrorBug THEN desiredUntil ELSE existing
+  IN /\ CooldownReadError
+     /\ cooldownUntil' = merged
+     /\ armRecorded' = TRUE
+     /\ lastArmReadKnown' = FALSE
+     /\ lastExisting' = existing
+     /\ lastDesired' = desiredUntil
+     /\ lastHorizon' = merged
+     /\ readErrorArmRecorded' = TRUE
+     /\ readErrorExisting' = existing
+     /\ readErrorHorizon' = merged
+     /\ UNCHANGED <<clock, oorCount, closes, lossStreak, trailingSum,
+                    hasPosition, lastDensityClass, lastDensityDuration,
+                    oorEscalationBroken, lowYieldResetOor,
                     enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger>>
+
+\* Read-failure OOR-exit arm: same defer-or-shrink choice; the fixed model
+\* also leaves the persisted OOR counter untouched (nothing is written).
+OorExitOnReadError ==
+  LET newCount == oorCount + 1
+      expected == IF newCount >= MaxOorExits THEN RepeatOorMs ELSE OorMs
+      actual == IF IgnoreOorEscalation THEN OorMs ELSE expected
+      existing == cooldownUntil
+      desired == clock + actual
+      merged == IF ArmOnReadErrorBug THEN desired ELSE existing
+  IN /\ CooldownReadError
+     /\ oorCount < MaxCloses
+     /\ oorCount' = IF ArmOnReadErrorBug THEN newCount ELSE oorCount
+     /\ cooldownUntil' = merged
+     /\ armRecorded' = TRUE
+     /\ lastArmReadKnown' = FALSE
+     /\ lastExisting' = existing
+     /\ lastDesired' = desired
+     /\ lastHorizon' = merged
+     /\ readErrorArmRecorded' = TRUE
+     /\ readErrorExisting' = existing
+     /\ readErrorHorizon' = merged
+     /\ oorEscalationBroken' = (oorEscalationBroken \/ (actual /= expected))
+     /\ UNCHANGED <<clock, closes, lossStreak, trailingSum, hasPosition,
+                    lastDensityClass, lastDensityDuration, lowYieldResetOor,
+                    enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger>>
+
+\* Read-failure low-yield arm: same defer-or-shrink choice; the OOR counter
+\* is preserved on both paths (the defect here is horizon replacement).
+LowYieldExitOnReadError(class) ==
+  LET duration == DensityDuration(class)
+      existing == cooldownUntil
+      desired == clock + duration
+      merged == IF ArmOnReadErrorBug THEN desired ELSE existing
+  IN /\ CooldownReadError
+     /\ lastDensityClass' = class
+     /\ lastDensityDuration' = duration
+     /\ cooldownUntil' = merged
+     /\ armRecorded' = TRUE
+     /\ lastArmReadKnown' = FALSE
+     /\ lastExisting' = existing
+     /\ lastDesired' = desired
+     /\ lastHorizon' = merged
+     /\ readErrorArmRecorded' = TRUE
+     /\ readErrorExisting' = existing
+     /\ readErrorHorizon' = merged
+     /\ oorCount' = oorCount
+     /\ lowYieldResetOor' = lowYieldResetOor
+     /\ UNCHANGED <<clock, closes, lossStreak, trailingSum, hasPosition,
+                    oorEscalationBroken, enteredDuringCooldown,
+                    exitBlockedByCooldown, enteredWithUnreadableLedger>>
 
 \* Consecutive-loss breaker arm (findConsecutiveLossTrips). Disabled at 0.
 BreakerScan ==
@@ -250,7 +383,8 @@ AttemptEnter ==
                     trailingSum, lastDensityClass, lastDensityDuration,
                     oorEscalationBroken, lowYieldResetOor, armRecorded,
                     lastExisting, lastDesired, lastHorizon,
-                    exitBlockedByCooldown>>
+                    exitBlockedByCooldown, lastArmReadKnown,
+                    readErrorArmRecorded, readErrorExisting, readErrorHorizon>>
 
 \* EXIT: always allowed while a position exists, even during cooldown
 \* (capital protection precedes every gate); the defect blocks it and records.
@@ -266,7 +400,9 @@ AttemptExit ==
                     trailingSum, lastDensityClass, lastDensityDuration,
                     oorEscalationBroken, lowYieldResetOor, armRecorded,
                     lastExisting, lastDesired, lastHorizon,
-                    enteredDuringCooldown, enteredWithUnreadableLedger>>
+                    enteredDuringCooldown, enteredWithUnreadableLedger,
+                    lastArmReadKnown, readErrorArmRecorded, readErrorExisting,
+                    readErrorHorizon>>
 
 Next ==
   \/ RecordOorExit
@@ -274,6 +410,11 @@ Next ==
   \/ \E code \in {0, 1, 2}: RecordPricedClose(code)
   \/ BreakerScan
   \/ KillSwitchScan
+  \/ \E value \in {StaticMs, KillSwitchCooldownMs, RepeatOorMs}: SeedExistingCooldown(value)
+  \/ OorExitOnReadError
+  \/ \E class \in {"low", "mid", "high"}: LowYieldExitOnReadError(class)
+  \/ \E desired \in {clock + BreakerCooldownMs, clock + KillSwitchCooldownMs,
+                      clock + FloorMs, clock + StaticMs}: ArmCooldownOnReadError(desired)
   \/ AttemptEnter
   \/ AttemptExit
   \/ Tick
@@ -300,6 +441,10 @@ TypeInvariant ==
   /\ enteredDuringCooldown \in BOOLEAN
   /\ exitBlockedByCooldown \in BOOLEAN
   /\ enteredWithUnreadableLedger \in BOOLEAN
+  /\ lastArmReadKnown \in BOOLEAN
+  /\ readErrorArmRecorded \in BOOLEAN
+  /\ readErrorExisting \in Nat
+  /\ readErrorHorizon \in Nat
 
 \* OOR escalation: at the threshold the repeat duration is used.
 OorEscalationEscalates == oorEscalationBroken = FALSE
@@ -312,9 +457,18 @@ LowYieldPreservesOorCount == lowYieldResetOor = FALSE
 FeeDensityBandMonotone ==
   lastDensityDuration = ExpectedDensityDuration(lastDensityClass)
 
-\* Kill-switch/breaker horizon merge is max(existing, desired).
+\* Readable kill-switch/breaker/exit horizon merge is max(existing, desired).
+\* A read-failure arm records lastArmReadKnown = FALSE instead: no merge was
+\* computed against a known row, so max-merging is vacuous for that record
+\* and ArmNeverShrinksOnReadError below carries the property.
 HorizonMergeIsMax ==
-  (~armRecorded) \/ lastHorizon = MaxNat(lastExisting, lastDesired)
+  (~armRecorded) \/ (~lastArmReadKnown) \/ lastHorizon = MaxNat(lastExisting, lastDesired)
+
+\* An arm attempted on a failed existing-row read never shrinks the
+\* persisted horizon: the fixed model defers (horizon unchanged); writing
+\* the desired horizon against a presumed-empty row can only shrink it.
+ArmNeverShrinksOnReadError ==
+  (~readErrorArmRecorded) \/ (readErrorHorizon >= readErrorExisting)
 
 \* Cooldown blocks ENTER only.
 CooldownBlocksEnter == enteredDuringCooldown = FALSE

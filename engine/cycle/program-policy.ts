@@ -36,7 +36,14 @@ import {
 } from "../strategy-service.js";
 import { type TokenRiskSignal } from "../token-risk-service.js";
 import { buildTpLadder, serializeTpLadder } from "../tp-ladder.js";
-import { ActionType, AgentDecision, AgentProposal, PoolMetrics, PoolState } from "../types.js";
+import {
+  ActionType,
+  AgentDecision,
+  AgentProposal,
+  PoolCooldown,
+  PoolMetrics,
+  PoolState,
+} from "../types.js";
 import { poolCooldownWriteFailures } from "./cycle-support.js";
 import { AutonomousExecutionContext } from "./execution-context.js";
 import { Effect } from "effect";
@@ -166,6 +173,33 @@ function buildKillSwitchCooldown(
   };
 }
 
+/**
+ * Read the existing cooldown row for an arm merge. A failed read NEVER
+ * surfaces as "no cooldown": the caller must defer the arm (the latch is
+ * set here) because setPoolCooldown INSERT OR REPLACEs — merging against
+ * a presumed-empty row would shrink a longer active horizon.
+ */
+function readExistingCooldownForArm(
+  db: DbApi,
+  poolAddress: string,
+  armLabel: string,
+): Effect.Effect<{ ok: true; cooldown: PoolCooldown | null } | { ok: false }, never> {
+  return Effect.gen(function* () {
+    const existingRead = yield* db.getPoolCooldown(poolAddress).pipe(
+      Effect.map((cooldown) => ({ ok: true as const, cooldown })),
+      Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+    );
+    if (!existingRead.ok) {
+      poolCooldownWriteFailures.add(poolAddress);
+      console.warn(
+        `${armLabel} Pool ${poolAddress} existing cooldown read FAILED — arm deferred, ENTER blocked fail-closed until a merged arm persists: ${existingRead.error instanceof Error ? existingRead.error.message : String(existingRead.error)}`,
+      );
+      return { ok: false as const };
+    }
+    return { ok: true as const, cooldown: existingRead.cooldown };
+  });
+}
+
 /** Trailing-sum kill-switch arm: persist a cooldown per tripped pool. */
 export function armTrailingPnlCooldowns(args: {
   db: DbApi;
@@ -180,13 +214,23 @@ export function armTrailingPnlCooldowns(args: {
       thresholdUsd: args.thresholdUsd,
     });
     for (const trip of trips) {
-      const existing = yield* args.db
-        .getPoolCooldown(trip.poolAddress)
-        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const existingRead = yield* readExistingCooldownForArm(
+        args.db,
+        trip.poolAddress,
+        "[pool-pnl-kill-switch]",
+      );
+      if (!existingRead.ok) continue;
+      const existing = existingRead.cooldown;
       const latestPositionId = trip.positionIds[0] ?? "unknown";
       const observationMarker = `[pool-pnl-kill-switch] ${latestPositionId}`;
       const desiredUntil = Date.now() + args.cooldownMs;
-      if (shouldSkipKillSwitchRearm(existing, observationMarker, desiredUntil)) continue;
+      if (shouldSkipKillSwitchRearm(existing, observationMarker, desiredUntil)) {
+        // Readable row already covers this arm (same observation persisted,
+        // or a longer horizon): a latch from an earlier deferred/failed arm
+        // for this desired horizon is no longer needed.
+        poolCooldownWriteFailures.delete(trip.poolAddress);
+        continue;
+      }
       const cooldown = buildKillSwitchCooldown(
         trip.poolAddress,
         trip.positionIds.length,
@@ -232,13 +276,22 @@ export function armConsecutiveLossCooldowns(args: {
       maxConsecLosses: args.maxConsecLosses,
     });
     for (const trip of trips) {
-      const existing = yield* args.db
-        .getPoolCooldown(trip.poolAddress)
-        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const existingRead = yield* readExistingCooldownForArm(
+        args.db,
+        trip.poolAddress,
+        "[pool-pnl-kill-switch-consec]",
+      );
+      if (!existingRead.ok) continue;
+      const existing = existingRead.cooldown;
       const latestPositionId = trip.positionIds[0] ?? "unknown";
       const observationMarker = `[pool-pnl-kill-switch-consec] ${latestPositionId}`;
       const desiredUntil = Date.now() + args.cooldownMs;
-      if (shouldSkipKillSwitchRearm(existing, observationMarker, desiredUntil)) continue;
+      if (shouldSkipKillSwitchRearm(existing, observationMarker, desiredUntil)) {
+        // Readable row already covers this arm: clear any latch left by an
+        // earlier deferred/failed arm for this desired horizon.
+        poolCooldownWriteFailures.delete(trip.poolAddress);
+        continue;
+      }
       const cooldown = {
         poolAddress: trip.poolAddress,
         cooldownUntil: Math.max(existing?.cooldownUntil ?? 0, desiredUntil),
