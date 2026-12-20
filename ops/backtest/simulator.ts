@@ -1,0 +1,962 @@
+/**
+ * The replay driver: one tick strip through the shared decision/risk kernel
+ * (ENTER sizing/allocation, EXIT precedence, trailing stop, economic rebalance)
+ * with the live paper cost model. Per-pool and portfolio-free by design.
+ */
+import { trailingEquityUsd } from "../../engine/cycle/launch-helpers.js";
+import { evaluateReplayPool } from "../../engine/cycle/evaluate-pool.js";
+import { dynamicMinEntrySizeUsd, isBelowMinTicket } from "../../engine/entry-sizing.js";
+import {
+  DEFAULT_PAPER_PRIORITY_FEE_USD,
+  DEFAULT_PAPER_TX_COST_USD,
+  DEFAULT_SOL_PRICE_USD,
+  decomposePnl,
+  modelEntryOverhead,
+} from "../../engine/execution-reality.js";
+import { exitReasonTag } from "../../engine/exit-reason.js";
+import { stableDailyFeesUsd } from "../../engine/fee-capture.js";
+import { evaluateHotWindowEnter, hotWindowDayKey } from "../../engine/hot-window.js";
+import { createLogger } from "../../engine/logger.js";
+import { clmmPositionValue } from "../../engine/pnl.js";
+import { snapshotPriceDrift } from "../../engine/scan-set.js";
+import { DLMMStrategy } from "../../engine/strategy-service.js";
+import { hasMeasuredVolume } from "../../engine/types.js";
+import { computePassiveBenchmarks } from "./benchmarks.js";
+import {
+  entryCostIsLegacy,
+  feeHaircutScale,
+  paperSwapCostPct,
+  resolveEntryExecution,
+  resolveExitExecution,
+  splitLegacyCost,
+  type CostSplit,
+  type ExitExecution,
+} from "./costs.js";
+import {
+  appendTickReturn,
+  computeSharpeRatio,
+  inferTickIntervalMs,
+  initialReferencePoint,
+  isBinInRange,
+  positionHalfWidthOf,
+  requireNonEmptyTicks,
+  resolveEffectiveHalfWidth,
+  resolveExitNotional,
+  resolvePreFilterThresholds,
+  rebaseAfterEconomicRebalance,
+  resolveReplayFeeShare,
+  shouldExitOnDrift,
+  shouldRebalancePosition,
+  summarizeExitStats,
+  tagPreFilterRejection,
+  tickStatsSource,
+  trackPositionPeak,
+} from "./metrics.js";
+import {
+  buildExpectedProfitInputs,
+  buildTaInputs,
+  buildYieldMature,
+  captureEntryAprPct,
+} from "./replay-inputs.js";
+import { resolveReplayHotWindowConfig } from "./replay-config.js";
+import type { BacktestConfig, BacktestResultWithPassiveBenchmarks, HistoryTick } from "./types.js";
+
+const log = createLogger("Backtest");
+
+export function runBacktestFromTicks(
+  ticks: ReadonlyArray<HistoryTick>,
+  cfg: BacktestConfig,
+): BacktestResultWithPassiveBenchmarks {
+  const strategy = DLMMStrategy;
+  const initialValue = 10_000;
+  let portfolioValue = initialValue;
+  let rebalances = 0;
+  let totalFees = 0;
+  let totalIl = 0;
+  let totalSlippageAndShortfallUsd = 0;
+  let totalGasAndRentUsd = 0;
+  const tradePnls: number[] = [];
+
+  requireNonEmptyTicks(ticks.length);
+
+  const tickIntervalMs = inferTickIntervalMs(ticks);
+  const ticksPerYear = (365 * 24 * 60 * 60 * 1000) / tickIntervalMs;
+
+  const effectiveHalfWidth = resolveEffectiveHalfWidth(ticks[0]!.pool.binStep, cfg);
+
+  let previousTvl = ticks[0]!.pool.tvlUsd;
+  // Sliding 26h window anchor for price-drift metrics (live parity: the
+  // engine anchors fee/IL drift to the oldest snapshot in its 26h window;
+  // replay previously passed no drift context, so IL ran on the binStep
+  // proxy forever — fine pools got a permanent free pass).
+  let driftWindowAnchorIdx = 0;
+  const DRIFT_WINDOW_MS = 26 * 60 * 60 * 1000;
+  // TA closes window (BR8 review): live uses max(1h, 2×35 × scanInterval).
+  // Replay cadence is estimated from TRAILING ticks only (no look-ahead:
+  // a full-history median would let future ticks resize earlier windows).
+  let currentLowerBinId = ticks[0]!.pool.activeBinId - effectiveHalfWidth;
+  let currentUpperBinId = ticks[0]!.pool.activeBinId + effectiveHalfWidth;
+  let hasPosition = false;
+  let positionSizeUsd = 0;
+  let positionPeakUsd = 0;
+  // Refundable rent lock debited while a position is open (W3-FIDELITY).
+  let positionRentLockUsd = 0;
+  // Consecutive trailing-stop breach cycles (live trailingStopBreachCount):
+  // the kernel computes the next count; the driver persists it across ticks.
+  let trailingBreachCount = 0;
+  let lastRebalanceTick = -cfg.minHoldTicks;
+
+  // ── Admit/reject census + exit stats (backtest fidelity telemetry) ────────
+  // enterAttempts === admitted + sum(rejectionsByReason): every no-position
+  // tick is exactly one of {pre-filter reject, risk reject, admit}.
+  let enterAttempts = 0;
+  let admitted = 0;
+  const rejections: Record<string, number> = {};
+  const exitCounts: Record<string, number> = {};
+  const exitWins: Record<string, number> = {};
+  const exitHoldHours: Record<string, number[]> = {};
+  let entryTimestamp = 0;
+  let entryDepositedUsd = 0;
+  let positionFeesUsd = 0;
+  // BR8 review: lifetime debits the TA projection must carry to predict
+  // settlement — paid entry charge + prior rebalance debits (IL + swap;
+  // the mark re-bases after a rebalance, so both legs must be retained).
+  let positionRebalanceCostsUsd = 0;
+  let positionEntryCostUsd = 0;
+  // BR9: measured entry APR baseline (datapi prints only; 0 = unrecorded).
+  let entryAprPct = 0;
+  // AX-P hot-window lane state: null config = lane off (default, golden-safe).
+  // Trips/day + realized-by-day mirror live's hot_trips:<day> metadata counter
+  // and its closed-hot realized sum (readHotWindowDayState), at tick granularity.
+  const hotCfg = resolveReplayHotWindowConfig(cfg);
+  let positionMode: "normal" | "hot-window" = "normal";
+  const hotTripsByDay = new Map<string, number>();
+  const hotRealizedByDay = new Map<string, number>();
+
+  /** Daily-loss halt verdict for a tick instant (live: today's hot realized < −halt). */
+  function isHotHalted(atMs: number): boolean {
+    if (hotCfg === null) return false;
+    return (hotRealizedByDay.get(hotWindowDayKey(atMs)) ?? 0) < -hotCfg.dailyLossHaltUsd;
+  }
+
+  /** Whether the currently open position is a hot-window hold. */
+  function isHotHeld(): boolean {
+    const mode: "normal" | "hot-window" = positionMode;
+    return mode === "hot-window";
+  }
+
+  /** Book a closed hot position's realized PnL into its close-day ledger. */
+  function bookHotRealized(atMs: number, realizedUsd: number): void {
+    const key = hotWindowDayKey(atMs);
+    hotRealizedByDay.set(key, (hotRealizedByDay.get(key) ?? 0) + realizedUsd);
+  }
+  let [referencePrice, referenceBinId] = initialReferencePoint(ticks);
+  let emptyBinBypassNoted = false;
+
+  // Rejected tick: flatten the return and advance the TVL baseline.
+  function skipTick(tick: HistoryTick): void {
+    previousTvl = tick.pool.tvlUsd;
+    strategyReturns.push(0);
+  }
+
+  // Admit/reject census: every no-position tick is exactly one of
+  // {pre-filter reject, risk reject, admit}; enterAttempts never counts
+  // ticks while a position is held.
+  function recordRejection(tag: string): void {
+    if (hasPosition) return;
+    enterAttempts++;
+    rejections[tag] = (rejections[tag] ?? 0) + 1;
+  }
+
+  /**
+   * Pre-filter verdict handling (live parity): the pre-filter gates ENTER
+   * only. With no position the tick is skipped; held positions proceed
+   * through accrual + kernel so deteriorating TVL/auth cannot suppress the
+   * exits that protect them (Policy.tla SafetyPrecedence). Returns true
+   * when the tick must be skipped.
+   */
+  function handlePrefilterRejection(tick: HistoryTick, tag: string | null): boolean {
+    if (tag === null) return false;
+    recordRejection(tag);
+    if (hasPosition) return false;
+    skipTick(tick);
+    return true;
+  }
+
+  function recordExit(reason: string, atTick: number, realizedValueUsd: number): void {
+    exitCounts[reason] = (exitCounts[reason] ?? 0) + 1;
+    // A win = the hold realized (position value at exit + fees earned during
+    // the hold) at least the deposited amount.
+    if (realizedValueUsd >= entryDepositedUsd) exitWins[reason] = (exitWins[reason] ?? 0) + 1;
+    if (entryDepositedUsd > 0) {
+      tradePnls.push(realizedValueUsd - entryDepositedUsd);
+    }
+    const holdHours =
+      entryTimestamp > 0 ? (ticks[atTick]!.pool.timestamp - entryTimestamp) / 3_600_000 : 0;
+    (exitHoldHours[reason] ??= []).push(Math.max(0, holdHours));
+    entryTimestamp = 0;
+    entryDepositedUsd = 0;
+    positionFeesUsd = 0;
+    positionRebalanceCostsUsd = 0;
+    positionEntryCostUsd = 0;
+    entryAprPct = 0;
+    positionMode = "normal";
+  }
+
+  interface ExitAccounting {
+    readonly exit: ExitExecution;
+    readonly rentRefundUsd: number;
+  }
+
+  /**
+   * Book entry overhead + rent lock into the decomposition accumulators and
+   * return the total cash debit. Callers set position identity fields.
+   */
+  function bookEntryAccounting(tick: HistoryTick, sizeUsd: number): number {
+    const entry = resolveEntryExecution(cfg, sizeUsd);
+    totalSlippageAndShortfallUsd += entry.nonRefundable.slippage;
+    totalGasAndRentUsd += entry.nonRefundable.gasAndRent;
+    positionEntryCostUsd = entry.nonRefundable.total;
+    positionRentLockUsd = entry.rentLockUsd;
+    entryTimestamp = tick.pool.timestamp;
+    entryDepositedUsd = sizeUsd + entry.nonRefundable.total;
+    positionFeesUsd = 0;
+    positionRebalanceCostsUsd = 0;
+    return entry.totalCashOutUsd;
+  }
+
+  /** Book exit costs (and refundable rent-lock return) into the decomposition. */
+  function bookExitAccounting(tick: HistoryTick, exitNotionalUsd: number): ExitAccounting {
+    const exit = resolveExitExecution(cfg, {
+      exitNotionalUsd,
+      grossFeesUsd: positionFeesUsd,
+      tickTimestampMs: tick.pool.timestamp,
+      entryTimestampMs: entryTimestamp,
+      pool: tick.pool,
+    });
+    totalSlippageAndShortfallUsd += exit.slippage;
+    totalGasAndRentUsd += exit.gasAndRent;
+    const rentRefundUsd = positionRentLockUsd;
+    positionRentLockUsd = 0;
+    return { exit, rentRefundUsd };
+  }
+
+  const strategyReturns: number[] = [0];
+  let prevPortfolioValue = initialValue;
+
+  // Pre-filter evaluation for one tick: bin-util unknown handling (empty-bin
+  // tolerance) plus the strategy gate. Returns the rejection tag or null.
+  function evaluateTickPreFilter(
+    tick: HistoryTick,
+    metrics: ReturnType<typeof strategy.computeMetrics>,
+    auth: ReturnType<typeof strategy.checkVolumeAuthenticity>,
+  ): string | null {
+    // Empty bin array => bin utilization is UNKNOWN, not 0. The paper DB stores
+    // bins:[] for every snapshot row, so treating it as 0 rejects every tick
+    // and the replay measures nothing. Tolerate by default (mirrors the live
+    // "unknown metrics skip their gate" rule); with tolerance OFF the unknown
+    // degrades to 0 and the gate rejects exactly as the pre-fix replay did.
+    const binsEmpty = tick.binArray.bins.length === 0;
+    const tolerateEmptyBins = cfg.backtestTolerateEmptyBins ?? true;
+    const binUtilKnown = binsEmpty ? !tolerateEmptyBins : metrics.binUtilizationKnown;
+    if (binsEmpty && tolerateEmptyBins && !emptyBinBypassNoted) {
+      emptyBinBypassNoted = true;
+      log.debug(
+        "Empty bin array — bin utilization UNKNOWN, skipping the bin-util pre-filter gate",
+        { pool: tick.pool.address, timestamp: tick.pool.timestamp },
+      );
+    }
+    // AX-P: auth/bin-util floors come from cfg (evolved DB values fill them
+    // on the replay-source path); absent = the static literals this replay
+    // always used, so default-config outcomes (incl. the golden) are
+    // unchanged. The TVL floor stays the static 50k literal — the evolved
+    // threshold set has no TVL member (candidate-gate TVL is cfg.minPoolTvlUsd).
+    const { authThreshold, binUtilThreshold } = resolvePreFilterThresholds(cfg);
+    const preFilterPass = strategy.passesPreFilter(
+      tick.pool,
+      auth.score,
+      metrics.binUtilization,
+      cfg.minPoolTvlUsd ?? 50_000,
+      authThreshold,
+      binUtilThreshold,
+      // Mirror the live call: unknown metrics skip their gate instead of
+      // auto-failing on a fabricated 0 (hasMeasuredVolume(metrics)).
+      hasMeasuredVolume(metrics),
+      binUtilKnown,
+    );
+    if (preFilterPass) return null;
+    return tagPreFilterRejection(
+      tick.pool.tvlUsd,
+      hasMeasuredVolume(metrics),
+      auth.score,
+      authThreshold,
+    );
+  }
+
+  // Helper: compute position's share of pool fees for this tick.
+  // fees24hUsd is a 24h aggregate; scale it by the actual elapsed time since
+  // the preceding snapshot, then apply the position share of pool TVL.
+  // oxlint-disable-next-line complexity -- fee base/share/dilution/haircut composition.
+  function feesForTick(tickIndex: number): number {
+    const tick = ticks[tickIndex]!;
+    const tvl = tick.pool.tvlUsd;
+    if (tvl <= 0) return 0;
+    // Honest accrual (default): only datapi-measured fees book as PnL —
+    // modeled/heuristic fees are the binStep fiction the live gates exclude.
+    if (tick.pool.statsSource !== "datapi" && cfg.accrueUnmeasuredFees !== true) return 0;
+    const elapsedMs =
+      tickIndex > 0 ? ticks[tickIndex]!.pool.timestamp - ticks[tickIndex - 1]!.pool.timestamp : 0;
+    // P2 first-tick fix: zero elapsed time (tick 0 / duplicate timestamp)
+    // must accrue zero — never a free scan-interval fee credit.
+    if (!(Number.isFinite(elapsedMs) && elapsedMs > 0)) return 0;
+    // Live paper cap (resolvePaperAccrualWindowMs): gaps capped at 2× scan
+    // interval — a recording gap must not credit hours of fees live paper
+    // never books (BR9 review).
+    const intervalMs = Math.min(elapsedMs, 2 * tickIntervalMs);
+    const ticksPerYearForInterval = (365 * 24 * 60 * 60 * 1000) / intervalMs;
+    // Current position value (mark-to-market), distribution-aware share.
+    const markedValue = hasPosition ? markPositionValue(tick) : 0;
+    const size =
+      markedValue > 0 ? markedValue : positionSizeUsd > 0 ? positionSizeUsd : portfolioValue;
+    // #324 parity: same resolution chain as live accrual. Ticks carry no
+    // token decimals/prices, so valuedBins stays null (stable-capped tier
+    // when the tick has fee windows, legacy otherwise).
+    const { share: positionShare, baseFeesUsd } = resolveReplayFeeShare({
+      cfg,
+      sizeUsd: size,
+      tvlUsd: tvl,
+      fees24hUsd: tick.pool.fees24hUsd,
+      effectiveHalfWidth,
+      binStep: tick.pool.binStep,
+      lowerBinId: currentLowerBinId,
+      upperBinId: currentUpperBinId,
+      activeBinId: tick.pool.activeBinId,
+      stableDailyFeesUsd: stableDailyFeesUsd(tick.pool.feeYieldWindows, tvl),
+      valuedBins: null,
+      entryDistribution: "spot",
+    });
+    // Concentration-aware dilution: a position spread over `effectiveHalfWidth`
+    // bins captures ~(refWidth ÷ effectiveWidth) of the fee income the
+    // width-independent model assigns, because the same capital is thinned
+    // across more bins and only bins near the active market earn fees. Only
+    // applies when the caller opts in with a (narrow) reference width.
+    const dilution =
+      cfg.feeShareDilutionRefWidth && cfg.feeShareDilutionRefWidth > 0 && effectiveHalfWidth > 0
+        ? Math.min(1, cfg.feeShareDilutionRefWidth / effectiveHalfWidth)
+        : 1;
+    return (
+      (baseFeesUsd / ticksPerYearForInterval) *
+      365 *
+      positionShare *
+      dilution *
+      feeHaircutScale(cfg)
+    );
+  }
+
+  // In-range fee accrual for the tick: portfolio + held-position fees.
+  function accrueFees(tickIndex: number, inRange: boolean): number {
+    const feesThisTick = hasPosition && inRange ? feesForTick(tickIndex) : 0;
+    totalFees += feesThisTick;
+    portfolioValue += feesThisTick;
+    if (hasPosition) positionFeesUsd += feesThisTick;
+    return feesThisTick;
+  }
+
+  // Mark the open position to the current DLMM value (correct range-aware IL,
+  // includes token depreciation — NOT a flat floor). Falls back to full size
+  // when the anchor is unknown.
+  function markPositionValue(tick: HistoryTick): number {
+    return clmmPositionValue({
+      sizeUsd: positionSizeUsd,
+      anchorPrice: referencePrice,
+      anchorBinId: referenceBinId,
+      currentPrice: tick.pool.currentPrice,
+      lowerBinId: currentLowerBinId,
+      upperBinId: currentUpperBinId,
+      binStep: tick.pool.binStep,
+    }).lpValueUsd;
+  }
+
+  /**
+   * Ratchet the equity peak on PRE-accrual equity (live refreshPositionValue
+   * order: the peak update runs before paper fee accrual). Replay banks fees
+   * without redepositing, so legs stay null and recompounded nets to 0 —
+   * exactly the live-paper equity stock.
+   */
+  /** Post-accrual view: same mark/peak, cumulative fees including this tick. */
+  function withAccruedFees(position: ReturnType<typeof buildReplayPosition>) {
+    if (position === undefined) return undefined;
+    return { ...position, cumulativeFeesClaimedUsd: positionFeesUsd };
+  }
+
+  function ratchetPeakPreAccrual(position: ReturnType<typeof buildReplayPosition>) {
+    if (!hasPosition || position === undefined) return;
+    positionPeakUsd = trackPositionPeak(
+      positionPeakUsd,
+      trailingEquityUsd({
+        currentValueUsd: position.currentValueUsd,
+        cumulativeFeesClaimedUsd: position.cumulativeFeesClaimedUsd ?? 0,
+        cumulativeRewardsClaimedUsd: 0,
+        depositedUsd: positionSizeUsd,
+        entryAmountXUsd: null,
+        entryAmountYUsd: null,
+      }),
+    );
+  }
+
+  // Build the replay kernel's view of the open position: range-aware CLMM
+  // valuation (LP value + the HODL benchmark buried in the same model) so the
+  // IL-dominance fast EXIT can mark real IL. Undefined when no position.
+  function buildReplayPosition(tick: HistoryTick, inRange: boolean) {
+    if (!hasPosition) return undefined;
+    const val = clmmPositionValue({
+      sizeUsd: positionSizeUsd,
+      anchorPrice: referencePrice,
+      anchorBinId: referenceBinId,
+      currentPrice: tick.pool.currentPrice,
+      lowerBinId: currentLowerBinId,
+      upperBinId: currentUpperBinId,
+      binStep: tick.pool.binStep,
+    });
+    return {
+      poolAddress: tick.pool.address,
+      positionPubKey: `replay-${tick.pool.address}`,
+      lowerBinId: currentLowerBinId,
+      upperBinId: currentUpperBinId,
+      depositedUsd: positionSizeUsd,
+      currentValueUsd: val.lpValueUsd,
+      highestValueUsd: positionPeakUsd,
+      // IL-dominance inputs (the live engine's W15 seam): the position is
+      // OOR once the active bin leaves the range, HODL comes from the same
+      // CLMM model, and fees accrued reflect what fees would dominate.
+      outOfRange: !inRange,
+      hodlValueUsd: val.hodlValueUsd,
+      cumulativeFeesClaimedUsd: positionFeesUsd,
+      positionMode,
+    };
+  }
+
+  // Feed one tick through the shared decision/risk kernel.
+  /**
+   * AX-P hot-window ENTER (driver-side, live lane ownership): when flat and
+   * the lane qualifies + budgets allow, open at the lane's fixed size and
+   * return the post-entry portfolio value; null = lane does not enter this
+   * tick (normal path proceeds). Budgets mirror live resolveHotEnter: halt
+   * and trip-budget block; already-holding / non-hot-held / open-cap are
+   * structurally satisfied while flat in the single-position driver
+   * (maxOpen ≥ 1 assumed — a 0 cap blocks). Trigger A only: measured datapi
+   * 1h ratio from the tick's captured windows (live datapiStats analogue);
+   * flash spike trigger B is NOT mirrored (see BacktestConfig docs).
+   */
+  /** Hot ENTER budgets (live resolveHotEnter): halt + trip budget + open cap. */
+  function hotEnterBudgetsAllow(tick: HistoryTick): boolean {
+    if (hotCfg === null || hotCfg.maxOpen <= 0) return false;
+    if (isHotHalted(tick.pool.timestamp)) return false;
+    const dayKey = hotWindowDayKey(tick.pool.timestamp);
+    return (hotTripsByDay.get(dayKey) ?? 0) < hotCfg.maxTripsPerDay;
+  }
+
+  type HotWindowEnterResult =
+    | { readonly kind: "entered"; readonly portfolioValueUsd: number }
+    | { readonly kind: "min-ticket" };
+
+  function tryHotWindowEnter(
+    tick: HistoryTick,
+    portfolioValueUsd: number,
+  ): HotWindowEnterResult | null {
+    if (hotCfg === null || hasPosition || !hotEnterBudgetsAllow(tick)) return null;
+    const ratio =
+      tick.pool.statsSource === "datapi" ? (tick.pool.feeYieldWindows?.["1h"] ?? null) : null;
+    const verdict = evaluateHotWindowEnter({
+      config: hotCfg,
+      feeTvlRatio1h: ratio,
+      tvlUsd: tick.pool.tvlUsd,
+    });
+    if (!verdict.qualify) return null;
+    const openedValue = openHotPosition(
+      tick,
+      verdict.sizeUsd,
+      hotWindowDayKey(tick.pool.timestamp),
+      portfolioValueUsd,
+    );
+    if (openedValue === null) {
+      recordRejection("[min-ticket]");
+      return { kind: "min-ticket" };
+    }
+    return { kind: "entered", portfolioValueUsd: openedValue };
+  }
+
+  /** Open a hot-window position: ENTER settlement mirroring the kernel path. */
+  function openHotPosition(
+    tick: HistoryTick,
+    sizeUsd: number,
+    dayKey: string,
+    portfolioValueUsd: number,
+  ): number | null {
+    const minTicketUsd = dynamicMinEntrySizeUsd({
+      equityUsd: portfolioValueUsd,
+      minEntrySizeUsd: cfg.minEntrySizeUsd,
+      minEntrySizePct: cfg.minEntrySizePct,
+    });
+    if (isBelowMinTicket(sizeUsd, minTicketUsd)) return null;
+    hasPosition = true;
+    positionMode = "hot-window";
+    positionSizeUsd = sizeUsd;
+    positionPeakUsd = sizeUsd;
+    trailingBreachCount = 0;
+    currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
+    currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
+    const totalCashOutUsd = bookEntryAccounting(tick, sizeUsd);
+    entryAprPct = captureEntryAprPct(tick);
+    admitted++;
+    enterAttempts++;
+    hotTripsByDay.set(dayKey, (hotTripsByDay.get(dayKey) ?? 0) + 1);
+    referencePrice = tick.pool.currentPrice;
+    referenceBinId = tick.pool.activeBinId;
+    return portfolioValueUsd - totalCashOutUsd;
+  }
+
+  // oxlint-disable-next-line complexity -- kernel input assembly across replay gates.
+  function runReplayKernel(
+    tick: HistoryTick,
+    metrics: ReturnType<typeof strategy.computeMetrics>,
+    replayPosition: ReturnType<typeof buildReplayPosition>,
+    portfolioValueUsd: number,
+    netDriftBins: number,
+    tickIndex: number,
+  ) {
+    const taInputs = buildTaInputs({
+      cfg,
+      ticks,
+      tickIndex,
+      hasPosition,
+      entryTimestamp,
+      positionSizeUsd,
+      positionFeesUsd,
+      replayPosition,
+    });
+    const yieldMature = buildYieldMature({
+      cfg,
+      positionSizeUsd,
+      positionFeesUsd,
+      positionAgeMs: taInputs.positionAgeMs,
+    });
+    return evaluateReplayPool({
+      poolAddress: tick.pool.address,
+      activeBinId: tick.pool.activeBinId,
+      metrics,
+      position: replayPosition,
+      openPositions: replayPosition ? [replayPosition] : [],
+      portfolioValueUsd,
+      recentPnlUsd: portfolioValueUsd - initialValue,
+      trailingStopPct: cfg.trailingStopPct ?? 0.1,
+      trailingStopConfirmCycles: cfg.trailingStopConfirmCycles ?? 2,
+      trailingBreachCount,
+      netDriftBins,
+      momentumReferenceBins: cfg.momentumReferenceBins,
+      momentumConfBoost: cfg.momentumConfBoost,
+      minFeeIlRatio: cfg.minFeeIlRatio,
+      weightedEntryScoreThreshold: cfg.weightedEntryScoreThreshold,
+      maxNegativeDriftBins: cfg.maxNegativeDriftBins,
+      minPoolTvlUsd: cfg.minPoolTvlUsd,
+      // Cash = portfolio less the open position's deployed size (the driver
+      // never debits size from portfolioValue — settlements move deltas —
+      // so undeployed cash is derivable exactly).
+      walletBalanceUsd: portfolioValueUsd - (hasPosition ? positionSizeUsd : 0),
+      maxEntrySizeUsd: cfg.maxEntrySizeUsd,
+      maxEntrySizePct: cfg.maxEntrySizePct,
+      entrySizeFloorUsd: cfg.entrySizeFloorUsd,
+      minEntrySizeUsd: cfg.minEntrySizeUsd,
+      minEntrySizePct: cfg.minEntrySizePct,
+      risk: {
+        confidenceThreshold: cfg.confidenceThreshold ?? 0.65,
+        // B4: real AppConfig risk/range params (CLI loads them) instead of
+        // hardcoded divergent defaults; absent fields keep legacy fallbacks.
+        maxRebalanceRangeBins: cfg.maxRebalanceRangeBins ?? effectiveHalfWidth * 2,
+        stopLossPct: cfg.stopLossPct ?? 0.15,
+        maxPerPoolAllocationPct: cfg.maxPerPoolAllocationPct ?? 0.4,
+        maxPositionsPerPool: cfg.maxPositionsPerPool,
+      },
+      proposedSizeUsd: Math.min(portfolioValueUsd * 0.2, 2_000),
+      ilProtectionEnabled: cfg.ilProtectionEnabled ?? true,
+      ilDominanceExitFactor: cfg.ilDominanceExitFactor ?? 2,
+      ilDominanceMinUsd: cfg.ilDominanceMinUsd ?? 5,
+      taCloses: taInputs.taCloses,
+      positionAgeMs: taInputs.positionAgeMs,
+      taPolicy: taInputs.taPolicy,
+      hotWindow:
+        hotCfg === null ? undefined : { config: hotCfg, halted: isHotHalted(tick.pool.timestamp) },
+      // Lifetime debits the projection must carry: paid entry charge +
+      // prior rebalance debits (settlement-aligned projection, BR8 review).
+      taRebalanceCostsUsd: positionEntryCostUsd + positionRebalanceCostsUsd,
+      taProjectionCloseCostUsd: taInputs.taProjectionCloseCostUsd,
+      yieldEntryAprPct: entryAprPct,
+      yieldMature,
+      volumeAuthThreshold: cfg.volumeAuthThreshold,
+      yieldRegressionPct: cfg.yieldRegressionPct,
+      holdBiasEnabled: cfg.holdBiasEnabled,
+      expectedProfit: buildExpectedProfitInputs({
+        cfg,
+        ticks,
+        tick,
+        tickIndex,
+        effectiveHalfWidth,
+      }),
+    });
+  }
+
+  /**
+   * Post-decision drift handling gate (AX-P): live Phase1/Phase2 skip hot
+   * positions — the driver's economic rebalance / drift-exit artifacts must
+   * not manage a hot hold either. (After a hot EXIT settles, recordExit reset
+   * the mode; the drift path then no-ops on hasPosition=false + exitedThisTick.)
+   */
+  function applyPostDecisionDrift(
+    tick: HistoryTick,
+    tickIndex: number,
+    feesThisTick: number,
+    portfolioValueUsd: number,
+  ): number {
+    return isHotHeld()
+      ? portfolioValueUsd
+      : applyRebalanceDriftOrReenter(tick, tickIndex, feesThisTick, portfolioValueUsd);
+  }
+
+  /**
+   * Tick preamble (AX-P + pre-filter): a flat qualifying hot entry is booked
+   * here and the normal path skipped this tick (live lane ownership — hot
+   * ENTER suppresses the normal slot; held hot keeps the quality record
+   * alive so pre-filter failure never suppresses hot exits). Returns true
+   * when the tick is fully handled/skipped.
+   */
+  function skipTickForHotEnterOrPrefilter(
+    tick: HistoryTick,
+    metrics: ReturnType<typeof strategy.computeMetrics>,
+    auth: ReturnType<typeof strategy.checkVolumeAuthenticity>,
+  ): boolean {
+    const hotResult = tryHotWindowEnter(tick, portfolioValue);
+    if (hotResult !== null) {
+      if (hotResult.kind === "entered") {
+        portfolioValue = hotResult.portfolioValueUsd;
+        previousTvl = tick.pool.tvlUsd;
+        appendTickReturn(strategyReturns, prevPortfolioValue, portfolioValue);
+        prevPortfolioValue = portfolioValue;
+      } else {
+        skipTick(tick);
+      }
+      return true;
+    }
+    const rejectionTag = evaluateTickPreFilter(tick, metrics, auth);
+    const effectiveRejection = hasPosition && isHotHeld() ? null : rejectionTag;
+    return handlePrefilterRejection(tick, effectiveRejection);
+  }
+
+  for (let i = 0; i < ticks.length; i++) {
+    const tick = ticks[i]!;
+    while (
+      driftWindowAnchorIdx < i &&
+      ticks[driftWindowAnchorIdx]!.pool.timestamp < tick.pool.timestamp - DRIFT_WINDOW_MS
+    ) {
+      driftWindowAnchorIdx++;
+    }
+    // snapshotPriceDrift reads only element [0] (the window anchor), so
+    // pass the anchor alone — O(1) per tick instead of O(window).
+    const anchorTick = ticks[driftWindowAnchorIdx];
+    const driftSnapshots = [
+      { currentPrice: anchorTick!.pool.currentPrice, timestamp: anchorTick!.pool.timestamp },
+    ];
+    const previousTick = i > 0 ? ticks[i - 1]! : undefined;
+    const metrics = strategy.computeMetrics(
+      tick.pool,
+      tick.binArray,
+      previousTvl,
+      snapshotPriceDrift(
+        driftSnapshots,
+        previousTick
+          ? { currentPrice: previousTick.pool.currentPrice, timestamp: previousTick.pool.timestamp }
+          : undefined,
+      ),
+      tickStatsSource(previousTick),
+    );
+    // Match computeMetrics' wiring so this standalone auth score stays consistent
+    // with metrics.volumeAuthenticity: fees are measured only under the Data API.
+    const auth = strategy.checkVolumeAuthenticity(tick.pool, tick.pool.statsSource === "datapi");
+
+    if (skipTickForHotEnterOrPrefilter(tick, metrics, auth)) continue;
+
+    const inRange = isBinInRange(tick.pool.activeBinId, currentLowerBinId, currentUpperBinId);
+    // Live order (refreshPositionValue): ratchet the EQUITY peak on the
+    // PRE-accrual equity first, THEN accrue this tick's paper fees. Ratcheting
+    // post-accrual would record fee-driven peaks live never records and could
+    // fire the trailing stop on a later dip live would have held.
+    const preAccrualPosition = buildReplayPosition(tick, inRange);
+    ratchetPeakPreAccrual(preAccrualPosition);
+    const feesThisTick = accrueFees(i, inRange);
+    const replayPosition = withAccruedFees(preAccrualPosition);
+    // Net drift over the trailing ≤12-tick active-bin ring (live binHistory
+    // cap = max(volatilityLookback 12, recovery 10, 2) — ticks are the ring).
+    const driftRingStartIdx = Math.max(0, i - 11);
+    const netDriftBins = tick.pool.activeBinId - ticks[driftRingStartIdx]!.pool.activeBinId;
+    const replay = runReplayKernel(tick, metrics, replayPosition, portfolioValue, netDriftBins, i);
+    trailingBreachCount = replay.trailingBreachCount;
+    if (!replay.riskApproved) {
+      recordRejection(replay.rejectTag ?? "[risk-gate]");
+      skipTick(tick);
+      continue;
+    }
+    portfolioValue = applyReplayDecision(replay, replayPosition, tick, i, portfolioValue);
+
+    portfolioValue = applyPostDecisionDrift(tick, i, feesThisTick, portfolioValue);
+
+    previousTvl = tick.pool.tvlUsd;
+    appendTickReturn(strategyReturns, prevPortfolioValue, portfolioValue);
+    prevPortfolioValue = portfolioValue;
+  }
+
+  // Replay decision application: ENTER opens the position (paying the entry
+  // cost), EXIT realizes it (the IL-dominance exit ALSO realizes the IL it
+  // capped — mirroring the live engine, where closing an out-of-range
+  // position converts its IL into a realized loss), HOLD books nothing (the
+  // peak ratchet already happened pre-kernel).
+  function applyReplayDecision(
+    replay: ReturnType<typeof runReplayKernel>,
+    replayPosition: ReturnType<typeof buildReplayPosition>,
+    tick: HistoryTick,
+    tickIndex: number,
+    portfolioValueUsd: number,
+  ): number {
+    let value = portfolioValueUsd;
+    if (replay.decision.action === "ENTER") {
+      hasPosition = true;
+      positionMode = "normal";
+      positionSizeUsd = replay.adjustedSizeUsd;
+      positionPeakUsd = positionSizeUsd;
+      trailingBreachCount = 0;
+      // Re-center the range on ENTER (live recommendBinRange at the active
+      // bin): the range was initialized once at tick 0, so without this a
+      // re-entry days later was marked/accrued against a stale range around
+      // an old price — instant-OOR or wrong-shape IL arbitrarily far from live.
+      currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
+      currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
+      const totalCashOutUsd = bookEntryAccounting(tick, positionSizeUsd);
+      entryAprPct = captureEntryAprPct(tick);
+      value -= totalCashOutUsd;
+      admitted++;
+      enterAttempts++;
+      referencePrice = tick.pool.currentPrice;
+      referenceBinId = tick.pool.activeBinId;
+      return value;
+    }
+    if (replay.decision.action === "EXIT") {
+      // The IL-dominance exit fires EARLIER than the trail stop, so it caps
+      // the unbounded OOR bleed instead of waiting for a drawn-down breach.
+      // (Exit-kind census tags derive from the reasoning in exitReasonTag.)
+      const exitNotionalUsd = resolveExitNotional(replayPosition?.currentValueUsd, positionSizeUsd);
+      const { exit, rentRefundUsd } = bookExitAccounting(tick, exitNotionalUsd);
+      // Settle the position at its exit value on EVERY exit kind: the
+      // portfolio was never marked down during the hold (fees accrue in,
+      // price moves don't), so the full (exitNotional − size) delta — token
+      // depreciation AND IL — must land here. Previously only IL-dominance
+      // exits deducted anything (and only the IL slice), so trailing-stop
+      // sweeps reported stop exits as free.
+      const ilUsd =
+        replayPosition !== undefined
+          ? Math.max(0, replayPosition.hodlValueUsd - replayPosition.currentValueUsd)
+          : 0;
+      totalIl += ilUsd;
+      // AX-P: feed the hot daily-loss halt ledger (live sums closed hot rows).
+      if (isHotHeld()) {
+        bookHotRealized(
+          tick.pool.timestamp,
+          exitNotionalUsd + positionFeesUsd - exit.total - entryDepositedUsd,
+        );
+      }
+      value += exitNotionalUsd - positionSizeUsd - exit.total + rentRefundUsd;
+      recordExit(
+        exitReasonTag(replay.decision.reasoning),
+        tickIndex,
+        exitNotionalUsd + positionFeesUsd - exit.total,
+      );
+      hasPosition = false;
+      positionSizeUsd = 0;
+      positionPeakUsd = 0;
+      trailingBreachCount = 0;
+      return value;
+    }
+    // HOLD: peak already ratcheted pre-kernel on pre-accrual equity (live
+    // refreshPositionValue order) — nothing left to bookkeep here.
+    return value;
+  }
+
+  /**
+   * B1 fix: economic rebalance must realize the FULL mark-to-market move
+   * (directional price change + IL) and the swap/tx rebalance cost, then
+   * REBASE the position size to the post-cost value. The old code debited only
+   * V_HODL − V_LP + a 5bp-of-portfolio charge while leaving positionSizeUsd
+   * and the price anchor unchanged-sized — erasing every directional loss on
+   * a −10% rebalance. Equity conservation: value delta === markDelta − cost,
+   * and the embedded position is exactly newSize.
+   */
+  function applyEconomicRebalance(
+    tick: HistoryTick,
+    tickIndex: number,
+    feesThisTick: number,
+    value: number,
+  ): number {
+    const val = clmmPositionValue({
+      sizeUsd: positionSizeUsd,
+      anchorPrice: referencePrice,
+      anchorBinId: referenceBinId,
+      currentPrice: tick.pool.currentPrice,
+      lowerBinId: currentLowerBinId,
+      upperBinId: currentUpperBinId,
+      binStep: tick.pool.binStep,
+    });
+    const ilCost = Math.max(0, val.hodlValueUsd - val.lpValueUsd);
+    // Realistic rebalance cost (shared execution-reality model unless legacy
+    // explicit bps flags are in play). No rent lock: the position account is
+    // preserved by the atomic rebalance.
+    const costSplit: CostSplit = entryCostIsLegacy(cfg)
+      ? splitLegacyCost(cfg, Math.max(0, val.lpValueUsd), cfg.entryCostBps, true)
+      : (() => {
+          const model = modelEntryOverhead({
+            positionSizeUsd: Math.max(0, val.lpValueUsd),
+            swapCostPct: paperSwapCostPct(cfg),
+            txCostUsd: cfg.paperTxCostUsd ?? DEFAULT_PAPER_TX_COST_USD,
+            priorityFeeUsd: cfg.paperPriorityFeeUsd ?? DEFAULT_PAPER_PRIORITY_FEE_USD,
+            rentLockLamports: 0,
+            solPriceUsd: cfg.solPriceUsd ?? DEFAULT_SOL_PRICE_USD,
+          });
+          return {
+            total: model.nonRefundableUsd,
+            slippage: model.swapCostUsd,
+            gasAndRent: model.txGasUsd + model.priorityFeeUsd,
+          };
+        })();
+    const totalCost = costSplit.total;
+    const expectedFeesAhead = feesThisTick * cfg.minHoldTicks * 0.7;
+    const netBenefit = expectedFeesAhead - (ilCost + totalCost);
+    if (!(netBenefit > cfg.minNetBenefitUsd)) return value;
+
+    const rebase = rebaseAfterEconomicRebalance({
+      positionSizeUsd,
+      lpValueUsd: val.lpValueUsd,
+      costUsd: totalCost,
+    });
+    const nextValue = value + rebase.equityDeltaUsd;
+    rebalances++;
+    totalIl += ilCost;
+    totalSlippageAndShortfallUsd += costSplit.slippage;
+    totalGasAndRentUsd += costSplit.gasAndRent;
+    positionRebalanceCostsUsd += totalCost + Math.max(0, -rebase.markDeltaUsd);
+    // Shift the equity peak by the same realized delta so the trailing stop
+    // measures drawdown on the rebased position, never an erased loss.
+    positionPeakUsd = Math.max(rebase.newPositionSizeUsd, positionPeakUsd + rebase.equityDeltaUsd);
+    positionSizeUsd = rebase.newPositionSizeUsd;
+    currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
+    currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
+    referencePrice = tick.pool.currentPrice;
+    referenceBinId = tick.pool.activeBinId;
+    lastRebalanceTick = tickIndex;
+    return nextValue;
+  }
+
+  // Post-decision drift handling: economic rebalance (full mark + cost vs
+  // expected fees) or drift exit. B11: the invented `shouldReenterAfterDrift`
+  // heuristic was removed — live only enters through the decision kernel.
+  function applyRebalanceDriftOrReenter(
+    tick: HistoryTick,
+    tickIndex: number,
+    feesThisTick: number,
+    portfolioValueUsd: number,
+  ): number {
+    let value = portfolioValueUsd;
+    const positionCenter = (currentLowerBinId + currentUpperBinId) / 2;
+    const positionHalfWidth = positionHalfWidthOf(currentLowerBinId, currentUpperBinId);
+    const binDrift = Math.abs(tick.pool.activeBinId - positionCenter) / positionHalfWidth;
+
+    if (
+      shouldRebalancePosition(
+        hasPosition,
+        rebalances,
+        cfg.maxRebalances,
+        tickIndex,
+        lastRebalanceTick,
+        cfg.minHoldTicks,
+        binDrift,
+        cfg.driftThreshold,
+      )
+    ) {
+      return applyEconomicRebalance(tick, tickIndex, feesThisTick, value);
+    }
+    if (shouldExitOnDrift(binDrift, hasPosition)) {
+      const val = clmmPositionValue({
+        sizeUsd: positionSizeUsd,
+        anchorPrice: referencePrice,
+        anchorBinId: referenceBinId,
+        currentPrice: tick.pool.currentPrice,
+        lowerBinId: currentLowerBinId,
+        upperBinId: currentUpperBinId,
+        binStep: tick.pool.binStep,
+      });
+      const driftIlUsd = Math.max(0, val.hodlValueUsd - val.lpValueUsd);
+      const driftExitNotionalUsd = hasPosition ? markPositionValue(tick) : positionSizeUsd;
+      const { exit, rentRefundUsd } = bookExitAccounting(tick, driftExitNotionalUsd);
+      const driftExitRealizedUsd = driftExitNotionalUsd + positionFeesUsd - exit.total;
+      totalIl += driftIlUsd;
+      value += driftExitNotionalUsd - positionSizeUsd - exit.total + rentRefundUsd;
+      recordExit("drift", tickIndex, driftExitRealizedUsd);
+      hasPosition = false;
+      positionSizeUsd = 0;
+      positionPeakUsd = 0;
+      trailingBreachCount = 0;
+      return value;
+    }
+    return value;
+  }
+
+  const sharpe = computeSharpeRatio(strategyReturns, ticksPerYear);
+
+  const { winrateByExitReason, avgHoldHoursByExitReason } = summarizeExitStats(
+    exitCounts,
+    exitWins,
+    exitHoldHours,
+  );
+  const totalExits = Object.values(exitCounts).reduce((sum, n) => sum + n, 0);
+  const netPnlUsd = portfolioValue - initialValue;
+  const ilAndLvrUsd = netPnlUsd - totalFees + totalSlippageAndShortfallUsd + totalGasAndRentUsd;
+  const pnlDecomposition = decomposePnl({
+    grossFeesUsd: totalFees,
+    swapFeesUsd: totalFees,
+    farmRewardsUsd: 0,
+    ilAndLvrUsd,
+    slippageAndShortfallUsd: totalSlippageAndShortfallUsd,
+    gasAndRentUsd: totalGasAndRentUsd,
+  });
+
+  return {
+    poolAddress: ticks[0]!.pool.address,
+    startDate: ticks[0]!.pool.timestamp,
+    endDate: ticks[ticks.length - 1]!.pool.timestamp,
+    initialValueUsd: initialValue,
+    finalValueUsd: portfolioValue,
+    totalFeesUsd: totalFees,
+    totalIlUsd: totalIl,
+    netPnlUsd,
+    totalRebalances: rebalances,
+    // Realized-exit win rate (no lookahead): share of closed positions whose
+    // realized value covered their deposited basis incl. entry cost.
+    winRate:
+      totalExits > 0 ? Object.values(exitWins).reduce((sum, n) => sum + n, 0) / totalExits : 0,
+    sharpeRatio: sharpe,
+    enterAttempts,
+    admitted,
+    rejectionsByReason: rejections,
+    exitsByReason: exitCounts,
+    winrateByExitReason,
+    avgHoldHoursByExitReason,
+    passiveBenchmarks: computePassiveBenchmarks(ticks, cfg),
+    pnlDecomposition,
+    tradePnls,
+  };
+}

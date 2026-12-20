@@ -58,11 +58,9 @@ export const FILE_CAPS: ReadonlyMap<string, number> = new Map([
   ["engine/program.ts", 17862],
   ["engine/config-service.ts", 4488],
   // ── Declining allowlist: exact current size, shrink only ──────────────────
-  ["ops/backtest.ts", 3284],
   ["engine/autonomous-runtime.ts", 2922],
   ["engine/services.ts", 2353],
   ["engine/tx-history-reconcile.ts", 2213],
-  ["cli/config.ts", 2162],
 ]);
 
 /**
