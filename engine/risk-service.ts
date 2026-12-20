@@ -10,6 +10,7 @@ import type {
 } from "./types.js";
 import { shouldHoldForRecovery } from "./strategy-service.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
+import { assertFinitePositive } from "./invariants.js";
 
 /** Finite guard for gate 6 inputs (size/portfolio/exposure/cap/floor). */
 function positionSizeDataFinite(
@@ -73,12 +74,24 @@ export function evaluateRisk(
   if (stopLossRejection !== null) return stopLossRejection;
 
   const sizeRejection = checkPositionSizeGate(riskConfig, decision, ctx);
-  if (sizeRejection !== null) return sizeRejection;
+  if (sizeRejection !== null) return assertApprovedEnterSize(decision, sizeRejection);
 
   const rangeRejection = checkRebalanceRangeGate(riskConfig, decision, ctx);
   if (rangeRejection !== null) return rangeRejection;
 
-  return { approved: true, reason: "All risk checks passed" };
+  return assertApprovedEnterSize(decision, { approved: true, reason: "All risk checks passed" });
+}
+
+/** Any approved ENTER must carry a positive finite executable size. */
+function assertApprovedEnterSize(decision: AgentDecision, result: RiskResult): RiskResult {
+  if (result.approved && decision.action === "ENTER") {
+    assertFinitePositive(
+      result.adjustedSizeUsd ?? decision.positionSizeUsd,
+      "risk.approvedEntrySizeUsd",
+      { poolAddress: decision.poolAddress },
+    );
+  }
+  return result;
 }
 
 // ─── Numbered risk gates (evaluateRisk) ─────────────────────────────────────

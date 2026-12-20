@@ -1,4 +1,5 @@
 import type { FeeConversionLegResult } from "./services.js";
+import { assertValidFeeConversionOutput } from "./invariants.js";
 
 /**
  * Claimed-fee conversion ledger primitives.
@@ -76,5 +77,7 @@ export function aggregateConvertedOutput(
     }
     outputAtomic += BigInt(leg.outputAtomic);
   }
-  return { signatures, outputAtomic: unmeasuredConvertedLeg ? null : outputAtomic };
+  const aggregated = unmeasuredConvertedLeg ? null : outputAtomic;
+  assertValidFeeConversionOutput(aggregated, { fn: "aggregateConvertedOutput" });
+  return { signatures, outputAtomic: aggregated };
 }

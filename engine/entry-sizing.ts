@@ -3,6 +3,7 @@
  * engine/program.ts so both the normal entry path and the opt-in
  * idle-capital redeploy pass share one source of truth.
  */
+import { assertValidEntrySizeOutput } from "./invariants.js";
 
 /** Fraction of the wallet balance the conservative entry size may use. */
 export const ENTRY_SIZE_WALLET_FRACTION = 0.5;
@@ -150,11 +151,8 @@ export function computeEntrySizeUsd(input: EntrySizeInput): number {
     : ENTRY_SIZE_TVL_FRACTION;
   const walletHalfUsd = input.walletBalanceUsd * walletFraction;
   const tvlShareUsd = input.tvlUsd * tvlFraction;
-  const maxPositionSize = Math.min(
-    walletHalfUsd,
-    tvlShareUsd,
-    input.maxSizeUsd ?? ENTRY_SIZE_CAP_USD,
-  );
+  const maxSizeUsd = input.maxSizeUsd ?? ENTRY_SIZE_CAP_USD;
+  const maxPositionSize = Math.min(walletHalfUsd, tvlShareUsd, maxSizeUsd);
   // The floor must never fabricate size the caps cannot fund: the old
   // unconditional $10 floor sized a $10 entry on an $8 wallet (125% of
   // wallet), which then churned risk-gate dust rejections forever. The
@@ -164,7 +162,9 @@ export function computeEntrySizeUsd(input: EntrySizeInput): number {
   // (a misconfigured micro profile) must never return above the hard cap —
   // the result stays capped and lets `[min-ticket]` skip it fail-closed.
   const floorUsd = Math.min(input.floorUsd ?? ENTRY_SIZE_FLOOR_USD, maxPositionSize);
-  return Math.max(maxPositionSize, floorUsd, 0);
+  const sizeUsd = Math.max(maxPositionSize, floorUsd, 0);
+  assertValidEntrySizeOutput(sizeUsd, maxSizeUsd, { fn: "computeEntrySizeUsd" });
+  return sizeUsd;
 }
 
 export interface SlotAwareEntrySizeInput {
@@ -249,7 +249,26 @@ function resolveEqualSlotSize(args: {
   return 0;
 }
 
-export function computeSlotAwareEntrySizeUsd(input: SlotAwareEntrySizeInput): number {
+function resolveSlotAwareTvlCap(input: SlotAwareEntrySizeInput): number | undefined {
+  if (input.tvlCapUsd != null) return input.tvlCapUsd;
+  if (input.poolTvlUsd == null) return undefined;
+  return (
+    input.poolTvlUsd *
+    (validFraction(input.tvlFraction) ? input.tvlFraction : ENTRY_SIZE_TVL_FRACTION)
+  );
+}
+
+function slotAwareEntryCapUsd(input: SlotAwareEntrySizeInput): number {
+  const entryCap =
+    Number.isFinite(input.maxEntryUsd) && input.maxEntryUsd >= 0
+      ? input.maxEntryUsd
+      : Number.POSITIVE_INFINITY;
+  const allocationCap = finiteNonNegativeOrInfinity(input.maxPoolAllocationUsd);
+  const tvlCap = finiteNonNegativeOrInfinity(resolveSlotAwareTvlCap(input));
+  return Math.min(entryCap, allocationCap, tvlCap);
+}
+
+function resolveSlotAwareEntrySizeUsd(input: SlotAwareEntrySizeInput): number {
   if (!hasFiniteSlotSizingCore(input)) return 0;
   const spendable = Math.max(0, input.walletBalanceUsd - resolveGasReserveUsd(input.gasReserveUsd));
   const remainingSlots = Math.max(0, Math.floor(input.remainingSlots));
@@ -257,21 +276,22 @@ export function computeSlotAwareEntrySizeUsd(input: SlotAwareEntrySizeInput): nu
   const maxEntry = Math.max(0, input.maxEntryUsd);
   const slotsToFill = resolveSlotsToFill(spendable, remainingSlots, minTicket);
   if (slotsToFill <= 0) return 0;
-  const resolvedTvlCap =
-    input.tvlCapUsd != null
-      ? input.tvlCapUsd
-      : input.poolTvlUsd != null
-        ? input.poolTvlUsd *
-          (validFraction(input.tvlFraction) ? input.tvlFraction : ENTRY_SIZE_TVL_FRACTION)
-        : undefined;
   return resolveEqualSlotSize({
     spendable,
     slotsToFill,
     minTicket,
     maxEntry,
     maxPoolAllocation: finiteNonNegativeOrInfinity(input.maxPoolAllocationUsd),
-    tvlCap: finiteNonNegativeOrInfinity(resolvedTvlCap),
+    tvlCap: finiteNonNegativeOrInfinity(resolveSlotAwareTvlCap(input)),
   });
+}
+
+export function computeSlotAwareEntrySizeUsd(input: SlotAwareEntrySizeInput): number {
+  const sizeUsd = resolveSlotAwareEntrySizeUsd(input);
+  assertValidEntrySizeOutput(sizeUsd, slotAwareEntryCapUsd(input), {
+    fn: "computeSlotAwareEntrySizeUsd",
+  });
+  return sizeUsd;
 }
 
 /** Runtime effective min ticket: max(ENTRY_SIZE_FLOOR_USD, MIN_ENTRY_SIZE_USD, equity × MIN_ENTRY_SIZE_PCT). */

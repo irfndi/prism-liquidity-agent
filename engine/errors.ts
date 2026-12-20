@@ -1,21 +1,71 @@
-import { Data } from "effect";
-import type { EntryPreparationOutcome, FeeConversionLegResult } from "./types.js";
+import { Schema } from "effect";
 
-export class ConfigError extends Data.TaggedError("ConfigError")<{
-  readonly message: string;
-  readonly issues?: ReadonlyArray<{ readonly path: string; readonly message: string }>;
-}> {}
+export { InvariantViolationError } from "./invariants.js";
 
-export class AdapterError extends Data.TaggedError("AdapterError")<{
-  readonly message: string;
-  readonly poolAddress?: string;
-  readonly cause?: unknown;
+const FeeConversionLegResultSchema = Schema.Struct({
+  mint: Schema.String,
+  amountAtomic: Schema.String,
+  status: Schema.Literals(["converted", "skipped", "failed", "unresolved"]),
+  outputAtomic: Schema.NullOr(Schema.String),
+  signature: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+  passthrough: Schema.optionalKey(Schema.Boolean),
+  inputUsd: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+});
+
+const PartialCloseWithdrawalEvidenceSchema = Schema.Struct({
+  tokenXMint: Schema.optionalKey(Schema.String),
+  tokenYMint: Schema.optionalKey(Schema.String),
+  withdrawnXAtomic: Schema.optionalKey(Schema.String),
+  withdrawnYAtomic: Schema.optionalKey(Schema.String),
+  withdrawnXMeasured: Schema.optionalKey(Schema.Boolean),
+  withdrawnYMeasured: Schema.optionalKey(Schema.Boolean),
+});
+
+const EntryPreparationReceiptSchema = Schema.Struct({
+  inputMint: Schema.String,
+  outputMint: Schema.String,
+  inputAmountAtomic: Schema.BigInt,
+  acquiredAmountAtomic: Schema.BigInt,
+  txSignature: Schema.String,
+  inputUsd: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  acquiredUsd: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  feeUsd: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+});
+
+const EntryPreparationOutcomeSchema = Schema.Struct({
+  status: Schema.Literals(["complete", "partial"]),
+  receipts: Schema.Array(EntryPreparationReceiptSchema),
+});
+
+export class ConfigError extends Schema.TaggedError<
+  ConfigError,
+  { readonly brand: unique symbol }
+>()("ConfigError", {
+  message: Schema.String,
+  issues: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        path: Schema.String,
+        message: Schema.String,
+      }),
+    ),
+  ),
+}) {}
+
+export class AdapterError extends Schema.TaggedError<
+  AdapterError,
+  { readonly brand: unique symbol }
+>()("AdapterError", {
+  message: Schema.String,
+  poolAddress: Schema.optionalKey(Schema.String),
+  cause: Schema.optionalKey(Schema.Unknown),
   /**
    * Per-leg fee-conversion evidence when the conversion produced no output:
    * the caller records every attempted leg instead of a mint-less aggregate.
    */
-  readonly legResults?: ReadonlyArray<FeeConversionLegResult>;
-}> {}
+  legResults: Schema.optionalKey(Schema.Array(FeeConversionLegResultSchema)),
+}) {}
 
 /**
  * A transaction was BROADCAST but its landing could not be established (the
@@ -23,11 +73,14 @@ export class AdapterError extends Data.TaggedError("AdapterError")<{
  * callers must never resubmit a replacement — the signature is carried so the
  * outcome can be persisted as pending verification.
  */
-export class TxUnresolvedError extends Data.TaggedError("TxUnresolvedError")<{
-  readonly message: string;
-  readonly signature: string;
-  readonly cause?: unknown;
-}> {}
+export class TxUnresolvedError extends Schema.TaggedError<
+  TxUnresolvedError,
+  { readonly brand: unique symbol }
+>()("TxUnresolvedError", {
+  message: Schema.String,
+  signature: Schema.String,
+  cause: Schema.optionalKey(Schema.Unknown),
+}) {}
 
 /**
  * A multi-provider send operation ended without a definitive outcome because an
@@ -38,9 +91,12 @@ export class TxUnresolvedError extends Data.TaggedError("TxUnresolvedError")<{
  * resubmit a replacement, and a later provider-local refusal must not erase the
  * earlier ambiguous submission.
  */
-export class TxSendAmbiguityError extends Data.TaggedError("TxSendAmbiguityError")<{
-  readonly message: string;
-  readonly cause?: unknown;
+export class TxSendAmbiguityError extends Schema.TaggedError<
+  TxSendAmbiguityError,
+  { readonly brand: unique symbol }
+>()("TxSendAmbiguityError", {
+  message: Schema.String,
+  cause: Schema.optionalKey(Schema.Unknown),
   /**
    * The FINAL provider answered with a definite refusal (not a transport error
    * or breaker): the outcome stays unresolved because an earlier attempt may
@@ -48,8 +104,8 @@ export class TxSendAmbiguityError extends Data.TaggedError("TxSendAmbiguityError
    * read pool. Separate bit from the ambiguity itself so neither routing rule
    * erases the other.
    */
-  readonly readPoolWithheld?: boolean;
-}> {}
+  readPoolWithheld: Schema.optionalKey(Schema.Boolean),
+}) {}
 
 /**
  * Confirmation did not settle. `expired` is a PROVEN non-landing (safe to
@@ -57,11 +113,14 @@ export class TxSendAmbiguityError extends Data.TaggedError("TxSendAmbiguityError
  * ambiguous (the transaction may still land) and callers must upgrade it to
  * `TxUnresolvedError` rather than resubmit.
  */
-export class TxConfirmError extends Data.TaggedError("TxConfirmError")<{
-  readonly message: string;
-  readonly signature: string;
-  readonly reason: "expired" | "timeout" | "execution_failed";
-}> {}
+export class TxConfirmError extends Schema.TaggedError<
+  TxConfirmError,
+  { readonly brand: unique symbol }
+>()("TxConfirmError", {
+  message: Schema.String,
+  signature: Schema.String,
+  reason: Schema.Literals(["expired", "timeout", "execution_failed"]),
+}) {}
 
 /**
  * A live ENTER was submitted but not resolved. Mirrors `PositionCloseError`'s
@@ -69,15 +128,18 @@ export class TxConfirmError extends Data.TaggedError("TxConfirmError")<{
  * (never roll back, never resubmit); `not_submitted` means nothing left the
  * wallet. `positionPubKey` is the pre-generated position identity.
  */
-export class PositionEnterError extends Data.TaggedError("PositionEnterError")<{
-  readonly message: string;
-  readonly poolAddress: string;
-  readonly positionPubKey: string;
-  readonly outcome: "unknown" | "not_submitted";
-  readonly stage: "build" | "send" | "confirm" | "post_broadcast";
-  readonly submittedTxSignature: string | null;
-  readonly cause?: unknown;
-}> {}
+export class PositionEnterError extends Schema.TaggedError<
+  PositionEnterError,
+  { readonly brand: unique symbol }
+>()("PositionEnterError", {
+  message: Schema.String,
+  poolAddress: Schema.String,
+  positionPubKey: Schema.String,
+  outcome: Schema.Literals(["unknown", "not_submitted"]),
+  stage: Schema.Literals(["build", "send", "confirm", "post_broadcast"]),
+  submittedTxSignature: Schema.NullOr(Schema.String),
+  cause: Schema.optionalKey(Schema.Unknown),
+}) {}
 
 /** Pre/post wallet token deltas captured on a multi-tx partial close failure. */
 export interface PartialCloseWithdrawalEvidence {
@@ -89,73 +151,96 @@ export interface PartialCloseWithdrawalEvidence {
   readonly withdrawnYMeasured?: boolean | undefined;
 }
 
-export class PositionCloseError extends Data.TaggedError("PositionCloseError")<{
-  readonly message: string;
-  readonly poolAddress: string;
-  readonly positionPubKey: string;
-  readonly outcome: "unknown" | "not_submitted";
-  readonly stage: "build" | "send" | "confirm" | "post_broadcast";
-  readonly confirmedTxSignatures: readonly string[];
-  readonly submittedTxSignature: string | null;
-  readonly failedIndex: number | null;
-  readonly transactionCount: number;
-  readonly partialWithdrawal?: PartialCloseWithdrawalEvidence | undefined;
-  readonly cause?: unknown;
-}> {}
+export class PositionCloseError extends Schema.TaggedError<
+  PositionCloseError,
+  { readonly brand: unique symbol }
+>()("PositionCloseError", {
+  message: Schema.String,
+  poolAddress: Schema.String,
+  positionPubKey: Schema.String,
+  outcome: Schema.Literals(["unknown", "not_submitted"]),
+  stage: Schema.Literals(["build", "send", "confirm", "post_broadcast"]),
+  confirmedTxSignatures: Schema.Array(Schema.String),
+  submittedTxSignature: Schema.NullOr(Schema.String),
+  failedIndex: Schema.NullOr(Schema.Number),
+  transactionCount: Schema.Number,
+  partialWithdrawal: Schema.optionalKey(PartialCloseWithdrawalEvidenceSchema),
+  cause: Schema.optionalKey(Schema.Unknown),
+}) {}
 
-export class SwapQuoteError extends Data.TaggedError("SwapQuoteError")<{
-  readonly message: string;
-  readonly cause?: unknown;
-}> {}
+export class SwapQuoteError extends Schema.TaggedError<
+  SwapQuoteError,
+  { readonly brand: unique symbol }
+>()("SwapQuoteError", {
+  message: Schema.String,
+  cause: Schema.optionalKey(Schema.Unknown),
+}) {}
 
-export class SwapValidationError extends Data.TaggedError("SwapValidationError")<{
-  readonly stage: "quote" | "prepare" | "simulate" | "submit" | "status";
-  readonly reason:
-    | "malformed_payload"
-    | "mint_mismatch"
-    | "amount_mismatch"
-    | "route_mismatch"
-    | "stale_quote"
-    | "slippage_exceeded"
-    | "price_impact_exceeded"
-    | "simulation_failed"
-    | "simulation_required";
-  readonly message: string;
-  readonly cause?: unknown;
-}> {}
+export class SwapValidationError extends Schema.TaggedError<
+  SwapValidationError,
+  { readonly brand: unique symbol }
+>()("SwapValidationError", {
+  stage: Schema.Literals(["quote", "prepare", "simulate", "submit", "status"]),
+  reason: Schema.Literals([
+    "malformed_payload",
+    "mint_mismatch",
+    "amount_mismatch",
+    "route_mismatch",
+    "stale_quote",
+    "slippage_exceeded",
+    "price_impact_exceeded",
+    "simulation_failed",
+    "simulation_required",
+  ]),
+  message: Schema.String,
+  cause: Schema.optionalKey(Schema.Unknown),
+}) {}
 
-export class BlacklistError extends Data.TaggedError("BlacklistError")<{
-  readonly message: string;
-  readonly poolAddress?: string;
-}> {}
+export class BlacklistError extends Schema.TaggedError<
+  BlacklistError,
+  { readonly brand: unique symbol }
+>()("BlacklistError", {
+  message: Schema.String,
+  poolAddress: Schema.optionalKey(Schema.String),
+}) {}
 
-export class DiscoverPoolsError extends Data.TaggedError("DiscoverPoolsError")<{
-  readonly message: string;
-  readonly url: string;
-  readonly status?: number;
-  readonly cause?: unknown;
-}> {}
+export class DiscoverPoolsError extends Schema.TaggedError<
+  DiscoverPoolsError,
+  { readonly brand: unique symbol }
+>()("DiscoverPoolsError", {
+  message: Schema.String,
+  url: Schema.String,
+  status: Schema.optionalKey(Schema.Number),
+  cause: Schema.optionalKey(Schema.Unknown),
+}) {}
 
-export class EntryPrepError extends Data.TaggedError("EntryPrepError")<{
-  readonly code:
-    | "PRICE_UNAVAILABLE"
-    | "SWAP_QUOTE_FAILED"
-    | "SWAP_TRANSACTION_FAILED"
-    | "INSUFFICIENT_BALANCE_AFTER_SWAP"
-    | "INSUFFICIENT_USDC_BALANCE"
-    | "BALANCE_READ_FAILED"
-    | "NO_WALLET";
-  readonly message: string;
-  readonly poolAddress?: string;
-  readonly cause?: unknown;
-  readonly partialPreparation?: EntryPreparationOutcome;
-}> {}
+export class EntryPrepError extends Schema.TaggedError<
+  EntryPrepError,
+  { readonly brand: unique symbol }
+>()("EntryPrepError", {
+  code: Schema.Literals([
+    "PRICE_UNAVAILABLE",
+    "SWAP_QUOTE_FAILED",
+    "SWAP_TRANSACTION_FAILED",
+    "INSUFFICIENT_BALANCE_AFTER_SWAP",
+    "INSUFFICIENT_USDC_BALANCE",
+    "BALANCE_READ_FAILED",
+    "NO_WALLET",
+  ]),
+  message: Schema.String,
+  poolAddress: Schema.optionalKey(Schema.String),
+  cause: Schema.optionalKey(Schema.Unknown),
+  partialPreparation: Schema.optionalKey(EntryPreparationOutcomeSchema),
+}) {}
 
-export class PersistenceContractError extends Data.TaggedError("PersistenceContractError")<{
-  readonly entity: "token_candidate" | "execution_operation" | "settlement_job";
-  readonly field: "state" | "operation_type" | "status" | "destination_asset";
-  readonly value: string;
-}> {}
+export class PersistenceContractError extends Schema.TaggedError<
+  PersistenceContractError,
+  { readonly brand: unique symbol }
+>()("PersistenceContractError", {
+  entity: Schema.Literals(["token_candidate", "execution_operation", "settlement_job"]),
+  field: Schema.Literals(["state", "operation_type", "status", "destination_asset"]),
+  value: Schema.String,
+}) {}
 
 // Effect.tryPromise wraps rejections in UnknownException, whose `message` is a
 // generic "An error has occurred" wrapper — `String(err)` renders only that

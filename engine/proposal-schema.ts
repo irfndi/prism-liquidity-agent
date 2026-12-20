@@ -1,10 +1,13 @@
-import { Data, Effect, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import type { ActionType, AgentProposal } from "./types.js";
 
-export class ProposalParseError extends Data.TaggedError("ProposalParseError")<{
-  readonly message: string;
-  readonly cause?: unknown;
-}> {}
+export class ProposalParseError extends Schema.TaggedError<
+  ProposalParseError,
+  { readonly brand: unique symbol }
+>()("ProposalParseError", {
+  message: Schema.String,
+  cause: Schema.optionalKey(Schema.Unknown),
+}) {}
 
 const PROPOSAL_TTL_MS = 5 * 60 * 1000;
 
