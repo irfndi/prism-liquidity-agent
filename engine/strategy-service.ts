@@ -243,6 +243,58 @@ function computeTvlVelocity(
   return (pool.tvlUsd - previousTvlUsd) / previousTvlUsd;
 }
 
+/** Basis-point band for the measured volume-authenticity fee-rate outlier check. */
+const VOLUME_AUTH_FEE_RATE_LOWER_BPS = 2; // 0.0002 fraction
+const VOLUME_AUTH_FEE_RATE_DEFAULT_UPPER_BPS = 200; // 2% fallback when pool fee config is unknown
+const VOLUME_AUTH_FEE_RATE_HEADROOM_BPS = 100; // 1pp tolerance for blended 24h vs point-in-time dynamic fee
+
+/**
+ * Configured upper bound on measured fees/volume (in basis points):
+ * `max(2%, baseFeeRate + dynamicFeePct + 1pp)` when the pool carries exact
+ * fee metadata, else the legacy 2% ceiling. BinStep-100 pools have a 2% base
+ * fee PLUS a dynamic component, so a hardcoded 2% ceiling would penalize
+ * legitimate high-fee pools down to exactly 0.8 and silently fail the strict
+ * `volumeAuth > 0.8` candidate gate. The 1pp headroom covers the mismatch
+ * between 24h blended fees/volume and the current point-in-time dynamic fee.
+ */
+interface VolumeAuthFeeRateCeiling {
+  readonly hasConfig: boolean;
+  readonly upperBps: number;
+  readonly baseBps: number;
+  readonly dynamicBps: number;
+}
+
+function positiveFiniteOrNull(value: number | null | undefined): number | null {
+  if (value == null || !Number.isFinite(value) || !(value > 0)) return null;
+  return value;
+}
+
+function volumeAuthFeeRateCeilingBps(pool: PoolState): VolumeAuthFeeRateCeiling {
+  const baseRateField = positiveFiniteOrNull(pool.baseFeeRate);
+  const basePctField = positiveFiniteOrNull(pool.baseFeePct);
+  const baseRate = baseRateField ?? (basePctField === null ? null : basePctField / 100);
+  if (baseRate === null) {
+    return {
+      hasConfig: false,
+      upperBps: VOLUME_AUTH_FEE_RATE_DEFAULT_UPPER_BPS,
+      baseBps: 0,
+      dynamicBps: 0,
+    };
+  }
+  const baseBps = Math.round(baseRate * 10_000);
+  const dynamic = positiveFiniteOrNull(pool.dynamicFeePct);
+  const dynamicBps = dynamic === null ? 0 : Math.round(dynamic * 100);
+  return {
+    hasConfig: true,
+    baseBps,
+    dynamicBps,
+    upperBps: Math.max(
+      VOLUME_AUTH_FEE_RATE_DEFAULT_UPPER_BPS,
+      baseBps + dynamicBps + VOLUME_AUTH_FEE_RATE_HEADROOM_BPS,
+    ),
+  };
+}
+
 export const DLMMStrategy: StrategyApi = {
   computeMetrics(
     pool: PoolState,
@@ -349,10 +401,13 @@ export const DLMMStrategy: StrategyApi = {
     // The vol/tvl and low-tvl-wash components remain: they are real under gecko
     // (real volume + real reserve TVL).
     if (feesMeasured && pool.volume24hUsd > 0) {
-      const feeRate = pool.fees24hUsd / pool.volume24hUsd;
-      if (feeRate < 0.0002 || feeRate > 0.02) {
+      const feeRateBps = Math.round((pool.fees24hUsd / pool.volume24hUsd) * 10_000);
+      const ceiling = volumeAuthFeeRateCeilingBps(pool);
+      if (feeRateBps < VOLUME_AUTH_FEE_RATE_LOWER_BPS || feeRateBps > ceiling.upperBps) {
         score -= 0.2;
-        flags.push(`fee-rate=${(feeRate * 100).toFixed(4)}% (outlier)`);
+        flags.push(
+          `fee-rate=${(feeRateBps / 100).toFixed(4)}% (outlier; upper ${(ceiling.upperBps / 100).toFixed(2)}%)`,
+        );
       }
     }
 
