@@ -941,7 +941,7 @@ const KNOWN_DISCS: ReadonlySet<string> = new Set(
   KNOWN_NAMES.map((name) => Buffer.from(anchorDiscriminator(name)).toString("hex")),
 );
 
-const WIDTHS: readonly bigint[] = [0n, 1n, 2n, 99n, 100_000n, 100_001n, (1n << 64n) - 1n];
+const WIDTHS: readonly number[] = [0, 1, 2, 99, 100_000, 100_001, -1];
 
 interface TxGen {
   readonly ix: RawInstruction;
@@ -988,22 +988,23 @@ function unknownDiscBytes(rng: Rng): Uint8Array {
 function genInitializeData(rng: Rng): GenData {
   const lowerBinId = randInt(rng, -2147483648, 2147483647);
   const width = pick(rng, WIDTHS);
-  const args = Buffer.alloc(12);
+  // DLMM IDL: initialize_position args are lower_bin_id:i32 ‖ width:i32 (16 bytes total).
+  const args = Buffer.alloc(8);
   args.writeInt32LE(lowerBinId, 0);
-  args.writeBigUInt64LE(width, 4);
+  args.writeInt32LE(width, 4);
   const bytes = concatBytes([anchorDiscriminator("initialize_position"), args]);
   if (chance(rng, 0.25)) {
-    const truncated = bytes.subarray(0, randInt(rng, 8, 19));
+    const truncated = bytes.subarray(0, randInt(rng, 8, 15));
     return {
       dataBase58: bs58.encode(truncated),
       expectedRange: null,
       rangeAssertable: true,
     };
   }
-  const valid = width >= 1n && width <= 100_000n;
+  const valid = width >= 1 && width <= 100_000;
   return {
     dataBase58: bs58.encode(bytes),
-    expectedRange: valid ? { lowerBinId, upperBinId: lowerBinId + Number(width) - 1 } : null,
+    expectedRange: valid ? { lowerBinId, upperBinId: lowerBinId + width - 1 } : null,
     rangeAssertable: true,
   };
 }
@@ -1174,10 +1175,10 @@ function assertTxGen(gen: TxGen, ctx: string): void {
   if (gen.rangeAssertable) assertTxExpectedRange(result, gen, ctx);
 }
 
-function makeInitializeIx(lowerBinId: number, width: bigint): RawInstruction {
-  const args = Buffer.alloc(12);
+function makeInitializeIx(lowerBinId: number, width: number): RawInstruction {
+  const args = Buffer.alloc(8);
   args.writeInt32LE(lowerBinId, 0);
-  args.writeBigUInt64LE(width, 4);
+  args.writeInt32LE(width, 4);
   const bytes = concatBytes([anchorDiscriminator("initialize_position"), args]);
   return {
     programId: dlmmProgramId(),
@@ -1187,7 +1188,7 @@ function makeInitializeIx(lowerBinId: number, width: bigint): RawInstruction {
 }
 
 function assertInitializeWidth(
-  width: bigint,
+  width: number,
   expectedLower: number | null,
   expectedUpper: number | null,
 ): void {
@@ -1202,7 +1203,7 @@ function assertInitializeWidth(
 }
 
 function assertTruncatedInitialize(): void {
-  const full = makeInitializeIx(-50, 21n);
+  const full = makeInitializeIx(-50, 21);
   const truncatedBytes = bs58.decode(full.dataBase58 ?? "");
   const truncated: RawInstruction = {
     ...full,
@@ -1226,11 +1227,12 @@ describe("fuzz: decodeDlmmInstruction", () => {
   });
 
   it("initialize range: width bounds and truncation decode exactly", () => {
-    const cases: readonly (readonly [bigint, number | null, number | null])[] = [
-      [0n, null, null],
-      [1n, -50, -50],
-      [100_000n, -50, 99949],
-      [100_001n, null, null],
+    const cases: readonly (readonly [number, number | null, number | null])[] = [
+      [0, null, null],
+      [1, -50, -50],
+      [100_000, -50, 99949],
+      [100_001, null, null],
+      [-1, null, null],
     ];
     for (const [width, expectedLower, expectedUpper] of cases) {
       assertInitializeWidth(width, expectedLower, expectedUpper);
@@ -1256,7 +1258,7 @@ describe("fuzz: decodeDlmmInstruction", () => {
     expect(parsed?.positionPubKey).toBe("Pos111");
     expect(parsed?.poolAddress).toBe("Pool111");
     expect(
-      decodeDlmmInstruction({ ...makeInitializeIx(0, 1n), programId: "Tokenkeg111" }),
+      decodeDlmmInstruction({ ...makeInitializeIx(0, 1), programId: "Tokenkeg111" }),
     ).toBeNull();
   });
 

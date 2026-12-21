@@ -133,6 +133,20 @@ function transientFailedJob<T>(
   };
 }
 
+/**
+ * Persistence failures (e.g. a transient SQLite lock while recording a
+ * pre-submit state) are infrastructure errors, never deterministic swap
+ * failures: keep the job retryable within its expiry window instead of
+ * terminalizing it through isTransientSettlementError.
+ */
+export function persistenceFailedJob<T>(
+  job: SettlementJobRecord,
+  now: number,
+  error: T,
+): SettlementJobRecord {
+  return transientFailedJob(job, now, error, job.attempts + 1, now >= job.expiresAt);
+}
+
 export function retryableJob<T>(
   job: SettlementJobRecord,
   now: number,
@@ -206,6 +220,7 @@ export interface SettlementSwapOps {
 function retainSubmittedSettlement(
   input: SettlementProcessorInput,
   job: SettlementJobRecord,
+  unavailableReason?: string,
 ): SettlementJobRecord {
   const attempts = job.attempts + 1;
   const expired = input.now >= job.expiresAt;
@@ -216,7 +231,7 @@ function retainSubmittedSettlement(
     nextRetryAt: expired ? null : nextSettlementRetryAt(input.now, attempts),
     error: expired
       ? "Swap signature not found until expiry — requires operator reconciliation"
-      : job.error,
+      : (unavailableReason ?? job.error),
     updatedAt: input.now,
   };
 }
@@ -298,7 +313,19 @@ export function resolveBroadcastSettlement(
 ): Effect.Effect<SettlementJobRecord | null, Error> {
   if (!job.txSignature) return Effect.succeed(null);
   const getStatus = input.adapter.getSwapStatus;
-  if (!getStatus) return Effect.succeed(null);
+  if (!getStatus) {
+    // A broadcast job has a signature but this adapter cannot inspect it.
+    // Fail closed: retain the submitted state for reconciliation instead of
+    // returning null (which the processor treats as permission to re-quote
+    // and re-submit the same balance).
+    return Effect.succeed(
+      retainSubmittedSettlement(
+        input,
+        job,
+        "Broadcast swap status unavailable from adapter — retaining submitted signature for reconciliation",
+      ),
+    );
+  }
   return Effect.gen(function* () {
     const txSignature = job.txSignature;
     if (!txSignature) return null;
@@ -451,6 +478,16 @@ export function retryPendingChunkRemainder(
   return Effect.gen(function* () {
     const marker = job.chunkRemainderAtomic;
     if (marker === null || marker === undefined) return job;
+    if (input.now >= job.expiresAt) {
+      return {
+        ...job,
+        status: "terminal" as const,
+        nextRetryAt: null,
+        chunkRemainderAtomic: null,
+        error: `Chunk remainder (${String(marker)} atomic) unqueued at expiry — requires operator reconciliation`,
+        updatedAt: input.now,
+      };
+    }
     let remainderAtomic: bigint;
     try {
       remainderAtomic = BigInt(marker);
@@ -461,6 +498,17 @@ export function retryPendingChunkRemainder(
         nextRetryAt: null,
         chunkRemainderAtomic: null,
         error: `Invalid chunk remainder marker: ${String(marker)} — requires operator reconciliation`,
+        updatedAt: input.now,
+      };
+    }
+    if (input.now >= job.expiresAt) {
+      return {
+        ...job,
+        status: "terminal" as const,
+        attempts: job.attempts + 1,
+        nextRetryAt: null,
+        chunkRemainderAtomic: null,
+        error: `Chunk remainder unqueued at expiry (${remainderAtomic} atomic) — requires operator reconciliation`,
         updatedAt: input.now,
       };
     }

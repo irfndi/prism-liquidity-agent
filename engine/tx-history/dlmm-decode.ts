@@ -104,16 +104,16 @@ function nameFromDiscriminator(bytes: Uint8Array | null): string | null {
   return DISCRIMINATOR_TO_NAME.get(Buffer.from(bytes.subarray(0, 8)).toString("hex")) ?? null;
 }
 
-/** initialize_position args: discriminator ‖ lower_bin_id:i32 ‖ width:u64 (LE). */
+/** initialize_position args: discriminator ‖ lower_bin_id:i32 ‖ width:i32 (LE). */
 function parseInitializeRange(
   bytes: Uint8Array | null,
 ): { readonly lowerBinId: number; readonly upperBinId: number } | null {
-  if (bytes === null || bytes.length < 20) return null;
+  if (bytes === null || bytes.length < 16) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const lowerBinId = view.getInt32(8, true);
-  const width = view.getBigUint64(12, true);
-  if (width <= 0n || width > 100_000n) return null;
-  return { lowerBinId, upperBinId: lowerBinId + Number(width) - 1 };
+  const width = view.getInt32(12, true);
+  if (width <= 0 || width > 100_000) return null;
+  return { lowerBinId, upperBinId: lowerBinId + width - 1 };
 }
 
 /**
@@ -343,14 +343,8 @@ export interface OpenPositionState {
 function applyOpenEvent(open: Map<string, OpenPositionState>, event: TxHistoryEvent): void {
   const existing = open.get(event.positionPubKey);
   if (existing !== undefined) {
-    // Re-seeing the same open signature is a chunk replay (idempotent), not a
-    // claim activity.
-    if (
-      existing.openSignature !== event.signature &&
-      !existing.claimSignatures.includes(event.signature)
-    ) {
-      existing.claimSignatures.push(event.signature);
-    }
+    // A later open/add-liquidity instruction on an already-open position is a
+    // liquidity top-up or replay, never claim activity.
     existing.incomplete = existing.incomplete || event.incompleteTx;
     return;
   }
@@ -397,6 +391,7 @@ function applyCloseEvent(
  * close (the task's state machine); a partial-withdraw-only remove therefore
  * also closes the state — see the residual-gaps note in the sweep docs above.
  */
+// oxlint-disable-next-line complexity -- order-sensitive lifecycle fold.
 export function applyTxHistoryEvents(
   events: readonly TxHistoryEvent[],
   initialOpen?: ReadonlyMap<string, OpenPositionState>,
@@ -419,7 +414,13 @@ export function applyTxHistoryEvents(
       applyOpenEvent(open, event);
     } else if (event.kind === "activity") {
       const state = open.get(event.positionPubKey);
-      if (state !== undefined) state.claimSignatures.push(event.signature);
+      if (
+        state !== undefined &&
+        state.openSignature !== event.signature &&
+        !state.claimSignatures.includes(event.signature)
+      ) {
+        state.claimSignatures.push(event.signature);
+      }
     } else if (!applyCloseEvent(open, closed, event)) {
       closeOnly += 1;
     }

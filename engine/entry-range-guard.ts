@@ -67,7 +67,7 @@ function forcedYSupport(input: EntryRangeSupportInput): EntryRangeSupport {
       `forced single-sided-Y range ${input.lowerBinId}..${input.upperBinId} must sit strictly below active bin ${input.activeBinId} (bins below market hold Y)`,
     );
   }
-  return supported(input, input.activeBinId - input.lowerBinId - 1);
+  return supported(input, input.activeBinId - input.upperBinId - 1);
 }
 
 function forcedXSupport(input: EntryRangeSupportInput): EntryRangeSupport {

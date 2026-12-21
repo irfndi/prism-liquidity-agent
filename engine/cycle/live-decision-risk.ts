@@ -44,13 +44,12 @@ import { rwaMarketHoursEnterBlockReason } from "./rwa-market-hours-gate.js";
 import {
   buildProposalToEvaluate,
   capEntrySizeToPercentageCeiling,
+  commitProposalDecision,
   driftHardFloorReason,
   feeIlHardFloorReason,
   launchDriftHardFloorReason,
   minTicketCapDetail,
   positionRangeChangedOrOpenedAt,
-  preserveExitReasoning,
-  preserveLaunchMarker,
   rebalanceDailyFeesUsd,
   resolvePositionSharePct,
   resolveRebalanceGatePosition,
@@ -161,18 +160,6 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
             to: adjustedDecision.action,
           });
           preApplyDecision = decision;
-          const originalAction = decision.action;
-          const deterministicReasoning = decision.reasoning;
-          // Preserve the launch lane marker: an advisor that echoes or
-          // resizes a launch ENTER must not silently drop positionMode
-          // — the launch timebox/decay/drawdown exits key off it.
-          current = preserveLaunchMarker(decision, adjustedDecision);
-          current = preserveExitReasoning(
-            originalAction,
-            decision.action,
-            deterministicReasoning,
-            current,
-          );
           // Proposal hard-floor (0.2.27): a proposal-applied ENTER must
           // not bypass the engine's deterministic hard rejections. The
           // harness (full/supervised) may only operate WITHIN the same
@@ -181,63 +168,55 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           // engine would hard-reject (drift, fee/IL, launch drift).
           // Re-run the same predicates against the ADJUSTED decision;
           // any hit forces HOLD with an audited reason.
-          if (decision.action === "ENTER") {
-            const hardRejectReason =
-              feeIlHardFloorReason(
-                rt.config.ilProtectionEnabled,
-                hasMeasuredFees(frame.metrics),
-                frame.feeIlRatio,
-                rt.config.minFeeIlRatio,
-              ) ??
-              driftHardFloorReason(
-                rt.launchScanPools.has(frame.poolAddress),
-                frame.isMarketRunner(frame.poolAddress),
-                frame.netDriftBins,
-                rt.config.marketScanMaxNegativeDriftBins,
-              ) ??
-              launchDriftHardFloorReason(
-                rt.config.launchScanEnabled,
-                frame.netDriftBins,
-                rt.config.marketScanRunnerMinDriftBins,
-              );
-            if (hardRejectReason !== null) {
-              logger.warn("Agent proposal ENTER blocked by hard floor — forcing HOLD", {
-                pool: frame.poolAddress,
-                reason: hardRejectReason,
-              });
-              yield* rt.audit
-                .recordDecision({
-                  timestamp: Date.now(),
-                  cycleId: frame.cycleId,
-                  poolAddress: frame.poolAddress,
-                  action: "HOLD",
-                  confidence: 0,
-                  reasoning: `[proposal-hard-floor] ${hardRejectReason} — agent-proposed ENTER overridden to HOLD`,
-                  metrics: frame.metrics,
-                  riskResult: {
-                    approved: false,
-                    reason: `[proposal-hard-floor] ${hardRejectReason}`,
-                  },
-                  executed: false,
-                  paperTrading: rt.config.paperTrading,
-                })
-                .pipe(Effect.catch(() => Effect.void));
-              current = {
-                action: "HOLD",
+          const hardRejectReason =
+            feeIlHardFloorReason(
+              rt.config.ilProtectionEnabled,
+              hasMeasuredFees(frame.metrics),
+              frame.feeIlRatio,
+              rt.config.minFeeIlRatio,
+            ) ??
+            driftHardFloorReason(
+              rt.launchScanPools.has(frame.poolAddress),
+              frame.isMarketRunner(frame.poolAddress),
+              frame.netDriftBins,
+              rt.config.marketScanMaxNegativeDriftBins,
+            ) ??
+            launchDriftHardFloorReason(
+              rt.config.launchScanEnabled,
+              frame.netDriftBins,
+              rt.config.marketScanRunnerMinDriftBins,
+            );
+          const committed = commitProposalDecision({
+            deterministic: decision,
+            adjusted: adjustedDecision,
+            hardFloorReason: hardRejectReason,
+          });
+          if (committed.hardFloorBlocked) {
+            logger.warn("Agent proposal ENTER blocked by hard floor — forcing HOLD", {
+              pool: frame.poolAddress,
+              reason: hardRejectReason,
+            });
+            yield* rt.audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId: frame.cycleId,
                 poolAddress: frame.poolAddress,
+                action: "HOLD",
                 confidence: 0,
-                reasoning: `[proposal-hard-floor] ${hardRejectReason} — agent-proposed ENTER overridden to HOLD`,
-              };
-            }
+                reasoning: committed.decision.reasoning,
+                metrics: frame.metrics,
+                riskResult: {
+                  approved: false,
+                  reason: `[proposal-hard-floor] ${hardRejectReason}`,
+                },
+                executed: false,
+                paperTrading: rt.config.paperTrading,
+              })
+              .pipe(Effect.catch(() => Effect.void));
           }
+          current = committed.decision;
           proposalValidated = true;
-          if (
-            decisionChangesExecutableBehavior(
-              preApplyDecision,
-              decision,
-              rt.config.confidenceThreshold,
-            )
-          ) {
+          if (decisionChangesExecutableBehavior(decision, current, rt.config.confidenceThreshold)) {
             appliedAgentProposal = true;
           }
 

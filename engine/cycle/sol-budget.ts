@@ -84,7 +84,13 @@ export function planRedeploySolGate(input: {
     });
   const neededLamports = needed(input.requestedSizeUsd);
   if (input.budgetKnown && neededLamports <= input.freeSolLamports) {
-    return { kind: "fits", lamports: neededLamports };
+    if (input.requestedSizeUsd > input.normalEntrySizeUsd) {
+      return { kind: "fits", lamports: neededLamports };
+    }
+    return {
+      kind: "skip",
+      reason: `[idle-redeploy] skipped — size $${input.requestedSizeUsd.toFixed(2)} does not exceed normal entry $${input.normalEntrySizeUsd.toFixed(2)} (wallet-reserve gate, capacity-limited)`,
+    };
   }
   const budgetHuman = input.budgetKnown
     ? (Number(input.freeSolLamports) / 1e9).toFixed(4)

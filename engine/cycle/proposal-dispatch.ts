@@ -353,13 +353,28 @@ export function decisionChangesExecutableBehavior(
  * decisions use 50, execution never reads it) — keep in sync with
  * rebalanceParamsEqual in risk-service.ts.
  */
+function topUpEquivalent(a: RebalanceParams, b: RebalanceParams): boolean {
+  if (a.topUp === undefined && b.topUp === undefined) return true;
+  if (a.topUp === undefined || b.topUp === undefined) return false;
+  return (
+    a.topUp.amountXAtomic === b.topUp.amountXAtomic &&
+    a.topUp.amountYAtomic === b.topUp.amountYAtomic
+  );
+}
+
 const rebalanceParamsEquivalent = (
   a: RebalanceParams | undefined,
   b: RebalanceParams | undefined,
 ): boolean => {
   if (a === undefined && b === undefined) return true;
   if (a === undefined || b === undefined) return false;
-  return a.newLowerBinId === b.newLowerBinId && a.newUpperBinId === b.newUpperBinId;
+  return (
+    a.newLowerBinId === b.newLowerBinId &&
+    a.newUpperBinId === b.newUpperBinId &&
+    a.allowOutsideActiveBin === b.allowOutsideActiveBin &&
+    a.topUpUsd === b.topUpUsd &&
+    topUpEquivalent(a, b)
+  );
 };
 
 /**

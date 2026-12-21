@@ -119,7 +119,7 @@ export function computePaperFeeAccrualDetailed(input: PaperFeeAccrualInput): Pap
     return { accrualUsd: 0, resolution: null, windowMs };
   }
   const resolution = resolvePaperAccrualShare({
-    fees24hUsd: feesBase ?? 0,
+    fees24hUsd: feesBase,
     stableDailyFeesUsd: stableBase,
     tvlUsd: input.tvlUsd,
     positionSizeUsd: input.depositedUsd,

@@ -185,9 +185,9 @@ function resolveHttpLayer(
   });
 }
 
-export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, never> {
-  const dbLayer = DbLive(cfg?.sqliteDbPath);
-  const configLayer = ConfigLive;
+function buildLayerForConfig(cfg: AppConfig): Layer.Layer<AllServices, never, never> {
+  const dbLayer = DbLive(cfg.sqliteDbPath);
+  const configLayer = Layer.succeed(ConfigService, cfg);
 
   const adapter = Layer.provide(AdapterLive, Layer.merge(configLayer, dbLayer));
   const memory = Layer.provide(MemoryLive, dbLayer);
@@ -201,8 +201,8 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
   // update the gates instead of requiring a restart.
   const risk = Layer.provide(RiskLiveFromConfig, configLayer);
   const blacklist = BlacklistLive({
-    deployerBlacklistPath: cfg?.deployerBlacklistPath ?? "./engine/data/deployer-blacklist.json",
-    tokenBlacklistPath: cfg?.tokenBlacklistPath ?? "./engine/data/token-blacklist.json",
+    deployerBlacklistPath: cfg.deployerBlacklistPath,
+    tokenBlacklistPath: cfg.tokenBlacklistPath,
   });
 
   const revenueConfigDeps = Layer.merge(dbLayer, configLayer);
@@ -245,6 +245,22 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
   const merged17 = Layer.merge(merged16, copySignalLayer);
 
   return merged17;
+}
+
+/**
+ * Build the full service layer from one configuration source. When a config
+ * is supplied it is used for every service AND for DB/blacklist/HTTP wiring;
+ * when omitted, ConfigLive is resolved once and that exact AppConfig feeds
+ * every layer (never a mix of env-discovered config and fallback paths).
+ */
+export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, never> {
+  if (cfg !== undefined) return buildLayerForConfig(cfg);
+  return Layer.unwrap(
+    Effect.gen(function* () {
+      const resolved = yield* ConfigService;
+      return buildLayerForConfig(resolved);
+    }).pipe(Effect.provide(ConfigLive)),
+  );
 }
 
 // oxlint-disable-next-line complexity -- lifecycle wiring (signal drain state) adds branches to the program generator.

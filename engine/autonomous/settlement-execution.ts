@@ -13,6 +13,7 @@ import {
   dustSettlementRecord,
   earlySettlementResult,
   isSkippableSettlementJob,
+  persistenceFailedJob,
   reconciliationJob,
   requireSettlementSwapOps,
   resolveBroadcastSettlement,
@@ -384,15 +385,30 @@ function quoteAndSubmitSettlement(
     // the sentinel bypasses retryableJob entirely (no save, no terminal).
     const stillClaimed = yield* claimSettlementJobOnce(input, job.id, claimOwner);
     if (!stillClaimed) return yield* Effect.fail(new SettlementClaimLostError(job.id));
-    yield* input.db.saveSettlementJob({
-      ...job,
-      status: "prepared",
-      attempts: job.attempts + 1,
-      confirmedOutputAtomic: null,
-      outputUsd: null,
-      executionCostUsd: null,
-      updatedAt: input.now,
-    });
+    const preparedSave = yield* input.db
+      .saveSettlementJob({
+        ...job,
+        status: "prepared",
+        attempts: job.attempts + 1,
+        confirmedOutputAtomic: null,
+        outputUsd: null,
+        executionCostUsd: null,
+        updatedAt: input.now,
+      })
+      .pipe(Effect.result);
+    if (preparedSave._tag === "Failure") {
+      logger.warn(
+        "[settlement-persist-failed] prepared status persist failed — keeping job retryable",
+        {
+          jobId: job.id,
+          error:
+            preparedSave.failure instanceof Error
+              ? preparedSave.failure.message
+              : String(preparedSave.failure),
+        },
+      );
+      return persistenceFailedJob(job, input.now, preparedSave.failure);
+    }
     let submitted = false;
     let capturedSignature: string | null = null;
     let capturedConfirmedOutputAtomic = 0n;

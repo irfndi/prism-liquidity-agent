@@ -246,13 +246,28 @@ function parseEd25519PrivateKey(material: CopySignalV2KeyMaterial): KeyObject {
   return key;
 }
 
+// oxlint-disable-next-line complexity -- reject private key material across string/Buffer/KeyObject inputs.
 function resolveEd25519PublicKey(material: CopySignalV2KeyMaterial): KeyObject | null {
+  if (isNodeKeyObject(material)) {
+    return material.type === "public" && material.asymmetricKeyType === "ed25519" ? material : null;
+  }
   const text = readString(material);
-  if (text !== null && (text.trim().length === 0 || text.includes("PRIVATE KEY"))) return null;
+  if (text !== null) {
+    if (text.trim().length === 0 || text.includes("PRIVATE KEY")) return null;
+  } else if (Buffer.isBuffer(material)) {
+    if (material.toString("utf8").includes("PRIVATE KEY")) return null;
+  }
   try {
-    const parsed = isNodeKeyObject(material) ? material : createPublicKey(material);
-    const key = parsed.type === "public" ? parsed : createPublicKey(parsed);
-    return key.asymmetricKeyType === "ed25519" ? key : null;
+    // Never derive a public key from private key material presented in a
+    // public-key slot: if the material parses as a private key, reject it.
+    try {
+      createPrivateKey(material);
+      return null;
+    } catch {
+      // Not a private key; continue with public-key parsing.
+    }
+    const parsed = createPublicKey(material);
+    return parsed.type === "public" && parsed.asymmetricKeyType === "ed25519" ? parsed : null;
   } catch {
     return null;
   }

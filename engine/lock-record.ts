@@ -66,15 +66,25 @@ export function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // SAFETY: Error instances may carry a string errno code; the `in` guard checks the property before reading it.
+    const code =
+      error instanceof Error &&
+      "code" in error &&
+      Object.prototype.toString.call(error.code) === "[object String]"
+        ? error.code
+        : undefined;
+    // ESRCH is the only proof the PID does not exist. EPERM (and unexpected
+    // probe errors) mean the process exists but cannot be signaled — treat it
+    // as alive so a live daemon lock is never reclaimed as stale.
+    return code !== "ESRCH";
   }
 }
 
-function runPs(args: ReadonlyArray<string>): string | null {
+function runProcess(command: string, args: ReadonlyArray<string>): string | null {
   if (process.platform === "win32") return null;
   try {
-    const result = spawnSync("ps", [...args], {
+    const result = spawnSync(command, [...args], {
       encoding: "utf-8",
       shell: false,
       timeout: 2_000,
@@ -88,6 +98,10 @@ function runPs(args: ReadonlyArray<string>): string | null {
   } catch {
     return null;
   }
+}
+
+function runPs(args: ReadonlyArray<string>): string | null {
+  return runProcess("ps", args);
 }
 
 /** Best-effort process command line (ps args); null when unavailable. */
@@ -133,7 +147,7 @@ export function getBootId(): string | null {
     }
   }
   if (process.platform === "darwin") {
-    const boot = runPs(["-n", "kern.boottime"]);
+    const boot = runProcess("sysctl", ["-n", "kern.boottime"]);
     return boot === null ? null : `darwin:${boot.replace(/\s+/g, " ").trim()}`;
   }
   return null;

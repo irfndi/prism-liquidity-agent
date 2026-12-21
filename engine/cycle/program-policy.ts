@@ -863,7 +863,7 @@ export function resolveRebalanceGatePosition(
 
 /** Carry the launch lane marker onto an adjusted ENTER (echo/resize);
  *  a proposal that changes the action away from ENTER wins outright. */
-export function preserveLaunchMarker(
+function preserveLaunchMarker(
   deterministic: AgentDecision,
   adjusted: AgentDecision,
 ): AgentDecision {
@@ -878,7 +878,7 @@ export function preserveLaunchMarker(
 }
 
 /** Preserve deterministic EXIT reasoning across an advisor echo. */
-export function preserveExitReasoning(
+function preserveExitReasoning(
   originalAction: ActionType,
   decisionAction: ActionType,
   deterministicReasoning: string,
@@ -888,6 +888,42 @@ export function preserveExitReasoning(
     return { ...decision, reasoning: deterministicReasoning };
   }
   return decision;
+}
+
+/** Result of applying a validated proposal adjustment. */
+export interface CommitProposalDecisionResult {
+  readonly decision: AgentDecision;
+  readonly hardFloorBlocked: boolean;
+}
+
+/** Pure commit step for a validated proposal adjustment: preserve lane/reasoning
+ *  markers against the ADJUSTED decision, then apply the ENTER hard floor to
+ *  the post-adjustment action. */
+export function commitProposalDecision(input: {
+  readonly deterministic: AgentDecision;
+  readonly adjusted: AgentDecision;
+  readonly hardFloorReason: string | null;
+}): CommitProposalDecisionResult {
+  const { deterministic, adjusted, hardFloorReason } = input;
+  let current = preserveLaunchMarker(deterministic, adjusted);
+  current = preserveExitReasoning(
+    deterministic.action,
+    current.action,
+    deterministic.reasoning,
+    current,
+  );
+  if (current.action === "ENTER" && hardFloorReason !== null) {
+    return {
+      decision: {
+        action: "HOLD",
+        poolAddress: current.poolAddress,
+        confidence: 0,
+        reasoning: `[proposal-hard-floor] ${hardFloorReason} — agent-proposed ENTER overridden to HOLD`,
+      },
+      hardFloorBlocked: true,
+    };
+  }
+  return { decision: current, hardFloorBlocked: false };
 }
 
 /** Fee/IL leg of the proposal hard floor (null = pass). */

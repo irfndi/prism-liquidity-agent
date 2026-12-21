@@ -138,14 +138,13 @@ function redirectStdoutStderrToFile(): void {
     process.stderr.write(`[run-engine] log stream error: ${err.message}\n`);
   });
 
-  function safeStreamWrite(
-    chunk: string,
-    encoding?: BufferEncoding,
-    cb?: (error?: Error | null) => void,
-  ): void {
+  function safeStreamWrite(chunk: string, encoding?: BufferEncoding): void {
     if (streamBroken) return;
     try {
-      streamWrite(chunk, encoding, cb);
+      // Never forward the caller's callback to the mirror stream: the
+      // callback belongs to the original stdout/stderr write and must fire
+      // exactly once.
+      streamWrite(chunk, encoding);
     } catch {
       // A broken log stream must never break the engine's own output path.
     }
@@ -158,7 +157,7 @@ function redirectStdoutStderrToFile(): void {
     cb?: (error?: Error | null) => void,
   ): boolean {
     const redacted = redactStreamChunk(chunk, encoding);
-    safeStreamWrite(redacted, encoding, cb);
+    safeStreamWrite(redacted, encoding);
     return originalStdoutWrite(redacted, encoding, cb);
   } as typeof process.stdout.write;
 
@@ -169,7 +168,7 @@ function redirectStdoutStderrToFile(): void {
     cb?: (error?: Error | null) => void,
   ): boolean {
     const redacted = redactStreamChunk(chunk, encoding);
-    safeStreamWrite(redacted, encoding, cb);
+    safeStreamWrite(redacted, encoding);
     return originalStderrWrite(redacted, encoding, cb);
   } as typeof process.stdout.write;
 }
@@ -245,10 +244,10 @@ export function runEngine(): Promise<void> {
   process.on("SIGHUP", () => {
     if (config.configHotReloadEnabled === true) {
       logger.info("SIGHUP received — config reload queued for the next cycle boundary");
+      requestConfigReload();
     } else {
       logger.warn("SIGHUP received — CONFIG_HOT_RELOAD_ENABLED is false; restart to apply config");
     }
-    requestConfigReload();
   });
 
   // Startup entry-cap diagnostic (config-only/paper-basis; live equity is

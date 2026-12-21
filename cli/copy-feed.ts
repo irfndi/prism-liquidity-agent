@@ -45,30 +45,58 @@ const MAX_BODY_BYTES = 256 * 1024;
 const PACK_SELF_DECLARED_KEY_WARNING =
   "WARNING: verified against pack's self-declared key only; pass --pack-pubkey-file to bind to a trusted creator";
 
+class BodyTooLargeError extends Error {
+  constructor() {
+    super(`body exceeds ${MAX_BODY_BYTES} bytes`);
+    this.name = "BodyTooLargeError";
+  }
+}
+
 function readBody(request: IncomingMessage): Promise<string> {
   return new Promise((resolvePromise, reject) => {
     let size = 0;
+    let settled = false;
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => {
+      if (settled) return;
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
-        request.destroy();
-        reject(new Error(`body exceeds ${MAX_BODY_BYTES} bytes`));
+        settled = true;
+        chunks.length = 0;
+        // Keep draining the request instead of destroying the socket so the
+        // 400 response can be delivered before the connection closes.
+        reject(new BodyTooLargeError());
         return;
       }
       chunks.push(chunk);
     });
-    request.on("end", () => resolvePromise(Buffer.concat(chunks).toString("utf8")));
-    request.on("error", (cause: Error) => reject(cause));
+    request.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolvePromise(Buffer.concat(chunks).toString("utf8"));
+    });
+    request.on("error", (cause: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(cause);
+    });
   });
 }
 
-function send(response: ServerResponse, reply: FeedReply): void {
+function send(response: ServerResponse, reply: FeedReply, closeConnection = false): void {
+  if (response.destroyed || response.writableEnded) return;
   const payload = JSON.stringify(reply.body);
-  response.writeHead(reply.status, {
-    "content-type": "application/json",
-    "content-length": Buffer.byteLength(payload),
-  });
+  const contentLength = Buffer.byteLength(payload);
+  response.writeHead(
+    reply.status,
+    closeConnection
+      ? {
+          "content-type": "application/json",
+          "content-length": contentLength,
+          connection: "close",
+        }
+      : { "content-type": "application/json", "content-length": contentLength },
+  );
   response.end(payload);
 }
 
@@ -249,6 +277,9 @@ function runServer(options: ServeOptions): void {
   const host = options.host ?? "127.0.0.1";
 
   const server = createServer((request, response) => {
+    response.on("error", () => {
+      // Client disconnect / closed socket — never crash the feed server.
+    });
     const presented = bearerFrom(request.headers.authorization ?? null);
     if (!tokenMatches(presented, feed.token)) {
       send(response, UNAUTHORIZED);
@@ -262,7 +293,8 @@ function runServer(options: ServeOptions): void {
     void readBody(request)
       .then((body) => send(response, route(state, feed, { method: "POST", path, body })))
       .catch((error: Error) => {
-        send(response, { status: 400, body: { ok: false, reason: error.message } });
+        const tooLarge = error instanceof BodyTooLargeError;
+        send(response, { status: 400, body: { ok: false, reason: error.message } }, tooLarge);
       });
   });
 

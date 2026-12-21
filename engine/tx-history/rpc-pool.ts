@@ -63,7 +63,12 @@ const RawTransactionJsonSchema = Schema.Struct({
       err: Schema.optional(Schema.NullOr(Schema.Unknown)),
       innerInstructions: Schema.optional(
         Schema.NullOr(
-          Schema.Array(Schema.Struct({ instructions: Schema.Array(RawInstructionJsonSchema) })),
+          Schema.Array(
+            Schema.Struct({
+              index: Schema.optional(Schema.Number),
+              instructions: Schema.Array(RawInstructionJsonSchema),
+            }),
+          ),
         ),
       ),
       preTokenBalances: Schema.optional(Schema.NullOr(Schema.Array(TokenBalanceJsonSchema))),
@@ -217,14 +222,33 @@ function tokenDeltasFromMeta(
  * When the wallet is known, keyless token deltas ride along from
  * `meta.preTokenBalances`/`postTokenBalances`.
  */
+// oxlint-disable-next-line complexity -- interleaves top-level and inner instruction groups.
 export function normalizeDecodedTransaction(
   raw: RawTransactionJson,
   signature: string,
   walletAddress?: string,
 ): RawWalletTransaction {
-  const instructions = instructionsFromJson(raw.transaction.message.instructions);
-  for (const group of raw.meta?.innerInstructions ?? []) {
-    instructions.push(...instructionsFromJson(group.instructions));
+  const topLevel = instructionsFromJson(raw.transaction.message.instructions);
+  const innerGroups = (raw.meta?.innerInstructions ?? []).map((group) => ({
+    index: group.index,
+    instructions: instructionsFromJson(group.instructions),
+  }));
+  // Inner instructions execute WITHIN their parent top-level instruction, so
+  // interleave each group immediately after its parent (index = parent top-
+  // level index) to preserve Solana execution order. Groups without a valid
+  // index fall back to after the top-level list in their original order.
+  const instructions: RawInstruction[] = [];
+  for (let topIndex = 0; topIndex < topLevel.length; topIndex += 1) {
+    const topInstruction = topLevel[topIndex];
+    if (topInstruction !== undefined) instructions.push(topInstruction);
+    for (const group of innerGroups) {
+      if (group.index === topIndex) instructions.push(...group.instructions);
+    }
+  }
+  for (const group of innerGroups) {
+    if (group.index === undefined || group.index < 0 || group.index >= topLevel.length) {
+      instructions.push(...group.instructions);
+    }
   }
   const transaction: MutableRawWalletTransaction = {
     signature,
