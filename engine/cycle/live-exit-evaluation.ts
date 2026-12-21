@@ -6,7 +6,7 @@
 import { setBoundedMap, trimOldestMapEntries } from "../bounded-collections.js";
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
-import { effectiveSolPriceUsd } from "../entry-sol-budget.js";
+import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
   describeFeeDecayExit,
@@ -399,7 +399,12 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       const solCostLamports = resolveScaleInSolCost(
         rt.solFundedEntryMode,
         topUpUsd,
-        effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd),
+        resolveCycleSolPriceUsd({
+          paperTrading: rt.config.paperTrading,
+          entrySolPriceUsd: rt.entrySolPriceUsd,
+          liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
+          paperFallbackSolPriceUsd: rt.config.solPriceUsd,
+        }),
         frame.pool.tokenX === SOL_MINT || frame.pool.tokenY === SOL_MINT,
       );
       function reserveScaleInSol(solCostLamports: bigint): boolean {

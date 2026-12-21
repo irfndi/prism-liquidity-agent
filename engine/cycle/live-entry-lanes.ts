@@ -6,7 +6,7 @@
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { computeEntrySizeUsd, computeSlotAwareEntrySizeUsd } from "../entry-sizing.js";
-import { effectiveSolPriceUsd } from "../entry-sol-budget.js";
+import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
   expectedEnterProfitUsd,
@@ -800,10 +800,20 @@ export function runEnterSlotPhase(
           const currentPoolExposureUsd = frame.openPositions
             .filter((p) => p.poolAddress === frame.poolAddress)
             .reduce((sum, p) => sum + p.currentValueUsd, 0);
+          const dynamicSolPriceUsd = resolveCycleSolPriceUsd({
+            paperTrading: rt.config.paperTrading,
+            entrySolPriceUsd: rt.entrySolPriceUsd,
+            liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
+            paperFallbackSolPriceUsd: rt.config.solPriceUsd,
+          });
+          // Live sizing fail-closed: without a dynamic SOL price the gas
+          // reserve cannot be valued, so reserve the whole wallet (spendable
+          // 0 → size 0 → entry skipped) instead of sizing at a static price.
           const gasReserveUsd = rt.config.paperTrading
             ? 0
-            : (Number(rt.solGasReserveLamports) / 1e9) *
-              effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd);
+            : dynamicSolPriceUsd > 0
+              ? (Number(rt.solGasReserveLamports) / 1e9) * dynamicSolPriceUsd
+              : frame.walletBalanceUsd;
           return computeSlotAwareEntrySizeUsd({
             walletBalanceUsd: frame.walletBalanceUsd,
             gasReserveUsd,

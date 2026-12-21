@@ -34,9 +34,10 @@ export const DEFAULT_PAPER_TX_COST_USD = 0.001;
 /** SETTLEMENT_MAX_IMPACT_PCT default: percent of spot (5 = 5%). */
 export const DEFAULT_MAX_EXIT_IMPACT_PCT = 5;
 /**
- * Static SOL price for PAPER/REPLAY fixtures only (rent-lock valuation when
- * a caller supplies no price). Live accounting must use a validated live or
- * event-time price and keep unknown as NULL — never this constant.
+ * Paper/backtest fixture SOL price for callers that omit a price entirely.
+ * This module models paper, replay and audit-replay only — it has no live
+ * callers, and live money paths must never substitute this constant for a
+ * dynamic price (they fail closed / NULL instead).
  */
 export const DEFAULT_SOL_PRICE_USD = 150;
 export const DEFAULT_FEE_CONVERSION_COST_PCT = 0.05;

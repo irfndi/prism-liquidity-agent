@@ -279,7 +279,10 @@ function priceOrZero(prices: Record<string, number>, mint: string): number {
  */
 function prepPriceMints(tokenX: string, tokenY: string, onlySide?: EntrySingleSidedSide): string[] {
   const mints = onlySide === "x" ? [tokenX] : onlySide === "y" ? [tokenY] : [tokenX, tokenY];
-  return mints.includes(SOL_MINT) ? mints : [...mints, SOL_MINT];
+  // SOL prices swap-fee evidence; USDC prices USDC-phase receipt inputs at
+  // their dynamic price (never an assumed $1 par).
+  const withSol = mints.includes(SOL_MINT) ? mints : [...mints, SOL_MINT];
+  return withSol.includes(USDC_MINT) ? withSol : [...withSol, USDC_MINT];
 }
 
 /** Leg-price gate (a forced single-sided prep only needs its funded leg). */
@@ -666,6 +669,7 @@ export const EntryPrepLive = Layer.effect(
         tokenXDecimals: number;
         tokenYDecimals: number;
         solPrice: number;
+        usdcPrice: number;
       },
       EntryPrepError
     > {
@@ -738,6 +742,7 @@ export const EntryPrepLive = Layer.effect(
         const priceX = onlySide === "y" ? 0 : priceOrZero(prices, pool.tokenX);
         const priceY = onlySide === "x" ? 0 : priceOrZero(prices, pool.tokenY);
         const solPrice = priceOrZero(prices, SOL_MINT);
+        const usdcPrice = priceOrZero(prices, USDC_MINT);
         if (!prepPricesValid(priceX, priceY, onlySide)) {
           return yield* Effect.fail(
             makePrepError(
@@ -747,7 +752,7 @@ export const EntryPrepLive = Layer.effect(
             ),
           );
         }
-        return { pool, priceX, priceY, tokenXDecimals, tokenYDecimals, solPrice };
+        return { pool, priceX, priceY, tokenXDecimals, tokenYDecimals, solPrice, usdcPrice };
       });
     }
 
@@ -797,7 +802,7 @@ export const EntryPrepLive = Layer.effect(
             );
           }
 
-          const { pool, priceX, priceY, tokenXDecimals, tokenYDecimals, solPrice } =
+          const { pool, priceX, priceY, tokenXDecimals, tokenYDecimals, solPrice, usdcPrice } =
             yield* loadPrepMarketData(poolAddress, onlySide);
 
           const { requiredX, requiredY } = yield* resolvePrepRequirements({
@@ -1331,7 +1336,7 @@ export const EntryPrepLive = Layer.effect(
                             txSignature: txSig,
                             // Fill unreadable → acquired/fee unknown (cost
                             // books as unknown, never as zero).
-                            inputUsd: atomicUsdOrNull(usdcInputAtomic, USDC_DECIMALS, 1),
+                            inputUsd: atomicUsdOrNull(usdcInputAtomic, USDC_DECIMALS, usdcPrice),
                             acquiredUsd: null,
                             feeUsd: null,
                           },
@@ -1348,7 +1353,7 @@ export const EntryPrepLive = Layer.effect(
                   inputAmountAtomic: usdcInputAtomic,
                   acquiredAmountAtomic,
                   txSignature: txSig,
-                  inputUsd: atomicUsdOrNull(usdcInputAtomic, USDC_DECIMALS, 1),
+                  inputUsd: atomicUsdOrNull(usdcInputAtomic, USDC_DECIMALS, usdcPrice),
                   acquiredUsd: atomicUsdOrNull(
                     acquiredAmountAtomic,
                     deficit.decimals,

@@ -1023,22 +1023,44 @@ describe("AdapterService getTokenPrices fallback behavior", () => {
     }
   });
 
-  it("resolves unresolved volatile mints to 0 even with the fallback default; stables keep $1", async () => {
+  it("resolves unresolved volatile AND stable mints to 0 — no static fallback", async () => {
     // All price sources fail (mockFetch 500s): fetchTokenPrices never fails —
     // every source catches its own errors and returns {} — so an unresolved
-    // mint resolves to 0. SOL (and other volatile mints) have NO static
-    // fallback even with useFallback: true, so money-critical callers fail
-    // closed instead of sizing at a stale hardcoded price; pegged stables
-    // (USDC) keep their $1 fallback.
+    // mint resolves to 0. No mint has a static fallback (stables included):
+    // a failed stablecoin fetch must NOT silently price at $1 par, so
+    // money-critical callers fail closed instead of sizing at a fiction.
     const restore = mockFetch(async () => new Response("down", { status: 500 }));
     try {
       expect(await readTokenPrices([SOL_MINT], false)).toEqual({ [SOL_MINT]: 0 });
       expect(await readTokenPrices([SOL_MINT], true)).toEqual({ [SOL_MINT]: 0 });
-      expect(await readTokenPrices([USDC_MINT], true)).toEqual({ [USDC_MINT]: 1 });
+      expect(await readTokenPrices([USDC_MINT], false)).toEqual({ [USDC_MINT]: 0 });
+      expect(await readTokenPrices([USDC_MINT], true)).toEqual({ [USDC_MINT]: 0 });
       // Volatile non-SOL mints (JitoSOL, JUP) also get no $1 fiction.
       const jitoSol = "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYk6U5Yf9sW";
       const jup = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
       expect(await readTokenPrices([jitoSol, jup], true)).toEqual({ [jitoSol]: 0, [jup]: 0 });
+    } finally {
+      restore();
+    }
+  });
+
+  it("prices a stablecoin from the live provider print, not assumed par", async () => {
+    // A depegged USDC print (0.998) must flow through verbatim: the price
+    // chain has no $1 constant to override it.
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
+      const u = String(url as unknown);
+      if (u.includes("api.jup.ag/price/v3")) {
+        return new Response(JSON.stringify({ [USDC_MINT]: { usdPrice: 0.998 } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    try {
+      expect(await readTokenPrices([USDC_MINT], false)).toEqual({ [USDC_MINT]: 0.998 });
+      expect(await readTokenPrices([USDC_MINT], true)).toEqual({ [USDC_MINT]: 0.998 });
     } finally {
       restore();
     }

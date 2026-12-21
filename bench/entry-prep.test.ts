@@ -431,7 +431,9 @@ describe("EntryPrepService", () => {
       [SOL_MINT, 150],
       [TOKEN_Y, 2],
       [otherToken, 3],
-      [USDC_MINT, 1],
+      // Depegged dynamic print: receipts must price USDC input at 0.998,
+      // never an assumed $1 par.
+      [USDC_MINT, 0.998],
     ]);
     const layer = buildLayer(
       {
@@ -484,6 +486,8 @@ describe("EntryPrepService", () => {
       expect(receipt.feeUsd).not.toBeNull();
       expect(receipt.feeUsd ?? 0).toBeGreaterThan(0);
       expect(receipt.acquiredUsd ?? 0).toBeGreaterThan(0);
+      // Input USD at the dynamic USDC print (0.998), not $1 par.
+      expect(receipt.inputUsd).toBeCloseTo((Number(receipt.inputAmountAtomic) / 1e6) * 0.998, 8);
     }
   });
 

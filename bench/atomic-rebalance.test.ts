@@ -38,6 +38,7 @@ import {
   runProgramCycle,
 } from "./helpers.js";
 import { stringifySafe } from "../engine/bigint-json.js";
+import { SOL_MINT } from "../engine/constants.js";
 import { buildAtomicRebalancePlan } from "../engine/adapter-service.js";
 
 describe("buildAtomicRebalancePlan amount validation", () => {
@@ -489,7 +490,9 @@ function makeLoopAdapter(opts: {
     reportFeeCollection: () => Effect.void,
     swapUSDCForSOL: () => Effect.void,
     getTokenBalance: () => Effect.succeed(0n),
-    getTokenPrices: () => Effect.succeed({}),
+    // Dynamic provider print: the gas gate values rebalance gas at the live
+    // cycle SOL price (no static fallback anymore).
+    getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 150 }),
     getTokenDecimals: () => Effect.succeed(9),
     quoteSwapUSDCForToken: () => Effect.succeed({}),
     swapUSDCForToken: () => Effect.succeed("mock-swap-tx"),

@@ -1142,38 +1142,3 @@ export function evaluatePaperValidation(input: PaperValidationInput): PaperValid
       `Set PAPER_VALIDATION_ENFORCE=false to override (not recommended).`,
   };
 }
-
-// ─── F3 fix: token-amount → USD conversion helpers ──────────────────────────
-
-/**
- * Standard token decimals for the symbols we recognize. Unknown tokens
- * return the sentinel `-1` so callers can fail closed rather than guessing
- * decimals for an unrecognized asset. Only SOL/WSOL and USDC/USDT are
- * supported today; the agent is intentionally conservative about pricing
- * anything else because mis-pricing fees can bypass the compound gate.
- */
-export function getTokenDecimals(symbol: string): number {
-  const upper = symbol.toUpperCase();
-  if (upper === "SOL" || upper === "WSOL") return 9;
-  if (upper === "USDC" || upper === "USDT") return 6;
-  return -1;
-}
-
-/**
- * Convert a raw token base-unit amount to a USD estimate. SOL uses
- * solPriceUsd; USDC/USDT use par ($1). Unknown tokens return 0 (fail closed)
- * so the compound gate rejects instead of compounding on a mis-priced fee.
- */
-export function tokenAmountToUsd(
-  rawAmount: number,
-  tokenSymbol: string,
-  solPriceUsd: number,
-): number {
-  if (rawAmount === 0) return 0;
-  const decimals = getTokenDecimals(tokenSymbol);
-  if (decimals < 0) return 0;
-  const human = rawAmount / Math.pow(10, decimals);
-  const upper = tokenSymbol.toUpperCase();
-  if (upper === "USDC" || upper === "USDT") return human;
-  return human * solPriceUsd;
-}

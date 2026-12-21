@@ -520,6 +520,65 @@ describe("wallet-reserve gate — SOL-funded canary (live loop)", () => {
     expect(enterEvents[0]!.positionPubKey).toBe(RESERVE_POS);
   }, 25_000);
 
+  it("fails SOL-funded ENTERs closed when no dynamic SOL price resolves (never the $150 fixture)", async () => {
+    // The wallet holds 2 SOL and the config carries the $150 paper fixture
+    // (bench/helpers default), but the price chain resolves NO SOL price.
+    // Live entry sizing must fail closed ([wallet-reserve] skip, budget
+    // unknown) — never reserve/enter at the static fixture — and no chain
+    // call may be made.
+    const enterCalls: Array<{ sizeUsd: number }> = [];
+    const adapter = makeLiveAdapter(
+      { [RESERVE_POOL]: makePool({ address: RESERVE_POOL }) },
+      {
+        getWalletAddress: () => RESERVE_WALLET,
+        getBinArray: () => Effect.succeed(makeBinArray()),
+        getNativeSolBalance: () => Effect.succeed(2_000_000_000n),
+        getTokenPrices: () => Effect.succeed({}),
+        enterPosition: (_pool, _lower, _upper, positionSizeUsd) =>
+          Effect.sync(() => {
+            enterCalls.push({ sizeUsd: positionSizeUsd });
+            return {
+              positionPubKey: RESERVE_POS,
+              txSignature: "tx-must-not-enter",
+              depositMode: "two-sided" as const,
+              amountXUsd: positionSizeUsd / 2,
+              amountYUsd: positionSizeUsd / 2,
+              entryOverheadUsd: 0,
+            };
+          }),
+      },
+    );
+    const layer = makeLiveLayer({
+      adapter,
+      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats({ address: RESERVE_POOL })) },
+      configOverrides: {
+        watchlistPools: [RESERVE_POOL],
+        autonomousTokenMode: "canary",
+        scanIntervalMs: 400,
+      },
+    });
+
+    const outcome = await runProgramWindow(layer, {
+      poolAddress: RESERVE_POOL,
+      windowMs: 3_500,
+      safetyPauseWallet: RESERVE_WALLET,
+    });
+
+    const reserveSkips = outcome.decisions.filter(
+      (d) =>
+        d.poolAddress === RESERVE_POOL &&
+        d.action === "ENTER" &&
+        d.reasoning.includes("[wallet-reserve]") &&
+        !d.executed,
+    );
+    expect(
+      reserveSkips.length,
+      `expected fail-closed [wallet-reserve] skips: ${reserveSkips.length}`,
+    ).toBeGreaterThanOrEqual(1);
+    expect(enterCalls).toHaveLength(0);
+    expect(outcome.positions).toHaveLength(0);
+  }, 25_000);
+
   it("backs off an unfillable entry quote without arming the execution_failures pause", async () => {
     // Field 2026-12-18: the SOL-funded live loop retried the same Cokh3 pool
     // every cycle with `[SWAP_QUOTE_FAILED] Guaranteed output ... is below its
@@ -606,6 +665,9 @@ describe("idle-redeploy — live ENTER through the redeploy tail", () => {
       {
         getWalletHoldings: () => Effect.succeed(usdcHoldings),
         getBinArray: () => Effect.succeed(makeBinArray()),
+        // Dynamic provider prints for the idle-capital valuation (USDC
+        // included — there is no $1 par fallback anymore).
+        getTokenPrices: () => Effect.succeed({ [USDC_MINT]: 1, [SOL_MINT]: 150 }),
         enterPosition: (poolAddress, _lower, _upper, positionSizeUsd) =>
           Effect.sync(() => {
             seq += 1;

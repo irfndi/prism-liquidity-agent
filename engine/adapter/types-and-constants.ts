@@ -297,9 +297,6 @@ export const EMPTY_TOKEN_PRICES: TokenPriceMap = Object.create(null);
 /** Known-mint decimals lookup (SOL, USDC, USDT, …). */
 export type KnownMintDecimals = ReadonlyMap<string, { symbol: string; decimals: number }>;
 
-/** Hardcoded fallback USD prices for a handful of well-known mints. */
-export type FallbackPriceMap = ReadonlyMap<string, number>;
-
 /** HTTP request headers keyed by header name. */
 /** Outbound JSON headers: content type always sent; key/auth legs set conditionally per endpoint. */
 export type RequestHeaders = {

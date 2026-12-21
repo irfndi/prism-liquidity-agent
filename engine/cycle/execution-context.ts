@@ -121,14 +121,20 @@ export interface LiveExecDeps {
   revenueConfigSvc: RevenueConfigApi;
   trackedPositions: Map<string, PositionRecord>;
   entryPrep: EntryPrepApi;
+  /**
+   * Dynamic SOL price (USD/SOL) for this cycle's live money paths that need
+   * a SOL valuation (gas top-up sizing): callers pass the validated live
+   * cycle price, or 0 when no dynamic price resolved — never a static
+   * `SOL_PRICE_USD` config price. 0 fails those paths closed.
+   */
   solPriceUsd: number;
   /**
    * Full validated live cycle SOL price (USD/SOL) for SOL-denominated
    * realized PnL: stamped as `entrySolPriceUsd` at ENTER and used as the
    * exit SOL price at close. Callers pass the per-cycle LIVE price as-is
-   * (never the budget-capped `min(config, live)` reserve estimate).
-   * Absent/invalid → SOL realized stays NULL; `solPriceUsd` (config) is
-   * NOT a fallback for PnL denomination (issue #620).
+   * (never a static config price).
+   * Absent/invalid → SOL realized stays NULL; no static price is a
+   * fallback for PnL denomination (issue #620).
    */
   cycleSolPriceUsd?: number;
   entryStrategySpec: EntryStrategySpec;
@@ -188,9 +194,9 @@ export type LiveExitResultData = Effect.Success<ReturnType<AdapterApi["exitPosit
 
 /** SOL price for this cycle's live ENTER stamp / EXIT conversion: the
  *  validated full live cycle price when the caller supplied one, else null
- *  (unknown → SOL-denominated realized stays NULL). The config price
- *  (`deps.solPriceUsd`) never denominates realized PnL — it remains the
- *  conservative budget/gas estimate input only (issue #620). */
+ *  (unknown → SOL-denominated realized stays NULL). `deps.solPriceUsd`
+ *  (the dynamic gas/top-up price) never denominates realized PnL (issue
+ *  #620). */
 export function liveCycleSolPriceUsd(deps: LiveExecDeps): number | null {
   return solPriceOrNull(deps.cycleSolPriceUsd);
 }

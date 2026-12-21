@@ -22,7 +22,12 @@ export interface AppConfigStrategy {
   // ─── F1: Gas-aware rebalancing ──────────────────────────────────────────────
   /** Estimated SOL cost of a single rebalance tx (entry + close). */
   readonly rebalanceGasCostSol: number;
-  /** USD price of 1 SOL, used to convert gas to USD. */
+  /**
+   * Paper/offline fixture SOL price (USD/SOL): deterministic paper
+   * rent-lock/gas modeling when no live cycle price is available. Live
+   * paths NEVER read this — live SOL valuation uses the dynamic cycle
+   * price or fails closed (see `resolveCycleSolPriceUsd`).
+   */
   readonly solPriceUsd: number;
   /** Skip REBALANCE when gas cost > daysOfFeesPaidAhead × position's 24h fees. */
   readonly gasAwareMinDaysOfFeesPaidAhead: number;
@@ -281,7 +286,7 @@ export interface AppConfigStrategy {
    *  verbatim on the redeploy (caps can reject or shrink, never bypassed). */
   readonly idleRedeployEnabled: boolean;
   /** Idle capital (USD) that must sit un-deployed before the redeploy pass
-   *  considers acting. Live: USDC at par plus priced SPL wallet holdings plus
+   *  considers acting. Live: priced SPL wallet holdings (USDC at its dynamic price) plus
    *  free native SOL (gas-reserve-subtracted) at the live SOL price; unknown
    *  prices contribute 0 (fail closed). Paper: the paper portfolio seed minus
    *  open-position value. Default 500. */

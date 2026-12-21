@@ -11,15 +11,64 @@ import {
   fitEntrySizeToSolBudget,
   freeEntrySolLamports,
   hasNativeSolLeg,
+  resolveCycleSolPriceUsd,
   usdToLamports,
 } from "../engine/entry-sol-budget.js";
 
 describe("effectiveSolPriceUsd", () => {
-  it("uses the cycle entry price (min(config, live)) when resolved, else config", () => {
-    // Live SOL $58 with config $150: the cycle price is already
-    // min(150, 58) = 58, so reservations price at the conservative live rate.
+  it("uses dynamic cycle prices only, else 0 (fail closed) — never a static config price", () => {
+    // Both inputs are DYNAMIC prices: the budget-slot live price wins,
+    // then the full live cycle price.
     expect(effectiveSolPriceUsd(58, 150)).toBe(58);
     expect(effectiveSolPriceUsd(0, 150)).toBe(150);
+    // No dynamic price resolved → 0 so live money paths fail closed.
+    expect(effectiveSolPriceUsd(0, null)).toBe(0);
+    expect(effectiveSolPriceUsd(0, undefined)).toBe(0);
+    expect(effectiveSolPriceUsd(Number.NaN, Number.NaN)).toBe(0);
+    expect(effectiveSolPriceUsd(-1, -5)).toBe(0);
+  });
+});
+
+describe("resolveCycleSolPriceUsd", () => {
+  it("live mode ignores the paper fixture fallback entirely", () => {
+    // Even with a $150 paper fixture configured, a live cycle with no
+    // dynamic price resolves to 0 (fail closed), never $150.
+    expect(
+      resolveCycleSolPriceUsd({
+        paperTrading: false,
+        entrySolPriceUsd: 0,
+        liveCycleSolPriceUsd: null,
+        paperFallbackSolPriceUsd: 150,
+      }),
+    ).toBe(0);
+    expect(
+      resolveCycleSolPriceUsd({
+        paperTrading: false,
+        entrySolPriceUsd: 0,
+        liveCycleSolPriceUsd: 57,
+        paperFallbackSolPriceUsd: 150,
+      }),
+    ).toBe(57);
+  });
+
+  it("paper mode falls back to the explicit paper fixture only when no dynamic price resolved", () => {
+    expect(
+      resolveCycleSolPriceUsd({
+        paperTrading: true,
+        entrySolPriceUsd: 0,
+        liveCycleSolPriceUsd: null,
+        paperFallbackSolPriceUsd: 150,
+      }),
+    ).toBe(150);
+    // A dynamic price still wins in paper.
+    expect(
+      resolveCycleSolPriceUsd({
+        paperTrading: true,
+        entrySolPriceUsd: 0,
+        liveCycleSolPriceUsd: 57,
+        paperFallbackSolPriceUsd: 150,
+      }),
+    ).toBe(57);
   });
 });
 
