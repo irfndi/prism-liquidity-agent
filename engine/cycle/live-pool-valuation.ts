@@ -54,6 +54,10 @@ import {
 } from "./pool-state-hydration.js";
 import { estimatePositionValue } from "./position-mark.js";
 import { closeExternallyAbsent, isSafetyBinsSkippable } from "./position-reconcile.js";
+import {
+  isActiveUniverseSafetyExclusion,
+  type UniverseSafetyExclusion,
+} from "../universe-safety-exclusion.js";
 import { randomUUID } from "crypto";
 import { Effect } from "effect";
 import type { ValuedBinUsd } from "../fee-capture.js";
@@ -924,6 +928,42 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
       }
     });
   }
+  /**
+   * Issue #591: persist a deterministic safety exclusion unless an identical
+   * fingerprint is already active — re-recording on every re-screen would
+   * extend the TTL forever and defeat the bounded re-screen at expiry.
+   */
+  function recordUniverseExclusionIfStale(
+    entry: UniverseSafetyExclusion,
+  ): Effect.Effect<void, never> {
+    const existing = rt.universeSafetyExclusions?.get(entry.poolAddress);
+    if (
+      existing !== undefined &&
+      isActiveUniverseSafetyExclusion(existing, {
+        tokenX: entry.tokenX,
+        tokenY: entry.tokenY,
+        allowTransferFeeTokens: entry.allowTransferFeeTokens,
+        nowMs: entry.recordedAtMs,
+      })
+    ) {
+      return Effect.void;
+    }
+    return rt.recordUniverseSafetyExclusion(entry);
+  }
+  /** Leg mints already known for a pool without RPC (ranked rows / last read). */
+  function knownPoolMintsForExclusion(
+    poolAddress: string,
+  ): { readonly tokenX: string; readonly tokenY: string } | null {
+    const market = rt.marketRankedByAddress.get(poolAddress)?.pool;
+    if (market !== undefined) return { tokenX: market.tokenX, tokenY: market.tokenY };
+    const launch = rt.launchRankedByAddress.get(poolAddress)?.pool;
+    if (launch !== undefined) return { tokenX: launch.tokenX, tokenY: launch.tokenY };
+    const lastKnown = rt.lastKnownPoolStates.get(poolAddress);
+    if (lastKnown !== undefined) {
+      return { tokenX: lastKnown.tokenX, tokenY: lastKnown.tokenY };
+    }
+    return null;
+  }
   // Pool entry gates: stats, safety screen, metrics, hot-lane, quality.
   // halt is non-null when evaluation must stop for this pool.
   function runPoolEntryGates() {
@@ -935,6 +975,30 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
       // lane's floor) return the exact same outcome as the full pipeline
       // without issuing getPoolState/getBinArray (or any pool RPC).
       const hasHeldPosition = positionsForPool(rt.trackedPositions, frame.poolAddress).length > 0;
+      // Issue #591 persisted-exclusion fast path: a positionless pool under
+      // an active deterministic safety exclusion (fingerprint-matched to its
+      // CURRENT mints + transfer-fee flag) stops here — no Data API detail
+      // read, getPoolState, mint screen, or per-cycle safety audit. Held
+      // pools never take this path; an expired/mismatched entry falls
+      // through to the full gate chain and re-screens for real.
+      if (!hasHeldPosition) {
+        const exclusion = rt.universeSafetyExclusions?.get(frame.poolAddress);
+        const knownMints =
+          exclusion === undefined ? null : knownPoolMintsForExclusion(frame.poolAddress);
+        if (
+          exclusion !== undefined &&
+          knownMints !== null &&
+          isActiveUniverseSafetyExclusion(exclusion, {
+            tokenX: knownMints.tokenX,
+            tokenY: knownMints.tokenY,
+            allowTransferFeeTokens: rt.config.allowTransferFeeTokens === true,
+            nowMs: Date.now(),
+          })
+        ) {
+          const halt: AgentDecision[] = [];
+          return { halt, safetyRejected: true };
+        }
+      }
       let preResolvedDatapi:
         | {
             readonly stats: MeteoraPoolStats | null;
@@ -1032,6 +1096,12 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
             true,
           );
           if (cachedScreen.rejections !== null && cachedScreen.preRunnerRejection) {
+            // #591: refresh the persisted exclusion only when the cached
+            // entry is stale/expired (the active case returned above), so
+            // the TTL still bounds re-screening instead of sliding forever.
+            if (cachedScreen.universeSafetyExclusion !== null) {
+              yield* recordUniverseExclusionIfStale(cachedScreen.universeSafetyExclusion);
+            }
             const halt: AgentDecision[] = [];
             return { halt, safetyRejected: true };
           }
@@ -1040,6 +1110,10 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
           // mint authority, freeze, etc.) falls through to the full path with
           // the real runner context.
           rt.safetyRejectedAtByPool.delete(frame.poolAddress);
+          // The pre-runner screen now passes (config flip / mint change /
+          // expiry re-screen): drop any stale persisted exclusion so later
+          // universe refreshes admit the pool to a full evaluation again.
+          yield* rt.clearUniverseSafetyExclusion(frame.poolAddress);
         }
       }
       const stats = yield* rt.resolvePoolStats(frame.poolAddress, preResolvedDatapi);
@@ -1082,6 +1156,15 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         );
       } else {
         rt.safetyRejectedAtByPool.delete(frame.poolAddress);
+      }
+      // Issue #591: persist deterministic pre-runner rejections (positionless
+      // pools only — a held pool keeps managing exits on the full path) so
+      // the universe gate / scan set / prefetches skip the pool next cycles.
+      // A clean screen clears any stale entry (e.g. after a config flip).
+      if (safetyRejected && safetyScreen.universeSafetyExclusion !== null && !hasHeldPosition) {
+        yield* recordUniverseExclusionIfStale(safetyScreen.universeSafetyExclusion);
+      } else if (!safetyRejected && rt.universeSafetyExclusions?.has(frame.poolAddress)) {
+        yield* rt.clearUniverseSafetyExclusion(frame.poolAddress);
       }
       const mintAuthorityRunnerExempt = safetyScreen.mintAuthorityRunnerExempt;
       if (isSafetyBinsSkippable(rt.trackedPositions, frame.poolAddress, safetyRejected)) {

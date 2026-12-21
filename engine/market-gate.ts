@@ -13,6 +13,10 @@ import type { DiscoveredPool } from "./services.js";
 import { feeMomentumFactor, stableDailyFeesUsd } from "./fee-capture.js";
 import { transferFeeRejectionReason } from "./transfer-fee.js";
 import {
+  universeSafetyExclusionRejectReason,
+  type UniverseSafetyExclusion,
+} from "./universe-safety-exclusion.js";
+import {
   RUNNER_PRESET_DEFAULTS,
   RUNNER_PRESET_MAX_EFFECTIVE_FEE_RATE,
   RUNNER_PRESET_MIN_BIN_STEP,
@@ -93,6 +97,16 @@ export interface MarketGateConfig {
    * fee spread).
    */
   readonly excludeStablePairs?: boolean | undefined;
+  /**
+   * Persisted deterministic safety exclusions (issue #591), keyed by pool
+   * address. An actively matching entry rejects the pool before ranking so
+   * it never consumes a TOP_K slot or a per-pool scan; expired, mint-mismatched
+   * or config-mismatched entries are ignored (the pool re-screens in full).
+   * Absent/empty = legacy behaviour (no exclusions consulted).
+   */
+  readonly safetyExclusions?: ReadonlyMap<string, UniverseSafetyExclusion> | undefined;
+  /** Clock override for exclusion expiry (tests); defaults to Date.now(). */
+  readonly safetyExclusionNowMs?: number | undefined;
 }
 
 /** The opt-in hot-runner admission filter, as the market gate consumes it. */
@@ -799,8 +813,26 @@ export function gateAndRankMarketPools(
   const rejected: Array<MarketRejection> = [];
 
   for (const pool of pools) {
+    // Issue #591: a persisted deterministic safety exclusion (Token-2022 /
+    // transfer-fee screen rejection, fingerprint-bound to this pool's mints
+    // and the transfer-fee flag) rejects before ranking, so permanently
+    // untradable pools stop consuming TOP_K slots and scan cycles. This can
+    // only exclude — a pool with no active matching entry runs every other
+    // gate below and then the full per-pool safety screen unchanged.
+    const safetyExclusionReject = universeSafetyExclusionRejectReason(
+      pool,
+      config.safetyExclusions,
+      {
+        tokenX: pool.tokenX,
+        tokenY: pool.tokenY,
+        allowTransferFeeTokens: config.allowTransferFeeTokens === true,
+        nowMs: config.safetyExclusionNowMs ?? Date.now(),
+      },
+    );
     const candidateReject =
-      marketAdmissionReject(pool, config) ?? runnerPresetReject(pool, config.runnerPreset);
+      safetyExclusionReject ??
+      marketAdmissionReject(pool, config) ??
+      runnerPresetReject(pool, config.runnerPreset);
     if (candidateReject !== null) {
       rejected.push({ address: pool.address, reason: candidateReject });
       continue;
@@ -870,6 +902,7 @@ export interface MarketScanConfigSource {
   readonly runnerPresetEnabled?: boolean | undefined;
   readonly marketScanMaxPoolsPerPair?: number | undefined;
   readonly marketScanExcludeStablePairs?: boolean | undefined;
+  readonly allowTransferFeeTokens?: boolean | undefined;
 }
 
 /**
@@ -915,6 +948,10 @@ export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketG
     minBinStep: config.marketScanMinBinStep ?? 2,
     maxBinStep: config.marketScanMaxBinStep ?? 200,
     stablecoinMints: config.stablecoinMints ?? new Set<string>(),
+    // Threaded so the gate's transfer-fee screen (and the #591 exclusion
+    // fingerprint) honor ALLOW_TRANSFER_FEE_TOKENS exactly like the
+    // per-pool screen does; absent = false, as before.
+    allowTransferFeeTokens: config.allowTransferFeeTokens === true,
     // AX-S pair dedup: production default 2 pools per unordered pair in the
     // ranking (0 disables, via MARKET_SCAN_MAX_POOLS_PER_PAIR=0).
     maxPoolsPerPair: config.marketScanMaxPoolsPerPair ?? 2,

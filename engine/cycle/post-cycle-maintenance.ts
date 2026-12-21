@@ -50,6 +50,7 @@ import {
   resolveSystemOneTarget,
 } from "../systemone-service.js";
 import { prefetchTokenRisks } from "../token-risk-service.js";
+import { isActiveUniverseSafetyExclusion } from "../universe-safety-exclusion.js";
 import { AgentCycle, AgentProposal, SafetyPauseRecord, SettlementJobRecord } from "../types.js";
 import { settleWireMeterResponses, snapshotAndResetWireBytes } from "../wire-meter.js";
 import { SNAPSHOT_PRUNE_INTERVAL_MS, idleRedeployLogger, logger } from "./cycle-support.js";
@@ -1620,6 +1621,26 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
    * pools without a reusable fresh discovery row). Turns N serial detail
    * calls into 1-2 batched `filter_by=pool_address=[...]` requests.
    */
+  /**
+   * Issue #591: true when a positionless pool is under an active persisted
+   * safety exclusion for its currently known mints (unknown mints never
+   * match). Held pools are excluded by the caller before consulting this.
+   */
+  function isSafetyExcludedForPrefetch(poolAddress: string, nowMs: number): boolean {
+    const exclusion = rt.universeSafetyExclusions?.get(poolAddress);
+    if (exclusion === undefined) return false;
+    const knownPool =
+      rt.marketRankedByAddress.get(poolAddress)?.pool ??
+      rt.launchRankedByAddress.get(poolAddress)?.pool ??
+      rt.lastKnownPoolStates.get(poolAddress);
+    if (knownPool === undefined) return false;
+    return isActiveUniverseSafetyExclusion(exclusion, {
+      tokenX: knownPool.tokenX,
+      tokenY: knownPool.tokenY,
+      allowTransferFeeTokens: rt.config.allowTransferFeeTokens === true,
+      nowMs,
+    });
+  }
   function prefetchDatapiDetailsForCycle(): Effect.Effect<void, never> {
     const getPoolsData = rt.meteoraDatapi.getPoolsData;
     if (getPoolsData === undefined) return Effect.void;
@@ -1629,6 +1650,10 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       for (const pos of rt.trackedPositions.values()) heldPools.add(pos.poolAddress);
       const detailNeeded = rt.poolsToScan.filter((poolAddress) => {
         if (heldPools.has(poolAddress)) return true;
+        // Issue #591 belt-and-braces: an actively excluded positionless pool
+        // (rebuildPoolsToScan normally removes it already) must not cost a
+        // batched detail prefetch either.
+        if (isSafetyExcludedForPrefetch(poolAddress, nowMs)) return false;
         const cached = rt.discoveredStatsCache.getFresh(poolAddress, nowMs);
         return !(
           cached !== undefined &&

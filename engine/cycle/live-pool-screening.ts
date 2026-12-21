@@ -31,6 +31,11 @@ import { LaneId, preFilterFailures } from "../strategy-service.js";
 import { supportRangeActive } from "../support-range.js";
 import { consultTokenRisks } from "../token-risk-service.js";
 import {
+  buildUniverseSafetyExclusion,
+  type UniverseSafetyExclusion,
+  type UniverseSafetyExclusionKind,
+} from "../universe-safety-exclusion.js";
+import {
   AgentDecision,
   AgentProposal,
   PoolMetrics,
@@ -642,6 +647,10 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
        * runner-exemption-dependent gates never take it.
        */
       preRunnerRejection: boolean;
+      /** #591: persistable exclusion for deterministic pre-runner rejections
+       *  on successful mint reads; null otherwise (transient read failures
+       *  and runner-dependent gates never persist an exclusion). */
+      universeSafetyExclusion: UniverseSafetyExclusion | null;
     },
     never
   > {
@@ -670,6 +679,23 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       });
     // oxlint-disable-next-line complexity -- ordered safety gate chain (blacklist, authorities, Token-2022, mint, freeze).
     return Effect.gen(function* () {
+      // #591: a persistable exclusion is built ONLY from a deterministic
+      // pre-runner rejection on a successful mint read. The entry is
+      // fingerprint-bound to the pool's mints + the transfer-fee flag, so a
+      // config flip or changed pair re-screens instead of staying excluded.
+      const exclusionFor = (
+        kind: UniverseSafetyExclusionKind,
+        reason: string,
+      ): UniverseSafetyExclusion | null =>
+        buildUniverseSafetyExclusion({
+          poolAddress,
+          tokenX: pool.tokenX,
+          tokenY: pool.tokenY,
+          kind,
+          reason,
+          allowTransferFeeTokens: rt.config.allowTransferFeeTokens === true,
+          nowMs: Date.now(),
+        });
       // 1. Meteora Data API flags: is_blacklisted, freeze_authority_disabled.
       // The positionless cached-safety probe deliberately starts at the mint
       // screen so a non-pre-runner rejection is never audited twice.
@@ -693,6 +719,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           rejections: yield* rejectForSafety(blacklistReason),
           mintAuthorityRunnerExempt: false,
           preRunnerRejection: false,
+          universeSafetyExclusion: null,
         };
       }
       // 2. On-chain mint accounts: mint authority doubles as the documented
@@ -724,8 +751,13 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       // Deterministic Token-2022 raw-TLV safety screen (both legs). Dangerous
       // extensions are hard-rejected in live AND paper; RPC/decode failures
       // fail CLOSED on live ENTER (paper keeps its fail-open resilience).
-      function checkToken2022Safety(): string | null {
+      function checkToken2022Safety() {
         const failures: string[] = [];
+        // #591: only a successful read that found unsafe extensions is a
+        // deterministic, persistable rejection. A failed read (transient
+        // RPC outage) still rejects fail-closed below, but must never be
+        // persisted as an exclusion — it re-screens next cycle instead.
+        const deterministicFailures: string[] = [];
         const legs = [
           { mint: pool.tokenX, symbol: pool.tokenXSymbol, auth: authX, outcome: authorityOutcomeX },
           { mint: pool.tokenY, symbol: pool.tokenYSymbol, auth: authY, outcome: authorityOutcomeY },
@@ -745,19 +777,31 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
               leg.auth.token2022RejectReasons.length > 0
                 ? leg.auth.token2022RejectReasons.join("; ")
                 : "unsafe Token-2022 mint extension";
-            failures.push(`${leg.symbol} (${leg.mint}): ${reasons}`);
+            const failure = `${leg.symbol} (${leg.mint}): ${reasons}`;
+            failures.push(failure);
+            deterministicFailures.push(failure);
           }
         }
-        if (failures.length === 0) return null;
-        return `[token2022-screen] ${failures.join("; ")}`;
+        if (failures.length === 0) return { reject: null, deterministicReject: null };
+        return {
+          reject: `[token2022-screen] ${failures.join("; ")}`,
+          deterministicReject:
+            deterministicFailures.length > 0
+              ? `[token2022-screen] ${deterministicFailures.join("; ")}`
+              : null,
+        };
       }
 
-      const token2022Reject = checkToken2022Safety();
-      if (token2022Reject !== null) {
+      const token2022Screen = checkToken2022Safety();
+      if (token2022Screen.reject !== null) {
         return {
-          rejections: yield* rejectForSafety(token2022Reject),
+          rejections: yield* rejectForSafety(token2022Screen.reject),
           mintAuthorityRunnerExempt: false,
           preRunnerRejection: true,
+          universeSafetyExclusion:
+            token2022Screen.deterministicReject !== null
+              ? exclusionFor("token2022", token2022Screen.deterministicReject)
+              : null,
         };
       }
       // G5 transfer-tax screen (rule: abnormal transfer taxes are
@@ -786,10 +830,19 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           rejections: yield* rejectForSafety(feeReject),
           mintAuthorityRunnerExempt: false,
           preRunnerRejection: true,
+          // Successful mint read(s) proved a charging fee leg and fees are
+          // disallowed right now; the fingerprint carries the flag, so
+          // ALLOW_TRANSFER_FEE_TOKENS=true re-screens instead of excluding.
+          universeSafetyExclusion: exclusionFor("transfer-fee", feeReject),
         };
       }
       if (preRunnerOnly) {
-        return { rejections: null, mintAuthorityRunnerExempt: false, preRunnerRejection: false };
+        return {
+          rejections: null,
+          mintAuthorityRunnerExempt: false,
+          preRunnerRejection: false,
+          universeSafetyExclusion: null,
+        };
       }
       // ─── Hot-lane rug precondition — mint authority (market-scan/runner) ──
       // A non-trusted leg with a live mint authority (not renounced) lets the
@@ -886,10 +939,13 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
 
       const mintGate = yield* checkMintAuthorityGate();
       if (mintGate.reject) {
+        // Runner-exemption-dependent (AX-R): never persisted as an exclusion —
+        // a later runner classification could legitimately exempt this leg.
         return {
           rejections: yield* rejectForSafety(mintGate.reject),
           mintAuthorityRunnerExempt: false,
           preRunnerRejection: false,
+          universeSafetyExclusion: null,
         };
       }
       const mintAuthorityRunnerExempt = mintGate.runnerExempt;
@@ -933,6 +989,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           rejections: yield* rejectForSafety(blacklistRejection),
           mintAuthorityRunnerExempt: false,
           preRunnerRejection: false,
+          universeSafetyExclusion: null,
         };
       }
 
@@ -951,6 +1008,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           rejections: freezeRejections,
           mintAuthorityRunnerExempt,
           preRunnerRejection: false,
+          universeSafetyExclusion: null,
         };
       }
       // 5. Holder-cluster / thin-LP screen (opt-in): reads one RugCheck report
@@ -960,6 +1018,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         rejections: yield* rt.screenHolderClusters(poolAddress, cycleId, pool),
         mintAuthorityRunnerExempt,
         preRunnerRejection: false,
+        universeSafetyExclusion: null,
       };
     });
   }

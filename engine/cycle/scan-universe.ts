@@ -51,6 +51,15 @@ import {
   RaydiumPaperPositionRecord,
   TokenCandidateRecord,
 } from "../types.js";
+import {
+  isActiveUniverseSafetyExclusion,
+  MAX_UNIVERSE_SAFETY_EXCLUSIONS,
+  pruneUniverseSafetyExclusions,
+  serializeUniverseSafetyExclusion,
+  UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX,
+  universeSafetyExclusionKey,
+  type UniverseSafetyExclusion,
+} from "../universe-safety-exclusion.js";
 import { assertVenueExecutionMode } from "../venues/registry.js";
 import { WashEvidence } from "../wash-forensics.js";
 import {
@@ -375,6 +384,104 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       }
     });
   }
+  /**
+   * Issue #591 persisted safety exclusions, mirrored in memory. Load is
+   * fail-open (a read failure keeps the in-memory set; the full per-pool
+   * screen still gates every ENTER) and prunes expired/malformed/over-cap
+   * DB rows so the store stays bounded. Record/clear are best-effort
+   * persistence under an always-applied in-memory update: a failed write
+   * only costs a re-screen after restart, never an unsafe admission.
+   */
+  function loadUniverseSafetyExclusions(): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      rt.universeSafetyExclusions ??= new Map<string, UniverseSafetyExclusion>();
+      const rows = yield* rt.db
+        .getMetadataByPrefix(UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      if (rows === null) return;
+      const { active, staleKeys } = pruneUniverseSafetyExclusions(rows, Date.now());
+      rt.universeSafetyExclusions = active;
+      for (const key of staleKeys) {
+        yield* rt.db.deleteMetadata(key).pipe(Effect.catch(() => Effect.void));
+      }
+    });
+  }
+  function recordUniverseSafetyExclusion(
+    entry: UniverseSafetyExclusion,
+  ): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      rt.universeSafetyExclusions ??= new Map<string, UniverseSafetyExclusion>();
+      for (const [poolAddress, existing] of rt.universeSafetyExclusions) {
+        if (entry.recordedAtMs >= existing.expiresAtMs) {
+          rt.universeSafetyExclusions.delete(poolAddress);
+        }
+      }
+      rt.universeSafetyExclusions.set(entry.poolAddress, entry);
+      if (rt.universeSafetyExclusions.size > MAX_UNIVERSE_SAFETY_EXCLUSIONS) {
+        const soonestExpiring = [...rt.universeSafetyExclusions.values()].sort(
+          (a, b) => a.expiresAtMs - b.expiresAtMs,
+        );
+        const overflow = rt.universeSafetyExclusions.size - MAX_UNIVERSE_SAFETY_EXCLUSIONS;
+        for (const dropped of soonestExpiring.slice(0, overflow)) {
+          rt.universeSafetyExclusions.delete(dropped.poolAddress);
+        }
+      }
+      yield* rt.db
+        .setMetadata(
+          universeSafetyExclusionKey(entry.poolAddress),
+          serializeUniverseSafetyExclusion(entry),
+        )
+        .pipe(
+          Effect.catch((err) =>
+            Effect.sync(() =>
+              logger.warn("Universe safety exclusion persistence failed", {
+                pool: entry.poolAddress,
+                err: String(err),
+              }),
+            ),
+          ),
+        );
+    });
+  }
+  function clearUniverseSafetyExclusion(poolAddress: string): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      if (rt.universeSafetyExclusions?.delete(poolAddress) !== true) return;
+      yield* rt.db
+        .deleteMetadata(universeSafetyExclusionKey(poolAddress))
+        .pipe(Effect.catch(() => Effect.void));
+    });
+  }
+  /** Leg mints already known for a pool without any RPC (ranked rows, last read). */
+  function knownPoolMints(
+    poolAddress: string,
+  ): { readonly tokenX: string; readonly tokenY: string } | null {
+    const market = rt.marketRankedByAddress.get(poolAddress)?.pool;
+    if (market !== undefined) return { tokenX: market.tokenX, tokenY: market.tokenY };
+    const launch = rt.launchRankedByAddress.get(poolAddress)?.pool;
+    if (launch !== undefined) return { tokenX: launch.tokenX, tokenY: launch.tokenY };
+    const lastKnown = rt.lastKnownPoolStates.get(poolAddress);
+    if (lastKnown !== undefined) {
+      return { tokenX: lastKnown.tokenX, tokenY: lastKnown.tokenY };
+    }
+    return null;
+  }
+  /**
+   * True when a positionless pool is under an active #591 exclusion for its
+   * CURRENT mints + transfer-fee flag. Unknown mints never match (the pool
+   * stays in the scan set and the full screen adjudicates).
+   */
+  function isUniverseSafetyExcluded(poolAddress: string): boolean {
+    const entry = rt.universeSafetyExclusions?.get(poolAddress);
+    if (entry === undefined) return false;
+    const mints = knownPoolMints(poolAddress);
+    if (mints === null) return false;
+    return isActiveUniverseSafetyExclusion(entry, {
+      tokenX: mints.tokenX,
+      tokenY: mints.tokenY,
+      allowTransferFeeTokens: rt.config.allowTransferFeeTokens === true,
+      nowMs: Date.now(),
+    });
+  }
   function pruneClosedPaperFeeAccruals(): void {
     for (const positionId of rt.paperFeeAccrualAt.keys()) {
       if (!rt.trackedPositions.has(positionId)) {
@@ -507,7 +614,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
   rt.rebuildPoolsToScan = (): void => {
     const heldPools = new Set<string>();
     for (const pos of rt.trackedPositions.values()) heldPools.add(pos.poolAddress);
-    rt.poolsToScan = buildActiveScanSet({
+    const scanSet = buildActiveScanSet({
       approvedPoolAddresses: rt.approvedPoolAddresses,
       marketScanPools: rt.marketScanPools,
       autonomousCandidatePools: rt.autonomousCandidatePools,
@@ -516,6 +623,14 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       heldPoolAddresses: heldPools,
       candidateRotationOffset: rt.positionlessCandidateCursor,
     });
+    // Issue #591: positionless pools under an active deterministic safety
+    // exclusion leave the scan set entirely — no getPoolState, datapi detail,
+    // token-risk/active-slice prefetch, or per-cycle audit. Held pools are
+    // never filtered (exits always evaluate); the market gate independently
+    // rejects these pools at refresh so they also stop consuming TOP_K slots.
+    rt.poolsToScan = scanSet.filter(
+      (poolAddress) => heldPools.has(poolAddress) || !isUniverseSafetyExcluded(poolAddress),
+    );
     rt.runnerAdmittedPoolsCache = new Set([
       ...rt.approvedPoolAddresses,
       ...rt.marketScanPools,
@@ -890,10 +1005,18 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         now,
         rt.config.marketScanRefreshIntervalMs ?? 1_800_000,
       );
-      const { ranked, rejected } = gateAndRankMarketPools(
-        discovered,
-        resolveMarketScanConfig(rt.config),
-      );
+      // Issue #591: refresh persisted deterministic safety exclusions before
+      // gating so excluded pools are rejected here (freeing TOP_K slots for
+      // tradable pools) instead of being scanned and rejected every cycle.
+      yield* rt.loadUniverseSafetyExclusions();
+      const { ranked, rejected } = gateAndRankMarketPools(discovered, {
+        ...resolveMarketScanConfig(rt.config),
+        safetyExclusions: rt.universeSafetyExclusions,
+        safetyExclusionNowMs: now,
+      });
+      const safetyExcludedCount = rejected.filter((entry) =>
+        entry.reason.startsWith("[universe-safety-exclusion]"),
+      ).length;
       rt.marketRankedPools = ranked;
       rt.marketRankedByAddress = new Map(ranked.map((r) => [r.pool.address, r]));
       const activeCount = resolveMarketActiveCount(rt.config);
@@ -910,6 +1033,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         rejections: summarizeRejections(rejected)
           .slice(0, 8)
           .map((r) => `${r.category}: ${r.count} — ${r.example.slice(0, 70)}`),
+        safetyExcluded: safetyExcludedCount,
         active: rt.marketScanPools.size,
         top: ranked
           .slice(0, 5)
@@ -1738,6 +1862,9 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       yield* Effect.forkChild(refresh, { startImmediately: true });
     });
   rt.rejectCandidatesForPool = rejectCandidatesForPool;
+  rt.loadUniverseSafetyExclusions = loadUniverseSafetyExclusions;
+  rt.recordUniverseSafetyExclusion = recordUniverseSafetyExclusion;
+  rt.clearUniverseSafetyExclusion = clearUniverseSafetyExclusion;
   rt.pruneClosedPaperFeeAccruals = pruneClosedPaperFeeAccruals;
   rt.shouldKeepLastUniverse = shouldKeepLastUniverse;
   rt.resolveRaydiumPaperObservations = resolveRaydiumPaperObservations;
@@ -1756,6 +1883,14 @@ export function initScanUniverseState(rt: LiveProgramRuntime): Effect.Effect<voi
     // ─── Pool discovery ────────────────────────────────────────────────────────
 
     rt.poolsToScan = [...rt.config.watchlistPools];
+    // Issue #591: in-memory mirror of the persisted safety exclusions
+    // (loaded from metadata at each market-universe refresh; recorded by
+    // the per-pool safety screen on deterministic pre-runner rejections).
+    rt.universeSafetyExclusions = new Map<string, UniverseSafetyExclusion>();
+    // Hydrate persisted exclusions from the previous process up front so
+    // watchlist/launch pools are filtered from the very first scan set;
+    // the market-universe refresh re-loads before every gate (pruning TTL).
+    yield* rt.loadUniverseSafetyExclusions();
     // Round-robin cursor into the positionless candidate tail (buildActiveScanSet
     // rotates that tail while keeping held pools first). Advanced by the number
     // of positionless pools actually evaluated each cycle so a cycle truncated

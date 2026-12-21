@@ -40,12 +40,18 @@ import {
   runProgramCycle,
 } from "./helpers.js";
 import { stringifySafe } from "../engine/bigint-json.js";
+import {
+  buildUniverseSafetyExclusion,
+  serializeUniverseSafetyExclusion,
+  UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX,
+} from "../engine/universe-safety-exclusion.js";
 import { clearTokenRiskCache } from "../engine/token-risk-service.js";
 import { clearGoPlusCache } from "../engine/goplus-token-security.js";
 
 // ─── Wave 2: blacklist unswallow + safety screening ──────────────────────────
 
 const POOL = "PoolScreen11111111111111111111111111111111111";
+const UNIVERSE_SAFETY_EXCLUSION_TTL_MS = 24 * 60 * 60 * 1000;
 const TOKEN_X = "So11111111111111111111111111111111111111112";
 const TOKEN_Y = "FakeToken1111111111111111111111111111111111";
 const BAD_DEPLOYER = "BadDeployer111111111111111111111111111111";
@@ -850,15 +856,16 @@ describe("BR20 gate-before-RPC fast reject", () => {
     expect(belowHotFloor.poolStateCalls).toBe(0);
   }, 15_000);
 
-  it("skips getPoolState on repeat cycles for a positionless pool with a persistent safety rejection (still rejected)", async () => {
-    const counters = { poolStateCalls: 0, binArrayCalls: 0 };
+  it("persists a universe safety exclusion and stops all pool RPC + audit on later cycles (#591)", async () => {
+    const counters = { poolStateCalls: 0, binArrayCalls: 0, mintCalls: 0 };
     const baseAdapter = countedAdapter(counters);
     const layer = makeTestLayer({
       adapter: {
         ...baseAdapter,
         getMintAuthorities: (mint: string) =>
-          Effect.succeed(
-            mint === TOKEN_Y
+          Effect.sync(() => {
+            counters.mintCalls += 1;
+            return mint === TOKEN_Y
               ? {
                   mintAuthority: null,
                   freezeAuthority: null,
@@ -878,8 +885,8 @@ describe("BR20 gate-before-RPC fast reject", () => {
                   token2022Safe: true,
                   token2022RejectReasons: [],
                   token2022Extensions: [],
-                },
-          ),
+                };
+          }),
       },
       blacklist: permissiveBlacklist,
       configOverrides: { scanIntervalMs: 50 },
@@ -887,29 +894,58 @@ describe("BR20 gate-before-RPC fast reject", () => {
     const test = Effect.gen(function* () {
       yield* runProgramCycle(program, { cycles: 2, fallbackMs: 5_000 });
       const audit = yield* AuditService;
-      return yield* audit.getRecentDecisions(50);
+      const db = yield* DbService;
+      return {
+        decisions: yield* audit.getRecentDecisions(50),
+        exclusionRaw: yield* db.getMetadata(`${UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX}${POOL}`),
+      };
     });
-    const decisions = await Effect.runPromise(
+    const { decisions, exclusionRaw } = await Effect.runPromise(
       asOwner<
         Effect.Effect<
-          ReadonlyArray<{
-            poolAddress: string;
-            reasoning: string;
-            riskResult: { approved: boolean };
-          }>,
+          {
+            decisions: ReadonlyArray<{
+              poolAddress: string;
+              reasoning: string;
+              riskResult: { approved: boolean };
+            }>;
+            exclusionRaw: string | null;
+          },
           Error,
           never
         >
       >(Effect.provide(test, layer)),
     );
     const forPool = decisions.filter((d) => d.poolAddress === POOL);
-    expect(forPool.length).toBeGreaterThanOrEqual(2);
-    expect(forPool.every((d) => d.reasoning.includes("[token2022-screen]"))).toBe(true);
-    expect(forPool.every((d) => d.riskResult.approved === false)).toBe(true);
-    // Cycle 1 paid getPoolState; cycle 2 reused cached immutable pool metadata
-    // and re-ran the cached-mint safety screen with zero pool RPCs.
+    // #591 supersedes the BR20 repeat-audit expectation: cycle 1 audits the
+    // deterministic rejection once and persists the exclusion; cycle 2 never
+    // scans the pool at all (no decision, no RPC of any kind).
+    expect(forPool).toHaveLength(1);
+    expect(forPool[0]!.reasoning).toContain("[token2022-screen]");
+    expect(forPool[0]!.riskResult.approved).toBe(false);
     expect(counters.poolStateCalls).toBe(1);
     expect(counters.binArrayCalls).toBe(0);
+    // Exactly one screen (2 legs) on cycle 1; cycle 2 was excluded before
+    // the mint screen, Data API fast path, and getPoolState.
+    expect(counters.mintCalls).toBe(2);
+    expect(exclusionRaw).not.toBeNull();
+    // SAFETY: the persisted exclusion is JSON written by serializeUniverseSafetyExclusion.
+    const persisted = JSON.parse(exclusionRaw!) as {
+      kind: string;
+      reason: string;
+      tokenX: string;
+      tokenY: string;
+      recordedAtMs: number;
+      expiresAtMs: number;
+    };
+    expect(persisted!.kind).toBe("token2022");
+    expect(persisted!.reason).toContain("permanent delegate");
+    expect(persisted!.tokenX).toBe(TOKEN_X);
+    expect(persisted!.tokenY).toBe(TOKEN_Y);
+    expect(persisted!.expiresAtMs).toBeGreaterThan(persisted!.recordedAtMs);
+    expect(persisted!.expiresAtMs).toBeLessThanOrEqual(
+      persisted!.recordedAtMs + UNIVERSE_SAFETY_EXCLUSION_TTL_MS,
+    );
   }, 20_000);
 
   it("never uses the cached-rejection fast path while the pool holds a position", async () => {
@@ -936,12 +972,263 @@ describe("BR20 gate-before-RPC fast reject", () => {
       const db = yield* DbService;
       yield* db.savePosition(makePosition({ poolAddress: POOL, positionPubKey: "held-pos" }));
       yield* runProgramCycle(program, { cycles: 2, fallbackMs: 5_000 });
-      return counters.poolStateCalls;
+      return {
+        poolStateCalls: counters.poolStateCalls,
+        // #591: a held pool is never recorded as excluded — its protective
+        // exits must keep evaluating on the full path every cycle.
+        exclusionRaw: yield* db.getMetadata(`${UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX}${POOL}`),
+      };
     });
-    const poolStateCalls = await Effect.runPromise(
-      asOwner<Effect.Effect<number, Error, never>>(Effect.provide(test, layer)),
+    const { poolStateCalls, exclusionRaw } = await Effect.runPromise(
+      asOwner<Effect.Effect<{ poolStateCalls: number; exclusionRaw: string | null }, Error, never>>(
+        Effect.provide(test, layer),
+      ),
     );
     expect(poolStateCalls).toBeGreaterThanOrEqual(2);
+    expect(exclusionRaw).toBeNull();
+  }, 20_000);
+
+  it("re-screens an expired exclusion in full and records a fresh TTL (#591)", async () => {
+    const counters = { poolStateCalls: 0, binArrayCalls: 0, mintCalls: 0 };
+    const baseAdapter = countedAdapter(counters);
+    const layer = makeTestLayer({
+      adapter: {
+        ...baseAdapter,
+        getMintAuthorities: (mint: string) =>
+          Effect.sync(() => {
+            counters.mintCalls += 1;
+            return mint === TOKEN_Y
+              ? {
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                  transferFeeEnabled: false,
+                  tokenProgram: "token-2022" as const,
+                  token2022Safe: false,
+                  token2022RejectReasons: [
+                    "permanent delegate extension present (PermanentDelegate)",
+                  ],
+                  token2022Extensions: ["PermanentDelegate"],
+                }
+              : {
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                  transferFeeEnabled: false,
+                  tokenProgram: "token" as const,
+                  token2022Safe: true,
+                  token2022RejectReasons: [],
+                  token2022Extensions: [],
+                };
+          }),
+      },
+      blacklist: permissiveBlacklist,
+    });
+    const expiredEntry = buildUniverseSafetyExclusion({
+      poolAddress: POOL,
+      tokenX: TOKEN_X,
+      tokenY: TOKEN_Y,
+      kind: "token2022",
+      reason: "[token2022-screen] stale",
+      allowTransferFeeTokens: false,
+      nowMs: Date.now() - UNIVERSE_SAFETY_EXCLUSION_TTL_MS - 1_000,
+    });
+    expect(expiredEntry).not.toBeNull();
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.setMetadata(
+        `${UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX}${POOL}`,
+        serializeUniverseSafetyExclusion(expiredEntry!),
+      );
+      yield* runProgramCycle(program, { cycles: 1, fallbackMs: 5_000 });
+      const audit = yield* AuditService;
+      return {
+        decisions: yield* audit.getRecentDecisions(50),
+        exclusionRaw: yield* db.getMetadata(`${UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX}${POOL}`),
+      };
+    });
+    const { decisions, exclusionRaw } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            decisions: ReadonlyArray<{
+              poolAddress: string;
+              reasoning: string;
+              riskResult: { approved: boolean };
+            }>;
+            exclusionRaw: string | null;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    // Expiry forces the full screen again: pool state + both mint reads run,
+    // the rejection is audited, and a fresh bounded TTL is persisted.
+    expect(counters.poolStateCalls).toBe(1);
+    expect(counters.mintCalls).toBe(2);
+    const forPool = decisions.filter((d) => d.poolAddress === POOL);
+    expect(forPool.length).toBeGreaterThan(0);
+    expect(forPool[0]!.reasoning).toContain("[token2022-screen]");
+    expect(exclusionRaw).not.toBeNull();
+    // SAFETY: the persisted exclusion is JSON written by serializeUniverseSafetyExclusion.
+    const refreshed = JSON.parse(exclusionRaw!) as { recordedAtMs: number; expiresAtMs: number };
+    expect(refreshed.expiresAtMs).toBeGreaterThan(Date.now());
+    expect(refreshed.recordedAtMs).toBeGreaterThan(expiredEntry!.recordedAtMs);
+  }, 20_000);
+
+  it("re-screens after ALLOW_TRANSFER_FEE_TOKENS flips on and clears the stale exclusion (#591)", async () => {
+    const counters = { poolStateCalls: 0, binArrayCalls: 0 };
+    const baseAdapter = countedAdapter(counters);
+    const layer = makeTestLayer({
+      adapter: {
+        ...baseAdapter,
+        getMintAuthorities: (mint: string) =>
+          Effect.succeed(
+            mint === TOKEN_Y
+              ? {
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                  transferFeeEnabled: true,
+                  tokenProgram: "token-2022" as const,
+                  token2022Safe: true,
+                  token2022RejectReasons: [],
+                  token2022Extensions: ["TransferFeeConfig"],
+                }
+              : {
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                  transferFeeEnabled: false,
+                  tokenProgram: "token" as const,
+                  token2022Safe: true,
+                  token2022RejectReasons: [],
+                  token2022Extensions: [],
+                },
+          ),
+      },
+      blacklist: permissiveBlacklist,
+      configOverrides: { allowTransferFeeTokens: true },
+    });
+    // Seeded under the OLD flag (fees disallowed): the fingerprint no longer
+    // matches the current config, so the pool must re-screen, not stay out.
+    const staleEntry = buildUniverseSafetyExclusion({
+      poolAddress: POOL,
+      tokenX: TOKEN_X,
+      tokenY: TOKEN_Y,
+      kind: "transfer-fee",
+      reason: "leg TEST charges a transfer fee (ALLOW_TRANSFER_FEE_TOKENS not enabled)",
+      allowTransferFeeTokens: false,
+      nowMs: Date.now(),
+    });
+    expect(staleEntry).not.toBeNull();
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.setMetadata(
+        `${UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX}${POOL}`,
+        serializeUniverseSafetyExclusion(staleEntry!),
+      );
+      yield* runProgramCycle(program, { cycles: 1, fallbackMs: 5_000 });
+      const audit = yield* AuditService;
+      return {
+        decisions: yield* audit.getRecentDecisions(50),
+        exclusionRaw: yield* db.getMetadata(`${UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX}${POOL}`),
+      };
+    });
+    const { decisions, exclusionRaw } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            decisions: ReadonlyArray<{ poolAddress: string; reasoning: string }>;
+            exclusionRaw: string | null;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    expect(counters.poolStateCalls).toBe(1);
+    const forPool = decisions.filter((d) => d.poolAddress === POOL);
+    expect(forPool.every((d) => !d.reasoning.includes("charges a transfer fee"))).toBe(true);
+    // Clean re-screen clears the stale entry: later refreshes admit the pool.
+    expect(exclusionRaw).toBeNull();
+  }, 20_000);
+
+  it("re-screens (and clears) when the seeded exclusion's mints no longer match the pool (#591)", async () => {
+    const counters = { poolStateCalls: 0, binArrayCalls: 0 };
+    const baseAdapter = countedAdapter(counters);
+    const layer = makeTestLayer({
+      adapter: baseAdapter,
+      blacklist: permissiveBlacklist,
+    });
+    const wrongMintEntry = buildUniverseSafetyExclusion({
+      poolAddress: POOL,
+      tokenX: TOKEN_X,
+      tokenY: "SomeOtherMint1111111111111111111111111111111",
+      kind: "token2022",
+      reason: "[token2022-screen] stale other-pair verdict",
+      allowTransferFeeTokens: false,
+      nowMs: Date.now(),
+    });
+    expect(wrongMintEntry).not.toBeNull();
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.setMetadata(
+        `${UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX}${POOL}`,
+        serializeUniverseSafetyExclusion(wrongMintEntry!),
+      );
+      yield* runProgramCycle(program, { cycles: 1, fallbackMs: 5_000 });
+      return yield* db.getMetadata(`${UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX}${POOL}`);
+    });
+    const exclusionRaw = await Effect.runPromise(
+      asOwner<Effect.Effect<string | null, Error, never>>(Effect.provide(test, layer)),
+    );
+    // Safe mints (adapter default) run the full path; the clean screen drops
+    // the mismatched entry rather than letting it shadow the pool forever.
+    expect(counters.poolStateCalls).toBe(1);
+    expect(exclusionRaw).toBeNull();
+  }, 20_000);
+
+  it("never persists an exclusion for a transient mint-read failure (still fails closed live) (#591)", async () => {
+    const counters = { poolStateCalls: 0, binArrayCalls: 0 };
+    const baseAdapter = countedAdapter(counters);
+    const layer = makeTestLayer({
+      configOverrides: { paperTrading: false },
+      adapter: {
+        ...baseAdapter,
+        getMintAuthorities: () => Effect.fail(new Error("RPC unreachable 429")),
+      },
+      blacklist: permissiveBlacklist,
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* runProgramCycle(program, { cycles: 1, fallbackMs: 5_000 });
+      const audit = yield* AuditService;
+      return {
+        decisions: yield* audit.getRecentDecisions(50),
+        exclusionRaw: yield* db.getMetadata(`${UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX}${POOL}`),
+      };
+    });
+    const { decisions, exclusionRaw } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            decisions: ReadonlyArray<{
+              poolAddress: string;
+              reasoning: string;
+              riskResult: { approved: boolean };
+            }>;
+            exclusionRaw: string | null;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    const forPool = decisions.filter((d) => d.poolAddress === POOL);
+    expect(forPool.length).toBeGreaterThan(0);
+    expect(forPool[0]!.reasoning).toContain("[token2022-screen]");
+    expect(forPool[0]!.riskResult.approved).toBe(false);
+    // Transient failure: audits fail-closed this cycle, persists nothing —
+    // the pool re-screens next cycle instead of being excluded for a TTL.
+    expect(exclusionRaw).toBeNull();
   }, 20_000);
 });
 

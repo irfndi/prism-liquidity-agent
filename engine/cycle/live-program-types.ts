@@ -57,6 +57,7 @@ import type {
 } from "../stale-position-read.js";
 import type { EvolvableThresholds, LaneId, LaneOutcomeRecord } from "../strategy-service.js";
 import type { SystemOneJudgments } from "../systemone-contract.js";
+import type { UniverseSafetyExclusion } from "../universe-safety-exclusion.js";
 import type { SystemOneBudgetReservationNotice } from "../systemone-service.js";
 import type { TaSignal } from "../ta-signals.js";
 import type { TokenRiskSignal } from "../token-risk-service.js";
@@ -196,6 +197,16 @@ export interface LiveProgramRuntime {
    * getPoolState; any held position bypasses this and runs the full path.
    */
   safetyRejectedAtByPool: Map<string, number>;
+  /**
+   * Persisted deterministic safety exclusions (issue #591), keyed by pool
+   * address and mirrored from the metadata table. Consulted to keep
+   * positionless rejected pools out of the universe gate, scan set and
+   * prefetches; held pools always bypass. Exclusion-only: never admits.
+   */
+  universeSafetyExclusions: Map<string, UniverseSafetyExclusion>;
+  loadUniverseSafetyExclusions: () => Effect.Effect<void, never>;
+  recordUniverseSafetyExclusion: (entry: UniverseSafetyExclusion) => Effect.Effect<void, never>;
+  clearUniverseSafetyExclusion: (poolAddress: string) => Effect.Effect<void, never>;
   staleReadThresholds: StalePositionReadThresholds;
   activeSafetyPause: import("../types.js").SafetyPauseRecord | null;
   /** True while an armed settlement_overdue pause lives only in memory
@@ -920,6 +931,13 @@ export interface LiveProgramRuntime {
       rejections: ReadonlyArray<AgentDecision> | null;
       mintAuthorityRunnerExempt: boolean;
       preRunnerRejection: boolean;
+      /**
+       * Persistable #591 exclusion when the rejection came from a
+       * deterministic pre-runner gate on a SUCCESSFUL mint read (unsafe
+       * Token-2022 extensions, or a charging transfer fee while disallowed);
+       * null for transient read failures and every other gate.
+       */
+      universeSafetyExclusion: UniverseSafetyExclusion | null;
     },
     never
   >;
