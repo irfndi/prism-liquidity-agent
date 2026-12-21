@@ -9,13 +9,20 @@ import { ConfigService } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
 import { defaultAppConfig, mockFetch } from "./helpers.js";
+import {
+  meteredFetchWithSignal,
+  settleWireMeterResponses,
+  setWireMeterEnabled,
+  snapshotAndResetWireBytes,
+} from "../engine/wire-meter.js";
 import { unsupportedDlmmMethods } from "./dlmm-test-double.js";
 import { BIN_ARRAY_BINS_OFFSET, BIN_SLOT_SIZE, deriveBinArrayPda } from "../engine/bin-layout.js";
 import {
   DLMM_PROGRAM_ID,
   POSITION_LIQUIDITY_SHARES_OFFSET,
   POSITION_LOWER_BIN_OFFSET,
-  POSITION_MARK_FULL_SLICE,
+  POSITION_SHARES_SLICE,
+  POSITION_TAIL_SLICE,
   POSITION_V2_DISCRIMINATOR,
 } from "../engine/position-layout.js";
 
@@ -453,39 +460,59 @@ function binArrayBuffer(arrayIndex: number, scenario: MarkScenario): Buffer {
   return buf;
 }
 
-function rpcAccountInfo(
+interface StubRpcAccountValue {
+  readonly data: readonly [string, string];
+  readonly executable: boolean;
+  readonly lamports: number;
+  readonly owner: string;
+  readonly rentEpoch: number;
+}
+
+interface StubRpcResponse {
+  readonly jsonrpc: "2.0";
+  readonly id: string | number;
+  readonly result: {
+    readonly context: { readonly slot: number };
+    readonly value: StubRpcAccountValue | null;
+  };
+}
+
+interface StubRpcRequestBody {
+  readonly id?: string | number;
+  readonly method?: string;
+  readonly params?: readonly [
+    string | undefined,
+    { readonly dataSlice?: { readonly offset: number; readonly length: number } } | undefined,
+  ];
+}
+
+function rpcAccountInfoBody(
   id: string | number | undefined,
   data: Buffer,
   owner: PublicKey = DLMM_PROGRAM_ID,
-): Response {
-  return new Response(
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: id ?? 1,
-      result: {
-        context: { slot: 1 },
-        value: {
-          data: [data.toString("base64"), "base64"],
-          executable: false,
-          lamports: 1,
-          owner: owner.toBase58(),
-          rentEpoch: 0,
-        },
+): StubRpcResponse {
+  return {
+    jsonrpc: "2.0",
+    id: id ?? 1,
+    result: {
+      context: { slot: 1 },
+      value: {
+        data: [data.toString("base64"), "base64"],
+        executable: false,
+        lamports: 1,
+        owner: owner.toBase58(),
+        rentEpoch: 0,
       },
-    }),
-    { status: 200 },
-  );
+    },
+  };
 }
 
-function rpcNullAccount(id: string | number | undefined): Response {
-  return new Response(
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: id ?? 1,
-      result: { context: { slot: 1 }, value: null },
-    }),
-    { status: 200 },
-  );
+function rpcNullAccountBody(id: string | number | undefined): StubRpcResponse {
+  return {
+    jsonrpc: "2.0",
+    id: id ?? 1,
+    result: { context: { slot: 1 }, value: null },
+  };
 }
 
 function mockMarkFetch(
@@ -503,10 +530,6 @@ function mockMarkFetch(
   }
   const head = opts.headOverride ?? encodeMarkShares(scenario);
   const tail = encodeMarkTail(scenario);
-  // Single-slice mark read: one 7920 B buffer carrying head at 0, tail at 7912.
-  const fullMark = Buffer.alloc(POSITION_MARK_FULL_SLICE.length);
-  head.copy(fullMark, 0);
-  tail.copy(fullMark, POSITION_LOWER_BIN_OFFSET);
   const arrayBuffers = new Map<number, Buffer>();
   const getArrayBuffer = (arrayIndex: number): Buffer => {
     let buf = arrayBuffers.get(arrayIndex);
@@ -533,45 +556,74 @@ function mockMarkFetch(
         ? "{}"
         : await new Request("http://rpc.invalid/", { method: "POST", body: init.body }).text();
     // SAFETY: stub parses only JSON-RPC request bodies sent by the adapter under test.
-    const request = JSON.parse(rawBody) as {
-      readonly id?: string | number;
-      readonly method?: string;
-      readonly params?: readonly [
-        string | undefined,
-        { readonly dataSlice?: { readonly offset: number; readonly length: number } } | undefined,
-      ];
+    const parsed = JSON.parse(rawBody) as StubRpcRequestBody | StubRpcRequestBody[];
+    const requestBody = (body: StubRpcRequestBody) => {
+      const params = body.params;
+      return {
+        id: body.id,
+        method: body.method,
+        pubkey: params?.[0] ?? "",
+        slice: params?.[1]?.dataSlice,
+      };
     };
-    const pubkey = request.params?.[0] ?? "";
-    const slice = request.params?.[1]?.dataSlice;
-    opts.record?.push({ method: request.method ?? "", pubkey, slice });
-    if (!opts.serveSlices) return rpcNullAccount(request.id);
-    if (request.method !== "getAccountInfo") return rpcNullAccount(request.id);
-    if (pubkey === positionAddressForMark()) {
-      if (slice?.offset === 0 && slice.length === POSITION_MARK_FULL_SLICE.length) {
-        return rpcAccountInfo(request.id, fullMark);
+    // oxlint-disable-next-line complexity -- deterministic RPC fixture with slice routing branches.
+    const respondBody = (body: StubRpcRequestBody, recordRequests: boolean): StubRpcResponse => {
+      const request = requestBody(body);
+      if (recordRequests) {
+        opts.record?.push({
+          method: request.method ?? "",
+          pubkey: request.pubkey,
+          slice: request.slice,
+        });
       }
-      return rpcNullAccount(request.id);
-    }
-    if (pubkey === POOL_ADDRESS && slice?.offset === 76 && slice.length === 6) {
-      const active = Buffer.alloc(6);
-      active.writeInt32LE(5000, 0);
-      active.writeUInt16LE(10, 4);
-      return rpcAccountInfo(request.id, active);
-    }
-    const arrayIndex = arrayPdas.get(pubkey);
-    if (arrayIndex !== undefined && slice !== undefined) {
+      if (!opts.serveSlices) return rpcNullAccountBody(request.id);
+      if (request.method !== "getAccountInfo") return rpcNullAccountBody(request.id);
+      if (request.pubkey === positionAddressForMark()) {
+        if (
+          request.slice?.offset === POSITION_SHARES_SLICE.offset &&
+          request.slice.length === POSITION_SHARES_SLICE.length
+        ) {
+          return rpcAccountInfoBody(request.id, head);
+        }
+        if (
+          request.slice?.offset === POSITION_TAIL_SLICE.offset &&
+          request.slice.length === POSITION_TAIL_SLICE.length
+        ) {
+          return rpcAccountInfoBody(request.id, tail);
+        }
+        return rpcNullAccountBody(request.id);
+      }
       if (
-        slice.offset < BIN_ARRAY_BINS_OFFSET ||
-        slice.length % BIN_SLOT_SIZE !== 0 ||
-        slice.offset + slice.length > 70 * BIN_SLOT_SIZE + BIN_ARRAY_BINS_OFFSET
+        request.pubkey === POOL_ADDRESS &&
+        request.slice?.offset === 76 &&
+        request.slice.length === 6
       ) {
-        return rpcNullAccount(request.id);
+        const active = Buffer.alloc(6);
+        active.writeInt32LE(5000, 0);
+        active.writeUInt16LE(10, 4);
+        return rpcAccountInfoBody(request.id, active);
       }
-      const array = getArrayBuffer(arrayIndex);
-      const start = slice.offset - BIN_ARRAY_BINS_OFFSET;
-      return rpcAccountInfo(request.id, array.subarray(start, start + slice.length));
+      const arrayIndex = arrayPdas.get(request.pubkey);
+      if (arrayIndex !== undefined && request.slice !== undefined) {
+        if (
+          request.slice.offset < BIN_ARRAY_BINS_OFFSET ||
+          request.slice.length % BIN_SLOT_SIZE !== 0 ||
+          request.slice.offset + request.slice.length > 70 * BIN_SLOT_SIZE + BIN_ARRAY_BINS_OFFSET
+        ) {
+          return rpcNullAccountBody(request.id);
+        }
+        const array = getArrayBuffer(arrayIndex);
+        const start = request.slice.offset - BIN_ARRAY_BINS_OFFSET;
+        return rpcAccountInfoBody(request.id, array.subarray(start, start + request.slice.length));
+      }
+      return rpcNullAccountBody(request.id);
+    };
+    if (Array.isArray(parsed)) {
+      return new Response(JSON.stringify(parsed.map((body) => respondBody(body, true))), {
+        status: 200,
+      });
     }
-    return rpcNullAccount(request.id);
+    return new Response(JSON.stringify(respondBody(parsed, true)), { status: 200 });
   });
 }
 
@@ -703,12 +755,17 @@ describe("BR23 sliced position-mark parity (via adapter.getPositionValueUsd)", (
         offset: BIN_ARRAY_BINS_OFFSET + 6 * BIN_SLOT_SIZE,
         length: BIN_SLOT_SIZE,
       });
-      // Single-slice mark read: exactly ONE position getAccountInfo (7920 B).
+      // Two-slice mark read in one JSON-RPC batch: shares head (1,192 B) +
+      // tail range (8 B), never the 7,920 B full-position slice.
       const positionCalls = calls.filter((call) => call.pubkey === POSITION_ADDRESS);
-      expect(positionCalls).toHaveLength(1);
+      expect(positionCalls).toHaveLength(2);
       expect(positionCalls[0]?.slice).toEqual({
-        offset: 0,
-        length: POSITION_MARK_FULL_SLICE.length,
+        offset: POSITION_SHARES_SLICE.offset,
+        length: POSITION_SHARES_SLICE.length,
+      });
+      expect(positionCalls[1]?.slice).toEqual({
+        offset: POSITION_TAIL_SLICE.offset,
+        length: POSITION_TAIL_SLICE.length,
       });
     } finally {
       restore();
@@ -723,5 +780,92 @@ describe("BR23 sliced position-mark parity (via adapter.getPositionValueUsd)", (
     });
     expect(fallback.value).toBeCloseTo(expectedMarkUsd(scenario), 6);
     expect(fallback.getPositionCalls).toBe(1);
+  });
+
+  it("measures the RPC wire drop: two-slice batch vs the old 7920 B full-slice read", async () => {
+    const scenario = MARK_SCENARIOS[0]!;
+    const metered = meteredFetchWithSignal(new AbortController().signal);
+    const oldFullSlice = Buffer.alloc(7920);
+    encodeMarkShares(scenario).copy(oldFullSlice, 0);
+    encodeMarkTail(scenario).copy(oldFullSlice, POSITION_LOWER_BIN_OFFSET);
+
+    // BEFORE: the pre-BR29 single getAccountInfo requesting the full 7,920 B
+    // position slice (same stub payload framing as the adapter test).
+    setWireMeterEnabled(true);
+    snapshotAndResetWireBytes();
+    const restoreBefore = mockFetch(
+      async () =>
+        new Response(JSON.stringify(rpcAccountInfoBody(1, oldFullSlice)), { status: 200 }),
+    );
+    try {
+      await metered("https://example.com/", {
+        method: "POST",
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "getAccountInfo",
+          params: [
+            POSITION_ADDRESS,
+            {
+              encoding: "base64",
+              dataSlice: { offset: 0, length: 7920 },
+            },
+          ],
+        }),
+      });
+      await settleWireMeterResponses(5_000);
+      const before = snapshotAndResetWireBytes().byHost["example.com"];
+      expect(before).toBeDefined();
+
+      // AFTER: production getPositionValueUsd with the cached ±20 bin window
+      // prewarmed so only the position-mark read hits RPC.
+      const totals = expectedMarkTotals(scenario);
+      const fake = makeFakeDlmm({
+        positionData: makePositionData({
+          totalXAmount: totals.totalX.toString(),
+          totalYAmount: totals.totalY.toString(),
+        }),
+      });
+      dlmmState.current = fake;
+      const restoreAfter = mockMarkFetch(scenario, { serveSlices: true });
+      try {
+        await runWithAdapter(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            yield* adapter.getBinArray(POOL_ADDRESS);
+            snapshotAndResetWireBytes();
+            const mark = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS);
+            expect(mark).toBeCloseTo(expectedMarkUsd(scenario), 6);
+            return mark;
+          }),
+        );
+        await settleWireMeterResponses(5_000);
+        const after = snapshotAndResetWireBytes().byHost["example.com"];
+        expect(after).toBeDefined();
+        if (after === undefined || before === undefined) return;
+        // One physical HTTP request (a 2-item JSON-RPC batch) and far fewer
+        // bytes: 7,920 B slice -> 1,192 B + 8 B slices.
+        expect(after.calls).toBe(1);
+        expect(after.decodedResponseBytes).toBeLessThan(before.decodedResponseBytes);
+        const beforeTotal = before.requestWireBytes + before.responseWireBytes;
+        const afterTotal = after.requestWireBytes + after.responseWireBytes;
+        expect(afterTotal).toBeLessThan(beforeTotal);
+        console.info("BR29 position-mark wire bytes", {
+          beforeRequest: before.requestWireBytes,
+          beforeResponse: before.responseWireBytes,
+          beforeTotal,
+          afterRequest: after.requestWireBytes,
+          afterResponse: after.responseWireBytes,
+          afterTotal,
+          reductionPct: ((1 - afterTotal / beforeTotal) * 100).toFixed(1),
+        });
+      } finally {
+        restoreAfter();
+      }
+    } finally {
+      restoreBefore();
+      setWireMeterEnabled(true);
+      snapshotAndResetWireBytes();
+    }
   });
 });
