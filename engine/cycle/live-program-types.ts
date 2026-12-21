@@ -191,6 +191,12 @@ export interface LiveProgramRuntime {
   ) => number;
   resolvePositionRealizedTimeInRangePct: (positionId: string) => number | null;
   entryFailureBackoff: Map<string, EntryFailureBackoff>;
+  /**
+   * Per-token quote-failure backoff: a SWAP_QUOTE_FAILED for one pool leg
+   * suppresses sibling pools sharing that non-major mint for the same
+   * exponential window, instead of only backing off the pool address.
+   */
+  entryMintBackoff: Map<string, EntryFailureBackoff>;
   stalePositionReads: StalePositionReadTracker;
   lastKnownPoolStates: Map<string, PoolState>;
   /**

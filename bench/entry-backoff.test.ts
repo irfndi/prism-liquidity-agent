@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   isEntryFundingConditionError,
   isInsufficientTokenBalanceError,
+  isSwapQuoteFailureError,
   nextEntryFailureBackoff,
 } from "../engine/entry-backoff.js";
 
@@ -31,6 +32,13 @@ describe("entry failure backoff", () => {
         "Entry token preparation failed: [SWAP_QUOTE_FAILED] Guaranteed output for SKHYhSjuRWHgikq8eRKbtBbpABgJSkd7ytQV14i9EQ3 is below its deficit",
       ),
     ).toBe(true);
+    expect(
+      isSwapQuoteFailureError(
+        "Entry token preparation failed: [SWAP_QUOTE_FAILED] Guaranteed output for MINT is below its deficit",
+      ),
+    ).toBe(true);
+    expect(isSwapQuoteFailureError("RPC 429 Too Many Requests")).toBe(false);
+    expect(isSwapQuoteFailureError(undefined)).toBe(false);
     expect(
       isEntryFundingConditionError(
         "Entry token preparation failed: [INSUFFICIENT_BALANCE_AFTER_SWAP] Balances still insufficient after swap",

@@ -30,6 +30,11 @@ export function isEntryFundingConditionError(error: string | undefined): boolean
   return error.toLowerCase().includes("swap_quote_failed");
 }
 
+/** True for a pre-chain swap-quote failure tied to a specific pool token mint. */
+export function isSwapQuoteFailureError(error: string | undefined): boolean {
+  return error !== undefined && error.toLowerCase().includes("swap_quote_failed");
+}
+
 export function nextEntryFailureBackoff(
   previous: EntryFailureBackoff | undefined,
   now = Date.now(),

@@ -607,6 +607,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // lazily from the DB on each position's first trackPositionRange cycle.
     rt.positionRangeStatsCache = new Map<string, PositionRangeStats>();
     rt.entryFailureBackoff = new Map<string, EntryFailureBackoff>();
+    rt.entryMintBackoff = new Map<string, EntryFailureBackoff>();
     // Stale-read guard (2026-12-14): last successful live position-value read
     // per position, in-memory only. `refreshPositionValue` records every live
     // chain read; evaluatePool derives the per-cycle stale set from it.
