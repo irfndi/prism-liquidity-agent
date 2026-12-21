@@ -12,6 +12,7 @@ import {
   makePosition,
   makeTestLayer,
   asOwner,
+  runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
 
@@ -115,7 +116,7 @@ describe("cross-pool rotation EXIT uses the incumbent pool context", () => {
       const db = yield* DbService;
       yield* db.savePosition(incumbentPosition());
       yield* seedRotationApr(db);
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(100);
       const incumbentEvents = yield* db.getPositionEvents(INCUMBENT);
@@ -336,7 +337,7 @@ describe("cross-pool rotation live settlement attribution", () => {
         entrySolPriceUsd: 150,
       });
       yield* seedRotationApr(db);
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(100);
       const jobs = yield* db.listSettlementJobs(

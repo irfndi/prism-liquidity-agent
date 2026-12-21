@@ -16,7 +16,14 @@ import { DbService, type AdapterApi } from "../engine/services.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import { persistDailyEquityBaseline } from "../engine/autonomous-runtime.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
-import { makeAdapter, makePool, makePosition, makeTestLayer, asOwner } from "./helpers.js";
+import {
+  makeAdapter,
+  makePool,
+  makePosition,
+  makeTestLayer,
+  asOwner,
+  runProgramCycle,
+} from "./helpers.js";
 import type { AppConfig } from "../engine/config-service.js";
 
 const POOL = "SolDrawdownPool11111111111111111111111111111";
@@ -143,7 +150,7 @@ async function runScenario(input: {
       });
     }
     yield* db.savePosition(fixturePosition());
-    yield* Effect.raceFirst(program, Effect.sleep(2_500));
+    yield* runProgramCycle(program, { fallbackMs: 2_500 });
     const pause = yield* db
       .getSafetyPause(WALLET, "primary")
       .pipe(Effect.catch(() => Effect.succeed(null)));

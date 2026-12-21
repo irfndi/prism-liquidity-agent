@@ -54,6 +54,21 @@ const vecAvailable = (() => {
   }
 })();
 
+// The it.skipIf guards below report as explicit skips, but a skip count is
+// easy to miss in a green local run — warn once at load so a vec-less local
+// environment never passes silently. CI generates the embedded extension
+// before running tests, so this stays quiet there.
+if (!vecAvailable) {
+  // process.stderr.write, not console.warn: Vitest's console interception
+  // hides collection-time output for skipped suites.
+  process.stderr.write(
+    "[vec-memory] WARNING: sqlite-vec unavailable — vector-memory tests in bench/memory-service.test.ts " +
+      "and bench/db-memory.test.ts will be SKIPPED locally (memory recall is not proven by this run). " +
+      "Generate the embedded extension (`bun run scripts/generate-vec-embed.ts linux x64`, as CI does) " +
+      "or point PRISM_VEC0_PATH at a vec0 library.\n",
+  );
+}
+
 /** Type-safe Effect runner: provide a self-contained layer and await the value. */
 function run<A, R>(
   effect: Effect.Effect<A, Error, R>,

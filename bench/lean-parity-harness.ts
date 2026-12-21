@@ -2,8 +2,9 @@
 // native/lean/Main.lean against PrismFormal/Kernels.lean) with kernel name +
 // argv args. Fixed-point mapping: TS floats x100 via Math.round (so 1.2 ->
 // 120), thousandths via toMilli. Skip (don't fail) when the exe is absent,
-// UNLESS LEAN_PARITY_REQUIRED=1 (set by the lean-proof / formal-proof jobs) —
-// then a missing/mismatched exe fails closed instead of silently skipping.
+// with a one-time warning so the skip is never silent locally; UNLESS
+// LEAN_PARITY_REQUIRED=1 (set by the lean-proof / formal-proof jobs) —
+// then a missing/mismatched exe fails closed instead of skipping.
 
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -40,7 +41,14 @@ function isLeanParityRequired(): boolean {
   return process.env.LEAN_PARITY_REQUIRED === "1";
 }
 
-/** False when the `prism-kernels` exe is missing — callers must skip, not fail. */
+let warnedLeanUnavailable = false;
+
+/**
+ * False when the `prism-kernels` exe is missing — callers must skip, not fail.
+ * Outside the required (CI proof-job) mode a missing exe warns ONCE so a local
+ * run never silently passes with the whole parity suite skipped; in required
+ * mode it throws instead (CI behavior is unchanged).
+ */
 export function isLeanAvailable(): boolean {
   if (resolvedBin === null) {
     resolvedBin = resolveLeanBin();
@@ -56,6 +64,18 @@ export function isLeanAvailable(): boolean {
   if (resolvedBin === undefined && isLeanParityRequired()) {
     throw new Error(
       "LEAN_PARITY_REQUIRED=1 but prism-kernels is missing or did not answer 300 — build native/lean and set LEAN_BIN",
+    );
+  }
+  if (resolvedBin === undefined && !warnedLeanUnavailable) {
+    warnedLeanUnavailable = true;
+    // process.stderr.write, not console.warn: Vitest's console interception
+    // hides collection-time output attached to a skipped suite, which is
+    // exactly where this warning must be visible.
+    process.stderr.write(
+      "[lean-parity] WARNING: prism-kernels not found — Lean parity tests will be SKIPPED locally " +
+        "(this run does not prove TS/Lean parity). Build it with `bun run verify:lean` " +
+        "(native/lean/.lake/build/bin/prism-kernels) or set LEAN_BIN; CI proof jobs set " +
+        "LEAN_PARITY_REQUIRED=1 and fail closed instead.\n",
     );
   }
   return resolvedBin !== undefined;
