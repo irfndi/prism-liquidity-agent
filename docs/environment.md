@@ -598,7 +598,7 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `SIGNAL_WEIGHT_FLOOR` | `0.3` | Signal-weight evolution tuning. |
 | `SIGNAL_WEIGHT_MIN_OUTCOMES` | `10` | Signal-weight evolution tuning. |
 | `SIGNAL_WEIGHT_WINDOW_DAYS` | `60` | Signal-weight evolution tuning. |
-| `SOL_PRICE_USD` | `150` | Paper/offline fixture SOL price (USD/SOL) for deterministic walletless-paper rent-lock/gas modeling. It NEVER prices a live path: live SOL/stable/token valuation and sizing use dynamic provider/cycle prices and fail closed (or NULL for SOL-denominated PnL) when unavailable. It does NOT denominate SOL-denominated realized PnL (`entry_sol_price_usd` / `realized_pnl_sol`). |
+| `SOL_PRICE_USD` | `150` | Paper/offline fixture SOL price (USD/SOL) for deterministic walletless-paper rent-lock/gas modeling. It NEVER prices a live path: live SOL/stable/token valuation and sizing use dynamic provider/cycle prices and fail closed (or NULL for SOL-denominated PnL) when unavailable. It does NOT denominate SOL-denominated realized PnL (`entry_sol_price_usd` / `realized_pnl_sol`) or per-flow SOL valuation (migration-v52 `*_sol` columns): live closes/claims use validated event-time live SOL prices and leave SOL fields NULL when unavailable. |
 | `TOKEN_BLACKLIST_PATH` | `./engine/data/token-blacklist.json` | Secondary data-source / discovery tuning. |
 | `TRAILING_STOP_CONFIRM_CYCLES` | `2` | See engine/config-service.ts for semantics; default from code. |
 | `TVL_DROP_EXIT_PCT` | `0.3` | See engine/config-service.ts for semantics; default from code. |

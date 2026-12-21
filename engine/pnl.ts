@@ -285,11 +285,13 @@ export interface NetRealizedPnlInput {
  * SAME components the caller's USD realized identity uses (final value +
  * prior fees + rewards − close costs, and the cost basis in that identity),
  * converted at the SOL prices observed at entry and exit — so SOL beta
- * between entry and exit never masquerades as strategy alpha. Approximation:
- * prior claimed fees/rewards are valued at their USD amounts converted at
- * the EXIT SOL price, not at the SOL price when each claim actually landed
- * (claim-time SOL amounts are not retained); the error is second-order
- * unless SOL moved sharply mid-hold. Live basis note: the adapter's
+ * between entry and exit never masquerades as strategy alpha. When a caller
+ * supplies exact per-flow SOL components for prior claimed fees/rewards
+ * (`priorFeesSol` / `priorRewardsSol` alongside their USD legs), those exact
+ * event-time SOL amounts replace the exit-price conversion of the fee/reward
+ * legs. Legacy rows without per-flow SOL values keep the explicit fallback
+ * (prior fees/rewards converted at the EXIT SOL price, documented
+ * approximation — never fabricated). Live basis note: the adapter's
  * `withdrawnUsd` is already net of `entryOverheadUsd` (`netWithdrawnUsd`),
  * so live callers pass `basisUsd = depositedUsd` only — adding the overhead
  * again would double-subtract it.
@@ -303,6 +305,17 @@ export interface RealizedPnlSolInput {
   readonly entrySolPriceUsd: number | null | undefined;
   /** SOL price (USD/SOL) at close; null/non-positive = unknown. */
   readonly exitSolPriceUsd: number | null | undefined;
+  /**
+   * Prior claimed fee/reward legs inside `proceedsUsd` (USD). Supplying BOTH
+   * USD legs lets the exact per-flow SOL legs below be substituted for the
+   * exit-price conversion; without them the legacy whole-proceeds fallback
+   * runs unchanged.
+   */
+  readonly priorFeesUsd?: number | undefined;
+  readonly priorRewardsUsd?: number | undefined;
+  /** Exact event-time SOL totals for the prior fee/reward legs; null = unknown. */
+  readonly priorFeesSol?: number | null | undefined;
+  readonly priorRewardsSol?: number | null | undefined;
 }
 
 /** A usable SOL price is finite and positive; anything else is unknown (null). */
@@ -312,9 +325,12 @@ export function solPriceOrNull(value: number | null | undefined): number | null 
 
 /**
  * Realized PnL denominated in SOL: proceeds at the exit SOL price minus
- * basis at the entry SOL price. Null whenever any component is unavailable
- * (unpriced withdrawal, missing/non-positive SOL price, non-finite amounts)
- * — never fabricates a SOL figure from a USD-only close.
+ * basis at the entry SOL price. Exact per-flow SOL fee/reward legs replace
+ * their exit-price conversion component-by-component when present; missing
+ * legs fall back to the explicit legacy formula (both converted at exit).
+ * Null whenever any component is unavailable (unpriced withdrawal,
+ * missing/non-positive SOL price, non-finite amounts) — never fabricates a
+ * SOL figure from a USD-only close.
  */
 export function computeRealizedPnlSol(input: RealizedPnlSolInput): number | null {
   if (input.proceedsUsd === null || !Number.isFinite(input.proceedsUsd)) return null;
@@ -322,7 +338,46 @@ export function computeRealizedPnlSol(input: RealizedPnlSolInput): number | null
   const entrySolPriceUsd = solPriceOrNull(input.entrySolPriceUsd);
   const exitSolPriceUsd = solPriceOrNull(input.exitSolPriceUsd);
   if (entrySolPriceUsd === null || exitSolPriceUsd === null) return null;
-  return input.proceedsUsd / exitSolPriceUsd - input.basisUsd / entrySolPriceUsd;
+  const decomposition = exactSolDecomposition(input, input.proceedsUsd);
+  const result =
+    decomposition.exitFlowUsd / exitSolPriceUsd +
+    decomposition.exactFlowSol -
+    input.basisUsd / entrySolPriceUsd;
+  return Number.isFinite(result) ? result : null;
+}
+
+interface ExactSolDecomposition {
+  /** Proceeds with exact-SOL legs removed (converted at exit SOL). */
+  readonly exitFlowUsd: number;
+  /** Sum of the exact event-time SOL fee/reward legs. */
+  readonly exactFlowSol: number;
+}
+
+/**
+ * Split exact per-flow SOL legs out of the USD proceeds identity. Only a
+ * finite non-negative exact leg with a finite USD counterpart replaces its
+ * exit-price conversion; null/absent legs leave the USD amount inside
+ * `exitFlowUsd` (explicit legacy fallback).
+ */
+function exactSolDecomposition(
+  input: RealizedPnlSolInput,
+  proceedsUsd: number,
+): ExactSolDecomposition {
+  const fees = exactSolLeg(input.priorFeesUsd, input.priorFeesSol);
+  const rewards = exactSolLeg(input.priorRewardsUsd, input.priorRewardsSol);
+  return {
+    exitFlowUsd: proceedsUsd - (fees?.usd ?? 0) - (rewards?.usd ?? 0),
+    exactFlowSol: (fees?.sol ?? 0) + (rewards?.sol ?? 0),
+  };
+}
+
+function exactSolLeg(
+  usd: number | undefined,
+  sol: number | null | undefined,
+): { readonly usd: number; readonly sol: number } | null {
+  if (usd === undefined || !Number.isFinite(usd)) return null;
+  if (sol == null || !Number.isFinite(sol) || sol < 0) return null;
+  return { usd, sol };
 }
 
 /**

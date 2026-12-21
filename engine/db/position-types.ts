@@ -87,6 +87,12 @@ export interface PositionRecord {
   entryAmountYUsd: number | null;
   cumulativeFeesClaimedUsd: number;
   cumulativeRewardsClaimedUsd: number;
+  /**
+   * Event-time SOL valuation of fee/reward claims (migration v52). NULL on
+   * legacy rows or after an unpriceable flow = unknown (never 0-filled).
+   */
+  cumulativeFeesClaimedSol?: number | null | undefined;
+  cumulativeRewardsClaimedSol?: number | null | undefined;
   closedAt: number | null;
   realizedPnlUsd: number | null;
   /**
@@ -190,6 +196,12 @@ export interface PositionEventRecord {
   event: PositionEventType;
   valueUsd: number | null;
   feesUsd: number | null;
+  /** Event-time SOL valuation of `valueUsd` (v52); null = unknown/legacy. */
+  valueSol?: number | null | undefined;
+  /** Event-time SOL valuation of `feesUsd` (v52); null = unknown/legacy. */
+  feesSol?: number | null | undefined;
+  /** Validated SOL price used for this event's SOL fields (v52); null = unknown. */
+  solPriceUsd?: number | null | undefined;
   price: number | null;
   metadata: string | null;
   createdAt: number;
@@ -224,6 +236,8 @@ function rowToPosition(row: DbRow): PositionRecord {
     entryAmountYUsd: nullableNumberColumn(row.entry_amount_y_usd),
     cumulativeFeesClaimedUsd: numberColumn(row.cumulative_fees_claimed_usd, 0),
     cumulativeRewardsClaimedUsd: numberColumn(row.cumulative_rewards_claimed_usd, 0),
+    cumulativeFeesClaimedSol: nullableNumberColumn(row.cumulative_fees_claimed_sol),
+    cumulativeRewardsClaimedSol: nullableNumberColumn(row.cumulative_rewards_claimed_sol),
     closedAt: nullableNumberColumn(row.closed_at),
     realizedPnlUsd: nullableNumberColumn(row.realized_pnl_usd),
     entrySolPriceUsd: nullableNumberColumn(row.entry_sol_price_usd),
@@ -269,9 +283,12 @@ function rowToPositionEvent(row: DbRow): PositionEventRecord {
     positionId: row.position_id ? String(row.position_id as unknown) : null,
     // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
     event: String(row.event) as PositionEventType,
-    valueUsd: row.value_usd != null ? Number(row.value_usd) : null,
-    feesUsd: row.fees_usd != null ? Number(row.fees_usd) : null,
-    price: row.price != null ? Number(row.price) : null,
+    valueUsd: nullableNumberColumn(row.value_usd),
+    feesUsd: nullableNumberColumn(row.fees_usd),
+    valueSol: nullableNumberColumn(row.value_sol),
+    feesSol: nullableNumberColumn(row.fees_sol),
+    solPriceUsd: nullableNumberColumn(row.sol_price_usd),
+    price: nullableNumberColumn(row.price),
     // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
     metadata: row.metadata != null ? String(row.metadata as unknown) : null,
     createdAt: Number(row.created_at ?? 0),

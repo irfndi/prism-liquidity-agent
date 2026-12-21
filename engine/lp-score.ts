@@ -77,7 +77,9 @@ const LP_SCORE_NOTE =
   "live rows closed on/after 2026-08-09 without measured entry overhead are excluded as " +
   "rent-unaccounted; the score stays provisional when over 25% of the scored cohort is " +
   "incomplete or rent-unaccounted. " +
-  "SOL fee/reward legs are converted at the entry SOL price because the ledger stores them in USD.";
+  "SOL fee/reward legs use exact event-time per-flow SOL amounts (migration v52) when present; " +
+  "legacy rows without them fall back explicitly to converting the USD cumulatives at the entry SOL " +
+  "price — unknown SOL is never zero-filled.";
 
 /**
  * Cohort-bias threshold: the score may only read `ready` when at most this
@@ -95,6 +97,14 @@ export interface LpScorePosition {
   readonly depositedUsd: number | null;
   readonly cumulativeFeesClaimedUsd: number;
   readonly cumulativeRewardsClaimedUsd: number;
+  /**
+   * Exact event-time SOL valuations of fee/reward claims (migration v52).
+   * Null/absent = unknown (legacy row or unpriceable flow): the SOL score
+   * falls back explicitly to the USD cumulative at the entry SOL price,
+   * never zero-filling unknown SOL.
+   */
+  readonly cumulativeFeesClaimedSol?: number | null | undefined;
+  readonly cumulativeRewardsClaimedSol?: number | null | undefined;
   readonly closedAt: number | null;
   readonly paperExitedAt?: number | null | undefined;
   readonly realizedPnlUsd: number | null;
@@ -264,6 +274,10 @@ function finitePositiveOrNull(value: number | null | undefined): number | null {
   return value != null && Number.isFinite(value) && value > 0 ? value : null;
 }
 
+function finiteNonNegativeOrNull(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.min(Math.max(value, 0), 1);
@@ -356,13 +370,17 @@ function scoredRowFor(
   const pnl = finiteOrNull(position.realizedPnlSol);
   const solPriceUsd = finitePositiveOrNull(position.entrySolPriceUsd);
   if (pnl === null || solPriceUsd === null) return null;
+  const exactFeesSol = finiteNonNegativeOrNull(position.cumulativeFeesClaimedSol);
+  const exactRewardsSol = finiteNonNegativeOrNull(position.cumulativeRewardsClaimedSol);
   return {
     poolAddress: position.poolAddress,
     closeMs,
     pnl,
     deposits: depositsUsd / solPriceUsd,
-    fees: feesUsd / solPriceUsd,
-    rewards: rewardsUsd / solPriceUsd,
+    // Exact event-time SOL when the ledger recorded it; legacy rows (null)
+    // keep the documented entry-price conversion fallback.
+    fees: exactFeesSol ?? feesUsd / solPriceUsd,
+    rewards: exactRewardsSol ?? rewardsUsd / solPriceUsd,
   };
 }
 

@@ -44,6 +44,9 @@ export interface DbSettlementsApi {
     netFeeY: number;
     operatorFeeX?: number;
     operatorFeeY?: number;
+    netFeesUsd?: number | null | undefined;
+    solPriceUsd?: number | null | undefined;
+    netFeesSol?: number | null | undefined;
     txSignature: string | null;
     feeTransferTxSignature: string | null;
     reportedToApi: boolean;

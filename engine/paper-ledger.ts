@@ -85,6 +85,10 @@ export interface PaperExecDeps {
   /** SOL price (USD/SOL) stamped at ENTER and used at paper close for
    *  SOL-denominated realized PnL. Absent/0 → entry stamp null, SOL close null. */
   solPriceUsd?: number;
+  /** Validated dynamic cycle SOL price (live read, never the config fallback)
+   *  for per-flow event-time SOL valuation (v52). Absent/0 → per-flow SOL
+   *  fields stay NULL and legacy fallback behavior applies. */
+  cycleSolPriceUsd?: number;
   /** Laddering: tight+wide split (OFF by default, paper-first). */
   ladderEnabled?: boolean;
   ladderTightMult?: number;
@@ -251,6 +255,8 @@ interface PaperPositionInput {
   readonly paperExitedAt?: number | null | undefined;
   /** SOL price at entry for SOL-denominated realized PnL (config price in paper). */
   readonly entrySolPriceUsd?: number | null | undefined;
+  /** True when entrySolPriceUsd came from a validated dynamic cycle price. */
+  readonly cumulativeFlowsSolTracked?: boolean | undefined;
 }
 
 /** Nullable-field normalizer: six lockstep `?? null` call sites below. */
@@ -454,6 +460,11 @@ export function buildPaperPositionRecord(input: PaperPositionInput): PositionRec
     entryAmountYUsd: legs.yUsd,
     cumulativeFeesClaimedUsd: 0,
     cumulativeRewardsClaimedUsd: 0,
+    // Per-flow SOL cumulatives are exact only when the paper entry observed a
+    // validated dynamic cycle SOL price (new positions start at 0); without
+    // one they stay NULL (unknown/legacy) so legacy fallback applies.
+    cumulativeFeesClaimedSol: input.cumulativeFlowsSolTracked === true ? 0 : null,
+    cumulativeRewardsClaimedSol: input.cumulativeFlowsSolTracked === true ? 0 : null,
     closedAt: null,
     realizedPnlUsd: null,
     entrySolPriceUsd: solPriceOrNull(input.entrySolPriceUsd),
@@ -643,7 +654,8 @@ export function savePaperLadderLeg(
       entrySingleSidedSide: deps.entrySingleSidedSide,
       signalTimestamp,
       signalSnapshotId,
-      entrySolPriceUsd: deps.solPriceUsd ?? null,
+      entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd) ?? deps.solPriceUsd ?? null,
+      cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
@@ -899,6 +911,7 @@ export type PaperCloseCostDeps = Pick<
   | "feeCaptureConversionCostPct"
   | "harvestTxCostUsdEst"
   | "solPriceUsd"
+  | "cycleSolPriceUsd"
   | "solBidResearchExitSwapCostPct"
   | "paperExitShortfallBps"
   | "paperRentLockLamports"
@@ -938,9 +951,17 @@ export function resolvePaperCloseCostsUsd(
 }
 
 // oxlint-disable-next-line complexity -- config-to-executor dep mapping across optional knobs.
-export function paperCloseCostDepsFromConfig(config: AppConfig): PaperCloseCostDeps {
+export function paperCloseCostDepsFromConfig(
+  config: AppConfig,
+  cycleSolPriceUsd?: number | null,
+): PaperCloseCostDeps {
+  const dynamicCycleSolPriceUsd =
+    config.paperUseLiveSolPrice !== false ? solPriceOrNull(cycleSolPriceUsd) : null;
   return {
     solPriceUsd: config.solPriceUsd,
+    ...(dynamicCycleSolPriceUsd !== null
+      ? { cycleSolPriceUsd: dynamicCycleSolPriceUsd }
+      : undefined),
     ...(config.runnerSwapCostPct !== undefined
       ? { runnerSwapCostPct: config.runnerSwapCostPct }
       : undefined),

@@ -799,6 +799,8 @@ function buildBackfilledRecord(
     entryAmountYUsd: null,
     cumulativeFeesClaimedUsd: 0,
     cumulativeRewardsClaimedUsd: 0,
+    cumulativeFeesClaimedSol: null,
+    cumulativeRewardsClaimedSol: null,
     closedAt: closed.closedAtMs,
     realizedPnlUsd: null,
     entrySolPriceUsd: null,

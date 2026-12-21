@@ -306,6 +306,9 @@ interface CandidateOpsStore {
     netFeeY: number;
     operatorFeeX?: number;
     operatorFeeY?: number;
+    netFeesUsd?: number | null | undefined;
+    solPriceUsd?: number | null | undefined;
+    netFeesSol?: number | null | undefined;
     txSignature: string | null;
     feeTransferTxSignature: string | null;
     reportedToApi: boolean;
@@ -526,8 +529,9 @@ export function createCandidateOpsStore(
                 id, pool_address, position_pubkey, fee_x, fee_y,
                 platform_fee_x, platform_fee_y, net_fee_x, net_fee_y,
                 operator_fee_x, operator_fee_y,
+                net_fees_usd, sol_price_usd, net_fees_sol,
                 tx_signature, fee_transfer_tx_signature, reported_to_api, created_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           claim.id,
           claim.poolAddress,
           claim.positionPubkey,
@@ -539,6 +543,9 @@ export function createCandidateOpsStore(
           claim.netFeeY,
           claim.operatorFeeX ?? 0,
           claim.operatorFeeY ?? 0,
+          claim.netFeesUsd ?? null,
+          claim.solPriceUsd ?? null,
+          claim.netFeesSol ?? null,
           claim.txSignature,
           claim.feeTransferTxSignature,
           claim.reportedToApi ? 1 : 0,

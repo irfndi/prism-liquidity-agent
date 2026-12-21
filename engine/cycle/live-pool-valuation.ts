@@ -20,6 +20,7 @@ import { isMarketRunnerAprQualified, isMarketRunnerPool } from "../market-runner
 import { paperMarkTotalUsd } from "../paper-execution.js";
 import { updatePaperShadowHedgeForPosition } from "../paper-ledger.js";
 import { advanceEquityPeak, applyCompoundToCostBasis, paperClmmMarkDetailsUsd } from "../pnl.js";
+import { accumulateSolFlow, solFlowValue } from "../sol-flows.js";
 import {
   advancePositionRangeStats,
   parsePositionRangeStats,
@@ -591,8 +592,14 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
                   elapsedMs: detail.windowMs,
                 })
               : 0;
+          let paperFlowSolWritten = false;
           if (farmRewardsUsd > 0) {
+            const rewardValuation = solFlowValue(farmRewardsUsd, rt.liveCycleSolPriceUsd);
             pos.cumulativeRewardsClaimedUsd += farmRewardsUsd;
+            pos.cumulativeRewardsClaimedSol = accumulateSolFlow(
+              pos.cumulativeRewardsClaimedSol,
+              rewardValuation.sol,
+            );
             yield* rt.db
               .savePositionEvent({
                 id: randomUUID(),
@@ -602,21 +609,32 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
                 event: "CLAIM",
                 valueUsd: farmRewardsUsd,
                 feesUsd: null,
+                valueSol: rewardValuation.sol,
+                feesSol: null,
+                solPriceUsd: rewardValuation.solPriceUsd,
                 price: pool.currentPrice,
                 metadata: {
                   kind: "paper_farm_accrual",
                   farmAprPct: pool.farmAprPct ?? 0,
                   positionValueUsd: accrualPositionValueUsd,
                   elapsedMs: detail.windowMs,
+                  solPriceUsd: rewardValuation.solPriceUsd,
+                  rewardSol: rewardValuation.sol,
                 },
                 createdAt: now,
               })
               .pipe(Effect.catch(() => Effect.void));
+            paperFlowSolWritten = true;
           }
           const deltaFeesUsd = detail.accrualUsd;
           const resolution = detail.resolution;
           if (deltaFeesUsd > 0 && resolution !== null) {
+            const feeValuation = solFlowValue(deltaFeesUsd, rt.liveCycleSolPriceUsd);
             pos.cumulativeFeesClaimedUsd += deltaFeesUsd;
+            pos.cumulativeFeesClaimedSol = accumulateSolFlow(
+              pos.cumulativeFeesClaimedSol,
+              feeValuation.sol,
+            );
             const accrualMetadata: PaperAccrualEventMetadata = {
               kind: "paper_accrual",
               share: resolution.share,
@@ -639,14 +657,25 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
                 event: "CLAIM",
                 valueUsd: deltaFeesUsd,
                 feesUsd: deltaFeesUsd,
+                valueSol: feeValuation.sol,
+                feesSol: feeValuation.sol,
+                solPriceUsd: feeValuation.solPriceUsd,
                 price: pool.currentPrice,
-                metadata: accrualMetadata,
+                metadata: {
+                  ...accrualMetadata,
+                  solPriceUsd: feeValuation.solPriceUsd,
+                  feesSol: feeValuation.sol,
+                },
                 createdAt: now,
               })
               .pipe(Effect.catch(() => Effect.void));
             trackPaperCompoundFeeDelta(deltaFeesUsd);
+            yield* persist(`savePosition ${pos.positionId}`, rt.db.savePosition(pos));
             yield* maybeCompoundPaperFees(inRange, now);
             return;
+          }
+          if (paperFlowSolWritten) {
+            yield* persist(`savePosition ${pos.positionId}`, rt.db.savePosition(pos));
           }
           yield* maybeCompoundPaperFees(inRange, now);
         });

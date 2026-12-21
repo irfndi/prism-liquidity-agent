@@ -52,6 +52,8 @@ interface PositionStore {
     entryAmountYUsd: number | null;
     cumulativeFeesClaimedUsd: number;
     cumulativeRewardsClaimedUsd: number;
+    cumulativeFeesClaimedSol?: number | null | undefined;
+    cumulativeRewardsClaimedSol?: number | null | undefined;
     closedAt: number | null;
     realizedPnlUsd: number | null;
     entrySolPriceUsd?: number | null;
@@ -102,6 +104,8 @@ interface PositionStore {
       entryAmountYUsd: number | null;
       cumulativeFeesClaimedUsd: number;
       cumulativeRewardsClaimedUsd: number;
+      cumulativeFeesClaimedSol?: number | null | undefined;
+      cumulativeRewardsClaimedSol?: number | null | undefined;
       closedAt: number | null;
       realizedPnlUsd: number | null;
       entrySolPriceUsd?: number | null;
@@ -155,6 +159,8 @@ interface PositionStore {
       entryAmountYUsd: number | null;
       cumulativeFeesClaimedUsd: number;
       cumulativeRewardsClaimedUsd: number;
+      cumulativeFeesClaimedSol?: number | null | undefined;
+      cumulativeRewardsClaimedSol?: number | null | undefined;
       closedAt: number | null;
       realizedPnlUsd: number | null;
       entrySolPriceUsd?: number | null;
@@ -206,6 +212,8 @@ interface PositionStore {
       entryAmountYUsd: number | null;
       cumulativeFeesClaimedUsd: number;
       cumulativeRewardsClaimedUsd: number;
+      cumulativeFeesClaimedSol?: number | null | undefined;
+      cumulativeRewardsClaimedSol?: number | null | undefined;
       closedAt: number | null;
       realizedPnlUsd: number | null;
       entrySolPriceUsd?: number | null;
@@ -265,6 +273,8 @@ interface PositionStore {
       entryAmountYUsd: number | null;
       cumulativeFeesClaimedUsd: number;
       cumulativeRewardsClaimedUsd: number;
+      cumulativeFeesClaimedSol?: number | null | undefined;
+      cumulativeRewardsClaimedSol?: number | null | undefined;
       closedAt: number | null;
       realizedPnlUsd: number | null;
       entrySolPriceUsd?: number | null;
@@ -368,6 +378,7 @@ export function createPositionStore(db: Database): PositionStore {
               entry_signal_snapshot_id,
               entry_price_usd, entry_amount_x_usd, entry_amount_y_usd,
               cumulative_fees_claimed_usd, cumulative_rewards_claimed_usd,
+              cumulative_fees_claimed_sol, cumulative_rewards_claimed_sol,
               closed_at, realized_pnl_usd,
               position_mode, tp_ladder_json, invalidation_stop_price, launch_runner,
               launch_runner_steps, launch_runner_anchor_price,
@@ -380,7 +391,7 @@ export function createPositionStore(db: Database): PositionStore {
               venue, position_kind, nft_mint, nft_token_account, lp_mint, lower_tick,
               upper_tick, tick_spacing, liquidity_atomic, locked_liquidity_atomic,
               exit_blocked_reason
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(position_id) DO UPDATE SET
               pool_address = excluded.pool_address,
               position_pubkey = COALESCE(excluded.position_pubkey, positions.position_pubkey),
@@ -408,6 +419,11 @@ export function createPositionStore(db: Database): PositionStore {
               entry_amount_y_usd = COALESCE(excluded.entry_amount_y_usd, positions.entry_amount_y_usd),
               cumulative_fees_claimed_usd = excluded.cumulative_fees_claimed_usd,
               cumulative_rewards_claimed_usd = excluded.cumulative_rewards_claimed_usd,
+              -- Per-flow SOL cumulatives are replaced (not COALESCEd): NULL
+              -- means an exact SOL total is unknown (legacy or an unpriceable
+              -- flow), which must stay distinct from a measured 0.
+              cumulative_fees_claimed_sol = excluded.cumulative_fees_claimed_sol,
+              cumulative_rewards_claimed_sol = excluded.cumulative_rewards_claimed_sol,
               closed_at = excluded.closed_at,
               realized_pnl_usd = excluded.realized_pnl_usd,
               position_mode = COALESCE(excluded.position_mode, positions.position_mode),
@@ -509,6 +525,8 @@ export function createPositionStore(db: Database): PositionStore {
           pos.entryAmountYUsd,
           pos.cumulativeFeesClaimedUsd,
           pos.cumulativeRewardsClaimedUsd,
+          orNull(pos.cumulativeFeesClaimedSol),
+          orNull(pos.cumulativeRewardsClaimedSol),
           pos.closedAt,
           pos.realizedPnlUsd,
           orNull(pos.positionMode),

@@ -1844,6 +1844,56 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // Per-flow event-time SOL valuation (#595): fee/reward claims and exit
+    // withdrawals are valued in SOL at the validated SOL price observed when
+    // each flow landed. Additive and nullable — legacy rows stay NULL
+    // (unknown), never backfilled from a guessed or config price; new rows
+    // initialize the cumulative SOL columns at 0 only when the position is
+    // opened by a polled constructor (runtime entries), and leave them NULL
+    // on discovered external/backfilled rows whose history is unknown.
+    // Fresh installs run every migration in order, so the guarded ALTERs
+    // below are also how a new database gains the columns (v32/v33 pattern).
+    version: 52,
+    name: "per_flow_sol_valuation",
+    up(db) {
+      if (hasTable(db, "positions")) {
+        const positionColumns: ReadonlyArray<readonly [string, string]> = [
+          ["cumulative_fees_claimed_sol", "REAL"],
+          ["cumulative_rewards_claimed_sol", "REAL"],
+        ];
+        for (const [name, type] of positionColumns) {
+          if (!hasColumn(db, "positions", name)) {
+            db.exec(`ALTER TABLE positions ADD COLUMN ${name} ${type}`);
+          }
+        }
+      }
+      if (hasTable(db, "position_events")) {
+        const eventColumns: ReadonlyArray<readonly [string, string]> = [
+          ["value_sol", "REAL"],
+          ["fees_sol", "REAL"],
+          ["sol_price_usd", "REAL"],
+        ];
+        for (const [name, type] of eventColumns) {
+          if (!hasColumn(db, "position_events", name)) {
+            db.exec(`ALTER TABLE position_events ADD COLUMN ${name} ${type}`);
+          }
+        }
+      }
+      if (hasTable(db, "fee_claims")) {
+        const claimColumns: ReadonlyArray<readonly [string, string]> = [
+          ["net_fees_usd", "REAL"],
+          ["sol_price_usd", "REAL"],
+          ["net_fees_sol", "REAL"],
+        ];
+        for (const [name, type] of claimColumns) {
+          if (!hasColumn(db, "fee_claims", name)) {
+            db.exec(`ALTER TABLE fee_claims ADD COLUMN ${name} ${type}`);
+          }
+        }
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

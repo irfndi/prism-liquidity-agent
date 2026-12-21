@@ -2,6 +2,7 @@
  * Periodic fee claiming, harvest gates and reward settlement extracted from program.ts.
  */
 
+import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { AdapterError } from "../errors.js";
@@ -11,7 +12,8 @@ import {
   feeConversionShortfallUsd,
   resolveCompoundTargetUsd,
 } from "../fee-capture.js";
-import { applyCompoundToCostBasis } from "../pnl.js";
+import { applyCompoundToCostBasis, solPriceOrNull } from "../pnl.js";
+import { accumulateSolFlow, debitSolFlow, solFlowValue } from "../sol-flows.js";
 import { buildRewardClaimMetadata, summarizeRewardClaim } from "../rewards.js";
 import { evaluateCompoundGate } from "../risk-service.js";
 import { logger } from "./cycle-support.js";
@@ -43,6 +45,19 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
       const revenueShareEnabled = revenueConfigResult.revenueShareEnabled;
       const revenueShareOperatorPct = revenueConfigResult.revenueShareOperatorPct;
       const tier = revenueConfigResult.tier;
+      // Event-time SOL valuation price for this claim pass (#595): the
+      // validated cycle price when present, else one live read at claim time
+      // (the first cycle's claim pass runs before the scan-cycle price refresh).
+      // A failed/invalid read yields NULL — never the config SOL_PRICE_USD.
+      let claimSolPriceUsd = solPriceOrNull(rt.liveCycleSolPriceUsd);
+      if (claimSolPriceUsd === null && rt.adapter.hasWallet()) {
+        claimSolPriceUsd = yield* rt.adapter
+          .getTokenPrices([SOL_MINT], { useFallback: false })
+          .pipe(
+            Effect.map((prices) => solPriceOrNull(prices[SOL_MINT])),
+            Effect.catch(() => Effect.succeed(null)),
+          );
+      }
 
       // Non-null claimFees outcome shared by the per-position claim helpers.
       type ClaimFeesResult = Exclude<Effect.Success<ReturnType<typeof rt.adapter.claimFees>>, null>;
@@ -104,6 +119,13 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             .pipe(Effect.catch(() => Effect.succeed(null)));
           if (rewardResult && !rewardResult.skipped && rewardResult.rewards.length > 0) {
             const rewardSummary = summarizeRewardClaim(rewardResult.rewards);
+            const rewardSolPrice = solPriceOrNull(claimSolPriceUsd);
+            const rewardSol =
+              rewardSummary.unpricedCount > 0
+                ? null
+                : rewardSummary.totalUsd === 0
+                  ? 0
+                  : solFlowValue(rewardSummary.totalUsd, rewardSolPrice).sol;
             console.info("Farm rewards claimed", {
               pool: poolAddress,
               rewards: rewardResult.rewards,
@@ -111,6 +133,10 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               txSignatures: rewardResult.txSignatures,
             });
             pos.cumulativeRewardsClaimedUsd += rewardSummary.totalUsd;
+            pos.cumulativeRewardsClaimedSol = accumulateSolFlow(
+              pos.cumulativeRewardsClaimedSol,
+              rewardSol,
+            );
             // Re-arm the shared claim gate: lastFeeClaimAt means "last
             // on-chain claim of either kind" — a successful reward claim is
             // a real claim tx, so the position waits one full interval
@@ -128,11 +154,18 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 event: "CLAIM",
                 valueUsd: rewardSummary.totalUsd > 0 ? rewardSummary.totalUsd : null,
                 feesUsd: null,
+                valueSol: rewardSol,
+                feesSol: null,
+                solPriceUsd: rewardSolPrice,
                 price: null,
-                metadata: buildRewardClaimMetadata({
-                  txSignatures: rewardResult.txSignatures,
-                  rewards: rewardResult.rewards,
-                }),
+                metadata: {
+                  ...buildRewardClaimMetadata({
+                    txSignatures: rewardResult.txSignatures,
+                    rewards: rewardResult.rewards,
+                  }),
+                  solPriceUsd: rewardSolPrice,
+                  totalSol: rewardSol,
+                },
                 createdAt: Date.now(),
               })
               .pipe(Effect.catch(() => Effect.void));
@@ -442,11 +475,19 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             conversionShortfall: number,
           ): Effect.Effect<void, never> {
             return Effect.gen(function* () {
+              const shortfallSol = debitSolFlow(
+                pos.cumulativeFeesClaimedSol,
+                conversionShortfall,
+                claimSolPriceUsd,
+              );
+              const shortfallValuation = solFlowValue(conversionShortfall, claimSolPriceUsd);
+              const outputValuation = solFlowValue(converted.outputUsd, claimSolPriceUsd);
               if (conversionShortfall > 0) {
                 pos.cumulativeFeesClaimedUsd = Math.max(
                   0,
                   pos.cumulativeFeesClaimedUsd - conversionShortfall,
                 );
+                pos.cumulativeFeesClaimedSol = shortfallSol;
                 yield* persist(`savePosition ${pos.positionId}`, rt.db.savePosition(pos));
               }
               yield* rt.db
@@ -458,6 +499,9 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                   event: "CLAIM",
                   valueUsd: converted.outputUsd,
                   feesUsd: null,
+                  valueSol: outputValuation.sol,
+                  feesSol: null,
+                  solPriceUsd: outputValuation.solPriceUsd,
                   price: null,
                   metadata: {
                     kind: "fee_accumulation",
@@ -467,6 +511,8 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                     outputAtomic: converted.outputAtomic?.toString() ?? null,
                     txSignatures: converted.txSignatures,
                     conversionShortfallUsd: conversionShortfall,
+                    conversionShortfallSol: shortfallValuation.sol,
+                    solPriceUsd: outputValuation.solPriceUsd,
                   },
                   createdAt: Date.now(),
                 })
@@ -631,6 +677,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               pos.currentValueUsd = compounded.currentValueUsd;
               pos.highestValueUsd = compounded.highestValueUsd;
               yield* persist(`savePosition ${pos.positionId}`, rt.db.savePosition(pos));
+              const compoundValuation = solFlowValue(compoundUsd, claimSolPriceUsd);
               yield* rt.db
                 .savePositionEvent({
                   id: randomUUID(),
@@ -640,10 +687,15 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                   event: "COMPOUND",
                   valueUsd: compoundUsd,
                   feesUsd: null,
+                  valueSol: compoundValuation.sol,
+                  feesSol: null,
+                  solPriceUsd: compoundValuation.solPriceUsd,
                   price: null,
                   metadata: {
                     savingsUsd: compoundGate.savingsUsd,
                     compoundedFeesUsd: compoundUsd,
+                    compoundedFeesSol: compoundValuation.sol,
+                    solPriceUsd: compoundValuation.solPriceUsd,
                     deferredFeesUsd: Math.max(netFeesUsd - compoundUsd, 0),
                     headroomUsd,
                     txSignatures: compoundResult.txSignatures,
@@ -750,11 +802,22 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             // treated as zero only for gates that require a numeric input.
             const netFeesUsd = finiteClaimFeesUsd(result.netFeesUsd);
             const netFeesUsdForGates = netFeesUsd ?? 0;
+            const feeSolValuation = solFlowValue(netFeesUsd, claimSolPriceUsd);
             yield* rt.db
-              .saveFeeClaim(buildFeeClaimRow(poolAddress, pos.positionPubKey, result))
+              .saveFeeClaim(
+                buildFeeClaimRow(poolAddress, pos.positionPubKey, result, {
+                  netFeesUsd,
+                  solPriceUsd: feeSolValuation.solPriceUsd,
+                  netFeesSol: feeSolValuation.sol,
+                }),
+              )
               .pipe(Effect.catch(() => Effect.void));
             pos.lastFeeClaimAt = Date.now();
             pos.cumulativeFeesClaimedUsd += netFeesUsdForGates;
+            pos.cumulativeFeesClaimedSol = accumulateSolFlow(
+              pos.cumulativeFeesClaimedSol,
+              feeSolValuation.sol,
+            );
             yield* persist(`savePosition ${pos.positionId}`, rt.db.savePosition(pos));
 
             yield* rt.db
@@ -766,10 +829,15 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 event: "CLAIM",
                 valueUsd: null,
                 feesUsd: netFeesUsd,
+                valueSol: null,
+                feesSol: feeSolValuation.sol,
+                solPriceUsd: feeSolValuation.solPriceUsd,
                 price: null,
                 metadata: {
                   txSignature: result.txSignature,
                   feeTransferTxSignature: result.feeTransferTxSignature ?? null,
+                  solPriceUsd: feeSolValuation.solPriceUsd,
+                  netFeesSol: feeSolValuation.sol,
                 },
                 createdAt: Date.now(),
               })

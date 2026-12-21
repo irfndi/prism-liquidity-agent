@@ -577,7 +577,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         : rt.config.solPriceUsd;
     return {
       // Shared selected paper close-cost wiring (same helper feeds TA projection).
-      ...paperCloseCostDepsFromConfig(rt.config),
+      ...paperCloseCostDepsFromConfig(rt.config, rt.liveCycleSolPriceUsd),
       solPriceUsd: paperSolPriceUsd,
       ...(solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading)
         ? { solBidResearch: true }

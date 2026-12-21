@@ -9,6 +9,7 @@ import { addBoundedSet } from "../bounded-collections.js";
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { PositionCloseError } from "../errors.js";
+import { accumulateSolFlow, solFlowValue } from "../sol-flows.js";
 import { persist, recordSignalOutcomeIfKnown, rugBlockMints } from "../execution-helpers.js";
 import {
   AgentDecision,
@@ -737,6 +738,8 @@ function creditSweptFees(
   const pendingFeeUsd = exitResultData.pendingFeeUsd;
   if (pendingFeeUsd == null) return Effect.void;
   pos.cumulativeFeesClaimedUsd += pendingFeeUsd;
+  const sweepSol = solFlowValue(pendingFeeUsd, liveCycleSolPriceUsd(deps));
+  pos.cumulativeFeesClaimedSol = accumulateSolFlow(pos.cumulativeFeesClaimedSol, sweepSol.sol);
   const feeX = Number(exitResultData.pendingFeeXAtomic ?? "0");
   const feeY = Number(exitResultData.pendingFeeYAtomic ?? "0");
   if ((feeX > 0 || feeY > 0) && pos.positionPubKey != null) {
@@ -753,8 +756,11 @@ function creditSweptFees(
       event: "CLAIM",
       valueUsd: null,
       feesUsd: pendingFeeUsd,
+      valueSol: null,
+      feesSol: sweepSol.sol,
+      solPriceUsd: sweepSol.solPriceUsd,
       price: pool.currentPrice,
-      metadata: { kind: "exit_sweep" },
+      metadata: { kind: "exit_sweep", solPriceUsd: sweepSol.solPriceUsd, feesSol: sweepSol.sol },
       createdAt: now,
     })
     .pipe(Effect.catch(() => Effect.void));
@@ -776,7 +782,8 @@ function recordExitSweepEvents(
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     yield* creditSweptFees(deps, decision, pool, pos, exitResultData, now);
-    const credit = creditSweptRewards(pos, exitResultData.sweptRewards);
+    const solPriceUsd = liveCycleSolPriceUsd(deps);
+    const credit = creditSweptRewards(pos, exitResultData.sweptRewards, solPriceUsd);
     if (credit.unpricedReward) {
       logger.warn("Exit sweep included an unpriceable LM reward — recorded with null USD", {
         pool: decision.poolAddress,
@@ -796,8 +803,21 @@ function recordExitSweepEvents(
           event: "CLAIM",
           valueUsd: credit.sweptRewardUsd > 0 ? credit.sweptRewardUsd : null,
           feesUsd: null,
+          valueSol: credit.sweptRewardSol,
+          feesSol: null,
+          solPriceUsd,
           price: pool.currentPrice,
-          metadata: { kind: "exit_sweep_reward" },
+          metadata: {
+            kind: "exit_sweep_reward",
+            solPriceUsd,
+            totalSol: credit.sweptRewardSol,
+            rewards: (exitResultData.sweptRewards ?? []).map((reward) => ({
+              mint: reward.mint,
+              amountAtomic: reward.amountAtomic,
+              amountUsd: reward.amountUsd,
+              amountSol: solFlowValue(reward.amountUsd, solPriceUsd).sol,
+            })),
+          },
           createdAt: now,
         })
         .pipe(Effect.catch(() => Effect.void));
@@ -889,6 +909,8 @@ export function settleLiveExitAttribution(
     // finalization (which skips groups that never complete).
     yield* recordSignalOutcomeIfKnown(deps.db, pos.entrySignalSnapshotId, realizedPnlUsd);
     deps.trackedPositions.delete(pos.positionId);
+    const exitSolPrices = liveExitSolPrices(deps, pos);
+    const withdrawnUsd = exitResultData.withdrawnUsd ?? null;
     yield* deps.db
       .savePositionEvent({
         id: randomUUID(),
@@ -896,8 +918,11 @@ export function settleLiveExitAttribution(
         positionPubKey: pos.positionPubKey,
         positionId: pos.positionId,
         event: "EXIT",
-        valueUsd: exitResultData.withdrawnUsd ?? null,
+        valueUsd: withdrawnUsd,
         feesUsd: pos.cumulativeFeesClaimedUsd,
+        valueSol: solFlowValue(withdrawnUsd, exitSolPrices.exitSolPriceUsd).sol,
+        feesSol: pos.cumulativeFeesClaimedSol ?? null,
+        solPriceUsd: exitSolPrices.exitSolPriceUsd,
         price: pool.currentPrice,
         metadata: {
           ...buildExitMetadata(
@@ -906,7 +931,7 @@ export function settleLiveExitAttribution(
             pos.currentValueUsd,
             exitResultData,
             computed.modeledCostsUsd,
-            liveExitSolPrices(deps, pos).exitSolPriceUsd,
+            exitSolPrices.exitSolPriceUsd,
             decision.reasoning,
             computed.overheadUnknown,
             computed,
@@ -919,6 +944,14 @@ export function settleLiveExitAttribution(
     yield* warnUnpricedExitOnce(deps, decision, pos, computed.pricingUnresolved);
     return { fatal: null };
   });
+}
+
+/** Event-time SOL value of the withdrawn USD recorded on the EXIT event. */
+function exitWithdrawnSol(
+  exitResultData: LiveExitResultData | null,
+  exitSolPriceUsd: number | null,
+): number | null {
+  return solFlowValue(exitResultData?.withdrawnUsd ?? null, exitSolPriceUsd).sol;
 }
 
 /** EXIT event metadata: full forensics when pricing is unresolved, PnL alone otherwise. */
@@ -945,6 +978,7 @@ function buildExitMetadata(
     // readers must see the difference).
     entryOverheadUsd: exitResultData?.entryOverheadUsd ?? null,
     exitSolPriceUsd,
+    withdrawnSol: exitWithdrawnSol(exitResultData, exitSolPriceUsd),
     ...directLegMetadataField(exitResultData),
   };
   const tx = exitTxEvidence(exitResultData);
@@ -1046,6 +1080,7 @@ export function finalizeLiveExitLedger(
     });
     yield* recordSignalOutcomeIfKnown(deps.db, pos.entrySignalSnapshotId, realizedPnlUsd);
     const withdrawnUsd = exitResultData?.withdrawnUsd ?? null;
+    const exitSolPrices = liveExitSolPrices(deps, pos);
     // 5. EXIT event: withdrawn USD (or null) + post-credit lifetime fees.
     const exitMetadata = buildExitMetadata(
       realizedPnlUsd,
@@ -1053,7 +1088,7 @@ export function finalizeLiveExitLedger(
       pos.currentValueUsd,
       exitResultData,
       modeledCostsUsd,
-      liveExitSolPrices(deps, pos).exitSolPriceUsd,
+      exitSolPrices.exitSolPriceUsd,
       decision.reasoning,
       overheadUnknown,
       costProvenance,
@@ -1067,6 +1102,9 @@ export function finalizeLiveExitLedger(
         event: "EXIT",
         valueUsd: withdrawnUsd,
         feesUsd: pos.cumulativeFeesClaimedUsd,
+        valueSol: solFlowValue(withdrawnUsd, exitSolPrices.exitSolPriceUsd).sol,
+        feesSol: pos.cumulativeFeesClaimedSol ?? null,
+        solPriceUsd: exitSolPrices.exitSolPriceUsd,
         price: pool.currentPrice,
         metadata: exitMetadata,
         createdAt: Date.now(),

@@ -39,6 +39,8 @@ export interface DbPositionsApi {
     entryAmountYUsd: number | null;
     cumulativeFeesClaimedUsd: number;
     cumulativeRewardsClaimedUsd: number;
+    cumulativeFeesClaimedSol?: number | null | undefined;
+    cumulativeRewardsClaimedSol?: number | null | undefined;
     closedAt: number | null;
     realizedPnlUsd: number | null;
     /** SOL price captured at ENTER; null/legacy = unknown. */
@@ -97,6 +99,8 @@ export interface DbPositionsApi {
       entryAmountYUsd: number | null;
       cumulativeFeesClaimedUsd: number;
       cumulativeRewardsClaimedUsd: number;
+      cumulativeFeesClaimedSol?: number | null | undefined;
+      cumulativeRewardsClaimedSol?: number | null | undefined;
       closedAt: number | null;
       realizedPnlUsd: number | null;
       entrySolPriceUsd?: number | null;
@@ -151,6 +155,8 @@ export interface DbPositionsApi {
       entryAmountYUsd: number | null;
       cumulativeFeesClaimedUsd: number;
       cumulativeRewardsClaimedUsd: number;
+      cumulativeFeesClaimedSol?: number | null | undefined;
+      cumulativeRewardsClaimedSol?: number | null | undefined;
       closedAt: number | null;
       realizedPnlUsd: number | null;
       entrySolPriceUsd?: number | null;
@@ -203,6 +209,8 @@ export interface DbPositionsApi {
       entryAmountYUsd: number | null;
       cumulativeFeesClaimedUsd: number;
       cumulativeRewardsClaimedUsd: number;
+      cumulativeFeesClaimedSol?: number | null | undefined;
+      cumulativeRewardsClaimedSol?: number | null | undefined;
       closedAt: number | null;
       realizedPnlUsd: number | null;
       entrySolPriceUsd?: number | null;
@@ -294,6 +302,8 @@ export interface DbPositionsApi {
       entryAmountYUsd: number | null;
       cumulativeFeesClaimedUsd: number;
       cumulativeRewardsClaimedUsd: number;
+      cumulativeFeesClaimedSol?: number | null | undefined;
+      cumulativeRewardsClaimedSol?: number | null | undefined;
       closedAt: number | null;
       realizedPnlUsd: number | null;
       entrySolPriceUsd?: number | null;
@@ -404,6 +414,9 @@ export interface DbPositionsApi {
       event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
       valueUsd: number | null;
       feesUsd: number | null;
+      valueSol?: number | null | undefined;
+      feesSol?: number | null | undefined;
+      solPriceUsd?: number | null | undefined;
       price: number | null;
       metadata: string | null;
       createdAt: number;
@@ -444,6 +457,9 @@ export interface DbPositionsApi {
     event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
     valueUsd: number | null;
     feesUsd: number | null;
+    valueSol?: number | null | undefined;
+    feesSol?: number | null | undefined;
+    solPriceUsd?: number | null | undefined;
     price: number | null;
     metadata?: JsonValue | null;
     createdAt: number;
@@ -461,6 +477,9 @@ export interface DbPositionsApi {
       event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
       valueUsd: number | null;
       feesUsd: number | null;
+      valueSol?: number | null | undefined;
+      feesSol?: number | null | undefined;
+      solPriceUsd?: number | null | undefined;
       price: number | null;
       metadata: string | null;
       createdAt: number;

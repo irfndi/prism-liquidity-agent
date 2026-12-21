@@ -13,6 +13,9 @@ interface PositionEventStore {
     event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
     valueUsd: number | null;
     feesUsd: number | null;
+    valueSol?: number | null | undefined;
+    feesSol?: number | null | undefined;
+    solPriceUsd?: number | null | undefined;
     price: number | null;
     metadata?: JsonValue | null;
     createdAt: number;
@@ -29,6 +32,9 @@ interface PositionEventStore {
       event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
       valueUsd: number | null;
       feesUsd: number | null;
+      valueSol?: number | null | undefined;
+      feesSol?: number | null | undefined;
+      solPriceUsd?: number | null | undefined;
       price: number | null;
       metadata: string | null;
       createdAt: number;
@@ -44,6 +50,9 @@ interface PositionEventStore {
       event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
       valueUsd: number | null;
       feesUsd: number | null;
+      valueSol?: number | null | undefined;
+      feesSol?: number | null | undefined;
+      solPriceUsd?: number | null | undefined;
       price: number | null;
       metadata: string | null;
       createdAt: number;
@@ -60,8 +69,9 @@ export function createPositionEventStore(db: Database): PositionEventStore {
           db,
           `INSERT INTO position_events (
                 id, pool_address, position_pubkey, position_id, event,
-                value_usd, fees_usd, price, metadata, created_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                value_usd, fees_usd, value_sol, fees_sol, sol_price_usd,
+                price, metadata, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           event.id,
           event.poolAddress,
           event.positionPubKey,
@@ -69,6 +79,9 @@ export function createPositionEventStore(db: Database): PositionEventStore {
           event.event,
           event.valueUsd,
           event.feesUsd,
+          event.valueSol ?? null,
+          event.feesSol ?? null,
+          event.solPriceUsd ?? null,
           event.price,
           event.metadata != null ? serializeJson(event.metadata) : null,
           event.createdAt,

@@ -665,6 +665,8 @@ function positionRecordFromPendingEnter(
     entryAmountYUsd: null,
     cumulativeFeesClaimedUsd: 0,
     cumulativeRewardsClaimedUsd: 0,
+    cumulativeFeesClaimedSol: 0,
+    cumulativeRewardsClaimedSol: 0,
     closedAt: null,
     realizedPnlUsd: null,
     entrySolPriceUsd: pending.entrySolPriceUsd,
@@ -884,8 +886,12 @@ function externalPositionRecord(
     realizedPnlUsd: null,
     // Discovered external position: no ENTER was ours, so the entry SOL
     // price is unknown (NULL) and realizedPnlSol will stay null at close.
+    // Historical claims are unknown too — leave the per-flow SOL cumulatives
+    // NULL rather than claiming an exact zero.
     entrySolPriceUsd: null,
     realizedPnlSol: null,
+    cumulativeFeesClaimedSol: null,
+    cumulativeRewardsClaimedSol: null,
   };
 }
 

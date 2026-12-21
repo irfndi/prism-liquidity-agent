@@ -11,10 +11,21 @@ import {
   liveCloseSwapComponentUsd,
   type LiveCloseCostsParams,
 } from "../fee-capture.js";
-import { computeRealizedPnlSol, computeRealizedPnlUsd, hasMeasuredEntryOverhead } from "../pnl.js";
+import {
+  computeRealizedPnlSol,
+  computeRealizedPnlUsd,
+  hasMeasuredEntryOverhead,
+  solPriceOrNull,
+} from "../pnl.js";
+import { accumulateSolFlow, solFlowValue } from "../sol-flows.js";
 import { AgentDecision } from "../types.js";
 import { logger } from "./cycle-support.js";
-import { LiveExecDeps, LiveExecPool, LiveExitResultData } from "./execution-context.js";
+import {
+  liveCycleSolPriceUsd,
+  LiveExecDeps,
+  LiveExecPool,
+  LiveExitResultData,
+} from "./execution-context.js";
 import { randomUUID } from "crypto";
 import { Effect } from "effect";
 
@@ -161,6 +172,10 @@ function ledgerRealizedPnlSol(input: {
     basisUsd: input.pos.depositedUsd,
     entrySolPriceUsd: input.solPrices?.entrySolPriceUsd ?? input.pos.entrySolPriceUsd,
     exitSolPriceUsd: input.solPrices?.exitSolPriceUsd,
+    priorFeesUsd: input.pos.cumulativeFeesClaimedUsd,
+    priorRewardsUsd: input.pos.cumulativeRewardsClaimedUsd,
+    priorFeesSol: input.pos.cumulativeFeesClaimedSol,
+    priorRewardsSol: input.pos.cumulativeRewardsClaimedSol,
   });
 }
 
@@ -242,36 +257,64 @@ export function computeLedgerExitRealized(
 interface SweptRewardCredit {
   readonly sweptRewardUsd: number;
   readonly unpricedReward: boolean;
+  /** Exact SOL value of the swept rewards at the exit price; null = unknown. */
+  readonly sweptRewardSol: number | null;
+}
+
+interface SweptRewardInput {
+  readonly mint: string;
+  readonly amountAtomic: number;
+  readonly amountUsd: number | null;
+}
+
+/** Credit one priced swept reward to the USD cumulative; false = unpriced/non-finite. */
+function creditSweptRewardUsd(
+  pos: PositionRecord,
+  reward: SweptRewardInput,
+  sweptRewardUsd: number,
+): number | null {
+  const amountUsd = reward.amountUsd;
+  if (amountUsd == null || !Number.isFinite(amountUsd)) return null;
+  const nextPositionTotal = pos.cumulativeRewardsClaimedUsd + amountUsd;
+  const nextSweepTotal = sweptRewardUsd + amountUsd;
+  if (!Number.isFinite(nextPositionTotal) || !Number.isFinite(nextSweepTotal)) return null;
+  pos.cumulativeRewardsClaimedUsd = nextPositionTotal;
+  return nextSweepTotal;
 }
 
 export function creditSweptRewards(
   pos: PositionRecord,
-  sweptRewards:
-    | ReadonlyArray<{
-        readonly mint: string;
-        readonly amountAtomic: number;
-        readonly amountUsd: number | null;
-      }>
-    | null
-    | undefined,
+  sweptRewards: ReadonlyArray<SweptRewardInput> | null | undefined,
+  solPriceUsd?: number | null,
 ): SweptRewardCredit {
+  const rewards = sweptRewards ?? [];
   let sweptRewardUsd = 0;
   let unpricedReward = false;
-  for (const reward of sweptRewards ?? []) {
-    if (reward.amountUsd == null || !Number.isFinite(reward.amountUsd)) {
+  let sweptRewardSol = 0;
+  let solKnown = true;
+  const price = solPriceOrNull(solPriceUsd);
+  for (const reward of rewards) {
+    const nextSweepTotal = creditSweptRewardUsd(pos, reward, sweptRewardUsd);
+    if (nextSweepTotal === null) {
       unpricedReward = true;
+      solKnown = false;
       continue;
     }
-    const nextPositionTotal = pos.cumulativeRewardsClaimedUsd + reward.amountUsd;
-    const nextSweepTotal = sweptRewardUsd + reward.amountUsd;
-    if (!Number.isFinite(nextPositionTotal) || !Number.isFinite(nextSweepTotal)) {
-      unpricedReward = true;
-      continue;
-    }
-    pos.cumulativeRewardsClaimedUsd = nextPositionTotal;
     sweptRewardUsd = nextSweepTotal;
+    const rewardSol = solFlowValue(reward.amountUsd, price).sol;
+    if (rewardSol === null) solKnown = false;
+    else sweptRewardSol += rewardSol;
   }
-  return { sweptRewardUsd, unpricedReward };
+  if (rewards.length > 0) {
+    pos.cumulativeRewardsClaimedSol = solKnown
+      ? accumulateSolFlow(pos.cumulativeRewardsClaimedSol, sweptRewardSol)
+      : null;
+  }
+  return {
+    sweptRewardUsd,
+    unpricedReward,
+    sweptRewardSol: solKnown ? sweptRewardSol : null,
+  };
 }
 
 /**
@@ -290,6 +333,7 @@ export function recordExitSweepFeeClaim(
   return Effect.gen(function* () {
     if ((pendingFeeX > 0 || pendingFeeY > 0) && pos.positionPubKey != null) {
       const sweepTxSignature = `exit-sweep:${pos.positionId}`;
+      const sweepSol = solFlowValue(pendingFeeUsd, liveCycleSolPriceUsd(deps));
       yield* deps.db
         .saveFeeClaim({
           id: randomUUID(),
@@ -303,6 +347,9 @@ export function recordExitSweepFeeClaim(
           netFeeY: pendingFeeY,
           operatorFeeX: 0,
           operatorFeeY: 0,
+          netFeesUsd: pendingFeeUsd,
+          solPriceUsd: sweepSol.solPriceUsd,
+          netFeesSol: sweepSol.sol,
           txSignature: sweepTxSignature,
           feeTransferTxSignature: null,
           reportedToApi: false,
@@ -321,8 +368,16 @@ export function recordExitSweepFeeClaim(
           event: "CLAIM",
           valueUsd: null,
           feesUsd: pendingFeeUsd,
+          valueSol: null,
+          feesSol: sweepSol.sol,
+          solPriceUsd: sweepSol.solPriceUsd,
           price: pool.currentPrice,
-          metadata: { kind: "exit_sweep", txSignature: sweepTxSignature },
+          metadata: {
+            kind: "exit_sweep",
+            txSignature: sweepTxSignature,
+            solPriceUsd: sweepSol.solPriceUsd,
+            feesSol: sweepSol.sol,
+          },
           createdAt: Date.now(),
         })
         .pipe(Effect.catch(() => Effect.void));
@@ -342,9 +397,11 @@ function recordSweptRewardEvent(
     readonly amountUsd: number | null;
   }>,
   sweptRewardUsd: number,
+  sweptRewardSol: number | null,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     if (sweptRewards.length === 0) return;
+    const solPriceUsd = liveCycleSolPriceUsd(deps);
     yield* deps.db
       .savePositionEvent({
         id: randomUUID(),
@@ -354,13 +411,19 @@ function recordSweptRewardEvent(
         event: "CLAIM",
         valueUsd: sweptRewardUsd > 0 ? sweptRewardUsd : null,
         feesUsd: null,
+        valueSol: sweptRewardSol,
+        feesSol: null,
+        solPriceUsd,
         price: pool.currentPrice,
         metadata: {
           kind: "exit_sweep_reward",
+          solPriceUsd,
+          totalSol: sweptRewardSol,
           rewards: sweptRewards.map((r) => ({
             mint: r.mint,
             amountAtomic: r.amountAtomic,
             amountUsd: r.amountUsd,
+            amountSol: solFlowValue(r.amountUsd, solPriceUsd).sol,
           })),
         },
         createdAt: Date.now(),
@@ -395,9 +458,12 @@ export function creditExitSweep(
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     const sweep = readExitSweepFees(exitResultData);
+    const solPriceUsd = liveCycleSolPriceUsd(deps);
     if (sweep.feeUsd != null && Number.isFinite(sweep.feeUsd)) {
       const nextFees = pos.cumulativeFeesClaimedUsd + sweep.feeUsd;
       if (Number.isFinite(nextFees)) pos.cumulativeFeesClaimedUsd = nextFees;
+      const sweepSol = solFlowValue(sweep.feeUsd, solPriceUsd).sol;
+      pos.cumulativeFeesClaimedSol = accumulateSolFlow(pos.cumulativeFeesClaimedSol, sweepSol);
       yield* recordExitSweepFeeClaim(
         deps,
         decision,
@@ -408,7 +474,7 @@ export function creditExitSweep(
         sweep.feeY,
       );
     }
-    const credit = creditSweptRewards(pos, exitResultData?.sweptRewards);
+    const credit = creditSweptRewards(pos, exitResultData?.sweptRewards, solPriceUsd);
     if (credit.unpricedReward) {
       logger.warn("Exit sweep included an unpriceable LM reward — recorded with null USD", {
         pool: decision.poolAddress,
@@ -422,6 +488,7 @@ export function creditExitSweep(
       pos,
       exitResultData?.sweptRewards ?? [],
       credit.sweptRewardUsd,
+      credit.sweptRewardSol,
     );
   });
 }
