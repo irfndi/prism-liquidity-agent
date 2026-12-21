@@ -7,6 +7,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { SYSTEMONE_DEFAULT_HALVE_THRESHOLD } from "./systemone-contract.js";
+import { systemOneCohortFloor, systemOnePromotionReady } from "./systemone-promotion.js";
 import type { JsonValue } from "./services.js";
 
 export interface SystemOneReportPosition {
@@ -587,45 +588,6 @@ function billableRequestIdsOf(
     }
   }
   return ids;
-}
-
-/** Per-cohort floor for promotion: `max(10, ceil(minSamples/2))`. */
-export function systemOneCohortFloor(minSamples: number): number {
-  return Math.max(10, Math.ceil(minSamples / 2));
-}
-
-/**
- * Promotion conjunction (Lean twin `systemone_promotion_ready` in
- * `native/lean/PrismFormal/Kernels.lean`): total and per-cohort sample
- * floors plus every boolean check must hold. `avgPnlDelta > 0` must be a
- * real per-sample lift (a positive cohort SUM alone never promotes).
- */
-export function systemOnePromotionReady(input: {
-  readonly total: number;
-  readonly high: number;
-  readonly low: number;
-  readonly minSamples: number;
-  readonly avgPnlLift: boolean;
-  readonly positiveHighAvgPnl: boolean;
-  readonly winRateNonNegative: boolean;
-  readonly profitFactorLift: boolean;
-  readonly calibrationAvailable: boolean;
-  readonly brierBeatsBaseRate: boolean;
-  readonly singleProviderModel: boolean;
-}): boolean {
-  const floor = systemOneCohortFloor(input.minSamples);
-  return (
-    input.total >= input.minSamples &&
-    input.high >= floor &&
-    input.low >= floor &&
-    input.avgPnlLift &&
-    input.positiveHighAvgPnl &&
-    input.winRateNonNegative &&
-    input.profitFactorLift &&
-    input.calibrationAvailable &&
-    input.brierBeatsBaseRate &&
-    input.singleProviderModel
-  );
 }
 
 function pfComparable(cohort: SystemOneExpectancyCohort): number {

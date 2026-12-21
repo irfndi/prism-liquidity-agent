@@ -40,7 +40,7 @@ import {
   taExhaustionVote,
   TA_EXHAUSTION_DEFAULT_POLICY,
 } from "../engine/ta-exhaustion.js";
-import { systemOneCohortFloor, systemOnePromotionReady } from "../engine/systemone-report.js";
+import { systemOneCohortFloor, systemOnePromotionReady } from "../engine/systemone-promotion.js";
 import {
   compoundAllocationHeadroomUsd,
   paperCloseCostsUsd,
