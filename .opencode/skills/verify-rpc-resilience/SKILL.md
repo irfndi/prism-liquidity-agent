@@ -196,7 +196,7 @@ complete.
 | `native/tla/Resilience.tla`, `native/tla/CircuitBreakerOwnership.tla`, `native/tla/TxLanding.tla` + configs, `scripts/tla-verify.sh` | breaker/retry, half-open trial ownership (#738) and landing invariants; 2 + 2 + 4 configs |
 | `bench/adapter-retry.test.ts`, `bench/adapter-rpc-pool.test.ts`, `bench/adapter-rpc-dedupe.test.ts`, `bench/adapter-rpc-position-cache.test.ts`, `bench/rpc-pool-redaction-and-resilience.test.ts`, `bench/adapter-active-bin-memo.test.ts`, `bench/adapter-bin-slices.test.ts`, `bench/circuit-breaker-half-open.tear.ts`, `bench/tx-landing.test.ts`, `bench/wire-bytes.test.ts` | real-code companion tests (incl. the unmodeled #614 cache/capability surface, prefetch batch-size chunking, and #738 half-open trial ownership) |
 
-Last confirmed in sync at commit: `5fcb47c2`. Move that marker forward
+Last confirmed in sync at commit: `00434349`. Move that marker forward
 only after re-running the check and reading the cited classifiers,
 `rpcCall`, landing verdicts, and cache invalidation paths. If a new
 cache or capability-learning rule lands, extend the tests first — and
