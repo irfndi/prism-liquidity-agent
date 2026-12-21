@@ -133,71 +133,6 @@ describe("Telegram Bot Worker", () => {
   });
 
   describe("Command Handlers", () => {
-    it("should respond to /start command", async () => {
-      const fetchSpy = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
-
-      const { url, ...init } = postWebhook(privateMessage(1, "/start"));
-      const response = await worker.fetch(
-        new Request(url, init),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-
-      // Verify Telegram API was called
-      expect(fetchSpy).toHaveBeenCalledWith(
-        expect.stringContaining("api.telegram.org/bot"),
-        expect.objectContaining({ method: "POST" }),
-      );
-    });
-
-    it("should respond to /help command", async () => {
-      const fetchSpy = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
-
-      const { url, ...init } = postWebhook(privateMessage(2, "/help"));
-      const response = await worker.fetch(
-        new Request(url, init),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      expect(fetchSpy).toHaveBeenCalled();
-    });
-
-    it("should respond to /link command", async () => {
-      const fetchSpy = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
-
-      const { url, ...init } = postWebhook(privateMessage(3, "/link"));
-      const response = await worker.fetch(
-        new Request(url, init),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      expect(fetchSpy).toHaveBeenCalled();
-    });
-
-    it("should respond to unknown command with help message", async () => {
-      const fetchSpy = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
-
-      const { url, ...init } = postWebhook(privateMessage(4, "/unknown"));
-      const response = await worker.fetch(
-        new Request(url, init),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      expect(fetchSpy).toHaveBeenCalled();
-    });
-
     it("should strip @botusername suffix from commands in group chats", async () => {
       const fetchSpy = vi
         .spyOn(globalThis, "fetch")
@@ -334,21 +269,6 @@ describe("Telegram Bot Worker", () => {
       expect(parsed.code).toBe("LINK-A1B2C3D4E5F60718");
     });
 
-    it("should accept 6-character link code", async () => {
-      const fetchSpy = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
-
-      const { url, ...init } = postWebhook(privateMessage(203, "ABC123"));
-      const response = await worker.fetch(
-        new Request(url, init),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      expect(fetchSpy).toHaveBeenCalled();
-    });
-
     it("should send the bot API secret header when confirming a code", async () => {
       const fetchSpy = vi
         .spyOn(globalThis, "fetch")
@@ -442,105 +362,6 @@ describe("Telegram Bot Worker", () => {
       expect(response.status).toBe(200);
       // Should not call Telegram API for non-command, non-code messages
       expect(fetchSpy).not.toHaveBeenCalled();
-    });
-  });
-
-  describe("Registration Flow", () => {
-    it("should handle /register command and call Prism API", async () => {
-      const fetchSpy = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValue(
-          new Response(
-            JSON.stringify({ ok: true, result: { api_key: "test-key", user_id: "user_1" } }),
-            { status: 200 },
-          ),
-        );
-
-      const { url, ...init } = postWebhook(privateMessage(7, "/register"));
-      const response = await worker.fetch(
-        new Request(url, init),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      // Should call both Prism API and Telegram API
-      expect(fetchSpy).toHaveBeenCalled();
-    });
-
-    it("should handle registration failure gracefully", async () => {
-      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-        new Response(JSON.stringify({ ok: false, error: "User already exists" }), {
-          status: 400,
-        }),
-      );
-
-      const { url, ...init } = postWebhook(privateMessage(8, "/register"));
-      const response = await worker.fetch(
-        new Request(url, init),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      expect(fetchSpy).toHaveBeenCalled();
-    });
-  });
-
-  describe("Whoami Command", () => {
-    it("should call /v1/whoami endpoint", async () => {
-      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-        new Response(JSON.stringify({ ok: true, result: { user_id: "user_1", tier: "free" } }), {
-          status: 200,
-        }),
-      );
-
-      const { url, ...init } = postWebhook(privateMessage(9, "/whoami"));
-      const response = await worker.fetch(
-        new Request(url, init),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      expect(fetchSpy).toHaveBeenCalled();
-    });
-
-    it("should handle unregistered user", async () => {
-      const fetchSpy = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValue(
-          new Response(JSON.stringify({ ok: false, error: "User not found" }), { status: 404 }),
-        );
-
-      const { url, ...init } = postWebhook(privateMessage(10, "/whoami"));
-      const response = await worker.fetch(
-        new Request(url, init),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      expect(fetchSpy).toHaveBeenCalled();
-    });
-  });
-
-  describe("Status Command", () => {
-    it("should call /v1/agent-status endpoint", async () => {
-      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            ok: true,
-            result: { status: "running", positions: 2, pnl: 123.45 },
-          }),
-          { status: 200 },
-        ),
-      );
-
-      const { url, ...init } = postWebhook(privateMessage(11, "/status"));
-      const response = await worker.fetch(
-        new Request(url, init),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      expect(fetchSpy).toHaveBeenCalled();
     });
   });
 

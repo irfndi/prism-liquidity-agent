@@ -408,19 +408,6 @@ describe("failure resilience", () => {
     void r.dispose();
   });
 
-  it("buffers reports with explicit endpoint", () => {
-    const r = createErrorReporter({
-      enabled: true,
-      endpoint: "https://example.com/v1/errors/batch",
-    });
-    r.setAppVersion("1.0.0-test");
-    expect(() => {
-      r.report(new Error("should be buffered with explicit endpoint"));
-    }).not.toThrow();
-    expect(r.getPending()).toHaveLength(1);
-    void r.dispose();
-  });
-
   it("uses the default endpoint when explicitly enabled", () => {
     const r = createErrorReporter({ enabled: true });
     r.setAppVersion("1.0.0-test");

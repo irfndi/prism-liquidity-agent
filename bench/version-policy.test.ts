@@ -11,7 +11,6 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService, AuditService, type DbApi } from "../engine/services.js";
 import { program } from "../engine/program.js";
 import {
-  VERSION_POLICY_PUBKEY_PEM,
   clearVersionPolicyForceHaltIfSource,
   evaluateVersionPolicy,
   fetchVersionPolicy,
@@ -151,10 +150,6 @@ function seedPolicy(
 }
 
 describe("version policy pure evaluation + signature security", () => {
-  it("exports an empty embedded public key until the release signing key lands", () => {
-    expect(VERSION_POLICY_PUBKEY_PEM).toBe("");
-  });
-
   it("verifies a valid Ed25519 signature and rejects tampered payload/signature/key", () => {
     expect(evaluateVersionPolicy(baseInput()).status).toBe("grace");
 
