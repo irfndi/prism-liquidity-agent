@@ -9,6 +9,7 @@ import {
   type FeeDestination,
 } from "../parse.js";
 import type { ConfigLoadHelpers } from "../load-helpers.js";
+import { normalizeBlizzApiUrl, resolveBlizzAssessPeriodDays } from "../../blizz-wallet-service.js";
 
 const logger = createLogger("ConfigService");
 
@@ -579,6 +580,21 @@ export function loadStrategySection(
       copySignalsV2FeedIdRaw,
       "COPY_SIGNALS_V2_FEED_ID",
     );
+    // Blizz wallet-quality overlay (opt-in, advisory, fail-open): the key and
+    // URL are env-only by classification (`_KEY` secret / `_URL` env-only in
+    // fields.ts), so they are read straight from the layered env here.
+    const blizzApiKey = yield* Config.String("BLIZZ_API_KEY").pipe(Effect.orElseSucceed(() => ""));
+    const blizzApiUrlRaw = yield* Config.String("BLIZZ_API_URL").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const blizzApiUrl = normalizeBlizzApiUrl(blizzApiUrlRaw);
+    const blizzWalletAssessEnabled = yield* validatedBoolean("BLIZZ_WALLET_ASSESS_ENABLED", false);
+    const blizzWalletAssessPeriodRaw = yield* validatedEnum(
+      "BLIZZ_WALLET_ASSESS_PERIOD_DAYS",
+      ["7", "14", "30"] as const,
+      "14",
+    );
+    const blizzWalletAssessPeriodDays = resolveBlizzAssessPeriodDays(blizzWalletAssessPeriodRaw);
     const alertCooldownMinutes = yield* validatedNumber("ALERT_COOLDOWN_MINUTES", 1, 120);
     const alertFeeMilestoneUsd = yield* validatedNumber("ALERT_FEE_MILESTONE_USD", 0.01, 10);
 
@@ -700,6 +716,10 @@ export function loadStrategySection(
         copySignalsMaxBoost,
         copySignalsV2Pubkeys,
         copySignalsV2FeedId,
+        blizzApiKey,
+        blizzApiUrl,
+        blizzWalletAssessEnabled,
+        blizzWalletAssessPeriodDays,
       },
     };
   });

@@ -1,6 +1,6 @@
 ---
 name: verify-marketplace-packs
-description: Check the marketplace config-pack and copy-signal v2 invariants (strict strategy allowlist, paper-trading forced true at install, Ed25519 envelope verification, local EXIT sovereignty, weight only scaling the follower local cap down, fail-open invalid/expired/replayed signals, feedId binding, future-skew envelope retention) against TLA+ fixed/buggy configs, Lean laws/parity vectors, and the real tests. Use when touching engine/config-pack.ts, engine/copy-signal-v2.ts, engine/copy-signal-feed.ts, cli/copy-feed.ts, native/tla/CopySignalV2AndPack*, native/lean copy_signal_v2_* or config_pack_install_ok kernels/Laws, or bench/config-pack.test.ts, bench/copy-signal-v2.test.ts, bench/lean-parity.test.ts.
+description: Check the marketplace config-pack and copy-signal v2 invariants (strict strategy allowlist, paper-trading forced true at install, Ed25519 envelope verification, local EXIT sovereignty, weight only scaling the follower local cap down, fail-open invalid/expired/replayed signals, feedId binding, future-skew envelope retention) plus the opt-in Blizz wallet-quality overlay (do_not_copy-only disqualification of the bounded boost, fail-open on unknown/failed verdicts, EXIT untouched) against TLA+ fixed/buggy configs, Lean laws/parity vectors, and the real tests. Use when touching engine/config-pack.ts, engine/copy-signal-v2.ts, engine/copy-signal-feed.ts, engine/blizz-wallet-service.ts, cli/copy-feed.ts, cli/blizz.ts, native/tla/CopySignalV2AndPack*, native/lean copy_signal_v2_*, config_pack_install_ok, blizz_* kernels/Laws, or bench/config-pack.test.ts, bench/copy-signal-v2.test.ts, bench/blizz-wallet-filter.test.ts, bench/lean-parity.test.ts.
 ---
 
 # Verify marketplace config packs and copy-signal v2
@@ -55,6 +55,14 @@ description: Check the marketplace config-pack and copy-signal v2 invariants (st
   logged/reasoning hint only and a local EXIT decision is byte-identical.
   Unpinned/invalid/expired/replayed envelopes fail open at cap 0 with a
   warning + reason — never a silent no-op, never bypassing risk.
+- **Blizz overlay removes at most the boost.** With
+  `BLIZZ_WALLET_ASSESS_ENABLED` + env-only `BLIZZ_API_KEY`, a KNOWN Blizz
+  `do_not_copy` verdict excludes that allowlisted wallet from the bounded
+  ≤0.05 boost (`CopySignalResult.blizzDisqualifiedWallets`, v1 signals count
+  as ignored). `watch`/`no_data`/unknown verdicts and every transport/parse
+  failure fail OPEN to the legacy boost; the v2 cap clamp, creator EXIT hint,
+  replay consumption, and local EXIT byte-identity are unaffected. Blizz
+  grades coin-trading wallets, not DLMM LP skill.
 
 ## The harm if it breaks
 
@@ -90,15 +98,20 @@ makes a POST return 202 while GET forgets the signal.
   - `native/tla/CopySignalV2AndPack.tla` with `CopySignalV2AndPackFixed.cfg`
     (must pass) and negative controls
     `CopySignalV2ExitOverrideBuggy.cfg` (`LocalExitAlwaysSovereign`),
-    `CopySignalV2CapScaleUpBuggy.cfg` (`EffectiveCapWithinLocalCap`), and
-    `ConfigPackLiveBypassBuggy.cfg` (`UnsafePackNeverInstalled`), registered in
+    `CopySignalV2CapScaleUpBuggy.cfg` (`EffectiveCapWithinLocalCap`),
+    `ConfigPackLiveBypassBuggy.cfg` (`UnsafePackNeverInstalled`),
+    `BlizzFilterInvertBuggy.cfg` (`DisqualifiedWalletExcludedFromBoost`), and
+    `BlizzFailClosedBuggy.cfg` (`BlizzFailureFailsOpen`), registered in
     `scripts/tla-verify.sh`.
   - `native/lean/PrismFormal/Kernels.lean` — `copy_signal_v2_effective_cap`,
-    `copy_signal_v2_follower_action`, `config_pack_install_ok`.
+    `copy_signal_v2_follower_action`, `config_pack_install_ok`,
+    `blizz_verdict_disqualifies`, `blizz_boost_included`.
   - `native/lean/PrismFormal/Laws.lean` — cap never above local cap;
     invalid/out-of-range weight zero; local EXIT sovereignty; invalid fail-open;
     creator EXIT mapping; pack rejection on forbidden key/non-paper token
-    mode/`PAPER_TRADING=false`; installed `PAPER_TRADING` always true.
+    mode/`PAPER_TRADING=false`; installed `PAPER_TRADING` always true; Blizz
+    disqualifies iff code 4, unknown codes never disqualify, non-allowlisted
+    wallets never included.
   - `native/lean/Main.lean` dispatch + differential parity vectors in
     `bench/lean-parity.test.ts` against the compiled `prism-kernels` exe.
 - `engine/copy-trading-signals.ts` — live consumer: pinned any-of key +
@@ -108,18 +121,26 @@ makes a POST return 202 while GET forgets the signal.
   local EXIT byte-identical), applied pre-risk in
   `engine/cycle/live-decision-risk.ts` and `engine/cycle/idle-redeploy.ts`;
   `DbService` is wired in `engine/program.ts` `buildLayer`.
+- `engine/blizz-wallet-service.ts` — Blizz assess client/parser
+  (`parseBlizzAssessResponse`, sequential ≤10 batches, 15s/20s budgets,
+  HTTPS-or-loopback key sending, fail-open) and the pure predicates
+  `isBlizzDisqualified` / `blizzBoostIncluded`; `cli/blizz.ts` is the
+  read-only operator surface. The consumer cache (15min TTL, 60s failure
+  backoff, url|period|enabled|wallets key) lives in the `CopySignalLive`
+  closure in `engine/copy-trading-signals.ts`.
 - Behavioural tests: `bench/config-pack.test.ts`,
   `bench/copy-signal-v2.test.ts`, `bench/copy-signal-feed.test.ts`,
   `bench/copy-signal-feed-v2.tear.ts`, `bench/copy-signal-v2-live.test.ts`,
   `bench/copy-trading-signals.test.ts`,
-  `bench/copy-signal-live-trust-boundary.test.ts`.
+  `bench/copy-signal-live-trust-boundary.test.ts`,
+  `bench/blizz-wallet-filter.test.ts`, `bench/blizz-wallet-filter.tear.ts`.
 
 ## Run the check
 
 ```bash
 bun run verify:tla && bun run verify:lean && \
   LEAN_BIN=native/lean/.lake/build/bin/prism-kernels LEAN_PARITY_REQUIRED=1 \
-  bun run test -- bench/config-pack.test.ts bench/copy-signal-v2.test.ts bench/copy-signal-feed.test.ts bench/copy-signal-feed-v2.tear.ts bench/copy-signal-v2-live.test.ts bench/copy-trading-signals.test.ts bench/copy-signal-live-trust-boundary.test.ts bench/lean-parity.test.ts
+  bun run test -- bench/config-pack.test.ts bench/copy-signal-v2.test.ts bench/copy-signal-feed.test.ts bench/copy-signal-feed-v2.tear.ts bench/copy-signal-v2-live.test.ts bench/copy-trading-signals.test.ts bench/copy-signal-live-trust-boundary.test.ts bench/blizz-wallet-filter.test.ts bench/lean-parity.test.ts
 ```
 
 Pass: every `CopySignalV2AndPack*` / `CopySignalV2*Buggy` / `ConfigPackLiveBypassBuggy`
@@ -153,6 +174,16 @@ line reports `ok`; Lean builds with zero `sorry`; `prism-kernels main` prints
   replay seeding, downward ENTER clamp, or creator-EXIT hint/local-EXIT
   sovereignty in `verifyBatch` / `summarizeCopySignalV2` /
   `applyCopySignalV2ToDecision`.
+- `DisqualifiedWalletExcludedFromBoost` → a known `do_not_copy` wallet is
+  being boost-included; check the Blizz filter in `buildCopyBoostResult` /
+  `blizzBoostIncluded`.
+- `BlizzFailureFailsOpen` → a fetch failure is excluding wallets (fail-closed
+  drift) or the 60s negative cache is poisoning the boost set.
+- `BlizzUnknownNeverDisqualifies` → an unknown verdict string, missing entry,
+  or period mismatch is being treated as disqualifying.
+- `BlizzOverlayNeverAffectsExit` → the overlay changed a local EXIT outcome.
+- `bench/blizz-wallet-filter.test.ts` failure → Blizz parse/fetch, cache TTL,
+  config classification, or CLI envelope drifted.
 
 ## Scratch-break proof
 
@@ -160,9 +191,12 @@ Temporarily flip `ExitOverrideBug = TRUE` in
 `CopySignalV2ExitOverrideBuggy.cfg` to confirm only
 `LocalExitAlwaysSovereign` fails; flip `CapScaleUpBug = TRUE` to confirm only
 `EffectiveCapWithinLocalCap` fails; flip `ConfigPackLiveBypassBug = TRUE` to
-confirm only `UnsafePackNeverInstalled` fails. Or break the corresponding TS
-guard (`localExit` precedence, out-of-range weight zero, pack rejection) and
-confirm the behavioural/parity tests catch it. Restore before commit.
+confirm only `UnsafePackNeverInstalled` fails; flip `BlizzFilterInvertBug =
+TRUE` to confirm only `DisqualifiedWalletExcludedFromBoost` fails; flip
+`BlizzFailClosedBug = TRUE` to confirm only `BlizzFailureFailsOpen` fails. Or
+break the corresponding TS guard (`localExit` precedence, out-of-range weight
+zero, pack rejection, Blizz do_not_copy-only inclusion) and confirm the
+behavioural/parity tests catch it. Restore before commit.
 
 ## Scope limits
 
@@ -174,6 +208,19 @@ not model floats, JSON parsing, or signature bytes. Behavioural tests cover
 the cryptographic envelope, CLI modes, feed routes, and calendar dates.
 
 ## Last confirmed in sync
+
+2026-12-21 — Blizz wallet-quality overlay: `engine/blizz-wallet-service.ts`
+(do_not_copy-only disqualification, fail-open parsing/fetch, sequential
+≤10 batches, HTTPS-or-loopback key sending), consumer closure cache
+(15min TTL, 60s failure backoff) in `engine/copy-trading-signals.ts`, and
+read-only `prism blizz assess` (`cli/blizz.ts`). Extended
+`CopySignalV2AndPack.tla` with `BlizzFilterInvertBuggy.cfg` /
+`BlizzFailClosedBuggy.cfg` negative controls and Lean
+`blizz_verdict_disqualifies` / `blizz_boost_included` kernels + laws +
+parity vectors (`bun run verify:tla`, `bun run verify:lean`,
+`bench/blizz-wallet-filter.test.ts`, `bench/blizz-wallet-filter.tear.ts`
+all green). Envelope crypto, pack install, and the earlier invariants
+above are unchanged.
 
 2026-12-21 — live consumer wiring: env-only pinned trust
 (`COPY_SIGNALS_V2_PUBKEYS`/`COPY_SIGNALS_V2_FEED_ID`, secret-classified,

@@ -334,6 +334,15 @@ export type CopySignalResult = {
    * pinned trust configured) and `reason` says why — never a silent no-op.
    */
   readonly v2?: CopySignalV2Result;
+  /**
+   * Allowlisted wallets whose Blizz verdict (`do_not_copy`) removed them
+   * from this pool's boost set. Present only when the opt-in Blizz overlay
+   * filtered a contributing wallet for this pool; absent otherwise (overlay
+   * disabled, unknown/failing verdicts fail open, or no contributing wallet
+   * was disqualified). Advisory only: local EXIT, v2 cap clamp, and replay
+   * consumption are unaffected.
+   */
+  readonly blizzDisqualifiedWallets?: ReadonlyArray<string>;
 };
 
 /** Per-pool outcome of live copy-signal v2 verification (advisory only). */

@@ -316,6 +316,21 @@ curl -H "Authorization: Bearer $COPY_SIGNALS_TOKEN" http://127.0.0.1:8787/health
 `/health` reports feed health, not process liveness: `ok: false` with
 `reason: "feed is empty …"` means the process is fine and nobody is publishing.
 
+### `prism blizz assess`
+
+Read-only Blizz wallet-quality lookup for the wallets behind the opt-in
+copy-signal overlay (no DB or config writes):
+
+```bash
+prism blizz assess 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU --json
+prism blizz assess <wallet...> --period 30
+```
+
+Requires `BLIZZ_API_KEY` in `.env` (env-only secret). Failures exit 1 with one
+JSON error envelope (`missing_api_key`, `access_denied`, `invalid_wallet`,
+`invalid_period`). Blizz grades coin-trading wallets, not DLMM LP skill — see
+`docs/blizz-wallet-data.md`.
+
 ## Harness Commands
 
 External-harness control: the harness owns its loop/scheduling and writes

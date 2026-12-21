@@ -33,6 +33,22 @@
 \*                              EffectiveCapWithinLocalCap.
 \*   ConfigPackLiveBypassBug    install accepts unsafe packs -> violates
 \*                              UnsafePackNeverInstalled.
+\*   BlizzFilterInvertBug       a known `do_not_copy` wallet is INCLUDED in
+\*                              the boost -> violates
+\*                              DisqualifiedWalletExcludedFromBoost.
+\*   BlizzFailClosedBug         a failed Blizz fetch EXCLUDES the wallet
+\*                              -> violates BlizzFailureFailsOpen.
+\*
+\* Blizz invariants:
+\*   8. DisqualifiedWalletExcludedFromBoost a KNOWN Blizz `do_not_copy`
+\*                                      verdict removes the wallet from the
+\*                                      boost set.
+\*   9. BlizzFailureFailsOpen       a failed Blizz fetch never removes the
+\*                                      wallet (legacy allowlisted boost).
+\*  10. BlizzUnknownNeverDisqualifies an unknown Blizz verdict (fetch usable)
+\*                                      never removes the wallet.
+\*  11. BlizzOverlayNeverAffectsExit the Blizz overlay never changes the
+\*                                      local EXIT outcome.
 \*
 \* Run:
 \*   bunx everystate -config CopySignalV2AndPackFixed.cfg CopySignalV2AndPack.tla
@@ -45,13 +61,16 @@ EXTENDS Naturals, TLC
 CONSTANTS
   ExitOverrideBug,       \* defect: creator can override local EXIT
   CapScaleUpBug,         \* defect: out-of-range weight scales cap above localCap
-  ConfigPackLiveBypassBug \* defect: install accepts forbidden/live/paper-false pack
+  ConfigPackLiveBypassBug, \* defect: install accepts forbidden/live/paper-false pack
+  BlizzFilterInvertBug,  \* defect: known do_not_copy wallet INCLUDED in boost
+  BlizzFailClosedBug     \* defect: failed Blizz fetch EXCLUDES wallet (fail-closed)
 
 SignalStates == {"valid", "unverified", "expired", "replayed"}
 CreatorActions == {"ENTER", "HOLD", "REBALANCE", "EXIT"}
 FollowerActions == {"null"} \cup CreatorActions
 LocalCaps == {0, 50, 500}
 WeightBps == {0, 1, 2500, 10000, 20000}
+BlizzVerdicts == {"do_not_copy", "copy_small", "copy_buys_set_stops", "watch", "no_data", "unknown"}
 
 VARIABLES
   localExit,             \* follower's own EXIT decision is active
@@ -65,11 +84,15 @@ VARIABLES
   nonPaperTokenMode,     \* AUTONOMOUS_TOKEN_MODE is not off/shadow
   paperTradingFalse,     \* PAPER_TRADING=false present in the pack profile
   installAccepted,       \* pack install accepted after validation
-  installedPaperTrading  \* PAPER_TRADING value written at install
+  installedPaperTrading, \* PAPER_TRADING value written at install
+  blizzVerdict,          \* Blizz verdict code for the contributing wallet
+  blizzFetchFailed,      \* Blizz fetch/parse failed (verdict unknown)
+  boostIncluded          \* wallet included in the copy-signal boost set
 
 vars == <<localExit, signalState, creatorAction, followerAction, localCap,
           weightBps, effectiveCap, forbiddenKey, nonPaperTokenMode,
-          paperTradingFalse, installAccepted, installedPaperTrading>>
+          paperTradingFalse, installAccepted, installedPaperTrading,
+          blizzVerdict, blizzFetchFailed, boostIncluded>>
 
 \* Local EXIT always wins. Fixed: no creator signal overrides it. Buggy build
 \* lets a valid non-EXIT creator signal replace the follower's local EXIT.
@@ -95,6 +118,21 @@ InstallAccepted ==
 \* preparePackInstallToml ALWAYS writes PAPER_TRADING=true at the install layer.
 InstalledPaperTrading == TRUE
 
+\* Blizz overlay (fixed build): only a KNOWN `do_not_copy` verdict from a
+\* usable fetch excludes the wallet from the boost set. A failed fetch or an
+\* unknown verdict includes it (fail-open to legacy allowlisted behaviour).
+FixedBoostIncluded ==
+  ~(blizzVerdict = "do_not_copy" /\ ~blizzFetchFailed)
+
+\* Single-defect builds: the invert bug only re-includes a known
+\* `do_not_copy` wallet; the fail-closed bug only excludes on fetch failure.
+BoostIncluded ==
+  IF BlizzFilterInvertBug /\ blizzVerdict = "do_not_copy" /\ ~blizzFetchFailed
+  THEN TRUE
+  ELSE IF BlizzFailClosedBug /\ blizzFetchFailed
+  THEN FALSE
+  ELSE FixedBoostIncluded
+
 Init ==
   /\ localExit \in BOOLEAN
   /\ signalState \in SignalStates
@@ -104,10 +142,13 @@ Init ==
   /\ forbiddenKey \in BOOLEAN
   /\ nonPaperTokenMode \in BOOLEAN
   /\ paperTradingFalse \in BOOLEAN
+  /\ blizzVerdict \in BlizzVerdicts
+  /\ blizzFetchFailed \in BOOLEAN
   /\ followerAction = FollowerAction
   /\ effectiveCap = EffectiveCap
   /\ installAccepted = InstallAccepted
   /\ installedPaperTrading = InstalledPaperTrading
+  /\ boostIncluded = BoostIncluded
 
 \* Pure decision table: re-evaluate the derived outputs for the observed inputs.
 Next ==
@@ -115,8 +156,10 @@ Next ==
   /\ effectiveCap' = EffectiveCap
   /\ installAccepted' = InstallAccepted
   /\ installedPaperTrading' = InstalledPaperTrading
+  /\ boostIncluded' = BoostIncluded
   /\ UNCHANGED <<localExit, signalState, creatorAction, localCap, weightBps,
-                 forbiddenKey, nonPaperTokenMode, paperTradingFalse>>
+                 forbiddenKey, nonPaperTokenMode, paperTradingFalse,
+                 blizzVerdict, blizzFetchFailed>>
 
 Spec == Init /\ [][Next]_vars
 
@@ -133,6 +176,9 @@ TypeInvariant ==
   /\ paperTradingFalse \in BOOLEAN
   /\ installAccepted \in BOOLEAN
   /\ installedPaperTrading \in BOOLEAN
+  /\ blizzVerdict \in BlizzVerdicts
+  /\ blizzFetchFailed \in BOOLEAN
+  /\ boostIncluded \in BOOLEAN
 
 \* 1. Follower local EXIT is sovereign: no creator signal overrides it.
 LocalExitAlwaysSovereign == localExit => followerAction = "EXIT"
@@ -157,5 +203,22 @@ UnsafePackNeverInstalled == PackUnsafe => ~installAccepted
 
 \* 7. Any installed profile always forces PAPER_TRADING=true.
 InstalledPaperTradingAlwaysTrue == installedPaperTrading = TRUE
+
+\* 8. A known Blizz `do_not_copy` verdict (usable fetch) excludes the wallet.
+DisqualifiedWalletExcludedFromBoost ==
+  (blizzVerdict = "do_not_copy" /\ ~blizzFetchFailed) => ~boostIncluded
+
+\* 9. A failed Blizz fetch fails open: the wallet stays in the boost set.
+BlizzFailureFailsOpen == blizzFetchFailed => boostIncluded
+
+\* 10. An unknown Blizz verdict (fetch usable) never disqualifies.
+BlizzUnknownNeverDisqualifies ==
+  (blizzVerdict = "unknown" /\ ~blizzFetchFailed) => boostIncluded
+
+\* 11. The Blizz overlay never affects EXIT: local EXIT stays sovereign and
+\*     a valid creator EXIT still maps to EXIT, under every verdict.
+BlizzOverlayNeverAffectsExit ==
+  /\ (localExit => followerAction = "EXIT")
+  /\ ((signalState = "valid" /\ creatorAction = "EXIT") => followerAction = "EXIT")
 
 ====

@@ -18,6 +18,14 @@ import {
 import type { AgentDecision } from "./types.js";
 import { createLogger } from "./logger.js";
 import { retryEffectWithBackoff } from "./adapter-retry.js";
+import {
+  assessBlizzWallets,
+  blizzBoostIncluded,
+  normalizeBlizzApiUrl,
+  resolveBlizzAssessPeriodDays,
+  shouldSendBlizzApiKey,
+  type BlizzWalletAssessment,
+} from "./blizz-wallet-service.js";
 
 export type {
   CopySignalApi,
@@ -36,6 +44,10 @@ const WALLET_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const V2_MAX_FUTURE_SKEW_MS = DEFAULT_COPY_SIGNAL_V2_MAX_FUTURE_SKEW_MS;
 /** Metadata key prefix holding the persisted per-feed replay high-water mark. */
 const V2_REPLAY_METADATA_PREFIX = "copy_signal_v2_last_seq:";
+/** Blizz assessment cache TTL: a successful fetch serves every pool decision for 15 minutes. */
+const BLIZZ_ASSESSMENT_TTL_MS = 15 * 60_000;
+/** Blizz failure negative-backoff: a failed fetch is not retried for 60s (fail-open, legacy boost). */
+const BLIZZ_FAILURE_BACKOFF_MS = 60_000;
 
 interface CachedFeed {
   readonly fetchedAt: number;
@@ -101,6 +113,11 @@ type CopySignalConfig = {
   readonly v2FeedId: string;
   /** Follower local entry cap (USD) v2 weight scales down from, never above. */
   readonly localCapUsd: number;
+  /** Blizz wallet-quality overlay (opt-in, advisory, fail-open). */
+  readonly blizzApiKey: string;
+  readonly blizzApiUrl: string;
+  readonly blizzWalletAssessEnabled: boolean;
+  readonly blizzWalletAssessPeriodDays: number;
 };
 
 interface RawCopySignalObs {
@@ -420,6 +437,24 @@ function creatorWalletOf<T>(value: T): string | null {
  * signals (missing token, half-pinned v2 trust, pinned v2 trust with an
  * empty wallet allowlist) warns loudly exactly once here.
  */
+/** Project the Blizz overlay fields from the (hot-reloadable) app config with defaults. */
+function projectBlizzSettings(source: {
+  readonly blizzApiKey?: string | undefined;
+  readonly blizzApiUrl?: string | undefined;
+  readonly blizzWalletAssessEnabled?: boolean | undefined;
+  readonly blizzWalletAssessPeriodDays?: number | undefined;
+}): Pick<
+  CopySignalConfig,
+  "blizzApiKey" | "blizzApiUrl" | "blizzWalletAssessEnabled" | "blizzWalletAssessPeriodDays"
+> {
+  return {
+    blizzApiKey: source.blizzApiKey ?? "",
+    blizzApiUrl: normalizeBlizzApiUrl(source.blizzApiUrl),
+    blizzWalletAssessEnabled: source.blizzWalletAssessEnabled ?? false,
+    blizzWalletAssessPeriodDays: resolveBlizzAssessPeriodDays(source.blizzWalletAssessPeriodDays),
+  };
+}
+
 function warnCopySignalStartup(settings: CopySignalConfig): void {
   const live = settings.enabled && settings.endpoint.length > 0;
   if (live && settings.token.length === 0) {
@@ -439,6 +474,61 @@ function warnCopySignalStartup(settings: CopySignalConfig): void {
       "Copy-signal v2 is pinned but COPY_SIGNAL_WALLETS is empty — the consumer never polls the feed, so no v2 signal will ever apply. Add the creator wallet to COPY_SIGNAL_WALLETS.",
     );
   }
+  warnBlizzStartup(settings);
+}
+
+/** Blizz overlay startup diagnostics: enabled-without-key and remote-cleartext URL both leave the overlay inert (fail-open). */
+function warnBlizzStartup(settings: CopySignalConfig): void {
+  if (settings.blizzWalletAssessEnabled && settings.blizzApiKey.trim().length === 0) {
+    logger.warn(
+      "Blizz wallet assess is enabled but BLIZZ_API_KEY is unset — the overlay is inert and copy-signal boosts are unchanged (fail-open). Set BLIZZ_API_KEY in .env to enable it.",
+    );
+  }
+  if (
+    settings.blizzWalletAssessEnabled &&
+    settings.blizzApiKey.trim().length > 0 &&
+    !shouldSendBlizzApiKey({
+      blizzApiKey: settings.blizzApiKey,
+      blizzApiUrl: settings.blizzApiUrl,
+    })
+  ) {
+    logger.warn(
+      "BLIZZ_API_URL is not HTTPS or loopback — the Blizz API key would be omitted and the overlay stays inert (fail-open). Use an HTTPS Blizz URL (loopback HTTP is allowed for local stubs).",
+    );
+  }
+}
+
+interface BlizzCacheEntry {
+  readonly key: string;
+  readonly fetchedAt: number;
+  readonly assessments: ReadonlyMap<string, BlizzWalletAssessment>;
+  readonly failed: boolean;
+}
+
+function blizzAssessmentCacheKey(
+  wallets: ReadonlyArray<string>,
+  settings: CopySignalConfig,
+): string {
+  // Never logged: the key embeds the configured URL and the wallet list.
+  return [
+    settings.blizzApiUrl,
+    String(settings.blizzWalletAssessPeriodDays),
+    settings.blizzWalletAssessEnabled ? "enabled" : "disabled",
+    [...new Set(wallets)].sort().join(","),
+  ].join("\u0000");
+}
+
+/** The assessments to serve from cache at `now`, or null on a miss (fetch or retry after backoff). */
+function blizzCacheServe(
+  entry: BlizzCacheEntry | null,
+  key: string,
+  now: number,
+): ReadonlyMap<string, BlizzWalletAssessment> | null {
+  if (entry === null || entry.key !== key || now < entry.fetchedAt) return null;
+  const age = now - entry.fetchedAt;
+  if (!entry.failed && age < BLIZZ_ASSESSMENT_TTL_MS) return entry.assessments;
+  if (entry.failed && age < BLIZZ_FAILURE_BACKOFF_MS) return new Map();
+  return null;
 }
 
 /**
@@ -452,11 +542,12 @@ function buildCopyBoostResult<T>(
   poolAddress: string,
   now: number,
   settings: CopySignalConfig,
+  blizzAssessments: ReadonlyMap<string, BlizzWalletAssessment>,
 ): CopySignalResult {
   const parsed = parseCopySignalPayload(raw);
   const allowed = new Set(settings.wallets);
   const seen = new Set<string>();
-  const valid = parsed.filter((signal) => {
+  const preBlizzValid = parsed.filter((signal) => {
     const key = `${signal.wallet}:${signal.poolAddress}:${signal.action}:${signal.signature ?? `${signal.wallet}:${signal.poolAddress}:${signal.observedAt}`}`;
     const accepted =
       signal.poolAddress === poolAddress &&
@@ -467,17 +558,39 @@ function buildCopyBoostResult<T>(
     seen.add(key);
     return accepted;
   });
+  // Blizz overlay: only a KNOWN `do_not_copy` verdict removes a wallet from
+  // the boost set (unknown/absent assessments include via blizzBoostIncluded).
+  // The v2 summary itself is untouched — cap clamp, creator EXIT hint, and
+  // replay consumption below/outside this function do not change.
+  const valid = preBlizzValid.filter((signal) =>
+    blizzBoostIncluded(
+      allowed.has(signal.wallet),
+      blizzAssessments.get(signal.wallet)?.verdictCode,
+    ),
+  );
   const v2 = summarizeCopySignalV2(batch, poolAddress, now, settings);
   const v2BoostWallets: string[] = [];
   if (v2 !== undefined && v2.action !== null && v2.action !== "EXIT" && v2.creatorWallet !== null) {
     v2BoostWallets.push(v2.creatorWallet);
   }
-  const wallets = [...new Set([...valid.map((signal) => signal.wallet), ...v2BoostWallets])];
+  const contributingWallets = [
+    ...new Set([...preBlizzValid.map((signal) => signal.wallet), ...v2BoostWallets]),
+  ];
+  const blizzDisqualifiedWallets = contributingWallets.filter(
+    (wallet) => !blizzBoostIncluded(allowed.has(wallet), blizzAssessments.get(wallet)?.verdictCode),
+  );
+  const filteredV2BoostWallets = v2BoostWallets.filter((wallet) =>
+    blizzBoostIncluded(allowed.has(wallet), blizzAssessments.get(wallet)?.verdictCode),
+  );
+  const wallets = [
+    ...new Set([...valid.map((signal) => signal.wallet), ...filteredV2BoostWallets]),
+  ];
   return {
     boost: Math.min(settings.maxBoost, wallets.length > 0 ? MAX_BOOST : 0),
     wallets,
     ignored: parsed.length - valid.length + batch.rejected,
     ...(v2 !== undefined && { v2 }),
+    ...(blizzDisqualifiedWallets.length > 0 && { blizzDisqualifiedWallets }),
   };
 }
 
@@ -498,6 +611,7 @@ export const CopySignalLive = Layer.effect(
       v2Pubkeys: config.copySignalsV2Pubkeys ?? [],
       v2FeedId: config.copySignalsV2FeedId ?? "",
       localCapUsd: config.maxEntrySizeUsd,
+      ...projectBlizzSettings(config),
     });
     warnCopySignalStartup(currentSettings());
     // Optional DB handle for the persistent v2 replay guard. Absent (unit
@@ -512,6 +626,32 @@ export const CopySignalLive = Layer.effect(
     let cachedFeed: CachedFeed | null = null;
     let feedFailure: FeedFailure | null = null;
     let verifiedBatch: VerifiedV2Batch | null = null;
+    // Blizz overlay cache: one entry keyed by url|period|enabled|wallets
+    // (never logged — the URL may embed credentials). A successful fetch is
+    // served for 15 minutes across pool decisions; a failed fetch negative-
+    // backs-off for 60s with an empty (all-unknown, fail-open) map.
+    let blizzCache: BlizzCacheEntry | null = null;
+    const getBlizzAssessments = async (
+      wallets: ReadonlyArray<string>,
+      settings: CopySignalConfig,
+      now: number,
+    ): Promise<ReadonlyMap<string, BlizzWalletAssessment>> => {
+      const unique = [...new Set(wallets.filter((w) => w.length > 0))];
+      if (unique.length === 0 || !settings.blizzWalletAssessEnabled) return new Map();
+      if (settings.blizzApiKey.trim().length === 0) return new Map();
+      const key = blizzAssessmentCacheKey(unique, settings);
+      const served = blizzCacheServe(blizzCache, key, now);
+      if (served !== null) return served;
+      let failed = false;
+      const fetched = await assessBlizzWallets(unique, settings, undefined, {
+        onBatchFailure: () => {
+          failed = true;
+        },
+      });
+      const assessments: ReadonlyMap<string, BlizzWalletAssessment> = failed ? new Map() : fetched;
+      blizzCache = { key, fetchedAt: now, assessments, failed };
+      return assessments;
+    };
     const replayGuard = new CopySignalReplayGuard();
     const seededReplayFeeds = new Set<string>();
 
@@ -701,6 +841,23 @@ export const CopySignalLive = Layer.effect(
         ),
       );
 
+    // Blizz overlay resolution: fetch only when the booster path would
+    // otherwise build a result (contributing wallets exist) — never on the
+    // feed backoff / no-boost returns. Fail-open: any failure yields an
+    // empty assessment map and the baseline boost stands unchanged.
+    const buildBoostWithBlizz = async <T>(
+      raw: T,
+      batch: VerifiedV2Batch,
+      poolAddress: string,
+      now: number,
+      settings: CopySignalConfig,
+    ): Promise<CopySignalResult> => {
+      const baseline = buildCopyBoostResult(raw, batch, poolAddress, now, settings, new Map());
+      if (baseline.wallets.length === 0) return baseline;
+      const blizzAssessments = await getBlizzAssessments(baseline.wallets, settings, now);
+      if (blizzAssessments.size === 0) return baseline;
+      return buildCopyBoostResult(raw, batch, poolAddress, now, settings, blizzAssessments);
+    };
     const getBoost = (poolAddress: string, now: number): Effect.Effect<CopySignalResult, never> =>
       Effect.gen(function* () {
         const settings = currentSettings();
@@ -744,7 +901,9 @@ export const CopySignalLive = Layer.effect(
           batch = yield* verifyBatch(raw, settings, feedKey, now);
           verifiedBatch = batch;
         }
-        return buildCopyBoostResult(raw, batch, poolAddress, now, settings);
+        return yield* Effect.promise(() =>
+          buildBoostWithBlizz(raw, batch, poolAddress, now, settings),
+        );
       });
     return { getBoost } satisfies CopySignalApi;
   }),
