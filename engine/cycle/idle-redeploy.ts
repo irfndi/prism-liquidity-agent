@@ -5,7 +5,7 @@
 import { safetyPauseBlockReason } from "../autonomous-runtime.js";
 import { setBoundedMap } from "../bounded-collections.js";
 import { transitionCandidate } from "../candidate-policy.js";
-import { SOL_MINT, USDC_MINT } from "../constants.js";
+import { SOL_MINT } from "../constants.js";
 import { applyCopySignalBoost, applyCopySignalV2ToDecision } from "../copy-trading-signals.js";
 import {
   isEntryFundingConditionError,
@@ -107,7 +107,8 @@ export interface LiveIdleCapitalUsdInput {
   /**
    * Live USD prices per mint. A mint missing from the map (or with a
    * non-finite/non-positive price) contributes 0 — unknown price fails
-   * closed, never a fabricated USD figure. USDC is always valued at par.
+   * closed, never a fabricated USD figure. USDC prices from this dynamic
+   * map like every other mint (no $1 par assumption).
    */
   readonly prices: ReadonlyMap<string, number>;
   /**
@@ -141,7 +142,7 @@ function holdingUsdForIdle(
   holding: LiveIdleHolding,
   prices: ReadonlyMap<string, number>,
 ): number {
-  const price = mint === USDC_MINT ? 1 : usablePrice(prices.get(mint));
+  const price = usablePrice(prices.get(mint));
   if (price === null) return 0;
   return finitePositive(atomicToUnitsOrZero(holding.amountAtomic, holding.decimals) * price);
 }
@@ -153,10 +154,11 @@ function nativeSolUsdForIdle(freeLamports: bigint, prices: ReadonlyMap<string, n
 }
 
 /**
- * Live idle capital for the redeploy pass: USDC at par plus priced SPL wallet
- * holdings plus free native SOL (already gas-reserve-subtracted) at the live
- * SOL price. Unknown prices contribute 0 (fail closed), so a price-provider
- * outage shrinks idle capital rather than inventing a deployable figure.
+ * Live idle capital for the redeploy pass: priced SPL wallet holdings
+ * (USDC included, at its dynamic price) plus free native SOL (already
+ * gas-reserve-subtracted) at the live SOL price. Unknown prices contribute
+ * 0 (fail closed), so a price-provider outage shrinks idle capital rather
+ * than inventing a deployable figure.
  */
 export function computeLiveIdleCapitalUsd(input: LiveIdleCapitalUsdInput): number {
   let totalUsd = 0;
@@ -1423,7 +1425,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
                 revenueConfigSvc: rt.revenueConfigSvc,
                 trackedPositions: rt.trackedPositions,
                 entryPrep,
-                solPriceUsd: rt.config.solPriceUsd,
+                solPriceUsd: rt.liveCycleSolPriceUsd ?? 0,
                 entryStrategySpec: plan.entryStrategySpec,
                 entryRangeHalfWidth: plan.effectiveEntryHalfWidth,
                 entryRangeBounds: plan.entryRangeBounds,
@@ -1631,8 +1633,9 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
     Effect.gen(function* () {
       const cycleId = cycle.cycleId;
 
-      // Idle capital: live = USDC at par + priced SPL wallet holdings +
-      // free native SOL (gas-reserve-subtracted) at the live SOL price.
+      // Idle capital: live = priced SPL wallet holdings (USDC at its
+      // dynamic price) + free native SOL (gas-reserve-subtracted) at the
+      // live SOL price.
       // SOL-funded mode uses the cycle SOL budget (remaining after in-cycle
       // entries; unknown budget -> SOL portion 0, fail closed); plain live
       // reads native SOL and subtracts the gas reserve. Unknown/failed token
@@ -1667,7 +1670,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
           // Remaining cycle budget (already gas-reserve-subtracted at cycle
           // top and debited per entry); unknown budget fails closed to 0.
           // The USD price is always fetched live below — never the
-          // conservative min(config, live) entry-sizing price.
+          // entry-sizing price.
           return Effect.succeed(rt.entrySolBudgetKnown ? rt.entrySolBudgetLamports : 0n);
         }
         return rt.adapter.getNativeSolBalance().pipe(
@@ -1692,7 +1695,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
           const freeNativeSolLamports = yield* readFreeNativeSolLamports();
           const mints = new Set<string>();
           for (const [mint, holding] of holdings) {
-            if (mint === USDC_MINT || holding.amountAtomic <= 0n) continue;
+            if (holding.amountAtomic <= 0n) continue;
             mints.add(mint);
           }
           if (freeNativeSolLamports > 0n) mints.add(SOL_MINT);

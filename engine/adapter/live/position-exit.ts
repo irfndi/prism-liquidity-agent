@@ -329,7 +329,9 @@ export function createExitPosition(
 
         const tokenXMint = dlmm.lbPair.tokenXMint.toBase58();
         const tokenYMint = dlmm.lbPair.tokenYMint.toBase58();
-        const prices = yield* fetchTokenPrices([tokenXMint, tokenYMint]);
+        const prices = yield* fetchTokenPrices([tokenXMint, tokenYMint, SOL_MINT], {
+          useFallback: false,
+        });
         const decimalsX = dlmm.tokenX.mint.decimals;
         const decimalsY = dlmm.tokenY.mint.decimals;
         // The position's real claimable fees — the measurable benefit of the
@@ -370,12 +372,20 @@ export function createExitPosition(
         // binArrayCost / bitmapExtensionCost are quoted in SOL (SDK rent
         // constants) — the real, on-chain cost of the rebalance.
         const rentCostSol = simulation.binArrayCost + simulation.bitmapExtensionCost;
-        // Live SOL price when the leg fetch above resolved it; the
-        // config price is only the fallback for non-SOL pools.
+        // Dynamic SOL price only (never a static config price): without one
+        // the rent cost cannot be valued in USD, so fail the simulation —
+        // the decision gate holds the position fail-closed rather than
+        // rebalancing on a fabricated benefit.
         const liveSolPrice = prices[SOL_MINT];
-        const estimatedCostUsd =
-          rentCostSol *
-          (liveSolPrice != null && liveSolPrice > 0 ? liveSolPrice : config.solPriceUsd);
+        if (liveSolPrice == null || !Number.isFinite(liveSolPrice) || liveSolPrice <= 0) {
+          return yield* Effect.fail(
+            new AdapterError({
+              message: "SOL price unavailable — cannot value rebalance rent cost in USD",
+              poolAddress,
+            }),
+          );
+        }
+        const estimatedCostUsd = rentCostSol * liveSolPrice;
         const netBenefitUsd = estimatedFeesUsd - estimatedCostUsd;
 
         logger.info("rebalance simulation", {

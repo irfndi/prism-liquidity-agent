@@ -284,10 +284,9 @@ export interface LiveProgramRuntime {
    *  SOL-denominated realized PnL: stamped as `entrySolPriceUsd` at live
    *  ENTER and used as the exit SOL price at every live close. Null =
    *  unavailable this cycle (SOL realized stays NULL; USD is unaffected).
-   *  Deliberately distinct from `entrySolPriceUsd` (the budget-capped
-   *  `min(config, live)` SOL-reserve estimate, SOL-funded mode only) and
-   *  from the `SOL_PRICE_USD` config fallback, neither of which may price
-   *  realized PnL (issue #620). */
+   *  Deliberately distinct from `entrySolPriceUsd` (the SOL-funded reserve
+   *  estimate, SOL-funded mode only) and from any static config price,
+   *  neither of which may price realized PnL (issue #620). */
   liveCycleSolPriceUsd: number | null;
   solFundedEntryMode: boolean;
   recordExecutionOutcome: (executed: boolean) => void;

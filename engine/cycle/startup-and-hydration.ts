@@ -730,7 +730,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     rt.entrySolPriceUsd = 0;
     // Full validated live SOL price for SOL-denominated realized PnL (null =
     // unknown this cycle → realizedPnlSol stays NULL). Refreshed at cycle
-    // start from the live price read, independent of the budget cap above.
+    // start from the live price read, independent of the budget price above.
     rt.liveCycleSolPriceUsd = null;
     // SOL-funded entries (autonomous canary/live) buy pool-token deficits with
     // SOL swaps; plain live entries are USDC-funded and only need SOL for gas,

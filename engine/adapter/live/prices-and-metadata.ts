@@ -17,7 +17,6 @@ import {
   isNumberValue,
   RPC_RETRY_OPTIONS,
   trimOldestCacheEntries,
-  type FallbackPriceMap,
   type JsonValue,
   type KnownMintDecimals,
 } from "../types-and-constants.js";
@@ -349,10 +348,11 @@ function bookNegativeCachePrice(
   mint: string,
   prices: Record<string, number>,
   useFallback: boolean,
-  fallbackPrice: number | undefined,
   provenanceOut: Map<string, string> | undefined,
 ): void {
-  prices[mint] = useFallback ? (fallbackPrice ?? 0) : 0;
+  // No static fallback price exists (stables included): an unresolved mint
+  // resolves to 0 so money-critical callers fail closed.
+  prices[mint] = 0;
   if (provenanceOut === undefined || useFallback || prices[mint] !== 0) return;
   provenanceOut.set(mint, "negative-cache");
 }
@@ -394,7 +394,6 @@ function resolveNegativeCacheLayer(
   mint: string,
   prices: Record<string, number>,
   useFallback: boolean,
-  fallbackPrices: FallbackPriceMap,
   provenanceOut: Map<string, string> | undefined,
   negativePriceCache: Map<string, number>,
   missTtlMs: number,
@@ -405,7 +404,7 @@ function resolveNegativeCacheLayer(
     negativePriceCache.delete(mint);
     return false;
   }
-  bookNegativeCachePrice(mint, prices, useFallback, fallbackPrices.get(mint), provenanceOut);
+  bookNegativeCachePrice(mint, prices, useFallback, provenanceOut);
   return true;
 }
 
@@ -806,15 +805,11 @@ export function createPricesAndMetadata(
     }
     // ─── Price fetching ────────────────────────────────────────────────────
 
-    // Stablecoins only (USDC/USDT/USDS pegged at $1). Volatile mints
-    // (SOL, JitoSOL, JUP) must never resolve to a hardcoded price: an
-    // unresolved volatile price stays 0 so money-critical callers fail
-    // closed instead of sizing legs at a stale fiction.
-    const fallbackPrices: FallbackPriceMap = new Map([
-      [USDC_MINT, 1.0],
-      ["Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", 1.0],
-      ["7i5KKsX2weiTkry7jA4ZwSu2SmtUa4rCCi4t8U9b3bR2", 1.0],
-    ]);
+    // No static fallback prices: stablecoins (USDC/USDT/USDS) price from
+    // the live provider chain like every other mint ($1 par is a dynamic
+    // provider print, never an assumed constant). An unresolved price
+    // stays 0 so money-critical callers fail closed instead of sizing legs
+    // at a stale fiction.
 
     const PRICE_CACHE_TTL_MS = 60_000;
     const PRICE_MISS_CACHE_TTL_MS = 10 * 60_000;
@@ -1107,7 +1102,6 @@ export function createPricesAndMetadata(
             mint,
             prices,
             useFallback,
-            fallbackPrices,
             provenanceOut,
             negativePriceCache,
             priceMissTtlForMint(mint, PRICE_MISS_CACHE_TTL_MS),
@@ -1146,7 +1140,7 @@ export function createPricesAndMetadata(
     }
 
     /** Books still-unresolved mints: negative-cache them and apply the
-     * fallback (or 0) price with provenance. */
+     * 0 price with provenance (no static fallback exists). */
     function applyFallbackForUnresolved(
       mints: ReadonlyArray<string>,
       prices: Record<string, number>,
@@ -1157,7 +1151,7 @@ export function createPricesAndMetadata(
       for (const mint of mints) {
         negativePriceCache.set(mint, Date.now());
         trimOldestCacheEntries(negativePriceCache, MAX_PRICE_CACHE_ENTRIES);
-        prices[mint] = useFallback ? (fallbackPrices.get(mint) ?? 0) : 0;
+        prices[mint] = 0;
         if (provenanceOut && !useFallback) {
           provenanceOut.set(mint, sourcesAttempted.join(","));
         }
@@ -1167,6 +1161,11 @@ export function createPricesAndMetadata(
     function fetchTokenPrices(
       mints: ReadonlyArray<string>,
       opts?: {
+        /**
+         * Accepted for call-site compatibility; there is NO static fallback
+         * price to select (stables included) — unresolved mints always
+         * resolve to 0. The flag only gates provenance bookkeeping below.
+         */
         readonly useFallback?: boolean;
         /** Mutable out-param: populated with per-mint provenance for unresolved
          * mints (those resolving to 0 when useFallback is false). Callers in the

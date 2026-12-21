@@ -801,6 +801,30 @@ describe("adapter.simulateRebalance (SDK simulation of the real position)", () =
     }
   });
 
+  it("fails closed without a dynamic SOL price instead of valuing rent at a static price", async () => {
+    // No provider resolves any mint (Jupiter returns {}): the rent cost in
+    // SOL cannot be valued in USD, so the simulation must fail (the caller
+    // holds the position) rather than price rent at the $150 config fixture.
+    dlmmState.current = makeFakeDlmm({ positionData: makePositionData() });
+    const restore = mockFetch(async () => new Response("{}", { status: 200 }));
+    try {
+      const err = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter
+            .simulateRebalance(POOL_ADDRESS, POSITION_ADDRESS, 4990, 5030)
+            .pipe(Effect.flip);
+        }),
+      );
+      // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+      expect(String((err as { message?: string }).message ?? err)).toContain(
+        "SOL price unavailable",
+      );
+    } finally {
+      restore();
+    }
+  });
+
   it("propagates SDK failures so the decision gate can fail closed", async () => {
     dlmmState.current = makeFakeDlmm({
       positionData: makePositionData(),

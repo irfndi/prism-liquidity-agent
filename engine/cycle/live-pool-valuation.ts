@@ -5,7 +5,7 @@
 
 import { setBoundedMap } from "../bounded-collections.js";
 import { PositionRecord } from "../db-service.js";
-import { effectiveSolPriceUsd } from "../entry-sol-budget.js";
+import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { persist, persistMetadataIfSupported, positionsForPool } from "../execution-helpers.js";
 import { isFeeDecayNormalLane } from "../fee-decay-exit.js";
 import {
@@ -491,7 +491,12 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
             compoundGasBufferUsd: rt.config.compoundGasBufferUsd,
             rebalanceGasCostUsd:
               rt.config.rebalanceGasCostSol *
-              effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd),
+              resolveCycleSolPriceUsd({
+                paperTrading: rt.config.paperTrading,
+                entrySolPriceUsd: rt.entrySolPriceUsd,
+                liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
+                paperFallbackSolPriceUsd: rt.config.solPriceUsd,
+              }),
           });
           if (!gate.approved) return;
           scalePaperCompoundBasis(targetUsd);

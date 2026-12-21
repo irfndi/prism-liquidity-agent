@@ -8,7 +8,7 @@ import { applyCopySignalBoost, applyCopySignalV2ToDecision } from "../copy-tradi
 import { PositionRecord } from "../db-service.js";
 import { isBelowMinTicket } from "../entry-sizing.js";
 import {
-  effectiveSolPriceUsd,
+  resolveCycleSolPriceUsd,
   estimateEntrySolLamports,
   hasNativeSolLeg,
 } from "../entry-sol-budget.js";
@@ -317,7 +317,12 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
             oorGraceExpired,
             minIntervalFloorMs: rt.config.rebalanceGraceFloorMs ?? 3_600_000,
             rebalanceGasCostSol: rt.config.rebalanceGasCostSol,
-            solPriceUsd: effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd),
+            solPriceUsd: resolveCycleSolPriceUsd({
+              paperTrading: rt.config.paperTrading,
+              entrySolPriceUsd: rt.entrySolPriceUsd,
+              liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
+              paperFallbackSolPriceUsd: rt.config.solPriceUsd,
+            }),
             positionDailyFeesUsd,
             minDaysOfFeesPaidAhead: rt.config.gasAwareMinDaysOfFeesPaidAhead,
             recoveryProbability: recoveryProb,

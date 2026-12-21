@@ -19,12 +19,52 @@ export function hasNativeSolLeg(pool: {
 
 /**
  * Effective SOL price for this cycle's USD↔lamport money paths: the cycle
- * entry price (`entrySolPriceUsd`, already `min(config, live)`) when the
- * budget gate resolved one, else the config price. Callers pass the cycle
- * value they already computed — no extra price fetch.
+ * entry price (`entrySolPriceUsd`, resolved from the live price by the
+ * SOL-funded budget gate) when present, else the full validated live cycle
+ * price. Both inputs must be DYNAMIC prices — the static `SOL_PRICE_USD`
+ * config fallback is never a live input (it prices paper/offline only, and
+ * only via `resolveCycleSolPriceUsd`). Returns 0 when no dynamic price is
+ * available: money paths requiring a positive price must fail closed on 0
+ * (entry/sizing/top-up skip; EXIT paths never consult this price).
  */
-export function effectiveSolPriceUsd(cycleSolPriceUsd: number, configSolPriceUsd: number): number {
-  return cycleSolPriceUsd > 0 ? cycleSolPriceUsd : configSolPriceUsd;
+export function effectiveSolPriceUsd(
+  cycleSolPriceUsd: number,
+  liveCycleSolPriceUsd: number | null | undefined,
+): number {
+  if (Number.isFinite(cycleSolPriceUsd) && cycleSolPriceUsd > 0) return cycleSolPriceUsd;
+  return liveCycleSolPriceUsd != null &&
+    Number.isFinite(liveCycleSolPriceUsd) &&
+    liveCycleSolPriceUsd > 0
+    ? liveCycleSolPriceUsd
+    : 0;
+}
+
+/**
+ * Cycle SOL price for live and paper money paths. Live mode (`paperTrading`
+ * false) uses ONLY dynamic cycle prices (entry-slot price, then the full
+ * live cycle price) and returns 0 — fail closed — when neither resolved.
+ * Paper mode additionally falls back to the explicit paper fixture price
+ * (`SOL_PRICE_USD` config) so paper rent-lock/gas modeling stays
+ * deterministic without a wallet; that fallback can never price a live
+ * path because live callers resolve with `paperTrading: false`.
+ */
+export function resolveCycleSolPriceUsd(input: {
+  readonly paperTrading: boolean;
+  readonly entrySolPriceUsd?: number | null | undefined;
+  readonly liveCycleSolPriceUsd?: number | null | undefined;
+  readonly paperFallbackSolPriceUsd?: number | null | undefined;
+}): number {
+  const dynamic = effectiveSolPriceUsd(input.entrySolPriceUsd ?? 0, input.liveCycleSolPriceUsd);
+  if (dynamic > 0) return dynamic;
+  if (
+    input.paperTrading &&
+    input.paperFallbackSolPriceUsd != null &&
+    Number.isFinite(input.paperFallbackSolPriceUsd) &&
+    input.paperFallbackSolPriceUsd > 0
+  ) {
+    return input.paperFallbackSolPriceUsd;
+  }
+  return 0;
 }
 
 /** Converts a USD amount to lamports at the given SOL price, rounding up. */

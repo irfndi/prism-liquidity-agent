@@ -3,7 +3,7 @@
  */
 
 import { PositionRecord } from "../db-service.js";
-import { effectiveSolPriceUsd } from "../entry-sol-budget.js";
+import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { AdapterError } from "../errors.js";
 import { persist } from "../execution-helpers.js";
 import {
@@ -81,7 +81,12 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             );
             const floor = evaluateRewardClaimRentFloor(
               rewardRead.ok ? rewardRead.usd : null,
-              effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd),
+              resolveCycleSolPriceUsd({
+                paperTrading: rt.config.paperTrading,
+                entrySolPriceUsd: rt.entrySolPriceUsd,
+                liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
+                paperFallbackSolPriceUsd: rt.config.solPriceUsd,
+              }),
               rt.config.harvestTxCostUsdEst ?? 0.001,
             );
             if (!floor.approved) {
@@ -194,10 +199,17 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
           rt.config.paperTrading === false &&
           feeDestination === "compound";
         function compoundRebalanceGasCostUsd(): number {
-          return (
-            rt.config.rebalanceGasCostSol *
-            effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd)
-          );
+          const solPriceUsd = resolveCycleSolPriceUsd({
+            paperTrading: rt.config.paperTrading,
+            entrySolPriceUsd: rt.entrySolPriceUsd,
+            liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
+            paperFallbackSolPriceUsd: rt.config.solPriceUsd,
+          });
+          // No dynamic price → $0 gas term (idealized): the compound gate's
+          // USD threshold is dominated by its min-fees + buffer terms, and
+          // the gate itself rejects non-finite inputs — never a fabricated
+          // static-price gas figure.
+          return solPriceUsd > 0 ? rt.config.rebalanceGasCostSol * solPriceUsd : 0;
         }
         function compoundHeadroomUsdFor(): number {
           const poolExposureUsd = Array.from(rt.trackedPositions.values())

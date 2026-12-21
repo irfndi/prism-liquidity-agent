@@ -540,7 +540,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       : undefined),
     // AX-R / #620: full validated live cycle SOL price for the ENTER stamp /
     // EXIT conversion. Deliberately NOT `entrySolPriceUsd` (the budget-capped
-    // min(config,live) reserve estimate, SOL-funded mode only) and never the
+    // reserve estimate, SOL-funded mode only) and never a static
     // config price: absent → executors keep SOL realized NULL.
     ...(rt.liveCycleSolPriceUsd !== null
       ? { cycleSolPriceUsd: rt.liveCycleSolPriceUsd }
@@ -566,12 +566,14 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
   // expected-profit ENTER gate assumes, so the ledger and the gate agree.
   rt.paperCostDispatchDeps = () => {
     const hedgeShadow = shadowHedgeExecConfigFromConfig(rt.config);
-    // W3-FIDELITY: use the live cycle SOL price (floored at config) when
-    // PAPER_USE_LIVE_SOL_PRICE is on; never stamp a hardcoded constant when a
-    // live cycle price is available.
+    // W3-FIDELITY: live cycle SOL price when enabled; walletless paper falls back to fixture.
+    const dynamicPaperSolPriceUsd = effectiveSolPriceUsd(
+      rt.entrySolPriceUsd,
+      rt.liveCycleSolPriceUsd,
+    );
     const paperSolPriceUsd =
-      rt.config.paperUseLiveSolPrice !== false
-        ? effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd)
+      rt.config.paperUseLiveSolPrice !== false && dynamicPaperSolPriceUsd > 0
+        ? dynamicPaperSolPriceUsd
         : rt.config.solPriceUsd;
     return {
       // Shared selected paper close-cost wiring (same helper feeds TA projection).
@@ -581,9 +583,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         ? { solBidResearch: true }
         : undefined),
       ...(hedgeShadow !== undefined ? { hedgeShadow } : undefined),
-      rebalanceCostUsd:
-        rt.config.rebalanceGasCostSol *
-        effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd),
+      rebalanceCostUsd: rt.config.rebalanceGasCostSol * paperSolPriceUsd,
       debitPaperCash: (sizeUsd: number): void => {
         if (finiteNonNegativeNumber(sizeUsd)) rt.paperCashUsd -= sizeUsd;
       },

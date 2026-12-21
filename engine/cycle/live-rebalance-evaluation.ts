@@ -7,7 +7,7 @@
 import { evaluateBidaskFlip } from "../bidask-flip.js";
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
-import { effectiveSolPriceUsd } from "../entry-sol-budget.js";
+import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { persistMetadataIfSupported } from "../execution-helpers.js";
 import { taggedExitReason } from "../exit-reason.js";
 import { effectiveMinRebalanceNetBenefitUsd, resolveEnterDailyFeesUsd } from "../fee-capture.js";
@@ -392,7 +392,12 @@ export function installRebalanceEvaluationHelpers(
               holdingDays: Math.max(rt.config.gasAwareMinDaysOfFeesPaidAhead, 1),
               rebalanceCostUsd:
                 rt.config.rebalanceGasCostSol *
-                effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd),
+                resolveCycleSolPriceUsd({
+                  paperTrading: rt.config.paperTrading,
+                  entrySolPriceUsd: rt.entrySolPriceUsd,
+                  liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
+                  paperFallbackSolPriceUsd: rt.config.solPriceUsd,
+                }),
             }),
           );
         }
@@ -458,7 +463,12 @@ export function installRebalanceEvaluationHelpers(
       });
       const gasGate = evaluateGasGate({
         rebalanceGasCostSol: rt.config.rebalanceGasCostSol,
-        solPriceUsd: effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd),
+        solPriceUsd: resolveCycleSolPriceUsd({
+          paperTrading: rt.config.paperTrading,
+          entrySolPriceUsd: rt.entrySolPriceUsd,
+          liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
+          paperFallbackSolPriceUsd: rt.config.solPriceUsd,
+        }),
         positionDailyFeesUsd,
         minDaysOfFeesPaidAhead: rt.config.gasAwareMinDaysOfFeesPaidAhead,
       });

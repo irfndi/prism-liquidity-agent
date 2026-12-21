@@ -60,6 +60,8 @@ export function loadStrategySection(
       1_000_000_000,
     );
     const jitoDontFrontEnabled = yield* validatedBoolean("JITO_DONTFRONT_ENABLED", false);
+    // Paper/offline fixture only: live SOL pricing is dynamic (live cycle
+    // price or fail-closed) and never falls back to this static value.
     const solPriceUsd = yield* validatedNumber("SOL_PRICE_USD", 0, 150, 10_000);
     const gasAwareMinDaysOfFeesPaidAhead = yield* validatedNumber(
       "GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD",

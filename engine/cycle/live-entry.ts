@@ -9,6 +9,7 @@ import {
   MIN_SOL_FOR_GAS_LAMPORTS,
   SOL_GAS_TOP_UP_THRESHOLD_LAMPORTS,
   SOL_MINT,
+  USDC_MINT,
 } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { EntryPrepError, positionEnterErrorFrom } from "../errors.js";
@@ -46,6 +47,7 @@ import {
   operationRecord,
   settlementJobsForReceipts,
 } from "./execution-context.js";
+import { EMPTY_TOKEN_PRICES } from "./cycle-support.js";
 import { fillVerifiedMetadataField, warnFillUnverified } from "./live-exit-settlement.js";
 import {
   pendingEnterContextForUnresolved,
@@ -118,17 +120,30 @@ function topUpSolReserve(
     );
     if (preSwapSol === null || preSwapSol >= entryReserveSol) return;
     const deficitSol = entryReserveSol - preSwapSol;
-    // Prefer a live SOL price from the adapter's price chain over the static
-    // config fallback; a failed lookup falls back to the config value.
-    const liveSolPrice = yield* adapter.getTokenPrices([SOL_MINT], { useFallback: false }).pipe(
-      Effect.map((prices) => prices[SOL_MINT]),
-      Effect.catch(() => Effect.succeed(undefined)),
+    // Dynamic prices only: prefer the adapter's live price chain, then the
+    // cycle's validated live SOL price (`solPriceUsd`, 0 when unknown).
+    // Without a dynamic SOL price — or a dynamic USDC price to denominate
+    // the swap amount in — skip the top-up entirely: the entry gate's
+    // balance check below then fails the entry closed instead of swapping
+    // an amount sized at a static $150/$1 fiction.
+    const livePrices = yield* adapter
+      .getTokenPrices([SOL_MINT, USDC_MINT], { useFallback: false })
+      .pipe(Effect.catch(() => Effect.succeed(EMPTY_TOKEN_PRICES)));
+    const liveSolPrice = solPriceOrNull(livePrices[SOL_MINT]);
+    const effectiveSolPrice = liveSolPrice ?? solPriceOrNull(solPriceUsd);
+    const usdcPrice = livePrices[USDC_MINT];
+    if (
+      effectiveSolPrice === null ||
+      usdcPrice === undefined ||
+      !Number.isFinite(usdcPrice) ||
+      usdcPrice <= 0
+    ) {
+      return;
+    }
+    const topUpUsdc = Math.max(
+      GAS_TOP_UP_USDC,
+      Math.ceil((deficitSol * effectiveSolPrice * 1.2) / usdcPrice),
     );
-    const effectiveSolPrice = liveSolPrice != null && liveSolPrice > 0 ? liveSolPrice : solPriceUsd;
-    const topUpUsdc =
-      effectiveSolPrice > 0
-        ? Math.max(GAS_TOP_UP_USDC, Math.ceil(deficitSol * effectiveSolPrice * 1.2))
-        : GAS_TOP_UP_USDC;
     yield* adapter.swapUSDCForSOL(entryReserveSol, topUpUsdc).pipe(Effect.catch(() => Effect.void));
   });
 }

@@ -18,6 +18,7 @@ import { DbService, type AdapterApi } from "../engine/services.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import type { AppConfig } from "../engine/config-service.js";
 import type { PoolState } from "../engine/types.js";
+import { SOL_MINT } from "../engine/constants.js";
 
 const POOL = "CompoundPool11111111111111111111111111111111111";
 const POS_ID = "compound-pos";
@@ -69,6 +70,8 @@ async function runCompoundCycle(overrides: {
     Effect.succeed({ positionPubKey: POS_ID, txSignatures: ["compound-tx"] }),
   );
   const adapterOverrides: Partial<AdapterApi> = {
+    // Dynamic provider print for price reads on this path.
+    getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 200 }),
     getAllWalletPositions: () =>
       Effect.succeed([
         {

@@ -189,25 +189,36 @@ describe("computeLiveIdleCapitalUsd — priced wallet holdings + free native SOL
     ).toBeCloseTo(184.5, 10);
   });
 
-  it("USDC counts at par even when no price entry is present", () => {
+  it("USDC counts at its dynamic price; a missing USDC price contributes 0", () => {
+    expect(
+      computeLiveIdleCapitalUsd({
+        holdings: new Map([[USDC_MINT, usdcHolding(500_000_000n)]]),
+        prices: new Map([[USDC_MINT, 0.998]]),
+        freeNativeSolLamports: 0n,
+      }),
+    ).toBeCloseTo(499, 10);
+    // No dynamic price entry → fail closed, never an assumed $1 par.
     expect(
       computeLiveIdleCapitalUsd({
         holdings: new Map([[USDC_MINT, usdcHolding(500_000_000n)]]),
         prices: new Map(),
         freeNativeSolLamports: 0n,
       }),
-    ).toBe(500);
+    ).toBe(0);
   });
 
-  it("priced SPL holdings (including wSOL) add to USDC at par and free SOL", () => {
+  it("priced SPL holdings (including wSOL) add to dynamically-priced USDC and free SOL", () => {
     const holdings = new Map<string, { amountAtomic: bigint; decimals: number }>([
-      [USDC_MINT, usdcHolding(500_000_000n)], // $500 at par
+      [USDC_MINT, usdcHolding(500_000_000n)], // 500 USDC × $1.00 dynamic print = $500
       [SOL_MINT, { amountAtomic: 2_000_000_000n, decimals: 9 }], // 2 wSOL × $150 = $300
     ]);
     expect(
       computeLiveIdleCapitalUsd({
         holdings,
-        prices: solPriceMap(150),
+        prices: new Map([
+          [SOL_MINT, 150],
+          [USDC_MINT, 1],
+        ]),
         freeNativeSolLamports: freeSolLamports,
       }),
     ).toBeCloseTo(984.5, 10);
@@ -227,10 +238,15 @@ describe("computeLiveIdleCapitalUsd — priced wallet holdings + free native SOL
           freeNativeSolLamports: freeSolLamports,
         }),
       ).toBe(0);
+      // USDC contributes only via its dynamic price entry (1.0 here); the
+      // unpriced mint and the bad SOL price contribute 0.
       expect(
         computeLiveIdleCapitalUsd({
           holdings,
-          prices: solPriceMap(solPriceUsd),
+          prices: new Map([
+            [SOL_MINT, solPriceUsd],
+            [USDC_MINT, 1],
+          ]),
           freeNativeSolLamports: freeSolLamports,
         }),
       ).toBe(25);
@@ -238,10 +254,21 @@ describe("computeLiveIdleCapitalUsd — priced wallet holdings + free native SOL
     expect(
       computeLiveIdleCapitalUsd({
         holdings,
-        prices: new Map([[unpricedMint, Number.NaN]]),
+        prices: new Map([
+          [unpricedMint, Number.NaN],
+          [USDC_MINT, 1],
+        ]),
         freeNativeSolLamports: freeSolLamports,
       }),
     ).toBe(25);
+    // Without a dynamic USDC price the USDC holding also fails closed.
+    expect(
+      computeLiveIdleCapitalUsd({
+        holdings,
+        prices: new Map([[unpricedMint, Number.NaN]]),
+        freeNativeSolLamports: freeSolLamports,
+      }),
+    ).toBe(0);
   });
 
   it("zero/negative/invalid components never fabricate idle USD", () => {
@@ -581,6 +608,8 @@ describe("program — idle-capital auto-redeploy gate", () => {
                 [USDC_MINT, { amountAtomic: 20_000_000_000n, decimals: 6 }], // $20k idle
               ]),
             ),
+          // Dynamic provider prints for the idle-capital valuation.
+          getTokenPrices: () => Effect.succeed({ [USDC_MINT]: 1, [SOL_MINT]: 150 }),
         },
       ),
       datapi: { getPoolData: () => Effect.succeed(makeDatapiStats()) },
@@ -927,6 +956,8 @@ describe("program — idle-redeploy entry-backoff guard (P2)", () => {
           hasWallet: () => true,
           getWalletHoldings: () => Effect.succeed(usdcHoldings),
           getNativeSolBalance: () => Effect.succeed(0n),
+          // Dynamic provider prints for the idle-capital valuation.
+          getTokenPrices: () => Effect.succeed({ [USDC_MINT]: 1, [SOL_MINT]: 150 }),
         },
       ),
       datapi: { getPoolData: () => Effect.succeed(makeDatapiStats()) },
