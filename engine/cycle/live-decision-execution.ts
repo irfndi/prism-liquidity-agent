@@ -9,6 +9,7 @@ import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { isEntryFundingConditionError, nextEntryFailureBackoff } from "../entry-backoff.js";
 import { freeEntrySolLamports, hasNativeSolLeg } from "../entry-sol-budget.js";
+import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { probeExitImpactQuote, resolveExitImpactProbe } from "../exit-impact.js";
 import { hotWindowDayKey } from "../hot-window.js";
 import { DecisionExecPool, resolveDecisionExecPool } from "../paper-ledger.js";
@@ -704,14 +705,18 @@ export function installDecisionExecutionHelpers(
 
       yield* confirmEnteredCandidate();
       // Token-level execution-failure breaker (Robinhood rule 12): arm
-      // `token_block:<mint>` for both legs after a genuine live EXIT failure.
+      // `token_block:<mint>` for non-major legs after a genuine live EXIT
+      // failure. Base legs (SOL + allowlisted stablecoins) are never blocked:
+      // one failed exit must not black out SOL/USDC across every market pool.
       function armTokenFailureBlock(): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
           if (decision.action !== "EXIT" || rt.config.paperTrading) return;
           const expiresAt = Date.now() + (rt.config.tokenFailureBlockMs ?? 3_600_000);
-          const mints = [targetPool.tokenX, targetPool.tokenY].filter(
-            (mint): mint is string => mint !== undefined && mint !== "",
-          );
+          const mints = tokenFailureBlockMints({
+            tokenX: targetPool.tokenX,
+            tokenY: targetPool.tokenY,
+            stablecoinMints: rt.config.stablecoinMints,
+          });
           for (const mint of mints) {
             yield* rt.db.setMetadata(`token_block:${mint}`, String(expiresAt)).pipe(
               Effect.catch((err) =>
