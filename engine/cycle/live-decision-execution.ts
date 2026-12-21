@@ -166,6 +166,7 @@ export function installDecisionExecutionHelpers(
       const entrySingleSidedSide = dispatchDerived.entrySingleSidedSide;
       const effectiveEntryHalfWidth = dispatchDerived.effectiveEntryHalfWidth;
       const entryRangeBounds = dispatchDerived.entryRangeBounds;
+      const launchRunner = dispatchDerived.launchRunner;
 
       // Hybrid live EXIT for a paper-tracked position.
       function runPaperExitLive(): Effect.Effect<void, Error> {
@@ -187,6 +188,7 @@ export function installDecisionExecutionHelpers(
               entryRangeBounds,
               entryDipOffsetBins,
               entrySingleSidedSide,
+              launchRunner,
               reconcileRequestedPools: rt.reconcileRequestedPools,
               memory: rt.memory,
               unpricedExitWarnedPools: rt.unpricedExitWarnedPools,
@@ -235,6 +237,7 @@ export function installDecisionExecutionHelpers(
               entryRangeBounds,
               entryDipOffsetBins,
               entrySingleSidedSide,
+              launchRunner,
               ladderEnabled: rt.config.ladderEnabled ?? false,
               ladderTightMult: rt.config.ladderTightMult ?? 0.6,
               ladderWideMult: rt.config.ladderWideMult ?? 1.6,
@@ -274,6 +277,7 @@ export function installDecisionExecutionHelpers(
               entryRangeBounds,
               entryDipOffsetBins,
               entrySingleSidedSide,
+              launchRunner,
               reconcileRequestedPools: rt.reconcileRequestedPools,
               memory: rt.memory,
               unpricedExitWarnedPools: rt.unpricedExitWarnedPools,
@@ -395,6 +399,7 @@ export function installDecisionExecutionHelpers(
             autonomousCandidateId,
             entryDipOffsetBins: 0,
             entrySingleSidedSide: undefined,
+            launchRunner: false,
             effectiveEntryHalfWidth: runnerDerived.effectiveEntryHalfWidth,
             entryRangeBounds: supportRangeBounds,
             // An explicit support range is the sanctioned shape for this
@@ -403,7 +408,7 @@ export function installDecisionExecutionHelpers(
             infeasibleReason: null,
           };
         }
-        return { autonomousCandidateId, ...runnerDerived };
+        return { autonomousCandidateId, launchRunner: runnerLaunchEntry, ...runnerDerived };
       }
 
       // Infeasible SOL-bid research band: capacity-style skip (audited, no

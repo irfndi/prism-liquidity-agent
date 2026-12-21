@@ -240,6 +240,8 @@ run_must_pass Settlement.tla SettlementFixed.cfg "SettlementFixed (v39/v35 direc
 run_must_fail Settlement.tla SettlementDoubleCountBuggy.cfg "buggy settlement double-count" SettledCompositionMatches
 run_must_fail Settlement.tla SettlementSiblingBuggy.cfg "buggy settlement premature sibling finalization" NoPrematureFinalization
 run_must_fail Settlement.tla SettlementChunkBuggy.cfg "buggy settlement chunk drift" ChunkConservation
+run_must_fail Settlement.tla SettlementClaimBuggy.cfg "buggy settlement claim race (submit while rival holds lease)" NoSubmitWithoutClaim
+run_must_fail Settlement.tla SettlementPauseBuggy.cfg "buggy settlement pause re-read overwrites unpersisted latch" UnpersistedPauseStaysArmed
 
 run_must_pass PositionsRisk.tla PositionsRiskFixed.cfg "PositionsRiskFixed (per-pool/global caps, aggregate exposure, EXIT precedence, cooldown, no re-entry)"
 run_must_fail PositionsRisk.tla PositionsRiskPoolCapBuggy.cfg "buggy positions per-pool cap" PoolCountWithinCap

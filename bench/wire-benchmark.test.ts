@@ -40,7 +40,7 @@ import {
   type WireHostStats,
   type WireMethodStats,
 } from "../engine/wire-meter.js";
-import { POSITION_SHARES_SLICE, POSITION_TAIL_SLICE } from "../engine/position-layout.js";
+import { POSITION_MARK_FULL_SLICE } from "../engine/position-layout.js";
 import { SPL_TOKEN_ACCOUNT_HEADER_SLICE } from "../engine/wallet-account-layout.js";
 
 const CYCLES_PER_DAY = 1_440;
@@ -240,12 +240,10 @@ function accountInfoSpec(id: string): ResponseSpec {
   // BR19/21: cached bin price removes the per-cycle 144 B active slot read;
   // only a cold pool pays it once. Model the 144 B slot slice response.
   if (id === "active-slot-slice") return rawSpec(420);
-  // BR23: minimal position-mark slices (~1.2 KB header/shares + 8 B range).
-  if (id === "position-mark-head") {
-    return rpcSpec(Math.round((POSITION_SHARES_SLICE.length * 4) / 3) + 260);
-  }
-  if (id === "position-mark-tail") {
-    return rawSpec(Math.round((POSITION_TAIL_SLICE.length * 4) / 3) + 260);
+  // Single-slice position-mark read: one 7920 B slice replaces the former
+  // head+tail pair (one RPC, more response bytes than the 1.2 KB head).
+  if (id === "position-mark") {
+    return rpcSpec(Math.round((POSITION_MARK_FULL_SLICE.length * 4) / 3) + 260);
   }
   return rawSpec(620);
 }
@@ -739,22 +737,17 @@ async function simulateOptimizedPoolRpc(
 
 async function simulateOptimizedLivePositionRpc(positionIndex: number): Promise<void> {
   const position = positionAddress(positionIndex);
-  const headBody = rpcBody("position-mark-head", "getAccountInfo", [
+  const markBody = rpcBody("position-mark", "getAccountInfo", [
     position,
     {
       encoding: "base64",
-      dataSlice: { offset: POSITION_SHARES_SLICE.offset, length: POSITION_SHARES_SLICE.length },
+      dataSlice: {
+        offset: POSITION_MARK_FULL_SLICE.offset,
+        length: POSITION_MARK_FULL_SLICE.length,
+      },
     },
   ]);
-  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: headBody });
-  const tailBody = rpcBody("position-mark-tail", "getAccountInfo", [
-    position,
-    {
-      encoding: "base64",
-      dataSlice: { offset: POSITION_TAIL_SLICE.offset, length: POSITION_TAIL_SLICE.length },
-    },
-  ]);
-  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: tailBody });
+  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: markBody });
 }
 
 async function simulateOptimizedWalletReads(profile: ProfileFixture, cycle: number): Promise<void> {

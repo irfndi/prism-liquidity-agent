@@ -559,6 +559,7 @@ function buildPendingEnterContext(input: {
   readonly positionPubKey: string;
   readonly signature: string | null;
   readonly entryDipOffsetBins: number | undefined;
+  readonly launchRunner: boolean;
   readonly entrySolPriceUsd: number | null;
   readonly entryStrategySpec: EntryStrategySpec;
   readonly signalTimestamp: number | undefined;
@@ -570,6 +571,7 @@ function buildPendingEnterContext(input: {
     signature: input.signature,
     depositedUsd: Math.max(0, input.decision.positionSizeUsd ?? 0),
     positionMode: input.decision.positionMode ?? null,
+    launchRunner: input.launchRunner,
     entryPriceUsd: Number.isFinite(input.pool.currentPrice) ? input.pool.currentPrice : null,
     entryDipOffsetBins: input.entryDipOffsetBins ?? null,
     entrySolPriceUsd: input.entrySolPriceUsd,
@@ -598,6 +600,7 @@ export function pendingEnterContextForUnresolved(input: {
   readonly lowerBinId: number;
   readonly upperBinId: number;
   readonly entryDipOffsetBins: number | undefined;
+  readonly launchRunner: boolean;
   readonly entrySolPriceUsd: number | null;
   readonly entryStrategySpec: EntryStrategySpec;
   readonly signalTimestamp: number | undefined;
@@ -613,6 +616,7 @@ export function pendingEnterContextForUnresolved(input: {
     positionPubKey,
     signature: input.unresolved?.signature ?? null,
     entryDipOffsetBins: input.entryDipOffsetBins,
+    launchRunner: input.launchRunner,
     entrySolPriceUsd: input.entrySolPriceUsd,
     entryStrategySpec: input.entryStrategySpec,
     signalTimestamp: input.signalTimestamp,
@@ -630,7 +634,7 @@ function positionRecordFromPendingEnter(
   pool: PoolState,
   onChainPos: RangedReconcilablePosition,
 ): PositionRecord {
-  const dipEntry = (pending.entryDipOffsetBins ?? 0) !== 0;
+  const runnerEntry = pending.launchRunner === true;
   return {
     positionId: pending.positionPubKey,
     poolAddress: pending.poolAddress,
@@ -671,9 +675,9 @@ function positionRecordFromPendingEnter(
     // confirmation path saves, or the configured exits can never run.
     tpLadderJson: pending.tpLadderJson,
     invalidationStopPrice: pending.invalidationStopPrice,
-    launchRunner: dipEntry ? true : null,
-    launchRunnerSteps: dipEntry ? 0 : null,
-    launchRunnerAnchorPrice: dipEntry ? pending.entryPriceUsd : null,
+    launchRunner: runnerEntry ? true : null,
+    launchRunnerSteps: runnerEntry ? 0 : null,
+    launchRunnerAnchorPrice: runnerEntry ? pending.entryPriceUsd : null,
     valuationAnchorPriceUsd: pending.entryPriceUsd,
     valuationAnchorBinId: pending.activeBinId,
     valuationAnchorValueUsd: pending.depositedUsd,

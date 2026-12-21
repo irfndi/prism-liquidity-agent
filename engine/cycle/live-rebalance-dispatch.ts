@@ -14,6 +14,7 @@ import {
   resolveTargetPosition,
   type DecisionExecutionResult,
 } from "../execution-helpers.js";
+import { isLaunchRunnerPosition, scaleInBandLeg, scaleInTopUpLegUsd } from "../launch-position.js";
 import { applyCompoundToCostBasis } from "../pnl.js";
 import { positionRangeStatsMetadataKey, resetPositionRangeStats } from "../range-stats.js";
 import {
@@ -279,10 +280,11 @@ export function executeLive(
     entryPrep: EntryPrepApi;
     solPriceUsd: number;
     /**
-     * Cycle SOL price (USD/SOL) for SOL-denominated realized PnL: stamped as
-     * `entrySolPriceUsd` at ENTER and used as the exit SOL price at close.
-     * Callers pass the per-cycle live price (`entrySolPriceUsd`, floored at
-     * config) when available; absent → falls back to `solPriceUsd` (config).
+     * Full validated live cycle SOL price (USD/SOL) for SOL-denominated
+     * realized PnL: stamped as `entrySolPriceUsd` at ENTER and used as the
+     * exit SOL price at close. Callers pass the per-cycle LIVE price as-is
+     * (never the budget-capped reserve estimate); absent/invalid → SOL
+     * realized stays NULL — `solPriceUsd` (config) is not a PnL fallback.
      */
     cycleSolPriceUsd?: number;
     entryStrategySpec: EntryStrategySpec;
@@ -291,6 +293,8 @@ export function executeLive(
     entryRangeBounds?: { readonly lowerBinId: number; readonly upperBinId: number } | undefined;
     entryDipOffsetBins?: number;
     entrySingleSidedSide?: EntrySingleSidedSide | undefined;
+    /** Runner-lane provenance from the dispatcher (launch/runner lane only). */
+    launchRunner?: boolean;
     reconcileRequestedPools?: Set<string>;
     memory?: MemoryApi;
     unpricedExitWarnedPools?: Set<string>;
@@ -616,10 +620,42 @@ function attemptAtomicRebalance(
  * Post-rebalance record: the top-up is FRESH capital — grow the cost basis
  * and the mark in lockstep (currentValue + topUp = the post-rebalance
  * on-chain value; depositedUsd tracks the added capital so PnL never treats
- * it as profit), credit the X basis and advance the band anchor + step count.
+ * it as profit), credit the basis leg(s) that fund the target band (Y for a
+ * wholly below-market dip band, X above market, split when centered) and
+ * advance the band anchor + step count for launch runners.
  * Atomic rebalance preserves the position account: the pubkey, entry basis
  * and cumulative fee accounting all survive.
  */
+function scaleInBasisFields(
+  pos: PositionRecord,
+  rebalanceParams: NonNullable<AgentDecision["rebalanceParams"]>,
+  activeBinId: number | undefined,
+  topUpUsd: number,
+  currentPrice: number,
+) {
+  const runnerScaleIn = isLaunchRunnerPosition(pos) && rebalanceParams.topUp !== undefined;
+  if (!runnerScaleIn) {
+    return {
+      entryAmountXUsd: pos.entryAmountXUsd,
+      entryAmountYUsd: pos.entryAmountYUsd,
+    };
+  }
+  const legUsd = scaleInTopUpLegUsd(
+    scaleInBandLeg({
+      activeBinId: activeBinId ?? pos.activeBinId,
+      newLowerBinId: rebalanceParams.newLowerBinId,
+      newUpperBinId: rebalanceParams.newUpperBinId,
+    }),
+    topUpUsd,
+  );
+  return {
+    entryAmountXUsd: (pos.entryAmountXUsd ?? 0) + legUsd.xUsd,
+    entryAmountYUsd: (pos.entryAmountYUsd ?? 0) + legUsd.yUsd,
+    launchRunnerAnchorPrice: currentPrice,
+    launchRunnerSteps: (pos.launchRunnerSteps ?? 0) + 1,
+  };
+}
+
 function buildRebalancedRecord(
   pos: PositionRecord,
   currentPrice: number,
@@ -635,21 +671,15 @@ function buildRebalancedRecord(
     highestValueUsd: pos.highestValueUsd,
     compoundedFeesUsd: topUpUsd,
   });
+  const basis = scaleInBasisFields(pos, rebalanceParams, activeBinId, topUpUsd, currentPrice);
   return {
     ...pos,
     ...scaled,
-    entryAmountXUsd:
-      pos.launchRunner === true ? (pos.entryAmountXUsd ?? 0) + topUpUsd : pos.entryAmountXUsd,
+    ...basis,
     positionId: resultPubkey,
     positionPubKey: resultPubkey,
     lowerBinId: rebalanceParams.newLowerBinId,
     upperBinId: rebalanceParams.newUpperBinId,
-    ...(rebalanceParams.topUp !== undefined
-      ? {
-          launchRunnerAnchorPrice: currentPrice,
-          launchRunnerSteps: (pos.launchRunnerSteps ?? 0) + 1,
-        }
-      : undefined),
     // Re-stamp the valuation anchor at the rebalance print (mirrors the paper
     // executor): chase-up drift is measured from here, so a stale entry
     // anchor would re-fire the chase every cycle after the first.

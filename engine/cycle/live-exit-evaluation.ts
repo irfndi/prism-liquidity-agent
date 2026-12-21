@@ -15,7 +15,10 @@ import {
   yieldRegressionFires,
 } from "../hold-policy.js";
 import {
+  isLaunchRunnerPosition,
   launchPositionExit,
+  scaleInBandLeg,
+  scaleInTopUpLegUsd,
   scaleInTopUpUsd,
   shouldScaleInRunner,
   shouldScaleInWinner,
@@ -252,7 +255,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       return describeLaunchDrawdownExit(
         trailingEquityUsd(pos),
         resolveLaunchDrawdownPct(
-          pos.launchRunner,
+          isLaunchRunnerPosition(pos),
           rt.config.launchRunnerDrawdownPct,
           rt.config.launchExitDrawdownPct,
         ),
@@ -279,7 +282,10 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       thresholdPct: rt.config.launchTakeProfitPct ?? 0,
       denomination: rt.config.launchTakeProfitDenomination ?? "usd",
       entrySolPriceUsd: pos.entrySolPriceUsd ?? null,
-      exitSolPriceUsd: effectiveSolPriceUsd(rt.entrySolPriceUsd, rt.config.solPriceUsd),
+      // #620: SOL denomination keys off the full validated live cycle price
+      // (unknown → trigger disabled), never the budget-capped reserve
+      // estimate or the config fallback.
+      exitSolPriceUsd: rt.liveCycleSolPriceUsd,
     });
     if (!triggered) return null;
     return {
@@ -295,7 +301,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // Runner mode uses the shakeout-tolerant drawdown; otherwise the crash
       // calibration applies.
       drawdownPct: resolveLaunchDrawdownPct(
-        pos.launchRunner,
+        isLaunchRunnerPosition(pos),
         rt.config.launchRunnerDrawdownPct,
         rt.config.launchExitDrawdownPct,
       ),
@@ -346,21 +352,24 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   // price — re-anchor at dip% below the NEW price and top up with fresh
   // quote capital via the atomic rebalance. Runs only when the launch exit
   // did NOT fire this cycle — never scale into a dying position.
-  /** Size a runner scale-in top-up in quote-token atomics (live price only).
-   * Unavailable decimals/price top out at 0 and the top-up is skipped. */
-  function sizeScaleInTopUp(topUpUsd: number): Effect.Effect<bigint, never> {
+  /** Size a runner scale-in top-up leg in that token's atomics (live price
+   *  only). Unavailable decimals/price top out at 0 and the top-up is
+   *  skipped. The leg is chosen by the target band (see scaleInBandLeg):
+   *  a wholly below-market dip band is funded by token Y alone — sizing
+   *  token X there would deposit zero (SDK depositOnlyY ignores amountX). */
+  function sizeScaleInTopUp(topUpUsd: number, mint: string): Effect.Effect<bigint, never> {
     return Effect.gen(function* () {
-      const tokenXDecimals = yield* rt.adapter
-        .getTokenDecimals(frame.pool.tokenX)
+      const decimals = yield* rt.adapter
+        .getTokenDecimals(mint)
         .pipe(Effect.catch(() => Effect.succeed(null)));
       // Live price only — a hardcoded fallback must never size a
       // top-up (useFallback: false; an unavailable price tops out at
       // 0 and the top-up is skipped).
-      const priceX = (yield* rt.adapter
-        .getTokenPrices([frame.pool.tokenX], { useFallback: false })
-        .pipe(Effect.catch(() => Effect.succeed(EMPTY_TOKEN_PRICES))))[frame.pool.tokenX];
-      if (tokenXDecimals === null || priceX == null || priceX <= 0) return 0n;
-      return BigInt(Math.floor((topUpUsd / priceX) * 10 ** tokenXDecimals));
+      const price = (yield* rt.adapter
+        .getTokenPrices([mint], { useFallback: false })
+        .pipe(Effect.catch(() => Effect.succeed(EMPTY_TOKEN_PRICES))))[mint];
+      if (decimals === null || price == null || price <= 0) return 0n;
+      return BigInt(Math.floor((topUpUsd / price) * 10 ** decimals));
     });
   }
   /** Emit the scale-in REBALANCE (SOL-reserved, dip-anchored, width-capped).
@@ -369,7 +378,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   function emitScaleInDecision(
     pos: PositionRecord,
     topUpUsd: number,
-    topUpAtomicX: bigint,
+    topUp: { readonly amountXAtomic: bigint; readonly amountYAtomic: bigint },
     scaleInReason: string | null | undefined,
     dipOffsetOverride?: number,
   ): Effect.Effect<AgentDecision | null, never> {
@@ -418,7 +427,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           newLowerBinId: frame.pool.activeBinId - runnerWidth + dipOffset,
           newUpperBinId: frame.pool.activeBinId + runnerWidth + dipOffset,
           slippageBps: rt.config.maxSwapSlippageBps ?? 50,
-          topUp: { amountXAtomic: topUpAtomicX, amountYAtomic: 0n },
+          topUp,
           topUpUsd,
         },
       } as const;
@@ -433,7 +442,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     // position on the pool is blind (sizing sums all pool positions).
     if (frame.poolHasStaleRead()) return Effect.succeed(null);
     if (!(
-      pos.launchRunner === true &&
+      isLaunchRunnerPosition(pos) &&
       (rt.config.launchRunnerScaleInEnabled !== false ||
         rt.config.launchWinnerScaleInEnabled === true)
     )) {
@@ -491,18 +500,50 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       };
     }
 
+    function resolveScaleInTopUpTarget(winner: boolean, topUpUsd: number) {
+      const dipOffset = winner
+        ? 0
+        : resolveRunnerDipOffset(frame.pool.binStep, rt.config.launchRunnerDipPct);
+      const runnerWidth = clampRunnerHalfWidth(
+        dipOffset,
+        rt.config.launchRunnerHalfWidthBins,
+        rt.config.maxRebalanceRangeBins,
+      );
+      const leg = scaleInBandLeg({
+        activeBinId: frame.pool.activeBinId,
+        newLowerBinId: frame.pool.activeBinId - runnerWidth + dipOffset,
+        newUpperBinId: frame.pool.activeBinId + runnerWidth + dipOffset,
+      });
+      return { dipOffset, leg, legUsd: scaleInTopUpLegUsd(leg, topUpUsd) };
+    }
+
     return Effect.gen(function* () {
       const { decision: scaleInDecision, winner } = pickScaleInDecision();
       if (scaleInDecision.scale && pos.positionPubKey !== null) {
         const topUpUsd = sizeRunnerTopUp();
-        const topUpAtomicX = yield* frame.sizeScaleInTopUp(topUpUsd);
-        if (topUpUsd >= 5 && topUpAtomicX > 0n) {
+        // Size the top-up in the leg(s) that fund the TARGET band — the
+        // same band emitScaleInDecision builds below: a wholly
+        // below-market dip band takes token Y only, an above-market band
+        // token X only, a centered (winner) band splits evenly. Passing
+        // the wrong leg deposits zero on-chain (SDK ignores it).
+        const { dipOffset, leg, legUsd } = resolveScaleInTopUpTarget(winner, topUpUsd);
+        const amountXAtomic =
+          legUsd.xUsd > 0 ? yield* frame.sizeScaleInTopUp(legUsd.xUsd, frame.pool.tokenX) : 0n;
+        const amountYAtomic =
+          legUsd.yUsd > 0 ? yield* frame.sizeScaleInTopUp(legUsd.yUsd, frame.pool.tokenY) : 0n;
+        const sized =
+          leg === "x"
+            ? amountXAtomic > 0n
+            : leg === "y"
+              ? amountYAtomic > 0n
+              : amountXAtomic > 0n && amountYAtomic > 0n;
+        if (topUpUsd >= 5 && sized) {
           return yield* frame.emitScaleInDecision(
             pos,
             topUpUsd,
-            topUpAtomicX,
+            { amountXAtomic, amountYAtomic },
             scaleInDecision.reason,
-            winner ? 0 : undefined,
+            dipOffset,
           );
         }
       }

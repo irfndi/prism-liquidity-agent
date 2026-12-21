@@ -447,13 +447,21 @@ describe("runner scale-in wiring (Heart Attack step 2)", () => {
     const rebalanceSpy = vi.fn(() =>
       Effect.succeed({ positionPubKey: "mock-pos", txSignatures: ["mock-tx"] }),
     );
-    const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    // Base-X / quote-Y orientation with a NON-USDC quote: the dip band is
+    // wholly below market, so the SDK deposits token Y only — a top-up
+    // sized in token X (the old bug) added zero liquidity. Using USDC as
+    // tokenX masked this because X happened to be the quote leg.
+    const MEME_MINT = "ScaleInMeme1111111111111111111111111111111111";
+    const QUOTE_MINT = "ScaleInQuote111111111111111111111111111111111";
     const adapter = makeAdapter(
       {
         [POOL]: makePool({
           address: POOL,
-          tokenX: USDC_MINT,
-          tokenXSymbol: "USDC",
+          tokenX: MEME_MINT,
+          tokenXSymbol: "MEME",
+          tokenY: QUOTE_MINT,
+          tokenYSymbol: "QUOTE",
+          tokenYPriceUsd: 2,
           currentPrice: 93,
           tvlUsd: 500_000,
         }),
@@ -461,9 +469,9 @@ describe("runner scale-in wiring (Heart Attack step 2)", () => {
       {
         rebalancePosition: rebalanceSpy,
         hasWallet: () => true,
-        // USDC-quoted pool: the top-up spends USDC (no SOL-leg budget
-        // interaction — the SOL batch gate only applies to SOL legs).
-        getTokenPrices: () => Effect.succeed({ [USDC_MINT]: 1 }),
+        // Quote-Y top-up priced live at $2 (no SOL leg — the SOL batch
+        // gate only applies to SOL legs).
+        getTokenPrices: () => Effect.succeed({ [QUOTE_MINT]: 2, [MEME_MINT]: 0.5 }),
         getTokenDecimals: () => Effect.succeed(6),
       },
     );
@@ -491,6 +499,8 @@ describe("runner scale-in wiring (Heart Attack step 2)", () => {
         positionPubKey: "mock-pos",
         depositedUsd: 1_000,
         currentValueUsd: 1_000,
+        entryAmountXUsd: 0,
+        entryAmountYUsd: 1_000,
       });
       yield* db.savePosition(position);
       yield* runProgramCycle(program);
@@ -519,16 +529,76 @@ describe("runner scale-in wiring (Heart Attack step 2)", () => {
     expect(pubkey).toBe("mock-pos");
     expect(lower).toBe(5000 - 5 - 128);
     expect(upper).toBe(5000 + 5 - 128);
-    expect(topUp.amountYAtomic).toBe(0n);
-    expect(topUp.amountXAtomic).toBeGreaterThan(0n);
+    // Below-market dip band: the top-up funds token Y only (SDK
+    // depositOnlyY ignores amountX), sized in Y atomics.
+    expect(topUp.amountXAtomic).toBe(0n);
+    expect(topUp.amountYAtomic).toBeGreaterThan(0n);
     // topUp = min(0.25 x $10k wallet, pool headroom, $100 ceiling) = $100 ->
-    // 100 USDC x 1e6 micro-units.
-    expect(topUp.amountXAtomic).toBe(100_000_000n);
+    // $100 / $2 x 1e6 = 50,000,000 quote atomic units.
+    expect(topUp.amountYAtomic).toBe(50_000_000n);
+    // The fresh capital is credited to the Y (quote) cost basis, not X.
+    expect(saved?.entryAmountYUsd).toBe(1_100);
+    expect(saved?.entryAmountXUsd).toBe(0);
     // The step is persisted: a restart cannot re-scale the position.
     expect(saved?.launchRunnerSteps).toBe(1);
     expect(saved?.launchRunnerAnchorPrice).toBe(93);
     const scaleIn = decisions.find((d) => d.reasoning.includes("[launch-scale-in]"));
     expect(scaleIn, "scale-in must be audited").toBeDefined();
+  }, 15_000);
+
+  it("never scale-ins a legacy mislabeled normal position (flag without launch mode)", async () => {
+    // Rows stored before the provenance fix carry launchRunner=true for any
+    // dip-offset entry (normal TA limit-proxy / TP-rearm included). The
+    // runner gate requires proper launch/runner identity (flag AND launch
+    // mode), so such a row must not emit [launch-scale-in] on a price step.
+    const rebalanceSpy = vi.fn(() =>
+      Effect.succeed({ positionPubKey: "mock-pos", txSignatures: ["mock-tx"] }),
+    );
+    const adapter = makeAdapter(
+      {
+        [POOL]: makePool({ address: POOL, currentPrice: 93, tvlUsd: 500_000 }),
+      },
+      {
+        rebalancePosition: rebalanceSpy,
+        hasWallet: () => true,
+        getTokenPrices: () => Effect.succeed({}),
+        getTokenDecimals: () => Effect.succeed(6),
+      },
+    );
+    const layer = makeTestLayer({
+      adapter,
+      configOverrides: {
+        watchlistPools: [POOL],
+        paperTrading: false,
+        launchRunnerModeEnabled: true,
+        launchRunnerScaleInEnabled: true,
+        launchRunnerScaleInStepPct: 0.05,
+        launchRunnerScaleInSizePct: 0.25,
+        launchPositionMaxSizeUsd: 100,
+      },
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      const position = makePosition({
+        poolAddress: POOL,
+        // Legacy mislabel: runner flag set, but this is a normal-lane row.
+        launchRunner: true,
+        launchRunnerAnchorPrice: 100,
+        launchRunnerSteps: 0,
+        positionPubKey: "mock-pos",
+        depositedUsd: 1_000,
+        currentValueUsd: 1_000,
+      });
+      yield* db.savePosition(position);
+      yield* runProgramCycle(program);
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(50);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<DecisionRow>, Error, never>>(Effect.provide(test, layer)),
+    );
+    expect(decisions.some((d) => d.reasoning.includes("[launch-scale-in]"))).toBe(false);
+    expect(rebalanceSpy).not.toHaveBeenCalled();
   }, 15_000);
 });
 
@@ -1769,7 +1839,11 @@ describe("hot-window timebox EXIT books both legs (FAUCAT/SOL program loop)", ()
         autoUpdate: false,
         scanIntervalMs: 300,
         minPoolTvlUsd: 50_000,
-        solPriceUsd,
+        // #620: config deliberately BELOW the mock live price ($57) so the
+        // entry stamp / SOL twin below can only pass at the full live cycle
+        // price — the budget cap would stamp $40 and the old USDC-mode
+        // config fallback would stamp $40 as well.
+        solPriceUsd: 40,
         runnerSwapCostPct: 0,
         feeCaptureHarvestCostUsd: 0,
         harvestTxCostUsdEst: 0,
@@ -1837,7 +1911,9 @@ describe("hot-window timebox EXIT books both legs (FAUCAT/SOL program loop)", ()
     const faucatOnlyRealized = faucatLegUsd - entryOverheadUsd - depositedUsd;
     expect((closed.realizedPnlUsd ?? 0) - faucatOnlyRealized).toBeCloseTo(solLegUsd, 6);
     expect(closed.realizedPnlUsd).toBeGreaterThan(0);
-    // SOL twin: entry and exit both stamped at the $57 cycle price.
+    // SOL twin: entry and exit both stamped at the $57 LIVE cycle price
+    // (config is $40 above — #620: neither the cap nor the config fallback).
+    expect(closed.entrySolPriceUsd).toBeCloseTo(solPriceUsd, 8);
     expect(closed.realizedPnlSol).toBeCloseTo((netWithdrawnUsd - depositedUsd) / solPriceUsd, 6);
     const exitEvent = outcome.events.find((e) => e.event === "EXIT");
     expect(exitEvent?.valueUsd).toBeCloseTo(netWithdrawnUsd, 6);

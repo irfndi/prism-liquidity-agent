@@ -272,3 +272,43 @@ export function scaleInTopUpUsd(input: ScaleInTopUpInput): number {
     Math.min(input.sizePct * input.walletUsd, input.poolCapUsd, input.maxTopUpUsd),
   );
 }
+
+/**
+ * Proper launch/runner identity: the runner flag alone is NOT provenance
+ * (legacy rows stored it for any dip-offset entry, including normal-lane
+ * TA/TP-rearm entries). A position is a launch runner only when the flag
+ * AND the launch mode agree — runner entries always carry
+ * `positionMode: "launch"` from their lane dispatch.
+ */
+export function isLaunchRunnerPosition(input: {
+  readonly launchRunner?: boolean | null | undefined;
+  readonly positionMode?: string | null | undefined;
+}): boolean {
+  return input.launchRunner === true && input.positionMode === "launch";
+}
+
+/** Which leg(s) fund a target band under the SDK strategy builder
+ *  (favorXInActiveBin=false): a band wholly at/below the active bin
+ *  (`maxDeltaId <= 0`) deposits Y only, a band wholly above it
+ *  (`minDeltaId > 0`) deposits X only, anything spanning the active bin
+ *  deposits both legs. */
+export type ScaleInBandLeg = "x" | "y" | "both";
+
+export function scaleInBandLeg(input: {
+  readonly activeBinId: number;
+  readonly newLowerBinId: number;
+  readonly newUpperBinId: number;
+}): ScaleInBandLeg {
+  if (input.newUpperBinId <= input.activeBinId) return "y";
+  if (input.newLowerBinId > input.activeBinId) return "x";
+  return "both";
+}
+
+/** USD split of a scale-in top-up across the leg(s) that fund the target
+ *  band: single-leg bands take the whole top-up in that leg; a two-sided
+ *  (centered) band splits it evenly. */
+export function scaleInTopUpLegUsd(leg: ScaleInBandLeg, topUpUsd: number) {
+  if (leg === "x") return { xUsd: topUpUsd, yUsd: 0 };
+  if (leg === "y") return { xUsd: 0, yUsd: topUpUsd };
+  return { xUsd: topUpUsd / 2, yUsd: topUpUsd / 2 };
+}

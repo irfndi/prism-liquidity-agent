@@ -22,6 +22,7 @@ import {
 } from "../engine/wire-meter.js";
 import { defaultAppConfig, asOwner } from "./helpers.js";
 import { unsupportedDlmmMethods } from "./dlmm-test-double.js";
+import type { BinArray } from "../engine/types.js";
 
 const POOL_ADDRESS = Keypair.generate().publicKey.toBase58();
 const TOKEN_X = Keypair.generate().publicKey;
@@ -285,6 +286,12 @@ interface JsonRpcRequest {
 interface StubPoolState {
   readonly activeById: Map<string, number>;
   slotPrice: bigint;
+  /** Set once a JSON-RPC batch carrying bin slices has been served. */
+  binsBatchServed?: boolean;
+  /** Runs when the first bins batch is served (simulates mid-prefetch moves). */
+  onBinsBatch?: () => void;
+  /** Pools whose post-bins verify slice is served malformed (short bytes). */
+  readonly verifyMalformedFor?: ReadonlySet<string>;
 }
 
 function brActiveSliceBytes(activeId: number, binStep: number): Buffer {
@@ -345,11 +352,17 @@ function brMultipleAccountsResponse(
     { readonly dataSlice?: { readonly offset: number; readonly length: number } },
   ];
   const keys = params[0];
-  const values = keys.map((key) =>
-    brAccountValue(
+  const values = keys.map((key) => {
+    // Post-bins verify slices answer from the (possibly moved) active map;
+    // pools listed in verifyMalformedFor get short bytes so the length
+    // gate discards exactly those prefetches.
+    if (state.binsBatchServed === true && state.verifyMalformedFor?.has(key) === true) {
+      return brAccountValue(Buffer.alloc(3));
+    }
+    return brAccountValue(
       brActiveSliceBytes(state.activeById.get(key) ?? BR_ACTIVE_BIN_ID, BR_POOL_BIN_STEP),
-    ),
-  );
+    );
+  });
   calls.push({ method: "getMultipleAccounts", count: keys.length });
   return new Response(
     JSON.stringify({
@@ -410,7 +423,10 @@ function brHandleJsonRpc(
   return brNullResponse(id);
 }
 
-function installBrRpcStub(state: StubPoolState, options?: { batchError?: boolean }) {
+function installBrRpcStub(
+  state: StubPoolState,
+  options?: { batchError?: boolean; arrayBatchError?: boolean },
+) {
   const calls: Array<{
     readonly method: string;
     readonly length?: number;
@@ -418,10 +434,39 @@ function installBrRpcStub(state: StubPoolState, options?: { batchError?: boolean
   }> = [];
   const originalFetch = globalThis.fetch;
   const failureMode = options?.batchError === true;
+  const arrayFailureMode = options?.arrayBatchError === true;
   const makeResponse = async (input: string | URL | Request, init?: RequestInit) => {
     const text = await new Request(input, init).text();
     // SAFETY: stub parses only this test's own client JSON-RPC request body.
-    const body = JSON.parse(text) as JsonRpcRequest;
+    const parsed = JSON.parse(text) as JsonRpcRequest | JsonRpcRequest[];
+    if (Array.isArray(parsed)) {
+      // JSON-RPC batch (bins prefetch): each entry is a sliced getAccountInfo.
+      const servesBins = parsed.some((entry) => entry.method === "getAccountInfo");
+      if (servesBins && state.binsBatchServed !== true) {
+        state.binsBatchServed = true;
+        state.onBinsBatch?.();
+      }
+      if (arrayFailureMode) {
+        return new Response(
+          JSON.stringify(
+            parsed.map((entry) => ({
+              jsonrpc: "2.0",
+              id: entry.id ?? 1,
+              error: { code: -32601, message: "Method not found" },
+            })),
+          ),
+          { status: 200 },
+        );
+      }
+      const parts: unknown[] = [];
+      for (const entry of parsed) {
+        const res = brHandleJsonRpc(entry, state, calls);
+        // SAFETY: stub-generated JSON body from this test's own handler.
+        parts.push(JSON.parse(await res.text()) as unknown);
+      }
+      return new Response(JSON.stringify(parts), { status: 200 });
+    }
+    const body = parsed;
     if (failureMode && body.method === "getMultipleAccounts") {
       return new Response(
         JSON.stringify({
@@ -559,7 +604,7 @@ describe("BR19/21 batched active-bin prefetch and cached bin prices", () => {
     }
   });
 
-  it("prefetchActiveSlices chunks >100 pools into one getMultipleAccounts per 100", async () => {
+  it("prefetchActiveSlices chunks >100 pools into one getMultipleAccounts per 100 (active + verify rounds)", async () => {
     const activeById = new Map<string, number>();
     const pools = Array.from({ length: 101 }, () => {
       const pool = Keypair.generate().publicKey.toBase58();
@@ -578,7 +623,8 @@ describe("BR19/21 batched active-bin prefetch and cached bin prices", () => {
         ),
       );
       const batchCalls = rpc.calls.filter((call) => call.method === "getMultipleAccounts");
-      expect(batchCalls.map((call) => call.count)).toEqual([100, 1]);
+      // Round 1: active slices (100 + 1). Round 2: bins verify slices (100 + 1).
+      expect(batchCalls.map((call) => call.count)).toEqual([100, 1, 100, 1]);
     } finally {
       rpc.restore();
       vi.restoreAllMocks();
@@ -712,6 +758,227 @@ describe("BR19/21 batched active-bin prefetch and cached bin prices", () => {
             expect(cachedAgain.currentPrice).toBe(175_000);
             expect(activeReads()).toBe(1);
             expect(slotReads()).toBe(0);
+          }),
+          makeBrAdapterLayer(),
+        ),
+      );
+    } finally {
+      rpc.restore();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("retains immutable bin prices across the post-mutation invalidation (active slice still re-reads)", async () => {
+    const pool = Keypair.generate().publicKey.toBase58();
+    const activeById = new Map([[pool, BR_ACTIVE_BIN_ID]]);
+    const rpc = installBrRpcStub({ activeById, slotPrice: 150n });
+    const slotReads = () =>
+      rpc.calls.filter((call) => call.method === "getAccountInfo" && call.length === BIN_SLOT_SIZE)
+        .length;
+    const activeReads = () =>
+      rpc.calls.filter((call) => call.method === "getAccountInfo" && call.length === 6).length;
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            // Warm the immutable price cache via the ±20 window.
+            yield* adapter.getBinArray(pool);
+            // Mutating-tx invalidation path: exitPosition always runs
+            // invalidateBalanceCaches in its ensuring block, even when the
+            // close itself fails against this fake client.
+            const exit = yield* Effect.result(
+              adapter.exitPosition(pool, Keypair.generate().publicKey.toBase58()),
+            );
+            expect(exit._tag).toBe("Failure");
+            rpc.calls.length = 0;
+            const state = yield* adapter.getPoolState(pool, { skipStats: true });
+            expect(state.activeBinId).toBe(BR_ACTIVE_BIN_ID);
+            expect(state.currentPrice).toBe(150_000);
+            // Active slice RE-READ (active memos were invalidated) but the
+            // 144 B slot was NOT refetched: the immutable price survived.
+            expect(activeReads()).toBe(1);
+            expect(slotReads()).toBe(0);
+          }),
+          makeBrAdapterLayer(),
+        ),
+      );
+    } finally {
+      rpc.restore();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("batched bins prefetch serves getBinArray from cache at zero per-pool RPCs and matches the per-pool result", async () => {
+    setWireMeterEnabled(true);
+    snapshotAndResetWireBytes();
+    const pools = Array.from({ length: 3 }, () => Keypair.generate().publicKey.toBase58());
+    const activeById = new Map(pools.map((pool) => [pool, BR_ACTIVE_BIN_ID]));
+    const state: StubPoolState = { activeById, slotPrice: 150n };
+    const rpc = installBrRpcStub(state);
+    const windowReads = () =>
+      rpc.calls.filter(
+        (call) => call.method === "getAccountInfo" && call.length === 41 * BIN_SLOT_SIZE,
+      ).length;
+    try {
+      // Baseline: fresh adapter, cold per-pool verified path.
+      const baseline = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            const out = new Map<string, BinArray>();
+            for (const pool of pools) out.set(pool, yield* adapter.getBinArray(pool));
+            return out;
+          }),
+          makeBrAdapterLayer(),
+        ),
+      );
+
+      // After: fresh adapter, one cycle-top prefetch, then zero per-pool RPCs.
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            snapshotAndResetWireBytes();
+            yield* adapter.prefetchActiveSlices!(pools);
+            yield* Effect.promise(() => settleWireMeterResponses());
+            const prefetched = snapshotAndResetWireBytes();
+            // 3 HTTP calls total: active getMultipleAccounts + one JSON-RPC
+            // batch for all windows + verify getMultipleAccounts (vs 9
+            // sequential per-pool calls for 3 cold pools).
+            expect(prefetched.totals.count).toBe(3);
+            expect(state.binsBatchServed).toBe(true);
+            rpc.calls.length = 0;
+            for (const pool of pools) {
+              const binArray = yield* adapter.getBinArray(pool);
+              expect(binArray).toEqual(baseline.get(pool));
+              expect(binArray.reservesKnown).toBe(true);
+              expect(binArray.bins).toHaveLength(41);
+            }
+            expect(windowReads()).toBe(0);
+            expect(
+              rpc.calls.filter((call) => call.method === "getAccountInfo" && call.length === 6)
+                .length,
+            ).toBe(0);
+          }),
+          makeBrAdapterLayer(),
+        ),
+      );
+    } finally {
+      rpc.restore();
+      vi.restoreAllMocks();
+      snapshotAndResetWireBytes();
+    }
+  });
+
+  it("discards a prefetched window whose active id moved before verify and falls back to the per-pool path", async () => {
+    const pools = [
+      Keypair.generate().publicKey.toBase58(),
+      Keypair.generate().publicKey.toBase58(),
+    ];
+    // SAFETY: this literal has exactly two entries by construction above.
+    const [steady, moved] = pools as [string, string];
+    const activeById = new Map(pools.map((pool) => [pool, BR_ACTIVE_BIN_ID]));
+    const state: StubPoolState = {
+      activeById,
+      slotPrice: 150n,
+      // The active bin moves AFTER the windows are fetched but BEFORE the
+      // verify batch reads it back: the torn-window guard must discard
+      // only the moved pool's prefetch.
+      onBinsBatch: () => {
+        activeById.set(moved, BR_ACTIVE_BIN_ID + 1);
+      },
+    };
+    const rpc = installBrRpcStub(state);
+    const windowReads = () =>
+      rpc.calls.filter(
+        (call) => call.method === "getAccountInfo" && call.length === 41 * BIN_SLOT_SIZE,
+      ).length;
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            yield* adapter.prefetchActiveSlices!(pools);
+            rpc.calls.length = 0;
+
+            const steadyArray = yield* adapter.getBinArray(steady);
+            expect(steadyArray.activeBinId).toBe(BR_ACTIVE_BIN_ID);
+            expect(windowReads()).toBe(0);
+
+            const movedArray = yield* adapter.getBinArray(moved);
+            expect(movedArray.activeBinId).toBe(BR_ACTIVE_BIN_ID + 1);
+            expect(movedArray.reservesKnown).toBe(true);
+            expect(movedArray.bins).toHaveLength(41);
+            // Moved pool fell back to the per-pool verified window read.
+            expect(windowReads()).toBe(1);
+          }),
+          makeBrAdapterLayer(),
+        ),
+      );
+    } finally {
+      rpc.restore();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("discards prefetches with malformed verify slices and falls back per-pool", async () => {
+    const pool = Keypair.generate().publicKey.toBase58();
+    const state: StubPoolState = {
+      activeById: new Map([[pool, BR_ACTIVE_BIN_ID]]),
+      slotPrice: 150n,
+      verifyMalformedFor: new Set([pool]),
+    };
+    const rpc = installBrRpcStub(state);
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            yield* adapter.prefetchActiveSlices!([pool]);
+            rpc.calls.length = 0;
+            const binArray = yield* adapter.getBinArray(pool);
+            expect(binArray.activeBinId).toBe(BR_ACTIVE_BIN_ID);
+            expect(binArray.reservesKnown).toBe(true);
+            expect(binArray.bins).toHaveLength(41);
+            const windowReads = rpc.calls.filter(
+              (call) => call.method === "getAccountInfo" && call.length === 41 * BIN_SLOT_SIZE,
+            ).length;
+            expect(windowReads).toBe(1);
+          }),
+          makeBrAdapterLayer(),
+        ),
+      );
+    } finally {
+      rpc.restore();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("falls back to per-pool window reads when the bins batch fails", async () => {
+    const pools = [
+      Keypair.generate().publicKey.toBase58(),
+      Keypair.generate().publicKey.toBase58(),
+    ];
+    const activeById = new Map(pools.map((pool) => [pool, BR_ACTIVE_BIN_ID]));
+    const rpc = installBrRpcStub({ activeById, slotPrice: 150n }, { arrayBatchError: true });
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            yield* adapter.prefetchActiveSlices!(pools);
+            rpc.calls.length = 0;
+            for (const pool of pools) {
+              const binArray = yield* adapter.getBinArray(pool);
+              expect(binArray.activeBinId).toBe(BR_ACTIVE_BIN_ID);
+              expect(binArray.reservesKnown).toBe(true);
+              expect(binArray.bins).toHaveLength(41);
+            }
+            const windowReads = rpc.calls.filter(
+              (call) => call.method === "getAccountInfo" && call.length === 41 * BIN_SLOT_SIZE,
+            ).length;
+            expect(windowReads).toBe(pools.length);
           }),
           makeBrAdapterLayer(),
         ),

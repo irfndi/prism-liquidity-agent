@@ -787,6 +787,11 @@ export function makeDb(overrides: Partial<DbApi> = {}): DbApi {
     saveExecutionOperation: () => unmocked("saveExecutionOperation"),
     getExecutionOperation: () => unmocked("getExecutionOperation"),
     listExecutionOperations: () => unmocked("listExecutionOperations"),
+    // Claim granted by default so legacy settlement-processor tests that never
+    // exercised ownership keep their pre-claim behavior; claim-specific tests
+    // override with a real DbLive-backed claim.
+    claimSettlementJob: () => Effect.succeed(true),
+    releaseSettlementJobClaim: () => Effect.void,
     saveSettlementJob: () => unmocked("saveSettlementJob"),
     getSettlementJob: () => unmocked("getSettlementJob"),
     listSettlementJobs: () => unmocked("listSettlementJobs"),

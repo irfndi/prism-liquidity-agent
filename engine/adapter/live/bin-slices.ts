@@ -19,10 +19,9 @@ import {
 } from "../../bin-layout.js";
 import {
   DLMM_PROGRAM_ID,
-  POSITION_SHARES_SLICE,
-  POSITION_TAIL_SLICE,
+  POSITION_MARK_FULL_SLICE,
   computePositionBinTotals,
-  decodePositionMarkSlices,
+  decodePositionMarkSlice,
 } from "../../position-layout.js";
 import {
   isObject,
@@ -413,8 +412,11 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     bytes: Uint8Array | null,
     window: ArraySliceWindow,
     activeId: number,
-    decimalsX: number,
-    decimalsY: number,
+    // Null decimals (cycle-top prefetch): omit pricePerToken rather than
+    // fabricate a wrongly-scaled value. Consumers derive the scaled price
+    // from the DLMM client's decimals at the use site (binPriceCache path).
+    decimalsX: number | null,
+    decimalsY: number | null,
   ): MeteoraDlmmBinsAround["bins"] | null {
     if (bytes !== null && bytes.length !== window.length) return null;
     const slotCount = window.length / BIN_SLOT_SIZE;
@@ -429,16 +431,25 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
       const slot = decodeBinSlot(bytes.subarray(s * BIN_SLOT_SIZE, (s + 1) * BIN_SLOT_SIZE));
       if (slot === null) return null;
       const price = u128PriceToDecimalString(slot.priceU128);
-      bins.push({
+      const bin: MeteoraDlmmBinsAround["bins"][number] = {
         binId,
         price,
-        // Every bin carries its scaled price so the bins/active memo
-        // never retains a stale/empty pricePerToken (BR4 review High).
-        pricePerToken: pricePerTokenString(Number(price), decimalsX, decimalsY),
         xAmount: slot.xAmount,
         yAmount: slot.yAmount,
         supply: slot.supply,
-      });
+      };
+      // Every bin carries its scaled price so the bins/active memo
+      // never retains a stale/empty pricePerToken (BR4 review High).
+      // Prefetch decodes pass null decimals and omit the field entirely.
+      if (decimalsX !== null && decimalsY !== null) {
+        const scaledBin: MeteoraDlmmBinsAround["bins"][number] = {
+          ...bin,
+          pricePerToken: pricePerTokenString(Number(price), decimalsX, decimalsY),
+        };
+        bins.push(scaledBin);
+      } else {
+        bins.push(bin);
+      }
     }
     return bins;
   }
@@ -882,24 +893,19 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     return Effect.gen(function* () {
       const poolPk = new PublicKey(poolAddress);
       const positionPk = new PublicKey(positionPubKey);
-      const headInfo = yield* rpcCall((conn) =>
-        conn.getAccountInfo(positionPk, { dataSlice: { ...POSITION_SHARES_SLICE } }),
+      // One 7920 B slice (offset 0 through the tail) replaces the former
+      // head+tail pair: one RPC instead of two, decoded locally with the
+      // same validation (exact length, owner, discriminator, range width).
+      const info = yield* rpcCall((conn) =>
+        conn.getAccountInfo(positionPk, { dataSlice: { ...POSITION_MARK_FULL_SLICE } }),
       );
-      if (headInfo === null) return null;
+      if (info === null) return null;
       // SAFETY: base64+sliced reads return Buffer data at runtime (verified
       // live); slicedBytes also handles the [b64,enc] tuple shape.
-      const headBytes = slicedBytes(headInfo.data as Buffer);
-      if (headBytes.length !== POSITION_SHARES_SLICE.length) return null;
-      if (!headInfo.owner.equals(DLMM_PROGRAM_ID)) return null;
-      const tailInfo = yield* rpcCall((conn) =>
-        conn.getAccountInfo(positionPk, { dataSlice: { ...POSITION_TAIL_SLICE } }),
-      );
-      if (tailInfo === null) return null;
-      // SAFETY: same base64+sliced runtime shape as headInfo above.
-      const tailBytes = slicedBytes(tailInfo.data as Buffer);
-      if (tailBytes.length !== POSITION_TAIL_SLICE.length) return null;
-      if (!tailInfo.owner.equals(DLMM_PROGRAM_ID)) return null;
-      const decoded = decodePositionMarkSlices(headBytes, tailBytes);
+      const bytes = slicedBytes(info.data as Buffer);
+      if (bytes.length !== POSITION_MARK_FULL_SLICE.length) return null;
+      if (!info.owner.equals(DLMM_PROGRAM_ID)) return null;
+      const decoded = decodePositionMarkSlice(bytes);
       if (decoded === null || !decoded.lbPair.equals(poolPk)) return null;
 
       const bins = cachedPoolMarkBins(poolAddress);
@@ -995,6 +1001,235 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     | { readonly ok: true; readonly infos: ReadonlyArray<AccountInfo<Buffer> | null> }
     | { readonly ok: false; readonly skipped: boolean };
 
+  // ─── Cycle-top batched bins-around prefetch ────────────────────────────
+  // getBinArray always asks for the ±20 window, so a cold cycle otherwise
+  // pays per pool: active slice + window slice(s) + verify slice, all
+  // sequential. This prefetch collapses the window leg across the scan set:
+  // one JSON-RPC batch per ≤100 heterogeneous slices (getMultipleAccountsInfo
+  // carries ONE dataSlice for every account, so it cannot express per-pool
+  // windows — the batch hook can), then one getMultipleAccountsInfo per
+  // ≤100 pools re-reading the uniform 6 B active slice. A pool is recorded
+  // into binsAroundMemo ONLY when the verify slice still equals the active
+  // id the windows were fetched around (the same torn-window proof the
+  // per-pool path makes); moved/mismatched/malformed pools are discarded
+  // and fall back to that per-pool verified path unchanged. Immutable bin
+  // prices decoded along the way stay in binPriceCache either way (BR19a).
+  const PREFETCH_BINS_HALF_RANGE = 20;
+  const PREFETCH_BINS_BATCH_CHUNK_SIZE = 100;
+
+  function fetchPrefetchSliceBatchStrict(
+    queries: ReadonlyArray<SlicedAccountQuery>,
+  ): Effect.Effect<ReadonlyArray<Uint8Array | null>, Error> {
+    return rpcCall(
+      async (conn) => {
+        // SAFETY: same web3 `_rpcBatchRequest` runtime hook as
+        // fetchSlicedAccountBatch; strictness is the difference — no
+        // per-query fallback fan-out, the caller abandons the prefetch.
+        const batchConn = conn as Connection & ConnectionWithRpcBatch;
+        const batchRequest = batchConn._rpcBatchRequest;
+        if (batchRequest === undefined) {
+          throw new Error("RPC JSON-RPC batch unavailable for bins prefetch");
+        }
+        const raw = await batchRequest.call(batchConn, buildAccountSliceBatchRequests(queries));
+        return parseBatchAccountSliceResponses(raw, queries);
+      },
+      { requiresBatch: true },
+    );
+  }
+
+  interface BinsPrefetchTarget {
+    readonly poolAddress: string;
+    readonly activeId: number;
+    readonly binStep: number;
+    readonly windows: ReadonlyArray<ArraySliceWindow>;
+  }
+
+  interface BinsPrefetchCandidate {
+    readonly target: BinsPrefetchTarget;
+    readonly bins: MeteoraDlmmBinsAround["bins"];
+  }
+
+  function hasFreshBinsAroundMemo(poolAddress: string, now: number): boolean {
+    const memo = binsAroundMemo.get(binsAroundMemoKey(poolAddress, PREFETCH_BINS_HALF_RANGE));
+    return memo !== undefined && now - memo.fetchedAt < binsAroundMemoTtlMs;
+  }
+
+  function collectBinsPrefetchTargets(
+    unique: readonly string[],
+  ): ReadonlyArray<BinsPrefetchTarget> {
+    const now = Date.now();
+    const targets: BinsPrefetchTarget[] = [];
+    for (const poolAddress of unique) {
+      // A still-fresh memo entry needs no prefetch; the per-pool path will
+      // serve it under the same TTL check as before.
+      if (hasFreshBinsAroundMemo(poolAddress, now)) continue;
+      const slice = cachedActiveSlice(poolAddress);
+      if (slice === null) continue;
+      const lo = slice.activeId - PREFETCH_BINS_HALF_RANGE;
+      const hi = slice.activeId + PREFETCH_BINS_HALF_RANGE;
+      const windows: ArraySliceWindow[] = [];
+      for (
+        let arrayIndex = binArrayIndexFor(lo);
+        arrayIndex <= binArrayIndexFor(hi);
+        arrayIndex += 1
+      ) {
+        const window = sliceWindowForArray(lo, hi, arrayIndex);
+        if (window !== null) windows.push(window);
+      }
+      if (windows.length === 0) continue;
+      targets.push({ poolAddress, activeId: slice.activeId, binStep: slice.binStep, windows });
+    }
+    return targets;
+  }
+
+  function decodeBinsPrefetchCandidates(
+    targets: ReadonlyArray<BinsPrefetchTarget>,
+    bytesByQuery: ReadonlyArray<Uint8Array | null>,
+  ): ReadonlyArray<BinsPrefetchCandidate> {
+    const candidates: BinsPrefetchCandidate[] = [];
+    let queryIndex = 0;
+    for (const target of targets) {
+      const allBins: MeteoraDlmmBinsAround["bins"] = [];
+      let valid = true;
+      for (const window of target.windows) {
+        const bytes = bytesByQuery[queryIndex] ?? null;
+        queryIndex += 1;
+        const bins = decodeSlicedArrayWindowBytes(bytes, window, target.activeId, null, null);
+        if (bins === null) {
+          valid = false;
+          break;
+        }
+        cacheBinPrices(target.poolAddress, bins);
+        allBins.push(...bins);
+      }
+      if (valid) candidates.push({ target, bins: allBins });
+    }
+    return candidates;
+  }
+
+  function applyBinsPrefetchVerifyChunk(
+    chunk: ReadonlyArray<BinsPrefetchCandidate>,
+    infos: ReadonlyArray<AccountInfo<Buffer> | null> | null,
+  ): ReadonlyArray<BinsPrefetchCandidate> {
+    if (infos === null || infos.length !== chunk.length) return [];
+    const verified: BinsPrefetchCandidate[] = [];
+    for (let index = 0; index < chunk.length; index += 1) {
+      const candidate = chunk[index]!;
+      const decoded = decodePrefetchedActiveSlice(infos[index]);
+      if (decoded === null) continue;
+      // The verify slice is the freshest known active id either way:
+      // publish it so a discarded pool's per-pool retry starts current.
+      writeActiveSliceMemo(candidate.target.poolAddress, decoded, prefetchActiveSliceTtlMs);
+      if (
+        decoded.activeId === candidate.target.activeId &&
+        decoded.binStep === candidate.target.binStep
+      ) {
+        verified.push(candidate);
+      }
+    }
+    return verified;
+  }
+
+  type PrefetchBytesBatch =
+    | { readonly ok: true; readonly bytes: ReadonlyArray<Uint8Array | null> }
+    | { readonly ok: false; readonly skipped: boolean };
+
+  function fetchPrefetchBytesChunk(
+    queries: ReadonlyArray<SlicedAccountQuery>,
+  ): Effect.Effect<PrefetchBytesBatch, never> {
+    return fetchPrefetchSliceBatchStrict(queries).pipe(
+      Effect.map((bytes): PrefetchBytesBatch => ({ ok: true, bytes })),
+      Effect.catch((err) => {
+        if (isCircuitBreakerOpenError(err)) {
+          logger.warn("Bins-around prefetch skipped — RPC circuits open", {
+            slices: queries.length,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return Effect.succeed<PrefetchBytesBatch>({ ok: false, skipped: true });
+        }
+        logger.warn("Bins-around prefetch batch failed — per-pool reads unchanged", {
+          slices: queries.length,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return Effect.succeed<PrefetchBytesBatch>({ ok: false, skipped: false });
+      }),
+    );
+  }
+
+  function prefetchBinsAroundSlices(unique: readonly string[]): Effect.Effect<void, never> {
+    // oxlint-disable-next-line complexity -- chunked batch fetch/decode/verify/record pipeline.
+    return Effect.gen(function* () {
+      const startedAt = Date.now();
+      const startedGeneration = binsAroundMemoGeneration;
+      const targets = collectBinsPrefetchTargets(unique);
+      if (targets.length === 0) return;
+      const queries: SlicedAccountQuery[] = [];
+      for (const target of targets) {
+        const poolPk = new PublicKey(target.poolAddress);
+        for (const window of target.windows) {
+          queries.push({
+            pubkey: deriveBinArrayPda(poolPk, window.arrayIndex),
+            offset: window.offset,
+            length: window.length,
+          });
+        }
+      }
+      const bytesByQuery: Array<Uint8Array | null> = [];
+      for (let offset = 0; offset < queries.length; offset += PREFETCH_BINS_BATCH_CHUNK_SIZE) {
+        const chunkQueries = queries.slice(offset, offset + PREFETCH_BINS_BATCH_CHUNK_SIZE);
+        const batch = yield* fetchPrefetchBytesChunk(chunkQueries);
+        if (!batch.ok) return;
+        bytesByQuery.push(...batch.bytes);
+      }
+      const candidates = decodeBinsPrefetchCandidates(targets, bytesByQuery);
+      if (candidates.length === 0) return;
+      for (let offset = 0; offset < candidates.length; offset += PREFETCH_ACTIVE_SLICE_CHUNK_SIZE) {
+        const chunk = candidates.slice(offset, offset + PREFETCH_ACTIVE_SLICE_CHUNK_SIZE);
+        const pubkeys = chunk.map((candidate) => new PublicKey(candidate.target.poolAddress));
+        const batch = yield* rpcCall((conn) =>
+          conn.getMultipleAccountsInfo(pubkeys, {
+            dataSlice: { ...LB_PAIR_ACTIVE_SLICE },
+          }),
+        ).pipe(
+          Effect.map((infos): PrefetchSliceBatch => ({ ok: true, infos })),
+          Effect.catch((err) => {
+            if (isCircuitBreakerOpenError(err)) {
+              logger.warn("Bins-around verify skipped — RPC circuits open", {
+                pools: chunk.length,
+                error: err instanceof Error ? err.message : String(err),
+              });
+              return Effect.succeed<PrefetchSliceBatch>({ ok: false, skipped: true });
+            }
+            logger.warn("Bins-around verify failed — discarding unverified prefetches", {
+              pools: chunk.length,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            return Effect.succeed<PrefetchSliceBatch>({ ok: false, skipped: false });
+          }),
+        );
+        if (!batch.ok) return;
+        const verified = applyBinsPrefetchVerifyChunk(chunk, batch.ok ? batch.infos : null);
+        for (const candidate of verified) {
+          recordBinsAroundMemo(
+            candidate.target.poolAddress,
+            PREFETCH_BINS_HALF_RANGE,
+            { activeBin: candidate.target.activeId, bins: candidate.bins },
+            startedAt,
+            startedGeneration,
+          );
+        }
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          logger.warn("Bins-around prefetch failed — per-pool reads unchanged", {
+            error: String(cause),
+          });
+        }),
+      ),
+    );
+  }
+
   /**
    * BR19b: warm the 6 B active-bin slice memo for the whole scan set with
    * one getMultipleAccounts call per ≤100 pools (instead of one
@@ -1048,17 +1283,27 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
           }).pipe(Effect.catch(() => Effect.succeed(null)));
         }
       }
+      // Same cycle-top moment: batch-prefetch the ±20 bins windows around
+      // the just-warmed active ids and record only verify-matching pools.
+      // Fail-open: every failure above leaves the per-pool verified path
+      // exactly as it was. Runs only when the active prefetch was not
+      // circuit-skipped (that path returns early above).
+      yield* prefetchBinsAroundSlices(unique);
     }).pipe(Effect.catch(() => Effect.void));
   }
   /**
    * Cache invalidation after a mutating transaction: the slices and memos all
-   * describe accounts the mutation rewrote.
+   * describe accounts the mutation rewrote — EXCEPT binPriceCache. A DLMM
+   * bin's priceU128 is immutable for a given (pool, binId) (BR19a: swaps
+   * move amounts/supply, never the bin price), so clearing it only forced
+   * needless active-slot refetches after every tx. Freshness is preserved
+   * because activeId is still re-read (activeSliceMemo is cleared here);
+   * only the immutable price survives.
    */
   registerCacheInvalidator(
     Effect.sync(() => {
       activeBinMemo.clear();
       activeSliceMemo.clear();
-      binPriceCache.clear();
       binsAroundMemo.clear();
       binsAroundMemoGeneration += 1;
     }),

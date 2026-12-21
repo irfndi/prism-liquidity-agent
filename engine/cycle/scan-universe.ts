@@ -431,9 +431,13 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
     ...(rt.config.feeCaptureHarvestCostUsd !== undefined
       ? { feeCaptureHarvestCostUsd: rt.config.feeCaptureHarvestCostUsd }
       : undefined),
-    // AX-R: cycle SOL price for the ENTER stamp / EXIT conversion (absent →
-    // executors fall back to config.solPriceUsd).
-    ...(rt.entrySolPriceUsd > 0 ? { cycleSolPriceUsd: rt.entrySolPriceUsd } : undefined),
+    // AX-R / #620: full validated live cycle SOL price for the ENTER stamp /
+    // EXIT conversion. Deliberately NOT `entrySolPriceUsd` (the budget-capped
+    // min(config,live) reserve estimate, SOL-funded mode only) and never the
+    // config price: absent → executors keep SOL realized NULL.
+    ...(rt.liveCycleSolPriceUsd !== null
+      ? { cycleSolPriceUsd: rt.liveCycleSolPriceUsd }
+      : undefined),
   });
   rt.rugDispatchDeps = () => ({
     ...(rt.config.rugExitLossPct !== undefined

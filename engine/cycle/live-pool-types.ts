@@ -290,11 +290,11 @@ export interface LivePoolFrame {
     fees: LaunchFees1h,
   ) => import("../launch-position.js").LaunchPositionExitResult;
   evaluateLaunchExit: (pos: PositionRecord, fees: LaunchFees1h) => LifecycleExit | null;
-  sizeScaleInTopUp: (topUpUsd: number) => Effect.Effect<bigint, never>;
+  sizeScaleInTopUp: (topUpUsd: number, mint: string) => Effect.Effect<bigint, never>;
   emitScaleInDecision: (
     pos: PositionRecord,
     topUpUsd: number,
-    topUpAtomicX: bigint,
+    topUp: { readonly amountXAtomic: bigint; readonly amountYAtomic: bigint },
     scaleInReason: string | null | undefined,
     dipOffsetOverride?: number,
   ) => Effect.Effect<AgentDecision | null, never>;

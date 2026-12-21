@@ -34,6 +34,7 @@ import {
   type HedgeShadowConfig,
   type HedgeShadowState,
 } from "./hedge-model.js";
+import { isLaunchRunnerPosition } from "./launch-position.js";
 import { createLogger } from "./logger.js";
 import { solPriceOrNull } from "./pnl.js";
 import type { PnlDecomposition } from "./execution-reality.js";
@@ -93,6 +94,9 @@ export interface PaperExecDeps {
   entryDipOffsetBins?: number;
   /** Forced single-sided leg for a below-market dip band (quote Y). */
   entrySingleSidedSide?: EntrySingleSidedSide | undefined;
+  /** Runner-lane provenance resolved by the dispatcher (launch/runner lane
+   *  only — never derived from the dip offset). */
+  launchRunner?: boolean;
   /** G2 rotation-arm + yield-baseline wiring (market-runner lane). */
   rotationArmMs?: number;
   runnerMinFeeApr?: number;
@@ -237,7 +241,9 @@ interface PaperPositionInput {
   readonly lowerBinId: number;
   readonly upperBinId: number;
   readonly entryStrategySpec: EntryStrategySpec;
-  readonly entryDipOffsetBins?: number | undefined;
+  /** Runner-lane provenance from the dispatcher. A dip offset alone (TA
+   *  limit-proxy / TP-rearm normal entries) is NOT runner provenance. */
+  readonly launchRunner?: boolean | undefined;
   /** Forced single-sided leg for a below-market dip band (quote Y). */
   readonly entrySingleSidedSide?: EntrySingleSidedSide | undefined;
   readonly signalTimestamp?: number | undefined;
@@ -266,14 +272,15 @@ function paperEntryLegSplit(
   return splitTwoSidedEntryLegsUsd(fullSizeUsd);
 }
 
-/** Launch-runner seed fields: set together on dip entries, null otherwise. */
+/** Launch-runner seed fields: set together only for launch/runner-lane
+ *  entries (dispatcher-resolved provenance), null otherwise. */
 interface PaperLaunchRunnerSeed {
   readonly runner: true | null;
   readonly steps: number | null;
   readonly anchorPrice: number | null;
 }
-function paperLaunchRunnerSeed(dipEntry: boolean, anchorPrice: number): PaperLaunchRunnerSeed {
-  if (!dipEntry) return { runner: null, steps: null, anchorPrice: null };
+function paperLaunchRunnerSeed(runner: boolean, anchorPrice: number): PaperLaunchRunnerSeed {
+  if (!runner) return { runner: null, steps: null, anchorPrice: null };
   return { runner: true, steps: 0, anchorPrice };
 }
 
@@ -417,9 +424,8 @@ export function applyNormalEntryRangeFields(
 /** Build a paper PositionRecord (single + ladder legs share every dip/shape rule). */
 export function buildPaperPositionRecord(input: PaperPositionInput): PositionRecord {
   const { decision, pool } = input;
-  const dipEntry = (input.entryDipOffsetBins ?? 0) !== 0;
   const legs = paperEntryLegSplit(input.fullSizeUsd, input.entrySingleSidedSide);
-  const runnerSeed = paperLaunchRunnerSeed(dipEntry, pool.currentPrice);
+  const runnerSeed = paperLaunchRunnerSeed(input.launchRunner === true, pool.currentPrice);
   return {
     positionId: input.positionId,
     poolAddress: decision.poolAddress,
@@ -632,7 +638,7 @@ export function savePaperLadderLeg(
       lowerBinId,
       upperBinId,
       entryStrategySpec,
-      entryDipOffsetBins: deps.entryDipOffsetBins,
+      launchRunner: deps.launchRunner,
       entrySingleSidedSide: deps.entrySingleSidedSide,
       signalTimestamp,
       signalSnapshotId,
@@ -880,7 +886,7 @@ export function paperLiquidFeesUsd(
     ? position.cumulativeFeesClaimedUsd
     : 0;
   return Math.max(
-    claimed - paperCompoundedFeesUsd(events, position.positionId, position.launchRunner === true),
+    claimed - paperCompoundedFeesUsd(events, position.positionId, isLaunchRunnerPosition(position)),
     0,
   );
 }
