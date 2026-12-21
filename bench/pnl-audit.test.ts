@@ -227,6 +227,18 @@ describe("persistence", () => {
     db.close();
   });
 
+  it("reads ENTER fillVerified provenance for the overhead guardrail", () => {
+    const db = makeDb();
+    db.exec(`
+      INSERT INTO positions VALUES ('p1', ${AFTER_FIX}, 'pub', 19.88, 3.0, 0.0, 3.0, 0.0, 0.0);
+      INSERT INTO position_events VALUES ('e1', 'pool', 'p1', 'EXIT', 22.88, NULL, '{"modeledCostsUsd":0}', 1);
+      INSERT INTO position_events VALUES ('e2', 'pool', 'p1', 'ENTER', NULL, NULL, '{"fillVerified":false}', 0);
+    `);
+    const rows = readClosedPositions(db);
+    expect(rows[0]?.entryFillVerified).toBe(false);
+    db.close();
+  });
+
   it("voids a rent-unaccounted row to NULL and tags the EXIT, idempotently", () => {
     const db = makeDb();
     db.exec(`

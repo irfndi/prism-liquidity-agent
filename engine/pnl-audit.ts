@@ -72,6 +72,8 @@ export interface AuditRow {
   /** Settlement actualization provenance stamped on the EXIT event. */
   readonly actualizedToUsd?: number | null | undefined;
   readonly actualizedToSol?: number | null | undefined;
+  /** ENTER fill proof (false = unverified zero-fill; null/absent = legacy/unknown). */
+  readonly entryFillVerified?: boolean | null | undefined;
 }
 
 export interface AuditFinding {
@@ -308,6 +310,18 @@ export interface OverheadNullRateSummary {
  * rent + tx fee, so any unmeasured overhead is a bookkeeping defect; the rate
  * alarm fires once a cohort has enough closes to be meaningful (>5%).
  */
+function countsTowardOverheadRate(row: AuditRow, sinceMs: number): boolean {
+  if (row.closedAt === null || row.positionPubKey === null) return false;
+  if (row.closedAt < RENT_BASIS_EPOCH_MS || row.closedAt < sinceMs) return false;
+  // Zero/unknown-deposit backfill rows and unverified zero-fill entries have
+  // no funded entry leg whose overhead should be measured; excluding them
+  // keeps the guardrail's denominator honest instead of firing on phantom rows.
+  if (row.depositedUsd === null || !Number.isFinite(row.depositedUsd) || row.depositedUsd <= 0) {
+    return false;
+  }
+  return row.entryFillVerified !== false;
+}
+
 export function overheadNullRate(
   rows: readonly AuditRow[],
   options: {
@@ -319,13 +333,7 @@ export function overheadNullRate(
   const sinceMs = options.sinceMs ?? 0;
   const minCloses = options.minCloses ?? OVERHEAD_NULL_ALERT_MIN_CLOSES;
   const maxRate = options.maxRate ?? OVERHEAD_NULL_ALERT_RATE;
-  const liveRows = rows.filter(
-    (row) =>
-      row.closedAt !== null &&
-      row.positionPubKey !== null &&
-      row.closedAt >= RENT_BASIS_EPOCH_MS &&
-      row.closedAt >= sinceMs,
-  );
+  const liveRows = rows.filter((row) => countsTowardOverheadRate(row, sinceMs));
   const unmeasured = liveRows.filter(
     (row) => !hasMeasuredEntryOverhead(row.entryOverheadUsd),
   ).length;
@@ -390,6 +398,7 @@ interface PositionDbRow {
   readonly exit_sol_price_usd: number | null;
   readonly actualized_to_usd: number | null;
   readonly actualized_to_sol: number | null;
+  readonly entry_fill_verified: number | null;
 }
 
 /** Does a table carry this column? (Pre-migration databases do not.) */
@@ -444,6 +453,9 @@ function queryClosedPositions(
               (SELECT json_extract(e.metadata, '$.settlementActualized.toSol') FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'EXIT'
                  ORDER BY e.created_at LIMIT 1) AS actualized_to_sol,
+              (SELECT json_extract(e.metadata, '$.fillVerified') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'ENTER'
+                 ORDER BY e.created_at LIMIT 1) AS entry_fill_verified,
               (SELECT COALESCE(SUM(e.fees_usd), 0) FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
                    AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fee_usd
@@ -469,6 +481,7 @@ function queryClosedPositions(
     exitSolPriceUsd: r.exit_sol_price_usd,
     actualizedToUsd: r.actualized_to_usd,
     actualizedToSol: r.actualized_to_sol,
+    entryFillVerified: r.entry_fill_verified === null ? null : r.entry_fill_verified !== 0,
   }));
 }
 
