@@ -671,6 +671,7 @@ export function createMarketAndPool(
     // gate. Never fails: any page/network/parse problem logs a warning and
     // yields [] so the scan falls back to its last ranked set.
     discoverPoolsTopPages: (pages, pageSize, minTvlUsd) =>
+      // oxlint-disable-next-line complexity -- paginated multi-axis scan with total-based short-circuit and per-page failure isolation.
       Effect.gen(function* () {
         const baseUrl = config.meteoraPoolsUrl || DEFAULT_METEORA_POOLS_URL;
         const operatorFilterBy = configuredOperatorFilterBy(config.meteoraPoolsUrl);
@@ -700,10 +701,17 @@ export function createMarketAndPool(
             ? undefined
             : { minVolume24hUsd: marketGate.minVolume24hUsd }),
         };
+        interface FetchedMarketPage {
+          readonly pools: ReadonlyArray<DiscoveredPool>;
+          /** Envelope total matching rows, or null when the page did not answer validly. */
+          readonly total: number | null;
+          /** Envelope response page size (server may clamp), or null when unknown. */
+          readonly pageSize: number | null;
+        }
         const fetchPage = (
           page: number,
           sort: "tvl" | "fee" | "created",
-        ): Effect.Effect<ReadonlyArray<DiscoveredPool>, Error> =>
+        ): Effect.Effect<FetchedMarketPage, never> =>
           Effect.gen(function* () {
             const url = buildMarketScanPageUrl(
               baseUrl,
@@ -713,7 +721,7 @@ export function createMarketAndPool(
               effectiveMinTvlUsd,
               serverFilterBounds,
             );
-            if (url === null) return [];
+            if (url === null) return { pools: [], total: null, pageSize: null };
             const res = yield* fetchDiscoveryWithFilterFallback(
               url.toString(),
               15_000,
@@ -726,7 +734,7 @@ export function createMarketAndPool(
                 sort,
                 status: res.status,
               });
-              return [];
+              return { pools: [], total: null, pageSize: null };
             }
             const parsed: JsonValue = yield* Effect.tryPromise({
               // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
@@ -734,10 +742,16 @@ export function createMarketAndPool(
               // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
               catch: (cause) => cause as Error,
             });
-            if (!isPoolsEnvelope(parsed)) return [];
+            if (!isPoolsEnvelope(parsed)) return { pools: [], total: null, pageSize: null };
             const valid = parsed.data.filter(isValidPoolState);
+            const total =
+              Number.isFinite(parsed.total) && parsed.total >= 0 ? Math.floor(parsed.total) : null;
+            const pageSize =
+              Number.isFinite(parsed.page_size) && parsed.page_size > 0
+                ? Math.floor(parsed.page_size)
+                : null;
             // No launchpad ban: gates adjudicate (see parseDiscoveryResponse).
-            return valid.map(toDiscoveredPool);
+            return { pools: valid.map(toDiscoveredPool), total, pageSize };
           }).pipe(
             // Per-page failure isolation: a network error, timeout, or parse
             // failure on ONE page must not discard the pages that succeeded —
@@ -748,8 +762,7 @@ export function createMarketAndPool(
                 sort,
                 error: underlyingErrorMessage(cause),
               });
-              // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-              return Effect.succeed([] as ReadonlyArray<DiscoveredPool>);
+              return Effect.succeed<FetchedMarketPage>({ pools: [], total: null, pageSize: null });
             }),
           );
         // Creation axis (AX-X): ONE newest-first page per refresh — the
@@ -757,22 +770,47 @@ export function createMarketAndPool(
         // creation; the created axis is how <1h-old pools enter the
         // fetched universe at all. Single page: page 1 at the derived
         // page size covers the newest creations since the last refresh.
-        const pageRequests: ReadonlyArray<{
-          page: number;
-          sort: "tvl" | "fee" | "created";
-        }> = sorts.flatMap(
-          (sort): ReadonlyArray<{ page: number; sort: "tvl" | "fee" | "created" }> =>
+        const buildPageRequests = (
+          perAxisPages: number,
+        ): ReadonlyArray<{ page: number; sort: "tvl" | "fee" | "created" }> =>
+          sorts.flatMap((sort): ReadonlyArray<{ page: number; sort: "tvl" | "fee" | "created" }> =>
             sort === "created"
               ? [{ page: 1, sort }]
-              : Array.from({ length: pageCount }, (_, i) => ({ page: i + 1, sort })),
-        );
-        const pagesResult = yield* Effect.all(
-          pageRequests.map(({ page, sort }) => fetchPage(page, sort)),
-          { concurrency: 3 },
-        ).pipe(
-          // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-          Effect.catch(() => Effect.succeed([] as ReadonlyArray<ReadonlyArray<DiscoveredPool>>)),
-        );
+              : Array.from({ length: perAxisPages }, (_, i) => ({ page: i + 1, sort })),
+          );
+        const pageRequests = buildPageRequests(pageCount);
+        const firstRequest = pageRequests[0];
+        let pagesResult: ReadonlyArray<ReadonlyArray<DiscoveredPool>>;
+        if (firstRequest === undefined) {
+          pagesResult = [];
+        } else {
+          // BR32: page 1's envelope `total` proves whether the entire
+          // filtered universe fits on this one page. The Data API applies
+          // the same sort-independent filter to every axis, so a total
+          // <= page_size means every matching row is already in hand and
+          // the remaining axes/pages can only repeat the same set.
+          const firstPage = yield* fetchPage(firstRequest.page, firstRequest.sort);
+          const pageCapacity = firstPage.pageSize ?? effectivePageSize;
+          if (firstPage.total !== null && firstPage.total <= pageCapacity) {
+            pagesResult = [firstPage.pools];
+          } else {
+            const neededAxisPages =
+              firstPage.total === null
+                ? pageCount
+                : Math.min(pageCount, Math.max(1, Math.ceil(firstPage.total / pageCapacity)));
+            const remainingRequests = buildPageRequests(neededAxisPages).filter(
+              (request) => request.page !== 1 || request.sort !== firstRequest.sort,
+            );
+            const restResult = yield* Effect.all(
+              remainingRequests.map(({ page, sort }) => fetchPage(page, sort)),
+              { concurrency: 3 },
+            ).pipe(
+              // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
+              Effect.catch(() => Effect.succeed([] as ReadonlyArray<FetchedMarketPage>)),
+            );
+            pagesResult = [firstPage.pools, ...restResult.map((page) => page.pools)];
+          }
+        }
         const byAddress = new Map<string, DiscoveredPool>();
         for (const page of pagesResult) {
           for (const pool of page) {
