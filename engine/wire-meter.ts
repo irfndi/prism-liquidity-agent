@@ -907,7 +907,7 @@ async function meteredFetchImpl(input: RequestInfo | URL, init?: RequestInit): P
  * `preconnect` member the Connection config type requires — delegate it to
  * the underlying fetch so connection warming still works).
  */
-export const meteredFetch: typeof fetch = Object.assign(meteredFetchImpl, {
+const meteredFetch: typeof fetch = Object.assign(meteredFetchImpl, {
   preconnect: (url: string | URL, options?: Parameters<typeof fetch.preconnect>[1]) => {
     underlyingFetch().preconnect(url, options);
   },
