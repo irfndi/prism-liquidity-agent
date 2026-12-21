@@ -42,10 +42,8 @@ import {
 import { stringifySafe } from "../engine/bigint-json.js";
 import {
   buildUniverseSafetyExclusion,
-  parseUniverseSafetyExclusion,
   serializeUniverseSafetyExclusion,
   UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX,
-  UNIVERSE_SAFETY_EXCLUSION_TTL_MS,
 } from "../engine/universe-safety-exclusion.js";
 import { clearTokenRiskCache } from "../engine/token-risk-service.js";
 import { clearGoPlusCache } from "../engine/goplus-token-security.js";
@@ -53,6 +51,7 @@ import { clearGoPlusCache } from "../engine/goplus-token-security.js";
 // ─── Wave 2: blacklist unswallow + safety screening ──────────────────────────
 
 const POOL = "PoolScreen11111111111111111111111111111111111";
+const UNIVERSE_SAFETY_EXCLUSION_TTL_MS = 24 * 60 * 60 * 1000;
 const TOKEN_X = "So11111111111111111111111111111111111111112";
 const TOKEN_Y = "FakeToken1111111111111111111111111111111111";
 const BAD_DEPLOYER = "BadDeployer111111111111111111111111111111";
@@ -929,8 +928,16 @@ describe("BR20 gate-before-RPC fast reject", () => {
     // Exactly one screen (2 legs) on cycle 1; cycle 2 was excluded before
     // the mint screen, Data API fast path, and getPoolState.
     expect(counters.mintCalls).toBe(2);
-    const persisted = parseUniverseSafetyExclusion(exclusionRaw, POOL);
-    expect(persisted).not.toBeNull();
+    expect(exclusionRaw).not.toBeNull();
+    // SAFETY: the persisted exclusion is JSON written by serializeUniverseSafetyExclusion.
+    const persisted = JSON.parse(exclusionRaw!) as {
+      kind: string;
+      reason: string;
+      tokenX: string;
+      tokenY: string;
+      recordedAtMs: number;
+      expiresAtMs: number;
+    };
     expect(persisted!.kind).toBe("token2022");
     expect(persisted!.reason).toContain("permanent delegate");
     expect(persisted!.tokenX).toBe(TOKEN_X);
@@ -1061,10 +1068,11 @@ describe("BR20 gate-before-RPC fast reject", () => {
     const forPool = decisions.filter((d) => d.poolAddress === POOL);
     expect(forPool.length).toBeGreaterThan(0);
     expect(forPool[0]!.reasoning).toContain("[token2022-screen]");
-    const refreshed = parseUniverseSafetyExclusion(exclusionRaw, POOL);
-    expect(refreshed).not.toBeNull();
-    expect(refreshed!.expiresAtMs).toBeGreaterThan(Date.now());
-    expect(refreshed!.recordedAtMs).toBeGreaterThan(expiredEntry!.recordedAtMs);
+    expect(exclusionRaw).not.toBeNull();
+    // SAFETY: the persisted exclusion is JSON written by serializeUniverseSafetyExclusion.
+    const refreshed = JSON.parse(exclusionRaw!) as { recordedAtMs: number; expiresAtMs: number };
+    expect(refreshed.expiresAtMs).toBeGreaterThan(Date.now());
+    expect(refreshed.recordedAtMs).toBeGreaterThan(expiredEntry!.recordedAtMs);
   }, 20_000);
 
   it("re-screens after ALLOW_TRANSFER_FEE_TOKENS flips on and clears the stale exclusion (#591)", async () => {

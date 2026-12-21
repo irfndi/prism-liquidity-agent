@@ -19,7 +19,7 @@
 export const UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX = "univ-safety-excl:";
 
 /** Bounded lifetime of one exclusion; the pool is fully re-screened after. */
-export const UNIVERSE_SAFETY_EXCLUSION_TTL_MS = 24 * 60 * 60 * 1000;
+const UNIVERSE_SAFETY_EXCLUSION_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** Hard cap on simultaneously persisted exclusions (oldest expiry drops first). */
 export const MAX_UNIVERSE_SAFETY_EXCLUSIONS = 2000;
@@ -44,12 +44,6 @@ export interface UniverseSafetyExclusionFingerprintInput {
   readonly tokenX: string;
   readonly tokenY: string;
   readonly allowTransferFeeTokens: boolean;
-}
-
-export function universeSafetyExclusionFingerprint(
-  input: UniverseSafetyExclusionFingerprintInput,
-): string {
-  return `${input.tokenX}/${input.tokenY}|tf=${input.allowTransferFeeTokens ? "1" : "0"}`;
 }
 
 export function universeSafetyExclusionKey(poolAddress: string): string {
@@ -211,7 +205,7 @@ function parseExclusionFlag(row: Partial<UniverseSafetyExclusion>): boolean | nu
  * missing/ill-typed fields, non-positive window) parses to null — the pool
  * then re-screens in full, never admitted on a broken cache entry.
  */
-export function parseUniverseSafetyExclusion(
+function parseUniverseSafetyExclusion(
   raw: string | null,
   expectedPoolAddress: string,
 ): UniverseSafetyExclusion | null {

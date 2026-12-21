@@ -9,12 +9,9 @@ import type { DiscoveredPool } from "../engine/services.js";
 import {
   buildUniverseSafetyExclusion,
   isActiveUniverseSafetyExclusion,
-  parseUniverseSafetyExclusion,
   pruneUniverseSafetyExclusions,
   serializeUniverseSafetyExclusion,
   UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX,
-  UNIVERSE_SAFETY_EXCLUSION_TTL_MS,
-  universeSafetyExclusionFingerprint,
   universeSafetyExclusionRejectReason,
 } from "../engine/universe-safety-exclusion.js";
 
@@ -22,6 +19,14 @@ const SOL = "So11111111111111111111111111111111111111112";
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const MEME = "Meme1111111111111111111111111111111111111111";
 const NOW = 1_800_000_000_000;
+const UNIVERSE_SAFETY_EXCLUSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+function parsePersisted(raw: string | null, poolAddress: string) {
+  if (raw === null) return null;
+  const key = `${UNIVERSE_SAFETY_EXCLUSION_METADATA_PREFIX}${poolAddress}`;
+  const { active } = pruneUniverseSafetyExclusions(new Map([[key, raw]]), NOW);
+  return active.get(poolAddress) ?? null;
+}
 
 function entry(overrides: Partial<Parameters<typeof buildUniverseSafetyExclusion>[0]> = {}) {
   const built = buildUniverseSafetyExclusion({
@@ -78,22 +83,26 @@ describe("universe safety exclusion fingerprint + TTL", () => {
     expect(isActiveUniverseSafetyExclusion(undefined, { ...current, nowMs: NOW })).toBe(false);
   });
 
-  it("fingerprints mints + fee flag and defaults the TTL to 24h", () => {
+  it("binds mints + fee flag and defaults the TTL to 24h", () => {
+    const e = entry();
+    const flipped = entry({ allowTransferFeeTokens: true });
     expect(
-      universeSafetyExclusionFingerprint({
+      isActiveUniverseSafetyExclusion(e, {
         tokenX: SOL,
         tokenY: MEME,
         allowTransferFeeTokens: false,
+        nowMs: NOW,
       }),
-    ).toBe(`${SOL}/${MEME}|tf=0`);
+    ).toBe(true);
     expect(
-      universeSafetyExclusionFingerprint({
+      isActiveUniverseSafetyExclusion(flipped, {
         tokenX: SOL,
         tokenY: MEME,
-        allowTransferFeeTokens: true,
+        allowTransferFeeTokens: false,
+        nowMs: NOW,
       }),
-    ).toBe(`${SOL}/${MEME}|tf=1`);
-    expect(entry().expiresAtMs).toBe(NOW + UNIVERSE_SAFETY_EXCLUSION_TTL_MS);
+    ).toBe(false);
+    expect(e.expiresAtMs).toBe(NOW + UNIVERSE_SAFETY_EXCLUSION_TTL_MS);
     expect(
       buildUniverseSafetyExclusion({
         poolAddress: "",
@@ -121,17 +130,15 @@ describe("universe safety exclusion fingerprint + TTL", () => {
 
   it("round-trips serialize/parse and rejects malformed or wrong-pool rows", () => {
     const e = entry();
-    expect(parseUniverseSafetyExclusion(serializeUniverseSafetyExclusion(e), "pool-a")).toEqual(e);
-    expect(parseUniverseSafetyExclusion(serializeUniverseSafetyExclusion(e), "pool-b")).toBeNull();
-    expect(parseUniverseSafetyExclusion(null, "pool-a")).toBeNull();
-    expect(parseUniverseSafetyExclusion("", "pool-a")).toBeNull();
-    expect(parseUniverseSafetyExclusion("not-json", "pool-a")).toBeNull();
-    expect(parseUniverseSafetyExclusion('{"poolAddress":"pool-a"}', "pool-a")).toBeNull();
+    expect(parsePersisted(serializeUniverseSafetyExclusion(e), "pool-a")).toEqual(e);
+    expect(parsePersisted(serializeUniverseSafetyExclusion(e), "pool-b")).toBeNull();
+    expect(parsePersisted(null, "pool-a")).toBeNull();
+    expect(parsePersisted("", "pool-a")).toBeNull();
+    expect(parsePersisted("not-json", "pool-a")).toBeNull();
+    expect(parsePersisted('{"poolAddress":"pool-a"}', "pool-a")).toBeNull();
+    expect(parsePersisted(JSON.stringify({ ...e, kind: "mint-authority" }), "pool-a")).toBeNull();
     expect(
-      parseUniverseSafetyExclusion(JSON.stringify({ ...e, kind: "mint-authority" }), "pool-a"),
-    ).toBeNull();
-    expect(
-      parseUniverseSafetyExclusion(JSON.stringify({ ...e, expiresAtMs: e.recordedAtMs }), "pool-a"),
+      parsePersisted(JSON.stringify({ ...e, expiresAtMs: e.recordedAtMs }), "pool-a"),
     ).toBeNull();
   });
 
