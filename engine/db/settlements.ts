@@ -329,7 +329,7 @@ export function createSettlementStore(
               // residual + adjustment event are rewritten below.
               runOne(
                 db,
-                "UPDATE positions SET closed_at = COALESCE(closed_at, ?), realized_pnl_usd = ?, realized_pnl_sol = ?, settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
+                "UPDATE positions SET closed_at = COALESCE(closed_at, ?), realized_pnl_usd = ?, realized_pnl_sol = COALESCE(?, realized_pnl_sol), settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
                 input.finalizedAt,
                 input.realizedPnlUsd,
                 input.realizedPnlSol ?? null,
@@ -359,7 +359,7 @@ export function createSettlementStore(
               // stands (COALESCE), matching the actualization branch.
               runOne(
                 db,
-                "UPDATE positions SET closed_at = COALESCE(closed_at, ?), realized_pnl_usd = ?, realized_pnl_sol = ?, settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
+                "UPDATE positions SET closed_at = COALESCE(closed_at, ?), realized_pnl_usd = ?, realized_pnl_sol = COALESCE(?, realized_pnl_sol), settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
                 input.finalizedAt,
                 input.realizedPnlUsd,
                 input.realizedPnlSol ?? null,
