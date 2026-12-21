@@ -1,6 +1,11 @@
 import { Config, Effect } from "effect";
 import { getPrismDbPath } from "../../paths.js";
+import { createLogger } from "../../logger.js";
+import { rwaMarketHoursGuardInertWarning } from "../../market-hours.js";
 import type { ConfigLoadHelpers } from "../load-helpers.js";
+import { recordConfigWarning } from "../warnings.js";
+
+const logger = createLogger("ConfigService");
 
 export function loadStorageAndLanesSection(
   helpers: ConfigLoadHelpers,
@@ -97,6 +102,18 @@ export function loadStorageAndLanesSection(
     );
     const rwaMintsRaw = yield* Config.String("RWA_MINTS").pipe(Effect.orElseSucceed(() => ""));
     const rwaMints = new Set(yield* parsePublicKeyList(rwaMintsRaw, "RWA_MINTS"));
+    const rwaGuardWarning = rwaMarketHoursGuardInertWarning({
+      enabled: rwaMarketHoursGuardEnabled,
+      rwaMints,
+    });
+    if (rwaGuardWarning !== null) {
+      recordConfigWarning(
+        "RWA_MARKET_HOURS_GUARD_ENABLED",
+        "true",
+        "inert (RWA_MINTS is empty — set RWA_MINTS to activate the guard)",
+      );
+      logger.warn(rwaGuardWarning);
+    }
 
     // ── Hot-window capture lane knobs ────────────────────────────────────────
     const hotWindowEnabled = yield* validatedBoolean("HOT_WINDOW_ENABLED", false);

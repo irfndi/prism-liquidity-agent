@@ -123,6 +123,32 @@ accumulate.
   and candidate-gate reject counts on rotation-heavy cohorts are not
   comparable to live.
 
+## Addendum 2026-12-21 (lane-scope guard: unmodeled opt-in lanes refuse replay)
+
+`ops/backtest` loads the effective live `AppConfig` risk/range/execution
+defaults (B4), but the replay driver models only the normal lane plus the
+opt-in `--hot-window` lane. Newer opt-in lane flags used to be silently
+ignored, so a replay on a lane-heavy profile could be misread as live parity.
+
+- **Detected unmodeled lane flags** (`ops/backtest/replay-lanes.ts`):
+  `FALLEN_ANGEL_ENABLED`, `SUPPORT_RANGE_ENABLED`, `SOL_BID_RESEARCH_ENABLED`,
+  `BIDASK_FLIP_ENABLED`, `BONUS_STAGE_ENABLED`, `TP_REARM_ENABLED`,
+  `MARKET_SCAN_ROTATION_ENABLED`, `NORMAL_LANE_ROTATION_ENABLED`. Detection
+  reads the effective `AppConfig` (env / `.env` / config.toml / DB sidecar),
+  not raw env strings.
+- **Replay refuses explicitly:** `prism backtest --source replay` exits
+  non-zero before loading snapshots when any flag is enabled, naming each
+  lane/flag and the remediation (disable the flag(s) or run replay with an
+  isolated normal-lane config directory; see this doc).
+- **Synthetic warns:** `--source synthetic` logs the same enabled-lane list as
+  a warning and still runs the baseline normal-lane stress test (unchanged
+  seeded output when no lane is enabled).
+- **Reporting:** the backtest limitation banner lists every unmodeled lane
+  flag alongside the existing rotation/hot-window notes. With all flags off,
+  replay/synthetic behavior is byte-identical to before this guard. Rotation
+  stays unmodeled as documented above; hot-window remains opt-in via
+  `--hot-window`.
+
 ## Addendum 2026-12-11 (AX-Q: rotation lockstep assessment — blocked, no behavior change)
 
 **Verdict: not implemented.** A faithful lockstep rotation mode needs a

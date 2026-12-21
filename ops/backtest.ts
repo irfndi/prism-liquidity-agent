@@ -38,9 +38,10 @@ import {
 } from "./backtest/reporting.js";
 import {
   loadEvolvedReplayThresholds,
-  loadLiveBacktestDefaults,
+  loadLiveBacktestConfig,
   mergeBacktestDefaults,
 } from "./backtest/replay-config.js";
+import { formatUnmodeledReplayLanesMessage } from "./backtest/replay-lanes.js";
 import type { BacktestPoolReport } from "./backtest/types.js";
 
 export { MAX_SYNTHETIC_SWEEP_SEEDS, parseArgs, parseSeedList } from "./backtest/cli-args.js";
@@ -57,6 +58,12 @@ export {
   mergeBacktestDefaults,
   resolveReplayHotWindowConfig,
 } from "./backtest/replay-config.js";
+export {
+  detectEnabledUnmodeledReplayLanes,
+  formatUnmodeledReplayLanesMessage,
+  UNMODELED_REPLAY_LANES,
+  type UnmodeledReplayLane,
+} from "./backtest/replay-lanes.js";
 export {
   aggregateBacktestResults,
   rankBacktestResults,
@@ -130,7 +137,16 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
   );
   // B4: load real AppConfig risk/range/execution parameters under explicit
   // sweep/CLI values so replay defaults cannot silently diverge from live.
-  const liveDefaults = await loadLiveBacktestDefaults();
+  const liveConfig = await loadLiveBacktestConfig();
+  const unmodeledLanesMessage = formatUnmodeledReplayLanesMessage(
+    liveConfig.unmodeledLanes,
+    args.source,
+  );
+  if (unmodeledLanesMessage !== null) {
+    if (args.source === "replay") throw new Error(unmodeledLanesMessage);
+    log.warn(unmodeledLanesMessage);
+  }
+  const liveDefaults = liveConfig.defaults;
   const parity = isPaperParityProfile({
     paperTrading: true,
     runnerSwapCostPct: liveDefaults.paperSwapCostPct,

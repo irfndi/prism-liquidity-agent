@@ -95,9 +95,10 @@ never overrides hard EXITs/LAWS.
    on matched paper/live cohorts over a statistically meaningful window.
    Vendor benchmarks are not proof.
 3. **Opt-in soft gate (paper-only)**: only after measured lift, flip
-   `SYSTEMONE_STRESS_HALVE_ENABLED=true` (normal-lane paper ENTER halved at
-   `SYSTEMONE_STRESS_HALVE_THRESHOLD`, default 0.35; runner/launch lanes
-   untouched, fail-open). Keep the gate off live unless separately approved.
+   `SYSTEMONE_STRESS_HALVE_ENABLED=true` (in-slot normal-lane paper ENTER
+   halved at `SYSTEMONE_STRESS_HALVE_THRESHOLD`, default 0.35; idle-redeploy,
+   runner/launch and hot-window lanes untouched, fail-open). Keep the gate off
+   live unless separately approved.
 4. **Promotion record**: document cohort dates, Brier/PF deltas, config diff,
    and rollback (`SYSTEMONE_STRESS_HALVE_ENABLED=false`). Never promote a
    model judgment into a hard veto.

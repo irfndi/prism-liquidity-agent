@@ -19,6 +19,7 @@ import {
   snapshotsToTicks,
   summarizeCounts,
 } from "./data.js";
+import { UNMODELED_REPLAY_LANES } from "./replay-lanes.js";
 import { runBacktestFromTicks } from "./simulator.js";
 import type {
   BacktestConfig,
@@ -52,6 +53,13 @@ export function logReplayLimitations(): void {
   log.warn("    driver to compare or free. See docs/replay-calibration.md.");
   log.warn("  • Hot-window lane and evolved thresholds are opt-in inputs");
   log.warn("    (--hot-window; DB evolved metadata on the replay source).");
+  const unmodeledLanes = UNMODELED_REPLAY_LANES.map(
+    (lane) => `${lane.label} (${lane.envVar})`,
+  ).join(", ");
+  log.warn(`  • Unmodeled opt-in lanes: ${unmodeledLanes}.`);
+  log.warn("    Replay refuses when any of these is enabled in the loaded config");
+  log.warn("    (synthetic warns and measures the baseline normal lane only);");
+  log.warn("    disable the lane flags or use an isolated replay config directory.");
 }
 
 /** Synthetic-source half of the banner; silent for replay runs. */
