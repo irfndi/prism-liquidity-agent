@@ -47,6 +47,9 @@ async function runDiscover(layer: Layer.Layer<AdapterService, never, never>) {
   return Effect.runPromise(Effect.provide(program, layer));
 }
 
+const DEFAULT_SERVER_BOUNDS =
+  "fee_tvl_ratio_24h>=0.0006780822 && volume_tvl_ratio_24h>=0.0198 && volume_tvl_ratio_24h<=50.5";
+
 async function runRecurringDiscover(layer: Layer.Layer<AdapterService, never, never>) {
   const program = Effect.gen(function* () {
     const adapter = yield* AdapterService;
@@ -669,9 +672,10 @@ describe("Meteora discovery pagination", () => {
       expect(requestedUrls).toHaveLength(5);
       for (const url of requestedUrls) {
         expect(new URL(url).searchParams.get("page_size")).toBe("150");
-        // R7: server-side TVL floor pushed into filter_by (no dust over wire).
+        // R7/BR31: server-side TVL + market-gate fee/turnover bounds pushed
+        // into filter_by (no dust/unqualified rows over wire).
         expect(new URL(url).searchParams.get("filter_by")).toBe(
-          "is_blacklisted=false && tvl>=250000",
+          `is_blacklisted=false && tvl>=250000 && ${DEFAULT_SERVER_BOUNDS}`,
         );
       }
       const sorts = requestedUrls.map((u) => new URL(u).searchParams.get("sort_by"));
@@ -709,7 +713,7 @@ describe("Meteora discovery pagination", () => {
       );
       expect(requestedUrls).toHaveLength(1);
       expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
-        "is_blacklisted=false && tvl>=30000",
+        `is_blacklisted=false && tvl>=30000 && ${DEFAULT_SERVER_BOUNDS}`,
       );
     } finally {
       restore();
@@ -742,7 +746,7 @@ describe("Meteora discovery pagination", () => {
         ),
       );
       expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
-        "tvl>50000 && is_blacklisted=false",
+        `tvl>50000 && is_blacklisted=false && ${DEFAULT_SERVER_BOUNDS}`,
       );
     } finally {
       restore();
@@ -951,7 +955,7 @@ describe("BR28 server-side discovery filters with graceful filter_by fallback", 
       expect(result).toEqual([]);
       expect(requestedUrls).toHaveLength(2);
       expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
-        "is_blacklisted=false && tvl>=30000",
+        `is_blacklisted=false && tvl>=30000 && ${DEFAULT_SERVER_BOUNDS}`,
       );
       const fallback = new URL(requestedUrls[1]!).searchParams;
       expect(fallback.has("filter_by")).toBe(false);
@@ -988,7 +992,7 @@ describe("BR28 server-side discovery filters with graceful filter_by fallback", 
       expect(result).toEqual([]);
       expect(requestedUrls).toHaveLength(2);
       expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
-        "volume_1h>=1000 && is_blacklisted=false && tvl>=30000",
+        `volume_1h>=1000 && is_blacklisted=false && tvl>=30000 && ${DEFAULT_SERVER_BOUNDS}`,
       );
       expect(new URL(requestedUrls[1]!).searchParams.get("filter_by")).toBe("volume_1h>=1000");
     } finally {
@@ -996,7 +1000,7 @@ describe("BR28 server-side discovery filters with graceful filter_by fallback", 
     }
   });
 
-  it("discoverPoolsTopPages declines an unfiltered replacement when the operator filter cannot be dropped", async () => {
+  it("retries with the operator-only filter_by when server bounds are rejected", async () => {
     const requestedUrls: string[] = [];
     const restore = mockFetch(async (input: string | URL | Request) => {
       requestedUrls.push(asFetchUrl(input));
@@ -1018,9 +1022,45 @@ describe("BR28 server-side discovery filters with graceful filter_by fallback", 
         ),
       );
       expect(result).toEqual([]);
-      expect(requestedUrls).toHaveLength(1);
+      expect(requestedUrls).toHaveLength(2);
       expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
+        `tvl>50000 && is_blacklisted=false && ${DEFAULT_SERVER_BOUNDS}`,
+      );
+      expect(new URL(requestedUrls[1]!).searchParams.get("filter_by")).toBe(
         "tvl>50000 && is_blacklisted=false",
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("pushes custom market-gate fee, turnover and volume floors into filter_by", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      requestedUrls.push(asFetchUrl(input));
+      return new Response(emptyEnvelope, { status: 200 });
+    });
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            return yield* adapter.discoverPoolsTopPages!(1, 100, 30_000);
+          }),
+          buildAdapterLayer({
+            meteoraPoolsUrl: "https://example.test/pools?filter_by=is_blacklisted=false",
+            marketScanUniverseCreatedAxis: false,
+            marketScanUniverseSort: "fee",
+            marketScanMinFeeApr: 100,
+            marketScanMinTurnover: 0.05,
+            marketScanMaxTurnover: 20,
+            marketScanMinVolume24hUsd: 5_000,
+          }),
+        ),
+      );
+      expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
+        "is_blacklisted=false && tvl>=30000 && fee_tvl_ratio_24h>=0.0027123288 && " +
+          "volume_tvl_ratio_24h>=0.0495 && volume_tvl_ratio_24h<=20.2 && volume_24h>=4950",
       );
     } finally {
       restore();
