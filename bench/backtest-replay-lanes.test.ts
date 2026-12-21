@@ -1,0 +1,110 @@
+/**
+ * Replay lane-scope guard: opt-in live lanes the replay driver does not model
+ * must never be silently ignored when the effective config enables them.
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearConfigWarnings } from "../engine/config-service.js";
+import { runBacktest } from "../ops/backtest.js";
+import { loadLiveBacktestConfig } from "../ops/backtest/replay-config.js";
+import {
+  detectEnabledUnmodeledReplayLanes,
+  formatUnmodeledReplayLanesMessage,
+  UNMODELED_REPLAY_LANES,
+} from "../ops/backtest/replay-lanes.js";
+
+const POOL = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+function allLaneFlags(value: boolean) {
+  return {
+    fallenAngelEnabled: value,
+    supportRangeEnabled: value,
+    solBidResearchEnabled: value,
+    bidaskFlipEnabled: value,
+    bonusStageEnabled: value,
+    tpRearmEnabled: value,
+    marketScanRotationEnabled: value,
+    normalLaneRotationEnabled: value,
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  clearConfigWarnings();
+});
+
+describe("backtest unmodeled replay lanes guard", () => {
+  it("detects enabled unmodeled lanes in stable declaration order", () => {
+    expect(detectEnabledUnmodeledReplayLanes({})).toEqual([]);
+    expect(detectEnabledUnmodeledReplayLanes(allLaneFlags(false))).toEqual([]);
+    expect(
+      detectEnabledUnmodeledReplayLanes(allLaneFlags(true)).map((lane) => lane.envVar),
+    ).toEqual(UNMODELED_REPLAY_LANES.map((lane) => lane.envVar));
+    const picked = detectEnabledUnmodeledReplayLanes({
+      fallenAngelEnabled: true,
+      bonusStageEnabled: true,
+    });
+    expect(picked.map((lane) => lane.envVar)).toEqual([
+      "FALLEN_ANGEL_ENABLED",
+      "BONUS_STAGE_ENABLED",
+    ]);
+  });
+
+  it("builds an actionable refusal for replay and a warning for synthetic", () => {
+    const lanes = detectEnabledUnmodeledReplayLanes({
+      fallenAngelEnabled: true,
+      solBidResearchEnabled: true,
+    });
+    const replayMessage = formatUnmodeledReplayLanesMessage(lanes, "replay");
+    expect(replayMessage).toContain("Replay refuses to run");
+    expect(replayMessage).toContain("FALLEN_ANGEL_ENABLED");
+    expect(replayMessage).toContain("SOL_BID_RESEARCH_ENABLED");
+    expect(replayMessage).toContain("isolated replay config directory");
+    expect(replayMessage).toContain("docs/replay-calibration.md");
+
+    const syntheticMessage = formatUnmodeledReplayLanesMessage(lanes, "synthetic");
+    expect(syntheticMessage).toContain("synthetic results measure the baseline");
+    expect(syntheticMessage).toContain("FALLEN_ANGEL_ENABLED");
+    expect(syntheticMessage).toContain("docs/replay-calibration.md");
+
+    expect(formatUnmodeledReplayLanesMessage([], "replay")).toBeNull();
+    expect(formatUnmodeledReplayLanesMessage([], "synthetic")).toBeNull();
+  });
+
+  it("loads enabled lane flags from the effective config", async () => {
+    vi.stubEnv("FALLEN_ANGEL_ENABLED", "true");
+    const live = await loadLiveBacktestConfig();
+    expect(live.unmodeledLanes.map((lane) => lane.envVar)).toEqual(["FALLEN_ANGEL_ENABLED"]);
+    expect(live.defaults.minFeeIlRatio).toBeDefined();
+  });
+
+  it("refuses --source replay when the loaded config enables an unmodeled lane", async () => {
+    vi.stubEnv("FALLEN_ANGEL_ENABLED", "true");
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await expect(
+        runBacktest(["--source", "replay", "--days", "1", "--pools", POOL, "--db", ":memory:"]),
+      ).rejects.toThrow(/Replay refuses to run with enabled unmodeled lane.*FALLEN_ANGEL_ENABLED/s);
+      const logged = warnSpy.mock.calls.map((call) => call.map(String).join(" ")).join("\n");
+      expect(logged).toContain("FALLEN_ANGEL_ENABLED");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("warns and still runs synthetic sweeps with lane flags enabled (baseline-only results)", async () => {
+    vi.stubEnv("BIDASK_FLIP_ENABLED", "true");
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await runBacktest(["--source", "synthetic", "--days", "1", "--pools", POOL, "--seed", "7"]);
+      const logged = warnSpy.mock.calls.map((call) => call.map(String).join(" ")).join("\n");
+      expect(logged).toContain("BIDASK_FLIP_ENABLED");
+      expect(logged).toContain("synthetic results measure the baseline");
+    } finally {
+      warnSpy.mockRestore();
+      infoSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  }, 30_000);
+});

@@ -807,6 +807,49 @@ describe("wallet key resolution (blank env falls through to keystore)", () => {
   });
 });
 
+describe("ConfigService RWA market-hours guard warning", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("warns when enabled with an empty RWA_MINTS list (the guard is inert)", async () => {
+    vi.stubEnv("RWA_MARKET_HOURS_GUARD_ENABLED", "true");
+    vi.stubEnv("RWA_MINTS", "");
+    clearConfigWarnings();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const cfg = await loadConfig();
+      expect(cfg.rwaMarketHoursGuardEnabled).toBe(true);
+      expect(cfg.rwaMints?.size).toBe(0);
+      const warning = configWarnings.find((w) => w.name === "RWA_MARKET_HOURS_GUARD_ENABLED");
+      expect(warning).toBeDefined();
+      expect(warning!.applied).toContain("inert");
+      expect(warning!.applied).toContain("RWA_MINTS");
+      const logged = warnSpy.mock.calls.map((call) => call.map(String).join(" ")).join("\n");
+      expect(logged).toContain("RWA_MARKET_HOURS_GUARD_ENABLED");
+      expect(logged).toContain("RWA_MINTS");
+      expect(logged).toContain("inert");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("stays silent when disabled or when RWA_MINTS is configured", async () => {
+    vi.stubEnv("RWA_MARKET_HOURS_GUARD_ENABLED", "false");
+    vi.stubEnv("RWA_MINTS", "");
+    clearConfigWarnings();
+    await loadConfig();
+    expect(configWarnings.some((w) => w.name === "RWA_MARKET_HOURS_GUARD_ENABLED")).toBe(false);
+
+    vi.stubEnv("RWA_MARKET_HOURS_GUARD_ENABLED", "true");
+    vi.stubEnv("RWA_MINTS", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    clearConfigWarnings();
+    const configured = await loadConfig();
+    expect(configured.rwaMints?.size).toBe(1);
+    expect(configWarnings.some((w) => w.name === "RWA_MARKET_HOURS_GUARD_ENABLED")).toBe(false);
+  });
+});
+
 describe("ConfigService SYSTEMONE_* (System One shadow consult)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

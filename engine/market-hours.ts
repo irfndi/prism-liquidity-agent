@@ -289,6 +289,35 @@ function containsMint(rwaMints: Iterable<string>, mint: string): boolean {
   return false;
 }
 
+function hasAnyRwaMint(rwaMints: Iterable<string> | undefined): boolean {
+  if (rwaMints === undefined) return false;
+  for (const mint of rwaMints) {
+    if (mint.trim().length > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Actionable startup/config warning for the inert configuration: the guard
+ * switch is on but no RWA mint is curated, so `evaluateRwaMarketHoursGate`
+ * treats every pool as non-RWA. Tokenized-equity classification is operator-
+ * curated — this helper never invents default RWA mints — so the warning
+ * names the empty list and the remediation instead of silently doing nothing.
+ */
+export function rwaMarketHoursGuardInertWarning(input: {
+  readonly enabled?: boolean;
+  readonly rwaMints?: Iterable<string>;
+}): string | null {
+  if (input.enabled !== true) return null;
+  if (hasAnyRwaMint(input.rwaMints)) return null;
+  return (
+    "RWA_MARKET_HOURS_GUARD_ENABLED=true but RWA_MINTS is empty — the US-equity " +
+    "market-hours guard is inert (no pool is classified as RWA). Set RWA_MINTS to " +
+    "comma-separated tokenized-equity mint addresses to activate it; no default RWA " +
+    "mints are assumed because tokenized-equity classification is operator-curated."
+  );
+}
+
 /**
  * Pool-level RWA market-hours verdict.
  *

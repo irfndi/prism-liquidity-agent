@@ -10,6 +10,7 @@ import { DbService } from "../../engine/services.js";
 import { resolveHotWindowSizeBand } from "../../engine/cycle/launch-helpers.js";
 import type { HotWindowConfig } from "../../engine/hot-window.js";
 import { clampEvolvedThresholds, type EvolvableThresholds } from "../../engine/strategy-service.js";
+import { detectEnabledUnmodeledReplayLanes, type UnmodeledReplayLane } from "./replay-lanes.js";
 import type { BacktestConfig } from "./types.js";
 
 const log = createLogger("Backtest");
@@ -162,7 +163,12 @@ export function mergeBacktestDefaults(
   return { ...defaults, ...cfg };
 }
 
-export async function loadLiveBacktestDefaults(): Promise<Partial<BacktestConfig>> {
+export interface LiveBacktestConfig {
+  readonly defaults: Partial<BacktestConfig>;
+  readonly unmodeledLanes: ReadonlyArray<UnmodeledReplayLane>;
+}
+
+export async function loadLiveBacktestConfig(): Promise<LiveBacktestConfig> {
   try {
     const app = await Effect.runPromise(
       Effect.provide(
@@ -172,11 +178,14 @@ export async function loadLiveBacktestDefaults(): Promise<Partial<BacktestConfig
         ConfigLive,
       ),
     );
-    return backtestDefaultsFromAppConfig(app);
+    return {
+      defaults: backtestDefaultsFromAppConfig(app),
+      unmodeledLanes: detectEnabledUnmodeledReplayLanes(app),
+    };
   } catch (err) {
     log.warn("Failed to load live AppConfig defaults — static replay defaults apply", {
       err: err instanceof Error ? err.message : String(err),
     });
-    return {};
+    return { defaults: {}, unmodeledLanes: [] };
   }
 }
