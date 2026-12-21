@@ -60,6 +60,7 @@ export {
 } from "./config/parse.js";
 export type { ConfigWarning } from "./config/warnings.js";
 
+import { parseCopySignalV2PublicKeyList } from "./copy-signal-v2.js";
 import { applyDbConfigOverrides, DB_CONFIG_KEYS, readDbConfigOverrides } from "./db-config.js";
 
 export { INTENTIONAL_EMPTY_KEYS };
@@ -398,6 +399,31 @@ function parsePublicKeyList(raw: string, envName: string): Effect.Effect<Array<s
         path: envName,
         message: `Invalid public key: ${candidate}`,
       })),
+    }),
+  );
+}
+
+/** Parse the env-only copy-signal v2 pinned Ed25519 public key list; defect on any invalid entry. */
+function parseCopySignalV2PubkeyList(raw: string, envName: string): Effect.Effect<Array<string>> {
+  const parsed = parseCopySignalV2PublicKeyList(raw);
+  if (parsed.ok) return Effect.succeed([...parsed.publicKeys]);
+  return Effect.die(
+    new ConfigError({
+      message: `${envName} contains an invalid pinned Ed25519 public key: ${parsed.reason}`,
+      issues: [{ path: envName, message: parsed.reason }],
+    }),
+  );
+}
+
+/** Parse the copy-signal v2 feedId binding; empty means unset (v2 rejected fail-closed). */
+function parseCopySignalV2FeedId(raw: string, envName: string): Effect.Effect<string> {
+  const trimmed = raw.trim();
+  if (trimmed === "") return Effect.succeed("");
+  if (/^[A-Za-z0-9._:@-]{1,128}$/.test(trimmed)) return Effect.succeed(trimmed);
+  return Effect.die(
+    new ConfigError({
+      message: `${envName} must be 1-128 chars of [A-Za-z0-9._:@-]`,
+      issues: [{ path: envName, message: `Invalid feed id: ${trimmed}` }],
     }),
   );
 }
@@ -747,6 +773,8 @@ const configLoadHelpers: ConfigLoadHelpers = {
   dieIfNonFiniteNumberEnv,
   dieIfNotIntegerEnv,
   parsePublicKeyList,
+  parseCopySignalV2PubkeyList,
+  parseCopySignalV2FeedId,
   parseAutonomousTokenMode,
   loadWalletPrivateKey,
   requireAgentInstanceId,

@@ -325,6 +325,38 @@ export type CopySignalResult = {
   readonly boost: number;
   readonly wallets: ReadonlyArray<string>;
   readonly ignored: number;
+  /**
+   * Verified copy-signal v2 summary for the queried pool. Present only when
+   * the feed payload carried `v2Signals`; absent for v1-only feeds so legacy
+   * consumers see an unchanged result shape. `action: null` with
+   * `effectiveCapUsd: 0` is the fail-open/fail-closed outcome: no v2 signal
+   * was trusted for this pool (invalid, expired, replayed, unbound, or no
+   * pinned trust configured) and `reason` says why — never a silent no-op.
+   */
+  readonly v2?: CopySignalV2Result;
+};
+
+/** Per-pool outcome of live copy-signal v2 verification (advisory only). */
+export type CopySignalV2Result = {
+  /** Newest verified envelope action for the pool, or null when none trusted. */
+  readonly action: "ENTER" | "HOLD" | "REBALANCE" | "EXIT" | null;
+  readonly confidence: number;
+  /** Creator weight fraction in (0, 1]; 0 when no envelope was trusted. */
+  readonly weight: number;
+  /** `min(localCapUsd, localCapUsd * weight)` for ENTER; 0 otherwise. */
+  readonly effectiveCapUsd: number;
+  readonly seq: number | null;
+  readonly creatorWallet: string | null;
+  readonly creatorHandle: string | null;
+  /** True when the newest verified envelope is a creator EXIT (hint only). */
+  readonly creatorExitHint: boolean;
+  /** Verified envelopes seen for this pool in the current feed batch. */
+  readonly verified: number;
+  /** Envelopes rejected in the current feed batch (all pools, fail-closed). */
+  readonly rejected: number;
+  /** First rejection code in the batch (e.g. `expired`), when any. */
+  readonly rejectionCode: string | null;
+  readonly reason: string;
 };
 
 export class CopySignalService extends Context.Service<CopySignalService, CopySignalApi>()(

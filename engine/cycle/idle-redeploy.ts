@@ -6,7 +6,7 @@ import { safetyPauseBlockReason } from "../autonomous-runtime.js";
 import { setBoundedMap } from "../bounded-collections.js";
 import { transitionCandidate } from "../candidate-policy.js";
 import { SOL_MINT, USDC_MINT } from "../constants.js";
-import { applyCopySignalBoost } from "../copy-trading-signals.js";
+import { applyCopySignalBoost, applyCopySignalV2ToDecision } from "../copy-trading-signals.js";
 import { isEntryFundingConditionError, nextEntryFailureBackoff } from "../entry-backoff.js";
 import { computeIdleRedeploySizeUsd, isBelowMinTicket } from "../entry-sizing.js";
 import { freeEntrySolLamports, hasNativeSolLeg } from "../entry-sol-budget.js";
@@ -602,8 +602,9 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         rt.copySignalsOption._tag === "Some"
           ? yield* rt.copySignalsOption.value.getBoost(ctx.candidate.poolAddress, Date.now())
           : { boost: 0, wallets: [], ignored: 0 };
+      let current = decision;
       if (redeployCopySignalResult.boost > 0 && decision.action !== "EXIT") {
-        const boosted = applyCopySignalBoost(
+        current = applyCopySignalBoost(
           decision,
           redeployCopySignalResult,
           rt.config.copySignalsMaxBoost ?? 0.05,
@@ -614,9 +615,10 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
           wallets: redeployCopySignalResult.wallets.length,
           ignored: redeployCopySignalResult.ignored,
         });
-        return boosted;
       }
-      return decision;
+      // Same verified-v2 treatment as the in-slot tail: downward ENTER clamp,
+      // creator EXIT hint only, local EXIT untouched; risk gates run after.
+      return applyCopySignalV2ToDecision(current, redeployCopySignalResult);
     });
   }
   // Risk evaluation for the redeploy ENTER (same gates as a normal ENTER).
