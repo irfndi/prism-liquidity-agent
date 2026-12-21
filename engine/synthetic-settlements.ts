@@ -72,7 +72,7 @@ function accumulateBreakdown(
 }
 
 /** Pure aggregation over synthetic settlement jobs (rollback + orphan groups). */
-function summarizeSyntheticSettlements(
+export function summarizeSyntheticSettlements(
   jobs: ReadonlyArray<SyntheticSettlementJobInput>,
   operations: ReadonlyArray<RollbackOperationInput> = [],
 ): SyntheticSettlementSummary {

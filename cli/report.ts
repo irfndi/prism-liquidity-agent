@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import { writeFile } from "node:fs/promises";
 import { Effect } from "effect";
-import { AdapterService, DbService } from "../engine/services.js";
+import { AdapterService, ConfigService, DbService } from "../engine/services.js";
 import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";
 import type { ReportLpScoreBlock } from "../engine/lp-score.js";
 import { renderPnlCardSvg, type PnlCardOptions } from "../engine/pnl-card.js";
@@ -268,6 +268,21 @@ function formatStrategyTimelineSection(timeline: ReportAnalytics["strategyTimeli
   return lines;
 }
 
+function formatEconomicAccountingSection(
+  accounting: ReportAnalytics["economicAccounting"],
+): string[] {
+  const synthetic = accounting.syntheticSettlements;
+  return [
+    "Economic accounting (closed trades + synthetic settlement spread; separate from Fabriq/LP-score cohorts)",
+    `  closed-trade net realized: ${formatUsd(accounting.closedTradeNetRealizedUsd)}`,
+    `  unbooked synthetic settlement spread: ${formatUsd(-accounting.unbookedSyntheticSettlementSpreadUsd)} ` +
+      `(${synthetic.confirmedJobs}/${synthetic.totalJobs} confirmed rollback/orphan jobs; ` +
+      `recovered proceeds ${formatUsd(synthetic.recoveredProceedsUsd)})`,
+    `  economic net incl. settlement spread: ${formatUsd(accounting.economicNetIncludingSettlementSpreadUsd)}`,
+    `  note: ${accounting.note}`,
+  ];
+}
+
 function formatMeteoraHistorySection(history: ReportAnalytics["meteoraHistory"]): string[] {
   if (!history.available) {
     return [
@@ -297,6 +312,8 @@ export function formatReportText(
   lines.push(...formatCapitalSection(report.capitalTime));
   lines.push("");
   lines.push(...formatLpScoreSection(report.lpScore));
+  lines.push("");
+  lines.push(...formatEconomicAccountingSection(report.economicAccounting));
   lines.push("");
   lines.push(...formatStrategyTimelineSection(report.strategyTimeline));
   if (options.charts === true) lines.push(...formatChartsSection(report.charts));
@@ -367,11 +384,13 @@ function loadReport(opts: ReportCommandOptions): Promise<ReportAnalytics> {
   return Effect.runPromise(
     Effect.gen(function* () {
       const db = yield* DbService;
+      const config = yield* ConfigService;
       const adapter = yield* AdapterService;
       const wallet = adapter.hasWallet() ? adapter.getWalletAddress() : null;
       return yield* buildReportAnalytics({
         db,
         walletAddress: wallet,
+        agentInstanceId: config.agentInstanceId,
         includeMeteoraHistory: opts.liveHistory === true,
       });
     }).pipe(Effect.provide(program)),

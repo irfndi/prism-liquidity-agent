@@ -405,6 +405,7 @@ async function main(): Promise<void> {
           buildReportAnalytics({
             db: ctx.db,
             walletAddress: wallet ?? null,
+            agentInstanceId: ctx.config.agentInstanceId,
             includeMeteoraHistory: includeHistory === true,
           }),
         );
