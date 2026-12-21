@@ -24,6 +24,10 @@ import {
   type RuleAttributionReport,
 } from "../engine/rule-attribution.js";
 import { buildHoldBucketReport, type HoldBucketReport } from "../engine/hold-buckets.js";
+import {
+  readSyntheticSettlementSummary,
+  type SyntheticSettlementSummary,
+} from "../engine/synthetic-settlements.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -554,19 +558,43 @@ export async function runForensicsReconcile(
   return reconcileExitCode(artifact.comparison.status);
 }
 
+function formatUsdCompact(value: number): string {
+  const sign = value < 0 ? "-" : "";
+  return `${sign}$${Math.abs(value).toFixed(2)}`;
+}
+
+function formatBreakdown(label: string, breakdown: SyntheticSettlementSummary["rollback"]): string {
+  return (
+    `  ${label}: ${breakdown.confirmedJobs}/${breakdown.totalJobs} confirmed · ` +
+    `proceeds ${formatUsdCompact(breakdown.outputUsd)} · ` +
+    `swap spread ${formatUsdCompact(breakdown.spreadUsd)}`
+  );
+}
+
+function formatSyntheticSettlementSection(summary: SyntheticSettlementSummary): string {
+  const lines = [
+    "Synthetic settlement recovery (not booked in realized PnL)",
+    formatBreakdown("rollback", summary.rollback),
+    formatBreakdown("orphan", summary.orphan),
+    `  rollback operations: ${summary.rollbackOperations.failed} failed · ${summary.rollbackOperations.retryable} retryable`,
+  ];
+  return lines.join("\n");
+}
+
 function printForensicsOutputs(
   report: RuleAttributionReport,
   holdBuckets: HoldBucketReport,
+  syntheticSettlements: SyntheticSettlementSummary,
   dbPath: string,
   top: number,
   json: boolean,
 ): void {
   if (json) {
-    console.log(JSON.stringify({ ...report, holdBuckets }, null, 2));
+    console.log(JSON.stringify({ ...report, holdBuckets, syntheticSettlements }, null, 2));
     return;
   }
   console.log(
-    `${formatForensicsReport(report, dbPath, top)}\n\n${formatHoldBucketSection(holdBuckets, top)}`,
+    `${formatForensicsReport(report, dbPath, top)}\n\n${formatHoldBucketSection(holdBuckets, top)}\n\n${formatSyntheticSettlementSection(syntheticSettlements)}`,
   );
 }
 
@@ -604,15 +632,21 @@ export const forensicsCommand = new Command("forensics")
         process.exitCode = await runReconcileCommand(opts, dbPath, parsedWindow);
         return;
       }
-      const report = readForensicsReport(dbPath, {
+      const windowOptions = {
         all: opts.all === true,
         windowDays: Number.isFinite(parsedWindow) ? parsedWindow : 30,
-      });
-      const holdBuckets = readHoldBucketReport(dbPath, {
-        all: opts.all === true,
-        windowDays: Number.isFinite(parsedWindow) ? parsedWindow : 30,
-      });
-      printForensicsOutputs(report, holdBuckets, dbPath, top, opts.json === true);
+      };
+      const report = readForensicsReport(dbPath, windowOptions);
+      const holdBuckets = readHoldBucketReport(dbPath, windowOptions);
+      const syntheticSettlements = readSyntheticSettlementSummary(dbPath, windowOptions);
+      printForensicsOutputs(
+        report,
+        holdBuckets,
+        syntheticSettlements,
+        dbPath,
+        top,
+        opts.json === true,
+      );
     } catch (error) {
       console.error(`forensics failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exitCode = opts.reconcile === true ? 2 : 1;
