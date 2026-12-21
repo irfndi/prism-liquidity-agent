@@ -351,8 +351,13 @@ export function readClosedPositionsSince(db: Database, sinceMs: number): AuditRo
  */
 export function applyRentBackfill(db: Database, positionIds: readonly string[]): number {
   if (positionIds.length === 0) return 0;
+  // Pre-v33 databases carry no realized_pnl_sol column (the CLI opens them
+  // without migrations); only clear the SOL twin when it exists.
+  const solAssignment = columnExists(db, "positions", "realized_pnl_sol")
+    ? ", realized_pnl_sol = NULL"
+    : "";
   const update = db.query(
-    "UPDATE positions SET realized_pnl_usd = NULL, realized_pnl_sol = NULL WHERE position_id = ?",
+    `UPDATE positions SET realized_pnl_usd = NULL${solAssignment} WHERE position_id = ?`,
   );
   const tag = db.query(
     `UPDATE position_events

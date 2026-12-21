@@ -201,6 +201,32 @@ describe("persistence", () => {
     expect(auditRows(readClosedPositions(db)).rentBackfill).toHaveLength(0);
     db.close();
   });
+
+  it("voids USD PnL on a pre-v33 database without realized_pnl_sol", () => {
+    const db = new Database(":memory:");
+    db.exec(`
+      CREATE TABLE positions (
+        position_id TEXT PRIMARY KEY, closed_at INTEGER, position_pubkey TEXT,
+        deposited_usd REAL, realized_pnl_usd REAL, entry_overhead_usd REAL,
+        cumulative_fees_claimed_usd REAL, cumulative_rewards_claimed_usd REAL
+      );
+      CREATE TABLE position_events (
+        id TEXT PRIMARY KEY, pool_address TEXT, position_id TEXT, event TEXT,
+        value_usd REAL, fees_usd REAL, metadata TEXT, created_at INTEGER
+      );
+      INSERT INTO positions VALUES ('p1', ${AFTER_FIX}, 'pub', 19.88, 3.0, NULL, 0.0, 0.0);
+      INSERT INTO position_events VALUES ('e1', 'pool', 'p1', 'EXIT', 22.88, NULL, '{"modeledCostsUsd":0}', 1);
+    `);
+    expect(applyRentBackfill(db, ["p1"])).toBe(1);
+    expect(readClosedPositions(db)[0]?.realizedPnlUsd).toBeNull();
+    // SAFETY: 'e1' was inserted above with a metadata JSON object, so the
+    // single projected column is a non-null TEXT value.
+    const meta = db.query("SELECT metadata FROM position_events WHERE id = 'e1'").get() as {
+      metadata: string;
+    };
+    expect(meta.metadata).toContain("rentUnaccounted");
+    db.close();
+  });
 });
 
 describe("writer -> auditor round trip (end to end)", () => {

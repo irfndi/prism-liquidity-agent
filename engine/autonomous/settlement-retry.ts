@@ -478,6 +478,30 @@ export function retryPendingChunkRemainder(
   return Effect.gen(function* () {
     const marker = job.chunkRemainderAtomic;
     if (marker === null || marker === undefined) return job;
+    // A durable remainder child proves the queue attempt already landed (a
+    // later parent save failure can leave the marker on the stored parent);
+    // recover the confirmed parent instead of terminalizing it at expiry,
+    // which would strand the child outside group finalization.
+    const durableChild = yield* input.db.getSettlementJob(`${job.id}:remainder`).pipe(
+      Effect.map((child) => child !== null),
+      Effect.catch((error) => {
+        logger.warn("[settlement-impact-chunk] remainder lookup failed; queue attempt proceeds", {
+          jobId: job.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return Effect.succeed(false);
+      }),
+    );
+    if (durableChild) {
+      return {
+        ...job,
+        status: "confirmed" as const,
+        nextRetryAt: null,
+        chunkRemainderAtomic: null,
+        error: null,
+        updatedAt: input.now,
+      };
+    }
     if (input.now >= job.expiresAt) {
       return {
         ...job,

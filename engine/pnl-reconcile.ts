@@ -226,17 +226,17 @@ export function readReconciliationPositions(
                   SELECT json_extract(e.metadata, '$.txSignature') AS tx_signature
                     FROM position_events e
                    WHERE e.position_id = p.position_id AND e.event IN ('CLAIM', 'COMPOUND')
-                     AND COALESCE(json_extract(e.metadata, '$.kind'), '') NOT IN ('exit_sweep', 'exit_sweep_reward', 'fee_conversion_failure', 'fee_conversion_unresolved')
+                     AND COALESCE(json_extract(e.metadata, '$.kind'), '') NOT IN ('exit_sweep', 'exit_sweep_reward', 'fee_conversion_failure')
                   UNION ALL
                   SELECT json_extract(e.metadata, '$.feeTransferTxSignature')
                     FROM position_events e
                    WHERE e.position_id = p.position_id AND e.event IN ('CLAIM', 'COMPOUND')
-                     AND COALESCE(json_extract(e.metadata, '$.kind'), '') NOT IN ('exit_sweep', 'exit_sweep_reward', 'fee_conversion_failure', 'fee_conversion_unresolved')
+                     AND COALESCE(json_extract(e.metadata, '$.kind'), '') NOT IN ('exit_sweep', 'exit_sweep_reward', 'fee_conversion_failure')
                   UNION ALL
                   SELECT j.value
                     FROM position_events e, json_each(e.metadata, '$.txSignatures') j
                    WHERE e.position_id = p.position_id AND e.event IN ('CLAIM', 'COMPOUND')
-                     AND COALESCE(json_extract(e.metadata, '$.kind'), '') NOT IN ('exit_sweep', 'exit_sweep_reward', 'fee_conversion_failure', 'fee_conversion_unresolved')
+                     AND COALESCE(json_extract(e.metadata, '$.kind'), '') NOT IN ('exit_sweep', 'exit_sweep_reward', 'fee_conversion_failure')
                 ) WHERE tx_signature IS NOT NULL) AS activity_tx_signatures_json,
               (SELECT COUNT(*) FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'ENTER') AS enter_event_count,
@@ -244,10 +244,10 @@ export function readReconciliationPositions(
                  WHERE e.position_id = p.position_id AND e.event = 'EXIT') AS exit_event_count,
                (SELECT COUNT(*) FROM position_events e
                   WHERE e.position_id = p.position_id AND e.event IN ('CLAIM', 'COMPOUND')
-                    AND COALESCE(json_extract(e.metadata, '$.kind'), '') NOT IN ('exit_sweep', 'exit_sweep_reward', 'fee_conversion_failure', 'fee_conversion_unresolved')) AS activity_event_count,
+                    AND COALESCE(json_extract(e.metadata, '$.kind'), '') NOT IN ('exit_sweep', 'exit_sweep_reward', 'fee_conversion_failure')) AS activity_event_count,
                (SELECT COUNT(*) FROM position_events e
                   WHERE e.position_id = p.position_id AND e.event IN ('CLAIM', 'COMPOUND')
-                    AND COALESCE(json_extract(e.metadata, '$.kind'), '') NOT IN ('exit_sweep', 'exit_sweep_reward', 'fee_conversion_failure', 'fee_conversion_unresolved')
+                    AND COALESCE(json_extract(e.metadata, '$.kind'), '') NOT IN ('exit_sweep', 'exit_sweep_reward', 'fee_conversion_failure')
                     AND (
                       COALESCE(json_extract(e.metadata, '$.txSignature'), '') NOT IN ('', 'batch-confirmed', 'empty-reap')
                         AND json_extract(e.metadata, '$.txSignature') NOT LIKE 'exit-sweep:%'
