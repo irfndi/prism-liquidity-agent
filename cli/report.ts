@@ -223,6 +223,29 @@ function formatLpScoreSection(lpScore: ReportLpScoreBlock): string[] {
   return lines;
 }
 
+function formatRangeCohortsSection(rangeCohorts: ReportAnalytics["rangeCohorts"]): string[] {
+  const lines = [
+    `Range-width cohorts (${rangeCohorts.coveredTrades}/${rangeCohorts.closedTrades} closed trades with known range; ${rangeCohorts.unknownRangeTrades} unknown)`,
+  ];
+  for (const bucket of rangeCohorts.buckets) {
+    if (bucket.closedTrades === 0) {
+      lines.push(`  ${bucket.label}: n=0`);
+      continue;
+    }
+    const win = bucket.winRatePct === null ? "n/a" : `${bucket.winRatePct.toFixed(1)}%`;
+    const pf = bucket.profitFactor === null ? "n/a" : bucket.profitFactor.toFixed(2);
+    const hold =
+      bucket.medianHoldMinutes === null ? "n/a" : `${Math.round(bucket.medianHoldMinutes)}m`;
+    lines.push(
+      `  ${bucket.label}: n=${bucket.closedTrades} priced=${bucket.pricedTrades} ` +
+        `net ${formatUsd(bucket.netRealizedPnlUsd)} fees ${formatUsd(bucket.claimedFeesUsd)} ` +
+        `IL-adj ${formatUsd(bucket.netIlAdjustedPnlUsd)} win ${win} PF ${pf} median hold ${hold}`,
+    );
+  }
+  lines.push(`  ${rangeCohorts.note}`);
+  return lines;
+}
+
 function formatChartsSection(charts: ReportAnalytics["charts"]): string[] {
   const lines: string[] = [];
   if (charts.pnlSparkline.length > 0) lines.push(`  PnL sparkline: ${charts.pnlSparkline}`);
@@ -343,6 +366,8 @@ export function formatReportText(
   lines.push(...formatCapitalSection(report.capitalTime));
   lines.push("");
   lines.push(...formatLpScoreSection(report.lpScore));
+  lines.push("");
+  lines.push(...formatRangeCohortsSection(report.rangeCohorts));
   lines.push("");
   lines.push(...formatEconomicAccountingSection(report.economicAccounting));
   if (report.performance.quarantinedTrades > 0) {
