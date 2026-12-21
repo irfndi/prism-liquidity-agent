@@ -15,6 +15,7 @@ import {
   type DbConfigSpec,
 } from "../../engine/db-config.js";
 import { configDefaultFor, parseConfigBoolean } from "../../engine/config-service.js";
+import { recordConfigHistory } from "../../engine/config-history.js";
 import {
   buildLayer,
   buildLayerMaps,
@@ -156,6 +157,7 @@ export const setCommand = new Command("set")
       Effect.gen(function* () {
         const db = yield* DbService;
         yield* db.setMetadata(dbConfigKey(key), stored);
+        yield* recordConfigHistory({ db, source: "config-set", label: key });
         console.log(`Set ${key}=${stored} in DB.`);
         if (clamp) console.log(clamp);
         console.log("Note: the running engine loads config at startup — restart it to apply.");
@@ -191,6 +193,7 @@ export const unsetCommand = new Command("unset")
       Effect.gen(function* () {
         const db = yield* DbService;
         yield* db.deleteMetadata(dbConfigKey(key));
+        yield* recordConfigHistory({ db, source: "config-unset", label: key });
         console.log(`Unset ${key}.`);
       }).pipe(Effect.provide(buildLayer())),
     ).catch((err) => {

@@ -629,6 +629,13 @@ const lpScoreFields = {
   usd: obj(lpScoreResultFields),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
+const strategyTimelineFields = {
+  events: arr(),
+  epochs: arr(),
+  pendingEvents: num({ minimum: 0, integer: true }),
+  note: str(),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
 const reportFields = {
   schemaVersion: num({ literal: HARNESS_ENVELOPE_SCHEMA_VERSION }),
   generatedAtMs: num(),
@@ -655,6 +662,8 @@ const reportFields = {
   }),
   performance: obj(reportPerformanceFields),
   lpScore: obj(lpScoreFields),
+  // Additive in schema v1: optional so pre-change payloads still validate.
+  strategyTimeline: optional(obj(strategyTimelineFields)),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 function readModelFields(portfolioFields: Readonly<Record<string, EnvelopeFieldContract>>) {

@@ -17,6 +17,7 @@ Telegram remains optional.
 | Surface | Entry point | Direction | Notes |
 | ------- | ----------- | --------- | ----- |
 | CLI proposal queue | `prism propose`, `prism proposals`, `prism approve`, `prism reject` | Harness/human → Prism (write) | Canonical write path. Always one JSON envelope on stdout; exit 0 = ok, 1 = failure with a `code` field. |
+| Config history | `prism config history --json` | Prism → harness (read) | Strategy/config change timeline (when/what changed, Prism + config version, pending restart) for regression analysis alongside `prism report --json` `strategyTimeline`. |
 | MCP server | `prism mcp` (stdio) | Harness → Prism (read + propose) | Official SDK, DB-backed. Works with the daemon stopped; no wallet key needed. **No approve tool** — approval is CLI-only. |
 | HTTP status API | `AGENT_HTTP_PORT` (loopback, GET-only) | Prism → harness (read) | `/health`, `/status`, `/positions`, `/decisions`, `/proposals`, `/diagnostics`, `/settlements`, `/config`, `/agent-policy`. Non-GET → 405. |
 | Incident close | `prism close <positionId>` | Human/harness → Prism (write) | Direct on-chain EXIT + ledger close, bypasses the queue entirely. |
@@ -107,8 +108,14 @@ diagnostics, `netIfClosedUsd`). `prism_feedback` (MCP) is draft-only: it
 builds a strictly sanitized GitHub issue report (redacts API keys, URL
 query/userinfo tokens, private keys, wallet addresses, exact USD balances,
 local usernames/home paths) and returns markdown + a pre-filled issue URL
-without external writes. `prism feedback --github` (human CLI) submits only
-when explicitly requested with an authenticated `gh` CLI.
+without external writes. Every report carries a sanitized config-health block
+(detected vs expected config version, migration status, legacy `config.yaml`
+presence, and unknown `config.toml` key names — never values), so a maintainer
+can spot post-update config drift or retired strategy knobs; `--include-config`
+adds the non-secret strategy thresholds summary. `prism feedback --github`
+(human CLI) submits only when explicitly requested with an authenticated `gh`
+CLI. Agent flow: call `prism_feedback` (or `prism feedback --github --dry-run
+--json`), show the draft/pre-filled URL to the human, and let the human submit.
 
 Modes (`AGENT_PROPOSAL_MODE`, default `autonomous`; anything else falls
 back to `autonomous`):

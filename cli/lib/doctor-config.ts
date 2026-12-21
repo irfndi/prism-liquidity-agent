@@ -19,6 +19,7 @@ import {
 } from "../../engine/config-service.js";
 import { DB_CONFIG_KEYS } from "../../engine/db-config.js";
 import { loadConfigTomlValues, parseDotEnvText } from "../../engine/config-toml.js";
+import { inspectConfigVersion } from "../../engine/config/version-status.js";
 import { nearestKnownKey } from "../config.js";
 import { check, type DoctorCheck } from "./doctor-core.js";
 
@@ -318,6 +319,29 @@ export function findUnknownProcessEnvKeys(
   return Object.keys(env)
     .filter((key) => key.startsWith("PRISM_") && !allowed.has(key) && !knownConfig.has(key))
     .sort();
+}
+
+/** Config-file version marker vs the version this Prism understands. */
+export function checkConfigVersion(configDir: string = getPrismConfigDir()): DoctorCheck {
+  try {
+    const status = inspectConfigVersion(configDir);
+    if (status.state === "uninitialized") {
+      return check("config-version", "pass", status.summary);
+    }
+    if (status.state === "current") {
+      return check("config-version", "pass", status.summary);
+    }
+    const next = status.commands.length > 0 ? ` Next: ${status.commands.join(" then ")}` : "";
+    return check("config-version", "warn", `${status.warning ?? status.summary}${next}`, {
+      manual: true,
+    });
+  } catch (err) {
+    return check(
+      "config-version",
+      "warn",
+      `Could not inspect config version: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 /** Scan .env/config.toml/process.env for unknown config keys. */

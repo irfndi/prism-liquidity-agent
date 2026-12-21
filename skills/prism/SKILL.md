@@ -73,7 +73,9 @@ Source checkout (development only): `bun install`, then `bun cli/index.ts setup 
 | `prism backtest --days 7` | Run historical simulation |
 | `prism backtest --source replay --days 7 --pools <addr>` | Replay on-chain snapshots |
 | `prism portfolio` | Open positions and PnL summary |
-| `prism config profile <path.toml>` | Install a strategy profile into `config.toml` |
+| `prism report --json` | Profitability analytics + additive `strategyTimeline` (config change events × applied epochs with per-epoch performance × Prism/config versions) |
+| `prism config profile <path.toml>` | Install a strategy profile into `config.toml` (stamps `# prism-config-version: 2`) |
+| `prism config history --json` | Strategy/config change journal: when/what changed (redacted key diffs), Prism + config version, pending vs applied |
 | `prism wallet show` | Print wallet public key (stdout = pubkey only) |
 | `prism doctor` | Config/RPC/wallet/SQLite/lock/permissions/tx-history health checks (exit 1 on FAIL; `--fix` honest) |
 | `prism forensics --json` | Read-only rule/pool attribution + hold buckets |
@@ -81,6 +83,13 @@ Source checkout (development only): `bun install`, then `bun cli/index.ts setup 
 | `prism feedback --github ...` | Sanitized GitHub issue report/draft (redacts secrets/addresses/balances/paths) |
 | `prism update --check-only --json` | Machine-readable update check |
 | `prism whoami` | Show account info |
+
+Post-update regression triage for agents: check `prism status --json`
+diagnostics (`config-version-drift`, `config-change-pending-restart`), inspect
+`prism config history --json`, and compare per-epoch performance in
+`prism report --json` (`strategyTimeline`) before blaming code; draft a
+sanitized issue with `prism_feedback` (human submits with
+`prism feedback --github`).
 
 ## Harness workflow: propose → approve → gated execute
 
@@ -171,8 +180,8 @@ material):
 | `prism_health` | read-only | DB readability, heartbeat freshness (`stale`), running flag, version |
 | `prism_settlements` | read-only | Settlement jobs + pending count/notional summary |
 | `prism_managed_pools` | read-only | Managed pools with sources + lane flags |
-| `prism_report` | read-only | Profitability report: markout cohorts (with snapshot pool-coverage reporting), capital-time, ASCII charts, optional Data API GROSS history (never net realized PnL) |
-| `prism_feedback` | read-only | Sanitized GitHub issue report draft; never submits externally (human runs `prism feedback --github`) |
+| `prism_report` | read-only | Profitability report: markout cohorts (with snapshot pool-coverage reporting), capital-time, ASCII charts, strategy/config change timeline with per-epoch performance, optional Data API GROSS history (never net realized PnL) |
+| `prism_feedback` | read-only | Sanitized GitHub issue report draft (includes config-health version/unknown-key block; never submits externally — human runs `prism feedback --github`) |
 
 Read-only MCP tools never mutate SQLite (expired rows filtered in SELECT,
 never pruned during reads); errors return `isError: true` with

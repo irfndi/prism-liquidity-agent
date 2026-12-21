@@ -1,3 +1,4 @@
+# prism-config-version: 2
 # default — the one bundled Prism profile: a conservative paper-trading
 # baseline. Every value below matches the code default in
 # engine/config-service.ts; the profile exists so a fresh install has an

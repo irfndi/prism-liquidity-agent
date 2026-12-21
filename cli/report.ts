@@ -198,6 +198,66 @@ function formatChartsSection(charts: ReportAnalytics["charts"]): string[] {
   return lines;
 }
 
+function isoTime(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "?";
+  return new Date(value).toISOString();
+}
+
+function formatHistoryChangeLine(
+  change: ReportAnalytics["strategyTimeline"]["events"][number]["changes"][number],
+): string {
+  if (change.from === null) return `    + ${change.key} = ${change.to ?? ""}`;
+  if (change.to === null) return `    - ${change.key} (was ${change.from})`;
+  return `    ~ ${change.key}: ${change.from} -> ${change.to}`;
+}
+
+function formatTimelineEventLines(
+  event: ReportAnalytics["strategyTimeline"]["events"][number],
+): string[] {
+  const status = event.pending ? "PENDING restart" : `applied ${isoTime(event.appliedAtMs)}`;
+  const label = event.label !== null ? ` · ${event.label}` : "";
+  const lines = [
+    `  ${isoTime(event.atMs)} [${event.source}] prism ${event.prismVersion} · config v${event.configVersion} · ${status}${label}`,
+  ];
+  const shown = event.changes.slice(0, 10);
+  for (const change of shown) lines.push(formatHistoryChangeLine(change));
+  if (event.changes.length > shown.length) {
+    lines.push(
+      `    … ${event.changes.length - shown.length} more change(s); run prism config history`,
+    );
+  }
+  return lines;
+}
+
+function formatEpochLine(epoch: ReportAnalytics["strategyTimeline"]["epochs"][number]): string {
+  const version = epoch.prismVersion !== null ? `prism ${epoch.prismVersion}` : "prism unknown";
+  const cfg = epoch.configVersion !== null ? `config v${epoch.configVersion}` : "config unknown";
+  const source = epoch.source ?? "unrecorded";
+  const perf = epoch.performance;
+  const end = epoch.endedAtMs === null ? "now" : isoTime(epoch.endedAtMs);
+  return (
+    `    ${isoTime(epoch.startedAtMs)} -> ${end} · ${source} · ${version} · ${cfg}: ` +
+    `trades ${perf.closedTrades} (priced ${perf.pricedTrades}) · PnL ${formatUsd(perf.netRealizedPnlUsd)} / ${formatSol(perf.netRealizedPnlSol)} · ` +
+    `win ${formatPct(perf.winRatePct)} · fees ${formatUsd(perf.claimedFeesUsd)}`
+  );
+}
+
+function formatStrategyTimelineSection(timeline: ReportAnalytics["strategyTimeline"]): string[] {
+  const lines = ["Strategy timeline (config changes × Prism version × performance)"];
+  if (timeline.events.length === 0) {
+    lines.push(
+      "  no config changes recorded yet — history starts on first engine boot / config change",
+    );
+    return lines;
+  }
+  for (const event of timeline.events) lines.push(...formatTimelineEventLines(event));
+  if (timeline.epochs.length > 0) {
+    lines.push("  Performance by config epoch (closed trades attributed at entry):");
+    for (const epoch of timeline.epochs) lines.push(formatEpochLine(epoch));
+  }
+  return lines;
+}
+
 function formatMeteoraHistorySection(history: ReportAnalytics["meteoraHistory"]): string[] {
   if (!history.available) {
     return [
@@ -227,6 +287,8 @@ export function formatReportText(
   lines.push(...formatCapitalSection(report.capitalTime));
   lines.push("");
   lines.push(...formatLpScoreSection(report.lpScore));
+  lines.push("");
+  lines.push(...formatStrategyTimelineSection(report.strategyTimeline));
   if (options.charts === true) lines.push(...formatChartsSection(report.charts));
   lines.push("");
   lines.push(...formatMeteoraHistorySection(report.meteoraHistory));
@@ -307,7 +369,9 @@ function loadReport(opts: ReportCommandOptions): Promise<ReportAnalytics> {
 }
 
 export const reportCommand = new Command("report")
-  .description("Profitability analytics: markouts, capital-time, and ASCII charts")
+  .description(
+    "Profitability analytics: markouts, capital-time, strategy timeline, and ASCII charts",
+  )
   .option("-j, --json", "Output as JSON")
   .option("--charts", "Include ASCII charts in human output")
   .option(

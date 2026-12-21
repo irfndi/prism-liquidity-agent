@@ -709,3 +709,42 @@ other format's live file (restoring a `config.yaml` backup removes the live
 `config.toml`, and vice versa); the reported version comes from the `.env`
 backup, falling back to the tuning-file backup. This is the backwards swap
 if the new layout misbehaves.
+
+### Upgrades, config version visibility, and strategy history
+
+`prism update` never rewrites `.env`/`config.toml`: user strategy config is
+preserved verbatim, new keys fall back to code defaults, and a non-destructive
+post-update advisory reports config-version drift / unknown `config.toml` keys
+(with the dry-run migration commands — never auto-migration). `prism config
+profile` stamps installed `config.toml` files with
+`# prism-config-version: 2`. Engine startup and `prism doctor` warn when the
+config files are unmarked/outdated, carry a newer version than the binary, or
+still have a legacy `config.yaml`; `prism config show` surfaces the detected
+vs expected version. Unknown `config.toml` keys are ignored at runtime and
+reported at startup/doctor with typo suggestions.
+
+Every strategy/config change is journaled in the local SQLite metadata table
+(`config_history:<id>`, non-secret strategy keys only, values redacted):
+
+```bash
+prism config history            # timeline: when/what changed, Prism + config version
+prism config history --json     # machine-readable events for agents
+prism report                    # includes performance by applied config epoch
+```
+
+- Sources: `baseline` (first engine boot), `startup`, `manual-edit` (detected
+  at boot), `prism-update` (Prism version changed), `profile-install`,
+  `config-set`, `config-unset`, `config-migrate`, `hot-reload`.
+- CLI changes are recorded **pending** (`appliedAt: null`) until the engine
+  boots or hot-reloads the new snapshot; `prism status` diagnostics report
+  `config-change-pending-restart` and `config-version-drift` so agents see
+  drift immediately.
+- `prism report` / MCP `prism_report` add an additive `strategyTimeline` block:
+  events plus applied epochs with per-epoch closed-trade performance attributed
+  by ENTRY time, alongside the Prism version and config version active then.
+  Unrecorded history (positions opened before the journal existed) stays an
+  explicit `unrecorded` epoch rather than being misattributed.
+- GitHub feedback (`prism feedback --github` / MCP `prism_feedback` draft)
+  includes a sanitized `configHealth` block (detected vs expected version,
+  migration/legacy state, unknown `config.toml` key NAMES — never values) so
+  maintainers can separate a code regression from config drift after an update.

@@ -6,6 +6,9 @@ import type { HarnessReadModel } from "./harness-read-model.js";
 import { getCurrentVersion } from "./version.js";
 import { detectInstallMethod } from "./install-method.js";
 import { SECRET_ENV_KEYS } from "./logger.js";
+import { findUnknownConfigTomlKeys, loadConfigTomlValues } from "./config-toml.js";
+import { inspectConfigVersion, type ConfigVersionState } from "./config/version-status.js";
+import { getPrismConfigDir } from "./paths.js";
 
 /**
  * Automated GitHub improvement/bug feedback reporting (`prism feedback
@@ -58,6 +61,17 @@ export interface SafeConfigSummary {
   readonly txHistoryReconcileEnabled: boolean;
 }
 
+export interface FeedbackConfigHealth {
+  readonly detectedVersion: number;
+  readonly expectedVersion: number;
+  readonly state: ConfigVersionState;
+  readonly migrationRequired: boolean;
+  readonly breaking: boolean;
+  readonly legacyYamlPresent: boolean;
+  /** Unknown config.toml key NAMES (never values) ignored by this Prism. */
+  readonly unknownKeys: ReadonlyArray<string>;
+}
+
 export interface FeedbackDiagnosticsBundle {
   readonly prismVersion: string;
   readonly installMethod: string;
@@ -80,6 +94,7 @@ export interface FeedbackDiagnosticsBundle {
     readonly message: string;
     readonly severity?: "info" | "warn" | undefined;
   }>;
+  readonly configHealth?: FeedbackConfigHealth | undefined;
   readonly config?: SafeConfigSummary | undefined;
 }
 
@@ -305,10 +320,27 @@ function bundleDiagnostics(
   }));
 }
 
+function bundleConfigHealth(configDir?: string): FeedbackConfigHealth {
+  const resolvedDir = configDir ?? getPrismConfigDir();
+  const status = inspectConfigVersion(resolvedDir);
+  return {
+    detectedVersion: status.detectedVersion,
+    expectedVersion: status.currentVersion,
+    state: status.state,
+    migrationRequired: status.migrationRequired,
+    breaking: status.breaking,
+    legacyYamlPresent: status.legacyYamlPresent,
+    unknownKeys: findUnknownConfigTomlKeys(loadConfigTomlValues(resolvedDir).values).map(
+      (entry) => entry.key,
+    ),
+  };
+}
+
 function baseDiagnosticsBundle(input: {
   readonly model?: HarnessReadModel | undefined;
   readonly config?: AppConfig | undefined;
   readonly includeConfig?: boolean | undefined;
+  readonly configDir?: string | undefined;
 }): FeedbackDiagnosticsBundle {
   const { model, config } = input;
   const bundle: FeedbackDiagnosticsBundle = {
@@ -321,6 +353,7 @@ function baseDiagnosticsBundle(input: {
     cycle: bundleCycle(model),
     safetyPause: bundleSafetyPause(model),
     diagnostics: bundleDiagnostics(model),
+    configHealth: bundleConfigHealth(input.configDir),
   };
   if (input.includeConfig === true && config !== undefined) {
     return { ...bundle, config: safeConfigSummary(config) };
@@ -333,6 +366,7 @@ export function collectFeedbackDiagnostics(input: {
   readonly model?: HarnessReadModel | undefined;
   readonly config?: AppConfig | undefined;
   readonly includeConfig?: boolean | undefined;
+  readonly configDir?: string | undefined;
 }): FeedbackDiagnosticsBundle {
   return baseDiagnosticsBundle(input);
 }
@@ -371,9 +405,19 @@ function sanitizeDiagnosticsBundle(bundle: FeedbackDiagnosticsBundle): FeedbackD
     safetyPause,
     diagnostics,
   };
-  if (bundle.config === undefined) return base;
+  let withHealth: FeedbackDiagnosticsBundle = base;
+  if (bundle.configHealth !== undefined) {
+    withHealth = {
+      ...base,
+      configHealth: {
+        ...bundle.configHealth,
+        unknownKeys: bundle.configHealth.unknownKeys.map((key) => sanitizeFeedbackText(key)),
+      },
+    };
+  }
+  if (bundle.config === undefined) return withHealth;
   return {
-    ...base,
+    ...withHealth,
     config: {
       ...bundle.config,
       agentProposalMode: sanitizeFeedbackText(bundle.config.agentProposalMode),

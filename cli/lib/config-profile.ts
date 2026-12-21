@@ -26,6 +26,8 @@ import {
 import { getPrismConfigDir, getPrismEnvPath } from "../../engine/paths.js";
 import { findDbConfigSpec, parseDbConfigValue } from "../../engine/db-config.js";
 import { parseConfigBoolean } from "../../engine/config-service.js";
+import { stampConfigVersionMarker } from "../../engine/config/version-status.js";
+import { recordConfigHistoryViaCli } from "./config-history.js";
 import { isKnownConfigKey, nearestKnownKey } from "./config-layers.js";
 
 // ── Profile install ─────────────────────────────────────────────────────────
@@ -358,7 +360,9 @@ function writeProfileFile(dest: string, text: string, messages: string[]): strin
     chmodSync(backupPath, 0o600);
     messages.push(`Backup of incumbent profile: ${backupPath}`);
   }
-  writeFileSync(dest, text, { mode: 0o600 });
+  // Installed config.toml always carries the current config-version marker,
+  // even when the source profile omits it or was written by an older Prism.
+  writeFileSync(dest, stampConfigVersionMarker(text), { mode: 0o600 });
   chmodSync(dest, 0o600);
   return backupPath;
 }
@@ -496,7 +500,7 @@ Format rules:
 Optional lanes are enabled by their config keys in your own profile; see
 docs/environment.md for the key reference.`,
   )
-  .action((path: string, opts: { dryRun?: boolean; diff?: boolean; force?: boolean }) => {
+  .action(async (path: string, opts: { dryRun?: boolean; diff?: boolean; force?: boolean }) => {
     const result = runProfileInstall(path, {
       dryRun: opts.dryRun === true,
       diff: opts.diff === true,
@@ -506,5 +510,13 @@ docs/environment.md for the key reference.`,
       if (isProfileErrorLine(line)) console.error(line);
       else console.log(line);
     }
-    if (!result.ok) process.exitCode = 1;
+    if (!result.ok) {
+      process.exitCode = 1;
+      return;
+    }
+    if (result.dryRun) return;
+    await recordConfigHistoryViaCli({
+      source: "profile-install",
+      label: result.resolvedPath !== undefined ? basename(result.resolvedPath) : null,
+    });
   });

@@ -46,6 +46,7 @@ export {
 export {
   FALLEN_ANGEL_PREREQ_MESSAGE,
   checkCapitalDeploymentConfig,
+  checkConfigVersion,
   checkConfigWarnings,
   checkEntryCapConfig,
   fallenAngelPrereqCheck,

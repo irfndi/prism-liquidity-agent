@@ -392,7 +392,7 @@ async function main(): Promise<void> {
     {
       title: "Prism profitability report",
       description:
-        "Read-only profitability analytics from the local ledger: entry/exit markout cohorts (15m/1h/4h from stored snapshots), capital-time metrics (average deployed, capital-days, return per capital-day), ASCII charts (PnL sparkline, daily heatmap, per-position range bars), and an optional Meteora Data API GROSS history block (provenance meteora-datapi-gross; never net realized PnL).",
+        "Read-only profitability analytics from the local ledger: entry/exit markout cohorts (15m/1h/4h from stored snapshots), capital-time metrics (average deployed, capital-days, return per capital-day), strategy/config change timeline with per-epoch performance attribution (config changes × Prism versions), ASCII charts (PnL sparkline, daily heatmap, per-position range bars), and an optional Meteora Data API GROSS history block (provenance meteora-datapi-gross; never net realized PnL).",
       inputSchema: {
         wallet: z.string().optional(),
         includeHistory: z.boolean().optional(),
