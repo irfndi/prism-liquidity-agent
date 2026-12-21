@@ -44,7 +44,7 @@ export type CapitalDeploymentBinding =
   | "unknown";
 
 /** Structural deployment below this share of equity warns (diagnostic only). */
-export const STRUCTURAL_UNDER_DEPLOYMENT_THRESHOLD_PCT = 50;
+const STRUCTURAL_UNDER_DEPLOYMENT_THRESHOLD_PCT = 50;
 
 export interface CapitalDeploymentPlanInput {
   /** Total equity (wallet + open positions); null/NaN = unknown. */
@@ -222,7 +222,7 @@ function effectiveFraction(value: number | null | undefined, fallback: number): 
  * minimum and the market-gate minimum, so the effective floor is their max;
  * watchlist-only pools just use MIN_POOL_TVL_USD. 0/absent = no reference.
  */
-export function effectiveReferencePoolTvlUsd(input: {
+function effectiveReferencePoolTvlUsd(input: {
   readonly minPoolTvlUsd?: number | null | undefined;
   readonly marketScanMinTvlUsd?: number | null | undefined;
   readonly marketScanEnabled?: boolean | null | undefined;
@@ -616,9 +616,7 @@ function resolvePerTicket(ctx: SizingContext | null): PerTicketResolution {
  * Compute the structural deployment ceiling for one config/equity snapshot.
  * Pure and total: invalid inputs yield `known: false` with null caps.
  */
-export function computeCapitalDeploymentPlan(
-  input: CapitalDeploymentPlanInput,
-): CapitalDeploymentPlan {
+function computeCapitalDeploymentPlan(input: CapitalDeploymentPlanInput): CapitalDeploymentPlan {
   const normalized = normalizeInput(input);
   const caps = resolveCaps(input, normalized);
   const sizingContext = buildSizingContext(input, normalized, caps);

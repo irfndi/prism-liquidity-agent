@@ -1,13 +1,41 @@
 import { describe, expect, it } from "vitest";
 import {
-  computeCapitalDeploymentPlan,
-  effectiveReferencePoolTvlUsd,
+  capitalDeploymentPlanFromConfig,
+  type CapitalDeploymentPlan,
   type CapitalDeploymentPlanInput,
 } from "../engine/capital-deployment.js";
 import { computeEntrySizeUsd } from "../engine/entry-sizing.js";
 import { checkCapitalDeploymentConfig } from "../cli/doctor.js";
 import { capitalDeploymentStatusLines } from "../cli/status.js";
 import { computeCapitalEfficiency } from "../engine/capital-efficiency.js";
+
+/** Exercise the production entry point (`capitalDeploymentPlanFromConfig`,
+ *  the surface harness/HTTP/doctor use); the core planner is module-private. */
+function computeCapitalDeploymentPlan(input: CapitalDeploymentPlanInput): CapitalDeploymentPlan {
+  return capitalDeploymentPlanFromConfig(
+    {
+      entrySizingMode: input.entrySizingMode,
+      minEntrySizeUsd: input.minEntrySizeUsd,
+      entrySizeFloorUsd: input.entrySizeFloorUsd,
+      minEntrySizePct: input.minEntrySizePct,
+      maxEntrySizeUsd: input.maxEntrySizeUsd,
+      maxEntrySizePct: input.maxEntrySizePct,
+      entrySizeWalletFraction: input.walletFraction,
+      entrySizeTvlFraction: input.tvlFraction,
+      maxPerPoolAllocationPct: input.maxPerPoolAllocationPct,
+      idleRedeployEnabled: input.idleRedeployEnabled,
+      minPoolTvlUsd: input.poolTvlUsd,
+      marketScanEnabled: false,
+    },
+    {
+      equityUsd: input.equityUsd,
+      cashUsd: input.cashUsd,
+      deployedUsd: input.deployedUsd,
+      slotsMax: input.slotsMax,
+      slotsUsed: input.slotsUsed,
+    },
+  );
+}
 
 /** Research-note defaults: wallet-fraction 0.5, TVL fraction 0.005, static
  *  max $500, per-pool allocation 40% unless a case overrides them. */
@@ -258,24 +286,29 @@ describe("computeCapitalDeploymentPlan — unknown inputs fail safe", () => {
   });
 });
 
-describe("effectiveReferencePoolTvlUsd", () => {
+describe("reference pool TVL (via capitalDeploymentPlanFromConfig)", () => {
   it("market-scan floor is the max of pre-filter and market-gate minima", () => {
+    const referenceTvl = (
+      config: Parameters<typeof capitalDeploymentPlanFromConfig>[0],
+    ): number | null =>
+      capitalDeploymentPlanFromConfig(config, { equityUsd: null, cashUsd: null, slotsMax: null })
+        .referencePoolTvlUsd;
     expect(
-      effectiveReferencePoolTvlUsd({
+      referenceTvl({
         minPoolTvlUsd: 30_000,
         marketScanMinTvlUsd: 50_000,
         marketScanEnabled: true,
       }),
     ).toBe(50_000);
     expect(
-      effectiveReferencePoolTvlUsd({
+      referenceTvl({
         minPoolTvlUsd: 30_000,
         marketScanMinTvlUsd: 50_000,
         marketScanEnabled: false,
       }),
     ).toBe(30_000);
-    expect(effectiveReferencePoolTvlUsd({ minPoolTvlUsd: 0 })).toBeNull();
-    expect(effectiveReferencePoolTvlUsd({})).toBeNull();
+    expect(referenceTvl({ minPoolTvlUsd: 0 })).toBeNull();
+    expect(referenceTvl({})).toBeNull();
   });
 });
 
