@@ -313,7 +313,7 @@ export function effectiveEntryMinTicketUsd(input: {
 }
 
 export interface IdleRedeploySizeInput {
-  /** Idle capital detected this cycle (USDC wallet balance live; undeployed paper seed). */
+  /** Idle capital detected this cycle (USDC + priced SPL + free native SOL live; undeployed paper seed). */
   readonly idleCapitalUsd: number;
   /** Portfolio value = wallet + open positions, as sized by the risk gates. */
   readonly portfolioValueUsd: number;

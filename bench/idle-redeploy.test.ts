@@ -3,7 +3,12 @@ import { Effect, Layer } from "effect";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
 import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
-import { program, computeIdleRedeployConfidence } from "../engine/program.js";
+import {
+  program,
+  computeIdleRedeployConfidence,
+  computeLiveIdleCapitalUsd,
+} from "../engine/program.js";
+import { freeEntrySolLamports } from "../engine/entry-sol-budget.js";
 import {
   computeEntrySizeUsd,
   computeIdleRedeploySizeUsd,
@@ -39,7 +44,7 @@ import {
   type MeteoraPoolStats,
 } from "../engine/services.js";
 import type { PoolState } from "../engine/types.js";
-import { USDC_MINT } from "../engine/constants.js";
+import { GAS_RESERVE_LAMPORTS, SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { defaultAppConfig, makePool, makeBinArray, asOwner, runProgramCycle } from "./helpers.js";
 
 // Deterministic network boundary: program cycles lazily consult the Gecko
@@ -161,6 +166,106 @@ describe("computeIdleRedeploySizeUsd — widened redeploy size", () => {
         maxSizeUsd: 2000,
       }),
     ).toBe(0);
+  });
+});
+
+// ─── Pure live idle-capital source ───────────────────────────────────────────
+
+describe("computeLiveIdleCapitalUsd — priced wallet holdings + free native SOL", () => {
+  // 1.25 SOL native with the standard 0.02 SOL gas reserve subtracted.
+  const freeSolLamports = freeEntrySolLamports(1_250_000_000n, GAS_RESERVE_LAMPORTS);
+  const usdcHolding = (amount: bigint) => ({ amountAtomic: amount, decimals: 6 });
+  const solPriceMap = (price: number | undefined) =>
+    price === undefined ? new Map<string, number>() : new Map([[SOL_MINT, price]]);
+
+  it("SOL-only wallet: free native SOL (after gas reserve) at the live price", () => {
+    expect(freeSolLamports).toBe(1_230_000_000n);
+    expect(
+      computeLiveIdleCapitalUsd({
+        holdings: new Map(),
+        prices: solPriceMap(150),
+        freeNativeSolLamports: freeSolLamports,
+      }),
+    ).toBeCloseTo(184.5, 10);
+  });
+
+  it("USDC counts at par even when no price entry is present", () => {
+    expect(
+      computeLiveIdleCapitalUsd({
+        holdings: new Map([[USDC_MINT, usdcHolding(500_000_000n)]]),
+        prices: new Map(),
+        freeNativeSolLamports: 0n,
+      }),
+    ).toBe(500);
+  });
+
+  it("priced SPL holdings (including wSOL) add to USDC at par and free SOL", () => {
+    const holdings = new Map<string, { amountAtomic: bigint; decimals: number }>([
+      [USDC_MINT, usdcHolding(500_000_000n)], // $500 at par
+      [SOL_MINT, { amountAtomic: 2_000_000_000n, decimals: 9 }], // 2 wSOL × $150 = $300
+    ]);
+    expect(
+      computeLiveIdleCapitalUsd({
+        holdings,
+        prices: solPriceMap(150),
+        freeNativeSolLamports: freeSolLamports,
+      }),
+    ).toBeCloseTo(984.5, 10);
+  });
+
+  it("unknown/non-positive/missing prices fail closed per holding, never fabricated", () => {
+    const unpricedMint = "Unpriced111111111111111111111111111111111";
+    const holdings = new Map([
+      [USDC_MINT, usdcHolding(25_000_000n)],
+      [unpricedMint, { amountAtomic: 1_000_000_000n, decimals: 6 }],
+    ]);
+    for (const solPriceUsd of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        computeLiveIdleCapitalUsd({
+          holdings: new Map(),
+          prices: solPriceMap(solPriceUsd),
+          freeNativeSolLamports: freeSolLamports,
+        }),
+      ).toBe(0);
+      expect(
+        computeLiveIdleCapitalUsd({
+          holdings,
+          prices: solPriceMap(solPriceUsd),
+          freeNativeSolLamports: freeSolLamports,
+        }),
+      ).toBe(25);
+    }
+    expect(
+      computeLiveIdleCapitalUsd({
+        holdings,
+        prices: new Map([[unpricedMint, Number.NaN]]),
+        freeNativeSolLamports: freeSolLamports,
+      }),
+    ).toBe(25);
+  });
+
+  it("zero/negative/invalid components never fabricate idle USD", () => {
+    expect(
+      computeLiveIdleCapitalUsd({
+        holdings: new Map([[USDC_MINT, usdcHolding(-5_000_000n)]]),
+        prices: solPriceMap(150),
+        freeNativeSolLamports: 0n,
+      }),
+    ).toBe(0);
+    expect(
+      computeLiveIdleCapitalUsd({
+        holdings: new Map([[USDC_MINT, { amountAtomic: 1_000_000n, decimals: Number.NaN }]]),
+        prices: solPriceMap(150),
+        freeNativeSolLamports: -1n,
+      }),
+    ).toBe(0);
+    expect(
+      computeLiveIdleCapitalUsd({
+        holdings: new Map([[USDC_MINT, { amountAtomic: 1_000_000n, decimals: 31 }]]),
+        prices: solPriceMap(150),
+        freeNativeSolLamports: 1_000_000n,
+      }),
+    ).toBeCloseTo(0.15, 10);
   });
 });
 
@@ -381,6 +486,7 @@ interface CycleResult {
     poolAddress: string;
     confidence: number;
     positionId: string | null;
+    riskResult?: { readonly approved: boolean } | undefined;
   }>;
 }
 
@@ -842,6 +948,163 @@ describe("program — idle-redeploy entry-backoff guard (P2)", () => {
     const redeploy = decisions.filter((d) => d.reasoning.includes("[idle-redeploy]"));
     expect(redeploy.some((d) => d.reasoning.includes("backoff active"))).toBe(true);
     expect(redeploy.every((d) => !d.executed)).toBe(true);
+  }, 20_000);
+});
+
+// ─── Program: SOL-funded idle source (free native SOL counts, fail-closed) ──
+
+describe("program — idle-redeploy SOL-aware idle capital", () => {
+  const MEME_MINT = "SomeMemeMint11111111111111111111111111111111";
+
+  function liveIdleLayer(opts: {
+    readonly nativeLamports: bigint;
+    readonly prices: Record<string, number> | null;
+    readonly holdings: Map<string, { amountAtomic: bigint; decimals: number }>;
+    readonly autonomousTokenMode?: AppConfig["autonomousTokenMode"];
+    readonly idleRedeployThresholdUsd?: number;
+  }) {
+    // Live fills are keyed by position pubkey: mint a unique one per entry or
+    // the normal + redeploy fills overwrite each other in the ledger.
+    let entryCount = 0;
+    return makeProgramLayer({
+      adapter: makeProgramAdapter(
+        { [POOL]: makePool({ address: POOL }) },
+        {
+          hasWallet: () => true,
+          getWalletAddress: () => "sol-funded-wallet",
+          getWalletHoldings: () => Effect.succeed(opts.holdings),
+          getNativeSolBalance: () => Effect.succeed(opts.nativeLamports),
+          getTokenPrices: () => Effect.succeed(opts.prices ?? {}),
+          enterPosition: (_pool: string, _l: number, _u: number, sizeUsd: number) => {
+            entryCount += 1;
+            return Effect.succeed({
+              positionPubKey: `mock-pos-${entryCount}`,
+              txSignature: "mock-tx",
+              depositMode: "two-sided" as const,
+              amountXUsd: sizeUsd / 2,
+              amountYUsd: sizeUsd / 2,
+              entryOverheadUsd: 0,
+            });
+          },
+        },
+      ),
+      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats()) },
+      configOverrides: {
+        paperTrading: false,
+        autonomousTokenMode: opts.autonomousTokenMode ?? "canary",
+        watchlistPools: [POOL],
+        idleRedeployEnabled: true,
+        idleRedeployThresholdUsd: opts.idleRedeployThresholdUsd ?? 500,
+        idleRedeployMaxSizeUsd: 2000,
+        maxPositionsPerPool: 2,
+        maxOpenPositions: 5,
+      },
+    });
+  }
+
+  it("SOL-only wallet with a live SOL price deploys idle SOL at the widened size", async () => {
+    // No USDC at all; 100 SOL native at $150 → free SOL ≈ $14,997 idle.
+    const layer = liveIdleLayer({
+      nativeLamports: 100_000_000_000n,
+      prices: { [SOL_MINT]: 150 },
+      holdings: new Map(),
+    });
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const { positions, decisions } = await runOneCycle(layer as never);
+
+    expect(positions).toHaveLength(2);
+    const sizes = positions.map((p) => p.depositedUsd).sort((a, b) => a - b);
+    expect(sizes).toEqual([500, 2000]);
+    const redeployExecuted = decisions.filter(
+      (d) => d.reasoning.includes("[idle-redeploy]") && d.executed && d.action === "ENTER",
+    );
+    expect(redeployExecuted).toHaveLength(1);
+    // No risk-gate bypass: the redeploy still cleared the unchanged risk tail.
+    expect(redeployExecuted[0]!.riskResult?.approved).toBe(true);
+  }, 20_000);
+
+  it("SOL-only wallet with unknown SOL price fails closed: no redeploy, no positions", async () => {
+    const layer = liveIdleLayer({
+      nativeLamports: 100_000_000_000n,
+      prices: null,
+      holdings: new Map(),
+    });
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const { positions, decisions } = await runOneCycle(layer as never);
+
+    expect(positions).toHaveLength(0);
+    expect(decisions.some((d) => d.reasoning.includes("[idle-redeploy]"))).toBe(false);
+  }, 20_000);
+
+  it("priced free SOL below the threshold does not trigger the pass", async () => {
+    // 1.25 SOL × $150 − gas reserve ≈ $184.50 idle ≤ $500 threshold.
+    const layer = liveIdleLayer({
+      nativeLamports: 1_250_000_000n,
+      prices: { [SOL_MINT]: 150 },
+      holdings: new Map(),
+    });
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const { positions, decisions } = await runOneCycle(layer as never);
+
+    // The normal lane may open a SOL-budget-sized entry, but the redeploy
+    // pass itself stays silent below threshold.
+    expect(positions).toHaveLength(1);
+    expect(decisions.some((d) => d.reasoning.includes("[idle-redeploy]"))).toBe(false);
+  }, 20_000);
+
+  it("priced SPL holdings (including wSOL) fund the idle calculation", async () => {
+    const holdings = new Map<string, { amountAtomic: bigint; decimals: number }>([
+      [SOL_MINT, { amountAtomic: 10_000_000_000n, decimals: 9 }], // 10 wSOL × $150 = $1,500
+      [MEME_MINT, { amountAtomic: 1_000_000_000n, decimals: 6 }], // 1,000 × $1 = $1,000
+    ]);
+    // Plain live (USDC-funded) has no SOL budget gate, so idle is driven by
+    // the priced SPL holdings ($2,500). The 0.2 SOL native balance only
+    // clears the live-entry SOL floor (0.18 SOL); its free portion adds ~$27.
+    const layer = liveIdleLayer({
+      nativeLamports: 200_000_000n,
+      prices: { [SOL_MINT]: 150, [MEME_MINT]: 1 },
+      holdings,
+      autonomousTokenMode: "off",
+    });
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const { positions, decisions } = await runOneCycle(layer as never);
+
+    expect(positions).toHaveLength(2);
+    expect(decisions.some((d) => d.reasoning.includes("[idle-redeploy]") && d.executed)).toBe(true);
+  }, 20_000);
+
+  it("unpriced SPL holdings fail closed: no fabricated idle capital", async () => {
+    const holdings = new Map<string, { amountAtomic: bigint; decimals: number }>([
+      [MEME_MINT, { amountAtomic: 1_000_000_000_000n, decimals: 6 }],
+    ]);
+    // 0.2 SOL native clears the live-entry floor and contributes only ~$27
+    // of priced idle; the unpriced meme holding must contribute 0, so the
+    // redeploy pass stays silent while the normal entry still runs.
+    const layer = liveIdleLayer({
+      nativeLamports: 200_000_000n,
+      prices: { [SOL_MINT]: 150 },
+      holdings,
+      autonomousTokenMode: "off",
+    });
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const { positions, decisions } = await runOneCycle(layer as never);
+
+    expect(positions).toHaveLength(1);
+    expect(decisions.some((d) => d.reasoning.includes("[idle-redeploy]"))).toBe(false);
+  }, 20_000);
+
+  it("plain live mode counts gas-reserve-subtracted native SOL at the live price", async () => {
+    const layer = liveIdleLayer({
+      nativeLamports: 100_000_000_000n,
+      prices: { [SOL_MINT]: 150 },
+      holdings: new Map(),
+      autonomousTokenMode: "off",
+    });
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const { positions, decisions } = await runOneCycle(layer as never);
+
+    expect(positions).toHaveLength(2);
+    expect(decisions.some((d) => d.reasoning.includes("[idle-redeploy]") && d.executed)).toBe(true);
   }, 20_000);
 });
 

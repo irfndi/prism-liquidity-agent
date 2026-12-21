@@ -49,6 +49,8 @@ import { installStartupHelpers, startupLiveRuntime } from "./cycle/startup-and-h
 import { resolveAutonomousExecution } from "./cycle/program-policy.js";
 import { installScanUniverseHelpers } from "./cycle/scan-universe.js";
 import { installIdleRedeployHelpers } from "./cycle/idle-redeploy.js";
+export { computeLiveIdleCapitalUsd } from "./cycle/idle-redeploy.js";
+export type { LiveIdleCapitalUsdInput } from "./cycle/idle-redeploy.js";
 import { installPostCycleHelpers } from "./cycle/post-cycle-maintenance.js";
 import { installClaimFeesHelpers } from "./cycle/live-claim-fees.js";
 import { installPoolScreeningHelpers } from "./cycle/live-pool-screening.js";
