@@ -15,9 +15,14 @@ import { createPositionEventStore } from "./db/position-events.js";
 import { createPositionStore } from "./db/positions.js";
 import { createSettlementStore } from "./db/settlements.js";
 import { createProposalStore } from "./db/proposals.js";
-import { createSnapshotStore } from "./db/snapshots.js";
+import { createSnapshotStore, insertPoolSnapshot } from "./db/snapshots.js";
 import { createSignalStore } from "./db/signals.js";
-import { createAuditMemoryStore } from "./db/audit-and-memory.js";
+import {
+  createAuditMemoryStore,
+  insertAuditRecord,
+  type AuditRecord,
+} from "./db/audit-and-memory.js";
+import type { PoolSnapshot } from "./types.js";
 import { createCandidateOpsStore } from "./db/candidates-and-ops.js";
 import { createPaperStore } from "./db/paper.js";
 
@@ -76,17 +81,62 @@ export const DbLive = (dbPath?: string) =>
       const contractError = (input: ContractErrorInput): Error =>
         new PersistenceContractError(input);
 
+      const snapshotStore = createSnapshotStore(db);
+      const auditStore = createAuditMemoryStore(db);
+      // Per-cycle diagnostic batch: audit rows and pool snapshots are
+      // buffered while a batch is active and flushed in one SQLite
+      // transaction. Position/event/settlement writes stay immediate.
+      let batchActive = false;
+      let pendingAudits: AuditRecord[] = [];
+      let pendingSnapshots: PoolSnapshot[] = [];
+      const flushPersistenceBatch = (): Effect.Effect<void, Error> =>
+        Effect.suspend(() => {
+          if (!batchActive) return Effect.void;
+          batchActive = false;
+          const audits = pendingAudits;
+          const snapshots = pendingSnapshots;
+          pendingAudits = [];
+          pendingSnapshots = [];
+          if (audits.length === 0 && snapshots.length === 0) return Effect.void;
+          return tryDb(() => {
+            db.transaction(() => {
+              for (const record of audits) insertAuditRecord(db, record);
+              for (const snapshot of snapshots) insertPoolSnapshot(db, snapshot);
+            })();
+          });
+        });
+
       const api: DbApi = {
         db,
         ...createPositionStore(db),
         ...createPositionEventStore(db),
         ...createSettlementStore(db, contractError),
         ...createProposalStore(db),
-        ...createSnapshotStore(db),
+        ...snapshotStore,
         ...createSignalStore(db),
-        ...createAuditMemoryStore(db),
+        ...auditStore,
         ...createCandidateOpsStore(db, contractError),
         ...createPaperStore(db),
+        saveAudit: (record) =>
+          batchActive
+            ? Effect.sync(() => {
+                pendingAudits.push(record);
+              })
+            : auditStore.saveAudit(record),
+        saveSnapshot: (snapshot) =>
+          batchActive
+            ? Effect.sync(() => {
+                pendingSnapshots.push(snapshot);
+              })
+            : snapshotStore.saveSnapshot(snapshot),
+        beginPersistenceBatch: () =>
+          Effect.sync(() => {
+            if (batchActive) return;
+            batchActive = true;
+            pendingAudits = [];
+            pendingSnapshots = [];
+          }),
+        flushPersistenceBatch,
         runLifecycleMaintenance: () =>
           tryDb(() => {
             runDbLifecycleMaintenance(db);

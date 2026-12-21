@@ -167,6 +167,36 @@ const benchDb = Effect.gen(function* () {
     scalars.auditMetricsJsonStoredBytes =
       Effect.runSync(dbApi.getRecentAudit(1))[0]?.metricsJson?.length ?? 0;
 
+    // 4b) Realistic per-cycle persistence tail: 30 pools × (snapshot + audit)
+    // repeated 100 cycles, autocommit per row vs one transaction per cycle.
+    const beginBatch = dbApi.beginPersistenceBatch;
+    const flushBatch = dbApi.flushPersistenceBatch;
+    if (beginBatch !== undefined && flushBatch !== undefined) {
+      const cycles = 100;
+      const perCycle = 30;
+      const ops = cycles * perCycle;
+      t("cyclePersistence30_autocommit", ops, () => {
+        for (let c = 0; c < cycles; c++) {
+          const base = 1_810_000_000_000 + c * 1000;
+          for (let i = 0; i < perCycle; i++) {
+            Effect.runSync(dbApi.saveSnapshot({ ...snap, timestamp: base + i }));
+            Effect.runSync(api.recordDecision({ ...rec, timestamp: base + i }));
+          }
+        }
+      });
+      t("cyclePersistence30_batched", ops, () => {
+        for (let c = 0; c < cycles; c++) {
+          const base = 1_820_000_000_000 + c * 1000;
+          Effect.runSync(beginBatch());
+          for (let i = 0; i < perCycle; i++) {
+            Effect.runSync(dbApi.saveSnapshot({ ...snap, timestamp: base + i }));
+            Effect.runSync(api.recordDecision({ ...rec, timestamp: base + i }));
+          }
+          Effect.runSync(flushBatch());
+        }
+      });
+    }
+
     // 5) Closed-ledger structural comparison: legacy full fetch + JS filters
     // (per-pool-per-cycle pattern) vs targeted SQL-side queries, on a
     // 10k-row closed history (~40 days at fast-churn 250 closes/day).
@@ -241,6 +271,14 @@ console.warn = realWarn;
 console.error = realError;
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
+
+const unbatchedTiming = timings["cyclePersistence30_autocommit"];
+const batchedTiming = timings["cyclePersistence30_batched"];
+if (unbatchedTiming !== undefined && batchedTiming !== undefined && batchedTiming.perOpUs > 0) {
+  scalars.batchPersistenceSpeedup = round(unbatchedTiming.perOpUs / batchedTiming.perOpUs);
+  scalars.cyclePersistence30_autocommit_msPerCycle = round(unbatchedTiming.totalMs / 100);
+  scalars.cyclePersistence30_batched_msPerCycle = round(batchedTiming.totalMs / 100);
+}
 
 const json = process.argv.includes("--json");
 if (json) {
