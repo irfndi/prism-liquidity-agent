@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   DLMMStrategy,
-  passesMeasuredCandidateGates,
+  evaluateCandidateGates,
   preFilterFailures,
   recommendStrategy,
   refreshConfigBackedThresholds,
@@ -99,17 +99,8 @@ describe("DLMMStrategy", () => {
       expect(result.score).toBe(1);
       expect(result.flags).toEqual([]);
       expect(
-        passesMeasuredCandidateGates(
-          true,
-          15.16,
-          1.2,
-          true,
-          result.score,
-          true,
-          1,
-          53_470.687,
-          20_000,
-        ),
+        evaluateCandidateGates(true, 15.16, 1.2, true, result.score, true, 1, 53_470.687, 20_000)
+          .passed,
       ).toBe(true);
     });
 

@@ -364,8 +364,8 @@ describe("safety screening + blacklist enforcement (Wave 2)", () => {
       "pool should still be processed when the blacklist transport fails",
     ).toBeGreaterThan(0);
     expect(
-      forPool.every((d) => d.riskResult.approved),
-      `expected no risk/screening rejections, got: ${stringifySafe(forPool.map((d) => d.riskResult))}`,
+      forPool.every((d) => d.riskResult.approved || d.reasoning.includes("[candidate-gate]")),
+      `expected no risk/screening rejections (only the downstream [candidate-gate] may reject on this heuristic fixture), got: ${stringifySafe(forPool.map((d) => d.riskResult))}`,
     ).toBe(true);
   }, 15_000);
 
@@ -620,8 +620,8 @@ describe("safety screening + blacklist enforcement (Wave 2)", () => {
       "pool should still be processed when metadata is unavailable",
     ).toBeGreaterThan(0);
     expect(
-      forPool.every((d) => d.riskResult.approved),
-      `expected no screening rejections, got: ${stringifySafe(forPool.map((d) => d.riskResult))}`,
+      forPool.every((d) => d.riskResult.approved || d.reasoning.includes("[candidate-gate]")),
+      `expected no screening rejections (only the downstream [candidate-gate] may reject on this heuristic fixture), got: ${stringifySafe(forPool.map((d) => d.riskResult))}`,
     ).toBe(true);
   }, 15_000);
 
@@ -1261,8 +1261,8 @@ describe("freeze-authority allowlist + smart screening (Wave 17)", () => {
       0,
     );
     expect(
-      forPool.every((d) => d.riskResult.approved),
-      `expected no screening rejection for an allowlisted freeze mint, got: ${stringifySafe(forPool.map((d) => d.riskResult))}`,
+      forPool.every((d) => d.riskResult.approved || d.reasoning.includes("[candidate-gate]")),
+      `expected no screening rejection for an allowlisted freeze mint (only the downstream [candidate-gate] may reject on this heuristic fixture), got: ${stringifySafe(forPool.map((d) => d.riskResult))}`,
     ).toBe(true);
   }, 15_000);
 
@@ -1309,8 +1309,8 @@ describe("freeze-authority allowlist + smart screening (Wave 17)", () => {
       "smart-screened freeze pool should continue into the pipeline, not be rejected",
     ).toBeGreaterThan(0);
     expect(
-      forPool.every((d) => d.riskResult.approved),
-      `expected an approved pipeline decision (no safety rejection), got: ${stringifySafe(forPool.map((d) => d.riskResult))}`,
+      forPool.every((d) => d.riskResult.approved || d.reasoning.includes("[candidate-gate]")),
+      `expected no safety rejection (only the downstream [candidate-gate] may reject on this heuristic fixture), got: ${stringifySafe(forPool.map((d) => d.riskResult))}`,
     ).toBe(true);
     expect(
       forPool.some((d) => d.reasoning.toLowerCase().includes("[safety]")),
@@ -1470,8 +1470,8 @@ describe("token-risk overlay + freeze screening (Wave 18)", () => {
         "Jupiter-verified freeze pool should be processed, not rejected",
       ).toBeGreaterThan(0);
       expect(
-        forPool.every((d) => d.riskResult.approved),
-        `expected no safety rejection, got: ${stringifySafe(forPool.map((d) => d.riskResult))}`,
+        forPool.every((d) => d.riskResult.approved || d.reasoning.includes("[candidate-gate]")),
+        `expected no safety rejection (only the downstream [candidate-gate] may reject on this heuristic fixture), got: ${stringifySafe(forPool.map((d) => d.riskResult))}`,
       ).toBe(true);
     } finally {
       restore();

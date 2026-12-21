@@ -402,11 +402,19 @@ describe("stats source propagation — datapi vs gecko vs heuristic", () => {
     expect(hasMeasuredVolume(metrics!)).toBe(false);
     expect(hasMeasuredFees(metrics!)).toBe(false);
     // No [fee-il-gate] rejection (fabricated ratio must not reject), and no
-    // ENTER at all (volume-unknown path).
+    // executed ENTER (volume-unknown path): the explicit [candidate-gate]
+    // rejection names the unmeasured volume leg instead of the old silent
+    // default-HOLD fallthrough (#712).
     const gateRejects = rows_.filter((d) => d.reasoning.includes("[fee-il-gate]"));
     expect(gateRejects, "heuristic must not reject via [fee-il-gate]").toHaveLength(0);
-    const enters = rows_.filter((d) => d.action === "ENTER");
+    const enters = rows_.filter((d) => d.action === "ENTER" && d.executed);
     expect(enters, "volume-unknown heuristic pool must not ENTER").toHaveLength(0);
+    const candidateRejects = rows_.filter((d) => d.reasoning.includes("[candidate-gate]"));
+    expect(
+      candidateRejects,
+      "volume-unknown pool is rejected explicitly at the candidate gate",
+    ).toHaveLength(1);
+    expect(candidateRejects[0]!.reasoning).toContain("volumeAuthenticity unmeasured");
   }, 15_000);
 
   it("heuristic fee/IL EXIT gate is skipped despite a fabricated-low ratio (tracked position stays)", async () => {
@@ -525,10 +533,13 @@ describe("modeled fee/IL is excluded from EVERY ENTER gate (fees unknown)", () =
     const enters = rows_.filter((d) => d.action === "ENTER" && d.reasoning.includes("Strong pool"));
     expect(enters, "a known sub-×1.5 ratio must still gate the volume candidate").toHaveLength(0);
     const holds = rows_.filter((d) => d.action === "HOLD");
+    expect(holds, "no silent HOLD fallthrough when the candidate rejects (#712)").toHaveLength(0);
+    const candidateRejects = rows_.filter((d) => d.reasoning.includes("[candidate-gate]"));
     expect(
-      holds,
-      "the pool falls through to HOLD when the known ratio fails the candidate",
+      candidateRejects,
+      "the known sub-floor ratio rejects explicitly at the candidate gate",
     ).toHaveLength(1);
+    expect(candidateRejects[0]!.reasoning).toContain("feeIlRatio");
   }, 15_000);
 });
 

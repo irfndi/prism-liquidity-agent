@@ -12,7 +12,8 @@ import { isKnownFallingKnife } from "../scan-set.js";
 import {
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
   driftGateRejected,
-  passesMeasuredCandidateGates,
+  evaluateCandidateGates,
+  formatCandidateGateFailures,
   weightedEntryScore,
 } from "../strategy-service.js";
 import { isTaEnterBlocked, resolveTaEntryDip } from "../ta-signals.js";
@@ -57,7 +58,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
     // Idle redeploy is an add: blocked on a pool with a blind-marked position.
     if (frame.poolHasStaleRead()) return null;
     if (
-      passesMeasuredCandidateGates(
+      evaluateCandidateGates(
         hasMeasuredFees(frame.metrics),
         frame.feeIlRatio,
         rt.laneThresholds[frame.prospectiveLane].minFeeIlRatio,
@@ -67,7 +68,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         frame.binUtilization,
         frame.pool.tvlUsd,
         rt.config.minPoolTvlUsd,
-      )
+      ).passed
     ) {
       const entryScore = weightedEntryScore(
         frame.momentumMetrics,
@@ -916,34 +917,58 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
     }
 
     return Effect.gen(function* () {
-      if (
-        passesMeasuredCandidateGates(
-          hasMeasuredFees(frame.metrics),
-          frame.feeIlRatio,
-          rt.laneThresholds[frame.prospectiveLane].minFeeIlRatio,
-          hasMeasuredVolume(frame.metrics),
-          frame.volumeAuth,
-          frame.metrics.binUtilizationKnown,
-          frame.binUtilization,
-          frame.pool.tvlUsd,
-          rt.config.minPoolTvlUsd,
-        )
-      ) {
-        const entryScore = weightedEntryScore(
-          frame.momentumMetrics,
-          rt.laneSignalWeights[frame.prospectiveLane],
-          resolveMomentumScoreArgs(
-            rt.config.entryMomentumReferenceBins,
-            rt.config.entryMomentumScoreWeight,
-          ),
-        );
-        if (entryScore <= rt.config.weightedEntryScoreThreshold) {
-          yield* recordWeightedScoreRejection(entryScore);
-          return { rejected: true, qualified: false, entryScore: null };
-        }
-        return { rejected: false, qualified: true, entryScore };
+      const verdict = evaluateCandidateGates(
+        hasMeasuredFees(frame.metrics),
+        frame.feeIlRatio,
+        rt.laneThresholds[frame.prospectiveLane].minFeeIlRatio,
+        hasMeasuredVolume(frame.metrics),
+        frame.volumeAuth,
+        frame.metrics.binUtilizationKnown,
+        frame.binUtilization,
+        frame.pool.tvlUsd,
+        rt.config.minPoolTvlUsd,
+      );
+      if (!verdict.passed) {
+        // Explicit [candidate-gate] rejection instead of the silent
+        // qualified:false fallthrough to the default HOLD: the audit row
+        // names every failing leg with its actual/required values. Like
+        // [weighted-score] below, the rejection consumes the ENTER slot —
+        // no ENTER is pushed and no default HOLD follows. Early-rejected
+        // pools never reach here (their gate already audited), so this
+        // row is the only candidate-gate record for the pool-cycle.
+        const detail = formatCandidateGateFailures(verdict.failures);
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "ENTER",
+            confidence: 0,
+            reasoning: `[candidate-gate] ${detail}`,
+            metrics: frame.metrics,
+            riskResult: {
+              approved: false,
+              reason: `[candidate-gate] ${detail}`,
+            },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        return { rejected: true, qualified: false, entryScore: null };
       }
-      return { rejected: false, qualified: false, entryScore: null };
+      const entryScore = weightedEntryScore(
+        frame.momentumMetrics,
+        rt.laneSignalWeights[frame.prospectiveLane],
+        resolveMomentumScoreArgs(
+          rt.config.entryMomentumReferenceBins,
+          rt.config.entryMomentumScoreWeight,
+        ),
+      );
+      if (entryScore <= rt.config.weightedEntryScoreThreshold) {
+        yield* recordWeightedScoreRejection(entryScore);
+        return { rejected: true, qualified: false, entryScore: null };
+      }
+      return { rejected: false, qualified: true, entryScore };
     });
   }
   frame.redeployQualityGateInputs = redeployQualityGateInputs;

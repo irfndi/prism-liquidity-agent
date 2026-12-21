@@ -1366,8 +1366,46 @@ function confidenceFromKnownSignals(
   return Math.min(Math.max(confidence, 0), 0.85);
 }
 
-/** Measured-only ENTER candidate conditions (modeled fee/IL never votes). */
-export function passesMeasuredCandidateGates(
+/**
+ * Hard ENTER candidate floors — the single source for the live, replay and
+ * idle-redeploy candidate verdicts (Lean twin: `candidate_gates` in
+ * Kernels.lean). The floors are deliberately distinct from the softer
+ * pre-filter thresholds (`VOLUME_AUTH_THRESHOLD`, `MIN_BIN_UTILIZATION`):
+ * a pool may pass the pre-filter yet still fail candidacy here. Every leg
+ * is a STRICT `>` comparison, so sitting exactly on a floor fails.
+ */
+const CANDIDATE_FEE_IL_MULTIPLIER = 1.5;
+const CANDIDATE_VOLUME_AUTH_MIN = 0.8;
+const CANDIDATE_BIN_UTILIZATION_MIN = 0.4;
+const CANDIDATE_TVL_MULTIPLIER = 2;
+
+export type CandidateGateLeg = "feeIlRatio" | "volumeAuthenticity" | "binUtilization" | "tvlUsd";
+
+export interface CandidateGateFailure {
+  readonly leg: CandidateGateLeg;
+  /** Observed value this cycle (the unmeasured model's print when unknown). */
+  readonly actual: number;
+  /** Strict floor the actual must exceed. */
+  readonly required: number;
+}
+
+export interface CandidateGateVerdict {
+  readonly passed: boolean;
+  readonly failures: ReadonlyArray<CandidateGateFailure>;
+}
+
+/**
+ * Measured-only ENTER candidate verdict (modeled fee/IL never votes): the
+ * fee/IL leg is conditional on measured provenance (an unknown ratio is
+ * neither trusted nor penalized), while volume authenticity and bin
+ * utilization FAIL CLOSED on unknown provenance — a fabricated print
+ * cannot qualify a pool. `passed` is exactly `failures.length === 0`, and
+ * every failing leg is reported with its concrete actual/required values
+ * so the `[candidate-gate]` audit row can name why candidacy failed.
+ * For volumeAuthenticity/binUtilization, a failure whose actual already
+ * exceeds `required` can only be an unknown-provenance leg.
+ */
+export function evaluateCandidateGates(
   feeIlRatioKnown: boolean,
   feeIlRatio: number,
   minFeeIlRatio: number,
@@ -1377,16 +1415,59 @@ export function passesMeasuredCandidateGates(
   binUtilization: number,
   tvlUsd: number,
   minPoolTvlUsd: number,
-): boolean {
-  const feeIlGate = feeIlRatioKnown ? feeIlRatio > minFeeIlRatio * 1.5 : true;
-  return (
-    feeIlGate &&
-    volumeAuthKnown &&
-    volumeAuth > 0.8 &&
-    binUtilKnown &&
-    binUtilization > 0.4 &&
-    tvlUsd > minPoolTvlUsd * 2
-  );
+): CandidateGateVerdict {
+  const failures: Array<CandidateGateFailure> = [];
+  if (feeIlRatioKnown && !(feeIlRatio > minFeeIlRatio * CANDIDATE_FEE_IL_MULTIPLIER)) {
+    failures.push({
+      leg: "feeIlRatio",
+      actual: feeIlRatio,
+      required: minFeeIlRatio * CANDIDATE_FEE_IL_MULTIPLIER,
+    });
+  }
+  if (!volumeAuthKnown || !(volumeAuth > CANDIDATE_VOLUME_AUTH_MIN)) {
+    failures.push({
+      leg: "volumeAuthenticity",
+      actual: volumeAuth,
+      required: CANDIDATE_VOLUME_AUTH_MIN,
+    });
+  }
+  if (!binUtilKnown || !(binUtilization > CANDIDATE_BIN_UTILIZATION_MIN)) {
+    failures.push({
+      leg: "binUtilization",
+      actual: binUtilization,
+      required: CANDIDATE_BIN_UTILIZATION_MIN,
+    });
+  }
+  if (!(tvlUsd > minPoolTvlUsd * CANDIDATE_TVL_MULTIPLIER)) {
+    failures.push({
+      leg: "tvlUsd",
+      actual: tvlUsd,
+      required: minPoolTvlUsd * CANDIDATE_TVL_MULTIPLIER,
+    });
+  }
+  return { passed: failures.length === 0, failures };
+}
+
+/** Audit-ready rendering of candidate-gate failures ("leg actual <= required required"). */
+export function formatCandidateGateFailures(failures: ReadonlyArray<CandidateGateFailure>): string {
+  return failures
+    .map((failure) => {
+      if (failure.leg === "tvlUsd") {
+        return `tvlUsd ${failure.actual.toFixed(0)} <= ${failure.required.toFixed(0)} required`;
+      }
+      const actual = failure.actual.toFixed(2);
+      const required = failure.required.toFixed(2);
+      // A failed leg whose print already exceeds the floor was rejected on
+      // provenance (unknown stats/bin source), not on the number itself.
+      if (
+        (failure.leg === "volumeAuthenticity" || failure.leg === "binUtilization") &&
+        failure.actual > failure.required
+      ) {
+        return `${failure.leg} unmeasured (${actual}, required > ${required} measured)`;
+      }
+      return `${failure.leg} ${actual} <= ${required} required`;
+    })
+    .join("; ");
 }
 
 /** REBALANCE/HOLD-lane confidence: measured fees take the lane formula;
