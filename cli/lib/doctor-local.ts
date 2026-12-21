@@ -32,6 +32,7 @@ import { activeDaemonLock, readLockfile } from "../lockfile.js";
 import { getApiBaseUrl, prismApiPost, readCredentials } from "../api.js";
 import {
   fallenAngelPrereqCheck,
+  checkCapitalDeploymentConfig,
   checkEntryCapConfig,
   checkConfigWarnings,
   checkUnknownConfigKeys,
@@ -448,6 +449,24 @@ export async function checkConfig(loaded?: LoadedDoctorConfig): Promise<DoctorCh
         launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
         marketScanAllowMintAuthorityRunner: config.marketScanAllowMintAuthorityRunner,
         marketScanMintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
+      }),
+      checkCapitalDeploymentConfig({
+        paperTrading: config.paperTrading,
+        paperPortfolioUsd: config.paperPortfolioUsd,
+        maxOpenPositions: config.maxOpenPositions,
+        entrySizeFloorUsd: config.entrySizeFloorUsd,
+        minEntrySizeUsd: config.minEntrySizeUsd,
+        minEntrySizePct: config.minEntrySizePct,
+        maxEntrySizeUsd: config.maxEntrySizeUsd,
+        maxEntrySizePct: config.maxEntrySizePct,
+        entrySizeWalletFraction: config.entrySizeWalletFraction,
+        entrySizeTvlFraction: config.entrySizeTvlFraction,
+        maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+        entrySizingMode: config.entrySizingMode,
+        idleRedeployEnabled: config.idleRedeployEnabled,
+        minPoolTvlUsd: config.minPoolTvlUsd,
+        marketScanMinTvlUsd: config.marketScanMinTvlUsd,
+        marketScanEnabled: config.marketScanEnabled,
       }),
       checkConfigWarnings(),
       checkTxHistoryRpcConfig({

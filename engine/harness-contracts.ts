@@ -359,6 +359,36 @@ const portfolioSummaryFields = {
   netIfClosedUsd: num(),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
+const capitalDeploymentPlanFields = {
+  known: bool(),
+  equityUsd: nullable(num()),
+  cashUsd: nullable(num()),
+  deployedUsd: nullable(num()),
+  slotsMax: nullable(num()),
+  slotsUsed: nullable(num()),
+  slotsRemaining: nullable(num()),
+  referencePoolTvlUsd: nullable(num()),
+  entrySizingMode: str(),
+  minTicketUsd: nullable(num()),
+  maxTicketUsd: nullable(num()),
+  staticMaxUsd: nullable(num()),
+  perTicketCapUsd: nullable(num()),
+  bindingConstraint: str(),
+  bindingConstraints: arr(),
+  tvlFractionCapUsd: nullable(num()),
+  walletFractionCapUsd: nullable(num()),
+  perPoolAllocationCapUsd: nullable(num()),
+  equityPctCapUsd: nullable(num()),
+  structuralMaxDeployedUsd: nullable(num()),
+  structuralDeploymentPct: nullable(num()),
+  idleCashUnderCapsUsd: nullable(num()),
+  additionalCapacityUsd: nullable(num()),
+  tvlRequiredForMaxTicketUsd: nullable(num()),
+  tvlRequiredForMinTicketUsd: nullable(num()),
+  idleRedeployEnabled: nullable(bool()),
+  warnings: arr(),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
 const capitalEfficiencyFields = {
   deployedUsd: num(),
   idleCashUsd: nullable(num()),
@@ -368,6 +398,7 @@ const capitalEfficiencyFields = {
   slotsMax: num(),
   slotUtilizationPct: nullable(num()),
   largestPositionSharePct: nullable(num()),
+  deploymentPlan: optional(obj(capitalDeploymentPlanFields)),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 const solEquityFields = {
