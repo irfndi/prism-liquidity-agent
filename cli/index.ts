@@ -522,6 +522,16 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./copy-feed.js")).copyFeedCommand]),
   },
   {
+    tokens: ["blizz"],
+    stubs: [
+      {
+        name: "blizz",
+        description: "Assess copy-trading wallets with Blizz wallet-quality verdicts (read-only)",
+      },
+    ],
+    load: exported(async () => [(await import("./blizz.js")).blizzCommand]),
+  },
+  {
     tokens: ["propose", "proposals", "approve", "reject"],
     stubs: [
       {

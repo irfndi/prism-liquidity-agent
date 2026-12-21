@@ -560,7 +560,11 @@ export class CircuitBreaker {
   private state: CircuitBreakerState = "CLOSED";
   private consecutiveFailures = 0;
   private openedAt = 0;
-  private halfOpenTrialInFlight = false;
+  /** Identity of the HALF_OPEN probe currently in flight; null when none is active. */
+  // oxlint-disable-next-line no-unused-private-class-members -- used via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
+  private activeHalfOpenTrialId: number | null = null;
+  // oxlint-disable-next-line no-unused-private-class-members -- used via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
+  private nextHalfOpenTrialId = 0;
   private readonly failureThreshold: number;
   private readonly resetTimeoutMs: number;
 
@@ -592,15 +596,16 @@ export class CircuitBreaker {
           }),
         );
       }
-      if (current === "HALF_OPEN" && this.halfOpenTrialInFlight) {
+      if (current === "HALF_OPEN" && this.activeHalfOpenTrialId !== null) {
         return yield* Effect.fail(
           new CircuitBreakerOpenError({
             message: "Circuit breaker is HALF_OPEN — a trial is already in flight",
           }),
         );
       }
-      if (current === "HALF_OPEN") {
-        this.halfOpenTrialInFlight = true;
+      const halfOpenTrialId = current === "HALF_OPEN" ? ++this.nextHalfOpenTrialId : null;
+      if (halfOpenTrialId !== null) {
+        this.activeHalfOpenTrialId = halfOpenTrialId;
       }
       return yield* effect.pipe(
         Effect.tap(() => Effect.sync(() => this.onSuccess())),
@@ -613,18 +618,25 @@ export class CircuitBreaker {
         ),
         Effect.ensuring(
           Effect.sync(() => {
-            this.halfOpenTrialInFlight = false;
+            // Only the execution that owns the half-open trial may release it:
+            // a stale pre-open execution finishing later must not clear the
+            // active trial flag (Covered by the Tear model and #738).
+            if (halfOpenTrialId !== null && this.activeHalfOpenTrialId === halfOpenTrialId) {
+              this.activeHalfOpenTrialId = null;
+            }
           }),
         ),
       );
     });
   }
 
+  // oxlint-disable-next-line no-unused-private-class-members -- called via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
   private onSuccess(): void {
     this.consecutiveFailures = 0;
     this.state = "CLOSED";
   }
 
+  // oxlint-disable-next-line no-unused-private-class-members -- called via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
   private onFailure(): void {
     this.consecutiveFailures++;
     if (this.consecutiveFailures >= this.failureThreshold) {
@@ -640,6 +652,6 @@ export class CircuitBreaker {
   reset(): void {
     this.state = "CLOSED";
     this.consecutiveFailures = 0;
-    this.halfOpenTrialInFlight = false;
+    this.activeHalfOpenTrialId = null;
   }
 }

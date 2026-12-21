@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import { Effect } from "effect";
-import { PublicKey } from "@solana/web3.js";
 import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
+import { normalizeSolanaPublicKey } from "../engine/solana-public-key.js";
 import type { FetchLike } from "../engine/venues/readonly-http.js";
 import {
   inspectVenuePool,
@@ -22,11 +22,11 @@ const SUPPORTED_VENUES: ReadonlyArray<VenueId> = [
 ];
 
 function parsePubkey(value: string): string {
-  try {
-    return new PublicKey(value).toBase58();
-  } catch {
+  const normalized = normalizeSolanaPublicKey(value);
+  if (normalized === null) {
     throw new Error(`Pool address is not a valid Solana address: ${value}`);
   }
+  return normalized;
 }
 
 function parseVenue(value: string | undefined): VenueId | undefined {

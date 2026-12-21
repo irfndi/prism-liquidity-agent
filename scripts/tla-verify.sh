@@ -16,7 +16,9 @@
 # SystemOneBudget (atomic check+reserve and local-refusal rollback),
 # SettlementLedger (failed ledger read creates no orphan job), the
 # EXIT/HOLD/ROTATE policy model,
-# the RPC retry/circuit-breaker model, the TA-exhaustion gate model (incl.
+# the RPC retry/circuit-breaker model, the circuit-breaker half-open trial
+# ownership model (stale completed execution cannot clear another probe's
+# claim), the TA-exhaustion gate model (incl.
 # the minimum-hold-floor control), the tx-history backfill watermark model,
 # the anchor-relative redistribution (Reshape) model, the stale-position-read
 # guard (StaleRead, incl. mark-provenance peak/accrual/launch gates and
@@ -189,6 +191,8 @@ run_must_pass CopySignalV2AndPack.tla CopySignalV2AndPackFixed.cfg "CopySignalV2
 run_must_fail CopySignalV2AndPack.tla CopySignalV2ExitOverrideBuggy.cfg "buggy copy-signal v2 local-exit override" LocalExitAlwaysSovereign
 run_must_fail CopySignalV2AndPack.tla CopySignalV2CapScaleUpBuggy.cfg "buggy copy-signal v2 cap scale-up" EffectiveCapWithinLocalCap
 run_must_fail CopySignalV2AndPack.tla ConfigPackLiveBypassBuggy.cfg "buggy config pack live bypass" UnsafePackNeverInstalled
+run_must_fail CopySignalV2AndPack.tla BlizzFilterInvertBuggy.cfg "buggy blizz filter invert (known do_not_copy included in boost)" DisqualifiedWalletExcludedFromBoost
+run_must_fail CopySignalV2AndPack.tla BlizzFailClosedBuggy.cfg "buggy blizz fail-closed fetch (failure excludes wallet)" BlizzFailureFailsOpen
 
 run_must_pass TaExhaustion.tla TaExhaustionFixed.cfg "TA-exhaustion fixed losing gate"
 run_must_pass TaExhaustion.tla TaExhaustionWin.cfg "TA-exhaustion profitable liveness"
@@ -204,6 +208,9 @@ run_must_fail Resilience.tla ResilienceParkedCallBuggy.cfg "buggy resilience par
 run_must_fail Resilience.tla ResilienceAllParkedBuggy.cfg "buggy resilience all-parked call" AllParkedRejectsWithoutCall
 run_must_fail Resilience.tla ResilienceTimeoutBuggy.cfg "buggy resilience timeout not retried" TimeoutRetriedWithinBudget
 run_must_fail Resilience.tla ResilienceAuthNoParkBuggy.cfg "buggy resilience auth-quota no park" AuthQuotaTerminalParksLeg
+
+run_must_pass CircuitBreakerOwnership.tla CircuitBreakerOwnershipFixed.cfg "CircuitBreakerOwnershipFixed (only half-open trial owner releases claim)"
+run_must_fail CircuitBreakerOwnership.tla CircuitBreakerOwnershipBuggy.cfg "buggy CircuitBreaker stale completion clears half-open trial" HalfOpenSingleProbe
 
 run_must_pass TxHistory.tla TxHistoryFixed.cfg "TxHistoryFixed (backfill watermark safety, idempotent replay)"
 run_must_fail TxHistory.tla TxHistoryBuggy.cfg "buggy tx-history watermark" WatermarkNeverPastFailure

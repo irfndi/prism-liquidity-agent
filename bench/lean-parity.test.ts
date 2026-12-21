@@ -244,6 +244,11 @@ import {
   shouldScaleInRunner,
   shouldScaleInWinner,
 } from "../engine/launch-position.js";
+import {
+  blizzBoostIncluded,
+  isBlizzDisqualified,
+  type BlizzVerdictCode,
+} from "../engine/blizz-wallet-service.js";
 import { isRunnerLaunchEntry } from "../engine/cycle/entry-geometry.js";
 import { evaluateRwaMarketHoursGate } from "../engine/market-hours.js";
 import { drawdownPct, solDailyDrawdownBreached } from "../engine/sol-equity.js";
@@ -7550,6 +7555,36 @@ describeIf("lean parity marketplace config packs + copy-signal v2 (#500)", () =>
       );
       expect(lean, c.label).toBe(`${accepted}:true`);
     }
+  });
+
+  it("blizz_verdict_disqualifies + blizz_boost_included match the TS overlay helpers", () => {
+    const verdictCodes: ReadonlyArray<{
+      readonly label: string;
+      readonly verdict: BlizzVerdictCode | null;
+      readonly code: number;
+    }> = [
+      { label: "unknown", verdict: null, code: 0 },
+      { label: "copy_small", verdict: "copy_small", code: 1 },
+      { label: "copy_buys_set_stops", verdict: "copy_buys_set_stops", code: 2 },
+      { label: "watch", verdict: "watch", code: 3 },
+      { label: "do_not_copy", verdict: "do_not_copy", code: 4 },
+      { label: "no_data", verdict: "no_data", code: 5 },
+    ];
+    for (const { label, verdict, code } of verdictCodes) {
+      expect(runLeanBool(`K.blizz_verdict_disqualifies(${code}n)`), label).toBe(
+        isBlizzDisqualified(verdict),
+      );
+      for (const allowlisted of [false, true]) {
+        expect(
+          runLeanBool(`K.blizz_boost_included(${boolLit(allowlisted)}, ${code}n)`),
+          `${label} allowlisted=${String(allowlisted)}`,
+        ).toBe(blizzBoostIncluded(allowlisted, verdict));
+      }
+    }
+    // Kernel-side unknown codes beyond the enumerated set fail open exactly
+    // like the TS unknown (null) verdict.
+    expect(runLeanBool("K.blizz_verdict_disqualifies(99n)")).toBe(isBlizzDisqualified(null));
+    expect(runLeanBool("K.blizz_boost_included(True{}, 99n)")).toBe(blizzBoostIncluded(true, null));
   });
 });
 

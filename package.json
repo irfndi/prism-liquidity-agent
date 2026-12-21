@@ -1,6 +1,6 @@
 {
   "name": "prism-liquidity-agent",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "private": true,
   "description": "Autonomous liquidity agent for Solana pools (currently Meteora DLMM)",
   "keywords": [
@@ -34,7 +34,7 @@
     "backtest": "bun cli/index.ts backtest",
     "test": "bun --bun vitest run",
     "test:watch": "bun --bun vitest",
-    "test:tear": "tear test bench/bidask-flip.tear.ts bench/copy-signal-feed.tear.ts bench/copy-signal-feed-v2.tear.ts bench/dexscreener-cache.tear.ts bench/hot-window-enter.tear.ts bench/oor-cooldown-rotation.tear.ts bench/proposal-queue-races.tear.ts bench/public-data-client.tear.ts bench/public-provider-breaker.tear.ts bench/safety-pause-lifecycle.tear.ts bench/settlement-lifecycle.tear.ts bench/settlement-sweep-double-count.tear.ts bench/token-metadata-cache.tear.ts bench/tp-ladder.tear.ts --runs 200",
+    "test:tear": "tear test bench/bidask-flip.tear.ts bench/blizz-wallet-filter.tear.ts bench/copy-signal-feed.tear.ts bench/copy-signal-feed-v2.tear.ts bench/dexscreener-cache.tear.ts bench/hot-window-enter.tear.ts bench/oor-cooldown-rotation.tear.ts bench/proposal-queue-races.tear.ts bench/public-data-client.tear.ts bench/public-provider-breaker.tear.ts bench/safety-pause-lifecycle.tear.ts bench/settlement-lifecycle.tear.ts bench/settlement-sweep-double-count.tear.ts bench/token-metadata-cache.tear.ts bench/tp-ladder.tear.ts bench/circuit-breaker-half-open.tear.ts --runs 200",
     "lint": "bun check --no-script && ./node_modules/.bin/oxlint engine && ./node_modules/.bin/oxlint ops cli scripts && ./node_modules/.bin/oxlint bench && ./node_modules/.bin/oxlint evals",
     "typecheck:tsc": "tsc --noEmit",
     "format": "oxfmt --write engine ops bench cli scripts evals",
@@ -79,8 +79,8 @@
   "devDependencies": {
     "@changesets/cli": "^3.2.0",
     "@anomaly/tear": "^0.4.0",
-    "@effect/tsgo": "0.78.0",
-    "@oxlint/plugins": "1.97.0",
+    "@effect/tsgo": "0.79.0",
+    "@oxlint/plugins": "1.98.0",
     "@types/node": "^26.6.12",
     "@vitest/coverage-istanbul": "^5.1.2",
     "bigint-buffer": "^1.1.5",
@@ -88,10 +88,10 @@
     "everystate": "^0.4.13",
     "fast-check": "^5.0.1",
     "oxfmt": "0.83.0",
-    "oxlint": "1.97.0",
-    "oxlint-tsgolint": "7.0.2009",
+    "oxlint": "1.98.0",
+    "oxlint-tsgolint": "7.1.2000",
     "tsdown": "^0.23.11",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },
   "overrides": {

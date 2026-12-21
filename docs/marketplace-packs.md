@@ -247,14 +247,26 @@ range/shape authority. Those remain governed by
 `compileFollowerCopySignalV2` and the offline `--compile-signal` mode until
 a position-bound contract exists.
 
+### Blizz wallet-quality overlay (optional)
+
+With `BLIZZ_WALLET_ASSESS_ENABLED=true`, the live consumer may additionally
+consult Blizz wallet assessments (`engine/blizz-wallet-service.ts`). Only a
+known `do_not_copy` verdict removes an allowlisted wallet from the bounded
+boost; `watch`, `no_data`, unknown verdicts, and all fetch failures fail open
+to the legacy boost. The v2 cap clamp, creator EXIT hint, replay consumption,
+and local EXIT sovereignty above are unchanged. Blizz grades coin-trading
+wallets, not DLMM LP skill — see `docs/blizz-wallet-data.md`.
+
 ### Formal coverage
 
 - `native/tla/CopySignalV2AndPack.tla` with `CopySignalV2AndPackFixed.cfg` and
   negative controls `CopySignalV2ExitOverrideBuggy.cfg`,
-  `CopySignalV2CapScaleUpBuggy.cfg`, and `ConfigPackLiveBypassBuggy.cfg`
+  `CopySignalV2CapScaleUpBuggy.cfg`, `ConfigPackLiveBypassBuggy.cfg`,
+  `BlizzFilterInvertBuggy.cfg`, and `BlizzFailClosedBuggy.cfg`
   (registered in `scripts/tla-verify.sh`).
 - Lean kernels `copy_signal_v2_effective_cap`,
-  `copy_signal_v2_follower_action`, and `config_pack_install_ok` in
+  `copy_signal_v2_follower_action`, `config_pack_install_ok`,
+  `blizz_verdict_disqualifies`, and `blizz_boost_included` in
   `native/lean/PrismFormal/Kernels.lean` with laws in `Laws.lean` and
   differential parity vectors in `bench/lean-parity.test.ts`.
 - `verify-marketplace-packs` skill:

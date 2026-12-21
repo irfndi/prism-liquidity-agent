@@ -87,6 +87,36 @@ import type { SystemOneJudgments } from "../systemone-contract.js";
 import type { SystemOneBudgetReservationNotice } from "../systemone-service.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
+/**
+ * Run diagnostics persistence (audit + pool snapshots) inside one SQLite
+ * transaction when the DB layer exposes a batch seam; fail-open flush (a
+ * failed diagnostic write never aborts the cycle) and pass-through otherwise.
+ */
+function withDiagnosticPersistenceBatch<A, E, R>(
+  rt: LiveProgramRuntime,
+  cycleId: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> {
+  const begin = rt.db.beginPersistenceBatch;
+  const flush = rt.db.flushPersistenceBatch;
+  if (begin === undefined || flush === undefined) return effect;
+  return begin().pipe(
+    Effect.andThen(effect),
+    Effect.ensuring(
+      flush().pipe(
+        Effect.catchCause((cause) =>
+          Effect.sync(() => {
+            logger.warn("Batched audit/snapshot persistence failed", {
+              cycleId,
+              error: String(cause),
+            });
+          }),
+        ),
+      ),
+    ),
+  );
+}
+
 export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   // ─── Agent state snapshot ──────────────────────────────────────────────────
 
@@ -1287,6 +1317,33 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       }).pipe(Effect.catch(() => Effect.void)),
     ).pipe(Effect.asVoid);
   }
+  // BR30: one batched Jupiter Price v3 prefetch for every tracked live
+  // position's leg mints at the top of the pool loop. Without it each live
+  // position mark fetched its own 2-mint price (and paid the 2.5 s Jupiter
+  // pacer slot serially); the price cache then serves every mark, and the
+  // same observation feeds claims/exit pricing later in the cycle. Fail-open
+  // — per-position price reads remain the fallback when a mint is absent or
+  // the prefetch fails.
+  function prefetchTrackedPositionPrices(): Effect.Effect<void, never> {
+    if (
+      rt.config.paperTrading ||
+      !rt.adapter.hasWallet() ||
+      rt.adapter.getPositionValueUsd === undefined
+    ) {
+      return Effect.void;
+    }
+    const mints = new Set<string>();
+    for (const pos of rt.trackedPositions.values()) {
+      if (pos.positionPubKey === null) continue;
+      if (pos.tokenXMint) mints.add(pos.tokenXMint);
+      if (pos.tokenYMint) mints.add(pos.tokenYMint);
+    }
+    if (mints.size === 0) return Effect.void;
+    return rt.adapter.getTokenPrices([...mints], { useFallback: false }).pipe(
+      Effect.asVoid,
+      Effect.catchCause(() => Effect.void),
+    );
+  }
   // Per-pool decision loop: one decision per held position plus at most one
   // ENTER per pool. A processing failure fails the pool, never the cycle.
   function decidePoolsInCycle(
@@ -1317,6 +1374,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     };
     return Effect.gen(function* () {
       let budgetSkipped = 0;
+      yield* prefetchTrackedPositionPrices();
       // Single-pool scans keep the immediate consult (same-cycle soft gate);
       // multi-pool scans batch eligible cache misses at the scan boundary.
       // Deferred batch verdicts arrive AFTER sizing; a sizing-enabled scan
@@ -1818,11 +1876,15 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       rt.executionFailuresThisCycle = 0;
       rt.cycleWalletPositionHeads = null;
 
-      yield* rt.decidePoolsInCycle(
-        cycle,
-        idleRedeployCandidates,
-        executedExitPools,
-        systemOneLossStreaks,
+      yield* withDiagnosticPersistenceBatch(
+        rt,
+        cycle.cycleId,
+        rt.decidePoolsInCycle(
+          cycle,
+          idleRedeployCandidates,
+          executedExitPools,
+          systemOneLossStreaks,
+        ),
       );
 
       yield* rt.finalizeScanCycle(
@@ -1908,56 +1970,4 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   rt.collectHeldPoolRiskMints = collectHeldPoolRiskMints;
   rt.forkScanSetTokenRiskPrefetch = forkScanSetTokenRiskPrefetch;
   rt.prefetchDatapiDetailsForCycle = prefetchDatapiDetailsForCycle;
-}
-
-export function initPostCycleState(rt: LiveProgramRuntime): Effect.Effect<void, never> {
-  return Effect.gen(function* () {
-    // ─── Launch-mode radar refresh ─────────────────────────────────────────
-    // When LAUNCH_SCAN_ENABLED, re-runs the launch gate on
-    // LAUNCH_SCAN_REFRESH_INTERVAL_MS (clamped to >= 10s): fetch the hot-pool
-    // shortlist (sorted by 24h fee/TVL ratio desc), gate it by age / TVL band /
-    // 1h volume / base fee / bin step / token safety, and log the top-K radar
-    // (fee yield, 1h volume, age). Discovery + screening ONLY — v1 wires no
-    // execution lane. Every failure path fails open and the default
-    // (launchScanEnabled=false) path is behavior-identical.
-    rt.lastLaunchScanAt = 0;
-    // ─── Raydium read-only observability radar ─────────────────────────────
-    // When RAYDIUM_RADAR_ENABLED=true, periodically fetch top Raydium pools and
-    // persist normalized observations in the isolated `raydium_pool_snapshots`
-    // table. This is OBSERVABILITY ONLY: it never touches marketScanPools,
-    // launchScanPools, poolsToScan, trackedPositions, risk, or execution.
-    rt.lastRaydiumRadarAt = 0;
-    rt.lastRaydiumPaperRefreshAt = 0;
-    rt.raydiumPaperRefreshInFlight = false;
-    rt.lastOrcaPaperRefreshAt = 0;
-    rt.orcaPaperRefreshInFlight = false;
-    rt.lastDlmmProPaperRefreshAt = 0;
-    rt.dlmmProPaperRefreshInFlight = false;
-    // ─── Rotation metrics (session-scoped) ─────────────────────────────────
-    // Counters since process start for the high-frequency-rotation profile:
-    // ENTER/EXIT executions and the average age of tracked positions. Logged
-    // at the end of every cycle so throughput is measurable, not guessed.
-    rt.sessionEntriesExecuted = 0;
-    rt.sessionExitsExecuted = 0;
-    rt.systemOneGateHydration = {
-      budgetHydrated: false,
-      breakerRestored: false,
-      verdictCacheHydrated: false,
-    };
-    rt.systemOneBatchQueue = null;
-    // Issue #598: no settlement_overdue arm is unpersisted at startup — the
-    // startup hydration already loaded the persisted pause row.
-    rt.settlementPauseWritePending = false;
-    rt.systemOneCycleEnteredPositions = new Map<
-      string,
-      { readonly positionId: string; readonly ladderPairId: string | null }
-    >();
-    rt.systemOneCycleCachedConsults = new Map();
-    // ─── Periodic fee claiming ─────────────────────────────────────────────────
-
-    // Negative claim-poll cache, PROGRAM-scoped (must outlive one claimAllFees
-    // pass or stamps never suppress the next cycle's poll — the original
-    // placement inside the gen recreated it every call and never worked).
-    rt.claimPollNextAtMs = new Map<string, number>();
-  });
 }

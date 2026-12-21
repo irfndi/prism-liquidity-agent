@@ -4251,6 +4251,57 @@ theorem config_pack_install_ok_iff_safe :
   intro forbidden nonpaper paperFalse
   cases forbidden <;> cases nonpaper <;> cases paperFalse <;> rfl
 
+/-! ## Blizz wallet-quality overlay (#500): do_not_copy-only disqualification -/
+
+/-- Disqualification holds iff the verdict code is exactly 4 (`do_not_copy`). -/
+theorem blizz_disqualifies_iff_code_four :
+    ∀ (code : Nat), blizz_verdict_disqualifies code = decide (code = 4) := by
+  intro code
+  rfl
+
+/-- Unknown and non-disqualifying codes never disqualify (fail-open). -/
+theorem blizz_unknown_codes_never_disqualify :
+    ∀ (code : Nat), code ≠ 4 → blizz_verdict_disqualifies code = false := by
+  intro code hne
+  simp [blizz_verdict_disqualifies, hne]
+
+/-- Concrete pins: only `do_not_copy` (4) disqualifies; `copy_small` (1),
+`watch` (3), `no_data` (5), and unknown (0) never do. -/
+theorem blizz_verdict_disqualifies_concrete :
+    blizz_verdict_disqualifies 4 = true ∧
+      blizz_verdict_disqualifies 0 = false ∧
+      blizz_verdict_disqualifies 1 = false ∧
+      blizz_verdict_disqualifies 2 = false ∧
+      blizz_verdict_disqualifies 3 = false ∧
+      blizz_verdict_disqualifies 5 = false ∧
+      blizz_verdict_disqualifies 99 = false := by decide
+
+/-- A non-allowlisted wallet is never boost-included, whatever its verdict. -/
+theorem blizz_boost_included_requires_allowlist :
+    ∀ (code : Nat), blizz_boost_included false code = false := by
+  intro code
+  simp [blizz_boost_included]
+
+/-- An allowlisted wallet with a known `do_not_copy` verdict loses the boost. -/
+theorem blizz_boost_included_disqualified_excluded :
+    blizz_boost_included true 4 = false := by decide
+
+/-- An allowlisted wallet with any non-disqualifying verdict keeps the boost. -/
+theorem blizz_boost_included_unknown_included :
+    ∀ (code : Nat), code ≠ 4 → blizz_boost_included true code = true := by
+  intro code hne
+  simp [blizz_boost_included, blizz_verdict_disqualifies, hne]
+
+/-- Concrete boost-inclusion pins across verdict codes. -/
+theorem blizz_boost_included_concrete :
+    blizz_boost_included true 1 = true ∧
+      blizz_boost_included true 2 = true ∧
+      blizz_boost_included true 3 = true ∧
+      blizz_boost_included true 5 = true ∧
+      blizz_boost_included true 0 = true ∧
+      blizz_boost_included false 1 = false ∧
+      blizz_boost_included false 4 = false := by decide
+
 /-! ## Runner dip-entry lifecycle + realized observation-window floors -/
 
 theorem provably_unfilled_single_sided_y_requires_above_range :

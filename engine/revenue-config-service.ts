@@ -4,8 +4,8 @@ import { DbService, RevenueConfigService, type DbApi, type RevenueConfig } from 
 import { createLogger } from "./logger.js";
 import fs from "fs";
 import path from "path";
-import { PublicKey } from "@solana/web3.js";
 import { getPrismUserConfigDir } from "./paths.js";
+import { isValidSolanaPublicKey } from "./solana-public-key.js";
 
 const log = createLogger("revenue-config-service");
 
@@ -87,15 +87,6 @@ function readApiKey(): Effect.Effect<string | null, never> {
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   }).pipe(Effect.catch(() => Effect.succeed(null)));
-}
-
-function isValidSolanaPublicKey(value: string): boolean {
-  try {
-    const key = new PublicKey(value);
-    return key.toBuffer().length === 32 && key.toBase58() === value;
-  } catch {
-    return false;
-  }
 }
 
 function parsePlatformFeeRate<T>(value: T): number | null {

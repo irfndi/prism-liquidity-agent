@@ -1407,6 +1407,13 @@ private def runKernel : String → List String → Option String
       let result :=
         config_pack_install_ok forbiddenKey nonPaperTokenMode paperTradingFalse
       return toString result.1 ++ ":" ++ toString result.2
+  | "blizz_verdict_disqualifies", [a] => do
+      let code ← parseNat a
+      return toString (blizz_verdict_disqualifies code)
+  | "blizz_boost_included", [a, b] => do
+      let allowlisted ← parseBool a
+      let code ← parseNat b
+      return toString (blizz_boost_included allowlisted code)
   -- Runner dip-entry lifecycle + realized observation-window floors.
   | "provably_unfilled_single_sided_y", [a, b, c, d, e, f, g, h, i, j] => do
       let entryX ← parseNat a

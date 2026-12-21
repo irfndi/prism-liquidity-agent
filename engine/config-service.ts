@@ -2,8 +2,8 @@ import { Config, ConfigProvider, Context, Effect, Layer } from "effect";
 import { ConfigError } from "./errors.js";
 import { loadKeystoreSecretKeyBase58 } from "./wallet-keystore.js";
 import type { AgentProposalMode, AutonomousTokenMode } from "./types.js";
-import { PublicKey } from "@solana/web3.js";
 import { INTENTIONAL_EMPTY_KEYS } from "./config-toml.js";
+import { isValidSolanaPublicKey } from "./solana-public-key.js";
 import { KNOWN_CONFIG_KEYS, isEnvOnlyConfigKey, staticConfigDefaultFor } from "./config/fields.js";
 export {
   KNOWN_CONFIG_KEYS,
@@ -366,14 +366,7 @@ function parsePublicKeyList(raw: string, envName: string): Effect.Effect<Array<s
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  const invalid = list.filter((candidate) => {
-    try {
-      new PublicKey(candidate);
-      return false;
-    } catch {
-      return true;
-    }
-  });
+  const invalid = list.filter((candidate) => !isValidSolanaPublicKey(candidate));
   if (invalid.length === 0) {
     return Effect.succeed(list);
   }

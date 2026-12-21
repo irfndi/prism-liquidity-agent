@@ -39,7 +39,7 @@ export const POSITION_LIQUIDITY_SHARE_SIZE = 16;
 /** 8 (disc) + 32 + 32 + 70×16 (liquidity) + 70×48 (rewards) + 70×48 (fees). */
 export const POSITION_LOWER_BIN_OFFSET = 7912;
 /** Shares slice: 8 (disc) + 32 (lb_pair) + 32 (owner) + 70×16 (liquidity). */
-const POSITION_SHARES_SLICE = {
+export const POSITION_SHARES_SLICE = {
   offset: 0,
   length:
     POSITION_LIQUIDITY_SHARES_OFFSET + POSITION_BASE_BIN_COUNT * POSITION_LIQUIDITY_SHARE_SIZE,
@@ -49,15 +49,6 @@ const POSITION_SHARES_SLICE = {
 export const POSITION_HEAD_SLICE = { offset: 0, length: 40 } as const;
 /** Tail slice covering lower_bin_id + upper_bin_id. */
 export const POSITION_TAIL_SLICE = { offset: POSITION_LOWER_BIN_OFFSET, length: 8 } as const;
-/**
- * Single-slice mark read: offset 0 through the tail (7912 + 8 = 7920 B).
- * One getAccountInfo replaces the former head+tail pair; the decoder below
- * splits the buffer locally with the same validation as the two-slice path.
- */
-export const POSITION_MARK_FULL_SLICE = {
-  offset: 0,
-  length: POSITION_LOWER_BIN_OFFSET + POSITION_TAIL_SLICE.length,
-} as const;
 
 export function positionV2Filter(): GetProgramAccountsFilter {
   return {
@@ -145,7 +136,10 @@ export interface PositionMarkSlices {
  * the full base-range width. Positions wider than the 70-bin base array need
  * extended bin data and return null so the caller takes the SDK fallback.
  */
-function decodePositionMarkSlices(head: Uint8Array, tail: Uint8Array): PositionMarkSlices | null {
+export function decodePositionMarkSlices(
+  head: Uint8Array,
+  tail: Uint8Array,
+): PositionMarkSlices | null {
   if (head.length !== POSITION_SHARES_SLICE.length || tail.length !== POSITION_TAIL_SLICE.length) {
     return null;
   }
@@ -163,19 +157,6 @@ function decodePositionMarkSlices(head: Uint8Array, tail: Uint8Array): PositionM
     upperBinId: range.upperBinId,
     liquidityShares,
   };
-}
-
-/**
- * Decode the single-slice mark read (7920 B from offset 0). Exact-length
- * validated, then split into the shares head and the tail range locally —
- * identical accept/reject semantics to decodePositionMarkSlices.
- */
-export function decodePositionMarkSlice(data: Uint8Array): PositionMarkSlices | null {
-  if (data.length !== POSITION_MARK_FULL_SLICE.length) return null;
-  return decodePositionMarkSlices(
-    data.subarray(0, POSITION_SHARES_SLICE.length),
-    data.subarray(POSITION_LOWER_BIN_OFFSET, POSITION_MARK_FULL_SLICE.length),
-  );
 }
 
 export interface PositionBinAmounts {

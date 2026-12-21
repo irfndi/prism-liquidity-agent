@@ -39,6 +39,15 @@ export interface DbApi
    * the SQLite handle cleanly. Optional so test mocks stay valid.
    */
   readonly closeCleanly?: () => Effect.Effect<void, never>;
+  /**
+   * Optional diagnostic persistence batch (audit + pool snapshot writes
+   * only): saves are buffered in memory and flushed in one SQLite
+   * transaction. Optional so test doubles stay valid; omitted = immediate
+   * autocommit writes. Execution/settlement/position writes are never
+   * buffered here.
+   */
+  readonly beginPersistenceBatch?: () => Effect.Effect<void>;
+  readonly flushPersistenceBatch?: () => Effect.Effect<void, Error>;
 }
 
 export class DbService extends Context.Service<DbService, DbApi>()("DbService") {}

@@ -19,9 +19,10 @@ import {
 } from "../../bin-layout.js";
 import {
   DLMM_PROGRAM_ID,
-  POSITION_MARK_FULL_SLICE,
+  POSITION_SHARES_SLICE,
+  POSITION_TAIL_SLICE,
   computePositionBinTotals,
-  decodePositionMarkSlice,
+  decodePositionMarkSlices,
 } from "../../position-layout.js";
 import {
   isObject,
@@ -86,6 +87,8 @@ export interface SlicedAccountQuery {
   readonly pubkey: PublicKey;
   readonly offset: number;
   readonly length: number;
+  /** Optional expected account owner; a mismatched/missing owner yields null. */
+  readonly expectedOwner?: PublicKey;
 }
 
 /** Active-bin snapshot from a fresh bins-around fetch (short 3s memo only). */
@@ -514,9 +517,11 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     return null;
   }
 
+  // oxlint-disable-next-line complexity -- JSON-RPC batch entry validation.
   function parseRpcBatchAccountValue(
     entry: JsonValue | undefined,
     expectedLength: number,
+    expectedOwner?: PublicKey,
   ): Uint8Array | null {
     if (!isObject(entry)) throw new Error("RPC batch entry missing");
     const error = entry["error"];
@@ -528,6 +533,10 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     const value = result["value"];
     if (value === null) return null;
     if (!isObject(value)) throw new Error("RPC batch account value missing");
+    if (expectedOwner !== undefined) {
+      const owner = value["owner"];
+      if (!isStringValue(owner) || owner !== expectedOwner.toBase58()) return null;
+    }
     const bytes = decodeRawBatchAccountData(value["data"]);
     if (bytes === null || bytes.length !== expectedLength) {
       throw new Error("RPC batch account slice invalid");
@@ -558,7 +567,9 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     if (!Array.isArray(raw) || raw.length !== queries.length) {
       throw new Error("RPC batch response shape mismatch");
     }
-    return queries.map((query, index) => parseRpcBatchAccountValue(raw[index], query.length));
+    return queries.map((query, index) =>
+      parseRpcBatchAccountValue(raw[index], query.length, query.expectedOwner),
+    );
   }
 
   async function fetchAccountSliceBatchFallback(
@@ -575,6 +586,9 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     return infos.map((info, index) => {
       const query = queries[index]!;
       if (info === null) return null;
+      if (query.expectedOwner !== undefined && !info.owner.equals(query.expectedOwner)) {
+        return null;
+      }
       // SAFETY: base64+sliced reads return Buffer data at runtime
       // (verified live); slicedBytes also handles the tuple shape.
       const bytes = slicedBytes(info.data as Buffer);
@@ -893,19 +907,34 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     return Effect.gen(function* () {
       const poolPk = new PublicKey(poolAddress);
       const positionPk = new PublicKey(positionPubKey);
-      // One 7920 B slice (offset 0 through the tail) replaces the former
-      // head+tail pair: one RPC instead of two, decoded locally with the
-      // same validation (exact length, owner, discriminator, range width).
-      const info = yield* rpcCall((conn) =>
-        conn.getAccountInfo(positionPk, { dataSlice: { ...POSITION_MARK_FULL_SLICE } }),
-      );
-      if (info === null) return null;
-      // SAFETY: base64+sliced reads return Buffer data at runtime (verified
-      // live); slicedBytes also handles the [b64,enc] tuple shape.
-      const bytes = slicedBytes(info.data as Buffer);
-      if (bytes.length !== POSITION_MARK_FULL_SLICE.length) return null;
-      if (!info.owner.equals(DLMM_PROGRAM_ID)) return null;
-      const decoded = decodePositionMarkSlice(bytes);
+      // BR29: two minimal slices (1,200 B total) in ONE JSON-RPC batch
+      // replace the 7,920 B full-position slice (rewards/fee arrays never
+      // read by the mark). Same exact-length validation, same single HTTP
+      // request; any batch anomaly returns null so the caller falls back to
+      // the SDK read.
+      const [sharesBytes, tailBytes] = yield* fetchSlicedAccountBatch([
+        {
+          pubkey: positionPk,
+          offset: POSITION_SHARES_SLICE.offset,
+          length: POSITION_SHARES_SLICE.length,
+          expectedOwner: DLMM_PROGRAM_ID,
+        },
+        {
+          pubkey: positionPk,
+          offset: POSITION_TAIL_SLICE.offset,
+          length: POSITION_TAIL_SLICE.length,
+          expectedOwner: DLMM_PROGRAM_ID,
+        },
+      ]);
+      if (
+        sharesBytes === null ||
+        sharesBytes === undefined ||
+        tailBytes === null ||
+        tailBytes === undefined
+      ) {
+        return null;
+      }
+      const decoded = decodePositionMarkSlices(sharesBytes, tailBytes);
       if (decoded === null || !decoded.lbPair.equals(poolPk)) return null;
 
       const bins = cachedPoolMarkBins(poolAddress);
