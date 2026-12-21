@@ -36,6 +36,8 @@ import { buildReportAnalytics, type ReportAnalytics } from "./report-analytics.j
 import { isPaperParityProfile } from "./execution-reality.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { activeDaemonLock } from "./lock-record.js";
+import { inspectConfigVersion, type ConfigVersionStatus } from "./config/version-status.js";
+import { readConfigHistory } from "./config-history.js";
 
 /**
  * Unified, read-only harness projection shared by `prism status --json`,
@@ -916,6 +918,42 @@ function unreadableDiagnostics(flags: {
   return diagnostics;
 }
 
+function configHealthDiagnostics(
+  status: ConfigVersionStatus,
+  pendingConfigChanges: number,
+): HarnessDiagnostic[] {
+  const diagnostics: HarnessDiagnostic[] = [];
+  if (status.warning !== null && status.state !== "uninitialized") {
+    const recommendations =
+      status.commands.length > 0
+        ? [
+            ...status.commands.map(
+              (command) => `Run \`${command}\` to review/apply config compatibility`,
+            ),
+            "Run `prism config history --json` to inspect recorded strategy changes",
+          ]
+        : ["Run `prism config history --json` to inspect recorded strategy changes"];
+    diagnostics.push({
+      code: "config-version-drift",
+      severity: "warn",
+      message: status.warning,
+      recommendations,
+    });
+  }
+  if (pendingConfigChanges > 0) {
+    diagnostics.push({
+      code: "config-change-pending-restart",
+      severity: "warn",
+      message: `${pendingConfigChanges} config change(s) recorded but not applied yet — the running engine still uses the previous strategy config`,
+      recommendations: [
+        "Restart the engine (`prism dev` or systemd restart), or enable SIGHUP hot reload (CONFIG_HOT_RELOAD_ENABLED=true) for hot-reloadable keys",
+        "Run `prism config history --json` to see the pending change(s)",
+      ],
+    });
+  }
+  return diagnostics;
+}
+
 function buildDiagnostics(
   config: AppConfig,
   summary: HarnessPortfolioSummary,
@@ -1266,16 +1304,21 @@ export function readHarnessReadModel(
     // time + engine command line) is what doctor/backup/update use too.
     const lock = activeDaemonLock(path.join(configDir, "dev.lock"));
     const running = lock !== null || (lastCycle.timestampMs !== null && !lastCycle.stale);
-    const diagnostics = buildDiagnostics(
-      config,
-      summary,
-      lastCycle,
-      safetyPause,
-      now,
-      autonomous.safetyPauseReadFailed,
-      autonomous.settlementsReadFailed,
-      positionSnapshot.readFailed,
-    );
+    const configHistory = yield* readConfigHistory(db);
+    const pendingConfigChanges = configHistory.filter((event) => event.appliedAt === null).length;
+    const diagnostics = [
+      ...buildDiagnostics(
+        config,
+        summary,
+        lastCycle,
+        safetyPause,
+        now,
+        autonomous.safetyPauseReadFailed,
+        autonomous.settlementsReadFailed,
+        positionSnapshot.readFailed,
+      ),
+      ...configHealthDiagnostics(inspectConfigVersion(configDir), pendingConfigChanges),
+    ];
     const capitalEfficiency = capitalEfficiencyWithPlan({
       config,
       positions,

@@ -4,6 +4,7 @@ import { profileCommand } from "./lib/config-profile.js";
 import { getCommand, listCommand, setCommand, unsetCommand } from "./lib/config-settings.js";
 import { formatMigrateReport, MigrateRefusedError, runMigrate } from "./lib/config-migrate.js";
 import { runRollback } from "./lib/config-rollback.js";
+import { configHistoryCommand, recordConfigHistoryViaCli } from "./lib/config-history.js";
 
 export {
   isKnownConfigKey,
@@ -47,6 +48,12 @@ export {
   type ConfigBackupGroup,
   type RollbackReport,
 } from "./lib/config-rollback.js";
+export {
+  configHistoryCommand,
+  formatConfigHistory,
+  readConfigHistoryViaCli,
+  recordConfigHistoryViaCli,
+} from "./lib/config-history.js";
 
 /**
  * `prism config` — inspect and edit layered config.
@@ -83,7 +90,7 @@ function printRollbackReport(report: Awaited<ReturnType<typeof runRollback>>, js
   }
 }
 
-function handleMigrateAction(opts: MigrateActionOpts): void {
+async function handleMigrateAction(opts: MigrateActionOpts): Promise<void> {
   try {
     if (opts.rollback !== undefined) {
       const report = runRollback({
@@ -91,6 +98,9 @@ function handleMigrateAction(opts: MigrateActionOpts): void {
         dryRun: opts.dryRun === true,
       });
       printRollbackReport(report, opts.json === true);
+      if (opts.dryRun !== true) {
+        await recordConfigHistoryViaCli({ source: "config-migrate", label: "rollback" });
+      }
       return;
     }
     const report = runMigrate({
@@ -101,6 +111,12 @@ function handleMigrateAction(opts: MigrateActionOpts): void {
     });
     console.log(formatMigrateReport(report, { json: opts.json === true }));
     if (report.alreadyMigrated) console.log("Already migrated.");
+    if (report.applied) {
+      await recordConfigHistoryViaCli({
+        source: "config-migrate",
+        label: `config v${report.plan.fromVersion} -> v${report.plan.toVersion}`,
+      });
+    }
   } catch (err) {
     if (err instanceof MigrateRefusedError) {
       console.error(err.message);
@@ -164,4 +180,5 @@ only — enable via a profile or MARKET_SCAN_*/LAUNCH_* flags, never by default.
   .addCommand(getCommand)
   .addCommand(setCommand)
   .addCommand(unsetCommand)
-  .addCommand(migrateCommand);
+  .addCommand(migrateCommand)
+  .addCommand(configHistoryCommand);

@@ -8,7 +8,7 @@ import {
   loadConfigTomlValues,
 } from "../engine/config-toml.js";
 import { CONFIG_VERSION_MARKER } from "../engine/config-service.js";
-import { inspectConfigVersion } from "../engine/config/version-status.js";
+import { inspectConfigVersion, stampConfigVersionMarker } from "../engine/config/version-status.js";
 import {
   buildGithubFeedbackReport,
   collectFeedbackDiagnostics,
@@ -88,6 +88,18 @@ describe("config version status", () => {
       breaking: true,
     });
     expect(legacy.warning).toContain("config.yaml");
+  });
+
+  it("stamps profiles without a marker and replaces stale markers", () => {
+    expect(stampConfigVersionMarker("SCAN_INTERVAL_MS = 60000\n")).toBe(
+      `${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`,
+    );
+    expect(
+      stampConfigVersionMarker(`${CONFIG_VERSION_MARKER(1)}\nSCAN_INTERVAL_MS = 60000\n`),
+    ).toBe(`${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`);
+    expect(
+      stampConfigVersionMarker(`${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`),
+    ).toBe(`${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`);
   });
 
   it("surfaces config-version status through prism doctor", () => {

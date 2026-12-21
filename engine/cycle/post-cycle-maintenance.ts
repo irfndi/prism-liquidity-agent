@@ -18,6 +18,7 @@ import {
   sweepOrphanSettlements,
 } from "../autonomous-runtime.js";
 import { diagnoseEntryCapConflicts } from "../config-conflicts.js";
+import { recordConfigHistory } from "../config-history.js";
 import { reloadConfigAtCycleBoundary } from "../config/hot-reload.js";
 import { SOL_MINT } from "../constants.js";
 import {
@@ -1670,6 +1671,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     let completedCycle: AgentCycle | null = null;
     return Effect.gen(function* () {
       yield* reloadConfigAtCycleBoundary(rt.config);
+      yield* recordConfigHistory({ db: rt.db, source: "hot-reload" });
       rt.refreshThresholdsAfterReload();
       rt.coreDataFailuresThisCycle = 0;
       rt.cycleAppliedProposalIds = new Set<string>();

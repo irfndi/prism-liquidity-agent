@@ -7,7 +7,12 @@
 import { join } from "node:path";
 import { configTomlPath, configYamlPath, readConfigFile } from "../config-toml.js";
 import { getPrismConfigDir } from "../paths.js";
-import { CURRENT_CONFIG_VERSION, detectConfigVersion, isBreakingMigrationPath } from "./parse.js";
+import {
+  CONFIG_VERSION_MARKER,
+  CURRENT_CONFIG_VERSION,
+  detectConfigVersion,
+  isBreakingMigrationPath,
+} from "./parse.js";
 
 export type ConfigVersionState = "current" | "outdated" | "newer" | "legacy-yaml" | "uninitialized";
 
@@ -25,6 +30,21 @@ export interface ConfigVersionStatus {
   /** Actionable warning when the config needs attention; null when healthy/fresh. */
   readonly warning: string | null;
   readonly commands: ReadonlyArray<string>;
+}
+
+/** Ensure a freshly written config/profile file carries the current version marker. */
+export function stampConfigVersionMarker(
+  text: string,
+  version: number = CURRENT_CONFIG_VERSION,
+): string {
+  const markerLine = /^[ \t]*#\s*prism-config-version\s*[:=]\s*\d+[ \t]*$/gm;
+  let replaced = false;
+  const stamped = text.replace(markerLine, () => {
+    replaced = true;
+    return CONFIG_VERSION_MARKER(version);
+  });
+  if (replaced) return stamped;
+  return `${CONFIG_VERSION_MARKER(version)}\n${text}`;
 }
 
 function readText(path: string): string | undefined {

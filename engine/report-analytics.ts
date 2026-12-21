@@ -36,6 +36,11 @@ import {
 } from "./ascii-charts.js";
 import { HARNESS_ENVELOPE_SCHEMA_VERSION } from "./harness-contracts.js";
 import { buildReportLpScore, type ReportLpScoreBlock } from "./lp-score.js";
+import {
+  readConfigHistory,
+  type ConfigHistoryChange,
+  type ConfigHistoryEvent,
+} from "./config-history.js";
 
 /**
  * Read-only profitability analytics for `prism report`, the MCP `prism_report`
@@ -223,6 +228,59 @@ export interface ReportPerformanceSummary {
   readonly byLane: ReadonlyArray<ReportLanePerformance>;
 }
 
+export interface ReportStrategyTimelineEvent {
+  readonly id: string;
+  readonly atMs: number;
+  readonly appliedAtMs: number | null;
+  readonly pending: boolean;
+  readonly prismVersion: string;
+  readonly configVersion: number;
+  readonly source: string;
+  readonly label: string | null;
+  readonly changeCount: number;
+  readonly changes: ReadonlyArray<ConfigHistoryChange>;
+}
+
+export interface ReportStrategyEpochPerformance {
+  readonly closedTrades: number;
+  readonly pricedTrades: number;
+  readonly unpricedTrades: number;
+  readonly wins: number;
+  readonly losses: number;
+  readonly neutrals: number;
+  readonly solPricedTrades: number;
+  readonly netRealizedPnlUsd: number | null;
+  readonly netRealizedPnlSol: number | null;
+  readonly winRatePct: number | null;
+  readonly profitFactor: number | null;
+  readonly totalDepositedUsd: number;
+  readonly claimedFeesUsd: number;
+  readonly claimedRewardsUsd: number;
+  readonly netIlAdjustedPnlUsd: number | null;
+}
+
+export interface ReportStrategyEpoch {
+  readonly epochId: string;
+  readonly eventId: string | null;
+  readonly startedAtMs: number;
+  readonly endedAtMs: number | null;
+  readonly prismVersion: string | null;
+  readonly configVersion: number | null;
+  readonly source: string | null;
+  readonly label: string | null;
+  readonly changes: ReadonlyArray<ConfigHistoryChange>;
+  /** Closed trades attributed by their ENTRY time to the config live then. */
+  readonly performance: ReportStrategyEpochPerformance;
+}
+
+export interface ReportStrategyTimelineBlock {
+  readonly events: ReadonlyArray<ReportStrategyTimelineEvent>;
+  /** Applied config epochs (oldest first); pending events are not epochs yet. */
+  readonly epochs: ReadonlyArray<ReportStrategyEpoch>;
+  readonly pendingEvents: number;
+  readonly note: string;
+}
+
 export interface ReportAnalytics {
   readonly schemaVersion: number;
   readonly generatedAtMs: number;
@@ -233,6 +291,8 @@ export interface ReportAnalytics {
   readonly performance: ReportPerformanceSummary;
   /** Fabriq-aligned internal LP score diagnostic (month-to-date, SOL + USD). */
   readonly lpScore: ReportLpScoreBlock;
+  /** Strategy/config change timeline with per-epoch performance attribution. */
+  readonly strategyTimeline: ReportStrategyTimelineBlock;
 }
 
 export interface ReportAnalyticsInput {
@@ -1043,6 +1103,125 @@ function readClosedPoolBinSteps(
  * yields empty capital-time numbers, and the Data API block is skipped unless
  * explicitly requested.
  */
+const STRATEGY_TIMELINE_NOTE =
+  "closed trades are attributed by ENTRY time to the config epoch that was APPLIED then (pending changes made in CLI are not live until engine restart/hot-reload); exact config values are redacted local ledger data, never live account secrets";
+
+function timelineEventOf(event: ConfigHistoryEvent): ReportStrategyTimelineEvent {
+  return {
+    id: event.id,
+    atMs: event.timestamp,
+    appliedAtMs: event.appliedAt,
+    pending: event.appliedAt === null,
+    prismVersion: event.prismVersion,
+    configVersion: event.configVersion,
+    source: event.source,
+    label: event.label,
+    changeCount: event.changes.length,
+    changes: event.changes,
+  };
+}
+
+function epochPerformanceOf(
+  positions: ReadonlyArray<PositionRecord>,
+  binStepsByPool: ReadonlyMap<string, number>,
+  modeledCostsByPosition: ReadonlyMap<string, number>,
+): ReportStrategyEpochPerformance {
+  const summary = computePerformanceSummary(positions, binStepsByPool, modeledCostsByPosition);
+  return {
+    closedTrades: summary.closedTrades,
+    pricedTrades: summary.pricedTrades,
+    unpricedTrades: summary.unpricedTrades,
+    wins: summary.wins,
+    losses: summary.losses,
+    neutrals: summary.neutrals,
+    solPricedTrades: summary.solPricedTrades ?? 0,
+    netRealizedPnlUsd: summary.netRealizedPnlUsd,
+    netRealizedPnlSol: summary.netRealizedPnlSol,
+    winRatePct: summary.winRatePct,
+    profitFactor: summary.profitFactor,
+    totalDepositedUsd: summary.totalDepositedUsd,
+    claimedFeesUsd: summary.claimedFeesUsd,
+    claimedRewardsUsd: summary.claimedRewardsUsd,
+    netIlAdjustedPnlUsd: summary.netIlAdjustedPnlUsd,
+  };
+}
+
+function buildStrategyTimeline(
+  history: ReadonlyArray<ConfigHistoryEvent>,
+  closed: ReadonlyArray<PositionRecord>,
+  binStepsByPool: ReadonlyMap<string, number>,
+  modeledCostsByPosition: ReadonlyMap<string, number>,
+): ReportStrategyTimelineBlock {
+  const events = history.map(timelineEventOf);
+  const applied = history
+    .filter(
+      (event): event is ConfigHistoryEvent & { readonly appliedAt: number } =>
+        event.appliedAt !== null,
+    )
+    .sort((left, right) =>
+      left.appliedAt === right.appliedAt
+        ? left.timestamp - right.timestamp
+        : left.appliedAt - right.appliedAt,
+    );
+  const epochPositions = new Map<string, PositionRecord[]>();
+  const unrecorded: PositionRecord[] = [];
+  for (const position of closed) {
+    let matched: ConfigHistoryEvent | null = null;
+    for (const event of applied) {
+      if (event.appliedAt <= position.timestamp) matched = event;
+      else break;
+    }
+    if (matched === null) {
+      unrecorded.push(position);
+      continue;
+    }
+    const bucket = epochPositions.get(matched.id);
+    if (bucket === undefined) epochPositions.set(matched.id, [position]);
+    else bucket.push(position);
+  }
+  const epochs: ReportStrategyEpoch[] = [];
+  if (unrecorded.length > 0) {
+    epochs.push({
+      epochId: "unrecorded",
+      eventId: null,
+      startedAtMs: Math.min(...unrecorded.map((position) => position.timestamp)),
+      endedAtMs: applied[0]?.appliedAt ?? null,
+      prismVersion: null,
+      configVersion: null,
+      source: null,
+      label: "before config history was recorded",
+      changes: [],
+      performance: epochPerformanceOf(unrecorded, binStepsByPool, modeledCostsByPosition),
+    });
+  }
+  for (let index = 0; index < applied.length; index += 1) {
+    const event = applied[index]!;
+    const next = applied[index + 1];
+    epochs.push({
+      epochId: event.id,
+      eventId: event.id,
+      startedAtMs: event.appliedAt,
+      endedAtMs: next?.appliedAt ?? null,
+      prismVersion: event.prismVersion,
+      configVersion: event.configVersion,
+      source: event.source,
+      label: event.label,
+      changes: event.changes,
+      performance: epochPerformanceOf(
+        epochPositions.get(event.id) ?? [],
+        binStepsByPool,
+        modeledCostsByPosition,
+      ),
+    });
+  }
+  return {
+    events,
+    epochs,
+    pendingEvents: events.filter((event) => event.pending).length,
+    note: STRATEGY_TIMELINE_NOTE,
+  };
+}
+
 export function buildReportAnalytics(
   input: ReportAnalyticsInput,
 ): Effect.Effect<ReportAnalytics, never> {
@@ -1073,6 +1252,7 @@ export function buildReportAnalytics(
     const daily = dailyPnlRows(closed, 30, nowMs);
     const binStepsByPool = yield* readClosedPoolBinSteps(input.db, closed, index);
     const modeledCostsByPosition = yield* readExitModeledCosts(input.db, closed);
+    const configHistory = yield* readConfigHistory(input.db);
     const meteoraHistory = yield* readMeteoraHistory(
       input.walletAddress,
       input.meteoraHistoryOptions,
@@ -1104,6 +1284,12 @@ export function buildReportAnalytics(
       // Open positions are threaded in so the LP diagnostic's excludedOpen
       // count is real (they never score — closed-only by design).
       lpScore: buildReportLpScore(closed, nowMs, open),
+      strategyTimeline: buildStrategyTimeline(
+        configHistory,
+        closed,
+        binStepsByPool,
+        modeledCostsByPosition,
+      ),
     };
   });
 }
