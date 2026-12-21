@@ -42,6 +42,20 @@ description: Check the marketplace config-pack and copy-signal v2 invariants (st
   `preparePackInstallToml` output so forced `PAPER_TRADING = true` appears as a
   change (not a removal).
 
+- **Live consumer verifies before trusting.** `CopySignalLive` verifies each
+  fetched `v2Signals` envelope once per fetch against the env-only pinned
+  trust (`COPY_SIGNALS_V2_PUBKEYS` any-of + `COPY_SIGNALS_V2_FEED_ID`, both
+  secret-classified/redacted and pack/TOML/DB-forbidden), binds
+  `creatorWallet` to `COPY_SIGNAL_WALLETS` before crypto, and enforces
+  expiry, 60s future-skew, staleness, and a DB-persisted per-feed replay
+  high-water mark (`copy_signal_v2_last_seq:<feedId>`; no `DbService` →
+  fail-closed). Verified non-EXIT signals join the bounded boost; ENTER
+  `weight` clamps an explicit `positionSizeUsd` DOWN to
+  `min(MAX_ENTRY_SIZE_USD, ×weight)` pre-risk; creator EXIT is a
+  logged/reasoning hint only and a local EXIT decision is byte-identical.
+  Unpinned/invalid/expired/replayed envelopes fail open at cap 0 with a
+  warning + reason — never a silent no-op, never bypassing risk.
+
 ## The harm if it breaks
 
 A config pack is executable strategy configuration. Accepting a forbidden key
@@ -87,16 +101,25 @@ makes a POST return 202 while GET forgets the signal.
     mode/`PAPER_TRADING=false`; installed `PAPER_TRADING` always true.
   - `native/lean/Main.lean` dispatch + differential parity vectors in
     `bench/lean-parity.test.ts` against the compiled `prism-kernels` exe.
+- `engine/copy-trading-signals.ts` — live consumer: pinned any-of key +
+  feedId + creator-wallet binding, expiry/future-skew/staleness re-checks,
+  DB-persisted replay (`verifyBatch`), `summarizeCopySignalV2`,
+  `applyCopySignalV2ToDecision` (downward ENTER clamp, creator-EXIT hint,
+  local EXIT byte-identical), applied pre-risk in
+  `engine/cycle/live-decision-risk.ts` and `engine/cycle/idle-redeploy.ts`;
+  `DbService` is wired in `engine/program.ts` `buildLayer`.
 - Behavioural tests: `bench/config-pack.test.ts`,
   `bench/copy-signal-v2.test.ts`, `bench/copy-signal-feed.test.ts`,
-  `bench/copy-signal-feed-v2.tear.ts`.
+  `bench/copy-signal-feed-v2.tear.ts`, `bench/copy-signal-v2-live.test.ts`,
+  `bench/copy-trading-signals.test.ts`,
+  `bench/copy-signal-live-trust-boundary.test.ts`.
 
 ## Run the check
 
 ```bash
 bun run verify:tla && bun run verify:lean && \
   LEAN_BIN=native/lean/.lake/build/bin/prism-kernels LEAN_PARITY_REQUIRED=1 \
-  bun run test -- bench/config-pack.test.ts bench/copy-signal-v2.test.ts bench/copy-signal-feed.test.ts bench/copy-signal-feed-v2.tear.ts bench/lean-parity.test.ts
+  bun run test -- bench/config-pack.test.ts bench/copy-signal-v2.test.ts bench/copy-signal-feed.test.ts bench/copy-signal-feed-v2.tear.ts bench/copy-signal-v2-live.test.ts bench/copy-trading-signals.test.ts bench/copy-signal-live-trust-boundary.test.ts bench/lean-parity.test.ts
 ```
 
 Pass: every `CopySignalV2AndPack*` / `CopySignalV2*Buggy` / `ConfigPackLiveBypassBuggy`
@@ -125,6 +148,11 @@ line reports `ok`; Lean builds with zero `sorry`; `prism-kernels main` prints
 - `bench/copy-signal-v2.test.ts` failure → replay guard, feedId binding,
   future-skew pruning on POST/GET, CLI `--feed-id`, or follower sovereignty
   drifted.
+- `bench/copy-signal-v2-live.test.ts` failure → live consumer drifted:
+  pinned-trust/feedId/creator-wallet binding, expiry/future-skew, persisted
+  replay seeding, downward ENTER clamp, or creator-EXIT hint/local-EXIT
+  sovereignty in `verifyBatch` / `summarizeCopySignalV2` /
+  `applyCopySignalV2ToDecision`.
 
 ## Scratch-break proof
 
@@ -146,6 +174,15 @@ not model floats, JSON parsing, or signature bytes. Behavioural tests cover
 the cryptographic envelope, CLI modes, feed routes, and calendar dates.
 
 ## Last confirmed in sync
+
+2026-12-21 — live consumer wiring: env-only pinned trust
+(`COPY_SIGNALS_V2_PUBKEYS`/`COPY_SIGNALS_V2_FEED_ID`, secret-classified,
+pack-forbidden), any-of Ed25519 + feedId + creator-wallet binding,
+expiry/future-skew/staleness, DB-persisted replay high-water mark with
+fail-closed fallback, downward-only ENTER clamp, creator-EXIT hint-only
+semantics (`bench/copy-signal-v2-live.test.ts`,
+`bench/config-core.test.ts`). Envelope crypto, follower compilation, Lean
+kernels/laws, and TLA+ models unchanged.
 
 2026-12-20 — added Lean kernels/laws + differential parity vectors, TLA+
 `CopySignalV2AndPack` fixed + three negative-control configs, the

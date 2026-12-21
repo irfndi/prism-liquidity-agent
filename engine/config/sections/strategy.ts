@@ -23,6 +23,8 @@ export function loadStrategySection(
     validatedEnum,
     loadAgentProposalMode,
     parsePublicKeyList,
+    parseCopySignalV2PubkeyList,
+    parseCopySignalV2FeedId,
     assertSupportRangePaperOnly,
     assertHedgeShadowPaperOnly,
     resolveSupportRangeExtendedLowerPct,
@@ -561,6 +563,20 @@ export function loadStrategySection(
       86_400_000,
     );
     const copySignalsMaxBoost = yield* validatedNumber("COPY_SIGNALS_MAX_BOOST", 0, 0.05, 0.05);
+    const copySignalsV2PubkeysRaw = yield* Config.String("COPY_SIGNALS_V2_PUBKEYS").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const copySignalsV2Pubkeys = yield* parseCopySignalV2PubkeyList(
+      copySignalsV2PubkeysRaw,
+      "COPY_SIGNALS_V2_PUBKEYS",
+    );
+    const copySignalsV2FeedIdRaw = yield* Config.String("COPY_SIGNALS_V2_FEED_ID").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const copySignalsV2FeedId = yield* parseCopySignalV2FeedId(
+      copySignalsV2FeedIdRaw,
+      "COPY_SIGNALS_V2_FEED_ID",
+    );
     const alertCooldownMinutes = yield* validatedNumber("ALERT_COOLDOWN_MINUTES", 1, 120);
     const alertFeeMilestoneUsd = yield* validatedNumber("ALERT_FEE_MILESTONE_USD", 0.01, 10);
 
@@ -680,6 +696,8 @@ export function loadStrategySection(
         copySignalWallets,
         copySignalsStaleMs,
         copySignalsMaxBoost,
+        copySignalsV2Pubkeys,
+        copySignalsV2FeedId,
       },
     };
   });

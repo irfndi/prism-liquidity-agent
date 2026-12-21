@@ -380,6 +380,10 @@ export interface AppConfigStrategy {
   readonly copySignalWallets?: ReadonlyArray<string>;
   readonly copySignalsStaleMs?: number;
   readonly copySignalsMaxBoost?: number;
+  /** Pinned Ed25519 public key(s) (normalized SPKI PEM) accepted for signed copy-signal v2 envelopes. Env-only trust anchor, redacted in config output. Empty = v2 rejected fail-closed (cap zero), never trusted. */
+  readonly copySignalsV2Pubkeys?: ReadonlyArray<string>;
+  /** Expected copy-signal v2 feedId. Required for live v2 verification; empty = v2 rejected fail-closed. */
+  readonly copySignalsV2FeedId?: string;
 
   // ─── Fallen-angel mode (Wave 19) ───────────────────────────────────────────
   // Optional so standalone test fixtures that omit new fields keep compiling;

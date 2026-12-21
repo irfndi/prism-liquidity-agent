@@ -1,0 +1,5 @@
+---
+"prism-liquidity-agent": patch
+---
+
+Consume signed copy-signal v2 envelopes in the live engine instead of ignoring the feed's `v2Signals`: verify each envelope against env-only pinned Ed25519 creator/feed keys (`COPY_SIGNALS_V2_PUBKEYS`, any-of) bound to `COPY_SIGNALS_V2_FEED_ID` and the creator-wallet allowlist, enforce expiry/future-skew/staleness and a DB-persisted per-feed replay high-water mark (`copy_signal_v2_last_seq:<feedId>`), and fail closed (cap zero with an explicit warning/reason) whenever trust or replay persistence is unavailable. Verified non-EXIT signals join the existing bounded confidence boost, a verified ENTER `weight` clamps the explicit entry size down only (never above `MAX_ENTRY_SIZE_USD`), and a creator EXIT is an advisory hint that never overrides a local EXIT — risk gates still run unchanged. Both new trust keys are secret-classified (redacted, env-only) and forbidden in config packs. Includes trust-boundary tests, docs, and skill updates; envelope crypto and the offline follower compiler are unchanged.

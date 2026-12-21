@@ -149,6 +149,9 @@ const BASE58_KEY_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const FEED_ID_PATTERN = /^[A-Za-z0-9._:@-]{1,128}$/;
 const CREATOR_HANDLE_PATTERN = /^@?[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const BASE64_SIGNATURE_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+const HEX_PUBLIC_KEY_PATTERN = /^[0-9a-fA-F]{64}$/;
+const BASE64_PUBLIC_KEY_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const ACTION_VALUES: ReadonlySet<string> = new Set(["ENTER", "HOLD", "REBALANCE", "EXIT"]);
 const DISTRIBUTION_VALUES: ReadonlySet<string> = new Set(["spot", "curve", "bidask", "auto"]);
@@ -271,6 +274,72 @@ function resolveEd25519PublicKey(material: CopySignalV2KeyMaterial): KeyObject |
   } catch {
     return null;
   }
+}
+
+function normalizeEd25519PublicKeyPem(text: string): string | null {
+  const trimmed = text.trim();
+  if (trimmed.length === 0 || trimmed.includes("PRIVATE KEY")) return null;
+  try {
+    let key: KeyObject;
+    if (trimmed.includes("BEGIN PUBLIC KEY")) {
+      key = createPublicKey(trimmed);
+    } else if (HEX_PUBLIC_KEY_PATTERN.test(trimmed)) {
+      key = createPublicKey({
+        key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(trimmed, "hex")]),
+        format: "der",
+        type: "spki",
+      });
+    } else if (BASE64_PUBLIC_KEY_PATTERN.test(trimmed)) {
+      const decoded = Buffer.from(trimmed, "base64");
+      key = createPublicKey({
+        key: decoded.length === 32 ? Buffer.concat([ED25519_SPKI_PREFIX, decoded]) : decoded,
+        format: "der",
+        type: "spki",
+      });
+    } else {
+      return null;
+    }
+    if (key.type !== "public" || key.asymmetricKeyType !== "ed25519") return null;
+    return key.export({ type: "spki", format: "pem" }).toString();
+  } catch {
+    return null;
+  }
+}
+
+export type CopySignalV2PublicKeyListResult =
+  | { readonly ok: true; readonly publicKeys: ReadonlyArray<string> }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Parse the env/config pinned creator/feed Ed25519 public key list. Entries
+ * are comma-separated; each accepts an SPKI PEM (literal `\n` escapes allowed
+ * in single-line env values), a raw 32-byte key as 64-char hex or base64, or
+ * base64 SPKI DER. Keys are normalized to deduped SPKI PEM strings.
+ */
+export function parseCopySignalV2PublicKeyList(raw: string): CopySignalV2PublicKeyListResult {
+  const text = readString(raw);
+  if (text === null) return { ok: false, reason: "pinned public key list must be a string" };
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return { ok: true, publicKeys: [] };
+  const entries = trimmed.replace(/\\n/g, "\n").split(",");
+  const publicKeys: string[] = [];
+  const seen = new Set<string>();
+  for (const [index, entry] of entries.entries()) {
+    const candidate = entry.trim();
+    if (candidate.length === 0) continue;
+    const pem = normalizeEd25519PublicKeyPem(candidate);
+    if (pem === null) {
+      return { ok: false, reason: `entry ${index + 1} is not a valid Ed25519 public key` };
+    }
+    if (!seen.has(pem)) {
+      seen.add(pem);
+      publicKeys.push(pem);
+    }
+  }
+  if (publicKeys.length === 0) {
+    return { ok: false, reason: "pinned public key list contains no keys" };
+  }
+  return { ok: true, publicKeys };
 }
 
 function decodeSignature(signature: string): Buffer | null {

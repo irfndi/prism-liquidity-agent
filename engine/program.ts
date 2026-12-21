@@ -248,7 +248,9 @@ function buildLayerForConfig(cfg: AppConfig): Layer.Layer<AllServices, never, ne
   const alertDeps = Layer.merge(dbLayer, configLayer);
   const alertLayer = Layer.provide(AlertLive, alertDeps);
   const merged16 = Layer.merge(merged15, alertLayer);
-  const copySignalLayer = Layer.provide(CopySignalLive, configLayer);
+  // DB-backed so the copy-signal v2 replay high-water mark persists across
+  // restarts; without DbService the live consumer rejects v2 fail-closed.
+  const copySignalLayer = Layer.provide(CopySignalLive, Layer.merge(configLayer, dbLayer));
   const merged17 = Layer.merge(merged16, copySignalLayer);
 
   return merged17;

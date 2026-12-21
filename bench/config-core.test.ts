@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import { generateKeyPairSync } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -40,7 +41,9 @@ import {
 import { defaultAppConfig } from "./helpers.js";
 import {
   applyConfigTomlLayer,
+  isSecretConfigKey,
   parseDotEnvText,
+  redactConfigValue,
   resolveConfigKeySource,
 } from "../engine/config-toml.js";
 import { RiskLiveFromConfig } from "../engine/risk-service.js";
@@ -332,6 +335,46 @@ describe("COPY_SIGNAL_WALLETS validation", () => {
     expect((await loadConfig()).copySignalWallets).toEqual([USDC]);
     vi.stubEnv("COPY_SIGNAL_WALLETS", "");
     expect((await loadConfig()).copySignalWallets).toEqual([]);
+  });
+});
+
+describe("COPY_SIGNALS_V2 trust pinning", () => {
+  function rawEd25519Hex(): string {
+    const pair = generateKeyPairSync("ed25519");
+    const der = pair.publicKey.export({ type: "spki", format: "der" });
+    return Buffer.from(der.subarray(der.length - 32)).toString("hex");
+  }
+
+  it("loads pinned pubkeys (normalized to SPKI PEM) and the feedId binding", async () => {
+    vi.stubEnv("COPY_SIGNALS_V2_PUBKEYS", rawEd25519Hex());
+    vi.stubEnv("COPY_SIGNALS_V2_FEED_ID", "sol-runner-feed");
+    const cfg = await loadConfig();
+    expect(cfg.copySignalsV2Pubkeys).toHaveLength(1);
+    expect(cfg.copySignalsV2Pubkeys?.[0]).toContain("BEGIN PUBLIC KEY");
+    expect(cfg.copySignalsV2FeedId).toBe("sol-runner-feed");
+  });
+
+  it("defaults to no pinned trust (v2 rejected fail-closed downstream)", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.copySignalsV2Pubkeys).toEqual([]);
+    expect(cfg.copySignalsV2FeedId).toBe("");
+  });
+
+  it("dies on a garbage pinned pubkey and on an invalid feedId", async () => {
+    vi.stubEnv("COPY_SIGNALS_V2_PUBKEYS", "not-a-key!!");
+    await expect(loadConfig()).rejects.toThrow("COPY_SIGNALS_V2_PUBKEYS");
+    vi.unstubAllEnvs();
+    vi.stubEnv("COPY_SIGNALS_V2_FEED_ID", "bad feed id!");
+    await expect(loadConfig()).rejects.toThrow("COPY_SIGNALS_V2_FEED_ID");
+  });
+
+  it("classifies both trust keys as env-only secrets (redacted, never TOML/DB/pack)", () => {
+    expect(isSecretConfigKey("COPY_SIGNALS_V2_PUBKEYS")).toBe(true);
+    expect(isSecretConfigKey("COPY_SIGNALS_V2_FEED_ID")).toBe(true);
+    expect(redactConfigValue("COPY_SIGNALS_V2_PUBKEYS", "anything")).toBe("***");
+    expect(redactConfigValue("COPY_SIGNALS_V2_FEED_ID", "anything")).toBe("***");
+    expect(classifyConfigKeyForMigration("COPY_SIGNALS_V2_PUBKEYS")).toBe("secret-env");
+    expect(classifyConfigKeyForMigration("COPY_SIGNALS_V2_FEED_ID")).toBe("secret-env");
   });
 });
 

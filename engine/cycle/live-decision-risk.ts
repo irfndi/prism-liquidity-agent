@@ -4,7 +4,7 @@
  */
 
 import { safetyPauseBlockReason } from "../autonomous-runtime.js";
-import { applyCopySignalBoost } from "../copy-trading-signals.js";
+import { applyCopySignalBoost, applyCopySignalV2ToDecision } from "../copy-trading-signals.js";
 import { PositionRecord } from "../db-service.js";
 import { isBelowMinTicket } from "../entry-sizing.js";
 import {
@@ -417,6 +417,21 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           ignored: copySignalResult.ignored,
           paperTrading: rt.config.paperTrading,
         });
+      }
+      // Verified v2: ENTER weight clamps the explicit size DOWN to the local
+      // cap; creator EXIT is an annotated hint only. A local EXIT decision is
+      // returned untouched (sovereignty) and risk evaluation still runs next.
+      const beforeV2 = current;
+      current = applyCopySignalV2ToDecision(current, copySignalResult);
+      if (
+        copySignalResult.v2?.creatorExitHint === true &&
+        beforeV2.action !== "EXIT" &&
+        current !== beforeV2
+      ) {
+        logger.warn(
+          "Verified copy-signal v2 creator EXIT hint — advisory only, local decision stands",
+          { pool: frame.poolAddress, seq: copySignalResult.v2.seq },
+        );
       }
       return current;
     });

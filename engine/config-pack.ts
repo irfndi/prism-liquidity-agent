@@ -227,6 +227,7 @@ const FORBIDDEN_PROFILE_KEY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^CLOUDFLARE_/, "Cloudflare infrastructure"],
   [/^TELEGRAM_/, "Telegram infrastructure"],
   [/^AGENT_/, "harness authority/identity"],
+  [/^COPY_SIGNALS_V2_/, "copy-signal v2 trust binding/creator key pin"],
   [/^VERSION_POLICY_/, "version-policy authority"],
   [/^LIVE_|^RAYDIUM_LIVE_ENABLED$|^PAPER_MODE_EXIT_LIVE$/, "live-trading enable"],
   [/^FORCE_UPDATE_/, "update authority"],

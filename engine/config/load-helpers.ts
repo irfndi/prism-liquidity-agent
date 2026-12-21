@@ -63,6 +63,11 @@ export interface ConfigLoadHelpers {
   readonly dieIfNonFiniteNumberEnv: (name: string, raw: string) => Configurable<void>;
   readonly dieIfNotIntegerEnv: (name: string, raw: string) => Configurable<void>;
   readonly parsePublicKeyList: (raw: string, envName: string) => Configurable<Array<string>>;
+  readonly parseCopySignalV2PubkeyList: (
+    raw: string,
+    envName: string,
+  ) => Configurable<Array<string>>;
+  readonly parseCopySignalV2FeedId: (raw: string, envName: string) => Configurable<string>;
   readonly parseAutonomousTokenMode: (raw: string) => Configurable<AutonomousTokenMode>;
   readonly loadWalletPrivateKey: () => Configurable<string>;
   readonly requireAgentInstanceId: (raw: string) => Configurable<string>;

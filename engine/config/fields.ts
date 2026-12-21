@@ -64,6 +64,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "COPY_SIGNALS_MAX_BOOST",
   "COPY_SIGNALS_STALE_MS",
   "COPY_SIGNALS_TOKEN",
+  "COPY_SIGNALS_V2_FEED_ID",
+  "COPY_SIGNALS_V2_PUBKEYS",
   "COPY_SIGNAL_WALLETS",
   "DEFILLAMA_COINS_API_URL",
   "DEFILLAMA_ENABLED",
@@ -524,9 +526,15 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
 const SECRET_KEY_RE = /(?:^|_)(?:API|KEY|SECRET|TOKEN|PRIVATE|PASSWORD)$/i;
 const SECRET_URL_KEY_RE = /_URLS?$/i;
 const SECRET_URL_KEYS: ReadonlySet<string> = new Set(["SOLANA_SEND_TX_RPC_URL"]);
+/** Env-only trust anchors: never configurable from config.toml, packs, or DB,
+ *  and redacted from CLI/config output like credentials. */
+const TRUST_ANCHOR_KEYS: ReadonlySet<string> = new Set([
+  "COPY_SIGNALS_V2_PUBKEYS",
+  "COPY_SIGNALS_V2_FEED_ID",
+]);
 
 export function isSecretConfigKey(key: string): boolean {
-  return SECRET_KEY_RE.test(key) || SECRET_URL_KEYS.has(key);
+  return SECRET_KEY_RE.test(key) || SECRET_URL_KEYS.has(key) || TRUST_ANCHOR_KEYS.has(key);
 }
 
 /** URL-bearing keys always belong in .env: they may carry API keys or userinfo

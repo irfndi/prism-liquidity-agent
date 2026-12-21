@@ -203,6 +203,50 @@ no wallet key is ever sent to a feed, logged, or required by the v1/v2 feed
 server. Optional `--feed-id <id>` binds `--verify-signal` and `--compile-signal`
 as well as the server, rejecting a valid envelope signed for another feed.
 
+### Live consumer wiring (verification yes, execution authority no)
+
+The engine's live consumer (`CopySignalLive`, `engine/copy-trading-signals.ts`)
+now consumes `v2Signals` instead of ignoring them. On each feed fetch it
+verifies every envelope exactly once (per-pool reads reuse the verified
+batch, re-filtered against expiry/future-skew/staleness at read time):
+
+- **Pinned trust (env-only):** `COPY_SIGNALS_V2_PUBKEYS` (comma-separated
+  Ed25519 public keys — SPKI PEM with literal `\n` escapes, raw 32-byte
+  hex/base64, or base64 SPKI DER; any-of) and `COPY_SIGNALS_V2_FEED_ID`.
+  Both are classified secret/env-only: redacted in config output and
+  rejected from `config.toml`, the DB sidecar, and config packs
+  (`COPY_SIGNALS_V2_*` is pack-forbidden). Half-configured trust warns at
+  startup and rejects fail-closed.
+- **Bindings:** envelope `feedId` must equal the pinned feed id, and
+  `creatorWallet` must be in `COPY_SIGNAL_WALLETS` (checked before crypto,
+  so a non-allowlisted writer cannot poison the replay window).
+- **Time/replay:** expiry, 60 s future-skew (the verifier default),
+  `COPY_SIGNALS_STALE_MS`, and a strictly-increasing per-feed `seq` whose
+  high-water mark persists in DB metadata as
+  `copy_signal_v2_last_seq:<feedId>` across restarts. If `DbService` is
+  unavailable, every v2 envelope is rejected fail-closed (cap zero) rather
+  than trusting an in-memory-only guard.
+- **Fail-closed, never silent:** unpinned/invalid/expired/replayed/unbound
+  envelopes yield `action: null`, `effectiveCapUsd: 0`, a rejection count
+  and code in the result (`ignored` includes them), and a warning log.
+
+What verified signals may do live (pre-risk, with risk gates unchanged):
+
+- Verified non-`EXIT` signals join the existing bounded confidence boost
+  (hard cap `0.05`, `COPY_SIGNALS_MAX_BOOST`).
+- A verified `ENTER` `weight` clamps an explicit `positionSizeUsd` DOWN to
+  `min(localCapUsd, localCapUsd × weight)` where the local cap is
+  `MAX_ENTRY_SIZE_USD`; it never raises a size. Sizeless decisions keep the
+  existing downstream sizing caps.
+- A verified creator `EXIT` is a **hint only**: logged and annotated in the
+  decision reasoning, never forcing, upgrading, or downgrading the local
+  action. A local `EXIT` decision is returned byte-identical (sovereignty).
+
+Deliberately not live: position-targeted creator-`EXIT` execution and
+range/shape authority. Those remain governed by
+`compileFollowerCopySignalV2` and the offline `--compile-signal` mode until
+a position-bound contract exists.
+
 ### Formal coverage
 
 - `native/tla/CopySignalV2AndPack.tla` with `CopySignalV2AndPackFixed.cfg` and
