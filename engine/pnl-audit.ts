@@ -28,6 +28,12 @@
  * Pure planning, explicit apply. A re-run after applying plans nothing.
  */
 import type { Database } from "bun:sqlite";
+import {
+  classifyLedgerRow,
+  summarizeQuarantine,
+  type LedgerQuarantineSummary,
+  type QuarantineReason,
+} from "./ledger-classification.js";
 import { computeRealizedPnlSol, hasMeasuredEntryOverhead } from "./pnl.js";
 
 /**
@@ -79,6 +85,12 @@ export interface AuditRow {
   readonly actualizedToSol?: number | null | undefined;
   /** ENTER fill proof (false = unverified zero-fill; null/absent = legacy/unknown). */
   readonly entryFillVerified?: boolean | null | undefined;
+  /** EXIT/ENTER event metadata `kind` (e.g. "tx_history_backfill"). */
+  readonly provenanceKind?: string | null | undefined;
+  /** EXIT metadata `emptyReap` — proven-empty on-chain account. */
+  readonly emptyReap?: boolean | null | undefined;
+  /** EXIT metadata `chainLedgerRepaired` stamped by chain-ledger repair. */
+  readonly repaired?: boolean | null | undefined;
 }
 
 export interface AuditFinding {
@@ -87,6 +99,9 @@ export interface AuditFinding {
   /** Signed USD gap between reported and re-derived realized. */
   readonly driftUsd: number | null;
   readonly reason: string;
+  /** Economic vs quarantined ledger classification (additive). */
+  readonly classification?: "economic" | "quarantined";
+  readonly quarantineReason?: QuarantineReason | null;
 }
 
 export interface PnlAudit {
@@ -99,6 +114,10 @@ export interface PnlAudit {
   readonly reportedUsd: number;
   /** Total once rent-unaccounted rows are removed (they are unknown, not 0). */
   readonly adjustedUsd: number;
+  /** Non-economic rows (backfill/empty-reap/zero-basis) kept out of every total. */
+  readonly quarantined: LedgerQuarantineSummary;
+  /** Closed rows classified economic (the population trusted totals describe). */
+  readonly economicClosedCount: number;
 }
 
 /**
@@ -281,6 +300,14 @@ function postFieldFinding(row: AuditRow): AuditFinding | null {
 }
 
 export function auditRow(row: AuditRow): AuditFinding {
+  const classification = classifyLedgerRow({
+    depositedUsd: row.depositedUsd,
+    realizedPnlUsd: row.realizedPnlUsd,
+    provenanceKind: row.provenanceKind,
+    emptyReap: row.emptyReap,
+    entryFillVerified: row.entryFillVerified,
+    repaired: row.repaired,
+  });
   const invalidUsdField = nonFiniteUsdField(row);
   if (invalidUsdField !== null) {
     return {
@@ -288,11 +315,34 @@ export function auditRow(row: AuditRow): AuditFinding {
       status: "drift",
       driftUsd: null,
       reason: `non-finite ${invalidUsdField} value cannot be audited`,
+      classification: classification.economic ? "economic" : "quarantined",
+      quarantineReason: classification.quarantineReason,
     };
   }
-  return (
-    postFieldFinding(row) ?? { positionId: row.positionId, status: "ok", driftUsd: 0, reason: "" }
-  );
+  // Quarantined rows are ledger history, not trades: they never drift, never
+  // alarm, and never enter a trusted total — reported as unpriced-unknown
+  // with their quarantine reason (status vocabulary unchanged).
+  if (!classification.economic) {
+    return {
+      positionId: row.positionId,
+      status: "unpriced",
+      driftUsd: null,
+      reason: `quarantined (${classification.quarantineReason}): non-economic ledger history, excluded from totals`,
+      classification: "quarantined",
+      quarantineReason: classification.quarantineReason,
+    };
+  }
+  const finding = postFieldFinding(row) ?? {
+    positionId: row.positionId,
+    status: "ok",
+    driftUsd: 0,
+    reason: "",
+  };
+  return {
+    ...finding,
+    classification: "economic",
+    quarantineReason: null,
+  };
 }
 
 /**
@@ -328,6 +378,18 @@ function countsTowardOverheadRate(row: AuditRow, sinceMs: number): boolean {
   // no funded entry leg whose overhead should be measured; excluding them
   // keeps the guardrail's denominator honest instead of firing on phantom rows.
   if (row.depositedUsd === null || !Number.isFinite(row.depositedUsd) || row.depositedUsd <= 0) {
+    return false;
+  }
+  if (
+    !classifyLedgerRow({
+      depositedUsd: row.depositedUsd,
+      realizedPnlUsd: row.realizedPnlUsd,
+      provenanceKind: row.provenanceKind,
+      emptyReap: row.emptyReap,
+      entryFillVerified: row.entryFillVerified,
+      repaired: row.repaired,
+    }).economic
+  ) {
     return false;
   }
   return row.entryFillVerified !== false;
@@ -381,6 +443,19 @@ export function auditRows(rows: readonly AuditRow[]): PnlAudit {
     reported += row.realizedPnlUsd;
     if (okById.has(row.positionId)) trusted += row.realizedPnlUsd;
   }
+  const quarantined = summarizeQuarantine(
+    rows.map((row) => ({
+      positionId: row.positionId,
+      classification: classifyLedgerRow({
+        depositedUsd: row.depositedUsd,
+        realizedPnlUsd: row.realizedPnlUsd,
+        provenanceKind: row.provenanceKind,
+        emptyReap: row.emptyReap,
+        entryFillVerified: row.entryFillVerified,
+        repaired: row.repaired,
+      }),
+    })),
+  );
   return {
     closedCount: rows.length,
     findings,
@@ -388,6 +463,8 @@ export function auditRows(rows: readonly AuditRow[]): PnlAudit {
     rentBackfill,
     reportedUsd: reported,
     adjustedUsd: trusted,
+    quarantined,
+    economicClosedCount: rows.length - quarantined.count,
   };
 }
 
@@ -417,6 +494,10 @@ interface PositionDbRow {
   readonly sweep_fees_sol_missing: number | null;
   readonly sweep_reward_sol: number | null;
   readonly sweep_reward_sol_missing: number | null;
+  readonly exit_kind: string | null;
+  readonly enter_kind: string | null;
+  readonly empty_reap: number | null;
+  readonly repaired_flag: number | null;
 }
 
 /** Does a table carry this column? (Pre-migration databases do not.) */
@@ -473,6 +554,9 @@ function rowToAuditRow(r: PositionDbRow): AuditRow {
     actualizedToUsd: r.actualized_to_usd,
     actualizedToSol: r.actualized_to_sol,
     entryFillVerified: r.entry_fill_verified === null ? null : r.entry_fill_verified !== 0,
+    provenanceKind: r.exit_kind ?? r.enter_kind,
+    emptyReap: r.empty_reap === null ? null : r.empty_reap === 1,
+    repaired: r.repaired_flag === 1,
   };
 }
 
@@ -536,6 +620,18 @@ function queryClosedPositions(
               (SELECT json_extract(e.metadata, '$.fillVerified') FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'ENTER'
                  ORDER BY e.created_at LIMIT 1) AS entry_fill_verified,
+              (SELECT json_extract(e.metadata, '$.kind') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+                 ORDER BY e.created_at LIMIT 1) AS exit_kind,
+              (SELECT json_extract(e.metadata, '$.kind') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'ENTER'
+                 ORDER BY e.created_at LIMIT 1) AS enter_kind,
+              (SELECT json_extract(e.metadata, '$.emptyReap') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+                 ORDER BY e.created_at LIMIT 1) AS empty_reap,
+              (SELECT json_extract(e.metadata, '$.chainLedgerRepaired') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+                 ORDER BY e.created_at LIMIT 1) AS repaired_flag,
               (SELECT COALESCE(SUM(e.fees_usd), 0) FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
                    AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fee_usd,

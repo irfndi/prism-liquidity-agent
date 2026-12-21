@@ -326,6 +326,18 @@ const GROUPS: readonly CommandGroup[] = [
     }),
   },
   {
+    tokens: ["ledger-repair"],
+    stubs: [
+      {
+        name: "ledger-repair",
+        options: true,
+        description:
+          "Reconstruct missing realized PnL on unpriced/legacy closed rows from chain evidence (preview unless --apply)",
+      },
+    ],
+    load: exported(async () => [(await import("./ledger-repair.js")).ledgerRepairCommand]),
+  },
+  {
     tokens: ["audit-replay"],
     stubs: [
       {

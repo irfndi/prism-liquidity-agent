@@ -261,6 +261,31 @@ prism audit-pnl
 prism audit-pnl --apply-rent-backfill   # void phantom rows to NULL, never to 0
 ```
 
+### `prism ledger-repair`
+
+Reconstruct missing realized PnL (USD + SOL) on unpriced/legacy closed rows
+from on-chain evidence — never from Meteora Data API gross totals (gross LP
+PnL knows nothing of swap costs, settlement slippage, rent, or gas). Preview
+by default; `--apply` writes a `VACUUM INTO` backup first, then applies one
+transaction (idempotent: repaired rows are priced, so a second run plans
+nothing). Evidence order per signature: keyless standard-RPC `getTransaction`
+pre/post balances first (any Solana RPC, no key required), Helius enhanced
+only as a fallback. Prices are event-time (Pyth historical for SOL/USDC/USDT,
+GeckoTerminal pool OHLCV for the candidate pool's base token, daily bars as a
+disclosed last resort); a missing price or ambiguous leg leaves the row NULL
+with an explicit skip reason — never fabricated. Non-economic rows
+(`tx_history_backfill` synthetic rows, empty reaps, zero-basis rows) are
+quarantined: excluded from report/forensics/audit totals with explicit
+counts and reasons, ledger history kept. A repaired backfill row (measured
+deposit + overhead stamped on the EXIT event) counts as a real trade again.
+
+```bash
+prism ledger-repair                    # preview: plans + skip reasons + quarantine counts
+prism ledger-repair --apply            # backup (.bak-ledger-repair-<ts>) then apply
+prism ledger-repair --apply --out ./ledger-repair-report.json
+prism audit-pnl --apply-overhead-repair  # priced rows missing only entry overhead (existing path)
+```
+
 ### `prism copy-feed`
 
 Serve the copy-trading signal feed consumed by `COPY_SIGNALS_ENDPOINT`.

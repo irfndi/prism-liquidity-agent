@@ -81,6 +81,7 @@ function reportAuditReplay(
       adjustedUsd: auditReturn.adjustedUsd,
       driftFindings: auditReturn.findings.filter((finding) => finding.status === "drift"),
       rentBackfill: auditReturn.rentBackfill,
+      quarantined: auditReturn.quarantined,
     },
     forensics,
     holdBuckets,
@@ -94,6 +95,9 @@ function reportAuditReplay(
     console.log(`  drift:            ${auditReturn.counts.drift}`);
     console.log(`  unpriced (n/a):   ${auditReturn.counts.unpriced}`);
     console.log(`  rent-unaccounted: ${auditReturn.counts["rent-unaccounted"]}`);
+    console.log(
+      `  quarantined:      ${auditReturn.quarantined.count} ${JSON.stringify(auditReturn.quarantined.byReason)}`,
+    );
     console.log(
       `  verdict:          ${ok ? "OK (no ledger drift)" : "DRIFT DETECTED — run prism audit-pnl --json"}`,
     );

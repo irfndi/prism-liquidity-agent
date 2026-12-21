@@ -148,7 +148,9 @@ function formatLpCoverage(result: ReportLpScoreBlock["sol" | "usd"]): string {
     coverage.excludedRentUnaccounted > 0
       ? `, ${coverage.excludedRentUnaccounted} rent-unaccounted`
       : "";
-  return `scored ${coverage.scored}/${coverage.closedInPeriod} closed${dust}${incomplete}${rentUnaccounted}`;
+  const quarantined =
+    coverage.excludedQuarantined > 0 ? `, ${coverage.excludedQuarantined} quarantined` : "";
+  return `scored ${coverage.scored}/${coverage.closedInPeriod} closed${dust}${incomplete}${rentUnaccounted}${quarantined}`;
 }
 
 function formatDimension(value: number | null): string {
@@ -285,9 +287,9 @@ function formatEconomicAccountingSection(
 
 function formatMeteoraHistorySection(history: ReportAnalytics["meteoraHistory"]): string[] {
   if (!history.available) {
-    return [
-      `Meteora history: not fetched (opt in with --live-history). Provenance: ${history.provenance}.`,
-    ];
+    // `fetched:false` = the opt-in never ran; `fetched:true` = attempted and
+    // the Data API returned nothing. Either way the figures are GROSS.
+    return [`Meteora history: ${history.note} Provenance: ${history.provenance}.`];
   }
   return [
     `Meteora history (${history.provenance} — gross LP PnL, NOT net realized):`,
@@ -314,6 +316,11 @@ export function formatReportText(
   lines.push(...formatLpScoreSection(report.lpScore));
   lines.push("");
   lines.push(...formatEconomicAccountingSection(report.economicAccounting));
+  if (report.performance.quarantinedTrades > 0) {
+    lines.push(
+      `Quarantined non-economic closes excluded from performance/LP cohorts: ${report.performance.quarantinedTrades} (by reason ${JSON.stringify(report.performance.quarantinedByReason)}; ledger history kept, repair with prism ledger-repair).`,
+    );
+  }
   lines.push("");
   lines.push(...formatStrategyTimelineSection(report.strategyTimeline));
   if (options.charts === true) lines.push(...formatChartsSection(report.charts));

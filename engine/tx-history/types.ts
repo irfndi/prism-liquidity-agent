@@ -84,6 +84,16 @@ export interface RawWalletTransaction {
    */
   readonly tokenDeltas?: readonly SerializedTokenDelta[] | undefined;
   /**
+   * Wallet native-lamport delta (post − pre balance for the wallet account)
+   * and the fee the wallet paid, as decimal strings — present only when the
+   * standard-RPC `meta.pre/postBalances`/`fee` were returned for a known
+   * wallet. `undefined` means unknown here, never a fabricated zero. The
+   * chain-ledger repair reads the entry-tx native spend (rent + fee + SOL
+   * leg) from this; the sweep ignores it.
+   */
+  readonly nativeDeltaLamports?: string | undefined;
+  readonly feeLamports?: string | undefined;
+  /**
    * True when the transaction failed on-chain (`meta.err` non-null in the
    * standard-RPC response): its instructions executed nothing, so the sweep
    * must not decode lifecycle events from it. Absent when unknown (fake

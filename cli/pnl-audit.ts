@@ -78,6 +78,10 @@ function printReport(
   line("drift", String(audit.counts.drift));
   line("unpriced (n/a)", String(audit.counts.unpriced));
   line("rent-unaccounted", String(audit.counts["rent-unaccounted"]));
+  line(
+    "quarantined (non-economic)",
+    `${audit.quarantined.count} ${JSON.stringify(audit.quarantined.byReason)}`,
+  );
   line("overhead null (7d)", formatOverheadNull(rate));
   if (rate.alarm) {
     console.log(

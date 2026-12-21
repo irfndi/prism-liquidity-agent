@@ -102,6 +102,13 @@ describe("internal LP score diagnostic", () => {
       excludedOpen: 1,
       excludedOutsidePeriod: 1,
       excludedRentUnaccounted: 0,
+      excludedQuarantined: 0,
+      quarantinedByReason: {
+        tx_history_backfill: 0,
+        empty_reap: 0,
+        zero_fill_unverified: 0,
+        zero_deposit: 0,
+      },
       coverageComplete: false,
       incompleteSharePct: 100,
     });

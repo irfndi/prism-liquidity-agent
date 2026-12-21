@@ -54,10 +54,16 @@ const TokenBalanceJsonSchema = Schema.Struct({
 
 const RawTransactionJsonSchema = Schema.Struct({
   transaction: Schema.Struct({
-    message: Schema.Struct({ instructions: Schema.Array(RawInstructionJsonSchema) }),
+    message: Schema.Struct({
+      instructions: Schema.Array(RawInstructionJsonSchema),
+      accountKeys: Schema.optional(Schema.Array(AccountKeyJsonSchema)),
+    }),
   }),
   meta: Schema.NullOr(
     Schema.Struct({
+      fee: Schema.optional(Schema.Number),
+      preBalances: Schema.optional(Schema.Array(Schema.Number)),
+      postBalances: Schema.optional(Schema.Array(Schema.Number)),
       // Non-null when the transaction failed on-chain (instructions executed
       // nothing). Carried as Unknown: only null-ness matters here.
       err: Schema.optional(Schema.NullOr(Schema.Unknown)),
@@ -262,6 +268,11 @@ export function normalizeDecodedTransaction(
   };
   const tokenDeltas = tokenDeltasFromMeta(raw, walletAddress);
   if (tokenDeltas !== undefined) transaction.tokenDeltas = tokenDeltas;
+  const native = nativeDeltaFromMeta(raw, walletAddress);
+  if (native !== undefined) {
+    transaction.nativeDeltaLamports = native.nativeDeltaLamports;
+    transaction.feeLamports = native.feeLamports;
+  }
   const errValue = raw.meta?.err;
   if (errValue !== undefined) transaction.failed = errValue !== null;
   return transaction;
@@ -272,7 +283,73 @@ interface MutableRawWalletTransaction {
   blockTimeSec: number | null;
   instructions: readonly RawInstruction[];
   tokenDeltas?: readonly SerializedTokenDelta[] | undefined;
+  nativeDeltaLamports?: string | undefined;
+  feeLamports?: string | undefined;
   failed?: boolean | undefined;
+}
+
+/**
+ * Wallet native-lamport delta from `meta.pre/postBalances` (paired by the
+ * wallet's index in `message.accountKeys`) plus the fee the wallet paid
+ * (only when it is the fee payer, `accountKeys[0]`). `undefined` when the
+ * wallet is unknown, balances are absent/one-sided, or lengths disagree —
+ * unknown, never a fabricated zero. Balance values must be safe integers;
+ * anything else fails closed to unknown rather than rounding lamports.
+ */
+function walletAccountIndex(accountKeys: readonly AccountKeyJson[], walletAddress: string): number {
+  for (let i = 0; i < accountKeys.length; i++) {
+    const key = accountKeys[i];
+    if (key !== undefined && accountKeyToString(key) === walletAddress) return i;
+  }
+  return -1;
+}
+
+function lamportsAt(balances: readonly number[], index: number): bigint | null {
+  const value = balances[index];
+  if (value === undefined || !Number.isSafeInteger(value)) return null;
+  return BigInt(value);
+}
+
+function walletFeeLamports(fee: number | undefined, walletIndex: number): string {
+  if (fee === undefined || walletIndex !== 0) return "0";
+  return Number.isSafeInteger(fee) && fee >= 0 ? String(fee) : "0";
+}
+
+interface PairedBalances {
+  readonly pre: readonly number[];
+  readonly post: readonly number[];
+}
+
+function pairedBalances(
+  meta: RawTransactionJson["meta"],
+  accountCount: number,
+): PairedBalances | null {
+  if (meta === null || meta === undefined) return null;
+  const pre = meta.preBalances;
+  const post = meta.postBalances;
+  if (pre === undefined || post === undefined || pre.length !== post.length) return null;
+  if (pre.length !== accountCount) return null;
+  return { pre, post };
+}
+
+function nativeDeltaFromMeta(
+  raw: RawTransactionJson,
+  walletAddress: string | undefined,
+): { readonly nativeDeltaLamports: string; readonly feeLamports: string } | undefined {
+  if (walletAddress === undefined || walletAddress === "") return undefined;
+  const accountKeys = raw.transaction.message.accountKeys;
+  if (accountKeys === undefined) return undefined;
+  const paired = pairedBalances(raw.meta, accountKeys.length);
+  if (paired === null || raw.meta === null || raw.meta === undefined) return undefined;
+  const walletIndex = walletAccountIndex(accountKeys, walletAddress);
+  if (walletIndex < 0) return undefined;
+  const preLamports = lamportsAt(paired.pre, walletIndex);
+  const postLamports = lamportsAt(paired.post, walletIndex);
+  if (preLamports === null || postLamports === null) return undefined;
+  return {
+    nativeDeltaLamports: (postLamports - preLamports).toString(),
+    feeLamports: walletFeeLamports(raw.meta.fee, walletIndex),
+  };
 }
 
 export function decodeSignaturesEnvelope<T>(raw: T): readonly SignatureRef[] {

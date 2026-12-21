@@ -223,14 +223,15 @@ interface CandidateDbRow {
   readonly modeled_costs_usd: number | null;
   readonly gross_withdrawn_usd: number | null;
   readonly withdrawn_usd: number | null;
+  readonly empty_reap: number | null;
 }
 
-interface SnapshotMintPair {
+export interface SnapshotMintPair {
   readonly tokenXMint: string;
   readonly tokenYMint: string;
 }
 
-function readSnapshotMintPair(db: Database, poolAddress: string): SnapshotMintPair | null {
+export function readSnapshotMintPair(db: Database, poolAddress: string): SnapshotMintPair | null {
   if (
     !tableHasColumn(db, "pool_snapshots", "token_x_mint") ||
     !tableHasColumn(db, "pool_snapshots", "token_y_mint")
@@ -371,6 +372,9 @@ function readOverheadRepairCandidates(db: Database): OverheadRepairCandidate[] {
               (SELECT json_extract(e.metadata, '$.modeledCostsUsd') FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'EXIT'
                  ORDER BY e.created_at, e.id LIMIT 1) AS modeled_costs_usd,
+              (SELECT json_extract(e.metadata, '$.emptyReap') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+                 ORDER BY e.created_at, e.id LIMIT 1) AS empty_reap,
               (SELECT COALESCE(SUM(e.fees_usd), 0) FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
                    AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fee_usd,
@@ -402,18 +406,21 @@ function readOverheadRepairCandidates(db: Database): OverheadRepairCandidate[] {
     snapshotMintsByPool.set(poolAddress, pair);
     return pair;
   };
-  return rows
-    .filter((row) => !hasMeasuredEntryOverhead(row.entry_overhead_usd))
-    .map((row) =>
-      toRepairCandidate(
-        row,
-        resolveCandidateMints(
-          row.token_x_mint,
-          row.token_y_mint,
-          snapshotMintsFor(row.pool_address),
+  return (
+    rows
+      // Empty reaps proved nothing was withdrawn: non-economic quarantine, never overhead-repaired.
+      .filter((row) => row.empty_reap !== 1 && !hasMeasuredEntryOverhead(row.entry_overhead_usd))
+      .map((row) =>
+        toRepairCandidate(
+          row,
+          resolveCandidateMints(
+            row.token_x_mint,
+            row.token_y_mint,
+            snapshotMintsFor(row.pool_address),
+          ),
         ),
-      ),
-    );
+      )
+  );
 }
 
 function entryDepositLegValid(
@@ -707,6 +714,15 @@ function applyOverheadRepairs(db: Database, plans: ReadonlyArray<OverheadRepairP
 
 interface OverheadRepairChain {
   fetchTransactions(signatures: readonly string[]): Promise<readonly EnhancedTransaction[]>;
+  /**
+   * Optional precomputed wallet deltas (keyless standard-RPC path). When
+   * present it wins over `fetchTransactions`: the ledger-repair CLI fetches
+   * deltas from `getTransaction` pre/post balances first and only falls
+   * back to Helius enhanced for signatures the RPC path could not decode.
+   */
+  readonly fetchWalletDeltas?:
+    | ((signatures: readonly string[]) => Promise<ReadonlyMap<string, WalletTransactionDelta>>)
+    | undefined;
 }
 
 /**
@@ -724,13 +740,19 @@ export async function repairClosedOverheadsFromChain(input: {
     return { candidates: 0, repairable: 0, applied: 0, skipped: [], plans: [] };
   }
   const signatures = [...new Set(candidates.flatMap(overheadRepairSignatures))];
-  const transactions = signatures.length > 0 ? await input.chain.fetchTransactions(signatures) : [];
   const deltas = new Map<string, WalletTransactionDelta>();
-  for (const transaction of transactions) {
-    deltas.set(
-      transaction.signature,
-      computeWalletTransactionDelta(transaction, input.walletAddress),
-    );
+  if (signatures.length > 0 && input.chain.fetchWalletDeltas !== undefined) {
+    for (const [signature, delta] of await input.chain.fetchWalletDeltas(signatures)) {
+      deltas.set(signature, delta);
+    }
+  } else if (signatures.length > 0) {
+    const transactions = await input.chain.fetchTransactions(signatures);
+    for (const transaction of transactions) {
+      deltas.set(
+        transaction.signature,
+        computeWalletTransactionDelta(transaction, input.walletAddress),
+      );
+    }
   }
   const plans: OverheadRepairPlan[] = [];
   const skipped: Array<{ positionId: string; reason: string }> = [];

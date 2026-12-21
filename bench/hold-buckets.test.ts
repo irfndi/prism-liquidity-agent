@@ -124,7 +124,17 @@ describe("buildHoldBucketReport expectancy", () => {
   });
 
   it("empty input yields empty rows and totals", () => {
-    expect(buildHoldBucketReport([])).toEqual({ rows: [], bucketTotals: [] });
+    expect(buildHoldBucketReport([])).toEqual({
+      rows: [],
+      bucketTotals: [],
+      quarantinedCloses: 0,
+      quarantinedByReason: {
+        tx_history_backfill: 0,
+        empty_reap: 0,
+        zero_fill_unverified: 0,
+        zero_deposit: 0,
+      },
+    });
   });
 });
 

@@ -7,6 +7,12 @@ import {
   type EnhancedTransaction,
   type WalletTransactionDelta,
 } from "./helius-transactions.js";
+import {
+  classifyLedgerRow,
+  summarizeQuarantine,
+  type LedgerQuarantineSummary,
+  type QuarantineReason,
+} from "./ledger-classification.js";
 import type { HistoricalPrice } from "./pyth-historical-price.js";
 import { auditRows, type AuditRow, type AuditStatus, type PnlAudit } from "./pnl-audit.js";
 import { hasMeasuredEntryOverhead } from "./pnl.js";
@@ -52,7 +58,12 @@ export interface TransactionEvidence {
   readonly reasons: readonly string[];
 }
 
-export type ReconciliationStatus = "matched" | "drift" | "incomplete" | "not-applicable";
+export type ReconciliationStatus =
+  | "matched"
+  | "drift"
+  | "incomplete"
+  | "not-applicable"
+  | "quarantined";
 
 export interface PositionReconciliation {
   readonly positionId: string;
@@ -68,6 +79,8 @@ export interface PositionReconciliation {
   readonly exitSignatures: readonly string[];
   readonly activitySignatures: readonly string[];
   readonly transactions: readonly TransactionEvidence[];
+  /** Quarantine reason when status is "quarantined" (additive). */
+  readonly quarantineReason?: QuarantineReason | null;
 }
 
 export interface ReconciliationReport {
@@ -82,6 +95,8 @@ export interface ReconciliationReport {
     readonly reportedRealizedUsd: number;
     readonly adjustedRealizedUsd: number;
     readonly rentBackfill: readonly string[];
+    /** Non-economic rows excluded from comparison (additive). */
+    readonly quarantined: LedgerQuarantineSummary;
   };
   readonly chain: {
     readonly walletAddress: string;
@@ -125,6 +140,10 @@ interface PositionDbRow {
   readonly exit_event_count: number;
   readonly activity_event_count: number;
   readonly activity_signed_event_count: number;
+  readonly exit_kind: string | null;
+  readonly enter_kind: string | null;
+  readonly empty_reap: number | null;
+  readonly repaired_flag: number | null;
 }
 
 function cleanSignatures(signatures: readonly string[]): string[] {
@@ -164,6 +183,9 @@ function toAuditRow(row: PositionDbRow): AuditRow {
     feesUsd: row.cumulative_fees_claimed_usd ?? 0,
     rewardsUsd: row.cumulative_rewards_claimed_usd ?? 0,
     sweepFeeUsd: row.sweep_fee_usd ?? 0,
+    provenanceKind: row.exit_kind ?? row.enter_kind,
+    emptyReap: row.empty_reap === null ? null : row.empty_reap === 1,
+    repaired: row.repaired_flag === 1,
   };
 }
 
@@ -238,6 +260,18 @@ export function readReconciliationPositions(
                    WHERE e.position_id = p.position_id AND e.event IN ('CLAIM', 'COMPOUND')
                      AND COALESCE(json_extract(e.metadata, '$.kind'), '') NOT IN ('exit_sweep', 'exit_sweep_reward', 'fee_conversion_failure')
                 ) WHERE tx_signature IS NOT NULL) AS activity_tx_signatures_json,
+              (SELECT json_extract(e.metadata, '$.kind') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+                 ORDER BY e.created_at, e.id LIMIT 1) AS exit_kind,
+               (SELECT json_extract(e.metadata, '$.kind') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'ENTER'
+                 ORDER BY e.created_at, e.id LIMIT 1) AS enter_kind,
+               (SELECT json_extract(e.metadata, '$.emptyReap') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+                 ORDER BY e.created_at, e.id LIMIT 1) AS empty_reap,
+               (SELECT json_extract(e.metadata, '$.chainLedgerRepaired') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+                 ORDER BY e.created_at, e.id LIMIT 1) AS repaired_flag,
               (SELECT COUNT(*) FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'ENTER') AS enter_event_count,
               (SELECT COUNT(*) FROM position_events e
@@ -355,6 +389,39 @@ function missingSignatureReasons(row: ReconcilePositionRow): string[] {
     );
   }
   return reasons;
+}
+
+function rowClassification(row: ReconcilePositionRow): ReturnType<typeof classifyLedgerRow> {
+  return classifyLedgerRow({
+    depositedUsd: row.depositedUsd,
+    realizedPnlUsd: row.realizedPnlUsd,
+    provenanceKind: row.provenanceKind,
+    emptyReap: row.emptyReap,
+    entryFillVerified: row.entryFillVerified,
+    repaired: row.repaired,
+  });
+}
+
+function quarantinedPosition(
+  row: ReconcilePositionRow,
+  reason: QuarantineReason,
+): PositionReconciliation {
+  return {
+    positionId: row.positionId,
+    positionPubKey: row.positionPubKey,
+    paper: row.paper,
+    closedAt: row.closedAt,
+    dbRealizedUsd: row.realizedPnlUsd,
+    chainPnlUsd: null,
+    driftUsd: null,
+    status: "quarantined",
+    reasons: [`quarantined (${reason}): non-economic ledger history excluded from comparison`],
+    entrySignatures: row.entrySignatures,
+    exitSignatures: row.exitSignatures,
+    activitySignatures: row.activitySignatures,
+    transactions: [],
+    quarantineReason: reason,
+  };
 }
 
 function notApplicable(row: ReconcilePositionRow): PositionReconciliation {
@@ -479,7 +546,9 @@ function comparisonFor(
   positions: readonly PositionReconciliation[],
   audit: PnlAudit,
 ): ReconciliationReport["comparison"] {
-  const applicable = positions.filter((position) => !position.paper);
+  const applicable = positions.filter(
+    (position) => !position.paper && position.status !== "quarantined",
+  );
   const reasons: string[] = [];
   if (applicable.length === 0) reasons.push("no live closed positions have chain evidence");
   const incomplete = applicable.filter((position) => position.status === "incomplete");
@@ -487,6 +556,7 @@ function comparisonFor(
   const untrusted = rows.filter(
     (row) =>
       !row.paper &&
+      rowClassification(row).economic &&
       (row.realizedPnlUsd === null || !hasMeasuredEntryOverhead(row.entryOverheadUsd)),
   );
   if (untrusted.length > 0)
@@ -516,7 +586,7 @@ export async function buildReconciliationReport(input: {
   readonly windowMs: number;
 }): Promise<ReconciliationReport> {
   const audit = auditRows(input.rows);
-  const liveRows = input.rows.filter((row) => !row.paper);
+  const liveRows = input.rows.filter((row) => !row.paper && rowClassification(row).economic);
   const signatures = [...new Set(liveRows.flatMap(positionSignatures))].sort();
   let transactions = new Map<string, EnhancedTransaction>();
   let fetchError: string | null = null;
@@ -531,6 +601,10 @@ export async function buildReconciliationReport(input: {
   const positions = await Promise.all(
     input.rows.map(async (row) => {
       if (row.paper) return notApplicable(row);
+      const classification = rowClassification(row);
+      if (!classification.economic && classification.quarantineReason !== null) {
+        return quarantinedPosition(row, classification.quarantineReason);
+      }
       if (fetchError !== null) return incompletePosition(row, [fetchError]);
       return reconcilePosition(row, input.walletAddress, transactions, input.chain);
     }),
@@ -551,6 +625,12 @@ export async function buildReconciliationReport(input: {
       reportedRealizedUsd: audit.reportedUsd,
       adjustedRealizedUsd: audit.adjustedUsd,
       rentBackfill: audit.rentBackfill,
+      quarantined: summarizeQuarantine(
+        input.rows.map((row) => ({
+          positionId: row.positionId,
+          classification: rowClassification(row),
+        })),
+      ),
     },
     chain: {
       walletAddress: input.walletAddress,

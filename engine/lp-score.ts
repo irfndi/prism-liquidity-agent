@@ -51,6 +51,11 @@
  *   four weeks can never fabricate a full-evidence score.
  */
 import type { PositionRecord } from "./db-service.js";
+import {
+  classifyLedgerRow,
+  emptyQuarantineByReason,
+  type QuarantineReason,
+} from "./ledger-classification.js";
 import { RENT_BASIS_EPOCH_MS } from "./pnl-audit.js";
 import { hasMeasuredEntryOverhead } from "./pnl.js";
 
@@ -118,6 +123,14 @@ export interface LpScorePosition {
   readonly positionPubKey?: string | null | undefined;
   /** Measured entry overhead (rent), as stored on the ledger row. */
   readonly entryOverheadUsd?: number | null | undefined;
+  /** EXIT/ENTER metadata kind ("tx_history_backfill" for synthetic rows). */
+  readonly provenanceKind?: string | null | undefined;
+  /** EXIT metadata emptyReap (proven-empty account — non-economic). */
+  readonly emptyReap?: boolean | null | undefined;
+  /** ENTER fillVerified (false = unverified fill read). */
+  readonly entryFillVerified?: boolean | null | undefined;
+  /** Stamped by chain-ledger repair (measured deposit + realized). */
+  readonly repaired?: boolean | null | undefined;
 }
 
 export interface LpScoreCoverage {
@@ -129,6 +142,10 @@ export interface LpScoreCoverage {
   readonly excludedOutsidePeriod: number;
   /** Live priced closes excluded as gross-of-rent (unknown overhead). */
   readonly excludedRentUnaccounted: number;
+  /** Non-economic quarantined rows (backfill/empty-reap/zero-basis). */
+  readonly excludedQuarantined: number;
+  /** Quarantined rows by reason (additive; zeros are honest). */
+  readonly quarantinedByReason: Readonly<Record<QuarantineReason, number>>;
   /**
    * True when (incomplete + rent-unaccounted) is at most
    * `LP_SCORE_MAX_INCOMPLETE_SHARE` of (scored + incomplete + rent). False
@@ -416,6 +433,7 @@ type ClassifiedPosition =
   | { readonly kind: "dust" }
   | { readonly kind: "incomplete" }
   | { readonly kind: "rent-unaccounted" }
+  | { readonly kind: "quarantined"; readonly reason: QuarantineReason }
   | { readonly kind: "scored"; readonly row: ScoredRow };
 
 /**
@@ -447,6 +465,20 @@ function classifyPosition(
   if (isOutsidePeriod(closeMs, fromMs, toMs)) {
     return { kind: "outside" };
   }
+  // Non-economic ledger history (synthetic backfill / empty reap / zero
+  // basis) never scores and never counts as incomplete evidence either —
+  // it is not a missing observation of a trade, it is not a trade.
+  const classification = classifyLedgerRow({
+    depositedUsd: position.depositedUsd,
+    realizedPnlUsd: position.realizedPnlUsd,
+    provenanceKind: position.provenanceKind,
+    emptyReap: position.emptyReap,
+    entryFillVerified: position.entryFillVerified,
+    repaired: position.repaired,
+  });
+  if (!classification.economic && classification.quarantineReason !== null) {
+    return { kind: "quarantined", reason: classification.quarantineReason };
+  }
   // Unknown/non-positive deposit = incomplete evidence, NOT dust. Only a
   // KNOWN positive deposit below $10 is dust (Fabriq: >= $10 known deposits).
   // A stored 0 deposit is the DB layer's null-coalesced unknown, so it lands
@@ -475,6 +507,8 @@ interface SelectionCounts {
   excludedDust: number;
   excludedIncomplete: number;
   excludedRentUnaccounted: number;
+  excludedQuarantined: number;
+  quarantinedByReason: Record<QuarantineReason, number>;
   closedInPeriod: number;
 }
 
@@ -502,6 +536,11 @@ function tallyClassified(
       counts.closedInPeriod += 1;
       counts.excludedRentUnaccounted += 1;
       break;
+    case "quarantined":
+      counts.closedInPeriod += 1;
+      counts.excludedQuarantined += 1;
+      counts.quarantinedByReason[outcome.reason] += 1;
+      break;
     case "scored":
       counts.closedInPeriod += 1;
       rows.push(outcome.row);
@@ -527,6 +566,8 @@ function buildLpScoreCoverage(counts: SelectionCounts, scored: number): LpScoreC
     excludedOpen: counts.excludedOpen,
     excludedOutsidePeriod: counts.excludedOutsidePeriod,
     excludedRentUnaccounted: counts.excludedRentUnaccounted,
+    excludedQuarantined: counts.excludedQuarantined,
+    quarantinedByReason: counts.quarantinedByReason,
     coverageComplete,
     incompleteSharePct,
   };
@@ -541,6 +582,8 @@ function selectScoredRows(input: LpScoreInput): SelectedRows {
     excludedDust: 0,
     excludedIncomplete: 0,
     excludedRentUnaccounted: 0,
+    excludedQuarantined: 0,
+    quarantinedByReason: emptyQuarantineByReason(),
     closedInPeriod: 0,
   };
   const rows: ScoredRow[] = [];
