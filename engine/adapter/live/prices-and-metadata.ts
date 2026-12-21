@@ -496,15 +496,18 @@ export function createPricesAndMetadata(
       );
     }
 
-    function fetchHeliusAssetCached(mint: string): HeliusAssetCachePair {
-      const existing = heliusAssetCacheEntries.get(mint);
-      if (existing) return existing;
-      const entry = Effect.runSync(
-        Effect.cachedInvalidateWithTTL(loadHeliusAsset(mint), HELIUS_ASSET_CACHE_TTL_MS),
-      );
-      heliusAssetCacheEntries.set(mint, entry);
-      trimOldestCacheEntries(heliusAssetCacheEntries, 2000);
-      return entry;
+    function fetchHeliusAssetCached(mint: string): Effect.Effect<HeliusAssetCachePair> {
+      return Effect.gen(function* () {
+        const existing = heliusAssetCacheEntries.get(mint);
+        if (existing) return existing;
+        const entry = yield* Effect.cachedInvalidateWithTTL(
+          loadHeliusAsset(mint),
+          HELIUS_ASSET_CACHE_TTL_MS,
+        );
+        heliusAssetCacheEntries.set(mint, entry);
+        trimOldestCacheEntries(heliusAssetCacheEntries, 2000);
+        return entry;
+      });
     }
 
     function fetchHeliusAsset(mint: string): Effect.Effect<HeliusAssetResponse | null, Error> {
@@ -515,31 +518,33 @@ export function createPricesAndMetadata(
       // last-resort DAS edge.
       if (!config.heliusApiKey || (config.heliusDasDisabled ?? false)) return Effect.succeed(null);
       return Effect.gen(function* () {
-        const [cached, invalidate] = fetchHeliusAssetCached(mint);
+        const [cached, invalidate] = yield* fetchHeliusAssetCached(mint);
         return yield* cached.pipe(Effect.tapError(() => invalidate));
       });
     }
 
     const HELIUS_ASSET_BATCH_MAX_IDS = 1_000;
 
-    function seedHeliusAssetCache(mint: string, asset: HeliusAssetResponse): void {
-      const loader = loadHeliusAsset(mint);
-      let pendingAsset: HeliusAssetResponse | undefined = asset;
-      // Serve the batch-prefetched asset once, then reload through getAsset
-      // on TTL expiry / invalidation.
-      const assetEffect = Effect.suspend(() => {
-        const seeded = pendingAsset;
-        if (seeded !== undefined) {
-          pendingAsset = undefined;
-          return Effect.succeed(seeded);
-        }
-        return loader;
+    function seedHeliusAssetCache(mint: string, asset: HeliusAssetResponse): Effect.Effect<void> {
+      return Effect.gen(function* () {
+        const loader = loadHeliusAsset(mint);
+        let pendingAsset: HeliusAssetResponse | undefined = asset;
+        // Serve the batch-prefetched asset once, then reload through getAsset
+        // on TTL expiry / invalidation.
+        const assetEffect = Effect.suspend(() => {
+          const seeded = pendingAsset;
+          if (seeded !== undefined) {
+            pendingAsset = undefined;
+            return Effect.succeed(seeded);
+          }
+          return loader;
+        });
+        heliusAssetCacheEntries.set(
+          mint,
+          yield* Effect.cachedInvalidateWithTTL(assetEffect, HELIUS_ASSET_CACHE_TTL_MS),
+        );
+        trimOldestCacheEntries(heliusAssetCacheEntries, 2000);
       });
-      heliusAssetCacheEntries.set(
-        mint,
-        Effect.runSync(Effect.cachedInvalidateWithTTL(assetEffect, HELIUS_ASSET_CACHE_TTL_MS)),
-      );
-      trimOldestCacheEntries(heliusAssetCacheEntries, 2000);
     }
 
     function parseHeliusBatchRow<T>(row: T): HeliusAssetResult | null {
@@ -612,17 +617,19 @@ export function createPricesAndMetadata(
       chunk: ReadonlyArray<string>,
       rows: ReadonlyArray<JsonValue>,
       result: Map<string, HeliusAssetResponse>,
-    ): void {
-      const requested = new Set(chunk);
-      for (const rawRow of rows) {
-        const row = parseHeliusBatchRow(rawRow);
-        if (row === null) continue;
-        const mint = heliusBatchRowMint(row, requested);
-        if (mint === null) continue;
-        const asset: HeliusAssetResponse = { result: row };
-        result.set(mint, asset);
-        seedHeliusAssetCache(mint, asset);
-      }
+    ): Effect.Effect<void> {
+      return Effect.gen(function* () {
+        const requested = new Set(chunk);
+        for (const rawRow of rows) {
+          const row = parseHeliusBatchRow(rawRow);
+          if (row === null) continue;
+          const mint = heliusBatchRowMint(row, requested);
+          if (mint === null) continue;
+          const asset: HeliusAssetResponse = { result: row };
+          result.set(mint, asset);
+          yield* seedHeliusAssetCache(mint, asset);
+        }
+      });
     }
 
     /** Helius DAS `getAssetBatch`: up to 1000 mints in one request/credit. */
@@ -642,7 +649,7 @@ export function createPricesAndMetadata(
               ),
             ),
           );
-          seedHeliusBatchRows(chunk, rows, result);
+          yield* seedHeliusBatchRows(chunk, rows, result);
         }
         return result;
       });
