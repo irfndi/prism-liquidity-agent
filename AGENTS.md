@@ -624,6 +624,19 @@ the repo checkout and install by path with `prism config profile <path.toml>`
 (absolute, relative, or `~/…` paths; keep private profiles out of the public
 tree).
 
+### Private companion repo (maintainers)
+
+Private strategy profiles, tuned/research strategies, research notes, internal
+plans, operator playbooks, and performance findings live in the separate
+private repo `irfndi/prism-private` (outside this public tree; its
+`public-ref/` submodule pins the public commit). Agents working in this public
+repo must route anything not safe for public release there instead of adding
+it here; public PRs keep only sanitized code, tests, public docs, and the
+single default profile. Never paste private content into public branches, PRs,
+or issues, and never push private branches to this remote. When private
+research yields a public fix, recreate only the sanitized code change as a PR
+here.
+
 ## Common gotchas
 
 - `WATCHLIST_POOLS` is parsed as comma-separated Solana public keys during configuration loading; invalid entries fail closed with the variable name and offending values. Numeric settings clamp to their configured bounds and emit a structured warning; non-finite values use the documented fallback.
