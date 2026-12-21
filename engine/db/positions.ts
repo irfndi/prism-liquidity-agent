@@ -871,7 +871,7 @@ export function createPositionStore(db: Database): PositionStore {
           requireOneChange(
             runOne(
               db,
-              "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, current_value_usd = COALESCE(?, current_value_usd), close_pending_verification_at = NULL WHERE position_id = ?",
+              "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, current_value_usd = COALESCE(?, current_value_usd), close_pending_verification_at = NULL WHERE position_id = ? AND closed_at IS NULL",
               closedAtMs,
               realizedPnlUsd,
               realizedPnlSol ?? null,

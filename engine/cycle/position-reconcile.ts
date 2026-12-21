@@ -266,6 +266,13 @@ export function closeExternallyAbsent(
   source: "cycle" | "pending",
 ): Effect.Effect<boolean, never> {
   return Effect.gen(function* () {
+    // A manual `prism close` (or a concurrent autonomous exit) may have already
+    // closed the row between the cycle snapshot and this reconcile. Never
+    // overwrite a booked realized PnL with the unknown-PnL external-close path.
+    const current = yield* db
+      .getPosition(pos.positionId)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    if (current?.closedAt != null) return true;
     const recorded = yield* saveCloseResolutionEvent(db, pos, "chain_absent", source);
     if (!recorded) return false;
     // Absence evidence is written BEFORE the close: the close clears the

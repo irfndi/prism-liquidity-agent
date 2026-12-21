@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { Command } from "commander";
 import { Effect } from "effect";
 import type { PositionRecord } from "../engine/db-service.js";
+import type { PoolState } from "../engine/types.js";
 import { DbService, AdapterService, type AdapterApi, type DbApi } from "../engine/services.js";
 import { ConfigService } from "../engine/config-service.js";
 import {
@@ -9,6 +11,8 @@ import {
   hasMeasuredEntryOverhead,
   solPriceOrNull,
 } from "../engine/pnl.js";
+import { accumulateSolFlow, solFlowValue } from "../engine/sol-flows.js";
+import { creditSweptRewards, unpricedPricing } from "../engine/cycle/settlement-ledger.js";
 import { liveCloseCostsUsd, type LiveCloseCostsParams } from "../engine/fee-capture.js";
 import { SOL_MINT } from "../engine/constants.js";
 import { createLogger } from "../engine/logger.js";
@@ -45,7 +49,7 @@ function computeClosePnl(
   withdrawnUsd: number | null,
   isEmptyReap: boolean | undefined,
   pos: PositionRecord,
-  costs: LiveCloseCostsParams,
+  modeledCostsUsd: number,
   sweptRewardUsd = 0,
 ): number | null {
   // An empty-reap (zero-liquidity on-chain account) realizes 0: there is
@@ -64,7 +68,7 @@ function computeClosePnl(
       pos.cumulativeFeesClaimedUsd,
       pos.depositedUsd,
       pos.cumulativeRewardsClaimedUsd + sweptRewardUsd,
-    ) - liveCloseCostsUsd(costs)
+    ) - modeledCostsUsd
   );
 }
 
@@ -128,12 +132,34 @@ interface ManualCloseAccounting {
   readonly withdrawnUsd: number | null;
   readonly realizedPnlUsd: number | null;
   readonly realizedPnlSol: number | null;
+  /** Close costs debited from realized PnL (0 on an empty reap). */
+  readonly modeledCostsUsd: number;
+  /** True when withdrawn value / overhead / rewards cannot price realized. */
+  readonly pricingUnresolved: boolean;
+  /** True when the stored entry overhead was never measured. */
+  readonly overheadUnknown: boolean;
 }
 
 interface ManualExitResult {
   readonly isEmptyReap?: boolean | undefined;
   readonly withdrawnUsd?: number | null | undefined;
-  readonly sweptRewards?: ReadonlyArray<{ readonly amountUsd: number | null }> | undefined;
+  readonly grossWithdrawnUsd?: number | null | undefined;
+  readonly entryOverheadUsd?: number | null | undefined;
+  readonly directLegProceedsUsd?: number | null | undefined;
+  readonly txSignature?: string | undefined;
+  readonly txSignatures?: ReadonlyArray<string> | undefined;
+  readonly withdrawnXAtomic?: string | undefined;
+  readonly withdrawnYAtomic?: string | undefined;
+  readonly pendingFeeXAtomic?: string | undefined;
+  readonly pendingFeeYAtomic?: string | undefined;
+  readonly pendingFeeUsd?: number | null | undefined;
+  readonly sweptRewards?:
+    | ReadonlyArray<{
+        readonly mint: string;
+        readonly amountAtomic: number;
+        readonly amountUsd: number | null;
+      }>
+    | undefined;
 }
 
 /**
@@ -159,7 +185,7 @@ function manualClosePnlSol(
   pos: PositionRecord,
   result: ManualExitResult,
   withdrawnUsd: number | null,
-  costs: LiveCloseCostsParams,
+  modeledCostsUsd: number,
   sweptRewardUsd: number,
   solPriceUsd: number | null | undefined,
 ): number | null {
@@ -170,7 +196,7 @@ function manualClosePnlSol(
       pos.cumulativeFeesClaimedUsd +
       pos.cumulativeRewardsClaimedUsd +
       sweptRewardUsd -
-      liveCloseCostsUsd(costs),
+      modeledCostsUsd,
     basisUsd: pos.depositedUsd,
     entrySolPriceUsd: pos.entrySolPriceUsd,
     exitSolPriceUsd: solPriceUsd ?? null,
@@ -181,6 +207,14 @@ function manualClosePnlSol(
   });
 }
 
+function withdrawnBelowOverhead(result: ManualExitResult): boolean {
+  const gross = result.grossWithdrawnUsd;
+  const overhead = result.entryOverheadUsd;
+  if (gross == null || overhead == null) return false;
+  if (!Number.isFinite(gross) || !Number.isFinite(overhead)) return false;
+  return gross < overhead;
+}
+
 export function manualCloseAccounting(
   pos: PositionRecord,
   result: ManualExitResult,
@@ -189,26 +223,142 @@ export function manualCloseAccounting(
   },
 ): ManualCloseAccounting {
   const withdrawnUsd = result.withdrawnUsd ?? null;
-  if (manualCloseBasisUnknown(pos, result))
-    return { withdrawnUsd, realizedPnlUsd: null, realizedPnlSol: null };
-  const costs = liveCloseCostsFor(pos, config);
+  const isEmptyReap = result.isEmptyReap === true;
+  const overheadUnknown =
+    !isEmptyReap && pos.positionPubKey !== null && !hasMeasuredEntryOverhead(pos.entryOverheadUsd);
+  const modeledCostsUsd = isEmptyReap ? 0 : liveCloseCostsUsd(liveCloseCostsFor(pos, config));
+  const pricingUnresolved =
+    withdrawnUsd === null || manualCloseBasisUnknown(pos, result) || withdrawnBelowOverhead(result);
+  if (pricingUnresolved) {
+    return {
+      withdrawnUsd,
+      realizedPnlUsd: null,
+      realizedPnlSol: null,
+      modeledCostsUsd,
+      pricingUnresolved: true,
+      overheadUnknown,
+    };
+  }
   const sweptRewardUsd = pricedSweptRewardUsd(result);
   const realizedPnlUsd = computeClosePnl(
     withdrawnUsd,
     result.isEmptyReap,
     pos,
-    costs,
+    modeledCostsUsd,
     sweptRewardUsd,
   );
   const realizedPnlSol = manualClosePnlSol(
     pos,
     result,
     withdrawnUsd,
-    costs,
+    modeledCostsUsd,
     sweptRewardUsd,
     config.solPriceUsd,
   );
-  return { withdrawnUsd, realizedPnlUsd, realizedPnlSol };
+  return {
+    withdrawnUsd,
+    realizedPnlUsd,
+    realizedPnlSol,
+    modeledCostsUsd,
+    pricingUnresolved: false,
+    overheadUnknown,
+  };
+}
+
+function manualExitTxEvidence(result: ManualExitResult) {
+  const candidates = [
+    ...(result.txSignatures ?? []),
+    ...(result.txSignature ? [result.txSignature] : []),
+  ];
+  const txSignatures = [
+    ...new Set(
+      candidates.filter(
+        (signature) =>
+          signature.length > 0 && signature !== "batch-confirmed" && signature !== "empty-reap",
+      ),
+    ),
+  ];
+  return { txSignature: txSignatures[0] ?? null, txSignatures };
+}
+
+function buildManualExitMetadata(
+  pos: PositionRecord,
+  result: ManualExitResult,
+  accounting: ManualCloseAccounting,
+  exitSolPriceUsd: number | null,
+) {
+  const isEmptyReap = result.isEmptyReap === true;
+  const unpriced = accounting.pricingUnresolved || isEmptyReap;
+  const basis = {
+    grossWithdrawnUsd: result.grossWithdrawnUsd ?? null,
+    entryOverheadUsd: result.entryOverheadUsd ?? null,
+    exitSolPriceUsd,
+    withdrawnSol: solFlowValue(accounting.withdrawnUsd, exitSolPriceUsd).sol,
+    directLegProceedsUsd: result.directLegProceedsUsd ?? null,
+  };
+  const tx = manualExitTxEvidence(result);
+  const base = {
+    realizedPnlUsd: accounting.realizedPnlUsd,
+    modeledCostsUsd: accounting.modeledCostsUsd,
+    ...basis,
+    ...tx,
+    exitReason: "manual-close",
+  };
+  if (!unpriced) return base;
+  return {
+    ...base,
+    ...unpricedPricing(accounting.overheadUnknown, isEmptyReap),
+    lastMarkUsd: pos.currentValueUsd,
+    raw: {
+      withdrawnXAtomic: result.withdrawnXAtomic ?? null,
+      withdrawnYAtomic: result.withdrawnYAtomic ?? null,
+      pendingFeeXAtomic: result.pendingFeeXAtomic ?? null,
+      pendingFeeYAtomic: result.pendingFeeYAtomic ?? null,
+    },
+  };
+}
+
+/**
+ * Append the EXIT event for a manual close so `audit-pnl`, forensics and
+ * report analytics see the same withdrawal/modeled-cost provenance the
+ * autonomous exit path records. Without it the closed row is classified
+ * `unpriced` (no trusted withdrawal) even though realized was booked.
+ */
+export function recordManualExitEvent(
+  db: DbApi,
+  pos: PositionRecord,
+  result: ManualExitResult,
+  accounting: ManualCloseAccounting,
+  exitSolPriceUsd: number | null,
+  poolPrice: number | null,
+): Effect.Effect<void, Error> {
+  const withdrawnSol = solFlowValue(accounting.withdrawnUsd, exitSolPriceUsd).sol;
+  return db
+    .savePositionEvent({
+      id: randomUUID(),
+      poolAddress: pos.poolAddress,
+      positionPubKey: pos.positionPubKey,
+      positionId: pos.positionId,
+      event: "EXIT",
+      valueUsd: accounting.withdrawnUsd,
+      feesUsd: pos.cumulativeFeesClaimedUsd,
+      valueSol: withdrawnSol,
+      feesSol: pos.cumulativeFeesClaimedSol ?? null,
+      solPriceUsd: exitSolPriceUsd,
+      price: poolPrice,
+      metadata: buildManualExitMetadata(pos, result, accounting, exitSolPriceUsd),
+      createdAt: Date.now(),
+    })
+    .pipe(
+      Effect.catch((err: Error) =>
+        Effect.sync(() => {
+          logger.error("Failed to record manual EXIT event", {
+            positionId: pos.positionId,
+            error: err.message,
+          });
+        }),
+      ),
+    );
 }
 
 /**
@@ -221,6 +371,218 @@ function readLiveExitSolPriceUsd(adapter: AdapterApi): Effect.Effect<number | nu
     Effect.map((prices) => solPriceOrNull(prices[SOL_MINT])),
     Effect.catch(() => Effect.succeed(null)),
   );
+}
+
+function applyManualFeeCumulatives(
+  pos: PositionRecord,
+  feeUsd: number,
+  solPriceUsd: number | null,
+): boolean {
+  const nextFees = pos.cumulativeFeesClaimedUsd + feeUsd;
+  const changed = Number.isFinite(nextFees);
+  if (changed) pos.cumulativeFeesClaimedUsd = nextFees;
+  const sweepSol = solFlowValue(feeUsd, solPriceUsd);
+  pos.cumulativeFeesClaimedSol = accumulateSolFlow(pos.cumulativeFeesClaimedSol, sweepSol.sol);
+  return changed;
+}
+
+function recordManualExitSweepFee(
+  db: DbApi,
+  pos: PositionRecord,
+  feeUsd: number,
+  feeX: number,
+  feeY: number,
+  solPriceUsd: number | null,
+  poolPrice: number | null,
+): Effect.Effect<void, Error> {
+  const now = Date.now();
+  const sweepSol = solFlowValue(feeUsd, solPriceUsd);
+  return Effect.gen(function* () {
+    if ((feeX > 0 || feeY > 0) && pos.positionPubKey != null) {
+      yield* db
+        .saveFeeClaim({
+          id: randomUUID(),
+          poolAddress: pos.poolAddress,
+          positionPubkey: pos.positionPubKey,
+          feeX,
+          feeY,
+          platformFeeX: 0,
+          platformFeeY: 0,
+          netFeeX: feeX,
+          netFeeY: feeY,
+          operatorFeeX: 0,
+          operatorFeeY: 0,
+          netFeesUsd: feeUsd,
+          solPriceUsd: sweepSol.solPriceUsd,
+          netFeesSol: sweepSol.sol,
+          txSignature: `exit-sweep:${pos.positionId}`,
+          feeTransferTxSignature: null,
+          reportedToApi: false,
+          createdAt: now,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+    }
+    yield* db
+      .savePositionEvent({
+        id: randomUUID(),
+        poolAddress: pos.poolAddress,
+        positionPubKey: pos.positionPubKey,
+        positionId: pos.positionId,
+        event: "CLAIM",
+        valueUsd: null,
+        feesUsd: feeUsd,
+        valueSol: null,
+        feesSol: sweepSol.sol,
+        solPriceUsd: sweepSol.solPriceUsd,
+        price: poolPrice,
+        metadata: {
+          kind: "exit_sweep",
+          txSignature: `exit-sweep:${pos.positionId}`,
+          solPriceUsd: sweepSol.solPriceUsd,
+          feesSol: sweepSol.sol,
+        },
+        createdAt: now,
+      })
+      .pipe(Effect.catch(() => Effect.void));
+  });
+}
+
+function recordManualExitSweepReward(
+  db: DbApi,
+  pos: PositionRecord,
+  sweptRewards: NonNullable<ManualExitResult["sweptRewards"]>,
+  solPriceUsd: number | null,
+  poolPrice: number | null,
+): Effect.Effect<boolean, Error> {
+  const rewardCredit = creditSweptRewards(pos, sweptRewards, solPriceUsd);
+  if (sweptRewards.length === 0) return Effect.succeed(false);
+  return db
+    .savePositionEvent({
+      id: randomUUID(),
+      poolAddress: pos.poolAddress,
+      positionPubKey: pos.positionPubKey,
+      positionId: pos.positionId,
+      event: "CLAIM",
+      valueUsd: rewardCredit.sweptRewardUsd > 0 ? rewardCredit.sweptRewardUsd : null,
+      feesUsd: null,
+      valueSol: rewardCredit.sweptRewardSol,
+      feesSol: null,
+      solPriceUsd,
+      price: poolPrice,
+      metadata: {
+        kind: "exit_sweep_reward",
+        solPriceUsd,
+        totalSol: rewardCredit.sweptRewardSol,
+        rewards: sweptRewards.map((reward) => ({
+          mint: reward.mint,
+          amountAtomic: reward.amountAtomic,
+          amountUsd: reward.amountUsd,
+          amountSol: solFlowValue(reward.amountUsd, solPriceUsd).sol,
+        })),
+      },
+      createdAt: Date.now(),
+    })
+    .pipe(
+      Effect.catch(() => Effect.void),
+      Effect.as(true),
+    );
+}
+
+export function creditManualExitSweep(
+  db: DbApi,
+  pos: PositionRecord,
+  result: ManualExitResult,
+  solPriceUsd: number | null,
+  poolPrice: number | null,
+): Effect.Effect<boolean, Error> {
+  return Effect.gen(function* () {
+    let changed = false;
+    const feeUsd = result.pendingFeeUsd;
+    if (feeUsd != null && Number.isFinite(feeUsd)) {
+      changed = applyManualFeeCumulatives(pos, feeUsd, solPriceUsd);
+      yield* recordManualExitSweepFee(
+        db,
+        pos,
+        feeUsd,
+        Number(result.pendingFeeXAtomic ?? "0"),
+        Number(result.pendingFeeYAtomic ?? "0"),
+        solPriceUsd,
+        poolPrice,
+      );
+    }
+    const rewardChanged = yield* recordManualExitSweepReward(
+      db,
+      pos,
+      result.sweptRewards ?? [],
+      solPriceUsd,
+      poolPrice,
+    );
+    return changed || rewardChanged;
+  });
+}
+
+function armManualRugBlocks(
+  db: DbApi,
+  config: {
+    readonly rugExitLossPct?: number | undefined;
+    readonly rugTokenBlockMs?: number | undefined;
+    readonly stablecoinMints?: ReadonlySet<string> | undefined;
+  },
+  pos: PositionRecord,
+  realizedPnlUsd: number | null,
+  poolState: PoolState | null,
+): Effect.Effect<ReadonlyArray<string>, Error> {
+  if (!poolState) return Effect.succeed([]);
+  const rugBlockedMints = rugBlockMints({
+    realizedPnlUsd,
+    depositedUsd: pos.depositedUsd,
+    rugExitLossPct: config.rugExitLossPct ?? 0.5,
+    stablecoinMints: config.stablecoinMints,
+    tokenX: poolState.tokenX,
+    tokenY: poolState.tokenY,
+  });
+  if (rugBlockedMints.length === 0) return Effect.succeed(rugBlockedMints);
+  return blockRugMints(
+    db,
+    rugBlockedMints,
+    Date.now() + (config.rugTokenBlockMs ?? 604_800_000),
+  ).pipe(Effect.as(rugBlockedMints));
+}
+
+function finalizeManualClose(
+  db: DbApi,
+  adapter: AdapterApi,
+  config: {
+    readonly rugExitLossPct?: number | undefined;
+    readonly rugTokenBlockMs?: number | undefined;
+    readonly stablecoinMints?: ReadonlySet<string> | undefined;
+  },
+  pos: PositionRecord,
+  result: Parameters<typeof recordManualExitEvent>[2],
+  accounting: ManualCloseAccounting,
+  exitSolPriceUsd: number | null,
+): Effect.Effect<ReadonlyArray<string>, Error> {
+  return Effect.gen(function* () {
+    // Rug-block the non-stable legs when the close realized a catastrophic
+    // loss (mirrors the live executor). Pool mints come from the adapter;
+    // a failed pool-state read fails open (no block) like the engine's path.
+    const poolState = yield* adapter
+      .getPoolState(pos.poolAddress)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    const poolPrice = poolState?.currentPrice ?? null;
+    // Credit swept fees/rewards AFTER realized is computed (same as engine):
+    // display/fee-APR/event continuity only, never a second realized input.
+    const sweepCredited = yield* creditManualExitSweep(db, pos, result, exitSolPriceUsd, poolPrice);
+    if (sweepCredited && !result.isEmptyReap) {
+      yield* db.savePosition(pos);
+    }
+    yield* db.closePosition(pos.positionId, accounting.realizedPnlUsd, accounting.realizedPnlSol);
+    if (result.isEmptyReap && pos.positionPubKey != null) {
+      yield* recordEmptyReap(db, pos.positionPubKey);
+    }
+    yield* recordManualExitEvent(db, pos, result, accounting, exitSolPriceUsd, poolPrice);
+    return yield* armManualRugBlocks(db, config, pos, accounting.realizedPnlUsd, poolState);
+  });
 }
 
 export const closeCommand = new Command("close")
@@ -266,41 +628,21 @@ closeCommand.action(async function (this: Command, positionId: string) {
       });
 
       const exitSolPriceUsd = yield* readLiveExitSolPriceUsd(adapter);
-      const { withdrawnUsd, realizedPnlUsd, realizedPnlSol } = manualCloseAccounting(pos, result, {
+      const accounting = manualCloseAccounting(pos, result, {
         ...config,
         solPriceUsd: exitSolPriceUsd,
       });
+      const { withdrawnUsd, realizedPnlUsd, realizedPnlSol } = accounting;
 
-      yield* db.closePosition(pos.positionId, realizedPnlUsd, realizedPnlSol);
-
-      if (result.isEmptyReap && pos.positionPubKey != null) {
-        yield* recordEmptyReap(db, pos.positionPubKey);
-      }
-
-      // Rug-block the non-stable legs when the close realized a catastrophic
-      // loss (mirrors the live executor). Pool mints come from the adapter;
-      // a failed pool-state read fails open (no block) like the engine's path.
-      let rugBlockedMints: ReadonlyArray<string> = [];
-      const poolState = yield* adapter
-        .getPoolState(pos.poolAddress)
-        .pipe(Effect.catch(() => Effect.succeed(null)));
-      if (poolState) {
-        rugBlockedMints = rugBlockMints({
-          realizedPnlUsd,
-          depositedUsd: pos.depositedUsd,
-          rugExitLossPct: config.rugExitLossPct ?? 0.5,
-          stablecoinMints: config.stablecoinMints,
-          tokenX: poolState.tokenX,
-          tokenY: poolState.tokenY,
-        });
-        if (rugBlockedMints.length > 0) {
-          yield* blockRugMints(
-            db,
-            rugBlockedMints,
-            Date.now() + (config.rugTokenBlockMs ?? 604_800_000),
-          );
-        }
-      }
+      const rugBlockedMints = yield* finalizeManualClose(
+        db,
+        adapter,
+        config,
+        pos,
+        result,
+        accounting,
+        exitSolPriceUsd,
+      );
 
       console.log(
         JSON.stringify(
