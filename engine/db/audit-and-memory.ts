@@ -223,6 +223,10 @@ interface AuditMemoryStore {
   ) => Effect.Effect<ReadonlyArray<SystemOneVerdictRecord>, Error>;
   readonly getSystemOneDailyStats?: (
     sinceMs: number,
+    filter?: {
+      readonly provider?: string | null | undefined;
+      readonly model?: string | null | undefined;
+    },
   ) => Effect.Effect<{ readonly calls: number; readonly estimatedSpendUsd: number }, Error>;
   readonly saveSystemOneBudgetReservation?: (
     record: SystemOneBudgetReservationInput,
@@ -687,22 +691,52 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),
 
-    getSystemOneDailyStats: (sinceMs) =>
+    getSystemOneDailyStats: (sinceMs, filter) =>
       Effect.try({
+        // oxlint-disable-next-line complexity -- optional provider/model attribution clauses over one stats query.
         try: () => {
+          const filterProvider = (filter?.provider ?? "").trim().toLowerCase();
+          const filterModel = (filter?.model ?? "").trim().toLowerCase();
+          const reservationParams: Array<number | string> = [sinceMs];
+          const reservationClauses: Array<string> = [];
+          const verdictParams: Array<number | string> = [sinceMs];
+          const verdictClauses: Array<string> = [];
+          if (filterProvider !== "") {
+            reservationClauses.push("LOWER(fv.provider) = ?");
+            reservationParams.push(filterProvider);
+            verdictClauses.push("LOWER(provider) = ?");
+            verdictParams.push(filterProvider);
+          }
+          if (filterModel !== "") {
+            reservationClauses.push("LOWER(fv.model) = ?");
+            reservationParams.push(filterModel);
+            verdictClauses.push("LOWER(model) = ?");
+            verdictParams.push(filterModel);
+          }
+          // Reservations store no provider/model: attribute via a verdict row
+          // sharing the request id (orphans are excluded under a filter).
+          const reservationAttribution =
+            reservationClauses.length === 0
+              ? ""
+              : ` AND EXISTS (
+                   SELECT 1 FROM systemone_verdicts fv
+                   WHERE fv.request_id = r.request_id AND ${reservationClauses.join(" AND ")}
+                 )`;
+          const verdictAttribution =
+            verdictClauses.length === 0 ? "" : ` AND ${verdictClauses.join(" AND ")}`;
           const row = queryOne<{ calls: number | null; spend: number | null }>(
             db,
             `WITH reservations AS (
-                   SELECT request_id AS rid, estimated_cost_usd AS cost
-                   FROM systemone_budget_reservations
-                   WHERE reserved_at_ms >= ?
+                   SELECT r.request_id AS rid, r.estimated_cost_usd AS cost
+                   FROM systemone_budget_reservations r
+                   WHERE r.reserved_at_ms >= ?${reservationAttribution}
                  ),
                  verdicts AS (
                    SELECT COALESCE(request_id, 'verdict:' || id) AS rid,
                           estimated_cost_usd AS cost
                    FROM systemone_verdicts
                    WHERE COALESCE(budget_reserved_at_ms, timestamp) >= ?
-                     AND from_cache = 0 AND provider_attempted = 1
+                     AND from_cache = 0 AND provider_attempted = 1${verdictAttribution}
                      AND (
                        request_id IS NULL
                        OR request_id NOT IN (SELECT rid FROM reservations)
@@ -714,8 +748,8 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
                    UNION ALL
                    SELECT * FROM verdicts
                  )`,
-            sinceMs,
-            sinceMs,
+            ...reservationParams,
+            ...verdictParams,
           );
           return {
             calls: Number(row?.calls ?? 0),

@@ -12,9 +12,13 @@ import { DbService } from "../engine/services.js";
 import {
   buildSystemOneReport,
   buildSystemOneStatusSummary,
+  readSystemOneReportReservations,
   readSystemOneReportRows,
+  type SystemOneReportVerdictRow,
 } from "../engine/systemone-report.js";
+import { systemOneBreakerStateKeyForConfig } from "../engine/cycle/systemone-runtime.js";
 import {
+  persistedSystemOneBreakerOpen,
   resetSystemOneBudgetForTest,
   resetSystemOneGateForTest,
   resetSystemOneVerdictCacheForTest,
@@ -683,5 +687,480 @@ describe("resolveNormalEnterSize failed refresh fallback", () => {
     const preserved = systemOneCachedVerdictWithAge(cacheKey, Date.now(), 45 * 60_000);
     expect(preserved?.judgments.ok).toBe(true);
     expect(preserved?.judgments.regimeStressNoul).toBe(0.5);
+  });
+});
+
+describe("System One report provider/model breakdown + filter (mixed Clef-2/Gemini history)", () => {
+  const FIXED_NOW = Date.parse("2026-12-20T12:00:00.000Z");
+
+  function verdictRow(overrides: Partial<SystemOneReportVerdictRow>): SystemOneReportVerdictRow {
+    return {
+      id: 1,
+      timestamp: FIXED_NOW - 60_000,
+      poolAddress: "PoolMixed1111111111111111111111111111111111",
+      positionId: null,
+      provider: "cloudflare-workers-ai",
+      model: "clef-2",
+      contractVersion: "2026-12-20.v3",
+      fromCache: false,
+      failure: null,
+      estimatedCostUsd: 0.001,
+      judgmentsJson: JSON.stringify({ regimeStressNoul: 0.9 }),
+      stressScore: 0.9,
+      threshold: 0.35,
+      halveApplied: false,
+      position: null,
+      ...overrides,
+    };
+  }
+
+  // Scaled-down mirror of the field history: a discontinued provider with
+  // failures + local skips, and the active provider with only successes.
+  function mixedRows(): ReadonlyArray<SystemOneReportVerdictRow> {
+    return [
+      verdictRow({ id: 1, requestId: "clef-req-1" }),
+      verdictRow({ id: 2, requestId: "clef-req-2", failure: "rate_limited" }),
+      verdictRow({ id: 3, providerAttempted: false, failure: "budget" }),
+      verdictRow({ id: 4, fromCache: true, estimatedCostUsd: 0.5 }),
+      verdictRow({
+        id: 5,
+        provider: "opencode-go",
+        model: "gemini-decision-2",
+        requestId: "gem-req-1",
+        estimatedCostUsd: 0.002,
+        stressScore: 0.1,
+      }),
+      verdictRow({
+        id: 6,
+        provider: "opencode-go",
+        model: "gemini-decision-2",
+        fromCache: true,
+        estimatedCostUsd: 0.5,
+        stressScore: 0.1,
+      }),
+      verdictRow({
+        id: 7,
+        provider: "opencode-go",
+        model: "gemini-decision-2",
+        requestId: "gem-req-2",
+        estimatedCostUsd: 0.002,
+        positionId: "pos-gemini-closed",
+        position: {
+          realizedPnlUsd: -5,
+          realizedPnlSol: -0.01,
+          openedAt: FIXED_NOW - 3_600_000,
+          closedAt: FIXED_NOW - 60_000,
+          exitReason: null,
+          positionMode: null,
+          depositedUsd: 100,
+        },
+      }),
+    ];
+  }
+
+  const mixedReservations = [
+    { requestId: "clef-req-1", reservedAtMs: FIXED_NOW - 120_000, estimatedCostUsd: 0.01 },
+    { requestId: "clef-req-2", reservedAtMs: FIXED_NOW - 110_000, estimatedCostUsd: 0.01 },
+    { requestId: "gem-req-1", reservedAtMs: FIXED_NOW - 100_000, estimatedCostUsd: 0.02 },
+    { requestId: "gem-req-2", reservedAtMs: FIXED_NOW - 90_000, estimatedCostUsd: 0.02 },
+    { requestId: "orphan-req", reservedAtMs: FIXED_NOW - 80_000, estimatedCostUsd: 0.03 },
+  ];
+
+  function buildMixed(extra: { readonly provider?: string; readonly model?: string } = {}) {
+    return buildSystemOneReport(mixedRows(), {
+      days: 30,
+      minSamples: 30,
+      threshold: 0.35,
+      dailyBudgetUsd: 5,
+      nowMs: FIXED_NOW,
+      reservations: mixedReservations,
+      configuredProvider: "opencode-go",
+      configuredModel: "gemini-decision-2",
+      ...extra,
+    });
+  }
+
+  it("keeps the aggregate unchanged and attributes failures/skips/cache to their own provider", () => {
+    const report = buildMixed();
+    expect(report.verdicts.total).toBe(6);
+    // Cached rows carry failure=null, so they count toward ok (5 ok + 1 failed).
+    expect(report.verdicts.ok).toBe(5);
+    expect(report.verdicts.failed).toBe(1);
+    expect(report.verdicts.localSkips).toBe(1);
+    expect(report.verdicts.cacheHits).toBe(2);
+    expect(report.verdicts.estimatedSpendUsd).toBeCloseTo(0.09, 10);
+    expect(report.filter).toEqual({ provider: null, model: null });
+    expect(report.configured).toEqual({ provider: "opencode-go", model: "gemini-decision-2" });
+    expect(report.cache.persistedCacheHits).toBe(2);
+    expect(report.cache.note).toContain("not persisted");
+
+    const clef = report.providers.byProviderModel.find(
+      (entry) => entry.provider === "cloudflare-workers-ai",
+    );
+    expect(clef).toMatchObject({
+      model: "clef-2",
+      total: 3,
+      ok: 2,
+      failed: 1,
+      localSkips: 1,
+      cacheHits: 1,
+      halveApplied: 0,
+    });
+    expect(clef?.failureRate).toBeCloseTo(1 / 3, 10);
+    expect(clef?.estimatedSpendUsd).toBeCloseTo(0.02, 10);
+
+    const gemini = report.providers.byProviderModel.find(
+      (entry) => entry.provider === "opencode-go",
+    );
+    expect(gemini).toMatchObject({
+      model: "gemini-decision-2",
+      total: 3,
+      ok: 3,
+      failed: 0,
+      localSkips: 0,
+      cacheHits: 1,
+    });
+    expect(gemini?.failureRate).toBe(0);
+    expect(gemini?.estimatedSpendUsd).toBeCloseTo(0.04, 10);
+    expect(gemini?.closedLinkedSamples).toBe(1);
+
+    // Per-provider aggregate mirrors the single-model entries; the orphan
+    // reservation (no verdict rows) is unattributed, never double-counted.
+    expect(report.providers.byProvider).toHaveLength(2);
+    expect(report.providers.byProvider[0]?.model).toBeNull();
+    expect(report.providers.unattributedSpendUsd).toBeCloseTo(0.03, 10);
+    const breakdownSpend = report.providers.byProvider.reduce(
+      (sum, entry) => sum + entry.estimatedSpendUsd,
+      0,
+    );
+    expect(breakdownSpend + report.providers.unattributedSpendUsd).toBeCloseTo(
+      report.verdicts.estimatedSpendUsd,
+      10,
+    );
+  });
+
+  it("scopes every aggregate + spend to the filtered provider (Gemini reads 17/17-ok clean)", () => {
+    const report = buildMixed({ provider: "opencode-go" });
+    expect(report.filter.provider).toBe("opencode-go");
+    expect(report.verdicts).toMatchObject({ total: 3, ok: 3, failed: 0, localSkips: 0 });
+    expect(report.verdicts.failureRate).toBe(0);
+    expect(report.verdicts.cacheHits).toBe(1);
+    // Orphan reservation excluded: unattributable under a filter.
+    expect(report.verdicts.estimatedSpendUsd).toBeCloseTo(0.04, 10);
+    expect(report.providers.unattributedSpendUsd).toBe(0);
+    expect(report.providers.byProviderModel).toHaveLength(1);
+    expect(report.providers.byProviderModel[0]?.provider).toBe("opencode-go");
+    // Coverage/expectancy follow the same scope.
+    expect(report.coverage.closedLinkedSamples).toBe(1);
+    expect(report.expectancy.high.count).toBe(1);
+    expect(report.expectancy.low.count).toBe(0);
+  });
+
+  it("supports model-only and provider+model filters, and empty matches degrade to nulls", () => {
+    const byModel = buildMixed({ model: "gemini-decision-2" });
+    expect(byModel.verdicts.total).toBe(3);
+    expect(byModel.verdicts.failed).toBe(0);
+
+    const mismatch = buildMixed({ provider: "opencode-go", model: "clef-2" });
+    expect(mismatch.verdicts.total).toBe(0);
+    expect(mismatch.verdicts.failureRate).toBeNull();
+    expect(mismatch.verdicts.cacheHitRate).toBeNull();
+    expect(mismatch.providers.byProvider).toEqual([]);
+    expect(mismatch.providers.byProviderModel).toEqual([]);
+    expect(mismatch.coverage.coverageRate).toBeNull();
+  });
+
+  it("SQL loaders apply the same filter to verdicts and reservations", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-systemone-filter-"));
+    const dbPath = join(dir, "prism.db");
+    createDatabase(dbPath).close();
+    try {
+      const base = {
+        timestamp: FIXED_NOW - 60_000,
+        cycleId: "cycle-filter",
+        poolAddress: "PoolFilter1111111111111111111111111111111111",
+        positionId: null,
+        contractVersion: "2026-12-20.v3",
+        statsSource: "datapi",
+        feesMeasured: true,
+        fromCache: false,
+        cacheAgeMs: null,
+        judgmentsJson: "{}",
+        failure: null,
+        estimatedCostUsd: 0.001,
+        halveApplied: false,
+        stressScore: null,
+        threshold: null,
+        providerAttempted: true,
+        budgetReservedAtMs: FIXED_NOW - 61_000,
+      };
+      const effect = Effect.gen(function* () {
+        const db = yield* DbService;
+        const save = db.saveSystemOneVerdict;
+        const reserve = db.saveSystemOneBudgetReservation;
+        if (save === undefined || reserve === undefined) throw new Error("missing db methods");
+        yield* save({
+          ...base,
+          provider: "cloudflare-workers-ai",
+          model: "clef-2",
+          requestId: "clef-req-1",
+          failure: "rate_limited",
+        });
+        yield* save({
+          ...base,
+          provider: "opencode-go",
+          model: "gemini-decision-2",
+          requestId: "gem-req-1",
+        });
+        yield* reserve({
+          requestId: "clef-req-1",
+          reservedAtMs: FIXED_NOW - 62_000,
+          estimatedCostUsd: 0.01,
+          loggedAt: FIXED_NOW - 62_000,
+        });
+        yield* reserve({
+          requestId: "gem-req-1",
+          reservedAtMs: FIXED_NOW - 62_000,
+          estimatedCostUsd: 0.02,
+          loggedAt: FIXED_NOW - 62_000,
+        });
+        yield* reserve({
+          requestId: "orphan-req",
+          reservedAtMs: FIXED_NOW - 62_000,
+          estimatedCostUsd: 0.03,
+          loggedAt: FIXED_NOW - 62_000,
+        });
+      });
+      await Effect.runPromise(effect.pipe(Effect.provide(DbLive(dbPath))));
+
+      const allRows = readSystemOneReportRows(dbPath, 0);
+      expect(allRows).toHaveLength(2);
+      const geminiRows = readSystemOneReportRows(dbPath, 0, { provider: "opencode-go" });
+      expect(geminiRows).toHaveLength(1);
+      expect(geminiRows[0]?.provider).toBe("opencode-go");
+      expect(geminiRows[0]?.model).toBe("gemini-decision-2");
+
+      const allReservations = readSystemOneReportReservations(dbPath, 0);
+      expect(allReservations.map((row) => row.requestId)).toEqual([
+        "clef-req-1",
+        "gem-req-1",
+        "orphan-req",
+      ]);
+      const geminiReservations = readSystemOneReportReservations(dbPath, 0, {
+        provider: "opencode-go",
+      });
+      expect(geminiReservations.map((row) => row.requestId)).toEqual(["gem-req-1"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("scopes daily stats to the configured provider/model (status surface)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-systemone-stats-filter-"));
+    const dbPath = join(dir, "prism.db");
+    createDatabase(dbPath).close();
+    try {
+      const base = {
+        timestamp: FIXED_NOW - 60_000,
+        budgetReservedAtMs: FIXED_NOW - 61_000,
+        cycleId: "cycle-stats-filter",
+        poolAddress: "PoolStatsFilter1111111111111111111111111111",
+        positionId: null,
+        contractVersion: "2026-12-20.v3",
+        statsSource: "datapi",
+        feesMeasured: true,
+        fromCache: false,
+        cacheAgeMs: null,
+        judgmentsJson: "{}",
+        failure: null,
+        halveApplied: false,
+        stressScore: null,
+        threshold: null,
+        providerAttempted: true,
+      };
+      const effect = Effect.gen(function* () {
+        const db = yield* DbService;
+        const save = db.saveSystemOneVerdict;
+        const reserve = db.saveSystemOneBudgetReservation;
+        const stats = db.getSystemOneDailyStats;
+        if (save === undefined || reserve === undefined || stats === undefined) {
+          throw new Error("missing db methods");
+        }
+        yield* save({
+          ...base,
+          provider: "cloudflare-workers-ai",
+          model: "clef-2",
+          requestId: "clef-req-1",
+          estimatedCostUsd: 0.1,
+        });
+        yield* save({
+          ...base,
+          provider: "opencode-go",
+          model: "gemini-decision-2",
+          requestId: "gem-req-1",
+          estimatedCostUsd: 0.003,
+        });
+        yield* save({
+          ...base,
+          provider: "opencode-go",
+          model: "gemini-decision-2",
+          requestId: "gem-req-1",
+          estimatedCostUsd: 0.004,
+        });
+        yield* reserve({
+          requestId: "gem-req-1",
+          reservedAtMs: FIXED_NOW - 62_000,
+          estimatedCostUsd: 0.01,
+          loggedAt: FIXED_NOW - 62_000,
+        });
+        return {
+          all: yield* stats(0),
+          gemini: yield* stats(0, { provider: "opencode-go", model: "gemini-decision-2" }),
+        };
+      });
+      const result = await Effect.runPromise(effect.pipe(Effect.provide(DbLive(dbPath))));
+      expect(result.all.calls).toBe(2);
+      expect(result.all.estimatedSpendUsd).toBeCloseTo(0.11, 10);
+      // Reservation-backed Gemini batch counts once at its full cost; the
+      // Clef-2 verdict no longer inflates the active provider's status numbers.
+      expect(result.gemini.calls).toBe(1);
+      expect(result.gemini.estimatedSpendUsd).toBeCloseTo(0.01, 10);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps persisted breaker state provider/model-scoped (Clef-2 cooldown never poisons Gemini status)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-systemone-breaker-scope-"));
+    const dbPath = join(dir, "prism.db");
+    createDatabase(dbPath).close();
+    try {
+      const clefConfig = {
+        systemOneEnabled: true,
+        systemOneProvider: "cloudflare-workers-ai",
+        systemOneModel: "clef-2",
+        cloudflareAccountId: "acct",
+        cloudflareApiToken: "tok",
+      } as const;
+      const geminiConfig = {
+        systemOneEnabled: true,
+        systemOneProvider: "opencode-go",
+        systemOneModel: "gemini-decision-2",
+        opencodeApiKey: "key",
+      } as const;
+      const clefKey = systemOneBreakerStateKeyForConfig(clefConfig);
+      const geminiKey = systemOneBreakerStateKeyForConfig(geminiConfig);
+      expect(clefKey).not.toBe(geminiKey);
+      const now = Date.now();
+      const effect = Effect.gen(function* () {
+        const db = yield* DbService;
+        if (db.setMetadata === undefined || db.getMetadata === undefined) {
+          throw new Error("missing metadata methods");
+        }
+        yield* db.setMetadata(
+          clefKey,
+          JSON.stringify({ cooldownUntil: now + 60_000, failures: 5 }),
+        );
+        return {
+          clefRaw: yield* db.getMetadata(clefKey),
+          geminiRaw: yield* db.getMetadata(geminiKey),
+        };
+      });
+      const result = await Effect.runPromise(effect.pipe(Effect.provide(DbLive(dbPath))));
+      expect(persistedSystemOneBreakerOpen(result.clefRaw, now)).toBe(true);
+      // No Gemini-scoped state was ever written: unknown (null), never inherited-open.
+      expect(result.geminiRaw).toBeNull();
+      expect(persistedSystemOneBreakerOpen(result.geminiRaw, now)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("CLI human + JSON surfaces show configured/filtered provider attribution", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-systemone-cli-filter-"));
+    const dbPath = join(dir, "prism.db");
+    createDatabase(dbPath).close();
+    try {
+      const base = {
+        timestamp: FIXED_NOW - 60_000,
+        budgetReservedAtMs: FIXED_NOW - 61_000,
+        cycleId: "cycle-cli-filter",
+        poolAddress: "PoolCliFilter11111111111111111111111111111",
+        positionId: null,
+        contractVersion: "2026-12-20.v3",
+        statsSource: "datapi",
+        feesMeasured: true,
+        fromCache: false,
+        cacheAgeMs: null,
+        judgmentsJson: "{}",
+        estimatedCostUsd: 0.001,
+        halveApplied: false,
+        stressScore: null,
+        threshold: null,
+        providerAttempted: true,
+      };
+      const effect = Effect.gen(function* () {
+        const db = yield* DbService;
+        const save = db.saveSystemOneVerdict;
+        if (save === undefined) throw new Error("missing db methods");
+        yield* save({ ...base, provider: "cloudflare-workers-ai", model: "clef-2", failure: null });
+        yield* save({
+          ...base,
+          provider: "cloudflare-workers-ai",
+          model: "clef-2",
+          failure: "rate_limited",
+        });
+        yield* save({
+          ...base,
+          provider: "opencode-go",
+          model: "gemini-decision-2",
+          failure: null,
+        });
+      });
+      await Effect.runPromise(effect.pipe(Effect.provide(DbLive(dbPath))));
+
+      const env = {
+        ...isolatedEnv(join(dir, "home")),
+        SYSTEMONE_PROVIDER: "opencode-go",
+        SYSTEMONE_MODEL: "gemini-decision-2",
+      };
+      const human = runCli(env, ["systemone", "report", "--days", "30", "--db", dbPath]);
+      expect(human.exitCode, human.stderr).toBe(0);
+      expect(human.stdout).toContain("configured: provider=opencode-go model=gemini-decision-2");
+      expect(human.stdout).toContain("by provider/model:");
+      expect(human.stdout).toContain("cloudflare-workers-ai/clef-2: total 2 ok 1 failed 1");
+      expect(human.stdout).toContain("opencode-go/gemini-decision-2: total 1 ok 1 failed 0");
+      expect(human.stdout).toContain("failureRate 0.000");
+
+      const filtered = runCli(env, [
+        "systemone",
+        "report",
+        "--json",
+        "--days",
+        "30",
+        "--db",
+        dbPath,
+        "--provider",
+        "opencode-go",
+      ]);
+      expect(filtered.exitCode, filtered.stderr).toBe(0);
+      // SAFETY: the CLI emits one JSON report envelope; this test reads its fields.
+      const parsed = JSON.parse(filtered.stdout) as {
+        readonly report: {
+          readonly verdicts: { readonly total: number; readonly failed: number };
+          readonly filter: { readonly provider: string | null; readonly model: string | null };
+          readonly configured: { readonly provider: string | null; readonly model: string | null };
+          readonly providers: { readonly byProviderModel: ReadonlyArray<unknown> };
+        };
+      };
+      expect(parsed.report.verdicts.total).toBe(1);
+      expect(parsed.report.verdicts.failed).toBe(0);
+      expect(parsed.report.filter.provider).toBe("opencode-go");
+      expect(parsed.report.configured.provider).toBe("opencode-go");
+      expect(parsed.report.configured.model).toBe("gemini-decision-2");
+      expect(parsed.report.providers.byProviderModel).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -870,20 +870,41 @@ function persistSharedVerdict(
   return winner;
 }
 
-function maybeLoadSharedCache(path: string, nowMs: number, ttlMs: number): void {
+/**
+ * `provider:model:contractVersion:` prefix of a cache key. Shared-cache loads
+ * are scoped to the requested provider/model so a discontinued provider's
+ * entries cannot occupy LRU slots (or pose as reuse) for the active one;
+ * keys without the standard shape load unscoped (legacy/test keys).
+ */
+function sharedCacheKeyPrefix(key: string): string | undefined {
+  const segments = key.split(":");
+  return segments.length >= 3 ? `${segments.slice(0, 3).join(":")}:` : undefined;
+}
+
+// oxlint-disable-next-line complexity -- per-prefix debounce + TTL-filtered shared-file hydration in one pass.
+function maybeLoadSharedCache(
+  path: string,
+  nowMs: number,
+  ttlMs: number,
+  keyPrefix?: string,
+): void {
   if (path === "") return;
+  // Debounce state is per path+prefix: a scoped load for one provider must not
+  // suppress the first load for another provider sharing the same file.
+  const debounceKey = `${path}::${keyPrefix ?? ""}`;
   const signature = sharedCacheSignature(path);
-  const lastSignature = sharedCacheLastSignature.get(path);
-  const lastReadAt = sharedCacheLastReadAt.get(path) ?? Number.NEGATIVE_INFINITY;
+  const lastSignature = sharedCacheLastSignature.get(debounceKey);
+  const lastReadAt = sharedCacheLastReadAt.get(debounceKey) ?? Number.NEGATIVE_INFINITY;
   const debounced = nowMs - lastReadAt < SHARED_CACHE_READ_DEBOUNCE_MS;
   if (signature === lastSignature && debounced) return;
-  sharedCacheLastSignature.set(path, signature);
-  sharedCacheLastReadAt.set(path, nowMs);
+  sharedCacheLastSignature.set(debounceKey, signature);
+  sharedCacheLastReadAt.set(debounceKey, nowMs);
   if (signature === null) return;
   const rows = readSharedCacheFile(path, nowMs, ttlMs);
   if (rows === null) return;
   const sorted = [...rows.entries()].sort((a, b) => a[1].at - b[1].at);
   for (const [key, row] of sorted) {
+    if (keyPrefix !== undefined && !key.startsWith(keyPrefix)) continue;
     const existing = systemOneVerdictCache.get(key);
     if (existing !== undefined && existing.at >= row.at) continue;
     storeCacheRow(key, row);
@@ -917,7 +938,12 @@ export function systemOneCachedVerdictWithAge(
 ): SystemOneCachedVerdictEntry | null {
   const direct = lookupMemoryRow(key, nowMs, ttlMs, negativeTtlMs);
   if (direct !== null) return direct;
-  maybeLoadSharedCache(resolveSharedCachePath(sharedCachePath), nowMs, ttlMs);
+  maybeLoadSharedCache(
+    resolveSharedCachePath(sharedCachePath),
+    nowMs,
+    ttlMs,
+    sharedCacheKeyPrefix(key),
+  );
   return lookupMemoryRow(key, nowMs, ttlMs, negativeTtlMs);
 }
 
@@ -953,7 +979,12 @@ export function systemOneCachedSuccessVerdict(
 ): SystemOneJudgments | null {
   const direct = successMemoryVerdict(key, nowMs, ttlMs);
   if (direct !== null) return direct;
-  maybeLoadSharedCache(resolveSharedCachePath(sharedCachePath), nowMs, ttlMs);
+  maybeLoadSharedCache(
+    resolveSharedCachePath(sharedCachePath),
+    nowMs,
+    ttlMs,
+    sharedCacheKeyPrefix(key),
+  );
   return successMemoryVerdict(key, nowMs, ttlMs);
 }
 

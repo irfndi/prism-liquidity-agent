@@ -679,7 +679,10 @@ running. --offline skips wallet/SOL RPC reads for instant DB-only results.`,
             const systemOneDayStart = Math.floor(Date.now() / 86_400_000) * 86_400_000;
             const systemOneStats = db.getSystemOneDailyStats
               ? yield* db
-                  .getSystemOneDailyStats(systemOneDayStart)
+                  .getSystemOneDailyStats(systemOneDayStart, {
+                    provider: systemOneTarget.provider,
+                    model: systemOneTarget.model,
+                  })
                   .pipe(Effect.catch(() => Effect.succeed({ calls: 0, estimatedSpendUsd: 0 })))
               : { calls: 0, estimatedSpendUsd: 0 };
             const persistedBreakerRaw =
