@@ -52,7 +52,7 @@ never connects back. See [agent-harness.md](agent-harness.md).
 | `SYSTEMONE_ENABLED` | `false` | System One (Clef-2) shadow consult; never drives ENTER/EXIT. |
 | `SYSTEMONE_TIMEOUT_MS` | `10000` | Per-attempt System One timeout (ms). |
 | `SYSTEMONE_CACHE_TTL_MS` | `2700000` | Verdict cache TTL / model cadence (45 min). |
-| `SYSTEMONE_STRESS_HALVE_ENABLED` | `false` | Paper-only stress halve soft gate. |
+| `SYSTEMONE_STRESS_HALVE_ENABLED` | `false` | Paper-only stress halve soft gate (in-slot normal-lane ENTER only; never idle-redeploy/runner/launch/hot-window). |
 | `SYSTEMONE_STRESS_HALVE_THRESHOLD` | `0.35` | Stress threshold for the halve. |
 | `CLOUDFLARE_ACCOUNT_ID` | — | Cloudflare account id for Workers AI REST. |
 | `CLOUDFLARE_API_TOKEN` | — | Cloudflare API token. Empty = System One skipped. |

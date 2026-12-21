@@ -14,6 +14,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
+import { rwaMarketHoursGuardInertWarning } from "../engine/market-hours.js";
 import {
   AuditService,
   DbService,
@@ -166,6 +167,20 @@ async function runGuardCycle(options: {
     spy.mockRestore();
   }
 }
+
+describe("RWA market-hours guard empty-list warning helper", () => {
+  it("warns only when enabled with no curated RWA mints and never invents defaults", () => {
+    expect(rwaMarketHoursGuardInertWarning({ enabled: false, rwaMints: new Set() })).toBeNull();
+    expect(
+      rwaMarketHoursGuardInertWarning({ enabled: true, rwaMints: new Set([MEME_MINT]) }),
+    ).toBeNull();
+    expect(rwaMarketHoursGuardInertWarning({ enabled: true })).toContain("RWA_MINTS is empty");
+    const warning = rwaMarketHoursGuardInertWarning({ enabled: true, rwaMints: new Set() });
+    expect(warning).toContain("inert");
+    expect(warning).toContain("RWA_MARKET_HOURS_GUARD_ENABLED=true");
+    expect(warning).toContain("operator-curated");
+  });
+});
 
 describe("RWA market-hours guard program wiring (paper)", () => {
   it("rejects RWA ENTER while closed with an audited [rwa-market-closed] risk reason", async () => {
