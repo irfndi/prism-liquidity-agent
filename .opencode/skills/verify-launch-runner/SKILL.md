@@ -221,7 +221,7 @@ ahead of the fee-IL rule.
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `runner_*` (20), `dip_scale_*` (9), `net_bleed_*` (16), `runner_provenance_*` (4), `scale_in_*` (11), `launch_stale_no_fee_*` (9) laws + parity vectors |
 | `bench/market-runner.test.ts`, `bench/runner-*.test.ts`, `bench/net-bleed-dip-entry.test.ts`, `bench/launch-*.test.ts`, `bench/decision-loop-exit.test.ts` | real-code companion tests |
 
-Last confirmed in sync at commit: `66e6640`. Move that marker forward
+Last confirmed in sync at commit: `67252ecc`. Move that marker forward
 only after re-running the check and reading the admission gate, the
 phase/filled definitions, `netBleedFires`, and the stale-no-fee call site.
 New lifecycle actions must be added to the relevant TLA models before they
