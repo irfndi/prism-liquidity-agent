@@ -1,18 +1,12 @@
 import {
   ComputeBudgetProgram,
   PublicKey,
-  SystemProgram,
   Transaction,
   VersionedTransaction,
   type AddressLookupTableAccount,
   type MessageCompiledInstruction,
   type VersionedMessage,
 } from "@solana/web3.js";
-import {
-  TOKEN_2022_PROGRAM_ID,
-  TOKEN_PROGRAM_ID,
-  getAssociatedTokenAddressSync,
-} from "@solana/spl-token";
 import bs58 from "bs58";
 import { SOL_MINT } from "./constants.js";
 import { parseJupiterV2ExpireAtMs } from "./jupiter-v2-schemas.js";
@@ -20,7 +14,9 @@ import { MAX_TRANSACTION_COMPUTE_UNITS } from "./tx-priority.js";
 import {
   ALLOWED_SWAP_PROGRAM_IDS,
   verifyRemoteSwapTransaction,
+  verifySimulatedInnerInstructions,
   verifySimulatedSwapDeltas,
+  type SimulatedInnerGroupLike,
   type SimulatedSwapBalanceMetadata,
 } from "./swap-tx-verify.js";
 
@@ -97,6 +93,9 @@ export interface VerifyJupiterV2TransactionInput {
   readonly addressLookupTables?: JupiterV2LookupTablesInput | undefined;
   readonly strictLookupResolution?: boolean | undefined;
   readonly simulation?: SimulatedSwapBalanceMetadata | null | undefined;
+  /** Simulated inner (CPI) instructions, verified with the same drain
+   *  bounds as the v1 simulation path when supplied. */
+  readonly innerInstructions?: ReadonlyArray<SimulatedInnerGroupLike> | undefined;
   readonly requireSimulation?: boolean | undefined;
   readonly maxRentLamports?: number | undefined;
   readonly quoteRentFeeLamports?: number | null | undefined;
@@ -125,23 +124,6 @@ function isFiniteNumber<T>(value: T): value is T & number {
   // SAFETY: the Number tag check above establishes a number primitive.
   return Number.isFinite(value as number);
 }
-const TOKEN_INITIALIZE_ACCOUNT = 1;
-const TOKEN_TRANSFER = 3;
-const TOKEN_APPROVE = 4;
-const TOKEN_SET_AUTHORITY = 6;
-const TOKEN_BURN = 8;
-const TOKEN_CLOSE_ACCOUNT = 9;
-const TOKEN_TRANSFER_CHECKED = 12;
-const TOKEN_APPROVE_CHECKED = 13;
-const TOKEN_BURN_CHECKED = 15;
-const TOKEN_INITIALIZE_ACCOUNT_2 = 16;
-const TOKEN_SYNC_NATIVE = 17;
-const TOKEN_INITIALIZE_ACCOUNT_3 = 18;
-const TOKEN_TRANSFER_FEE_EXTENSION = 26;
-const TOKEN_WITHDRAW_EXCESS_LAMPORTS = 38;
-const SYSTEM_TRANSFER = 2;
-const SYSTEM_TRANSFER_WITH_SEED = 11;
-
 function addViolation(
   violations: JupiterV2Violation[],
   code: JupiterV2ViolationCode,
@@ -433,17 +415,41 @@ function mapBaseReasonToCode(reason: string): JupiterV2ViolationCode {
   ) {
     return "unauthorized_authority_mutation";
   }
-  if (lower.includes("unauthorized systemprogram.transfer")) return "unauthorized_transfer";
+  if (
+    lower.includes("computebudget") ||
+    lower.includes("compute unit") ||
+    lower.includes("compute-unit")
+  ) {
+    return "compute_budget_invalid";
+  }
+  if (lower.includes("lookup table mutation")) return "disallowed_program";
+  if (
+    lower.includes("systemprogram.transfer") ||
+    lower.includes("systemprogram instruction") ||
+    lower.includes("associated token") ||
+    lower.includes("initializeaccount") ||
+    lower.includes("syncnative") ||
+    lower.includes("recovernested")
+  ) {
+    return "unauthorized_transfer";
+  }
   if (
     lower.includes("unauthorized spl transfer") ||
     lower.includes("spl burn") ||
     lower.includes("transferfeeextension") ||
-    lower.includes("withdrawexcesslamports")
+    lower.includes("withdrawexcesslamports") ||
+    lower.includes("closeaccount") ||
+    lower.includes("unrecognized spl")
   ) {
     return "unauthorized_transfer";
   }
   if (lower.includes("expected wallet")) return "recipient_mismatch";
-  if (lower.includes("unresolved") || lower.includes("out of range")) {
+  if (
+    lower.includes("unresolved") ||
+    lower.includes("could not be resolved") ||
+    lower.includes("is unavailable") ||
+    lower.includes("out of range")
+  ) {
     return "unresolved_lookup_account";
   }
   return "invalid_transaction";
@@ -586,6 +592,7 @@ function inspectComputeBudget(args: {
   }
   const limits: number[] = [];
   const prices: bigint[] = [];
+  let additionalFees = 0n;
   let limitInstructions = 0;
   let priceInstructions = 0;
   for (const instruction of instructions) {
@@ -632,7 +639,33 @@ function inspectComputeBudget(args: {
         );
       }
       prices.push(price);
+    } else if (tag === 0) {
+      // Deprecated RequestUnits: units (u32) + flat additional fee (u32).
+      // Its flat fee stacks on top of any SetComputeUnitPrice total, so it
+      // must enter the priority-fee cap arithmetic.
+      limitInstructions += 1;
+      const units = readU32LE(data, 1);
+      const additionalFee = readU32LE(data, 5);
+      if (data.length !== 9 || units === null || additionalFee === null) {
+        addViolation(
+          violations,
+          "compute_budget_invalid",
+          `instruction ${instruction.index}: malformed deprecated RequestUnits instruction`,
+        );
+        continue;
+      }
+      if (units <= 0 || units > MAX_TRANSACTION_COMPUTE_UNITS) {
+        addViolation(
+          violations,
+          "compute_budget_invalid",
+          `instruction ${instruction.index}: compute unit limit ${units} is out of range`,
+        );
+        continue;
+      }
+      limits.push(units);
+      additionalFees += BigInt(additionalFee);
     } else if (tag === 1 || tag === 4) {
+      // RequestHeapFrame (1) / SetLoadedAccountsDataSizeLimit (4): 5 bytes, no fee effect.
       if (data.length !== 5) {
         addViolation(
           violations,
@@ -664,7 +697,8 @@ function inspectComputeBudget(args: {
   }
   const effectiveLimit = limits.length > 0 ? Math.max(...limits) : MAX_TRANSACTION_COMPUTE_UNITS;
   const maxPrice = prices.reduce((max, price) => (price > max ? price : max), 0n);
-  const totalPriorityFee = (BigInt(effectiveLimit) * maxPrice + 999_999n) / 1_000_000n;
+  const totalPriorityFee =
+    (BigInt(effectiveLimit) * maxPrice + 999_999n) / 1_000_000n + additionalFees;
   if (totalPriorityFee > maxPriorityFeeLamports) {
     addViolation(
       violations,
@@ -711,297 +745,7 @@ function checkBlockhashAndExpiry(args: {
   }
 }
 
-interface TransferPolicyContext {
-  readonly wallet: PublicKey;
-  readonly walletAtas: ReadonlySet<string>;
-  readonly allowedDestinations: ReadonlySet<string>;
-  readonly expectedOutputDestinations: ReadonlySet<string>;
-  readonly outputMint: PublicKey;
-  readonly feeAccount: string | null;
-  readonly violations: JupiterV2Violation[];
-}
-
-function safeAta(mint: PublicKey, owner: PublicKey, programId: PublicKey): string | null {
-  try {
-    return getAssociatedTokenAddressSync(mint, owner, false, programId).toBase58();
-  } catch {
-    return null;
-  }
-}
-
-// oxlint-disable-next-line complexity -- wallet ATA + expected output + fee-account policy set construction.
-function buildTransferPolicyContext(args: {
-  readonly wallet: PublicKey;
-  readonly inputMint: PublicKey;
-  readonly outputMint: PublicKey;
-  readonly feeAccount: string | null;
-  readonly recipient: PublicKey | null;
-  readonly violations: JupiterV2Violation[];
-}): TransferPolicyContext {
-  const { wallet, inputMint, outputMint, feeAccount, recipient, violations } = args;
-  const solMint = new PublicKey(SOL_MINT);
-  const tokenPrograms = [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID];
-  const walletAtas = new Set<string>();
-  for (const mint of [inputMint, outputMint, solMint]) {
-    for (const programId of tokenPrograms) {
-      const ata = safeAta(mint, wallet, programId);
-      if (ata !== null) walletAtas.add(ata);
-    }
-  }
-  const expectedOutputDestinations = new Set<string>();
-  if (outputMint.equals(solMint)) expectedOutputDestinations.add(wallet.toBase58());
-  for (const programId of tokenPrograms) {
-    const ata = safeAta(outputMint, wallet, programId);
-    if (ata !== null) expectedOutputDestinations.add(ata);
-  }
-  const allowedDestinations = new Set<string>([wallet.toBase58(), ...walletAtas]);
-  if (feeAccount !== null) allowedDestinations.add(feeAccount);
-  if (recipient !== null) {
-    allowedDestinations.add(recipient.toBase58());
-    if (outputMint.equals(solMint)) expectedOutputDestinations.add(recipient.toBase58());
-    for (const mint of [inputMint, outputMint, solMint]) {
-      for (const programId of tokenPrograms) {
-        const ata = safeAta(mint, recipient, programId);
-        if (ata === null) continue;
-        allowedDestinations.add(ata);
-        if (mint.equals(outputMint)) expectedOutputDestinations.add(ata);
-      }
-    }
-  }
-  return {
-    wallet,
-    walletAtas,
-    allowedDestinations,
-    expectedOutputDestinations,
-    outputMint,
-    feeAccount,
-    violations,
-  };
-}
-
-function accountAt(instruction: ResolvedInstruction, index: number): PublicKey | null {
-  return instruction.accounts[index] ?? null;
-}
-
-// oxlint-disable-next-line complexity -- wallet-originated SPL transfer destination + recipient checks.
-function checkSplTransfer(
-  instruction: ResolvedInstruction,
-  context: TransferPolicyContext,
-  checked: boolean,
-): void {
-  const source = accountAt(instruction, 0);
-  const mint = checked ? accountAt(instruction, 1) : null;
-  const destination = accountAt(instruction, checked ? 2 : 1);
-  const authority = accountAt(instruction, checked ? 3 : 2);
-  const data = instruction.data;
-  if (data.length < (checked ? 10 : 9)) {
-    addViolation(
-      context.violations,
-      "invalid_transaction",
-      `instruction ${instruction.index}: malformed SPL transfer data`,
-    );
-  }
-  const walletOriginated =
-    authority !== null && authority.equals(context.wallet)
-      ? true
-      : source !== null && context.walletAtas.has(source.toBase58());
-  if (!walletOriginated) return;
-  if (destination === null) {
-    addViolation(
-      context.violations,
-      "unresolved_lookup_account",
-      `instruction ${instruction.index}: SPL transfer destination could not be resolved`,
-    );
-    return;
-  }
-  const destinationKey = destination.toBase58();
-  const isFeeAccount = context.feeAccount !== null && destinationKey === context.feeAccount;
-  if (!context.allowedDestinations.has(destinationKey)) {
-    addViolation(
-      context.violations,
-      "unauthorized_transfer",
-      `instruction ${instruction.index}: unauthorized SPL transfer to ${destinationKey}`,
-    );
-  }
-  const transfersOutputMint = checked && mint !== null && mint.equals(context.outputMint);
-  if (
-    transfersOutputMint &&
-    !context.expectedOutputDestinations.has(destinationKey) &&
-    !isFeeAccount
-  ) {
-    addViolation(
-      context.violations,
-      "recipient_mismatch",
-      `instruction ${instruction.index}: output ${context.outputMint.toBase58()} sent to ${destinationKey}, expected wallet/recipient ATA`,
-    );
-  }
-}
-
-function checkSystemTransfer(
-  instruction: ResolvedInstruction,
-  tag: number,
-  context: TransferPolicyContext,
-): void {
-  const source = accountAt(instruction, 0);
-  const destination = accountAt(instruction, 1);
-  if (tag === SYSTEM_TRANSFER_WITH_SEED) {
-    addViolation(
-      context.violations,
-      "unauthorized_transfer",
-      `instruction ${instruction.index}: SystemProgram.transferWithSeed is not allowed`,
-    );
-  }
-  if (source === null || !source.equals(context.wallet)) return;
-  if (destination === null) return;
-  const destinationKey = destination.toBase58();
-  if (!context.allowedDestinations.has(destinationKey)) {
-    addViolation(
-      context.violations,
-      "unauthorized_transfer",
-      `instruction ${instruction.index}: unauthorized SystemProgram transfer to ${destinationKey}`,
-    );
-  }
-}
-
-function inspectTokenAndSystemInstructions(
-  instructions: ReadonlyArray<ResolvedInstruction>,
-  context: TransferPolicyContext,
-): void {
-  for (const instruction of instructions) {
-    if (instruction.programId === null) continue;
-    const tokenProgram =
-      instruction.programId.equals(TOKEN_PROGRAM_ID) ||
-      instruction.programId.equals(TOKEN_2022_PROGRAM_ID);
-    if (tokenProgram) {
-      inspectTokenInstruction(instruction, context);
-      continue;
-    }
-    if (instruction.programId.equals(SystemProgram.programId)) {
-      const tag = readU32LE(instruction.data, 0);
-      if (tag === SYSTEM_TRANSFER || tag === SYSTEM_TRANSFER_WITH_SEED) {
-        checkSystemTransfer(instruction, tag, context);
-      }
-    }
-  }
-}
-
-// oxlint-disable-next-line complexity -- tag-complete fail-closed SPL/Token-2022 instruction guard.
-function inspectTokenInstruction(
-  instruction: ResolvedInstruction,
-  context: TransferPolicyContext,
-): void {
-  const tag = instruction.data[0];
-  if (tag === undefined) {
-    addViolation(
-      context.violations,
-      "invalid_transaction",
-      `instruction ${instruction.index}: empty SPL token instruction data`,
-    );
-    return;
-  }
-  if (tag === TOKEN_APPROVE || tag === TOKEN_APPROVE_CHECKED) {
-    addViolation(
-      context.violations,
-      "unauthorized_authority_mutation",
-      `instruction ${instruction.index}: SPL Approve/ApproveChecked delegate mutation is not allowed`,
-    );
-    return;
-  }
-  if (tag === TOKEN_SET_AUTHORITY) {
-    addViolation(
-      context.violations,
-      "unauthorized_authority_mutation",
-      `instruction ${instruction.index}: SPL SetAuthority mutation is not allowed`,
-    );
-    return;
-  }
-  if (tag === TOKEN_TRANSFER) {
-    checkSplTransfer(instruction, context, false);
-    return;
-  }
-  if (tag === TOKEN_TRANSFER_CHECKED) {
-    checkSplTransfer(instruction, context, true);
-    return;
-  }
-  if (tag === TOKEN_CLOSE_ACCOUNT) {
-    const destination = accountAt(instruction, 1);
-    const authority = accountAt(instruction, 2);
-    if (destination === null || authority === null) {
-      addViolation(
-        context.violations,
-        "unresolved_lookup_account",
-        `instruction ${instruction.index}: SPL CloseAccount destination/authority could not be resolved`,
-      );
-      return;
-    }
-    if (!destination.equals(context.wallet)) {
-      addViolation(
-        context.violations,
-        "unauthorized_transfer",
-        `instruction ${instruction.index}: SPL CloseAccount destination ${destination.toBase58()} must be the wallet ${context.wallet.toBase58()}`,
-      );
-      return;
-    }
-    if (!authority.equals(context.wallet)) {
-      addViolation(
-        context.violations,
-        "unauthorized_authority_mutation",
-        `instruction ${instruction.index}: SPL CloseAccount authority ${authority.toBase58()} is not the wallet`,
-      );
-    }
-    return;
-  }
-  if (tag === TOKEN_BURN || tag === TOKEN_BURN_CHECKED) {
-    addViolation(
-      context.violations,
-      "unauthorized_transfer",
-      `instruction ${instruction.index}: SPL Burn/BurnChecked is not allowed`,
-    );
-    return;
-  }
-  if (tag === TOKEN_TRANSFER_FEE_EXTENSION) {
-    addViolation(
-      context.violations,
-      "unauthorized_transfer",
-      `instruction ${instruction.index}: Token-2022 TransferFeeExtension instruction is not allowed`,
-    );
-    return;
-  }
-  if (tag === TOKEN_WITHDRAW_EXCESS_LAMPORTS) {
-    const destination = accountAt(instruction, 1);
-    if (destination === null) {
-      addViolation(
-        context.violations,
-        "unresolved_lookup_account",
-        `instruction ${instruction.index}: Token-2022 WithdrawExcessLamports destination could not be resolved`,
-      );
-      return;
-    }
-    if (!destination.equals(context.wallet)) {
-      addViolation(
-        context.violations,
-        "unauthorized_transfer",
-        `instruction ${instruction.index}: Token-2022 WithdrawExcessLamports destination ${destination.toBase58()} must be the wallet ${context.wallet.toBase58()}`,
-      );
-    }
-    return;
-  }
-  if (
-    tag === TOKEN_SYNC_NATIVE ||
-    tag === TOKEN_INITIALIZE_ACCOUNT ||
-    tag === TOKEN_INITIALIZE_ACCOUNT_2 ||
-    tag === TOKEN_INITIALIZE_ACCOUNT_3
-  ) {
-    return;
-  }
-  addViolation(
-    context.violations,
-    "unauthorized_transfer",
-    `instruction ${instruction.index}: unrecognized SPL/Token-2022 instruction tag ${tag} is not allowed`,
-  );
-}
-
-// oxlint-disable-next-line complexity -- simulation balance delta + native SOL rent/priority-fee bound checks.
+// oxlint-disable-next-line complexity -- simulation balance delta + inner-instruction + native SOL rent/priority-fee bound checks.
 function checkSimulation(args: {
   readonly input: VerifyJupiterV2TransactionInput;
   readonly wallet: PublicKey;
@@ -1018,57 +762,76 @@ function checkSimulation(args: {
         "simulation balance metadata is required but missing",
       );
     }
-    return;
-  }
-  const deltas = verifySimulatedSwapDeltas({
-    walletAddress: wallet.toBase58(),
-    inputMint: input.inputMint,
-    outputMint: input.outputMint,
-    expectedInputAtomic: input.inAmountAtomic,
-    minimumOutAmountAtomic: input.minimumOutAmountAtomic,
-    metadata,
-    walletAccountIndex: input.walletAccountIndex,
-    requireComplete: input.requireSimulation === true,
-  });
-  for (const reason of deltas.reasons) {
-    addViolation(violations, "simulation_delta_mismatch", reason);
-  }
-  const walletIndex = input.walletAccountIndex ?? 0;
-  const preBalances = metadata.preBalances;
-  const postBalances = metadata.postBalances;
-  if (
-    Array.isArray(preBalances) &&
-    Array.isArray(postBalances) &&
-    preBalances.length > walletIndex &&
-    postBalances.length > walletIndex
-  ) {
-    const pre = preBalances[walletIndex];
-    const post = postBalances[walletIndex];
-    if (!isFiniteNumber(pre) || !isFiniteNumber(post)) {
-      addViolation(
-        violations,
-        "simulation_delta_mismatch",
-        "simulated SOL balance metadata is malformed",
-      );
-      return;
+  } else {
+    const deltas = verifySimulatedSwapDeltas({
+      walletAddress: wallet.toBase58(),
+      inputMint: input.inputMint,
+      outputMint: input.outputMint,
+      expectedInputAtomic: input.inAmountAtomic,
+      minimumOutAmountAtomic: input.minimumOutAmountAtomic,
+      metadata,
+      walletAccountIndex: input.walletAccountIndex,
+      requireComplete: input.requireSimulation === true,
+    });
+    for (const reason of deltas.reasons) {
+      addViolation(violations, "simulation_delta_mismatch", reason);
     }
-    const nativeOutflow = BigInt(Math.trunc(pre)) - BigInt(Math.trunc(post));
-    const inputSol = input.inputMint === SOL_MINT ? input.inAmountAtomic : 0n;
-    const rentRaw =
-      input.maxRentLamports ??
-      input.quoteRentFeeLamports ??
-      Number(DEFAULT_SOL_RENT_BOUND_LAMPORTS);
-    const rentBound =
-      Number.isFinite(rentRaw) && rentRaw >= 0
-        ? BigInt(Math.floor(rentRaw))
-        : DEFAULT_SOL_RENT_BOUND_LAMPORTS;
-    const allowedOutflow = inputSol + maxPriorityFeeLamports + rentBound;
-    if (nativeOutflow > allowedOutflow) {
-      addViolation(
-        violations,
-        "simulation_delta_mismatch",
-        `simulated SOL outflow ${nativeOutflow.toString()} exceeds rent + priority fee cap ${allowedOutflow.toString()}`,
-      );
+    const walletIndex = input.walletAccountIndex ?? 0;
+    const preBalances = metadata.preBalances;
+    const postBalances = metadata.postBalances;
+    if (
+      Array.isArray(preBalances) &&
+      Array.isArray(postBalances) &&
+      preBalances.length > walletIndex &&
+      postBalances.length > walletIndex
+    ) {
+      const pre = preBalances[walletIndex];
+      const post = postBalances[walletIndex];
+      if (!isFiniteNumber(pre) || !isFiniteNumber(post)) {
+        addViolation(
+          violations,
+          "simulation_delta_mismatch",
+          "simulated SOL balance metadata is malformed",
+        );
+      } else {
+        const nativeOutflow = BigInt(Math.trunc(pre)) - BigInt(Math.trunc(post));
+        const inputSol = input.inputMint === SOL_MINT ? input.inAmountAtomic : 0n;
+        const rentRaw =
+          input.maxRentLamports ??
+          input.quoteRentFeeLamports ??
+          Number(DEFAULT_SOL_RENT_BOUND_LAMPORTS);
+        const rentBound =
+          Number.isFinite(rentRaw) && rentRaw >= 0
+            ? BigInt(Math.floor(rentRaw))
+            : DEFAULT_SOL_RENT_BOUND_LAMPORTS;
+        const allowedOutflow = inputSol + maxPriorityFeeLamports + rentBound;
+        if (nativeOutflow > allowedOutflow) {
+          addViolation(
+            violations,
+            "simulation_delta_mismatch",
+            `simulated SOL outflow ${nativeOutflow.toString()} exceeds rent + priority fee cap ${allowedOutflow.toString()}`,
+          );
+        }
+      }
+    }
+  }
+  if (input.innerInstructions !== undefined) {
+    const inner = verifySimulatedInnerInstructions({
+      walletAddress: wallet.toBase58(),
+      inputMint: input.inputMint,
+      outputMint: input.outputMint,
+      expectedInputAtomic: input.inAmountAtomic,
+      minimumOutAmountAtomic: input.minimumOutAmountAtomic,
+      groups: input.innerInstructions,
+      allowedTransferDestinations:
+        input.feeAccount !== null && input.feeAccount !== undefined
+          ? [input.feeAccount]
+          : undefined,
+      recipient:
+        input.recipient !== null && input.recipient !== undefined ? input.recipient : undefined,
+    });
+    for (const reason of inner.reasons) {
+      addViolation(violations, "simulation_delta_mismatch", reason);
     }
   }
 }
@@ -1220,6 +983,7 @@ export function verifyJupiterV2Transaction(
       inputMint: input.inputMint,
       outputMint: input.outputMint,
       recipient: recipient?.toBase58(),
+      strictLookupResolution: input.strictLookupResolution,
     });
     if (!base.ok) {
       for (const reason of base.reasons) {
@@ -1249,15 +1013,6 @@ export function verifyJupiterV2Transaction(
       nowMs: input.nowMs ?? Date.now(),
       violations,
     });
-    const policy = buildTransferPolicyContext({
-      wallet,
-      inputMint,
-      outputMint,
-      feeAccount: feeAccountKey,
-      recipient,
-      violations,
-    });
-    inspectTokenAndSystemInstructions(instructions, policy);
     const hasOriginalOrderTransaction =
       input.originalOrderTransactionBase64 !== undefined &&
       input.originalOrderTransactionBase64 !== null &&

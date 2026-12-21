@@ -1,4 +1,11 @@
-import { Transaction, VersionedTransaction } from "@solana/web3.js";
+import {
+  AddressLookupTableAccount,
+  AddressLookupTableProgram,
+  PublicKey,
+  Transaction,
+  VersionedTransaction,
+  type ParsedInnerInstruction,
+} from "@solana/web3.js";
 import { Effect } from "effect";
 import { createLogger } from "../../logger.js";
 import { jupiterFetch } from "../../jupiter-client.js";
@@ -10,7 +17,13 @@ import {
   findWalletKeyIndex,
   signedTransactionSignature,
 } from "../../swap-output.js";
-import { verifyRemoteSwapTransaction, verifySimulatedSwapDeltas } from "../../swap-tx-verify.js";
+import {
+  verifyRemoteSwapTransaction,
+  verifySimulatedInnerInstructions,
+  verifySimulatedSwapDeltas,
+  type SimulatedInnerGroupLike,
+  type SimulatedParsedInfoLike,
+} from "../../swap-tx-verify.js";
 import { AdapterError, SwapQuoteError, SwapValidationError } from "../../errors.js";
 import { SOL_MINT } from "../../constants.js";
 import type { PreparedSwap, SwapSimulation, SwapStatus } from "../../services.js";
@@ -24,6 +37,7 @@ import {
   MAX_SWAP_QUOTE_AGE_MS,
   OBJECT_TAG,
   STRING_TAG,
+  isNumberValue,
   isObject,
   isStringValue,
   parsePositiveIntegerField,
@@ -47,6 +61,133 @@ import type { WalletAndPositionsRuntime } from "./wallet-and-positions.js";
 const logger = createLogger("adapter-service");
 
 type QuoteRouteStep = { readonly inputMint: string; readonly outputMint: string };
+
+function sdkPubkeyToString(value: PublicKey | string): string | null {
+  if (value instanceof PublicKey) return value.toBase58();
+  if (Object.prototype.toString.call(value) === "[object String]") {
+    // SAFETY: the String tag guard establishes the string branch of the union.
+    return value as string;
+  }
+  return null;
+}
+
+// oxlint-disable-next-line complexity -- per-field parsed-info projection from the RPC JSON payload.
+function parsedInfoFromJson(value: JsonValue | undefined): SimulatedParsedInfoLike | undefined {
+  if (!isObject(value)) return undefined;
+  const tokenAmountRaw = value.tokenAmount;
+  const lamportsRaw = value.lamports;
+  return {
+    source: isStringValue(value.source) ? value.source : undefined,
+    destination: isStringValue(value.destination) ? value.destination : undefined,
+    mint: isStringValue(value.mint) ? value.mint : undefined,
+    authority: isStringValue(value.authority) ? value.authority : undefined,
+    account: isStringValue(value.account) ? value.account : undefined,
+    delegate: isStringValue(value.delegate) ? value.delegate : undefined,
+    owner: isStringValue(value.owner) ? value.owner : undefined,
+    amount: isStringValue(value.amount) ? value.amount : undefined,
+    lamports: isNumberValue(lamportsRaw) || isStringValue(lamportsRaw) ? lamportsRaw : undefined,
+    tokenAmount:
+      isObject(tokenAmountRaw) && isStringValue(tokenAmountRaw.amount)
+        ? { amount: tokenAmountRaw.amount }
+        : undefined,
+  };
+}
+
+// oxlint-disable-next-line complexity -- per-type parsed account-order synthesis (SDK drops parsed accounts).
+function accountsFromParsedInfo(
+  type: string | undefined,
+  info: SimulatedParsedInfoLike | undefined,
+): ReadonlyArray<string> {
+  if (info === undefined) return [];
+  const one = (
+    ...keys: ReadonlyArray<
+      "source" | "destination" | "mint" | "authority" | "account" | "delegate" | "owner"
+    >
+  ): string[] => {
+    for (const key of keys) {
+      const value = info[key];
+      if (isStringValue(value)) return [value];
+    }
+    return [];
+  };
+  switch (type) {
+    case "transfer":
+      return [...one("source"), ...one("destination"), ...one("authority", "owner")];
+    case "transferChecked":
+      return [
+        ...one("source"),
+        ...one("mint"),
+        ...one("destination"),
+        ...one("authority", "owner"),
+      ];
+    case "closeAccount":
+      return [...one("account"), ...one("destination"), ...one("owner", "authority")];
+    case "initializeAccount":
+      return [...one("account"), ...one("mint"), ...one("owner")];
+    case "initializeAccount2":
+    case "initializeAccount3":
+      return [...one("account"), ...one("mint")];
+    case "syncNative":
+      return one("account");
+    case "approve":
+      return [...one("source"), ...one("delegate"), ...one("owner", "authority")];
+    case "approveChecked":
+      return [...one("source"), ...one("mint"), ...one("delegate"), ...one("owner", "authority")];
+    case "burn":
+    case "burnChecked":
+      return [...one("account"), ...one("mint"), ...one("owner", "authority")];
+    case "createAccount":
+      return [...one("source"), ...one("account")];
+    default:
+      return [
+        ...one("account"),
+        ...one("source"),
+        ...one("destination"),
+        ...one("authority"),
+        ...one("owner"),
+      ];
+  }
+}
+
+/**
+ * Normalize simulated inner instructions into the verifier's structural
+ * shape. The SDK coerces program/account fields to `PublicKey` and drops
+ * the raw `accounts` array on parsed instructions (superstruct shape), so
+ * parsed accounts are synthesized from the parsed info fields instead.
+ * Returns null when the payload is absent so the caller fails closed
+ * instead of skipping inner-instruction checks.
+ */
+// oxlint-disable-next-line complexity -- group/instruction payload normalization branches.
+function normalizeSimulatedInnerGroups(
+  groups: ReadonlyArray<ParsedInnerInstruction> | null | undefined,
+): SimulatedInnerGroupLike[] | null {
+  if (groups === null || groups === undefined) return null;
+  const normalized: SimulatedInnerGroupLike[] = [];
+  for (const group of groups) {
+    const instructions: SimulatedInnerGroupLike["instructions"][number][] = [];
+    for (const instruction of group.instructions) {
+      const programId = sdkPubkeyToString(instruction.programId);
+      if (programId === null) return null;
+      if ("parsed" in instruction) {
+        // SAFETY: RPC parsed payloads are plain JSON; fields are revalidated below.
+        const parsedRaw = instruction.parsed as JsonValue | undefined;
+        if (!isObject(parsedRaw)) return null;
+        const type = isStringValue(parsedRaw.type) ? parsedRaw.type : undefined;
+        const info = parsedInfoFromJson(parsedRaw.info);
+        instructions.push({
+          programId,
+          accounts: accountsFromParsedInfo(type, info),
+          parsed: { type, info },
+        });
+        continue;
+      }
+      const accounts = instruction.accounts.map((account) => sdkPubkeyToString(account) ?? "");
+      instructions.push({ programId, accounts, data: instruction.data });
+    }
+    normalized.push({ index: group.index, instructions });
+  }
+  return normalized;
+}
 
 export type SwapsRuntime = Pick<
   AdapterApi,
@@ -88,7 +229,8 @@ export function createSwaps(
     invalidateBalanceCaches,
   } = ctx;
   const { readNativeSolBalance } = walletRuntime;
-  const { jitoDontFrontEnabled, outboundGuardsEnabled } = resolveTxGuardConfig(config);
+  const { jitoDontFrontEnabled, outboundGuardsEnabled, maxPriorityFeeLamports } =
+    resolveTxGuardConfig(config);
   const quotedByRawPayload = new WeakMap<object, SwapQuote>();
   const preparedTransactions = new Map<string, number>();
   const simulatedTransactions = new Map<string, number>();
@@ -508,6 +650,27 @@ export function createSwaps(
           );
         }
         applyLegacyTransactionGuards(legacy, false, true);
+        // Re-verify the exact bytes about to be signed (guards may have
+        // rewritten the ComputeBudget price) under the configured
+        // priority-fee ceiling.
+        const guardedVerification = verifyRemoteSwapTransaction(legacy, activeWallet.publicKey, {
+          ...swapMints,
+          maxPriorityFeeLamports,
+        });
+        if (!guardedVerification.ok) {
+          const reasons = guardedVerification.reasons.join("; ");
+          logger.warn("Rejected guarded Jupiter swap transaction", {
+            stage: "prepare",
+            reasons: guardedVerification.reasons,
+          });
+          return yield* Effect.fail(
+            swapValidationError(
+              "prepare",
+              "malformed_payload",
+              `Jupiter swap transaction failed verification: ${reasons}`,
+            ),
+          );
+        }
         legacy.sign(activeWallet);
         return {
           transactionBase64: legacy.serialize().toString("base64"),
@@ -533,11 +696,56 @@ export function createSwaps(
         return yield* Effect.fail(versionedResult.failure);
       }
       const versioned = versionedResult.success;
-      const verification = verifyRemoteSwapTransaction(
-        versioned,
-        activeWallet.publicKey,
-        swapMints,
-      );
+      // Resolve every referenced address lookup table BEFORE verification:
+      // ALT-loaded accounts (including the wallet's own token accounts and
+      // transfer authorities) must resolve or verification fails closed.
+      const lookupTables = new Map<string, ReadonlyArray<string>>();
+      if (versioned.message.version === 0) {
+        for (const lookup of versioned.message.addressTableLookups) {
+          const tableKey = lookup.accountKey;
+          const infoResult = yield* Effect.result(rpcCall((conn) => conn.getAccountInfo(tableKey)));
+          if (infoResult._tag === "Failure") {
+            return yield* Effect.fail(
+              swapValidationError(
+                "prepare",
+                "malformed_payload",
+                `Jupiter swap address lookup table ${tableKey.toBase58()} could not be resolved`,
+                infoResult.failure,
+              ),
+            );
+          }
+          const info = infoResult.success;
+          if (info === null || !info.owner.equals(AddressLookupTableProgram.programId)) {
+            return yield* Effect.fail(
+              swapValidationError(
+                "prepare",
+                "malformed_payload",
+                `Jupiter swap address lookup table ${tableKey.toBase58()} could not be resolved`,
+              ),
+            );
+          }
+          let addresses: ReadonlyArray<string>;
+          try {
+            addresses = AddressLookupTableAccount.deserialize(info.data).addresses.map((address) =>
+              address.toBase58(),
+            );
+          } catch (cause) {
+            return yield* Effect.fail(
+              swapValidationError(
+                "prepare",
+                "malformed_payload",
+                `Jupiter swap address lookup table ${tableKey.toBase58()} could not be decoded`,
+                cause,
+              ),
+            );
+          }
+          lookupTables.set(tableKey.toBase58(), addresses);
+        }
+      }
+      const verification = verifyRemoteSwapTransaction(versioned, activeWallet.publicKey, {
+        ...swapMints,
+        addressLookupTables: lookupTables,
+      });
       if (!verification.ok) {
         const reasons = verification.reasons.join("; ");
         logger.warn("Rejected remote Jupiter swap transaction", {
@@ -572,6 +780,27 @@ export function createSwaps(
           return swapValidationError("prepare", "malformed_payload", message, cause);
         },
       });
+      // Re-verify the exact guarded bytes under the configured
+      // priority-fee ceiling before signing them.
+      const guardedVerification = verifyRemoteSwapTransaction(
+        guardedVersioned,
+        activeWallet.publicKey,
+        { ...swapMints, addressLookupTables: lookupTables, maxPriorityFeeLamports },
+      );
+      if (!guardedVerification.ok) {
+        const reasons = guardedVerification.reasons.join("; ");
+        logger.warn("Rejected guarded Jupiter swap transaction", {
+          stage: "prepare",
+          reasons: guardedVerification.reasons,
+        });
+        return yield* Effect.fail(
+          swapValidationError(
+            "prepare",
+            "malformed_payload",
+            `Jupiter swap transaction failed verification: ${reasons}`,
+          ),
+        );
+      }
       guardedVersioned.sign([activeWallet]);
       return {
         transactionBase64: Buffer.from(guardedVersioned.serialize()).toString("base64"),
@@ -669,10 +898,18 @@ export function createSwaps(
       if (!activeWallet) {
         return yield* Effect.fail(new AdapterError({ message: "No wallet configured" }));
       }
-      const simulation =
+      // Simulate through the VersionedTransaction overload for BOTH formats:
+      // web3.js's legacy overload cannot carry `innerInstructions: true`, so a
+      // legacy prepared transaction would otherwise never return the CPI
+      // evidence this verifier requires. Deserializing the exact signed wire
+      // bytes preserves legacy-message serialization.
+      const simulationTransaction =
         transaction instanceof VersionedTransaction
-          ? yield* rpcCall((conn) => conn.simulateTransaction(transaction))
-          : yield* rpcCall((conn) => conn.simulateTransaction(transaction));
+          ? transaction
+          : VersionedTransaction.deserialize(Buffer.from(prepared.transactionBase64, "base64"));
+      const simulation = yield* rpcCall((conn) =>
+        conn.simulateTransaction(simulationTransaction, { innerInstructions: true }),
+      );
       if (simulation.value.err !== null) {
         return yield* Effect.fail(
           swapValidationError(
@@ -719,6 +956,39 @@ export function createSwaps(
             "simulate",
             "simulation_failed",
             `Swap simulation balance check failed: ${deltaCheck.reasons.join("; ")}`,
+          ),
+        );
+      }
+      // Inner instructions are the simulation evidence standard Solana RPC
+      // actually returns (pre/post token balances are not part of the
+      // simulateTransaction response), so they are mandatory here: decode
+      // every CPI the simulation executed and bound wallet-token movement
+      // to the quoted input. Absent/malformed inner instructions fail
+      // closed rather than submitting unverified.
+      const innerGroups = normalizeSimulatedInnerGroups(simulation.value.innerInstructions ?? null);
+      if (innerGroups === null) {
+        return yield* Effect.fail(
+          swapValidationError(
+            "simulate",
+            "simulation_failed",
+            "Swap simulation did not return inner instructions for verification",
+          ),
+        );
+      }
+      const innerCheck = verifySimulatedInnerInstructions({
+        walletAddress: activeWallet.publicKey.toBase58(),
+        inputMint: prepared.quote.request.inputMint,
+        outputMint: prepared.quote.request.outputMint,
+        expectedInputAtomic: prepared.quote.request.amountAtomic,
+        minimumOutAmountAtomic: prepared.quote.minimumOutAmountAtomic,
+        groups: innerGroups,
+      });
+      if (!innerCheck.ok) {
+        return yield* Effect.fail(
+          swapValidationError(
+            "simulate",
+            "simulation_failed",
+            `Swap simulation inner instruction check failed: ${innerCheck.reasons.join("; ")}`,
           ),
         );
       }

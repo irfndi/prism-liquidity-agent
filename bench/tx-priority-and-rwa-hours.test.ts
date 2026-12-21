@@ -523,9 +523,12 @@ function makeExitLayer(
 }
 
 function makeDummyIx(): TransactionInstruction {
+  // An opaque aggregator-shaped instruction: the swap verifier allows the
+  // Jupiter program at the top level (SystemProgram's id would decode as a
+  // malformed system instruction and correctly fail closed).
   return new TransactionInstruction({
     keys: [],
-    programId: PublicKey.default,
+    programId: new PublicKey("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"),
     data: Buffer.from([1]),
   });
 }
@@ -603,7 +606,7 @@ function mockSwapRpc(onSend?: (rawTransaction: Uint8Array) => void): void {
   vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue(
     asOwner<never>({
       context: { slot: 1 },
-      value: { err: null, logs: [], unitsConsumed: 1 },
+      value: { err: null, logs: [], unitsConsumed: 1, innerInstructions: [] },
     }),
   );
   vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue(
@@ -664,7 +667,7 @@ describe("adapter tx-submission routing + capped priority/Jito wiring", () => {
       return Promise.resolve(
         asOwner<never>({
           context: { slot: 1 },
-          value: { err: null, logs: [], unitsConsumed: 1 },
+          value: { err: null, logs: [], unitsConsumed: 1, innerInstructions: [] },
         }),
       );
     });
@@ -709,7 +712,10 @@ describe("adapter tx-submission routing + capped priority/Jito wiring", () => {
     const sendEndpoints: string[] = [];
     const readSends: string[] = [];
     vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue(
-      asOwner<never>({ context: { slot: 1 }, value: { err: null, logs: [], unitsConsumed: 1 } }),
+      asOwner<never>({
+        context: { slot: 1 },
+        value: { err: null, logs: [], unitsConsumed: 1, innerInstructions: [] },
+      }),
     );
     vi.spyOn(Connection.prototype, "sendRawTransaction").mockImplementation(function (
       this: Connection,
@@ -753,7 +759,10 @@ describe("adapter tx-submission routing + capped priority/Jito wiring", () => {
     const restoreFetch = mockJupiterSwap(makeLegacySwapFixture([makeDummyIx()]));
     const sendEndpoints: string[] = [];
     vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue(
-      asOwner<never>({ context: { slot: 1 }, value: { err: null, logs: [], unitsConsumed: 1 } }),
+      asOwner<never>({
+        context: { slot: 1 },
+        value: { err: null, logs: [], unitsConsumed: 1, innerInstructions: [] },
+      }),
     );
     vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue(
       asOwner<never>({

@@ -1183,7 +1183,7 @@ describe("Adapter swap safety wiring", () => {
     vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue(
       asNever({
         context: { slot: 1 },
-        value: { err: null, logs: [], unitsConsumed: 1 },
+        value: { err: null, logs: [], unitsConsumed: 1, innerInstructions: [] },
       }),
     );
     vi.spyOn(Connection.prototype, "sendRawTransaction").mockResolvedValue("sig-exp");
@@ -1223,7 +1223,7 @@ describe("Adapter swap safety wiring", () => {
     vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue(
       asNever({
         context: { slot: 1 },
-        value: { err: null, logs: [], unitsConsumed: 1 },
+        value: { err: null, logs: [], unitsConsumed: 1, innerInstructions: [] },
       }),
     );
     // SAFETY: web3.js's mock signature resolves a signature; this fixture

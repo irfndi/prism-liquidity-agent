@@ -130,9 +130,11 @@ function runAdapter<T>(
 }
 
 function makeDummyIx(): TransactionInstruction {
+  // Opaque aggregator-shaped instruction (SystemProgram's id would decode
+  // as a malformed system instruction in the swap verifier).
   return new TransactionInstruction({
     keys: [],
-    programId: PublicKey.default,
+    programId: new PublicKey("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"),
     data: Buffer.from([1]),
   });
 }
@@ -193,7 +195,7 @@ function mockConfirmRpc(): void {
   vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue(
     asOwner<never>({
       context: { slot: 1 },
-      value: { err: null, logs: [], unitsConsumed: 1 },
+      value: { err: null, logs: [], unitsConsumed: 1, innerInstructions: [] },
     }),
   );
   vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue(

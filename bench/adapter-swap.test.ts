@@ -1,11 +1,10 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { Effect, Layer } from "effect";
 import {
+  ComputeBudgetProgram,
   Connection,
   Keypair,
-  PublicKey,
   Transaction,
-  TransactionInstruction,
   TransactionMessage,
   VersionedTransaction,
   type VersionedTransactionResponse,
@@ -242,13 +241,7 @@ describe("AdapterService.swapUSDCForToken", () => {
       feePayer: walletKeypair.publicKey,
       recentBlockhash: "11111111111111111111111111111111",
     })
-      .add(
-        new TransactionInstruction({
-          keys: [],
-          programId: PublicKey.default,
-          data: Buffer.alloc(0),
-        }),
-      )
+      .add(ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }))
       .serialize({ requireAllSignatures: false, verifySignatures: false })
       .toString("base64");
 
@@ -277,7 +270,7 @@ describe("AdapterService.swapUSDCForToken", () => {
     vi.spyOn(Connection.prototype, "sendRawTransaction").mockResolvedValue("mock-sig");
     vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue({
       context: { slot: 1 },
-      value: { err: null, logs: [], unitsConsumed: 1 },
+      value: { err: null, logs: [], unitsConsumed: 1, innerInstructions: [] },
     });
     vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue({
       context: { slot: 1 },
@@ -523,7 +516,7 @@ describe("AdapterService generic Jupiter swaps", () => {
     });
     vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue({
       context: { slot: 1 },
-      value: { err: null, logs: ["Program success"], unitsConsumed: 42 },
+      value: { err: null, logs: ["Program success"], unitsConsumed: 42, innerInstructions: [] },
     });
     const sendSpy = vi.spyOn(Connection.prototype, "sendRawTransaction").mockResolvedValue("sig");
     vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue({
@@ -563,7 +556,7 @@ describe("AdapterService generic Jupiter swaps", () => {
     );
     vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue({
       context: { slot: 1 },
-      value: { err: null, logs: [], unitsConsumed: 1 },
+      value: { err: null, logs: [], unitsConsumed: 1, innerInstructions: [] },
     });
     vi.spyOn(Connection.prototype, "sendRawTransaction").mockResolvedValue("delayed-sig");
     let releaseConfirmation: (() => void) | undefined;
@@ -858,7 +851,7 @@ describe("AdapterService generic Jupiter swaps", () => {
     );
     vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue({
       context: { slot: 1 },
-      value: { err: null, logs: [], unitsConsumed: 1 },
+      value: { err: null, logs: [], unitsConsumed: 1, innerInstructions: [] },
     });
     vi.spyOn(Connection.prototype, "sendRawTransaction").mockResolvedValue("sig");
     const getBalanceSpy = vi
@@ -909,7 +902,7 @@ describe("AdapterService generic Jupiter swaps", () => {
     );
     vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue({
       context: { slot: 1 },
-      value: { err: null, logs: [], unitsConsumed: 1 },
+      value: { err: null, logs: [], unitsConsumed: 1, innerInstructions: [] },
     });
     vi.spyOn(Connection.prototype, "sendRawTransaction").mockResolvedValue("pending-sig");
     let releaseConfirmation: (() => void) | undefined;
