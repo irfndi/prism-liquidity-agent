@@ -330,6 +330,91 @@ describe("DLMMStrategy", () => {
       const util = DLMMStrategy.computeBinUtilization(binArray);
       expect(util).toBe(0.5);
     });
+
+    it("counts a bin stocked by reserves alone (zero liquidity supply)", () => {
+      const binArray = makeBinArray();
+      binArray.bins.slice(20).forEach((b) => {
+        b.liquiditySupply = 0n;
+      });
+      // Reserves still positive on every bin -> stocked predicate holds.
+      expect(DLMMStrategy.computeBinUtilization(binArray)).toBe(1);
+    });
+
+    it("matches the stocked-bin OR predicate across seeded random bin arrays", () => {
+      let state = 0x2f6e2b1;
+      const next = (): number => {
+        state = (state * 1103515245 + 12345) & 0x7fffffff;
+        return state;
+      };
+      for (let trial = 0; trial < 25; trial++) {
+        const bins = Array.from({ length: 1 + (next() % 40) }, (_, i) => ({
+          binId: 5000 + i,
+          price: 150,
+          reserveX: BigInt(next() % 3),
+          reserveY: BigInt(next() % 3),
+          liquiditySupply: BigInt(next() % 3),
+        }));
+        const binArray: BinArray = {
+          lowerBinId: 5000,
+          upperBinId: 5000 + bins.length,
+          bins,
+          activeBinId: 5000,
+        };
+        const expected =
+          bins.filter((b) => b.reserveX > 0n || b.reserveY > 0n || b.liquiditySupply > 0n).length /
+          bins.length;
+        expect(DLMMStrategy.computeBinUtilization(binArray)).toBe(expected);
+        // Second call hits the memoized scan and must agree exactly.
+        expect(DLMMStrategy.computeBinUtilization(binArray)).toBe(expected);
+      }
+    });
+  });
+
+  describe("bin-stats memoization guards", () => {
+    it("recomputes when the bins array is replaced on the same BinArray", () => {
+      const binArray = makeBinArray();
+      expect(DLMMStrategy.computeBinUtilization(binArray)).toBe(1);
+      binArray.bins = binArray.bins.map((b, i) =>
+        i >= 20 ? { ...b, reserveX: 0n, reserveY: 0n, liquiditySupply: 0n } : b,
+      );
+      expect(DLMMStrategy.computeBinUtilization(binArray)).toBe(0.5);
+    });
+
+    it("recomputes when activeBinId moves on the same bins", () => {
+      // Low fees keep feeIlRatio below its 20 cap so the concentration
+      // change is visible in the ratio itself.
+      const pool = makePool({ fees24hUsd: 10 });
+      const binArray = makeBinArray(5000);
+      const before = DLMMStrategy.computeMetrics(pool, binArray, 0);
+      binArray.activeBinId = 5019;
+      const after = DLMMStrategy.computeMetrics(pool, binArray, 0);
+      const freshTwin: BinArray = { ...makeBinArray(5000), bins: binArray.bins, activeBinId: 5019 };
+      const fresh = DLMMStrategy.computeMetrics(pool, freshTwin, 0);
+      expect(after.feeIlRatio).toBe(fresh.feeIlRatio);
+      expect(after.feeIlRatio).not.toBe(before.feeIlRatio);
+    });
+
+    it("recomputes when reservesKnown flips to false on the same BinArray", () => {
+      const pool = makePool();
+      const binArray = makeBinArray();
+      expect(DLMMStrategy.computeBinUtilization(binArray)).toBe(1);
+      binArray.reservesKnown = false;
+      expect(DLMMStrategy.computeBinUtilization(binArray)).toBe(0);
+      const metrics = DLMMStrategy.computeMetrics(pool, binArray, 0);
+      expect(metrics.binUtilization).toBe(0);
+      expect(metrics.binUtilizationKnown).toBe(false);
+    });
+
+    it("repeated metrics on the same BinArray are identical to a fresh twin", () => {
+      const pool = makePool();
+      const binArray = makeBinArray(5000);
+      const first = DLMMStrategy.computeMetrics(pool, binArray, 0);
+      const second = DLMMStrategy.computeMetrics(pool, binArray, 0);
+      const fresh = DLMMStrategy.computeMetrics(pool, makeBinArray(5000), 0);
+      expect(second).toEqual(first);
+      expect(first.feeIlRatio).toBe(fresh.feeIlRatio);
+      expect(first.binUtilization).toBe(fresh.binUtilization);
+    });
   });
 
   describe("computeFeeIlRatio", () => {
