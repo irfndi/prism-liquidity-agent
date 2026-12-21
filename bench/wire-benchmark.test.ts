@@ -42,7 +42,7 @@ import {
 } from "../engine/wire-meter.js";
 
 const meteredFetch = meteredFetchWithSignal(new AbortController().signal);
-import { POSITION_MARK_FULL_SLICE } from "../engine/position-layout.js";
+import { POSITION_SHARES_SLICE, POSITION_TAIL_SLICE } from "../engine/position-layout.js";
 import { SPL_TOKEN_ACCOUNT_HEADER_SLICE } from "../engine/wallet-account-layout.js";
 
 const CYCLES_PER_DAY = 1_440;
@@ -242,10 +242,15 @@ function accountInfoSpec(id: string): ResponseSpec {
   // BR19/21: cached bin price removes the per-cycle 144 B active slot read;
   // only a cold pool pays it once. Model the 144 B slot slice response.
   if (id === "active-slot-slice") return rawSpec(420);
-  // Single-slice position-mark read: one 7920 B slice replaces the former
-  // head+tail pair (one RPC, more response bytes than the 1.2 KB head).
-  if (id === "position-mark") {
-    return rpcSpec(Math.round((POSITION_MARK_FULL_SLICE.length * 4) / 3) + 260);
+  // BR29: two tiny position-mark slices (1,192 B shares head + 8 B tail)
+  // instead of the 7,920 B full slice. Modeled conservatively as two
+  // separate getAccountInfo calls; production sends them in one JSON-RPC
+  // batch so real request bytes are lower still.
+  if (id === "position-mark-shares") {
+    return rpcSpec(Math.round((POSITION_SHARES_SLICE.length * 4) / 3) + 260);
+  }
+  if (id === "position-mark-tail") {
+    return rpcSpec(Math.round((POSITION_TAIL_SLICE.length * 4) / 3) + 260);
   }
   return rawSpec(620);
 }
@@ -680,8 +685,9 @@ async function simulateCycle(
 //   • BR20: positionless pools rejected pre-RPC by fresh Data-API stats.
 //   • BR22/24/25b: launch-row cache (detail reuse), lazy GoPlus (never called
 //     eagerly for clean pools), Gecko trims.
-//   • BR23: position marks use the 1,192 B shares slice + 8 B tail slice and
-//     reuse the pool's cached ±20 bin window (no full account/arrays/clock).
+//   • BR29: position marks use 1,192 B shares + 8 B tail slices (batched in
+//     production; fixture models two requests conservatively) and reuse the
+//     pool's cached ±20 bin window (no full account/arrays/clock).
 //   • BR25a: wallet token accounts read as 72 B header slices.
 //   • BR27: confirmations are bounded HTTP getSignatureStatuses (no unmetered
 //     wss:// handshakes); steady-state scan cycles without transactions have
@@ -739,17 +745,25 @@ async function simulateOptimizedPoolRpc(
 
 async function simulateOptimizedLivePositionRpc(positionIndex: number): Promise<void> {
   const position = positionAddress(positionIndex);
-  const markBody = rpcBody("position-mark", "getAccountInfo", [
+  const sharesBody = rpcBody("position-mark-shares", "getAccountInfo", [
     position,
     {
       encoding: "base64",
       dataSlice: {
-        offset: POSITION_MARK_FULL_SLICE.offset,
-        length: POSITION_MARK_FULL_SLICE.length,
+        offset: POSITION_SHARES_SLICE.offset,
+        length: POSITION_SHARES_SLICE.length,
       },
     },
   ]);
-  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: markBody });
+  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: sharesBody });
+  const tailBody = rpcBody("position-mark-tail", "getAccountInfo", [
+    position,
+    {
+      encoding: "base64",
+      dataSlice: { offset: POSITION_TAIL_SLICE.offset, length: POSITION_TAIL_SLICE.length },
+    },
+  ]);
+  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: tailBody });
 }
 
 async function simulateOptimizedWalletReads(profile: ProfileFixture, cycle: number): Promise<void> {
