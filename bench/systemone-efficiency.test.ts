@@ -712,7 +712,7 @@ describe("System One startup cache hydration", () => {
       const result = await Effect.runPromise(effect.pipe(Effect.provide(DbLive(dbPath))));
       expect(result.rows).toHaveLength(1);
       expect(result.rows[0]?.judgmentsJson).toContain(gateKeyMarker(key));
-      expect(result.state).toEqual({
+      expect(result.state).toMatchObject({
         budgetHydrated: true,
         breakerRestored: true,
         verdictCacheHydrated: true,

@@ -23,16 +23,21 @@ import {
   type SystemOneQuestionSelectionOptions,
 } from "../systemone-contract.js";
 import {
+  drainSystemOneLocalSkipPersistEntries,
   hydrateSystemOneBudgetFromRecords,
   hydrateSystemOneVerdictCacheFromRecords,
   parseSystemOneBreakerState,
+  parseSystemOneLocalSkips,
   restoreSystemOneBreakerState,
+  restoreSystemOneLocalSkips,
   serializeSystemOneBreakerState,
   shouldLogSystemOneFailure,
   SYSTEMONE_BREAKER_STATE_METADATA_KEY,
   systemOneCachedSuccessVerdict,
   systemOneCacheKey,
+  systemOneLocalSkipsMetadataKey,
   systemOneStoreVerdict,
+  systemOneUtcDay,
   type SystemOneBudgetRecord,
   type SystemOneHydratableVerdictRow,
 } from "../systemone-gate.js";
@@ -534,14 +539,31 @@ export function persistSystemOneVerdict(
   }).pipe(Effect.catch(() => Effect.succeed(null)));
 }
 
+function providerModelKeyFromBreakerMetadataKey(metadataKey: string): string | undefined {
+  const prefix = `${SYSTEMONE_BREAKER_STATE_METADATA_KEY}:`;
+  if (!metadataKey.startsWith(prefix)) return undefined;
+  const suffix = metadataKey.slice(prefix.length);
+  return suffix === "" ? undefined : suffix;
+}
+
 export function persistSystemOneGateState(
   db: DbApi,
   metadataKey: string = SYSTEMONE_BREAKER_STATE_METADATA_KEY,
+  providerModelKey?: string,
 ): Effect.Effect<void, never> {
   if (db.setMetadata == null) return Effect.void;
-  return db
-    .setMetadata(metadataKey, serializeSystemOneBreakerState())
-    .pipe(Effect.catch(() => Effect.void));
+  const bucketKey = providerModelKey ?? providerModelKeyFromBreakerMetadataKey(metadataKey);
+  return Effect.gen(function* () {
+    yield* db
+      .setMetadata(metadataKey, serializeSystemOneBreakerState(bucketKey))
+      .pipe(Effect.catch(() => Effect.void));
+    // Persist local-skip counters accumulated since the last flush so the
+    // refusals are visible to `prism status` across process restarts.
+    if (db.setMetadata == null) return;
+    for (const entry of drainSystemOneLocalSkipPersistEntries()) {
+      yield* db.setMetadata(entry.key, entry.value).pipe(Effect.catch(() => Effect.void));
+    }
+  });
 }
 
 /** Provider/model-scoped breaker key: switching providers never inherits an
@@ -555,10 +577,21 @@ export interface SystemOneGateHydration {
   budgetHydrated: boolean;
   breakerRestored: boolean;
   verdictCacheHydrated: boolean;
+  /**
+   * Breaker metadata key the budget/breaker/local-skip state was hydrated
+   * for. A hot provider/model switch changes the key: budget, breaker and
+   * local-skip counters must re-hydrate for the new bucket (the verdict
+   * cache is provider-scoped by key already and needs no re-hydration).
+   */
+  hydratedBreakerKey?: string | undefined;
 }
 
-export function systemOneGateNeedsHydration(state: SystemOneGateHydration): boolean {
-  return !state.budgetHydrated || !state.breakerRestored || !state.verdictCacheHydrated;
+export function systemOneGateNeedsHydration(
+  state: SystemOneGateHydration,
+  breakerMetadataKey?: string,
+): boolean {
+  if (!state.budgetHydrated || !state.breakerRestored || !state.verdictCacheHydrated) return true;
+  return breakerMetadataKey !== undefined && state.hydratedBreakerKey !== breakerMetadataKey;
 }
 
 interface SystemOneHydrationRows {
@@ -629,7 +662,7 @@ export function hydrateSystemOneIfEnabled(
   cacheTtlMs: number = 45 * 60_000,
   breakerMetadataKey: string = SYSTEMONE_BREAKER_STATE_METADATA_KEY,
 ): Effect.Effect<void, never> {
-  if (!enabled || !systemOneGateNeedsHydration(state)) return Effect.void;
+  if (!enabled || !systemOneGateNeedsHydration(state, breakerMetadataKey)) return Effect.void;
   return hydrateSystemOneGateState(db, state, cacheTtlMs, breakerMetadataKey);
 }
 
@@ -646,11 +679,19 @@ function hydrateSystemOneGateState(
     const dayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
     const cacheCutoff = nowMs - Math.max(0, cacheTtlMs);
     const sinceMs = Math.min(hourCutoff, dayStart, cacheCutoff);
-    if (!state.budgetHydrated || !state.verdictCacheHydrated) {
+    const bucketKey = providerModelKeyFromBreakerMetadataKey(breakerMetadataKey);
+    // Hot provider/model switch: this bucket has never been hydrated, so
+    // its budget/breaker/local-skip state must restore from ITS persisted
+    // keys even though the previous provider's flags are already set.
+    const keyChanged =
+      state.hydratedBreakerKey !== undefined && state.hydratedBreakerKey !== breakerMetadataKey;
+    const needsBudget = !state.budgetHydrated || keyChanged;
+    const needsBreaker = !state.breakerRestored || keyChanged;
+    if (needsBudget || !state.verdictCacheHydrated) {
       const rows = yield* readSystemOneBudgetRows(db, sinceMs);
       if (rows !== null) {
-        if (!state.budgetHydrated) {
-          hydrateSystemOneBudgetFromRecords(rows.budgetRecords, nowMs);
+        if (needsBudget) {
+          hydrateSystemOneBudgetFromRecords(rows.budgetRecords, nowMs, bucketKey);
           state.budgetHydrated = true;
         }
         if (!state.verdictCacheHydrated) {
@@ -662,7 +703,7 @@ function hydrateSystemOneGateState(
         }
       }
     }
-    if (!state.breakerRestored) {
+    if (needsBreaker) {
       if (db.getMetadata == null) {
         state.breakerRestored = true;
       } else {
@@ -677,12 +718,25 @@ function hydrateSystemOneGateState(
         );
         if (read.ok) {
           const parsed = parseSystemOneBreakerState(read.raw);
-          if (parsed !== null) restoreSystemOneBreakerState(parsed, nowMs);
+          if (parsed !== null) restoreSystemOneBreakerState(parsed, nowMs, bucketKey);
           state.breakerRestored = true;
         }
       }
     }
-    if (state.breakerRestored) yield* persistSystemOneGateState(db, breakerMetadataKey);
+    if (bucketKey !== undefined && db.getMetadata != null) {
+      const day = systemOneUtcDay(nowMs);
+      const localSkipRaw = yield* db
+        .getMetadata(systemOneLocalSkipsMetadataKey(bucketKey, day))
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const parsedLocalSkips = parseSystemOneLocalSkips(localSkipRaw);
+      if (parsedLocalSkips !== null) {
+        restoreSystemOneLocalSkips(bucketKey, day, parsedLocalSkips, nowMs);
+      }
+    }
+    if (state.breakerRestored) {
+      state.hydratedBreakerKey = breakerMetadataKey;
+      yield* persistSystemOneGateState(db, breakerMetadataKey, bucketKey);
+    }
   });
 }
 

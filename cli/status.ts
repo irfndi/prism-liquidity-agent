@@ -12,7 +12,14 @@ import {
 } from "../engine/harness-read-model.js";
 import { readCliSolPriceUsd, readCliWalletBalance } from "./portfolio.js";
 import { type CapitalEfficiency } from "../engine/capital-efficiency.js";
-import { persistedSystemOneBreakerOpen } from "../engine/systemone-gate.js";
+import {
+  parseSystemOneLocalSkips,
+  persistedSystemOneBreakerOpen,
+  systemOneLocalSkipsMetadataKey,
+  systemOneLocalSkipsToday,
+  systemOneProviderModelKey,
+  systemOneUtcDay,
+} from "../engine/systemone-gate.js";
 import { systemOneBreakerStateKeyForConfig } from "../engine/cycle/systemone-runtime.js";
 import {
   buildSystemOneStatusSummary,
@@ -130,17 +137,42 @@ export function solDailyStatusLinesFor(view: SolEquityStatusView): string[] {
   return lines;
 }
 
-export type StatusJsonOutput = HarnessReadModel & {
-  readonly capitalEfficiency: CapitalEfficiency;
-  readonly systemOne: SystemOneStatusSummary;
+export type SystemOneStatusJson = SystemOneStatusSummary & {
+  /** Persisted per-day local breaker/budget/limit refusals (never sent). */
+  readonly localSkipsToday: number;
+  readonly localSkipReasonsToday: Readonly<Record<string, number>>;
 };
 
-function systemOneStatusLines(systemOne: SystemOneStatusSummary): ReadonlyArray<string> {
+export type StatusJsonOutput = HarnessReadModel & {
+  readonly capitalEfficiency: CapitalEfficiency;
+  readonly systemOne: SystemOneStatusJson;
+};
+
+/** Merge persisted + in-memory local-skip counters (max per reason, never double-counted). */
+export function mergeSystemOneLocalSkips(
+  persisted: NonNullable<ReturnType<typeof parseSystemOneLocalSkips>> | null,
+  memory: ReturnType<typeof systemOneLocalSkipsToday>,
+) {
+  const reasons = { ...persisted?.byReason };
+  for (const [reason, count] of Object.entries(memory.byReason)) {
+    reasons[reason] = Math.max(reasons[reason] ?? 0, count);
+  }
+  return {
+    localSkipsToday: Math.max(
+      persisted?.total ?? 0,
+      memory.total,
+      Object.values(reasons).reduce((sum, count) => sum + count, 0),
+    ),
+    localSkipReasonsToday: reasons,
+  };
+}
+
+function systemOneStatusLines(systemOne: SystemOneStatusJson): ReadonlyArray<string> {
   if (!systemOne.enabled) return [];
   const breaker =
     systemOne.breakerOpen === null ? "unknown" : systemOne.breakerOpen ? "open" : "closed";
   return [
-    `  System One:  ${systemOne.provider}/${systemOne.model} — callsToday=${systemOne.callsToday} spendToday=$${systemOne.estimatedSpendUsd.toFixed(4)} breaker=${breaker}`,
+    `  System One:  ${systemOne.provider}/${systemOne.model} — callsToday=${systemOne.callsToday} spendToday=$${systemOne.estimatedSpendUsd.toFixed(4)} breaker=${breaker} localSkipsToday=${systemOne.localSkipsToday}`,
   ];
 }
 
@@ -272,10 +304,7 @@ function statusCoreLines(model: HarnessReadModel): string[] {
   ];
 }
 
-function statusDiagnosticLines(
-  model: HarnessReadModel,
-  systemOne: SystemOneStatusSummary,
-): string[] {
+function statusDiagnosticLines(model: HarnessReadModel, systemOne: SystemOneStatusJson): string[] {
   const effectiveWallet = resolveEffectivePubkey();
   const walletLines = effectiveWallet?.error ? [`  Wallet error: ${effectiveWallet.error}`] : [];
   const conflictLines = model.diagnostics
@@ -311,10 +340,7 @@ function recentDecisionLines(model: HarnessReadModel): string[] {
   return lines;
 }
 
-function buildBaseStatusLines(
-  model: HarnessReadModel,
-  systemOne: SystemOneStatusSummary,
-): string[] {
+function buildBaseStatusLines(model: HarnessReadModel, systemOne: SystemOneStatusJson): string[] {
   return [
     "Prism Status",
     "============",
@@ -709,7 +735,8 @@ running. --offline skips wallet/SOL RPC reads for instant DB-only results.`,
               solPriceUsd: solRead,
             });
             const systemOneTarget = resolveSystemOneTarget(config);
-            const systemOneDayStart = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+            const systemOneNowMs = Date.now();
+            const systemOneDayStart = Math.floor(systemOneNowMs / 86_400_000) * 86_400_000;
             const systemOneStats = db.getSystemOneDailyStats
               ? yield* db
                   .getSystemOneDailyStats(systemOneDayStart, {
@@ -724,14 +751,35 @@ running. --offline skips wallet/SOL RPC reads for instant DB-only results.`,
                     .getMetadata(systemOneBreakerStateKeyForConfig(config))
                     .pipe(Effect.catch(() => Effect.succeed(null)))
                 : null;
-            const systemOne = buildSystemOneStatusSummary({
-              enabled: config.systemOneEnabled === true,
-              provider: systemOneTarget.provider,
-              model: systemOneTarget.model,
-              callsToday: systemOneStats.calls,
-              estimatedSpendUsd: systemOneStats.estimatedSpendUsd,
-              breakerOpen: persistedSystemOneBreakerOpen(persistedBreakerRaw, Date.now()),
-            });
+            const systemOneProviderKey = systemOneProviderModelKey(
+              systemOneTarget.provider,
+              systemOneTarget.model,
+            );
+            const systemOneDay = systemOneUtcDay(systemOneNowMs);
+            const persistedLocalSkipsRaw =
+              db.getMetadata != null
+                ? yield* db
+                    .getMetadata(systemOneLocalSkipsMetadataKey(systemOneProviderKey, systemOneDay))
+                    .pipe(Effect.catch(() => Effect.succeed(null)))
+                : null;
+            const persistedLocalSkips = parseSystemOneLocalSkips(persistedLocalSkipsRaw);
+            const memoryLocalSkips = systemOneLocalSkipsToday(systemOneProviderKey, systemOneNowMs);
+            const { localSkipsToday, localSkipReasonsToday } = mergeSystemOneLocalSkips(
+              persistedLocalSkips,
+              memoryLocalSkips,
+            );
+            const systemOne: SystemOneStatusJson = {
+              ...buildSystemOneStatusSummary({
+                enabled: config.systemOneEnabled === true,
+                provider: systemOneTarget.provider,
+                model: systemOneTarget.model,
+                callsToday: systemOneStats.calls,
+                estimatedSpendUsd: systemOneStats.estimatedSpendUsd,
+                breakerOpen: persistedSystemOneBreakerOpen(persistedBreakerRaw, systemOneNowMs),
+              }),
+              localSkipsToday,
+              localSkipReasonsToday,
+            };
             if (opts.json === true) {
               const statusJson: StatusJsonOutput = { ...model, systemOne };
               console.log(JSON.stringify(statusJson, null, 2));
