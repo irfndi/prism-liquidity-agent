@@ -99,7 +99,10 @@ export function createPythHistoricalPriceBook(input: {
   return {
     async getPriceUsd(mint, timestampMs) {
       const feedId = feedIdForMint(mint);
-      if (feedId === null || input.apiKey.length === 0) return null;
+      // No key = unauthenticated Hermes request (public access the docs
+      // describe for keyless use): attempted, never assumed — a 401/429 or
+      // any transport failure resolves null and callers fail closed.
+      if (feedId === null) return null;
       const requestedPublishTimeSec = Math.floor(timestampMs / 1000);
       if (requestedPublishTimeSec <= 0) return null;
       const startPublishTimeSec = Math.max(0, requestedPublishTimeSec - MAX_HISTORICAL_WINDOW_SEC);
@@ -110,9 +113,12 @@ export function createPythHistoricalPriceBook(input: {
       const pending = (async () => {
         try {
           const url = `${baseUrl}/v2/updates/price/${startPublishTimeSec}/${intervalSec}?ids%5B%5D=${encodeURIComponent(feedId)}&parsed=true`;
-          const response = await fetchImpl(url, {
-            headers: { authorization: `Bearer ${input.apiKey}` },
-          });
+          const response = await fetchImpl(
+            url,
+            input.apiKey.length > 0
+              ? { headers: { authorization: `Bearer ${input.apiKey}` } }
+              : undefined,
+          );
           if (!response.ok) return null;
           const body: unknown = await response.json();
           return parseHistoricalPrice(body, mint, feedId, requestedPublishTimeSec);

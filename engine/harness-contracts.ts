@@ -552,6 +552,9 @@ const reportPerformanceFields = {
   topLane: nullable(str()),
   topBinStep: nullable(num()),
   byLane: optional(arr({ items: obj(reportLaneFields) })),
+  // Additive in schema v1: optional so pre-change payloads still validate.
+  quarantinedTrades: optional(num({ minimum: 0, integer: true })),
+  quarantinedByReason: optional(field("object")),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 const lpScoreDimensionFields = {
@@ -589,6 +592,9 @@ const lpScoreCoverageFields = {
   excludedOutsidePeriod: num({ minimum: 0, integer: true }),
   // Additive in schema v1: optional so pre-change payloads still validate.
   excludedRentUnaccounted: optional(num({ minimum: 0, integer: true })),
+  // Additive in schema v1: optional so pre-change payloads still validate.
+  excludedQuarantined: optional(num({ minimum: 0, integer: true })),
+  quarantinedByReason: optional(field("object")),
   coverageComplete: optional(bool()),
   incompleteSharePct: optional(nullable(num({ minimum: 0, maximum: 100 }))),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
@@ -682,6 +688,9 @@ const reportFields = {
   }),
   meteoraHistory: obj({
     available: bool(),
+    // Additive in schema v1: distinguishes never-requested from fetch-empty.
+    fetched: optional(bool()),
+    reason: optional(str({ enum: ["not-requested", "no-wallet", "fetched", "fetch-empty"] })),
     provenance: str(),
     portfolioTotal: nullable(field("object")),
     portfolio: nullable(field("object")),

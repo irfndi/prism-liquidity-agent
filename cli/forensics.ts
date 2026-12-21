@@ -56,6 +56,11 @@ interface PositionRow {
   readonly token_y_symbol: string | null;
   /** Lane column; NULL literal on DBs predating the position_mode migration. */
   readonly position_mode: string | null;
+  /** EXIT/ENTER metadata kind (quarantine classification). */
+  readonly provenance_kind: string | null;
+  readonly empty_reap: number | null;
+  readonly entry_fill_verified: number | null;
+  readonly repaired_flag: number | null;
 }
 
 export interface ForensicsOptions {
@@ -107,6 +112,10 @@ function toPosition(row: PositionRow): AttributionPosition {
     depositedUsd: Number(row.deposited_usd ?? 0),
     tokenXSymbol: row.token_x_symbol,
     tokenYSymbol: row.token_y_symbol,
+    provenanceKind: row.provenance_kind,
+    emptyReap: row.empty_reap === null ? null : row.empty_reap === 1,
+    entryFillVerified: row.entry_fill_verified === null ? null : row.entry_fill_verified !== 0,
+    repaired: row.repaired_flag === 1,
   };
 }
 
@@ -136,8 +145,40 @@ function loadPositionRows(db: Database, windowMs: number, cutoff: number): reado
   // and the SOL stats stay honestly empty instead of failing the read.
   const modeExpr = hasPositionModeColumn(db) ? "position_mode" : "NULL";
   const solExpr = hasColumn(db, "positions", "realized_pnl_sol") ? "realized_pnl_sol" : "NULL";
+  // Minimal/legacy DBs may lack position_events entirely: NULL literals keep
+  // the read (and the honest unknown classification) working there.
+  // SAFETY: PRAGMA table_info rows always carry a `name` TEXT column; only its presence is read.
+  const hasEvents =
+    (db.query("PRAGMA table_info(position_events)").all() as Array<{ name: string }>).length > 0;
+  const provenanceExpr = hasEvents
+    ? `(SELECT COALESCE(json_extract(e.metadata, '$.kind'), json_extract(e2.metadata, '$.kind'))
+           FROM position_events e
+           LEFT JOIN position_events e2
+             ON e2.position_id = e.position_id AND e2.event = 'ENTER'
+          WHERE e.position_id = positions.position_id AND e.event = 'EXIT'
+          ORDER BY e.created_at LIMIT 1)`
+    : "NULL";
+  const emptyReapExpr = hasEvents
+    ? `(SELECT json_extract(e.metadata, '$.emptyReap') FROM position_events e
+          WHERE e.position_id = positions.position_id AND e.event = 'EXIT'
+          ORDER BY e.created_at LIMIT 1)`
+    : "NULL";
+  const fillVerifiedExpr = hasEvents
+    ? `(SELECT json_extract(e.metadata, '$.fillVerified') FROM position_events e
+          WHERE e.position_id = positions.position_id AND e.event = 'ENTER'
+          ORDER BY e.created_at LIMIT 1)`
+    : "NULL";
+  const repairedExpr = hasEvents
+    ? `(SELECT json_extract(e.metadata, '$.chainLedgerRepaired') FROM position_events e
+          WHERE e.position_id = positions.position_id AND e.event = 'EXIT'
+          ORDER BY e.created_at LIMIT 1)`
+    : "NULL";
   const sql = `SELECT position_id, pool_address, timestamp, closed_at,
-        realized_pnl_usd, ${solExpr} AS realized_pnl_sol, deposited_usd, token_x_symbol, token_y_symbol, ${modeExpr} AS position_mode
+        realized_pnl_usd, ${solExpr} AS realized_pnl_sol, deposited_usd, token_x_symbol, token_y_symbol, ${modeExpr} AS position_mode,
+        ${provenanceExpr} AS provenance_kind,
+        ${emptyReapExpr} AS empty_reap,
+        ${fillVerifiedExpr} AS entry_fill_verified,
+        ${repairedExpr} AS repaired_flag
       FROM positions
       WHERE closed_at IS NOT NULL${windowMs > 0 ? " AND closed_at >= ?" : ""}`;
   const statement = db.query(sql);
@@ -259,6 +300,11 @@ export function readHoldBucketReport(
         closedAtMs: row.closed_at === null ? null : Number(row.closed_at),
         realizedPnlUsd: row.realized_pnl_usd === null ? null : Number(row.realized_pnl_usd),
         realizedPnlSol: row.realized_pnl_sol === null ? null : Number(row.realized_pnl_sol),
+        depositedUsd: row.deposited_usd === null ? null : Number(row.deposited_usd),
+        provenanceKind: row.provenance_kind,
+        emptyReap: row.empty_reap === null ? null : row.empty_reap === 1,
+        entryFillVerified: row.entry_fill_verified === null ? null : row.entry_fill_verified !== 0,
+        repaired: row.repaired_flag === 1,
         positionMode: row.position_mode,
         exitReason: exitReasons.get(row.position_id) ?? null,
       })),
@@ -325,6 +371,9 @@ export function formatHoldBucketSection(report: HoldBucketReport, top: number): 
         cell(fmtSol(row.sol.netPnlSol), 11, "right"),
     );
   }
+  lines.push(
+    `Quarantined non-economic closes excluded above: ${report.quarantinedCloses} (backfill/empty-reap/zero-basis; ledger history kept).`,
+  );
   lines.push(
     "SOL columns ride the stored event-time realized_pnl_sol; n/a = legacy/unpriced close, never converted at a static price. Win% without expectancy is meaningless.",
   );
@@ -434,6 +483,9 @@ export function formatForensicsReport(
   );
   lines.push(
     `Unattributed closes (no ENTER in lookback): ${report.unattributedCloses} | untagged ENTERs: ${report.untaggedCloses}`,
+  );
+  lines.push(
+    `Quarantined non-economic closes excluded above: ${report.quarantinedCloses} (by reason ${JSON.stringify(report.quarantinedByReason)}; ledger history kept).`,
   );
   lines.push(
     "Realized PnL is the ledger value (net of modeled close costs where recorded); NULL closes are excluded from PnL.",

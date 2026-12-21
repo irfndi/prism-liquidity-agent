@@ -23,6 +23,11 @@
  */
 
 import { Schema } from "effect";
+import {
+  classifyLedgerRow,
+  emptyQuarantineByReason,
+  type QuarantineReason,
+} from "./ledger-classification.js";
 
 /** Default window in which an ENTER audit row is considered the cause of a position. */
 export const DEFAULT_ENTER_LOOKBACK_MS = 6 * 60 * 60 * 1000;
@@ -79,6 +84,14 @@ export interface AttributionPosition {
   readonly depositedUsd: number;
   readonly tokenXSymbol: string | null;
   readonly tokenYSymbol: string | null;
+  /** EXIT/ENTER metadata kind ("tx_history_backfill" for synthetic rows). */
+  readonly provenanceKind?: string | null | undefined;
+  /** EXIT metadata emptyReap (proven-empty account — non-economic). */
+  readonly emptyReap?: boolean | null | undefined;
+  /** ENTER fillVerified (false = unverified fill read). */
+  readonly entryFillVerified?: boolean | null | undefined;
+  /** Stamped by chain-ledger repair (measured deposit + realized). */
+  readonly repaired?: boolean | null | undefined;
 }
 
 export interface RuleAttributionRow {
@@ -132,6 +145,9 @@ export interface RuleAttributionReport {
   readonly rules: readonly RuleAttributionRow[];
   readonly pools: readonly PoolAttributionRow[];
   readonly rejections: readonly RejectionRow[];
+  /** Non-economic closes excluded from every count above (additive). */
+  readonly quarantinedCloses: number;
+  readonly quarantinedByReason: Readonly<Record<QuarantineReason, number>>;
 }
 
 interface RuleAccumulator {
@@ -448,6 +464,37 @@ function toPoolRows(pools: ReadonlyMap<string, PoolAccumulator>): readonly PoolA
   );
 }
 
+interface QuarantinePartition {
+  readonly closes: AttributionPosition[];
+  readonly quarantinedCloses: number;
+  readonly quarantinedByReason: Record<QuarantineReason, number>;
+}
+
+function partitionQuarantinedCloses(
+  closesIn: ReadonlyArray<AttributionPosition>,
+): QuarantinePartition {
+  const quarantinedByReason = emptyQuarantineByReason();
+  let quarantinedCloses = 0;
+  const closes: AttributionPosition[] = [];
+  for (const close of closesIn) {
+    const classification = classifyLedgerRow({
+      depositedUsd: close.depositedUsd,
+      realizedPnlUsd: close.realizedPnlUsd,
+      provenanceKind: close.provenanceKind,
+      emptyReap: close.emptyReap,
+      entryFillVerified: close.entryFillVerified,
+      repaired: close.repaired,
+    });
+    if (!classification.economic && classification.quarantineReason !== null) {
+      quarantinedCloses += 1;
+      quarantinedByReason[classification.quarantineReason] += 1;
+    } else {
+      closes.push(close);
+    }
+  }
+  return { closes, quarantinedCloses, quarantinedByReason };
+}
+
 export function buildRuleAttribution(input: {
   readonly decisions: readonly AttributionDecision[];
   readonly positions: readonly AttributionPosition[];
@@ -462,9 +509,13 @@ export function buildRuleAttribution(input: {
   const cutoff = windowMs > 0 ? now - windowMs : Number.NEGATIVE_INFINITY;
 
   const decisions = input.decisions.filter((decision) => decision.timestamp >= cutoff);
-  const closes = input.positions.filter(
+  const allCloses = input.positions.filter(
     (position) => position.closedAt !== null && position.closedAt >= cutoff,
   );
+  // Non-economic ledger history (synthetic backfill / empty reap / zero
+  // basis) is excluded from closes, pools, rules and totals alike; the
+  // report carries its count and reasons instead.
+  const { closes, quarantinedCloses, quarantinedByReason } = partitionQuarantinedCloses(allCloses);
 
   const enters = indexEnters(decisions);
   const rejections = collectRejections(decisions);
@@ -508,5 +559,7 @@ export function buildRuleAttribution(input: {
       (a, b) =>
         b.count - a.count || a.action.localeCompare(b.action) || a.ruleId.localeCompare(b.ruleId),
     ),
+    quarantinedCloses,
+    quarantinedByReason,
   };
 }

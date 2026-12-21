@@ -94,7 +94,16 @@ describe("Pyth historical price book", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(total + 1);
   });
 
-  it("returns null for malformed data, HTTP failure, or a missing key", async () => {
+  it("prices keyless when no API key is configured (unauthenticated request, no header)", async () => {
+    const fetchImpl = vi.fn(async (..._args: unknown[]) => Response.json(body()));
+    const keyless = createPythHistoricalPriceBook({ apiKey: "", fetchImpl });
+    const price = await keyless.getPriceUsd(SOL_MINT, TIMESTAMP_MS);
+    expect(price?.priceUsd).toBeCloseTo(123.456789, 6);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0]?.[1]).toBeUndefined();
+  });
+
+  it("returns null for malformed data or HTTP failure", async () => {
     const malformed = createPythHistoricalPriceBook({
       apiKey: "secret",
       fetchImpl: async () => Response.json({ parsed: [{}] }),
@@ -106,10 +115,5 @@ describe("Pyth historical price book", () => {
       fetchImpl: async () => new Response("down", { status: 503 }),
     });
     expect(await failed.getPriceUsd(SOL_MINT, TIMESTAMP_MS)).toBeNull();
-
-    const fetchImpl = vi.fn();
-    const missingKey = createPythHistoricalPriceBook({ apiKey: "", fetchImpl });
-    expect(await missingKey.getPriceUsd(SOL_MINT, TIMESTAMP_MS)).toBeNull();
-    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

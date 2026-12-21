@@ -22,6 +22,12 @@
  * Pure module (like rule-attribution.ts): no I/O. The CLI supplies rows.
  */
 
+import {
+  classifyLedgerRow,
+  emptyQuarantineByReason,
+  type QuarantineReason,
+} from "./ledger-classification.js";
+
 export type HoldBucket = "<1h" | "1-6h" | "6-48h" | ">48h" | "unknown";
 
 export const HOLD_BUCKET_ORDER: ReadonlyArray<HoldBucket> = [
@@ -56,6 +62,16 @@ export interface HoldBucketClose {
    * static or current price.
    */
   readonly realizedPnlSol?: number | null | undefined;
+  /** Stored cost basis (quarantine classification needs it); absent = unknown. */
+  readonly depositedUsd?: number | null | undefined;
+  /** EXIT/ENTER metadata kind ("tx_history_backfill" for synthetic rows). */
+  readonly provenanceKind?: string | null | undefined;
+  /** EXIT metadata emptyReap (proven-empty account — non-economic). */
+  readonly emptyReap?: boolean | null | undefined;
+  /** ENTER fillVerified (false = unverified fill read). */
+  readonly entryFillVerified?: boolean | null | undefined;
+  /** Stamped by chain-ledger repair (measured deposit + realized). */
+  readonly repaired?: boolean | null | undefined;
   /** Lane: `position_mode` ("launch" | "fallen-angel" | "hot-window" | …); null → "normal". */
   readonly positionMode: string | null;
   /** Exit-reason tag from the EXIT audit row; null → "unknown". */
@@ -109,6 +125,9 @@ export interface HoldBucketTotal extends BucketStats {
 export interface HoldBucketReport {
   readonly rows: ReadonlyArray<HoldBucketRow>;
   readonly bucketTotals: ReadonlyArray<HoldBucketTotal>;
+  /** Non-economic closes excluded from every bucket above (additive). */
+  readonly quarantinedCloses: number;
+  readonly quarantinedByReason: Readonly<Record<QuarantineReason, number>>;
 }
 
 interface StatsAccumulator {
@@ -230,7 +249,50 @@ function bucketOf(close: HoldBucketClose): HoldBucket {
  * Build the bucket report. Rows are sorted by bucket order, then lane, then
  * exit reason; `bucketTotals` carries one aggregate per bucket present.
  */
-export function buildHoldBucketReport(closes: ReadonlyArray<HoldBucketClose>): HoldBucketReport {
+interface QuarantinePartition {
+  readonly closes: HoldBucketClose[];
+  readonly quarantinedCloses: number;
+  readonly quarantinedByReason: Record<QuarantineReason, number>;
+}
+
+function partitionQuarantinedCloses(closesIn: ReadonlyArray<HoldBucketClose>): QuarantinePartition {
+  const quarantinedByReason = emptyQuarantineByReason();
+  let quarantinedCloses = 0;
+  const closes: HoldBucketClose[] = [];
+  for (const close of closesIn) {
+    const classification = classifyLedgerRow({
+      depositedUsd: close.depositedUsd,
+      realizedPnlUsd: close.realizedPnlUsd,
+      provenanceKind: close.provenanceKind,
+      emptyReap: close.emptyReap,
+      entryFillVerified: close.entryFillVerified,
+      repaired: close.repaired,
+    });
+    // A close with NO deposit field and no provenance/empty-reap evidence
+    // is a legacy caller shape, not evidence of a zero basis: keep it.
+    const callerOmitsClassificationFields =
+      close.depositedUsd === undefined &&
+      close.provenanceKind == null &&
+      close.emptyReap == null &&
+      close.entryFillVerified == null;
+    if (
+      !classification.economic &&
+      classification.quarantineReason !== null &&
+      !callerOmitsClassificationFields
+    ) {
+      quarantinedCloses += 1;
+      quarantinedByReason[classification.quarantineReason] += 1;
+      continue;
+    }
+    closes.push(close);
+  }
+  return { closes, quarantinedCloses, quarantinedByReason };
+}
+
+export function buildHoldBucketReport(allCloses: ReadonlyArray<HoldBucketClose>): HoldBucketReport {
+  // Non-economic ledger history never enters a bucket: synthetic backfill
+  // rows and empty reaps are counted separately with their reason.
+  const { closes, quarantinedCloses, quarantinedByReason } = partitionQuarantinedCloses(allCloses);
   const rows = new Map<
     string,
     { bucket: HoldBucket; lane: string; exitReason: string; acc: StatsAccumulator }
@@ -273,5 +335,5 @@ export function buildHoldBucketReport(closes: ReadonlyArray<HoldBucketClose>): H
     (bucket) => ({ bucket, ...toStats(totals.get(bucket)!) }),
   );
 
-  return { rows: sortedRows, bucketTotals };
+  return { rows: sortedRows, bucketTotals, quarantinedCloses, quarantinedByReason };
 }

@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import type { DbApi } from "./services.js";
 import type { PositionRecord } from "./db-service.js";
 import type { JsonValue, PoolSnapshot } from "./types.js";
@@ -36,6 +36,13 @@ import {
 } from "./ascii-charts.js";
 import { HARNESS_ENVELOPE_SCHEMA_VERSION } from "./harness-contracts.js";
 import { buildReportLpScore, type ReportLpScoreBlock } from "./lp-score.js";
+import {
+  classifyLedgerRow,
+  emptyQuarantineByReason,
+  summarizeQuarantine,
+  type LedgerClassification,
+  type QuarantineReason,
+} from "./ledger-classification.js";
 import { RENT_BASIS_EPOCH_MS } from "./pnl-audit.js";
 import { hasMeasuredEntryOverhead } from "./pnl.js";
 import {
@@ -142,6 +149,14 @@ export interface ReportChartsBlock {
 
 export interface ReportMeteoraHistoryBlock {
   readonly available: boolean;
+  /**
+   * Whether a fetch was attempted this report. `available:false` with
+   * `fetched:false` means the opt-in was off (or no wallet) — nothing was
+   * requested; with `fetched:true` the Data API returned nothing.
+   */
+  readonly fetched: boolean;
+  /** Why the block is (un)available: not-requested | no-wallet | fetched | fetch-empty. */
+  readonly reason: "not-requested" | "no-wallet" | "fetched" | "fetch-empty";
   readonly provenance: typeof METEORA_HISTORY_PROVENANCE;
   readonly portfolioTotal: MeteoraPortfolioTotal | null;
   readonly portfolio: MeteoraPortfolioPage | null;
@@ -232,6 +247,9 @@ export interface ReportPerformanceSummary {
   readonly topBinStep: number | null;
   /** Per-lane priced breakdown, sorted by lane name. See `ReportLanePerformance`. */
   readonly byLane: ReadonlyArray<ReportLanePerformance>;
+  /** Non-economic quarantined closes excluded above (additive; ledger history kept). */
+  readonly quarantinedTrades: number;
+  readonly quarantinedByReason: Readonly<Record<QuarantineReason, number>>;
 }
 
 export interface ReportStrategyTimelineEvent {
@@ -404,6 +422,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const METEORA_HISTORY_NOTE =
   "gross LP/token-leg PnL from the Meteora Data API — NOT comparable to net realized PnL (no swap costs, settlement slippage, rent, or gas)";
+const METEORA_HISTORY_NOT_REQUESTED_NOTE =
+  "not requested — pass --live-history to fetch gross LP/token-leg PnL from the Meteora Data API (never comparable to net realized PnL: no swap costs, settlement slippage, rent, or gas)";
+const METEORA_HISTORY_NO_WALLET_NOTE =
+  "no wallet configured — gross LP/token-leg PnL from the Meteora Data API needs a wallet address (never comparable to net realized PnL: no swap costs, settlement slippage, rent, or gas)";
+const METEORA_HISTORY_FETCH_EMPTY_NOTE =
+  "fetch attempted — the Meteora Data API returned no portfolio for this wallet (gross LP/token-leg PnL only; never comparable to net realized PnL)";
 
 function finitePositive(value: number | null | undefined): number | null {
   return value != null && Number.isFinite(value) && value > 0 ? value : null;
@@ -585,7 +609,11 @@ function readOpenPositions(db: DbApi): Effect.Effect<ReadonlyArray<PositionRecor
  * receives the unfiltered ledger so its coverage block still counts those
  * exclusions honestly.
  */
-function isReportPerformanceCohortPosition(position: PositionRecord): boolean {
+function isReportPerformanceCohortPosition(
+  position: PositionRecord,
+  classification?: LedgerClassification,
+): boolean {
+  if (classification !== undefined && !classification.economic) return false;
   const depositedUsd = finiteNumberOrNull(position.depositedUsd);
   if (depositedUsd === null || depositedUsd <= 0) return false;
   const closedAt = position.closedAt ?? position.paperExitedAt;
@@ -706,13 +734,23 @@ function emptyCharts(): ReportChartsBlock {
   return { pnlSparkline: "", dailyHeatmap: "", positionRangeBars: [] };
 }
 
-const NO_METEORA_HISTORY: ReportMeteoraHistoryBlock = {
-  available: false,
-  provenance: METEORA_HISTORY_PROVENANCE,
-  portfolioTotal: null,
-  portfolio: null,
-  note: METEORA_HISTORY_NOTE,
-};
+function meteoraHistoryBlock(input: {
+  readonly fetched: boolean;
+  readonly reason: ReportMeteoraHistoryBlock["reason"];
+  readonly portfolioTotal: MeteoraPortfolioTotal | null;
+  readonly portfolio: MeteoraPortfolioPage | null;
+  readonly note: string;
+}): ReportMeteoraHistoryBlock {
+  return {
+    available: input.portfolioTotal !== null || input.portfolio !== null,
+    fetched: input.fetched,
+    reason: input.reason,
+    provenance: METEORA_HISTORY_PROVENANCE,
+    portfolioTotal: input.portfolioTotal,
+    portfolio: input.portfolio,
+    note: input.note,
+  };
+}
 
 function readMeteoraHistory(
   walletAddress: string | null | undefined,
@@ -720,7 +758,28 @@ function readMeteoraHistory(
   include: boolean,
 ): Effect.Effect<ReportMeteoraHistoryBlock, never> {
   const wallet = walletAddress?.trim() ?? "";
-  if (!include || wallet.length === 0) return Effect.succeed(NO_METEORA_HISTORY);
+  if (!include) {
+    return Effect.succeed(
+      meteoraHistoryBlock({
+        fetched: false,
+        reason: "not-requested",
+        portfolioTotal: null,
+        portfolio: null,
+        note: METEORA_HISTORY_NOT_REQUESTED_NOTE,
+      }),
+    );
+  }
+  if (wallet.length === 0) {
+    return Effect.succeed(
+      meteoraHistoryBlock({
+        fetched: false,
+        reason: "no-wallet",
+        portfolioTotal: null,
+        portfolio: null,
+        note: METEORA_HISTORY_NO_WALLET_NOTE,
+      }),
+    );
+  }
   return Effect.gen(function* () {
     const clientOptions = options ?? {};
     const portfolioTotal = yield* Effect.tryPromise({
@@ -731,15 +790,27 @@ function readMeteoraHistory(
       try: () => getMeteoraPortfolio(wallet, {}, clientOptions),
       catch: (error) => (error instanceof Error ? error : new Error(String(error))),
     });
-    const block: ReportMeteoraHistoryBlock = {
-      available: portfolioTotal !== null || portfolio !== null,
-      provenance: METEORA_HISTORY_PROVENANCE,
+    const fetchedAny = portfolioTotal !== null || portfolio !== null;
+    return meteoraHistoryBlock({
+      fetched: true,
+      reason: fetchedAny ? "fetched" : "fetch-empty",
       portfolioTotal,
       portfolio,
-      note: METEORA_HISTORY_NOTE,
-    };
-    return block;
-  }).pipe(Effect.catch(() => Effect.succeed(NO_METEORA_HISTORY)));
+      note: fetchedAny ? METEORA_HISTORY_NOTE : METEORA_HISTORY_FETCH_EMPTY_NOTE,
+    });
+  }).pipe(
+    Effect.catch(() =>
+      Effect.succeed(
+        meteoraHistoryBlock({
+          fetched: true,
+          reason: "fetch-empty",
+          portfolioTotal: null,
+          portfolio: null,
+          note: METEORA_HISTORY_FETCH_EMPTY_NOTE,
+        }),
+      ),
+    ),
+  );
 }
 
 interface SnapshotPoolSelection {
@@ -1079,29 +1150,112 @@ function modeledCostsFromExitMetadata(metadata: string | null): number | null {
   }
 }
 
+interface LedgerMetadataView {
+  readonly provenanceKind: string | null;
+  readonly emptyReap: boolean | null;
+  readonly entryFillVerified: boolean | null;
+  readonly repaired: boolean;
+  readonly modeledCostsUsd: number | null;
+}
+
+const LedgerMetadataSchema = Schema.Struct({
+  kind: Schema.optional(Schema.Union([Schema.String, Schema.Null])),
+  emptyReap: Schema.optional(Schema.Union([Schema.Boolean, Schema.Null])),
+  fillVerified: Schema.optional(Schema.Union([Schema.Boolean, Schema.Null])),
+  chainLedgerRepaired: Schema.optional(Schema.Union([Schema.Number, Schema.Boolean, Schema.Null])),
+});
+const LedgerMetadataJson = Schema.fromJsonString(LedgerMetadataSchema);
+type LedgerMetadataJsonView = Schema.Schema.Type<typeof LedgerMetadataSchema>;
+
+function decodeLedgerMetadata(metadata: string | null): LedgerMetadataJsonView | null {
+  if (metadata === null) return null;
+  try {
+    return Schema.decodeUnknownSync(LedgerMetadataJson)(metadata);
+  } catch {
+    return null;
+  }
+}
+
+const EMPTY_LEDGER_METADATA: LedgerMetadataJsonView = {};
+
+function eventMetadata(
+  events: ReadonlyArray<{ readonly event: string; readonly metadata: string | null }>,
+  name: string,
+): string | null {
+  const found = events.find((event) => event.event === name);
+  return found?.metadata ?? null;
+}
+
+function ledgerMetadataFromEvents(
+  events: ReadonlyArray<{ readonly event: string; readonly metadata: string | null }>,
+): LedgerMetadataView {
+  const exitMetadata = eventMetadata(events, "EXIT");
+  const enterMetadata = eventMetadata(events, "ENTER");
+  const exitMeta = decodeLedgerMetadata(exitMetadata) ?? EMPTY_LEDGER_METADATA;
+  const enterMeta = decodeLedgerMetadata(enterMetadata) ?? EMPTY_LEDGER_METADATA;
+  return {
+    provenanceKind: nonEmptyKind(exitMeta.kind) ?? nonEmptyKind(enterMeta.kind),
+    emptyReap: exitMeta.emptyReap === true ? true : null,
+    entryFillVerified: enterMeta.fillVerified ?? null,
+    repaired: exitMeta.chainLedgerRepaired === 1 || exitMeta.chainLedgerRepaired === true,
+    modeledCostsUsd: modeledCostsFromExitMetadata(exitMetadata),
+  };
+}
+
+function nonEmptyKind(kind: string | null | undefined): string | null {
+  return kind != null && kind.length > 0 ? kind : null;
+}
+
 /**
- * Modeled close costs per priced close, read from position events (fail-open
- * per position: a failed/expensive read contributes no entry, never a zero
- * presented as measured — `modeledCloseCostsTrades` carries the known count).
+ * Per-position EXIT/ENTER metadata views (modeled costs + quarantine
+ * classification inputs), read from position events fail-open per position:
+ * a failed read contributes no entry (classification falls back to the
+ * position-row fields alone), never a fabricated provenance.
  */
-function readExitModeledCosts(
+function readExitLedgerMetadata(
   db: DbApi,
   closed: ReadonlyArray<PositionRecord>,
-): Effect.Effect<ReadonlyMap<string, number>, never> {
+): Effect.Effect<
+  ReadonlyMap<string, LedgerMetadataView & { readonly classification: LedgerClassification }>,
+  never
+> {
   return Effect.gen(function* () {
-    const costsByPosition = new Map<string, number>();
+    const byPosition = new Map<
+      string,
+      LedgerMetadataView & { readonly classification: LedgerClassification }
+    >();
     for (const position of closed) {
-      if (finiteNumberOrNull(position.realizedPnlUsd) === null) continue;
       const events = yield* db
         .getPositionEventsByPosition(position.positionId)
         .pipe(Effect.catch(() => Effect.succeed([])));
-      const exitEvent = events.find((event) => event.event === "EXIT");
-      if (exitEvent === undefined) continue;
-      const modeled = modeledCostsFromExitMetadata(exitEvent.metadata);
-      if (modeled !== null) costsByPosition.set(position.positionId, modeled);
+      const view = ledgerMetadataFromEvents(events);
+      byPosition.set(position.positionId, {
+        ...view,
+        classification: classifyLedgerRow({
+          depositedUsd: position.depositedUsd,
+          realizedPnlUsd: position.realizedPnlUsd,
+          provenanceKind: view.provenanceKind,
+          emptyReap: view.emptyReap,
+          entryFillVerified: view.entryFillVerified,
+          repaired: view.repaired,
+        }),
+      });
     }
-    return costsByPosition;
+    return byPosition;
   });
+}
+
+function modeledCostsByPositionFrom(
+  closed: ReadonlyArray<PositionRecord>,
+  metadataByPosition: ReadonlyMap<string, LedgerMetadataView>,
+): ReadonlyMap<string, number> {
+  const costs = new Map<string, number>();
+  for (const position of closed) {
+    if (finiteNumberOrNull(position.realizedPnlUsd) === null) continue;
+    const modeled = metadataByPosition.get(position.positionId)?.modeledCostsUsd ?? null;
+    if (modeled !== null) costs.set(position.positionId, modeled);
+  }
+  return costs;
 }
 
 /**
@@ -1115,6 +1269,10 @@ function computePerformanceSummary(
   closed: ReadonlyArray<PositionRecord>,
   binStepsByPool: ReadonlyMap<string, number>,
   modeledCostsByPosition: ReadonlyMap<string, number>,
+  quarantine?: {
+    readonly quarantinedTrades: number;
+    readonly quarantinedByReason: Readonly<Record<QuarantineReason, number>>;
+  },
 ): ReportPerformanceSummary {
   const priced = closed.filter(
     (position): position is PricedClosedPosition =>
@@ -1160,6 +1318,8 @@ function computePerformanceSummary(
     topLane: laneBin.topLane,
     topBinStep: laneBin.topBinStep,
     byLane: computeByLane(closed, modeledCostsByPosition),
+    quarantinedTrades: quarantine?.quarantinedTrades ?? 0,
+    quarantinedByReason: quarantine?.quarantinedByReason ?? emptyQuarantineByReason(),
   };
 }
 
@@ -1414,7 +1574,22 @@ export function buildReportAnalytics(
         ? requestedNow
         : Date.now();
     const allClosed = yield* readClosedPositions(input.db);
-    const closed = allClosed.filter(isReportPerformanceCohortPosition);
+    const ledgerMetadataByPosition = yield* readExitLedgerMetadata(input.db, allClosed);
+    const classificationOf = (position: PositionRecord): LedgerClassification =>
+      ledgerMetadataByPosition.get(position.positionId)?.classification ??
+      classifyLedgerRow({
+        depositedUsd: position.depositedUsd,
+        realizedPnlUsd: position.realizedPnlUsd,
+      });
+    const quarantineSummary = summarizeQuarantine(
+      allClosed.map((position) => ({
+        positionId: position.positionId,
+        classification: classificationOf(position),
+      })),
+    );
+    const closed = allClosed.filter((position) =>
+      isReportPerformanceCohortPosition(position, classificationOf(position)),
+    );
     const open = yield* readOpenPositions(input.db);
     const windowStartMs = nowMs - REPORT_SNAPSHOT_LOOKBACK_MS;
     const selection = snapshotPoolSelection(closed, open, windowStartMs);
@@ -1432,8 +1607,11 @@ export function buildReportAnalytics(
     const exitRows = markoutRowsFor(closed, observations, floors, "exit", windowStartMs);
     const daily = dailyPnlRows(closed, 30, nowMs);
     const binStepsByPool = yield* readClosedPoolBinSteps(input.db, closed, index);
-    const modeledCostsByPosition = yield* readExitModeledCosts(input.db, closed);
-    const performance = computePerformanceSummary(closed, binStepsByPool, modeledCostsByPosition);
+    const modeledCostsByPosition = modeledCostsByPositionFrom(closed, ledgerMetadataByPosition);
+    const performance = computePerformanceSummary(closed, binStepsByPool, modeledCostsByPosition, {
+      quarantinedTrades: quarantineSummary.count,
+      quarantinedByReason: quarantineSummary.byReason,
+    });
     const syntheticSummary = yield* readReportSyntheticSettlements(input);
     const configHistory = yield* readConfigHistory(input.db);
     const meteoraHistory = yield* readMeteoraHistory(
@@ -1469,7 +1647,18 @@ export function buildReportAnalytics(
       // count is real (they never score — closed-only by design). Pass the
       // unfiltered ledger so coverage still counts rent-unaccounted/unknown-
       // deposit exclusions.
-      lpScore: buildReportLpScore(allClosed, nowMs, open),
+      lpScore: buildReportLpScore(
+        allClosed.map((position) => ({
+          ...position,
+          provenanceKind: ledgerMetadataByPosition.get(position.positionId)?.provenanceKind ?? null,
+          emptyReap: ledgerMetadataByPosition.get(position.positionId)?.emptyReap ?? null,
+          entryFillVerified:
+            ledgerMetadataByPosition.get(position.positionId)?.entryFillVerified ?? null,
+          repaired: ledgerMetadataByPosition.get(position.positionId)?.repaired ?? false,
+        })),
+        nowMs,
+        open,
+      ),
       strategyTimeline: buildStrategyTimeline(
         configHistory,
         closed,
