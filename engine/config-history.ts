@@ -14,7 +14,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import type { DbApi } from "./contracts/db.js";
 import { DB_CONFIG_PREFIX } from "./db-config.js";
 import {
@@ -30,8 +30,8 @@ import { inspectConfigVersion } from "./config/version-status.js";
 import { getPrismConfigDir } from "./paths.js";
 import { getCurrentVersion } from "./version.js";
 
-export const CONFIG_HISTORY_METADATA_PREFIX = "config_history:";
-export const CONFIG_HISTORY_MAX_EVENTS = 200;
+const CONFIG_HISTORY_METADATA_PREFIX = "config_history:";
+const CONFIG_HISTORY_MAX_EVENTS = 200;
 
 export type ConfigHistorySource =
   | "baseline"
@@ -65,7 +65,28 @@ export interface ConfigHistoryEvent {
   readonly snapshot: Readonly<Record<string, string>>;
 }
 
-export interface ConfigSnapshotLayers {
+const ConfigHistoryChangeSchema = Schema.Struct({
+  key: Schema.String,
+  from: Schema.NullOr(Schema.String),
+  to: Schema.NullOr(Schema.String),
+});
+
+const ConfigHistoryEventJsonSchema = Schema.fromJsonString(
+  Schema.Struct({
+    id: Schema.String,
+    timestamp: Schema.Number,
+    appliedAt: Schema.NullOr(Schema.Number),
+    prismVersion: Schema.String,
+    configVersion: Schema.Number,
+    configHash: Schema.String,
+    source: Schema.String,
+    label: Schema.NullOr(Schema.String),
+    changes: Schema.Array(ConfigHistoryChangeSchema),
+    snapshot: Schema.Record(Schema.String, Schema.String),
+  }),
+);
+
+interface ConfigSnapshotLayers {
   readonly rawEnv?: Readonly<Record<string, string | undefined>> | undefined;
   readonly dotEnv?: ReadonlyMap<string, string> | undefined;
   readonly toml?: ReadonlyMap<string, string> | undefined;
@@ -97,25 +118,25 @@ function layerValue(
  * through `redactConfigValue` as defense-in-depth against credential-looking
  * strings in ordinary keys.
  */
-export function buildConfigSnapshot(layers: ConfigSnapshotLayers): Record<string, string> {
-  const snapshot: Record<string, string> = {};
+function buildConfigSnapshot(layers: ConfigSnapshotLayers) {
+  const entries: Array<[string, string]> = [];
   for (const key of KNOWN_CONFIG_KEYS) {
     if (isSecretConfigKey(key) || isEnvOnlyConfigKey(key)) continue;
     const resolved = layerValue(key, layers);
     if (resolved === null) continue;
-    snapshot[key] = redactConfigValue(key, resolved.value);
+    entries.push([key, redactConfigValue(key, resolved.value)]);
   }
-  return snapshot;
+  return Object.fromEntries(entries);
 }
 
-export function configSnapshotHash(snapshot: Readonly<Record<string, string>>): string {
+function configSnapshotHash(snapshot: Readonly<Record<string, string>>): string {
   const canonical = Object.keys(snapshot)
     .sort()
     .map((key) => [key, snapshot[key]] as const);
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
-export function diffConfigSnapshots(
+function diffConfigSnapshots(
   previous: Readonly<Record<string, string>>,
   next: Readonly<Record<string, string>>,
 ): ConfigHistoryChange[] {
@@ -131,51 +152,23 @@ export function diffConfigSnapshots(
 }
 
 function parseConfigHistoryEvent(raw: string): ConfigHistoryEvent | null {
-  let value: unknown;
   try {
-    value = JSON.parse(raw);
+    return Schema.decodeUnknownSync(ConfigHistoryEventJsonSchema)(raw);
   } catch {
     return null;
   }
-  if (typeof value !== "object" || value === null) return null;
-  const record = value as Record<string, unknown>;
-  if (typeof record.id !== "string" || typeof record.configHash !== "string") return null;
-  if (typeof record.timestamp !== "number" || !Number.isFinite(record.timestamp)) return null;
-  const snapshot = record.snapshot;
-  if (typeof snapshot !== "object" || snapshot === null) return null;
-  const cleanSnapshot: Record<string, string> = {};
-  for (const [key, val] of Object.entries(snapshot as Record<string, unknown>)) {
-    if (typeof val === "string") cleanSnapshot[key] = val;
-  }
-  const changes: ConfigHistoryChange[] = [];
-  if (Array.isArray(record.changes)) {
-    for (const item of record.changes) {
-      if (typeof item !== "object" || item === null) continue;
-      const entry = item as Record<string, unknown>;
-      if (typeof entry.key !== "string") continue;
-      changes.push({
-        key: entry.key,
-        from: typeof entry.from === "string" ? entry.from : null,
-        to: typeof entry.to === "string" ? entry.to : null,
-      });
-    }
-  }
-  return {
-    id: record.id,
-    timestamp: record.timestamp,
-    appliedAt: typeof record.appliedAt === "number" ? record.appliedAt : null,
-    prismVersion: typeof record.prismVersion === "string" ? record.prismVersion : "unknown",
-    configVersion: typeof record.configVersion === "number" ? record.configVersion : 0,
-    configHash: record.configHash,
-    source: typeof record.source === "string" ? record.source : "unknown",
-    label: typeof record.label === "string" ? record.label : null,
-    changes,
-    snapshot: cleanSnapshot,
-  };
 }
 
 function historyStorageKey(eventId: string): string {
   return `${CONFIG_HISTORY_METADATA_PREFIX}${eventId}`;
+}
+
+function sortStoredEvents(stored: StoredHistoryEvent[]): void {
+  stored.sort((left, right) =>
+    left.event.timestamp === right.event.timestamp
+      ? left.event.id.localeCompare(right.event.id)
+      : left.event.timestamp - right.event.timestamp,
+  );
 }
 
 /** Read recorded config history (oldest first), fail-open to an empty list. */
@@ -195,10 +188,10 @@ export function readConfigHistory(
           ? left.id.localeCompare(right.id)
           : left.timestamp - right.timestamp,
       );
-      if (opts.limit !== undefined && opts.limit >= 0 && events.length > opts.limit) {
-        return events.slice(-opts.limit);
-      }
-      return events;
+      const limit = opts.limit;
+      return limit !== undefined && limit >= 0 && events.length > limit
+        ? events.slice(-limit)
+        : events;
     }),
     Effect.catch(() => Effect.succeed<ReadonlyArray<ConfigHistoryEvent>>([])),
   );
@@ -242,6 +235,19 @@ interface StoredHistoryEvent {
   readonly storageKey: string;
 }
 
+interface HistoryContext {
+  readonly configDir: string;
+  readonly envPath: string;
+  readonly now: number;
+  readonly prismVersion: string;
+  readonly configVersion: number;
+}
+
+interface SnapshotState {
+  readonly snapshot: Readonly<Record<string, string>>;
+  readonly hash: string;
+}
+
 function readStoredHistory(
   db: RecordConfigHistoryInput["db"],
 ): Effect.Effect<ReadonlyArray<StoredHistoryEvent>, Error> {
@@ -252,11 +258,7 @@ function readStoredHistory(
         const event = parseConfigHistoryEvent(raw);
         if (event !== null) stored.push({ event, storageKey: key });
       }
-      stored.sort((left, right) =>
-        left.event.timestamp === right.event.timestamp
-          ? left.event.id.localeCompare(right.event.id)
-          : left.event.timestamp - right.event.timestamp,
-      );
+      sortStoredEvents(stored);
       return stored;
     }),
   );
@@ -271,96 +273,229 @@ function writeStoredEvent(
     .pipe(Effect.map(() => event));
 }
 
-function resolveStartupTransition(
-  latest: StoredHistoryEvent | undefined,
-  next: {
-    readonly snapshot: Readonly<Record<string, string>>;
-    readonly hash: string;
-    readonly prismVersion: string;
-    readonly configVersion: number;
-  },
-  now: number,
-):
+interface NewEventInput {
+  readonly source: ConfigHistorySource;
+  readonly label: string | null;
+  readonly appliedAt: number | null;
+  readonly changes: ReadonlyArray<ConfigHistoryChange>;
+  readonly next: SnapshotState & { readonly prismVersion: string; readonly configVersion: number };
+  readonly now: number;
+}
+
+function newHistoryEvent(input: NewEventInput): ConfigHistoryEvent {
+  return {
+    id: `${input.now}-${randomUUID().slice(0, 8)}`,
+    timestamp: input.now,
+    appliedAt: input.appliedAt,
+    prismVersion: input.next.prismVersion,
+    configVersion: input.next.configVersion,
+    configHash: input.next.hash,
+    source: input.source,
+    label: input.label,
+    changes: input.changes,
+    snapshot: input.next.snapshot,
+  };
+}
+
+function baselineEvent(next: NewEventInput["next"], now: number): ConfigHistoryEvent {
+  return newHistoryEvent({
+    source: "baseline",
+    label: "initial config snapshot",
+    appliedAt: now,
+    changes: diffConfigSnapshots({}, next.snapshot),
+    next,
+    now,
+  });
+}
+
+type StartupTransition =
   | { readonly kind: "none" }
   | { readonly kind: "apply-pending"; readonly event: ConfigHistoryEvent }
-  | { readonly kind: "new"; readonly event: ConfigHistoryEvent } {
-  if (latest === undefined) {
-    return {
-      kind: "new",
-      event: {
-        id: `${now}-${randomUUID().slice(0, 8)}`,
-        timestamp: now,
-        appliedAt: now,
-        prismVersion: next.prismVersion,
-        configVersion: next.configVersion,
-        configHash: next.hash,
-        source: "baseline",
-        label: "initial config snapshot",
-        changes: diffConfigSnapshots({}, next.snapshot),
-        snapshot: next.snapshot,
-      },
-    };
-  }
-  const previous = latest.event;
-  const sameSnapshot =
+  | { readonly kind: "new"; readonly event: ConfigHistoryEvent };
+
+function sameSnapshotAsLatest(previous: ConfigHistoryEvent, next: NewEventInput["next"]): boolean {
+  return (
     previous.configHash === next.hash &&
     previous.prismVersion === next.prismVersion &&
-    previous.configVersion === next.configVersion;
-  if (sameSnapshot) {
-    if (previous.appliedAt !== null) return { kind: "none" };
-    return {
-      kind: "apply-pending",
-      event: { ...previous, appliedAt: now },
-    };
-  }
-  if (previous.configHash === next.hash) {
-    const versionChanged = previous.prismVersion !== next.prismVersion;
-    const configVersionChanged = previous.configVersion !== next.configVersion;
-    const source: ConfigHistorySource = versionChanged
-      ? "prism-update"
-      : configVersionChanged
-        ? "config-version"
-        : "startup";
-    const label = versionChanged
-      ? `${previous.prismVersion} -> ${next.prismVersion}`
-      : configVersionChanged
-        ? `config v${previous.configVersion} -> v${next.configVersion}`
-        : null;
-    return {
-      kind: "new",
-      event: {
-        id: `${now}-${randomUUID().slice(0, 8)}`,
-        timestamp: now,
-        appliedAt: now,
-        prismVersion: next.prismVersion,
-        configVersion: next.configVersion,
-        configHash: next.hash,
-        source,
-        label,
-        changes: [],
-        snapshot: next.snapshot,
-      },
-    };
-  }
+    previous.configVersion === next.configVersion
+  );
+}
+
+function sameHashTransition(
+  previous: ConfigHistoryEvent,
+  next: NewEventInput["next"],
+  now: number,
+): StartupTransition {
+  const versionChanged = previous.prismVersion !== next.prismVersion;
+  const configVersionChanged = previous.configVersion !== next.configVersion;
+  const source: ConfigHistorySource = versionChanged
+    ? "prism-update"
+    : configVersionChanged
+      ? "config-version"
+      : "startup";
+  const label = versionChanged
+    ? `${previous.prismVersion} -> ${next.prismVersion}`
+    : configVersionChanged
+      ? `config v${previous.configVersion} -> v${next.configVersion}`
+      : null;
+  return {
+    kind: "new",
+    event: newHistoryEvent({ source, label, appliedAt: now, changes: [], next, now }),
+  };
+}
+
+function hashChangedTransition(
+  previous: ConfigHistoryEvent,
+  next: NewEventInput["next"],
+  now: number,
+): StartupTransition {
   const versionNote =
     previous.prismVersion !== next.prismVersion
       ? `prism ${previous.prismVersion} -> ${next.prismVersion}`
       : null;
   return {
     kind: "new",
-    event: {
-      id: `${now}-${randomUUID().slice(0, 8)}`,
-      timestamp: now,
-      appliedAt: now,
-      prismVersion: next.prismVersion,
-      configVersion: next.configVersion,
-      configHash: next.hash,
+    event: newHistoryEvent({
       source: "manual-edit",
       label: versionNote,
+      appliedAt: now,
       changes: diffConfigSnapshots(previous.snapshot, next.snapshot),
-      snapshot: next.snapshot,
-    },
+      next,
+      now,
+    }),
   };
+}
+
+function resolveStartupTransition(
+  latest: StoredHistoryEvent | undefined,
+  next: NewEventInput["next"],
+  now: number,
+): StartupTransition {
+  if (latest === undefined) {
+    return { kind: "new", event: baselineEvent(next, now) };
+  }
+  const previous = latest.event;
+  if (sameSnapshotAsLatest(previous, next)) {
+    return previous.appliedAt === null
+      ? { kind: "apply-pending", event: { ...previous, appliedAt: now } }
+      : { kind: "none" };
+  }
+  return previous.configHash === next.hash
+    ? sameHashTransition(previous, next, now)
+    : hashChangedTransition(previous, next, now);
+}
+
+function resolveHistoryContext(input: RecordConfigHistoryInput): HistoryContext {
+  const configDir = input.configDir ?? getPrismConfigDir();
+  return {
+    configDir,
+    envPath: input.envPath ?? join(configDir, ".env"),
+    now: input.now ?? Date.now(),
+    prismVersion: input.prismVersion ?? getCurrentVersion(),
+    configVersion: input.configVersion ?? inspectConfigVersion(configDir).detectedVersion,
+  };
+}
+
+function loadSnapshotState(
+  db: RecordConfigHistoryInput["db"],
+  ctx: HistoryContext,
+): Effect.Effect<SnapshotState, Error> {
+  return db.getMetadataByPrefix(DB_CONFIG_PREFIX).pipe(
+    Effect.catch(() => Effect.succeed(new Map<string, string>())),
+    Effect.map((rows) => {
+      const files = readFileLayers(ctx.configDir, ctx.envPath);
+      const snapshot = buildConfigSnapshot({
+        rawEnv: PROCESS_ENV_AT_STARTUP,
+        dotEnv: files.dotEnv,
+        toml: files.toml,
+        db: dbConfigMap(rows),
+      });
+      return { snapshot, hash: configSnapshotHash(snapshot) };
+    }),
+  );
+}
+
+function pruneHistory(
+  db: RecordConfigHistoryInput["db"],
+  stored: ReadonlyArray<StoredHistoryEvent>,
+  totalAfterInsert: number,
+): Effect.Effect<void, never> {
+  if (totalAfterInsert <= CONFIG_HISTORY_MAX_EVENTS) return Effect.void;
+  const pruneCount = totalAfterInsert - CONFIG_HISTORY_MAX_EVENTS;
+  return Effect.forEach(
+    stored.slice(0, pruneCount),
+    (old) => db.deleteMetadata(old.storageKey).pipe(Effect.catch(() => Effect.void)),
+    { discard: true },
+  );
+}
+
+interface PendingApplyResult {
+  readonly stored: ReadonlyArray<StoredHistoryEvent>;
+  readonly lastApplied: ConfigHistoryEvent | null;
+}
+
+function applyPendingEvents(
+  db: RecordConfigHistoryInput["db"],
+  stored: ReadonlyArray<StoredHistoryEvent>,
+  now: number,
+): Effect.Effect<PendingApplyResult, Error> {
+  const pending = stored.filter((entry) => entry.event.appliedAt === null);
+  if (pending.length === 0) return Effect.succeed({ stored, lastApplied: null });
+  return Effect.gen(function* () {
+    const updatedByKey = new Map<string, StoredHistoryEvent>();
+    let lastApplied: ConfigHistoryEvent | null = null;
+    for (const entry of pending) {
+      const event: ConfigHistoryEvent = { ...entry.event, appliedAt: now };
+      yield* writeStoredEvent(db, event);
+      updatedByKey.set(entry.storageKey, { event, storageKey: entry.storageKey });
+      lastApplied = event;
+    }
+    const updatedStored = stored.map((entry) => updatedByKey.get(entry.storageKey) ?? entry);
+    return { stored: updatedStored, lastApplied };
+  });
+}
+
+function recordStartupHistory(
+  db: RecordConfigHistoryInput["db"],
+  stored: ReadonlyArray<StoredHistoryEvent>,
+  next: NewEventInput["next"],
+  now: number,
+): Effect.Effect<ConfigHistoryEvent | null, Error> {
+  return Effect.gen(function* () {
+    const applied = yield* applyPendingEvents(db, stored, now);
+    const transition = resolveStartupTransition(applied.stored.at(-1), next, now);
+    if (transition.kind === "none") return applied.lastApplied;
+    return yield* writeStoredEvent(db, transition.event);
+  });
+}
+
+function eventMatchesLatest(event: ConfigHistoryEvent, next: NewEventInput["next"]): boolean {
+  return sameSnapshotAsLatest(event, next);
+}
+
+function recordExplicitHistory(
+  input: RecordConfigHistoryInput,
+  ctx: HistoryContext,
+  next: NewEventInput["next"],
+  stored: ReadonlyArray<StoredHistoryEvent>,
+): Effect.Effect<ConfigHistoryEvent | null, Error> {
+  const latest = stored.at(-1);
+  if (latest !== undefined && eventMatchesLatest(latest.event, next)) {
+    return Effect.succeed(null);
+  }
+  const event = newHistoryEvent({
+    source: input.source,
+    label: input.label ?? null,
+    appliedAt: input.source === "hot-reload" ? ctx.now : null,
+    changes: diffConfigSnapshots(latest?.event.snapshot ?? {}, next.snapshot),
+    next,
+    now: ctx.now,
+  });
+  return Effect.gen(function* () {
+    const written = yield* writeStoredEvent(input.db, event);
+    yield* pruneHistory(input.db, stored, stored.length + 1);
+    return written;
+  });
 }
 
 /**
@@ -374,66 +509,17 @@ export function recordConfigHistory(
   input: RecordConfigHistoryInput,
 ): Effect.Effect<ConfigHistoryEvent | null, never> {
   return Effect.gen(function* () {
-    const configDir = input.configDir ?? getPrismConfigDir();
-    const envPath = input.envPath ?? join(configDir, ".env");
-    const now = input.now ?? Date.now();
-    const prismVersion = input.prismVersion ?? getCurrentVersion();
-    const configVersion = input.configVersion ?? inspectConfigVersion(configDir).detectedVersion;
-    const dbRows = yield* input.db
-      .getMetadataByPrefix(DB_CONFIG_PREFIX)
-      .pipe(Effect.catch(() => Effect.succeed(new Map<string, string>())));
-    const files = readFileLayers(configDir, envPath);
-    const snapshot = buildConfigSnapshot({
-      rawEnv: PROCESS_ENV_AT_STARTUP,
-      dotEnv: files.dotEnv,
-      toml: files.toml,
-      db: dbConfigMap(dbRows),
-    });
-    const hash = configSnapshotHash(snapshot);
+    const ctx = resolveHistoryContext(input);
+    const state = yield* loadSnapshotState(input.db, ctx);
     const stored = yield* readStoredHistory(input.db);
-    const latest = stored.at(-1);
-
-    if (input.source === "startup") {
-      const transition = resolveStartupTransition(
-        latest,
-        { snapshot, hash, prismVersion, configVersion },
-        now,
-      );
-      if (transition.kind === "none") return null;
-      if (transition.kind === "apply-pending" && latest !== undefined) {
-        return yield* writeStoredEvent(input.db, transition.event);
-      }
-      return yield* writeStoredEvent(input.db, transition.event);
-    }
-
-    if (
-      latest !== undefined &&
-      latest.event.configHash === hash &&
-      latest.event.prismVersion === prismVersion &&
-      latest.event.configVersion === configVersion
-    ) {
-      return null;
-    }
-    const event: ConfigHistoryEvent = {
-      id: `${now}-${randomUUID().slice(0, 8)}`,
-      timestamp: now,
-      appliedAt: input.source === "hot-reload" ? now : null,
-      prismVersion,
-      configVersion,
-      configHash: hash,
-      source: input.source,
-      label: input.label ?? null,
-      changes: diffConfigSnapshots(latest?.event.snapshot ?? {}, snapshot),
-      snapshot,
+    const next = {
+      snapshot: state.snapshot,
+      hash: state.hash,
+      prismVersion: ctx.prismVersion,
+      configVersion: ctx.configVersion,
     };
-    const written = yield* writeStoredEvent(input.db, event);
-    const allCount = stored.length + 1;
-    if (allCount > CONFIG_HISTORY_MAX_EVENTS) {
-      const pruneCount = allCount - CONFIG_HISTORY_MAX_EVENTS;
-      for (const old of stored.slice(0, pruneCount)) {
-        yield* input.db.deleteMetadata(old.storageKey).pipe(Effect.catch(() => Effect.void));
-      }
-    }
-    return written;
+    return input.source === "startup"
+      ? yield* recordStartupHistory(input.db, stored, next, ctx.now)
+      : yield* recordExplicitHistory(input, ctx, next, stored);
   }).pipe(Effect.catch(() => Effect.succeed(null)));
 }

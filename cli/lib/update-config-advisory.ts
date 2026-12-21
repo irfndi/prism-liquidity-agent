@@ -61,37 +61,46 @@ function dryRunCounts(configDir: string): PlannedCounts {
   }
 }
 
+function hasPlannedChanges(planned: PlannedCounts): boolean {
+  return planned.moves > 0 || planned.drops > 0 || planned.quarantined > 0;
+}
+
+function versionAdvisoryLines(
+  status: ReturnType<typeof inspectConfigVersion>,
+  planned: PlannedCounts,
+  needsVersionPlan: boolean,
+): string[] {
+  if (status.warning === null) return [];
+  const lines = [status.warning, ...status.commands.map((command) => `  ${command}`)];
+  if (needsVersionPlan && hasPlannedChanges(planned)) {
+    lines.push(
+      `  Dry-run plan: ${planned.moves} move(s), ${planned.drops} drop(s), ` +
+        `${planned.quarantined} quarantine(s) — review before applying.`,
+    );
+  }
+  return lines;
+}
+
+function composeAdvisoryMessage(lines: ReadonlyArray<string>): string | null {
+  if (lines.length === 0) return null;
+  return [
+    "Config files were preserved and not modified by this update.",
+    ...lines,
+    "No config is migrated automatically; run the commands above only after reviewing.",
+  ].join("\n");
+}
+
 export function buildUpdateConfigAdvisory(
   configDir: string = getPrismConfigDir(),
 ): UpdateConfigAdvisory {
   const status = inspectConfigVersion(configDir);
   const unknown = findUnknownConfigTomlKeys(loadConfigTomlValues(configDir).values);
-  const unknownKeys = unknown.map((entry) => entry.key);
   const needsVersionPlan = status.state === "outdated" || status.state === "legacy-yaml";
   const planned = needsVersionPlan ? dryRunCounts(configDir) : NO_PLAN;
-
-  const lines: string[] = [];
-  if (status.warning !== null) {
-    lines.push(status.warning);
-    for (const command of status.commands) lines.push(`  ${command}`);
-    if (needsVersionPlan && (planned.moves > 0 || planned.drops > 0 || planned.quarantined > 0)) {
-      lines.push(
-        `  Dry-run plan: ${planned.moves} move(s), ${planned.drops} drop(s), ` +
-          `${planned.quarantined} quarantine(s) — review before applying.`,
-      );
-    }
-  }
+  const lines = versionAdvisoryLines(status, planned, needsVersionPlan);
   const unknownWarning = formatUnknownConfigTomlKeysWarning(unknown);
   if (unknownWarning !== null) lines.push(unknownWarning);
-
-  const message =
-    lines.length === 0
-      ? null
-      : [
-          "Config files were preserved and not modified by this update.",
-          ...lines,
-          "No config is migrated automatically; run the commands above only after reviewing.",
-        ].join("\n");
+  const message = composeAdvisoryMessage(lines);
 
   return {
     state: status.state,
@@ -100,7 +109,7 @@ export function buildUpdateConfigAdvisory(
     migrationRequired: status.migrationRequired,
     breaking: status.breaking,
     legacyYamlPresent: status.legacyYamlPresent,
-    unknownKeys,
+    unknownKeys: unknown.map((entry) => entry.key),
     plannedMoves: planned.moves,
     plannedDrops: planned.drops,
     plannedQuarantined: planned.quarantined,

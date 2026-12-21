@@ -21,12 +21,16 @@ export async function recordConfigHistoryViaCli(input: {
     await Effect.runPromise(
       Effect.gen(function* () {
         const db = yield* DbService;
-        yield* recordConfigHistory({
-          db,
-          source: input.source,
-          label: input.label ?? null,
-          ...(input.configDir !== undefined ? { configDir: input.configDir } : {}),
-        });
+        const historyInput =
+          input.configDir !== undefined
+            ? {
+                db,
+                source: input.source,
+                label: input.label ?? null,
+                configDir: input.configDir,
+              }
+            : { db, source: input.source, label: input.label ?? null };
+        yield* recordConfigHistory(historyInput);
       }).pipe(
         Effect.provide(DbLive(resolveCliDbPath())),
         Effect.catch(() => Effect.void),

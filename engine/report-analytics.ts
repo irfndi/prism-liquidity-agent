@@ -1146,6 +1146,99 @@ function epochPerformanceOf(
   };
 }
 
+type AppliedHistoryEvent = ConfigHistoryEvent & { readonly appliedAt: number };
+
+function isAppliedHistoryEvent(event: ConfigHistoryEvent): event is AppliedHistoryEvent {
+  return event.appliedAt !== null;
+}
+
+function sortAppliedHistory(history: ReadonlyArray<ConfigHistoryEvent>): AppliedHistoryEvent[] {
+  return history
+    .filter(isAppliedHistoryEvent)
+    .sort((left, right) =>
+      left.appliedAt === right.appliedAt
+        ? left.timestamp - right.timestamp
+        : left.appliedAt - right.appliedAt,
+    );
+}
+
+function epochForPosition(
+  position: PositionRecord,
+  applied: ReadonlyArray<AppliedHistoryEvent>,
+): AppliedHistoryEvent | null {
+  let matched: AppliedHistoryEvent | null = null;
+  for (const event of applied) {
+    if (event.appliedAt <= position.timestamp) matched = event;
+    else break;
+  }
+  return matched;
+}
+
+interface EpochAssignment {
+  readonly byEpoch: Map<string, PositionRecord[]>;
+  readonly unrecorded: PositionRecord[];
+}
+
+function assignPositionsToEpochs(
+  closed: ReadonlyArray<PositionRecord>,
+  applied: ReadonlyArray<AppliedHistoryEvent>,
+): EpochAssignment {
+  const byEpoch = new Map<string, PositionRecord[]>();
+  const unrecorded: PositionRecord[] = [];
+  for (const position of closed) {
+    const matched = epochForPosition(position, applied);
+    if (matched === null) {
+      unrecorded.push(position);
+      continue;
+    }
+    const bucket = byEpoch.get(matched.id);
+    if (bucket === undefined) byEpoch.set(matched.id, [position]);
+    else bucket.push(position);
+  }
+  return { byEpoch, unrecorded };
+}
+
+function unrecordedEpochBlock(
+  unrecorded: ReadonlyArray<PositionRecord>,
+  firstAppliedAt: number | null,
+  binStepsByPool: ReadonlyMap<string, number>,
+  modeledCostsByPosition: ReadonlyMap<string, number>,
+): ReportStrategyEpoch {
+  return {
+    epochId: "unrecorded",
+    eventId: null,
+    startedAtMs: Math.min(...unrecorded.map((position) => position.timestamp)),
+    endedAtMs: firstAppliedAt,
+    prismVersion: null,
+    configVersion: null,
+    source: null,
+    label: "before config history was recorded",
+    changes: [],
+    performance: epochPerformanceOf(unrecorded, binStepsByPool, modeledCostsByPosition),
+  };
+}
+
+function epochBlockForEvent(
+  event: AppliedHistoryEvent,
+  next: AppliedHistoryEvent | undefined,
+  positions: ReadonlyArray<PositionRecord>,
+  binStepsByPool: ReadonlyMap<string, number>,
+  modeledCostsByPosition: ReadonlyMap<string, number>,
+): ReportStrategyEpoch {
+  return {
+    epochId: event.id,
+    eventId: event.id,
+    startedAtMs: event.appliedAt,
+    endedAtMs: next?.appliedAt ?? null,
+    prismVersion: event.prismVersion,
+    configVersion: event.configVersion,
+    source: event.source,
+    label: event.label,
+    changes: event.changes,
+    performance: epochPerformanceOf(positions, binStepsByPool, modeledCostsByPosition),
+  };
+}
+
 function buildStrategyTimeline(
   history: ReadonlyArray<ConfigHistoryEvent>,
   closed: ReadonlyArray<PositionRecord>,
@@ -1153,66 +1246,30 @@ function buildStrategyTimeline(
   modeledCostsByPosition: ReadonlyMap<string, number>,
 ): ReportStrategyTimelineBlock {
   const events = history.map(timelineEventOf);
-  const applied = history
-    .filter(
-      (event): event is ConfigHistoryEvent & { readonly appliedAt: number } =>
-        event.appliedAt !== null,
-    )
-    .sort((left, right) =>
-      left.appliedAt === right.appliedAt
-        ? left.timestamp - right.timestamp
-        : left.appliedAt - right.appliedAt,
-    );
-  const epochPositions = new Map<string, PositionRecord[]>();
-  const unrecorded: PositionRecord[] = [];
-  for (const position of closed) {
-    let matched: ConfigHistoryEvent | null = null;
-    for (const event of applied) {
-      if (event.appliedAt <= position.timestamp) matched = event;
-      else break;
-    }
-    if (matched === null) {
-      unrecorded.push(position);
-      continue;
-    }
-    const bucket = epochPositions.get(matched.id);
-    if (bucket === undefined) epochPositions.set(matched.id, [position]);
-    else bucket.push(position);
-  }
+  const applied = sortAppliedHistory(history);
+  const assignment = assignPositionsToEpochs(closed, applied);
   const epochs: ReportStrategyEpoch[] = [];
-  if (unrecorded.length > 0) {
-    epochs.push({
-      epochId: "unrecorded",
-      eventId: null,
-      startedAtMs: Math.min(...unrecorded.map((position) => position.timestamp)),
-      endedAtMs: applied[0]?.appliedAt ?? null,
-      prismVersion: null,
-      configVersion: null,
-      source: null,
-      label: "before config history was recorded",
-      changes: [],
-      performance: epochPerformanceOf(unrecorded, binStepsByPool, modeledCostsByPosition),
-    });
-  }
-  for (let index = 0; index < applied.length; index += 1) {
-    const event = applied[index]!;
-    const next = applied[index + 1];
-    epochs.push({
-      epochId: event.id,
-      eventId: event.id,
-      startedAtMs: event.appliedAt,
-      endedAtMs: next?.appliedAt ?? null,
-      prismVersion: event.prismVersion,
-      configVersion: event.configVersion,
-      source: event.source,
-      label: event.label,
-      changes: event.changes,
-      performance: epochPerformanceOf(
-        epochPositions.get(event.id) ?? [],
+  if (assignment.unrecorded.length > 0) {
+    epochs.push(
+      unrecordedEpochBlock(
+        assignment.unrecorded,
+        applied[0]?.appliedAt ?? null,
         binStepsByPool,
         modeledCostsByPosition,
       ),
-    });
+    );
+  }
+  for (let index = 0; index < applied.length; index += 1) {
+    const event = applied[index]!;
+    epochs.push(
+      epochBlockForEvent(
+        event,
+        applied[index + 1],
+        assignment.byEpoch.get(event.id) ?? [],
+        binStepsByPool,
+        modeledCostsByPosition,
+      ),
+    );
   }
   return {
     events,

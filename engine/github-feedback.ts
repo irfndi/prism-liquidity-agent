@@ -404,18 +404,20 @@ function sanitizeDiagnosticsBundle(bundle: FeedbackDiagnosticsBundle): FeedbackD
     cycle,
     safetyPause,
     diagnostics,
-    ...(bundle.configHealth !== undefined
-      ? {
-          configHealth: {
-            ...bundle.configHealth,
-            unknownKeys: bundle.configHealth.unknownKeys.map((key) => sanitizeFeedbackText(key)),
-          },
-        }
-      : {}),
   };
-  if (bundle.config === undefined) return base;
+  let withHealth: FeedbackDiagnosticsBundle = base;
+  if (bundle.configHealth !== undefined) {
+    withHealth = {
+      ...base,
+      configHealth: {
+        ...bundle.configHealth,
+        unknownKeys: bundle.configHealth.unknownKeys.map((key) => sanitizeFeedbackText(key)),
+      },
+    };
+  }
+  if (bundle.config === undefined) return withHealth;
   return {
-    ...base,
+    ...withHealth,
     config: {
       ...bundle.config,
       agentProposalMode: sanitizeFeedbackText(bundle.config.agentProposalMode),

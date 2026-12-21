@@ -203,6 +203,45 @@ function isoTime(value: number | null): string {
   return new Date(value).toISOString();
 }
 
+function formatHistoryChangeLine(
+  change: ReportAnalytics["strategyTimeline"]["events"][number]["changes"][number],
+): string {
+  if (change.from === null) return `    + ${change.key} = ${change.to ?? ""}`;
+  if (change.to === null) return `    - ${change.key} (was ${change.from})`;
+  return `    ~ ${change.key}: ${change.from} -> ${change.to}`;
+}
+
+function formatTimelineEventLines(
+  event: ReportAnalytics["strategyTimeline"]["events"][number],
+): string[] {
+  const status = event.pending ? "PENDING restart" : `applied ${isoTime(event.appliedAtMs)}`;
+  const label = event.label !== null ? ` · ${event.label}` : "";
+  const lines = [
+    `  ${isoTime(event.atMs)} [${event.source}] prism ${event.prismVersion} · config v${event.configVersion} · ${status}${label}`,
+  ];
+  const shown = event.changes.slice(0, 10);
+  for (const change of shown) lines.push(formatHistoryChangeLine(change));
+  if (event.changes.length > shown.length) {
+    lines.push(
+      `    … ${event.changes.length - shown.length} more change(s); run prism config history`,
+    );
+  }
+  return lines;
+}
+
+function formatEpochLine(epoch: ReportAnalytics["strategyTimeline"]["epochs"][number]): string {
+  const version = epoch.prismVersion !== null ? `prism ${epoch.prismVersion}` : "prism unknown";
+  const cfg = epoch.configVersion !== null ? `config v${epoch.configVersion}` : "config unknown";
+  const source = epoch.source ?? "unrecorded";
+  const perf = epoch.performance;
+  const end = epoch.endedAtMs === null ? "now" : isoTime(epoch.endedAtMs);
+  return (
+    `    ${isoTime(epoch.startedAtMs)} -> ${end} · ${source} · ${version} · ${cfg}: ` +
+    `trades ${perf.closedTrades} (priced ${perf.pricedTrades}) · PnL ${formatUsd(perf.netRealizedPnlUsd)} / ${formatSol(perf.netRealizedPnlSol)} · ` +
+    `win ${formatPct(perf.winRatePct)} · fees ${formatUsd(perf.claimedFeesUsd)}`
+  );
+}
+
 function formatStrategyTimelineSection(timeline: ReportAnalytics["strategyTimeline"]): string[] {
   const lines = ["Strategy timeline (config changes × Prism version × performance)"];
   if (timeline.events.length === 0) {
@@ -211,38 +250,10 @@ function formatStrategyTimelineSection(timeline: ReportAnalytics["strategyTimeli
     );
     return lines;
   }
-  for (const event of timeline.events) {
-    const status = event.pending ? "PENDING restart" : `applied ${isoTime(event.appliedAtMs)}`;
-    const label = event.label !== null ? ` · ${event.label}` : "";
-    lines.push(
-      `  ${isoTime(event.atMs)} [${event.source}] prism ${event.prismVersion} · config v${event.configVersion} · ${status}${label}`,
-    );
-    const shown = event.changes.slice(0, 10);
-    for (const change of shown) {
-      if (change.from === null) lines.push(`    + ${change.key} = ${change.to ?? ""}`);
-      else if (change.to === null) lines.push(`    - ${change.key} (was ${change.from})`);
-      else lines.push(`    ~ ${change.key}: ${change.from} -> ${change.to}`);
-    }
-    if (event.changes.length > shown.length) {
-      lines.push(
-        `    … ${event.changes.length - shown.length} more change(s); run prism config history`,
-      );
-    }
-  }
+  for (const event of timeline.events) lines.push(...formatTimelineEventLines(event));
   if (timeline.epochs.length > 0) {
     lines.push("  Performance by config epoch (closed trades attributed at entry):");
-    for (const epoch of timeline.epochs) {
-      const version = epoch.prismVersion !== null ? `prism ${epoch.prismVersion}` : "prism unknown";
-      const cfg =
-        epoch.configVersion !== null ? `config v${epoch.configVersion}` : "config unknown";
-      const source = epoch.source ?? "unrecorded";
-      const perf = epoch.performance;
-      lines.push(
-        `    ${isoTime(epoch.startedAtMs)} -> ${epoch.endedAtMs === null ? "now" : isoTime(epoch.endedAtMs)} · ${source} · ${version} · ${cfg}: ` +
-          `trades ${perf.closedTrades} (priced ${perf.pricedTrades}) · PnL ${formatUsd(perf.netRealizedPnlUsd)} / ${formatSol(perf.netRealizedPnlSol)} · ` +
-          `win ${formatPct(perf.winRatePct)} · fees ${formatUsd(perf.claimedFeesUsd)}`,
-      );
-    }
+    for (const epoch of timeline.epochs) lines.push(formatEpochLine(epoch));
   }
   return lines;
 }

@@ -17,6 +17,7 @@ Telegram remains optional.
 | Surface | Entry point | Direction | Notes |
 | ------- | ----------- | --------- | ----- |
 | CLI proposal queue | `prism propose`, `prism proposals`, `prism approve`, `prism reject` | Harness/human → Prism (write) | Canonical write path. Always one JSON envelope on stdout; exit 0 = ok, 1 = failure with a `code` field. |
+| Config history | `prism config history --json` | Prism → harness (read) | Strategy/config change timeline (when/what changed, Prism + config version, pending restart) for regression analysis alongside `prism report --json` `strategyTimeline`. |
 | MCP server | `prism mcp` (stdio) | Harness → Prism (read + propose) | Official SDK, DB-backed. Works with the daemon stopped; no wallet key needed. **No approve tool** — approval is CLI-only. |
 | HTTP status API | `AGENT_HTTP_PORT` (loopback, GET-only) | Prism → harness (read) | `/health`, `/status`, `/positions`, `/decisions`, `/proposals`, `/diagnostics`, `/settlements`, `/config`, `/agent-policy`. Non-GET → 405. |
 | Incident close | `prism close <positionId>` | Human/harness → Prism (write) | Direct on-chain EXIT + ledger close, bypasses the queue entirely. |

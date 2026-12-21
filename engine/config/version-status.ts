@@ -52,104 +52,155 @@ function readText(path: string): string | undefined {
   return read.kind === "text" ? read.text : undefined;
 }
 
-export function inspectConfigVersion(configDir: string = getPrismConfigDir()): ConfigVersionStatus {
-  const envText = readText(join(configDir, ".env"));
-  const tomlText = readText(configTomlPath(configDir));
-  const yamlText = readText(configYamlPath(configDir));
-  const hasConfigFiles = envText !== undefined || tomlText !== undefined || yamlText !== undefined;
-  const legacyYamlPresent = yamlText !== undefined && tomlText === undefined;
-  const detectedVersion = detectConfigVersion({
-    ...(envText !== undefined ? { envText } : {}),
-    ...(tomlText !== undefined
-      ? { tomlText }
-      : yamlText !== undefined
-        ? { tomlText: yamlText }
-        : {}),
-  });
+interface VersionSources {
+  readonly envText: string | undefined;
+  readonly tomlText: string | undefined;
+  readonly yamlText: string | undefined;
+}
 
-  if (!hasConfigFiles) {
-    return {
-      detectedVersion,
-      currentVersion: CURRENT_CONFIG_VERSION,
-      state: "uninitialized",
-      migrationRequired: false,
-      breaking: false,
-      legacyYamlPresent: false,
-      hasConfigFiles: false,
-      summary: "No config files yet (fresh install)",
-      warning: null,
-      commands: [],
-    };
-  }
+interface ConfigVersionSourceTexts {
+  envText?: string;
+  tomlText?: string;
+}
 
-  if (legacyYamlPresent) {
-    return {
-      detectedVersion,
-      currentVersion: CURRENT_CONFIG_VERSION,
-      state: "legacy-yaml",
-      migrationRequired: true,
-      breaking: true,
-      legacyYamlPresent: true,
-      hasConfigFiles: true,
-      summary: `Legacy config.yaml detected (v${detectedVersion}; current v${CURRENT_CONFIG_VERSION})`,
-      warning:
-        `legacy config.yaml found without config.toml — its tuning is ignored by this Prism ` +
-        `version (config v${detectedVersion} -> v${CURRENT_CONFIG_VERSION}). Files are not ` +
-        `rewritten automatically.`,
-      commands: ["prism config migrate --dry-run", "prism config migrate --acknowledge-breaking"],
-    };
-  }
+function detectVersionFromSources(sources: VersionSources): number {
+  const versionSources: ConfigVersionSourceTexts = {};
+  if (sources.envText !== undefined) versionSources.envText = sources.envText;
+  if (sources.tomlText !== undefined) versionSources.tomlText = sources.tomlText;
+  else if (sources.yamlText !== undefined) versionSources.tomlText = sources.yamlText;
+  return detectConfigVersion(versionSources);
+}
 
-  if (detectedVersion > CURRENT_CONFIG_VERSION) {
-    return {
-      detectedVersion,
-      currentVersion: CURRENT_CONFIG_VERSION,
-      state: "newer",
-      migrationRequired: false,
-      breaking: false,
-      legacyYamlPresent: false,
-      hasConfigFiles: true,
-      summary: `Config version v${detectedVersion} is newer than this Prism (v${CURRENT_CONFIG_VERSION})`,
-      warning:
-        `config files are marked v${detectedVersion}, newer than this Prism supports ` +
-        `(v${CURRENT_CONFIG_VERSION}); keys written by a newer version may be ignored — ` +
-        `upgrade Prism before editing.`,
-      commands: ["prism update"],
-    };
-  }
+function classifyState(
+  hasConfigFiles: boolean,
+  legacyYamlPresent: boolean,
+  detectedVersion: number,
+): ConfigVersionState {
+  if (!hasConfigFiles) return "uninitialized";
+  if (legacyYamlPresent) return "legacy-yaml";
+  if (detectedVersion > CURRENT_CONFIG_VERSION) return "newer";
+  if (detectedVersion < CURRENT_CONFIG_VERSION) return "outdated";
+  return "current";
+}
 
-  if (detectedVersion < CURRENT_CONFIG_VERSION) {
-    const breaking = isBreakingMigrationPath(detectedVersion);
-    const commands = breaking
-      ? ["prism config migrate --dry-run", "prism config migrate --acknowledge-breaking"]
-      : ["prism config migrate --dry-run", "prism config migrate"];
-    return {
-      detectedVersion,
-      currentVersion: CURRENT_CONFIG_VERSION,
-      state: "outdated",
-      migrationRequired: true,
-      breaking,
-      legacyYamlPresent: false,
-      hasConfigFiles: true,
-      summary: `Config version v${detectedVersion} is outdated (current v${CURRENT_CONFIG_VERSION})`,
-      warning:
-        `config files are not at the current config version (detected v${detectedVersion}, ` +
-        `current v${CURRENT_CONFIG_VERSION}). Existing values still load, but keys from ` +
-        `newer Prism versions may not apply; files are not rewritten automatically.`,
-      commands,
-    };
-  }
-
+function baseStatus(
+  detectedVersion: number,
+): Pick<
+  ConfigVersionStatus,
+  "detectedVersion" | "currentVersion" | "hasConfigFiles" | "legacyYamlPresent"
+> {
   return {
     detectedVersion,
     currentVersion: CURRENT_CONFIG_VERSION,
-    state: "current",
+    hasConfigFiles: true,
+    legacyYamlPresent: false,
+  };
+}
+
+function uninitializedStatus(detectedVersion: number): ConfigVersionStatus {
+  return {
+    detectedVersion,
+    currentVersion: CURRENT_CONFIG_VERSION,
+    state: "uninitialized",
     migrationRequired: false,
     breaking: false,
     legacyYamlPresent: false,
-    hasConfigFiles: true,
+    hasConfigFiles: false,
+    summary: "No config files yet (fresh install)",
+    warning: null,
+    commands: [],
+  };
+}
+
+function legacyYamlStatus(detectedVersion: number): ConfigVersionStatus {
+  return {
+    ...baseStatus(detectedVersion),
+    legacyYamlPresent: true,
+    state: "legacy-yaml",
+    migrationRequired: true,
+    breaking: true,
+    summary: `Legacy config.yaml detected (v${detectedVersion}; current v${CURRENT_CONFIG_VERSION})`,
+    warning:
+      `legacy config.yaml found without config.toml — its tuning is ignored by this Prism ` +
+      `version (config v${detectedVersion} -> v${CURRENT_CONFIG_VERSION}). Files are not ` +
+      `rewritten automatically.`,
+    commands: ["prism config migrate --dry-run", "prism config migrate --acknowledge-breaking"],
+  };
+}
+
+function newerStatus(detectedVersion: number): ConfigVersionStatus {
+  return {
+    ...baseStatus(detectedVersion),
+    state: "newer",
+    migrationRequired: false,
+    breaking: false,
+    summary: `Config version v${detectedVersion} is newer than this Prism (v${CURRENT_CONFIG_VERSION})`,
+    warning:
+      `config files are marked v${detectedVersion}, newer than this Prism supports ` +
+      `(v${CURRENT_CONFIG_VERSION}); keys written by a newer version may be ignored — ` +
+      `upgrade Prism before editing.`,
+    commands: ["prism update"],
+  };
+}
+
+function outdatedStatus(detectedVersion: number): ConfigVersionStatus {
+  const breaking = isBreakingMigrationPath(detectedVersion);
+  const commands = breaking
+    ? ["prism config migrate --dry-run", "prism config migrate --acknowledge-breaking"]
+    : ["prism config migrate --dry-run", "prism config migrate"];
+  return {
+    ...baseStatus(detectedVersion),
+    state: "outdated",
+    migrationRequired: true,
+    breaking,
+    summary: `Config version v${detectedVersion} is outdated (current v${CURRENT_CONFIG_VERSION})`,
+    warning:
+      `config files are not at the current config version (detected v${detectedVersion}, ` +
+      `current v${CURRENT_CONFIG_VERSION}). Existing values still load, but keys from ` +
+      `newer Prism versions may not apply; files are not rewritten automatically.`,
+    commands,
+  };
+}
+
+function currentStatus(detectedVersion: number): ConfigVersionStatus {
+  return {
+    ...baseStatus(detectedVersion),
+    state: "current",
+    migrationRequired: false,
+    breaking: false,
     summary: `Config version v${detectedVersion} (current)`,
     warning: null,
     commands: [],
   };
+}
+
+function statusForState(state: ConfigVersionState, detectedVersion: number): ConfigVersionStatus {
+  switch (state) {
+    case "uninitialized":
+      return uninitializedStatus(detectedVersion);
+    case "legacy-yaml":
+      return legacyYamlStatus(detectedVersion);
+    case "newer":
+      return newerStatus(detectedVersion);
+    case "outdated":
+      return outdatedStatus(detectedVersion);
+    case "current":
+      return currentStatus(detectedVersion);
+  }
+}
+
+export function inspectConfigVersion(configDir: string = getPrismConfigDir()): ConfigVersionStatus {
+  const sources: VersionSources = {
+    envText: readText(join(configDir, ".env")),
+    tomlText: readText(configTomlPath(configDir)),
+    yamlText: readText(configYamlPath(configDir)),
+  };
+  const hasConfigFiles =
+    sources.envText !== undefined ||
+    sources.tomlText !== undefined ||
+    sources.yamlText !== undefined;
+  const legacyYamlPresent = sources.yamlText !== undefined && sources.tomlText === undefined;
+  const detectedVersion = detectVersionFromSources(sources);
+  const state = classifyState(hasConfigFiles, legacyYamlPresent, detectedVersion);
+  return statusForState(state, detectedVersion);
 }

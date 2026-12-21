@@ -1,18 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { CONFIG_VERSION_MARKER } from "../engine/config-service.js";
-import {
-  buildConfigSnapshot,
-  configSnapshotHash,
-  diffConfigSnapshots,
-  readConfigHistory,
-  recordConfigHistory,
-} from "../engine/config-history.js";
+import { readConfigHistory, recordConfigHistory } from "../engine/config-history.js";
 import { buildReportAnalytics } from "../engine/report-analytics.js";
 import { readHarnessReadModel } from "../engine/harness-read-model.js";
 import { validateCliEnvelope } from "../engine/harness-contracts.js";
@@ -37,42 +32,70 @@ afterEach(() => {
 });
 
 describe("config snapshot + diff", () => {
-  it("resolves effective non-secret keys across layers and excludes secrets/env-only keys", () => {
-    const snapshot = buildConfigSnapshot({
-      rawEnv: {
-        SCAN_INTERVAL_MS: "10000",
-        MIN_POOL_TVL_USD: "1",
-        HELIUS_API_KEY: "secret",
-        WALLET_PRIVATE_KEY: "secret",
-        SOLANA_RPC_URL: "https://rpc.example/?api-key=secret",
-      },
-      dotEnv: new Map([
-        ["SCAN_INTERVAL_MS", "20000"],
-        ["MIN_POOL_TVL_USD", "75000"],
-        ["MAX_OPEN_POSITIONS", "4"],
-      ]),
-      toml: new Map([
-        ["MIN_POOL_TVL_USD", "50000"],
-        ["CONFIDENCE_THRESHOLD", "0.7"],
-      ]),
-      db: new Map([
-        ["MAX_OPEN_POSITIONS", "9"],
-        ["AUTO_COMPOUND_FEES", "true"],
-      ]),
+  it("resolves effective non-secret keys across layers and excludes secrets/env-only keys", async () => {
+    const dir = configDir({
+      ".env": [
+        `${CONFIG_VERSION_MARKER(2)}`,
+        "SCAN_INTERVAL_MS=20000",
+        "MIN_POOL_TVL_USD=75000",
+        "MAX_OPEN_POSITIONS=4",
+        "HELIUS_API_KEY=secret",
+        "SOLANA_RPC_URL=https://rpc.example/?api-key=secret",
+        "",
+      ].join("\n"),
+      "config.toml": [
+        `${CONFIG_VERSION_MARKER(2)}`,
+        "MIN_POOL_TVL_USD = 50000",
+        "CONFIDENCE_THRESHOLD = 0.7",
+        "",
+      ].join("\n"),
     });
-    expect(snapshot["SCAN_INTERVAL_MS"]).toBe("10000");
-    expect(snapshot["MIN_POOL_TVL_USD"]).toBe("1");
+    const envPath = join(dir, ".env");
+    const out = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          yield* db.setMetadata("config.MAX_OPEN_POSITIONS", "9");
+          yield* db.setMetadata("config.AUTO_COMPOUND_FEES", "false");
+          const baseline = yield* recordConfigHistory({
+            db,
+            source: "startup",
+            configDir: dir,
+            envPath,
+            now: 1_000,
+            prismVersion: "1.0.0",
+          });
+          writeFileSync(
+            join(dir, "config.toml"),
+            `${CONFIG_VERSION_MARKER(2)}\nCONFIDENCE_THRESHOLD = 0.8\nAUTO_COMPOUND_FEES = true\n`,
+            "utf8",
+          );
+          const next = yield* recordConfigHistory({
+            db,
+            source: "startup",
+            configDir: dir,
+            envPath,
+            now: 2_000,
+            prismVersion: "1.0.0",
+          });
+          return { baseline, next };
+        }),
+        DbLive(":memory:"),
+      ),
+    );
+    const snapshot = out.baseline?.snapshot ?? {};
+    expect(snapshot["SCAN_INTERVAL_MS"]).toBe("20000");
+    expect(snapshot["MIN_POOL_TVL_USD"]).toBe("75000");
     expect(snapshot["MAX_OPEN_POSITIONS"]).toBe("4");
     expect(snapshot["CONFIDENCE_THRESHOLD"]).toBe("0.7");
-    expect(snapshot["AUTO_COMPOUND_FEES"]).toBe("true");
+    expect(snapshot["AUTO_COMPOUND_FEES"]).toBe("false");
     for (const key of ["HELIUS_API_KEY", "WALLET_PRIVATE_KEY", "SOLANA_RPC_URL"]) {
       expect(snapshot[key]).toBeUndefined();
     }
-    expect(configSnapshotHash(snapshot)).toMatch(/^[a-f0-9]{64}$/);
-    expect(diffConfigSnapshots({ A: "1", B: "2", C: "3" }, { A: "9", B: "2", D: "4" })).toEqual([
-      { key: "A", from: "1", to: "9" },
-      { key: "C", from: "3", to: null },
-      { key: "D", from: null, to: "4" },
+    expect(out.baseline?.configHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(out.next?.changes).toEqual([
+      { key: "AUTO_COMPOUND_FEES", from: "false", to: "true" },
+      { key: "CONFIDENCE_THRESHOLD", from: "0.7", to: "0.8" },
     ]);
   });
 });
@@ -190,6 +213,72 @@ describe("recordConfigHistory + report strategy timeline", () => {
     expect(out.history.at(-1)?.appliedAt).toBe(6_000);
   });
 
+  it("marks every pending CLI change applied on the next engine boot", async () => {
+    const dir = configDir({
+      "config.toml": `${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`,
+    });
+    const envPath = join(dir, ".env");
+    const history = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          yield* recordConfigHistory({
+            db,
+            source: "startup",
+            configDir: dir,
+            envPath,
+            now: 1_000,
+            prismVersion: "1.0.0",
+          });
+          writeFileSync(
+            join(dir, "config.toml"),
+            `${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 70000\n`,
+            "utf8",
+          );
+          yield* recordConfigHistory({
+            db,
+            source: "config-set",
+            label: "SCAN_INTERVAL_MS",
+            configDir: dir,
+            envPath,
+            now: 2_000,
+            prismVersion: "1.0.0",
+          });
+          writeFileSync(
+            join(dir, "config.toml"),
+            `${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 80000\n`,
+            "utf8",
+          );
+          yield* recordConfigHistory({
+            db,
+            source: "profile-install",
+            label: "mine.toml",
+            configDir: dir,
+            envPath,
+            now: 3_000,
+            prismVersion: "1.0.0",
+          });
+          yield* recordConfigHistory({
+            db,
+            source: "startup",
+            configDir: dir,
+            envPath,
+            now: 4_000,
+            prismVersion: "1.0.0",
+          });
+          return yield* readConfigHistory(db);
+        }),
+        DbLive(":memory:"),
+      ),
+    );
+    expect(history).toHaveLength(3);
+    expect(history.every((event) => event.appliedAt === 4_000 || event.appliedAt === 1_000)).toBe(
+      true,
+    );
+    expect(history.filter((event) => event.appliedAt === null)).toHaveLength(0);
+    expect(history.slice(1).map((event) => event.appliedAt)).toEqual([4_000, 4_000]);
+  });
+
   it("attributes closed positions to the APPLIED config epoch at entry and shows pending changes", async () => {
     const dir = configDir({
       "config.toml": `${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`,
@@ -290,6 +379,7 @@ describe("recordConfigHistory + report strategy timeline", () => {
     expect(report.strategyTimeline.events.find((event) => event.pending)?.label).toBe(
       "pending.toml",
     );
+    // SAFETY: the report is plain JSON-serializable data (same contract validation as `prism report --json`).
     const reportJson = JSON.parse(JSON.stringify(report)) as JsonValue;
     expect(validateCliEnvelope("report", reportJson)).toEqual({ ok: true, issues: [] });
     const text = formatReportText(report);
@@ -370,4 +460,65 @@ describe("recordConfigHistory + report strategy timeline", () => {
     );
     expect(drift?.recommendations.join(" ")).toContain("prism config migrate --dry-run");
   });
+
+  it("CLI config set records a pending event visible via prism config history --json", async () => {
+    const home = mkdtempSync(join(tmpdir(), "prism-config-history-cli-"));
+    dirs.push(home);
+    const configRoot = join(home, ".config", "prism");
+    const dataRoot = join(home, ".local", "share", "prism");
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries({
+      ...process.env,
+      NO_COLOR: "1",
+      HOME: home,
+      PRISM_INSTALL_DIR: join(home, "install"),
+      PRISM_CONFIG_DIR: configRoot,
+      PRISM_DATA_DIR: dataRoot,
+      SQLITE_DB_PATH: join(home, "prism.db"),
+    })) {
+      if (value !== undefined) env[key] = value;
+    }
+    const cli = join(dirname(fileURLToPath(import.meta.url)), "..", "cli", "index.ts");
+    const setProc = Bun.spawn(
+      [process.execPath, cli, "config", "set", "SCAN_INTERVAL_MS", "120000"],
+      { env, stdout: "pipe", stderr: "pipe" },
+    );
+    const [setOut, setCode] = await Promise.all([
+      new Response(setProc.stdout).text(),
+      setProc.exited,
+    ]);
+    expect(setCode).toBe(0);
+    expect(setOut).toContain("SCAN_INTERVAL_MS");
+
+    const historyProc = Bun.spawn([process.execPath, cli, "config", "history", "--json"], {
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [historyOut, historyCode] = await Promise.all([
+      new Response(historyProc.stdout).text(),
+      historyProc.exited,
+    ]);
+    expect(historyCode).toBe(0);
+    // SAFETY: our own CLI's --json contract is one JSON document on stdout.
+    const parsed = JSON.parse(historyOut.trim()) as {
+      events: Array<{
+        source: string;
+        label: string | null;
+        appliedAt: number | null;
+        changes: Array<{ key: string; to: string | null }>;
+      }>;
+    };
+    expect(parsed.events).toHaveLength(1);
+    expect(parsed.events[0]).toMatchObject({
+      source: "config-set",
+      label: "SCAN_INTERVAL_MS",
+      appliedAt: null,
+    });
+    expect(parsed.events[0]?.changes).toContainEqual({
+      key: "SCAN_INTERVAL_MS",
+      from: null,
+      to: "120000",
+    });
+  }, 60_000);
 });

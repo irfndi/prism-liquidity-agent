@@ -15,6 +15,7 @@ import {
 } from "../engine/github-feedback.js";
 import { checkConfigVersion } from "../cli/doctor.js";
 import { buildUpdateConfigAdvisory } from "../cli/lib/update-config-advisory.js";
+import { runProfileInstall } from "../cli/config.js";
 
 const dirs: string[] = [];
 
@@ -100,6 +101,26 @@ describe("config version status", () => {
     expect(
       stampConfigVersionMarker(`${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`),
     ).toBe(`${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`);
+  });
+
+  it("stamps the config-version marker when installing a user-owned profile", () => {
+    const configDir = makeConfigDir({
+      ".env": "PAPER_TRADING=true\n",
+    });
+    const src = join(makeConfigDir(), "my-strategy.toml");
+    writeFileSync(src, "SCAN_INTERVAL_MS = 120000\n", "utf8");
+    const result = runProfileInstall(src, {
+      configDir,
+      envPath: join(configDir, ".env"),
+    });
+    expect(result.ok).toBe(true);
+    const installed = readFileSync(join(configDir, "config.toml"), "utf8");
+    expect(installed.startsWith(`${CONFIG_VERSION_MARKER(2)}\n`)).toBe(true);
+    expect(installed).toContain("SCAN_INTERVAL_MS = 120000");
+    expect(inspectConfigVersion(configDir)).toMatchObject({
+      state: "current",
+      detectedVersion: 2,
+    });
   });
 
   it("surfaces config-version status through prism doctor", () => {
