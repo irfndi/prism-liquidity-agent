@@ -10,6 +10,8 @@ interface AuditOverrides {
   readonly metricsJson?: string | null;
   readonly riskResultJson?: string | null;
   readonly ruleIdsJson?: string | null;
+  readonly error?: string | null;
+  readonly positionId?: string | null;
 }
 
 function auditRow(id: string, timestamp: number, overrides: AuditOverrides = {}) {
@@ -46,6 +48,9 @@ describe("projected recent audit summaries", () => {
               confidence: 0.85,
               executed: true,
               metricsJson: JSON.stringify({ huge: "x".repeat(1024) }),
+              ruleIdsJson: JSON.stringify(["seed-rule"]),
+              error: "rpc-down",
+              positionId: "pos-1",
             }),
           );
           // Malformed JSON must not affect the projected summary path: it
@@ -76,6 +81,10 @@ describe("projected recent audit summaries", () => {
         confidence: 0.5,
         reasoning: "reason-broken-json",
         executed: false,
+        paperTrading: true,
+        error: null,
+        ruleIdsJson: "{not-valid",
+        positionId: null,
       },
       {
         timestamp: 1_000,
@@ -85,6 +94,10 @@ describe("projected recent audit summaries", () => {
         confidence: 0.85,
         reasoning: "reason-ok",
         executed: true,
+        paperTrading: true,
+        error: "rpc-down",
+        ruleIdsJson: JSON.stringify(["seed-rule"]),
+        positionId: "pos-1",
       },
     ]);
     // Malformed JSON stays untouched in the full row read; the projected
@@ -92,6 +105,8 @@ describe("projected recent audit summaries", () => {
     expect(result.rawRows[0]?.metricsJson).toBe("{not-valid-json");
     expect(result.summaries).toHaveLength(2);
     expect(Object.keys(result.summaries[0] ?? {})).not.toContain("metrics");
+    expect(Object.keys(result.summaries[0] ?? {})).not.toContain("metricsJson");
+    expect(Object.keys(result.summaries[0] ?? {})).not.toContain("riskResultJson");
   });
 
   it("preserves the full getRecentAudit readback contract", async () => {

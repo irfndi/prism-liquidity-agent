@@ -1130,9 +1130,18 @@ function readCycleState(
       .getMetadata(CYCLE_HEALTH_METADATA_KEY)
       .pipe(Effect.catch(() => Effect.succeed(null)));
     const health = parseCycleHealth(healthRaw);
-    const auditRows = yield* db
-      .getRecentAudit(decisionLimit)
-      .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<RawAuditRow>>([])));
+    // Projected read: the decision projection below consumes only scalar
+    // fields (plus the small rule-ids blob), so never SELECT * — that pulled
+    // every row's metrics/risk JSON through SQLite on each status call.
+    // Partial DbApi doubles without the projected read fall back to the
+    // full row read, whose extra fields are simply ignored here.
+    const auditRead =
+      db.getRecentAuditSummaries !== undefined
+        ? db.getRecentAuditSummaries(decisionLimit)
+        : db.getRecentAudit(decisionLimit);
+    const auditRows = yield* auditRead.pipe(
+      Effect.catch(() => Effect.succeed<ReadonlyArray<RawAuditRow>>([])),
+    );
     const latestDecisionTs =
       auditRows.length > 0 ? Number(auditRows[0]?.timestamp ?? 0) || null : null;
     return {

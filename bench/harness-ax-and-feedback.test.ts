@@ -376,6 +376,10 @@ describe("unified harness read model", () => {
     expect(payload["instanceId"]).toBeTypeOf("string");
     expect(payload["paperTrading"]).toBe(true);
     expect(arrayOf(payload["recentDecisions"])).toHaveLength(2);
+    // The projected audit read must preserve the harness decision fields.
+    const firstDecision = recordOf(arrayOf(payload["recentDecisions"])[0]);
+    expect(firstDecision["paperTrading"]).toBe(true);
+    expect(firstDecision["ruleIds"]).toEqual(["seed-rule"]);
     expect(arrayOf(payload["positions"])).toHaveLength(2);
     expect(result.stdout).not.toContain("[WARN ]");
     expect(result.stderr).toContain("Config value overridden");
