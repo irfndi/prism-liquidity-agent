@@ -85,8 +85,8 @@ function seedClosedRow(
     readonly positionId: string;
     readonly tokenX: string;
     readonly tokenY: string;
-    readonly entryAmountXUsd: number;
-    readonly entryAmountYUsd: number;
+    readonly entryAmountXUsd: number | null;
+    readonly entryAmountYUsd: number | null;
     readonly depositedUsd?: number;
     readonly prepReceipts?: boolean;
     readonly exitSolPriceUsd?: number | null;
@@ -310,6 +310,36 @@ describe("overhead repair from chain evidence", () => {
     });
     expect(incompleteEntry.repairable).toBe(0);
     expect(incompleteEntry.skipped[0]?.reason).toContain("adapter overhead");
+    db.close();
+  });
+
+  it("skips SOL-leg rows without a recorded SOL deposit amount instead of counting the deposit as overhead", async () => {
+    const db = makeDb();
+    seedClosedRow(db, {
+      positionId: "pos-sol-missing-deposit",
+      tokenX: MEME,
+      tokenY: SOL,
+      entryAmountXUsd: 0,
+      entryAmountYUsd: null,
+      prepReceipts: false,
+    });
+    const report = await repairClosedOverheadsFromChain({
+      db,
+      chain: chainWith([entryTx({ nativeLamports: 410_000_000n })]),
+      walletAddress: WALLET,
+      apply: true,
+    });
+    expect(report.repairable).toBe(0);
+    expect(report.applied).toBe(0);
+    expect(report.skipped[0]?.reason).toContain("adapter overhead");
+    // SAFETY: the fixture reads back the declared positions columns.
+    const stored = db
+      .query(
+        "SELECT entry_overhead_usd, realized_pnl_usd FROM positions WHERE position_id = 'pos-sol-missing-deposit'",
+      )
+      .get() as { entry_overhead_usd: number | null; realized_pnl_usd: number | null };
+    expect(stored.entry_overhead_usd).toBeNull();
+    expect(stored.realized_pnl_usd).toBeNull();
     db.close();
   });
 });

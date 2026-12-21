@@ -304,9 +304,13 @@ function entryDepositLegValid(
   return tokenDelta !== undefined && tokenDelta.amountAtomic < 0n;
 }
 
-function solDepositUsd(candidate: OverheadRepairCandidate): number {
-  if (candidate.tokenXMint === SOL_MINT) return candidate.entryAmountXUsd ?? 0;
-  if (candidate.tokenYMint === SOL_MINT) return candidate.entryAmountYUsd ?? 0;
+function finiteNonNegative(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function solDepositUsd(candidate: OverheadRepairCandidate): number | null {
+  if (candidate.tokenXMint === SOL_MINT) return finiteNonNegative(candidate.entryAmountXUsd);
+  if (candidate.tokenYMint === SOL_MINT) return finiteNonNegative(candidate.entryAmountYUsd);
   return 0;
 }
 
@@ -326,8 +330,10 @@ function deriveAdapterOverheadUsd(
     entryDepositLegValid(candidate.tokenXMint, candidate.entryAmountXUsd, entryDelta) &&
     entryDepositLegValid(candidate.tokenYMint, candidate.entryAmountYUsd, entryDelta);
   if (!legsValid) return null;
+  const solDeposit = solDepositUsd(candidate);
+  if (solDeposit === null) return null;
   const nativeSpendUsd = (Number(-entryDelta.nativeDeltaLamports) / 1e9) * solPriceUsd;
-  const overheadUsd = nativeSpendUsd - solDepositUsd(candidate);
+  const overheadUsd = nativeSpendUsd - solDeposit;
   return Number.isFinite(overheadUsd) && overheadUsd > 0 ? overheadUsd : null;
 }
 
