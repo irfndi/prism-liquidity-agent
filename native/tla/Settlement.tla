@@ -12,20 +12,42 @@
 \*      entry overhead. The direct leg is added ONCE (`componentSum`).
 \*      DoubleCountDirectLeg = TRUE models the defective build that adds the
 \*      direct leg twice (must violate SettledCompositionMatches only).
+\*      IgnoreOverheadCoverBug = TRUE models dropping the overhead-cover
+\*      clause (must violate OverheadCoverGate only): EntryOverheadC = 700
+\*      exceeds both direct amounts (600/550), so a direct-only group
+\*      (zero-intent jobs) is core-priced but overhead-uncovered and the
+\*      clause bites in the fixed build too; adding one confirmed job
+\*      (gross >= 1050) covers it.
 \*
-\*   2. Sibling-wait finalization (`finalizeOneSettlementGroup` +
-\*      `hasUnconfirmedSettlementSibling`): a group is finalized only after
-\*      every job confirmed AND no unconfirmed sibling remains for the same
-\*      position (e.g. a chunk remainder queued moments ago). Finalizing a
-\*      partial subset books a partial sale as the whole group.
-\*      FinalizeWithUnconfirmedSibling = TRUE models dropping that wait (must
-\*      violate NoPrematureFinalization only).
+\*   2. Sibling-wait / confirmed-jobs finalization
+\*      (`finalizeOneSettlementGroup` + `hasUnconfirmedSettlementSibling` +
+\*      `settlementGroupReady`/`completeConfirmedJobs`): a group is finalized
+\*      only after every job confirmed AND no unconfirmed sibling remains for
+\*      the same position (e.g. a chunk remainder queued moments ago).
+\*      Finalizing a partial subset books a partial sale as the whole group.
+\*      `jobsConfirmed` is an existential input (FALSE reachable), not a
+\*      hardcoded TRUE. FinalizeWithUnconfirmedSibling = TRUE models dropping
+\*      the sibling wait (must violate NoPrematureFinalization only);
+\*      FinalizeWithUnconfirmedJobs = TRUE models finalizing an
+\*      unconfirmed-job group (must violate FinalizeRequiresConfirmedJobs
+\*      only).
 \*
-\*   3. Actually residual identity (`planSettlementActualization` /
-\*      `settlementActualizationResidualUsd`): the residual modeled costs
-\*      satisfy `actual = withdrawnNet + priorFees + rewards - deposit -
-\*      residual`. A negative residual is booked as-is and flagged, never
-\*      clamped.
+\*   3. Actualization plan (`planSettlementActualization` /
+\*      `settlementActualizationResidualUsd`): a plan (residual DB rewrite
+\*      from booked to actual) exists iff both figures are present, the diff
+\*      clears the $0.05 epsilon (5c here), entry overhead is measured, and
+\*      an EXIT withdrawn-net anchors the identity. The residual modeled
+\*      costs then satisfy `actual = withdrawnNet + priorFees + rewards -
+\*      deposit - residual`; a residual below -epsilon is booked as-is and
+\*      flagged (`negativeResidual`), never clamped. Defects:
+\*      ActualizationResidualDriftBug (residual omits rewards; violates
+\*      ActualizationResidualIdentity only), ActualizationGateBug (plan
+\*      whenever both figures present, dropping diff/overhead/withdrawn
+\*      gates; violates ActualizationGateRespected only), and
+\*      SuppressNegativeResidualFlagBug (flag dropped; violates
+\*      NegativeResidualFlagged only, which is stated against the booked
+\*      residual field so a drifted residual is caught by the identity
+\*      invariant, not double-counted here).
 \*
 \*   4. Dyadic sale-impact chunking (`dyadicSaleProbe`): each probe divisor
 \*      in ½, ¼, ⅛ yields `chunk = amount \div divisor` and
@@ -56,12 +78,22 @@
 \*   bunx everystate -config SettlementChunkBuggy.cfg Settlement.tla
 \*   bunx everystate -config SettlementClaimBuggy.cfg Settlement.tla
 \*   bunx everystate -config SettlementPauseBuggy.cfg Settlement.tla
+\*   bunx everystate -config SettlementUnconfirmedJobBuggy.cfg Settlement.tla
+\*   bunx everystate -config SettlementOverheadCoverBuggy.cfg Settlement.tla
+\*   bunx everystate -config SettlementActualizationDriftBuggy.cfg Settlement.tla
+\*   bunx everystate -config SettlementActualizationGateBuggy.cfg Settlement.tla
+\*   bunx everystate -config SettlementNegativeResidualBuggy.cfg Settlement.tla
 
 EXTENDS Naturals, Integers, Sequences
 
 CONSTANTS
   DoubleCountDirectLeg,         \* defect: direct leg added twice
   FinalizeWithUnconfirmedSibling, \* defect: finalize before sibling confirms
+  FinalizeWithUnconfirmedJobs,  \* defect: finalize with unconfirmed jobs
+  IgnoreOverheadCoverBug,       \* defect: overhead-cover clause dropped
+  ActualizationResidualDriftBug, \* defect: residual omits rewards term
+  ActualizationGateBug,         \* defect: diff/overhead/withdrawn gates dropped
+  SuppressNegativeResidualFlagBug, \* defect: negative-residual flag dropped
   ChunkDriftBug,                \* defect: chunk/remainder conservation broken
   ClaimRaceBug,                 \* defect: rival claimants both submit (#615)
   PauseLatchBug,                \* defect: re-read drops unpersisted pause (#598)
@@ -74,7 +106,10 @@ CONSTANTS
   MaxAmount                     \* max atomic sale amount in chunk lane (small)
 
 DepositC == 1988
-EntryOverheadC == 300
+\* 700 > DirectLegAmtC (600) and CloseSolAmtC (550) so the overhead-cover
+\* clause in FullyPriced bites: a core-priced direct-only group stays NULL,
+\* while direct + one confirmed job (gross >= 1050) covers the overhead.
+EntryOverheadC == 700
 CloseCostsC == 40
 JobOutputC == 500
 DirectLegAmtC == 600
@@ -84,7 +119,9 @@ Unknown == 1000000007
 VARIABLES
   settled,          \* <<src, j1, j2, booked>> direct-leg composition log
   finalizations,    \* <<siblingUnconfirmed, jobsConfirmed, booked>> finalized groups
-  actualized,       \* <<withdrawnNet, priorFees, rewards, deposit, actual, residual>>
+  actualized,       \* <<withdrawnNet, priorFees, rewards, deposit, booked, actual,
+                      \*    residualStored, hasPlan, negativeFlag, figuresPresent,
+                      \*    overheadKnown, withdrawnPresent, fromUsd, toUsd>>
   chunks,           \* <<amount, divisor, chunk, remainder>>
   claims,           \* <<worker, otherHeld, acquired, submitted>> claim-lease log
   pauseSteps        \* <<armedInMemory, persisted, entriesBlocked>> pause log
@@ -110,18 +147,31 @@ JobPriced(kind) == ~JobPositiveIntent(kind) \/ kind = "posConfirmed"
 GrossProceeds(src, j1, j2) ==
   DirectValue(src) + JobOutput(j1) + JobOutput(j2)
 
-FullyPriced(src, j1, j2) ==
+CorePriced(src, j1, j2) ==
   /\ DirectPriced(src)
   /\ JobPriced(j1)
   /\ JobPriced(j2)
-  /\ (EntryOverheadC = 0 \/ GrossProceeds(src, j1, j2) >= EntryOverheadC)
+
+OverheadCovered(src, j1, j2) ==
+  EntryOverheadC = 0 \/ GrossProceeds(src, j1, j2) >= EntryOverheadC
+
+FullyPriced(src, j1, j2) ==
+  /\ CorePriced(src, j1, j2)
+  /\ OverheadCovered(src, j1, j2)
 
 ExpectedComposition(src, j1, j2) ==
   DirectValue(src) + JobOutput(j1) + JobOutput(j2)
     - DepositC - EntryOverheadC - CloseCostsC
 
+\* The build's own priced check: the IgnoreOverheadCoverBug defect drops
+\* the OverheadCovered conjunct (the specification FullyPriced keeps it).
+BookFullyPriced(src, j1, j2) ==
+  IF IgnoreOverheadCoverBug
+  THEN CorePriced(src, j1, j2)
+  ELSE FullyPriced(src, j1, j2)
+
 BookComposition(src, j1, j2) ==
-  IF ~FullyPriced(src, j1, j2) THEN Unknown
+  IF ~BookFullyPriced(src, j1, j2) THEN Unknown
   ELSE IF DoubleCountDirectLeg
        THEN ExpectedComposition(src, j1, j2) + DirectValue(src)
        ELSE ExpectedComposition(src, j1, j2)
@@ -141,21 +191,63 @@ SettleGroup ==
        settled' = Append(settled, <<src, j1, j2, BookComposition(src, j1, j2)>>)
   /\ UNCHANGED <<finalizations, actualized, chunks, claims, pauseSteps>>
 
-\* Sibling-wait lane: a group finalizes. Fixed build refuses to finalize
-\* while an unconfirmed sibling exists; the defective build drops the wait.
+\* Sibling-wait / confirmed-jobs lane: a group finalizes. Both the
+\* sibling state and whether every job in the group confirmed are inputs;
+\* the fixed build refuses to finalize with either an unconfirmed sibling
+\* or unconfirmed jobs. Each defect drops exactly one guard.
 FinalizeGroup ==
   /\ Len(finalizations) < MaxFinalizations
-  /\ \E sib \in BOOLEAN, booked \in {-1000, 500}:
+  /\ \E sib \in BOOLEAN, jobsConfirmed \in BOOLEAN, booked \in {-1000, 500}:
+       /\ (jobsConfirmed \/ FinalizeWithUnconfirmedJobs)
        /\ (~sib \/ FinalizeWithUnconfirmedSibling)
-       /\ finalizations' = Append(finalizations, <<sib, TRUE, booked>>)
+       /\ finalizations' = Append(finalizations, <<sib, jobsConfirmed, booked>>)
   /\ UNCHANGED <<settled, actualized, chunks, claims, pauseSteps>>
 
-\* Actualization lane: residual costs make the audit identity exact.
+\* Actualization audit epsilon in cents ($0.05): the plan gate requires
+\* |actual - booked| > epsilon and flags residuals below -epsilon.
+ActualizationEpsilonC == 5
+
+\* (booked, actual) pairs: at-threshold (diff 0), on-epsilon (diff = 5,
+\* still no plan: the engine returns null at <= epsilon), and two clear
+\* revisions in opposite directions.
+ActualizationPairs ==
+  {<<100, 100>>, <<100, 95>>, <<0, 100>>, <<100, -50>>}
+
+\* Actualization lane: mirrors planSettlementActualization. A plan exists
+\* iff both figures are present (one bundled boolean), entry overhead is
+\* measured, an EXIT withdrawn-net exists, and the diff clears epsilon.
+\* figuresPresent/overheadKnown/withdrawnPresent, the (booked, actual)
+\* pair and the money inputs are all existential inputs, so every gate
+\* branch (pass and fail) is reachable in the fixed build.
+\* Money inputs use fixed nonzero representatives for pf/rw/dep (w keeps
+\* both signs): they enter only through w + pf + rw - dep, so varying them
+\* adds no guard branch — the gate branches stay fully varied via the
+\* pairs and booleans below. This bounds the merged-lane state space.
 Actualize ==
   /\ Len(actualized) < MaxActualizations
-  /\ \E w \in {0, 500}, pf \in {0, 10}, rw \in {0, 20}, dep \in {100, 400}, act \in {-50, 100}:
-       LET res == w + pf + rw - dep - act
-       IN actualized' = Append(actualized, <<w, pf, rw, dep, act, res>>)
+  /\ \E w \in {0, 500}, pf \in {10}, rw \in {20}, dep \in {100}:
+       \E ba \in ActualizationPairs:
+         \E figuresPresent \in BOOLEAN, overheadKnown \in BOOLEAN,
+            withdrawnPresent \in BOOLEAN:
+           LET booked == ba[1]
+               act == ba[2]
+               diff == IF act >= booked THEN act - booked ELSE booked - act
+               gateOk == figuresPresent /\ overheadKnown /\ withdrawnPresent
+                           /\ diff > ActualizationEpsilonC
+               hasPlan == IF ActualizationGateBug THEN figuresPresent ELSE gateOk
+               trueRes == w + pf + rw - dep - act
+               storedRes == IF ~hasPlan THEN Unknown
+                            ELSE IF ActualizationResidualDriftBug
+                                 THEN w + pf - dep - act
+                                 ELSE trueRes
+               negFlag == IF SuppressNegativeResidualFlagBug THEN FALSE
+                          ELSE (hasPlan /\ storedRes < -ActualizationEpsilonC)
+               fromUsd == booked
+               toUsd == IF hasPlan THEN act ELSE booked
+           IN actualized' = Append(actualized,
+                <<w, pf, rw, dep, booked, act, storedRes, hasPlan, negFlag,
+                  figuresPresent, overheadKnown, withdrawnPresent,
+                  fromUsd, toUsd>>)
   /\ UNCHANGED <<settled, finalizations, chunks, claims, pauseSteps>>
 
 \* Dyadic chunk lane: a probe divisor in {2,4,8} splits the sale amount.
@@ -198,7 +290,18 @@ TypeInvariant ==
   /\ Len(claims) <= MaxClaims
   /\ Len(pauseSteps) <= MaxPauseSteps
   /\ \A i \in DOMAIN settled: settled[i][4] \in Int
-  /\ \A i \in DOMAIN finalizations: finalizations[i][2] \in BOOLEAN
+  /\ \A i \in DOMAIN finalizations:
+       /\ finalizations[i][1] \in BOOLEAN
+       /\ finalizations[i][2] \in BOOLEAN
+  /\ \A i \in DOMAIN actualized:
+       /\ actualized[i][7] \in Int
+       /\ actualized[i][8] \in BOOLEAN
+       /\ actualized[i][9] \in BOOLEAN
+       /\ actualized[i][10] \in BOOLEAN
+       /\ actualized[i][11] \in BOOLEAN
+       /\ actualized[i][12] \in BOOLEAN
+       /\ actualized[i][13] \in Int
+       /\ actualized[i][14] \in Int
   /\ \A i \in DOMAIN chunks:
        /\ chunks[i][1] \in 1..MaxAmount
        /\ chunks[i][2] \in {2, 4, 8}
@@ -212,7 +315,11 @@ TypeInvariant ==
        /\ pauseSteps[i][2] \in BOOLEAN
        /\ pauseSteps[i][3] \in BOOLEAN
 
-\* Direct-leg composition matches the v39/v35 + both-legs-or-NULL algebra.
+\* Direct-leg composition matches the v39/v35 + both-legs-or-NULL algebra:
+\* fully priced groups book the component sum (direct leg once), and a
+\* group whose direct leg or a positive-intent job is unpriced books NULL.
+\* The core-priced-but-overhead-uncovered case is governed by
+\* OverheadCoverGate below, so each defect violates exactly one invariant.
 SettledCompositionMatches ==
   \A i \in DOMAIN settled:
     LET e == settled[i]
@@ -220,9 +327,19 @@ SettledCompositionMatches ==
         j1 == e[2]
         j2 == e[3]
         booked == e[4]
-    IN IF FullyPriced(src, j1, j2)
-       THEN booked = ExpectedComposition(src, j1, j2)
-       ELSE booked = Unknown
+    IN /\ (FullyPriced(src, j1, j2) => booked = ExpectedComposition(src, j1, j2))
+       /\ (~CorePriced(src, j1, j2) => booked = Unknown)
+
+\* A group whose gross proceeds do not cover the measured entry overhead
+\* stays NULL rather than booking the floored remainder; never a number.
+OverheadCoverGate ==
+  \A i \in DOMAIN settled:
+    LET e == settled[i]
+        src == e[1]
+        j1 == e[2]
+        j2 == e[3]
+        booked == e[4]
+    IN ~OverheadCovered(src, j1, j2) => booked = Unknown
 
 \* A settlement group never finalizes while an unconfirmed sibling remains.
 NoPrematureFinalization ==
@@ -232,11 +349,34 @@ NoPrematureFinalization ==
 FinalizeRequiresConfirmedJobs ==
   \A i \in DOMAIN finalizations: finalizations[i][2] = TRUE
 
-\* Actualization residual identity holds exactly.
+\* The actualization plan gate, restated from the recorded inputs: a plan
+\* exists iff both figures are present, overhead is measured, a withdrawn
+\* net exists, and |actual - booked| clears the epsilon (the engine
+\* returns null at diff <= epsilon, so diff = epsilon is not a plan).
+ActualizationGateRespected ==
+  \A i \in DOMAIN actualized:
+    LET e == actualized[i]
+        diff == IF e[6] >= e[5] THEN e[6] - e[5] ELSE e[5] - e[6]
+    IN e[8] = (e[10] /\ e[11] /\ e[12] /\ diff > ActualizationEpsilonC)
+
+\* Actualization residual identity holds exactly for every planned
+\* revision, and the rewrite moves booked -> actual verbatim; with no
+\* plan the booked figure stands (to = from).
 ActualizationResidualIdentity ==
   \A i \in DOMAIN actualized:
     LET e == actualized[i]
-    IN e[5] = e[1] + e[2] + e[3] - e[4] - e[6]
+    IN /\ (e[8] => (e[7] = e[1] + e[2] + e[3] - e[4] - e[6]
+                     /\ e[13] = e[5] /\ e[14] = e[6]))
+       /\ (~e[8] => e[14] = e[13])
+
+\* The negative-residual flag honestly reflects the residual booked for
+\* the DB rewrite: set iff a plan exists and that residual is below
+\* -epsilon. (A wrong residual itself is caught by
+\* ActualizationResidualIdentity, not double-counted here.)
+NegativeResidualFlagged ==
+  \A i \in DOMAIN actualized:
+    LET e == actualized[i]
+    IN e[9] = (e[8] /\ e[7] < -ActualizationEpsilonC)
 
 \* Dyadic chunk conservation: chunk + remainder = amount.
 ChunkConservation ==

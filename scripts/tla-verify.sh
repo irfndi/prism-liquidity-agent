@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # TLA+ verification with everystate (100% native, ZERO Java): the ledger/halt
 # model (incl. the v35 settlement-proceeds composition), the Settlement model
-# (v39 direct-leg + v35 fallback, sibling-wait finalization, actualization
-# residual identity, dyadic chunk conservation), PositionsRisk (multi-pool x
+# (v39 direct-leg + v35 fallback behind the overhead-cover gate, sibling-wait
+# and confirmed-jobs finalization, actualization plan gate/residual/negative
+# flag, dyadic chunk conservation), PositionsRisk (multi-pool x
 # multi-position caps/exposure/cooldown/EXIT precedence), Proposals (queue
 # transitions/expiry/replace/queue-full/structural gates/mode application),
 # ProposalConsumption (3-valued consumed marker + pendingVerification hold),
@@ -237,12 +238,17 @@ run_must_pass Venue.tla VenueClaimableFixed.cfg "VenueClaimableFixed (claimable-
 run_must_fail Venue.tla VenueEmbeddedFeeBuggy.cfg "buggy embedded-fee accounting" EmbeddedFeeNoDoubleCount
 run_must_fail Venue.tla VenuePartialCloseBuggy.cfg "buggy locked/partial exit" ClosedOnlyAfterCleanExit
 
-run_must_pass Settlement.tla SettlementFixed.cfg "SettlementFixed (v39/v35 direct-leg once, sibling wait, actualization residual, dyadic chunks)"
+run_must_pass Settlement.tla SettlementFixed.cfg "SettlementFixed (v39/v35 direct-leg once, overhead-cover gate, sibling wait + confirmed jobs, actualization gate/residual/negative flag, dyadic chunks)"
 run_must_fail Settlement.tla SettlementDoubleCountBuggy.cfg "buggy settlement double-count" SettledCompositionMatches
 run_must_fail Settlement.tla SettlementSiblingBuggy.cfg "buggy settlement premature sibling finalization" NoPrematureFinalization
 run_must_fail Settlement.tla SettlementChunkBuggy.cfg "buggy settlement chunk drift" ChunkConservation
 run_must_fail Settlement.tla SettlementClaimBuggy.cfg "buggy settlement claim race (submit while rival holds lease)" NoSubmitWithoutClaim
 run_must_fail Settlement.tla SettlementPauseBuggy.cfg "buggy settlement pause re-read overwrites unpersisted latch" UnpersistedPauseStaysArmed
+run_must_fail Settlement.tla SettlementUnconfirmedJobBuggy.cfg "buggy settlement unconfirmed-job finalization" FinalizeRequiresConfirmedJobs
+run_must_fail Settlement.tla SettlementOverheadCoverBuggy.cfg "buggy settlement overhead-cover drop" OverheadCoverGate
+run_must_fail Settlement.tla SettlementActualizationDriftBuggy.cfg "buggy settlement actualization residual drift" ActualizationResidualIdentity
+run_must_fail Settlement.tla SettlementActualizationGateBuggy.cfg "buggy settlement actualization gate drop" ActualizationGateRespected
+run_must_fail Settlement.tla SettlementNegativeResidualBuggy.cfg "buggy settlement negative-residual flag suppress" NegativeResidualFlagged
 
 run_must_pass PositionsRisk.tla PositionsRiskFixed.cfg "PositionsRiskFixed (per-pool/global caps, aggregate exposure, EXIT precedence, cooldown, no re-entry)"
 run_must_fail PositionsRisk.tla PositionsRiskPoolCapBuggy.cfg "buggy positions per-pool cap" PoolCountWithinCap
