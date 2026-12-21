@@ -199,8 +199,7 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
       AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxDailyDrawdownPct,
       100,
     );
-    // SOL-denominated daily drawdown (docs/plan/2026-12-15-sol-denominated-
-    // drawdown-and-pnl.md): telemetry seeding defaults ON (observability
+    // SOL-denominated daily drawdown: telemetry seeding defaults ON (observability
     // only — persists a baseline, never blocks); gate enforcement defaults
     // OFF and needs a positive MAX_SOL_DAILY_DRAWDOWN_PCT. USD behavior is
     // unchanged unless the operator explicitly enables the SOL gate.

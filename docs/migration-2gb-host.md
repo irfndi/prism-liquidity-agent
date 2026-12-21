@@ -120,7 +120,7 @@ Only after that profile shows one clean cycle:
 sudo systemctl enable --now prism-profile@prism-paper-growth.service
 ```
 
-Then measure (`docs/plan/box-prismd-deploy.md` §4):
+Then measure the units (CPU/RSS per systemd unit):
 
 ```sh
 systemd-cgtop --cpu=memory -n 1 -b | grep -i prism
@@ -159,13 +159,13 @@ sudo systemctl stop prism-profile@prism-paper-bin20.service
 # 2. put the previous database back
 mv /root/.local/share/prism/prism-review-20260905.db.pre-restore-<epoch> \
    /root/.local/share/prism/prism-review-20260905.db
-# 3. previous binary (TS tarball rollback, docs/plan/box-prismd-deploy.md §5)
+# 3. previous binary (TS tarball rollback — keep the prior release tarball)
 # 4. start and confirm one cycle
 sudo systemctl start prism-profile@prism-paper-bin20.service
 ```
 
-Rehearse on one profile, never both (§6 soak guard in
-`docs/plan/box-prismd-deploy.md`).
+Rehearse on one profile, never both (soak-guard: prove one profile clean
+before enabling the next).
 
 ---
 

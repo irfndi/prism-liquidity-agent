@@ -50,7 +50,7 @@ export function logReplayLimitations(): void {
   log.warn("  • Rotation exits are NOT modeled (AX-P): live rotation compares");
   log.warn("    NET APR across held positions portfolio-wide and frees a slot");
   log.warn("    for another pool — no cross-pool state exists in this per-pool");
-  log.warn("    driver to compare or free. See docs/replay-calibration.md.");
+  log.warn("    driver to compare or free. Replay calibration is a local exercise.");
   log.warn("  • Hot-window lane and evolved thresholds are opt-in inputs");
   log.warn("    (--hot-window; DB evolved metadata on the replay source).");
   const unmodeledLanes = UNMODELED_REPLAY_LANES.map(

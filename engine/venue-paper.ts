@@ -1,6 +1,5 @@
 /**
- * Pure venue-aware paper helpers (milestone M3 seam of docs/plan/
- * 2026-12-15-multi-venue-expansion.md).
+ * Pure venue-aware paper helpers.
  *
  * Read-only and fail-closed: unknown liquidity/prices return an explicit
  * "unknown" result (never a fabricated mark). Constant-product marks include

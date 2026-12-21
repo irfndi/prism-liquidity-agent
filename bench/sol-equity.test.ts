@@ -1,6 +1,5 @@
 /**
  * SOL-denominated equity/drawdown pure helpers + config defaults.
- * Design: docs/plan/2026-12-15-sol-denominated-drawdown-and-pnl.md
  *
  * Failure modes enumerated first (each gets a directed case):
  * - missing/zero/negative/NaN/Infinity SOL price -> null, never a fallback

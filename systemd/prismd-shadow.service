@@ -14,7 +14,7 @@
 # ```
 #
 # The profile path is positional (`ExecStart=.../prismd /root/.prismd/shadow.env`);
-# see `docs/plan/box-prismd-deploy.md` §7 for the env-mirror recipe that makes the
+# the env-mirror recipe in `docs/migration-2gb-host.md` makes the
 # shadow read the SAME book as the profile it shadows.
 
 [Unit]

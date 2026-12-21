@@ -1,6 +1,5 @@
 /**
- * Pure read-only pool triage report (milestone M1 of
- * docs/plan/2026-12-15-multi-venue-expansion.md).
+ * Pure read-only pool triage report.
  *
  * Takes one normalized `VenuePoolSnapshot` and states, in plain terms, what
  * kind of LP it is, which safety/measurement facts are missing, and which

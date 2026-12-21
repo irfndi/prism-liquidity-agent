@@ -1842,8 +1842,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
             },
             wireBytes: wireSnapshot.totals.totalBytes,
             wireRequests: wireSnapshot.totals.count,
-            // SOL twin telemetry (null = unknown this cycle/day; see
-            // docs/plan/2026-12-15-sol-denominated-drawdown-and-pnl.md).
+            // SOL twin telemetry (null = unknown this cycle/day).
             dailyDrawdownPctSol: rt.dailyDrawdownPctSol,
             solPriceUsdForEquity: rt.effectiveSolPriceForEquity(),
             dailyBaselineEquitySol: rt.dailyBaselineEquitySol,

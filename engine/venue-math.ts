@@ -1,6 +1,5 @@
 /**
- * Pure venue math helpers (milestones M1/M3 of
- * docs/plan/2026-12-15-multi-venue-expansion.md).
+ * Pure venue math helpers.
  *
  * Everything here is read-only, fail-closed math: invalid, missing, negative,
  * non-finite, or out-of-range inputs resolve to `null` (or `false` for

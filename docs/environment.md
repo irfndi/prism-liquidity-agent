@@ -11,7 +11,7 @@ Precedence (highest wins): **process env / systemd `Environment=` > `.env` file 
 - **One config dir = one wallet/identity** (`PRISM_CONFIG_DIR`, default `~/.config/prism`; box profiles use `~/.config/prism-<name>`). Run as many wallets/profiles side by side as you like — each dir isolates credentials, profile config, and (via `SQLITE_DB_PATH`) its book.
 - **Secrets only in `.env`** (mode 0600): API keys, `WALLET_PRIVATE_KEY`, keyed RPC URLs. Never put secrets in `config.toml` or the DB sidecar (`prism config profile` refuses secret-looking keys). Config files are tracked in git; secret-scanner enforcement (gitleaks/GitGuardian) is external/none — not wired in CI.
 - **Env-only keys** (`ENV_ONLY_KEYS` in `engine/config/fields.ts`): every secret-shaped key, every `*_URL` override, `PRISM_CREDENTIALS_FILE`, `PRISM_VEC0_PATH`, `CLOUDFLARE_ACCOUNT_ID`, `OPENCODE_ORG_ID`, and the module-only `PYTH_*` set. These are refused from `config.toml`/profiles/DB at load and live only in process env/`.env`; consumers read the layered `AppConfig` value (config-first, process-env fallback only for hand-built configs without the field), never a parallel env-only path. `bun run docs:audit` gates that each explicit env-only key is documented as env-only here.
-- **Strategy/profile config in `config.toml`** (same dir): nested tables are organizational; every leaf is a full ENV-style key. Install/swap strategies with `prism config profile <path.toml>`, restart to apply. Shipped profiles are templates (all paper-first): `profiles/paper-bear.toml`, `profiles/paper-runner.toml`, `profiles/paper-aggressive.toml`, `profiles/paper-meme.toml`, `profiles/paper-fallen-angel.toml`, `profiles/paper-rotation.toml`, `profiles/paper-autonomous-shadow.toml`, `profiles/paper-recovery.toml` (DRAFT — install requires `prism config profile --force`), `profiles/paper-sol-bid.toml` (PAPER-ONLY SOL deep-bid research lane — isolated profile dir; config load refuses the lane outside `PAPER_TRADING=true`), `profiles/paper-sol-bid-shallow.toml` (PAPER-ONLY single-variable shallow wide-Spot A/B — same lane at depth 0.30 vs 0.71), and `profiles/paper-support-range.toml` (PAPER-ONLY support-anchored asymmetric range A/B lane — isolated profile dir; config load refuses the lane outside `PAPER_TRADING=true`; see `docs/support-range-lane.md`).
+- **Strategy/profile config in `config.toml`** (same dir): nested tables are organizational; every leaf is a full ENV-style key. Install/swap strategies with `prism config profile <path.toml>`, restart to apply. The only bundled profile is `profiles/default.toml` (conservative paper baseline at code defaults). User-owned profiles live outside the repo checkout; install one by path with `prism config profile <path.toml>` (absolute, relative, or `~/…`), and keep private/tuned profiles out of the public tree.
 - **Runtime tweaks via DB sidecar**: `prism config set KEY VALUE` (allowlist, clamped; takes effect on next engine start; env/yaml shadow it when set).
 - **Verify, don't guess**: `prism config show` prints the effective value per key with its source layer and shadow warnings (secrets redacted); `prism config get KEY` resolves one key. Overlapping keys across systemd drop-ins and `.env` silently resolve to systemd — `config show` is how you catch that.
 
@@ -31,7 +31,7 @@ Fleet telemetry (`engine/fleet-telemetry.ts`, `cli/telemetry.ts`) is **OFF by de
 
 ## Feature lanes: mass vs profile-selected
 
-Classification is by code default + shipped-profile evidence, not by flag name:
+Classification is by code default, not by flag name:
 
 - **Mass, default-on** — TA gates (`TA_GATE_ENABLED=true`, `TA_LIMIT_PROXY_ENABLED=true`,
   TA-exhaustion): the bear-lane damper/shape/proxy/profit-lock ships on in every
@@ -42,38 +42,28 @@ Classification is by code default + shipped-profile evidence, not by flag name:
   brands the feature. Market-scan still needs `MARKET_SCAN_ENABLED=true`;
   idle-redeploy needs `IDLE_REDEPLOY_ENABLED=true`; auto-swap needs
   `AUTO_SWAP_ENTRY=true`; autonomous shadow needs `AUTONOMOUS_TOKEN_MODE=shadow`
-  (see `profiles/paper-autonomous-shadow.toml`).
+  (enable it in your own local profile).
 - **Profile-selected (correct)** — `HOT_WINDOW`, market-runner (`MARKET_SCAN_RUNNER_*`),
   mint-authority runner exemption (`MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER`),
   `LAUNCH_*` execution, copy signals (`COPY_SIGNALS_*`), and fee accumulation
   (`FEE_DESTINATION=accumulate-*`): each ships OFF by default and a profile turns
-  it on deliberately (`profiles/paper-meme.toml` selects hot-window + runner +
-  launch; `profiles/paper-runner.toml` selects runner + launch).
-- **FALLEN_ANGEL — profile-selected via `profiles/paper-fallen-angel.toml`**:
-  intended profile-selected, but previously orphaned (no shipped profile enabled
-  it, and the flag alone no-ops without its discovery prerequisite). The shipped
-  profile now satisfies the whole chain explicitly: `FALLEN_ANGEL_ENABLED=true`
-  plus `ENABLE_POOL_DISCOVERY=true` for `shouldDiscoverPools` (discovery+paper OR
-  autonomous!=off) — see `docs/fallen-angel-mode.md`.
-- **MARKET_SCAN_ROTATION — profile-selected via `profiles/paper-rotation.toml`**:
-  wired in code but previously had no copyable profile; the rotation profile
-  (runner chassis + `MARKET_SCAN_ROTATION_ENABLED=true`) is now the staged trial.
-- **Bid-ask live-lane toolkit — profile-selected via `profiles/live-bidask.toml`**:
+  it on deliberately in your own local profile.
+- **FALLEN_ANGEL — opt-in** (`FALLEN_ANGEL_ENABLED`): off by default; enabling it also requires its discovery prerequisite (`ENABLE_POOL_DISCOVERY=true` for `shouldDiscoverPools` — discovery+paper OR autonomous!=off) in your own profile.
+- **MARKET_SCAN_ROTATION — opt-in** (`MARKET_SCAN_ROTATION_ENABLED`): wired in code, off by default; enable it in your own local profile.
+- **Bid-ask live-lane toolkit — opt-in (your own profile)**:
   bid-ask flip-up (`BIDASK_FLIP_*`), bonus-stage token-side hold (`BONUS_STAGE_*`),
   TP re-arm (`TP_REARM_*`), the short-window volume hot trigger
   (`HOT_WINDOW_MIN_VOLUME_1M_USD` / `HOT_WINDOW_MIN_VOLUME_5M_USD`), and the
   per-lane hot entry shape (`HOT_WINDOW_ENTRY_STRATEGY_TYPE`). All ship OFF/default
   except the hot entry shape (`spot`) so existing profiles keep their behavior;
-  the profile is paper-first (flip `PAPER_TRADING=false` in `.env` only after the
-  paper book is halt-green).
-- **Support-anchored asymmetric range — profile-selected via `profiles/paper-support-range.toml`**:
-  opt-in normal-lane range mode (`SUPPORT_RANGE_*`, default OFF) that anchors the
-  lower band to the nearest credible daily Fib / Supertrend support (fallback
-  −50% below active, widened to −70% at TA extreme peaks or far-below support),
-  keeps a modest upper band, aligns/clamps to venue width caps, and targets a
-  50:50 quote/base entry split where two-sided funding is available. Paper-only
-  by code (config load refuses enabled + `PAPER_TRADING=false`); see
-  `docs/support-range-lane.md` + `engine/support-range.ts`.
+  validate on paper before any live use.
+- **Support-anchored asymmetric range — opt-in, paper-only**
+  (`SUPPORT_RANGE_ENABLED`, default OFF; config load refuses enabled +
+  `PAPER_TRADING=false`): anchors the normal-lane lower band to the nearest
+  credible support else the configured default, widens on extreme TA peaks /
+  far-below support, and stamps support-invalidation/timebox metadata.
+  Enable it only in your own local paper profile; implementation in
+  `engine/support-range.ts`.
 - **Legacy discovery is superseded plumbing** — `ENABLE_POOL_DISCOVERY` +
   blank-watchlist discovery remains only as the fallen-angel prerequisite above
   and the migration conversion source; market-scan is the mass discovery path.
@@ -83,8 +73,8 @@ Classification is by code default + shipped-profile evidence, not by flag name:
   `AUTO_COMPOUND_FEES=true` to redeposit live claims; `FEE_DESTINATION=accumulate-*`
   converts the claim instead of leaving/compounding it.
 
-Profiles state their selected lanes in their headers (opt-in lanes selected by
-that profile vs the mass features above).
+Your own local profile states its selected lanes explicitly; the bundled
+`profiles/default.toml` enables no speculative lane.
 
 | Variable                      | Default                                                            | Meaning                                                                                                            |
 | ----------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
@@ -106,7 +96,7 @@ that profile vs the mass features above).
 | `PAPER_RENT_LOCK_LAMPORTS`    | `45000000`                                                         | Refundable position/bin-array/ATA rent lock (lamports) debited from paper cash while a position is open and returned exactly on close. `0` disables. |
 | `PAPER_PRIORITY_FEE_USD`      | `0.001`                                                            | Paper per-transaction priority fee (USD) folded into entry/exit execution-reality overhead. |
 | `PAPER_USE_LIVE_SOL_PRICE`    | `true`                                                             | Use the cycle's live SOL price (floored at `SOL_PRICE_USD`) for paper rent-lock/close valuation instead of a hardcoded constant. |
-| `AUTONOMOUS_TOKEN_MODE`       | `off`                                                              | Autonomous candidate lifecycle: `off` \| `shadow` \| `canary` \| `live`. Shadow observes candidates only and never sends (safe first rung; `profiles/paper-autonomous-shadow.toml`). | |
+| `AUTONOMOUS_TOKEN_MODE`       | `off`                                                              | Autonomous candidate lifecycle: `off` \| `shadow` \| `canary` \| `live`. Shadow observes candidates only and never sends (safe first rung). | |
 | `AUTO_SWAP_ENTRY`             | `false`                                                            | Auto-swap USDC into a missing pool token before a live ENTER (mass-but-invisible plumbing; never overrides the single-sided native-deposit path). | |
 | `SCAN_INTERVAL_MS`            | `600000`                                                           | Target start-to-start scan interval (10 min); the scheduler paces from cycle start, so overruns shorten the following sleep instead of shifting cadence. |
 | `SCAN_CYCLE_BUDGET_MS`        | `0`                                                                | Per-cycle wall-clock budget for NEW-pool evaluations (held pools always scan first and are never skipped). Once elapsed since cycle start reaches the budget, remaining new pools are skipped this cycle (counted as `budgetSkipped` in the cycle-complete log; not a core-data failure). `0` = disabled/unbounded. |
@@ -305,13 +295,13 @@ All **strategy entry screens** in this section are **opt-in and ENTER-only by co
 | `REALIZED_PNL_HALT_WINDOW`    | `100`                                                              | Number of most-recent closed positions whose realized PnL is summed for the rolling halt (min 1). |
 | `REALIZED_PNL_HALT_THRESHOLD_USD` | `-20`                                                          | USD threshold below which the rolling realized-PnL sum trips the halt.   |
 | `REALIZED_PNL_HALT_SOL_THRESHOLD` | `0`                                                            | SOL-denominated halt threshold (AX-R). `0` = disabled (USD halt above). When `< 0`, the rolling halt sums SOL-denominated realized PnL (`realized_pnl_sol`, proceeds converted at the exit SOL price minus basis at the entry SOL price) over the same window and trips below this SOL value — SOL price moves between entry and exit never trip or clear a SOL halt. Closes without a SOL figure (legacy/pre-AX-R rows) are filtered, never zeroed; an empty SOL-known window never halts. |
-| `SOL_DAILY_DRAWDOWN_TELEMETRY_ENABLED` | `true`                                                     | SOL-denominated daily-drawdown telemetry (observability only, never blocks): seeds/persists the SOL day baseline (`equitySol` = measured USD equity / live SOL price at seed, minus today's SOL realized sum) and computes daily SOL drawdown beside the USD gate. Unknown live SOL price → SOL figures unknown (null), USD untouched; the `SOL_PRICE_USD` config fallback is never used for conversion. See `docs/plan/2026-12-15-sol-denominated-drawdown-and-pnl.md`. |
+| `SOL_DAILY_DRAWDOWN_TELEMETRY_ENABLED` | `true`                                                     | SOL-denominated daily-drawdown telemetry (observability only, never blocks): seeds/persists the SOL day baseline (`equitySol` = measured USD equity / live SOL price at seed, minus today's SOL realized sum) and computes daily SOL drawdown beside the USD gate. Unknown live SOL price → SOL figures unknown (null), USD untouched; the `SOL_PRICE_USD` config fallback is never used for conversion. |
 | `SOL_DAILY_DRAWDOWN_ENABLED` | `false`                                                            | SOL daily-drawdown gate enforcement (opt-in). When on (with a positive `MAX_SOL_DAILY_DRAWDOWN_PCT`), a known SOL drawdown at/above the threshold arms the same `daily_drawdown` safety pause as the USD gate (additive union; EXIT stays free; auto-resolution requires both denominations clear). Disabled/unknown/zero-threshold never arms. Live enablement needs operator approval + paper telemetry calibration. |
 | `MAX_SOL_DAILY_DRAWDOWN_PCT` | `0`                                                              | SOL daily-drawdown threshold percent (0–100, 0 = gate off). Inert unless `SOL_DAILY_DRAWDOWN_ENABLED=true`. Calibrate from telemetry before enabling; candidate starting points are documented in the plan (paper trial 8, live candidate 10 — not defaults). |
-| `SOL_BID_RESEARCH_ENABLED` | `false` | Paper-only SOL deep-bid research lane master switch (decoded SOL-only bot playbook). **Config load dies when enabled with `PAPER_TRADING=false`**; when active only SOL-quoted launch/runner entries open positions, the normal lane and idle-redeploy are blocked, and the profile's research geometry replaces the generic dip band. See `profiles/paper-sol-bid.toml` (deep 0.71) + `profiles/paper-sol-bid-shallow.toml` (shallow 0.30 wide-Spot A/B) + `engine/sol-bid-research.ts`. |
+| `SOL_BID_RESEARCH_ENABLED` | `false` | Paper-only SOL deep-bid research lane master switch. **Config load dies when enabled with `PAPER_TRADING=false`**; when active only SOL-quoted launch/runner entries open positions, the normal lane and idle-redeploy are blocked, and the lane's configured geometry replaces the generic dip band. Enable only in your own local paper profile; implementation in `engine/sol-bid-research.ts`. |
 | `SOL_BID_RESEARCH_DEPTH_PCT` | `0.71` | Lower-edge price drop from the active bin for the deep flat SOL bid band (fraction, bounded 0.05–0.95). Band sits wholly below market (upper offset −1); infeasible widths are rejected with an audited `[sol-bid-range]` reason instead of silently shrinking. The shallow A/B profile pins `0.30` (article wide one-sided Spot shallow bucket) so only depth differs from the deep profile. |
 | `SOL_BID_RESEARCH_EXIT_SWAP_COST_PCT` | `0.03` | Modeled Jupiter exit shortfall applied ONLY to the acquired token-X leg at paper close (fraction, bounded 0–0.5) — a single-sided SOL bid needs no entry swap and mostly-unfilled quote bids pay no swap cost. Tx/harvest/fee-conversion cost still applies. |
-| `SUPPORT_RANGE_ENABLED` | `false` | Paper-only opt-in support-anchored asymmetric normal-lane range mode (default OFF). **Config load dies when enabled with `PAPER_TRADING=false`**. When active, normal-lane ENTERs derive the lower bound from the nearest credible support else the configured default lower band, widen to the extended band on extreme TA peaks / far-below support, keep a modest upper band, clamp to venue width caps, target a 50:50 quote/base entry split, and stamp support-invalidation/timebox metadata. See `profiles/paper-support-range.toml` + `engine/support-range.ts`. |
+| `SUPPORT_RANGE_ENABLED` | `false` | Paper-only opt-in support-anchored asymmetric normal-lane range mode (default OFF). **Config load dies when enabled with `PAPER_TRADING=false`**. When active, normal-lane ENTERs derive the lower bound from the nearest credible support else the configured default lower band, widen to the extended band on extreme TA peaks / far-below support, keep a modest upper band, clamp to venue width caps, target a 50:50 quote/base entry split, and stamp support-invalidation/timebox metadata. Enable only in your own local paper profile; implementation in `engine/support-range.ts`. |
 | `SUPPORT_RANGE_DEFAULT_LOWER_PCT` | `0.5` | Default lower band as a fraction below the active bin (bounded 0.05–0.95), used when support is unknown/broken or as the base before widening. |
 | `SUPPORT_RANGE_EXTENDED_LOWER_PCT` | `0.7` | Widened lower band (bounded 0.05–0.95, never below the default) applied when TA signals an extreme peak/extreme rally or support sits farther below than the default band (capped at this fraction). |
 | `SUPPORT_RANGE_UPPER_PCT` | `0.05` | Modest upper band above the active bin (bounded 0–0.5); bin-aligned with at least a 2-bin active-bin margin for the SDK two-sided guard. |

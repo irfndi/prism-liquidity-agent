@@ -5,8 +5,10 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
@@ -53,16 +55,50 @@ function isLegacyYamlProfilePath(arg: string): boolean {
   return arg.endsWith(".yaml") || arg.endsWith(".yml");
 }
 
-/** Resolve a profile arg: explicit path, else ./profiles/<name>, else <installDir>/profiles/<name>. */
+/**
+ * Expand a leading `~/` (user-owned local profiles outside the checkout are
+ * conventionally referenced that way). Only a leading tilde segment expands;
+ * `~user` forms are left untouched rather than guessed.
+ */
+function expandUserHome(arg: string): string {
+  // $HOME first: some runtimes cache os.homedir() at process start, and an
+  // operator-supplied HOME (tests, systemd User=) is the intended home.
+  const home = process.env.HOME ?? homedir();
+  if (arg === "~") return home;
+  if (arg.startsWith("~/") || arg.startsWith("~\\")) return join(home, arg.slice(2));
+  return arg;
+}
+
+/**
+ * An explicit `.json`/`.txt`/… profile arg can never parse as TOML tuning
+ * config; refuse it by name instead of reporting a misleading "not found".
+ * Bare names (no extension) stay valid bundled-profile shorthand.
+ */
+function unsupportedProfileExtension(arg: string): string | undefined {
+  if (isLegacyYamlProfilePath(arg)) return undefined;
+  const base = basename(expandUserHome(arg));
+  const match = /\.[^/.]+$/.exec(base);
+  if (match === null || match[0] === ".toml") return undefined;
+  return `Profile must be a .toml file: ${arg} (got ${match[0]})`;
+}
+
+/**
+ * Resolve a profile arg: explicit path (absolute, relative, or `~/…`) first,
+ * else — for bare names only — ./profiles/<name>, then
+ * <installDir>/profiles/<name>. Explicit paths never fall back to the
+ * bundled directory, so a private local profile can never be silently
+ * shadowed by a same-named bundled file.
+ */
 export function resolveProfilePath(
   arg: string,
   opts: ProfileInstallOptions = {},
 ): string | undefined {
   if (isLegacyYamlProfilePath(arg)) return undefined;
-  const variants = arg.endsWith(".toml") ? [arg] : [arg, `${arg}.toml`];
+  const expanded = expandUserHome(arg);
+  const variants = expanded.endsWith(".toml") ? [expanded] : [expanded, `${expanded}.toml`];
   const candidates: string[] = [];
   for (const v of variants) candidates.push(v);
-  if (!arg.includes("/") && !arg.includes("\\")) {
+  if (!expanded.includes("/") && !expanded.includes("\\")) {
     for (const dir of bundledProfileDirs(opts)) {
       for (const v of variants) candidates.push(join(dir, basename(v)));
     }
@@ -176,6 +212,50 @@ function profileKeyRefusal(values: ReadonlyMap<string, string>): string | undefi
   return undefined;
 }
 
+type ProfileTextRead =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly error: string };
+
+function readProfileText(resolved: string): ProfileTextRead {
+  try {
+    if (!statSync(resolved).isFile()) {
+      return {
+        ok: false,
+        error: `Profile is not a regular file: ${resolved}\nPass a .toml file path to your own profile or a bare bundled profile name.`,
+      };
+    }
+    return { ok: true, text: readFileSync(resolved, "utf8") };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Could not read profile ${resolved}: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+function profileNotFoundError(arg: string, opts: ProfileInstallOptions): string {
+  const available = listBundledProfiles(opts);
+  return `Profile not found: ${arg}\nAvailable bundled profiles: ${available.length > 0 ? available.join(", ") : "(none found)"}\nPass a path to your own profile (absolute, relative, or ~/… — keep private profiles outside the repo) or a bare bundled profile name.`;
+}
+
+function validateParsedProfile(
+  values: ReadonlyMap<string, string>,
+  text: string,
+  opts: ProfileInstallOptions,
+): string | undefined {
+  const keyRefusal = profileKeyRefusal(values);
+  if (keyRefusal !== undefined) return keyRefusal;
+  const valueErrors = validateProfileValues(values);
+  if (valueErrors.length > 0) {
+    return `Profile values failed validation: ${valueErrors.join("; ")}`;
+  }
+  if (values.size === 0) return "Profile contributed no config keys.";
+  if (isDraftProfile(text) && opts.force !== true) {
+    return "Profile is marked DRAFT / NOT installed — refusing without --force. Pass --force to install it anyway.";
+  }
+  return undefined;
+}
+
 function loadAndValidateProfile(
   arg: string,
   opts: ProfileInstallOptions,
@@ -184,49 +264,74 @@ function loadAndValidateProfile(
   if (isLegacyYamlProfilePath(arg)) {
     return { ok: false, error: YAML_PROFILE_REFUSAL };
   }
+  const extensionError = unsupportedProfileExtension(arg);
+  if (extensionError !== undefined) {
+    return { ok: false, error: extensionError };
+  }
   const resolved = resolveProfilePath(arg, opts);
-  if (!resolved) {
-    const available = listBundledProfiles(opts);
-    return {
-      ok: false,
-      error: `Profile not found: ${arg}\nAvailable bundled profiles: ${available.length > 0 ? available.join(", ") : "(none found)"}\nPass a path or a bare bundled profile name.`,
-    };
-  }
-  const text = readFileSync(resolved, "utf8");
-  const parsed = parseConfigTomlText(text);
+  if (!resolved) return { ok: false, error: profileNotFoundError(arg, opts) };
+  const read = readProfileText(resolved);
+  if (!read.ok) return { ok: false, error: read.error };
+  const parsed = parseConfigTomlText(read.text);
   for (const w of parsed.warnings) messages.push(`[config-toml] ${w}`);
-  const keyRefusal = profileKeyRefusal(parsed.values);
-  if (keyRefusal !== undefined) {
-    return { ok: false, error: keyRefusal };
-  }
-  const valueErrors = validateProfileValues(parsed.values);
-  if (valueErrors.length > 0) {
-    return { ok: false, error: `Profile values failed validation: ${valueErrors.join("; ")}` };
-  }
-  if (parsed.values.size === 0) {
-    return { ok: false, error: "Profile contributed no config keys." };
-  }
-  if (isDraftProfile(text) && opts.force !== true) {
+  if (parsed.parseError !== null) {
     return {
       ok: false,
-      error:
-        "Profile is marked DRAFT / NOT installed — refusing without --force. Pass --force to install it anyway.",
+      error: `Profile TOML parse failed (${resolved}): ${parsed.parseError} — fix the file and retry; nothing was installed.`,
     };
   }
-  return { ok: true, resolved, text, values: parsed.values };
+  const validationError = validateParsedProfile(parsed.values, read.text, opts);
+  if (validationError !== undefined) return { ok: false, error: validationError };
+  return { ok: true, resolved, text: read.text, values: parsed.values };
+}
+
+/**
+ * Config lanes the engine refuses to load outside paper trading
+ * (engine/config-service.ts dies on SOL_BID_RESEARCH_ENABLED /
+ * SUPPORT_RANGE_ENABLED / HEDGE_SHADOW_ENABLED with PAPER_TRADING=false).
+ * Checked by VALUE here so an arbitrarily named user-owned local profile
+ * fails at install time with a clear message instead of killing the next
+ * engine start.
+ */
+export const PAPER_ONLY_PROFILE_KEYS: ReadonlyArray<string> = [
+  "SOL_BID_RESEARCH_ENABLED",
+  "SUPPORT_RANGE_ENABLED",
+  "HEDGE_SHADOW_ENABLED",
+];
+
+function effectivePaperTradingRaw(
+  values: ReadonlyMap<string, string>,
+  dotEnv: ReadonlyMap<string, string>,
+  incumbent: ReadonlyMap<string, string>,
+): string | undefined {
+  // Layer precedence for the incoming config.toml: process env > .env >
+  // the incoming profile values > the incumbent config.toml.
+  return (
+    process.env.PAPER_TRADING ??
+    dotEnv.get("PAPER_TRADING") ??
+    values.get("PAPER_TRADING") ??
+    incumbent.get("PAPER_TRADING")
+  );
 }
 
 function profilePaperGuardError(
   resolved: string,
+  values: ReadonlyMap<string, string>,
   dotEnv: ReadonlyMap<string, string>,
   incumbent: ReadonlyMap<string, string>,
 ): string | undefined {
+  const effectivePaperRaw = effectivePaperTradingRaw(values, dotEnv, incumbent);
+  const isLive = parseConfigBoolean(effectivePaperRaw ?? "") === false;
+  if (!isLive) return undefined;
   // A paper-* profile must never silently land on a live box.
-  if (!basename(resolved).startsWith("paper-")) return undefined;
-  const effectivePaperRaw =
-    process.env.PAPER_TRADING ?? dotEnv.get("PAPER_TRADING") ?? incumbent.get("PAPER_TRADING");
-  if (parseConfigBoolean(effectivePaperRaw ?? "") === false) {
+  if (basename(resolved).startsWith("paper-")) {
     return `Refusing to install paper profile ${basename(resolved)} while PAPER_TRADING=false (live). Switch to paper first or install a live profile.`;
+  }
+  const paperOnlyKeys = PAPER_ONLY_PROFILE_KEYS.filter(
+    (key) => parseConfigBoolean(values.get(key) ?? "") === true,
+  );
+  if (paperOnlyKeys.length > 0) {
+    return `Refusing to install profile ${resolved}: ${paperOnlyKeys.join(", ")} is paper-only but PAPER_TRADING=false (live). Remove those keys or switch to paper first.`;
   }
   return undefined;
 }
@@ -319,7 +424,7 @@ export function runProfileInstall(
   const envPath = opts.envPath ?? getPrismEnvPath();
   const { dest, dotEnv, incumbent } = loadProfileLayers(configDir, envPath);
 
-  const paperError = profilePaperGuardError(resolved, dotEnv, incumbent);
+  const paperError = profilePaperGuardError(resolved, values, dotEnv, incumbent);
   if (paperError) return profileFailResult(messages, opts, paperError, resolved, dest);
 
   profileShadowLines(values, dotEnv, messages);
@@ -346,6 +451,23 @@ export function runProfileInstall(
   return { ok: true, messages, destPath: dest, resolvedPath: resolved, dryRun: false, backupPath };
 }
 
+const PROFILE_ERROR_PREFIXES: ReadonlyArray<string> = [
+  "Refusing",
+  "Profile values",
+  "Profile not found",
+  "Profile contributed",
+  "Profile is marked",
+  "Profile TOML parse failed",
+  "Profile must be a .toml file",
+  "Profile is not a regular file",
+  "Could not read profile",
+  "config v2 uses TOML profiles",
+];
+
+function isProfileErrorLine(line: string): boolean {
+  return PROFILE_ERROR_PREFIXES.some((prefix) => line.startsWith(prefix));
+}
+
 export const profileCommand = new Command("profile")
   .description(
     "Install a TOML profile as <config-dir>/config.toml (non-secret strategy config; secrets stay in .env)",
@@ -361,11 +483,18 @@ Format rules:
   Flat ENV-style keys only (SCAN_INTERVAL_MS = 60000). Nested sections are
   organizational. No secrets (API/WALLET keys) — those stay in .env.
   Unknown keys are refused with a nearest-match suggestion.
-  Bare names resolve to ./profiles/<name> then <install-dir>/profiles/<name>.
+  The profile must be a regular .toml file: pass an absolute path, a relative
+  path, or a ~/… path to your own profile anywhere on disk, or a bare bundled
+  profile name. Bare names resolve to ./profiles/<name> then
+  <install-dir>/profiles/<name> (the only bundled profile is "default").
+  Keep private/user-owned profiles outside the public repo checkout — cite
+  them by path (e.g. prism config profile ~/my-profiles/mine.toml).
   DRAFT / "NOT installed" profiles require --force.
-  paper-* profiles refuse to install while PAPER_TRADING=false.
-Opt-in lanes FALLEN_ANGEL / HOT_WINDOW / LAUNCH / RUNNER are profile-selected
-only — enable via this profile or their MARKET_SCAN_*/LAUNCH_* flags.`,
+  paper-* profiles, and profiles enabling paper-only lanes
+  (SOL_BID_RESEARCH_ENABLED / SUPPORT_RANGE_ENABLED / HEDGE_SHADOW_ENABLED),
+  refuse to install while PAPER_TRADING=false.
+Optional lanes are enabled by their config keys in your own profile; see
+docs/environment.md for the key reference.`,
   )
   .action((path: string, opts: { dryRun?: boolean; diff?: boolean; force?: boolean }) => {
     const result = runProfileInstall(path, {
@@ -374,15 +503,7 @@ only — enable via this profile or their MARKET_SCAN_*/LAUNCH_* flags.`,
       force: opts.force === true,
     });
     for (const line of result.messages) {
-      if (
-        line.startsWith("Refusing") ||
-        line.startsWith("Profile values") ||
-        line.startsWith("Profile not found") ||
-        line.startsWith("Profile contributed") ||
-        line.startsWith("Profile is marked") ||
-        line.startsWith("config v2 uses TOML profiles")
-      )
-        console.error(line);
+      if (isProfileErrorLine(line)) console.error(line);
       else console.log(line);
     }
     if (!result.ok) process.exitCode = 1;

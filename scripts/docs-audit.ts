@@ -19,8 +19,9 @@
  *   - one source of truth for root instructions (CLAUDE.md and GEMINI.md are
  *     relative symlinks to AGENTS.md)
  *   - active docs (AGENTS.md, skills/**, docs/*.md) do not reference removed
- *     Effect v3 APIs (Context.Tag, Effect.catchAll, Effect.catchAllCause);
- *     historical docs/plan/** and docs/superpowers/** records are exempt
+ *     Effect v3 APIs (Context.Tag, Effect.catchAll, Effect.catchAllCause)
+ *   - the public repo ships exactly one bundled profile
+ *     (profiles/default.toml); tuned/user-owned profiles live outside the repo
  *   - no two agent docs ship byte-identical content under different names
  *   - every explicit env-only config key (ENV_ONLY_CONFIG_KEYS in
  *     engine/config/fields.ts) is documented as env-only in
@@ -55,13 +56,7 @@ const DOC_GLOBS = [
   "native/**/*.md",
 ];
 
-type DocKind =
-  | "agent-instructions"
-  | "skill"
-  | "architecture-spec"
-  | "design-plan"
-  | "history"
-  | "reference";
+type DocKind = "agent-instructions" | "skill" | "architecture-spec" | "history" | "reference";
 
 interface DocEntry {
   readonly path: string;
@@ -80,7 +75,6 @@ const KIND_RULES: ReadonlyArray<readonly [(path: string) => boolean, DocKind]> =
   ],
   [hasPrefix(["skills/", ".agents/", ".opencode/", "marketplaces/"]), "skill"],
   [(path) => path === "CHANGELOG.md", "history"],
-  [hasPrefix(["docs/plan/", "docs/plans/", "docs/superpowers/"]), "design-plan"],
   [(path) => path.startsWith("docs/") || path === "ARCHITECTURE.md", "architecture-spec"],
 ];
 
@@ -289,9 +283,9 @@ function envViolations(doc: string, text: string, source: string): Violation[] {
 }
 
 function entryViolations(entry: DocEntry, source: string, tree: CommandTree): Violation[] {
-  // History and dated plans are records, not instructions: a removed path in
-  // a 2026-09 plan is expected, while a stale path in AGENTS.md is a defect.
-  if (entry.kind === "history" || entry.kind === "design-plan") return [];
+  // History is a record, not instructions: a removed path in a dated
+  // CHANGELOG entry is expected, while a stale path in AGENTS.md is a defect.
+  if (entry.kind === "history") return [];
   const text = readFileSync(entry.path, "utf8");
   const docDir = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/")) : "";
   const scripts = new Set([...packageScripts(docDir), ...packageScripts("")]);
@@ -633,13 +627,32 @@ function profileEntryViolations(
 }
 
 function profileViolations(): Violation[] {
-  if (!existsSync("profiles")) return [];
+  const violations: Violation[] = [];
+  if (!existsSync("profiles")) {
+    violations.push({
+      doc: "profiles/",
+      claim: "profiles/default.toml",
+      reason:
+        "bundled profile missing — the public repo ships exactly one profile (profiles/default.toml)",
+    });
+    return violations;
+  }
   const envNames = configServiceEnvNames();
   const bounds = validatedNumberBounds();
   const files = readdirSync("profiles")
     .filter((f) => f.endsWith(".toml"))
     .sort();
-  const violations: Violation[] = [];
+  // Public/private boundary: exactly one bundled baseline profile ships.
+  // Tuned/user-owned profiles are installed by path from outside the repo
+  // (`prism config profile <path.toml>`) and must never be committed here.
+  if (files.length !== 1 || files[0] !== "default.toml") {
+    violations.push({
+      doc: "profiles/",
+      claim: files.length > 0 ? `profiles/${files.join(", profiles/")}` : "profiles/ (empty)",
+      reason:
+        "public repo ships exactly one bundled profile (profiles/default.toml); keep tuned/user profiles outside the repo",
+    });
+  }
   for (const file of files) {
     const path = `profiles/${file}`;
     const entries = profileEntries(path);

@@ -54,7 +54,7 @@ Prism has three layers, and the TypeScript engine under `engine/` is the source 
 - **Fixed precedence:** `EXIT -> REBALANCE -> HOLD -> ENTER`. EXIT is always approved first, HOLD executes nothing, and at most one ENTER is allowed per pool per cycle with no same-cycle re-entry after an exit.
 - **Ordered risk gates:** confidence floor, rolling PnL halt, per-pool position cap, portfolio drawdown, stop-loss, per-pool allocation headroom, and rebalance range limits; execution-tail checks add wallet SOL reserve, minimum ticket size, exit-impact probe, and safety pauses. Risk rejections are recorded as decisions, not execution failures.
 - **Formal backing:** the shared decision, accounting, risk, sizing, settlement, and venue invariants are proven in Lean 4 (746 theorems over 207 kernels) and modeled in TLA+ (20 specs, 84 configurations, including must-fail negative controls). Both gates run in CI on every change.
-- **Paper-first parity:** the same decision and risk kernel runs in paper, live, and replay paths; profiles under `profiles/` select opt-in lanes such as runner, launch, fallen-angel, hot-window, and support-range.
+- **Paper-first parity:** the same decision and risk kernel runs in paper, live, and replay paths; the single bundled profile `profiles/default.toml` is a conservative paper baseline; opt-in lanes are enabled only by user-owned profiles kept outside the repo.
 
 ### 3. Execution and observability
 
@@ -67,7 +67,7 @@ Prism has three layers, and the TypeScript engine under `engine/` is the source 
 
 | Capability | What it does | Key surfaces |
 | --- | --- | --- |
-| **Market scan and entry lanes** | `MARKET_SCAN_ENABLED=true` scans the Meteora universe, ranks pools by stable fee APR across fee/TVL windows, and turns `WATCHLIST_POOLS` into an optional overlay. Runner admission and rotation require persistence and use measured fees only. Profiles under `profiles/` enable opt-in lanes such as runner, launch, hot-window, fallen-angel, bid-ask, and support-range. | `prism config profile <path.toml>`, `prism dev` |
+| **Market scan and entry lanes** | `MARKET_SCAN_ENABLED=true` scans the Meteora universe, ranks pools by stable fee APR across fee/TVL windows, and turns `WATCHLIST_POOLS` into an optional overlay. Runner admission and rotation require persistence and use measured fees only. Opt-in lanes (runner, launch, hot-window, fallen-angel, bid-ask, support-range) are enabled only by user-owned local profiles kept outside the repo. | `prism config profile <path.toml>`, `prism dev` |
 | **Safety and Token-2022 screening** | Blacklist gates are never exempted. Freeze-authority legs pass only through `STABLECOIN_MINTS`, a verified overlay, or `FREEZE_SMART_SCREENING`; Jupiter and GoPlus hard-risk signals are checked before exemptions. A raw-TLV Token-2022 gate rejects PermanentDelegate, NonTransferable, DefaultAccountState(Frozen), TransferHook, unknown extensions, and active Pausable or TransferFee configs (benign MetadataPointer and TokenMetadata extensions are allowed; transfer fees only with `ALLOW_TRANSFER_FEE_TOKENS=true`), failing closed on mint RPC or decode errors. | `prism doctor`, `prism dev` |
 | **Settlement actualization and accounting truth** | Realized PnL is computed from the actual withdrawal plus prior claimed fees and rewards minus cost basis, with entry overhead measured on the same basis and close costs debited. Settlement sales use a quoted-vs-spot shortfall guard (`SETTLEMENT_MAX_IMPACT_PCT`, default 5%) with dyadic chunking, and finalization revises a booked figure by more than $0.05 to the sale-derived actual. Unpriced closes record NULL, never zero; USD and SOL PnL are tracked separately. | `prism audit-pnl`, `prism audit-ledger`, `prism report` |
 | **VPS memory and wire budget** | Bounded LRU DLMM clients cap retained client state; SQLite uses a 4 MB page cache, no mmap, file temp store, and a 32 MiB WAL ceiling; retention prunes run in bounded chunks with row caps; logs rotate as gzip archives. `PRISM_WIRE_METER` (default `1`) reports request and response bytes per host and RPC method, while sliced and batched RPC reads reduce traffic. Systemd units set `MemoryMax` and `CPUQuota`, and `prism backup`, `prism restore`, and `prism db compact` cover host moves and maintenance. | `prism backup`, `prism restore`, `prism db compact` |
@@ -93,9 +93,7 @@ Prism has three layers, and the TypeScript engine under `engine/` is the source 
 | [docs/install.md](docs/install.md) | Installer, prerequisites, setup paths, and optional cloud or Telegram layers. |
 | [docs/cli.md](docs/cli.md) | CLI command reference, options, and core environment summary. |
 | [docs/environment.md](docs/environment.md) | Environment variables, defaults, and configuration layers; canonical source is `engine/config-service.ts`. |
-| [docs/strategy-reference.md](docs/strategy-reference.md) | Pointer to the normative strategy and decision-loop details in `AGENTS.md` and `docs/environment.md`. |
 | [docs/agent-harness.md](docs/agent-harness.md) | Harness integration surfaces, proposal queue safety order, and operator workflows. |
-| [docs/state-machines.md](docs/state-machines.md) | Engine state machines, invariants, reachable transitions, fixes, and open findings. |
 | [docs/versioning.md](docs/versioning.md) | Changesets policy, version PR flow, tags, releases, and canary builds. |
 | [AGENTS.md](AGENTS.md) | Repository conventions, decision loop, architecture, testing, and config truth for contributors and agent harnesses. |
 

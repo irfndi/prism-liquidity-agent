@@ -22,8 +22,8 @@
  *     provisional exception cannot become permanent
  *
  * The ratchet only ever tightens: lowering a cap is always allowed, raising
- * one needs an explicit review of this file. The split plan that burns the
- * allowlist down lives in `docs/plan/2026-12-19-god-file-modularization.md`.
+ * one needs an explicit review of this file. Split oversized modules into
+ * focused modules instead of raising the cap.
  *
  * Test files are out of scope (they are allowed to be long fixtures); only
  * shipped production modules are ratcheted.
@@ -227,7 +227,7 @@ function main(): void {
     if (violation.reason === "new-god-file") {
       console.error(
         `${violation.path}: ${violation.lines} lines exceeds the ${violation.cap}-line default cap. ` +
-          `Split it into focused modules (see docs/plan/2026-12-19-god-file-modularization.md) ` +
+          `Split it into focused modules ` +
           `instead of adding a cap here.`,
       );
     } else if (violation.reason === "over-cap") {

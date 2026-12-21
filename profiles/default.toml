@@ -1,0 +1,26 @@
+# default — the one bundled Prism profile: a conservative paper-trading
+# baseline. Every value below matches the code default in
+# engine/config-service.ts; the profile exists so a fresh install has an
+# explicit, inspectable starting point.
+#
+# Apply via: prism config profile profiles/default.toml
+# Secrets (RPC/WALLET/API keys) stay in .env — never put them in a profile.
+#
+# To run your own strategy, write a TOML profile with ENV-style keys and
+# keep it OUTSIDE this repository (for example ~/my-prism-profiles/mine.toml),
+# then install it with: prism config profile <path-to-your-profile.toml>
+# Unknown keys are refused with a nearest-match suggestion.
+PAPER_TRADING = true
+SCAN_INTERVAL_MS = 600000
+MARKET_SCAN_ENABLED = false
+MIN_POOL_TVL_USD = 50000
+MAX_OPEN_POSITIONS = 3
+MAX_PER_POOL_ALLOCATION_PCT = 0.4
+MAX_ENTRY_SIZE_USD = 500
+ENTRY_STRATEGY_TYPE = "spot"
+IL_PROTECTION_ENABLED = true
+MIN_FEE_IL_RATIO = 1.2
+VOLUME_AUTH_THRESHOLD = 0.7
+CONFIDENCE_THRESHOLD = 0.65
+ENABLE_POOL_DISCOVERY = false
+AUTO_COMPOUND_FEES = false

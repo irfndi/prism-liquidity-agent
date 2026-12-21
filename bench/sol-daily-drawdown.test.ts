@@ -7,7 +7,6 @@
  * drawdown). The USD gate must stay quiet; the opt-in SOL gate must arm the
  * same `daily_drawdown` pause. Negative controls: gate disabled, and SOL
  * price unavailable, must both leave the agent unpaused (USD unchanged).
- * Design: docs/plan/2026-12-15-sol-denominated-drawdown-and-pnl.md
  */
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
