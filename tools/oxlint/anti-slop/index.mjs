@@ -1,4 +1,4 @@
-// ../../../../.bun/install/cache/links/@oxlint+plugins@1.97.0-2692bb76b5b33e64/node_modules/@oxlint/plugins/index.js
+// ../../../../../../.cache/.bun/install/cache/links/@oxlint+plugins@1.98.0-f9a4c1ebfd95f8a2/node_modules/@oxlint/plugins/index.js
 function defineRule(rule) {
   return rule;
 }
@@ -1978,7 +1978,7 @@ var antiSlopPlugin = eslintCompatPlugin({
     "require-safety-comment-for-type-assertion": requireSafetyCommentForTypeAssertionRule
   }
 });
-var anti_slop_default = antiSlopPlugin;
+var index_default = antiSlopPlugin;
 export {
-  anti_slop_default as default
+  index_default as default
 };

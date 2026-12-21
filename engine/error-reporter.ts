@@ -296,7 +296,9 @@ export class ErrorReporter {
   private readonly agentId: string;
   private readonly pending: Array<ErrorReport> = [];
   private timerId: ReturnType<typeof setInterval> | null = null;
+  // oxlint-disable-next-line no-unused-private-class-members -- read via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
   private appVersion: string = "0.0.0";
+  // oxlint-disable-next-line no-unused-private-class-members -- read and written via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
   private _missingCredentialWarned = false;
 
   constructor(config: ErrorReporterConfig = {}) {
