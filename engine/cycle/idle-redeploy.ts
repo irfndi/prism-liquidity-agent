@@ -808,6 +808,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
           entryStrategySpec,
           entryDipOffsetBins: 0,
           entrySingleSidedSide: undefined,
+          isRunnerLaunchEntry: true,
           effectiveEntryHalfWidth: entryRangeHalfWidth,
           entryRangeBounds: undefined,
           infeasibleReason: geometryResult.reason,
