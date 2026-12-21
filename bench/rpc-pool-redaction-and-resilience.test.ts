@@ -1547,23 +1547,28 @@ describe("graceful SIGTERM cycle drain", () => {
     expect(shutdownGuard).toBeLessThan(refresh);
   });
 
-  it("forks the Orca refresh loop from the program fiber, not inside the initial cycle", () => {
+  it("forks all venue paper refresh loops from the program fiber, not inside the initial cycle", () => {
     const programSource = readFileSync("engine/program.ts", "utf8");
     const lifecycleSource = readFileSync("engine/cycle/program-lifecycle.ts", "utf8");
+    const startupSource = readFileSync("engine/cycle/startup-and-hydration.ts", "utf8");
     const programStart = programSource.indexOf("export const program = Effect.gen");
     expect(programStart).toBeGreaterThan(-1);
     expect(programSource).toContain("yield* runLiveProgramLifecycle(rt)");
-    const forkIndex = lifecycleSource.indexOf(
-      "rt.orcaPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({",
-    );
     const initialCycleIndex = lifecycleSource.indexOf("rt.initialCycle = Effect.gen");
     const initialCycleEnd = lifecycleSource.indexOf(
       "rt.initialCycleFiber = yield* Effect.forkChild(rt.initialCycle)",
       initialCycleIndex,
     );
-    expect(forkIndex).toBeGreaterThan(-1);
-    expect(initialCycleIndex).toBeGreaterThan(forkIndex);
+    expect(initialCycleIndex).toBeGreaterThan(-1);
     expect(initialCycleEnd).toBeGreaterThan(initialCycleIndex);
+    for (const lane of ["raydium", "orca", "dlmmPro"] as const) {
+      const forkIndex = lifecycleSource.indexOf(
+        `rt.${lane}PaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({`,
+      );
+      expect(forkIndex, `${lane} loop fork`).toBeGreaterThan(-1);
+      expect(forkIndex, `${lane} fork before initial cycle`).toBeLessThan(initialCycleIndex);
+      expect(startupSource).toContain(`interruptOrcaPaperRefreshLoop(rt.${lane}PaperRefreshFiber)`);
+    }
     // forkChild ties the loop to its parent: inside the short-lived initial
     // cycle it would die after the first scan.
     expect(lifecycleSource.slice(initialCycleIndex, initialCycleEnd)).not.toContain(

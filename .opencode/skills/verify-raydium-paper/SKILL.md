@@ -55,9 +55,11 @@ overstates returns and poisons promotion decisions.
 - `engine/cycle/scan-universe.ts` — `refreshRaydiumPaperLane` /
   `scheduleRaydiumPaperRefresh` and helpers (`resolveRaydiumPaperObservations`,
   `persistRaydiumPaperRows`, `logRaydiumPaperChanges`): background
-  fire-and-forget scheduling off the scan scheduler, gate/throttle,
-  read-failure skip, close-before-entry persistence ordering, write result
-  filtering (scheduled from `engine/cycle/post-cycle-maintenance.ts`).
+  fire-and-forget scheduling, gate/throttle (the single dedup entry point for
+  both the post-cycle call in `engine/cycle/post-cycle-maintenance.ts` and the
+  lifecycle-owned loop in `engine/cycle/program-lifecycle.ts` over the shared
+  `engine/orca-paper-refresh-loop.ts`), read-failure skip,
+  close-before-entry persistence ordering, write result filtering.
 - `engine/db.ts` migration v43 + `engine/db/paper.ts` +
   `engine/db-service.ts`: `raydium_paper_positions` table, partial unique
   open-per-pool index, `saveRaydiumPaperPosition`

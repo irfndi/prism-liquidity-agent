@@ -142,6 +142,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
           ]),
         interruptOrca: () =>
           Effect.gen(function* () {
+            yield* interruptOrcaPaperRefreshLoop(rt.raydiumPaperRefreshFiber);
             yield* interruptOrcaPaperRefreshLoop(rt.orcaPaperRefreshFiber);
             yield* interruptOrcaPaperRefreshLoop(rt.dlmmProPaperRefreshFiber);
           }),
@@ -597,6 +598,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     rt.startupReconcileFiber = null;
     rt.initialCycleFiber = null;
     rt.schedulerFiber = null;
+    rt.raydiumPaperRefreshFiber = null;
     rt.orcaPaperRefreshFiber = null;
     rt.dlmmProPaperRefreshFiber = null;
     process.on("SIGINT", rt.onSigint);

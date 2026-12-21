@@ -1010,3 +1010,37 @@ describe("ConfigService ORCA_PAPER non-finite rejection", () => {
     expect(configured.orcaPaperMaxOpenPositions).toBe(5);
   });
 });
+
+describe("ConfigService paper-only venue lane guard", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each(["RAYDIUM_PAPER_ENABLED", "ORCA_PAPER_ENABLED", "DLMM_PRO_PAPER_ENABLED"] as const)(
+    "dies at config load when %s=true outside PAPER_TRADING",
+    async (envKey) => {
+      vi.stubEnv(envKey, "true");
+      vi.stubEnv("PAPER_TRADING", "false");
+      await expect(loadConfig()).rejects.toThrow(envKey);
+    },
+  );
+
+  it("accepts enabled paper lanes in paper trading and keeps them off by default", async () => {
+    vi.stubEnv("PAPER_TRADING", "true");
+    vi.stubEnv("RAYDIUM_PAPER_ENABLED", "true");
+    vi.stubEnv("ORCA_PAPER_ENABLED", "true");
+    vi.stubEnv("DLMM_PRO_PAPER_ENABLED", "true");
+    const enabled = await loadConfig();
+    expect(enabled.raydiumPaperEnabled).toBe(true);
+    expect(enabled.orcaPaperEnabled).toBe(true);
+    expect(enabled.dlmmProPaperEnabled).toBe(true);
+
+    vi.stubEnv("RAYDIUM_PAPER_ENABLED", undefined);
+    vi.stubEnv("ORCA_PAPER_ENABLED", undefined);
+    vi.stubEnv("DLMM_PRO_PAPER_ENABLED", undefined);
+    const defaults = await loadConfig();
+    expect(defaults.raydiumPaperEnabled).toBe(false);
+    expect(defaults.orcaPaperEnabled).toBe(false);
+    expect(defaults.dlmmProPaperEnabled).toBe(false);
+  });
+});

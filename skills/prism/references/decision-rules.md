@@ -52,9 +52,11 @@ held-position pools; held pools scan first):
 - **support-range**: `SUPPORT_RANGE_ENABLED` (paper-only, default OFF);
   support-anchored asymmetric range geometry for normal-lane entries with
   support-invalidation/timebox exits.
-- **TP-ladder / take-profit**: fallen-angel ladder rungs plus
-  `TAKE_PROFIT_ENABLED` single-rung `[tp-target]` exits and `TP_REARM_ENABLED`
-  below-market re-arm bids.
+- **TP-ladder / take-profit**: fallen-angel ladder rungs — any reached rung is
+  a FULL exit at confidence 1 (`[fa-tp-ladder]`; rung fractions are nominal,
+  the adapter is full-close-only, and no remainder is automatically re-opened)
+  — plus `TAKE_PROFIT_ENABLED` single-rung `[tp-target]` exits and
+  `TP_REARM_ENABLED` below-market re-arm bids.
 - **expected-profit**: normal-lane ENTER gate (`EXPECTED_PROFIT_MIN_NET_USD`,
   `EXPECTED_PROFIT_HOLDING_MS`) that prices expected fees over the holding
   period against round-trip costs; entries whose modeled net is not positive

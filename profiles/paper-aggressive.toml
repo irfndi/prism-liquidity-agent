@@ -15,9 +15,9 @@ SCAN_INTERVAL_MS = 60000
 MARKET_SCAN_ENABLED = true
 MARKET_SCAN_REFRESH_INTERVAL_MS = 600000
 MARKET_SCAN_UNIVERSE_PAGES = 3
-# MARKET_SCAN_UNIVERSE_SORT="tvl" is the DUAL-axis fetch (TVL-desc +
-# fee/TVL-desc pages deduped, plus one newest-first page) — the code default.
-# Use "fee" only for the single-axis fee fetch.
+# "tvl" is the dual-axis sentinel (also the default when unset): TVL-desc +
+# fee/TVL-desc pages deduped, plus one newest-first page — NOT a single-axis
+# fee fetch ("fee" would be the single-axis value).
 MARKET_SCAN_UNIVERSE_SORT = "tvl"
 MARKET_SCAN_MIN_TVL_USD = 50000
 MARKET_SCAN_MIN_FEE_APR = 100

@@ -175,6 +175,7 @@ export interface LiveProgramRuntime {
   startupReconcileFiber: Fiber.Fiber<PositionReconcileResult, never> | null;
   initialCycleFiber: Fiber.Fiber<void, never> | null;
   schedulerFiber: Fiber.Fiber<void, never> | null;
+  raydiumPaperRefreshFiber: Fiber.Fiber<void, never> | null;
   orcaPaperRefreshFiber: Fiber.Fiber<void, never> | null;
   dlmmProPaperRefreshFiber: Fiber.Fiber<void, never> | null;
   handleShutdownSignal: (signal: string) => void;
