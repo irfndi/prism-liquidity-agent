@@ -1,5 +1,0 @@
----
-"prism-liquidity-agent": patch
----
-
-Thread layered config into the services that previously read `process.env` directly, so a parsed `AppConfig` value is never silently ignored: DexScreener/GeckoTerminal base URLs, Gecko OHLCV (cache now keyed by endpoint), adapter DefiLlama/DexScreener-token base URLs and the CoinGecko API key, Raydium/Orca DexScreener metadata bases, and the Prism Cloud trio (alerts, feedback, engine status) now consume `config.prismApiUrl` / `config.prismCredentialsFile` through shared `resolvePrismApiBaseUrl` / `resolvePrismCredentialsFile` helpers (config-first, process-env fallback only when the field is undefined). The CLI credential store resolves `PRISM_CREDENTIALS_FILE` per call instead of a module-init constant. Env-only classification is now single-sourced (`isEnvOnlyConfigKey` / `ENV_ONLY_KEYS` in `engine/config/fields.ts`: secrets, `*_URL` overrides, credentials/vec0 paths, account ids, and the module-only `PYTH_*` set), enforced at config.toml/profile/DB admission and by a new `docs:audit` check that every explicit env-only key is documented as env-only.
