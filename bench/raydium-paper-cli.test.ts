@@ -5,7 +5,15 @@
  */
 import { afterAll, describe, expect, it } from "vitest";
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -243,5 +251,55 @@ describe("prism raydium-paper (read-only CLI report)", () => {
       .all();
     verify.close();
     expect(tables.map((table) => table.name)).toEqual(["pool_snapshots"]);
+  });
+
+  it("resets only the isolated book via the reset subcommand and reports the deleted count", async () => {
+    const dbPath = path.join(tempRoot, "reset.db");
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveRaydiumPaperPosition(makePosition());
+        yield* db.saveRaydiumPaperPosition(
+          makePosition({
+            positionId: "raydium-paper-closed-reset",
+            poolAddress: "PaperPoolReset",
+            closedAt: Date.parse("2026-12-15T01:00:00Z"),
+            closeReason: "take-profit",
+            realizedPnlUsd: 2,
+          }),
+        );
+      }).pipe(Effect.provide(DbLive(dbPath))),
+    );
+    const jsonRun = runCli(["raydium-paper", "reset", "--json"], { SQLITE_DB_PATH: dbPath });
+    expect(jsonRun.exitCode, jsonRun.stderr).toBe(0);
+    expect(jsonRecord(JSON.parse(jsonRun.stdout), "payload")).toEqual({
+      ok: true,
+      command: "reset",
+      deleted: 2,
+    });
+    const afterRun = runCli(["raydium-paper", "--json"], { SQLITE_DB_PATH: dbPath });
+    expect(afterRun.exitCode, afterRun.stderr).toBe(0);
+    expect(jsonRecord(JSON.parse(afterRun.stdout), "payload")).toMatchObject({
+      ok: true,
+      summary: { openPositions: 0, closedPositions: 0, realizedPnlUsd: 0 },
+      positions: [],
+    });
+    expect(existsSync(dbPath)).toBe(true);
+
+    const textRun = runCli(["raydium-paper", "reset"], { SQLITE_DB_PATH: dbPath });
+    expect(textRun.exitCode, textRun.stderr).toBe(0);
+    expect(textRun.stdout).toContain("Reset Raydium paper book (0 rows deleted)");
+
+    const missingPath = path.join(tempRoot, "reset-missing.db");
+    const missingRun = runCli(["raydium-paper", "reset", "--json"], {
+      SQLITE_DB_PATH: missingPath,
+    });
+    expect(missingRun.exitCode, missingRun.stderr).toBe(0);
+    expect(jsonRecord(JSON.parse(missingRun.stdout), "payload")).toEqual({
+      ok: true,
+      command: "reset",
+      deleted: 0,
+    });
+    expect(existsSync(missingPath)).toBe(false);
   });
 });

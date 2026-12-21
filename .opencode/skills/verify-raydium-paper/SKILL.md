@@ -66,7 +66,8 @@ overstates returns and poisons promotion decisions.
 - `engine/config/sections/launch-venues.ts` + `engine/config/fields.ts` —
   `RAYDIUM_PAPER_*` flags/defaults/ranges (`raydiumPaperConfigFrom` mirrors
   them for the pure lane).
-- `cli/raydium-paper.ts` — read-only report (`prism raydium-paper`).
+- `cli/raydium-paper.ts` — read-only report (`prism raydium-paper`) plus
+  `reset` subcommand (generation-bumped book clear, DLMM-Pro pattern).
 - Formal:
   - `native/tla/RaydiumPaper.tla` — invariants `PaperOnlyGate`,
     `OneOpenPerPool`, `OpenCountWithinCap`, `NoSameCycleReentry`,

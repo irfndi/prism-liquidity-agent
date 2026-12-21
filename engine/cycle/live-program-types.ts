@@ -594,10 +594,14 @@ export interface LiveProgramRuntime {
     existingPositions: ReadonlyArray<RaydiumPaperPositionRecord>,
     topK: number,
   ) => Effect.Effect<ReadonlyArray<RaydiumPoolObservation>, never>;
-  persistRaydiumPaperRows: (rows: ReadonlyArray<RaydiumPaperPositionRecord>) => Effect.Effect<
+  persistRaydiumPaperRows: (
+    rows: ReadonlyArray<RaydiumPaperPositionRecord>,
+    expectedGeneration: number,
+  ) => Effect.Effect<
     {
       readonly saved: ReadonlyArray<RaydiumPaperPositionRecord>;
       readonly failed: number;
+      readonly stale: boolean;
     },
     never
   >;
@@ -615,10 +619,14 @@ export interface LiveProgramRuntime {
     existingPositions: ReadonlyArray<OrcaPaperPositionRecord>,
     topK: number,
   ) => Effect.Effect<ReadonlyArray<OrcaPoolObservation>, never>;
-  persistOrcaPaperRows: (rows: ReadonlyArray<OrcaPaperPositionRecord>) => Effect.Effect<
+  persistOrcaPaperRows: (
+    rows: ReadonlyArray<OrcaPaperPositionRecord>,
+    expectedGeneration: number,
+  ) => Effect.Effect<
     {
       readonly saved: ReadonlyArray<OrcaPaperPositionRecord>;
       readonly failed: number;
+      readonly stale: boolean;
     },
     never
   >;

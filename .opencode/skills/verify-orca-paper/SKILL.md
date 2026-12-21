@@ -71,7 +71,8 @@ overstates returns and poisons promotion decisions.
 - `engine/config/sections/launch-venues.ts` + `engine/config/fields.ts` —
   `ORCA_PAPER_*` flags/defaults/ranges (`orcaPaperConfigFrom` mirrors them
   for the pure lane).
-- `cli/orca-paper.ts` — read-only report (`prism orca-paper`).
+- `cli/orca-paper.ts` — read-only report (`prism orca-paper`) plus `reset`
+  subcommand (generation-bumped book clear, DLMM-Pro pattern).
 - Formal:
   - `native/tla/OrcaPaper.tla` — invariants `PaperOnlyGate`,
     `OneOpenPerPool`, `OpenCountWithinCap`, `NoSameCycleReentry`,

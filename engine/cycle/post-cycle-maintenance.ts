@@ -254,6 +254,17 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           retentionDays: signalRetentionDays,
         });
       }
+      const paperBookRetentionDays = rt.config.paperBookRetentionDays ?? 30;
+      const paperBookCutoff = nowForPrune - paperBookRetentionDays * 86_400_000;
+      const paperBookPruned = yield* rt.db
+        .pruneClosedPaperPositions(paperBookCutoff)
+        .pipe(Effect.catch(() => Effect.succeed(0)));
+      if (paperBookPruned > 0) {
+        console.info("[paper-book-retention] Pruned old closed venue paper positions", {
+          pruned: paperBookPruned,
+          retentionDays: paperBookRetentionDays,
+        });
+      }
       yield* rt.db.runLifecycleMaintenance().pipe(Effect.catch(() => Effect.void));
       const pruneSystemOne = rt.db.pruneSystemOneVerdicts;
       if (pruneSystemOne !== undefined) {

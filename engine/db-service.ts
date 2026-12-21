@@ -33,6 +33,8 @@ export {
   readOrcaPaperBookReadOnly,
   readRaydiumPaperBookReadOnly,
   resetDlmmProPaperBook,
+  resetOrcaPaperBook,
+  resetRaydiumPaperBook,
 } from "./db/paper.js";
 export type {
   HarnessPositionSnapshot,
