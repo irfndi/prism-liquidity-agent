@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.12.0
+
+### Minor Changes
+
+- 44e8794: Live SOL/stable/token pricing is now fully dynamic: the static `SOL_PRICE_USD` config fallback no longer prices any live path (SOL-funded budget reserves, gas-aware gates, slot-aware sizing reserve, scale-in reservations, gas top-ups, and rebalance-simulation rent all price at the validated live cycle SOL price and fail closed when it is unavailable), the adapter price chain no longer assumes $1 par for stablecoins (USDC/USDT/USDS price from live providers or resolve to 0), idle-capital valuation prices USDC dynamically, and entry-prep USDC receipts price at the dynamic USDC print (null when unavailable). `SOL_PRICE_USD` remains only as an explicit paper/offline fixture for walletless paper modeling. EXIT paths are unchanged and never blocked by a missing price; SOL-denominated realized PnL stays NULL when no dynamic price resolves.
+- 73eb3b2: Add an opt-in normal-lane fast 1h-fee decay EXIT (`FEE_DECAY_EXIT_ENABLED`, default off): `[fee-decay]` fires when Data-API-measured 1h fees (`feeTvlRatio1h / 100 × tvlUsd`) fall below `FEE_DECAY_EXIT_PCT` of the per-position peak observed since entry. The peak is tracked in memory per position from the first post-entry observation (no historical lookahead), unmeasured/non-datapi data fails closed, a minimum age (`FEE_DECAY_EXIT_MIN_AGE_MS`, default 15m) plus positive-cent peak guard prevents zero-fee start-up churn, launch/hot-window lanes keep their own lifecycles, and `HOLD_BIAS_ENABLED` suppresses the exit for in-range non-underwater positions. The exit classifies as `low-yield` for cooldown/`MIN_REENTRY_COOLDOWN_MS` semantics and never blocks capital-protection exits. Adds replay (`ops/backtest` + shared kernel) parity, Lean kernels/laws + parity vectors, TLA+ `FeeDecayExit.tla` with fixed and per-defect negative-control configs, and tests.
+- 89d8382: feat(pool-score): additive certified-data pool momentum score diagnostic (#709)
+
+  Add a pure internal pool-level score (`engine/pool-score.ts`, Fabriq-style inputs, not an official Fabriq score) over four components — recent trading activity (volume windows/turnover + acceleration, tx/uniques only when caller-supplied), LP activity proxy (snapshot TVL trend net of price moves + bin utilization, unknown under 15m/insufficient history), LP fees (fees minus protocol fees per window where plumbed, stable min/harmonic across windows, anti-outlier vs the configured base+dynamic fee ceiling from #710), and log-scaled liquidity depth — with component/known/coverage flags, integer anti-wash/anti-thin penalty tiers, and unknown components renormalized out instead of fabricated. Modeled (non-Data-API) fees never score. The Data API gross/protocol fee USD windows already present in the universe payload are now carried on `DiscoveredPool` at zero extra RPC.
+
+  `prism scan-diag` surfaces the score additively (per-pool `poolScore` in JSON, a human section, and a held > watchlist > score triage ordering with an exploration slot); `triagePoolCandidates` guarantees held/watchlist pools are never deferred. This is diagnostic only — no ENTER/EXIT gate, sizing, or System One authority changes, and no live-scan wiring pending forward-return calibration. Adds Lean penalty/final kernels + laws + parity vectors (scratch-break verified) and unit/E2E tests.
+
+### Patch Changes
+
+- bdfdb85: refactor(gates): audit candidate-gate rejections and stop stamping HOLD execution errors
+
+  The measured ENTER candidate conditions (fee/IL > 1.5x minimum when measured, volumeAuth > 0.8, binUtilization > 0.4, TVL > 2x minimum) are now one pure verdict helper (`evaluateCandidateGates` in strategy-service.ts) returning `{passed, failures: [{leg, actual, required}]}` with the floors as named constants, shared by the live ENTER slot, idle-redeploy capture, and replay (`evaluate-pool.ts`) — replacing `passesMeasuredCandidateGates`. A failing live candidate now writes an explicit `[candidate-gate]` ENTER audit row naming every failing leg's actual/required values (consuming the slot like `[weighted-score]`) instead of silently falling through to the default HOLD, so gate forensics no longer bucket the largest rejection class as `other`. HOLD decisions return error-free from both the live and paper executors (HOLD executes nothing by design), so HOLD audit rows no longer carry a `No live/paper execution path for action: HOLD` error. ENTER/EXIT decisions are unchanged; the Lean `candidate_gates` kernel and parity vectors are untouched and remain green.
+
+- d5598bb: fix(history): dynamic SOL/fee-rate/cost provenance instead of static assumptions
+
+  Hold-bucket forensics now reports SOL expectancy beside USD expectancy, tallied from the stored event-time `realized_pnl_sol` (stamped at close from validated live SOL prices) instead of omitting SOL entirely; legacy/unpriced closes stay unknown in the SOL subset — never converted at a static or current price. The Pyth historical price book no longer caches transient null results forever (a later call retries) and bounds its cache. The modeled secondary/heuristic base-fee rate is resolved by one dynamic precedence (Data API `baseFeePct` → on-chain base fee → binStep model) with explicit provenance, replacing three duplicated `0.0025 + binStep/1e4` sites; modeled fees remain unmeasured for every gate. Paper entry-overhead rent valuation now tags whether its SOL price was provided or the static fixture default, paper parity no longer treats an unset SOL price as configured, and paper ENTER metadata records the source. No risk thresholds, report schemas (additive fields only), or live accounting identities change.
+
+- f90db21: perf(strategy): memoize bin-stats scan per BinArray identity (#581)
+
+  `computeBinStats` is memoized in a `WeakMap` keyed by the `BinArray` object, guarded by bins-array identity, bin count, `activeBinId`, and `reservesKnown`. `computeBinUtilization` now reuses the same single-pass scan instead of its own stocked-bin loop, so snapshot capture followed by `computeMetrics` on the same fetched array scans the bins once per cycle, and repeated sweep scoring of one loaded history hits the memo. Behavior is identical: the stocked predicate is unchanged, and replacing the bins array, moving the active bin, or flipping `reservesKnown` recomputes. Adds seeded equivalence and invalidation-guard tests.
+
+- f90db21: perf/audit: projected recent-audit read for the harness status surface (#580 residual)
+
+  `getRecentAuditSummaries` now also selects the scalar decision fields the harness read model projects (`paperTrading`, `error`, `ruleIdsJson`, `positionId`), and `readCycleState` prefers it over the full `getRecentAudit` (`SELECT *`) read, falling back to the full read only for partial `DbApi` doubles without the projected method. Status/MCP/HTTP recent-decision output is unchanged; the per-status metrics/risk JSON fetch is gone. Adds DB-level assertions for the new fields and a harness CLI check that `paperTrading`/`ruleIds` survive the projected path.
+
 ## 0.11.4
 
 ### Patch Changes
