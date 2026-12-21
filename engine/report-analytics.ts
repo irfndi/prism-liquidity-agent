@@ -36,6 +36,8 @@ import {
 } from "./ascii-charts.js";
 import { HARNESS_ENVELOPE_SCHEMA_VERSION } from "./harness-contracts.js";
 import { buildReportLpScore, type ReportLpScoreBlock } from "./lp-score.js";
+import { RENT_BASIS_EPOCH_MS } from "./pnl-audit.js";
+import { hasMeasuredEntryOverhead } from "./pnl.js";
 import {
   readConfigHistory,
   type ConfigHistoryChange,
@@ -490,6 +492,24 @@ function readOpenPositions(db: DbApi): Effect.Effect<ReadonlyArray<PositionRecor
     // `omittedOpenPositions` under-report positions the range bars never showed.
     Effect.catch(() => Effect.succeed<ReadonlyArray<PositionRecord>>([])),
   );
+}
+
+/**
+ * Report performance cohorts are trusted-only: backfill rows with an unknown
+ * or zero deposit (no basis to score) and live closes whose entry overhead was
+ * never measured (rent-unaccounted — stored 0/NULL) stay out of performance,
+ * markout, capital-time, daily and strategy-epoch totals. The LP diagnostic
+ * receives the unfiltered ledger so its coverage block still counts those
+ * exclusions honestly.
+ */
+function isReportPerformanceCohortPosition(position: PositionRecord): boolean {
+  const depositedUsd = finiteNumberOrNull(position.depositedUsd);
+  if (depositedUsd === null || depositedUsd <= 0) return false;
+  const closedAt = position.closedAt ?? position.paperExitedAt;
+  if (position.positionPubKey != null && closedAt !== null && closedAt >= RENT_BASIS_EPOCH_MS) {
+    return hasMeasuredEntryOverhead(position.entryOverheadUsd);
+  }
+  return true;
 }
 
 function readSnapshots(
@@ -1290,7 +1310,8 @@ export function buildReportAnalytics(
       Math.abs(requestedNow) <= 8.64e15
         ? requestedNow
         : Date.now();
-    const closed = yield* readClosedPositions(input.db);
+    const allClosed = yield* readClosedPositions(input.db);
+    const closed = allClosed.filter(isReportPerformanceCohortPosition);
     const open = yield* readOpenPositions(input.db);
     const windowStartMs = nowMs - REPORT_SNAPSHOT_LOOKBACK_MS;
     const selection = snapshotPoolSelection(closed, open, windowStartMs);
@@ -1339,8 +1360,10 @@ export function buildReportAnalytics(
       meteoraHistory,
       performance: computePerformanceSummary(closed, binStepsByPool, modeledCostsByPosition),
       // Open positions are threaded in so the LP diagnostic's excludedOpen
-      // count is real (they never score — closed-only by design).
-      lpScore: buildReportLpScore(closed, nowMs, open),
+      // count is real (they never score — closed-only by design). Pass the
+      // unfiltered ledger so coverage still counts rent-unaccounted/unknown-
+      // deposit exclusions.
+      lpScore: buildReportLpScore(allClosed, nowMs, open),
       strategyTimeline: buildStrategyTimeline(
         configHistory,
         closed,

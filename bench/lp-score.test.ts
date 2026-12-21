@@ -754,13 +754,20 @@ describe("prism report LP score diagnostic integration", () => {
       expect(result.coverage.incompleteSharePct).toBeCloseTo(50);
       expect(result.status).toBe("provisional");
     }
-    expect(report.performance.closedTrades).toBe(4);
-    expect(report.performance.pricedTrades).toBe(4);
-    expect(report.performance.netRealizedPnlUsd).toBeCloseTo(29);
+    // Report performance cohorts are trusted-only: the rent-unaccounted live
+    // close and the zero-deposit backfill row stay out (their realized figures
+    // are not trustworthy), while lp-score coverage still reports both as
+    // exclusions above.
+    expect(report.performance.closedTrades).toBe(2);
+    expect(report.performance.pricedTrades).toBe(2);
+    expect(report.performance.unpricedTrades).toBe(0);
+    expect(report.performance.netRealizedPnlUsd).toBeCloseTo(8);
     // SAFETY: JSON.parse output is plain JSON data; the envelope validator checks its shape.
     const json = JSON.parse(JSON.stringify(report)) as JsonValue;
     expect(validateCliEnvelope("report", json)).toEqual({ ok: true, issues: [] });
-    expect(formatReportText(report)).toContain("provisional");
+    const text = formatReportText(report);
+    expect(text).toContain("provisional");
+    expect(text).toContain("1 rent-unaccounted");
   });
 
   it("builds the same month-to-date block directly from positions", () => {

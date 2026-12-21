@@ -144,7 +144,11 @@ function formatLpCoverage(result: ReportLpScoreBlock["sol" | "usd"]): string {
   const dust = coverage.excludedDust > 0 ? `, ${coverage.excludedDust} dust` : "";
   const incomplete =
     coverage.excludedIncomplete > 0 ? `, ${coverage.excludedIncomplete} incomplete` : "";
-  return `scored ${coverage.scored}/${coverage.closedInPeriod} closed${dust}${incomplete}`;
+  const rentUnaccounted =
+    coverage.excludedRentUnaccounted > 0
+      ? `, ${coverage.excludedRentUnaccounted} rent-unaccounted`
+      : "";
+  return `scored ${coverage.scored}/${coverage.closedInPeriod} closed${dust}${incomplete}${rentUnaccounted}`;
 }
 
 function formatDimension(value: number | null): string {
