@@ -271,16 +271,17 @@ describe("auto-compound claim flow", () => {
     expect(out.events.some((e) => e.event === "COMPOUND")).toBe(false);
   });
 
-  it("skips the claim when per-pool allocation headroom is exhausted", async () => {
+  it("claims and converts to SOL when per-pool allocation headroom is exhausted", async () => {
     const out = await runCompoundCycle({
       pendingUsd: 5,
       claimFeesUsd: 5,
       // $10,000 portfolio × 5% = $500 cap < $1,000 exposure -> $0 headroom.
       configOverrides: { maxPerPoolAllocationPct: 0.05 },
     });
-    expect(out.claimCalls).toBe(0);
+    expect(out.claimCalls).toBe(1);
     expect(out.rebalanceCalls).toHaveLength(0);
-    expect(out.saved?.cumulativeFeesClaimedUsd).toBe(0);
+    expect(out.saved?.cumulativeFeesClaimedUsd).toBeCloseTo(5);
+    expect(out.events.some((e) => e.event === "CLAIM")).toBe(true);
     expect(out.events.some((e) => e.event === "COMPOUND")).toBe(false);
   });
 });
