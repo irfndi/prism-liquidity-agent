@@ -65,6 +65,13 @@ transactions when the operator only enabled observation.
   rejection; legacy/v0 instruction caps), `assertRfqTransactionUnmodified`
   (JupiterZ message-byte immutability), signer/program/recipient checks, and
   options/caps fail-closed validation.
+- `engine/swap-tx-verify.ts` — shared decoded-instruction core used by the
+  v1 verifier and this verifier (`inspectResolvedSwapInstructions`:
+  SPL Token/Token-2022 tag-complete guard, System transfer-only, ATA
+  create/recover policy, ComputeBudget decode + caps, ALT-program
+  rejection), canonical multi-table ALT account resolution
+  (`resolveVersionedAccountKeys`), and simulated inner-instruction drain
+  bounds (`verifySimulatedInnerInstructions`) shared by both paths.
 - `engine/jupiter-v2.ts` — observational shadow A/B helper
   (`runJupiterV2ShadowComparison`): advisory lane, local verify only, always
   fail-closed `fallback-v1` on missing wallet/`off`/transport/order errors.
@@ -159,6 +166,18 @@ canary/live route selection is formalized separately from raw submission, and
 live V2 execution wiring is not enabled by the current shadow-only config enum.
 
 ## Last confirmed in sync
+
+2026-12-21 — #612/#624 swap-verifier hardening: v1 and v2 share the
+decoded-instruction core in `engine/swap-tx-verify.ts` (canonical ALT
+resolution, System transfer-only, ATA/ComputeBudget/token tag guards,
+inner-instruction simulation bounds including the quoted minimum-output
+arrival bound); targeted vitest
+(`bench/jupiter-v2.test.ts`, `bench/swap-tx-verify-hardening.test.ts`,
+`bench/adapter-swap.test.ts`, `bench/solana-rent-token2022-swap-safety.test.ts`,
+`bench/tx-priority-and-rwa-hours.test.ts`) passed, and the full skill check
+was rerun green: `bun run verify:tla` (121 configs, fixed pass / buggy fail),
+`bun run verify:lean` (`lake build` clean), and
+`bun run test -- bench/jupiter-v2.test.ts bench/lean-parity.test.ts`.
 
 2026-12-20 — re-scanned at base `d8c3168`; `jupiter_v2_net_out` /
 `jupiter_v2_prefers_v2` / `jupiter_v2_route_select` / fee-cap and RFQ

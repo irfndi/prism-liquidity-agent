@@ -20,6 +20,10 @@ import {
 import {
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
+  createInitializeAccount2Instruction,
+  createInitializeAccount3Instruction,
+  createInitializeAccountInstruction,
+  createSyncNativeInstruction,
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
 import {
@@ -1118,6 +1122,13 @@ describe("verifyJupiterV2Transaction invariants", () => {
     expect(
       unresolved.violations.some((violation) => violation.code === "unresolved_lookup_account"),
     ).toBe(true);
+    expect(
+      verifyJupiterV2Transaction({
+        ...baseVerifyInput(),
+        transaction: tx,
+        strictLookupResolution: false,
+      }).ok,
+    ).toBe(true);
   });
 
   it("resolves ALT-loaded SPL destinations in the shared v1 verifier", () => {
@@ -1207,6 +1218,45 @@ describe("verifyJupiterV2Transaction invariants", () => {
     expect(verifyResult.ok).toBe(false);
     expect(
       verifyResult.violations.some((violation) => violation.code === "rfq_transaction_modified"),
+    ).toBe(true);
+  });
+
+  it("verifies supplied inner instructions even without simulation balance metadata", () => {
+    const inputMint = new PublicKey(USDC_MINT);
+    const sourceAta = getAssociatedTokenAddressSync(inputMint, WALLET.publicKey);
+    const attacker = Keypair.generate().publicKey;
+    const attackerAta = getAssociatedTokenAddressSync(inputMint, attacker);
+    const drain = [
+      {
+        index: 0,
+        instructions: [
+          {
+            programId: TOKEN_PROGRAM_ID.toBase58(),
+            accounts: [sourceAta, inputMint, attackerAta, WALLET.publicKey].map((key) =>
+              key.toBase58(),
+            ),
+            parsed: {
+              type: "transferChecked",
+              info: {
+                source: sourceAta.toBase58(),
+                mint: inputMint.toBase58(),
+                destination: attackerAta.toBase58(),
+                authority: WALLET.publicKey.toBase58(),
+                tokenAmount: { amount: "2000000000", decimals: 6 },
+              },
+            },
+          },
+        ],
+      },
+    ];
+    const result = verifyJupiterV2Transaction({
+      ...baseVerifyInput(),
+      transaction: buildV0(validSwapInstructions()),
+      innerInstructions: drain,
+    });
+    expect(result.ok).toBe(false);
+    expect(
+      result.violations.some((violation) => violation.code === "simulation_delta_mismatch"),
     ).toBe(true);
   });
 });
@@ -1699,23 +1749,30 @@ describe("Jupiter V2 security and correctness regressions", () => {
       ).toBe(true);
     }
 
-    const safeOps = [17, 1, 16, 18];
-    for (const tag of safeOps) {
+    // Legitimate setup ops only: SyncNative on the wallet wSOL ATA and
+    // InitializeAccount{,2,3} for the wallet's own ATA of the input mint.
+    const wsolAta = getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), WALLET.publicKey);
+    const safeOps: ReadonlyArray<readonly [string, TransactionInstruction]> = [
+      ["syncNative", createSyncNativeInstruction(wsolAta)],
+      [
+        "initializeAccount",
+        createInitializeAccountInstruction(sourceAta, inputMint, WALLET.publicKey),
+      ],
+      [
+        "initializeAccount2",
+        createInitializeAccount2Instruction(sourceAta, inputMint, WALLET.publicKey),
+      ],
+      [
+        "initializeAccount3",
+        createInitializeAccount3Instruction(sourceAta, inputMint, WALLET.publicKey),
+      ],
+    ];
+    for (const [label, instruction] of safeOps) {
       const result = verifyJupiterV2Transaction({
         ...baseVerifyInput(),
-        transaction: buildV0([
-          ...validSwapInstructions(),
-          new TransactionInstruction({
-            programId: TOKEN_PROGRAM_ID,
-            keys: [
-              { pubkey: sourceAta, isSigner: false, isWritable: true },
-              { pubkey: WALLET.publicKey, isSigner: true, isWritable: false },
-            ],
-            data: Buffer.from([tag]),
-          }),
-        ]),
+        transaction: buildV0([...validSwapInstructions(), instruction]),
       });
-      expect(result, `safe tag ${tag}`).toEqual({ ok: true, violations: [] });
+      expect(result, label).toEqual({ ok: true, violations: [] });
     }
   });
 
