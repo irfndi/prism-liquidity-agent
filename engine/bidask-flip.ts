@@ -78,7 +78,10 @@ function ownershipBlockReason(facts: BidaskFlipFacts): string | null {
   if (facts.entryDistribution !== "bidask") {
     return `entry shape ${facts.entryDistribution ?? "unknown"} is not bidask`;
   }
-  if (facts.positionMode === "launch" || facts.launchRunner === true) {
+  // Launch lane owns its positions (proper runners are launch-mode by
+  // provenance). The launchRunner flag alone must not block the normal
+  // lane: legacy rows stored it for any dip-offset entry.
+  if (facts.positionMode === "launch") {
     return "launch/runner lane owns this position";
   }
   if (facts.paperTrading && facts.positionPubKey !== null) {

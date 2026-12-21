@@ -784,6 +784,7 @@ describe("reconcilePositions — integration", () => {
       signature: "synthetic-enter-signature",
       depositedUsd: 42.5,
       positionMode: "launch",
+      launchRunner: true,
       entryPriceUsd: 123.45,
       entryDipOffsetBins: -5,
       entrySolPriceUsd: 100,
@@ -829,6 +830,10 @@ describe("reconcilePositions — integration", () => {
         expect(pos!.entryPriceUsd).toBe(123.45);
         expect(pos!.entrySolPriceUsd).toBe(100);
         expect(pos!.positionMode).toBe("launch");
+        // Dispatcher-captured runner provenance survives the ambiguous landing.
+        expect(pos!.launchRunner).toBe(true);
+        expect(pos!.launchRunnerSteps).toBe(0);
+        expect(pos!.launchRunnerAnchorPrice).toBe(123.45);
         expect(pos!.entrySignalTimestamp).toBe(1_700_000_000_000);
         expect(pos!.entrySignalSnapshotId).toBe(7);
         expect(pos!.timestamp).toBe(1_700_000_001_000);
@@ -847,6 +852,68 @@ describe("reconcilePositions — integration", () => {
         // One-shot: the context must not survive adoption.
         const raw = yield* db.getMetadata(`pending-enter:${pubkey}`);
         expect(raw).toBe("");
+      }),
+      dbLayer,
+    );
+  });
+
+  it("does not mark a normal dip-offset pending ENTER as a launch runner", () => {
+    // A normal TA/TP-rearm entry carries a dip offset but no runner
+    // provenance; reconcile must not re-derive launchRunner from the dip.
+    const dbLayer = DbLive(":memory:");
+    const pubkey = "normal-pending-pubkey";
+    const context = {
+      poolAddress: "normal-pending-pool",
+      positionPubKey: pubkey,
+      signature: "synthetic-normal-signature",
+      depositedUsd: 25,
+      positionMode: null,
+      launchRunner: false,
+      entryPriceUsd: 10,
+      entryDipOffsetBins: -5,
+      entrySolPriceUsd: 100,
+      entrySignalTimestamp: null,
+      entrySignalSnapshotId: null,
+      activeBinId: 5_000,
+      quotePriceUsd: 100,
+      entryStrategySpec: "spot",
+      tpLadderJson: null,
+      invalidationStopPrice: null,
+      createdAtMs: 1_700_000_001_000,
+    };
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.setMetadata(`pending-enter:${pubkey}`, JSON.stringify(context));
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () =>
+            Effect.succeed([
+              {
+                poolAddress: "normal-pending-pool",
+                positionPubKey: pubkey,
+                lowerBinId: 4_990,
+                upperBinId: 5_010,
+              },
+            ]),
+          getPoolState: () =>
+            Effect.succeed(
+              makePool({
+                address: "normal-pending-pool",
+                tokenYPriceUsd: 100,
+              }),
+            ),
+        });
+        const trackedPositions = new Map<string, PositionRecord>();
+        const result = yield* reconcilePositions(adapter, db, makeMockMemory(), trackedPositions, [
+          "normal-pending-pool",
+        ]);
+        expect(result.succeeded).toBe(true);
+        const pos = trackedPositions.get(pubkey);
+        expect(pos).toBeDefined();
+        expect(pos!.positionMode).toBeNull();
+        expect(pos!.launchRunner).toBeNull();
+        expect(pos!.launchRunnerSteps).toBeNull();
+        expect(pos!.launchRunnerAnchorPrice).toBeNull();
       }),
       dbLayer,
     );
@@ -1254,6 +1321,7 @@ describe("reconcilePositions — integration", () => {
       signature: "synthetic-memory-signature",
       depositedUsd: 64,
       positionMode: "launch",
+      launchRunner: true,
       entryPriceUsd: 7,
       entryDipOffsetBins: -3,
       entrySolPriceUsd: 120,

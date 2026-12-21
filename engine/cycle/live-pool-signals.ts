@@ -525,7 +525,10 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
   ): Effect.Effect<BonusStageVerdict | null, never> {
     if (rt.config.bonusStageEnabled !== true) return Effect.succeed(null);
     if (pos.entryDistribution !== "bidask") return Effect.succeed(null);
-    if (pos.positionMode === "launch" || pos.launchRunner === true) {
+    // Launch-mode positions are owned by the launch lifecycle (proper
+    // runners included); the launchRunner flag alone must not suppress
+    // the normal lane (legacy dip-offset mislabels).
+    if (pos.positionMode === "launch") {
       return Effect.succeed(null);
     }
     const metaKey = `bonus_stage:${pos.positionId}`;

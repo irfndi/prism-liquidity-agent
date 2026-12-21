@@ -401,7 +401,9 @@ interface LivePositionInput {
   readonly amountYUsd: number;
   readonly lowerBinId: number;
   readonly upperBinId: number;
-  readonly entryDipOffsetBins?: number | undefined;
+  /** Runner-lane provenance from the dispatcher. A dip offset alone (TA
+   *  limit-proxy / TP-rearm normal entries) is NOT runner provenance. */
+  readonly launchRunner?: boolean | undefined;
   readonly signalTimestamp?: number | undefined;
   readonly signalSnapshotId?: number | undefined;
   /** Measured cash spent beyond the deposit (rent + fee + wrap). */
@@ -422,7 +424,7 @@ function liveEntryDistribution(input: LivePositionInput): EntryStrategySpec | nu
 /** Build the live ENTER PositionRecord from the adapter's executed deposit. */
 function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
   const { decision, pool } = input;
-  const dipEntry = (input.entryDipOffsetBins ?? 0) !== 0;
+  const runnerEntry = input.launchRunner === true;
   return {
     positionId: input.positionPubKey,
     poolAddress: decision.poolAddress,
@@ -458,9 +460,9 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
     positionMode: decision.positionMode ?? null,
     tpLadderJson: decision.tpLadderJson ?? null,
     invalidationStopPrice: decision.invalidationStopPrice ?? null,
-    launchRunner: dipEntry ? true : null,
-    launchRunnerSteps: dipEntry ? 0 : null,
-    launchRunnerAnchorPrice: dipEntry ? pool.currentPrice : null,
+    launchRunner: runnerEntry ? true : null,
+    launchRunnerSteps: runnerEntry ? 0 : null,
+    launchRunnerAnchorPrice: runnerEntry ? pool.currentPrice : null,
     // Valuation anchor stamped at ENTER (bin + price + value), mirroring the
     // paper record: runner chase-up measures drift from this bin, and live
     // previously left it null so no drift anchor existed on-chain.
@@ -762,6 +764,7 @@ export function executeLiveEnterPosition(
         lowerBinId: recommended.lowerBinId,
         upperBinId: recommended.upperBinId,
         entryDipOffsetBins,
+        launchRunner: deps.launchRunner === true,
         entrySolPriceUsd: solPriceOrNull(liveCycleSolPriceUsd(deps)),
         entryStrategySpec,
         signalTimestamp,
@@ -792,7 +795,7 @@ export function executeLiveEnterPosition(
       amountYUsd: enterResult.result.amountYUsd,
       lowerBinId: recommended.lowerBinId,
       upperBinId: recommended.upperBinId,
-      entryDipOffsetBins,
+      launchRunner: deps.launchRunner,
       signalTimestamp,
       signalSnapshotId,
       entryOverheadUsd,

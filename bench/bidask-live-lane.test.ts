@@ -63,7 +63,12 @@ describe("bidask flip-up", () => {
     expect(evaluateBidaskFlip({ ...flipBase, entryDistribution: "spot" }).flip).toBe(false);
     expect(evaluateBidaskFlip({ ...flipBase, entryDistribution: null }).flip).toBe(false);
     expect(evaluateBidaskFlip({ ...flipBase, positionMode: "launch" }).flip).toBe(false);
-    expect(evaluateBidaskFlip({ ...flipBase, launchRunner: true }).flip).toBe(false);
+    expect(
+      evaluateBidaskFlip({ ...flipBase, positionMode: "launch", launchRunner: true }).flip,
+    ).toBe(false);
+    // The launchRunner flag ALONE (legacy dip-offset mislabel on a normal
+    // row) must not block the normal lane — proper runners are launch-mode.
+    expect(evaluateBidaskFlip({ ...flipBase, launchRunner: true }).flip).toBe(true);
     expect(
       evaluateBidaskFlip({ ...flipBase, paperTrading: true, positionPubKey: "live-key" }).flip,
     ).toBe(false);

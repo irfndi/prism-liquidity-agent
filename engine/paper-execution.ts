@@ -33,6 +33,7 @@ import {
   resolveHedgeMarkPriceUsd,
   type HedgeShadowState,
 } from "./hedge-model.js";
+import { isLaunchRunnerPosition, scaleInBandLeg, scaleInTopUpLegUsd } from "./launch-position.js";
 import { applyCompoundToCostBasis, computeRealizedPnlSol, paperClmmMarkDetailsUsd } from "./pnl.js";
 import {
   paperLiquidFeesUsd,
@@ -572,7 +573,7 @@ function isPaperRunnerScaleIn(
   params: RebalanceParams,
   topUpUsd: number,
 ): boolean {
-  return position.launchRunner === true && params.topUp !== undefined && topUpUsd > 0;
+  return isLaunchRunnerPosition(position) && params.topUp !== undefined && topUpUsd > 0;
 }
 
 function buildPaperRebalancedPosition(
@@ -586,16 +587,29 @@ function buildPaperRebalancedPosition(
   pool: PaperExecPool,
   topUpUsd: number,
 ): PositionRecord {
+  const runnerScaleIn = isLaunchRunnerPosition(current) && params.topUp !== undefined;
+  const legUsd = runnerScaleIn
+    ? scaleInTopUpLegUsd(
+        scaleInBandLeg({
+          activeBinId: pool.activeBinId,
+          newLowerBinId: params.newLowerBinId,
+          newUpperBinId: params.newUpperBinId,
+        }),
+        topUpUsd,
+      )
+    : { xUsd: 0, yUsd: 0 };
   return {
     ...current,
     ...scaled,
-    entryAmountXUsd:
-      current.launchRunner === true
-        ? (current.entryAmountXUsd ?? 0) + topUpUsd
-        : current.entryAmountXUsd,
+    entryAmountXUsd: runnerScaleIn
+      ? (current.entryAmountXUsd ?? 0) + legUsd.xUsd
+      : current.entryAmountXUsd,
+    entryAmountYUsd: runnerScaleIn
+      ? (current.entryAmountYUsd ?? 0) + legUsd.yUsd
+      : current.entryAmountYUsd,
     lowerBinId: params.newLowerBinId,
     upperBinId: params.newUpperBinId,
-    ...(current.launchRunner === true && params.topUp !== undefined
+    ...(runnerScaleIn
       ? {
           launchRunnerAnchorPrice: pool.currentPrice,
           launchRunnerSteps: (current.launchRunnerSteps ?? 0) + 1,

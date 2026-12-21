@@ -35,6 +35,7 @@ import {
   type ShadowHedgeExecConfig,
   type SupportRangeMetadataWriteOutcome,
 } from "../paper-ledger.js";
+import { isLaunchRunnerPosition } from "../launch-position.js";
 import { type DbApi, type StrategyApi } from "../services.js";
 import { AgentDecision, EntrySingleSidedSide, EntryStrategySpec } from "../types.js";
 import { finiteNonNegativeValue } from "./cycle-support.js";
@@ -123,7 +124,7 @@ function finalizePaperEnterPosition(
       lowerBinId: recommended.lowerBinId,
       upperBinId: recommended.upperBinId,
       entryStrategySpec,
-      entryDipOffsetBins: deps.entryDipOffsetBins,
+      launchRunner: deps.launchRunner,
       entrySingleSidedSide: deps.entrySingleSidedSide,
       signalTimestamp: args.signalTimestamp,
       signalSnapshotId: args.signalSnapshotId,
@@ -262,6 +263,8 @@ export function executePaper(
     entryDipOffsetBins?: number;
     /** Forced single-sided leg for a below-market dip band (quote Y). */
     entrySingleSidedSide?: EntrySingleSidedSide | undefined;
+    /** Runner-lane provenance from the dispatcher (launch/runner lane only). */
+    launchRunner?: boolean;
     /** G2 rotation-arm + yield-baseline wiring (market-runner lane). */
     rotationArmMs?: number;
     runnerMinFeeApr?: number;
@@ -389,7 +392,8 @@ function paperFreshScaleInUsd(
   const topUpUsd = finiteNonNegativeValue(metadata?.topUpUsd);
   return metadata?.scaleIn === true &&
     metadata.compounded !== true &&
-    position?.launchRunner === true
+    position !== undefined &&
+    isLaunchRunnerPosition(position)
     ? (topUpUsd ?? 0)
     : 0;
 }

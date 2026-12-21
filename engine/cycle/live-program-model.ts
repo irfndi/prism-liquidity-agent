@@ -69,6 +69,9 @@ export interface RedeployExecutionPlan {
   readonly entryStrategySpec: EntryStrategySpec;
   readonly entryDipOffsetBins: number;
   readonly entrySingleSidedSide: EntrySingleSidedSide | undefined;
+  /** Runner-lane provenance for this redeploy (candidate runner + lane on);
+   *  a TA dip on a normal redeploy candidate is NOT runner provenance. */
+  readonly isRunnerLaunchEntry: boolean;
   readonly effectiveEntryHalfWidth: number;
   /** Applied above-market sell-ladder band (undefined for other shapes). */
   readonly entryRangeBounds:
