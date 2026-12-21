@@ -222,26 +222,36 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
         interface CompoundPrecheckDecision {
           readonly proceed: boolean;
           readonly reason: string;
+          readonly headroomExhausted: boolean;
         }
         function compoundPrecheck(
           pendingUsd: number | null,
           hasPendingReader: boolean,
           headroomUsd: number,
         ): CompoundPrecheckDecision {
-          if (!autoCompoundMode) return { proceed: true, reason: "" };
+          if (!autoCompoundMode) {
+            return { proceed: true, reason: "", headroomExhausted: false };
+          }
           if (pos.outOfRangeSince !== null) {
             return {
               proceed: false,
               reason: "position out of range — fees stay pending until in range or exit sweep",
+              headroomExhausted: false,
             };
           }
           if (pos.valueMarkKnown === false) {
-            return { proceed: false, reason: "position mark unknown/stale — compounding skipped" };
+            return {
+              proceed: false,
+              reason: "position mark unknown/stale — compounding skipped",
+              headroomExhausted: false,
+            };
           }
           if (headroomUsd <= 0) {
             return {
-              proceed: false,
-              reason: "per-pool allocation headroom exhausted — fees stay pending",
+              proceed: true,
+              reason:
+                "per-pool allocation headroom exhausted — claiming then converting fees to SOL",
+              headroomExhausted: true,
             };
           }
           if (hasPendingReader && pendingUsd != null) {
@@ -256,32 +266,41 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               rebalanceGasCostUsd: compoundRebalanceGasCostUsd(),
             });
             if (!gate.approved) {
-              return { proceed: false, reason: gate.reason };
+              return { proceed: false, reason: gate.reason, headroomExhausted: false };
             }
           }
-          return { proceed: true, reason: "" };
+          return { proceed: true, reason: "", headroomExhausted: false };
         }
         interface CompoundClaimCheck {
           readonly skip: boolean;
           readonly headroomUsd: number;
+          readonly headroomExhausted: boolean;
         }
         function maybeSkipCompoundClaim(
           harvest: HarvestGateCheck,
         ): Effect.Effect<CompoundClaimCheck, never> {
           return Effect.gen(function* () {
-            if (!autoCompoundMode) return { skip: false, headroomUsd: 0 };
+            if (!autoCompoundMode) {
+              return { skip: false, headroomUsd: 0, headroomExhausted: false };
+            }
             const headroomUsd = compoundHeadroomUsdFor();
             const precheck = compoundPrecheck(
               harvest.pendingUsd,
               harvest.hasPendingReader,
               headroomUsd,
             );
-            if (precheck.proceed) return { skip: false, headroomUsd };
+            if (precheck.proceed) {
+              return {
+                skip: false,
+                headroomUsd,
+                headroomExhausted: precheck.headroomExhausted,
+              };
+            }
             console.info(
               `[compound-wait] swap-fee claim skipped on ${pos.poolAddress} (${pos.positionId}) — ${precheck.reason}`,
             );
             yield* stampClaimPoll(pos.positionId);
-            return { skip: true, headroomUsd };
+            return { skip: true, headroomUsd, headroomExhausted: false };
           });
         }
         // Fire-and-forget platform-fee report; a delivery failure never blocks the cycle.
@@ -631,6 +650,35 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
           });
         }
 
+        function applyClaimedFeesDestination(
+          poolAddress: string,
+          result: ClaimFeesResult,
+          feeDestination: "compound" | "accumulate-quote" | "accumulate-sol",
+          netFeesUsdForGates: number,
+          compoundCheck: CompoundClaimCheck,
+        ): Effect.Effect<void, never> {
+          if (feeDestination !== "compound") {
+            return convertClaimedFees(poolAddress, result, feeDestination, netFeesUsdForGates);
+          }
+          if (compoundCheck.headroomExhausted) {
+            // Keep realizing fees when the per-pool cap leaves no compound
+            // headroom: convert to SOL instead of leaving them idle in the
+            // position until exit (the old skip meant AUTO_COMPOUND_FEES
+            // effectively claimed nothing at live cap-sized tickets).
+            console.info(
+              `[compound] per-pool headroom exhausted on ${poolAddress} (${pos.positionId}) — converting claimed fees to SOL`,
+            );
+            return convertClaimedFees(poolAddress, result, "accumulate-sol", netFeesUsdForGates);
+          }
+          return compoundPositionFees(
+            poolAddress,
+            netFeesUsdForGates,
+            result.netFeeX,
+            result.netFeeY,
+            compoundCheck.headroomUsd,
+          );
+        }
+
         return Effect.gen(function* () {
           const poolAddress = pos.poolAddress;
           if (
@@ -717,16 +765,12 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
 
             yield* reportCollectedFees(poolAddress, result);
             yield* rt.alertSvc.recordFeeClaim(poolAddress, netFeesUsdForGates);
-            if (feeDestination !== "compound") {
-              yield* convertClaimedFees(poolAddress, result, feeDestination, netFeesUsdForGates);
-              return;
-            }
-            yield* compoundPositionFees(
+            yield* applyClaimedFeesDestination(
               poolAddress,
+              result,
+              feeDestination,
               netFeesUsdForGates,
-              result.netFeeX,
-              result.netFeeY,
-              compoundCheck.headroomUsd,
+              compoundCheck,
             );
           }
         });

@@ -777,6 +777,130 @@ describe("fee harvest per-leg failure recovery", () => {
     // The claim's booked fees are NOT clawed back on an unmeasured conversion.
     expect(stored?.cumulativeFeesClaimedUsd).toBeCloseTo(5, 6);
   }, 20_000);
+
+  it("claims + converts to SOL when per-pool allocation headroom is exhausted", async () => {
+    const destinations: string[] = [];
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        { [POOL]: runnerPool() },
+        {
+          hasWallet: () => true,
+          getWalletAddress: () => "SyntheticWallet1111111111111111111111111111",
+          getWalletBalanceUsd: () => Effect.succeed(10_000),
+          getAllWalletPositions: () =>
+            Effect.succeed([
+              {
+                positionPubKey: "wiring-pos",
+                poolAddress: POOL,
+                lowerBinId: 4980,
+                upperBinId: 5020,
+              },
+            ]),
+          getPositions: () =>
+            Effect.succeed([
+              { id: "wiring-pos", poolAddress: POOL, lowerBinId: 4980, upperBinId: 5020 },
+            ]),
+          getPositionValueUsd: () => Effect.succeed(100),
+          getClaimableFeesUsd: () => Effect.succeed(5),
+          claimFees: () =>
+            Effect.succeed({
+              feeX: 150,
+              feeY: 300,
+              platformFeeX: 0,
+              platformFeeY: 0,
+              netFeeX: 100,
+              netFeeY: 200,
+              txSignature: "claim-tx",
+              netFeesUsd: 5,
+            }),
+          claimRewards: () =>
+            Effect.succeed({
+              skipped: true,
+              skipReason: "no pending rewards",
+              rewards: [],
+              txSignatures: [],
+            }),
+          convertClaimedFees: (_poolAddress, destination) => {
+            destinations.push(destination);
+            return Effect.succeed({
+              destination,
+              outputAtomic: 2_000_000n,
+              outputUsd: 5,
+              txSignatures: ["swap-sol"],
+              legResults: [],
+            });
+          },
+        },
+      ),
+      datapi: { getPoolData: () => Effect.succeed(runnerStats()) },
+      configOverrides: {
+        ...defaultAppConfig({
+          watchlistPools: [POOL],
+          paperTrading: false,
+          paperPortfolioUsd: 10_000,
+          autoUpdate: false,
+          scanIntervalMs: 200,
+          feeClaimIntervalMs: 1,
+          autoCompoundFees: true,
+          feeDestination: "compound",
+          harvestMinNetUsd: 0,
+          harvestMaxCostPct: 10,
+          harvestTxCostUsdEst: 0.001,
+          maxOpenPositions: 5,
+          maxPositionsPerPool: 2,
+          minPoolTvlUsd: 10_000,
+          // Allocation cap disabled -> zero compound headroom by definition;
+          // the claim must still happen and accumulate SOL.
+          maxPerPoolAllocationPct: 0,
+          jupiterTokenRiskEnabled: false,
+          geckoTerminalEnabled: false,
+          dexscreenerEnabled: false,
+          defillamaEnabled: false,
+          marketScanEnabled: false,
+        }),
+      },
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: POOL,
+          positionPubKey: "wiring-pos",
+          positionId: "wiring-pos",
+          lastFeeClaimAt: 0,
+          depositedUsd: 100,
+          currentValueUsd: 100,
+        }),
+      );
+      yield* Effect.raceFirst(program, Effect.sleep(1_000));
+      const events = yield* db.getPositionEvents(POOL);
+      const stored = yield* db.getPosition("wiring-pos");
+      return { events, stored };
+    });
+    const { events, stored } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            events: ReadonlyArray<{ event: string; metadata: string | null }>;
+            stored: { cumulativeFeesClaimedUsd: number } | null;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    expect(stored?.cumulativeFeesClaimedUsd).toBeGreaterThan(0);
+    expect(destinations).toContain("accumulate-sol");
+    expect(
+      events.some(
+        (event) =>
+          event.metadata !== null &&
+          event.metadata.includes('"kind":"fee_accumulation"') &&
+          event.metadata.includes('"destination":"accumulate-sol"'),
+      ),
+    ).toBe(true);
+    expect(events.some((event) => event.event === "COMPOUND")).toBe(false);
+  }, 20_000);
 });
 
 describe("fee conversion shortfall kernel", () => {
