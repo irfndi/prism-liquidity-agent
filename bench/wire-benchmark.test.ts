@@ -30,7 +30,7 @@ import { TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_HTTP_REQUEST_OVERHEAD_BYTES,
-  meteredFetch,
+  meteredFetchWithSignal,
   recordWireCacheHit,
   settleWireMeterResponses,
   setWireMeterEnabled,
@@ -40,6 +40,8 @@ import {
   type WireHostStats,
   type WireMethodStats,
 } from "../engine/wire-meter.js";
+
+const meteredFetch = meteredFetchWithSignal(new AbortController().signal);
 import { POSITION_MARK_FULL_SLICE } from "../engine/position-layout.js";
 import { SPL_TOKEN_ACCOUNT_HEADER_SLICE } from "../engine/wallet-account-layout.js";
 

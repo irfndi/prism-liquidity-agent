@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_HTTP_REQUEST_OVERHEAD_BYTES,
   installWireMeter,
-  meteredFetch,
+  meteredFetchWithSignal,
   pendingResponseMeasurementCount,
   recordWebSocketBytes,
   recordWireCacheHit,
@@ -20,6 +20,8 @@ import {
   type WireBytesSnapshot,
   type WireHostStats,
 } from "../engine/wire-meter.js";
+
+const meteredFetch = meteredFetchWithSignal(new AbortController().signal);
 
 const RPC_BODY = JSON.stringify({
   jsonrpc: "2.0",

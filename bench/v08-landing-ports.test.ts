@@ -42,15 +42,15 @@ interface ScriptedRpc {
 function scriptedRpc(overrides: Partial<TxLandingRpc> = {}): ScriptedRpc {
   const calls: Recorded[] = [];
   const rpc: TxLandingRpc = {
-    sendOnSendPool: (serialized, skipPreflight, allowReadPoolFallback) => {
+    sendOnSendPool: (serialized, options) => {
       calls.push({
         method: "sendOnSendPool",
-        detail: `${String(skipPreflight)}|${String(allowReadPoolFallback)}`,
+        detail: `${String(options.skipPreflight)}|${String(options.maxRetries)}|${String(options.allowReadPoolFallback)}`,
       });
       return Effect.succeed(`sig-send-${serialized.length}`);
     },
-    sendOnReadPool: () => {
-      calls.push({ method: "sendOnReadPool", detail: "" });
+    sendOnReadPool: (_serialized, options) => {
+      calls.push({ method: "sendOnReadPool", detail: String(options.maxRetries) });
       return Effect.succeed("sig-read");
     },
     signatureStatus: (signature) => {
@@ -129,7 +129,18 @@ describe("landing port routing", () => {
       allowReadPoolFallback: false,
     });
     const sends = calls.filter((call) => call.method === "sendOnSendPool");
-    expect(sends.map((call) => call.detail)).toEqual(["true|true", "true|false"]);
+    // Full TxLandingSendOptions reach the RPC seam (#621): the pinned
+    // maxRetries:0 and the fallback gate both survive buildLandingPorts.
+    expect(sends.map((call) => call.detail)).toEqual(["true|0|undefined", "true|0|false"]);
+  });
+
+  it("pins maxRetries:0 on the read-pool send seam too", async () => {
+    const { rpc, calls } = scriptedRpc();
+    const ports = buildLandingPorts(rpc);
+    await ports.readPort.send(new Uint8Array(), { maxRetries: 0, skipPreflight: true });
+    expect(calls.filter((call) => call.method === "sendOnReadPool")).toEqual([
+      { method: "sendOnReadPool", detail: "0" },
+    ]);
   });
 });
 

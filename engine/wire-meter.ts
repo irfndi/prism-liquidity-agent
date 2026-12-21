@@ -907,11 +907,61 @@ async function meteredFetchImpl(input: RequestInfo | URL, init?: RequestInit): P
  * `preconnect` member the Connection config type requires — delegate it to
  * the underlying fetch so connection warming still works).
  */
-export const meteredFetch: typeof fetch = Object.assign(meteredFetchImpl, {
+const meteredFetch: typeof fetch = Object.assign(meteredFetchImpl, {
   preconnect: (url: string | URL, options?: Parameters<typeof fetch.preconnect>[1]) => {
     underlyingFetch().preconnect(url, options);
   },
 });
+
+/**
+ * Combine abort signals into one that aborts when ANY source aborts
+ * (preserving the first abort reason). A manual controller is used instead
+ * of `AbortSignal.any` so the behaviour is identical on runtimes without
+ * it. Listeners live only for the (short-lived) request they were created
+ * for.
+ */
+export function combineAbortSignals(
+  signals: ReadonlyArray<AbortSignal | undefined | null>,
+): AbortSignal {
+  const present: AbortSignal[] = [];
+  for (const signal of signals) {
+    if (signal !== undefined && signal !== null) present.push(signal);
+  }
+  // No source signal: a never-aborting signal is fetch-equivalent to no
+  // signal, and keeps RequestInit's exact-optional `signal` definite.
+  if (present.length === 0) return new AbortController().signal;
+  const only = present[0];
+  if (only !== undefined && present.length === 1) return only;
+  const controller = new AbortController();
+  for (const signal of present) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      return controller.signal;
+    }
+    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
+}
+
+/**
+ * A metered fetch bound to one RPC attempt's signal (#623): every request
+ * issued through it — including SDK-internal reads on a Connection built
+ * with it — carries a signal that aborts when the attempt is interrupted
+ * (timeout), combined with any caller-supplied signal. Metering is
+ * unchanged: the request still flows through {@link meteredFetch}.
+ */
+export function meteredFetchWithSignal(signal: AbortSignal): typeof fetch {
+  const attemptFetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const requestSignal = input instanceof Request ? input.signal : undefined;
+    const combined = combineAbortSignals([signal, requestSignal, init?.signal]);
+    return meteredFetch(input, { ...init, signal: combined });
+  };
+  return Object.assign(attemptFetch, {
+    preconnect: (url: string | URL, options?: Parameters<typeof fetch.preconnect>[1]) => {
+      meteredFetch.preconnect(url, options);
+    },
+  });
+}
 
 /** Enable/disable counting (adapter injection checks this via meteredFetch). */
 export function setWireMeterEnabled(enabled: boolean): void {

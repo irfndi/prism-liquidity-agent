@@ -20,17 +20,24 @@ import type {
  * documented send fallback.
  */
 export interface TxLandingRpc {
-  /** Send on the dedicated submission pool (send legs + their own failover). */
+  /**
+   * Send on the dedicated submission pool (send legs + their own failover).
+   * Receives the FULL {@link TxLandingSendOptions} (`maxRetries: 0` plus the
+   * read-pool-fallback gate) so landing sends never lose the no-RPC-retry
+   * or refusal semantics at this seam (#621).
+   */
   readonly sendOnSendPool: (
     serialized: Uint8Array,
-    skipPreflight: boolean,
-    /** False when these bytes were already REFUSED: withhold internal fallback. */
-    allowReadPoolFallback?: boolean,
+    options: TxLandingSendOptions,
   ) => Effect.Effect<string, Error>;
-  /** Send on the read RPC pool: the read-port fallback when submission fails. */
+  /**
+   * Send on the read RPC pool: the read-port fallback when submission fails.
+   * Receives the same full options; `allowReadPoolFallback` is meaningless
+   * here (this IS the read pool) and is ignored by implementations.
+   */
   readonly sendOnReadPool: (
     serialized: Uint8Array,
-    skipPreflight: boolean,
+    options: TxLandingSendOptions,
   ) => Effect.Effect<string, Error>;
   readonly signatureStatus: (signature: string) => Effect.Effect<TxSignatureStatus | null, Error>;
   readonly blockHeight: () => Effect.Effect<number, Error>;
@@ -145,20 +152,20 @@ export function buildLandingPorts(
   const reads = readSeams(rpc, timeoutMs);
   // Sends run through the adapter's bounded legs (per-leg timeout + failover on
   // submission). A rejection is "unavailable", never a completed send. The
-  // read-pool fallback flag rides through so a payload a provider already
-  // refused can never reach the read pool via the adapter's internal fallback.
+  // FULL send options ride through — `maxRetries: 0` pinned here so a caller
+  // cannot widen RPC-side retries past the landing helper, and the
+  // read-pool fallback flag so a payload a provider already refused can
+  // never reach the read pool via the adapter's internal fallback (#621).
+  const withLandingRetriesPinned = (options: TxLandingSendOptions): TxLandingSendOptions => ({
+    ...options,
+    maxRetries: 0,
+  });
   const sendOnReadPool = (serialized: Uint8Array, sendOptions: TxLandingSendOptions) =>
-    Effect.runPromise(rpc.sendOnReadPool(serialized, sendOptions.skipPreflight));
+    Effect.runPromise(rpc.sendOnReadPool(serialized, withLandingRetriesPinned(sendOptions)));
   return {
     sendPort: {
       send: (serialized, sendOptions) =>
-        Effect.runPromise(
-          rpc.sendOnSendPool(
-            serialized,
-            sendOptions.skipPreflight,
-            sendOptions.allowReadPoolFallback !== false,
-          ),
-        ),
+        Effect.runPromise(rpc.sendOnSendPool(serialized, withLandingRetriesPinned(sendOptions))),
       signatureStatus: reads.signatureStatus,
       blockHeight: reads.blockHeight,
       transaction: reads.transaction,

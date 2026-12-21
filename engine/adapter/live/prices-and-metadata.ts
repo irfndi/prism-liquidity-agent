@@ -22,6 +22,7 @@ import {
   type KnownMintDecimals,
 } from "../types-and-constants.js";
 import { retryEffectWithBackoff } from "../../adapter-retry.js";
+import { combineAbortSignals } from "../../wire-meter.js";
 import type { TokenMetadataHint } from "../../services.js";
 import type { AdapterRuntimeContext } from "./context.js";
 
@@ -455,7 +456,9 @@ export function createPricesAndMetadata(
       const url = `https://mainnet.helius-rpc.com/?api-key=${config.heliusApiKey}`;
       const assetRequest = Effect.gen(function* () {
         const res = yield* Effect.tryPromise({
-          try: () =>
+          // Ordinary parameter: Effect passes the attempt signal so a
+          // withRpcTimeout interruption aborts this fetch too (#623).
+          try: (signal) =>
             fetch(url, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -465,7 +468,7 @@ export function createPricesAndMetadata(
                 method: "getAsset",
                 params: { id: mint },
               }),
-              signal: AbortSignal.timeout(10_000),
+              signal: combineAbortSignals([signal, AbortSignal.timeout(10_000)]),
             }),
           // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
           catch: (cause) => cause as Error,
@@ -563,7 +566,9 @@ export function createPricesAndMetadata(
       const url = `https://mainnet.helius-rpc.com/?api-key=${config.heliusApiKey}`;
       return Effect.gen(function* () {
         const res = yield* Effect.tryPromise({
-          try: () =>
+          // Ordinary parameter: Effect passes the attempt signal so a
+          // withRpcTimeout interruption aborts this fetch too (#623).
+          try: (signal) =>
             fetch(url, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -573,7 +578,7 @@ export function createPricesAndMetadata(
                 method: "getAssetBatch",
                 params: { ids: chunk },
               }),
-              signal: AbortSignal.timeout(10_000),
+              signal: combineAbortSignals([signal, AbortSignal.timeout(10_000)]),
             }),
           // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
           catch: (cause) => cause as Error,
