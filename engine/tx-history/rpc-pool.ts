@@ -246,7 +246,12 @@ export function normalizeDecodedTransaction(
     }
   }
   for (const group of innerGroups) {
-    if (group.index === undefined || group.index < 0 || group.index >= topLevel.length) {
+    if (
+      group.index === undefined ||
+      !Number.isInteger(group.index) ||
+      group.index < 0 ||
+      group.index >= topLevel.length
+    ) {
       instructions.push(...group.instructions);
     }
   }

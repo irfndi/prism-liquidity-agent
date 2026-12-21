@@ -62,7 +62,7 @@ export function parseLockfileData(raw: string): LockfileData | null {
 }
 
 export function isProcessAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 2_147_483_647) return false;
   try {
     process.kill(pid, 0);
     return true;

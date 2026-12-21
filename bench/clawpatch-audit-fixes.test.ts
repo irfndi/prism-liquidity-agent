@@ -273,6 +273,38 @@ describe("settlement fail-closed guards", () => {
     expect(result?.error).toContain("unavailable");
   });
 
+  it("recovers the confirmed parent at expiry when the remainder child is already durable", async () => {
+    const input = asOwner<Parameters<typeof retryPendingChunkRemainder>[0]>({
+      adapter: makeAdapter({}, {}),
+      db: makeDb({
+        getSettlementJob: (id) =>
+          Effect.succeed(id.endsWith(":remainder") ? settlementJob({ id }) : null),
+      }),
+      jobs: [],
+      mode: "live",
+      now: 2_000,
+      maxSwapSlippageBps: 50,
+    });
+    const recovered = await Effect.runPromise(
+      retryPendingChunkRemainder(
+        input,
+        settlementJob({
+          id: "parent-job",
+          status: "retryable",
+          expiresAt: 2_000,
+          chunkRemainderAtomic: "500",
+          confirmedOutputAtomic: "700",
+          outputUsd: 7,
+          executionCostUsd: 0.1,
+        }),
+      ),
+    );
+    expect(recovered.status).toBe("confirmed");
+    expect(recovered.chunkRemainderAtomic).toBeNull();
+    expect(recovered.error).toBeNull();
+    expect(recovered.confirmedOutputAtomic).toBe("700");
+  });
+
   it("terminalizes an expired chunk-remainder retry and honors backoff", async () => {
     const input = asOwner<Parameters<typeof retryPendingChunkRemainder>[0]>({
       adapter: makeAdapter({}, {}),
@@ -318,31 +350,40 @@ describe("settlement fail-closed guards", () => {
       {},
       {
         hasWallet: () => true,
+        // 10 tokens at $10 = $100, well above the $0.10 dust floor.
         getWalletHoldings: () =>
-          Effect.succeed(new Map([["mint-x", { amountAtomic: 10n, decimals: 6 }]])),
+          Effect.succeed(new Map([["mint-x", { amountAtomic: 10_000_000n, decimals: 6 }]])),
+        getTokenPrices: () => Effect.succeed({ "mint-x": 10 }),
       },
     );
-    let saves = 0;
-    const db = makeDb({
-      listSettlementJobs: () => Effect.fail(new Error("db locked")),
-      saveSettlementJob: () =>
-        Effect.sync(() => {
-          saves += 1;
+    const emptyBooks = {
+      getAllPositions: () => Effect.succeed([]),
+      getClosedPositions: () => Effect.succeed([]),
+    };
+    const sweep = (db: ReturnType<typeof makeDb>) =>
+      Effect.runPromise(
+        sweepOrphanSettlements({
+          adapter,
+          db,
+          walletAddress: "wallet-1",
+          agentInstanceId: "primary",
+          settlementMaxPendingMs: 60_000,
+          settlementDustUsd: 0.1,
+          now: 10_000,
         }),
-    });
-    const jobs = await Effect.runPromise(
-      sweepOrphanSettlements({
-        adapter,
-        db,
-        walletAddress: "wallet-1",
-        agentInstanceId: "primary",
-        settlementMaxPendingMs: 60_000,
-        settlementDustUsd: 0.1,
-        now: 10_000,
-      }),
+      );
+    // Control: a readable empty ledger sweeps the priced holding into one job,
+    // proving the fixture reaches job creation.
+    const control = await sweep(
+      makeDb({ ...emptyBooks, listSettlementJobs: () => Effect.succeed([]) }),
     );
-    expect(jobs).toEqual([]);
-    expect(saves).toBe(0);
+    expect(control).toHaveLength(1);
+    expect(control[0]?.tokenMint).toBe("mint-x");
+    // A failed ledger read defers the sweep: no jobs created.
+    const deferred = await sweep(
+      makeDb({ ...emptyBooks, listSettlementJobs: () => Effect.fail(new Error("db locked")) }),
+    );
+    expect(deferred).toEqual([]);
   });
 });
 
@@ -385,6 +426,11 @@ describe("token-risk cache and GoPlus validation", () => {
 });
 
 describe("wallet, copy-signal, paper, entry and tx-history regressions", () => {
+  it("treats PIDs outside the signed 32-bit range as dead without probing", () => {
+    expect(isProcessAlive(2_147_483_648)).toBe(false);
+    expect(isProcessAlive(Number.MAX_SAFE_INTEGER)).toBe(false);
+  });
+
   it("treats EPERM from process.kill as an alive process", () => {
     const spy = vi.spyOn(process, "kill").mockImplementation(() => {
       throw Object.assign(new Error("EPERM"), { code: "EPERM" });
@@ -564,6 +610,27 @@ describe("wallet, copy-signal, paper, entry and tx-history regressions", () => {
     ]);
     expect(result.closed).toHaveLength(1);
     expect(result.closed[0]?.claimSignatures).toEqual(["claim"]);
+  });
+
+  it("retains inner groups with non-integer parent indices after the top-level list", () => {
+    const raw = asOwner<Parameters<typeof normalizeDecodedTransaction>[0]>({
+      transaction: {
+        message: {
+          instructions: [
+            { programId: "TopA", accounts: [] },
+            { programId: "TopB", accounts: [] },
+          ],
+        },
+      },
+      meta: {
+        innerInstructions: [
+          { index: 0.5, instructions: [{ programId: "InnerOdd", accounts: [] }] },
+        ],
+      },
+      blockTime: 1,
+    });
+    const normalized = normalizeDecodedTransaction(raw, "sig");
+    expect(normalized.instructions.map((ix) => ix.programId)).toEqual(["TopA", "TopB", "InnerOdd"]);
   });
 
   it("interleaves inner instructions after their parent top-level instruction", () => {

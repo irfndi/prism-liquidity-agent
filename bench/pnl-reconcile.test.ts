@@ -347,6 +347,28 @@ describe("reconciliation database reader", () => {
       JSON.stringify({ kind: "exit_sweep", txSignature: "exit-sweep:inside" }),
       NOW - 1_000,
     );
+    // An unresolved fee conversion may still land on chain: it stays in the
+    // activity count (unsigned under the recognized signature fields) so the
+    // position reconciles incomplete. A terminal conversion failure is
+    // excluded as before.
+    db.query("INSERT INTO position_events VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+      "fee-unresolved",
+      "inside",
+      "CLAIM",
+      null,
+      null,
+      JSON.stringify({ kind: "fee_conversion_unresolved", signature: "swap-sig" }),
+      NOW - 900,
+    );
+    db.query("INSERT INTO position_events VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+      "fee-failure",
+      "inside",
+      "CLAIM",
+      null,
+      null,
+      JSON.stringify({ kind: "fee_conversion_failure", signature: null }),
+      NOW - 800,
+    );
 
     const rows = readReconciliationPositions(db, {
       windowMs: 10_000,
@@ -362,7 +384,7 @@ describe("reconciliation database reader", () => {
       "claim-sig-2",
       "compound-sig",
     ]);
-    expect(rows[0]?.activityEventCount).toBe(2);
+    expect(rows[0]?.activityEventCount).toBe(3);
     expect(rows[0]?.activitySignedEventCount).toBe(2);
     expect(rows[0]?.sweepFeeUsd).toBe(3.5);
     expect(rows[0]?.paper).toBe(false);
