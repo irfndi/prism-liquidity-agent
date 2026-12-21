@@ -642,10 +642,16 @@ function collectSettlementGroupJobs(
   });
 }
 
+function settlementGroupAllConfirmed(jobs: ReadonlyArray<SettlementJobRecord>): boolean {
+  return (
+    jobs.length > 0 &&
+    !jobs.some((job) => job.status !== "confirmed" || job.chunkRemainderAtomic != null)
+  );
+}
+
 function settlementGroupReady(jobs: ReadonlyArray<SettlementJobRecord>): boolean {
-  if (jobs.length === 0) return false;
-  if (jobs.every((job) => job.finalizedAt !== null)) return false;
-  return !jobs.some((job) => job.status !== "confirmed" || job.chunkRemainderAtomic != null);
+  if (!settlementGroupAllConfirmed(jobs)) return false;
+  return !jobs.every((job) => job.finalizedAt !== null);
 }
 
 function loadSettlementEvents(
@@ -761,7 +767,11 @@ function finalizeOneSettlementGroup(
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     const jobs = yield* collectSettlementGroupJobs(input, positionId, processedJobs);
-    if (!settlementGroupReady(jobs)) return;
+    const ready = settlementGroupReady(jobs);
+    // A once-finalized confirmed group can be revisited ONLY when its direct
+    // leg was unpriced and persisted atomics can now reprice it; otherwise
+    // the finalized latch stands (legacy/overhead-unknown rows).
+    if (!ready && !settlementGroupAllConfirmed(jobs)) return;
     if (yield* hasUnconfirmedSettlementSibling(input, jobs)) return;
     const completeJobs = completeConfirmedJobs(jobs);
     if (completeJobs === null) return;
@@ -769,6 +779,10 @@ function finalizeOneSettlementGroup(
       .getPosition(positionId)
       .pipe(Effect.catch(() => Effect.succeed(null)));
     if (!position) return;
+    if (!ready) {
+      const repricedDirectLegUsd = yield* repriceDirectLegFromAtomics(input, position);
+      if (repricedDirectLegUsd === undefined || repricedDirectLegUsd === null) return;
+    }
     yield* finalizeSettlementPosition(input, positionId, jobs, completeJobs, position);
   });
 }
