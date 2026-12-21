@@ -288,7 +288,7 @@ export const reportCommand = new Command("report")
           dailyBudgetUsd: resolveEffectiveDailyBudget(dbPath),
           nowMs,
           reservations,
-<          provider: filter.provider,
+          provider: filter.provider,
           model: filter.model,
           configuredProvider: configured.provider,
           configuredModel: configured.model,

@@ -38,7 +38,7 @@ export interface SystemOneSnapshotPoint {
 
 export const SYSTEMONE_OBSERVED_LABELS_SOURCE = "pool_snapshots:v1";
 
-export const SYSTEMONE_LABEL_THRESHOLDS = {
+const SYSTEMONE_LABEL_THRESHOLDS = {
   drainCollapseRatio: 0.5,
   drainClearRatio: 0.8,
   washPeakTurnover: 5,

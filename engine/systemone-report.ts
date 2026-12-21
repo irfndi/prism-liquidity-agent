@@ -71,7 +71,7 @@ export interface SystemOneReportOptions {
   readonly nowMs: number;
   /** Durable pre-dispatch reservations (full request cost, one per request). */
   readonly reservations?: ReadonlyArray<SystemOneReportReservationRow> | undefined;
-<  /** Restrict every aggregate (verdicts/coverage/calibration/expectancy/spend) to one provider. */
+  /** Restrict every aggregate (verdicts/coverage/calibration/expectancy/spend) to one provider. */
   readonly provider?: string | null | undefined;
   /** Restrict every aggregate to one model (combined with provider when both set). */
   readonly model?: string | null | undefined;
@@ -550,7 +550,7 @@ function collectClosedSamples(
   return [...byPosition.values()];
 }
 
-<interface VerdictGroupCounts {
+interface VerdictGroupCounts {
   readonly total: number;
   readonly ok: number;
   readonly failed: number;
@@ -699,7 +699,7 @@ export function buildSystemOneReport(
     uncoveredVerdicts
       .filter((row) => (row.budgetReservedAtMs ?? row.timestamp) >= dayStart)
       .reduce((sum, row) => sum + rowCostUsd(row), 0);
-<  const sinceMs = options.nowMs - options.days * 86_400_000;
+  const sinceMs = options.nowMs - options.days * 86_400_000;
   const closed = collectClosedSamples(scopedRows);
   const calibrationSamples = collectCalibrationSamples(scopedRows);
   const samplesByNoul: Record<NoulKey, Array<{ prediction: number; outcome: number }>> = {
@@ -843,7 +843,7 @@ export function buildSystemOneReport(
   const verdictLinkageRate = total === 0 ? null : linkedVerdicts / total;
   const failureRate = total === 0 ? null : failedRows.length / total;
   const cacheHitRate = total === 0 ? null : cacheHits / total;
-<  // Per-provider / per-provider-model breakdowns over the scoped rows. Group
+  // Per-provider / per-provider-model breakdowns over the scoped rows. Group
   // spend reuses the aggregate reservation rule locally: reservations whose
   // request id appears in the group are charged once; uncovered verdict shares
   // in the group add on top. Reservations with no scoped verdict rows stay
@@ -1339,7 +1339,7 @@ export function readSystemOneReportRows(
     throw error;
   }
   try {
-<    const filterProvider = normalizeReportFilterValue(filter?.provider);
+    const filterProvider = normalizeReportFilterValue(filter?.provider);
     const filterModel = normalizeReportFilterValue(filter?.model);
     const clauses = ["v.timestamp >= ?"];
     const params: Array<number | string> = [sinceMs];
