@@ -305,6 +305,49 @@ interface SnapshotStore {
   ) => Effect.Effect<ReadonlyArray<RaydiumPoolSnapshot>, Error>;
 }
 
+/** Raw synchronous snapshot upsert (caller owns transaction/error wrapper). */
+export function insertPoolSnapshot(db: Database, snapshot: PoolSnapshot): void {
+  runOne(
+    db,
+    `INSERT OR REPLACE INTO pool_snapshots (
+        pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
+        fees_24h_usd, apr, current_price, bin_step,
+        token_x_symbol, token_y_symbol, bin_array_json, stats_source,
+        token_x_mint, token_y_mint, has_farm, farm_apr_pct,
+        fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
+        fee_tvl_ratio_12h, fee_tvl_ratio_24h,
+        base_fee_pct, bin_utilization, reserves_known, venue
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    snapshot.poolAddress,
+    snapshot.timestamp,
+    snapshot.activeBinId,
+    snapshot.tvlUsd,
+    snapshot.volume24hUsd,
+    snapshot.fees24hUsd,
+    snapshot.apr,
+    snapshot.currentPrice,
+    snapshot.binStep,
+    snapshot.tokenXSymbol,
+    snapshot.tokenYSymbol,
+    serializeBinArray(snapshot.binArray),
+    snapshot.statsSource ?? "heuristic",
+    orNull(snapshot.tokenXMint),
+    orNull(snapshot.tokenYMint),
+    writeBooleanColumn(snapshot.hasFarm),
+    orNull(snapshot.farmAprPct),
+    orNull(snapshot.feeTvlRatio30m),
+    orNull(snapshot.feeTvlRatio1h),
+    orNull(snapshot.feeTvlRatio2h),
+    orNull(snapshot.feeTvlRatio4h),
+    orNull(snapshot.feeTvlRatio12h),
+    orNull(snapshot.feeTvlRatio24h),
+    orNull(snapshot.baseFeePct),
+    orNull(snapshot.binUtilization),
+    writeBooleanColumn(snapshot.reservesKnown),
+    snapshotVenueId(snapshot),
+  );
+}
+
 export function createSnapshotStore(db: Database): SnapshotStore {
   return {
     getLatestSnapshotPrice: (poolAddress) =>
@@ -363,48 +406,7 @@ export function createSnapshotStore(db: Database): SnapshotStore {
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),
 
-    saveSnapshot: (snapshot) =>
-      tryDb(() => {
-        runOne(
-          db,
-          `INSERT OR REPLACE INTO pool_snapshots (
-              pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
-              fees_24h_usd, apr, current_price, bin_step,
-              token_x_symbol, token_y_symbol, bin_array_json, stats_source,
-              token_x_mint, token_y_mint, has_farm, farm_apr_pct,
-              fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
-              fee_tvl_ratio_12h, fee_tvl_ratio_24h,
-              base_fee_pct, bin_utilization, reserves_known, venue
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          snapshot.poolAddress,
-          snapshot.timestamp,
-          snapshot.activeBinId,
-          snapshot.tvlUsd,
-          snapshot.volume24hUsd,
-          snapshot.fees24hUsd,
-          snapshot.apr,
-          snapshot.currentPrice,
-          snapshot.binStep,
-          snapshot.tokenXSymbol,
-          snapshot.tokenYSymbol,
-          serializeBinArray(snapshot.binArray),
-          snapshot.statsSource ?? "heuristic",
-          orNull(snapshot.tokenXMint),
-          orNull(snapshot.tokenYMint),
-          writeBooleanColumn(snapshot.hasFarm),
-          orNull(snapshot.farmAprPct),
-          orNull(snapshot.feeTvlRatio30m),
-          orNull(snapshot.feeTvlRatio1h),
-          orNull(snapshot.feeTvlRatio2h),
-          orNull(snapshot.feeTvlRatio4h),
-          orNull(snapshot.feeTvlRatio12h),
-          orNull(snapshot.feeTvlRatio24h),
-          orNull(snapshot.baseFeePct),
-          orNull(snapshot.binUtilization),
-          writeBooleanColumn(snapshot.reservesKnown),
-          snapshotVenueId(snapshot),
-        );
-      }),
+    saveSnapshot: (snapshot) => tryDb(() => insertPoolSnapshot(db, snapshot)),
 
     getSnapshots: (poolAddress, startMs, endMs) =>
       tryDb(() => {

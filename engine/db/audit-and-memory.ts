@@ -272,35 +272,37 @@ interface AuditMemoryStore {
   ) => Effect.Effect<ReadonlyArray<SystemOneBudgetReservationRecord>, Error>;
 }
 
+/** Raw synchronous audit insert (caller owns transaction/error wrapper). */
+export function insertAuditRecord(db: Database, record: AuditRecord): void {
+  runOne(
+    db,
+    `INSERT INTO audit (
+        id, timestamp, cycle_id, pool_address, action, confidence, reasoning,
+        metrics_json, risk_result_json, executed, paper_trading, tx_signature, error,
+        rule_ids_json, policy_version, position_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    record.id,
+    record.timestamp,
+    record.cycleId,
+    record.poolAddress,
+    record.action,
+    record.confidence,
+    record.reasoning,
+    record.metricsJson,
+    record.riskResultJson,
+    record.executed ? 1 : 0,
+    record.paperTrading ? 1 : 0,
+    record.txSignature,
+    record.error,
+    record.ruleIdsJson,
+    record.policyVersion,
+    record.positionId,
+  );
+}
+
 export function createAuditMemoryStore(db: Database): AuditMemoryStore {
   return {
-    saveAudit: (record) =>
-      tryDb(() => {
-        runOne(
-          db,
-          `INSERT INTO audit (
-              id, timestamp, cycle_id, pool_address, action, confidence, reasoning,
-              metrics_json, risk_result_json, executed, paper_trading, tx_signature, error,
-              rule_ids_json, policy_version, position_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          record.id,
-          record.timestamp,
-          record.cycleId,
-          record.poolAddress,
-          record.action,
-          record.confidence,
-          record.reasoning,
-          record.metricsJson,
-          record.riskResultJson,
-          record.executed ? 1 : 0,
-          record.paperTrading ? 1 : 0,
-          record.txSignature,
-          record.error,
-          record.ruleIdsJson,
-          record.policyVersion,
-          record.positionId,
-        );
-      }),
+    saveAudit: (record) => tryDb(() => insertAuditRecord(db, record)),
 
     getRecentAudit: (limit) =>
       tryDb(() => {
