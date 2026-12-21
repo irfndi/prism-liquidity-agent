@@ -223,11 +223,25 @@ function formatLpScoreSection(lpScore: ReportLpScoreBlock): string[] {
   return lines;
 }
 
-function formatRangeCohortsSection(rangeCohorts: ReportAnalytics["rangeCohorts"]): string[] {
-  const lines = [
-    `Range-width cohorts (${rangeCohorts.coveredTrades}/${rangeCohorts.closedTrades} closed trades with known range; ${rangeCohorts.unknownRangeTrades} unknown)`,
-  ];
-  for (const bucket of rangeCohorts.buckets) {
+interface CohortDisplayBucket {
+  readonly label: string;
+  readonly closedTrades: number;
+  readonly pricedTrades: number;
+  readonly winRatePct: number | null;
+  readonly profitFactor: number | null;
+  readonly netRealizedPnlUsd: number | null;
+  readonly claimedFeesUsd: number;
+  readonly netIlAdjustedPnlUsd: number | null;
+  readonly medianHoldMinutes: number | null;
+}
+
+function formatCohortSection(
+  header: string,
+  buckets: ReadonlyArray<CohortDisplayBucket>,
+  note: string,
+): string[] {
+  const lines = [header];
+  for (const bucket of buckets) {
     if (bucket.closedTrades === 0) {
       lines.push(`  ${bucket.label}: n=0`);
       continue;
@@ -242,8 +256,26 @@ function formatRangeCohortsSection(rangeCohorts: ReportAnalytics["rangeCohorts"]
         `IL-adj ${formatUsd(bucket.netIlAdjustedPnlUsd)} win ${win} PF ${pf} median hold ${hold}`,
     );
   }
-  lines.push(`  ${rangeCohorts.note}`);
+  lines.push(`  ${note}`);
   return lines;
+}
+
+function formatRangeCohortsSection(rangeCohorts: ReportAnalytics["rangeCohorts"]): string[] {
+  return formatCohortSection(
+    `Range-width cohorts (${rangeCohorts.coveredTrades}/${rangeCohorts.closedTrades} closed trades with known range; ${rangeCohorts.unknownRangeTrades} unknown)`,
+    rangeCohorts.buckets,
+    rangeCohorts.note,
+  );
+}
+
+function formatTicketSizeCohortsSection(
+  ticketSizeCohorts: ReportAnalytics["ticketSizeCohorts"],
+): string[] {
+  return formatCohortSection(
+    `Ticket-size cohorts (${ticketSizeCohorts.coveredTrades}/${ticketSizeCohorts.closedTrades} closed trades with known deposit; ${ticketSizeCohorts.unknownDepositTrades} unknown)`,
+    ticketSizeCohorts.buckets,
+    ticketSizeCohorts.note,
+  );
 }
 
 function formatChartsSection(charts: ReportAnalytics["charts"]): string[] {
@@ -368,6 +400,8 @@ export function formatReportText(
   lines.push(...formatLpScoreSection(report.lpScore));
   lines.push("");
   lines.push(...formatRangeCohortsSection(report.rangeCohorts));
+  lines.push("");
+  lines.push(...formatTicketSizeCohortsSection(report.ticketSizeCohorts));
   lines.push("");
   lines.push(...formatEconomicAccountingSection(report.economicAccounting));
   if (report.performance.quarantinedTrades > 0) {

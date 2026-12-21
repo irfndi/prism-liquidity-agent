@@ -17,7 +17,8 @@ import { buildReportAnalytics } from "../engine/report-analytics.js";
 import {
   rangeWidthPctFromBins,
   summarizeRangeCohorts,
-  type RangeCohortTradeInput,
+  summarizeTicketSizeCohorts,
+  type ClosedTradeCohortInput,
 } from "../engine/report-range-cohorts.js";
 import { formatReportText } from "../cli/report.js";
 import { makeBinArray, makePosition } from "./helpers.js";
@@ -40,7 +41,7 @@ describe("range width + buckets", () => {
 
   it("maps width buckets at exact boundaries", () => {
     const widths = [4.999, 5, 19.999, 20, 49.999, 50, null, -1];
-    const rows: RangeCohortTradeInput[] = widths.map((rangeWidthPct) => ({
+    const rows: ClosedTradeCohortInput[] = widths.map((rangeWidthPct) => ({
       rangeWidthPct,
       depositedUsd: 10,
       realizedPnlUsd: 0,
@@ -60,7 +61,7 @@ describe("range width + buckets", () => {
   });
 
   it("summarizes buckets with honest unknown and unpriced handling", () => {
-    const rows: RangeCohortTradeInput[] = [
+    const rows: ClosedTradeCohortInput[] = [
       {
         rangeWidthPct: 1.39,
         depositedUsd: 100,
@@ -164,6 +165,32 @@ describe("range width + buckets", () => {
   });
 });
 
+describe("ticket-size buckets", () => {
+  it("maps deposit boundaries and counts unknown/non-positive deposits separately", () => {
+    const deposits = [0.0001, 14.999, 15, 24.999, 25, 39.999, 40, 59.999, 60, 100, null, 0, -5];
+    const rows: ClosedTradeCohortInput[] = deposits.map((depositedUsd) => ({
+      rangeWidthPct: 50,
+      depositedUsd,
+      realizedPnlUsd: 1,
+      cumulativeFeesClaimedUsd: 0,
+      cumulativeRewardsClaimedUsd: 0,
+      openedAtMs: 0,
+      closedAtMs: 60_000,
+    }));
+    const block = summarizeTicketSizeCohorts(rows);
+    expect(block.buckets.map((bucket) => [bucket.label, bucket.closedTrades])).toEqual([
+      ["<$15", 2],
+      ["$15-25", 2],
+      ["$25-40", 2],
+      ["$40-60", 2],
+      ["$60+", 2],
+    ]);
+    expect(block.closedTrades).toBe(13);
+    expect(block.coveredTrades).toBe(10);
+    expect(block.unknownDepositTrades).toBe(3);
+  });
+});
+
 describe("report rangeCohorts wiring", () => {
   it("reads ENTRY bins + pool binStep into the report block and text output", async () => {
     const now = Date.UTC(2026, 11, 19, 12, 0, 0);
@@ -225,6 +252,10 @@ describe("report rangeCohorts wiring", () => {
     const ultra = report.rangeCohorts.buckets.find((bucket) => bucket.key === "ultra-wide");
     expect(ultra?.closedTrades).toBeGreaterThanOrEqual(1);
     expect(ultra?.netRealizedPnlUsd).toBeGreaterThanOrEqual(10);
-    expect(formatReportText(report)).toContain("Range-width cohorts");
+    const whale = report.ticketSizeCohorts.buckets.find((bucket) => bucket.key === "whale");
+    expect(whale?.closedTrades).toBeGreaterThanOrEqual(1);
+    const text = formatReportText(report);
+    expect(text).toContain("Range-width cohorts");
+    expect(text).toContain("Ticket-size cohorts");
   });
 });

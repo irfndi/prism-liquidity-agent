@@ -61,7 +61,9 @@ import {
 import {
   rangeWidthPctFromBins,
   summarizeRangeCohorts,
+  summarizeTicketSizeCohorts,
   type ReportRangeCohortsBlock,
+  type ReportTicketSizeCohortsBlock,
 } from "./report-range-cohorts.js";
 
 /**
@@ -399,6 +401,8 @@ export interface ReportAnalytics {
   readonly performance: ReportPerformanceSummary;
   /** Range-width cohort diagnostic (micro/narrow/wide/ultra-wide) over closed trades. */
   readonly rangeCohorts: ReportRangeCohortsBlock;
+  /** Ticket-size cohort diagnostic (<$15 … $60+) over closed trades. */
+  readonly ticketSizeCohorts: ReportTicketSizeCohortsBlock;
   /** Fabriq-aligned internal LP score diagnostic (month-to-date, SOL + USD). */
   readonly lpScore: ReportLpScoreBlock;
   /** Strategy/config change timeline with per-epoch performance attribution. */
@@ -1631,25 +1635,25 @@ export function buildReportAnalytics(
       quarantinedTrades: quarantineSummary.count,
       quarantinedByReason: quarantineSummary.byReason,
     });
-    const rangeCohorts = summarizeRangeCohorts(
-      closed.map((position) => {
-        const metadata = ledgerMetadataByPosition.get(position.positionId);
-        const binStep = binStepsByPool.get(position.poolAddress);
-        return {
-          rangeWidthPct: rangeWidthPctFromBins({
-            binStep: binStep ?? null,
-            lowerBinId: metadata?.entryLowerBinId ?? null,
-            upperBinId: metadata?.entryUpperBinId ?? null,
-          }),
-          depositedUsd: position.depositedUsd,
-          realizedPnlUsd: position.realizedPnlUsd,
-          cumulativeFeesClaimedUsd: position.cumulativeFeesClaimedUsd,
-          cumulativeRewardsClaimedUsd: position.cumulativeRewardsClaimedUsd,
-          openedAtMs: position.timestamp,
-          closedAtMs: position.closedAt,
-        };
-      }),
-    );
+    const closedCohortRows = closed.map((position) => {
+      const metadata = ledgerMetadataByPosition.get(position.positionId);
+      const binStep = binStepsByPool.get(position.poolAddress);
+      return {
+        rangeWidthPct: rangeWidthPctFromBins({
+          binStep: binStep ?? null,
+          lowerBinId: metadata?.entryLowerBinId ?? null,
+          upperBinId: metadata?.entryUpperBinId ?? null,
+        }),
+        depositedUsd: position.depositedUsd,
+        realizedPnlUsd: position.realizedPnlUsd,
+        cumulativeFeesClaimedUsd: position.cumulativeFeesClaimedUsd,
+        cumulativeRewardsClaimedUsd: position.cumulativeRewardsClaimedUsd,
+        openedAtMs: position.timestamp,
+        closedAtMs: position.closedAt,
+      };
+    });
+    const rangeCohorts = summarizeRangeCohorts(closedCohortRows);
+    const ticketSizeCohorts = summarizeTicketSizeCohorts(closedCohortRows);
     const syntheticSummary = yield* readReportSyntheticSettlements(input);
     const configHistory = yield* readConfigHistory(input.db);
     const meteoraHistory = yield* readMeteoraHistory(
@@ -1681,6 +1685,7 @@ export function buildReportAnalytics(
       meteoraHistory,
       performance,
       rangeCohorts,
+      ticketSizeCohorts,
       economicAccounting: buildEconomicAccounting(performance, syntheticSummary),
       // Open positions are threaded in so the LP diagnostic's excludedOpen
       // count is real (they never score — closed-only by design). Pass the
