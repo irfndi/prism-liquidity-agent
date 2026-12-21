@@ -86,7 +86,10 @@ returns a partial account set as if it were the wallet's positions.
   `positionDataCache`, `positionValueCache`, `cachedWalletBalance`/
   `cachedWalletSnapshot`, invalidation after every mutating attempt.
 - `engine/adapter/live/bin-slices.ts`: batched slice reads
-  (`_rpcBatchRequest` build path consumed by the capability learning above).
+  (`_rpcBatchRequest` build path consumed by the capability learning above;
+  bins-around prefetch chunks heterogeneous slices to
+  `PREFETCH_BINS_BATCH_CHUNK_SIZE = 4` per paced JSON-RPC batch so free-tier
+  per-call rate limits do not open the circuit).
 - `engine/wire-meter.ts`: `installWireMeter`, `snapshotAndResetWireBytes`,
   `settleWireMeterResponses` — the meter that proves wire reductions.
 - Formal:
@@ -185,9 +188,9 @@ complete.
 | `engine/adapter/live/wallet-and-positions.ts`, `engine/adapter/live/bin-slices.ts` | position-head/snapshot caches + TTL/invalidation, batched slice reads |
 | `engine/wire-meter.ts` | `installWireMeter`, `snapshotAndResetWireBytes`, `settleWireMeterResponses` |
 | `native/tla/Resilience.tla`, `native/tla/TxLanding.tla` + configs, `scripts/tla-verify.sh` | breaker/retry and landing invariants; 2 + 4 configs |
-| `bench/adapter-retry.test.ts`, `bench/adapter-rpc-pool.test.ts`, `bench/adapter-rpc-dedupe.test.ts`, `bench/adapter-rpc-position-cache.test.ts`, `bench/rpc-pool-redaction-and-resilience.test.ts`, `bench/adapter-bin-slices.test.ts`, `bench/tx-landing.test.ts`, `bench/wire-bytes.test.ts` | real-code companion tests (incl. the unmodeled #614 cache/capability surface) |
+| `bench/adapter-retry.test.ts`, `bench/adapter-rpc-pool.test.ts`, `bench/adapter-rpc-dedupe.test.ts`, `bench/adapter-rpc-position-cache.test.ts`, `bench/rpc-pool-redaction-and-resilience.test.ts`, `bench/adapter-active-bin-memo.test.ts`, `bench/adapter-bin-slices.test.ts`, `bench/tx-landing.test.ts`, `bench/wire-bytes.test.ts` | real-code companion tests (incl. the unmodeled #614 cache/capability surface and prefetch batch-size chunking) |
 
-Last confirmed in sync at commit: `66e6640`. Move that marker forward
+Last confirmed in sync at commit: `06074f69`. Move that marker forward
 only after re-running the check and reading the cited classifiers,
 `rpcCall`, landing verdicts, and cache invalidation paths. If a new
 cache or capability-learning rule lands, extend the tests first — and
