@@ -4497,3 +4497,49 @@ theorem systemone_promotion_ready_any_false_check_blocks :
         false := by
   intro total high low minSamples
   simp [systemone_promotion_ready]
+
+/-! ## Normal-lane 1h fee-decay EXIT (#575) -/
+
+theorem fee_decay_peak_unmeasured_preserves :
+    ∀ (prev current : Nat), fee_decay_peak prev current false = prev := by
+  intro prev current
+  simp [fee_decay_peak]
+
+theorem fee_decay_peak_measured_monotone :
+    ∀ (prev current : Nat), prev ≤ fee_decay_peak prev current true := by
+  intro prev current
+  simp [fee_decay_peak, Nat.le_max_left]
+
+theorem fee_decay_peak_measured_raises : fee_decay_peak 100 250 true = 250 := by decide
+
+theorem fee_decay_peak_measured_keeps_higher : fee_decay_peak 250 100 true = 250 := by decide
+
+theorem fee_decay_disabled_never_fires :
+    fee_decay_fires false true true false true 900000 900000 10000 2499 2500 = false := by decide
+
+theorem fee_decay_non_normal_lane_never_fires :
+    fee_decay_fires true false true false true 900000 900000 10000 2499 2500 = false := by decide
+
+theorem fee_decay_unmeasured_never_fires :
+    fee_decay_fires true true false false true 900000 900000 10000 2499 2500 = false := by decide
+
+theorem fee_decay_immature_never_fires :
+    fee_decay_fires true true true false true 899999 900000 10000 2499 2500 = false := by decide
+
+theorem fee_decay_zero_peak_never_fires :
+    fee_decay_fires true true true false true 900000 900000 0 0 2500 = false := by decide
+
+theorem fee_decay_zero_bps_never_fires :
+    fee_decay_fires true true true false true 900000 900000 10000 0 0 = false := by decide
+
+theorem fee_decay_at_threshold_holds :
+    fee_decay_fires true true true false true 900000 900000 10000 2500 2500 = false := by decide
+
+theorem fee_decay_below_threshold_fires :
+    fee_decay_fires true true true false true 900000 900000 10000 2499 2500 = true := by decide
+
+theorem fee_decay_hold_bias_suppresses_in_range_non_underwater :
+    fee_decay_fires true true true true true 900000 900000 10000 2499 2500 = false := by decide
+
+theorem fee_decay_hold_bias_does_not_suppress_oor_or_underwater :
+    fee_decay_fires true true true true false 900000 900000 10000 2499 2500 = true := by decide

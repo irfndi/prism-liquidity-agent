@@ -245,12 +245,20 @@ export interface AppConfigCore {
    *  0 disables the cap. Exits are never restricted. */
   readonly churnMaxEntriesPerPoolPerDay?: number;
   /** Hold-bias master switch: suppress the fee-trend economic EXITs
-   *  (fee/IL < 0.5, volume-authenticity, yield-regression) while a position
-   *  stays in-range, so liquidity keeps collecting fees instead of churning
-   *  round-trips at spread cost. Capital-protection exits (W15, IL
-   *  dominance, dust, TVL drop, trailing stop, lifecycles) are NEVER
-   *  suppressed. Default false. */
+   *  (fee/IL < 0.5, volume-authenticity, yield-regression, fee-decay) while a
+   *  position stays in-range and not materially underwater, so liquidity keeps
+   *  collecting fees instead of churning round-trips at spread cost.
+   *  Capital-protection exits (W15, IL dominance, dust, TVL drop, trailing
+   *  stop, lifecycles) are NEVER suppressed. Default false. */
   readonly holdBiasEnabled?: boolean;
+  /** Normal-lane fast 1h-fee decay EXIT (issue #575). Default false. */
+  readonly feeDecayExitEnabled?: boolean;
+  /** Exit when measured 1h fees fall below this fraction of the per-position
+   *  observed peak (0.25 = 25%). Default 0.25. */
+  readonly feeDecayExitPct?: number;
+  /** Minimum position age before the fee-decay exit may fire (default 15m;
+   *  0 disables the floor). */
+  readonly feeDecayExitMinAgeMs?: number;
   /** Laddering: split an ENTER into tight+wide positions for fee vs buffer. OFF by default. */
   readonly ladderEnabled?: boolean;
   /** Tight leg multiplier on the resolved half-width (e.g. 0.6). */

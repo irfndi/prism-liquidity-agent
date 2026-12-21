@@ -68,8 +68,12 @@ export interface BacktestConfig {
   /** Cold-start time-in-range prior for the expected-profit gate (fraction < 1). */
   expectedProfitColdStartInRangePct?: number | undefined;
   minRebalanceIntervalMs?: number | undefined;
-  /** Hold-bias suppression for fee/IL + yield-regression exits (live default off). */
+  /** Hold-bias suppression for fee/IL + yield-regression + fee-decay exits (live default off). */
   holdBiasEnabled?: boolean;
+  /** Normal-lane 1h-fee decay EXIT (#575): live default off. */
+  feeDecayExitEnabled?: boolean;
+  feeDecayExitPct?: number | undefined;
+  feeDecayExitMinAgeMs?: number | undefined;
   /**
    * Price-coverage floor for the entry range half-width (percent each side),
    * mirroring the engine's MIN_RANGE_HALF_WIDTH_PCT. When > 0, the effective

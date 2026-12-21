@@ -1981,10 +1981,11 @@ export function initScanUniverseState(rt: LiveProgramRuntime): Effect.Effect<voi
     // (one Helius call per admitted pool) and consumed by the launch ENTER
     // gate. Stale-by-one-refresh is fine — the evidence is a trend signal.
     rt.washEvidenceByPool = new Map<string, WashEvidence>();
-    // In-memory per-position peak 1h fees (USD) for the volume-decay exit.
-    // Session-local by design: a restart resets it and the time-box exit
-    // backstops the gap (contract: no persistence for the peak tracker).
+    // Session-local in-memory per-position peak 1h fees for the launch
+    // volume-decay exit (restart resets; the time-box backstops the gap).
     rt.launchPeakFees1h = new Map<string, number>();
+    // Normal-lane fee-decay peak (seeded on first post-entry observation).
+    rt.feeDecayPeakFees1h = new Map<string, number>();
     // Runner-classification admission scope: pools admitted to the scan set via
     // ANY managed path (watchlist / market top-K / autonomous candidates /
     // launch radar) — the same set the ENTER unmanaged-pool guard accepts.

@@ -14,6 +14,7 @@ import {
   modelEntryOverhead,
 } from "../../engine/execution-reality.js";
 import { exitReasonTag } from "../../engine/exit-reason.js";
+import { measureFeeDecayFees1h, updateFeeDecayPeak } from "../../engine/fee-decay-exit.js";
 import { stableDailyFeesUsd } from "../../engine/fee-capture.js";
 import { evaluateHotWindowEnter, hotWindowDayKey } from "../../engine/hot-window.js";
 import { createLogger } from "../../engine/logger.js";
@@ -62,6 +63,25 @@ import { resolveReplayHotWindowConfig } from "./replay-config.js";
 import type { BacktestConfig, BacktestResultWithPassiveBenchmarks, HistoryTick } from "./types.js";
 
 const log = createLogger("Backtest");
+
+/** #575 replay fee-decay observation: normal-lane held positions only, measured datapi 1h fees. */
+function observeReplayFeeDecay(
+  tick: HistoryTick,
+  hasHeldPosition: boolean,
+  isHot: boolean,
+  peakFees1hUsd: number | null,
+) {
+  if (!hasHeldPosition || isHot) return { peakFees1hUsd, currentFees1hUsd: null };
+  const currentFees1hUsd = measureFeeDecayFees1h(
+    tick.pool.statsSource,
+    tick.pool.feeYieldWindows?.["1h"] ?? null,
+    tick.pool.tvlUsd,
+  );
+  return {
+    peakFees1hUsd: updateFeeDecayPeak(peakFees1hUsd, currentFees1hUsd),
+    currentFees1hUsd,
+  };
+}
 
 export function runBacktestFromTicks(
   ticks: ReadonlyArray<HistoryTick>,
@@ -125,6 +145,10 @@ export function runBacktestFromTicks(
   let positionEntryCostUsd = 0;
   // BR9: measured entry APR baseline (datapi prints only; 0 = unrecorded).
   let entryAprPct = 0;
+  // #575: normal-lane 1h-fee decay peak, seeded at the first post-entry
+  // measured tick (reset on entry/exit — never seeded from pre-entry history).
+  let feeDecayPeakFees1hUsd: number | null = null;
+  let feeDecayCurrentFees1hUsd: number | null = null;
   // AX-P hot-window lane state: null config = lane off (default, golden-safe).
   // Trips/day + realized-by-day mirror live's hot_trips:<day> metadata counter
   // and its closed-hot realized sum (readHotWindowDayState), at tick granularity.
@@ -200,6 +224,7 @@ export function runBacktestFromTicks(
     positionRebalanceCostsUsd = 0;
     positionEntryCostUsd = 0;
     entryAprPct = 0;
+    feeDecayPeakFees1hUsd = null;
     positionMode = "normal";
   }
 
@@ -222,6 +247,7 @@ export function runBacktestFromTicks(
     entryDepositedUsd = sizeUsd + entry.nonRefundable.total;
     positionFeesUsd = 0;
     positionRebalanceCostsUsd = 0;
+    feeDecayPeakFees1hUsd = null;
     return entry.totalCashOutUsd;
   }
 
@@ -602,6 +628,11 @@ export function runBacktestFromTicks(
       volumeAuthThreshold: cfg.volumeAuthThreshold,
       yieldRegressionPct: cfg.yieldRegressionPct,
       holdBiasEnabled: cfg.holdBiasEnabled,
+      feeDecayExitEnabled: cfg.feeDecayExitEnabled,
+      feeDecayExitPct: cfg.feeDecayExitPct,
+      feeDecayExitMinAgeMs: cfg.feeDecayExitMinAgeMs,
+      feeDecayCurrentFees1hUsd: replayPosition === undefined ? null : feeDecayCurrentFees1hUsd,
+      feeDecayPeakFees1hUsd: replayPosition === undefined ? null : feeDecayPeakFees1hUsd,
       // Expected-profit gates ENTER only; when a position is held the decision
       // is EXIT/HOLD and the field is never consulted (reject is discarded for
       // non-ENTER actions), so skip its empirical time-in-range/volatility work.
@@ -702,6 +733,16 @@ export function runBacktestFromTicks(
     ratchetPeakPreAccrual(preAccrualPosition);
     const feesThisTick = accrueFees(i, inRange);
     const replayPosition = withAccruedFees(preAccrualPosition);
+    // #575 fee-decay observation: normal-lane held positions only, measured
+    // datapi 1h fees; the peak is updated before deciding this tick.
+    const feeDecayObservation = observeReplayFeeDecay(
+      tick,
+      hasPosition,
+      isHotHeld(),
+      feeDecayPeakFees1hUsd,
+    );
+    feeDecayPeakFees1hUsd = feeDecayObservation.peakFees1hUsd;
+    feeDecayCurrentFees1hUsd = feeDecayObservation.currentFees1hUsd;
     // Net drift over the trailing ≤12-tick active-bin ring (live binHistory
     // cap = max(volatilityLookback 12, recovery 10, 2) — ticks are the ring).
     const driftRingStartIdx = Math.max(0, i - 11);

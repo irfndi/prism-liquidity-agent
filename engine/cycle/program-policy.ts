@@ -445,7 +445,11 @@ export function classifyExitCooldownTrigger(
   ) {
     return "oor";
   }
-  if (exitReasoning.includes("Fee/IL ratio") || exitReasoning.includes("Volume authenticity")) {
+  if (
+    exitReasoning.includes("Fee/IL ratio") ||
+    exitReasoning.includes("Volume authenticity") ||
+    exitReasoning.includes("[fee-decay]")
+  ) {
     return "low-yield";
   }
   return null;

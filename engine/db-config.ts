@@ -606,6 +606,23 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     field: "minYieldExitAgeMs",
     min: 0,
   },
+  { envKey: "FEE_DECAY_EXIT_ENABLED", kind: "boolean", field: "feeDecayExitEnabled" },
+  {
+    envKey: "FEE_DECAY_EXIT_PCT",
+    kind: "number",
+    field: "feeDecayExitPct",
+    min: 0.01,
+    max: 1,
+    default: 0.25,
+  },
+  {
+    envKey: "FEE_DECAY_EXIT_MIN_AGE_MS",
+    kind: "number",
+    field: "feeDecayExitMinAgeMs",
+    min: 0,
+    max: 86_400_000,
+    default: 900_000,
+  },
   {
     envKey: "FEE_STARVATION_AGE_MS",
     kind: "number",

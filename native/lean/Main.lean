@@ -424,6 +424,26 @@ private def runKernel : String → List String → Option String
       let base ← parseNat d
       let dyn ← parseNat e
       return toString (volume_auth_fee_rate_outlier meas fee hasCfg base dyn)
+  | "fee_decay_peak", [a, b, c] => do
+      let prev ← parseNat a
+      let cur ← parseNat b
+      let measured ← parseBool c
+      return toString (fee_decay_peak prev cur measured)
+  | "fee_decay_fires", [a, b, c, d, e, f, g, h, i, j] => do
+      let enabled ← parseBool a
+      let normalLane ← parseBool b
+      let measured ← parseBool c
+      let holdBias ← parseBool d
+      let inRangeNonUnderwater ← parseBool e
+      let ageMs ← parseNat f
+      let minAgeMs ← parseNat g
+      let peakCents ← parseNat h
+      let currentCents ← parseNat i
+      let decayBps ← parseNat j
+      return
+        toString
+          (fee_decay_fires enabled normalLane measured holdBias inRangeNonUnderwater ageMs
+            minAgeMs peakCents currentCents decayBps)
   -- AX-O: runner admission + risk halt/count/allocation gates.
   | "signed_ge", [a, b, c, d] => do
       let an ← parseBool a

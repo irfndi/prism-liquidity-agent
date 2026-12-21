@@ -448,6 +448,7 @@ function runEvaluatePool(
     // trackedPositions in the decision tail). In-memory only — the time-box
     // exit backstops a restart.
     frame.pruneLaunchPeakFees();
+    frame.pruneFeeDecayPeaks();
     yield* frame.runPhase1ExitEvaluation();
     // SystemOne shadow consult AFTER capital-protecting EXITs: poolExitFired is
     // now assigned, and advisory latency never delays an EXIT or W15

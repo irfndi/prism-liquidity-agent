@@ -8,6 +8,13 @@ import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { effectiveSolPriceUsd } from "../entry-sol-budget.js";
 import { taggedExitReason } from "../exit-reason.js";
+import {
+  describeFeeDecayExit,
+  feeDecayExitFires,
+  isFeeDecayNormalLane,
+  measureFeeDecayFees1h,
+  trackFeeDecayPeak,
+} from "../fee-decay-exit.js";
 import { liveCloseCostsUsd } from "../fee-capture.js";
 import {
   resolveExitMaturityMs,
@@ -1097,6 +1104,59 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       } as const;
     });
   }
+  // Normal-lane fast 1h-fee decay EXIT (#575): measured datapi fee flow fell
+  // below the configured fraction of the per-position peak observed since
+  // entry. Peak is tracked on every fresh evaluation (even when hold-bias
+  // suppresses the exit) and never seeded from historical fees. Launch and
+  // hot-window lanes own their lifecycles; unmeasured data fails closed.
+  // oxlint-disable-next-line complexity -- measurement/peak/config/position inputs feed the shared pure predicate.
+  function checkFeeDecayExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
+    if (rt.config.feeDecayExitEnabled !== true) return Effect.succeed(null);
+    if (!isFeeDecayNormalLane(pos.positionMode)) return Effect.succeed(null);
+    if (!frame.poolStateFresh) return Effect.succeed(null);
+    const currentFees1hUsd = measureFeeDecayFees1h(
+      frame.pool.statsSource,
+      frame.datapiStats?.feeTvlRatio1h ?? null,
+      frame.pool.tvlUsd,
+    );
+    const peakFees1hUsd = trackFeeDecayPeak(
+      rt.feeDecayPeakFees1h,
+      pos.positionId,
+      currentFees1hUsd,
+    );
+    trimOldestMapEntries(rt.feeDecayPeakFees1h, MAX_TRACKED_POOL_STATE);
+    if (currentFees1hUsd === null || peakFees1hUsd === null) return Effect.succeed(null);
+    const ageMs = Math.max(Date.now() - pos.timestamp, 0);
+    const decayPct = rt.config.feeDecayExitPct ?? 0.25;
+    const fires = feeDecayExitFires({
+      enabled: true,
+      normalLane: true,
+      ageMs,
+      minAgeMs: rt.config.feeDecayExitMinAgeMs ?? 900_000,
+      decayPct,
+      currentFees1hUsd,
+      peakFees1hUsd,
+      holdBiasEnabled: rt.config.holdBiasEnabled === true,
+      inRange: pos.outOfRangeSince === null,
+      nonUnderwater: pos.currentValueUsd >= pos.depositedUsd * 0.9,
+    });
+    if (!fires) return Effect.succeed(null);
+    return Effect.succeed({
+      action: "EXIT",
+      poolAddress: frame.poolAddress,
+      positionId: pos.positionId,
+      confidence: 0.8,
+      reasoning: taggedExitReason(
+        "fee-decay",
+        describeFeeDecayExit({
+          currentFees1hUsd,
+          peakFees1hUsd,
+          decayPct,
+          ageMs,
+        }),
+      ),
+    } as const);
+  }
   function checkFeeIlExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
     // binUtilizationKnown guard: with bin reserves unknown the IL
     // concentration multiplier falls back to 1 (minimum IL estimate),
@@ -1282,6 +1342,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     return Effect.gen(function* () {
       return (
         (yield* frame.checkVolumeAuthExit(pos)) ??
+        (yield* frame.checkFeeDecayExit(pos)) ??
         (yield* frame.checkFeeDeathExit(pos)) ??
         (yield* frame.checkFeeIlExit(pos)) ??
         (yield* frame.checkYieldRegressionExit(pos)) ??
@@ -1494,6 +1555,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   frame.checkDeterministicExits = checkDeterministicExits;
   frame.checkVolumeAuthExit = checkVolumeAuthExit;
   frame.economicExitMature = economicExitMature;
+  frame.checkFeeDecayExit = checkFeeDecayExit;
   frame.checkFeeDeathExit = checkFeeDeathExit;
   frame.checkFeeIlExit = checkFeeIlExit;
   frame.checkYieldRegressionExit = checkYieldRegressionExit;
