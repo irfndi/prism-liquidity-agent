@@ -193,6 +193,16 @@ export interface LpScoreInput {
   readonly toMs?: number | null | undefined;
 }
 
+export type ReportLpScoreWindowLabel = "trailing-7d" | "trailing-30d";
+
+export interface ReportLpScoreWindowBlock {
+  readonly label: ReportLpScoreWindowLabel;
+  readonly fromMs: number;
+  readonly toMs: number;
+  readonly sol: LpScoreResult;
+  readonly usd: LpScoreResult;
+}
+
 export interface ReportLpScoreBlock {
   readonly modelVersion: typeof LP_SCORE_MODEL_VERSION;
   readonly official: false;
@@ -204,6 +214,11 @@ export interface ReportLpScoreBlock {
   };
   readonly sol: LpScoreResult;
   readonly usd: LpScoreResult;
+  /** Trailing windows for regime comparison (same internal heuristic/model). */
+  readonly windows: {
+    readonly trailing7d: ReportLpScoreWindowBlock;
+    readonly trailing30d: ReportLpScoreWindowBlock;
+  };
 }
 
 interface ScoredRow {
@@ -811,24 +826,49 @@ export interface LpScoreWindow {
   readonly toMs: number;
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function sanitizeNowMs(nowMs: number): number {
+  return Number.isFinite(nowMs) && Math.abs(nowMs) <= 8.64e15 ? nowMs : Date.now();
+}
+
 /** UTC calendar-month start (month-to-date window) containing `nowMs`. */
 function utcMonthToDateWindow(nowMs: number): LpScoreWindow {
-  const now = Number.isFinite(nowMs) && Math.abs(nowMs) <= 8.64e15 ? nowMs : Date.now();
+  const now = sanitizeNowMs(nowMs);
   const date = new Date(now);
   const fromMs = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
   return { fromMs, toMs: now };
 }
 
+function trailingWindowBlock(
+  positions: ReadonlyArray<PositionRecord | LpScorePosition>,
+  openPositions: ReadonlyArray<PositionRecord | LpScorePosition>,
+  nowMs: number,
+  days: number,
+  label: ReportLpScoreWindowLabel,
+): ReportLpScoreWindowBlock {
+  const fromMs = nowMs - days * DAY_MS;
+  return {
+    label,
+    fromMs,
+    toMs: nowMs,
+    sol: computeLpScore({ positions, openPositions, currency: "sol", fromMs, toMs: nowMs }),
+    usd: computeLpScore({ positions, openPositions, currency: "usd", fromMs, toMs: nowMs }),
+  };
+}
+
 /**
  * Build the `prism report` LP score diagnostic block: current UTC month to date
- * in both SOL (primary, matching Fabriq's "Scored in SOL" toggle) and USD.
+ * in both SOL (primary, matching Fabriq's "Scored in SOL" toggle) and USD,
+ * plus trailing 7d/30d windows for regime comparison.
  */
 export function buildReportLpScore(
   positions: ReadonlyArray<PositionRecord | LpScorePosition>,
   nowMs: number,
   openPositions: ReadonlyArray<PositionRecord | LpScorePosition> = [],
 ): ReportLpScoreBlock {
-  const { fromMs, toMs } = utcMonthToDateWindow(nowMs);
+  const now = sanitizeNowMs(nowMs);
+  const { fromMs, toMs } = utcMonthToDateWindow(now);
   return {
     modelVersion: LP_SCORE_MODEL_VERSION,
     official: false,
@@ -836,5 +876,9 @@ export function buildReportLpScore(
     period: { fromMs, toMs, label: "month-to-date-utc" },
     sol: computeLpScore({ positions, openPositions, currency: "sol", fromMs, toMs }),
     usd: computeLpScore({ positions, openPositions, currency: "usd", fromMs, toMs }),
+    windows: {
+      trailing7d: trailingWindowBlock(positions, openPositions, now, 7, "trailing-7d"),
+      trailing30d: trailingWindowBlock(positions, openPositions, now, 30, "trailing-30d"),
+    },
   };
 }

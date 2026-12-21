@@ -627,6 +627,8 @@ const lpScoreFields = {
   }),
   sol: obj(lpScoreResultFields),
   usd: obj(lpScoreResultFields),
+  // Additive in schema v1: optional so pre-change payloads still validate.
+  windows: optional(field("object")),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 const strategyTimelineFields = {
