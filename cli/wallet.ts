@@ -87,18 +87,8 @@ function parseStdinKeypair(input: string): number[] {
   }
 }
 
-function parseInlineKeypair(keypairStr: string): number[] {
-  console.warn(
-    "⚠️  SECURITY WARNING: Providing a keypair as a CLI argument exposes it to `ps aux` and shell history. Use --file or --stdin instead.",
-  );
-  try {
-    return JSON.parse(keypairStr);
-  } catch {
-    console.error(
-      "Error: Invalid keypair JSON, and no such keypair file exists. Provide a valid JSON array or an existing file path.",
-    );
-    process.exit(1);
-  }
+function looksLikeInlineKeypairJson(value: string): boolean {
+  return value.trimStart().startsWith("[");
 }
 
 async function readImportSecretKey(
@@ -108,12 +98,28 @@ async function readImportSecretKey(
 ): Promise<number[]> {
   if (fileOpt) return loadKeypairFile(resolveImportPath(fileOpt), fileOpt);
   if (stdinOpt) return parseStdinKeypair(await readStdin());
-  if (keypairStr && isExistingFile(resolveImportPath(keypairStr))) {
+  if (keypairStr === undefined) {
+    console.error(
+      "Error: Keypair required. Provide via --file <path>, --stdin, or a positional path to an existing keypair file.",
+    );
+    process.exit(1);
+  }
+  // A positional argument may only be a path to an existing keypair file.
+  // Inline keypair JSON on argv is rejected outright: the secret is visible
+  // to `ps` and shell history the moment it is typed, so warning alone does
+  // not protect it. The rejected value is never echoed back.
+  if (isExistingFile(resolveImportPath(keypairStr))) {
     return loadKeypairFile(resolveImportPath(keypairStr), keypairStr);
   }
-  if (keypairStr) return parseInlineKeypair(keypairStr);
+  if (looksLikeInlineKeypairJson(keypairStr)) {
+    console.error(
+      "Error: Inline keypair JSON via argv is not accepted: secrets passed as arguments are visible to `ps` and shell history. " +
+        "Provide the keypair via --file <path> or --stdin instead.",
+    );
+    process.exit(1);
+  }
   console.error(
-    "Error: Keypair required. Provide via --file <path>, --stdin, or as a positional argument (not recommended).",
+    `Error: Keypair file '${keypairStr}' does not exist. Provide the keypair via --file <path> or --stdin instead.`,
   );
   process.exit(1);
 }
@@ -214,8 +220,8 @@ export const walletCommand = new Command("wallet")
     new Command("import")
       .description("Import an existing keypair")
       .argument(
-        "[keypair]",
-        "Keypair as a JSON array, OR a path to a keypair JSON file (file paths are auto-detected)",
+        "[keypair-file]",
+        "Path to a keypair JSON file. Inline keypair JSON is rejected; use --file or --stdin for secrets.",
       )
       .option("--force", "Overwrite existing wallet")
       .option("--file <path>", "Read keypair JSON from file (recommended; secure)")
@@ -225,17 +231,19 @@ export const walletCommand = new Command("wallet")
         `
 Examples:
   $ prism wallet import --file /path/to/keypair.json   # read from file (recommended)
-  $ prism wallet import /path/to/keypair.json          # file path auto-detected
+  $ prism wallet import /path/to/keypair.json          # positional file path
   $ cat keypair.json | prism wallet import --stdin      # read from stdin (recommended)
-  $ prism wallet import '[1,2,3,...]'                   # inline JSON (visible to ps/history; not recommended)
+
+Inline keypair JSON as an argument is rejected: secrets on argv are visible
+to ps and shell history. Use --file or --stdin instead.
 `,
       )
       .action(async (keypairStr, options) => {
         ensureWalletDir();
         guardWalletAbsent(options.force);
         // A bare file path passed positionally, e.g. `prism wallet import ./kp.json`
-        // (resolved against the caller's directory). A JSON array string is never an
-        // existing file, so this detection is unambiguous.
+        // (resolved against the caller's directory), is the only accepted
+        // positional form; inline JSON is rejected in readImportSecretKey.
         const secretKey = await readImportSecretKey(keypairStr, options.file, options.stdin);
         const pubkey = writeWalletFile(buildImportKeypair(secretKey));
         console.log("✓ Wallet imported");
