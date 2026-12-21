@@ -2,10 +2,13 @@ import { installBigintWarningFilter } from "./bigint-warning-filter.js";
 import {
   INTENTIONAL_EMPTY_KEYS,
   applyConfigTomlLayer,
+  findUnknownConfigTomlKeys,
+  formatUnknownConfigTomlKeysWarning,
   loadConfigTomlValues,
   parseDotEnvText,
   readConfigFile,
 } from "./config-toml.js";
+import { inspectConfigVersion } from "./config/version-status.js";
 import { ensurePrismConfigDir, getPrismConfigDir, getPrismEnvPath } from "./paths.js";
 
 // Installed here — load-env is the first module every entry point imports
@@ -52,7 +55,14 @@ loadEnvFileQuiet(getPrismEnvPath());
 // config.yaml nag (its values are ignored until migrated). Skipped in test
 // mode (fixture determinism, mirrors db-config).
 if (process.env.NODE_ENV !== "test" && process.env.VITEST !== "true") {
-  const tomlLayer = loadConfigTomlValues(getPrismConfigDir());
+  const configDir = getPrismConfigDir();
+  const tomlLayer = loadConfigTomlValues(configDir);
   for (const warning of tomlLayer.warnings) console.warn(`[config-toml] ${warning}`);
-  applyConfigTomlLayer(getPrismConfigDir());
+  const unknownToml = formatUnknownConfigTomlKeysWarning(
+    findUnknownConfigTomlKeys(tomlLayer.values),
+  );
+  if (unknownToml !== null) console.warn(`[config-toml] ${unknownToml}`);
+  applyConfigTomlLayer(configDir);
+  const versionStatus = inspectConfigVersion(configDir);
+  if (versionStatus.warning !== null) console.warn(`[config-version] ${versionStatus.warning}`);
 }

@@ -40,6 +40,7 @@ import {
   type CapitalTier,
 } from "../../engine/config-service.js";
 import { suggestConfigKey } from "../../engine/config/fields.js";
+import { inspectConfigVersion } from "../../engine/config/version-status.js";
 
 export const FALLEN_ANGEL_PREREQ_MESSAGE =
   "FALLEN_ANGEL_ENABLED has no effect until ENABLE_POOL_DISCOVERY=true (paper) or AUTONOMOUS_TOKEN_MODE!=off";
@@ -97,12 +98,22 @@ export function layerFileFor(source: string): string {
 }
 
 export function configMeta() {
+  const version = inspectConfigVersion();
   return {
     configDir: getPrismConfigDir(),
     envPath: getPrismEnvPath(),
     configTomlPath: configTomlPath(getPrismConfigDir()),
     dbPath: getPrismDbPath(),
     precedence: ["env", ".env", "config.toml", "db", "default"],
+    configVersion: {
+      detected: version.detectedVersion,
+      expected: version.currentVersion,
+      state: version.state,
+      migrationRequired: version.migrationRequired,
+      legacyYaml: version.legacyYamlPresent,
+      warning: version.warning,
+      commands: version.commands,
+    },
   };
 }
 

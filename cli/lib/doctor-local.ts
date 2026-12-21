@@ -35,6 +35,7 @@ import {
   checkCapitalDeploymentConfig,
   checkEntryCapConfig,
   checkConfigWarnings,
+  checkConfigVersion,
   checkUnknownConfigKeys,
   resolveMarketScanFlag,
 } from "./doctor-config.js";
@@ -508,6 +509,7 @@ export function collectLocalChecks(fix: boolean, sourceInstall: boolean): Doctor
   checks.push(checkFilePermissions({ fix: repair }));
   checks.push(checkMemory());
   checks.push(checkNativeBindings());
+  checks.push(checkConfigVersion());
   checks.push(checkUnknownConfigKeys());
   checks.push(checkRpc());
   return checks;

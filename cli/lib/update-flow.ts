@@ -26,6 +26,7 @@ import { getCurrentVersion } from "../../engine/version.js";
 import { resolveCliDbPath } from "../runtime.js";
 import { activeDaemonLock, findRunningEngineProcess } from "../lockfile.js";
 import { logger, UpdateAbort, type UpdateOptions } from "./update-common.js";
+import type { UpdateConfigAdvisory } from "./update-config-advisory.js";
 
 /** Validate --canary/--channel combination and narrow the channel value. */
 export function resolveReleaseChannel(
@@ -139,8 +140,14 @@ interface UpdateCheckJson {
   readonly applied: boolean;
 }
 
+interface UpdateAppliedJson extends UpdateCheckJson {
+  readonly applied: true;
+  readonly configAdvisory?: UpdateConfigAdvisory;
+}
+
 type UpdateJsonPayload =
   | UpdateCheckJson
+  | UpdateAppliedJson
   | { readonly error: string; readonly message: string; readonly currentVersion: string };
 
 interface UpdateCheckResult {

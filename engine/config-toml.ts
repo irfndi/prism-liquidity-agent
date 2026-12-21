@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { getPrismConfigDir } from "./paths.js";
 import { isSecretQueryParamName, redactRpcText, rpcUrlContainsSecret } from "./rpc-url.js";
-import { isEnvOnlyConfigKey, isSecretConfigKey, isUrlConfigKey } from "./config/fields.js";
+import {
+  KNOWN_CONFIG_KEYS,
+  isEnvOnlyConfigKey,
+  isSecretConfigKey,
+  isUrlConfigKey,
+  suggestConfigKey,
+} from "./config/fields.js";
 import type { JsonValue } from "./types.js";
 
 /**
@@ -323,6 +329,43 @@ export function admitConfigTomlValues(
     admitted.set(key, val);
   }
   return { values: admitted, warnings };
+}
+
+export interface UnknownConfigTomlKey {
+  readonly key: string;
+  readonly suggestion?: string | undefined;
+}
+
+/**
+ * Keys present in a flattened config.toml layer that this Prism binary does
+ * not read (retired, renamed, or mistyped). Values stay in the file — the
+ * hook is diagnostic only, with typo suggestions.
+ */
+export function findUnknownConfigTomlKeys(
+  values: ReadonlyMap<string, string>,
+): UnknownConfigTomlKey[] {
+  const known = new Set(KNOWN_CONFIG_KEYS);
+  return [...values.keys()]
+    .filter((key) => !known.has(key))
+    .sort()
+    .map((key) => {
+      const suggestion = suggestConfigKey(key);
+      return suggestion === undefined ? { key } : { key, suggestion };
+    });
+}
+
+/** Human-readable warning for unknown config.toml keys, or null when none. */
+export function formatUnknownConfigTomlKeysWarning(
+  unknown: ReadonlyArray<UnknownConfigTomlKey>,
+): string | null {
+  if (unknown.length === 0) return null;
+  const parts = unknown.map(({ key, suggestion }) =>
+    suggestion === undefined ? key : `${key} (did you mean ${suggestion}?)`,
+  );
+  return (
+    `unknown config.toml key(s) ignored by this Prism version: ${parts.join(", ")} — ` +
+    "they may be retired or mistyped; inspect with `prism doctor` or `prism config show`."
+  );
 }
 
 function applyValues(

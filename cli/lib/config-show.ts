@@ -13,14 +13,9 @@ import {
   type ShowRow,
 } from "./config-layers.js";
 
-interface ShowMeta {
-  readonly configDir: string;
-  readonly envPath: string;
-  readonly configTomlPath: string;
-  readonly dbPath: string;
-  readonly precedence: ReadonlyArray<string>;
+type ShowMeta = ReturnType<typeof configMeta> & {
   readonly warnings: ReadonlyArray<string>;
-}
+};
 
 function printShowJson(rows: ReadonlyArray<ShowRow>, meta: ShowMeta): void {
   const entries = rows.map((r) => {
@@ -61,7 +56,11 @@ function printShowHuman(
   console.log(`.env:        ${meta.envPath}`);
   console.log(`config.toml: ${meta.configTomlPath}`);
   console.log(`DB:          ${meta.dbPath}`);
+  console.log(
+    `Config ver:  v${meta.configVersion.detected} (expected v${meta.configVersion.expected}, ${meta.configVersion.state})`,
+  );
   console.log("Precedence:  env > .env > config.toml > DB > defaults");
+  if (meta.configVersion.warning !== null) console.log(`⚠️  ${meta.configVersion.warning}`);
   for (const warning of warnings) console.log(`⚠️  ${warning}`);
   if (rows.length === 0) {
     console.log("No config keys set in any layer (env/.env/config.toml/DB all empty).");

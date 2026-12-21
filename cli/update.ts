@@ -7,6 +7,10 @@ import { isSourceInstall } from "../engine/install-method.js";
 import { logger, UpdateAbort, type UpdateOptions } from "./lib/update-common.js";
 import { resolveInstallRoot, updateFromBundle, updateFromSource } from "./lib/update-install.js";
 import {
+  buildUpdateConfigAdvisory,
+  type UpdateConfigAdvisory,
+} from "./lib/update-config-advisory.js";
+import {
   announceUpdateCheck,
   assertUpdateAllowedWhileStopped,
   checkForUpdate,
@@ -34,6 +38,7 @@ function reportAppliedUpdate(args: {
   readonly current: string;
   readonly latest: string;
   readonly channel: string;
+  readonly configAdvisory: UpdateConfigAdvisory | null;
 }): void {
   if (args.asJson) {
     emitUpdateJson(true, {
@@ -42,10 +47,15 @@ function reportAppliedUpdate(args: {
       channel: args.channel,
       updateAvailable: true,
       applied: true,
+      ...(args.configAdvisory !== null ? { configAdvisory: args.configAdvisory } : {}),
     });
     return;
   }
   console.log(`✓ Updated to ${args.latest}`);
+  if (args.configAdvisory?.message != null) {
+    console.log("");
+    console.log(args.configAdvisory.message);
+  }
 }
 
 export const updateCommand = new Command("update")
@@ -107,11 +117,21 @@ export const updateCommand = new Command("update")
       }
 
       logger.info(`Updated to ${result.latest} (channel ${channel})`);
+      let advisory: UpdateConfigAdvisory | null = null;
+      try {
+        const built = buildUpdateConfigAdvisory();
+        advisory = built.message !== null ? built : null;
+      } catch (advisoryErr) {
+        logger.warn("Could not build post-update config advisory", {
+          error: advisoryErr instanceof Error ? advisoryErr.message : String(advisoryErr),
+        });
+      }
       reportAppliedUpdate({
         asJson,
         current,
         latest: result.latest,
         channel,
+        configAdvisory: advisory,
       });
 
       reportRestartRequired();

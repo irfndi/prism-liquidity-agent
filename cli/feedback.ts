@@ -287,6 +287,16 @@ GitHub issues are sanitized first: API keys, URLs with query tokens/userinfo,
 wallet private keys/pubkeys/addresses, exact USD balances, and local
 usernames/home paths (~) are redacted before preview or submission.
 
+Every GitHub report includes a sanitized config-health block (detected vs
+expected config version, migration status, legacy config.yaml presence, and
+unknown config.toml key NAMES — never values) alongside Prism version,
+install method, runtime, cycle/safety status, and diagnostic codes. Pass
+--include-config to add the non-secret strategy thresholds summary.
+
+MCP \`prism_feedback\` is draft-only: an agent gets sanitized markdown + a
+pre-filled issue URL and cannot submit; a human reviews and submits with
+\`prism feedback --github\` (or the URL).
+
 Environment:
   PRISM_API_URL             Cloud feedback endpoint override
   PRISM_FEEDBACK_OPT_OUT    Set to 'true' to disable automatic feedback
