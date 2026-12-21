@@ -561,7 +561,9 @@ export class CircuitBreaker {
   private consecutiveFailures = 0;
   private openedAt = 0;
   /** Identity of the HALF_OPEN probe currently in flight; null when none is active. */
+  // oxlint-disable-next-line no-unused-private-class-members -- used via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
   private activeHalfOpenTrialId: number | null = null;
+  // oxlint-disable-next-line no-unused-private-class-members -- used via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
   private nextHalfOpenTrialId = 0;
   private readonly failureThreshold: number;
   private readonly resetTimeoutMs: number;
@@ -628,11 +630,13 @@ export class CircuitBreaker {
     });
   }
 
+  // oxlint-disable-next-line no-unused-private-class-members -- called via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
   private onSuccess(): void {
     this.consecutiveFailures = 0;
     this.state = "CLOSED";
   }
 
+  // oxlint-disable-next-line no-unused-private-class-members -- called via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
   private onFailure(): void {
     this.consecutiveFailures++;
     if (this.consecutiveFailures >= this.failureThreshold) {

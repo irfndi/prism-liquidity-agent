@@ -510,6 +510,7 @@ export class HttpStatusServer {
     }
   }
 
+  // oxlint-disable-next-line no-unused-private-class-members -- called via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
   private routeFetch(request: Request, url: URL): Effect.Effect<Response, never> {
     if (request.method !== "GET") {
       return Effect.succeed(jsonErrorResponse(405, "method_not_allowed", "Method not allowed"));

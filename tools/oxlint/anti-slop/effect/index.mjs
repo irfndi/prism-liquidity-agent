@@ -1,4 +1,4 @@
-// ../../../../.bun/install/cache/links/@oxlint+plugins@1.97.0-2692bb76b5b33e64/node_modules/@oxlint/plugins/index.js
+// ../../../../../../.cache/.bun/install/cache/links/@oxlint+plugins@1.98.0-f9a4c1ebfd95f8a2/node_modules/@oxlint/plugins/index.js
 function defineRule(rule) {
   return rule;
 }
@@ -217,7 +217,7 @@ var antiSlopEffectPlugin = eslintCompatPlugin({
     "no-service-constructor-imports": noServiceConstructorImportsRule
   }
 });
-var effect_default = antiSlopEffectPlugin;
+var index_default = antiSlopEffectPlugin;
 export {
-  effect_default as default
+  index_default as default
 };
