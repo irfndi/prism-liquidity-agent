@@ -571,6 +571,24 @@ def fee_decay_fires
     !(hold_bias && in_range_non_underwater) &&
     decide (current_cents * 10000 < peak_cents * decay_bps)
 
+/-! ## Launch stale out-of-range no-fee EXIT -/
+
+/-- Complete launch stale out-of-range no-fee exit predicate
+(`launchPositionExit` reason "stale-no-fee" in `engine/launch-position.ts`):
+fires iff the position is out of range AND current 1h fees are fresh measured
+datapi fees AND fees are known AND the stale threshold is positive
+(`stale_exit_minutes = 0` disables) AND the out-of-range duration reached
+`stale_exit_minutes` AND measured 1h fees sit at or below the $0.01 dust
+floor (1 cent). Unmeasured/non-datapi or stale-state fees, in-range
+positions, within-grace durations and healthy fees never fire. -/
+def launch_stale_no_fee_fires
+    (out_of_range fees_fresh fees_known : Bool)
+    (oor_ms now_ms stale_exit_minutes fee_cents : Nat) : Bool :=
+  out_of_range && fees_fresh && fees_known &&
+    decide (0 < stale_exit_minutes) &&
+    decide (stale_exit_minutes * 60000 ≤ now_ms - oor_ms) &&
+    decide (fee_cents ≤ 1)
+
 /-- Pool-score anti-wash/anti-thin penalty tiers (`computePoolScore` in
 `engine/pool-score.ts`), in basis points of the weighted score; the worst
 tier wins and 10000 = no penalty. Inputs are the TS quantization: floored

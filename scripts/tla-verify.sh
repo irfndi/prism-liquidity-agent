@@ -23,7 +23,9 @@
 # forced-exit liveness) model, the mark-independent W15 fast-EXIT
 # (depeg/drain/session/timebox/fee-IL) precedence model, the runner
 # dip-entry lifecycle (fill evidence +
-# net-bleed/chase-up/relist gates), the Jupiter Swap V2 quote→verify→compare→fallback
+# net-bleed/chase-up/relist gates), the launch stale out-of-range no-fee
+# exit (enabled + OOR duration + fresh measured datapi dust fees + priority),
+# the Jupiter Swap V2 quote→verify→compare→fallback
 # state machine, the marketplace copy-signal v2 + config pack model, the
 # paper-only Raydium/Orca/DLMM Pro lanes, the Raydium CLMM live seam, and Venue
 # — each with the negative control that proves the model still detects the
@@ -234,6 +236,15 @@ run_must_fail FeeDecayExit.tla FeeDecayExitMinAgeBuggy.cfg "buggy fee-decay prem
 run_must_fail FeeDecayExit.tla FeeDecayExitDecayBuggy.cfg "buggy fee-decay non-decayed fees" FeeDecayImpliesDecayed
 run_must_fail FeeDecayExit.tla FeeDecayExitHoldBiasBuggy.cfg "buggy fee-decay hold-bias suppression" FeeDecayHoldBiasSuppressed
 run_must_fail FeeDecayExit.tla FeeDecayExitPriorityBuggy.cfg "buggy fee-decay capital precedence" FeeDecayNeverPreemptsCapital
+
+run_must_pass LaunchStaleNoFee.tla LaunchStaleNoFeeFixed.cfg "LaunchStaleNoFeeFixed (enabled, OOR duration, fresh measured dust fees, priority)"
+run_must_fail LaunchStaleNoFee.tla LaunchStaleNoFeeDisabledBuggy.cfg "buggy stale-no-fee disabled gate" StaleNoFeeRequiresEnabled
+run_must_fail LaunchStaleNoFee.tla LaunchStaleNoFeeInRangeBuggy.cfg "buggy stale-no-fee in-range fire" StaleNoFeeRequiresOutOfRange
+run_must_fail LaunchStaleNoFee.tla LaunchStaleNoFeeMinDurationBuggy.cfg "buggy stale-no-fee within grace" StaleNoFeeRespectsMinOorDuration
+run_must_fail LaunchStaleNoFee.tla LaunchStaleNoFeeUnmeasuredBuggy.cfg "buggy stale-no-fee unmeasured fees" StaleNoFeeRequiresMeasuredFees
+run_must_fail LaunchStaleNoFee.tla LaunchStaleNoFeeStaleStateBuggy.cfg "buggy stale-no-fee stale state" StaleNoFeeRequiresFreshState
+run_must_fail LaunchStaleNoFee.tla LaunchStaleNoFeeHealthyFeesBuggy.cfg "buggy stale-no-fee healthy fees" StaleNoFeeImpliesDustFees
+run_must_fail LaunchStaleNoFee.tla LaunchStaleNoFeePriorityBuggy.cfg "buggy stale-no-fee priority preempt" StaleNoFeeYieldsToHigherPriority
 
 run_must_pass RaydiumPaper.tla RaydiumPaperFixed.cfg "RaydiumPaperFixed (paper-only gate, slots/signed-realized cash book, exit precedence)"
 run_must_pass RaydiumPaper.tla RaydiumPaperGateOff.cfg "RaydiumPaperGateOff (live PAPER_TRADING=false runs no lane transitions)"

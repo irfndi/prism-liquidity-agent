@@ -5,6 +5,7 @@ import { describe, it, expect } from "vitest";
 import {
   applyMintAuthorityRunnerCap,
   isLaunchRunnerPosition,
+  LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD,
   launchPositionExit,
   launchEntrySizeUsd,
   scaleInBandLeg,
@@ -32,6 +33,9 @@ function baseInput(overrides: Partial<LaunchPositionExitInput> = {}): LaunchPosi
     currentValueUsd: 100,
     peakValueUsd: 100,
     feeIlRatio: 2,
+    staleExitMinutes: 20,
+    outOfRangeSinceMs: null,
+    feesMeasuredFresh: true,
     ...overrides,
   };
 }
@@ -142,6 +146,110 @@ describe("launchPositionExit — fee/IL floor", () => {
   it("does not fire when the ratio is unknown", () => {
     const r = launchPositionExit(baseInput({ feeIlRatio: null }));
     expect(r.exit).toBe(false);
+  });
+});
+
+describe("launchPositionExit — stale out-of-range no-fee", () => {
+  const MINUTE_MS = 60_000;
+
+  function staleInput(overrides: Partial<LaunchPositionExitInput> = {}): LaunchPositionExitInput {
+    // Out-of-range for exactly 20 minutes, fresh measured zero 1h fees, and
+    // no observed fee peak so volume-decay cannot preempt stale-no-fee.
+    return baseInput({
+      currentFees1hUsd: 0,
+      peakFees1hUsd: null,
+      outOfRangeSinceMs: NOW - 20 * MINUTE_MS,
+      staleExitMinutes: 20,
+      feesMeasuredFresh: true,
+      ...overrides,
+    });
+  }
+
+  it("fires at exactly the threshold with fresh measured zero fees", () => {
+    expect(launchPositionExit(staleInput())).toEqual({ exit: true, reason: "stale-no-fee" });
+    expect(LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD).toBe(0.01);
+  });
+
+  it("does not fire just under the out-of-range threshold", () => {
+    const r = launchPositionExit(staleInput({ outOfRangeSinceMs: NOW - 20 * MINUTE_MS + 1 }));
+    expect(r).toEqual({ exit: false, reason: null });
+  });
+
+  it("fires past the out-of-range threshold", () => {
+    const r = launchPositionExit(staleInput({ outOfRangeSinceMs: NOW - 45 * MINUTE_MS }));
+    expect(r).toEqual({ exit: true, reason: "stale-no-fee" });
+  });
+
+  it("is disabled when staleExitMinutes is 0", () => {
+    const r = launchPositionExit(staleInput({ staleExitMinutes: 0 }));
+    expect(r).toEqual({ exit: false, reason: null });
+  });
+
+  it("never fires when in range (outOfRangeSinceMs null)", () => {
+    const r = launchPositionExit(staleInput({ outOfRangeSinceMs: null }));
+    expect(r).toEqual({ exit: false, reason: null });
+  });
+
+  it("does not fire when current fees are unknown (null)", () => {
+    const r = launchPositionExit(staleInput({ currentFees1hUsd: null }));
+    expect(r).toEqual({ exit: false, reason: null });
+  });
+
+  it("does not fire when fees are not fresh/measured (fail closed)", () => {
+    const r = launchPositionExit(staleInput({ feesMeasuredFresh: false }));
+    expect(r).toEqual({ exit: false, reason: null });
+  });
+
+  it("fires at the dust floor boundary and never above it", () => {
+    expect(
+      launchPositionExit(staleInput({ currentFees1hUsd: LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD })),
+    ).toEqual({ exit: true, reason: "stale-no-fee" });
+    expect(
+      launchPositionExit(
+        staleInput({ currentFees1hUsd: LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD + 0.0001 }),
+      ),
+    ).toEqual({ exit: false, reason: null });
+    expect(launchPositionExit(staleInput({ currentFees1hUsd: 1 }))).toEqual({
+      exit: false,
+      reason: null,
+    });
+  });
+
+  it("treats negative/NaN fees as unknown (fail closed)", () => {
+    expect(launchPositionExit(staleInput({ currentFees1hUsd: -0.01 }))).toEqual({
+      exit: false,
+      reason: null,
+    });
+    expect(launchPositionExit(staleInput({ currentFees1hUsd: Number.NaN }))).toEqual({
+      exit: false,
+      reason: null,
+    });
+  });
+
+  it("keeps existing rule priority: timebox > decay > drawdown > fee-il > stale-no-fee", () => {
+    expect(
+      launchPositionExit(
+        staleInput({
+          createdAtMs: NOW - 10 * HOUR_MS,
+        }),
+      ),
+    ).toEqual({ exit: true, reason: "timebox" });
+    expect(
+      launchPositionExit(
+        staleInput({
+          peakFees1hUsd: 10,
+          currentFees1hUsd: 0,
+        }),
+      ),
+    ).toEqual({ exit: true, reason: "volume-decay" });
+    expect(launchPositionExit(staleInput({ currentValueUsd: 50 }))).toEqual({
+      exit: true,
+      reason: "drawdown",
+    });
+    expect(launchPositionExit(staleInput({ feeIlRatio: 0.1 }))).toEqual({
+      exit: true,
+      reason: "fee-il",
+    });
   });
 });
 

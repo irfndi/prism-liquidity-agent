@@ -120,6 +120,10 @@ export interface AppConfigRuntime {
   readonly launchVolumeDecayExitPct?: number;
   /** Hard drawdown stop from the position's peak value. Default 0.25. */
   readonly launchExitDrawdownPct?: number;
+  /** Stale out-of-range no-fee launch exit: minimum continuous OOR minutes
+   *  with fresh datapi-measured 1h fees <= $0.01 dust floor. 0 disables;
+   *  default 20 (0..240). */
+  readonly launchStaleExitMinutes?: number;
   /** Launch equity take-profit fraction (0 = off, default): EXIT a launch
    *  position when mark + banked fees/rewards reach this fraction above the
    *  deposited basis. */

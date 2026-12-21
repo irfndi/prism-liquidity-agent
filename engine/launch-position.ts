@@ -28,9 +28,18 @@ export interface LaunchPositionExitInput {
   peakValueUsd: number | null;
   /** Fee/IL ratio from metrics; null if unknown. */
   feeIlRatio: number | null;
+  /** Minimum continuous out-of-range duration (minutes) before the
+   *  stale-no-fee exit may fire; 0 disables. */
+  staleExitMinutes: number;
+  /** Timestamp (ms epoch) the current out-of-range stint began; null when
+   *  in range or unknown. */
+  outOfRangeSinceMs: number | null;
+  /** True only when current 1h fees were measured from a fresh datapi pool
+   *  state — unmeasured, non-datapi or stale snapshots fail closed. */
+  feesMeasuredFresh: boolean;
 }
 
-export type LaunchExitReason = "timebox" | "volume-decay" | "drawdown" | "fee-il";
+export type LaunchExitReason = "timebox" | "volume-decay" | "drawdown" | "fee-il" | "stale-no-fee";
 
 export interface LaunchPositionExitResult {
   exit: boolean;
@@ -38,18 +47,27 @@ export interface LaunchPositionExitResult {
 }
 
 const HOUR_MS = 3.6e6;
+const MINUTE_MS = 60_000;
+
+/** Measured 1h fees at or below this USD dust floor count as "no fees" for
+ *  the stale out-of-range launch exit. */
+export const LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD = 0.01;
 
 /**
- * Evaluate the four independent launch exit rules; the first hit wins.
+ * Evaluate the five independent launch exit rules; the first hit wins.
  *
  * - timebox:      ageHours >= timeboxHours
  * - volume-decay: peak and current fees known, peak > 0, and
  *                 current < peak * volumeDecayExitPct
  * - drawdown:     peak value known and current <= peak * (1 - drawdownPct)
  * - fee-il:       ratio known and < 0.5 (the conservative lane's floor)
+ * - stale-no-fee: staleExitMinutes > 0, continuously out of range for at
+ *                 least staleExitMinutes, current 1h fees measured from a
+ *                 fresh datapi state, known and <= the $0.01 dust floor
  *
  * Unknown values (null peak/fees) never fire their rule — the timebox stays
- * the backstop for data-starved positions.
+ * the backstop for data-starved positions. Stale-no-fee runs AFTER the
+ * existing rules so their priority is preserved.
  */
 function isTimeboxExpired(now: number, createdAtMs: number, timeboxHours: number): boolean {
   return (now - createdAtMs) / HOUR_MS >= timeboxHours;
@@ -79,6 +97,22 @@ function isFeeIlBreached(feeIlRatio: number | null): boolean {
   return feeIlRatio < 0.5;
 }
 
+function hasFreshDustFees(input: LaunchPositionExitInput): boolean {
+  if (input.feesMeasuredFresh !== true) return false;
+  if (input.currentFees1hUsd === null || !Number.isFinite(input.currentFees1hUsd)) return false;
+  if (input.currentFees1hUsd < 0) return false;
+  return input.currentFees1hUsd <= LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD;
+}
+
+function hasStaleNoFeeExit(input: LaunchPositionExitInput): boolean {
+  if (!Number.isFinite(input.staleExitMinutes) || input.staleExitMinutes <= 0) return false;
+  if (input.outOfRangeSinceMs === null || !Number.isFinite(input.outOfRangeSinceMs)) return false;
+  if (!hasFreshDustFees(input)) return false;
+  if (!Number.isFinite(input.now)) return false;
+  const oorMs = input.now - input.outOfRangeSinceMs;
+  return oorMs >= input.staleExitMinutes * MINUTE_MS;
+}
+
 export function launchPositionExit(input: LaunchPositionExitInput): LaunchPositionExitResult {
   if (isTimeboxExpired(input.now, input.createdAtMs, input.timeboxHours)) {
     return { exit: true, reason: "timebox" };
@@ -91,6 +125,9 @@ export function launchPositionExit(input: LaunchPositionExitInput): LaunchPositi
   }
   if (isFeeIlBreached(input.feeIlRatio)) {
     return { exit: true, reason: "fee-il" };
+  }
+  if (hasStaleNoFeeExit(input)) {
+    return { exit: true, reason: "stale-no-fee" };
   }
   return { exit: false, reason: null };
 }
