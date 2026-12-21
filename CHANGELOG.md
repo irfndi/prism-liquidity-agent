@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.13.0
+
+### Minor Changes
+
+- 43ea79d: Productized chain-evidence ledger cleanup for all users. Non-economic closed rows (synthetic `tx_history_backfill` rows, empty reaps, zero-basis rows) are now classified once (`engine/ledger-classification.ts`) and quarantined consistently: kept in the ledger/audit trail, excluded from closed-trade performance, LP-score, lane/fee metrics, rule attribution and hold buckets, with explicit counts/reasons/provenance on `prism audit-pnl`, `prism report`, `prism forensics` and `prism audit-ledger` (additive JSON only). New `prism ledger-repair` command previews/applies reconstruction of missing USD+SOL realized PnL on unpriced/legacy rows from on-chain evidence (keyless standard-RPC `getTransaction` pre/post balances primary, Helius enhanced optional fallback) priced at event time (Pyth historical for SOL/USDC/USDT — now attempted unauthenticated when no key is set — plus GeckoTerminal pool OHLCV, fail-closed otherwise), preserving the both-legs-or-NULL like-measured identity; apply is transactional, backup-first (`VACUUM INTO`), and idempotent, and anything unmeasurable stays NULL with a reason. The Meteora Data API gross-history block now reports whether a fetch was attempted (`fetched`/`reason`) and remains clearly read-only gross LP PnL, never net realized. No risk, gate, exit, or settlement behavior changes.
+
+### Patch Changes
+
+- 9534384: fix(accounting): persist event-time per-flow SOL valuation on claims, rewards, and exits
+
+  Migration v52 adds nullable per-flow SOL columns: `positions.cumulative_fees_claimed_sol` / `cumulative_rewards_claimed_sol`, `position_events.value_sol` / `fees_sol` / `sol_price_usd`, and `fee_claims.net_fees_usd` / `sol_price_usd` / `net_fees_sol`. Fee claims, reward claims, exit sweep fees/rewards, paper accruals, and exit withdrawals are valued at the validated dynamic SOL price observed for each flow (never the static `SOL_PRICE_USD` fallback); when that price is unavailable the SOL fields stay NULL. `realized_pnl_sol` consumes exact prior fee/reward SOL components when present (component-wise, with the existing exit-price conversion kept as the explicit legacy fallback), and settlement actualization, the cycle PnL audit, and overhead repair derive with the same components. `engine/lp-score.ts` SOL `fees`/`rewards`/`liquidityPnl` consume exact per-flow SOL when present and keep the explicit entry-price fallback for legacy rows without zero-filling unknown SOL. Legacy rows are never backfilled; no strategy/risk defaults or report schemas change.
+
 ## 0.12.0
 
 ### Minor Changes
