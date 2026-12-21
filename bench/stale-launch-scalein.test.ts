@@ -10,6 +10,7 @@ import {
   makePosition,
   makeTestLayer,
   asOwner,
+  runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
 
@@ -84,7 +85,12 @@ describe("stale mark launch-exit and sibling scale-in guards", () => {
           timestamp: Date.now() - 3_600_000,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(1_400));
+      // Multi-cycle by design (300ms interval): cycle 1 has a fresh mark +
+      // high fees; later cycles go stale (mark null past the 200ms stale
+      // threshold) with near-zero fees, which is when the mark-independent
+      // launch fee-IL exit must fire. Four cycle-completes cover that flip
+      // deterministically instead of relying on elapsed wall time.
+      yield* runProgramCycle(program, { fallbackMs: 6_000, cycles: 4 });
       const audit = yield* AuditService;
       return asOwner<ReadonlyArray<StaleRow>>(yield* audit.getRecentDecisions(100));
     });
@@ -188,7 +194,11 @@ describe("stale mark launch-exit and sibling scale-in guards", () => {
           timestamp: Date.now() - 600_000,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(1_600));
+      // Multi-cycle by design (300ms interval): cycle 1 lacks prices, later
+      // cycles have them but the sibling mark is stale (null past the 200ms
+      // threshold), which must block scale-in. Four cycle-completes cover
+      // the stale flip deterministically instead of elapsed wall time.
+      yield* runProgramCycle(program, { fallbackMs: 6_000, cycles: 4 });
       const audit = yield* AuditService;
       return asOwner<ReadonlyArray<DecisionRow>>(yield* audit.getRecentDecisions(150));
     });

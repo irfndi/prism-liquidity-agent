@@ -10,6 +10,7 @@ import {
   makePosition,
   makeTestLayer,
   asOwner,
+  runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
 
@@ -164,7 +165,7 @@ describe("live wallet refresh after scale-in REBALANCE", () => {
           timestamp: Date.now() - 10 * 60_000,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(100);
       return { decisions };

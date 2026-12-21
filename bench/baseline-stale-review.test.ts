@@ -11,6 +11,7 @@ import {
   makePosition,
   makeTestLayer,
   asOwner,
+  runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
 
@@ -114,7 +115,7 @@ describe("daily baseline stale/seed review fixes", () => {
         { day: today, contributions: { [POS_ID]: 100 } },
       );
       yield* db.savePosition(fixturePosition());
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(100);
       const equity = yield* db
@@ -193,7 +194,9 @@ describe("daily baseline stale/seed review fixes", () => {
       yield* db.savePosition(fixturePosition());
       failDailyWriteOnce = true;
       dailyWriteCalls = 0;
-      yield* Effect.raceFirst(program, Effect.sleep(1_200));
+      // Two cycles at the 500ms scan interval: cycle 1 fails the baseline
+      // write, cycle 2 retries it (absolute write, no double subtraction).
+      yield* runProgramCycle(program, { fallbackMs: 4_000, cycles: 2 });
       const equity = yield* db
         .getMetadata(`dailyBaseline:${WALLET}:primary:equityUsd`)
         .pipe(Effect.catch(() => Effect.succeed(null)));

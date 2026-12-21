@@ -13,6 +13,7 @@ import {
   makePosition,
   makeTestLayer,
   asOwner,
+  runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
 
@@ -114,7 +115,7 @@ describe("normal-lane rotation", () => {
     const test = Effect.gen(function* () {
       const db = yield* DbService;
       yield* db.savePosition(incumbentPosition());
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(200);
       const closed = yield* db.getClosedPositions();
@@ -154,7 +155,7 @@ describe("normal-lane rotation", () => {
     const test = Effect.gen(function* () {
       const db = yield* DbService;
       yield* db.savePosition(incumbentPosition());
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program, { fallbackMs: 2_000 });
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(200);
       return decisions;
@@ -187,7 +188,7 @@ describe("normal-lane rotation", () => {
     const test = Effect.gen(function* () {
       const db = yield* DbService;
       yield* db.savePosition(incumbentPosition());
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(200);
       return { decisions };

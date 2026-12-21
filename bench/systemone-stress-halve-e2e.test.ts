@@ -34,6 +34,7 @@ import {
   makePool,
   makeTestLayer,
   asOwner,
+  runProgramCycle,
 } from "./helpers.js";
 
 // Unique addresses per scenario: the System One verdict cache is process-wide
@@ -159,7 +160,7 @@ async function runPaperPool(
   });
   const fetchSpy = () => fetchCalls;
   const test = Effect.gen(function* () {
-    yield* Effect.raceFirst(program, Effect.sleep(2_000));
+    yield* runProgramCycle(program, { fallbackMs: 2_000 });
     const audit = yield* AuditService;
     const db = yield* DbService;
     const decisions = yield* audit.getRecentDecisions(100);
@@ -251,7 +252,7 @@ async function runLaunchPool(
   });
   const fetchSpy = () => fetchCalls;
   const test = Effect.gen(function* () {
-    yield* Effect.raceFirst(program, Effect.sleep(2_000));
+    yield* runProgramCycle(program, { fallbackMs: 2_000 });
     const audit = yield* AuditService;
     const db = yield* DbService;
     const decisions = yield* audit.getRecentDecisions(100);
@@ -372,7 +373,7 @@ describe("System One stress-halve program wiring", () => {
       return new Response("{}", { status: 404 });
     });
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program, { fallbackMs: 2_000 });
       const db = yield* DbService;
       return yield* db.getAllPositions();
     });
@@ -579,7 +580,7 @@ describe("System One stress-halve program wiring", () => {
       return workersAiResponse(0.8);
     });
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program, { fallbackMs: 2_000 });
       const audit = yield* AuditService;
       const db = yield* DbService;
       return {
@@ -633,7 +634,7 @@ describe("System One stress-halve program wiring", () => {
     });
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => workersAiResponse(0.8));
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program, { fallbackMs: 2_000 });
       const audit = yield* AuditService;
       const db = yield* DbService;
       return {

@@ -35,6 +35,26 @@ function tryCreateVecDatabase(): Database | null {
   }
 }
 
+// The vec-present tests below early-return when sqlite-vec cannot load,
+// which reads as a silent pass. Warn once at load so a vec-less local
+// environment is visible; CI generates the embedded extension before
+// running tests, so this stays quiet there.
+{
+  const probe = tryCreateVecDatabase();
+  if (probe === null) {
+    // process.stderr.write, not console.warn: Vitest's console interception
+    // hides collection-time output for skipped suites.
+    process.stderr.write(
+      "[vec-memory] WARNING: sqlite-vec unavailable — vector-memory tests in bench/db-memory.test.ts " +
+        "and bench/memory-service.test.ts will be SKIPPED locally (memory recall is not proven by this run). " +
+        "Generate the embedded extension (`bun run scripts/generate-vec-embed.ts linux x64`, as CI does) " +
+        "or point PRISM_VEC0_PATH at a vec0 library.\n",
+    );
+  } else {
+    probe.close();
+  }
+}
+
 // ─── hasVecMemoryTable detection ─────────────────────────────────────────────
 
 describe("hasVecMemoryTable", () => {

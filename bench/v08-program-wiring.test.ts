@@ -578,9 +578,12 @@ describe("fee harvest per-leg failure recovery", () => {
           currentValueUsd: 100,
         }),
       );
-      // Fixed-window run: a leaked scheduler from an earlier test can emit
-      // the global "Scan cycle complete" log line, so waiting on that signal
-      // is not reliable across tests. Several short cycles run inside 1 s.
+      // Fixed-window run (deliberately NOT runProgramCycle): a leaked
+      // scheduler from an earlier test can emit the global "Scan cycle
+      // complete" log line, so waiting on that signal is not reliable across
+      // tests. Several short cycles run inside 1 s. This suite is classified
+      // as integration in vitest.config.ts (one retry) for this wall-clock
+      // boundary; a real regression fails both attempts.
       yield* Effect.raceFirst(program, Effect.sleep(1_000));
       const events = yield* db.getPositionEvents(POOL);
       const audit = yield* AuditService;
@@ -734,6 +737,8 @@ describe("fee harvest per-leg failure recovery", () => {
           currentValueUsd: 100,
         }),
       );
+      // Same fixed-window boundary as the fee-conversion-failure test above
+      // (deliberately NOT runProgramCycle; see that test's comment).
       yield* Effect.raceFirst(program, Effect.sleep(1_000));
       const events = yield* db.getPositionEvents(POOL);
       const stored = yield* db.getPosition("wiring-pos");

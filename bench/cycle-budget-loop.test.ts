@@ -128,7 +128,12 @@ describe("SCAN_CYCLE_BUDGET_MS program loop integration", () => {
         makePosition({ poolAddress: HELD_POOL, depositedUsd: 1_000, currentValueUsd: 1_000 }),
       );
       yield* db.saveSnapshot(previousSnapshot(HELD_POOL));
-      yield* Effect.raceFirst(program, Effect.sleep(1_200));
+      // Deterministic latch: wait for this cycle's complete line reporting
+      // both new pools budget-skipped (fallback preserves the old headroom).
+      yield* runProgramCycle(program, {
+        fallbackMs: 1_200,
+        until: () => logs.some((args) => cycleCompletePayload(args)?.budgetSkipped === 2),
+      });
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(100);
     });
