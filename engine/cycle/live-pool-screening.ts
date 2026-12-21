@@ -7,6 +7,7 @@ import { setBoundedMap } from "../bounded-collections.js";
 import { detectDepegAndLiquidityDrain } from "../depeg-liquidity-detector.js";
 import { BlacklistError } from "../errors.js";
 import { positionsForPool } from "../execution-helpers.js";
+import { resolveModeledBaseFeeRate } from "../fee-capture.js";
 import { enrichPoolFromGecko } from "../gecko-terminal-service.js";
 import {
   isMintAuthorityRunnerExemptLeg,
@@ -390,7 +391,16 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
     });
   }
   function secondaryFeeRateForPool(pool: PoolState): number {
-    return pool.baseFeeRate ?? 0.0025 + pool.binStep / 10_000;
+    // Modeled secondary-source fee rate (never measured — hasMeasuredFees
+    // stays datapi-only): datapi baseFeePct → on-chain base fee → binStep
+    // model, one resolver for every consumer. 0 only when no tier is usable.
+    return (
+      resolveModeledBaseFeeRate({
+        baseFeePct: pool.baseFeePct,
+        baseFeeRate: pool.baseFeeRate,
+        binStep: pool.binStep,
+      })?.rate ?? 0
+    );
   }
   function resolvePoolStats(
     poolAddress: string,

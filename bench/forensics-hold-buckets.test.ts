@@ -8,7 +8,7 @@ import { formatHoldBucketSection, readHoldBucketReport } from "../cli/forensics.
 const HOUR = 3_600_000;
 const NOW = 10_000 * 24 * HOUR;
 
-function schema(withMode: boolean): string {
+function schema(withMode: boolean, withSol = false): string {
   return `
     CREATE TABLE audit (
       id TEXT PRIMARY KEY, timestamp INTEGER, cycle_id TEXT, pool_address TEXT,
@@ -27,18 +27,18 @@ function schema(withMode: boolean): string {
       entry_amount_x_usd REAL, entry_amount_y_usd REAL,
       cumulative_fees_claimed_usd REAL NOT NULL DEFAULT 0,
       cumulative_rewards_claimed_usd REAL NOT NULL DEFAULT 0,
-      closed_at INTEGER, realized_pnl_usd REAL${withMode ? ", position_mode TEXT" : ""}
+      closed_at INTEGER, realized_pnl_usd REAL${withMode ? ", position_mode TEXT" : ""}${withSol ? ", realized_pnl_sol REAL" : ""}
     );
   `;
 }
 
 let tempDir: string | null = null;
 
-function makeDb(withMode: boolean): string {
+function makeDb(withMode: boolean, withSol = false): string {
   tempDir = mkdtempSync(join(tmpdir(), "prism-forensics-buckets-"));
   const dbPath = join(tempDir, "prism.db");
   const db = new Database(dbPath);
-  db.exec(schema(withMode));
+  db.exec(schema(withMode, withSol));
   db.close();
   return dbPath;
 }
@@ -59,19 +59,25 @@ function insertPosition(
     realized: number | null;
     mode?: string | null;
     withMode: boolean;
+    /** Stored SOL twin; only written when the schema carries the column. */
+    realizedSol?: number | null;
+    withSol?: boolean;
   },
 ): void {
   const db = new Database(dbPath);
+  const solCol = row.withSol === true ? ", realized_pnl_sol" : "";
+  const solVal = row.withSol === true ? ", ?" : "";
+  const solArgs = row.withSol === true ? [row.realizedSol ?? null] : [];
   if (row.withMode) {
     db.query(
-      `INSERT INTO positions (position_id, pool_address, timestamp, closed_at, realized_pnl_usd, deposited_usd, position_mode)
-       VALUES (?, 'PoolA', ?, ?, ?, 100, ?)`,
-    ).run(row.id, row.openedAt, row.closedAt, row.realized, row.mode ?? null);
+      `INSERT INTO positions (position_id, pool_address, timestamp, closed_at, realized_pnl_usd, deposited_usd, position_mode${solCol})
+       VALUES (?, 'PoolA', ?, ?, ?, 100, ?${solVal})`,
+    ).run(row.id, row.openedAt, row.closedAt, row.realized, row.mode ?? null, ...solArgs);
   } else {
     db.query(
-      `INSERT INTO positions (position_id, pool_address, timestamp, closed_at, realized_pnl_usd, deposited_usd)
-       VALUES (?, 'PoolA', ?, ?, ?, 100)`,
-    ).run(row.id, row.openedAt, row.closedAt, row.realized);
+      `INSERT INTO positions (position_id, pool_address, timestamp, closed_at, realized_pnl_usd, deposited_usd${solCol})
+       VALUES (?, 'PoolA', ?, ?, ?, 100${solVal})`,
+    ).run(row.id, row.openedAt, row.closedAt, row.realized, ...solArgs);
   }
   db.close();
 }
@@ -193,6 +199,57 @@ describe("readHoldBucketReport (cli/forensics)", () => {
     const report = readHoldBucketReport(dbPath, { windowDays: 30, now: NOW });
     expect(report.rows).toHaveLength(1);
     expect(report.rows[0]!.exitReason).toBe("hot-window:timebox");
+  });
+
+  it("SOL stats ride the stored realized_pnl_sol; NULL stays unknown, USD win can be SOL loss", () => {
+    const dbPath = makeDb(true, true);
+    // USD win, SOL loss (SOL beta between entry and exit).
+    insertPosition(dbPath, {
+      id: "pos-solbeta",
+      openedAt: NOW - 2 * HOUR,
+      closedAt: NOW - HOUR,
+      realized: 10,
+      realizedSol: -0.02,
+      withMode: true,
+      withSol: true,
+    });
+    // Legacy twin missing: USD counts, SOL subset excludes.
+    insertPosition(dbPath, {
+      id: "pos-nosol",
+      openedAt: NOW - 2 * HOUR,
+      closedAt: NOW - HOUR,
+      realized: 10,
+      realizedSol: null,
+      withMode: true,
+      withSol: true,
+    });
+
+    const report = readHoldBucketReport(dbPath, { all: true, now: NOW });
+    const row = report.rows[0]!;
+    expect(row.pricedCloses).toBe(2);
+    expect(row.netPnlUsd).toBe(20);
+    expect(row.sol.solPricedCloses).toBe(1);
+    expect(row.sol.netPnlSol).toBeCloseTo(-0.02, 10);
+    expect(row.sol.expectancySol).toBeCloseTo(-0.02, 10);
+    expect(row.sol.losses).toBe(1);
+    const text = formatHoldBucketSection(report, 15);
+    expect(text).toContain("SOL EXPECT");
+    expect(text).toContain("-0.0200 SOL");
+  });
+
+  it("legacy DB without realized_pnl_sol column reads fine with empty SOL stats", () => {
+    const dbPath = makeDb(true, false);
+    insertPosition(dbPath, {
+      id: "pos-legacy-sol",
+      openedAt: NOW - 2 * HOUR,
+      closedAt: NOW - HOUR,
+      realized: 4,
+      withMode: true,
+    });
+    const report = readHoldBucketReport(dbPath, { all: true, now: NOW });
+    expect(report.rows[0]!.netPnlUsd).toBe(4);
+    expect(report.rows[0]!.sol.solPricedCloses).toBe(0);
+    expect(report.rows[0]!.sol.netPnlSol).toBeNull();
   });
 
   it("NULL open timestamp lands in the unknown bucket, never >48h via epoch zero", () => {

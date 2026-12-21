@@ -142,6 +142,16 @@ describe("execution-reality model", () => {
     expect(e.nonRefundableUsd).toBeCloseTo(5.003, 12);
     expect(e.rentLockUsd).toBeCloseTo(5.4, 12);
     expect(e.totalCashOutUsd).toBeCloseTo(10.403, 12);
+    expect(e.solPriceSource).toBe("provided");
+  });
+
+  it("entry overhead tags the static paper SOL price when none is provided", () => {
+    const e = modelEntryOverhead({ positionSizeUsd: 1000, solPriceUsd: undefined });
+    expect(e.solPriceSource).toBe("static-default");
+    expect(e.rentLockUsd).toBeCloseTo((45_000_000 / 1_000_000_000) * 150, 12);
+    expect(modelEntryOverhead({ positionSizeUsd: 1000, solPriceUsd: 0 }).solPriceSource).toBe(
+      "static-default",
+    );
   });
 
   it("exit shortfall skips major-only exits, prices non-major depth/binStep, and chunks dyadically", () => {
@@ -265,6 +275,19 @@ describe("execution-reality model", () => {
     expect(sandbox.mode).toBe("idealized-sandbox");
     expect(sandbox.reasons.length).toBeGreaterThan(0);
     expect(sandbox.banner).toContain("IDEALIZED SANDBOX");
+
+    // An unset SOL price must NOT read as "live SOL price configured" via
+    // the static fixture default.
+    const noPrice = isPaperParityProfile({
+      paperTrading: true,
+      runnerSwapCostPct: 0.005,
+      paperExitShortfallBps: 50,
+      paperRentLockLamports: 45_000_000,
+      paperUseLiveSolPrice: true,
+      harvestTxCostUsdEst: 0.001,
+    });
+    expect(noPrice.checks.liveSolPriceConfigured).toBe(false);
+    expect(noPrice.mode).toBe("idealized-sandbox");
   });
 });
 

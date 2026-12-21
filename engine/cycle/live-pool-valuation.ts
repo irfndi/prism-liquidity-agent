@@ -12,6 +12,7 @@ import {
   compoundAllocationHeadroomUsd,
   paperFarmRewardsAccrualUsd,
   resolveCompoundTargetUsd,
+  resolveModeledBaseFeeRate,
   stableDailyFeesUsd,
   valueBinsUsd,
 } from "../fee-capture.js";
@@ -910,9 +911,11 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
       // SAFETY: legsKnown established both leg prices are finite positives.
       const referencePrice = legsKnown ? (priceY as number) / (priceX as number) : null;
       const baseFeeRate =
-        frame.pool.baseFeePct != null && Number.isFinite(frame.pool.baseFeePct)
-          ? frame.pool.baseFeePct / 100
-          : (frame.pool.baseFeeRate ?? 0.0025 + frame.pool.binStep / 1e4);
+        resolveModeledBaseFeeRate({
+          baseFeePct: frame.pool.baseFeePct,
+          baseFeeRate: frame.pool.baseFeeRate,
+          binStep: frame.pool.binStep,
+        })?.rate ?? 0;
       return assessToxicGap({
         poolPrice: frame.pool.currentPrice,
         referencePrice,

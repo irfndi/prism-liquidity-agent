@@ -127,3 +127,54 @@ describe("buildHoldBucketReport expectancy", () => {
     expect(buildHoldBucketReport([])).toEqual({ rows: [], bucketTotals: [] });
   });
 });
+
+describe("buildHoldBucketReport SOL dimension (stored event-time dual PnL)", () => {
+  it("tallies SOL expectancy independently — a USD win can be a SOL loss (SOL beta)", () => {
+    const report = buildHoldBucketReport([
+      // USD-positive but SOL-negative: SOL pumped between entry and exit.
+      close(2 * HOUR, 10, { realizedPnlSol: -0.02 }),
+      close(2 * HOUR, -4, { realizedPnlSol: 0.01 }),
+      // Legacy close without a stored SOL figure: USD counts, SOL subset skips.
+      close(2 * HOUR, 3),
+    ]);
+    const row = report.rows[0]!;
+    expect(row.pricedCloses).toBe(3);
+    expect(row.wins).toBe(2);
+    expect(row.sol.solPricedCloses).toBe(2);
+    expect(row.sol.wins).toBe(1);
+    expect(row.sol.losses).toBe(1);
+    expect(row.sol.winRate).toBeCloseTo(0.5, 10);
+    expect(row.sol.netPnlSol).toBeCloseTo(-0.01, 10);
+    expect(row.sol.expectancySol).toBeCloseTo(-0.005, 10);
+    expect(row.sol.avgWinSol).toBeCloseTo(0.01, 10);
+    expect(row.sol.avgLossSol).toBeCloseTo(-0.02, 10);
+    expect(row.sol.profitFactor).toBeCloseTo(0.5, 10);
+    // Bucket totals carry the same SOL mirror.
+    expect(report.bucketTotals[0]!.sol.netPnlSol).toBeCloseTo(-0.01, 10);
+  });
+
+  it("no SOL-priced closes → SOL stats null (unknown), never zero-filled", () => {
+    const report = buildHoldBucketReport([close(HOUR, 5), close(HOUR, -2)]);
+    const row = report.rows[0]!;
+    expect(row.netPnlUsd).toBeCloseTo(3, 10);
+    expect(row.sol.solPricedCloses).toBe(0);
+    expect(row.sol.netPnlSol).toBeNull();
+    expect(row.sol.expectancySol).toBeNull();
+    expect(row.sol.winRate).toBeNull();
+    expect(row.sol.profitFactor).toBeNull();
+  });
+
+  it("NULL SOL explicitly stays unknown; flat SOL close counts priced but neither win nor loss", () => {
+    const report = buildHoldBucketReport([
+      close(HOUR, 1, { realizedPnlSol: null }),
+      close(HOUR, 1, { realizedPnlSol: 0 }),
+      close(HOUR, 1, { realizedPnlSol: Number.NaN }),
+    ]);
+    const row = report.rows[0]!;
+    expect(row.sol.solPricedCloses).toBe(1);
+    expect(row.sol.netPnlSol).toBe(0);
+    expect(row.sol.wins).toBe(0);
+    expect(row.sol.losses).toBe(0);
+    expect(row.sol.winRate).toBeNull();
+  });
+});

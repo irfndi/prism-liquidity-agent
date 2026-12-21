@@ -62,6 +62,55 @@ export interface RunnerNetAprParams {
  */
 export const FEE_CAPTURE_REFERENCE_SPAN_PCT = 2;
 
+// ─── Modeled base-fee rate resolution (single source) ────────────────────────
+// Secondary-source (DexScreener/GeckoTerminal) and heuristic fee estimates
+// price volume at a base-fee rate. Resolution is dynamic, precedence order:
+//   1. Data API `baseFeePct` (the pool's measured configured base fee, %);
+//   2. on-chain base fee (`PoolState.baseFeeRate`, resolved zero-RPC from
+//      the DLMM client's getFeeInfo / calculateFeeInfo — see adapter
+//      resolveDlmmBaseFeeRate);
+//   3. the generic binStep model `0.0025 + binStep/1e4` — a MODELED rate.
+// Every tier is still a model: fees are MEASURED only from Data API fee
+// data (`hasMeasuredFees` stays datapi-only), so consumers must keep the
+// unmeasured flags/provenance and never let these rates vote in ENTER/EXIT
+// fee gates. Dynamic fee pct is a separate signal (dynamic-fee-regime);
+// it is deliberately NOT folded into this base rate.
+
+export type ModeledBaseFeeSource = "datapi-base-fee-pct" | "onchain-base-fee" | "binstep-model";
+
+export interface ModeledBaseFeeRate {
+  readonly rate: number;
+  readonly source: ModeledBaseFeeSource;
+}
+
+/** Generic binStep base-fee model (fraction); null on invalid binStep. */
+function modeledBinStepBaseFeeRate(binStep: number | null | undefined): number | null {
+  if (binStep == null || !Number.isFinite(binStep) || binStep <= 0) return null;
+  return 0.0025 + binStep / 10_000;
+}
+
+/**
+ * Resolve the modeled base-fee rate a secondary/heuristic consumer should
+ * price volume at, with its provenance. Null when no tier is usable —
+ * unknown, never a fabricated default rate.
+ */
+export function resolveModeledBaseFeeRate(input: {
+  readonly baseFeePct?: number | null | undefined;
+  readonly baseFeeRate?: number | null | undefined;
+  readonly binStep?: number | null | undefined;
+}): ModeledBaseFeeRate | null {
+  const pct = input.baseFeePct;
+  if (pct != null && Number.isFinite(pct) && pct > 0 && pct < 100) {
+    return { rate: pct / 100, source: "datapi-base-fee-pct" };
+  }
+  const onchain = input.baseFeeRate;
+  if (onchain != null && Number.isFinite(onchain) && onchain > 0) {
+    return { rate: onchain, source: "onchain-base-fee" };
+  }
+  const modeled = modeledBinStepBaseFeeRate(input.binStep);
+  return modeled === null ? null : { rate: modeled, source: "binstep-model" };
+}
+
 /** DLMM binStep is expressed in basis points; convert to a price fraction. */
 const BIN_STEP_BPS_TO_PCT = 0.0001;
 

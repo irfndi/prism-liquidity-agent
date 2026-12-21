@@ -240,7 +240,10 @@ prism scan-diag --top 20 --pages 3
 Read-only per-rule and per-pool PnL attribution from the local ledger. Only
 executed ENTERs are attributed, and the audit window is widened by the ENTER
 lookback so a position closed just inside the window keeps the entry that
-created it.
+created it. The hold-bucket section reports SOL expectancy beside USD,
+tallied from the stored event-time `realized_pnl_sol`; closes without that
+figure (legacy/unpriced) stay `n/a` in the SOL columns — never converted at
+a static or current SOL price.
 
 ```bash
 prism forensics                     # trailing 30 days

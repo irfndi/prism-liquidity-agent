@@ -1,6 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 import { Effect } from "effect";
 import { createLogger } from "../../logger.js";
+import { resolveModeledBaseFeeRate } from "../../fee-capture.js";
 import { resolveHeliusEnhancedHost } from "../../helius-host.js";
 import { collectWashRows } from "../entry-planning.js";
 import { scoreWashEvidence, type WashEvidence } from "../../wash-forensics.js";
@@ -326,7 +327,11 @@ export function createMarketAndPool(
       const binStep = meta.binStep;
       const turnoverRate = 0.3 + (binStep / 100) * 0.5;
       const estimatedVolume24h = tvlUsd * turnoverRate;
-      const feeRate = meta.baseFeeRate ?? 0.0025 + binStep / 10000;
+      // Modeled fee rate (statsSource stays "heuristic" — never measured):
+      // on-chain base fee when the SDK resolved one, else the generic
+      // binStep model. 0 only when neither is usable.
+      const feeRate =
+        resolveModeledBaseFeeRate({ baseFeeRate: meta.baseFeeRate, binStep })?.rate ?? 0;
       const fees24hUsd = estimatedVolume24h * feeRate;
       const apr = tvlUsd > 0 ? ((fees24hUsd * 365) / tvlUsd) * 100 : 0;
 

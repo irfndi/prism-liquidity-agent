@@ -33,6 +33,11 @@ export const DEFAULT_PAPER_PRIORITY_FEE_USD = 0.001;
 export const DEFAULT_PAPER_TX_COST_USD = 0.001;
 /** SETTLEMENT_MAX_IMPACT_PCT default: percent of spot (5 = 5%). */
 export const DEFAULT_MAX_EXIT_IMPACT_PCT = 5;
+/**
+ * Static SOL price for PAPER/REPLAY fixtures only (rent-lock valuation when
+ * a caller supplies no price). Live accounting must use a validated live or
+ * event-time price and keep unknown as NULL — never this constant.
+ */
 export const DEFAULT_SOL_PRICE_USD = 150;
 export const DEFAULT_FEE_CONVERSION_COST_PCT = 0.05;
 
@@ -137,6 +142,12 @@ export interface EntryOverhead {
   readonly rentLockUsd: number;
   /** Cash committed beyond position size: nonRefundable + rent lock. */
   readonly totalCashOutUsd: number;
+  /**
+   * Provenance of the SOL price behind `rentLockUsd`: "provided" (the
+   * caller's validated/event-time price) or "static-default" (the paper
+   * fixture constant — the figure is an estimate, not a measurement).
+   */
+  readonly solPriceSource: "provided" | "static-default";
 }
 
 /**
@@ -156,7 +167,8 @@ export function modelEntryOverhead(params: EntryOverheadParams): EntryOverhead {
   const rentLockLamports = Math.floor(
     nonNegative(params.rentLockLamports, DEFAULT_PAPER_RENT_LOCK_LAMPORTS),
   );
-  const solPrice = finitePositive(params.solPriceUsd) ? params.solPriceUsd : DEFAULT_SOL_PRICE_USD;
+  const solPriceProvided = finitePositive(params.solPriceUsd);
+  const solPrice = solPriceProvided ? params.solPriceUsd : DEFAULT_SOL_PRICE_USD;
   const rentLockUsd = (rentLockLamports / LAMPORTS_PER_SOL) * solPrice;
   const nonRefundableUsd = swapCostUsd + txGasUsd + priorityFeeUsd;
   return {
@@ -167,6 +179,7 @@ export function modelEntryOverhead(params: EntryOverheadParams): EntryOverhead {
     rentLockLamports,
     rentLockUsd,
     totalCashOutUsd: nonRefundableUsd + rentLockUsd,
+    solPriceSource: solPriceProvided ? "provided" : "static-default",
   };
 }
 
@@ -509,7 +522,10 @@ export function isPaperParityProfile(config: PaperParityConfigLike): PaperParity
   const swapPct = config.runnerSwapCostPct ?? DEFAULT_PAPER_SWAP_COST_PCT;
   const exitBps = config.paperExitShortfallBps ?? DEFAULT_PAPER_EXIT_SHORTFALL_BPS;
   const rentLamports = config.paperRentLockLamports ?? DEFAULT_PAPER_RENT_LOCK_LAMPORTS;
-  const solPrice = config.solPriceUsd ?? DEFAULT_SOL_PRICE_USD;
+  // An explicitly provided positive price is required: defaulting to the
+  // static fixture constant would mark an unconfigured profile "live SOL
+  // price configured" — provenance must be honest, not assumed.
+  const solPrice = config.solPriceUsd;
   const txFee = config.harvestTxCostUsdEst ?? DEFAULT_PAPER_TX_COST_USD;
   const harvestFee = config.feeCaptureHarvestCostUsd ?? 0.01;
   const conversionPct = config.feeCaptureConversionCostPct ?? DEFAULT_FEE_CONVERSION_COST_PCT;
@@ -518,7 +534,8 @@ export function isPaperParityProfile(config: PaperParityConfigLike): PaperParity
     swapCostConfigured: Number.isFinite(swapPct) && swapPct > 0,
     exitShortfallConfigured: Number.isFinite(exitBps) && exitBps > 0,
     rentLockConfigured: Number.isFinite(rentLamports) && rentLamports > 0,
-    liveSolPriceConfigured: useLiveSol && Number.isFinite(solPrice) && solPrice > 0,
+    liveSolPriceConfigured:
+      useLiveSol && solPrice !== undefined && Number.isFinite(solPrice) && solPrice > 0,
     realisticFeesConfigured:
       (Number.isFinite(txFee) && txFee > 0) ||
       (Number.isFinite(harvestFee) && harvestFee > 0) ||
@@ -530,7 +547,8 @@ export function isPaperParityProfile(config: PaperParityConfigLike): PaperParity
     reasons.push("paperExitShortfallBps=0 (no non-major settlement shortfall)");
   if (!checks.rentLockConfigured)
     reasons.push("paperRentLockLamports=0 (no refundable position rent lock)");
-  if (!checks.liveSolPriceConfigured) reasons.push("live SOL price disabled or SOL_PRICE_USD<=0");
+  if (!checks.liveSolPriceConfigured)
+    reasons.push("live SOL price disabled, unset, or SOL_PRICE_USD<=0");
   if (!checks.realisticFeesConfigured) reasons.push("tx/harvest/conversion fees all zero");
   const isParity = reasons.length === 0;
   const mode = isParity ? "live-parity" : "idealized-sandbox";
