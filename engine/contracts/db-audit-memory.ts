@@ -1,6 +1,16 @@
 import type { Effect } from "effect";
 import type { MemoryCategory, MemoryEntry } from "../types.js";
 
+export interface RecentAuditSummary {
+  readonly timestamp: number;
+  readonly cycleId: string;
+  readonly poolAddress: string;
+  readonly action: string;
+  readonly confidence: number;
+  readonly reasoning: string;
+  readonly executed: boolean;
+}
+
 /** Audit records, blacklist cache, memory vectors, feedback, and metadata. */
 export interface DbAuditMemoryApi {
   /** True when a warning memory for the pool exists since `sinceMs` —
@@ -9,6 +19,16 @@ export interface DbAuditMemoryApi {
     poolAddress: string,
     sinceMs: number,
   ) => Effect.Effect<boolean, Error>;
+
+  /**
+   * Projected recent-audit read: only scalar columns needed by the per-cycle
+   * agent-state snapshot / status surfaces, with no metrics/risk/rule JSON
+   * parsing. Optional on the contract so partial test doubles stay valid;
+   * DbLive always provides it.
+   */
+  readonly getRecentAuditSummaries?: (
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<RecentAuditSummary>, Error>;
 
   readonly saveAudit: (record: {
     id: string;

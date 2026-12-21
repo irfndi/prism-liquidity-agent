@@ -101,9 +101,25 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         (sum, p) => sum + (p.currentValueUsd - p.depositedUsd),
         0,
       );
-      const recentDecisions = yield* rt.audit
-        .getRecentDecisions(20)
-        .pipe(Effect.catch(() => Effect.succeed([])));
+      // Projected scalar read: agent state only needs the compact decision
+      // fields, so this path must not parse per-row metrics/risk/rule JSON.
+      const recentDecisions = yield* (
+        rt.db.getRecentAuditSummaries !== undefined
+          ? rt.db.getRecentAuditSummaries(20)
+          : rt.audit.getRecentDecisions(20).pipe(
+              Effect.map((rows) =>
+                rows.map((row) => ({
+                  timestamp: row.timestamp,
+                  cycleId: row.cycleId,
+                  poolAddress: row.poolAddress,
+                  action: row.action,
+                  confidence: row.confidence,
+                  reasoning: row.reasoning,
+                  executed: row.executed,
+                })),
+              ),
+            )
+      ).pipe(Effect.catch(() => Effect.succeed([])));
 
       const now = Date.now();
       // Mirror the DB proposal queue into the HTTP snapshot (prune first so

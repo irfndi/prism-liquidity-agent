@@ -176,6 +176,18 @@ interface AuditMemoryStore {
     }>,
     Error
   >;
+  readonly getRecentAuditSummaries: (limit: number) => Effect.Effect<
+    ReadonlyArray<{
+      timestamp: number;
+      cycleId: string;
+      poolAddress: string;
+      action: string;
+      confidence: number;
+      reasoning: string;
+      executed: boolean;
+    }>,
+    Error
+  >;
   readonly pruneAudit: (olderThanMs: number) => Effect.Effect<number, Error>;
   readonly cacheBlacklist: (
     type: "deployer" | "token",
@@ -294,6 +306,25 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
           limit,
         );
         return rows.map(rowToAudit);
+      }),
+
+    getRecentAuditSummaries: (limit) =>
+      tryDb(() => {
+        const rows = queryAll<DbRow>(
+          db,
+          `SELECT timestamp, cycle_id, pool_address, action, confidence, reasoning, executed
+             FROM audit ORDER BY timestamp DESC LIMIT ?`,
+          limit,
+        );
+        return rows.map((row) => ({
+          timestamp: Number(row.timestamp ?? 0),
+          cycleId: auditRequiredText(row.cycle_id),
+          poolAddress: auditRequiredText(row.pool_address),
+          action: auditRequiredText(row.action),
+          confidence: Number(row.confidence ?? 0),
+          reasoning: auditRequiredText(row.reasoning),
+          executed: Boolean(row.executed),
+        }));
       }),
 
     pruneAudit: (olderThanMs) =>
