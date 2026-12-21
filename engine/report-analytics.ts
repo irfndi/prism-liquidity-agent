@@ -58,6 +58,11 @@ import {
   type ConfigHistoryChange,
   type ConfigHistoryEvent,
 } from "./config-history.js";
+import {
+  rangeWidthPctFromBins,
+  summarizeRangeCohorts,
+  type ReportRangeCohortsBlock,
+} from "./report-range-cohorts.js";
 
 /**
  * Read-only profitability analytics for `prism report`, the MCP `prism_report`
@@ -392,6 +397,8 @@ export interface ReportAnalytics {
   readonly charts: ReportChartsBlock;
   readonly meteoraHistory: ReportMeteoraHistoryBlock;
   readonly performance: ReportPerformanceSummary;
+  /** Range-width cohort diagnostic (micro/narrow/wide/ultra-wide) over closed trades. */
+  readonly rangeCohorts: ReportRangeCohortsBlock;
   /** Fabriq-aligned internal LP score diagnostic (month-to-date, SOL + USD). */
   readonly lpScore: ReportLpScoreBlock;
   /** Strategy/config change timeline with per-epoch performance attribution. */
@@ -1160,6 +1167,8 @@ interface LedgerMetadataView {
   readonly provenanceKind: string | null;
   readonly emptyReap: boolean | null;
   readonly entryFillVerified: boolean | null;
+  readonly entryLowerBinId: number | null;
+  readonly entryUpperBinId: number | null;
   readonly repaired: boolean;
   readonly modeledCostsUsd: number | null;
 }
@@ -1168,6 +1177,8 @@ const LedgerMetadataSchema = Schema.Struct({
   kind: Schema.optional(Schema.Union([Schema.String, Schema.Null])),
   emptyReap: Schema.optional(Schema.Union([Schema.Boolean, Schema.Null])),
   fillVerified: Schema.optional(Schema.Union([Schema.Boolean, Schema.Null])),
+  lowerBinId: Schema.optional(Schema.Union([Schema.Number, Schema.Null])),
+  upperBinId: Schema.optional(Schema.Union([Schema.Number, Schema.Null])),
   chainLedgerRepaired: Schema.optional(Schema.Union([Schema.Number, Schema.Boolean, Schema.Null])),
 });
 const LedgerMetadataJson = Schema.fromJsonString(LedgerMetadataSchema);
@@ -1203,6 +1214,8 @@ function ledgerMetadataFromEvents(
     provenanceKind: nonEmptyKind(exitMeta.kind) ?? nonEmptyKind(enterMeta.kind),
     emptyReap: exitMeta.emptyReap === true ? true : null,
     entryFillVerified: enterMeta.fillVerified ?? null,
+    entryLowerBinId: finiteNumberOrNull(enterMeta.lowerBinId),
+    entryUpperBinId: finiteNumberOrNull(enterMeta.upperBinId),
     repaired: exitMeta.chainLedgerRepaired === 1 || exitMeta.chainLedgerRepaired === true,
     modeledCostsUsd: modeledCostsFromExitMetadata(exitMetadata),
   };
@@ -1618,6 +1631,25 @@ export function buildReportAnalytics(
       quarantinedTrades: quarantineSummary.count,
       quarantinedByReason: quarantineSummary.byReason,
     });
+    const rangeCohorts = summarizeRangeCohorts(
+      closed.map((position) => {
+        const metadata = ledgerMetadataByPosition.get(position.positionId);
+        const binStep = binStepsByPool.get(position.poolAddress);
+        return {
+          rangeWidthPct: rangeWidthPctFromBins({
+            binStep: binStep ?? null,
+            lowerBinId: metadata?.entryLowerBinId ?? null,
+            upperBinId: metadata?.entryUpperBinId ?? null,
+          }),
+          depositedUsd: position.depositedUsd,
+          realizedPnlUsd: position.realizedPnlUsd,
+          cumulativeFeesClaimedUsd: position.cumulativeFeesClaimedUsd,
+          cumulativeRewardsClaimedUsd: position.cumulativeRewardsClaimedUsd,
+          openedAtMs: position.timestamp,
+          closedAtMs: position.closedAt,
+        };
+      }),
+    );
     const syntheticSummary = yield* readReportSyntheticSettlements(input);
     const configHistory = yield* readConfigHistory(input.db);
     const meteoraHistory = yield* readMeteoraHistory(
@@ -1648,6 +1680,7 @@ export function buildReportAnalytics(
       },
       meteoraHistory,
       performance,
+      rangeCohorts,
       economicAccounting: buildEconomicAccounting(performance, syntheticSummary),
       // Open positions are threaded in so the LP diagnostic's excludedOpen
       // count is real (they never score — closed-only by design). Pass the
