@@ -36,6 +36,7 @@ import {
   type SupportRangeMetadataWriteOutcome,
 } from "../paper-ledger.js";
 import { isLaunchRunnerPosition } from "../launch-position.js";
+import { solPriceOrNull } from "../pnl.js";
 import { type DbApi, type StrategyApi } from "../services.js";
 import { AgentDecision, EntrySingleSidedSide, EntryStrategySpec } from "../types.js";
 import { finiteNonNegativeValue } from "./cycle-support.js";
@@ -129,7 +130,8 @@ function finalizePaperEnterPosition(
       signalTimestamp: args.signalTimestamp,
       signalSnapshotId: args.signalSnapshotId,
       paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
-      entrySolPriceUsd: deps.solPriceUsd ?? null,
+      entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd) ?? deps.solPriceUsd ?? null,
+      cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
@@ -254,6 +256,9 @@ export function executePaper(
     /** SOL price (USD/SOL) stamped at ENTER and used at paper close for
      *  SOL-denominated realized PnL. Absent/0 → entry stamp null, SOL close null. */
     solPriceUsd?: number;
+    /** Validated dynamic cycle SOL price for per-flow event-time SOL valuation;
+     *  absent → per-flow SOL fields stay NULL (never the config fallback). */
+    cycleSolPriceUsd?: number;
     /** Laddering: tight+wide split (OFF by default, paper-first). */
     ladderEnabled?: boolean;
     ladderTightMult?: number;

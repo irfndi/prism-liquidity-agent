@@ -34,7 +34,13 @@ import {
   type HedgeShadowState,
 } from "./hedge-model.js";
 import { isLaunchRunnerPosition, scaleInBandLeg, scaleInTopUpLegUsd } from "./launch-position.js";
-import { applyCompoundToCostBasis, computeRealizedPnlSol, paperClmmMarkDetailsUsd } from "./pnl.js";
+import {
+  applyCompoundToCostBasis,
+  computeRealizedPnlSol,
+  paperClmmMarkDetailsUsd,
+  solPriceOrNull,
+} from "./pnl.js";
+import { solFlowValue } from "./sol-flows.js";
 import {
   paperLiquidFeesUsd,
   paperRebalanceCostsUsd,
@@ -152,6 +158,15 @@ function resolvePaperExitSettlement(
   const rewardsUsd = finiteNonNegativeNumber(pos.cumulativeRewardsClaimedUsd)
     ? pos.cumulativeRewardsClaimedUsd
     : 0;
+  const hasExactFeeSol =
+    pos.cumulativeFeesClaimedSol != null &&
+    Number.isFinite(pos.cumulativeFeesClaimedSol) &&
+    pos.cumulativeFeesClaimedSol >= 0;
+  const hasExactRewardSol =
+    pos.cumulativeRewardsClaimedSol != null &&
+    Number.isFinite(pos.cumulativeRewardsClaimedSol) &&
+    pos.cumulativeRewardsClaimedSol >= 0;
+  const paperHasExactSolFlows = hasExactFeeSol && hasExactRewardSol;
   const decomposition = decomposePnl({
     grossFeesUsd: pos.cumulativeFeesClaimedUsd + rewardsUsd,
     swapFeesUsd: pos.cumulativeFeesClaimedUsd,
@@ -168,19 +183,34 @@ function resolvePaperExitSettlement(
       rebalanceUsd,
   });
   const realizedPnlUsd = decomposition.netPnlUsd;
+  // SOL twin of the paper identity above: proceeds = currentValue + fees +
+  // rewards − modeled costs (the exact USD numerator), basis = depositedUsd
+  // (paper rows carry no entry overhead). With validated event-time per-flow
+  // SOL fields (entry/claims observed the dynamic cycle price), exact legs
+  // replace the exit-price conversion; legacy/no-dynamic rows keep the
+  // explicit paper fallback at the supplied paper SOL price.
+  const realizedPnlSol = computeRealizedPnlSol(
+    paperHasExactSolFlows
+      ? {
+          proceedsUsd: realizedPnlUsd + pos.depositedUsd,
+          basisUsd: pos.depositedUsd,
+          entrySolPriceUsd: pos.entrySolPriceUsd,
+          exitSolPriceUsd: deps.cycleSolPriceUsd ?? null,
+          priorFeesUsd: pos.cumulativeFeesClaimedUsd,
+          priorRewardsUsd: rewardsUsd,
+          priorFeesSol: pos.cumulativeFeesClaimedSol,
+          priorRewardsSol: pos.cumulativeRewardsClaimedSol,
+        }
+      : {
+          proceedsUsd: realizedPnlUsd + pos.depositedUsd,
+          basisUsd: pos.depositedUsd,
+          entrySolPriceUsd: pos.entrySolPriceUsd,
+          exitSolPriceUsd: deps.solPriceUsd ?? null,
+        },
+  );
   // Legacy rows never debited entry overhead at ENTER: subtract it from the
   // close cash credit too so cash and realized stay like-measured.
   const closeCostsUsd = exitCostsUsd + (storedEntry === null ? entryOverheadUsd : 0);
-  // SOL twin of the paper identity above: proceeds = currentValue + fees +
-  // rewards − modeled costs (the exact USD numerator), basis = depositedUsd
-  // (paper rows carry no entry overhead). Exit SOL price = the cycle/effective
-  // SOL price when available, so paper SOL PnL tracks the live price.
-  const realizedPnlSol = computeRealizedPnlSol({
-    proceedsUsd: realizedPnlUsd + pos.depositedUsd,
-    basisUsd: pos.depositedUsd,
-    entrySolPriceUsd: pos.entrySolPriceUsd,
-    exitSolPriceUsd: deps.solPriceUsd ?? null,
-  });
   return {
     realizedPnlUsd,
     realizedPnlSol,
@@ -471,6 +501,7 @@ export function executePaperExit(
     const exitPrice = markFresh
       ? resolvePaperExitEventPrice(pool.currentPrice)
       : { price: null, markInvalid: true };
+    const paperExitSolPrice = solPriceOrNull(deps.cycleSolPriceUsd);
     const shadowHedgeExit = yield* resolvePaperShadowHedgeExit({
       db: deps.db,
       pos,
@@ -489,10 +520,14 @@ export function executePaperExit(
         event: "EXIT",
         valueUsd: settlementPos.currentValueUsd,
         feesUsd: pos.cumulativeFeesClaimedUsd,
+        valueSol: solFlowValue(settlementPos.currentValueUsd, paperExitSolPrice).sol,
+        feesSol: pos.cumulativeFeesClaimedSol ?? null,
+        solPriceUsd: paperExitSolPrice,
         price: exitPrice.price,
         metadata: {
           realizedPnlUsd,
           realizedPnlSol,
+          exitSolPriceUsd: paperExitSolPrice,
           modeledCostsUsd,
           exitReason: decision.reasoning,
           entryOverheadUsd: settlement.entryOverheadUsd,

@@ -219,6 +219,8 @@ function positionSettlementDefaults(overrides: Partial<PositionRecord>) {
         : overrides.settlementDirectLegProceedsUsd,
     entrySolPriceUsd: overrides.entrySolPriceUsd ?? null,
     realizedPnlSol: overrides.realizedPnlSol ?? null,
+    cumulativeFeesClaimedSol: overrides.cumulativeFeesClaimedSol ?? null,
+    cumulativeRewardsClaimedSol: overrides.cumulativeRewardsClaimedSol ?? null,
   };
 }
 

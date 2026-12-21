@@ -33,10 +33,12 @@ import {
   poolQuotePriceUsd,
 } from "../types.js";
 import { logger } from "./cycle-support.js";
+import { accumulateSolFlow, solFlowValue } from "../sol-flows.js";
 import {
   AutonomousExecutionContext,
   liveAttributionInputs,
   liveCloseCostInput,
+  liveCycleSolPriceUsd,
   LiveExecDeps,
   LiveExecPool,
   LiveExitResultData,
@@ -446,6 +448,11 @@ export function buildFeeClaimRow(
   poolAddress: string,
   positionPubKey: string,
   claim: Effect.Success<ReturnType<AdapterApi["claimFees"]>>,
+  solFlow?: {
+    readonly netFeesUsd: number | null;
+    readonly solPriceUsd: number | null;
+    readonly netFeesSol: number | null;
+  },
 ): Parameters<DbApi["saveFeeClaim"]>[0] {
   return {
     id: randomUUID(),
@@ -459,6 +466,9 @@ export function buildFeeClaimRow(
     netFeeY: claim.netFeeY,
     operatorFeeX: claim.operatorFeeX ?? 0,
     operatorFeeY: claim.operatorFeeY ?? 0,
+    netFeesUsd: solFlow?.netFeesUsd ?? null,
+    solPriceUsd: solFlow?.solPriceUsd ?? null,
+    netFeesSol: solFlow?.netFeesSol ?? null,
     txSignature: claim.txSignature,
     feeTransferTxSignature: claim.feeTransferTxSignature ?? null,
     createdAt: Date.now(),
@@ -510,14 +520,26 @@ function bookPreRebalanceClaim(
   tier: string,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
-    yield* deps.db
-      .saveFeeClaim(buildFeeClaimRow(decision.poolAddress, positionPubKey, claimResult))
-      .pipe(Effect.catch(() => Effect.void));
     // Mint-based net-fee USD priced inside the adapter (mirrors
     // simulateRebalance). Unknown USD stays NULL in the ledger and does not
-    // inflate position cumulatives.
+    // inflate position cumulatives. The inline claim carries the same
+    // event-time SOL valuation as the periodic claim path (#595).
     const claimedFeesUsd = finiteClaimFeesUsd(claimResult.netFeesUsd);
+    const solValuation = solFlowValue(claimedFeesUsd, liveCycleSolPriceUsd(deps));
+    yield* deps.db
+      .saveFeeClaim(
+        buildFeeClaimRow(decision.poolAddress, positionPubKey, claimResult, {
+          netFeesUsd: claimedFeesUsd,
+          solPriceUsd: solValuation.solPriceUsd,
+          netFeesSol: solValuation.sol,
+        }),
+      )
+      .pipe(Effect.catch(() => Effect.void));
     pos.cumulativeFeesClaimedUsd += claimedFeesUsd ?? 0;
+    pos.cumulativeFeesClaimedSol = accumulateSolFlow(
+      pos.cumulativeFeesClaimedSol,
+      solValuation.sol,
+    );
     yield* deps.db
       .savePositionEvent({
         id: randomUUID(),
@@ -527,10 +549,15 @@ function bookPreRebalanceClaim(
         event: "CLAIM",
         valueUsd: null,
         feesUsd: claimedFeesUsd,
+        valueSol: null,
+        feesSol: solValuation.sol,
+        solPriceUsd: solValuation.solPriceUsd,
         price: pool.currentPrice,
         metadata: {
           txSignature: claimResult.txSignature,
           feeTransferTxSignature: claimResult.feeTransferTxSignature ?? null,
+          solPriceUsd: solValuation.solPriceUsd,
+          netFeesSol: solValuation.sol,
         },
         createdAt: Date.now(),
       })

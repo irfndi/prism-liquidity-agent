@@ -65,6 +65,11 @@ export interface AuditRow {
   readonly rewardsUsd: number;
   /** The exit sweep credited after realized — must not be added twice. */
   readonly sweepFeeUsd: number;
+  /** Priced swept reward credited after realized (part of rewardsUsd). */
+  readonly sweptRewardUsd?: number | null | undefined;
+  /** Exact event-time prior (pre-sweep) SOL fee/reward legs (v52). */
+  readonly priorFeesSol?: number | null | undefined;
+  readonly priorRewardsSol?: number | null | undefined;
   /** Dual-denominated realized PnL in SOL (optional; legacy rows NULL). */
   readonly realizedPnlSol?: number | null | undefined;
   readonly entrySolPriceUsd?: number | null | undefined;
@@ -198,11 +203,17 @@ function solTwinDrift(row: AuditRow): AuditFinding | null {
   if (row.realizedPnlSol == null || row.realizedPnlUsd === null || row.depositedUsd === null) {
     return null;
   }
+  const priorFeesUsd = Math.max(0, row.feesUsd - row.sweepFeeUsd);
+  const priorRewardsUsd = Math.max(0, row.rewardsUsd - (row.sweptRewardUsd ?? 0));
   const expected = computeRealizedPnlSol({
     proceedsUsd: row.realizedPnlUsd + row.depositedUsd,
     basisUsd: row.depositedUsd,
     entrySolPriceUsd: row.entrySolPriceUsd ?? null,
     exitSolPriceUsd: row.exitSolPriceUsd ?? null,
+    priorFeesUsd,
+    priorRewardsUsd,
+    priorFeesSol: row.priorFeesSol,
+    priorRewardsSol: row.priorRewardsSol,
   });
   if (expected === null) return null;
   if (Math.abs(expected - row.realizedPnlSol) <= SOL_IDENTITY_EPSILON) return null;
@@ -399,6 +410,13 @@ interface PositionDbRow {
   readonly actualized_to_usd: number | null;
   readonly actualized_to_sol: number | null;
   readonly entry_fill_verified: number | null;
+  readonly cumulative_fees_claimed_sol: number | null;
+  readonly cumulative_rewards_claimed_sol: number | null;
+  readonly swept_reward_usd: number | null;
+  readonly sweep_fees_sol: number | null;
+  readonly sweep_fees_sol_missing: number | null;
+  readonly sweep_reward_sol: number | null;
+  readonly sweep_reward_sol_missing: number | null;
 }
 
 /** Does a table carry this column? (Pre-migration databases do not.) */
@@ -406,6 +424,56 @@ function columnExists(db: Database, table: string, column: string): boolean {
   // SAFETY: PRAGMA table_info rows always carry a `name` TEXT column.
   const rows = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
   return rows.some((r) => r.name === column);
+}
+
+function finiteAuditNumber(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) ? Number(value) : null;
+}
+
+function priorAuditSol(
+  cumulativeSol: number | null | undefined,
+  sweepSol: number | null | undefined,
+  sweepSolMissing: number | null | undefined,
+): number | null {
+  const cumulative = finiteAuditNumber(cumulativeSol);
+  const sweep = finiteAuditNumber(sweepSol);
+  if (cumulative === null || sweep === null) return null;
+  if (Number(sweepSolMissing ?? 0) !== 0) return null;
+  return Math.max(0, cumulative - sweep);
+}
+
+function rowToAuditRow(r: PositionDbRow): AuditRow {
+  return {
+    positionId: r.position_id,
+    closedAt: r.closed_at,
+    positionPubKey: r.position_pubkey,
+    depositedUsd: r.deposited_usd,
+    realizedPnlUsd: r.realized_pnl_usd,
+    entryOverheadUsd: r.entry_overhead_usd,
+    withdrawnUsd: r.withdrawn_usd,
+    grossWithdrawnUsd: r.gross_withdrawn_usd,
+    modeledCostsUsd: r.modeled_costs_usd,
+    feesUsd: r.cumulative_fees_claimed_usd ?? 0,
+    rewardsUsd: r.cumulative_rewards_claimed_usd ?? 0,
+    sweepFeeUsd: r.sweep_fee_usd ?? 0,
+    sweptRewardUsd: r.swept_reward_usd ?? 0,
+    priorFeesSol: priorAuditSol(
+      r.cumulative_fees_claimed_sol,
+      r.sweep_fees_sol,
+      r.sweep_fees_sol_missing,
+    ),
+    priorRewardsSol: priorAuditSol(
+      r.cumulative_rewards_claimed_sol,
+      r.sweep_reward_sol,
+      r.sweep_reward_sol_missing,
+    ),
+    realizedPnlSol: r.realized_pnl_sol,
+    entrySolPriceUsd: r.entry_sol_price_usd,
+    exitSolPriceUsd: r.exit_sol_price_usd,
+    actualizedToUsd: r.actualized_to_usd,
+    actualizedToSol: r.actualized_to_sol,
+    entryFillVerified: r.entry_fill_verified === null ? null : r.entry_fill_verified !== 0,
+  };
 }
 
 function queryClosedPositions(
@@ -426,6 +494,16 @@ function queryClosedPositions(
   const entrySolExpr = columnExists(db, "positions", "entry_sol_price_usd")
     ? "p.entry_sol_price_usd"
     : "NULL AS entry_sol_price_usd";
+  const cumulativeFeesSolExpr = columnExists(db, "positions", "cumulative_fees_claimed_sol")
+    ? "p.cumulative_fees_claimed_sol"
+    : "NULL";
+  const cumulativeRewardsSolExpr = columnExists(db, "positions", "cumulative_rewards_claimed_sol")
+    ? "p.cumulative_rewards_claimed_sol"
+    : "NULL";
+  const eventFeesSolExpr = columnExists(db, "position_events", "fees_sol") ? "e.fees_sol" : "NULL";
+  const eventValueSolExpr = columnExists(db, "position_events", "value_sol")
+    ? "e.value_sol"
+    : "NULL";
   // SAFETY: the SELECT projects exactly these columns with these SQLite
   // affinities (REAL/integer ids, TEXT pubkeys, JSON scalar for the costs), so
   // each row matches PositionDbRow; a NULL column lands as null.
@@ -434,6 +512,8 @@ function queryClosedPositions(
       `SELECT p.position_id, p.closed_at, p.position_pubkey, p.deposited_usd,
               p.realized_pnl_usd, ${overheadExpr},
               ${realizedSolExpr}, ${entrySolExpr},
+              ${cumulativeFeesSolExpr} AS cumulative_fees_claimed_sol,
+              ${cumulativeRewardsSolExpr} AS cumulative_rewards_claimed_sol,
               p.cumulative_fees_claimed_usd, p.cumulative_rewards_claimed_usd,
               (SELECT e.value_usd FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'EXIT'
@@ -458,31 +538,29 @@ function queryClosedPositions(
                  ORDER BY e.created_at LIMIT 1) AS entry_fill_verified,
               (SELECT COALESCE(SUM(e.fees_usd), 0) FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
-                   AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fee_usd
+                   AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fee_usd,
+              (SELECT COALESCE(SUM(${eventFeesSolExpr}), 0) FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+                   AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fees_sol,
+              (SELECT COUNT(*) FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+                   AND json_extract(e.metadata, '$.kind') = 'exit_sweep'
+                   AND ${eventFeesSolExpr} IS NULL) AS sweep_fees_sol_missing,
+              (SELECT COALESCE(SUM(e.value_usd), 0) FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+                   AND json_extract(e.metadata, '$.kind') = 'exit_sweep_reward') AS swept_reward_usd,
+              (SELECT COALESCE(SUM(${eventValueSolExpr}), 0) FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+                   AND json_extract(e.metadata, '$.kind') = 'exit_sweep_reward') AS sweep_reward_sol,
+              (SELECT COUNT(*) FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+                   AND json_extract(e.metadata, '$.kind') = 'exit_sweep_reward'
+                   AND ${eventValueSolExpr} IS NULL) AS sweep_reward_sol_missing
          FROM positions p
         WHERE ${whereClause}`,
     )
     .all(...params) as PositionDbRow[];
-  return rows.map((r) => ({
-    positionId: r.position_id,
-    closedAt: r.closed_at,
-    positionPubKey: r.position_pubkey,
-    depositedUsd: r.deposited_usd,
-    realizedPnlUsd: r.realized_pnl_usd,
-    entryOverheadUsd: r.entry_overhead_usd,
-    withdrawnUsd: r.withdrawn_usd,
-    grossWithdrawnUsd: r.gross_withdrawn_usd,
-    modeledCostsUsd: r.modeled_costs_usd,
-    feesUsd: r.cumulative_fees_claimed_usd ?? 0,
-    rewardsUsd: r.cumulative_rewards_claimed_usd ?? 0,
-    sweepFeeUsd: r.sweep_fee_usd ?? 0,
-    realizedPnlSol: r.realized_pnl_sol,
-    entrySolPriceUsd: r.entry_sol_price_usd,
-    exitSolPriceUsd: r.exit_sol_price_usd,
-    actualizedToUsd: r.actualized_to_usd,
-    actualizedToSol: r.actualized_to_sol,
-    entryFillVerified: r.entry_fill_verified === null ? null : r.entry_fill_verified !== 0,
-  }));
+  return rows.map(rowToAuditRow);
 }
 
 /** Read every closed position with the legs the audit needs (EXIT event joined). */

@@ -45,7 +45,12 @@ interface OverheadRepairCandidate {
   readonly exitMetadata: string | null;
   readonly cumulativeFeesClaimedUsd: number;
   readonly cumulativeRewardsClaimedUsd: number;
+  readonly cumulativeFeesClaimedSol: number | null;
+  readonly cumulativeRewardsClaimedSol: number | null;
   readonly sweepFeeUsd: number;
+  readonly sweptRewardUsd: number;
+  readonly sweepFeesSol: number | null;
+  readonly sweepRewardSol: number | null;
   readonly modeledCostsUsd: number | null;
   readonly grossWithdrawnUsd: number | null;
   readonly withdrawnUsd: number | null;
@@ -209,7 +214,12 @@ interface CandidateDbRow {
   readonly exit_metadata: string | null;
   readonly cumulative_fees_claimed_usd: number | null;
   readonly cumulative_rewards_claimed_usd: number | null;
+  readonly cumulative_fees_claimed_sol: number | null;
+  readonly cumulative_rewards_claimed_sol: number | null;
   readonly sweep_fee_usd: number | null;
+  readonly swept_reward_usd: number | null;
+  readonly sweep_fees_sol: number | null;
+  readonly sweep_reward_sol: number | null;
   readonly modeled_costs_usd: number | null;
   readonly gross_withdrawn_usd: number | null;
   readonly withdrawn_usd: number | null;
@@ -294,7 +304,12 @@ function toRepairCandidate(row: CandidateDbRow, mints: ResolvedMintPair): Overhe
     exitMetadata: row.exit_metadata,
     cumulativeFeesClaimedUsd: row.cumulative_fees_claimed_usd ?? 0,
     cumulativeRewardsClaimedUsd: row.cumulative_rewards_claimed_usd ?? 0,
+    cumulativeFeesClaimedSol: row.cumulative_fees_claimed_sol,
+    cumulativeRewardsClaimedSol: row.cumulative_rewards_claimed_sol,
     sweepFeeUsd: row.sweep_fee_usd ?? 0,
+    sweptRewardUsd: row.swept_reward_usd ?? 0,
+    sweepFeesSol: row.sweep_fees_sol,
+    sweepRewardSol: row.sweep_reward_sol,
     modeledCostsUsd: row.modeled_costs_usd,
     grossWithdrawnUsd: row.gross_withdrawn_usd,
     withdrawnUsd: row.withdrawn_usd,
@@ -314,6 +329,22 @@ function readOverheadRepairCandidates(db: Database): OverheadRepairCandidate[] {
     "cumulative_rewards_claimed_usd",
     "cumulative_rewards_claimed_usd",
   );
+  const feesSolExpr = positionColumnExpr(
+    db,
+    "cumulative_fees_claimed_sol",
+    "cumulative_fees_claimed_sol",
+  );
+  const rewardsSolExpr = positionColumnExpr(
+    db,
+    "cumulative_rewards_claimed_sol",
+    "cumulative_rewards_claimed_sol",
+  );
+  const eventFeesSolExpr = tableHasColumn(db, "position_events", "fees_sol")
+    ? "e.fees_sol"
+    : "NULL";
+  const eventValueSolExpr = tableHasColumn(db, "position_events", "value_sol")
+    ? "e.value_sol"
+    : "NULL";
   // SAFETY: the SELECT projects the declared columns and matches CandidateDbRow.
   const rows = db
     .query(
@@ -324,7 +355,7 @@ function readOverheadRepairCandidates(db: Database): OverheadRepairCandidate[] {
               ${positionColumnExpr(db, "entry_sol_price_usd", "entry_sol_price_usd")},
               ${positionColumnExpr(db, "token_x_mint", "token_x_mint")},
               ${positionColumnExpr(db, "token_y_mint", "token_y_mint")},
-              ${feesExpr}, ${rewardsExpr},
+              ${feesExpr}, ${rewardsExpr}, ${feesSolExpr}, ${rewardsSolExpr},
               (SELECT e.metadata FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'ENTER'
                  ORDER BY e.created_at, e.id LIMIT 1) AS enter_metadata,
@@ -342,7 +373,20 @@ function readOverheadRepairCandidates(db: Database): OverheadRepairCandidate[] {
                  ORDER BY e.created_at, e.id LIMIT 1) AS modeled_costs_usd,
               (SELECT COALESCE(SUM(e.fees_usd), 0) FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
-                   AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fee_usd
+                   AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fee_usd,
+              (SELECT COALESCE(SUM(e.value_usd), 0) FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+                   AND json_extract(e.metadata, '$.kind') = 'exit_sweep_reward') AS swept_reward_usd,
+              (SELECT CASE WHEN COUNT(*) = 0 OR COUNT(*) = COUNT(${eventFeesSolExpr})
+                             THEN COALESCE(SUM(${eventFeesSolExpr}), 0) ELSE NULL END
+                 FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+                   AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fees_sol,
+              (SELECT CASE WHEN COUNT(*) = 0 OR COUNT(*) = COUNT(${eventValueSolExpr})
+                             THEN COALESCE(SUM(${eventValueSolExpr}), 0) ELSE NULL END
+                 FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+                   AND json_extract(e.metadata, '$.kind') = 'exit_sweep_reward') AS sweep_reward_sol
          FROM positions p
         WHERE p.closed_at IS NOT NULL AND p.closed_at >= ?
           AND p.position_pubkey IS NOT NULL AND p.deposited_usd > 0
@@ -473,6 +517,7 @@ function derivePrepCostUsd(
 }
 
 function deriveRealizedSol(
+  candidate: OverheadRepairCandidate,
   proceedsUsd: number,
   depositedUsd: number,
   entrySolPriceUsd: number | null,
@@ -480,11 +525,28 @@ function deriveRealizedSol(
 ): number | null {
   const exitSolPriceUsd = parseExitSolPriceUsd(exitMetadata);
   if (exitSolPriceUsd === null || entrySolPriceUsd === null) return null;
+  const priorFeesUsd = Math.max(0, candidate.cumulativeFeesClaimedUsd - candidate.sweepFeeUsd);
+  const priorRewardsUsd = Math.max(
+    0,
+    candidate.cumulativeRewardsClaimedUsd - candidate.sweptRewardUsd,
+  );
+  const priorFeesSol =
+    candidate.cumulativeFeesClaimedSol !== null && candidate.sweepFeesSol !== null
+      ? Math.max(0, candidate.cumulativeFeesClaimedSol - candidate.sweepFeesSol)
+      : null;
+  const priorRewardsSol =
+    candidate.cumulativeRewardsClaimedSol !== null && candidate.sweepRewardSol !== null
+      ? Math.max(0, candidate.cumulativeRewardsClaimedSol - candidate.sweepRewardSol)
+      : null;
   return computeRealizedPnlSol({
     proceedsUsd,
     basisUsd: depositedUsd,
     entrySolPriceUsd,
     exitSolPriceUsd,
+    priorFeesUsd,
+    priorRewardsUsd,
+    priorFeesSol,
+    priorRewardsSol,
   });
 }
 
@@ -524,6 +586,7 @@ function deriveRealizedForPlan(
   return {
     realizedPnlUsd,
     realizedPnlSol: deriveRealizedSol(
+      candidate,
       proceedsUsd,
       depositedUsd,
       candidate.entrySolPriceUsd,

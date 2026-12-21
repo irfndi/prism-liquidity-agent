@@ -468,6 +468,8 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
     entryAmountYUsd: input.amountYUsd,
     cumulativeFeesClaimedUsd: 0,
     cumulativeRewardsClaimedUsd: 0,
+    cumulativeFeesClaimedSol: 0,
+    cumulativeRewardsClaimedSol: 0,
     closedAt: null,
     realizedPnlUsd: null,
     entrySolPriceUsd: solPriceOrNull(input.entrySolPriceUsd),

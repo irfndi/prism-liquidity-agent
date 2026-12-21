@@ -174,6 +174,10 @@ function manualClosePnlSol(
     basisUsd: pos.depositedUsd,
     entrySolPriceUsd: pos.entrySolPriceUsd,
     exitSolPriceUsd: solPriceUsd ?? null,
+    priorFeesUsd: pos.cumulativeFeesClaimedUsd,
+    priorRewardsUsd: pos.cumulativeRewardsClaimedUsd,
+    priorFeesSol: pos.cumulativeFeesClaimedSol,
+    priorRewardsSol: pos.cumulativeRewardsClaimedSol,
   });
 }
 

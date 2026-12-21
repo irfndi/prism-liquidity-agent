@@ -23,6 +23,10 @@ interface EffectiveRealizedPosition {
   readonly settlementCloseSolProceedsUsd?: number | null | undefined;
   readonly settlementDirectLegProceedsUsd?: number | null | undefined;
   readonly settlementDirectLegAtomicsJson?: string | null | undefined;
+  readonly cumulativeFeesClaimedUsd?: number | undefined;
+  readonly cumulativeRewardsClaimedUsd?: number | undefined;
+  readonly cumulativeFeesClaimedSol?: number | null | undefined;
+  readonly cumulativeRewardsClaimedSol?: number | null | undefined;
 }
 
 /**
@@ -84,6 +88,9 @@ interface StoredPositionEventView {
   readonly event: string;
   readonly valueUsd: number | null;
   readonly feesUsd: number | null;
+  readonly valueSol?: number | null | undefined;
+  readonly feesSol?: number | null | undefined;
+  readonly solPriceUsd?: number | null | undefined;
   readonly metadata: string | null;
 }
 
@@ -129,6 +136,63 @@ function sweepRewardUsdFromEvents(events: ReadonlyArray<StoredPositionEventView>
     if (event.valueUsd !== null && Number.isFinite(event.valueUsd)) total += event.valueUsd;
   }
   return total;
+}
+
+/**
+ * Exact SOL value of exit-sweep events of one kind, or null when any sweep
+ * event lacks a finite per-flow SOL value (legacy rows). No event = exact 0.
+ */
+function sweepSolFromEvents(
+  events: ReadonlyArray<StoredPositionEventView>,
+  kind: "exit_sweep" | "exit_sweep_reward",
+): number | null {
+  let total = 0;
+  let saw = false;
+  for (const event of events) {
+    if (event.event !== "CLAIM" || storedEventKind(event.metadata) !== kind) continue;
+    saw = true;
+    const value = kind === "exit_sweep" ? event.feesSol : event.valueSol;
+    if (value == null || !Number.isFinite(value)) return null;
+    total += value;
+  }
+  return saw ? total : 0;
+}
+
+interface PriorSolCumulatives {
+  readonly priorFeesSol: number | null;
+  readonly priorRewardsSol: number | null;
+}
+
+/**
+ * Prior (pre-exit-sweep) event-time SOL cumulatives: the stored lifetime
+ * cumulatives include the exit sweep credited AFTER realized was computed,
+ * so the sweep SOL events are subtracted back out. Any missing component
+ * (legacy row, unpriceable flow, or failed event read) leaves the exact leg
+ * NULL and lets the finalizer use the explicit legacy fallback.
+ */
+function priorSolCumulativesFromEvents(
+  position: {
+    readonly cumulativeFeesClaimedSol?: number | null | undefined;
+    readonly cumulativeRewardsClaimedSol?: number | null | undefined;
+  },
+  events: ReadonlyArray<StoredPositionEventView>,
+  eventsOk: boolean,
+): PriorSolCumulatives {
+  if (!eventsOk) return { priorFeesSol: null, priorRewardsSol: null };
+  const finite = (value: number | null | undefined): number | null =>
+    value != null && Number.isFinite(value) ? value : null;
+  const feesSol = finite(position.cumulativeFeesClaimedSol);
+  const rewardsSol = finite(position.cumulativeRewardsClaimedSol);
+  const sweepFeesSol = sweepSolFromEvents(events, "exit_sweep");
+  const sweepRewardsSol = sweepSolFromEvents(events, "exit_sweep_reward");
+  return {
+    priorFeesSol:
+      feesSol !== null && sweepFeesSol !== null ? Math.max(0, feesSol - sweepFeesSol) : null,
+    priorRewardsSol:
+      rewardsSol !== null && sweepRewardsSol !== null
+        ? Math.max(0, rewardsSol - sweepRewardsSol)
+        : null,
+  };
 }
 
 interface PriorCumulatives {
@@ -196,6 +260,8 @@ function planSettlementActualization(
   exitSolPriceUsd: number | null | undefined,
   events: ReadonlyArray<StoredPositionEventView>,
   priorFeesUsd: number,
+  priorRewardsUsd: number,
+  priorSol: PriorSolCumulatives,
 ): SettlementActualizationPlan | null {
   const bookedUsd = position.realizedPnlUsd;
   if (bookedUsd === null || settlementRealizedPnlUsd === null) return null;
@@ -220,6 +286,10 @@ function planSettlementActualization(
     basisUsd: position.depositedUsd,
     entrySolPriceUsd: position.entrySolPriceUsd,
     exitSolPriceUsd,
+    priorFeesUsd,
+    priorRewardsUsd,
+    priorFeesSol: priorSol.priorFeesSol,
+    priorRewardsSol: priorSol.priorRewardsSol,
   });
   // A negative residual means the sale beat the spot booking (price rose
   // between close and sale, or the spot leg underpriced): the actual is
@@ -277,6 +347,9 @@ function settlementFinalizeRealizedPnlSol(input: {
   };
   readonly effectiveRealizedPnlUsd: number | null;
   readonly exitSolPriceUsd: number | null | undefined;
+  readonly priorFeesUsd: number;
+  readonly priorRewardsUsd: number;
+  readonly priorSol: PriorSolCumulatives;
 }): number | null {
   const settlementIsSource =
     input.position.realizedPnlUsd === null && input.effectiveRealizedPnlUsd !== null;
@@ -286,6 +359,10 @@ function settlementFinalizeRealizedPnlSol(input: {
     basisUsd: input.position.depositedUsd,
     entrySolPriceUsd: input.position.entrySolPriceUsd,
     exitSolPriceUsd: input.exitSolPriceUsd,
+    priorFeesUsd: input.priorFeesUsd,
+    priorRewardsUsd: input.priorRewardsUsd,
+    priorFeesSol: input.priorSol.priorFeesSol,
+    priorRewardsSol: input.priorSol.priorRewardsSol,
   });
 }
 
@@ -569,6 +646,8 @@ function resolveFinalizeRealized(
   settlementRealizedPnlUsd: number | null,
   events: ReadonlyArray<StoredPositionEventView>,
   priorFeesUsd: number,
+  priorRewardsUsd: number,
+  priorSol: PriorSolCumulatives,
 ) {
   // AX-X actualization: a fully priced group reprices a booked figure
   // whose spot withdrawal never saw the sale slippage. Any other case
@@ -579,6 +658,8 @@ function resolveFinalizeRealized(
     input.solPriceUsd ?? null,
     events,
     priorFeesUsd,
+    priorRewardsUsd,
+    priorSol,
   );
   const effectiveRealizedPnlUsd = settlementActualization
     ? settlementActualization.toUsd
@@ -589,6 +670,9 @@ function resolveFinalizeRealized(
         position,
         effectiveRealizedPnlUsd,
         exitSolPriceUsd: input.solPriceUsd ?? null,
+        priorFeesUsd,
+        priorRewardsUsd,
+        priorSol,
       });
   return { effectiveRealizedPnlUsd, realizedPnlSol, settlementActualization };
 }
@@ -657,10 +741,14 @@ function settlementGroupReady(jobs: ReadonlyArray<SettlementJobRecord>): boolean
 function loadSettlementEvents(
   input: SettlementProcessorInput,
   positionId: string,
-): Effect.Effect<ReadonlyArray<StoredPositionEventView>, never> {
-  return input.db
-    .getPositionEventsByPosition(positionId)
-    .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<StoredPositionEventView>>([])));
+): Effect.Effect<
+  { readonly events: ReadonlyArray<StoredPositionEventView>; readonly ok: boolean },
+  never
+> {
+  return input.db.getPositionEventsByPosition(positionId).pipe(
+    Effect.map((events) => ({ events, ok: true })),
+    Effect.catch(() => Effect.succeed({ events: [], ok: false })),
+  );
 }
 
 function closeCostsForSettlement(
@@ -722,8 +810,10 @@ function finalizeSettlementPosition(
       repricedDirectLegUsd === undefined
         ? position
         : { ...position, settlementDirectLegProceedsUsd: repricedDirectLegUsd };
-    const events = yield* loadSettlementEvents(input, positionId);
+    const loadedEvents = yield* loadSettlementEvents(input, positionId);
+    const events = loadedEvents.events;
     const { priorFeesUsd, priorRewardsUsd } = priorCumulativesFromEvents(position, events);
+    const priorSol = priorSolCumulativesFromEvents(position, events, loadedEvents.ok);
     const outputUsd = completeJobs.reduce((sum, job) => sum + job.outputUsd, 0);
     const executionCostUsd = completeJobs.reduce((sum, job) => sum + job.executionCostUsd, 0);
     const closeCostsUsd = closeCostsForSettlement(
@@ -746,6 +836,8 @@ function finalizeSettlementPosition(
       settlementRealizedPnlUsd,
       events,
       priorFeesUsd,
+      priorRewardsUsd,
+      priorSol,
     );
     const finalizeBase = buildFinalizeBase(
       input,
