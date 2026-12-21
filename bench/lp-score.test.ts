@@ -666,6 +666,15 @@ describe("prism report LP score diagnostic integration", () => {
     expect(report.lpScore.sol.coverage.coverageComplete).toBe(true);
     expect(report.lpScore.sol.coverage.incompleteSharePct).toBe(0);
     expect(report.lpScore.sol.metrics.netPnl).toBeCloseTo(0.03);
+    // Trailing regime windows: the 7d window sees only the recent close, the
+    // 30d window includes the November close too.
+    expect(report.lpScore.windows.trailing7d.label).toBe("trailing-7d");
+    expect(report.lpScore.windows.trailing7d.fromMs).toBe(NOW - 7 * 24 * 60 * 60 * 1000);
+    expect(report.lpScore.windows.trailing7d.toMs).toBe(NOW);
+    expect(report.lpScore.windows.trailing7d.sol.coverage.closedInPeriod).toBe(1);
+    expect(report.lpScore.windows.trailing7d.usd.currency).toBe("usd");
+    expect(report.lpScore.windows.trailing30d.label).toBe("trailing-30d");
+    expect(report.lpScore.windows.trailing30d.sol.coverage.closedInPeriod).toBe(2);
     // November close is excluded from the month-to-date score but still in performance.
     expect(report.performance.closedTrades).toBe(2);
     // SAFETY: report is plain JSON serializable data; validate the frozen contract.
@@ -676,6 +685,8 @@ describe("prism report LP score diagnostic integration", () => {
     expect(text).toContain("not an official Fabriq score");
     expect(text).toContain("SOL:");
     expect(text).toContain("USD:");
+    expect(text).toContain("SOL (7d):");
+    expect(text).toContain("SOL (30d):");
   });
 
   it("excludes rent-unaccounted legacy closes and unknown deposits from report analytics", async () => {
@@ -790,9 +801,13 @@ describe("prism report LP score diagnostic integration", () => {
     expect(block.usd.status).toBe("provisional");
     expect(block.sol.score).not.toBeNull();
     expect(block.usd.score).not.toBeNull();
+    expect(block.windows.trailing7d.sol.coverage.closedInPeriod).toBe(1);
+    expect(block.windows.trailing30d.usd.coverage.closedInPeriod).toBe(1);
     const empty = buildReportLpScore([], NOW);
     expect(empty.sol.status).toBe("insufficient_data");
     expect(empty.usd.status).toBe("insufficient_data");
+    expect(empty.windows.trailing7d.sol.status).toBe("insufficient_data");
+    expect(empty.windows.trailing30d.usd.status).toBe("insufficient_data");
     expect(empty.sol.score).toBeNull();
     expect(empty.usd.score).toBeNull();
   });

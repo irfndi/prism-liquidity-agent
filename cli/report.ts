@@ -179,10 +179,16 @@ function formatLpScoreLine(
 }
 
 function formatLpScoreSection(lpScore: ReportLpScoreBlock): string[] {
+  const windowLines = (window: ReportLpScoreBlock["windows"]["trailing7d"], label: string) => [
+    formatLpScoreLine(`SOL (${label})`, "sol", window.sol),
+    formatLpScoreLine(`USD (${label})`, "usd", window.usd),
+  ];
   return [
-    `LP score diagnostic (${lpScore.period.label}, internal heuristic — not an official Fabriq score)`,
+    `LP score diagnostic (${lpScore.period.label} + trailing 7d/30d, internal heuristic — not an official Fabriq score)`,
     formatLpScoreLine("SOL", "sol", lpScore.sol),
     formatLpScoreLine("USD", "usd", lpScore.usd),
+    ...windowLines(lpScore.windows.trailing7d, "7d"),
+    ...windowLines(lpScore.windows.trailing30d, "30d"),
   ];
 }
 
