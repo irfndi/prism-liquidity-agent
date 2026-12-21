@@ -640,6 +640,9 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // a retained-after-failure proposal must not re-apply to a second
     // decision (e.g. another position on the same pool) in the same cycle.
     rt.cycleAppliedProposalIds = new Set<string>();
+    // Applied proposals blocked from re-dispatch because their consumption
+    // could not be made durable last cycle (see proposal-dispatch.ts).
+    rt.unconsumedAppliedProposalIds = new Set<string>();
     // Regime-gate verdict for the CURRENT cycle, recomputed at the top of
     // runScanCycle (module scope: the ENTER gate chain lives in a sibling
     // function). Advisory-only — see the runScanCycle block for semantics.

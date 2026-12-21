@@ -207,6 +207,15 @@ export interface LiveProgramRuntime {
   executionFailuresThisCycle: number;
   coreDataFailuresThisCycle: number;
   cycleAppliedProposalIds: Set<string>;
+  /**
+   * Applied proposals whose execution dispatched but whose consumption could
+   * not be made durable (delete + reject + consumed-marker writes all
+   * failed). Resolvers retry consumption for these ids and never re-dispatch
+   * them while listed, so an unresolved ENTER/REBALANCE cannot replay.
+   * Lazily created (startup initializes it); in-process only — see residual
+   * restart risk in the proposal-consumption notes.
+   */
+  unconsumedAppliedProposalIds?: Set<string> | undefined;
   cycleHerdingBlock: boolean;
   dailyBaselineScope: {
     walletAddress: string;

@@ -66,9 +66,11 @@ import {
 } from "./program-policy.js";
 import {
   decisionChangesExecutableBehavior,
-  finalizeAppliedProposal,
+  finalizeAppliedProposalOrBlock,
   recordAppliedProposalRiskDenial,
+  retryBlockedProposalConsumption,
   shouldHoldForSupervisedApproval,
+  unconsumedBlockedProposalSet,
 } from "./proposal-dispatch.js";
 import { planRedeploySolGate } from "./sol-budget.js";
 import { Effect } from "effect";
@@ -353,6 +355,26 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
           Date.now(),
         ) ?? null;
       if (found === null || rt.cycleAppliedProposalIds.has(found.proposalId)) {
+        return { decision, agentProposal: null } as const;
+      }
+      // A proposal whose execution dispatched but whose consumption never
+      // became durable is blocked: retry consumption here and never
+      // re-dispatch it this cycle (recovery cleans the row/marker up; a
+      // second execution would duplicate the position).
+      const blockedProposalIds = unconsumedBlockedProposalSet(rt);
+      if (blockedProposalIds.has(found.proposalId)) {
+        const cleared = yield* retryBlockedProposalConsumption(
+          rt.db,
+          blockedProposalIds,
+          found.proposalId,
+          found.action,
+        );
+        logger.warn(
+          cleared
+            ? "Blocked proposal consumption retried successfully — proposal will not be re-dispatched"
+            : "Blocked proposal consumption still failing — proposal remains blocked from re-dispatch (fail closed)",
+          { pool: overlayPoolAddress, proposalId: found.proposalId },
+        );
         return { decision, agentProposal: null } as const;
       }
       // A row whose consumption failed to delete/reject can still read
@@ -1329,7 +1351,13 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
                   gate.reason,
                   "[idle-redeploy] wallet SOL reserve insufficient",
                 );
-                yield* finalizeAppliedProposal(rt.db, undefined, false, decision.action);
+                yield* finalizeAppliedProposalOrBlock(
+                  rt.db,
+                  unconsumedBlockedProposalSet(rt),
+                  undefined,
+                  false,
+                  decision.action,
+                );
                 return {
                   verdict: "next",
                   executed: false,
@@ -1475,8 +1503,9 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
       // outcome is final — same helper the in-slot tail uses. A definite failed
       // execution retains it for retry; a SUBMITTED-but-unresolved ENTER is
       // consumed (it may already exist on-chain; reconcile owns the outcome).
-      yield* finalizeAppliedProposal(
+      yield* finalizeAppliedProposalOrBlock(
         rt.db,
+        unconsumedBlockedProposalSet(rt),
         appliedProposalId,
         executed,
         decision.action,
