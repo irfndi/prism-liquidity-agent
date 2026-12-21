@@ -117,6 +117,11 @@ the honest limitations of a data-only prototype (no on-chain tick/NFT read):
   `{ ok, summary, positions }`. It reads `raydium_paper_positions` directly
   from the SQLite file in readonly mode (no migrations, WAL switch, chmod, or
   DB creation); a missing DB/table yields an empty book.
+  `prism raydium-paper reset [--json]` explicitly deletes only this book's
+  rows and bumps its reset generation so an in-flight engine refresh aborts
+  stale writes (same pattern as `prism dlmm-pro-paper reset`). Closed rows
+  older than `PAPER_BOOK_RETENTION_DAYS` (default 30) are pruned daily and
+  by `prism db compact`; open rows are never pruned.
 - Table rows carry entry price/range, deposited/current value, cumulative
   fees, entry fee APR/TVL/fee rate/age, timestamps, close reason, and realized
   PnL for offline analysis.

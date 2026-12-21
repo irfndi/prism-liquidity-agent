@@ -7,7 +7,7 @@ import path from "node:path";
 import type { AppConfig } from "../engine/config-service.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { program } from "../engine/program.js";
-import { DbLive, readOrcaPaperBookReadOnly } from "../engine/db-service.js";
+import { DbLive, readOrcaPaperBookReadOnly, resetOrcaPaperBook } from "../engine/db-service.js";
 import type { OrcaPoolObservation } from "../engine/orca-market-service.js";
 import {
   AuditService,
@@ -383,9 +383,10 @@ describe("engine Orca paper lane E2E (isolated, paper-only)", () => {
       configOverrides: { watchlistPools: [], ...PAPER_CONFIG_OVERRIDES },
       wrapDb: () => ({
         getOrcaPaperPositions: () => Effect.fail(new Error("disk read failed")),
-        saveOrcaPaperPosition: () =>
+        saveOrcaPaperPositionIfResetGeneration: () =>
           Effect.sync(() => {
             saveCalls += 1;
+            return true;
           }),
       }),
     });
@@ -429,12 +430,12 @@ describe("engine Orca paper lane E2E (isolated, paper-only)", () => {
         orcaPaperTakeProfitPct: 0.02,
       },
       wrapDb: (base) => ({
-        saveOrcaPaperPosition: (position) => {
+        saveOrcaPaperPositionIfResetGeneration: (position, generation) => {
           if (position.closedAt === null && position.positionId !== seededId) {
             openedSaveAttempts.push(position.positionId);
           }
           if (position.closedAt !== null) return Effect.fail(new Error("close write failed"));
-          return base.saveOrcaPaperPosition(position);
+          return base.saveOrcaPaperPositionIfResetGeneration(position, generation);
         },
       }),
     });
@@ -510,10 +511,10 @@ describe("engine Orca paper lane E2E (isolated, paper-only)", () => {
       orca,
       configOverrides: { watchlistPools: [], ...PAPER_CONFIG_OVERRIDES },
       wrapDb: (base) => ({
-        saveOrcaPaperPosition: (position) => {
+        saveOrcaPaperPositionIfResetGeneration: (position, generation) => {
           saveAttempts += 1;
           if (saveAttempts === 2) return Effect.fail(new Error("disk full"));
-          return base.saveOrcaPaperPosition(position);
+          return base.saveOrcaPaperPositionIfResetGeneration(position, generation);
         },
       }),
     });
@@ -532,4 +533,51 @@ describe("engine Orca paper lane E2E (isolated, paper-only)", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.openedAt).toBeGreaterThan(now - 1_000);
   }, 15_000);
+
+  it("aborts an in-flight refresh when the paper book is reset during observation fetch", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-orca-paper-reset-"));
+    const dbPath = path.join(dir, "paper.db");
+    let deletedDuringRefresh = -1;
+    const orca: OrcaMarketApi = {
+      getPool: () => Effect.succeed(null),
+      getTopPools: () =>
+        Effect.sync(() => {
+          deletedDuringRefresh = resetOrcaPaperBook(dbPath);
+          return [orcaObservation({ priceNative: 130 })];
+        }),
+    };
+    try {
+      const layer = makeTestLayer({
+        adapter: makeAdapter({}),
+        orca,
+        dbPath,
+        configOverrides: { watchlistPools: [], ...PAPER_CONFIG_OVERRIDES },
+      });
+      const rows = await Effect.runPromise(
+        asOwner<Effect.Effect<ReadonlyArray<OrcaPaperPositionRecord>, Error, never>>(
+          Effect.provide(
+            Effect.gen(function* () {
+              const db = yield* DbService;
+              const now = Date.now();
+              yield* db.saveOrcaPaperPosition(
+                makePaperPosition({
+                  positionId: "orca-paper-stale-refresh",
+                  openedAt: now - 60_000,
+                  lastAccruedAt: now - 60_000,
+                }),
+              );
+              yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
+              return yield* db.getOrcaPaperPositions();
+            }),
+            layer,
+          ),
+        ),
+      );
+      expect(deletedDuringRefresh).toBe(1);
+      expect(rows).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

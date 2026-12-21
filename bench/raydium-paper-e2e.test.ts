@@ -6,7 +6,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AppConfig } from "../engine/config-service.js";
 import { program } from "../engine/program.js";
-import { DbLive, readRaydiumPaperBookReadOnly } from "../engine/db-service.js";
+import {
+  DbLive,
+  readRaydiumPaperBookReadOnly,
+  resetRaydiumPaperBook,
+} from "../engine/db-service.js";
 import { parseRaydiumPool, type RaydiumPoolObservation } from "../engine/raydium-market-service.js";
 import {
   AuditService,
@@ -386,11 +390,11 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
         raydiumPaperTakeProfitPct: 0.02,
       },
       wrapDb: (base) => ({
-        saveRaydiumPaperPosition: (position) => {
+        saveRaydiumPaperPositionIfResetGeneration: (position, generation) => {
           if (position.closedAt !== null) closedSaveAttempts.push(position.positionId);
           else if (position.positionId !== seededId) openedSaveAttempts.push(position.positionId);
           if (position.closedAt !== null) return Effect.fail(new Error("close write failed"));
-          return base.saveRaydiumPaperPosition(position);
+          return base.saveRaydiumPaperPositionIfResetGeneration(position, generation);
         },
       }),
     });
@@ -531,9 +535,10 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
       },
       wrapDb: () => ({
         getRaydiumPaperPositions: () => Effect.fail(new Error("disk read failed")),
-        saveRaydiumPaperPosition: () =>
+        saveRaydiumPaperPositionIfResetGeneration: () =>
           Effect.sync(() => {
             saveCalls += 1;
+            return true;
           }),
       }),
     });
@@ -591,7 +596,7 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
       },
       wrapDb: () => ({
         getRaydiumPaperPositions: () => Effect.succeed([]),
-        saveRaydiumPaperPosition: () => Effect.fail(new Error("disk full")),
+        saveRaydiumPaperPositionIfResetGeneration: () => Effect.fail(new Error("disk full")),
       }),
     });
     const writeFailRows = await Effect.runPromise(
@@ -608,4 +613,51 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
     );
     expect(writeFailRows).toEqual([]);
   }, 15_000);
+
+  it("aborts an in-flight refresh when the paper book is reset during observation fetch", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-raydium-paper-reset-"));
+    const dbPath = path.join(dir, "paper.db");
+    let deletedDuringRefresh = -1;
+    const raydium: RaydiumMarketApi = {
+      getPool: () => Effect.succeed(null),
+      getTopPools: () =>
+        Effect.sync(() => {
+          deletedDuringRefresh = resetRaydiumPaperBook(dbPath);
+          return [paperObservation({ price: 130 })];
+        }),
+    };
+    try {
+      const layer = makeTestLayer({
+        adapter: makeAdapter({}),
+        raydium,
+        dbPath,
+        configOverrides: { watchlistPools: [], ...PAPER_CONFIG_OVERRIDES },
+      });
+      const rows = await Effect.runPromise(
+        asOwner<Effect.Effect<ReadonlyArray<RaydiumPaperPositionRecord>, Error, never>>(
+          Effect.provide(
+            Effect.gen(function* () {
+              const db = yield* DbService;
+              const now = Date.now();
+              yield* db.saveRaydiumPaperPosition(
+                makePaperPosition({
+                  positionId: "raydium-paper-stale-refresh",
+                  openedAt: now - 60_000,
+                  lastAccruedAt: now - 60_000,
+                }),
+              );
+              yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
+              return yield* db.getRaydiumPaperPositions();
+            }),
+            layer,
+          ),
+        ),
+      );
+      expect(deletedDuringRefresh).toBe(1);
+      expect(rows).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

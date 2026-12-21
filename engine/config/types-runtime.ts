@@ -225,6 +225,13 @@ export interface AppConfigRuntime {
   readonly auditRetentionDays?: number;
   /** Days of signal_snapshots rows to keep; older rows are pruned daily in chunks. Default 30. */
   readonly signalSnapshotRetentionDays?: number;
+  /**
+   * Days of closed venue paper-book rows (raydium/orca/dlmm-pro) to keep;
+   * older closed rows are pruned daily in chunks and open rows are never
+   * pruned. Default 30; optional like other late additions so standalone
+   * fixtures omitting it keep compiling.
+   */
+  readonly paperBookRetentionDays?: number;
   // Auto-update settings
   readonly autoUpdate: boolean;
   readonly updateCheckIntervalMs: number;

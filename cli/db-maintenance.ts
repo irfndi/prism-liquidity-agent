@@ -11,6 +11,12 @@ export const LEGACY_AUDIT_METRICS_THRESHOLD_BYTES = 3072;
 const COMPACT_CHUNK_SIZE = 2000;
 const DEFAULT_MAX_VEC_AGE_DAYS = 30;
 const DEFAULT_SIGNAL_RETENTION_DAYS = 30;
+const DEFAULT_PAPER_BOOK_RETENTION_DAYS = 30;
+const VENUE_PAPER_POSITION_TABLES = [
+  "raydium_paper_positions",
+  "orca_paper_positions",
+  "dlmm_pro_paper_positions",
+] as const;
 
 export interface DbTableStats {
   readonly table: string;
@@ -39,6 +45,7 @@ export interface DbCompactReport {
   readonly compactedLegacyAuditRows: number;
   readonly prunedVecMemoryRows: number;
   readonly prunedSignalSnapshotRows: number;
+  readonly prunedClosedPaperRows: number;
   readonly vacuumed: boolean;
   readonly autoVacuumSet: boolean;
 }
@@ -311,6 +318,13 @@ function readSignalRetentionDays(): number {
   );
 }
 
+function readPaperBookRetentionDays(): number {
+  return parsePositiveDays(
+    process.env.PAPER_BOOK_RETENTION_DAYS,
+    DEFAULT_PAPER_BOOK_RETENTION_DAYS,
+  );
+}
+
 function assertNoLiveDaemonLock(lockfilePath: string): void {
   const active = activeDaemonLock(lockfilePath);
   if (active !== null) {
@@ -347,6 +361,31 @@ function pruneSignalSnapshots(db: Database, nowMs: number): number {
   return pruneTableAll(db, "signal_snapshots", "timestamp < ?", cutoff);
 }
 
+function closedPaperRowsToPrune(db: Database, nowMs: number): number {
+  const cutoff = nowMs - readPaperBookRetentionDays() * 86_400_000;
+  let total = 0;
+  for (const table of VENUE_PAPER_POSITION_TABLES) {
+    if (!tableExists(db, table)) continue;
+    const row = queryOne<{ n: number }>(
+      db,
+      `SELECT COUNT(*) AS n FROM ${table} WHERE closed_at IS NOT NULL AND closed_at < ?`,
+      cutoff,
+    );
+    total += Number(row?.n ?? 0);
+  }
+  return total;
+}
+
+function pruneClosedPaperRows(db: Database, nowMs: number): number {
+  const cutoff = nowMs - readPaperBookRetentionDays() * 86_400_000;
+  let deleted = 0;
+  for (const table of VENUE_PAPER_POSITION_TABLES) {
+    if (!tableExists(db, table)) continue;
+    deleted += pruneTableAll(db, table, "closed_at IS NOT NULL AND closed_at < ?", cutoff);
+  }
+  return deleted;
+}
+
 function buildDryRunReport(
   db: Database,
   dbPath: string,
@@ -363,6 +402,7 @@ function buildDryRunReport(
     compactedLegacyAuditRows: compactLegacyAudit ? compactLegacyAuditRows(db, true) : 0,
     prunedVecMemoryRows: pruneVecMemoryAll(db, nowMs, maxVecAgeDays, true),
     prunedSignalSnapshotRows: signalRowsToPrune(db, nowMs),
+    prunedClosedPaperRows: closedPaperRowsToPrune(db, nowMs),
     vacuumed: false,
     autoVacuumSet: false,
   };
@@ -386,6 +426,7 @@ function runOfflineCompaction(
   const compactedLegacyAuditRows = compactLegacyAudit ? compactLegacyAuditRows(db, false) : 0;
   const prunedVecMemoryRows = pruneVecMemoryAll(db, nowMs, maxVecAgeDays, false);
   const prunedSignalSnapshotRows = pruneSignalSnapshots(db, nowMs);
+  const prunedClosedPaperRows = pruneClosedPaperRows(db, nowMs);
   db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
   db.exec("VACUUM;");
   try {
@@ -406,6 +447,7 @@ function runOfflineCompaction(
     compactedLegacyAuditRows,
     prunedVecMemoryRows,
     prunedSignalSnapshotRows,
+    prunedClosedPaperRows,
     vacuumed: true,
     autoVacuumSet: true,
   };
@@ -471,7 +513,7 @@ function printReport(report: DbCompactReport): void {
   console.log(`  freelist:     ${report.before.freelistCount} -> ${report.after.freelistCount}`);
   console.log(`  auto_vacuum:  ${report.before.autoVacuum} -> ${report.after.autoVacuum}`);
   console.log(
-    `  actions:      legacy_audit=${report.compactedLegacyAuditRows} vec_memory=${report.prunedVecMemoryRows} signal_snapshots=${report.prunedSignalSnapshotRows} vacuum=${report.vacuumed}`,
+    `  actions:      legacy_audit=${report.compactedLegacyAuditRows} vec_memory=${report.prunedVecMemoryRows} signal_snapshots=${report.prunedSignalSnapshotRows} closed_paper_rows=${report.prunedClosedPaperRows} vacuum=${report.vacuumed}`,
   );
   console.log("  tables:");
   for (const table of report.after.tables) {

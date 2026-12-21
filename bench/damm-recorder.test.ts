@@ -9,6 +9,7 @@ import {
   parseGeckoPoolPage,
   parseOhlcvBars,
   parseRetryAfterMs,
+  pruneOldRecorderRows,
   upsertDiscoveredPools,
   type FetchLike,
 } from "../ops/damm-recorder.js";
@@ -338,6 +339,48 @@ describe("pool dedupe and SQLite upsert", () => {
         token1_mint: "SolMint123",
         gecko_reserve_usd: 125_000,
       });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("prunes old bars and stale pools in chunks while keeping recent rows", () => {
+    const db = new Database(":memory:");
+    try {
+      initializeDatabase(db);
+      const nowMs = Date.parse("2026-12-21T00:00:00Z");
+      const dayMs = 86_400_000;
+      const oldPool = {
+        address: "OldPool",
+        name: "OLD / SOL",
+        createdAtMs: nowMs - 100 * dayMs,
+        token0Mint: null,
+        token1Mint: null,
+        geckoReserveUsd: null,
+        geckoVolume24hUsd: null,
+      };
+      const recentPool = { ...oldPool, address: "RecentPool", createdAtMs: nowMs - dayMs };
+      // Old pool last seen long ago; recent pool seen today.
+      upsertDiscoveredPools(db, [oldPool], nowMs - 100 * dayMs);
+      upsertDiscoveredPools(db, [recentPool], nowMs);
+      const insertBar = db.query(
+        "INSERT INTO bars (pool, ts_sec, open, high, low, close, volume_usd) VALUES (?, ?, 1, 1, 1, 1, 1)",
+      );
+      // 2,500 old bars on the old pool exercise the 2,000-row chunk loop.
+      for (let index = 0; index < 2_500; index += 1) {
+        insertBar.run("OldPool", Math.floor((nowMs - 100 * dayMs) / 1_000) + index);
+      }
+      insertBar.run("RecentPool", Math.floor(nowMs / 1_000));
+
+      const result = pruneOldRecorderRows(db, nowMs, 90);
+      expect(result.prunedBars).toBe(2_500);
+      expect(result.prunedPools).toBe(1);
+      const pools = db.query<{ address: string }, []>("SELECT address FROM pools").all();
+      expect(pools.map((row) => row.address)).toEqual(["RecentPool"]);
+      const bars = db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM bars").get();
+      expect(bars?.count).toBe(1);
+      // Idempotent: a second prune deletes nothing.
+      expect(pruneOldRecorderRows(db, nowMs, 90)).toEqual({ prunedBars: 0, prunedPools: 0 });
     } finally {
       db.close();
     }

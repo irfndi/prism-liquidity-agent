@@ -28,6 +28,7 @@ export function loadStorageAndLanesSection(
       30,
       365,
     );
+    const paperBookRetentionDays = yield* validatedNumber("PAPER_BOOK_RETENTION_DAYS", 1, 30, 365);
 
     // Auto-update config
     const autoUpdate = yield* validatedBoolean("AUTO_UPDATE", true);
@@ -263,6 +264,7 @@ export function loadStorageAndLanesSection(
         snapshotRetentionDays,
         auditRetentionDays,
         signalSnapshotRetentionDays,
+        paperBookRetentionDays,
         autoUpdate,
         updateCheckIntervalMs,
         updateChannel,

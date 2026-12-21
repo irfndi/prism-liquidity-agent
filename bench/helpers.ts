@@ -736,14 +736,21 @@ export function makeDb(overrides: Partial<DbApi> = {}): DbApi {
     saveRaydiumSnapshot: () => unmocked("saveRaydiumSnapshot"),
     getLatestRaydiumSnapshots: () => unmocked("getLatestRaydiumSnapshots"),
     saveRaydiumPaperPosition: () => unmocked("saveRaydiumPaperPosition"),
+    saveRaydiumPaperPositionIfResetGeneration: () =>
+      unmocked("saveRaydiumPaperPositionIfResetGeneration"),
+    getRaydiumPaperResetGeneration: () => unmocked("getRaydiumPaperResetGeneration"),
     getRaydiumPaperPositions: () => unmocked("getRaydiumPaperPositions"),
     saveOrcaPaperPosition: () => unmocked("saveOrcaPaperPosition"),
+    saveOrcaPaperPositionIfResetGeneration: () =>
+      unmocked("saveOrcaPaperPositionIfResetGeneration"),
+    getOrcaPaperResetGeneration: () => unmocked("getOrcaPaperResetGeneration"),
     getOrcaPaperPositions: () => unmocked("getOrcaPaperPositions"),
     saveDlmmProPaperPosition: () => unmocked("saveDlmmProPaperPosition"),
     saveDlmmProPaperPositionIfResetGeneration: () =>
       unmocked("saveDlmmProPaperPositionIfResetGeneration"),
     getDlmmProPaperResetGeneration: () => unmocked("getDlmmProPaperResetGeneration"),
     getDlmmProPaperPositions: () => unmocked("getDlmmProPaperPositions"),
+    pruneClosedPaperPositions: () => unmocked("pruneClosedPaperPositions"),
     pruneSnapshots: () => unmocked("pruneSnapshots"),
     pruneAudit: () => unmocked("pruneAudit"),
     pruneSignalSnapshots: () => unmocked("pruneSignalSnapshots"),

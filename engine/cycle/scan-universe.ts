@@ -1075,17 +1075,30 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
   }
   function persistRaydiumPaperRows(
     rows: ReadonlyArray<RaydiumPaperPositionRecord>,
+    expectedGeneration: number,
   ): Effect.Effect<
-    { readonly saved: ReadonlyArray<RaydiumPaperPositionRecord>; readonly failed: number },
+    {
+      readonly saved: ReadonlyArray<RaydiumPaperPositionRecord>;
+      readonly failed: number;
+      readonly stale: boolean;
+    },
     never
   > {
     return Effect.gen(function* () {
       const saved: RaydiumPaperPositionRecord[] = [];
       let failed = 0;
+      let stale = false;
       for (const row of rows) {
-        const result = yield* Effect.result(rt.db.saveRaydiumPaperPosition(row));
-        if (result._tag === "Success") saved.push(row);
-        else failed += 1;
+        if (stale) break;
+        const result = yield* Effect.result(
+          rt.db.saveRaydiumPaperPositionIfResetGeneration(row, expectedGeneration),
+        );
+        if (result._tag === "Success") {
+          if (result.success) saved.push(row);
+          else stale = true;
+        } else {
+          failed += 1;
+        }
       }
       if (failed > 0) {
         logger.warn("Raydium paper lane: failed to persist paper rows", {
@@ -1093,7 +1106,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           total: rows.length,
         });
       }
-      return { saved, failed };
+      return { saved, failed, stale };
     });
   }
   function logRaydiumPaperChanges(
@@ -1135,9 +1148,64 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       },
     });
   }
+  function persistRaydiumPaperRefresh(
+    changes: ReturnType<typeof evaluateRaydiumPaperLane>,
+    refreshGeneration: number,
+  ): Effect.Effect<
+    {
+      readonly savedRows: ReadonlyArray<RaydiumPaperPositionRecord>;
+      readonly resetAborted: boolean;
+    },
+    never
+  > {
+    return Effect.gen(function* () {
+      // Persist closes before spending their released capacity on entries.
+      // If any close write fails, the old open row still occupies a slot and
+      // cash in the DB, so do not persist entries admitted on that capacity.
+      const activeSaved = yield* rt.persistRaydiumPaperRows(
+        changes.activeUpdates,
+        refreshGeneration,
+      );
+      if (activeSaved.stale) return { savedRows: [], resetAborted: true };
+      const closedSaved = yield* rt.persistRaydiumPaperRows(
+        changes.closedPositions,
+        refreshGeneration,
+      );
+      const priorSaved = [...activeSaved.saved, ...closedSaved.saved];
+      if (closedSaved.stale) return { savedRows: priorSaved, resetAborted: true };
+      if (closedSaved.failed > 0) {
+        if (changes.openedPositions.length > 0) {
+          logger.warn("Raydium paper lane: skipping new entries because close persistence failed", {
+            failedCloses: closedSaved.failed,
+            skippedEntries: changes.openedPositions.length,
+          });
+        }
+        return { savedRows: priorSaved, resetAborted: false };
+      }
+      const openedSaved = yield* rt.persistRaydiumPaperRows(
+        changes.openedPositions,
+        refreshGeneration,
+      );
+      return {
+        savedRows: [...priorSaved, ...openedSaved.saved],
+        resetAborted: openedSaved.stale,
+      };
+    });
+  }
   rt.refreshRaydiumPaperLane = (now: number, intervalMs: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.raydiumMarketOption._tag !== "Some") return;
+      // Capture the reset generation BEFORE reading the book / awaiting market
+      // observations: a concurrent `prism raydium-paper reset` deletes rows
+      // and bumps the generation atomically, so stale refresh writes abort.
+      const generationResult = yield* Effect.result(rt.db.getRaydiumPaperResetGeneration());
+      if (generationResult._tag === "Failure") {
+        logger.warn("Raydium paper lane skipped: could not read reset generation", {
+          error: String(generationResult.failure),
+        });
+        return;
+      }
+      const refreshGeneration = generationResult.success;
       const readResult = yield* Effect.result(rt.db.getRaydiumPaperPositions());
       if (readResult._tag === "Failure") {
         // Never reset the book to empty on a read failure: that would restore
@@ -1165,26 +1233,16 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         positions: existingPositions,
         observations,
       });
-      // Persist closes before spending their released capacity on entries.
-      // If any close write fails, the old open row still occupies a slot and
-      // cash in the DB, so do not persist entries admitted on that capacity.
-      const activeSaved = yield* rt.persistRaydiumPaperRows(changes.activeUpdates);
-      const closedSaved = yield* rt.persistRaydiumPaperRows(changes.closedPositions);
-      let openedSaved: ReadonlyArray<RaydiumPaperPositionRecord> = [];
-      if (closedSaved.failed > 0) {
-        if (changes.openedPositions.length > 0) {
-          logger.warn("Raydium paper lane: skipping new entries because close persistence failed", {
-            failedCloses: closedSaved.failed,
-            skippedEntries: changes.openedPositions.length,
-          });
-        }
-      } else {
-        const result = yield* rt.persistRaydiumPaperRows(changes.openedPositions);
-        openedSaved = result.saved;
+      const persisted = yield* persistRaydiumPaperRefresh(changes, refreshGeneration);
+      if (persisted.resetAborted) {
+        logger.warn("Raydium paper lane: skipping stale refresh after book reset", {
+          refreshGeneration,
+          skippedEntries: changes.openedPositions.length,
+        });
+        return;
       }
-      const savedRows = [...activeSaved.saved, ...closedSaved.saved, ...openedSaved];
-      if (savedRows.length > 0) {
-        rt.logRaydiumPaperChanges(changes, savedRows, existingPositions);
+      if (persisted.savedRows.length > 0) {
+        rt.logRaydiumPaperChanges(changes, persisted.savedRows, existingPositions);
       }
     });
   rt.scheduleRaydiumPaperRefresh = (now: number): Effect.Effect<void, never> =>
@@ -1247,17 +1305,30 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
   }
   function persistOrcaPaperRows(
     rows: ReadonlyArray<OrcaPaperPositionRecord>,
+    expectedGeneration: number,
   ): Effect.Effect<
-    { readonly saved: ReadonlyArray<OrcaPaperPositionRecord>; readonly failed: number },
+    {
+      readonly saved: ReadonlyArray<OrcaPaperPositionRecord>;
+      readonly failed: number;
+      readonly stale: boolean;
+    },
     never
   > {
     return Effect.gen(function* () {
       const saved: OrcaPaperPositionRecord[] = [];
       let failed = 0;
+      let stale = false;
       for (const row of rows) {
-        const result = yield* Effect.result(rt.db.saveOrcaPaperPosition(row));
-        if (result._tag === "Success") saved.push(row);
-        else failed += 1;
+        if (stale) break;
+        const result = yield* Effect.result(
+          rt.db.saveOrcaPaperPositionIfResetGeneration(row, expectedGeneration),
+        );
+        if (result._tag === "Success") {
+          if (result.success) saved.push(row);
+          else stale = true;
+        } else {
+          failed += 1;
+        }
       }
       if (failed > 0) {
         logger.warn("Orca paper lane: failed to persist paper rows", {
@@ -1265,7 +1336,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           total: rows.length,
         });
       }
-      return { saved, failed };
+      return { saved, failed, stale };
     });
   }
   function logOrcaPaperChanges(
@@ -1305,9 +1376,61 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       },
     });
   }
+  function persistOrcaPaperRefresh(
+    changes: ReturnType<typeof evaluateOrcaPaperLane>,
+    refreshGeneration: number,
+  ): Effect.Effect<
+    {
+      readonly savedRows: ReadonlyArray<OrcaPaperPositionRecord>;
+      readonly resetAborted: boolean;
+    },
+    never
+  > {
+    return Effect.gen(function* () {
+      // Persist closes before spending their released capacity on entries.
+      // If any close write fails, the old open row still occupies a slot and
+      // cash in the DB, so do not persist entries admitted on that capacity.
+      const activeSaved = yield* rt.persistOrcaPaperRows(changes.activeUpdates, refreshGeneration);
+      if (activeSaved.stale) return { savedRows: [], resetAborted: true };
+      const closedSaved = yield* rt.persistOrcaPaperRows(
+        changes.closedPositions,
+        refreshGeneration,
+      );
+      const priorSaved = [...activeSaved.saved, ...closedSaved.saved];
+      if (closedSaved.stale) return { savedRows: priorSaved, resetAborted: true };
+      if (closedSaved.failed > 0) {
+        if (changes.openedPositions.length > 0) {
+          logger.warn("Orca paper lane: skipping new entries because close persistence failed", {
+            failedCloses: closedSaved.failed,
+            skippedEntries: changes.openedPositions.length,
+          });
+        }
+        return { savedRows: priorSaved, resetAborted: false };
+      }
+      const openedSaved = yield* rt.persistOrcaPaperRows(
+        changes.openedPositions,
+        refreshGeneration,
+      );
+      return {
+        savedRows: [...priorSaved, ...openedSaved.saved],
+        resetAborted: openedSaved.stale,
+      };
+    });
+  }
   rt.refreshOrcaPaperLane = (now: number, intervalMs: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.orcaMarketOption._tag !== "Some") return;
+      // Capture the reset generation BEFORE reading the book / awaiting market
+      // observations: a concurrent `prism orca-paper reset` deletes rows and
+      // bumps the generation atomically, so stale refresh writes abort.
+      const generationResult = yield* Effect.result(rt.db.getOrcaPaperResetGeneration());
+      if (generationResult._tag === "Failure") {
+        logger.warn("Orca paper lane skipped: could not read reset generation", {
+          error: String(generationResult.failure),
+        });
+        return;
+      }
+      const refreshGeneration = generationResult.success;
       const readResult = yield* Effect.result(rt.db.getOrcaPaperPositions());
       if (readResult._tag === "Failure") {
         // Never reset the book to empty on a read failure: that would restore
@@ -1335,26 +1458,16 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         positions: existingPositions,
         observations,
       });
-      // Persist closes before spending their released capacity on entries.
-      // If any close write fails, the old open row still occupies a slot and
-      // cash in the DB, so do not persist entries admitted on that capacity.
-      const activeSaved = yield* rt.persistOrcaPaperRows(changes.activeUpdates);
-      const closedSaved = yield* rt.persistOrcaPaperRows(changes.closedPositions);
-      let openedSaved: ReadonlyArray<OrcaPaperPositionRecord> = [];
-      if (closedSaved.failed > 0) {
-        if (changes.openedPositions.length > 0) {
-          logger.warn("Orca paper lane: skipping new entries because close persistence failed", {
-            failedCloses: closedSaved.failed,
-            skippedEntries: changes.openedPositions.length,
-          });
-        }
-      } else {
-        const result = yield* rt.persistOrcaPaperRows(changes.openedPositions);
-        openedSaved = result.saved;
+      const persisted = yield* persistOrcaPaperRefresh(changes, refreshGeneration);
+      if (persisted.resetAborted) {
+        logger.warn("Orca paper lane: skipping stale refresh after book reset", {
+          refreshGeneration,
+          skippedEntries: changes.openedPositions.length,
+        });
+        return;
       }
-      const savedRows = [...activeSaved.saved, ...closedSaved.saved, ...openedSaved];
-      if (savedRows.length > 0) {
-        rt.logOrcaPaperChanges(changes, savedRows, existingPositions);
+      if (persisted.savedRows.length > 0) {
+        rt.logOrcaPaperChanges(changes, persisted.savedRows, existingPositions);
       }
     });
   rt.scheduleOrcaPaperRefresh = (now: number): Effect.Effect<void, never> =>

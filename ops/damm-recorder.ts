@@ -17,7 +17,10 @@
  * recorder does not capture fee scheduler configuration or vault reserves.
  *
  * Usage: bun run ops/damm-recorder.ts [--once] [--db <path>] [--status]
+ *   [--prune [--retention-days <n>]]
  * Default DB: PRISM_DAMM_RECORDER_DB or ./damm-recorder.db
+ * --prune deletes bars older than the retention horizon and pools created
+ * and last seen before it, in bounded 2,000-row chunks (default 90 days).
  */
 import { Database } from "bun:sqlite";
 import { Schema } from "effect";
@@ -122,7 +125,17 @@ export interface DexPairObservation {
 interface CliArgs {
   readonly dbPath: string;
   readonly statusOnly: boolean;
+  readonly pruneOnly: boolean;
+  readonly retentionDays: number;
 }
+
+export interface PruneResult {
+  readonly prunedBars: number;
+  readonly prunedPools: number;
+}
+
+const PRUNE_CHUNK_SIZE = 2_000;
+const DEFAULT_RETENTION_DAYS = 90;
 
 interface PoolSweepRow {
   readonly address: string;
@@ -587,26 +600,88 @@ function updateDexObservations(
   return updated;
 }
 
+function takeValue(argv: ReadonlyArray<string>, index: number, flag: string): string {
+  const next = argv[index + 1];
+  if (next === undefined || next.startsWith("--")) throw new Error(`${flag} requires a value`);
+  return next;
+}
+
+function parsePositiveInt(raw: string, flag: string): number {
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error(`${flag} requires a positive integer`);
+  }
+  return parsed;
+}
+
 function parseArgs(argv: ReadonlyArray<string>): CliArgs {
   let dbPath = process.env.PRISM_DAMM_RECORDER_DB ?? "./damm-recorder.db";
   let statusOnly = false;
+  let pruneOnly = false;
+  let retentionDays = DEFAULT_RETENTION_DAYS;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--status") {
       statusOnly = true;
       continue;
     }
+    if (arg === "--prune") {
+      pruneOnly = true;
+      continue;
+    }
+    if (arg === "--retention-days") {
+      retentionDays = parsePositiveInt(takeValue(argv, index, arg), arg);
+      index += 1;
+      continue;
+    }
     if (arg === "--once") continue;
     if (arg === "--db") {
-      const next = argv[index + 1];
-      if (next === undefined || next.startsWith("--")) throw new Error("--db requires a path");
-      dbPath = next;
+      dbPath = takeValue(argv, index, arg);
       index += 1;
       continue;
     }
     throw new Error(`Unknown argument: ${arg}`);
   }
-  return { dbPath, statusOnly };
+  return { dbPath, statusOnly, pruneOnly, retentionDays };
+}
+
+function deleteChunked(
+  db: Database,
+  table: string,
+  where: string,
+  params: ReadonlyArray<number>,
+): number {
+  let deleted = 0;
+  for (;;) {
+    const result = db.run(
+      `DELETE FROM ${table} WHERE rowid IN (
+         SELECT rowid FROM ${table} WHERE ${where} LIMIT ${PRUNE_CHUNK_SIZE}
+       )`,
+      [...params],
+    );
+    deleted += result.changes;
+    if (result.changes < PRUNE_CHUNK_SIZE) return deleted;
+  }
+}
+
+/**
+ * Delete recorder rows older than the retention horizon in bounded chunks:
+ * bars by timestamp first, then pools created AND last seen before the
+ * cutoff (their remaining bars cascade). Recent pools/bars are untouched.
+ */
+export function pruneOldRecorderRows(
+  db: Database,
+  nowMs: number,
+  retentionDays: number = DEFAULT_RETENTION_DAYS,
+): PruneResult {
+  const cutoffMs = nowMs - retentionDays * 86_400_000;
+  const cutoffSec = Math.floor(cutoffMs / 1_000);
+  const prunedBars = deleteChunked(db, "bars", "ts_sec < ?", [cutoffSec]);
+  const prunedPools = deleteChunked(db, "pools", "created_at_ms < ? AND last_seen_ms < ?", [
+    cutoffMs,
+    cutoffMs,
+  ]);
+  return { prunedBars, prunedPools };
 }
 
 function errorMessage<T>(error: T): string {
@@ -857,6 +932,14 @@ async function main(): Promise<void> {
     initializeDatabase(db);
     if (args.statusOnly) {
       printStatus(db, Date.now());
+      return;
+    }
+    if (args.pruneOnly) {
+      const result = pruneOldRecorderRows(db, Date.now(), args.retentionDays);
+      console.log(
+        `[damm-recorder] prune complete: bars=${result.prunedBars} pools=${result.prunedPools} ` +
+          `retention_days=${args.retentionDays}`,
+      );
       return;
     }
     await runSweep(db, Date.now());
