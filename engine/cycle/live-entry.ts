@@ -827,6 +827,7 @@ export function executeLiveEnterPosition(
           strategyId: strategyIdOf(pos),
           ...supportRangeEventFields(decision),
           entryOverheadUsd: pos.entryOverheadUsd ?? null,
+          adapterOverheadUsd,
           prepCostUsd,
           prepReceipts: (preparation?.receipts ?? []).map((r) => ({
             inputMint: r.inputMint,

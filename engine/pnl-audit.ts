@@ -222,6 +222,53 @@ export function pnlAuditAlarmFindings(audit: PnlAudit): ReadonlyArray<AuditFindi
   return audit.findings.filter((f) => f.status === "drift" || f.status === "rent-unaccounted");
 }
 
+const OVERHEAD_NULL_ALERT_RATE = 0.05;
+const OVERHEAD_NULL_ALERT_MIN_CLOSES = 5;
+
+export interface OverheadNullRateSummary {
+  readonly liveCloses: number;
+  readonly unmeasured: number;
+  readonly ratePct: number | null;
+  readonly alarm: boolean;
+}
+
+/**
+ * Guardrail for recent live closes: share whose entry overhead was never
+ * measured (null / stored 0 / non-finite). A funded live entry always pays
+ * rent + tx fee, so any unmeasured overhead is a bookkeeping defect; the rate
+ * alarm fires once a cohort has enough closes to be meaningful (>5%).
+ */
+export function overheadNullRate(
+  rows: readonly AuditRow[],
+  options: {
+    readonly sinceMs?: number;
+    readonly minCloses?: number;
+    readonly maxRate?: number;
+  } = {},
+): OverheadNullRateSummary {
+  const sinceMs = options.sinceMs ?? 0;
+  const minCloses = options.minCloses ?? OVERHEAD_NULL_ALERT_MIN_CLOSES;
+  const maxRate = options.maxRate ?? OVERHEAD_NULL_ALERT_RATE;
+  const liveRows = rows.filter(
+    (row) =>
+      row.closedAt !== null &&
+      row.positionPubKey !== null &&
+      row.closedAt >= RENT_BASIS_EPOCH_MS &&
+      row.closedAt >= sinceMs,
+  );
+  const unmeasured = liveRows.filter(
+    (row) => !hasMeasuredEntryOverhead(row.entryOverheadUsd),
+  ).length;
+  const ratePct = liveRows.length > 0 ? (unmeasured / liveRows.length) * 100 : null;
+  const alarm = liveRows.length >= minCloses && ratePct !== null && ratePct / 100 > maxRate;
+  return {
+    liveCloses: liveRows.length,
+    unmeasured,
+    ratePct,
+    alarm,
+  };
+}
+
 export function auditRows(rows: readonly AuditRow[]): PnlAudit {
   const findings = rows.map(auditRow);
   const counts: Record<AuditStatus, number> = {

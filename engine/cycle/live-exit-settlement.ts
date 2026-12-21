@@ -906,6 +906,7 @@ export function settleLiveExitAttribution(
             pos.currentValueUsd,
             exitResultData,
             computed.modeledCostsUsd,
+            liveExitSolPrices(deps, pos).exitSolPriceUsd,
             decision.reasoning,
             computed.overheadUnknown,
             computed,
@@ -927,6 +928,7 @@ function buildExitMetadata(
   currentValueUsd: number,
   exitResultData: LiveExitResultData | null,
   modeledCostsUsd: number,
+  exitSolPriceUsd: number | null,
   exitReason?: string,
   overheadUnknown = false,
   costProvenance?: CloseCostProvenance,
@@ -942,6 +944,7 @@ function buildExitMetadata(
     // entry (hasMeasuredEntryOverhead treats both as unknown, but provenance
     // readers must see the difference).
     entryOverheadUsd: exitResultData?.entryOverheadUsd ?? null,
+    exitSolPriceUsd,
     ...directLegMetadataField(exitResultData),
   };
   const tx = exitTxEvidence(exitResultData);
@@ -1050,6 +1053,7 @@ export function finalizeLiveExitLedger(
       pos.currentValueUsd,
       exitResultData,
       modeledCostsUsd,
+      liveExitSolPrices(deps, pos).exitSolPriceUsd,
       decision.reasoning,
       overheadUnknown,
       costProvenance,

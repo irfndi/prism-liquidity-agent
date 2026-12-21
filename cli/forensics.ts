@@ -437,7 +437,7 @@ interface ForensicsCommandOptions {
   readonly wallet?: string;
 }
 
-function resolveReconcileWallet(explicit: string | undefined): string {
+export function resolveReconcileWallet(explicit: string | undefined): string {
   if (explicit !== undefined && explicit.length > 0) return new PublicKey(explicit).toBase58();
   const resolved = resolveEffectivePubkey();
   if (resolved?.error) throw new Error(resolved.error);
@@ -495,7 +495,7 @@ export function withHeliusApiKeyForRpc(rpcUrl: string, apiKey: string): string {
   return url.toString();
 }
 
-function productionReconcileChain(fetchImpl?: FetchLike): ReconciliationChain {
+export function productionReconcileChain(fetchImpl?: FetchLike): ReconciliationChain {
   const { enhancedHost, apiKey, rpcUrl } = resolveReconcileHelius();
   // New-shape Helius enhanced payloads omit token decimals; resolve them
   // from chain (the default rpcUrl may lack the api-key query param).
