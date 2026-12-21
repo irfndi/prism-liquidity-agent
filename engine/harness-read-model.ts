@@ -1329,7 +1329,12 @@ export function readHarnessReadModel(
     const paperFidelity = isPaperParityProfile(config);
     const analytics =
       input.includeAnalytics === true
-        ? yield* buildReportAnalytics({ db, nowMs: now, walletAddress: null })
+        ? yield* buildReportAnalytics({
+            db,
+            nowMs: now,
+            walletAddress,
+            agentInstanceId: config.agentInstanceId,
+          })
         : undefined;
 
     return {

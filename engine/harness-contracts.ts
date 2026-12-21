@@ -638,6 +638,31 @@ const strategyTimelineFields = {
   note: str(),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
+const reportSyntheticSettlementBreakdownFields = {
+  totalJobs: num({ minimum: 0, integer: true }),
+  confirmedJobs: num({ minimum: 0, integer: true }),
+  recoveredProceedsUsd: num({ minimum: 0 }),
+  swapSpreadUsd: num({ minimum: 0 }),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
+const reportEconomicAccountingFields = {
+  closedTradeNetRealizedUsd: nullable(num()),
+  unbookedSyntheticSettlementSpreadUsd: num({ minimum: 0 }),
+  economicNetIncludingSettlementSpreadUsd: nullable(num()),
+  syntheticSettlements: obj({
+    ...reportSyntheticSettlementBreakdownFields,
+    rollback: obj(reportSyntheticSettlementBreakdownFields),
+    orphan: obj(reportSyntheticSettlementBreakdownFields),
+    rollbackOperations: obj({
+      total: num({ minimum: 0, integer: true }),
+      failed: num({ minimum: 0, integer: true }),
+      retryable: num({ minimum: 0, integer: true }),
+    }),
+    provenance: str(),
+  }),
+  note: str(),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
 const reportFields = {
   schemaVersion: num({ literal: HARNESS_ENVELOPE_SCHEMA_VERSION }),
   generatedAtMs: num(),
@@ -666,6 +691,7 @@ const reportFields = {
   lpScore: obj(lpScoreFields),
   // Additive in schema v1: optional so pre-change payloads still validate.
   strategyTimeline: optional(obj(strategyTimelineFields)),
+  economicAccounting: optional(obj(reportEconomicAccountingFields)),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 function readModelFields(portfolioFields: Readonly<Record<string, EnvelopeFieldContract>>) {

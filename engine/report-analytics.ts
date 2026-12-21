@@ -39,6 +39,10 @@ import { buildReportLpScore, type ReportLpScoreBlock } from "./lp-score.js";
 import { RENT_BASIS_EPOCH_MS } from "./pnl-audit.js";
 import { hasMeasuredEntryOverhead } from "./pnl.js";
 import {
+  summarizeSyntheticSettlements,
+  type SyntheticSettlementSummary,
+} from "./synthetic-settlements.js";
+import {
   readConfigHistory,
   type ConfigHistoryChange,
   type ConfigHistoryEvent,
@@ -283,6 +287,81 @@ export interface ReportStrategyTimelineBlock {
   readonly note: string;
 }
 
+export interface ReportSyntheticSettlementBreakdown {
+  readonly totalJobs: number;
+  readonly confirmedJobs: number;
+  /** Recovered SOL proceeds valued at settlement time (capital recovery, not profit). */
+  readonly recoveredProceedsUsd: number;
+  /** Confirmed settlement swap spread (`execution_cost_usd`), an unbooked cost. */
+  readonly swapSpreadUsd: number;
+}
+
+export interface ReportSyntheticSettlementAccounting extends ReportSyntheticSettlementBreakdown {
+  readonly rollback: ReportSyntheticSettlementBreakdown;
+  readonly orphan: ReportSyntheticSettlementBreakdown;
+  readonly rollbackOperations: {
+    readonly total: number;
+    readonly failed: number;
+    readonly retryable: number;
+  };
+  readonly provenance: string;
+}
+
+/**
+ * Additive economic view that includes synthetic settlement swap spread. It
+ * deliberately does NOT modify `performance` or `lpScore` cohorts: synthetic
+ * rollback/orphan jobs have no position row and stay out of closed-trade and
+ * Fabriq-style diagnostics.
+ */
+export interface ReportEconomicAccounting {
+  readonly closedTradeNetRealizedUsd: number | null;
+  readonly unbookedSyntheticSettlementSpreadUsd: number;
+  readonly economicNetIncludingSettlementSpreadUsd: number | null;
+  readonly syntheticSettlements: ReportSyntheticSettlementAccounting;
+  readonly note: string;
+}
+
+const SYNTHETIC_SETTLEMENT_PROVENANCE =
+  "settlement_jobs.execution_cost_usd (confirmed rollback:/orphan: groups, all-history)";
+const ECONOMIC_ACCOUNTING_NOTE =
+  "Additive only — closed-trade performance and Fabriq/LP-score cohorts are unchanged. " +
+  "Swap spread is the confirmed sale slippage cost vs sale-time spot for synthetic groups with no position row " +
+  "(rollback:/orphan:); recovered proceeds are capital recovery, not profit. " +
+  "Original failed-entry prep slippage/fees are not persisted and are not included.";
+
+function mapSettlementBreakdown(
+  breakdown: SyntheticSettlementSummary["rollback"],
+): ReportSyntheticSettlementBreakdown {
+  return {
+    totalJobs: breakdown.totalJobs,
+    confirmedJobs: breakdown.confirmedJobs,
+    recoveredProceedsUsd: breakdown.outputUsd,
+    swapSpreadUsd: breakdown.spreadUsd,
+  };
+}
+
+function buildEconomicAccounting(
+  performance: ReportPerformanceSummary,
+  summary: SyntheticSettlementSummary,
+): ReportEconomicAccounting {
+  const spreadUsd =
+    Number.isFinite(summary.spreadUsd) && summary.spreadUsd > 0 ? summary.spreadUsd : 0;
+  const closedNet = performance.netRealizedPnlUsd;
+  return {
+    closedTradeNetRealizedUsd: closedNet,
+    unbookedSyntheticSettlementSpreadUsd: spreadUsd,
+    economicNetIncludingSettlementSpreadUsd: closedNet === null ? null : closedNet - spreadUsd,
+    syntheticSettlements: {
+      ...mapSettlementBreakdown(summary),
+      rollback: mapSettlementBreakdown(summary.rollback),
+      orphan: mapSettlementBreakdown(summary.orphan),
+      rollbackOperations: summary.rollbackOperations,
+      provenance: SYNTHETIC_SETTLEMENT_PROVENANCE,
+    },
+    note: ECONOMIC_ACCOUNTING_NOTE,
+  };
+}
+
 export interface ReportAnalytics {
   readonly schemaVersion: number;
   readonly generatedAtMs: number;
@@ -295,13 +374,17 @@ export interface ReportAnalytics {
   readonly lpScore: ReportLpScoreBlock;
   /** Strategy/config change timeline with per-epoch performance attribution. */
   readonly strategyTimeline: ReportStrategyTimelineBlock;
+  /** Additive economic view incl. synthetic settlement spread (unchanged closed-trade cohorts). */
+  readonly economicAccounting: ReportEconomicAccounting;
 }
 
 export interface ReportAnalyticsInput {
   readonly db: DbApi;
   readonly nowMs?: number | undefined;
-  /** Wallet for the optional Meteora Data API gross-history block. */
+  /** Wallet for the optional Meteora Data API gross-history block and synthetic settlement summary. */
   readonly walletAddress?: string | null | undefined;
+  /** Agent instance scope for settlement-job reads (defaults to "primary"). */
+  readonly agentInstanceId?: string | undefined;
   /** Include the keyless Data API history fetch (network); default false. */
   readonly includeMeteoraHistory?: boolean | undefined;
   readonly meteoraHistoryOptions?: MeteoraHistoryClientOptions | undefined;
@@ -1299,6 +1382,26 @@ function buildStrategyTimeline(
   };
 }
 
+function readReportSyntheticSettlements(
+  input: ReportAnalyticsInput,
+): Effect.Effect<SyntheticSettlementSummary, never> {
+  const wallet = input.walletAddress?.trim() ?? "";
+  if (wallet.length === 0) return Effect.succeed(summarizeSyntheticSettlements([], []));
+  const agentInstanceId = input.agentInstanceId ?? "primary";
+  return Effect.gen(function* () {
+    const jobs = yield* input.db
+      .listSettlementJobs(wallet, agentInstanceId)
+      .pipe(Effect.catch(() => Effect.succeed([])));
+    const operations = yield* input.db
+      .listExecutionOperations(wallet, agentInstanceId)
+      .pipe(Effect.catch(() => Effect.succeed([])));
+    const rollbackOperations = operations.filter(
+      (operation) => operation.operationType === "rollback",
+    );
+    return summarizeSyntheticSettlements(jobs, rollbackOperations);
+  });
+}
+
 export function buildReportAnalytics(
   input: ReportAnalyticsInput,
 ): Effect.Effect<ReportAnalytics, never> {
@@ -1330,6 +1433,8 @@ export function buildReportAnalytics(
     const daily = dailyPnlRows(closed, 30, nowMs);
     const binStepsByPool = yield* readClosedPoolBinSteps(input.db, closed, index);
     const modeledCostsByPosition = yield* readExitModeledCosts(input.db, closed);
+    const performance = computePerformanceSummary(closed, binStepsByPool, modeledCostsByPosition);
+    const syntheticSummary = yield* readReportSyntheticSettlements(input);
     const configHistory = yield* readConfigHistory(input.db);
     const meteoraHistory = yield* readMeteoraHistory(
       input.walletAddress,
@@ -1358,7 +1463,8 @@ export function buildReportAnalytics(
         positionRangeBars: positionRangeBars(open.slice(0, REPORT_MAX_OPEN_POSITIONS), index),
       },
       meteoraHistory,
-      performance: computePerformanceSummary(closed, binStepsByPool, modeledCostsByPosition),
+      performance,
+      economicAccounting: buildEconomicAccounting(performance, syntheticSummary),
       // Open positions are threaded in so the LP diagnostic's excludedOpen
       // count is real (they never score — closed-only by design). Pass the
       // unfiltered ledger so coverage still counts rent-unaccounted/unknown-
