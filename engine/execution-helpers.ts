@@ -145,6 +145,24 @@ export function rugBlockMints(input: {
   );
 }
 
+/**
+ * Which token legs should be execution-failure-blocked after a genuine live
+ * EXIT failure. Like the rug path, base legs (native SOL + allowlisted
+ * stablecoins) are never blocked: a failed swap on one pool must not freeze
+ * SOL/USDC out of every other market pool for the block window.
+ */
+export function tokenFailureBlockMints(input: {
+  readonly tokenX: string | undefined;
+  readonly tokenY: string | undefined;
+  readonly stablecoinMints?: ReadonlySet<string> | undefined;
+}): ReadonlyArray<string> {
+  const isMajor = (mint: string) =>
+    mint === SOL_MINT || (input.stablecoinMints?.has(mint) ?? false);
+  return [input.tokenX, input.tokenY].filter(
+    (mint): mint is string => mint !== undefined && mint !== "" && !isMajor(mint),
+  );
+}
+
 export interface EntryExecutionBounds {
   readonly lowerBinId: number;
   readonly upperBinId: number;
