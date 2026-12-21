@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.11.1
+
+### Patch Changes
+
+- 2540f7b: Fix dead auto-compound when a position is at its per-pool allocation cap: `claimPositionFees` previously skipped the swap-fee claim entirely when compound headroom was ≤ 0 (`[compound-wait]`, live evidence: 1 COMPOUND event / 67 exit-sweep claims in 7 days). It now claims normally and converts the claimed fees to SOL via `accumulate-sol` instead of leaving them pending/idle until exit. OOR/stale-mark/below-threshold compound prechecks still defer claims as before.
+- 03f649c: Add per-mint quote-failure backoff for live ENTERs: when `prepareEntryTokens` fails with `SWAP_QUOTE_FAILED`, the non-major pool mint(s) now enter the same exponential backoff as the pool address, so sibling pools sharing an unquotable token stop retrying the doomed swap every cycle (live 7d: 86 approved ENTERs failed execution, ~55 `SWAP_QUOTE_FAILED` across a handful of repeated mints). The normal ENTER gate and idle-redeploy pass both honor the mint backoff; a successful ENTER clears it. Native SOL and allowlisted stablecoins are never mint-backed-off.
+- e641ea3: `prism forensics` now reports synthetic settlement recovery (`rollback:` failed-ENTRY rollbacks and `orphan:` stranded-token sweeps): confirmed job proceeds and swap spread (`execution_cost_usd`) plus rollback operation failure/retry counts, surfaced as a human section and additive JSON `syntheticSettlements` field so unbooked failed-entry recovery costs are visible without changing realized-PnL accounting.
+- 1bea23c: Add trailing 7d/30d windows to the `prism report` LP-score diagnostic (`lpScore.windows.trailing7d` / `trailing30d`, each with SOL + USD results and coverage) and render them in the human report section for regime comparison alongside the month-to-date score.
+- 9864435: Reconstruct missing live entry overhead from chain evidence (`prism audit-pnl --apply-overhead-repair`), guard recent overhead-null rates above 5%, persist adapter-overhead/exit-SOL-price provenance on ENTER/EXIT events, and keep zero-basis / rent-unaccounted rows out of report performance cohorts while surfacing rent-unaccounted counts in the LP-score coverage line.
+- 2420d78: Fail closed in `audit-pnl --apply-overhead-repair` when a SOL-leg position has no recorded SOL deposit USD amount: previously the SOL deposit leg defaulted to 0, so the confirmed entry transaction's full native SOL spend (including the deposit) could be misclassified as entry overhead.
+- 3a5cec6: Extend `prism audit-pnl` with SOL dual-PnL parity and settlement-actualization provenance checks: a stored `realized_pnl_sol` that disagrees with the entry/exit SOL prices, or a realized USD/SOL figure that disagrees with the EXIT event's `settlementActualized` provenance, is now reported as ledger drift.
+- 3eec4f1: Allow a once-finalized confirmed settlement group to re-finalize when its direct leg was unpriced and persisted direct-leg atomics can now be repriced (e.g. a live SOL price/price source recovered). Previously `settlementGroupReady` rejected any group whose jobs all carried `finalized_at`, making the unpriced/null booking permanent and leaving booked spot realized unactualized. The revisit path only fires when `repriceDirectLegFromAtomics` returns a newly priced direct leg, so ordinary finalized groups (and legacy overhead-unknown rows) are not rewritten or duplicated.
+
 ## 0.11.0
 
 ### Minor Changes
