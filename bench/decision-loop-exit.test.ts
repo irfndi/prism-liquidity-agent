@@ -896,6 +896,152 @@ describe("runner chase-up + relist wiring (flag-gated, default OFF)", () => {
   }, 15_000);
 });
 
+describe("launch stale out-of-range no-fee exit", () => {
+  const STALE_POOL = "LaunchStaleNoFeePool1111111111111111111111";
+  const MINUTE_MS = 60_000;
+
+  function staleDatapi(feeTvlRatio1h: number | null): MeteoraDatapiApi {
+    return {
+      getPoolData: (addr: string) =>
+        Effect.succeed(
+          addr === STALE_POOL
+            ? makeDatapiStats({
+                address: STALE_POOL,
+                tvlUsd: 300_000,
+                volume24hUsd: 900_000,
+                fees24hUsd: 2_400,
+                apr: 60,
+                feeTvlRatio1h,
+              })
+            : null,
+        ),
+    };
+  }
+
+  function staleLayer(options: { datapi?: MeteoraDatapiApi } = {}) {
+    const exitSpy = vi.fn(() => Effect.succeed({ txSignature: "mock-tx" }));
+    const adapter = makeAdapter(
+      {
+        [STALE_POOL]: makePool({
+          address: STALE_POOL,
+          activeBinId: 5_000,
+          binStep: 10,
+          tvlUsd: 300_000,
+          volume24hUsd: 900_000,
+          fees24hUsd: 2_400,
+          currentPrice: 150,
+        }),
+      },
+      { hasWallet: () => true, exitPosition: exitSpy },
+    );
+    const layer = makeTestLayer({
+      adapter,
+      datapi: options.datapi ?? { getPoolData: () => Effect.succeed(null) },
+      configOverrides: {
+        watchlistPools: [STALE_POOL],
+        paperTrading: false,
+        maxOpenPositions: 1,
+        launchTimeboxHours: 100,
+        launchTakeProfitPct: 0,
+        launchExitDrawdownPct: 0.99,
+        launchRunnerDrawdownPct: 0.99,
+        launchStaleExitMinutes: 20,
+        maxPositionLossPct: 0,
+        trailingStopPct: 0.99,
+      } satisfies Partial<AppConfig>,
+    });
+    return { layer, exitSpy };
+  }
+
+  function stalePosition(overrides: Partial<PositionRecord> = {}): PositionRecord {
+    return {
+      ...makePosition({
+        poolAddress: STALE_POOL,
+        positionId: "launch-stale-no-fee-pos",
+        positionPubKey: "mock-pos",
+        positionMode: "launch",
+        timestamp: Date.now() - 3_600_000,
+        depositedUsd: 1_000,
+        currentValueUsd: 1_000,
+        highestValueUsd: 1_000,
+        entryPriceUsd: 150,
+        entryAmountXUsd: 500,
+        entryAmountYUsd: 500,
+        entrySolPriceUsd: 150,
+      }),
+      lowerBinId: 4_000,
+      upperBinId: 4_500,
+      outOfRangeSince: Date.now() - 25 * MINUTE_MS,
+      ...overrides,
+    };
+  }
+
+  async function runHeldStale(
+    layer: ReturnType<typeof makeTestLayer>,
+    position: PositionRecord,
+  ): Promise<ReadonlyArray<DecisionRow>> {
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(position);
+      yield* runProgramCycle(program);
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(100);
+    });
+    return Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<DecisionRow>, Error, never>>(Effect.provide(test, layer)),
+    );
+  }
+
+  it("exits a held launch position after matured OOR with fresh datapi zero 1h fees", async () => {
+    const { layer, exitSpy } = staleLayer({ datapi: staleDatapi(0) });
+    const decisions = await runHeldStale(layer, stalePosition());
+    const staleExit = decisions.find(
+      (d) =>
+        d.poolAddress === STALE_POOL &&
+        d.action === "EXIT" &&
+        d.reasoning.includes("[launch-stale-no-fee]"),
+    );
+    expect(staleExit, stringifySafe(decisions)).toBeDefined();
+    expect(staleExit?.executed).toBe(true);
+    expect(staleExit?.reasoning).toContain("out of range");
+    expect(staleExit?.reasoning).toContain("$0.00");
+    expect(exitSpy).toHaveBeenCalledTimes(1);
+  }, 15_000);
+
+  it("holds a held launch position when measured 1h fees are healthy", async () => {
+    const { layer, exitSpy } = staleLayer({ datapi: staleDatapi(1.5) });
+    const decisions = await runHeldStale(layer, stalePosition());
+    expect(
+      decisions.some((d) => d.reasoning.includes("[launch-stale-no-fee]")),
+      stringifySafe(decisions),
+    ).toBe(false);
+    expect(exitSpy).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("holds within the stale OOR grace even with zero measured fees", async () => {
+    const { layer, exitSpy } = staleLayer({ datapi: staleDatapi(0) });
+    const decisions = await runHeldStale(
+      layer,
+      stalePosition({ outOfRangeSince: Date.now() - 5 * MINUTE_MS }),
+    );
+    expect(
+      decisions.some((d) => d.reasoning.includes("[launch-stale-no-fee]")),
+      stringifySafe(decisions),
+    ).toBe(false);
+    expect(exitSpy).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("fails closed when 1h fees are unmeasured (no datapi)", async () => {
+    const { layer, exitSpy } = staleLayer();
+    const decisions = await runHeldStale(layer, stalePosition());
+    expect(
+      decisions.some((d) => d.reasoning.includes("[launch-stale-no-fee]")),
+      stringifySafe(decisions),
+    ).toBe(false);
+    expect(exitSpy).not.toHaveBeenCalled();
+  }, 15_000);
+});
+
 describe("launch pools never enter idle-redeploy (regression)", () => {
   it("launch pools never enter through the idle-redeploy pass even after a portfolio slot frees (regression)", async () => {
     const LAUNCH_POOL = "LaunchRedeployPool2222222222222222222222222222";

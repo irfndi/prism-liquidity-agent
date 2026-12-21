@@ -237,6 +237,8 @@ import {
   SOL_USDC_AMM_V4_POOL,
 } from "./fixtures/raydium.js";
 import {
+  LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD,
+  launchPositionExit,
   scaleInBandLeg,
   scaleInTopUpLegUsd,
   shouldScaleInRunner,
@@ -8134,5 +8136,140 @@ describeIf("lean parity stats-source + settlement-retry + alloc-headroom anchors
     expect(headroom(2000, 500)).toBeGreaterThanOrEqual(headroom(2000, 1500));
     expect(headroom(2000, 2000)).toBe(0);
     expect(headroom(2000, 2500)).toBe(0);
+  });
+});
+
+describeIf("lean parity launch stale out-of-range no-fee exit", () => {
+  const NOW_MS = 1_200_000;
+  const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
+
+  it("launch_stale_no_fee_fires matches launchPositionExit boundary vectors", () => {
+    const vectors = [
+      {
+        label: "disabled threshold",
+        outOfRange: true,
+        feesFresh: true,
+        feesKnown: true,
+        oorAgeMs: 1_200_000,
+        staleMinutes: 0,
+        feeCents: 0,
+        expected: false,
+      },
+      {
+        label: "in range",
+        outOfRange: false,
+        feesFresh: true,
+        feesKnown: true,
+        oorAgeMs: 1_200_000,
+        staleMinutes: 20,
+        feeCents: 0,
+        expected: false,
+      },
+      {
+        label: "just under threshold",
+        outOfRange: true,
+        feesFresh: true,
+        feesKnown: true,
+        oorAgeMs: 1_199_999,
+        staleMinutes: 20,
+        feeCents: 0,
+        expected: false,
+      },
+      {
+        label: "exact threshold zero fees",
+        outOfRange: true,
+        feesFresh: true,
+        feesKnown: true,
+        oorAgeMs: 1_200_000,
+        staleMinutes: 20,
+        feeCents: 0,
+        expected: true,
+      },
+      {
+        label: "unknown fees",
+        outOfRange: true,
+        feesFresh: true,
+        feesKnown: false,
+        oorAgeMs: 1_200_000,
+        staleMinutes: 20,
+        feeCents: 0,
+        expected: false,
+      },
+      {
+        label: "stale/non-datapi state",
+        outOfRange: true,
+        feesFresh: false,
+        feesKnown: true,
+        oorAgeMs: 1_200_000,
+        staleMinutes: 20,
+        feeCents: 0,
+        expected: false,
+      },
+      {
+        label: "at dust floor",
+        outOfRange: true,
+        feesFresh: true,
+        feesKnown: true,
+        oorAgeMs: 1_200_000,
+        staleMinutes: 20,
+        feeCents: 1,
+        expected: true,
+      },
+      {
+        label: "above dust floor",
+        outOfRange: true,
+        feesFresh: true,
+        feesKnown: true,
+        oorAgeMs: 1_200_000,
+        staleMinutes: 20,
+        feeCents: 2,
+        expected: false,
+      },
+      {
+        label: "healthy fees",
+        outOfRange: true,
+        feesFresh: true,
+        feesKnown: true,
+        oorAgeMs: 1_200_000,
+        staleMinutes: 20,
+        feeCents: 500,
+        expected: false,
+      },
+      {
+        label: "one-minute threshold met",
+        outOfRange: true,
+        feesFresh: true,
+        feesKnown: true,
+        oorAgeMs: 60_000,
+        staleMinutes: 1,
+        feeCents: 0,
+        expected: true,
+      },
+    ] as const;
+    for (const v of vectors) {
+      const oorSince = v.outOfRange ? NOW_MS - v.oorAgeMs : null;
+      const result = launchPositionExit({
+        createdAtMs: 0,
+        now: NOW_MS,
+        timeboxHours: 6,
+        volumeDecayExitPct: 0.1,
+        drawdownPct: 0.25,
+        currentFees1hUsd: v.feesKnown ? v.feeCents / 100 : null,
+        peakFees1hUsd: null,
+        currentValueUsd: 100,
+        peakValueUsd: 100,
+        feeIlRatio: 2,
+        staleExitMinutes: v.staleMinutes,
+        outOfRangeSinceMs: oorSince,
+        feesMeasuredFresh: v.feesFresh,
+      });
+      const expected = result.exit && result.reason === "stale-no-fee";
+      expect(expected, v.label).toBe(v.expected);
+      const lean = runLeanBool(
+        `K.launch_stale_no_fee_fires(${boolLit(v.outOfRange)}, ${boolLit(v.feesFresh)}, ${boolLit(v.feesKnown)}, ${oorSince ?? 0}n, ${NOW_MS}n, ${v.staleMinutes}n, ${v.feeCents}n)`,
+      );
+      expect(lean, v.label).toBe(expected);
+    }
+    expect(LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD).toBe(0.01);
   });
 });

@@ -128,6 +128,22 @@ describe("fee-decay config knobs (#575)", () => {
   });
 });
 
+describe("launch stale exit config knob", () => {
+  it("defaults to 20, supports 0 disable, clamps to 240, and is DB-overridable", async () => {
+    vi.stubEnv("LAUNCH_STALE_EXIT_MINUTES", undefined);
+    expect((await loadConfig()).launchStaleExitMinutes).toBe(20);
+    vi.stubEnv("LAUNCH_STALE_EXIT_MINUTES", "0");
+    expect((await loadConfig()).launchStaleExitMinutes).toBe(0);
+    vi.stubEnv("LAUNCH_STALE_EXIT_MINUTES", "999");
+    expect((await loadConfig()).launchStaleExitMinutes).toBe(240);
+    const spec = findDbConfigSpec("LAUNCH_STALE_EXIT_MINUTES");
+    expect(spec?.field).toBe("launchStaleExitMinutes");
+    if (spec === undefined) throw new Error("LAUNCH_STALE_EXIT_MINUTES spec missing");
+    expect(parseDbConfigValue(spec, "300")).toBe(240);
+    expect(parseDbConfigValue(spec, "0")).toBe(0);
+  });
+});
+
 describe("validatedNumber parse-failure + clamp warnings", () => {
   it("warns and falls back on garbage (the old silent orElseSucceed hid this)", async () => {
     vi.stubEnv("SOL_PRICE_USD", "banana");

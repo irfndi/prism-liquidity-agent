@@ -312,6 +312,9 @@ export function loadLaunchVenuesSection(
       1,
     );
     const launchExitDrawdownPct = yield* validatedNumber("LAUNCH_EXIT_DRAWDOWN_PCT", 0, 0.25, 1);
+    /** Stale out-of-range no-fee launch exit: minimum continuous OOR minutes
+     *  with fresh datapi-measured 1h fees <= $0.01 dust floor; 0 disables. */
+    const launchStaleExitMinutes = yield* validatedNumber("LAUNCH_STALE_EXIT_MINUTES", 0, 20, 240);
     const launchTakeProfitPct = yield* validatedNumber("LAUNCH_TAKE_PROFIT_PCT", 0, 0, 2);
     const launchTakeProfitDenomination: "usd" | "sol" = yield* validatedEnum(
       "LAUNCH_TAKE_PROFIT_DENOMINATION",
@@ -555,6 +558,7 @@ export function loadLaunchVenuesSection(
         toxicGapExcessThresholdBps,
         launchVolumeDecayExitPct,
         launchExitDrawdownPct,
+        launchStaleExitMinutes,
         launchRunnerModeEnabled,
         launchRunnerDipPct,
         launchRunnerDrawdownPct,

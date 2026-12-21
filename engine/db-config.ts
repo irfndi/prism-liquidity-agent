@@ -541,6 +541,14 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     min: 10,
   },
   { envKey: "LAUNCH_TIMEBOX_HOURS", kind: "number", field: "launchTimeboxHours", min: 1, max: 72 },
+  {
+    envKey: "LAUNCH_STALE_EXIT_MINUTES",
+    kind: "number",
+    field: "launchStaleExitMinutes",
+    min: 0,
+    max: 240,
+    default: 20,
+  },
   { envKey: "LAUNCH_RUNNER_MODE_ENABLED", kind: "boolean", field: "launchRunnerModeEnabled" },
   { envKey: "HOT_WINDOW_ENABLED", kind: "boolean", field: "hotWindowEnabled" },
   {

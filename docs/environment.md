@@ -445,6 +445,7 @@ All **strategy entry screens** in this section are **opt-in and ENTER-only by co
 | `LAUNCH_SCAN_REFRESH_INTERVAL_MS` | `120000` | See `engine/config-service.ts` |
 | `LAUNCH_SCAN_TOP_K` | `30` | See `engine/config-service.ts` |
 | `LAUNCH_TIMEBOX_HOURS` | `6` | See `engine/config-service.ts` |
+| `LAUNCH_STALE_EXIT_MINUTES` | `20` | Stale out-of-range no-fee launch EXIT: fires when a held launch position has been continuously out of range for at least this many minutes AND fresh datapi-measured 1h fees are at or below the $0.01 dust floor (`[launch-stale-no-fee]`). Unmeasured, non-datapi, stale-snapshot or healthy-fee inputs fail closed; 0 disables; bounded 0..240. Runs after timebox/volume-decay/drawdown/fee-IL so those rules retain precedence. |
 | `LAUNCH_VOLUME_DECAY_EXIT_PCT` | `0.1` | See `engine/config-service.ts` |
 | `LAUNCH_WASH_FORENSICS_ENABLED` | `false` | See `engine/config-service.ts` |
 | `RAYDIUM_RADAR_ENABLED` | `false` | Opt-in read-only Raydium observability radar: periodically fetches top Raydium pools (Raydium API v3 + DexScreener age enrichment) and persists normalized observations in the isolated `raydium_pool_snapshots` table. Never adds Raydium pools to the scan set, risk gates, or execution paths; no Raydium trading exists. |

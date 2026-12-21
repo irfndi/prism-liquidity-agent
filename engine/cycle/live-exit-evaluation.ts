@@ -23,6 +23,7 @@ import {
 } from "../hold-policy.js";
 import {
   isLaunchRunnerPosition,
+  LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD,
   launchPositionExit,
   scaleInBandLeg,
   scaleInTopUpLegUsd,
@@ -243,8 +244,11 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     return { currentFees1hUsd, peakFees1hUsd };
   }
   // Launch lifecycle (Launch Mode v2): time-box, 1h-fee volume-decay,
-  // peak-value drawdown, fee/IL floor. Runs whenever a stored position is
-  // a launch position — INDEPENDENT of the entry flags.
+  // peak-value drawdown, fee/IL floor, stale out-of-range no-fee exit. Runs
+  // whenever a stored position is a launch position — INDEPENDENT of the
+  // entry flags. Stale-no-fee requires fresh datapi-measured fees <= the
+  // dust floor and a matured out-of-range stint; unmeasured/stale inputs
+  // fail closed.
   /** Human-readable detail for a launch-lifecycle exit reason. */
   function describeLaunchExitReason(
     launchReason: string,
@@ -274,6 +278,11 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     }
     if (launchReason === "fee-il") {
       return `fee/IL ${frame.metrics.feeIlRatio.toFixed(2)} < 0.5`;
+    }
+    if (launchReason === "stale-no-fee") {
+      const oorMinutes =
+        pos.outOfRangeSince === null ? 0 : Math.max(0, (Date.now() - pos.outOfRangeSince) / 60_000);
+      return `out of range ${oorMinutes.toFixed(1)}m >= ${rt.config.launchStaleExitMinutes ?? 20}m with measured 1h fees $${(fees.currentFees1hUsd ?? 0).toFixed(2)} <= $${LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD.toFixed(2)}`;
     }
     return "exit";
   }
@@ -339,6 +348,11 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // zero-fee snapshot would otherwise exit every launch position.
       feeIlRatio:
         frame.poolStateFresh && hasMeasuredFees(frame.metrics) ? frame.metrics.feeIlRatio : null,
+      staleExitMinutes: rt.config.launchStaleExitMinutes ?? 20,
+      outOfRangeSinceMs: pos.outOfRangeSince,
+      // Fresh + datapi-measured only: a degraded/cached or non-datapi
+      // zero-fee print can never fire the stale-no-fee exit.
+      feesMeasuredFresh: frame.poolStateFresh && hasMeasuredFees(frame.metrics),
     });
   }
   function evaluateLaunchExit(pos: PositionRecord, fees: LaunchFees1h): LifecycleExit | null {

@@ -444,6 +444,18 @@ private def runKernel : String → List String → Option String
         toString
           (fee_decay_fires enabled normalLane measured holdBias inRangeNonUnderwater ageMs
             minAgeMs peakCents currentCents decayBps)
+  | "launch_stale_no_fee_fires", [a, b, c, d, e, f, g] => do
+      let outOfRange ← parseBool a
+      let feesFresh ← parseBool b
+      let feesKnown ← parseBool c
+      let oorMs ← parseNat d
+      let nowMs ← parseNat e
+      let staleExitMinutes ← parseNat f
+      let feeCents ← parseNat g
+      return
+        toString
+          (launch_stale_no_fee_fires outOfRange feesFresh feesKnown oorMs nowMs
+            staleExitMinutes feeCents)
   | "pool_score_penalty_bps", [a, b, c, d, e, f, g, h, i, j, k] => do
       let depthKnown ← parseBool a
       let depth ← parseNat b

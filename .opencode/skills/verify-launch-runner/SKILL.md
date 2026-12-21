@@ -1,6 +1,6 @@
 ---
 name: verify-launch-runner
-description: Check the launch/runner dip lifecycle invariants (measured-APR admission with drift floor and persistence, provably-unfilled dip bids, chase-up/relist fill gates, in-range-only net-bleed exit, dip scale-in) against RunnerDipLifecycle.tla, NetBleed.tla, Lean runner/dip/net_bleed laws/parity, and the launch/runner suites. Use when touching engine/market-runner.ts, engine/runner-chase-relist.ts, engine/cycle/launch-helpers.ts net-bleed helpers, engine/cycle/live-rebalance-evaluation.ts runner paths, or the launch/runner Lean kernels.
+description: Check the launch/runner dip lifecycle and launch stale out-of-range no-fee exit invariants (measured-APR admission with drift floor and persistence, provably-unfilled dip bids, chase-up/relist fill gates, in-range-only net-bleed exit, dip scale-in, and the deliberate time-bounded stale no-fee launch exit that fails closed on unmeasured/stale fees) against RunnerDipLifecycle.tla, NetBleed.tla, LaunchStaleNoFee.tla, Lean runner/dip/net_bleed/launch_stale laws/parity, and the launch/runner suites. Use when touching engine/market-runner.ts, engine/runner-chase-relist.ts, engine/cycle/launch-helpers.ts net-bleed helpers, engine/cycle/live-rebalance-evaluation.ts runner paths, engine/launch-position.ts, engine/cycle/live-exit-evaluation.ts launch lifecycle calls, or the launch/runner Lean kernels.
 ---
 
 # Verify launch/runner dip lifecycle
@@ -36,6 +36,18 @@ description: Check the launch/runner dip lifecycle invariants (measured-APR admi
   unfloored signed net. Unknown/non-negative is quiet;
   `RUNNER_NET_FLOOR_PCT` gates ENTER/rotation only, never this exit.
   Above-range (unfilled bid) and below-range phases never fire it.
+- **Launch stale out-of-range no-fee EXIT** (`[launch-stale-no-fee]`): a
+  deliberate time-bounded launch-lane exit (distinct from the runner
+  net-bleed gate above) that fires ONLY when ALL hold: the threshold is
+  enabled (`LAUNCH_STALE_EXIT_MINUTES > 0`; default 20, 0 disables), the
+  position is out of range (`outOfRangeSince != null`), the continuous OOR
+  duration reached the threshold, current 1h fees are measured from a
+  FRESH datapi pool state (`poolStateFresh` + `hasMeasuredFees` + known
+  non-negative fees), and measured 1h fees are at or below the $0.01 dust
+  floor. Unknown/unmeasured/non-datapi fees, stale/cached pool state,
+  in-range positions, within-grace durations and healthy fees never fire.
+  It runs AFTER timebox > volume-decay > drawdown > fee-IL so existing
+  rules retain precedence.
 
 ## The harm if it breaks
 
@@ -48,7 +60,12 @@ before it can fill — the 2026-12 ETCHY/SOL incident: a position 26.2m
 old was closed by a clamped `0.00%/day < 1%/day` floor while price had
 never traded through the band. Chase-up on a filled position chases the
 market with real inventory; relist on an unfilled position sells tokens
-the wallet does not hold from that position.
+the wallet does not hold from that position. The deliberate
+stale-no-fee launch exit is a separate, time-bounded capital-release
+rule for a launch position that has sat out of range with measured
+near-zero fees past `LAUNCH_STALE_EXIT_MINUTES`; it must never widen into
+unmeasured/stale fee inputs, in-range positions or healthy fees, and it
+never preempts the existing launch rules.
 
 ## Where the property lives
 
@@ -69,7 +86,14 @@ the wallet does not hold from that position.
   the call site); `engine/cycle/startup-and-hydration.ts` for the
   realized time-in-range window floor.
 - `engine/launch-gate.ts` / `engine/launch-position.ts`: launch-lane
-  admission sharing the drift floor (`[launch-drift-gate]`).
+  admission sharing the drift floor (`[launch-drift-gate]`), and the pure
+  `launchPositionExit` lifecycle policy including the `stale-no-fee`
+  reason (`LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD`, `staleExitMinutes`,
+  `outOfRangeSinceMs`, `feesMeasuredFresh`).
+- `engine/cycle/live-exit-evaluation.ts`: `launchExitEvaluation` passes
+  `outOfRangeSince` and `feesMeasuredFresh = frame.poolStateFresh &&
+  hasMeasuredFees(frame.metrics)`; `describeLaunchExitReason` emits
+  `[launch-stale-no-fee]`.
 - Formal:
   - `native/tla/RunnerDipLifecycle.tla` — invariants
     `UnfilledNeverFeeExited`, `ChaseUpOnlyProvablyUnfilled`,
@@ -81,37 +105,50 @@ the wallet does not hold from that position.
     `NetBleedUnknownQuiet`, `EventuallyNetBleedClose`; `NetBleedFixed` +
     `NetBleedWin` (pass), `NetBleedGraceOnlyBuggy`, `NetBleedNoGraceBuggy`,
     `NetBleedClampZeroBuggy`, `NetBleedUnknownVotesBuggy` (must fail).
-  - `scripts/tla-verify.sh` registers all ten configs.
+  - `native/tla/LaunchStaleNoFee.tla` — invariants
+    `StaleNoFeeRequiresEnabled`, `StaleNoFeeRequiresOutOfRange`,
+    `StaleNoFeeRespectsMinOorDuration`,
+    `StaleNoFeeRequiresMeasuredFees`, `StaleNoFeeRequiresFreshState`,
+    `StaleNoFeeImpliesDustFees`, `StaleNoFeeYieldsToHigherPriority`;
+    `LaunchStaleNoFeeFixed` (pass) and seven buggy controls
+    (`LaunchStaleNoFeeDisabledBuggy`, `...InRangeBuggy`,
+    `...MinDurationBuggy`, `...UnmeasuredBuggy`, `...StaleStateBuggy`,
+    `...HealthyFeesBuggy`, `...PriorityBuggy`) each must fail exactly
+    its invariant.
+  - `scripts/tla-verify.sh` registers all eighteen configs.
   - `native/lean/PrismFormal/Kernels.lean`: `runner_admitted`,
     `runner_relist_action`, `dip_scale_fires`, `net_bleed_in_range`,
     `net_bleed_signed_negative`, `net_bleed_fires`, `net_bleed_min_age_ms`,
     `runner_provenance`, `scale_in_band_side_c`, `scale_in_topup_x_c`,
-    `scale_in_topup_y_c`;
+    `scale_in_topup_y_c`, `launch_stale_no_fee_fires`;
     20 `runner_*`, 9 `dip_scale_*`, 16 `net_bleed_*`, 4 `runner_provenance_*`,
-    11 `scale_in_*` laws in `Laws.lean`.
+    11 `scale_in_*`, 9 `launch_stale_no_fee_*` laws in `Laws.lean`.
   - `bench/lean-parity.test.ts`: `runner_admitted`, `dip_scale_fires`,
     `net_bleed_*` (incl. `net_bleed_min_age_ms`), `runner_provenance`
     (vs `isRunnerLaunchEntry`), `scale_in_band_side_c`/`scale_in_topup_*`
-    (vs `scaleInBandLeg`/`scaleInTopUpLegUsd`, issues #599/#600) vectors
-    against the real TS helpers.
+    (vs `scaleInBandLeg`/`scaleInTopUpLegUsd`, issues #599/#600), and
+    `launch_stale_no_fee_fires` (vs `launchPositionExit`) vectors against
+    the real TS helpers.
 - Tests: `bench/market-runner.test.ts`, `bench/runner-chase-relist.test.ts`,
   `bench/runner-dip.test.ts`, `bench/runner-dip-lifecycle-properties.test.ts`,
   `bench/net-bleed-dip-entry.test.ts`, `bench/launch-helpers.test.ts`,
   `bench/launch-gate.test.ts`, `bench/launch-position.test.ts`,
-  `bench/launch-entry-net-gate.test.ts`, `bench/runner-preset.test.ts`.
+  `bench/decision-loop-exit.test.ts`, `bench/launch-entry-net-gate.test.ts`,
+  `bench/runner-preset.test.ts`.
 
 ## Run the check
 
 ```bash
-bun run test -- bench/market-runner.test.ts bench/runner-chase-relist.test.ts bench/runner-dip.test.ts bench/runner-dip-lifecycle-properties.test.ts bench/net-bleed-dip-entry.test.ts bench/launch-helpers.test.ts bench/lean-parity.test.ts && bun run verify:tla && bun run verify:lean
+bun run test -- bench/market-runner.test.ts bench/runner-chase-relist.test.ts bench/runner-dip.test.ts bench/runner-dip-lifecycle-properties.test.ts bench/net-bleed-dip-entry.test.ts bench/launch-helpers.test.ts bench/launch-position.test.ts bench/decision-loop-exit.test.ts bench/lean-parity.test.ts && bun run verify:tla && PATH="$HOME/.elan/bin:$PATH" bun run verify:lean
 ```
 
 Pass: the lane suites pass (measured-only admission, drift floor +
 falling-knife, persistence, unfilled/filled phase gates, net-bleed
 in-range/observation/negative conjunction, ETCHY-style above-range
-silence), every `RunnerDipLifecycle*`/`Dip*Buggy`/`NetBleed*` config
-reports `ok` with each buggy control violating exactly its invariant,
-and Lean parity is green.
+net-bleed silence, launch stale-no-fee boundaries + fresh-datapi-only
+E2E), every `RunnerDipLifecycle*`/`Dip*Buggy`/`NetBleed*`/
+`LaunchStaleNoFee*` config reports `ok` with each buggy control violating
+exactly its invariant, and Lean parity is green.
 
 ## If it fails
 
@@ -122,6 +159,9 @@ and Lean parity is green.
    `RelistOnlyFilled` → relist stopped requiring fill evidence.
    `NetBleedImpliesNegativeNet`/`NetBleedUnknownQuiet` → the signed-net
    comparison was clamped to the ENTER floor or nulls vote.
+   `StaleNoFee*` → the launch stale-no-fee rule ignored the enabled
+   threshold, out-of-range/duration anchor, fresh datapi measurement/dust
+   floor, or preempted a higher-priority launch exit.
 2. **Confirm against the code.** Check the phase (`above`/`in`/`below`
    vs `[lower, upper]`) and fill-evidence definitions at the call site
    in `live-rebalance-evaluation.ts` match the model; a model-only drift
@@ -134,29 +174,39 @@ and Lean parity is green.
 
 ## Prove the check still works
 
-The seven buggy controls run on every `verify:tla`. Scratch breaks the
+The fourteen buggy controls (`Dip*` three, `NetBleed*` four,
+`LaunchStaleNoFee*` seven) run on every `verify:tla`. Scratch breaks the
 suites must catch (revert after): drop `inRange` from `netBleedFires`;
 count the empirical time-in-range fallback as observed; clamp signed
 net at the ENTER floor before comparing; chase-up a filled position;
 admit a runner on a single-cycle APR spike (drop the persistence ring);
-admit on gecko-modeled fees (`statsSource !== "datapi"`).
+admit on gecko-modeled fees (`statsSource !== "datapi"`); fire
+stale-no-fee with unmeasured/stale-state fees or with healthy fees, or
+ahead of the fee-IL rule.
 
 ## Scope and limits
 
 - **Modeled (TLA+)**: `RunnerDipLifecycle` abstracts phase + monotone
   fill evidence over the lifecycle actions; `NetBleed` models the exit
   gate conjunction over a bounded observation clock with weak-fairness
-  liveness. APR/drift/persistence admission arithmetic is out of both
-  models.
+  liveness; `LaunchStaleNoFee` models the launch stale-no-fee exit gate
+  conjunction over a bounded OOR clock (enabled/OOR/duration/measured/
+  fresh/dust/priority) with one buggy control per gate. APR/drift/
+  persistence admission arithmetic is out of both models.
 - **Modeled (Lean)**: `runner_admitted` (incl. unknown-drift fail-open
-  and the falling-knife veto), relist action, dip scale-in, and the
-  net-bleed conjunction + min-age clamp, with parity vectors. The
-  persistence ring, rotation arm TTL, and outlier rejection are
-  TS-tested only.
+  and the falling-knife veto), relist action, dip scale-in, net-bleed
+  conjunction + min-age clamp, and `launch_stale_no_fee_fires` (disabled
+  threshold, OOR/fresh/known prerequisites, exact duration boundary, dust
+  floor, healthy-fee quiet), with parity vectors. The persistence ring,
+  rotation arm TTL, outlier rejection, and the rule-priority order are
+  TS-tested (priority is also modeled in `LaunchStaleNoFee.tla`).
 - **Not covered**: rotation superiority economics (size-aware capture —
   see `verify-positions-risk` for caps), launch timebox/drawdown
   ownership of below-range risk, and live relist execution legs beyond
-  the pure planners.
+  the pure planners. The stale-no-fee rule is intentionally separate
+  from the runner net-bleed invariants; `RunnerDipLifecycle.tla` and
+  `NetBleed.tla` remain unchanged and still forbid above-range
+  fee-velocity exits.
 
 ## Coverage record
 
@@ -165,11 +215,14 @@ admit on gecko-modeled fees (`statsSource !== "datapi"`).
 | `engine/market-runner.ts`, `engine/scan-set.ts` | `isMarketRunnerPool`, drift gate, persistence ring, falling-knife window |
 | `engine/runner-chase-relist.ts` | `isProvablyUnfilledSingleSidedY`, chase-up/relist planners, `evaluateRunnerRelist` |
 | `engine/cycle/launch-helpers.ts`, `engine/cycle/live-rebalance-evaluation.ts` | `isNetBleedCandidate`, `isNetBleedInRange`, `netBleedFires`, `resolveNetBleedMinAgeMs`, runner net-bleed/chase/relist call sites |
-| `native/tla/RunnerDipLifecycle.tla`, `native/tla/NetBleed.tla` + configs, `scripts/tla-verify.sh` | 4 + 5 invariants, 2 pass + 3 + 4 buggy configs |
-| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `runner_*` (20), `dip_scale_*` (9), `net_bleed_*` (16), `runner_provenance_*` (4), `scale_in_*` (11) laws + parity vectors |
-| `bench/market-runner.test.ts`, `bench/runner-*.test.ts`, `bench/net-bleed-dip-entry.test.ts`, `bench/launch-*.test.ts` | real-code companion tests |
+| `engine/launch-position.ts`, `engine/cycle/live-exit-evaluation.ts`, `engine/config/sections/launch-venues.ts` | `launchPositionExit` `stale-no-fee` rule, `LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD`, fresh-datapi fee gating, `LAUNCH_STALE_EXIT_MINUTES` |
+| `native/tla/RunnerDipLifecycle.tla`, `native/tla/NetBleed.tla` + configs, `scripts/tla-verify.sh` | 4 + 5 invariants, 3 pass + 3 + 4 buggy configs |
+| `native/tla/LaunchStaleNoFee.tla` + configs, `scripts/tla-verify.sh` | 7 invariants, 1 pass + 7 buggy configs |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `runner_*` (20), `dip_scale_*` (9), `net_bleed_*` (16), `runner_provenance_*` (4), `scale_in_*` (11), `launch_stale_no_fee_*` (9) laws + parity vectors |
+| `bench/market-runner.test.ts`, `bench/runner-*.test.ts`, `bench/net-bleed-dip-entry.test.ts`, `bench/launch-*.test.ts`, `bench/decision-loop-exit.test.ts` | real-code companion tests |
 
 Last confirmed in sync at commit: `66e6640`. Move that marker forward
 only after re-running the check and reading the admission gate, the
-phase/filled definitions, and `netBleedFires`. New lifecycle actions
-must be added to both TLA models before they are claimed covered.
+phase/filled definitions, `netBleedFires`, and the stale-no-fee call site.
+New lifecycle actions must be added to the relevant TLA models before they
+are claimed covered.

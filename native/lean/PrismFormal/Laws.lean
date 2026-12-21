@@ -4586,3 +4586,44 @@ theorem fee_decay_hold_bias_suppresses_in_range_non_underwater :
 
 theorem fee_decay_hold_bias_does_not_suppress_oor_or_underwater :
     fee_decay_fires true true true true false 900000 900000 10000 2499 2500 = true := by decide
+
+/-! ## Launch stale out-of-range no-fee EXIT -/
+
+theorem launch_stale_no_fee_disabled_never_fires :
+    ∀ (oor fresh known : Bool) (now fee : Nat),
+      launch_stale_no_fee_fires oor fresh known 0 now 0 fee = false := by
+  intro oor fresh known now fee
+  simp [launch_stale_no_fee_fires]
+
+theorem launch_stale_no_fee_requires_out_of_range :
+    ∀ (fresh known : Bool) (oorMs now stale fee : Nat),
+      launch_stale_no_fee_fires false fresh known oorMs now stale fee = false := by
+  intro fresh known oorMs now stale fee
+  simp [launch_stale_no_fee_fires]
+
+theorem launch_stale_no_fee_requires_fresh_measured :
+    ∀ (oor known : Bool) (oorMs now stale fee : Nat),
+      launch_stale_no_fee_fires oor false known oorMs now stale fee = false := by
+  intro oor known oorMs now stale fee
+  simp [launch_stale_no_fee_fires]
+
+theorem launch_stale_no_fee_requires_known_fees :
+    ∀ (oor fresh : Bool) (oorMs now stale fee : Nat),
+      launch_stale_no_fee_fires oor fresh false oorMs now stale fee = false := by
+  intro oor fresh oorMs now stale fee
+  simp [launch_stale_no_fee_fires]
+
+theorem launch_stale_no_fee_respects_min_duration :
+    launch_stale_no_fee_fires true true true 0 1199999 20 0 = false := by decide
+
+theorem launch_stale_no_fee_fires_at_exact_threshold_zero_fees :
+    launch_stale_no_fee_fires true true true 0 1200000 20 0 = true := by decide
+
+theorem launch_stale_no_fee_fires_at_dust_floor :
+    launch_stale_no_fee_fires true true true 0 1200000 20 1 = true := by decide
+
+theorem launch_stale_no_fee_healthy_fees_never_fire :
+    ∀ (oor fresh known : Bool) (oorMs now stale : Nat) (fee : Nat),
+      launch_stale_no_fee_fires oor fresh known oorMs now stale (fee + 2) = false := by
+  intro oor fresh known oorMs now stale fee
+  simp [launch_stale_no_fee_fires]
