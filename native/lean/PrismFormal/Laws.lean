@@ -687,6 +687,49 @@ theorem volume_auth_fee_default_ceiling_outlier : (volume_auth_fee_rate_outlier 
 
 theorem volume_auth_fee_unmeasured_never_outlier : (volume_auth_fee_rate_outlier (false) (1000) (true) (200) (169)) = false := by decide
 
+theorem pool_score_healthy_no_penalty : (pool_score_penalty_bps (true) (1000000) (1000) (50) (200) (true) (true) (168) (false) (0) (1000000)) = 10000 := by decide
+
+theorem pool_score_solc_within_configured_band : (pool_score_penalty_bps (true) (2000000) (50) (319) (469) (true) (true) (720) (false) (0) (100000)) = 10000 := by decide
+
+theorem pool_score_fee_above_configured_ceiling : (pool_score_penalty_bps (true) (2000000) (50) (470) (469) (true) (true) (720) (false) (0) (100000)) = 6000 := by decide
+
+theorem pool_score_fee_unmeasured_never_penalized : (pool_score_penalty_bps (true) (2000000) (50) (9999) (200) (false) (true) (720) (false) (0) (100000)) = 10000 := by decide
+
+theorem pool_score_thin_quota_tier : (pool_score_penalty_bps (true) (43) (4651162) (200) (200) (true) (true) (720) (false) (0) (200000)) = 2500 := by decide
+
+theorem pool_score_thin_mid_tier : (pool_score_penalty_bps (true) (3000) (10) (50) (200) (true) (true) (720) (false) (0) (1000)) = 7500 := by decide
+
+theorem pool_score_unknown_depth_never_thin : (pool_score_penalty_bps (false) (0) (0) (50) (200) (true) (false) (0) (false) (0) (0)) = 10000 := by decide
+
+theorem pool_score_turnover_extreme_tier : (pool_score_penalty_bps (true) (1000000) (20000) (50) (200) (true) (true) (720) (false) (0) (20000000)) = 5000 := by decide
+
+theorem pool_score_turnover_elevated_tier : (pool_score_penalty_bps (true) (1000000) (6000) (50) (200) (true) (true) (720) (false) (0) (6000000)) = 7500 := by decide
+
+theorem pool_score_young_pool_tier : (pool_score_penalty_bps (true) (1000000) (1000) (50) (200) (true) (true) (0) (false) (0) (1000000)) = 7000 := by decide
+
+theorem pool_score_day_old_tier : (pool_score_penalty_bps (true) (1000000) (1000) (50) (200) (true) (true) (12) (false) (0) (1000000)) = 8500 := by decide
+
+theorem pool_score_insufficient_history_tier : (pool_score_penalty_bps (true) (1000000) (1000) (50) (200) (true) (true) (720) (true) (1) (1000000)) = 9000 := by decide
+
+theorem pool_score_final_none_is_identity : (pool_score_final (7500) (10000)) = 7500 := by decide
+
+theorem pool_score_final_thin_quota_quarters : (pool_score_final (7500) (2500)) = 1875 := by decide
+
+theorem pool_score_final_clamps_at_100 : (pool_score_final (20000) (10000)) = 10000 := by decide
+
+theorem pool_score_final_never_above_100 : ∀ (w p : Nat), pool_score_final w p ≤ 10000 := by
+  intro w p
+  unfold pool_score_final
+  exact Nat.min_le_left _ _
+
+theorem pool_score_penalty_never_above_none : ∀ (dk : Bool) (depth turn fee ceil : Nat) (meas ak : Bool) (age : Nat) (sp : Bool) (vs vol : Nat), pool_score_penalty_bps dk depth turn fee ceil meas ak age sp vs vol ≤ 10000 := by
+  intro dk depth turn fee ceil meas ak age sp vs vol
+  unfold pool_score_penalty_bps
+  dsimp only
+  apply Nat.le_trans (Nat.min_le_left _ _)
+  apply Nat.le_trans (Nat.min_le_left _ _)
+  split <;> (try split) <;> (try split) <;> omega
+
 theorem lane_cap_zero_means_unlimited : (lane_cap_allows (99) (0)) = true := by decide
 
 theorem lane_cap_below_allows : (lane_cap_allows (2) (3)) = true := by decide

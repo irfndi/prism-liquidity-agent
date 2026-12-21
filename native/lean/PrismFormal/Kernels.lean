@@ -571,6 +571,48 @@ def fee_decay_fires
     !(hold_bias && in_range_non_underwater) &&
     decide (current_cents * 10000 < peak_cents * decay_bps)
 
+/-- Pool-score anti-wash/anti-thin penalty tiers (`computePoolScore` in
+`engine/pool-score.ts`), in basis points of the weighted score; the worst
+tier wins and 10000 = no penalty. Inputs are the TS quantization: floored
+depth USD with a known flag (unknown depth never reads as thin), turnover in
+milli-units (turnover x1000), measured fee rate + configured ceiling in bps
+(#710 band), floored age hours with a known flag, and the snapshot-history
+count when the caller supplied snapshots. The fee tier fires only when fees
+are measured (certified Data API data), never on modeled fees. -/
+def pool_score_penalty_bps
+    (depth_known : Bool) (depth_usd turnover_milli fee_bps fee_ceiling_bps : Nat)
+    (fees_measured : Bool) (age_known : Bool) (age_hours : Nat)
+    (snapshots_provided : Bool) (valid_snapshots volume24h_usd : Nat) : Nat :=
+  let thin :=
+    if !depth_known then 10000
+    else if depth_usd < 1000 then 2500
+    else if depth_usd < 5000 then 7500
+    else 10000
+  let turnover :=
+    if 10000 < turnover_milli then 5000
+    else if 5000 < turnover_milli then 7500
+    else 10000
+  let fee :=
+    if fees_measured && (decide (fee_bps < 2) || decide (fee_ceiling_bps < fee_bps)) then 6000
+    else 10000
+  let wash :=
+    if depth_known && decide (depth_usd < 5000) && decide (100000 < volume24h_usd) then 5000
+    else 10000
+  let young :=
+    if !age_known then 10000
+    else if age_hours < 1 then 7000
+    else if age_hours < 24 then 8500
+    else 10000
+  let history :=
+    if snapshots_provided && decide (valid_snapshots < 2) then 9000 else 10000
+  min (min thin turnover) (min (min fee wash) (min young history))
+
+/-- Pool-score final clamp: integer-centi weighted score (0..10000) scaled by
+the penalty tier (bps), floored, capped at 10000 (= 100.00). Mirrors the
+final step of `computePoolScore` exactly. -/
+def pool_score_final (weighted_centi penalty_bps : Nat) : Nat :=
+  min 10000 (weighted_centi * penalty_bps / 10000)
+
 /-- Normal-lane open-position cap: allows iff cap disabled (0) OR below cap. -/
 def lane_cap_allows (open_n cap_n : Nat) : Bool :=
   decide (cap_n < 1) || decide (open_n < cap_n)

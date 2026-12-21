@@ -9,8 +9,16 @@ import {
   summarizeRejections,
 } from "../engine/market-gate.js";
 import type { MarketGateConfig, MarketPoolRank } from "../engine/market-gate.js";
-import { AdapterService } from "../engine/services.js";
+import {
+  computePoolScore,
+  poolScoreInputFromDiscoveredPool,
+  triagePoolCandidates,
+  type PoolScoreResult,
+  type PoolScoreTriageResult,
+} from "../engine/pool-score.js";
+import { AdapterService, DbService } from "../engine/services.js";
 import type { DiscoveredPool } from "../engine/services.js";
+import { resolveCliDbPath } from "./runtime.js";
 
 /**
  * Market-scan diagnostics: run the LIVE admission gate against the LIVE
@@ -57,6 +65,29 @@ export async function withConsoleOnStderr<T>(run: () => Promise<T>): Promise<T> 
   }
 }
 
+/**
+ * Held-pool addresses for the #709 triage diagnostic, fail-open: a missing or
+ * unreadable DB yields no held pools (watchlist triage still runs) rather
+ * than failing the diagnostic. Diagnostic only — the live scan loop keeps
+ * its own held-pool-first assembly untouched.
+ */
+async function loadHeldPoolAddresses(): Promise<ReadonlyArray<string>> {
+  try {
+    const positions = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          return yield* db.getAllPositions();
+        }),
+        DbLive(resolveCliDbPath()),
+      ),
+    );
+    return [...new Set(positions.map((position) => position.poolAddress))];
+  } catch {
+    return [];
+  }
+}
+
 async function loadAppConfig() {
   // The tag's value IS the resolved AppConfig (same contract cli/status uses).
   return Effect.runPromise(
@@ -76,12 +107,31 @@ interface DiagResult {
   readonly histogram: ReadonlyArray<{ category: string; count: number; example: string }>;
   readonly ranked: ReadonlyArray<MarketPoolRank>;
   readonly top: number;
+  /** #709 pool scores keyed by pool address, for admitted pools only. */
+  readonly poolScores: ReadonlyMap<string, PoolScoreResult>;
+  /** #709 diagnostic triage ordering (held > watchlist > score, exploration quota). */
+  readonly triage: PoolScoreTriageResult;
 }
 
 function gateConfigFrom(config: Awaited<ReturnType<typeof loadAppConfig>>): MarketGateConfig {
   // resolveMarketScanConfig is the production gate verbatim (incl. the
   // turnover band) — the diagnostic must not drift from scan behavior.
   return resolveMarketScanConfig(config);
+}
+
+/** Additive #709 diagnostic projection: score + components + known flags. */
+function poolScoreJson(score: PoolScoreResult | null) {
+  if (score === null) return null;
+  return {
+    score: score.score,
+    status: score.status,
+    components: score.components,
+    known: score.known,
+    knownWeight: score.knownWeight,
+    penalties: score.penalties,
+    penaltyBps: score.penaltyBps,
+    lpFeesSource: score.metrics.lpFeesSource,
+  };
 }
 
 function printJson(result: DiagResult): void {
@@ -109,12 +159,46 @@ function printJson(result: DiagResult): void {
           tvlUsd: Math.round(r.pool.tvlUsd),
           turnover: Number(r.volumeTurnover.toFixed(2)),
           score: Number(r.score.toFixed(1)),
+          // #709 additive diagnostic (does not alter `score` above or admission).
+          poolScore: poolScoreJson(result.poolScores.get(r.pool.address) ?? null),
         })),
+        poolScoreTriage: {
+          heldCount: result.triage.heldCount,
+          watchlistCount: result.triage.watchlistCount,
+          explorationSelected: result.triage.explorationSelected,
+          selected: result.triage.selected.slice(0, result.top).map((entry) => ({
+            pool: entry.poolAddress,
+            tier: entry.tier,
+            poolScore: entry.score,
+          })),
+          deferredCount: result.triage.deferred.length,
+        },
       },
       null,
       2,
     ),
   );
+}
+
+function printPoolScoreSection(result: DiagResult): void {
+  console.log("\npool score (#709 diagnostic; held > watchlist > score triage)");
+  console.log(
+    `  held ${result.triage.heldCount}  watchlist ${result.triage.watchlistCount}  exploration ${result.triage.explorationSelected}  deferred ${result.triage.deferred.length}`,
+  );
+  if (result.triage.selected.length === 0) console.log("  (none)");
+  const pairByPool = new Map(
+    result.ranked.map((r) => [r.pool.address, `${r.pool.tokenXSymbol}/${r.pool.tokenYSymbol}`]),
+  );
+  for (const entry of result.triage.selected.slice(0, result.top)) {
+    const score = result.poolScores.get(entry.poolAddress);
+    const pair = (pairByPool.get(entry.poolAddress) ?? entry.poolAddress.slice(0, 8)).padEnd(18);
+    const value = entry.score === null ? "  n/a" : entry.score.toFixed(1).padStart(5);
+    const knownWeight = score ? score.knownWeight.toFixed(2) : "0.00";
+    const penalties = score && score.penalties.length > 0 ? `  [${score.penalties.join(",")}]` : "";
+    console.log(
+      `  ${pair}${entry.tier.padEnd(11)} score ${value}  known ${knownWeight}${penalties}`,
+    );
+  }
 }
 
 function printText(result: DiagResult): void {
@@ -145,6 +229,7 @@ function printText(result: DiagResult): void {
       `  ${pair.padEnd(18)} ${r.feeAprPct.toFixed(0).padStart(6)}% APR  TVL $${Math.round(r.pool.tvlUsd).toLocaleString().padStart(10)}  turn ${r.volumeTurnover.toFixed(2)}`,
     );
   }
+  printPoolScoreSection(result);
 }
 
 export function registerScanDiagCommand(program: Command): void {
@@ -162,11 +247,35 @@ export function registerScanDiagCommand(program: Command): void {
       const loadAll = async () => ({
         appConfig: await loadAppConfig(),
         universe: await loadUniverse(pages),
+        heldPoolAddresses: await loadHeldPoolAddresses(),
       });
-      const { appConfig, universe } =
+      const { appConfig, universe, heldPoolAddresses } =
         options.json === true ? await withConsoleOnStderr(loadAll) : await loadAll();
       const gateConfig = gateConfigFrom(appConfig);
       const { ranked, rejected } = gateAndRankMarketPools(universe, gateConfig);
+      // #709: score admitted pools from the already-fetched universe rows
+      // (zero extra RPC) and order the diagnostic triage held > watchlist >
+      // score. Diagnostic only — admission/ranking above is unchanged.
+      const nowMs = Date.now();
+      const poolScores = new Map<string, PoolScoreResult>();
+      for (const r of ranked) {
+        poolScores.set(
+          r.pool.address,
+          computePoolScore(poolScoreInputFromDiscoveredPool(r.pool, { nowMs })),
+        );
+      }
+      const triage = triagePoolCandidates(
+        ranked.map((r) => ({
+          poolAddress: r.pool.address,
+          score: poolScores.get(r.pool.address)?.score ?? null,
+        })),
+        {
+          heldPoolAddresses,
+          watchlistPoolAddresses: appConfig.watchlistPools,
+          limit: top > 0 ? top : undefined,
+          explorationQuota: top >= 3 ? 1 : 0,
+        },
+      );
       const result: DiagResult = {
         universe: universe.length,
         admitted: ranked.length,
@@ -174,6 +283,8 @@ export function registerScanDiagCommand(program: Command): void {
         histogram: summarizeRejections(rejected),
         ranked,
         top,
+        poolScores,
+        triage,
       };
       if (options.json) {
         printJson(result);
