@@ -22,6 +22,9 @@
  *     Effect v3 APIs (Context.Tag, Effect.catchAll, Effect.catchAllCause);
  *     historical docs/plan/** and docs/superpowers/** records are exempt
  *   - no two agent docs ship byte-identical content under different names
+ *   - every explicit env-only config key (ENV_ONLY_CONFIG_KEYS in
+ *     engine/config/fields.ts) is documented as env-only in
+ *     docs/environment.md (refused from config.toml/profiles/DB)
  *
  * Usage:
  *   bun run scripts/docs-audit.ts          # inventory + violations
@@ -688,6 +691,45 @@ function configCompletenessViolations(): Violation[] {
   return violations;
 }
 
+/**
+ * Explicit env-only keys (the ENV_ONLY_CONFIG_KEYS set in
+ * engine/config/fields.ts) must be documented AS env-only in
+ * docs/environment.md: a value refused from config.toml/profiles/DB by the
+ * loader must not be presented as a plain tuning key an operator can set
+ * in a profile. Secret-shaped/*_URL keys are env-only by classification
+ * and covered by the rows' wording; this gate covers the explicit set
+ * whose env-only-ness is invisible from the key name alone.
+ */
+function envOnlyDocViolations(): Violation[] {
+  const fieldsPath = "engine/config/fields.ts";
+  if (!existsSync(fieldsPath) || !existsSync("docs/environment.md")) return [];
+  const fields = readFileSync(fieldsPath, "utf8");
+  const block = /ENV_ONLY_CONFIG_KEYS[^=]*=\s*new Set\(\[([\s\S]*?)\]\)/.exec(fields);
+  if (block === null) {
+    return [
+      {
+        doc: fieldsPath,
+        claim: "ENV_ONLY_CONFIG_KEYS",
+        reason: "could not parse the explicit env-only key set",
+      },
+    ];
+  }
+  const names = [...(block[1] ?? "").matchAll(/"([A-Z][A-Z0-9_]*)"/g)].map((m) => m[1] ?? "");
+  const lines = readFileSync("docs/environment.md", "utf8").split("\n");
+  const violations: Violation[] = [];
+  for (const name of names) {
+    const documented = lines.some((line) => hasWordToken(line, name) && /env-only/i.test(line));
+    if (!documented) {
+      violations.push({
+        doc: "docs/environment.md",
+        claim: name,
+        reason: "explicit env-only key (engine/config/fields.ts) not documented as env-only",
+      });
+    }
+  }
+  return violations;
+}
+
 function migrationDocViolations(): Violation[] {
   if (!existsSync("docs/environment.md")) return [];
   const text = readFileSync("docs/environment.md", "utf8");
@@ -1244,6 +1286,7 @@ function checkDocs(entries: DocEntry[]): Violation[] {
     ...envExampleValueViolations(),
     ...profileViolations(),
     ...configCompletenessViolations(),
+    ...envOnlyDocViolations(),
     ...migrationDocViolations(),
   ];
 }

@@ -258,7 +258,11 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
   function loadPoolPriceOhlcv(
     options: Pick<OhlcvRequestOptions, "timeframe" | "limit" | "aggregate"> = {},
   ): Promise<GeckoOhlcvSignals | null> {
-    return getGeckoPoolOhlcv(frame.poolAddress, { ...options, currency: "token" })
+    return getGeckoPoolOhlcv(frame.poolAddress, {
+      ...options,
+      currency: "token",
+      baseUrl: rt.config.geckoTerminalApiUrl,
+    })
       .then((raw) =>
         raw === null
           ? null

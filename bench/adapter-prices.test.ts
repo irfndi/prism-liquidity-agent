@@ -764,6 +764,92 @@ describe("AdapterService getTokenPrices fallback behavior", () => {
     }
   });
 
+  it("uses the configured DefiLlama base URL from AppConfig, not process.env", async () => {
+    setDefillamaRequestIntervalMsForTest(0);
+    vi.stubEnv("DEFILLAMA_COINS_API_URL", "https://env-defillama.example");
+    const timestamp = Math.floor(Date.now() / 1_000);
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      const href = url instanceof Request ? url.url : url instanceof URL ? url.href : url;
+      requestedUrls.push(href);
+      if (href.includes("api.jup.ag/price/v3") || href.includes("lite-api.jup.ag/price/v3")) {
+        return new Response("{}", { status: 200 });
+      }
+      if (href.includes("defillama-config.example/prices/current/")) {
+        return new Response(
+          JSON.stringify({
+            coins: {
+              [`solana:${EXOTIC_MINT}`]: {
+                price: 5,
+                confidence: 0.99,
+                timestamp,
+                decimals: 6,
+                symbol: "EXOTIC",
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    try {
+      const prices = await readTokenPrices([EXOTIC_MINT], false, {
+        defillamaEnabled: true,
+        defillamaCoinsApiUrl: "https://defillama-config.example",
+      });
+      expect(prices[EXOTIC_MINT]).toBe(5);
+      expect(requestedUrls.some((u) => u.includes("env-defillama.example"))).toBe(false);
+    } finally {
+      restore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("sends the configured CoinGecko API key, not process.env", async () => {
+    vi.stubEnv("COINGECKO_API_KEY", "env-cg-key");
+    const coinGeckoKeys: Array<string | null> = [];
+    const restore = mockFetch(async (url: string | URL | Request, init?: RequestInit) => {
+      const href = url instanceof Request ? url.url : url instanceof URL ? url.href : url;
+      if (href.includes("api.jup.ag/price/v3") || href.includes("lite-api.jup.ag/price/v3")) {
+        return new Response(JSON.stringify({ code: 429, message: "Too many requests" }), {
+          status: 429,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (href.includes("/simple/price") && href.includes("solana")) {
+        // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+        const headers = new Headers(init?.headers as Record<string, string> | undefined);
+        coinGeckoKeys.push(headers.get("x-cg-pro-api-key"));
+        return new Response(JSON.stringify({ solana: { usd: 99 } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (href.includes("token_price/solana")) {
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    vi.spyOn(Connection.prototype, "getBalance").mockResolvedValue(1_000_000_000);
+    mockTokenAccountsByProgram([]);
+    try {
+      const layer = buildAdapterLayerWithWallet({ coingeckoApiKey: "config-cg-key" });
+      const balance = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.getWalletBalanceUsd();
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(balance).toBeCloseTo(99, 5);
+      expect(coinGeckoKeys.length).toBeGreaterThan(0);
+      expect(coinGeckoKeys.every((k) => k === "config-cg-key")).toBe(true);
+    } finally {
+      restore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("BR28 chunks Jupiter Price v3 requests at 50 ids (75 mints → 50 + 25, zero truncation)", async () => {
     const mints = Array.from({ length: 75 }, (_, index) => `JupChunkMint${index}`);
     const jupiterRequests: Array<ReadonlyArray<string>> = [];

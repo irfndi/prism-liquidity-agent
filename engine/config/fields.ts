@@ -522,14 +522,44 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
  * whose query string may carry a key.
  */
 const SECRET_KEY_RE = /(?:^|_)(?:API|KEY|SECRET|TOKEN|PRIVATE|PASSWORD)$/i;
+const SECRET_URL_KEY_RE = /_URLS?$/i;
 const SECRET_URL_KEYS: ReadonlySet<string> = new Set(["SOLANA_SEND_TX_RPC_URL"]);
 
 export function isSecretConfigKey(key: string): boolean {
   return SECRET_KEY_RE.test(key) || SECRET_URL_KEYS.has(key);
 }
 
+/** URL-bearing keys always belong in .env: they may carry API keys or userinfo
+ *  and redirect outbound traffic. */
+export function isUrlConfigKey(key: string): boolean {
+  return SECRET_URL_KEY_RE.test(key);
+}
+
+/** Env-only config keys that are neither secret-shaped nor URL-bearing but
+ *  must still never leave `.env`/process env (the credentials-file and
+ *  sqlite-vec extension locations, account-scoping identifiers, and the
+ *  module-only Pyth poller tunables that travel with the env-only
+ *  PYTH_API_KEY/PYTH_BASE_URL pair). Generic *_PATH tuning keys stay
+ *  config.toml-admissible; only truly credential/traffic-redirecting
+ *  slots are env-only. */
+const ENV_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  "CLOUDFLARE_ACCOUNT_ID",
+  "OPENCODE_ORG_ID",
+  "PRISM_CREDENTIALS_FILE",
+  "PRISM_VEC0_PATH",
+  "PYTH_ENABLED",
+  "PYTH_MAX_STALENESS_MS",
+]);
+
+/** True when a key's value must stay in env/.env (never config.toml/DB):
+ *  secrets, URL overrides, and the explicit env-only slots above. */
+export function isEnvOnlyConfigKey(key: string): boolean {
+  return isSecretConfigKey(key) || isUrlConfigKey(key) || ENV_ONLY_CONFIG_KEYS.has(key);
+}
+
 /** Every KNOWN key that must never be written to config.toml or the DB sidecar. */
 export const SECRET_KEYS: readonly string[] = KNOWN_CONFIG_KEYS.filter(isSecretConfigKey);
+export const ENV_ONLY_KEYS: readonly string[] = KNOWN_CONFIG_KEYS.filter(isEnvOnlyConfigKey);
 
 /**
  * AppConfig fields that are safe to swap at a scan-cycle boundary via SIGHUP.
@@ -654,6 +684,8 @@ export const HOT_RELOADABLE_CONFIG_KEYS: ReadonlyArray<string> = Object.freeze(
 export interface ConfigFieldSpec {
   readonly key: string;
   readonly secret: boolean;
+  /** Must stay in env/.env: refused from config.toml, profiles, and DB sidecar. */
+  readonly envOnly: boolean;
   readonly hotReloadable: boolean;
   /** AppConfig field name when this key is hot-reloadable. */
   readonly field: string | null;
@@ -663,6 +695,7 @@ export interface ConfigFieldSpec {
 export const CONFIG_FIELD_SPECS: ReadonlyArray<ConfigFieldSpec> = KNOWN_CONFIG_KEYS.map((key) => ({
   key,
   secret: isSecretConfigKey(key),
+  envOnly: isEnvOnlyConfigKey(key),
   hotReloadable: hotReloadableFieldFor(key) !== null,
   field: hotReloadableFieldFor(key),
 }));

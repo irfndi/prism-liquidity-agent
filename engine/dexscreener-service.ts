@@ -1,6 +1,7 @@
 import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
 import { DexScreenerService, type DexscreenerPoolStats } from "./contracts/market-and-external.js";
+import { ConfigService } from "./contracts/core.js";
 import type { JsonValue } from "./types.js";
 
 export type { DexscreenerPoolStats } from "./contracts/market-and-external.js";
@@ -393,7 +394,7 @@ async function fetchDexscreenerTokenChunk(
 export async function getDexscreenerTokenPrices(
   mints: ReadonlyArray<string>,
   options: {
-    readonly baseUrl?: string;
+    readonly baseUrl?: string | undefined;
     readonly timeoutMs?: number;
     readonly fetchImpl?: FetchLike;
   } = {},
@@ -484,7 +485,7 @@ async function fetchDexscreenerPoolStatsUncached(
   poolAddress: string,
   options: {
     readonly baseFeeRate: number;
-    readonly baseUrl?: string;
+    readonly baseUrl?: string | undefined;
     readonly timeoutMs?: number;
     readonly fetchImpl?: FetchLike;
   },
@@ -540,7 +541,7 @@ export async function getDexscreenerPoolStats(
   poolAddress: string,
   options: {
     readonly baseFeeRate: number;
-    readonly baseUrl?: string;
+    readonly baseUrl?: string | undefined;
     readonly timeoutMs?: number;
     readonly fetchImpl?: FetchLike;
   },
@@ -564,7 +565,7 @@ export async function getDexscreenerPoolStats(
 
 export interface DexscreenerPoolsStatsOptions {
   readonly baseFeeRates?: Readonly<Record<string, number>>;
-  readonly baseUrl?: string;
+  readonly baseUrl?: string | undefined;
   readonly timeoutMs?: number;
   readonly fetchImpl?: FetchLike;
 }
@@ -743,9 +744,24 @@ export async function getDexscreenerPoolsStats(
 // DexScreenerService Context.Tag (symmetric with GeckoTerminalLive). The module
 // functions, injectable FetchLike and pacing stay exactly as they are.
 
-export const DexScreenerLive = Layer.succeed(DexScreenerService, {
-  getPoolStats: (poolAddress, baseFeeRate) =>
-    Effect.promise(() => getDexscreenerPoolStats(poolAddress, { baseFeeRate })),
-  getPoolsStats: (addresses, baseFeeRates) =>
-    Effect.promise(() => getDexscreenerPoolsStats(addresses, { baseFeeRates: baseFeeRates ?? {} })),
-});
+export const DexScreenerLive = Layer.effect(
+  DexScreenerService,
+  Effect.gen(function* () {
+    // Config-first: the layered AppConfig value (env/.env via loadConfig)
+    // wins; the module functions keep their process.env fallback for
+    // standalone callers when the field is undefined.
+    const config = yield* ConfigService;
+    const baseUrl = config.dexscreenerApiUrl;
+    return {
+      getPoolStats: (poolAddress: string, baseFeeRate: number) =>
+        Effect.promise(() => getDexscreenerPoolStats(poolAddress, { baseFeeRate, baseUrl })),
+      getPoolsStats: (
+        addresses: readonly string[],
+        baseFeeRates?: Readonly<Record<string, number>>,
+      ) =>
+        Effect.promise(() =>
+          getDexscreenerPoolsStats(addresses, { baseFeeRates: baseFeeRates ?? {}, baseUrl }),
+        ),
+    };
+  }),
+);

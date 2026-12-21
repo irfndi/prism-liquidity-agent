@@ -2,17 +2,22 @@ import fs from "fs";
 import path from "path";
 import { getOrCreateInstallId } from "./install-id.js";
 import { getCurrentVersion } from "../engine/version.js";
-import { getPrismUserConfigDir } from "../engine/paths.js";
+import { resolvePrismApiBaseUrl, resolvePrismCredentialsFile } from "../engine/paths.js";
 import { requireSecureEndpointUrl } from "../engine/endpoint-url.js";
 
-const DEFAULT_API_URL = "https://prism-api.irfndi.workers.dev";
-
+/**
+ * Prism Cloud API base URL. The CLI has no AppConfig layer: load-env folds
+ * .env into process.env at entry, and PRISM_API_URL is env-only (refused
+ * from config.toml/DB), so process.env IS the layered value here.
+ */
 export function getApiBaseUrl(): string {
-  const raw = (process.env.PRISM_API_URL ?? "").trim() || DEFAULT_API_URL;
-  return requireSecureEndpointUrl(raw, "PRISM_API_URL");
+  return requireSecureEndpointUrl(resolvePrismApiBaseUrl(), "PRISM_API_URL");
 }
 
-export const CREDENTIALS_FILE = path.join(getPrismUserConfigDir(), "credentials.json");
+/** Credentials file path, resolved per call (PRISM_CREDENTIALS_FILE env wins). */
+export function credentialsFilePath(): string {
+  return resolvePrismCredentialsFile();
+}
 
 export interface ApiResponse<T> {
   ok: boolean;
@@ -98,8 +103,9 @@ export function readCredentials(): {
   createdAt: string;
 } | null {
   try {
-    if (!fs.existsSync(CREDENTIALS_FILE)) return null;
-    return JSON.parse(fs.readFileSync(CREDENTIALS_FILE, "utf-8"));
+    const credentialsFile = credentialsFilePath();
+    if (!fs.existsSync(credentialsFile)) return null;
+    return JSON.parse(fs.readFileSync(credentialsFile, "utf-8"));
   } catch {
     return null;
   }
@@ -131,14 +137,15 @@ export function writeCredentials(creds: {
   userId: string;
   createdAt: string;
 }): void {
-  const dir = path.dirname(CREDENTIALS_FILE);
+  const credentialsFile = credentialsFilePath();
+  const dir = path.dirname(credentialsFile);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  fs.writeFileSync(CREDENTIALS_FILE, JSON.stringify(creds, null, 2), {
+  fs.writeFileSync(credentialsFile, JSON.stringify(creds, null, 2), {
     mode: 0o600,
   });
-  fs.chmodSync(CREDENTIALS_FILE, 0o600);
+  fs.chmodSync(credentialsFile, 0o600);
 }
 
 type InstallPingBody = {

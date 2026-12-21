@@ -155,3 +155,36 @@ export function getPrismLogsPath(): string {
 export function ensurePrismConfigDir(): void {
   fs.mkdirSync(getPrismConfigDir(), { recursive: true, mode: 0o700 });
 }
+
+/** Built-in Prism Cloud API base URL (alerts/feedback/engine status/installs). */
+const DEFAULT_PRISM_API_BASE_URL = "https://prism-api.irfndi.workers.dev";
+
+/**
+ * Prism Cloud API base URL, config-first. A DEFINED config value wins even
+ * when empty (loadConfig resolution already folded env/.env in, so "" means
+ * "unset" -> built-in default); an UNDEFINED field (hand-built config
+ * fixtures, CLI paths without a config layer) falls back to process.env.
+ */
+export function resolvePrismApiBaseUrl(configured?: string): string {
+  if (configured !== undefined) {
+    const trimmed = configured.trim();
+    return trimmed.length > 0 ? trimmed : DEFAULT_PRISM_API_BASE_URL;
+  }
+  const fromEnv = process.env.PRISM_API_URL?.trim() ?? "";
+  return fromEnv.length > 0 ? fromEnv : DEFAULT_PRISM_API_BASE_URL;
+}
+
+/**
+ * Prism credentials file, config-first: a non-empty configured value wins,
+ * then PRISM_CREDENTIALS_FILE in process env, then the default
+ * `<config-dir>/credentials.json`. All three Prism authorizations (alerts,
+ * feedback, engine status) and the CLI credential store resolve through
+ * this one helper so a configured location is never silently ignored.
+ */
+export function resolvePrismCredentialsFile(configured?: string): string {
+  const fromConfig = configured?.trim() ?? "";
+  if (fromConfig.length > 0) return fromConfig;
+  const fromEnv = process.env.PRISM_CREDENTIALS_FILE?.trim() ?? "";
+  if (fromEnv.length > 0) return fromEnv;
+  return path.join(getPrismUserConfigDir(), "credentials.json");
+}

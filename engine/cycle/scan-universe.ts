@@ -752,7 +752,9 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           rt.config.stablecoinMints,
           SOL_MINT,
         );
-        const ohlcv: GeckoOhlcvSignals | null = await getGeckoPoolOhlcv(pool.address);
+        const ohlcv: GeckoOhlcvSignals | null = await getGeckoPoolOhlcv(pool.address, {
+          baseUrl: rt.config.geckoTerminalApiUrl,
+        });
         let rugcheck: RugCheckReport | null = null;
         if (assetMint) {
           rugcheck = await getCachedRugCheckReport(assetMint);

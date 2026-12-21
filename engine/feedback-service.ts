@@ -17,7 +17,7 @@ import {
 } from "./services.js";
 import { getCurrentVersion } from "./version.js";
 import { detectInstallMethod } from "./install-method.js";
-import { getPrismUserConfigDir } from "./paths.js";
+import { resolvePrismApiBaseUrl, resolvePrismCredentialsFile } from "./paths.js";
 import { isSecureEndpointUrl } from "./endpoint-url.js";
 
 const logger = createLogger("feedback");
@@ -163,11 +163,10 @@ function detectAgentId(): Effect.Effect<string, never> {
   });
 }
 
-function readPrismApiKey(): Effect.Effect<string | null, never> {
+function readPrismApiKey(configuredCredentialsFile?: string): Effect.Effect<string | null, never> {
   return Effect.try({
     try: () => {
-      const credentialsFile =
-        process.env.PRISM_CREDENTIALS_FILE ?? join(getPrismUserConfigDir(), "credentials.json");
+      const credentialsFile = resolvePrismCredentialsFile(configuredCredentialsFile);
       if (!existsSync(credentialsFile)) return null;
       // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
       const value = JSON.parse(readFileSync(credentialsFile, "utf-8")) as {
@@ -368,7 +367,7 @@ export const FeedbackLive = Layer.effect(
         };
         const hash = hashFeedback(feedback.summary, feedback.details, feedback.category);
         const reportedAt = Date.now();
-        const apiKey = yield* readPrismApiKey();
+        const apiKey = yield* readPrismApiKey(config.prismCredentialsFile);
         if (!apiKey) {
           // ponytail: local-first — no account, no network: persist to SQLite, keep the error shape so callers know cloud sync didn't happen
           yield* db.saveFeedback(
@@ -407,7 +406,7 @@ export const FeedbackLive = Layer.effect(
           return limited;
         }
 
-        const cloudUrl = resolveCloudFeedbackUrl(process.env.PRISM_API_URL);
+        const cloudUrl = resolveCloudFeedbackUrl(resolvePrismApiBaseUrl(config.prismApiUrl));
         if (cloudUrl === null) {
           logger.warn(
             "Refusing insecure PRISM_API_URL for feedback — https required (http only for loopback); storing feedback locally",

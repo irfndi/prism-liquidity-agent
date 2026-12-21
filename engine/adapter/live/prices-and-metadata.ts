@@ -679,9 +679,9 @@ export function createPricesAndMetadata(
     function probeDefillamaTokenMeta(mint: string): Effect.Effect<TokenMeta | null, never> {
       if (config.defillamaEnabled === false) return Effect.succeed(null);
       return Effect.gen(function* () {
-        const coins = yield* Effect.tryPromise(() => fetchDefillamaCoins([mint])).pipe(
-          Effect.catch(() => Effect.succeed(new Map<string, DefillamaCoinData>())),
-        );
+        const coins = yield* Effect.tryPromise(() =>
+          fetchDefillamaCoins([mint], { baseUrl: config.defillamaCoinsApiUrl }),
+        ).pipe(Effect.catch(() => Effect.succeed(new Map<string, DefillamaCoinData>())));
         const coin = coins.get(mint);
         if (coin?.decimals == null) return null;
         const meta: MutableTokenMeta = {
@@ -965,7 +965,9 @@ export function createPricesAndMetadata(
     ): Effect.Effect<Record<string, number>, never> {
       if (missing.length === 0 || config.defillamaEnabled === false) return Effect.succeed({});
       return Effect.gen(function* () {
-        const coins = yield* Effect.tryPromise(() => fetchDefillamaCoins(missing));
+        const coins = yield* Effect.tryPromise(() =>
+          fetchDefillamaCoins(missing, { baseUrl: config.defillamaCoinsApiUrl }),
+        );
         const result: Record<string, number> = {};
         for (const mint of missing) {
           const price = coins.get(mint)?.priceUsd;
@@ -983,7 +985,9 @@ export function createPricesAndMetadata(
     ): Effect.Effect<Record<string, number>, never> {
       if (missing.length === 0 || config.dexscreenerEnabled === false) return Effect.succeed({});
       return Effect.gen(function* () {
-        const fetched = yield* Effect.tryPromise(() => getDexscreenerTokenPrices(missing));
+        const fetched = yield* Effect.tryPromise(() =>
+          getDexscreenerTokenPrices(missing, { baseUrl: config.dexscreenerTokenApiUrl }),
+        );
         const result: Record<string, number> = {};
         for (const mint of missing) {
           const price = fetched.get(mint);
@@ -1004,7 +1008,13 @@ export function createPricesAndMetadata(
       const majors = missing.filter((mint) => mint in MAJOR_SPOT_COINGECKO_IDS);
       if (majors.length === 0) return Effect.succeed({});
       return Effect.gen(function* () {
-        const coinGeckoApiKey = process.env.COINGECKO_API_KEY?.trim() ?? "";
+        // Config-first: layered config.coingeckoApiKey wins; process.env is
+        // the fallback only for hand-built configs missing the field.
+        const coinGeckoApiKey = (
+          config.coingeckoApiKey ??
+          process.env.COINGECKO_API_KEY ??
+          ""
+        ).trim();
         const request = buildMajorSpotPriceRequest(majors, coinGeckoApiKey);
         if (request === null) return {};
         const res = yield* Effect.tryPromise(() => fetch(request.url, request.requestInit));
@@ -1040,7 +1050,11 @@ export function createPricesAndMetadata(
       if (missing.length === 0) return Effect.succeed({});
       return Effect.gen(function* () {
         const result: Record<string, number> = {};
-        const coinGeckoApiKey = process.env.COINGECKO_API_KEY?.trim() ?? "";
+        const coinGeckoApiKey = (
+          config.coingeckoApiKey ??
+          process.env.COINGECKO_API_KEY ??
+          ""
+        ).trim();
         for (let i = 0; i < missing.length; i += COINGECKO_BATCH_SIZE) {
           yield* fetchCoinGeckoBatch(
             missing.slice(i, i + COINGECKO_BATCH_SIZE),

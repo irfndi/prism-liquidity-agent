@@ -154,7 +154,10 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
             pnl: computeCycleUnrealizedPnl(rt.trackedPositions),
           })).pipe(
             Effect.flatMap(({ count, pnl: stoppedPnl }) =>
-              postEngineStatus("stopped", count, stoppedPnl),
+              postEngineStatus("stopped", count, stoppedPnl, {
+                apiBaseUrl: rt.config.prismApiUrl,
+                credentialsFile: rt.config.prismCredentialsFile,
+              }),
             ),
             Effect.timeout("4 seconds"),
             Effect.asVoid,

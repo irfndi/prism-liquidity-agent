@@ -610,7 +610,7 @@ async function fetchOhlcvPage(
  */
 export interface OhlcvRequestOptions {
   readonly limit?: number;
-  readonly baseUrl?: string;
+  readonly baseUrl?: string | undefined;
   readonly timeoutMs?: number;
   readonly cacheTtlMs?: number;
   readonly fetchImpl?: FetchLike;
@@ -637,10 +637,14 @@ function ohlcvCacheKey(
   timeframe: OhlcvTimeframe,
   currency: OhlcvPriceCurrency,
   aggregate: number | undefined,
+  effectiveBase: string,
 ): string {
+  // The endpoint is part of the key (mirrors gecko-terminal-service): stats
+  // fetched from one configured base URL must never be served for another.
   let base = timeframe === "day" ? poolAddress : `${poolAddress}:${timeframe}`;
   if (aggregate !== undefined) base = `${base}:agg${aggregate}`;
-  return currency === "token" ? `${base}:token` : base;
+  const withCurrency = currency === "token" ? `${base}:token` : base;
+  return `${effectiveBase}|${withCurrency}`;
 }
 
 function normalizeOhlcvAggregate(aggregate: number | undefined): number | undefined {
@@ -664,7 +668,7 @@ function resolveOhlcvRequest(
     fetchImpl: options.fetchImpl ?? fetch,
     timeoutMs: options.timeoutMs ?? REQUEST_TIMEOUT_MS,
     url: `${effectiveBase}/networks/solana/pools/${poolAddress}/ohlcv/${timeframe}?${aggregateParam}limit=${limit}${currencyParam}`,
-    cacheKey: ohlcvCacheKey(poolAddress, timeframe, currency, aggregate),
+    cacheKey: ohlcvCacheKey(poolAddress, timeframe, currency, aggregate, effectiveBase),
     ttlMs: options.cacheTtlMs ?? (timeframe === "day" ? CACHE_TTL_MS : INTRADAY_CACHE_TTL_MS),
   };
 }

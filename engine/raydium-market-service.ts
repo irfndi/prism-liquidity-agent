@@ -1022,11 +1022,12 @@ export const RaydiumMarketLive = Layer.effect(
   Effect.gen(function* () {
     const config = yield* ConfigService;
     const baseUrl = config.raydiumApiUrl;
+    const dexBaseUrl = config.dexscreenerApiUrl;
     return {
       getPool: (poolAddress: string) =>
-        Effect.promise(() => getRaydiumPool(poolAddress, { baseUrl })),
+        Effect.promise(() => getRaydiumPool(poolAddress, { baseUrl, dexBaseUrl })),
       getTopPools: (limit: number, poolType?: RaydiumPoolTypeFilter) =>
-        Effect.promise(() => getRaydiumTopPools(limit, { poolType, baseUrl })),
+        Effect.promise(() => getRaydiumTopPools(limit, { poolType, baseUrl, dexBaseUrl })),
     };
   }),
 );
