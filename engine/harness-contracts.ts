@@ -571,6 +571,8 @@ const lpScoreMetricFields = {
   grossLoss: nullable(num({ minimum: 0 })),
   profitFactor: nullable(num({ minimum: 0 })),
   totalDeposits: nullable(num({ minimum: 0 })),
+  capitalAtWorkUsd: optional(nullable(num({ minimum: 0 }))),
+  capitalEfficiencyReturnPct: optional(nullable(num())),
   returnOnCapitalPct: nullable(num()),
   winRatePct: nullable(num({ minimum: 0, maximum: 100 })),
   fees: nullable(num({ minimum: 0 })),
@@ -589,6 +591,7 @@ const lpScoreCoverageFields = {
   excludedDust: num({ minimum: 0, integer: true }),
   excludedIncomplete: num({ minimum: 0, integer: true }),
   excludedOpen: num({ minimum: 0, integer: true }),
+  includedOpen: optional(num({ minimum: 0, integer: true })),
   excludedOutsidePeriod: num({ minimum: 0, integer: true }),
   // Additive in schema v1: optional so pre-change payloads still validate.
   excludedRentUnaccounted: optional(num({ minimum: 0, integer: true })),
@@ -604,14 +607,17 @@ const lpScoreEvidenceFields = {
   requiredWeeks: num({ minimum: 0, integer: true }),
   factor: num({ minimum: 0, maximum: 1 }),
   level: str({ enum: ["limited", "developing", "full"] }),
+  qualifyingProfitThreshold: optional(num({ minimum: 0 })),
+  qualifyingProfitMet: optional(bool()),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 const lpScoreResultFields = {
   // Literal pins the current diagnostic model: a model bump must update this
   // frozen contract deliberately (the golden suite catches drift either way).
-  modelVersion: str({ literal: "prism-lp-diagnostic-v1" }),
+  modelVersion: str({ literal: "prism-lp-diagnostic-v2" }),
   official: bool({ literal: false }),
   status: str({ enum: ["ready", "provisional", "insufficient_data"] }),
+  scope: optional(str({ enum: ["closed-only", "closed-plus-open-diagnostic"] })),
   currency: str({ enum: ["usd", "sol"] }),
   fromMs: nullable(num()),
   toMs: nullable(num()),
@@ -635,6 +641,10 @@ const lpScoreFields = {
   usd: obj(lpScoreResultFields),
   // Additive in schema v1: optional so pre-change payloads still validate.
   windows: optional(field("object")),
+  activeScope: optional(field("object")),
+  policyCoverage: optional(field("object")),
+  calibration: optional(field("object")),
+  snapshotComparisons: optional(arr()),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 const strategyTimelineFields = {

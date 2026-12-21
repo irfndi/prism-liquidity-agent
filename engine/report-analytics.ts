@@ -35,7 +35,11 @@ import {
   type DailyPnlRow,
 } from "./ascii-charts.js";
 import { HARNESS_ENVELOPE_SCHEMA_VERSION } from "./harness-contracts.js";
-import { buildReportLpScore, type ReportLpScoreBlock } from "./lp-score.js";
+import {
+  buildReportLpScore,
+  type ReportLpScoreBlock,
+  type ReportLpScoreOptions,
+} from "./lp-score.js";
 import {
   classifyLedgerRow,
   emptyQuarantineByReason,
@@ -406,6 +410,8 @@ export interface ReportAnalyticsInput {
   /** Include the keyless Data API history fetch (network); default false. */
   readonly includeMeteoraHistory?: boolean | undefined;
   readonly meteoraHistoryOptions?: MeteoraHistoryClientOptions | undefined;
+  /** LP-score diagnostic options (e.g. optional open-position inclusion). */
+  readonly lpScoreOptions?: ReportLpScoreOptions | undefined;
 }
 
 interface SnapshotIndex {
@@ -1658,6 +1664,7 @@ export function buildReportAnalytics(
         })),
         nowMs,
         open,
+        input.lpScoreOptions,
       ),
       strategyTimeline: buildStrategyTimeline(
         configHistory,
