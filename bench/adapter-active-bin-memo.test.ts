@@ -292,6 +292,8 @@ interface StubPoolState {
   onBinsBatch?: () => void;
   /** Pools whose post-bins verify slice is served malformed (short bytes). */
   readonly verifyMalformedFor?: ReadonlySet<string>;
+  /** Sizes of JSON-RPC batches carrying bin-slice getAccountInfo reads. */
+  readonly binBatchSizes?: number[];
 }
 
 function brActiveSliceBytes(activeId: number, binStep: number): Buffer {
@@ -423,6 +425,14 @@ function brHandleJsonRpc(
   return brNullResponse(id);
 }
 
+function recordBrBinBatch(
+  state: StubPoolState,
+  entries: readonly JsonRpcRequest[],
+  servesBins: boolean,
+): void {
+  if (servesBins) state.binBatchSizes?.push(entries.length);
+}
+
 function installBrRpcStub(
   state: StubPoolState,
   options?: { batchError?: boolean; arrayBatchError?: boolean },
@@ -442,6 +452,7 @@ function installBrRpcStub(
     if (Array.isArray(parsed)) {
       // JSON-RPC batch (bins prefetch): each entry is a sliced getAccountInfo.
       const servesBins = parsed.some((entry) => entry.method === "getAccountInfo");
+      recordBrBinBatch(state, parsed, servesBins);
       if (servesBins && state.binsBatchServed !== true) {
         state.binsBatchServed = true;
         state.onBinsBatch?.();
@@ -868,6 +879,43 @@ describe("BR19/21 batched active-bin prefetch and cached bin prices", () => {
       rpc.restore();
       vi.restoreAllMocks();
       snapshotAndResetWireBytes();
+    }
+  });
+
+  it("chunks bins prefetch batches to ≤4 entries so free-tier RPC rate limits are not tripped", async () => {
+    const pools = Array.from({ length: 11 }, () => Keypair.generate().publicKey.toBase58());
+    const activeById = new Map(pools.map((pool) => [pool, BR_ACTIVE_BIN_ID]));
+    const state: StubPoolState = { activeById, slotPrice: 150n, binBatchSizes: [] };
+    const rpc = installBrRpcStub(state);
+    const windowReads = () =>
+      rpc.calls.filter(
+        (call) => call.method === "getAccountInfo" && call.length === 41 * BIN_SLOT_SIZE,
+      ).length;
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            yield* adapter.prefetchActiveSlices!(pools);
+            const sizes = state.binBatchSizes ?? [];
+            expect(sizes.length).toBeGreaterThan(1);
+            expect(Math.max(...sizes)).toBeLessThanOrEqual(4);
+            expect(sizes.every((size) => size > 0)).toBe(true);
+            expect(sizes.reduce((sum, size) => sum + size, 0)).toBeGreaterThanOrEqual(pools.length);
+            rpc.calls.length = 0;
+            for (const pool of pools) {
+              const binArray = yield* adapter.getBinArray(pool);
+              expect(binArray.activeBinId).toBe(BR_ACTIVE_BIN_ID);
+              expect(binArray.reservesKnown).toBe(true);
+            }
+            expect(windowReads()).toBe(0);
+          }),
+          makeBrAdapterLayer(),
+        ),
+      );
+    } finally {
+      rpc.restore();
+      vi.restoreAllMocks();
     }
   });
 

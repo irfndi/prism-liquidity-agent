@@ -1005,17 +1005,23 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
   // getBinArray always asks for the ±20 window, so a cold cycle otherwise
   // pays per pool: active slice + window slice(s) + verify slice, all
   // sequential. This prefetch collapses the window leg across the scan set:
-  // one JSON-RPC batch per ≤100 heterogeneous slices (getMultipleAccountsInfo
-  // carries ONE dataSlice for every account, so it cannot express per-pool
-  // windows — the batch hook can), then one getMultipleAccountsInfo per
-  // ≤100 pools re-reading the uniform 6 B active slice. A pool is recorded
+  // small paced JSON-RPC batches of ≤4 heterogeneous slices
+  // (getMultipleAccountsInfo carries ONE dataSlice for every account, so it
+  // cannot express per-pool windows — the batch hook can), then one
+  // getMultipleAccountsInfo per ≤100 pools re-reading the uniform 6 B active
+  // slice. A pool is recorded
   // into binsAroundMemo ONLY when the verify slice still equals the active
   // id the windows were fetched around (the same torn-window proof the
   // per-pool path makes); moved/mismatched/malformed pools are discarded
   // and fall back to that per-pool verified path unchanged. Immutable bin
   // prices decoded along the way stay in binPriceCache either way (BR19a).
+  //
+  // Free-tier providers count each JSON-RPC batch entry against their
+  // per-second request limit (a 44-entry batch trips Helius 429 even at
+  // the 500ms HTTP pacing). Four entries per batch keeps a paced scan
+  // under ~8 RPC sub-calls/sec per endpoint.
   const PREFETCH_BINS_HALF_RANGE = 20;
-  const PREFETCH_BINS_BATCH_CHUNK_SIZE = 100;
+  const PREFETCH_BINS_BATCH_CHUNK_SIZE = 4;
 
   function fetchPrefetchSliceBatchStrict(
     queries: ReadonlyArray<SlicedAccountQuery>,
