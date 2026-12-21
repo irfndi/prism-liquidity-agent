@@ -10,7 +10,9 @@ import type {
   SystemOneVerdictRecord,
 } from "../types.js";
 import { getEmbedding } from "../embeddings.js";
+import type { SystemOneObservedEventLabels } from "../systemone-calibration.js";
 import { hasVecMemoryTable } from "../db.js";
+import { stampSystemOneObservedLabelsForPosition } from "./systemone-labels.js";
 import {
   DbRow,
   VEC_MEMORY_MAX_AGE_MS,
@@ -213,6 +215,23 @@ interface AuditMemoryStore {
     readonly positionId: string;
     readonly ladderPairId?: string | null | undefined;
   }) => Effect.Effect<number, Error>;
+  /**
+   * Link the latest OK verdict for (cycleId, poolAddress) to a position:
+   * updates it when still unlinked, else inserts a linked from_cache
+   * consumption copy (a second ENTER on the same pool+cycle — normal +
+   * idle-redeploy — must not steal the first position's row). Returns the
+   * linked/inserted verdict id, or null when no OK verdict exists.
+   */
+  readonly linkSystemOneVerdictsByCyclePool?: (input: {
+    readonly cycleId: string;
+    readonly poolAddress: string;
+    readonly positionId: string;
+    readonly ladderPairId?: string | null | undefined;
+  }) => Effect.Effect<number | null, Error>;
+  /** Stamp observed-event labels for a just-closed position (idempotent). */
+  readonly stampSystemOneObservedLabels?: (
+    positionId: string,
+  ) => Effect.Effect<SystemOneObservedEventLabels | null, Error>;
   readonly pruneSystemOneVerdicts?: (
     olderThanMs: number,
     chunkSize?: number,
@@ -631,6 +650,111 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
             input.verdictId,
           );
         },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    // oxlint-disable-next-line complexity -- three-step link (already-linked / unlinked / consumption copy).
+    linkSystemOneVerdictsByCyclePool: (input) =>
+      Effect.try({
+        try: () => {
+          const already = queryOne<{ id: number }>(
+            db,
+            `SELECT id FROM systemone_verdicts WHERE position_id = ? ORDER BY id DESC LIMIT 1`,
+            input.positionId,
+          );
+          if (already !== null) return Number(already.id);
+          const unlinked = queryOne<{ id: number }>(
+            db,
+            `SELECT id FROM systemone_verdicts
+             WHERE cycle_id = ? AND pool_address = ? AND position_id IS NULL AND failure IS NULL
+             ORDER BY id DESC LIMIT 1`,
+            input.cycleId,
+            input.poolAddress,
+          );
+          if (unlinked !== null) {
+            runOne(
+              db,
+              `UPDATE systemone_verdicts
+               SET position_id = ?, ladder_pair_id = COALESCE(?, ladder_pair_id)
+               WHERE id = ?`,
+              input.positionId,
+              input.ladderPairId ?? null,
+              Number(unlinked.id),
+            );
+            return Number(unlinked.id);
+          }
+          const source = queryOne<DbRow>(
+            db,
+            `SELECT * FROM systemone_verdicts
+             WHERE cycle_id = ? AND pool_address = ? AND failure IS NULL
+             ORDER BY id DESC LIMIT 1`,
+            input.cycleId,
+            input.poolAddress,
+          );
+          if (source === null) return null;
+          const columnNames = new Set(
+            queryAll<{ name: string }>(db, `PRAGMA table_info(systemone_verdicts)`).map(
+              (row) => row.name,
+            ),
+          );
+          const hasObserved = columnNames.has("observed_labels_at");
+          const nowMs = Date.now();
+          const cacheAgeMs = Math.max(0, nowMs - Number(source.timestamp ?? nowMs));
+          // SAFETY: bun:sqlite run returns {lastInsertRowid} at runtime; named helper shape.
+          const result = (
+            db.run as (
+              sql: string,
+              ...params: unknown[]
+            ) => { lastInsertRowid: number | bigint }
+          )(
+            hasObserved
+              ? `INSERT INTO systemone_verdicts (
+                   timestamp, budget_reserved_at_ms, request_id, cycle_id, pool_address,
+                   position_id, ladder_pair_id, provider, model, contract_version,
+                   stats_source, fees_measured, from_cache, cache_age_ms, judgments_json, failure,
+                   estimated_cost_usd, halve_applied, stress_score, threshold, provider_attempted,
+                   observed_drain_risk, observed_wash_manipulation, observed_spike_exhaustion,
+                   observed_labels_at, observed_labels_source
+                 ) VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?)`
+              : `INSERT INTO systemone_verdicts (
+                   timestamp, budget_reserved_at_ms, request_id, cycle_id, pool_address,
+                   position_id, ladder_pair_id, provider, model, contract_version,
+                   stats_source, fees_measured, from_cache, cache_age_ms, judgments_json, failure,
+                   estimated_cost_usd, halve_applied, stress_score, threshold, provider_attempted
+                 ) VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, NULL, 0, ?, ?, ?, ?)`,
+            nowMs,
+            source.cycle_id ?? input.cycleId,
+            source.pool_address ?? input.poolAddress,
+            input.positionId,
+            input.ladderPairId ?? source.ladder_pair_id ?? null,
+            source.provider ?? "",
+            source.model ?? "",
+            source.contract_version ?? "",
+            source.stats_source ?? null,
+            source.fees_measured ?? 0,
+            cacheAgeMs,
+            source.judgments_json ?? null,
+            source.stress_score ?? null,
+            source.threshold ?? null,
+            source.provider_attempted ?? 1,
+            ...(hasObserved
+              ? [
+                  source.observed_drain_risk ?? null,
+                  source.observed_wash_manipulation ?? null,
+                  source.observed_spike_exhaustion ?? null,
+                  source.observed_labels_at ?? null,
+                  source.observed_labels_source ?? null,
+                ]
+              : []),
+          );
+          return Number(result.lastInsertRowid);
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    stampSystemOneObservedLabels: (positionId) =>
+      Effect.try({
+        try: () => stampSystemOneObservedLabelsForPosition(db, positionId),
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),
 

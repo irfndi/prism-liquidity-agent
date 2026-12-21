@@ -21,6 +21,7 @@ import {
   tryDb,
   writeBooleanColumn,
 } from "./context.js";
+import { stampSystemOneObservedLabelsForPosition } from "./systemone-labels.js";
 
 interface PositionStore {
   readonly savePosition: (pos: {
@@ -816,12 +817,14 @@ export function createPositionStore(db: Database): PositionStore {
 
     markPaperExited: (positionId) =>
       tryDb(() => {
+        const exitedAt = Date.now();
         runOne(
           db,
           "UPDATE positions SET paper_exited_at = ? WHERE position_id = ?",
-          Date.now(),
+          exitedAt,
           positionId,
         );
+        stampSystemOneObservedLabelsForPosition(db, positionId, exitedAt);
       }),
 
     closePosition: (positionId, realizedPnlUsd, realizedPnlSol, currentValueUsd) =>
@@ -846,11 +849,12 @@ export function createPositionStore(db: Database): PositionStore {
               positionId,
             });
           }
+          const closedAtMs = Date.now();
           requireOneChange(
             runOne(
               db,
               "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, current_value_usd = COALESCE(?, current_value_usd), close_pending_verification_at = NULL WHERE position_id = ?",
-              Date.now(),
+              closedAtMs,
               realizedPnlUsd,
               realizedPnlSol ?? null,
               currentValueUsd ?? null,
@@ -858,6 +862,7 @@ export function createPositionStore(db: Database): PositionStore {
             ),
             `closePosition ${positionId}`,
           );
+          stampSystemOneObservedLabelsForPosition(db, positionId, closedAtMs);
         },
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),

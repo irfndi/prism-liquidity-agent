@@ -1,4 +1,5 @@
 import type { Effect } from "effect";
+import type { SystemOneObservedEventLabels } from "../systemone-calibration.js";
 import type {
   PoolCooldown,
   SignalSnapshot,
@@ -84,6 +85,23 @@ export interface DbSignalsApi {
     readonly positionId: string;
     readonly ladderPairId?: string | null | undefined;
   }) => Effect.Effect<number, Error>;
+
+  /**
+   * Link the latest OK verdict for (cycleId, poolAddress) to a position
+   * (update when unlinked, else a linked from_cache consumption copy).
+   * Returns the linked/inserted verdict id or null when none exists.
+   */
+  readonly linkSystemOneVerdictsByCyclePool?: (input: {
+    readonly cycleId: string;
+    readonly poolAddress: string;
+    readonly positionId: string;
+    readonly ladderPairId?: string | null | undefined;
+  }) => Effect.Effect<number | null, Error>;
+
+  /** Stamp observed-event labels for a just-closed position (idempotent). */
+  readonly stampSystemOneObservedLabels?: (
+    positionId: string,
+  ) => Effect.Effect<SystemOneObservedEventLabels | null, Error>;
 
   /** Chunked retention pruning for systemone_verdicts (olderThanMs cutoff). */
   readonly pruneSystemOneVerdicts?: (

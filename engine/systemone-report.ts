@@ -48,6 +48,13 @@ export interface SystemOneReportVerdictRow {
   readonly position: SystemOneReportPosition | null;
   /** Observed drain/manipulation/exhaustion event labels, when recorded. */
   readonly observedEvents?: SystemOneObservedEventLabels | null | undefined;
+  /**
+   * When observed labels were stamped for this verdict (null = never
+   * stamped: closed before the calibration pipeline existed, or the DB
+   * predates migration v50). Distinguishes "pipeline unwired" from
+   * "stamped but every label unknown".
+   */
+  readonly observedLabelsAtMs?: number | null | undefined;
 }
 
 export interface SystemOneReportReservationRow {
@@ -64,7 +71,7 @@ export interface SystemOneReportOptions {
   readonly nowMs: number;
   /** Durable pre-dispatch reservations (full request cost, one per request). */
   readonly reservations?: ReadonlyArray<SystemOneReportReservationRow> | undefined;
-  /** Restrict every aggregate (verdicts/coverage/calibration/expectancy/spend) to one provider. */
+<  /** Restrict every aggregate (verdicts/coverage/calibration/expectancy/spend) to one provider. */
   readonly provider?: string | null | undefined;
   /** Restrict every aggregate to one model (combined with provider when both set). */
   readonly model?: string | null | undefined;
@@ -72,6 +79,13 @@ export interface SystemOneReportOptions {
   readonly configuredProvider?: string | null | undefined;
   /** Currently configured model, echoed for the human summary (never drives math). */
   readonly configuredModel?: string | null | undefined;
+  /**
+   * Distinct positions closed inside the report window (all closes, not just
+   * verdict-linked ones) — the coverage denominator. When omitted, the
+   * builder falls back to the distinct closed positions reachable from the
+   * verdict rows themselves.
+   */
+  readonly closedPositionsInWindow?: number | undefined;
 }
 
 /** Provider/model restriction applied by the SQL loaders and the pure builder. */
@@ -167,13 +181,30 @@ export interface SystemOneReport {
   readonly coverage: {
     readonly linkedVerdicts: number;
     readonly closedLinkedSamples: number;
+    /** Priced linked closes / all closes in window (1.0 = every close linked). */
+    readonly closedPositionsInWindow: number;
     readonly coverageRate: number | null;
+    /** Linked verdict rows / attempted verdict rows (separate stat). */
+    readonly verdictLinkageRate: number | null;
   };
   readonly calibration: {
     readonly available: boolean;
     readonly reason: string | null;
+    /** Any verdict carries a label stamp (pipeline ran at least once). */
+    readonly pipelineWired: boolean;
+    /** Verdict rows with at least one non-null observed label. */
+    readonly labeledVerdicts: number;
+    /** Distinct positions pairing a scored judgment with a non-null label. */
+    readonly linkedLabelSamples: number;
   };
   readonly brier: {
+    readonly drain_risk: number | null;
+    readonly wash_manipulation: number | null;
+    readonly spike_exhaustion: number | null;
+    readonly regime_stress: number | null;
+  };
+  /** Base-rate Brier (predict the outcome mean for everyone) per Noul. */
+  readonly brierBaseRate: {
     readonly drain_risk: number | null;
     readonly wash_manipulation: number | null;
     readonly spike_exhaustion: number | null;
@@ -202,6 +233,17 @@ export interface SystemOneReport {
     readonly bothCohortsPresent: boolean;
     readonly positiveHighNetPnl: boolean;
     readonly expectancyLift: boolean;
+    /** Each cohort has n >= max(10, minSamples/2) samples. */
+    readonly perCohortMinSamples: boolean;
+    readonly avgPnlLift: boolean;
+    readonly winRateNonNegative: boolean;
+    readonly profitFactorLift: boolean;
+    readonly positiveHighAvgPnl: boolean;
+    readonly calibrationAvailable: boolean;
+    /** Every scored Noul beats its base-rate Brier (and at least one scored). */
+    readonly brierBeatsBaseRate: boolean;
+    /** All closed samples come from one provider/model/contract. */
+    readonly singleProviderModel: boolean;
   };
   /** Provider/model restriction this report was built under (null = unrestricted). */
   readonly filter: {
@@ -366,6 +408,8 @@ function mean(values: ReadonlyArray<number>): number | null {
 
 interface BrierAndBuckets {
   readonly brier: number | null;
+  /** Brier of the base-rate forecaster (predicts the outcome mean for all). */
+  readonly baseBrier: number | null;
   readonly buckets: ReadonlyArray<SystemOneReliabilityBucket>;
 }
 
@@ -376,6 +420,13 @@ function computeBrierAndBuckets(
     samples.length === 0
       ? null
       : samples.reduce((sum, sample) => sum + (sample.prediction - sample.outcome) ** 2, 0) /
+        samples.length;
+  const outcomeMean =
+    samples.length === 0 ? null : mean(samples.map((sample) => sample.outcome));
+  const baseBrier =
+    outcomeMean === null
+      ? null
+      : samples.reduce((sum, sample) => sum + (outcomeMean - sample.outcome) ** 2, 0) /
         samples.length;
   const ranges: ReadonlyArray<readonly [number, number]> = [
     [0, 0.2],
@@ -401,7 +452,7 @@ function computeBrierAndBuckets(
             members.length,
     };
   });
-  return { brier, buckets };
+  return { brier, baseBrier, buckets };
 }
 
 function computeCohort(pnls: ReadonlyArray<number>): SystemOneExpectancyCohort {
@@ -443,6 +494,9 @@ interface ClosedSample {
   readonly exitReason: string | null;
   readonly judgments: { readonly [key: string]: JsonValue } | null;
   readonly stress: number | null;
+  readonly provider: string;
+  readonly model: string;
+  readonly contractVersion: string;
 }
 
 function collectClosedSamples(
@@ -469,6 +523,9 @@ function collectClosedSamples(
       exitReason: row.position.exitReason,
       judgments,
       stress: stressForRow(row, judgments),
+      provider: row.provider,
+      model: row.model,
+      contractVersion: row.contractVersion,
     };
     const existing = byPosition.get(row.positionId);
     if (existing === undefined || sample.verdictId > existing.verdictId) {
@@ -620,9 +677,17 @@ export function buildSystemOneReport(
     }
   }
   const calibrationAvailable = NOUL_KEYS.some((key) => samplesByNoul[key].length > 0);
+  const pipelineWired = rows.some(
+    (row) => row.observedLabelsAtMs !== null && row.observedLabelsAtMs !== undefined,
+  );
+  const labeledVerdicts = rows.filter((row) => hasObservedEventLabel(row.observedEvents)).length;
   const noulMetrics: Record<
     NoulKey,
-    { brier: number | null; buckets: ReadonlyArray<SystemOneReliabilityBucket> }
+    {
+      brier: number | null;
+      baseBrier: number | null;
+      buckets: ReadonlyArray<SystemOneReliabilityBucket>;
+    }
   > = {
     drain_risk: computeBrierAndBuckets(samplesByNoul.drain_risk),
     wash_manipulation: computeBrierAndBuckets(samplesByNoul.wash_manipulation),
