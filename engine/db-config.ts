@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
 import fs from "fs";
-import { PublicKey } from "@solana/web3.js";
 import { createLogger } from "./logger.js";
 import { setupCustomSQLite } from "./db.js";
+import { isValidSolanaPublicKey } from "./solana-public-key.js";
 import { INTENTIONAL_EMPTY_KEYS } from "./config-toml.js";
 import type { AppConfig } from "./config/types.js";
 import {
@@ -1047,11 +1047,7 @@ function parsePubkeyListDbConfigValue(trimmed: string): string[] | null {
     .map((s) => s.trim())
     .filter(Boolean);
   for (const candidate of list) {
-    try {
-      new PublicKey(candidate);
-    } catch {
-      return null;
-    }
+    if (!isValidSolanaPublicKey(candidate)) return null;
   }
   return list;
 }

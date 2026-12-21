@@ -12,7 +12,6 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
-import { PublicKey } from "@solana/web3.js";
 import {
   configTomlPath,
   configValueContainsSecret,
@@ -25,6 +24,7 @@ import {
 } from "../../engine/config-toml.js";
 import { getPrismConfigDir, getPrismEnvPath } from "../../engine/paths.js";
 import { findDbConfigSpec, parseDbConfigValue } from "../../engine/db-config.js";
+import { isValidSolanaPublicKey } from "../../engine/solana-public-key.js";
 import { parseConfigBoolean } from "../../engine/config-service.js";
 import { stampConfigVersionMarker } from "../../engine/config/version-status.js";
 import { recordConfigHistoryViaCli } from "./config-history.js";
@@ -147,9 +147,7 @@ export function validateProfileValues(values: ReadonlyMap<string, string>): stri
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean)) {
-        try {
-          new PublicKey(entry);
-        } catch {
+        if (!isValidSolanaPublicKey(entry)) {
           errors.push(`WATCHLIST_POOLS entry is not a valid Solana public key: ${entry}`);
         }
       }
