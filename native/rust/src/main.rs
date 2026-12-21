@@ -6601,8 +6601,13 @@ mod discovery {
             score -= 0.15;
         }
         if fees_measured && volume24h_usd > 0.0 {
-            let fee_rate = fees24h_usd / volume24h_usd;
-            if fee_rate < 0.0002 || fee_rate > 0.02 {
+            // Basis-point quantization mirrors TS `checkVolumeAuthenticity`
+            // (Math.round(rate*10000)): lower floor 2 bps, legacy upper ceiling
+            // 200 bps when no pool fee-config metadata is available (the
+            // screener path carries no base/dynamic fee fields; the live
+            // PoolState ceiling is configured base + dynamic + 100 bps).
+            let fee_rate_bps = ((fees24h_usd / volume24h_usd) * 10_000.0).round();
+            if fee_rate_bps < 2.0 || fee_rate_bps > 200.0 {
                 score -= 0.2;
             }
         }
@@ -12097,6 +12102,23 @@ mod tests {
         // Zero TVL fails authenticity first (score 0), never a divide panic.
         assert!(screen_gates(vec![pool("Z1", 0.0, 300_000.0, 500.0)], &loose).is_empty());
         assert_eq!(check_volume_authenticity(0.0, 300_000.0, 500.0, true), 0.0);
+        // Fee-rate band is inclusive at both basis-point bounds (2..=200 bps).
+        assert_eq!(
+            check_volume_authenticity(1_000_000.0, 10_000.0, 2.0, true),
+            1.0
+        );
+        assert_eq!(
+            check_volume_authenticity(1_000_000.0, 10_000.0, 1.0, true),
+            0.8
+        );
+        assert_eq!(
+            check_volume_authenticity(1_000_000.0, 10_000.0, 200.0, true),
+            1.0
+        );
+        assert_eq!(
+            check_volume_authenticity(1_000_000.0, 10_000.0, 201.0, true),
+            0.8
+        );
         // Stable ties: equal fee/TVL keeps payload order (TS Array.sort).
         let ties = vec![
             pool("C3", 1_000_000.0, 500_000.0, 100_000.0),

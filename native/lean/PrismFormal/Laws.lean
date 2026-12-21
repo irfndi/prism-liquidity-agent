@@ -671,6 +671,22 @@ theorem volume_auth_at_threshold_holds : (volume_auth_fires (true) (700) (700)) 
 
 theorem volume_auth_unmeasured_never_fires : (volume_auth_fires (false) (0) (700)) = false := by decide
 
+theorem volume_auth_fee_ceiling_default : (volume_auth_fee_rate_ceiling_bps (false) (200) (169)) = 200 := by decide
+
+theorem volume_auth_fee_ceiling_configured_bin100 : (volume_auth_fee_rate_ceiling_bps (true) (200) (169)) = 469 := by decide
+
+theorem volume_auth_fee_ceiling_floor : (volume_auth_fee_rate_ceiling_bps (true) (25) (0)) = 200 := by decide
+
+theorem volume_auth_fee_solc_within_configured_band : (volume_auth_fee_rate_outlier (true) (319) (true) (200) (169)) = false := by decide
+
+theorem volume_auth_fee_above_configured_band : (volume_auth_fee_rate_outlier (true) (470) (true) (200) (169)) = true := by decide
+
+theorem volume_auth_fee_below_floor : (volume_auth_fee_rate_outlier (true) (1) (false) (0) (0)) = true := by decide
+
+theorem volume_auth_fee_default_ceiling_outlier : (volume_auth_fee_rate_outlier (true) (201) (false) (0) (0)) = true := by decide
+
+theorem volume_auth_fee_unmeasured_never_outlier : (volume_auth_fee_rate_outlier (false) (1000) (true) (200) (169)) = false := by decide
+
 theorem lane_cap_zero_means_unlimited : (lane_cap_allows (99) (0)) = true := by decide
 
 theorem lane_cap_below_allows : (lane_cap_allows (2) (3)) = true := by decide

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   DLMMStrategy,
+  passesMeasuredCandidateGates,
   preFilterFailures,
   recommendStrategy,
   refreshConfigBackedThresholds,
@@ -82,6 +83,79 @@ describe("DLMMStrategy", () => {
     it("flags outlier fee rate (too high)", () => {
       const pool = makePool({ volume24hUsd: 100_000, fees24hUsd: 5_000 });
       const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      expect(result.flags.some((f: string) => f.includes("outlier"))).toBe(true);
+    });
+
+    it("respects configured base+dynamic fee ceiling for high-fee binStep-100 pools (SOLC/SOL live case)", () => {
+      const pool = makePool({
+        tvlUsd: 53_470.687,
+        volume24hUsd: 67_045.854,
+        fees24hUsd: 2_136.529,
+        binStep: 100,
+        baseFeeRate: 0.02,
+        dynamicFeePct: 1.6875,
+      });
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      expect(result.score).toBe(1);
+      expect(result.flags).toEqual([]);
+      expect(
+        passesMeasuredCandidateGates(
+          true,
+          15.16,
+          1.2,
+          true,
+          result.score,
+          true,
+          1,
+          53_470.687,
+          20_000,
+        ),
+      ).toBe(true);
+    });
+
+    it("falls back to baseFeePct when baseFeeRate is absent", () => {
+      const pool = makePool({
+        tvlUsd: 100_000,
+        volume24hUsd: 100_000,
+        fees24hUsd: 2_263,
+        baseFeePct: 2.5,
+        dynamicFeePct: 1.6875,
+      });
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      expect(result.score).toBe(1);
+      expect(result.flags).toEqual([]);
+    });
+
+    it("still penalizes a measured fee rate above the configured ceiling", () => {
+      const pool = makePool({
+        tvlUsd: 100_000,
+        volume24hUsd: 100_000,
+        fees24hUsd: 4_700,
+        baseFeeRate: 0.02,
+        dynamicFeePct: 1.6875,
+      });
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      expect(result.score).toBe(0.8);
+      expect(result.flags.some((f: string) => f.includes("outlier"))).toBe(true);
+    });
+
+    it("uses max(2%, baseFeeRate + 1pp) ceiling when dynamicFeePct is absent", () => {
+      const within = makePool({
+        tvlUsd: 100_000,
+        volume24hUsd: 100_000,
+        fees24hUsd: 2_500,
+        baseFeeRate: 0.02,
+      });
+      expect(DLMMStrategy.checkVolumeAuthenticity(within, true)).toEqual({ score: 1, flags: [] });
+
+      const above = makePool({
+        tvlUsd: 100_000,
+        volume24hUsd: 100_000,
+        fees24hUsd: 3_100,
+        baseFeeRate: 0.02,
+      });
+      const result = DLMMStrategy.checkVolumeAuthenticity(above, true);
+      expect(result.score).toBe(0.8);
       expect(result.flags.some((f: string) => f.includes("outlier"))).toBe(true);
     });
 

@@ -412,6 +412,18 @@ private def runKernel : String → List String → Option String
       let auth ← parseNat b
       let thr ← parseNat c
       return toString (volume_auth_fires meas auth thr)
+  | "volume_auth_fee_rate_ceiling_bps", [a, b, c] => do
+      let hasCfg ← parseBool a
+      let base ← parseNat b
+      let dyn ← parseNat c
+      return toString (volume_auth_fee_rate_ceiling_bps hasCfg base dyn)
+  | "volume_auth_fee_rate_outlier", [a, b, c, d, e] => do
+      let meas ← parseBool a
+      let fee ← parseNat b
+      let hasCfg ← parseBool c
+      let base ← parseNat d
+      let dyn ← parseNat e
+      return toString (volume_auth_fee_rate_outlier meas fee hasCfg base dyn)
   -- AX-O: runner admission + risk halt/count/allocation gates.
   | "signed_ge", [a, b, c, d] => do
       let an ← parseBool a

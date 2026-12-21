@@ -13,6 +13,7 @@
 import { describe, it, expect } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
 import {
+  DLMMStrategy,
   clampThreshold,
   nudgeThreshold,
   driftGateRejected,
@@ -127,6 +128,7 @@ import {
   type ActionType,
   type AgentDecision,
   type PoolMetrics,
+  type PoolState,
   type OrcaPaperPositionRecord,
   type Position,
   type RaydiumPaperPositionRecord,
@@ -937,6 +939,44 @@ describeIf("lean parity", () => {
         `K.candidate_gates(${leanBool(v.feesKnown)}, ${Math.round(v.ratio * 1000)}n, ${Math.round(v.min * 1000)}n, ${leanBool(v.volKnown)}, ${Math.round(v.auth * 1000)}n, ${leanBool(v.binKnown)}, ${Math.round(v.binUtil * 1000)}n, ${v.tvl}n, ${v.minTvl}n)`,
       );
       expect(lean).toBe(ts);
+    }
+  });
+
+  it("volume-auth fee-rate band matches volume_auth_fee_rate_outlier/ceiling", () => {
+    const vectors = [
+      { measured: true, feeBps: 319, hasConfig: true, baseBps: 200, dynamicBps: 169 },
+      { measured: true, feeBps: 469, hasConfig: true, baseBps: 200, dynamicBps: 169 },
+      { measured: true, feeBps: 470, hasConfig: true, baseBps: 200, dynamicBps: 169 },
+      { measured: true, feeBps: 1, hasConfig: false, baseBps: 0, dynamicBps: 0 },
+      { measured: true, feeBps: 2, hasConfig: false, baseBps: 0, dynamicBps: 0 },
+      { measured: true, feeBps: 201, hasConfig: false, baseBps: 0, dynamicBps: 0 },
+      { measured: true, feeBps: 250, hasConfig: true, baseBps: 200, dynamicBps: 0 },
+      { measured: false, feeBps: 1_000, hasConfig: true, baseBps: 200, dynamicBps: 169 },
+    ] as const;
+    for (const v of vectors) {
+      const ceilingLean = runLeanNat(
+        `K.volume_auth_fee_rate_ceiling_bps(${leanBool(v.hasConfig)}, ${v.baseBps}n, ${v.dynamicBps}n)`,
+      );
+      const expectedCeiling = v.hasConfig ? Math.max(200, v.baseBps + v.dynamicBps + 100) : 200;
+      expect(Number(ceilingLean), JSON.stringify(v)).toBe(expectedCeiling);
+
+      const pool = {
+        tvlUsd: 1_000_000,
+        volume24hUsd: 10_000,
+        fees24hUsd: v.feeBps,
+        baseFeeRate: v.hasConfig ? v.baseBps / 10_000 : null,
+        dynamicFeePct: v.hasConfig && v.dynamicBps > 0 ? v.dynamicBps / 100 : null,
+      };
+      // SAFETY: checkVolumeAuthenticity reads only those PoolState scalars;
+      // the partial object mirrors bench/strategy.test.ts and the gold harness.
+      const poolState = pool as PoolState;
+      const tsOutlier = DLMMStrategy.checkVolumeAuthenticity(poolState, v.measured).flags.some(
+        (f) => f.includes("outlier"),
+      );
+      const leanOutlier = runLeanBool(
+        `K.volume_auth_fee_rate_outlier(${leanBool(v.measured)}, ${v.feeBps}n, ${leanBool(v.hasConfig)}, ${v.baseBps}n, ${v.dynamicBps}n)`,
+      );
+      expect(leanOutlier, JSON.stringify(v)).toBe(tsOutlier);
     }
   });
 

@@ -531,6 +531,24 @@ def expected_profit_blocks (measurable : Bool) (gross_c cost_c min_net_c : Nat) 
 def volume_auth_fires (measured : Bool) (auth_milli threshold_milli : Nat) : Bool :=
   measured && decide (auth_milli < threshold_milli)
 
+/-- Volume-authenticity fee-rate outlier band (`checkVolumeAuthenticity`):
+measured fees/volume in basis points, lower floor 2 bps (0.0002 fraction).
+The upper ceiling respects the pool's configured fee model:
+`max(2%, baseFeeRate + dynamicFeePct + 1pp headroom)` when fee config is
+known, otherwise the legacy 2% ceiling (200 bps). BinStep-100 pools have a
+2% base fee PLUS a dynamic component, so a hardcoded 2% ceiling falsely
+penalized legitimate high-fee pools to exactly 0.8 (strict >0.8 gate fail). -/
+def volume_auth_fee_rate_ceiling_bps
+    (has_config : Bool) (base_bps dynamic_bps : Nat) : Nat :=
+  if has_config then max 200 (base_bps + dynamic_bps + 100) else 200
+
+def volume_auth_fee_rate_outlier
+    (measured : Bool) (fee_bps : Nat) (has_config : Bool)
+    (base_bps dynamic_bps : Nat) : Bool :=
+  measured &&
+    (decide (fee_bps < 2) ||
+      decide (volume_auth_fee_rate_ceiling_bps has_config base_bps dynamic_bps < fee_bps))
+
 /-- Normal-lane open-position cap: allows iff cap disabled (0) OR below cap. -/
 def lane_cap_allows (open_n cap_n : Nat) : Bool :=
   decide (cap_n < 1) || decide (open_n < cap_n)
