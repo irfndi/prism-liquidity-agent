@@ -245,6 +245,7 @@ import {
 import { isRunnerLaunchEntry } from "../engine/cycle/entry-geometry.js";
 import { evaluateRwaMarketHoursGate } from "../engine/market-hours.js";
 import { drawdownPct, solDailyDrawdownBreached } from "../engine/sol-equity.js";
+import { computePoolScore, type PoolScoreInput } from "../engine/pool-score.js";
 import { findConsecutiveLossTrips } from "../engine/pool-pnl-kill-switch.js";
 import {
   isLeanAvailable,
@@ -979,6 +980,155 @@ describeIf("lean parity", () => {
       );
       expect(leanOutlier, JSON.stringify(v)).toBe(tsOutlier);
     }
+  });
+
+  it("pool-score penalty tiers + final clamp match pool_score_penalty_bps/pool_score_final", () => {
+    const nowMs = Date.UTC(2026, 11, 21, 12, 0, 0);
+    const dayMs = 24 * 60 * 60 * 1000;
+    const vectors: ReadonlyArray<{ name: string; input: PoolScoreInput }> = [
+      {
+        name: "healthy",
+        input: {
+          tvlUsd: 1_000_000,
+          volume24hUsd: 1_000_000,
+          fees24hUsd: 5_000,
+          statsSource: "datapi",
+          createdAtMs: nowMs - 7 * dayMs,
+          nowMs,
+        },
+      },
+      {
+        name: "solc-within-configured-band",
+        input: {
+          tvlUsd: 2_000_000,
+          volume24hUsd: 100_000,
+          fees24hUsd: 3_190,
+          statsSource: "datapi",
+          baseFeePct: 2,
+          dynamicFeePct: 1.69,
+          createdAtMs: nowMs - 30 * dayMs,
+          nowMs,
+        },
+      },
+      {
+        name: "fee-above-configured-ceiling",
+        input: {
+          tvlUsd: 2_000_000,
+          volume24hUsd: 100_000,
+          fees24hUsd: 4_700,
+          statsSource: "datapi",
+          baseFeePct: 2,
+          dynamicFeePct: 1.69,
+          createdAtMs: nowMs - 30 * dayMs,
+          nowMs,
+        },
+      },
+      {
+        name: "thin-quota",
+        input: {
+          tvlUsd: 43,
+          volume24hUsd: 200_000,
+          fees24hUsd: 4_000,
+          statsSource: "datapi",
+          createdAtMs: nowMs - 30 * dayMs,
+          nowMs,
+        },
+      },
+      {
+        name: "unknown-depth",
+        input: { statsSource: "datapi" },
+      },
+      {
+        name: "young-pool",
+        input: {
+          tvlUsd: 1_000_000,
+          volume24hUsd: 1_000_000,
+          fees24hUsd: 5_000,
+          statsSource: "datapi",
+          createdAtMs: nowMs - 30 * 60_000,
+          nowMs,
+        },
+      },
+      {
+        name: "turnover-elevated",
+        input: {
+          tvlUsd: 1_000_000,
+          volume24hUsd: 6_000_000,
+          fees24hUsd: 30_000,
+          statsSource: "datapi",
+          createdAtMs: nowMs - 7 * dayMs,
+          nowMs,
+        },
+      },
+      {
+        name: "unmeasured-fees-never-penalized",
+        input: {
+          tvlUsd: 2_000_000,
+          volume24hUsd: 100_000,
+          fees24hUsd: 999_900,
+          statsSource: "geckoterminal",
+          createdAtMs: nowMs - 30 * dayMs,
+          nowMs,
+        },
+      },
+      {
+        name: "insufficient-history",
+        input: {
+          tvlUsd: 1_000_000,
+          volume24hUsd: 1_000_000,
+          fees24hUsd: 5_000,
+          statsSource: "datapi",
+          createdAtMs: nowMs - 7 * dayMs,
+          nowMs,
+          snapshots: [{ timestampMs: nowMs - 60_000, tvlUsd: 1_000_000 }],
+        },
+      },
+    ];
+    for (const vector of vectors) {
+      const ts = computePoolScore(vector.input);
+      const tvl = vector.input.tvlUsd ?? 0;
+      const volume = vector.input.volume24hUsd ?? 0;
+      const depthKnown = tvl > 0;
+      const turnoverMilli = depthKnown ? Math.round((volume / tvl) * 1000) : 0;
+      const feesMeasured = vector.input.statsSource === "datapi";
+      // Unknown fee rate (TS null) encodes as the ceiling (in-band): a measured
+      // 0-fee print with volume still encodes a real 0 bps below.
+      const feeBps = ts.metrics.feeRateBps ?? ts.metrics.feeRateCeilingBps;
+      const ageKnown = ts.known.age;
+      const lean = runLeanNat(
+        `K.pool_score_penalty_bps(${leanBool(depthKnown)}, ${Math.floor(tvl)}n, ${turnoverMilli}n, ${feeBps}n, ${ts.metrics.feeRateCeilingBps}n, ${leanBool(feesMeasured)}, ${leanBool(ageKnown)}, ${ts.metrics.ageHours ?? 0}n, ${leanBool(vector.input.snapshots != null)}, ${vector.input.snapshots?.length ?? 0}n, ${Math.floor(volume)}n)`,
+      );
+      expect(Number(lean), vector.name).toBe(ts.penaltyBps);
+    }
+  });
+
+  it("pool-score final clamp matches pool_score_final", () => {
+    const nowMs = Date.UTC(2026, 11, 21, 12, 0, 0);
+    const dayMs = 24 * 60 * 60 * 1000;
+    // Final clamp parity on a ready (all-components-known) pool.
+    const ready = computePoolScore({
+      tvlUsd: 1_000_000,
+      volume24hUsd: 1_000_000,
+      fees24hUsd: 5_000,
+      statsSource: "datapi",
+      createdAtMs: nowMs - 7 * dayMs,
+      nowMs,
+      snapshots: [
+        { timestampMs: nowMs - 2 * 60 * 60 * 1000, tvlUsd: 1_000_000 },
+        { timestampMs: nowMs - 60 * 60 * 1000, tvlUsd: 1_050_000 },
+      ],
+    });
+    expect(ready.status).toBe("ready");
+    expect(ready.score).not.toBeNull();
+    const weightedCenti = Math.round(
+      (0.3 * (ready.components.tradingActivity ?? 0) +
+        0.2 * (ready.components.lpActivity ?? 0) +
+        0.3 * (ready.components.lpFees ?? 0) +
+        0.2 * (ready.components.liquidity ?? 0)) *
+        100,
+    );
+    const leanFinal = runLeanNat(`K.pool_score_final(${weightedCenti}n, ${ready.penaltyBps}n)`);
+    expect(Number(leanFinal)).toBe(Math.round((ready.score ?? 0) * 100));
   });
 
   it("unmeasured confidence matches confidence_from_known", () => {

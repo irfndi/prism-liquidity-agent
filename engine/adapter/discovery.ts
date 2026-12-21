@@ -548,16 +548,26 @@ function applyPoolWindowCurves(
   result: MutableDiscoveredPool,
   feeYieldWindows: ReadonlyMap<string, number>,
   volumeWindows: ReadonlyMap<string, number>,
+  feeWindowsUsd: ReadonlyMap<string, number>,
+  protocolFeeWindowsUsd: ReadonlyMap<string, number>,
 ): void {
   // Rolling-window curves for the radar's multi-timeframe probes: the same
   // payload carries 30m/1h/2h/4h/12h/24h fee-yield and volume windows, so
   // the radar can surface wash patterns (a burst confined to one window)
-  // and cross-check hotness without any extra API call.
+  // and cross-check hotness without any extra API call. Gross-fee and
+  // protocol-fee USD windows ride the same payload (#709 pool score: LP fees
+  // = gross - protocol per window, no extra fetch).
   if (feeYieldWindows.size > 0) {
     result.feeYieldWindows = Object.fromEntries(feeYieldWindows);
   }
   if (volumeWindows.size > 0) {
     result.volumeWindows = Object.fromEntries(volumeWindows);
+  }
+  if (feeWindowsUsd.size > 0) {
+    result.feeWindowsUsd = Object.fromEntries(feeWindowsUsd);
+  }
+  if (protocolFeeWindowsUsd.size > 0) {
+    result.protocolFeeWindowsUsd = Object.fromEntries(protocolFeeWindowsUsd);
   }
 }
 
@@ -613,6 +623,8 @@ export function toDiscoveredPool(p: MeteoraPool): DiscoveredPool {
   // hotness cross-checks surface with no extra API call.
   const feeYieldWindows = readWindowMap(p.fee_tvl_ratio);
   const volumeWindows = readWindowMap(p.volume);
+  const feeWindowsUsd = readWindowMap(p.fees);
+  const protocolFeeWindowsUsd = readWindowMap(p.protocol_fees);
   // Build through a mutable projected type so the optional radar fields can be
   // assigned conditionally, then return it as the readonly public contract.
   const result: MutableDiscoveredPool = {
@@ -641,7 +653,13 @@ export function toDiscoveredPool(p: MeteoraPool): DiscoveredPool {
   };
   applyPoolCreatedAt(result, p.created_at);
   applyPoolHourlyRadar(result, p.volume?.["1h"], p.fees?.["1h"], p.fee_tvl_ratio?.["1h"]);
-  applyPoolWindowCurves(result, feeYieldWindows, volumeWindows);
+  applyPoolWindowCurves(
+    result,
+    feeYieldWindows,
+    volumeWindows,
+    feeWindowsUsd,
+    protocolFeeWindowsUsd,
+  );
   applyPoolBaseFee(result, p.pool_config.base_fee_pct);
   applyPoolMarketCaps(result, tokenX.market_cap, tokenY.market_cap);
   applyPoolTokenPrices(result, tokenX.price, tokenY.price);

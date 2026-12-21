@@ -216,6 +216,25 @@ prism audit-ledger --db ./prism.db --window 90 --json
 ```
 
 
+### `prism scan-diag`
+
+Run the live market gate against the live universe and print the rejection
+histogram plus the top admitted pools. Additive pool-score diagnostic
+(#709): each listed pool carries a `poolScore` block in `--json` (score,
+status, the four components — trading activity, LP activity, LP fees,
+liquidity — known/coverage flags, penalties, and the LP-fee source), and a
+`poolScoreTriage` ordering ranks held pools first, then watchlist pools,
+then score, reserving one exploration slot under `--top`. The score is
+computed only from the already-fetched Data API universe rows (zero extra
+RPC; unknown components are reported unknown, never fabricated) and is
+diagnostic only — it does not change admission, ranking, or any live gate.
+
+```bash
+prism scan-diag                      # histogram + top admitted + pool scores
+prism scan-diag --json               # JSON incl. poolScore + poolScoreTriage
+prism scan-diag --top 20 --pages 3
+```
+
 ### `prism forensics`
 
 Read-only per-rule and per-pool PnL attribution from the local ledger. Only

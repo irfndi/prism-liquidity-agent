@@ -28,6 +28,13 @@ export interface DiscoveredPool {
   readonly feeYieldWindows?: Readonly<Partial<Record<DiscoveredWindow, number>>>;
   /** Rolling-window volume curves, same labels. Optional. */
   readonly volumeWindows?: Readonly<Partial<Record<DiscoveredWindow, number>>>;
+  /** Rolling-window gross fee USD curves (`fees` map), same labels. Optional;
+   *  absent when the payload carries no windows. Feeds the pool-score LP-fee
+   *  protocol subtraction without an extra fetch. */
+  readonly feeWindowsUsd?: Readonly<Partial<Record<DiscoveredWindow, number>>>;
+  /** Rolling-window protocol-fee USD curves (`protocol_fees` map), same
+   *  labels. Optional; LP fees = gross fees - protocol fees per window. */
+  readonly protocolFeeWindowsUsd?: Readonly<Partial<Record<DiscoveredWindow, number>>>;
   readonly baseFeePct?: number;
   /** Farm/dynamic-fee fields from the list payload (BR7: universe-row reuse
    *  for per-pool datapi stats needs farm parity with the detail payload). */

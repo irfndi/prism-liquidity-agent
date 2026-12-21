@@ -444,6 +444,23 @@ private def runKernel : String → List String → Option String
         toString
           (fee_decay_fires enabled normalLane measured holdBias inRangeNonUnderwater ageMs
             minAgeMs peakCents currentCents decayBps)
+  | "pool_score_penalty_bps", [a, b, c, d, e, f, g, h, i, j, k] => do
+      let depthKnown ← parseBool a
+      let depth ← parseNat b
+      let turn ← parseNat c
+      let fee ← parseNat d
+      let ceil ← parseNat e
+      let meas ← parseBool f
+      let ageKnown ← parseBool g
+      let ageH ← parseNat h
+      let snaps ← parseBool i
+      let validSnaps ← parseNat j
+      let vol ← parseNat k
+      return toString (pool_score_penalty_bps depthKnown depth turn fee ceil meas ageKnown ageH snaps validSnaps vol)
+  | "pool_score_final", [a, b] => do
+      let weighted ← parseNat a
+      let penalty ← parseNat b
+      return toString (pool_score_final weighted penalty)
   -- AX-O: runner admission + risk halt/count/allocation gates.
   | "signed_ge", [a, b, c, d] => do
       let an ← parseBool a
