@@ -55,6 +55,29 @@ interface BinStats {
   readonly anyStocked: boolean;
 }
 
+interface CachedBinStats {
+  readonly bins: BinArray["bins"];
+  readonly activeBinId: number;
+  readonly reservesKnown: boolean | undefined;
+  readonly binCount: number;
+  readonly stats: BinStats;
+}
+
+/**
+ * Identity-keyed memo for {@link computeBinStats}. A `BinArray` is an
+ * immutable fetched DTO: the adapter builds fresh bin objects per fetch and
+ * never mutates them in place (its memo replaces whole entries), and replay
+ * ticks are immutable per tick. The same object is nevertheless scanned
+ * repeatedly within one cycle — snapshot capture calls
+ * `computeBinUtilization`, then `computeMetrics` rescans for concentration —
+ * and parameter sweeps re-score one loaded history many times. The guards
+ * compare the bins-array identity, its length, `activeBinId`, and
+ * `reservesKnown`, so replacing the bins array or moving the active bin
+ * recomputes; in-place field edits on individual bin objects are outside
+ * the DTO contract (no producer does this).
+ */
+const binStatsCache = new WeakMap<BinArray, CachedBinStats>();
+
 /**
  * Single-pass bin-array scan shared by computeMetrics: liquidity-weighted
  * concentration multiplier, stocked-bin count for utilization, and the
@@ -62,6 +85,28 @@ interface BinStats {
  * walked the bins three times per pool (filter allocation + .some + IL scan).
  */
 function computeBinStats(binArray: BinArray): BinStats {
+  const cached = binStatsCache.get(binArray);
+  if (
+    cached !== undefined &&
+    cached.bins === binArray.bins &&
+    cached.activeBinId === binArray.activeBinId &&
+    cached.reservesKnown === binArray.reservesKnown &&
+    cached.binCount === binArray.bins.length
+  ) {
+    return cached.stats;
+  }
+  const stats = scanBinStats(binArray);
+  binStatsCache.set(binArray, {
+    bins: binArray.bins,
+    activeBinId: binArray.activeBinId,
+    reservesKnown: binArray.reservesKnown,
+    binCount: binArray.bins.length,
+    stats,
+  });
+  return stats;
+}
+
+function scanBinStats(binArray: BinArray): BinStats {
   if (binArray.reservesKnown === false) {
     return { concentrationMultiplier: 1, activeCount: 0, anyStocked: false };
   }
@@ -179,18 +224,6 @@ function feeIlRatioFromBinStats(
     binStats.concentrationMultiplier,
   );
   return feeIlRatioFromIlDailyUsd(pool, estimatedIlDailyUsd);
-}
-
-function binIsStocked(bin: BinArray["bins"][number]): boolean {
-  return bin.reserveX > 0n || bin.reserveY > 0n || bin.liquiditySupply > 0n;
-}
-
-function countStockedBins(bins: BinArray["bins"]): number {
-  let active = 0;
-  for (const b of bins) {
-    if (binIsStocked(b)) active += 1;
-  }
-  return active;
 }
 
 function isValidCaptureOverride(captured: number | undefined): captured is number {
@@ -433,7 +466,10 @@ export const DLMMStrategy: StrategyApi = {
       return isValidCaptureOverride(captured) ? captured : 0;
     }
 
-    return countStockedBins(binArray.bins) / total;
+    // Reuse the shared single-pass scan (memoized per BinArray): its
+    // stocked-bin count is the same OR-of-reserves/supply predicate, so
+    // snapshot capture followed by computeMetrics scans the bins once.
+    return computeBinStats(binArray).activeCount / total;
   },
 
   recommendBinRange(

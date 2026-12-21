@@ -105,7 +105,19 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       // fields, so this path must not parse per-row metrics/risk/rule JSON.
       const recentDecisions = yield* (
         rt.db.getRecentAuditSummaries !== undefined
-          ? rt.db.getRecentAuditSummaries(20)
+          ? rt.db.getRecentAuditSummaries(20).pipe(
+              Effect.map((rows) =>
+                rows.map((row) => ({
+                  timestamp: row.timestamp,
+                  cycleId: row.cycleId,
+                  poolAddress: row.poolAddress,
+                  action: row.action,
+                  confidence: row.confidence,
+                  reasoning: row.reasoning,
+                  executed: row.executed,
+                })),
+              ),
+            )
           : rt.audit.getRecentDecisions(20).pipe(
               Effect.map((rows) =>
                 rows.map((row) => ({

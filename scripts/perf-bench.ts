@@ -156,6 +156,9 @@ const benchDb = Effect.gen(function* () {
       if (readSummaries === undefined) return;
       for (let i = 0; i < 200; i++) Effect.runSync(readSummaries(20));
     });
+    t("dbGetRecentAudit20_fileDb", 200, () => {
+      for (let i = 0; i < 200; i++) Effect.runSync(dbApi.getRecentAudit(20));
+    });
     t("dbSaveSnapshot_fileDb", 1000, () => {
       for (let i = 0; i < 1000; i++) {
         Effect.runSync(dbApi.saveSnapshot({ ...snap, timestamp: 1_800_000_000_000 + i }));

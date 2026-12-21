@@ -185,6 +185,10 @@ interface AuditMemoryStore {
       confidence: number;
       reasoning: string;
       executed: boolean;
+      paperTrading: boolean;
+      error: string | null;
+      ruleIdsJson: string | null;
+      positionId: string | null;
     }>,
     Error
   >;
@@ -312,7 +316,8 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
       tryDb(() => {
         const rows = queryAll<DbRow>(
           db,
-          `SELECT timestamp, cycle_id, pool_address, action, confidence, reasoning, executed
+          `SELECT timestamp, cycle_id, pool_address, action, confidence, reasoning, executed,
+                  paper_trading, error, rule_ids_json, position_id
              FROM audit ORDER BY timestamp DESC LIMIT ?`,
           limit,
         );
@@ -324,6 +329,10 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
           confidence: Number(row.confidence ?? 0),
           reasoning: auditRequiredText(row.reasoning),
           executed: Boolean(row.executed),
+          paperTrading: Boolean(row.paper_trading),
+          error: auditOptionalText(row.error),
+          ruleIdsJson: auditOptionalText(row.rule_ids_json),
+          positionId: auditOptionalText(row.position_id),
         }));
       }),
 

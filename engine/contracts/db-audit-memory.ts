@@ -9,6 +9,10 @@ export interface RecentAuditSummary {
   readonly confidence: number;
   readonly reasoning: string;
   readonly executed: boolean;
+  readonly paperTrading: boolean;
+  readonly error: string | null;
+  readonly ruleIdsJson: string | null;
+  readonly positionId: string | null;
 }
 
 /** Audit records, blacklist cache, memory vectors, feedback, and metadata. */
@@ -21,9 +25,11 @@ export interface DbAuditMemoryApi {
   ) => Effect.Effect<boolean, Error>;
 
   /**
-   * Projected recent-audit read: only scalar columns needed by the per-cycle
-   * agent-state snapshot / status surfaces, with no metrics/risk/rule JSON
-   * parsing. Optional on the contract so partial test doubles stay valid;
+   * Projected recent-audit read: only the scalar columns needed by the
+   * per-cycle agent-state snapshot and the harness status surfaces
+   * (`paperTrading`/`error`/`ruleIdsJson`/`positionId` included for the
+   * harness decision projection), with no metrics/risk JSON selected or
+   * parsed. Optional on the contract so partial test doubles stay valid;
    * DbLive always provides it.
    */
   readonly getRecentAuditSummaries?: (
