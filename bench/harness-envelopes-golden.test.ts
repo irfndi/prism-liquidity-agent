@@ -49,6 +49,7 @@ import { assertCompatibleDatabaseSchema } from "../engine/db/context.js";
 import { createDatabase } from "../engine/db.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService, type DbApi } from "../engine/services.js";
+import { buildReportAnalytics } from "../engine/report-analytics.js";
 import { HttpStatusServer } from "../engine/http-status-server.js";
 import { initialSnapshot } from "../engine/state-service.js";
 import type { PrismStateSnapshot } from "../engine/state-service.js";
@@ -655,6 +656,50 @@ describe("frozen harness envelopes + DB schema guard", () => {
     expect(performance.netRealizedPnlUsd).toBeCloseTo(40);
     expect(performance.topLane).toBe("launch");
     expect(performance.topBinStep).toBe(100);
+    expect(performance.neutrals).toBe(0);
+    expect(performance.solPricedTrades).toBe(3);
+    expect(performance.solBasisTrades).toBe(3);
+    const reportLanes = arrayOf(performance.byLane);
+    expect(reportLanes.map((lane) => recordOf(lane).lane)).toEqual(["launch", "normal"]);
+    const launchLane = recordOf(reportLanes[0]);
+    expect(launchLane).toMatchObject({
+      closedTrades: 2,
+      pricedTrades: 2,
+      unpricedTrades: 0,
+      wins: 2,
+      losses: 0,
+      neutrals: 0,
+      solPricedTrades: 2,
+      netRealizedPnlUsd: 50,
+      totalDepositedUsd: 200,
+      avgTicketUsd: 100,
+      claimedFeesUsd: 8,
+      claimedRewardsUsd: 1,
+      liquidityPnlUsd: 41,
+      retainedFeePct: 100,
+      modeledCloseCostsUsd: 0,
+      modeledCloseCostsTrades: 0,
+    });
+    expect(launchLane.netRealizedPnlSol).toBeCloseTo(0.17);
+    const capitalTime = recordOf(reportRecord.capitalTime);
+    expect(capitalTime.totalIntervals).toBe(3);
+    expect(capitalTime.pricedIntervalsUsd).toBe(3);
+    expect(capitalTime.pricedIntervalsSol).toBe(3);
+    const lpScore = recordOf(reportRecord.lpScore);
+    for (const currency of ["sol", "usd"] as const) {
+      const coverage = recordOf(recordOf(lpScore[currency]).coverage);
+      expect(coverage).toMatchObject({
+        closedInPeriod: 3,
+        scored: 3,
+        excludedDust: 0,
+        excludedIncomplete: 0,
+        excludedOpen: 1,
+        excludedOutsidePeriod: 0,
+        excludedRentUnaccounted: 0,
+        coverageComplete: true,
+        incompleteSharePct: 0,
+      });
+    }
     assertNoLeak(reportResult.stdout, [HELIUS_SECRET, RPC_SECRET, GITHUB_SECRET], "report");
 
     writeArtifact("harness-envelopes-cli.json", {
@@ -1080,6 +1125,117 @@ describe("frozen harness envelopes + DB schema guard", () => {
       inspect.close();
     }
   }, 60_000);
+});
+
+describe("additive report contract validation", () => {
+  type MutableJsonRecord = { [key: string]: JsonValue };
+
+  function recordAt(value: JsonValue | undefined): MutableJsonRecord {
+    if (
+      value === null ||
+      value === undefined ||
+      Array.isArray(value) ||
+      Object.prototype.toString.call(value) !== "[object Object]"
+    ) {
+      throw new Error(`expected object, got ${JSON.stringify(value) ?? "undefined"}`);
+    }
+    // SAFETY: The preceding throw guard establishes a plain JSON object.
+    return value as MutableJsonRecord;
+  }
+
+  function arrayAt(value: JsonValue | undefined): JsonValue[] {
+    if (!Array.isArray(value)) {
+      throw new Error(`expected array, got ${JSON.stringify(value) ?? "undefined"}`);
+    }
+    // SAFETY: The preceding throw guard establishes an array.
+    return value as JsonValue[];
+  }
+
+  it("keeps additive fields optional for older payloads and validates enums, bounds, and counts", async () => {
+    const layer = DbLive(":memory:");
+    const report = await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: POOL,
+            positionId: "contract-row",
+            positionPubKey: "contract-row",
+            depositedUsd: 100,
+            currentValueUsd: 100,
+            entryPriceUsd: 150,
+            entrySolPriceUsd: 100,
+            timestamp: NOW - 2 * 3_600_000,
+            closedAt: NOW - 3_600_000,
+            realizedPnlUsd: 5,
+            realizedPnlSol: 0.05,
+            cumulativeFeesClaimedUsd: 1,
+          }),
+        );
+        return yield* buildReportAnalytics({ db, nowMs: NOW });
+      }).pipe(Effect.provide(layer)),
+    );
+    const cloneReport = (): MutableJsonRecord => {
+      // SAFETY: JSON.parse output is plain JSON data; the envelope validator checks its shape.
+      return JSON.parse(JSON.stringify(report)) as MutableJsonRecord;
+    };
+    const current = cloneReport();
+    expect(validateCliEnvelope("report", current)).toEqual({ ok: true, issues: [] });
+
+    const legacy = cloneReport();
+    const legacyPerformance = recordAt(legacy.performance);
+    delete legacyPerformance.neutrals;
+    delete legacyPerformance.solPricedTrades;
+    delete legacyPerformance.solBasisTrades;
+    delete legacyPerformance.byLane;
+    const legacyCapital = recordAt(legacy.capitalTime);
+    delete legacyCapital.totalIntervals;
+    delete legacyCapital.pricedIntervalsUsd;
+    delete legacyCapital.pricedIntervalsSol;
+    const legacyLpScore = recordAt(legacy.lpScore);
+    for (const currency of ["sol", "usd"]) {
+      const coverage = recordAt(recordAt(legacyLpScore[currency]).coverage);
+      delete coverage.excludedRentUnaccounted;
+      delete coverage.coverageComplete;
+      delete coverage.incompleteSharePct;
+    }
+    expect(validateCliEnvelope("report", legacy)).toEqual({ ok: true, issues: [] });
+
+    const expectInvalid = (
+      mutate: (json: MutableJsonRecord) => void,
+      pathFragment: string,
+    ): void => {
+      const json = cloneReport();
+      mutate(json);
+      const result = validateCliEnvelope("report", json);
+      expect(result.ok).toBe(false);
+      expect(result.issues.some((issue) => issue.includes(pathFragment))).toBe(true);
+    };
+
+    expectInvalid((json) => {
+      recordAt(recordAt(json.lpScore).usd).status = "bogus";
+    }, "lpScore.usd.status");
+    expectInvalid((json) => {
+      recordAt(recordAt(recordAt(json.lpScore).usd).metrics).profitSource = "not-a-source";
+    }, "lpScore.usd.metrics.profitSource");
+    expectInvalid((json) => {
+      recordAt(recordAt(recordAt(json.lpScore).usd).dimensions).profitEarned = 101;
+    }, "lpScore.usd.dimensions.profitEarned");
+    expectInvalid((json) => {
+      recordAt(recordAt(recordAt(json.lpScore).usd).coverage).scored = 0.5;
+    }, "lpScore.usd.coverage.scored");
+    expectInvalid((json) => {
+      recordAt(recordAt(json.capitalTime)).totalIntervals = -1;
+    }, "capitalTime.totalIntervals");
+    expectInvalid((json) => {
+      const performance = recordAt(json.performance);
+      performance.winRatePct = 150;
+    }, "performance.winRatePct");
+    expectInvalid((json) => {
+      const performance = recordAt(json.performance);
+      recordAt(arrayAt(performance.byLane)[0]).retainedFeePct = 150;
+    }, "performance.byLane[0].retainedFeePct");
+  });
 });
 
 function ephemeralPort(): number {

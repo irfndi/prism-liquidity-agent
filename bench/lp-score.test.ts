@@ -27,8 +27,8 @@ const LP_SCORE_WEIGHTS = {
   lossControl: 0.15,
 } as const;
 
-function computeLpScore(input: LpScoreInput) {
-  const block = buildReportLpScore(input.positions, NOW);
+function computeLpScore(input: LpScoreInput, nowMs = NOW) {
+  const block = buildReportLpScore(input.positions, nowMs, input.openPositions);
   return input.currency === "sol" ? block.sol : block.usd;
 }
 
@@ -38,14 +38,16 @@ function closedPosition(
   return {
     positionId: overrides.positionId ?? "pos",
     poolAddress: overrides.poolAddress ?? "PoolA",
-    depositedUsd: overrides.depositedUsd ?? 100,
+    depositedUsd: overrides.depositedUsd === undefined ? 100 : overrides.depositedUsd,
     cumulativeFeesClaimedUsd: overrides.cumulativeFeesClaimedUsd ?? 0,
     cumulativeRewardsClaimedUsd: overrides.cumulativeRewardsClaimedUsd ?? 0,
     closedAt: overrides.closedAt,
     paperExitedAt: overrides.paperExitedAt ?? null,
-    realizedPnlUsd: overrides.realizedPnlUsd ?? 0,
+    realizedPnlUsd: overrides.realizedPnlUsd === undefined ? 0 : overrides.realizedPnlUsd,
     realizedPnlSol: overrides.realizedPnlSol,
-    entrySolPriceUsd: overrides.entrySolPriceUsd ?? 100,
+    entrySolPriceUsd: overrides.entrySolPriceUsd === undefined ? 100 : overrides.entrySolPriceUsd,
+    positionPubKey: overrides.positionPubKey,
+    entryOverheadUsd: overrides.entryOverheadUsd,
   };
 }
 
@@ -99,6 +101,9 @@ describe("internal LP score diagnostic", () => {
       excludedIncomplete: 1,
       excludedOpen: 1,
       excludedOutsidePeriod: 1,
+      excludedRentUnaccounted: 0,
+      coverageComplete: false,
+      incompleteSharePct: 100,
     });
     expect(usd.evidence).toEqual({
       activeWeeks: 0,
@@ -110,6 +115,300 @@ describe("internal LP score diagnostic", () => {
     const sol = computeLpScore(baseInput({ positions, currency: "sol" }));
     expect(sol.status).toBe("insufficient_data");
     expect(sol.coverage.excludedIncomplete).toBe(1);
+  });
+
+  it("excludes live closes after the rent epoch without measured entry overhead, never paper rows", () => {
+    const rentEpochMs = Date.parse("2026-08-09T00:00:00Z");
+    const live = {
+      closedAt: NOW - 3_600_000,
+      positionPubKey: "live-pos",
+      depositedUsd: 100,
+      realizedPnlUsd: 20,
+      realizedPnlSol: 0.2,
+      entrySolPriceUsd: 100,
+    } as const;
+    const positions = [
+      closedPosition({ ...live, positionId: "live-null-overhead", entryOverheadUsd: null }),
+      closedPosition({ ...live, positionId: "live-zero-overhead", entryOverheadUsd: 0 }),
+      closedPosition({ ...live, positionId: "live-missing-overhead" }),
+      closedPosition({ ...live, positionId: "live-measured", entryOverheadUsd: 2.96 }),
+      closedPosition({
+        ...live,
+        positionId: "live-pre-epoch",
+        closedAt: rentEpochMs - 1,
+        entryOverheadUsd: null,
+      }),
+      closedPosition({
+        ...live,
+        positionId: "paper-legacy",
+        positionPubKey: null,
+        entryOverheadUsd: null,
+      }),
+    ];
+    const usd = computeLpScore(baseInput({ positions }));
+    expect(usd.coverage.excludedRentUnaccounted).toBe(3);
+    expect(usd.coverage.excludedIncomplete).toBe(0);
+    // Scored in the December MTD window: the measured live row + the paper row.
+    // The pre-epoch August row is outside this window (asserted below directly).
+    expect(usd.coverage.scored).toBe(2);
+    expect(usd.coverage.excludedOutsidePeriod).toBe(1);
+    expect(usd.metrics.netPnl).toBeCloseTo(40);
+    expect(usd.metrics.totalDeposits).toBeCloseTo(200);
+    expect(usd.coverage.coverageComplete).toBe(false);
+    expect(usd.coverage.incompleteSharePct).toBeCloseTo(60);
+    expect(usd.status).toBe("provisional");
+
+    const sol = computeLpScore(baseInput({ positions, currency: "sol" }));
+    expect(sol.coverage.excludedRentUnaccounted).toBe(3);
+    expect(sol.coverage.scored).toBe(2);
+
+    // The rent epoch boundary is inclusive (on/after 2026-08-09), while a
+    // pre-epoch live close scores even without measured overhead. Exercised
+    // through the direct kernel with an August window (the MTD helper above
+    // cannot see August rows from a December `now`).
+    const epochWindow = buildReportLpScore(
+      [
+        closedPosition({
+          ...live,
+          positionId: "live-pre-epoch",
+          closedAt: rentEpochMs - 1,
+          entryOverheadUsd: null,
+        }),
+        closedPosition({
+          ...live,
+          positionId: "live-at-epoch",
+          closedAt: rentEpochMs,
+          entryOverheadUsd: null,
+        }),
+      ],
+      Date.parse("2026-08-15T12:00:00Z"),
+    ).usd;
+    expect(epochWindow.coverage.scored).toBe(1);
+    expect(epochWindow.coverage.excludedRentUnaccounted).toBe(1);
+    expect(epochWindow.coverage.incompleteSharePct).toBeCloseTo(50);
+    expect(epochWindow.status).toBe("provisional");
+  });
+
+  it("counts unknown or non-positive deposits as incomplete instead of dust", () => {
+    const positions = [
+      closedPosition({
+        positionId: "null-deposit",
+        depositedUsd: null,
+        realizedPnlUsd: 5,
+        realizedPnlSol: 0.05,
+        closedAt: NOW - 3_600_000,
+      }),
+      closedPosition({
+        positionId: "zero-deposit",
+        depositedUsd: 0,
+        realizedPnlUsd: 5,
+        realizedPnlSol: 0.05,
+        closedAt: NOW - 3_600_000,
+      }),
+      closedPosition({
+        positionId: "negative-deposit",
+        depositedUsd: -1,
+        realizedPnlUsd: 5,
+        realizedPnlSol: 0.05,
+        closedAt: NOW - 3_600_000,
+      }),
+      closedPosition({
+        positionId: "tiny-known",
+        depositedUsd: 5,
+        realizedPnlUsd: 1,
+        realizedPnlSol: 0.01,
+        closedAt: NOW - 3_600_000,
+      }),
+      closedPosition({
+        positionId: "scored",
+        depositedUsd: 100,
+        realizedPnlUsd: 1,
+        realizedPnlSol: 0.01,
+        closedAt: NOW - 3_600_000,
+      }),
+    ];
+    const usd = computeLpScore(baseInput({ positions }));
+    expect(usd.coverage.excludedIncomplete).toBe(3);
+    expect(usd.coverage.excludedDust).toBe(1);
+    expect(usd.coverage.scored).toBe(1);
+    expect(usd.metrics.netPnl).toBeCloseTo(1);
+    expect(usd.metrics.totalDeposits).toBeCloseTo(100);
+    expect(usd.coverage.coverageComplete).toBe(false);
+    expect(usd.coverage.incompleteSharePct).toBeCloseTo(75);
+    expect(usd.status).toBe("provisional");
+  });
+
+  it("threads open positions into excludedOpen without scoring them", () => {
+    const openRow = (overrides: Partial<LpScorePosition> = {}): LpScorePosition => ({
+      positionId: "open-a",
+      poolAddress: "PoolA",
+      depositedUsd: 100,
+      cumulativeFeesClaimedUsd: 0,
+      cumulativeRewardsClaimedUsd: 0,
+      closedAt: null,
+      realizedPnlUsd: 99,
+      realizedPnlSol: 0.99,
+      entrySolPriceUsd: 100,
+      ...overrides,
+    });
+    const closed: LpScorePosition[] = [
+      closedPosition({
+        positionId: "closed",
+        depositedUsd: 100,
+        realizedPnlUsd: 4,
+        realizedPnlSol: 0.04,
+        closedAt: NOW - 2 * 3_600_000,
+      }),
+      openRow({ positionId: "open-in-positions" }),
+    ];
+    const openPositions: LpScorePosition[] = [
+      openRow(),
+      // Even a stale snapshot row carrying a close-like timestamp must never
+      // enter a dimension when threaded through openPositions.
+      closedPosition({
+        positionId: "open-b",
+        depositedUsd: 100,
+        realizedPnlUsd: 99,
+        realizedPnlSol: 0.99,
+        closedAt: NOW - 3_600_000,
+      }),
+    ];
+    const usd = computeLpScore(baseInput({ positions: closed, openPositions }));
+    expect(usd.coverage.excludedOpen).toBe(3);
+    expect(usd.coverage.closedInPeriod).toBe(1);
+    expect(usd.coverage.scored).toBe(1);
+    expect(usd.metrics.netPnl).toBeCloseTo(4);
+    expect(usd.metrics.totalDeposits).toBeCloseTo(100);
+    expect(usd.coverage.coverageComplete).toBe(true);
+  });
+
+  it("holds ready until the sample is broad, weekly, and coverage-complete; >25% untrustworthy stays provisional", () => {
+    const readyNow = Date.UTC(2026, 11, 31, 12, 0, 0);
+    const dates = [
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-09",
+      "2026-12-10",
+      "2026-12-11",
+      "2026-12-16",
+      "2026-12-17",
+      "2026-12-18",
+      "2026-12-23",
+      "2026-12-24",
+      "2026-12-25",
+    ];
+    const scoredRows = dates.map((date, index) =>
+      closedPosition({
+        positionId: `ready-${index}`,
+        poolAddress: `Pool${index % 3}`,
+        depositedUsd: 100,
+        cumulativeFeesClaimedUsd: 1,
+        realizedPnlUsd: 2,
+        realizedPnlSol: 0.02,
+        entrySolPriceUsd: 100,
+        closedAt: Date.parse(`${date}T12:00:00Z`),
+      }),
+    );
+    const ready = computeLpScore(baseInput({ positions: scoredRows }), readyNow);
+    expect(ready.coverage.coverageComplete).toBe(true);
+    expect(ready.coverage.incompleteSharePct).toBe(0);
+    expect(ready.status).toBe("ready");
+    expect(ready.evidence).toEqual({
+      activeWeeks: 4,
+      requiredWeeks: 4,
+      factor: 1,
+      level: "full",
+    });
+
+    // Exactly 25% untrustworthy (4 of 16) stays within the cohort-bias guard.
+    const boundaryRows = [
+      ...scoredRows,
+      ...Array.from({ length: 4 }, (_, index) =>
+        closedPosition({
+          positionId: `boundary-incomplete-${index}`,
+          depositedUsd: 100,
+          realizedPnlUsd: null,
+          realizedPnlSol: null,
+          closedAt: Date.parse("2026-12-10T12:00:00Z"),
+        }),
+      ),
+    ];
+    const boundary = computeLpScore(baseInput({ positions: boundaryRows }), readyNow);
+    expect(boundary.coverage.excludedIncomplete).toBe(4);
+    expect(boundary.coverage.incompleteSharePct).toBeCloseTo(25);
+    expect(boundary.coverage.coverageComplete).toBe(true);
+    expect(boundary.status).toBe("ready");
+
+    // Above 25% (incomplete + rent-unaccounted) drops completeness and holds
+    // the status provisional even though 12 priced closes were scored.
+    const biasedRows = [
+      ...scoredRows,
+      ...Array.from({ length: 3 }, (_, index) =>
+        closedPosition({
+          positionId: `biased-incomplete-${index}`,
+          depositedUsd: 100,
+          realizedPnlUsd: null,
+          realizedPnlSol: null,
+          closedAt: Date.parse("2026-12-10T12:00:00Z"),
+        }),
+      ),
+      ...Array.from({ length: 2 }, (_, index) =>
+        closedPosition({
+          positionId: `biased-rent-${index}`,
+          depositedUsd: 100,
+          realizedPnlUsd: 5,
+          realizedPnlSol: 0.05,
+          closedAt: Date.parse("2026-12-11T12:00:00Z"),
+          positionPubKey: `biased-live-${index}`,
+          entryOverheadUsd: null,
+        }),
+      ),
+    ];
+    const biased = computeLpScore(baseInput({ positions: biasedRows }), readyNow);
+    expect(biased.coverage.scored).toBe(12);
+    expect(biased.coverage.excludedIncomplete).toBe(3);
+    expect(biased.coverage.excludedRentUnaccounted).toBe(2);
+    expect(biased.coverage.incompleteSharePct).toBeCloseTo((5 / 17) * 100);
+    expect(biased.coverage.coverageComplete).toBe(false);
+    expect(biased.status).toBe("provisional");
+    expect(biased.score).not.toBeNull();
+    expect(biased.evidence.factor).toBeLessThan(1);
+  });
+
+  it("caps the evidence factor by sample size as well as weeks and coverage", () => {
+    const readyNow = Date.UTC(2026, 11, 31, 12, 0, 0);
+    const sample = (dates: ReadonlyArray<string>) =>
+      computeLpScore(
+        baseInput({
+          positions: dates.map((date, index) =>
+            closedPosition({
+              positionId: `sample-${index}`,
+              depositedUsd: 100,
+              realizedPnlUsd: 1,
+              realizedPnlSol: 0.01,
+              closedAt: Date.parse(`${date}T12:00:00Z`),
+            }),
+          ),
+        }),
+        readyNow,
+      );
+    const fiveAcrossFourWeeks = sample([
+      "2026-12-02",
+      "2026-12-09",
+      "2026-12-16",
+      "2026-12-23",
+      "2026-12-24",
+    ]);
+    expect(fiveAcrossFourWeeks.evidence.activeWeeks).toBe(4);
+    expect(fiveAcrossFourWeeks.evidence.factor).toBeCloseTo(0.5);
+    expect(fiveAcrossFourWeeks.evidence.level).toBe("developing");
+    expect(fiveAcrossFourWeeks.status).toBe("provisional");
+
+    const threeAcrossTwoWeeks = sample(["2026-12-02", "2026-12-09", "2026-12-10"]);
+    expect(threeAcrossTwoWeeks.evidence.activeWeeks).toBe(2);
+    expect(threeAcrossTwoWeeks.evidence.factor).toBeCloseTo(0.3);
+    expect(threeAcrossTwoWeeks.evidence.level).toBe("limited");
   });
 
   it("scores both currencies independently and lets SOL move disagree with USD", () => {
@@ -336,6 +635,17 @@ describe("prism report LP score diagnostic integration", () => {
               closedAt: NOV_CLOSE,
             }),
           );
+          yield* db.savePosition(
+            makePosition({
+              poolAddress: "PoolReportC",
+              positionId: "report-open",
+              depositedUsd: 100,
+              currentValueUsd: 100,
+              entryPriceUsd: 150,
+              entrySolPriceUsd: 100,
+              timestamp: NOW - 3 * 3_600_000,
+            }),
+          );
           return yield* buildReportAnalytics({ db, nowMs: NOW });
         }),
         layer,
@@ -350,7 +660,11 @@ describe("prism report LP score diagnostic integration", () => {
     expect(report.lpScore.usd.currency).toBe("usd");
     expect(report.lpScore.sol.coverage.closedInPeriod).toBe(1);
     expect(report.lpScore.sol.coverage.scored).toBe(1);
+    expect(report.lpScore.sol.coverage.excludedOpen).toBe(1);
     expect(report.lpScore.sol.coverage.excludedOutsidePeriod).toBe(1);
+    expect(report.lpScore.sol.coverage.excludedRentUnaccounted).toBe(0);
+    expect(report.lpScore.sol.coverage.coverageComplete).toBe(true);
+    expect(report.lpScore.sol.coverage.incompleteSharePct).toBe(0);
     expect(report.lpScore.sol.metrics.netPnl).toBeCloseTo(0.03);
     // November close is excluded from the month-to-date score but still in performance.
     expect(report.performance.closedTrades).toBe(2);
@@ -362,6 +676,91 @@ describe("prism report LP score diagnostic integration", () => {
     expect(text).toContain("not an official Fabriq score");
     expect(text).toContain("SOL:");
     expect(text).toContain("USD:");
+  });
+
+  it("excludes rent-unaccounted legacy closes and unknown deposits from report analytics", async () => {
+    const layer = DbLive(":memory:");
+    const report = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          const base = {
+            poolAddress: "PoolGuardA",
+            currentValueUsd: 100,
+            entryPriceUsd: 150,
+            entrySolPriceUsd: 100,
+            timestamp: NOW - 4 * 3_600_000,
+          } as const;
+          yield* db.savePosition(
+            makePosition({
+              ...base,
+              positionId: "rent-legacy",
+              positionPubKey: "rent-legacy",
+              depositedUsd: 100,
+              closedAt: NOW - 3_600_000,
+              realizedPnlUsd: 20,
+              realizedPnlSol: 0.2,
+              cumulativeFeesClaimedUsd: 2,
+              entryOverheadUsd: null,
+            }),
+          );
+          yield* db.savePosition(
+            makePosition({
+              ...base,
+              positionId: "live-measured",
+              positionPubKey: "live-measured",
+              depositedUsd: 100,
+              closedAt: NOW - 2_400_000,
+              realizedPnlUsd: 5,
+              realizedPnlSol: 0.05,
+              cumulativeFeesClaimedUsd: 1,
+              entryOverheadUsd: 2.96,
+            }),
+          );
+          yield* db.savePosition(
+            makePosition({
+              ...base,
+              positionId: "paper-legacy",
+              positionPubKey: null,
+              depositedUsd: 100,
+              closedAt: NOW - 1_800_000,
+              realizedPnlUsd: 3,
+              realizedPnlSol: 0.03,
+              entryOverheadUsd: null,
+            }),
+          );
+          yield* db.savePosition(
+            makePosition({
+              ...base,
+              positionId: "zero-deposit",
+              depositedUsd: 0,
+              closedAt: NOW - 1_200_000,
+              realizedPnlUsd: 1,
+              realizedPnlSol: 0.01,
+            }),
+          );
+          return yield* buildReportAnalytics({ db, nowMs: NOW });
+        }),
+        layer,
+      ),
+    );
+    for (const result of [report.lpScore.sol, report.lpScore.usd]) {
+      expect(result.coverage.closedInPeriod).toBe(4);
+      expect(result.coverage.scored).toBe(2);
+      expect(result.coverage.excludedRentUnaccounted).toBe(1);
+      expect(result.coverage.excludedIncomplete).toBe(1);
+      expect(result.coverage.excludedDust).toBe(0);
+      expect(result.coverage.coverageComplete).toBe(false);
+      expect(result.coverage.incompleteSharePct).toBeCloseTo(50);
+      expect(result.status).toBe("provisional");
+    }
+    expect(report.performance.closedTrades).toBe(4);
+    expect(report.performance.pricedTrades).toBe(4);
+    expect(report.performance.netRealizedPnlUsd).toBeCloseTo(29);
+    // SAFETY: JSON.parse output is plain JSON data; the envelope validator checks its shape.
+    const json = JSON.parse(JSON.stringify(report)) as JsonValue;
+    expect(validateCliEnvelope("report", json)).toEqual({ ok: true, issues: [] });
+    expect(formatReportText(report)).toContain("provisional");
   });
 
   it("builds the same month-to-date block directly from positions", () => {

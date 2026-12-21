@@ -128,6 +128,9 @@ describe("report analytics (seeded ledger)", () => {
     expect(report.markouts.exitCohorts[0]?.horizons[0]?.stats.meanPct).toBeCloseTo(-1.923, 3);
     expect(report.capitalTime.capitalDays).not.toBeNull();
     expect(report.capitalTime.totalPnlUsd).toBeCloseTo(4);
+    expect(report.capitalTime.totalIntervals).toBe(1);
+    expect(report.capitalTime.pricedIntervalsUsd).toBe(1);
+    expect(report.capitalTime.pricedIntervalsSol).toBe(1);
     expect(report.charts.pnlSparkline.length).toBeGreaterThan(0);
     // Heatmap rows are labeled by their Monday-first ISO week start.
     expect(report.charts.dailyHeatmap).toContain("2026-12-14");
@@ -469,6 +472,239 @@ describe("portfolio history charts", () => {
   });
 });
 
+describe("priced cohort analytics", () => {
+  it("reports per-lane priced breakdown, unpriced counts, and first-EXIT modeled costs", async () => {
+    const layer = DbLive(":memory:");
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      const openedAt = NOW - 12 * 3_600_000;
+      const seed = (overrides: Parameters<typeof makePosition>[0]) =>
+        db.savePosition(
+          makePosition({
+            poolAddress: POOL,
+            currentValueUsd: 100,
+            entryPriceUsd: 150,
+            entrySolPriceUsd: 100,
+            timestamp: openedAt,
+            ...overrides,
+          }),
+        );
+      yield* seed({
+        positionId: "lane-launch-win",
+        positionPubKey: "lane-launch-win",
+        positionMode: "launch",
+        depositedUsd: 100,
+        closedAt: NOW - 3 * 3_600_000,
+        realizedPnlUsd: 20,
+        realizedPnlSol: 0.2,
+        cumulativeFeesClaimedUsd: 3,
+        cumulativeRewardsClaimedUsd: 1,
+      });
+      yield* seed({
+        positionId: "lane-launch-unpriced",
+        positionPubKey: "lane-launch-unpriced",
+        positionMode: "launch",
+        depositedUsd: 50,
+        closedAt: NOW - 2.5 * 3_600_000,
+        realizedPnlUsd: null,
+        realizedPnlSol: 0.05,
+        cumulativeFeesClaimedUsd: 6,
+        cumulativeRewardsClaimedUsd: 2,
+      });
+      yield* seed({
+        positionId: "lane-normal-loss",
+        positionPubKey: "lane-normal-loss",
+        positionMode: "normal",
+        depositedUsd: 100,
+        closedAt: NOW - 2 * 3_600_000,
+        realizedPnlUsd: -10,
+        realizedPnlSol: -0.1,
+        cumulativeFeesClaimedUsd: 2,
+        cumulativeRewardsClaimedUsd: 0,
+      });
+      yield* seed({
+        positionId: "lane-normal-neutral",
+        positionPubKey: "lane-normal-neutral",
+        positionMode: "normal",
+        depositedUsd: 50,
+        closedAt: NOW - 1.5 * 3_600_000,
+        realizedPnlUsd: 0,
+        realizedPnlSol: 0,
+        cumulativeFeesClaimedUsd: 0,
+        cumulativeRewardsClaimedUsd: 0,
+      });
+      yield* seed({
+        positionId: "lane-normal-unpriced",
+        positionPubKey: "lane-normal-unpriced",
+        positionMode: "normal",
+        depositedUsd: 40,
+        closedAt: NOW - 3_600_000,
+        realizedPnlUsd: null,
+        realizedPnlSol: null,
+        cumulativeFeesClaimedUsd: 7,
+        cumulativeRewardsClaimedUsd: 5,
+      });
+      yield* seed({
+        positionId: "lane-fallen-unpriced",
+        positionPubKey: "lane-fallen-unpriced",
+        positionMode: "fallen-angel",
+        depositedUsd: 30,
+        closedAt: NOW - 1_800_000,
+        realizedPnlUsd: null,
+        realizedPnlSol: null,
+        cumulativeFeesClaimedUsd: 4,
+        cumulativeRewardsClaimedUsd: 4,
+      });
+      yield* db.savePositionEvent({
+        id: "exit-launch-first",
+        poolAddress: POOL,
+        positionPubKey: "lane-launch-win",
+        positionId: "lane-launch-win",
+        event: "EXIT",
+        valueUsd: 120,
+        feesUsd: 0,
+        price: 150,
+        metadata: { modeledCostsUsd: 1.25 },
+        createdAt: NOW - 2.9 * 3_600_000,
+      });
+      yield* db.savePositionEvent({
+        id: "exit-launch-second",
+        poolAddress: POOL,
+        positionPubKey: "lane-launch-win",
+        positionId: "lane-launch-win",
+        event: "EXIT",
+        valueUsd: 120,
+        feesUsd: 0,
+        price: 150,
+        metadata: { modeledCostsUsd: 9.99 },
+        createdAt: NOW - 2.8 * 3_600_000,
+      });
+      yield* db.savePositionEvent({
+        id: "exit-launch-unpriced",
+        poolAddress: POOL,
+        positionPubKey: "lane-launch-unpriced",
+        positionId: "lane-launch-unpriced",
+        event: "EXIT",
+        valueUsd: 50,
+        feesUsd: 0,
+        price: 150,
+        metadata: { modeledCostsUsd: 5 },
+        createdAt: NOW - 2.4 * 3_600_000,
+      });
+      yield* db.savePositionEvent({
+        id: "exit-normal-first",
+        poolAddress: POOL,
+        positionPubKey: "lane-normal-loss",
+        positionId: "lane-normal-loss",
+        event: "EXIT",
+        valueUsd: 90,
+        feesUsd: 0,
+        price: 150,
+        metadata: { modeledCostsUsd: 0.75 },
+        createdAt: NOW - 1.9 * 3_600_000,
+      });
+      yield* db.savePositionEvent({
+        id: "exit-normal-second",
+        poolAddress: POOL,
+        positionPubKey: "lane-normal-loss",
+        positionId: "lane-normal-loss",
+        event: "EXIT",
+        valueUsd: 90,
+        feesUsd: 0,
+        price: 150,
+        metadata: { modeledCostsUsd: 9.99 },
+        createdAt: NOW - 1.8 * 3_600_000,
+      });
+      return yield* buildReportAnalytics({ db, nowMs: NOW });
+    });
+    const report = await Effect.runPromise(Effect.provide(effect, layer));
+    expect(report.capitalTime.totalIntervals).toBe(6);
+    expect(report.capitalTime.pricedIntervalsUsd).toBe(3);
+    expect(report.capitalTime.pricedIntervalsSol).toBe(4);
+    expect(report.performance).toMatchObject({
+      closedTrades: 6,
+      pricedTrades: 3,
+      unpricedTrades: 3,
+      wins: 1,
+      losses: 1,
+      neutrals: 1,
+      grossProfitUsd: 20,
+      grossLossUsd: 10,
+      totalDepositedUsd: 250,
+      netRealizedPnlUsd: 10,
+      solPricedTrades: 4,
+      solBasisTrades: 4,
+      claimedFeesUsd: 5,
+      claimedRewardsUsd: 1,
+      netIlAdjustedPnlUsd: 4,
+      topLane: "normal",
+    });
+    expect(report.performance.netRealizedPnlSol).toBeCloseTo(0.15);
+    const lanes = new Map(report.performance.byLane.map((lane) => [lane.lane, lane]));
+    expect([...lanes.keys()]).toEqual(["fallen-angel", "launch", "normal"]);
+    expect(lanes.get("launch")).toEqual({
+      lane: "launch",
+      closedTrades: 2,
+      pricedTrades: 1,
+      unpricedTrades: 1,
+      wins: 1,
+      losses: 0,
+      neutrals: 0,
+      solPricedTrades: 2,
+      netRealizedPnlUsd: 20,
+      netRealizedPnlSol: 0.25,
+      totalDepositedUsd: 100,
+      avgTicketUsd: 100,
+      claimedFeesUsd: 3,
+      claimedRewardsUsd: 1,
+      liquidityPnlUsd: 16,
+      retainedFeePct: 100,
+      modeledCloseCostsUsd: 1.25,
+      modeledCloseCostsTrades: 1,
+    });
+    expect(lanes.get("normal")).toEqual({
+      lane: "normal",
+      closedTrades: 3,
+      pricedTrades: 2,
+      unpricedTrades: 1,
+      wins: 0,
+      losses: 1,
+      neutrals: 1,
+      solPricedTrades: 2,
+      netRealizedPnlUsd: -10,
+      netRealizedPnlSol: -0.1,
+      totalDepositedUsd: 150,
+      avgTicketUsd: 75,
+      claimedFeesUsd: 2,
+      claimedRewardsUsd: 0,
+      liquidityPnlUsd: -12,
+      retainedFeePct: 0,
+      modeledCloseCostsUsd: 0.75,
+      modeledCloseCostsTrades: 1,
+    });
+    expect(lanes.get("fallen-angel")).toEqual({
+      lane: "fallen-angel",
+      closedTrades: 1,
+      pricedTrades: 0,
+      unpricedTrades: 1,
+      wins: 0,
+      losses: 0,
+      neutrals: 0,
+      solPricedTrades: 0,
+      netRealizedPnlUsd: null,
+      netRealizedPnlSol: null,
+      totalDepositedUsd: 0,
+      avgTicketUsd: null,
+      claimedFeesUsd: 0,
+      claimedRewardsUsd: 0,
+      liquidityPnlUsd: null,
+      retainedFeePct: null,
+      modeledCloseCostsUsd: 0,
+      modeledCloseCostsTrades: 0,
+    });
+  });
+});
+
 describe("report aggregates over the full closed ledger", () => {
   const BULK_POOL = "PoolV08ReportBulk111111111111111111111111111";
   const CLOSES = 240;
@@ -515,6 +751,14 @@ describe("report aggregates over the full closed ledger", () => {
     // report $200 and 166.67 capital-days from only a subset of the ledger.
     expect(report.capitalTime.totalPnlUsd).toBeCloseTo(4_200);
     expect(report.capitalTime.capitalDays).toBeCloseTo(200, 6);
+    // 40 oldest × $100 + 200 newest × $1. A 200-row newest-first window would
+    // report $200 and 166.67 capital-days from only a subset of the ledger.
+    expect(report.capitalTime.totalIntervals).toBe(CLOSES);
+    expect(report.capitalTime.pricedIntervalsUsd).toBe(CLOSES);
+    // realizedPnlSol is null on these rows: the USD total has a priced
+    // denominator while the SOL total stays honestly unknown.
+    expect(report.capitalTime.pricedIntervalsSol).toBe(0);
+    expect(report.capitalTime.totalPnlSol).toBeNull();
     // 240 closes every 3h span 30 days: five Monday-first ISO weeks, starting
     // with the week of the OLDEST close. A truncated set starts a week later.
     const heatmapWeeks = report.charts.dailyHeatmap.split("\n");

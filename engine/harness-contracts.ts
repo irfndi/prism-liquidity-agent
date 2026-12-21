@@ -8,6 +8,9 @@ import type { JsonValue } from "./types.js";
  * - `HARNESS_ENVELOPE_SCHEMA_VERSION` pins the contract revision.
  * - Within a 1.x release, new fields may be ADDED to an envelope; existing
  *   required field names, types, and meanings never change or disappear.
+ *   New fields are contracted `optional` so a payload produced before the
+ *   field existed still validates against the current contract (producers
+ *   always emit them; the golden suite asserts their presence).
  * - Consumers must ignore unknown fields. Any removal, rename, type change, or
  *   semantic break requires bumping the schema version (and the golden suite).
  * - MCP tool names, input schemas, and the GET-only HTTP route catalog are
@@ -86,6 +89,13 @@ export interface EnvelopeFieldContract {
   readonly nullable?: boolean | undefined;
   readonly optional?: boolean | undefined;
   readonly literal?: string | number | boolean | null | undefined;
+  /** Allowed string values (validated for string fields). */
+  readonly enum?: ReadonlyArray<string> | undefined;
+  /** Inclusive numeric bounds (validated for number fields). */
+  readonly minimum?: number | undefined;
+  readonly maximum?: number | undefined;
+  /** Require an integer value (counts). */
+  readonly integer?: boolean | undefined;
   readonly fields?: Readonly<Record<string, EnvelopeFieldContract>> | undefined;
   readonly items?: EnvelopeFieldContract | undefined;
 }
@@ -188,6 +198,11 @@ function validateStringField(
     return;
   }
   validateLiteral(value, contract, path, issues);
+  if (contract.enum !== undefined && !contract.enum.includes(value)) {
+    issues.push(
+      `${path}: expected one of ${JSON.stringify(contract.enum)}, got ${JSON.stringify(value)}`,
+    );
+  }
 }
 
 function validateNumberField(
@@ -201,6 +216,15 @@ function validateNumberField(
     return;
   }
   validateLiteral(value, contract, path, issues);
+  if (contract.integer === true && !Number.isInteger(value)) {
+    issues.push(`${path}: expected integer, got ${value}`);
+  }
+  if (contract.minimum !== undefined && value < contract.minimum) {
+    issues.push(`${path}: expected >= ${contract.minimum}, got ${value}`);
+  }
+  if (contract.maximum !== undefined && value > contract.maximum) {
+    issues.push(`${path}: expected <= ${contract.maximum}, got ${value}`);
+  }
 }
 
 function validateBooleanField(
@@ -467,89 +491,125 @@ const reportCoverageFields = {
 const capitalTimeFields = {
   windowStartMs: num(),
   windowEndMs: num(),
-  windowDays: num(),
+  windowDays: num({ minimum: 0 }),
   averageDeployedUsd: nullable(num()),
   capitalDays: nullable(num()),
-  timeInMarketPct: nullable(num()),
+  timeInMarketPct: nullable(num({ minimum: 0, maximum: 100 })),
   totalPnlUsd: nullable(num()),
   returnOnCapitalDaysPct: nullable(num()),
   capitalDaysSol: nullable(num()),
   totalPnlSol: nullable(num()),
   returnOnCapitalDaysPctSol: nullable(num()),
+  // Additive in schema v1: optional so pre-change payloads still validate.
+  totalIntervals: optional(num({ minimum: 0, integer: true })),
+  pricedIntervalsUsd: optional(num({ minimum: 0, integer: true })),
+  pricedIntervalsSol: optional(num({ minimum: 0, integer: true })),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
+const reportLaneFields = {
+  lane: str(),
+  closedTrades: num({ minimum: 0, integer: true }),
+  pricedTrades: num({ minimum: 0, integer: true }),
+  unpricedTrades: num({ minimum: 0, integer: true }),
+  wins: num({ minimum: 0, integer: true }),
+  losses: num({ minimum: 0, integer: true }),
+  neutrals: num({ minimum: 0, integer: true }),
+  solPricedTrades: num({ minimum: 0, integer: true }),
+  netRealizedPnlUsd: nullable(num()),
+  netRealizedPnlSol: nullable(num()),
+  totalDepositedUsd: num(),
+  avgTicketUsd: nullable(num()),
+  claimedFeesUsd: num(),
+  claimedRewardsUsd: num(),
+  liquidityPnlUsd: nullable(num()),
+  retainedFeePct: nullable(num({ minimum: 0, maximum: 100 })),
+  modeledCloseCostsUsd: num(),
+  modeledCloseCostsTrades: num({ minimum: 0, integer: true }),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 const reportPerformanceFields = {
-  closedTrades: num(),
-  pricedTrades: num(),
-  unpricedTrades: num(),
-  wins: num(),
-  losses: num(),
-  winRatePct: nullable(num()),
-  profitFactor: nullable(num()),
+  closedTrades: num({ minimum: 0, integer: true }),
+  pricedTrades: num({ minimum: 0, integer: true }),
+  unpricedTrades: num({ minimum: 0, integer: true }),
+  wins: num({ minimum: 0, integer: true }),
+  losses: num({ minimum: 0, integer: true }),
+  // Additive in schema v1: optional so pre-change payloads still validate.
+  neutrals: optional(num({ minimum: 0, integer: true })),
+  winRatePct: nullable(num({ minimum: 0, maximum: 100 })),
+  profitFactor: nullable(num({ minimum: 0 })),
   grossProfitUsd: num(),
-  grossLossUsd: num(),
+  grossLossUsd: num({ minimum: 0 }),
   totalDepositedUsd: num(),
   netRealizedPnlUsd: nullable(num()),
   netRealizedPnlPct: nullable(num()),
   netRealizedPnlSol: nullable(num()),
   netRealizedPnlSolPct: nullable(num()),
+  solPricedTrades: optional(num({ minimum: 0, integer: true })),
+  solBasisTrades: optional(num({ minimum: 0, integer: true })),
   claimedFeesUsd: num(),
   claimedRewardsUsd: num(),
   netIlAdjustedPnlUsd: nullable(num()),
   topLane: nullable(str()),
   topBinStep: nullable(num()),
+  byLane: optional(arr({ items: obj(reportLaneFields) })),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 const lpScoreDimensionFields = {
-  profitEarned: nullable(num()),
-  capitalEfficiency: nullable(num()),
-  feeEfficiency: nullable(num()),
-  consistency: nullable(num()),
-  lossControl: nullable(num()),
+  profitEarned: nullable(num({ minimum: 0, maximum: 100 })),
+  capitalEfficiency: nullable(num({ minimum: 0, maximum: 100 })),
+  feeEfficiency: nullable(num({ minimum: 0, maximum: 100 })),
+  consistency: nullable(num({ minimum: 0, maximum: 100 })),
+  lossControl: nullable(num({ minimum: 0, maximum: 100 })),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 const lpScoreMetricFields = {
   netPnl: nullable(num()),
-  grossProfit: nullable(num()),
-  grossLoss: nullable(num()),
-  profitFactor: nullable(num()),
-  totalDeposits: nullable(num()),
+  grossProfit: nullable(num({ minimum: 0 })),
+  grossLoss: nullable(num({ minimum: 0 })),
+  profitFactor: nullable(num({ minimum: 0 })),
+  totalDeposits: nullable(num({ minimum: 0 })),
   returnOnCapitalPct: nullable(num()),
-  winRatePct: nullable(num()),
-  fees: nullable(num()),
-  rewards: nullable(num()),
+  winRatePct: nullable(num({ minimum: 0, maximum: 100 })),
+  fees: nullable(num({ minimum: 0 })),
+  rewards: nullable(num({ minimum: 0 })),
   liquidityPnl: nullable(num()),
-  retainedFeePct: nullable(num()),
-  feeShareOfProfit: nullable(num()),
-  profitSource: str(),
-  worstLossPctOfCapital: nullable(num()),
-  maxDrawdownPctOfCapital: nullable(num()),
+  retainedFeePct: nullable(num({ minimum: 0, maximum: 100 })),
+  feeShareOfProfit: nullable(num({ minimum: 0, maximum: 100 })),
+  profitSource: str({ enum: ["fees", "liquidity", "rewards", "mixed", "no_profit"] }),
+  worstLossPctOfCapital: nullable(num({ minimum: 0 })),
+  maxDrawdownPctOfCapital: nullable(num({ minimum: 0 })),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 const lpScoreCoverageFields = {
-  closedInPeriod: num(),
-  scored: num(),
-  excludedDust: num(),
-  excludedIncomplete: num(),
-  excludedOpen: num(),
-  excludedOutsidePeriod: num(),
+  closedInPeriod: num({ minimum: 0, integer: true }),
+  scored: num({ minimum: 0, integer: true }),
+  excludedDust: num({ minimum: 0, integer: true }),
+  excludedIncomplete: num({ minimum: 0, integer: true }),
+  excludedOpen: num({ minimum: 0, integer: true }),
+  excludedOutsidePeriod: num({ minimum: 0, integer: true }),
+  // Additive in schema v1: optional so pre-change payloads still validate.
+  excludedRentUnaccounted: optional(num({ minimum: 0, integer: true })),
+  coverageComplete: optional(bool()),
+  incompleteSharePct: optional(nullable(num({ minimum: 0, maximum: 100 }))),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 const lpScoreEvidenceFields = {
-  activeWeeks: num(),
-  requiredWeeks: num(),
-  factor: num(),
-  level: str(),
+  activeWeeks: num({ minimum: 0, integer: true }),
+  requiredWeeks: num({ minimum: 0, integer: true }),
+  factor: num({ minimum: 0, maximum: 1 }),
+  level: str({ enum: ["limited", "developing", "full"] }),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 const lpScoreResultFields = {
-  modelVersion: str(),
+  // Literal pins the current diagnostic model: a model bump must update this
+  // frozen contract deliberately (the golden suite catches drift either way).
+  modelVersion: str({ literal: "prism-lp-diagnostic-v1" }),
   official: bool({ literal: false }),
-  status: str(),
-  currency: str(),
+  status: str({ enum: ["ready", "provisional", "insufficient_data"] }),
+  currency: str({ enum: ["usd", "sol"] }),
   fromMs: nullable(num()),
   toMs: nullable(num()),
-  score: nullable(num()),
+  score: nullable(num({ minimum: 0, maximum: 100 })),
   dimensions: obj(lpScoreDimensionFields),
   metrics: obj(lpScoreMetricFields),
   coverage: obj(lpScoreCoverageFields),
@@ -561,7 +621,7 @@ const lpScoreFields = {
   official: bool({ literal: false }),
   note: str(),
   period: obj({
-    label: str(),
+    label: str({ literal: "month-to-date-utc" }),
     fromMs: num(),
     toMs: num(),
   }),

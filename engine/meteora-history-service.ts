@@ -773,6 +773,16 @@ export interface CapitalTimeMetrics {
   readonly capitalDaysSol: number | null;
   readonly totalPnlSol: number | null;
   readonly returnOnCapitalDaysPctSol: number | null;
+  /**
+   * Interval counts over the PnL-total population (deployment-valid intervals
+   * realized inside the window — the same population `totalPnlUsd`/
+   * `totalPnlSol` sum over). `pricedIntervalsUsd`/`pricedIntervalsSol` are the
+   * subsets with a finite PnL in that currency, so a total can be read
+   * against its priced denominator instead of looking complete.
+   */
+  readonly totalIntervals: number;
+  readonly pricedIntervalsUsd: number;
+  readonly pricedIntervalsSol: number;
 }
 
 interface ActiveSpan {
@@ -891,6 +901,30 @@ function resolveCapitalWindow(
   return { windowStartMs, windowEndMs, windowMs: Math.max(0, windowEndMs - windowStartMs) };
 }
 
+interface PnlIntervalCounts {
+  readonly totalIntervals: number;
+  readonly pricedIntervalsUsd: number;
+  readonly pricedIntervalsSol: number;
+}
+
+/** Counts over exactly the population the PnL totals sum (see `sumKnownPnl`). */
+function countPnlIntervals(
+  intervals: ReadonlyArray<CapitalInterval>,
+  window: CapitalWindow,
+  nowMs: number,
+): PnlIntervalCounts {
+  let totalIntervals = 0;
+  let pricedIntervalsUsd = 0;
+  let pricedIntervalsSol = 0;
+  for (const interval of intervals) {
+    if (!pnlInWindow(interval, window.windowStartMs, window.windowEndMs, nowMs)) continue;
+    totalIntervals += 1;
+    if (interval.pnlUsd != null && Number.isFinite(interval.pnlUsd)) pricedIntervalsUsd += 1;
+    if (interval.pnlSol != null && Number.isFinite(interval.pnlSol)) pricedIntervalsSol += 1;
+  }
+  return { totalIntervals, pricedIntervalsUsd, pricedIntervalsSol };
+}
+
 function emptyCapitalMetrics(
   window: CapitalWindow,
   intervals: ReadonlyArray<CapitalInterval>,
@@ -908,6 +942,7 @@ function emptyCapitalMetrics(
     capitalDaysSol: null,
     totalPnlSol: sumKnownPnl(intervals, "pnlSol", window, nowMs),
     returnOnCapitalDaysPctSol: null,
+    ...countPnlIntervals(intervals, window, nowMs),
   };
 }
 
@@ -1024,5 +1059,6 @@ export function computeCapitalTimeMetrics(
     capitalDaysSol,
     totalPnlSol,
     returnOnCapitalDaysPctSol: perCapitalDayPct(solCapitalPnl, capitalDaysSol),
+    ...countPnlIntervals(intervals, window, nowMs),
   };
 }

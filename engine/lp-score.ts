@@ -30,8 +30,30 @@
  *   + 20% day profit evenness.
  * - loss_control: exponential decay of the worst depth (worst single result or
  *   realized drawdown) relative to total deposits.
+ *
+ * Coverage guards (diagnostic honesty, no trading impact):
+ * - LIVE rows closed on/after the pnl-audit rent epoch (2026-08-09) without a
+ *   MEASURED entry overhead are excluded as rent-unaccounted — their realized
+ *   figure is gross of the rent refund and would inflate profit/fees. The
+ *   classification mirrors `isRentUnaccounted` in `engine/pnl-audit.ts`
+ *   exactly (live = position pubkey present; stored 0 overhead = unmeasured).
+ *   Paper rows (no pubkey) are unaffected.
+ * - Unknown/non-positive deposits count as incomplete, never dust: only a
+ *   KNOWN positive deposit below $10 is dust (Fabriq's >= $10 known-deposit
+ *   rule). A null deposit is missing evidence, not a tiny ticket.
+ * - Open positions are counted in `excludedOpen` when the caller threads them
+ *   in (the report does); they never enter any dimension.
+ * - Cohort-bias guard: when (incomplete + rent-unaccounted) exceeds 25% of
+ *   (scored + incomplete + rent-unaccounted), `coverageComplete` is false and
+ *   the status is held at provisional — a scored subset that large a share of
+ *   whose cohort is untrustworthy must not read as a full track record.
+ * - Evidence is sample-aware: `ready` requires >= 4 active weeks AND >= 10
+ *   scored closes AND complete coverage, so a handful of rows spread over
+ *   four weeks can never fabricate a full-evidence score.
  */
 import type { PositionRecord } from "./db-service.js";
+import { RENT_BASIS_EPOCH_MS } from "./pnl-audit.js";
+import { hasMeasuredEntryOverhead } from "./pnl.js";
 
 export type LpScoreCurrency = "usd" | "sol";
 
@@ -53,12 +75,25 @@ const LP_SCORE_NOTE =
   "Internal Prism diagnostic aligned to Fabriq's documented five-dimension/weights LP score. " +
   "Fabriq does not publish exact dimension formulas, so dimension curves here are heuristic " +
   "for self-review, not an official Fabriq score. Closed positions only, >= $10 known deposits; " +
+  "live rows closed on/after 2026-08-09 without measured entry overhead are excluded as " +
+  "rent-unaccounted; the score stays provisional when over 25% of the scored cohort is " +
+  "incomplete or rent-unaccounted. " +
   "SOL fee/reward legs are converted at the entry SOL price because the ledger stores them in USD.";
+
+/**
+ * Cohort-bias threshold: the score may only read `ready` when at most this
+ * share of the (scored + incomplete + rent-unaccounted) cohort is untrustworthy.
+ * 25% is a documented heuristic choice (Fabriq publishes no threshold).
+ */
+const LP_SCORE_MAX_INCOMPLETE_SHARE = 0.25;
+/** Minimum scored closes before evidence can count as full (anti-tiny-sample). */
+const LP_SCORE_MIN_SCORED_FOR_READY = 10;
 
 export interface LpScorePosition {
   readonly positionId: string;
   readonly poolAddress: string;
-  readonly depositedUsd: number;
+  /** Null/non-positive = UNKNOWN deposit (incomplete), never dust. */
+  readonly depositedUsd: number | null;
   readonly cumulativeFeesClaimedUsd: number;
   readonly cumulativeRewardsClaimedUsd: number;
   readonly closedAt: number | null;
@@ -66,6 +101,14 @@ export interface LpScorePosition {
   readonly realizedPnlUsd: number | null;
   readonly realizedPnlSol?: number | null | undefined;
   readonly entrySolPriceUsd?: number | null | undefined;
+  /**
+   * On-chain position pubkey for LIVE rows (null/absent for paper rows).
+   * Present + close on/after the rent epoch + unmeasured overhead =
+   * rent-unaccounted (see module doc); absent means "not a live row".
+   */
+  readonly positionPubKey?: string | null | undefined;
+  /** Measured entry overhead (rent), as stored on the ledger row. */
+  readonly entryOverheadUsd?: number | null | undefined;
 }
 
 export interface LpScoreCoverage {
@@ -75,6 +118,18 @@ export interface LpScoreCoverage {
   readonly excludedIncomplete: number;
   readonly excludedOpen: number;
   readonly excludedOutsidePeriod: number;
+  /** Live priced closes excluded as gross-of-rent (unknown overhead). */
+  readonly excludedRentUnaccounted: number;
+  /**
+   * True when (incomplete + rent-unaccounted) is at most
+   * `LP_SCORE_MAX_INCOMPLETE_SHARE` of (scored + incomplete + rent). False
+   * also when that denominator is 0 (no trustworthy observation at all).
+   */
+  readonly coverageComplete: boolean;
+  /**
+   * Percent version of the guard ratio above; null when the denominator is 0.
+   */
+  readonly incompleteSharePct: number | null;
 }
 
 export interface LpScoreEvidence {
@@ -128,6 +183,12 @@ export interface LpScoreResult {
 
 export interface LpScoreInput {
   readonly positions: ReadonlyArray<LpScorePosition>;
+  /**
+   * Open positions threaded in ONLY so `excludedOpen` is a real count. They
+   * never score (Fabriq is closed-only). The report passes its already-read
+   * open ledger here; omitting it yields an honest 0, not a fabricated count.
+   */
+  readonly openPositions?: ReadonlyArray<LpScorePosition> | undefined;
   readonly currency: LpScoreCurrency;
   readonly fromMs?: number | null | undefined;
   readonly toMs?: number | null | undefined;
@@ -322,7 +383,26 @@ type ClassifiedPosition =
   | { readonly kind: "outside" }
   | { readonly kind: "dust" }
   | { readonly kind: "incomplete" }
+  | { readonly kind: "rent-unaccounted" }
   | { readonly kind: "scored"; readonly row: ScoredRow };
+
+/**
+ * Mirror of `isRentUnaccounted` in `engine/pnl-audit.ts`: a LIVE close (pubkey
+ * present) on/after the rent epoch whose stored entry overhead is not MEASURED
+ * (null, absent, stored 0, or non-finite — `hasMeasuredEntryOverhead`). Such a
+ * row's realized figure still contains the refunded rent as phantom profit.
+ * Paper rows carry no pubkey and are never rent-unaccounted.
+ */
+function isRentUnaccountedPosition(position: LpScorePosition, closeMs: number): boolean {
+  if (position.positionPubKey == null) return false;
+  if (closeMs < RENT_BASIS_EPOCH_MS) return false;
+  return !hasMeasuredEntryOverhead(position.entryOverheadUsd);
+}
+
+function isOutsidePeriod(closeMs: number, fromMs: number | null, toMs: number | null): boolean {
+  if (fromMs !== null && closeMs < fromMs) return true;
+  return toMs !== null && closeMs > toMs;
+}
 
 function classifyPosition(
   position: LpScorePosition,
@@ -332,13 +412,22 @@ function classifyPosition(
 ): ClassifiedPosition {
   const closeMs = closeTimestamp(position);
   if (closeMs === null) return { kind: "open" };
-  if ((fromMs !== null && closeMs < fromMs) || (toMs !== null && closeMs > toMs)) {
+  if (isOutsidePeriod(closeMs, fromMs, toMs)) {
     return { kind: "outside" };
   }
+  // Unknown/non-positive deposit = incomplete evidence, NOT dust. Only a
+  // KNOWN positive deposit below $10 is dust (Fabriq: >= $10 known deposits).
+  // A stored 0 deposit is the DB layer's null-coalesced unknown, so it lands
+  // here too rather than masquerading as a measured tiny ticket.
   const depositsUsd = finiteOrNull(position.depositedUsd);
-  if (depositsUsd === null || depositsUsd < LP_SCORE_DUST_USD) return { kind: "dust" };
+  if (depositsUsd === null || depositsUsd <= 0) return { kind: "incomplete" };
+  if (depositsUsd < LP_SCORE_DUST_USD) return { kind: "dust" };
   const row = scoredRowFor(position, currency, closeMs);
-  return row === null ? { kind: "incomplete" } : { kind: "scored", row };
+  if (row === null) return { kind: "incomplete" };
+  // Priced first (mirroring pnl-audit's unpriced-wins order): only a row that
+  // WOULD score but is gross-of-rent is charged to the rent counter.
+  if (isRentUnaccountedPosition(position, closeMs)) return { kind: "rent-unaccounted" };
+  return { kind: "scored", row };
 }
 
 interface SelectedRows {
@@ -348,51 +437,89 @@ interface SelectedRows {
   readonly toMs: number | null;
 }
 
+interface SelectionCounts {
+  excludedOpen: number;
+  excludedOutsidePeriod: number;
+  excludedDust: number;
+  excludedIncomplete: number;
+  excludedRentUnaccounted: number;
+  closedInPeriod: number;
+}
+
+function tallyClassified(
+  counts: SelectionCounts,
+  outcome: ClassifiedPosition,
+  rows: ScoredRow[],
+): void {
+  switch (outcome.kind) {
+    case "open":
+      counts.excludedOpen += 1;
+      break;
+    case "outside":
+      counts.excludedOutsidePeriod += 1;
+      break;
+    case "dust":
+      counts.closedInPeriod += 1;
+      counts.excludedDust += 1;
+      break;
+    case "incomplete":
+      counts.closedInPeriod += 1;
+      counts.excludedIncomplete += 1;
+      break;
+    case "rent-unaccounted":
+      counts.closedInPeriod += 1;
+      counts.excludedRentUnaccounted += 1;
+      break;
+    case "scored":
+      counts.closedInPeriod += 1;
+      rows.push(outcome.row);
+      break;
+  }
+}
+
+function buildLpScoreCoverage(counts: SelectionCounts, scored: number): LpScoreCoverage {
+  // Cohort-bias guard inputs: rent-unaccounted rows are untrustworthy priced
+  // observations, so they count alongside incomplete rows in the share. Dust,
+  // open, and outside-period rows are legitimate exclusions and stay out.
+  const untrustworthy = counts.excludedIncomplete + counts.excludedRentUnaccounted;
+  const coverageDenominator = scored + untrustworthy;
+  const incompleteSharePct =
+    coverageDenominator > 0 ? (untrustworthy / coverageDenominator) * 100 : null;
+  const coverageComplete =
+    coverageDenominator > 0 && untrustworthy / coverageDenominator <= LP_SCORE_MAX_INCOMPLETE_SHARE;
+  return {
+    closedInPeriod: counts.closedInPeriod,
+    scored,
+    excludedDust: counts.excludedDust,
+    excludedIncomplete: counts.excludedIncomplete,
+    excludedOpen: counts.excludedOpen,
+    excludedOutsidePeriod: counts.excludedOutsidePeriod,
+    excludedRentUnaccounted: counts.excludedRentUnaccounted,
+    coverageComplete,
+    incompleteSharePct,
+  };
+}
+
 function selectScoredRows(input: LpScoreInput): SelectedRows {
   const fromMs = finiteOrNull(input.fromMs);
   const toMs = finiteOrNull(input.toMs);
-  let excludedOpen = 0;
-  let excludedOutsidePeriod = 0;
-  let excludedDust = 0;
-  let excludedIncomplete = 0;
-  let closedInPeriod = 0;
+  const counts: SelectionCounts = {
+    excludedOpen: 0,
+    excludedOutsidePeriod: 0,
+    excludedDust: 0,
+    excludedIncomplete: 0,
+    excludedRentUnaccounted: 0,
+    closedInPeriod: 0,
+  };
   const rows: ScoredRow[] = [];
   for (const position of input.positions) {
-    const outcome = classifyPosition(position, input.currency, fromMs, toMs);
-    switch (outcome.kind) {
-      case "open":
-        excludedOpen += 1;
-        break;
-      case "outside":
-        excludedOutsidePeriod += 1;
-        break;
-      case "dust":
-        closedInPeriod += 1;
-        excludedDust += 1;
-        break;
-      case "incomplete":
-        closedInPeriod += 1;
-        excludedIncomplete += 1;
-        break;
-      case "scored":
-        closedInPeriod += 1;
-        rows.push(outcome.row);
-        break;
-    }
+    tallyClassified(counts, classifyPosition(position, input.currency, fromMs, toMs), rows);
   }
-  return {
-    rows,
-    coverage: {
-      closedInPeriod,
-      scored: rows.length,
-      excludedDust,
-      excludedIncomplete,
-      excludedOpen,
-      excludedOutsidePeriod,
-    },
-    fromMs,
-    toMs,
-  };
+  // Open positions are threaded in ONLY so `excludedOpen` reflects the real
+  // open ledger; they never score (closed-only), even if a stale snapshot row
+  // carries a close-like field.
+  counts.excludedOpen += input.openPositions?.length ?? 0;
+  return { rows, coverage: buildLpScoreCoverage(counts, rows.length), fromMs, toMs };
 }
 
 interface RowTotals {
@@ -473,11 +600,27 @@ function consistencyScore(winRateFraction: number, rows: ReadonlyArray<ScoredRow
   return 100 * (0.6 * winRateFraction + 0.2 * poolEvenness + 0.2 * dayEvenness);
 }
 
-function evidenceForRows(rows: ReadonlyArray<ScoredRow>): LpScoreEvidence {
+function evidenceForRows(
+  rows: ReadonlyArray<ScoredRow>,
+  coverage: LpScoreCoverage,
+): LpScoreEvidence {
   const activeWeeks = new Set(rows.map((row) => utcWeekStartMs(row.closeMs))).size;
-  const factor = clamp01(activeWeeks / LP_SCORE_REQUIRED_ACTIVE_WEEKS);
+  // Honest sample-aware factor: breadth (weeks), sample size, and cohort
+  // completeness must ALL be full before factor reaches 1. A tiny sample
+  // spread over many weeks therefore stays limited/developing instead of
+  // fabricating a full track record.
+  const weekFactor = clamp01(activeWeeks / LP_SCORE_REQUIRED_ACTIVE_WEEKS);
+  const sampleFactor = clamp01(rows.length / LP_SCORE_MIN_SCORED_FOR_READY);
+  const untrustworthy = coverage.excludedIncomplete + coverage.excludedRentUnaccounted;
+  const coverageDenominator = rows.length + untrustworthy;
+  const coverageFactor = coverage.coverageComplete
+    ? 1
+    : coverageDenominator > 0
+      ? rows.length / coverageDenominator
+      : 0;
+  const factor = Math.min(weekFactor, sampleFactor, coverageFactor);
   const level: LpScoreEvidence["level"] =
-    factor >= 1 ? "full" : activeWeeks >= 2 ? "developing" : "limited";
+    factor >= 1 ? "full" : activeWeeks >= 2 && rows.length >= 4 ? "developing" : "limited";
   return { activeWeeks, requiredWeeks: LP_SCORE_REQUIRED_ACTIVE_WEEKS, factor, level };
 }
 
@@ -614,8 +757,14 @@ function initialScore(
   };
 }
 
-function statusForEvidence(evidence: LpScoreEvidence): LpScoreResult["status"] {
-  return evidence.factor >= 1 ? "ready" : "provisional";
+function statusForEvidence(
+  evidence: LpScoreEvidence,
+  coverageComplete: boolean,
+): LpScoreResult["status"] {
+  // `ready` additionally requires complete coverage: factor already encodes
+  // it, but the explicit conjunct keeps the cohort-bias guard readable (and
+  // correct even if the factor composition changes).
+  return evidence.factor >= 1 && coverageComplete ? "ready" : "provisional";
 }
 
 /**
@@ -632,7 +781,7 @@ function computeLpScore(input: LpScoreInput): LpScoreResult {
 
   const totals = summarizeRows(rows);
   const { dimensions, score, raw } = initialScore(currency, totals, rows);
-  const evidence = evidenceForRows(rows);
+  const evidence = evidenceForRows(rows, coverage);
   const metrics = buildMetrics({
     totals,
     liquidityPnl: raw.liquidityPnl,
@@ -646,7 +795,7 @@ function computeLpScore(input: LpScoreInput): LpScoreResult {
   return {
     modelVersion: LP_SCORE_MODEL_VERSION,
     official: false,
-    status: statusForEvidence(evidence),
+    status: statusForEvidence(evidence, coverage.coverageComplete),
     currency,
     fromMs,
     toMs,
@@ -678,6 +827,7 @@ function utcMonthToDateWindow(nowMs: number): LpScoreWindow {
 export function buildReportLpScore(
   positions: ReadonlyArray<PositionRecord | LpScorePosition>,
   nowMs: number,
+  openPositions: ReadonlyArray<PositionRecord | LpScorePosition> = [],
 ): ReportLpScoreBlock {
   const { fromMs, toMs } = utcMonthToDateWindow(nowMs);
   return {
@@ -685,7 +835,7 @@ export function buildReportLpScore(
     official: false,
     note: LP_SCORE_NOTE,
     period: { fromMs, toMs, label: "month-to-date-utc" },
-    sol: computeLpScore({ positions, currency: "sol", fromMs, toMs }),
-    usd: computeLpScore({ positions, currency: "usd", fromMs, toMs }),
+    sol: computeLpScore({ positions, openPositions, currency: "sol", fromMs, toMs }),
+    usd: computeLpScore({ positions, openPositions, currency: "usd", fromMs, toMs }),
   };
 }

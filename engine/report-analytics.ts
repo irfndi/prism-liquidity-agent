@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type { DbApi } from "./services.js";
 import type { PositionRecord } from "./db-service.js";
-import type { PoolSnapshot } from "./types.js";
+import type { JsonValue, PoolSnapshot } from "./types.js";
 import {
   MARKOUT_HORIZONS,
   summarizeMarkoutsByCohort,
@@ -59,6 +59,12 @@ import { buildReportLpScore, type ReportLpScoreBlock } from "./lp-score.js";
  *   from the FULL closed ledger (realized PnL only — unpriced rows are
  *   excluded, so a partial history understates rather than fabricates). No
  *   row cap: older closes are real capital-time and must stay in the aggregate.
+ *   The block carries priced/total interval counts so USD/SOL totals can be
+ *   read against their priced denominators.
+ * - performance: closed-ledger totals plus a per-lane priced breakdown
+ *   (net USD/SOL, fees, rewards, liquidity PnL, retained-fee %, avg ticket,
+ *   unpriced count, modeled close costs from EXIT metadata) so the lanes
+ *   destroying fee efficiency are visible without querying the DB.
  * - charts: ASCII sparkline/heatmap for daily realized PnL over the full
  *   closed ledger, plus a price-range bar per open position (entry `E` vs
  *   current `C`).
@@ -131,12 +137,61 @@ export interface ReportMeteoraHistoryBlock {
   readonly note: string;
 }
 
+/**
+ * Per-lane priced breakdown: which lanes destroy fee efficiency. USD money
+ * fields sum the lane's PRICED (finite USD realized) closes only;
+ * `netRealizedPnlSol` sums the lane's SOL-priced subset (`solPricedTrades`
+ * rows, which need not coincide with the USD-priced set) — read the counts
+ * before comparing the two currencies.
+ */
+export interface ReportLanePerformance {
+  readonly lane: string;
+  readonly closedTrades: number;
+  /** USD-priced closes (`n`): the population every USD field below sums. */
+  readonly pricedTrades: number;
+  readonly unpricedTrades: number;
+  readonly wins: number;
+  readonly losses: number;
+  /** Priced closes with realized PnL exactly 0 (neither win nor loss). */
+  readonly neutrals: number;
+  /** Closes in this lane with a finite SOL realized PnL (the SOL subset). */
+  readonly solPricedTrades: number;
+  readonly netRealizedPnlUsd: number | null;
+  readonly netRealizedPnlSol: number | null;
+  /** Sum of deposits over the priced subset (avgTicketUsd denominator). */
+  readonly totalDepositedUsd: number;
+  readonly avgTicketUsd: number | null;
+  readonly claimedFeesUsd: number;
+  readonly claimedRewardsUsd: number;
+  /** net − fees − rewards (the price/IL + cost component); null when unpriced. */
+  readonly liquidityPnlUsd: number | null;
+  /**
+   * Share of claimed fees surviving negative liquidity PnL, percent
+   * (mirrors the LP-score retained-fee fraction); null when fees are 0.
+   */
+  readonly retainedFeePct: number | null;
+  /**
+   * Sum of `modeledCostsUsd` from each priced close's first EXIT event
+   * metadata (the pnl-audit extraction); 0 when no EXIT metadata carries it.
+   */
+  readonly modeledCloseCostsUsd: number;
+  /** Priced closes whose EXIT metadata carried a finite modeled cost. */
+  readonly modeledCloseCostsTrades: number;
+}
+
 export interface ReportPerformanceSummary {
   readonly closedTrades: number;
   readonly pricedTrades: number;
   readonly unpricedTrades: number;
   readonly wins: number;
   readonly losses: number;
+  /** Priced closes with realized PnL exactly 0: in the winRate denominator, in neither wins nor losses. */
+  readonly neutrals: number;
+  /**
+   * Wins / pricedTrades × 100. Exact-zero closes are neutrals (above): they
+   * dilute the rate rather than counting as half-wins — the Fabriq 0.01%
+   * half-credit band lives in the LP-score diagnostic, not here.
+   */
   readonly winRatePct: number | null;
   /** Gross wins / gross losses; null when there are no losses (never divide by zero). */
   readonly profitFactor: number | null;
@@ -149,12 +204,23 @@ export interface ReportPerformanceSummary {
   readonly netRealizedPnlPct: number | null;
   readonly netRealizedPnlSol: number | null;
   readonly netRealizedPnlSolPct: number | null;
+  /** Closes with a finite SOL realized PnL (the `netRealizedPnlSol` subset). */
+  readonly solPricedTrades: number;
+  /** SOL-subset rows that also carried a SOL basis (the `netRealizedPnlSolPct` population). */
+  readonly solBasisTrades: number;
   readonly claimedFeesUsd: number;
   readonly claimedRewardsUsd: number;
   /** Net realized PnL minus lifetime claimed fees + rewards (price/IL + cost component). */
   readonly netIlAdjustedPnlUsd: number | null;
+  /** Most frequent lane over ALL closed trades (priced + unpriced); alphabetical on ties. */
   readonly topLane: string | null;
+  /**
+   * Most frequent bin step over closed trades on pools with a known bin step
+   * (the capped snapshot read); smallest on ties. Null when none is known.
+   */
   readonly topBinStep: number | null;
+  /** Per-lane priced breakdown, sorted by lane name. See `ReportLanePerformance`. */
+  readonly byLane: ReadonlyArray<ReportLanePerformance>;
 }
 
 export interface ReportAnalytics {
@@ -619,6 +685,7 @@ interface UsdPerformanceTotals {
   readonly pricedTrades: number;
   readonly wins: number;
   readonly losses: number;
+  readonly neutrals: number;
   readonly grossProfitUsd: number;
   readonly grossLossUsd: number;
   readonly netRealizedPnlUsd: number | null;
@@ -630,6 +697,7 @@ interface UsdPerformanceTotals {
 function computeUsdPerformance(priced: ReadonlyArray<PricedClosedPosition>): UsdPerformanceTotals {
   let wins = 0;
   let losses = 0;
+  let neutrals = 0;
   let grossProfitUsd = 0;
   let grossLossUsd = 0;
   let netRealizedPnlUsd = 0;
@@ -645,6 +713,8 @@ function computeUsdPerformance(priced: ReadonlyArray<PricedClosedPosition>): Usd
     } else if (pnl < 0) {
       losses += 1;
       grossLossUsd += Math.abs(pnl);
+    } else {
+      neutrals += 1;
     }
     totalDepositedUsd += finiteOrZero(position.depositedUsd);
     claimedFeesUsd += finiteOrZero(position.cumulativeFeesClaimedUsd);
@@ -654,6 +724,7 @@ function computeUsdPerformance(priced: ReadonlyArray<PricedClosedPosition>): Usd
     pricedTrades: priced.length,
     wins,
     losses,
+    neutrals,
     grossProfitUsd,
     grossLossUsd,
     netRealizedPnlUsd: priced.length > 0 ? netRealizedPnlUsd : null,
@@ -666,6 +737,8 @@ function computeUsdPerformance(priced: ReadonlyArray<PricedClosedPosition>): Usd
 interface SolPerformanceTotals {
   readonly netRealizedPnlSol: number | null;
   readonly netRealizedPnlSolPct: number | null;
+  readonly solPricedTrades: number;
+  readonly solBasisTrades: number;
 }
 
 function solBasisForPosition(position: PositionRecord): number | null {
@@ -696,6 +769,8 @@ function computeSolPerformance(closed: ReadonlyArray<PositionRecord>): SolPerfor
     netRealizedPnlSol: solPnlRows > 0 ? solPnlTotal : null,
     netRealizedPnlSolPct:
       solBasisRows > 0 && solBasis > 0 ? (solMatchedPnl / solBasis) * 100 : null,
+    solPricedTrades: solPnlRows,
+    solBasisTrades: solBasisRows,
   };
 }
 
@@ -726,15 +801,157 @@ function countLanesAndBinSteps(
   };
 }
 
+function retainedFeePctOf(feesUsd: number, liquidityPnlUsd: number | null): number | null {
+  if (!(feesUsd > 0) || liquidityPnlUsd === null) return null;
+  const fraction = Math.min(Math.max((feesUsd + Math.min(liquidityPnlUsd, 0)) / feesUsd, 0), 1);
+  return fraction * 100;
+}
+
+interface LaneSolTotals {
+  readonly solPricedTrades: number;
+  readonly netRealizedPnlSol: number;
+}
+
+/** SOL-priced subset over ALL lane rows (independent of the USD-priced set). */
+function laneSolTotals(rows: ReadonlyArray<PositionRecord>): LaneSolTotals {
+  let solPricedTrades = 0;
+  let netRealizedPnlSol = 0;
+  for (const position of rows) {
+    const pnlSol = finiteNumberOrNull(position.realizedPnlSol);
+    if (pnlSol !== null) {
+      solPricedTrades += 1;
+      netRealizedPnlSol += pnlSol;
+    }
+  }
+  return { solPricedTrades, netRealizedPnlSol };
+}
+
+function computeLanePerformance(
+  lane: string,
+  rows: ReadonlyArray<PositionRecord>,
+  modeledCostsByPosition: ReadonlyMap<string, number>,
+): ReportLanePerformance {
+  const priced: PricedClosedPosition[] = [];
+  const { solPricedTrades, netRealizedPnlSol } = laneSolTotals(rows);
+  let wins = 0;
+  let losses = 0;
+  let neutrals = 0;
+  let totalDepositedUsd = 0;
+  let claimedFeesUsd = 0;
+  let claimedRewardsUsd = 0;
+  let modeledCloseCostsUsd = 0;
+  let modeledCloseCostsTrades = 0;
+  for (const position of rows) {
+    const pnlUsd = finiteNumberOrNull(position.realizedPnlUsd);
+    if (pnlUsd === null) continue;
+    priced.push({ ...position, realizedPnlUsd: pnlUsd });
+    if (pnlUsd > 0) wins += 1;
+    else if (pnlUsd < 0) losses += 1;
+    else neutrals += 1;
+    totalDepositedUsd += finiteOrZero(position.depositedUsd);
+    claimedFeesUsd += finiteOrZero(position.cumulativeFeesClaimedUsd);
+    claimedRewardsUsd += finiteOrZero(position.cumulativeRewardsClaimedUsd);
+    const modeled = modeledCostsByPosition.get(position.positionId);
+    if (modeled !== undefined) {
+      modeledCloseCostsUsd += modeled;
+      modeledCloseCostsTrades += 1;
+    }
+  }
+  const netRealizedPnlUsd = priced.reduce((sum, row) => sum + row.realizedPnlUsd, 0);
+  const netUsdOrNull = priced.length > 0 ? netRealizedPnlUsd : null;
+  const liquidityPnlUsd =
+    netUsdOrNull === null ? null : netUsdOrNull - claimedFeesUsd - claimedRewardsUsd;
+  return {
+    lane,
+    closedTrades: rows.length,
+    pricedTrades: priced.length,
+    unpricedTrades: rows.length - priced.length,
+    wins,
+    losses,
+    neutrals,
+    solPricedTrades,
+    netRealizedPnlUsd: netUsdOrNull,
+    netRealizedPnlSol: solPricedTrades > 0 ? netRealizedPnlSol : null,
+    totalDepositedUsd,
+    avgTicketUsd: priced.length > 0 ? totalDepositedUsd / priced.length : null,
+    claimedFeesUsd,
+    claimedRewardsUsd,
+    liquidityPnlUsd,
+    retainedFeePct: retainedFeePctOf(claimedFeesUsd, liquidityPnlUsd),
+    modeledCloseCostsUsd,
+    modeledCloseCostsTrades,
+  };
+}
+
+function computeByLane(
+  closed: ReadonlyArray<PositionRecord>,
+  modeledCostsByPosition: ReadonlyMap<string, number>,
+): ReadonlyArray<ReportLanePerformance> {
+  const rowsByLane = new Map<string, PositionRecord[]>();
+  for (const position of closed) {
+    const lane = cohortOf(position.positionMode);
+    const rows = rowsByLane.get(lane);
+    if (rows === undefined) rowsByLane.set(lane, [position]);
+    else rows.push(position);
+  }
+  return [...rowsByLane.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([lane, rows]) => computeLanePerformance(lane, rows, modeledCostsByPosition));
+}
+
+/** `modeledCostsUsd` from the first EXIT event's metadata (pnl-audit extraction). */
+function modeledCostsFromExitMetadata(metadata: string | null): number | null {
+  if (metadata === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(metadata);
+    if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
+    // SAFETY: The preceding branch establishes a plain JSON object at this I/O boundary.
+    const value = (parsed as { readonly modeledCostsUsd?: JsonValue }).modeledCostsUsd;
+    if (Object.prototype.toString.call(value) !== "[object Number]") return null;
+    // SAFETY: The preceding branch establishes the asserted primitive type before this operation.
+    const modeled = value as number;
+    return Number.isFinite(modeled) ? modeled : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Modeled close costs per priced close, read from position events (fail-open
+ * per position: a failed/expensive read contributes no entry, never a zero
+ * presented as measured — `modeledCloseCostsTrades` carries the known count).
+ */
+function readExitModeledCosts(
+  db: DbApi,
+  closed: ReadonlyArray<PositionRecord>,
+): Effect.Effect<ReadonlyMap<string, number>, never> {
+  return Effect.gen(function* () {
+    const costsByPosition = new Map<string, number>();
+    for (const position of closed) {
+      if (finiteNumberOrNull(position.realizedPnlUsd) === null) continue;
+      const events = yield* db
+        .getPositionEventsByPosition(position.positionId)
+        .pipe(Effect.catch(() => Effect.succeed([])));
+      const exitEvent = events.find((event) => event.event === "EXIT");
+      if (exitEvent === undefined) continue;
+      const modeled = modeledCostsFromExitMetadata(exitEvent.metadata);
+      if (modeled !== null) costsByPosition.set(position.positionId, modeled);
+    }
+    return costsByPosition;
+  });
+}
+
 /**
  * Closed-ledger profitability summary (pure): win rate / profit factor over
  * priced closes, USD and SOL net realized PnL, claimed fees vs the
- * IL-adjusted (ex-fees) component, and the most common lane/bin step. Unpriced
- * closes never enter PnL math; absent values stay null, never zero.
+ * IL-adjusted (ex-fees) component, the most common lane/bin step, and the
+ * per-lane priced breakdown. Unpriced closes never enter PnL math; absent
+ * values stay null, never zero.
  */
 function computePerformanceSummary(
   closed: ReadonlyArray<PositionRecord>,
   binStepsByPool: ReadonlyMap<string, number>,
+  modeledCostsByPosition: ReadonlyMap<string, number>,
 ): ReportPerformanceSummary {
   const priced = closed.filter(
     (position): position is PricedClosedPosition =>
@@ -762,6 +979,7 @@ function computePerformanceSummary(
     unpricedTrades: closed.length - usd.pricedTrades,
     wins: usd.wins,
     losses: usd.losses,
+    neutrals: usd.neutrals,
     winRatePct,
     profitFactor,
     grossProfitUsd: usd.grossProfitUsd,
@@ -771,11 +989,14 @@ function computePerformanceSummary(
     netRealizedPnlPct: netPct,
     netRealizedPnlSol: sol.netRealizedPnlSol,
     netRealizedPnlSolPct: sol.netRealizedPnlSolPct,
+    solPricedTrades: sol.solPricedTrades,
+    solBasisTrades: sol.solBasisTrades,
     claimedFeesUsd: usd.claimedFeesUsd,
     claimedRewardsUsd: usd.claimedRewardsUsd,
     netIlAdjustedPnlUsd,
     topLane: laneBin.topLane,
     topBinStep: laneBin.topBinStep,
+    byLane: computeByLane(closed, modeledCostsByPosition),
   };
 }
 
@@ -851,6 +1072,7 @@ export function buildReportAnalytics(
     const exitRows = markoutRowsFor(closed, observations, floors, "exit", windowStartMs);
     const daily = dailyPnlRows(closed, 30, nowMs);
     const binStepsByPool = yield* readClosedPoolBinSteps(input.db, closed, index);
+    const modeledCostsByPosition = yield* readExitModeledCosts(input.db, closed);
     const meteoraHistory = yield* readMeteoraHistory(
       input.walletAddress,
       input.meteoraHistoryOptions,
@@ -878,8 +1100,10 @@ export function buildReportAnalytics(
         positionRangeBars: positionRangeBars(open.slice(0, REPORT_MAX_OPEN_POSITIONS), index),
       },
       meteoraHistory,
-      performance: computePerformanceSummary(closed, binStepsByPool),
-      lpScore: buildReportLpScore(closed, nowMs),
+      performance: computePerformanceSummary(closed, binStepsByPool, modeledCostsByPosition),
+      // Open positions are threaded in so the LP diagnostic's excludedOpen
+      // count is real (they never score — closed-only by design).
+      lpScore: buildReportLpScore(closed, nowMs, open),
     };
   });
 }

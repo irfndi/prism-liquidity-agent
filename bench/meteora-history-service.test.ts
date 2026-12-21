@@ -620,4 +620,59 @@ describe("computeCapitalTimeMetrics", () => {
     expect(metrics.capitalDays).toBeCloseTo(2_000, 9);
     expect(metrics.capitalDaysSol).toBeCloseTo(10, 9);
   });
+
+  it("reports priced/total interval counts for the same population as the PnL totals", () => {
+    const intervals: CapitalInterval[] = [
+      {
+        depositedUsd: 1_000,
+        openedAtMs: 0,
+        closedAtMs: DAY_MS,
+        pnlUsd: 10,
+        pnlSol: 0.1,
+        entrySolPriceUsd: 100,
+      },
+      // Priced in USD only: counts toward total + USD denominator, not SOL.
+      { depositedUsd: 1_000, openedAtMs: 0, closedAtMs: DAY_MS, pnlUsd: -2 },
+      // Unknown PnL in both currencies: total population only.
+      { depositedUsd: 1_000, openedAtMs: 0, closedAtMs: DAY_MS },
+      // Invalid (zero deposit) and outside-window intervals are not in the
+      // PnL-total population, so they never inflate totalIntervals.
+      {
+        depositedUsd: 0,
+        openedAtMs: 0,
+        closedAtMs: DAY_MS,
+        pnlUsd: 5,
+        pnlSol: 5,
+        entrySolPriceUsd: 100,
+      },
+      {
+        depositedUsd: 1_000,
+        openedAtMs: 0,
+        closedAtMs: 3 * DAY_MS,
+        pnlUsd: 99,
+        pnlSol: 99,
+        entrySolPriceUsd: 100,
+      },
+    ];
+    const metrics = computeCapitalTimeMetrics(intervals, {
+      nowMs: 3 * DAY_MS,
+      windowStartMs: 0,
+      windowEndMs: 2 * DAY_MS,
+    });
+    // Three deployment-valid intervals realized inside the window.
+    expect(metrics.totalIntervals).toBe(3);
+    expect(metrics.pricedIntervalsUsd).toBe(2);
+    expect(metrics.pricedIntervalsSol).toBe(1);
+    expect(metrics.totalPnlUsd).toBe(8);
+    expect(metrics.totalPnlSol).toBe(0.1);
+
+    const outside = computeCapitalTimeMetrics(
+      [{ depositedUsd: 1_000, openedAtMs: 0, closedAtMs: 3 * DAY_MS, pnlUsd: 99, pnlSol: 99 }],
+      { nowMs: 4 * DAY_MS, windowStartMs: 0, windowEndMs: 2 * DAY_MS },
+    );
+    expect(outside.totalIntervals).toBe(0);
+    expect(outside.pricedIntervalsUsd).toBe(0);
+    expect(outside.pricedIntervalsSol).toBe(0);
+    expect(outside.totalPnlUsd).toBeNull();
+  });
 });
