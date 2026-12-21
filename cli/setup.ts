@@ -1,6 +1,5 @@
 import { Command } from "commander";
 import * as p from "@clack/prompts";
-import { PublicKey } from "@solana/web3.js";
 import fs from "fs";
 import { pingInstall, requireRegistered, type PrismCredentials } from "./api.js";
 import {
@@ -11,6 +10,7 @@ import {
 } from "../engine/paths.js";
 import { CONFIG_VERSION_MARKER, CURRENT_CONFIG_VERSION } from "../engine/config-service.js";
 import { mergeEnvContent } from "./env-merge.js";
+import { isValidSolanaPublicKey } from "../engine/solana-public-key.js";
 import { rpcUrlContainsSecret } from "../engine/rpc-url.js";
 import bs58 from "bs58";
 
@@ -449,9 +449,7 @@ function validateWatchlistEntries(pools: string): void {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean)) {
-    try {
-      new PublicKey(entry);
-    } catch {
+    if (!isValidSolanaPublicKey(entry)) {
       console.error(`Error: WATCHLIST_POOLS entry is not a valid Solana public key: ${entry}`);
       process.exit(1);
     }
