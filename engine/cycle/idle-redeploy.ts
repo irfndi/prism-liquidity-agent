@@ -7,10 +7,18 @@ import { setBoundedMap } from "../bounded-collections.js";
 import { transitionCandidate } from "../candidate-policy.js";
 import { SOL_MINT, USDC_MINT } from "../constants.js";
 import { applyCopySignalBoost, applyCopySignalV2ToDecision } from "../copy-trading-signals.js";
-import { isEntryFundingConditionError, nextEntryFailureBackoff } from "../entry-backoff.js";
+import {
+  isEntryFundingConditionError,
+  isSwapQuoteFailureError,
+  nextEntryFailureBackoff,
+} from "../entry-backoff.js";
 import { computeIdleRedeploySizeUsd, isBelowMinTicket } from "../entry-sizing.js";
 import { freeEntrySolLamports, hasNativeSolLeg } from "../entry-sol-budget.js";
-import { positionsForPool, proposalConsumedState } from "../execution-helpers.js";
+import {
+  positionsForPool,
+  proposalConsumedState,
+  tokenFailureBlockMints,
+} from "../execution-helpers.js";
 import { valueBinsUsd } from "../fee-capture.js";
 import { resolvePaperLadderSplit } from "../paper-ledger.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
@@ -189,6 +197,35 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
   // Fresh per-candidate gates: exit-pool exclusion, entry-backoff honor,
   // open-position cap, widened-size floor, allocation headroom. "next" walks
   // to the next candidate, "done" aborts the pass, "go" carries the capped size.
+  function redeployBackoffReason(candidate: IdleRedeployCandidate, nowMs: number): string | null {
+    const poolBackoff = rt.entryFailureBackoff.get(candidate.poolAddress);
+    const poolRetryAt =
+      poolBackoff !== undefined && poolBackoff.nextAttemptAt > nowMs
+        ? poolBackoff.nextAttemptAt
+        : 0;
+    let mintRetryAt = 0;
+    let mintMint: string | null = null;
+    for (const mint of tokenFailureBlockMints({
+      tokenX: candidate.pool.tokenX,
+      tokenY: candidate.pool.tokenY,
+      stablecoinMints: rt.config.stablecoinMints,
+    })) {
+      const mintBackoff = rt.entryMintBackoff.get(mint);
+      if (
+        mintBackoff !== undefined &&
+        mintBackoff.nextAttemptAt > nowMs &&
+        mintBackoff.nextAttemptAt > mintRetryAt
+      ) {
+        mintRetryAt = mintBackoff.nextAttemptAt;
+        mintMint = mint;
+      }
+    }
+    const retryAt = Math.max(poolRetryAt, mintRetryAt);
+    if (retryAt <= nowMs) return null;
+    const retryMinutes = Math.ceil((retryAt - nowMs) / 60_000);
+    const why = mintMint !== null ? `token ${mintMint} quote failure` : "entry funding condition";
+    return `[idle-redeploy] skipped — entry backoff active (${why}; retry in ${retryMinutes} minutes)`;
+  }
   function checkRedeployEligibility(
     ctx: RedeployCandidateContext,
   ): Effect.Effect<
@@ -223,12 +260,12 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
       // P2 (3654054425, entry backoff): honor the SAME active-backoff predicate
       // the normal ENTER gate uses — retrying at the widened size would repeat
       // a known-doomed entry.
-      const redeployEntryBackoff = rt.entryFailureBackoff.get(candidate.poolAddress);
-      if (redeployEntryBackoff && redeployEntryBackoff.nextAttemptAt > Date.now()) {
+      const backoffReason = redeployBackoffReason(candidate, Date.now());
+      if (backoffReason !== null) {
         yield* rt.recordRedeploySkip(
           candidate,
           cycleId,
-          `[idle-redeploy] skipped — entry backoff active (entry funding condition; retry in ${Math.ceil((redeployEntryBackoff.nextAttemptAt - Date.now()) / 60_000)} minutes)`,
+          backoffReason,
           "[idle-redeploy] entry-failure backoff active",
         );
         return { verdict: "next" } as const;
@@ -1477,8 +1514,29 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
           backoff,
           MAX_ENTRY_BACKOFF_ENTRIES,
         );
+        if (isSwapQuoteFailureError(executionError)) {
+          for (const mint of tokenFailureBlockMints({
+            tokenX: candidate.pool.tokenX,
+            tokenY: candidate.pool.tokenY,
+            stablecoinMints: rt.config.stablecoinMints,
+          })) {
+            setBoundedMap(
+              rt.entryMintBackoff,
+              mint,
+              nextEntryFailureBackoff(rt.entryMintBackoff.get(mint)),
+              MAX_ENTRY_BACKOFF_ENTRIES,
+            );
+          }
+        }
       } else if (executed) {
         rt.entryFailureBackoff.delete(candidate.poolAddress);
+        for (const mint of tokenFailureBlockMints({
+          tokenX: candidate.pool.tokenX,
+          tokenY: candidate.pool.tokenY,
+          stablecoinMints: rt.config.stablecoinMints,
+        })) {
+          rt.entryMintBackoff.delete(mint);
+        }
         if (rt.autonomousExecution) {
           const autonomousCandidate = [...rt.autonomousCandidates.values()].find(
             (item) => item.poolAddress === candidate.poolAddress && item.state === "eligible",

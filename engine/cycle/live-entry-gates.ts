@@ -5,6 +5,7 @@
 
 import { evaluateChurnGuard, utcDayStart } from "../churn-guard.js";
 import { computeEntrySizeUsd } from "../entry-sizing.js";
+import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
 import { evaluatePerPoolAllocation } from "../risk-service.js";
 import { isKnownFallingKnife } from "../scan-set.js";
@@ -189,25 +190,47 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
   }
   // P2 entry backoff: a pool whose normal ENTER failed with an
   // insufficient-token-balance error retries on backoff, not immediately.
+  // A quote failure on a specific non-major mint also backs off sibling
+  // pools sharing that mint until the same window expires.
   function checkEnterBackoffGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
     if (enterGateRejected) return Effect.succeed(true);
+    const now = Date.now();
     const entryBackoff = rt.entryFailureBackoff.get(frame.poolAddress);
-    if (!(entryBackoff && entryBackoff.nextAttemptAt > Date.now())) return Effect.succeed(false);
+    let retryAt = entryBackoff && entryBackoff.nextAttemptAt > now ? entryBackoff.nextAttemptAt : 0;
+    let mintReason: string | null = null;
+    for (const mint of tokenFailureBlockMints({
+      tokenX: frame.pool.tokenX,
+      tokenY: frame.pool.tokenY,
+      stablecoinMints: rt.config.stablecoinMints,
+    })) {
+      const mintBackoff = rt.entryMintBackoff.get(mint);
+      if (mintBackoff && mintBackoff.nextAttemptAt > now && mintBackoff.nextAttemptAt > retryAt) {
+        retryAt = mintBackoff.nextAttemptAt;
+        mintReason = `token ${mint} quote failure`;
+      }
+    }
+    if (retryAt <= now) return Effect.succeed(false);
+    const reason =
+      mintReason !== null
+        ? `[entry-backoff] ${mintReason}; retry in ${Math.ceil((retryAt - now) / 60_000)} minutes`
+        : `[entry-backoff] entry funding condition; retry in ${Math.ceil((retryAt - now) / 60_000)} minutes`;
     return Effect.gen(function* () {
-      const retryAfterMs = entryBackoff.nextAttemptAt - Date.now();
       frame.cycle.poolsDecided++;
       yield* rt.audit
         .recordDecision({
-          timestamp: Date.now(),
+          timestamp: now,
           cycleId: frame.cycleId,
           poolAddress: frame.poolAddress,
           action: "ENTER",
           confidence: 0,
-          reasoning: `[entry-backoff] entry funding condition; retry in ${Math.ceil(retryAfterMs / 60_000)} minutes`,
+          reasoning: reason,
           metrics: frame.metrics,
           riskResult: {
             approved: false,
-            reason: "Entry suppressed after entry funding condition",
+            reason:
+              mintReason !== null
+                ? `Entry suppressed after ${mintReason}`
+                : "Entry suppressed after entry funding condition",
           },
           executed: false,
           paperTrading: rt.config.paperTrading,
@@ -216,7 +239,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       yield* rt.memory
         .upsert({
           category: "warning",
-          content: `Entry suppressed for ${frame.poolAddress} after entry funding condition; retry in ${Math.ceil(retryAfterMs / 60_000)} minutes.`,
+          content: `Entry suppressed for ${frame.poolAddress} after entry funding condition; retry in ${Math.ceil((retryAt - now) / 60_000)} minutes.`,
           poolAddress: frame.poolAddress,
         })
         .pipe(Effect.catch(() => Effect.void));

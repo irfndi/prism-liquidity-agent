@@ -7,7 +7,11 @@ import { setBoundedMap } from "../bounded-collections.js";
 import { transitionCandidate } from "../candidate-policy.js";
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
-import { isEntryFundingConditionError, nextEntryFailureBackoff } from "../entry-backoff.js";
+import {
+  isEntryFundingConditionError,
+  isSwapQuoteFailureError,
+  nextEntryFailureBackoff,
+} from "../entry-backoff.js";
 import { freeEntrySolLamports, hasNativeSolLeg } from "../entry-sol-budget.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { probeExitImpactQuote, resolveExitImpactProbe } from "../exit-impact.js";
@@ -827,25 +831,52 @@ export function installDecisionExecutionHelpers(
       }
 
       yield* coolExitCandidate();
+      function recordEntryFundingBackoff(error: string | undefined): void {
+        const backoff = nextEntryFailureBackoff(rt.entryFailureBackoff.get(frame.poolAddress));
+        setBoundedMap(
+          rt.entryFailureBackoff,
+          frame.poolAddress,
+          backoff,
+          MAX_ENTRY_BACKOFF_ENTRIES,
+        );
+        if (isSwapQuoteFailureError(error)) {
+          for (const mint of tokenFailureBlockMints({
+            tokenX: targetPool.tokenX,
+            tokenY: targetPool.tokenY,
+            stablecoinMints: rt.config.stablecoinMints,
+          })) {
+            setBoundedMap(
+              rt.entryMintBackoff,
+              mint,
+              nextEntryFailureBackoff(rt.entryMintBackoff.get(mint)),
+              MAX_ENTRY_BACKOFF_ENTRIES,
+            );
+          }
+        }
+        logger.warn("Entry suppressed after entry funding condition", {
+          pool: frame.poolAddress,
+          retryAfterMs: backoff.nextAttemptAt - Date.now(),
+          failures: backoff.failures,
+        });
+      }
+      function clearEntryBackoffAfterSuccess(): void {
+        rt.entryFailureBackoff.delete(frame.poolAddress);
+        for (const mint of tokenFailureBlockMints({
+          tokenX: targetPool.tokenX,
+          tokenY: targetPool.tokenY,
+          stablecoinMints: rt.config.stablecoinMints,
+        })) {
+          rt.entryMintBackoff.delete(mint);
+        }
+      }
       function syncEntryPostExecution(): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
           if (decision.action === "ENTER" && isEntryFundingConditionError(executionError)) {
-            const backoff = nextEntryFailureBackoff(rt.entryFailureBackoff.get(frame.poolAddress));
-            setBoundedMap(
-              rt.entryFailureBackoff,
-              frame.poolAddress,
-              backoff,
-              MAX_ENTRY_BACKOFF_ENTRIES,
-            );
-            logger.warn("Entry suppressed after entry funding condition", {
-              pool: frame.poolAddress,
-              retryAfterMs: backoff.nextAttemptAt - Date.now(),
-              failures: backoff.failures,
-            });
+            recordEntryFundingBackoff(executionError);
             return;
           }
           if (!(decision.action === "ENTER" && executed)) return;
-          rt.entryFailureBackoff.delete(frame.poolAddress);
+          clearEntryBackoffAfterSuccess();
           if (decision.positionMode === "hot-window") {
             const tripKey = `hot_trips:${hotWindowDayKey(Date.now())}`;
             const previousTrips = yield* rt.db
