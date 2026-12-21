@@ -15,6 +15,7 @@ import {
   netFeeVelocityUsdWithCosts,
   feeMomentumFactor,
   resolveEnterDailyFeesUsd,
+  resolveModeledBaseFeeRate,
   resolvePaperAccrualShare,
   runnerNetAprPct,
   runnerNetDailyPctAfterCosts,
@@ -1115,5 +1116,44 @@ describe("liveCloseCostsUsd", () => {
       swapCostUsd: 0,
       source: "modeled",
     });
+  });
+});
+
+describe("resolveModeledBaseFeeRate (dynamic precedence, modeled provenance)", () => {
+  it("datapi baseFeePct wins over on-chain and binStep model", () => {
+    expect(resolveModeledBaseFeeRate({ baseFeePct: 0.3, baseFeeRate: 0.002, binStep: 20 })).toEqual(
+      { rate: 0.003, source: "datapi-base-fee-pct" },
+    );
+  });
+
+  it("on-chain base fee wins over the binStep model when no datapi pct", () => {
+    expect(resolveModeledBaseFeeRate({ baseFeeRate: 0.002, binStep: 20 })).toEqual({
+      rate: 0.002,
+      source: "onchain-base-fee",
+    });
+    // A zero/invalid datapi pct is missing evidence, not a 0% fee.
+    expect(
+      resolveModeledBaseFeeRate({ baseFeePct: 0, baseFeeRate: 0.002, binStep: 20 })?.source,
+    ).toBe("onchain-base-fee");
+    expect(
+      resolveModeledBaseFeeRate({ baseFeePct: 150, baseFeeRate: 0.002, binStep: 20 })?.source,
+    ).toBe("onchain-base-fee");
+  });
+
+  it("falls back to the generic binStep model, tagged as modeled", () => {
+    expect(resolveModeledBaseFeeRate({ binStep: 100 })).toEqual({
+      rate: 0.0025 + 100 / 10_000,
+      source: "binstep-model",
+    });
+    expect(resolveModeledBaseFeeRate({ binStep: 20 })?.rate).toBeCloseTo(0.0045, 12);
+  });
+
+  it("null when no tier is usable — unknown, never a fabricated rate", () => {
+    expect(resolveModeledBaseFeeRate({})).toBeNull();
+    expect(
+      resolveModeledBaseFeeRate({ baseFeePct: null, baseFeeRate: null, binStep: 0 }),
+    ).toBeNull();
+    expect(resolveModeledBaseFeeRate({ binStep: Number.NaN })).toBeNull();
+    expect(resolveModeledBaseFeeRate({ binStep: -5 })).toBeNull();
   });
 });

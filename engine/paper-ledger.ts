@@ -609,6 +609,7 @@ export function paperEntryRealityMetadata(overhead: EntryOverhead) {
     entryPriorityFeeUsd: overhead.priorityFeeUsd,
     rentLockLamports: overhead.rentLockLamports,
     rentLockUsd: overhead.rentLockUsd,
+    entrySolPriceSource: overhead.solPriceSource,
   };
 }
 

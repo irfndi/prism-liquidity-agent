@@ -49,6 +49,8 @@ interface PositionRow {
   readonly timestamp: number | null;
   readonly closed_at: number | null;
   readonly realized_pnl_usd: number | null;
+  /** Stored event-time SOL twin (v33+); NULL literal on older DBs / unpriced closes. */
+  readonly realized_pnl_sol: number | null;
   readonly deposited_usd: number | null;
   readonly token_x_symbol: string | null;
   readonly token_y_symbol: string | null;
@@ -119,16 +121,23 @@ function loadAuditRows(db: Database, windowMs: number, cutoff: number): readonly
 
 function hasPositionModeColumn(db: Database): boolean {
   // SAFETY: PRAGMA table_info returns {name, ...} rows; only `name` is read.
-  const columns = db.query("PRAGMA table_info(positions)").all() as Array<{ name: string }>;
-  return columns.some((column) => column.name === "position_mode");
+  return hasColumn(db, "positions", "position_mode");
+}
+
+function hasColumn(db: Database, table: string, column: string): boolean {
+  // SAFETY: table name is a code-owned literal at every call site.
+  const columns = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return columns.some((row) => row.name === column);
 }
 
 function loadPositionRows(db: Database, windowMs: number, cutoff: number): readonly PositionRow[] {
-  // DBs predating the position_mode migration have no lane column: select a
-  // NULL literal so the row shape (and the "normal" lane fallback) holds.
+  // DBs predating the position_mode / realized_pnl_sol migrations lack those
+  // columns: select NULL literals so the row shape (and lane fallback) holds
+  // and the SOL stats stay honestly empty instead of failing the read.
   const modeExpr = hasPositionModeColumn(db) ? "position_mode" : "NULL";
+  const solExpr = hasColumn(db, "positions", "realized_pnl_sol") ? "realized_pnl_sol" : "NULL";
   const sql = `SELECT position_id, pool_address, timestamp, closed_at,
-        realized_pnl_usd, deposited_usd, token_x_symbol, token_y_symbol, ${modeExpr} AS position_mode
+        realized_pnl_usd, ${solExpr} AS realized_pnl_sol, deposited_usd, token_x_symbol, token_y_symbol, ${modeExpr} AS position_mode
       FROM positions
       WHERE closed_at IS NOT NULL${windowMs > 0 ? " AND closed_at >= ?" : ""}`;
   const statement = db.query(sql);
@@ -222,9 +231,10 @@ export function readForensicsReport(
 
 /**
  * Hold-time bucket report (read-only): closed positions sliced by hold
- * duration × lane × exit reason with expectancy stats. USD only — no
- * reliable per-close SOL/USD series exists in the ledger (snapshots price
- * pool legs, not SOL/USD universally), and unknown stays unknown.
+ * duration × lane × exit reason with expectancy stats. SOL expectancy rides
+ * the stored event-time `realized_pnl_sol` (stamped at close from validated
+ * live SOL prices); legacy/unpriced rows stay unknown in the SOL subset —
+ * never converted at a static or current price.
  */
 export function readHoldBucketReport(
   dbPath: string,
@@ -248,6 +258,7 @@ export function readHoldBucketReport(
         openedAtMs: row.timestamp === null ? Number.NaN : Number(row.timestamp),
         closedAtMs: row.closed_at === null ? null : Number(row.closed_at),
         realizedPnlUsd: row.realized_pnl_usd === null ? null : Number(row.realized_pnl_usd),
+        realizedPnlSol: row.realized_pnl_sol === null ? null : Number(row.realized_pnl_sol),
         positionMode: row.position_mode,
         exitReason: exitReasons.get(row.position_id) ?? null,
       })),
@@ -259,7 +270,7 @@ export function readHoldBucketReport(
 
 export function formatHoldBucketSection(report: HoldBucketReport, top: number): string {
   const lines: string[] = [];
-  lines.push("HOLD BUCKETS (expectancy by hold time × lane × exit reason; USD)");
+  lines.push("HOLD BUCKETS (expectancy by hold time × lane × exit reason; USD + SOL)");
   lines.push(
     cell("BUCKET", 10) +
       cell("LANE", 16) +
@@ -271,7 +282,9 @@ export function formatHoldBucketSection(report: HoldBucketReport, top: number): 
       cell("NET", 12, "right") +
       cell("PF", 8, "right") +
       cell("AVG WIN", 11, "right") +
-      cell("AVG LOSS", 11, "right"),
+      cell("AVG LOSS", 11, "right") +
+      cell("SOL EXPECT", 11, "right") +
+      cell("SOL NET", 11, "right"),
   );
   for (const row of report.rows.slice(0, top)) {
     lines.push(
@@ -285,7 +298,9 @@ export function formatHoldBucketSection(report: HoldBucketReport, top: number): 
         cell(fmtUsd(row.netPnlUsd), 12, "right") +
         cell(fmtRatio(row.profitFactor), 8, "right") +
         cell(fmtUsd(row.avgWinUsd), 11, "right") +
-        cell(fmtUsd(row.avgLossUsd), 11, "right"),
+        cell(fmtUsd(row.avgLossUsd), 11, "right") +
+        cell(fmtSol(row.sol.expectancySol), 11, "right") +
+        cell(fmtSol(row.sol.netPnlSol), 11, "right"),
     );
   }
   lines.push("");
@@ -295,7 +310,9 @@ export function formatHoldBucketSection(report: HoldBucketReport, top: number): 
       cell("CLOSES", 8, "right") +
       cell("NET", 12, "right") +
       cell("EXPECT", 11, "right") +
-      cell("PF", 8, "right"),
+      cell("PF", 8, "right") +
+      cell("SOL EXPECT", 11, "right") +
+      cell("SOL NET", 11, "right"),
   );
   for (const row of report.bucketTotals) {
     lines.push(
@@ -303,11 +320,13 @@ export function formatHoldBucketSection(report: HoldBucketReport, top: number): 
         cell(String(row.closes), 8, "right") +
         cell(fmtUsd(row.netPnlUsd), 12, "right") +
         cell(fmtUsd(row.expectancyUsd), 11, "right") +
-        cell(fmtRatio(row.profitFactor), 8, "right"),
+        cell(fmtRatio(row.profitFactor), 8, "right") +
+        cell(fmtSol(row.sol.expectancySol), 11, "right") +
+        cell(fmtSol(row.sol.netPnlSol), 11, "right"),
     );
   }
   lines.push(
-    "USD only: no reliable per-close SOL/USD series in the ledger; win% without expectancy is meaningless.",
+    "SOL columns ride the stored event-time realized_pnl_sol; n/a = legacy/unpriced close, never converted at a static price. Win% without expectancy is meaningless.",
   );
   return lines.join("\n");
 }
@@ -316,6 +335,12 @@ function fmtUsd(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return "n/a";
   const sign = value < 0 ? "-" : "";
   return `${sign}$${Math.abs(value).toFixed(2)}`;
+}
+
+function fmtSol(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "n/a";
+  const sign = value < 0 ? "-" : "";
+  return `${sign}${Math.abs(value).toFixed(4)} SOL`;
 }
 
 function fmtPct(value: number | null): string {

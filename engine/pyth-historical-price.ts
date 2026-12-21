@@ -5,6 +5,8 @@ import type { FetchLike } from "./helius-transactions.js";
 
 const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
 const MAX_HISTORICAL_WINDOW_SEC = 60;
+/** Hard bound on cached (feed, second) entries; oldest evicted first. */
+const MAX_CACHE_ENTRIES = 4096;
 
 const PythPriceJsonSchema = Schema.Struct({
   price: Schema.String,
@@ -119,6 +121,21 @@ export function createPythHistoricalPriceBook(input: {
         }
       })();
       cache.set(key, pending);
+      // Bound the book: a long forensics sweep over many distinct seconds
+      // must not grow the cache without limit (oldest insertion evicted).
+      while (cache.size > MAX_CACHE_ENTRIES) {
+        const oldest = cache.keys().next().value;
+        if (oldest === undefined) break;
+        cache.delete(oldest);
+      }
+      // A null result (transport failure, malformed body, no update in the
+      // one-minute window) is NOT cached once settled: today it could be a
+      // transient outage, and serving it forever would pin that second at
+      // "unknown" for the life of the process. Concurrent callers still
+      // share the in-flight promise; the next call after settlement retries.
+      void pending.then((price) => {
+        if (price === null && cache.get(key) === pending) cache.delete(key);
+      });
       return pending;
     },
   };

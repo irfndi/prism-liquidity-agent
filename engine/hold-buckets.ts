@@ -8,12 +8,16 @@
  * win, avg loss, profit factor) alongside net PnL — the numbers that decide
  * whether a bucket's activity should exist at all.
  *
- * USD only. There is no reliable per-close SOL/USD series in the ledger:
- * `pool_snapshots.currentPrice` prices each pool's legs (not SOL/USD
- * universally), and the config SOL price is an operator-static fallback —
- * using either would fabricate a conversion. Unknown stays unknown: closes
- * with missing/invalid timestamps land in the `unknown` bucket, NULL
- * realized PnL counts toward closes but never toward PnL.
+ * USD plus, side-by-side, SOL expectancy from the STORED dual-denominated
+ * figure (`realized_pnl_sol`, stamped at close from the validated live SOL
+ * prices at entry/exit — event-time dynamic conversion, never a static or
+ * current price). Rows without that column value (legacy/unpriced closes)
+ * stay unknown in the SOL stats: counted in `closes`, never in SOL PnL.
+ * A close can be a USD win and a SOL loss (SOL beta), so the SOL stats are
+ * tallied independently, not derived from the USD sign. Unknown stays
+ * unknown elsewhere too: closes with missing/invalid timestamps land in
+ * the `unknown` bucket, NULL realized PnL counts toward closes but never
+ * toward PnL.
  *
  * Pure module (like rule-attribution.ts): no I/O. The CLI supplies rows.
  */
@@ -45,6 +49,13 @@ export interface HoldBucketClose {
   readonly openedAtMs: number;
   readonly closedAtMs: number | null;
   readonly realizedPnlUsd: number | null;
+  /**
+   * Stored SOL-denominated realized PnL (`realized_pnl_sol`), converted at
+   * the event-time SOL prices stamped at entry/exit. Null/absent (legacy or
+   * unpriced close) = unknown SOL outcome — never converted here at any
+   * static or current price.
+   */
+  readonly realizedPnlSol?: number | null | undefined;
   /** Lane: `position_mode` ("launch" | "fallen-angel" | "hot-window" | …); null → "normal". */
   readonly positionMode: string | null;
   /** Exit-reason tag from the EXIT audit row; null → "unknown". */
@@ -64,6 +75,25 @@ export interface BucketStats {
   readonly profitFactor: number | null;
   /** Net USD per priced close — the expectancy the win-rate hides. */
   readonly expectancyUsd: number | null;
+  /** SOL-denominated mirror over the stored event-time SOL PnL subset. */
+  readonly sol: BucketSolStats;
+}
+
+/** SOL expectancy over closes with a stored dual-denominated SOL PnL. */
+export interface BucketSolStats {
+  /** Closes carrying a finite stored `realized_pnl_sol`. */
+  readonly solPricedCloses: number;
+  readonly wins: number;
+  readonly losses: number;
+  readonly winRate: number | null;
+  /** Net stored SOL PnL, or null when no close is SOL-priced (unknown, never 0). */
+  readonly netPnlSol: number | null;
+  readonly avgWinSol: number | null;
+  /** Signed (negative) average SOL loss, or null when there are no SOL losses. */
+  readonly avgLossSol: number | null;
+  readonly profitFactor: number | null;
+  /** Net SOL per SOL-priced close — SOL-beta expectancy beside the USD one. */
+  readonly expectancySol: number | null;
 }
 
 export interface HoldBucketRow extends BucketStats {
@@ -89,6 +119,12 @@ interface StatsAccumulator {
   netPnlUsd: number;
   grossProfitUsd: number;
   grossLossUsd: number;
+  solPricedCloses: number;
+  solWins: number;
+  solLosses: number;
+  netPnlSol: number;
+  grossProfitSol: number;
+  grossLossSol: number;
 }
 
 function emptyAccumulator(): StatsAccumulator {
@@ -100,11 +136,33 @@ function emptyAccumulator(): StatsAccumulator {
     netPnlUsd: 0,
     grossProfitUsd: 0,
     grossLossUsd: 0,
+    solPricedCloses: 0,
+    solWins: 0,
+    solLosses: 0,
+    netPnlSol: 0,
+    grossProfitSol: 0,
+    grossLossSol: 0,
   };
 }
 
 function applyClose(acc: StatsAccumulator, close: HoldBucketClose): void {
   acc.closes += 1;
+  // SOL tally is independent of the USD tally: it keys off the stored dual
+  // figure only (cast at close from event-time SOL prices), so its sign can
+  // diverge from USD (SOL beta) and a missing SOL figure never fabricates
+  // a SOL outcome — the close simply stays out of the SOL subset.
+  const realizedSol = close.realizedPnlSol;
+  if (realizedSol != null && Number.isFinite(realizedSol)) {
+    acc.solPricedCloses += 1;
+    acc.netPnlSol += realizedSol;
+    if (realizedSol > 0) {
+      acc.solWins += 1;
+      acc.grossProfitSol += realizedSol;
+    } else if (realizedSol < 0) {
+      acc.solLosses += 1;
+      acc.grossLossSol += Math.abs(realizedSol);
+    }
+  }
   const realized = close.realizedPnlUsd;
   if (realized === null || !Number.isFinite(realized)) return;
   acc.pricedCloses += 1;
@@ -122,6 +180,20 @@ function ratio(numerator: number, denominator: number): number | null {
   return denominator > 0 ? numerator / denominator : null;
 }
 
+function toSolStats(acc: StatsAccumulator): BucketSolStats {
+  return {
+    solPricedCloses: acc.solPricedCloses,
+    wins: acc.solWins,
+    losses: acc.solLosses,
+    winRate: ratio(acc.solWins, acc.solWins + acc.solLosses),
+    netPnlSol: acc.solPricedCloses > 0 ? acc.netPnlSol : null,
+    avgWinSol: ratio(acc.grossProfitSol, acc.solWins),
+    avgLossSol: acc.solLosses > 0 ? -(acc.grossLossSol / acc.solLosses) : null,
+    profitFactor: acc.grossLossSol > 0 ? acc.grossProfitSol / acc.grossLossSol : null,
+    expectancySol: ratio(acc.netPnlSol, acc.solPricedCloses),
+  };
+}
+
 function toStats(acc: StatsAccumulator): BucketStats {
   return {
     closes: acc.closes,
@@ -134,6 +206,7 @@ function toStats(acc: StatsAccumulator): BucketStats {
     avgLossUsd: acc.losses > 0 ? -(acc.grossLossUsd / acc.losses) : null,
     profitFactor: acc.grossLossUsd > 0 ? acc.grossProfitUsd / acc.grossLossUsd : null,
     expectancyUsd: ratio(acc.netPnlUsd, acc.pricedCloses),
+    sol: toSolStats(acc),
   };
 }
 
