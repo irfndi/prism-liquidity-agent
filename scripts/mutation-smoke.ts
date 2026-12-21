@@ -89,8 +89,8 @@ const MUTANTS: ReadonlyArray<Mutant> = [
   {
     name: "pnl-audit identity: exit sweep double-counted instead of backed out",
     file: "engine/pnl-audit.ts",
-    search: "Math.max(0, row.feesUsd - row.sweepFeeUsd)",
-    replace: "Math.max(0, row.feesUsd + row.sweepFeeUsd)",
+    search: "const priorFees = Math.max(0, row.feesUsd - row.sweepFeeUsd);",
+    replace: "const priorFees = Math.max(0, row.feesUsd + row.sweepFeeUsd);",
     tests: ["bench/pnl-audit.test.ts"],
   },
   {
