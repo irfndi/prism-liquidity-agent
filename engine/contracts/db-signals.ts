@@ -99,9 +99,18 @@ export interface DbSignalsApi {
     sinceMs: number,
   ) => Effect.Effect<ReadonlyArray<SystemOneVerdictRecord>, Error>;
 
-  /** Fresh-call count + estimated spend since a cutoff (status summary). */
+  /**
+   * Fresh-call count + estimated spend since a cutoff (status summary). The
+   * optional provider/model filter scopes both verdicts and (via the shared
+   * request id) reservations to the configured provider, so a discontinued
+   * provider's history cannot inflate the active provider's status numbers.
+   */
   readonly getSystemOneDailyStats?: (
     sinceMs: number,
+    filter?: {
+      readonly provider?: string | null | undefined;
+      readonly model?: string | null | undefined;
+    },
   ) => Effect.Effect<{ readonly calls: number; readonly estimatedSpendUsd: number }, Error>;
 
   /** Durable pre-dispatch budget reservation keyed by provider request id. */

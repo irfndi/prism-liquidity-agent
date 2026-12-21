@@ -64,6 +64,58 @@ export interface SystemOneReportOptions {
   readonly nowMs: number;
   /** Durable pre-dispatch reservations (full request cost, one per request). */
   readonly reservations?: ReadonlyArray<SystemOneReportReservationRow> | undefined;
+  /** Restrict every aggregate (verdicts/coverage/calibration/expectancy/spend) to one provider. */
+  readonly provider?: string | null | undefined;
+  /** Restrict every aggregate to one model (combined with provider when both set). */
+  readonly model?: string | null | undefined;
+  /** Currently configured provider, echoed for the human summary (never drives math). */
+  readonly configuredProvider?: string | null | undefined;
+  /** Currently configured model, echoed for the human summary (never drives math). */
+  readonly configuredModel?: string | null | undefined;
+}
+
+/** Provider/model restriction applied by the SQL loaders and the pure builder. */
+export interface SystemOneReportFilter {
+  readonly provider?: string | null | undefined;
+  readonly model?: string | null | undefined;
+}
+
+/**
+ * Cache-hit accounting caveat: only fresh verdicts and verdicts consumed by an
+ * ENTER/halve are persisted, so shadow-only cache hits never become rows and
+ * `cacheHitRate` (persisted rows only) is a lower bound on true cache reuse.
+ * The shared cache file is box-wide across profiles, so its entry count can
+ * also exceed any single profile DB's persisted verdict count.
+ */
+const SYSTEMONE_CACHE_HIT_NOTE =
+  "cacheHitRate counts persisted from_cache rows only; shadow-only cache hits are not persisted " +
+  "(only fresh verdicts and verdicts consumed by an ENTER/halve land in the DB), so the rate is a " +
+  "lower bound on true cache reuse. Shared-cache entries may also come from other profiles sharing " +
+  "the cache file, so entry count can exceed this profile's verdict count.";
+
+function normalizeReportFilterValue(value: string | null | undefined): string | null {
+  const trimmed = (value ?? "").trim();
+  return trimmed === "" ? null : trimmed.toLowerCase();
+}
+
+export interface SystemOneProviderBreakdownEntry {
+  readonly provider: string;
+  /** Null on the per-provider aggregate; the model id on per-provider/model entries. */
+  readonly model: string | null;
+  readonly total: number;
+  readonly ok: number;
+  readonly failed: number;
+  /** Local breaker/budget/limit refusals never sent to this provider/model. */
+  readonly localSkips: number;
+  readonly failureRate: number | null;
+  readonly cacheHits: number;
+  readonly cacheHitRate: number | null;
+  readonly linkedVerdicts: number;
+  readonly closedLinkedSamples: number;
+  readonly coverageRate: number | null;
+  readonly halveApplied: number;
+  /** Verdict-attributed spend (reservations via shared request id + uncovered verdict shares). */
+  readonly estimatedSpendUsd: number;
 }
 
 export interface SystemOneReliabilityBucket {
@@ -150,6 +202,33 @@ export interface SystemOneReport {
     readonly bothCohortsPresent: boolean;
     readonly positiveHighNetPnl: boolean;
     readonly expectancyLift: boolean;
+  };
+  /** Provider/model restriction this report was built under (null = unrestricted). */
+  readonly filter: {
+    readonly provider: string | null;
+    readonly model: string | null;
+  };
+  /** Configured provider/model at report time (echo only; nulls when unknown). */
+  readonly configured: {
+    readonly provider: string | null;
+    readonly model: string | null;
+  };
+  /**
+   * Per-provider and per-provider/model breakdowns over the same (possibly
+   * filtered) rows as the aggregates above, so a discontinued provider's
+   * failures cannot hide the active provider's health. Spend is attributed via
+   * the shared reservation request id; orphan reservations (no verdict rows in
+   * scope) are excluded from breakdowns and reported once as unattributed.
+   */
+  readonly providers: {
+    readonly byProvider: ReadonlyArray<SystemOneProviderBreakdownEntry>;
+    readonly byProviderModel: ReadonlyArray<SystemOneProviderBreakdownEntry>;
+    readonly unattributedSpendUsd: number;
+  };
+  readonly cache: {
+    /** Persisted from_cache rows among attempted verdicts (same basis as verdicts.cacheHits). */
+    readonly persistedCacheHits: number;
+    readonly note: string;
   };
 }
 
@@ -399,6 +478,45 @@ function collectClosedSamples(
   return [...byPosition.values()];
 }
 
+interface VerdictGroupCounts {
+  readonly total: number;
+  readonly ok: number;
+  readonly failed: number;
+  readonly localSkips: number;
+  readonly cacheHits: number;
+  readonly linkedVerdicts: number;
+  readonly halveApplied: number;
+}
+
+/** Same attempted/local-skip split the aggregate verdicts block uses, per group. */
+function verdictGroupCounts(
+  groupRows: ReadonlyArray<SystemOneReportVerdictRow>,
+): VerdictGroupCounts {
+  const attempted = groupRows.filter((row) => row.providerAttempted !== false);
+  return {
+    total: attempted.length,
+    ok: attempted.filter((row) => row.failure === null).length,
+    failed: attempted.filter((row) => row.failure !== null).length,
+    localSkips: groupRows.length - attempted.length,
+    cacheHits: attempted.filter((row) => row.fromCache).length,
+    linkedVerdicts: attempted.filter((row) => row.positionId !== null).length,
+    halveApplied: groupRows.filter((row) => row.halveApplied).length,
+  };
+}
+
+function billableRequestIdsOf(
+  groupRows: ReadonlyArray<SystemOneReportVerdictRow>,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const row of groupRows) {
+    if (row.providerAttempted === false || row.fromCache) continue;
+    if (row.requestId !== null && row.requestId !== undefined && row.requestId !== "") {
+      ids.add(row.requestId);
+    }
+  }
+  return ids;
+}
+
 function pfComparable(cohort: SystemOneExpectancyCohort): number {
   if (cohort.profitFactor !== null) return cohort.profitFactor;
   return cohort.grossWinsUsd > 0 ? Number.POSITIVE_INFINITY : 0;
@@ -409,10 +527,24 @@ export function buildSystemOneReport(
   rows: ReadonlyArray<SystemOneReportVerdictRow>,
   options: SystemOneReportOptions,
 ): SystemOneReport {
+  // Provider/model filter scopes EVERY aggregate below (verdicts, coverage,
+  // calibration, expectancy, spend) plus reservation attribution, so a
+  // discontinued provider's history can be excluded consistently. Matching is
+  // case-insensitive; stored ids are already normalized at persist time.
+  const filterProvider = normalizeReportFilterValue(options.provider);
+  const filterModel = normalizeReportFilterValue(options.model);
+  const filterActive = filterProvider !== null || filterModel !== null;
+  const scopedRows = filterActive
+    ? rows.filter(
+        (row) =>
+          (filterProvider === null || row.provider.trim().toLowerCase() === filterProvider) &&
+          (filterModel === null || row.model.trim().toLowerCase() === filterModel),
+      )
+    : rows;
   // Local breaker/budget/limit refusals never reached the provider; count
   // them separately so failureRate reflects actual provider attempts only.
-  const localSkips = rows.filter((row) => row.providerAttempted === false).length;
-  const attemptedRows = rows.filter((row) => row.providerAttempted !== false);
+  const localSkips = scopedRows.filter((row) => row.providerAttempted === false).length;
+  const attemptedRows = scopedRows.filter((row) => row.providerAttempted !== false);
   const total = attemptedRows.length;
   const okRows = attemptedRows.filter((row) => row.failure === null);
   const failedRows = attemptedRows.filter((row) => row.failure !== null);
@@ -425,7 +557,14 @@ export function buildSystemOneReport(
   // Durable reservations carry the full request cost and are counted once per
   // request; verdict shares are added only for requests without a reservation
   // (partial batch persistence must not understate spend).
-  const reservations = options.reservations ?? [];
+  // Reservations carry no provider/model columns: under a filter, attribute a
+  // reservation only when a scoped verdict row shares its request id (orphan
+  // reservations are unattributable and excluded from the filtered spend).
+  const scopedBillableRequestIds = billableRequestIdsOf(scopedRows);
+  const allReservations = options.reservations ?? [];
+  const reservations = filterActive
+    ? allReservations.filter((row) => scopedBillableRequestIds.has(row.requestId))
+    : allReservations;
   const reservedRequestIds = new Set(reservations.map((row) => row.requestId));
   const reservationCostUsd = (row: SystemOneReportReservationRow): number =>
     row.estimatedCostUsd !== null && Number.isFinite(row.estimatedCostUsd)
@@ -449,8 +588,8 @@ export function buildSystemOneReport(
     uncoveredVerdicts
       .filter((row) => (row.budgetReservedAtMs ?? row.timestamp) >= dayStart)
       .reduce((sum, row) => sum + rowCostUsd(row), 0);
-  const closed = collectClosedSamples(rows);
-  const calibrationSamples = collectCalibrationSamples(rows);
+  const closed = collectClosedSamples(scopedRows);
+  const calibrationSamples = collectCalibrationSamples(scopedRows);
   const samplesByNoul: Record<NoulKey, Array<{ prediction: number; outcome: number }>> = {
     drain_risk: [],
     wash_manipulation: [],
@@ -522,6 +661,79 @@ export function buildSystemOneReport(
   const linkedVerdicts = attemptedRows.filter((row) => row.positionId !== null).length;
   const failureRate = total === 0 ? null : failedRows.length / total;
   const cacheHitRate = total === 0 ? null : cacheHits / total;
+  // Per-provider / per-provider-model breakdowns over the scoped rows. Group
+  // spend reuses the aggregate reservation rule locally: reservations whose
+  // request id appears in the group are charged once; uncovered verdict shares
+  // in the group add on top. Reservations with no scoped verdict rows stay
+  // unattributed (counted in the aggregate spend, in no breakdown entry).
+  const groupSpendUsd = (groupRows: ReadonlyArray<SystemOneReportVerdictRow>): number => {
+    const groupRequestIds = billableRequestIdsOf(groupRows);
+    const groupReservations = reservations.filter((row) => groupRequestIds.has(row.requestId));
+    const groupUncovered = groupRows.filter(
+      (row) =>
+        row.providerAttempted !== false &&
+        !row.fromCache &&
+        (row.requestId === null ||
+          row.requestId === undefined ||
+          row.requestId === "" ||
+          !reservedRequestIds.has(row.requestId)),
+    );
+    return (
+      groupReservations.reduce((sum, row) => sum + reservationCostUsd(row), 0) +
+      groupUncovered.reduce((sum, row) => sum + rowCostUsd(row), 0)
+    );
+  };
+  const breakdownEntry = (
+    provider: string,
+    model: string | null,
+    groupRows: ReadonlyArray<SystemOneReportVerdictRow>,
+  ): SystemOneProviderBreakdownEntry => {
+    const counts = verdictGroupCounts(groupRows);
+    const closedLinkedSamples = collectClosedSamples(groupRows).length;
+    return {
+      provider,
+      model,
+      total: counts.total,
+      ok: counts.ok,
+      failed: counts.failed,
+      localSkips: counts.localSkips,
+      failureRate: counts.total === 0 ? null : counts.failed / counts.total,
+      cacheHits: counts.cacheHits,
+      cacheHitRate: counts.total === 0 ? null : counts.cacheHits / counts.total,
+      linkedVerdicts: counts.linkedVerdicts,
+      closedLinkedSamples,
+      coverageRate: counts.total === 0 ? null : closedLinkedSamples / counts.total,
+      halveApplied: counts.halveApplied,
+      estimatedSpendUsd: groupSpendUsd(groupRows),
+    };
+  };
+  const sortedProviders = [...new Set(scopedRows.map((row) => row.provider))].sort();
+  const byProvider = sortedProviders.map((provider) =>
+    breakdownEntry(
+      provider,
+      null,
+      scopedRows.filter((row) => row.provider === provider),
+    ),
+  );
+  const providerModelPairs = [
+    ...new Map(
+      scopedRows.map((row) => [`${row.provider}\u0000${row.model}`, row] as const),
+    ).values(),
+  ].sort((a, b) =>
+    a.provider === b.provider
+      ? a.model.localeCompare(b.model)
+      : a.provider.localeCompare(b.provider),
+  );
+  const byProviderModel = providerModelPairs.map((pair) =>
+    breakdownEntry(
+      pair.provider,
+      pair.model,
+      scopedRows.filter((row) => row.provider === pair.provider && row.model === pair.model),
+    ),
+  );
+  const unattributedSpendUsd = reservations
+    .filter((row) => !scopedBillableRequestIds.has(row.requestId))
+    .reduce((sum, row) => sum + reservationCostUsd(row), 0);
   return {
     generatedAt: new Date(options.nowMs).toISOString(),
     windowDays: options.days,
@@ -536,7 +748,7 @@ export function buildSystemOneReport(
       failureRate,
       cacheHits,
       cacheHitRate,
-      halveApplied: rows.filter((row) => row.halveApplied).length,
+      halveApplied: scopedRows.filter((row) => row.halveApplied).length,
       estimatedSpendUsd,
       spendTodayUsd,
       dailyBudgetUsd,
@@ -582,6 +794,23 @@ export function buildSystemOneReport(
       bothCohortsPresent,
       positiveHighNetPnl,
       expectancyLift,
+    },
+    filter: {
+      provider: (options.provider ?? "").trim() || null,
+      model: (options.model ?? "").trim() || null,
+    },
+    configured: {
+      provider: (options.configuredProvider ?? "").trim() || null,
+      model: (options.configuredModel ?? "").trim() || null,
+    },
+    providers: {
+      byProvider,
+      byProviderModel,
+      unattributedSpendUsd,
+    },
+    cache: {
+      persistedCacheHits: cacheHits,
+      note: SYSTEMONE_CACHE_HIT_NOTE,
     },
   };
 }
@@ -813,9 +1042,11 @@ export function checkSystemOneReportSchema(dbPath: string): SystemOneReportSchem
   }
 }
 
+// oxlint-disable-next-line complexity -- optional provider/model WHERE clauses over one flat row projection.
 export function readSystemOneReportRows(
   dbPath: string,
   sinceMs: number,
+  filter?: SystemOneReportFilter,
 ): ReadonlyArray<SystemOneReportVerdictRow> {
   if (!existsSync(dbPath)) return [];
   let db: Database;
@@ -826,6 +1057,18 @@ export function readSystemOneReportRows(
     throw error;
   }
   try {
+    const filterProvider = normalizeReportFilterValue(filter?.provider);
+    const filterModel = normalizeReportFilterValue(filter?.model);
+    const clauses = ["v.timestamp >= ?"];
+    const params: Array<number | string> = [sinceMs];
+    if (filterProvider !== null) {
+      clauses.push("LOWER(v.provider) = ?");
+      params.push(filterProvider);
+    }
+    if (filterModel !== null) {
+      clauses.push("LOWER(v.model) = ?");
+      params.push(filterModel);
+    }
     // SAFETY: the SELECT below projects exactly the DbReportRow columns.
     const rows = db
       .query(
@@ -846,10 +1089,10 @@ export function readSystemOneReportRows(
                 p.deposited_usd AS pos_deposited_usd
          FROM systemone_verdicts v
          LEFT JOIN positions p ON p.position_id = v.position_id
-         WHERE v.timestamp >= ?
+         WHERE ${clauses.join(" AND ")}
          ORDER BY v.timestamp ASC, v.id ASC`,
       )
-      .all(sinceMs) as ReadonlyArray<DbReportRow>;
+      .all(...params) as ReadonlyArray<DbReportRow>;
     const ladderPairIds = new Set(
       rows
         .map((row) => row.ladder_pair_id)
@@ -865,10 +1108,17 @@ export function readSystemOneReportRows(
   }
 }
 
-/** Durable pre-dispatch reservations for the report window (missing table -> []). */
+/**
+ * Durable pre-dispatch reservations for the report window (missing table -> []).
+ * With a provider/model filter, a reservation is attributed only when a verdict
+ * row carrying the same request id matches the filter (reservations store no
+ * provider/model of their own); orphan reservations are then excluded.
+ */
+// oxlint-disable-next-line complexity -- optional provider/model attribution EXISTS over one flat projection.
 export function readSystemOneReportReservations(
   dbPath: string,
   sinceMs: number,
+  filter?: SystemOneReportFilter,
 ): ReadonlyArray<SystemOneReportReservationRow> {
   if (!existsSync(dbPath)) return [];
   let db: Database;
@@ -879,15 +1129,34 @@ export function readSystemOneReportReservations(
     throw error;
   }
   try {
+    const filterProvider = normalizeReportFilterValue(filter?.provider);
+    const filterModel = normalizeReportFilterValue(filter?.model);
+    const params: Array<number | string> = [sinceMs];
+    const attributionClauses: Array<string> = [];
+    if (filterProvider !== null) {
+      attributionClauses.push("LOWER(fv.provider) = ?");
+      params.push(filterProvider);
+    }
+    if (filterModel !== null) {
+      attributionClauses.push("LOWER(fv.model) = ?");
+      params.push(filterModel);
+    }
+    const attribution =
+      attributionClauses.length === 0
+        ? ""
+        : ` AND EXISTS (
+             SELECT 1 FROM systemone_verdicts fv
+             WHERE fv.request_id = r.request_id AND ${attributionClauses.join(" AND ")}
+           )`;
     // SAFETY: the SELECT projects exactly the three columns asserted here.
     const rows = db
       .query(
-        `SELECT request_id, reserved_at_ms, estimated_cost_usd
-         FROM systemone_budget_reservations
-         WHERE reserved_at_ms >= ?
-         ORDER BY reserved_at_ms ASC, request_id ASC`,
+        `SELECT r.request_id, r.reserved_at_ms, r.estimated_cost_usd
+         FROM systemone_budget_reservations r
+         WHERE r.reserved_at_ms >= ?${attribution}
+         ORDER BY r.reserved_at_ms ASC, r.request_id ASC`,
       )
-      .all(sinceMs) as ReadonlyArray<{
+      .all(...params) as ReadonlyArray<{
       readonly request_id: string | null;
       readonly reserved_at_ms: number | null;
       readonly estimated_cost_usd: number | null;

@@ -19,8 +19,10 @@ import {
   SYSTEMONE_REPORT_DEFAULT_MIN_SAMPLES,
   SYSTEMONE_REPORT_DEFAULT_THRESHOLD,
   SYSTEMONE_VERDICT_RETENTION_DAYS,
+  type SystemOneProviderBreakdownEntry,
   type SystemOneReport,
 } from "../engine/systemone-report.js";
+import { resolveSystemOneTarget } from "../engine/systemone-service.js";
 
 const DESCRIPTION = "Inspect System One shadow judgments and outcome report";
 
@@ -61,6 +63,36 @@ function parseThresholdOption(raw: string): number {
   return parsed;
 }
 
+interface SystemOneProviderSelection {
+  systemOneProvider?: string;
+  systemOneModel?: string;
+}
+
+function parseFilterOption(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === "") throw new InvalidArgumentError("must be a non-empty provider/model id");
+  return trimmed;
+}
+
+/**
+ * Configured System One provider/model for display: process env wins, then the
+ * DB sidecar, then code defaults — the same precedence as the daily budget.
+ */
+function resolveConfiguredProviderModel(dbPath: string) {
+  const envProvider = (process.env.SYSTEMONE_PROVIDER ?? "").trim();
+  const envModel = (process.env.SYSTEMONE_MODEL ?? "").trim();
+  const overrides = readDbConfigOverrides(dbPath);
+  const dbProvider =
+    envProvider === "" ? (overrides.get(dbConfigKey("SYSTEMONE_PROVIDER")) ?? "").trim() : "";
+  const dbModel =
+    envModel === "" ? (overrides.get(dbConfigKey("SYSTEMONE_MODEL")) ?? "").trim() : "";
+  const partial: SystemOneProviderSelection = {};
+  if (dbProvider !== "") partial.systemOneProvider = dbProvider;
+  if (dbModel !== "") partial.systemOneModel = dbModel;
+  const target = resolveSystemOneTarget(partial);
+  return { provider: target.provider, model: target.model };
+}
+
 function parseDailyBudget(raw: string | undefined): number {
   return parseSystemOneDailyBudgetUsd(raw) ?? SYSTEMONE_DEFAULT_DAILY_BUDGET_USD;
 }
@@ -89,6 +121,7 @@ function formatUsd(value: number | null): string {
   return `${sign}$${Math.abs(value).toFixed(2)}`;
 }
 
+// oxlint-disable-next-line complexity -- header attribution lines + verdict/spend/coverage/expectancy/reliability sections in one formatter.
 export function formatSystemOneReportText(report: SystemOneReport): string {
   const lines = [
     `System One report (last ${report.windowDays}d)`,
@@ -115,6 +148,39 @@ export function formatSystemOneReportText(report: SystemOneReport): string {
       `(minSamples=${report.promotionChecks.minSamplesMet}, cohorts=${report.promotionChecks.bothCohortsPresent}, ` +
       `positiveHighNet=${report.promotionChecks.positiveHighNetPnl}, lift=${report.promotionChecks.expectancyLift})`,
   ];
+  // Configured provider/model + active filter + per-provider breakdowns go
+  // right under the title so mixed-provider history (e.g. a discontinued
+  // provider's failures) never reads as the active provider's health.
+  const formatSpend = (value: number): string => `$${value.toFixed(4)}`;
+  const breakdownLine = (entry: SystemOneProviderBreakdownEntry): string =>
+    `    ${entry.model === null ? entry.provider : `${entry.provider}/${entry.model}`}: ` +
+    `total ${entry.total} ok ${entry.ok} failed ${entry.failed} localSkips ${entry.localSkips} ` +
+    `failureRate ${formatNullableNumber(entry.failureRate)} ` +
+    `cacheHitRate ${formatNullableNumber(entry.cacheHitRate)} spend ${formatSpend(entry.estimatedSpendUsd)}`;
+  const headerLines: Array<string> = [];
+  if (report.configured.provider !== null || report.configured.model !== null) {
+    headerLines.push(
+      `  configured: provider=${report.configured.provider ?? "n/a"} model=${report.configured.model ?? "n/a"}`,
+    );
+  }
+  if (report.filter.provider !== null || report.filter.model !== null) {
+    headerLines.push(
+      `  filter: provider=${report.filter.provider ?? "any"} model=${report.filter.model ?? "any"}`,
+    );
+  }
+  const modelsPerProvider = new Map<string, number>();
+  for (const entry of report.providers.byProviderModel) {
+    modelsPerProvider.set(entry.provider, (modelsPerProvider.get(entry.provider) ?? 0) + 1);
+  }
+  if ([...modelsPerProvider.values()].some((count) => count > 1)) {
+    headerLines.push("  by provider:");
+    for (const entry of report.providers.byProvider) headerLines.push(breakdownLine(entry));
+  }
+  if (report.providers.byProviderModel.length > 0) {
+    headerLines.push("  by provider/model:");
+    for (const entry of report.providers.byProviderModel) headerLines.push(breakdownLine(entry));
+  }
+  if (headerLines.length > 0) lines.splice(1, 0, ...headerLines);
   for (const key of [
     "drain_risk",
     "wash_manipulation",
@@ -152,6 +218,16 @@ export const reportCommand = new Command("report")
     `Stress threshold for high/low cohorts (default ${SYSTEMONE_REPORT_DEFAULT_THRESHOLD})`,
     parseThresholdOption,
   )
+  .option(
+    "--provider <id>",
+    "Restrict verdicts/reservations/coverage/calibration/expectancy to one provider id (e.g. opencode-go)",
+    parseFilterOption,
+  )
+  .option(
+    "--model <id>",
+    "Restrict the report to one model id (e.g. gemini-decision-2)",
+    parseFilterOption,
+  )
   .option("-d, --db <path>", "SQLite database path")
   .action(
     // oxlint-disable-next-line complexity -- option defaults + schema guard + report/format/error envelope.
@@ -160,6 +236,8 @@ export const reportCommand = new Command("report")
       readonly days?: number;
       readonly minSamples?: number;
       readonly threshold?: number;
+      readonly provider?: string;
+      readonly model?: string;
       readonly db?: string;
     }) => {
       const days = options.days ?? SYSTEMONE_REPORT_DEFAULT_DAYS;
@@ -168,9 +246,13 @@ export const reportCommand = new Command("report")
       const nowMs = Date.now();
       const sinceMs = nowMs - days * 86_400_000;
       const dbPath = options.db ?? process.env.SQLITE_DB_PATH ?? getPrismDbPath();
+      const filter = {
+        provider: options.provider ?? null,
+        model: options.model ?? null,
+      };
       try {
-        const rows = readSystemOneReportRows(dbPath, sinceMs);
-        const reservations = readSystemOneReportReservations(dbPath, sinceMs);
+        const rows = readSystemOneReportRows(dbPath, sinceMs, filter);
+        const reservations = readSystemOneReportReservations(dbPath, sinceMs, filter);
         const schema = checkSystemOneReportSchema(dbPath);
         if (!schema.ready) {
           const message =
@@ -190,6 +272,7 @@ export const reportCommand = new Command("report")
           process.exitCode = 1;
           return;
         }
+        const configured = resolveConfiguredProviderModel(dbPath);
         const report = buildSystemOneReport(rows, {
           days,
           minSamples,
@@ -197,6 +280,10 @@ export const reportCommand = new Command("report")
           dailyBudgetUsd: resolveEffectiveDailyBudget(dbPath),
           nowMs,
           reservations,
+          provider: filter.provider,
+          model: filter.model,
+          configuredProvider: configured.provider,
+          configuredModel: configured.model,
         });
         if (options.json === true) {
           console.log(JSON.stringify({ ok: true, ...report, report }, null, 2));

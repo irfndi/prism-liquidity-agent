@@ -356,10 +356,25 @@ Brier scores + reliability buckets per Noul (`drain_risk`, `wash_manipulation`,
 coverage, failure rate, cache hit rate, estimated spend vs daily budget, and an
 explicit `readyForPromotion` verdict based on sample size + measured lift.
 
+The human output also shows the configured provider/model and a per-provider /
+per-provider-model breakdown (total/ok/failed/localSkips/failureRate/
+cacheHitRate/spend), so after a provider switch the discontinued provider's
+failures stay visible as their own row instead of polluting the active
+provider's headline numbers. JSON adds the same breakdowns under `providers`
+(`byProvider`, `byProviderModel`, `unattributedSpendUsd` for orphan budget
+reservations with no verdict rows).
+
+`cacheHitRate` counts persisted `from_cache` rows only: shadow-only cache hits
+are not persisted (only fresh verdicts and verdicts consumed by an ENTER/halve
+land in the DB), so the rate is a lower bound on true cache reuse. The shared
+cache file is box-wide across profiles, so its entry count can exceed one
+profile DB's verdict count.
+
 ```bash
 prism systemone report
 prism systemone report --json
 prism systemone report --days 14 --min-samples 20
+prism systemone report --provider opencode-go --model gemini-decision-2
 ```
 
 **Options:**
@@ -367,6 +382,8 @@ prism systemone report --days 14 --min-samples 20
 - `--days <n>` — lookback window in days (default 30)
 - `--min-samples <n>` — minimum closed linked samples for promotion readiness (default 30)
 - `--threshold <n>` — stress threshold for high/low cohorts (default 0.35)
+- `--provider <id>` — restrict verdicts, reservations, coverage, calibration, and expectancy to one provider id (e.g. `opencode-go`)
+- `--model <id>` — restrict the report to one model id (e.g. `gemini-decision-2`)
 - `-d, --db <path>` — SQLite database path
 
 `prism status --json` includes a `systemOne` summary

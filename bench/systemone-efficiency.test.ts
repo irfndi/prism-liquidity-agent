@@ -48,6 +48,7 @@ import {
   systemOneCachedVerdict,
   systemOneCachedVerdictWithAge,
   systemOneStoreVerdict,
+  systemOneVerdictCacheSizeForTest,
   type SystemOneCacheKeyInput,
 } from "../engine/systemone-gate.js";
 import {
@@ -527,6 +528,37 @@ describe("System One shared local verdict cache", () => {
 
     resetSystemOneVerdictCacheForTest();
     expect(systemOneCachedVerdictWithAge(key, now + ttlMs, ttlMs, undefined, path)).toBeNull();
+  });
+
+  it("scopes shared-cache hydration to the requested provider:model (no foreign entries in the LRU)", () => {
+    const now = 1_000_000;
+    const ttlMs = 45 * 60_000;
+    const clefKey = sharedKey();
+    const geminiKey = systemOneCacheKey({
+      provider: "opencode-go",
+      model: "gemini-decision-2",
+      poolAddress: "poolShared",
+      statsSource: "datapi",
+      volatilityStddev: 1,
+      netDriftBins: 0,
+      oorState: "in_range",
+    });
+    systemOneStoreVerdict(clefKey, okJudgments, now, path);
+
+    // Fresh process view: a Gemini lookup must miss WITHOUT hydrating the
+    // Clef-2 entry into this profile's LRU (keys are provider-scoped, so a
+    // foreign entry could never hit — loading it would only evict real ones).
+    resetSystemOneVerdictCacheForTest();
+    expect(
+      systemOneCachedVerdictWithAge(geminiKey, now + 1_000, ttlMs, undefined, path),
+    ).toBeNull();
+    expect(systemOneVerdictCacheSizeForTest()).toBe(0);
+
+    // The matching-provider lookup still hits, and the earlier scoped miss did
+    // not debounce-suppress this prefix's first load.
+    const clefHit = systemOneCachedVerdictWithAge(clefKey, now + 1_500, ttlMs, undefined, path);
+    expect(clefHit?.judgments.ok).toBe(true);
+    expect(systemOneVerdictCacheSizeForTest()).toBe(1);
   });
 
   it("reads the env-configured path and fails open on corrupt or unwritable files", () => {
