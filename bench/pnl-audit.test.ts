@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { netWithdrawnUsd } from "../engine/adapter-service.js";
 import { computeLedgerExitRealized } from "../engine/program.js";
 import { makePosition } from "./helpers.js";
-import { computeRealizedPnlUsd } from "../engine/pnl.js";
+import { computeRealizedPnlSol, computeRealizedPnlUsd } from "../engine/pnl.js";
 import {
   RENT_BASIS_EPOCH_MS,
   applyRentBackfill,
@@ -130,6 +130,57 @@ describe("auditRow", () => {
       row({ depositedUsd: 25, withdrawnUsd: 0, realizedPnlUsd: -25, modeledCostsUsd: 0 }),
     );
     expect(finding.status).toBe("ok");
+  });
+
+  it("passes a matching SOL dual-PnL twin and flags SOL drift after the USD identity passes", () => {
+    const base = row({
+      depositedUsd: 100,
+      withdrawnUsd: 100,
+      realizedPnlUsd: 0,
+      entryOverheadUsd: 3,
+      modeledCostsUsd: 0,
+      feesUsd: 0,
+      rewardsUsd: 0,
+      sweepFeeUsd: 0,
+      entrySolPriceUsd: 100,
+      exitSolPriceUsd: 125,
+    });
+    const expected = computeRealizedPnlSol({
+      proceedsUsd: 100,
+      basisUsd: 100,
+      entrySolPriceUsd: 100,
+      exitSolPriceUsd: 125,
+    });
+    expect(expected).toBeCloseTo(-0.2, 10);
+    expect(auditRow({ ...base, realizedPnlSol: expected }).status).toBe("ok");
+    // Null SOL twin (no live SOL price) stays honest, never drift.
+    expect(auditRow({ ...base, realizedPnlSol: null }).status).toBe("ok");
+    const drift = auditRow({ ...base, realizedPnlSol: -0.1 });
+    expect(drift.status).toBe("drift");
+    expect(drift.reason).toContain("SOL dual-PnL");
+    expect(drift.driftUsd).toBeNull();
+  });
+
+  it("flags settlement actualization provenance that disagrees with the stored realized figures", () => {
+    expect(auditRow(row({ actualizedToUsd: 3 })).status).toBe("ok");
+    const usdDrift = auditRow(row({ actualizedToUsd: 2.5 }));
+    expect(usdDrift.status).toBe("drift");
+    expect(usdDrift.reason).toContain("settlement actualization recorded");
+    expect(usdDrift.driftUsd).toBeCloseTo(0.5, 9);
+
+    const solBase = row({
+      depositedUsd: 100,
+      withdrawnUsd: 100,
+      realizedPnlUsd: 0,
+      entrySolPriceUsd: 100,
+      exitSolPriceUsd: 125,
+      realizedPnlSol: -0.2,
+      actualizedToUsd: 0,
+    });
+    expect(auditRow({ ...solBase, actualizedToSol: -0.2 }).status).toBe("ok");
+    const solDrift = auditRow({ ...solBase, actualizedToSol: -0.1 });
+    expect(solDrift.status).toBe("drift");
+    expect(solDrift.reason).toContain("settlement actualization recorded");
   });
 });
 
