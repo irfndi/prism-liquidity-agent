@@ -2059,6 +2059,19 @@ def config_pack_install_ok
   then (false, true)
   else (true, true)
 
+/-- Blizz verdict codes (host-projected): 0 = unknown/unparseable, 1 =
+`copy_small`, 2 = `copy_buys_set_stops`, 3 = `watch`, 4 = `do_not_copy`,
+5 = `no_data`. Any other Nat is an unknown code and is treated exactly like
+0 (fail-open). Only code 4 disqualifies. -/
+def blizz_verdict_disqualifies (code : Nat) : Bool := decide (code = 4)
+
+/-- Blizz boost inclusion (`blizzBoostIncluded` in
+`engine/blizz-wallet-service.ts`): a wallet contributes to the bounded
+copy-signal boost iff it is allowlisted AND its Blizz verdict — when known —
+is not `do_not_copy`. Unknown codes never disqualify. -/
+def blizz_boost_included (allowlisted : Bool) (code : Nat) : Bool :=
+  allowlisted && !blizz_verdict_disqualifies code
+
 /-! ## Runner dip-entry lifecycle + realized observation-window floors
 
 Ported from `engine/runner-chase-relist.ts`

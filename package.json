@@ -34,7 +34,7 @@
     "backtest": "bun cli/index.ts backtest",
     "test": "bun --bun vitest run",
     "test:watch": "bun --bun vitest",
-    "test:tear": "tear test bench/bidask-flip.tear.ts bench/copy-signal-feed.tear.ts bench/copy-signal-feed-v2.tear.ts bench/dexscreener-cache.tear.ts bench/hot-window-enter.tear.ts bench/oor-cooldown-rotation.tear.ts bench/proposal-queue-races.tear.ts bench/public-data-client.tear.ts bench/public-provider-breaker.tear.ts bench/safety-pause-lifecycle.tear.ts bench/settlement-lifecycle.tear.ts bench/settlement-sweep-double-count.tear.ts bench/token-metadata-cache.tear.ts bench/tp-ladder.tear.ts --runs 200",
+    "test:tear": "tear test bench/bidask-flip.tear.ts bench/blizz-wallet-filter.tear.ts bench/copy-signal-feed.tear.ts bench/copy-signal-feed-v2.tear.ts bench/dexscreener-cache.tear.ts bench/hot-window-enter.tear.ts bench/oor-cooldown-rotation.tear.ts bench/proposal-queue-races.tear.ts bench/public-data-client.tear.ts bench/public-provider-breaker.tear.ts bench/safety-pause-lifecycle.tear.ts bench/settlement-lifecycle.tear.ts bench/settlement-sweep-double-count.tear.ts bench/token-metadata-cache.tear.ts bench/tp-ladder.tear.ts --runs 200",
     "lint": "bun check --no-script && ./node_modules/.bin/oxlint engine && ./node_modules/.bin/oxlint ops cli scripts && ./node_modules/.bin/oxlint bench && ./node_modules/.bin/oxlint evals",
     "typecheck:tsc": "tsc --noEmit",
     "format": "oxfmt --write engine ops bench cli scripts evals",

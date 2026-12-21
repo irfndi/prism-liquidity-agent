@@ -389,6 +389,14 @@ export interface AppConfigStrategy {
   readonly copySignalsV2Pubkeys?: ReadonlyArray<string>;
   /** Expected copy-signal v2 feedId. Required for live v2 verification; empty = v2 rejected fail-closed. */
   readonly copySignalsV2FeedId?: string;
+  /** Blizz API key for the opt-in wallet-quality overlay (env-only secret; `BLIZZ_API_KEY`). Empty = overlay inert. */
+  readonly blizzApiKey?: string;
+  /** Blizz API base URL (`BLIZZ_API_URL`, env-only). Default `https://blizz.id/api/v1`. */
+  readonly blizzApiUrl?: string;
+  /** Master switch for the Blizz wallet-quality overlay on the copy-signal boost (`BLIZZ_WALLET_ASSESS_ENABLED`, default false). Advisory/fail-open only: a `do_not_copy` verdict removes at most the bounded ≤0.05 boost. */
+  readonly blizzWalletAssessEnabled?: boolean;
+  /** Blizz assessment lookback window in days (`BLIZZ_WALLET_ASSESS_PERIOD_DAYS`, default 14; valid 7|14|30). */
+  readonly blizzWalletAssessPeriodDays?: number;
 
   // ─── Fallen-angel mode (Wave 19) ───────────────────────────────────────────
   // Optional so standalone test fixtures that omit new fields keep compiling;

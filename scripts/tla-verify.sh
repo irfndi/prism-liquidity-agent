@@ -189,6 +189,8 @@ run_must_pass CopySignalV2AndPack.tla CopySignalV2AndPackFixed.cfg "CopySignalV2
 run_must_fail CopySignalV2AndPack.tla CopySignalV2ExitOverrideBuggy.cfg "buggy copy-signal v2 local-exit override" LocalExitAlwaysSovereign
 run_must_fail CopySignalV2AndPack.tla CopySignalV2CapScaleUpBuggy.cfg "buggy copy-signal v2 cap scale-up" EffectiveCapWithinLocalCap
 run_must_fail CopySignalV2AndPack.tla ConfigPackLiveBypassBuggy.cfg "buggy config pack live bypass" UnsafePackNeverInstalled
+run_must_fail CopySignalV2AndPack.tla BlizzFilterInvertBuggy.cfg "buggy blizz filter invert (known do_not_copy included in boost)" DisqualifiedWalletExcludedFromBoost
+run_must_fail CopySignalV2AndPack.tla BlizzFailClosedBuggy.cfg "buggy blizz fail-closed fetch (failure excludes wallet)" BlizzFailureFailsOpen
 
 run_must_pass TaExhaustion.tla TaExhaustionFixed.cfg "TA-exhaustion fixed losing gate"
 run_must_pass TaExhaustion.tla TaExhaustionWin.cfg "TA-exhaustion profitable liveness"
