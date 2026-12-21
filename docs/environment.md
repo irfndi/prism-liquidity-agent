@@ -598,7 +598,7 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `SIGNAL_WEIGHT_FLOOR` | `0.3` | Signal-weight evolution tuning. |
 | `SIGNAL_WEIGHT_MIN_OUTCOMES` | `10` | Signal-weight evolution tuning. |
 | `SIGNAL_WEIGHT_WINDOW_DAYS` | `60` | Signal-weight evolution tuning. |
-| `SOL_PRICE_USD` | `150` | See engine/config-service.ts for semantics; default from code. |
+| `SOL_PRICE_USD` | `150` | Config fallback SOL price (USD/SOL) for budget/gas estimates with no live price. It does NOT denominate SOL-denominated realized PnL (`entry_sol_price_usd` / `realized_pnl_sol`): live closes use the full validated live cycle SOL price, and an unavailable/non-positive live price leaves the SOL twin NULL while USD PnL books normally. |
 | `TOKEN_BLACKLIST_PATH` | `./engine/data/token-blacklist.json` | Secondary data-source / discovery tuning. |
 | `TRAILING_STOP_CONFIRM_CYCLES` | `2` | See engine/config-service.ts for semantics; default from code. |
 | `TVL_DROP_EXIT_PCT` | `0.3` | See engine/config-service.ts for semantics; default from code. |

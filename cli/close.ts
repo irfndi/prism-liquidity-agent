@@ -1,12 +1,13 @@
 import { Command } from "commander";
 import { Effect } from "effect";
 import type { PositionRecord } from "../engine/db-service.js";
-import { DbService, AdapterService, type DbApi } from "../engine/services.js";
+import { DbService, AdapterService, type AdapterApi, type DbApi } from "../engine/services.js";
 import { ConfigService } from "../engine/config-service.js";
 import {
   computeRealizedPnlSol,
   computeRealizedPnlUsd,
   hasMeasuredEntryOverhead,
+  solPriceOrNull,
 } from "../engine/pnl.js";
 import { liveCloseCostsUsd, type LiveCloseCostsParams } from "../engine/fee-capture.js";
 import { SOL_MINT } from "../engine/constants.js";
@@ -160,7 +161,7 @@ function manualClosePnlSol(
   withdrawnUsd: number | null,
   costs: LiveCloseCostsParams,
   sweptRewardUsd: number,
-  solPriceUsd: number | undefined,
+  solPriceUsd: number | null | undefined,
 ): number | null {
   if (result.isEmptyReap || withdrawnUsd === null) return null;
   return computeRealizedPnlSol({
@@ -176,11 +177,11 @@ function manualClosePnlSol(
   });
 }
 
-function manualCloseAccounting(
+export function manualCloseAccounting(
   pos: PositionRecord,
   result: ManualExitResult,
   config: Parameters<typeof liveCloseCostsFor>[1] & {
-    readonly solPriceUsd?: number | undefined;
+    readonly solPriceUsd?: number | null | undefined;
   },
 ): ManualCloseAccounting {
   const withdrawnUsd = result.withdrawnUsd ?? null;
@@ -204,6 +205,18 @@ function manualCloseAccounting(
     config.solPriceUsd,
   );
   return { withdrawnUsd, realizedPnlUsd, realizedPnlSol };
+}
+
+/**
+ * Full validated LIVE SOL price at close for the SOL twin (issue #620):
+ * a failed or non-positive read yields null — never the config fallback —
+ * so the SOL figure stays NULL while the USD figure still books.
+ */
+function readLiveExitSolPriceUsd(adapter: AdapterApi): Effect.Effect<number | null, never> {
+  return adapter.getTokenPrices([SOL_MINT], { useFallback: false }).pipe(
+    Effect.map((prices) => solPriceOrNull(prices[SOL_MINT])),
+    Effect.catch(() => Effect.succeed(null)),
+  );
 }
 
 export const closeCommand = new Command("close")
@@ -248,11 +261,11 @@ closeCommand.action(async function (this: Command, positionId: string) {
         entryOverheadUsd: pos.entryOverheadUsd ?? undefined,
       });
 
-      const { withdrawnUsd, realizedPnlUsd, realizedPnlSol } = manualCloseAccounting(
-        pos,
-        result,
-        config,
-      );
+      const exitSolPriceUsd = yield* readLiveExitSolPriceUsd(adapter);
+      const { withdrawnUsd, realizedPnlUsd, realizedPnlSol } = manualCloseAccounting(pos, result, {
+        ...config,
+        solPriceUsd: exitSolPriceUsd,
+      });
 
       yield* db.closePosition(pos.positionId, realizedPnlUsd, realizedPnlSol);
 

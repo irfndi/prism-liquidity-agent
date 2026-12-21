@@ -1769,7 +1769,11 @@ describe("hot-window timebox EXIT books both legs (FAUCAT/SOL program loop)", ()
         autoUpdate: false,
         scanIntervalMs: 300,
         minPoolTvlUsd: 50_000,
-        solPriceUsd,
+        // #620: config deliberately BELOW the mock live price ($57) so the
+        // entry stamp / SOL twin below can only pass at the full live cycle
+        // price — the budget cap would stamp $40 and the old USDC-mode
+        // config fallback would stamp $40 as well.
+        solPriceUsd: 40,
         runnerSwapCostPct: 0,
         feeCaptureHarvestCostUsd: 0,
         harvestTxCostUsdEst: 0,
@@ -1837,7 +1841,9 @@ describe("hot-window timebox EXIT books both legs (FAUCAT/SOL program loop)", ()
     const faucatOnlyRealized = faucatLegUsd - entryOverheadUsd - depositedUsd;
     expect((closed.realizedPnlUsd ?? 0) - faucatOnlyRealized).toBeCloseTo(solLegUsd, 6);
     expect(closed.realizedPnlUsd).toBeGreaterThan(0);
-    // SOL twin: entry and exit both stamped at the $57 cycle price.
+    // SOL twin: entry and exit both stamped at the $57 LIVE cycle price
+    // (config is $40 above — #620: neither the cap nor the config fallback).
+    expect(closed.entrySolPriceUsd).toBeCloseTo(solPriceUsd, 8);
     expect(closed.realizedPnlSol).toBeCloseTo((netWithdrawnUsd - depositedUsd) / solPriceUsd, 6);
     const exitEvent = outcome.events.find((e) => e.event === "EXIT");
     expect(exitEvent?.valueUsd).toBeCloseTo(netWithdrawnUsd, 6);

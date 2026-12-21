@@ -133,8 +133,10 @@ describe("stale mark launch-exit and sibling scale-in guards", () => {
             Effect.sync(() => {
               priceCalls += 1;
               // First cycle: mark-independent price unavailable so no scale-in
-              // can fire before the sibling turns stale. Later cycles: available.
-              return priceCalls === 1 ? {} : { [SOL_MINT]: 150, [USDC_MINT]: 1 };
+              // can fire before the sibling turns stale. The cycle-level live
+              // SOL price read (#620) plus the first sizing lookup both fail
+              // on cycle 1; later cycles return live prices.
+              return priceCalls <= 2 ? {} : { [SOL_MINT]: 150, [USDC_MINT]: 1 };
             }),
           getTokenDecimals: () => Effect.succeed(6),
         },

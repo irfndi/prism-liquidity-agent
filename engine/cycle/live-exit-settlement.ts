@@ -615,14 +615,14 @@ function settlementCloseSolProceedsUsd(
   exitResultData: LiveExitResultData,
   tokenX: string,
   tokenY: string,
-  exitSolPriceUsd: number,
+  exitSolPriceUsd: number | null,
 ): number | null {
   const amountAtomic = withdrawnSolLegAtomic(exitResultData, tokenX, tokenY);
   if (amountAtomic === undefined) return null;
   const amount = parseBigIntOrNull(amountAtomic);
   if (amount === null) return null;
   if (amount === 0n) return 0;
-  if (amount < 0n || !(exitSolPriceUsd > 0)) return null;
+  if (amount < 0n || exitSolPriceUsd === null || !(exitSolPriceUsd > 0)) return null;
   const proceedsUsd = atomicToUnits(amount, 9) * exitSolPriceUsd;
   return Number.isFinite(proceedsUsd) ? proceedsUsd : null;
 }
