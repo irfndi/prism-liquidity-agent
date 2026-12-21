@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { parseConfigTomlText } from "../engine/config-toml.js";
 
 const root = join(import.meta.dirname, "..");
 
@@ -57,8 +58,10 @@ describe("shipped profiles vs config-service", () => {
   it("every profile key is read by config-service (no dead knobs)", () => {
     const envNames = configServiceEnvNames();
     expect(envNames.size).toBeGreaterThan(100);
-    // Non-vacuous: the shipped TOML profiles actually parse entries.
-    expect(profileFiles()).toHaveLength(12);
+    // Non-vacuous: the shipped TOML profile actually parses entries.
+    // Public/private boundary: exactly one bundled baseline profile ships;
+    // tuned/user-owned profiles live outside the repo and install by path.
+    expect(profileFiles()).toEqual(["profiles/default.toml"]);
     for (const rel of profileFiles()) {
       expect(parseProfile(rel).size, rel).toBeGreaterThan(0);
     }
@@ -88,20 +91,38 @@ describe("shipped profiles vs config-service", () => {
     }
   });
 
-  it("paper-sol-bid-shallow is the single-variable shallow A/B of paper-sol-bid", () => {
-    const deep = parseProfile("profiles/paper-sol-bid.toml");
-    const shallow = parseProfile("profiles/paper-sol-bid-shallow.toml");
-    for (const map of [deep, shallow]) {
-      expect(map.get("PAPER_TRADING")).toBe("true");
-      expect(map.get("SOL_BID_RESEARCH_ENABLED")).toBe("true");
+  it("default profile is a conservative paper baseline with no speculative lane enabled", () => {
+    const entries = parseProfile("profiles/default.toml");
+    expect(entries.get("PAPER_TRADING")).toBe("true");
+    // Opt-in lanes stay off in the one bundled profile; enabling any of them
+    // is a deliberate choice in a user-owned profile outside the repo.
+    for (const key of [
+      "HOT_WINDOW_ENABLED",
+      "LAUNCH_SCAN_ENABLED",
+      "LAUNCH_EXECUTION_ENABLED",
+      "MARKET_SCAN_RUNNER_ENABLED",
+      "MARKET_SCAN_ROTATION_ENABLED",
+      "FALLEN_ANGEL_ENABLED",
+      "SOL_BID_RESEARCH_ENABLED",
+      "SUPPORT_RANGE_ENABLED",
+      "BIDASK_FLIP_ENABLED",
+      "BONUS_STAGE_ENABLED",
+      "TP_REARM_ENABLED",
+      "MARKET_SCAN_ENABLED",
+      "ENABLE_POOL_DISCOVERY",
+    ]) {
+      expect(entries.get(key), `${key} must not be enabled by default`).not.toBe("true");
     }
-    expect(deep.get("SOL_BID_RESEARCH_DEPTH_PCT")).toBe("0.71");
-    expect(shallow.get("SOL_BID_RESEARCH_DEPTH_PCT")).toBe("0.30");
-    const keys = [...new Set([...deep.keys(), ...shallow.keys()])]
-      .filter((key) => key !== "SOL_BID_RESEARCH_DEPTH_PCT")
-      .sort();
-    for (const key of keys) {
-      expect(shallow.get(key), `A/B drift on ${key}`).toBe(deep.get(key));
+  });
+
+  it("default profile parses cleanly through the engine TOML loader", () => {
+    const layer = parseConfigTomlText(readText("profiles/default.toml"));
+    expect(layer.parseError).toBeNull();
+    expect(layer.values.size).toBeGreaterThan(0);
+    // The hand-rolled test parser and the real loader agree on every key.
+    const expected = parseProfile("profiles/default.toml");
+    for (const [key, value] of expected) {
+      expect(layer.values.get(key), key).toBe(value);
     }
   });
 

@@ -11,7 +11,7 @@ export {
   configKeyEditDistance,
   suggestConfigKey,
 } from "./config/fields.js";
-// ─── Pure config leaves (move-only extraction; see docs/plan/2026-12-19-god-file-modularization.md)
+// ─── Pure config leaves (move-only extraction)
 import { recordConfigWarning } from "./config/warnings.js";
 import {
   parseConfigBoolean,

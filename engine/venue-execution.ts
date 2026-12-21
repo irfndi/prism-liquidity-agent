@@ -1,6 +1,5 @@
 /**
- * Venue-agnostic LIVE execution contract (milestone M4 seam of
- * docs/plan/2026-12-15-multi-venue-expansion.md, follow-up in
+ * Venue-agnostic LIVE execution contract (see
  * docs/raydium-live-clmm.md).
  *
  * This module defines the shape every venue's live adapter must satisfy

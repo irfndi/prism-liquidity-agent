@@ -1,6 +1,5 @@
 /**
- * Venue capability registry (milestone 0 of
- * docs/plan/2026-12-15-multi-venue-expansion.md).
+ * Venue capability registry.
  *
  * Pure, network-free metadata for the Solana LP venues Prism plans to support.
  * This is the fail-closed source of venue identity: callers that need

@@ -59,12 +59,14 @@ describe("backtest unmodeled replay lanes guard", () => {
     expect(replayMessage).toContain("FALLEN_ANGEL_ENABLED");
     expect(replayMessage).toContain("SOL_BID_RESEARCH_ENABLED");
     expect(replayMessage).toContain("isolated replay config directory");
-    expect(replayMessage).toContain("docs/replay-calibration.md");
+    expect(replayMessage).toContain("local calibration exercise");
+    expect(replayMessage).not.toContain("docs/replay-calibration.md");
 
     const syntheticMessage = formatUnmodeledReplayLanesMessage(lanes, "synthetic");
     expect(syntheticMessage).toContain("synthetic results measure the baseline");
     expect(syntheticMessage).toContain("FALLEN_ANGEL_ENABLED");
-    expect(syntheticMessage).toContain("docs/replay-calibration.md");
+    expect(syntheticMessage).toContain("local calibration exercise");
+    expect(syntheticMessage).not.toContain("docs/replay-calibration.md");
 
     expect(formatUnmodeledReplayLanesMessage([], "replay")).toBeNull();
     expect(formatUnmodeledReplayLanesMessage([], "synthetic")).toBeNull();

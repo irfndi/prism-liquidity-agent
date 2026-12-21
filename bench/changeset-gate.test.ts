@@ -190,13 +190,13 @@ describe("isChangesetFile / isSkipPath", () => {
   });
 
   it("classifies skip paths narrowly", () => {
-    expect(isSkipPath("docs/plan/x.md")).toBe(true);
+    expect(isSkipPath("docs/environment.md")).toBe(true);
     expect(isSkipPath("CHANGELOG.md")).toBe(true);
     expect(isSkipPath(".github/workflows/version.yml")).toBe(true);
     expect(isSkipPath("bench/helpers.ts")).toBe(true);
     expect(isSkipPath("engine/program.ts")).toBe(false);
     expect(isSkipPath("scripts/verify.sh")).toBe(false);
-    expect(isSkipPath("profiles/paper-bear.toml")).toBe(false);
+    expect(isSkipPath("profiles/default.toml")).toBe(false);
     expect(isSkipPath("native/lean/PrismFormal/Kernels.lean")).toBe(false);
   });
 });

@@ -1,6 +1,5 @@
 /**
- * Read-only multi-venue pool inspector (milestone M1 of
- * docs/plan/2026-12-15-multi-venue-expansion.md).
+ * Read-only multi-venue pool inspector.
  *
  * Given a pool address, probes the official read-only venue APIs (Raydium
  * API v3, Orca API v2, Meteora DAMM v2 Data API) or a single requested venue,

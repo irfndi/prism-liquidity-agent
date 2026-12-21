@@ -16,6 +16,7 @@ export {
 } from "./lib/config-layers.js";
 export {
   YAML_PROFILE_REFUSAL,
+  PAPER_ONLY_PROFILE_KEYS,
   resolveProfilePath,
   listBundledProfiles,
   isDraftProfile,

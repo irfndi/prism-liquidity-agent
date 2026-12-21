@@ -1,6 +1,5 @@
 /**
- * Pure venue capability guards (milestone M2 seam, docs/plan/
- * 2026-12-15-multi-venue-expansion.md).
+ * Pure venue capability guards (multi-venue seam).
  *
  * Every guard fails closed: a venue that lacks the capability rejects the
  * action with a reason instead of approximating DLMM semantics (no fake bin

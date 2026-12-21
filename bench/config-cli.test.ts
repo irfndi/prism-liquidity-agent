@@ -43,6 +43,7 @@ import {
   clampMessage,
   nearestKnownKey,
   runProfileInstall,
+  resolveProfilePath,
   diffProfileValues,
   entryCapShowWarning,
 } from "../cli/config.js";
@@ -597,6 +598,69 @@ describe("profile install", () => {
     const result = runProfileInstall("bundled", { configDir, envPath, cwd });
     expect(result.ok).toBe(true);
     expect(result.resolvedPath).toContain(path.join("profiles", "bundled.toml"));
+  });
+
+  it("user-owned local profiles install by ~/ path from outside the repo", async () => {
+    const { configDir, envPath } = profileSetup();
+    const home = path.join(tmp, "home");
+    fs.mkdirSync(path.join(home, "my-profiles"), { recursive: true });
+    fs.writeFileSync(path.join(home, "my-profiles", "mine.toml"), "SCAN_INTERVAL_MS = 120000\n");
+    await withEnv({ HOME: home }, () => {
+      expect(resolveProfilePath("~/my-profiles/mine.toml")).toBe(
+        path.join(home, "my-profiles", "mine.toml"),
+      );
+      const result = runProfileInstall("~/my-profiles/mine.toml", { configDir, envPath });
+      expect(result.ok).toBe(true);
+      expect(result.resolvedPath).toBe(path.join(home, "my-profiles", "mine.toml"));
+    });
+  });
+
+  it("a directory arg is refused by name instead of crashing the install", () => {
+    const { configDir, envPath, dest } = profileSetup();
+    const before = sha256(dest);
+    const dir = path.join(tmp, "profile-dir");
+    fs.mkdirSync(dir, { recursive: true });
+    const result = runProfileInstall(dir, { configDir, envPath });
+    expect(result.ok).toBe(false);
+    expect(result.messages.join("\n")).toContain("not a regular file");
+    expect(sha256(dest)).toBe(before);
+  });
+
+  it("malformed TOML is refused as a parse failure and writes nothing", () => {
+    const { configDir, envPath, dest } = profileSetup();
+    const before = sha256(dest);
+    const src = path.join(tmp, "broken.toml");
+    fs.writeFileSync(src, 'SCAN_INTERVAL_MS = "unterminated\n');
+    const result = runProfileInstall(src, { configDir, envPath });
+    expect(result.ok).toBe(false);
+    expect(result.messages.join("\n")).toContain("Profile TOML parse failed");
+    expect(sha256(dest)).toBe(before);
+  });
+
+  it("a non-.toml extension is refused by name and writes nothing", () => {
+    const { configDir, envPath, dest } = profileSetup();
+    const before = sha256(dest);
+    const src = path.join(tmp, "mine.json");
+    fs.writeFileSync(src, "SCAN_INTERVAL_MS = 120000\n");
+    const result = runProfileInstall(src, { configDir, envPath });
+    expect(result.ok).toBe(false);
+    expect(result.messages.join("\n")).toContain("must be a .toml file");
+    expect(sha256(dest)).toBe(before);
+  });
+
+  it("paper-only lane keys refuse to install on a live box whatever the filename", async () => {
+    const { configDir, envPath, dest } = profileSetup();
+    fs.writeFileSync(envPath, "PAPER_TRADING=false\n", { mode: 0o600 });
+    const before = sha256(dest);
+    const src = path.join(tmp, "mine.toml");
+    fs.writeFileSync(src, "SCAN_INTERVAL_MS = 120000\nSUPPORT_RANGE_ENABLED = true\n");
+    await withEnv({ PAPER_TRADING: undefined }, () => {
+      const result = runProfileInstall(src, { configDir, envPath });
+      expect(result.ok).toBe(false);
+      expect(result.messages.join("\n")).toContain("SUPPORT_RANGE_ENABLED");
+      expect(result.messages.join("\n")).toContain("paper-only");
+    });
+    expect(sha256(dest)).toBe(before);
   });
 
   it("refuses .yaml profiles with the TOML conversion message and writes nothing", () => {

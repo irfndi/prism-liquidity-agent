@@ -1496,8 +1496,7 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
     },
   },
   {
-    // Multi-venue persistence seam (milestone M2 of
-    // docs/plan/2026-12-15-multi-venue-expansion.md): explicit venue identity
+    // Multi-venue persistence seam: explicit venue identity
     // on positions and pool snapshots plus venue-neutral position descriptor
     // columns. Additive; legacy positions and snapshots read venue
     // 'meteora-dlmm' via the SQL default, and every descriptor column stays

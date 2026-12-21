@@ -6,7 +6,7 @@
 
 set -euo pipefail
 
-OUT_DIR="${1:-docs/plan/cf-export}"
+OUT_DIR="${1:-cf-export}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 DEST="$OUT_DIR/cf-export-$STAMP"
 mkdir -p "$DEST/backups" "$DEST/telemetry"

@@ -4,8 +4,7 @@ Opt-in simulation lane that paper-trades Orca Whirlpool pools using the
 read-only Orca API v2 provider (`engine/orca-market-service.ts` over
 `engine/venues/orca-readonly.ts`). It is a prototype to observe whether Orca
 opportunities would have been worth entering — it is **not** a live trading
-venue and cannot sign or submit transactions. Per the multi-venue ADR
-(`docs/plan/2026-12-15-multi-venue-expansion.md`), Whirlpool is the closest
+venue and cannot sign or submit transactions. Whirlpool is the closest
 ranged/NFT semantic match to DLMM, which is why it follows the Raydium paper
 lane's shape.
 

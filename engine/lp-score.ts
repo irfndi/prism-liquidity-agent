@@ -18,8 +18,7 @@
  * - win rate counts wins as 1, neutrals (within 0.01% of deposits) as 0.5,
  *   losses as 0.
  *
- * Heuristic mappings (inferred, confidence documented in
- * docs/plan/2026-12-20-fabriq-lp-score-research.md):
+ * Heuristic mappings (inferred; confidence is documented inline below):
  * - profit_earned: saturating curve of positive net PnL in the scoring currency
  *   (reference target 1 SOL / $100).
  * - capital_efficiency: saturating curve of net PnL / total deposits

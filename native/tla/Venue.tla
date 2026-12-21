@@ -1,6 +1,5 @@
 ---- MODULE Venue ----
-\* Formal model of the multi-venue ledger invariants (2026-12-15 ADR,
-\* docs/plan/2026-12-15-multi-venue-expansion.md):
+\* Formal model of the multi-venue ledger invariants:
 \*
 \*   - Embedded-fee venues (Raydium AMM v4 / CPMM) carry accrued swap fees
 \*     inside LP token redemption value. A close withdrawal already contains

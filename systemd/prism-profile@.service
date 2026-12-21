@@ -5,7 +5,7 @@
 #
 # Why these numbers, not "whatever systemd defaults to":
 # - Measured RSS, one Bun profile at a settled 60 s cadence: 107-125 MB
-#   (docs/plan/box-prismd-deploy.md §7). MemoryMax=384M leaves ~3x headroom for
+#   (measured on the deployment host). MemoryMax=384M leaves ~3x headroom for
 #   a cycle peak (bin-array decode, snapshot capture) and still fails the unit
 #   rather than the host if something leaks.
 # - prismd (Rust shadow) measures ~10 MB. MemoryMax=128M is generous.

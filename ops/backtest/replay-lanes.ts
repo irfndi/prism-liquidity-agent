@@ -69,12 +69,12 @@ export function formatUnmodeledReplayLanesMessage(
       `Replay refuses to run with enabled unmodeled lane(s): ${enabled}. ` +
       "The replay driver models only the normal lane plus the opt-in --hot-window lane; " +
       `disable ${envVars} in the config used for this run (or use an isolated replay config ` +
-      "directory) before replaying captured snapshots. See docs/replay-calibration.md."
+      "directory) before replaying captured snapshots. Replay comparisons are a local calibration exercise; keep calibration notes outside the repo."
     );
   }
   return (
     `Backtest does not model enabled lane(s): ${enabled}; synthetic results measure the baseline ` +
     `normal lane only. Disable ${envVars} (or use an isolated config directory) to match live ` +
-    "behavior; see docs/replay-calibration.md."
+    "behavior; replay comparisons are a local calibration exercise."
   );
 }

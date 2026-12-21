@@ -2,8 +2,6 @@ import { solPriceOrNull } from "./pnl.js";
 
 // ─── SOL-denominated equity and drawdown (pure) ──────────────────────────────
 //
-// Design: docs/plan/2026-12-15-sol-denominated-drawdown-and-pnl.md
-//
 // SOL equity is the SAME measured USD equity stock divided by a LIVE SOL
 // price. Unknown prices (missing, zero, negative, non-finite, or a price so
 // small the converted value overflows) make every SOL figure null — never a

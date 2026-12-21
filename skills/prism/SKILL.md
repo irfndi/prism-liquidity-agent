@@ -209,8 +209,8 @@ held pools scan first) on each scan cycle:
    paper-only asymmetric normal-lane range), **TP-ladder / take-profit**
    (`TAKE_PROFIT_ENABLED`, `TP_REARM_ENABLED`) and the **expected-profit**
    ENTER gate (`EXPECTED_PROFIT_MIN_NET_USD`, `EXPECTED_PROFIT_HOLDING_MS`).
-   See [references/decision-rules.md](references/decision-rules.md) and the
-   shipped profiles under `profiles/`.
+   See [references/decision-rules.md](references/decision-rules.md) and your own
+   local profile (the bundled `profiles/default.toml` is the conservative baseline).
 5. In `supervised` mode, resolve the latest approved queued proposal for the
    pool (if any) and validate it (see Safety order).
 6. Run risk gates: confidence, rolling PnL halt, per-pool position cap,
@@ -265,7 +265,6 @@ channel.
 - [references/meteora-dlmm.md](references/meteora-dlmm.md) — Meteora DLMM concepts.
 - [references/env-vars.md](references/env-vars.md) — Common environment variables (full reference: `docs/environment.md`).
 - [references/agent-harness.md](references/agent-harness.md) — Proposal queue, modes, MCP tools, safety order.
-- [references/operator-playbooks.md](references/operator-playbooks.md) — Daily forensics/drift, multi-harness proposals (`sourceAgent`/conflicts), System One calibration/promotion, sanitized feedback reports.
 - [scripts/prism-status.sh](scripts/prism-status.sh) — Helper to fetch status JSON.
 - [scripts/prism-checkin.sh](scripts/prism-checkin.sh) — Helper to fetch the chat-ready status summary.
 - Repo truth: `docs/environment.md` (human env reference) and

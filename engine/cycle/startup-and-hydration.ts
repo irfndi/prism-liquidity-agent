@@ -663,8 +663,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     );
     rt.dailyBaselineDay = rt.dailyBaseline.day;
     rt.dailyBaselineEquityUsd = rt.dailyBaseline.equityUsd;
-    // SOL-denominated twin baseline (docs/plan/2026-12-15-sol-denominated-
-    // drawdown-and-pnl.md): null = unknown that day (no live SOL price or no
+    // SOL-denominated twin baseline: null = unknown that day (no live SOL price or no
     // SOL realized sum at seed time); the SOL gate stays quiet while unknown
     // and the USD baseline/drawdown above are completely unaffected.
     rt.dailyBaselineEquitySol = baselineFigureOrNull(rt.dailyBaseline.equitySol);

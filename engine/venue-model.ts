@@ -1,6 +1,5 @@
 /**
- * Venue-agnostic read models for the read-only inspection / paper seam
- * (milestones M1–M3 of docs/plan/2026-12-15-multi-venue-expansion.md).
+ * Venue-agnostic read models for the read-only inspection / paper seam.
  *
  * Nothing in this module is wired into the live execution loop yet. The
  * shapes keep unknown values explicitly null and keep the liquidity model
