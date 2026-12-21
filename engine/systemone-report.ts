@@ -87,7 +87,7 @@ export interface SystemOneReportFilter {
  * The shared cache file is box-wide across profiles, so its entry count can
  * also exceed any single profile DB's persisted verdict count.
  */
-export const SYSTEMONE_CACHE_HIT_NOTE =
+const SYSTEMONE_CACHE_HIT_NOTE =
   "cacheHitRate counts persisted from_cache rows only; shadow-only cache hits are not persisted " +
   "(only fresh verdicts and verdicts consumed by an ENTER/halve land in the DB), so the rate is a " +
   "lower bound on true cache reuse. Shared-cache entries may also come from other profiles sharing " +
