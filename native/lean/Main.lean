@@ -1403,6 +1403,24 @@ private def runKernel : String → List String → Option String
       let transient ← parseBool b
       let expired ← parseBool c
       return toString (settlement_retry_state preparedNoSig transient expired)
+  | "systemone_cohort_floor", [a] => do
+      let minSamples ← parseNat a
+      return toString (systemone_cohort_floor minSamples)
+  | "systemone_promotion_ready",
+      [a, b, c, d, e, f, g, h, i, j, k] => do
+      let total ← parseNat a
+      let high ← parseNat b
+      let low ← parseNat c
+      let minSamples ← parseNat d
+      let avgLift ← parseBool e
+      let highAvgPos ← parseBool f
+      let winNonNeg ← parseBool g
+      let pfLift ← parseBool h
+      let calibration ← parseBool i
+      let brierBeats ← parseBool j
+      let singleProvider ← parseBool k
+      return toString (systemone_promotion_ready total high low minSamples avgLift
+        highAvgPos winNonNeg pfLift calibration brierBeats singleProvider)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

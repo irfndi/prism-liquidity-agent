@@ -20,6 +20,7 @@ import type {
   RedeployDispatchOutcome,
   RedeployExecutionPlan,
   RedeployOverlayState,
+  SystemOneCachedConsultContext,
   TailPosition,
 } from "./live-program-model.js";
 import type { IdleRedeployCandidate, PositionReconcileResult } from "./position-reconcile.js";
@@ -692,6 +693,7 @@ export interface LiveProgramRuntime {
       readonly ladderPairId: string | null;
     }
   >;
+  systemOneCycleCachedConsults: Map<string, SystemOneCachedConsultContext>;
   persistSystemOneGateStateIfReady: () => Effect.Effect<void, never>;
   reserveSystemOneBudget: (notice: SystemOneBudgetReservationNotice) => Promise<void>;
   discardSystemOneBudgetReservation: (requestId: string) => Promise<void>;

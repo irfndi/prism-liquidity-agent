@@ -1693,6 +1693,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         systemOneBreakerStateKeyForConfig(rt.config),
       );
       rt.systemOneCycleEnteredPositions.clear();
+      rt.systemOneCycleCachedConsults.clear();
       const closedLedgerForCycle = yield* rt.readClosedLedgerForCycle();
       const closedPositionsForCycle = closedLedgerForCycle.rows;
       const systemOneLossStreaks = closedLedgerForCycle.available
@@ -1929,6 +1930,7 @@ export function initPostCycleState(rt: LiveProgramRuntime): Effect.Effect<void, 
       string,
       { readonly positionId: string; readonly ladderPairId: string | null }
     >();
+    rt.systemOneCycleCachedConsults = new Map();
     // ─── Periodic fee claiming ─────────────────────────────────────────────────
 
     // Negative claim-poll cache, PROGRAM-scoped (must outlive one claimAllFees

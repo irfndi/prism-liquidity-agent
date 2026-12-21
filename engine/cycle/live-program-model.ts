@@ -217,6 +217,21 @@ export interface SystemOneConsult {
   readonly verdictId: number | null;
 }
 
+/**
+ * Cached shadow consult captured for this cycle so an executed ENTER in any
+ * lane (normal/runner/launch/hot/idle-redeploy) can persist a from_cache
+ * consumption row and link its outcome even when the inline sizing path
+ * never consumed the cache entry.
+ */
+export interface SystemOneCachedConsultContext {
+  readonly judgments: SystemOneJudgments;
+  readonly cacheAgeMs: number | null;
+  readonly cacheKey: string;
+  readonly statsSource: string | null;
+  readonly feesMeasured: boolean;
+  readonly threshold: number;
+}
+
 export interface BonusStageSupportContext {
   readonly support: ReturnType<typeof evaluateBonusStageSupport>;
   readonly daily: TaSignal | null;

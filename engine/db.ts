@@ -1817,6 +1817,33 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // Observed-event labels for System One calibration (P0-1): Brier scores
+    // need the event that actually happened after each verdict (TVL drain /
+    // wash burst / fee-spike exhaustion), derived at position close from the
+    // pool_snapshots window — never from PnL. NULL per label = unknown
+    // (fail-open: <2 snapshots, unmeasured source, or inside the ambiguous
+    // band); observed_labels_at NULL = this verdict was never stamped
+    // (closed before the pipeline existed), which the report distinguishes
+    // from "stamped but all-unknown". First stamp wins.
+    version: 51,
+    name: "systemone_observed_labels",
+    up(db) {
+      if (!hasTable(db, "systemone_verdicts")) return;
+      const columns: ReadonlyArray<readonly [string, string]> = [
+        ["observed_drain_risk", "INTEGER"],
+        ["observed_wash_manipulation", "INTEGER"],
+        ["observed_spike_exhaustion", "INTEGER"],
+        ["observed_labels_at", "INTEGER"],
+        ["observed_labels_source", "TEXT"],
+      ];
+      for (const [name, type] of columns) {
+        if (!hasColumn(db, "systemone_verdicts", name)) {
+          db.exec(`ALTER TABLE systemone_verdicts ADD COLUMN ${name} ${type}`);
+        }
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

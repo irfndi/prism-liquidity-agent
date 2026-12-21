@@ -16,6 +16,7 @@ import {
   runOne,
   serializeJson,
 } from "./context.js";
+import { stampSystemOneObservedLabelsForPosition } from "./systemone-labels.js";
 
 /** Settlement actualization payload (mirrors the DbApi finalize input). */
 interface SettlementActualizationDbInput {
@@ -387,6 +388,9 @@ export function createSettlementStore(
                 jobId,
               );
             }
+            // Finalization re-stamps observed labels when the initial close
+            // raced ahead of snapshot capture (idempotent: first stamp wins).
+            stampSystemOneObservedLabelsForPosition(db, input.positionId, input.finalizedAt);
           })();
         },
         catch: (error) =>

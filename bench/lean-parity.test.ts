@@ -40,6 +40,7 @@ import {
   taExhaustionVote,
   TA_EXHAUSTION_DEFAULT_POLICY,
 } from "../engine/ta-exhaustion.js";
+import { systemOneCohortFloor, systemOnePromotionReady } from "../engine/systemone-promotion.js";
 import {
   compoundAllocationHeadroomUsd,
   paperCloseCostsUsd,
@@ -7484,6 +7485,60 @@ describeIf("lean parity runner dip-entry lifecycle + observation-window floors",
     expect(resolveNetBleedMinAgeMs(undefined)).toBe(900000);
     expect(resolveNetBleedMinAgeMs(0)).toBe(0);
     expect(resolveNetBleedMinAgeMs(43200000)).toBe(900000);
+  });
+
+  it("systemone_promotion_ready matches systemOnePromotionReady incl. 1-vs-29 split", () => {
+    for (const minSamples of [0, 1, 4, 20, 21, 30, 31, 100]) {
+      const lean = runLeanNat(`K.systemone_cohort_floor(${minSamples}n)`);
+      expect(Number(lean), `floor(${minSamples})`).toBe(systemOneCohortFloor(minSamples));
+    }
+    const allTrue = {
+      avgPnlLift: true,
+      positiveHighAvgPnl: true,
+      winRateNonNegative: true,
+      profitFactorLift: true,
+      calibrationAvailable: true,
+      brierBeatsBaseRate: true,
+      singleProviderModel: true,
+    } as const;
+    const vectors = [
+      { total: 20, high: 10, low: 10, minSamples: 20, checks: allTrue },
+      { total: 30, high: 1, low: 29, minSamples: 30, checks: allTrue },
+      { total: 30, high: 15, low: 15, minSamples: 30, checks: allTrue },
+      { total: 19, high: 10, low: 9, minSamples: 20, checks: allTrue },
+      {
+        total: 20,
+        high: 10,
+        low: 10,
+        minSamples: 20,
+        checks: { ...allTrue, brierBeatsBaseRate: false },
+      },
+      {
+        total: 20,
+        high: 10,
+        low: 10,
+        minSamples: 20,
+        checks: { ...allTrue, singleProviderModel: false },
+      },
+      {
+        total: 20,
+        high: 10,
+        low: 10,
+        minSamples: 20,
+        checks: { ...allTrue, winRateNonNegative: false },
+      },
+    ] as const;
+    for (const v of vectors) {
+      const ts = systemOnePromotionReady({ ...v, ...v.checks });
+      const lean = runLeanBool(
+        `K.systemone_promotion_ready(${v.total}n, ${v.high}n, ${v.low}n, ${v.minSamples}n, ` +
+          `${bool(v.checks.avgPnlLift)}, ${bool(v.checks.positiveHighAvgPnl)}, ` +
+          `${bool(v.checks.winRateNonNegative)}, ${bool(v.checks.profitFactorLift)}, ` +
+          `${bool(v.checks.calibrationAvailable)}, ${bool(v.checks.brierBeatsBaseRate)}, ` +
+          `${bool(v.checks.singleProviderModel)})`,
+      );
+      expect(lean, JSON.stringify(v)).toBe(ts);
+    }
   });
 
   it("rwa market-hours ENTER-block + EXIT kernels match evaluateRwaMarketHoursGate", () => {
