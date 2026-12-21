@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.0
+
+### Minor Changes
+
+- 50ad548: Add ticket-size cohorts (`ticketSizeCohorts`) to `prism report` (`--json` + text): `<$15`, `$15-25`, `$25-40`, `$40-60`, and `$60+` deposit buckets over closed trades with net realized PnL, claimed fees, IL-adjusted PnL, win rate, profit factor, median hold, and unknown-deposit coverage.
+
 ## 0.15.0
 
 ### Minor Changes
