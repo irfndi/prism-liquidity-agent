@@ -40,6 +40,19 @@ interface RecordedState {
   firstFailAt: number;
   markExitWhileStale: number;
   addWhileStale: number;
+  markKnown: boolean;
+  peak: number;
+  peakRaisedOnUnknown: number;
+  accruedFees: number;
+  accrualWhileUnknown: number;
+  launchTpExited: boolean;
+  tpWhileUnknown: number;
+  launchDrawdownExited: boolean;
+  drawdownWhileUnknown: number;
+  timeboxExitAttempted: boolean;
+  timeboxBlockedWhileStale: number;
+  exitAttempted: boolean;
+  forcedBlocked: number;
 }
 
 const NONE = 6; // MaxClock + 1 in StaleReadFixed.cfg
@@ -62,6 +75,19 @@ function buildStaleReadTrace(): TraceObservation[] {
     firstFailAt: NONE,
     markExitWhileStale: 0,
     addWhileStale: 0,
+    markKnown: false,
+    peak: 0,
+    peakRaisedOnUnknown: 0,
+    accruedFees: 0,
+    accrualWhileUnknown: 0,
+    launchTpExited: false,
+    tpWhileUnknown: 0,
+    launchDrawdownExited: false,
+    drawdownWhileUnknown: 0,
+    timeboxExitAttempted: false,
+    timeboxBlockedWhileStale: 0,
+    exitAttempted: false,
+    forcedBlocked: 0,
   };
   const trace: TraceObservation[] = [{ state: { ...state } }];
 
@@ -77,6 +103,7 @@ function buildStaleReadTrace(): TraceObservation[] {
     state.warned = state.warned || status.episodeStarted;
     state.failures += 1;
     if (state.firstFailAt === NONE) state.firstFailAt = state.clock;
+    state.markKnown = false;
   };
 
   const tick = (): void => {
@@ -96,6 +123,7 @@ function buildStaleReadTrace(): TraceObservation[] {
     state.forced = false;
     state.warned = false;
     state.everSucceeded = true;
+    state.markKnown = true;
   };
 
   // Fail at clock 0 -> anchors grace at the first observed failure.
@@ -114,6 +142,10 @@ function buildStaleReadTrace(): TraceObservation[] {
   // Tick to clock 3 -> forced (since 3 >= effective exit 3).
   tick();
   trace.push({ action: "Tick", state: { ...state } });
+  // The phase-1 forced EXIT is evaluated in the cycle that observes the
+  // forced state, before any later read observation can clear it.
+  state.exitAttempted = true;
+  trace.push({ action: "ForcedExit", state: { ...state } });
   // A successful read resets the anchor, episode, and warn-once flag.
   recordSuccess();
   trace.push({ action: "Success", state: { ...state } });

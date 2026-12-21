@@ -499,8 +499,14 @@ isolated, read-only data path and are never added to `marketScanPools`,
   eventually reaches the head), `Reshape.tla` (anchor-relative redistribution trigger: null
   anchor / interval / in-range guards, trigger 0 disables, edge flip re-anchors), `StaleRead.tla`
   (stale position-read tracker: thresholds, boot grace anchors at first failure, mark-dependent
-  exits suppressed while stale, adds blocked, forced exit at the effective threshold),
-  `Venue.tla` (multi-venue embedded-fee no-double-count + locked/partial exit never booked
+  exits suppressed while stale, adds blocked, forced exit at the effective threshold,
+  `valueMarkKnown` vs stale distinction — only a verified mark raises the trailing-equity
+  peak, accrues/compounds fees, or fires launch TP/drawdown, the mark-independent timebox
+  still fires, and forced ⇒ eventually exit attempted; nine negative controls), and
+  `W15FastExit.tla` (mark-independent depeg/drain/session/timebox/fee-IL exits fire under
+  stale/unknown marks, cooldowns, and hostile ENTER-only gates — EXIT always approved —
+  with suppress-while-stale and gate-block negative controls failing exactly
+  `MarkIndependentExitNeverSuppressed`), and `Venue.tla` (multi-venue embedded-fee no-double-count + locked/partial exit never booked
   closed). `Settlement.tla` (v39/v35 direct-leg proceeds added once, sibling-wait finalization,
   actualization residual identity, dyadic chunk conservation), `SettlementLedger.tla` (a failed
   ledger read creates no orphan settlement job), `PositionsRisk.tla` (per-pool/global position
