@@ -18,9 +18,14 @@
 #     shape, 15m time-box, 3 concurrent slots; launch lane also runs spot for
 #     young runners (single wave: scale-ins OFF).
 #  4. "Peras sampai fee seret": fee-density cooldowns + HALF-safe risk caps
-#     remain ON. Position sizes follow the operator ticket band (7-16 SOL is
-#     roughly $1k-2.5k at typical SOL prices; tune MAX_ENTRY_SIZE_USD and
-#     MAX_ENTRY_SIZE_PCT to your actual equity before going live).
+#     remain ON. MAX_ENTRY_SIZE_USD=1500 below is a CEILING, not the expected
+#     ticket: at the default ENTRY_SIZE_TVL_FRACTION=0.005 a $1,500 ticket
+#     needs pool TVL >= $300,000, and this profile's $30,000 minimum TVL caps
+#     tickets at $150 (10 slots x $150 = $1,500 max deployed on a $10k fund).
+#     A 7-16 SOL (~$1k-2.5k) ticket needs a >=$200k-500k pool — or a higher
+#     ENTRY_SIZE_TVL_FRACTION, paper-validated first. `prism status`
+#     (deployment plan) and `prism doctor` (capital-deployment) show the
+#     binding cap for your actual equity/TVL.
 #
 # Portfolio basis: set PAPER_PORTFOLIO_USD / live wallet balance to match the
 # real account so allocation caps bind. RPC pacing: default 250ms public-safe;
@@ -121,7 +126,12 @@ TP_REARM_ENABLED = true
 TP_REARM_WINDOW_MS = 1800000
 TP_REARM_DIP_PCT = 0.03
 
-# ── Sizing (operator band: 7-16 SOL; tune to your equity/SOL price) ──────────
+# ── Sizing (MAX_ENTRY_SIZE_USD is a ceiling; TVL fraction binds first ───────
+# At ENTRY_SIZE_TVL_FRACTION=0.005 (default, not pinned here) the $30,000
+# minimum TVL above caps tickets at $150; $1,500 needs TVL >= $300,000. Tune
+# MAX_ENTRY_SIZE_USD / MAX_ENTRY_SIZE_PCT / ENTRY_SIZE_TVL_FRACTION to your
+# actual equity and target pool TVL before going live; check with
+# `prism status` / `prism doctor`.)
 MAX_OPEN_POSITIONS = 10
 NORMAL_LANE_MAX_OPEN_POSITIONS = 8
 MAX_POSITIONS_PER_POOL = 1

@@ -158,6 +158,24 @@ function formatCapitalEfficiencyStatusLine(efficiency: CapitalEfficiency): strin
   );
 }
 
+/** PR-3 deployment-plan brief lines (empty when the plan is unknown). */
+export function capitalDeploymentStatusLines(efficiency: CapitalEfficiency): string[] {
+  const plan = efficiency.deploymentPlan;
+  if (plan === undefined || !plan.known) return [];
+  const money = (value: number | null): string => (value === null ? "n/a" : `$${value.toFixed(2)}`);
+  const pct =
+    plan.structuralDeploymentPct === null ? "n/a" : `${plan.structuralDeploymentPct.toFixed(1)}%`;
+  const lines = [
+    `  Deployment plan: ticket cap ${money(plan.perTicketCapUsd)} via ${plan.bindingConstraint}, ` +
+      `max ${money(plan.structuralMaxDeployedUsd)} deployed at full slots (${pct}), ` +
+      `${money(plan.idleCashUnderCapsUsd)} idle under caps`,
+  ];
+  for (const warning of plan.warnings) {
+    lines.push(`  Deployment:  WARNING — ${warning}`);
+  }
+  return lines;
+}
+
 function parseStatusLimit(raw: string | undefined): number {
   const parsed = Number.parseInt(raw ?? "20", 10);
   if (!Number.isFinite(parsed)) return 20;
@@ -271,6 +289,7 @@ function statusDiagnosticLines(
   return [
     ...solDailyStatusLinesFor(model.solEquity),
     formatCapitalEfficiencyStatusLine(model.capitalEfficiency),
+    ...capitalDeploymentStatusLines(model.capitalEfficiency),
     ...(model.paperTrading ? [`  ${model.paperFidelity.banner}`] : []),
     ...systemOneStatusLines(systemOne),
     ...walletLines,

@@ -15,6 +15,7 @@ import { readHarnessReadModel } from "./harness-read-model.js";
 import { getCurrentVersion } from "./version.js";
 import { getPrismDbPath } from "./paths.js";
 import { computeCapitalEfficiency } from "./capital-efficiency.js";
+import { capitalDeploymentPlanFromConfig } from "./capital-deployment.js";
 
 /**
  * Read-only loopback status API (GET /health, /status, /positions,
@@ -217,13 +218,25 @@ export class HttpStatusServer {
         realizedPnlUsd,
         netIfClosedUsd: realizedPnlUsd + unrealizedPnlUsd,
       },
-      capitalEfficiency: computeCapitalEfficiency({
-        positions: [],
-        totalEquityUsd: totalValueUsd,
-        walletBalanceUsd,
-        walletKnown: true,
-        slotsMax: this.config.maxOpenPositions,
-      }),
+      capitalEfficiency: (() => {
+        const base = computeCapitalEfficiency({
+          positions: [],
+          totalEquityUsd: totalValueUsd,
+          walletBalanceUsd,
+          walletKnown: true,
+          slotsMax: this.config.maxOpenPositions,
+        });
+        return {
+          ...base,
+          deploymentPlan: capitalDeploymentPlanFromConfig(this.config, {
+            equityUsd: this.config.paperTrading ? this.config.paperPortfolioUsd : totalValueUsd,
+            cashUsd: walletBalanceUsd,
+            deployedUsd: base.deployedUsd,
+            slotsMax: base.slotsMax,
+            slotsUsed: base.slotsUsed,
+          }),
+        };
+      })(),
       solEquity: {
         priceUsd: null,
         equitySol: null,

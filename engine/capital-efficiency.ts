@@ -1,3 +1,5 @@
+import type { CapitalDeploymentPlan } from "./capital-deployment.js";
+
 /** Capital-utilization metrics for the status surface. Pure; null means
  * unknown (wallet unreadable / non-positive equity) rather than zero. */
 export interface CapitalEfficiencyPosition {
@@ -25,6 +27,13 @@ export interface CapitalEfficiency {
   readonly slotUtilizationPct: number | null;
   /** Largest single position's share of total equity, percent. */
   readonly largestPositionSharePct: number | null;
+  /**
+   * Additive structural deployment ceiling (PR-3 diagnostic): how much the
+   * configured caps × slots could deploy at full slots, and which cap binds.
+   * Attached by harness surfaces that know the sizing config; absent on the
+   * bare efficiency projection. Never feeds a risk gate.
+   */
+  readonly deploymentPlan?: CapitalDeploymentPlan | undefined;
 }
 
 function positiveOrZero(value: number | null | undefined): number {

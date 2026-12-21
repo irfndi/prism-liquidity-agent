@@ -45,11 +45,13 @@ export {
 } from "./lib/doctor-rpc.js";
 export {
   FALLEN_ANGEL_PREREQ_MESSAGE,
+  checkCapitalDeploymentConfig,
   checkConfigWarnings,
   checkEntryCapConfig,
   fallenAngelPrereqCheck,
   findUnknownConfigKeys,
   findUnknownProcessEnvKeys,
+  type CapitalDeploymentDoctorConfig,
   type EntryCapDoctorConfig,
   type UnknownKeysByLayer,
 } from "./lib/doctor-config.js";

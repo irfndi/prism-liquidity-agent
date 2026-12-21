@@ -5,7 +5,11 @@ import {
   diagnoseEntryCapConflicts,
   formatEntryCapConflict,
 } from "../../engine/config-conflicts.js";
-import { ENTRY_SIZE_FLOOR_USD } from "../../engine/entry-sizing.js";
+import { ENTRY_SIZE_FLOOR_USD, ENTRY_SIZE_TVL_FRACTION } from "../../engine/entry-sizing.js";
+import {
+  capitalDeploymentPlanFromConfig,
+  type CapitalDeploymentPlan,
+} from "../../engine/capital-deployment.js";
 import { shouldDiscoverPools } from "../../engine/pool-policy.js";
 import {
   KNOWN_CONFIG_KEYS,
@@ -162,6 +166,97 @@ export function checkEntryCapConfig(config: EntryCapDoctorConfig): DoctorCheck {
     return check("entry-cap", "pass", "MIN_ENTRY_SIZE_USD / MIN_ENTRY_SIZE_PCT disabled (0)");
   }
   return entryCapPassCheck(config, effectiveMinTicket, equityUsd);
+}
+
+export interface CapitalDeploymentDoctorConfig {
+  readonly paperTrading: boolean;
+  readonly paperPortfolioUsd: number;
+  readonly maxOpenPositions?: number | undefined;
+  readonly entrySizeFloorUsd?: number | undefined;
+  readonly minEntrySizeUsd?: number | undefined;
+  readonly minEntrySizePct?: number | undefined;
+  readonly maxEntrySizeUsd?: number | undefined;
+  readonly maxEntrySizePct?: number | undefined;
+  readonly entrySizeWalletFraction?: number | undefined;
+  readonly entrySizeTvlFraction?: number | undefined;
+  readonly maxPerPoolAllocationPct?: number | undefined;
+  readonly entrySizingMode?: string | undefined;
+  readonly idleRedeployEnabled?: boolean | undefined;
+  readonly minPoolTvlUsd?: number | undefined;
+  readonly marketScanMinTvlUsd?: number | undefined;
+  readonly marketScanEnabled?: boolean | undefined;
+}
+
+function deploymentDoctorKnownCheck(plan: CapitalDeploymentPlan): DoctorCheck {
+  const warnings = plan.warnings.filter((w) => !w.startsWith("Capital deployment plan unknown"));
+  if (warnings.length > 0) {
+    return check("capital-deployment", "warn", warnings.join(" | "));
+  }
+  const refTvl =
+    plan.referencePoolTvlUsd === null
+      ? "no reference TVL"
+      : `reference TVL $${plan.referencePoolTvlUsd.toFixed(2)}`;
+  return check(
+    "capital-deployment",
+    "pass",
+    `Caps across ${plan.slotsMax ?? 0} slot(s) can deploy up to $${(plan.structuralMaxDeployedUsd ?? 0).toFixed(2)} ` +
+      `(${(plan.structuralDeploymentPct ?? 0).toFixed(1)}% of equity) at ${refTvl}; binding: ${plan.bindingConstraint}`,
+  );
+}
+
+function configuredTvlFraction(value: number | undefined): number {
+  if (value != null && Number.isFinite(value) && value > 0) return value;
+  return ENTRY_SIZE_TVL_FRACTION;
+}
+
+function deploymentDoctorLiveBandCheck(
+  plan: CapitalDeploymentPlan,
+  config: CapitalDeploymentDoctorConfig,
+): DoctorCheck | null {
+  const tvlCap = plan.tvlFractionCapUsd;
+  const staticMax = plan.staticMaxUsd;
+  const refTvlUsd = plan.referencePoolTvlUsd;
+  if (tvlCap === null || staticMax === null || refTvlUsd === null || tvlCap >= staticMax) {
+    return null;
+  }
+  const fraction = configuredTvlFraction(config.entrySizeTvlFraction);
+  const requiredTvl = staticMax / fraction;
+  return check(
+    "capital-deployment",
+    "warn",
+    `Ticket band requires higher TVL: ENTRY_SIZE_TVL_FRACTION caps tickets at $${tvlCap.toFixed(2)} on ` +
+      `minimum-TVL pools ($${refTvlUsd.toFixed(2)}), below MAX_ENTRY_SIZE_USD $${staticMax.toFixed(2)} — ` +
+      `a $${staticMax.toFixed(2)} ticket needs pool TVL >= $${requiredTvl.toFixed(2)}; ` +
+      `run 'prism status' for the equity-based deployment plan (needs operator approval to change)`,
+  );
+}
+
+/**
+ * Structural capital-deployment check (PR-3, diagnostic only; never changes
+ * a limit). Paper evaluates the empty-book ceiling against
+ * PAPER_PORTFOLIO_USD. Live equity is not read offline: the check still
+ * warns when the TVL fraction alone caps tickets below the static max at
+ * the minimum admissible TVL (the live-bidask ticket-band mismatch).
+ */
+export function checkCapitalDeploymentConfig(config: CapitalDeploymentDoctorConfig): DoctorCheck {
+  const equityUsd = config.paperTrading ? config.paperPortfolioUsd : null;
+  const plan = capitalDeploymentPlanFromConfig(config, {
+    equityUsd,
+    cashUsd: equityUsd,
+    deployedUsd: 0,
+    slotsMax: config.maxOpenPositions ?? null,
+    slotsUsed: 0,
+  });
+  if (plan.known) return deploymentDoctorKnownCheck(plan);
+  // Offline live (or invalid paper basis): equity-based caps are unknown, but
+  // the TVL-fraction-vs-static-max band is config-only evidence.
+  const bandCheck = deploymentDoctorLiveBandCheck(plan, config);
+  if (bandCheck !== null) return bandCheck;
+  return check(
+    "capital-deployment",
+    "pass",
+    "Equity unknown to offline doctor; run 'prism status' for the equity-based deployment plan",
+  );
 }
 
 export interface UnknownKeysByLayer {

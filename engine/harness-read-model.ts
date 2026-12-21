@@ -26,7 +26,12 @@ import {
 import { CYCLE_HEALTH_METADATA_KEY, parseCycleHealth } from "./cycle-health.js";
 import { getPrismUserConfigDir } from "./paths.js";
 import { parseRuleIdsJson } from "./rule-attribution.js";
-import { computeCapitalEfficiency, type CapitalEfficiency } from "./capital-efficiency.js";
+import {
+  computeCapitalEfficiency,
+  type CapitalEfficiency,
+  type CapitalEfficiencyInput,
+} from "./capital-efficiency.js";
+import { capitalDeploymentPlanFromConfig } from "./capital-deployment.js";
 import { buildReportAnalytics, type ReportAnalytics } from "./report-analytics.js";
 import { isPaperParityProfile } from "./execution-reality.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
@@ -1164,6 +1169,45 @@ function readSolEquityView(
   });
 }
 
+function capitalEfficiencyWithPlan(args: {
+  readonly config: AppConfig;
+  readonly positions: CapitalEfficiencyInput["positions"];
+  readonly totalEquityUsd: number;
+  readonly walletBalanceUsd: number | null;
+  readonly walletKnown: boolean;
+}): CapitalEfficiency {
+  const base = computeCapitalEfficiency({
+    positions: args.positions,
+    totalEquityUsd: args.totalEquityUsd,
+    walletBalanceUsd: args.walletBalanceUsd,
+    walletKnown: args.walletKnown,
+    slotsMax: args.config.maxOpenPositions,
+  });
+  // PR-3 deployment planner (diagnostic-only, additive): paper equity is the
+  // configured paper portfolio; live equity needs a known wallet read.
+  const equityUsd = args.config.paperTrading
+    ? args.config.paperPortfolioUsd
+    : args.walletKnown
+      ? args.totalEquityUsd
+      : null;
+  const cashUsd =
+    args.walletKnown && args.walletBalanceUsd !== null
+      ? args.walletBalanceUsd
+      : args.config.paperTrading
+        ? Math.max(0, args.config.paperPortfolioUsd - base.deployedUsd)
+        : null;
+  return {
+    ...base,
+    deploymentPlan: capitalDeploymentPlanFromConfig(args.config, {
+      equityUsd,
+      cashUsd,
+      deployedUsd: base.deployedUsd,
+      slotsMax: base.slotsMax,
+      slotsUsed: base.slotsUsed,
+    }),
+  };
+}
+
 /**
  * Build the unified read-only harness projection. Performs zero writes and
  * zero network I/O; callers may pass fresh wallet/SOL values when available.
@@ -1232,12 +1276,12 @@ export function readHarnessReadModel(
       autonomous.settlementsReadFailed,
       positionSnapshot.readFailed,
     );
-    const capitalEfficiency = computeCapitalEfficiency({
+    const capitalEfficiency = capitalEfficiencyWithPlan({
+      config,
       positions,
       totalEquityUsd: summary.totalEquityUsd,
       walletBalanceUsd: summary.walletBalanceUsd,
       walletKnown: summary.walletKnown,
-      slotsMax: config.maxOpenPositions,
     });
     const paperFidelity = isPaperParityProfile(config);
     const analytics =

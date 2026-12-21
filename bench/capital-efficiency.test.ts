@@ -126,7 +126,8 @@ describe("capitalEfficiency status integration", () => {
     expect(jsonRun.exitCode).toBe(0);
     // SAFETY: CLI status --json emits the CapitalEfficiency shape from cli/status.ts.
     const parsed = JSON.parse(decode(jsonRun.stdout)) as { capitalEfficiency: CapitalEfficiency };
-    expect(parsed.capitalEfficiency).toEqual({
+    const { deploymentPlan, ...efficiencyRest } = parsed.capitalEfficiency;
+    expect(efficiencyRest).toEqual({
       deployedUsd: 800,
       idleCashUsd: null,
       totalEquityUsd: 800,
@@ -135,6 +136,18 @@ describe("capitalEfficiency status integration", () => {
       slotsMax: 4,
       slotUtilizationPct: 50,
       largestPositionSharePct: null,
+    });
+    // PR-3 additive deployment plan: paper basis $10,000, minimum-TVL $50,000
+    // reference caps tickets at 0.5% x TVL = $250 across 4 slots.
+    expect(deploymentPlan).toMatchObject({
+      known: true,
+      equityUsd: 10_000,
+      slotsMax: 4,
+      slotsUsed: 2,
+      perTicketCapUsd: 250,
+      bindingConstraint: "tvl-fraction",
+      structuralMaxDeployedUsd: 1_000,
+      structuralDeploymentPct: 10,
     });
 
     const humanRun = Bun.spawnSync([process.execPath, CLI, "status"], {
@@ -147,5 +160,6 @@ describe("capitalEfficiency status integration", () => {
     expect(human).toContain("Capital:");
     expect(human).toContain("deployed $800.00");
     expect(human).toContain("slots 2/4");
+    expect(human).toContain("Deployment plan: ticket cap $250.00 via tvl-fraction");
   }, 120_000);
 });

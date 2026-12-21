@@ -16,7 +16,9 @@ SCAN_INTERVAL_MS = 60000
 MARKET_SCAN_ENABLED = true
 MARKET_SCAN_REFRESH_INTERVAL_MS = 600000
 MARKET_SCAN_UNIVERSE_PAGES = 3
-# Intentional single-axis fee fetch (see paper-aggressive.env note).
+# MARKET_SCAN_UNIVERSE_SORT="tvl" is the DUAL-axis fetch (TVL-desc +
+# fee/TVL-desc pages deduped, plus one newest-first page) — see the
+# paper-aggressive note. Use "fee" only for the single-axis fee fetch.
 MARKET_SCAN_UNIVERSE_SORT = "tvl"
 MARKET_SCAN_MIN_TVL_USD = 50000
 MARKET_SCAN_MIN_FEE_APR = 100
