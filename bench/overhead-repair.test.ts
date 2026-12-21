@@ -453,4 +453,31 @@ describe("overheadNullRate guardrail", () => {
     expect(excluded.liveCloses).toBe(20);
     expect(excluded.unmeasured).toBe(0);
   });
+
+  it("excludes zero-basis and unverified zero-fill rows from the live overhead cohort", () => {
+    const healthy = Array.from({ length: 20 }, (_, index) => row({ positionId: `ok-${index}` }));
+    const summary = overheadNullRate([
+      ...healthy,
+      row({ positionId: "zero-basis", depositedUsd: 0, entryOverheadUsd: null }),
+      row({ positionId: "null-deposit", depositedUsd: null, entryOverheadUsd: null }),
+      row({
+        positionId: "unverified-zero-fill",
+        entryFillVerified: false,
+        entryOverheadUsd: null,
+      }),
+    ]);
+    expect(summary.liveCloses).toBe(20);
+    expect(summary.unmeasured).toBe(0);
+    expect(summary.ratePct).toBe(0);
+    expect(summary.alarm).toBe(false);
+
+    const verifiedMissing = overheadNullRate([
+      ...healthy.slice(1),
+      row({ positionId: "verified-null", entryFillVerified: true, entryOverheadUsd: null }),
+    ]);
+    expect(verifiedMissing.liveCloses).toBe(20);
+    expect(verifiedMissing.unmeasured).toBe(1);
+    expect(verifiedMissing.ratePct).toBeCloseTo(5);
+    expect(verifiedMissing.alarm).toBe(false);
+  });
 });
