@@ -58,7 +58,7 @@ export interface BacktestConfig {
   /**
    * Entry pre-filter bin-utilization floor (AX-P): absent = static default
    * 0.3. Mirrors live gatePoolQuality's laneT.minBinUtilization. The measured
-   * candidate gate's hardcoded 0.4 (passesMeasuredCandidateGates, live-identical)
+   * candidate gate's hardcoded 0.4 (evaluateCandidateGates, live-identical)
    * is NOT affected by evolved values — documented divergence boundary.
    */
   minBinUtilization?: number | undefined;

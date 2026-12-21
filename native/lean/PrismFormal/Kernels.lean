@@ -2,7 +2,7 @@
 # Kernels: pure strategy/risk/gate math ported from `engine/strategy-service.ts`
 (clampThreshold, nudgeThreshold, evolveThresholds, computeFeeIlRatio) and
 `engine/program.ts` (feeIlHardFloorReason, driftHardFloorReason,
-passesMeasuredCandidateGates, fee/IL EXIT, paper accrual guard).
+evaluateCandidateGates, fee/IL EXIT, paper accrual guard).
 
 Lean port of the former Bend kernels (`native/bend/kernels.bend`, retired in
 the Lean migration). Fixed-point Nat encoding carries over unchanged: every

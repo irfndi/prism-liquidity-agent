@@ -338,6 +338,9 @@ export function executePaper(
   signalSnapshotId?: number,
 ): Effect.Effect<DecisionExecutionResult, never> {
   return Effect.gen(function* () {
+    // HOLD executes nothing by design — a non-execution, never an error
+    // (mirrors the live executor; the tail still audits the HOLD row).
+    if (decision.action === "HOLD") return { executed: false, error: undefined };
     if (decision.action === "ENTER" && decision.positionSizeUsd) {
       return yield* executePaperEnter(
         deps,

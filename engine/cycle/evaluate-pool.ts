@@ -5,7 +5,8 @@ import type { RiskContext } from "../services.js";
 import {
   driftGateRejected,
   entryConfidenceForMetrics,
-  passesMeasuredCandidateGates,
+  evaluateCandidateGates,
+  formatCandidateGateFailures,
   weightedEntryScore,
 } from "../strategy-service.js";
 import {
@@ -333,22 +334,21 @@ function resolveMeasuredGateReject(
       reasoning: `[fee-il-gate] Fee/IL ratio ${metrics.feeIlRatio.toFixed(2)} below minimum ${minFeeIlRatio}`,
     };
   }
-  if (
-    !passesMeasuredCandidateGates(
-      hasMeasuredFees(metrics),
-      metrics.feeIlRatio,
-      minFeeIlRatio,
-      hasMeasuredVolume(metrics),
-      metrics.volumeAuthenticity,
-      metrics.binUtilizationKnown,
-      metrics.binUtilization,
-      metrics.pool.tvlUsd,
-      input.minPoolTvlUsd ?? 50_000,
-    )
-  ) {
+  const candidateVerdict = evaluateCandidateGates(
+    hasMeasuredFees(metrics),
+    metrics.feeIlRatio,
+    minFeeIlRatio,
+    hasMeasuredVolume(metrics),
+    metrics.volumeAuthenticity,
+    metrics.binUtilizationKnown,
+    metrics.binUtilization,
+    metrics.pool.tvlUsd,
+    input.minPoolTvlUsd ?? 50_000,
+  );
+  if (!candidateVerdict.passed) {
     return {
       tag: "[candidate-gate]",
-      reasoning: "[candidate-gate] measured candidate conditions not met",
+      reasoning: `[candidate-gate] ${formatCandidateGateFailures(candidateVerdict.failures)}`,
     };
   }
   return null;

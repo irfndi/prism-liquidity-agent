@@ -342,34 +342,20 @@ export function executeLive(
   signalSnapshotId?: number,
 ): Effect.Effect<DecisionExecutionResult, never, never> {
   return Effect.gen(function* () {
+    // HOLD executes nothing by design — a non-execution, never an error.
+    // Returning it error-free keeps the audit row honest (no "No live
+    // execution path for action: HOLD" noise); the tail still audits HOLD.
+    if (decision.action === "HOLD") return { executed: false, error: undefined };
     if (!deps.adapter.hasWallet()) {
       console.error("Live trading enabled but no wallet configured");
       return { executed: false, error: "Live trading enabled but no wallet configured" };
     }
-    const pending = pendingMutationPosition(deps.trackedPositions, decision);
-    if (pending !== undefined) {
-      const reason = `Position ${pending.positionId} has an EXIT awaiting chain verification`;
-      logger.warn("Skipping decision — position has an EXIT awaiting chain verification", {
-        pool: decision.poolAddress,
-        positionId: pending.positionId,
-        action: decision.action,
-      });
-      const memory = deps.memory;
-      if (memory !== undefined) {
-        yield* memory
-          .upsert({
-            category: "warning",
-            content: `[pending-verification] Skipped ${decision.action} on ${decision.poolAddress}: ${reason}`,
-            poolAddress: decision.poolAddress,
-          })
-          .pipe(Effect.catch(() => Effect.void));
-      }
-      return {
-        executed: false,
-        skipped: true,
-        error: reason,
-      };
-    }
+    const pendingSkip = yield* skipPendingVerificationDecision(
+      deps.trackedPositions,
+      deps.memory,
+      decision,
+    );
+    if (pendingSkip !== undefined) return pendingSkip;
     if (decision.action === "ENTER" && decision.positionSizeUsd) {
       return yield* executeLiveEnterPipeline(
         deps,
@@ -389,6 +375,42 @@ export function executeLive(
       return yield* executeLiveRebalance(deps, decision, pool, decision.rebalanceParams);
     }
     return { executed: false, error: `No live execution path for action: ${decision.action}` };
+  });
+}
+
+/**
+ * Pending-verification skip: a decision targeting a position with an EXIT
+ * awaiting chain verification is skipped (never executed against the
+ * half-closed state); undefined when no mutation is pending.
+ */
+function skipPendingVerificationDecision(
+  trackedPositions: Map<string, PositionRecord>,
+  memory: MemoryApi | undefined,
+  decision: AgentDecision,
+): Effect.Effect<DecisionExecutionResult | undefined, never> {
+  return Effect.gen(function* () {
+    const pending = pendingMutationPosition(trackedPositions, decision);
+    if (pending === undefined) return undefined;
+    const reason = `Position ${pending.positionId} has an EXIT awaiting chain verification`;
+    logger.warn("Skipping decision — position has an EXIT awaiting chain verification", {
+      pool: decision.poolAddress,
+      positionId: pending.positionId,
+      action: decision.action,
+    });
+    if (memory !== undefined) {
+      yield* memory
+        .upsert({
+          category: "warning",
+          content: `[pending-verification] Skipped ${decision.action} on ${decision.poolAddress}: ${reason}`,
+          poolAddress: decision.poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+    }
+    return {
+      executed: false,
+      skipped: true,
+      error: reason,
+    };
   });
 }
 

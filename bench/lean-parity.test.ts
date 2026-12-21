@@ -21,7 +21,7 @@ import {
   normalEntryConfidence,
   entryConfidenceForMetrics,
   laneConfidenceFromMetrics,
-  passesMeasuredCandidateGates,
+  evaluateCandidateGates,
   MIN_FEE_IL_EVOLVED_MIN,
   MIN_FEE_IL_EVOLVED_MAX,
   MAX_FEE_IL_RATIO,
@@ -841,7 +841,7 @@ describeIf("lean parity", () => {
     }
   });
 
-  it("candidate gates match passesMeasuredCandidateGates (incl. boundaries)", () => {
+  it("candidate gates match evaluateCandidateGates (incl. boundaries)", () => {
     const vectors = [
       {
         feesKnown: true,
@@ -924,7 +924,7 @@ describeIf("lean parity", () => {
       },
     ];
     for (const v of vectors) {
-      const ts = passesMeasuredCandidateGates(
+      const ts = evaluateCandidateGates(
         v.feesKnown,
         v.ratio,
         v.min,
@@ -934,7 +934,7 @@ describeIf("lean parity", () => {
         v.binUtil,
         v.tvl,
         v.minTvl,
-      );
+      ).passed;
       const lean = runLeanBool(
         `K.candidate_gates(${leanBool(v.feesKnown)}, ${Math.round(v.ratio * 1000)}n, ${Math.round(v.min * 1000)}n, ${leanBool(v.volKnown)}, ${Math.round(v.auth * 1000)}n, ${leanBool(v.binKnown)}, ${Math.round(v.binUtil * 1000)}n, ${v.tvl}n, ${v.minTvl}n)`,
       );
