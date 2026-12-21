@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.1
+
+### Patch Changes
+
+- 1b54577: feat(diagnostics): calibrate LP score v2 against Fabriq snapshots and add manual snapshot comparison
+
+  `engine/lp-score.ts` moves to `prism-lp-diagnostic-v2` (still `official: false`, diagnostic only) with partial-credit curves calibrated to the 2026-12-21 manual Fabriq snapshot: positive gross-profit profit/capital inputs (capital over time-weighted average capital at work, fallback total deposits when open timestamps are absent), retained-fees fee efficiency, concave consistency (`raw^0.45`), and snapshot-anchored 3.5% loss-control decay. Coverage/evidence expose the $100 / 1 SOL qualifying-profit target as diagnostic evidence without gating status. Active positions stay out of the default closed-only score but are summarized in `activeScope` (USD+SOL) and can be explicitly included with `prism report --lp-include-open` (`scope: "closed-plus-open-diagnostic"`). `policyCoverage` reports Fabriq quality-policy exclusions as honestly unavailable locally (null counters, `estimated: false`) and distinct from local ledger coverage. `engine/lp-score-calibration.ts` parses manual JSON/CSV Fabriq snapshot fixtures locally (no network, paywall, or wallet addresses) with Effect Schema validation; `prism report --fabriq-snapshot <path>` attaches `snapshotComparisons` (deltas, period overlap, coverage/active comparison, notes) to the report envelope, whose contract gains additive optional fields. No trading, risk-gate, sizing, or System One changes; fixtures and invariant tests live in `bench/lp-score-calibration.test.ts`, docs in `docs/lp-score-diagnostic.md`.
+
 ## 0.13.0
 
 ### Minor Changes
