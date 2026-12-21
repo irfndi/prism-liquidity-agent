@@ -13,6 +13,9 @@
  * one shared cycle state + namespaced questions, chunked by model limits.
  */
 
+import { parseSystemOneRetryAfterMs, summarizeSystemOneRateLimit } from "./systemone-rate-limit.js";
+
+const SYSTEMONE_RETRY_DEFAULT_WAIT_MS = 250;
 import { randomUUID } from "node:crypto";
 import { createLogger } from "./logger.js";
 import type { FetchLike } from "./token-risk-service.js";
@@ -33,14 +36,18 @@ import {
   type SystemOneQuestionSelectionOptions,
 } from "./systemone-contract.js";
 import {
+  adjustSystemOneSpendToday,
   checkSystemOneCallBudget,
   isSystemOneBreakerOpen,
   recordSystemOneCall,
   recordSystemOneFailure,
+  recordSystemOneLocalSkip,
   recordSystemOneSpend,
   recordSystemOneSuccess,
   releaseSystemOneBudgetReservation,
+  shouldLogSystemOneFailure,
   systemOneFetch,
+  systemOneProviderModelKey,
   SystemOneLocalRefusalError,
   SystemOnePreDispatchAbortError,
 } from "./systemone-gate.js";
@@ -441,9 +448,16 @@ export function buildSystemOneEnvelope(input: {
   // inherit it. A models.dev price for the same model is endpoint-agnostic.
   const pricingUsable =
     input.caps.local !== true || endpointLocal || input.caps.pricingSource === "models.dev";
-  const estimatedCostUsd = pricingUsable
-    ? estimateCostUsd(input.caps, estimatedInputTokens, estimatedOutputTokens, endpointLocal)
-    : null;
+  // OpenCode Go is a subscription: per-call cost is reported by the provider
+  // after the response (usage.opencode cost/list_cost), so a pre-call Gemini
+  // list-price estimate would be fictitious. Budget admission still gates on
+  // spend already recorded today, and the reported cost is accounted after.
+  const estimatedCostUsd =
+    input.target.provider === "opencode-go"
+      ? null
+      : pricingUsable
+        ? estimateCostUsd(input.caps, estimatedInputTokens, estimatedOutputTokens, endpointLocal)
+        : null;
   return { url, headers, bodyText, estimatedInputTokens, estimatedCostUsd };
 }
 
@@ -590,16 +604,97 @@ function failureForStatus(status: number): string | null {
   return null;
 }
 
+export interface SystemOneUsageCosts {
+  readonly costUsd: number | null;
+  readonly listCostUsd: number | null;
+  readonly billingSource: string | null;
+}
+
+function finiteUsageCost(value: JsonValue | undefined): number | null {
+  return value !== undefined &&
+    Object.prototype.toString.call(value) === "[object Number]" &&
+    Number.isFinite(Number(value)) &&
+    Number(value) >= 0
+    ? Number(value)
+    : null;
+}
+
+function finiteUsageString(value: JsonValue | undefined): string | null {
+  if (value === undefined || !isStringLike(value)) return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed.toLowerCase();
+}
+
+/**
+ * Provider-reported usage costs from a response envelope. OpenCode Go
+ * subscriptions report `usage.opencode.billing_source` with `cost` (cash
+ * charged — 0 under the Go plan) and `list_cost` (list-price equivalent).
+ * Other providers may report a plain `usage.cost` / `usage.list_cost`; envelope
+ * variants may nest usage under `result`.
+ */
+// oxlint-disable-next-line complexity -- provider envelope variants for usage costs in one decode.
+function extractSystemOneUsageCosts(body: JsonValue): SystemOneUsageCosts {
+  const record = asJsonRecord(body);
+  if (record === null) return { costUsd: null, listCostUsd: null, billingSource: null };
+  const result = asJsonRecord(record.result);
+  const usage = asJsonRecord(record.usage) ?? (result === null ? null : asJsonRecord(result.usage));
+  if (usage === null) return { costUsd: null, listCostUsd: null, billingSource: null };
+  const opencode = asJsonRecord(usage.opencode);
+  return {
+    costUsd:
+      finiteUsageCost(usage.cost) ??
+      finiteUsageCost(opencode?.cost) ??
+      finiteUsageCost(usage.total_cost),
+    listCostUsd:
+      finiteUsageCost(opencode?.list_cost) ??
+      finiteUsageCost(usage.list_cost) ??
+      finiteUsageCost(opencode?.total_cost),
+    billingSource:
+      finiteUsageString(opencode?.billing_source) ?? finiteUsageString(usage.billing_source),
+  };
+}
+
+/**
+ * Cost basis recorded against the daily budget for one provider call.
+ * OpenCode Go is a subscription: cash cost is usage.cost (typically 0), but
+ * the daily cap stays meaningful only if the provider's list-cost equivalent
+ * is charged, so opencode-go accounts a positive cash cost when reported, else
+ * list cost. Other providers account their reported actual cost when present.
+ */
+// oxlint-disable-next-line complexity -- subscription vs metered billing-source selection.
+function effectiveSystemOneUsageCost(
+  provider: SystemOneProtocol,
+  usage: SystemOneUsageCosts,
+): number | null {
+  if (provider === "opencode-go") {
+    const source = usage.billingSource ?? "";
+    const subscriptionBilling =
+      source === "" || source.includes("go") || source.includes("sub") || source.includes("plan");
+    if (subscriptionBilling && usage.listCostUsd !== null) return usage.listCostUsd;
+    if (usage.costUsd !== null && usage.costUsd > 0) return usage.costUsd;
+    return usage.listCostUsd ?? usage.costUsd;
+  }
+  return usage.costUsd ?? usage.listCostUsd;
+}
+
 interface ExecuteTransportInput {
   readonly envelope: SystemOneRequestEnvelope;
   readonly fetchImpl: FetchLike;
   readonly timeoutMs: number;
+  readonly provider: SystemOneProtocol;
 }
 
 interface ExecuteTransportOutcome {
   readonly failure: string | null;
   readonly answers: SystemOneAnswersRecord | null;
   readonly providerAttempted: boolean;
+  /** Provider-reported cost basis (usage-derived), null when unreported. */
+  readonly actualCostUsd: number | null;
+}
+
+interface TransportAttemptOutcome extends ExecuteTransportOutcome {
+  readonly retryable: boolean;
+  readonly retryAfterMs: number | null;
 }
 
 function headersCarryCredentials(headers: SystemOneHeaders): boolean {
@@ -639,10 +734,19 @@ export function systemOneTransportSecurityIssue(target: ResolvedSystemOneTarget)
 }
 
 // oxlint-disable-next-line complexity -- pre-dispatch/local-refusal/timeout/error classification.
-async function executeTransport(input: ExecuteTransportInput): Promise<ExecuteTransportOutcome> {
+async function executeTransportAttempt(
+  input: ExecuteTransportInput,
+): Promise<TransportAttemptOutcome> {
   const securityFailure = transportSecurityFailure(input.envelope.url, input.envelope.headers);
   if (securityFailure !== null) {
-    return { failure: securityFailure, answers: null, providerAttempted: false };
+    return {
+      failure: securityFailure,
+      answers: null,
+      providerAttempted: false,
+      actualCostUsd: null,
+      retryable: false,
+      retryAfterMs: null,
+    };
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), input.timeoutMs);
@@ -656,35 +760,165 @@ async function executeTransport(input: ExecuteTransportInput): Promise<ExecuteTr
       // carries the key in x-goog-api-key, separate from Authorization).
       redirect: "error",
     });
+    const retryAfterMs = parseSystemOneRetryAfterMs(response.headers.get("retry-after"));
+    if (response.status === 429) {
+      let bodyText = "";
+      try {
+        bodyText = await response.text();
+      } catch {
+        bodyText = "";
+      }
+      const diagnostic = summarizeSystemOneRateLimit(
+        response.status,
+        response.headers.get("retry-after"),
+        bodyText,
+      );
+      if (shouldLogSystemOneFailure(`rate-limited:${input.provider}`)) {
+        logger.warn("SystemOne provider rate limited", {
+          provider: input.provider,
+          status: diagnostic.status,
+          retryAfterMs: diagnostic.retryAfterMs,
+          bodyClass: diagnostic.bodyClass,
+        });
+      }
+    }
     const statusFailure = failureForStatus(response.status);
     if (statusFailure !== null) {
-      return { failure: statusFailure, answers: null, providerAttempted: true };
+      return {
+        failure: statusFailure,
+        answers: null,
+        providerAttempted: true,
+        actualCostUsd: null,
+        // 429 is never retried (the breaker owns that backoff); 5xx gets one.
+        retryable: response.status === 408 || response.status >= 500,
+        retryAfterMs,
+      };
     }
     if (!response.ok) {
-      return { failure: "error", answers: null, providerAttempted: true };
+      return {
+        failure: "error",
+        answers: null,
+        providerAttempted: true,
+        actualCostUsd: null,
+        retryable: response.status === 408 || response.status >= 500,
+        retryAfterMs,
+      };
     }
     // SAFETY: extractSystemOneAnswers validates the decoded envelope structurally.
     const body = (await response.json()) as JsonValue;
+    const actualCostUsd = effectiveSystemOneUsageCost(
+      input.provider,
+      extractSystemOneUsageCosts(body),
+    );
     const parsed = extractSystemOneAnswers(body);
     if (!parsed.ok) {
-      return { failure: parsed.failure, answers: null, providerAttempted: true };
+      return {
+        failure: parsed.failure,
+        answers: null,
+        providerAttempted: true,
+        actualCostUsd,
+        // Invalid answers are never retried (the model answered garbage);
+        // an explicit provider error envelope gets the single retry.
+        retryable: parsed.failure === "error",
+        retryAfterMs,
+      };
     }
-    return { failure: null, answers: parsed.answers, providerAttempted: true };
+    return {
+      failure: null,
+      answers: parsed.answers,
+      providerAttempted: true,
+      actualCostUsd,
+      retryable: false,
+      retryAfterMs,
+    };
   } catch (error) {
     if (error instanceof SystemOneLocalRefusalError) {
-      return { failure: "rate_limited", answers: null, providerAttempted: false };
+      return {
+        failure: "rate_limited",
+        answers: null,
+        providerAttempted: false,
+        actualCostUsd: null,
+        retryable: false,
+        retryAfterMs: null,
+      };
     }
     // Pacing-wait abort: no provider call, no provider quota, no breaker hit.
     if (error instanceof SystemOnePreDispatchAbortError) {
-      return { failure: "timeout", answers: null, providerAttempted: false };
+      return {
+        failure: "timeout",
+        answers: null,
+        providerAttempted: false,
+        actualCostUsd: null,
+        retryable: false,
+        retryAfterMs: null,
+      };
     }
     const timedOut =
       controller.signal.aborted || (error instanceof Error && error.name === "AbortError");
     const failure = timedOut ? "timeout" : "error";
-    return { failure, answers: null, providerAttempted: true };
+    return {
+      failure,
+      answers: null,
+      providerAttempted: true,
+      actualCostUsd: null,
+      retryable: true,
+      retryAfterMs: null,
+    };
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * One transport attempt plus at most one retry on timeout, transport
+ * errors, 5xx and provider error envelopes (never 429, never invalid).
+ * Retry-After is honoured, capped at SYSTEMONE_RETRY_AFTER_CAP_MS. The
+ * retry is the same logical call: no extra budget reservation is charged
+ * and the breaker only sees the final outcome (an eventual success after
+ * a retry leaves the breaker untouched).
+ */
+async function executeTransport(input: ExecuteTransportInput): Promise<ExecuteTransportOutcome> {
+  const first = await executeTransportAttempt(input);
+  if (!first.retryable || !first.providerAttempted) {
+    return {
+      failure: first.failure,
+      answers: first.answers,
+      providerAttempted: first.providerAttempted,
+      actualCostUsd: first.actualCostUsd,
+    };
+  }
+  const waitMs = first.retryAfterMs ?? SYSTEMONE_RETRY_DEFAULT_WAIT_MS;
+  if (waitMs > 0) {
+    await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
+  }
+  const second = await executeTransportAttempt(input);
+  return {
+    failure: second.failure,
+    answers: second.answers,
+    providerAttempted: second.providerAttempted,
+    actualCostUsd: second.actualCostUsd,
+  };
+}
+
+/** Count + throttled-log one local refusal (never persisted as a verdict). */
+function noteLocalSkip(
+  providerModelKey: string,
+  reason: "rate_limited" | "budget" | "limit",
+): void {
+  recordSystemOneLocalSkip(providerModelKey, reason);
+  if (shouldLogSystemOneFailure(`local-skip:${providerModelKey}:${reason}`)) {
+    logger.warn("SystemOne consult skipped locally", { providerModel: providerModelKey, reason });
+  }
+}
+
+/** Reconcile shared daily spend when a provider-reported actual supersedes the estimate. */
+function reconcileUsageSpend(
+  actualCostUsd: number | null,
+  reservedCostUsd: number | null,
+  nowMs: number,
+): void {
+  if (actualCostUsd === null) return;
+  adjustSystemOneSpendToday(actualCostUsd - (reservedCostUsd ?? 0), nowMs);
 }
 
 export interface SystemOneBudgetReservationNotice {
@@ -834,7 +1068,15 @@ function normalizedCostEstimate(estimatedCostUsd: number | null): number | null 
     : null;
 }
 
-function unpricedRemoteBlocked(inputs: SystemOneBudgetInputs, estimate: number | null): boolean {
+function unpricedRemoteBlocked(
+  inputs: SystemOneBudgetInputs,
+  estimate: number | null,
+  provider: SystemOneProtocol,
+): boolean {
+  // OpenCode Go is a subscription: there is no per-call cash price to fail
+  // closed on, and usage.list_cost is accounted after the response, so an
+  // unpriced Go model must not be falsely blocked as an unpriced remote.
+  if (provider === "opencode-go") return false;
   const effectiveDailyBudget = inputs.dailyBudgetUsd ?? SYSTEMONE_DEFAULT_DAILY_BUDGET_USD;
   // Unpriced remote models cannot be charged against a positive spend cap;
   // allow them only when the operator explicitly disabled the daily cap (0).
@@ -845,10 +1087,12 @@ function tryConsumeCallBudget(
   config: SystemOneConfigLike,
   nowMs: number,
   estimatedCostUsd: number | null,
+  providerModelKey: string,
+  provider: SystemOneProtocol,
 ): ConsumeBudgetResult {
   const inputs = budgetInputsFor(config);
   const estimate = normalizedCostEstimate(estimatedCostUsd);
-  if (unpricedRemoteBlocked(inputs, estimate)) {
+  if (unpricedRemoteBlocked(inputs, estimate, provider)) {
     return { allowed: false, reservedCostUsd: null };
   }
   const status = checkSystemOneCallBudget({
@@ -856,16 +1100,17 @@ function tryConsumeCallBudget(
     dailyBudgetUsd: inputs.dailyBudgetUsd,
     nowMs,
     estimatedCostUsd: estimate,
+    providerModelKey,
   });
   if (!status.allowed) return { allowed: false, reservedCostUsd: null };
-  recordSystemOneCall(nowMs);
+  recordSystemOneCall(nowMs, providerModelKey);
   const reservedCostUsd = estimate !== null && estimate > 0 ? estimate : null;
   if (reservedCostUsd !== null) recordSystemOneSpend(reservedCostUsd, nowMs);
   return { allowed: true, reservedCostUsd };
 }
 
-function fetchImplFor(options: SystemOneConsultOptions): FetchLike {
-  return options.fetchImpl ?? ((input, init) => systemOneFetch(input, init));
+function fetchImplFor(options: SystemOneConsultOptions, providerModelKey: string): FetchLike {
+  return options.fetchImpl ?? ((input, init) => systemOneFetch(input, init, providerModelKey));
 }
 
 /** Single-pool consult (existing API) using the unified versioned contract. */
@@ -878,7 +1123,11 @@ export async function consultSystemOneJudgments(
   if (config.systemOneEnabled !== true) return SYSTEMONE_DISABLED;
   const target = resolveSystemOneTarget(config);
   if (!target.ready) return SYSTEMONE_DISABLED;
-  if (isSystemOneBreakerOpen()) return disabledJudgments("rate_limited");
+  const providerModelKey = systemOneProviderModelKey(target.provider, target.model);
+  if (isSystemOneBreakerOpen(Date.now(), providerModelKey)) {
+    noteLocalSkip(providerModelKey, "rate_limited");
+    return disabledJudgments("rate_limited");
+  }
   const { caps, timeoutMs } = await resolveCapabilitiesForConsult(config, target, options);
   const questionIds = selectSystemOneQuestionsForPool(pool, options.questionOptions);
   const questionCount = questionIds.length;
@@ -893,6 +1142,7 @@ export async function consultSystemOneJudgments(
     questionCount > caps.maxQuestionsPerCall ||
     envelope.estimatedInputTokens > caps.contextWindowTokens
   ) {
+    noteLocalSkip(providerModelKey, "limit");
     return disabledJudgments("limit");
   }
   // Proven local refusal: never book a reservation for a URL the transport
@@ -900,8 +1150,17 @@ export async function consultSystemOneJudgments(
   const securityFailure = transportSecurityFailure(envelope.url, envelope.headers);
   if (securityFailure !== null) return disabledJudgments(securityFailure);
   const nowMs = options.nowMs ?? Date.now();
-  const budget = tryConsumeCallBudget(config, nowMs, envelope.estimatedCostUsd);
-  if (!budget.allowed) return budgetBlockedJudgments();
+  const budget = tryConsumeCallBudget(
+    config,
+    nowMs,
+    envelope.estimatedCostUsd,
+    providerModelKey,
+    target.provider,
+  );
+  if (!budget.allowed) {
+    noteLocalSkip(providerModelKey, "budget");
+    return budgetBlockedJudgments();
+  }
   const requestId = randomUUID();
   const reserved = await recordBudgetReservation(options, {
     requestId,
@@ -910,16 +1169,27 @@ export async function consultSystemOneJudgments(
   });
   if (!reserved) {
     // No durable record of the spend: defer instead of dispatching blind.
-    releaseSystemOneBudgetReservation({ nowMs, estimatedCostUsd: budget.reservedCostUsd });
+    releaseSystemOneBudgetReservation({
+      nowMs,
+      estimatedCostUsd: budget.reservedCostUsd,
+      providerModelKey,
+    });
+    noteLocalSkip(providerModelKey, "budget");
     return budgetBlockedJudgments();
   }
   const outcome = await executeTransport({
     envelope,
-    fetchImpl: fetchImplFor(options),
+    fetchImpl: fetchImplFor(options, providerModelKey),
     timeoutMs,
+    provider: target.provider,
   });
   if (!outcome.providerAttempted) {
-    releaseSystemOneBudgetReservation({ nowMs, estimatedCostUsd: budget.reservedCostUsd });
+    releaseSystemOneBudgetReservation({
+      nowMs,
+      estimatedCostUsd: budget.reservedCostUsd,
+      providerModelKey,
+    });
+    if (outcome.failure === "rate_limited") noteLocalSkip(providerModelKey, "rate_limited");
     const released = await discardBudgetReservation(options, requestId);
     if (!released) {
       logger.warn(
@@ -931,38 +1201,36 @@ export async function consultSystemOneJudgments(
     }
     return disabledJudgments(outcome.failure ?? "rate_limited");
   }
+  reconcileUsageSpend(outcome.actualCostUsd, budget.reservedCostUsd, nowMs);
+  const callCostUsd = outcome.actualCostUsd ?? envelope.estimatedCostUsd;
   if (outcome.failure !== null || outcome.answers === null) {
     const failure = outcome.failure ?? "error";
-    recordSystemOneFailure(failure);
+    recordSystemOneFailure(failure, providerModelKey);
     return disabledJudgments(failure, {
       providerAttempted: true,
-      estimatedCostUsd: envelope.estimatedCostUsd,
+      estimatedCostUsd: callCostUsd,
       requestId,
       budgetReservedAtMs: nowMs,
     });
   }
-  const judgments = parseSystemOneJudgmentsAnswers(
-    outcome.answers,
-    envelope.estimatedCostUsd,
-    questionIds,
-  );
+  const judgments = parseSystemOneJudgmentsAnswers(outcome.answers, callCostUsd, questionIds);
   if (!judgments.ok) {
     const failure = judgments.failure ?? "invalid";
-    recordSystemOneFailure(failure);
+    recordSystemOneFailure(failure, providerModelKey);
     return {
       ...judgments,
       failure,
       providerAttempted: true,
-      estimatedCostUsd: envelope.estimatedCostUsd,
+      estimatedCostUsd: callCostUsd,
       requestId,
       budgetReservedAtMs: nowMs,
     };
   }
-  recordSystemOneSuccess();
+  recordSystemOneSuccess(providerModelKey);
   return {
     ...judgments,
     providerAttempted: true,
-    estimatedCostUsd: envelope.estimatedCostUsd,
+    estimatedCostUsd: callCostUsd,
     requestId,
     budgetReservedAtMs: nowMs,
   };
@@ -1124,6 +1392,7 @@ export async function consultSystemOneBatch(
   }
   const { caps, timeoutMs } = await resolveCapabilitiesForConsult(config, target, options);
   const generatedAtMs = options.nowMs ?? Date.now();
+  const providerModelKey = systemOneProviderModelKey(target.provider, target.model);
   const plan = chunkPoolsForBatch(
     pools,
     caps,
@@ -1134,13 +1403,15 @@ export async function consultSystemOneBatch(
   );
   const results: SystemOneJudgments[] = pools.map(() => SYSTEMONE_DISABLED);
   for (const poolIndex of plan.limitFailedIndices) {
+    noteLocalSkip(providerModelKey, "limit");
     results[poolIndex] = disabledJudgments("limit");
   }
   let calls = 0;
   let totalCost = 0;
   let sawCost = false;
   for (const chunk of plan.chunks) {
-    if (isSystemOneBreakerOpen()) {
+    if (isSystemOneBreakerOpen(Date.now(), providerModelKey)) {
+      noteLocalSkip(providerModelKey, "rate_limited");
       for (const poolIndex of chunk.poolIndices) {
         results[poolIndex] = disabledJudgments("rate_limited");
       }
@@ -1157,6 +1428,7 @@ export async function consultSystemOneBatch(
       chunk.questionCount > caps.maxQuestionsPerCall ||
       envelope.estimatedInputTokens > caps.contextWindowTokens
     ) {
+      noteLocalSkip(providerModelKey, "limit");
       for (const poolIndex of chunk.poolIndices) {
         results[poolIndex] = disabledJudgments("limit");
       }
@@ -1169,8 +1441,15 @@ export async function consultSystemOneBatch(
       }
       continue;
     }
-    const budget = tryConsumeCallBudget(config, dispatchAtMs, envelope.estimatedCostUsd);
+    const budget = tryConsumeCallBudget(
+      config,
+      dispatchAtMs,
+      envelope.estimatedCostUsd,
+      providerModelKey,
+      target.provider,
+    );
     if (!budget.allowed) {
+      noteLocalSkip(providerModelKey, "budget");
       for (const poolIndex of chunk.poolIndices) {
         results[poolIndex] = budgetBlockedJudgments();
       }
@@ -1186,7 +1465,9 @@ export async function consultSystemOneBatch(
       releaseSystemOneBudgetReservation({
         nowMs: dispatchAtMs,
         estimatedCostUsd: budget.reservedCostUsd,
+        providerModelKey,
       });
+      noteLocalSkip(providerModelKey, "budget");
       for (const poolIndex of chunk.poolIndices) {
         results[poolIndex] = budgetBlockedJudgments();
       }
@@ -1194,14 +1475,17 @@ export async function consultSystemOneBatch(
     }
     const outcome = await executeTransport({
       envelope,
-      fetchImpl: fetchImplFor(options),
+      fetchImpl: fetchImplFor(options, providerModelKey),
       timeoutMs,
+      provider: target.provider,
     });
     if (!outcome.providerAttempted) {
       releaseSystemOneBudgetReservation({
         nowMs: dispatchAtMs,
         estimatedCostUsd: budget.reservedCostUsd,
+        providerModelKey,
       });
+      if (outcome.failure === "rate_limited") noteLocalSkip(providerModelKey, "rate_limited");
       const released = await discardBudgetReservation(options, requestId);
       if (!released) {
         logger.warn(
@@ -1216,14 +1500,13 @@ export async function consultSystemOneBatch(
       continue;
     }
     calls += 1;
-    if (envelope.estimatedCostUsd !== null) {
+    reconcileUsageSpend(outcome.actualCostUsd, budget.reservedCostUsd, dispatchAtMs);
+    const callCostUsd = outcome.actualCostUsd ?? envelope.estimatedCostUsd;
+    if (callCostUsd !== null) {
       sawCost = true;
-      totalCost += envelope.estimatedCostUsd;
+      totalCost += callCostUsd;
     }
-    const perPoolCost =
-      envelope.estimatedCostUsd === null
-        ? null
-        : envelope.estimatedCostUsd / chunk.poolIndices.length;
+    const perPoolCost = callCostUsd === null ? null : callCostUsd / chunk.poolIndices.length;
     const requestAttribution = {
       providerAttempted: true,
       estimatedCostUsd: perPoolCost,
@@ -1232,18 +1515,18 @@ export async function consultSystemOneBatch(
     } as const;
     if (outcome.failure !== null || outcome.answers === null) {
       const failure = outcome.failure ?? "error";
-      recordSystemOneFailure(failure);
+      recordSystemOneFailure(failure, providerModelKey);
       const failed = disabledJudgments(failure, requestAttribution);
       for (const poolIndex of chunk.poolIndices) results[poolIndex] = failed;
       continue;
     }
-    // Chunk verdicts are deliberately ATOMIC: one shared provider response
-    // is one billable unit, and a malformed/missing pool answer invalidates
-    // the whole chunk so a partial parse can never cache ok:true for a pool
-    // the model did not actually answer. The cost is still charged once
-    // (requestAttribution), and every pool in the chunk gets the same
-    // negative verdict for the same attempt.
-    let chunkOk = true;
+    // Per-pool isolation: one malformed/missing pool answer must not discard
+    // the valid verdicts for its siblings in the same paid response. Each
+    // pool's attribution shares the one request cost and requestId. The
+    // breaker only takes a failure strike when EVERY pool in the chunk is
+    // invalid (an all-malformed response); a partial parse is not a provider
+    // outage and any valid sibling clears the streak.
+    let validCount = 0;
     const chunkResults: SystemOneJudgments[] = [];
     for (let position = 0; position < chunk.poolIndices.length; position++) {
       const parsed = parseSystemOneBatchJudgments(
@@ -1253,21 +1536,20 @@ export async function consultSystemOneBatch(
         chunk.questionIdsByPool[position] ?? [],
       );
       if (!parsed.ok) {
-        chunkOk = false;
-        break;
+        chunkResults.push(disabledJudgments("invalid", requestAttribution));
+        continue;
       }
+      validCount += 1;
       chunkResults.push({
         ...parsed,
         ...requestAttribution,
       });
     }
-    if (!chunkOk) {
-      recordSystemOneFailure("invalid");
-      const invalid = disabledJudgments("invalid", requestAttribution);
-      for (const poolIndex of chunk.poolIndices) results[poolIndex] = invalid;
-      continue;
+    if (validCount === 0) {
+      recordSystemOneFailure("invalid", providerModelKey);
+    } else {
+      recordSystemOneSuccess(providerModelKey);
     }
-    recordSystemOneSuccess();
     chunk.poolIndices.forEach((poolIndex, position) => {
       results[poolIndex] =
         chunkResults[position] ?? disabledJudgments("invalid", requestAttribution);

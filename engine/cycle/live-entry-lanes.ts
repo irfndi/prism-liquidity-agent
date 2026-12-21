@@ -50,7 +50,12 @@ import {
   tokenRiskScreeningEnabled,
 } from "./program-policy.js";
 import { resolveNormalEnterSize } from "./proposal-dispatch.js";
-import { persistSystemOneVerdict, stampSystemOneVerdictConsumption } from "./systemone-runtime.js";
+import {
+  persistSystemOneVerdict,
+  stampSystemOneVerdictConsumption,
+  systemOneBreakerStateKeyForConfig,
+  systemOneGateNeedsHydration,
+} from "./systemone-runtime.js";
 import { Effect } from "effect";
 import type { SupportRangePlan } from "../support-range.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
@@ -1371,9 +1376,10 @@ export function runEnterSlotPhase(
               fullSizeUsd: allocation.adjustedDepositUsd,
               systemOneConsult: frame.systemOneConsult,
               systemOneJudgments: frame.systemOneJudgments,
-              paidConsultAllowed:
-                rt.systemOneGateHydration.budgetHydrated &&
-                rt.systemOneGateHydration.breakerRestored,
+              paidConsultAllowed: !systemOneGateNeedsHydration(
+                rt.systemOneGateHydration,
+                systemOneBreakerStateKeyForConfig(rt.config),
+              ),
               paperTrading: rt.config.paperTrading,
               halveEnabled: rt.config.systemOneStressHalveEnabled,
               threshold: rt.config.systemOneStressHalveThreshold ?? 0.35,

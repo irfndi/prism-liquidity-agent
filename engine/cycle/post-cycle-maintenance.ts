@@ -42,7 +42,7 @@ import { assessHerding, herdingBlocksEntry } from "../regime-gate.js";
 import { expectedPoolsAfterBudgetSkips, shouldSkipNewPoolForCycleBudget } from "../scan-set.js";
 import { EntryPrepService } from "../services.js";
 import { initialAgentPolicyFromConfig, initialSnapshot } from "../state-service.js";
-import { shouldLogSystemOneFailure, systemOneStoreVerdict } from "../systemone-gate.js";
+import { shouldLogSystemOneFailure, systemOneStoreVerdicts } from "../systemone-gate.js";
 import { SYSTEMONE_VERDICT_RETENTION_DAYS } from "../systemone-report.js";
 import {
   consultSystemOneBatch,
@@ -377,7 +377,14 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       const pending = rt.systemOneBatchQueue;
       rt.systemOneBatchQueue = null;
       if (pending === null || pending.size === 0) return;
-      if (systemOneGateNeedsHydration(rt.systemOneGateHydration)) return;
+      if (
+        systemOneGateNeedsHydration(
+          rt.systemOneGateHydration,
+          systemOneBreakerStateKeyForConfig(rt.config),
+        )
+      ) {
+        return;
+      }
       const items = [...pending.values()];
       const target = resolveSystemOneTarget(rt.config);
       const outcome = yield* Effect.promise(async () => {
@@ -403,17 +410,22 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         );
       }).pipe(Effect.catch(() => Effect.succeed(null)));
       if (outcome === null) return;
+      // One shared-cache write for the whole flushed batch (coalesced).
+      const flushedAtMs = Date.now();
+      systemOneStoreVerdicts(
+        items.flatMap((item, index) => {
+          const judgments = outcome.results[index];
+          return judgments === undefined
+            ? []
+            : [{ key: item.cacheKey, judgments, nowMs: flushedAtMs }];
+        }),
+        rt.config.systemOneSharedCachePath,
+      );
       for (let index = 0; index < items.length; index++) {
         const item = items[index];
         const judgments = outcome.results[index];
         if (item === undefined || judgments === undefined) continue;
         rt.logPendingSystemOneFailure(item, judgments, outcome);
-        systemOneStoreVerdict(
-          item.cacheKey,
-          judgments,
-          Date.now(),
-          rt.config.systemOneSharedCachePath,
-        );
         yield* rt.persistAndLinkFlushedVerdict({ cycleId, item, judgments });
         yield* rt.logFlushedSystemOneSuccess(item, judgments);
       }

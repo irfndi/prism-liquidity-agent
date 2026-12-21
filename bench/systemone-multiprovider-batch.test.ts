@@ -668,7 +668,7 @@ describe("multi-provider adapters + strict validation", () => {
     expect(cached?.failure).toBe("invalid");
   });
 
-  it("invalidates the whole chunk when one pool's answers are missing (atomic contract)", async () => {
+  it("isolates a malformed pool answer from valid siblings in the same chunk", async () => {
     const poolA = makeSystemOnePool({ poolAddress: "PoolAtomicA111111111111111111111111111111" });
     const poolB = makeSystemOnePool({ poolAddress: "PoolAtomicB111111111111111111111111111111" });
     const out = await consultSystemOneBatch([poolA, poolB], cloudflareConfig, {
@@ -676,8 +676,10 @@ describe("multi-provider adapters + strict validation", () => {
     });
     expect(out.calls).toBe(1);
     expect(out.results).toHaveLength(2);
-    expect(out.results.every((result) => result.ok === false)).toBe(true);
-    expect(out.results.every((result) => result.failure === "invalid")).toBe(true);
+    // p0 answered validly and survives; p1 (missing) is invalid alone.
+    expect(out.results[0]?.ok).toBe(true);
+    expect(out.results[1]?.ok).toBe(false);
+    expect(out.results[1]?.failure).toBe("invalid");
     expect(out.results.every((result) => result.providerAttempted === true)).toBe(true);
     expect(new Set(out.results.map((result) => result.requestId)).size).toBe(1);
   });

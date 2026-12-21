@@ -45,7 +45,9 @@ import {
   fetchSystemOneVerdict,
   logSystemOneShadowVerdict,
   persistSystemOneVerdict,
+  systemOneBreakerStateKeyForConfig,
   systemOneCacheKeyForPool,
+  systemOneGateNeedsHydration,
   systemOneShadowDisagrees,
   systemOneShadowSkipped,
 } from "./systemone-runtime.js";
@@ -163,7 +165,12 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
           verdictId: null,
         };
       }
-      if (!rt.systemOneGateHydration.budgetHydrated || !rt.systemOneGateHydration.breakerRestored) {
+      if (
+        systemOneGateNeedsHydration(
+          rt.systemOneGateHydration,
+          systemOneBreakerStateKeyForConfig(rt.config),
+        )
+      ) {
         return frame.idleSystemOneConsult;
       }
       const heuristic = buildSystemOneShadowHeuristic({

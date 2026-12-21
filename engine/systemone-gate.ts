@@ -42,18 +42,219 @@ const FAILURE_LOG_THROTTLE_MS = 5 * 60_000;
 const DEFAULT_MAX_CACHE_ENTRIES = 512;
 const DEFAULT_VERDICT_CACHE_TTL_MS = 45 * 60_000;
 const SHARED_CACHE_MAX_ENTRIES = 512;
+const SHARED_CACHE_PER_PREFIX_MAX_ENTRIES = 256;
 const SHARED_CACHE_MAX_AGE_MS = 24 * 60 * 60_000;
 const SHARED_CACHE_READ_DEBOUNCE_MS = 2_000;
 
 export const SYSTEMONE_NEGATIVE_VERDICT_TTL_MS = 2 * 60_000;
 
-let nextSystemOneSlotAt = 0;
-let breakerCooldownUntil = 0;
-let breakerFailures = 0;
-let callTimestamps: number[] = [];
+/**
+ * Provider/model isolation: breaker cooldown/streak, pacing slot and the
+ * rolling-hour call cap live in a bounded bucket keyed by
+ * `${provider}:${model}`, so a mid-process provider switch (hot reload)
+ * never inherits the previous provider's breaker and never persists it
+ * under the new provider's metadata key. Callers that pass no key operate
+ * on the legacy default bucket (cloudflare-workers-ai:clef-2).
+ *
+ * Daily USD spend is deliberately SHARED across all buckets: the operator
+ * cap (`SYSTEMONE_DAILY_BUDGET_USD`) limits total System One spend for the
+ * day, and switching providers must not reset it. Spend accounting is
+ * therefore global while rate/breaker state is per provider:model.
+ */
+const SYSTEMONE_DEFAULT_PROVIDER_MODEL_KEY = "cloudflare-workers-ai:clef-2";
+const MAX_PROVIDER_MODEL_BUCKETS = 16;
+
+export function systemOneProviderModelKey(provider: string, model: string): string {
+  const providerKey = provider.trim().toLowerCase();
+  const modelKey = model.trim();
+  return `${providerKey === "" ? "unknown" : providerKey}:${modelKey === "" ? "unknown" : modelKey}`;
+}
+
+interface SystemOneGateBucket {
+  nextSlotAt: number;
+  breakerCooldownUntil: number;
+  breakerFailures: number;
+  callTimestamps: number[];
+}
+
+const gateBuckets = new Map<string, SystemOneGateBucket>();
+
+function resolveBucketKey(providerModelKey: string | undefined): string {
+  return providerModelKey !== undefined && providerModelKey.trim() !== ""
+    ? providerModelKey
+    : SYSTEMONE_DEFAULT_PROVIDER_MODEL_KEY;
+}
+
+function gateBucket(providerModelKey: string | undefined): SystemOneGateBucket {
+  const key = resolveBucketKey(providerModelKey);
+  const existing = gateBuckets.get(key);
+  if (existing !== undefined) return existing;
+  if (gateBuckets.size >= MAX_PROVIDER_MODEL_BUCKETS) {
+    // Bounded map: evict the oldest bucket (insertion order) so a long-lived
+    // process cycling through many operator-selected models cannot grow it
+    // without limit. An open breaker is evicted only when every bucket is open.
+    const now = Date.now();
+    let evicted = false;
+    for (const [candidateKey, candidate] of gateBuckets) {
+      if (now >= candidate.breakerCooldownUntil) {
+        gateBuckets.delete(candidateKey);
+        evicted = true;
+        break;
+      }
+    }
+    if (!evicted) {
+      const oldest = gateBuckets.keys().next().value;
+      if (oldest !== undefined) gateBuckets.delete(oldest);
+    }
+  }
+  const bucket: SystemOneGateBucket = {
+    nextSlotAt: 0,
+    breakerCooldownUntil: 0,
+    breakerFailures: 0,
+    callTimestamps: [],
+  };
+  gateBuckets.set(key, bucket);
+  return bucket;
+}
+
 let spendDay = "";
 let spendTodayUsd = 0;
 const failureLogLastAt = new Map<string, number>();
+
+// ─── Local-skip counters ────────────────────────────────────────────────────
+// Breaker/budget/limit refusals never reach the provider and (since #606)
+// are not persisted as verdicts, which made them invisible. These per-day
+// counters keyed by provider:model make local skips observable: the scan
+// loop persists them to metadata and `prism status` reports today's count.
+const LOCAL_SKIPS_METADATA_PREFIX = "systemone:local_skips:";
+
+interface SystemOneLocalSkipCounts {
+  total: number;
+  byReason: Map<string, number>;
+}
+
+const localSkipCounts = new Map<string, SystemOneLocalSkipCounts>();
+const localSkipPersistPending = new Map<string, string>();
+
+export function systemOneLocalSkipsMetadataKey(providerModelKey: string, day: string): string {
+  return `${LOCAL_SKIPS_METADATA_PREFIX}${providerModelKey}:${day}`;
+}
+
+function serializeSystemOneLocalSkips(counts: {
+  readonly total: number;
+  readonly byReason: Readonly<Record<string, number>>;
+}): string {
+  return JSON.stringify({ total: counts.total, byReason: counts.byReason });
+}
+
+export function parseSystemOneLocalSkips(
+  raw: string | null,
+): { total: number; byReason: Record<string, number> } | null {
+  if (raw === null) return null;
+  let record: { readonly [key: string]: JsonValue } | null;
+  try {
+    // SAFETY: JSON.parse yields a JSON value graph by definition.
+    record = asJsonRecord(JSON.parse(raw) as JsonValue);
+  } catch {
+    return null;
+  }
+  if (record === null) return null;
+  const total = finiteNonNegativeNumber(record.total);
+  const byReasonRecord = record.byReason === undefined ? null : asJsonRecord(record.byReason);
+  if (total === null || byReasonRecord === null) return null;
+  const byReason: Record<string, number> = {};
+  for (const [reason, value] of Object.entries(byReasonRecord)) {
+    const count = finiteNonNegativeNumber(value);
+    if (count !== null) byReason[reason] = Math.floor(count);
+  }
+  return { total: Math.floor(total), byReason };
+}
+
+function pruneLocalSkipDays(nowMs: number): void {
+  const today = systemOneUtcDay(nowMs);
+  for (const key of localSkipCounts.keys()) {
+    if (!key.endsWith(`|${today}`)) localSkipCounts.delete(key);
+  }
+  const pendingDaySuffix = `:${today}`;
+  for (const key of localSkipPersistPending.keys()) {
+    if (!key.endsWith(pendingDaySuffix)) localSkipPersistPending.delete(key);
+  }
+}
+
+/** Record one local refusal (breaker/budget/limit) for a provider:model bucket. */
+export function recordSystemOneLocalSkip(
+  providerModelKey: string | undefined,
+  reason: string,
+  nowMs = Date.now(),
+): void {
+  pruneLocalSkipDays(nowMs);
+  const bucketKey = resolveBucketKey(providerModelKey);
+  const counterKey = `${bucketKey}|${systemOneUtcDay(nowMs)}`;
+  let counts = localSkipCounts.get(counterKey);
+  if (counts === undefined) {
+    counts = { total: 0, byReason: new Map<string, number>() };
+    localSkipCounts.set(counterKey, counts);
+  }
+  counts.total += 1;
+  counts.byReason.set(reason, (counts.byReason.get(reason) ?? 0) + 1);
+  localSkipPersistPending.set(
+    systemOneLocalSkipsMetadataKey(bucketKey, systemOneUtcDay(nowMs)),
+    serializeSystemOneLocalSkips({
+      total: counts.total,
+      byReason: Object.fromEntries(counts.byReason),
+    }),
+  );
+}
+
+export interface SystemOneLocalSkipSnapshot {
+  readonly total: number;
+  readonly byReason: Readonly<Record<string, number>>;
+}
+
+/** Today's local-skip counts for a bucket (default bucket when omitted). */
+export function systemOneLocalSkipsToday(
+  providerModelKey?: string,
+  nowMs = Date.now(),
+): SystemOneLocalSkipSnapshot {
+  const counts = localSkipCounts.get(
+    `${resolveBucketKey(providerModelKey)}|${systemOneUtcDay(nowMs)}`,
+  );
+  if (counts === undefined) return { total: 0, byReason: {} };
+  return { total: counts.total, byReason: Object.fromEntries(counts.byReason) };
+}
+
+/** Seed in-memory counters from persisted metadata (restart hydration). */
+export function restoreSystemOneLocalSkips(
+  providerModelKey: string | undefined,
+  day: string,
+  parsed: { total: number; byReason: Record<string, number> },
+  nowMs = Date.now(),
+): void {
+  if (day !== systemOneUtcDay(nowMs)) return;
+  const counterKey = `${resolveBucketKey(providerModelKey)}|${day}`;
+  const existing = localSkipCounts.get(counterKey);
+  const merged = new Map(existing?.byReason ?? []);
+  for (const [reason, count] of Object.entries(parsed.byReason)) {
+    merged.set(reason, Math.max(merged.get(reason) ?? 0, count));
+  }
+  const total = Math.max(
+    existing?.total ?? 0,
+    parsed.total,
+    [...merged.values()].reduce((sum, value) => sum + value, 0),
+  );
+  localSkipCounts.set(counterKey, { total, byReason: merged });
+}
+
+/** Persist entries changed since the last drain (bounded by bucket count x reasons). */
+export function drainSystemOneLocalSkipPersistEntries(): ReadonlyArray<{
+  readonly key: string;
+  readonly value: string;
+}> {
+  const entries = [...localSkipPersistPending.entries()].map(([key, value]) => ({ key, value }));
+  localSkipPersistPending.clear();
+  return entries;
+}
+
 const TEST_ENV = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 const DEFAULT_TEST_INTERVAL_MS = TEST_ENV ? 0 : undefined;
 let testIntervalMs: number | undefined = DEFAULT_TEST_INTERVAL_MS;
@@ -73,13 +274,12 @@ export function setSystemOneGateForTest(options: SystemOneGateTestOptions): void
 }
 
 export function resetSystemOneGateForTest(): void {
-  nextSystemOneSlotAt = 0;
-  breakerCooldownUntil = 0;
-  breakerFailures = 0;
-  callTimestamps = [];
+  gateBuckets.clear();
   spendDay = "";
   spendTodayUsd = 0;
   failureLogLastAt.clear();
+  localSkipCounts.clear();
+  localSkipPersistPending.clear();
   testIntervalMs = DEFAULT_TEST_INTERVAL_MS;
   testBaseCooldownMs = undefined;
   maxCacheEntries = DEFAULT_MAX_CACHE_ENTRIES;
@@ -104,19 +304,19 @@ export class SystemOneLocalRefusalError extends Error {
   }
 }
 
-function escalateBreaker(nowMs: number): void {
-  breakerFailures += 1;
+function escalateBreaker(bucket: SystemOneGateBucket, nowMs: number): void {
+  bucket.breakerFailures += 1;
   const cooldownMs = Math.min(
-    baseCooldownMs() * 2 ** (breakerFailures - 1),
+    baseCooldownMs() * 2 ** (bucket.breakerFailures - 1),
     BREAKER_MAX_COOLDOWN_MS,
   );
-  breakerCooldownUntil = nowMs + cooldownMs;
+  bucket.breakerCooldownUntil = nowMs + cooldownMs;
 }
 
-function clearBreaker(): void {
-  if (breakerFailures > 0 || breakerCooldownUntil !== 0) {
-    breakerFailures = 0;
-    breakerCooldownUntil = 0;
+function clearBreaker(bucket: SystemOneGateBucket): void {
+  if (bucket.breakerFailures > 0 || bucket.breakerCooldownUntil !== 0) {
+    bucket.breakerFailures = 0;
+    bucket.breakerCooldownUntil = 0;
   }
 }
 
@@ -127,23 +327,23 @@ function clearBreaker(): void {
  * breaker; success clears it. Budget/limit/disabled/local-refusal outcomes
  * are NOT provider failures and do not trip it.
  */
-export function recordSystemOneFailure(failure: string): void {
+export function recordSystemOneFailure(failure: string, providerModelKey?: string): void {
   if (
     failure === "timeout" ||
     failure === "error" ||
     failure === "rate_limited" ||
     failure === "invalid"
   ) {
-    escalateBreaker(Date.now());
+    escalateBreaker(gateBucket(providerModelKey), Date.now());
   }
 }
 
-export function recordSystemOneSuccess(): void {
-  clearBreaker();
+export function recordSystemOneSuccess(providerModelKey?: string): void {
+  clearBreaker(gateBucket(providerModelKey));
 }
 
-export function isSystemOneBreakerOpen(nowMs = Date.now()): boolean {
-  return nowMs < breakerCooldownUntil;
+export function isSystemOneBreakerOpen(nowMs = Date.now(), providerModelKey?: string): boolean {
+  return nowMs < gateBucket(providerModelKey).breakerCooldownUntil;
 }
 
 export interface SystemOneBreakerState {
@@ -151,12 +351,13 @@ export interface SystemOneBreakerState {
   readonly failures: number;
 }
 
-export function systemOneBreakerState(): SystemOneBreakerState {
-  return { cooldownUntil: breakerCooldownUntil, failures: breakerFailures };
+export function systemOneBreakerState(providerModelKey?: string): SystemOneBreakerState {
+  const bucket = gateBucket(providerModelKey);
+  return { cooldownUntil: bucket.breakerCooldownUntil, failures: bucket.breakerFailures };
 }
 
-export function serializeSystemOneBreakerState(): string {
-  return JSON.stringify(systemOneBreakerState());
+export function serializeSystemOneBreakerState(providerModelKey?: string): string {
+  return JSON.stringify(systemOneBreakerState(providerModelKey));
 }
 
 function asJsonRecord(value: JsonValue): { readonly [key: string]: JsonValue } | null {
@@ -192,12 +393,15 @@ export function parseSystemOneBreakerState(raw: string | null): SystemOneBreaker
 export function restoreSystemOneBreakerState(
   state: SystemOneBreakerState,
   nowMs = Date.now(),
+  providerModelKey?: string,
 ): void {
   // Cooldown expiry only permits the next attempt; it does not clear the
   // failure streak. Restoring the streak keeps post-restart escalation on the
-  // same tier the pre-restart process would have used.
-  breakerCooldownUntil = state.cooldownUntil > nowMs ? state.cooldownUntil : 0;
-  breakerFailures = Math.max(0, Math.floor(state.failures));
+  // same tier the pre-restart process would have used. Scoped to the bucket:
+  // restoring one provider's persisted breaker never touches another's.
+  const bucket = gateBucket(providerModelKey);
+  bucket.breakerCooldownUntil = state.cooldownUntil > nowMs ? state.cooldownUntil : 0;
+  bucket.breakerFailures = Math.max(0, Math.floor(state.failures));
 }
 
 /** Persisted-status helper: null when no persisted state exists (unknown). */
@@ -216,6 +420,11 @@ export interface SystemOneBudgetCheckInput {
   readonly nowMs?: number | undefined;
   /** Estimated cost of the prospective call; checked against remaining budget. */
   readonly estimatedCostUsd?: number | null | undefined;
+  /**
+   * Provider:model bucket for the hourly call cap (default bucket when
+   * omitted). The daily USD spend compared here is SHARED across buckets.
+   */
+  readonly providerModelKey?: string | undefined;
 }
 
 export interface SystemOneBudgetStatus {
@@ -225,29 +434,34 @@ export interface SystemOneBudgetStatus {
   readonly spendTodayUsd: number;
 }
 
-function utcDay(nowMs: number): string {
+export function systemOneUtcDay(nowMs: number): string {
   return new Date(nowMs).toISOString().slice(0, 10);
 }
 
-function pruneCallTimestamps(nowMs: number): void {
+function pruneCallTimestamps(bucket: SystemOneGateBucket, nowMs: number): void {
   const cutoff = nowMs - HOUR_MS;
-  callTimestamps = callTimestamps.filter((at) => at > cutoff);
+  bucket.callTimestamps = bucket.callTimestamps.filter((at) => at > cutoff);
 }
 
-/** Pure-ish budget probe (reads process-wide rolling counters). */
-export function checkSystemOneCallBudget(
-  input: SystemOneBudgetCheckInput = {},
-): SystemOneBudgetStatus {
-  const nowMs = input.nowMs ?? Date.now();
-  pruneCallTimestamps(nowMs);
-  const today = utcDay(nowMs);
+function rollSpendDay(nowMs: number): void {
+  const today = systemOneUtcDay(nowMs);
   if (spendDay !== today) {
     spendDay = today;
     spendTodayUsd = 0;
   }
+}
+
+/** Pure-ish budget probe (reads rolling counters; hourly cap is per provider:model). */
+export function checkSystemOneCallBudget(
+  input: SystemOneBudgetCheckInput = {},
+): SystemOneBudgetStatus {
+  const nowMs = input.nowMs ?? Date.now();
+  const bucket = gateBucket(input.providerModelKey);
+  pruneCallTimestamps(bucket, nowMs);
+  rollSpendDay(nowMs);
   const maxCalls = input.maxCallsPerHour ?? DEFAULT_MAX_CALLS_PER_HOUR;
   const dailyBudget = input.dailyBudgetUsd ?? DEFAULT_DAILY_BUDGET_USD;
-  const callsThisHour = callTimestamps.length;
+  const callsThisHour = bucket.callTimestamps.length;
   if (maxCalls > 0 && callsThisHour >= maxCalls) {
     return { allowed: false, reason: "calls_per_hour", callsThisHour, spendTodayUsd };
   }
@@ -268,19 +482,28 @@ function dailyBudgetExceeded(
   return spendTodayUsd >= dailyBudget;
 }
 
-export function recordSystemOneCall(nowMs = Date.now()): void {
-  pruneCallTimestamps(nowMs);
-  callTimestamps.push(nowMs);
+export function recordSystemOneCall(nowMs = Date.now(), providerModelKey?: string): void {
+  const bucket = gateBucket(providerModelKey);
+  pruneCallTimestamps(bucket, nowMs);
+  bucket.callTimestamps.push(nowMs);
 }
 
+/** Charge estimated spend against the SHARED daily USD budget. */
 export function recordSystemOneSpend(estimatedCostUsd: number, nowMs = Date.now()): void {
   if (!Number.isFinite(estimatedCostUsd) || estimatedCostUsd <= 0) return;
-  const today = utcDay(nowMs);
-  if (spendDay !== today) {
-    spendDay = today;
-    spendTodayUsd = 0;
-  }
+  rollSpendDay(nowMs);
   spendTodayUsd += estimatedCostUsd;
+}
+
+/**
+ * Reconcile today's shared spend after a provider-reported actual cost
+ * supersedes the pre-call estimate (delta may be negative; spend never
+ * goes below zero). Used for OpenCode Go usage.list_cost actuals.
+ */
+export function adjustSystemOneSpendToday(deltaUsd: number, nowMs = Date.now()): void {
+  if (!Number.isFinite(deltaUsd) || deltaUsd === 0) return;
+  rollSpendDay(nowMs);
+  spendTodayUsd = Math.max(0, spendTodayUsd + deltaUsd);
 }
 
 /**
@@ -291,16 +514,18 @@ export function recordSystemOneSpend(estimatedCostUsd: number, nowMs = Date.now(
 export function releaseSystemOneBudgetReservation(input: {
   readonly nowMs: number;
   readonly estimatedCostUsd?: number | null | undefined;
+  readonly providerModelKey?: string | undefined;
 }): void {
-  const index = callTimestamps.lastIndexOf(input.nowMs);
-  if (index >= 0) callTimestamps.splice(index, 1);
+  const bucket = gateBucket(input.providerModelKey);
+  const index = bucket.callTimestamps.lastIndexOf(input.nowMs);
+  if (index >= 0) bucket.callTimestamps.splice(index, 1);
   const estimate = input.estimatedCostUsd;
   if (
     estimate !== null &&
     estimate !== undefined &&
     Number.isFinite(estimate) &&
     estimate > 0 &&
-    spendDay === utcDay(input.nowMs)
+    spendDay === systemOneUtcDay(input.nowMs)
   ) {
     spendTodayUsd = Math.max(0, spendTodayUsd - estimate);
   }
@@ -322,6 +547,9 @@ export interface SystemOneBudgetRecord {
   readonly estimatedCostUsd?: number | null | undefined;
   /** True for a durable pre-dispatch reservation row (full request cost). */
   readonly budgetReservation?: boolean | undefined;
+  /** Originating provider/model when the ledger row carries them (verdict rows). */
+  readonly provider?: string | null | undefined;
+  readonly model?: string | null | undefined;
 }
 
 function billableAttemptTimestamp(record: SystemOneBudgetRecord, nowMs: number): number | null {
@@ -344,11 +572,17 @@ function requestIdOf(record: SystemOneBudgetRecord): string | null {
   return requestId !== null && requestId !== undefined && requestId !== "" ? requestId : null;
 }
 
-/** Request ids backed by a durable full-cost reservation row. */
+/**
+ * Request ids backed by a durable full-cost reservation row. A reservation
+ * with no priced cost (e.g. an OpenCode Go subscription call, whose actual
+ * list-cost only arrives in the response usage) does NOT suppress its
+ * verdict rows: their shares are the only record of the actual spend.
+ */
 function reservedRequestIdsOf(billable: ReadonlyArray<BillableAttempt>): ReadonlySet<string> {
   const ids = new Set<string>();
   for (const entry of billable) {
     if (entry.record.budgetReservation !== true) continue;
+    if (finiteNonNegativeNumber(entry.record.estimatedCostUsd) === null) continue;
     const requestId = requestIdOf(entry.record);
     if (requestId !== null) ids.add(requestId);
   }
@@ -397,21 +631,102 @@ function spendTodayFromRecords(
   return spend;
 }
 
+function attributedBucketKey(
+  entry: BillableAttempt,
+  fallbackKey: string,
+  requestBucket: ReadonlyMap<string, string>,
+): string {
+  const provider = entry.record.provider;
+  const model = entry.record.model;
+  if (
+    provider !== null &&
+    provider !== undefined &&
+    provider.trim() !== "" &&
+    model !== null &&
+    model !== undefined &&
+    model.trim() !== ""
+  ) {
+    return systemOneProviderModelKey(provider, model);
+  }
+  const requestId = requestIdOf(entry.record);
+  if (requestId !== null) {
+    const mapped = requestBucket.get(requestId);
+    if (mapped !== undefined) return mapped;
+  }
+  return fallbackKey;
+}
+
+/**
+ * Restore rolling-hour calls + today's spend from persisted records.
+ * Without a bucket key (legacy/startup): every attributed bucket is filled
+ * and shared spend is replaced by the ledger total. With a bucket key
+ * (hot provider switch): ONLY that bucket's hour calls are restored and
+ * shared spend becomes max(in-memory, ledger total) so switching providers
+ * never forgets spend already charged today. Unattributed reservation
+ * rows (crash before any verdict) fall back to the requested bucket.
+ */
+// oxlint-disable-next-line complexity -- bucket attribution + shared-spend reconciliation in one hydration pass.
 export function hydrateSystemOneBudgetFromRecords(
   records: ReadonlyArray<SystemOneBudgetRecord>,
   nowMs = Date.now(),
+  providerModelKey?: string,
 ): void {
   const cutoff = nowMs - HOUR_MS;
-  const dayStart = Date.parse(`${utcDay(nowMs)}T00:00:00.000Z`);
+  const dayStart = Date.parse(`${systemOneUtcDay(nowMs)}T00:00:00.000Z`);
   const billable: BillableAttempt[] = [];
   for (const record of records) {
     const at = billableAttemptTimestamp(record, nowMs);
     if (at === null) continue;
     billable.push({ record, at });
   }
-  callTimestamps = uniqueCallTimestamps(billable, cutoff);
-  spendDay = utcDay(nowMs);
-  spendTodayUsd = spendTodayFromRecords(billable, dayStart, reservedRequestIdsOf(billable));
+  const fallbackKey = resolveBucketKey(providerModelKey);
+  const requestBucket = new Map<string, string>();
+  for (const entry of billable) {
+    const requestId = requestIdOf(entry.record);
+    if (requestId === null) continue;
+    const provider = entry.record.provider;
+    const model = entry.record.model;
+    if (
+      provider !== null &&
+      provider !== undefined &&
+      provider.trim() !== "" &&
+      model !== null &&
+      model !== undefined &&
+      model.trim() !== ""
+    ) {
+      requestBucket.set(requestId, systemOneProviderModelKey(provider, model));
+    }
+  }
+  const byBucket = new Map<string, BillableAttempt[]>();
+  for (const entry of billable) {
+    const key = attributedBucketKey(entry, fallbackKey, requestBucket);
+    const list = byBucket.get(key);
+    if (list === undefined) byBucket.set(key, [entry]);
+    else list.push(entry);
+  }
+  if (providerModelKey === undefined) {
+    for (const [key, entries] of byBucket) {
+      gateBucket(key).callTimestamps = uniqueCallTimestamps(entries, cutoff);
+    }
+    // Buckets with no billable records today start empty (fresh process).
+    for (const [key, bucket] of gateBuckets) {
+      if (!byBucket.has(key)) bucket.callTimestamps = [];
+    }
+    spendDay = systemOneUtcDay(nowMs);
+    spendTodayUsd = spendTodayFromRecords(billable, dayStart, reservedRequestIdsOf(billable));
+    return;
+  }
+  gateBucket(fallbackKey).callTimestamps = uniqueCallTimestamps(
+    byBucket.get(fallbackKey) ?? [],
+    cutoff,
+  );
+  const ledgerSpend = spendTodayFromRecords(billable, dayStart, reservedRequestIdsOf(billable));
+  if (spendDay === systemOneUtcDay(nowMs)) {
+    spendTodayUsd = Math.max(spendTodayUsd, ledgerSpend);
+  } else {
+    spendDay = systemOneUtcDay(nowMs);
+    spendTodayUsd = ledgerSpend;
+  }
 }
 
 export interface SystemOneGateStats {
@@ -420,23 +735,23 @@ export interface SystemOneGateStats {
   readonly spendTodayUsd: number;
 }
 
-export function systemOneGateStats(nowMs = Date.now()): SystemOneGateStats {
-  pruneCallTimestamps(nowMs);
-  const today = utcDay(nowMs);
-  if (spendDay !== today) {
-    spendDay = today;
-    spendTodayUsd = 0;
-  }
+export function systemOneGateStats(
+  nowMs = Date.now(),
+  providerModelKey?: string,
+): SystemOneGateStats {
+  const bucket = gateBucket(providerModelKey);
+  pruneCallTimestamps(bucket, nowMs);
+  rollSpendDay(nowMs);
   return {
-    breakerOpen: isSystemOneBreakerOpen(nowMs),
-    callsThisHour: callTimestamps.length,
+    breakerOpen: isSystemOneBreakerOpen(nowMs, providerModelKey),
+    callsThisHour: bucket.callTimestamps.length,
     spendTodayUsd,
   };
 }
 
-/** Test/dev hook: reset budget counters only. */
+/** Test/dev hook: reset budget counters only (all buckets + shared spend). */
 export function resetSystemOneBudgetForTest(): void {
-  callTimestamps = [];
+  for (const bucket of gateBuckets.values()) bucket.callTimestamps = [];
   spendDay = "";
   spendTodayUsd = 0;
 }
@@ -454,15 +769,42 @@ export function shouldLogSystemOneFailure(key: string, nowMs = Date.now()): bool
  * time (single-threaded: the sync prefix runs atomically), so concurrent
  * callers fan out to distinct slots instead of bursting.
  */
-function claimSystemOneSlot() {
+function claimSystemOneSlot(providerModelKey?: string) {
+  const bucket = gateBucket(providerModelKey);
   const now = Date.now();
-  const slotAt = Math.max(now, nextSystemOneSlotAt);
+  const slotAt = Math.max(now, bucket.nextSlotAt);
   if (slotAt - now > MAX_SYSTEMONE_SLOT_WAIT_MS) {
-    nextSystemOneSlotAt = now + intervalMs();
+    bucket.nextSlotAt = now + intervalMs();
     return { slotAt: now, waitMs: 0 };
   }
-  nextSystemOneSlotAt = slotAt + intervalMs();
+  bucket.nextSlotAt = slotAt + intervalMs();
   return { slotAt, waitMs: slotAt - now };
+}
+
+/**
+ * Fallback bucket derivation for bare systemOneFetch callers that pass no
+ * explicit key: Cloudflare Workers AI URLs carry the model in the path;
+ * other providers cannot be identified from the URL alone and share the
+ * default bucket (the service always passes its target key explicitly).
+ */
+function providerModelKeyFromUrl(input: string | URL | Request): string {
+  let raw: string;
+  if (input instanceof Request) raw = input.url;
+  else if (input instanceof URL) raw = input.href;
+  else raw = input;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.hostname === "api.cloudflare.com") {
+      const segments = parsed.pathname.split("/").filter((part) => part !== "");
+      const model = segments[segments.length - 1];
+      if (model !== undefined && model !== "") {
+        return systemOneProviderModelKey("cloudflare-workers-ai", decodeURIComponent(model));
+      }
+    }
+  } catch {
+    // Unparseable URL: default bucket (fetch itself will surface the error).
+  }
+  return SYSTEMONE_DEFAULT_PROVIDER_MODEL_KEY;
 }
 
 /** The single choke point for every System One request in the process.
@@ -484,12 +826,17 @@ function throwIfAbortedSignal(signal: AbortSignal | null | undefined): void {
 export async function systemOneFetch(
   input: string | URL | Request,
   init?: RequestInit,
+  providerModelKey?: string,
 ): Promise<Response> {
+  const bucketKey =
+    providerModelKey !== undefined && providerModelKey.trim() !== ""
+      ? providerModelKey
+      : providerModelKeyFromUrl(input);
   throwIfAbortedSignal(init?.signal);
-  if (Date.now() < breakerCooldownUntil) {
+  if (Date.now() < gateBucket(bucketKey).breakerCooldownUntil) {
     throw new SystemOneLocalRefusalError();
   }
-  const claimed = claimSystemOneSlot();
+  const claimed = claimSystemOneSlot(bucketKey);
   if (claimed.waitMs > 0) {
     await new Promise<void>((resolve) => {
       const signal = init?.signal;
@@ -505,7 +852,7 @@ export async function systemOneFetch(
     });
     // The caller gave up while we were pacing: never reach the provider.
     throwIfAbortedSignal(init?.signal);
-    if (Date.now() < breakerCooldownUntil) {
+    if (Date.now() < gateBucket(bucketKey).breakerCooldownUntil) {
       throw new SystemOneLocalRefusalError();
     }
   }
@@ -680,6 +1027,9 @@ const SharedCacheFileSchema = Schema.fromJsonString(
   Schema.Struct({
     version: Schema.Number,
     entries: Schema.Record(Schema.String, SharedCacheEntrySchema),
+    // Writer instance tag (pid + random) so concurrent profile writers are
+    // identifiable in the file; optional so older files still decode.
+    writerId: Schema.optional(Schema.String),
   }),
 );
 
@@ -800,6 +1150,7 @@ function readSharedCacheFile(
   }
 }
 
+// oxlint-disable-next-line complexity -- atomic write with per-prefix bounding in one pass.
 function writeSharedCacheFile(
   path: string,
   entries: ReadonlyMap<string, SystemOneCacheRow>,
@@ -810,17 +1161,35 @@ function writeSharedCacheFile(
   let fd: number | null = null;
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    const kept = [...entries.entries()]
+    const fresh = [...entries.entries()]
       .filter(([, row]) => {
         const age = nowMs - row.at;
         // Future timestamps are newer concurrent-writer rows: keep them.
         return row.judgments.ok && age < SHARED_CACHE_MAX_AGE_MS;
       })
-      .sort((a, b) => a[1].at - b[1].at)
-      .slice(-SHARED_CACHE_MAX_ENTRIES);
+      .sort((a, b) => a[1].at - b[1].at);
+    // Per-prefix cap (provider:model): a chatty old provider's entries must
+    // not evict a freshly switched provider's entries from the shared file.
+    // Keys are `provider:model:...`; keys without that shape share one prefix.
+    const perPrefix = new Map<string, number>();
+    const kept: Array<[string, SystemOneCacheRow]> = [];
+    // Walk newest-first so the cap keeps each prefix's freshest entries.
+    for (let index = fresh.length - 1; index >= 0; index--) {
+      const entry = fresh[index];
+      if (entry === undefined) continue;
+      const [key] = entry;
+      const segments = key.split(":");
+      const prefix = segments.length >= 2 ? `${segments[0]}:${segments[1]}` : (segments[0] ?? "");
+      const count = perPrefix.get(prefix) ?? 0;
+      if (count >= SHARED_CACHE_PER_PREFIX_MAX_ENTRIES) continue;
+      perPrefix.set(prefix, count + 1);
+      kept.push(entry);
+    }
+    kept.reverse();
+    const bounded = kept.slice(-SHARED_CACHE_MAX_ENTRIES);
     const record: Record<string, { readonly at: number; readonly judgments: SystemOneJudgments }> =
       {};
-    for (const [key, row] of kept) record[key] = { at: row.at, judgments: row.judgments };
+    for (const [key, row] of bounded) record[key] = { at: row.at, judgments: row.judgments };
     tempPath = `${path}.${process.pid}.${Date.now()}.${randomBytes(8).toString("hex")}.tmp`;
     fd = openSync(
       tempPath,
@@ -830,7 +1199,14 @@ function writeSharedCacheFile(
         (fsConstants.O_NOFOLLOW ?? 0),
       0o600,
     );
-    writeFileSync(fd, JSON.stringify({ version: 1, entries: record }));
+    writeFileSync(
+      fd,
+      JSON.stringify({
+        version: 1,
+        entries: record,
+        writerId: `${process.pid}:${randomBytes(4).toString("hex")}`,
+      }),
+    );
     closeSync(fd);
     fd = null;
     chmodSync(tempPath, 0o600);
@@ -854,20 +1230,23 @@ function writeSharedCacheFile(
   }
 }
 
-function persistSharedVerdict(
+function persistSharedVerdicts(
   path: string,
-  key: string,
-  row: SystemOneCacheRow,
+  rows: ReadonlyArray<{ readonly key: string; readonly row: SystemOneCacheRow }>,
   nowMs: number,
-): SystemOneCacheRow | null {
-  if (sharedCachePathIsSymlink(path)) return null;
+): Map<string, SystemOneCacheRow> {
+  const winners = new Map<string, SystemOneCacheRow>();
+  if (sharedCachePathIsSymlink(path)) return winners;
   const entries =
     readSharedCacheFile(path, nowMs, SHARED_CACHE_MAX_AGE_MS, { allowFuture: true }) ?? new Map();
-  const existing = entries.get(key);
-  const winner = existing !== undefined && existing.at > row.at ? existing : row;
-  entries.set(key, winner);
+  for (const { key, row } of rows) {
+    const existing = entries.get(key);
+    const winner = existing !== undefined && existing.at > row.at ? existing : row;
+    entries.set(key, winner);
+    winners.set(key, winner);
+  }
   writeSharedCacheFile(path, entries, nowMs);
-  return winner;
+  return winners;
 }
 
 /**
@@ -994,14 +1373,43 @@ export function systemOneStoreVerdict(
   nowMs = Date.now(),
   sharedCachePath?: string,
 ): void {
-  const row: SystemOneCacheRow = { at: nowMs, judgments };
-  const existing = systemOneVerdictCache.get(key);
-  if (existing !== undefined && existing.at > row.at) return;
-  storeCacheRow(key, row);
+  systemOneStoreVerdicts([{ key, judgments, nowMs }], sharedCachePath);
+}
+
+export interface SystemOneVerdictStoreEntry {
+  readonly key: string;
+  readonly judgments: SystemOneJudgments;
+  readonly nowMs: number;
+}
+
+/**
+ * Batch store: memory rows land individually, but the shared on-disk cache
+ * is rewritten ONCE for the whole batch (per-cycle coalescing) instead of
+ * once per pool. Newest-wins per key, mirroring the single-store semantics.
+ */
+// oxlint-disable-next-line complexity -- newest-wins merge + single shared write in one pass.
+export function systemOneStoreVerdicts(
+  entries: ReadonlyArray<SystemOneVerdictStoreEntry>,
+  sharedCachePath?: string,
+): void {
   const path = resolveSharedCachePath(sharedCachePath);
-  if (judgments.ok && path !== "") {
-    const winner = persistSharedVerdict(path, key, row, nowMs);
-    if (winner !== null && winner.at > row.at) storeCacheRow(key, winner);
+  const sharedRows: Array<{ readonly key: string; readonly row: SystemOneCacheRow }> = [];
+  let sharedNowMs = Number.NEGATIVE_INFINITY;
+  for (const entry of entries) {
+    const row: SystemOneCacheRow = { at: entry.nowMs, judgments: entry.judgments };
+    const existing = systemOneVerdictCache.get(entry.key);
+    if (existing !== undefined && existing.at > row.at) continue;
+    storeCacheRow(entry.key, row);
+    if (entry.judgments.ok && path !== "") {
+      sharedRows.push({ key: entry.key, row });
+      sharedNowMs = Math.max(sharedNowMs, entry.nowMs);
+    }
+  }
+  if (sharedRows.length === 0 || path === "") return;
+  const winners = persistSharedVerdicts(path, sharedRows, sharedNowMs);
+  for (const [key, winner] of winners) {
+    const ours = sharedRows.find((candidate) => candidate.key === key)?.row;
+    if (ours !== undefined && winner.at > ours.at) storeCacheRow(key, winner);
   }
 }
 
