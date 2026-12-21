@@ -68,9 +68,11 @@ export function finitePositiveNumber(value: number): boolean {
 }
 
 /**
- * Pools whose cooldown write failed this process. ENTER is rejected
- * fail-closed for them until an arm write succeeds (the read-back row would
- * otherwise look "off cooldown").
+ * Pools whose cooldown arm failed this process — either the write failed,
+ * or the existing-row read failed so the arm was deferred rather than
+ * merged against a presumed-empty row. ENTER is rejected fail-closed for
+ * them until an arm write succeeds (the read-back row would otherwise look
+ * "off cooldown", and the deferred horizon may exceed the persisted one).
  */
 export const poolCooldownWriteFailures = new Set<string>();
 

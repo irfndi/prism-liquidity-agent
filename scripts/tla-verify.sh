@@ -10,7 +10,8 @@
 # isolation), DailyDrawdownLatch (recovery-only resolution, unknown SOL hold,
 # resolve/arm exclusivity),
 # Cooldown (OOR escalation, fee-density band, breaker/kill-switch horizon
-# merge, cooldown ENTER-only blocking, failed-ledger-read ENTER gate),
+# merge, cooldown ENTER-only blocking, failed-ledger-read ENTER gate,
+# failed existing-cooldown-read arm deferral),
 # SystemOneBudget (atomic check+reserve and local-refusal rollback),
 # SettlementLedger (failed ledger read creates no orphan job), the
 # EXIT/HOLD/ROTATE policy model,
@@ -282,6 +283,8 @@ run_must_fail Cooldown.tla CooldownEnterBuggy.cfg "buggy cooldown ENTER block" C
 run_must_fail Cooldown.tla CooldownExitBuggy.cfg "buggy cooldown EXIT block" CooldownNeverBlocksExit
 run_must_pass Cooldown.tla CooldownLedgerFixed.cfg "CooldownLedgerFixed (failed closed-ledger read blocks ENTER, EXIT independent)"
 run_must_fail Cooldown.tla CooldownLedgerBuggy.cfg "buggy cooldown ledger read fallback" UnreadableLedgerBlocksEnter
+run_must_pass Cooldown.tla CooldownReadFailFixed.cfg "CooldownReadFailFixed (failed existing-cooldown read defers arms, horizon never shrinks)"
+run_must_fail Cooldown.tla CooldownReadFailBuggy.cfg "buggy cooldown arm on read error" ArmNeverShrinksOnReadError
 
 run_must_pass SystemOneBudget.tla SystemOneBudgetFixed.cfg "SystemOneBudgetFixed (atomic check+reserve, local-refusal rollback)"
 run_must_fail SystemOneBudget.tla SystemOneBudgetBuggy.cfg "buggy System One split check/reserve" BudgetCapRespected

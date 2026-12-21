@@ -29,12 +29,13 @@ import { systemOneCachedVerdictWithAge } from "../systemone-gate.js";
 import { resolveSystemOneTarget } from "../systemone-service.js";
 import { TA_EXHAUSTION_MIN_POINTS } from "../ta-exhaustion.js";
 import { TA_SIGNAL_MIN_POINTS, assessTaSignal } from "../ta-signals.js";
-import { AgentDecision, PoolSnapshot, PoolState, hasMeasuredFees } from "../types.js";
+import { AgentDecision, PoolCooldown, PoolSnapshot, PoolState, hasMeasuredFees } from "../types.js";
 import {
   booleanOrNull,
   logger,
   numberOrDefault,
   numberOrNull,
+  poolCooldownWriteFailures,
   stringOrNull,
 } from "./cycle-support.js";
 import { classifyExitCooldownTrigger, resolveFeeDensityPerDay } from "./program-policy.js";
@@ -573,6 +574,40 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
   ): number {
     return cooldown?.consecutiveOorExits ?? 0;
   }
+  // Read the existing row for an exit-cooldown arm merge. No arm intended
+  // (willArm=false) skips the read; a failed read latches the fail-closed
+  // ENTER block and defers — it must never read as "no cooldown", or the
+  // caller's INSERT OR REPLACE would shrink a longer active horizon.
+  function readExistingCooldownForArm(
+    targetPoolAddress: string,
+    willArm: boolean,
+  ): Effect.Effect<
+    { readonly tag: "deferred" } | { readonly tag: "read"; readonly cooldown: PoolCooldown | null },
+    never
+  > {
+    return Effect.gen(function* () {
+      if (!willArm) return { tag: "deferred" as const };
+      const existingRead = yield* rt.db.getPoolCooldown(targetPoolAddress).pipe(
+        Effect.map((cooldown) => ({ ok: true as const, cooldown })),
+        Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+      );
+      if (!existingRead.ok) {
+        poolCooldownWriteFailures.add(targetPoolAddress);
+        logger.warn(
+          "[cooldown-gate] existing cooldown read FAILED — exit cooldown arm deferred, ENTER blocked fail-closed until a merged arm persists",
+          {
+            pool: targetPoolAddress,
+            error:
+              existingRead.error instanceof Error
+                ? existingRead.error.message
+                : String(existingRead.error),
+          },
+        );
+        return { tag: "deferred" as const };
+      }
+      return { tag: "read" as const, cooldown: existingRead.cooldown };
+    });
+  }
   function maybeArmTpRearm(
     exitDecision: AgentDecision,
     targetPoolAddress: string,
@@ -620,15 +655,17 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       // ENTER on this pool becomes a below-market single-sided quote bid.
       if (yield* frame.maybeArmTpRearm(exitDecision, targetPoolAddress)) return null;
 
-      const existingCooldown = yield* rt.db
-        .getPoolCooldown(targetPoolAddress)
-        .pipe(Effect.catch(() => Effect.succeed(null)));
-      const existingOorCount = frame.existingOorExitCount(existingCooldown);
       const cooldownTrigger = classifyExitCooldownTrigger(
         exitDecision.reasoning,
         position,
         rt.config.oorGracePeriodCycles,
       );
+      const minReentryMs = rt.config.minReentryCooldownMs ?? 0;
+      const willArm = cooldownTrigger !== null || minReentryMs > 0;
+      const existingRead = yield* readExistingCooldownForArm(targetPoolAddress, willArm);
+      if (existingRead.tag !== "read") return null;
+      const existingCooldown = existingRead.cooldown;
+      const existingOorCount = frame.existingOorExitCount(existingCooldown);
 
       if (cooldownTrigger === "oor") {
         const newOorCount = nextOorExitCount("oor", existingOorCount);
@@ -688,7 +725,6 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       // the same pool every ~10 min — 221 round-trips / 2 days, −$163 of
       // pure swap/spread cost drag at ~50% win rate. A 2h throttle blocks
       // ~90% of that churn class. 0 disables.
-      const minReentryMs = rt.config.minReentryCooldownMs ?? 0;
       if (minReentryMs > 0) {
         const cooldownUntil = Date.now() + minReentryMs;
         const hours = (minReentryMs / 3_600_000).toFixed(1);
