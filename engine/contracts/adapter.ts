@@ -69,8 +69,9 @@ export interface AdapterWalletPositionsApi {
    * the same post-transaction invalidation — so the two reads never
    * disagree and a holdings read costs no extra RPC. Empty map in paper
    * mode (no wallet). A live read failure FAILS the Effect (the balance
-   * semantics); idle-capital consumers catch it fail-open and treat the
-   * cycle as having no idle capital. Native SOL is not included.
+   * semantics); idle-capital consumers catch it fail-open and treat the SPL
+   * portion as 0 for the cycle (a known native-SOL balance still counts).
+   * Native SOL is not included.
    */
   readonly getWalletHoldings: () => Effect.Effect<
     ReadonlyMap<string, { readonly amountAtomic: bigint; readonly decimals: number }>,

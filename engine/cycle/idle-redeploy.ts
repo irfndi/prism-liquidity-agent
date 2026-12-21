@@ -5,7 +5,7 @@
 import { safetyPauseBlockReason } from "../autonomous-runtime.js";
 import { setBoundedMap } from "../bounded-collections.js";
 import { transitionCandidate } from "../candidate-policy.js";
-import { USDC_MINT } from "../constants.js";
+import { SOL_MINT, USDC_MINT } from "../constants.js";
 import { applyCopySignalBoost } from "../copy-trading-signals.js";
 import { isEntryFundingConditionError, nextEntryFailureBackoff } from "../entry-backoff.js";
 import { computeIdleRedeploySizeUsd, isBelowMinTicket } from "../entry-sizing.js";
@@ -85,6 +85,77 @@ import type {
   RedeployOverlayState,
 } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+
+export interface LiveIdleHolding {
+  readonly amountAtomic: bigint;
+  readonly decimals: number;
+}
+
+export interface LiveIdleCapitalUsdInput {
+  /** SPL wallet holdings from the adapter snapshot (USDC + token residues). */
+  readonly holdings: ReadonlyMap<string, LiveIdleHolding>;
+  /**
+   * Live USD prices per mint. A mint missing from the map (or with a
+   * non-finite/non-positive price) contributes 0 — unknown price fails
+   * closed, never a fabricated USD figure. USDC is always valued at par.
+   */
+  readonly prices: ReadonlyMap<string, number>;
+  /**
+   * Free native SOL lamports AFTER the gas reserve (0 when balance/price is
+   * unknown). Priced from `prices[SOL_MINT]`; unknown SOL price contributes
+   * 0 (fail closed).
+   */
+  readonly freeNativeSolLamports: bigint;
+}
+
+function usablePrice(price: number | undefined): number | null {
+  if (price === undefined || !Number.isFinite(price) || price <= 0) return null;
+  return price;
+}
+
+function finitePositive(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** Atomic amount to decimal units without Number(bigint) precision loss. */
+function atomicToUnitsOrZero(amountAtomic: bigint, decimals: number): number {
+  if (amountAtomic <= 0n) return 0;
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 30) return 0;
+  const base = 10n ** BigInt(decimals);
+  const units = Number(amountAtomic / base) + Number(amountAtomic % base) / Number(base);
+  return finitePositive(units);
+}
+
+function holdingUsdForIdle(
+  mint: string,
+  holding: LiveIdleHolding,
+  prices: ReadonlyMap<string, number>,
+): number {
+  const price = mint === USDC_MINT ? 1 : usablePrice(prices.get(mint));
+  if (price === null) return 0;
+  return finitePositive(atomicToUnitsOrZero(holding.amountAtomic, holding.decimals) * price);
+}
+
+function nativeSolUsdForIdle(freeLamports: bigint, prices: ReadonlyMap<string, number>): number {
+  const price = usablePrice(prices.get(SOL_MINT));
+  if (price === null) return 0;
+  return finitePositive(atomicToUnitsOrZero(freeLamports, 9) * price);
+}
+
+/**
+ * Live idle capital for the redeploy pass: USDC at par plus priced SPL wallet
+ * holdings plus free native SOL (already gas-reserve-subtracted) at the live
+ * SOL price. Unknown prices contribute 0 (fail closed), so a price-provider
+ * outage shrinks idle capital rather than inventing a deployable figure.
+ */
+export function computeLiveIdleCapitalUsd(input: LiveIdleCapitalUsdInput): number {
+  let totalUsd = 0;
+  for (const [mint, holding] of input.holdings) {
+    totalUsd += holdingUsdForIdle(mint, holding, input.prices);
+  }
+  totalUsd += nativeSolUsdForIdle(input.freeNativeSolLamports, input.prices);
+  return finitePositive(totalUsd);
+}
 
 /**
  * Idle-capital auto-redeploy pass helpers extracted from program.ts.
@@ -1457,11 +1528,50 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
     Effect.gen(function* () {
       const cycleId = cycle.cycleId;
 
-      // Idle capital: live = USDC wallet holdings at par (the adapter read
-      // shares the balance cache — no extra RPC); paper = the cash ledger
-      // after entry debits and exit credits. A failed live holdings read
-      // degrades to "no idle detected" (fail-open — the cycle never fails and
-      // never deploys on stale data).
+      // Idle capital: live = USDC at par + priced SPL wallet holdings +
+      // free native SOL (gas-reserve-subtracted) at the live SOL price.
+      // SOL-funded mode uses the cycle SOL budget (remaining after in-cycle
+      // entries; unknown budget -> SOL portion 0, fail closed); plain live
+      // reads native SOL and subtracts the gas reserve. Unknown/failed token
+      // or SOL prices contribute 0 (fail closed, never a fabricated idle
+      // figure). Paper = the cash ledger after entry debits and exit credits.
+      // A failed live holdings read degrades the SPL portion to 0 (fail-open
+      // — the cycle never fails; a known SOL budget still counts).
+      function readIdlePriceMap(
+        mints: ReadonlyArray<string>,
+      ): Effect.Effect<Map<string, number>, never> {
+        if (mints.length === 0) return Effect.succeed(new Map<string, number>());
+        return rt.adapter.getTokenPrices(mints, { useFallback: false }).pipe(
+          Effect.map((prices) => {
+            const priced = new Map<string, number>();
+            for (const mint of mints) {
+              const price = usablePrice(prices[mint]);
+              if (price !== null) priced.set(mint, price);
+            }
+            return priced;
+          }),
+          Effect.catch((err) => {
+            idleRedeployLogger.warn(
+              "Wallet token price read failed — unpriced idle holdings excluded this cycle",
+              { error: String(err) },
+            );
+            return Effect.succeed(new Map<string, number>());
+          }),
+        );
+      }
+      function readFreeNativeSolLamports(): Effect.Effect<bigint, never> {
+        if (rt.solFundedEntryMode) {
+          // Remaining cycle budget (already gas-reserve-subtracted at cycle
+          // top and debited per entry); unknown budget fails closed to 0.
+          // The USD price is always fetched live below — never the
+          // conservative min(config, live) entry-sizing price.
+          return Effect.succeed(rt.entrySolBudgetKnown ? rt.entrySolBudgetLamports : 0n);
+        }
+        return rt.adapter.getNativeSolBalance().pipe(
+          Effect.map((lamports) => freeEntrySolLamports(lamports, rt.solGasReserveLamports)),
+          Effect.catch(() => Effect.succeed(0n)),
+        );
+      }
       function readIdleCapitalUsd(): Effect.Effect<number, never> {
         return Effect.gen(function* () {
           if (rt.config.paperTrading || !rt.adapter.hasWallet()) {
@@ -1470,18 +1580,25 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
           const holdings = yield* rt.adapter.getWalletHoldings().pipe(
             Effect.catch((err) => {
               idleRedeployLogger.warn(
-                "Wallet holdings read failed — idle redeploy skipped this cycle",
+                "Wallet SPL holdings read failed — USDC/SPL idle portion excluded this cycle",
                 { error: String(err) },
               );
-              return Effect.succeed(
-                new Map<string, { readonly amountAtomic: bigint; readonly decimals: number }>(),
-              );
+              return Effect.succeed(new Map<string, LiveIdleHolding>());
             }),
           );
-          const usdcHolding = holdings.get(USDC_MINT);
-          return usdcHolding === undefined
-            ? 0
-            : Number(usdcHolding.amountAtomic) / 10 ** usdcHolding.decimals;
+          const freeNativeSolLamports = yield* readFreeNativeSolLamports();
+          const mints = new Set<string>();
+          for (const [mint, holding] of holdings) {
+            if (mint === USDC_MINT || holding.amountAtomic <= 0n) continue;
+            mints.add(mint);
+          }
+          if (freeNativeSolLamports > 0n) mints.add(SOL_MINT);
+          const prices = yield* readIdlePriceMap([...mints]);
+          return computeLiveIdleCapitalUsd({
+            holdings,
+            prices,
+            freeNativeSolLamports,
+          });
         });
       }
 

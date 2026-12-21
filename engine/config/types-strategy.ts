@@ -281,8 +281,10 @@ export interface AppConfigStrategy {
    *  verbatim on the redeploy (caps can reject or shrink, never bypassed). */
   readonly idleRedeployEnabled: boolean;
   /** Idle capital (USD) that must sit un-deployed before the redeploy pass
-   *  considers acting. Live: USDC wallet balance; paper: the paper portfolio
-   *  seed minus open-position value. Default 500. */
+   *  considers acting. Live: USDC at par plus priced SPL wallet holdings plus
+   *  free native SOL (gas-reserve-subtracted) at the live SOL price; unknown
+   *  prices contribute 0 (fail closed). Paper: the paper portfolio seed minus
+   *  open-position value. Default 500. */
   readonly idleRedeployThresholdUsd: number;
   /** Hard ceiling (USD) on a single idle-redeploy entry, on top of the
    *  per-pool allocation cap the risk tail re-applies. Default 2000. */
