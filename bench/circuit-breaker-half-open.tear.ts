@@ -1,4 +1,4 @@
-import { assert, choice, host, knownBug, test, type Choice } from "@anomaly/tear/mbt";
+import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import { Effect } from "effect";
 import { CircuitBreaker, type CircuitBreakerState } from "../engine/adapter-retry.js";
 
@@ -156,9 +156,6 @@ export default test<Act, undefined, { breaker: typeof breakerHost }>({
     const halfOpenInFlight = w.snapshots.breaker.executions.filter(
       (execution) => execution.admittedState === "HALF_OPEN" && execution.inFlight,
     );
-    if (halfOpenInFlight.length > 1) {
-      knownBug("half-open-single-trial", { issue: "#738" });
-    }
     assert(
       halfOpenInFlight.length <= 1,
       "half-open-single-trial",
