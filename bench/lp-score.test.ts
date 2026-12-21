@@ -7,12 +7,7 @@ import { Effect } from "effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { buildReportAnalytics } from "../engine/report-analytics.js";
-import {
-  buildReportLpScore,
-  computeLpScore as computeLpScoreDirect,
-  type LpScoreInput,
-  type LpScorePosition,
-} from "../engine/lp-score.js";
+import { buildReportLpScore, type LpScoreInput, type LpScorePosition } from "../engine/lp-score.js";
 import { validateCliEnvelope } from "../engine/harness-contracts.js";
 import type { JsonValue } from "../engine/types.js";
 import { formatReportText } from "../cli/report.js";
@@ -171,11 +166,8 @@ describe("internal LP score diagnostic", () => {
     // pre-epoch live close scores even without measured overhead. Exercised
     // through the direct kernel with an August window (the MTD helper above
     // cannot see August rows from a December `now`).
-    const epochWindow = computeLpScoreDirect({
-      currency: "usd",
-      fromMs: Date.parse("2026-08-01T00:00:00Z"),
-      toMs: Date.parse("2026-08-31T23:59:59Z"),
-      positions: [
+    const epochWindow = buildReportLpScore(
+      [
         closedPosition({
           ...live,
           positionId: "live-pre-epoch",
@@ -189,7 +181,8 @@ describe("internal LP score diagnostic", () => {
           entryOverheadUsd: null,
         }),
       ],
-    });
+      Date.parse("2026-08-15T12:00:00Z"),
+    ).usd;
     expect(epochWindow.coverage.scored).toBe(1);
     expect(epochWindow.coverage.excludedRentUnaccounted).toBe(1);
     expect(epochWindow.coverage.incompleteSharePct).toBeCloseTo(50);

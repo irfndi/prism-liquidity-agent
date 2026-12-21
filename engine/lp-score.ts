@@ -772,7 +772,7 @@ function statusForEvidence(
  * [fromMs, toMs] closed-at window. Pure: no IO, no clock reads. Invalid rows
  * are counted in coverage and excluded, never coerced to zero.
  */
-export function computeLpScore(input: LpScoreInput): LpScoreResult {
+function computeLpScore(input: LpScoreInput): LpScoreResult {
   const fromMs = finiteOrNull(input.fromMs);
   const toMs = finiteOrNull(input.toMs);
   const currency = input.currency;

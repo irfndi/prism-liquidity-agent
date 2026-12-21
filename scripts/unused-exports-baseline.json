@@ -193,7 +193,6 @@
     "engine/paths.ts::setPrismEntryScriptOverride",
     "engine/pnl-audit.ts::auditRow",
     "engine/pnl-audit.ts::deriveRealizedUsd",
-    "engine/pnl-audit.ts::RENT_BASIS_EPOCH_MS",
     "engine/pnl-halt.ts::rollingRealizedPnlHalted",
     "engine/pnl-halt.ts::trailingRealizedPnlSumSol",
     "engine/pnl-reconcile.ts::withinTolerance",
