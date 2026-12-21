@@ -158,6 +158,14 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         rt.config.systemOneSharedCachePath,
       );
       if (cached !== null) {
+        rt.systemOneCycleCachedConsults.set(`${frame.cycleId}:${frame.poolAddress}`, {
+          judgments: cached.judgments,
+          cacheAgeMs: cached.ageMs,
+          cacheKey,
+          statsSource: frame.pool.statsSource ?? null,
+          feesMeasured: hasMeasuredFees(frame.metrics),
+          threshold: rt.config.systemOneStressHalveThreshold ?? 0.35,
+        });
         return {
           judgments: cached.judgments,
           fromCache: true,

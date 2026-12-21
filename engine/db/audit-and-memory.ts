@@ -640,7 +640,7 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
     linkSystemOneVerdictsToPosition: (input) =>
       Effect.try({
         try: () => {
-          return runOne(
+          const linked = runOne(
             db,
             `UPDATE systemone_verdicts
                  SET position_id = ?, ladder_pair_id = COALESCE(?, ladder_pair_id)
@@ -649,6 +649,10 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
             input.ladderPairId ?? null,
             input.verdictId,
           );
+          // A delayed link may land after the position already closed; stamp
+          // observed labels now (no-op while open, idempotent when stamped).
+          stampSystemOneObservedLabelsForPosition(db, input.positionId);
+          return linked;
         },
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),
@@ -656,13 +660,17 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
     // oxlint-disable-next-line complexity -- three-step link (already-linked / unlinked / consumption copy).
     linkSystemOneVerdictsByCyclePool: (input) =>
       Effect.try({
+        // oxlint-disable-next-line complexity -- three-step link (already-linked / unlinked / consumption copy).
         try: () => {
           const already = queryOne<{ id: number }>(
             db,
             `SELECT id FROM systemone_verdicts WHERE position_id = ? ORDER BY id DESC LIMIT 1`,
             input.positionId,
           );
-          if (already !== null) return Number(already.id);
+          if (already !== null) {
+            stampSystemOneObservedLabelsForPosition(db, input.positionId);
+            return Number(already.id);
+          }
           const unlinked = queryOne<{ id: number }>(
             db,
             `SELECT id FROM systemone_verdicts
@@ -681,6 +689,7 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
               input.ladderPairId ?? null,
               Number(unlinked.id),
             );
+            stampSystemOneObservedLabelsForPosition(db, input.positionId);
             return Number(unlinked.id);
           }
           const source = queryOne<DbRow>(
@@ -702,10 +711,7 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
           const cacheAgeMs = Math.max(0, nowMs - Number(source.timestamp ?? nowMs));
           // SAFETY: bun:sqlite run returns {lastInsertRowid} at runtime; named helper shape.
           const result = (
-            db.run as (
-              sql: string,
-              ...params: unknown[]
-            ) => { lastInsertRowid: number | bigint }
+            db.run as (sql: string, ...params: unknown[]) => { lastInsertRowid: number | bigint }
           )(
             hasObserved
               ? `INSERT INTO systemone_verdicts (
@@ -747,7 +753,9 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
                 ]
               : []),
           );
-          return Number(result.lastInsertRowid);
+          const insertedId = Number(result.lastInsertRowid);
+          stampSystemOneObservedLabelsForPosition(db, input.positionId);
+          return insertedId;
         },
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),

@@ -49,12 +49,11 @@ export function stampSystemOneObservedLabelsForPosition(
     );
     if (position === null) return null;
     const openedAt = Number(position.timestamp);
+    const isClosedAt = position.closed_at !== null || position.paper_exited_at !== null;
+    if (!isClosedAt) return null;
     const closedAt =
-      position.closed_at !== null
-        ? Number(position.closed_at)
-        : position.paper_exited_at !== null
-          ? Number(position.paper_exited_at)
-          : closedAtMs;
+      position.closed_at !== null ? Number(position.closed_at) : Number(position.paper_exited_at);
+    if (!Number.isFinite(closedAt) || closedAt < openedAt) return null;
     const rows = queryAll<SnapshotLabelRow>(
       db,
       `SELECT timestamp, tvl_usd, volume_24h_usd, fees_24h_usd, stats_source
@@ -83,7 +82,7 @@ export function stampSystemOneObservedLabelsForPosition(
       boolToColumn(labels.drainRisk),
       boolToColumn(labels.washManipulation),
       boolToColumn(labels.spikeExhaustion),
-      closedAtMs,
+      Number.isFinite(closedAtMs) ? closedAtMs : closedAt,
       SYSTEMONE_OBSERVED_LABELS_SOURCE,
       positionId,
     );

@@ -13,6 +13,7 @@ import {
 import {
   buildSystemOneReport,
   checkSystemOneReportSchema,
+  readClosedPositionsInWindow,
   readSystemOneReportReservations,
   readSystemOneReportRows,
   SYSTEMONE_REPORT_DEFAULT_DAYS,
@@ -132,21 +133,28 @@ export function formatSystemOneReportText(report: SystemOneReport): string {
       `halveApplied ${report.verdicts.halveApplied}`,
     `  spend: ${formatUsd(report.verdicts.estimatedSpendUsd)} window / ${formatUsd(report.verdicts.spendTodayUsd)} today ` +
       `(daily budget ${formatUsd(report.verdicts.dailyBudgetUsd)}; within=${report.verdicts.withinDailyBudget})`,
-    `  coverage: ${report.coverage.closedLinkedSamples} closed linked samples / ${report.verdicts.total} verdicts ` +
-      `(rate ${formatNullableNumber(report.coverage.coverageRate)})`,
-    `  calibration: ${report.calibration.available ? "observed event labels" : (report.calibration.reason ?? "unavailable")}`,
-    `  brier: drain_risk=${formatNullableNumber(report.brier.drain_risk)} ` +
-      `wash_manipulation=${formatNullableNumber(report.brier.wash_manipulation)} ` +
-      `spike_exhaustion=${formatNullableNumber(report.brier.spike_exhaustion)} ` +
-      `regime_stress=${formatNullableNumber(report.brier.regime_stress)}`,
+    `  coverage: ${report.coverage.closedLinked} linked closed / ${report.coverage.closedPositionsInWindow} closed in window ` +
+      `(rate ${formatNullableNumber(report.coverage.coverageRate)}); ` +
+      `verdict linkage ${report.coverage.linkedVerdicts}/${report.verdicts.total} ` +
+      `(rate ${formatNullableNumber(report.coverage.verdictLinkageRate)})`,
+    `  calibration: ${report.calibration.available ? "observed event labels" : (report.calibration.reason ?? "unavailable")} ` +
+      `(wired=${report.calibration.pipelineWired}, labeledVerdicts=${report.calibration.labeledVerdicts}, ` +
+      `linkedLabelSamples=${report.calibration.linkedLabelSamples})`,
+    `  brier: drain_risk=${formatNullableNumber(report.brier.drain_risk)} (base ${formatNullableNumber(report.brierBaseRate.drain_risk)}) ` +
+      `wash_manipulation=${formatNullableNumber(report.brier.wash_manipulation)} (base ${formatNullableNumber(report.brierBaseRate.wash_manipulation)}) ` +
+      `spike_exhaustion=${formatNullableNumber(report.brier.spike_exhaustion)} (base ${formatNullableNumber(report.brierBaseRate.spike_exhaustion)}) ` +
+      `regime_stress=${formatNullableNumber(report.brier.regime_stress)} (base ${formatNullableNumber(report.brierBaseRate.regime_stress)})`,
     `  expectancy @ stress >= ${report.expectancy.threshold}:`,
     `    high: n=${report.expectancy.high.count} winRate=${formatNullableNumber(report.expectancy.high.winRate)} ` +
       `PF=${formatNullableNumber(report.expectancy.high.profitFactor)} netPnL=${formatUsd(report.expectancy.high.netPnlUsd)}`,
     `    low:  n=${report.expectancy.low.count} winRate=${formatNullableNumber(report.expectancy.low.winRate)} ` +
       `PF=${formatNullableNumber(report.expectancy.low.profitFactor)} netPnL=${formatUsd(report.expectancy.low.netPnlUsd)}`,
     `  readyForPromotion: ${report.readyForPromotion ? "yes" : "no"} ` +
-      `(minSamples=${report.promotionChecks.minSamplesMet}, cohorts=${report.promotionChecks.bothCohortsPresent}, ` +
-      `positiveHighNet=${report.promotionChecks.positiveHighNetPnl}, lift=${report.promotionChecks.expectancyLift})`,
+      `(minSamples=${report.promotionChecks.minSamplesMet}, perCohort=${report.promotionChecks.perCohortMinSamples}, ` +
+      `cohorts=${report.promotionChecks.bothCohortsPresent}, positiveHighNet=${report.promotionChecks.positiveHighNetPnl}, ` +
+      `positiveHighAvg=${report.promotionChecks.positiveHighAvgPnl}, lift=${report.promotionChecks.expectancyLift}, ` +
+      `calibration=${report.promotionChecks.calibrationAvailable}, brierVsBase=${report.promotionChecks.brierBeatsBaseRate}, ` +
+      `singleProvider=${report.promotionChecks.singleProviderModel})`,
   ];
   // Configured provider/model + active filter + per-provider breakdowns go
   // right under the title so mixed-provider history (e.g. a discontinued
@@ -280,10 +288,11 @@ export const reportCommand = new Command("report")
           dailyBudgetUsd: resolveEffectiveDailyBudget(dbPath),
           nowMs,
           reservations,
-          provider: filter.provider,
+<          provider: filter.provider,
           model: filter.model,
           configuredProvider: configured.provider,
           configuredModel: configured.model,
+          closedPositionsInWindow: readClosedPositionsInWindow(dbPath, sinceMs, nowMs),
         });
         if (options.json === true) {
           console.log(JSON.stringify({ ok: true, ...report, report }, null, 2));

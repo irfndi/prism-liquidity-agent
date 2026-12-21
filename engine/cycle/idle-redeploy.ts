@@ -1467,6 +1467,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
     pendingVerification: boolean,
   ): Effect.Effect<void, never> {
     const { candidate } = ctx;
+    // oxlint-disable-next-line complexity -- ordered post-execution bookkeeping across backoff/proposal/counters/audit/linkage.
     return Effect.gen(function* () {
       if (isEntryFundingConditionError(executionError)) {
         const backoff = nextEntryFailureBackoff(rt.entryFailureBackoff.get(candidate.poolAddress));
@@ -1529,6 +1530,19 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         // execution_failures pause (plain live keeps its pause-breaker teeth).
         cycle.poolsFailed++;
         rt.recordExecutionOutcome(false);
+      }
+      // System One outcome linkage: the redeploy dispatch runs outside the
+      // per-pool decision tail, so record the executed ENTER here (sizing
+      // verdict null — the by-cycle-pool fallback links this cycle's verdict
+      // or the captured cache-hit consult).
+      if (executed) {
+        yield* rt.recordEnteredPositionForSystemOne({
+          cycleId: ctx.cycleId,
+          poolAddress: candidate.poolAddress,
+          positionIds: positionIds ?? [],
+          ladderPairId: undefined,
+          sizingVerdictId: null,
+        });
       }
       for (const positionId of finalAuditPositionIds(decision, undefined, positionIds ?? [])) {
         yield* rt.audit

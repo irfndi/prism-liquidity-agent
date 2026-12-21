@@ -51,7 +51,7 @@ export interface SystemOneReportVerdictRow {
   /**
    * When observed labels were stamped for this verdict (null = never
    * stamped: closed before the calibration pipeline existed, or the DB
-   * predates migration v50). Distinguishes "pipeline unwired" from
+   * predates migration v51). Distinguishes "pipeline unwired" from
    * "stamped but every label unknown".
    */
   readonly observedLabelsAtMs?: number | null | undefined;
@@ -179,10 +179,13 @@ export interface SystemOneReport {
     readonly withinDailyBudget: boolean;
   };
   readonly coverage: {
+    /** Attempted verdict rows linked to a position (latest per position). */
     readonly linkedVerdicts: number;
-    readonly closedLinkedSamples: number;
-    /** Priced linked closes / all closes in window (1.0 = every close linked). */
+    /** Priced linked closes inside the report window. */
+    readonly closedLinked: number;
+    /** Every closed position in the report window (all closes, linked or not). */
     readonly closedPositionsInWindow: number;
+    /** closedLinked / closedPositionsInWindow (1.0 = every close linked). */
     readonly coverageRate: number | null;
     /** Linked verdict rows / attempted verdict rows (separate stat). */
     readonly verdictLinkageRate: number | null;
@@ -232,8 +235,9 @@ export interface SystemOneReport {
     readonly minSamplesMet: boolean;
     readonly bothCohortsPresent: boolean;
     readonly positiveHighNetPnl: boolean;
+    /** Single composite: avgPnlLift && winRateNonNegative && profitFactorLift. */
     readonly expectancyLift: boolean;
-    /** Each cohort has n >= max(10, minSamples/2) samples. */
+    /** Each cohort has n >= max(10, ceil(minSamples/2)) samples. */
     readonly perCohortMinSamples: boolean;
     readonly avgPnlLift: boolean;
     readonly winRateNonNegative: boolean;
@@ -242,7 +246,7 @@ export interface SystemOneReport {
     readonly calibrationAvailable: boolean;
     /** Every scored Noul beats its base-rate Brier (and at least one scored). */
     readonly brierBeatsBaseRate: boolean;
-    /** All closed samples come from one provider/model/contract. */
+    /** All closed + calibration samples share one provider/model/contract. */
     readonly singleProviderModel: boolean;
   };
   /** Provider/model restriction this report was built under (null = unrestricted). */
@@ -348,6 +352,9 @@ interface CalibrationSample {
   readonly verdictId: number;
   readonly judgments: { readonly [key: string]: JsonValue } | null;
   readonly observedEvents: SystemOneObservedEventLabels;
+  readonly provider: string;
+  readonly model: string;
+  readonly contractVersion: string;
 }
 
 function isJsonBoolean(value: boolean | null | undefined): boolean {
@@ -384,6 +391,9 @@ function collectCalibrationSamples(
       verdictId: row.id,
       judgments: parseJudgmentsRecord(row.judgmentsJson),
       observedEvents: row.observedEvents,
+      provider: row.provider,
+      model: row.model,
+      contractVersion: row.contractVersion,
     };
     const existing = byPosition.get(row.positionId);
     if (existing === undefined || sample.verdictId > existing.verdictId) {
@@ -421,8 +431,7 @@ function computeBrierAndBuckets(
       ? null
       : samples.reduce((sum, sample) => sum + (sample.prediction - sample.outcome) ** 2, 0) /
         samples.length;
-  const outcomeMean =
-    samples.length === 0 ? null : mean(samples.map((sample) => sample.outcome));
+  const outcomeMean = samples.length === 0 ? null : mean(samples.map((sample) => sample.outcome));
   const baseBrier =
     outcomeMean === null
       ? null
@@ -490,6 +499,7 @@ interface ClosedSample {
   readonly timestamp: number;
   readonly pnlUsd: number;
   readonly pnlSol: number | null;
+  readonly closedAtMs: number | null;
   readonly holdMs: number | null;
   readonly exitReason: string | null;
   readonly judgments: { readonly [key: string]: JsonValue } | null;
@@ -497,6 +507,10 @@ interface ClosedSample {
   readonly provider: string;
   readonly model: string;
   readonly contractVersion: string;
+}
+
+function finiteMsOrNull(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) ? value : null;
 }
 
 function collectClosedSamples(
@@ -516,6 +530,7 @@ function collectClosedSamples(
       timestamp: row.timestamp,
       pnlUsd: row.position.realizedPnlUsd,
       pnlSol: row.position.realizedPnlSol,
+      closedAtMs: finiteMsOrNull(row.position.closedAt),
       holdMs:
         row.position.closedAt !== null && row.position.openedAt !== null
           ? Math.max(0, row.position.closedAt - row.position.openedAt)
@@ -535,7 +550,7 @@ function collectClosedSamples(
   return [...byPosition.values()];
 }
 
-interface VerdictGroupCounts {
+<interface VerdictGroupCounts {
   readonly total: number;
   readonly ok: number;
   readonly failed: number;
@@ -572,6 +587,45 @@ function billableRequestIdsOf(
     }
   }
   return ids;
+}
+
+/** Per-cohort floor for promotion: `max(10, ceil(minSamples/2))`. */
+export function systemOneCohortFloor(minSamples: number): number {
+  return Math.max(10, Math.ceil(minSamples / 2));
+}
+
+/**
+ * Promotion conjunction (Lean twin `systemone_promotion_ready` in
+ * `native/lean/PrismFormal/Kernels.lean`): total and per-cohort sample
+ * floors plus every boolean check must hold. `avgPnlDelta > 0` must be a
+ * real per-sample lift (a positive cohort SUM alone never promotes).
+ */
+export function systemOnePromotionReady(input: {
+  readonly total: number;
+  readonly high: number;
+  readonly low: number;
+  readonly minSamples: number;
+  readonly avgPnlLift: boolean;
+  readonly positiveHighAvgPnl: boolean;
+  readonly winRateNonNegative: boolean;
+  readonly profitFactorLift: boolean;
+  readonly calibrationAvailable: boolean;
+  readonly brierBeatsBaseRate: boolean;
+  readonly singleProviderModel: boolean;
+}): boolean {
+  const floor = systemOneCohortFloor(input.minSamples);
+  return (
+    input.total >= input.minSamples &&
+    input.high >= floor &&
+    input.low >= floor &&
+    input.avgPnlLift &&
+    input.positiveHighAvgPnl &&
+    input.winRateNonNegative &&
+    input.profitFactorLift &&
+    input.calibrationAvailable &&
+    input.brierBeatsBaseRate &&
+    input.singleProviderModel
+  );
 }
 
 function pfComparable(cohort: SystemOneExpectancyCohort): number {
@@ -645,6 +699,7 @@ export function buildSystemOneReport(
     uncoveredVerdicts
       .filter((row) => (row.budgetReservedAtMs ?? row.timestamp) >= dayStart)
       .reduce((sum, row) => sum + rowCostUsd(row), 0);
+<  const sinceMs = options.nowMs - options.days * 86_400_000;
   const closed = collectClosedSamples(scopedRows);
   const calibrationSamples = collectCalibrationSamples(scopedRows);
   const samplesByNoul: Record<NoulKey, Array<{ prediction: number; outcome: number }>> = {
@@ -653,6 +708,7 @@ export function buildSystemOneReport(
     spike_exhaustion: [],
     regime_stress: [],
   };
+  const linkedLabelPositions = new Set<string>();
   for (const sample of calibrationSamples) {
     const labels = sample.observedEvents;
     const drain = observedOutcome(labels?.drainRisk);
@@ -673,14 +729,21 @@ export function buildSystemOneReport(
       const outcome = outcomes[key];
       if (outcome === null) continue;
       const prediction = readNoulValue(sample.judgments, key);
-      if (prediction !== null) samplesByNoul[key].push({ prediction, outcome });
+      if (prediction === null) continue;
+      samplesByNoul[key].push({ prediction, outcome });
+      linkedLabelPositions.add(sample.positionId);
     }
   }
-  const calibrationAvailable = NOUL_KEYS.some((key) => samplesByNoul[key].length > 0);
-  const pipelineWired = rows.some(
-    (row) => row.observedLabelsAtMs !== null && row.observedLabelsAtMs !== undefined,
+  const linkedLabelSamples = linkedLabelPositions.size;
+  const calibrationAvailable = linkedLabelSamples > 0;
+  const pipelineWired = scopedRows.some(
+    (row) =>
+      (row.observedLabelsAtMs !== null && row.observedLabelsAtMs !== undefined) ||
+      hasObservedEventLabel(row.observedEvents),
   );
-  const labeledVerdicts = rows.filter((row) => hasObservedEventLabel(row.observedEvents)).length;
+  const labeledVerdicts = scopedRows.filter((row) =>
+    hasObservedEventLabel(row.observedEvents),
+  ).length;
   const noulMetrics: Record<
     NoulKey,
     {
@@ -694,6 +757,11 @@ export function buildSystemOneReport(
     spike_exhaustion: computeBrierAndBuckets(samplesByNoul.spike_exhaustion),
     regime_stress: computeBrierAndBuckets(samplesByNoul.regime_stress),
   };
+  const calibrationReason = calibrationAvailable
+    ? null
+    : !pipelineWired
+      ? "unavailable: observed-event label pipeline unwired (no verdict row carries a label stamp)"
+      : "unavailable: label pipeline wired but no linked labels pair a scored judgment with a non-null observed event";
   const highPnls = closed
     .filter((sample) => sample.stress !== null && sample.stress >= options.threshold)
     .map((sample) => sample.pnlUsd);
@@ -714,19 +782,68 @@ export function buildSystemOneReport(
   const avgPnlUsdDelta =
     high.avgPnlUsd !== null && low.avgPnlUsd !== null ? high.avgPnlUsd - low.avgPnlUsd : null;
   const minSamplesMet = closed.length >= options.minSamples;
+  const perCohortFloor = systemOneCohortFloor(options.minSamples);
+  const perCohortMinSamples = high.count >= perCohortFloor && low.count >= perCohortFloor;
   const bothCohortsPresent = high.count > 0 && low.count > 0;
   const positiveHighNetPnl = high.count > 0 && high.netPnlUsd > 0;
+  const positiveHighAvgPnl = high.count > 0 && high.avgPnlUsd !== null && high.avgPnlUsd > 0;
+  const avgPnlLift = avgPnlUsdDelta !== null && avgPnlUsdDelta > 0;
+  const winRateNonNegative = winRateDelta !== null && winRateDelta >= 0;
   const profitFactorLift = bothCohortsPresent && pfComparable(high) > pfComparable(low);
-  const expectancyLift =
-    bothCohortsPresent &&
-    high.netPnlUsd > low.netPnlUsd &&
-    ((winRateDelta !== null && winRateDelta > 0) || profitFactorLift);
+  const expectancyLift = bothCohortsPresent && avgPnlLift && winRateNonNegative && profitFactorLift;
+  const scoredNouls = NOUL_KEYS.flatMap((key) => {
+    const metric = noulMetrics[key];
+    return metric.brier !== null && metric.baseBrier !== null
+      ? [{ brier: metric.brier, baseBrier: metric.baseBrier }]
+      : [];
+  });
+  const brierBeatsBaseRate =
+    scoredNouls.length > 0 && scoredNouls.every((scored) => scored.brier < scored.baseBrier);
+  const providerContractKeys = new Set<string>();
+  for (const sample of closed) {
+    providerContractKeys.add(
+      `${sample.provider}\u0000${sample.model}\u0000${sample.contractVersion}`,
+    );
+  }
+  for (const sample of calibrationSamples) {
+    providerContractKeys.add(
+      `${sample.provider}\u0000${sample.model}\u0000${sample.contractVersion}`,
+    );
+  }
+  const singleProviderModel = closed.length > 0 && providerContractKeys.size === 1;
+  const closedLinked = closed.filter(
+    (sample) =>
+      sample.closedAtMs !== null &&
+      sample.closedAtMs >= sinceMs &&
+      sample.closedAtMs <= options.nowMs,
+  ).length;
+  const fallbackClosedPositions = new Set<string>();
+  for (const row of scopedRows) {
+    if (row.positionId === null || row.position === null) continue;
+    const closedAt = row.position.closedAt;
+    if (
+      closedAt !== null &&
+      Number.isFinite(closedAt) &&
+      closedAt >= sinceMs &&
+      closedAt <= options.nowMs
+    ) {
+      fallbackClosedPositions.add(row.positionId);
+    }
+  }
+  const configuredClosedPositions = options.closedPositionsInWindow;
+  const closedPositionsInWindow =
+    configuredClosedPositions !== undefined && Number.isFinite(configuredClosedPositions)
+      ? Math.max(0, Math.floor(configuredClosedPositions))
+      : fallbackClosedPositions.size;
+  const coverageRate =
+    closedPositionsInWindow === 0 ? null : closedLinked / closedPositionsInWindow;
   const dailyBudgetUsd = options.dailyBudgetUsd;
   const withinDailyBudget = dailyBudgetUsd <= 0 || spendTodayUsd <= dailyBudgetUsd;
   const linkedVerdicts = attemptedRows.filter((row) => row.positionId !== null).length;
+  const verdictLinkageRate = total === 0 ? null : linkedVerdicts / total;
   const failureRate = total === 0 ? null : failedRows.length / total;
   const cacheHitRate = total === 0 ? null : cacheHits / total;
-  // Per-provider / per-provider-model breakdowns over the scoped rows. Group
+<  // Per-provider / per-provider-model breakdowns over the scoped rows. Group
   // spend reuses the aggregate reservation rule locally: reservations whose
   // request id appears in the group are charged once; uncovered verdict shares
   // in the group add on top. Reservations with no scoped verdict rows stay
@@ -799,10 +916,26 @@ export function buildSystemOneReport(
   const unattributedSpendUsd = reservations
     .filter((row) => !scopedBillableRequestIds.has(row.requestId))
     .reduce((sum, row) => sum + reservationCostUsd(row), 0);
+  const readyForPromotion =
+    positiveHighNetPnl &&
+    bothCohortsPresent &&
+    systemOnePromotionReady({
+      total: closed.length,
+      high: high.count,
+      low: low.count,
+      minSamples: options.minSamples,
+      avgPnlLift,
+      positiveHighAvgPnl,
+      winRateNonNegative,
+      profitFactorLift,
+      calibrationAvailable,
+      brierBeatsBaseRate,
+      singleProviderModel,
+    });
   return {
     generatedAt: new Date(options.nowMs).toISOString(),
     windowDays: options.days,
-    sinceMs: options.nowMs - options.days * 86_400_000,
+    sinceMs,
     threshold: options.threshold,
     minSamples: options.minSamples,
     verdicts: {
@@ -821,8 +954,10 @@ export function buildSystemOneReport(
     },
     coverage: {
       linkedVerdicts,
-      closedLinkedSamples: closed.length,
-      coverageRate: total === 0 ? null : closed.length / total,
+      closedLinked,
+      closedPositionsInWindow,
+      coverageRate,
+      verdictLinkageRate,
     },
     brier: {
       drain_risk: noulMetrics.drain_risk.brier,
@@ -830,11 +965,18 @@ export function buildSystemOneReport(
       spike_exhaustion: noulMetrics.spike_exhaustion.brier,
       regime_stress: noulMetrics.regime_stress.brier,
     },
+    brierBaseRate: {
+      drain_risk: noulMetrics.drain_risk.baseBrier,
+      wash_manipulation: noulMetrics.wash_manipulation.baseBrier,
+      spike_exhaustion: noulMetrics.spike_exhaustion.baseBrier,
+      regime_stress: noulMetrics.regime_stress.baseBrier,
+    },
     calibration: {
       available: calibrationAvailable,
-      reason: calibrationAvailable
-        ? null
-        : "unavailable: no observed drain/manipulation/exhaustion event labels linked to verdicts",
+      reason: calibrationReason,
+      pipelineWired,
+      labeledVerdicts,
+      linkedLabelSamples,
     },
     reliability: {
       drain_risk: noulMetrics.drain_risk.buckets,
@@ -853,12 +995,20 @@ export function buildSystemOneReport(
         avgPnlUsdDelta,
       },
     },
-    readyForPromotion: minSamplesMet && bothCohortsPresent && positiveHighNetPnl && expectancyLift,
+    readyForPromotion,
     promotionChecks: {
       minSamplesMet,
       bothCohortsPresent,
       positiveHighNetPnl,
       expectancyLift,
+      perCohortMinSamples,
+      avgPnlLift,
+      winRateNonNegative,
+      profitFactorLift,
+      positiveHighAvgPnl,
+      calibrationAvailable,
+      brierBeatsBaseRate,
+      singleProviderModel,
     },
     filter: {
       provider: (options.provider ?? "").trim() || null,
@@ -899,6 +1049,10 @@ interface DbReportRow {
   readonly stress_score: number | null;
   readonly threshold: number | null;
   readonly halve_applied: number | null;
+  readonly observed_drain_risk: number | null;
+  readonly observed_wash_manipulation: number | null;
+  readonly observed_spike_exhaustion: number | null;
+  readonly observed_labels_at: number | null;
   readonly pos_realized_pnl_usd: number | null;
   readonly pos_realized_pnl_sol: number | null;
   readonly pos_opened_at: number | null;
@@ -1036,6 +1190,13 @@ function reportPositionFromRow(
   };
 }
 
+function integerToNullableBoolean(value: number | null | undefined): boolean | null {
+  if (value === null || value === undefined) return null;
+  if (value === 1) return true;
+  if (value === 0) return false;
+  return null;
+}
+
 // oxlint-disable-next-line complexity -- flat row projection across nullable columns.
 function mapReportRow(
   row: DbReportRow,
@@ -1044,6 +1205,15 @@ function mapReportRow(
   const ladderPairId =
     row.ladder_pair_id === null || row.ladder_pair_id === "" ? null : String(row.ladder_pair_id);
   const ladderPosition = ladderPairId === null ? undefined : ladderPositions.get(ladderPairId);
+  const observedLabelsAtMs = toNumberOrNull(row.observed_labels_at);
+  const observedEvents: SystemOneObservedEventLabels | null =
+    observedLabelsAtMs === null
+      ? null
+      : {
+          drainRisk: integerToNullableBoolean(row.observed_drain_risk),
+          washManipulation: integerToNullableBoolean(row.observed_wash_manipulation),
+          spikeExhaustion: integerToNullableBoolean(row.observed_spike_exhaustion),
+        };
   return {
     id: Number(row.id),
     timestamp: Number(row.timestamp),
@@ -1063,7 +1233,54 @@ function mapReportRow(
     threshold: toNumberOrNull(row.threshold),
     halveApplied: Number(row.halve_applied ?? 0) !== 0,
     position: reportPositionFromRow(row, ladderPosition),
+    observedEvents,
+    observedLabelsAtMs,
   };
+}
+
+/**
+ * Distinct positions closed inside [sinceMs, untilMs] — the coverage
+ * denominator. Read-only; missing DB/table counts zero.
+ */
+export function readClosedPositionsInWindow(
+  dbPath: string,
+  sinceMs: number,
+  untilMs: number,
+): number {
+  if (!existsSync(dbPath)) return 0;
+  let db: Database;
+  try {
+    db = new Database(dbPath, { readonly: true });
+  } catch (error) {
+    if (error instanceof Error && isMissingReportTableOrDbError(error)) return 0;
+    throw error;
+  }
+  try {
+    // SAFETY: the SELECT below projects exactly the `n` column read here.
+    const row = db
+      .query(
+        `SELECT COUNT(DISTINCT position_id) AS n FROM positions
+         WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL
+           AND COALESCE(closed_at, paper_exited_at) >= ?
+           AND COALESCE(closed_at, paper_exited_at) <= ?`,
+      )
+      .get(sinceMs, untilMs) as { readonly n: number | null } | null;
+    return Math.max(0, Number(row?.n ?? 0));
+  } catch (error) {
+    // A missing positions table only zeroes this denominator; it must not
+    // mask a genuinely broken verdicts schema in readSystemOneReportRows.
+    if (error instanceof Error && isMissingClosedCountError(error)) return 0;
+    throw error;
+  } finally {
+    db.close();
+  }
+}
+
+function isMissingClosedCountError(error: Error): boolean {
+  return (
+    isMissingReportTableOrDbError(error) ||
+    error.message.toLowerCase().includes("no such table: positions")
+  );
 }
 
 /** Read-only loader for the CLI report. Missing DB/table -> empty rows. */
@@ -1122,7 +1339,7 @@ export function readSystemOneReportRows(
     throw error;
   }
   try {
-    const filterProvider = normalizeReportFilterValue(filter?.provider);
+<    const filterProvider = normalizeReportFilterValue(filter?.provider);
     const filterModel = normalizeReportFilterValue(filter?.model);
     const clauses = ["v.timestamp >= ?"];
     const params: Array<number | string> = [sinceMs];
@@ -1134,6 +1351,23 @@ export function readSystemOneReportRows(
       clauses.push("LOWER(v.model) = ?");
       params.push(filterModel);
     }
+    // Pre-v51 databases have no observed_* columns: project NULLs there so
+    // the report reads labels as never stamped ("pipeline unwired") instead
+    // of failing on a missing column. A genuinely broken core schema still
+    // throws from the SELECT below.
+    // SAFETY: PRAGMA table_info projects exactly the `name` column read here.
+    const verdictColumns = new Set(
+      (
+        db.query(`PRAGMA table_info(systemone_verdicts)`).all() as ReadonlyArray<{
+          readonly name: string;
+        }>
+      ).map((row) => row.name),
+    );
+    const observedSelect = verdictColumns.has("observed_labels_at")
+      ? `v.observed_drain_risk, v.observed_wash_manipulation,
+                v.observed_spike_exhaustion, v.observed_labels_at`
+      : `NULL AS observed_drain_risk, NULL AS observed_wash_manipulation,
+                NULL AS observed_spike_exhaustion, NULL AS observed_labels_at`;
     // SAFETY: the SELECT below projects exactly the DbReportRow columns.
     const rows = db
       .query(
@@ -1143,6 +1377,7 @@ export function readSystemOneReportRows(
                 v.contract_version, v.from_cache, v.provider_attempted, v.failure,
                 v.estimated_cost_usd, v.judgments_json, v.stress_score, v.threshold,
                 v.halve_applied,
+                ${observedSelect},
                 p.realized_pnl_usd AS pos_realized_pnl_usd,
                 p.realized_pnl_sol AS pos_realized_pnl_sol,
                 p.timestamp AS pos_opened_at,

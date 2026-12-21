@@ -4429,3 +4429,55 @@ theorem net_bleed_min_age_ms_never_exceeds_floor :
   split
   · exact Nat.min_le_left _ _
   · exact Nat.le_refl _
+
+theorem systemone_cohort_floor_minimum_ten :
+    ∀ (minSamples : Nat), 10 ≤ systemone_cohort_floor minSamples := by
+  intro minSamples
+  unfold systemone_cohort_floor
+  exact Nat.le_max_left _ _
+
+theorem systemone_cohort_floor_thirty_is_fifteen :
+    systemone_cohort_floor 30 = 15 := by decide
+
+theorem systemone_cohort_floor_twenty_is_ten :
+    systemone_cohort_floor 20 = 10 := by decide
+
+theorem systemone_promotion_ready_implies_all_checks :
+    ∀ (total high low minSamples : Nat)
+      (avgLift highAvgPos winRateNonneg pfLift calibration brierBeats singleProvider : Bool),
+      systemone_promotion_ready total high low minSamples avgLift highAvgPos winRateNonneg
+        pfLift calibration brierBeats singleProvider = true →
+      avgLift = true ∧ highAvgPos = true ∧ winRateNonneg = true ∧ pfLift = true ∧
+        calibration = true ∧ brierBeats = true ∧ singleProvider = true := by
+  intro total high low minSamples avgLift highAvgPos winRateNonneg pfLift calibration
+    brierBeats singleProvider h
+  cases avgLift <;> cases highAvgPos <;> cases winRateNonneg <;> cases pfLift <;>
+    cases calibration <;> cases brierBeats <;> cases singleProvider <;>
+    simp [systemone_promotion_ready] at h ⊢
+
+theorem systemone_promotion_ready_one_vs_twenty_nine_blocked :
+    systemone_promotion_ready 30 1 29 30 true true true true true true true = false := by
+  decide
+
+theorem systemone_promotion_ready_balanced_witness :
+    systemone_promotion_ready 20 10 10 20 true true true true true true true = true := by
+  decide
+
+theorem systemone_promotion_ready_any_false_check_blocks :
+    ∀ (total high low minSamples : Nat),
+      systemone_promotion_ready total high low minSamples false true true true true true true =
+        false ∧
+      systemone_promotion_ready total high low minSamples true false true true true true true =
+        false ∧
+      systemone_promotion_ready total high low minSamples true true false true true true true =
+        false ∧
+      systemone_promotion_ready total high low minSamples true true true false true true true =
+        false ∧
+      systemone_promotion_ready total high low minSamples true true true true false true true =
+        false ∧
+      systemone_promotion_ready total high low minSamples true true true true true false true =
+        false ∧
+      systemone_promotion_ready total high low minSamples true true true true true true false =
+        false := by
+  intro total high low minSamples
+  simp [systemone_promotion_ready]

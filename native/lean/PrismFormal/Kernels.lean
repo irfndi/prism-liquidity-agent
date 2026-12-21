@@ -2028,3 +2028,24 @@ override (including 0 in tests); never inflated above the default. -/
 def net_bleed_min_age_ms
     (default_floor_ms : Nat) (has_override : Bool) (override_ms : Nat) : Nat :=
   if has_override then min default_floor_ms override_ms else default_floor_ms
+
+/-- System One promotion per-cohort floor (`buildSystemOneReport`): each
+stress cohort needs at least `max(10, ceil(minSamples/2))` closed samples —
+a 30-sample total split 1-vs-29 can never promote. -/
+def systemone_cohort_floor (min_samples : Nat) : Nat :=
+  max 10 ((min_samples + 1) / 2)
+
+/-- System One `readyForPromotion` conjunction over the caller-computed
+boolean checks (avg-PnL lift > 0, high-cohort avg PnL > 0, win-rate delta
+>= 0, profit-factor lift, calibration available, Brier beats the base
+rate, single provider/model/contract): every check must hold AND both
+cohorts must clear the floor AND the total must clear `min_samples`. -/
+def systemone_promotion_ready
+    (total high low min_samples : Nat)
+    (avg_lift high_avg_pos win_rate_nonneg pf_lift calibration brier_beats single_provider : Bool) :
+    Bool :=
+  decide (min_samples ≤ total) &&
+  decide (systemone_cohort_floor min_samples ≤ high) &&
+  decide (systemone_cohort_floor min_samples ≤ low) &&
+  avg_lift && high_avg_pos && win_rate_nonneg && pf_lift && calibration &&
+  brier_beats && single_provider

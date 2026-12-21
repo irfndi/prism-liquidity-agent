@@ -61,6 +61,12 @@ function finitePositive(value: number | null | undefined): number | null {
     : null;
 }
 
+function finiteNonNegative(value: number | null | undefined): number | null {
+  return value !== null && value !== undefined && Number.isFinite(value) && value >= 0
+    ? value
+    : null;
+}
+
 function sortedWindow(
   snapshots: ReadonlyArray<SystemOneSnapshotPoint>,
   openedAt: number,
@@ -69,7 +75,9 @@ function sortedWindow(
   return snapshots
     .filter(
       (point) =>
-        Number.isFinite(point.timestamp) && point.timestamp >= openedAt && point.timestamp <= closedAt,
+        Number.isFinite(point.timestamp) &&
+        point.timestamp >= openedAt &&
+        point.timestamp <= closedAt,
     )
     .slice()
     .sort((a, b) => a.timestamp - b.timestamp);
@@ -101,7 +109,7 @@ function washLabel(window: ReadonlyArray<SystemOneSnapshotPoint>): boolean | nul
   const turnovers = window.flatMap((point) => {
     if (!isMeasuredVolumeSource(point)) return [];
     const tvl = finitePositive(point.tvlUsd);
-    const volume = finitePositive(point.volume24hUsd);
+    const volume = finiteNonNegative(point.volume24hUsd);
     return tvl === null || volume === null ? [] : [volume / tvl];
   });
   if (turnovers.length < 2) return null;
@@ -122,8 +130,8 @@ function spikeLabel(window: ReadonlyArray<SystemOneSnapshotPoint>): boolean | nu
     // Fees are measured ONLY from the Data API (see systemone-report.ts).
     if (point.statsSource !== "datapi") return [];
     const tvl = finitePositive(point.tvlUsd);
-    const fees = finitePositive(point.fees24hUsd);
-    return tvl === null || fees === null ? [] : [(fees * 365) / tvl * 100];
+    const fees = finiteNonNegative(point.fees24hUsd);
+    return tvl === null || fees === null ? [] : [((fees * 365) / tvl) * 100];
   });
   if (feeAprs.length < 2) return null;
   const peak = Math.max(...feeAprs);

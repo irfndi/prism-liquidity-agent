@@ -1663,10 +1663,16 @@ describe("SQLite persistence + prism systemone report E2E", () => {
       expect(report.verdicts.total).toBe(4);
       expect(report.verdicts.failed).toBe(0);
       expect(report.verdicts.estimatedSpendUsd).toBeCloseTo(0.004, 6);
-      expect(report.coverage.closedLinkedSamples).toBe(4);
-      // No observed drain/manipulation/exhaustion labels exist: calibration is
-      // unavailable (never fabricated from positive PnL).
+      expect(report.coverage.closedLinked).toBe(4);
+      expect(report.coverage.closedPositionsInWindow).toBe(4);
+      expect(report.coverage.coverageRate).toBe(1);
+      expect(report.coverage.verdictLinkageRate).toBe(1);
+      // The label pipeline is wired (linking these already-closed positions
+      // stamped verdicts) but no pool snapshots exist, so every label is
+      // unknown: calibration is unavailable, never fabricated from PnL.
       expect(report.calibration.available).toBe(false);
+      expect(report.calibration.pipelineWired).toBe(true);
+      expect(report.calibration.reason).toContain("wired but");
       expect(report.calibration.reason).toContain("unavailable");
       expect(report.brier.drain_risk).toBeNull();
       expect(report.brier.wash_manipulation).toBeNull();
@@ -1685,8 +1691,13 @@ describe("SQLite persistence + prism systemone report E2E", () => {
       expect(report.expectancy.low.netPnlUsd).toBeCloseTo(-7, 10);
       expect(report.expectancy.lift.netPnlUsdDelta).toBeCloseTo(15, 10);
       expect(report.expectancy.lift.winRateDelta).toBeCloseTo(0.5, 10);
-      expect(report.readyForPromotion).toBe(true);
-      expect(parsed.readyForPromotion).toBe(true);
+      // Sound promotion gate: 2-vs-2 samples (per-cohort floor is 10) and no
+      // calibration labels can never promote, however good the lift looks.
+      expect(report.promotionChecks.perCohortMinSamples).toBe(false);
+      expect(report.promotionChecks.calibrationAvailable).toBe(false);
+      expect(report.promotionChecks.brierBeatsBaseRate).toBe(false);
+      expect(report.readyForPromotion).toBe(false);
+      expect(parsed.readyForPromotion).toBe(false);
 
       // Pure builder matches CLI (verification artifact is repeated in JSON).
       // Pin the pure report clock well away from UTC midnight so spendToday

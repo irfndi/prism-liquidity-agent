@@ -851,7 +851,7 @@ describe("System One report provider/model breakdown + filter (mixed Clef-2/Gemi
     expect(report.providers.byProviderModel).toHaveLength(1);
     expect(report.providers.byProviderModel[0]?.provider).toBe("opencode-go");
     // Coverage/expectancy follow the same scope.
-    expect(report.coverage.closedLinkedSamples).toBe(1);
+    expect(report.coverage.closedLinked).toBe(1);
     expect(report.expectancy.high.count).toBe(1);
     expect(report.expectancy.low.count).toBe(0);
   });
