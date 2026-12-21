@@ -91,7 +91,9 @@ returns a partial account set as if it were the wallet's positions.
   (`_rpcBatchRequest` build path consumed by the capability learning above;
   bins-around prefetch chunks heterogeneous slices to
   `PREFETCH_BINS_BATCH_CHUNK_SIZE = 4` per paced JSON-RPC batch so free-tier
-  per-call rate limits do not open the circuit).
+  per-call rate limits do not open the circuit). `fetchPositionMarkSlices`
+  batches the 1,192 B shares head + 8 B range tail slices in one JSON-RPC
+  call (expected-owner validated) instead of the 7,920 B full-position slice.
 - `engine/wire-meter.ts`: `installWireMeter`, `snapshotAndResetWireBytes`,
   `settleWireMeterResponses` — the meter that proves wire reductions.
 - Formal:
@@ -196,7 +198,7 @@ complete.
 | `native/tla/Resilience.tla`, `native/tla/CircuitBreakerOwnership.tla`, `native/tla/TxLanding.tla` + configs, `scripts/tla-verify.sh` | breaker/retry, half-open trial ownership (#738) and landing invariants; 2 + 2 + 4 configs |
 | `bench/adapter-retry.test.ts`, `bench/adapter-rpc-pool.test.ts`, `bench/adapter-rpc-dedupe.test.ts`, `bench/adapter-rpc-position-cache.test.ts`, `bench/rpc-pool-redaction-and-resilience.test.ts`, `bench/adapter-active-bin-memo.test.ts`, `bench/adapter-bin-slices.test.ts`, `bench/circuit-breaker-half-open.tear.ts`, `bench/tx-landing.test.ts`, `bench/wire-bytes.test.ts` | real-code companion tests (incl. the unmodeled #614 cache/capability surface, prefetch batch-size chunking, and #738 half-open trial ownership) |
 
-Last confirmed in sync at commit: `00434349`. Move that marker forward
+Last confirmed in sync at commit: `9f1bf070`. Move that marker forward
 only after re-running the check and reading the cited classifiers,
 `rpcCall`, landing verdicts, and cache invalidation paths. If a new
 cache or capability-learning rule lands, extend the tests first — and
