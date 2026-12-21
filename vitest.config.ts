@@ -27,6 +27,8 @@ if (typeof Bun === "undefined") {
 // v08-program-wiring's two fee-harvest tests deliberately keep their fixed
 // window (a leaked scheduler can emit a foreign "Scan cycle complete" line;
 // see the in-test comment), making the wall-clock boundary explicit there.
+// `cycle-budget-loop` (already integration before this hardening) received
+// the same latch conversion for its last bare-sleep race.
 const INTEGRATION_SUITES = [
   // Real program loop: daily-baseline correction + safety-pause wiring.
   "bench/baseline-stale-review.test.ts",
