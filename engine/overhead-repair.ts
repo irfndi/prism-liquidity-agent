@@ -194,6 +194,7 @@ function positionColumnExpr(db: Database, column: string, alias: string): string
 
 interface CandidateDbRow {
   readonly position_id: string;
+  readonly pool_address: string;
   readonly closed_at: number | null;
   readonly position_pubkey: string | null;
   readonly deposited_usd: number | null;
@@ -214,7 +215,69 @@ interface CandidateDbRow {
   readonly withdrawn_usd: number | null;
 }
 
-function toRepairCandidate(row: CandidateDbRow): OverheadRepairCandidate {
+interface SnapshotMintPair {
+  readonly tokenXMint: string;
+  readonly tokenYMint: string;
+}
+
+function readSnapshotMintPair(db: Database, poolAddress: string): SnapshotMintPair | null {
+  if (
+    !tableHasColumn(db, "pool_snapshots", "token_x_mint") ||
+    !tableHasColumn(db, "pool_snapshots", "token_y_mint")
+  ) {
+    return null;
+  }
+  // SAFETY: the SELECT projects the two TEXT token mint columns; rows are validated below.
+  const rows = db
+    .query(
+      `SELECT DISTINCT token_x_mint, token_y_mint
+         FROM pool_snapshots
+        WHERE pool_address = ?
+          AND token_x_mint IS NOT NULL AND TRIM(token_x_mint) <> ''
+          AND token_y_mint IS NOT NULL AND TRIM(token_y_mint) <> ''`,
+    )
+    .all(poolAddress) as Array<{ token_x_mint: string; token_y_mint: string }>;
+  // Ambiguous/conflicting snapshot mints fail closed; a DLMM pool cannot have
+  // two different token pairs.
+  if (rows.length !== 1) return null;
+  const row = rows[0]!;
+  return {
+    tokenXMint: row.token_x_mint.trim(),
+    tokenYMint: row.token_y_mint.trim(),
+  };
+}
+
+interface ResolvedMintPair {
+  readonly tokenXMint: string | null;
+  readonly tokenYMint: string | null;
+}
+
+function normalizeMint(value: string | null): string | null {
+  const trimmed = value?.trim() ?? "";
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function resolveCandidateMints(
+  tokenXMint: string | null,
+  tokenYMint: string | null,
+  snapshotPair: SnapshotMintPair | null,
+): ResolvedMintPair {
+  const currentX = normalizeMint(tokenXMint);
+  const currentY = normalizeMint(tokenYMint);
+  if (currentX !== null && currentY !== null) {
+    return { tokenXMint: currentX, tokenYMint: currentY };
+  }
+  if (snapshotPair === null) return { tokenXMint: currentX, tokenYMint: currentY };
+  const xConsistent = currentX === null || currentX === snapshotPair.tokenXMint;
+  const yConsistent = currentY === null || currentY === snapshotPair.tokenYMint;
+  if (!xConsistent || !yConsistent) return { tokenXMint: currentX, tokenYMint: currentY };
+  return {
+    tokenXMint: currentX ?? snapshotPair.tokenXMint,
+    tokenYMint: currentY ?? snapshotPair.tokenYMint,
+  };
+}
+
+function toRepairCandidate(row: CandidateDbRow, mints: ResolvedMintPair): OverheadRepairCandidate {
   return {
     positionId: row.position_id,
     closedAt: row.closed_at,
@@ -225,8 +288,8 @@ function toRepairCandidate(row: CandidateDbRow): OverheadRepairCandidate {
     entryAmountXUsd: row.entry_amount_x_usd,
     entryAmountYUsd: row.entry_amount_y_usd,
     entrySolPriceUsd: row.entry_sol_price_usd,
-    tokenXMint: row.token_x_mint,
-    tokenYMint: row.token_y_mint,
+    tokenXMint: mints.tokenXMint,
+    tokenYMint: mints.tokenYMint,
     enterMetadata: row.enter_metadata,
     exitMetadata: row.exit_metadata,
     cumulativeFeesClaimedUsd: row.cumulative_fees_claimed_usd ?? 0,
@@ -254,7 +317,7 @@ function readOverheadRepairCandidates(db: Database): OverheadRepairCandidate[] {
   // SAFETY: the SELECT projects the declared columns and matches CandidateDbRow.
   const rows = db
     .query(
-      `SELECT p.position_id, p.closed_at, p.position_pubkey, p.deposited_usd,
+      `SELECT p.position_id, p.pool_address, p.closed_at, p.position_pubkey, p.deposited_usd,
               p.realized_pnl_usd, ${overheadExpr},
               ${positionColumnExpr(db, "entry_amount_x_usd", "entry_amount_x_usd")},
               ${positionColumnExpr(db, "entry_amount_y_usd", "entry_amount_y_usd")},
@@ -286,9 +349,27 @@ function readOverheadRepairCandidates(db: Database): OverheadRepairCandidate[] {
         ORDER BY p.closed_at, p.position_id`,
     )
     .all(RENT_BASIS_EPOCH_MS) as CandidateDbRow[];
+  const snapshotMintsByPool = new Map<string, SnapshotMintPair | null>();
+  const snapshotMintsFor = (poolAddress: string): SnapshotMintPair | null => {
+    if (snapshotMintsByPool.has(poolAddress)) {
+      return snapshotMintsByPool.get(poolAddress) ?? null;
+    }
+    const pair = readSnapshotMintPair(db, poolAddress);
+    snapshotMintsByPool.set(poolAddress, pair);
+    return pair;
+  };
   return rows
     .filter((row) => !hasMeasuredEntryOverhead(row.entry_overhead_usd))
-    .map(toRepairCandidate);
+    .map((row) =>
+      toRepairCandidate(
+        row,
+        resolveCandidateMints(
+          row.token_x_mint,
+          row.token_y_mint,
+          snapshotMintsFor(row.pool_address),
+        ),
+      ),
+    );
 }
 
 function entryDepositLegValid(

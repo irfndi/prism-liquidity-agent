@@ -35,7 +35,7 @@ function makeDb(): Database {
   const db = new Database(":memory:");
   db.exec(`
     CREATE TABLE positions (
-      position_id TEXT PRIMARY KEY, closed_at INTEGER, position_pubkey TEXT,
+      position_id TEXT PRIMARY KEY, pool_address TEXT, closed_at INTEGER, position_pubkey TEXT,
       deposited_usd REAL, realized_pnl_usd REAL, realized_pnl_sol REAL,
       entry_overhead_usd REAL, entry_amount_x_usd REAL, entry_amount_y_usd REAL,
       entry_sol_price_usd REAL, token_x_mint TEXT, token_y_mint TEXT,
@@ -102,13 +102,14 @@ function seedClosedRow(
   });
   db.query(
     `INSERT INTO positions (
-        position_id, closed_at, position_pubkey, deposited_usd, realized_pnl_usd,
+        position_id, pool_address, closed_at, position_pubkey, deposited_usd, realized_pnl_usd,
         realized_pnl_sol, entry_overhead_usd, entry_amount_x_usd, entry_amount_y_usd,
         entry_sol_price_usd, token_x_mint, token_y_mint,
         cumulative_fees_claimed_usd, cumulative_rewards_claimed_usd
-     ) VALUES (?, ?, 'live-pubkey', ?, NULL, NULL, NULL, ?, ?, 50, ?, ?, 0.5, 0.2)`,
+     ) VALUES (?, ?, ?, 'live-pubkey', ?, NULL, NULL, NULL, ?, ?, 50, ?, ?, 0.5, 0.2)`,
   ).run(
     input.positionId,
+    POOL,
     CLOSED_AT,
     deposited,
     input.entryAmountXUsd,
@@ -340,6 +341,69 @@ describe("overhead repair from chain evidence", () => {
       .get() as { entry_overhead_usd: number | null; realized_pnl_usd: number | null };
     expect(stored.entry_overhead_usd).toBeNull();
     expect(stored.realized_pnl_usd).toBeNull();
+    db.close();
+  });
+
+  it("falls back to unambiguous pool_snapshots mints when position mints are missing", async () => {
+    const db = makeDb();
+    db.exec(`
+      CREATE TABLE pool_snapshots (
+        pool_address TEXT, timestamp INTEGER, token_x_mint TEXT, token_y_mint TEXT
+      );
+    `);
+    db.query("INSERT INTO pool_snapshots VALUES (?, ?, ?, ?)").run(POOL, 1, MEME, SOL);
+    db.query("INSERT INTO pool_snapshots VALUES (?, ?, ?, ?)").run(POOL, 2, MEME, SOL);
+    seedClosedRow(db, {
+      positionId: "pos-snapshot-mints",
+      tokenX: MEME,
+      tokenY: SOL,
+      entryAmountXUsd: 0,
+      entryAmountYUsd: 20,
+    });
+    db.query(
+      "UPDATE positions SET token_x_mint = NULL, token_y_mint = NULL WHERE position_id = ?",
+    ).run("pos-snapshot-mints");
+    const report = await repairClosedOverheadsFromChain({
+      db,
+      chain: chainWith([entryTx({ nativeLamports: 410_000_000n }), prepTx()]),
+      walletAddress: WALLET,
+      apply: true,
+    });
+    expect(report.repairable).toBe(1);
+    expect(report.applied).toBe(1);
+    expect(report.plans[0]?.entryOverheadUsd).toBeCloseTo(0.60025, 10);
+    expect(auditRows(readClosedPositions(db)).counts.ok).toBe(1);
+    db.close();
+  });
+
+  it("skips fallback mints when pool_snapshots has conflicting pairs", async () => {
+    const db = makeDb();
+    db.exec(`
+      CREATE TABLE pool_snapshots (
+        pool_address TEXT, timestamp INTEGER, token_x_mint TEXT, token_y_mint TEXT
+      );
+    `);
+    db.query("INSERT INTO pool_snapshots VALUES (?, ?, ?, ?)").run(POOL, 1, MEME, SOL);
+    db.query("INSERT INTO pool_snapshots VALUES (?, ?, ?, ?)").run(POOL, 2, USDC, SOL);
+    seedClosedRow(db, {
+      positionId: "pos-ambiguous-mints",
+      tokenX: MEME,
+      tokenY: SOL,
+      entryAmountXUsd: 0,
+      entryAmountYUsd: 20,
+    });
+    db.query(
+      "UPDATE positions SET token_x_mint = NULL, token_y_mint = NULL WHERE position_id = ?",
+    ).run("pos-ambiguous-mints");
+    const report = await repairClosedOverheadsFromChain({
+      db,
+      chain: chainWith([entryTx({ nativeLamports: 410_000_000n }), prepTx()]),
+      walletAddress: WALLET,
+      apply: true,
+    });
+    expect(report.repairable).toBe(0);
+    expect(report.applied).toBe(0);
+    expect(report.skipped[0]?.reason).toContain("adapter overhead");
     db.close();
   });
 });
