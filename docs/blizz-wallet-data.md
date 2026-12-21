@@ -41,7 +41,10 @@ All four keys are opt-in (see `docs/environment.md` for the full rows):
 
 When enabled, assessments are fetched in sequential batches of at most 10
 wallets (one Blizz fair-queue slot per batch), cached in the copy-signal
-consumer for 15 minutes, and negative-cached for 60 seconds after a failure.
+consumer for 15 minutes, and negative-cached for 60 seconds after a failure —
+including an HTTP 200 with an unusable shape or period mismatch that assesses
+none of the requested wallets. A partial response assessing at least one
+requested wallet caches normally; missing wallets stay unknown (fail-open).
 Fetches happen only when a pool would otherwise receive a boost.
 
 ## Privacy

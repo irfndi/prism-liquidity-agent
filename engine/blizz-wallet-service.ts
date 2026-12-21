@@ -297,13 +297,19 @@ function boundedErrorField<T>(value: T): string | null {
   return text;
 }
 
+/** Scrub the configured API key out of server-echoed text (a compromised endpoint could echo the Authorization header back in error fields). */
+function scrubSecret(text: string | null, secret: string): string | null {
+  if (text === null || secret.length === 0) return text;
+  return text.split(secret).join("***");
+}
+
 interface RawBlizzErrorBody {
   readonly error: unknown;
   readonly error_description: unknown;
   readonly request_id: unknown;
 }
 
-async function readErrorOutcome(res: Response): Promise<BlizzBatchOutcome> {
+async function readErrorOutcome(res: Response, secret: string): Promise<BlizzBatchOutcome> {
   let error: string | null = null;
   let errorDescription: string | null = null;
   let requestId: string | null = null;
@@ -312,9 +318,9 @@ async function readErrorOutcome(res: Response): Promise<BlizzBatchOutcome> {
     if (isNonNullObject(body)) {
       // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
       const parsed = body as RawBlizzErrorBody;
-      error = boundedErrorField(parsed.error);
-      errorDescription = boundedErrorField(parsed.error_description);
-      requestId = boundedErrorField(parsed.request_id);
+      error = scrubSecret(boundedErrorField(parsed.error), secret);
+      errorDescription = scrubSecret(boundedErrorField(parsed.error_description), secret);
+      requestId = scrubSecret(boundedErrorField(parsed.request_id), secret);
     }
   } catch {
     // Non-JSON error bodies keep the numeric status only.
@@ -329,8 +335,8 @@ async function readErrorOutcome(res: Response): Promise<BlizzBatchOutcome> {
  * is sent only when {@link shouldSendBlizzApiKey} allows it; a missing key
  * short-circuits to a `missing_api_key` outcome without any HTTP call. This
  * low-level fetch deliberately still runs against a remote-HTTP URL (without
- * the header) so the CLI can surface the server's 401 as `access_denied`;
- * the consumer overlay adds its own zero-call remote-HTTP skip on top.
+ * the header); the CLI refuses remote-cleartext URLs itself before calling,
+ * and the consumer overlay adds its own zero-call remote-HTTP skip on top.
  */
 export async function fetchBlizzAssessBatch(
   wallets: ReadonlyArray<string>,
@@ -361,14 +367,15 @@ export async function fetchBlizzAssessBatch(
       body: JSON.stringify({ wallets: [...wallets], period }),
       signal: AbortSignal.timeout(PER_REQUEST_TIMEOUT_MS),
     });
-    if (!res.ok) return await readErrorOutcome(res);
+    if (!res.ok) return await readErrorOutcome(res, key);
     const raw: unknown = await res.json();
     return { raw, httpStatus: res.status, error: null, errorDescription: null, requestId: null };
   } catch (err) {
     return {
       raw: null,
       httpStatus: null,
-      error: err instanceof Error ? boundedDisplayText(err.message) : "request_failed",
+      error:
+        err instanceof Error ? scrubSecret(boundedDisplayText(err.message), key) : "request_failed",
       errorDescription: null,
       requestId: null,
     };
@@ -384,8 +391,13 @@ interface DetailedAssessResult {
  * Detailed fail-open assess used by both the consumer wrapper and the CLI
  * cache: sequential batches of 10 under one ~20s overall budget (the server
  * queue can wait 10s per request; wallets past the deadline stay unknown).
- * Any batch failure marks the whole result failed so the cache negative-
- * backs-off instead of pinning a partial picture for the full TTL.
+ * Any transport batch failure marks the whole result failed so the cache
+ * negative-backs-off instead of pinning a partial picture for the full TTL.
+ * An HTTP 200 whose shape is unusable (bad top-level shape, period
+ * mismatch, empty) and which yields ZERO usable assessments for the
+ * requested wallets also counts as a failure (60s backoff); a partial 200
+ * assessing at least one requested wallet caches normally and the missing
+ * wallets stay unknown (fail-open).
  */
 interface AssessPrecheck {
   readonly unique: ReadonlyArray<string>;
@@ -427,6 +439,70 @@ function deadlineExceeded(
   return true;
 }
 
+interface BatchAssessOutcome {
+  readonly transportFailed: boolean;
+  readonly unusable200: boolean;
+}
+
+/** Fetch and merge one batch; classifies transport failure vs unusable-200 vs usable. */
+async function assessOneBatch(
+  batch: ReadonlyArray<string>,
+  settings: BlizzAssessSettings,
+  period: BlizzAssessPeriodDays,
+  fetchImpl: FetchLike | undefined,
+  options: BlizzAssessOptions | undefined,
+  assessments: Map<string, BlizzWalletAssessment>,
+): Promise<BatchAssessOutcome> {
+  const outcome = await fetchBlizzAssessBatch(batch, settings, fetchImpl);
+  if (outcome.raw === null) {
+    options?.onBatchFailure?.();
+    logger.warn("Blizz wallet assess batch failed — those wallets stay unknown (fail-open)", {
+      wallets: batch.length,
+      status: outcome.httpStatus,
+      error: outcome.error,
+      requestId: outcome.requestId,
+    });
+    return { transportFailed: true, unusable200: false };
+  }
+  const parsed = parseBlizzAssessResponse(outcome.raw, batch, period);
+  if (parsed.size === 0) {
+    logger.warn(
+      "Blizz wallet assess returned an unusable 200 response — those wallets stay unknown (fail-open)",
+      { wallets: batch.length, status: outcome.httpStatus },
+    );
+    return { transportFailed: false, unusable200: true };
+  }
+  for (const [wallet, assessment] of parsed) {
+    assessments.set(wallet, assessment);
+  }
+  return { transportFailed: false, unusable200: false };
+}
+
+async function assessBatches(
+  unique: ReadonlyArray<string>,
+  period: BlizzAssessPeriodDays,
+  settings: BlizzAssessSettings,
+  fetchImpl: FetchLike | undefined,
+  options: BlizzAssessOptions | undefined,
+  assessments: Map<string, BlizzWalletAssessment>,
+): Promise<{ failed: boolean; sawUnusable200: boolean }> {
+  const deadline = Date.now() + OVERALL_BUDGET_MS;
+  let failed = false;
+  let sawUnusable200 = false;
+  for (let start = 0; start < unique.length; start += BATCH_SIZE) {
+    if (deadlineExceeded(deadline, unique, assessments.size)) {
+      failed = true;
+      options?.onBatchFailure?.();
+      break;
+    }
+    const batch = unique.slice(start, start + BATCH_SIZE);
+    const outcome = await assessOneBatch(batch, settings, period, fetchImpl, options, assessments);
+    failed = failed || outcome.transportFailed;
+    sawUnusable200 = sawUnusable200 || outcome.unusable200;
+  }
+  return { failed, sawUnusable200 };
+}
+
 async function assessDetailed(
   wallets: ReadonlyArray<string>,
   settings: BlizzAssessSettings,
@@ -437,30 +513,17 @@ async function assessDetailed(
   const precheck = assessPrecheck(wallets, settings, options);
   if (!("unique" in precheck)) return precheck;
   const { unique, period } = precheck;
-  const deadline = Date.now() + OVERALL_BUDGET_MS;
-  let failed = false;
-  for (let start = 0; start < unique.length; start += BATCH_SIZE) {
-    if (deadlineExceeded(deadline, unique, assessments.size)) {
-      failed = true;
-      options?.onBatchFailure?.();
-      break;
-    }
-    const batch = unique.slice(start, start + BATCH_SIZE);
-    const outcome = await fetchBlizzAssessBatch(batch, settings, fetchImpl);
-    if (outcome.raw === null) {
-      failed = true;
-      options?.onBatchFailure?.();
-      logger.warn("Blizz wallet assess batch failed — those wallets stay unknown (fail-open)", {
-        wallets: batch.length,
-        status: outcome.httpStatus,
-        error: outcome.error,
-        requestId: outcome.requestId,
-      });
-      continue;
-    }
-    for (const [wallet, assessment] of parseBlizzAssessResponse(outcome.raw, batch, period)) {
-      assessments.set(wallet, assessment);
-    }
+  const { failed, sawUnusable200 } = await assessBatches(
+    unique,
+    period,
+    settings,
+    fetchImpl,
+    options,
+    assessments,
+  );
+  if (!failed && sawUnusable200 && assessments.size === 0) {
+    options?.onBatchFailure?.();
+    return { assessments, failed: true };
   }
   return { assessments, failed };
 }

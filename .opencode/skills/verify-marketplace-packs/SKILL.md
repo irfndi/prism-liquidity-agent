@@ -60,7 +60,9 @@ description: Check the marketplace config-pack and copy-signal v2 invariants (st
   `do_not_copy` verdict excludes that allowlisted wallet from the bounded
   ≤0.05 boost (`CopySignalResult.blizzDisqualifiedWallets`, v1 signals count
   as ignored). `watch`/`no_data`/unknown verdicts and every transport/parse
-  failure fail OPEN to the legacy boost; the v2 cap clamp, creator EXIT hint,
+  failure fail OPEN to the legacy boost (a zero-usable 200 response backs off
+  60s like a transport failure; a partial response caches with missing wallets
+  unknown); the v2 cap clamp, creator EXIT hint,
   replay consumption, and local EXIT byte-identity are unaffected. Blizz
   grades coin-trading wallets, not DLMM LP skill.
 

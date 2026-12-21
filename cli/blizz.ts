@@ -5,6 +5,7 @@ import {
   normalizeBlizzApiUrl,
   parseBlizzAssessResponse,
   resolveBlizzAssessPeriodDays,
+  shouldSendBlizzApiKey,
   type BlizzAssessPeriodDays,
   type BlizzGateAssessment,
   type BlizzTier,
@@ -150,7 +151,11 @@ function walletView(assessment: BlizzWalletAssessment | undefined, wallet: strin
   };
 }
 
-function formatHumanViews(views: ReadonlyArray<WalletView>, period: BlizzAssessPeriodDays): string {
+function formatHumanViews(
+  views: ReadonlyArray<WalletView>,
+  period: BlizzAssessPeriodDays,
+  missing: ReadonlyArray<string>,
+): string {
   const lines = [`Blizz wallet assessments (period ${period}d, read-only)`];
   for (const view of views) {
     const verdict = view.verdict ?? "unknown";
@@ -164,6 +169,11 @@ function formatHumanViews(views: ReadonlyArray<WalletView>, period: BlizzAssessP
     for (const gate of view.gates) {
       lines.push(`    gate ${gate.id}: ${gate.status}${gate.title ? ` — ${gate.title}` : ""}`);
     }
+  }
+  if (missing.length > 0) {
+    lines.push(
+      `warning: ${missing.length} requested wallet(s) missing from the Blizz response (treated as unknown): ${missing.join(", ")}`,
+    );
   }
   return lines.join("\n");
 }
@@ -186,13 +196,26 @@ async function runAssess(walletsArg: ReadonlyArray<string>, options: AssessOptio
     blizzWalletAssessEnabled: true,
     blizzWalletAssessPeriodDays: period,
   };
+  // Refuse remote cleartext locally: the key must never travel over plain
+  // HTTP to a non-loopback host. Loopback HTTP stays allowed for local stubs.
+  if (!shouldSendBlizzApiKey(settings)) {
+    failJson({
+      code: "insecure_blizz_url",
+      message:
+        "BLIZZ_API_URL must be HTTPS (or loopback HTTP for a local stub) — refusing to send the API key over remote cleartext HTTP",
+    });
+  }
   const assessments = await fetchAllAssessments(wallets, settings, period);
   const views = wallets.map((wallet) => walletView(assessments.get(wallet), wallet));
+  // Deterministic exit semantics: a valid 200 that omits requested wallets
+  // still exits 0; omissions are reported (`missing`) and treated as unknown
+  // (fail-open), never as an error.
+  const missing = wallets.filter((wallet) => !assessments.has(wallet));
   if (json) {
-    console.log(JSON.stringify({ ok: true, period, wallets: views }, null, 2));
+    console.log(JSON.stringify({ ok: true, period, missing, wallets: views }, null, 2));
     return;
   }
-  console.log(formatHumanViews(views, period));
+  console.log(formatHumanViews(views, period, missing));
 }
 
 const assessCommand = new Command("assess")

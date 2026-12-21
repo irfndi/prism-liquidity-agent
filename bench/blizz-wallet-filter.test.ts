@@ -347,6 +347,24 @@ describe("blizz service fetch", () => {
     expect(missing.error).toBe("missing_api_key");
     expect(missing.httpStatus).toBeNull();
   });
+
+  it("scrubs the configured key out of server-echoed error text", async () => {
+    const { fetchImpl } = recordingFetch(() =>
+      jsonResponse(
+        {
+          error: "echo Bearer sk_test_blizz",
+          error_description: "your Authorization: Bearer sk_test_blizz was rejected",
+          request_id: "req_echo",
+        },
+        403,
+      ),
+    );
+    const outcome = await fetchBlizzAssessBatch([W1], ENABLED, fetchImpl);
+    expect(outcome.httpStatus).toBe(403);
+    expect(JSON.stringify(outcome)).not.toContain("sk_test_blizz");
+    expect(outcome.errorDescription).toContain("***");
+    expect(outcome.error).not.toContain("sk_test_blizz");
+  });
 });
 
 // ─── Consumer integration through CopySignalLive ────────────────────────────
@@ -516,6 +534,55 @@ describe("copy consumer blizz filtering (v1)", () => {
       }
       // One failed fetch, silence inside the 60s backoff, one retry after it.
       expect(blizzCalls(), scenario.name).toBe(2);
+    }
+  });
+
+  it("zero-usable 200 responses back off 60s like transport failures, not the 15min TTL", async () => {
+    const handlers: ReadonlyArray<{ name: string; handler: BlizzHandler }> = [
+      {
+        name: "wallets not an array",
+        handler: () => jsonResponse({ period: 14, wallets: "nope" }),
+      },
+      {
+        name: "empty wallets array",
+        handler: () => jsonResponse({ period: 14, wallets: [] }),
+      },
+      {
+        name: "top-level period mismatch",
+        handler: () => jsonResponse(blizzBody({ [W1]: "do_not_copy" }, 7)),
+      },
+    ];
+    for (const scenario of handlers) {
+      const { results, blizzCalls } = await runConsumer(v1Payload([W1]), scenario.handler, [
+        { pool: POOL, now: NOW },
+        { pool: POOL, now: NOW + 30_000 },
+        { pool: POOL, now: NOW + 61_000 },
+      ]);
+      for (const result of results) {
+        expect(result, scenario.name).toEqual({ boost: 0.05, wallets: [W1], ignored: 0 });
+      }
+      // Failed fetch, silence inside the 60s backoff, one retry after it —
+      // the zero-usable 200 must NOT sit in cache for 15 minutes.
+      expect(blizzCalls(), scenario.name).toBe(2);
+    }
+  });
+
+  it("partial 200 assessing one wallet caches 15min; the missing wallet stays unknown (fail-open)", async () => {
+    const { results, blizzCalls } = await runConsumer(
+      v1Payload([W1, W2]),
+      // Only W2 is assessed (do_not_copy); W1 is omitted from the response.
+      () => jsonResponse(blizzBody({ [W2]: "do_not_copy" })),
+      [
+        { pool: POOL, now: NOW },
+        { pool: POOL, now: NOW + 14 * 60_000 },
+      ],
+    );
+    expect(blizzCalls()).toBe(1);
+    for (const result of results) {
+      expect(result.boost).toBe(0.05);
+      expect(result.wallets).toEqual([W1]);
+      expect(result.ignored).toBe(1);
+      expect(result.blizzDisqualifiedWallets).toEqual([W2]);
     }
   });
 
@@ -828,6 +895,7 @@ interface CliWalletEntry {
 interface CliAssessEnvelope {
   readonly ok: boolean;
   readonly period: number;
+  readonly missing: string[];
   readonly wallets: CliWalletEntry[];
 }
 
@@ -993,5 +1061,68 @@ describe("prism blizz assess CLI (loopback stub E2E)", () => {
     });
     expect(badPeriod.code).toBe(1);
     expect(JSON.parse(badPeriod.stdout)).toMatchObject({ ok: false, code: "invalid_period" });
+  }, 180_000);
+
+  it("refuses a remote cleartext HTTP URL locally before any network call", async () => {
+    const run = await runCli(["blizz", "assess", W1, "--json"], {
+      BLIZZ_API_KEY: "sk_test_blizz",
+      BLIZZ_API_URL: "http://blizz.example.com/api/v1",
+    });
+    expect(run.code).toBe(1);
+    expect(JSON.parse(run.stdout)).toMatchObject({ ok: false, code: "insecure_blizz_url" });
+    expect(run.stdout).not.toContain("sk_test_blizz");
+  }, 180_000);
+
+  it("reports wallets omitted from a valid 200 as missing (JSON + human), still exiting 0", async () => {
+    const stub = await startBlizzStub((body) => ({
+      status: 200,
+      body: blizzBody({ [body.wallets[0]!]: "copy_small" }, body.period),
+    }));
+    try {
+      const jsonRun = await runCli(["blizz", "assess", W1, W2, "--json"], {
+        BLIZZ_API_KEY: "sk_test_blizz",
+        BLIZZ_API_URL: stub.baseUrl,
+      });
+      expect(jsonRun.code, jsonRun.stderr).toBe(0);
+      // SAFETY: the CLI success envelope shape is pinned by interface above and asserted field-by-field below.
+      const envelope = JSON.parse(jsonRun.stdout) as CliAssessEnvelope;
+      expect(envelope.missing).toEqual([W2]);
+      const wallets = envelope.wallets;
+      expect(wallets[0]).toMatchObject({ wallet: W1, verdict: "copy_small" });
+      expect(wallets[1]).toMatchObject({ wallet: W2, verdict: null, disqualified: false });
+
+      const humanRun = await runCli(["blizz", "assess", W1, W2], {
+        BLIZZ_API_KEY: "sk_test_blizz",
+        BLIZZ_API_URL: stub.baseUrl,
+      });
+      expect(humanRun.code, humanRun.stderr).toBe(0);
+      expect(humanRun.stdout).toContain("missing from the Blizz response");
+      expect(humanRun.stdout).toContain(W2);
+    } finally {
+      await stub.close();
+    }
+  }, 180_000);
+
+  it("never echoes the API key when a 403 body repeats it back", async () => {
+    const stub = await startBlizzStub(() => ({
+      status: 403,
+      body: {
+        error: "forbidden",
+        error_description: "rejected Authorization: Bearer sk_test_blizz",
+        request_id: "req_echo_cli",
+      },
+    }));
+    try {
+      const run = await runCli(["blizz", "assess", W1, "--json"], {
+        BLIZZ_API_KEY: "sk_test_blizz",
+        BLIZZ_API_URL: stub.baseUrl,
+      });
+      expect(run.code).toBe(1);
+      expect(run.stdout).not.toContain("sk_test_blizz");
+      expect(run.stdout).toContain("***");
+      expect(run.stdout).toContain("req_echo_cli");
+    } finally {
+      await stub.close();
+    }
   }, 180_000);
 });
