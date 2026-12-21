@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.2
+
+### Patch Changes
+
+- 40482de: Allow `audit-pnl --apply-overhead-repair` to recover pool token mints from an unambiguous `pool_snapshots` pair when legacy position rows have NULL `token_x_mint`/`token_y_mint`. Conflicting or missing snapshot mints still fail closed (no fabricated overhead), and SOL-leg deposit handling remains fail-closed.
+- fabf5a9: Add an additive `economicAccounting` block to `prism report`: reports closed-trade net realized PnL alongside synthetic settlement recovery (`rollback:` / `orphan:` confirmed jobs, recovered proceeds, and unbooked `execution_cost_usd` swap spread) with explicit provenance and an `economicNetIncludingSettlementSpreadUsd` adjusted-net field. Closed-trade performance cohorts and the Fabriq/LP-score diagnostic are unchanged.
+
 ## 0.11.1
 
 ### Patch Changes
