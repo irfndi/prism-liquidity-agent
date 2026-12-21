@@ -1,16 +1,20 @@
 /**
- * Revert-style range-width cohort diagnostic for closed trades.
+ * Closed-trade cohort diagnostics for the local ledger.
  *
- * Buckets closed positions by the geometric total width of their ENTRY range
- * (`(1 + binStep/10_000)^bins - 1`) so gross-fee / net-realized performance
- * can be compared across micro, narrow, wide, and ultra-wide ranges. Mirrors
- * the cohort framing used by Revert Finance's public LP studies while keeping
- * Prism's own ledger semantics: PnL is net realized USD (fees, divergence/IL,
- * and costs already booked), never gross APR, and unknown range metadata is
- * counted separately rather than fabricated into a bucket.
+ * - Range-width cohorts (Revert-style): bucket closed positions by the
+ *   geometric total width of their ENTRY range
+ *   (`(1 + binStep/10_000)^bins - 1`) so fee / net-realized performance can
+ *   be compared across micro, narrow, wide, and ultra-wide ranges.
+ * - Ticket-size cohorts: bucket by deposited USD so dust tickets and fixed
+ *   per-ticket costs are visible separately from larger concentrated tickets.
+ *
+ * Both keep Prism's ledger semantics: PnL is net realized USD (fees,
+ * divergence/IL, and costs already booked), never gross APR, and unknown
+ * metadata is counted separately rather than fabricated into a bucket.
  */
 
 export type RangeCohortKey = "micro" | "narrow" | "wide" | "ultra-wide";
+export type TicketSizeCohortKey = "dust" | "small" | "mid" | "large" | "whale";
 
 interface RangeCohortBucketDefinition {
   readonly key: RangeCohortKey;
@@ -24,10 +28,27 @@ const RANGE_COHORT_BUCKETS: ReadonlyArray<RangeCohortBucketDefinition> = [
   { key: "ultra-wide", label: "50%+" },
 ];
 
+interface TicketSizeCohortBucketDefinition {
+  readonly key: TicketSizeCohortKey;
+  readonly label: string;
+  readonly minUsd: number;
+  readonly maxUsd: number | null;
+}
+
+const TICKET_SIZE_COHORT_BUCKETS: ReadonlyArray<TicketSizeCohortBucketDefinition> = [
+  { key: "dust", label: "<$15", minUsd: 0, maxUsd: 15 },
+  { key: "small", label: "$15-25", minUsd: 15, maxUsd: 25 },
+  { key: "mid", label: "$25-40", minUsd: 25, maxUsd: 40 },
+  { key: "large", label: "$40-60", minUsd: 40, maxUsd: 60 },
+  { key: "whale", label: "$60+", minUsd: 60, maxUsd: null },
+];
+
 const RANGE_COHORT_NOTE =
   "diagnostic only: geometric total range width from ENTRY bins and pool binStep; net realized PnL includes fees, divergence/IL, and costs (not gross APR)";
+const TICKET_SIZE_COHORT_NOTE =
+  "diagnostic only: buckets closed trades by deposited USD; net realized PnL includes fees, divergence/IL, and costs (not gross APR)";
 
-export interface RangeCohortTradeInput {
+export interface ClosedTradeCohortInput {
   readonly rangeWidthPct: number | null;
   readonly depositedUsd: number | null;
   readonly realizedPnlUsd: number | null;
@@ -37,8 +58,7 @@ export interface RangeCohortTradeInput {
   readonly closedAtMs: number | null;
 }
 
-export interface RangeCohortStats {
-  readonly key: RangeCohortKey;
+interface ClosedTradeCohortStatsFields {
   readonly label: string;
   readonly closedTrades: number;
   readonly pricedTrades: number;
@@ -56,11 +76,27 @@ export interface RangeCohortStats {
   readonly medianHoldMinutes: number | null;
 }
 
+export interface RangeCohortStats extends ClosedTradeCohortStatsFields {
+  readonly key: RangeCohortKey;
+}
+
+export interface TicketSizeCohortStats extends ClosedTradeCohortStatsFields {
+  readonly key: TicketSizeCohortKey;
+}
+
 export interface ReportRangeCohortsBlock {
   readonly buckets: ReadonlyArray<RangeCohortStats>;
   readonly closedTrades: number;
   readonly coveredTrades: number;
   readonly unknownRangeTrades: number;
+  readonly note: string;
+}
+
+export interface ReportTicketSizeCohortsBlock {
+  readonly buckets: ReadonlyArray<TicketSizeCohortStats>;
+  readonly closedTrades: number;
+  readonly coveredTrades: number;
+  readonly unknownDepositTrades: number;
   readonly note: string;
 }
 
@@ -100,6 +136,19 @@ function rangeCohortKeyForWidth(widthPct: number | null | undefined): RangeCohor
   return "ultra-wide";
 }
 
+function ticketSizeCohortKeyForDeposit(
+  depositedUsd: number | null | undefined,
+): TicketSizeCohortKey | null {
+  const deposit = finiteNumberOrNull(depositedUsd);
+  if (deposit === null || deposit <= 0) return null;
+  for (const bucket of TICKET_SIZE_COHORT_BUCKETS) {
+    if (deposit >= bucket.minUsd && (bucket.maxUsd === null || deposit < bucket.maxUsd)) {
+      return bucket.key;
+    }
+  }
+  return null;
+}
+
 function median(values: ReadonlyArray<number>): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((left, right) => left - right);
@@ -108,8 +157,8 @@ function median(values: ReadonlyArray<number>): number | null {
 }
 
 function sumFinite(
-  rows: ReadonlyArray<RangeCohortTradeInput>,
-  pick: (row: RangeCohortTradeInput) => number | null,
+  rows: ReadonlyArray<ClosedTradeCohortInput>,
+  pick: (row: ClosedTradeCohortInput) => number | null,
   options: { readonly nonNegative?: boolean } = {},
 ): number {
   let total = 0;
@@ -120,14 +169,14 @@ function sumFinite(
   return total;
 }
 
-function holdMinutesOf(row: RangeCohortTradeInput): number | null {
+function holdMinutesOf(row: ClosedTradeCohortInput): number | null {
   const opened = finiteNumberOrNull(row.openedAtMs);
   const closed = finiteNumberOrNull(row.closedAtMs);
   if (opened === null || closed === null || closed < opened) return null;
   return (closed - opened) / 60_000;
 }
 
-function medianHoldMinutesOf(rows: ReadonlyArray<RangeCohortTradeInput>): number | null {
+function medianHoldMinutesOf(rows: ReadonlyArray<ClosedTradeCohortInput>): number | null {
   const durations: number[] = [];
   for (const row of rows) {
     const minutes = holdMinutesOf(row);
@@ -146,7 +195,7 @@ interface BucketRealizedStats {
   readonly netRealizedPnlUsd: number;
 }
 
-function realizedStatsOf(rows: ReadonlyArray<RangeCohortTradeInput>): BucketRealizedStats {
+function realizedStatsOf(rows: ReadonlyArray<ClosedTradeCohortInput>): BucketRealizedStats {
   const stats = {
     pricedTrades: 0,
     wins: 0,
@@ -174,17 +223,14 @@ function realizedStatsOf(rows: ReadonlyArray<RangeCohortTradeInput>): BucketReal
   return stats;
 }
 
-function summarizeBucket(
-  definition: RangeCohortBucketDefinition,
-  rows: ReadonlyArray<RangeCohortTradeInput>,
-): RangeCohortStats {
+function summarizeCohortFields(
+  rows: ReadonlyArray<ClosedTradeCohortInput>,
+): Omit<ClosedTradeCohortStatsFields, "label"> {
   const realized = realizedStatsOf(rows);
   const claimedFeesUsd = sumFinite(rows, (row) => row.cumulativeFeesClaimedUsd);
   const claimedRewardsUsd = sumFinite(rows, (row) => row.cumulativeRewardsClaimedUsd);
   const priced = realized.pricedTrades > 0;
   return {
-    key: definition.key,
-    label: definition.label,
     closedTrades: rows.length,
     pricedTrades: realized.pricedTrades,
     unpricedTrades: rows.length - realized.pricedTrades,
@@ -205,11 +251,33 @@ function summarizeBucket(
   };
 }
 
+function summarizeRangeBucket(
+  definition: RangeCohortBucketDefinition,
+  rows: ReadonlyArray<ClosedTradeCohortInput>,
+): RangeCohortStats {
+  return {
+    ...summarizeCohortFields(rows),
+    key: definition.key,
+    label: definition.label,
+  };
+}
+
+function summarizeTicketSizeBucket(
+  definition: TicketSizeCohortBucketDefinition,
+  rows: ReadonlyArray<ClosedTradeCohortInput>,
+): TicketSizeCohortStats {
+  return {
+    ...summarizeCohortFields(rows),
+    key: definition.key,
+    label: definition.label,
+  };
+}
+
 /** Fixed-order range buckets plus explicit unknown-range coverage counts. */
 export function summarizeRangeCohorts(
-  rows: ReadonlyArray<RangeCohortTradeInput>,
+  rows: ReadonlyArray<ClosedTradeCohortInput>,
 ): ReportRangeCohortsBlock {
-  const groups = new Map<RangeCohortKey, RangeCohortTradeInput[]>(
+  const groups = new Map<RangeCohortKey, ClosedTradeCohortInput[]>(
     RANGE_COHORT_BUCKETS.map((bucket) => [bucket.key, []]),
   );
   let unknownRangeTrades = 0;
@@ -222,7 +290,7 @@ export function summarizeRangeCohorts(
     }
   }
   const buckets = RANGE_COHORT_BUCKETS.map((definition) =>
-    summarizeBucket(definition, groups.get(definition.key)!),
+    summarizeRangeBucket(definition, groups.get(definition.key)!),
   );
   return {
     buckets,
@@ -230,5 +298,33 @@ export function summarizeRangeCohorts(
     coveredTrades: rows.length - unknownRangeTrades,
     unknownRangeTrades,
     note: RANGE_COHORT_NOTE,
+  };
+}
+
+/** Fixed-order deposit-size buckets plus unknown-deposit coverage counts. */
+export function summarizeTicketSizeCohorts(
+  rows: ReadonlyArray<ClosedTradeCohortInput>,
+): ReportTicketSizeCohortsBlock {
+  const groups = new Map<TicketSizeCohortKey, ClosedTradeCohortInput[]>(
+    TICKET_SIZE_COHORT_BUCKETS.map((bucket) => [bucket.key, []]),
+  );
+  let unknownDepositTrades = 0;
+  for (const row of rows) {
+    const key = ticketSizeCohortKeyForDeposit(row.depositedUsd);
+    if (key === null) {
+      unknownDepositTrades += 1;
+    } else {
+      groups.get(key)!.push(row);
+    }
+  }
+  const buckets = TICKET_SIZE_COHORT_BUCKETS.map((definition) =>
+    summarizeTicketSizeBucket(definition, groups.get(definition.key)!),
+  );
+  return {
+    buckets,
+    closedTrades: rows.length,
+    coveredTrades: rows.length - unknownDepositTrades,
+    unknownDepositTrades,
+    note: TICKET_SIZE_COHORT_NOTE,
   };
 }

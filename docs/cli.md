@@ -240,10 +240,12 @@ prism scan-diag --top 20 --pages 3
 Local-ledger markouts, capital-time, limits, performance, range-width cohorts
 (`rangeCohorts` in `--json`: micro `<5%`, narrow `5-20%`, wide `20-50%`, and
 ultra-wide `50%+` buckets over closed trades with entry range width / net
-realized PnL / win rate / median hold), charts, and the additive internal LP
-score diagnostic (`lpScore` in `--json`: USD + SOL month-to-date plus trailing
-7d/30d). All diagnostic only — not an official Fabriq score, with no trading or
-risk-gate authority.
+realized PnL / win rate / median hold), ticket-size cohorts
+(`ticketSizeCohorts` in `--json`: `<$15`, `$15-25`, `$25-40`, `$40-60`,
+`$60+` deposit buckets with the same closed-trade diagnostics), charts, and
+the additive internal LP score diagnostic (`lpScore` in `--json`: USD + SOL
+month-to-date plus trailing 7d/30d). All diagnostic only — not an official
+Fabriq score, with no trading or risk-gate authority.
 
 - `--json` — stable report envelope (frozen contract validated)
 - `--charts` — ASCII charts in human output
