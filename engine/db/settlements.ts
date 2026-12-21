@@ -227,6 +227,16 @@ function parseSettlementAsset(value: string, contractError: ContractErrorFactory
   });
 }
 
+/** Claim-lease fields of a stored row (absent on pre-v50 rows). */
+function settlementClaimFields(row: DbRow) {
+  return {
+    ...(row.claim_owner != null ? { claimOwner: String(row.claim_owner) } : undefined),
+    ...(row.claim_expires_at != null
+      ? { claimExpiresAt: Number(row.claim_expires_at) }
+      : undefined),
+  };
+}
+
 function rowToSettlementJob(row: DbRow, contractError: ContractErrorFactory): SettlementJobRecord {
   return {
     id: String(row.id),
@@ -252,6 +262,7 @@ function rowToSettlementJob(row: DbRow, contractError: ContractErrorFactory): Se
     ...(row.chunk_remainder_atomic != null
       ? { chunkRemainderAtomic: String(row.chunk_remainder_atomic) }
       : undefined),
+    ...settlementClaimFields(row),
     expiresAt: Number(row.expires_at),
     // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
     error: row.error === null ? null : String(row.error as unknown),
@@ -279,6 +290,16 @@ interface SettlementStore {
           readonly negativeResidual: boolean;
         }
       | undefined;
+  }) => Effect.Effect<void, Error>;
+  readonly claimSettlementJob: (input: {
+    readonly id: string;
+    readonly owner: string;
+    readonly now: number;
+    readonly leaseExpiresAt: number;
+  }) => Effect.Effect<boolean, Error>;
+  readonly releaseSettlementJobClaim: (input: {
+    readonly id: string;
+    readonly owner: string;
   }) => Effect.Effect<void, Error>;
   readonly saveSettlementJob: (job: SettlementJobRecord) => Effect.Effect<void, Error>;
   readonly getSettlementJob: (id: string) => Effect.Effect<SettlementJobRecord | null, Error>;
@@ -374,6 +395,53 @@ export function createSettlementStore(
             : new Error(
                 `finalizeSettlementGroup failed: ${error instanceof Error ? error.message : String(error)}`,
               ),
+      }),
+
+    claimSettlementJob: (input) =>
+      // Single-statement conditional UPDATE: SQLite makes it atomic, so two
+      // workers racing the same due row cannot both transition the claim.
+      // `status != 'terminal'` (not "not confirmed"): a legacy confirmed row
+      // with NULL output fields still needs broadcast-resolution recovery,
+      // and fully-recorded confirmed rows are skipped by the processor
+      // before it ever claims. Same-owner claims renew the lease (the
+      // pre-submit fence revalidation); an expired lease is stealable so a
+      // crashed worker's job becomes reclaimable without operator action.
+      Effect.try({
+        try: () =>
+          runOne(
+            db,
+            `UPDATE settlement_jobs
+                SET claim_owner = ?, claim_expires_at = ?, updated_at = ?
+              WHERE id = ?
+                AND status != 'terminal'
+                AND (next_retry_at IS NULL OR next_retry_at <= ?)
+                AND (claim_owner IS NULL OR claim_expires_at IS NULL
+                     OR claim_expires_at <= ? OR claim_owner = ?)`,
+            input.owner,
+            input.leaseExpiresAt,
+            input.now,
+            input.id,
+            input.now,
+            input.now,
+            input.owner,
+          ) > 0,
+        // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+        catch: (error) => error as Error,
+      }),
+
+    releaseSettlementJobClaim: (input) =>
+      // Fenced release: only the current owner clears the claim, so a stale
+      // worker finishing late cannot strip a successor's lease.
+      Effect.try({
+        try: () =>
+          runOne(
+            db,
+            "UPDATE settlement_jobs SET claim_owner = NULL, claim_expires_at = NULL WHERE id = ? AND claim_owner = ?",
+            input.id,
+            input.owner,
+          ),
+        // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+        catch: (error) => error as Error,
       }),
 
     saveSettlementJob: (job) =>

@@ -121,6 +121,15 @@ export interface SettlementJobRecord {
    * remainder job is durably queued (prevents premature partial finalization).
    */
   readonly chunkRemainderAtomic?: string | null | undefined;
+  /**
+   * Atomic claim lease (#615): the worker currently owning quote→submit for
+   * this job and its lease expiry (epoch ms). DB-managed by
+   * `claimSettlementJob`/`releaseSettlementJobClaim` only — `saveSettlementJob`
+   * never writes these; a stale worker's save cannot forge or steal a claim.
+   * Absent/null = unclaimed. Legacy rows and rejected claims read null.
+   */
+  readonly claimOwner?: string | null | undefined;
+  readonly claimExpiresAt?: number | null | undefined;
   readonly expiresAt: number;
   readonly error: string | null;
   readonly createdAt: number;

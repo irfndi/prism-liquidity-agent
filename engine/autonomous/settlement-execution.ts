@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { randomUUID } from "crypto";
 import { SOL_MINT } from "../constants.js";
 import { createLogger } from "../logger.js";
 import type { SwapQuote } from "../services.js";
@@ -22,6 +23,80 @@ import {
 } from "./settlement-retry.js";
 
 const logger = createLogger("autonomous-runtime");
+
+/**
+ * Settlement-job claim lease (#615): how long one worker owns a job's
+ * quote→submit path before another worker may steal the claim. Long enough
+ * to cover quote+simulate+submit comfortably; a crashed worker's job becomes
+ * reclaimable at expiry without operator action, and the pre-submit fence
+ * revalidation renews the lease right before broadcast.
+ */
+const SETTLEMENT_JOB_CLAIM_LEASE_MS = 300_000;
+
+/** Sentinel: this worker lost its settlement claim before broadcast. */
+class SettlementClaimLostError extends Error {
+  constructor(jobId: string) {
+    super(`settlement claim lost before submit for job ${jobId}`);
+    this.name = "SettlementClaimLostError";
+  }
+}
+
+/**
+ * Takes (or, for the claim owner, renews) the job's atomic claim. Partial
+ * DbApi doubles without the claim method keep the legacy unclaimed path
+ * (true); DbLive always provides it. A DB failure reads false — fail-closed:
+ * never quote/submit a job whose ownership cannot be proven this cycle.
+ */
+function claimSettlementJobOnce(
+  input: SettlementProcessorInput,
+  jobId: string,
+  owner: string,
+): Effect.Effect<boolean, never> {
+  const claim = input.db.claimSettlementJob;
+  if (!claim) return Effect.succeed(true);
+  return claim({
+    id: jobId,
+    owner,
+    now: input.now,
+    leaseExpiresAt: input.now + SETTLEMENT_JOB_CLAIM_LEASE_MS,
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        logger.warn(
+          "[settlement-claim-failed] settlement job claim could not be taken; skipped this cycle",
+          {
+            jobId,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+        return false;
+      }),
+    ),
+  );
+}
+
+/** Fenced claim release; never fails the processing it cleans up after. */
+function releaseSettlementJobClaimQuietly(
+  input: SettlementProcessorInput,
+  jobId: string,
+  owner: string,
+): Effect.Effect<void, never> {
+  const release = input.db.releaseSettlementJobClaim;
+  if (!release) return Effect.void;
+  return release({ id: jobId, owner }).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        logger.warn(
+          "[settlement-claim-release-failed] settlement job claim release failed; lease expiry will reclaim it",
+          {
+            jobId,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+      }),
+    ),
+  );
+}
 
 /**
  * Quoted shortfall of a settlement sale vs the input leg's spot value, as a
@@ -286,6 +361,7 @@ function quoteAndSubmitSettlement(
   solPriceUsd: number,
   inputDecimals: number,
   inputPriceUsd: number,
+  claimOwner: string,
 ): Effect.Effect<SettlementJobRecord, Error> {
   return Effect.gen(function* () {
     const ops = yield* requireSettlementSwapOps(input.adapter);
@@ -302,6 +378,12 @@ function quoteAndSubmitSettlement(
     const prepared = yield* ops.prepareSwap(quote);
     yield* ops.simulateSwap(prepared);
     const nativeBefore = yield* input.adapter.getNativeSolBalance();
+    // Pre-submit fence (#615): revalidate/renew the claim immediately before
+    // the durable `prepared` marker and broadcast. A worker whose lease was
+    // stolen during a long quote aborts here instead of double-submitting;
+    // the sentinel bypasses retryableJob entirely (no save, no terminal).
+    const stillClaimed = yield* claimSettlementJobOnce(input, job.id, claimOwner);
+    if (!stillClaimed) return yield* Effect.fail(new SettlementClaimLostError(job.id));
     yield* input.db.saveSettlementJob({
       ...job,
       status: "prepared",
@@ -382,10 +464,15 @@ function quoteAndSubmitSettlement(
   });
 }
 
-/** Processes one settlement job through broadcast-resolution or a fresh submit; null when persistence failed. */
-export function processOneSettlementJob(
+type SettlementProcessOutcome =
+  | { readonly kind: "completed"; readonly job: SettlementJobRecord }
+  | { readonly kind: "claimLost" };
+
+/** Body of processOneSettlementJob once the claim lease is held. */
+function processClaimedSettlementJob(
   input: SettlementProcessorInput,
   job: SettlementJobRecord,
+  claimOwner: string,
 ): Effect.Effect<SettlementJobRecord | null, never> {
   return Effect.gen(function* () {
     if (job.chunkRemainderAtomic != null && job.status !== "confirmed") {
@@ -397,7 +484,7 @@ export function processOneSettlementJob(
       return persisted ? retried : null;
     }
     if (isSkippableSettlementJob(job, input.now)) return job;
-    const result = yield* Effect.gen(function* () {
+    const outcome = yield* Effect.gen(function* () {
       const broadcast = yield* resolveBroadcastSettlement(input, job);
       if (broadcast) return broadcast;
       if (job.status === "prepared" && job.txSignature === null) {
@@ -433,8 +520,34 @@ export function processOneSettlementJob(
         solPriceUsd,
         inputDecimals,
         inputPriceUsd,
+        claimOwner,
       );
-    }).pipe(Effect.catch((error) => Effect.succeed(retryableJob(job, input.now, error))));
+    }).pipe(
+      Effect.map((settledJob): SettlementProcessOutcome => ({
+        kind: "completed",
+        job: settledJob,
+      })),
+      Effect.catch((error): Effect.Effect<SettlementProcessOutcome, never> =>
+        // A lost claim is NOT a job failure: never retryable/terminal-map it
+        // or save over the successor worker's state — hand the job back
+        // untouched for the claim holder / next cycle.
+        Effect.succeed<SettlementProcessOutcome>(
+          error instanceof SettlementClaimLostError
+            ? { kind: "claimLost" }
+            : { kind: "completed", job: retryableJob(job, input.now, error) },
+        ),
+      ),
+    );
+    if (outcome.kind === "claimLost") {
+      logger.warn(
+        "[settlement-claim-lost] claim lost before submit; job handed back untouched for the claim holder",
+        {
+          jobId: job.id,
+        },
+      );
+      return job;
+    }
+    const result = outcome.job;
     const persisted = yield* input.db.saveSettlementJob(result).pipe(
       Effect.as(true),
       Effect.catch((err) => {
@@ -450,5 +563,29 @@ export function processOneSettlementJob(
       }),
     );
     return persisted ? result : null;
+  });
+}
+
+/**
+ * Processes one settlement job through broadcast-resolution or a fresh
+ * submit, under an atomic claim lease (#615) taken BEFORE any quote/submit:
+ * a second worker loading the same due row fails the claim and the job is
+ * handed back untouched for that cycle. The lease is released (fenced) when
+ * processing ends; a crash leaves it to expire, after which the next cycle
+ * steals it. Null only when result persistence failed.
+ */
+export function processOneSettlementJob(
+  input: SettlementProcessorInput,
+  job: SettlementJobRecord,
+): Effect.Effect<SettlementJobRecord | null, never> {
+  return Effect.gen(function* () {
+    const needsChunkRetry = job.chunkRemainderAtomic != null && job.status !== "confirmed";
+    if (!needsChunkRetry && isSkippableSettlementJob(job, input.now)) return job;
+    const claimOwner = randomUUID();
+    const claimed = yield* claimSettlementJobOnce(input, job.id, claimOwner);
+    if (!claimed) return job;
+    return yield* processClaimedSettlementJob(input, job, claimOwner).pipe(
+      Effect.ensuring(releaseSettlementJobClaimQuietly(input, job.id, claimOwner)),
+    );
   });
 }

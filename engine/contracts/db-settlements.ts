@@ -68,6 +68,28 @@ export interface DbSettlementsApi {
 
   readonly markFeeClaimReported: (id: string) => Effect.Effect<void, Error>;
 
+  /**
+   * Atomic claim/lease for one settlement job (#615): succeeds (true) only
+   * when the job exists, is not terminal, is due (no future retry), and is
+   * unclaimed, claimed by `owner` (renew), or its lease has expired
+   * (`claimExpiresAt <= now`). The single UPDATE is the fence — two workers
+   * racing the same due row cannot both win. Optional on the DbApi surface
+   * (mirrors the AdapterApi optional-op pattern): partial test doubles
+   * without it keep the legacy unclaimed path; DbLive always provides it.
+   */
+  readonly claimSettlementJob?: (input: {
+    readonly id: string;
+    readonly owner: string;
+    readonly now: number;
+    readonly leaseExpiresAt: number;
+  }) => Effect.Effect<boolean, Error>;
+
+  /** Release a claim only when `owner` still holds it (fenced no-op otherwise). */
+  readonly releaseSettlementJobClaim?: (input: {
+    readonly id: string;
+    readonly owner: string;
+  }) => Effect.Effect<void, Error>;
+
   readonly saveSettlementJob: (job: SettlementJobRecord) => Effect.Effect<void, Error>;
 
   readonly getSettlementJob: (id: string) => Effect.Effect<SettlementJobRecord | null, Error>;
