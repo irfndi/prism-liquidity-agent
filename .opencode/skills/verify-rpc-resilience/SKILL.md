@@ -59,8 +59,10 @@ returns a partial account set as if it were the wallet's positions.
   `isRateLimitError`, `isCircuitBreakerFailure`,
   `isAuthOrQuotaError`, `isEndpointCapabilityError`,
   `isJsonRpcBatchUnsupportedError` (`CAPABILITY_COOLDOWN_MS`), `CircuitBreaker`
-  (`CLOSED`/`OPEN`/`HALF_OPEN`, threshold 3 / 30s in context wiring),
-  `CircuitBreakerOpenError`, `RateLimitCooldown`
+  (`CLOSED`/`OPEN`/`HALF_OPEN`, threshold 3 / 30s in context wiring; only the
+  execution owning the half-open trial id may release it — a stale pre-open
+  execution cannot clear another trial's claim), `CircuitBreakerOpenError`,
+  `RateLimitCooldown`
   (`rateLimitCooldownMs`, `RATE_LIMIT_COOLDOWN_FALLBACK_MS`),
   `retryEffectWithBackoff` (total retry-delay budget).
 - `engine/adapter/live/context.ts`: `rpcCall` (endpoint selection,
@@ -188,9 +190,9 @@ complete.
 | `engine/adapter/live/wallet-and-positions.ts`, `engine/adapter/live/bin-slices.ts` | position-head/snapshot caches + TTL/invalidation, batched slice reads |
 | `engine/wire-meter.ts` | `installWireMeter`, `snapshotAndResetWireBytes`, `settleWireMeterResponses` |
 | `native/tla/Resilience.tla`, `native/tla/TxLanding.tla` + configs, `scripts/tla-verify.sh` | breaker/retry and landing invariants; 2 + 4 configs |
-| `bench/adapter-retry.test.ts`, `bench/adapter-rpc-pool.test.ts`, `bench/adapter-rpc-dedupe.test.ts`, `bench/adapter-rpc-position-cache.test.ts`, `bench/rpc-pool-redaction-and-resilience.test.ts`, `bench/adapter-active-bin-memo.test.ts`, `bench/adapter-bin-slices.test.ts`, `bench/tx-landing.test.ts`, `bench/wire-bytes.test.ts` | real-code companion tests (incl. the unmodeled #614 cache/capability surface and prefetch batch-size chunking) |
+| `bench/adapter-retry.test.ts`, `bench/adapter-rpc-pool.test.ts`, `bench/adapter-rpc-dedupe.test.ts`, `bench/adapter-rpc-position-cache.test.ts`, `bench/rpc-pool-redaction-and-resilience.test.ts`, `bench/adapter-active-bin-memo.test.ts`, `bench/adapter-bin-slices.test.ts`, `bench/circuit-breaker-half-open.tear.ts`, `bench/tx-landing.test.ts`, `bench/wire-bytes.test.ts` | real-code companion tests (incl. the unmodeled #614 cache/capability surface, prefetch batch-size chunking, and #738 half-open trial ownership) |
 
-Last confirmed in sync at commit: `06074f69`. Move that marker forward
+Last confirmed in sync at commit: `5fcb47c2`. Move that marker forward
 only after re-running the check and reading the cited classifiers,
 `rpcCall`, landing verdicts, and cache invalidation paths. If a new
 cache or capability-learning rule lands, extend the tests first — and
