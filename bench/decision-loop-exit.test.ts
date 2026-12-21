@@ -600,6 +600,88 @@ describe("runner scale-in wiring (Heart Attack step 2)", () => {
     expect(decisions.some((d) => d.reasoning.includes("[launch-scale-in]"))).toBe(false);
     expect(rebalanceSpy).not.toHaveBeenCalled();
   }, 15_000);
+
+  it("winner scale-in re-centers at market and funds BOTH legs of the straddling band (issue #600)", async () => {
+    const rebalanceSpy = vi.fn(() =>
+      Effect.succeed({ positionPubKey: "mock-pos", txSignatures: ["mock-tx"] }),
+    );
+    const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const FAKE_MINT = "FakeToken1111111111111111111111111111111111";
+    const adapter = makeAdapter(
+      {
+        [POOL]: makePool({
+          address: POOL,
+          tokenX: USDC_MINT,
+          tokenXSymbol: "USDC",
+          tokenY: FAKE_MINT,
+          tokenYSymbol: "FAKE",
+          currentPrice: 106,
+          tvlUsd: 500_000,
+        }),
+      },
+      {
+        rebalancePosition: rebalanceSpy,
+        hasWallet: () => true,
+        // Verified $1,100 mark: winner scale-in requires positive equity.
+        getPositionValueUsd: (_pool: string, pubkey: string) =>
+          Effect.succeed(pubkey === "mock-pos" ? 1_100 : null),
+        getTokenPrices: () => Effect.succeed({ [USDC_MINT]: 1, [FAKE_MINT]: 2 }),
+        getTokenDecimals: () => Effect.succeed(6),
+      },
+    );
+    const layer = makeTestLayer({
+      adapter,
+      configOverrides: {
+        watchlistPools: [POOL],
+        paperTrading: false,
+        launchRunnerModeEnabled: true,
+        launchRunnerScaleInEnabled: false,
+        launchWinnerScaleInEnabled: true,
+        launchRunnerScaleInStepPct: 0.05,
+        launchRunnerScaleInSizePct: 0.25,
+        launchPositionMaxSizeUsd: 100,
+        launchTakeProfitPct: 0,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      const position = makePosition({
+        poolAddress: POOL,
+        positionMode: "launch",
+        launchRunner: true,
+        launchRunnerAnchorPrice: 100,
+        launchRunnerSteps: 0,
+        positionPubKey: "mock-pos",
+        depositedUsd: 1_000,
+        currentValueUsd: 1_100,
+        entryAmountXUsd: 500,
+        entryAmountYUsd: 500,
+      });
+      yield* db.savePosition(position);
+      yield* runProgramCycle(program);
+      return yield* db.getPosition(position.positionId);
+    });
+    const saved = await Effect.runPromise(
+      asOwner<Effect.Effect<PositionRecord | null, Error, never>>(Effect.provide(test, layer)),
+    );
+
+    expect(rebalanceSpy).toHaveBeenCalledTimes(1);
+    const [, , lower, upper, topUp] = asOwner<
+      [string, string, number, number, { amountXAtomic: bigint; amountYAtomic: bigint }]
+    >(rebalanceSpy.mock.calls[0]);
+    // Centered at market with the width-1 winner band: it straddles the
+    // active bin, so the SDK consumes Y on the bid side and X on the ask
+    // side — the $100 top-up splits $50/$50 across both legs.
+    expect(lower).toBe(5000 - 1);
+    expect(upper).toBe(5000 + 1);
+    expect(topUp.amountXAtomic).toBe(50_000_000n);
+    expect(topUp.amountYAtomic).toBe(25_000_000n);
+    expect(saved?.entryAmountXUsd).toBe(550);
+    expect(saved?.entryAmountYUsd).toBe(550);
+    expect(saved?.launchRunnerSteps).toBe(1);
+    expect(saved?.launchRunnerAnchorPrice).toBe(106);
+  }, 15_000);
 });
 
 describe("runner chase-up + relist wiring (flag-gated, default OFF)", () => {

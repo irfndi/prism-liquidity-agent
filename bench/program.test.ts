@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 type JsonRecord = { [key: string]: JsonValue };
-import { asOwner, defaultAppConfig } from "./helpers.js";
+import { asOwner, defaultAppConfig, makePosition } from "./helpers.js";
 import { Effect } from "effect";
 import {
   buildLayer,
@@ -879,6 +879,74 @@ describe("executePaper paper/live parity", () => {
     expect(pos?.launchRunner).toBe(true);
     expect(pos?.launchRunnerSteps).toBe(0);
     expect(pos?.launchRunnerAnchorPrice).toBe(150);
+  });
+
+  it("paper runner scale-in credits the top-up to tokenY for a below-market band (issue #600)", () => {
+    const poolAddress = "TestPool333333333333333333333333333333333333";
+    const strategy: StrategyApi = {
+      computeMetrics: () => {
+        throw new Error("not used");
+      },
+      checkVolumeAuthenticity: () => ({ score: 1, flags: [] }),
+      computeBinUtilization: () => 1,
+      computeFeeIlRatio: () => 1,
+      recommendBinRange: () => ({ lowerBinId: 4980, upperBinId: 5020 }),
+      passesPreFilter: () => true,
+    };
+    const db = asOwner<DbApi>({
+      savePosition: () => Effect.void,
+      savePositionEvent: () => Effect.void,
+    });
+    const position = makePosition({
+      poolAddress,
+      positionMode: "launch",
+      launchRunner: true,
+      launchRunnerSteps: 0,
+      launchRunnerAnchorPrice: 150,
+      depositedUsd: 1000,
+      currentValueUsd: 1000,
+      entryAmountXUsd: 0,
+      entryAmountYUsd: 1000,
+      lowerBinId: 4872,
+      upperBinId: 4882,
+    });
+    const trackedPositions = new Map([[position.positionId, position]]);
+    const result = Effect.runSync(
+      executePaper(
+        { db, trackedPositions, strategy, entryStrategySpec: "spot" },
+        // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+        {
+          action: "REBALANCE",
+          poolAddress,
+          positionId: position.positionId,
+          confidence: 1,
+          reasoning: "[launch-scale-in] test dip",
+          rebalanceParams: {
+            newLowerBinId: 4800,
+            newUpperBinId: 4810,
+            slippageBps: 50,
+            topUp: { amountXAtomic: 0n, amountYAtomic: 50_000_000n },
+            topUpUsd: 100,
+          },
+        } as AgentDecision,
+        {
+          activeBinId: 5000,
+          binStep: 10,
+          tokenXSymbol: "SOL",
+          tokenYSymbol: "USDC",
+          currentPrice: 140,
+        },
+      ),
+    );
+    expect(result.executed).toBe(true);
+    const updated = trackedPositions.get(position.positionId);
+    // Below-market dip band funds tokenY only: X basis untouched, Y basis
+    // grows by the fresh $100, anchor/steps advance.
+    expect(updated?.entryAmountXUsd).toBe(0);
+    expect(updated?.entryAmountYUsd).toBe(1100);
+    expect(updated?.depositedUsd).toBe(1100);
+    expect(updated?.launchRunnerSteps).toBe(1);
+    expect(updated?.launchRunnerAnchorPrice).toBe(140);
   });
 });
 

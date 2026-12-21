@@ -535,6 +535,24 @@ private def runKernel : String → List String → Option String
       let num ← parseNat g
       let den ← parseNat h
       return toString (dip_scale_fires ak ck s ms anc cur num den)
+  | "runner_provenance", [a, b, c] => do
+      let modeEnabled ← parseBool a
+      let isLaunch ← parseBool b
+      let managed ← parseBool c
+      return toString (runner_provenance modeEnabled isLaunch managed)
+  | "scale_in_band_side_c", [a, b, c] => do
+      let lower ← parseSigned a
+      let upper ← parseSigned b
+      let active ← parseSigned c
+      return toString (scale_in_band_side_c lower upper active)
+  | "scale_in_topup_x_c", [a, b] => do
+      let side ← parseNat a
+      let top ← parseNat b
+      return toString (scale_in_topup_x_c side top)
+  | "scale_in_topup_y_c", [a, b] => do
+      let side ← parseNat a
+      let top ← parseNat b
+      return toString (scale_in_topup_y_c side top)
   | "consec_streak", args => do
       let obs ← parseNatList args
       return toString (consec_streak obs)
