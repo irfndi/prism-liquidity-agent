@@ -36,6 +36,8 @@ SCAN_INTERVAL_MS = 60000
 MARKET_SCAN_ENABLED = true
 MARKET_SCAN_REFRESH_INTERVAL_MS = 600000
 MARKET_SCAN_UNIVERSE_PAGES = 4
+# "tvl" is the dual-axis sentinel (also the default when unset): TVL-desc +
+# fee/TVL-desc pages deduped, plus one newest-first page — NOT single-axis.
 MARKET_SCAN_UNIVERSE_SORT = "tvl"
 MARKET_SCAN_MIN_TVL_USD = 30000
 MARKET_SCAN_MIN_FEE_APR = 100

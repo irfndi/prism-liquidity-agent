@@ -240,3 +240,52 @@ describe("normal-lane take-profit (winrate fix)", () => {
     expect(tpExits).toHaveLength(0);
   }, 20_000);
 });
+
+describe("fallen-angel TP-ladder full-exit reasoning (truthful semantics)", () => {
+  it("any reached rung full-exits the whole position and re-opens no remainder in the same cycle", async () => {
+    // Entry 150, ladder +15%/+30%/+50% at nominal fractions 0.4/0.3/0.3,
+    // invalidation 150 × (1 − 0.25) = 112.5. Pool price 180 reaches only the
+    // FIRST rung (172.5) — execution must still close 100%, because the
+    // adapter is full-close-only; the reasoning must say so instead of
+    // claiming a 40% partial scale-out.
+    const ladderSpec = buildTpLadder(150, {
+      rungs: [0.15, 0.3, 0.5],
+      fractions: [0.4, 0.3, 0.3],
+      invalidationStopPct: 0.25,
+    })!;
+    const position = makePosition({
+      poolAddress: POOL,
+      positionPubKey: null,
+      positionMode: "fallen-angel",
+      depositedUsd: 1_000,
+      currentValueUsd: 1_200,
+      tpLadderJson: serializeTpLadder(ladderSpec.ladder),
+      invalidationStopPrice: ladderSpec.invalidationPrice,
+    });
+    // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+    const layer = makeTestLayer({
+      adapter: makeAdapter({ [POOL]: makePool({ address: POOL, currentPrice: 180 }) }),
+      configOverrides: {
+        watchlistPools: [POOL],
+        fallenAngelEnabled: true,
+        maxOpenPositions: 1,
+      },
+    }) as never;
+    const decisions = await runWithSeededPosition(layer, position);
+
+    const faExits = decisions.filter(
+      (d) =>
+        d.action === "EXIT" && d.poolAddress === POOL && d.reasoning.startsWith("[fa-tp-ladder]"),
+    );
+    expect(faExits, `expected one [fa-tp-ladder] EXIT, got ${faExits.length}`).toHaveLength(1);
+    expect(faExits[0]!.confidence).toBe(1);
+    expect(faExits[0]!.reasoning).toContain("reached target 172.500000");
+    expect(faExits[0]!.reasoning).toContain("full exit of the whole position");
+    expect(faExits[0]!.reasoning).toContain("rung fraction 40% is nominal");
+    expect(faExits[0]!.reasoning).toContain("no partial scale-out or automatic remainder re-open");
+    expect(faExits[0]!.reasoning).not.toContain("— scale out 40%");
+    // No remainder re-open: the exited pool never re-enters in the same cycle.
+    const enters = decisions.filter((d) => d.action === "ENTER" && d.poolAddress === POOL);
+    expect(enters).toHaveLength(0);
+  }, 15_000);
+});

@@ -685,6 +685,26 @@ function assertHedgeShadowPaperOnly(
   );
 }
 
+/** Unified paper-only guard for the venue paper lanes (dies outside paper). */
+function assertVenuePaperLanePaperOnly(
+  envKey: string,
+  enabled: boolean,
+  paperTrading: boolean,
+): Effect.Effect<void> {
+  if (!enabled || paperTrading) return Effect.void;
+  return Effect.die(
+    new ConfigError({
+      message: `${envKey} is paper-only and requires PAPER_TRADING=true (or disable the paper lane)`,
+      issues: [
+        {
+          path: envKey,
+          message: "Paper-only venue lane cannot run outside paper trading",
+        },
+      ],
+    }),
+  );
+}
+
 function envValueUnset(
   key: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -776,6 +796,21 @@ const loadConfig = Effect.gen(function* () {
     strictReload,
     marketScan.bandInputs,
   );
+  // Unified paper-only config gate for all venue paper lanes: enabling a
+  // paper-only lane outside PAPER_TRADING is refused at config load (same
+  // contract as SOL_BID_RESEARCH_ENABLED / SUPPORT_RANGE_ENABLED /
+  // HEDGE_SHADOW_ENABLED), while runtime gates remain defense-in-depth.
+  for (const [envKey, enabled] of [
+    ["RAYDIUM_PAPER_ENABLED", launchVenues.fields.raydiumPaperEnabled],
+    ["ORCA_PAPER_ENABLED", launchVenues.fields.orcaPaperEnabled],
+    ["DLMM_PRO_PAPER_ENABLED", launchVenues.fields.dlmmProPaperEnabled],
+  ] as const) {
+    yield* assertVenuePaperLanePaperOnly(
+      envKey,
+      enabled === true,
+      core.fields.paperTrading === true,
+    );
+  }
   const storageAndLanes = yield* loadStorageAndLanesSection(
     configLoadHelpers,
     core.watchlistPoolsRaw,

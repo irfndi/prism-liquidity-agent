@@ -168,7 +168,10 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         }
         if (faEval.status === "tp" && faEval.rungReached) {
           return {
-            reasoning: `[fa-tp-ladder] Price ${frame.pool.currentPrice.toFixed(6)} reached target ${faEval.rungReached.targetPrice.toFixed(6)} — scale out ${(faEval.scaleOutFraction ?? 0) * 100}%`,
+            // Truthful full-exit semantics: the rung fraction is nominal
+            // metadata only — exitPosition is full-close-only, so any reached
+            // rung closes the WHOLE position and no remainder is re-opened.
+            reasoning: `[fa-tp-ladder] Price ${frame.pool.currentPrice.toFixed(6)} reached target ${faEval.rungReached.targetPrice.toFixed(6)} — full exit of the whole position (rung fraction ${(faEval.scaleOutFraction ?? 0) * 100}% is nominal: full-close-only, no partial scale-out or automatic remainder re-open)`,
           };
         }
       }

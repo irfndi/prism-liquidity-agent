@@ -17,9 +17,11 @@ shaping, and row mapping. `engine/venues/registry.ts` declares
 
 ## Safety boundary
 
-- **Paper only.** The lane refuses to run unless BOTH
-  `ORCA_PAPER_ENABLED=true` AND `PAPER_TRADING=true`. Live mode logs a skip
-  warning and never opens/exits anything.
+- **Paper only.** The lane runs only when BOTH `ORCA_PAPER_ENABLED=true` AND
+  `PAPER_TRADING=true`. Enabling it outside paper trading is refused at config
+  load (the unified venue paper-lane guard shared with the Raydium and DLMM
+  Pro paper lanes); the lifecycle fork and runtime schedule check remain
+  defense-in-depth and never open/exit anything in live mode.
 - **Isolated ledger.** Simulated positions live in `orca_paper_positions`
   (schema v44), with their own virtual portfolio ledger. Nothing writes
   `positions`, `position_events`, `trackedPositions`, Meteora paper cash, the
@@ -31,10 +33,11 @@ shaping, and row mapping. `engine/venues/registry.ts` declares
   wallet RPC write or a swap quote.
 - **Separate from Meteora and Raydium paper trading.** Orca paper entries use
   `ORCA_PAPER_PORTFOLIO_USD` (default $1000) and
-  `ORCA_PAPER_ENTRY_SIZE_USD` (default $100). The lane runs after Meteora
-  scan finalization (or on the empty-scan path), fire-and-forget off the scan
-  scheduler with a single in-flight guard, so it cannot delay or alter
-  Meteora (or Raydium paper) decisions.
+  `ORCA_PAPER_ENTRY_SIZE_USD` (default $100). A lifecycle-owned background
+  loop refreshes at the Orca cadence independently of the scan interval; the
+  post-cycle schedule call is deduped by the same interval + single-in-flight
+  guard, and refreshes run fire-and-forget so they cannot delay or alter
+  Meteora (or Raydium/DLMM Pro paper) decisions.
 
 ## Simulation model
 

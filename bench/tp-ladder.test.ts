@@ -95,9 +95,10 @@ describe("evaluateTpLadder", () => {
   });
 
   it("marks ladderComplete when the final rung is the first reached", () => {
-    // A fresh position always evaluates the FIRST crossed target (close-and-
-    // reopen scales out bottom-up); the ladder is complete only when that first
-    // reached rung is also the last one.
+    // A fresh position always evaluates the FIRST crossed target bottom-up;
+    // the ladder is complete only when that first reached rung is also the
+    // last one. (Execution is a full close at any rung — see the E2E pin in
+    // bench/take-profit-lane.test.ts.)
     const single = buildTpLadder(100, { rungs: [0.5], fractions: [1], invalidationStopPct: 0.25 })!;
     const r = evaluateTpLadder(160, single.ladder, single.invalidationPrice);
     expect(r.status).toBe("tp");

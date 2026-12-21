@@ -11,8 +11,9 @@ export interface OrcaPaperRefreshLoopOptions {
 }
 
 /**
- * Lifecycle-owned background refresh for the paper-only Orca lane. Ticks at
- * the configured Orca interval independently of the Meteora scan cadence; the
+ * Shared lifecycle-owned background refresh loop for the paper-only venue
+ * lanes (Raydium CLMM, Orca Whirlpool, Meteora DLMM Pro). Ticks at the
+ * configured lane interval independently of the Meteora scan cadence; the
  * supplied refresh effect remains responsible for both config gates, the
  * single-flight guard, and the anti-lump accrual cap.
  */

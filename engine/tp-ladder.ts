@@ -13,10 +13,14 @@
  *
  * EXECUTION MODEL (locked user decision #3): the adapter's `exitPosition` is
  * full-close-only (no bps partial withdraw) and W14 on-chain limit orders are
- * blocked, so a rung is realized as a FULL EXIT at confidence 1 with a
- * `[tp-ladder]` reason, then the remaining fraction re-opens next scan cycle as
- * a fresh smaller fallen-angel position (scale-out via close-and-reopen). When
- * the last rung is hit (the whole ladder is complete), there is no remainder.
+ * blocked, so ANY reached rung is realized as a FULL EXIT of the whole
+ * position at confidence 1 with a `[fa-tp-ladder]` reason. The rung
+ * `fraction` / `scaleOutFraction` is NOMINAL metadata only — it never sizes
+ * the close (a first rung at 0.4 still closes 100%), no rung index is
+ * persisted, and there is NO automatic remainder re-open: a later fallen-angel
+ * ENTER, if the pool re-qualifies through discovery/gate/risk in a subsequent
+ * cycle, is a fresh position at the then-current price and configured size
+ * with a fresh ladder, not the unexited remainder of this one.
  *
  * All functions are pure and side-effect free; the caller persists state.
  */
@@ -118,9 +122,12 @@ export interface TpLadderEvaluation {
   readonly status: TpLadderActionStatus;
   /** The reached rung (status === "tp"), else undefined. */
   readonly rungReached?: TpRung;
-  /** Fraction to scale out at this step (the reached rung's fraction). */
+  /**
+   * The reached rung's nominal fraction. Informational only: execution is a
+   * full close (see the module header), never a partial `fraction` exit.
+   */
   readonly scaleOutFraction?: number;
-  /** True when the reached rung is the last one (ladder complete → no remainder). */
+  /** True when the reached rung is the last one (informational; any rung full-exits). */
   readonly ladderComplete?: boolean;
   /** Invalidation price (status === "invalidation"), else undefined. */
   readonly invalidationPrice?: number;

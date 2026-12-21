@@ -78,12 +78,20 @@ export function runLiveProgramLifecycle(
         ? Math.min(parsedTxHistoryLastTs, Date.now())
         : 0;
 
-    // Lifecycle-owned Orca paper refresh: polls at the Orca interval regardless
-    // of the Meteora scan cadence. Forked from the PROGRAM fiber (not the
-    // initial cycle) so it survives past the first scan; `forkChild` under a
-    // short-lived `initialCycle` would end the loop after cycle one. The
-    // callback still enforces both config gates, the in-flight guard, and the
-    // refresh interval; shutdown interrupts the loop.
+    // Lifecycle-owned venue paper refresh loops (Raydium/Orca/DLMM Pro): poll
+    // at each lane's configured interval regardless of the Meteora scan
+    // cadence. Forked from the PROGRAM fiber (not the initial cycle) so they
+    // survive past the first scan; `forkChild` under a short-lived
+    // `initialCycle` would end the loops after cycle one. Each callback still
+    // enforces both config gates, the in-flight guard, and the refresh
+    // interval; shutdown interrupts all three loops.
+    rt.raydiumPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({
+      enabled: rt.config.raydiumPaperEnabled === true,
+      paperTrading: rt.config.paperTrading === true,
+      intervalMs: rt.config.raydiumPaperRefreshIntervalMs,
+      isShuttingDown: () => rt.shuttingDown,
+      refresh: (nowMs) => rt.scheduleRaydiumPaperRefresh(nowMs),
+    });
     rt.orcaPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({
       enabled: rt.config.orcaPaperEnabled === true,
       paperTrading: rt.config.paperTrading === true,

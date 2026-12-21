@@ -19,20 +19,26 @@ Three lifecycle fields are stamped **once at ENTER** and never advanced by any
 code path. They are the strongest real bugs in this audit because each one
 silently disables a policy the operator believes is active.
 
-### 0.1 Fallen-angel TP ladder never advances past the first rung
+### 0.1 Fallen-angel TP ladder never advances past the first rung — DOCUMENTED FULL-EXIT
 
-`engine/program.ts:10538` evaluates the persisted ladder with
-`evaluateTpLadder(pool.currentPrice, ladder, stop)` and returns a **full
-EXIT** on any `tp` status, including `ladderComplete: false`
-(`engine/tp-ladder.ts:118`). The scale-out fraction is used only to build the
-reasoning string (`:10554`) — no code reads it to size the close, and no code
-persists a rung index. `tp_ladder_json` is written only at ENTER (`:13390`,
-`:12451`) and in the FA discovery envelope (`:7079`).
+`evaluateFallenAngelExit` (`engine/cycle/live-exit-evaluation.ts`) evaluates
+the persisted ladder with `evaluateTpLadder(pool.currentPrice, ladder, stop)`
+and returns a **full EXIT** on any `tp` status, including
+`ladderComplete: false`. The rung fraction is nominal metadata only — no code
+reads it to size the close, and no code persists a rung index.
+`tp_ladder_json` is written only at ENTER and in the FA discovery envelope.
 
 Reachable: price touches rung 1 (fraction 0.4) → the whole position exits at
-confidence 1 → the operator's ladder `[0.4, 0.3, 0.3]` behaved as `[1.0]`.
-The module's own header (`engine/tp-ladder.ts:16`) documents the intended
-close-and-reopen remainder; nothing implements it.
+confidence 1 → the operator's ladder `[0.4, 0.3, 0.3]` behaves as `[1.0]`.
+This is now the documented, intended semantics rather than a silent partial
+scale-out: the module header (`engine/tp-ladder.ts`), the `[fa-tp-ladder]`
+exit reasoning (which states the rung fraction is nominal, the close is a
+full exit, and no remainder is automatically re-opened), and
+`docs/fallen-angel-mode.md` decision 3 all say so, and
+`bench/take-profit-lane.test.ts` pins the reasoning and the absence of a
+same-cycle remainder ENTER. A partial-withdraw ladder remains unimplemented
+(the adapter is full-close-only); a later ENTER after re-qualification is a
+fresh position with a fresh ladder, never a tracked remainder.
 
 ### 0.2 `tp_ladder_json` is stamped on every normal ENTER, enabled or not
 

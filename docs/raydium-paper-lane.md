@@ -13,9 +13,11 @@ by construction.
 
 ## Safety boundary
 
-- **Paper only.** The lane refuses to run unless BOTH
-  `RAYDIUM_PAPER_ENABLED=true` AND `PAPER_TRADING=true`. Live mode logs a skip
-  warning and never opens/exits anything.
+- **Paper only.** The lane runs only when BOTH `RAYDIUM_PAPER_ENABLED=true`
+  AND `PAPER_TRADING=true`. Enabling it outside paper trading is refused at
+  config load (the unified venue paper-lane guard shared with the Orca and
+  DLMM Pro paper lanes); the lifecycle fork and runtime schedule check remain
+  defense-in-depth and never open/exit anything in live mode.
 - **Isolated ledger.** Simulated positions live in
   `raydium_paper_positions` (schema v43), with their own virtual portfolio
   ledger. Nothing writes `positions`, `position_events`, `trackedPositions`,
@@ -80,12 +82,16 @@ the honest limitations of a data-only prototype (no on-chain tick/NFT read):
   then candidates are opened within remaining slots and virtual cash
   (`portfolioUsd + realizedPnl − openDeposited`, signed losses included, and
   non-finite config values fail closed). Refresh cadence defaults to 60s
-  (`RAYDIUM_PAPER_REFRESH_INTERVAL_MS`, min 10s). A SQLite partial unique
-  index enforces at most one open position per pool, and each row stores the
-  entry quote-token USD price used for quote-movement mark scaling. The
-  refresh is scheduled fire-and-forget off the scan scheduler with a single
-  in-flight guard, so a slow Raydium request never delays the Meteora cycle;
-  closes are persisted before entries and a failed close write skips entries
+  (`RAYDIUM_PAPER_REFRESH_INTERVAL_MS`, min 10s): a lifecycle-owned background
+  loop (the shared `engine/orca-paper-refresh-loop.ts`, also used by the Orca
+  and DLMM Pro lanes) ticks at that cadence independently of the Meteora scan
+  interval, and the post-cycle schedule call is deduped by the same interval +
+  single-in-flight guard in `scheduleRaydiumPaperRefresh` — one entry point
+  decides whether a refresh actually launches, and a slow Raydium request
+  (forked fire-and-forget) never delays the Meteora cycle. A SQLite partial
+  unique index enforces at most one open position per pool, and each row
+  stores the entry quote-token USD price used for quote-movement mark scaling.
+  Closes are persisted before entries and a failed close write skips entries
   admitted on that released capacity. A paper-book read failure skips the
   refresh (never resets cash/cap to an empty book), duplicate observations are
   deduped before opening, and row-write failures are logged and excluded from
@@ -194,6 +200,9 @@ with `scripts/tla-verify.sh` entries:
 - `bench/raydium-paper-cli.test.ts` — spawned `prism raydium-paper`
   subprocess report E2E (seeded book, tiny-price formatting, closed-order
   sorting, missing DB, legacy DB untouched).
+- `bench/raydium-paper-refresh-loop.test.ts` — lifecycle-owned venue paper
+  refresh loops: only the enabled lane forks from the program fiber, never in
+  live mode, and shutdown interrupts all three loops.
 - Formal: `native/tla/RaydiumPaper.tla` + 6 configs, `native/lean/PrismFormal/Kernels.lean`
   / `Laws.lean` (`raydium_*`), `bench/lean-parity.test.ts` (Raydium paper/live
   parity blocks).

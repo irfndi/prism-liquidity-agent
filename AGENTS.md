@@ -367,6 +367,31 @@ isolated, read-only data path and are never added to `marketScanPools`,
   (including the approval-required live-adapter prerequisites: pinned SDK,
   position-NFT identity, exact tick math, collect/close semantics, settlement,
   reconcile/stale reads, loss-cap calibration).
+- **Paper-only Meteora DLMM Pro prototype (no live execution)** —
+  `engine/dlmm-pro-paper-service.ts` mirrors the Raydium/Orca lanes over the
+  shared CLMM paper kernel: gated by BOTH `DLMM_PRO_PAPER_ENABLED=true` and
+  `PAPER_TRADING=true` (the unified venue paper-lane config guard refuses any
+  of the three paper lanes at load outside paper trading), fail-closed access
+  admission (eligible + active + activation reached + circuit breaker clear +
+  actions enabled), scheduled-fee admission/accrual averaged over the hold
+  horizon (never a transient cliff print), tick-aligned range recording, and
+  persistence only in the isolated `dlmm_pro_paper_positions` table (schema
+  v49) under its own virtual ledger (`DLMM_PRO_PAPER_PORTFOLIO_USD`) with a
+  reset-generation guard so `prism dlmm-pro-paper reset` can never be undone
+  by an in-flight refresh — never wallet keys, live execution, Meteora
+  positions/paper cash/audit, or the Raydium/Orca books. Observations come
+  from the read-only DLMM Pro provider (`engine/dlmm-pro-market-service.ts`):
+  configured `DLMM_PRO_PAPER_POOLS` by address, else the top-pools list.
+  `prism dlmm-pro-paper status|list|history|reset` is the report/reset CLI.
+  Formal coverage lives in `native/tla/DlmmProPaper.tla` (+ fixed/buggy
+  configs in `scripts/tla-verify.sh`) and the Lean `dlmm_pro_*` kernels/laws +
+  `bench/lean-parity.test.ts`; check skill
+  `.opencode/skills/verify-dlmm-pro-paper/SKILL.md`. See
+  `docs/dlmm-pro-paper-lane.md`. All three venue paper lanes share the
+  lifecycle-owned background refresh loop (`engine/orca-paper-refresh-loop.ts`,
+  forked from the program fiber at each lane's configured cadence and
+  interrupted on shutdown); the post-cycle schedule call is deduped by the
+  same interval + single-in-flight guard.
 - **Live seam (disabled, not wired)** — `engine/venue-execution.ts` (venue-
   agnostic live contract: fail-closed gate, both-legs-or-NULL realized,
   direct-leg composition) + `engine/raydium-clmm-live.ts` (Raydium CLMM
@@ -506,13 +531,27 @@ isolated, read-only data path and are never added to `marketScanPools`,
   bullet above), and the buggy configs are the regression each model exists for.
   `RaydiumPaper.tla` (paper-only Raydium CLMM lane: paper-only gate, one-open-per-pool,
   slot cap, no same-cycle re-entry, signed-realized virtual cash book, realized close-cost
-  identity, exit precedence), and Lean `raydium_*` kernels (`raydium_paper_runs`,
-  `raydium_candidate_admitted`, `raydium_exit_reason`/`raydium_exit_c`, `raydium_close_costs_c`,
-  `raydium_realized_gain_c`/`raydium_realized_loss_c`) with TS parity vectors in
-  `bench/lean-parity.test.ts`. `OrcaPaper.tla` mirrors it for the paper-only Orca Whirlpool lane
-  (same invariants), with Lean `orca_*` kernels (`orca_paper_runs`, `orca_candidate_admitted`
-  incl. decimals/liquidity/safety projections, `orca_exit_reason`/`orca_exit_c`,
-  `orca_close_costs_c`, `orca_realized_gain_c`/`orca_realized_loss_c`) and TS parity blocks.
+  identity, exit precedence; fixed configs `RaydiumPaperFixed`/`RaydiumPaperGateOff`/
+  `RaydiumPaperDisabled` pass and `RaydiumPaperBuggy`/`RaydiumPaperOmitCostsBuggy`/
+  `RaydiumPaperGateBuggy` fail exactly `AvailableCashMatchesSignedBook`/`RealizedMatchesIdentity`/
+  `PaperOnlyGate`), and Lean `raydium_*` kernels (`raydium_paper_runs`, `raydium_candidate_admitted`,
+  `raydium_exit_reason`/`raydium_exit_c`, `raydium_close_costs_c`, `raydium_realized_gain_c`/
+  `raydium_realized_loss_c` + 52 laws) with TS parity vectors in `bench/lean-parity.test.ts`.
+  `OrcaPaper.tla` mirrors it for the paper-only Orca Whirlpool lane (same
+  invariants; fixed configs `OrcaPaperFixed`/`OrcaPaperGateOff`/`OrcaPaperDisabled`
+  pass, `OrcaPaperBuggy`/`OrcaPaperOmitCostsBuggy`/`OrcaPaperGateBuggy` fail exactly
+  `AvailableCashMatchesSignedBook`/`RealizedMatchesIdentity`/`PaperOnlyGate`), with Lean
+  `orca_*` kernels (`orca_paper_runs`, `orca_candidate_admitted` incl. decimals/liquidity/
+  safety projections, `orca_exit_reason`/`orca_exit_c`, `orca_close_costs_c`,
+  `orca_realized_gain_c`/`orca_realized_loss_c` + 54 laws) and TS parity blocks.
+  `DlmmProPaper.tla` (paper-only Meteora DLMM Pro lane: fail-closed access
+  gate, failed-close entry suppression, reset-generation no-resurrection;
+  fixed config `DlmmProPaperFixed` passes and `DlmmProPaperAccessBuggy`/
+  `DlmmProPaperCloseFailBuggy`/`DlmmProPaperResetRaceBuggy` fail exactly
+  `NoUnsafeEntry`/`FailedCloseBlocksEntry`/`NoStaleResurrection`), with Lean
+  `dlmm_pro_*` kernels/laws (`dlmm_pro_paper_runs`, `dlmm_pro_access_open`,
+  `dlmm_pro_candidate_admitted`, period/sum/average fee kernels) and TS parity
+  blocks.
 
   `RaydiumLive.tla` (live Raydium CLMM seam: all-preconditions gate,
   decrease-then-close sequencing, both-legs-or-NULL booking), and Lean `raydium_live_runs`/

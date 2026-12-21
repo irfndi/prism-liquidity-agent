@@ -37,15 +37,21 @@ tokens, take profit in a **ladder** of price targets, and cut the position on an
    memory and alert pipeline. It never relaxes a safety gate (blacklist,
    freeze-authority, stablecoin allowlist, Data-API blacklist, RugCheck).
 
-3. **TP-ladder + invalidation-stop is a full-close scale-out, not a
-   partial-withdraw.** The adapter's `exitPosition` is full-close-only (no
-   `bps` partial withdrawal) and W14 limit orders are blocked, so a rung death
-   is implemented as **EXIT the whole position at confidence 1** with a
-   `[tp-ladder]` reason, then re-open the remaining fraction as a fresh
-   smaller fallen-angel position on the next scan cycle (scale-out via
-   close-and-reopen). The invalidation stop is a full EXIT at confidence 1
-   below the invalidation price. This reuses the existing exit/enter executors
-   and keeps the whole feature additive.
+3. **TP-ladder + invalidation-stop is a full-close exit, not a
+   partial-withdraw scale-out.** The adapter's `exitPosition` is
+   full-close-only (no `bps` partial withdrawal) and W14 limit orders are
+   blocked, so ANY reached rung is implemented as **EXIT the whole position at
+   confidence 1** with a `[fa-tp-ladder]` reason that says so explicitly. The
+   rung fractions (`FALLEN_ANGEL_TP_FRACTIONS`, e.g. `[0.4, 0.3, 0.3]`) are
+   nominal metadata only — they never size the close, so an operator ladder
+   of `[0.4, 0.3, 0.3]` behaves as `[1.0]` at the first rung — and there is
+   **no automatic remainder re-open**: no rung index is persisted, and a later
+   fallen-angel ENTER (only if the pool re-qualifies through
+   discovery/gate/risk in a subsequent cycle) is a fresh position at the
+   then-current price and configured size with a fresh ladder. The
+   invalidation stop is likewise a full EXIT at confidence 1 below the
+   invalidation price. This reuses the existing exit/enter executors and
+   keeps the whole feature additive.
 
 ## Gate mapping: fallen-angel flow vs existing capabilities
 
@@ -108,8 +114,9 @@ tokens, take profit in a **ladder** of price targets, and cut the position on an
 - `program.ts`:
   - stamp `positionMode: "fallen-angel"` + ladder + invalidation on the ENTER
     decision (and persist in `executePaper`/`executeLive`),
-  - per-cycle evaluation: invalidation-stop EXIT + TP-ladder scale-out EXIT,
-  - next-cycle remainder re-open (scale-out via close-and-reopen).
+  - per-cycle evaluation: invalidation-stop EXIT + TP-ladder full EXIT (any
+    reached rung closes the whole position; rung fractions are nominal and
+    no remainder is tracked or automatically re-opened — see decision 3).
 - Config: `fallenAngelTpRungs` (e.g. `[0.15,0.30,0.50]`), `fallenAngelTpFractions`
   (e.g. `[0.4,0.3,0.3]`), `fallenAngelInvalidationStopPct` (e.g. `0.25`).
 - Tests: `bench/tp-ladder.test.ts`, `bench/fallen-angel-service.test.ts`, `bench/fallen-angel-discovery.test.ts`.
