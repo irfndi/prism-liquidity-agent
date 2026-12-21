@@ -19,6 +19,11 @@ import {
 import { computeTrailingDrawdown, trailingEquityUsd } from "./launch-helpers.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
+  describeFeeDecayExit,
+  feeDecayExitFires,
+  isFeeDecayNormalLane,
+} from "../fee-decay-exit.js";
+import {
   taExhaustionNetPnlUsd,
   taExhaustionPnlGateSatisfied,
   taExhaustionReasoning,
@@ -132,6 +137,17 @@ export interface ReplayEvaluationInput {
   readonly yieldMature?: boolean | undefined;
   readonly yieldRegressionPct?: number | undefined;
   readonly holdBiasEnabled?: boolean | undefined;
+  /**
+   * Normal-lane fee-decay EXIT (#575) inputs, mirroring live
+   * checkFeeDecayExit. Current/peak are measured datapi 1h fees USD (peak is
+   * driver-owned, seeded at the first post-entry observation); absent/null
+   * values fail closed. Position age reuses `positionAgeMs` above.
+   */
+  readonly feeDecayExitEnabled?: boolean | undefined;
+  readonly feeDecayExitPct?: number | undefined;
+  readonly feeDecayExitMinAgeMs?: number | undefined;
+  readonly feeDecayCurrentFees1hUsd?: number | null | undefined;
+  readonly feeDecayPeakFees1hUsd?: number | null | undefined;
   /**
    * Expected-profit ENTER gate inputs (BR10). Absent = no gate (legacy
    * callers); dailyFeesUsd null = unmeasurable → fail open (live parity).
@@ -553,6 +569,7 @@ function describeReplayDecision(
   taReason: string | null,
   ilDominanceReason: string | null,
   volumeAuthReason: string | null,
+  feeDecayReason: string | null,
   feeIlReason: string | null,
   yieldReason: string | null,
   trailingReason: string | null,
@@ -561,6 +578,7 @@ function describeReplayDecision(
   if (taReason !== null) return taReason;
   if (ilDominanceReason !== null) return ilDominanceReason;
   if (volumeAuthReason !== null) return volumeAuthReason;
+  if (feeDecayReason !== null) return feeDecayReason;
   if (feeIlReason !== null) return feeIlReason;
   if (yieldReason !== null) return yieldReason;
   if (trailingReason !== null) return trailingReason;
@@ -707,6 +725,47 @@ function resolveVolumeAuthReason(
 }
 
 /**
+ * Normal-lane fee-decay EXIT (#575, live parity): measured datapi 1h fees
+ * below decayPct × the per-position observed peak, after the minimum age and
+ * positive-cent-peak cliff guard. Launch/hot-window lanes excluded. Hold-bias
+ * suppresses in-range non-underwater positions when enabled. Confidence 0.8
+ * (live).
+ */
+// oxlint-disable-next-line complexity -- optional replay inputs project onto the shared live exit predicate.
+function resolveFeeDecayReason(
+  position: ReplayPosition,
+  input: ReplayEvaluationInput,
+): string | null {
+  if (input.feeDecayExitEnabled !== true) return null;
+  const currentFees1hUsd = input.feeDecayCurrentFees1hUsd ?? null;
+  const peakFees1hUsd = input.feeDecayPeakFees1hUsd ?? null;
+  const decayPct = input.feeDecayExitPct ?? 0.25;
+  const ageMs = input.positionAgeMs ?? Number.NaN;
+  const fires = feeDecayExitFires({
+    enabled: true,
+    normalLane: isFeeDecayNormalLane(position.positionMode),
+    ageMs,
+    minAgeMs: input.feeDecayExitMinAgeMs ?? 900_000,
+    decayPct,
+    currentFees1hUsd,
+    peakFees1hUsd,
+    holdBiasEnabled: input.holdBiasEnabled === true,
+    inRange: position.outOfRange !== true,
+    nonUnderwater: position.currentValueUsd >= position.depositedUsd * 0.9,
+  });
+  if (!fires || currentFees1hUsd === null || peakFees1hUsd === null) return null;
+  return taggedExitReason(
+    "fee-decay",
+    describeFeeDecayExit({
+      currentFees1hUsd,
+      peakFees1hUsd,
+      decayPct,
+      ageMs: Number.isFinite(ageMs) ? ageMs : 0,
+    }),
+  );
+}
+
+/**
  * Fee/IL EXIT (BR11, live parity): mature + measured fees + known bin
  * utilization + ratio < 0.5. Hold-bias suppresses in-range positions not
  * materially underwater. Confidence 0.75 (live). Lean: `fee_exit_fires`.
@@ -757,6 +816,7 @@ interface ReplayExitContext {
   readonly taReason: string | null;
   readonly ilDominanceReason: string | null;
   readonly volumeAuthReason: string | null;
+  readonly feeDecayReason: string | null;
   readonly feeIlReason: string | null;
   readonly yieldReason: string | null;
   readonly trailingReason: string | null;
@@ -897,15 +957,17 @@ interface DeterministicChain {
   readonly taReason: string | null;
   readonly ilDominanceReason: string | null;
   readonly volumeAuthReason: string | null;
+  readonly feeDecayReason: string | null;
   readonly feeIlReason: string | null;
   readonly yieldReason: string | null;
 }
 
 /**
  * Deterministic exit chain in live order (lifecycle/W15 unmodeled in
- * replay): TA → IL → volume-auth → fee/IL → yield-regression. Each fired
- * reason short-circuits everything behind it (?? chain parity).
+ * replay): TA → IL → volume-auth → fee-decay → fee/IL → yield-regression.
+ * Each fired reason short-circuits everything behind it (?? chain parity).
  */
+// oxlint-disable-next-line complexity -- ordered exit chain mirrors live ?? chain.
 function resolveDeterministicChain(
   position: ReplayPosition | undefined,
   input: ReplayEvaluationInput,
@@ -914,18 +976,33 @@ function resolveDeterministicChain(
   const priorFired = () => taReason !== null || ilDominanceReason !== null;
   const volumeAuthReason =
     position !== undefined && !priorFired() ? resolveVolumeAuthReason(position, input) : null;
-  const feeIlReason =
+  const feeDecayReason =
     position !== undefined && !priorFired() && volumeAuthReason === null
+      ? resolveFeeDecayReason(position, input)
+      : null;
+  const feeIlReason =
+    position !== undefined && !priorFired() && volumeAuthReason === null && feeDecayReason === null
       ? resolveFeeIlReason(position, input)
       : null;
   const yieldReason =
-    position !== undefined && !priorFired() && volumeAuthReason === null && feeIlReason === null
+    position !== undefined &&
+    !priorFired() &&
+    volumeAuthReason === null &&
+    feeDecayReason === null &&
+    feeIlReason === null
       ? resolveYieldRegressionReason(position, input)
       : null;
-  return { taReason, ilDominanceReason, volumeAuthReason, feeIlReason, yieldReason };
+  return {
+    taReason,
+    ilDominanceReason,
+    volumeAuthReason,
+    feeDecayReason,
+    feeIlReason,
+    yieldReason,
+  };
 }
 
-/** TA → IL → volume-auth → fee/IL → yield → trailing-stop prelude. */
+/** TA → IL → volume-auth → fee-decay → fee/IL → yield → trailing prelude. */
 function resolveReplayExitContext(input: ReplayEvaluationInput): ReplayExitContext {
   const position = input.position;
   // Hot-window lane ownership (AX-P): a hot-mode position with lane config
@@ -938,18 +1015,25 @@ function resolveReplayExitContext(input: ReplayEvaluationInput): ReplayExitConte
     input.hotWindow !== undefined
   ) {
     const hotReason = resolveHotWindowReason(position, input);
-    return assembleExitContext(true, hotReason, null, null, null, null, null, {
+    return assembleExitContext(true, hotReason, null, null, null, null, null, null, {
       reason: null,
       breachCount: input.trailingBreachCount ?? 0,
     });
   }
-  const { taReason, ilDominanceReason, volumeAuthReason, feeIlReason, yieldReason } =
-    resolveDeterministicChain(position, input);
+  const {
+    taReason,
+    ilDominanceReason,
+    volumeAuthReason,
+    feeDecayReason,
+    feeIlReason,
+    yieldReason,
+  } = resolveDeterministicChain(position, input);
   const trailing = resolveTrailingOutcome(
     position,
     taReason !== null ||
       ilDominanceReason !== null ||
       volumeAuthReason !== null ||
+      feeDecayReason !== null ||
       feeIlReason !== null ||
       yieldReason !== null,
     input,
@@ -960,6 +1044,7 @@ function resolveReplayExitContext(input: ReplayEvaluationInput): ReplayExitConte
     taReason,
     ilDominanceReason,
     volumeAuthReason,
+    feeDecayReason,
     feeIlReason,
     yieldReason,
     trailing,
@@ -973,6 +1058,7 @@ function assembleExitContext(
   taReason: string | null,
   ilDominanceReason: string | null,
   volumeAuthReason: string | null,
+  feeDecayReason: string | null,
   feeIlReason: string | null,
   yieldReason: string | null,
   trailing: TrailingStopOutcome,
@@ -983,6 +1069,7 @@ function assembleExitContext(
     [taReason, 1],
     [ilDominanceReason, 1],
     [yieldReason, 1],
+    [feeDecayReason, 0.8],
     [feeIlReason, 0.75],
     [volumeAuthReason, 0.8],
     [trailing.reason, 0.8],
@@ -994,6 +1081,7 @@ function assembleExitContext(
     taReason,
     ilDominanceReason,
     volumeAuthReason,
+    feeDecayReason,
     feeIlReason,
     yieldReason,
     trailingReason: trailing.reason,
@@ -1009,6 +1097,7 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
     taReason,
     ilDominanceReason,
     volumeAuthReason,
+    feeDecayReason,
     feeIlReason,
     yieldReason,
     trailingReason,
@@ -1050,6 +1139,7 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
       taReason,
       ilDominanceReason,
       volumeAuthReason,
+      feeDecayReason,
       feeIlReason,
       yieldReason,
       trailingReason,

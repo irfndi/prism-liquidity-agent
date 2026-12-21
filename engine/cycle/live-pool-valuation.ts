@@ -7,6 +7,7 @@ import { setBoundedMap } from "../bounded-collections.js";
 import { PositionRecord } from "../db-service.js";
 import { effectiveSolPriceUsd } from "../entry-sol-budget.js";
 import { persist, persistMetadataIfSupported, positionsForPool } from "../execution-helpers.js";
+import { isFeeDecayNormalLane } from "../fee-decay-exit.js";
 import {
   compoundAllocationHeadroomUsd,
   paperFarmRewardsAccrualUsd,
@@ -877,6 +878,20 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
       }
     }
   }
+  // Normal-lane fee-decay peak pruning: drop entries for closed positions or
+  // rows outside the normal lane (launch/hot-window own their lifecycles).
+  function pruneFeeDecayPeaks(): void {
+    for (const pid of rt.feeDecayPeakFees1h.keys()) {
+      const tracked = rt.trackedPositions.get(pid);
+      if (
+        tracked === undefined ||
+        tracked.closedAt !== null ||
+        !isFeeDecayNormalLane(tracked.positionMode)
+      ) {
+        rt.feeDecayPeakFees1h.delete(pid);
+      }
+    }
+  }
   /**
    * Toxic-gap shadow signal (opt-in, never gates): pool price vs the
    * Jupiter-implied reference (leg-price ratio) beyond the fee band
@@ -1292,6 +1307,7 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
   frame.buildDegradedEntryGates = buildDegradedEntryGates;
   frame.runEntryGatesWithPositionMaintenance = runEntryGatesWithPositionMaintenance;
   frame.pruneLaunchPeakFees = pruneLaunchPeakFees;
+  frame.pruneFeeDecayPeaks = pruneFeeDecayPeaks;
   frame.logToxicGapShadow = logToxicGapShadow;
   frame.runPoolEntryGates = runPoolEntryGates;
 }

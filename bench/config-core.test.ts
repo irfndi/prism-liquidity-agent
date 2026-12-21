@@ -102,6 +102,32 @@ describe("parseConfigBoolean", () => {
   });
 });
 
+describe("fee-decay config knobs (#575)", () => {
+  it("defaults off (25% / 15m) and loads/clamps overrides", async () => {
+    vi.stubEnv("FEE_DECAY_EXIT_ENABLED", undefined);
+    vi.stubEnv("FEE_DECAY_EXIT_PCT", undefined);
+    vi.stubEnv("FEE_DECAY_EXIT_MIN_AGE_MS", undefined);
+    const defaults = await loadConfig();
+    expect(defaults.feeDecayExitEnabled).toBe(false);
+    expect(defaults.feeDecayExitPct).toBe(0.25);
+    expect(defaults.feeDecayExitMinAgeMs).toBe(900_000);
+
+    vi.stubEnv("FEE_DECAY_EXIT_ENABLED", "true");
+    vi.stubEnv("FEE_DECAY_EXIT_PCT", "0.5");
+    vi.stubEnv("FEE_DECAY_EXIT_MIN_AGE_MS", "300000");
+    const tuned = await loadConfig();
+    expect(tuned.feeDecayExitEnabled).toBe(true);
+    expect(tuned.feeDecayExitPct).toBe(0.5);
+    expect(tuned.feeDecayExitMinAgeMs).toBe(300_000);
+
+    vi.stubEnv("FEE_DECAY_EXIT_PCT", "5");
+    vi.stubEnv("FEE_DECAY_EXIT_MIN_AGE_MS", "999999999");
+    const clamped = await loadConfig();
+    expect(clamped.feeDecayExitPct).toBe(1);
+    expect(clamped.feeDecayExitMinAgeMs).toBe(86_400_000);
+  });
+});
+
 describe("validatedNumber parse-failure + clamp warnings", () => {
   it("warns and falls back on garbage (the old silent orElseSucceed hid this)", async () => {
     vi.stubEnv("SOL_PRICE_USD", "banana");

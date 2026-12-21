@@ -273,6 +273,7 @@ export interface LivePoolFrame {
     never
   >;
   pruneLaunchPeakFees: () => void;
+  pruneFeeDecayPeaks: () => void;
   logToxicGapShadow: () => Effect.Effect<void, never>;
   computePositionHodlUsd: (pos: PositionRecord) => number | null;
   computeIlDominance: (pos: PositionRecord) => IlDominanceSignal | null;
@@ -317,6 +318,7 @@ export interface LivePoolFrame {
   ) => Effect.Effect<AgentDecision | null, Error>;
   checkVolumeAuthExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   economicExitMature: (pos: PositionRecord) => boolean;
+  checkFeeDecayExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   checkFeeDeathExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   checkFeeIlExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   checkYieldRegressionExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;

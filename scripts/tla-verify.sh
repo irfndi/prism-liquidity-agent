@@ -225,6 +225,16 @@ run_must_pass W15FastExit.tla W15FastExitFixed.cfg "W15FastExitFixed (mark-indep
 run_must_fail W15FastExit.tla W15FastExitSuppWhileStaleBuggy.cfg "buggy W15 fast-exit suppressed while stale" MarkIndependentExitNeverSuppressed
 run_must_fail W15FastExit.tla W15FastExitGateBlockBuggy.cfg "buggy W15 fast-exit blocked by ENTER-only gates/cooldown" MarkIndependentExitNeverSuppressed
 
+run_must_pass FeeDecayExit.tla FeeDecayExitFixed.cfg "FeeDecayExitFixed (normal lane + measured fees + min age + positive peak + strict decay + hold-bias suppression + capital precedence)"
+run_must_fail FeeDecayExit.tla FeeDecayExitDisabledBuggy.cfg "buggy fee-decay disabled gate" FeeDecayRequiresEnabled
+run_must_fail FeeDecayExit.tla FeeDecayExitUnmeasuredBuggy.cfg "buggy fee-decay unmeasured fees" FeeDecayRequiresMeasured
+run_must_fail FeeDecayExit.tla FeeDecayExitLaneBuggy.cfg "buggy fee-decay launch/hot lane" FeeDecayNormalLaneOnly
+run_must_fail FeeDecayExit.tla FeeDecayExitPeakBuggy.cfg "buggy fee-decay zero peak" FeeDecayRequiresPositivePeak
+run_must_fail FeeDecayExit.tla FeeDecayExitMinAgeBuggy.cfg "buggy fee-decay premature min-age" FeeDecayRespectsMinAge
+run_must_fail FeeDecayExit.tla FeeDecayExitDecayBuggy.cfg "buggy fee-decay non-decayed fees" FeeDecayImpliesDecayed
+run_must_fail FeeDecayExit.tla FeeDecayExitHoldBiasBuggy.cfg "buggy fee-decay hold-bias suppression" FeeDecayHoldBiasSuppressed
+run_must_fail FeeDecayExit.tla FeeDecayExitPriorityBuggy.cfg "buggy fee-decay capital precedence" FeeDecayNeverPreemptsCapital
+
 run_must_pass RaydiumPaper.tla RaydiumPaperFixed.cfg "RaydiumPaperFixed (paper-only gate, slots/signed-realized cash book, exit precedence)"
 run_must_pass RaydiumPaper.tla RaydiumPaperGateOff.cfg "RaydiumPaperGateOff (live PAPER_TRADING=false runs no lane transitions)"
 run_must_pass RaydiumPaper.tla RaydiumPaperDisabled.cfg "RaydiumPaperDisabled (RAYDIUM_PAPER_ENABLED=false runs no lane transitions)"

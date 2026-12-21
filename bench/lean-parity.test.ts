@@ -107,6 +107,7 @@ import {
   DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
   resolveRealizedTimeInRangeMinTrackedMs,
 } from "../engine/range-stats.js";
+import { feeDecayExitFires, updateFeeDecayPeak } from "../engine/fee-decay-exit.js";
 import {
   adjustedRebalanceBenefitUsd,
   rebalanceDirectionOk,
@@ -1538,6 +1539,174 @@ describeIf("lean parity", () => {
         `K.expected_profit_blocks(${leanBool(v.measurable)}, ${v.grossC}n, ${v.costC}n, ${v.minNetC}n)`,
       );
       expect(lean).toBe(ts);
+    }
+  });
+
+  it("fee-decay predicate + peak update match Lean kernels (#575)", () => {
+    const vectors = [
+      {
+        enabled: true,
+        normalLane: true,
+        measured: true,
+        holdBias: false,
+        inRangeNonUnderwater: true,
+        ageMs: 900_000,
+        minAgeMs: 900_000,
+        peakCents: 10_000,
+        currentCents: 2_499,
+        decayBps: 2_500,
+        expected: true,
+      },
+      {
+        enabled: true,
+        normalLane: true,
+        measured: true,
+        holdBias: false,
+        inRangeNonUnderwater: true,
+        ageMs: 900_000,
+        minAgeMs: 900_000,
+        peakCents: 10_000,
+        currentCents: 2_500,
+        decayBps: 2_500,
+        expected: false,
+      },
+      {
+        enabled: true,
+        normalLane: true,
+        measured: true,
+        holdBias: false,
+        inRangeNonUnderwater: true,
+        ageMs: 899_999,
+        minAgeMs: 900_000,
+        peakCents: 10_000,
+        currentCents: 2_499,
+        decayBps: 2_500,
+        expected: false,
+      },
+      {
+        enabled: true,
+        normalLane: false,
+        measured: true,
+        holdBias: false,
+        inRangeNonUnderwater: true,
+        ageMs: 900_000,
+        minAgeMs: 900_000,
+        peakCents: 10_000,
+        currentCents: 2_499,
+        decayBps: 2_500,
+        expected: false,
+      },
+      {
+        enabled: false,
+        normalLane: true,
+        measured: true,
+        holdBias: false,
+        inRangeNonUnderwater: true,
+        ageMs: 900_000,
+        minAgeMs: 900_000,
+        peakCents: 10_000,
+        currentCents: 2_499,
+        decayBps: 2_500,
+        expected: false,
+      },
+      {
+        enabled: true,
+        normalLane: true,
+        measured: false,
+        holdBias: false,
+        inRangeNonUnderwater: true,
+        ageMs: 900_000,
+        minAgeMs: 900_000,
+        peakCents: 10_000,
+        currentCents: 2_499,
+        decayBps: 2_500,
+        expected: false,
+      },
+      {
+        enabled: true,
+        normalLane: true,
+        measured: true,
+        holdBias: true,
+        inRangeNonUnderwater: true,
+        ageMs: 900_000,
+        minAgeMs: 900_000,
+        peakCents: 10_000,
+        currentCents: 2_499,
+        decayBps: 2_500,
+        expected: false,
+      },
+      {
+        enabled: true,
+        normalLane: true,
+        measured: true,
+        holdBias: true,
+        inRangeNonUnderwater: false,
+        ageMs: 900_000,
+        minAgeMs: 900_000,
+        peakCents: 10_000,
+        currentCents: 2_499,
+        decayBps: 2_500,
+        expected: true,
+      },
+      {
+        enabled: true,
+        normalLane: true,
+        measured: true,
+        holdBias: false,
+        inRangeNonUnderwater: true,
+        ageMs: 900_000,
+        minAgeMs: 900_000,
+        peakCents: 0,
+        currentCents: 0,
+        decayBps: 2_500,
+        expected: false,
+      },
+      {
+        enabled: true,
+        normalLane: true,
+        measured: true,
+        holdBias: false,
+        inRangeNonUnderwater: true,
+        ageMs: 900_000,
+        minAgeMs: 900_000,
+        peakCents: 10_000,
+        currentCents: 0,
+        decayBps: 0,
+        expected: false,
+      },
+    ] as const;
+    for (const v of vectors) {
+      const ts = feeDecayExitFires({
+        enabled: v.enabled,
+        normalLane: v.normalLane,
+        ageMs: v.ageMs,
+        minAgeMs: v.minAgeMs,
+        decayPct: v.decayBps / 10_000,
+        currentFees1hUsd: v.measured ? v.currentCents / 100 : null,
+        peakFees1hUsd: v.measured ? v.peakCents / 100 : null,
+        holdBiasEnabled: v.holdBias,
+        inRange: v.inRangeNonUnderwater,
+        nonUnderwater: v.inRangeNonUnderwater,
+      });
+      expect(ts).toBe(v.expected);
+      const lean = runLeanBool(
+        `K.fee_decay_fires(${leanBool(v.enabled)}, ${leanBool(v.normalLane)}, ${leanBool(v.measured)}, ${leanBool(v.holdBias)}, ${leanBool(v.inRangeNonUnderwater)}, ${v.ageMs}n, ${v.minAgeMs}n, ${v.peakCents}n, ${v.currentCents}n, ${v.decayBps}n)`,
+      );
+      expect(lean).toBe(ts);
+    }
+    const peakVectors = [
+      { prev: 100, current: 250, measured: true, expected: 250 },
+      { prev: 250, current: 100, measured: true, expected: 250 },
+      { prev: 100, current: 250, measured: false, expected: 100 },
+      { prev: 0, current: 120, measured: true, expected: 120 },
+    ] as const;
+    for (const v of peakVectors) {
+      const ts = updateFeeDecayPeak(v.prev / 100, v.measured ? v.current / 100 : null);
+      expect(Math.round((ts ?? 0) * 100)).toBe(v.expected);
+      const lean = runLeanNat(
+        `K.fee_decay_peak(${v.prev}n, ${v.current}n, ${leanBool(v.measured)})`,
+      );
+      expect(Number(lean)).toBe(v.expected);
     }
   });
 

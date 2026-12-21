@@ -252,6 +252,18 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
       100,
     );
     const holdBiasEnabled = yield* validatedBoolean("HOLD_BIAS_ENABLED", false);
+    // Normal-lane fast 1h-fee decay EXIT (#575): opt-in, paper-first. Peak is
+    // tracked in memory per position from the first post-entry datapi print;
+    // 15m minimum age + positive cent peak keep zero-fee start-up windows from
+    // churning. Respects HOLD_BIAS_ENABLED for in-range non-underwater holds.
+    const feeDecayExitEnabled = yield* validatedBoolean("FEE_DECAY_EXIT_ENABLED", false);
+    const feeDecayExitPct = yield* validatedNumber("FEE_DECAY_EXIT_PCT", 0.01, 0.25, 1);
+    const feeDecayExitMinAgeMs = yield* validatedNumber(
+      "FEE_DECAY_EXIT_MIN_AGE_MS",
+      0,
+      900_000,
+      86_400_000,
+    );
     // Laddering: tight+wide split for fee capture vs buffer. Default OFF — when ON an ENTER
     // is executed as two positions (half size each) with scaled half-widths, reusing the
     // existing MAX_POSITIONS_PER_POOL=2 capacity. Tight leg harvests fees, wide leg survives chop.
@@ -531,6 +543,9 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
       flashMinVolumeUsd,
       churnMaxEntriesPerPoolPerDay,
       holdBiasEnabled,
+      feeDecayExitEnabled,
+      feeDecayExitPct,
+      feeDecayExitMinAgeMs,
       ladderEnabled,
       ladderTightMult,
       ladderWideMult,

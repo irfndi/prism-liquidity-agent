@@ -462,6 +462,9 @@ export interface LiveProgramRuntime {
   launchScanPools: Set<string>;
   washEvidenceByPool: Map<string, WashEvidence>;
   launchPeakFees1h: Map<string, number>;
+  /** In-memory per-position peak measured 1h fees (USD) for the normal-lane
+   *  [fee-decay] exit; seeded on the first post-entry datapi observation. */
+  feeDecayPeakFees1h: Map<string, number>;
   runnerAdmittedPoolsCache: ReadonlySet<string>;
   runnerAdmittedPoolSet: () => ReadonlySet<string>;
   rebuildPoolsToScan: () => void;

@@ -548,6 +548,28 @@ def volume_auth_fee_rate_outlier
   measured &&
     (decide (fee_bps < 2) ||
       decide (volume_auth_fee_rate_ceiling_bps has_config base_bps dynamic_bps < fee_bps))
+/-! ## Normal-lane 1h fee-decay EXIT (#575) -/
+
+/-- Observed per-position peak 1h fees in cents: a measured observation raises
+the peak monotonically; unmeasured leaves it untouched (fail-closed, no
+lookahead). Mirrors `updateFeeDecayPeak` in engine/fee-decay-exit.ts. -/
+def fee_decay_peak (prev_c current_c : Nat) (measured : Bool) : Nat :=
+  if measured then max prev_c current_c else prev_c
+
+/-- Complete fee-decay EXIT predicate (`feeDecayExitFires`): enabled AND
+normal lane (launch/hot-window host-project false) AND measured datapi fee
+AND minimum age met AND a strictly positive cent peak AND not hold-bias
+suppressed (hold-bias suppresses only in-range non-underwater positions when
+enabled) AND current cents strictly below `decay_bps` of the peak. Equality
+holds; `decay_bps = 0` never fires. -/
+def fee_decay_fires
+    (enabled normal_lane measured hold_bias in_range_non_underwater : Bool)
+    (age_ms min_age_ms peak_cents current_cents decay_bps : Nat) : Bool :=
+  enabled && normal_lane && measured &&
+    decide (min_age_ms ≤ age_ms) &&
+    decide (0 < peak_cents) &&
+    !(hold_bias && in_range_non_underwater) &&
+    decide (current_cents * 10000 < peak_cents * decay_bps)
 
 /-- Normal-lane open-position cap: allows iff cap disabled (0) OR below cap. -/
 def lane_cap_allows (open_n cap_n : Nat) : Bool :=
