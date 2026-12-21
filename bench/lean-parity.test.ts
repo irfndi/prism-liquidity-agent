@@ -232,7 +232,13 @@ import {
   RBLX_SOL_CLMM_POOL,
   SOL_USDC_AMM_V4_POOL,
 } from "./fixtures/raydium.js";
-import { shouldScaleInRunner, shouldScaleInWinner } from "../engine/launch-position.js";
+import {
+  scaleInBandLeg,
+  scaleInTopUpLegUsd,
+  shouldScaleInRunner,
+  shouldScaleInWinner,
+} from "../engine/launch-position.js";
+import { isRunnerLaunchEntry } from "../engine/cycle/entry-geometry.js";
 import { evaluateRwaMarketHoursGate } from "../engine/market-hours.js";
 import { drawdownPct, solDailyDrawdownBreached } from "../engine/sol-equity.js";
 import { findConsecutiveLossTrips } from "../engine/pool-pnl-kill-switch.js";
@@ -3022,6 +3028,62 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
       `K.winner_scale_fires(${axxBool(true)}, ${axxBool(winnerPair.anchor.known)}, ${axxBool(winnerPair.current.known)}, 0n, 3n, ${winnerPair.anchor.nat}n, ${winnerPair.current.nat}n, ${Math.round(0.14 * AXX_PRICE_SCALE)}n, ${AXX_PRICE_SCALE}n)`,
     );
     expect(winnerLean).toBe(true);
+  });
+
+  it("runner provenance kernel matches isRunnerLaunchEntry truth table (issue #599)", () => {
+    for (const modeEnabled of [false, true]) {
+      for (const isLaunch of [false, true]) {
+        for (const inLaunchScan of [false, true]) {
+          for (const runner of [false, true]) {
+            const expected = isRunnerLaunchEntry(
+              modeEnabled,
+              isLaunch ? "launch" : undefined,
+              inLaunchScan,
+              runner,
+            );
+            const lean = runLeanBool(
+              `K.runner_provenance(${axxBool(modeEnabled)}, ${axxBool(isLaunch)}, ${axxBool(inLaunchScan || runner)})`,
+            );
+            expect(lean).toBe(expected);
+          }
+        }
+      }
+    }
+    // A normal-lane (non-launch) decision never stamps runner identity,
+    // whatever the managed-lane membership — the #599 leak shape.
+    expect(isRunnerLaunchEntry(true, undefined, true, true)).toBe(false);
+    expect(isRunnerLaunchEntry(true, "launch", false, false)).toBe(false);
+  });
+
+  it("scale-in band leg + leg split kernels match the TS helpers (issue #600)", () => {
+    const legCode = { y: 0n, x: 1n, both: 2n } as const;
+    const bandVectors = [
+      { newLowerBinId: 4872, newUpperBinId: 4882, activeBinId: 5000 }, // dip band
+      { newLowerBinId: 5010, newUpperBinId: 5020, activeBinId: 5000 }, // above band
+      { newLowerBinId: 4999, newUpperBinId: 5001, activeBinId: 5000 }, // winner band
+      { newLowerBinId: 4990, newUpperBinId: 5000, activeBinId: 5000 }, // upper edge touches active: depositOnlyY
+      { newLowerBinId: 5000, newUpperBinId: 5010, activeBinId: 5000 }, // lower edge at active: straddling
+      { newLowerBinId: -216, newUpperBinId: -206, activeBinId: -200 }, // negative bins
+    ];
+    for (const v of bandVectors) {
+      const expected = scaleInBandLeg(v);
+      const lean = runLeanNat(
+        `K.scale_in_band_side_c(${v.newLowerBinId}n, ${v.newUpperBinId}n, ${v.activeBinId}n)`,
+      );
+      expect(lean).toBe(legCode[expected]);
+    }
+    // Cent parity: even cent tops are exact; the odd-cent top pins the
+    // documented floor quantization (kernel x = floor, y = remainder).
+    for (const topC of [0n, 100n, 10_000n, 10_001n, 999_999n]) {
+      for (const leg of ["y", "x", "both"] as const) {
+        const ts = scaleInTopUpLegUsd(leg, Number(topC) / 100);
+        const leanX = runLeanNat(`K.scale_in_topup_x_c(${legCode[leg]}n, ${topC}n)`);
+        const leanY = runLeanNat(`K.scale_in_topup_y_c(${legCode[leg]}n, ${topC}n)`);
+        expect(leanX).toBe(BigInt(Math.floor(ts.xUsd * 100)));
+        expect(leanY).toBe(topC - leanX);
+        expect(leanX + leanY).toBe(topC);
+      }
+    }
   });
 
   interface AxxConsecVector {

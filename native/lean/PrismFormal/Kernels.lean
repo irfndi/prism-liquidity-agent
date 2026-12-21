@@ -758,6 +758,46 @@ def dip_scale_fires
   anchor_known && current_known && decide (steps < max_steps) &&
     decide (current * step_den + anchor * step_num ≤ anchor * step_den)
 
+/-- Runner-lane provenance (`isRunnerLaunchEntry` in
+`engine/cycle/entry-geometry.ts`): runner identity requires the runner flip
+on AND a launch-mode decision AND managed-lane membership (launch scan or
+market runner, host-projected as one Bool). A dip offset is deliberately NOT
+an input — normal-lane TA/TP-rearm dip entries must never be stamped as
+runners (issue #599). -/
+def runner_provenance (mode_enabled is_launch managed : Bool) : Bool :=
+  mode_enabled && is_launch && managed
+
+/-- Scale-in band leg (`scaleInBandLeg` in `engine/launch-position.ts`) as
+a code: 0 = tokenY only (band wholly at/below the active bin,
+`upper ≤ active` — the SDK's depositOnlyY regime with favorX=false,
+including a band whose upper edge touches the active bin), 1 = tokenX only
+(wholly above, `active < lower`, depositOnlyX), 2 = both legs (straddling).
+Bins are signed Int. -/
+def scale_in_band_side_c (lower upper active : Int) : Nat :=
+  if decide (upper ≤ active) then 0
+  else if decide (active < lower) then 1
+  else 2
+
+/-- TokenX share (cents) of a scale-in top-up (`scaleInTopUpLegUsd`):
+below-band funds tokenY only (0 here), above-band tokenX only (all here),
+straddling splits evenly with floor division (the odd cent rides tokenY,
+mirroring the TS `top - top/2` remainder). -/
+def scale_in_topup_x_c (side top_c : Nat) : Nat :=
+  match side with
+  | 0 => 0
+  | 1 => top_c
+  | _ => top_c / 2
+
+/-- TokenY share (cents) of a scale-in top-up: the complement of
+`scale_in_topup_x_c`, so the two legs always sum to the full top-up and a
+below-market band's capital lands entirely in the leg the SDK consumes
+(issue #600). -/
+def scale_in_topup_y_c (side top_c : Nat) : Nat :=
+  match side with
+  | 0 => top_c
+  | 1 => 0
+  | _ => top_c - top_c / 2
+
 /-- Priced-loss streak length over newest-first observation codes: unknowns
 (0) are filtered BEFORE counting — a NULL/non-finite close neither counts
 toward the streak nor breaks it (the TS valued-only invariant) — then the

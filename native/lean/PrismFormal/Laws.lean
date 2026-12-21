@@ -959,6 +959,36 @@ theorem dip_scale_zero_step_at_anchor_fires : (dip_scale_fires (true) (true) (0)
 
 theorem dip_scale_zero_step_above_anchor_quiet : (dip_scale_fires (true) (true) (0) (3) (100) (101) (0) (100)) = false := by decide
 
+theorem runner_provenance_requires_mode : ∀ (l m : Bool), (runner_provenance (false) (l) (m)) = false := by decide
+
+theorem runner_provenance_requires_launch : ∀ (e m : Bool), (runner_provenance (e) (false) (m)) = false := by decide
+
+theorem runner_provenance_requires_managed : ∀ (e l : Bool), (runner_provenance (e) (l) (false)) = false := by decide
+
+theorem runner_provenance_all_gates_admit : (runner_provenance (true) (true) (true)) = true := by decide
+
+theorem scale_in_below_band_is_below : (scale_in_band_side_c (4872) (4882) (5000)) = 0 := by decide
+
+theorem scale_in_above_band_is_above : (scale_in_band_side_c (5010) (5020) (5000)) = 1 := by decide
+
+theorem scale_in_straddling_band_is_straddling : (scale_in_band_side_c (4999) (5001) (5000)) = 2 := by decide
+
+theorem scale_in_upper_edge_touching_is_y_only : (scale_in_band_side_c (4990) (5000) (5000)) = 0 := by decide
+
+theorem scale_in_lower_edge_touching_is_straddling : (scale_in_band_side_c (5000) (5010) (5000)) = 2 := by decide
+
+theorem scale_in_below_funds_y_only : ∀ (top : Nat), (scale_in_topup_x_c (0) (top)) = 0 ∧ (scale_in_topup_y_c (0) (top)) = top := by intro top; exact ⟨rfl, rfl⟩
+
+theorem scale_in_above_funds_x_only : ∀ (top : Nat), (scale_in_topup_x_c (1) (top)) = top ∧ (scale_in_topup_y_c (1) (top)) = 0 := by intro top; exact ⟨rfl, rfl⟩
+
+theorem scale_in_straddling_splits_evenly : ∀ (top : Nat), (scale_in_topup_x_c (2) (top)) = top / 2 ∧ (scale_in_topup_y_c (2) (top)) = top - top / 2 := by intro top; exact ⟨rfl, rfl⟩
+
+theorem scale_in_below_legs_sum_to_top : ∀ (top : Nat), (scale_in_topup_x_c (0) (top)) + (scale_in_topup_y_c (0) (top)) = top := by intro top; simp only [scale_in_topup_x_c, scale_in_topup_y_c]; omega
+
+theorem scale_in_above_legs_sum_to_top : ∀ (top : Nat), (scale_in_topup_x_c (1) (top)) + (scale_in_topup_y_c (1) (top)) = top := by intro top; simp only [scale_in_topup_x_c, scale_in_topup_y_c]; omega
+
+theorem scale_in_straddling_legs_sum_to_top : ∀ (top : Nat), (scale_in_topup_x_c (2) (top)) + (scale_in_topup_y_c (2) (top)) = top := by intro top; simp only [scale_in_topup_x_c, scale_in_topup_y_c]; omega
+
 /-- Independent recursive reference streak: skip unknowns (0), count losses
 (1), stop at the first priced non-loss. Deliberately NOT the kernel's
 filter+takeWhile formulation, so the exhaustive check below cross-validates

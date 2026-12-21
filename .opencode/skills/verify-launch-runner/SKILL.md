@@ -84,11 +84,16 @@ the wallet does not hold from that position.
   - `scripts/tla-verify.sh` registers all ten configs.
   - `native/lean/PrismFormal/Kernels.lean`: `runner_admitted`,
     `runner_relist_action`, `dip_scale_fires`, `net_bleed_in_range`,
-    `net_bleed_signed_negative`, `net_bleed_fires`, `net_bleed_min_age_ms`;
-    20 `runner_*`, 9 `dip_scale_*`, 16 `net_bleed_*` laws in `Laws.lean`.
+    `net_bleed_signed_negative`, `net_bleed_fires`, `net_bleed_min_age_ms`,
+    `runner_provenance`, `scale_in_band_side_c`, `scale_in_topup_x_c`,
+    `scale_in_topup_y_c`;
+    20 `runner_*`, 9 `dip_scale_*`, 16 `net_bleed_*`, 4 `runner_provenance_*`,
+    11 `scale_in_*` laws in `Laws.lean`.
   - `bench/lean-parity.test.ts`: `runner_admitted`, `dip_scale_fires`,
-    `net_bleed_*` (incl. `net_bleed_min_age_ms`) vectors against the real
-    TS helpers.
+    `net_bleed_*` (incl. `net_bleed_min_age_ms`), `runner_provenance`
+    (vs `isRunnerLaunchEntry`), `scale_in_band_side_c`/`scale_in_topup_*`
+    (vs `scaleInBandLeg`/`scaleInTopUpLegUsd`, issues #599/#600) vectors
+    against the real TS helpers.
 - Tests: `bench/market-runner.test.ts`, `bench/runner-chase-relist.test.ts`,
   `bench/runner-dip.test.ts`, `bench/runner-dip-lifecycle-properties.test.ts`,
   `bench/net-bleed-dip-entry.test.ts`, `bench/launch-helpers.test.ts`,
@@ -161,7 +166,7 @@ admit on gecko-modeled fees (`statsSource !== "datapi"`).
 | `engine/runner-chase-relist.ts` | `isProvablyUnfilledSingleSidedY`, chase-up/relist planners, `evaluateRunnerRelist` |
 | `engine/cycle/launch-helpers.ts`, `engine/cycle/live-rebalance-evaluation.ts` | `isNetBleedCandidate`, `isNetBleedInRange`, `netBleedFires`, `resolveNetBleedMinAgeMs`, runner net-bleed/chase/relist call sites |
 | `native/tla/RunnerDipLifecycle.tla`, `native/tla/NetBleed.tla` + configs, `scripts/tla-verify.sh` | 4 + 5 invariants, 2 pass + 3 + 4 buggy configs |
-| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `runner_*` (20), `dip_scale_*` (9), `net_bleed_*` (16) laws + parity vectors |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `runner_*` (20), `dip_scale_*` (9), `net_bleed_*` (16), `runner_provenance_*` (4), `scale_in_*` (11) laws + parity vectors |
 | `bench/market-runner.test.ts`, `bench/runner-*.test.ts`, `bench/net-bleed-dip-entry.test.ts`, `bench/launch-*.test.ts` | real-code companion tests |
 
 Last confirmed in sync at commit: `66e6640`. Move that marker forward
