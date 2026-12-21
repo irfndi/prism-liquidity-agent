@@ -15,7 +15,6 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { buildReportAnalytics } from "../engine/report-analytics.js";
 import {
-  rangeCohortKeyForWidth,
   rangeWidthPctFromBins,
   summarizeRangeCohorts,
   type RangeCohortTradeInput,
@@ -40,15 +39,24 @@ describe("range width + buckets", () => {
   });
 
   it("maps width buckets at exact boundaries", () => {
-    expect(rangeCohortKeyForWidth(0)).toBe("micro");
-    expect(rangeCohortKeyForWidth(4.999)).toBe("micro");
-    expect(rangeCohortKeyForWidth(5)).toBe("narrow");
-    expect(rangeCohortKeyForWidth(19.999)).toBe("narrow");
-    expect(rangeCohortKeyForWidth(20)).toBe("wide");
-    expect(rangeCohortKeyForWidth(49.999)).toBe("wide");
-    expect(rangeCohortKeyForWidth(50)).toBe("ultra-wide");
-    expect(rangeCohortKeyForWidth(null)).toBeNull();
-    expect(rangeCohortKeyForWidth(-1)).toBeNull();
+    const widths = [4.999, 5, 19.999, 20, 49.999, 50, null, -1];
+    const rows: RangeCohortTradeInput[] = widths.map((rangeWidthPct) => ({
+      rangeWidthPct,
+      depositedUsd: 10,
+      realizedPnlUsd: 0,
+      cumulativeFeesClaimedUsd: 0,
+      cumulativeRewardsClaimedUsd: 0,
+      openedAtMs: 0,
+      closedAtMs: 60_000,
+    }));
+    const block = summarizeRangeCohorts(rows);
+    expect(block.buckets.map((bucket) => [bucket.label, bucket.closedTrades])).toEqual([
+      ["<5%", 1],
+      ["5-20%", 2],
+      ["20-50%", 2],
+      ["50%+", 1],
+    ]);
+    expect(block.unknownRangeTrades).toBe(2);
   });
 
   it("summarizes buckets with honest unknown and unpriced handling", () => {

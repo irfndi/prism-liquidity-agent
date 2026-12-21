@@ -12,19 +12,19 @@
 
 export type RangeCohortKey = "micro" | "narrow" | "wide" | "ultra-wide";
 
-export interface RangeCohortBucketDefinition {
+interface RangeCohortBucketDefinition {
   readonly key: RangeCohortKey;
   readonly label: string;
 }
 
-export const RANGE_COHORT_BUCKETS: ReadonlyArray<RangeCohortBucketDefinition> = [
+const RANGE_COHORT_BUCKETS: ReadonlyArray<RangeCohortBucketDefinition> = [
   { key: "micro", label: "<5%" },
   { key: "narrow", label: "5-20%" },
   { key: "wide", label: "20-50%" },
   { key: "ultra-wide", label: "50%+" },
 ];
 
-export const RANGE_COHORT_NOTE =
+const RANGE_COHORT_NOTE =
   "diagnostic only: geometric total range width from ENTRY bins and pool binStep; net realized PnL includes fees, divergence/IL, and costs (not gross APR)";
 
 export interface RangeCohortTradeInput {
@@ -91,7 +91,7 @@ export function rangeWidthPctFromBins(input: {
   return Number.isFinite(width) && width >= 0 ? width : null;
 }
 
-export function rangeCohortKeyForWidth(widthPct: number | null | undefined): RangeCohortKey | null {
+function rangeCohortKeyForWidth(widthPct: number | null | undefined): RangeCohortKey | null {
   const width = finiteNumberOrNull(widthPct);
   if (width === null || width < 0) return null;
   if (width < 5) return "micro";
