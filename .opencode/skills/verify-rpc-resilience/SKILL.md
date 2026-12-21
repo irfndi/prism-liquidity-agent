@@ -165,6 +165,10 @@ complete.
 - **Modeled (TLA+)**: `Resilience.tla` enumerates (breaker, trial,
   attempt, kind, strikes) exhaustively; the retry-budget cap and endpoint
   parking are argued to only shrink the modeled decision set.
+  `CircuitBreakerOwnership.tla` models concurrent executions, trial ownership
+  and the stale-completion defect (#738): only the execution owning the active
+  HALF_OPEN trial may clear it, so `HalfOpenSingleProbe` holds; the buggy
+  config clears ownership on any completion and fails exactly that invariant.
   `TxLanding.tla` models the verdict state machine (provisional vs
   durable, post-expiry read, already-processed, refusal).
 - **Not modeled — no TLA/Lean model yet (honest gap)**: the RPC cache
@@ -189,7 +193,7 @@ complete.
 | `engine/adapter/live/program-accounts.ts` | `fetchProgramAccountsWithContextOn`, `fetchProgramAccountsV2On`, `fetchProgramAccountsLegacyOn` |
 | `engine/adapter/live/wallet-and-positions.ts`, `engine/adapter/live/bin-slices.ts` | position-head/snapshot caches + TTL/invalidation, batched slice reads |
 | `engine/wire-meter.ts` | `installWireMeter`, `snapshotAndResetWireBytes`, `settleWireMeterResponses` |
-| `native/tla/Resilience.tla`, `native/tla/TxLanding.tla` + configs, `scripts/tla-verify.sh` | breaker/retry and landing invariants; 2 + 4 configs |
+| `native/tla/Resilience.tla`, `native/tla/CircuitBreakerOwnership.tla`, `native/tla/TxLanding.tla` + configs, `scripts/tla-verify.sh` | breaker/retry, half-open trial ownership (#738) and landing invariants; 2 + 2 + 4 configs |
 | `bench/adapter-retry.test.ts`, `bench/adapter-rpc-pool.test.ts`, `bench/adapter-rpc-dedupe.test.ts`, `bench/adapter-rpc-position-cache.test.ts`, `bench/rpc-pool-redaction-and-resilience.test.ts`, `bench/adapter-active-bin-memo.test.ts`, `bench/adapter-bin-slices.test.ts`, `bench/circuit-breaker-half-open.tear.ts`, `bench/tx-landing.test.ts`, `bench/wire-bytes.test.ts` | real-code companion tests (incl. the unmodeled #614 cache/capability surface, prefetch batch-size chunking, and #738 half-open trial ownership) |
 
 Last confirmed in sync at commit: `5fcb47c2`. Move that marker forward
