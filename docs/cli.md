@@ -235,6 +235,23 @@ prism scan-diag --json               # JSON incl. poolScore + poolScoreTriage
 prism scan-diag --top 20 --pages 3
 ```
 
+### `prism report`
+
+Local-ledger markouts, capital-time, limits, performance, charts, and the
+additive internal LP score diagnostic (`lpScore` in `--json`: USD + SOL
+month-to-date plus trailing 7d/30d). Diagnostic only — not an official Fabriq
+score, with no trading or risk-gate authority.
+
+- `--json` — stable report envelope (frozen contract validated)
+- `--charts` — ASCII charts in human output
+- `--live-history` — optional keyless Data API gross history (tagged, never merged into realized PnL)
+- `--card [outputPath]` — privacy-safe PnL card SVG (`-` for stdout)
+- `--fabriq-snapshot <path>` — compare `lpScore` to a local manual Fabriq snapshot fixture (JSON or CSV; no network)
+- `--lp-include-open` — diagnostic only: include active positions in `lpScore` (default closed-only)
+
+See [lp-score-diagnostic.md](lp-score-diagnostic.md) for v2 curves,
+active-scope semantics, policy-coverage limits, and fixture formats.
+
 ### `prism forensics`
 
 Read-only per-rule and per-pool PnL attribution from the local ledger. Only

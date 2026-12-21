@@ -18,7 +18,7 @@ const CLI = path.join(__dirname, "..", "cli", "index.ts");
 const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
 const MONTH_START = Date.UTC(2026, 11, 1, 0, 0, 0);
 const NOV_CLOSE = Date.UTC(2026, 10, 30, 23, 0, 0);
-const LP_SCORE_MODEL_VERSION = "prism-lp-diagnostic-v1";
+const LP_SCORE_MODEL_VERSION = "prism-lp-diagnostic-v2";
 const LP_SCORE_WEIGHTS = {
   profitEarned: 0.3,
   capitalEfficiency: 0.2,
@@ -100,6 +100,7 @@ describe("internal LP score diagnostic", () => {
       excludedDust: 1,
       excludedIncomplete: 1,
       excludedOpen: 1,
+      includedOpen: 0,
       excludedOutsidePeriod: 1,
       excludedRentUnaccounted: 0,
       excludedQuarantined: 0,
@@ -117,6 +118,8 @@ describe("internal LP score diagnostic", () => {
       requiredWeeks: 4,
       factor: 0,
       level: "limited",
+      qualifyingProfitThreshold: 100,
+      qualifyingProfitMet: false,
     });
 
     const sol = computeLpScore(baseInput({ positions, currency: "sol" }));
@@ -326,6 +329,8 @@ describe("internal LP score diagnostic", () => {
       requiredWeeks: 4,
       factor: 1,
       level: "full",
+      qualifyingProfitThreshold: 100,
+      qualifyingProfitMet: false,
     });
 
     // Exactly 25% untrustworthy (4 of 16) stays within the cohort-bias guard.
@@ -441,7 +446,7 @@ describe("internal LP score diagnostic", () => {
     expect(sol.dimensions.profitEarned).toBe(0);
     expect(sol.dimensions.feeEfficiency).toBe(0);
     expect(usd.score ?? 0).toBeGreaterThan(sol.score ?? 0);
-    expect(sol.dimensions.lossControl).toBeGreaterThan(80);
+    expect(sol.dimensions.lossControl).toBeCloseTo(100 * Math.exp(-1 / 3.5), 1);
   });
 
   it("produces the card-like low-profit/high-consistency/high-loss-control shape and exact weighted arithmetic", () => {
@@ -505,7 +510,8 @@ describe("internal LP score diagnostic", () => {
     const result = computeLpScore(baseInput({ positions }));
     // 4 wins, 2 losses => 66.67% win rate; even 2-pool and 2-positive-day spread.
     expect(result.metrics.winRatePct).toBeCloseTo((4 / 6) * 100);
-    expect(result.dimensions.consistency).toBe(80);
+    // v2 concave partial-credit curve: raw = 60% win rate + 20% pool + 20% day = 0.8.
+    expect(result.dimensions.consistency).toBeCloseTo(100 * Math.pow(0.8, 0.45), 1);
 
     const neutral = computeLpScore(
       baseInput({
@@ -521,7 +527,8 @@ describe("internal LP score diagnostic", () => {
       }),
     );
     expect(neutral.metrics.winRatePct).toBe(50);
-    expect(neutral.dimensions.consistency).toBe(30);
+    // Neutral close = half win credit (raw 0.3), shaped by the v2 concave curve.
+    expect(neutral.dimensions.consistency).toBeCloseTo(100 * Math.pow(0.3, 0.45), 1);
   });
 
   it("scores fee efficiency as retained fees vs liquidity losses and recognizes rewards-only or erased-fee outcomes", () => {
@@ -597,7 +604,8 @@ describe("internal LP score diagnostic", () => {
       );
     const shallow = base(-1);
     const deep = base(-20);
-    expect(shallow.dimensions.lossControl).toBeGreaterThan(90);
+    // v2 decay reference is 3.5% worst depth (calibrated to the Fabriq snapshot).
+    expect(shallow.dimensions.lossControl).toBeCloseTo(100 * Math.exp(-1 / 3.5), 1);
     expect(deep.dimensions.lossControl).toBeLessThan(20);
     expect(shallow.metrics.worstLossPctOfCapital).toBeCloseTo(1);
     expect(deep.metrics.worstLossPctOfCapital).toBeCloseTo(20);

@@ -1,9 +1,14 @@
 import { Command } from "commander";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { Effect } from "effect";
 import { AdapterService, ConfigService, DbService } from "../engine/services.js";
 import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";
 import type { ReportLpScoreBlock } from "../engine/lp-score.js";
+import {
+  attachLpScoreSnapshots,
+  formatLpScoreSnapshotComparisons,
+  parseFabriqSnapshots,
+} from "../engine/lp-score-calibration.js";
 import { renderPnlCardSvg, type PnlCardOptions } from "../engine/pnl-card.js";
 import * as harnessContracts from "../engine/harness-contracts.js";
 import type { JsonValue } from "../engine/types.js";
@@ -150,7 +155,18 @@ function formatLpCoverage(result: ReportLpScoreBlock["sol" | "usd"]): string {
       : "";
   const quarantined =
     coverage.excludedQuarantined > 0 ? `, ${coverage.excludedQuarantined} quarantined` : "";
-  return `scored ${coverage.scored}/${coverage.closedInPeriod} closed${dust}${incomplete}${rentUnaccounted}${quarantined}`;
+  const open =
+    coverage.includedOpen > 0
+      ? `, ${coverage.includedOpen} open included (diagnostic)`
+      : coverage.excludedOpen > 0
+        ? `, ${coverage.excludedOpen} open excluded`
+        : "";
+  return `scored ${coverage.scored}/${coverage.closedInPeriod} closed${dust}${incomplete}${rentUnaccounted}${quarantined}${open}`;
+}
+
+function formatUsdPlain(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "n/a";
+  return `$${value.toFixed(2)}`;
 }
 
 function formatDimension(value: number | null): string {
@@ -185,13 +201,26 @@ function formatLpScoreSection(lpScore: ReportLpScoreBlock): string[] {
     formatLpScoreLine(`SOL (${label})`, "sol", window.sol),
     formatLpScoreLine(`USD (${label})`, "usd", window.usd),
   ];
-  return [
-    `LP score diagnostic (${lpScore.period.label} + trailing 7d/30d, internal heuristic — not an official Fabriq score)`,
+  const active = lpScore.activeScope;
+  const activeStatus = active.includedInScore
+    ? "included in open-inclusive diagnostic"
+    : "excluded from closed-only score";
+  const lines = [
+    `LP score diagnostic (${lpScore.period.label} + trailing 7d/30d, ${lpScore.calibration.profile} heuristic — not an official Fabriq score)`,
     formatLpScoreLine("SOL", "sol", lpScore.sol),
     formatLpScoreLine("USD", "usd", lpScore.usd),
+    `  active scope: ${plural(active.positions, "position")} / ${plural(active.pools, "pool")} — ` +
+      `deposited ${formatUsdPlain(active.depositedUsd)}, value now ${formatUsdPlain(active.currentValueUsd)}, ` +
+      `unrealized ${formatUsd(active.unrealizedPnlUsd)} (${formatSol(active.unrealizedPnlSol)}); ${activeStatus}`,
+    `  Fabriq policy coverage — unavailable locally (${lpScore.policyCoverage.rule}); ` +
+      `local coverage is ledger-only — import a snapshot with --fabriq-snapshot to compare`,
     ...windowLines(lpScore.windows.trailing7d, "7d"),
     ...windowLines(lpScore.windows.trailing30d, "30d"),
   ];
+  if (lpScore.snapshotComparisons !== undefined && lpScore.snapshotComparisons.length > 0) {
+    lines.push(...formatLpScoreSnapshotComparisons(lpScore.snapshotComparisons));
+  }
+  return lines;
 }
 
 function formatChartsSection(charts: ReportAnalytics["charts"]): string[] {
@@ -334,6 +363,8 @@ interface ReportCommandOptions {
   readonly charts?: boolean;
   readonly liveHistory?: boolean;
   readonly card?: boolean | string;
+  readonly fabriqSnapshot?: string;
+  readonly lpIncludeOpen?: boolean;
 }
 
 const DEFAULT_PNL_CARD_PATH = "prism-pnl-card.svg";
@@ -386,9 +417,9 @@ function printHumanReport(report: ReportAnalytics, charts: boolean): void {
   }
 }
 
-function loadReport(opts: ReportCommandOptions): Promise<ReportAnalytics> {
+async function loadReport(opts: ReportCommandOptions): Promise<ReportAnalytics> {
   const program = buildCliPortfolioLayer();
-  return Effect.runPromise(
+  const report = await Effect.runPromise(
     Effect.gen(function* () {
       const db = yield* DbService;
       const config = yield* ConfigService;
@@ -399,9 +430,14 @@ function loadReport(opts: ReportCommandOptions): Promise<ReportAnalytics> {
         walletAddress: wallet,
         agentInstanceId: config.agentInstanceId,
         includeMeteoraHistory: opts.liveHistory === true,
+        lpScoreOptions: { includeOpenPositions: opts.lpIncludeOpen === true },
       });
     }).pipe(Effect.provide(program)),
   );
+  if (opts.fabriqSnapshot === undefined) return report;
+  const snapshotText = await readFile(opts.fabriqSnapshot, "utf8");
+  const snapshots = parseFabriqSnapshots(snapshotText);
+  return { ...report, lpScore: attachLpScoreSnapshots(report.lpScore, snapshots) };
 }
 
 export const reportCommand = new Command("report")
@@ -418,19 +454,30 @@ export const reportCommand = new Command("report")
     "--card [outputPath]",
     "Write a privacy-safe shareable PnL card SVG (default prism-pnl-card.svg; use '-' for stdout)",
   )
+  .option(
+    "--fabriq-snapshot <path>",
+    "Compare lpScore against a local manual Fabriq snapshot fixture (JSON or CSV; no network)",
+  )
+  .option(
+    "--lp-include-open",
+    "Diagnostic only: include active positions in lpScore (default closed-only Fabriq scope)",
+  )
   .addHelpText(
     "after",
     `\nExamples:
   $ prism report                 # Markouts + capital-time + charts
   $ prism report --json          # Stable JSON for scripts and harnesses
   $ prism report --live-history  # Add the Data API GROSS history block
+  $ prism report --fabriq-snapshot snapshot.json  # Calibration comparison
+  $ prism report --lp-include-open                # Open-inclusive diagnostic
   $ prism report --card card.svg # Shareable privacy-safe PnL card SVG
   $ prism report --card -        # PnL card SVG on stdout
 
 The report reads only the local SQLite ledger (plus the optional keyless
-Data API history fetch). Gross history is tagged "meteora-datapi-gross" and is
-never merged into realized PnL. The --card SVG contains no wallet addresses,
-pubkeys, RPC URLs, API keys, hostnames, or local paths.\n`,
+Data API history fetch and a local manual snapshot fixture). Gross history is
+tagged "meteora-datapi-gross" and is never merged into realized PnL. The --card
+SVG contains no wallet addresses, pubkeys, RPC URLs, API keys, hostnames, or
+local paths.\n`,
   )
   .action(async function (this: Command, opts: ReportCommandOptions) {
     const allOpts = this.optsWithGlobals();

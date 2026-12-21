@@ -18,17 +18,38 @@
  * - win rate counts wins as 1, neutrals (within 0.01% of deposits) as 0.5,
  *   losses as 0.
  *
- * Heuristic mappings (inferred; confidence is documented inline below):
- * - profit_earned: saturating curve of positive net PnL in the scoring currency
- *   (reference target 1 SOL / $100).
- * - capital_efficiency: saturating curve of net PnL / total deposits
- *   (reference 10% for the period).
- * - fee_efficiency: geometric mean of fee coverage after liquidity losses and
- *   fee share of positive profit (both 0-1).
+ * Heuristic mappings (v2, calibrated against one external manual snapshot;
+ * Fabriq does not publish these formulas, so confidence stays "heuristic" and
+ * the report block carries explicit anchors/notes):
+ * - profit_earned: saturating curve of positive GROSS PnL (sum of winning
+ *   closes) in the scoring currency (reference $100 / 1 SOL), so a net-negative
+ *   month keeps partial credit instead of collapsing to 0.
+ * - capital_efficiency: saturating curve of grossProfit / time-weighted
+ *   average capital at work over the scoring window (fallback: total deposits
+ *   when open timestamps are absent), reference 10% for the period.
+ * - fee_efficiency: retained fees after liquidity losses / (fees + positive
+ *   non-fee profit), giving partial credit near break-even; rewards-only or
+ *   IL-erased fees score 0.
  * - consistency: 60% win rate (neutral half credit) + 20% pool profit evenness
- *   + 20% day profit evenness.
+ *   + 20% day profit evenness, shaped by a concave raw^0.45 partial-credit
+ *   curve (65.81 raw -> ~82.8 vs the 83 snapshot anchor).
  * - loss_control: exponential decay of the worst depth (worst single result or
- *   realized drawdown) relative to total deposits.
+ *   realized drawdown) relative to total deposits with a 3.5%-depth reference
+ *   (91.97 v1 on the same ledger -> ~78.8 vs the 78 snapshot anchor).
+ * - evidence exposes Fabriq's $100 / 1 SOL qualifying-profit floor as a
+ *   diagnostic only (status is never gated on it).
+ *
+ * Active scope and policy coverage (diagnostic honesty, no trading impact):
+ * - Closed positions only by default (Fabriq documented scope). Active
+ *   positions are reported separately in `activeScope`; `includeOpenPositions`
+ *   opts into a clearly labelled `closed-plus-open-diagnostic` score that
+ *   values open rows at `currentValueUsd + claimed fees/rewards - deposited`
+ *   as of `toMs` (unclaimed fees/rewards are not persisted and stay excluded).
+ * - Fabriq policy exclusions (`excluded_ineligible`,
+ *   `excluded_unverifiable_quality` for Jupiter-verified + organic > 30) are
+ *   NOT persisted per position, so `policyCoverage` is explicitly
+ *   `estimated: false, status: "unavailable"` with null counters. A manually
+ *   imported snapshot supplies those counters for side-by-side comparison.
  *
  * Coverage guards (diagnostic honesty, no trading impact):
  * - LIVE rows closed on/after the pnl-audit rent epoch (2026-08-09) without a
@@ -41,7 +62,7 @@
  *   KNOWN positive deposit below $10 is dust (Fabriq's >= $10 known-deposit
  *   rule). A null deposit is missing evidence, not a tiny ticket.
  * - Open positions are counted in `excludedOpen` when the caller threads them
- *   in (the report does); they never enter any dimension.
+ *   in (the report does); they never enter the default closed-only dimensions.
  * - Cohort-bias guard: when (incomplete + rent-unaccounted) exceeds 25% of
  *   (scored + incomplete + rent-unaccounted), `coverageComplete` is false and
  *   the status is held at provisional — a scored subset that large a share of
@@ -58,10 +79,49 @@ import {
 } from "./ledger-classification.js";
 import { RENT_BASIS_EPOCH_MS } from "./pnl-audit.js";
 import { hasMeasuredEntryOverhead } from "./pnl.js";
+import type {
+  LpScoreActiveScope,
+  LpScoreCalibration,
+  LpScoreCoverage,
+  LpScoreCurrency,
+  LpScoreDimensions,
+  LpScoreEvidence,
+  LpScoreInput,
+  LpScoreMetrics,
+  LpScoreModelVersion,
+  LpScorePolicyCoverage,
+  LpScorePosition,
+  LpScoreProfitSource,
+  LpScoreResult,
+  LpScoreScope,
+  ReportLpScoreBlock,
+  ReportLpScoreOptions,
+  ReportLpScoreWindowBlock,
+  ReportLpScoreWindowLabel,
+} from "./lp-score-types.js";
 
-export type LpScoreCurrency = "usd" | "sol";
+export type {
+  LpScoreActiveScope,
+  LpScoreCalibration,
+  LpScoreCoverage,
+  LpScoreCurrency,
+  LpScoreDimensions,
+  LpScoreEvidence,
+  LpScoreInput,
+  LpScoreMetrics,
+  LpScorePolicyCoverage,
+  LpScorePosition,
+  LpScoreProfitSource,
+  LpScoreResult,
+  LpScoreScope,
+  ReportLpScoreBlock,
+  ReportLpScoreOptions,
+  ReportLpScoreWindowBlock,
+  ReportLpScoreWindowLabel,
+} from "./lp-score-types.js";
 
-const LP_SCORE_MODEL_VERSION = "prism-lp-diagnostic-v1";
+const LP_SCORE_MODEL_VERSION: LpScoreModelVersion = "prism-lp-diagnostic-v2";
+const LP_SCORE_CALIBRATION_PROFILE = "fabriq-snapshot-2026-12-21";
 const LP_SCORE_DUST_USD = 10;
 const LP_SCORE_NEUTRAL_PNL_FRACTION = 0.0001;
 const LP_SCORE_REQUIRED_ACTIVE_WEEKS = 4;
@@ -73,18 +133,28 @@ const LP_SCORE_WEIGHTS = {
   lossControl: 0.15,
 } as const;
 const LP_SCORE_REFERENCE_PROFIT = { usd: 100, sol: 1 } as const;
+/** Fabriq's 30-day comparison/ranking qualifying-profit floor (diagnostic target only). */
+const LP_SCORE_QUALIFYING_PROFIT = { usd: 100, sol: 1 } as const;
 const LP_SCORE_REFERENCE_RETURN_PCT = 10;
-const LP_SCORE_LOSS_CONTROL_DECAY_PCT = 10;
+const LP_SCORE_CONSISTENCY_CURVE_EXPONENT = 0.45;
+const LP_SCORE_LOSS_CONTROL_DECAY_PCT = 3.5;
+const LP_SCORE_FABRIQ_POLICY_RULE = "one token Jupiter-verified and the other organic score > 30";
+const LP_SCORE_POLICY_COVERAGE_NOTE =
+  "Prism does not persist per-position Jupiter verification/organic-score snapshots, so Fabriq " +
+  "policy exclusions (excluded_ineligible / excluded_unverifiable_quality) are unavailable locally. " +
+  "Import a Fabriq snapshot to compare its policy coverage against Prism's local ledger coverage.";
 const LP_SCORE_NOTE =
   "Internal Prism diagnostic aligned to Fabriq's documented five-dimension/weights LP score. " +
-  "Fabriq does not publish exact dimension formulas, so dimension curves here are heuristic " +
-  "for self-review, not an official Fabriq score. Closed positions only, >= $10 known deposits; " +
-  "live rows closed on/after 2026-08-09 without measured entry overhead are excluded as " +
-  "rent-unaccounted; the score stays provisional when over 25% of the scored cohort is " +
-  "incomplete or rent-unaccounted. " +
+  "Fabriq does not publish exact dimension formulas, so the v2 curves here are heuristic and " +
+  "calibrated against an external snapshot for self-review — not an official Fabriq score. " +
+  "Closed positions only by default, >= $10 known deposits; active positions are reported " +
+  "separately (excluded unless the open-inclusive diagnostic option is enabled). Live rows closed " +
+  "on/after 2026-08-09 without measured entry overhead are excluded as rent-unaccounted; the score " +
+  "stays provisional when over 25% of the scored cohort is incomplete or rent-unaccounted. " +
   "SOL fee/reward legs use exact event-time per-flow SOL amounts (migration v52) when present; " +
   "legacy rows without them fall back explicitly to converting the USD cumulatives at the entry SOL " +
-  "price — unknown SOL is never zero-filled.";
+  "price — unknown SOL is never zero-filled. Fabriq policy coverage is reported separately from " +
+  "Prism local coverage.";
 
 /**
  * Cohort-bias threshold: the score may only read `ready` when at most this
@@ -95,162 +165,10 @@ const LP_SCORE_MAX_INCOMPLETE_SHARE = 0.25;
 /** Minimum scored closes before evidence can count as full (anti-tiny-sample). */
 const LP_SCORE_MIN_SCORED_FOR_READY = 10;
 
-export interface LpScorePosition {
-  readonly positionId: string;
-  readonly poolAddress: string;
-  /** Null/non-positive = UNKNOWN deposit (incomplete), never dust. */
-  readonly depositedUsd: number | null;
-  readonly cumulativeFeesClaimedUsd: number;
-  readonly cumulativeRewardsClaimedUsd: number;
-  /**
-   * Exact event-time SOL valuations of fee/reward claims (migration v52).
-   * Null/absent = unknown (legacy row or unpriceable flow): the SOL score
-   * falls back explicitly to the USD cumulative at the entry SOL price,
-   * never zero-filling unknown SOL.
-   */
-  readonly cumulativeFeesClaimedSol?: number | null | undefined;
-  readonly cumulativeRewardsClaimedSol?: number | null | undefined;
-  readonly closedAt: number | null;
-  readonly paperExitedAt?: number | null | undefined;
-  readonly realizedPnlUsd: number | null;
-  readonly realizedPnlSol?: number | null | undefined;
-  readonly entrySolPriceUsd?: number | null | undefined;
-  /**
-   * On-chain position pubkey for LIVE rows (null/absent for paper rows).
-   * Present + close on/after the rent epoch + unmeasured overhead =
-   * rent-unaccounted (see module doc); absent means "not a live row".
-   */
-  readonly positionPubKey?: string | null | undefined;
-  /** Measured entry overhead (rent), as stored on the ledger row. */
-  readonly entryOverheadUsd?: number | null | undefined;
-  /** EXIT/ENTER metadata kind ("tx_history_backfill" for synthetic rows). */
-  readonly provenanceKind?: string | null | undefined;
-  /** EXIT metadata emptyReap (proven-empty account — non-economic). */
-  readonly emptyReap?: boolean | null | undefined;
-  /** ENTER fillVerified (false = unverified fill read). */
-  readonly entryFillVerified?: boolean | null | undefined;
-  /** Stamped by chain-ledger repair (measured deposit + realized). */
-  readonly repaired?: boolean | null | undefined;
-}
-
-export interface LpScoreCoverage {
-  readonly closedInPeriod: number;
-  readonly scored: number;
-  readonly excludedDust: number;
-  readonly excludedIncomplete: number;
-  readonly excludedOpen: number;
-  readonly excludedOutsidePeriod: number;
-  /** Live priced closes excluded as gross-of-rent (unknown overhead). */
-  readonly excludedRentUnaccounted: number;
-  /** Non-economic quarantined rows (backfill/empty-reap/zero-basis). */
-  readonly excludedQuarantined: number;
-  /** Quarantined rows by reason (additive; zeros are honest). */
-  readonly quarantinedByReason: Readonly<Record<QuarantineReason, number>>;
-  /**
-   * True when (incomplete + rent-unaccounted) is at most
-   * `LP_SCORE_MAX_INCOMPLETE_SHARE` of (scored + incomplete + rent). False
-   * also when that denominator is 0 (no trustworthy observation at all).
-   */
-  readonly coverageComplete: boolean;
-  /**
-   * Percent version of the guard ratio above; null when the denominator is 0.
-   */
-  readonly incompleteSharePct: number | null;
-}
-
-export interface LpScoreEvidence {
-  readonly activeWeeks: number;
-  readonly requiredWeeks: number;
-  readonly factor: number;
-  readonly level: "limited" | "developing" | "full";
-}
-
-export type LpScoreProfitSource = "fees" | "liquidity" | "rewards" | "mixed" | "no_profit";
-
-export interface LpScoreMetrics {
-  readonly netPnl: number | null;
-  readonly grossProfit: number | null;
-  readonly grossLoss: number | null;
-  readonly profitFactor: number | null;
-  readonly totalDeposits: number | null;
-  readonly returnOnCapitalPct: number | null;
-  readonly winRatePct: number | null;
-  readonly fees: number | null;
-  readonly rewards: number | null;
-  readonly liquidityPnl: number | null;
-  readonly retainedFeePct: number | null;
-  readonly feeShareOfProfit: number | null;
-  readonly profitSource: LpScoreProfitSource;
-  readonly worstLossPctOfCapital: number | null;
-  readonly maxDrawdownPctOfCapital: number | null;
-}
-
-export interface LpScoreDimensions {
-  readonly profitEarned: number | null;
-  readonly capitalEfficiency: number | null;
-  readonly feeEfficiency: number | null;
-  readonly consistency: number | null;
-  readonly lossControl: number | null;
-}
-
-export interface LpScoreResult {
-  readonly modelVersion: typeof LP_SCORE_MODEL_VERSION;
-  readonly official: false;
-  readonly status: "ready" | "provisional" | "insufficient_data";
-  readonly currency: LpScoreCurrency;
-  readonly fromMs: number | null;
-  readonly toMs: number | null;
-  readonly score: number | null;
-  readonly dimensions: LpScoreDimensions;
-  readonly metrics: LpScoreMetrics;
-  readonly coverage: LpScoreCoverage;
-  readonly evidence: LpScoreEvidence;
-}
-
-export interface LpScoreInput {
-  readonly positions: ReadonlyArray<LpScorePosition>;
-  /**
-   * Open positions threaded in ONLY so `excludedOpen` is a real count. They
-   * never score (Fabriq is closed-only). The report passes its already-read
-   * open ledger here; omitting it yields an honest 0, not a fabricated count.
-   */
-  readonly openPositions?: ReadonlyArray<LpScorePosition> | undefined;
-  readonly currency: LpScoreCurrency;
-  readonly fromMs?: number | null | undefined;
-  readonly toMs?: number | null | undefined;
-}
-
-export type ReportLpScoreWindowLabel = "trailing-7d" | "trailing-30d";
-
-export interface ReportLpScoreWindowBlock {
-  readonly label: ReportLpScoreWindowLabel;
-  readonly fromMs: number;
-  readonly toMs: number;
-  readonly sol: LpScoreResult;
-  readonly usd: LpScoreResult;
-}
-
-export interface ReportLpScoreBlock {
-  readonly modelVersion: typeof LP_SCORE_MODEL_VERSION;
-  readonly official: false;
-  readonly note: string;
-  readonly period: {
-    readonly fromMs: number;
-    readonly toMs: number;
-    readonly label: "month-to-date-utc";
-  };
-  readonly sol: LpScoreResult;
-  readonly usd: LpScoreResult;
-  /** Trailing windows for regime comparison (same internal heuristic/model). */
-  readonly windows: {
-    readonly trailing7d: ReportLpScoreWindowBlock;
-    readonly trailing30d: ReportLpScoreWindowBlock;
-  };
-}
-
 interface ScoredRow {
   readonly poolAddress: string;
   readonly closeMs: number;
+  readonly openedAtMs: number | null;
   readonly pnl: number;
   readonly deposits: number;
   readonly fees: number;
@@ -271,6 +189,8 @@ const EMPTY_METRICS: LpScoreMetrics = {
   grossLoss: null,
   profitFactor: null,
   totalDeposits: null,
+  capitalAtWorkUsd: null,
+  capitalEfficiencyReturnPct: null,
   returnOnCapitalPct: null,
   winRatePct: null,
   fees: null,
@@ -309,6 +229,10 @@ function closeTimestamp(position: LpScorePosition): number | null {
   const closedAt = finiteOrNull(position.closedAt);
   if (closedAt !== null) return closedAt;
   return finiteOrNull(position.paperExitedAt);
+}
+
+function openTimestamp(position: LpScorePosition): number | null {
+  return finiteOrNull(position.openedAtMs ?? position.timestamp);
 }
 
 function utcWeekStartMs(ms: number): number {
@@ -378,6 +302,7 @@ function scoredRowFor(
     return {
       poolAddress: position.poolAddress,
       closeMs,
+      openedAtMs: openTimestamp(position),
       pnl,
       deposits: depositsUsd,
       fees: feesUsd,
@@ -392,6 +317,7 @@ function scoredRowFor(
   return {
     poolAddress: position.poolAddress,
     closeMs,
+    openedAtMs: openTimestamp(position),
     pnl,
     deposits: depositsUsd / solPriceUsd,
     // Exact event-time SOL when the ledger recorded it; legacy rows (null)
@@ -401,8 +327,56 @@ function scoredRowFor(
   };
 }
 
+/**
+ * Diagnostic open-position row (used ONLY when `includeOpenPositions` is on):
+ * values the active position at its current mark plus claimed fees/rewards
+ * minus deposits, matching Fabriq's documented open PnL shape (unclaimed
+ * fees/rewards are not persisted per row and stay excluded; SOL uses the
+ * entry SOL stamp for the mark and exact per-flow SOL claims when present).
+ */
+function openScoredRowFor(
+  position: LpScorePosition,
+  currency: LpScoreCurrency,
+  asOfMs: number,
+): ScoredRow | null {
+  const depositsUsd = finitePositiveOrNull(position.depositedUsd);
+  const currentValueUsd = finiteOrNull(position.currentValueUsd);
+  if (depositsUsd === null || currentValueUsd === null || currentValueUsd < 0) return null;
+  const feesUsd = Math.max(finiteOrNull(position.cumulativeFeesClaimedUsd) ?? 0, 0);
+  const rewardsUsd = Math.max(finiteOrNull(position.cumulativeRewardsClaimedUsd) ?? 0, 0);
+  if (currency === "usd") {
+    return {
+      poolAddress: position.poolAddress,
+      closeMs: asOfMs,
+      openedAtMs: openTimestamp(position),
+      pnl: currentValueUsd + feesUsd + rewardsUsd - depositsUsd,
+      deposits: depositsUsd,
+      fees: feesUsd,
+      rewards: rewardsUsd,
+    };
+  }
+  const solPriceUsd = finitePositiveOrNull(position.entrySolPriceUsd);
+  if (solPriceUsd === null) return null;
+  const exactFeesSol = finiteNonNegativeOrNull(position.cumulativeFeesClaimedSol);
+  const exactRewardsSol = finiteNonNegativeOrNull(position.cumulativeRewardsClaimedSol);
+  const currentValueSol = currentValueUsd / solPriceUsd;
+  const depositsSol = depositsUsd / solPriceUsd;
+  const feesSol = exactFeesSol ?? feesUsd / solPriceUsd;
+  const rewardsSol = exactRewardsSol ?? rewardsUsd / solPriceUsd;
+  return {
+    poolAddress: position.poolAddress,
+    closeMs: asOfMs,
+    openedAtMs: openTimestamp(position),
+    pnl: currentValueSol + feesSol + rewardsSol - depositsSol,
+    deposits: depositsSol,
+    fees: feesSol,
+    rewards: rewardsSol,
+  };
+}
+
 function insufficientResult(
   currency: LpScoreCurrency,
+  scope: LpScoreScope,
   fromMs: number | null,
   toMs: number | null,
   coverage: LpScoreCoverage,
@@ -411,6 +385,7 @@ function insufficientResult(
     modelVersion: LP_SCORE_MODEL_VERSION,
     official: false,
     status: "insufficient_data",
+    scope,
     currency,
     fromMs,
     toMs,
@@ -423,6 +398,8 @@ function insufficientResult(
       requiredWeeks: LP_SCORE_REQUIRED_ACTIVE_WEEKS,
       factor: 0,
       level: "limited",
+      qualifyingProfitThreshold: LP_SCORE_QUALIFYING_PROFIT[currency],
+      qualifyingProfitMet: false,
     },
   };
 }
@@ -503,6 +480,7 @@ interface SelectedRows {
 
 interface SelectionCounts {
   excludedOpen: number;
+  includedOpen: number;
   excludedOutsidePeriod: number;
   excludedDust: number;
   excludedIncomplete: number;
@@ -564,6 +542,7 @@ function buildLpScoreCoverage(counts: SelectionCounts, scored: number): LpScoreC
     excludedDust: counts.excludedDust,
     excludedIncomplete: counts.excludedIncomplete,
     excludedOpen: counts.excludedOpen,
+    includedOpen: counts.includedOpen,
     excludedOutsidePeriod: counts.excludedOutsidePeriod,
     excludedRentUnaccounted: counts.excludedRentUnaccounted,
     excludedQuarantined: counts.excludedQuarantined,
@@ -578,6 +557,7 @@ function selectScoredRows(input: LpScoreInput): SelectedRows {
   const toMs = finiteOrNull(input.toMs);
   const counts: SelectionCounts = {
     excludedOpen: 0,
+    includedOpen: 0,
     excludedOutsidePeriod: 0,
     excludedDust: 0,
     excludedIncomplete: 0,
@@ -590,10 +570,24 @@ function selectScoredRows(input: LpScoreInput): SelectedRows {
   for (const position of input.positions) {
     tallyClassified(counts, classifyPosition(position, input.currency, fromMs, toMs), rows);
   }
-  // Open positions are threaded in ONLY so `excludedOpen` reflects the real
-  // open ledger; they never score (closed-only), even if a stale snapshot row
-  // carries a close-like field.
-  counts.excludedOpen += input.openPositions?.length ?? 0;
+  const openPositions = input.openPositions ?? [];
+  // Default (Fabriq documented semantics): open positions never score; they
+  // are threaded in only so `excludedOpen` reflects the real open ledger and
+  // the active-scope block can report them separately. The optional
+  // diagnostic mode values them at their current mark and includes them.
+  if (input.includeOpenPositions === true && toMs !== null) {
+    for (const position of openPositions) {
+      const row = openScoredRowFor(position, input.currency, toMs);
+      if (row === null) {
+        counts.excludedOpen += 1;
+        continue;
+      }
+      rows.push(row);
+      counts.includedOpen += 1;
+    }
+  } else {
+    counts.excludedOpen += openPositions.length;
+  }
   return { rows, coverage: buildLpScoreCoverage(counts, rows.length), fromMs, toMs };
 }
 
@@ -661,23 +655,40 @@ function saturatingScore(value: number, reference: number): number {
   return 100 * (1 - Math.exp(-Math.max(value, 0) / reference));
 }
 
-function feeEfficiencyScore(
-  retainedFeePct: number | null,
-  feeShareOfProfit: number | null,
-): number {
-  if (retainedFeePct === null || feeShareOfProfit === null) return 0;
-  return 100 * Math.sqrt(retainedFeePct * feeShareOfProfit);
+/**
+ * v2 fee-efficiency partial-credit curve: fees retained after liquidity losses
+ * over fees + positive non-fee profit. Gives partial credit at break-even /
+ * net-negative months when fees survived IL (never a binary zero because net
+ * PnL <= 0), while rewards-only or IL-erased fees score near 0.
+ */
+function feeEfficiencyScore(input: {
+  readonly fees: number;
+  readonly rewards: number;
+  readonly liquidityPnl: number;
+}): number {
+  const fees = Math.max(input.fees, 0);
+  const liquidityPnl = Number.isFinite(input.liquidityPnl) ? input.liquidityPnl : 0;
+  const rewards = Math.max(input.rewards, 0);
+  const retainedFees = Math.max(0, fees + Math.min(liquidityPnl, 0));
+  const denominator = fees + Math.max(liquidityPnl, 0) + rewards;
+  if (!(denominator > 0)) return 0;
+  return 100 * clamp01(retainedFees / denominator);
 }
 
 function consistencyScore(winRateFraction: number, rows: ReadonlyArray<ScoredRow>): number {
   const poolEvenness = groupProfitEvenness(rows, (row) => row.poolAddress);
   const dayEvenness = groupProfitEvenness(rows, (row) => utcDayKey(row.closeMs));
-  return 100 * (0.6 * winRateFraction + 0.2 * poolEvenness + 0.2 * dayEvenness);
+  const raw = 0.6 * winRateFraction + 0.2 * poolEvenness + 0.2 * dayEvenness;
+  // Concave partial-credit curve calibrated to the external snapshot anchor
+  // (65.81 raw -> ~83 displayed by Fabriq); monotonic, 0->0, 1->100.
+  return 100 * Math.pow(clamp01(raw), LP_SCORE_CONSISTENCY_CURVE_EXPONENT);
 }
 
 function evidenceForRows(
   rows: ReadonlyArray<ScoredRow>,
   coverage: LpScoreCoverage,
+  currency: LpScoreCurrency,
+  netPnl: number,
 ): LpScoreEvidence {
   const activeWeeks = new Set(rows.map((row) => utcWeekStartMs(row.closeMs))).size;
   // Honest sample-aware factor: breadth (weeks), sample size, and cohort
@@ -696,7 +707,44 @@ function evidenceForRows(
   const factor = Math.min(weekFactor, sampleFactor, coverageFactor);
   const level: LpScoreEvidence["level"] =
     factor >= 1 ? "full" : activeWeeks >= 2 && rows.length >= 4 ? "developing" : "limited";
-  return { activeWeeks, requiredWeeks: LP_SCORE_REQUIRED_ACTIVE_WEEKS, factor, level };
+  const qualifyingProfitThreshold = LP_SCORE_QUALIFYING_PROFIT[currency];
+  return {
+    activeWeeks,
+    requiredWeeks: LP_SCORE_REQUIRED_ACTIVE_WEEKS,
+    factor,
+    level,
+    qualifyingProfitThreshold,
+    qualifyingProfitMet: Number.isFinite(netPnl) && netPnl >= qualifyingProfitThreshold,
+  };
+}
+
+/**
+ * Time-weighted average capital at work over [fromMs, toMs] for the scored
+ * rows. A position contributes deposits × overlap-duration / period-duration;
+ * rows without an open timestamp are conservatively treated as capital at
+ * work for the full window. Falls back to total cumulative deposits when no
+ * valid window/duration exists (preserves legacy behavior).
+ */
+function capitalAtWorkUsd(
+  rows: ReadonlyArray<ScoredRow>,
+  fromMs: number | null,
+  toMs: number | null,
+): number {
+  const totalDeposits = rows.reduce((sum, row) => sum + row.deposits, 0);
+  if (fromMs === null || toMs === null || !(toMs > fromMs)) return totalDeposits;
+  const periodMs = toMs - fromMs;
+  let weighted = 0;
+  for (const row of rows) {
+    if (row.openedAtMs === null) {
+      weighted += row.deposits * periodMs;
+      continue;
+    }
+    const start = Math.max(row.openedAtMs, fromMs);
+    const end = Math.min(row.closeMs, toMs);
+    weighted += row.deposits * Math.max(0, end - start);
+  }
+  const average = weighted / periodMs;
+  return Number.isFinite(average) && average > 0 ? average : totalDeposits;
 }
 
 function percentOf(numerator: number, denominator: number): number | null {
@@ -742,6 +790,8 @@ function weightedScore(dimensions: LpScoreDimensions): number {
 interface MetricsInput {
   readonly totals: RowTotals;
   readonly liquidityPnl: number;
+  readonly capitalAtWorkUsd: number | null;
+  readonly capitalEfficiencyReturnPct: number | null;
   readonly returnOnCapitalPct: number | null;
   readonly winRatePct: number;
   readonly retainedFeePct: number | null;
@@ -757,6 +807,8 @@ function buildMetrics(input: MetricsInput): LpScoreMetrics {
     grossLoss: input.totals.grossLoss,
     profitFactor: ratioOrNull(input.totals.grossProfit, input.totals.grossLoss),
     totalDeposits: input.totals.totalDeposits,
+    capitalAtWorkUsd: input.capitalAtWorkUsd,
+    capitalEfficiencyReturnPct: input.capitalEfficiencyReturnPct,
     returnOnCapitalPct: input.returnOnCapitalPct,
     winRatePct: input.winRatePct,
     fees: input.totals.fees,
@@ -776,6 +828,8 @@ function buildMetrics(input: MetricsInput): LpScoreMetrics {
 }
 
 interface InitialScoreRaw {
+  readonly capitalAtWorkUsd: number | null;
+  readonly capitalEfficiencyReturnPct: number | null;
   readonly returnOnCapitalPct: number | null;
   readonly retainedFeePct: number | null;
   readonly feeShareOfProfit: number | null;
@@ -795,19 +849,33 @@ function initialScore(
   currency: LpScoreCurrency,
   totals: RowTotals,
   rows: ReadonlyArray<ScoredRow>,
+  capitalAtWork: number,
 ): InitialScoreResult {
   const liquidityPnl = totals.netPnl - totals.fees - totals.rewards;
   const winRateFraction = (totals.wins + 0.5 * totals.neutrals) / rows.length;
   const returnOnCapitalPct = percentOf(totals.netPnl, totals.totalDeposits);
+  const capitalEfficiencyReturnPct =
+    capitalAtWork > 0 ? (totals.grossProfit / capitalAtWork) * 100 : null;
   const retainedFeePct = retainedFeeFraction(totals.fees, liquidityPnl);
   const feeShareOfProfit = feeShareFraction(totals.netPnl, totals.fees);
   const worstLossPctOfCapital = percentOf(Math.max(0, -totals.worstPnl), totals.totalDeposits);
   const maxDrawdownPctOfCapital = percentOf(realizedMaxDrawdown(rows), totals.totalDeposits);
   const worstDepthPct = Math.max(worstLossPctOfCapital ?? 0, maxDrawdownPctOfCapital ?? 0);
 
-  const profitEarned = saturatingScore(totals.netPnl, LP_SCORE_REFERENCE_PROFIT[currency]);
-  const capitalEfficiency = capitalEfficiencyScore(returnOnCapitalPct);
-  const feeEfficiency = feeEfficiencyScore(retainedFeePct, feeShareOfProfit);
+  // v2 calibration (heuristic, official:false):
+  // - profit earned & capital efficiency use positive gross PnL (sum of wins),
+  //   so net-negative months still receive partial credit;
+  // - capital efficiency denominator is time-weighted average capital at work;
+  // - fee efficiency is retained fees after liquidity losses / positive profit
+  //   pool; consistency uses the concave partial-credit transform; loss
+  //   control decays against the snapshot-anchored 3.5% worst-depth reference.
+  const profitEarned = saturatingScore(totals.grossProfit, LP_SCORE_REFERENCE_PROFIT[currency]);
+  const capitalEfficiency = capitalEfficiencyScore(capitalEfficiencyReturnPct);
+  const feeEfficiency = feeEfficiencyScore({
+    fees: totals.fees,
+    rewards: totals.rewards,
+    liquidityPnl,
+  });
   const consistency = consistencyScore(winRateFraction, rows);
   const lossControl = 100 * Math.exp(-worstDepthPct / LP_SCORE_LOSS_CONTROL_DECAY_PCT);
   const dimensions: LpScoreDimensions = {
@@ -821,6 +889,8 @@ function initialScore(
     dimensions,
     score: weightedScore(dimensions),
     raw: {
+      capitalAtWorkUsd: capitalAtWork > 0 ? capitalAtWork : null,
+      capitalEfficiencyReturnPct,
       returnOnCapitalPct,
       retainedFeePct,
       feeShareOfProfit,
@@ -851,15 +921,20 @@ function computeLpScore(input: LpScoreInput): LpScoreResult {
   const fromMs = finiteOrNull(input.fromMs);
   const toMs = finiteOrNull(input.toMs);
   const currency = input.currency;
+  const scope: LpScoreScope =
+    input.includeOpenPositions === true ? "closed-plus-open-diagnostic" : "closed-only";
   const { rows, coverage } = selectScoredRows(input);
-  if (rows.length === 0) return insufficientResult(currency, fromMs, toMs, coverage);
+  if (rows.length === 0) return insufficientResult(currency, scope, fromMs, toMs, coverage);
 
   const totals = summarizeRows(rows);
-  const { dimensions, score, raw } = initialScore(currency, totals, rows);
-  const evidence = evidenceForRows(rows, coverage);
+  const capitalAtWork = capitalAtWorkUsd(rows, fromMs, toMs);
+  const { dimensions, score, raw } = initialScore(currency, totals, rows, capitalAtWork);
+  const evidence = evidenceForRows(rows, coverage, currency, totals.netPnl);
   const metrics = buildMetrics({
     totals,
     liquidityPnl: raw.liquidityPnl,
+    capitalAtWorkUsd: raw.capitalAtWorkUsd,
+    capitalEfficiencyReturnPct: raw.capitalEfficiencyReturnPct,
     returnOnCapitalPct: raw.returnOnCapitalPct,
     winRatePct: raw.winRateFraction * 100,
     retainedFeePct: raw.retainedFeePct,
@@ -871,6 +946,7 @@ function computeLpScore(input: LpScoreInput): LpScoreResult {
     modelVersion: LP_SCORE_MODEL_VERSION,
     official: false,
     status: statusForEvidence(evidence, coverage.coverageComplete),
+    scope,
     currency,
     fromMs,
     toMs,
@@ -901,45 +977,230 @@ function utcMonthToDateWindow(nowMs: number): LpScoreWindow {
   return { fromMs, toMs: now };
 }
 
+function sumFiniteOrNull(values: ReadonlyArray<number | null | undefined>): number | null {
+  if (values.length === 0) return 0;
+  let total = 0;
+  for (const value of values) {
+    if (value == null || !Number.isFinite(value)) return null;
+    total += value;
+  }
+  return Number.isFinite(total) ? total : null;
+}
+
+interface OpenSolValues {
+  readonly depositedSol: number | null;
+  readonly currentValueSol: number | null;
+  readonly claimedFeesSol: number | null;
+  readonly claimedRewardsSol: number | null;
+}
+
+function usdValueInSol(usd: number | null | undefined, price: number | null): number | null {
+  if (usd == null || !Number.isFinite(usd) || price === null) return null;
+  const converted = usd / price;
+  return Number.isFinite(converted) ? converted : null;
+}
+
+function openSolValuesFor(position: PositionRecord | LpScorePosition): OpenSolValues {
+  const price = finitePositiveOrNull(position.entrySolPriceUsd);
+  return {
+    depositedSol: usdValueInSol(position.depositedUsd, price),
+    currentValueSol: usdValueInSol(position.currentValueUsd, price),
+    claimedFeesSol:
+      finiteNonNegativeOrNull(position.cumulativeFeesClaimedSol) ??
+      usdValueInSol(position.cumulativeFeesClaimedUsd, price),
+    claimedRewardsSol:
+      finiteNonNegativeOrNull(position.cumulativeRewardsClaimedSol) ??
+      usdValueInSol(position.cumulativeRewardsClaimedUsd, price),
+  };
+}
+
+function sumUnrealized(
+  current: number | null,
+  fees: number | null,
+  rewards: number | null,
+  deposited: number | null,
+): number | null {
+  if (current === null || fees === null || rewards === null || deposited === null) return null;
+  return current + fees + rewards - deposited;
+}
+
+function activeScopeFor(
+  openPositions: ReadonlyArray<PositionRecord | LpScorePosition>,
+  includedInScore: boolean,
+): LpScoreActiveScope {
+  const positions = openPositions.length;
+  const pools = new Set(openPositions.map((position) => position.poolAddress)).size;
+  const depositedUsd = sumFiniteOrNull(openPositions.map((position) => position.depositedUsd));
+  const currentValueUsd = sumFiniteOrNull(
+    openPositions.map((position) => position.currentValueUsd),
+  );
+  const claimedFeesUsd = sumFiniteOrNull(
+    openPositions.map((position) => finiteOrNull(position.cumulativeFeesClaimedUsd)),
+  );
+  const claimedRewardsUsd = sumFiniteOrNull(
+    openPositions.map((position) => finiteOrNull(position.cumulativeRewardsClaimedUsd)),
+  );
+  const unrealizedPnlUsd = sumUnrealized(
+    currentValueUsd,
+    claimedFeesUsd,
+    claimedRewardsUsd,
+    depositedUsd,
+  );
+
+  const solValues = openPositions.map(openSolValuesFor);
+  const depositedSol = sumFiniteOrNull(solValues.map((value) => value.depositedSol));
+  const currentValueSol = sumFiniteOrNull(solValues.map((value) => value.currentValueSol));
+  const claimedFeesSol = sumFiniteOrNull(solValues.map((value) => value.claimedFeesSol));
+  const claimedRewardsSol = sumFiniteOrNull(solValues.map((value) => value.claimedRewardsSol));
+  const unrealizedPnlSol = sumUnrealized(
+    currentValueSol,
+    claimedFeesSol,
+    claimedRewardsSol,
+    depositedSol,
+  );
+  const note = includedInScore
+    ? "Active positions are included in the open-inclusive diagnostic score (not Fabriq closed-only semantics); marks use current value and exclude unclaimed fees/rewards not persisted per row."
+    : "Active positions are reported separately and excluded from the closed-only LP score (Fabriq documented scope); enable the open-inclusive diagnostic option to include them.";
+  return {
+    includedInScore,
+    positions,
+    pools,
+    depositedUsd,
+    currentValueUsd,
+    claimedFeesUsd,
+    claimedRewardsUsd,
+    unrealizedPnlUsd,
+    depositedSol,
+    currentValueSol,
+    claimedFeesSol,
+    claimedRewardsSol,
+    unrealizedPnlSol,
+    note,
+  };
+}
+
+function policyCoverageBlock(): LpScorePolicyCoverage {
+  return {
+    estimated: false,
+    status: "unavailable",
+    rule: LP_SCORE_FABRIQ_POLICY_RULE,
+    excludedIneligible: null,
+    excludedUnverifiableQuality: null,
+    note: LP_SCORE_POLICY_COVERAGE_NOTE,
+  };
+}
+
+function calibrationBlock(): LpScoreCalibration {
+  return {
+    profile: LP_SCORE_CALIBRATION_PROFILE,
+    confidence: "heuristic",
+    official: false,
+    anchors: [
+      "External Fabriq snapshot 2026-12-21 (USD, month-to-date): score 44; profit 1, capital 48, fee 49, consistency 83, loss 78; active $50.04 -> $50.32.",
+      "Prism v1 snapshot on the same ledger: score 23.67; profit/capital/fee 0, consistency 65.81, loss 91.97; 79/101 closed scored, 1 open excluded.",
+      "Public Fabriq example: profit ~19-21, capital ~87, fee ~58-63, consistency ~86.",
+    ],
+    notes: [
+      "profitEarned uses positive gross PnL (sum of winning closes) with reference $100 / 1 SOL so net-negative months keep partial credit.",
+      "capitalEfficiency uses positive gross PnL over time-weighted average capital at work across the scoring window (fallback: total deposits when open timestamps are absent).",
+      "feeEfficiency is retained fees after liquidity losses over fees + positive non-fee profit, giving partial credit near break-even.",
+      "consistency applies a concave 0.45 partial-credit transform to the 60/20/20 win-rate/pool/day-evenness blend.",
+      "lossControl decays against a 3.5% worst-depth reference calibrated from the snapshot (Prism 91.97 -> Fabriq 78).",
+      "Fabriq does not publish exact dimension formulas; these curves remain heuristic (official:false) and external snapshots are required to verify or revise them.",
+    ],
+  };
+}
+
 function trailingWindowBlock(
   positions: ReadonlyArray<PositionRecord | LpScorePosition>,
   openPositions: ReadonlyArray<PositionRecord | LpScorePosition>,
   nowMs: number,
   days: number,
   label: ReportLpScoreWindowLabel,
+  includeOpenPositions: boolean,
 ): ReportLpScoreWindowBlock {
   const fromMs = nowMs - days * DAY_MS;
   return {
     label,
     fromMs,
     toMs: nowMs,
-    sol: computeLpScore({ positions, openPositions, currency: "sol", fromMs, toMs: nowMs }),
-    usd: computeLpScore({ positions, openPositions, currency: "usd", fromMs, toMs: nowMs }),
+    sol: computeLpScore({
+      positions,
+      openPositions,
+      currency: "sol",
+      fromMs,
+      toMs: nowMs,
+      includeOpenPositions,
+    }),
+    usd: computeLpScore({
+      positions,
+      openPositions,
+      currency: "usd",
+      fromMs,
+      toMs: nowMs,
+      includeOpenPositions,
+    }),
   };
 }
 
 /**
  * Build the `prism report` LP score diagnostic block: current UTC month to date
  * in both SOL (primary, matching Fabriq's "Scored in SOL" toggle) and USD,
- * plus trailing 7d/30d windows for regime comparison.
+ * plus trailing 7d/30d windows for regime comparison. Active positions are
+ * reported in `activeScope`; pass `includeOpenPositions` for the diagnostic
+ * open-inclusive score (default closed-only, matching Fabriq's documented
+ * scope).
  */
 export function buildReportLpScore(
   positions: ReadonlyArray<PositionRecord | LpScorePosition>,
   nowMs: number,
   openPositions: ReadonlyArray<PositionRecord | LpScorePosition> = [],
+  options: ReportLpScoreOptions = {},
 ): ReportLpScoreBlock {
   const now = sanitizeNowMs(nowMs);
   const { fromMs, toMs } = utcMonthToDateWindow(now);
+  const includeOpenPositions = options.includeOpenPositions === true;
   return {
     modelVersion: LP_SCORE_MODEL_VERSION,
     official: false,
     note: LP_SCORE_NOTE,
     period: { fromMs, toMs, label: "month-to-date-utc" },
-    sol: computeLpScore({ positions, openPositions, currency: "sol", fromMs, toMs }),
-    usd: computeLpScore({ positions, openPositions, currency: "usd", fromMs, toMs }),
+    sol: computeLpScore({
+      positions,
+      openPositions,
+      currency: "sol",
+      fromMs,
+      toMs,
+      includeOpenPositions,
+    }),
+    usd: computeLpScore({
+      positions,
+      openPositions,
+      currency: "usd",
+      fromMs,
+      toMs,
+      includeOpenPositions,
+    }),
     windows: {
-      trailing7d: trailingWindowBlock(positions, openPositions, now, 7, "trailing-7d"),
-      trailing30d: trailingWindowBlock(positions, openPositions, now, 30, "trailing-30d"),
+      trailing7d: trailingWindowBlock(
+        positions,
+        openPositions,
+        now,
+        7,
+        "trailing-7d",
+        includeOpenPositions,
+      ),
+      trailing30d: trailingWindowBlock(
+        positions,
+        openPositions,
+        now,
+        30,
+        "trailing-30d",
+        includeOpenPositions,
+      ),
     },
+    activeScope: activeScopeFor(openPositions, includeOpenPositions),
+    policyCoverage: policyCoverageBlock(),
+    calibration: calibrationBlock(),
   };
 }
