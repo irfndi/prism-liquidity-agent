@@ -5,6 +5,13 @@ Date: 2026-12-19
 Base: `origin/main` @ `fffa185d` (includes #519 and #520)
 Owners: engine + CLI maintainers
 
+> Dated baseline note (2026-12-21): the line counts below are measured on the
+> 2026-12-19 base named above and are kept as the historical Phase-0 baseline,
+> not current sizes. The modularization since landed in large part —
+> `engine/program.ts` is now a thin wiring/bootstrap module and the scan-loop
+> helpers live under `engine/cycle/` — so do not cite the table as current
+> file sizes; re-measure with `wc -l` before acting on it.
+
 ## Problem
 
 Prism's correctness depends on a small number of very large modules. They work,

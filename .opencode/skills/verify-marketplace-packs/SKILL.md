@@ -88,19 +88,20 @@ makes a POST return 202 while GET forgets the signal.
   - `native/lean/Main.lean` dispatch + differential parity vectors in
     `bench/lean-parity.test.ts` against the compiled `prism-kernels` exe.
 - Behavioural tests: `bench/config-pack.test.ts`,
-  `bench/copy-signal-v2.test.ts`.
+  `bench/copy-signal-v2.test.ts`, `bench/copy-signal-feed.test.ts`,
+  `bench/copy-signal-feed-v2.tear.ts`.
 
 ## Run the check
 
 ```bash
 bun run verify:tla && bun run verify:lean && \
   LEAN_BIN=native/lean/.lake/build/bin/prism-kernels LEAN_PARITY_REQUIRED=1 \
-  bun run test -- bench/config-pack.test.ts bench/copy-signal-v2.test.ts bench/lean-parity.test.ts
+  bun run test -- bench/config-pack.test.ts bench/copy-signal-v2.test.ts bench/copy-signal-feed.test.ts bench/copy-signal-feed-v2.tear.ts bench/lean-parity.test.ts
 ```
 
 Pass: every `CopySignalV2AndPack*` / `CopySignalV2*Buggy` / `ConfigPackLiveBypassBuggy`
 line reports `ok`; Lean builds with zero `sorry`; `prism-kernels main` prints
-`300`; all three test files pass with 0 skipped.
+`300`; all listed test files pass with 0 skipped.
 
 ## Failure map
 

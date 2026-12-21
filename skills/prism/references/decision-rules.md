@@ -1,9 +1,14 @@
 # Prism Decision Rules
 
-This reference mirrors the deterministic decision/risk chain in
-`engine/program.ts` (and its shared pure replay kernel in
-`engine/cycle/evaluate-pool.ts`). Canonical defaults live in
-`engine/config-service.ts`; the human env reference is `docs/environment.md`.
+This reference mirrors the deterministic decision/risk chain orchestrated by
+`engine/cycle/live-evaluate-pool.ts` — per-position EXIT evaluation in
+`engine/cycle/live-exit-evaluation.ts`, ENTER-slot gates in
+`engine/cycle/live-entry-gates.ts`, and the proposal/risk/execution tail in
+`engine/cycle/live-decision-risk.ts` — plus its shared pure replay kernel in
+`engine/cycle/evaluate-pool.ts`. (`engine/program.ts` is now only the service
+wiring/bootstrap; the scan-loop helpers extracted from it live under
+`engine/cycle/`.) Canonical defaults live in `engine/config-service.ts`; the
+human env reference is `docs/environment.md`.
 
 ## Per-cycle flow
 

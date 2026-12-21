@@ -46,7 +46,7 @@ prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL"
 prism dev
 ```
 
-Use `prism update --check-only` and `prism update` for upgrades. Do not edit the Prism checkout, run `bun run dev`, or run `bun install` while operating an installed agent. Those commands are for Prism development only.
+Use `prism update --check-only` and `prism update` for upgrades. Do not edit the Prism checkout, run `bun run dev`, or run `bun install` while operating an installed agent. Those commands are for Prism development only: from a source checkout `bun run dev` routes through the same CLI (`cli/index.ts dev`) and is fine for development there, but the installed-agent path is always the `prism` wrapper — `prism dev`, never `engine/index.ts` directly (direct execution is guarded; `PRISM_ALLOW_DIRECT=true` overrides the guard deliberately, not as a shortcut).
 
 `bun add --global prism` is not supported because Prism is not published as an npm package named `prism`. `bun add --global github:irfndi/prism-liquidity-agent#<release-tag>` is a source fallback, not the production install path.
 
@@ -58,7 +58,7 @@ Non-interactive (for agents and CI):
 prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL" --rpc-fallback-url="${SOLANA_RPC_FALLBACK_URL:-}"
 ```
 
-If you don't know which pools to watch, also set `ENABLE_POOL_DISCOVERY=true` in `.env` so the agent can find candidates on its own.
+Configure exactly one pool source — `prism dev` refuses to start with none (first-run gate; `--allow-empty-scan` only starts an intentionally empty scan). If you don't know which pools to watch, use market-scan (recommended, paper-first): `prism setup --non-interactive --pool-source=market-scan`, which sets `MARKET_SCAN_ENABLED=true` so the engine scans the ranked Meteora universe through the full gate chain. For hand-picked pools use `--pool-source=watchlist` with `--watchlist=<POOL,...>` (approved pools; required shape for live mode). Do **not** set `ENABLE_POOL_DISCOVERY=true` as a general discovery switch: it is legacy plumbing, superseded by market-scan (blank-watchlist discovery remains only as the fallen-angel prerequisite and the config-migration conversion source), and AGENTS.md guidance is to keep it `false`.
 
 Interactive (for humans):
 
@@ -92,7 +92,7 @@ This spawns the engine. Decisions are logged to `logs/audit-trail.jsonl`. To sto
 
 ## Common Mistakes
 
-1. **Running `bun run dev` instead of `prism dev`.** Both start the engine, but `prism dev` goes through the CLI wrapper that resolves the install root and respects config. `bun run dev` bypasses that and may write `.env` to the wrong directory.
+1. **Running `bun run dev` (or `engine/index.ts` directly) instead of `prism dev` on an installed agent.** `prism dev` goes through the CLI wrapper that resolves the install root, respects config, and enforces the first-run gate (no pool source configured → refuses to start unless `--allow-empty-scan`). From a source checkout `bun run dev` routes through the same CLI and is the development entrypoint; running `engine/index.ts` directly is guarded either way (`PRISM_ALLOW_DIRECT=true` overrides deliberately).
 2. **Manually editing `.env`.** Use `prism setup` to update config. Hand-edits work but skip validation.
 3. **Registering before local setup.** Registration is optional; run `prism setup` directly.
 4. **Setting `PAPER_TRADING=false` without a wallet.** Live mode requires `WALLET_PRIVATE_KEY` in `.env`. Generate a keypair with `prism wallet generate` (saves to `~/.config/prism/wallet.json`) and copy the private key into `WALLET_PRIVATE_KEY=` in `.env`.
@@ -107,12 +107,12 @@ This spawns the engine. Decisions are logged to `logs/audit-trail.jsonl`. To sto
 | `sqlite-vec` fails on Linux | Bundled SQLite lacks extensions | Engine falls back to system `libsqlite3.so` automatically (see `engine/db.ts`) |
 | Memory recall misses similar wording | Hash embeddings are stable but not semantic | Use exact or repeated wording; no semantic embedding backend is shipped |
 | Helius 401/403 | Invalid API key | Re-run `prism setup` with a valid key or custom RPC URL |
-| Engine starts but makes no decisions | Empty watchlist and `ENABLE_POOL_DISCOVERY=false` | Set `ENABLE_POOL_DISCOVERY=true` in `.env` |
+| `prism dev` exits with "No pool source configured", or the engine makes no decisions | No watchlist, market-scan, and discovery all off (first-run gate refuses an empty scan) | Set a pool source: `MARKET_SCAN_ENABLED=true` (recommended, paper-first) or an explicit approved `WATCHLIST_POOLS`; do not enable legacy `ENABLE_POOL_DISCOVERY` as a general discovery switch |
 
 ## Verify Installation
 
 ```bash
-prism --version       # should print 0.0.8 or later
+prism --version       # prints the installed release version
 prism dev &           # start engine in background
 sleep 30
 tail -n 20 logs/audit-trail.jsonl   # should show scan cycle decisions
@@ -128,7 +128,6 @@ rm -rf ~/.prism ~/.local/bin/prism ~/.config/prism/agent-id ~/.config/prism/inst
 
 ## See Also
 
-- `dlmm-rebalancer` skill — strategy-level reasoning (HOLD/REBALANCE/EXIT/ENTER)
-- `prism-rebalance` skill (planned, in `marketplaces/`) — trading operations
+- `skills/prism/SKILL.md` — canonical harness skill (deterministic engine decides HOLD/REBALANCE/EXIT/ENTER; no strategy skill overrides it)
 - `docs/agent-harness.md` — full agent integration guide
 - `AGENTS.md` — repo notes for AI agents
