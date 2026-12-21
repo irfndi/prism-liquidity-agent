@@ -28,7 +28,7 @@
  * Pure planning, explicit apply. A re-run after applying plans nothing.
  */
 import type { Database } from "bun:sqlite";
-import { hasMeasuredEntryOverhead } from "./pnl.js";
+import { computeRealizedPnlSol, hasMeasuredEntryOverhead } from "./pnl.js";
 
 /**
  * Closes on/after this instant must carry measured rent provenance.
@@ -65,6 +65,13 @@ export interface AuditRow {
   readonly rewardsUsd: number;
   /** The exit sweep credited after realized — must not be added twice. */
   readonly sweepFeeUsd: number;
+  /** Dual-denominated realized PnL in SOL (optional; legacy rows NULL). */
+  readonly realizedPnlSol?: number | null | undefined;
+  readonly entrySolPriceUsd?: number | null | undefined;
+  readonly exitSolPriceUsd?: number | null | undefined;
+  /** Settlement actualization provenance stamped on the EXIT event. */
+  readonly actualizedToUsd?: number | null | undefined;
+  readonly actualizedToSol?: number | null | undefined;
 }
 
 export interface AuditFinding {
@@ -141,11 +148,68 @@ function nonFiniteUsdField(row: AuditRow): string | null {
     ["feesUsd", row.feesUsd],
     ["rewardsUsd", row.rewardsUsd],
     ["sweepFeeUsd", row.sweepFeeUsd],
+    ["realizedPnlSol", row.realizedPnlSol],
+    ["entrySolPriceUsd", row.entrySolPriceUsd],
+    ["exitSolPriceUsd", row.exitSolPriceUsd],
+    ["actualizedToUsd", row.actualizedToUsd],
+    ["actualizedToSol", row.actualizedToSol],
   ];
   for (const [name, value] of fields) {
     if (value != null && !Number.isFinite(value)) return name;
   }
   return null;
+}
+
+const SOL_IDENTITY_EPSILON = 1e-6;
+
+function actualizationDrift(row: AuditRow): AuditFinding | null {
+  const toUsd = row.actualizedToUsd ?? null;
+  if (
+    toUsd !== null &&
+    row.realizedPnlUsd !== null &&
+    Math.abs(row.realizedPnlUsd - toUsd) > IDENTITY_EPSILON_USD
+  ) {
+    return {
+      positionId: row.positionId,
+      status: "drift",
+      driftUsd: row.realizedPnlUsd - toUsd,
+      reason: `settlement actualization recorded $${toUsd.toFixed(4)} but realized is $${row.realizedPnlUsd.toFixed(4)}`,
+    };
+  }
+  const toSol = row.actualizedToSol ?? null;
+  if (
+    toSol !== null &&
+    row.realizedPnlSol != null &&
+    Math.abs(row.realizedPnlSol - toSol) > SOL_IDENTITY_EPSILON
+  ) {
+    return {
+      positionId: row.positionId,
+      status: "drift",
+      driftUsd: null,
+      reason: `settlement actualization recorded ${toSol.toFixed(6)} SOL but realized is ${row.realizedPnlSol.toFixed(6)} SOL`,
+    };
+  }
+  return null;
+}
+
+function solTwinDrift(row: AuditRow): AuditFinding | null {
+  if (row.realizedPnlSol == null || row.realizedPnlUsd === null || row.depositedUsd === null) {
+    return null;
+  }
+  const expected = computeRealizedPnlSol({
+    proceedsUsd: row.realizedPnlUsd + row.depositedUsd,
+    basisUsd: row.depositedUsd,
+    entrySolPriceUsd: row.entrySolPriceUsd ?? null,
+    exitSolPriceUsd: row.exitSolPriceUsd ?? null,
+  });
+  if (expected === null) return null;
+  if (Math.abs(expected - row.realizedPnlSol) <= SOL_IDENTITY_EPSILON) return null;
+  return {
+    positionId: row.positionId,
+    status: "drift",
+    driftUsd: null,
+    reason: `SOL dual-PnL ${row.realizedPnlSol.toFixed(6)} SOL vs derived ${expected.toFixed(6)} SOL`,
+  };
 }
 
 /**
@@ -156,16 +220,7 @@ function nonFiniteUsdField(row: AuditRow): string | null {
  * identity (an unprovenanced row's identity can still balance while being
  * wrong about rent).
  */
-export function auditRow(row: AuditRow): AuditFinding {
-  const invalidUsdField = nonFiniteUsdField(row);
-  if (invalidUsdField !== null) {
-    return {
-      positionId: row.positionId,
-      status: "drift",
-      driftUsd: null,
-      reason: `non-finite ${invalidUsdField} value cannot be audited`,
-    };
-  }
+function postFieldFinding(row: AuditRow): AuditFinding | null {
   if (row.realizedPnlUsd === null || row.withdrawnUsd === null) {
     return {
       positionId: row.positionId,
@@ -209,7 +264,22 @@ export function auditRow(row: AuditRow): AuditFinding {
       reason: `reported ${row.realizedPnlUsd.toFixed(4)} vs derived ${derived.toFixed(4)}`,
     };
   }
-  return { positionId: row.positionId, status: "ok", driftUsd: 0, reason: "" };
+  return actualizationDrift(row) ?? solTwinDrift(row);
+}
+
+export function auditRow(row: AuditRow): AuditFinding {
+  const invalidUsdField = nonFiniteUsdField(row);
+  if (invalidUsdField !== null) {
+    return {
+      positionId: row.positionId,
+      status: "drift",
+      driftUsd: null,
+      reason: `non-finite ${invalidUsdField} value cannot be audited`,
+    };
+  }
+  return (
+    postFieldFinding(row) ?? { positionId: row.positionId, status: "ok", driftUsd: 0, reason: "" }
+  );
 }
 
 /**
@@ -262,12 +332,17 @@ interface PositionDbRow {
   readonly deposited_usd: number | null;
   readonly realized_pnl_usd: number | null;
   readonly entry_overhead_usd: number | null;
+  readonly realized_pnl_sol: number | null;
+  readonly entry_sol_price_usd: number | null;
   readonly cumulative_fees_claimed_usd: number | null;
   readonly cumulative_rewards_claimed_usd: number | null;
   readonly withdrawn_usd: number | null;
   readonly gross_withdrawn_usd: number | null;
   readonly modeled_costs_usd: number | null;
   readonly sweep_fee_usd: number | null;
+  readonly exit_sol_price_usd: number | null;
+  readonly actualized_to_usd: number | null;
+  readonly actualized_to_sol: number | null;
 }
 
 /** Does a table carry this column? (Pre-migration databases do not.) */
@@ -289,6 +364,12 @@ function queryClosedPositions(
   const overheadExpr = columnExists(db, "positions", "entry_overhead_usd")
     ? "p.entry_overhead_usd"
     : "NULL AS entry_overhead_usd";
+  const realizedSolExpr = columnExists(db, "positions", "realized_pnl_sol")
+    ? "p.realized_pnl_sol"
+    : "NULL AS realized_pnl_sol";
+  const entrySolExpr = columnExists(db, "positions", "entry_sol_price_usd")
+    ? "p.entry_sol_price_usd"
+    : "NULL AS entry_sol_price_usd";
   // SAFETY: the SELECT projects exactly these columns with these SQLite
   // affinities (REAL/integer ids, TEXT pubkeys, JSON scalar for the costs), so
   // each row matches PositionDbRow; a NULL column lands as null.
@@ -296,6 +377,7 @@ function queryClosedPositions(
     .query(
       `SELECT p.position_id, p.closed_at, p.position_pubkey, p.deposited_usd,
               p.realized_pnl_usd, ${overheadExpr},
+              ${realizedSolExpr}, ${entrySolExpr},
               p.cumulative_fees_claimed_usd, p.cumulative_rewards_claimed_usd,
               (SELECT e.value_usd FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'EXIT'
@@ -306,6 +388,15 @@ function queryClosedPositions(
               (SELECT json_extract(e.metadata, '$.modeledCostsUsd') FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'EXIT'
                  ORDER BY e.created_at LIMIT 1) AS modeled_costs_usd,
+              (SELECT json_extract(e.metadata, '$.exitSolPriceUsd') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+                 ORDER BY e.created_at LIMIT 1) AS exit_sol_price_usd,
+              (SELECT json_extract(e.metadata, '$.settlementActualized.to') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+                 ORDER BY e.created_at LIMIT 1) AS actualized_to_usd,
+              (SELECT json_extract(e.metadata, '$.settlementActualized.toSol') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+                 ORDER BY e.created_at LIMIT 1) AS actualized_to_sol,
               (SELECT COALESCE(SUM(e.fees_usd), 0) FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
                    AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fee_usd
@@ -326,6 +417,11 @@ function queryClosedPositions(
     feesUsd: r.cumulative_fees_claimed_usd ?? 0,
     rewardsUsd: r.cumulative_rewards_claimed_usd ?? 0,
     sweepFeeUsd: r.sweep_fee_usd ?? 0,
+    realizedPnlSol: r.realized_pnl_sol,
+    entrySolPriceUsd: r.entry_sol_price_usd,
+    exitSolPriceUsd: r.exit_sol_price_usd,
+    actualizedToUsd: r.actualized_to_usd,
+    actualizedToSol: r.actualized_to_sol,
   }));
 }
 
