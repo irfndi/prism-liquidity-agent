@@ -1,10 +1,6 @@
 import { Command } from "commander";
 import fs from "fs";
-import path from "path";
-import { prismApiGet } from "./api.js";
-import { getPrismUserConfigDir } from "../engine/paths.js";
-
-const CREDENTIALS_FILE = path.join(getPrismUserConfigDir(), "credentials.json");
+import { credentialsFilePath, prismApiGet } from "./api.js";
 
 // Tier display info
 interface TierInfo {
@@ -44,11 +40,12 @@ const TIER_INFO = {
 } satisfies Record<string, TierInfo>;
 
 function getCredentials() {
-  if (!fs.existsSync(CREDENTIALS_FILE)) {
+  const credentialsFile = credentialsFilePath();
+  if (!fs.existsSync(credentialsFile)) {
     return null;
   }
   try {
-    return JSON.parse(fs.readFileSync(CREDENTIALS_FILE, "utf-8"));
+    return JSON.parse(fs.readFileSync(credentialsFile, "utf-8"));
   } catch {
     console.error("Error: Failed to parse credentials file. Run 'prism register' first.");
     process.exit(1);

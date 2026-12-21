@@ -7,7 +7,7 @@
 
 import { markProposalConsumed } from "../execution-helpers.js";
 import { parseJsonMetadata } from "../paper-ledger.js";
-import { getPrismUserConfigDir } from "../paths.js";
+import { resolvePrismApiBaseUrl, resolvePrismCredentialsFile } from "../paths.js";
 import { type DbApi, type MeteoraPoolStats } from "../services.js";
 import {
   type SystemOneJudgments,
@@ -30,7 +30,6 @@ import { logger, statusLogger } from "./cycle-support.js";
 import { fetchSystemOneVerdict, resolveSystemOneStressHalve } from "./systemone-runtime.js";
 import { Effect } from "effect";
 import { existsSync, readFileSync } from "fs";
-import { join } from "path";
 import { isSecureEndpointUrl } from "../endpoint-url.js";
 
 /** Eligible autonomous candidate id for a pool (entered or eligible). */
@@ -50,10 +49,10 @@ export function findEligibleAutonomousCandidateId(
  * when the user has not registered — a normal condition, not an error, so status
  * reporting simply no-ops.
  */
-const readEngineStatusApiKey = (): Effect.Effect<string | null> =>
+const readEngineStatusApiKey = (configuredCredentialsFile?: string): Effect.Effect<string | null> =>
   Effect.try({
     try: () => {
-      const credentialsFile = join(getPrismUserConfigDir(), "credentials.json");
+      const credentialsFile = resolvePrismCredentialsFile(configuredCredentialsFile);
       if (!existsSync(credentialsFile)) return null;
       const parsed = parseJsonMetadata(readFileSync(credentialsFile, "utf-8"));
       return Object.prototype.toString.call(parsed) === "[object Object]" &&
@@ -75,14 +74,21 @@ const readEngineStatusApiKey = (): Effect.Effect<string | null> =>
  * cycle or the shutdown path. Mirrors the fire-and-forget `reportFeeCollection`
  * reporting pattern in this file.
  */
+export interface EngineStatusReportOptions {
+  /** Layered config.prismApiUrl; undefined = process.env fallback. */
+  readonly apiBaseUrl?: string | undefined;
+  /** Layered config.prismCredentialsFile; undefined = env/default resolution. */
+  readonly credentialsFile?: string | undefined;
+}
+
 export function postEngineStatus(
   status: "running" | "stopped",
   positions: number,
   unrealizedPnlUsd: number,
+  options?: EngineStatusReportOptions,
 ): Effect.Effect<boolean> {
-  const DEFAULT_API_BASE_URL = "https://prism-api.irfndi.workers.dev";
   const TIMEOUT_MS = 5_000;
-  const baseUrl = (process.env.PRISM_API_URL ?? "").trim() || DEFAULT_API_BASE_URL;
+  const baseUrl = resolvePrismApiBaseUrl(options?.apiBaseUrl);
   if (!isSecureEndpointUrl(baseUrl)) {
     statusLogger.warn(
       "Refusing insecure PRISM_API_URL for engine status reporting — https required (http only for loopback); status not sent",
@@ -90,7 +96,7 @@ export function postEngineStatus(
     return Effect.succeed(false);
   }
   return Effect.gen(function* () {
-    const apiKey = yield* readEngineStatusApiKey();
+    const apiKey = yield* readEngineStatusApiKey(options?.credentialsFile);
     // No credentials: nothing to send — counts as delivered for throttle
     // purposes (retrying every cycle ages nothing but also sends nothing).
     if (apiKey == null) return true;

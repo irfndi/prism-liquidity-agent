@@ -1,6 +1,7 @@
 import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
 import { GeckoTerminalService, type GeckoPoolStats } from "./contracts/market-and-external.js";
+import { ConfigService } from "./contracts/core.js";
 import { positivePriceOrNull, type JsonValue, type PoolState } from "./types.js";
 
 export type { GeckoPoolStats } from "./contracts/market-and-external.js";
@@ -437,7 +438,7 @@ export async function getGeckoPoolStats(
   poolAddress: string,
   options: {
     readonly baseFeeRate: number;
-    readonly baseUrl?: string;
+    readonly baseUrl?: string | undefined;
     readonly timeoutMs?: number;
     readonly fetchImpl?: FetchLike;
   },
@@ -557,7 +558,7 @@ async function fetchGeckoStatsOnce(input: {
 
 export interface GeckoPoolsStatsOptions {
   readonly baseFeeRates?: Readonly<Record<string, number>>;
-  readonly baseUrl?: string;
+  readonly baseUrl?: string | undefined;
   readonly timeoutMs?: number;
   readonly fetchImpl?: FetchLike;
 }
@@ -747,9 +748,24 @@ export async function getGeckoPoolsStats(
 // the shared pacing stay exactly as they are — pacing is an HTTP-client concern
 // and correctly lives at this layer (the rate limit is process-wide by nature).
 
-export const GeckoTerminalLive = Layer.succeed(GeckoTerminalService, {
-  getPoolStats: (poolAddress, baseFeeRate) =>
-    Effect.promise(() => getGeckoPoolStats(poolAddress, { baseFeeRate })),
-  getPoolsStats: (addresses, baseFeeRates) =>
-    Effect.promise(() => getGeckoPoolsStats(addresses, { baseFeeRates: baseFeeRates ?? {} })),
-});
+export const GeckoTerminalLive = Layer.effect(
+  GeckoTerminalService,
+  Effect.gen(function* () {
+    // Config-first (see DexScreenerLive): layered config.dexscreenerApiUrl
+    // counterpart for GeckoTerminal; module functions retain the
+    // process.env fallback for standalone callers.
+    const config = yield* ConfigService;
+    const baseUrl = config.geckoTerminalApiUrl;
+    return {
+      getPoolStats: (poolAddress: string, baseFeeRate: number) =>
+        Effect.promise(() => getGeckoPoolStats(poolAddress, { baseFeeRate, baseUrl })),
+      getPoolsStats: (
+        addresses: readonly string[],
+        baseFeeRates?: Readonly<Record<string, number>>,
+      ) =>
+        Effect.promise(() =>
+          getGeckoPoolsStats(addresses, { baseFeeRates: baseFeeRates ?? {}, baseUrl }),
+        ),
+    };
+  }),
+);

@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import {
   configTomlPath,
   configYamlPath,
-  isSecretConfigKey,
+  isEnvOnlyConfigTomlKey,
   parseConfigTomlText,
   parseLegacyConfigYamlText,
   parseDotEnvText,
@@ -674,10 +674,11 @@ interface ApplyMigrateResult {
   readonly backups: string[];
 }
 
-/** Secrets must never land in config.toml even if classification drifts. */
+/** Env-only keys (secrets, URLs, credentials file) must never land in
+ *  config.toml even if classification drifts. */
 function moveSecretKeysToEnv(build: MigrateBuild): void {
   for (const key of build.tomlOut.keys()) {
-    if (isSecretConfigKey(key)) {
+    if (isEnvOnlyConfigTomlKey(key)) {
       build.envOut.set(key, build.tomlOut.get(key)!);
       build.tomlOut.delete(key);
     }

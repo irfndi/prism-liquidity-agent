@@ -3,8 +3,8 @@ import { ConfigError } from "./errors.js";
 import { loadKeystoreSecretKeyBase58 } from "./wallet-keystore.js";
 import type { AgentProposalMode, AutonomousTokenMode } from "./types.js";
 import { PublicKey } from "@solana/web3.js";
-import { INTENTIONAL_EMPTY_KEYS, isSecretConfigKey } from "./config-toml.js";
-import { KNOWN_CONFIG_KEYS, staticConfigDefaultFor } from "./config/fields.js";
+import { INTENTIONAL_EMPTY_KEYS } from "./config-toml.js";
+import { KNOWN_CONFIG_KEYS, isEnvOnlyConfigKey, staticConfigDefaultFor } from "./config/fields.js";
 export {
   KNOWN_CONFIG_KEYS,
   SECRET_KEYS,
@@ -85,6 +85,7 @@ import { loadLaunchVenuesSection } from "./config/sections/launch-venues.js";
 import { loadStorageAndLanesSection } from "./config/sections/storage-and-lanes.js";
 
 export type { AppConfig } from "./config/types.js";
+export { ENV_ONLY_KEYS, isEnvOnlyConfigKey } from "./config/fields.js";
 
 /**
  * Strict input validation for SIGHUP reloads. Startup keeps the documented
@@ -128,28 +129,12 @@ export type ConfigKeyMigrationClass =
   | "drop-default-equal"
   | "unknown";
 
-/** Env-only names that are not secret-shaped by isSecretConfigKey but must
- *  never land in config.toml / the DB sidecar: credential-file and other
- *  filesystem paths, plus every *_URL / *_PATH slot (traffic redirects). */
-const ENV_ONLY_MIGRATION_KEYS: ReadonlySet<string> = new Set([
-  "PRISM_CREDENTIALS_FILE",
-  // Account-scoping identifier for the System One Workers AI endpoint:
-  // useless alone, but belongs with credentials in .env (0600), never TOML/DB.
-  "CLOUDFLARE_ACCOUNT_ID",
-  "GEMINI_API_KEY",
-  "OPENCODE_API_KEY",
-  "OPENCODE_ORG_ID",
-  "SYSTEMONE_API_KEY",
-]);
-
+/** Migration routing: env-only names (see fields.ts) plus every *_PATH
+ *  filesystem target stay in `.env` when an operator migrates a legacy
+ *  layout. The *_PATH rule is migration-only — generic path tunables
+ *  remain config.toml-admissible at runtime. */
 function isEnvOnlyMigrationKey(name: string): boolean {
-  return (
-    ENV_ONLY_MIGRATION_KEYS.has(name) ||
-    isSecretConfigKey(name) ||
-    name.endsWith("_URL") ||
-    name.endsWith("_URLS") ||
-    name.endsWith("_PATH")
-  );
+  return isEnvOnlyConfigKey(name) || name.endsWith("_PATH");
 }
 
 /**

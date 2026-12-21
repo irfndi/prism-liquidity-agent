@@ -222,8 +222,10 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
   const merged11 = Layer.merge(merged8, revenueConfig);
   const merged11a = Layer.merge(merged11, entryPrep);
   const merged11b = Layer.merge(merged11a, meteoraDatapi);
-  const merged11c = Layer.merge(merged11b, GeckoTerminalLive);
-  const merged11d = Layer.merge(merged11c, DexScreenerLive);
+  const geckoTerminal = Layer.provide(GeckoTerminalLive, configLayer);
+  const merged11c = Layer.merge(merged11b, geckoTerminal);
+  const dexScreener = Layer.provide(DexScreenerLive, configLayer);
+  const merged11d = Layer.merge(merged11c, dexScreener);
   const raydiumMarket = Layer.provide(RaydiumMarketLive, configLayer);
   const merged11e = Layer.merge(merged11d, raydiumMarket);
   const orcaMarket = Layer.provide(OrcaMarketLive, configLayer);

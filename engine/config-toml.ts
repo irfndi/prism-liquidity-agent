@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { getPrismConfigDir } from "./paths.js";
 import { isSecretQueryParamName, redactRpcText, rpcUrlContainsSecret } from "./rpc-url.js";
-import { isSecretConfigKey } from "./config/fields.js";
+import { isEnvOnlyConfigKey, isSecretConfigKey, isUrlConfigKey } from "./config/fields.js";
 import type { JsonValue } from "./types.js";
 
 /**
@@ -287,7 +287,7 @@ export function loadLegacyConfigYamlValues(
  * scrubbed from logs by `isSecretConfigKey` in engine/config/fields.ts.
  */
 export function isEnvOnlyConfigTomlKey(key: string): boolean {
-  return isSecretConfigKey(key) || isUrlConfigKey(key);
+  return isEnvOnlyConfigKey(key);
 }
 
 /**
@@ -487,17 +487,12 @@ export function parseDotEnvText(text: string): Map<string, string> {
   return out;
 }
 
-const SECRET_URL_KEY_RE = /_URLS?$/i;
 const PATH_API_KEY_RE = /(api[-_]?key\s*\/)[^/?#\s"'<>]+/gi;
 const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/?#\s]*@)/g;
 const URL_USERINFO_DETECT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#\s]*@/;
 
 /** Secret key classification is declarative (engine/config/fields.ts). */
-export { isSecretConfigKey };
-/** URL-bearing keys always belong in .env (they may carry API keys or userinfo). */
-export function isUrlConfigKey(key: string): boolean {
-  return SECRET_URL_KEY_RE.test(key);
-}
+export { isSecretConfigKey, isUrlConfigKey };
 
 /** True when a raw config value embeds credentials (userinfo or secret query/path params). */
 export function configValueContainsSecret(value: string): boolean {

@@ -12,12 +12,15 @@ import {
   type JsonValue,
 } from "./services.js";
 import { createLogger } from "./logger.js";
-import { getPrismUserConfigDir } from "./paths.js";
+import {
+  getPrismUserConfigDir,
+  resolvePrismApiBaseUrl,
+  resolvePrismCredentialsFile,
+} from "./paths.js";
 import { isSecureEndpointUrl } from "./endpoint-url.js";
 
 const log = createLogger("alert-service");
 
-const DEFAULT_API_BASE_URL = "https://prism-api.irfndi.workers.dev";
 const ALERT_POST_TIMEOUT_MS = 5_000;
 
 // Cooldowns and the fee-milestone accumulator live in the SQLite metadata
@@ -26,9 +29,9 @@ const COOLDOWN_KEY_PREFIX = "alert_cooldown:";
 const FEE_TOTAL_KEY = "alert_fee_total_usd";
 const FEE_NEXT_MILESTONE_KEY = "alert_fee_next_milestone_usd";
 
-function readPrismApiKey(): string | null {
+function readPrismApiKey(configuredCredentialsFile?: string): string | null {
   try {
-    const credentialsFile = join(getPrismUserConfigDir(), "credentials.json");
+    const credentialsFile = resolvePrismCredentialsFile(configuredCredentialsFile);
     if (!existsSync(credentialsFile)) return null;
     const value: unknown = JSON.parse(readFileSync(credentialsFile, "utf-8"));
     if (
@@ -109,8 +112,9 @@ function postAlert(
   apiKey: string,
   installId: string | null,
   alert: EngineAlert,
+  configuredApiBaseUrl?: string,
 ): Effect.Effect<void, never> {
-  const baseUrl = (process.env.PRISM_API_URL ?? "").trim() || DEFAULT_API_BASE_URL;
+  const baseUrl = resolvePrismApiBaseUrl(configuredApiBaseUrl);
   if (!isSecureEndpointUrl(baseUrl)) {
     log.warn(
       "Refusing insecure PRISM_API_URL for alert delivery — https required (http only for loopback); alert not sent",
@@ -172,7 +176,7 @@ export const AlertLive: Layer.Layer<AlertService, never, DbService | ConfigServi
         const lastSent = parseNumber(lastRaw);
         if (lastSent !== null && now - lastSent < cooldownMs) return;
 
-        const apiKey = readPrismApiKey();
+        const apiKey = readPrismApiKey(config.prismCredentialsFile);
         if (!apiKey) {
           // Local-first: unregistered installs keep alerts local (no network). Not an error.
           log.debug("Skipping cloud alert — no Prism credentials registered (local-first mode)", {
@@ -185,7 +189,7 @@ export const AlertLive: Layer.Layer<AlertService, never, DbService | ConfigServi
         // same alert on every scan cycle (throttle beats delivery here).
         yield* db.setMetadata(key, String(now)).pipe(Effect.catch(() => Effect.void));
 
-        yield* postAlert(apiKey, readInstallId(), alert);
+        yield* postAlert(apiKey, readInstallId(), alert, config.prismApiUrl);
       });
 
     const recordFeeClaim: AlertApi["recordFeeClaim"] = (poolAddress, feeUsd) =>

@@ -1464,7 +1464,10 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           // retries in ~60 s instead of suppressing for the full 15 min;
           // a delivered one starts the full throttle window.
           yield* Effect.forkChild(
-            postEngineStatus("running", rt.trackedPositions.size, pnl).pipe(
+            postEngineStatus("running", rt.trackedPositions.size, pnl, {
+              apiBaseUrl: rt.config.prismApiUrl,
+              credentialsFile: rt.config.prismCredentialsFile,
+            }).pipe(
               Effect.tap((delivered) =>
                 Effect.sync(() => {
                   rt.lastHeartbeatAtMs = delivered

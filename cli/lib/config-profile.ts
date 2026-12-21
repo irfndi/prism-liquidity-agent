@@ -14,8 +14,7 @@ import { PublicKey } from "@solana/web3.js";
 import {
   configTomlPath,
   configValueContainsSecret,
-  isSecretConfigKey,
-  isUrlConfigKey,
+  isEnvOnlyConfigTomlKey,
   loadConfigTomlValues,
   parseConfigTomlText,
   parseDotEnvText,
@@ -165,10 +164,7 @@ function unknownProfileKeyDetail(keys: ReadonlyArray<string>): string {
 
 function profileKeyRefusal(values: ReadonlyMap<string, string>): string | undefined {
   const secretKeys = [...values.entries()]
-    .filter(
-      ([key, value]) =>
-        isSecretConfigKey(key) || isUrlConfigKey(key) || configValueContainsSecret(value),
-    )
+    .filter(([key, value]) => isEnvOnlyConfigTomlKey(key) || configValueContainsSecret(value))
     .map(([key]) => key);
   if (secretKeys.length > 0) {
     return `Refusing profile with secret-looking keys (keep secrets in .env only): ${secretKeys.join(", ")}`;

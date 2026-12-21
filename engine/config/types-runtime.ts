@@ -318,11 +318,14 @@ export interface AppConfigRuntime {
   // These were historically read straight from process.env inside leaf
   // services (adapter Jupiter/CoinGecko keys, embeddings backend, Prism
   // cloud URL/credentials, the sqlite-vec extension path, and the
-  // secondary-price-source base URLs). loadConfig now resolves them through
-  // the same env > .env > config.yaml > defaults chain (NOT DB-settable:
-  // credentials and traffic-redirecting URLs stay out of DB_CONFIG_KEYS).
-  // Empty string = the owning service's built-in default (its resolvers
-  // already treat "" that way). Optional for fixture compatibility.
+  // secondary-price-source base URLs). loadConfig resolves them and the
+  // owning services consume THESE fields (config-first, process.env only
+  // as the undefined-field fallback for hand-built configs) — they are
+  // env-only (`isEnvOnlyConfigKey` in config/fields.ts): secrets and
+  // traffic-redirecting URLs are refused from config.toml/profiles/DB and
+  // live in .env/process env, where load-env already folds .env into the
+  // env layer loadConfig reads. Empty string = service default. Optional
+  // for fixture compatibility.
   /** Jupiter swap API key (loadConfig-layered). Empty = keyless tier. */
   readonly jupiterApiKey?: string;
   /** CoinGecko API key for the adapter price fallback. Empty = keyless. */

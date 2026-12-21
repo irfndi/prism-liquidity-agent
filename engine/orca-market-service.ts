@@ -528,12 +528,13 @@ export const OrcaMarketLive = Layer.effect(
   Effect.gen(function* () {
     const config = yield* ConfigService;
     const baseUrl = config.orcaApiUrl;
+    const dexBaseUrl = config.dexscreenerApiUrl;
     logger.debug("Orca market service ready", { configured: baseUrl !== undefined });
     return {
       getPool: (poolAddress: string) =>
-        Effect.promise(() => getOrcaObservation(poolAddress, { baseUrl })),
+        Effect.promise(() => getOrcaObservation(poolAddress, { baseUrl, dexBaseUrl })),
       getTopPools: (limit: number) =>
-        Effect.promise(() => getOrcaTopObservations(limit, { baseUrl })),
+        Effect.promise(() => getOrcaTopObservations(limit, { baseUrl, dexBaseUrl })),
     };
   }),
 );

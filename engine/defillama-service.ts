@@ -181,7 +181,7 @@ async function fetchDefillamaChunk(
 export async function fetchDefillamaCoins(
   mints: ReadonlyArray<string>,
   options: {
-    readonly baseUrl?: string;
+    readonly baseUrl?: string | undefined;
     readonly timeoutMs?: number;
     readonly fetchImpl?: DefillamaFetchLike;
   } = {},
