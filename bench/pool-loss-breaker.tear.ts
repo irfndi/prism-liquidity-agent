@@ -23,11 +23,18 @@ import {
 const POOLS = ["pool-a", "pool-b"] as const;
 type Pool = (typeof POOLS)[number];
 
-/** -1 = priced loss, 1 = priced win, 0 = flat, null = unknown realized. */
-type Outcome = "loss" | "win" | "flat" | "unknown";
+/**
+ * Priced outcomes. The magnitudes are chosen so a three-close trailing window
+ * can land BELOW the -$20 threshold (-22, -29, -36), exactly ON it
+ * (-10 -5 -5 = -20, which must NOT trip: the switch is a strict `<`), and
+ * above it (-15, the all-"loss" window).
+ */
+type Outcome = "loss" | "heavyLoss" | "midLoss" | "win" | "flat" | "unknown";
 
 const OUTCOMES: Readonly<Record<Outcome, number | null>> = {
   loss: -5,
+  heavyLoss: -12,
+  midLoss: -10,
   win: 3,
   flat: 0,
   unknown: null,
@@ -150,7 +157,7 @@ function assertTripsAreLeadingKnownLosses(snap: Snap): void {
   }
 }
 
-function assertTrailingSumSwitch(snap: Snap): void {
+function assertTrailingSumSwitch(snap: Snap, collect: (tag: string) => void): void {
   const trips = findPoolPnlKillSwitchTrips(snap.observations, {
     minClosedPositions: MIN_CLOSED_POSITIONS,
     thresholdUsd: THRESHOLD_USD,
@@ -174,12 +181,14 @@ function assertTrailingSumSwitch(snap: Snap): void {
     }
     const trailing = known.slice(0, MIN_CLOSED_POSITIONS).reduce((sum, value) => sum + value, 0);
     const shouldTrip = trailing < THRESHOLD_USD;
+    if (trailing === THRESHOLD_USD) collect("trailing-at-threshold");
     assert(
       (trip !== undefined) === shouldTrip,
       "trailing-sum-trips-exactly-below-threshold",
       `${pool}: trailing ${trailing} vs threshold ${THRESHOLD_USD}, trip=${String(trip !== undefined)}`,
     );
     if (trip !== undefined) {
+      collect("trailing-trip");
       assert(
         Math.abs(trip.realizedPnlUsd - trailing) < 1e-9,
         "trailing-sum-reports-the-trailing-window",
@@ -200,10 +209,13 @@ export default test<Act, undefined, { breaker: typeof breakerHost }>({
     "every per-pool loss-breaker path agrees on the streak, trips only on priced losses, and the trailing-sum switch fires exactly at its threshold",
   maxSteps: 10,
   hosts: { breaker: breakerHost },
+  // Both trailing-window edges must actually be reached, or the switch's
+  // assertions above are vacuous (a model that never trips proves nothing).
+  cover: { "trailing-trip": 2, "trailing-at-threshold": 1 },
   choices(): Choice<Act>[] {
     const actions: Choice<Act>[] = [];
     for (const pool of POOLS) {
-      for (const outcome of ["loss", "win", "flat", "unknown"] as const) {
+      for (const outcome of ["loss", "heavyLoss", "midLoss", "win", "flat", "unknown"] as const) {
         actions.push(choice<Act>({ op: "close", pool, outcome }, 1));
       }
     }
@@ -217,6 +229,6 @@ export default test<Act, undefined, { breaker: typeof breakerHost }>({
     if (snap.observations.length === 0) return;
     assertStreakPathsAgree(snap);
     assertTripsAreLeadingKnownLosses(snap);
-    assertTrailingSumSwitch(snap);
+    assertTrailingSumSwitch(snap, (tag) => w.collect(tag));
   },
 });

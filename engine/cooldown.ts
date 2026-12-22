@@ -118,8 +118,11 @@ function finiteNonNegative(value: number): number {
  * OOR exit arms 4h, then a trailing/low-yield exit with a 2h churn throttle
  * overwrites it to 2h). Every cooldown writer merges by max horizon — the
  * longer horizon and its reason win, and the OOR escalation counter is
- * monotonic by max as well. Non-finite persisted values fall back to the
- * candidate instead of poisoning the merge.
+ * monotonic by max as well. A TIE keeps the persisted reason: two writers can
+ * land on the same duration (a low-yield exit with no fee density falls back
+ * to `oorCooldownMs`), and relabelling an active OOR cooldown as low-yield
+ * would erase the escalation history this merge exists to protect. Non-finite
+ * persisted values fall back to the candidate instead of poisoning the merge.
  */
 export function mergePoolCooldown(
   existing: PoolCooldown | null,
@@ -136,7 +139,7 @@ export function mergePoolCooldown(
   }
   const existingUntil = finiteNonNegative(existing.cooldownUntil);
   const existingCount = finiteNonNegative(existing.consecutiveOorExits);
-  const keepExistingHorizon = existingUntil > candidateUntil;
+  const keepExistingHorizon = existingUntil >= candidateUntil;
   return {
     poolAddress: candidate.poolAddress,
     cooldownUntil: Math.max(existingUntil, candidateUntil),
