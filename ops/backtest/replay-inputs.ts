@@ -5,7 +5,7 @@
  * driver keeps ownership of its mutable position book.
  */
 import { liveCloseCostsUsd, resolveEnterDailyFeesUsd } from "../../engine/fee-capture.js";
-import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../../engine/hold-policy.js";
+import { resolveTaMaturityFloorMs } from "../../engine/hold-policy.js";
 import { estimateEmpiricalTimeInRange } from "../../engine/range-stats.js";
 import { computeBinVolatilityStddev } from "../../engine/strategy-service.js";
 import { resolveTaExhaustionPolicy } from "../../engine/ta-exhaustion.js";
@@ -172,35 +172,6 @@ export function captureEntryAprPct(tick: HistoryTick): number {
   return tick.pool.statsSource === "datapi" && tick.pool.tvlUsd > 0
     ? (tick.pool.fees24hUsd * 365 * 100) / tick.pool.tvlUsd
     : 0;
-}
-/** BR9: economic maturity (live economicExitMature composition). */
-export function buildYieldMature(args: {
-  readonly cfg: BacktestConfig;
-  readonly positionSizeUsd: number;
-  readonly positionFeesUsd: number;
-  readonly positionAgeMs: number;
-}): boolean {
-  const { cfg, positionSizeUsd, positionFeesUsd, positionAgeMs } = args;
-  const roundTripCostUsd = liveCloseCostsUsd({
-    positionSizeUsd,
-    ageDays: positionAgeMs / 86_400_000,
-    swapCostPct: cfg.taRoundTripSwapCostPct ?? 0.005,
-    harvestCostUsd: cfg.taRoundTripHarvestCostUsd ?? 0.01,
-    txCostUsd: cfg.taRoundTripTxCostUsd ?? 0.001,
-  });
-  return (
-    positionAgeMs >=
-    resolveExitMaturityMs({
-      ageMs: positionAgeMs,
-      accruedFeesUsd: positionFeesUsd,
-      roundTripCostUsd,
-      // Mirror live validatedNumber: non-finite → 12h default (never 0).
-      fallbackMs:
-        cfg.minYieldExitAgeMs !== undefined && Number.isFinite(cfg.minYieldExitAgeMs)
-          ? cfg.minYieldExitAgeMs
-          : 43_200_000,
-    })
-  );
 }
 
 /**

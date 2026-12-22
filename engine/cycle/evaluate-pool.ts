@@ -32,7 +32,7 @@ import {
   taExhaustionVote,
   type TaExhaustionPolicy,
 } from "../ta-exhaustion.js";
-import { yieldRegressionFires } from "../hold-policy.js";
+import { economicExitMatureAt, type CloseCostKnobs, yieldRegressionFires } from "../hold-policy.js";
 import { expectedEnterProfitUsd } from "../fee-capture.js";
 import { evaluateHotWindowExit, type HotWindowConfig } from "../hot-window.js";
 
@@ -124,19 +124,32 @@ export interface ReplayEvaluationInput {
    */
   readonly taRebalanceCostsUsd?: number | undefined;
   /**
-   * Yield-regression inputs (BR9). Absent entry baseline/maturity = no vote
-   * (fail-open like live). The driver captures the measured entry APR at
-   * ENTER and computes economic maturity via the real hold-policy fns.
-   */
-  /**
    * Volume-authenticity EXIT threshold (BR11). Absent = live static default
    * 0.7 (evolved live thresholds are NOT replayed — documented divergence,
-   * same as ENTER-chain evolution). Fee/IL exit reuses yieldMature (the
-   * same economicExitMature composition) + hasMeasuredFees + bin-known.
+   * same as ENTER-chain evolution).
    */
   readonly volumeAuthThreshold?: number | undefined;
+  /**
+   * Yield-regression inputs (BR9). Absent entry baseline = no vote (fail-open
+   * like live). The driver captures the measured entry APR at ENTER.
+   * Fee/IL and yield-regression exits both gate on `economicExitMature`.
+   */
   readonly yieldEntryAprPct?: number | null | undefined;
+  /**
+   * Economic maturity for the fee/IL and yield-regression exits. Preferred:
+   * supply `closeCosts` (the live close-cost knobs) and `positionAgeMs`, and
+   * the kernel computes the SAME cost-aware maturity live runs
+   * (`economicExitMatureAt` in hold-policy) from this position's own fee rate.
+   * `yieldMature` stays the explicit verdict for archives that carry no cost
+   * model; it is ignored when the cost-aware inputs are present.
+   */
   readonly yieldMature?: boolean | undefined;
+  /** Live close-cost knobs (swap leg, per-claim tx, entry/exit tx). With
+   *  `positionAgeMs` this makes the maturity gate cost-aware, matching live. */
+  readonly closeCosts?: CloseCostKnobs | undefined;
+  /** MIN_YIELD_EXIT_AGE_MS — the static maturity fallback when the position's
+   *  own rate is unmeasurable (live default 12 h). */
+  readonly minYieldExitAgeMs?: number | undefined;
   readonly yieldRegressionPct?: number | undefined;
   readonly holdBiasEnabled?: boolean | undefined;
   /**
@@ -697,8 +710,30 @@ function replayTaNetPnlUsd(
  * not materially underwater. Confidence 1.0 (live).
  */
 /** Current measured APR when the source qualifies for yield-regression. */
+/**
+ * Economic maturity (live `economicExitMature` parity). When the driver
+ * supplies the close-cost knobs and the position age, this is the live
+ * composition over this position's accrued fees — the same break-even hold
+ * from one modeled round trip. Otherwise the caller's explicit verdict stands
+ * (archives without a cost model), which is a caller contract rather than a
+ * second policy: nothing here falls back to a *number*.
+ */
+function economicExitMature(position: ReplayPosition, input: ReplayEvaluationInput): boolean {
+  const ageMs = input.positionAgeMs;
+  if (input.closeCosts === undefined || ageMs === undefined || !Number.isFinite(ageMs)) {
+    return input.yieldMature === true;
+  }
+  return economicExitMatureAt({
+    ageMs,
+    accruedFeesUsd: position.cumulativeFeesClaimedUsd ?? 0,
+    positionSizeUsd: position.depositedUsd,
+    costs: input.closeCosts,
+    fallbackMs: input.minYieldExitAgeMs ?? 43_200_000,
+  });
+}
+
 function yieldCurrentAprPct(position: ReplayPosition, input: ReplayEvaluationInput): number | null {
-  if (input.yieldMature !== true) return null;
+  if (!economicExitMature(position, input)) return null;
   if (position.positionMode === "launch") return null;
   const pool = input.metrics.pool;
   if (pool.statsSource !== "datapi") return null;
@@ -776,7 +811,7 @@ function resolveFeeIlReason(position: ReplayPosition, input: ReplayEvaluationInp
   const fires = feeIlExitFires({
     feeIlRatio: input.metrics.feeIlRatio,
     feesMeasured: hasMeasuredFees(input.metrics),
-    mature: input.yieldMature === true,
+    mature: economicExitMature(position, input),
     binUtilizationKnown: input.metrics.binUtilizationKnown,
   });
   if (!fires) return null;
