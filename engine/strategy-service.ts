@@ -774,7 +774,7 @@ export function recommendStrategy(args: {
 // ─── Adaptive threshold evolution ────────────────────────────────────────────
 
 /** Signal legs an outcome can train (excludes pnl/timestamp/known-flags). */
-export type OutcomeSignalKey = keyof Omit<
+type OutcomeSignalKey = keyof Omit<
   OutcomeRecord,
   "pnlUsd" | "outcomeRecordedAt" | "feeIlKnown" | "volumeAuthKnown" | "binUtilKnown"
 >;
@@ -831,7 +831,7 @@ export function prospectiveLaneId(input: {
 }
 
 /** Owner contract for `checkVolumeAuthenticity`, a score plus evidence flags. */
-export interface VolumeAuthResult {
+interface VolumeAuthResult {
   readonly score: number;
   readonly flags: ReadonlyArray<string>;
 }
@@ -843,14 +843,14 @@ export interface BinRange {
 }
 
 /** Owner contract for a volatility-adjusted bin range plus its half-width. */
-export interface VolatilityBinRange {
+interface VolatilityBinRange {
   readonly lowerBinId: number;
   readonly upperBinId: number;
   readonly halfWidth: number;
 }
 
 /** Owner contract for threshold evolution: next thresholds + whether they moved. */
-export interface ThresholdEvolutionResult {
+interface ThresholdEvolutionResult {
   readonly thresholds: EvolvableThresholds;
   readonly changed: boolean;
 }
@@ -868,7 +868,7 @@ export const MIN_FEE_IL_EVOLVED_MAX = 3.0;
 export const VOLUME_AUTH_EVOLVED_MIN = 0.1;
 export const VOLUME_AUTH_EVOLVED_MAX = 0.9;
 export const MIN_BIN_UTIL_EVOLVED_MIN = 0.05;
-export const MIN_BIN_UTIL_EVOLVED_MAX = 0.8;
+const MIN_BIN_UTIL_EVOLVED_MAX = 0.8;
 
 /** Clamp an evolved threshold into its absolute band. */
 export function clampThreshold(value: number, min: number, max: number): number {
@@ -1035,13 +1035,13 @@ export function evolveThresholds(
 export const LANE_IDS: ReadonlyArray<LaneId> = ["normal", "launch", "fallen-angel", "hot-window"];
 
 /** Threshold state split into the global value and its per-lane copies. */
-export interface LaneThresholdState {
+interface LaneThresholdState {
   readonly global: EvolvableThresholds;
   readonly lanes: Readonly<Record<LaneId, EvolvableThresholds>>;
 }
 
 /** Which thresholds were loaded from the DB or moved by an evolution pass. */
-export interface ThresholdEvolutionOwnership {
+interface ThresholdEvolutionOwnership {
   readonly globalEvolved: boolean;
   readonly evolvedLanes: ReadonlySet<LaneId>;
 }

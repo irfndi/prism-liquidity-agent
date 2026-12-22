@@ -13,18 +13,18 @@
 import { minDipOffsetBins } from "./entry-range-guard.js";
 import { computeBollingerPercentB } from "./ta-exhaustion.js";
 
-export const SUPER_TREND_PERIOD = 10;
-export const SUPER_TREND_MULTIPLIER = 3;
+const SUPER_TREND_PERIOD = 10;
+const SUPER_TREND_MULTIPLIER = 3;
 /** Closes/bars needed before any signal votes (BB20 + Supertrend10 warmup + slack). */
 export const TA_SIGNAL_MIN_POINTS = 25;
 /** Price within this fraction above a Fib level counts as "at support". */
-export const TA_SUPPORT_TOLERANCE_PCT = 0.02;
+const TA_SUPPORT_TOLERANCE_PCT = 0.02;
 /** ATH proximity at/above which auto shape flips to bid-ask (ATH flipping). */
 export const TA_ATH_BIDASK_PROXIMITY = 0.95;
 
-export const FIB_RETRACEMENTS: ReadonlyArray<number> = [0.382, 0.5, 0.618, 0.786];
+const FIB_RETRACEMENTS: ReadonlyArray<number> = [0.382, 0.5, 0.618, 0.786];
 
-export type SupertrendDirection = "up" | "down";
+type SupertrendDirection = "up" | "down";
 
 export interface TaSignal {
   /** Bollinger %B of the last close (0=lower band, 1=upper band). */
@@ -102,7 +102,7 @@ function ratchetSupertrendBands(
   };
 }
 
-export interface SupertrendState {
+interface SupertrendState {
   readonly direction: SupertrendDirection;
   /** Active supertrend line: lower band when up (support), upper when down (resistance). */
   readonly value: number;
@@ -190,7 +190,7 @@ export function fibonacciSupportPrice(
   return support;
 }
 
-export interface TaSignalInput {
+interface TaSignalInput {
   readonly closes: readonly number[];
   readonly highs?: readonly number[] | undefined;
   readonly lows?: readonly number[] | undefined;

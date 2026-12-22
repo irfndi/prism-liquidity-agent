@@ -36,7 +36,7 @@ const DEFAULT_CACHE_TTL_MIN = 30;
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 /** Optional fetch options built without ever assigning `undefined` (exactOptionalPropertyTypes). */
-export interface FetchTokenRisksOptions {
+interface FetchTokenRisksOptions {
   apiKey?: string;
   fetchImpl?: FetchLike;
 }
@@ -115,7 +115,7 @@ function readMint<T>(value: T): string | null {
   return s !== null && s.length > 0 ? s : null;
 }
 
-export interface ParsedTokenRiskEntry {
+interface ParsedTokenRiskEntry {
   readonly mint: string;
   readonly signal: TokenRiskSignal;
 }

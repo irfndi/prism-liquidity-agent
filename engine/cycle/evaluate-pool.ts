@@ -229,7 +229,7 @@ export interface ReplayEvaluationInput {
   readonly ilDominanceMinUsd?: number;
 }
 
-export interface ReplayEvaluation {
+interface ReplayEvaluation {
   readonly decision: AgentDecision;
   readonly riskApproved: boolean;
   readonly riskReason: string;

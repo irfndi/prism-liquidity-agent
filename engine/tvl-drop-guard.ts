@@ -1,4 +1,4 @@
-export interface TvlDropCorroborationInput {
+interface TvlDropCorroborationInput {
   readonly previousTvlUsd: number | null;
   readonly onChainTvlUsd: number | null;
   readonly dropThresholdPct: number;

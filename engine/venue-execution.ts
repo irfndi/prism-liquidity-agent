@@ -341,7 +341,7 @@ export function computeVenueRealizedUsd(input: {
   return Number.isFinite(realized) ? realized : null;
 }
 
-export interface EntryOverheadMeasurementInput {
+interface EntryOverheadMeasurementInput {
   /** Native SOL spent around the entry tx (before − after lamports); null = unmeasured. */
   readonly solSpentLamports: bigint | null;
   /** Total token-X debited around the entry tx, deposit included (atomic); null = unmeasured. */

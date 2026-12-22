@@ -33,7 +33,7 @@ export interface HistoricalPrice {
   readonly publishTimeMs: number;
 }
 
-export interface HistoricalPriceBook {
+interface HistoricalPriceBook {
   getPriceUsd(mint: string, timestampMs: number): Promise<HistoricalPrice | null>;
 }
 

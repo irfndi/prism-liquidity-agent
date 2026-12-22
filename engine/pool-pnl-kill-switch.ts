@@ -13,25 +13,25 @@ export interface PoolPnlObservation {
   readonly realizedPnlUsd: number | null | undefined;
 }
 
-export interface PoolPnlKillSwitchConfig {
+interface PoolPnlKillSwitchConfig {
   readonly minClosedPositions: number;
   readonly thresholdUsd: number;
 }
 
-export interface ConsecutiveLossConfig {
+interface ConsecutiveLossConfig {
   /** Consecutive priced losing closes that trip the breaker. 0 = off. */
   readonly maxConsecLosses: number;
 }
 
 /** A consecutive-loss trip: the priced losing streak (newest-first). */
-export interface ConsecutiveLossTrip {
+interface ConsecutiveLossTrip {
   readonly poolAddress: string;
   readonly positionIds: ReadonlyArray<string>;
   readonly realizedPnlUsd: number;
   readonly streakLength: number;
 }
 
-export interface PoolPnlKillSwitchTrip {
+interface PoolPnlKillSwitchTrip {
   readonly poolAddress: string;
   readonly positionIds: ReadonlyArray<string>;
   readonly realizedPnlUsd: number;
@@ -113,7 +113,11 @@ export function consecutiveLossStreakForPool(
   return streak;
 }
 
-/** Batch form of consecutiveLossStreakForPool for a newest-first ledger. */
+/**
+ * Measured consecutive priced-losing-close streak per pool for a newest-first
+ * ledger. Unknown/NULL closes are skipped (neither count nor break); a priced
+ * non-loss (win or flat ≥ 0) ends the streak.
+ */
 export function consecutiveLossStreaksByPool(
   observations: ReadonlyArray<PoolPnlObservation>,
 ): ReadonlyMap<string, number> {

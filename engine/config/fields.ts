@@ -685,37 +685,9 @@ const HOT_RELOADABLE_FIELD_BY_KEY = {
   WEIGHTED_ENTRY_SCORE_THRESHOLD: "weightedEntryScoreThreshold",
 } satisfies Readonly<Record<string, string>>;
 
-function hotReloadableFieldFor(key: string): string | null {
-  const match = Object.entries(HOT_RELOADABLE_FIELD_BY_KEY).find(([name]) => name === key);
-  return match?.[1] ?? null;
-}
-
 export const HOT_RELOADABLE_CONFIG_FIELD_NAMES: ReadonlySet<string> = new Set(
   Object.values(HOT_RELOADABLE_FIELD_BY_KEY),
 );
-
-export const HOT_RELOADABLE_CONFIG_KEYS: ReadonlyArray<string> = Object.freeze(
-  Object.keys(HOT_RELOADABLE_FIELD_BY_KEY).sort(),
-);
-
-export interface ConfigFieldSpec {
-  readonly key: string;
-  readonly secret: boolean;
-  /** Must stay in env/.env: refused from config.toml, profiles, and DB sidecar. */
-  readonly envOnly: boolean;
-  readonly hotReloadable: boolean;
-  /** AppConfig field name when this key is hot-reloadable. */
-  readonly field: string | null;
-}
-
-/** One declarative spec per known env key (sorted by key). */
-export const CONFIG_FIELD_SPECS: ReadonlyArray<ConfigFieldSpec> = KNOWN_CONFIG_KEYS.map((key) => ({
-  key,
-  secret: isSecretConfigKey(key),
-  envOnly: isEnvOnlyConfigKey(key),
-  hotReloadable: hotReloadableFieldFor(key) !== null,
-  field: hotReloadableFieldFor(key),
-}));
 
 /**
  * Static enum/literal defaults the loader falls back to. Numeric defaults live
@@ -724,7 +696,7 @@ export const CONFIG_FIELD_SPECS: ReadonlyArray<ConfigFieldSpec> = KNOWN_CONFIG_K
  * documented enum defaults that must be comparable before a load runs
  * (`prism config migrate` drop-default-equal).
  */
-export const STATIC_CONFIG_DEFAULTS = {
+const STATIC_CONFIG_DEFAULTS = {
   AGENT_PROPOSAL_MODE: "autonomous",
   AUTONOMOUS_TOKEN_MODE: "off",
   CAPITAL_TIER: "manual",

@@ -8,7 +8,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_RETRIES = 2;
 const DEFAULT_PAGE_SIZE = 50;
 /** Hard page cap for the open-portfolio crawl (50/page → ≤500 positions). */
-export const MAX_PORTFOLIO_PAGES = 10;
+const MAX_PORTFOLIO_PAGES = 10;
 
 export type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -104,7 +104,7 @@ interface RawPortfolio {
 }
 
 /** One parsed crawl page: positions plus the envelope's continuation flags. */
-export interface OpenPortfolioPage {
+interface OpenPortfolioPage {
   readonly positions: OpenPosition[];
   readonly hasNext: boolean;
   readonly totalCount: number | null;
@@ -318,10 +318,6 @@ export function parseOpenPortfolioPage<T>(raw: T): OpenPortfolioPage {
   return { positions, hasNext: record.hasNext === true, totalCount: totalCount ?? null };
 }
 
-export function parseOpenPortfolio<T>(raw: T): OpenPosition[] {
-  return parseOpenPortfolioPage(raw).positions;
-}
-
 // ─── Cache ───────────────────────────────────────────────────────────────────
 
 /**
@@ -407,7 +403,7 @@ function isLastPortfolioPage(page: OpenPortfolioPage, mergedCount: number): bool
   return page.totalCount !== null && mergedCount >= page.totalCount;
 }
 
-export function crawlOpenPortfolio(
+function crawlOpenPortfolio(
   baseUrl: string,
   wallet: string,
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.

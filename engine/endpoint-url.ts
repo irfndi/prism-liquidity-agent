@@ -6,7 +6,7 @@
  * can exercise the same code paths without weakening remote transport security.
  */
 
-export function isLoopbackHostname(hostname: string): boolean {
+function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname
     .trim()
     .toLowerCase()

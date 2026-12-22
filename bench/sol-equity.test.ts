@@ -4,26 +4,15 @@
  * Failure modes enumerated first (each gets a directed case):
  * - missing/zero/negative/NaN/Infinity SOL price -> null, never a fallback
  * - subnormal SOL price overflowing the quotient to Infinity -> null
- * - stale price (age > bound) or future-dated price -> null
  * - unknown baseline/current -> drawdown null, never 0%
  * - disabled gate / zero threshold / unknown SOL drawdown -> never breaches
- * - USD-flat-but-SOL-down and USD-down-but-SOL-flat days must classify
- *   differently in the two denominations (the masking/beta scenarios)
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  computeUnrealizedPnlSol,
-  drawdownPct,
-  dualDailyDrawdown,
-  feesClaimedSol,
-  solDailyDrawdownBreached,
-  usdToSol,
-  usdToSolAtPrice,
-} from "../engine/sol-equity.js";
+import { drawdownPct, solDailyDrawdownBreached, usdToSol } from "../engine/sol-equity.js";
 import { ConfigLive, ConfigService } from "../engine/config-service.js";
 
 async function loadConfig() {
@@ -94,33 +83,6 @@ describe("usdToSol", () => {
   });
 });
 
-describe("usdToSolAtPrice (stale/future price guard)", () => {
-  const base = {
-    valueUsd: 1000,
-    solPriceUsd: 100,
-    priceObservedAtMs: 1_000,
-    nowMs: 2_000,
-    maxAgeMs: 5_000,
-  };
-
-  it("converts a fresh price", () => {
-    expect(usdToSolAtPrice(base)).toBe(10);
-  });
-
-  it("rejects a price older than the bound (stale last-known)", () => {
-    expect(usdToSolAtPrice({ ...base, nowMs: 1_000 + 5_001 })).toBeNull();
-    expect(usdToSolAtPrice({ ...base, nowMs: 1_000 + 5_000 })).toBe(10);
-  });
-
-  it("rejects future-dated and non-finite observations", () => {
-    expect(usdToSolAtPrice({ ...base, priceObservedAtMs: 2_001 })).toBeNull();
-    expect(usdToSolAtPrice({ ...base, priceObservedAtMs: null })).toBeNull();
-    expect(usdToSolAtPrice({ ...base, priceObservedAtMs: Number.NaN })).toBeNull();
-    expect(usdToSolAtPrice({ ...base, nowMs: Number.NaN })).toBeNull();
-    expect(usdToSolAtPrice({ ...base, maxAgeMs: -1 })).toBeNull();
-  });
-});
-
 describe("drawdownPct", () => {
   it("computes percent below baseline, 0 at/above", () => {
     expect(drawdownPct(1000, 900)).toBeCloseTo(10, 12);
@@ -136,44 +98,6 @@ describe("drawdownPct", () => {
     for (const bad of [null, undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(drawdownPct(1000, bad)).toBeNull();
     }
-  });
-});
-
-describe("dualDailyDrawdown (SOL-beta masking scenarios)", () => {
-  it("SOL rally masks a SOL-denominated bleed in USD terms", () => {
-    // Day start: $1000 @ $100/SOL = 10 SOL. Now: $1000 @ $125 = 8 SOL.
-    // USD flat (0%), but the book lost 20% of its SOL.
-    const out = dualDailyDrawdown({
-      baselineUsd: 1000,
-      equityUsd: 1000,
-      baselineSol: 10,
-      equitySol: usdToSol(1000, 125),
-    });
-    expect(out.usdPct).toBe(0);
-    expect(out.solPct).toBeCloseTo(20, 12);
-  });
-
-  it("SOL crash manufactures USD drawdown with SOL holdings flat", () => {
-    // Day start as above. Now: $800 @ $80 = 10 SOL. USD −20%, SOL flat.
-    const out = dualDailyDrawdown({
-      baselineUsd: 1000,
-      equityUsd: 800,
-      baselineSol: 10,
-      equitySol: usdToSol(800, 80),
-    });
-    expect(out.usdPct).toBeCloseTo(20, 12);
-    expect(out.solPct).toBe(0);
-  });
-
-  it("unknown SOL side stays null while USD still computes", () => {
-    const out = dualDailyDrawdown({
-      baselineUsd: 1000,
-      equityUsd: 900,
-      baselineSol: null,
-      equitySol: null,
-    });
-    expect(out.usdPct).toBeCloseTo(10, 12);
-    expect(out.solPct).toBeNull();
   });
 });
 
@@ -204,38 +128,6 @@ describe("solDailyDrawdownBreached", () => {
     ]) {
       expect(solDailyDrawdownBreached(input)).toBe(false);
     }
-  });
-});
-
-describe("computeUnrealizedPnlSol / feesClaimedSol", () => {
-  const base = {
-    currentValueUsd: 110,
-    cumulativeFeesClaimedUsd: 10,
-    cumulativeRewardsClaimedUsd: 0,
-    depositedUsd: 100,
-    entrySolPriceUsd: 100,
-    currentSolPriceUsd: 100,
-  };
-
-  it("proceeds at current price minus basis at entry price", () => {
-    expect(computeUnrealizedPnlSol(base)).toBeCloseTo(0.2, 12);
-    // SOL doubled since entry: same USD P&L is worth less in SOL terms.
-    expect(computeUnrealizedPnlSol({ ...base, currentSolPriceUsd: 200 })).toBeCloseTo(-0.4, 12);
-  });
-
-  it("null when either SOL price is unknown or amounts are non-finite", () => {
-    expect(computeUnrealizedPnlSol({ ...base, entrySolPriceUsd: null })).toBeNull();
-    expect(computeUnrealizedPnlSol({ ...base, entrySolPriceUsd: 0 })).toBeNull();
-    expect(computeUnrealizedPnlSol({ ...base, currentSolPriceUsd: undefined })).toBeNull();
-    expect(computeUnrealizedPnlSol({ ...base, currentValueUsd: Number.NaN })).toBeNull();
-  });
-
-  it("fees convert at the given price; unknown price/fees are null", () => {
-    expect(feesClaimedSol({ feesUsd: 250, solPriceUsd: 125 })).toBe(2);
-    expect(feesClaimedSol({ feesUsd: 250, rewardsUsd: 125, solPriceUsd: 125 })).toBe(3);
-    expect(feesClaimedSol({ feesUsd: 250, solPriceUsd: null })).toBeNull();
-    expect(feesClaimedSol({ feesUsd: null, solPriceUsd: 125 })).toBeNull();
-    expect(feesClaimedSol({ feesUsd: Number.NaN, solPriceUsd: 125 })).toBeNull();
   });
 });
 

@@ -30,7 +30,6 @@ const MAX_PAGE_SIZE = 1_000;
 const POSITION_PNL_MAX_PAGE_SIZE = 100;
 /** Documented maximum for `/portfolio` page_size. */
 const PORTFOLIO_MAX_PAGE_SIZE = 365;
-const MAX_HISTORY_POINTS = 5_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Fixed provenance tag: gross token-leg PnL, never net-after-swap PnL. */
@@ -304,7 +303,7 @@ export async function getMeteoraPortfolioTotal(
 
 // ─── Position PnL (gross, multi-page) ────────────────────────────────────────
 
-export interface MeteoraPnlRecord {
+interface MeteoraPnlRecord {
   readonly position: string | null;
   readonly pool: string | null;
   readonly status: string | null;
@@ -350,9 +349,7 @@ function pnlStatus(record: { readonly [key: string]: JsonValue }): string | null
  * The documented row shape nests deposits/withdrawals/fees under
  * `allTime*.total.usd`; flat aliases remain for older/flat shapes.
  */
-export function parseMeteoraPnlRecord(record: {
-  readonly [key: string]: JsonValue;
-}): MeteoraPnlRecord {
+function parseMeteoraPnlRecord(record: { readonly [key: string]: JsonValue }): MeteoraPnlRecord {
   const depositedUsd =
     nestedNumber(record["allTimeDeposits"], ["total", "usd"]) ??
     fieldNumber(record, ["deposited_usd", "depositedUsd", "total_deposited_usd", "deposit_usd"]);
@@ -394,7 +391,7 @@ export function parseMeteoraPnlRecord(record: {
   };
 }
 
-export interface MeteoraPnlPage {
+interface MeteoraPnlPage {
   readonly pool: string;
   readonly wallet: string;
   readonly records: ReadonlyArray<MeteoraPnlRecord>;
@@ -499,7 +496,7 @@ export async function getMeteoraPositionPnl(
 // ─── Portfolio pools (paged) ─────────────────────────────────────────────────
 
 /** One aggregated pool row from `GET /portfolio` (closed-position history). */
-export interface MeteoraPortfolioPool {
+interface MeteoraPortfolioPool {
   readonly pool: string | null;
   readonly tokenX: string | null;
   readonly tokenY: string | null;
@@ -587,77 +584,9 @@ export async function getMeteoraPortfolio(
 
 // ─── Position history (event log) ────────────────────────────────────────────
 
-/** One historical action from `GET /positions/<address>/historical`. */
-export interface MeteoraPositionEvent {
-  readonly signature: string | null;
-  /** `add` | `remove` | `claim_fee` | `claim_reward` (unknown strings preserved). */
-  readonly eventType: string | null;
-  readonly atMs: number | null;
-  readonly amountXUsd: number | null;
-  readonly amountYUsd: number | null;
-  /** USD value of this event's tokens AS REPORTED — never a position value. */
-  readonly totalUsd: number | null;
-  readonly raw: { readonly [key: string]: JsonValue };
-}
-
-export interface MeteoraPositionHistory {
-  readonly position: string;
-  readonly events: ReadonlyArray<MeteoraPositionEvent>;
-  readonly truncated: boolean;
-  readonly provenance: typeof METEORA_HISTORY_PROVENANCE;
-}
-
-/** Parse an ISO date-time string into epoch ms; null when unparseable. */
-function isoDateMs(value: JsonValue | undefined): number | null {
-  if (Object.prototype.toString.call(value) !== "[object String]") return null;
-  // SAFETY: the runtime tag guard above proves a string value.
-  const parsed = Date.parse(value as string);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function eventAtMs(record: { readonly [key: string]: JsonValue }): number | null {
-  return (
-    fieldTimestamp(record, ["blockTime", "block_time", "timestamp", "ts"]) ??
-    isoDateMs(record["createdAt"])
-  );
-}
-
-function parsePositionEvent(record: { readonly [key: string]: JsonValue }): MeteoraPositionEvent {
-  return {
-    signature: fieldString(record, ["signature", "txSignature"]),
-    eventType: fieldString(record, ["eventType", "event_type", "type"]),
-    atMs: eventAtMs(record),
-    amountXUsd: fieldNumber(record, ["amountXUsd", "amount_x_usd"]),
-    amountYUsd: fieldNumber(record, ["amountYUsd", "amount_y_usd"]),
-    totalUsd: fieldNumber(record, ["totalUsd", "total_usd"]),
-    raw: record,
-  };
-}
-
-/** `GET /positions/<position>/historical` */
-export async function getMeteoraPositionHistory(
-  position: string,
-  options: MeteoraHistoryClientOptions = {},
-): Promise<MeteoraPositionHistory | null> {
-  if (position.trim().length === 0) return null;
-  const url = historyUrl(options, `/positions/${encodeURIComponent(position)}/historical`);
-  const payload = await getCachedJson(url, options);
-  if (payload === null) return null;
-  const rows = recordArray(payload, ["events"]);
-  const unwrapped = unwrapPayload(payload);
-  if (rows.length === 0 && !isJsonObject(unwrapped) && !Array.isArray(unwrapped)) return null;
-  const events = rows.filter(isJsonObject).slice(0, MAX_HISTORY_POINTS).map(parsePositionEvent);
-  return {
-    position,
-    events,
-    truncated: rows.length > MAX_HISTORY_POINTS,
-    provenance: METEORA_HISTORY_PROVENANCE,
-  };
-}
-
 // ─── Pool total claims ───────────────────────────────────────────────────────
 
-export interface MeteoraPoolTotalClaims {
+interface MeteoraPoolTotalClaims {
   readonly wallet: string;
   readonly pool: string;
   /** `total_claims_usd` as reported. */
@@ -750,7 +679,7 @@ export interface CapitalInterval {
   readonly entrySolPriceUsd?: number | null | undefined;
 }
 
-export interface CapitalTimeOptions {
+interface CapitalTimeOptions {
   readonly nowMs?: number;
   readonly windowStartMs?: number;
   readonly windowEndMs?: number;

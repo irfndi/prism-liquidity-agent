@@ -72,7 +72,7 @@ const RAYDIUM_BREAKER_OPEN_MS = 30_000;
 const DEXSCREENER_BREAKER_FAILURE_THRESHOLD = 3;
 const DEXSCREENER_BREAKER_OPEN_MS = 60_000;
 
-export const RAYDIUM_PROGRAM_IDS = {
+const RAYDIUM_PROGRAM_IDS = {
   ammV4: "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
   clmm: "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
   cpmm: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
@@ -89,7 +89,7 @@ const VENUE_BY_PROGRAM_ID = new Map<string, RaydiumVenue>([
 /** Bare fetch signature so global fetch, Bun fetch, and test fakes all fit. */
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
-export interface RaydiumFetchOptions {
+interface RaydiumFetchOptions {
   readonly baseUrl?: string | undefined;
   readonly dexBaseUrl?: string | undefined;
   readonly timeoutMs?: number | undefined;
@@ -97,7 +97,7 @@ export interface RaydiumFetchOptions {
   readonly observedAtMs?: number | undefined;
 }
 
-export interface RaydiumTopPoolsOptions extends RaydiumFetchOptions {
+interface RaydiumTopPoolsOptions extends RaydiumFetchOptions {
   readonly poolType?: RaydiumPoolTypeFilter | undefined;
   readonly sortField?: RaydiumSortField | undefined;
 }
@@ -211,7 +211,7 @@ interface TokenUsdPrices {
   readonly tokenBPriceUsd: number | null;
 }
 
-export interface DexscreenerPairMetadata {
+interface DexscreenerPairMetadata {
   readonly poolAddress: string;
   readonly pairCreatedAtMs: number | null;
   readonly priceUsd: number | null;

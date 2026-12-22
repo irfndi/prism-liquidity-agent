@@ -76,7 +76,7 @@ export interface LaunchGateResult {
 }
 
 /** Stable rejection categories — the histogram keys. */
-export type LaunchRejectCategory =
+type LaunchRejectCategory =
   | "missing-data"
   | "created-at"
   | "age"

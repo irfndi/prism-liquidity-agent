@@ -64,7 +64,7 @@ function passesRunnerDriftFloor(
   return netDriftBins >= (runnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS);
 }
 
-export interface MarketRunnerAprParams {
+interface MarketRunnerAprParams {
   readonly enabled: boolean;
   readonly admittedPools: ReadonlySet<string>;
   readonly poolAddress: string;
@@ -111,7 +111,7 @@ export function runnerDriftGateRejects(input: {
   return driftBreached || input.knownKnife;
 }
 
-export interface HeldPositionApr {
+interface HeldPositionApr {
   /** Stable position identity; pool address is not unique with multi-position pools. */
   readonly positionId: string;
   readonly poolAddress: string;
@@ -123,7 +123,7 @@ export interface HeldPositionApr {
 }
 
 /** Rotation-target eligibility filters (all optional; absent = no filter). */
-export interface RotationTargetFilter {
+interface RotationTargetFilter {
   /** Economic-exit maturity gate (MIN_YIELD_EXIT_AGE_MS, default 12h): a held
    *  position younger than this is never a rotation target. Rotation is the
    *  same economic-exit class as the yield-regression exit — it must not
@@ -329,7 +329,7 @@ export function consecutiveAboveFloorObservations(
 }
 
 /** G2 rotation-arm metadata written beside a cross-pool rotation EXIT. */
-export interface RotationArmMetadata {
+interface RotationArmMetadata {
   readonly runner: string;
   readonly at: number;
   /** "normal" = normal-lane challenger rotation; absent = legacy runner arm. */
@@ -344,7 +344,7 @@ export interface RotationArmMetadata {
 }
 
 /** Minimal dependency surface for the rotation-arm validity check. */
-export interface RotationArmValidityInput {
+interface RotationArmValidityInput {
   readonly raw: string;
   readonly nowMs: number;
   readonly armTtlMs?: number | undefined;

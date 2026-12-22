@@ -8,7 +8,7 @@
  * lifecycle already bounds their age far tighter than this backstop.
  */
 
-export interface MaxPositionAgeInput {
+interface MaxPositionAgeInput {
   readonly positionMode: string | null;
   readonly ageMs: number;
   /** ms. ≤0 disables. */
@@ -42,7 +42,7 @@ export function maxPositionAgeReasoning(input: MaxPositionAgeInput): string {
  * before the age, or close through a normal lane first).
  */
 
-export interface FeeStarvationInput {
+interface FeeStarvationInput {
   readonly ageMs: number;
   readonly cumulativeFeesUsd: number;
   readonly cumulativeRewardsUsd: number;

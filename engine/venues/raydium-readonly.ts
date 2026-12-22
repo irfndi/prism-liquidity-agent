@@ -52,23 +52,9 @@ const RAYDIUM_VENUE_IDS: ReadonlySet<VenueId> = new Set<VenueId>([
   "raydium-cpmm",
   "raydium-clmm",
 ]);
-const RAYDIUM_POOL_TYPES: ReadonlySet<string> = new Set(["all", "Standard", "Concentrated"]);
 
-export interface RaydiumRequestOptions extends ReadonlyRequestOptions {
+interface RaydiumRequestOptions extends ReadonlyRequestOptions {
   readonly baseUrl?: string;
-}
-
-export type RaydiumPoolType = "all" | "Standard" | "Concentrated";
-
-export interface ListRaydiumPoolsOptions extends RaydiumRequestOptions {
-  readonly limit: number;
-  readonly nextPageId?: string;
-  readonly poolType?: RaydiumPoolType;
-}
-
-export interface RaydiumPoolListPage {
-  readonly pools: ReadonlyArray<VenuePoolSnapshot>;
-  readonly nextPageId: string | null;
 }
 
 interface RawRaydiumToken {
@@ -112,11 +98,6 @@ interface RawRaydiumEnvelope {
   readonly data?: unknown;
 }
 
-interface RawRaydiumListData {
-  readonly data?: unknown;
-  readonly nextPageId?: unknown;
-}
-
 interface RaydiumIdentity {
   readonly poolAddress: string;
   readonly venue: VenueCapabilities;
@@ -135,20 +116,6 @@ interface RaydiumDayMetrics {
 
 interface RaydiumSuccessData {
   readonly data: unknown;
-}
-
-interface RaydiumListEnvelope {
-  readonly rows: ReadonlyArray<unknown>;
-  readonly nextPageId: string | null;
-}
-
-interface OptionalCursor {
-  readonly ok: boolean;
-  readonly value: string | null;
-}
-
-interface RaydiumListRequest {
-  readonly url: string;
 }
 
 const UNKNOWN_SAFETY: VenuePoolSafety = {
@@ -361,129 +328,6 @@ export async function getRaydiumPool(
   } catch (error) {
     logger.warn("Raydium pool fetch failed", {
       pool: address,
-      url,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return null;
-  }
-}
-
-function readRaydiumListEnvelope<T>(body: T, url: string): RaydiumListEnvelope | null {
-  if (!isNonNullObject(body)) {
-    logger.warn("Raydium pool list returned a malformed envelope", { url });
-    return null;
-  }
-  // SAFETY: The object guard above establishes the envelope shape before field reads.
-  const envelope = body as RawRaydiumEnvelope;
-  if (envelope.success !== true || !isNonNullObject(envelope.data)) {
-    logger.warn("Raydium pool list returned an unsuccessful/malformed envelope", {
-      url,
-      msg: readString(envelope.msg) ?? "unknown",
-    });
-    return null;
-  }
-  // SAFETY: The nested object guard above establishes the list data shape before field reads.
-  const data = envelope.data as RawRaydiumListData;
-  if (!Array.isArray(data.data)) {
-    logger.warn("Raydium pool list returned a malformed data array", { url });
-    return null;
-  }
-  if (data.nextPageId === undefined || data.nextPageId === null) {
-    return { rows: data.data, nextPageId: null };
-  }
-  const cursor = readString(data.nextPageId);
-  if (cursor === null) {
-    logger.warn("Raydium pool list returned a malformed nextPageId", { url });
-    return null;
-  }
-  return { rows: data.data, nextPageId: cursor };
-}
-
-function parseRaydiumListRows(
-  rows: ReadonlyArray<unknown>,
-  url: string,
-): VenuePoolSnapshot[] | null {
-  const pools: VenuePoolSnapshot[] = [];
-  let malformedRows = 0;
-  for (const row of rows) {
-    const snapshot = parseRaydiumPool(row, url);
-    if (snapshot === null) {
-      malformedRows += 1;
-      continue;
-    }
-    pools.push(snapshot);
-  }
-  if (malformedRows > 0) {
-    logger.warn("Raydium pool list contained unparseable rows", {
-      url,
-      malformedRows,
-      kept: pools.length,
-    });
-  }
-  if (rows.length > 0 && pools.length === 0) {
-    logger.warn("Raydium pool list returned no parseable pools", { url });
-    return null;
-  }
-  return pools;
-}
-
-function readOptionalCursor<T>(raw: T): OptionalCursor {
-  if (raw === undefined) return { ok: true, value: null };
-  const cursor = readString(raw);
-  return cursor === null ? { ok: false, value: null } : { ok: true, value: cursor };
-}
-
-function resolveRaydiumListRequest(options: ListRaydiumPoolsOptions): RaydiumListRequest | null {
-  const limit = options.limit;
-  if (!Number.isFinite(limit) || !Number.isInteger(limit) || limit < 1) {
-    logger.warn("Raydium pool list skipped — invalid limit");
-    return null;
-  }
-  const poolType = options.poolType ?? "all";
-  if (!RAYDIUM_POOL_TYPES.has(poolType)) {
-    logger.warn("Raydium pool list skipped — invalid poolType", { poolType: String(poolType) });
-    return null;
-  }
-  const cursor = readOptionalCursor(options.nextPageId);
-  if (!cursor.ok) {
-    logger.warn("Raydium pool list skipped — invalid nextPageId");
-    return null;
-  }
-  const baseUrl = resolveBaseUrl(options.baseUrl, DEFAULT_BASE_URL);
-  const params = new URLSearchParams({
-    sortField: "liquidity",
-    sortType: "desc",
-    size: String(Math.min(limit, 1000)),
-  });
-  if (poolType !== "all") params.set("poolType", poolType);
-  if (cursor.value !== null) params.set("nextPageId", cursor.value);
-  return { url: `${baseUrl}/pools/info/list-v2?${params.toString()}` };
-}
-
-/**
- * Fetch one TVL-sorted page from Raydium's cursor-paginated list-v2 endpoint.
- * Returns null on request/envelope failure; malformed rows are skipped (and
- * logged) without inventing values.
- */
-export async function listRaydiumPoolsByTvl(
-  options: ListRaydiumPoolsOptions,
-): Promise<RaydiumPoolListPage | null> {
-  const request = resolveRaydiumListRequest(options);
-  if (request === null) return null;
-  const { url } = request;
-  try {
-    const result = await fetchReadonlyJson(url, options);
-    if (!result.ok) {
-      logger.warn("Raydium pool list request failed", { url, error: result.error });
-      return null;
-    }
-    const envelope = readRaydiumListEnvelope(result.body, url);
-    if (envelope === null) return null;
-    const pools = parseRaydiumListRows(envelope.rows, url);
-    if (pools === null) return null;
-    return { pools, nextPageId: envelope.nextPageId };
-  } catch (error) {
-    logger.warn("Raydium pool list fetch failed", {
       url,
       error: error instanceof Error ? error.message : String(error),
     });

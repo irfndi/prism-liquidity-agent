@@ -13,8 +13,6 @@ import {
   computeHorizonMarkout,
   dampBurstVolRatio,
   detectFeeDeath,
-  evaluateArmedTrailingStop,
-  evaluatePositionPnlByDenomination,
   isConvertedQuoteAboveRange,
   MARKOUT_HORIZONS,
   selfPercentileRank,
@@ -173,53 +171,6 @@ describe("dynamic-fee regime (variable-only, R28)", () => {
   });
 });
 
-describe("evaluateArmedTrailingStop", () => {
-  const base = {
-    armed: true,
-    equityUsd: 190,
-    peakEquityUsd: 200,
-    trailPct: 0.1,
-    confirmCycles: 2,
-    cyclesBelowTrail: 0,
-  };
-
-  it("is inert when disarmed and exempt in launch mode", () => {
-    expect(evaluateArmedTrailingStop({ ...base, armed: false })).toMatchObject({
-      armed: false,
-      exit: false,
-      cyclesBelowTrail: 0,
-    });
-    expect(evaluateArmedTrailingStop({ ...base, equityUsd: 1, isLaunchMode: true })).toMatchObject({
-      armed: true,
-      exit: false,
-      reason: "launch-mode drawdown owned by launch lifecycle",
-    });
-  });
-
-  it("requires confirmation cycles below the trail", () => {
-    const first = evaluateArmedTrailingStop({ ...base, equityUsd: 170 });
-    expect(first.exit).toBe(false);
-    expect(first.cyclesBelowTrail).toBe(1);
-    expect(first.drawdownPct).toBeCloseTo(15, 9);
-
-    const second = evaluateArmedTrailingStop({ ...base, equityUsd: 170, cyclesBelowTrail: 1 });
-    expect(second.exit).toBe(true);
-    expect(second.cyclesBelowTrail).toBe(2);
-  });
-
-  it("resets the streak inside the trail and fails open on unknown peaks", () => {
-    expect(
-      evaluateArmedTrailingStop({ ...base, equityUsd: 185, cyclesBelowTrail: 1 }),
-    ).toMatchObject({ exit: false, cyclesBelowTrail: 0, reason: "within trail" });
-    expect(evaluateArmedTrailingStop({ ...base, peakEquityUsd: null, equityUsd: 1 })).toMatchObject(
-      { exit: false, reason: "unknown equity or peak" },
-    );
-    expect(
-      evaluateArmedTrailingStop({ ...base, trailPct: Number.NaN, equityUsd: 1 }),
-    ).toMatchObject({ exit: false, reason: "unknown equity or peak" });
-  });
-});
-
 describe("converted-above-range", () => {
   it("only reports true when price is at/above the top and the base leg is gone", () => {
     expect(
@@ -273,70 +224,5 @@ describe("converted-above-range", () => {
         quoteLegUsd: 0,
       }),
     ).toBe(false);
-  });
-});
-
-describe("evaluatePositionPnlByDenomination", () => {
-  const input = {
-    proceedsUsd: 120,
-    basisUsd: 100,
-    entrySolPriceUsd: 100,
-    exitSolPriceUsd: 200,
-  };
-
-  it("evaluates USD PnL directly", () => {
-    expect(evaluatePositionPnlByDenomination({ ...input, denomination: "usd" })).toEqual({
-      denomination: "usd",
-      pnl: 20,
-      pnlPct: 20,
-      basis: 100,
-      proceeds: 120,
-    });
-  });
-
-  it("strips SOL beta by dividing basis at entry and proceeds at exit", () => {
-    const result = evaluatePositionPnlByDenomination({ ...input, denomination: "sol" });
-    expect(result.basis).toBeCloseTo(1, 9);
-    expect(result.proceeds).toBeCloseTo(0.6, 9);
-    expect(result.pnl).toBeCloseTo(-0.4, 9);
-    expect(result.pnlPct).toBeCloseTo(-40, 9);
-  });
-
-  it("never fabricates a SOL figure from missing prices or proceeds", () => {
-    expect(
-      evaluatePositionPnlByDenomination({
-        ...input,
-        exitSolPriceUsd: null,
-        denomination: "sol",
-      }),
-    ).toMatchObject({ pnl: null, pnlPct: null, basis: null, proceeds: null });
-    expect(
-      evaluatePositionPnlByDenomination({
-        ...input,
-        proceedsUsd: null,
-        denomination: "usd",
-      }),
-    ).toMatchObject({ pnl: null, pnlPct: null, proceeds: null });
-    expect(
-      evaluatePositionPnlByDenomination({
-        ...input,
-        proceedsUsd: null,
-        denomination: "sol",
-      }),
-    ).toMatchObject({ pnl: null, basis: 1, proceeds: null });
-    expect(
-      evaluatePositionPnlByDenomination({
-        ...input,
-        proceedsUsd: Number.NaN,
-        denomination: "sol",
-      }),
-    ).toMatchObject({ pnl: null, pnlPct: null, basis: 1, proceeds: null });
-    expect(
-      evaluatePositionPnlByDenomination({
-        ...input,
-        basisUsd: Number.NaN,
-        denomination: "usd",
-      }),
-    ).toMatchObject({ pnl: null, pnlPct: null, basis: null });
   });
 });

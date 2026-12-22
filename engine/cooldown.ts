@@ -36,7 +36,7 @@ export interface ExitCooldownConfig {
   readonly feeDensityLowPct: number;
 }
 
-export interface ExitCooldownRequest {
+interface ExitCooldownRequest {
   readonly trigger: ExitCooldownTrigger;
   /** Consecutive OOR exits already recorded for the pool (pre-increment). */
   readonly consecutiveOorExits: number;

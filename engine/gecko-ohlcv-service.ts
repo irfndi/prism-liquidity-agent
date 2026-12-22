@@ -52,7 +52,7 @@ export const DEFAULT_MINUTE_OHLCV_LIMIT = 180;
 export const DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE = 15;
 export const DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT = 36;
 /** GeckoTerminal OHLCV timeframe path segment. */
-export type OhlcvTimeframe = "day" | "hour" | "minute";
+type OhlcvTimeframe = "day" | "hour" | "minute";
 
 /** Default bar count for a timeframe when the caller omits `limit`. */
 export function defaultOhlcvLimitForTimeframe(timeframe: OhlcvTimeframe): number {
@@ -119,9 +119,9 @@ export interface GeckoOhlcvSignals {
 }
 
 /** OHLCV price denomination requested from GeckoTerminal. */
-export type OhlcvPriceCurrency = "usd" | "token";
+type OhlcvPriceCurrency = "usd" | "token";
 
-export interface GeckoOhlcvTokenMeta {
+interface GeckoOhlcvTokenMeta {
   readonly baseTokenAddress: string | null;
   readonly quoteTokenAddress: string | null;
 }
@@ -273,11 +273,6 @@ function parseOhlcvEnvelope<T>(raw: T): ParsedOhlcvEnvelope {
  */
 export function parseGeckoOhlcv<T>(raw: T): ReadonlyArray<GeckoOhlcvBar> {
   return parseOhlcvEnvelope(raw).bars;
-}
-
-/** Parse response meta base/quote mint addresses (null when absent/malformed). */
-export function parseGeckoOhlcvMeta<T>(raw: T): GeckoOhlcvTokenMeta {
-  return parseOhlcvEnvelope(raw).meta;
 }
 
 /** Empty-signal shape for a bar-less window. */

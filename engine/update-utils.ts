@@ -97,7 +97,7 @@ export interface ReleaseInfo {
   readonly commit: string;
 }
 
-export interface BundleManifest {
+interface BundleManifest {
   readonly url: string;
   readonly sha256_url: string;
 }
@@ -105,7 +105,7 @@ export interface BundleManifest {
 /** The `manifest.json` format the canary pipeline publishes as a GitHub
  *  release asset. (Cloudflare R2 is deprecated for distribution as of
  *  2026-09-23 — account billing; the bucket itself is untouched.) */
-export interface ChannelManifest {
+interface ChannelManifest {
   readonly version: string;
   readonly channel: "stable" | "beta" | "dev" | "canary";
   readonly tarball_url: string;
@@ -117,7 +117,7 @@ export interface ChannelManifest {
   readonly commit?: string;
 }
 
-export interface GitHubRelease {
+interface GitHubRelease {
   readonly tag_name: string;
   readonly html_url: string;
   readonly body: string;
@@ -139,7 +139,7 @@ type FetchHeaders = {
 /** Rolling GitHub prerelease tag that hosts the canary build and its
  *  `manifest.json` asset — CI publishes assets first and uploads the
  *  manifest LAST, so the manifest's appearance IS the pointer flip. */
-export const CANARY_RELEASE_TAG = "canary";
+const CANARY_RELEASE_TAG = "canary";
 
 export function fetchGitHubRelease(
   repo: string,
@@ -415,7 +415,7 @@ export function channelManifestToInfo(manifest: ChannelManifest): ReleaseInfo {
 
 /** Canary lookup: valid `manifest.json` on the rolling GitHub prerelease →
  *  ReleaseInfo, absent/invalid → null. Fetch failures propagate. */
-export function fetchCanaryManifest(repo: string): Effect.Effect<ReleaseInfo | null, Error> {
+function fetchCanaryManifest(repo: string): Effect.Effect<ReleaseInfo | null, Error> {
   return Effect.gen(function* () {
     const url = `https://github.com/${repo}/releases/download/${CANARY_RELEASE_TAG}/manifest.json`;
     const response = yield* tryNetwork(

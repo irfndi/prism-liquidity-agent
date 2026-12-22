@@ -42,7 +42,7 @@ export function utcDayStart(nowMs: number): number {
   return Math.floor(nowMs / 86_400_000) * 86_400_000;
 }
 
-export interface ChurnGuardVerdict {
+interface ChurnGuardVerdict {
   /** True when an ENTER would exceed the daily cap → reject. */
   readonly blocked: boolean;
   /** Entries already made today (informational, for audit rows). */

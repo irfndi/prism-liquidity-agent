@@ -12,7 +12,7 @@ import { getPrismUserConfigDir } from "./paths.js";
 
 const TELEMETRY_PREFERENCE_FILE = "telemetry-preference.json";
 
-export interface TelemetryPreference {
+interface TelemetryPreference {
   readonly enabled: boolean;
   readonly updatedAt: string;
 }

@@ -202,7 +202,7 @@ const DEFAULT_TEST_INTERVAL_MS = TEST_ENV ? 0 : undefined;
 let testIntervalMs: number | undefined = DEFAULT_TEST_INTERVAL_MS;
 let testBaseCooldownMs: number | undefined;
 
-export interface JupiterGateTestOptions {
+interface JupiterGateTestOptions {
   readonly intervalMs?: number;
   readonly baseCooldownMs?: number;
 }

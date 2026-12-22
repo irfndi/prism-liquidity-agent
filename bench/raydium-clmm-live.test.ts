@@ -3,8 +3,6 @@ import * as fc from "fast-check";
 import {
   createRaydiumClmmLiveAdapter,
   createUnavailableRaydiumClmmSdkPort,
-  raydiumClmmCanRebalance,
-  raydiumLiveGateFromConfig,
   type RaydiumClmmLiveDeps,
 } from "../engine/raydium-clmm-live.js";
 import {
@@ -18,7 +16,7 @@ import {
   type VenueEnterRequest,
   type VenueLiveGateInput,
 } from "../engine/venue-execution.js";
-import { canRebalancePosition } from "../engine/venue-guards.js";
+
 import { venueById } from "../engine/venue.js";
 import {
   FAKE_MINT_A,
@@ -191,29 +189,6 @@ describe("venue live gate (fail-closed)", () => {
     expect(refs).toHaveLength(1);
     const read = await adapter.readPosition(REF);
     expect(read?.amountXAtomic).toBe("1000000000");
-  });
-
-  it("raydiumLiveGateFromConfig maps resolved config fail-closed", () => {
-    const base = { raydiumLiveEnabled: false, paperTrading: false, walletPrivateKey: "key" };
-    expect(raydiumLiveGateFromConfig(base, true).allowed).toBe(false);
-    expect(raydiumLiveGateFromConfig({ ...base, raydiumLiveEnabled: true }, true).allowed).toBe(
-      true,
-    );
-    expect(
-      raydiumLiveGateFromConfig({ ...base, raydiumLiveEnabled: true, paperTrading: true }, true)
-        .allowed,
-    ).toBe(false);
-    expect(
-      raydiumLiveGateFromConfig({ ...base, raydiumLiveEnabled: true, walletPrivateKey: "" }, true)
-        .allowed,
-    ).toBe(false);
-    expect(raydiumLiveGateFromConfig({ ...base, raydiumLiveEnabled: true }, false).allowed).toBe(
-      false,
-    );
-    // Absent flag (legacy config objects) fails closed.
-    expect(
-      raydiumLiveGateFromConfig({ paperTrading: false, walletPrivateKey: "key" }, true).allowed,
-    ).toBe(false);
   });
 
   it("unavailable production port fails closed on every method", async () => {
@@ -741,13 +716,6 @@ describe("Raydium CLMM live adapter close", () => {
 });
 
 describe("venue execution helpers + capability honesty", () => {
-  it("Raydium CLMM has no atomic rebalance: method absent, guard denies", () => {
-    const adapter = makeAdapter(seededFake());
-    expect(adapter.rebalancePosition).toBeUndefined();
-    expect(raydiumClmmCanRebalance()).toBe(false);
-    expect(canRebalancePosition("raydium-clmm").allowed).toBe(false);
-  });
-
   it("priceWithdrawnUsd is both-legs-or-NULL (fuzz over prices and amounts)", async () => {
     await fc.assert(
       fc.property(

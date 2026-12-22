@@ -80,7 +80,7 @@ export interface HedgeShadowState {
   readonly lastUpdatedAtMs: number | null;
 }
 
-export interface HedgeCloseSummary {
+interface HedgeCloseSummary {
   /** Final gross realized hedge PnL after closing the remaining short to 0. */
   readonly hedgePnlUsd: number;
   readonly fundingNetUsd: number;

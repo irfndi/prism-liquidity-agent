@@ -46,7 +46,7 @@ const SHARED_CACHE_PER_PREFIX_MAX_ENTRIES = 256;
 const SHARED_CACHE_MAX_AGE_MS = 24 * 60 * 60_000;
 const SHARED_CACHE_READ_DEBOUNCE_MS = 2_000;
 
-export const SYSTEMONE_NEGATIVE_VERDICT_TTL_MS = 2 * 60_000;
+const SYSTEMONE_NEGATIVE_VERDICT_TTL_MS = 2 * 60_000;
 
 /**
  * Provider/model isolation: breaker cooldown/streak, pacing slot and the
@@ -261,7 +261,7 @@ let testIntervalMs: number | undefined = DEFAULT_TEST_INTERVAL_MS;
 let testBaseCooldownMs: number | undefined;
 let maxCacheEntries = DEFAULT_MAX_CACHE_ENTRIES;
 
-export interface SystemOneGateTestOptions {
+interface SystemOneGateTestOptions {
   readonly intervalMs?: number;
   readonly baseCooldownMs?: number;
   readonly maxCacheEntries?: number;
@@ -346,7 +346,7 @@ export function isSystemOneBreakerOpen(nowMs = Date.now(), providerModelKey?: st
   return nowMs < gateBucket(providerModelKey).breakerCooldownUntil;
 }
 
-export interface SystemOneBreakerState {
+interface SystemOneBreakerState {
   readonly cooldownUntil: number;
   readonly failures: number;
 }
@@ -414,7 +414,7 @@ export function persistedSystemOneBreakerOpen(
   return nowMs < state.cooldownUntil;
 }
 
-export interface SystemOneBudgetCheckInput {
+interface SystemOneBudgetCheckInput {
   readonly maxCallsPerHour?: number | undefined;
   readonly dailyBudgetUsd?: number | undefined;
   readonly nowMs?: number | undefined;
@@ -427,7 +427,7 @@ export interface SystemOneBudgetCheckInput {
   readonly providerModelKey?: string | undefined;
 }
 
-export interface SystemOneBudgetStatus {
+interface SystemOneBudgetStatus {
   readonly allowed: boolean;
   readonly reason: "calls_per_hour" | "daily_budget" | null;
   readonly callsThisHour: number;
@@ -729,7 +729,7 @@ export function hydrateSystemOneBudgetFromRecords(
   }
 }
 
-export interface SystemOneGateStats {
+interface SystemOneGateStats {
   readonly breakerOpen: boolean;
   readonly callsThisHour: number;
   readonly spendTodayUsd: number;
@@ -877,7 +877,7 @@ const systemOneVerdictCache = new Map<string, SystemOneCacheRow>();
 const sharedCacheLastReadAt = new Map<string, number>();
 const sharedCacheLastSignature = new Map<string, string | null>();
 
-export interface SystemOneCacheState {
+interface SystemOneCacheState {
   readonly statsSource?: string | undefined;
   readonly netDriftBins?: number | null | undefined;
   readonly volatilityStddev?: number | undefined;
@@ -919,7 +919,7 @@ function volatilityBucket(volatilityStddev: number | undefined): string {
 }
 
 /** Coarse state fingerprint: regime-scale buckets only, no exact bin/price. */
-export function systemOneCoarseStateFingerprint(state: SystemOneCacheState): string {
+function systemOneCoarseStateFingerprint(state: SystemOneCacheState): string {
   const flags = [
     state.binUtilizationKnown === true ? "b" : "-",
     state.feeIlRatioKnown === true ? "f" : "-",
@@ -989,7 +989,7 @@ function touchCacheEntry(key: string, row: SystemOneCacheRow): void {
   systemOneVerdictCache.set(key, row);
 }
 
-export interface SystemOneCachedVerdictEntry {
+interface SystemOneCachedVerdictEntry {
   readonly judgments: SystemOneJudgments;
   readonly ageMs: number;
 }

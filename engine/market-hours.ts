@@ -12,7 +12,7 @@ const NEW_YORK_TIME_ZONE = "America/New_York";
 const US_EQUITY_OPEN_MINUTES = 9 * 60 + 30; // 09:30 ET
 const US_EQUITY_CLOSE_MINUTES = 16 * 60; // 16:00 ET
 const US_EQUITY_EARLY_CLOSE_MINUTES = 13 * 60; // 13:00 ET
-export const DEFAULT_RWA_PRE_CLOSE_BUFFER_MINUTES = 15;
+const DEFAULT_RWA_PRE_CLOSE_BUFFER_MINUTES = 15;
 const TRADING_WEEKDAYS = new Set(["Mon", "Tue", "Wed", "Thu", "Fri"]);
 
 const newYorkFormatter = new Intl.DateTimeFormat("en-US", {
@@ -266,7 +266,7 @@ export function isUsEquityMarketOpen(
   );
 }
 
-export interface RwaMarketHoursGateInput {
+interface RwaMarketHoursGateInput {
   readonly nowMs: number;
   readonly tokenXMint: string;
   readonly tokenYMint: string;
@@ -276,7 +276,7 @@ export interface RwaMarketHoursGateInput {
   readonly hasOpenPosition?: boolean;
 }
 
-export interface RwaMarketHoursGateResult {
+interface RwaMarketHoursGateResult {
   readonly blockEnter: boolean;
   readonly recommendExit: boolean;
   readonly reason: string;

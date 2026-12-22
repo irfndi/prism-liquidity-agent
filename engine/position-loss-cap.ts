@@ -5,7 +5,7 @@
  * stop (peak-based) and of economic-exit maturity.
  */
 
-export interface PositionLossCapInput {
+interface PositionLossCapInput {
   readonly depositedUsd: number;
   readonly currentValueUsd: number;
   readonly cumulativeFeesClaimedUsd: number;
@@ -19,7 +19,7 @@ function finiteNonNeg(n: number): boolean {
 }
 
 /** Unrealized total PnL including claimed fees/rewards (same shape as engine PnL). */
-export function positionMarkPnlUsd(input: {
+function positionMarkPnlUsd(input: {
   readonly depositedUsd: number;
   readonly currentValueUsd: number;
   readonly cumulativeFeesClaimedUsd: number;

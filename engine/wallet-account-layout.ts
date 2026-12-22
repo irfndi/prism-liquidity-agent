@@ -3,7 +3,7 @@ import type { AccountInfo } from "@solana/web3.js";
 import { ACCOUNT_SIZE, unpackAccount } from "@solana/spl-token";
 
 /** SPL token account base size (mint + owner + amount + state + optional fields). */
-export const SPL_TOKEN_ACCOUNT_BASE_SIZE = ACCOUNT_SIZE;
+const SPL_TOKEN_ACCOUNT_BASE_SIZE = ACCOUNT_SIZE;
 
 /** Header slice carrying mint (32 B) + owner (32 B) + amount u64 (8 B). */
 export const SPL_TOKEN_ACCOUNT_HEADER_SIZE = 72;
@@ -16,14 +16,13 @@ export const SPL_TOKEN_ACCOUNT_HEADER_SLICE = {
 export const SPL_MINT_DECIMALS_OFFSET = 44;
 
 /** Standard SPL Mint base header: option+pubkey, supply, decimals, init, option+pubkey. */
-export const SPL_MINT_HEADER_SIZE = 82;
-export const SPL_MINT_HEADER_SLICE = { offset: 0, length: SPL_MINT_HEADER_SIZE } as const;
-export const SPL_MINT_AUTHORITY_OPTION_OFFSET = 0;
-export const SPL_MINT_AUTHORITY_OFFSET = 4;
-export const SPL_MINT_FREEZE_AUTHORITY_OPTION_OFFSET = 46;
-export const SPL_MINT_FREEZE_AUTHORITY_OFFSET = 50;
+const SPL_MINT_HEADER_SIZE = 82;
+const SPL_MINT_AUTHORITY_OPTION_OFFSET = 0;
+const SPL_MINT_AUTHORITY_OFFSET = 4;
+const SPL_MINT_FREEZE_AUTHORITY_OPTION_OFFSET = 46;
+const SPL_MINT_FREEZE_AUTHORITY_OFFSET = 50;
 
-export interface DecodedSplTokenAccount {
+interface DecodedSplTokenAccount {
   readonly pubkey: PublicKey;
   readonly mint: PublicKey;
   readonly owner: PublicKey;

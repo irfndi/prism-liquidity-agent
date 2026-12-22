@@ -7,7 +7,7 @@
  * an entry older than `ttlMs` is deleted on read. `get` refreshes recency;
  * `peek` does not.
  */
-export interface BoundedTtlMapOptions {
+interface BoundedTtlMapOptions {
   readonly maxEntries: number;
   readonly ttlMs: number;
   /** Injectable clock for deterministic tests. */

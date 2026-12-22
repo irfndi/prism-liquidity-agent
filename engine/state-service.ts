@@ -51,7 +51,7 @@ export const initialSnapshot: PrismStateSnapshot = {
 };
 
 /** Config fields the initial /agent-policy snapshot reports. */
-export interface AgentPolicyConfigSource {
+interface AgentPolicyConfigSource {
   readonly agentProposalMode: AgentProposalMode;
   readonly agentProposalMaxPositionSizePct: number;
   readonly maxRebalanceRangeBins: number;
@@ -82,7 +82,7 @@ export function initialAgentPolicyFromConfig(config: AgentPolicyConfigSource): A
  * queue itself is DB-backed (DbService proposals table); the daemon mirrors
  * pending rows into `snapshot.pendingProposals` each cycle for `/agent-policy`.
  */
-export interface MutableAgentState {
+interface MutableAgentState {
   readonly layer: Layer.Layer<AgentStateService, never, never>;
   readonly update: (patch: Partial<PrismStateSnapshot>) => void;
   readonly setAgentPolicy: (patch: Partial<AgentPolicySnapshot>) => void;

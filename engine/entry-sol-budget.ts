@@ -121,7 +121,7 @@ export function freeEntrySolLamports(
   return nativeSolLamports > gasReserveLamports ? nativeSolLamports - gasReserveLamports : 0n;
 }
 
-export interface FitEntrySizeInput {
+interface FitEntrySizeInput {
   readonly desiredSizeUsd: number;
   readonly freeSolLamports: bigint;
   readonly solPriceUsd: number;

@@ -10,7 +10,6 @@ import {
 import { DbLive } from "../engine/db-service.js";
 import { FeedbackLive } from "../engine/feedback-service.js";
 import { computeHarnessInstanceId } from "../engine/harness-read-model.js";
-import { setLoggerConsoleTarget } from "../engine/logger.js";
 import { getPrismDbPath, getPrismUserConfigDir } from "../engine/paths.js";
 import { AdapterService, AuditService, DbService, FeedbackService } from "../engine/services.js";
 
@@ -27,23 +26,6 @@ export function isJsonCliInvocation(argv: readonly string[] = process.argv.slice
     if (token === "--json" || token === "-j") return true;
   }
   return false;
-}
-
-/**
- * Configure process-wide CLI output behavior. When `--json` is present the
- * engine logger and startup warnings route strictly to stderr so stdout stays
- * one parseable JSON document.
- */
-export interface CliRuntimeConfig {
-  readonly json: boolean;
-}
-
-export function configureCliRuntime(
-  argv: readonly string[] = process.argv.slice(2),
-): CliRuntimeConfig {
-  const json = isJsonCliInvocation(argv);
-  setLoggerConsoleTarget(json ? "stderr" : "stdout");
-  return { json };
 }
 
 export function resolveCliDbPath(override?: string): string {
@@ -103,7 +85,7 @@ export interface HarnessResponseMeta {
 }
 
 /** Standard metadata attached to CLI JSON envelopes and MCP errors. */
-export function buildHarnessMeta(
+function buildHarnessMeta(
   config: AppConfig,
   dbPath: string = resolveCliDbPath(),
 ): HarnessResponseMeta {
@@ -142,7 +124,7 @@ export async function loadCliMetaSafe(): Promise<HarnessResponseMeta> {
  * script argument must be omitted — passing argv[1] would make the binary
  * treat itself as the command and fail.
  */
-export interface SelfCliInvocation {
+interface SelfCliInvocation {
   readonly command: string;
   readonly argv: ReadonlyArray<string>;
 }

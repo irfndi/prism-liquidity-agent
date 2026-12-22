@@ -19,7 +19,7 @@ export type ClaimedReward = {
   readonly amountUsd: number | null;
 };
 
-export interface RewardClaimSummary {
+interface RewardClaimSummary {
   /** Sum of the USD-priced reward amounts (unpriced rewards excluded). */
   readonly totalUsd: number;
   /** Rewards recorded without a USD value (price unavailable). */
@@ -51,7 +51,7 @@ export function summarizeRewardClaim(rewards: ReadonlyArray<ClaimedReward>): Rew
  * txSignature), and fees_usd stays NULL on reward rows so fee queries stay
  * fee-pure. Raw atomic amounts are always recorded, USD when priced.
  */
-export type RewardClaimMetadata = {
+type RewardClaimMetadata = {
   readonly kind: "lm_reward";
   readonly txSignatures: ReadonlyArray<string>;
   readonly rewards: ReadonlyArray<ClaimedReward>;

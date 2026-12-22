@@ -14,13 +14,13 @@ import {
 import { PublicKey } from "@solana/web3.js";
 
 /** Options for the deterministic raw-TLV Token-2022 safety screen. */
-export interface Token2022ScreenOptions {
+interface Token2022ScreenOptions {
   /** Explicit operator opt-in for fee-bearing / mutable TransferFeeConfig mints. */
   readonly allowTransferFeeTokens?: boolean;
 }
 
 /** Structured result of decoding + screening one raw mint account. */
-export interface Token2022ScreenResult {
+interface Token2022ScreenResult {
   /** False when the raw account could not be decoded / owner is unsupported. */
   readonly decodable: boolean;
   /** True only when every deterministic safety check passes. */
@@ -34,7 +34,7 @@ export interface Token2022ScreenResult {
   readonly extensions: ReadonlyArray<string>;
 }
 
-export interface Token2022ScreenInput {
+interface Token2022ScreenInput {
   readonly owner: PublicKey | string;
   readonly data: Buffer | Uint8Array;
   readonly mintAddress?: PublicKey | string;

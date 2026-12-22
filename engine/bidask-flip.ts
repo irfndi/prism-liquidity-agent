@@ -11,7 +11,7 @@
  * fee density, falling-knife drawdown, cooldown).
  */
 
-export interface PlannedFlipRange {
+interface PlannedFlipRange {
   readonly newLowerBinId: number;
   readonly newUpperBinId: number;
 }

@@ -34,7 +34,7 @@
  * exit (72h).
  */
 
-export interface BreakEvenHoldInput {
+interface BreakEvenHoldInput {
   readonly ageMs: number;
   /** Fees this position has actually accrued (claimed + pending mark), USD. */
   readonly accruedFeesUsd: number;
@@ -56,7 +56,7 @@ export function breakEvenHoldMs(input: BreakEvenHoldInput): number | null {
   return Number.isFinite(hold) && hold > 0 ? hold : null;
 }
 
-export interface ExitMaturityInput extends BreakEvenHoldInput {
+interface ExitMaturityInput extends BreakEvenHoldInput {
   /** Configured static gate (`MIN_YIELD_EXIT_AGE_MS`) — used when unknown. */
   readonly fallbackMs: number;
   /** Optional ceiling on the dynamic value (none by default). */
@@ -95,7 +95,7 @@ export function yieldRegressionFires(input: {
   return input.currentAprPct < entry * input.regressionPct;
 }
 
-export interface TaMaturityFloorInput {
+interface TaMaturityFloorInput {
   /** TA_EXHAUSTION_MATURITY_FLOOR master switch (default on live). */
   readonly enabled: boolean;
   readonly ageMs: number;

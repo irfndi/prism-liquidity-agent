@@ -556,7 +556,7 @@ async function fetchGeckoStatsOnce(input: {
 
 // ─── Multi-pool batch fetch ──────────────────────────────────────────────────
 
-export interface GeckoPoolsStatsOptions {
+interface GeckoPoolsStatsOptions {
   readonly baseFeeRates?: Readonly<Record<string, number>>;
   readonly baseUrl?: string | undefined;
   readonly timeoutMs?: number;

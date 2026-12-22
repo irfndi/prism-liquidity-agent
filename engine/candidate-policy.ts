@@ -6,7 +6,7 @@ export interface CandidatePolicy {
   readonly minObservationMs: number;
 }
 
-export interface CandidateIdentity {
+interface CandidateIdentity {
   readonly id: string;
   readonly walletAddress: string;
   readonly agentInstanceId: string;
@@ -15,11 +15,11 @@ export interface CandidateIdentity {
   readonly firstSeenAt: number;
 }
 
-export type CandidateSafetyResult =
+type CandidateSafetyResult =
   | { readonly kind: "safe" }
   | { readonly kind: "hard_safety_failure"; readonly reason: string };
 
-export type CandidateHealth =
+type CandidateHealth =
   | { readonly kind: "healthy" }
   | { readonly kind: "pending"; readonly reason: "route_probe_deferred" }
   | {
@@ -35,7 +35,7 @@ export type CandidateHealth =
 
 export type CandidateRouteStatus = "available" | "unavailable" | "pending";
 
-export interface CandidateHealthInput {
+interface CandidateHealthInput {
   readonly safety: CandidateSafetyResult;
   readonly priceEvidence: ReadonlyArray<TokenPriceEvidence>;
   readonly requiredMints: ReadonlyArray<string>;
@@ -46,7 +46,7 @@ export interface CandidateHealthInput {
   readonly marketDataAvailable: boolean;
 }
 
-export type CandidateLifecycleEvent =
+type CandidateLifecycleEvent =
   | { readonly kind: "scan"; readonly observedAt: number; readonly health: CandidateHealth }
   | { readonly kind: "entry_confirmed"; readonly occurredAt: number }
   /**
@@ -104,7 +104,7 @@ function isFreshPriceEvidence(
 }
 
 /** Returns true only when every required mint has fresh non-fallback price evidence. */
-export function hasFreshPriceEvidence(input: CandidateHealthInput): boolean {
+function hasFreshPriceEvidence(input: CandidateHealthInput): boolean {
   return (
     input.requiredMints.length > 0 &&
     input.requiredMints.every((mint) =>

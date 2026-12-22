@@ -10,7 +10,7 @@ import type { VenueId } from "./venue.js";
 import { venueById } from "./venue.js";
 import type { VenuePositionRef, VenueRange } from "./venue-model.js";
 
-export type VenueGuardResult =
+type VenueGuardResult =
   | { readonly allowed: true }
   | { readonly allowed: false; readonly reason: string };
 
@@ -20,33 +20,6 @@ function allowed(): VenueGuardResult {
 
 function denied(reason: string): VenueGuardResult {
   return { allowed: false, reason };
-}
-
-/** True only when the venue preserves position identity across a rebalance. */
-export function canRebalancePosition(venue: VenueId): VenueGuardResult {
-  const capabilities = venueById(venue);
-  if (!capabilities.ranged) {
-    return denied(`${venue} is full-range (constant-product); no rebalance is defined`);
-  }
-  if (!capabilities.atomicRebalance) {
-    return denied(
-      `${venue} has no atomic same-position rebalance; close+reopen changes position identity`,
-    );
-  }
-  return allowed();
-}
-
-/** True only when fees are claimed separately from principal (not embedded). */
-export function canClaimFeesSeparately(venue: VenueId): VenueGuardResult {
-  const capabilities = venueById(venue);
-  return capabilities.feeAccounting === "claimable-fees"
-    ? allowed()
-    : denied(`${venue} embeds fees in LP token redemption value; fee claims must not be credited`);
-}
-
-/** A venue capable of locks/vesting requires the caller to read position lock state. */
-export function requiresLockStateRead(venue: VenueId): boolean {
-  return venueById(venue).supportsLockOrVesting;
 }
 
 function integer(value: number): boolean {

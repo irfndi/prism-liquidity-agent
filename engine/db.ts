@@ -329,7 +329,7 @@ function vecTableCreateAndQueryError(db: Database): string | null {
  * Deliberately ignores (and does not set) the sqliteVecEverFailed latch, so
  * it can run in the doctor CLI process independently of the engine.
  */
-export interface VecProbeDependencies {
+interface VecProbeDependencies {
   readonly loadVec: typeof loadVec;
   readonly getEmbeddedVec0Path: typeof getEmbeddedVec0Path;
 }

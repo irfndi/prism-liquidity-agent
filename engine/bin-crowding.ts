@@ -41,45 +41,8 @@ function binUsdMap(bins: ReadonlyArray<ValuedBinUsd>): Map<number, number> {
   return map;
 }
 
-/**
- * Share of pool value sitting inside a ±`priceWindowPct` percent price window
- * around the active bin, normalized by `binStep` (bin i trades at
- * `(1 + binStep/1e4)^(i − active)`).
- *
- * Returns 0 when inputs are degenerate. The caller necessarily also holds
- * total TVL, so a 0 here is a real "no near-active depth", not missing data.
- */
-export function computeActiveBinDensity(
-  bins: ReadonlyArray<ValuedBinUsd>,
-  activeBinId: number,
-  binStep: number,
-  totalTvlUsd: number,
-  priceWindowPct: number,
-): number {
-  if (
-    !Number.isInteger(activeBinId) ||
-    !finitePositive(binStep) ||
-    !finitePositive(totalTvlUsd) ||
-    !finitePositive(priceWindowPct)
-  ) {
-    return 0;
-  }
-  const stepFactor = 1 + binStep / 10_000;
-  const window = priceWindowPct / 100;
-  const lowerBound = 1 / (1 + window);
-  const upperBound = 1 + window;
-  let inWindowUsd = 0;
-  for (const bin of bins) {
-    if (!Number.isInteger(bin.binId) || !finiteNonNegative(bin.usd)) continue;
-    const priceRatio = Math.pow(stepFactor, bin.binId - activeBinId);
-    if (priceRatio < lowerBound || priceRatio > upperBound) continue;
-    inWindowUsd += bin.usd;
-  }
-  return Math.min(1, inWindowUsd / totalTvlUsd);
-}
-
 /** Bin range a prospective entry would occupy. */
-export interface IntendedBinRange {
+interface IntendedBinRange {
   readonly lowerBinId: number;
   readonly upperBinId: number;
 }

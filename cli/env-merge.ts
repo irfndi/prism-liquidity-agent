@@ -8,7 +8,7 @@
  * an empty wizard default must not wipe a user's setting.
  */
 
-export interface ParsedEnvLine {
+interface ParsedEnvLine {
   readonly key: string | null;
   readonly value: string;
   readonly raw: string;

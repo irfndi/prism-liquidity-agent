@@ -33,7 +33,7 @@ import { routeProbeAmountAtomic } from "./route-probe.js";
 import type { AdapterApi, SwapQuote } from "./services.js";
 
 /** Lanes the exit-impact probe applies to. Everything else never probes. */
-export type ExitImpactLane = "hot-window" | "launch" | "normal";
+type ExitImpactLane = "hot-window" | "launch" | "normal";
 
 export interface ExitImpactProbeInput {
   /** Decision lane (`AgentDecision.positionMode`, or "normal" for the normal lane). */
@@ -66,7 +66,7 @@ export interface ExitImpactProbeInput {
   readonly majorMints: ReadonlySet<string>;
 }
 
-export interface ExitImpactProbe {
+interface ExitImpactProbe {
   /** Non-major leg to sell at exit. */
   readonly sellMint: string;
   /** Major leg the quoted sell converts into. */
@@ -191,13 +191,13 @@ export function exceedsExitImpactPct(
   return impactPct > maxPct;
 }
 
-export interface ExitImpactQuoteDeps {
+interface ExitImpactQuoteDeps {
   readonly quoteSwap: AdapterApi["quoteSwap"];
   readonly getTokenDecimals: AdapterApi["getTokenDecimals"];
   readonly maxSwapSlippageBps: number;
 }
 
-export type ExitImpactProbeOutcome =
+type ExitImpactProbeOutcome =
   | { readonly status: "exceeds"; readonly impactPct: number; readonly quotedOutputUsd: number }
   | { readonly status: "within"; readonly impactPct: number; readonly quotedOutputUsd: number }
   | { readonly status: "unavailable"; readonly reason: string };

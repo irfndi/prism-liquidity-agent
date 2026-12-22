@@ -26,11 +26,6 @@ import {
   snapshotAndResetWireBytes,
 } from "../engine/wire-meter.js";
 import { defaultAppConfig, mockFetch } from "./helpers.js";
-import {
-  EXTENSION_TYPE_NUMBERS,
-  token2022MintBytes,
-  transferFeeConfigData,
-} from "./token2022-mint-fixtures.js";
 import { unsupportedDlmmMethods } from "./dlmm-test-double.js";
 
 const POOL = new PublicKey(new Uint8Array(32).fill(7)).toBase58();
@@ -824,110 +819,5 @@ describe("wallet token account layout decoder", () => {
     expect(decodeMintDecimals(Buffer.from([9]))).toBe(9);
     expect(decodeMintDecimals(Buffer.alloc(45, 0).fill(6, 44))).toBe(6);
     expect(decodeMintDecimals(Buffer.alloc(2))).toBeNull();
-  });
-
-  it("decodes standard mint authorities from an 82-byte header slice and falls back for Token-2022", async () => {
-    const { decodeMintAuthorities } = await import("../engine/wallet-account-layout.js");
-    const mintAuthority = Keypair.generate().publicKey;
-    const freezeAuthority = Keypair.generate().publicKey;
-    const header = Buffer.alloc(82);
-    header.writeUInt32LE(1, 0);
-    mintAuthority.toBuffer().copy(header, 4);
-    header.writeBigUInt64LE(1_000_000n, 36);
-    header.writeUInt8(9, 44);
-    header.writeUInt8(1, 45);
-    header.writeUInt32LE(1, 46);
-    freezeAuthority.toBuffer().copy(header, 50);
-    expect(decodeMintAuthorities(header)).toEqual({
-      mintAuthority: mintAuthority.toBase58(),
-      freezeAuthority: freezeAuthority.toBase58(),
-    });
-    const noAuthorities = Buffer.from(header);
-    noAuthorities.writeUInt32LE(0, 0);
-    noAuthorities.writeUInt32LE(0, 46);
-    expect(decodeMintAuthorities(noAuthorities)).toEqual({
-      mintAuthority: null,
-      freezeAuthority: null,
-    });
-    expect(decodeMintAuthorities(header.subarray(0, 81))).toBeNull();
-
-    const standardMint = Keypair.generate().publicKey.toBase58();
-    const token2022Mint = Keypair.generate().publicKey.toBase58();
-    const token2022Raw = token2022MintBytes([
-      {
-        type: EXTENSION_TYPE_NUMBERS.TransferFeeConfig,
-        data: transferFeeConfigData({ newerBps: 100, newerMaxFee: 1_000_000n }),
-      },
-    ]);
-    const rpcCalls: Array<{ method: string; params: JsonValue }> = [];
-    const restore = mockFetch(async (input: string | URL | Request, init?: RequestInit) => {
-      const bodyText = await new Request(input, init).text();
-      // SAFETY: stub parses only JSON-RPC bodies built by this test's adapter.
-      const req = JSON.parse(bodyText) as { id?: number; method?: string; params?: JsonValue };
-      rpcCalls.push({ method: req.method ?? "", params: req.params ?? null });
-      if (req.method === "getMultipleAccounts") {
-        // SAFETY: stub parses only JSON-RPC request params built by this test's adapter.
-        const params = req.params as [ReadonlyArray<string>];
-        const pubkeys = params[0];
-        const value = pubkeys.map((pubkey) => ({
-          data: [(pubkey === token2022Mint ? token2022Raw : header).toString("base64"), "base64"],
-          executable: false,
-          lamports: 1,
-          owner:
-            pubkey === token2022Mint
-              ? TOKEN_2022_PROGRAM_ID.toBase58()
-              : TOKEN_PROGRAM_ID.toBase58(),
-          rentEpoch: 0,
-        }));
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: req.id ?? 1,
-            result: { context: { slot: 1 }, value },
-          }),
-          { status: 200 },
-        );
-      }
-      return new Response(JSON.stringify({ jsonrpc: "2.0", id: req.id ?? 1, result: null }), {
-        status: 200,
-      });
-    });
-    try {
-      const result = await Effect.runPromise(
-        Effect.provide(
-          Effect.gen(function* () {
-            const adapter = yield* AdapterService;
-            const standard = yield* adapter.getMintAuthorities(standardMint);
-            const token2022 = yield* adapter.getMintAuthorities(token2022Mint);
-            return { standard, token2022 };
-          }),
-          makeAdapterLayer(),
-        ),
-      );
-      expect(result.standard).toEqual({
-        mintAuthority: mintAuthority.toBase58(),
-        freezeAuthority: freezeAuthority.toBase58(),
-        transferFeeEnabled: false,
-        tokenProgram: "token",
-        token2022Safe: true,
-        token2022RejectReasons: [],
-        token2022Extensions: [],
-      });
-      expect(result.token2022).toEqual({
-        mintAuthority: null,
-        freezeAuthority: null,
-        transferFeeEnabled: true,
-        tokenProgram: "token-2022",
-        token2022Safe: false,
-        token2022RejectReasons: [
-          "transfer fee extension charges a fee (bps=100, maxFee=1000000) — ALLOW_TRANSFER_FEE_TOKENS not enabled",
-        ],
-        token2022Extensions: ["TransferFeeConfig"],
-      });
-      expect(rpcCalls.filter((call) => call.method === "getMultipleAccounts")).toHaveLength(2);
-      expect(rpcCalls.some((call) => call.method === "getAccountInfo")).toBe(false);
-    } finally {
-      restore();
-    }
   });
 });

@@ -9,13 +9,7 @@ import {
   normalizeClmmPaperObservation,
   priceBandAround,
   resolveClmmPaperConfig,
-  type ClmmFeeShareParams,
-  type ClmmLpValueParams,
-  type ClmmPaperBookSummary,
-  type ClmmPaperClosedSummary,
   type ClmmPaperConfig,
-  type ClmmPaperExitDecision,
-  type ClmmPaperFeeAccrualParams,
   type ClmmPaperLaneAdapter,
   type ClmmPaperLaneChanges,
   type ClmmPaperObservationView,
@@ -37,15 +31,9 @@ export {
  */
 
 export type RaydiumPaperConfig = ClmmPaperConfig;
-export type RaydiumClmmLpValueParams = ClmmLpValueParams;
-export type RaydiumClmmFeeShareParams = ClmmFeeShareParams;
-export type RaydiumPaperFeeAccrualParams = ClmmPaperFeeAccrualParams;
-export type RaydiumPaperExitDecision = ClmmPaperExitDecision;
-export type RaydiumPaperClosedSummary = ClmmPaperClosedSummary;
-export type RaydiumPaperLaneChanges = ClmmPaperLaneChanges<RaydiumPaperPositionRecord>;
-export type RaydiumPaperBookSummary = ClmmPaperBookSummary;
+type RaydiumPaperLaneChanges = ClmmPaperLaneChanges<RaydiumPaperPositionRecord>;
 
-export interface EvaluateRaydiumPaperLaneInput {
+interface EvaluateRaydiumPaperLaneInput {
   readonly now: number;
   readonly config: RaydiumPaperConfig;
   readonly positions: ReadonlyArray<RaydiumPaperPositionRecord>;

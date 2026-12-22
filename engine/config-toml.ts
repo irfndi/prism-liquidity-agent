@@ -67,7 +67,7 @@ export const INTENTIONAL_EMPTY_KEYS: ReadonlySet<string> = new Set([
 const ENV_KEY_RE = /^[A-Z][A-Z0-9_]*$/;
 const MAX_TOML_DEPTH = 8;
 
-export interface ConfigTomlLayer {
+interface ConfigTomlLayer {
   readonly values: ReadonlyMap<string, string>;
   readonly warnings: ReadonlyArray<string>;
   /**
@@ -78,9 +78,6 @@ export interface ConfigTomlLayer {
    */
   readonly parseError: string | null;
 }
-
-/** Migration-only alias: the legacy YAML readers return the same layer shape. */
-export type ConfigLegacyYamlLayer = ConfigTomlLayer;
 
 /**
  * A plain TOML table / YAML mapping — and nothing else. The tag check is
@@ -239,7 +236,7 @@ export function configYamlPath(configDir: string = getPrismConfigDir()): string 
 }
 
 /** A config-file read: absent, unreadable, or its text. */
-export type ConfigFileRead =
+type ConfigFileRead =
   | { readonly kind: "absent" }
   | { readonly kind: "unreadable"; readonly message: string }
   | { readonly kind: "text"; readonly text: string };
@@ -304,7 +301,7 @@ export function isEnvOnlyConfigTomlKey(key: string): boolean {
  * (an ignored `SOLANA_RPC_URL` would otherwise register as a restart-only
  * change and block an unrelated tuning edit).
  */
-export interface AdmittedConfigTomlLayer {
+interface AdmittedConfigTomlLayer {
   readonly values: ReadonlyMap<string, string>;
   readonly warnings: ReadonlyArray<string>;
 }
@@ -441,7 +438,7 @@ export function applyConfigTomlLayer(
   return applyValues(loadConfigTomlValues(configDir).values, env);
 }
 
-export type ConfigLayerSource = "env" | ".env" | "config.toml" | "db";
+type ConfigLayerSource = "env" | ".env" | "config.toml" | "db";
 
 export interface ConfigLayerMaps {
   readonly rawEnv?: Readonly<Record<string, string | undefined>> | undefined;

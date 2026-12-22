@@ -35,7 +35,7 @@ export {
 // Profile-aware: the lock lives in the resolved config dir, so two
 // profiles (PRISM_CONFIG_DIR=~/.config/prism-<name>) can run concurrently —
 // one process per wallet. Export the env before launch (module-level const).
-export const LOCKFILE_DIR = getPrismConfigDir();
+const LOCKFILE_DIR = getPrismConfigDir();
 export const LOCKFILE_PATH = path.join(LOCKFILE_DIR, "dev.lock");
 
 /**

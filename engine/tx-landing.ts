@@ -67,9 +67,9 @@ import { TxSendAmbiguityError } from "./errors.js";
 /** Default re-send cadence (ms). */
 export const DEFAULT_REBROADCAST_INTERVAL_MS = 2_000;
 /** Default status poll cadence (ms). */
-export const DEFAULT_LANDING_POLL_INTERVAL_MS = 2_000;
+const DEFAULT_LANDING_POLL_INTERVAL_MS = 2_000;
 /** Wall-clock ceiling when block height is unavailable/unbounded (ms). */
-export const DEFAULT_LANDING_MAX_WAIT_MS = 120_000;
+const DEFAULT_LANDING_MAX_WAIT_MS = 120_000;
 /**
 
 /** One signature status as the helper consumes it. `err` is a JSON-safe error. */
@@ -115,7 +115,7 @@ export interface TxLandingPort {
   readonly transaction?: (signature: string) => Promise<TxOnChainTransaction | null>;
 }
 
-export interface SendAndConfirmParams {
+interface SendAndConfirmParams {
   /** Serialized SIGNED transaction bytes, re-sent verbatim on rebroadcast. */
   readonly serialized: Uint8Array;
   /** Signature of those bytes (caller knows it after signing). */

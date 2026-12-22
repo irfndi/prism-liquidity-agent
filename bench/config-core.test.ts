@@ -3,12 +3,11 @@ import { generateKeyPairSync } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ConfigProvider, Effect, Layer } from "effect";
+import { Effect, Layer } from "effect";
 import {
   applyCapitalTierDefaults,
   ConfigService,
   ConfigLive,
-  reloadConfigSnapshot,
   KNOWN_CONFIG_KEYS,
   LEGACY_CONFIG_KEY_MAP,
   mapLegacyConfigValue,
@@ -32,10 +31,7 @@ import {
 } from "../engine/config-service.js";
 import {
   applyConfigReload,
-  clearConfigReloadRequest,
   planConfigReload,
-  reloadConfigAtCycleBoundary,
-  requestConfigReload,
   resolveHotReloadEnv,
 } from "../engine/config/hot-reload.js";
 import { defaultAppConfig } from "./helpers.js";
@@ -730,88 +726,6 @@ describe("SIGHUP hot-reload planning", () => {
     expect(planConfigReload(cfg, defaultAppConfig()).kind).toBe("noop");
   });
 
-  it("applies hot fields at the cycle boundary and preserves the rest", async () => {
-    const baseEnv = { ...process.env, CONFIG_HOT_RELOAD_ENABLED: "true" };
-    const current = await Effect.runPromise(
-      reloadConfigSnapshot.pipe(
-        Effect.provideService(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
-        ),
-      ),
-    );
-    requestConfigReload();
-    await Effect.runPromise(
-      reloadConfigAtCycleBoundary(current, { ...baseEnv, CONFIDENCE_THRESHOLD: "0.7" }),
-    );
-    expect(current.confidenceThreshold).toBe(0.7);
-    expect(current.configHotReloadEnabled).toBe(true);
-  });
-
-  it("rolls back to last-known-good when the reloaded env is invalid", async () => {
-    const baseEnv = { ...process.env, CONFIG_HOT_RELOAD_ENABLED: "true" };
-    const current = await Effect.runPromise(
-      reloadConfigSnapshot.pipe(
-        Effect.provideService(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
-        ),
-      ),
-    );
-    const before = current.confidenceThreshold;
-    requestConfigReload();
-    await Effect.runPromise(
-      reloadConfigAtCycleBoundary(current, { ...baseEnv, AGENT_PROPOSAL_MODE: "veto" }),
-    );
-    expect(current.confidenceThreshold).toBe(before);
-    expect(current.agentProposalMode).toBe("autonomous");
-  });
-
-  it("rejects invalid hot values instead of committing startup fallbacks", async () => {
-    const baseEnv = { ...process.env, CONFIG_HOT_RELOAD_ENABLED: "true" };
-    const current = await Effect.runPromise(
-      reloadConfigSnapshot.pipe(
-        Effect.provideService(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
-        ),
-      ),
-    );
-    const before = current.confidenceThreshold;
-    requestConfigReload();
-    await Effect.runPromise(
-      reloadConfigAtCycleBoundary(current, { ...baseEnv, CONFIDENCE_THRESHOLD: "oops" }),
-    );
-    // The startup validator would have silently clamped to 0.65; a reload must
-    // reject the whole file instead of replacing the operator's value.
-    expect(current.confidenceThreshold).toBe(before);
-  });
-
-  it("preserves a sizing override added to the reload environment", async () => {
-    const baseEnv = {
-      ...process.env,
-      CONFIG_HOT_RELOAD_ENABLED: "true",
-      CAPITAL_TIER: "micro",
-      // Explicitly unset (undefined = absent) so the tier supplies the value.
-      MAX_ENTRY_SIZE_USD: undefined,
-    };
-    const current = await Effect.runPromise(
-      reloadConfigSnapshot.pipe(
-        Effect.provideService(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
-        ),
-      ),
-    );
-    expect(current.maxEntrySizeUsd).toBe(25);
-    requestConfigReload();
-    await Effect.runPromise(
-      reloadConfigAtCycleBoundary(current, { ...baseEnv, MAX_ENTRY_SIZE_USD: "10" }),
-    );
-    // The new explicit value must beat the tier default the boot env supplied.
-    expect(current.maxEntrySizeUsd).toBe(10);
-  });
-
   it("rejects a reload whose config.toml cannot be parsed", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-reload-toml-"));
     const previous = process.env.PRISM_CONFIG_DIR;
@@ -919,57 +833,5 @@ describe("SIGHUP hot-reload planning", () => {
     expect((await evaluate()).approved).toBe(false);
     Object.assign(config, { confidenceThreshold: 0.65 });
     expect((await evaluate()).approved).toBe(true);
-  });
-
-  it("rejects a reload whose cross-field band is inverted", async () => {
-    const baseEnv = {
-      ...process.env,
-      CONFIG_HOT_RELOAD_ENABLED: "true",
-      FEE_DENSITY_LOW_PCT: "0.0002",
-      FEE_DENSITY_HIGH_PCT: "0.001",
-    };
-    const current = await Effect.runPromise(
-      reloadConfigSnapshot.pipe(
-        Effect.provideService(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
-        ),
-      ),
-    );
-    const before = current.feeDensityLowPct;
-    requestConfigReload();
-    await Effect.runPromise(
-      reloadConfigAtCycleBoundary(current, {
-        ...baseEnv,
-        FEE_DENSITY_LOW_PCT: "0.002",
-        FEE_DENSITY_HIGH_PCT: "0.001",
-      }),
-    );
-    expect(current.feeDensityLowPct).toBe(before);
-  });
-
-  it("rejects a reload that changes restart-only identity fields", async () => {
-    const baseEnv = {
-      ...process.env,
-      CONFIG_HOT_RELOAD_ENABLED: "true",
-      SOLANA_RPC_URL: "https://rpc.one.example",
-    };
-    const current = await Effect.runPromise(
-      reloadConfigSnapshot.pipe(
-        Effect.provideService(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
-        ),
-      ),
-    );
-    requestConfigReload();
-    await Effect.runPromise(
-      reloadConfigAtCycleBoundary(current, {
-        ...baseEnv,
-        SOLANA_RPC_URL: "https://rpc.two.example",
-      }),
-    );
-    expect(current.solanaRpcUrl).toBe("https://rpc.one.example");
-    clearConfigReloadRequest();
   });
 });

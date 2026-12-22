@@ -1,5 +1,3 @@
-import { computeRealizedPnlSol, solPriceOrNull } from "./pnl.js";
-
 /**
  * Markout + fee-regime + position-PnL helpers (R25 #5/#6, R28, R31). Pure.
  *
@@ -28,16 +26,16 @@ export interface PriceObservation {
   readonly price: number;
 }
 
-export type MarkoutSide = "entry" | "exit";
+type MarkoutSide = "entry" | "exit";
 
-export interface MarkoutReference {
+interface MarkoutReference {
   readonly atMs: number;
   readonly price: number;
   /** Entry (post-buy, adverse = price falls) or exit (post-sell, adverse = price rises). */
   readonly side?: MarkoutSide | undefined;
 }
 
-export interface MarkoutHorizonResult {
+interface MarkoutHorizonResult {
   readonly horizonMs: number;
   readonly observedAtMs: number | null;
   readonly price: number | null;
@@ -52,7 +50,7 @@ export const MARKOUT_HORIZONS = [
   { key: "4h", horizonMs: 4 * 60 * 60_000 },
 ] as const;
 
-export type MarkoutHorizonKey = (typeof MARKOUT_HORIZONS)[number]["key"];
+type MarkoutHorizonKey = (typeof MARKOUT_HORIZONS)[number]["key"];
 
 function positivePrice(value: number): boolean {
   return Number.isFinite(value) && value > 0;
@@ -131,7 +129,7 @@ export interface MarkoutRow extends MarkoutReference {
   readonly observationFloorMs?: number | undefined;
 }
 
-export interface MarkoutStats {
+interface MarkoutStats {
   readonly count: number;
   readonly meanPct: number | null;
   readonly standardErrorPct: number | null;
@@ -141,7 +139,7 @@ export interface MarkoutStats {
   readonly winRatePct: number | null;
 }
 
-export interface CohortHorizonSummary {
+interface CohortHorizonSummary {
   readonly key: MarkoutHorizonKey;
   readonly horizonMs: number;
   readonly stats: MarkoutStats;
@@ -224,7 +222,7 @@ export function summarizeMarkoutsByCohort(
 
 // ─── Meteora dynamic-fee regime (variable-only, R28) ─────────────────────────
 
-export interface DynamicFeePctInput {
+interface DynamicFeePctInput {
   /** Data API `dynamic_fee_pct` — ALREADY variable-fee-only. */
   readonly dynamicFeePct: number | null | undefined;
   /** Data API `pool_config.base_fee_pct`. */
@@ -375,109 +373,9 @@ function isFeeDeadRatio(ratio: number | null | undefined, floor: number): boolea
 
 // ─── Trailing stop arming ────────────────────────────────────────────────────
 
-export interface ArmedTrailingStopInput {
-  readonly armed: boolean;
-  /** Current position EQUITY (mark + banked fees net of recompounded). */
-  readonly equityUsd: number;
-  /** Trailing equity peak; only a VERIFIED mark may raise it. */
-  readonly peakEquityUsd: number | null;
-  /** Trail distance as a fraction (0.15 = 15%). */
-  readonly trailPct: number;
-  /** Consecutive below-trail cycles required to exit. */
-  readonly confirmCycles: number;
-  /** Prior consecutive below-trail count (0 when absent). */
-  readonly cyclesBelowTrail?: number;
-  /** Launch-mode positions are exempt: the launch lifecycle owns drawdown. */
-  readonly isLaunchMode?: boolean;
-}
-
-export interface ArmedTrailingStopVerdict {
-  readonly armed: boolean;
-  readonly exit: boolean;
-  readonly drawdownPct: number | null;
-  readonly cyclesBelowTrail: number;
-  readonly reason: string;
-}
-
-interface TrailingGeometry {
-  readonly trail: number;
-  readonly threshold: number;
-  readonly drawdownPct: number;
-}
-
-function trailingGeometry(input: ArmedTrailingStopInput): TrailingGeometry | null {
-  const peak = input.peakEquityUsd;
-  if (peak === null || !Number.isFinite(peak) || peak <= 0) return null;
-  if (!Number.isFinite(input.equityUsd) || input.equityUsd < 0) return null;
-  if (!Number.isFinite(input.trailPct)) return null;
-  const trail = Math.min(1, Math.max(0, input.trailPct));
-  return {
-    trail,
-    threshold: peak * (1 - trail),
-    drawdownPct: ((peak - input.equityUsd) / peak) * 100,
-  };
-}
-
-/**
- * Evaluate an armed trailing stop. Never mutates or raises the peak: the peak
- * belongs to the caller's verified-mark path. Launch-mode positions return
- * `exit: false` by contract.
- */
-export function evaluateArmedTrailingStop(input: ArmedTrailingStopInput): ArmedTrailingStopVerdict {
-  if (!input.armed) {
-    return {
-      armed: false,
-      exit: false,
-      drawdownPct: null,
-      cyclesBelowTrail: 0,
-      reason: "not armed",
-    };
-  }
-  if (input.isLaunchMode === true) {
-    return {
-      armed: true,
-      exit: false,
-      drawdownPct: null,
-      cyclesBelowTrail: 0,
-      reason: "launch-mode drawdown owned by launch lifecycle",
-    };
-  }
-  const geometry = trailingGeometry(input);
-  if (geometry === null) {
-    return {
-      armed: true,
-      exit: false,
-      drawdownPct: null,
-      cyclesBelowTrail: 0,
-      reason: "unknown equity or peak",
-    };
-  }
-  if (input.equityUsd >= geometry.threshold) {
-    return {
-      armed: true,
-      exit: false,
-      drawdownPct: geometry.drawdownPct,
-      cyclesBelowTrail: 0,
-      reason: "within trail",
-    };
-  }
-  const cycles = Math.max(0, Math.floor(input.cyclesBelowTrail ?? 0)) + 1;
-  const required = Math.max(1, Math.floor(input.confirmCycles));
-  const exit = cycles >= required;
-  return {
-    armed: true,
-    exit,
-    drawdownPct: geometry.drawdownPct,
-    cyclesBelowTrail: cycles,
-    reason: exit
-      ? `trailing stop confirmed (${cycles}/${required} cycles below ${(geometry.trail * 100).toFixed(1)}%)`
-      : `below trail (${cycles}/${required} confirmation cycles)`,
-  };
-}
-
 // ─── Converted-above-range detection ─────────────────────────────────────────
 
-export interface ConvertedAboveRangeInput {
+interface ConvertedAboveRangeInput {
   readonly currentPrice: number;
   readonly upperPrice: number;
   /** USD value of the base (token X) leg now. */
@@ -488,7 +386,7 @@ export interface ConvertedAboveRangeInput {
   readonly baseShareTolerancePct?: number;
 }
 
-export interface ConvertedAboveRangeVerdict {
+interface ConvertedAboveRangeVerdict {
   readonly aboveRange: boolean;
   readonly fullyConverted: boolean;
   readonly quoteSharePct: number | null;
@@ -524,7 +422,7 @@ function convertedReason(
 }
 
 /** Detail verdict behind `isConvertedQuoteAboveRange`. */
-export function convertedQuoteAboveRangeVerdict(
+function convertedQuoteAboveRangeVerdict(
   input: ConvertedAboveRangeInput,
 ): ConvertedAboveRangeVerdict {
   if (!positivePrice(input.currentPrice) || !positivePrice(input.upperPrice)) {
@@ -567,99 +465,3 @@ export function isConvertedQuoteAboveRange(input: ConvertedAboveRangeInput): boo
 }
 
 // ─── Position PnL by denomination (USD | SOL) ────────────────────────────────
-
-export type PnlDenomination = "usd" | "sol";
-
-export interface PositionPnlByDenominationInput {
-  /** Proceeds in USD at exit (same identity as the USD realized figure); null = unpriced. */
-  readonly proceedsUsd: number | null;
-  /** Cost basis in USD at entry. */
-  readonly basisUsd: number;
-  /** SOL price captured at entry; null/non-positive = unknown. */
-  readonly entrySolPriceUsd: number | null;
-  /** SOL price at exit; null/non-positive = unknown. */
-  readonly exitSolPriceUsd: number | null;
-  readonly denomination: PnlDenomination;
-}
-
-export interface PositionPnlByDenomination {
-  readonly denomination: PnlDenomination;
-  readonly pnl: number | null;
-  readonly pnlPct: number | null;
-  /** Basis in the selected denomination (USD basis, or SOL at entry price). */
-  readonly basis: number | null;
-  /** Proceeds in the selected denomination (USD, or SOL at exit price). */
-  readonly proceeds: number | null;
-}
-
-function usdPnl(input: PositionPnlByDenominationInput): PositionPnlByDenomination {
-  if (input.proceedsUsd === null || !Number.isFinite(input.proceedsUsd)) {
-    return {
-      denomination: "usd",
-      pnl: null,
-      pnlPct: null,
-      basis: Number.isFinite(input.basisUsd) ? input.basisUsd : null,
-      proceeds: null,
-    };
-  }
-  if (!Number.isFinite(input.basisUsd)) {
-    return {
-      denomination: "usd",
-      pnl: null,
-      pnlPct: null,
-      basis: null,
-      proceeds: input.proceedsUsd,
-    };
-  }
-  const basis = input.basisUsd > 0 ? input.basisUsd : null;
-  const pnl = input.proceedsUsd - input.basisUsd;
-  return {
-    denomination: "usd",
-    pnl,
-    pnlPct: basis === null ? null : (pnl / basis) * 100,
-    basis,
-    proceeds: input.proceedsUsd,
-  };
-}
-
-function solPnl(input: PositionPnlByDenominationInput): PositionPnlByDenomination {
-  const entrySol = solPriceOrNull(input.entrySolPriceUsd);
-  const exitSol = solPriceOrNull(input.exitSolPriceUsd);
-  if (entrySol === null || exitSol === null || !Number.isFinite(input.basisUsd)) {
-    return {
-      denomination: "sol",
-      pnl: null,
-      pnlPct: null,
-      basis: null,
-      proceeds: null,
-    };
-  }
-  const basisSol = input.basisUsd / entrySol;
-  const pnl = computeRealizedPnlSol({
-    proceedsUsd: input.proceedsUsd,
-    basisUsd: input.basisUsd,
-    entrySolPriceUsd: entrySol,
-    exitSolPriceUsd: exitSol,
-  });
-  const finiteProceeds =
-    input.proceedsUsd !== null && Number.isFinite(input.proceedsUsd) ? input.proceedsUsd : null;
-  return {
-    denomination: "sol",
-    pnl,
-    pnlPct: pnl === null || basisSol <= 0 ? null : (pnl / basisSol) * 100,
-    basis: basisSol,
-    proceeds: finiteProceeds === null ? null : finiteProceeds / exitSol,
-  };
-}
-
-/**
- * Evaluate a position's PnL in USD or SOL. SOL denomination divides basis by
- * the ENTRY SOL price and proceeds by the EXIT SOL price, stripping SOL beta
- * out of the strategy result; any missing price yields null (never a USD
- * figure relabelled as SOL).
- */
-export function evaluatePositionPnlByDenomination(
-  input: PositionPnlByDenominationInput,
-): PositionPnlByDenomination {
-  return input.denomination === "sol" ? solPnl(input) : usdPnl(input);
-}

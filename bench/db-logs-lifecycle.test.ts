@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { gunzipSync } from "node:zlib";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect, Layer } from "effect";
 import {
@@ -498,53 +498,6 @@ describe("backup safety, rotation, and permissions", () => {
 });
 
 describe("audit logger rotation, compression, permissions, and redaction", () => {
-  it("rotates to gzip archives, caps rotated count, enforces 0600, and redacts secrets", async () => {
-    const dir = scratchDir("logger");
-    const secret = "SuperSecretHeliusKey1234567890";
-    process.env.PRISM_LOGS_DIR = dir;
-    process.env.PRISM_AUDIT_LOG_MAX_MB = "0.002";
-    process.env.PRISM_AUDIT_LOG_MAX_FILES = "2";
-    process.env.HELIUS_API_KEY = secret;
-    const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    vi.resetModules();
-    const { createLogger, flushLogRotation } = await import("../engine/logger.js");
-    const logger = createLogger("test");
-    for (let index = 0; index < 80; index += 1) {
-      logger.info(`line-${index} key ${secret} https://rpc.helius.xyz/?api-key=querySecret123`, {
-        heliusKey: secret,
-      });
-    }
-    await flushLogRotation();
-    const logPath = path.join(dir, "audit-trail.jsonl");
-    const current = fs.readFileSync(logPath, "utf8");
-    expect(current).toContain("line-79");
-    expect(current).not.toContain(secret);
-    expect(current).not.toContain("querySecret123");
-    expect(current).toContain("[REDACTED]");
-    expect(fs.statSync(logPath).mode & 0o777).toBe(0o600);
-
-    const archive1 = `${logPath}.1.gz`;
-    const archive2 = `${logPath}.2.gz`;
-    const archive3 = `${logPath}.3.gz`;
-    expect(fs.existsSync(archive1)).toBe(true);
-    expect(fs.existsSync(archive2)).toBe(true);
-    expect(fs.existsSync(archive3)).toBe(false);
-    for (const archive of [archive1, archive2]) {
-      expect(fs.statSync(archive).mode & 0o777).toBe(0o600);
-      const decompressed = gunzipSync(fs.readFileSync(archive)).toString("utf8");
-      expect(decompressed).not.toContain(secret);
-      expect(decompressed).not.toContain("querySecret123");
-      expect(decompressed).toContain("[REDACTED]");
-    }
-    const echoed = [...consoleSpy.mock.calls, ...warnSpy.mock.calls, ...errorSpy.mock.calls]
-      .map((call) => call.map(String).join(" "))
-      .join("\n");
-    expect(echoed).not.toContain(secret);
-    expect(echoed).not.toContain("querySecret123");
-  });
-
   it("redacts secrets on raw console output via installOutputRedaction", () => {
     const dir = scratchDir("console-redact");
     const secret = "SuperSecretConsoleKey1234567890";

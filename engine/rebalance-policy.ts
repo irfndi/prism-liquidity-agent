@@ -91,7 +91,7 @@ export function redistributionAnchorBinId(pos: {
   return pos.redistributionAnchorBinId ?? pos.valuationAnchorBinId ?? null;
 }
 
-export interface RedistributionPlan {
+interface RedistributionPlan {
   /** Distribution for the redeposit: "bidask" on an edge flip, else the
    *  preserved entry distribution (undefined = Spot fallback downstream). */
   readonly distribution: "bidask" | undefined;

@@ -199,7 +199,7 @@ export interface SiblingVampTick {
   readonly pools: ReadonlyArray<PairRoutePool>;
 }
 
-export interface SiblingVampConfig {
+interface SiblingVampConfig {
   /** TVL-share floor for a lower-fee sibling (default 0.35). */
   readonly tvlShareThreshold?: number;
   /** Volume-share floor for a lower-fee sibling (default 0.40). */
@@ -227,7 +227,7 @@ export interface SiblingVampResult {
 export const SIBLING_VAMP_DEFAULT_TVL_SHARE = 0.35;
 export const SIBLING_VAMP_DEFAULT_VOLUME_SHARE = 0.4;
 export const SIBLING_VAMP_DEFAULT_CONFIRMATION_TICKS = 2;
-export const SIBLING_VAMP_DEFAULT_MAX_TICK_GAP_MS = 15 * 60_000;
+const SIBLING_VAMP_DEFAULT_MAX_TICK_GAP_MS = 15 * 60_000;
 
 interface VampCandidate {
   readonly share: PairRouteShare;

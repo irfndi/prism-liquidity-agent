@@ -123,7 +123,7 @@ const ConfigEffectiveEnv = Context.Reference<Readonly<Record<string, string | un
  *  AGENT transport keys) have no successor: they are absent from
  *  KNOWN_CONFIG_KEYS, so migration quarantines them instead of carrying them. */
 
-export type ConfigKeyMigrationClass =
+type ConfigKeyMigrationClass =
   | "secret-env"
   | "tuning-toml"
   | "db-settable"
@@ -863,14 +863,6 @@ export const ConfigLive: Layer.Layer<ConfigService, never, never> = Layer.effect
     );
   }),
 );
-
-/**
- * Fresh config resolution for the opt-in SIGHUP reloader. The caller provides
- * a ConfigProvider, so this stays an Effect (no runPromise-in-Effect).
- * Startup-compatible (warn-and-fallback) validation with `process.env`
- * precedence; the strict reload entry point is `reloadConfigSnapshotStrict`.
- */
-export const reloadConfigSnapshot = loadConfig;
 
 /**
  * Strict reload resolution: an invalid supplied value REJECTS the reload

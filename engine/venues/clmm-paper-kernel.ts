@@ -44,7 +44,7 @@ export interface ClmmPaperConfig {
   readonly maxHoldMs: number;
 }
 
-export interface ClmmLpValueParams {
+interface ClmmLpValueParams {
   readonly depositedUsd: number;
   readonly entryPrice: number;
   readonly lowerPrice: number;
@@ -60,7 +60,7 @@ export interface ClmmLpValueParams {
   readonly currentQuotePriceUsd?: number | null | undefined;
 }
 
-export interface ClmmFeeShareParams {
+interface ClmmFeeShareParams {
   readonly positionSizeUsd: number;
   readonly poolTvlUsd: number;
   readonly entryPrice: number;
@@ -68,20 +68,20 @@ export interface ClmmFeeShareParams {
   readonly upperPrice: number;
 }
 
-export interface ClmmPaperFeeAccrualParams extends ClmmFeeShareParams {
+interface ClmmPaperFeeAccrualParams extends ClmmFeeShareParams {
   readonly fees24hUsd: number;
   readonly currentPrice: number;
   readonly elapsedMs: number;
   readonly refreshIntervalMs: number;
 }
 
-export interface ClmmPaperExitDecision {
+interface ClmmPaperExitDecision {
   readonly reason: "stop-loss" | "take-profit" | "timebox";
   readonly realizedPnlUsd: number;
   readonly closeCostsUsd: number;
 }
 
-export interface ClmmPaperPositionBase {
+interface ClmmPaperPositionBase {
   readonly positionId: string;
   readonly poolAddress: string;
   readonly entryPriceNative: number;
@@ -110,7 +110,7 @@ export interface ClmmPaperObservationView {
   readonly quotePriceUsd: number | null;
 }
 
-export interface ClmmPaperObservationInput {
+interface ClmmPaperObservationInput {
   readonly poolAddress: string;
   readonly priceNative?: number | null | undefined;
   readonly tvlUsd?: number | null | undefined;
@@ -121,7 +121,7 @@ export interface ClmmPaperObservationInput {
   readonly quotePriceUsd?: number | null | undefined;
 }
 
-export interface ClmmPaperClosedSummary {
+interface ClmmPaperClosedSummary {
   readonly positionId: string;
   readonly poolAddress: string;
   readonly reason: string;
@@ -159,7 +159,7 @@ export interface ClmmPaperLaneAdapter<TObservation, TPosition extends ClmmPaperP
   ) => TPosition | null;
 }
 
-export interface ClmmPaperLaneInput<TObservation, TPosition extends ClmmPaperPositionBase> {
+interface ClmmPaperLaneInput<TObservation, TPosition extends ClmmPaperPositionBase> {
   readonly now: number;
   readonly config: ClmmPaperConfig;
   readonly positions: ReadonlyArray<TPosition>;
@@ -168,7 +168,7 @@ export interface ClmmPaperLaneInput<TObservation, TPosition extends ClmmPaperPos
   readonly adapter: ClmmPaperLaneAdapter<TObservation, TPosition>;
 }
 
-export interface ClmmPaperConfigValues {
+interface ClmmPaperConfigValues {
   readonly portfolioUsd?: number | undefined;
   readonly entrySizeUsd?: number | undefined;
   readonly maxOpenPositions?: number | undefined;
@@ -389,7 +389,7 @@ export function computeClmmPaperFeeAccrual(params: ClmmPaperFeeAccrualParams): n
   return Number.isFinite(accrual) && accrual > 0 ? accrual : 0;
 }
 
-export interface ClmmPriceBand {
+interface ClmmPriceBand {
   readonly lowerPrice: number;
   readonly upperPrice: number;
 }
@@ -423,7 +423,7 @@ function atomicPriceScale(
   return Number.isFinite(scale) && scale > 0 ? scale : null;
 }
 
-export interface ClmmTickRangeInput {
+interface ClmmTickRangeInput {
   readonly lowerPrice: number;
   readonly upperPrice: number;
   readonly tickSpacing: number | null | undefined;
@@ -431,7 +431,7 @@ export interface ClmmTickRangeInput {
   readonly decimalsY: number | null | undefined;
 }
 
-export interface ClmmTickRange {
+interface ClmmTickRange {
   readonly lowerTick: number;
   readonly upperTick: number;
 }

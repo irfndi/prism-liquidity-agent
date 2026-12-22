@@ -40,11 +40,6 @@ export type GoPlusFetchLike = (
   init?: RequestInit,
 ) => Promise<Response>;
 
-/** Optional fetch options built without ever assigning `undefined` (exactOptionalPropertyTypes). */
-export interface FetchGoPlusOptions {
-  fetchImpl?: GoPlusFetchLike;
-}
-
 /** The optional config fields the overlay consults; the engine's `AppConfig`
  *  satisfies this structurally without coupling the module to the full config. */
 export interface GoPlusConfigLike {
@@ -54,7 +49,7 @@ export interface GoPlusConfigLike {
   readonly goPlusTokenRiskCacheTtlMin?: number;
 }
 
-export interface GoPlusTokenSecuritySignal {
+interface GoPlusTokenSecuritySignal {
   /** "1" = non-transferable (honeypot-like). */
   readonly noneTransferable: boolean;
   /** "1" = the token program can be closed, eliminating assets. */
@@ -130,7 +125,7 @@ function hasTransferHookFlag<T>(value: T): boolean {
   return program !== null && program.length > 0;
 }
 
-export interface ParsedGoPlusEntry {
+interface ParsedGoPlusEntry {
   readonly mint: string;
   readonly signal: GoPlusTokenSecuritySignal;
 }
@@ -177,7 +172,7 @@ async function sha1Hex(input: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function fetchGoPlusAccessToken(
+async function fetchGoPlusAccessToken(
   appKey: string,
   appSecret: string,
   options: { readonly fetchImpl?: GoPlusFetchLike; readonly timeoutMs?: number } = {},

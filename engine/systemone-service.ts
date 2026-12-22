@@ -69,15 +69,8 @@ export { SYSTEMONE_DISABLED, SYSTEMONE_POOL_QUESTION_IDS } from "./systemone-con
 export type { SystemOneJudgments, SystemOnePoolState } from "./systemone-contract.js";
 
 export const SYSTEMONE_MODEL = "clef-2";
-export const SYSTEMONE_DEFAULT_TIMEOUT_MS = 10_000;
+const SYSTEMONE_DEFAULT_TIMEOUT_MS = 10_000;
 
-export function systemOneEndpoint(accountId: string, model: string = SYSTEMONE_MODEL): string {
-  const trimmed = model.trim();
-  const modelPath = trimmed.startsWith("@")
-    ? trimmed
-    : `@cf/cloudflare/${trimmed === "" ? SYSTEMONE_MODEL : trimmed}`;
-  return `https://api.cloudflare.com/client/v4/accounts/${accountId.trim()}/ai/run/${modelPath}`;
-}
 const TEST_ENV = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 const logger = createLogger("systemone-service");
 
@@ -102,7 +95,7 @@ export interface SystemOneConfigLike {
   readonly systemOneSharedCachePath?: string | undefined;
 }
 
-export interface SystemOneEnv {
+interface SystemOneEnv {
   readonly CLOUDFLARE_ACCOUNT_ID?: string | undefined;
   readonly CLOUDFLARE_API_TOKEN?: string | undefined;
   readonly GEMINI_API_KEY?: string | undefined;
@@ -116,20 +109,7 @@ export interface SystemOneEnv {
   readonly [key: string]: string | undefined;
 }
 
-export interface SystemOneCredentials {
-  readonly accountId: string;
-  readonly apiToken: string;
-}
-
-/** Legacy Cloudflare credential resolver (kept for doctor/tests). */
-export function resolveSystemOneCredentials(env: SystemOneEnv = process.env): SystemOneCredentials {
-  return {
-    accountId: (env.CLOUDFLARE_ACCOUNT_ID ?? "").trim(),
-    apiToken: (env.CLOUDFLARE_API_TOKEN ?? "").trim(),
-  };
-}
-
-export interface ResolvedSystemOneTarget {
+interface ResolvedSystemOneTarget {
   readonly enabled: boolean;
   readonly provider: SystemOneProtocol;
   /** Selected provider alias before protocol normalization (e.g. ollama/openrouter). */
@@ -295,11 +275,6 @@ export function resolveSystemOneTarget(
   };
 }
 
-export interface ResolvedSystemOneCapabilities extends SystemOneResolvedCapabilities {
-  readonly timeoutMs: number;
-  readonly baseUrl: string;
-}
-
 function appendEndpointPath(baseUrl: string, leaf: string): string {
   try {
     const parsed = new URL(baseUrl);
@@ -375,9 +350,9 @@ function buildCompatChatBody(model: string, contractPayload: JsonValue): JsonVal
   };
 }
 
-export type SystemOneHeaders = Readonly<Record<string, string>>;
+type SystemOneHeaders = Readonly<Record<string, string>>;
 
-export interface SystemOneRequestEnvelope {
+interface SystemOneRequestEnvelope {
   readonly url: string;
   readonly headers: SystemOneHeaders;
   readonly bodyText: string;
@@ -478,7 +453,7 @@ function isStringLike<T>(value: T): value is string & T {
   return Object.prototype.toString.call(value) === "[object String]";
 }
 
-export type SystemOneAnswersRecord = { readonly [key: string]: JsonValue };
+type SystemOneAnswersRecord = { readonly [key: string]: JsonValue };
 
 function asJsonRecord(value: JsonValue | undefined): SystemOneAnswersRecord | null {
   if (value === undefined || !isObject(value)) return null;
@@ -560,7 +535,7 @@ function answersFromGeminiCandidates(
   return parsedRecord === null ? null : answersFromRecord(parsedRecord);
 }
 
-export type SystemOneEnvelopeParse =
+type SystemOneEnvelopeParse =
   | { readonly ok: true; readonly answers: SystemOneAnswersRecord }
   | { readonly ok: false; readonly failure: "invalid" | "error" };
 
@@ -927,7 +902,7 @@ export interface SystemOneBudgetReservationNotice {
   readonly estimatedCostUsd: number | null;
 }
 
-export interface SystemOneConsultOptions {
+interface SystemOneConsultOptions {
   readonly fetchImpl?: FetchLike | undefined;
   readonly modelsDevCatalog?: ModelsDevCatalog | null | undefined;
   readonly modelsDevFetchImpl?: FetchLike | undefined;
@@ -979,7 +954,7 @@ async function discardBudgetReservation(
   return false;
 }
 
-export interface SystemOneBatchOutcome {
+interface SystemOneBatchOutcome {
   readonly results: ReadonlyArray<SystemOneJudgments>;
   readonly provider: SystemOneProtocol;
   readonly model: string;
@@ -1236,7 +1211,7 @@ export async function consultSystemOneJudgments(
   };
 }
 
-export interface SystemOneBatchChunk {
+interface SystemOneBatchChunk {
   readonly poolIndices: ReadonlyArray<number>;
   readonly payload: JsonValue;
   readonly estimatedTokens: number;
@@ -1262,7 +1237,7 @@ function fallbackTargetForPlan(caps: SystemOneResolvedCapabilities): ResolvedSys
   };
 }
 
-export interface SystemOneBatchPlan {
+interface SystemOneBatchPlan {
   readonly chunks: ReadonlyArray<SystemOneBatchChunk>;
   readonly limitFailedIndices: ReadonlyArray<number>;
 }

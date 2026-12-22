@@ -31,7 +31,7 @@ import type { JsonValue } from "./types.js";
 const WALLET_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 /** Wire shape of one observation, validated at the HTTP boundary. */
-export const CopySignalObservationSchema = Schema.Struct({
+const CopySignalObservationSchema = Schema.Struct({
   wallet: Schema.String.pipe(
     Schema.check(
       Schema.makeFilter((wallet: string) => WALLET_PATTERN.test(wallet), {
@@ -50,7 +50,7 @@ export type CopySignalObservation = Schema.Schema.Type<typeof CopySignalObservat
 
 const ObservationFromJson = Schema.fromJsonString(CopySignalObservationSchema);
 
-export type ObservationVerdict =
+type ObservationVerdict =
   | { readonly ok: true; readonly value: CopySignalObservation }
   | { readonly ok: false; readonly reason: string };
 
@@ -195,7 +195,7 @@ export interface FeedOptions {
 }
 
 /** Every body the feed can emit, so callers never handle an `unknown` payload. */
-export type FeedBody =
+type FeedBody =
   | { readonly ok: true; readonly signals: number }
   | { readonly ok: false; readonly reason: string }
   | HealthVerdict

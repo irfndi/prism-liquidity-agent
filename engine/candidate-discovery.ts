@@ -9,7 +9,7 @@ import { SOL_MINT } from "./constants.js";
 import type { ScreenedPool, TokenPriceEvidence } from "./services.js";
 import type { TokenCandidateRecord } from "./types.js";
 
-export interface AdvanceScreenedCandidatesInput {
+interface AdvanceScreenedCandidatesInput {
   readonly walletAddress: string;
   readonly agentInstanceId: string;
   readonly screenedPools: ReadonlyArray<ScreenedPool>;
@@ -22,7 +22,7 @@ export interface AdvanceScreenedCandidatesInput {
   readonly maxMarketDataAgeMs: number;
 }
 
-export interface ScreenedCandidateAdvance {
+interface ScreenedCandidateAdvance {
   readonly updatedCandidates: ReadonlyArray<TokenCandidateRecord>;
   readonly eligiblePoolAddresses: ReadonlyArray<string>;
 }

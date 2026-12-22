@@ -22,7 +22,7 @@ export interface BonusStageTimeframe {
   readonly lows?: readonly number[] | undefined;
 }
 
-export interface BonusStageSupportInput {
+interface BonusStageSupportInput {
   readonly timeframes: readonly BonusStageTimeframe[];
   readonly dailySupportPrice: number | null;
   readonly dailyAtSupport: boolean;
@@ -32,7 +32,7 @@ export interface BonusStageSupportInput {
   readonly tolerancePct: number;
 }
 
-export interface BonusStageSupport {
+interface BonusStageSupport {
   readonly touched: boolean;
   readonly supportLevel: number | null;
   readonly brokenSupport: boolean;

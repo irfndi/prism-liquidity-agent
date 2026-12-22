@@ -18,7 +18,7 @@ import { getPrismConfigDir } from "./paths.js";
  * arrays only — never shell string interpolation).
  */
 
-export const GITHUB_FEEDBACK_REPO = "irfndi/prism-liquidity-agent";
+const GITHUB_FEEDBACK_REPO = "irfndi/prism-liquidity-agent";
 
 export const GITHUB_FEEDBACK_CATEGORIES = [
   "bug",
@@ -37,7 +37,7 @@ export function isGithubFeedbackCategory(value: string): value is GithubFeedback
 }
 
 /** Non-secret config summary safe to attach to a public issue report. */
-export interface SafeConfigSummary {
+interface SafeConfigSummary {
   readonly scanIntervalMs: number;
   readonly maxOpenPositions: number;
   readonly maxPositionsPerPool: number;
@@ -98,7 +98,7 @@ export interface FeedbackDiagnosticsBundle {
   readonly config?: SafeConfigSummary | undefined;
 }
 
-export interface SanitizedGithubFeedbackReport {
+interface SanitizedGithubFeedbackReport {
   readonly ok: true;
   readonly category: GithubFeedbackCategory;
   readonly title: string;
@@ -110,7 +110,7 @@ export interface SanitizedGithubFeedbackReport {
   readonly redacted: true;
 }
 
-export interface GithubIssueSubmission {
+interface GithubIssueSubmission {
   readonly submitted: boolean;
   readonly mode: "submitted" | "draft" | "gh_unavailable";
   readonly issueUrl: string | null;
@@ -236,7 +236,7 @@ function redactLocalPaths(text: string, homeDir: string): string {
   return out;
 }
 
-export interface SanitizeOptions {
+interface SanitizeOptions {
   readonly homeDir?: string | undefined;
   readonly extraSecrets?: ReadonlyArray<string> | undefined;
 }
@@ -473,13 +473,13 @@ export function buildGithubFeedbackReport(input: {
   };
 }
 
-export interface GhRunnerResult {
+interface GhRunnerResult {
   readonly ok: boolean;
   readonly stdout?: string;
   readonly error?: string;
 }
 
-export type GhRunner = (args: ReadonlyArray<string>) => GhRunnerResult;
+type GhRunner = (args: ReadonlyArray<string>) => GhRunnerResult;
 
 function defaultGhRunner(args: ReadonlyArray<string>): GhRunnerResult {
   try {

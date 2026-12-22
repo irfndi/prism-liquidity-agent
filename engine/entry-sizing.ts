@@ -17,7 +17,7 @@ export const TWO_SIDED_ENTRY_LEG_SPLIT_PCT = 0.5;
  * across execution paths. Single-sided funding fallback is resolved BEFORE
  * this split (one leg missing → full size in the held leg) and is untouched.
  */
-export interface TwoSidedEntryLegSplit {
+interface TwoSidedEntryLegSplit {
   readonly xUsd: number;
   readonly yUsd: number;
 }
@@ -118,7 +118,7 @@ function validFraction(value: number | undefined): value is number {
   return value !== undefined && Number.isFinite(value) && value > 0;
 }
 
-export interface EntrySizeInput {
+interface EntrySizeInput {
   readonly walletBalanceUsd: number;
   readonly tvlUsd: number;
   /** Hard dollar ceiling on the entry; defaults to ENTRY_SIZE_CAP_USD. */
@@ -167,7 +167,7 @@ export function computeEntrySizeUsd(input: EntrySizeInput): number {
   return sizeUsd;
 }
 
-export interface SlotAwareEntrySizeInput {
+interface SlotAwareEntrySizeInput {
   readonly walletBalanceUsd: number;
   /** Liquid USD held back for gas/reserve and never deployable. */
   readonly gasReserveUsd?: number | null | undefined;
@@ -312,7 +312,7 @@ export function effectiveEntryMinTicketUsd(input: {
   return Math.max(floor, dynamicMin);
 }
 
-export interface IdleRedeploySizeInput {
+interface IdleRedeploySizeInput {
   /** Idle capital detected this cycle (USDC + priced SPL + free native SOL live; undeployed paper seed). */
   readonly idleCapitalUsd: number;
   /** Portfolio value = wallet + open positions, as sized by the risk gates. */

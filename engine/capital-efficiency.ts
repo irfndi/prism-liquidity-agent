@@ -2,7 +2,7 @@ import type { CapitalDeploymentPlan } from "./capital-deployment.js";
 
 /** Capital-utilization metrics for the status surface. Pure; null means
  * unknown (wallet unreadable / non-positive equity) rather than zero. */
-export interface CapitalEfficiencyPosition {
+interface CapitalEfficiencyPosition {
   readonly currentValueUsd: number;
   readonly depositedUsd: number;
 }

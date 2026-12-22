@@ -5,14 +5,14 @@ export function isLiveMode(raw: string | undefined): boolean {
   return parseConfigBoolean(raw ?? "") === false;
 }
 
-export interface PoolSourceConfig {
+interface PoolSourceConfig {
   readonly watchlistPools: ReadonlyArray<string>;
   readonly marketScanEnabled?: boolean | undefined;
   readonly enablePoolDiscovery: boolean;
 }
 
 /** Any configured pool source (watchlist, market scan, or discovery) makes the scan non-empty. */
-export function hasPoolSource(config: PoolSourceConfig): boolean {
+function hasPoolSource(config: PoolSourceConfig): boolean {
   return (
     config.watchlistPools.length > 0 ||
     config.marketScanEnabled === true ||
@@ -20,7 +20,7 @@ export function hasPoolSource(config: PoolSourceConfig): boolean {
   );
 }
 
-export const EMPTY_SCAN_MESSAGE = [
+const EMPTY_SCAN_MESSAGE = [
   "Error: No pool source configured — the engine would scan zero pools.",
   "Set one of:",
   "  prism setup --non-interactive --pool-source=market-scan   # recommended (paper-first)",
@@ -30,7 +30,7 @@ export const EMPTY_SCAN_MESSAGE = [
   "Re-run with --allow-empty-scan to start anyway.",
 ].join("\n");
 
-export interface FirstRunGateResult {
+interface FirstRunGateResult {
   readonly allowed: boolean;
   readonly message?: string;
 }

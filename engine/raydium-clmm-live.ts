@@ -81,7 +81,7 @@ export const SOL_MINT = "So11111111111111111111111111111111111111112";
 
 // ─── SDK port (structural mirror of @raydium-io/raydium-sdk-v2 CLMM) ─────────
 
-export interface RaydiumClmmPoolTokenLike {
+interface RaydiumClmmPoolTokenLike {
   readonly address: string;
   readonly symbol: string | null | undefined;
   readonly decimals: number;
@@ -1039,9 +1039,4 @@ export function createRaydiumClmmLiveAdapter(deps: RaydiumClmmLiveDeps): VenueEx
   };
 
   return adapter;
-}
-
-/** Capability truth for callers deciding whether REBALANCE may be offered. */
-export function raydiumClmmCanRebalance(): boolean {
-  return venueById(RAYDIUM_CLMM_VENUE_ID).atomicRebalance;
 }

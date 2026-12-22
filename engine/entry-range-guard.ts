@@ -24,7 +24,7 @@ export interface EntryRangeSupportInput {
   readonly forcedSide?: EntrySingleSidedSide | undefined;
 }
 
-export type EntryRangeSupport =
+type EntryRangeSupport =
   | { readonly ok: true; readonly maxActiveBinSlippageBins: number }
   | { readonly ok: false; readonly reason: string };
 

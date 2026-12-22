@@ -1,9 +1,9 @@
-export interface RecurringDiscoveryPageInput {
+interface RecurringDiscoveryPageInput {
   readonly scanOrdinal: number;
   readonly pageCount: number;
 }
 
-export interface MeteoraDiscoveryPageUrlInput {
+interface MeteoraDiscoveryPageUrlInput {
   readonly baseUrl: string;
   readonly page: number;
   readonly pageSize: number;
