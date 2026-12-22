@@ -258,6 +258,13 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true, mode: 0o700 });
   ensurePrivateDbFile(dbPath);
   const db = new Database(dbPath);
+  // Connection setting, not a database write: set BEFORE the forward-safety
+  // guard so a concurrently locked database makes the guard read WAIT instead
+  // of failing immediately with SQLite's default zero timeout. Without this a
+  // second process (report/status/a restart) opening the same file while
+  // another connection commits reads as an unreadable schema version and the
+  // guard demands an upgrade for a transient lock.
+  db.exec("PRAGMA busy_timeout = 5000;");
   // Forward-safety guard BEFORE any PRAGMA/migration/vec write: an older
   // binary must refuse a database migrated by a newer binary without touching
   // it, and must close the handle it just opened.
@@ -278,7 +285,6 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   // wal_autocheckpoint 1000 pages (~4 MB) plus the 32 MiB journal ceiling bounds
   // the WAL without a large checkpoint spike.
   db.exec("PRAGMA synchronous = NORMAL;");
-  db.exec("PRAGMA busy_timeout = 5000;");
   db.exec("PRAGMA cache_size = -4000;");
   db.exec("PRAGMA temp_store = FILE;");
   db.exec("PRAGMA mmap_size = 0;");
