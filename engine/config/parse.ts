@@ -567,7 +567,7 @@ export const CAPITAL_TIER_SIZING: Readonly<
     entrySizeFloorUsd: 10,
     minEntrySizeUsd: 10,
     maxOpenPositions: 5,
-    maxPositionsPerPool: 2,
+    maxPositionsPerPool: 1,
     maxPerPoolAllocationPct: 0.25,
   },
   large: {
@@ -575,7 +575,7 @@ export const CAPITAL_TIER_SIZING: Readonly<
     entrySizeFloorUsd: 25,
     minEntrySizeUsd: 25,
     maxOpenPositions: 8,
-    maxPositionsPerPool: 2,
+    maxPositionsPerPool: 1,
     maxPerPoolAllocationPct: 0.2,
   },
 };
