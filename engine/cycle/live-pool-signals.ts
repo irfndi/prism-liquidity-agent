@@ -85,10 +85,13 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
   // closes the Data-API-null/disabled gap for the freeze-token question scope.
   function resolveOnChainFreezeEnabled(): Effect.Effect<boolean | null, never> {
     return Effect.gen(function* () {
-      const [resultX, resultY] = yield* Effect.all([
-        Effect.result(rt.adapter.getMintAuthorities(frame.pool.tokenX)),
-        Effect.result(rt.adapter.getMintAuthorities(frame.pool.tokenY)),
-      ]);
+      const [resultX, resultY] = yield* Effect.all(
+        [
+          Effect.result(rt.adapter.getMintAuthorities(frame.pool.tokenX)),
+          Effect.result(rt.adapter.getMintAuthorities(frame.pool.tokenY)),
+        ],
+        { concurrency: 2 },
+      );
       if (resultX._tag === "Success" && resultX.success.freezeAuthority != null) return true;
       if (resultY._tag === "Success" && resultY.success.freezeAuthority != null) return true;
       return resultX._tag === "Success" && resultY._tag === "Success" ? false : null;

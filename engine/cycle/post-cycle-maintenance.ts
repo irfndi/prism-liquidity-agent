@@ -458,7 +458,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       }
       const items = [...pending.values()];
       const target = resolveSystemOneTarget(rt.config);
-      const outcome = yield* Effect.promise(async () => {
+      const outcome = yield* Effect.tryPromise(async () => {
         const consultOptions = {
           reserveBudget: rt.reserveSystemOneBudget,
           releaseBudgetReservation: rt.discardSystemOneBudgetReservation,
@@ -1290,10 +1290,13 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     }
     return Effect.forkChild(
       Effect.gen(function* () {
-        const raw = yield* Effect.all([
-          rt.adapter.getWalletHoldings().pipe(Effect.catch(() => Effect.succeed(null))),
-          rt.adapter.getNativeSolBalance().pipe(Effect.catch(() => Effect.succeed(null))),
-        ]);
+        const raw = yield* Effect.all(
+          [
+            rt.adapter.getWalletHoldings().pipe(Effect.catch(() => Effect.succeed(null))),
+            rt.adapter.getNativeSolBalance().pipe(Effect.catch(() => Effect.succeed(null))),
+          ],
+          { concurrency: 2 },
+        );
         const [holdings, nativeSolLamports] = raw;
         if (holdings === null || nativeSolLamports === null) {
           return;
@@ -1908,7 +1911,8 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       yield* rt.scheduleDlmmProPaperRefresh(Date.now());
     }).pipe(
       Effect.ensuring(
-        Effect.promise(async () => {
+        // Teardown is telemetry: its failure must never replace the cycle's result.
+        Effect.tryPromise(async () => {
           await settleWireMeterResponses();
           const wireSnapshot = snapshotAndResetWireBytes();
           createLogger("wire-bytes").info("cycle", { cycleId, ...wireSnapshot });
@@ -1938,7 +1942,13 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
             solPriceUsdForEquity: rt.effectiveSolPriceForEquity(),
             dailyBaselineEquitySol: rt.dailyBaselineEquitySol,
           });
-        }),
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.sync(() =>
+              logger.warn("Cycle teardown telemetry failed", { cause: String(cause) }),
+            ),
+          ),
+        ),
       ),
     );
   };

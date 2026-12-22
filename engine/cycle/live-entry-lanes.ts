@@ -31,7 +31,11 @@ import { evaluatePerPoolAllocation } from "../risk-service.js";
 import { isKnownFallingKnife } from "../scan-set.js";
 import { SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT } from "../sol-bid-research.js";
 import { entryConfidenceForMetrics, laneCapAllows } from "../strategy-service.js";
-import { consultTokenRisks } from "../token-risk-service.js";
+import {
+  consultTokenRisks,
+  type TokenRiskConfigLike,
+  type TokenRiskSignal,
+} from "../token-risk-service.js";
 import { planTpRearm } from "../tp-rearm.js";
 import { AgentDecision, hasMeasuredFees } from "../types.js";
 import { DAY_MS, logger, numberOrDefault } from "./cycle-support.js";
@@ -60,6 +64,30 @@ import { Effect } from "effect";
 import type { SupportRangePlan } from "../support-range.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+
+/**
+ * Token-risk consult for the ENTER gates that fails OPEN on transport failure.
+ *
+ * The overlay is advisory: "unknown/disabled/failed signals never block" is the
+ * documented contract, so a failed consult must yield an empty signal map
+ * rather than a rejection. `Effect.promise` types its error as `never` and
+ * turns a rejection into a defect that no `Effect.catch` can see, so the seam
+ * goes through `Effect.tryPromise` and the failure is handled here.
+ */
+function consultTokenRisksFailOpen(
+  pool: { readonly address: string; readonly tokenX: string; readonly tokenY: string },
+  config: TokenRiskConfigLike,
+): Effect.Effect<ReadonlyMap<string, TokenRiskSignal>, never> {
+  return Effect.tryPromise(() => consultTokenRisks([pool.tokenX, pool.tokenY], config)).pipe(
+    Effect.catch((err) => {
+      logger.warn("Token-risk consult failed — ENTER gate fails open", {
+        pool: pool.address,
+        err: String(err),
+      });
+      return Effect.succeed(new Map<string, TokenRiskSignal>());
+    }),
+  );
+}
 
 export function runEnterSlotPhase(
   rt: LiveProgramRuntime,
@@ -587,9 +615,7 @@ export function runEnterSlotPhase(
               function checkLaunchTokenRisk(): Effect.Effect<boolean, never> {
                 return Effect.gen(function* () {
                   if (!tokenRiskScreeningEnabled(rt.config)) return false;
-                  const launchRisk = yield* Effect.promise(() =>
-                    consultTokenRisks([frame.pool.tokenX, frame.pool.tokenY], rt.config),
-                  );
+                  const launchRisk = yield* consultTokenRisksFailOpen(frame.pool, rt.config);
                   const launchRiskReasons = [
                     resolveLegRiskReason(launchRisk, frame.pool.tokenX, frame.pool.tokenXSymbol),
                     resolveLegRiskReason(launchRisk, frame.pool.tokenY, frame.pool.tokenYSymbol),
@@ -658,9 +684,7 @@ export function runEnterSlotPhase(
       function redeployLegsTokenRiskClean(): Effect.Effect<boolean, never> {
         return Effect.gen(function* () {
           if (!tokenRiskScreeningEnabled(rt.config)) return true;
-          const redeployLegRisks = yield* Effect.promise(() =>
-            consultTokenRisks([frame.pool.tokenX, frame.pool.tokenY], rt.config),
-          );
+          const redeployLegRisks = yield* consultTokenRisksFailOpen(frame.pool, rt.config);
           for (const legMint of [frame.pool.tokenX, frame.pool.tokenY]) {
             const legSignal = redeployLegRisks.get(legMint);
             if (
@@ -901,9 +925,7 @@ export function runEnterSlotPhase(
             if (!tokenRiskScreeningEnabled(rt.config)) {
               return { vetted: true, candidateTimeInRangePct };
             }
-            const enterRisk = yield* Effect.promise(() =>
-              consultTokenRisks([frame.pool.tokenX, frame.pool.tokenY], rt.config),
-            );
+            const enterRisk = yield* consultTokenRisksFailOpen(frame.pool, rt.config);
             const riskReasons = [
               resolveLegRiskReason(enterRisk, frame.pool.tokenX, frame.pool.tokenXSymbol),
               resolveLegRiskReason(enterRisk, frame.pool.tokenY, frame.pool.tokenYSymbol),
@@ -1226,9 +1248,7 @@ export function runEnterSlotPhase(
             function checkNormalEnterTokenRisk(): Effect.Effect<boolean, never> {
               return Effect.gen(function* () {
                 if (!tokenRiskScreeningEnabled(rt.config)) return false;
-                const enterRisk = yield* Effect.promise(() =>
-                  consultTokenRisks([frame.pool.tokenX, frame.pool.tokenY], rt.config),
-                );
+                const enterRisk = yield* consultTokenRisksFailOpen(frame.pool, rt.config);
                 const riskReasons = [
                   resolveLegRiskReason(enterRisk, frame.pool.tokenX, frame.pool.tokenXSymbol),
                   resolveLegRiskReason(enterRisk, frame.pool.tokenY, frame.pool.tokenYSymbol),

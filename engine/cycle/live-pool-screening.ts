@@ -752,10 +752,10 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
             return Effect.succeed({ ok: false as const, error });
           }),
         );
-      const [authorityOutcomeX, authorityOutcomeY] = yield* Effect.all([
-        fetchAuthorities(pool.tokenX),
-        fetchAuthorities(pool.tokenY),
-      ]);
+      const [authorityOutcomeX, authorityOutcomeY] = yield* Effect.all(
+        [fetchAuthorities(pool.tokenX), fetchAuthorities(pool.tokenY)],
+        { concurrency: 2 },
+      );
       const authX = authorityOutcomeX.ok ? authorityOutcomeX.auth : null;
       const authY = authorityOutcomeY.ok ? authorityOutcomeY.auth : null;
       // Deterministic Token-2022 raw-TLV safety screen (both legs). Dangerous
@@ -1053,7 +1053,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       rt.config.rugcheckApiUrl !== undefined && rt.config.rugcheckApiUrl.length > 0
         ? rt.config.rugcheckApiUrl
         : undefined;
-    return Effect.promise(() =>
+    return Effect.tryPromise(() =>
       evaluateHolderClusterGate({
         config: holderClusterGateConfig(rt.config),
         pool: {
@@ -1069,7 +1069,13 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         rugcheckBaseUrl,
       }),
     ).pipe(
-      Effect.catch(() => Effect.succeed(null)),
+      Effect.catch((err) => {
+        logger.warn("Holder-cluster gate failed — screening fails open", {
+          pool: poolAddress,
+          err: String(err),
+        });
+        return Effect.succeed(null);
+      }),
       Effect.flatMap((gate) => rt.recordHolderClusterRejection(poolAddress, cycleId, gate)),
     );
   }
@@ -1177,7 +1183,20 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         if (!tokenRiskScreeningEnabled(rt.config)) {
           return Effect.succeed(new Map<string, TokenRiskSignal>());
         }
-        return Effect.promise(() => consultTokenRisks([pool.tokenX, pool.tokenY], rt.config));
+        // A failed consult fails OPEN (no signals, decision unchanged) — the
+        // overlay is advisory, so a transport failure must never reject into a
+        // defect that would abort the cycle.
+        return Effect.tryPromise(() =>
+          consultTokenRisks([pool.tokenX, pool.tokenY], rt.config),
+        ).pipe(
+          Effect.catch((err) => {
+            logger.warn("Token-risk consult failed — freeze overlay fails open", {
+              pool: pool.address,
+              err: String(err),
+            });
+            return Effect.succeed(new Map<string, TokenRiskSignal>());
+          }),
+        );
       }
 
       const riskByMint = yield* consultFreezeRiskOverlay();
