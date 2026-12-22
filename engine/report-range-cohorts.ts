@@ -13,6 +13,8 @@
  * metadata is counted separately rather than fabricated into a bucket.
  */
 
+import { hasMeasuredEntryOverhead } from "./pnl.js";
+
 export type RangeCohortKey = "micro" | "narrow" | "wide" | "ultra-wide";
 export type TicketSizeCohortKey = "dust" | "small" | "mid" | "large" | "whale";
 
@@ -56,6 +58,8 @@ export interface ClosedTradeCohortInput {
   readonly cumulativeRewardsClaimedUsd: number | null;
   readonly openedAtMs: number | null;
   readonly closedAtMs: number | null;
+  /** Measured entry overhead (rent + entry tx fee + prep slippage) for this close. */
+  readonly entryOverheadUsd: number | null;
 }
 
 interface ClosedTradeCohortStatsFields {
@@ -74,6 +78,8 @@ interface ClosedTradeCohortStatsFields {
   readonly claimedRewardsUsd: number;
   readonly netIlAdjustedPnlUsd: number | null;
   readonly medianHoldMinutes: number | null;
+  /** Mean measured entry overhead across closes that recorded one; null when none did. */
+  readonly avgEntryOverheadUsd: number | null;
 }
 
 export interface RangeCohortStats extends ClosedTradeCohortStatsFields {
@@ -223,6 +229,18 @@ function realizedStatsOf(rows: ReadonlyArray<ClosedTradeCohortInput>): BucketRea
   return stats;
 }
 
+function avgEntryOverheadUsdOf(rows: ReadonlyArray<ClosedTradeCohortInput>): number | null {
+  let total = 0;
+  let measured = 0;
+  for (const row of rows) {
+    const overhead = row.entryOverheadUsd;
+    if (overhead === null || !hasMeasuredEntryOverhead(overhead)) continue;
+    total += overhead;
+    measured += 1;
+  }
+  return measured > 0 ? total / measured : null;
+}
+
 function summarizeCohortFields(
   rows: ReadonlyArray<ClosedTradeCohortInput>,
 ): Omit<ClosedTradeCohortStatsFields, "label"> {
@@ -248,6 +266,7 @@ function summarizeCohortFields(
       ? realized.netRealizedPnlUsd - claimedFeesUsd - claimedRewardsUsd
       : null,
     medianHoldMinutes: medianHoldMinutesOf(rows),
+    avgEntryOverheadUsd: avgEntryOverheadUsdOf(rows),
   };
 }
 

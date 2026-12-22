@@ -49,6 +49,7 @@ describe("range width + buckets", () => {
       cumulativeRewardsClaimedUsd: 0,
       openedAtMs: 0,
       closedAtMs: 60_000,
+      entryOverheadUsd: null,
     }));
     const block = summarizeRangeCohorts(rows);
     expect(block.buckets.map((bucket) => [bucket.label, bucket.closedTrades])).toEqual([
@@ -70,6 +71,7 @@ describe("range width + buckets", () => {
         cumulativeRewardsClaimedUsd: 0,
         openedAtMs: 0,
         closedAtMs: 60 * 60_000,
+        entryOverheadUsd: null,
       },
       {
         rangeWidthPct: 4,
@@ -79,6 +81,7 @@ describe("range width + buckets", () => {
         cumulativeRewardsClaimedUsd: 0,
         openedAtMs: 0,
         closedAtMs: 120 * 60_000,
+        entryOverheadUsd: null,
       },
       {
         rangeWidthPct: 10,
@@ -88,6 +91,7 @@ describe("range width + buckets", () => {
         cumulativeRewardsClaimedUsd: 0,
         openedAtMs: 0,
         closedAtMs: 60 * 60_000,
+        entryOverheadUsd: null,
       },
       {
         rangeWidthPct: 30,
@@ -97,6 +101,7 @@ describe("range width + buckets", () => {
         cumulativeRewardsClaimedUsd: 0,
         openedAtMs: 0,
         closedAtMs: 60 * 60_000,
+        entryOverheadUsd: null,
       },
       {
         rangeWidthPct: 80,
@@ -106,6 +111,7 @@ describe("range width + buckets", () => {
         cumulativeRewardsClaimedUsd: 0,
         openedAtMs: 0,
         closedAtMs: 180 * 60_000,
+        entryOverheadUsd: null,
       },
       {
         rangeWidthPct: null,
@@ -115,6 +121,7 @@ describe("range width + buckets", () => {
         cumulativeRewardsClaimedUsd: 0,
         openedAtMs: 0,
         closedAtMs: 60 * 60_000,
+        entryOverheadUsd: null,
       },
     ];
     const block = summarizeRangeCohorts(rows);
@@ -165,6 +172,38 @@ describe("range width + buckets", () => {
   });
 });
 
+describe("entry-overhead cohort column", () => {
+  const row = (overhead: number | null): ClosedTradeCohortInput => ({
+    rangeWidthPct: 10,
+    depositedUsd: 50,
+    realizedPnlUsd: 1,
+    cumulativeFeesClaimedUsd: 0,
+    cumulativeRewardsClaimedUsd: 0,
+    openedAtMs: 0,
+    closedAtMs: 60_000,
+    entryOverheadUsd: overhead,
+  });
+
+  it("averages only measured overheads and never fabricates one", () => {
+    const block = summarizeTicketSizeCohorts([row(1.2), row(null), row(1.5), row(0), row(-0.4)]);
+    const large = block.buckets.find((bucket) => bucket.key === "large");
+    // 1.2 and 1.5 are measured; null/0/negative are "not measured", not zero-cost.
+    expect(large?.avgEntryOverheadUsd).toBeCloseTo(1.35, 6);
+    expect(large?.closedTrades).toBe(5);
+  });
+
+  it("reports null when no close in the bucket measured overhead", () => {
+    const block = summarizeTicketSizeCohorts([row(null), row(0)]);
+    const large = block.buckets.find((bucket) => bucket.key === "large");
+    expect(large?.avgEntryOverheadUsd).toBeNull();
+  });
+
+  it("reports null for an empty bucket", () => {
+    const block = summarizeTicketSizeCohorts([]);
+    for (const bucket of block.buckets) expect(bucket.avgEntryOverheadUsd).toBeNull();
+  });
+});
+
 describe("ticket-size buckets", () => {
   it("maps deposit boundaries and counts unknown/non-positive deposits separately", () => {
     const deposits = [0.0001, 14.999, 15, 24.999, 25, 39.999, 40, 59.999, 60, 100, null, 0, -5];
@@ -176,6 +215,7 @@ describe("ticket-size buckets", () => {
       cumulativeRewardsClaimedUsd: 0,
       openedAtMs: 0,
       closedAtMs: 60_000,
+      entryOverheadUsd: null,
     }));
     const block = summarizeTicketSizeCohorts(rows);
     expect(block.buckets.map((bucket) => [bucket.label, bucket.closedTrades])).toEqual([
@@ -214,6 +254,7 @@ describe("report rangeCohorts wiring", () => {
           closedAt,
           entrySolPriceUsd: 100,
           realizedPnlSol: 0.1,
+          entryOverheadUsd: 1.25,
         }),
       );
       yield* db.savePositionEvent({
@@ -254,7 +295,9 @@ describe("report rangeCohorts wiring", () => {
     expect(ultra?.netRealizedPnlUsd).toBeGreaterThanOrEqual(10);
     const whale = report.ticketSizeCohorts.buckets.find((bucket) => bucket.key === "whale");
     expect(whale?.closedTrades).toBeGreaterThanOrEqual(1);
+    expect(whale?.avgEntryOverheadUsd).toBeCloseTo(1.25, 6);
     const text = formatReportText(report);
+    expect(text).toContain("entry overhead +$1.25");
     expect(text).toContain("Range-width cohorts");
     expect(text).toContain("Ticket-size cohorts");
   });
