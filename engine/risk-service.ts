@@ -156,6 +156,25 @@ function checkRollingPnlHaltGate(decision: AgentDecision, ctx: RiskContext): Ris
 // 3a. Per-pool position cap (Wave 10): DLMM natively supports multiple
 // positions per pool (tight+wide pairs), so the old duplicate-pool guard is
 // now a count cap. Aggregate exposure stays bounded by gate 6.
+//
+// MAX_POSITIONS_PER_POOL defaults to 1, so a second ENTER on a held pool is
+// refused: the cap-10 A/B (2026-12-22) showed the extra slots went to duplicate
+// positions on pools already held — 3 distinct pools at cap 3, 4 at cap 10, with
+// the second tranche earning 21% of the first tranche's fee rate and the third
+// nothing. The multi-position capability stays intact and reachable by raising
+// the knob (ladder tight+wide legs need it at 2).
+function perPoolCapReason(
+  poolPositions: ReadonlyArray<Pick<Position, "id">>,
+  maxPositionsPerPool: number,
+  poolAddress: string,
+): string {
+  const held = poolPositions.map((position) => position.id).join(", ");
+  return (
+    `[pool-held] Per-pool position cap reached (${poolPositions.length}/${maxPositionsPerPool}) ` +
+    `for pool ${poolAddress} — holding ${held}`
+  );
+}
+
 function checkPerPoolPositionCapGate(
   riskConfig: RiskConfig,
   decision: AgentDecision,
@@ -165,13 +184,11 @@ function checkPerPoolPositionCapGate(
   if (decision.action !== "ENTER" || !poolAddress) {
     return null;
   }
-  const poolPositionCount = ctx.openPositions.filter((p) => p.poolAddress === poolAddress).length;
-  if (poolPositionCount >= riskConfig.maxPositionsPerPool) {
+  const poolPositions = ctx.openPositions.filter((p) => p.poolAddress === poolAddress);
+  if (poolPositions.length >= riskConfig.maxPositionsPerPool) {
     return {
       approved: false,
-      reason:
-        `Per-pool position cap reached (${poolPositionCount}/${riskConfig.maxPositionsPerPool}) ` +
-        `for pool ${poolAddress}`,
+      reason: perPoolCapReason(poolPositions, riskConfig.maxPositionsPerPool, poolAddress),
     };
   }
   return null;
@@ -1035,9 +1052,7 @@ export function evaluatePerPoolAllocation(input: PerPoolAllocationInput): PerPoo
   if (poolPositions.length >= input.maxPositionsPerPool) {
     return {
       approved: false,
-      reason:
-        `Per-pool position cap reached (${poolPositions.length}/${input.maxPositionsPerPool}) ` +
-        `for pool ${input.poolAddress}`,
+      reason: perPoolCapReason(poolPositions, input.maxPositionsPerPool, input.poolAddress),
       adjustedDepositUsd: 0,
     };
   }

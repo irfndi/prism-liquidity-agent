@@ -14,6 +14,7 @@ import {
 } from "../engine/risk-service.js";
 import { executePaper, executeLive, reconcilePositions, program } from "../engine/program.js";
 import { computeSummary, toJsonOutput } from "../cli/portfolio.js";
+import { CAPITAL_TIER_SIZING } from "../engine/config/parse.js";
 import { AlertLive } from "../engine/alert-service.js";
 import { StrategyLive } from "../engine/strategy-service.js";
 import { MemoryLive } from "../engine/memory-service.js";
@@ -533,6 +534,75 @@ describe("evaluateRisk — multi-position gate", () => {
       riskCtx({ openPositions: [makeRiskPosition(POOL, "pos-A", 1000)] }),
     );
     expect(result.approved).toBe(true);
+  });
+
+  // Approved policy (cap-10 A/B, 2026-12-22): the slot count must mean distinct pools.
+  // MAX_POSITIONS_PER_POOL defaults to 1, so the second ENTER on a held pool is the
+  // refusal — and it names the held position so the audit line is actionable.
+  describe("per-pool admission default (MAX_POSITIONS_PER_POOL = 1)", () => {
+    const conservative: RiskConfig = { ...riskConfig, maxPositionsPerPool: 1 };
+
+    it("refuses a second ENTER on a held pool and names the held position", () => {
+      const result = evaluateRisk(
+        conservative,
+        enter(),
+        riskCtx({ openPositions: [makeRiskPosition(POOL, "paper-held-A", 1000)] }),
+      );
+      expect(result.approved).toBe(false);
+      expect(result.reason).toContain("[pool-held]");
+      expect(result.reason).toContain("paper-held-A");
+      expect(result.reason).toMatch(/position cap/i);
+    });
+
+    it("allows an ENTER on a different pool while another pool is held", () => {
+      const otherPool = "PoolMulti2222222222222222222222222222222222";
+      const result = evaluateRisk(
+        conservative,
+        { ...enter(), poolAddress: otherPool },
+        riskCtx({
+          poolAddress: otherPool,
+          openPositions: [makeRiskPosition(POOL, "paper-held-A", 1000)],
+        }),
+      );
+      expect(result.approved).toBe(true);
+    });
+
+    it("leaves a positionless pool unaffected", () => {
+      const result = evaluateRisk(conservative, enter(), riskCtx({ openPositions: [] }));
+      expect(result.approved).toBe(true);
+    });
+
+    it("does not catch REBALANCE — the guard is an ENTER admission policy", () => {
+      const result = evaluateRisk(
+        conservative,
+        {
+          action: "REBALANCE",
+          poolAddress: POOL,
+          positionId: "paper-held-A",
+          confidence: 0.8,
+          reasoning: "test",
+          rebalanceParams: { newLowerBinId: 4990, newUpperBinId: 5010, slippageBps: 50 },
+        },
+        riskCtx({ openPositions: [makeRiskPosition(POOL, "paper-held-A", 1000)] }),
+      );
+      expect(result.reason ?? "").not.toContain("[pool-held]");
+    });
+
+    it("MAX_POSITIONS_PER_POOL=2 restores stacking on a held pool", () => {
+      expect(riskConfig.maxPositionsPerPool).toBe(2);
+      const result = evaluateRisk(
+        riskConfig,
+        enter(),
+        riskCtx({ openPositions: [makeRiskPosition(POOL, "paper-held-A", 1000)] }),
+      );
+      expect(result.approved).toBe(true);
+    });
+  });
+
+  it("ships MAX_POSITIONS_PER_POOL = 1 in every capital tier", () => {
+    for (const tier of ["micro", "standard", "large"] as const) {
+      expect(CAPITAL_TIER_SIZING[tier].maxPositionsPerPool).toBe(1);
+    }
   });
 
   it("rejects a third ENTER when the pool is at the position cap (cap=2)", () => {

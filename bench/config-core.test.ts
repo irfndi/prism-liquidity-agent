@@ -684,9 +684,13 @@ describe("capital tier sizing (opt-in)", () => {
 
     const standard = applyCapitalTierDefaults(defaultAppConfig({ capitalTier: "standard" }));
     expect(standard.maxEntrySizeUsd).toBe(100);
+    // MAX_POSITIONS_PER_POOL ships at 1 in EVERY tier (cap-10 A/B, 2026-12-22): the
+    // per-pool cap is the concentration control, so the global slot count means
+    // distinct pools. Raise it to 2 for deliberate stacking (ladder legs).
+    expect(standard.maxPositionsPerPool).toBe(1);
     const large = applyCapitalTierDefaults(defaultAppConfig({ capitalTier: "large" }));
     expect(large.maxEntrySizeUsd).toBe(500);
-    expect(large.maxPositionsPerPool).toBe(2);
+    expect(large.maxPositionsPerPool).toBe(1);
   });
 
   it("auto derives from the paper portfolio and falls back to standard live", () => {

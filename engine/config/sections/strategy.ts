@@ -213,7 +213,11 @@ export function loadStrategySection(
       0,
       10_000,
     );
-    const maxPositionsPerPool = yield* validatedNumber("MAX_POSITIONS_PER_POOL", 1, 2);
+    // Default 1: a second ENTER on a held pool is refused as [pool-held] unless the
+    // operator raises this. The cap-10 A/B showed the extra slots went to duplicate
+    // positions on held pools (3 distinct pools at cap 3, 4 at cap 10) with collapsing
+    // marginal fee capture. Raise to 2 for the ladder tight+wide legs.
+    const maxPositionsPerPool = yield* validatedNumber("MAX_POSITIONS_PER_POOL", 1, 1);
     // Hard USD ceiling per conservative entry (the sizing formula's cap term).
     // Raisable for high-frequency rotation profiles where the default $500
     // constant would cap deployed capital per position.

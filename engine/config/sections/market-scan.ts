@@ -265,8 +265,11 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
       86_400_000,
     );
     // Laddering: tight+wide split for fee capture vs buffer. Default OFF — when ON an ENTER
-    // is executed as two positions (half size each) with scaled half-widths, reusing the
-    // existing MAX_POSITIONS_PER_POOL=2 capacity. Tight leg harvests fees, wide leg survives chop.
+    // is executed as two positions (half size each) with scaled half-widths. It needs
+    // MAX_POSITIONS_PER_POOL raised to 2, because that knob now defaults to 1 and the
+    // second leg is a second position on the same pool; with the default the ladder is
+    // ineligible and the ENTER falls back to a single position. Tight leg harvests fees,
+    // wide leg survives chop.
     const ladderEnabled = yield* validatedBoolean("LADDER_ENABLED", false);
     const ladderTightMult = yield* validatedNumber("LADDER_TIGHT_MULT", 0.1, 0.6, 2);
     const ladderWideMult = yield* validatedNumber("LADDER_WIDE_MULT", 0.1, 1.6, 3);
