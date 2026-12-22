@@ -134,6 +134,10 @@ export function planChaseUpRange(input: {
   if (!Number.isFinite(halfWidth) || halfWidth < 1) return null;
   const newUpperBinId = activeBinId + dipOffsetBins + halfWidth;
   const newLowerBinId = activeBinId + dipOffsetBins - halfWidth;
+  // Wholly below the active bin. This is a pure re-anchor of the caller's dip
+  // offset, so the empty-bin margin `entry-range-guard` needs for a LIVE forced
+  // band is the caller's to supply (the paper SOL deep-bid research band is
+  // deliberately flush at -1 and never reaches the live guard).
   if (newUpperBinId >= activeBinId) return null;
   if (newLowerBinId >= newUpperBinId) return null;
   return { newLowerBinId, newUpperBinId };

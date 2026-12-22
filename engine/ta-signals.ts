@@ -10,6 +10,7 @@
  * unknown unless the caller vouches for it).
  */
 
+import { minDipOffsetBins } from "./entry-range-guard.js";
 import { computeBollingerPercentB } from "./ta-exhaustion.js";
 
 export const SUPER_TREND_PERIOD = 10;
@@ -300,12 +301,16 @@ function limitProxyDip(args: {
   if (turnover === null || !Number.isFinite(turnover) || turnover < 0) return null;
   if (turnover >= config.maxTurnover) return null;
   if (!(config.limitDipPct > 0 && config.limitDipPct < 1)) return null;
-  // Wholly below the active bin: upper edge must stay under the active bin.
-  // A below-market band in DLMM needs the quote leg (Y); depositing X into
-  // bins below the active bin allocates zero liquidity on-chain (2026-12-15
-  // zero-fill field incident).
+  // Wholly below the active bin AND one empty bin clear of it: a below-market
+  // band in DLMM needs the quote leg (Y); depositing X into bins below the
+  // active bin allocates zero liquidity on-chain (2026-12-15 zero-fill field
+  // incident), and a band flush against the active bin is refused by
+  // `entry-range-guard` for want of an empty-bin margin.
   return {
-    dipOffsetBins: Math.min(binsForPriceDrop(binStep, config.limitDipPct), -(halfWidthBins + 1)),
+    dipOffsetBins: Math.min(
+      binsForPriceDrop(binStep, config.limitDipPct),
+      minDipOffsetBins(halfWidthBins),
+    ),
     singleSided: "y",
     kind: "limit-proxy",
   };

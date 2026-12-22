@@ -31,6 +31,31 @@ export type EntryRangeSupport =
 /** Upper bound on the SDK active-bin slippage tolerance (bins). */
 export const MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS = 50;
 
+/**
+ * Empty bins a forced single-sided band must keep between itself and the
+ * active bin. A band ending AT `active - 1` is still "wholly below market" by
+ * the letter, but every bin in it shares an edge with the active bin, so the
+ * guard has no margin to tolerate an active-bin move and refuses the entry.
+ * Every dip-band planner clamps against this one number.
+ */
+export const MIN_ENTRY_EMPTY_BIN_MARGIN = 1;
+
+/**
+ * Least-deep (closest to zero) dip offset for a `halfWidthBins` band that the
+ * guard still accepts: `upper = active + offset + halfWidth` must stay at or
+ * below `active - 1 - margin`.
+ */
+export function minDipOffsetBins(halfWidthBins: number): number {
+  const halfWidth = Number.isFinite(halfWidthBins) ? Math.floor(halfWidthBins) : 0;
+  return -(halfWidth + 1 + MIN_ENTRY_EMPTY_BIN_MARGIN);
+}
+
+/** True when a `halfWidthBins` band at `dipOffsetBins` fits below market with the margin. */
+export function fitsBelowMarketBand(dipOffsetBins: number, halfWidthBins: number): boolean {
+  if (!Number.isFinite(dipOffsetBins) || !Number.isFinite(halfWidthBins)) return false;
+  return -dipOffsetBins - Math.floor(halfWidthBins) >= 1 + MIN_ENTRY_EMPTY_BIN_MARGIN;
+}
+
 function fail(reason: string): EntryRangeSupport {
   return { ok: false, reason };
 }
