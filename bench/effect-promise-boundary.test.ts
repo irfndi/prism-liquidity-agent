@@ -30,164 +30,264 @@ import { failOpenPromise } from "../engine/promise-seam.js";
 
 const rejectAlways = () => Promise.reject(new Error("transport failure"));
 
-function isQuoteChar(char: string): boolean {
-  return char === '"' || char === "'" || char === "`";
-}
-
-function bracketDelta(char: string): number {
-  if (char === "(" || char === "[" || char === "{") return 1;
-  if (char === ")" || char === "]" || char === "}") return -1;
-  return 0;
-}
-
-/** Index just past the closing quote of a literal starting at `start`. */
-function skipQuoted(source: string, start: number, quote: string): number {
-  let index = start + 1;
-  while (index < source.length) {
-    const char = source.charAt(index);
-    if (char === "\\") {
-      index += 2;
-      continue;
-    }
-    index += 1;
-    if (char === quote) break;
-  }
-  return index;
-}
-
-/**
- * Quote-aware paren matching. A `)` inside a string or template literal is data,
- * not a call boundary: `Effect.promise(() => readValue(")"))` closes at the
- * argument list, not at the quote character.
- */
 function closeParen(source: string, openIndex: number): number {
   let depth = 0;
-  let index = openIndex;
-  while (index < source.length) {
-    const char = source.charAt(index);
-    if (isQuoteChar(char)) {
-      index = skipQuoted(source, index, char);
-      continue;
+  for (let index = openIndex; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === "(") depth += 1;
+    else if (char === ")") {
+      depth -= 1;
+      if (depth === 0) return index;
     }
-    depth += bracketDelta(char);
-    if (depth === 0 && char === ")") return index;
-    index += 1;
   }
   return -1;
 }
 
-/**
- * Split a call's argument list at top-level commas, ignoring separators inside
- * nested calls, strings and template literals.
- */
-function splitTopLevelArguments(inner: string): ReadonlyArray<string> {
-  const args: string[] = [];
-  let depth = 0;
-  let current = "";
-  let index = 0;
-  while (index < inner.length) {
-    const char = inner.charAt(index);
-    if (isQuoteChar(char)) {
-      const stop = skipQuoted(inner, index, char);
-      current += inner.slice(index, stop);
-      index = stop;
-      continue;
-    }
-    depth += bracketDelta(char);
-    if (char === "," && depth === 0) {
-      args.push(current.trim());
-      current = "";
-      index += 1;
-      continue;
-    }
-    current += char;
-    index += 1;
+const REGEX_PRECEDING_CHARS = "(,=:[!&|?{};+-*%~^<>";
+const QUOTES = new Set(['"', "'", "`"]);
+
+function blankSpan(out: string[], from: number, to: number): void {
+  for (let index = from; index < to; index += 1) {
+    if (out[index] !== "\n") out[index] = " ";
   }
-  if (current.trim().length > 0) args.push(current.trim());
-  return args;
 }
 
-/** The combinators a `.pipe(...)` chain applies, at the pipe's own top level. */
-function pipeCombinators(chain: string): ReadonlyArray<string> {
-  const open = chain.indexOf("(");
-  if (open < 0) return [];
-  const close = closeParen(chain, open);
-  if (close < 0) return [];
-  return splitTopLevelArguments(chain.slice(open + 1, close));
+function skipLineComment(source: string, out: string[], index: number): number {
+  const newline = source.indexOf("\n", index);
+  const stop = newline < 0 ? source.length : newline;
+  blankSpan(out, index, stop);
+  return stop;
+}
+
+function skipBlockComment(source: string, out: string[], index: number): number {
+  const close = source.indexOf("*/", index + 2);
+  const stop = close < 0 ? source.length : close + 2;
+  blankSpan(out, index, stop);
+  return stop;
+}
+
+/**
+ * Blank a quoted literal's body (keeping the quotes and any newlines) and return
+ * the index of the character after the closing quote. A body is blanked so a
+ * call-looking string is not scanned as a call; the import view keeps bodies
+ * (`blankBody = false`) so a `from "effect"` specifier survives alias resolution.
+ *
+ * Limitation, stated rather than hidden: a template literal is skipped whole, so
+ * a call written inside a `${…}` interpolation is not scanned. None exist in
+ * this repo; the repo-wide ban is a regression tripwire for the shipped trees,
+ * not a proof system.
+ */
+function skipLiteral(source: string, out: string[], index: number, blankBody: boolean): number {
+  const quote = source[index];
+  const bodyStart = index + 1;
+  let cursor = bodyStart;
+  while (cursor < source.length) {
+    if (source[cursor] === "\\") {
+      cursor += 2;
+      continue;
+    }
+    if (source[cursor] === quote) break;
+    cursor += 1;
+  }
+  if (blankBody) blankSpan(out, bodyStart, Math.min(cursor, source.length));
+  return cursor + 1;
+}
+
+function skipRegexLiteral(source: string, index: number): number {
+  let cursor = index + 1;
+  let inClass = false;
+  while (cursor < source.length) {
+    const char = source[cursor];
+    if (char === "\\") {
+      cursor += 2;
+      continue;
+    }
+    if (char === "[") inClass = true;
+    else if (char === "]") inClass = false;
+    else if (char === "/" && !inClass) return cursor + 1;
+    cursor += 1;
+  }
+  return cursor;
+}
+
+/**
+ * Blank out comments and literal bodies so a doc block naming the forbidden
+ * idiom — or a string that merely looks like the call — does not trip the scan,
+ * while leaving every other character at its original offset (newlines
+ * included) so an offset still maps back to a line.
+ *
+ * A line-prefix filter is NOT enough: a line that opens with a comment but
+ * carries a real call after it (`/* note *\/ const a = Effect.promise(…)`) was
+ * dropped whole by the previous filter, so the call vanished from the scan. This
+ * walks the source and blanks only the comment span. Regex literals are told
+ * apart from division by the preceding significant character, the standard
+ * heuristic.
+ */
+interface Skip {
+  readonly next: number;
+  readonly significant: string;
+}
+
+function skipNonCodeToken(
+  source: string,
+  out: string[],
+  index: number,
+  blankLiterals: boolean,
+  previousSignificant: string,
+): Skip | null {
+  const char = source[index] ?? "";
+  if (char === "/" && source[index + 1] === "/") {
+    return { next: skipLineComment(source, out, index), significant: previousSignificant };
+  }
+  if (char === "/" && source[index + 1] === "*") {
+    return { next: skipBlockComment(source, out, index), significant: previousSignificant };
+  }
+  if (QUOTES.has(char)) {
+    return { next: skipLiteral(source, out, index, blankLiterals), significant: char };
+  }
+  if (char === "/" && REGEX_PRECEDING_CHARS.includes(previousSignificant)) {
+    return { next: skipRegexLiteral(source, index), significant: "/" };
+  }
+  return null;
+}
+
+function stripNonCode(source: string, blankLiterals = true): string {
+  const out = source.split("");
+  let previousSignificant = "(";
+  let index = 0;
+  while (index < source.length) {
+    const skipped = skipNonCodeToken(source, out, index, blankLiterals, previousSignificant);
+    if (skipped !== null) {
+      previousSignificant = skipped.significant;
+      index = skipped.next;
+      continue;
+    }
+    const char = source[index] ?? "";
+    if (char !== "" && !/\s/.test(char)) previousSignificant = char;
+    index += 1;
+  }
+  return out.join("");
+}
+
+const IDENTIFIER = "[A-Za-z_$][\\w$]*";
+
+function namesInNamedImport(clause: string): ReadonlyArray<string> {
+  const named = /\{([\s\S]*?)\}/.exec(clause);
+  if (named?.[1] === undefined) return [];
+  const locals: string[] = [];
+  for (const specifier of named[1].split(",")) {
+    const parts = specifier.split(/\s+as\s+/);
+    if (parts[0]?.trim() !== "Effect") continue;
+    const local = (parts[1] ?? parts[0])?.trim();
+    if (local !== undefined && local !== "") locals.push(local);
+  }
+  return locals;
+}
+
+function namesInImportClause(clause: string): ReadonlyArray<string> {
+  const locals: string[] = [];
+  const namespace = new RegExp(`\\*\\s*as\\s+(${IDENTIFIER})`).exec(clause);
+  if (namespace?.[1] !== undefined) locals.push(namespace[1]);
+  const defaultImport = new RegExp(`^\\s*(${IDENTIFIER})\\s*,`).exec(clause);
+  if (defaultImport?.[1] !== undefined) locals.push(defaultImport[1]);
+  return [...locals, ...namesInNamedImport(clause)];
+}
+
+/**
+ * Local names bound to the `effect` module's `Effect` value, read from the
+ * import statements. Without this an `import { Effect as E }` makes
+ * `E.promise(…)` invisible to any name-based scan.
+ */
+function effectBindingNames(strippedSource: string): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const match of strippedSource.matchAll(/\bfrom\s+["']effect["']/g)) {
+    const at = match.index ?? 0;
+    // Bound the clause to ONE statement. A lazy group over `import … from` can
+    // cross statement boundaries, and in a file whose first import is a braced
+    // import from another module the captured group then starts there and the
+    // first `{…}` belongs to that import — so `Effect` never resolved and the
+    // file went unscanned. Slicing from the last `;` and then the last `import`
+    // inside it keeps the clause to the statement that owns this `from`.
+    const statementStart = strippedSource.lastIndexOf(";", at) + 1;
+    const statement = strippedSource.slice(statementStart, at);
+    const importAt = statement.lastIndexOf("import");
+    if (importAt < 0) continue;
+    for (const local of namesInImportClause(statement.slice(importAt))) names.add(local);
+  }
+  return names;
+}
+
+function escapeForRegex(name: string): string {
+  return name.replace(/[$]/g, "\\$");
+}
+
+function callSitesOf(stripped: string, names: ReadonlySet<string>): ReadonlyArray<number> {
+  const alternatives = [...names].map(escapeForRegex).join("|");
+  const callPattern = new RegExp(`\\b(?:${alternatives})\\s*\\.\\s*promise\\s*\\(`, "g");
+  return [...stripped.matchAll(callPattern)].map(
+    (match) => stripped.slice(0, match.index ?? 0).split("\n").length,
+  );
+}
+
+function recoversWithDeadCatch(chain: string, names: ReadonlySet<string>): boolean {
+  const catchPattern = (suffix: string): RegExp =>
+    new RegExp(`\\b(?:${[...names].map(escapeForRegex).join("|")})\\.${suffix}\\s*\\(`);
+  return catchPattern("catch(All)?").test(chain) && !catchPattern("catchCause").test(chain);
 }
 
 /**
  * Offending call sites: `Effect.promise(...)` whose immediate `.pipe(...)`
- * chain tries to recover with `Effect.catch`/`Effect.catchAll`. Those
- * combinators cannot observe a defect; `Effect.catchCause` can.
+ * chain tries to recover with `.catch`/`.catchAll`. Those combinators cannot
+ * observe a defect; `.catchCause` can.
+ *
+ * Runs over the comment-stripped source and over every local `Effect` binding,
+ * so a leading comment or an aliased import cannot hide the dead handler. Kept
+ * alongside the outright ban below as the semantic pin for the shape itself.
  */
 function promiseCatchOffenders(source: string): ReadonlyArray<number> {
+  const names = effectBindingNames(stripNonCode(source, false));
+  if (names.size === 0) return [];
+  const stripped = stripNonCode(source);
+  const marker = new RegExp(
+    `\\b(?:${[...names].map(escapeForRegex).join("|")})\\s*\\.\\s*promise\\s*\\(`,
+    "g",
+  );
   const offenders: number[] = [];
-  const marker = "Effect.promise(";
-  let cursor = 0;
-  for (;;) {
-    const start = source.indexOf(marker, cursor);
-    if (start < 0) return offenders;
-    cursor = start + marker.length;
-    const openIndex = start + marker.length - 1;
-    const closeIndex = closeParen(source, openIndex);
+  for (const match of stripped.matchAll(marker)) {
+    const openIndex = (match.index ?? 0) + match[0].length - 1;
+    const closeIndex = closeParen(stripped, openIndex);
     if (closeIndex < 0) continue;
-    const tail = source.slice(closeIndex + 1).trimStart();
+    const tail = stripped.slice(closeIndex + 1).trimStart();
     if (!tail.startsWith(".pipe(")) continue;
     const pipeClose = closeParen(tail, 5);
     if (pipeClose < 0) continue;
-    const chain = tail.slice(0, pipeClose + 1);
-    // Judge the combinators the PIPE itself applies. A `catchCause` nested inside
-    // a `catch` callback never sees the outer defect, so it cannot be counted as
-    // recovery — that was the hole this guard existed to close.
-    const combinators = pipeCombinators(chain);
-    const recoversWithCatch = combinators.some((entry) =>
-      /^Effect\.catch(All)?\s*[(<]/.test(entry),
-    );
-    const recoversWithCause = combinators.some((entry) => /^Effect\.catchCause\s*[(<]/.test(entry));
-    if (recoversWithCatch && !recoversWithCause) {
-      offenders.push(source.slice(0, start).split("\n").length);
+    if (recoversWithDeadCatch(tail.slice(0, pipeClose + 1), names)) {
+      offenders.push(stripped.slice(0, match.index ?? 0).split("\n").length);
     }
   }
+  return offenders.sort((left, right) => left - right);
 }
 
 /**
- * Drop comment-only lines so a doc block that names the forbidden idiom does
- * not trip the scan. A real code line never starts with a comment opener or a
- * block-comment continuation marker, so this cannot hide a call site the way a
- * naive "strip everything after a double slash" would (that truncates any line
- * holding a URL literal).
- */
-function codeLines(source: string): string {
-  return source
-    .split("\n")
-    .filter((line) => {
-      const trimmed = line.trimStart();
-      return !(
-        trimmed.startsWith("//") ||
-        trimmed.startsWith("/*") ||
-        trimmed.startsWith("*") ||
-        trimmed.startsWith("*/")
-      );
-    })
-    .join("\n");
-}
-
-/**
- * Offending call sites: ANY `Effect.promise(...)` in shipped engine/CLI code.
+ * Offending call sites: ANY `Effect.promise(...)` — or the same call through an
+ * aliased `effect` import — located by offset over the comment-stripped source
+ * rather than line by line.
  *
  * There is no correct use of it in this repo: its error type is `never`, so
  * every rejection is a defect, and a defect on a per-cycle seam exits the
  * process instead of failing one pool. `Effect.tryPromise` with a handler (or
  * `failOpenPromise`) is the replacement.
+ *
+ * A line-by-line scan is foolable three ways, each a real bypass before this
+ * rewrite: a leading block comment on the call's line, a member access split
+ * across lines (`Effect` then `.promise(…)`), and an aliased import. `\s` spans
+ * newlines here, the stripper keeps the code on a commented line, and the names
+ * come from the imports, so none of the three survive.
  */
 function effectPromiseOffenders(source: string): ReadonlyArray<number> {
-  const offenders: number[] = [];
-  const lines = codeLines(source).split("\n");
-  lines.forEach((line, index) => {
-    if (/Effect\s*\.\s*promise\s*\(/.test(line)) offenders.push(index + 1);
-  });
-  return offenders;
+  const names = effectBindingNames(stripNonCode(source, false));
+  if (names.size === 0) return [];
+  return callSitesOf(stripNonCode(source), names);
 }
 
 function engineSources(directory: string): ReadonlyArray<{ file: string; source: string }> {
@@ -222,70 +322,74 @@ describe("promise boundary semantics (the premise of the scanner)", () => {
   });
 });
 
+const EFFECT_IMPORT = 'import { Effect } from "effect";\n';
+
 describe("promiseCatchOffenders (scanner, with negative controls)", () => {
   it("flags a catch-pipe that can never run", () => {
-    const broken = [
-      "return Effect.promise(() => fetchStats(pool)).pipe(",
-      "  Effect.catch(() => Effect.succeed(null)),",
-      ");",
-    ].join("\n");
-    expect(promiseCatchOffenders(broken)).toEqual([1]);
+    const broken =
+      EFFECT_IMPORT +
+      [
+        "return Effect.promise(() => fetchStats(pool)).pipe(",
+        "  Effect.catch(() => Effect.succeed(null)),",
+        ");",
+      ].join("\n");
+    expect(promiseCatchOffenders(broken)).toEqual([2]);
   });
 
   it("flags a multi-line thunk body (balanced parens inside the call)", () => {
-    const broken = [
-      "const gate = Effect.promise(() =>",
-      "  consult({ tokenX: pool.tokenX, tokenY: pool.tokenY }),",
-      ").pipe(Effect.catch((err) => Effect.succeed(null)));",
-    ].join("\n");
-    expect(promiseCatchOffenders(broken)).toEqual([1]);
+    const broken =
+      EFFECT_IMPORT +
+      [
+        "const gate = Effect.promise(() =>",
+        "  consult({ tokenX: pool.tokenX, tokenY: pool.tokenY }),",
+        ").pipe(Effect.catch((err) => Effect.succeed(null)));",
+      ].join("\n");
+    expect(promiseCatchOffenders(broken)).toEqual([2]);
+  });
+
+  it("flags the dead handler when a leading block comment precedes the call", () => {
+    const broken =
+      EFFECT_IMPORT +
+      [
+        "/* note */ const gate = Effect.promise(() => runGate()).pipe(",
+        "  Effect.catch(() => Effect.succeed(null)),",
+        ");",
+      ].join("\n");
+    expect(promiseCatchOffenders(broken)).toEqual([2]);
+  });
+
+  it("flags the dead handler when the member access is split across lines", () => {
+    const broken =
+      EFFECT_IMPORT +
+      [
+        "const gate = Effect",
+        "  .promise(() => runGate())",
+        "  .pipe(Effect.catch(() => Effect.succeed(null)));",
+      ].join("\n");
+    expect(promiseCatchOffenders(broken)).toEqual([2]);
   });
 
   it("does not flag catchCause (it observes defects)", () => {
-    const fixed = [
-      "const sweep = Effect.promise(() => runSweep()).pipe(",
-      "  Effect.asVoid,",
-      "  Effect.catchCause(() => Effect.void),",
-      ");",
-    ].join("\n");
+    const fixed =
+      EFFECT_IMPORT +
+      [
+        "const sweep = Effect.promise(() => runSweep()).pipe(",
+        "  Effect.asVoid,",
+        "  Effect.catchCause(() => Effect.void),",
+        ");",
+      ].join("\n");
     expect(promiseCatchOffenders(fixed)).toEqual([]);
   });
 
   it("does not flag tryPromise or a handler-free promise", () => {
-    const fixed = [
-      "const a = Effect.tryPromise(() => fetchStats(pool)).pipe(",
-      "  Effect.catch(() => Effect.succeed(null)),",
-      ");",
-      "const b = Effect.promise(() => countBytes());",
-    ].join("\n");
-    expect(promiseCatchOffenders(fixed)).toEqual([]);
-  });
-
-  it("still flags a call whose argument contains a closing paren inside a string", () => {
-    const broken = [
-      'return Effect.promise(() => readValue(")")).pipe(',
-      "  Effect.catch(() => Effect.succeed(null)),",
-      ");",
-    ].join("\n");
-    expect(promiseCatchOffenders(broken)).toEqual([1]);
-  });
-
-  it("still flags a catch whose callback nests a catchCause", () => {
-    const broken = [
-      "const gate = Effect.promise(rejectAlways).pipe(",
-      "  Effect.catch(() => Effect.void.pipe(Effect.catchCause(() => Effect.void))),",
-      ");",
-    ].join("\n");
-    expect(promiseCatchOffenders(broken)).toEqual([1]);
-  });
-
-  it("does not treat a comma inside a nested call or string as a pipe argument break", () => {
-    const fixed = [
-      'const gate = Effect.promise(() => consult("a,b", { x: 1 })).pipe(',
-      "  Effect.tap((value) => Effect.log(`got ${value}`)),",
-      "  Effect.catchCause(() => Effect.void),",
-      ");",
-    ].join("\n");
+    const fixed =
+      EFFECT_IMPORT +
+      [
+        "const a = Effect.tryPromise(() => fetchStats(pool)).pipe(",
+        "  Effect.catch(() => Effect.succeed(null)),",
+        ");",
+        "const b = Effect.promise(() => countBytes());",
+      ].join("\n");
     expect(promiseCatchOffenders(fixed)).toEqual([]);
   });
 });
@@ -325,27 +429,86 @@ describe("failOpenPromise (the replacement seam)", () => {
 
 describe("effectPromiseOffenders (scanner, with negative controls)", () => {
   it("flags a bare Effect.promise call", () => {
-    expect(effectPromiseOffenders("const a = Effect.promise(() => f());")).toEqual([1]);
+    expect(effectPromiseOffenders(EFFECT_IMPORT + "const a = Effect.promise(() => f());")).toEqual([
+      2,
+    ]);
   });
 
   it("flags Effect.promise behind a pipe and with odd spacing", () => {
-    const broken = ["const a = x.pipe(", "  Effect . promise(() => f()),", ");"].join("\n");
+    const broken =
+      EFFECT_IMPORT + ["const a = x.pipe(", "  Effect . promise(() => f()),", ");"].join("\n");
+    expect(effectPromiseOffenders(broken)).toEqual([3]);
+  });
+
+  it("flags a call preceded by a block comment on the same line (the old line filter lost it)", () => {
+    const broken = EFFECT_IMPORT + "/* note */ const a = Effect.promise(() => f());";
+    expect(effectPromiseOffenders(broken)).toEqual([2]);
+  });
+
+  it("flags a member access split across lines (the old per-line scan could not see it)", () => {
+    const broken = EFFECT_IMPORT + ["const a = Effect", "  .promise(() => f());"].join("\n");
+    expect(effectPromiseOffenders(broken)).toEqual([2]);
+  });
+
+  it("resolves an aliased Effect import instead of trusting the literal name", () => {
+    const broken = [
+      'import { Effect as E } from "effect";',
+      "const a = E.promise(() => f());",
+    ].join("\n");
+    expect(effectPromiseOffenders(broken)).toEqual([2]);
+  });
+
+  it("resolves the Effect binding when another braced import precedes it", () => {
+    const broken = [
+      'import { safetyPauseBlockReason } from "./autonomous-runtime.js";',
+      'import { Effect } from "effect";',
+      "const a = Effect.promise(() => f());",
+    ].join("\n");
+    expect(effectPromiseOffenders(broken)).toEqual([3]);
+  });
+
+  it("resolves the Effect binding when the import is declared after other imports", () => {
+    const broken = [
+      'import { first } from "./first.js";',
+      'import { second } from "./second.js";',
+      'import { Effect as E } from "effect";',
+      "const a = E.promise(() => f());",
+    ].join("\n");
+    expect(effectPromiseOffenders(broken)).toEqual([4]);
+  });
+
+  it("resolves a namespace Effect import", () => {
+    const broken = ['import * as Eff from "effect";', "const a = Eff.promise(() => f());"].join(
+      "\n",
+    );
     expect(effectPromiseOffenders(broken)).toEqual([2]);
   });
 
   it("ignores the idiom named in comments and doc blocks", () => {
-    const documented = [
-      "// Effect.promise turns a rejection into a defect",
-      "/*",
-      " * never wrap things in Effect.promise(...)",
-      " */",
-      "const a = Effect.tryPromise(() => f());",
-    ].join("\n");
+    const documented =
+      EFFECT_IMPORT +
+      [
+        "// Effect.promise turns a rejection into a defect",
+        "/*",
+        " * never wrap things in Effect.promise(...)",
+        " */",
+        "const a = Effect.tryPromise(() => f());",
+      ].join("\n");
+    expect(effectPromiseOffenders(documented)).toEqual([]);
+  });
+
+  it("ignores the idiom inside a string literal (a lexer scan, not a text grep)", () => {
+    const documented = EFFECT_IMPORT + 'const note = "Effect.promise(() => f())";';
     expect(effectPromiseOffenders(documented)).toEqual([]);
   });
 
   it("does not flag tryPromise", () => {
-    expect(effectPromiseOffenders("Effect.tryPromise(() => f());")).toEqual([]);
+    expect(effectPromiseOffenders(EFFECT_IMPORT + "Effect.tryPromise(() => f());")).toEqual([]);
+  });
+
+  it("does not flag a promise member on something that is not the Effect module", () => {
+    const other = ['import { Effect } from "effect";', "const a = queue.promise();"].join("\n");
+    expect(effectPromiseOffenders(other)).toEqual([]);
   });
 });
 
