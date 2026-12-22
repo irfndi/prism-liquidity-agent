@@ -676,7 +676,7 @@ describe("BR17 wallet snapshot", () => {
     }
   });
 
-  it("failed base64 + failed parsed fallback degrades to SOL-only and never feeds a degraded snapshot to getTokenBalance", async () => {
+  it("fails wallet valuation instead of degrading to SOL-only when both raw and parsed holdings enumeration fail", async () => {
     const fixture = baseFixture();
     fixture.legacy = [
       {
@@ -694,19 +694,19 @@ describe("BR17 wallet snapshot", () => {
         Effect.provide(
           Effect.gen(function* () {
             const adapter = yield* AdapterService;
-            const balance = yield* adapter.getWalletBalanceUsd();
-            const holdings = yield* adapter.getWalletHoldings();
+            const balanceExit = yield* Effect.exit(adapter.getWalletBalanceUsd());
+            const holdingsExit = yield* Effect.exit(adapter.getWalletHoldings());
             rpcCalls.length = 0;
             const tokenBalance = yield* adapter.getTokenBalance(EXOTIC_MINT.toBase58());
-            return { balance, holdings, tokenBalance };
+            return { balanceExit, holdingsExit, tokenBalance };
           }),
           makeAdapterLayer(),
         ),
       );
-      expect(result.balance).toBeCloseTo(200, 5);
-      expect(result.holdings.size).toBe(0);
-      // readTokenBalance must NOT trust the degraded SOL-only snapshot: it
-      // performs its own both-program chain read (malformed accounts skipped).
+      expect(Exit.isFailure(result.balanceExit)).toBe(true);
+      expect(Exit.isFailure(result.holdingsExit)).toBe(true);
+      // No partial SOL-only snapshot may be cached; readTokenBalance performs
+      // its own both-program chain read (malformed accounts skipped).
       expect(result.tokenBalance).toBe(0n);
       expect(tokenAccountCalls()).toHaveLength(2);
     } finally {

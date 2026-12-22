@@ -131,6 +131,7 @@ async function runScenario(input: {
       taGateEnabled: false,
       scanIntervalMs: 3_600_000,
       maxDailyDrawdownPct: 5,
+      paperPortfolioUsd: 100,
       solDailyDrawdownTelemetryEnabled: true,
       solDailyDrawdownEnabled: input.solGateEnabled,
       maxSolDailyDrawdownPct: 5,
@@ -223,15 +224,27 @@ describe("SOL daily drawdown gate (program E2E)", () => {
     expect(outcome.pause).toBeNull();
   }, 20_000);
 
-  it("leaves the SOL baseline unknown when the live wallet read fails (no config fallback)", async () => {
+  it("leaves the daily baseline unseeded when the live wallet read fails (no stale/config fallback)", async () => {
     const outcome = await runScenario({
       solPrice: 200,
       solGateEnabled: true,
       seedSolBaseline: false,
       walletReadFails: true,
     });
-    expect(outcome.equitySolMeta).toBe("");
-    expect(outcome.solPriceMeta).toBe("");
+    expect(outcome.equitySolMeta).toBeNull();
+    expect(outcome.solPriceMeta).toBeNull();
+    expect(outcome.pause).toBeNull();
+  }, 20_000);
+
+  it("does not arm or resolve daily_drawdown from a stale wallet when the live wallet read fails", async () => {
+    const outcome = await runScenario({
+      solPrice: 200,
+      solGateEnabled: true,
+      seedSolBaseline: true,
+      walletReadFails: true,
+    });
+    // Baseline $1000; stale paperPortfolioUsd seed ($100) + $200 mark would
+    // look like a 70% drawdown if treated as measured equity.
     expect(outcome.pause).toBeNull();
   }, 20_000);
 });

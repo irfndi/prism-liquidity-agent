@@ -1147,6 +1147,12 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       // Fresh cycle: a previous cycle's blocked-entry state must not leak in.
       rt.liveEntriesBlockedRestOfCycle = false;
       yield* rt.reconcileCycleWalletBalance();
+      // A live wallet valuation that was not coherently measured this cycle
+      // (RPC outage / incomplete SPL enumeration) is stale: block fresh
+      // entries fail-closed without fabricating a drawdown. EXIT remains free.
+      if (!rt.config.paperTrading && rt.cycleWalletValuationMeasured !== true) {
+        rt.liveEntriesBlockedRestOfCycle = true;
+      }
       // Entry-cap diagnostic (config × live/paper equity): warn once per
       // distinct conflict state when MIN_ENTRY_SIZE_USD is unreachable under
       // the configured ceiling or per-pool allocation cap.
