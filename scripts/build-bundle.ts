@@ -4,6 +4,7 @@ import path from "path";
 import { createHash } from "crypto";
 import { execSync, execFileSync } from "child_process";
 import { fileURLToPath } from "url";
+import { unresolvedBundleImports } from "./bundle-import-guard.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,6 +30,19 @@ function run(cmd: string): void {
 
 function sha256(file: string): string {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+function assertSelfContainedBundles(): void {
+  const unresolved = unresolvedBundleImports(path.join(repoRoot, "dist")).map(
+    (entry) => `dist/${entry}`,
+  );
+  if (unresolved.length === 0) return;
+  console.error("✖ Release bundle contains unresolved bare imports:");
+  for (const entry of unresolved.slice(0, 30)) console.error(`  ${entry}`);
+  console.error(
+    "Add missing runtime dependencies (including subpath patterns) to `deps.alwaysBundle` in tsdown.config.ts / tsdown.cli.config.ts.",
+  );
+  process.exit(1);
 }
 
 const pkgPath = path.join(repoRoot, "package.json");
@@ -67,6 +81,7 @@ run(`bun run scripts/generate-vec-embed.ts ${platform} ${arch}`);
 // Build the engine and CLI bundles.
 run("bun run build");
 run("bunx --bun tsdown --config tsdown.cli.config.ts");
+assertSelfContainedBundles();
 
 // Stage the distribution layout.
 const stageDir = path.join(repoRoot, ".prism-bundle-stage");
@@ -84,12 +99,10 @@ fs.cpSync(path.join(repoRoot, "skills"), path.join(stageDir, "skills"), {
   dereference: true,
 });
 
-// NOTE: no OpenTUI native package is staged anywhere in the bundle.
-// Field-verified 2026-12-10: ANY node_modules dir in the resolution
-// ancestry (install root or dist/) suppresses bun's auto-install for the
-// bundle's other bare imports (@coral-xyz/anchor) and crash-loops the
-// live profile. The bundled core resolves its native package by name at
-// runtime via bun's normal cache/auto-install; when unavailable,
+// NOTE: no OpenTUI native package is staged anywhere in the bundle. The JS
+// bundles are verified self-contained (no bare runtime imports) before
+// staging; the optional native @opentui/core-<platform> package is resolved
+// lazily at runtime via bun's normal cache/auto-install. When unavailable,
 // `prism tui` degrades to `prism watch` with an actionable message.
 
 const libDir = path.join(stageDir, "lib");

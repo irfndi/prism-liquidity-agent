@@ -47,14 +47,17 @@ export default defineConfig({
       "effect",
       "commander",
       "@clack/prompts",
+      /^@coral-xyz\/anchor(?:\/|$)/,
+      /^@modelcontextprotocol\/sdk(?:\/|$)/,
       "bs58",
       "@solana/web3.js",
       "@solana/spl-token",
       "@meteora-ag/dlmm",
+      /^zod(?:\/|$)/,
       // TUI stack (cli/tui.tsx): JS inlined; the native platform package
       // (@opentui/core-<os>-<arch>) is staged into the bundle tarball's
       // node_modules by scripts/build-bundle.ts (see also AX-F).
-      "@opentui/core",
+      /^@opentui\/core(?:\/|$)/,
       "@opentui/solid",
       "@opentui/solid/jsx-runtime",
       "solid-js",

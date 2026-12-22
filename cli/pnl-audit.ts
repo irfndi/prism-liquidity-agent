@@ -187,7 +187,7 @@ export function registerPnlAuditCommand(program: Command): void {
           const applied = args.apply ? applyRentBackfill(db, audit.rentBackfill) : 0;
           const rate = overheadNullRate(rows, { sinceMs: Date.now() - SEVEN_DAYS_MS });
           emitAuditOutput(audit, applied, rate, overheadRepair, args.json);
-          process.exit(audit.counts.drift > 0 ? 1 : 0);
+          process.exitCode = audit.counts.drift > 0 ? 1 : 0;
         } finally {
           db.close();
         }
