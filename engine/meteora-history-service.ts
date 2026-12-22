@@ -304,7 +304,7 @@ export async function getMeteoraPortfolioTotal(
 
 // ─── Position PnL (gross, multi-page) ────────────────────────────────────────
 
-export interface MeteoraPnlRecord {
+interface MeteoraPnlRecord {
   readonly position: string | null;
   readonly pool: string | null;
   readonly status: string | null;
@@ -350,9 +350,7 @@ function pnlStatus(record: { readonly [key: string]: JsonValue }): string | null
  * The documented row shape nests deposits/withdrawals/fees under
  * `allTime*.total.usd`; flat aliases remain for older/flat shapes.
  */
-export function parseMeteoraPnlRecord(record: {
-  readonly [key: string]: JsonValue;
-}): MeteoraPnlRecord {
+function parseMeteoraPnlRecord(record: { readonly [key: string]: JsonValue }): MeteoraPnlRecord {
   const depositedUsd =
     nestedNumber(record["allTimeDeposits"], ["total", "usd"]) ??
     fieldNumber(record, ["deposited_usd", "depositedUsd", "total_deposited_usd", "deposit_usd"]);
@@ -394,7 +392,7 @@ export function parseMeteoraPnlRecord(record: {
   };
 }
 
-export interface MeteoraPnlPage {
+interface MeteoraPnlPage {
   readonly pool: string;
   readonly wallet: string;
   readonly records: ReadonlyArray<MeteoraPnlRecord>;
@@ -499,7 +497,7 @@ export async function getMeteoraPositionPnl(
 // ─── Portfolio pools (paged) ─────────────────────────────────────────────────
 
 /** One aggregated pool row from `GET /portfolio` (closed-position history). */
-export interface MeteoraPortfolioPool {
+interface MeteoraPortfolioPool {
   readonly pool: string | null;
   readonly tokenX: string | null;
   readonly tokenY: string | null;
@@ -588,7 +586,7 @@ export async function getMeteoraPortfolio(
 // ─── Position history (event log) ────────────────────────────────────────────
 
 /** One historical action from `GET /positions/<address>/historical`. */
-export interface MeteoraPositionEvent {
+interface MeteoraPositionEvent {
   readonly signature: string | null;
   /** `add` | `remove` | `claim_fee` | `claim_reward` (unknown strings preserved). */
   readonly eventType: string | null;
@@ -600,7 +598,7 @@ export interface MeteoraPositionEvent {
   readonly raw: { readonly [key: string]: JsonValue };
 }
 
-export interface MeteoraPositionHistory {
+interface MeteoraPositionHistory {
   readonly position: string;
   readonly events: ReadonlyArray<MeteoraPositionEvent>;
   readonly truncated: boolean;
@@ -657,7 +655,7 @@ export async function getMeteoraPositionHistory(
 
 // ─── Pool total claims ───────────────────────────────────────────────────────
 
-export interface MeteoraPoolTotalClaims {
+interface MeteoraPoolTotalClaims {
   readonly wallet: string;
   readonly pool: string;
   /** `total_claims_usd` as reported. */
@@ -750,7 +748,7 @@ export interface CapitalInterval {
   readonly entrySolPriceUsd?: number | null | undefined;
 }
 
-export interface CapitalTimeOptions {
+interface CapitalTimeOptions {
   readonly nowMs?: number;
   readonly windowStartMs?: number;
   readonly windowEndMs?: number;

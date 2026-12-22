@@ -110,7 +110,7 @@ export function isProvablyUnfilledSingleSidedY(facts: UnfilledSingleSidedFacts):
   return true;
 }
 
-export interface PlannedBinRange {
+interface PlannedBinRange {
   readonly newLowerBinId: number;
   readonly newUpperBinId: number;
 }
@@ -186,7 +186,7 @@ export function paperFillProvenByFees(facts: {
   return facts.inRangeObserved === true;
 }
 
-export interface RelistLegResolution {
+interface RelistLegResolution {
   /** Leg the acquired token sits on after the deposited leg filled. */
   readonly acquiredLeg: "x" | "y";
   readonly acquiredMint: string;
@@ -230,11 +230,11 @@ export const RUNNER_CHASE_UP_EVERY_BINS = 5;
 
 export type RunnerRelistAction = "relist" | "dump" | "hold" | "blocked-live";
 
-export interface RunnerRelistVerdict {
+interface RunnerRelistVerdict {
   readonly action: RunnerRelistAction;
 }
 
-export interface RunnerRelistInput {
+interface RunnerRelistInput {
   /** Provably filled (see {@link paperFillProvenByFees} for the paper proof). */
   readonly filled: boolean;
   readonly activeBinId: number;
@@ -288,7 +288,7 @@ export function planRunnerChaseUp(input: {
   return planned === null ? null : { ...planned, driftBins };
 }
 
-export type RunnerRelistPlan =
+type RunnerRelistPlan =
   | { readonly kind: "relist"; readonly range: PlannedBinRange }
   | { readonly kind: "blocked-live"; readonly acquiredLeg: "x" | "y" | "unknown" }
   | { readonly kind: "none" };
@@ -299,7 +299,7 @@ export type RunnerRelistPlan =
  * token relist. `blocked-live` is surfaced distinctly so the caller can log
  * the adapter limitation instead of silently holding.
  */
-export function planRunnerRelist(input: {
+function planRunnerRelist(input: {
   readonly filled: boolean;
   readonly activeBinId: number;
   readonly lowerBinId: number;

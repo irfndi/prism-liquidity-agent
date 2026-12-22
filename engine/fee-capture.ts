@@ -19,7 +19,7 @@
 
 import type { PoolState } from "./types.js";
 
-export interface ActiveShareParams {
+interface ActiveShareParams {
   readonly positionSizeUsd: number;
   readonly poolTvlUsd: number;
   /** Half-width of the position's bin range, in bins (DLMM bin units). */
@@ -28,7 +28,7 @@ export interface ActiveShareParams {
   readonly binStep: number;
 }
 
-export interface NetFeeVelocityParams {
+interface NetFeeVelocityParams {
   /** Gross pool fees over the trailing 24h, USD. */
   readonly fees24hUsd: number;
   /** Fraction of pool fees the position captures, in [0, 1] (activeShareEstimate). */
@@ -43,7 +43,7 @@ export interface NetFeeVelocityParams {
   readonly timeInRangePct: number;
 }
 
-export interface RunnerNetAprParams {
+interface RunnerNetAprParams {
   /** Measured pool fees / TVL, annualized percent (e.g. 120 = 120% APR). */
   readonly grossAprPct: number;
   readonly poolTvlUsd: number;
@@ -202,7 +202,7 @@ export interface ValuedBinUsd {
 }
 
 /** Atomic bin reserves as fetched on-chain (BinData shape). */
-export interface BinReservesForValuation {
+interface BinReservesForValuation {
   readonly binId: number;
   readonly reserveX: bigint;
   readonly reserveY: bigint;
@@ -249,7 +249,7 @@ export function valueBinsUsd(params: {
   return out;
 }
 
-export interface MeasuredActiveShare {
+interface MeasuredActiveShare {
   /** Fraction of the pool's active-bin fee flow the position captures, [0, 1]. */
   readonly share: number;
   /** Pool USD liquidity per bin the share competed against. */
@@ -313,7 +313,7 @@ function poolLiquidityPerBin(
  * fraction of total position value at the active bin (weight sums to 1 over
  * the range). Fail-closed uniform on invalid inputs.
  */
-export function distributionActiveBinWeight(params: {
+function distributionActiveBinWeight(params: {
   readonly lowerBinId: number;
   readonly upperBinId: number;
   readonly activeBinId: number;
@@ -406,7 +406,7 @@ export function cappedConcentrationShare(params: ActiveShareParams): number {
   return Math.min((positionSizeUsd / poolTvlUsd) * concentration, 1);
 }
 
-export type PaperAccrualSource = "measured" | "stable-capped" | "legacy";
+type PaperAccrualSource = "measured" | "stable-capped" | "legacy";
 
 export interface PaperAccrualResolution {
   readonly share: number;
@@ -428,7 +428,7 @@ export interface PaperAccrualResolution {
  * must be null when reserves were not fetched or could not be valued — the
  * caller owns that adjudication (decimals/prices) and records the reason.
  */
-export interface PaperAccrualShareInput {
+interface PaperAccrualShareInput {
   /** Trailing-24h pool fees, USD (measured tier + legacy base). */
   readonly fees24hUsd?: number | null | undefined;
   /** Stable daily fee estimate (stableDailyFeesUsd); null = unavailable. */
@@ -737,7 +737,7 @@ export function bandWidthPctFromBins(rangeHalfWidthBins: number, binStep: number
   return 2 * rangeHalfWidthBins * binStep * BIN_STEP_BPS_TO_PCT;
 }
 
-export interface OorExitsParams {
+interface OorExitsParams {
   /** Half-width of the position's bin range, in bins. */
   readonly rangeHalfWidthBins: number;
   /** DLMM bin step in basis points. */
@@ -790,7 +790,7 @@ export function expectedIlCapturedPerExitUsd(
   return Math.max(ilPct, 0) * positionSizeUsd;
 }
 
-export interface ChurnCostParams {
+interface ChurnCostParams {
   readonly positionSizeUsd: number;
   readonly rangeHalfWidthBins: number;
   readonly binStep: number;
@@ -804,7 +804,7 @@ export interface ChurnCostParams {
  * Expected daily USD cost of the runner's churn: one round trip (two swaps)
  * plus the realized step IL per OOR exit, scaled by the expected exits/day.
  */
-export function churnCostDailyUsd(params: ChurnCostParams): number {
+function churnCostDailyUsd(params: ChurnCostParams): number {
   const exits = expectedOorExitsPerDay(params);
   if (exits <= 0 || !finitePositive(params.positionSizeUsd)) return 0;
   const swapPerExit = 2 * clamp01(params.swapCostPct) * params.positionSizeUsd;
@@ -816,7 +816,7 @@ export function churnCostDailyUsd(params: ChurnCostParams): number {
   return exits * (swapPerExit + ilPerExit);
 }
 
-export interface NetFeeWithCostsParams {
+interface NetFeeWithCostsParams {
   /** Pool gross fees over trailing 24h, USD (measured — datapi only for fees). */
   readonly fees24hUsd: number;
   readonly poolTvlUsd: number;
@@ -923,7 +923,7 @@ export function runnerNetDailyPctAfterCosts(params: NetFeeWithCostsParams): numb
 // the runner lane already charges.
 
 /** Fee/TVL ratio windows (percent-per-window) the stability estimate reads. */
-export type FeeWindowLabel = "30m" | "1h" | "2h" | "4h" | "12h" | "24h";
+type FeeWindowLabel = "30m" | "1h" | "2h" | "4h" | "12h" | "24h";
 
 /** Annualization of one window's percent-per-window ratio to daily fee dollars. */
 const FEE_WINDOW_DAY_FACTORS = {
@@ -994,7 +994,7 @@ export function feeMomentumFactor(
   return Math.min(1.8, Math.max(0.6, ratio));
 }
 
-export interface ExpectedProfitParams {
+interface ExpectedProfitParams {
   /** Conservative daily pool fees, USD (stableDailyFeesUsd output). */
   readonly dailyFeesUsd: number;
   readonly positionSizeUsd: number;
@@ -1152,7 +1152,7 @@ export function expectedEnterProfitUsd(input: {
 }
 
 /** Absolute USD floor for the percentage-scaled rebalance benefit threshold. */
-export const MIN_REBALANCE_NET_BENEFIT_FLOOR_USD = 0.5;
+const MIN_REBALANCE_NET_BENEFIT_FLOOR_USD = 0.5;
 
 /**
  * Effective rebalance net-benefit threshold. With `MIN_REBALANCE_NET_BENEFIT_PCT`
@@ -1177,7 +1177,7 @@ export function effectiveMinRebalanceNetBenefitUsd(input: {
   return Math.min(configured, scaled);
 }
 
-export interface PaperCloseCostsParams {
+interface PaperCloseCostsParams {
   /** Deployed position size, USD (round-trip swaps scale with it). */
   readonly positionSizeUsd: number;
   /** Position age, in days (harvest cost accrues with time held). */
@@ -1262,7 +1262,7 @@ export interface LiveCloseCostsParams {
   readonly txCostUsd: number;
 }
 
-export interface LiveCloseSwapComponent {
+interface LiveCloseSwapComponent {
   readonly swapCostUsd: number;
   readonly source: "actual" | "modeled";
 }

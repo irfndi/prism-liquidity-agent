@@ -15,7 +15,7 @@ import type { EnterEligibility, FeeSchedule } from "./pool-kind.js";
  * nothing here is allowed to drive the existing DLMM measured-fee gates until
  * a venue's provenance is promoted with its own verification.
  */
-export type VenueStatsSource =
+type VenueStatsSource =
   | "meteora-datapi"
   | "raydium-api-v3"
   | "orca-api-v2"

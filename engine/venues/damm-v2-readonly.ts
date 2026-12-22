@@ -12,7 +12,6 @@ import {
   isNonNullObject,
   readBoolean,
   readDecimals,
-  readInteger,
   readNonNegativeNumber,
   readPositiveNumber,
   readString,
@@ -46,18 +45,8 @@ const logger = createLogger("venues/damm-v2-readonly");
 const DEFAULT_BASE_URL = "https://damm-v2.datapi.meteora.ag";
 const DAMM_V2_PROGRAM_ID = venueById("meteora-damm-v2").programId;
 
-export interface DammV2RequestOptions extends ReadonlyRequestOptions {
+interface DammV2RequestOptions extends ReadonlyRequestOptions {
   readonly baseUrl?: string;
-}
-
-export interface ListDammV2PoolsOptions extends DammV2RequestOptions {
-  readonly page?: number;
-  readonly pageSize?: number;
-}
-
-export interface DammV2PoolListPage {
-  readonly pools: ReadonlyArray<VenuePoolSnapshot>;
-  readonly nextPage: number | null;
 }
 
 interface RawDammV2Token {
@@ -89,12 +78,6 @@ interface RawDammV2Pool {
   readonly pool_config?: unknown;
 }
 
-interface RawDammV2ListEnvelope {
-  readonly data?: unknown;
-  readonly current_page?: unknown;
-  readonly pages?: unknown;
-}
-
 interface DammV2Identity {
   readonly venue: VenueCapabilities;
   readonly poolAddress: string;
@@ -103,15 +86,6 @@ interface DammV2Identity {
 interface DammV2FeeConfig {
   readonly feeBps: number | null;
   readonly feePpm: number | null;
-}
-
-interface DammV2ListEnvelope {
-  readonly rows: ReadonlyArray<unknown>;
-  readonly nextPage: number | null;
-}
-
-interface DammV2ListRequest {
-  readonly url: string;
 }
 
 const DAMM_RESERVE_WARNINGS: ReadonlyArray<string> = [
@@ -275,106 +249,6 @@ export async function getDammV2Pool(
   } catch (error) {
     logger.warn("DAMM v2 pool fetch failed", {
       pool: address,
-      url,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return null;
-  }
-}
-
-function isValidPageNumber(value: number): boolean {
-  return Number.isInteger(value) && value >= 1;
-}
-
-function resolveDammV2ListRequest(options: ListDammV2PoolsOptions): DammV2ListRequest | null {
-  const page = options.page ?? 1;
-  const pageSize = options.pageSize ?? 20;
-  if (!isValidPageNumber(page) || !isValidPageNumber(pageSize)) {
-    logger.warn("DAMM v2 pool list skipped — invalid pagination", {
-      page: String(page),
-      pageSize: String(pageSize),
-    });
-    return null;
-  }
-  const baseUrl = resolveBaseUrl(options.baseUrl, DEFAULT_BASE_URL);
-  return { url: `${baseUrl}/pools?page=${String(page)}&page_size=${String(pageSize)}` };
-}
-
-function nextDammV2Page<T, U>(currentPageRaw: T, pagesRaw: U): number | null {
-  const currentPage = readInteger(currentPageRaw);
-  const pages = readInteger(pagesRaw);
-  if (currentPage === null || pages === null) return null;
-  return currentPage >= 1 && currentPage < pages ? currentPage + 1 : null;
-}
-
-function readDammV2ListEnvelope<T>(body: T, url: string): DammV2ListEnvelope | null {
-  if (!isNonNullObject(body)) {
-    logger.warn("DAMM v2 pool list returned a malformed envelope", { url });
-    return null;
-  }
-  // SAFETY: The object guard above establishes the envelope shape before field reads.
-  const envelope = body as RawDammV2ListEnvelope;
-  if (!Array.isArray(envelope.data)) {
-    logger.warn("DAMM v2 pool list returned a malformed data array", { url });
-    return null;
-  }
-  return {
-    rows: envelope.data,
-    nextPage: nextDammV2Page(envelope.current_page, envelope.pages),
-  };
-}
-
-function parseDammV2ListRows(
-  rows: ReadonlyArray<unknown>,
-  url: string,
-): VenuePoolSnapshot[] | null {
-  const pools: VenuePoolSnapshot[] = [];
-  let malformedRows = 0;
-  for (const row of rows) {
-    const snapshot = parseDammV2Pool(row, url);
-    if (snapshot === null) {
-      malformedRows += 1;
-      continue;
-    }
-    pools.push(snapshot);
-  }
-  if (malformedRows > 0) {
-    logger.warn("DAMM v2 pool list contained unparseable rows", {
-      url,
-      malformedRows,
-      kept: pools.length,
-    });
-  }
-  if (rows.length > 0 && pools.length === 0) {
-    logger.warn("DAMM v2 pool list returned no parseable pools", { url });
-    return null;
-  }
-  return pools;
-}
-
-/**
- * Fetch one page from the DAMM v2 Data API list endpoint. Returns null on
- * request/envelope failure; malformed rows are skipped and logged.
- */
-export async function listDammV2Pools(
-  options: ListDammV2PoolsOptions = {},
-): Promise<DammV2PoolListPage | null> {
-  const request = resolveDammV2ListRequest(options);
-  if (request === null) return null;
-  const { url } = request;
-  try {
-    const result = await fetchReadonlyJson(url, options);
-    if (!result.ok) {
-      logger.warn("DAMM v2 pool list request failed", { url, error: result.error });
-      return null;
-    }
-    const envelope = readDammV2ListEnvelope(result.body, url);
-    if (envelope === null) return null;
-    const pools = parseDammV2ListRows(envelope.rows, url);
-    if (pools === null) return null;
-    return { pools, nextPage: envelope.nextPage };
-  } catch (error) {
-    logger.warn("DAMM v2 pool list fetch failed", {
       url,
       error: error instanceof Error ? error.message : String(error),
     });

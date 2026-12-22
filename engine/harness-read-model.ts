@@ -51,7 +51,7 @@ import { readConfigHistory } from "./config-history.js";
  * This module performs NO writes: every helper only reads through DbApi.
  */
 
-export interface HarnessReadModelInput {
+interface HarnessReadModelInput {
   readonly db: DbApi;
   readonly config: AppConfig;
   readonly dbPath: string;
@@ -89,7 +89,7 @@ export interface HarnessProposalSummary {
   readonly status: AgentProposal["status"];
 }
 
-export interface HarnessSettlementSummary {
+interface HarnessSettlementSummary {
   readonly pendingCount: number;
   /**
    * Sum of the pending jobs' position marks; null when any pending job has no
@@ -104,13 +104,13 @@ export interface HarnessSettlementSummary {
   readonly readFailed: boolean;
 }
 
-export interface HarnessManagedPool {
+interface HarnessManagedPool {
   readonly poolAddress: string;
   readonly sources: ReadonlyArray<string>;
   readonly heldPositions: number;
 }
 
-export interface HarnessLastCycle {
+interface HarnessLastCycle {
   readonly timestamp: string | null;
   readonly timestampMs: number | null;
   readonly budgetSkipped: number;
@@ -128,7 +128,7 @@ export interface HarnessDiagnostic {
   readonly severity?: "info" | "warn";
 }
 
-export interface HarnessPortfolioSummary {
+interface HarnessPortfolioSummary {
   totalDepositedUsd: number;
   totalCurrentValueUsd: number;
   totalUnrealizedPnlUsd: number;
@@ -147,7 +147,7 @@ export interface HarnessPortfolioSummary {
   netIfClosedUsd: number;
 }
 
-export interface HarnessPositionJson {
+interface HarnessPositionJson {
   readonly poolAddress: string;
   readonly poolName: string;
   readonly positionId: string;
@@ -184,7 +184,7 @@ export interface HarnessPositionJson {
   };
 }
 
-export interface HarnessDecisionJson {
+interface HarnessDecisionJson {
   readonly timestamp: string;
   readonly cycleId: string;
   readonly action: string;
@@ -199,7 +199,7 @@ export interface HarnessDecisionJson {
   readonly ruleIds: ReadonlyArray<string>;
 }
 
-export interface HarnessCandidateJson {
+interface HarnessCandidateJson {
   readonly id: string;
   readonly state: string;
   readonly poolAddress: string;
@@ -208,7 +208,7 @@ export interface HarnessCandidateJson {
   readonly updatedAt: string;
 }
 
-export interface HarnessOperationJson {
+interface HarnessOperationJson {
   readonly id: string;
   readonly candidateId: string | null;
   readonly positionId: string | null;
@@ -221,7 +221,7 @@ export interface HarnessOperationJson {
   readonly updatedAt: string;
 }
 
-export interface HarnessSettlementJobJson {
+interface HarnessSettlementJobJson {
   readonly id: string;
   readonly positionId: string;
   readonly status: string;
@@ -294,11 +294,6 @@ export interface HarnessReadModel {
   readonly netIfClosedUsd: number;
   /** Profitability analytics (only when `includeAnalytics` was requested). */
   readonly analytics?: ReportAnalytics | undefined;
-}
-
-export interface HarnessPortfolioContext {
-  readonly walletBalanceUsd: number | null;
-  readonly solPriceUsd: number | null;
 }
 
 /** Build the profile+mode+DB fingerprint used by every harness surface. */
@@ -477,17 +472,6 @@ function enrichPositions(
     }
     return enrichPositionSymbols(positions, poolMints, mintSymbols);
   }).pipe(Effect.catchCause(() => Effect.succeed([...positions])));
-}
-
-/** Active + pending-close positions (consistent across every surface). */
-export function readHarnessPositions(db: DbApi): Effect.Effect<PositionRecord[], never> {
-  return Effect.gen(function* () {
-    const snapshot = yield* readPositionSnapshot(db);
-    return yield* enrichPositions(db, [
-      ...snapshot.activePositions,
-      ...snapshot.pendingClosePositions,
-    ]);
-  });
 }
 
 /**

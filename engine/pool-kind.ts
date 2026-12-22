@@ -90,22 +90,9 @@ export function spacingBpsForKind(
   return spacing;
 }
 
-/** Signed 0.01%-tick distance for a percent price move. Null outside (-100%, ∞). */
-export function ticksForPctMove(pct: number): number | null {
-  if (!Number.isFinite(pct) || pct <= -100) return null;
-  return Math.log(1 + pct / 100) / Math.log(1.0001);
-}
-
-/** Signed usable-step distance (bins or tick-spacing steps) for a pct move. */
-export function usableStepsForPctMove(pct: number, spacingBps: number): number | null {
-  if (!Number.isFinite(pct) || pct <= -100) return null;
-  if (!Number.isFinite(spacingBps) || spacingBps <= 0) return null;
-  return Math.log(1 + pct / 100) / Math.log(1 + spacingBps / 10_000);
-}
-
 // ─── Scheduled fees (DLMM Pro cliff-decay; DAMM v2 shares the shape) ─────────
 
-export type FeeScheduleMode = "fixed" | "time_linear" | "time_exponential";
+type FeeScheduleMode = "fixed" | "time_linear" | "time_exponential";
 
 export interface FeeSchedule {
   readonly mode: FeeScheduleMode;
@@ -298,7 +285,7 @@ export function expectedAverageFeePct(
 
 // ─── ENTER eligibility (activation + circuit-breaker trapped-capital guard) ──
 
-export interface PoolAccessState {
+interface PoolAccessState {
   /** Deposits (and limit-order opens) accepted for this wallet. */
   readonly depositsOpen?: boolean | null | undefined;
   /** Withdrawals (and position closes) accepted for this wallet. */

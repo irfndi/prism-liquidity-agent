@@ -94,7 +94,7 @@ export interface AttributionPosition {
   readonly repaired?: boolean | null | undefined;
 }
 
-export interface RuleAttributionRow {
+interface RuleAttributionRow {
   readonly ruleId: string;
   /** Closes where this rule co-fired on the ENTER (priced or not). */
   readonly closes: number;
@@ -111,7 +111,7 @@ export interface RuleAttributionRow {
   readonly soloWinRate: number | null;
 }
 
-export interface PoolAttributionRow {
+interface PoolAttributionRow {
   readonly poolAddress: string;
   readonly tokenXSymbol: string | null;
   readonly tokenYSymbol: string | null;
@@ -123,7 +123,7 @@ export interface PoolAttributionRow {
   readonly avgDepositedUsd: number | null;
 }
 
-export interface RejectionRow {
+interface RejectionRow {
   readonly action: string;
   readonly ruleId: string;
   readonly count: number;

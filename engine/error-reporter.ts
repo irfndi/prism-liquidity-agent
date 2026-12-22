@@ -23,7 +23,7 @@ import type { JsonValue } from "./services.js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
-export type ErrorCategory =
+type ErrorCategory =
   | "ONNX_BigInt"
   | "SQLite_Vec"
   | "RPC_RateLimit"
@@ -33,15 +33,15 @@ export type ErrorCategory =
   | "Config_Error"
   | "Unknown";
 
-export type ErrorSeverity = "low" | "medium" | "high" | "critical";
+type ErrorSeverity = "low" | "medium" | "high" | "critical";
 
-export interface ReportContext {
+interface ReportContext {
   readonly cycleId?: string;
   readonly poolAddress?: string;
   readonly severity?: ErrorSeverity;
 }
 
-export interface ErrorReport {
+interface ErrorReport {
   readonly id: string;
   readonly agentId: string;
   readonly ts: string;
@@ -63,7 +63,7 @@ export interface ErrorReporterConfig {
   readonly batchSize?: number;
 }
 
-export interface BatchPayload {
+interface BatchPayload {
   readonly app: string;
   readonly version: string;
   readonly reports: ReadonlyArray<ErrorReport>;

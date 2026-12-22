@@ -59,14 +59,14 @@ export function resolveFeedId(symbol: string): string | null {
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 /** A decoded, non-stale Hermes price. */
-export interface PythPricePoint {
+interface PythPricePoint {
   readonly priceUsd: number;
   readonly publishTimeMs: number;
   readonly feedId: string;
 }
 
 /** Discriminated parse outcome so the fetcher logs stale-differently-from-bad. */
-export type PythParseResult =
+type PythParseResult =
   | { readonly kind: "ok"; readonly point: PythPricePoint }
   | { readonly kind: "malformed" }
   | { readonly kind: "stale"; readonly publishTimeMs: number };

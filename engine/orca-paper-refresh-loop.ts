@@ -1,6 +1,6 @@
 import { Effect, Fiber } from "effect";
 
-export interface OrcaPaperRefreshLoopOptions {
+interface OrcaPaperRefreshLoopOptions {
   readonly intervalMs: number;
   readonly isShuttingDown: () => boolean;
   readonly refresh: (nowMs: number) => Effect.Effect<void, never>;
@@ -31,10 +31,7 @@ export function runOrcaPaperRefreshLoop(
   });
 }
 
-export interface ForkOrcaPaperRefreshLoopOptions extends Omit<
-  OrcaPaperRefreshLoopOptions,
-  "intervalMs"
-> {
+interface ForkOrcaPaperRefreshLoopOptions extends Omit<OrcaPaperRefreshLoopOptions, "intervalMs"> {
   readonly enabled: boolean;
   readonly paperTrading: boolean;
   readonly intervalMs: number | undefined;

@@ -13,25 +13,25 @@ export interface PoolPnlObservation {
   readonly realizedPnlUsd: number | null | undefined;
 }
 
-export interface PoolPnlKillSwitchConfig {
+interface PoolPnlKillSwitchConfig {
   readonly minClosedPositions: number;
   readonly thresholdUsd: number;
 }
 
-export interface ConsecutiveLossConfig {
+interface ConsecutiveLossConfig {
   /** Consecutive priced losing closes that trip the breaker. 0 = off. */
   readonly maxConsecLosses: number;
 }
 
 /** A consecutive-loss trip: the priced losing streak (newest-first). */
-export interface ConsecutiveLossTrip {
+interface ConsecutiveLossTrip {
   readonly poolAddress: string;
   readonly positionIds: ReadonlyArray<string>;
   readonly realizedPnlUsd: number;
   readonly streakLength: number;
 }
 
-export interface PoolPnlKillSwitchTrip {
+interface PoolPnlKillSwitchTrip {
   readonly poolAddress: string;
   readonly positionIds: ReadonlyArray<string>;
   readonly realizedPnlUsd: number;
@@ -93,27 +93,10 @@ function knownRealized(observation: PoolPnlObservation): number | null {
 }
 
 /**
- * Measured consecutive priced-losing-close streak for one pool, newest-first.
- * Unknown/NULL closes are skipped (neither count nor break); a priced non-loss
- * (win or flat ≥ 0) ends the streak. Returns 0 when no losing close leads the
- * pool's known history.
+ * Measured consecutive priced-losing-close streak per pool for a newest-first
+ * ledger. Unknown/NULL closes are skipped (neither count nor break); a priced
+ * non-loss (win or flat ≥ 0) ends the streak.
  */
-export function consecutiveLossStreakForPool(
-  observations: ReadonlyArray<PoolPnlObservation>,
-  poolAddress: string,
-): number {
-  let streak = 0;
-  for (const observation of observations) {
-    if (observation.poolAddress !== poolAddress) continue;
-    const realized = knownRealized(observation);
-    if (realized === null) continue;
-    if (realized >= 0) break;
-    streak += 1;
-  }
-  return streak;
-}
-
-/** Batch form of consecutiveLossStreakForPool for a newest-first ledger. */
 export function consecutiveLossStreaksByPool(
   observations: ReadonlyArray<PoolPnlObservation>,
 ): ReadonlyMap<string, number> {

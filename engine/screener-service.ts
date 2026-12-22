@@ -8,7 +8,7 @@ import { DiscoverPoolsError } from "./errors.js";
 
 const logger = createLogger("screener");
 
-export interface ScreenerConfig {
+interface ScreenerConfig {
   readonly minTvlUsd: number;
   readonly minFeeRatio: number;
   readonly volumeAuthThreshold: number;
@@ -20,7 +20,7 @@ export interface ScreenerConfig {
  * it in place), so SIGHUP hot reloads update the screening thresholds at the
  * next cycle boundary instead of requiring a restart.
  */
-export function screenerConfigFromAppConfig(config: AppConfig): ScreenerConfig {
+function screenerConfigFromAppConfig(config: AppConfig): ScreenerConfig {
   return {
     minTvlUsd: config.discoveryMinTvlUsd,
     minFeeRatio: config.discoveryMinFeeRatio,

@@ -58,7 +58,7 @@ export interface RunnerPoolFacts {
   readonly volume24hUsd: number;
 }
 
-export interface RunnerPresetConfig {
+interface RunnerPresetConfig {
   readonly minFeeTvl30mPct: number;
   readonly minBinStep: number;
   readonly maxEffectiveFeeRate: number;
@@ -73,7 +73,7 @@ export const RUNNER_PRESET_DEFAULTS: RunnerPresetConfig = {
   minTurnover: 0.02,
 };
 
-export type RunnerRejectReason =
+type RunnerRejectReason =
   | "fee-tvl-30m-unknown"
   | "fee-tvl-30m-below-floor"
   | "bin-step-below-floor"
@@ -81,7 +81,7 @@ export type RunnerRejectReason =
   | "volume-turnover-too-low"
   | "tvl-unavailable";
 
-export interface RunnerPoolVerdict {
+interface RunnerPoolVerdict {
   /** True only when every measurable condition passes. */
   readonly qualifies: boolean;
   /** Populated in evaluation order; empty when `qualifies`. */

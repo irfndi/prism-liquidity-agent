@@ -753,7 +753,7 @@ export const RiskLive = (riskConfig: RiskConfig) =>
  * a SIGHUP hot reload updates them at a cycle boundary instead of requiring a
  * restart. Also the legacy constructor shape used by isolated test layers.
  */
-export function riskConfigFromAppConfig(config: AppConfig): RiskConfig {
+function riskConfigFromAppConfig(config: AppConfig): RiskConfig {
   return {
     confidenceThreshold: config.confidenceThreshold,
     maxRebalanceRangeBins: config.maxRebalanceRangeBins,
@@ -783,7 +783,7 @@ export const RiskLiveFromConfig: Layer.Layer<RiskService, never, ConfigService> 
 
 // ─── Agent-originated REBALANCE capital-protection gates ─────────────────────
 
-export interface AgentRebalanceCapitalGateInput {
+interface AgentRebalanceCapitalGateInput {
   readonly now: number;
   readonly lastRebalanceAt: number;
   readonly minRebalanceIntervalMs: number;
@@ -800,7 +800,7 @@ export interface AgentRebalanceCapitalGateInput {
 }
 
 /** Owner contract for the agent-rebalance capital-gate verdict. */
-export interface AgentRebalanceGateResult {
+interface AgentRebalanceGateResult {
   readonly approved: boolean;
   readonly reason: string;
 }
@@ -861,14 +861,14 @@ export function evaluateAgentRebalanceCapitalGates(
 
 // ─── F1: Gas-aware rebalancing gate ──────────────────────────────────────────
 
-export interface GasGateInput {
+interface GasGateInput {
   readonly rebalanceGasCostSol: number;
   readonly solPriceUsd: number;
   readonly positionDailyFeesUsd: number;
   readonly minDaysOfFeesPaidAhead: number;
 }
 
-export interface GasGateResult {
+interface GasGateResult {
   readonly approved: boolean;
   readonly reason: string;
   readonly gasCostUsd: number;
@@ -932,14 +932,14 @@ export function evaluateGasGate(input: GasGateInput): GasGateResult {
 
 // ─── F3: Fee compounding gate ────────────────────────────────────────────────
 
-export interface CompoundGateInput {
+interface CompoundGateInput {
   readonly netFeesUsd: number;
   readonly minCompoundFeesUsd: number;
   readonly compoundGasBufferUsd: number;
   readonly rebalanceGasCostUsd: number;
 }
 
-export interface CompoundGateResult {
+interface CompoundGateResult {
   readonly approved: boolean;
   readonly reason: string;
   readonly thresholdUsd: number;
@@ -1003,7 +1003,7 @@ export function evaluateCompoundGate(input: CompoundGateInput): CompoundGateResu
 
 import type { Position } from "./types.js";
 
-export interface PerPoolAllocationInput {
+interface PerPoolAllocationInput {
   readonly proposedDepositUsd: number;
   readonly portfolioValueUsd: number;
   readonly openPositions: ReadonlyArray<Position>;
@@ -1090,14 +1090,14 @@ export function evaluatePerPoolAllocation(input: PerPoolAllocationInput): PerPoo
 
 // ─── F6: Paper-trading validation gate ───────────────────────────────────────
 
-export interface PaperValidationInput {
+interface PaperValidationInput {
   readonly paperTrading: boolean;
   readonly paperDaysAccumulated: number;
   readonly minDays: number;
   readonly enforce: boolean;
 }
 
-export interface PaperValidationResult {
+interface PaperValidationResult {
   readonly approved: boolean;
   readonly reason: string;
   readonly warning?: string;

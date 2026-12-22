@@ -91,11 +91,11 @@ function jsonErrorResponse(status: number, error: string, message: string): Resp
   );
 }
 
-export type ReadModelProvider = (options?: {
+type ReadModelProvider = (options?: {
   readonly decisionLimit?: number;
 }) => Effect.Effect<HarnessReadModel, Error>;
 
-export interface HttpStatusServerDeps {
+interface HttpStatusServerDeps {
   readonly readModel?: ReadModelProvider | undefined;
   readonly db?: DbApi | undefined;
 }

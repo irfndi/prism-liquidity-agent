@@ -25,13 +25,13 @@ export type VenueId =
   | "orca-whirlpool"
   | "meteora-damm-v2";
 
-export type VenueLiquidityModel = "dlmm-bins" | "clmm-ticks" | "cpmm-dynamic";
+type VenueLiquidityModel = "dlmm-bins" | "clmm-ticks" | "cpmm-dynamic";
 
-export type VenueExecutionMode = "live-and-paper" | "paper-only";
+type VenueExecutionMode = "live-and-paper" | "paper-only";
 
-export type VenueFeeClaimModel = "claimable-fees" | "embedded-in-lp";
+type VenueFeeClaimModel = "claimable-fees" | "embedded-in-lp";
 
-export type VenueDataSource =
+type VenueDataSource =
   | "meteora-datapi"
   | "damm-v2-datapi"
   | "dlmm-pro-api"
@@ -42,7 +42,7 @@ export type VenueDataSource =
   | "solana-rpc"
   | "jupiter";
 
-export interface VenueCapabilitySpec {
+interface VenueCapabilitySpec {
   readonly id: VenueId;
   readonly displayName: string;
   readonly programId: string;

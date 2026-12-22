@@ -52,7 +52,7 @@ export const DB_CONFIG_PREFIX = "config.";
 
 export const dbConfigKey = (envKey: string): string => `${DB_CONFIG_PREFIX}${envKey}`;
 
-export type DbConfigKind = "boolean" | "number" | "string" | "enum" | "pubkey-list";
+type DbConfigKind = "boolean" | "number" | "string" | "enum" | "pubkey-list";
 
 export interface DbConfigSpec {
   /** The env-style key the user sets, e.g. "MIN_POOL_TVL_USD". */
@@ -962,37 +962,6 @@ export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = DB_CONFIG_KEY_DEFS.ma
   ...spec,
   name: spec.envKey,
 }));
-
-/** Plain-data spec info the CLI reports clamping against (name/kind/bounds). */
-export interface DbConfigSpecInfo {
-  readonly name: string;
-  readonly kind: DbConfigKind;
-  readonly field: string;
-  readonly min?: number;
-  readonly max?: number;
-  readonly values?: ReadonlyArray<string>;
-}
-
-interface MutableDbConfigSpecInfo {
-  name: string;
-  kind: DbConfigKind;
-  field: string;
-  min?: number;
-  max?: number;
-  values?: ReadonlyArray<string>;
-}
-
-export const DB_CONFIG_SPECS: ReadonlyArray<DbConfigSpecInfo> = DB_CONFIG_KEYS.map((spec) => {
-  const info: MutableDbConfigSpecInfo = {
-    name: spec.envKey,
-    kind: spec.kind,
-    field: spec.field,
-  };
-  if (spec.min !== undefined) info.min = spec.min;
-  if (spec.max !== undefined) info.max = spec.max;
-  if (spec.values !== undefined) info.values = spec.values;
-  return info;
-});
 
 /**
  * AppConfig fields this base does not declare yet but that land with a newer

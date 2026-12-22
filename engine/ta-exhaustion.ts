@@ -31,17 +31,17 @@ import { liveCloseCostsUsd, paperCloseCostsUsd } from "./fee-capture.js";
 /** Minimum closes for a vote: MACD(12,26,9) current + previous histogram. */
 export const TA_EXHAUSTION_MIN_POINTS = 35;
 /** Wilder RSI period. */
-export const TA_RSI_PERIOD = 2;
+const TA_RSI_PERIOD = 2;
 /** Overbought trip line (strict >). */
-export const TA_RSI_OVERBOUGHT = 90;
+const TA_RSI_OVERBOUGHT = 90;
 /** Bollinger SMA window. */
-export const TA_BB_PERIOD = 20;
+const TA_BB_PERIOD = 20;
 /** Bollinger band width in population stddevs. */
-export const TA_BB_MULT = 2;
+const TA_BB_MULT = 2;
 /** MACD fast / slow / signal periods. */
-export const TA_MACD_FAST_PERIOD = 12;
-export const TA_MACD_SLOW_PERIOD = 26;
-export const TA_MACD_SIGNAL_PERIOD = 9;
+const TA_MACD_FAST_PERIOD = 12;
+const TA_MACD_SLOW_PERIOD = 26;
+const TA_MACD_SIGNAL_PERIOD = 9;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -208,7 +208,7 @@ export function computeMacdHistogram(closes: readonly number[]): {
 }
 
 /** Indicator snapshot behind one EXIT vote. */
-export interface TaExhaustionSignals {
+interface TaExhaustionSignals {
   readonly rsi2: number;
   readonly rsiThreshold: number;
   readonly rsiOverbought: boolean;
@@ -266,7 +266,7 @@ export function isTaExhausted(
   return rsiOverbought && (aboveBbUpper || macdFirstGreen);
 }
 
-export interface TaExhaustionNetPnlInput {
+interface TaExhaustionNetPnlInput {
   readonly depositedUsd: number;
   readonly currentValueUsd: number;
   readonly cumulativeFeesClaimedUsd: number;
@@ -399,7 +399,7 @@ export interface TaExhaustionExitInput {
   readonly policy?: TaExhaustionPolicy | undefined;
 }
 
-export interface TaExhaustionVoteInput {
+interface TaExhaustionVoteInput {
   readonly closes: readonly number[];
   /** Position age in ms (drives the optional minimum-hold floor). */
   readonly ageMs: number;

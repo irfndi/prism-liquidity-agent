@@ -31,7 +31,7 @@ export interface FallenAngelPoolSignals {
   readonly rugcheck: RugCheckReport | null;
 }
 
-export interface FallenAngelDiscoveryResult {
+interface FallenAngelDiscoveryResult {
   /** Pools that passed every gate. */
   readonly qualified: ReadonlyArray<{
     readonly poolAddress: string;

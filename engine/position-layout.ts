@@ -34,8 +34,8 @@ export const POSITION_V2_DISCRIMINATOR: ReadonlyArray<number> = [
 export const POSITION_LB_PAIR_OFFSET = 8;
 export const POSITION_OWNER_OFFSET = 40;
 export const POSITION_LIQUIDITY_SHARES_OFFSET = 72;
-export const POSITION_BASE_BIN_COUNT = 70;
-export const POSITION_LIQUIDITY_SHARE_SIZE = 16;
+const POSITION_BASE_BIN_COUNT = 70;
+const POSITION_LIQUIDITY_SHARE_SIZE = 16;
 /** 8 (disc) + 32 + 32 + 70×16 (liquidity) + 70×48 (rewards) + 70×48 (fees). */
 export const POSITION_LOWER_BIN_OFFSET = 7912;
 /** Shares slice: 8 (disc) + 32 (lb_pair) + 32 (owner) + 70×16 (liquidity). */
@@ -124,7 +124,7 @@ export function decodePositionLiquidityShares(data: Uint8Array): ReadonlyArray<b
   return shares;
 }
 
-export interface PositionMarkSlices {
+interface PositionMarkSlices {
   readonly lbPair: PublicKey;
   readonly lowerBinId: number;
   readonly upperBinId: number;
@@ -159,7 +159,7 @@ export function decodePositionMarkSlices(
   };
 }
 
-export interface PositionBinAmounts {
+interface PositionBinAmounts {
   readonly xAmount: bigint;
   readonly yAmount: bigint;
   readonly supply: bigint;

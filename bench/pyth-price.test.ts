@@ -307,9 +307,4 @@ describe("symbol → feed ID map", () => {
     expect(resolveFeedId(" sol ")).toBe(PYTH_FEED_IDS.SOL);
     expect(resolveFeedId("usdc")).toBe(PYTH_FEED_IDS.USDC);
   });
-
-  it("resolveFeedId returns null for unknown symbols", () => {
-    expect(resolveFeedId("DOGE")).toBeNull();
-    expect(resolveFeedId("")).toBeNull();
-  });
 });

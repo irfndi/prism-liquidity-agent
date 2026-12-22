@@ -21,10 +21,10 @@
 
 import { SOL_MINT, USDC_MINT } from "./constants.js";
 
-export const LAMPORTS_PER_SOL = 1_000_000_000;
+const LAMPORTS_PER_SOL = 1_000_000_000;
 
 /** Live settlement chunking divisors, matching engine/autonomous-runtime.ts. */
-export const DYADIC_SETTLEMENT_DIVISORS = [2, 4, 8] as const;
+const DYADIC_SETTLEMENT_DIVISORS = [2, 4, 8] as const;
 
 export const DEFAULT_PAPER_SWAP_COST_PCT = 0.005;
 export const DEFAULT_PAPER_EXIT_SHORTFALL_BPS = 50;
@@ -114,7 +114,7 @@ export function resolveNonMajorLegValueUsd(input: {
 
 // ─── Entry overhead + refundable rent lock ───────────────────────────────────
 
-export interface EntryOverheadParams {
+interface EntryOverheadParams {
   readonly positionSizeUsd: number;
   /** Per-swap slippage/impact fraction (0.005 = 50 bps). */
   readonly swapCostPct?: number | null | undefined;
@@ -191,7 +191,7 @@ export function entryOverheadUsd(params: EntryOverheadParams): number {
 
 // ─── Exit settlement shortfall + dyadic chunking ─────────────────────────────
 
-export interface ExitShortfallParams {
+interface ExitShortfallParams {
   readonly positionValueUsd: number;
   /** Portion of the position held in non-major tokens that must be sold. */
   readonly nonMajorLegValueUsd?: number | null | undefined;
@@ -211,7 +211,7 @@ export interface ExitShortfallParams {
   readonly txCostUsd?: number | null | undefined;
 }
 
-export interface ExitSettlementModel {
+interface ExitSettlementModel {
   readonly nonMajorLegValueUsd: number;
   /** Weighted shortfall bps actually paid on the non-major leg. */
   readonly shortfallBps: number;
@@ -235,7 +235,7 @@ export interface ExitSettlementModel {
  * depth consumes more of the book. Fail-closed 0 when the base is 0 (idealized
  * profile) or the ticket is non-positive.
  */
-export function exitShortfallBpsForTicket(input: {
+function exitShortfallBpsForTicket(input: {
   readonly ticketUsd: number;
   readonly poolTvlUsd?: number | null | undefined;
   readonly binStep?: number | null | undefined;
@@ -332,7 +332,7 @@ export function modelExitSettlementShortfall(params: ExitShortfallParams): ExitS
 
 // ─── Conditional fee-conversion cost ─────────────────────────────────────────
 
-export interface FeeConversionParams {
+interface FeeConversionParams {
   readonly grossFeesUsd: number;
   readonly conversionCostPct?: number | null | undefined;
   readonly feeDestination?: string | null | undefined;
@@ -343,7 +343,7 @@ export interface FeeConversionParams {
   readonly nonMajorFeeSharePct?: number | null | undefined;
 }
 
-export interface FeeConversionCost {
+interface FeeConversionCost {
   readonly conversionCostUsd: number;
   readonly applied: boolean;
   readonly reason:
@@ -386,7 +386,7 @@ export function modelFeeConversionCost(params: FeeConversionParams): FeeConversi
 
 // ─── 4-part PnL decomposition (invariant-enforcing) ──────────────────────────
 
-export interface PnlDecompositionInput {
+interface PnlDecompositionInput {
   /** Gross income (swap fees + optional farm rewards). */
   readonly grossFeesUsd: number;
   /** Mark-to-market price + IL + LVR/rebalance drag (signed). */

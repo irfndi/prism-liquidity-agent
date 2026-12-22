@@ -54,7 +54,7 @@ const ORCA_BREAKER_OPEN_MS = 30_000;
 const DEX_BREAKER_FAILURE_THRESHOLD = 3;
 const DEX_BREAKER_OPEN_MS = 60_000;
 
-export interface OrcaFetchOptions extends Omit<OrcaRequestOptions, "baseUrl"> {
+interface OrcaFetchOptions extends Omit<OrcaRequestOptions, "baseUrl"> {
   readonly baseUrl?: string | undefined;
   readonly dexBaseUrl?: string | undefined;
   readonly observedAtMs?: number | undefined;

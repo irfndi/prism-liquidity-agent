@@ -25,7 +25,7 @@
  * All functions are pure and side-effect free; the caller persists state.
  */
 
-export interface TpRung {
+interface TpRung {
   /** Take-profit price target (absolute, in the pool's quote-asset price). */
   readonly targetPrice: number;
   /** Fraction of the position scaled out at this rung (0..1). */
@@ -116,9 +116,9 @@ export function buildTpLadder(
   return { ladder, invalidationPrice };
 }
 
-export type TpLadderActionStatus = "none" | "tp" | "invalidation";
+type TpLadderActionStatus = "none" | "tp" | "invalidation";
 
-export interface TpLadderEvaluation {
+interface TpLadderEvaluation {
   readonly status: TpLadderActionStatus;
   /** The reached rung (status === "tp"), else undefined. */
   readonly rungReached?: TpRung;

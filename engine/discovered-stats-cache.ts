@@ -11,9 +11,9 @@ import type { DiscoveredPool, MeteoraPoolStats } from "./services.js";
  * (market refresh interval vs the tighter launch refresh interval), and a
  * pool present in both simply takes the most recent row's freshness bound.
  */
-export type DiscoveredStatsSource = "market" | "launch";
+type DiscoveredStatsSource = "market" | "launch";
 
-export interface DiscoveredStatsEntry {
+interface DiscoveredStatsEntry {
   readonly stats: MeteoraPoolStats;
   readonly fetchedAtMs: number;
   readonly maxAgeMs: number;

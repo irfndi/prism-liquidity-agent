@@ -42,7 +42,7 @@ export const WASH_MIN_TRADES = 20;
 /** ≤ this fraction of distinct payers across the sample = wash pattern. */
 export const WASH_MAX_UNIQUE_PAYER_RATE = 0.15;
 /** ≤ this many wallets producing the whole recent sample = wash pattern. */
-export const WASH_MAX_DISTINCT_PAYERS = 2;
+const WASH_MAX_DISTINCT_PAYERS = 2;
 /** > this many trades/sec from ≤2 wallets = bot burst. */
 export const WASH_MAX_TPS_FOR_BURST = 5;
 

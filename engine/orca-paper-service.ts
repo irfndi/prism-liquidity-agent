@@ -10,13 +10,7 @@ import {
   normalizeClmmPaperObservation,
   priceBandAround,
   resolveClmmPaperConfig,
-  type ClmmFeeShareParams,
-  type ClmmLpValueParams,
-  type ClmmPaperBookSummary,
-  type ClmmPaperClosedSummary,
   type ClmmPaperConfig,
-  type ClmmPaperExitDecision,
-  type ClmmPaperFeeAccrualParams,
   type ClmmPaperLaneAdapter,
   type ClmmPaperLaneChanges,
   type ClmmPaperObservationView,
@@ -39,15 +33,9 @@ export {
  */
 
 export type OrcaPaperConfig = ClmmPaperConfig;
-export type OrcaWhirlpoolLpValueParams = ClmmLpValueParams;
-export type OrcaWhirlpoolFeeShareParams = ClmmFeeShareParams;
-export type OrcaPaperFeeAccrualParams = ClmmPaperFeeAccrualParams;
-export type OrcaPaperExitDecision = ClmmPaperExitDecision;
-export type OrcaPaperClosedSummary = ClmmPaperClosedSummary;
-export type OrcaPaperLaneChanges = ClmmPaperLaneChanges<OrcaPaperPositionRecord>;
-export type OrcaPaperBookSummary = ClmmPaperBookSummary;
+type OrcaPaperLaneChanges = ClmmPaperLaneChanges<OrcaPaperPositionRecord>;
 
-export interface EvaluateOrcaPaperLaneInput {
+interface EvaluateOrcaPaperLaneInput {
   readonly now: number;
   readonly config: OrcaPaperConfig;
   readonly positions: ReadonlyArray<OrcaPaperPositionRecord>;

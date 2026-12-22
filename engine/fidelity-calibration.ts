@@ -33,7 +33,7 @@ export interface CalibrationObservation {
   readonly closedAtMs?: number | null;
 }
 
-export interface CohortStats {
+interface CohortStats {
   readonly count: number;
   readonly closedCount: number;
   readonly netPnlUsd: number;
@@ -45,7 +45,7 @@ export interface CohortStats {
   readonly losses: number;
 }
 
-export interface ProfitFactorResult {
+interface ProfitFactorResult {
   readonly count: number;
   readonly wins: number;
   readonly losses: number;
@@ -197,14 +197,14 @@ function meanOrNull(values: ReadonlyArray<number>): number | null {
   return values.length === 0 ? null : values.reduce((sum, v) => sum + v, 0) / values.length;
 }
 
-export interface FidelityCalibrationOptions {
+interface FidelityCalibrationOptions {
   readonly days?: number | undefined;
   readonly nowMs?: number | undefined;
   readonly parity?: PaperParityAssessment | undefined;
   readonly parityConfig?: PaperParityConfigLike | undefined;
 }
 
-export interface FidelityCalibrationReport {
+interface FidelityCalibrationReport {
   readonly generatedAtMs: number;
   readonly windowDays: number;
   readonly windowStartMs: number;
@@ -378,7 +378,7 @@ export function computeFidelityCalibration(
 
 // ─── Walk-forward split (no lookahead) ───────────────────────────────────────
 
-export interface WalkForwardSplit<T> {
+interface WalkForwardSplit<T> {
   readonly train: ReadonlyArray<T>;
   readonly test: ReadonlyArray<T>;
   readonly splitIndex: number;
@@ -426,7 +426,7 @@ function seededRandom(seed: number): () => number {
   };
 }
 
-export interface BlockBootstrapOptions {
+interface BlockBootstrapOptions {
   readonly resamples?: number;
   readonly blockSize?: number;
   readonly confidence?: number;
@@ -458,7 +458,7 @@ function percentile(sorted: ReadonlyArray<number>, p: number): number {
  * for a given seed. Nulls are filtered; an empty sample returns nulls.
  */
 // oxlint-disable-next-line complexity -- block-resampling loop with option guards and empty-sample fallback.
-export function blockBootstrapMetricCi(
+function blockBootstrapMetricCi(
   values: ReadonlyArray<number | null>,
   metric: (sample: ReadonlyArray<number>) => number | null,
   options: BlockBootstrapOptions = {},
@@ -539,7 +539,7 @@ export function blockBootstrapProfitFactorCi(
 
 // ─── Stress grid ─────────────────────────────────────────────────────────────
 
-export type StressTier = "base" | "stress" | "severe";
+type StressTier = "base" | "stress" | "severe";
 
 export interface StressScenario {
   readonly name: string;
@@ -548,7 +548,7 @@ export interface StressScenario {
   readonly feeHaircutPct: number;
 }
 
-export const STRESS_SLIPPAGE_MULTIPLIERS: ReadonlyArray<{
+const STRESS_SLIPPAGE_MULTIPLIERS: ReadonlyArray<{
   readonly tier: StressTier;
   readonly multiplier: number;
 }> = [
@@ -557,7 +557,7 @@ export const STRESS_SLIPPAGE_MULTIPLIERS: ReadonlyArray<{
   { tier: "severe", multiplier: 3 },
 ];
 
-export const STRESS_FEE_HAIRCUTS = [0, 0.25, 0.5] as const;
+const STRESS_FEE_HAIRCUTS = [0, 0.25, 0.5] as const;
 
 /**
  * Full slippage × fee-haircut grid: 1× base / 2× stress / 3× severe slippage
@@ -578,31 +578,4 @@ export function buildStressGrid(): ReadonlyArray<StressScenario> {
     }
   }
   return out;
-}
-
-export interface DecompositionTotals {
-  readonly grossFeesUsd: number;
-  readonly ilAndLvrUsd: number;
-  readonly slippageAndShortfallUsd: number;
-  readonly gasAndRentUsd: number;
-  readonly netPnlUsd: number;
-}
-
-/** Sum the 4-part decomposition across a set of trades (empty → zeros). */
-export function summarizeDecompositionTotals(
-  totals: ReadonlyArray<DecompositionTotals>,
-): DecompositionTotals {
-  let grossFeesUsd = 0;
-  let ilAndLvrUsd = 0;
-  let slippageAndShortfallUsd = 0;
-  let gasAndRentUsd = 0;
-  let netPnlUsd = 0;
-  for (const t of totals) {
-    grossFeesUsd += t.grossFeesUsd;
-    ilAndLvrUsd += t.ilAndLvrUsd;
-    slippageAndShortfallUsd += t.slippageAndShortfallUsd;
-    gasAndRentUsd += t.gasAndRentUsd;
-    netPnlUsd += t.netPnlUsd;
-  }
-  return { grossFeesUsd, ilAndLvrUsd, slippageAndShortfallUsd, gasAndRentUsd, netPnlUsd };
 }

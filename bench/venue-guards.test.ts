@@ -1,50 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { VenuePositionRef } from "../engine/venue-model.js";
-import {
-  canClaimFeesSeparately,
-  canRebalancePosition,
-  requiresLockStateRead,
-  validatePositionRef,
-  validateVenueRange,
-} from "../engine/venue-guards.js";
+import { validatePositionRef, validateVenueRange } from "../engine/venue-guards.js";
 
 const POOL = "Pool1111111111111111111111111111111111111111";
 
 describe("venue capability guards", () => {
-  it("allows rebalance only on ranged + atomic venues", () => {
-    expect(canRebalancePosition("meteora-dlmm")).toEqual({ allowed: true });
-    expect(canRebalancePosition("orca-whirlpool")).toMatchObject({
-      allowed: false,
-      reason: expect.stringContaining("no atomic"),
-    });
-    expect(canRebalancePosition("raydium-clmm")).toMatchObject({ allowed: false });
-    for (const venue of ["raydium-cpmm", "raydium-amm-v4", "meteora-damm-v2"] as const) {
-      expect(canRebalancePosition(venue)).toMatchObject({
-        allowed: false,
-        reason: expect.stringContaining("full-range"),
-      });
-    }
-  });
-
-  it("allows separate claims only on claimable-fee venues", () => {
-    expect(canClaimFeesSeparately("meteora-dlmm")).toEqual({ allowed: true });
-    expect(canClaimFeesSeparately("orca-whirlpool")).toEqual({ allowed: true });
-    expect(canClaimFeesSeparately("meteora-damm-v2")).toEqual({ allowed: true });
-    expect(canClaimFeesSeparately("raydium-cpmm")).toMatchObject({
-      allowed: false,
-      reason: expect.stringContaining("embeds fees"),
-    });
-    expect(canClaimFeesSeparately("raydium-amm-v4")).toMatchObject({ allowed: false });
-  });
-
-  it("requires lock-state reads on venues with locks or vesting", () => {
-    expect(requiresLockStateRead("meteora-dlmm")).toBe(true);
-    expect(requiresLockStateRead("orca-whirlpool")).toBe(true);
-    expect(requiresLockStateRead("meteora-damm-v2")).toBe(true);
-    expect(requiresLockStateRead("raydium-clmm")).toBe(false);
-    expect(requiresLockStateRead("raydium-cpmm")).toBe(false);
-  });
-
   it("validates bin ranges", () => {
     expect(
       validateVenueRange("meteora-dlmm", { kind: "bins", lowerBinId: 10, upperBinId: 20 }),

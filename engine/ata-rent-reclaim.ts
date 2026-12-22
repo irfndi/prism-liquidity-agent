@@ -14,12 +14,12 @@ import { SOL_MINT } from "./constants.js";
 
 /** 1232-byte Solana packet / transaction wire limit (matches PACKET_DATA_SIZE). */
 export const ATA_RECLAIM_MAX_TX_BYTES = 1232;
-export const ATA_RECLAIM_MIN_BATCH = 8;
-export const ATA_RECLAIM_MAX_BATCH = 12;
-export const ATA_RECLAIM_DEFAULT_BATCH = 12;
+const ATA_RECLAIM_MIN_BATCH = 8;
+const ATA_RECLAIM_MAX_BATCH = 12;
+const ATA_RECLAIM_DEFAULT_BATCH = 12;
 const DUMMY_RECENT_BLOCKHASH = "11111111111111111111111111111111";
 
-export type AtaReclaimTokenProgram = "token" | "token-2022";
+type AtaReclaimTokenProgram = "token" | "token-2022";
 
 export interface WalletTokenAccountForReclaim {
   readonly address: string;
@@ -50,7 +50,7 @@ export type AtaReclaimSkipReason =
   | "active-entry-mint"
   | "non-zero-balance";
 
-export interface SkippedAta {
+interface SkippedAta {
   readonly address: string;
   readonly mint: string;
   readonly programId: AtaReclaimTokenProgram;
@@ -67,12 +67,12 @@ export interface AtaReclaimExclusions {
   readonly includeWsol?: boolean;
 }
 
-export interface AtaSelectionResult {
+interface AtaSelectionResult {
   readonly eligible: ReadonlyArray<ReclaimableAta>;
   readonly skipped: ReadonlyArray<SkippedAta>;
 }
 
-export interface CloseAccountBatchPlan {
+interface CloseAccountBatchPlan {
   readonly instructions: ReadonlyArray<TransactionInstruction>;
   readonly accounts: ReadonlyArray<ReclaimableAta>;
   readonly serializedBytes: number;

@@ -58,7 +58,7 @@ returns a partial account set as if it were the wallet's positions.
 - `engine/adapter-retry.ts`: `isRpcNetworkError`, `isRetriableError`,
   `isRateLimitError`, `isCircuitBreakerFailure`,
   `isAuthOrQuotaError`, `isEndpointCapabilityError`,
-  `isJsonRpcBatchUnsupportedError` (`CAPABILITY_COOLDOWN_MS`), `CircuitBreaker`
+  `isJsonRpcBatchUnsupportedError`, `CircuitBreaker`
   (`CLOSED`/`OPEN`/`HALF_OPEN`, threshold 3 / 30s in context wiring; only the
   execution owning the half-open trial id may release it — a stale pre-open
   execution cannot clear another trial's claim), `CircuitBreakerOpenError`,

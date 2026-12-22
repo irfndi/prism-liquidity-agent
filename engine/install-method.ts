@@ -2,7 +2,7 @@ import { existsSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
 
-export type InstallMethod = "tarball" | "curl" | "git" | "unknown";
+type InstallMethod = "tarball" | "curl" | "git" | "unknown";
 
 export function detectInstallMethod(): InstallMethod {
   const prismDir = join(homedir(), ".prism");

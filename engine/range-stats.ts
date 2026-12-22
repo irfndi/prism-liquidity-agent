@@ -18,15 +18,13 @@
 /** Conservative cold-start prior: strictly below 1 — never silently 100%. */
 export const DEFAULT_COLD_START_IN_RANGE_PCT = 0.65;
 /** Default subsequent snapshots inspected per rolling origin. */
-export const DEFAULT_TIME_IN_RANGE_HORIZON_STEPS = 6;
+const DEFAULT_TIME_IN_RANGE_HORIZON_STEPS = 6;
 /** Minimum rolling-origin samples before the estimate is considered empirical. */
-export const DEFAULT_TIME_IN_RANGE_MIN_SAMPLES = 5;
+const DEFAULT_TIME_IN_RANGE_MIN_SAMPLES = 5;
 /** Meteora single-position width cap (bins) mirrored by strategy-service. */
-export const RANGE_WIDTH_GATE_MAX_BINS = 70;
-/** Maximum half-width the 70-bin single-position cap can construct. */
-export const RANGE_WIDTH_GATE_MAX_HALF_WIDTH_BINS = Math.floor((RANGE_WIDTH_GATE_MAX_BINS - 1) / 2);
+const RANGE_WIDTH_GATE_MAX_BINS = 70;
 
-export interface EmpiricalTimeInRangeInput {
+interface EmpiricalTimeInRangeInput {
   /** Active-bin observations, oldest first. */
   readonly activeBinSeries: ReadonlyArray<number>;
   /** Hypothetical symmetric range half-width in bins around each origin. */
@@ -42,7 +40,7 @@ export interface EmpiricalTimeInRangeInput {
   readonly coldStartPrior?: number | undefined;
 }
 
-export interface EmpiricalTimeInRangeResult {
+interface EmpiricalTimeInRangeResult {
   /**
    * Fraction of time in range, in [0, 1] — matches fee-capture's
    * `timeInRangePct` units (NOT the 0–100 display percent in pnl.ts).
@@ -161,13 +159,13 @@ export function computeGeometricTotalWidthPct(halfWidthBins: number, binStep: nu
 }
 
 /** Required total geometric width percent for `±pct` (each side) coverage. */
-export function requiredTotalWidthPctForCoveragePct(minRangeHalfWidthPct: number): number {
+function requiredTotalWidthPctForCoveragePct(minRangeHalfWidthPct: number): number {
   if (!Number.isFinite(minRangeHalfWidthPct) || minRangeHalfWidthPct <= 0) return 0;
   return ((1 + minRangeHalfWidthPct / 100) ** 2 - 1) * 100;
 }
 
 /** Exact bin half-width needed to span `±minRangeHalfWidthPct` each side. */
-export function requiredHalfWidthBinsForCoveragePct(
+function requiredHalfWidthBinsForCoveragePct(
   binStep: number,
   minRangeHalfWidthPct: number,
 ): number {
@@ -183,7 +181,7 @@ export function requiredHalfWidthBinsForCoveragePct(
   return Math.max(0, Math.ceil(Math.log(1 + minRangeHalfWidthPct / 100) / Math.log(step)));
 }
 
-export interface RangeWidthGateInput {
+interface RangeWidthGateInput {
   readonly binStep: number;
   readonly halfWidthBins: number;
   readonly minRangeHalfWidthPct: number;
@@ -191,7 +189,7 @@ export interface RangeWidthGateInput {
   readonly maxWidthBins?: number | undefined;
 }
 
-export interface RangeWidthGateResult {
+interface RangeWidthGateResult {
   readonly ok: boolean;
   readonly totalWidthPct: number;
   readonly requiredTotalWidthPct: number;
@@ -263,7 +261,7 @@ export function rangeWidthGateCheck(input: RangeWidthGateInput): RangeWidthGateR
 
 // ─── Realized lifetime time-in-range counters (position metadata) ─────────────
 
-export const POSITION_RANGE_STATS_KEY_PREFIX = "position_range_stats:";
+const POSITION_RANGE_STATS_KEY_PREFIX = "position_range_stats:";
 
 export interface PositionRangeStats {
   readonly inRangeMs: number;

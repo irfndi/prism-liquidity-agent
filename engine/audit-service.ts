@@ -30,7 +30,7 @@ interface RiskResult {
  * bin-array bounds, drop only the per-bin rows. Readback type is unchanged
  * (PoolMetrics with empty bins); pre-compaction rows still parse as-is.
  */
-export function compactMetricsForAudit(metrics: PoolMetrics): PoolMetrics {
+function compactMetricsForAudit(metrics: PoolMetrics): PoolMetrics {
   const binArray: PoolMetrics["binArray"] = {
     lowerBinId: metrics.binArray.lowerBinId,
     upperBinId: metrics.binArray.upperBinId,

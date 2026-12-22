@@ -8,7 +8,7 @@ import { Effect, Fiber } from "effect";
  */
 export const SHUTDOWN_DRAIN_DEADLINE_MS = 90_000;
 
-export interface CycleDrainOptions {
+interface CycleDrainOptions {
   readonly isCycleInFlight: () => boolean;
   readonly deadlineMs?: number | undefined;
   readonly pollIntervalMs?: number | undefined;
@@ -56,7 +56,7 @@ export function interruptEngineFibers(
   });
 }
 
-export interface GracefulShutdownDeps {
+interface GracefulShutdownDeps {
   readonly signal: string;
   readonly isCycleInFlight: () => boolean;
   readonly deadlineMs?: number | undefined;

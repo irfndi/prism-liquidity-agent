@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   consultSystemOneJudgments,
   SYSTEMONE_DISABLED,
-  resolveSystemOneCredentials,
   resolveSystemOneTarget,
   type SystemOneConfigLike,
   type SystemOnePoolState,
@@ -128,20 +127,6 @@ function fixedFetch(response: Response): FixedFetch {
   };
   return { fetchImpl, calls };
 }
-
-describe("resolveSystemOneCredentials", () => {
-  it("reads CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, trimmed", () => {
-    expect(
-      resolveSystemOneCredentials({
-        CLOUDFLARE_ACCOUNT_ID: " acct ",
-        CLOUDFLARE_API_TOKEN: " tok ",
-      }),
-    ).toEqual({ accountId: "acct", apiToken: "tok" });
-  });
-  it("returns empty credentials when neither is set", () => {
-    expect(resolveSystemOneCredentials({})).toEqual({ accountId: "", apiToken: "" });
-  });
-});
 
 describe("consultSystemOneJudgments", () => {
   const pool: SystemOnePoolState = {

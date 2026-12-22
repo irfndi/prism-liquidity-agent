@@ -44,19 +44,19 @@ import { attachVecExtension, setupCustomSQLite } from "./db.js";
 import { getCurrentVersion } from "./version.js";
 import { getPrismConfigDir, getPrismDataDir, getPrismDbPath } from "./paths.js";
 
-export const BACKUP_MANIFEST_VERSION = 1;
-export const MANIFEST_FILE = "manifest.json";
-export const CHECKSUMS_FILE = "SHA256SUMS";
+const BACKUP_MANIFEST_VERSION = 1;
+const MANIFEST_FILE = "manifest.json";
+const CHECKSUMS_FILE = "SHA256SUMS";
 
-export type SqliteCheck = "ok" | "failed";
+type SqliteCheck = "ok" | "failed";
 
 /** Per-table row counts, measured on one database. */
-export interface TableCounts {
+interface TableCounts {
   readonly [table: string]: number;
 }
 
 /** Key/value pairs from a profile `.env` (values only, unquoted). */
-export interface ProfileEnv {
+interface ProfileEnv {
   readonly [key: string]: string;
 }
 
@@ -67,7 +67,7 @@ export interface BackupSource {
   readonly profileDir?: string;
 }
 
-export interface DatabaseBackupEntry {
+interface DatabaseBackupEntry {
   readonly sourcePath: string;
   readonly profileDir: string | null;
   /** Filename inside the archive directory. */
@@ -82,7 +82,7 @@ export interface DatabaseBackupEntry {
   readonly sqliteVersion: string;
 }
 
-export interface BackupManifest {
+interface BackupManifest {
   readonly manifestVersion: number;
   readonly createdAt: string;
   readonly prismVersion: string;
@@ -91,7 +91,7 @@ export interface BackupManifest {
   readonly databases: readonly DatabaseBackupEntry[];
 }
 
-export interface BackupResult {
+interface BackupResult {
   readonly dir: string;
   readonly manifestPath: string;
   readonly manifest: BackupManifest;
@@ -99,7 +99,7 @@ export interface BackupResult {
   readonly warnings: readonly string[];
 }
 
-export interface RestoreReportEntry {
+interface RestoreReportEntry {
   readonly artifact: string;
   readonly targetPath: string;
   /** Path the previous database was moved to, null when nothing was there. */
@@ -127,7 +127,7 @@ export interface RestoreReport {
 const INTERNAL_TABLE_PREFIXES = ["sqlite_", "_migrations", "vec_memory_"];
 
 /** A count that could not be measured (vec0 unavailable) is recorded as -1. */
-export const COUNT_UNKNOWN = -1;
+const COUNT_UNKNOWN = -1;
 
 function isUserTable(name: string): boolean {
   return !INTERNAL_TABLE_PREFIXES.some((prefix) => name.startsWith(prefix));
@@ -289,7 +289,7 @@ async function backupOne(
 }
 
 /** `KEY=value` lines of a profile `.env`, values unquoted. */
-export function parseProfileEnv(contents: string): ProfileEnv {
+function parseProfileEnv(contents: string): ProfileEnv {
   const out: Record<string, string> = {};
   for (const rawLine of contents.split("\n")) {
     const line = rawLine.trim();
@@ -424,7 +424,7 @@ export function discoverProfileDatabases(configRoot: string, dataRoot?: string):
  * Sources are de-duplicated by resolved path so two profiles sharing one
  * database do not archive it twice.
  */
-export interface BackupRotationResult {
+interface BackupRotationResult {
   readonly kept: readonly string[];
   readonly removed: readonly string[];
 }
@@ -471,7 +471,7 @@ function collectBackupCandidates(parent: string, current: string): BackupCandida
  * `currentDir`). Candidates are directories containing `manifest.json` plus
  * entries named `prism-backup-*`; unrelated files are never touched.
  */
-export function rotateBackupArchives(
+function rotateBackupArchives(
   parentDir: string,
   keep: number,
   currentDir: string,
@@ -918,7 +918,7 @@ function resolveRestoreTarget(
  * directory, and default sourcePath restores are refused unless the path is
  * inside an allowed Prism directory or explicitly allowlisted by the caller.
  */
-export interface RestoreOptions {
+interface RestoreOptions {
   readonly archiveDir: string;
   readonly targetDir?: string;
   readonly force?: boolean;

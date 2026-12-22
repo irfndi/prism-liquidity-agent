@@ -18,7 +18,7 @@ import { getOrcaPool } from "./venues/orca-readonly.js";
 import { getRaydiumPool } from "./venues/raydium-readonly.js";
 import type { FetchLike, ReadonlyRequestOptions } from "./venues/readonly-http.js";
 
-export interface VenueInspectOptions extends ReadonlyRequestOptions {
+interface VenueInspectOptions extends ReadonlyRequestOptions {
   readonly venue?: VenueId | undefined;
   /** Horizon for scheduled-fee averages (DLMM Pro inspector; default 12h). */
   readonly holdHorizonMs?: number | undefined;

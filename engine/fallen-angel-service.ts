@@ -35,7 +35,7 @@ export interface FallenAngelGateConfig {
   readonly maxTop10HolderPct: number;
 }
 
-export interface FallenAngelGateInput {
+interface FallenAngelGateInput {
   readonly poolTvlUsd: number;
   /** The token under scrutiny — the NON-stablecoin leg of the pair. */
   readonly assetMint: string;
@@ -44,7 +44,7 @@ export interface FallenAngelGateInput {
   readonly config: FallenAngelGateConfig;
 }
 
-export interface FallenAngelGateResult {
+interface FallenAngelGateResult {
   readonly qualified: boolean;
   /** Empty when qualified; one entry per failed check otherwise. */
   readonly reasons: ReadonlyArray<string>;

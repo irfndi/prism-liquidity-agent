@@ -77,7 +77,7 @@ export function computeUsdcInputAtomic(amount: bigint, decimals: number, price: 
 }
 
 /** Computes the buffered input amount needed for a priced token-to-token swap. */
-export function computeSwapInputAtomic(
+function computeSwapInputAtomic(
   outputAmount: bigint,
   outputDecimals: number,
   outputPriceUsd: number,

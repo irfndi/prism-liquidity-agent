@@ -29,7 +29,7 @@ export interface StalePositionReadThresholds {
   readonly staleExitMs: number;
 }
 
-export interface StalePositionReadStatus {
+interface StalePositionReadStatus {
   readonly stale: boolean;
   readonly forcedExit: boolean;
   /** True only on the `recordFailure` call that crosses the stale threshold (warn-once). */

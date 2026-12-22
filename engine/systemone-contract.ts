@@ -13,7 +13,7 @@ import type { EntryStrategySpec } from "./types.js";
 import type { JsonValue } from "./types.js";
 
 export const SYSTEMONE_CONTRACT_VERSION = "2026-12-20.v3";
-export const SYSTEMONE_STATE_SCHEMA_VERSION = 3;
+const SYSTEMONE_STATE_SCHEMA_VERSION = 3;
 export const SYSTEMONE_DEFAULT_HALVE_THRESHOLD = 0.35;
 export const SYSTEMONE_DEFAULT_DAILY_BUDGET_USD = 5;
 export const SYSTEMONE_MAX_DAILY_BUDGET_USD = 1_000;
@@ -39,8 +39,8 @@ export const SYSTEMONE_THRESHOLDS = {
   proposalSanityFloor: 0.5,
 } as const;
 
-export type SystemOneQuestionType = "noul" | "choice";
-export type SystemOneAlertSeverity = "noise" | "info" | "action_needed" | "critical";
+type SystemOneQuestionType = "noul" | "choice";
+type SystemOneAlertSeverity = "noise" | "info" | "action_needed" | "critical";
 
 export type SystemOneQuestionId =
   | "deposit_pick"
@@ -56,7 +56,7 @@ export type SystemOneQuestionId =
   | "proposal_sanity"
   | "alert_severity";
 
-export interface SystemOneQuestionSpec {
+interface SystemOneQuestionSpec {
   readonly id: SystemOneQuestionId;
   readonly type: SystemOneQuestionType;
   readonly instructions: string;
@@ -213,18 +213,6 @@ export function systemOneQuestionSetKey(questionIds: ReadonlyArray<SystemOneQues
   return `q:${[...new Set(questionIds)].sort().join(",")}`;
 }
 
-export const SYSTEMONE_DEPOSIT_CHOICES: ReadonlyArray<EntryStrategySpec> = [
-  "spot",
-  "curve",
-  "bidask",
-];
-export const SYSTEMONE_ALERT_SEVERITIES: ReadonlyArray<SystemOneAlertSeverity> = [
-  "noise",
-  "info",
-  "action_needed",
-  "critical",
-];
-
 /** Pool state contract (builder inputs). Raw activeBinId is deliberately not emitted. */
 export interface SystemOnePoolState {
   readonly poolAddress: string;
@@ -322,7 +310,7 @@ export function disabledJudgments(
   return { ...SYSTEMONE_DISABLED, failure, ...overrides };
 }
 
-export interface SystemOnePoolStatePayload {
+interface SystemOnePoolStatePayload {
   readonly address: string;
   readonly pair: string;
   readonly tvlUsd: number;
@@ -384,9 +372,7 @@ type MutablePoolPayload = {
  * volume/fees are emitted as null (never facts) plus the `measured` flags.
  */
 // oxlint-disable-next-line complexity -- optional-field omission checks across every state knob.
-export function buildSystemOnePoolStatePayload(
-  pool: SystemOnePoolState,
-): SystemOnePoolStatePayload {
+function buildSystemOnePoolStatePayload(pool: SystemOnePoolState): SystemOnePoolStatePayload {
   const feesKnown = pool.feeIlRatioKnown === true;
   const payload: MutablePoolPayload = {
     address: pool.poolAddress,
@@ -440,7 +426,7 @@ export function buildSystemOnePoolStatePayload(
   return payload;
 }
 
-export interface SystemOneHeuristicPayload {
+interface SystemOneHeuristicPayload {
   readonly feeIlRatio: number | null;
   readonly volumeAuthenticity: number;
   readonly binUtilization: number;
@@ -451,7 +437,7 @@ export interface SystemOneHeuristicPayload {
 
 type SystemOneUnitKey = keyof typeof SYSTEMONE_STATE_UNITS;
 
-export interface SystemOneStatePayload {
+interface SystemOneStatePayload {
   readonly schemaVersion: number;
   readonly contractVersion: string;
   readonly pool: SystemOnePoolStatePayload;
@@ -459,7 +445,7 @@ export interface SystemOneStatePayload {
   readonly units: Readonly<Partial<Record<SystemOneUnitKey, string>>>;
 }
 
-export const SYSTEMONE_STATE_UNITS = {
+const SYSTEMONE_STATE_UNITS = {
   tvlUsd: "USD",
   volume24hUsd: "USD/24h; null=unmeasured",
   fees24hUsd: "USD/24h; null=unmeasured/modeled",
@@ -518,7 +504,7 @@ function heuristicPayloadFor(pool: SystemOnePoolState): SystemOneHeuristicPayloa
   };
 }
 
-export function buildSystemOneStatePayload(pool: SystemOnePoolState): SystemOneStatePayload {
+function buildSystemOneStatePayload(pool: SystemOnePoolState): SystemOneStatePayload {
   const poolPayload = buildSystemOnePoolStatePayload(pool);
   const heuristic = heuristicPayloadFor(pool);
   return {
@@ -530,12 +516,12 @@ export function buildSystemOneStatePayload(pool: SystemOnePoolState): SystemOneS
   };
 }
 
-export interface SystemOneBatchPoolStatePayload {
+interface SystemOneBatchPoolStatePayload {
   readonly pool: SystemOnePoolStatePayload;
   readonly heuristic: SystemOneHeuristicPayload;
 }
 
-export interface SystemOneBatchStatePayload {
+interface SystemOneBatchStatePayload {
   readonly schemaVersion: number;
   readonly contractVersion: string;
   readonly cycle: {
@@ -631,11 +617,6 @@ export function buildSystemOneBatchRequest(
   );
 }
 
-/** Prefix used for per-pool questions in a single-pass batch. */
-export function systemOneBatchQuestionId(index: number, questionId: SystemOneQuestionId): string {
-  return `p${index}__${questionId}`;
-}
-
 // ─── Strict response validation (Effect Schema) ─────────────────────────────
 
 const NoulScoreSchema = Schema.Number.pipe(
@@ -659,7 +640,7 @@ const AlertSeverityAnswerSchema = Schema.Struct({
   confidence: Schema.optional(ConfidenceSchema),
 });
 
-export type SystemOneDecodedAnswer =
+type SystemOneDecodedAnswer =
   | { readonly kind: "noul"; readonly noul: number }
   | {
       readonly kind: "choice";
@@ -692,15 +673,15 @@ function decodeChoiceAnswer(
   }
 }
 
-export interface SystemOneValidatedAnswers {
+interface SystemOneValidatedAnswers {
   readonly ok: true;
   readonly answers: Readonly<Partial<Record<SystemOneQuestionId, SystemOneDecodedAnswer>>>;
 }
-export interface SystemOneInvalidAnswers {
+interface SystemOneInvalidAnswers {
   readonly ok: false;
   readonly failure: "invalid";
 }
-export type SystemOneAnswerValidationResult = SystemOneValidatedAnswers | SystemOneInvalidAnswers;
+type SystemOneAnswerValidationResult = SystemOneValidatedAnswers | SystemOneInvalidAnswers;
 
 function decodeAnswerForQuestion(
   id: SystemOneQuestionId,
@@ -718,7 +699,7 @@ function decodeAnswerForQuestion(
 }
 
 /** Strictly decode every required question; any missing/malformed -> invalid. */
-export function validateSystemOneAnswers(
+function validateSystemOneAnswers(
   answers: { readonly [key: string]: JsonValue },
   questionIds: ReadonlyArray<SystemOneQuestionId>,
 ): SystemOneAnswerValidationResult {
@@ -752,7 +733,7 @@ function choiceOf(
 }
 
 /** Normalized aggregate stress: max of the three atomic stress Nouls. */
-export function aggregateRegimeStress(
+function aggregateRegimeStress(
   drainRisk: number | null,
   washManipulation: number | null,
   spikeExhaustion: number | null,
@@ -765,7 +746,7 @@ export function aggregateRegimeStress(
 }
 
 // oxlint-disable-next-line complexity -- single projection of the fixed contract; splitting hides field coverage.
-export function judgmentsFromValidatedAnswers(
+function judgmentsFromValidatedAnswers(
   answers: Readonly<Partial<Record<SystemOneQuestionId, SystemOneDecodedAnswer>>>,
   estimatedCostUsd: number | null,
 ): SystemOneJudgments {
@@ -844,28 +825,7 @@ export function parseSystemOneBatchJudgments(
 
 // ─── Companion helpers ──────────────────────────────────────────────────────
 
-export interface SystemOneProposalSanityInput {
-  readonly action: string;
-  readonly confidence: number;
-  readonly positionSizeUsd?: number | null | undefined;
-  readonly portfolioValueUsd?: number | null | undefined;
-  readonly maxEntrySizeUsd?: number | null | undefined;
-  readonly reasoning?: string | undefined;
-}
-
-/** Build the compact, side-effect-free state for a proposal sanity question. */
-export function buildSystemOneProposalSanityState(input: SystemOneProposalSanityInput): JsonValue {
-  return {
-    action: input.action,
-    confidence: input.confidence,
-    positionSizeUsd: finiteOrNull(input.positionSizeUsd),
-    portfolioValueUsd: finiteOrNull(input.portfolioValueUsd),
-    maxEntrySizeUsd: finiteOrNull(input.maxEntrySizeUsd),
-    reasoning: (input.reasoning ?? "").slice(0, 500),
-  };
-}
-
-export interface SystemOneProposalSanityAnnotation {
+interface SystemOneProposalSanityAnnotation {
   readonly proposalSanityNoul: number | null;
   readonly threshold: number;
   readonly advisory: boolean;

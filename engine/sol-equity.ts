@@ -29,30 +29,6 @@ export function usdToSol(
 }
 
 /**
- * USD→SOL conversion with an explicit price-age bound. The adapter's price
- * cache already bounds how old a fetched price can be for the program path;
- * this form exists for callers that carry their own observation timestamp
- * (and for tests of the stale-price fail-closed rule): a price observed in
- * the future (clock skew), older than `maxAgeMs`, or with any non-finite
- * input converts to null.
- */
-export function usdToSolAtPrice(input: {
-  readonly valueUsd: number | null | undefined;
-  readonly solPriceUsd: number | null | undefined;
-  readonly priceObservedAtMs: number | null | undefined;
-  readonly nowMs: number;
-  readonly maxAgeMs: number;
-}): number | null {
-  const { nowMs, maxAgeMs } = input;
-  if (!Number.isFinite(nowMs) || !Number.isFinite(maxAgeMs) || maxAgeMs < 0) return null;
-  const observedAt = input.priceObservedAtMs;
-  if (observedAt == null || !Number.isFinite(observedAt)) return null;
-  if (observedAt > nowMs) return null;
-  if (nowMs - observedAt > maxAgeMs) return null;
-  return usdToSol(input.valueUsd, input.solPriceUsd);
-}
-
-/**
  * Drawdown percent from a baseline to a current value, denominated in
  * whatever unit both sides share. Null when the baseline is unknown
  * (missing/non-finite/non-positive) or the current value is missing or
@@ -70,26 +46,6 @@ export function drawdownPct(
   if (current >= baseline) return 0;
   const pct = ((baseline - current) / baseline) * 100;
   return Number.isFinite(pct) ? pct : null;
-}
-
-export interface DualDailyDrawdown {
-  /** USD daily drawdown pct, or null when the USD side is unknown. */
-  readonly usdPct: number | null;
-  /** SOL daily drawdown pct, or null when the SOL side is unknown. */
-  readonly solPct: number | null;
-}
-
-/** Daily drawdown in both denominations from dual baselines. */
-export function dualDailyDrawdown(input: {
-  readonly baselineUsd: number | null | undefined;
-  readonly equityUsd: number | null | undefined;
-  readonly baselineSol: number | null | undefined;
-  readonly equitySol: number | null | undefined;
-}): DualDailyDrawdown {
-  return {
-    usdPct: drawdownPct(input.baselineUsd, input.equityUsd),
-    solPct: drawdownPct(input.baselineSol, input.equitySol),
-  };
 }
 
 /**
@@ -113,68 +69,4 @@ export function solDailyDrawdownBreached(input: {
   const drawdown = input.drawdownPctSol;
   if (drawdown == null || !Number.isFinite(drawdown)) return false;
   return drawdown >= threshold;
-}
-
-export interface UnrealizedPnlSolInput {
-  /** Latest position mark (USD). */
-  readonly currentValueUsd: number;
-  /** Total fees claimed over the lifecycle (USD). */
-  readonly cumulativeFeesClaimedUsd: number;
-  /** Total farm rewards claimed, USD-priced portion (USD). */
-  readonly cumulativeRewardsClaimedUsd?: number | undefined;
-  /** Cost basis (USD). */
-  readonly depositedUsd: number;
-  /** SOL price (USD/SOL) captured at ENTER; null/non-positive = unknown. */
-  readonly entrySolPriceUsd: number | null | undefined;
-  /** Current live SOL price (USD/SOL); null/non-positive = unknown. */
-  readonly currentSolPriceUsd: number | null | undefined;
-}
-
-/**
- * Unrealized PnL denominated in SOL: proceeds (mark + claimed fees/rewards)
- * at the CURRENT SOL price minus basis at the ENTRY SOL price. Mirrors the
- * approximation documented on `computeRealizedPnlSol` (prior claims are
- * converted at the current price, not their claim-time prices). Null when
- * any component is unavailable — never fabricates a SOL figure.
- */
-export function computeUnrealizedPnlSol(input: UnrealizedPnlSolInput): number | null {
-  const proceedsUsd =
-    input.currentValueUsd +
-    input.cumulativeFeesClaimedUsd +
-    (input.cumulativeRewardsClaimedUsd ?? 0);
-  return computeRealizedPnlSolLike(proceedsUsd, input.depositedUsd, input);
-}
-
-function computeRealizedPnlSolLike(
-  proceedsUsd: number,
-  basisUsd: number,
-  prices: {
-    readonly entrySolPriceUsd: number | null | undefined;
-    readonly currentSolPriceUsd: number | null | undefined;
-  },
-): number | null {
-  if (!Number.isFinite(proceedsUsd) || !Number.isFinite(basisUsd)) return null;
-  const entryPrice = solPriceOrNull(prices.entrySolPriceUsd);
-  const currentPrice = solPriceOrNull(prices.currentSolPriceUsd);
-  if (entryPrice === null || currentPrice === null) return null;
-  const sol = proceedsUsd / currentPrice - basisUsd / entryPrice;
-  return Number.isFinite(sol) ? sol : null;
-}
-
-/**
- * Claimed fees (+ rewards) converted to SOL at the given price. This is a
- * point-in-time conversion of USD-priced claims, NOT a reconstruction of the
- * SOL amounts that landed at claim time (those are not retained) — display
- * and yield-observability only.
- */
-export function feesClaimedSol(input: {
-  readonly feesUsd: number | null | undefined;
-  readonly rewardsUsd?: number | null | undefined;
-  readonly solPriceUsd: number | null | undefined;
-}): number | null {
-  const fees = input.feesUsd;
-  if (fees == null || !Number.isFinite(fees)) return null;
-  const rewards = input.rewardsUsd ?? 0;
-  if (!Number.isFinite(rewards)) return null;
-  return usdToSol(fees + rewards, input.solPriceUsd);
 }

@@ -123,7 +123,7 @@ export type WireBytesSnapshot = {
   readonly local: WireHostStats;
 };
 
-export type WireWebSocketDirection = "sent" | "received" | "in" | "out";
+type WireWebSocketDirection = "sent" | "received" | "in" | "out";
 
 interface MutableWireStats {
   count: number;

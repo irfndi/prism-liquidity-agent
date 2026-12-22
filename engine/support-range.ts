@@ -35,9 +35,6 @@ export type { SupportRangePlan, SupportRangeReason } from "./types.js";
 
 export const SUPPORT_RANGE_DEFAULT_LOWER_PCT = 0.5;
 export const SUPPORT_RANGE_EXTENDED_LOWER_PCT = 0.7;
-export const SUPPORT_RANGE_DEFAULT_UPPER_PCT = 0.05;
-export const SUPPORT_RANGE_DEFAULT_ATH_EXTREME_PROXIMITY = 0.95;
-export const SUPPORT_RANGE_DEFAULT_INVALIDATION_STOP_PCT = 0.08;
 /** Minimum bins on each side: the SDK entry-range guard needs margin ≥ 1. */
 export const SUPPORT_RANGE_MIN_SIDE_BINS = 2;
 
@@ -50,14 +47,14 @@ export interface SupportRangeConfig {
   readonly maxWidthBins: number;
 }
 
-export interface SupportRangeTimeframe {
+interface SupportRangeTimeframe {
   readonly label: string;
   readonly closes: ReadonlyArray<number>;
   readonly highs?: ReadonlyArray<number> | undefined;
   readonly lows?: ReadonlyArray<number> | undefined;
 }
 
-export interface SupportRangeSupport {
+interface SupportRangeSupport {
   readonly level: number;
   readonly source: string;
   /** Fraction below currentPrice (0..1). */
@@ -166,7 +163,7 @@ export function isSupportRangeExtendedPeak(
   return Number.isFinite(athExtremeProximity) && signal.athProximity >= athExtremeProximity;
 }
 
-export interface SupportRangeTargetDecision {
+interface SupportRangeTargetDecision {
   readonly targetLowerPct: number;
   readonly reason: SupportRangeReason;
   readonly widened: boolean;
@@ -255,7 +252,7 @@ export function resolveSupportRangeTarget(input: {
   return { ...fromSupport, extendedPeak: false, support };
 }
 
-export interface SupportRangePlanInput {
+interface SupportRangePlanInput {
   readonly activeBinId: number;
   readonly binStep: number;
   readonly currentPrice: number;
@@ -429,7 +426,7 @@ export function supportRangeMaxWidthBins(maxRebalanceRangeBins: number | undefin
 }
 
 /** Persisted support-range entry metadata (for support-invalidation/timebox). */
-export interface SupportRangeEntryMeta {
+interface SupportRangeEntryMeta {
   readonly entryPriceUsd: number;
   readonly targetLowerPct: number;
   readonly actualLowerDropPct: number;
@@ -626,7 +623,7 @@ export function parseSupportRangeEntryMeta(raw: string | null): SupportRangeEntr
   return { ...core, ...support, ...flags, reason, allocation };
 }
 
-export interface SupportRangeLifecycleFacts {
+interface SupportRangeLifecycleFacts {
   readonly enabled: boolean;
   readonly meta: SupportRangeEntryMeta | null;
   readonly positionTimestampMs: number;
@@ -636,9 +633,9 @@ export interface SupportRangeLifecycleFacts {
   readonly maxHoldMs: number;
 }
 
-export type SupportRangeExitReason = "support-invalidated" | "timebox";
+type SupportRangeExitReason = "support-invalidated" | "timebox";
 
-export interface SupportRangeLifecycleVerdict {
+interface SupportRangeLifecycleVerdict {
   readonly exit: boolean;
   readonly reason: SupportRangeExitReason | null;
   readonly reasoning: string | null;

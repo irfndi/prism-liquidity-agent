@@ -29,7 +29,7 @@
  *  is `deltaBins * ln(1 + binStep / 10_000)` — no oracle needed. */
 export type ReturnSeries = ReadonlyArray<number>;
 
-export interface HerdingAssessment {
+interface HerdingAssessment {
   /** False when too few pool pairs had enough overlap to judge — consumers
    *  must treat an unknown assessment as "no opinion" (fail-open). */
   readonly known: boolean;
@@ -71,7 +71,7 @@ export function pearson(a: ReturnSeries, b: ReturnSeries): number | null {
   return cov / denom;
 }
 
-export interface HerdingOptions {
+interface HerdingOptions {
   /** Minimum aligned points per series before a pair counts (default 12 —
    *  one scan-hour at a 5-min cadence). */
   readonly minPoints?: number | undefined;
@@ -147,7 +147,7 @@ export function assessHerding(
   return buildHerdingAssessment(totals.sum, totals.count, totals.edges, opts.minPairs ?? 6);
 }
 
-export interface HerdingThresholds {
+interface HerdingThresholds {
   /** Block when edge density reaches this fraction (default 0.8 — ORCA's
    *  crash signature is near-total lockstep, not mild co-movement). */
   readonly edgeDensityThreshold?: number | undefined;
@@ -186,13 +186,13 @@ function median(samples: ReadonlyArray<number>): number {
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
-export const DEFAULT_APR_OUTLIER_PERCENTILE = 0.98;
+const DEFAULT_APR_OUTLIER_PERCENTILE = 0.98;
 /** A spike must at least double the pool's typical APR to count as euphoria —
  *  rank alone is too coarse on a 3-5 sample ring (any new all-time high ranks
  *  1.0, which would flag a steadily-climbing durable pool every cycle). */
-export const DEFAULT_APR_OUTLIER_MIN_SPIKE_RATIO = 2;
+const DEFAULT_APR_OUTLIER_MIN_SPIKE_RATIO = 2;
 
-export interface AprOutlierParams {
+interface AprOutlierParams {
   /** This pool's PRIOR fee-APR observations (newest-first), excluding the
    *  current one — the same ring the persistence gate stores. */
   readonly priorAprs: ReadonlyArray<number>;

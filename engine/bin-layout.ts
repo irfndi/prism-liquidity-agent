@@ -38,7 +38,7 @@ export const LB_PAIR_ACTIVE_SLICE = { offset: 76, length: 6 } as const;
 
 export const BIN_ARRAY_BINS_OFFSET = 56;
 export const BIN_SLOT_SIZE = 144;
-export const BINS_PER_ARRAY = 70;
+const BINS_PER_ARRAY = 70;
 
 const BIN_AMOUNT_X_OFFSET = 0;
 const BIN_AMOUNT_Y_OFFSET = 8;
@@ -46,7 +46,7 @@ const BIN_PRICE_OFFSET = 16;
 const BIN_SUPPLY_OFFSET = 32;
 const BIN_MIN_FIELDS_END = 48; // supply u128 ends at 32+16
 
-export interface ActiveSlice {
+interface ActiveSlice {
   readonly activeId: number;
   readonly binStep: number;
 }

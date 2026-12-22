@@ -23,9 +23,9 @@ export type VenueId =
   | "raydium-clmm"
   | "orca-whirlpool";
 
-export type VenuePricingModel = "bins" | "concentrated-ticks" | "constant-product";
+type VenuePricingModel = "bins" | "concentrated-ticks" | "constant-product";
 
-export type VenuePositionModel = "position-account" | "position-nft" | "fungible-lp";
+type VenuePositionModel = "position-account" | "position-nft" | "fungible-lp";
 
 /**
  * `claimable-fees`: fee income accrues separately from principal and must be
@@ -34,7 +34,7 @@ export type VenuePositionModel = "position-account" | "position-nft" | "fungible
  * value; there is no per-position claim, so adding fee claims on top of the
  * LP mark would double count (Raydium AMM v4 and CPMM).
  */
-export type VenueFeeAccounting = "claimable-fees" | "embedded-in-lp";
+type VenueFeeAccounting = "claimable-fees" | "embedded-in-lp";
 
 /**
  * `meteora-datapi`: the Meteora Data API supplies measured fees plus safety
@@ -43,7 +43,7 @@ export type VenueFeeAccounting = "claimable-fees" | "embedded-in-lp";
  * safety must come from on-chain mint authorities, blacklist checks and the
  * token-risk overlay — missing API metadata is unknown, never "clean".
  */
-export type VenueSafetySource = "meteora-datapi" | "onchain-and-token-risk-only";
+type VenueSafetySource = "meteora-datapi" | "onchain-and-token-risk-only";
 
 export interface VenueCapabilities {
   readonly id: VenueId;

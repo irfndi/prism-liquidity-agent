@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
  * from `owner`); both are carried through, never conflated.
  */
 
-export interface ExplorerBinPosition {
+interface ExplorerBinPosition {
   readonly binId: number;
   readonly positionXAtomic: string;
   readonly positionYAtomic: string;
@@ -46,7 +46,7 @@ export interface PoolPositionSlice {
   readonly upperBinId: number | null;
 }
 
-export interface BinOwnerRow {
+interface BinOwnerRow {
   readonly owner: string;
   readonly xAtomic: string;
   readonly yAtomic: string;
@@ -239,7 +239,7 @@ export interface DailyClose {
   readonly realizedPnlSol: number | null;
 }
 
-export interface DailyPnlDay {
+interface DailyPnlDay {
   readonly date: string;
   readonly pnlUsd: number | null;
   readonly pnlSol: number | null;
@@ -408,7 +408,7 @@ export function formatSol(value: number): string {
   return `${sign}${Math.abs(value).toFixed(4)} SOL`;
 }
 
-export interface ShareCardInput {
+interface ShareCardInput {
   readonly closes: ReadonlyArray<DailyClose & { readonly feesClaimedUsd: number }>;
   readonly openPositions: number;
   readonly walletLabel?: string | undefined;
@@ -416,7 +416,7 @@ export interface ShareCardInput {
   readonly nowMs: number;
 }
 
-export interface ShareCard {
+interface ShareCard {
   readonly payload: {
     readonly version: 1;
     readonly generatedAt: string;
@@ -440,7 +440,7 @@ export interface ShareCard {
   readonly text: string;
 }
 
-export const SHARE_METHODOLOGY =
+const SHARE_METHODOLOGY =
   "Prism ledger realized PnL: like-measured (entry overhead deducted, modeled close costs deducted). Unpriced closes excluded and counted, never $0.";
 
 /**

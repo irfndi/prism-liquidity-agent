@@ -198,8 +198,6 @@ function hasNetworkErrorCode<T>(err: T): boolean {
 
 /** Long quarantine for rejected/prepaid-exhausted endpoints (401/402/403). */
 export const AUTH_QUOTA_QUARANTINE_MS = 30 * 60_000;
-/** Endpoint-capability rotation cooldown (unsupported method / -32601). */
-export const CAPABILITY_COOLDOWN_MS = 60_000;
 const AUTH_QUOTA_STATUSES: ReadonlySet<number> = new Set([401, 402, 403]);
 
 function numericHttpStatus<T>(err: T): number | null {
@@ -431,7 +429,7 @@ export function isCircuitBreakerFailure<T>(err: T): boolean {
   return isRpcNetworkError(err) && !isEndpointCapabilityError(err) && !isAuthOrQuotaError(err);
 }
 
-export interface RetryOptions {
+interface RetryOptions {
   readonly maxRetries?: number;
   readonly baseDelayMs?: number;
   readonly maxDelayMs?: number;
@@ -500,7 +498,7 @@ export function retryEffectWithBackoff<T, E>(
 /** Cooldown length after a rate-limit failure: the provider's
  * `Retry-After` when present (already capped at 5 min by `retryAfterMs`),
  * else a 30s fallback matching the RPC circuit breaker's reset timeout. */
-export const RATE_LIMIT_COOLDOWN_FALLBACK_MS = 30_000;
+const RATE_LIMIT_COOLDOWN_FALLBACK_MS = 30_000;
 
 export function rateLimitCooldownMs<T>(
   err: T,
@@ -553,7 +551,7 @@ export class CircuitBreakerOpenError extends Error {
 
 export type CircuitBreakerState = "CLOSED" | "OPEN" | "HALF_OPEN";
 
-export interface CircuitBreakerOptions {
+interface CircuitBreakerOptions {
   readonly failureThreshold?: number;
   readonly resetTimeoutMs?: number;
 }

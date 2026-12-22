@@ -28,15 +28,9 @@ import {
   type QuarantineReason,
 } from "./ledger-classification.js";
 
-export type HoldBucket = "<1h" | "1-6h" | "6-48h" | ">48h" | "unknown";
+type HoldBucket = "<1h" | "1-6h" | "6-48h" | ">48h" | "unknown";
 
-export const HOLD_BUCKET_ORDER: ReadonlyArray<HoldBucket> = [
-  "<1h",
-  "1-6h",
-  "6-48h",
-  ">48h",
-  "unknown",
-];
+const HOLD_BUCKET_ORDER: ReadonlyArray<HoldBucket> = ["<1h", "1-6h", "6-48h", ">48h", "unknown"];
 
 const HOUR_MS = 3_600_000;
 
@@ -78,7 +72,7 @@ export interface HoldBucketClose {
   readonly exitReason: string | null;
 }
 
-export interface BucketStats {
+interface BucketStats {
   readonly closes: number;
   readonly pricedCloses: number;
   readonly wins: number;
@@ -112,13 +106,13 @@ export interface BucketSolStats {
   readonly expectancySol: number | null;
 }
 
-export interface HoldBucketRow extends BucketStats {
+interface HoldBucketRow extends BucketStats {
   readonly bucket: HoldBucket;
   readonly lane: string;
   readonly exitReason: string;
 }
 
-export interface HoldBucketTotal extends BucketStats {
+interface HoldBucketTotal extends BucketStats {
   readonly bucket: HoldBucket;
 }
 

@@ -47,7 +47,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
-export interface RugCheckRisk {
+interface RugCheckRisk {
   readonly name: string;
   readonly value: string | null;
   readonly description: string | null;
@@ -55,7 +55,7 @@ export interface RugCheckRisk {
   readonly level: string | null;
 }
 
-export interface RugCheckTopHolder {
+interface RugCheckTopHolder {
   readonly address: string;
   readonly owner: string | null;
   /** Holder share of supply, 0..100 (percent). */

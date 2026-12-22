@@ -24,9 +24,9 @@ export type SystemOneProtocol =
   | "systemone-compat";
 
 export const SYSTEMONE_MODELS_DEV_URL = "https://models.dev/api.json";
-export const SYSTEMONE_MODELS_DEV_TTL_MS = 24 * 60 * 60_000;
-export const SYSTEMONE_MODELS_DEV_TIMEOUT_MS = 5_000;
-export const SYSTEMONE_MODELS_DEV_CACHE_FILENAME = "models-dev-cache.json";
+const SYSTEMONE_MODELS_DEV_TTL_MS = 24 * 60 * 60_000;
+const SYSTEMONE_MODELS_DEV_TIMEOUT_MS = 5_000;
+const SYSTEMONE_MODELS_DEV_CACHE_FILENAME = "models-dev-cache.json";
 
 export interface SystemOneModelProfile {
   readonly id: string;
@@ -233,7 +233,7 @@ const MODEL_ALIASES = new Map<string, string>([
   ["jev-latest", "jev-1.14"],
 ]);
 
-export interface ModelsDevModelInfo {
+interface ModelsDevModelInfo {
   readonly providerId: string;
   readonly modelId: string;
   readonly contextWindowTokens: number | null;
@@ -313,13 +313,9 @@ export function normalizeSystemOneModelId(model: string): string {
   return BUILT_IN_PROFILES.has(suffix) ? suffix : suffix;
 }
 
-export function builtInSystemOneModelProfile(model: string): SystemOneModelProfile | null {
+function builtInSystemOneModelProfile(model: string): SystemOneModelProfile | null {
   const id = normalizeSystemOneModelId(model);
   return BUILT_IN_PROFILES.get(id) ?? null;
-}
-
-export function listSystemOneModelProfiles(): ReadonlyArray<SystemOneModelProfile> {
-  return [...BUILT_IN_PROFILES.values()];
 }
 
 /** Fallback profile when an operator selects an unknown/custom model. */
@@ -785,7 +781,7 @@ export function chunkSystemOneQuestions<T>(
   return chunks;
 }
 
-export interface LoadModelsDevOptions {
+interface LoadModelsDevOptions {
   readonly fetchImpl?: FetchLike | undefined;
   readonly cachePath?: string | undefined;
   readonly nowMs?: number | undefined;
@@ -794,7 +790,7 @@ export interface LoadModelsDevOptions {
   readonly enabled?: boolean | undefined;
 }
 
-export function defaultModelsDevCachePath(): string {
+function defaultModelsDevCachePath(): string {
   return join(getPrismDataDir(), SYSTEMONE_MODELS_DEV_CACHE_FILENAME);
 }
 
@@ -941,15 +937,4 @@ export async function loadModelsDevCapabilities(
   }));
   writeCacheFile(cachePath, { fetchedAt: nowMs, models: entries });
   return catalog;
-}
-
-/** Test hook: drop a cache file (never throws). */
-export function clearModelsDevCacheFileForTest(cachePath: string): void {
-  try {
-    if (existsSync(cachePath)) {
-      writeFileSync(cachePath, "");
-    }
-  } catch {
-    // ignore
-  }
 }

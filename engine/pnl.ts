@@ -88,7 +88,7 @@ export interface PositionCloseCostInput {
   readonly txCostUsd: number;
 }
 
-export interface PositionAnalytics {
+interface PositionAnalytics {
   readonly costBasisUsd: number;
   /** currentValue + cumulativeFees − costBasis. */
   readonly unrealizedPnlUsd: number;
@@ -161,7 +161,7 @@ export function computeTimeInRangePct(
  * win when present and observed (`trackedRangeMs > 0`); legacy rows fall
  * back to the current-OOR-stint approximation.
  */
-export function resolvePositionTimeInRangePct(
+function resolvePositionTimeInRangePct(
   input: Pick<PositionAnalyticsInput, "inRangeMs" | "trackedRangeMs" | "outOfRangeSinceMs">,
   ageMs: number,
   nowMs: number,
@@ -182,7 +182,7 @@ export function resolvePositionTimeInRangePct(
 }
 
 /** Modeled cost to close one position now, using the live or paper model. */
-export function estimatePositionCloseCostUsd(input: {
+function estimatePositionCloseCostUsd(input: {
   readonly depositedUsd: number;
   readonly cumulativeFeesClaimedUsd: number;
   readonly ageMs: number;
@@ -296,7 +296,7 @@ export interface NetRealizedPnlInput {
  * so live callers pass `basisUsd = depositedUsd` only — adding the overhead
  * again would double-subtract it.
  */
-export interface RealizedPnlSolInput {
+interface RealizedPnlSolInput {
   /** Final value + prior fees + rewards − close costs (USD); null = unpriced. */
   readonly proceedsUsd: number | null;
   /** Cost basis in the same identity as the USD realized figure (USD). */
@@ -419,7 +419,7 @@ export function computeNetRealizedPnlUsd(input: NetRealizedPnlInput): number {
  * `depositedUsd` was inflated without adjusting the value columns (which
  * distorted PnL and the trailing stop).
  */
-export interface CompoundCostBasisResult {
+interface CompoundCostBasisResult {
   readonly depositedUsd: number;
   readonly currentValueUsd: number;
   readonly highestValueUsd: number;
@@ -465,7 +465,7 @@ export function advanceEquityPeak(input: {
 // total deposits) — the same shape as the per-position model, extended to the
 // whole wallet.
 
-export interface PortfolioEquityInput {
+interface PortfolioEquityInput {
   /** Liquid wallet balance (native SOL + SPL), or null when unreadable. */
   readonly walletBalanceUsd: number | null;
   readonly positions: ReadonlyArray<{
@@ -476,7 +476,7 @@ export interface PortfolioEquityInput {
   }>;
 }
 
-export interface PortfolioEquity {
+interface PortfolioEquity {
   /** Current value of all positions. */
   readonly positionsValueUsd: number;
   /** Liquid wallet balance (same as input; 0 when unknown). */
@@ -806,7 +806,7 @@ export interface PaperClmmMarkInput {
 
 /** Paper mark split into USD legs, so exits can charge conversion costs to
  *  the token leg actually sold (quote-Y bids do not swap the SOL leg). */
-export interface PaperClmmMarkDetails {
+interface PaperClmmMarkDetails {
   readonly totalUsd: number;
   readonly xLegUsd: number;
   readonly yLegUsd: number;
@@ -844,7 +844,7 @@ function validEntryLegs(
   return { xUsd, yUsd };
 }
 
-export interface EntryLegsForMark {
+interface EntryLegsForMark {
   readonly entryAmountXUsd?: number;
   readonly entryAmountYUsd?: number;
 }

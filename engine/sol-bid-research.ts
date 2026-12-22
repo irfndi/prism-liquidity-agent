@@ -18,9 +18,6 @@ import { MAX_SINGLE_POSITION_WIDTH_BINS } from "./strategy-service.js";
 
 /** Default lower-edge drop for the decoded bot's median deep bid. */
 export const SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT = 0.71;
-/** Bounds for SOL_BID_RESEARCH_DEPTH_PCT. */
-export const SOL_BID_RESEARCH_MIN_DEPTH_PCT = 0.05;
-export const SOL_BID_RESEARCH_MAX_DEPTH_PCT = 0.95;
 /** Default modeled Jupiter exit shortfall on the token-X leg only. */
 export const SOL_BID_RESEARCH_DEFAULT_EXIT_SWAP_COST_PCT = 0.03;
 
@@ -33,7 +30,7 @@ export function solBidResearchActive(enabled: boolean | undefined, paperTrading:
   return enabled === true && paperTrading === true;
 }
 
-export type SolBidBandInfeasibleReason = "invalid-input" | "width-exceeded";
+type SolBidBandInfeasibleReason = "invalid-input" | "width-exceeded";
 
 export interface SolBidBandOk {
   readonly feasible: true;
@@ -51,14 +48,14 @@ export interface SolBidBandOk {
   readonly onchainFeasible: boolean;
 }
 
-export interface SolBidBandInfeasible {
+interface SolBidBandInfeasible {
   readonly feasible: false;
   readonly reason: SolBidBandInfeasibleReason;
   readonly requiredBinCount: number | null;
   readonly maxWidthBins: number;
 }
 
-export type SolBidBandResult = SolBidBandOk | SolBidBandInfeasible;
+type SolBidBandResult = SolBidBandOk | SolBidBandInfeasible;
 
 /** True when a band's bin count fits the single-position on-chain cap. */
 export function isSolBidOnchainFeasible(binCount: number): boolean {
@@ -158,12 +155,7 @@ export function resolveSolBidBand(input: {
   };
 }
 
-/** The band wholly-below-market invariant: upper offset is always -1. */
-export function solBidBandUpperOffset(band: SolBidBandOk): number {
-  return band.dipOffsetBins + band.halfWidthBins;
-}
-
-export interface SolBidFillFacts {
+interface SolBidFillFacts {
   readonly activeBinId: number | null | undefined;
   readonly upperBinId: number | null | undefined;
   readonly cumulativeFeesClaimedUsd: number | null | undefined;
@@ -189,7 +181,7 @@ export function solBidObservationIsFilled(facts: SolBidFillFacts): boolean {
   return active <= upper;
 }
 
-export interface SolBidPaperCloseCostsInput {
+interface SolBidPaperCloseCostsInput {
   readonly positionSizeUsd: number;
   readonly ageDays: number;
   readonly cumulativeGrossFeesUsd: number;
@@ -241,7 +233,7 @@ export function solBidFillMetadataKey(positionId: string): string {
   return `solbidfill:${positionId}`;
 }
 
-export interface SolBidFillAnchor {
+interface SolBidFillAnchor {
   readonly lowerBinId: number;
   readonly upperBinId: number;
   readonly lastRebalanceAt: number;

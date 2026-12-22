@@ -35,7 +35,7 @@ export interface ToxicGapInput {
   excessThresholdBps: number;
 }
 
-export interface ToxicGapVerdict {
+interface ToxicGapVerdict {
   known: boolean;
   toxic: boolean;
   gapBps: number | null;

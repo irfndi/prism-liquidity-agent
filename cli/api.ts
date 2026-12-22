@@ -19,7 +19,7 @@ export function credentialsFilePath(): string {
   return resolvePrismCredentialsFile();
 }
 
-export interface ApiResponse<T> {
+interface ApiResponse<T> {
   ok: boolean;
   status: number;
   data?: T;
@@ -33,7 +33,7 @@ export interface PrismCredentials {
 }
 
 /** JSON-serializable request body for the Prism Cloud API. */
-export type JsonBody = Readonly<Record<string, string | number | boolean | null>>;
+type JsonBody = Readonly<Record<string, string | number | boolean | null>>;
 
 async function readSuccessBody<T>(response: Response): Promise<ApiResponse<T>> {
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.

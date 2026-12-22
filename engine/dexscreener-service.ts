@@ -563,7 +563,7 @@ export async function getDexscreenerPoolStats(
 
 // ─── Multi-pair batch fetch ──────────────────────────────────────────────────
 
-export interface DexscreenerPoolsStatsOptions {
+interface DexscreenerPoolsStatsOptions {
   readonly baseFeeRates?: Readonly<Record<string, number>>;
   readonly baseUrl?: string | undefined;
   readonly timeoutMs?: number;

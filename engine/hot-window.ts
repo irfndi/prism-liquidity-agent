@@ -67,18 +67,18 @@ export interface HotWindowConfig {
   shortWindowVolume?: HotWindowShortWindowVolumeConfig | undefined;
 }
 
-export interface HotWindowShortWindowVolumeConfig {
+interface HotWindowShortWindowVolumeConfig {
   readonly minVolume1mUsd: number;
   readonly minVolume5mUsd: number;
 }
 
 /** One stored rolling-24h volume reading (tsMs = snapshot timestamp). */
-export interface ShortWindowVolumeReading {
+interface ShortWindowVolumeReading {
   readonly tsMs: number;
   readonly volume24hUsd: number;
 }
 
-export interface ShortWindowVolumes {
+interface ShortWindowVolumes {
   readonly volume1mUsd: number | null;
   readonly volume5mUsd: number | null;
 }
@@ -149,7 +149,7 @@ export function computeShortWindowVolumes(input: {
   };
 }
 
-export interface HotWindowVolumeSpikeConfig {
+interface HotWindowVolumeSpikeConfig {
   /** Trailing per-cycle readings forming the baseline (default 8). */
   baselineWindow: number;
   /** Current reading must exceed the baseline median by this factor. */
@@ -163,7 +163,7 @@ export interface HotWindowVolumeSpikeConfig {
 
 /** One per-cycle 24h-volume reading; callers pass oldest-first with the
  *  CURRENT reading as the last element. */
-export type VolumeSeries = ReadonlyArray<number>;
+type VolumeSeries = ReadonlyArray<number>;
 
 export interface VolumeSpikeResult {
   readonly isSpike: boolean;
@@ -204,7 +204,7 @@ export function detectVolumeSpike(params: {
   return { isSpike: ratio >= params.spikeRatio, ratio };
 }
 
-export interface HotWindowEnterInput {
+interface HotWindowEnterInput {
   config: HotWindowConfig;
   /** Measured Data-API 1h fee/TVL ratio (percent), or null when unmeasured. */
   feeTvlRatio1h: number | null;
@@ -391,7 +391,7 @@ export function evaluateHotWindowEnter(input: HotWindowEnterInput): HotWindowEnt
   return { qualify: true, sizeUsd: c.entrySizeUsd };
 }
 
-export interface HotWindowExitInput {
+interface HotWindowExitInput {
   config: HotWindowConfig;
   /** Milliseconds since the position entered. */
   ageMs: number;
@@ -401,7 +401,7 @@ export interface HotWindowExitInput {
   halted: boolean;
 }
 
-export interface HotWindowExitResult {
+interface HotWindowExitResult {
   exit: boolean;
   reason?: "timebox" | "oor" | "halt";
 }

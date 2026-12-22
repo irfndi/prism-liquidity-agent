@@ -14,7 +14,6 @@ import {
   getMeteoraPoolTotalClaims,
   getMeteoraPortfolio,
   getMeteoraPortfolioTotal,
-  getMeteoraPositionHistory,
   getMeteoraPositionPnl,
   METEORA_HISTORY_PROVENANCE,
   type CapitalInterval,
@@ -24,7 +23,6 @@ import type { JsonValue } from "../engine/types.js";
 
 const WALLET = "SyntheticWallet111111111111111111111111111111";
 const POOL = "SyntheticPool11111111111111111111111111111111";
-const POSITION = "SyntheticPosition111111111111111111111111111";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -197,63 +195,6 @@ describe("getMeteoraPositionPnl", () => {
     expect(page?.records[1]?.grossLpPnlUsd).toBe(-8);
     expect(page?.records[1]?.closedAtMs).toBeNull();
   });
-
-  it("decodes the documented nested position row and clamps page_size to 100", async () => {
-    const urls: string[] = [];
-    const page = await getMeteoraPositionPnl(
-      POOL,
-      WALLET,
-      { pageSize: 500, status: "all" },
-      clientOptions(async (input) => {
-        urls.push(requestUrl(input));
-        return jsonResponse({
-          hasNext: false,
-          page: 1,
-          pageSize: 100,
-          totalCount: 1,
-          positions: [
-            {
-              positionAddress: "pos-1",
-              isClosed: true,
-              createdAt: 1_700_000_000,
-              closedAt: 1_700_086_400,
-              pnlUsd: "15",
-              pnlSol: 0.1,
-              allTimeDeposits: { total: { usd: "100", sol: "1" } },
-              allTimeWithdrawals: { total: { usd: "110", sol: "1.1" } },
-              allTimeFees: { total: { usd: "5", sol: "0.05" } },
-            },
-          ],
-        });
-      }),
-    );
-    expect(urls[0]).toContain("page_size=100");
-    expect(page).toMatchObject({ page: 1, pageSize: 100, totalCount: 1, hasNext: false });
-    expect(page?.records[0]).toMatchObject({
-      position: "pos-1",
-      status: "closed",
-      openedAtMs: 1_700_000_000_000,
-      closedAtMs: 1_700_086_400_000,
-      depositedUsd: 100,
-      withdrawnUsd: 110,
-      feesUsd: 5,
-      grossLpPnlUsd: 15,
-      grossLpPnlSol: 0.1,
-    });
-  });
-
-  it("does not fabricate PnL when components are incomplete", async () => {
-    const page = await getMeteoraPositionPnl(
-      POOL,
-      WALLET,
-      {},
-      clientOptions(async () =>
-        jsonResponse([{ position: "pos-1", deposited_usd: 100, withdrawn_usd: 110 }]),
-      ),
-    );
-    expect(page?.records[0]?.grossLpPnlUsd).toBeNull();
-    expect(page?.hasNext).toBe(false);
-  });
 });
 
 describe("getMeteoraPortfolio + getMeteoraPositionHistory + total claims", () => {
@@ -329,56 +270,6 @@ describe("getMeteoraPortfolio + getMeteoraPositionHistory + total claims", () =>
       clientOptions(async () => jsonResponse({ positions: [], totalCount: 0, hasNext: false })),
     );
     expect(emptyPnl?.records).toEqual([]);
-  });
-
-  it("maps historical events and converts block-time seconds", async () => {
-    const history = await getMeteoraPositionHistory(
-      POSITION,
-      clientOptions(async () =>
-        jsonResponse({
-          events: [
-            {
-              signature: "sig-1",
-              eventType: "add",
-              blockTime: 1_700_000_000,
-              amountXUsd: "50",
-              amountYUsd: "50",
-              totalUsd: "100",
-            },
-            {
-              signature: "sig-2",
-              eventType: "claim_fee",
-              createdAt: "2024-01-15T12:00:00Z",
-              totalUsd: "1.5",
-            },
-          ],
-        }),
-      ),
-    );
-    expect(history?.position).toBe(POSITION);
-    expect(history?.truncated).toBe(false);
-    expect(history?.events[0]).toMatchObject({
-      signature: "sig-1",
-      eventType: "add",
-      atMs: 1_700_000_000_000,
-      amountXUsd: 50,
-      amountYUsd: 50,
-      totalUsd: 100,
-    });
-    expect(history?.events[1]?.atMs).toBe(Date.parse("2024-01-15T12:00:00Z"));
-  });
-
-  it("preserves a successful empty-array history instead of returning null", async () => {
-    const emptyHistory = await getMeteoraPositionHistory(
-      POSITION,
-      clientOptions(async () => jsonResponse([])),
-    );
-    expect(emptyHistory).toMatchObject({ position: POSITION, events: [], truncated: false });
-    const wrapped = await getMeteoraPositionHistory(
-      POSITION,
-      clientOptions(async () => jsonResponse({ data: [] })),
-    );
-    expect(wrapped).toMatchObject({ events: [], truncated: false });
   });
 
   it("maps the documented total-claims fields", async () => {

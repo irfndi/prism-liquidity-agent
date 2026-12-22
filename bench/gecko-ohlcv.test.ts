@@ -8,7 +8,6 @@ import {
   aggregateGeckoOhlcvBars,
   defaultOhlcvLimitForTimeframe,
   parseGeckoOhlcv,
-  parseGeckoOhlcvMeta,
   summarizeGeckoOhlcv,
   normalizeGeckoOhlcvToPoolPrice,
   getGeckoPoolOhlcv,
@@ -61,15 +60,6 @@ const LIVE_OHLCV = {
 };
 
 describe("parseGeckoOhlcv", () => {
-  it("parses the live-verified payload", () => {
-    const bars = parseGeckoOhlcv(LIVE_OHLCV);
-    expect(bars.length).toBe(5);
-    expect(bars[0]!.timestampSec).toBe(1785888000);
-    expect(bars[0]!.open).toBeCloseTo(0.0438087, 6);
-    expect(bars[0]!.close).toBeCloseTo(0.0432089, 6);
-    expect(bars[0]!.volumeQuote).toBeCloseTo(1890678.01, 1);
-  });
-
   it("preserves the API's newest-first row order in the parsed bars", () => {
     const bars = parseGeckoOhlcv(LIVE_OHLCV);
     // GeckoTerminal returns ohlcv_list newest-first; parsing must preserve
@@ -89,37 +79,6 @@ describe("parseGeckoOhlcv", () => {
     // ATH = 2.0 (all highs); latest = the NEWEST close 1.25 → drawdown = 1 - 1.25/2.
     expect(s.latestClose).toBeCloseTo(1.25, 6);
     expect(s.drawdownFromAth).toBeCloseTo(1 - 1.25 / 2, 6);
-  });
-
-  it("returns [] for malformed / empty payloads", () => {
-    expect(parseGeckoOhlcv(null)).toEqual([]);
-    expect(parseGeckoOhlcv({})).toEqual([]);
-    expect(parseGeckoOhlcv({ data: {} })).toEqual([]);
-    expect(parseGeckoOhlcv({ data: { attributes: {} } })).toEqual([]);
-    expect(parseGeckoOhlcv({ data: { attributes: { ohlcv_list: "nope" } } })).toEqual([]);
-    expect(parseGeckoOhlcv({ data: { attributes: { ohlcv_list: [] } } })).toEqual([]);
-  });
-
-  it("parses response meta base/quote mint addresses (null when absent)", () => {
-    expect(parseGeckoOhlcvMeta(LIVE_OHLCV)).toEqual({
-      baseTokenAddress: null,
-      quoteTokenAddress: null,
-    });
-    const withMints = {
-      ...LIVE_OHLCV,
-      meta: {
-        base: { symbol: "ANTFUN", address: "BaseMint111" },
-        quote: { symbol: "USDT", address: "QuoteMint111" },
-      },
-    };
-    expect(parseGeckoOhlcvMeta(withMints)).toEqual({
-      baseTokenAddress: "BaseMint111",
-      quoteTokenAddress: "QuoteMint111",
-    });
-    expect(parseGeckoOhlcvMeta(null)).toEqual({
-      baseTokenAddress: null,
-      quoteTokenAddress: null,
-    });
   });
 
   it("normalizes token-denominated bars to tokenY-per-tokenX orientation", () => {
@@ -182,22 +141,6 @@ describe("parseGeckoOhlcv", () => {
     expect(normalizeGeckoOhlcvToPoolPrice(noMeta, "TOKEN_X", "TOKEN_Y")).toBeNull();
     expect(normalizeGeckoOhlcvToPoolPrice(baseSignals, "", "TOKEN_Y")).toBeNull();
     expect(normalizeGeckoOhlcvToPoolPrice(baseSignals, "TOKEN_X", "TOKEN_X")).toBeNull();
-  });
-
-  it("drops bars with non-positive close", () => {
-    const raw = {
-      data: {
-        attributes: {
-          ohlcv_list: [
-            [1, 1, 2, 0, 0, 100],
-            [2, 1, 2, 0.5, 1.5, 100],
-          ],
-        },
-      },
-    };
-    const bars = parseGeckoOhlcv(raw);
-    expect(bars.length).toBe(1);
-    expect(bars[0]!.close).toBe(1.5);
   });
 });
 

@@ -11,28 +11,13 @@
  */
 import type { VenueCapabilities, VenueId } from "./venue.js";
 import { venueById } from "./venue.js";
-import type { VenueRange } from "./venue-model.js";
 
-export interface ConstantProductLpShareInput {
+interface ConstantProductLpShareInput {
   readonly lpAmountAtomic: bigint;
   readonly lpSupplyAtomic: bigint;
 }
 
-export interface ConstantProductLpPositionInput extends ConstantProductLpShareInput {
-  readonly reserveXAtomic: bigint;
-  readonly reserveYAtomic: bigint;
-  readonly decimalsX: number;
-  readonly decimalsY: number;
-  readonly priceXUsd: number | null | undefined;
-  readonly priceYUsd: number | null | undefined;
-}
-
-export interface ConstantProductLpValuation {
-  readonly share: number;
-  readonly valueUsd: number;
-}
-
-export interface TickRangeInput {
+interface TickRangeInput {
   readonly lowerTick: number;
   readonly upperTick: number;
   readonly tickSpacing: number;
@@ -44,7 +29,7 @@ export type TickRangeValidation =
   | { readonly valid: true }
   | { readonly valid: false; readonly reason: string };
 
-export interface AlignedTickRange {
+interface AlignedTickRange {
   readonly lowerTick: number;
   readonly upperTick: number;
 }
@@ -54,25 +39,6 @@ const MIN_SAFE_TICK = -1_000_000;
 const MAX_SAFE_TICK = 1_000_000;
 const TICK_BASE = 1.0001;
 const LN_TICK_BASE = Math.log(TICK_BASE);
-
-const Q64_MASK = (1n << 64n) - 1n;
-const Q64_SCALE_NUMBER = 2 ** 64;
-
-function isValidDecimals(decimals: number): boolean {
-  return Number.isSafeInteger(decimals) && decimals >= 0 && decimals <= 18;
-}
-
-function isFinitePositive(value: number | null | undefined): value is number {
-  return value != null && Number.isFinite(value) && value > 0;
-}
-
-function atomicToUnits(amountAtomic: bigint, decimals: number): number | null {
-  if (amountAtomic < 0n) return null;
-  const raw = Number(amountAtomic);
-  if (!Number.isFinite(raw)) return null;
-  const units = raw / 10 ** decimals;
-  return Number.isFinite(units) ? units : null;
-}
 
 function normalizeZero(value: number): number {
   return value === 0 ? 0 : value;
@@ -129,79 +95,6 @@ export function constantProductLpShare(input: ConstantProductLpShareInput): numb
   }
   if (!Number.isFinite(share) || share < 0 || share > 1) return null;
   return share;
-}
-
-/**
- * USD value of a constant-product LP position:
- * share × (reserveX in units × priceX + reserveY in units × priceY).
- *
- * Swap fees accrue inside the pool reserves, so this mark **includes accrued
- * fees** (embedded-in-lp accounting). Callers must not also credit fee claims
- * or paper fee accrual on top of this value — that double counts PnL.
- *
- * Requires valid integer decimals in 0..18, non-negative reserves, positive LP
- * amount and supply, and finite positive USD prices for both legs. No fallback
- * prices are ever fabricated. Returns `null` when the result is not finite or
- * not strictly positive.
- */
-interface ValidValuationInputs {
-  readonly decimalsX: number;
-  readonly decimalsY: number;
-  readonly priceXUsd: number;
-  readonly priceYUsd: number;
-}
-
-function validateValuationInputs(
-  input: ConstantProductLpPositionInput,
-): ValidValuationInputs | null {
-  if (!isValidDecimals(input.decimalsX) || !isValidDecimals(input.decimalsY)) return null;
-  if (input.reserveXAtomic < 0n || input.reserveYAtomic < 0n) return null;
-  if (!isFinitePositive(input.priceXUsd) || !isFinitePositive(input.priceYUsd)) return null;
-  return {
-    decimalsX: input.decimalsX,
-    decimalsY: input.decimalsY,
-    priceXUsd: input.priceXUsd,
-    priceYUsd: input.priceYUsd,
-  };
-}
-
-function constantProductReserveValueUsd(
-  input: ConstantProductLpPositionInput,
-  valid: ValidValuationInputs,
-  share: number,
-): number | null {
-  const unitsX = atomicToUnits(input.reserveXAtomic, valid.decimalsX);
-  const unitsY = atomicToUnits(input.reserveYAtomic, valid.decimalsY);
-  if (unitsX === null || unitsY === null) return null;
-  const valueUsd = share * (unitsX * valid.priceXUsd + unitsY * valid.priceYUsd);
-  return Number.isFinite(valueUsd) && valueUsd > 0 ? valueUsd : null;
-}
-
-export function valueConstantProductLpPosition(
-  input: ConstantProductLpPositionInput,
-): ConstantProductLpValuation | null {
-  const valid = validateValuationInputs(input);
-  if (valid === null) return null;
-  const share = constantProductLpShare({
-    lpAmountAtomic: input.lpAmountAtomic,
-    lpSupplyAtomic: input.lpSupplyAtomic,
-  });
-  if (share === null) return null;
-  const valueUsd = constantProductReserveValueUsd(input, valid, share);
-  if (valueUsd === null) return null;
-  return { share, valueUsd };
-}
-
-/**
- * Constant-product invariant `reserveX × reserveY` in atomic units. Returns
- * `null` when either reserve is negative.
- */
-export function constantProductInvariantK(
-  reserveXAtomic: bigint,
-  reserveYAtomic: bigint,
-): bigint | null {
-  if (reserveXAtomic < 0n || reserveYAtomic < 0n) return null;
-  return reserveXAtomic * reserveYAtomic;
 }
 
 /**
@@ -309,24 +202,6 @@ export function validateTickRange(input: TickRangeInput): TickRangeValidation {
 }
 
 /**
- * Round an integer tick to the nearest multiple of `tickSpacing`. Returns
- * `null` for non-integer/non-finite inputs, non-positive/non-integer spacing,
- * or a result outside the safe-integer range.
- */
-export function roundTickToSpacing(tick: number, tickSpacing: number): number | null {
-  if (!Number.isSafeInteger(tick)) return null;
-  if (!Number.isSafeInteger(tickSpacing) || tickSpacing <= 0) return null;
-  const tickBig = BigInt(tick);
-  const spacingBig = BigInt(tickSpacing);
-  const remainder = ((tickBig % spacingBig) + spacingBig) % spacingBig;
-  const floorMultiple = (tickBig - remainder) / spacingBig;
-  const roundedMultiple = floorMultiple + (remainder * 2n >= spacingBig ? 1n : 0n);
-  const result = Number(roundedMultiple * spacingBig);
-  if (!Number.isSafeInteger(result)) return null;
-  return normalizeZero(result);
-}
-
-/**
  * Expand a tick range outward onto tick-spacing multiples: lower rounded down
  * (floor multiple), upper rounded up (ceil multiple), widened to at least one
  * spacing when both land on the same multiple. Lower must not exceed upper;
@@ -378,44 +253,6 @@ export function alignTickRange(input: TickRangeInput): AlignedTickRange | null {
     lowerTick: normalizeZero(alignedLower),
     upperTick: normalizeZero(alignedUpper),
   };
-}
-
-/**
- * Approximate conversion of a Q64.64 square-root price to a JS number:
- * `sqrtPriceX64 / 2^64` (square the result for the token1/token0 price before
- * decimal adjustment). Read-only and lossy beyond double precision — never
- * use it to derive execution bounds or exact tick math. Negative bigints and
- * values whose conversion overflows to non-finite return `null`.
- */
-export function sqrtPriceX64ToNumber(sqrtPriceX64: bigint): number | null {
-  if (sqrtPriceX64 < 0n) return null;
-  const whole = sqrtPriceX64 >> 64n;
-  const fraction = sqrtPriceX64 & Q64_MASK;
-  const wholeNumber = Number(whole);
-  if (!Number.isFinite(wholeNumber)) return null;
-  const result = wholeNumber + Number(fraction) / Q64_SCALE_NUMBER;
-  if (!Number.isFinite(result)) return null;
-  return result;
-}
-
-/**
- * True when a venue range shape matches the venue's pricing model: `bins`
- * only for bin venues, `ticks` only for concentrated-tick venues, and `none`
- * only for constant-product venues. Unknown venues or range kinds fail closed.
- */
-export function rangeMatchesVenue(venue: VenueId, range: VenueRange): boolean {
-  const capabilities = capabilitiesForVenue(venue);
-  if (capabilities === null) return false;
-  switch (range.kind) {
-    case "bins":
-      return capabilities.pricingModel === "bins";
-    case "ticks":
-      return capabilities.pricingModel === "concentrated-ticks";
-    case "none":
-      return capabilities.pricingModel === "constant-product";
-    default:
-      return false;
-  }
 }
 
 /**

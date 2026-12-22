@@ -16,7 +16,7 @@ import {
  * or the pool price is unusable, so a missing mark can never fabricate a gain.
  */
 
-export function hasKnownEntryLegs(pos: PositionRecord, pool: PoolState): boolean {
+function hasKnownEntryLegs(pos: PositionRecord, pool: PoolState): boolean {
   return (
     pos.entryPriceUsd != null &&
     pos.entryPriceUsd > 0 &&

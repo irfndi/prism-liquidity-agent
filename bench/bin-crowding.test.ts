@@ -9,42 +9,9 @@ import { describe, expect, it } from "vitest";
 import {
   BIN_CROWDING_SHARE_THRESHOLD,
   binCrowdingVerdict,
-  computeActiveBinDensity,
   computeBinCrowding,
   type BinCrowdingMetrics,
 } from "../engine/bin-crowding.js";
-
-describe("computeActiveBinDensity", () => {
-  it("sums only bins inside the binStep-normalized price window", () => {
-    const bins = [
-      { binId: -2, usd: 30 },
-      { binId: -1, usd: 10 },
-      { binId: 0, usd: 20 },
-      { binId: 1, usd: 10 },
-      { binId: 2, usd: 30 },
-    ];
-    // ±2% around a 1% step includes exactly bins -1..+1 (40 of 100 USD).
-    expect(computeActiveBinDensity(bins, 0, 100, 100, 2)).toBeCloseTo(0.4, 9);
-    // A wider window captures the tails too.
-    expect(computeActiveBinDensity(bins, 0, 100, 100, 3)).toBeCloseTo(1, 9);
-  });
-
-  it("returns 0 for a dead/degenerate pool instead of fabricating depth", () => {
-    expect(computeActiveBinDensity([], 0, 100, 100, 2)).toBe(0);
-    expect(computeActiveBinDensity([{ binId: 0, usd: 50 }], 0, 0, 100, 2)).toBe(0);
-    expect(computeActiveBinDensity([{ binId: 0, usd: 50 }], 0, 100, 0, 2)).toBe(0);
-    expect(computeActiveBinDensity([{ binId: 0, usd: 50 }], 0, 100, 100, 0)).toBe(0);
-    expect(computeActiveBinDensity([{ binId: 0, usd: Number.NaN }], 0, 100, 100, 2)).toBe(0);
-  });
-
-  it("ignores bins parked far from the active bin", () => {
-    const far = [
-      { binId: 0, usd: 1 },
-      { binId: 500, usd: 99 },
-    ];
-    expect(computeActiveBinDensity(far, 0, 100, 100, 1)).toBeCloseTo(0.01, 9);
-  });
-});
 
 describe("computeBinCrowding", () => {
   it("treats an empty range as fully owned per bin", () => {

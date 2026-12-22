@@ -93,7 +93,7 @@ export interface AuditRow {
   readonly repaired?: boolean | null | undefined;
 }
 
-export interface AuditFinding {
+interface AuditFinding {
   readonly positionId: string;
   readonly status: AuditStatus;
   /** Signed USD gap between reported and re-derived realized. */

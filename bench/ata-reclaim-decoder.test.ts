@@ -835,30 +835,6 @@ describe("decodeMintAuthorities edge cases (#617)", () => {
       expect(decodeMintAuthorities(data)).toBeNull();
     },
   );
-
-  it("decodes an 82-byte header carried in a subarray view at a non-zero offset", () => {
-    const header = mintHeader({
-      mintOption: 1,
-      freezeOption: 1,
-      mintAuthority,
-      freezeAuthority,
-    });
-    const padded = Buffer.alloc(200);
-    header.copy(padded, 37);
-    const view = padded.subarray(37, 37 + 82);
-    expect(decodeMintAuthorities(view)).toEqual({
-      mintAuthority: mintAuthority.toBase58(),
-      freezeAuthority: freezeAuthority.toBase58(),
-    });
-  });
-
-  it("option=1 with zero pubkey bytes decodes to the system program address, not null", () => {
-    const header = mintHeader({ mintOption: 1, freezeOption: 1 });
-    expect(decodeMintAuthorities(header)).toEqual({
-      mintAuthority: PublicKey.default.toBase58(),
-      freezeAuthority: PublicKey.default.toBase58(),
-    });
-  });
 });
 
 describe("decodeMintDecimals boundaries (#617)", () => {

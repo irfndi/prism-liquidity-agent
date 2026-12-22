@@ -3,7 +3,6 @@ import { Effect } from "effect";
 import {
   effectGetOpenPositions,
   PositionCrawlCache,
-  parseOpenPortfolio,
   parseOpenPosition,
   type FetchImpl,
 } from "../engine/datapi-position-service.js";
@@ -43,39 +42,6 @@ const SAMPLE_POOL_FIXTURE = {
 };
 
 describe("parseOpenPortfolio", () => {
-  it("parses a real-ish /portfolio/open payload into OpenPosition[]", () => {
-    const positions = parseOpenPortfolio(SAMPLE_POOL_FIXTURE);
-    expect(positions).toHaveLength(2);
-
-    const first = positions[0]!;
-    expect(first.poolAddress).toBe("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6");
-    expect(first.positionId).toBe("Bqhq7H7MdU7MBvFMKQHmCQMUc6pKvN8W6s8k7xFp3jCj");
-    expect(first.tokenX).toBe("So11111111111111111111111111111111111111112");
-    expect(first.tokenY).toBe("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
-    expect(first.lowerBin).toBe(1050);
-    expect(first.upperBin).toBe(1100);
-    expect(first.currentBin).toBe(1075);
-    expect(first.depositedUsd).toBeCloseTo(1250.5);
-    expect(first.valueUsd).toBeCloseTo(1320.25);
-    expect(first.pnlUsd).toBeCloseTo(69.75);
-    expect(first.createdAt).toBe(1750000000000);
-
-    // camelCase variant is also mapped
-    const second = positions[1]!;
-    expect(second.poolAddress).toBe("9DTp6uAqfkPmgBTSfb4kCVTjjHzzmPoJLY9VND6tVLVW");
-    expect(second.positionId).toBe("kAJ1wR3QAvb4RsVjS8oVoFjDGTc679wJYmUmknUF5HwM");
-    expect(second.currentBin).toBe(2560);
-  });
-
-  it("tolerates unknown/missing fields without throwing", () => {
-    // No pools key (e.g. the API's validation-error envelope or a schema change)
-    expect(parseOpenPortfolio({ message: "user: Validation error: invalid_pubkey" })).toEqual([]);
-    expect(parseOpenPortfolio(null)).toEqual([]);
-    expect(parseOpenPortfolio({ pools: "not-an-array" })).toEqual([]);
-    // A position missing identity fields is dropped, not thrown
-    expect(parseOpenPortfolio({ pools: [{ value_usd: 5 }] })).toEqual([]);
-  });
-
   it("drops a position that lacks a usable identity pair", () => {
     expect(parseOpenPosition({ pool: "PoolABC", lower_bin_id: 1, upper_bin_id: 2 })).toBeNull();
   });

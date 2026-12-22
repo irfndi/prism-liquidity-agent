@@ -17,7 +17,7 @@ const CycleHealthSchema = Schema.Struct({
   solPriceUsd: Schema.optional(Schema.NullOr(Schema.Number)),
 });
 
-export type CycleHealthRecord = Schema.Schema.Type<typeof CycleHealthSchema>;
+type CycleHealthRecord = Schema.Schema.Type<typeof CycleHealthSchema>;
 
 const CycleHealthJsonSchema = Schema.fromJsonString(CycleHealthSchema);
 
@@ -56,9 +56,4 @@ export function takeRpc429Count(): number {
   const value = rpc429Counter;
   rpc429Counter = 0;
   return value;
-}
-
-/** Test/reset seam for the module-level counter. */
-export function resetRpc429Count(): void {
-  rpc429Counter = 0;
 }

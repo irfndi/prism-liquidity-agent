@@ -8,74 +8,10 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  renderBinDistributionBar,
   renderDailyCalendarHeatmap,
   renderPnlSparkline,
   renderPositionRangeBar,
 } from "../engine/ascii-charts.js";
-
-describe("renderBinDistributionBar", () => {
-  it("renders bars with the active-bin marker and a position span", () => {
-    const bins = [
-      { binId: 0, usd: 1 },
-      { binId: 1, usd: 2 },
-      { binId: 2, usd: 3 },
-      { binId: 3, usd: 2 },
-      { binId: 4, usd: 1 },
-    ];
-    const rendered = renderBinDistributionBar(bins, 2, { lowerBinId: 1, upperBinId: 3 }, 8);
-    expect(rendered).toBe("▃ ▆ ▲ ▆▃\n  [───] ");
-    expect(rendered.split("\n")).toHaveLength(2);
-    expect(rendered.split("\n")[0]).toHaveLength(8);
-    expect(rendered.split("\n")[1]).toHaveLength(8);
-  });
-
-  it("omits the marker when the active bin is outside the fetched bins", () => {
-    const rendered = renderBinDistributionBar(
-      [
-        { binId: 0, usd: 1 },
-        { binId: 1, usd: 1 },
-        { binId: 2, usd: 1 },
-        { binId: 3, usd: 1 },
-        { binId: 4, usd: 1 },
-        { binId: 5, usd: 1 },
-        { binId: 6, usd: 1 },
-        { binId: 7, usd: 1 },
-      ],
-      99,
-      { lowerBinId: 2, upperBinId: 4 },
-      8,
-    );
-    expect(rendered).not.toContain("▲");
-    expect(rendered.split("\n")[1]).toBe("  [─]   ");
-  });
-
-  it("returns an empty string for no usable bins", () => {
-    expect(renderBinDistributionBar([], 0, { lowerBinId: 0, upperBinId: 1 }, 20)).toBe("");
-    expect(
-      renderBinDistributionBar([{ binId: 0, usd: Number.NaN }], 0, {
-        lowerBinId: 0,
-        upperBinId: 1,
-      }),
-    ).toBe("");
-  });
-
-  it("clamps tiny widths to the minimum usable bar", () => {
-    const rendered = renderBinDistributionBar(
-      [
-        { binId: 0, usd: 1 },
-        { binId: 1, usd: 2 },
-        { binId: 2, usd: 3 },
-        { binId: 3, usd: 2 },
-        { binId: 4, usd: 1 },
-      ],
-      2,
-      { lowerBinId: 1, upperBinId: 3 },
-      2,
-    );
-    expect(rendered.split("\n")[0]).toHaveLength(8);
-  });
-});
 
 describe("renderPositionRangeBar", () => {
   it("marks range brackets, entry E and current C", () => {

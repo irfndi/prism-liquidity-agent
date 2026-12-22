@@ -8,9 +8,8 @@ import {
   ENV_ONLY_KEYS,
   classifyConfigKeyForMigration,
   isEnvOnlyConfigKey,
-  reloadConfigSnapshot,
 } from "../engine/config-service.js";
-import { ConfigProvider } from "effect";
+
 import { admitConfigTomlValues } from "../engine/config-toml.js";
 import { resolvePrismApiBaseUrl, resolvePrismCredentialsFile } from "../engine/paths.js";
 import {
@@ -423,39 +422,5 @@ describe("env-only classification + loadConfig precedence", () => {
     expect(classifyConfigKeyForMigration("PYTH_ENABLED")).toBe("secret-env");
     expect(classifyConfigKeyForMigration("DEXSCREENER_API_URL")).toBe("secret-env");
     expect(classifyConfigKeyForMigration("PRISM_CREDENTIALS_FILE")).toBe("secret-env");
-  });
-
-  it("loadConfig resolves the layered record: env record values land on AppConfig", async () => {
-    const record = {
-      ...process.env,
-      DEXSCREENER_API_URL: "https://record-dex.example",
-      GECKO_TERMINAL_API_URL: "https://record-gecko.example",
-      DEFILLAMA_COINS_API_URL: "https://record-defillama.example",
-      COINGECKO_API_KEY: "record-cg-key",
-      PRISM_API_URL: "https://record-prism.example",
-      PRISM_CREDENTIALS_FILE: "/record/creds.json",
-      PYTH_API_KEY: "record-pyth-key",
-      PYTH_BASE_URL: "https://record-pyth.example",
-      PYTH_ENABLED: "true",
-      PYTH_MAX_STALENESS_MS: "30000",
-    };
-    const cfg = await Effect.runPromise(
-      reloadConfigSnapshot.pipe(
-        Effect.provideService(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromEnvRecord(record, { preserveEmptyStrings: true }),
-        ),
-      ),
-    );
-    expect(cfg.dexscreenerApiUrl).toBe("https://record-dex.example");
-    expect(cfg.geckoTerminalApiUrl).toBe("https://record-gecko.example");
-    expect(cfg.defillamaCoinsApiUrl).toBe("https://record-defillama.example");
-    expect(cfg.coingeckoApiKey).toBe("record-cg-key");
-    expect(cfg.prismApiUrl).toBe("https://record-prism.example");
-    expect(cfg.prismCredentialsFile).toBe("/record/creds.json");
-    expect(cfg.pythApiKey).toBe("record-pyth-key");
-    expect(cfg.pythBaseUrl).toBe("https://record-pyth.example");
-    expect(cfg.pythEnabled).toBe(true);
-    expect(cfg.pythMaxStalenessMs).toBe(30_000);
   });
 });

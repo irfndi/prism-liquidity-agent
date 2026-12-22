@@ -14,19 +14,19 @@ export interface ReadonlyRequestOptions {
   readonly timeoutMs?: number;
 }
 
-export const DEFAULT_READONLY_TIMEOUT_MS = 10_000;
+const DEFAULT_READONLY_TIMEOUT_MS = 10_000;
 
-export interface JsonFetchSuccess {
+interface JsonFetchSuccess {
   readonly ok: true;
   readonly body: unknown;
 }
 
-export interface JsonFetchFailure {
+interface JsonFetchFailure {
   readonly ok: false;
   readonly error: string;
 }
 
-export type JsonFetchResult = JsonFetchSuccess | JsonFetchFailure;
+type JsonFetchResult = JsonFetchSuccess | JsonFetchFailure;
 
 const DECIMAL_RE = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 

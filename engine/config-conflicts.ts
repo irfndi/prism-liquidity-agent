@@ -7,7 +7,7 @@
 
 import { hotWindowEmptyDepthBandReason } from "./hot-window.js";
 
-export type EntryCapConflictCode =
+type EntryCapConflictCode =
   | "min-ticket-unreachable"
   | "min-ticket-open-positions"
   | "min-ticket-hot-window"
@@ -21,7 +21,7 @@ export interface EntryCapConflict {
   readonly recommendations: ReadonlyArray<string>;
 }
 
-export interface MinTicketCapInput {
+interface MinTicketCapInput {
   readonly minEntrySizeUsd?: number | undefined;
   readonly minEntrySizePct?: number | undefined;
   /** Dust floor ENTRY_SIZE_FLOOR_USD (runtime min-ticket term, default $10). */
@@ -32,7 +32,7 @@ export interface MinTicketCapInput {
   readonly equityUsd?: number | null | undefined;
 }
 
-export interface EntryCapConflictInput extends MinTicketCapInput {
+interface EntryCapConflictInput extends MinTicketCapInput {
   /** MAX_OPEN_POSITIONS: flags when slots × effectiveMinTicket exceeds equity. */
   readonly maxOpenPositions?: number | undefined;
   readonly hotWindowEnabled?: boolean | undefined;

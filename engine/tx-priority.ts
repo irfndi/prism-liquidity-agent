@@ -10,7 +10,7 @@ import type { JsonValue } from "./types.js";
 /** Default hard cap on total priority fee per transaction: 0.0001 SOL. */
 const DEFAULT_MAX_PRIORITY_FEE_LAMPORTS = 100_000;
 /** Default per-CU priority fee price: 0 = no priority-fee instruction added. */
-export const DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS = 0;
+const DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS = 0;
 /** Solana's maximum transaction compute-unit limit; the conservative cap basis. */
 export const MAX_TRANSACTION_COMPUTE_UNITS = 1_400_000;
 /** Jito's read-only non-signer marker pubkey that opts a tx out of fronting. */
@@ -18,11 +18,11 @@ export const JITO_DONTFRONT_PUBKEY = new PublicKey("jitodontfront111111111111111
 /** ComputeBudget instruction discriminant for SetComputeUnitLimit. */
 const SET_COMPUTE_UNIT_LIMIT_DISCRIMINANT = 2;
 /** Default TTL for the dynamic priority-fee estimate. */
-export const DEFAULT_PRIORITY_FEE_CACHE_TTL_MS = 10_000;
+const DEFAULT_PRIORITY_FEE_CACHE_TTL_MS = 10_000;
 /** Default wall-clock timeout for one priority-fee RPC round trip. */
-export const PRIORITY_FEE_RPC_TIMEOUT_MS = 5_000;
+const PRIORITY_FEE_RPC_TIMEOUT_MS = 5_000;
 
-export interface CappedPriorityFeeParams {
+interface CappedPriorityFeeParams {
   readonly computeUnitLimit: number;
   readonly microLamports: number;
   readonly maxFeeLamports?: number;
@@ -189,7 +189,7 @@ export function resolveComputeUnitLimit(
 }
 
 /** One scan of every explicit ComputeBudget limit. */
-export interface ComputeUnitLimitScan {
+interface ComputeUnitLimitScan {
   /** Every decodable SetComputeUnitLimit value, in instruction order. */
   readonly limits: ReadonlyArray<number>;
   /**
@@ -306,7 +306,7 @@ export function resolveLastComputeUnitLimitFromMessage(message: VersionedMessage
 // error — a fee market outage must never block execution.
 
 /** Named provider choice; "auto" detects Helius from the RPC URL. */
-export type PriorityFeeProvider = "auto" | "helius" | "portable";
+type PriorityFeeProvider = "auto" | "helius" | "portable";
 
 /** One JSON-RPC request the estimator needs performed. */
 export interface PriorityFeeRpcRequest {
@@ -337,9 +337,7 @@ function jsonNumber(value: JsonValue | undefined): number | null {
 }
 
 /** Default transport: POST a JSON-RPC envelope and surface `result`/`error`. */
-export async function defaultPriorityFeeRpcFetcher(
-  request: PriorityFeeRpcRequest,
-): Promise<JsonValue> {
+async function defaultPriorityFeeRpcFetcher(request: PriorityFeeRpcRequest): Promise<JsonValue> {
   const response = await fetch(request.url, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -407,7 +405,7 @@ export function dynamicPriorityFeeCacheSize(): number {
 }
 
 /** Full estimator inputs; every config value arrives as a plain number. */
-export interface DynamicPriorityFeeParams {
+interface DynamicPriorityFeeParams {
   readonly rpcUrl: string;
   /** Required for the lamport cap: worst-case CU the price will apply to. */
   readonly computeUnitLimit: number;

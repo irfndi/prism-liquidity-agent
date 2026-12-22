@@ -1,15 +1,7 @@
 import { describe, expect, it } from "vitest";
-import {
-  getRaydiumPool,
-  listRaydiumPoolsByTvl,
-  parseRaydiumPool,
-} from "../engine/venues/raydium-readonly.js";
+import { getRaydiumPool, parseRaydiumPool } from "../engine/venues/raydium-readonly.js";
 import { getOrcaPool, parseOrcaPool } from "../engine/venues/orca-readonly.js";
-import {
-  getDammV2Pool,
-  listDammV2Pools,
-  parseDammV2Pool,
-} from "../engine/venues/damm-v2-readonly.js";
+import { getDammV2Pool, parseDammV2Pool } from "../engine/venues/damm-v2-readonly.js";
 import type { FetchLike } from "../engine/venues/readonly-http.js";
 import bs58 from "bs58";
 import { venueById } from "../engine/venue.js";
@@ -442,96 +434,6 @@ describe("raydium-readonly", () => {
     );
     await expect(getRaydiumPool("\uD800", { fetchImpl })).resolves.toBeNull();
     expect(calls).toEqual([]);
-  });
-
-  it("listRaydiumPoolsByTvl uses list-v2 cursor params and omits poolType=all", async () => {
-    const body = {
-      success: true,
-      data: {
-        data: [raydiumClmmRow, raydiumCpmmRow],
-        nextPageId: "cursor-2",
-      },
-    };
-    const { fetchImpl, calls } = capturingFetch(async () => jsonResponse(body));
-    const page = await listRaydiumPoolsByTvl({
-      limit: 2,
-      nextPageId: "cursor-1",
-      fetchImpl,
-    });
-    expect(page).not.toBeNull();
-    if (page === null) return;
-    expect(page.pools.map((pool) => pool.venue)).toEqual(["raydium-clmm", "raydium-cpmm"]);
-    expect(page.nextPageId).toBe("cursor-2");
-    expect(calls).toHaveLength(1);
-    const url = new URL(calls[0] ?? "");
-    expect(url.origin + url.pathname).toBe("https://api-v3.raydium.io/pools/info/list-v2");
-    expect(url.searchParams.get("sortField")).toBe("liquidity");
-    expect(url.searchParams.get("sortType")).toBe("desc");
-    expect(url.searchParams.get("size")).toBe("2");
-    expect(url.searchParams.get("nextPageId")).toBe("cursor-1");
-    expect(url.searchParams.has("poolType")).toBe(false);
-    for (const pool of page.pools) {
-      expect(pool.statsSource).toBe("raydium-api-v3");
-      expect(pool.source).toBe(calls[0]);
-    }
-
-    const standard = await listRaydiumPoolsByTvl({
-      limit: 1,
-      poolType: "Standard",
-      fetchImpl: fetchJson(body),
-    });
-    expect(standard?.pools).toHaveLength(2);
-  });
-
-  it("listRaydiumPoolsByTvl fails closed on malformed envelopes/rows and invalid options", async () => {
-    await expect(
-      listRaydiumPoolsByTvl({
-        limit: 0,
-        fetchImpl: fetchJson({ success: true, data: { data: [] } }),
-      }),
-    ).resolves.toBeNull();
-    await expect(
-      listRaydiumPoolsByTvl({
-        limit: 5,
-        nextPageId: "   ",
-        fetchImpl: fetchJson({ success: true, data: { data: [] } }),
-      }),
-    ).resolves.toBeNull();
-    await expect(
-      listRaydiumPoolsByTvl({
-        limit: 5,
-        fetchImpl: fetchJson({ success: true, data: { data: "bad", nextPageId: null } }),
-      }),
-    ).resolves.toBeNull();
-    await expect(
-      listRaydiumPoolsByTvl({
-        limit: 5,
-        fetchImpl: fetchJson({ success: true, data: { data: [null, 1, "x"], nextPageId: null } }),
-      }),
-    ).resolves.toBeNull();
-    await expect(
-      listRaydiumPoolsByTvl({
-        limit: 5,
-        fetchImpl: fetchJson({ success: true, data: { data: [raydiumAmmRow], nextPageId: 42 } }),
-      }),
-    ).resolves.toBeNull();
-    await expect(
-      listRaydiumPoolsByTvl({ limit: 5, fetchImpl: httpErrorFetch(503) }),
-    ).resolves.toBeNull();
-    await expect(
-      listRaydiumPoolsByTvl({ limit: 5, fetchImpl: rejectingFetch }),
-    ).resolves.toBeNull();
-
-    const mixed = await listRaydiumPoolsByTvl({
-      limit: 5,
-      fetchImpl: fetchJson({
-        success: true,
-        data: { data: [raydiumAmmRow, { id: "broken" }], nextPageId: null },
-      }),
-    });
-    expect(mixed).not.toBeNull();
-    expect(mixed?.pools).toHaveLength(1);
-    expect(mixed?.nextPageId).toBeNull();
   });
 });
 
@@ -1023,54 +925,6 @@ describe("damm-v2-readonly", () => {
     const { fetchImpl, calls } = capturingFetch(async () => jsonResponse(dammV2PoolFixture));
     await expect(getDammV2Pool("\uD800", { fetchImpl })).resolves.toBeNull();
     expect(calls).toEqual([]);
-  });
-
-  it("listDammV2Pools maps pagination and skips malformed rows", async () => {
-    const body = {
-      total: 2,
-      pages: 3,
-      current_page: 1,
-      page_size: 20,
-      data: [dammV2PoolFixture],
-    };
-    const { fetchImpl, calls } = capturingFetch(async () => jsonResponse(body));
-    const page = await listDammV2Pools({ page: 1, pageSize: 20, fetchImpl });
-    expect(page).not.toBeNull();
-    if (page === null) return;
-    expect(page.pools).toHaveLength(1);
-    expect(page.pools[0]?.venue).toBe("meteora-damm-v2");
-    expect(page.pools[0]?.statsSource).toBe("meteora-datapi");
-    expect(page.nextPage).toBe(2);
-    expect(calls).toEqual(["https://damm-v2.datapi.meteora.ag/pools?page=1&page_size=20"]);
-
-    const lastPage = await listDammV2Pools({
-      page: 3,
-      pageSize: 20,
-      fetchImpl: fetchJson({ ...body, current_page: 3 }),
-    });
-    expect(lastPage?.nextPage).toBeNull();
-
-    const mixed = await listDammV2Pools({
-      fetchImpl: fetchJson({ ...body, data: [dammV2PoolFixture, { address: "broken" }] }),
-    });
-    expect(mixed?.pools).toHaveLength(1);
-  });
-
-  it("listDammV2Pools fails closed on invalid pagination, envelopes and errors", async () => {
-    const { fetchImpl, calls } = capturingFetch(async () =>
-      jsonResponse({ total: 0, pages: 0, current_page: 1, page_size: 20, data: [] }),
-    );
-    await expect(listDammV2Pools({ page: 0, fetchImpl })).resolves.toBeNull();
-    await expect(listDammV2Pools({ pageSize: -1, fetchImpl })).resolves.toBeNull();
-    expect(calls).toEqual([]);
-    await expect(
-      listDammV2Pools({ fetchImpl: fetchJson({ total: 1, data: "bad" }) }),
-    ).resolves.toBeNull();
-    await expect(
-      listDammV2Pools({ fetchImpl: fetchJson({ current_page: 1, pages: 1, data: [null, "x"] }) }),
-    ).resolves.toBeNull();
-    await expect(listDammV2Pools({ fetchImpl: httpErrorFetch(500) })).resolves.toBeNull();
-    await expect(listDammV2Pools({ fetchImpl: rejectingFetch })).resolves.toBeNull();
   });
 });
 

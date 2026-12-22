@@ -2,13 +2,13 @@ import { Schema } from "effect";
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
-export interface NativeTransfer {
+interface NativeTransfer {
   readonly fromUserAccount: string | null;
   readonly toUserAccount: string | null;
   readonly amountLamports: bigint;
 }
 
-export interface TokenTransfer {
+interface TokenTransfer {
   readonly mint: string;
   readonly fromUserAccount: string | null;
   readonly toUserAccount: string | null;
@@ -27,7 +27,7 @@ export interface EnhancedTransaction {
   readonly tokenTransfers: readonly TokenTransfer[];
 }
 
-export interface TokenDelta {
+interface TokenDelta {
   readonly mint: string;
   readonly amountAtomic: bigint;
   readonly decimals: number;
@@ -253,7 +253,7 @@ export function computeWalletTransactionDelta(
   };
 }
 
-export type ResolveTokenDecimals = (mint: string) => Promise<number | null>;
+type ResolveTokenDecimals = (mint: string) => Promise<number | null>;
 
 async function withResolvedDecimals(
   rows: readonly EnhancedTransactionJson[],

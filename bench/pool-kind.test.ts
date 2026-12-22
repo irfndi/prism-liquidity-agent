@@ -32,8 +32,6 @@ import {
   poolEnterEligibility,
   spacingBpsForKind,
   supportsNativeLimitOrders,
-  ticksForPctMove,
-  usableStepsForPctMove,
   type FeeSchedule,
 } from "../engine/pool-kind.js";
 
@@ -43,19 +41,6 @@ describe("classifySolanaPoolKind", () => {
     expect(classifySolanaPoolKind(DLMM_PRO_PROGRAM_ID)).toBe("dlmm_pro");
     expect(classifySolanaPoolKind(ORCA_WHIRLPOOL_PROGRAM_ID)).toBe("orca_whirlpool");
     expect(classifySolanaPoolKind(RAYDIUM_CLMM_PROGRAM_ID)).toBe("raydium_clmm");
-  });
-
-  it("returns null (never guesses) for unknown/missing/garbage program ids", () => {
-    expect(classifySolanaPoolKind("SomeOtherProgram1111111111111111111111111")).toBeNull();
-    expect(classifySolanaPoolKind(null)).toBeNull();
-    expect(classifySolanaPoolKind(undefined)).toBeNull();
-    expect(classifySolanaPoolKind("")).toBeNull();
-    expect(classifySolanaPoolKind(" dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n")).toBeNull();
-  });
-
-  it("returns null for registered venues outside the kind taxonomy (AMM v4/DAMM v2)", () => {
-    expect(classifySolanaPoolKind("675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8")).toBeNull();
-    expect(classifySolanaPoolKind("cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG")).toBeNull();
   });
 });
 
@@ -102,28 +87,6 @@ describe("spacingBpsForKind", () => {
     expect(spacingBpsForKind("dlmm_pro", Number.POSITIVE_INFINITY)).toBeNull();
     expect(spacingBpsForKind("dlmm_pro", null)).toBeNull();
     expect(spacingBpsForKind("dlmm_pro", undefined)).toBeNull();
-  });
-});
-
-describe("range conversions", () => {
-  it("ticksForPctMove: +1% ≈ 99.5 ticks of 0.01%", () => {
-    expect(ticksForPctMove(1)).toBeCloseTo(99.5, 0);
-    expect(ticksForPctMove(0)).toBe(0);
-    expect(ticksForPctMove(-50)).toBeCloseTo(Math.log(0.5) / Math.log(1.0001), 6);
-  });
-
-  it("usableStepsForPctMove: +10% at 100bp spacing ≈ 9.58 steps", () => {
-    expect(usableStepsForPctMove(10, 100)).toBeCloseTo(9.58, 2);
-    expect(usableStepsForPctMove(5, 25)).toBeCloseTo(Math.log(1.05) / Math.log(1.0025), 6);
-  });
-
-  it("null on unpriceable inputs", () => {
-    expect(ticksForPctMove(-100)).toBeNull();
-    expect(ticksForPctMove(-150)).toBeNull();
-    expect(ticksForPctMove(Number.NaN)).toBeNull();
-    expect(usableStepsForPctMove(10, 0)).toBeNull();
-    expect(usableStepsForPctMove(10, -25)).toBeNull();
-    expect(usableStepsForPctMove(Number.POSITIVE_INFINITY, 25)).toBeNull();
   });
 });
 

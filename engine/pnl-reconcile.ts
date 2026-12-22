@@ -37,7 +37,7 @@ export interface ReconcilePositionRow extends AuditRow {
   readonly paper: boolean;
 }
 
-export interface TokenDeltaEvidence {
+interface TokenDeltaEvidence {
   readonly mint: string;
   readonly amountAtomic: string;
   readonly decimals: number;
@@ -45,7 +45,7 @@ export interface TokenDeltaEvidence {
   readonly price: HistoricalPrice | null;
 }
 
-export interface TransactionEvidence {
+interface TransactionEvidence {
   readonly signature: string;
   readonly timestampMs: number;
   readonly feeLamports: string;
@@ -58,14 +58,9 @@ export interface TransactionEvidence {
   readonly reasons: readonly string[];
 }
 
-export type ReconciliationStatus =
-  | "matched"
-  | "drift"
-  | "incomplete"
-  | "not-applicable"
-  | "quarantined";
+type ReconciliationStatus = "matched" | "drift" | "incomplete" | "not-applicable" | "quarantined";
 
-export interface PositionReconciliation {
+interface PositionReconciliation {
   readonly positionId: string;
   readonly positionPubKey: string | null;
   readonly paper: boolean;
@@ -83,7 +78,7 @@ export interface PositionReconciliation {
   readonly quarantineReason?: QuarantineReason | null;
 }
 
-export interface ReconciliationReport {
+interface ReconciliationReport {
   readonly schemaVersion: 1;
   readonly kind: "prism.forensics.reconcile";
   readonly generatedAt: number;

@@ -7,7 +7,7 @@ import { stringifySafe } from "./bigint-json.js";
 import { getPrismLogsPath } from "./paths.js";
 import { RPC_SECRET_ENV_KEYS, redactConfiguredSecrets, redactRpcText } from "./rpc-url.js";
 
-export type LogLevel = "debug" | "info" | "warn" | "error";
+type LogLevel = "debug" | "info" | "warn" | "error";
 
 /**
  * Represents arbitrary runtime state that may be attached to a log line.
@@ -22,7 +22,7 @@ export type LoggableData =
   | readonly LoggableData[]
   | { readonly [key: string]: LoggableData | undefined };
 
-export interface LogEntry {
+interface LogEntry {
   ts: string;
   level: LogLevel;
   component: string;
@@ -551,10 +551,6 @@ let forceConsoleToStderr = false;
  */
 export function setLoggerConsoleTarget(target: "stdout" | "stderr"): void {
   forceConsoleToStderr = target === "stderr";
-}
-
-export function isLoggerConsoleOnStderr(): boolean {
-  return forceConsoleToStderr;
 }
 
 function echoConsoleLine(level: LogLevel, line: string, data?: LoggableData): void {

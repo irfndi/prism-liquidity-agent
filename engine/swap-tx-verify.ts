@@ -107,7 +107,7 @@ export type SwapLookupTablesInput =
   | ReadonlyArray<AddressLookupTableAccount>
   | Readonly<Record<string, ReadonlyArray<string> | undefined>>;
 
-export interface SwapTxVerifyOptions {
+interface SwapTxVerifyOptions {
   readonly allowedProgramIds?: ReadonlyArray<string> | undefined;
   /** Extra wallet-originated transfer destinations permitted by a caller
    *  (e.g. a configured Jupiter V2 fee account). Wallet, the wallet's wSOL
@@ -136,7 +136,7 @@ export interface SwapTxVerifyOptions {
   readonly maxComputeUnitPriceMicroLamports?: number | bigint | undefined;
 }
 
-export interface SwapTxVerificationResult {
+interface SwapTxVerificationResult {
   readonly ok: boolean;
   readonly kind: "legacy" | "versioned";
   readonly reasons: ReadonlyArray<string>;
@@ -1114,7 +1114,7 @@ export function verifyRemoteSwapTransaction(
 }
 
 /** Simulation token balance entry shape (subset of RPC pre/postTokenBalances). */
-export interface SimulatedTokenBalanceLike {
+interface SimulatedTokenBalanceLike {
   readonly accountIndex?: number;
   readonly mint: string;
   readonly owner?: string | null;
@@ -1134,7 +1134,7 @@ export interface SimulatedSwapBalanceMetadata {
   readonly fee?: number | null;
 }
 
-export interface VerifySimulatedSwapDeltasInput {
+interface VerifySimulatedSwapDeltasInput {
   readonly walletAddress: string;
   readonly inputMint: string;
   readonly outputMint: string;
@@ -1148,7 +1148,7 @@ export interface VerifySimulatedSwapDeltasInput {
   readonly requireComplete?: boolean | undefined;
 }
 
-export interface SimulatedSwapDeltaVerification {
+interface SimulatedSwapDeltaVerification {
   readonly ok: boolean;
   readonly reasons: ReadonlyArray<string>;
 }

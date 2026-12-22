@@ -14,7 +14,7 @@ export function trimOldestMapEntries<Key, Value>(map: Map<Key, Value>, maxEntrie
   }
 }
 
-export function trimOldestSetEntries<Value>(set: Set<Value>, maxEntries: number): void {
+function trimOldestSetEntries<Value>(set: Set<Value>, maxEntries: number): void {
   while (set.size > maxEntries) {
     const oldest = set.values().next().value;
     if (oldest === undefined) return;

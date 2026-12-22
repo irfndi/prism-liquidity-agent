@@ -18,11 +18,6 @@ const MAX_BAR_WIDTH = 120;
 const DEFAULT_BAR_WIDTH = 40;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export interface BinDistributionBin {
-  readonly binId: number;
-  readonly usd: number;
-}
-
 export interface BinRange {
   readonly lowerBinId: number;
   readonly upperBinId: number;
@@ -31,103 +26,6 @@ export interface BinRange {
 function clampWidth(width: number): number {
   if (!Number.isFinite(width)) return DEFAULT_BAR_WIDTH;
   return Math.min(MAX_BAR_WIDTH, Math.max(MIN_BAR_WIDTH, Math.floor(width)));
-}
-
-function usableBins(bins: ReadonlyArray<BinDistributionBin>): BinDistributionBin[] {
-  return bins.filter(
-    (bin) => Number.isInteger(bin.binId) && Number.isFinite(bin.usd) && bin.usd >= 0,
-  );
-}
-
-function bucketOf(binId: number, minBin: number, span: number, width: number): number {
-  if (span <= 0) return 0;
-  const index = Math.floor(((binId - minBin) / span) * width);
-  return Math.min(width - 1, Math.max(0, index));
-}
-
-interface BinBounds {
-  readonly minBin: number;
-  readonly maxBin: number;
-}
-
-function binBounds(usable: ReadonlyArray<BinDistributionBin>): BinBounds {
-  let minBin = usable[0]?.binId ?? 0;
-  let maxBin = minBin;
-  for (const bin of usable) {
-    if (bin.binId < minBin) minBin = bin.binId;
-    if (bin.binId > maxBin) maxBin = bin.binId;
-  }
-  return { minBin, maxBin };
-}
-
-function bucketTotals(
-  usable: ReadonlyArray<BinDistributionBin>,
-  minBin: number,
-  maxBin: number,
-  width: number,
-): number[] {
-  const span = maxBin - minBin;
-  const totals = Array.from({ length: width }, () => 0);
-  for (const bin of usable) {
-    const bucket = bucketOf(bin.binId, minBin, span, width);
-    totals[bucket] = (totals[bucket] ?? 0) + bin.usd;
-  }
-  return totals;
-}
-
-function distributionBars(
-  bins: ReadonlyArray<BinDistributionBin>,
-  activeBinId: number,
-  width: number,
-): { readonly bars: string; readonly minBin: number; readonly maxBin: number } | null {
-  const usable = usableBins(bins);
-  if (usable.length === 0) return null;
-  const { minBin, maxBin } = binBounds(usable);
-  const totals = bucketTotals(usable, minBin, maxBin, width);
-  const max = Math.max(...totals);
-  const chars: string[] = totals.map((total) => {
-    if (max <= 0 || total <= 0) return " ";
-    const level = Math.min(8, Math.max(1, Math.ceil((total / max) * 8))) - 1;
-    return BLOCKS[level] ?? "█";
-  });
-  if (Number.isInteger(activeBinId) && activeBinId >= minBin && activeBinId <= maxBin) {
-    const activeBucket = bucketOf(activeBinId, minBin, maxBin - minBin, width);
-    chars[activeBucket] = "▲";
-  }
-  return { bars: chars.join(""), minBin, maxBin };
-}
-
-function spanRow(range: BinRange, minBin: number, maxBin: number, width: number): string {
-  const span = maxBin - minBin;
-  const cells = Array.from({ length: width }, () => " ");
-  const start = bucketOf(range.lowerBinId, minBin, span, width);
-  const rawEnd = bucketOf(range.upperBinId, minBin, span, width);
-  const end = Math.max(start + 1, rawEnd);
-  cells[start] = "[";
-  if (end < width) cells[end] = "]";
-  for (let index = start + 1; index < end && index < width; index += 1) {
-    cells[index] = "─";
-  }
-  return cells.join("");
-}
-
-/**
- * Two-line bin distribution:
- *   line 1 — per-bucket liquidity bars with `▲` on the active bin's bucket;
- *   line 2 — the position span as `[───]` under the same bucket grid.
- * Empty/degenerate bins return "".
- */
-export function renderBinDistributionBar(
-  bins: ReadonlyArray<BinDistributionBin>,
-  activeBinId: number,
-  positionRange: BinRange,
-  width: number = DEFAULT_BAR_WIDTH,
-): string {
-  const resolvedWidth = clampWidth(width);
-  const distribution = distributionBars(bins, activeBinId, resolvedWidth);
-  if (distribution === null) return "";
-  const span = spanRow(positionRange, distribution.minBin, distribution.maxBin, resolvedWidth);
-  return `${distribution.bars}\n${span}`;
 }
 
 function priceIndex(value: number, min: number, max: number, width: number): number {

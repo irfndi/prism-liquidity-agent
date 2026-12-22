@@ -16,11 +16,10 @@ const BIGINT_BINDINGS_MARKER = "bigint: Failed to load bindings";
 // (e.g. `prism --version`). Routing the note through stderr matches the warning
 // being replaced; the audit-trail file no longer records the note — an acceptable
 // trade for a clean stdout. Exported so tests can assert on the exact channel/text.
-export const BIGINT_FALLBACK_NOTE =
+const BIGINT_FALLBACK_NOTE =
   "bigint-buffer native addon unavailable — using pure-JS fallback (identical results)";
 
 let installed = false;
-let savedOriginalWarn: typeof console.warn | null = null;
 
 /**
  * Patch console.warn to drop only the bigint-buffer bindings warning, passing
@@ -34,7 +33,6 @@ export function installBigintWarningFilter(): void {
   installed = true;
 
   const originalWarn = console.warn.bind(console);
-  savedOriginalWarn = originalWarn;
   let loggedOnce = false;
 
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
@@ -57,19 +55,4 @@ export function installBigintWarningFilter(): void {
     }
     originalWarn(...args);
   }) as typeof console.warn;
-}
-
-/**
- * TEST-ONLY: undo the process-wide singleton so a test file that installed the
- * filter does not leak its console.warn patch into other test files run in the
- * same process. Restores the console.warn captured before install (if any) and
- * resets the installed state so a later install can patch again. Production
- * never calls this — the filter is meant to live for the process lifetime.
- */
-export function resetBigintWarningFilterForTest(): void {
-  if (savedOriginalWarn !== null) {
-    console.warn = savedOriginalWarn;
-  }
-  installed = false;
-  savedOriginalWarn = null;
 }

@@ -1,6 +1,6 @@
 import { SwapQuoteError, SwapValidationError } from "./errors.js";
 
-export const ROUTE_PROBE_NOTIONAL_USD = 1;
+const ROUTE_PROBE_NOTIONAL_USD = 1;
 
 /** Floor/cap for caching negative route-probe results (`available: false`). */
 const ROUTE_PROBE_NEGATIVE_TTL_FLOOR_MS = 5 * 60_000;

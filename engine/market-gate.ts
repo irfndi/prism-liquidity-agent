@@ -110,7 +110,7 @@ export interface MarketGateConfig {
 }
 
 /** The opt-in hot-runner admission filter, as the market gate consumes it. */
-export interface RunnerPresetGate {
+interface RunnerPresetGate {
   readonly minFeeTvl30mPct: number;
   readonly minBinStep: number;
   readonly maxEffectiveFeeRate: number;
@@ -131,7 +131,7 @@ export interface MarketPoolRank {
   readonly notes: ReadonlyArray<string>;
 }
 
-export interface MarketGateResult {
+interface MarketGateResult {
   readonly ranked: ReadonlyArray<MarketPoolRank>;
   /** Pools that failed the gate, with the first rejection reason each. */
   readonly rejected: ReadonlyArray<{ readonly address: string; readonly reason: string }>;
@@ -709,7 +709,7 @@ export function runnerPresetReject(
 }
 
 /** Unordered mint-pair identity: SOL/USDC and USDC/SOL are the same pair. */
-export function unorderedPairKey(tokenX: string, tokenY: string): string {
+function unorderedPairKey(tokenX: string, tokenY: string): string {
   return tokenX <= tokenY ? `${tokenX}/${tokenY}` : `${tokenY}/${tokenX}`;
 }
 
@@ -884,7 +884,7 @@ export function gateAndRankMarketPools(
 }
 
 /** The config fields the market gate reads (AppConfig satisfies this). */
-export interface MarketScanConfigSource {
+interface MarketScanConfigSource {
   readonly marketScanMinTvlUsd?: number | undefined;
   readonly marketScanMaxTvlUsd?: number | undefined;
   readonly marketScanMinFeeApr?: number | undefined;
@@ -976,7 +976,7 @@ export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketG
  * floor to the Data API via `filter_by=tvl>=…` so dust rows are not downloaded
  * at all.
  */
-export const MIN_UNIVERSE_PAGE_ROWS = 100;
+const MIN_UNIVERSE_PAGE_ROWS = 100;
 
 export function resolveUniversePageSize(
   activeCount: number,
@@ -1008,12 +1008,12 @@ export function countUniversePageRequests(
 }
 
 /** Coarse rejection bucket from a gate reason ("tvl 4.9e-9 < 5000" -> "tvl"). */
-export function rejectionCategory(reason: string): string {
+function rejectionCategory(reason: string): string {
   const head = reason.split(" ", 1)[0] ?? reason;
   return head.replace(/:$/, "");
 }
 
-export interface RejectionSummaryEntry {
+interface RejectionSummaryEntry {
   readonly category: string;
   readonly count: number;
   readonly example: string;

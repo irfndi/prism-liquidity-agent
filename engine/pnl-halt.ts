@@ -39,7 +39,7 @@ export interface ClosedRealizedPnlEntry {
   readonly closedAt: number | null | undefined;
 }
 
-export interface RollingRealizedPnlHaltOptions {
+interface RollingRealizedPnlHaltOptions {
   /**
    * Baseline (ms epoch): closes at/before it are excluded from the window
    * (post-override closes only). Undefined/null/non-finite = no baseline,

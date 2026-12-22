@@ -34,7 +34,7 @@ export function requestConfigReload(): void {
 }
 
 /** Take and clear the pending request (cycle boundary). */
-export function consumeConfigReloadRequest(): boolean {
+function consumeConfigReloadRequest(): boolean {
   if (!reloadRequested) return false;
   reloadRequested = false;
   return true;
@@ -57,7 +57,7 @@ export function clearConfigReloadRequest(): void {
  * defaults and silently reset every file-supplied override. The caller keeps
  * the last-known-good config instead.
  */
-export interface HotReloadEnvResolution {
+interface HotReloadEnvResolution {
   readonly env: typeof process.env;
   /** Non-null when a config file could not be resolved; the reload must keep last-known-good. */
   readonly error: string | null;
@@ -100,7 +100,7 @@ export function resolveHotReloadEnv(
   return { env, error: null };
 }
 
-export type ConfigReloadPlan =
+type ConfigReloadPlan =
   | { readonly kind: "noop" }
   | { readonly kind: "apply"; readonly changed: ReadonlyArray<string> }
   | {
@@ -115,7 +115,7 @@ export type ConfigReloadPlan =
  * plain records (SignalWeights). No functions, dates or class instances.
  */
 type ConfigSnapshotScalar = string | number | boolean | null | undefined;
-export type ConfigSnapshotValue =
+type ConfigSnapshotValue =
   | ConfigSnapshotScalar
   | ReadonlyArray<ConfigSnapshotValue>
   | ReadonlySet<ConfigSnapshotValue>
@@ -165,7 +165,7 @@ function isSnapshotRecord(value: ConfigSnapshotValue): value is ConfigSnapshotRe
   return Object.prototype.toString.call(value) === "[object Object]";
 }
 
-export function configValuesEqual(a: ConfigSnapshotValue, b: ConfigSnapshotValue): boolean {
+function configValuesEqual(a: ConfigSnapshotValue, b: ConfigSnapshotValue): boolean {
   if (Object.is(a, b)) return true;
   if (Array.isArray(a) && Array.isArray(b)) return arraysEqual(a, b);
   if (a instanceof Set && b instanceof Set) {
@@ -202,7 +202,7 @@ export function applyConfigReload(current: AppConfig, next: AppConfig): void {
   Object.assign(current, next);
 }
 
-export function describeConfigReloadPlan(plan: ConfigReloadPlan): string {
+function describeConfigReloadPlan(plan: ConfigReloadPlan): string {
   if (plan.kind === "noop") return "no changes";
   if (plan.kind === "apply") return `applied ${plan.changed.join(", ")}`;
   return `rejected — restart-only fields changed (${plan.restartOnly.join(", ")}); keeping last-known-good config`;

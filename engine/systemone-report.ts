@@ -10,7 +10,7 @@ import { SYSTEMONE_DEFAULT_HALVE_THRESHOLD } from "./systemone-contract.js";
 import { systemOneCohortFloor, systemOnePromotionReady } from "./systemone-promotion.js";
 import type { JsonValue } from "./services.js";
 
-export interface SystemOneReportPosition {
+interface SystemOneReportPosition {
   readonly realizedPnlUsd: number | null;
   readonly realizedPnlSol: number | null;
   readonly openedAt: number | null;
@@ -58,13 +58,13 @@ export interface SystemOneReportVerdictRow {
   readonly observedLabelsAtMs?: number | null | undefined;
 }
 
-export interface SystemOneReportReservationRow {
+interface SystemOneReportReservationRow {
   readonly requestId: string;
   readonly reservedAtMs: number;
   readonly estimatedCostUsd: number | null;
 }
 
-export interface SystemOneReportOptions {
+interface SystemOneReportOptions {
   readonly days: number;
   readonly minSamples: number;
   readonly threshold: number;
@@ -133,7 +133,7 @@ export interface SystemOneProviderBreakdownEntry {
   readonly estimatedSpendUsd: number;
 }
 
-export interface SystemOneReliabilityBucket {
+interface SystemOneReliabilityBucket {
   readonly lower: number;
   readonly upper: number;
   readonly count: number;
@@ -142,13 +142,7 @@ export interface SystemOneReliabilityBucket {
   readonly brier: number | null;
 }
 
-export interface SystemOneNoulMetrics {
-  readonly samples: number;
-  readonly brier: number | null;
-  readonly reliabilityBuckets: ReadonlyArray<SystemOneReliabilityBucket>;
-}
-
-export interface SystemOneExpectancyCohort {
+interface SystemOneExpectancyCohort {
   readonly count: number;
   readonly winRate: number | null;
   readonly profitFactor: number | null;
