@@ -34,7 +34,6 @@ import {
 import { capitalDeploymentPlanFromConfig } from "./capital-deployment.js";
 import { buildReportAnalytics, type ReportAnalytics } from "./report-analytics.js";
 import { isPaperParityProfile } from "./execution-reality.js";
-import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { activeDaemonLock } from "./lock-record.js";
 import { inspectConfigVersion, type ConfigVersionStatus } from "./config/version-status.js";
 import { readConfigHistory } from "./config-history.js";
@@ -955,7 +954,7 @@ function buildDiagnostics(
       : undefined;
   const conflicts: ReadonlyArray<EntryCapConflict> = diagnoseEntryCapConflicts({
     minEntrySizeUsd: config.minEntrySizeUsd,
-    entrySizeFloorUsd: config.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD,
+    entrySizeFloorUsd: config.entrySizeFloorUsd,
     minEntrySizePct: config.minEntrySizePct,
     maxOpenPositions: config.maxOpenPositions,
     maxEntrySizeUsd: config.maxEntrySizeUsd,

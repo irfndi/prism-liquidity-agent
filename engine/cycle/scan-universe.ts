@@ -524,20 +524,14 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
     ...(rt.config.harvestMaxCostPct !== undefined
       ? { harvestMaxCostPct: rt.config.harvestMaxCostPct }
       : undefined),
-    ...(rt.config.harvestTxCostUsdEst !== undefined
-      ? { harvestTxCostUsdEst: rt.config.harvestTxCostUsdEst }
-      : undefined),
+    harvestTxCostUsdEst: rt.config.harvestTxCostUsdEst,
   });
   // Live close costs (liveCloseCostsUsd): the exit-swap cost and the per-claim
   // tx cost the live ledger previously never debited. Spread into every
   // executeLive dispatch so paper and live price a close the same way.
   rt.liveCostDispatchDeps = () => ({
-    ...(rt.config.runnerSwapCostPct !== undefined
-      ? { runnerSwapCostPct: rt.config.runnerSwapCostPct }
-      : undefined),
-    ...(rt.config.feeCaptureHarvestCostUsd !== undefined
-      ? { feeCaptureHarvestCostUsd: rt.config.feeCaptureHarvestCostUsd }
-      : undefined),
+    runnerSwapCostPct: rt.config.runnerSwapCostPct,
+    feeCaptureHarvestCostUsd: rt.config.feeCaptureHarvestCostUsd,
     // AX-R / #620: full validated live cycle SOL price for the ENTER stamp /
     // EXIT conversion. Deliberately NOT `entrySolPriceUsd` (the budget-capped
     // reserve estimate, SOL-funded mode only) and never a static
@@ -700,7 +694,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           return {
             kind: "entry_closed",
             occurredAt: observedAt,
-            cooldownUntil: observedAt + (rt.config.minReentryCooldownMs ?? 0),
+            cooldownUntil: observedAt + rt.config.minReentryCooldownMs,
           };
         }
         return null;
@@ -880,10 +874,10 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       const result = yield* failOpenFallenAngel(() =>
         evaluateFallenAngelDiscovery(
           discovered.filter(
-            (p) => Number.isFinite(p.tvlUsd) && p.tvlUsd >= (rt.config.fallenAngelMinTvlUsd ?? 0),
+            (p) => Number.isFinite(p.tvlUsd) && p.tvlUsd >= rt.config.fallenAngelMinTvlUsd,
           ),
           {
-            minTvlUsd: rt.config.fallenAngelMinTvlUsd ?? 0,
+            minTvlUsd: rt.config.fallenAngelMinTvlUsd,
             minDrawdownPct: rt.config.fallenAngelMinDrawdownPct ?? 0.6,
             maxDrawdownPct: rt.config.fallenAngelMaxDrawdownPct ?? 0.95,
             volBaselineMin: rt.config.fallenAngelVolBaselineMin ?? 0.02,

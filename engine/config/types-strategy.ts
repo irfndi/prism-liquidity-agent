@@ -157,7 +157,7 @@ export interface AppConfigStrategy {
   readonly entrySizingMode?: EntrySizingMode;
   /** Minimum entry size in USD (default $10). Micro-capital profiles lower
    *  this WITH the SOL floors below so tiny wallets can trade at all. */
-  readonly entrySizeFloorUsd?: number;
+  readonly entrySizeFloorUsd: number;
   /** AX-X min-ticket expectancy floor (default 0 = disabled). A finalized
    *  entry size that is positive but below this minimum is skipped with an
    *  audited [min-ticket] decision — sizes are never raised to meet it.
@@ -228,7 +228,7 @@ export interface AppConfigStrategy {
    * observed re-entries. OOR/low-yield exits keep their own (possibly longer)
    * cooldown above it. 0 disables. Default 7 200 000 (2 h).
    */
-  readonly minReentryCooldownMs?: number;
+  readonly minReentryCooldownMs: number;
 
   // ─── Fee-density-driven low-yield exit cooldowns ────────────────────────────
   /**
@@ -431,7 +431,7 @@ export interface AppConfigStrategy {
   /** Floor (USD) for fallen-angel discovery. Default 50k — normally far below
    *  the standard DISCOVERY_MIN_TVL_USD so under-adopted fallen tokens are
    *  reachable; set 0 for truly any TVL. */
-  readonly fallenAngelMinTvlUsd?: number;
+  readonly fallenAngelMinTvlUsd: number;
   /** Token must be down at LEAST this much from its GeckoTerminal window ATH
    *  to qualify (0..1 fraction, default 0.6 = down 60%). */
   readonly fallenAngelMinDrawdownPct?: number;

@@ -35,7 +35,7 @@ export interface AppConfigCore {
   /** Minutes before 16:00 ET treated as closed (default 15). */
   readonly rwaPreCloseBufferMinutes?: number;
   /** Minimum interval between Solana RPC requests (ms). Defaults to 250. */
-  readonly rpcMinIntervalMs?: number;
+  readonly rpcMinIntervalMs: number;
   /**
    * RPC pool selection strategy: "sticky" (default) keeps healthy traffic on
    * primary legs; "spread" load-balances across all healthy configured
@@ -243,7 +243,7 @@ export interface AppConfigCore {
   readonly flashMinVolumeUsd?: number;
   /** Churn circuit breaker: max ENTERs per pool per UTC day. Default 4.
    *  0 disables the cap. Exits are never restricted. */
-  readonly churnMaxEntriesPerPoolPerDay?: number;
+  readonly churnMaxEntriesPerPoolPerDay: number;
   /** Hold-bias master switch: suppress the fee-trend economic EXITs
    *  (fee/IL < 0.5, volume-authenticity, yield-regression, fee-decay) while a
    *  position stays in-range and not materially underwater, so liquidity keeps
@@ -274,17 +274,17 @@ export interface AppConfigCore {
   readonly marketScanMinVolume24hUsd?: number;
   readonly yieldRegressionExitPct?: number;
   readonly feeCaptureConversionCostPct?: number;
-  readonly feeCaptureHarvestCostUsd?: number;
+  readonly feeCaptureHarvestCostUsd: number;
   /** Per-swap cost (slippage + fees) the runner churn model charges each OOR
    *  exit's round trip, as a fraction (0.005 = 0.5%). Default 0.005. */
-  readonly runnerSwapCostPct?: number;
+  readonly runnerSwapCostPct: number;
   /** Minimum net daily yield (% of the position) a runner must clear AFTER
    *  churn/IL/swap costs to enter or keep running; below this the runner
    *  bleeds and is skipped / exited. Default 1 (%/day). */
   readonly runnerNetFloorPct?: number;
   readonly harvestMinNetUsd?: number;
   readonly harvestMaxCostPct?: number;
-  readonly harvestTxCostUsdEst?: number;
+  readonly harvestTxCostUsdEst: number;
   readonly allowTransferFeeTokens?: boolean;
   readonly tokenFailureBlockMs?: number;
   /** Rug exit = a closed position whose realized PnL ≤ -(depositedUsd × this).
@@ -310,14 +310,14 @@ export interface AppConfigCore {
    * so it never cuts a legitimate multi-day winner short. Launch-mode
    * positions are exempt (own timebox lifecycle already bounds their age).
    */
-  readonly maxPositionAgeMs?: number;
+  readonly maxPositionAgeMs: number;
   /**
    * Fee-starvation exit age: EXIT when a position is older than this AND has
    * earned less than feeStarvationMinFeesUsd in combined swap fees + rewards.
    * Default 72h: ledger-verified (zero closes exceed 53h, so no backtest churn;
    * only survivors and future stuck capital). Clamped [1h, 30 days]; 0 disables.
    */
-  readonly feeStarvationAgeMs?: number;
+  readonly feeStarvationAgeMs: number;
   /** Fee floor below which an old position counts as starved. Default $1. */
   readonly feeStarvationMinFeesUsd?: number;
   /**

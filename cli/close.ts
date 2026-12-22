@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import type { PositionRecord } from "../engine/db-service.js";
 import type { PoolState } from "../engine/types.js";
 import { DbService, AdapterService, type AdapterApi, type DbApi } from "../engine/services.js";
-import { ConfigService } from "../engine/config-service.js";
+import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import {
   computeRealizedPnlSol,
   computeRealizedPnlUsd,
@@ -72,20 +72,23 @@ function computeClosePnl(
   );
 }
 
+/** The three close-cost knobs a manual close debits — required, so a manual
+ *  close prices the same swaps/gas/claims the autonomous EXIT does. */
+type ManualCloseCostConfig = Pick<
+  AppConfig,
+  "runnerSwapCostPct" | "feeCaptureHarvestCostUsd" | "harvestTxCostUsdEst"
+>;
+
 function liveCloseCostsFor(
   pos: PositionRecord,
-  config: {
-    readonly runnerSwapCostPct?: number;
-    readonly feeCaptureHarvestCostUsd?: number;
-    readonly harvestTxCostUsdEst?: number;
-  },
+  config: ManualCloseCostConfig,
 ): LiveCloseCostsParams {
   return {
     positionSizeUsd: pos.depositedUsd,
     ageDays: Math.max(Date.now() - pos.timestamp, 0) / DAY_MS,
-    swapCostPct: config.runnerSwapCostPct ?? 0,
-    harvestCostUsd: config.feeCaptureHarvestCostUsd ?? 0,
-    txCostUsd: config.harvestTxCostUsdEst ?? 0,
+    swapCostPct: config.runnerSwapCostPct,
+    harvestCostUsd: config.feeCaptureHarvestCostUsd,
+    txCostUsd: config.harvestTxCostUsdEst,
   };
 }
 
@@ -218,7 +221,7 @@ function withdrawnBelowOverhead(result: ManualExitResult): boolean {
 export function manualCloseAccounting(
   pos: PositionRecord,
   result: ManualExitResult,
-  config: Parameters<typeof liveCloseCostsFor>[1] & {
+  config: ManualCloseCostConfig & {
     readonly solPriceUsd?: number | null | undefined;
   },
 ): ManualCloseAccounting {

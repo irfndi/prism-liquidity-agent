@@ -18,7 +18,6 @@ import {
 } from "../capital-policy.js";
 import { PositionRecord } from "../db-service.js";
 import {
-  ENTRY_SIZE_FLOOR_USD,
   dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
   effectiveMinEntrySizeUsd,
@@ -146,7 +145,7 @@ function deriveCycleCapitalPolicy(rt: LiveProgramRuntime, equityUsd: number): Ca
 
 export function installStartupHelpers(rt: LiveProgramRuntime): void {
   // Read per call: a SIGHUP hot reload may change these at a cycle boundary.
-  rt.entryFloorUsd = () => rt.config.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
+  rt.entryFloorUsd = () => rt.config.entrySizeFloorUsd;
   rt.expectedProfitMinNetUsd = () => rt.config.expectedProfitMinNetUsd ?? 0;
   // AX-CAP: derived fresh on every call, deliberately NOT memoized. Equity
   // alone does not identify a policy — the measured overhead depends on the
