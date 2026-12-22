@@ -1,0 +1,126 @@
+/**
+ * The doctor must READ the engine's effective min ticket, not re-derive it.
+ *
+ * `engine/config-conflicts.ts` used to compute
+ * `max(ENTRY_SIZE_FLOOR_USD, MIN_ENTRY_SIZE_USD, equity × MIN_ENTRY_SIZE_PCT)`
+ * itself, so the operator-facing advice could name a knob the execution tail
+ * (`engine/entry-sizing.ts`) does not actually read once the two formulas drift.
+ * It now calls `effectiveEntryMinTicketUsd` and keeps the individual terms for
+ * attribution only.
+ *
+ * The agreement is pinned through the doctor's PUBLIC surface: the
+ * `min-ticket-unreachable` conflict quotes the minimum it diagnosed, and that
+ * number must be the engine's. A source pin then fails if a local
+ * re-derivation reappears — that is the assertion that fails on the
+ * pre-refactor source (the message numbers agree today by construction).
+ */
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { diagnoseEntryCapConflicts } from "../engine/config-conflicts.js";
+import { effectiveEntryMinTicketUsd } from "../engine/entry-sizing.js";
+
+const FLOORS = [undefined, 0, 10, 12.5, -1, Number.NaN] as const;
+const MIN_USD = [undefined, 0, 25, -1, Number.NaN] as const;
+const MIN_PCT = [undefined, 0, 0.05, 0.0025, -0.02, Number.NaN] as const;
+const EQUITY = [undefined, null, -5, 0, 110, 40_000, Number.NaN] as const;
+
+/** The minimum the doctor quoted in its unreachable-minimum message. */
+function diagnosedMinimumUsd(maxEntrySizeUsd: number, input: TicketInput): number | null {
+  const conflicts = diagnoseEntryCapConflicts({
+    ...input,
+    maxEntrySizeUsd,
+    maxPerPoolAllocationPct: 0.4,
+  });
+  const unreachable = conflicts.find((conflict) => conflict.code === "min-ticket-unreachable");
+  if (unreachable === undefined) return null;
+  // "<maximum> < <minimum> — …"; the minimum label may be
+  // `MIN_ENTRY_SIZE_USD $X`, `ENTRY_SIZE_FLOOR_USD $X` or
+  // `MIN_ENTRY_SIZE_PCT P% ($X)` — the dollar amount is the last one there.
+  const minimumLabel = unreachable.message.split(" < ")[1]?.split(" — ")[0] ?? "";
+  const amounts = [...minimumLabel.matchAll(/\$([0-9.]+)/g)].map((match) => Number(match[1]));
+  return amounts.length === 0 ? null : amounts[amounts.length - 1]!;
+}
+
+interface TicketInput {
+  readonly entrySizeFloorUsd: number | undefined;
+  readonly minEntrySizeUsd?: number | undefined;
+  readonly minEntrySizePct?: number | undefined;
+  readonly equityUsd?: number | null | undefined;
+}
+
+describe("config-conflicts — the doctor reads the engine's min ticket", () => {
+  it("quotes effectiveEntryMinTicketUsd across the floor × min × pct × equity grid", () => {
+    let checked = 0;
+    for (const entrySizeFloorUsd of FLOORS) {
+      for (const minEntrySizeUsd of MIN_USD) {
+        for (const minEntrySizePct of MIN_PCT) {
+          for (const equityUsd of EQUITY) {
+            const input: TicketInput = {
+              entrySizeFloorUsd,
+              minEntrySizeUsd,
+              minEntrySizePct,
+              equityUsd,
+            };
+            const engineValue = effectiveEntryMinTicketUsd(input);
+            if (!(engineValue > 0)) continue;
+            // An entry ceiling HALF the requirement makes the minimum
+            // unreachable, so the doctor reports it.
+            const diagnosed = diagnosedMinimumUsd(engineValue / 2, input);
+            expect(
+              diagnosed,
+              `floor=${String(entrySizeFloorUsd)} min=${String(minEntrySizeUsd)} pct=${String(minEntrySizePct)} equity=${String(equityUsd)} engine=${engineValue}`,
+            ).toBe(Number(engineValue.toFixed(2)));
+            checked += 1;
+          }
+        }
+      }
+    }
+    // The grid is not vacuous: most combinations have a positive requirement.
+    expect(checked).toBeGreaterThan(100);
+  });
+
+  it("reports the binding knob, not a recomputed value", () => {
+    // equity 110 × 5% = $5.50 < ENTRY_SIZE_FLOOR_USD $10 → the floor binds.
+    const floorInput: TicketInput = {
+      entrySizeFloorUsd: 10,
+      minEntrySizeUsd: 0,
+      minEntrySizePct: 0.05,
+      equityUsd: 110,
+    };
+    expect(effectiveEntryMinTicketUsd(floorInput)).toBe(10);
+    const floorConflict = diagnoseEntryCapConflicts({
+      ...floorInput,
+      maxEntrySizeUsd: 8,
+      maxPerPoolAllocationPct: 0.4,
+    }).find((conflict) => conflict.code === "min-ticket-unreachable");
+    expect(floorConflict?.message).toContain("ENTRY_SIZE_FLOOR_USD $10.00");
+
+    // equity 40 000 × 5% = $2000 above the floor → the percentage binds.
+    const pctInput: TicketInput = {
+      entrySizeFloorUsd: 10,
+      minEntrySizeUsd: 25,
+      minEntrySizePct: 0.05,
+      equityUsd: 40_000,
+    };
+    expect(effectiveEntryMinTicketUsd(pctInput)).toBe(2_000);
+    const pctConflict = diagnoseEntryCapConflicts({
+      ...pctInput,
+      maxEntrySizeUsd: 500,
+      maxPerPoolAllocationPct: 0.4,
+    }).find((conflict) => conflict.code === "min-ticket-unreachable");
+    expect(pctConflict?.message).toContain("MIN_ENTRY_SIZE_PCT 5.0% ($2000.00)");
+  });
+
+  it("carries no local re-derivation of the min ticket", () => {
+    const source = readFileSync(
+      path.resolve(import.meta.dirname, "..", "engine", "config-conflicts.ts"),
+      "utf8",
+    );
+    expect(source).toContain("effectiveEntryMinTicketUsd(");
+    // The two copies the refactor deleted: a local static-floor max and a local
+    // pct-of-equity helper. Either reappearing re-opens the doctor/engine drift.
+    expect(source).not.toContain("resolveStaticTicketFloor");
+    expect(source).not.toContain("pctOfEquity");
+  });
+});
