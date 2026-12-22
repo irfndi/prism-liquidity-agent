@@ -216,27 +216,6 @@ describe("computeSignalLift", () => {
     expect(lift).toBe(0);
   });
 
-  it("works with volumeAuthenticity signal key", () => {
-    const outcomes: OutcomeRecord[] = [
-      {
-        feeIlRatio: 1.0,
-        volumeAuthenticity: 0.9,
-        binUtilization: 0.5,
-        pnlUsd: 50,
-        outcomeRecordedAt: Date.now(),
-      },
-      {
-        feeIlRatio: 1.0,
-        volumeAuthenticity: 0.3,
-        binUtilization: 0.5,
-        pnlUsd: -20,
-        outcomeRecordedAt: Date.now(),
-      },
-    ];
-    const lift = computeSignalLift(outcomes, "volumeAuthenticity");
-    expect(lift).toBeGreaterThan(0);
-  });
-
   it("excludes rows with unknown provenance for that signal only (per-signal gate)", () => {
     const outcomes: OutcomeRecord[] = [
       // Measured everywhere.

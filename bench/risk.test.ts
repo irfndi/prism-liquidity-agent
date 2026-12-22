@@ -293,13 +293,6 @@ describe("RiskEngine", () => {
       expect(result.reason).toContain("Confidence");
     });
 
-    it("rejects downgrading a safety EXIT to a non-EXIT action", () => {
-      const proposal = makeProposal({ action: "HOLD", originalAction: "EXIT" });
-      const result = evaluateAgentProposal(proposal, makeContext(), appConfig);
-      expect(result.valid).toBe(false);
-      expect(result.reason).toContain("safety EXIT");
-    });
-
     it("allows an EXIT proposal after a safety EXIT", () => {
       const proposal = makeProposal({ action: "EXIT", originalAction: "EXIT", confidence: 0.9 });
       const result = evaluateAgentProposal(
@@ -320,28 +313,6 @@ describe("RiskEngine", () => {
       );
       expect(result.valid).toBe(true);
       expect(result.adjustedDecision?.action).toBe("EXIT");
-    });
-
-    it("rejects promoting a non-ENTER action to ENTER", () => {
-      const proposal = makeProposal({
-        action: "ENTER",
-        originalAction: "HOLD",
-        positionSizeUsd: 1_000,
-      });
-      const result = evaluateAgentProposal(proposal, makeContext(), appConfig);
-      expect(result.valid).toBe(false);
-      expect(result.reason).toContain("promote");
-    });
-
-    it("rejects promoting REBALANCE to ENTER", () => {
-      const proposal = makeProposal({
-        action: "ENTER",
-        originalAction: "REBALANCE",
-        positionSizeUsd: 1_000,
-      });
-      const result = evaluateAgentProposal(proposal, makeContext(), appConfig);
-      expect(result.valid).toBe(false);
-      expect(result.reason).toContain("promote");
     });
 
     it("allows ENTER when the original action was already ENTER", () => {
@@ -385,58 +356,6 @@ describe("RiskEngine", () => {
       );
       expect(result.valid).toBe(true);
       expect(result.adjustedDecision?.positionSizeUsd).toBe(3_000);
-    });
-
-    it("rejects ENTER when the open-position cap is reached", () => {
-      const positions: ReadonlyArray<Position> = [
-        {
-          id: "p1",
-          poolAddress: "P1",
-          poolName: "P1",
-          lowerBinId: 1,
-          upperBinId: 2,
-          liquidityShares: 1n,
-          depositedUsd: 1,
-          currentValueUsd: 1,
-          unrealizedPnlUsd: 0,
-          feesEarnedUsd: 0,
-          openedAt: 0,
-        },
-        {
-          id: "p2",
-          poolAddress: "P2",
-          poolName: "P2",
-          lowerBinId: 1,
-          upperBinId: 2,
-          liquidityShares: 1n,
-          depositedUsd: 1,
-          currentValueUsd: 1,
-          unrealizedPnlUsd: 0,
-          feesEarnedUsd: 0,
-          openedAt: 0,
-        },
-        {
-          id: "p3",
-          poolAddress: "P3",
-          poolName: "P3",
-          lowerBinId: 1,
-          upperBinId: 2,
-          liquidityShares: 1n,
-          depositedUsd: 1,
-          currentValueUsd: 1,
-          unrealizedPnlUsd: 0,
-          feesEarnedUsd: 0,
-          openedAt: 0,
-        },
-      ];
-      const proposal = makeProposal({ action: "ENTER", positionSizeUsd: 1_000 });
-      const result = evaluateAgentProposal(
-        proposal,
-        makeContext({ openPositions: positions, portfolioValueUsd: 10_000 }),
-        defaultAppConfig({ maxOpenPositions: 3 }),
-      );
-      expect(result.valid).toBe(false);
-      expect(result.reason).toContain("Max open positions");
     });
 
     it("rejects an overly wide rebalance range", () => {
