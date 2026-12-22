@@ -246,6 +246,19 @@ export function loadStrategySection(
     // MIN_ENTRY_SIZE_USD / MAX_ENTRY_SIZE_USD behavior unchanged).
     const minEntrySizePct = yield* validatedNumber("MIN_ENTRY_SIZE_PCT", 0, 0, 1);
     const maxEntrySizePct = yield* validatedNumber("MAX_ENTRY_SIZE_PCT", 0, 0, 1);
+    // AX-CAP derived capital policy: 0 percentages = off (static count x
+    // flat-ticket behavior unchanged). Percentages are a fraction of live
+    // equity, clamped by the static MAX_ENTRY_SIZE_USD / MAX_OPEN_POSITIONS.
+    const capitalPolicyEnabled = yield* validatedBoolean("CAPITAL_POLICY_ENABLED", false);
+    const capitalPerPositionPct = yield* validatedNumber("CAPITAL_PER_POSITION_PCT", 0, 0, 1);
+    const capitalDeployedPct = yield* validatedNumber("CAPITAL_DEPLOYED_PCT", 0, 0, 1);
+    const capitalOverheadMultiple = yield* validatedNumber("CAPITAL_OVERHEAD_MULTIPLE", 1, 2, 100);
+    const capitalPrepSlippagePct = yield* validatedNumber(
+      "CAPITAL_PREP_SLIPPAGE_PCT",
+      0,
+      0.005,
+      0.5,
+    );
     const entrySizingMode = yield* validatedEnum(
       "ENTRY_SIZING_MODE",
       ["slot-aware", "wallet-fraction"] as const,
@@ -641,6 +654,11 @@ export function loadStrategySection(
         maxPositionsPerPool,
         maxEntrySizeUsd,
         maxEntrySizePct,
+        capitalPolicyEnabled,
+        capitalPerPositionPct,
+        capitalDeployedPct,
+        capitalOverheadMultiple,
+        capitalPrepSlippagePct,
         entrySizingMode,
         entrySizeFloorUsd,
         entrySizeWalletFraction,

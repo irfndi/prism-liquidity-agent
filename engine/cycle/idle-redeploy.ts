@@ -273,12 +273,12 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         return { verdict: "next" } as const;
       }
       // The pass never pushes past the hard open-position cap.
-      if (ctx.openPositions.length >= rt.config.maxOpenPositions) {
+      if (ctx.openPositions.length >= rt.effectiveMaxOpenPositions()) {
         yield* rt.recordRedeploySkip(
           candidate,
           cycleId,
-          `[idle-redeploy] skipped — max open positions reached (${ctx.openPositions.length}/${rt.config.maxOpenPositions})`,
-          `[idle-redeploy] max open positions reached (${ctx.openPositions.length}/${rt.config.maxOpenPositions})`,
+          `[idle-redeploy] skipped — max open positions reached (${ctx.openPositions.length}/${rt.effectiveMaxOpenPositions()})`,
+          `[idle-redeploy] max open positions reached (${ctx.openPositions.length}/${rt.effectiveMaxOpenPositions()})`,
         );
         return { verdict: "done" } as const;
       }
@@ -305,7 +305,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         portfolioValueUsd: ctx.portfolioValueUsd,
         openPositions: ctx.openPositions,
         maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
-        maxOpenPositions: rt.config.maxOpenPositions,
+        maxOpenPositions: rt.effectiveMaxOpenPositions(),
         poolAddress: candidate.poolAddress,
         maxPositionsPerPool: rt.config.maxPositionsPerPool,
       });
@@ -689,7 +689,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         // launchMaxOpenPositions sub-cap on top; it must not let the total
         // exceed the configured global cap.
         ...(decision.action === "ENTER" && decision.positionMode === "launch"
-          ? { maxOpenPositions: rt.config.maxOpenPositions }
+          ? { maxOpenPositions: rt.effectiveMaxOpenPositions() }
           : undefined),
       };
       // Issue #148: the wallet safety pause is informational in shadow mode
@@ -1023,7 +1023,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) !== true,
       positionSizeUsd: sizeUsd,
       capacityOk:
-        rt.trackedPositions.size + 2 <= (rt.config.maxOpenPositions ?? 3) &&
+        rt.trackedPositions.size + 2 <= rt.effectiveMaxOpenPositions() &&
         poolPositions.length + 2 <= (rt.config.maxPositionsPerPool ?? 2),
       halfWidth: plan.effectiveEntryHalfWidth,
       tightMult: rt.config.ladderTightMult,
@@ -1290,7 +1290,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
             ladderEnabled: rt.config.ladderEnabled ?? false,
             ladderTightMult: rt.config.ladderTightMult ?? 0.6,
             ladderWideMult: rt.config.ladderWideMult ?? 1.6,
-            maxOpenPositions: rt.config.maxOpenPositions,
+            maxOpenPositions: rt.effectiveMaxOpenPositions(),
             maxPositionsPerPool: rt.config.maxPositionsPerPool,
             ...rt.runnerDispatchDeps(decision.poolAddress),
             ...rt.paperCostDispatchDeps(),

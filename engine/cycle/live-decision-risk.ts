@@ -963,7 +963,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
             solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) !== true,
           positionSizeUsd: sizeUsd,
           capacityOk:
-            rt.trackedPositions.size + 2 <= (rt.config.maxOpenPositions ?? 3) &&
+            rt.trackedPositions.size + 2 <= rt.effectiveMaxOpenPositions() &&
             poolPositions.length + 2 <= (rt.config.maxPositionsPerPool ?? 2),
           // SCREEN the width dispatch actually funds: the runner sell ladder
           // and any other lane geometry replace the normal half-width, and
