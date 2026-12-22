@@ -3,9 +3,19 @@
  *
  * Launch-gated pools run on a separate time-boxed execution lane with
  * launch-specific exits. This module is deliberately pure: every input is
- * passed in, nothing is imported, no state is kept — it is unit-testable in
- * isolation (see bench/launch-position.test.ts).
+ * passed in, no state is kept, and the only imports are other pure helpers
+ * (the shared fee/IL EXIT predicate) — it is unit-testable in isolation (see
+ * bench/launch-position.test.ts).
+ *
+ * The fee/IL rule is NOT restated here: it is `feeIlExitFires`
+ * (`engine/fee-il-exit.ts`), the same predicate the replay and live lanes use.
+ * The launch lane used to omit the predicate's `binUtilizationKnown` veto, so
+ * a launch position with unknown bin reserves fired the exit on a ratio the
+ * engine itself considers untrustworthy. There is no launch-specific reason
+ * for that: a launch position is "mature" by construction (the timebox owns
+ * its downside), but an untrustworthy ratio still must not vote.
  */
+import { feeIlExitFires } from "./fee-il-exit.js";
 
 export interface LaunchPositionExitInput {
   /** Position open timestamp (ms epoch). */
@@ -28,6 +38,10 @@ export interface LaunchPositionExitInput {
   peakValueUsd: number | null;
   /** Fee/IL ratio from metrics; null if unknown. */
   feeIlRatio: number | null;
+  /** True only when the bin reserves were known, so the ratio's IL term is
+   *  trustworthy (the shared fee/IL EXIT veto — unknown bins inflate the
+   *  ratio via the 1× IL multiplier). */
+  binUtilizationKnown: boolean;
   /** Minimum continuous out-of-range duration (minutes) before the
    *  stale-no-fee exit may fire; 0 disables. */
   staleExitMinutes: number;
@@ -60,7 +74,9 @@ export const LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD = 0.01;
  * - volume-decay: peak and current fees known, peak > 0, and
  *                 current < peak * volumeDecayExitPct
  * - drawdown:     peak value known and current <= peak * (1 - drawdownPct)
- * - fee-il:       ratio known and < 0.5 (the conservative lane's floor)
+ * - fee-il:       the shared `feeIlExitFires` predicate — measured fees, known
+ *                 bin utilization, and ratio below the common floor (this
+ *                 lane passes `mature: true`: the timebox owns its downside)
  * - stale-no-fee: staleExitMinutes > 0, continuously out of range for at
  *                 least staleExitMinutes, current 1h fees measured from a
  *                 fresh datapi state, known and <= the $0.01 dust floor
@@ -92,9 +108,18 @@ function hasDrawdownHit(
   return currentValueUsd <= peakValueUsd * (1 - drawdownPct);
 }
 
-function isFeeIlBreached(feeIlRatio: number | null): boolean {
-  if (feeIlRatio === null) return false;
-  return feeIlRatio < 0.5;
+function isFeeIlBreached(input: LaunchPositionExitInput): boolean {
+  return feeIlExitFires({
+    feeIlRatio: input.feeIlRatio,
+    // The caller nulls the ratio unless it was measured from a fresh datapi
+    // state, and `feesMeasuredFresh` is that same gate — passing it keeps the
+    // predicate honest instead of relying on the null alone.
+    feesMeasured: input.feesMeasuredFresh,
+    // No yield-maturity warmup on this lane: a launch position is governed by
+    // its timebox from the first cycle, so it is always mature for this rule.
+    mature: true,
+    binUtilizationKnown: input.binUtilizationKnown,
+  });
 }
 
 function hasFreshDustFees(input: LaunchPositionExitInput): boolean {
@@ -123,7 +148,7 @@ export function launchPositionExit(input: LaunchPositionExitInput): LaunchPositi
   if (hasDrawdownHit(input.drawdownPct, input.peakValueUsd, input.currentValueUsd)) {
     return { exit: true, reason: "drawdown" };
   }
-  if (isFeeIlBreached(input.feeIlRatio)) {
+  if (isFeeIlBreached(input)) {
     return { exit: true, reason: "fee-il" };
   }
   if (hasStaleNoFeeExit(input)) {

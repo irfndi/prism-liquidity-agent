@@ -8353,7 +8353,10 @@ describeIf("lean parity launch stale out-of-range no-fee exit", () => {
         peakFees1hUsd: null,
         currentValueUsd: 100,
         peakValueUsd: 100,
+        // ratio 2 is above the shared fee/IL floor, so the bin-known veto is
+        // inert for every vector here (pinned by bench/fee-il-exit.test.ts).
         feeIlRatio: 2,
+        binUtilizationKnown: true,
         staleExitMinutes: v.staleMinutes,
         outOfRangeSinceMs: oorSince,
         feesMeasuredFresh: v.feesFresh,

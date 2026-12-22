@@ -33,6 +33,7 @@ function baseInput(overrides: Partial<LaunchPositionExitInput> = {}): LaunchPosi
     currentValueUsd: 100,
     peakValueUsd: 100,
     feeIlRatio: 2,
+    binUtilizationKnown: true,
     staleExitMinutes: 20,
     outOfRangeSinceMs: null,
     feesMeasuredFresh: true,
@@ -146,6 +147,24 @@ describe("launchPositionExit — fee/IL floor", () => {
   it("does not fire when the ratio is unknown", () => {
     const r = launchPositionExit(baseInput({ feeIlRatio: null }));
     expect(r.exit).toBe(false);
+  });
+
+  // The launch lane used to skip the shared predicate's bin-utilization veto:
+  // with the bin reserves unknown the IL concentration multiplier falls back
+  // to its 1× minimum, which inflates the ratio — a ratio the engine calls
+  // untrustworthy must not force this exit on any lane.
+  it("does not fire below the floor when the bin reserves are unknown", () => {
+    const r = launchPositionExit(
+      baseInput({ feeIlRatio: 0.1, binUtilizationKnown: false }),
+    );
+    expect(r).toEqual({ exit: false, reason: null });
+  });
+
+  it("does not fire when the fees were not measured from a fresh datapi state", () => {
+    const r = launchPositionExit(
+      baseInput({ feeIlRatio: 0.1, feesMeasuredFresh: false }),
+    );
+    expect(r).toEqual({ exit: false, reason: null });
   });
 });
 
