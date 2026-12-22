@@ -2,6 +2,8 @@ import fs from "fs";
 import path from "path";
 import bs58 from "bs58";
 import { getPrismUserConfigDir } from "./paths.js";
+import { createLogger } from "./logger.js";
+const log = createLogger("wallet-keystore");
 
 /**
  * Path to the non-custodial local keystore written by `prism wallet generate|import`.
@@ -28,7 +30,7 @@ export function checkKeystorePermissions(keystorePath: string): void {
     const warningKey = `${keystorePath}:${mode}`;
     if (warnedPermissionPaths.has(warningKey)) return;
     warnedPermissionPaths.add(warningKey);
-    console.warn(
+    log.warn(
       `[wallet-keystore] WARNING: ${keystorePath} has insecure permissions 0${mode.toString(8)} ` +
         `(group/world readable). Run: chmod 600 ${keystorePath}`,
     );

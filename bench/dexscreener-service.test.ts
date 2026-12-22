@@ -12,6 +12,7 @@ import {
 } from "../engine/dexscreener-service.js";
 import { enrichPoolFromGecko } from "../engine/gecko-terminal-service.js";
 import { makePool } from "./helpers.js";
+import type { JsonValue } from "../engine/types.js";
 
 // Live-probed shape (XST/SOL Meteora DLMM pool, DexScreener keyless, 2026-08-11):
 // `pairs` is an array; volume.h24 and liquidity.usd are NUMBERS; priceUsd is a
@@ -39,11 +40,11 @@ const BASE_FEE_RATE = 0.003;
 /** A 200 with `pairs: null` is how DexScreener reports an unknown pair. */
 const NOT_FOUND_RESPONSE = { schemaVersion: "1.0.0", pairs: null, pair: null };
 
-function fetchReturning(body: any, status = 200): FetchLike {
+function fetchReturning(body: JsonValue, status = 200): FetchLike {
   return () => Promise.resolve(new Response(JSON.stringify(body), { status }));
 }
 
-function fetchRejecting(error: any): FetchLike {
+function fetchRejecting(error: Error): FetchLike {
   return () => Promise.reject(error);
 }
 

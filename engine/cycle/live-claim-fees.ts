@@ -126,7 +126,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 : rewardSummary.totalUsd === 0
                   ? 0
                   : solFlowValue(rewardSummary.totalUsd, rewardSolPrice).sol;
-            console.info("Farm rewards claimed", {
+            logger.info("Farm rewards claimed", {
               pool: poolAddress,
               rewards: rewardResult.rewards,
               totalUsd: rewardSummary.totalUsd,
@@ -207,14 +207,14 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             Effect.catch(() => Effect.succeed({ ok: false as const, netUsd: null })),
           );
           if (!read.ok) {
-            console.warn(
+            logger.warn(
               `[harvest-gate] claim skipped on ${poolAddress} (${pos.positionId}): pending read failed — claim skipped this cycle (poll backs off ≤1h; exit sweep still credits)`,
             );
             return { proceed: false, pendingUsd: null, hasPendingReader: true };
           }
           const gate = evaluateHarvestGate(read.netUsd, rt.config);
           if (!gate.approved) {
-            console.warn(
+            logger.warn(
               `[harvest-gate] claim skipped on ${poolAddress} (${pos.positionId}): ${gate.reason}`,
             );
             return { proceed: false, pendingUsd: read.netUsd, hasPendingReader: true };
@@ -341,7 +341,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 headroomExhausted: precheck.headroomExhausted,
               };
             }
-            console.info(
+            logger.info(
               `[compound-wait] swap-fee claim skipped on ${pos.poolAddress} (${pos.positionId}) — ${precheck.reason}`,
             );
             yield* stampClaimPoll(pos.positionId);
@@ -378,7 +378,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               .pipe(
                 Effect.catchCause((cause) =>
                   Effect.sync(() =>
-                    console.error("reportFeeCollection failed", { cause: String(cause) }),
+                    logger.error("reportFeeCollection failed", { cause: String(cause) }),
                   ),
                 ),
               ),
@@ -603,13 +603,13 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               rebalanceGasCostUsd: compoundRebalanceGasCostUsd(),
             });
             if (!compoundGate.approved) {
-              console.warn(
+              logger.warn(
                 `[compound] skipped for ${poolAddress} (${pos.positionId}): ${compoundGate.reason}`,
               );
               return;
             }
             const scale = netFeesUsd > 0 ? compoundUsd / netFeesUsd : 0;
-            console.info(
+            logger.info(
               `[compound] Redeeming ${compoundUsd.toFixed(2)} of ${netFeesUsd.toFixed(2)} fees back into ${poolAddress} — ${compoundGate.reason}`,
             );
             // Atomic rebalance into the same range with the just-claimed
@@ -634,14 +634,14 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                     .pipe(
                       Effect.tap((r) =>
                         Effect.sync(() =>
-                          console.info("Compound rebalance succeeded", {
+                          logger.info("Compound rebalance succeeded", {
                             pool: poolAddress,
                             position: r.positionPubKey,
                           }),
                         ),
                       ),
                       Effect.catch((err) => {
-                        console.warn("Compound rebalance failed", {
+                        logger.warn("Compound rebalance failed", {
                           pool: poolAddress,
                           err: err instanceof Error ? err.message : String(err),
                         });
@@ -729,7 +729,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             // headroom: convert to SOL instead of leaving them idle in the
             // position until exit (the old skip meant AUTO_COMPOUND_FEES
             // effectively claimed nothing at live cap-sized tickets).
-            console.info(
+            logger.info(
               `[compound] per-pool headroom exhausted on ${poolAddress} (${pos.positionId}) — converting claimed fees to SOL`,
             );
             return convertClaimedFees(poolAddress, result, "accumulate-sol", netFeesUsdForGates);
@@ -778,7 +778,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               .pipe(
                 Effect.tap((r) =>
                   Effect.sync(() =>
-                    console.info("Fees claimed", {
+                    logger.info("Fees claimed", {
                       pool: poolAddress,
                       tier,
                       feeX: r.feeX,

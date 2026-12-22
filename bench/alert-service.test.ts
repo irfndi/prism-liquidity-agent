@@ -42,9 +42,8 @@ interface CapturedPost {
 
 function capturePosts(status = 200) {
   const posts: CapturedPost[] = [];
-  const restore = mockFetch((url: any, init: { body?: string; headers?: any } = {}) => {
-    // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-    const headers = new Headers(init.headers as Record<string, string> | undefined);
+  const restore = mockFetch((url: string, init: { body?: string; headers?: HeadersInit } = {}) => {
+    const headers = new Headers(init.headers);
     posts.push({
       url: String(url),
       // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.

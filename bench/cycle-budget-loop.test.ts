@@ -26,6 +26,7 @@ import {
   makePool,
   makeTestLayer,
   asOwner,
+  isScanCycleCompleteLine,
   runProgramCycle,
 } from "./helpers.js";
 
@@ -43,7 +44,7 @@ interface CycleCompletePayload {
 }
 
 function cycleCompletePayload(args: ReadonlyArray<unknown>): CycleCompletePayload | null {
-  if (args[0] !== "Scan cycle complete") return null;
+  if (!isScanCycleCompleteLine(args)) return null;
   const raw = args[1];
   if (Object.prototype.toString.call(raw) !== "[object Object]") return null;
   // SAFETY: program.ts logs "Scan cycle complete" with a plain object payload as arg 1.
@@ -177,7 +178,7 @@ describe("SCAN_CYCLE_BUDGET_MS program loop integration", () => {
     const cycleEvaluated: Array<Array<string>> = [[]];
     let cycleIndex = 0;
     const infoSpy = vi.spyOn(console, "info").mockImplementation((...args: unknown[]) => {
-      if (args[0] === "Scan cycle complete") {
+      if (isScanCycleCompleteLine(args)) {
         cycleIndex++;
         cycleEvaluated[cycleIndex] = [];
       }

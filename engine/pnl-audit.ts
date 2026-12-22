@@ -93,7 +93,7 @@ export interface AuditRow {
   readonly repaired?: boolean | null | undefined;
 }
 
-interface AuditFinding {
+type AuditFinding = {
   readonly positionId: string;
   readonly status: AuditStatus;
   /** Signed USD gap between reported and re-derived realized. */
@@ -102,7 +102,7 @@ interface AuditFinding {
   /** Economic vs quarantined ledger classification (additive). */
   readonly classification?: "economic" | "quarantined";
   readonly quarantineReason?: QuarantineReason | null;
-}
+};
 
 export interface PnlAudit {
   readonly closedCount: number;

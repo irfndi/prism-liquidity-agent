@@ -183,7 +183,9 @@ describe("SOLANA_SEND_TX_RPC_URL secret hygiene", () => {
       const applied = applyConfigTomlLayer(dir, env);
       expect(applied).toEqual(["SCAN_INTERVAL_MS"]);
       expect(env.SOLANA_SEND_TX_RPC_URL).toBeUndefined();
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("SOLANA_SEND_TX_RPC_URL"));
+      expect(warn.mock.calls.map(([line]) => String(line)).join("\n")).toContain(
+        "SOLANA_SEND_TX_RPC_URL",
+      );
     } finally {
       warn.mockRestore();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -215,7 +217,7 @@ describe("SOLANA_SEND_TX_RPC_URL secret hygiene", () => {
     const secretUrl = "https://private-send.example/api/v1/transactions/secret-token-12345";
     process.env.SOLANA_SEND_TX_RPC_URL = secretUrl;
     process.env.PRISM_LOGS_DIR = dir;
-    const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const consoleSpy = vi.spyOn(console, "info").mockImplementation(() => undefined);
     try {
       vi.resetModules();
       const { createLogger } = await import("../engine/logger.js");

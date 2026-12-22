@@ -9,6 +9,7 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService, RevenueConfigService, type RevenueConfig } from "../engine/services.js";
 import { fetchConfigFromApi, parseRevenueConfig } from "../engine/revenue-config-service.js";
 import { asFetch, defaultAppConfig, asOwner } from "./helpers.js";
+import type { JsonValue } from "../engine/types.js";
 
 // ─── Fee wallet acquisition — the REAL production pipeline ──────────────────
 //
@@ -59,7 +60,7 @@ function mockCredentialsFile(apiKey = "test-api-key"): void {
   writeFileSync(join(credentialsDir, "credentials.json"), JSON.stringify({ apiKey }));
 }
 
-function okResponse(body: any): Response {
+function okResponse(body: JsonValue): Response {
   return asOwner<Response>({ ok: true, json: () => Promise.resolve(body) });
 }
 

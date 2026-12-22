@@ -22,6 +22,8 @@ import {
   writeBooleanColumn,
 } from "./context.js";
 import { stampSystemOneObservedLabelsForPosition } from "./systemone-labels.js";
+import { createLogger } from "../logger.js";
+const log = createLogger("db/positions");
 
 interface PositionStore {
   readonly savePosition: (pos: {
@@ -821,7 +823,7 @@ export function createPositionStore(db: Database): PositionStore {
         try {
           return auditRows(readClosedPositionsSince(db, sinceMs));
         } catch (error) {
-          console.error("[db] auditRecentCloses failed; cycle PnL audit deferred", {
+          log.error("[db] auditRecentCloses failed; cycle PnL audit deferred", {
             error: error instanceof Error ? error.message : String(error),
           });
           return null;

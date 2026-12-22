@@ -8,14 +8,11 @@ import { createDatabase, hasVecMemoryTable, probeVecAvailability } from "../engi
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 
-async function run<T, E, R, E2, R2>(
+async function run<T, E, R, E2>(
   effect: Effect.Effect<T, E, R>,
-  layer: Layer.Layer<R, E2, R2>,
+  layer: Layer.Layer<R, E2, never>,
 ): Promise<T> {
-  return Effect.runPromise(
-    // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-    (Effect.provide as any)(effect, layer) as Effect.Effect<T, Error, never>,
-  );
+  return Effect.runPromise(Effect.provide(effect, layer));
 }
 
 /**

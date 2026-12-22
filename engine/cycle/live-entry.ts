@@ -47,7 +47,7 @@ import {
   operationRecord,
   settlementJobsForReceipts,
 } from "./execution-context.js";
-import { EMPTY_TOKEN_PRICES } from "./cycle-support.js";
+import { EMPTY_TOKEN_PRICES, logger } from "./cycle-support.js";
 import { fillVerifiedMetadataField, warnFillUnverified } from "./live-exit-settlement.js";
 import {
   pendingEnterContextForUnresolved,
@@ -204,7 +204,7 @@ export function checkLiveEntrySolGate(
       const availableHuman = (availableLamports / 1e9).toFixed(4);
       const neededHuman = (neededLamports / 1e9).toFixed(4);
       const reserveHuman = (reserve / 1e9).toFixed(4);
-      console.warn(
+      logger.warn(
         `Insufficient SOL for ENTER — available ${availableHuman} SOL, need ${neededHuman} SOL ` +
           `(gas ${(Number(MIN_SOL_FOR_GAS_LAMPORTS) / 1e9).toFixed(4)} + rent/fee reserve ${reserveHuman})`,
       );
@@ -389,7 +389,7 @@ export function prepareLiveEntryTokens(
           now,
         );
       }
-      console.warn(prepResult.error, { pool: decision.poolAddress });
+      logger.warn(prepResult.error, { pool: decision.poolAddress });
       return { preparation: null, fatalError: prepResult.error };
     }
     if (entryOperation) {
@@ -530,7 +530,7 @@ function enterPositionAttempt(
     .pipe(
       Effect.tap((r) =>
         Effect.sync(() =>
-          console.info("Live position entered", {
+          logger.info("Live position entered", {
             pool: poolAddress,
             position: r.positionPubKey,
             tx: r.txSignature,
@@ -546,7 +546,7 @@ function enterPositionAttempt(
       })),
       Effect.catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        console.error("Live ENTER failed", {
+        logger.error("Live ENTER failed", {
           pool: poolAddress,
           err: msg,
         });
@@ -652,7 +652,7 @@ function recordEnterPendingVerification(
     error ??
     "ENTER submitted but its landing could not be established — pending chain verification";
   return Effect.gen(function* () {
-    console.warn("Live ENTER unresolved — pending verification", {
+    logger.warn("Live ENTER unresolved — pending verification", {
       pool: decision.poolAddress,
       signature: unresolved.signature,
       position: unresolved.positionPubKey,

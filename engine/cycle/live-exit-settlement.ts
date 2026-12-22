@@ -276,11 +276,11 @@ function handleLiveExitFailure<T>(
   const message = err instanceof Error ? err.message : String(err);
   return Effect.gen(function* () {
     if (yield* clearNotSubmittedPending(deps.db, pos, closeError)) {
-      console.error("Live EXIT failed", { pool: decision.poolAddress, err: message });
+      logger.error("Live EXIT failed", { pool: decision.poolAddress, err: message });
       return { result: null, error: message, closeError };
     }
     yield* recordExitAttempt(deps, decision, pos, closeError, message);
-    console.error("Live EXIT failed", { pool: decision.poolAddress, err: message });
+    logger.error("Live EXIT failed", { pool: decision.poolAddress, err: message });
     return { result: null, error: message, closeError };
   });
 }
@@ -376,7 +376,7 @@ export function runLiveExitPosition(
       .pipe(
         Effect.tap(() =>
           Effect.sync(() =>
-            console.info("Live position exited", {
+            logger.info("Live position exited", {
               pool: decision.poolAddress,
               position: pos.positionPubKey,
             }),

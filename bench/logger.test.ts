@@ -49,7 +49,7 @@ afterEach(() => {
 describe("logger fail-open hardening", () => {
   it("serializes bigint and cyclic args without crashing", async () => {
     const dir = makeTmpDir();
-    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.spyOn(console, "info").mockImplementation(() => undefined);
     const { createLogger } = await loadLogger(dir);
     const logger = createLogger("test");
     // SAFETY: JSON.parse's reviver injects a runtime bigint despite the JSON contract; this proves serialization survives it.
@@ -79,7 +79,7 @@ describe("logger fail-open hardening", () => {
     const dir = makeTmpDir();
     const secret = "SuperSecretWalletKey1234567890";
     process.env.WALLET_PRIVATE_KEY = secret;
-    const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const consoleSpy = vi.spyOn(console, "info").mockImplementation(() => undefined);
     try {
       const { createLogger } = await loadLogger(dir);
       const logger = createLogger("test");

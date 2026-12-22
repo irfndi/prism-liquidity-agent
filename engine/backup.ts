@@ -43,6 +43,8 @@ import { Schema } from "effect";
 import { attachVecExtension, setupCustomSQLite } from "./db.js";
 import { getCurrentVersion } from "./version.js";
 import { getPrismConfigDir, getPrismDataDir, getPrismDbPath } from "./paths.js";
+import { createLogger } from "./logger.js";
+const log = createLogger("backup");
 
 const BACKUP_MANIFEST_VERSION = 1;
 const MANIFEST_FILE = "manifest.json";
@@ -563,7 +565,7 @@ export async function createBackup(input: {
     if (!existsSync(resolved)) {
       const warning = `skipping missing database source: ${resolved}`;
       warnings.push(warning);
-      console.warn(`⚠ ${warning}`);
+      log.warn(`⚠ ${warning}`);
       continue;
     }
     databases.push(await backupOne(source, dir, used));

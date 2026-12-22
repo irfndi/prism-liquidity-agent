@@ -209,7 +209,7 @@ function pruneExternallyClosedPositions(
   return Effect.gen(function* () {
     for (const [positionId, pos] of trackedPositions) {
       if (pos.positionPubKey && !onChainByPubkey.has(pos.positionPubKey)) {
-        console.warn(
+        logger.warn(
           `Reconciling: position ${positionId} on ${pos.poolAddress} no longer on-chain — closing ledger without realized PnL`,
         );
         const closed = yield* closeExternallyAbsent(db, pos, "cycle");
@@ -433,7 +433,7 @@ function syncDriftedPositionRange(
     ) {
       return;
     }
-    console.warn(
+    logger.warn(
       `Reconciling: position ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} range drifted on-chain (${tracked.lowerBinId}-${tracked.upperBinId} → ${onChainPos.lowerBinId}-${onChainPos.upperBinId}) — syncing record`,
     );
     const updated: PositionRecord = {
@@ -505,7 +505,7 @@ function syncPrefixSymbols(
       pool.tokenY,
     );
     if (tokenXSymbol === current.tokenXSymbol && tokenYSymbol === current.tokenYSymbol) return;
-    console.warn(
+    logger.warn(
       `Reconciling: position ${current.positionId} on ${current.poolAddress} token symbols rewritten from mint-prefix (${current.tokenXSymbol}/${current.tokenYSymbol} → ${tokenXSymbol}/${tokenYSymbol})`,
     );
     const updated: PositionRecord = { ...current, tokenXSymbol, tokenYSymbol };
@@ -539,7 +539,7 @@ function reportUnadoptedExternalPosition(
   return Effect.gen(function* () {
     if (unadoptedExternalWarnedPubkeys.has(onChainPos.positionPubKey)) return;
     addBoundedSet(unadoptedExternalWarnedPubkeys, onChainPos.positionPubKey, MAX_WARNED_POOLS);
-    console.warn(
+    logger.warn(
       `Reconciling: skipping external position ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} (pool not in scan set and RECONCILE_ADOPT_EXTERNAL_POSITIONS=false) — not adding to tracking`,
     );
     yield* memory
@@ -729,7 +729,7 @@ function readPendingEnterContext(
       recallUnpersistedPendingEnter(onChainPos.positionPubKey);
     if (pending === null) return { kind: "external" } as const;
     if (pending.poolAddress !== onChainPos.poolAddress) {
-      console.warn(
+      logger.warn(
         `Reconciling: pending ENTER context for ${onChainPos.positionPubKey} names pool ${pending.poolAddress}, found ${onChainPos.poolAddress} — treating as external`,
       );
       return { kind: "external" } as const;
@@ -757,7 +757,7 @@ export function rememberPendingEnterContextDurably(
       }),
       Effect.catch((err) =>
         Effect.sync(() => {
-          console.warn(
+          logger.warn(
             `Pending ENTER ${context.positionPubKey}: metadata write failed (${err instanceof Error ? err.message : String(err)}) — keeping the context in memory and retrying at reconcile`,
           );
           rememberUnpersistedPendingEnter(context);
@@ -822,7 +822,7 @@ function completePendingEnterAdoption(
       parsePendingEnterContext(read.raw) ?? recallUnpersistedPendingEnter(positionPubKey);
     if (pending === null) return;
     if (pending.poolAddress !== tracked.poolAddress) {
-      console.warn(
+      logger.warn(
         `Reconciling: pending ENTER context for tracked ${positionPubKey} names pool ${pending.poolAddress}, found ${tracked.poolAddress} — dropping the stale context`,
       );
       yield* db.setMetadata(key, "").pipe(Effect.catch(() => Effect.void));
@@ -834,7 +834,7 @@ function completePendingEnterAdoption(
       Effect.map(() => true),
       Effect.catch((err) =>
         Effect.sync(() => {
-          console.warn(
+          logger.warn(
             `Reconciling: adoption retry for ${positionPubKey} failed (${err instanceof Error ? err.message : String(err)}) — keeping the pending context and retrying next pass`,
           );
           return false;
@@ -926,7 +926,7 @@ function discoverExternalPosition(
       .getMetadata(`reaped_empty:${onChainPos.positionPubKey}`)
       .pipe(Effect.catch(() => Effect.succeed(null)));
     if (reapTombstone !== null && Date.now() < Number(reapTombstone)) {
-      console.warn(
+      logger.warn(
         `Reconciling: skipping re-admission of reaped-empty position ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} (ghost on-chain account)`,
       );
       return;
@@ -945,17 +945,17 @@ function discoverExternalPosition(
       // pendingEnterContextPools), so a launch-only pool is retried even after
       // it drops out of the scan set.
       unresolvedPoolAddresses.add(onChainPos.poolAddress);
-      console.warn(
+      logger.warn(
         `Reconciling: pending ENTER lookup failed for ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} — holding the pool unresolved so adoption retries next pass`,
       );
       return;
     }
     if (pendingResolution.kind === "own") {
-      console.warn(
+      logger.warn(
         `Reconciling: resolved the engine's pending ENTER ${onChainPos.positionPubKey} in ${onChainPos.poolAddress} — preserving entry context (deposited $${pendingResolution.context.depositedUsd.toFixed(2)})`,
       );
     } else {
-      console.warn(
+      logger.warn(
         adoptedOutsideScanSet
           ? `Reconciling: adopted external position ${onChainPos.positionPubKey} in ${onChainPos.poolAddress} (pool not in scan set) — adding to tracking`
           : `Reconciling: discovered external position ${onChainPos.positionPubKey} in ${onChainPos.poolAddress} — adding to tracking`,
@@ -963,7 +963,7 @@ function discoverExternalPosition(
     }
     const pool = yield* adapter.getPoolState(onChainPos.poolAddress).pipe(
       Effect.catch((err) => {
-        console.error("Reconcile: failed to fetch pool state for external position", {
+        logger.error("Reconcile: failed to fetch pool state for external position", {
           pool: onChainPos.poolAddress,
           err: String(err),
         });
@@ -984,7 +984,7 @@ function discoverExternalPosition(
       Effect.map(() => true),
       Effect.catch((err) =>
         Effect.sync(() => {
-          console.warn(
+          logger.warn(
             `Reconciling: savePosition ${pos.positionId} failed (${err instanceof Error ? err.message : String(err)}) — keeping the pending ENTER context for the next pass`,
           );
           return false;
@@ -1039,7 +1039,7 @@ function reconcileUntrackedPosition(
         // A direct chain probe proved this account absent; only the lagging
         // Data API still lists it. Re-adopting would reopen the closed ledger
         // row with a zero basis (and could reset its fee totals).
-        console.warn(
+        logger.warn(
           `Reconciling: skipping adoption of ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} — a direct chain probe proved it absent; waiting for fresh chain presence`,
         );
         yield* memory
@@ -1060,7 +1060,7 @@ function reconcileUntrackedPosition(
     const upperBinId = onChainPos.upperBinId;
     if (lowerBinId === null || upperBinId === null) {
       unresolvedPoolAddresses.add(onChainPos.poolAddress);
-      console.warn(
+      logger.warn(
         `Reconciling: position ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} exists but its range is unknown — skipping adoption and holding the pool unresolved`,
       );
       return;
@@ -1114,7 +1114,7 @@ export function reconcilePositions(
 
     const onChainPositions = yield* adapter.getAllWalletPositions(walletAddress).pipe(
       Effect.catch((err) => {
-        console.error("Reconcile: failed to fetch on-chain positions — falling back to Data API", {
+        logger.error("Reconcile: failed to fetch on-chain positions — falling back to Data API", {
           err: String(err),
         });
         return Effect.succeed(null);
@@ -1131,7 +1131,7 @@ export function reconcilePositions(
     if (onChainPositions === null && adapter.getWalletPositionsFromDatapi) {
       reconcilablePositions = yield* adapter.getWalletPositionsFromDatapi(walletAddress).pipe(
         Effect.catch((err) => {
-          console.error("Reconcile: Data API fallback also failed — skipping", {
+          logger.error("Reconcile: Data API fallback also failed — skipping", {
             err: String(err),
           });
           return Effect.succeed(null);

@@ -5,6 +5,8 @@ import { BlacklistError } from "./errors.js";
 import defaultDeployerBlacklist from "./data/deployer-blacklist.json" with { type: "json" };
 import defaultTokenBlacklist from "./data/token-blacklist.json" with { type: "json" };
 import type { JsonValue } from "./services.js";
+import { createLogger } from "./logger.js";
+const log = createLogger("blacklist-service");
 
 function isJsonArray(value: JsonValue): value is ReadonlyArray<JsonValue> {
   return Array.isArray(value);
@@ -30,7 +32,7 @@ function blacklistFileSignature(path: string): string | null {
     return `${stat.mtimeMs}:${stat.size}`;
   } catch (err) {
     if (err instanceof Error && "code" in err && err.code === "ENOENT") return "missing";
-    console.error(`Failed to inspect blacklist from ${path}: ${String(err)}`);
+    log.error(`Failed to inspect blacklist from ${path}: ${String(err)}`);
     return null;
   }
 }
@@ -45,7 +47,7 @@ function readBlacklistSet(path: string): BlacklistReadResult {
   try {
     raw = fs.readFileSync(path, "utf-8");
   } catch (err) {
-    console.error(`Failed to load blacklist from ${path}: ${String(err)}`);
+    log.error(`Failed to load blacklist from ${path}: ${String(err)}`);
     return { kind: "read-error" };
   }
   try {
@@ -55,7 +57,7 @@ function readBlacklistSet(path: string): BlacklistReadResult {
     if (entries === null) throw new Error("expected a JSON array of strings");
     return { kind: "loaded", values: entries };
   } catch (err) {
-    console.error(`Failed to load blacklist from ${path}: ${String(err)}`);
+    log.error(`Failed to load blacklist from ${path}: ${String(err)}`);
     return { kind: "parse-error" };
   }
 }

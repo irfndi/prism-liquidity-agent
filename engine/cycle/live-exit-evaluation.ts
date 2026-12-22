@@ -1054,7 +1054,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // fee-TREND signal — under hold-bias an in-range position keeps
       // collecting fees instead of being recycled through spread cost.
       if (rt.config.holdBiasEnabled === true && pos.outOfRangeSince === null) {
-        console.info(
+        logger.info(
           `[hold-bias] suppressing volume-auth EXIT ${frame.poolAddress} — in-range position keeps harvesting`,
         );
         return Effect.succeed(null);
@@ -1196,7 +1196,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       ) {
         // Hold-bias: a fee/IL dip on an in-range position not yet down
         // >10% is a fee-trend wobble, not capital danger — keep harvesting.
-        console.info(
+        logger.info(
           `[hold-bias] suppressing fee/IL EXIT ${frame.poolAddress} — in-range, drawdown ${(100 - (pos.currentValueUsd / Math.max(pos.depositedUsd, 0.01)) * 100).toFixed(1)}% within tolerance`,
         );
         return Effect.succeed(null);
@@ -1263,7 +1263,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         ) {
           // Hold-bias: APR decay alone doesn't sell an in-range position
           // that isn't materially underwater — fees still accrue.
-          console.info(
+          logger.info(
             `[hold-bias] suppressing yield-regression EXIT ${frame.poolAddress} — in-range, APR decay only`,
           );
           return null;
