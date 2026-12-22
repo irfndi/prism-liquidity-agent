@@ -12,6 +12,7 @@ import type {
   PoolState,
   PriceDriftContext,
   SignalWeights,
+  StatsProvider,
   StatsSource,
 } from "./types.js";
 import { hasCompatibleMeasuredStatsSource, hasMeasuredFees, hasMeasuredVolume } from "./types.js";
@@ -269,8 +270,20 @@ function computeTvlVelocity(
   pool: PoolState,
   previousTvlUsd: number,
   previousStatsSource?: StatsSource,
+  previousStatsProvider?: StatsProvider,
 ): number {
-  if (!hasCompatibleMeasuredStatsSource(pool.statsSource, previousStatsSource)) return 0;
+  // Both the trust tag AND the producer must agree: the shared "geckoterminal"
+  // tag covers two providers that measure TVL differently, so a fail-through
+  // from DexScreener to GeckoTerminal would otherwise bank the methodology gap
+  // as a real TVL move into the capital-protection exit.
+  if (
+    !hasCompatibleMeasuredStatsSource(
+      { source: pool.statsSource, provider: pool.statsProvider },
+      { source: previousStatsSource, provider: previousStatsProvider },
+    )
+  ) {
+    return 0;
+  }
   if (!(Number.isFinite(pool.tvlUsd) && pool.tvlUsd > 0)) return 0;
   if (!(Number.isFinite(previousTvlUsd) && previousTvlUsd > 0)) return 0;
   return (pool.tvlUsd - previousTvlUsd) / previousTvlUsd;
@@ -335,8 +348,14 @@ export const DLMMStrategy: StrategyApi = {
     previousTvlUsd: number,
     priceDrift?: PriceDriftContext,
     previousStatsSource?: StatsSource,
+    previousStatsProvider?: StatsProvider,
   ): PoolMetrics {
-    const tvlVelocity = computeTvlVelocity(pool, previousTvlUsd, previousStatsSource);
+    const tvlVelocity = computeTvlVelocity(
+      pool,
+      previousTvlUsd,
+      previousStatsSource,
+      previousStatsProvider,
+    );
     const binStats = computeBinStats(binArray);
     const feeIlRatio = feeIlRatioFromBinStats(pool, binArray, priceDrift, binStats);
     // Fees are MEASURED only under the Data API (real per-pool fee data) — the

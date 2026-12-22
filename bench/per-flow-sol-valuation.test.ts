@@ -355,7 +355,7 @@ describe("schema v52 per-flow SOL persistence (#595)", () => {
           cumulative_rewards_claimed_sol: null,
         });
         expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-          version: 52,
+          version: 53,
         });
       } finally {
         db.close();

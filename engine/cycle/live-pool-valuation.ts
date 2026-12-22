@@ -1264,6 +1264,10 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         previousSnapshot?.tvlUsd ?? 0,
         snapshotPriceDrift(previousSnapshots, previousSnapshot),
         previousSnapshot?.statsSource,
+        // The provider behind the tag: DexScreener and GeckoTerminal both tag
+        // "geckoterminal" but measure TVL differently, so a provider switch
+        // inside the compare window must not read as a real TVL move.
+        previousSnapshot?.statsProvider,
       );
 
       if (

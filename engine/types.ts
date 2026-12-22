@@ -16,6 +16,17 @@ export type StatsSource = "datapi" | "geckoterminal" | "heuristic";
 /** StatsSource plus the never-recorded case (legacy rows/fixtures). */
 export type StatsProvenance = StatsSource | "unknown";
 
+/**
+ * The PRODUCER behind a stats tag. `StatsSource` is a trust classification, not
+ * a provenance record: its "geckoterminal" member is shared by two providers
+ * that measure TVL differently — DexScreener's `liquidity.usd` and
+ * GeckoTerminal's `reserve_in_usd`. A series whose provider changed is not
+ * comparable (the delta is methodology, not liquidity), so the producer is
+ * carried beside the tag and checked by
+ * `hasCompatibleMeasuredStatsSource`.
+ */
+export type StatsProvider = "datapi" | "dexscreener" | "geckoterminal";
+
 export type SettlementAsset = "SOL";
 
 /** One direct-cash leg returned by a close tx (stablecoin leg or reward). */
@@ -217,6 +228,13 @@ export interface PoolState {
    */
   statsSource?: StatsSource | undefined;
   /**
+   * The concrete producer behind `statsSource` (see `StatsProvider`). The shared
+   * "geckoterminal" tag is emitted by DexScreener AND GeckoTerminal, so TVL
+   * velocity / drain detection compares this too — a provider switch must never
+   * read as a real TVL move. Undefined on legacy/heuristic observations.
+   */
+  statsProvider?: StatsProvider | undefined;
+  /**
    * Whether the pool has an LM farm, from the Data API's `has_farm`. Only set
    * when statsSource is "datapi"; undefined otherwise (unknown).
    */
@@ -299,23 +317,35 @@ export function hasMeasuredVolume(metrics: Pick<PoolMetrics, "provenance">): boo
   return metrics.provenance === "datapi" || metrics.provenance === "geckoterminal";
 }
 
+/** One observation's stats provenance: the trust tag plus the producer. */
+export interface MeasuredStatsProvenance {
+  readonly source: StatsSource | undefined;
+  readonly provider: StatsProvider | undefined;
+}
+
 /**
  * Two observations are source-compatible for TVL velocity / drain detection
- * only when both come from the SAME measured provider (datapi or
- * geckoterminal). A source switch or a heuristic/undefined legacy snapshot is
- * never comparable — a methodology change or fetch-failure zero must not read
- * as a -100% rug drop.
+ * only when both come from the SAME measured provider. A trust-tag switch, a
+ * heuristic/undefined legacy snapshot, or a PRODUCER change under the shared
+ * "geckoterminal" tag is never comparable — a methodology change, a provider
+ * fail-through or a fetch-failure zero must not read as a real TVL move.
+ *
+ * The producer is compared only when BOTH sides carry one: a legacy row (and a
+ * replayed snapshot captured before v53) has no recorded producer, and the
+ * pre-v53 tag comparison is the most we can honestly do there.
  */
 export function hasCompatibleMeasuredStatsSource(
-  current: StatsSource | undefined,
-  reference: StatsSource | undefined,
+  current: MeasuredStatsProvenance,
+  reference: MeasuredStatsProvenance,
 ): boolean {
-  return (
-    current !== undefined &&
-    reference !== undefined &&
-    current === reference &&
-    isMeasuredStatsSource(current)
-  );
+  if (!isMeasuredStatsSource(current.source) || !isMeasuredStatsSource(reference.source)) {
+    return false;
+  }
+  if (current.source !== reference.source) return false;
+  if (current.provider !== undefined && reference.provider !== undefined) {
+    return current.provider === reference.provider;
+  }
+  return true;
 }
 
 /**
@@ -368,6 +398,15 @@ export interface PoolSnapshot {
    * was never recorded is treated as fabricated (`heuristic`), NOT datapi.
    */
   statsSource?: StatsSource | undefined;
+  /**
+   * The concrete secondary provider behind `statsSource` (schema v53). Two
+   * snapshots whose tags agree but whose providers differ are NOT comparable —
+   * DexScreener and GeckoTerminal measure TVL differently — so this is
+   * persisted beside the tag and checked by TVL velocity / drain detection.
+   * Undefined on legacy rows: an unknown producer on both sides of a
+   * comparison is compared as before (the pre-v53 behaviour), never guessed.
+   */
+  statsProvider?: StatsProvider | undefined;
   /**
    * Capture-time enrichments (schema v30) persisted so replay can reproduce
    * live gates faithfully instead of approximating from 24h aggregates.

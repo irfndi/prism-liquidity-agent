@@ -8168,7 +8168,15 @@ describeIf("lean parity stats-source + settlement-retry + alloc-headroom anchors
             `K.stats_source_comparable(${statsSourceId(current)}n, ${statsSourceId(reference)}n)`,
           ),
           label,
-        ).toBe(hasCompatibleMeasuredStatsSource(current, reference));
+        ).toBe(
+          // The kernel encodes the TAG only, so it pins the legacy/providerless
+          // branch: an unrecorded producer is compared by tag alone (the
+          // producer dimension is pinned by bench/stats-provider-provenance.test.ts).
+          hasCompatibleMeasuredStatsSource(
+            { source: current, provider: undefined },
+            { source: reference, provider: undefined },
+          ),
+        );
       }
     }
     // Invalid ids (>2) are never emitted by the host encoding, but the kernel

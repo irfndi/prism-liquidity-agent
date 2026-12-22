@@ -26,6 +26,7 @@ import {
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { BacktestResult } from "../engine/types.js";
+import { DLMMStrategy } from "../engine/strategy-service.js";
 import { makeBinArray } from "./helpers.js";
 import { activeShareEstimate } from "../engine/fee-capture.js";
 import { modelEntryOverhead } from "../engine/execution-reality.js";
@@ -95,6 +96,60 @@ function runWithBins(
 }
 
 describe("backtest replay fidelity", () => {
+  describe("stats provenance (v53) survives the snapshot -> tick -> metrics path", () => {
+    // The live path refuses to compare TVL across a secondary-provider switch
+    // (DexScreener `liquidity.usd` vs GeckoTerminal `reserve_in_usd`). Replay
+    // reads the same rows through snapshotsToTicks, so the producer must
+    // survive that projection or a captured provider switch scores a fake TVL
+    // delta here while live scores zero — a backtest/live disagreement.
+    const switched = snapshotsToTicks([
+      makeSnapshot({
+        timestamp: 1_800_000_000_000,
+        tvlUsd: 100_000,
+        statsSource: "geckoterminal",
+        statsProvider: "geckoterminal",
+      }),
+      makeSnapshot({
+        timestamp: 1_800_000_600_000,
+        tvlUsd: 56_000,
+        statsSource: "geckoterminal",
+        statsProvider: "dexscreener",
+      }),
+    ]);
+
+    it("keeps the recorded producer on the tick and leaves legacy rows unknown", () => {
+      expect(switched[0]!.pool.statsProvider).toBe("geckoterminal");
+      expect(switched[1]!.pool.statsProvider).toBe("dexscreener");
+      const legacy = snapshotsToTicks([makeSnapshot({ timestamp: 1_800_000_000_000 })]);
+      expect(legacy[0]!.pool.statsProvider).toBeUndefined();
+    });
+
+    it("computes no TVL velocity across the switch when the metrics are built from ticks", () => {
+      // SAFETY: `switched` was built from exactly two snapshots above.
+      const [previous, current] = switched as [(typeof switched)[0], (typeof switched)[0]];
+      const acrossProvider = DLMMStrategy.computeMetrics(
+        current.pool,
+        current.binArray,
+        previous.pool.tvlUsd,
+        undefined,
+        previous.pool.statsSource,
+        previous.pool.statsProvider,
+      );
+      expect(acrossProvider.tvlVelocity).toBe(0);
+      // The same -44% through ONE producer is still the real move the exit and
+      // the ENTER score are supposed to see.
+      const oneProvider = DLMMStrategy.computeMetrics(
+        { ...current.pool, statsProvider: "geckoterminal" },
+        current.binArray,
+        previous.pool.tvlUsd,
+        undefined,
+        previous.pool.statsSource,
+        previous.pool.statsProvider,
+      );
+      expect(oneProvider.tvlVelocity).toBeCloseTo(-0.44, 10);
+    });
+  });
+
   describe("synthetic sweep parsing", () => {
     it("parses a bounded comma-separated unsigned 32-bit seed list", () => {
       expect(parseSeedList("0, 42, 4294967295")).toEqual([0, 42, 4294967295]);

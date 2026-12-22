@@ -260,6 +260,9 @@ function buildSnapshot(meta: PoolMeta, candle: OhlcvCandle, volume24hUsd: number
     // disabled without discarding volume provenance. NOT heuristic — that would
     // null the measured volume authenticity too.
     statsSource: "geckoterminal",
+    // Imported TVL/volume come from GeckoTerminal specifically — recorded as
+    // such so a replayed series never compares against a DexScreener row.
+    statsProvider: "geckoterminal",
   };
 }
 

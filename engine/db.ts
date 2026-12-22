@@ -1894,6 +1894,24 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    version: 53,
+    name: "pool_snapshots_stats_provider",
+    up(db) {
+      // Persist WHICH secondary provider produced a snapshot's measured
+      // stats. `stats_source` is a trust class, and its "geckoterminal"
+      // member is emitted by both DexScreener (`liquidity.usd`) and
+      // GeckoTerminal (`reserve_in_usd`) — two providers that measure TVL
+      // differently — so a fail-through between them inside the compare
+      // window used to bank the methodology gap as a real TVL move into the
+      // capital-protection EXIT. Additive and nullable: legacy rows stay NULL
+      // (producer not recorded) and an unknown producer on both sides of a
+      // comparison keeps the pre-v53 tag-only behaviour rather than guessing.
+      if (hasTable(db, "pool_snapshots") && !hasColumn(db, "pool_snapshots", "stats_provider")) {
+        db.exec("ALTER TABLE pool_snapshots ADD COLUMN stats_provider TEXT");
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

@@ -98,7 +98,10 @@ export function detectDepegAndLiquidityDrain(
   const comparable =
     reference !== undefined &&
     finitePositive(pool.tvlUsd) &&
-    hasCompatibleMeasuredStatsSource(pool.statsSource, reference.statsSource);
+    hasCompatibleMeasuredStatsSource(
+      { source: pool.statsSource, provider: pool.statsProvider },
+      { source: reference.statsSource, provider: reference.statsProvider },
+    );
   const tvlPct = comparable ? relativeChange(pool.tvlUsd, reference.tvlUsd) : null;
   const volumePct = comparable ? relativeChange(pool.volume24hUsd, reference.volume24hUsd) : null;
   const liquidityDrain = drainSignal(tvlPct, volumePct, config.liquidityDrainPct ?? 0.5);
