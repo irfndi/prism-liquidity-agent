@@ -1650,6 +1650,7 @@ export function buildReportAnalytics(
         cumulativeRewardsClaimedUsd: position.cumulativeRewardsClaimedUsd,
         openedAtMs: position.timestamp,
         closedAtMs: position.closedAt,
+        entryOverheadUsd: position.entryOverheadUsd ?? null,
       };
     });
     const rangeCohorts = summarizeRangeCohorts(closedCohortRows);

@@ -233,6 +233,7 @@ interface CohortDisplayBucket {
   readonly claimedFeesUsd: number;
   readonly netIlAdjustedPnlUsd: number | null;
   readonly medianHoldMinutes: number | null;
+  readonly avgEntryOverheadUsd: number | null;
 }
 
 function formatCohortSection(
@@ -250,10 +251,13 @@ function formatCohortSection(
     const pf = bucket.profitFactor === null ? "n/a" : bucket.profitFactor.toFixed(2);
     const hold =
       bucket.medianHoldMinutes === null ? "n/a" : `${Math.round(bucket.medianHoldMinutes)}m`;
+    const overhead =
+      bucket.avgEntryOverheadUsd === null ? "n/a" : formatUsd(bucket.avgEntryOverheadUsd);
     lines.push(
       `  ${bucket.label}: n=${bucket.closedTrades} priced=${bucket.pricedTrades} ` +
         `net ${formatUsd(bucket.netRealizedPnlUsd)} fees ${formatUsd(bucket.claimedFeesUsd)} ` +
-        `IL-adj ${formatUsd(bucket.netIlAdjustedPnlUsd)} win ${win} PF ${pf} median hold ${hold}`,
+        `IL-adj ${formatUsd(bucket.netIlAdjustedPnlUsd)} entry overhead ${overhead} ` +
+        `win ${win} PF ${pf} median hold ${hold}`,
     );
   }
   lines.push(`  ${note}`);
