@@ -1662,6 +1662,49 @@ describe("program — multiple positions per pool", () => {
     }
   }, 15_000);
 
+  it("audits the refused second ENTER with a pool-held reason naming the held position", async () => {
+    const layer = makeProgramLayer({
+      adapter: makeProgramAdapter({ [POOL]: makePool({ address: POOL }) }),
+      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats()) },
+      configOverrides: {
+        watchlistPools: [POOL],
+        maxPositionsPerPool: 1,
+        maxOpenPositions: 5,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      yield* runProgramCycle(program, { cycles: 3, fallbackMs: 2_500 });
+      const db = yield* DbService;
+      const audit = yield* AuditService;
+      const positions = yield* db.getAllPositions();
+      const decisions = yield* audit.getRecentDecisions(200);
+      return { positions, decisions };
+    });
+    const { positions, decisions } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            positions: ReadonlyArray<PositionRecord>;
+            decisions: ReadonlyArray<{ action: string; executed: boolean; reasoning: string }>;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+
+    // One position only, and the refusal must be visible in the decision record —
+    // a silent cap is the failure mode this guard exists to remove.
+    expect(positions).toHaveLength(1);
+    const held = positions[0]?.positionId ?? "";
+    const refused = decisions.filter((d) => d.action === "ENTER" && !d.executed);
+    expect(refused.length).toBeGreaterThan(0);
+    const poolHeld = refused.filter((d) => d.reasoning.includes("[pool-held]"));
+    expect(poolHeld.length).toBeGreaterThan(0);
+    expect(poolHeld.some((d) => d.reasoning.includes(held))).toBe(true);
+  }, 20_000);
+
   it("honors maxPositionsPerPool=1 (legacy single-position behavior)", async () => {
     const layer = makeProgramLayer({
       adapter: makeProgramAdapter({ [POOL]: makePool({ address: POOL }) }),
