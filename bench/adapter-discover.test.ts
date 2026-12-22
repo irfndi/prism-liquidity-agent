@@ -48,7 +48,7 @@ async function runDiscover(layer: Layer.Layer<AdapterService, never, never>) {
 }
 
 const DEFAULT_SERVER_BOUNDS =
-  "fee_tvl_ratio_24h>=0.0006780822 && volume_tvl_ratio_24h>=0.0198 && volume_tvl_ratio_24h<=50.5";
+  "fee_tvl_ratio_24h>=0.0678082192 && volume_tvl_ratio_24h>=1.98 && volume_tvl_ratio_24h<=5050";
 
 async function runRecurringDiscover(layer: Layer.Layer<AdapterService, never, never>) {
   const program = Effect.gen(function* () {
@@ -1147,9 +1147,47 @@ describe("BR28 server-side discovery filters with graceful filter_by fallback", 
         ),
       );
       expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
-        "is_blacklisted=false && tvl>=30000 && fee_tvl_ratio_24h>=0.0027123288 && " +
-          "volume_tvl_ratio_24h>=0.0495 && volume_tvl_ratio_24h<=20.2 && volume_24h>=4950",
+        "is_blacklisted=false && tvl>=30000 && fee_tvl_ratio_24h>=0.2712328767 && " +
+          "volume_tvl_ratio_24h>=4.95 && volume_tvl_ratio_24h<=2020 && volume_24h>=4950",
       );
+    } finally {
+      restore();
+    }
+  });
+
+  // The Data API's ratio fields are PERCENT-of-TVL, so a bound sent in 0-1 ratio units
+  // silently deletes every pool above maxTurnover/100 x TVL. These two cases fail loudly
+  // if anyone reverts the wire-boundary conversion: 100% annual fee APR is 0.27%/day (not
+  // 0.0027), and a 50x turnover ceiling is 5,000 percent (not 50).
+  it("converts gate units to the Data API's percent-of-TVL ratio fields", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      requestedUrls.push(asFetchUrl(input));
+      return new Response(emptyEnvelope, { status: 200 });
+    });
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            return yield* adapter.discoverPoolsTopPages!(1, 100, 0);
+          }),
+          buildAdapterLayer({
+            meteoraPoolsUrl: "https://example.test/pools?filter_by=is_blacklisted=false",
+            marketScanUniverseCreatedAxis: false,
+            marketScanUniverseSort: "fee",
+            marketScanMinFeeApr: 100,
+            marketScanMinTurnover: 1,
+            marketScanMaxTurnover: 50,
+          }),
+        ),
+      );
+      const filter = new URL(requestedUrls[0]!).searchParams.get("filter_by") ?? "";
+      // 100 annual percent / 365 days = 0.2712328767 daily percent, floored 1% for safety.
+      expect(filter).toContain("fee_tvl_ratio_24h>=0.2712328767");
+      // 1x and 50x turnover are 99 and 5,050 percent of TVL.
+      expect(filter).toContain("volume_tvl_ratio_24h>=99");
+      expect(filter).toContain("volume_tvl_ratio_24h<=5050");
     } finally {
       restore();
     }
