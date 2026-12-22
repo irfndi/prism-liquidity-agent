@@ -49,7 +49,50 @@ theorem modeled_never_blocks_enter : ∀ (a : Bool) (k : Bool), (enter_blocked (
 
 theorem high_ratio_never_blocks : ∀ (a : Bool) (k : Bool), (enter_blocked (a) (k) (500) (120)) = false := by decide
 
-theorem modeled_never_forces_exit : ∀ (k : Bool) (m : Bool), (fee_exit_fires (k) (m) (10)) = ((k) && (m)) := by decide
+theorem modeled_never_forces_exit : ∀ (k : Bool) (m : Bool) (b : Bool),
+    (fee_exit_fires (k) (m) (b) (10)) = ((k) && ((m) && (b))) := by decide
+
+/-- The bin-utilization veto: an unknown bin reserve set never fires the fee/IL
+EXIT, whatever the ratio says. With bins unknown the IL multiplier sits at its
+1x minimum, so the ratio is untrustworthy rather than low — it gets no vote.
+This is the launch lane's rule stated in the proven predicate (the #774 review
+finding: the lane carried the veto in TS only). -/
+theorem fee_exit_requires_bin_known : ∀ (k : Bool) (m : Bool) (r : Nat),
+    (fee_exit_fires (k) (m) (false) (r)) = false := by intro k m r; simp [fee_exit_fires]
+
+/-- The launch lane is always mature, so its rule is exactly the veto plus the
+ratio: it still cannot fire on unknown bins. -/
+theorem fee_exit_launch_lane_requires_bin_known : ∀ (k : Bool) (r : Nat),
+    (fee_exit_fires (k) (true) (false) (r)) = false := by
+  intro k r; exact fee_exit_requires_bin_known k true r
+
+/-- Veto-less twin of `fee_exit_fires`: the predicate the launch lane would
+carry if `binUtilizationKnown` were bolted on beside the kernel instead of
+being a kernel input. This is the negative control the laws are stated
+against — it must be told apart from the spec. -/
+private def fee_exit_fires_no_bin_veto (known mature _bin_known : Bool) (ratio : Nat) : Bool :=
+  known && (mature && decide (ratio < 50))
+
+/-- Control: the veto-less predicate DOES fire on unknown bins (ratio 0.4,
+mature, measured — exactly the launch-lane shape the review found). -/
+theorem bin_veto_missing_fires_on_unknown_bins :
+    fee_exit_fires_no_bin_veto (true) (true) (false) (40) = true := by decide
+
+/-- Control: the spec is quiet on the same inputs, so the difference is real
+and not a rewording of the same predicate. -/
+theorem bin_veto_spec_quiet_on_unknown_bins :
+    fee_exit_fires (true) (true) (false) (40) = false := by decide
+
+/-- The veto is the ONLY difference between the defect and the spec: wherever
+they disagree, the bin reserves were unknown. A mutation that drops the veto
+therefore cannot hide behind any other input combination. -/
+theorem bin_veto_is_the_only_difference :
+    ∀ (k m b : Bool) (r : Nat),
+      fee_exit_fires_no_bin_veto k m b r ≠ fee_exit_fires k m b r → b = false := by
+  intro k m b r h
+  cases b with
+  | true => exact absurd (by simp [fee_exit_fires, fee_exit_fires_no_bin_veto]) h
+  | false => rfl
 
 theorem capital_exit_free : ∀ (c : Nat), (capital_exit (true) (c)) = true := by intro c; rfl
 

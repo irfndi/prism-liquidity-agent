@@ -349,7 +349,7 @@ export function executeLive(
     // execution path for action: HOLD" noise); the tail still audits HOLD.
     if (decision.action === "HOLD") return { executed: false, error: undefined };
     if (!deps.adapter.hasWallet()) {
-      console.error("Live trading enabled but no wallet configured");
+      logger.error("Live trading enabled but no wallet configured");
       return { executed: false, error: "Live trading enabled but no wallet configured" };
     }
     const pendingSkip = yield* skipPendingVerificationDecision(
@@ -587,7 +587,7 @@ function bookPreRebalanceClaim(
           .pipe(
             Effect.catchCause((cause) =>
               Effect.sync(() =>
-                console.error("reportFeeCollection failed", { cause: String(cause) }),
+                logger.error("reportFeeCollection failed", { cause: String(cause) }),
               ),
             ),
           ),
@@ -645,7 +645,7 @@ function attemptAtomicRebalance(
     .pipe(
       Effect.tap((r) =>
         Effect.sync(() =>
-          console.info("Live position rebalanced atomically", {
+          logger.info("Live position rebalanced atomically", {
             pool: decision.poolAddress,
             position: r.positionPubKey,
             txSignatures: r.txSignatures.length,
@@ -656,7 +656,7 @@ function attemptAtomicRebalance(
       Effect.map((r) => ({ result: r, error: undefined as string | undefined })),
       Effect.catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        console.error("Live atomic REBALANCE failed", {
+        logger.error("Live atomic REBALANCE failed", {
           pool: decision.poolAddress,
           err: msg,
         });
@@ -767,7 +767,7 @@ function claimPreRebalanceFees(
       positionPubKey,
     );
     if (rebalanceHarvestGate && !rebalanceHarvestGate.approved) {
-      console.warn(
+      logger.warn(
         `[harvest-gate] pre-rebalance claim skipped on ${decision.poolAddress}: ${rebalanceHarvestGate.reason}`,
       );
     } else {

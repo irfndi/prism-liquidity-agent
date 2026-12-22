@@ -311,7 +311,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       const cooldown = cooldownRead.cooldown;
       if (cooldown && Date.now() < cooldown.cooldownUntil) {
         const remainingH = ((cooldown.cooldownUntil - Date.now()) / 3_600_000).toFixed(1);
-        console.info(
+        logger.info(
           `[cooldown-gate] Skipping ENTER ${frame.poolAddress} — on cooldown for ${remainingH}h (reason: ${cooldown.reason})`,
         );
         yield* rt.memory
@@ -379,7 +379,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         nowMs: Date.now(),
       });
       if (!churnVerdict.blocked) return false;
-      console.info(
+      logger.info(
         `[churn-guard] Skipping ENTER ${frame.poolAddress} — ${churnVerdict.todayCount} entries today >= cap ${rt.config.churnMaxEntriesPerPoolPerDay}`,
       );
       yield* rt.memory
@@ -498,7 +498,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
   function checkRegimeEnterGate(): Effect.Effect<boolean, never> {
     return Effect.gen(function* () {
       if (!rt.cycleHerdingBlock) return false;
-      console.info(
+      logger.info(
         `[regime-gate] Blocking ENTER ${frame.poolAddress} — cross-pool herding above threshold`,
       );
       yield* rt.audit
@@ -621,7 +621,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         maxPositionsPerPool: rt.config.maxPositionsPerPool,
       });
       if (!faAllocation.approved) {
-        console.info(
+        logger.info(
           `[fa-alloc-gate] Skipping FA ENTER ${frame.poolAddress} — ${faAllocation.reason}`,
         );
         yield* rt.audit
@@ -693,7 +693,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
             frame.known24hPriceChangePct !== null
               ? `known 24h change ${(frame.known24hPriceChangePct * 100).toFixed(1)}%`
               : "unknown";
-          console.info(
+          logger.info(
             `[runner-drift-gate] Rejecting runner ENTER ${frame.poolAddress} — net drift ${frame.netDriftBins} bins (floor ${rt.config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS}), ${knifeReason}`,
           );
           yield* rt.audit
@@ -740,7 +740,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           frame.poolTaSignal = yield* frame.loadTaSignal();
           if (isTaEnterBlocked(true, frame.poolTaSignal)) {
             const s = frame.poolTaSignal!;
-            console.info(
+            logger.info(
               `[ta-gate] Rejecting ENTER ${frame.poolAddress} — extendedTop=${s.extendedTop} brokenSupport=${s.brokenSupport}`,
             );
             yield* rt.audit
@@ -806,7 +806,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           )) {
             return false;
           }
-          console.info(
+          logger.info(
             `[drift-gate] Rejecting ENTER ${frame.poolAddress} — net drift ${frame.netDriftBins} bins < ${rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS}`,
           );
           yield* rt.audit

@@ -44,7 +44,7 @@ import {
   PoolMetrics,
   PoolState,
 } from "../types.js";
-import { poolCooldownWriteFailures } from "./cycle-support.js";
+import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
 import { AutonomousExecutionContext } from "./execution-context.js";
 import { Effect } from "effect";
 
@@ -191,7 +191,7 @@ function readExistingCooldownForArm(
     );
     if (!existingRead.ok) {
       poolCooldownWriteFailures.add(poolAddress);
-      console.warn(
+      logger.warn(
         `${armLabel} Pool ${poolAddress} existing cooldown read FAILED — arm deferred, ENTER blocked fail-closed until a merged arm persists: ${existingRead.error instanceof Error ? existingRead.error.message : String(existingRead.error)}`,
       );
       return { ok: false as const };
@@ -246,13 +246,13 @@ export function armTrailingPnlCooldowns(args: {
       );
       if (!armed) {
         poolCooldownWriteFailures.add(trip.poolAddress);
-        console.warn(
+        logger.warn(
           `[pool-pnl-kill-switch] Pool ${trip.poolAddress} cooldown write FAILED — ENTER blocked fail-closed until the arm persists`,
         );
         continue;
       }
       poolCooldownWriteFailures.delete(trip.poolAddress);
-      console.warn(
+      logger.warn(
         `[pool-pnl-kill-switch] Pool ${trip.poolAddress} cooled down until ${new Date(cooldown.cooldownUntil).toISOString()} — trailing realized PnL $${trip.realizedPnlUsd.toFixed(2)} across ${trip.positionIds.length} closes`,
       );
     }
@@ -306,13 +306,13 @@ export function armConsecutiveLossCooldowns(args: {
       );
       if (!armed) {
         poolCooldownWriteFailures.add(trip.poolAddress);
-        console.warn(
+        logger.warn(
           `[pool-pnl-kill-switch-consec] Pool ${trip.poolAddress} cooldown write FAILED — ENTER blocked fail-closed until the arm persists`,
         );
         continue;
       }
       poolCooldownWriteFailures.delete(trip.poolAddress);
-      console.warn(
+      logger.warn(
         `[pool-pnl-kill-switch-consec] Pool ${trip.poolAddress} cooled down until ${new Date(cooldown.cooldownUntil).toISOString()} — ${trip.streakLength} consecutive priced losses net $${trip.realizedPnlUsd.toFixed(2)}`,
       );
     }

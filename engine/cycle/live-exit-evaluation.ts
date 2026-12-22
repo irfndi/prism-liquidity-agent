@@ -16,6 +16,7 @@ import {
   trackFeeDecayPeak,
 } from "../fee-decay-exit.js";
 import { liveCloseCostsUsd } from "../fee-capture.js";
+import { FEE_IL_EXIT_FLOOR, feeIlExitFires } from "../fee-il-exit.js";
 import {
   resolveExitMaturityMs,
   resolveTaMaturityFloorMs,
@@ -348,6 +349,10 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // zero-fee snapshot would otherwise exit every launch position.
       feeIlRatio:
         frame.poolStateFresh && hasMeasuredFees(frame.metrics) ? frame.metrics.feeIlRatio : null,
+      // The shared fee/IL predicate vetoes an untrustworthy ratio: with the bin
+      // reserves unknown the IL term falls back to its 1× minimum and inflates
+      // the ratio, so the launch lane must skip exactly like replay/live do.
+      binUtilizationKnown: frame.metrics.binUtilizationKnown,
       staleExitMinutes: rt.config.launchStaleExitMinutes ?? 20,
       outOfRangeSinceMs: pos.outOfRangeSince,
       // Fresh + datapi-measured only: a degraded/cached or non-datapi
@@ -1054,7 +1059,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // fee-TREND signal — under hold-bias an in-range position keeps
       // collecting fees instead of being recycled through spread cost.
       if (rt.config.holdBiasEnabled === true && pos.outOfRangeSince === null) {
-        console.info(
+        logger.info(
           `[hold-bias] suppressing volume-auth EXIT ${frame.poolAddress} — in-range position keeps harvesting`,
         );
         return Effect.succeed(null);
@@ -1177,18 +1182,17 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     } as const);
   }
   function checkFeeIlExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
-    // binUtilizationKnown guard: with bin reserves unknown the IL
-    // concentration multiplier falls back to 1 (minimum IL estimate),
-    // inflating the ratio and silently suppressing this exit. Unknown
-    // bins → ratio untrustworthy → skip (trailing/loss-cap still guard).
-    if (
-      frame.economicExitMature(pos) &&
-      hasMeasuredFees(frame.metrics) &&
-      frame.metrics.binUtilizationKnown &&
-      frame.feeIlRatio < 0.5
-    ) {
-      // feeIlRatioUnknown (heuristic) → skip: a fabricated-low ratio must
-      // not force an exit.
+    // The shared predicate carries every guard: measured (datapi) fees only
+    // — a fabricated/modeled-low ratio never forces an exit — plus the
+    // binUtilizationKnown veto (unknown bins → the ratio is untrustworthy →
+    // skip; trailing/loss-cap still guard).
+    const fires = feeIlExitFires({
+      feeIlRatio: frame.feeIlRatio,
+      feesMeasured: hasMeasuredFees(frame.metrics),
+      mature: frame.economicExitMature(pos),
+      binUtilizationKnown: frame.metrics.binUtilizationKnown,
+    });
+    if (fires) {
       if (
         rt.config.holdBiasEnabled === true &&
         pos.outOfRangeSince === null &&
@@ -1196,7 +1200,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       ) {
         // Hold-bias: a fee/IL dip on an in-range position not yet down
         // >10% is a fee-trend wobble, not capital danger — keep harvesting.
-        console.info(
+        logger.info(
           `[hold-bias] suppressing fee/IL EXIT ${frame.poolAddress} — in-range, drawdown ${(100 - (pos.currentValueUsd / Math.max(pos.depositedUsd, 0.01)) * 100).toFixed(1)}% within tolerance`,
         );
         return Effect.succeed(null);
@@ -1209,7 +1213,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           confidence: 0.75,
           reasoning: taggedExitReason(
             "fee-il",
-            `Fee/IL ratio ${frame.feeIlRatio.toFixed(2)} below 0.5`,
+            `Fee/IL ratio ${frame.feeIlRatio.toFixed(2)} below ${FEE_IL_EXIT_FLOOR}`,
           ),
         } as const;
       });
@@ -1263,7 +1267,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         ) {
           // Hold-bias: APR decay alone doesn't sell an in-range position
           // that isn't materially underwater — fees still accrue.
-          console.info(
+          logger.info(
             `[hold-bias] suppressing yield-regression EXIT ${frame.poolAddress} — in-range, APR decay only`,
           );
           return null;

@@ -60,6 +60,7 @@ import {
   captureEntryAprPct,
 } from "./replay-inputs.js";
 import { resolveReplayHotWindowConfig } from "./replay-config.js";
+import type { PoolState } from "../../engine/types.js";
 import type { BacktestConfig, BacktestResultWithPassiveBenchmarks, HistoryTick } from "./types.js";
 
 const log = createLogger("Backtest");
@@ -81,6 +82,14 @@ function observeReplayFeeDecay(
     peakFees1hUsd: updateFeeDecayPeak(peakFees1hUsd, currentFees1hUsd),
     currentFees1hUsd,
   };
+}
+
+/**
+ * Producer behind the previous tick's stats tag (v53): replay must compare TVL
+ * only within one producer, exactly like the live path.
+ */
+function previousTickStatsProvider(tick: HistoryTick | undefined): PoolState["statsProvider"] {
+  return tick === undefined ? undefined : tick.pool.statsProvider;
 }
 
 export function runBacktestFromTicks(
@@ -720,6 +729,10 @@ export function runBacktestFromTicks(
           : undefined,
       ),
       tickStatsSource(previousTick),
+      // Producer-aware comparability (v53): the live path refuses to compare
+      // two secondary providers' TVL, so replay must refuse the same pair or a
+      // captured provider switch would score differently here than live.
+      previousTickStatsProvider(previousTick),
     );
 
     if (skipTickForHotEnterOrPrefilter(tick, metrics)) continue;

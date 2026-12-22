@@ -2,7 +2,12 @@ import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
 import { GeckoTerminalService, type GeckoPoolStats } from "./contracts/market-and-external.js";
 import { ConfigService } from "./contracts/core.js";
-import { positivePriceOrNull, type JsonValue, type PoolState } from "./types.js";
+import {
+  positivePriceOrNull,
+  type JsonValue,
+  type PoolState,
+  type StatsProvider,
+} from "./types.js";
 
 export type { GeckoPoolStats } from "./contracts/market-and-external.js";
 import {
@@ -396,7 +401,11 @@ export function parseGeckoPoolsStats<T>(
  * convention from the real fees/TVL. `stats.tvlUsd` is non-null on this path
  * (`getGeckoPoolStats` returns null when the reserve is missing).
  */
-export function enrichPoolFromGecko(pool: PoolState, stats: GeckoPoolStats): PoolState {
+export function enrichPoolFromGecko(
+  pool: PoolState,
+  stats: GeckoPoolStats,
+  provider: StatsProvider = "geckoterminal",
+): PoolState {
   const tvlUsd = stats.tvlUsd;
   const aprAnnualizedPct =
     tvlUsd !== null && tvlUsd > 0 && stats.fees24hUsd > 0
@@ -411,6 +420,9 @@ export function enrichPoolFromGecko(pool: PoolState, stats: GeckoPoolStats): Poo
     hasFarm: null,
     farmAprPct: null,
     statsSource: "geckoterminal",
+    // The tag is a trust class; the producer is what makes two observations
+    // comparable. DexScreener delegates here with provider "dexscreener".
+    statsProvider: provider,
     // Token USD prices (#325): secondary base/quote prices fill the quote
     // price when datapi was absent (program only enriches from one source
     // per cycle, datapi first). A null secondary price keeps any price

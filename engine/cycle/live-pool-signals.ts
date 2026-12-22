@@ -650,7 +650,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         );
         return false;
       }
-      console.info(
+      logger.info(
         `[tp-rearm] Pool ${targetPoolAddress} TP exit — cooldown skipped, below-market re-arm armed (${numberOrDefault(rt.config.tpRearmWindowMs, 3_600_000)}ms)`,
       );
       return true;
@@ -699,7 +699,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         });
         const cooldownUntil = Date.now() + cooldownDuration;
         const hours = (cooldownDuration / 3_600_000).toFixed(1);
-        console.info(
+        logger.info(
           `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — OOR exit #${newOorCount}`,
         );
         return mergePoolCooldown(existingCooldown, {
@@ -726,7 +726,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         });
         const cooldownUntil = Date.now() + cooldownDuration;
         const hours = (cooldownDuration / 3_600_000).toFixed(1);
-        console.info(
+        logger.info(
           `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — low yield exit`,
         );
         return mergePoolCooldown(existingCooldown, {
@@ -750,7 +750,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       if (minReentryMs > 0) {
         const cooldownUntil = Date.now() + minReentryMs;
         const hours = (minReentryMs / 3_600_000).toFixed(1);
-        console.info(
+        logger.info(
           `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — re-entry buffer after exit`,
         );
         return mergePoolCooldown(existingCooldown, {

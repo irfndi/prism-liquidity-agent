@@ -579,7 +579,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
         yield* rt.db
           .setMetadata(`evolved_thresholds:${lane}`, JSON.stringify(laneResult.thresholds))
           .pipe(Effect.catch(() => Effect.void));
-        console.info("[threshold-evolution] Evolved lane thresholds", {
+        logger.info("[threshold-evolution] Evolved lane thresholds", {
           lane,
           minFeeIlRatio: laneResult.thresholds.minFeeIlRatio.toFixed(3),
           volumeAuthThreshold: laneResult.thresholds.volumeAuthThreshold.toFixed(3),
@@ -901,7 +901,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
         ])
         .pipe(Effect.catch(() => Effect.void));
       if (next % 7 === 0) {
-        console.info(`[paper-validation] ${next} paper days accumulated`);
+        logger.info(`[paper-validation] ${next} paper days accumulated`);
       }
       return next;
     });
@@ -936,7 +936,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
         bounded.minBinUtilization !== stored.minBinUtilization
       ) {
         yield* rt.db.saveEvolvedThresholds(bounded).pipe(Effect.catch(() => Effect.void));
-        console.warn("[threshold-evolution] Repaired out-of-band persisted thresholds", {
+        logger.warn("[threshold-evolution] Repaired out-of-band persisted thresholds", {
           stored,
           repaired: bounded,
         });
@@ -987,7 +987,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
         rt.evolvedThresholds = result.thresholds;
         rt.globalThresholdsEvolved = true;
         yield* rt.db.saveEvolvedThresholds(result.thresholds).pipe(Effect.catch(() => Effect.void));
-        console.info("[threshold-evolution] Evolved thresholds", {
+        logger.info("[threshold-evolution] Evolved thresholds", {
           minFeeIlRatio: result.thresholds.minFeeIlRatio.toFixed(3),
           volumeAuthThreshold: result.thresholds.volumeAuthThreshold.toFixed(3),
           minBinUtilization: result.thresholds.minBinUtilization.toFixed(3),
@@ -1004,7 +1004,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
         if (newWeights.updatedAt !== rt.signalWeights.updatedAt) {
           rt.signalWeights = newWeights;
           yield* rt.db.saveSignalWeights(newWeights).pipe(Effect.catch(() => Effect.void));
-          console.info("[signal-weights] Recomputed weights", {
+          logger.info("[signal-weights] Recomputed weights", {
             feeIlRatio: newWeights.feeIlRatio.toFixed(3),
             volumeAuthenticity: newWeights.volumeAuthenticity.toFixed(3),
             binUtilization: newWeights.binUtilization.toFixed(3),

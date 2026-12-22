@@ -146,14 +146,14 @@ export function cleanupLegacyPaperPositions(
       .getPaperExitedPositions()
       .pipe(Effect.catch(() => Effect.succeed([])));
     if (paperExited.length > 0) {
-      console.warn(
+      logger.warn(
         `Found ${paperExited.length} paper-exited position(s) from a previous paper-trading run. ` +
           `If you entered these in live mode, the on-chain position is NOT closed by the paper exit — ` +
           `close it manually. The engine tracks these rows to prevent re-entering the same pool ` +
           `while the on-chain position is still open.`,
       );
       for (const pos of paperExited) {
-        console.warn(`  Paper-exited: ${pos.poolAddress} (${pos.positionId})`);
+        logger.warn(`  Paper-exited: ${pos.poolAddress} (${pos.positionId})`);
         if (pos.positionPubKey) {
           trackedPositions.set(pos.positionId, pos);
         }
@@ -227,7 +227,7 @@ export function loadDiscoveryPools(
           // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
           (err as { _tag?: string })?._tag === "DiscoverPoolsError"
         ) {
-          console.warn(
+          logger.warn(
             "Pool discovery failed; falling back to watchlist-only mode:",
             err instanceof Error ? err.message : String(err),
           );
@@ -240,9 +240,9 @@ export function loadDiscoveryPools(
       }),
     );
     if (screened.length === 0) return;
-    console.info(`Discovered ${screened.length} candidate pools`);
+    logger.info(`Discovered ${screened.length} candidate pools`);
     for (const pool of screened.slice(0, 3)) {
-      console.info(`  Candidate: ${pool.address} (fee/IL: ${pool.feeIlRatio.toFixed(2)})`);
+      logger.info(`  Candidate: ${pool.address} (fee/IL: ${pool.feeIlRatio.toFixed(2)})`);
       if (!poolsToScan.includes(pool.address)) {
         poolsToScan.push(pool.address);
       }
@@ -332,6 +332,7 @@ export function poolStateFromSnapshotFallback(
     poolKind: "dlmm",
     spacingBps: latest.binStep,
     statsSource: latest.statsSource,
+    statsProvider: latest.statsProvider,
   };
 }
 

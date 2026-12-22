@@ -200,7 +200,7 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         ) {
           const rows = yield* walletHeadReader(walletAddress).pipe(
             Effect.catch((err) => {
-              console.error(
+              logger.error(
                 "Per-cycle reconcile: failed to fetch wallet position heads — skipping",
                 {
                   pool: frame.poolAddress,
@@ -224,7 +224,7 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
           .getPositions(frame.poolAddress, walletAddress)
           .pipe(
             Effect.catch((err) => {
-              console.error("Per-cycle reconcile: failed to fetch positions — skipping", {
+              logger.error("Per-cycle reconcile: failed to fetch positions — skipping", {
                 pool: frame.poolAddress,
                 err: String(err),
               });
@@ -237,7 +237,7 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
       const survivors: PositionRecord[] = [];
       for (const pos of poolPositions) {
         if (pos.positionPubKey && !onChainIds.has(pos.positionPubKey)) {
-          console.warn(
+          logger.warn(
             `Per-cycle reconcile: position ${pos.positionId} on ${frame.poolAddress} no longer on-chain — closing ledger without realized PnL`,
           );
           const closed = yield* closeExternallyAbsent(rt.db, pos, "cycle");
@@ -1264,6 +1264,10 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         previousSnapshot?.tvlUsd ?? 0,
         snapshotPriceDrift(previousSnapshots, previousSnapshot),
         previousSnapshot?.statsSource,
+        // The provider behind the tag: DexScreener and GeckoTerminal both tag
+        // "geckoterminal" but measure TVL differently, so a provider switch
+        // inside the compare window must not read as a real TVL move.
+        previousSnapshot?.statsProvider,
       );
 
       if (

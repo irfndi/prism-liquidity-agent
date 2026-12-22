@@ -3,11 +3,14 @@
  * pre-filter and quality gating extracted from program.ts.
  */
 
+import { Cause } from "effect";
+
 import { setBoundedMap } from "../bounded-collections.js";
 import { detectDepegAndLiquidityDrain } from "../depeg-liquidity-detector.js";
 import { BlacklistError } from "../errors.js";
 import { positionsForPool } from "../execution-helpers.js";
 import { resolveModeledBaseFeeRate } from "../fee-capture.js";
+import { enrichPoolFromDexscreener } from "../dexscreener-service.js";
 import { enrichPoolFromGecko } from "../gecko-terminal-service.js";
 import {
   isMintAuthorityRunnerExemptLeg,
@@ -17,6 +20,7 @@ import {
 import {
   DEFAULT_RUNNER_MIN_FEE_APR,
   MAX_RUNNER_CONFIRM_CYCLES,
+  appendRunnerAprObservation,
   consecutiveAboveFloorObservations,
   runnerObservationMaxGapMs,
 } from "../market-runner.js";
@@ -137,8 +141,14 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       // a duplicate head (a detail print can land between two servings of
       // the same universe print; appending the older one would corrupt
       // the newest-first ring and double-count one print).
-      const isDuplicatePrint = observedAtMs !== null && aprObs.some((o) => o.at >= observedAtMs);
-      if (isDuplicatePrint) {
+      const appended = appendRunnerAprObservation({
+        ring: aprObs,
+        at: obsNow,
+        identityAt: observedAtMs,
+        apr: poolFeeAprPct,
+        maxEntries: RUNNER_OBS_RING,
+      });
+      if (!appended.appended) {
         return {
           consecutiveCount: consecutiveAboveFloorObservations(
             aprObs,
@@ -149,18 +159,23 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           priorAprs: aprObs.filter((o) => o.at !== observedAtMs).map((o) => o.apr),
         };
       }
-      const aprObservations = [{ at: obsNow, apr: poolFeeAprPct }, ...aprObs].slice(
-        0,
-        RUNNER_OBS_RING,
-      );
+      if (appended.resetOnClockBackstep) {
+        // The clock moved behind the persisted head: real time since those
+        // prints is unmeasurable, so the streak restarts at this observation.
+        logger.warn("[runner-apr-ring] clock reads behind the persisted ring; streak restarted", {
+          pool: poolAddress,
+          resetFrom: aprObs[0]?.at ?? null,
+          observedAt: appended.at,
+        });
+      }
       yield* rt.db
-        .setMetadata(`aprob:${poolAddress}`, JSON.stringify(aprObservations))
+        .setMetadata(`aprob:${poolAddress}`, JSON.stringify(appended.ring))
         .pipe(Effect.catch(() => Effect.void));
       return {
         consecutiveCount: consecutiveAboveFloorObservations(
-          aprObservations,
+          appended.ring,
           runnerFloorApr,
-          obsNow,
+          Math.max(obsNow, appended.at),
           runnerMaxGapMs,
         ),
         priorAprs: aprObs.map((o) => o.apr),
@@ -453,13 +468,16 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       // and DexScreener exposes no fee field at all). DexScreener carries
       // the SAME trust posture as gecko (measured volume/TVL, modeled fees, NO
       // safety signals) and is enriched through the same `enrichPoolFromGecko`
-      // path, so no new `statsSource` value ripples through the trust model.
+      // path, so no new `statsSource` value ripples through the trust model —
+      // but each provider stamps its OWN `statsProvider`, because a
+      // fail-through between them changes how TVL is measured and must never
+      // read as a real move (hasCompatibleMeasuredStatsSource).
       // skipStats zeroes heuristic tvl — the overlay overwrites it on this path.
       const pool =
         datapiStats !== null
           ? enrichPoolWithDatapi(rawPool, datapiStats)
           : dexscreenerStats !== null
-            ? enrichPoolFromGecko(rawPool, dexscreenerStats)
+            ? enrichPoolFromDexscreener(rawPool, dexscreenerStats)
             : geckoStats !== null
               ? enrichPoolFromGecko(rawPool, geckoStats)
               : rawPool;
@@ -479,7 +497,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         statsPrintIntervalMs,
       );
       if (runnerAprOutlier) {
-        console.info(
+        logger.info(
           `[regime-gate] runner APR self-outlier ${poolAddress} — ${poolFeeAprPct.toFixed(0)}% sits at the top of its own recent history; runner classification suppressed`,
         );
       }
@@ -545,6 +563,9 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           currentPrice: pool.currentPrice,
           binStep: pool.binStep,
           statsSource: pool.statsSource,
+          // Persisted beside the tag (v53): the next cycle's TVL velocity must
+          // know WHICH secondary provider measured this row.
+          statsProvider: pool.statsProvider,
           tokenXSymbol: pool.tokenXSymbol,
           tokenYSymbol: pool.tokenYSymbol,
           // v30 capture enrichments: everything replay needs that the 24h
@@ -589,7 +610,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       // fail open for both typed errors and synchronous driver defects.
       const snapshotPrice = positivePriceOrNull(pool.currentPrice);
       if (snapshotPrice === null) {
-        console.warn("Snapshot skipped: invalid pool price", {
+        logger.warn("Snapshot skipped: invalid pool price", {
           pool: poolAddress,
           currentPrice: pool.currentPrice,
         });
@@ -598,7 +619,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           .saveSnapshot({ ...buildPersistedSnapshot(), currentPrice: snapshotPrice })
           .pipe(
             Effect.catchCause((err) => {
-              console.warn("Snapshot save failed", { pool: poolAddress, err });
+              logger.warn("Snapshot save failed", { pool: poolAddress, err: Cause.pretty(err) });
               return Effect.void;
             }),
           );

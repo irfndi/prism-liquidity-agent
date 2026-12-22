@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import type { BinArray, PoolSnapshot, RaydiumPoolSnapshot } from "../types.js";
+import type { BinArray, PoolSnapshot, RaydiumPoolSnapshot, StatsProvider } from "../types.js";
 import type { VenueId } from "../venue.js";
 import { bigintReplacer } from "../bigint-json.js";
 import { setupCustomSQLite } from "../db.js";
@@ -91,6 +91,12 @@ function deserializeBinArray(json: string): BinArray {
 // known members (legacy NULL, an unexpected literal) is treated as the
 // conservative, fail-closed "heuristic" — never silently upgraded to "datapi",
 // so an unknown provenance keeps the measured-fee-rate gate disabled on replay.
+function parseStatsProvider(value: string | null): StatsProvider | undefined {
+  if (value === "datapi" || value === "dexscreener" || value === "geckoterminal") return value;
+  // NULL/absent (pre-v53 rows) or an unrecognized value: unknown, not guessed.
+  return undefined;
+}
+
 function parseStatsSource(value: string): "datapi" | "geckoterminal" | "heuristic" {
   if (value === "datapi" || value === "geckoterminal" || value === "heuristic") return value;
   return "heuristic";
@@ -246,6 +252,9 @@ function rowToSnapshot(row: DbRow, light = false): PoolSnapshot {
         }
       : deserializeBinArray(String(row.bin_array_json)),
     statsSource: parseStatsSource(String(row.stats_source)),
+    // v53: the producer behind the tag. Absent on legacy rows — undefined means
+    // "not recorded", never a guess (see hasCompatibleMeasuredStatsSource).
+    statsProvider: parseStatsProvider(nullableTextColumn(row.stats_provider)),
     // v30 capture enrichments: absent columns (pre-v30 rows read during
     // migration) and NULLs both surface as null = unknown.
     tokenXMint: row.token_x_mint == null ? undefined : String(row.token_x_mint),
@@ -312,12 +321,12 @@ export function insertPoolSnapshot(db: Database, snapshot: PoolSnapshot): void {
     `INSERT OR REPLACE INTO pool_snapshots (
         pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
         fees_24h_usd, apr, current_price, bin_step,
-        token_x_symbol, token_y_symbol, bin_array_json, stats_source,
+        token_x_symbol, token_y_symbol, bin_array_json, stats_source, stats_provider,
         token_x_mint, token_y_mint, has_farm, farm_apr_pct,
         fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
         fee_tvl_ratio_12h, fee_tvl_ratio_24h,
         base_fee_pct, bin_utilization, reserves_known, venue
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     snapshot.poolAddress,
     snapshot.timestamp,
     snapshot.activeBinId,
@@ -331,6 +340,7 @@ export function insertPoolSnapshot(db: Database, snapshot: PoolSnapshot): void {
     snapshot.tokenYSymbol,
     serializeBinArray(snapshot.binArray),
     snapshot.statsSource ?? "heuristic",
+    orNull(snapshot.statsProvider),
     orNull(snapshot.tokenXMint),
     orNull(snapshot.tokenYMint),
     writeBooleanColumn(snapshot.hasFarm),
@@ -391,7 +401,7 @@ export function createSnapshotStore(db: Database): SnapshotStore {
             db,
             `SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
                         fees_24h_usd, apr, current_price, bin_step,
-                        token_x_symbol, token_y_symbol, stats_source,
+                        token_x_symbol, token_y_symbol, stats_source, stats_provider,
                         token_x_mint, token_y_mint, has_farm, farm_apr_pct,
                         fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
                         fee_tvl_ratio_12h, fee_tvl_ratio_24h,
@@ -431,7 +441,7 @@ export function createSnapshotStore(db: Database): SnapshotStore {
           db,
           `SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
                       fees_24h_usd, apr, current_price, bin_step,
-                      token_x_symbol, token_y_symbol, stats_source,
+                      token_x_symbol, token_y_symbol, stats_source, stats_provider,
                       token_x_mint, token_y_mint, has_farm, farm_apr_pct,
                       fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
                       fee_tvl_ratio_12h, fee_tvl_ratio_24h,
@@ -458,7 +468,7 @@ export function createSnapshotStore(db: Database): SnapshotStore {
             `SELECT * FROM (
                    SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
                           fees_24h_usd, apr, current_price, bin_step,
-                          token_x_symbol, token_y_symbol, stats_source,
+                          token_x_symbol, token_y_symbol, stats_source, stats_provider,
                           token_x_mint, token_y_mint, has_farm, farm_apr_pct,
                           fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
                           fee_tvl_ratio_12h, fee_tvl_ratio_24h,
@@ -471,7 +481,7 @@ export function createSnapshotStore(db: Database): SnapshotStore {
                  SELECT * FROM (
                    SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
                           fees_24h_usd, apr, current_price, bin_step,
-                          token_x_symbol, token_y_symbol, stats_source,
+                          token_x_symbol, token_y_symbol, stats_source, stats_provider,
                           token_x_mint, token_y_mint, has_farm, farm_apr_pct,
                           fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
                           fee_tvl_ratio_12h, fee_tvl_ratio_24h,

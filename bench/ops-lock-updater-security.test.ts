@@ -358,8 +358,8 @@ describe("endpoint, HTTP server and update timestamp hardening", () => {
     });
     reporter.report(new Error("should not enqueue"));
     expect(reporter.getPending()).toEqual([]);
-    expect(warnSpy).toHaveBeenCalledWith(
-      expect.stringContaining("Refusing insecure error endpoint"),
+    expect(warnSpy.mock.calls.map(([line]) => String(line)).join("\n")).toContain(
+      "Refusing insecure error endpoint",
     );
     void reporter.dispose();
 
@@ -504,8 +504,9 @@ describe("wallet keystore permission check", () => {
     fs.chmodSync(keystorePath, 0o644);
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(loadKeystoreSecretKeyBase58()).toBe(bs58.encode(keypair.secretKey));
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("insecure permissions"));
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("chmod 600"));
+    const warningLines = warnSpy.mock.calls.map(([line]) => String(line)).join("\n");
+    expect(warningLines).toContain("insecure permissions");
+    expect(warningLines).toContain("chmod 600");
 
     fs.chmodSync(keystorePath, 0o600);
     warnSpy.mockClear();

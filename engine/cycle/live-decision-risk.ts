@@ -490,7 +490,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       }
 
       if (!riskResult.approved) {
-        console.warn("Risk engine rejected", {
+        logger.warn("Risk engine rejected", {
           reason: riskResult.reason,
           pool: frame.poolAddress,
         });
@@ -554,10 +554,10 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
             enforce: rt.config.paperValidationEnforce,
           });
           if (validation.warning) {
-            console.warn(`[paper-validation] ${validation.warning}`);
+            logger.warn(`[paper-validation] ${validation.warning}`);
           }
           if (validation.approved) return null;
-          console.warn(
+          logger.warn(
             `[paper-validation] Blocking live ENTER on ${frame.poolAddress} — ${validation.reason}`,
           );
           yield* rt.memory
@@ -754,7 +754,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
 
       function logEnterTelemetry(): void {
         if (decision.action === "ENTER" && rt.config.entryStrategyType === "auto") {
-          console.info(
+          logger.info(
             `[strategy-shape] auto resolved ${frame.entryStrategySpec} for ${frame.poolAddress}`,
             {
               volatilityStddev: frame.volatilityStddev,

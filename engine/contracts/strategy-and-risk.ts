@@ -29,11 +29,11 @@ export class EntryPrepService extends Context.Service<EntryPrepService, EntryPre
 
 // ─── Strategy Service ────────────────────────────────────────────────────────
 
-export interface EvolvableThresholds {
+export type EvolvableThresholds = {
   readonly minFeeIlRatio: number;
   readonly volumeAuthThreshold: number;
   readonly minBinUtilization: number;
-}
+};
 
 export interface OutcomeRecord {
   readonly feeIlRatio: number;
@@ -66,6 +66,7 @@ export interface StrategyApi {
     previousTvlUsd: number,
     priceDrift?: PriceDriftContext,
     previousStatsSource?: PoolState["statsSource"],
+    previousStatsProvider?: PoolState["statsProvider"],
   ) => PoolMetrics;
   readonly checkVolumeAuthenticity: (
     pool: PoolState,

@@ -197,6 +197,11 @@ export function snapshotsToTicks(snaps: ReadonlyArray<PoolSnapshot>): HistoryTic
       // datapi snapshot replays gate-on, a source-less legacy row replays as the
       // conservative "heuristic" (gate off). Never leave the tick undefined.
       statsSource: s.statsSource ?? "heuristic",
+      // The producer behind the tag (v53 snapshots only). Replay must see the
+      // SAME comparability live does: a DexScreener->GeckoTerminal switch is
+      // not a TVL move, and a pre-v53 row records no producer at all — that
+      // stays undefined rather than being guessed from the tag.
+      statsProvider: s.statsProvider,
       hasFarm: s.hasFarm ?? null,
       farmAprPct: s.farmAprPct ?? null,
       baseFeePct: s.baseFeePct ?? null,

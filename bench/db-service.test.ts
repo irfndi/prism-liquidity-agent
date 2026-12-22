@@ -3,7 +3,7 @@ import { asOwner } from "./helpers.js";
 import { Effect, Layer } from "effect";
 import { DbLive, PRICE_SCALE_MIGRATION_KEY, type PositionRecord } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
-import type { SettlementJobRecord } from "../engine/types.js";
+import type { PoolSnapshot, SettlementJobRecord } from "../engine/types.js";
 
 function run<T, R>(effect: Effect.Effect<T, Error, R>, layer: Layer.Layer<R, never, never>): T {
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
@@ -459,6 +459,61 @@ describe("DbService — snapshot capture columns (v30)", () => {
     expect(snap.feeTvlRatio1h).toBeNull();
     expect(snap.binUtilization).toBeNull();
     expect(snap.reservesKnown).toBeNull();
+  });
+});
+
+describe("DbService — snapshot stats producer (v53)", () => {
+  function baseSnapshot(poolAddress: string, overrides: Partial<PoolSnapshot> = {}): PoolSnapshot {
+    return {
+      poolAddress,
+      timestamp: 1_800_000_000_000,
+      activeBinId: 5000,
+      tvlUsd: 100_000,
+      volume24hUsd: 30_000,
+      fees24hUsd: 300,
+      apr: 60,
+      currentPrice: 150,
+      binStep: 10,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
+      binArray: { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: 5000, binStep: 10 },
+      statsSource: "geckoterminal",
+      ...overrides,
+    };
+  }
+
+  it("round-trips the secondary provider through both the full and light reads", () => {
+    const layer = DbLive(":memory:");
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveSnapshot(baseSnapshot("PoolV53", { statsProvider: "dexscreener" }));
+        const full = yield* db.getSnapshots("PoolV53", 0, 1_900_000_000_000);
+        const light = yield* db.getLightSnapshots("PoolV53", 0, 1_900_000_000_000);
+        return { full: full[0], light: light[0] };
+      }),
+      layer,
+    );
+    expect(result.full?.statsSource).toBe("geckoterminal");
+    expect(result.full?.statsProvider).toBe("dexscreener");
+    // The light projection is what TVL velocity is computed from — it must
+    // carry the producer too, or the compare silently degrades to tag-only.
+    expect(result.light?.statsProvider).toBe("dexscreener");
+  });
+
+  it("reads a row without a recorded producer as unknown, never as a guess", () => {
+    const layer = DbLive(":memory:");
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveSnapshot(baseSnapshot("PoolV53Legacy"));
+        const snaps = yield* db.getSnapshots("PoolV53Legacy", 0, 1_900_000_000_000);
+        return snaps[0];
+      }),
+      layer,
+    );
+    expect(result?.statsSource).toBe("geckoterminal");
+    expect(result?.statsProvider).toBeUndefined();
   });
 });
 

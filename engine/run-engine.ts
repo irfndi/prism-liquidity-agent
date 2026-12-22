@@ -209,14 +209,14 @@ export function runEngine(): Promise<void> {
 
   process.on("uncaughtException", (err) => {
     errorReporter.report(ensureError(err), { severity: "critical" });
-    console.error("Uncaught exception:", err);
+    logger.error("Uncaught exception:", err);
     flushAndExit(1);
   });
 
   process.on("unhandledRejection", (reason) => {
     const err = ensureError(reason);
     errorReporter.report(err, { severity: "critical" });
-    console.error("Unhandled promise rejection:", err);
+    logger.error("Unhandled promise rejection:", err);
     flushAndExit(1);
   });
 
@@ -231,7 +231,7 @@ export function runEngine(): Promise<void> {
     // Config defects (e.g. malformed WATCHLIST_POOLS) die here as raw
     // Effect stacks; name the value, the file to fix, and the checker.
     const detail = err instanceof Error ? err.message : String(err);
-    console.error(
+    logger.error(
       `Configuration error: ${detail}\n` +
         `Fix the offending value in ${getPrismEnvPath()} (or your environment), then run 'prism doctor'.`,
     );
@@ -295,7 +295,7 @@ export function runEngine(): Promise<void> {
           }
           const err = ensureError(Cause.squash(cause));
           errorReporter.report(err, { severity: "critical" });
-          console.error("Fatal error:", err);
+          logger.error("Fatal error:", err);
           flushAndExit(1);
         }),
       ),

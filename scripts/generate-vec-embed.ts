@@ -54,6 +54,9 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { createHash } from "crypto";
+import { createLogger } from "./logger.js";
+
+const log = createLogger("sqlite-vec-embedded");
 
 const EMBEDDED_VEC0 = {
   platform: ${JSON.stringify(platform)},
@@ -82,7 +85,7 @@ export function getEmbeddedVec0Path(): string | null {
     if (existing.equals(embedded)) {
       return tmpPath;
     }
-    console.warn(\`Existing \${tmpPath} does not match the embedded vec0; overwriting\`);
+    log.warn(\`Existing \${tmpPath} does not match the embedded vec0; overwriting\`);
   }
   fs.writeFileSync(tmpPath, embedded);
   fs.chmodSync(tmpPath, 0o755);

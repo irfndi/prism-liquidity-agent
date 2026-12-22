@@ -180,7 +180,7 @@ export function installDecisionExecutionHelpers(
       // Hybrid live EXIT for a paper-tracked position.
       function runPaperExitLive(): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
-          console.warn(
+          logger.warn(
             `[PAPER] PAPER_MODE_EXIT_LIVE is enabled — executing live EXIT for ${targetPoolAddress}`,
           );
           const liveResult = yield* executeLive(
@@ -232,7 +232,7 @@ export function installDecisionExecutionHelpers(
       // Paper executor (no chain interaction).
       function runPaperExecution(): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
-          console.info("[PAPER] Would execute", {
+          logger.info("[PAPER] Would execute", {
             action: decision.action,
             pool: targetPoolAddress,
           });

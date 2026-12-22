@@ -10,6 +10,8 @@ import {
 } from "./config-toml.js";
 import { inspectConfigVersion } from "./config/version-status.js";
 import { ensurePrismConfigDir, getPrismConfigDir, getPrismEnvPath } from "./paths.js";
+import { createLogger } from "./logger.js";
+const log = createLogger("load-env");
 
 // Installed here — load-env is the first module every entry point imports
 // (cli/index.ts, run-engine.ts), so the patch lands before any static import
@@ -57,12 +59,12 @@ loadEnvFileQuiet(getPrismEnvPath());
 if (process.env.NODE_ENV !== "test" && process.env.VITEST !== "true") {
   const configDir = getPrismConfigDir();
   const tomlLayer = loadConfigTomlValues(configDir);
-  for (const warning of tomlLayer.warnings) console.warn(`[config-toml] ${warning}`);
+  for (const warning of tomlLayer.warnings) log.warn(`[config-toml] ${warning}`);
   const unknownToml = formatUnknownConfigTomlKeysWarning(
     findUnknownConfigTomlKeys(tomlLayer.values),
   );
-  if (unknownToml !== null) console.warn(`[config-toml] ${unknownToml}`);
+  if (unknownToml !== null) log.warn(`[config-toml] ${unknownToml}`);
   applyConfigTomlLayer(configDir);
   const versionStatus = inspectConfigVersion(configDir);
-  if (versionStatus.warning !== null) console.warn(`[config-version] ${versionStatus.warning}`);
+  if (versionStatus.warning !== null) log.warn(`[config-version] ${versionStatus.warning}`);
 }

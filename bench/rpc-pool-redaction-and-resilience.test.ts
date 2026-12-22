@@ -581,7 +581,9 @@ describe("unified RPC URL/text redaction", () => {
     expect(env["SCAN_INTERVAL_MS"]).toBe("1234");
     expect(env["COPY_SIGNALS_ENDPOINT"]).toBeUndefined();
     expect(env["HELIUS_API_KEY"]).toBeUndefined();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("secret-looking value"));
+    expect(warn.mock.calls.map(([line]) => String(line)).join("\n")).toContain(
+      "secret-looking value",
+    );
   });
 });
 

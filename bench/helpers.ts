@@ -469,6 +469,17 @@ export interface RunProgramCycleOptions {
 }
 
 /**
+ * True when a console call emitted the logger's "Scan cycle complete" line.
+ * The logger prefixes its echo with a timestamp, level tag and component, so
+ * the marker is a suffix of the first argument rather than the whole of it.
+ */
+export function isScanCycleCompleteLine(args: ReadonlyArray<unknown>): boolean {
+  const [line] = args;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a console call's first argument is the formatted line string; anything else is not this marker.
+  return typeof line === "string" && line.endsWith("Scan cycle complete");
+}
+
+/**
  * Run the scan `program` until it finishes the requested number of scan
  * cycles (observed through its "Scan cycle complete" log line), then interrupt
  * the never-ending scheduler fiber. Falls back to the caller's original sleep
@@ -491,7 +502,7 @@ export function runProgramCycle<R, E>(
       resolveSignal = resolve;
     });
     const wrappedInfo = (...args: Parameters<typeof console.info>) => {
-      if (args[0] === "Scan cycle complete") {
+      if (isScanCycleCompleteLine(args)) {
         cycleCount += 1;
         const done = options.until ? options.until() : cycleCount >= targetCycles;
         if (done) resolveSignal?.();
@@ -552,7 +563,8 @@ export function mockFetch(impl: FetchMockImpl): () => void {
 // `globalThis.fetch` directly. `typeof fetch` cannot be produced from a mock
 // with one cast, and chained assertions are forbidden, so the widening happens
 // against the untyped function parameter instead of an expression chain.
-export function asFetch(mock: any): typeof fetch {
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- widening boundary for mocks: the parameter deliberately accepts anything a `vi.fn()` mock produces, and the single SAFETY assertion below restates it as the fetch contract.
+export function asFetch(mock: unknown): typeof fetch {
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
   return mock as typeof fetch;
 }
@@ -561,7 +573,8 @@ export function asFetch(mock: any): typeof fetch {
 // under a specific owner type. Mirrors `asFetch`: the widening lives on the
 // untyped parameter instead of an expression chain, which keeps the cast a
 // single assertion at the fixture boundary.
-export function asOwner<T>(value: any): T {
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- widening boundary for fixtures: the parameter deliberately accepts any value a test surfaces, and the single SAFETY assertion below restates it as the requested owner type.
+export function asOwner<T>(value: unknown): T {
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
   return value as T;
 }

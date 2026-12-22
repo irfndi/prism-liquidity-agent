@@ -76,9 +76,20 @@ strictly below the floor magnitude. Sign/magnitude split keeps Nat total:
 def drift_rejects (neg : Bool) (mag floor_mag : Nat) : Bool :=
   neg && decide (floor_mag < mag)
 
-/-- Fee/IL EXIT: fires iff ratio known AND position mature AND ratio < 0.5. -/
-def fee_exit_fires (known mature : Bool) (ratio : Nat) : Bool :=
-  known && (mature && decide (ratio < 50))
+/-- Fee/IL EXIT (`engine/fee-il-exit.ts` `feeIlExitFires` — the ONE predicate
+behind replay, live and the launch lifecycle): fires iff the ratio is known
+(measured fees, datapi-only), the position is mature, the bin reserves are
+known, and the ratio is below 0.5.
+
+`bin_known` is the `binUtilizationKnown` veto, and it is part of the predicate,
+not a TS-only guard bolted beside it: with the bin reserves unknown the IL
+concentration multiplier falls back to its 1x minimum, which inflates the ratio
+and suppresses the exit anyway — so an untrustworthy ratio must not vote at
+all. Without this input the kernel could not state the launch lane's rule, and
+the lane would be free to drift back to the bare `known && mature && ratio`
+form (the #774 review finding). -/
+def fee_exit_fires (known mature bin_known : Bool) (ratio : Nat) : Bool :=
+  known && (mature && (bin_known && decide (ratio < 50)))
 
 /-- Paper accrual guard: paper mode AND no on-chain pubkey AND datapi source. -/
 def accrual_allowed (paper onchain datapi : Bool) : Bool :=

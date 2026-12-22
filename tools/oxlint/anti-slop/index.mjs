@@ -262,6 +262,58 @@ var noConditionalEmptyObjectSpreadRule = defineRule({
   }
 });
 
+// tools/oxlint/anti-slop/rules/no-console.ts
+var noConsoleRule = defineRule({
+  meta: {
+    type: "problem",
+    docs: {
+      description: "Disallow console.* calls; route logging through the engine logger so level, component, redaction and the audit trail apply."
+    },
+    messages: {
+      noConsole: "Raw `console` output skips the logger's level, component tag, secret redaction and audit trail. Use `createLogger(component)` from engine/logger.ts instead."
+    }
+  },
+  createOnce(context) {
+    const report = (node) => {
+      context.report({ node, messageId: "noConsole" });
+    };
+    const isConsoleMember = (node) => node.type === "MemberExpression" && node.object.type === "Identifier" && node.object.name === "console";
+    const isConsoleArgument = (node) => node.type === "Identifier" && node.name === "console";
+    return {
+      MemberExpression(node) {
+        if (isConsoleMember(node))
+          report(node);
+      },
+      CallExpression(node) {
+        for (const argument of node.arguments) {
+          if (isConsoleArgument(argument))
+            report(argument);
+        }
+      }
+    };
+  }
+});
+
+// tools/oxlint/anti-slop/rules/no-explicit-any.ts
+var noExplicitAnyRule = defineRule({
+  meta: {
+    type: "problem",
+    docs: {
+      description: "Disallow the explicit any type; model the value as a real type, or as unknown narrowed at its I/O boundary."
+    },
+    messages: {
+      explicitAny: "`any` disables type checking for every value that flows through it. Use a named domain type, or `unknown` parsed/decoded once at the boundary where the value enters the program."
+    }
+  },
+  createOnce(context) {
+    return {
+      TSAnyKeyword(node) {
+        context.report({ node, messageId: "explicitAny" });
+      }
+    };
+  }
+});
+
 // tools/oxlint/anti-slop/shared/lexical-type-parameters.ts
 function isNode(value) {
   return typeof value === "object" && value !== null && "type" in value && typeof value.type === "string";
@@ -1963,6 +2015,8 @@ var antiSlopPlugin = eslintCompatPlugin({
   rules: {
     "no-chained-type-assertions": noChainedTypeAssertionsRule,
     "no-conditional-empty-object-spread": noConditionalEmptyObjectSpreadRule,
+    "no-console": noConsoleRule,
+    "no-explicit-any": noExplicitAnyRule,
     "no-known-value-widening": noKnownValueWideningRule,
     "no-module-mocking": noModuleMockingRule,
     "no-object-parameters": noObjectParametersRule,
@@ -1978,7 +2032,7 @@ var antiSlopPlugin = eslintCompatPlugin({
     "require-safety-comment-for-type-assertion": requireSafetyCommentForTypeAssertionRule
   }
 });
-var index_default = antiSlopPlugin;
+var anti_slop_default = antiSlopPlugin;
 export {
-  index_default as default
+  anti_slop_default as default
 };

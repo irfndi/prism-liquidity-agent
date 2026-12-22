@@ -1,3 +1,4 @@
+/* oxlint-disable anti-slop/no-console -- this module deliberately PATCHES the global console.warn: the original console.warn is the stderr channel the suppressed bigint-buffer binding warning used, and routing it through createLogger would move it to stdout. */
 // bigint-buffer's node entry prints this on every startup when its native addon
 // cannot load (always true inside the single-file release bundle, where
 // require('bindings') resolves to nothing). The pure-JS fallback it announces is

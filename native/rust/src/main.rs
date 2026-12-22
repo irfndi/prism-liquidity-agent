@@ -1482,7 +1482,8 @@ mod lean {
             .map_err(|_| format!("unparseable kernels Nat output: {out:?}"))
     }
 
-    /// Run a Bool-valued kernel, e.g. `fee_exit_fires` with `["true", "true", "40"]`.
+    /// Run a Bool-valued kernel, e.g. `fee_exit_fires` with
+    /// `["true", "true", "true", "40"]`.
     fn run_bool(lean_bin: &str, kernel: &str, args: &[&str]) -> Result<bool, String> {
         match run_kernel(lean_bin, kernel, args)?.as_str() {
             "true" => Ok(true),
@@ -1625,12 +1626,19 @@ mod lean {
     }
 
     /// SHADOW-only: does the proven `K.fee_exit_fires` kernel say the fee/IL
-    /// EXIT gate fires for this `(known, mature, ratio)` triple? Mirrors the
-    /// core predicate in `engine/program.ts` `checkFeeIlExit` (fee_il_ratio <
-    /// 0.5, `feeIlRatioKnown`, position age >= `MIN_YIELD_EXIT_AGE_MS`) —
-    /// NOT its hold-bias override, which stays TS-only. `None` on any
+    /// EXIT gate fires for this `(known, mature, bin_known, ratio)` tuple?
+    /// Mirrors the ONE shared predicate `engine/fee-il-exit.ts`
+    /// `feeIlExitFires` (measured fees + mature + known bin reserves +
+    /// fee_il_ratio < 0.5) that replay, live and the launch lifecycle all
+    /// call — NOT the hold-bias override, which stays TS-only. `None` on any
     /// failure or non-finite `ratio`; never acted on by this host.
-    pub fn fee_exit_fires(lean_bin: &str, known: bool, mature: bool, ratio: f64) -> Option<bool> {
+    pub fn fee_exit_fires(
+        lean_bin: &str,
+        known: bool,
+        mature: bool,
+        bin_known: bool,
+        ratio: f64,
+    ) -> Option<bool> {
         if !ratio.is_finite() {
             return None;
         }
@@ -1638,7 +1646,12 @@ mod lean {
         match run_bool(
             lean_bin,
             "fee_exit_fires",
-            &[bool_arg(known), bool_arg(mature), &nat.to_string()],
+            &[
+                bool_arg(known),
+                bool_arg(mature),
+                bool_arg(bin_known),
+                &nat.to_string(),
+            ],
         ) {
             Ok(b) => Some(b),
             Err(e) => {
@@ -4094,6 +4107,13 @@ struct FeeIlShadow {
     known: bool,
     mature: bool,
     ratio: Option<f64>,
+    /// Bin reserves known for this pool THIS tick — the kernel's `bin_known`
+    /// input. A ratio can exist while the bin array was unavailable (the
+    /// concentration multiplier falls back to 1.0), and TS's
+    /// `binUtilizationKnown` vetoes exactly that case, so this mirrors
+    /// `reservesKnown !== false && anyStocked` (via `rpc::slot_active`) instead
+    /// of assuming a present ratio implies known bins.
+    bin_known: bool,
     /// `position_pubkey IS NOT NULL` — mirrors `pos.positionPubKey != null`,
     /// the "onchain" leg of the paper-accrual guard (program.ts:10197-10202).
     onchain: bool,
@@ -4178,6 +4198,7 @@ fn fee_il_shadows_capped(
     vol_lookback: i64,
     stats_by_pool: &std::collections::HashMap<String, PoolStatEntry>,
     ratios: &std::collections::HashMap<String, f64>,
+    bin_known_by_pool: &std::collections::HashMap<String, bool>,
     scan_interval_ms: u64,
 ) -> Vec<FeeIlShadow> {
     let conn = match open_read(sqlite_path) {
@@ -4307,6 +4328,10 @@ fn fee_il_shadows_capped(
             // pools. bin_step prefers the chain value (TS's source).
             let stats = stats_by_pool.get(&pool_address);
             let known = stats.is_some_and(|e| e.measured);
+            let bin_known = bin_known_by_pool
+                .get(&pool_address)
+                .copied()
+                .unwrap_or(false);
             let pool_tvl_usd = stats.map(|s| s.tvl_usd);
             let pool_fees_24h_usd = stats.map(|s| s.fees_24h_usd);
             let pool_bin_step = stats.and_then(|s| s.bin_step);
@@ -4318,6 +4343,7 @@ fn fee_il_shadows_capped(
                 mature: now_ms.saturating_sub(ts) >= min_yield_exit_age_ms,
                 onchain: position_pubkey.is_some(),
                 ratio,
+                bin_known,
                 net_drift_bins,
                 deposited_usd,
                 current_value_usd,
@@ -4742,6 +4768,8 @@ fn tick(cfg: &config::Config, n: u64) {
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     let mut ratios: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    let mut bin_known_by_pool: std::collections::HashMap<String, bool> =
+        std::collections::HashMap::new();
     for p in &open_pools {
         let Some(entry) = stats_by_pool.get(p.as_str()) else {
             continue;
@@ -4760,6 +4788,16 @@ fn tick(cfg: &config::Config, n: u64) {
         // Unknown array (TS reservesKnown=false) → empty → concentration 1.
         let concentration =
             concentration_multiplier(slots.as_deref().unwrap_or(&[]), active_id.unwrap_or(0));
+        // TS `binUtilizationKnown` = reservesKnown !== false && anyStocked. A
+        // ratio can exist with unknown bins (the multiplier just falls back to
+        // 1.0), so this is recorded per pool rather than inferred from
+        // `ratios`; `rpc::slot_active` is the host's existing `anyStocked`
+        // mirror (reserves OR liquidity supply) and is what the screener uses,
+        // so the shadow stays on the same predicate as the engine.
+        let bin_known = slots
+            .as_deref()
+            .is_some_and(|bins| bins.iter().any(rpc::slot_active));
+        bin_known_by_pool.insert(p.clone(), bin_known);
         let window = read_pool_price_window(&cfg.sqlite_path, p, now_ms_tick);
         let drift = snapshot_price_drift(&window).map(|(price, ts)| PriceDrift {
             previous_price: price,
@@ -4803,6 +4841,7 @@ fn tick(cfg: &config::Config, n: u64) {
         cfg.volatility_lookback_snapshots,
         &stats_by_pool,
         &ratios,
+        &bin_known_by_pool,
         cfg.scan_interval_ms,
     );
     // Drawdown inputs: spot legs per open position (deposited/current only —
@@ -4886,9 +4925,15 @@ fn tick(cfg: &config::Config, n: u64) {
     };
 
     for s in &shadows {
+        // The veto input is the PER-POOL `bin_known` recorded from this tick's
+        // bin array — never assumed from the ratio. A ratio can exist with the
+        // bin array unavailable (the concentration multiplier then falls back
+        // to 1.0), and TS's `binUtilizationKnown` vetoes exactly that case, so
+        // removing the flag as "redundant" would put the shadow back out of
+        // step with the engine.
         let fires = s
             .ratio
-            .and_then(|r| lean::fee_exit_fires(&cfg.lean_bin, s.known, s.mature, r));
+            .and_then(|r| lean::fee_exit_fires(&cfg.lean_bin, s.known, s.mature, s.bin_known, r));
         let accrual = lean::accrual_allowed(&cfg.lean_bin, cfg.paper_trading, s.onchain, s.known);
         // ENTER floor uses the banded floor: TS consults evolvedThresholds
         // (banded into [0.3,3.0]) here, not the raw config floor; the host
@@ -8996,6 +9041,7 @@ mod tests {
             12,
             &stats_by_pool,
             &ratios,
+            &std::collections::HashMap::new(),
             600_000,
         );
         shadows.sort_by(|a, b| a.position_id.cmp(&b.position_id));
@@ -9015,6 +9061,14 @@ mod tests {
             mature.ratio,
             Some(1.7),
             "ratio from the host-computed map (1.7), not the seeded 0.2 row"
+        );
+        // A ratio can exist while the bin array was unavailable (the
+        // concentration multiplier falls back to 1.0), which is exactly the
+        // case TS's `binUtilizationKnown` vetoes — so the flag is read from the
+        // per-pool map and an absent entry means UNKNOWN, never "assume known".
+        assert!(
+            !mature.bin_known,
+            "no bin-known entry -> unknown bins, matching the TS veto"
         );
         assert!(
             !mature.onchain,
@@ -9884,7 +9938,10 @@ mod tests {
         // if the guard regressed, the probe would spawn and this would fail
         // on the missing binary instead of returning None.
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(lean::fee_exit_fires("prism-kernels", true, true, bad), None);
+            assert_eq!(
+                lean::fee_exit_fires("prism-kernels", true, true, true, bad),
+                None
+            );
             assert_eq!(
                 lean::enter_blocked("prism-kernels", true, true, bad, 1.2),
                 None
@@ -9901,7 +9958,7 @@ mod tests {
     fn lean_tick_wrappers_match_kernels_when_present() {
         // Per-tick shadow surface vs kernels when `prism-kernels` exists: drift
         // strict-below-floor rejects / at-floor passes; fee_exit fires only
-        // known+mature+below-0.5; enter_blocked needs il_on+known+below-floor;
+        // known+mature+known-bins+below-0.5; enter_blocked needs il_on+known+below-floor;
         // capital_exit fires on danger alone; fee_known echoes host bool;
         // accrual_allowed needs paper+datapi without on-chain key.
         // Skipped (not failed) without `prism-kernels`; fail-open asserts above cover
@@ -9911,27 +9968,33 @@ mod tests {
             assert_eq!(lean::drift_rejects(&lean_path, -8.0, -8.0), Some(false));
             assert_eq!(lean::drift_rejects(&lean_path, 5.0, -8.0), Some(false));
             assert_eq!(
-                lean::fee_exit_fires(&lean_path, true, true, 0.4),
+                lean::fee_exit_fires(&lean_path, true, true, true, 0.4),
                 Some(true)
             );
             assert_eq!(
-                lean::fee_exit_fires(&lean_path, true, true, 0.6),
+                lean::fee_exit_fires(&lean_path, true, true, true, 0.6),
                 Some(false)
             );
             assert_eq!(
-                lean::fee_exit_fires(&lean_path, true, true, 0.5),
+                lean::fee_exit_fires(&lean_path, true, true, true, 0.5),
                 Some(false)
             );
             assert_eq!(
-                lean::fee_exit_fires(&lean_path, true, true, 0.49),
+                lean::fee_exit_fires(&lean_path, true, true, true, 0.49),
                 Some(true)
             );
             assert_eq!(
-                lean::fee_exit_fires(&lean_path, false, true, 0.4),
+                lean::fee_exit_fires(&lean_path, false, true, true, 0.4),
                 Some(false)
             );
             assert_eq!(
-                lean::fee_exit_fires(&lean_path, true, false, 0.4),
+                lean::fee_exit_fires(&lean_path, true, false, true, 0.4),
+                Some(false)
+            );
+            // The bin-utilization veto is a kernel input, not a TS-only guard:
+            // an otherwise-firing tuple stays quiet with unknown bins.
+            assert_eq!(
+                lean::fee_exit_fires(&lean_path, true, true, false, 0.4),
                 Some(false)
             );
             assert_eq!(
@@ -10067,7 +10130,7 @@ mod tests {
         // proves the fail-open contract without a real probe.
         let bogus = "definitely-not-a-real-binary";
         assert_eq!(lean::fee_known(bogus, true), None);
-        assert_eq!(lean::fee_exit_fires(bogus, true, true, 0.4), None);
+        assert_eq!(lean::fee_exit_fires(bogus, true, true, true, 0.4), None);
         assert_eq!(lean::enter_blocked(bogus, true, true, 0.4, 1.2), None);
         assert_eq!(lean::capital_exit(bogus, true, 1.0), None);
         assert_eq!(lean::ta_exhausted(bogus, true, true, false), None);
@@ -10760,6 +10823,7 @@ mod tests {
             12,
             &stats,
             &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
             600_000,
         );
         let _ = std::fs::remove_file(&path);
@@ -10830,6 +10894,7 @@ mod tests {
             &std::collections::HashMap::new(),
             10,
             12,
+            &std::collections::HashMap::new(),
             &std::collections::HashMap::new(),
             &std::collections::HashMap::new(),
             600_000,
@@ -11297,6 +11362,7 @@ mod tests {
             12,
             &std::collections::HashMap::new(),
             &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
             600_000,
         );
         assert_eq!(
@@ -11314,6 +11380,7 @@ mod tests {
             &sliced,
             10,
             12,
+            &std::collections::HashMap::new(),
             &std::collections::HashMap::new(),
             &std::collections::HashMap::new(),
             600_000,

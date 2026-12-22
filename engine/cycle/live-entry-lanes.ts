@@ -285,7 +285,7 @@ export function runEnterSlotPhase(
                 frame.known24hPriceChangePct !== null
                   ? `known 24h change ${(frame.known24hPriceChangePct * 100).toFixed(1)}%`
                   : "unknown";
-              console.info(
+              logger.info(
                 `[launch-drift-gate] Rejecting launch ENTER ${frame.poolAddress} — net drift ${frame.netDriftBins} bins (floor ${rt.config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS}), ${knifeReason}`,
               );
               yield* rt.audit
@@ -360,7 +360,7 @@ export function runEnterSlotPhase(
         reason: string,
       ): Effect.Effect<{ readonly rejected: true; readonly tag: string }, never> {
         return Effect.gen(function* () {
-          console.info(reason, { pool: frame.poolAddress });
+          logger.info(reason, { pool: frame.poolAddress });
           yield* rt.audit
             .recordDecision({
               timestamp: Date.now(),
@@ -435,7 +435,7 @@ export function runEnterSlotPhase(
                 capUsd,
               );
               if (mintCap.rejected) {
-                console.info(
+                logger.info(
                   `[mint-authority-cap] Rejecting mint-authority-exempt runner ENTER ${frame.poolAddress} — cap is ${capUsd} (0 disables the exemption)`,
                 );
                 yield* rt.audit
@@ -460,7 +460,7 @@ export function runEnterSlotPhase(
                 return null;
               }
               if (mintCap.clamped) {
-                console.info(
+                logger.info(
                   `[mint-authority-cap] Clamping mint-authority-exempt runner entry ${frame.poolAddress} $${rawSizeUsd.toFixed(0)} -> $${mintCap.sizeUsd.toFixed(0)}`,
                 );
               }
@@ -507,7 +507,7 @@ export function runEnterSlotPhase(
               maxPositionsPerPool: rt.config.maxPositionsPerPool,
             });
             if (!launchAllocation.approved) {
-              console.info(
+              logger.info(
                 `[launch-alloc-gate] Skipping launch ENTER ${frame.poolAddress} — ${launchAllocation.reason}`,
               );
               yield* rt.audit
@@ -1092,7 +1092,7 @@ export function runEnterSlotPhase(
             const reason =
               gate.reason ??
               `[range-width] resolved half-width ${halfWidthBins} bins below MIN_RANGE_HALF_WIDTH_PCT ${rt.config.minRangeHalfWidthPct}% — ENTER skipped`;
-            console.info(reason, { pool: frame.poolAddress });
+            logger.info(reason, { pool: frame.poolAddress });
             yield* rt.audit
               .recordDecision({
                 timestamp: Date.now(),
@@ -1190,7 +1190,7 @@ export function runEnterSlotPhase(
             maxPositionsPerPool: rt.config.maxPositionsPerPool,
           });
           if (!allocation.approved) {
-            console.info(`[alloc-gate] Skipping ENTER ${frame.poolAddress} — ${allocation.reason}`);
+            logger.info(`[alloc-gate] Skipping ENTER ${frame.poolAddress} — ${allocation.reason}`);
             yield* rt.memory
               .upsert({
                 category: "pattern",

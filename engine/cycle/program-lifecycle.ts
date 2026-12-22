@@ -286,7 +286,7 @@ export function runLiveProgramLifecycle(
     }).pipe(
       Effect.catch((err) =>
         Effect.sync(() => {
-          console.error("Cycle error:", err);
+          logger.error("Cycle error:", err);
         }),
       ),
     );

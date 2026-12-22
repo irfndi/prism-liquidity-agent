@@ -64,6 +64,8 @@ import {
   type JsonValue,
   type RebalanceParams,
 } from "./types.js";
+import { createLogger } from "./logger.js";
+const log = createLogger("paper-execution");
 
 /**
  * Paper decision execution: EXIT settlement, catastrophic-loss rug blocks, and
@@ -450,9 +452,7 @@ export function executePaperExit(
   return Effect.gen(function* () {
     const pos = resolveTargetPosition(deps.trackedPositions, decision);
     if (!pos) {
-      console.warn(
-        `[PAPER] Skipping EXIT for ${decision.poolAddress} — no tracked target position`,
-      );
+      log.warn(`[PAPER] Skipping EXIT for ${decision.poolAddress} — no tracked target position`);
       return {
         executed: false,
         error: `Skipping EXIT with no tracked position for ${decision.poolAddress}`,
@@ -465,7 +465,7 @@ export function executePaperExit(
     if (pos.positionPubKey) {
       // Live position — paper trading must not "exit" it without an on-chain tx.
       // Skip and warn so the user can switch to live mode to actually close it.
-      console.warn(
+      log.warn(
         `[PAPER] Skipping EXIT for ${pos.positionId} on ${decision.poolAddress} — this is a live position ` +
           `(pubKey: ${pos.positionPubKey}). Switch to live mode to close it on-chain.`,
       );
