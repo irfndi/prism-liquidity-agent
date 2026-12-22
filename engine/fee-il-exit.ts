@@ -4,10 +4,16 @@
  * (`engine/cycle/live-exit-evaluation.ts`) and the launch lifecycle
  * (`engine/launch-position.ts`).
  *
- * The body is the Lean kernel `fee_exit_fires`
+ * This TypeScript predicate MIRRORS the Lean kernel `fee_exit_fires`
  * (`native/lean/PrismFormal/Kernels.lean`, ratio scaled ×100 there, so the
- * kernel's `ratio < 50` is this floor of 0.5). All three gates are kernel
- * inputs, in this order:
+ * kernel's `ratio < 50` is this floor of 0.5); the engine does not execute the
+ * kernel. The two are pinned together by the differential parity sweep in
+ * `bench/lean-parity.test.ts`, which compares this function to the kernel over
+ * the full flag matrix and exact hundredths around the floor. Editing the
+ * kernel alone changes nothing here — it makes the parity sweep fail until this
+ * function is moved with it, which is the point.
+ *
+ * All three gates are kernel inputs, in this order:
  *
  * - `feesMeasured` → the kernel's `known`: the ratio is only trustworthy when
  *   the Data API measured the fees. The modeled secondary-source ratio
@@ -28,9 +34,12 @@
  * What stays TS-only is provenance and nullability, not policy: the host
  * decides whether the ratio was measured (that is what `feesMeasured` means)
  * and a null/non-finite ratio returns false here, since the kernel takes a
- * Nat. Everything else — which flags veto the exit — is the proven kernel, so
- * no lane can restate the rule with a gate missing (the #774 review finding:
- * the launch lane lacked the bin veto).
+ * Nat. Those two guards — and the float comparison itself, which the kernel
+ * only sees after the ×100 quantization — are outside the proof and are covered
+ * by `bench/fee-il-exit.test.ts` instead. Everything the laws DO cover is which
+ * flags veto the exit, stated as kernel inputs, so no lane can restate the rule
+ * with a gate missing (the #774 review finding: the launch lane lacked the bin
+ * veto).
  *
  * Never re-derive this rule at a call site: `bench/fee-il-exit.test.ts` scans
  * the tree and fails on a bare fee/IL floor comparison outside this file.

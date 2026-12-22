@@ -20,11 +20,14 @@ hold:
    trustworthy;
 4. `feeIlRatio < FEE_IL_EXIT_FLOOR` (0.5, exclusive).
 
-The body is the Lean kernel `fee_exit_fires`, and **all three gates are kernel
-inputs** — `fee_exit_fires (known, mature, bin_known, ratio)` — so the rule is
-the proven predicate rather than a TS guard standing beside it. Only provenance
-stays TypeScript-side: whether the ratio was measured, and the null/non-finite
-ratio path (the kernel takes a `Nat`).
+The TypeScript body MIRRORS the Lean kernel `fee_exit_fires`; the engine never
+executes the kernel, and the two are pinned together by
+`bench/lean-parity.test.ts`. **All three gates are kernel inputs** —
+`fee_exit_fires (known, mature, bin_known, ratio)` — so the rule is the proven
+predicate rather than a TS guard standing beside it. What stays TypeScript-side
+and OUTSIDE the proof is provenance and nullability: whether the ratio was
+measured, the null/non-finite path (the kernel takes a `Nat`), and the float
+comparison before the ×100 quantization.
 
 ## The harm if it breaks
 
@@ -68,9 +71,13 @@ which is exactly how a kernel and its TS twin stop meaning the same thing.
   shared predicate.
 - Rust host shadow: `native/rust/src/main.rs` `lean::fee_exit_fires(lean_bin,
   known, mature, bin_known, ratio)` — `prismd` shadows the kernel, never
-  decides. Its `bin_known` is `true` on every path that has a ratio, because the
-  host computes the ratio from the chain bin rings (a present ratio already
-  implies known bins); the cargo tests carry the arity and the veto.
+  decides. Its `bin_known` is recorded PER POOL while the ratios are built
+  (`reservesKnown !== false && anyStocked`, the same `liquidity_supply > 0`
+  filter `concentration_multiplier` applies) and an absent entry reads as
+  UNKNOWN, not as known: a ratio can exist with the bin array unavailable (the
+  multiplier falls back to 1.0), which is exactly the case TS vetoes. Assuming
+  a present ratio implied known bins would have made the shadow log a fire the
+  engine would refuse.
 
 ## Tool and why
 
