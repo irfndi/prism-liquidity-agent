@@ -44,6 +44,8 @@ const TOKEN_BURN_CHECKED_INSTRUCTION = 15;
 const TOKEN_INITIALIZE_ACCOUNT_2 = 16;
 const TOKEN_SYNC_NATIVE = 17;
 const TOKEN_INITIALIZE_ACCOUNT_3 = 18;
+const TOKEN_GET_ACCOUNT_DATA_SIZE = 21;
+const TOKEN_INITIALIZE_IMMUTABLE_OWNER = 22;
 const TOKEN_TRANSFER_FEE_EXTENSION = 26;
 const TOKEN_WITHDRAW_EXCESS_LAMPORTS = 38;
 
@@ -492,6 +494,20 @@ function inspectTokenInstruction(args: {
   }
   if (tag === TOKEN_BURN_INSTRUCTION || tag === TOKEN_BURN_CHECKED_INSTRUCTION) {
     reasons.push(`instruction ${index}: SPL Burn/BurnChecked is not allowed`);
+    return;
+  }
+  if (tag === TOKEN_GET_ACCOUNT_DATA_SIZE) {
+    // Read-only Token/Token-2022 ATA setup probe (no state mutation).
+    return;
+  }
+  if (tag === TOKEN_INITIALIZE_IMMUTABLE_OWNER) {
+    const account = accounts[0] ?? null;
+    const key = account === null ? null : account.toBase58();
+    if (key === null || (!policy.walletAtas.has(key) && !policy.recipientAtas.has(key))) {
+      reasons.push(
+        `instruction ${index}: Token-2022 InitializeImmutableOwner account ${key ?? "unresolved"} is not a wallet/recipient ATA`,
+      );
+    }
     return;
   }
   if (tag === TOKEN_TRANSFER_FEE_EXTENSION) {
@@ -1397,6 +1413,8 @@ export interface SimulatedParsedInfoLike {
   readonly authority?: string | undefined;
   readonly amount?: string | undefined;
   readonly account?: string | undefined;
+  /** RPC parsed System createAccount names the created account `newAccount`. */
+  readonly newAccount?: string | undefined;
   readonly delegate?: string | undefined;
   readonly owner?: string | undefined;
   readonly lamports?: number | string | undefined;
@@ -1542,6 +1560,10 @@ function parsedTokenTag(type: string | undefined): number | undefined {
       return 19;
     case "initializeMint2":
       return 20;
+    case "getAccountDataSize":
+      return TOKEN_GET_ACCOUNT_DATA_SIZE;
+    case "initializeImmutableOwner":
+      return TOKEN_INITIALIZE_IMMUTABLE_OWNER;
     case "withdrawExcessLamports":
       return TOKEN_WITHDRAW_EXCESS_LAMPORTS;
     default:
@@ -1654,7 +1676,7 @@ function inspectInnerSystemCreateAccount(args: {
     return;
   }
   const source = pubkeyOrNull(info?.source ?? null) ?? accounts[0] ?? null;
-  const created = pubkeyOrNull(info?.account ?? null) ?? accounts[1] ?? null;
+  const created = pubkeyOrNull(info?.account ?? info?.newAccount ?? null) ?? accounts[1] ?? null;
   const owner =
     info?.owner !== undefined
       ? pubkeyOrNull(info.owner)

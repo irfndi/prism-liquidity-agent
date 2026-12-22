@@ -82,7 +82,12 @@ function parsedInfoFromJson(value: JsonValue | undefined): SimulatedParsedInfoLi
     destination: isStringValue(value.destination) ? value.destination : undefined,
     mint: isStringValue(value.mint) ? value.mint : undefined,
     authority: isStringValue(value.authority) ? value.authority : undefined,
-    account: isStringValue(value.account) ? value.account : undefined,
+    account: isStringValue(value.account)
+      ? value.account
+      : isStringValue(value.newAccount)
+        ? value.newAccount
+        : undefined,
+    newAccount: isStringValue(value.newAccount) ? value.newAccount : undefined,
     delegate: isStringValue(value.delegate) ? value.delegate : undefined,
     owner: isStringValue(value.owner) ? value.owner : undefined,
     amount: isStringValue(value.amount) ? value.amount : undefined,
@@ -102,7 +107,14 @@ function accountsFromParsedInfo(
   if (info === undefined) return [];
   const one = (
     ...keys: ReadonlyArray<
-      "source" | "destination" | "mint" | "authority" | "account" | "delegate" | "owner"
+      | "source"
+      | "destination"
+      | "mint"
+      | "authority"
+      | "account"
+      | "newAccount"
+      | "delegate"
+      | "owner"
     >
   ): string[] => {
     for (const key of keys) {
@@ -138,7 +150,7 @@ function accountsFromParsedInfo(
     case "burnChecked":
       return [...one("account"), ...one("mint"), ...one("owner", "authority")];
     case "createAccount":
-      return [...one("source"), ...one("account")];
+      return [...one("source"), ...one("account", "newAccount")];
     default:
       return [
         ...one("account"),
