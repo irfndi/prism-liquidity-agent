@@ -305,17 +305,20 @@ export function createMarketAndPool(
       const tokenXMint = meta.tokenXMint;
       const tokenYMint = meta.tokenYMint;
 
-      const [tokenXMeta, tokenYMeta] = yield* Effect.all([
-        getTokenMeta(tokenXMint),
-        getTokenMeta(tokenYMint),
-      ]);
+      const [tokenXMeta, tokenYMeta] = yield* Effect.all(
+        [getTokenMeta(tokenXMint), getTokenMeta(tokenYMint)],
+        { concurrency: 2 },
+      );
       const tokenXDecimals = tokenXMeta.decimals;
       const tokenYDecimals = tokenYMeta.decimals;
 
-      const [balX, balY] = yield* Effect.all([
-        rpcCall((conn) => conn.getTokenAccountBalance(new PublicKey(meta.reserveX))),
-        rpcCall((conn) => conn.getTokenAccountBalance(new PublicKey(meta.reserveY))),
-      ]);
+      const [balX, balY] = yield* Effect.all(
+        [
+          rpcCall((conn) => conn.getTokenAccountBalance(new PublicKey(meta.reserveX))),
+          rpcCall((conn) => conn.getTokenAccountBalance(new PublicKey(meta.reserveY))),
+        ],
+        { concurrency: 2 },
+      );
 
       const reserveX = Number(balX.value.amount) / Math.pow(10, tokenXDecimals);
       const reserveY = Number(balY.value.amount) / Math.pow(10, tokenYDecimals);
@@ -406,10 +409,10 @@ export function createMarketAndPool(
           opts?.skipStats === true
             ? { tvlUsd: 0, volume24hUsd: 0, fees24hUsd: 0, apr: 0 }
             : yield* fetchPoolStats(poolAddress);
-        const [tokenXMeta, tokenYMeta] = yield* Effect.all([
-          getTokenMeta(lbPair.tokenXMint.toBase58()),
-          getTokenMeta(lbPair.tokenYMint.toBase58()),
-        ]);
+        const [tokenXMeta, tokenYMeta] = yield* Effect.all(
+          [getTokenMeta(lbPair.tokenXMint.toBase58()), getTokenMeta(lbPair.tokenYMint.toBase58())],
+          { concurrency: 2 },
+        );
 
         // The TTL clock starts when the pool-state ASSEMBLY completes, not
         // when the active bin was fetched: for a cold or rotating pool the
