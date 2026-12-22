@@ -16,6 +16,7 @@
 import { Database } from "bun:sqlite";
 import fs from "fs";
 import path from "path";
+import { getPrismDbPath } from "../engine/paths.js";
 import { feeAprPctFrom24h } from "../engine/venues/readonly-http.js";
 
 const METEORA = "https://dlmm.datapi.meteora.ag";
@@ -187,6 +188,14 @@ function decodeDex(raw: DexPayload): DexPool | null {
   return { tvl: positiveOrNull(first.liquidity?.usd), volume24h: windowValue(first.volume, "h24") };
 }
 
+// DefiLlama's `apy`/`apyBase` are already in PERCENTAGE POINTS, unlike its other
+// fraction-shaped fields. Calibration against a row this tool fetched (YZY-USDC,
+// Meteora DLMM, 2026-12-22): TVL $37,238,947, fee tier 0.8% (binStep 100), volumeUsd1d
+// $1,719.96 → implied annual fee yield = 1,719.96 × 0.008 × 365 / 37,238,947 ≈ 0.0135%,
+// and the feed reports apy 0.01504. Reading it as a fraction would make that pool 1.5%
+// a year, ~110× what its own fee tier and volume can produce. Cross-checked on the three
+// held pools: the feed's apy agrees with this tool's derived fee APR to within 6% at the
+// percentage reading, and is off by 100× at the fraction reading.
 function decodeLlama(raw: LlamaPayload): LlamaPool[] {
   return (raw.data ?? [])
     .filter((row) => Array.isArray(row.underlyingTokens) && row.underlyingTokens.length === 2)
@@ -205,7 +214,7 @@ function parseArgs(argv: readonly string[]): Args {
     return i >= 0 ? argv[i + 1] : undefined;
   };
   return {
-    dbPath: get("--db") ?? path.join(process.cwd(), "prism.db"),
+    dbPath: get("--db") ?? getPrismDbPath(),
     json: argv.includes("--json"),
     cacheDir: get("--cache") ?? path.join("/tmp", "prism-bench-public"),
   };
@@ -244,7 +253,7 @@ function readPositions(dbPath: string): Position[] {
               cumulative_fees_claimed_usd, entry_price_usd, active_bin_id,
               lower_bin_id, upper_bin_id, timestamp, closed_at
          from positions
-        where position_mode = 'paper' or position_mode is null
+        where position_id like 'paper-%'
         order by timestamp desc`,
     )
     .all() as {
@@ -435,7 +444,7 @@ function marketFieldsOf(sources: Sources, llama: readonly LlamaPool[]): MarketFi
     derivedAprPct: feeAprPctFrom24h(m.fees24h, m.tvl),
     aprFieldPct: m.aprFieldPct,
     apyFieldPct: m.apyFieldPct,
-    llamaApyPct: llamaApy === null ? null : llamaApy * 100,
+    llamaApyPct: llamaApy,
     tvlMeteora: m.tvl,
     tvlGecko: gecko.tvl,
     tvlDex: dex.tvl,

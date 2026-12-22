@@ -1235,11 +1235,16 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
   function fetchPrefetchSliceBatchStrict(
     queries: ReadonlyArray<SlicedAccountQuery>,
   ): Effect.Effect<ReadonlyArray<Uint8Array | null>, Error> {
-    return runPrefetchSliceBatchStrict(queries).pipe(
+    // The prefetch chunks are built once, before the first send, so a provider that
+    // rejects zstd on one chunk leaves every later chunk still carrying zstd. Without
+    // re-reading the latch here those chunks fail the guard below and the whole prefetch
+    // is discarded; downgrading first keeps the queued work usable.
+    const effective = zstdSlicesDisabled ? downgradeZstdQueries(queries) : queries;
+    return runPrefetchSliceBatchStrict(effective).pipe(
       Effect.catch((err) => {
-        if (zstdSlicesDisabled || !hasZstdQuery(queries)) return Effect.fail(err);
+        if (zstdSlicesDisabled || !hasZstdQuery(effective)) return Effect.fail(err);
         disableZstdSlices(err instanceof Error ? err.message : String(err));
-        return runPrefetchSliceBatchStrict(downgradeZstdQueries(queries));
+        return runPrefetchSliceBatchStrict(downgradeZstdQueries(effective));
       }),
     );
   }
