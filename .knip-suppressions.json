@@ -299,7 +299,6 @@
     "engine/ata-rent-reclaim.ts": {
       "exports": {
         "ATA_RECLAIM_DEFAULT_BATCH": {},
-        "ATA_RECLAIM_MAX_BATCH": {},
         "ATA_RECLAIM_MIN_BATCH": {}
       },
       "types": {
@@ -952,11 +951,6 @@
     "engine/pool-kind.ts": {
       "types": {
         "FeeScheduleMode": {}
-      }
-    },
-    "engine/pool-pnl-kill-switch.ts": {
-      "exports": {
-        "consecutiveLossStreakForPool": {}
       }
     },
     "engine/pool-score.ts": {

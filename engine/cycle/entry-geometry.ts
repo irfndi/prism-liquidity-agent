@@ -12,6 +12,7 @@ import {
 } from "../sol-bid-research.js";
 import type { PaperLadderSplit } from "../paper-ledger.js";
 import type { AgentDecision, EntrySingleSidedSide, PoolState } from "../types.js";
+import { MIN_ENTRY_EMPTY_BIN_MARGIN, fitsBelowMarketBand } from "../entry-range-guard.js";
 import type { StrategyApi } from "../services.js";
 
 /**
@@ -37,7 +38,7 @@ export function resolveRunnerDipOffset(binStep: number, dipPct: number | undefin
   return dipOffsetBinsForPct(binStep, dipPct ?? 0.12);
 }
 
-/** Runner half-width within the operator risk cap and below the active bin. */
+/** Runner half-width within the operator risk cap and clear of the active bin. */
 export function clampRunnerHalfWidth(
   dipOffsetBins: number,
   halfWidthBins: number | undefined,
@@ -47,7 +48,10 @@ export function clampRunnerHalfWidth(
     1,
     Math.min(
       halfWidthBins ?? 5,
-      Math.abs(dipOffsetBins) - 1,
+      // The band's near edge must stay one empty bin below the active bin
+      // (`entry-range-guard` refuses a flush band), so the width cap is the
+      // dip depth minus the active bin AND minus that empty bin.
+      Math.floor(Math.abs(dipOffsetBins)) - 1 - MIN_ENTRY_EMPTY_BIN_MARGIN,
       Math.floor((maxRebalanceRangeBins ?? 100) / 2),
     ),
   );
@@ -434,14 +438,25 @@ export function resolveRunnerBandGeometry(
 ): RunnerBandGeometryResult {
   if (!solBidResearchActive(config.solBidResearchEnabled, config.paperTrading)) {
     const dipOffset = resolveRunnerDipOffset(binStep, config.launchRunnerDipPct);
+    const halfWidth = clampRunnerHalfWidth(
+      dipOffset,
+      config.launchRunnerHalfWidthBins,
+      config.maxRebalanceRangeBins,
+    );
+    // A dip too shallow to hold any band with the guard's empty-bin margin has
+    // no legal shape at all: fail closed so dispatch skips the entry instead of
+    // planning a band `entry-range-guard` will refuse to broadcast.
+    if (!fitsBelowMarketBand(dipOffset, halfWidth)) {
+      return {
+        ok: false,
+        reason: `[runner-band] dip depth ${Math.abs(dipOffset)} bin(s) cannot hold a ${halfWidth}-bin band with ${MIN_ENTRY_EMPTY_BIN_MARGIN} empty bin(s) of margin (binStep=${binStep}, dipPct=${config.launchRunnerDipPct ?? 0.12})`,
+        researchBand: null,
+      };
+    }
     return {
       ok: true,
       dipOffsetBins: dipOffset,
-      halfWidthBins: clampRunnerHalfWidth(
-        dipOffset,
-        config.launchRunnerHalfWidthBins,
-        config.maxRebalanceRangeBins,
-      ),
+      halfWidthBins: halfWidth,
       researchBand: null,
     };
   }

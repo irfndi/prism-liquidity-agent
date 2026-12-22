@@ -8,6 +8,8 @@
  * that pool is shifted below market as a single-sided quote (Y) bid ladder.
  */
 
+import { minDipOffsetBins } from "./entry-range-guard.js";
+
 export interface TpRearmPlan {
   /** Signed bin offset from the active bin (negative = below market). */
   readonly dipOffsetBins: number;
@@ -51,9 +53,12 @@ export function planTpRearm(input: {
   if (!dipInputsValid(input.binStep, input.dipPct, input.halfWidthBins)) return null;
   const halfWidth = Math.floor(input.halfWidthBins);
   const rawDropBins = binsForPriceDrop(input.binStep, input.dipPct);
-  // Wholly below the active bin: upper edge must stay under the active bin,
-  // otherwise a single-sided-Y deposit allocates zero liquidity on-chain.
-  const dipOffsetBins = Math.min(rawDropBins, -(halfWidth + 1));
+  // Wholly below the active bin AND one empty bin clear of it: a single-sided-Y
+  // deposit into a band flush against the active bin allocates zero liquidity
+  // on-chain, and `entry-range-guard` refuses the entry outright. A modeled
+  // drop shallower than the band can carry therefore deepens to the guard's
+  // floor instead of landing the band on the active bin's edge.
+  const dipOffsetBins = Math.min(rawDropBins, minDipOffsetBins(halfWidth));
   if (!(dipOffsetBins < 0)) return null;
   return { dipOffsetBins, singleSidedSide: "y" };
 }
