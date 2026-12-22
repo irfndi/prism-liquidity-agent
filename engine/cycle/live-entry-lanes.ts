@@ -89,6 +89,11 @@ function consultTokenRisksFailOpen(
   );
 }
 
+/** AX-CAP: the derived per-position ticket as an ENTER ceiling (infinity when off). */
+function capitalTicketCeilingUsd(rt: LiveProgramRuntime, equityUsd: number): number {
+  return rt.capitalPolicyFor(equityUsd).ticketUsd ?? Number.POSITIVE_INFINITY;
+}
+
 export function runEnterSlotPhase(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
@@ -602,10 +607,20 @@ export function runEnterSlotPhase(
               // make a percentage-scaled-down entry less economical than
               // the pre-cap proposal, so gating on the uncapped size could
               // admit a negative-net-yield entry.
-              const finalLaunchSizeUsd = applyEntryPercentageCeiling(
-                launchAllocation.adjustedDepositUsd,
-                frame.portfolioValueUsd,
-                rt.config.maxEntrySizePct,
+              // AX-CAP: the derived ticket belongs in that FINAL size too. It
+              // is applied HERE, before the net gate, because the shared tail
+              // clamp runs after this point — gating on a size the clamp would
+              // then shrink would approve an entry at a ticket that never gets
+              // funded, and net yield per dollar falls with size (the harvest
+              // cost is fixed). Clamping first keeps the floor evaluated
+              // against the size that is actually deployed.
+              const finalLaunchSizeUsd = Math.min(
+                applyEntryPercentageCeiling(
+                  launchAllocation.adjustedDepositUsd,
+                  frame.portfolioValueUsd,
+                  rt.config.maxEntrySizePct,
+                ),
+                capitalTicketCeilingUsd(rt, frame.portfolioValueUsd),
               );
               if (yield* checkLaunchEntryNetGate(finalLaunchSizeUsd)) return true;
 

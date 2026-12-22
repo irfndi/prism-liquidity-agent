@@ -22,9 +22,12 @@ code. One audit row per cycle records the inputs (equity, percentages, measured 
 bound) and the outputs, or the refusal reason — derived sizing is never silent. Slot gates now read one
 runtime accessor, so no lane can re-read the raw configured count and bypass the policy.
 
-A paper A/B at equal risk budget (identical universe, allocation cap, TVL fraction and fee APR; the policy
-is the only variable) shows deployment tracking equity instead of standing still: $5,000 equity deploys
-$4,000 across 8 pools versus $1,500 across 3, and $25,000 equity deploys $18,750 versus the same $1,500.
+A paper A/B holds the risk budget AND the safety ceilings identical in both arms, so the policy is the only
+variable. Measured result, stated plainly: with the shipped ceilings the derived policy is provably inert
+(identical $1,500 deployment at every equity) and with any ceiling raised it acts as a BOUND rather than a
+booster — at $5,000 equity with a 12 x $2,500 ceiling the static arm puts the entire book to work (100%)
+while the derived arm holds to the configured 75-80% share. Raising deployment at large equity requires
+raising the static ticket ceiling, which stays the operator's explicit choice.
 
 The money-path constant inventory (what should be derived next and what must stay fixed, one-line reason
 each) ships in `reports/capital-policy-inventory.md`.

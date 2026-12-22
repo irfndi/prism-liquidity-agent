@@ -79,6 +79,14 @@ export interface CapitalFixedOverhead {
 }
 
 export interface CapitalPolicyInput {
+  /**
+   * The operator switch. `true` means "the policy is supposed to be running",
+   * so a missing or invalid percentage is a CONFIGURATION ERROR to refuse —
+   * not the documented "off" state. Without this, an enabled policy with a
+   * non-numeric percentage falls back to the static limits and enters anyway,
+   * which is the fail-open this module exists to prevent.
+   */
+  readonly enabled?: boolean | null | undefined;
   /** Total equity (wallet + open position marks); null/NaN = unmeasured. */
   readonly equityUsd: number | null | undefined;
   /** Fraction of equity per position; 0/absent/null = policy off. */
@@ -102,6 +110,7 @@ export interface CapitalPolicyInput {
  */
 export interface CapitalPolicy {
   readonly status: CapitalPolicyStatus;
+  readonly enabled: boolean;
   readonly equityUsd: number | null;
   readonly perPositionPct: number | null;
   readonly deployedPct: number | null;
@@ -133,6 +142,7 @@ function nonNegativeFinite(value: number | null | undefined): number | null {
 }
 
 function offPolicy(partial: {
+  readonly enabled: boolean;
   readonly equityUsd: number | null;
   readonly perPositionPct: number | null;
   readonly deployedPct: number | null;
@@ -140,6 +150,7 @@ function offPolicy(partial: {
 }): CapitalPolicy {
   return {
     status: "off",
+    enabled: false,
     equityUsd: partial.equityUsd,
     perPositionPct: partial.perPositionPct,
     deployedPct: partial.deployedPct,
@@ -159,6 +170,7 @@ function offPolicy(partial: {
 function refusal(
   partial: Pick<
     CapitalPolicy,
+    | "enabled"
     | "equityUsd"
     | "perPositionPct"
     | "deployedPct"
@@ -298,6 +310,7 @@ function bindingFor(
 }
 
 interface PolicyBase {
+  readonly enabled: boolean;
   readonly equityUsd: number | null;
   readonly perPositionPct: number | null;
   readonly deployedPct: number | null;
@@ -306,6 +319,7 @@ interface PolicyBase {
 
 function resolvePolicyBase(input: CapitalPolicyInput): PolicyBase {
   return {
+    enabled: input.enabled === true,
     equityUsd: positiveFinite(input.equityUsd) ? input.equityUsd : null,
     perPositionPct: positiveFinite(input.perPositionPct) ? input.perPositionPct : null,
     deployedPct: positiveFinite(input.deployedPct) ? input.deployedPct : null,
@@ -340,11 +354,28 @@ export function deriveCapitalPolicy(input: CapitalPolicyInput): CapitalPolicy {
   const prepSlippagePct = nonNegativeFinite(input.overhead?.prepSlippagePct);
   const fixedOverheadUsd = resolveFixedOverheadUsd(input.overhead);
 
-  // Both knobs unset is the documented "policy off" state, not a misconfig:
-  // it must reproduce today's static behavior exactly.
-  if (base.perPositionPct === null && base.deployedPct === null) return offPolicy(base);
-  if (base.perPositionPct === null || base.deployedPct === null) {
-    return partialPercentagesRefusal(input, base);
+  // Both knobs unset with the switch OFF is the documented "policy off" state,
+  // not a misconfig: it must reproduce today's static behavior exactly.
+  if (!base.enabled) {
+    if (base.perPositionPct === null && base.deployedPct === null) return offPolicy(base);
+    if (base.perPositionPct === null || base.deployedPct === null) {
+      return partialPercentagesRefusal(input, base);
+    }
+  } else if (base.perPositionPct === null || base.deployedPct === null) {
+    // The switch is ON, so a missing/invalid percentage is a configuration
+    // error, not "off". Falling back to the static limits here would enter on
+    // the very inputs the policy could not evaluate — the fail-open this
+    // module exists to prevent.
+    return refusal(
+      {
+        ...base,
+        fixedOverheadUsd,
+        prepSlippagePct,
+      },
+      "percentages-invalid",
+      "capital policy is enabled but needs BOTH usable percentages (0 < pct <= 1); got " +
+        `perPositionPct=${String(input.perPositionPct)} deployedPct=${String(input.deployedPct)} — refusing new entries rather than sizing on the static limits`,
+    );
   }
 
   const resolved = resolveCapitalInputs(input, base, fixedOverheadUsd, prepSlippagePct);
@@ -359,6 +390,7 @@ function deriveFromResolved(
   base: PolicyBase,
   refusalBase: Pick<
     CapitalPolicy,
+    | "enabled"
     | "equityUsd"
     | "perPositionPct"
     | "deployedPct"
@@ -430,14 +462,48 @@ function policySkip(code: string, reason: string): CapitalPolicyGateVerdict {
   return { kind: "skip", code, reason };
 }
 
+/**
+ * Whether a tracked position's mark can be TRUSTED for exposure maths. A
+ * reconciled external position can sit at `currentValueUsd = 0` with no
+ * deposited basis and no entry legs purely because its chain read failed; that
+ * is a MISSING value, not a measured zero. Treating it as zero overstates the
+ * deployment headroom by the whole position.
+ */
+function hasMeasuredMark(position: {
+  readonly currentValueUsd: number;
+  readonly depositedUsd?: number | null | undefined;
+}): boolean {
+  if (Number.isFinite(position.currentValueUsd) && position.currentValueUsd > 0) return true;
+  return (
+    position.depositedUsd != null &&
+    Number.isFinite(position.depositedUsd) &&
+    position.depositedUsd > 0
+  );
+}
+
+/** Count of tracked positions whose mark is missing rather than measured. */
+function unmeasuredMarkCount(
+  positions: Iterable<{
+    readonly currentValueUsd: number;
+    readonly depositedUsd?: number | null | undefined;
+  }>,
+): number {
+  let count = 0;
+  for (const position of positions) {
+    if (!hasMeasuredMark(position)) count += 1;
+  }
+  return count;
+}
+
 /** The refusal / off / no-op guards, or null when the derived path applies. */
 function capitalGateGuards(input: {
   readonly policy: CapitalPolicy;
   readonly requestedSizeUsd: number;
 }): CapitalPolicyGateVerdict | null {
   const { policy } = input;
-  if (policy.status === "off")
+  if (policy.status === "off") {
     return { kind: "allow", sizeUsd: input.requestedSizeUsd, cappedBy: "none" };
+  }
   if (policy.status === "refused") {
     return policySkip(
       `capital-policy-${policy.refusalCode ?? "refused"}`,
@@ -450,53 +516,46 @@ function capitalGateGuards(input: {
   return null;
 }
 
-function deploymentHeadroomVerdict(
-  policy: CapitalPolicy,
-  existingExposureUsd: number,
-  minTicketUsd: number,
-): CapitalPolicyGateVerdict | null {
-  const ceilingUsd = policy.deployedCeilingUsd ?? 0;
-  const headroomUsd = ceilingUsd - Math.max(0, existingExposureUsd);
-  if (headroomUsd >= minTicketUsd) return null;
-  return policySkip(
-    "capital-policy-deployment-ceiling",
-    `[capital-policy] deployment ceiling reached — $${Math.max(0, headroomUsd).toFixed(2)} of ` +
-      `$${ceilingUsd.toFixed(2)} headroom cannot fund the $${minTicketUsd.toFixed(2)} minimum ticket ` +
-      `(open exposure $${Math.max(0, existingExposureUsd).toFixed(2)})`,
-  );
-}
-
-function cappedSizeVerdict(input: {
+/** Two clamps, headroom FIRST so the reported cause is the one that bound. */
+function clampToPolicyLimits(input: {
   readonly requestedSizeUsd: number;
   readonly ticketUsd: number;
   readonly headroomUsd: number;
   readonly minTicketUsd: number;
 }): CapitalPolicyGateVerdict {
-  const ticketCapped = Math.min(input.requestedSizeUsd, input.ticketUsd);
-  const sizeUsd = Math.min(ticketCapped, input.headroomUsd);
+  const headroomCapped = Math.min(input.requestedSizeUsd, input.headroomUsd);
+  const sizeUsd = Math.min(headroomCapped, input.ticketUsd);
   if (sizeUsd < input.minTicketUsd) {
     return policySkip(
       "capital-policy-deployment-ceiling",
       `[capital-policy] request $${input.requestedSizeUsd.toFixed(2)} leaves ` +
         `$${sizeUsd.toFixed(2)} below the $${input.minTicketUsd.toFixed(2)} minimum ticket after ` +
-        "the deployment-ceiling clamp",
+        "the ticket / deployment-headroom clamps",
     );
   }
-  if (ticketCapped < input.requestedSizeUsd) return { kind: "allow", sizeUsd, cappedBy: "ticket" };
-  if (sizeUsd < ticketCapped) return { kind: "allow", sizeUsd, cappedBy: "deployment-headroom" };
-  return { kind: "allow", sizeUsd, cappedBy: "none" };
+  const cappedBy: CapitalPolicyCap =
+    headroomCapped < input.requestedSizeUsd
+      ? "deployment-headroom"
+      : sizeUsd < headroomCapped
+        ? "ticket"
+        : "none";
+  return { kind: "allow", sizeUsd, cappedBy };
 }
 
 /**
  * Final-size gate for EVERY ENTER lane, applied after proposal adjustments.
  *
- * Three things the derived policy must do to a finalized request, none of which
+ * Five things the derived policy must do to a finalized request, none of which
  * a per-lane check can be trusted to do consistently:
  *
  *  - a REFUSED policy blocks new entries. Falling back to the static limits on
  *    degenerate input is exactly the "tiny trade on unmeasured capital" case
  *    the refusal exists to prevent, and logging a refusal while still trading
  *    is not fail-closed. EXITs never pass through this gate.
+ *  - an unmeasured MARK blocks new entries: the deployment headroom is derived
+ *    from open marks, so a failed read must widen nothing.
+ *  - the derived COUNT is enforced here too, so a lane with its own positional
+ *    limit (hot-window) cannot exceed it.
  *  - the derived ticket is a CEILING, so launch / hot-window / idle-redeploy
  *    sizes are clamped by it too — not only the conservative lane that already
  *    consumes the ticket formula.
@@ -510,20 +569,46 @@ export function evaluateCapitalPolicyGate(input: {
   readonly policy: CapitalPolicy;
   readonly requestedSizeUsd: number;
   readonly existingExposureUsd: number;
+  /** Tracked positions, for the count cap and the measured-mark check. */
+  readonly tracked?: ReadonlyArray<{
+    readonly currentValueUsd: number;
+    readonly depositedUsd?: number | null | undefined;
+  }>;
 }): CapitalPolicyGateVerdict {
   const guard = capitalGateGuards(input);
   if (guard !== null) return guard;
-  const minTicketUsd = input.policy.minTicketUsd ?? 0;
-  const headroomVerdict = deploymentHeadroomVerdict(
-    input.policy,
-    input.existingExposureUsd,
-    minTicketUsd,
-  );
-  if (headroomVerdict !== null) return headroomVerdict;
-  return cappedSizeVerdict({
+  const policy = input.policy;
+  if (input.tracked !== undefined) {
+    const unmeasured = unmeasuredMarkCount(input.tracked);
+    if (unmeasured > 0) {
+      return policySkip(
+        "capital-policy-exposure-unmeasured",
+        `[capital-policy] ${unmeasured} tracked position(s) have no measured mark — deployment headroom is unknown, so no new capital is committed`,
+      );
+    }
+    const maxPositions = policy.maxPositions ?? 0;
+    if (input.tracked.length >= maxPositions) {
+      return policySkip(
+        "capital-policy-position-cap",
+        `[capital-policy] derived position cap reached (${input.tracked.length}/${maxPositions})`,
+      );
+    }
+  }
+  const minTicketUsd = policy.minTicketUsd ?? 0;
+  const ceilingUsd = policy.deployedCeilingUsd ?? 0;
+  const headroomUsd = ceilingUsd - Math.max(0, input.existingExposureUsd);
+  if (headroomUsd < minTicketUsd) {
+    return policySkip(
+      "capital-policy-deployment-ceiling",
+      `[capital-policy] deployment ceiling reached — $${Math.max(0, headroomUsd).toFixed(2)} of ` +
+        `$${ceilingUsd.toFixed(2)} headroom cannot fund the $${minTicketUsd.toFixed(2)} minimum ticket ` +
+        `(open exposure $${Math.max(0, input.existingExposureUsd).toFixed(2)})`,
+    );
+  }
+  return clampToPolicyLimits({
     requestedSizeUsd: input.requestedSizeUsd,
-    ticketUsd: input.policy.ticketUsd ?? 0,
-    headroomUsd: (input.policy.deployedCeilingUsd ?? 0) - Math.max(0, input.existingExposureUsd),
+    ticketUsd: policy.ticketUsd ?? 0,
+    headroomUsd,
     minTicketUsd,
   });
 }

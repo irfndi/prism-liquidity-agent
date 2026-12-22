@@ -93,6 +93,8 @@ export interface PaperExecDeps {
   ladderEnabled?: boolean;
   ladderTightMult?: number;
   ladderWideMult?: number;
+  /** AX-CAP: per-leg minimum; the split is refused when a leg would fall below it. */
+  paperLadderMinLegUsd?: number | undefined;
   maxOpenPositions?: number;
   maxPositionsPerPool?: number;
   entryDipOffsetBins?: number;
@@ -548,14 +550,24 @@ export function resolvePaperLadderSplit(input: {
   readonly halfWidth: number | undefined;
   readonly tightMult: number | undefined;
   readonly wideMult: number | undefined;
+  /**
+   * AX-CAP: the per-ENTRY minimum each LEG must clear. Splitting spends the
+   * entry overhead (fixed rent + tx + swap cost) once per leg, so a ticket that
+   * clears the minimum as a whole can still produce two legs that each lose
+   * money. When either leg would fall below this, the split is refused and the
+   * ticket stays whole.
+   */
+  readonly minLegUsd?: number | undefined;
 }): PaperLadderSplit | null {
   if (!input.eligible || input.positionSizeUsd < 20 || !input.capacityOk) return null;
+  const halfSizeUsd = input.positionSizeUsd / 2;
+  const minLegUsd =
+    input.minLegUsd !== undefined && Number.isFinite(input.minLegUsd) && input.minLegUsd > 0
+      ? input.minLegUsd
+      : 0;
+  if (halfSizeUsd < minLegUsd) return null;
   const halves = ladderRangeHalves(input.halfWidth, input.tightMult, input.wideMult);
-  return {
-    halfSizeUsd: input.positionSizeUsd / 2,
-    tightHalf: halves.tightHalf,
-    wideHalf: halves.wideHalf,
-  };
+  return { halfSizeUsd, tightHalf: halves.tightHalf, wideHalf: halves.wideHalf };
 }
 
 export function paperLadderPlan(
@@ -571,6 +583,7 @@ export function paperLadderPlan(
     halfWidth: deps.entryRangeHalfWidth,
     tightMult: deps.ladderTightMult,
     wideMult: deps.ladderWideMult,
+    minLegUsd: deps.paperLadderMinLegUsd,
   });
   if (split === null) return null;
   return { halfSize: split.halfSizeUsd, tightHalf: split.tightHalf, wideHalf: split.wideHalf };

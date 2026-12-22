@@ -8,6 +8,7 @@ import {
   formatCapitalPolicyAuditRow,
   openExposureUsd,
 } from "../engine/capital-policy.js";
+import { resolvePaperLadderSplit } from "../engine/paper-ledger.js";
 
 const overhead = {
   rentUsd: 9,
@@ -18,6 +19,7 @@ const overhead = {
 
 function base(overrides: Partial<CapitalPolicyInput> = {}): CapitalPolicyInput {
   return {
+    enabled: true,
     equityUsd: 5_000,
     perPositionPct: 0.25,
     deployedPct: 0.8,
@@ -51,7 +53,9 @@ function derived(policy: CapitalPolicy) {
 describe("deriveCapitalPolicy — the policy is off until it is configured", () => {
   it("reports off with both percentages unset, so the static constants govern", () => {
     for (const pct of [0, null, undefined, Number.NaN]) {
-      const policy = deriveCapitalPolicy(base({ perPositionPct: pct, deployedPct: pct }));
+      const policy = deriveCapitalPolicy(
+        base({ enabled: false, perPositionPct: pct, deployedPct: pct }),
+      );
       expect(policy.status).toBe("off");
       expect(policy.ticketUsd).toBeNull();
       expect(policy.maxPositions).toBeNull();
@@ -60,7 +64,7 @@ describe("deriveCapitalPolicy — the policy is off until it is configured", () 
   });
 
   it("refuses a half-configured policy rather than guessing the missing knob", () => {
-    const policy = deriveCapitalPolicy(base({ deployedPct: 0 }));
+    const policy = deriveCapitalPolicy(base({ enabled: false, deployedPct: 0 }));
     expect(policy.status).toBe("refused");
     expect(policy.refusalCode).toBe("partial-percentages");
   });
@@ -213,7 +217,7 @@ describe("evaluateCapitalPolicyGate — the derived policy must actually bind", 
 
   it("is a no-op while the policy is off, so the static limits keep governing", () => {
     const verdict = evaluateCapitalPolicyGate({
-      policy: deriveCapitalPolicy(base({ perPositionPct: 0, deployedPct: 0 })),
+      policy: deriveCapitalPolicy(base({ enabled: false, perPositionPct: 0, deployedPct: 0 })),
       requestedSizeUsd: 500,
       existingExposureUsd: 10_000,
     });
@@ -314,5 +318,137 @@ describe("openExposureUsd", () => {
       ]),
     ).toBe(350.5);
     expect(openExposureUsd([])).toBe(0);
+  });
+});
+
+describe("deriveCapitalPolicy — the enabled switch changes what 'unset' means", () => {
+  it("REFUSES when the policy is enabled but the percentages are invalid (the fail-open case)", () => {
+    // The shipped config loader replaces a non-numeric value with 0 and only
+    // warns. With the switch on, that must refuse — never fall back to the
+    // static limits and enter anyway.
+    for (const pct of [0, null, undefined, Number.NaN]) {
+      const policy = deriveCapitalPolicy(
+        base({ enabled: true, perPositionPct: pct, deployedPct: pct }),
+      );
+      expect(policy.status).toBe("refused");
+      expect(policy.refusalCode).toBe("percentages-invalid");
+      expect(policy.reason).toContain("refusing new entries");
+    }
+  });
+
+  it("refuses the half-set case the same way when the switch is on", () => {
+    const policy = deriveCapitalPolicy(base({ enabled: true, deployedPct: 0 }));
+    expect(policy.status).toBe("refused");
+    expect(policy.refusalCode).toBe("percentages-invalid");
+  });
+
+  it("blocks an ENTER through the gate while the enabled policy is unconfigured", () => {
+    const refused = deriveCapitalPolicy(base({ enabled: true, perPositionPct: 0, deployedPct: 0 }));
+    const verdict = evaluateCapitalPolicyGate({
+      policy: refused,
+      requestedSizeUsd: 500,
+      existingExposureUsd: 0,
+    });
+    expect(verdict.kind).toBe("skip");
+    expect(verdict.kind === "skip" && verdict.code).toBe("capital-policy-percentages-invalid");
+  });
+
+  it("still reports off when the switch is off, whatever the percentages say", () => {
+    const policy = deriveCapitalPolicy(base({ enabled: false, perPositionPct: 0, deployedPct: 0 }));
+    expect(policy.status).toBe("off");
+    expect(policy.enabled).toBe(false);
+  });
+});
+
+describe("evaluateCapitalPolicyGate — exposure and count are enforced too", () => {
+  const policyAt = (equityUsd: number) =>
+    deriveCapitalPolicy(base({ equityUsd, staticMaxPositions: 12 }));
+
+  it("blocks when a tracked position has no measured mark (a zero is missing, not zero)", () => {
+    const verdict = evaluateCapitalPolicyGate({
+      policy: policyAt(5_000),
+      requestedSizeUsd: 500,
+      existingExposureUsd: 0,
+      tracked: [
+        { currentValueUsd: 400, depositedUsd: 400 },
+        { currentValueUsd: 0, depositedUsd: 0 },
+      ],
+    });
+    expect(verdict.kind).toBe("skip");
+    expect(verdict.kind === "skip" && verdict.code).toBe("capital-policy-exposure-unmeasured");
+    expect(verdict.kind === "skip" && verdict.reason).toContain("1 tracked position(s)");
+  });
+
+  it("accepts a fully measured book", () => {
+    const verdict = evaluateCapitalPolicyGate({
+      policy: policyAt(5_000),
+      requestedSizeUsd: 500,
+      existingExposureUsd: 400,
+      tracked: [{ currentValueUsd: 400, depositedUsd: 400 }],
+    });
+    expect(verdict.kind).toBe("allow");
+  });
+
+  it("enforces the derived position COUNT, not just the deployable size", () => {
+    // $5,000 x 80% = $4,000 ceiling, $500 ticket -> 8 positions.
+    const tracked = Array.from({ length: 8 }, () => ({ currentValueUsd: 100, depositedUsd: 100 }));
+    const verdict = evaluateCapitalPolicyGate({
+      policy: policyAt(5_000),
+      requestedSizeUsd: 100,
+      existingExposureUsd: 800,
+      tracked,
+    });
+    expect(verdict.kind).toBe("skip");
+    expect(verdict.kind === "skip" && verdict.code).toBe("capital-policy-position-cap");
+  });
+});
+
+describe("evaluateCapitalPolicyGate — the reported clamp is the one that bound", () => {
+  it("attributes a $200 cap to the deployment headroom, not the $500 ticket", () => {
+    const verdict = evaluateCapitalPolicyGate({
+      policy: deriveCapitalPolicy(base({ equityUsd: 5_000, staticMaxPositions: 12 })),
+      requestedSizeUsd: 1_000,
+      existingExposureUsd: 3_800,
+    });
+    expect(verdict).toEqual({ kind: "allow", sizeUsd: 200, cappedBy: "deployment-headroom" });
+  });
+
+  it("attributes a ticket-only cap to the ticket", () => {
+    const verdict = evaluateCapitalPolicyGate({
+      policy: deriveCapitalPolicy(base({ equityUsd: 5_000, perPositionPct: 0.02 })),
+      requestedSizeUsd: 900,
+      existingExposureUsd: 0,
+    });
+    expect(verdict).toEqual({ kind: "allow", sizeUsd: 100, cappedBy: "ticket" });
+  });
+});
+
+describe("resolvePaperLadderSplit — a leg must clear the per-entry minimum", () => {
+  const splitInput = {
+    eligible: true,
+    capacityOk: true,
+    halfWidth: 10,
+    tightMult: 0.6,
+    wideMult: 1.6,
+  };
+
+  it("splits a $50 ticket with no minimum configured", () => {
+    expect(resolvePaperLadderSplit({ ...splitInput, positionSizeUsd: 50 })).not.toBeNull();
+  });
+
+  it("refuses the split when each leg would fall below the derived minimum", () => {
+    // $50 / 2 = $25 per leg, below the $29.15 measured floor at SOL=$100.
+    expect(
+      resolvePaperLadderSplit({ ...splitInput, positionSizeUsd: 50, minLegUsd: 29.15 }),
+    ).toBeNull();
+  });
+
+  it("splits once both legs clear the minimum", () => {
+    const split = resolvePaperLadderSplit({
+      ...splitInput,
+      positionSizeUsd: 100,
+      minLegUsd: 29.15,
+    });
+    expect(split?.halfSizeUsd).toBe(50);
   });
 });

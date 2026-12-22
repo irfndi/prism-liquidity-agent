@@ -673,6 +673,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
             policy: rt.capitalPolicyFor(frame.portfolioValueUsd),
             requestedSizeUsd: decision.positionSizeUsd ?? 0,
             existingExposureUsd: openExposureUsd(rt.trackedPositions.values()),
+            tracked: [...rt.trackedPositions.values()],
           });
           if (verdict.kind === "allow") {
             if (verdict.cappedBy === "none") return null;
@@ -1032,6 +1033,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           halfWidth: entryPlan.halfWidthBins,
           tightMult: rt.config.ladderTightMult,
           wideMult: rt.config.ladderWideMult,
+          minLegUsd: rt.capitalPolicyFor(frame.portfolioValueUsd).minTicketUsd ?? undefined,
         });
       }
 

@@ -24,6 +24,7 @@ import { join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
 // The EXIT taxonomy is engine-owned: reuse it so the parity bar classifies TS
 // exits exactly like the engine does (one source of truth, no drift).
+import { CAPITAL_POLICY_AUDIT_POOL } from "../engine/capital-policy.js";
 import { exitReasonTag } from "../engine/exit-reason.js";
 
 function repoFile(rel: string): string {
@@ -238,9 +239,12 @@ function readTsSide(twin: string, ticks: number): TsSide {
       )
       .all(ticks) as CycleRow[];
 
+    // The per-cycle `[capital-policy]` telemetry row is written as an EXECUTED
+    // HOLD on a sentinel pool so it is visible in the ledger; it is NOT an
+    // execution and must not be counted as one.
     const histStmt = db.prepare(
       `SELECT action AS action, COUNT(*) AS n, COALESCE(SUM(executed), 0) AS executed
-       FROM audit WHERE cycle_id IS ? GROUP BY action`,
+       FROM audit WHERE cycle_id IS ? AND pool_address IS NOT ? GROUP BY action`,
     );
     // Per-cycle EXIT reasoning: the gate name lives in `audit.reasoning`
     // (position_events EXIT metadata is pnl-only), so the per-gate bar reads
@@ -253,7 +257,7 @@ function readTsSide(twin: string, ticks: number): TsSide {
       const hist: Record<string, number> = {};
       let executed = 0;
       // SAFETY: aliases action/n/executed with the HistRow shape.
-      const rows = histStmt.all(cycleId) as HistRow[];
+      const rows = histStmt.all(cycleId, CAPITAL_POLICY_AUDIT_POOL) as HistRow[];
       for (const r of rows) {
         hist[r.action] = (hist[r.action] ?? 0) + r.n;
         executed += r.executed;

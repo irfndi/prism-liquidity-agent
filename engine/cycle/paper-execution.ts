@@ -322,6 +322,9 @@ export function executePaper(
      *  fallback. A stale paper close settles at cost basis — never at a
      *  cached-price mark. Absent/true = fresh. */
     poolStateFresh?: boolean | undefined;
+    /** AX-CAP: per-leg minimum for the paper ladder split (a leg below this is
+     *  refused, leaving the ticket whole). */
+    paperLadderMinLegUsd?: number | undefined;
   },
   decision: AgentDecision,
   pool: {

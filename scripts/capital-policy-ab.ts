@@ -81,17 +81,42 @@ const SHARED = {
   holdDays: 4,
 } as const;
 
-const STATIC_ARM = { maxEntrySizeUsd: 500, maxOpenPositions: 3 } as const;
-const DYNAMIC_ARM = {
-  perPositionPct: 0.25,
-  deployedPct: 0.8,
-  overheadMultiple: 2,
-  /** MAX_OPEN_POSITIONS stops being the count and becomes the safety ceiling. */
-  maxPositionsCeiling: 12,
-} as const;
+/**
+ * Both arms get the SAME `maxPositions` and `maxEntrySizeUsd` — the ceilings
+ * are a constant of the experiment, not a variable. The only difference between
+ * the arms is whether the count and ticket are the static ceiling or derived
+ * from equity beneath it. Anything else would measure the ceiling, not the
+ * policy.
+ */
+const CAPITAL_PCT = { perPositionPct: 0.25, deployedPct: 0.8, overheadMultiple: 2 } as const;
 
-/** The same policy with the ticket ceiling raised to a real safety bound. */
-const DYNAMIC_RAISED_CEILING_USD = 50_000;
+interface Scenario {
+  readonly id: string;
+  readonly label: string;
+  readonly maxOpenPositions: number;
+  readonly maxEntrySizeUsd: number;
+}
+
+const SCENARIOS: readonly Scenario[] = [
+  {
+    id: "shipped",
+    label: "shipped ceilings (3 x $500) — behaviour preservation",
+    maxOpenPositions: 3,
+    maxEntrySizeUsd: 500,
+  },
+  {
+    id: "count-12",
+    label: "same ceiling in both arms: 12 positions x $500",
+    maxOpenPositions: 12,
+    maxEntrySizeUsd: 500,
+  },
+  {
+    id: "ticket-2500",
+    label: "same ceiling in both arms: 12 positions x $2,500",
+    maxOpenPositions: 12,
+    maxEntrySizeUsd: 2_500,
+  },
+];
 
 interface ArmResult {
   readonly deployedUsd: number;
@@ -108,8 +133,8 @@ function feesFor(sizeUsd: number, feeAprPct: number): number {
   return sizeUsd * (feeAprPct / 100) * (SHARED.holdDays / 365);
 }
 
-function runStaticArm(equityUsd: number): ArmResult {
-  const maxTicket = STATIC_ARM.maxEntrySizeUsd;
+function runStaticArm(equityUsd: number, scenario: Scenario): ArmResult {
+  const maxTicket = scenario.maxEntrySizeUsd;
   const minTicket = effectiveEntryMinTicketUsd({
     entrySizeFloorUsd: SHARED.entrySizeFloorUsd,
     minEntrySizeUsd: SHARED.minEntrySizeUsd,
@@ -117,8 +142,13 @@ function runStaticArm(equityUsd: number): ArmResult {
     equityUsd,
   });
   const positions: Array<{ pool: string; sizeUsd: number }> = [];
+  let deployedUsd = 0;
   for (const candidate of UNIVERSE) {
-    if (positions.length >= STATIC_ARM.maxOpenPositions) break;
+    if (positions.length >= scenario.maxOpenPositions) break;
+    // Cash is a hard bound in both arms: the engine cannot deploy more than the
+    // wallet holds, so the comparison must not let the static arm pretend it can.
+    const cashLeftUsd = equityUsd - deployedUsd;
+    if (cashLeftUsd < minTicket) break;
     // The conservative formula the shipped engine runs: wallet fraction, TVL
     // fraction and the static ceiling, floored at the dust/min-ticket floor.
     const sizeUsd = computeEntrySizeUsd({
@@ -129,26 +159,29 @@ function runStaticArm(equityUsd: number): ArmResult {
       walletFraction: ENTRY_SIZE_WALLET_FRACTION,
       tvlFraction: ENTRY_SIZE_TVL_FRACTION,
     });
-    const allocationCapped = Math.min(sizeUsd, equityUsd * SHARED.maxPerPoolAllocationPct);
+    const allocationCapped = Math.min(
+      sizeUsd,
+      equityUsd * SHARED.maxPerPoolAllocationPct,
+      cashLeftUsd,
+    );
     if (allocationCapped < minTicket) continue;
     positions.push({ pool: candidate.pool, sizeUsd: allocationCapped });
+    deployedUsd += allocationCapped;
   }
   return summarise(equityUsd, positions, minTicket, "[capital-policy] off");
 }
 
-function runDynamicArm(
-  equityUsd: number,
-  staticCeilingUsd: number = STATIC_ARM.maxEntrySizeUsd,
-): ArmResult {
+function runDynamicArm(equityUsd: number, scenario: Scenario): ArmResult {
   const policy = deriveCapitalPolicy({
+    enabled: true,
     equityUsd,
-    perPositionPct: DYNAMIC_ARM.perPositionPct,
-    deployedPct: DYNAMIC_ARM.deployedPct,
+    perPositionPct: CAPITAL_PCT.perPositionPct,
+    deployedPct: CAPITAL_PCT.deployedPct,
     overhead: MEASURED_OVERHEAD,
-    overheadMultiple: DYNAMIC_ARM.overheadMultiple,
+    overheadMultiple: CAPITAL_PCT.overheadMultiple,
     staticMinTicketUsd: SHARED.entrySizeFloorUsd,
-    staticTicketCeilingUsd: staticCeilingUsd,
-    staticMaxPositions: DYNAMIC_ARM.maxPositionsCeiling,
+    staticTicketCeilingUsd: scenario.maxEntrySizeUsd,
+    staticMaxPositions: scenario.maxOpenPositions,
   });
   const policyRow = formatCapitalPolicyAuditRow(policy);
   const minTicket =
@@ -159,13 +192,16 @@ function runDynamicArm(
       minEntrySizePct: 0,
       equityUsd,
     });
-  const maxPositions = policy.maxPositions ?? DYNAMIC_ARM.maxPositionsCeiling;
-  const ticket = policy.ticketUsd ?? STATIC_ARM.maxEntrySizeUsd;
+  const maxPositions = policy.maxPositions ?? scenario.maxOpenPositions;
+  const ticket = policy.ticketUsd ?? scenario.maxEntrySizeUsd;
   const positions: Array<{ pool: string; sizeUsd: number }> = [];
   let deployedUsd = 0;
   for (const candidate of UNIVERSE) {
     if (positions.length >= maxPositions) break;
-    const remainingCeiling = (policy.deployedCeilingUsd ?? 0) - deployedUsd;
+    const remainingCeiling = Math.min(
+      (policy.deployedCeilingUsd ?? 0) - deployedUsd,
+      equityUsd - deployedUsd,
+    );
     if (remainingCeiling < minTicket) break;
     // Same conservative formula, with the derived ticket as the ceiling.
     const sizeUsd = computeEntrySizeUsd({
@@ -211,42 +247,44 @@ const usd = (value: number): string => `$${value.toFixed(2)}`;
 const row = (cells: ReadonlyArray<string>): string => `| ${cells.join(" | ")} |`;
 
 const lines: string[] = [];
-lines.push(
-  "| equity | arm | deployed | % of equity | pools | fees | fees/position | min ticket |",
-  "|---|---|---|---|---|---|---|---|",
-);
 const json: unknown[] = [];
-for (const equityUsd of EQUITY_CURVE_USD) {
-  for (const [label, result] of [
-    ["static", runStaticArm(equityUsd)],
-    ["dynamic", runDynamicArm(equityUsd)],
-    ["dynamic+ceiling", runDynamicArm(equityUsd, DYNAMIC_RAISED_CEILING_USD)],
-  ] as const) {
-    lines.push(
-      row([
-        usd(equityUsd),
-        label,
-        usd(result.deployedUsd),
-        `${result.deployedPctOfEquity.toFixed(1)}%`,
-        String(result.distinctPools),
-        usd(result.feesUsd),
-        usd(result.feesPerPositionUsd),
-        usd(result.minTicketUsd),
-      ]),
-    );
-    json.push({ equityUsd, arm: label, ...result });
+for (const scenario of SCENARIOS) {
+  lines.push("", `**${scenario.label}**`, "");
+  lines.push(
+    "| equity | arm | deployed | % of equity | pools | fees | fees/position | min ticket |",
+  );
+  lines.push("|---|---|---|---|---|---|---|---|");
+  for (const equityUsd of EQUITY_CURVE_USD) {
+    for (const [label, result] of [
+      ["static", runStaticArm(equityUsd, scenario)],
+      ["dynamic", runDynamicArm(equityUsd, scenario)],
+    ] as const) {
+      lines.push(
+        row([
+          usd(equityUsd),
+          label,
+          usd(result.deployedUsd),
+          `${result.deployedPctOfEquity.toFixed(1)}%`,
+          String(result.distinctPools),
+          usd(result.feesUsd),
+          usd(result.feesPerPositionUsd),
+          usd(result.minTicketUsd),
+        ]),
+      );
+      json.push({ scenario: scenario.id, equityUsd, arm: label, ...result });
+    }
   }
 }
 
 if (process.argv.includes("--json")) {
   console.log(JSON.stringify({ auditPool: CAPITAL_POLICY_AUDIT_POOL, rows: json }, null, 2));
 } else {
-  console.log("AX-CAP capital-policy A/B (equal risk budget, policy is the only variable)\n");
+  console.log(
+    "AX-CAP capital-policy A/B — same ceilings in BOTH arms, so the policy is the only variable\n",
+  );
   console.log(lines.join("\n"));
   console.log("\nDerived audit rows (one per cycle in the engine):\n");
   for (const equityUsd of EQUITY_CURVE_USD) {
-    console.log(
-      `  equity ${usd(equityUsd)}: ${runDynamicArm(equityUsd, DYNAMIC_RAISED_CEILING_USD).policyRow}`,
-    );
+    console.log(`  equity ${usd(equityUsd)}: ${runDynamicArm(equityUsd, SCENARIOS[2]!).policyRow}`);
   }
 }

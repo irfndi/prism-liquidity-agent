@@ -795,6 +795,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         policy: rt.capitalPolicyFor(ctx.portfolioValueUsd),
         requestedSizeUsd: decision.positionSizeUsd ?? 0,
         existingExposureUsd: openExposureUsd(rt.trackedPositions.values()),
+        tracked: [...rt.trackedPositions.values()],
       });
       if (redeployPolicy.kind === "skip") {
         yield* rt.recordRedeploySkip(
@@ -1050,6 +1051,9 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
       halfWidth: plan.effectiveEntryHalfWidth,
       tightMult: rt.config.ladderTightMult,
       wideMult: rt.config.ladderWideMult,
+      minLegUsd:
+        rt.capitalPolicyFor(rt.paperCashUsd + rt.paperRentLockedUsd + rt.lastWalletBalanceUsd)
+          .minTicketUsd ?? undefined,
     });
   }
   /** Audit + warning-memory skip for a redeploy blocked by an ENTER quality gate. */
@@ -1312,6 +1316,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
             ladderEnabled: rt.config.ladderEnabled ?? false,
             ladderTightMult: rt.config.ladderTightMult ?? 0.6,
             ladderWideMult: rt.config.ladderWideMult ?? 1.6,
+            paperLadderMinLegUsd: rt.capitalMinTicketUsd(),
             maxOpenPositions: rt.effectiveMaxOpenPositions(),
             maxPositionsPerPool: rt.config.maxPositionsPerPool,
             ...rt.runnerDispatchDeps(decision.poolAddress),

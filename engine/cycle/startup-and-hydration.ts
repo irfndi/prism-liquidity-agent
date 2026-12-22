@@ -128,11 +128,14 @@ function measureFixedEntryOverheadUsd(rt: LiveProgramRuntime): CapitalFixedOverh
 }
 
 function deriveCycleCapitalPolicy(rt: LiveProgramRuntime, equityUsd: number): CapitalPolicy {
-  const enabled = rt.config.capitalPolicyEnabled === true;
   return deriveCapitalPolicy({
+    // The switch is passed SEPARATELY from the percentages: an enabled policy
+    // with a missing or non-numeric percentage must refuse, not quietly fall
+    // back to the static limits.
+    enabled: rt.config.capitalPolicyEnabled === true,
     equityUsd,
-    perPositionPct: enabled ? rt.config.capitalPerPositionPct : 0,
-    deployedPct: enabled ? rt.config.capitalDeployedPct : 0,
+    perPositionPct: rt.config.capitalPerPositionPct,
+    deployedPct: rt.config.capitalDeployedPct,
     overhead: measureFixedEntryOverheadUsd(rt),
     overheadMultiple: rt.config.capitalOverheadMultiple,
     staticMinTicketUsd: Math.max(rt.entryFloorUsd(), rt.config.minEntrySizeUsd ?? 0),
@@ -164,6 +167,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   rt.capitalPolicyForCycle = (): CapitalPolicy => rt.capitalPolicyFor(currentEquityUsd());
   rt.effectiveMaxOpenPositions = (): number =>
     rt.capitalPolicyForCycle().maxPositions ?? rt.config.maxOpenPositions;
+  rt.capitalMinTicketUsd = (): number => rt.capitalPolicyForCycle().minTicketUsd ?? 0;
   // AX-X min ticket (0/absent = off): finalized sizes below this are skipped,
   // never raised. The static floor can be raised dynamically by a percentage
   // of current equity; the dust floor still wins. Effective floor also bounds

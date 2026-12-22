@@ -104,6 +104,11 @@ export interface LiveProgramRuntime {
   /** The policy for the CURRENT cycle equity (cash ledger + open marks). */
   capitalPolicyForCycle: () => CapitalPolicy;
   /**
+   * The derived minimum ticket for the current cycle (0 when the policy is off),
+   * for call sites that need the floor without threading equity through.
+   */
+  capitalMinTicketUsd: () => number;
+  /**
    * Effective position cap: the derived `maxPositions` when the policy is
    * live, else the static `MAX_OPEN_POSITIONS`. This — not the raw config
    * value — is what every slot gate must read.
