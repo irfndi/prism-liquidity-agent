@@ -44,11 +44,13 @@ export default defineConfig({
     onlyBundle: false,
     alwaysBundle: [
       "sqlite-vec",
-      "effect",
+      /^@coral-xyz\/anchor(?:\/|$)/,
       "bs58",
       "@solana/web3.js",
       "@solana/spl-token",
       "@meteora-ag/dlmm",
+      "effect",
+      /^zod(?:\/|$)/,
     ],
   },
 });
