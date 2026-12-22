@@ -4111,8 +4111,8 @@ struct FeeIlShadow {
     /// input. A ratio can exist while the bin array was unavailable (the
     /// concentration multiplier falls back to 1.0), and TS's
     /// `binUtilizationKnown` vetoes exactly that case, so this mirrors
-    /// `reservesKnown !== false && anyStocked` instead of assuming a present
-    /// ratio implies known bins.
+    /// `reservesKnown !== false && anyStocked` (via `rpc::slot_active`) instead
+    /// of assuming a present ratio implies known bins.
     bin_known: bool,
     /// `position_pubkey IS NOT NULL` — mirrors `pos.positionPubKey != null`,
     /// the "onchain" leg of the paper-accrual guard (program.ts:10197-10202).
@@ -4788,13 +4788,15 @@ fn tick(cfg: &config::Config, n: u64) {
         // Unknown array (TS reservesKnown=false) → empty → concentration 1.
         let concentration =
             concentration_multiplier(slots.as_deref().unwrap_or(&[]), active_id.unwrap_or(0));
-        // TS `binUtilizationKnown` = reservesKnown !== false && anyStocked: the
-        // same weight filter `concentration_multiplier` applies. A ratio can
-        // exist with unknown bins (the multiplier just falls back to 1.0), so
-        // this has to be recorded per pool rather than inferred from `ratios`.
+        // TS `binUtilizationKnown` = reservesKnown !== false && anyStocked. A
+        // ratio can exist with unknown bins (the multiplier just falls back to
+        // 1.0), so this is recorded per pool rather than inferred from
+        // `ratios`; `rpc::slot_active` is the host's existing `anyStocked`
+        // mirror (reserves OR liquidity supply) and is what the screener uses,
+        // so the shadow stays on the same predicate as the engine.
         let bin_known = slots
             .as_deref()
-            .is_some_and(|bins| bins.iter().any(|b| b.liquidity_supply as f64 > 0.0));
+            .is_some_and(|bins| bins.iter().any(rpc::slot_active));
         bin_known_by_pool.insert(p.clone(), bin_known);
         let window = read_pool_price_window(&cfg.sqlite_path, p, now_ms_tick);
         let drift = snapshot_price_drift(&window).map(|(price, ts)| PriceDrift {
@@ -4923,11 +4925,12 @@ fn tick(cfg: &config::Config, n: u64) {
     };
 
     for s in &shadows {
-        // The host ratio is computed FROM the chain bin rings (`ratios`), so a
-        // present ratio already implies the bin reserves were known: the
-        // kernel's bin-utilization veto is true on every path that reaches
-        // here. The host cannot manufacture TS's ratio-known-but-bins-unknown
-        // case, which is why that flag is a separate TS input.
+        // The veto input is the PER-POOL `bin_known` recorded from this tick's
+        // bin array — never assumed from the ratio. A ratio can exist with the
+        // bin array unavailable (the concentration multiplier then falls back
+        // to 1.0), and TS's `binUtilizationKnown` vetoes exactly that case, so
+        // removing the flag as "redundant" would put the shadow back out of
+        // step with the engine.
         let fires = s
             .ratio
             .and_then(|r| lean::fee_exit_fires(&cfg.lean_bin, s.known, s.mature, s.bin_known, r));
