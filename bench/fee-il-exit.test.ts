@@ -172,6 +172,7 @@ function replayFeeIlFiresWithCosts(input: {
   readonly yieldMature?: boolean;
   readonly closeCosts?: typeof CLOSE_COSTS | undefined;
   readonly minYieldExitAgeMs?: number;
+  readonly ageMs?: number;
 }): boolean {
   const result = evaluateReplayPool({
     poolAddress: "pool-a",
@@ -192,7 +193,7 @@ function replayFeeIlFiresWithCosts(input: {
     },
     volumeAuthThreshold: 0.7,
     ...(input.closeCosts !== undefined ? { closeCosts: input.closeCosts } : undefined),
-    positionAgeMs: HOUR_MS * 24 * 2,
+    positionAgeMs: input.ageMs ?? HOUR_MS * 24 * 2,
     ...(input.minYieldExitAgeMs !== undefined
       ? { minYieldExitAgeMs: input.minYieldExitAgeMs }
       : undefined),
@@ -223,6 +224,34 @@ describe("economic maturity is cost-aware on the replay side too (live parity)",
         yieldMature: false,
         closeCosts: CLOSE_COSTS,
         minYieldExitAgeMs: 0,
+      }),
+    ).toBe(true);
+  });
+
+  it("treats a non-finite maturity setting as the 12 h default, not as zero", () => {
+    // A programmatic `runBacktestFromTicks` caller can hand over NaN/Infinity.
+    // `resolveExitMaturityMs` sanitizes a non-finite fallback to zero, which
+    // would make a fee-free position mature at once; the kernel normalizes to
+    // the live default instead (mirrors `validatedNumber`).
+    // One hour old, no fees: below the 12 h default, so not mature.
+    for (const minYieldExitAgeMs of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        replayFeeIlFiresWithCosts({
+          accruedFeesUsd: 0,
+          closeCosts: CLOSE_COSTS,
+          minYieldExitAgeMs,
+          ageMs: HOUR_MS,
+        }),
+        `minYieldExitAgeMs=${minYieldExitAgeMs}`,
+      ).toBe(false);
+    }
+    // Past the default: mature, so the same position exits.
+    expect(
+      replayFeeIlFiresWithCosts({
+        accruedFeesUsd: 0,
+        closeCosts: CLOSE_COSTS,
+        minYieldExitAgeMs: Number.NaN,
+        ageMs: HOUR_MS * 24 * 2,
       }),
     ).toBe(true);
   });

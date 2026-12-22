@@ -728,7 +728,13 @@ function economicExitMature(position: ReplayPosition, input: ReplayEvaluationInp
     accruedFeesUsd: position.cumulativeFeesClaimedUsd ?? 0,
     positionSizeUsd: position.depositedUsd,
     costs: input.closeCosts,
-    fallbackMs: input.minYieldExitAgeMs ?? 43_200_000,
+    // Mirror live's validatedNumber: a non-finite fallback is the 12 h
+    // default, never 0 — `resolveExitMaturityMs` sanitizes non-finite to
+    // zero, which would make a fee-free position mature immediately.
+    fallbackMs:
+      input.minYieldExitAgeMs !== undefined && Number.isFinite(input.minYieldExitAgeMs)
+        ? input.minYieldExitAgeMs
+        : 43_200_000,
   });
 }
 
