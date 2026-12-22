@@ -258,6 +258,7 @@ import { isRunnerLaunchEntry } from "../engine/cycle/entry-geometry.js";
 import { evaluateRwaMarketHoursGate } from "../engine/market-hours.js";
 import { drawdownPct, solDailyDrawdownBreached } from "../engine/sol-equity.js";
 import { computePoolScore, type PoolScoreInput } from "../engine/pool-score.js";
+import { FEE_IL_EXIT_FLOOR, feeIlExitFires, type FeeIlExitInput } from "../engine/fee-il-exit.js";
 import { findConsecutiveLossTrips } from "../engine/pool-pnl-kill-switch.js";
 import {
   isLeanAvailable,
@@ -323,10 +324,48 @@ function tsEnterBlocked(ilOn: boolean, known: boolean, ratio: number, floor: num
   return ilOn && known && ratio < floor;
 }
 
-// TS mirror of the fee/IL < 0.5 EXIT (program.ts:10792, 10416): fires iff
-// ratio known AND position mature AND ratio < 0.5.
-function tsFeeExitFires(known: boolean, mature: boolean, ratio: number): boolean {
-  return known && mature && ratio < 0.5;
+/**
+ * Every `(feesMeasured, mature, binUtilizationKnown)` combination the shared
+ * fee/IL predicate reads. Kept as a table so the parity sweep stays a sweep
+ * and not a nest of branches.
+ */
+const FEE_IL_FLAG_MATRIX: ReadonlyArray<
+  Pick<FeeIlExitInput, "feesMeasured" | "mature" | "binUtilizationKnown">
+> = [
+  { feesMeasured: true, mature: true, binUtilizationKnown: true },
+  { feesMeasured: true, mature: true, binUtilizationKnown: false },
+  { feesMeasured: true, mature: false, binUtilizationKnown: true },
+  { feesMeasured: true, mature: false, binUtilizationKnown: false },
+  { feesMeasured: false, mature: true, binUtilizationKnown: true },
+  { feesMeasured: false, mature: true, binUtilizationKnown: false },
+  { feesMeasured: false, mature: false, binUtilizationKnown: true },
+  { feesMeasured: false, mature: false, binUtilizationKnown: false },
+];
+
+/**
+ * Parity cases for the fee/IL EXIT: the flag matrix × ratios straddling the
+ * floor, plus the null-ratio case the kernel cannot take. Ratios are exact
+ * hundredths because the harness maps TS floats to the kernel's cent integers
+ * with Math.round — a value like 0.499 would compare a quantized kernel against
+ * an unquantized float, which the test asserts separately as a known band.
+ */
+function feeIlParityCases(): ReadonlyArray<{ input: FeeIlExitInput; centi: bigint | null }> {
+  const floorCenti = Math.round(FEE_IL_EXIT_FLOOR * 100);
+  const ratiosCenti = [0, 1, floorCenti - 10, floorCenti - 1, floorCenti, floorCenti + 1, 100, 250];
+  const cases: Array<{ input: FeeIlExitInput; centi: bigint | null }> = [];
+  for (const flags of FEE_IL_FLAG_MATRIX) {
+    for (const centi of ratiosCenti) {
+      cases.push({ input: { ...flags, feeIlRatio: centi / 100 }, centi: BigInt(centi) });
+    }
+  }
+  cases.push({ input: { ...FEE_IL_FLAG_MATRIX[0]!, feeIlRatio: null }, centi: null });
+  return cases;
+}
+
+/** The kernel probe expression for one fee/IL case. */
+function feeIlKernelCall(input: FeeIlExitInput, centi: bigint): string {
+  const flag = (b: boolean): string => (b ? "True" : "False");
+  return `K.fee_exit_fires(${flag(input.feesMeasured)}{}, ${flag(input.mature)}{}, ${flag(input.binUtilizationKnown)}{}, ${centi}n)`;
 }
 
 // TS mirror of the paper accrual guard (program.ts:10146-10187): paper mode
@@ -554,20 +593,62 @@ describeIf("lean parity", () => {
     expect(runLeanBool("K.drift_rejects(False{}, 25n, 8n)")).toBe(driftGateRejected(25, -8));
   });
 
-  it("fee/IL EXIT fires only when known, mature, and below 0.5 (program.ts:10792)", () => {
-    expect(tsFeeExitFires(true, true, 0.4)).toBe(true);
-    expect(tsFeeExitFires(false, true, 0.4)).toBe(false);
-    expect(runLeanBool("K.fee_exit_fires(True{}, True{}, 40n)")).toBe(true);
-    expect(runLeanBool("K.fee_exit_fires(False{}, True{}, 40n)")).toBe(false);
-    expect(runLeanBool("K.fee_exit_fires(True{}, False{}, 40n)")).toBe(
-      tsFeeExitFires(true, false, 0.4),
+  // The kernel is checked against the REAL shared predicate
+  // (`engine/fee-il-exit.ts` `feeIlExitFires`) — the one body replay, live and
+  // the launch lifecycle all call — not against a private mirror. A mirror is
+  // exactly how a kernel and its TS twin drift apart: it can stay "in parity"
+  // with a kernel both of them got wrong.
+  it("fee/IL EXIT matches feeIlExitFires over the full flag matrix (fee-il-exit.ts)", () => {
+    const cases = feeIlParityCases();
+    const observed = cases.map((c) => ({
+      expected: feeIlExitFires(c.input),
+      kernel: c.centi === null ? null : runLeanBool(feeIlKernelCall(c.input, c.centi)),
+    }));
+    for (const [i, o] of observed.entries()) {
+      if (cases[i]?.centi === null) {
+        // The kernel takes a Nat, so the null-ratio path is TS-only; the
+        // property that matters is that it never fires.
+        expect(o.expected).toBe(false);
+        continue;
+      }
+      expect(o.kernel).toBe(o.expected);
+    }
+    // The sweep must exercise both outcomes and the veto, or it proves nothing.
+    expect(observed.filter((o) => o.expected).length).toBeGreaterThan(0);
+    expect(
+      cases.filter((c) => !c.input.binUtilizationKnown && c.input.mature && c.input.feesMeasured)
+        .length,
+    ).toBeGreaterThan(0);
+    // The veto is load-bearing in the real predicate: a would-be-firing input
+    // set with unknown bins is quiet.
+    expect(
+      feeIlExitFires({
+        feeIlRatio: 0.4,
+        feesMeasured: true,
+        mature: true,
+        binUtilizationKnown: false,
+      }),
+    ).toBe(false);
+    // Documented quantization band: 0.499 maps to 50 centi, i.e. the kernel
+    // sees the floor exactly and stays quiet — the same answer the real
+    // predicate gives at the quantized value. Asserting it keeps the band a
+    // stated property rather than a silent parity gap.
+    expect(runLeanBool("K.fee_exit_fires(True{}, True{}, True{}, 50n)")).toBe(
+      feeIlExitFires({
+        feeIlRatio: 0.5,
+        feesMeasured: true,
+        mature: true,
+        binUtilizationKnown: true,
+      }),
     );
-    expect(runLeanBool("K.fee_exit_fires(True{}, True{}, 50n)")).toBe(
-      tsFeeExitFires(true, true, 0.5),
-    );
-    expect(runLeanBool("K.fee_exit_fires(True{}, True{}, 49n)")).toBe(
-      tsFeeExitFires(true, true, 0.49),
-    );
+    expect(
+      feeIlExitFires({
+        feeIlRatio: 0.499,
+        feesMeasured: true,
+        mature: true,
+        binUtilizationKnown: true,
+      }),
+    ).toBe(true);
   });
 
   it("paper accrual allowed only for datapi paper without on-chain key (program.ts:10187)", () => {

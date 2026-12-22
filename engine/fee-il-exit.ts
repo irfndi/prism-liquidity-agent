@@ -6,20 +6,31 @@
  *
  * The body is the Lean kernel `fee_exit_fires`
  * (`native/lean/PrismFormal/Kernels.lean`, ratio scaled ×100 there, so the
- * kernel's `ratio < 50` is this floor of 0.5) plus the two TS-only guards the
- * kernel cannot express:
+ * kernel's `ratio < 50` is this floor of 0.5). All three gates are kernel
+ * inputs, in this order:
  *
- * - `feesMeasured`: the ratio is only trustworthy when the Data API measured
- *   the fees. The modeled secondary-source ratio (DexScreener/GeckoTerminal —
- *   a binStep base rate applied to real volume) and the fabricated heuristic
- *   ratio are EXCLUDED rather than trusted in either direction: the model can
- *   overstate a pool's real base fee, so a made-up-low ratio must never force
- *   a capital exit (Lean law `modeled_never_forces_exit`).
- * - `binUtilizationKnown`: with the bin reserves unknown the IL concentration
- *   multiplier falls back to its 1× minimum, which inflates the ratio and
- *   suppresses the exit anyway — so an untrustworthy ratio must not vote at
- *   all. Skipping is also what keeps a ratio computed from unknown bins from
- *   reading as healthy.
+ * - `feesMeasured` → the kernel's `known`: the ratio is only trustworthy when
+ *   the Data API measured the fees. The modeled secondary-source ratio
+ *   (DexScreener/GeckoTerminal — a binStep base rate applied to real volume)
+ *   and the fabricated heuristic ratio are EXCLUDED rather than trusted in
+ *   either direction: the model can overstate a pool's real base fee, so a
+ *   made-up-low ratio must never force a capital exit (Lean law
+ *   `modeled_never_forces_exit`).
+ * - `mature` → the kernel's `mature`.
+ * - `binUtilizationKnown` → the kernel's `bin_known`: with the bin reserves
+ *   unknown the IL concentration multiplier falls back to its 1× minimum,
+ *   which inflates the ratio and suppresses the exit anyway — so an
+ *   untrustworthy ratio must not vote at all (Lean laws
+ *   `fee_exit_requires_bin_known` and
+ *   `fee_exit_launch_lane_requires_bin_known`). Skipping is also what keeps a
+ *   ratio computed from unknown bins from reading as healthy.
+ *
+ * What stays TS-only is provenance and nullability, not policy: the host
+ * decides whether the ratio was measured (that is what `feesMeasured` means)
+ * and a null/non-finite ratio returns false here, since the kernel takes a
+ * Nat. Everything else — which flags veto the exit — is the proven kernel, so
+ * no lane can restate the rule with a gate missing (the #774 review finding:
+ * the launch lane lacked the bin veto).
  *
  * Never re-derive this rule at a call site: `bench/fee-il-exit.test.ts` scans
  * the tree and fails on a bare fee/IL floor comparison outside this file.

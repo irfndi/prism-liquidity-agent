@@ -1482,7 +1482,8 @@ mod lean {
             .map_err(|_| format!("unparseable kernels Nat output: {out:?}"))
     }
 
-    /// Run a Bool-valued kernel, e.g. `fee_exit_fires` with `["true", "true", "40"]`.
+    /// Run a Bool-valued kernel, e.g. `fee_exit_fires` with
+    /// `["true", "true", "true", "40"]`.
     fn run_bool(lean_bin: &str, kernel: &str, args: &[&str]) -> Result<bool, String> {
         match run_kernel(lean_bin, kernel, args)?.as_str() {
             "true" => Ok(true),
@@ -1625,12 +1626,19 @@ mod lean {
     }
 
     /// SHADOW-only: does the proven `K.fee_exit_fires` kernel say the fee/IL
-    /// EXIT gate fires for this `(known, mature, ratio)` triple? Mirrors the
-    /// core predicate in `engine/program.ts` `checkFeeIlExit` (fee_il_ratio <
-    /// 0.5, `feeIlRatioKnown`, position age >= `MIN_YIELD_EXIT_AGE_MS`) —
-    /// NOT its hold-bias override, which stays TS-only. `None` on any
+    /// EXIT gate fires for this `(known, mature, bin_known, ratio)` tuple?
+    /// Mirrors the ONE shared predicate `engine/fee-il-exit.ts`
+    /// `feeIlExitFires` (measured fees + mature + known bin reserves +
+    /// fee_il_ratio < 0.5) that replay, live and the launch lifecycle all
+    /// call — NOT the hold-bias override, which stays TS-only. `None` on any
     /// failure or non-finite `ratio`; never acted on by this host.
-    pub fn fee_exit_fires(lean_bin: &str, known: bool, mature: bool, ratio: f64) -> Option<bool> {
+    pub fn fee_exit_fires(
+        lean_bin: &str,
+        known: bool,
+        mature: bool,
+        bin_known: bool,
+        ratio: f64,
+    ) -> Option<bool> {
         if !ratio.is_finite() {
             return None;
         }
@@ -1638,7 +1646,12 @@ mod lean {
         match run_bool(
             lean_bin,
             "fee_exit_fires",
-            &[bool_arg(known), bool_arg(mature), &nat.to_string()],
+            &[
+                bool_arg(known),
+                bool_arg(mature),
+                bool_arg(bin_known),
+                &nat.to_string(),
+            ],
         ) {
             Ok(b) => Some(b),
             Err(e) => {
@@ -4886,9 +4899,14 @@ fn tick(cfg: &config::Config, n: u64) {
     };
 
     for s in &shadows {
+        // The host ratio is computed FROM the chain bin rings (`ratios`), so a
+        // present ratio already implies the bin reserves were known: the
+        // kernel's bin-utilization veto is true on every path that reaches
+        // here. The host cannot manufacture TS's ratio-known-but-bins-unknown
+        // case, which is why that flag is a separate TS input.
         let fires = s
             .ratio
-            .and_then(|r| lean::fee_exit_fires(&cfg.lean_bin, s.known, s.mature, r));
+            .and_then(|r| lean::fee_exit_fires(&cfg.lean_bin, s.known, s.mature, true, r));
         let accrual = lean::accrual_allowed(&cfg.lean_bin, cfg.paper_trading, s.onchain, s.known);
         // ENTER floor uses the banded floor: TS consults evolvedThresholds
         // (banded into [0.3,3.0]) here, not the raw config floor; the host
@@ -9884,7 +9902,10 @@ mod tests {
         // if the guard regressed, the probe would spawn and this would fail
         // on the missing binary instead of returning None.
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(lean::fee_exit_fires("prism-kernels", true, true, bad), None);
+            assert_eq!(
+                lean::fee_exit_fires("prism-kernels", true, true, true, bad),
+                None
+            );
             assert_eq!(
                 lean::enter_blocked("prism-kernels", true, true, bad, 1.2),
                 None
@@ -9901,7 +9922,7 @@ mod tests {
     fn lean_tick_wrappers_match_kernels_when_present() {
         // Per-tick shadow surface vs kernels when `prism-kernels` exists: drift
         // strict-below-floor rejects / at-floor passes; fee_exit fires only
-        // known+mature+below-0.5; enter_blocked needs il_on+known+below-floor;
+        // known+mature+known-bins+below-0.5; enter_blocked needs il_on+known+below-floor;
         // capital_exit fires on danger alone; fee_known echoes host bool;
         // accrual_allowed needs paper+datapi without on-chain key.
         // Skipped (not failed) without `prism-kernels`; fail-open asserts above cover
@@ -9911,27 +9932,33 @@ mod tests {
             assert_eq!(lean::drift_rejects(&lean_path, -8.0, -8.0), Some(false));
             assert_eq!(lean::drift_rejects(&lean_path, 5.0, -8.0), Some(false));
             assert_eq!(
-                lean::fee_exit_fires(&lean_path, true, true, 0.4),
+                lean::fee_exit_fires(&lean_path, true, true, true, 0.4),
                 Some(true)
             );
             assert_eq!(
-                lean::fee_exit_fires(&lean_path, true, true, 0.6),
+                lean::fee_exit_fires(&lean_path, true, true, true, 0.6),
                 Some(false)
             );
             assert_eq!(
-                lean::fee_exit_fires(&lean_path, true, true, 0.5),
+                lean::fee_exit_fires(&lean_path, true, true, true, 0.5),
                 Some(false)
             );
             assert_eq!(
-                lean::fee_exit_fires(&lean_path, true, true, 0.49),
+                lean::fee_exit_fires(&lean_path, true, true, true, 0.49),
                 Some(true)
             );
             assert_eq!(
-                lean::fee_exit_fires(&lean_path, false, true, 0.4),
+                lean::fee_exit_fires(&lean_path, false, true, true, 0.4),
                 Some(false)
             );
             assert_eq!(
-                lean::fee_exit_fires(&lean_path, true, false, 0.4),
+                lean::fee_exit_fires(&lean_path, true, false, true, 0.4),
+                Some(false)
+            );
+            // The bin-utilization veto is a kernel input, not a TS-only guard:
+            // an otherwise-firing tuple stays quiet with unknown bins.
+            assert_eq!(
+                lean::fee_exit_fires(&lean_path, true, true, false, 0.4),
                 Some(false)
             );
             assert_eq!(
@@ -10067,7 +10094,7 @@ mod tests {
         // proves the fail-open contract without a real probe.
         let bogus = "definitely-not-a-real-binary";
         assert_eq!(lean::fee_known(bogus, true), None);
-        assert_eq!(lean::fee_exit_fires(bogus, true, true, 0.4), None);
+        assert_eq!(lean::fee_exit_fires(bogus, true, true, true, 0.4), None);
         assert_eq!(lean::enter_blocked(bogus, true, true, 0.4, 1.2), None);
         assert_eq!(lean::capital_exit(bogus, true, 1.0), None);
         assert_eq!(lean::ta_exhausted(bogus, true, true, false), None);
