@@ -482,9 +482,17 @@ describe("manual prism close accounting (#620)", () => {
     withdrawnUsd: 110,
     sweptRewards: [],
   };
+  // Close-cost knobs are required now: an unpriced close is stated as zero
+  // cost here instead of leaning on a call-site fallback.
+  const NO_CLOSE_COSTS = {
+    runnerSwapCostPct: 0,
+    feeCaptureHarvestCostUsd: 0,
+    harvestTxCostUsdEst: 0,
+  } as const;
 
   it("denominates the SOL twin at the supplied live exit price, USD unchanged", () => {
     const accounting = manualCloseAccounting(pos, result, {
+      ...NO_CLOSE_COSTS,
       solPriceUsd: LIVE_SOL_PRICE,
     });
     expect(accounting.realizedPnlUsd).toBeCloseTo(10, 8);
@@ -492,7 +500,7 @@ describe("manual prism close accounting (#620)", () => {
   });
 
   it("nulls the SOL twin (USD kept) when the live exit price is unavailable", () => {
-    const accounting = manualCloseAccounting(pos, result, {});
+    const accounting = manualCloseAccounting(pos, result, NO_CLOSE_COSTS);
     expect(accounting.realizedPnlUsd).toBeCloseTo(10, 8);
     expect(accounting.realizedPnlSol).toBeNull();
   });

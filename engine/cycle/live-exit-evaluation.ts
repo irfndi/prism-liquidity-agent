@@ -609,7 +609,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     const ageInput = {
       positionMode: pos.positionMode ?? null,
       ageMs: Date.now() - pos.timestamp,
-      maxAgeMs: rt.config.maxPositionAgeMs ?? 0,
+      maxAgeMs: rt.config.maxPositionAgeMs,
     };
     if (!isMaxPositionAgeBreached(ageInput)) return null;
     return frame.conf1PositionExit(pos, maxPositionAgeReasoning(ageInput));
@@ -619,7 +619,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       ageMs: Date.now() - pos.timestamp,
       cumulativeFeesUsd: pos.cumulativeFeesClaimedUsd,
       cumulativeRewardsUsd: pos.cumulativeRewardsClaimedUsd,
-      starveAgeMs: rt.config.feeStarvationAgeMs ?? 0,
+      starveAgeMs: rt.config.feeStarvationAgeMs,
       starveFeesUsd: rt.config.feeStarvationMinFeesUsd ?? 1,
     };
     if (!isFeeStarved(starveInput)) return null;
@@ -719,9 +719,9 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           liveCloseCostsUsd({
             positionSizeUsd: position.depositedUsd,
             ageDays: ageMs / DAY_MS,
-            swapCostPct: rt.config.runnerSwapCostPct ?? 0,
-            harvestCostUsd: rt.config.feeCaptureHarvestCostUsd ?? 0,
-            txCostUsd: rt.config.harvestTxCostUsdEst ?? 0,
+            swapCostPct: rt.config.runnerSwapCostPct,
+            harvestCostUsd: rt.config.feeCaptureHarvestCostUsd,
+            txCostUsd: rt.config.harvestTxCostUsdEst,
           });
         // Composition (cliff guard included) lives in hold-policy so the
         // replay kernel binds the identical floor (BR8).
@@ -1092,9 +1092,9 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         roundTripCostUsd: liveCloseCostsUsd({
           positionSizeUsd: pos.depositedUsd,
           ageDays: Math.max(Date.now() - pos.timestamp, 0) / DAY_MS,
-          swapCostPct: rt.config.runnerSwapCostPct ?? 0,
-          harvestCostUsd: rt.config.feeCaptureHarvestCostUsd ?? 0,
-          txCostUsd: rt.config.harvestTxCostUsdEst ?? 0,
+          swapCostPct: rt.config.runnerSwapCostPct,
+          harvestCostUsd: rt.config.feeCaptureHarvestCostUsd,
+          txCostUsd: rt.config.harvestTxCostUsdEst,
         }),
         fallbackMs: rt.config.minYieldExitAgeMs ?? 43_200_000,
       })

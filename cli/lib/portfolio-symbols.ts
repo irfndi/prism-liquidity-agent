@@ -125,10 +125,10 @@ export function enrichPositions(
 export function closeCostModelFromConfig(config: AppConfig): PositionCloseCostInput {
   return {
     paperTrading: config.paperTrading,
-    swapCostPct: config.runnerSwapCostPct ?? 0.005,
-    harvestCostUsd: config.feeCaptureHarvestCostUsd ?? 0.01,
+    swapCostPct: config.runnerSwapCostPct,
+    harvestCostUsd: config.feeCaptureHarvestCostUsd,
     conversionCostPct: config.feeCaptureConversionCostPct ?? 0.05,
-    txCostUsd: config.harvestTxCostUsdEst ?? 0.001,
+    txCostUsd: config.harvestTxCostUsdEst,
   };
 }
 

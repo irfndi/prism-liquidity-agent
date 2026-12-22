@@ -800,9 +800,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     // Live close costs the settlement finalize debits (gas + claim txs). Built
     // once here so the generator keeps its complexity budget.
     const settlementCloseCosts = {
-      ...(rt.config.harvestTxCostUsdEst !== undefined
-        ? { liveCloseTxCostUsd: rt.config.harvestTxCostUsdEst }
-        : undefined),
+      liveCloseTxCostUsd: rt.config.harvestTxCostUsdEst,
       ...(rt.config.feeCaptureHarvestCostUsd !== undefined
         ? { liveClaimTxCostUsd: rt.config.feeCaptureHarvestCostUsd }
         : undefined),

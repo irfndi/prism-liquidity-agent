@@ -317,6 +317,17 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
         trailingStopPct: 0.9,
         oorCooldownMs: 0,
         maxPositionsPerPool: 1,
+        // The live economic-exit maturity floor is cost-aware
+        // (`resolveExitMaturityMs` scales it by the modeled round-trip cost)
+        // while the replay kernel carries no close-cost model, so this
+        // scenario has to hold the cost knobs at zero to compare the fee/IL
+        // exit PREDICATE rather than the live-only maturity policy. With the
+        // production close costs a 2-day position is not yet mature live and
+        // the fee/IL exit is suppressed — a real live-vs-replay modelling gap
+        // tracked separately, not an exit-predicate disagreement.
+        runnerSwapCostPct: 0,
+        feeCaptureHarvestCostUsd: 0,
+        harvestTxCostUsdEst: 0,
       },
       position: {
         positionId: "paper-fee",

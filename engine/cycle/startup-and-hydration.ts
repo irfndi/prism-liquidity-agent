@@ -12,7 +12,6 @@ import {
 import { setBoundedMap } from "../bounded-collections.js";
 import { PositionRecord } from "../db-service.js";
 import {
-  ENTRY_SIZE_FLOOR_USD,
   dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
   effectiveMinEntrySizeUsd,
@@ -87,7 +86,7 @@ function resolveMicroSolConfig(cfg: AppConfig) {
 
 export function installStartupHelpers(rt: LiveProgramRuntime): void {
   // Read per call: a SIGHUP hot reload may change these at a cycle boundary.
-  rt.entryFloorUsd = () => rt.config.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
+  rt.entryFloorUsd = () => rt.config.entrySizeFloorUsd;
   rt.expectedProfitMinNetUsd = () => rt.config.expectedProfitMinNetUsd ?? 0;
   // AX-X min ticket (0/absent = off): finalized sizes below this are skipped,
   // never raised. The static floor can be raised dynamically by a percentage
