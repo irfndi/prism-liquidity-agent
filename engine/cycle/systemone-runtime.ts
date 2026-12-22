@@ -437,7 +437,7 @@ export function fetchSystemOneVerdict(
     oorState: input.oorState ?? null,
     questionIds,
   });
-  return Effect.promise(() =>
+  return Effect.tryPromise(() =>
     consultSystemOneJudgments(
       state,
       {

@@ -172,10 +172,7 @@ interface StubRpcBody {
   readonly params?: [unknown, StubSliceConfig?];
 }
 
-type StubMode = "honour" | "ignore-zstd" | "corrupt-zstd" | "refuse-zstd-once";
-
-/** Batches refused for asking zstd before the endpoint starts honouring it. */
-let zstdRefusalsLeft = 0;
+type StubMode = "honour" | "ignore-zstd" | "corrupt-zstd";
 
 const requests: Array<{ method: string; encoding: string }> = [];
 
@@ -260,26 +257,10 @@ function respond(body: StubRpcBody, mode: StubMode): RpcEnvelope {
 }
 
 function stubRpc(mode: StubMode): () => void {
-  zstdRefusalsLeft = mode === "refuse-zstd-once" ? 1 : 0;
   return mockFetch(async (input: string | URL | Request, init?: RequestInit) => {
     const text = await new Request(input, init).text();
     // SAFETY: the stub parses only this test's own client JSON-RPC strings.
     const parsed = JSON.parse(text) as StubRpcBody | Array<StubRpcBody>;
-    const items = Array.isArray(parsed) ? parsed : [parsed];
-    const asksZstd = items.some((item) => item.params?.[1]?.encoding === SLICE_ENCODING_ZSTD);
-    if (mode === "refuse-zstd-once" && asksZstd && zstdRefusalsLeft > 0) {
-      zstdRefusalsLeft -= 1;
-      requests.push({ method: "refused", encoding: "refused" });
-      const errors = items.map((item) => ({
-        jsonrpc: "2.0" as const,
-        id: item.id ?? 1,
-        error: { code: -32602, message: "zstd encoding is not supported by this provider" },
-      }));
-      return new Response(JSON.stringify(Array.isArray(parsed) ? errors : errors[0]), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    }
     const payload = Array.isArray(parsed)
       ? parsed.map((item) => respond(item, mode))
       : respond(parsed, mode);

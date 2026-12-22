@@ -10,7 +10,7 @@
 
 import { minDipOffsetBins } from "./entry-range-guard.js";
 
-export interface TpRearmPlan {
+interface TpRearmPlan {
   /** Signed bin offset from the active bin (negative = below market). */
   readonly dipOffsetBins: number;
   /** Below-market bands must be funded single-sided in quote Y. */

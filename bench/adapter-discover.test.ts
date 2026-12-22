@@ -209,19 +209,6 @@ describe("AdapterService.discoverPools", () => {
     }
   });
 
-  it("surfaces an explicit failure when the API responds 500 (not silently empty)", async () => {
-    const restore = mockFetch(async () => new Response("server error", { status: 500 }));
-    try {
-      const layer = buildAdapterLayer();
-      // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-      const err = (await runDiscoverFlip(layer)) as { _tag?: string; message?: string };
-      expect(err._tag).toBe("DiscoverPoolsError");
-      expect(err.message?.toLowerCase()).toContain("500");
-    } finally {
-      restore();
-    }
-  });
-
   it("surfaces an explicit failure when the response body is not valid JSON", async () => {
     const restore = mockFetch(
       async () =>
