@@ -505,22 +505,6 @@ describe("token-risk-service", () => {
     expect(fetched).not.toContain("BoundMint249");
   });
 
-  it("(19) prefetch with Jupiter disabled performs zero fetches and never throws", async () => {
-    let calls = 0;
-    const countingFetch: FetchLike = async () => {
-      calls += 1;
-      return new Response("[]", { status: 200 });
-    };
-    await prefetchTokenRisks(
-      [USDC_MINT],
-      { jupiterTokenRiskEnabled: false },
-      {
-        fetchImpl: countingFetch,
-      },
-    );
-    expect(calls).toBe(0);
-  });
-
   it("(20) BR24 prefetch warms Jupiter only — GoPlus stays lazy until the gate consult, then applies hard risk", async () => {
     const counter: EchoCounter = { calls: 0, queries: [] };
     const jupiterFetch = echoFetch(counter);

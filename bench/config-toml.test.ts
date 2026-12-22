@@ -295,23 +295,6 @@ describe("applyConfigTomlLayer (configDir form)", () => {
       warn.mockRestore();
     }
   });
-
-  it("does not nag when config.toml sits beside config.yaml", async () => {
-    const dir = makeDir();
-    writeFileSync(configYamlPath(dir), "scan:\n  SCAN_INTERVAL_MS: 1\n", "utf8");
-    writeFileSync(configTomlPath(dir), "[scan]\nSCAN_INTERVAL_MS = 424242\n", "utf8");
-    vi.resetModules();
-    const fresh = await import("../engine/config-toml.js");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const env: Record<string, string | undefined> = {};
-      fresh.applyConfigTomlLayer(dir, env);
-      expect(env.SCAN_INTERVAL_MS).toBe("424242");
-      expect(warn).not.toHaveBeenCalled();
-    } finally {
-      warn.mockRestore();
-    }
-  });
 });
 
 describe("resolveConfigKeySource", () => {

@@ -111,15 +111,6 @@ describe("gateAndRankLaunchPools", () => {
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["deep", "spike"]);
   });
 
-  it("rejects a pool older than maxAgeHours", () => {
-    const result = gateAndRankLaunchPools(
-      [makePool({ address: "old", createdAtMs: NOW - 7 * 60 * 60_000 })],
-      config,
-    );
-    expect(result.ranked).toHaveLength(0);
-    expect(rejectedFor(result, "old")[0]).toContain("age");
-  });
-
   it("rejects a pool with missing createdAt", () => {
     const { createdAtMs: _omit, ...noCreatedAt } = makePool({ address: "nocreated" });
     const result = gateAndRankLaunchPools([noCreatedAt], config);

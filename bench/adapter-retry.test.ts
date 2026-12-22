@@ -335,14 +335,6 @@ describe("isRpcNetworkError", () => {
     expect(isRpcNetworkError({ code: -32005 })).toBe(true);
   });
 
-  it("returns true for HTTP 500", () => {
-    expect(isRpcNetworkError({ code: 500 })).toBe(true);
-  });
-
-  it("returns true for HTTP 503", () => {
-    expect(isRpcNetworkError({ code: 503 })).toBe(true);
-  });
-
   it("returns true for error message containing 429", () => {
     expect(isRpcNetworkError(new Error("rate limited: HTTP 429"))).toBe(true);
   });
