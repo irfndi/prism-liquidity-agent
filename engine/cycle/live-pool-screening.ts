@@ -20,6 +20,7 @@ import {
 import {
   DEFAULT_RUNNER_MIN_FEE_APR,
   MAX_RUNNER_CONFIRM_CYCLES,
+  appendRunnerAprObservation,
   consecutiveAboveFloorObservations,
   runnerObservationMaxGapMs,
 } from "../market-runner.js";
@@ -140,8 +141,14 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       // a duplicate head (a detail print can land between two servings of
       // the same universe print; appending the older one would corrupt
       // the newest-first ring and double-count one print).
-      const isDuplicatePrint = observedAtMs !== null && aprObs.some((o) => o.at >= observedAtMs);
-      if (isDuplicatePrint) {
+      const appended = appendRunnerAprObservation({
+        ring: aprObs,
+        at: obsNow,
+        identityAt: observedAtMs,
+        apr: poolFeeAprPct,
+        maxEntries: RUNNER_OBS_RING,
+      });
+      if (!appended.appended) {
         return {
           consecutiveCount: consecutiveAboveFloorObservations(
             aprObs,
@@ -152,18 +159,23 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           priorAprs: aprObs.filter((o) => o.at !== observedAtMs).map((o) => o.apr),
         };
       }
-      const aprObservations = [{ at: obsNow, apr: poolFeeAprPct }, ...aprObs].slice(
-        0,
-        RUNNER_OBS_RING,
-      );
+      if (appended.resetOnClockBackstep) {
+        // The clock moved behind the persisted head: real time since those
+        // prints is unmeasurable, so the streak restarts at this observation.
+        logger.warn("[runner-apr-ring] clock reads behind the persisted ring; streak restarted", {
+          pool: poolAddress,
+          resetFrom: aprObs[0]?.at ?? null,
+          observedAt: appended.at,
+        });
+      }
       yield* rt.db
-        .setMetadata(`aprob:${poolAddress}`, JSON.stringify(aprObservations))
+        .setMetadata(`aprob:${poolAddress}`, JSON.stringify(appended.ring))
         .pipe(Effect.catch(() => Effect.void));
       return {
         consecutiveCount: consecutiveAboveFloorObservations(
-          aprObservations,
+          appended.ring,
           runnerFloorApr,
-          obsNow,
+          Math.max(obsNow, appended.at),
           runnerMaxGapMs,
         ),
         priorAprs: aprObs.map((o) => o.apr),
