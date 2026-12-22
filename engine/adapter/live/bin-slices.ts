@@ -1,3 +1,4 @@
+import { zstdDecompressSync } from "node:zlib";
 import { Connection, PublicKey, type AccountInfo } from "@solana/web3.js";
 import { Effect } from "effect";
 import { createLogger } from "../../logger.js";
@@ -78,9 +79,53 @@ export function resolveBinsAroundMemoTtlMs(scanIntervalMs: number | undefined): 
   return Math.min(BINS_AROUND_MEMO_MAX_TTL_MS, Math.max(BINS_AROUND_MEMO_MIN_TTL_MS, scan * 2));
 }
 
-/** web3 returns account.data as a Buffer for base64+sliced reads at runtime. */
+/**
+ * web3 returns account.data as a Buffer for base64+sliced reads at runtime.
+ * A `base64+zstd` tuple is inflated here; an undecodable payload yields the
+ * empty slice so the callers' exact-length validation reports the existing
+ * anomaly (and takes the unchanged fallback) instead of throwing.
+ */
 export function slicedBytes(data: Buffer | [string, string]): Uint8Array {
-  return Buffer.isBuffer(data) ? data : Buffer.from(data[0], "base64");
+  if (Buffer.isBuffer(data)) return data;
+  const raw = Buffer.from(data[0], "base64");
+  return data[1] === SLICE_ENCODING_ZSTD ? (inflateZstdPayload(raw) ?? new Uint8Array(0)) : raw;
+}
+
+/** Slice payload encodings the JSON-RPC batch path can request. */
+const SLICE_ENCODING_BASE64 = "base64";
+/**
+ * BR33: `base64+zstd` for bin-array windows. A ±20-bin window is 41 × 144 B of
+ * mostly-zero slots, so the server-side zstd payload is 3-10× smaller than the
+ * base64 of the raw slice (live mainnet 2026-12-22: 8,129 B → 826 B on an idle
+ * pool, 2,793 B on a stocked one) — same sliced bytes, same exact-length
+ * validation, only the transport encoding changes.
+ */
+const SLICE_ENCODING_ZSTD = "base64+zstd";
+type SliceEncoding = typeof SLICE_ENCODING_BASE64 | typeof SLICE_ENCODING_ZSTD;
+
+/**
+ * BR33 latch: a provider that refuses `base64+zstd` (JSON-RPC error, or a
+ * plain-base64 payload answering a zstd request) downgrades every later slice
+ * read to base64 for the rest of the process, so an unsupported endpoint costs
+ * one round-trip instead of one per pool per cycle.
+ */
+let zstdSlicesDisabled = false;
+
+/**
+ * Slices below this size do not pay for a zstd frame: the frame header plus
+ * base64 expansion outweighs what a few bytes of slot data save. Everything
+ * at or above it (bin-array windows, position liquidity-share arrays) is
+ * mostly zero padding and compresses 3-10×.
+ */
+const SLICE_ZSTD_MIN_BYTES = 1_024;
+
+/** Inflate a zstd-compressed slice payload; null when it is not valid zstd. */
+function inflateZstdPayload(raw: Buffer): Uint8Array | null {
+  try {
+    return zstdDecompressSync(raw);
+  } catch {
+    return null;
+  }
 }
 
 export interface SlicedAccountQuery {
@@ -89,6 +134,8 @@ export interface SlicedAccountQuery {
   readonly length: number;
   /** Optional expected account owner; a mismatched/missing owner yields null. */
   readonly expectedOwner?: PublicKey;
+  /** Requested payload encoding; defaults to plain base64. */
+  readonly encoding?: SliceEncoding;
 }
 
 /** Active-bin snapshot from a fresh bins-around fetch (short 3s memo only). */
@@ -458,7 +505,27 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
   }
 
   /**
-   * One array window via a single slice. Null account = zero-fill
+   * Individual base64 window read — the pre-BR33 transport, kept as the
+   * fail-open fallback when the encoded batch read fails.
+   */
+  function fetchBase64ArrayWindow(
+    pda: PublicKey,
+    window: ArraySliceWindow,
+  ): Effect.Effect<Uint8Array | null, Error> {
+    return Effect.gen(function* () {
+      const info = yield* rpcCall((conn) =>
+        conn.getAccountInfo(pda, {
+          dataSlice: { offset: window.offset, length: window.length },
+        }),
+      );
+      // SAFETY: base64+sliced reads return Buffer data at runtime (verified
+      // live); slicedBytes also handles the [base64, encoding] tuple shape.
+      return info === null ? null : slicedBytes(info.data as Buffer);
+    });
+  }
+
+  /**
+   * One array window via an encoded single slice. Null account = zero-fill
    * (uninitialized array) UNLESS the window contains the active bin —
    * then the read is anomalous and the caller falls back. Length-
    * validated against the requested window (see readActiveSlice).
@@ -471,15 +538,25 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     decimalsY: number,
   ): Effect.Effect<MeteoraDlmmBinsAround["bins"] | null, Error> {
     return Effect.gen(function* () {
+      // BR33: one-entry JSON-RPC batch instead of getAccountInfo so the
+      // payload encoding is ours (`base64+zstd`) — web3's AccountInfo
+      // decode base64s whatever comes back and would hand us the
+      // compressed payload. Any batch anomaly falls back to the individual
+      // base64 read exactly as before.
       const pda = deriveBinArrayPda(poolPk, window.arrayIndex);
-      const info = yield* rpcCall((conn) =>
-        conn.getAccountInfo(pda, {
-          dataSlice: { offset: window.offset, length: window.length },
-        }),
+      const bytes = yield* fetchSlicedAccountBatch([
+        {
+          pubkey: pda,
+          offset: window.offset,
+          length: window.length,
+          encoding: requestedSliceEncoding(window.length),
+        },
+      ]).pipe(
+        Effect.map((batch) => batch[0] ?? null),
+        Effect.catch(() =>
+          fetchBase64ArrayWindow(pda, window).pipe(Effect.catch(() => Effect.succeed(null))),
+        ),
       );
-      // SAFETY: same base64+slice runtime shape as readActiveSlice;
-      // validated below before any slot decode.
-      const bytes = info === null ? null : slicedBytes(info.data as Buffer);
       const bins = decodeSlicedArrayWindowBytes(bytes, window, activeId, decimalsX, decimalsY);
       if (bins === null) return null;
       cacheBinPrices(poolPk.toBase58(), bins);
@@ -487,8 +564,33 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     });
   }
 
+  function requestedSliceEncoding(length: number): SliceEncoding {
+    if (zstdSlicesDisabled || length < SLICE_ZSTD_MIN_BYTES) return SLICE_ENCODING_BASE64;
+    return SLICE_ENCODING_ZSTD;
+  }
+
+  function hasZstdQuery(queries: ReadonlyArray<SlicedAccountQuery>): boolean {
+    return queries.some((query) => query.encoding === SLICE_ENCODING_ZSTD);
+  }
+
+  function downgradeZstdQueries(
+    queries: ReadonlyArray<SlicedAccountQuery>,
+  ): ReadonlyArray<SlicedAccountQuery> {
+    return queries.map((query) =>
+      query.encoding === SLICE_ENCODING_ZSTD
+        ? { ...query, encoding: SLICE_ENCODING_BASE64 }
+        : query,
+    );
+  }
+
+  function disableZstdSlices(reason: string): void {
+    if (zstdSlicesDisabled) return;
+    zstdSlicesDisabled = true;
+    logger.warn("base64+zstd account slices unavailable — falling back to base64", { reason });
+  }
+
   interface RpcAccountSliceConfig {
-    readonly encoding: "base64";
+    readonly encoding: SliceEncoding;
     readonly commitment: "confirmed";
     readonly dataSlice: { readonly offset: number; readonly length: number };
   }
@@ -510,7 +612,14 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
       const encoded = data[0];
       const encoding = data[1];
       if (!isStringValue(encoded)) return null;
-      if (encoding !== undefined && encoding !== "base64") return null;
+      if (encoding === SLICE_ENCODING_ZSTD) {
+        const inflated = inflateZstdPayload(Buffer.from(encoded, "base64"));
+        // A decoded zstd payload proves the provider supports the encoding,
+        // so a latch armed by an earlier hard failure re-arms on its own.
+        if (inflated !== null) zstdSlicesDisabled = false;
+        return inflated;
+      }
+      if (encoding !== undefined && encoding !== SLICE_ENCODING_BASE64) return null;
       return Buffer.from(encoded, "base64");
     }
     if (isStringValue(data)) return Buffer.from(data, "base64");
@@ -522,6 +631,7 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     entry: JsonValue | undefined,
     expectedLength: number,
     expectedOwner?: PublicKey,
+    queryWantedZstd = false,
   ): Uint8Array | null {
     if (!isObject(entry)) throw new Error("RPC batch entry missing");
     const error = entry["error"];
@@ -537,7 +647,13 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
       const owner = value["owner"];
       if (!isStringValue(owner) || owner !== expectedOwner.toBase58()) return null;
     }
-    const bytes = decodeRawBatchAccountData(value["data"]);
+    const data = value["data"];
+    // A provider that ignores `base64+zstd` answers with the plain base64
+    // slice — the bytes are still correct, so keep them and stop asking.
+    if (queryWantedZstd && Array.isArray(data) && data[1] !== SLICE_ENCODING_ZSTD) {
+      disableZstdSlices("provider answered base64 for a zstd slice request");
+    }
+    const bytes = decodeRawBatchAccountData(data);
     if (bytes === null || bytes.length !== expectedLength) {
       throw new Error("RPC batch account slice invalid");
     }
@@ -552,7 +668,7 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
       args: [
         query.pubkey.toBase58(),
         {
-          encoding: "base64",
+          encoding: query.encoding ?? SLICE_ENCODING_BASE64,
           commitment: "confirmed",
           dataSlice: { offset: query.offset, length: query.length },
         },
@@ -568,7 +684,12 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
       throw new Error("RPC batch response shape mismatch");
     }
     return queries.map((query, index) =>
-      parseRpcBatchAccountValue(raw[index], query.length, query.expectedOwner),
+      parseRpcBatchAccountValue(
+        raw[index],
+        query.length,
+        query.expectedOwner,
+        query.encoding === SLICE_ENCODING_ZSTD,
+      ),
     );
   }
 
@@ -576,6 +697,9 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     conn: Connection,
     queries: ReadonlyArray<SlicedAccountQuery>,
   ): Promise<ReadonlyArray<Uint8Array | null>> {
+    // Plain base64 on purpose: this fallback runs through web3's AccountInfo
+    // decode, which base64s the payload regardless of the requested encoding,
+    // so a `base64+zstd` request here would hand back compressed bytes.
     const infos = await Promise.all(
       queries.map((query) =>
         conn.getAccountInfo(query.pubkey, {
@@ -606,7 +730,7 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
    * getAccountInfo calls. Throws on any transport/shape/length error so
    * the caller falls back to the existing individual fetches.
    */
-  function fetchSlicedAccountBatch(
+  function runSlicedAccountBatch(
     queries: ReadonlyArray<SlicedAccountQuery>,
   ): Effect.Effect<ReadonlyArray<Uint8Array | null>, Error> {
     return rpcCall(
@@ -622,6 +746,23 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
         return parseBatchAccountSliceResponses(raw, queries);
       },
       { requiresBatch: true },
+    );
+  }
+
+  /**
+   * BR33: one downgraded retry when a `base64+zstd` batch fails outright (a
+   * provider-specific encoding refusal) — the latch then keeps every later
+   * slice read on base64, so the retry cost is bounded to one round-trip.
+   */
+  function fetchSlicedAccountBatch(
+    queries: ReadonlyArray<SlicedAccountQuery>,
+  ): Effect.Effect<ReadonlyArray<Uint8Array | null>, Error> {
+    return runSlicedAccountBatch(queries).pipe(
+      Effect.catch((err) => {
+        if (zstdSlicesDisabled || !hasZstdQuery(queries)) return Effect.fail(err);
+        disableZstdSlices(err instanceof Error ? err.message : String(err));
+        return runSlicedAccountBatch(downgradeZstdQueries(queries));
+      }),
     );
   }
 
@@ -710,6 +851,7 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
           pubkey: deriveBinArrayPda(poolPk, window.arrayIndex),
           offset: window.offset,
           length: window.length,
+          encoding: requestedSliceEncoding(window.length),
         }));
         const batchedBytes = yield* fetchSlicedAccountBatch(queries).pipe(
           Effect.catch(() => Effect.succeed(null)),
@@ -918,6 +1060,9 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
           offset: POSITION_SHARES_SLICE.offset,
           length: POSITION_SHARES_SLICE.length,
           expectedOwner: DLMM_PROGRAM_ID,
+          // Mostly-zero liquidity-share array: the same zstd win as a bin
+          // window, with the identical exact-length validation below.
+          encoding: requestedSliceEncoding(POSITION_SHARES_SLICE.length),
         },
         {
           pubkey: positionPk,
@@ -1052,7 +1197,7 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
   const PREFETCH_BINS_HALF_RANGE = 20;
   const PREFETCH_BINS_BATCH_CHUNK_SIZE = 4;
 
-  function fetchPrefetchSliceBatchStrict(
+  function runPrefetchSliceBatchStrict(
     queries: ReadonlyArray<SlicedAccountQuery>,
   ): Effect.Effect<ReadonlyArray<Uint8Array | null>, Error> {
     return rpcCall(
@@ -1069,6 +1214,18 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
         return parseBatchAccountSliceResponses(raw, queries);
       },
       { requiresBatch: true },
+    );
+  }
+
+  function fetchPrefetchSliceBatchStrict(
+    queries: ReadonlyArray<SlicedAccountQuery>,
+  ): Effect.Effect<ReadonlyArray<Uint8Array | null>, Error> {
+    return runPrefetchSliceBatchStrict(queries).pipe(
+      Effect.catch((err) => {
+        if (zstdSlicesDisabled || !hasZstdQuery(queries)) return Effect.fail(err);
+        disableZstdSlices(err instanceof Error ? err.message : String(err));
+        return runPrefetchSliceBatchStrict(downgradeZstdQueries(queries));
+      }),
     );
   }
 
@@ -1206,6 +1363,7 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
             pubkey: deriveBinArrayPda(poolPk, window.arrayIndex),
             offset: window.offset,
             length: window.length,
+            encoding: requestedSliceEncoding(window.length),
           });
         }
       }
