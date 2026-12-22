@@ -11,7 +11,9 @@
 //   repeats the 24h value verbatim (NOT annualised — it is the daily percent) and `apy`
 //   compounds that daily figure. Prism never reads `apr`/`apy`; it derives its own annual
 //   figure with feeAprPctFrom24h, which is what the "our 24h-derived APR" column shows.
-//   DefiLlama `apy`/`apyBase` are annual FRACTIONS (0.015 = 1.5%), not percents.
+//   DefiLlama `apy`/`apyBase` are already ANNUAL PERCENTAGE POINTS (0.015 = 0.015%),
+//   unlike the fraction-shaped fields elsewhere in that feed — the calibration above
+//   `decodeLlama` records the check.
 
 import { Database } from "bun:sqlite";
 import fs from "fs";
