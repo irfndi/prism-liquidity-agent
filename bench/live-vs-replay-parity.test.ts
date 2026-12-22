@@ -166,6 +166,15 @@ const replayBase = (overrides: Partial<ReplayEvaluationInput> = {}): ReplayEvalu
   ...overrides,
 });
 
+const POSITION_AGE_MS = 2 * 86_400_000;
+const ACCRUED_FEES_USD = 100;
+/** The parser's own close-cost defaults — what a production profile prices. */
+const PRODUCTION_CLOSE_COSTS = {
+  swapCostPct: 0.005,
+  harvestCostUsd: 0.01,
+  txCostUsd: 0.001,
+} as const;
+
 const replayPosition = (
   overrides: Partial<NonNullable<ReplayEvaluationInput["position"]>> = {},
 ) => ({
@@ -317,36 +326,35 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
         trailingStopPct: 0.9,
         oorCooldownMs: 0,
         maxPositionsPerPool: 1,
-        // The live economic-exit maturity floor is cost-aware
-        // (`resolveExitMaturityMs` scales it by the modeled round-trip cost)
-        // while the replay kernel carries no close-cost model, so this
-        // scenario has to hold the cost knobs at zero to compare the fee/IL
-        // exit PREDICATE rather than the live-only maturity policy. With the
-        // production close costs a 2-day position is not yet mature live and
-        // the fee/IL exit is suppressed — a real live-vs-replay modelling gap
-        // tracked separately, not an exit-predicate disagreement.
-        runnerSwapCostPct: 0,
-        feeCaptureHarvestCostUsd: 0,
-        harvestTxCostUsdEst: 0,
       },
       position: {
         positionId: "paper-fee",
         positionPubKey: null,
-        timestamp: Date.now() - 2 * 86_400_000,
+        timestamp: Date.now() - POSITION_AGE_MS,
         depositedUsd: 1_000,
         currentValueUsd: 1_000,
         highestValueUsd: 1_000,
         entryPriceUsd: 150,
         entryAmountXUsd: 500,
         entryAmountYUsd: 500,
+        // Fees that cover the modeled round trip well inside the position's
+        // age, so the cost-aware maturity floor admits the EXIT on BOTH sides
+        // (a fee-free position would sit on the static fallback instead).
+        cumulativeFeesClaimedUsd: ACCRUED_FEES_USD,
       },
     });
     const liveResult = liveVerdict(live, true);
     const replayResult = replayVerdict(
       replayBase({
         metrics: scenarioReplayMetrics(poolOverrides),
-        position: replayPosition(),
-        yieldMature: true,
+        position: replayPosition({ cumulativeFeesClaimedUsd: ACCRUED_FEES_USD }),
+        // The kernel computes economic maturity from the SAME close-cost knobs
+        // live prices a close with (it reuses hold-policy
+        // `economicExitMatureAt`), so this pairs a cost-aware maturity on both
+        // sides rather than a caller-supplied verdict.
+        closeCosts: PRODUCTION_CLOSE_COSTS,
+        positionAgeMs: POSITION_AGE_MS,
+        minYieldExitAgeMs: 0,
         trailingStopPct: 0.9,
         ilProtectionEnabled: true,
       }),

@@ -163,6 +163,105 @@ describe("feeIlExitFires — the shared rule", () => {
   });
 });
 
+/** Close-cost knobs a production profile prices: $1000 deposit → one round
+ *  trip of ~$5.00 swap + $0.002 tx + the per-day harvest rate. */
+const CLOSE_COSTS = { swapCostPct: 0.005, harvestCostUsd: 0.01, txCostUsd: 0.001 } as const;
+
+function replayFeeIlFiresWithCosts(input: {
+  readonly accruedFeesUsd: number;
+  readonly yieldMature?: boolean;
+  readonly closeCosts?: typeof CLOSE_COSTS | undefined;
+  readonly minYieldExitAgeMs?: number;
+  readonly ageMs?: number;
+}): boolean {
+  const result = evaluateReplayPool({
+    poolAddress: "pool-a",
+    activeBinId: 100,
+    metrics: metricsWith(0.1, "datapi", true),
+    position: { ...POSITION, cumulativeFeesClaimedUsd: input.accruedFeesUsd },
+    openPositions: [],
+    portfolioValueUsd: 10_000,
+    recentPnlUsd: 0,
+    trailingStopPct: 0.9,
+    proposedSizeUsd: 1_000,
+    risk: {
+      confidenceThreshold: 0.65,
+      maxRebalanceRangeBins: 50,
+      stopLossPct: 0.15,
+      maxPerPoolAllocationPct: 0.4,
+      maxPositionsPerPool: 2,
+    },
+    volumeAuthThreshold: 0.7,
+    ...(input.closeCosts !== undefined ? { closeCosts: input.closeCosts } : undefined),
+    positionAgeMs: input.ageMs ?? HOUR_MS * 24 * 2,
+    ...(input.minYieldExitAgeMs !== undefined
+      ? { minYieldExitAgeMs: input.minYieldExitAgeMs }
+      : undefined),
+    ...(input.yieldMature !== undefined ? { yieldMature: input.yieldMature } : undefined),
+  });
+  return result.decision.action === "EXIT" && result.decision.reasoning.includes("[fee-il]");
+}
+
+describe("economic maturity is cost-aware on the replay side too (live parity)", () => {
+  // Two days old, $1000 deployed: one round trip at the knobs above is ~$5.02,
+  // so the break-even hold is $5.02 × 2d / accruedFees.
+  it("holds an immature position even when the caller asserted mature", () => {
+    // $5 accrued over 2d → break-even ≈ 2.0d+, i.e. not yet covered.
+    expect(
+      replayFeeIlFiresWithCosts({
+        accruedFeesUsd: 5,
+        yieldMature: true,
+        closeCosts: CLOSE_COSTS,
+        minYieldExitAgeMs: 0,
+      }),
+    ).toBe(false);
+  });
+
+  it("exits once accrued fees cover one round trip well inside the position's age", () => {
+    expect(
+      replayFeeIlFiresWithCosts({
+        accruedFeesUsd: 100,
+        yieldMature: false,
+        closeCosts: CLOSE_COSTS,
+        minYieldExitAgeMs: 0,
+      }),
+    ).toBe(true);
+  });
+
+  it("treats a non-finite maturity setting as the 12 h default, not as zero", () => {
+    // A programmatic `runBacktestFromTicks` caller can hand over NaN/Infinity.
+    // `resolveExitMaturityMs` sanitizes a non-finite fallback to zero, which
+    // would make a fee-free position mature at once; the kernel normalizes to
+    // the live default instead (mirrors `validatedNumber`).
+    // One hour old, no fees: below the 12 h default, so not mature.
+    for (const minYieldExitAgeMs of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        replayFeeIlFiresWithCosts({
+          accruedFeesUsd: 0,
+          closeCosts: CLOSE_COSTS,
+          minYieldExitAgeMs,
+          ageMs: HOUR_MS,
+        }),
+        `minYieldExitAgeMs=${minYieldExitAgeMs}`,
+      ).toBe(false);
+    }
+    // Past the default: mature, so the same position exits.
+    expect(
+      replayFeeIlFiresWithCosts({
+        accruedFeesUsd: 0,
+        closeCosts: CLOSE_COSTS,
+        minYieldExitAgeMs: Number.NaN,
+        ageMs: HOUR_MS * 24 * 2,
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps the caller's verdict when no close-cost model is supplied", () => {
+    expect(replayFeeIlFiresWithCosts({ accruedFeesUsd: 5, yieldMature: true })).toBe(true);
+    expect(replayFeeIlFiresWithCosts({ accruedFeesUsd: 5, yieldMature: false })).toBe(false);
+  });
+});
+
 describe("fee/IL EXIT — the replay and launch lanes agree with the shared rule", () => {
   it("replay lane matches the predicate across the (measured × bins-known × ratio) grid", () => {
     for (const feesMeasured of BOOLS) {

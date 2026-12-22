@@ -1,3 +1,5 @@
+import { liveCloseCostsUsd } from "./fee-capture.js";
+
 /**
  * Dynamic hold policy: how long a position must live before an ECONOMIC exit
  * is allowed to fire.
@@ -135,4 +137,65 @@ export function resolveTaMaturityFloorMs(input: TaMaturityFloorInput): number {
         })
       : fallbackMs;
   return Math.max(staticMs, maturityMs);
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The three knobs that price one close: the exit-swap leg (fraction of the
+ *  position), the per-claim transaction and the entry/exit transaction. Same
+ *  vocabulary as `LiveCloseCostsParams`, so a caller maps its config once. */
+export interface CloseCostKnobs {
+  readonly swapCostPct: number;
+  readonly harvestCostUsd: number;
+  readonly txCostUsd: number;
+}
+
+/** One modeled round trip in USD for a position of this size and age — the
+ *  figure both the live close and the replay kernel must price. */
+export function economicExitRoundTripCostUsd(input: {
+  readonly positionSizeUsd: number;
+  readonly ageMs: number;
+  readonly costs: CloseCostKnobs;
+}): number {
+  return liveCloseCostsUsd({
+    positionSizeUsd: input.positionSizeUsd,
+    ageDays: Math.max(input.ageMs, 0) / DAY_MS,
+    swapCostPct: input.costs.swapCostPct,
+    harvestCostUsd: input.costs.harvestCostUsd,
+    txCostUsd: input.costs.txCostUsd,
+  });
+}
+
+/**
+ * The economic-EXIT maturity gate, extracted whole so live and replay run the
+ * SAME composition: one modeled round trip at the configured close costs, the
+ * break-even hold from this position's own fee rate, and the static fallback
+ * when either side is unknown.
+ *
+ * Live computes this in `economicExitMature`; the replay kernel computes it
+ * from the same inputs when a driver supplies close costs. A replay driver
+ * without a cost model keeps its own verdict — a caller contract, not a
+ * second policy.
+ */
+export function economicExitMatureAt(input: {
+  readonly ageMs: number;
+  readonly accruedFeesUsd: number;
+  readonly positionSizeUsd: number;
+  readonly costs: CloseCostKnobs;
+  readonly fallbackMs: number;
+}): boolean {
+  const ageMs = Math.max(input.ageMs, 0);
+  return (
+    ageMs >=
+    resolveExitMaturityMs({
+      ageMs,
+      accruedFeesUsd: input.accruedFeesUsd,
+      roundTripCostUsd: economicExitRoundTripCostUsd({
+        positionSizeUsd: input.positionSizeUsd,
+        ageMs,
+        costs: input.costs,
+      }),
+      fallbackMs: input.fallbackMs,
+    })
+  );
 }
