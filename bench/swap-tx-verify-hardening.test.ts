@@ -1228,6 +1228,51 @@ describe("simulated inner instruction verification (#612/#624)", () => {
       false,
     );
   });
+
+  it("accepts real RPC parsed setup shapes: System newAccount + Token getAccountDataSize/initializeImmutableOwner", () => {
+    const groups = innerGroup([
+      {
+        programId: TOKEN_PROGRAM_ID.toBase58(),
+        parsed: { type: "getAccountDataSize", info: { mint: OUTPUT_MINT.toBase58() } },
+      },
+      {
+        programId: SystemProgram.programId.toBase58(),
+        parsed: {
+          type: "createAccount",
+          info: {
+            source: WALLET_ADDRESS,
+            newAccount: walletOutputAta.toBase58(),
+            lamports: 2_039_280,
+            space: 165,
+            owner: TOKEN_PROGRAM_ID.toBase58(),
+          },
+        },
+      },
+      {
+        programId: TOKEN_PROGRAM_ID.toBase58(),
+        accounts: [walletOutputAta.toBase58()],
+        parsed: {
+          type: "initializeImmutableOwner",
+          info: { account: walletOutputAta.toBase58() },
+        },
+      },
+    ]);
+    expect(verifySimulatedInnerInstructions({ ...base, groups }).ok).toBe(true);
+
+    const hostileImmutableOwner = innerGroup([
+      {
+        programId: TOKEN_PROGRAM_ID.toBase58(),
+        accounts: [ATTACKER.toBase58()],
+        parsed: {
+          type: "initializeImmutableOwner",
+          info: { account: ATTACKER.toBase58() },
+        },
+      },
+    ]);
+    expect(verifySimulatedInnerInstructions({ ...base, groups: hostileImmutableOwner }).ok).toBe(
+      false,
+    );
+  });
 });
 
 // ─── Adapter wiring: ALT fetch at prepare, inner instructions at simulate ────
@@ -1506,10 +1551,31 @@ describe("adapter ALT resolution + simulation inner instructions (#612)", () => 
                     type: "createAccount",
                     info: {
                       source: WALLET_ADDRESS,
-                      account: walletOutputAta.toBase58(),
+                      newAccount: walletOutputAta.toBase58(),
                       lamports: 2_039_280,
                       space: 165,
                       owner: TOKEN_PROGRAM_ID.toBase58(),
+                    },
+                  },
+                },
+                {
+                  programId: TOKEN_PROGRAM_ID,
+                  program: "spl-token",
+                  parsed: {
+                    type: "getAccountDataSize",
+                    info: {
+                      extensionTypes: [],
+                      mint: OUTPUT_MINT.toBase58(),
+                    },
+                  },
+                },
+                {
+                  programId: TOKEN_PROGRAM_ID,
+                  program: "spl-token",
+                  parsed: {
+                    type: "initializeImmutableOwner",
+                    info: {
+                      account: walletOutputAta.toBase58(),
                     },
                   },
                 },
