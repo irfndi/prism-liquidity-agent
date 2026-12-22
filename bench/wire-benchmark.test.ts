@@ -54,6 +54,14 @@ const GECKO_POOL_STRIDE = 20;
 // BR14/R7 (#491): derived universe page size floors at 100 rows/page for both
 // modeled profiles (top-K 40/60, 7/9 page requests).
 const OPTIMIZED_UNIVERSE_PAGE_SIZE = 100;
+// BR31: live Data API probe (2026-12-22) of the default 7-page market refresh
+// returned 201 rows / 106,710 br bytes with only the TVL filter, and 90 rows /
+// 52,313 br bytes after the market-gate fee/turnover bounds were pushed into
+// filter_by (51.0% wire reduction). Model that row ratio on every fixture page.
+const OPTIMIZED_UNIVERSE_FILTER_ROW_RATIO = 90 / 201;
+const OPTIMIZED_UNIVERSE_SERVER_BOUNDS =
+  "is_blacklisted=false && tvl>=250000 && fee_tvl_ratio_24h>=0.0006780822 && " +
+  "volume_tvl_ratio_24h>=0.0198 && volume_tvl_ratio_24h<=50.5";
 // BR20: positionless pools rejected pre-RPC by fresh measured Data API stats
 // (deterministic blacklist/TVL-floor rejects) — ~14% of the pool universe.
 const PRE_RPC_REJECT_MOD = 7;
@@ -344,8 +352,13 @@ function datapiResponseSpec(url: URL): ResponseSpec {
     const rows = batchMatch[1]!.split(",").filter((entry) => entry.length > 0).length;
     return universePageSpec(Math.max(rows, 1));
   }
-  const pageSize = Number(url.searchParams.get("page_size"));
-  return universePageSpec(Number.isFinite(pageSize) && pageSize > 0 ? pageSize : 195);
+  const rawPageSize = Number(url.searchParams.get("page_size"));
+  const pageSize = Number.isFinite(rawPageSize) && rawPageSize > 0 ? rawPageSize : 195;
+  // BR31: market-gate fee/turnover server bounds shrink returned rows.
+  const rows = filter.includes("fee_tvl_ratio_24h>=")
+    ? Math.max(1, Math.round(pageSize * OPTIMIZED_UNIVERSE_FILTER_ROW_RATIO))
+    : pageSize;
+  return universePageSpec(rows);
 }
 
 function responseSpecFor(url: URL, method: string, bodyText: string): ResponseSpec {
@@ -482,20 +495,26 @@ function makeStubFetch(
   });
 }
 
-function universeUrls(profile: ProfileFixture, pageSize = profile.pageSize): string[] {
+function universeUrls(
+  profile: ProfileFixture,
+  pageSize = profile.pageSize,
+  serverBounds = false,
+): string[] {
   const pagesPerAxis = (profile.universePageCount - 1) / 2;
+  const filter = serverBounds ? OPTIMIZED_UNIVERSE_SERVER_BOUNDS : "is_blacklisted=false";
   const urls: string[] = [];
+  const encodedFilter = encodeURIComponent(filter);
   for (const sort of ["tvl", "fee"]) {
     for (let page = 1; page <= pagesPerAxis; page += 1) {
       urls.push(
         `https://${DATAPI_HOST}/pools?page=${page}&page_size=${pageSize}` +
-          `&filter_by=is_blacklisted=false&sort_by=${sort}:desc`,
+          `&filter_by=${encodedFilter}&sort_by=${sort}:desc`,
       );
     }
   }
   urls.push(
     `https://${DATAPI_HOST}/pools?page=1&page_size=${pageSize}` +
-      `&filter_by=is_blacklisted=false&sort_by=created:desc`,
+      `&filter_by=${encodedFilter}&sort_by=created:desc`,
   );
   return urls;
 }
@@ -875,7 +894,7 @@ async function simulateOptimizedCycle(
   cycle: number,
 ): Promise<void> {
   if (cycle % UNIVERSE_REFRESH_CYCLES === 0) {
-    for (const url of universeUrls(profile, OPTIMIZED_UNIVERSE_PAGE_SIZE)) {
+    for (const url of universeUrls(profile, OPTIMIZED_UNIVERSE_PAGE_SIZE, true)) {
       await meteredFetch(url);
     }
   }

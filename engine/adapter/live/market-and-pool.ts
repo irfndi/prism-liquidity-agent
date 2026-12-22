@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { createLogger } from "../../logger.js";
 import { resolveModeledBaseFeeRate } from "../../fee-capture.js";
 import { resolveHeliusEnhancedHost } from "../../helius-host.js";
+import { resolveMarketScanConfig } from "../../market-gate.js";
 import { collectWashRows } from "../entry-planning.js";
 import { scoreWashEvidence, type WashEvidence } from "../../wash-forensics.js";
 import { screenToken2022Mint } from "../../token2022-screen.js";
@@ -690,6 +691,15 @@ export function createMarketAndPool(
           config.marketScanUniverseSort,
           config.marketScanUniverseCreatedAxis !== false,
         );
+        const marketGate = resolveMarketScanConfig(config);
+        const serverFilterBounds = {
+          minFeeAprPct: marketGate.minFeeApr,
+          minVolumeTurnover: marketGate.minVolumeTurnover,
+          maxVolumeTurnover: marketGate.maxVolumeTurnover,
+          ...(marketGate.minVolume24hUsd === undefined
+            ? undefined
+            : { minVolume24hUsd: marketGate.minVolume24hUsd }),
+        };
         const fetchPage = (
           page: number,
           sort: "tvl" | "fee" | "created",
@@ -701,6 +711,7 @@ export function createMarketAndPool(
               sort,
               effectivePageSize,
               effectiveMinTvlUsd,
+              serverFilterBounds,
             );
             if (url === null) return [];
             const res = yield* fetchDiscoveryWithFilterFallback(

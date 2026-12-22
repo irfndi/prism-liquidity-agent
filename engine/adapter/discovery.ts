@@ -50,12 +50,72 @@ function addMissingFilterCondition(filter: string, present: boolean, expression:
   return present ? filter : appendFilterExpression(filter, expression);
 }
 
-function buildMarketScanFilterBy(existingFilter: string, minTvlUsd?: number): string {
+export interface MarketScanServerFilterBounds {
+  readonly minFeeAprPct?: number;
+  readonly minVolumeTurnover?: number;
+  readonly maxVolumeTurnover?: number;
+  readonly minVolume24hUsd?: number;
+}
+
+/** Format a positive decimal without scientific notation for filter_by. */
+function formatFilterNumber(value: number): string {
+  return value.toFixed(10).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+function hasDirectionalFilter(filter: string, field: string, operator: ">=" | "<="): boolean {
+  const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const opPattern = operator === ">=" ? "(?:>=|>)" : "(?:<=|<)";
+  return new RegExp(`\\b${escaped}\\s*${opPattern}`, "i").test(filter);
+}
+
+function addBoundWhenMissing(
+  filter: string,
+  field: string,
+  operator: ">=" | "<=",
+  value: number,
+): string {
+  if (!Number.isFinite(value) || value <= 0) return filter;
+  return addMissingFilterCondition(
+    filter,
+    hasDirectionalFilter(filter, field, operator),
+    `${field}${operator}${formatFilterNumber(value)}`,
+  );
+}
+
+function applyMarketScanServerBounds(filter: string, bounds: MarketScanServerFilterBounds): string {
+  let next = filter;
+  if (bounds.minFeeAprPct !== undefined && Number.isFinite(bounds.minFeeAprPct)) {
+    next = addBoundWhenMissing(
+      next,
+      "fee_tvl_ratio_24h",
+      ">=",
+      (bounds.minFeeAprPct * 0.99) / 36_500,
+    );
+  }
+  if (bounds.minVolumeTurnover !== undefined && Number.isFinite(bounds.minVolumeTurnover)) {
+    next = addBoundWhenMissing(next, "volume_tvl_ratio_24h", ">=", bounds.minVolumeTurnover * 0.99);
+  }
+  if (bounds.maxVolumeTurnover !== undefined && Number.isFinite(bounds.maxVolumeTurnover)) {
+    next = addBoundWhenMissing(next, "volume_tvl_ratio_24h", "<=", bounds.maxVolumeTurnover * 1.01);
+  }
+  if (bounds.minVolume24hUsd !== undefined && Number.isFinite(bounds.minVolume24hUsd)) {
+    next = addBoundWhenMissing(next, "volume_24h", ">=", bounds.minVolume24hUsd * 0.99);
+  }
+  return next;
+}
+
+function buildMarketScanFilterBy(
+  existingFilter: string,
+  minTvlUsd?: number,
+  bounds?: MarketScanServerFilterBounds,
+): string {
   // Server-side filters: the Data API supports `filter_by=<expr> && <expr>`
   // with numeric operators (min_tvl/hide_low_tvl/fields are ignored; apr_24h
   // returns 400). Push `is_blacklisted=false` and the market gate's TVL floor
   // to the wire; preserve operator filters and never override explicit
-  // tvl/blacklist conditions.
+  // tvl/blacklist conditions. BR31 adds conservative fee/turnover/volume
+  // bounds matching the JS gate floors (0.99x lower bound, 1.01x upper
+  // bound) so the server returns only rows the gate could admit.
   let filter = existingFilter.trim();
   filter = addMissingFilterCondition(
     filter,
@@ -69,7 +129,7 @@ function buildMarketScanFilterBy(existingFilter: string, minTvlUsd?: number): st
       `tvl>=${Math.ceil(minTvlUsd)}`,
     );
   }
-  return filter;
+  return bounds === undefined ? filter : applyMarketScanServerBounds(filter, bounds);
 }
 
 function marketScanSortBy(sort: "tvl" | "fee" | "created"): string {
@@ -200,13 +260,18 @@ export function buildMarketScanPageUrl(
   sort: "tvl" | "fee" | "created",
   pageSize: number,
   minTvlUsd?: number,
+  bounds?: MarketScanServerFilterBounds,
 ): string | null {
   try {
     const url = new URL(baseUrl);
     url.searchParams.set("page", String(page));
     url.searchParams.set("page_size", String(Math.min(1000, Math.max(1, Math.floor(pageSize)))));
     url.searchParams.set("sort_by", marketScanSortBy(sort));
-    const filter = buildMarketScanFilterBy(url.searchParams.get("filter_by") ?? "", minTvlUsd);
+    const filter = buildMarketScanFilterBy(
+      url.searchParams.get("filter_by") ?? "",
+      minTvlUsd,
+      bounds,
+    );
     if (filter.length > 0) url.searchParams.set("filter_by", filter);
     return url.toString();
   } catch {
