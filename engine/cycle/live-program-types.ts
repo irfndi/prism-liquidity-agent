@@ -117,6 +117,14 @@ export interface LiveProgramRuntime {
   expectedProfitMinNetUsd: () => number;
   minEntrySizeUsdFor: (equityUsd: number) => number;
   maxEntrySizeUsdFor: (equityUsd: number) => number;
+  /** Equity the capital accessors measure against: cash ledger + open marks. */
+  currentEquityUsd: () => number;
+  /** AX-CAP stage 2: lane ceilings (launch / idle-redeploy / runner), each
+   *  equity-scaled when its percentage knob is set and never above the ticket
+   *  ceiling. */
+  launchPositionMaxSizeUsdFor: (equityUsd: number) => number;
+  idleRedeployMaxSizeUsdFor: (equityUsd: number) => number;
+  runnerMaxSizeUsdFor: (equityUsd: number) => number;
   adapter: import("../services.js").AdapterApi;
   executionWalletAddress: string | null;
   autonomousExecution: AutonomousExecutionContext | null;

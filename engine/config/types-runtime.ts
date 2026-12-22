@@ -42,6 +42,8 @@ export interface AppConfigRuntime {
   /** Hard USD cap per launch entry (the sizing formula's cap term).
    *  Default $100 (min 10). */
   readonly launchPositionMaxSizeUsd?: number;
+  /** Fraction of equity the launch lane may commit per position; 0 = off. */
+  readonly launchPositionMaxSizePct?: number;
   /** Launch position time-box: exit when held this many hours regardless of
    *  P&L. Default 6 (1..72). */
   readonly launchTimeboxHours?: number;

@@ -564,6 +564,13 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     field: "idleRedeployMaxSizeUsd",
     min: 0,
   },
+  {
+    envKey: "IDLE_REDEPLOY_MAX_SIZE_PCT",
+    kind: "number",
+    field: "idleRedeployMaxSizePct",
+    min: 0,
+    max: 1,
+  },
   // ── Profitability hot-tuning (paper-aggressive without .env restart) ───────
   { envKey: "LAUNCH_SCAN_ENABLED", kind: "boolean", field: "launchScanEnabled" },
   { envKey: "LAUNCH_EXECUTION_ENABLED", kind: "boolean", field: "launchExecutionEnabled" },
@@ -572,6 +579,13 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     kind: "number",
     field: "launchPositionMaxSizeUsd",
     min: 10,
+  },
+  {
+    envKey: "LAUNCH_POSITION_MAX_SIZE_PCT",
+    kind: "number",
+    field: "launchPositionMaxSizePct",
+    min: 0,
+    max: 1,
   },
   { envKey: "LAUNCH_TIMEBOX_HOURS", kind: "number", field: "launchTimeboxHours", min: 1, max: 72 },
   {
@@ -602,6 +616,13 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     kind: "number",
     field: "marketScanMintAuthorityRunnerMaxSizeUsd",
     min: 0,
+  },
+  {
+    envKey: "MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_PCT",
+    kind: "number",
+    field: "marketScanMintAuthorityRunnerMaxSizePct",
+    min: 0,
+    max: 1,
   },
   { envKey: "MARKET_SCAN_ROTATION_ENABLED", kind: "boolean", field: "marketScanRotationEnabled" },
   { envKey: "NORMAL_LANE_ROTATION_ENABLED", kind: "boolean", field: "normalLaneRotationEnabled" },

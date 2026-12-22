@@ -381,11 +381,34 @@ describe("doctor checks", () => {
     expect(live.message).toContain("prism status");
   });
 
+  it("entry-cap show warning names the percentage ceiling when it is what binds", () => {
+    // MAX_ENTRY_SIZE_PCT has a non-zero default (0.1), so on a $60 book the
+    // percentage ceiling is $6 and THAT is the constraint an operator has to
+    // resolve — the warning must say so rather than blame the static cap.
+    const warning = entryCapShowWarning({
+      rawEnv: {
+        MIN_ENTRY_SIZE_USD: "25",
+        MAX_ENTRY_SIZE_USD: "25",
+        MAX_PER_POOL_ALLOCATION_PCT: "0.4",
+        PAPER_PORTFOLIO_USD: "60",
+      },
+      dotEnv: new Map<string, string>(),
+      toml: new Map<string, string>(),
+      db: new Map<string, string>(),
+    });
+    expect(warning).toContain("MAX_ENTRY_SIZE_PCT 10.0% ($6.00)");
+    expect(warning).toContain("raise MAX_ENTRY_SIZE_PCT");
+    expect(warning).toContain("needs user approval");
+  });
+
   it("entry-cap show warning flags paper config and static lane cap conflicts", () => {
     const layers = {
       rawEnv: {
         MIN_ENTRY_SIZE_USD: "25",
         MAX_ENTRY_SIZE_USD: "25",
+        // Pinned off so the conflict under test is the STATIC lane cap one;
+        // the percentage ceiling has a non-zero default and would bind first.
+        MAX_ENTRY_SIZE_PCT: "0",
         MAX_PER_POOL_ALLOCATION_PCT: "0.4",
         PAPER_PORTFOLIO_USD: "60",
       },

@@ -315,6 +315,8 @@ export interface AppConfigStrategy {
   /** Hard ceiling (USD) on a single idle-redeploy entry, on top of the
    *  per-pool allocation cap the risk tail re-applies. Default 2000. */
   readonly idleRedeployMaxSizeUsd: number;
+  /** Fraction of equity the idle-redeploy lane may commit; 0/absent = off. */
+  readonly idleRedeployMaxSizePct?: number;
 
   /** Rolling realized-PnL loss halt master switch. When true, the engine
    *  computes the trailing realized PnL over the last `realizedPnLHaltWindow`

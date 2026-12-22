@@ -505,7 +505,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         walletUsd: cashUsd,
         sizePct: rt.config.launchRunnerScaleInSizePct ?? 0.25,
         poolCapUsd,
-        maxTopUpUsd: rt.config.launchPositionMaxSizeUsd ?? 100,
+        maxTopUpUsd: rt.launchPositionMaxSizeUsdFor(portfolioValueUsd),
       });
     }
 

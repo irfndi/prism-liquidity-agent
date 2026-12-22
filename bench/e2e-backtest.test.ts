@@ -117,8 +117,12 @@ describe("prism backtest (synthetic, seeded) end-to-end", () => {
     // (BR8) exits one synthetic position at exhaustion instead of bleeding
     // to the trailing stop → $-44. W3-FIDELITY then added execution-reality
     // entry overhead / exit costs + capped replay fee share (B2) and
-    // AppConfig-derived risk/range defaults (B4) → $-46.)
-    expect(first.rows[0]?.["Net PnL"]).toBe("$-46");
+    // AppConfig-derived risk/range defaults (B4) → $-46. Making the ticket
+    // ceiling a fraction of equity (AX-CAP stage 2: MAX_ENTRY_SIZE_PCT defaults
+    // to 0.1, MAX_ENTRY_SIZE_USD is the absolute clamp) sizes the synthetic
+    // entries off the replay book instead of a flat $500 → $-45, and admits the
+    // same 4 entries.)
+    expect(first.rows[0]?.["Net PnL"]).toBe("$-45");
     expect(first.rows[0]?.Admits).toBe("4/119");
     expect(first.rows[0]?.Rebal).toBe(0);
 

@@ -421,6 +421,8 @@ export interface AppConfigCore {
    *  entry size is clamped to this when the pool entered via the runner
    *  exemption. 0 disables the exemption entirely. Default 25. */
   readonly marketScanMintAuthorityRunnerMaxSizeUsd?: number;
+  /** Fraction of equity that runner clamp may reach; 0 = off (static). */
+  readonly marketScanMintAuthorityRunnerMaxSizePct?: number;
   /** Hot-lane hard gate: reject a market candidate younger than this many
    *  hours (rug-factory filter — brand-new pools are the ruin tail; the runner
    *  lane should trade proven-age pools only). 0 disables. Default 24. */

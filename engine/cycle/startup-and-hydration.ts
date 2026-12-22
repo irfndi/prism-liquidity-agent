@@ -19,6 +19,7 @@ import {
 import { PositionRecord } from "../db-service.js";
 import {
   ENTRY_SIZE_FLOOR_USD,
+  dynamicLaneMaxUsd,
   dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
   effectiveMinEntrySizeUsd,
@@ -164,6 +165,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
     (rt.config.paperTrading
       ? Math.max(rt.paperCashUsd, 0) + rt.paperRentLockedUsd
       : rt.lastWalletBalanceUsd) + openExposureUsd(rt.trackedPositions.values());
+  rt.currentEquityUsd = currentEquityUsd;
   rt.capitalPolicyForCycle = (): CapitalPolicy => rt.capitalPolicyFor(currentEquityUsd());
   rt.effectiveMaxOpenPositions = (): number =>
     rt.capitalPolicyForCycle().maxPositions ?? rt.config.maxOpenPositions;
@@ -195,6 +197,44 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
         maxEntrySizePct: rt.config.maxEntrySizePct,
       }),
       rt.capitalPolicyFor(equityUsd).ticketUsd ?? Number.POSITIVE_INFINITY,
+    );
+  // AX-CAP stage 2: lane ceilings get the same treatment as the ticket — a
+  // fraction of equity where configured. They stay the operator's deliberate
+  // choice of bet size, so the static dollar cap is the default and the
+  // percentage only replaces it when set.
+  //
+  // Deliberately NOT clamped by the derived ticket here: every lane ENTER and
+  // every scale-in top-up already passes the shared capital-policy gate, which
+  // owns the ticket and the deployment headroom. Clamping again at sizing would
+  // defeat the idle-redeploy lane, whose whole point is to deploy WIDER than a
+  // normal entry — a ticket clamp collapses it back to one ticket and the lane
+  // then skips as "not wider" — and would only report a clamp the gate is about
+  // to re-apply anyway.
+  const laneCeiling = (
+    equityUsd: number,
+    staticUsd: number | null | undefined,
+    pct: number | null | undefined,
+  ): number => dynamicLaneMaxUsd({ equityUsd, staticUsd, pct });
+  // The `?? default` terms are the exact fallbacks each lane used at its own
+  // call site before, kept here so an unset optional key still means "the
+  // documented default" and never "a zero cap".
+  rt.launchPositionMaxSizeUsdFor = (equityUsd: number): number =>
+    laneCeiling(
+      equityUsd,
+      rt.config.launchPositionMaxSizeUsd ?? 100,
+      rt.config.launchPositionMaxSizePct,
+    );
+  rt.idleRedeployMaxSizeUsdFor = (equityUsd: number): number =>
+    laneCeiling(
+      equityUsd,
+      rt.config.idleRedeployMaxSizeUsd ?? 2000,
+      rt.config.idleRedeployMaxSizePct,
+    );
+  rt.runnerMaxSizeUsdFor = (equityUsd: number): number =>
+    laneCeiling(
+      equityUsd,
+      rt.config.marketScanMintAuthorityRunnerMaxSizeUsd ?? 25,
+      rt.config.marketScanMintAuthorityRunnerMaxSizePct,
     );
   rt.handleShutdownSignal = (signal: string): void => {
     rt.shutdownSignalCount += 1;

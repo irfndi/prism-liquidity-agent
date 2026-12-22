@@ -549,6 +549,17 @@ function clampToPolicyLimits(input: {
  *    count-only check would happily add another ticket on top.
  *
  * `"off"` is a no-op: the static limits keep governing, untouched.
+ *
+ * `mode: "top-up"` gates FRESH capital added to a position that already
+ * exists (a launch scale-in REBALANCE carrying `rebalanceParams.topUp`).
+ * It is the same two clamps with one difference each way:
+ *  - the derived COUNT does not apply (the position already exists, so a
+ *    top-up cannot breach it), and
+ *  - the TICKET applies to the position's RESULTING size, not the increment,
+ *    so `existingPositionValueUsd` is deducted from the ticket first. A
+ *    position already at the ticket ceiling gets no top-up.
+ * Without this arm a scale-in bypassed the policy entirely and sized off a
+ * flat per-lane dollar cap.
  */
 export function evaluateCapitalPolicyGate(input: {
   readonly policy: CapitalPolicy;
@@ -559,43 +570,92 @@ export function evaluateCapitalPolicyGate(input: {
     readonly currentValueUsd: number;
     readonly depositedUsd?: number | null | undefined;
   }>;
+  /** `"enter"` (default) counts a new position; `"top-up"` adds to one. */
+  readonly mode?: "enter" | "top-up";
+  /** Top-up mode only: the marked value of the position being topped up. */
+  readonly existingPositionValueUsd?: number | null | undefined;
 }): CapitalPolicyGateVerdict {
   const guard = capitalGateGuards(input);
   if (guard !== null) return guard;
-  const policy = input.policy;
-  if (input.tracked !== undefined) {
-    const unmeasured = unmeasuredMarkCount(input.tracked);
-    if (unmeasured > 0) {
-      return policySkip(
-        "capital-policy-exposure-unmeasured",
-        `[capital-policy] ${unmeasured} tracked position(s) have no measured mark — deployment headroom is unknown, so no new capital is committed`,
-      );
-    }
-    const maxPositions = policy.maxPositions ?? 0;
-    if (input.tracked.length >= maxPositions) {
-      return policySkip(
-        "capital-policy-position-cap",
-        `[capital-policy] derived position cap reached (${input.tracked.length}/${maxPositions})`,
-      );
-    }
-  }
-  const minTicketUsd = policy.minTicketUsd ?? 0;
-  const ceilingUsd = policy.deployedCeilingUsd ?? 0;
-  const headroomUsd = ceilingUsd - Math.max(0, input.existingExposureUsd);
-  if (headroomUsd < minTicketUsd) {
-    return policySkip(
-      "capital-policy-deployment-ceiling",
-      `[capital-policy] deployment ceiling reached — $${Math.max(0, headroomUsd).toFixed(2)} of ` +
-        `$${ceilingUsd.toFixed(2)} headroom cannot fund the $${minTicketUsd.toFixed(2)} minimum ticket ` +
-        `(open exposure $${Math.max(0, input.existingExposureUsd).toFixed(2)})`,
-    );
-  }
+  const trackedGuard = capitalGateTrackedGuards(input);
+  if (trackedGuard !== null) return trackedGuard;
+  const headroom = capitalGateHeadroom(input);
+  if (headroom.kind === "skip") return headroom;
   return clampToPolicyLimits({
     requestedSizeUsd: input.requestedSizeUsd,
-    ticketUsd: policy.ticketUsd ?? 0,
-    headroomUsd,
-    minTicketUsd,
+    ticketUsd: capitalGateTicketUsd(input),
+    headroomUsd: headroom.headroomUsd,
+    minTicketUsd: headroom.minTicketUsd,
   });
+}
+
+/** The measured-mark and derived-count guards over the tracked set. */
+function capitalGateTrackedGuards(input: {
+  readonly policy: CapitalPolicy;
+  readonly tracked?: ReadonlyArray<{
+    readonly currentValueUsd: number;
+    readonly depositedUsd?: number | null | undefined;
+  }>;
+  readonly mode?: "enter" | "top-up";
+}): CapitalPolicyGateVerdict | null {
+  if (input.tracked === undefined) return null;
+  const unmeasured = unmeasuredMarkCount(input.tracked);
+  if (unmeasured > 0) {
+    return policySkip(
+      "capital-policy-exposure-unmeasured",
+      `[capital-policy] ${unmeasured} tracked position(s) have no measured mark — deployment headroom is unknown, so no new capital is committed`,
+    );
+  }
+  // A top-up adds to a position that already exists, so the count cannot rise.
+  if (input.mode === "top-up") return null;
+  const maxPositions = input.policy.maxPositions ?? 0;
+  if (input.tracked.length >= maxPositions) {
+    return policySkip(
+      "capital-policy-position-cap",
+      `[capital-policy] derived position cap reached (${input.tracked.length}/${maxPositions})`,
+    );
+  }
+  return null;
+}
+
+type GateHeadroom =
+  | { readonly kind: "ok"; readonly headroomUsd: number; readonly minTicketUsd: number }
+  | { readonly kind: "skip"; readonly code: string; readonly reason: string };
+
+/** Deployment headroom left by existing exposure, or the skip when it is gone. */
+function capitalGateHeadroom(input: {
+  readonly policy: CapitalPolicy;
+  readonly existingExposureUsd: number;
+}): GateHeadroom {
+  const minTicketUsd = input.policy.minTicketUsd ?? 0;
+  const ceilingUsd = input.policy.deployedCeilingUsd ?? 0;
+  const exposureUsd = Math.max(0, input.existingExposureUsd);
+  const headroomUsd = ceilingUsd - exposureUsd;
+  if (headroomUsd >= minTicketUsd) return { kind: "ok", headroomUsd, minTicketUsd };
+  return {
+    kind: "skip",
+    code: "capital-policy-deployment-ceiling",
+    reason:
+      `[capital-policy] deployment ceiling reached — $${Math.max(0, headroomUsd).toFixed(2)} of ` +
+      `$${ceilingUsd.toFixed(2)} headroom cannot fund the $${minTicketUsd.toFixed(2)} minimum ticket ` +
+      `(open exposure $${exposureUsd.toFixed(2)})`,
+  };
+}
+
+/**
+ * The ticket the request is measured against. A top-up is measured against the
+ * position's RESULTING size, so the marked value being topped up comes off the
+ * ticket first — a position already at the ceiling gets no room.
+ */
+function capitalGateTicketUsd(input: {
+  readonly policy: CapitalPolicy;
+  readonly mode?: "enter" | "top-up";
+  readonly existingPositionValueUsd?: number | null | undefined;
+}): number {
+  const ticketUsd = input.policy.ticketUsd ?? 0;
+  if (input.mode !== "top-up") return ticketUsd;
+  const positionValueUsd = Math.max(0, nonNegativeFinite(input.existingPositionValueUsd) ?? 0);
+  return Math.max(0, ticketUsd - positionValueUsd);
 }
 
 function usdText(value: number | null): string {

@@ -289,7 +289,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         idleCapitalUsd: ctx.idleCapitalUsd,
         portfolioValueUsd: ctx.portfolioValueUsd,
         maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
-        maxSizeUsd: rt.config.idleRedeployMaxSizeUsd,
+        maxSizeUsd: rt.idleRedeployMaxSizeUsdFor(ctx.portfolioValueUsd),
         walletFraction: rt.config.entrySizeWalletFraction,
       });
       if (proposedSizeUsd < rt.entryFloorUsd()) {
