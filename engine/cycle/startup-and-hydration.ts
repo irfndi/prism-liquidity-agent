@@ -14,6 +14,7 @@ import {
   type CapitalFixedOverhead,
   type CapitalPolicy,
   deriveCapitalPolicy,
+  openExposureUsd,
 } from "../capital-policy.js";
 import { PositionRecord } from "../db-service.js";
 import {
@@ -144,23 +145,22 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   // Read per call: a SIGHUP hot reload may change these at a cycle boundary.
   rt.entryFloorUsd = () => rt.config.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
   rt.expectedProfitMinNetUsd = () => rt.config.expectedProfitMinNetUsd ?? 0;
-  // AX-CAP: memoized per equity value. Equity is identical across the pools of
-  // one cycle, so the derivation runs once per cycle and every consumer sees
-  // the same record; a new equity value (next cycle) recomputes.
-  let policyMemo: { readonly equityUsd: number; readonly policy: CapitalPolicy } | null = null;
-  rt.capitalPolicyFor = (equityUsd: number): CapitalPolicy => {
-    if (policyMemo !== null && policyMemo.equityUsd === equityUsd) return policyMemo.policy;
-    const policy = deriveCycleCapitalPolicy(rt, equityUsd);
-    policyMemo = { equityUsd, policy };
-    return policy;
-  };
+  // AX-CAP: derived fresh on every call, deliberately NOT memoized. Equity
+  // alone does not identify a policy — the measured overhead depends on the
+  // cycle SOL price (populated after the first wallet reconcile) and a SIGHUP
+  // hot reload can change any of the knobs at a cycle boundary. Caching on
+  // equity pins an "overhead-unmeasured" refusal for the whole cycle after the
+  // price lands, and pins stale tickets across a reload. The derivation is a
+  // handful of arithmetic operations, so recomputing is the cheap correct
+  // answer.
+  rt.capitalPolicyFor = (equityUsd: number): CapitalPolicy =>
+    deriveCycleCapitalPolicy(rt, equityUsd);
   /** Equity for the slot gates: cash ledger + open marks, exactly as the risk
    *  gates compute their portfolio value. */
   const currentEquityUsd = (): number =>
     (rt.config.paperTrading
       ? Math.max(rt.paperCashUsd, 0) + rt.paperRentLockedUsd
-      : rt.lastWalletBalanceUsd) +
-    [...rt.trackedPositions.values()].reduce((sum, pos) => sum + pos.currentValueUsd, 0);
+      : rt.lastWalletBalanceUsd) + openExposureUsd(rt.trackedPositions.values());
   rt.capitalPolicyForCycle = (): CapitalPolicy => rt.capitalPolicyFor(currentEquityUsd());
   rt.effectiveMaxOpenPositions = (): number =>
     rt.capitalPolicyForCycle().maxPositions ?? rt.config.maxOpenPositions;

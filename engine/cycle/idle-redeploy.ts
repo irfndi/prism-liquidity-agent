@@ -12,6 +12,7 @@ import {
   isSwapQuoteFailureError,
   nextEntryFailureBackoff,
 } from "../entry-backoff.js";
+import { evaluateCapitalPolicyGate, openExposureUsd } from "../capital-policy.js";
 import { computeIdleRedeploySizeUsd, isBelowMinTicket } from "../entry-sizing.js";
 import { freeEntrySolLamports, hasNativeSolLeg } from "../entry-sol-budget.js";
 import {
@@ -777,6 +778,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
     never
   > {
     const { candidate } = ctx;
+    // oxlint-disable-next-line complexity -- linear redeploy gate chain: each gate is its own branch and the order is the contract.
     return Effect.gen(function* () {
       // AX-X percentage ceiling is global for every ENTER lane; cap BEFORE the
       // widened-size/min-ticket checks so later gates see the finalized size.
@@ -784,6 +786,26 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
       // P2 (3654054429, widened size): compare against the POST-CAP deposit the
       // redeploy would actually deploy, not the raw proposed figure. A
       // modeled/unknown size (undefined) fails closed to 0 → skip.
+      // AX-CAP: the derived ticket is a ceiling for the redeploy lane too, and
+      // a refused policy blocks it. The widened size deliberately exceeds the
+      // normal entry, so without this clamp the redeploy lane would be the one
+      // path able to breach the derived per-position ticket; the deployment
+      // ceiling is likewise measured against existing exposure, not the count.
+      const redeployPolicy = evaluateCapitalPolicyGate({
+        policy: rt.capitalPolicyFor(ctx.portfolioValueUsd),
+        requestedSizeUsd: decision.positionSizeUsd ?? 0,
+        existingExposureUsd: openExposureUsd(rt.trackedPositions.values()),
+      });
+      if (redeployPolicy.kind === "skip") {
+        yield* rt.recordRedeploySkip(
+          candidate,
+          ctx.cycleId,
+          redeployPolicy.reason,
+          `[capital-policy] ${redeployPolicy.code}`,
+        );
+        return { verdict: "next" } as const;
+      }
+      decision.positionSizeUsd = redeployPolicy.sizeUsd;
       const finalRedeploySizeUsd = decision.positionSizeUsd ?? 0;
       const minEntrySizeUsd = rt.minEntrySizeUsdFor(ctx.portfolioValueUsd);
       if (isBelowMinTicket(finalRedeploySizeUsd, minEntrySizeUsd)) {

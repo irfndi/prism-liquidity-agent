@@ -408,6 +408,126 @@ function deriveFromResolved(
   };
 }
 
+/** Why a request was allowed, or the code a skip carries. */
+type CapitalPolicyCap = "ticket" | "deployment-headroom" | "none";
+
+export type CapitalPolicyGateVerdict =
+  | { readonly kind: "allow"; readonly sizeUsd: number; readonly cappedBy: CapitalPolicyCap }
+  | { readonly kind: "skip"; readonly code: string; readonly reason: string };
+
+/** Aggregate mark of every open position on every pool. */
+export function openExposureUsd(positions: Iterable<{ readonly currentValueUsd: number }>): number {
+  let total = 0;
+  for (const position of positions) {
+    if (Number.isFinite(position.currentValueUsd) && position.currentValueUsd > 0) {
+      total += position.currentValueUsd;
+    }
+  }
+  return total;
+}
+
+function policySkip(code: string, reason: string): CapitalPolicyGateVerdict {
+  return { kind: "skip", code, reason };
+}
+
+/** The refusal / off / no-op guards, or null when the derived path applies. */
+function capitalGateGuards(input: {
+  readonly policy: CapitalPolicy;
+  readonly requestedSizeUsd: number;
+}): CapitalPolicyGateVerdict | null {
+  const { policy } = input;
+  if (policy.status === "off")
+    return { kind: "allow", sizeUsd: input.requestedSizeUsd, cappedBy: "none" };
+  if (policy.status === "refused") {
+    return policySkip(
+      `capital-policy-${policy.refusalCode ?? "refused"}`,
+      `[capital-policy] no new capital deployed this cycle — policy refused (${policy.refusalCode ?? "unknown"}): ${policy.reason ?? "no reason recorded"}`,
+    );
+  }
+  if (!(input.requestedSizeUsd > 0)) {
+    return { kind: "allow", sizeUsd: input.requestedSizeUsd, cappedBy: "none" };
+  }
+  return null;
+}
+
+function deploymentHeadroomVerdict(
+  policy: CapitalPolicy,
+  existingExposureUsd: number,
+  minTicketUsd: number,
+): CapitalPolicyGateVerdict | null {
+  const ceilingUsd = policy.deployedCeilingUsd ?? 0;
+  const headroomUsd = ceilingUsd - Math.max(0, existingExposureUsd);
+  if (headroomUsd >= minTicketUsd) return null;
+  return policySkip(
+    "capital-policy-deployment-ceiling",
+    `[capital-policy] deployment ceiling reached — $${Math.max(0, headroomUsd).toFixed(2)} of ` +
+      `$${ceilingUsd.toFixed(2)} headroom cannot fund the $${minTicketUsd.toFixed(2)} minimum ticket ` +
+      `(open exposure $${Math.max(0, existingExposureUsd).toFixed(2)})`,
+  );
+}
+
+function cappedSizeVerdict(input: {
+  readonly requestedSizeUsd: number;
+  readonly ticketUsd: number;
+  readonly headroomUsd: number;
+  readonly minTicketUsd: number;
+}): CapitalPolicyGateVerdict {
+  const ticketCapped = Math.min(input.requestedSizeUsd, input.ticketUsd);
+  const sizeUsd = Math.min(ticketCapped, input.headroomUsd);
+  if (sizeUsd < input.minTicketUsd) {
+    return policySkip(
+      "capital-policy-deployment-ceiling",
+      `[capital-policy] request $${input.requestedSizeUsd.toFixed(2)} leaves ` +
+        `$${sizeUsd.toFixed(2)} below the $${input.minTicketUsd.toFixed(2)} minimum ticket after ` +
+        "the deployment-ceiling clamp",
+    );
+  }
+  if (ticketCapped < input.requestedSizeUsd) return { kind: "allow", sizeUsd, cappedBy: "ticket" };
+  if (sizeUsd < ticketCapped) return { kind: "allow", sizeUsd, cappedBy: "deployment-headroom" };
+  return { kind: "allow", sizeUsd, cappedBy: "none" };
+}
+
+/**
+ * Final-size gate for EVERY ENTER lane, applied after proposal adjustments.
+ *
+ * Three things the derived policy must do to a finalized request, none of which
+ * a per-lane check can be trusted to do consistently:
+ *
+ *  - a REFUSED policy blocks new entries. Falling back to the static limits on
+ *    degenerate input is exactly the "tiny trade on unmeasured capital" case
+ *    the refusal exists to prevent, and logging a refusal while still trading
+ *    is not fail-closed. EXITs never pass through this gate.
+ *  - the derived ticket is a CEILING, so launch / hot-window / idle-redeploy
+ *    sizes are clamped by it too — not only the conservative lane that already
+ *    consumes the ticket formula.
+ *  - the deployment ceiling is measured against EXISTING exposure, not just the
+ *    derived count. Retained marks can already be at or over the ceiling, and a
+ *    count-only check would happily add another ticket on top.
+ *
+ * `"off"` is a no-op: the static limits keep governing, untouched.
+ */
+export function evaluateCapitalPolicyGate(input: {
+  readonly policy: CapitalPolicy;
+  readonly requestedSizeUsd: number;
+  readonly existingExposureUsd: number;
+}): CapitalPolicyGateVerdict {
+  const guard = capitalGateGuards(input);
+  if (guard !== null) return guard;
+  const minTicketUsd = input.policy.minTicketUsd ?? 0;
+  const headroomVerdict = deploymentHeadroomVerdict(
+    input.policy,
+    input.existingExposureUsd,
+    minTicketUsd,
+  );
+  if (headroomVerdict !== null) return headroomVerdict;
+  return cappedSizeVerdict({
+    requestedSizeUsd: input.requestedSizeUsd,
+    ticketUsd: input.policy.ticketUsd ?? 0,
+    headroomUsd: (input.policy.deployedCeilingUsd ?? 0) - Math.max(0, input.existingExposureUsd),
+    minTicketUsd,
+  });
+}
+
 function usdText(value: number | null): string {
   return `$${(value ?? 0).toFixed(2)}`;
 }

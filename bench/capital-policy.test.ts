@@ -4,7 +4,9 @@ import {
   type CapitalPolicyInput,
   CAPITAL_POLICY_AUDIT_POOL,
   deriveCapitalPolicy,
+  evaluateCapitalPolicyGate,
   formatCapitalPolicyAuditRow,
+  openExposureUsd,
 } from "../engine/capital-policy.js";
 
 const overhead = {
@@ -202,5 +204,115 @@ describe("CAPITAL_POLICY_AUDIT_POOL", () => {
   it("cannot collide with a real base58 pool address", () => {
     expect(CAPITAL_POLICY_AUDIT_POOL).toContain("_");
     expect(CAPITAL_POLICY_AUDIT_POOL).not.toMatch(/^[1-9A-HJ-NP-Za-km-z]+$/);
+  });
+});
+
+describe("evaluateCapitalPolicyGate — the derived policy must actually bind", () => {
+  const derivedPolicy = (equityUsd: number) =>
+    deriveCapitalPolicy(base({ equityUsd, staticMaxPositions: 12 }));
+
+  it("is a no-op while the policy is off, so the static limits keep governing", () => {
+    const verdict = evaluateCapitalPolicyGate({
+      policy: deriveCapitalPolicy(base({ perPositionPct: 0, deployedPct: 0 })),
+      requestedSizeUsd: 500,
+      existingExposureUsd: 10_000,
+    });
+    expect(verdict).toEqual({ kind: "allow", sizeUsd: 500, cappedBy: "none" });
+  });
+
+  it("BLOCKS new entries when the policy refused, rather than trading on static limits", () => {
+    // $20 static ceiling < the $58.29 overhead floor: the derivation refuses,
+    // and a $20 entry must not slip through on the static limit anyway.
+    const refused = deriveCapitalPolicy(base({ equityUsd: 5_000, staticTicketCeilingUsd: 20 }));
+    expect(refused.status).toBe("refused");
+    const verdict = evaluateCapitalPolicyGate({
+      policy: refused,
+      requestedSizeUsd: 20,
+      existingExposureUsd: 0,
+    });
+    expect(verdict.kind).toBe("skip");
+    expect(verdict.kind === "skip" && verdict.code).toBe(
+      "capital-policy-ticket-below-overhead-floor",
+    );
+  });
+
+  it("blocks on a refusal even when the request would otherwise be affordable", () => {
+    const refused = deriveCapitalPolicy(base({ equityUsd: 0 }));
+    const verdict = evaluateCapitalPolicyGate({
+      policy: refused,
+      requestedSizeUsd: 1_000,
+      existingExposureUsd: 0,
+    });
+    expect(verdict.kind).toBe("skip");
+    expect(verdict.kind === "skip" && verdict.reason).toContain("no new capital deployed");
+  });
+
+  it("clamps a non-conservative lane's size to the derived ticket", () => {
+    // $5,000 equity x 2% = $100 ticket; a launch cap of $500 must not win.
+    const policy = derivedPolicy(5_000);
+    const verdict = evaluateCapitalPolicyGate({
+      policy: deriveCapitalPolicy(base({ equityUsd: 5_000, perPositionPct: 0.02 })),
+      requestedSizeUsd: 500,
+      existingExposureUsd: 0,
+    });
+    expect(verdict).toEqual({ kind: "allow", sizeUsd: 100, cappedBy: "ticket" });
+    expect(policy.ticketUsd).toBeGreaterThan(100);
+  });
+
+  it("clamps to the remaining deployment headroom left by existing exposure", () => {
+    // $5,000 x 80% = $4,000 ceiling; $2,000 already open leaves $2,000.
+    const verdict = evaluateCapitalPolicyGate({
+      policy: derivedPolicy(5_000),
+      requestedSizeUsd: 500,
+      existingExposureUsd: 3_800,
+    });
+    expect(verdict.kind).toBe("allow");
+    expect(verdict.kind === "allow" && verdict.sizeUsd).toBe(200);
+    expect(verdict.kind === "allow" && verdict.cappedBy).toBe("deployment-headroom");
+  });
+
+  it("skips when retained exposure already sits at the deployment ceiling", () => {
+    const verdict = evaluateCapitalPolicyGate({
+      policy: derivedPolicy(5_000),
+      requestedSizeUsd: 500,
+      existingExposureUsd: 4_000,
+    });
+    expect(verdict.kind).toBe("skip");
+    expect(verdict.kind === "skip" && verdict.code).toBe("capital-policy-deployment-ceiling");
+    expect(verdict.kind === "skip" && verdict.reason).toContain("open exposure $4000.00");
+  });
+
+  it("skips when the headroom clamp would leave a sub-minimum ticket", () => {
+    // $4,000 ceiling, $3,980 open -> $20 headroom < the $58.29 minimum ticket.
+    const verdict = evaluateCapitalPolicyGate({
+      policy: derivedPolicy(5_000),
+      requestedSizeUsd: 500,
+      existingExposureUsd: 3_980,
+    });
+    expect(verdict.kind).toBe("skip");
+    expect(verdict.kind === "skip" && verdict.code).toBe("capital-policy-deployment-ceiling");
+  });
+
+  it("leaves a zero/undefined request to the other gates when the policy is live", () => {
+    const verdict = evaluateCapitalPolicyGate({
+      policy: derivedPolicy(5_000),
+      requestedSizeUsd: 0,
+      existingExposureUsd: 0,
+    });
+    expect(verdict).toEqual({ kind: "allow", sizeUsd: 0, cappedBy: "none" });
+  });
+});
+
+describe("openExposureUsd", () => {
+  it("sums finite positive marks and ignores the rest", () => {
+    expect(
+      openExposureUsd([
+        { currentValueUsd: 100 },
+        { currentValueUsd: 250.5 },
+        { currentValueUsd: Number.NaN },
+        { currentValueUsd: -5 },
+      ]),
+    ).toBe(350.5);
+    expect(openExposureUsd([])).toBe(0);
   });
 });
