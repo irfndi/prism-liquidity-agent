@@ -4,6 +4,7 @@ import { DexScreenerService, type DexscreenerPoolStats } from "./contracts/marke
 import { ConfigService } from "./contracts/core.js";
 import type { JsonValue, PoolState } from "./types.js";
 import { enrichPoolFromGecko, type GeckoPoolStats } from "./gecko-terminal-service.js";
+import { failOpenPromise } from "./promise-seam.js";
 
 export type { DexscreenerPoolStats } from "./contracts/market-and-external.js";
 import { BoundedTtlCache, PublicProviderBreaker, RequestPacer } from "./public-data-client.js";
@@ -768,13 +769,19 @@ export const DexScreenerLive = Layer.effect(
     const baseUrl = config.dexscreenerApiUrl;
     return {
       getPoolStats: (poolAddress: string, baseFeeRate: number) =>
-        Effect.promise(() => getDexscreenerPoolStats(poolAddress, { baseFeeRate, baseUrl })),
+        failOpenPromise(
+          "dexscreener.pool-stats",
+          () => getDexscreenerPoolStats(poolAddress, { baseFeeRate, baseUrl }),
+          () => null,
+        ),
       getPoolsStats: (
         addresses: readonly string[],
         baseFeeRates?: Readonly<Record<string, number>>,
       ) =>
-        Effect.promise(() =>
-          getDexscreenerPoolsStats(addresses, { baseFeeRates: baseFeeRates ?? {}, baseUrl }),
+        failOpenPromise(
+          "dexscreener.pools-stats",
+          () => getDexscreenerPoolsStats(addresses, { baseFeeRates: baseFeeRates ?? {}, baseUrl }),
+          () => new Map(),
         ),
     };
   }),

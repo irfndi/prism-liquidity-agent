@@ -1,5 +1,6 @@
 import { Effect, Layer } from "effect";
 import { ConfigService } from "./contracts/core.js";
+import { failOpenPromise } from "./promise-seam.js";
 import { OrcaMarketService, type OrcaPoolObservation } from "./contracts/market-and-external.js";
 import { createLogger } from "./logger.js";
 import { BoundedTtlCache, PublicProviderBreaker, RequestPacer } from "./public-data-client.js";
@@ -532,9 +533,17 @@ export const OrcaMarketLive = Layer.effect(
     logger.debug("Orca market service ready", { configured: baseUrl !== undefined });
     return {
       getPool: (poolAddress: string) =>
-        Effect.promise(() => getOrcaObservation(poolAddress, { baseUrl, dexBaseUrl })),
+        failOpenPromise(
+          "orca.pool",
+          () => getOrcaObservation(poolAddress, { baseUrl, dexBaseUrl }),
+          () => null,
+        ),
       getTopPools: (limit: number) =>
-        Effect.promise(() => getOrcaTopObservations(limit, { baseUrl, dexBaseUrl })),
+        failOpenPromise<ReadonlyArray<OrcaPoolObservation>>(
+          "orca.top-pools",
+          () => getOrcaTopObservations(limit, { baseUrl, dexBaseUrl }),
+          () => [],
+        ),
     };
   }),
 );

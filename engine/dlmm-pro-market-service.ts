@@ -6,6 +6,7 @@ import {
   type DlmmProPoolObservation,
 } from "./contracts/market-and-external.js";
 import { createLogger } from "./logger.js";
+import { failOpenPromise } from "./promise-seam.js";
 import { BoundedTtlCache, PublicProviderBreaker, RequestPacer } from "./public-data-client.js";
 import type { VenuePoolSnapshot } from "./venue-model.js";
 import {
@@ -282,9 +283,17 @@ export const DlmmProMarketLive = Layer.effect(
     logger.debug("DLMM Pro market service ready", { configured: baseUrl !== undefined });
     return {
       getPool: (poolAddress: string) =>
-        Effect.promise(() => getDlmmProObservation(poolAddress, { baseUrl })),
+        failOpenPromise(
+          "dlmm-pro.pool",
+          () => getDlmmProObservation(poolAddress, { baseUrl }),
+          () => null,
+        ),
       getTopPools: (limit: number) =>
-        Effect.promise(() => getDlmmProTopObservations(limit, { baseUrl })),
+        failOpenPromise<ReadonlyArray<DlmmProPoolObservation>>(
+          "dlmm-pro.top-pools",
+          () => getDlmmProTopObservations(limit, { baseUrl }),
+          () => [],
+        ),
     } satisfies DlmmProMarketApi;
   }),
 );

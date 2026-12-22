@@ -15,6 +15,7 @@ import {
   getGeckoPoolOhlcv,
   normalizeGeckoOhlcvToPoolPrice,
 } from "../gecko-ohlcv-service.js";
+import { failOpenPromise } from "../promise-seam.js";
 import {
   evaluateSupportRangeLifecycleExit,
   parseSupportRangeEntryMeta,
@@ -284,7 +285,11 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
   function loadTaSignal(force = false): Effect.Effect<TaSignal | null, never> {
     return Effect.gen(function* () {
       if (!force && rt.config.taGateEnabled === false) return null;
-      const ohlcv = yield* Effect.promise(() => frame.loadPoolPriceOhlcv());
+      const ohlcv = yield* failOpenPromise(
+        "geckoterminal.pool-ohlcv",
+        () => frame.loadPoolPriceOhlcv(),
+        () => null,
+      );
       if (ohlcv !== null) {
         // Gecko signals carry bars newest-first; assess in ascending time.
         const bars = [...ohlcv.bars].sort((a, b) => a.timestampSec - b.timestampSec);
@@ -371,15 +376,20 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
   > {
     return Effect.all(
       [
-        Effect.promise(() =>
-          frame.loadPoolPriceOhlcv({ timeframe: "hour", limit: DEFAULT_HOURLY_OHLCV_LIMIT }),
+        failOpenPromise(
+          "geckoterminal.pool-ohlcv",
+          () => frame.loadPoolPriceOhlcv({ timeframe: "hour", limit: DEFAULT_HOURLY_OHLCV_LIMIT }),
+          () => null,
         ),
-        Effect.promise(() =>
-          frame.loadPoolPriceOhlcv({
-            timeframe: "minute",
-            aggregate: DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE,
-            limit: DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT,
-          }),
+        failOpenPromise(
+          "geckoterminal.pool-ohlcv",
+          () =>
+            frame.loadPoolPriceOhlcv({
+              timeframe: "minute",
+              aggregate: DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE,
+              limit: DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT,
+            }),
+          () => null,
         ),
       ],
       { concurrency: 2 },

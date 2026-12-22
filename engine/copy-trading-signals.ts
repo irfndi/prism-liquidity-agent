@@ -17,6 +17,7 @@ import {
 } from "./copy-signal-v2.js";
 import type { AgentDecision } from "./types.js";
 import { createLogger } from "./logger.js";
+import { failOpenPromise } from "./promise-seam.js";
 import { retryEffectWithBackoff } from "./adapter-retry.js";
 import {
   assessBlizzWallets,
@@ -901,8 +902,13 @@ export const CopySignalLive = Layer.effect(
           batch = yield* verifyBatch(raw, settings, feedKey, now);
           verifiedBatch = batch;
         }
-        return yield* Effect.promise(() =>
-          buildBoostWithBlizz(raw, batch, poolAddress, now, settings),
+        // A rejection used to be a DEFECT (`Effect.promise` types its error
+        // `never`), so the documented "failure yields an empty assessment map
+        // and the baseline boost stands unchanged" policy could never run.
+        return yield* failOpenPromise(
+          "copy-signals.blizz-overlay",
+          () => buildBoostWithBlizz(raw, batch, poolAddress, now, settings),
+          () => buildCopyBoostResult(raw, batch, poolAddress, now, settings, new Map()),
         );
       });
     return { getBoost } satisfies CopySignalApi;

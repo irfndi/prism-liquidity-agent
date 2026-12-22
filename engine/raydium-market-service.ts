@@ -1,5 +1,6 @@
 import { Effect, Layer } from "effect";
 import { ConfigService } from "./contracts/core.js";
+import { failOpenPromise } from "./promise-seam.js";
 import {
   RaydiumMarketService,
   type RaydiumPoolObservation,
@@ -1025,9 +1026,17 @@ export const RaydiumMarketLive = Layer.effect(
     const dexBaseUrl = config.dexscreenerApiUrl;
     return {
       getPool: (poolAddress: string) =>
-        Effect.promise(() => getRaydiumPool(poolAddress, { baseUrl, dexBaseUrl })),
+        failOpenPromise(
+          "raydium.pool",
+          () => getRaydiumPool(poolAddress, { baseUrl, dexBaseUrl }),
+          () => null,
+        ),
       getTopPools: (limit: number, poolType?: RaydiumPoolTypeFilter) =>
-        Effect.promise(() => getRaydiumTopPools(limit, { poolType, baseUrl, dexBaseUrl })),
+        failOpenPromise<ReadonlyArray<RaydiumPoolObservation>>(
+          "raydium.top-pools",
+          () => getRaydiumTopPools(limit, { poolType, baseUrl, dexBaseUrl }),
+          () => [],
+        ),
     };
   }),
 );
