@@ -16,7 +16,7 @@ where they matter.
 |---|---|---|
 | #570 slot-aware sizing fail-open | **Fixed** — PR #571 (`ebc95fb`), merged 2026-12-20; verified by re-running the issue's exact repro | `engine/entry-sizing.ts:190-197` |
 | #586 idle live book | Gate drought is structural, not one broken knob; the single smallest change that admits an already-qualified pool is `CONFIDENCE_THRESHOLD=0.60` | `engine/risk-service.ts:110`, `engine/cycle/live-entry-lanes.ts:626` |
-| #590 ticket floor vs $1.27 overhead | The $1.27 is **refundable rent, not sunk**. The full round trip costs `2 × 0.5% = 1.0%` of ticket — more than the 0.79–0.98% of fees it earns — so no ticket size breaks even on fees; a $25 floor is justified only by the measured PF taxonomy | `engine/fee-capture.ts:1074`, `engine/entry-sizing.ts:40-47` |
+| #590 ticket floor vs $1.27 overhead | Only the **rent part** of the $1.27 can come back; the sunk share (entry tx fee, prep slippage) is **unmeasured here**. The full round trip costs `2 × 0.5% = 1.0%` of ticket — more than the 0.79–0.98% of fees it earns — so no ticket size breaks even on fees; a $25 floor is justified only by the measured PF taxonomy | `engine/fee-capture.ts:1074`, `engine/entry-sizing.ts:40-47` |
 | #594 fee realization A/B | Claim-to-wallet is what ships; auto-compound and accumulate-sol are fully implemented but off by default, and the profiles #594 says should set them no longer exist | `engine/cycle/live-claim-fees.ts:229-233,584-600,720-741` |
 
 ---
@@ -175,7 +175,14 @@ confidence = min(0.5 + feeIlRatio * 0.05 + momentumBoost, 0.85)
 With the launch lane's boost pinned to 0, clearing a `0.65` threshold needs
 `feeIlRatio >= (0.65 - 0.5) / 0.05 = 3.0`. The pool the issue cites (`7sq5…`, fee/IL 2.055,
 volume auth 1.0, bin utilisation 1.0) scores `0.5 + 2.055 * 0.05 = 0.603`, so it can never clear
-0.65 at any size — but it clears 0.60 outright. `risk-service.ts:110` is the only comparison, so
+0.65 at any size — but it clears 0.60 outright.
+
+Clearing confidence is **not** the end of the admission path. `risk-service.ts:110` is the only
+comparison for the threshold itself, but the risk stage continues past it and can still reject the
+same entry — the rolling-PnL halt and the drawdown gates run after the confidence check — and the
+expected-profit check belongs to the normal lane rather than the launch lane. So `0.60` should be
+read as "the pool clears the confidence gate", which is the binding check for this pool, not as a
+guarantee of admission.
 this one value is a complete, reversible change that admits exactly the class of pool that already
 passes `MIN_FEE_IL_RATIO=1.2`, the volume-authenticity floor, the bin-utilisation floor and the
 expected-profit gate.
@@ -237,9 +244,18 @@ rent out: it nets to zero across a complete round trip. AGENTS.md states this in
 sides of realized PnL must be LIKE-MEASURED", and records that ignoring it booked ~0.045 SOL of
 refunded rent as profit (+16% on a $20 position) for three months.
 
-That the measured bucket averages are flat ($1.19, $1.21, $1.26, $1.27 across $10→$47 tickets)
-is consistent with a *fixed, rent-shaped* component — which is exactly the component that is
-refunded. The genuinely sunk part is the proportional one.
+What the code establishes is narrower than "the whole $1.27 is refundable": **rent nets out, and
+the other two components do not**. `entry_overhead_usd` bundles adapter rent with the entry
+transaction fee and prep slippage, so only the rent term can return; the transaction fee is paid to
+the network and the slippage is realized against the pool, and both are genuinely sunk. The split
+across those three terms for these rows is **not established by the cited code** (see the unknown
+below), so no part of the $1.27 should be treated as recovered until it is measured.
+
+That the measured bucket averages are flat ($1.19, $1.21, $1.26, $1.27 across $10→$47 tickets) is
+*consistent with* a fixed, rent-shaped component dominating the average — suggestive, not proof, and
+it does not tell us its size. The one conclusion that survives is the negative one this section
+exists for: whatever the split is, a $1.27-per-close sunk cost cannot be paid by ~$0.20 of fees on a
+$20 ticket, so a floor derived from it is not a real break-even.
 
 **That table is an EXIT-cost-only lower bound, not a round trip**, and it must be read that way. `liveCloseCostsUsd` deliberately charges one swap leg because entry slippage already shows up
 as a smaller position than the cash spent (`engine/fee-capture.ts:1223-1239`); that is right for
@@ -325,8 +341,11 @@ table (`engine/report-range-cohorts.ts:38-44`). What it does **not** report per 
 overhead, so the fixed-vs-sunk decomposition above cannot be done from it: `summarizeCohortFields`
 (`engine/report-range-cohorts.ts:226-252`) carries realized PnL, claimed fees, rewards, PF, win
 rate and median hold — no overhead field. Adding an `avgEntryOverheadUsd` column to those buckets
-is the smallest change that would make the question answerable; that is a code change and out of
-this document's scope.
+would be the smallest change that moves the question forward, but on its own it only **reports total
+overhead per ticket**: the stored figure bundles rent, transaction fee and prep slippage, so it
+cannot separate the refundable part from the sunk part. Making the question answerable needs two
+more measurements per bucket — the rent actually refunded at close, and the prep slippage booked at
+entry — which is a code change and out of this document's scope.
 
 ---
 
@@ -413,6 +432,14 @@ interval, arms (a), (b) and (c) are **identical by construction** and a null res
 The A/B must lower `FEE_CLAIM_INTERVAL_MS` to well under the holding period (so a live arm actually
 claims mid-hold) and confirm the treatment fired by checking for periodic `CLAIM` / `COMPOUND` /
 conversion events rather than assuming it. Sweeping `MIN_COMPOUND_FEES_USD` alone is not enough.
+
+Two further limits on what this experiment can show. The 2.1h figure is a **mean**, so it does not
+rule out a minority of positions held past 24h — those would reach dispatch even at the default
+interval, which is why the result cannot be called void, only dominated by non-treatment: with the
+default cadence the arms differ only in that minority, so a null result stays uninformative rather
+than proving the effect absent. And **paper mode cannot demonstrate arm (c) at all**: paper
+compounding is what `paperAutoCompoundActive` exercises, so a retained-fee (accumulate) arm has no
+paper counterpart and its effect on the fee base can only be observed live.
 
 ---
 
