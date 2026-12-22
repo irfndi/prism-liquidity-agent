@@ -107,42 +107,6 @@ interface StubRpcBody {
   readonly params?: [string, { dataSlice?: { offset: number; length: number } }];
 }
 
-function nullResult(id: number | string): Response {
-  return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: null }), { status: 200 });
-}
-
-function handleAccountSlice(
-  pubkey: string,
-  slice: { offset: number; length: number } | undefined,
-  id: number | string,
-): Response | null {
-  if (pubkey === POOL && slice?.offset === 76) {
-    const buf = Buffer.alloc(6);
-    buf.writeInt32LE(ACTIVE_BIN_ID, 0);
-    buf.writeUInt16LE(BIN_STEP, 4);
-    return new Response(accountInfoBody(id, buf), { status: 200 });
-  }
-  if (slice !== undefined && slice.offset >= BIN_ARRAY_BINS_OFFSET) {
-    const slotStart = Math.floor((slice.offset - BIN_ARRAY_BINS_OFFSET) / BIN_SLOT_SIZE);
-    const slotCount = Math.ceil(slice.length / BIN_SLOT_SIZE);
-    const data = Buffer.concat(
-      Array.from({ length: slotCount }, (_v, i) =>
-        slotBytes(BigInt(1000 + slotStart + i), BigInt(2000 + slotStart + i)),
-      ),
-    );
-    return new Response(accountInfoBody(id, data), { status: 200 });
-  }
-  return null;
-}
-
-function handleStubRpc(body: StubRpcBody): Response {
-  const id = body.id ?? 1;
-  if (body.method !== "getAccountInfo") return nullResult(id);
-  return (
-    handleAccountSlice(body.params?.[0] ?? "", body.params?.[1]?.dataSlice, id) ?? nullResult(id)
-  );
-}
-
 function accountInfoObject(id: number | string, data: Buffer) {
   return {
     jsonrpc: "2.0",
@@ -164,6 +128,43 @@ function accountInfoBody(id: number | string, data: Buffer): string {
   return JSON.stringify(accountInfoObject(id, data));
 }
 
+/** Slice bytes for a JSON-RPC item as a serialized accountInfo body. */
+function respondAccountSlice(
+  pubkey: string,
+  slice: { offset: number; length: number } | undefined,
+  id: number | string,
+): string | null {
+  if (pubkey === POOL && slice?.offset === 76) {
+    const buf = Buffer.alloc(6);
+    buf.writeInt32LE(ACTIVE_BIN_ID, 0);
+    buf.writeUInt16LE(BIN_STEP, 4);
+    return accountInfoBody(id, buf);
+  }
+  if (slice !== undefined && slice.offset >= BIN_ARRAY_BINS_OFFSET) {
+    const slotStart = Math.floor((slice.offset - BIN_ARRAY_BINS_OFFSET) / BIN_SLOT_SIZE);
+    const slotCount = Math.ceil(slice.length / BIN_SLOT_SIZE);
+    const data = Buffer.concat(
+      Array.from({ length: slotCount }, (_v, i) =>
+        slotBytes(BigInt(1000 + slotStart + i), BigInt(2000 + slotStart + i)),
+      ),
+    );
+    return accountInfoBody(id, data);
+  }
+  return null;
+}
+
+/** Serialized answer for one request item (single call or JSON-RPC batch entry). */
+function respondStubBody(body: StubRpcBody): string {
+  const id = body.id ?? 1;
+  if (body.method !== "getAccountInfo") return JSON.stringify({ jsonrpc: "2.0", id, result: null });
+  const slice = body.params?.[1]?.dataSlice;
+  if (slice === undefined) return JSON.stringify({ jsonrpc: "2.0", id, result: null });
+  return (
+    respondAccountSlice(body.params?.[0] ?? "", slice, id) ??
+    JSON.stringify({ jsonrpc: "2.0", id, result: null })
+  );
+}
+
 describe("sliced bin reads (BR4)", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -178,9 +179,17 @@ describe("sliced bin reads (BR4)", () => {
     const restore = mockFetch(async (input: string | URL | Request, init?: RequestInit) => {
       const bodyText = await new Request(input, init).text();
       // SAFETY: stub parses only this test's own client JSON-RPC strings.
-      const body = JSON.parse(bodyText) as StubRpcBody;
-      calls.push({ method: body.method ?? "", params: body.params });
-      return handleStubRpc(body);
+      const parsed = JSON.parse(bodyText) as StubRpcBody | StubRpcBody[];
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      // BR33: a window slice may arrive inside a JSON-RPC batch (the encoded
+      // transport), so log every ITEM — the slice sequence is the invariant.
+      for (const item of items) calls.push({ method: item.method ?? "", params: item.params });
+      // SAFETY: respondStubBody emits this stub's own JSON-RPC string, so the
+      // parsed value is plain JSON destined for the response body.
+      const bodies = items.map((item) => JSON.parse(respondStubBody(item)) as unknown);
+      return new Response(JSON.stringify(Array.isArray(parsed) ? bodies : bodies[0]), {
+        status: 200,
+      });
     });
 
     try {
@@ -239,9 +248,17 @@ describe("sliced bin reads (BR4)", () => {
     const restore = mockFetch(async (input: string | URL | Request, init?: RequestInit) => {
       const bodyText = await new Request(input, init).text();
       // SAFETY: stub parses only this test's own client JSON-RPC strings.
-      const body = JSON.parse(bodyText) as StubRpcBody;
-      calls.push({ method: body.method ?? "", params: body.params });
-      return handleStubRpc(body);
+      const parsed = JSON.parse(bodyText) as StubRpcBody | StubRpcBody[];
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      // BR33: a window slice may arrive inside a JSON-RPC batch (the encoded
+      // transport), so log every ITEM — the slice sequence is the invariant.
+      for (const item of items) calls.push({ method: item.method ?? "", params: item.params });
+      // SAFETY: respondStubBody emits this stub's own JSON-RPC string, so the
+      // parsed value is plain JSON destined for the response body.
+      const bodies = items.map((item) => JSON.parse(respondStubBody(item)) as unknown);
+      return new Response(JSON.stringify(Array.isArray(parsed) ? bodies : bodies[0]), {
+        status: 200,
+      });
     });
     const windowSliceCalls = () =>
       calls.filter((c) => {
@@ -505,13 +522,14 @@ describe("BR21 bin-window transport optimization", () => {
       expect(result.reservesKnown).toBe(true);
       expect(result.bins).toHaveLength(41);
 
+      // BR33: a single-window read travels as a one-entry JSON-RPC batch, so
+      // the sequence follows every ITEM rather than the HTTP framing.
       const sequence = stub.calls
-        .filter((call) => call.kind === "single")
-        .map((call) => {
-          const request = call.requests[0];
-          if (request?.offset === 76) return "active";
-          if ((request?.length ?? 0) > BIN_SLOT_SIZE) return "window";
-          if (request?.length === BIN_SLOT_SIZE) return "slot";
+        .flatMap((call) => call.requests)
+        .map((request) => {
+          if (request.offset === 76) return "active";
+          if ((request.length ?? 0) > BIN_SLOT_SIZE) return "window";
+          if (request.length === BIN_SLOT_SIZE) return "slot";
           return "other";
         });
       // getPoolState: active + slot. getBinArray: NO pre-window active slice;
@@ -538,7 +556,9 @@ describe("BR21 bin-window transport optimization", () => {
       expect(binArray.activeBinId).toBe(5035);
       expect(binArray.reservesKnown).toBe(true);
       expect(binArray.bins).toHaveLength(41);
-      expect(stub.calls.filter((call) => call.kind === "batch")).toHaveLength(1);
+      // The two-array batch, then one encoding-aware batch attempt per window
+      // read before each individual base64 fallback (BR33 transport).
+      expect(stub.calls.filter((call) => call.kind === "batch")).toHaveLength(3);
       const individualWindowLengths = stub.calls
         .filter(
           (call) =>
@@ -648,10 +668,11 @@ describe("BR21 bin-window transport optimization", () => {
       );
       await settleWireMeterResponses();
       const before = snapshotAndResetWireBytes();
-      // Fallback path: active slice + failed batch attempt + 2 individual
-      // windows + verify = 5 HTTP requests (the pre-BR21 sequential path was
-      // 4 without the failed attempt).
-      expect(before.totals.count).toBe(5);
+      // Fallback path: active slice + the failed two-array batch + one failed
+      // one-entry batch per window + the 2 individual base64 windows + verify
+      // = 7 HTTP requests (the pre-BR21 sequential path was 4 without the
+      // failed batch attempts).
+      expect(before.totals.count).toBe(7);
       fallbackStub.restore();
 
       const batchedStub = installAdvancedSlicedStub(() => activeId);

@@ -98,3 +98,6 @@ native/tla/*_TTrace_*
 /agent-id
 /opencode.json
 /.dev.vars
+
+# runtime lock written by `prism dev`
+dev.lock
