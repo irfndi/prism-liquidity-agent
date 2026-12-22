@@ -1243,7 +1243,6 @@ describe("simulated inner instruction verification (#612/#624)", () => {
             source: WALLET_ADDRESS,
             newAccount: walletOutputAta.toBase58(),
             lamports: 2_039_280,
-            space: 165,
             owner: TOKEN_PROGRAM_ID.toBase58(),
           },
         },
