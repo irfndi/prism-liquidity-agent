@@ -24,6 +24,7 @@ import {
   feeDecayExitFires,
   isFeeDecayNormalLane,
 } from "../fee-decay-exit.js";
+import { FEE_IL_EXIT_FLOOR, feeIlExitFires } from "../fee-il-exit.js";
 import {
   taExhaustionNetPnlUsd,
   taExhaustionPnlGateSatisfied,
@@ -766,15 +767,19 @@ function resolveFeeDecayReason(
 }
 
 /**
- * Fee/IL EXIT (BR11, live parity): mature + measured fees + known bin
- * utilization + ratio < 0.5. Hold-bias suppresses in-range positions not
- * materially underwater. Confidence 0.75 (live). Lean: `fee_exit_fires`.
+ * Fee/IL EXIT (BR11, live parity): the shared `feeIlExitFires` predicate —
+ * mature + measured fees + known bin utilization + ratio below the floor.
+ * Hold-bias suppresses in-range positions not materially underwater.
+ * Confidence 0.75 (live). Lean: `fee_exit_fires`.
  */
 function resolveFeeIlReason(position: ReplayPosition, input: ReplayEvaluationInput): string | null {
-  if (input.yieldMature !== true) return null;
-  if (!hasMeasuredFees(input.metrics)) return null;
-  if (!input.metrics.binUtilizationKnown) return null;
-  if (!(input.metrics.feeIlRatio < 0.5)) return null;
+  const fires = feeIlExitFires({
+    feeIlRatio: input.metrics.feeIlRatio,
+    feesMeasured: hasMeasuredFees(input.metrics),
+    mature: input.yieldMature === true,
+    binUtilizationKnown: input.metrics.binUtilizationKnown,
+  });
+  if (!fires) return null;
   if (
     input.holdBiasEnabled === true &&
     position.outOfRange !== true &&
@@ -784,7 +789,7 @@ function resolveFeeIlReason(position: ReplayPosition, input: ReplayEvaluationInp
   }
   return taggedExitReason(
     "fee-il",
-    `Fee/IL ratio ${input.metrics.feeIlRatio.toFixed(2)} below 0.5`,
+    `Fee/IL ratio ${input.metrics.feeIlRatio.toFixed(2)} below ${FEE_IL_EXIT_FLOOR}`,
   );
 }
 

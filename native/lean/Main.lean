@@ -218,7 +218,12 @@ private def runKernel : String → List String → Option String
       let mag ← parseNat b
       let fl ← parseNat c
       return toString (drift_rejects neg mag fl)
-  | "fee_exit_fires", args => runB2N1 fee_exit_fires args
+  | "fee_exit_fires", [a, b, c, d] => do
+      let known ← parseBool a
+      let mature ← parseBool b
+      let binKnown ← parseBool c
+      let ratio ← parseNat d
+      return toString (fee_exit_fires known mature binKnown ratio)
   | "accrual_allowed", [a, b, c] => do
       let p ← parseBool a
       let o ← parseBool b
