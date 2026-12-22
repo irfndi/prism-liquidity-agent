@@ -36,10 +36,11 @@ recorded repro (before the fix) was: `poolTvlUsd: NaN` with a $20 allocation cap
 Blast radius if live: `proposeNormalEntrySizeUsd` passes `Math.max(0, portfolioValueUsd *
 maxPerPoolAllocationPct - currentPoolExposureUsd)` and `pool.tvlUsd` straight in
 (`engine/cycle/live-entry-lanes.ts:827-834`). A pool whose TVL or exposure read produced a
-non-finite value would have sized the ticket at the entry ceiling instead of the intended
-allocation/TVL share — a single-position over-allocation, capped only by `MAX_ENTRY_SIZE_USD`.
-It could not breach the wallet: `walletBalanceUsd` non-finite still fails closed, because
-`hasFiniteSlotSizingCore` gates on it (`engine/entry-sizing.ts:216-223`).
+non-finite value would have sized the ticket against the equal-slot budget and the entry ceiling
+instead of the pool's allocation/TVL share — a single-position over-allocation, bounded above by
+`MAX_ENTRY_SIZE_USD` and the spendable/slot budget but not by the per-pool cap. It could not breach
+the wallet: `walletBalanceUsd` non-finite still fails closed, because `hasFiniteSlotSizingCore`
+gates on it (`engine/entry-sizing.ts:216-223`).
 
 ### The fix
 
@@ -130,8 +131,8 @@ the issue and the *defaults* are cited from code. The ranking is by (share of re
 | 6 | No signal | — | — | n/a | 7.0% |
 | 7 | Confidence (`risk-service` gate 2) | `engine/risk-service.ts:103-117` | `CONFIDENCE_THRESHOLD=0.65` (`engine/config/sections/core-rpc.ts:269`) | yes | 2.1% |
 | 8 | Drift / runner-drift | `engine/cycle/live-entry-gates.ts:797-833,671-720` | `MAX_NEGATIVE_DRIFT_BINS=-8`, runner floor `-8` | yes | 0.5% |
-| 9 | Daily drawdown pause | `engine/daily-drawdown-pause.ts:31`, `engine/risk-service.ts:176-186` | `MAX_DAILY_DRAWDOWN_PCT`, hard 10% gate on `recentPnlUsd` | yes / partly hardcoded | not reported |
-| 10 | Rolling realized-PnL halt | `engine/risk-service.ts:135-146` | `REALIZED_PNL_HALT_ENABLED=false` | yes | not reported |
+| 9 | Daily drawdown pause | `engine/daily-drawdown-pause.ts:31`, `engine/risk-service.ts:181-199` | `MAX_DAILY_DRAWDOWN_PCT`, hard 10% gate on `recentPnlUsd` | yes / partly hardcoded | not reported |
+| 10 | Rolling realized-PnL halt | `engine/risk-service.ts:143-149` | `REALIZED_PNL_HALT_ENABLED=false` | yes | not reported |
 | 11 | Idle-redeploy rescue | `engine/cycle/program-policy.ts:64-97` | `IDLE_REDEPLOY_ENABLED=false` | yes | 0 (cannot fire — see #590) |
 
 ### Ranking, and why
@@ -148,7 +149,8 @@ the issue and the *defaults* are cited from code. The ranking is by (share of re
    `POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS` (default 48h) and they expire without intervention.
    The `MIN_REENTRY_COOLDOWN_MS=2h` term is the part that would respond to a config change.
 4. **fee/IL (5.1%), expected-profit (3.8%) — secondary, and tightening not loosening is indicated
-   for expected-profit** (see #590: its `-0.3` floor admits expected-loss trades).
+   for expected-profit** (the live profile's `EXPECTED_PROFIT_MIN_NET_USD=-0.3` admits trades whose
+   expected net is negative by up to $0.30; the code default is `0`).
 5. **Confidence (2.1%) — small share, but the highest *marginal* value per config change**, because
    the pools it rejects already clear every other gate.
 
@@ -221,12 +223,12 @@ not be profitable if it were paying $1.27 of sunk cost against ~$0.20 of fees. S
 **The reason it is wrong is in the code, not in the data.** `entry_overhead_usd` is composed of
 adapter-measured rent + entry transaction fee + wSOL wrap (`computeEntryOverheadUsd`,
 `engine/adapter/withdrawal-settlement.ts:588-604`) plus entry-prep swap slippage and Jupiter fee
-(`bookedPrepCostUsd`, `engine/cycle/live-entry.ts:308-333`; summed at `:803-806`). At close, the
+(`bookedPrepCostUsd`, `engine/cycle/live-entry.ts:308-333`; summed at `:804-805`). At close, the
 *whole* overhead is subtracted from the gross withdrawal — and the gross withdrawal includes the
-**rent refund** (`engine/adapter/withdrawal-settlement.ts:604-618`). Rent in, rent out: it nets to
-zero across a complete round trip. The `docs`-level statement of this invariant is AGENTS.md's
-"both sides of realized PnL must be LIKE-MEASURED" paragraph, which records that ignoring it
-booked ~0.045 SOL of refunded rent as profit (+16% on a $20 position) for three months.
+**rent refund** (`netWithdrawnUsd`, `engine/adapter/withdrawal-settlement.ts:617-624`). Rent in,
+rent out: it nets to zero across a complete round trip. AGENTS.md states this invariant as "both
+sides of realized PnL must be LIKE-MEASURED", and records that ignoring it booked ~0.045 SOL of
+refunded rent as profit (+16% on a $20 position) for three months.
 
 That the measured bucket averages are flat ($1.19, $1.21, $1.26, $1.27 across $10→$47 tickets)
 is consistent with a *fixed, rent-shaped* component — which is exactly the component that is
@@ -247,7 +249,7 @@ the $1.27. `engine/entry-sizing.ts:40-47` records the on-chain result over 984 c
 > round-trip cost without covering it.
 
 PF crosses 1.0 between the $10–25 and $25–100 buckets, so **$25 is the justified floor**, and
-`MIN_ENTRY_SIZE_USD` (default `0` = off, `engine/config/sections/strategy.ts:246`) is the correct
+`MIN_ENTRY_SIZE_USD` (default `0` = off, `engine/config/sections/strategy.ts:244`) is the correct
 knob — it *skips* a below-floor size rather than raising it into a cap breach
 (`isBelowMinTicket`, `engine/entry-sizing.ts:49-58`). The `$12.7` floor the live profile gets from
 `MIN_ENTRY_SIZE_PCT=0.1` sits inside the PF 0.77 bucket and is not justified by the taxonomy.
@@ -299,7 +301,7 @@ The claim/realize pipeline is complete. The defaults are what make it idle.
 
 1. **Claim cadence.** `FEE_CLAIM_INTERVAL_MS` defaults to 24h
    (`engine/config/sections/market-scan.ts:78-82`), gated before every claim
-   (`engine/cycle/live-claim-fees.ts:745-751`).
+   (`engine/cycle/live-claim-fees.ts:749-751`).
 2. **Harvest gate.** A claim is skipped unless pending fees clear `HARVEST_MIN_NET_USD=0.02`
    (`engine/config/sections/market-scan.ts:296`) and the estimated claim cost is at most
    `HARVEST_MAX_COST_PCT=0.15` of them (`:297`); it fails **closed** on an unpriceable pending
@@ -311,7 +313,7 @@ The claim/realize pipeline is complete. The defaults are what make it idle.
 4. **Auto-compound.** `autoCompoundMode` requires all three of `AUTO_COMPOUND_FEES=true`
    (`engine/config/sections/strategy.ts:179`, **default `false`**), a live (non-paper) run, and
    `FEE_DESTINATION === "compound"` (`engine/cycle/live-claim-fees.ts:229-233`). When it is false,
-   `compoundPositionFees` returns on its first line (`:596`, `if (!positionPubKey || !autoCompoundMode) return`).
+   `compoundPositionFees` returns on its first line (`:597`, `if (!positionPubKey || !autoCompoundMode) return`).
 5. **Compound pre-check (AX capital-efficiency).** With auto-compound on, `compoundPrecheck`
    (`:272-312`) holds fees *in the position* — not swept to the wallet — while the position is out
    of range, while its mark is stale, or while pending fees are below `MIN_COMPOUND_FEES_USD=0.5`
@@ -339,10 +341,10 @@ the issue describes.
 
 - **"no shipped profile sets it true"** — true, but vacuous: the public repo ships exactly one
   profile, `profiles/default.toml`, and it sets `AUTO_COMPOUND_FEES = false` (line 27) to match the
-  code default. The four profiles #594 names (`profiles/paper-runner.toml`,
-  `profiles/paper-rotation.toml`, `profiles/paper-meme.toml`, `profiles/live-bidask.toml`) no longer
-  exist — they were removed in #688. Any per-lane recommendation must therefore be re-expressed as
-  operator-side profile guidance, not a repo file edit.
+  code default. The four profiles #594 names — paper-runner.toml, paper-rotation.toml,
+  paper-meme.toml and live-bidask.toml, all formerly under `profiles/` — no longer exist; they were
+  removed in #688 along with the rest of the tuned-profile set. Any per-lane recommendation must
+  therefore be re-expressed as operator-side profile guidance, not a repo file edit.
 - **"`docs/environment.md` recommends `FEE_DESTINATION=accumulate-sol` for high-yield runner
   profiles ... but the profiles do not set it"** — the recommendation still stands
   (`docs/environment.md:163`); the "but" no longer has a subject, because the profiles are gone.
