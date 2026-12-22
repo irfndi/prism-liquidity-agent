@@ -31,7 +31,7 @@ judgement, a safety bound, or a market fact that live state does not determine.
 | `IDLE_REDEPLOY_MAX_SIZE_USD` | DERIVE | Same shape as the ticket: a flat dollar cap on idle deployment that ignores equity. Should be `equity x pct` clamped by the static value. |
 | `LAUNCH_POSITION_MAX_SIZE_USD` | DERIVE | A flat launch cap means a $500k book risks the same dollars per launch as a $5k book. |
 | `MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD` | DERIVE | Same; the AX-R exemption's size clamp should scale with equity. |
-| `MARKET_SCAN_MIN_TVL_USD` / `MARKET_SCAN_MAX_TVL_USD` | DERIVE | Pool depth admits should scale with the ticket: a $5k ticket in a $50k pool is 10% of the book and self-defeating, while a $500 ticket there is fine. `MARKET_SCAN_MIN_TVL_USD x ticket / 500` is the honest form. |
+| `MARKET_SCAN_MIN_TVL_USD` and `MARKET_SCAN_MAX_TVL_USD` | DERIVE | Pool depth admits should scale with the ticket: a $5k ticket in a $50k pool is 10% of the book and self-defeating, while a $500 ticket there is fine. `MARKET_SCAN_MIN_TVL_USD x ticket / 500` is the honest form. |
 | `MIN_POOL_TVL_USD` | DERIVE | Same reasoning as the market-scan TVL band. |
 | `MIN_REBALANCE_INTERVAL_MS` | DERIVE | The economic question is "does the rebalance earn back its cost"; that is a ratio of fee accrual to the measured overhead, not a wall-clock constant. |
 | `OOR_COOLDOWN_MS` / `REPEAT_OOR_COOLDOWN_MS` | PARTLY | Already interpolated by measured fee density (`FEE_DENSITY_COOLDOWNS`); the remaining static bounds should follow measured per-pool re-entry outcome. |
@@ -52,7 +52,7 @@ judgement, a safety bound, or a market fact that live state does not determine.
 | `MIN_FEE_IL_RATIO`, `VOLUME_AUTH_THRESHOLD`, `MIN_BIN_UTILIZATION`, `TVL_DROP_EXIT_PCT` | Market-quality thresholds. The same pool is or is not good regardless of our book size. |
 | `CONFIDENCE_THRESHOLD` | Calibration anchor; must be stable for confidence to be comparable across cycles. |
 | `EXIT_IMPACT_MAX_PCT`, `SETTLEMENT_MAX_IMPACT_PCT` | Capacity cost ceilings expressed as a share of the trade, so they already scale — a percent of a larger ticket is a larger allowance. |
-| `MARKET_SCAN_MIN_FEE_APR`, `MARKET_SCAN_MIN_TURNOVER` / `MAX_TURNOVER`, `MARKET_SCAN_MIN_BIN_STEP` / `MAX_BIN_STEP` | Pool-selection bands. These describe the market, not our capital. |
+| `MARKET_SCAN_MIN_FEE_APR`, `MARKET_SCAN_MIN_TURNOVER`, `MARKET_SCAN_MAX_TURNOVER`, `MARKET_SCAN_MIN_BIN_STEP`, `MARKET_SCAN_MAX_BIN_STEP` | Pool-selection bands. These describe the market, not our capital. |
 | `MARKET_SCAN_MIN_HOLDERS`, `FALLEN_ANGEL_*` | Token-safety and discovery criteria; independent of equity. |
 | `POOL_PNL_KILL_SWITCH_*` | Loss-breaker tuning; deliberately absolute so a small book is not protected less than a large one. |
 | `SOL_GAS_RESERVE_LAMPORTS`, `SOL_WRAP_BUFFER_LAMPORTS` | Executor cash reservations. They are inputs to the measured overhead, not outputs of it. |
