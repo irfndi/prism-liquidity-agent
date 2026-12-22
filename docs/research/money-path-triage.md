@@ -16,7 +16,7 @@ where they matter.
 |---|---|---|
 | #570 slot-aware sizing fail-open | **Fixed** — PR #571 (`ebc95fb`), merged 2026-12-20; verified by re-running the issue's exact repro | `engine/entry-sizing.ts:190-197` |
 | #586 idle live book | Gate drought is structural, not one broken knob; the single smallest change that admits an already-qualified pool is `CONFIDENCE_THRESHOLD=0.60` | `engine/risk-service.ts:110`, `engine/cycle/live-entry-lanes.ts:626` |
-| #590 ticket floor vs $1.27 overhead | The $1.27 is **not sunk**; the code's modeled sunk round trip is ~0.51% of ticket. A $25 floor is justified by the measured PF taxonomy, not by the overhead figure | `engine/fee-capture.ts:1287-1296`, `engine/entry-sizing.ts:40-47` |
+| #590 ticket floor vs $1.27 overhead | The $1.27 is **refundable rent, not sunk**. The full round trip costs `2 × 0.5% = 1.0%` of ticket — more than the 0.79–0.98% of fees it earns — so no ticket size breaks even on fees; a $25 floor is justified only by the measured PF taxonomy | `engine/fee-capture.ts:1074`, `engine/entry-sizing.ts:40-47` |
 | #594 fee realization A/B | Claim-to-wallet is what ships; auto-compound and accumulate-sol are fully implemented but off by default, and the profiles #594 says should set them no longer exist | `engine/cycle/live-claim-fees.ts:229-233,584-600,720-741` |
 
 ---
@@ -123,7 +123,7 @@ the issue and the *defaults* are cited from code. The ranking is by (share of re
 
 | # | Gate | Code | Default | Configurable? | Observed share (24h) |
 |---|---|---|---|---|---|
-| 1 | Safety screen: blacklist / freeze / **Token-2022** / mint authority | `engine/cycle/live-pool-screening.ts:638-810` | on, no knob | **no** | 52.3% |
+| 1 | Safety screen: blacklist / freeze / **Token-2022** / mint authority | `engine/cycle/live-pool-screening.ts:638-810` | on; `ALLOW_TRANSFER_FEE_TOKENS` relaxes the transfer-fee subset only | **partly** | 52.3% |
 | 2 | `[ta-gate]` broken support / extended top | `engine/cycle/live-entry-gates.ts:731-783` | `TA_GATE_ENABLED=true` (`engine/config/sections/market-scan.ts:416`) | yes (one bool, all-or-nothing) | 16.5% |
 | 3 | `[cooldown-gate]` + kill-switch cooldowns | `engine/cycle/live-entry-gates.ts:284-333` | `OOR_COOLDOWN_MS=4h`, `REPEAT_OOR_COOLDOWN_MS=12h`, `MIN_REENTRY_COOLDOWN_MS=2h`, `FEE_DENSITY_COOLDOWNS=true`, `POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS` (`engine/config/sections/strategy.ts:357-373,339-349`) | yes (5 knobs) | 11.7% |
 | 4 | `[fee-il-gate]` fee/IL floor | `engine/cycle/live-entry-gates.ts:841-871` | `MIN_FEE_IL_RATIO=1.2` (`engine/config/sections/core-rpc.ts:226`) | yes | 5.1% |
@@ -133,14 +133,20 @@ the issue and the *defaults* are cited from code. The ranking is by (share of re
 | 8 | Drift / runner-drift | `engine/cycle/live-entry-gates.ts:797-833,671-720` | `MAX_NEGATIVE_DRIFT_BINS=-8`, runner floor `-8` | yes | 0.5% |
 | 9 | Daily drawdown pause | `engine/daily-drawdown-pause.ts:31`, `engine/risk-service.ts:181-199` | `MAX_DAILY_DRAWDOWN_PCT`, hard 10% gate on `recentPnlUsd` | yes / partly hardcoded | not reported |
 | 10 | Rolling realized-PnL halt | `engine/risk-service.ts:143-149` | `REALIZED_PNL_HALT_ENABLED=false` | yes | not reported |
-| 11 | Idle-redeploy rescue | `engine/cycle/program-policy.ts:64-97` | `IDLE_REDEPLOY_ENABLED=false` | yes | 0 (cannot fire — see #590) |
+| 11 | Idle-redeploy rescue | `engine/cycle/live-entry-lanes.ts:1208,1514`; `engine/cycle/program-policy.ts:64-97` | `IDLE_REDEPLOY_ENABLED=false` | yes | 0 (never fires on a gate drought — see #590) |
 
 ### Ranking, and why
 
-1. **Safety/Token-2022 (52.3%) — the dominant cause and not a knob.** The screen is a
-   deterministic TLV inspection with no config field (`engine/cycle/live-pool-screening.ts:761-810`);
-   a large part of the 52.3% is 1,560 RPC fail-closed rows. The fix is the keyed-RPC work, not a
-   config change. Relaxing it would be weakening a hard safety gate, which is out of bounds.
+1. **Safety/Token-2022 (52.3%) — the dominant cause, and only partly a knob.** The screen is a
+   deterministic TLV inspection (`engine/cycle/live-pool-screening.ts:761-810`). It is *not* fully
+   unconditional: `ALLOW_TRANSFER_FEE_TOKENS` is threaded into `screenToken2022Mint`
+   (`engine/adapter/live/market-and-pool.ts:241-245`) and suppresses exactly the two transfer-fee
+   rejection reasons (charging fee, live transfer-fee authority) in
+   `validateTransferFeeExtension` (`engine/token2022-screen.ts:156-188`). Everything else —
+   unconditional dangerous-extension rejects, and the 1,560 RPC fail-closed rows — has no knob at
+   all. So the split inside the 52.3% is unknown from this checkout (see Unknowns), and the largest
+   addressable part is the RPC work, not the policy. Relaxing the transfer-fee policy is a safety
+   trade the operator must make explicitly, not a free unblock.
 2. **`[ta-gate]` (16.5%) — the largest *single* config lever, but all-or-nothing and deliberately
    not the recommendation.** It is one boolean for the whole normal lane, and the issue's own
    reading is that it is behaving as designed in a weak-support market.
@@ -191,7 +197,8 @@ upstream of sizing.
 
 ### The numbers, computed from code
 
-Modelled round-trip close cost is `liveCloseCostsUsd` (`engine/fee-capture.ts:1287-1296`):
+The modelled **close** cost is `liveCloseCostsUsd` (`engine/fee-capture.ts:1287-1296`) — the exit
+swap leg, both transactions and the per-day claim transactions:
 
 ```
 cost = RUNNER_SWAP_COST_PCT * ticket + 2 * HARVEST_TX_COST_USD_EST + FEE_CAPTURE_HARVEST_COST_USD * ageDays
@@ -212,7 +219,7 @@ issue's measured 2.1h average hold:
 Measured fee production on deposit (issue's live DB): December `$22.67 / $2,311.81 = 0.981%`,
 last 7d `$15.39 / $1,943.31 = 0.792%` per round trip.
 
-### Two break-evens, and the one that matters
+### Why the $1.27 cannot set a floor
 
 **If the $1.27 entry overhead were fully sunk**, the break-even ticket would be
 `1.27 / 0.00981 ≈ $130` (December) or `1.27 / 0.00792 ≈ $160` (7d). That is absurd on its face: the
@@ -234,10 +241,25 @@ That the measured bucket averages are flat ($1.19, $1.21, $1.26, $1.27 across $1
 is consistent with a *fixed, rent-shaped* component — which is exactly the component that is
 refunded. The genuinely sunk part is the proportional one.
 
-**Against the modelled sunk cost only**, break-even is essentially zero: the fixed term is
-`2 × $0.001 + $0.01 × (2.1/24) = $0.00287`, and the fee-yield margin over the 0.5% exit swap is
-`0.981% − 0.5% = 0.481%` (December) / `0.292%` (7d), giving break-even tickets of **$0.60** and
-**$0.98**. Because the cost is proportional, no ticket floor is justified *by the cost model*.
+**That table is an EXIT-cost-only lower bound, not a round trip**, and it must be read that way. `liveCloseCostsUsd` deliberately charges one swap leg because entry slippage already shows up
+as a smaller position than the cash spent (`engine/fee-capture.ts:1223-1239`); that is right for
+realized PnL, which must not double-count, but it is not the economic cost of a round trip. The
+code's own full-trip model charges both legs — `expectedNetProfitUsd` subtracts
+`2 × swapCostPct × positionSizeUsd + 2 × txCostUsd` (`engine/fee-capture.ts:1074`), with
+`swapCostPct` defaulting to `0.005` (`:1146`); this is the model behind the normal-lane ENTER
+expected-profit gate (`expectedEnterProfitUsd`, `engine/fee-capture.ts:1122-1152`).
+
+At that model the arithmetic inverts: **1.0% of ticket in swaps against 0.981% (December) / 0.792%
+(7d) of ticket in fees is negative at every ticket size.** Break-even against the round-trip model
+is not a large ticket, it is *no* ticket — the gap does not close by scaling, because both sides are
+proportional. So the answer to "what ticket size pays for the ~$1.27 fixed overhead" is: none,
+because the $1.27 is not the binding cost. The binding cost is the two swap legs, and ticket size
+cannot move it.
+
+Consequence for the operator: the lever is not size. It is fewer swaps per unit of fee (longer
+holds, less churn) or a higher fee yield per ticket. That is the same conclusion the
+`EXPECTED_PROFIT_HOLDING_MS` / `MIN_FEE_IL_RATIO` knobs act on, and it is why a ticket floor alone
+cannot rescue the book.
 
 ### So what floor is justified?
 
@@ -272,13 +294,28 @@ The issue states `readIdleCapitalUsd()` "for live returns only `holdings.get(USD
 SOL and prices them in one batch via `computeLiveIdleCapitalUsd` (`:163-170`), shipped in
 **#675** ("fix(idle-redeploy): count priced SOL/SPL holdings in live idle capital").
 
-The second half of the finding **still stands**, and it is the important half: candidate capture is
-gated on the per-pool position cap already being full —
-`poolPositionCount >= maxPositionsPerPool` in `isRedeployCaptureSite`
-(`engine/cycle/program-policy.ts:64-79`) — so with 0 open positions the pass has zero candidates
-and cannot rescue a drought (`shouldRunIdleRedeploy` additionally requires `candidateCount > 0`,
-`:91-97`). With `IDLE_REDEPLOY_ENABLED` defaulting to `false`
-(`engine/config/sections/strategy.ts:297`), the lane is inert on a stock config regardless.
+The second half of the finding is **directionally right for the wrong reason**, and the mechanism
+matters because it points follow-up work at the wrong fix. There are in fact **three** capture
+sites, not one:
+
+1. after every in-slot gate passes, whether or not the ENTER executes —
+   `engine/cycle/live-entry-lanes.ts:1514`;
+2. on an allocation rejection (`engine/cycle/live-entry-lanes.ts:1208`);
+3. the per-pool-cap fallback governed by `isRedeployCaptureSite`, which *does* require
+   `poolPositionCount >= maxPositionsPerPool` (`engine/cycle/program-policy.ts:64-79`).
+
+`isRedeployCaptureSite` restricts only site 3. Sites 1 and 2 call `captureIdleRedeployCandidate`
+without any per-pool-cap precondition, so an empty book *can* populate the queue. What is true is
+narrower and comes from where those sites sit: site 1 fires only for a pool that already cleared
+every in-slot gate (it was going to ENTER anyway), and site 2 only for a pool the allocation gate
+rejected on a full book. A pool stopped by the *quality* gates — the actual drought in #586 — never
+reaches either site, so the pass still cannot manufacture a candidate out of a gate rejection.
+That is the real limitation to fix, and it is different from the one the issue states.
+
+Separately, `IDLE_REDEPLOY_ENABLED` defaults to `false`
+(`engine/config/sections/strategy.ts:297`) and `shouldRunIdleRedeploy` requires
+`candidateCount > 0` (`engine/cycle/program-policy.ts:91-97`), so the lane is inert on a stock
+config regardless.
 
 ### On #590's question 5 (reporting)
 
@@ -364,6 +401,19 @@ the measured fee-per-close; (c) `FEE_DESTINATION=accumulate-sol`. Measure net SO
 now carries exact per-flow SOL legs, so this is comparable), retained-fee %, and modelled close
 costs (`liveCloseCostsUsd`) per arm. Nothing needs to ship to run it; promoting an arm would.
 
+**One trap that would silently void the experiment.** Destination dispatch sits behind the claim
+cadence, and the cadence starts at entry: `makeLivePositionRecord` stamps
+`lastFeeClaimAt: Date.now()` (`engine/cycle/live-entry.ts:459`), and the claim only becomes eligible
+after `FEE_CLAIM_INTERVAL_MS`, which defaults to 24h
+(`engine/config/sections/market-scan.ts:78-82`; gate at
+`engine/cycle/live-claim-fees.ts:749-751`). Against a 2.1h mean hold, no position reaches
+`applyClaimedFeesDestination` at all — its fees are swept by the exit instead, which books a
+`fee_claims` row tagged `exit_sweep` and never runs the destination branch. So with the default
+interval, arms (a), (b) and (c) are **identical by construction** and a null result proves nothing.
+The A/B must lower `FEE_CLAIM_INTERVAL_MS` to well under the holding period (so a live arm actually
+claims mid-hold) and confirm the treatment fired by checking for periodic `CLAIM` / `COMPOUND` /
+conversion events rather than assuming it. Sweeping `MIN_COMPOUND_FEES_USD` alone is not enough.
+
 ---
 
 ## Unknowns, stated rather than guessed
@@ -371,7 +421,9 @@ costs (`liveCloseCostsUsd`) per arm. Nothing needs to ship to run it; promoting 
 - Whether any part of the measured $1.27 entry overhead is irrecoverable, and in what proportion —
   requires `position_events` / EXIT metadata from a live DB.
 - The entry-prep slippage cost per close on this book — measured at entry but not reported.
-- Which specific extension set accounts for the 52.3% Token-2022 safety share — the screen emits
-  the reasons into the audit trail, not into a summary this checkout can read.
+- Which specific extension set accounts for the 52.3% Token-2022 safety share, and how it splits
+  between RPC fail-closed rows, unconditional dangerous-extension rejects, and the transfer-fee
+  subset that `ALLOW_TRANSFER_FEE_TOKENS` governs — the screen emits the reasons into the audit
+  trail, not into a summary this checkout can read.
 - The realized effect of `CONFIDENCE_THRESHOLD=0.60` on net-of-cost PnL — needs the paper A/B the
   issue already asks for.
