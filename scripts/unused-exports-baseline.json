@@ -389,7 +389,6 @@
     "engine/token-risk-service.ts::fetchTokenRisks",
     "engine/token-risk-service.ts::MAX_TOKEN_RISK_PREFETCH_MINTS",
     "engine/token-risk-service.ts::parseTokenRiskEntry",
-    "engine/toxic-gap.ts::TOXIC_GAP_DEFAULTS",
     "engine/tx-landing.ts::DEFAULT_LANDING_MAX_WAIT_MS",
     "engine/tx-landing.ts::DEFAULT_LANDING_POLL_INTERVAL_MS",
     "engine/tx-landing.ts::DEFAULT_REBROADCAST_INTERVAL_MS",

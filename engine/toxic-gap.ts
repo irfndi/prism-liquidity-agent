@@ -44,19 +44,6 @@ export interface ToxicGapVerdict {
   reason: string;
 }
 
-/**
- * Defaults: `maxReferenceAgeMs` 5000 — a venue-price gap is only an arbitrage
- * signal while both prices are contemporaneous; Jupiter reference prices
- * refresh per cycle, and a gap against a reference older than a few seconds
- * mostly measures staleness. `excessThresholdBps` 0 — any excess over the fee
- * band is toxic, the simplest calibration starting point; shadow calibration
- * may raise it once measured gaps are compared against realized flow toxicity.
- */
-export const TOXIC_GAP_DEFAULTS = {
-  maxReferenceAgeMs: 5_000,
-  excessThresholdBps: 0,
-} as const;
-
 function unknownVerdict(reason: string): ToxicGapVerdict {
   return { known: false, toxic: false, gapBps: null, feeBandBps: null, excessBps: null, reason };
 }
