@@ -447,8 +447,7 @@ const UPPER_BIN = ACTIVE_ID + HALF_RANGE;
  * Bins per position, derived from the exported shares-slice geometry:
  * length = LIQUIDITY_SHARES_OFFSET + bins × 16 (the share width).
  */
-const POSITION_BIN_COUNT =
-  (POSITION_SHARES_SLICE.length - POSITION_LIQUIDITY_SHARES_OFFSET) / 16;
+const POSITION_BIN_COUNT = (POSITION_SHARES_SLICE.length - POSITION_LIQUIDITY_SHARES_OFFSET) / 16;
 
 function positionSharesBytes(): Buffer {
   const data = Buffer.alloc(POSITION_SHARES_SLICE.length);
