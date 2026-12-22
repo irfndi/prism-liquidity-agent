@@ -59,6 +59,7 @@ bun run test:tear     # deterministic @anomaly/tear simulations
 bun run test:mutation # curated mutation smoke gate (weekly + on-demand)
 bun run test:lint-rules # anti-slop Oxlint rule tests (REQUIRES Node >= 22 — RuleTester refuses Bun; CI lint job pins Node)
 bun run docs:audit    # agent-facing doc claims vs repo truth
+bun run knip          # dead-code audit (knip; shrink-only .knip-suppressions.json)
 bun run verify:lean   # Lean 4 kernels + proofs (lake build)
 bun run verify:tla    # pure Everystate TLA+ (ZERO Java; fixed + negative controls)
 bun run verify        # full gate: toolchain, boundaries, lint/format/docs, Lean, tests, Rust, TLA+
@@ -435,11 +436,20 @@ isolated, read-only data path and are never added to `marketScanPools`,
 
 ## Testing
 
+- **Knip dead-code audit.** `bun run knip` runs `knip-bun` (Bun is required
+  because `vitest.config.ts` refuses Node) over unused files, dependencies,
+  unresolved imports, duplicate exports, and unused exports/types. Existing
+  debt is snapshotted in shrink-only `.knip-suppressions.json` (`bun run knip`
+  includes `--check-suppressions`); new dead code fails. After deleting dead
+  symbols, run `bun run knip:prune` to shrink the ledger. `bigint-buffer`
+  (tsdown alias target) and `everystate` (TLA+ shell runner) are ignored in
+  `knip.json`.
 - **The gate is `bun run verify`** (`scripts/verify.sh`): the toolchain matrix
   (`check:toolchain`) + import boundaries (`check:boundaries` — engine never
   imports cli/ops/bench, only `run-engine.ts` imports `program.ts`), typecheck
   (incl. `noUnusedLocals`/`noUnusedParameters`) + lint + format + docs audit
-  (`docs:audit`), Lean proofs (`verify:lean`: `lake build` in `native/lean`,
+  (`docs:audit`) + knip dead-code gate (`knip`; shrink-only
+  `.knip-suppressions.json`, prune with `bun run knip:prune`), Lean proofs (`verify:lean`: `lake build` in `native/lean`,
   zero `sorry`, `prism-kernels main` == `300`), the full vitest suite, Rust host
   tests (when cargo is installed: `cargo fmt --check` + `cargo test` with
   `LEAN_BIN` pointing at the built kernels), pure Everystate TLA+ (`verify:tla`:

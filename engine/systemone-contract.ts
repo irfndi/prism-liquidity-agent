@@ -897,6 +897,3 @@ export function annotateSystemOneProposalSanity(input: {
       : `[systemone-proposal-sanity] sanity ${score.toFixed(2)} >= ${threshold.toFixed(2)}`,
   };
 }
-
-/** Alias kept explicit for callers that prefer the long form. */
-export const systemOneProposalSanityAnnotation = annotateSystemOneProposalSanity;

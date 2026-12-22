@@ -1,0 +1,38 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "entry": [
+    "engine/run-engine.ts",
+    "scripts/**/*.ts",
+    "evals/**/*.eval.ts",
+    "bench/*.tear.ts",
+    "bench/systemone-backtest.ts",
+    "bench/prismd-parity-compare.ts",
+    "ops/close-stale-paper.ts",
+    "ops/fetch-history.ts",
+    "ops/damm-recorder.ts",
+    "tools/oxlint/anti-slop/index.ts",
+    "tools/oxlint/anti-slop/effect/index.ts"
+  ],
+  "project": [
+    "engine/**/*.ts",
+    "cli/**/*.tsx",
+    "cli/**/*.ts",
+    "ops/**/*.ts",
+    "scripts/**/*.ts",
+    "bench/**/*.ts",
+    "evals/**/*.ts",
+    "types/**/*.ts",
+    "tools/**/*.ts"
+  ],
+  "ignoreDependencies": [
+    "bigint-buffer",
+    "everystate"
+  ],
+  "ignoreBinaries": [
+    "gpg",
+    "lake"
+  ],
+  "ignoreUnresolved": [
+    "^cli/index\\.ts$"
+  ]
+}
