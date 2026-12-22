@@ -522,11 +522,28 @@ export function rateLimitCooldownMs<T>(
  */
 export class RateLimitCooldown {
   private coolingUntilMs = 0;
+  private trippedAtMs = 0;
 
   trip<T>(err: T, nowMs = Date.now(), fallbackMs = RATE_LIMIT_COOLDOWN_FALLBACK_MS): number {
     const untilMs = nowMs + rateLimitCooldownMs(err, fallbackMs);
-    if (untilMs > this.coolingUntilMs) this.coolingUntilMs = untilMs;
+    if (untilMs > this.coolingUntilMs) {
+      this.coolingUntilMs = untilMs;
+      this.trippedAtMs = nowMs;
+    }
     return Math.max(0, this.coolingUntilMs - nowMs);
+  }
+
+  /**
+   * Clear a window only when it was already in place when `attemptStartedAtMs`
+   * began. Two reads can select the same endpoint before either completes; if
+   * one is rate-limited and the other then succeeds, the success must not erase
+   * the cooldown its sibling just set — `clear()` would, and the next call would
+   * be sent straight back to the endpoint that just refused us.
+   */
+  clearIfTrippedBefore(attemptStartedAtMs: number): void {
+    if (this.trippedAtMs > attemptStartedAtMs) return;
+    this.coolingUntilMs = 0;
+    this.trippedAtMs = 0;
   }
 
   isCooling(nowMs = Date.now()): boolean {

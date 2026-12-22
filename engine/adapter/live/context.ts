@@ -419,8 +419,13 @@ export function createAdapterRuntimeContext(
             );
           }
           tried.add(endpoint);
+          const attemptStartedAtMs = Date.now();
           return run(endpoint).pipe(
-            Effect.tap(() => Effect.sync(() => endpoint.rateLimitCooldown.clear())),
+            Effect.tap(() =>
+              Effect.sync(() =>
+                endpoint.rateLimitCooldown.clearIfTrippedBefore(attemptStartedAtMs),
+              ),
+            ),
             Effect.catch((err) => {
               // AX-X 429 dampening + long 401/402/403 quarantine +
               // capability rotation: park a bad leg for its Retry-After
@@ -846,8 +851,13 @@ export function createAdapterRuntimeContext(
             );
             if (endpoint === undefined) return fallbackToReadPool();
             tried.add(endpoint);
+            const attemptStartedAtMs = Date.now();
             return runSendOnEndpoint(endpoint, serialized, options).pipe(
-              Effect.tap(() => Effect.sync(() => endpoint.rateLimitCooldown.clear())),
+              Effect.tap(() =>
+                Effect.sync(() =>
+                  endpoint.rateLimitCooldown.clearIfTrippedBefore(attemptStartedAtMs),
+                ),
+              ),
               Effect.catch((err) => {
                 evidence.record(err);
                 if (isRateLimitError(err)) {

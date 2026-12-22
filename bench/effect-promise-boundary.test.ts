@@ -19,17 +19,90 @@ import { Cause, Effect, Exit } from "effect";
 
 const rejectAlways = () => Promise.reject(new Error("transport failure"));
 
+function isQuoteChar(char: string): boolean {
+  return char === '"' || char === "'" || char === "`";
+}
+
+function bracketDelta(char: string): number {
+  if (char === "(" || char === "[" || char === "{") return 1;
+  if (char === ")" || char === "]" || char === "}") return -1;
+  return 0;
+}
+
+/** Index just past the closing quote of a literal starting at `start`. */
+function skipQuoted(source: string, start: number, quote: string): number {
+  let index = start + 1;
+  while (index < source.length) {
+    const char = source.charAt(index);
+    if (char === "\\") {
+      index += 2;
+      continue;
+    }
+    index += 1;
+    if (char === quote) break;
+  }
+  return index;
+}
+
+/**
+ * Quote-aware paren matching. A `)` inside a string or template literal is data,
+ * not a call boundary: `Effect.promise(() => readValue(")"))` closes at the
+ * argument list, not at the quote character.
+ */
 function closeParen(source: string, openIndex: number): number {
   let depth = 0;
-  for (let index = openIndex; index < source.length; index += 1) {
-    const char = source[index];
-    if (char === "(") depth += 1;
-    else if (char === ")") {
-      depth -= 1;
-      if (depth === 0) return index;
+  let index = openIndex;
+  while (index < source.length) {
+    const char = source.charAt(index);
+    if (isQuoteChar(char)) {
+      index = skipQuoted(source, index, char);
+      continue;
     }
+    depth += bracketDelta(char);
+    if (depth === 0 && char === ")") return index;
+    index += 1;
   }
   return -1;
+}
+
+/**
+ * Split a call's argument list at top-level commas, ignoring separators inside
+ * nested calls, strings and template literals.
+ */
+function splitTopLevelArguments(inner: string): ReadonlyArray<string> {
+  const args: string[] = [];
+  let depth = 0;
+  let current = "";
+  let index = 0;
+  while (index < inner.length) {
+    const char = inner.charAt(index);
+    if (isQuoteChar(char)) {
+      const stop = skipQuoted(inner, index, char);
+      current += inner.slice(index, stop);
+      index = stop;
+      continue;
+    }
+    depth += bracketDelta(char);
+    if (char === "," && depth === 0) {
+      args.push(current.trim());
+      current = "";
+      index += 1;
+      continue;
+    }
+    current += char;
+    index += 1;
+  }
+  if (current.trim().length > 0) args.push(current.trim());
+  return args;
+}
+
+/** The combinators a `.pipe(...)` chain applies, at the pipe's own top level. */
+function pipeCombinators(chain: string): ReadonlyArray<string> {
+  const open = chain.indexOf("(");
+  if (open < 0) return [];
+  const close = closeParen(chain, open);
+  if (close < 0) return [];
+  return splitTopLevelArguments(chain.slice(open + 1, close));
 }
 
 /**
@@ -53,8 +126,14 @@ function promiseCatchOffenders(source: string): ReadonlyArray<number> {
     const pipeClose = closeParen(tail, 5);
     if (pipeClose < 0) continue;
     const chain = tail.slice(0, pipeClose + 1);
-    const recoversWithCatch = /\bEffect\.catch(All)?\s*\(/.test(chain);
-    const recoversWithCause = /\bEffect\.catchCause\s*\(/.test(chain);
+    // Judge the combinators the PIPE itself applies. A `catchCause` nested inside
+    // a `catch` callback never sees the outer defect, so it cannot be counted as
+    // recovery — that was the hole this guard existed to close.
+    const combinators = pipeCombinators(chain);
+    const recoversWithCatch = combinators.some((entry) =>
+      /^Effect\.catch(All)?\s*[(<]/.test(entry),
+    );
+    const recoversWithCause = combinators.some((entry) => /^Effect\.catchCause\s*[(<]/.test(entry));
     if (recoversWithCatch && !recoversWithCause) {
       offenders.push(source.slice(0, start).split("\n").length);
     }
@@ -128,6 +207,34 @@ describe("promiseCatchOffenders (scanner, with negative controls)", () => {
       "  Effect.catch(() => Effect.succeed(null)),",
       ");",
       "const b = Effect.promise(() => countBytes());",
+    ].join("\n");
+    expect(promiseCatchOffenders(fixed)).toEqual([]);
+  });
+
+  it("still flags a call whose argument contains a closing paren inside a string", () => {
+    const broken = [
+      'return Effect.promise(() => readValue(")")).pipe(',
+      "  Effect.catch(() => Effect.succeed(null)),",
+      ");",
+    ].join("\n");
+    expect(promiseCatchOffenders(broken)).toEqual([1]);
+  });
+
+  it("still flags a catch whose callback nests a catchCause", () => {
+    const broken = [
+      "const gate = Effect.promise(rejectAlways).pipe(",
+      "  Effect.catch(() => Effect.void.pipe(Effect.catchCause(() => Effect.void))),",
+      ");",
+    ].join("\n");
+    expect(promiseCatchOffenders(broken)).toEqual([1]);
+  });
+
+  it("does not treat a comma inside a nested call or string as a pipe argument break", () => {
+    const fixed = [
+      'const gate = Effect.promise(() => consult("a,b", { x: 1 })).pipe(',
+      "  Effect.tap((value) => Effect.log(`got ${value}`)),",
+      "  Effect.catchCause(() => Effect.void),",
+      ");",
     ].join("\n");
     expect(promiseCatchOffenders(fixed)).toEqual([]);
   });

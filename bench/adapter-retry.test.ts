@@ -525,6 +525,28 @@ describe("RateLimitCooldown", () => {
     expect(cooldown.isCooling(1_500)).toBe(false);
     expect(cooldown.remainingMs(1_500)).toBe(0);
   });
+
+  it("a success clears a window that predates it, but never one a concurrent 429 set", () => {
+    // Read A starts at t=1000; read B starts at t=1001 and is rate-limited at
+    // t=1002. A then succeeds. A's success must not erase B's cooldown, or the
+    // next call goes straight back to the endpoint that just refused us.
+    const raced = new RateLimitCooldown();
+    raced.trip(new Error("429"), 1_002);
+    raced.clearIfTrippedBefore(1_000);
+    expect(raced.isCooling(1_500)).toBe(true);
+
+    // A window already in place when the attempt started is stale: this
+    // attempt just proved the endpoint serves again.
+    const stale = new RateLimitCooldown();
+    stale.trip(new Error("429"), 900);
+    stale.clearIfTrippedBefore(1_000);
+    expect(stale.isCooling(1_500)).toBe(false);
+
+    // Untripped endpoints stay untripped.
+    const fresh = new RateLimitCooldown();
+    fresh.clearIfTrippedBefore(1_000);
+    expect(fresh.isCooling(1_500)).toBe(false);
+  });
 });
 
 // ── isAmbiguousSendFailure ────────────────────────────────────────
