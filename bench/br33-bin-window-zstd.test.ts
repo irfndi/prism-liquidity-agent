@@ -29,7 +29,6 @@ import { AuditLive } from "../engine/audit-service.js";
 import { ConfigService } from "../engine/config-service.js";
 import { DbLive } from "../engine/db-service.js";
 import {
-  POSITION_BASE_BIN_COUNT,
   POSITION_LB_PAIR_OFFSET,
   POSITION_LIQUIDITY_SHARES_OFFSET,
   POSITION_SHARES_SLICE,
@@ -444,11 +443,18 @@ const POSITION_PUBKEY = new PublicKey(
 const LOWER_BIN = ACTIVE_ID - HALF_RANGE;
 const UPPER_BIN = ACTIVE_ID + HALF_RANGE;
 
+/**
+ * Bins per position, derived from the exported shares-slice geometry:
+ * length = LIQUIDITY_SHARES_OFFSET + bins × 16 (the share width).
+ */
+const POSITION_BIN_COUNT =
+  (POSITION_SHARES_SLICE.length - POSITION_LIQUIDITY_SHARES_OFFSET) / 16;
+
 function positionSharesBytes(): Buffer {
   const data = Buffer.alloc(POSITION_SHARES_SLICE.length);
   Buffer.from(POSITION_V2_DISCRIMINATOR).copy(data, 0);
   new PublicKey(POSITION_POOL).toBuffer().copy(data, POSITION_LB_PAIR_OFFSET);
-  for (let bin = 0; bin < POSITION_BASE_BIN_COUNT; bin += 1) {
+  for (let bin = 0; bin < POSITION_BIN_COUNT; bin += 1) {
     const binId = LOWER_BIN + bin;
     // Liquidity concentrates around the active bin (the production shape).
     if (Math.abs(binId - ACTIVE_ID) > 6) continue;
@@ -618,7 +624,12 @@ describe("BR33 base64+zstd position-mark slices", () => {
   });
 });
 
-describe("BR33 base64+zstd fallbacks (runs last: these arm the encoding latch)", () => {
+/**
+ * The provider that IGNORES the encoding (answers plain base64). Runs last
+ * because it arms the process-wide encoding latch; a corrupt-frame case that
+ * needs to observe a zstd REQUEST lives in `br33-zstd-corrupt-frame.test.ts`.
+ */
+describe("BR33 base64+zstd fallbacks (runs last: this arms the encoding latch)", () => {
   let uninstallMeter: (() => void) | null = null;
   let restoreFetch: (() => void) | null = null;
 
@@ -655,29 +666,5 @@ describe("BR33 base64+zstd fallbacks (runs last: these arm the encoding latch)",
       (windowResponses?.requestWireBytes ?? 0) + (windowResponses?.responseWireBytes ?? 0);
     expect(ignoredWindowBytes).toBeGreaterThan(0);
     expect(ignoredWindowBytes).toBeLessThanOrEqual(wire(legacy) * 1.2);
-  });
-
-  it("never serves an undecodable zstd payload as reserve data", async () => {
-    restoreFetch = stubRpc("corrupt-zstd");
-    uninstallMeter = installWireMeter();
-    setWireMeterEnabled(true);
-    snapshotAndResetWireBytes();
-
-    const { bins } = await Effect.runPromise(
-      Effect.provide(
-        Effect.gen(function* () {
-          const adapter = yield* AdapterService;
-          yield* adapter.prefetchActiveSlices!(POOLS);
-          const binArray = yield* adapter.getBinArray(POOLS[0]!);
-          return { bins: binArray.bins.length, reservesKnown: binArray.reservesKnown };
-        }),
-        makeAdapterLayer(),
-      ),
-    );
-    // An undecodable payload is an anomaly, never reserve data: the strict
-    // prefetch fails and the batched read downgrades to base64 once, which
-    // this fixture answers correctly — so the bins are the real ones, not
-    // whatever the corrupt frame decoded to.
-    expect(bins).toBe(HALF_RANGE * 2 + 1);
   });
 });

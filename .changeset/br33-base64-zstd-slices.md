@@ -17,8 +17,19 @@ a failed batch is retried a single time on base64, and a process-wide latch
 then keeps every later slice read on base64, so an unsupported endpoint pays
 one round-trip rather than one per pool per cycle.
 
+Three fallbacks keep the change invisible when a provider disagrees. A
+transport failure on one bin array of a boundary-crossing window still
+propagates to the SDK path instead of decoding as an absent account (an absent
+account zero-fills that array, which reported an incomplete window as known
+reserves). An encoding refusal is no longer mistaken for a batch-protocol
+capability gap, so a single-endpoint profile keeps batching its downgraded
+retries instead of disabling batches for the rest of the process. An
+undecodable frame is rejected and retried on base64, never served as data.
+
 Measured: a whole 40-pool scan cycle through the real adapter drops from
 383,396 B to 76,089 B (80.2%) with the request count unchanged; live mainnet
 spot checks were 8,129 B → 826 B on an idle pool and 8,129 B → 2,793 B on a
 stocked one. `bench/br33-bin-window-zstd.test.ts` proves the reduction against
-a frozen fixture, plus the latch and undecodable-payload fallbacks.
+a frozen fixture, and the encoding-latch and payload-tag fallbacks; the three
+failure paths above are pinned by `bench/br33-zstd-fallback.test.ts` and
+`bench/br33-zstd-corrupt-frame.test.ts`.

@@ -2,7 +2,7 @@ import { zstdDecompressSync } from "node:zlib";
 import { Connection, PublicKey, type AccountInfo } from "@solana/web3.js";
 import { Effect } from "effect";
 import { createLogger } from "../../logger.js";
-import { isCircuitBreakerOpenError } from "../../adapter-retry.js";
+import { isCircuitBreakerOpenError, isUnsupportedEncodingError } from "../../adapter-retry.js";
 import {
   BIN_ARRAY_BINS_OFFSET,
   BIN_SLOT_SIZE,
@@ -553,9 +553,11 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
         },
       ]).pipe(
         Effect.map((batch) => batch[0] ?? null),
-        Effect.catch(() =>
-          fetchBase64ArrayWindow(pda, window).pipe(Effect.catch(() => Effect.succeed(null))),
-        ),
+        // A failed encoded read falls back to the individual base64 read, but
+        // its ERROR still propagates: a transport failure is not a confirmed
+        // absent account (zero-filling here would report known reserves from
+        // an incomplete window). Only a null answer stays null.
+        Effect.catch(() => fetchBase64ArrayWindow(pda, window)),
       );
       const bins = decodeSlicedArrayWindowBytes(bytes, window, activeId, decimalsX, decimalsY);
       if (bins === null) return null;
@@ -636,7 +638,16 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     if (!isObject(entry)) throw new Error("RPC batch entry missing");
     const error = entry["error"];
     if (error !== undefined && error !== null) {
-      throw new Error(`RPC batch error: ${JSON.stringify(error)}`);
+      // An ENCODING refusal must not read as a batch-protocol capability
+      // failure: the endpoint happily accepts batches. Keep that word out of
+      // the message so `isJsonRpcBatchUnsupportedError` cannot learn
+      // `supportsBatch = false` from it (the downgraded retry then succeeds
+      // on the same endpoint instead of skipping it forever).
+      const detail = JSON.stringify(error);
+      if (isUnsupportedEncodingError(detail)) {
+        throw new Error(`RPC slice encoding refused: ${detail}`);
+      }
+      throw new Error(`RPC batch error: ${detail}`);
     }
     const result = entry["result"];
     if (!isObject(result)) throw new Error("RPC batch result missing");

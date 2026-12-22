@@ -102,8 +102,15 @@ returns a partial account set as if it were the wallet's positions.
   yields correct bytes; a failed zstd batch is retried once on base64 and the
   process-wide `zstdSlicesDisabled` latch then keeps every later read on
   base64 (one round-trip, never one per pool per cycle). An undecodable zstd
-  payload is an ANOMALY (inflates to nothing, fails the length check) and
-  takes the unchanged SDK fallback — it is never served as reserve data.
+  payload is an ANOMALY (inflates to nothing, fails the length check) and the
+  read retries on base64 — it is never served as reserve data. Two adjacent
+  shortcuts are ruled out by test: a slice READ error still propagates to the
+  SDK path (it must never decode as an absent account, which zero-fills that
+  bin array and reports an incomplete window as known reserves — see
+  `fetchSlicedArrayWindow`), and an encoding refusal never learns
+  `supportsBatch = false` (`isUnsupportedEncodingError` short-circuits
+  `isJsonRpcBatchUnsupportedError`), because that endpoint still accepts
+  batches and the downgraded retry needs one.
 - `engine/wire-meter.ts`: `installWireMeter`, `snapshotAndResetWireBytes`,
   `settleWireMeterResponses` — the meter that proves wire reductions.
 - Formal:
@@ -173,7 +180,12 @@ read; drop the `supportsBatch = false` learning line in `rpcCall`; serve
 complete. For the slice encoding: decode a `base64+zstd` payload without
 inflating, skip the length check after inflating, or drop the
 `zstdSlicesDisabled` latch (then `bench/br33-bin-window-zstd.test.ts` fails
-on the wire-bytes floor, the latch assertion, or the undecodable fallback).
+on the wire-bytes floor or the latch assertion, and
+`bench/br33-zstd-corrupt-frame.test.ts` on the undecodable payload). Restore
+the swallow on the base64 fallback in `fetchSlicedArrayWindow` and
+`bench/br33-zstd-fallback.test.ts` fails on the fabricated-reserve case;
+make `isJsonRpcBatchUnsupportedError` ignore the encoding guard and it fails
+on the batch-capability case.
 
 ## Scope and limits
 
