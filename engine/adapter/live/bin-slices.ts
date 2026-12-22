@@ -644,7 +644,11 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
       // `supportsBatch = false` from it (the downgraded retry then succeeds
       // on the same endpoint instead of skipping it forever).
       const detail = JSON.stringify(error);
-      if (isUnsupportedEncodingError(detail)) {
+      // Any error on a request that ASKED for zstd is an encoding refusal, whatever
+      // the provider's wording — classifying on the phrase "encoding" missed refusals
+      // worded "base64+zstd is not supported", whose wrapper text then matched the
+      // batch-capability classifier and disabled batching for the whole process.
+      if (queryWantedZstd || isUnsupportedEncodingError(detail)) {
         throw new Error(`RPC slice encoding refused: ${detail}`);
       }
       throw new Error(`RPC batch error: ${detail}`);

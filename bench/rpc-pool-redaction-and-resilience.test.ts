@@ -804,6 +804,26 @@ describe("sticky-primary RPC pool failover + quarantine", () => {
         ),
       ),
     ).toBe(false);
+    // A payload-encoding refusal is not a refused batch protocol, and the phrase
+    // list alone cannot tell them apart: "not supported" is a batch-rejection
+    // phrase, so a wrapper that says "RPC batch error: … not supported" WOULD be
+    // learned as a capability failure and disable batching for the process. That
+    // is why the slice reader classifies a refusal on a zstd request by the
+    // request itself rather than by the provider's wording, and throws the
+    // encoding form instead.
+    expect(
+      isJsonRpcBatchUnsupportedError(
+        new Error("RPC slice encoding refused: base64+zstd is not supported"),
+      ),
+    ).toBe(false);
+    expect(
+      isJsonRpcBatchUnsupportedError(
+        new Error('RPC batch error: {"message":"unsupported encoding: base64+zstd"}'),
+      ),
+    ).toBe(false);
+    expect(
+      isJsonRpcBatchUnsupportedError(new Error("RPC batch error: base64+zstd is not supported")),
+    ).toBe(true);
   });
 
   it("treats -32601 / method-disabled as a capability failure that rotates immediately", async () => {
