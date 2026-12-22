@@ -15,7 +15,8 @@
     "rebalancing",
     "solana"
   ],
-  "license": "MIT",
+  "author": "irfndi <join.mantap@gmail.com>",
+  "license": "BUSL-1.1",
   "bin": {
     "prism": "./scripts/prism.sh"
   },

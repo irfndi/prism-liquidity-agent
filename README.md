@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/irfndi/prism-liquidity-agent/actions/workflows/ci.yml"><img src="https://github.com/irfndi/prism-liquidity-agent/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status" /></a>
-  <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
+  <img src="https://img.shields.io/badge/license-BUSL_1.1-orange" alt="Business Source License 1.1" />
   <img src="https://img.shields.io/badge/Bun-1.5-black" alt="Bun 1.5" />
   <img src="https://img.shields.io/badge/Solana-Meteora_DLMM-9945FF" alt="Solana / Meteora DLMM" />
   <img src="https://img.shields.io/badge/Lean_4_%2B_TLA%2B-Verified-16a34a" alt="Lean 4 + TLA+ Verified" />
@@ -101,6 +101,14 @@ Additional references: [llms.txt](llms.txt) for the machine-readable index, [ski
 
 ## Security and risk disclaimer
 
-Prism is open-source software provided under the MIT License, without warranty. Live trading on Solana is experimental and can lose funds through smart-contract bugs, oracle and pricing errors, slippage, MEV, RPC outages, token freeze or transfer-fee behavior, and network congestion. Paper trading is the default; live execution requires an explicit wallet key and `PAPER_TRADING=false`. Run `prism doctor`, start in paper mode, review the risk gates and position caps, and test with small size before committing real capital. This is not financial advice.
+Prism is source-available software provided under the Business Source License 1.1 (`BUSL-1.1`), without warranty. Personal, non-commercial, evaluation, testing, research, and paper-trading use are permitted; live trading with real funds, commercial or production use, and hosted or managed service offerings require a commercial license from irfndi at [join.mantap@gmail.com](mailto:join.mantap@gmail.com). Versions previously released under the MIT License remain MIT; each version first distributed under `BUSL-1.1` converts to Apache License 2.0 on December 22, 2030. Live trading on Solana is experimental and can lose funds through smart-contract bugs, oracle and pricing errors, slippage, MEV, RPC outages, token freeze or transfer-fee behavior, and network congestion. Paper trading is the default; live execution requires an explicit wallet key and `PAPER_TRADING=false`. Run `prism doctor`, start in paper mode, review the risk gates and position caps, and test with small size before committing real capital. This is not financial advice.
 
 Never commit `.env`, wallet private keys, API keys, or credential-bearing RPC URLs. Secrets belong only in `.env` with mode `0600` or in the process environment for services; `config.toml` and the database sidecar are for non-secret settings. Release bundles verify SHA-256 checksums, and the Secret Scan workflow runs gitleaks on every pull request and push to `main`.
+
+## License
+
+Prism is **source-available** under the [Business Source License 1.1](LICENSE) (`BUSL-1.1`). See [LICENSE](LICENSE) for the full terms and parameters.
+
+- **Free:** personal, non-commercial, evaluation, testing, research, and paper-trading (simulated) use.
+- **Commercial license required:** live trading with real funds, commercial or production use, and offering Prism as a hosted or managed service. Contact [join.mantap@gmail.com](mailto:join.mantap@gmail.com).
+- **Change date:** each version first distributed under `BUSL-1.1` converts to Apache License 2.0 on December 22, 2030; versions previously released under MIT remain MIT.

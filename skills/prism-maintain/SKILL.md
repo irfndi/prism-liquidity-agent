@@ -6,7 +6,7 @@ description: >
   hotspots, and enforce the anti-slop type discipline. Use when the user asks
   about "complexity", "refactor", "hotspot", "maintainability", "code health",
   "anti-slop", "lint rules", or "clean up" the Prism repo.
-license: MIT
+license: BUSL-1.1
 author: irfndi
 homepage: https://github.com/irfndi/prism-liquidity-agent
 tags: [typescript, effect-ts, refactoring, complexity, lint, maintainability]

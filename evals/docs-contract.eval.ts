@@ -106,7 +106,7 @@ export const docsChecks: readonly EvalCheck[] = [
       assert(frontmatter !== null, "skills/prism/SKILL.md must start with YAML frontmatter");
       const block = frontmatter[1] ?? "";
       assertMatch(block, /^name:\s*prism\s*$/m, "skill name");
-      assertMatch(block, /^license:\s*MIT\s*$/m, "skill license");
+      assertMatch(block, /^license:\s*BUSL-1\.1\s*$/m, "skill license");
       const version = /^version:\s*"([^"]+)"\s*$/m.exec(block)?.[1];
       assertEqual(version, packageVersion(), "skill version must match package.json");
       assertMatch(
