@@ -156,6 +156,15 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           priorAprs: aprObs.filter((o) => o.at !== observedAtMs).map((o) => o.apr),
         };
       }
+      if (appended.resetOnClockBackstep) {
+        // The clock moved behind the persisted head: real time since those
+        // prints is unmeasurable, so the streak restarts at this observation.
+        logger.warn("[runner-apr-ring] clock reads behind the persisted ring; streak restarted", {
+          pool: poolAddress,
+          resetFrom: aprObs[0]?.at ?? null,
+          observedAt: appended.at,
+        });
+      }
       yield* rt.db
         .setMetadata(`aprob:${poolAddress}`, JSON.stringify(appended.ring))
         .pipe(Effect.catch(() => Effect.void));

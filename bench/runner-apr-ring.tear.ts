@@ -42,6 +42,12 @@ interface Observation {
   readonly identityAt: number | null;
   /** Clock the streak check ran at (the engine's `now` for this print). */
   readonly countedAt: number;
+  /** Head timestamp before this print was offered (null on an empty ring). */
+  readonly previousHeadAt: number | null;
+  /** The wall clock this print was offered on (its own reading, never the stamp). */
+  readonly clockAt: number;
+  /** The ring was restarted because the clock read behind the head. */
+  readonly resetOnClockBackstep: boolean;
   readonly apr: number;
   readonly consecutiveCount: number;
   readonly appended: boolean;
@@ -72,6 +78,55 @@ function parseRing(raw: string | null): RunnerAprObservation[] {
   return Array.isArray(parsed) ? (parsed as RunnerAprObservation[]) : [];
 }
 
+function runClockOrRestart(app: App, a: Extract<Act, { op: "advance" | "restart" }>): Reply {
+  if (a.op === "advance") {
+    app.now += a.byMs;
+    return { op: a.op, appended: false, count: 0 };
+  }
+  // A fresh process: the ring is rebuilt from the persisted metadata only.
+  app.ring = parseRing(app.metadata);
+  return { op: a.op, appended: false, count: app.ring.length };
+}
+
+/** One APR print (universe-served with an identity, or a fresh detail print). */
+function runObserve(app: App, a: Extract<Act, { op: "observeServed" | "observeFresh" }>): Reply {
+  const identityAt = a.op === "observeServed" ? app.now - a.stalePrintMs : null;
+  const clockAt = app.now;
+  const previousHeadAt = app.ring[0]?.at ?? null;
+  const appended = appendRunnerAprObservation({
+    ring: app.ring,
+    at: clockAt,
+    identityAt,
+    apr: a.apr,
+    maxEntries: MAX_RUNNER_CONFIRM_CYCLES,
+  });
+  if (appended.appended) {
+    app.ring = appended.ring;
+    app.metadata = JSON.stringify(appended.ring);
+  }
+  const countedAt = appended.appended
+    ? Math.max(clockAt, appended.at)
+    : (app.ring[0]?.at ?? app.now);
+  const count = consecutiveAboveFloorObservations(
+    appended.appended ? appended.ring : app.ring,
+    FLOOR_APR,
+    countedAt,
+    MAX_GAP_MS,
+  );
+  app.last = {
+    at: appended.at,
+    identityAt,
+    countedAt,
+    previousHeadAt,
+    clockAt,
+    resetOnClockBackstep: appended.resetOnClockBackstep,
+    apr: a.apr,
+    consecutiveCount: count,
+    appended: appended.appended,
+  };
+  return { op: a.op, appended: appended.appended, count };
+}
+
 const aprHost = host<App, Act, Reply, Snap>({
   open: () => ({
     now: BASE_NOW,
@@ -80,46 +135,8 @@ const aprHost = host<App, Act, Reply, Snap>({
     last: null,
   }),
   act: (app, a) => {
-    if (a.op === "advance") {
-      app.now += a.byMs;
-      return { op: a.op, appended: false, count: 0 };
-    }
-    if (a.op === "restart") {
-      // A fresh process: the ring is rebuilt from the persisted metadata only.
-      app.ring = parseRing(app.metadata);
-      return { op: a.op, appended: false, count: app.ring.length };
-    }
-    const identityAt = a.op === "observeServed" ? app.now - a.stalePrintMs : null;
-    const clockAt = app.now;
-    const appended = appendRunnerAprObservation({
-      ring: app.ring,
-      at: clockAt,
-      identityAt,
-      apr: a.apr,
-      maxEntries: MAX_RUNNER_CONFIRM_CYCLES,
-    });
-    if (appended.appended) {
-      app.ring = appended.ring;
-      app.metadata = JSON.stringify(appended.ring);
-    }
-    const countedAt = appended.appended
-      ? Math.max(clockAt, appended.at)
-      : (app.ring[0]?.at ?? app.now);
-    const count = consecutiveAboveFloorObservations(
-      appended.appended ? appended.ring : app.ring,
-      FLOOR_APR,
-      countedAt,
-      MAX_GAP_MS,
-    );
-    app.last = {
-      at: appended.at,
-      identityAt,
-      countedAt,
-      apr: a.apr,
-      consecutiveCount: count,
-      appended: appended.appended,
-    };
-    return { op: a.op, appended: appended.appended, count };
+    if (a.op === "advance" || a.op === "restart") return runClockOrRestart(app, a);
+    return runObserve(app, a);
   },
   observe: (app) => ({
     now: app.now,
@@ -200,6 +217,32 @@ function assertFreshPrintAlwaysRecorded(snap: Snap): void {
   );
 }
 
+/** A clock reading at or behind the persisted head makes the real gap to those
+ *  prints unmeasurable, so their continuity cannot be shown. The observation is
+ *  still recorded, but the streak must restart at it: one fresh print must
+ *  never chain onto a stale history and satisfy the confirm window. */
+function assertClockBackstepRestartsStreak(snap: Snap): void {
+  const { last, ring } = snap;
+  if (last === null || !last.appended || last.identityAt !== null) return;
+  if (last.previousHeadAt === null || last.clockAt > last.previousHeadAt) return;
+  assert(
+    last.resetOnClockBackstep,
+    "clock-backstep-is-flagged",
+    `clock ${last.clockAt} behind head ${last.previousHeadAt} was not flagged as a restart`,
+  );
+  assert(
+    ring.length === 1 && ring[0]?.at === last.at,
+    "clock-backstep-restarts-streak",
+    `ring ${JSON.stringify(ring)} chained a print whose clock (${last.clockAt}) read behind head ${last.previousHeadAt}`,
+  );
+  const expected = last.apr >= FLOOR_APR ? 1 : 0;
+  assert(
+    last.consecutiveCount === expected,
+    "clock-backstep-counts-once",
+    `backstep print (apr ${last.apr}) counted ${last.consecutiveCount}, expected ${expected}`,
+  );
+}
+
 function assertSpikeNeverQualifies(snap: Snap): void {
   const { last, ring } = snap;
   if (last === null) return;
@@ -234,7 +277,7 @@ export default test<Act, undefined, { apr: typeof aprHost }>({
     "the runner APR confirmation ring never double-records a print, stays bounded and newest-first, survives restart, and never counts a stale or below-floor prefix",
   maxSteps: 10,
   hosts: { apr: aprHost },
-  cover: { "ring-holds-print": 50, "fresh-print-recorded": 20 },
+  cover: { "ring-holds-print": 50, "fresh-print-recorded": 20, "clock-backstep-reset": 10 },
   choices(): Choice<Act>[] {
     return [
       choice<Act>({ op: "observeServed", apr: 900, stalePrintMs: 0 }, 3),
@@ -254,11 +297,13 @@ export default test<Act, undefined, { apr: typeof aprHost }>({
     const snap = w.snapshots.apr;
     assertRingPersistence(snap);
     assertFreshPrintAlwaysRecorded(snap);
+    assertClockBackstepRestartsStreak(snap);
     assertCountIsPrefixLength(snap);
     assertSpikeNeverQualifies(snap);
     if (snap.ring.length > 0) w.collect("ring-holds-print");
     if (snap.last !== null && snap.last.identityAt === null && snap.last.appended) {
       w.collect("fresh-print-recorded");
     }
+    if (snap.last?.resetOnClockBackstep === true) w.collect("clock-backstep-reset");
   },
 });

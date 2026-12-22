@@ -316,9 +316,11 @@ export interface RunnerAprObservation {
 export interface RunnerAprAppendResult {
   readonly ring: RunnerAprObservation[];
   readonly appended: boolean;
-  /** Timestamp recorded for the head (the print's identity, or a monotonic
-   *  clock reading for a fresh print). */
+  /** Timestamp recorded for the head. */
   readonly at: number;
+  /** True when a clock reading at or behind the head forced the ring to
+   *  restart from this print (see below). */
+  readonly resetOnClockBackstep: boolean;
 }
 
 /**
@@ -333,8 +335,13 @@ export interface RunnerAprAppendResult {
  * - a fresh detail print has NO identity (`identityAt` null); it is a distinct
  *   observation by construction and must always be recorded, even when a
  *   corrected/earlier system clock puts its reading at or behind the persisted
- *   head. Such a print is stamped one tick past the head so the ring keeps its
- *   newest-first order instead of refusing the observation or inverting it.
+ *   head. A reading at or behind the head means the clock moved BACKWARDS, so
+ *   the real time since those older prints is unmeasurable: their continuity
+ *   with this print cannot be shown. The ring therefore restarts from this
+ *   print (streak 1) instead of stamping it past the head — a monotonic stamp
+ *   would turn an unknown gap into a 1 ms one and let one fresh print chain
+ *   onto a stale history, which is exactly the single-cycle spike the ring
+ *   exists to refuse.
  *
  * The ring keeps at most `maxEntries` prints.
  */
@@ -349,18 +356,25 @@ export function appendRunnerAprObservation(input: {
 }): RunnerAprAppendResult {
   const identityAt = input.identityAt ?? null;
   if (identityAt !== null && input.ring.some((observation) => observation.at >= identityAt)) {
-    return { ring: [...input.ring], appended: false, at: input.at };
+    return { ring: [...input.ring], appended: false, at: input.at, resetOnClockBackstep: false };
   }
   const head = input.ring[0];
-  const at =
-    identityAt !== null || head === undefined || input.at > head.at
-      ? (identityAt ?? input.at)
-      : head.at + 1;
+  const backstep = identityAt === null && head !== undefined && input.at <= head.at;
+  if (backstep) {
+    return {
+      ring: [{ at: input.at, apr: input.apr }],
+      appended: true,
+      at: input.at,
+      resetOnClockBackstep: true,
+    };
+  }
+  const at = identityAt ?? input.at;
   const bound = Number.isFinite(input.maxEntries) ? Math.max(1, Math.floor(input.maxEntries)) : 1;
   return {
     ring: [{ at, apr: input.apr }, ...input.ring].slice(0, bound),
     appended: true,
     at,
+    resetOnClockBackstep: false,
   };
 }
 
