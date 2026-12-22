@@ -102,9 +102,15 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     field: "maxEntrySizePct",
     min: 0,
     max: 1,
-    default: 0,
+    default: 0.1,
   },
-  { envKey: "MAX_ENTRY_SIZE_USD", kind: "number", field: "maxEntrySizeUsd", min: 10 },
+  {
+    envKey: "MAX_ENTRY_SIZE_USD",
+    kind: "number",
+    field: "maxEntrySizeUsd",
+    min: 10,
+    default: 10_000,
+  },
   { envKey: "CAPITAL_POLICY_ENABLED", kind: "boolean", field: "capitalPolicyEnabled" },
   {
     envKey: "CAPITAL_PER_POSITION_PCT",
