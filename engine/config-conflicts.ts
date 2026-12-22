@@ -5,6 +5,7 @@
  * choose the threshold change explicitly.
  */
 
+import { effectiveEntryMinTicketUsd } from "./entry-sizing.js";
 import { hotWindowEmptyDepthBandReason } from "./hot-window.js";
 
 type EntryCapConflictCode =
@@ -105,36 +106,61 @@ interface ResolvedTicketBounds {
   readonly equity: number | null;
 }
 
-function resolveStaticTicketFloor(
-  entrySizeFloorUsd: number | undefined,
-  minEntrySizeUsd: number | undefined,
-) {
-  const floor = nonNegativeFinite(entrySizeFloorUsd) ? entrySizeFloorUsd : 0;
-  const usdMin = nonNegativeFinite(minEntrySizeUsd) ? minEntrySizeUsd : 0;
-  return { min: Math.max(floor, usdMin), floorBinding: floor > usdMin };
+interface TicketAttributionTerms {
+  readonly floor: number;
+  readonly usdMin: number;
+  readonly staticFloor: number;
+  readonly minPct: number;
 }
 
-function pctOfEquity(equity: number | null, pct: number | undefined, fallback: number): number {
-  return equity !== null && positiveFinite(pct) ? equity * pct : fallback;
+/** Which knob is binding, derived from the same normalization the engine uses. */
+function ticketAttributionTerms(
+  input: MinTicketCapInput,
+  equity: number | null,
+): TicketAttributionTerms {
+  const floor = nonNegativeFinite(input.entrySizeFloorUsd) ? input.entrySizeFloorUsd : 0;
+  const usdMin = nonNegativeFinite(input.minEntrySizeUsd) ? input.minEntrySizeUsd : 0;
+  const minPct =
+    equity !== null && positiveFinite(input.minEntrySizePct) ? equity * input.minEntrySizePct : 0;
+  return { floor, usdMin, staticFloor: Math.max(floor, usdMin), minPct };
 }
 
+/**
+ * The doctor's read of the engine's own ticket bounds.
+ *
+ * `minTicket` is NOT computed here: it is `effectiveEntryMinTicketUsd`
+ * (`engine/entry-sizing.ts`), the one definition the execution tail enforces.
+ * Re-deriving
+ * `max(ENTRY_SIZE_FLOOR_USD, MIN_ENTRY_SIZE_USD, equity × MIN_ENTRY_SIZE_PCT)`
+ * in this module let the doctor advise an operator to change a knob the engine
+ * does not read. The individual terms below exist only to ATTRIBUTE the
+ * binding knob in the operator-facing message — never to produce the value.
+ * `bench/config-conflicts-min-ticket.test.ts` pins the agreement through the
+ * public conflict message, so this stays module-private.
+ */
 function resolveTicketBounds(input: MinTicketCapInput): ResolvedTicketBounds | null {
   if (!positiveFinite(input.maxEntrySizeUsd)) return null;
   const equity = nonNegativeFinite(input.equityUsd) ? input.equityUsd : null;
-  const staticFloor = resolveStaticTicketFloor(input.entrySizeFloorUsd, input.minEntrySizeUsd);
-  const minPct = pctOfEquity(equity, input.minEntrySizePct, 0);
+  const minTicket = effectiveEntryMinTicketUsd({
+    entrySizeFloorUsd: input.entrySizeFloorUsd,
+    minEntrySizeUsd: input.minEntrySizeUsd,
+    minEntrySizePct: input.minEntrySizePct,
+    equityUsd: equity,
+  });
+  // Attribution terms, mirroring the engine's own normalization so a message
+  // can name the binding knob (never the value).
+  const terms = ticketAttributionTerms(input, equity);
   const maxPct =
     equity === null || !positiveFinite(input.maxEntrySizePct)
       ? null
       : equity * input.maxEntrySizePct;
-  const minTicket = Math.max(staticFloor.min, minPct);
   const maxEntry =
     maxPct === null ? input.maxEntrySizeUsd : Math.min(input.maxEntrySizeUsd, maxPct);
   return {
     minTicket,
     maxEntry,
-    minPctBinding: minPct > staticFloor.min,
-    minFloorBinding: staticFloor.floorBinding,
+    minPctBinding: terms.minPct > terms.staticFloor,
+    minFloorBinding: terms.floor > terms.usdMin,
     maxPctBinding: maxPct !== null && maxPct < input.maxEntrySizeUsd,
     equity,
   };
