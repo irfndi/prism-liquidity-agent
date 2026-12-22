@@ -307,6 +307,40 @@ export function shouldRotate(
   return candidateAprPct > worst.feeAprPct && candidateAprPct >= worst.feeAprPct * multiplier;
 }
 
+/** One recorded fee-APR print in a pool's confirmation ring. */
+export interface RunnerAprObservation {
+  readonly at: number;
+  readonly apr: number;
+}
+
+/**
+ * Appends this cycle's APR print to a pool's newest-first confirmation ring.
+ * A print at or older than one already recorded is the SAME universe print
+ * served again (or an older detail print arriving late): appending it would
+ * fake the persistence the ring exists to measure, so it is refused. The ring
+ * keeps at most `maxEntries` prints.
+ */
+export interface RunnerAprAppendResult {
+  readonly ring: RunnerAprObservation[];
+  readonly appended: boolean;
+}
+
+export function appendRunnerAprObservation(input: {
+  readonly ring: ReadonlyArray<RunnerAprObservation>;
+  readonly at: number;
+  readonly apr: number;
+  readonly maxEntries: number;
+}): RunnerAprAppendResult {
+  if (input.ring.some((observation) => observation.at >= input.at)) {
+    return { ring: [...input.ring], appended: false };
+  }
+  const bound = Number.isFinite(input.maxEntries) ? Math.max(1, Math.floor(input.maxEntries)) : 1;
+  return {
+    ring: [{ at: input.at, apr: input.apr }, ...input.ring].slice(0, bound),
+    appended: true,
+  };
+}
+
 /** Trailing consecutive above-floor APR observations (newest-first). Breaks
  * on the first below-floor OR stale (> maxGapMs old) observation — two
  * cycles three days apart are not "consecutive". This is the persistence

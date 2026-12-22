@@ -17,6 +17,7 @@ import {
 import {
   DEFAULT_RUNNER_MIN_FEE_APR,
   MAX_RUNNER_CONFIRM_CYCLES,
+  appendRunnerAprObservation,
   consecutiveAboveFloorObservations,
   runnerObservationMaxGapMs,
 } from "../market-runner.js";
@@ -137,8 +138,13 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       // a duplicate head (a detail print can land between two servings of
       // the same universe print; appending the older one would corrupt
       // the newest-first ring and double-count one print).
-      const isDuplicatePrint = observedAtMs !== null && aprObs.some((o) => o.at >= observedAtMs);
-      if (isDuplicatePrint) {
+      const appended = appendRunnerAprObservation({
+        ring: aprObs,
+        at: obsNow,
+        apr: poolFeeAprPct,
+        maxEntries: RUNNER_OBS_RING,
+      });
+      if (!appended.appended) {
         return {
           consecutiveCount: consecutiveAboveFloorObservations(
             aprObs,
@@ -149,16 +155,12 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           priorAprs: aprObs.filter((o) => o.at !== observedAtMs).map((o) => o.apr),
         };
       }
-      const aprObservations = [{ at: obsNow, apr: poolFeeAprPct }, ...aprObs].slice(
-        0,
-        RUNNER_OBS_RING,
-      );
       yield* rt.db
-        .setMetadata(`aprob:${poolAddress}`, JSON.stringify(aprObservations))
+        .setMetadata(`aprob:${poolAddress}`, JSON.stringify(appended.ring))
         .pipe(Effect.catch(() => Effect.void));
       return {
         consecutiveCount: consecutiveAboveFloorObservations(
-          aprObservations,
+          appended.ring,
           runnerFloorApr,
           obsNow,
           runnerMaxGapMs,
