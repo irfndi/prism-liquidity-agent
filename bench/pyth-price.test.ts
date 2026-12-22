@@ -8,6 +8,7 @@ import {
   clearPythCacheForTest,
   type FetchLike,
 } from "../engine/pyth-price-service.js";
+import type { JsonValue } from "../engine/types.js";
 
 // Hermes response shape verified against docs.pyth.network
 // /api-reference/pyth-core/hermes/latest_price_updates and a live response
@@ -35,21 +36,21 @@ function liveResponse(priceStr: string, expo: number, publishSec: number) {
   };
 }
 
-function fetchReturning(body: any, status = 200): FetchLike {
+function fetchReturning(body: JsonValue, status = 200): FetchLike {
   return (_url, init) => {
     lastInit = init;
     return Promise.resolve(new Response(JSON.stringify(body), { status }));
   };
 }
 
-function fetchRejecting(error: any): FetchLike {
+function fetchRejecting(error: Error): FetchLike {
   return () => Promise.reject(error);
 }
 
 let lastInit: RequestInit | undefined;
 let lastUrl: string | undefined;
 
-function fetchCapturing(body: any, status = 200): FetchLike {
+function fetchCapturing(body: JsonValue, status = 200): FetchLike {
   return (url, init) => {
     // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
     lastUrl = String(url as unknown);

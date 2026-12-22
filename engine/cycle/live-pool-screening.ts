@@ -3,6 +3,8 @@
  * pre-filter and quality gating extracted from program.ts.
  */
 
+import { Cause } from "effect";
+
 import { setBoundedMap } from "../bounded-collections.js";
 import { detectDepegAndLiquidityDrain } from "../depeg-liquidity-detector.js";
 import { BlacklistError } from "../errors.js";
@@ -483,7 +485,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         statsPrintIntervalMs,
       );
       if (runnerAprOutlier) {
-        console.info(
+        logger.info(
           `[regime-gate] runner APR self-outlier ${poolAddress} — ${poolFeeAprPct.toFixed(0)}% sits at the top of its own recent history; runner classification suppressed`,
         );
       }
@@ -596,7 +598,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       // fail open for both typed errors and synchronous driver defects.
       const snapshotPrice = positivePriceOrNull(pool.currentPrice);
       if (snapshotPrice === null) {
-        console.warn("Snapshot skipped: invalid pool price", {
+        logger.warn("Snapshot skipped: invalid pool price", {
           pool: poolAddress,
           currentPrice: pool.currentPrice,
         });
@@ -605,7 +607,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           .saveSnapshot({ ...buildPersistedSnapshot(), currentPrice: snapshotPrice })
           .pipe(
             Effect.catchCause((err) => {
-              console.warn("Snapshot save failed", { pool: poolAddress, err });
+              logger.warn("Snapshot save failed", { pool: poolAddress, err: Cause.pretty(err) });
               return Effect.void;
             }),
           );

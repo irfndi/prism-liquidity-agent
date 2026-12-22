@@ -20,6 +20,8 @@ import { readTelemetryPreference } from "./telemetry-preference.js";
 import { redactConfiguredSecrets, redactRpcText } from "./rpc-url.js";
 import { SECRET_ENV_KEYS } from "./logger.js";
 import type { JsonValue } from "./services.js";
+import { createLogger } from "./logger.js";
+const log = createLogger("error-reporter");
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -244,7 +246,7 @@ function resolveReporterEndpoint(
     explicitEndpoint !== undefined ? explicitEndpoint : active ? DEFAULT_ERROR_ENDPOINT : undefined;
   if (candidate === undefined || candidate.trim() === "") return undefined;
   if (!isSecureEndpointUrl(candidate)) {
-    console.warn(
+    log.warn(
       `[ErrorReporter] Refusing insecure error endpoint (https required; http only for loopback): ${candidate}`,
     );
     return undefined;
@@ -352,7 +354,7 @@ export class ErrorReporter {
       Effect.runFork(this.flushEffect());
     }
 
-    console.error(`[ErrorReporter] ${report.category}: ${report.message}`);
+    log.error(`[ErrorReporter] ${report.category}: ${report.message}`);
   }
 
   flushEffect(timeoutMs = 10_000): Effect.Effect<void, never> {
@@ -371,7 +373,7 @@ export class ErrorReporter {
         // every flush when credentials are absent.
         if (!this._missingCredentialWarned) {
           this._missingCredentialWarned = true;
-          console.warn("[ErrorReporter] Skipping error report batch: no API key available");
+          log.warn("[ErrorReporter] Skipping error report batch: no API key available");
         }
         this.requeueBatch(batch);
         return;
@@ -400,7 +402,7 @@ export class ErrorReporter {
       });
       if (!response.ok) {
         this.requeueBatch(batch);
-        console.error(
+        log.error(
           `[ErrorReporter] Failed to send batch: ${response.status} ${response.statusText} (${batch.length} reports re-queued)`,
         );
       }
@@ -408,7 +410,7 @@ export class ErrorReporter {
       Effect.catch((err) =>
         Effect.sync(() => {
           this.requeueBatch(batch);
-          console.error("[ErrorReporter] Failed to send error report batch, re-queued:", err);
+          log.error("[ErrorReporter] Failed to send error report batch, re-queued:", err);
         }),
       ),
     );

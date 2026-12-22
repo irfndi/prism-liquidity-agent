@@ -219,7 +219,7 @@ export function installRebalanceEvaluationHelpers(
         );
         return null;
       }
-      console.info(
+      logger.info(
         `[vol-gate] EXITING ${frame.poolAddress} (${pos.positionId}) — high volatility (stddev=${frame.volatilityStddev.toFixed(2)}, threshold=${rt.config.volatilityExitStddev}). Drift=${(driftPct * 100).toFixed(0)}%`,
       );
       if (!frame.poolExitFired) {
@@ -255,7 +255,7 @@ export function installRebalanceEvaluationHelpers(
   ): Effect.Effect<AgentDecision | null, Error> {
     return Effect.gen(function* () {
       if (runnerNetBleed) {
-        console.info(
+        logger.info(
           `[net-bleed] EXITING ${frame.poolAddress} (${pos.positionId}) — ${runnerNetBleedReason}`,
         );
         if (!frame.poolExitFired) {
@@ -335,7 +335,7 @@ export function installRebalanceEvaluationHelpers(
         const reason =
           widthGate.reason ??
           `[range-width] resolved half-width ${recommendedHalfWidth} bins below MIN_RANGE_HALF_WIDTH_PCT ${rt.config.minRangeHalfWidthPct}% — REBALANCE skipped`;
-        console.info(`[range-width] Holding ${frame.poolAddress} — ${reason}`);
+        logger.info(`[range-width] Holding ${frame.poolAddress} — ${reason}`);
         yield* rt.audit
           .recordDecision({
             timestamp: Date.now(),
@@ -363,7 +363,7 @@ export function installRebalanceEvaluationHelpers(
           recommendedCenter - positionCenter,
         )
       ) {
-        console.info(
+        logger.info(
           `[rebalance-direction] Holding ${frame.poolAddress} — direction ${rt.config.rebalanceDirection ?? "both"} refuses move to center ${recommendedCenter} from ${positionCenter}`,
         );
         return null;
@@ -447,7 +447,7 @@ export function installRebalanceEvaluationHelpers(
         crystallizedUsd,
         rt.config.rebalanceCrystallizationFactor ?? 1,
       );
-      console.info(
+      logger.info(
         `[rebalance-sim] ${frame.poolAddress} source=${sim.source} fees=$${sim.estimatedFeesUsd.toFixed(2)} cost=$${sim.estimatedCostUsd.toFixed(2)} net=$${sim.netBenefitUsd.toFixed(2)} crystallized=$${crystallizedUsd.toFixed(2)} adjusted=$${adjustedNetBenefitUsd.toFixed(2)}`,
       );
       // F1: gas-aware gate — skip rebalance when gas cost > N days of position fees
@@ -473,7 +473,7 @@ export function installRebalanceEvaluationHelpers(
         minDaysOfFeesPaidAhead: rt.config.gasAwareMinDaysOfFeesPaidAhead,
       });
       if (!gasGate.approved) {
-        console.info(
+        logger.info(
           `[gas-gate] Holding ${frame.poolAddress} — ${gasGate.reason} (gas=$${gasGate.gasCostUsd.toFixed(2)}, threshold=$${gasGate.feesThresholdUsd.toFixed(2)})`,
         );
         yield* rt.memory
@@ -512,7 +512,7 @@ export function installRebalanceEvaluationHelpers(
         rt.config.oorRecoveryHoldThreshold,
       );
       if (holdForRecovery) {
-        console.info(
+        logger.info(
           `[recovery-gate] Holding ${frame.poolAddress} — recovery prob ${recoveryProb.toFixed(2)} >= ${rt.config.oorRecoveryHoldThreshold}`,
         );
         yield* rt.memory

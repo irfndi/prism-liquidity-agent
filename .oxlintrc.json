@@ -42,6 +42,8 @@
     "typescript/restrict-template-expressions": "error",
     "anti-slop/no-chained-type-assertions": "error",
     "anti-slop/no-conditional-empty-object-spread": "error",
+    "anti-slop/no-console": "off",
+    "anti-slop/no-explicit-any": "error",
     "anti-slop/no-known-value-widening": "error",
     "anti-slop/no-module-mocking": "error",
     "anti-slop/no-object-parameters": "error",
@@ -57,6 +59,14 @@
     "anti-slop/require-safety-comment-for-type-assertion": "error",
     "anti-slop-effect/no-service-constructor-imports": "error"
   },
+  "overrides": [
+    {
+      "files": ["engine/**/*.ts"],
+      "rules": {
+        "anti-slop/no-console": "error"
+      }
+    }
+  ],
   "env": {
     "builtin": true
   }

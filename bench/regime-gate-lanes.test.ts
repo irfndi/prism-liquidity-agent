@@ -8,6 +8,7 @@ import {
   makePool,
   makeTestLayer,
   asOwner,
+  isScanCycleCompleteLine,
   runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
@@ -72,7 +73,7 @@ describe("regime-gate herding covers the hot-window lane", () => {
 
     const originalInfo = console.info;
     console.info = (...args: Parameters<typeof console.info>) => {
-      if (args[0] === "Scan cycle complete") completedCycles += 1;
+      if (isScanCycleCompleteLine(args)) completedCycles += 1;
       return originalInfo.apply(console, args);
     };
     try {

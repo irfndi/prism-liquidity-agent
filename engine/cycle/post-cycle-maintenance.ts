@@ -263,7 +263,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       Effect.tap((pruned) =>
         pruned > 0
           ? Effect.sync(() =>
-              console.info("[systemone-retention] Pruned old System One budget reservations", {
+              logger.info("[systemone-retention] Pruned old System One budget reservations", {
                 pruned,
                 retentionDays,
               }),
@@ -287,7 +287,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         .pruneSnapshots(cutoff)
         .pipe(Effect.catch(() => Effect.succeed(0)));
       if (pruned > 0) {
-        console.info("[snapshot-retention] Pruned old pool snapshots", {
+        logger.info("[snapshot-retention] Pruned old pool snapshots", {
           pruned,
           retentionDays: rt.config.snapshotRetentionDays,
         });
@@ -298,7 +298,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         .pruneAudit(auditCutoff)
         .pipe(Effect.catch(() => Effect.succeed(0)));
       if (auditPruned > 0) {
-        console.info("[audit-retention] Pruned old audit decisions", {
+        logger.info("[audit-retention] Pruned old audit decisions", {
           pruned: auditPruned,
           retentionDays: auditRetentionDays,
         });
@@ -309,7 +309,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         .pruneSignalSnapshots(signalCutoff)
         .pipe(Effect.catch(() => Effect.succeed(0)));
       if (signalPruned > 0) {
-        console.info("[signal-retention] Pruned old signal snapshots", {
+        logger.info("[signal-retention] Pruned old signal snapshots", {
           pruned: signalPruned,
           retentionDays: signalRetentionDays,
         });
@@ -320,7 +320,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         .pruneClosedPaperPositions(paperBookCutoff)
         .pipe(Effect.catch(() => Effect.succeed(0)));
       if (paperBookPruned > 0) {
-        console.info("[paper-book-retention] Pruned old closed venue paper positions", {
+        logger.info("[paper-book-retention] Pruned old closed venue paper positions", {
           pruned: paperBookPruned,
           retentionDays: paperBookRetentionDays,
         });
@@ -334,7 +334,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           Effect.catch(() => Effect.succeed(0)),
         );
         if (systemOnePruned > 0) {
-          console.info("[systemone-retention] Pruned old System One verdicts", {
+          logger.info("[systemone-retention] Pruned old System One verdicts", {
             pruned: systemOnePruned,
             retentionDays: systemOneRetentionDays,
           });
@@ -583,7 +583,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           meanCorrThreshold: rt.config.regimeHerdingCorrThreshold,
         });
       if (herding.known) {
-        console.info(
+        logger.info(
           `[regime-gate] herding known: pairs=${herding.pairCount} meanCorr=${herding.meanCorrelation.toFixed(3)} edgeDensity=${herding.edgeDensity.toFixed(2)} block=${rt.cycleHerdingBlock}`,
         );
       }
@@ -636,7 +636,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         const thresholdText = useSol
           ? `${solThreshold.toFixed(4)} SOL`
           : `$${(rt.config.realizedPnLHaltThresholdUsd ?? -20).toFixed(0)}`;
-        console.warn(
+        logger.warn(
           `[rolling-pnl-halt] trailing realized PnL across last ${haltWindow} closes < ${thresholdText} — pausing new ENTERs; EXIT/REBALANCE remain free${sinceClosedAtMs !== undefined ? ` (post-override window since ${new Date(sinceClosedAtMs).toISOString()})` : ""}`,
         );
       }
@@ -1073,7 +1073,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         // unmeasured/stale balance must never seed or move the SOL baseline.
         if (!walletDegradationWarned) {
           walletDegradationWarned = true;
-          console.error("Live wallet balance unavailable; reusing last known value", {
+          logger.error("Live wallet balance unavailable; reusing last known value", {
             error: String(err),
           });
         }
@@ -1435,7 +1435,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
             Effect.catch((err) => {
               cycle.poolsFailed++;
               rt.coreDataFailuresThisCycle++;
-              console.error("Error processing pool", { poolAddress, err: String(err) });
+              logger.error("Error processing pool", { poolAddress, err: String(err) });
               return Effect.try({
                 try: () => {
                   errorReporter.report(err instanceof Error ? err : new Error(String(err)), {
@@ -1448,7 +1448,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
               }).pipe(
                 Effect.catch((telemetryError) =>
                   Effect.sync(() => {
-                    console.warn("Error reporter failed while recording pool failure", {
+                    logger.warn("Error reporter failed while recording pool failure", {
                       poolAddress,
                       error: String(telemetryError),
                     });
@@ -1515,7 +1515,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         rt.lastPnlAuditAt = Date.now();
         const alarmFindings = pnlAuditAlarmFindings(recentClosesAudit);
         if (alarmFindings.length > 0) {
-          console.error("[pnl-audit] Ledger invariant violated by recent closes", {
+          logger.error("[pnl-audit] Ledger invariant violated by recent closes", {
             drift: recentClosesAudit.counts.drift,
             rentUnaccounted: recentClosesAudit.counts["rent-unaccounted"],
             findings: alarmFindings,
@@ -1808,7 +1808,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       // early return can skip past it (see firstPnlAuditBoundary).
       if (rt.firstPnlAuditBoundary === 0) rt.firstPnlAuditBoundary = cycle.startedAt;
 
-      console.info("Scan cycle started", { cycleId: cycle.cycleId });
+      logger.info("Scan cycle started", { cycleId: cycle.cycleId });
 
       // Settlement recovery runs before optional scan warmups so a cold
       // Meteora/DLMM batch cannot delay orphan recovery, settlement jobs, or
@@ -1837,7 +1837,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
 
       yield* rt.resolveCycleExecutionFailuresPause();
       if (rt.poolsToScan.length === 0) {
-        console.info(
+        logger.info(
           "No pools configured — skipping cycle (run 'prism setup', set WATCHLIST_POOLS, or enable MARKET_SCAN_ENABLED=true)",
         );
         // Issue #182: a skipped cycle is a quiet cycle — no execution failure
@@ -1920,7 +1920,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           if (completedCycle === null) return;
           const cycle = completedCycle;
           const completedAt = cycle.completedAt ?? Date.now();
-          console.info("Scan cycle complete", {
+          logger.info("Scan cycle complete", {
             cycleId: cycle.cycleId,
             scanned: cycle.poolsScanned,
             decided: cycle.poolsDecided,

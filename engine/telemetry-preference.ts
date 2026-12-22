@@ -9,6 +9,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { getPrismUserConfigDir } from "./paths.js";
+import { createLogger } from "./logger.js";
+const log = createLogger("telemetry-preference");
 
 const TELEMETRY_PREFERENCE_FILE = "telemetry-preference.json";
 
@@ -51,7 +53,7 @@ export function readTelemetryPreference(): TelemetryPreference {
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.warn(`[telemetry] Failed to read preference; defaulting to enabled: ${message}`);
+    log.warn(`[telemetry] Failed to read preference; defaulting to enabled: ${message}`);
     return { enabled: true, updatedAt: new Date().toISOString() };
   }
 }
@@ -72,7 +74,7 @@ export function writeTelemetryPreference(enabled: boolean): TelemetryPreferenceW
     return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.warn(`[telemetry] Failed to write preference file: ${message}`);
+    log.warn(`[telemetry] Failed to write preference file: ${message}`);
     const result: TelemetryPreferenceWrite = { ok: false, error: message };
     return result;
   }

@@ -5,7 +5,13 @@ import { SwapQuoteError, SwapValidationError } from "../engine/errors.js";
 import { program } from "../engine/program.js";
 import type { ScreenedPool, ScreenerApi, SwapQuote, SwapRequest } from "../engine/services.js";
 import type { TokenCandidateRecord } from "../engine/types.js";
-import { asOwner, makeAdapter, makeTestLayer, runProgramCycle } from "./helpers.js";
+import {
+  asOwner,
+  isScanCycleCompleteLine,
+  makeAdapter,
+  makeTestLayer,
+  runProgramCycle,
+} from "./helpers.js";
 
 const MINT_COUNT = 5;
 
@@ -103,7 +109,7 @@ describe("live scan-cycle route-probe starvation guard", () => {
 
     const originalInfo = console.info;
     console.info = (...args: Parameters<typeof console.info>) => {
-      if (args[0] === "Scan cycle complete") {
+      if (isScanCycleCompleteLine(args)) {
         quotesByCycle.push([...currentQuotes]);
         currentQuotes = [];
       }
@@ -184,7 +190,7 @@ describe("live scan-cycle route-probe starvation guard", () => {
     let currentQuotes = 0;
     const originalInfo = console.info;
     console.info = (...args: Parameters<typeof console.info>) => {
-      if (args[0] === "Scan cycle complete") {
+      if (isScanCycleCompleteLine(args)) {
         quotesByCycle.push(currentQuotes);
         currentQuotes = 0;
       }
@@ -249,7 +255,7 @@ describe("live scan-cycle route-probe starvation guard", () => {
       });
       const originalInfo = console.info;
       console.info = (...args: Parameters<typeof console.info>) => {
-        if (args[0] === "Scan cycle complete") {
+        if (isScanCycleCompleteLine(args)) {
           vi.setSystemTime(Date.now() + 11 * 60_000);
         }
         return originalInfo.apply(console, args);
@@ -339,7 +345,7 @@ describe("live scan-cycle route-probe starvation guard", () => {
       const originalInfo = console.info;
       let completedCycles = 0;
       console.info = (...args: Parameters<typeof console.info>) => {
-        if (args[0] === "Scan cycle complete") {
+        if (isScanCycleCompleteLine(args)) {
           completedCycles += 1;
           quotesByCycle.push(currentQuotes);
           currentQuotes = 0;
@@ -430,7 +436,7 @@ describe("live scan-cycle route-probe starvation guard", () => {
       const originalInfo = console.info;
       let completedCycles = 0;
       console.info = (...args: Parameters<typeof console.info>) => {
-        if (args[0] === "Scan cycle complete") {
+        if (isScanCycleCompleteLine(args)) {
           completedCycles += 1;
           quotesByCycle.push(currentQuotes);
           currentQuotes = 0;

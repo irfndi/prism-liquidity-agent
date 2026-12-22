@@ -33,6 +33,8 @@ const ANTI_SLOP_EFFECT_BUNDLE = path.join(
 
 const EXPECTED_CODES = [
   "anti-slop(no-chained-type-assertions)",
+  "anti-slop(no-console)",
+  "anti-slop(no-explicit-any)",
   "anti-slop(no-module-mocking)",
   "anti-slop(no-object-parameters)",
   "anti-slop(no-unknown-returns)",
@@ -59,8 +61,14 @@ function badReturn(): unknown {
   return 1;
 }
 const chained = (value as unknown) as string;
+function trustAnything(input: any): string {
+  return String(input);
+}
+function shout(message: string): void {
+  console.warn(message);
+}
 import { makeIssueService } from "./issue-service.ts";
-export { badParam, badReturn, chained, makeIssueService };
+export { badParam, badReturn, chained, trustAnything, shout, makeIssueService };
 `;
 
 let fixtureDir: string;
@@ -79,6 +87,8 @@ beforeAll(() => {
         ],
         rules: {
           "anti-slop/no-chained-type-assertions": "error",
+          "anti-slop/no-console": "error",
+          "anti-slop/no-explicit-any": "error",
           "anti-slop/no-module-mocking": "error",
           "anti-slop/no-object-parameters": "error",
           "anti-slop/no-unknown-returns": "error",
@@ -147,6 +157,8 @@ describe("anti-slop built bundle registry", () => {
     expect(registeredRuleNames(antiSlop)).toEqual([
       "no-chained-type-assertions",
       "no-conditional-empty-object-spread",
+      "no-console",
+      "no-explicit-any",
       "no-known-value-widening",
       "no-module-mocking",
       "no-object-parameters",

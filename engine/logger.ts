@@ -1,3 +1,4 @@
+/* oxlint-disable anti-slop/no-console -- this module IS the logging sink: the console/stdout writes below are the output channel every other engine module reaches through createLogger. */
 import fs from "fs";
 import path from "path";
 import { createGzip } from "node:zlib";
@@ -566,7 +567,14 @@ function echoConsoleLine(level: LogLevel, line: string, data?: LoggableData): vo
     console.error(line, data ?? "");
     return;
   }
-  console.log(line, data ?? "");
+  // Level-faithful echo: a reader (and a test) can tell an info line from a
+  // debug line on stdout, and `console.info` is what every cycle-observing
+  // harness watches for.
+  if (level === "info") {
+    console.info(line, data ?? "");
+    return;
+  }
+  console.debug(line, data ?? "");
 }
 
 function echoLogLine(level: LogLevel, line: string, data?: LoggableData): void {

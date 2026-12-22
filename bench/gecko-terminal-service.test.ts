@@ -10,6 +10,7 @@ import {
   type FetchLike,
 } from "../engine/gecko-terminal-service.js";
 import { makePool } from "./helpers.js";
+import type { JsonValue } from "../engine/types.js";
 
 // Live-probed shape (pool 5rCf1DM8…, GeckoTerminal, 2026-07-22): numeric fields
 // arrive as decimal STRINGS and pool_fee_percentage is null for CL pools.
@@ -34,11 +35,11 @@ const LIVE_RESPONSE = {
 
 const BASE_FEE_RATE = 0.003;
 
-function fetchReturning(body: any, status = 200): FetchLike {
+function fetchReturning(body: JsonValue, status = 200): FetchLike {
   return () => Promise.resolve(new Response(JSON.stringify(body), { status }));
 }
 
-function fetchRejecting(error: any): FetchLike {
+function fetchRejecting(error: Error): FetchLike {
   return () => Promise.reject(error);
 }
 

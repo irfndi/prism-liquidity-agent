@@ -1,3 +1,4 @@
+/* oxlint-disable anti-slop/no-console -- direct-execution guard: printed to stderr before the engine boots, deliberately kept off the logger so mis-invoking the file does not create logs/ and an audit trail as a side effect. */
 import "./load-env.js";
 import { runEngine } from "./run-engine.js";
 

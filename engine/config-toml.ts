@@ -11,6 +11,8 @@ import {
   suggestConfigKey,
 } from "./config/fields.js";
 import type { JsonValue } from "./types.js";
+import { createLogger } from "./logger.js";
+const log = createLogger("config-toml");
 
 /**
  * TOML tuning layer for configuration.
@@ -371,7 +373,7 @@ function applyValues(
 ): string[] {
   const applied: string[] = [];
   const admitted = admitConfigTomlValues(values);
-  for (const warning of admitted.warnings) console.warn(`[config-toml] ${warning}`);
+  for (const warning of admitted.warnings) log.warn(`[config-toml] ${warning}`);
   for (const [key, val] of admitted.values) {
     const intentionalEmpty = INTENTIONAL_EMPTY_KEYS.has(key);
     const envValue = env[key];
@@ -395,7 +397,7 @@ function warnLegacyConfigYamlOnce(configDir: string): void {
   if (legacyYamlNagWarned) return;
   if (!existsSync(configYamlPath(configDir)) || existsSync(configTomlPath(configDir))) return;
   legacyYamlNagWarned = true;
-  console.warn(
+  log.warn(
     "[config-toml] legacy config.yaml found without config.toml — its values are ignored; " +
       "run `prism config migrate --acknowledge-breaking` to convert it to config.toml",
   );

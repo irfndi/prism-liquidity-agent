@@ -212,7 +212,7 @@ function checkRotationArm(
     const armValid = armRaw !== null && rotationArmIsValid(armRaw, deps);
     yield* persistMetadataIfSupported(deps.db, `rotarm:${decision.poolAddress}`, "");
     if (!armValid) {
-      console.warn(
+      logger.warn(
         `[rotation-canceled] EXIT skipped on ${decision.poolAddress} — runner no longer qualifies; incumbent preserved`,
       );
     }
