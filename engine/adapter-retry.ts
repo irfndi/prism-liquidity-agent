@@ -275,8 +275,36 @@ const CAPABILITY_MESSAGE_PHRASES: ReadonlyArray<string> = [
  * That is an endpoint capability gap, not a transient outage: the caller
  * falls back to individual reads and the adapter disables batch on that leg.
  */
+/** Wording a provider uses when it refuses the batch PROTOCOL itself. */
+const BATCH_REJECTION_PHRASES = [
+  "not supported",
+  "unsupported",
+  "disabled",
+  "not allowed",
+  "invalid request",
+  "invalid batch",
+  "batch invalid",
+] as const;
+
+/**
+ * A provider refusal of the requested account-data ENCODING (e.g.
+ * "unsupported encoding: base64+zstd"). Distinct from a batch-protocol
+ * capability failure: the same endpoint still accepts JSON-RPC batches, so
+ * callers downgrade the payload encoding instead of disabling batching.
+ */
+export function isUnsupportedEncodingError<T>(err: T): boolean {
+  if (!hasMessage(err)) return false;
+  const msg = err.message.toLowerCase();
+  if (!msg.includes("encoding")) return false;
+  return msg.includes("unsupported") || msg.includes("not supported") || msg.includes("invalid");
+}
+
 export function isJsonRpcBatchUnsupportedError<T>(err: T): boolean {
   if (!hasMessage(err)) return false;
+  // A refused payload ENCODING is not a refused batch protocol: the endpoint
+  // accepts batches, so learning `supportsBatch = false` from it would skip a
+  // healthy leg for the rest of the process (BR33 downgrade handles it).
+  if (isUnsupportedEncodingError(err)) return false;
   const msg = err.message.toLowerCase();
   // Pocket/Solana rejects a top-level batch array with this exact message.
   if (msg.includes("missing or empty method field")) return true;
@@ -284,15 +312,7 @@ export function isJsonRpcBatchUnsupportedError<T>(err: T): boolean {
   // Only explicit batch-protocol rejections are capability failures. Local
   // response-validation errors (e.g. "RPC batch account slice invalid") must
   // never learn the endpoint as batch-incapable.
-  return (
-    msg.includes("not supported") ||
-    msg.includes("unsupported") ||
-    msg.includes("disabled") ||
-    msg.includes("not allowed") ||
-    msg.includes("invalid request") ||
-    msg.includes("invalid batch") ||
-    msg.includes("batch invalid")
-  );
+  return BATCH_REJECTION_PHRASES.some((phrase) => msg.includes(phrase));
 }
 
 /** JSON-RPC method-not-found / provider-disabled / batch-limit capability failures rotate to the next leg. */
