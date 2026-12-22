@@ -14,7 +14,12 @@ import {
   resolveTargetPosition,
   type DecisionExecutionResult,
 } from "../execution-helpers.js";
-import { isLaunchRunnerPosition, scaleInBandLeg, scaleInTopUpLegUsd } from "../launch-position.js";
+import {
+  isLaunchRunnerPosition,
+  isScaleInRebalance,
+  scaleInBandLeg,
+  scaleInTopUpLegUsd,
+} from "../launch-position.js";
 import { applyCompoundToCostBasis } from "../pnl.js";
 import { positionRangeStatsMetadataKey, resetPositionRangeStats } from "../range-stats.js";
 import {
@@ -682,7 +687,7 @@ function scaleInBasisFields(
   topUpUsd: number,
   currentPrice: number,
 ) {
-  const runnerScaleIn = isLaunchRunnerPosition(pos) && rebalanceParams.topUp !== undefined;
+  const runnerScaleIn = isLaunchRunnerPosition(pos) && isScaleInRebalance(rebalanceParams);
   if (!runnerScaleIn) {
     return {
       entryAmountXUsd: pos.entryAmountXUsd,

@@ -750,6 +750,10 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           const reason = topUpDropReason(verdict, topUp.usd);
           delete topUp.params.topUp;
           delete topUp.params.topUpUsd;
+          // Provenance survives the dropped funding: the band still moved, so
+          // the anchor price and step count must advance or the same step
+          // trigger re-fires every cycle and re-issues this rebalance.
+          topUp.params.launchScaleIn = true;
           decision.reasoning += ` ([capital-policy] scale-in top-up dropped — ${reason})`;
           logger.warn("[capital-policy] scale-in top-up dropped", {
             pool: frame.poolAddress,

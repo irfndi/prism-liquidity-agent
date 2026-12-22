@@ -33,7 +33,12 @@ import {
   resolveHedgeMarkPriceUsd,
   type HedgeShadowState,
 } from "./hedge-model.js";
-import { isLaunchRunnerPosition, scaleInBandLeg, scaleInTopUpLegUsd } from "./launch-position.js";
+import {
+  isLaunchRunnerPosition,
+  isScaleInRebalance,
+  scaleInBandLeg,
+  scaleInTopUpLegUsd,
+} from "./launch-position.js";
 import {
   applyCompoundToCostBasis,
   computeRealizedPnlSol,
@@ -622,7 +627,7 @@ function buildPaperRebalancedPosition(
   pool: PaperExecPool,
   topUpUsd: number,
 ): PositionRecord {
-  const runnerScaleIn = isLaunchRunnerPosition(current) && params.topUp !== undefined;
+  const runnerScaleIn = isLaunchRunnerPosition(current) && isScaleInRebalance(params);
   const legUsd = runnerScaleIn
     ? scaleInTopUpLegUsd(
         scaleInBandLeg({

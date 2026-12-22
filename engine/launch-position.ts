@@ -369,6 +369,20 @@ export function scaleInBandLeg(input: {
 /** USD split of a scale-in top-up across the leg(s) that fund the target
  *  band: single-leg bands take the whole top-up in that leg; a two-sided
  *  (centered) band splits it evenly. */
+/**
+ * True when a REBALANCE is a runner scale-in band move — emitted by the
+ * scale-in trigger — whether or not the capital policy allowed the top-up.
+ * Anything that must advance the scale-in state (anchor price, step count)
+ * keys off this; anything that must know whether WALLET CAPITAL moved keys
+ * off the top-up itself, because a dropped top-up moves none.
+ */
+export function isScaleInRebalance(
+  params: { readonly topUp?: unknown; readonly launchScaleIn?: boolean } | undefined,
+): boolean {
+  if (params === undefined) return false;
+  return params.topUp !== undefined || params.launchScaleIn === true;
+}
+
 export function scaleInTopUpLegUsd(leg: ScaleInBandLeg, topUpUsd: number) {
   if (leg === "x") return { xUsd: topUpUsd, yUsd: 0 };
   if (leg === "y") return { xUsd: 0, yUsd: topUpUsd };
