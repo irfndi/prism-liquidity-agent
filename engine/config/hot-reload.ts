@@ -40,10 +40,6 @@ function consumeConfigReloadRequest(): boolean {
   return true;
 }
 
-export function clearConfigReloadRequest(): void {
-  reloadRequested = false;
-}
-
 /**
  * Effective environment for a reload, rebuilt from the SAME layers/order the
  * startup loader used: raw process env snapshot (systemd/shell) > .env >

@@ -18,11 +18,6 @@ const MAX_BAR_WIDTH = 120;
 const DEFAULT_BAR_WIDTH = 40;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export interface BinRange {
-  readonly lowerBinId: number;
-  readonly upperBinId: number;
-}
-
 function clampWidth(width: number): number {
   if (!Number.isFinite(width)) return DEFAULT_BAR_WIDTH;
   return Math.min(MAX_BAR_WIDTH, Math.max(MIN_BAR_WIDTH, Math.floor(width)));

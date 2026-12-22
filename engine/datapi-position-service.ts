@@ -318,10 +318,6 @@ export function parseOpenPortfolioPage<T>(raw: T): OpenPortfolioPage {
   return { positions, hasNext: record.hasNext === true, totalCount: totalCount ?? null };
 }
 
-export function parseOpenPortfolio<T>(raw: T): OpenPosition[] {
-  return parseOpenPortfolioPage(raw).positions;
-}
-
 // ─── Cache ───────────────────────────────────────────────────────────────────
 
 /**

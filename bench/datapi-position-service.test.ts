@@ -41,7 +41,7 @@ const SAMPLE_POOL_FIXTURE = {
   ],
 };
 
-describe("parseOpenPortfolio", () => {
+describe("parseOpenPosition", () => {
   it("drops a position that lacks a usable identity pair", () => {
     expect(parseOpenPosition({ pool: "PoolABC", lower_bin_id: 1, upper_bin_id: 2 })).toBeNull();
   });

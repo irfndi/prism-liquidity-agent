@@ -74,12 +74,6 @@
         "DbTableStats": {}
       }
     },
-    "cli/dev-preflight.ts": {
-      "exports": {
-        "EMPTY_SCAN_MESSAGE": {},
-        "hasPoolSource": {}
-      }
-    },
     "cli/dlmm-pro-paper.ts": {
       "exports": {
         "formatDlmmProSummaryText": {}
@@ -158,7 +152,6 @@
     },
     "cli/lockfile.ts": {
       "exports": {
-        "LOCKFILE_DIR": {},
         "buildLockfileData": {},
         "defaultLockfilePath": {},
         "ensureLockfileDir": {},
@@ -206,12 +199,7 @@
     },
     "cli/runtime.ts": {
       "exports": {
-        "buildHarnessMeta": {},
-        "configureCliRuntime": {},
         "runCli": {}
-      },
-      "types": {
-        "CliRuntimeConfig": {}
       }
     },
     "cli/setup.ts": {
@@ -243,12 +231,6 @@
       "types": {
         "WatchDecision": {},
         "WatchPosition": {}
-      }
-    },
-    "engine/adapter-retry.ts": {
-      "exports": {
-        "CAPABILITY_COOLDOWN_MS": {},
-        "RATE_LIMIT_COOLDOWN_FALLBACK_MS": {}
       }
     },
     "engine/adapter-service.ts": {
@@ -296,21 +278,6 @@
         "PositionSliceRow": {}
       }
     },
-    "engine/ata-rent-reclaim.ts": {
-      "exports": {
-        "ATA_RECLAIM_DEFAULT_BATCH": {},
-        "ATA_RECLAIM_MIN_BATCH": {}
-      },
-      "types": {
-        "AtaReclaimTokenProgram": {},
-        "SkippedAta": {}
-      }
-    },
-    "engine/audit-service.ts": {
-      "exports": {
-        "compactMetricsForAudit": {}
-      }
-    },
     "engine/autonomous-runtime.ts": {
       "exports": {
         "ORPHAN_SETTLEMENT_ATTRIBUTION_WINDOW_MS": {},
@@ -338,61 +305,14 @@
         "OrphanAttributionTarget": {}
       }
     },
-    "engine/backup.ts": {
-      "exports": {
-        "BACKUP_MANIFEST_VERSION": {},
-        "CHECKSUMS_FILE": {},
-        "COUNT_UNKNOWN": {},
-        "MANIFEST_FILE": {},
-        "parseProfileEnv": {},
-        "rotateBackupArchives": {}
-      },
-      "types": {
-        "BackupRotationResult": {},
-        "DatabaseBackupEntry": {},
-        "ProfileEnv": {},
-        "RestoreReportEntry": {},
-        "SqliteCheck": {},
-        "TableCounts": {}
-      }
-    },
-    "engine/bigint-warning-filter.ts": {
-      "exports": {
-        "BIGINT_FALLBACK_NOTE": {},
-        "resetBigintWarningFilterForTest": {}
-      }
-    },
-    "engine/bin-layout.ts": {
-      "exports": {
-        "BINS_PER_ARRAY": {}
-      }
-    },
     "engine/blizz-wallet-service.ts": {
       "types": {
         "BlizzGateStatus": {}
       }
     },
-    "engine/bounded-collections.ts": {
-      "exports": {
-        "trimOldestSetEntries": {}
-      }
-    },
-    "engine/candidate-policy.ts": {
-      "exports": {
-        "hasFreshPriceEvidence": {}
-      },
-      "types": {
-        "CandidateSafetyResult": {}
-      }
-    },
     "engine/capital-deployment.ts": {
       "types": {
         "CapitalDeploymentBinding": {}
-      }
-    },
-    "engine/capital-efficiency.ts": {
-      "types": {
-        "CapitalEfficiencyPosition": {}
       }
     },
     "engine/chain-ledger-repair.ts": {
@@ -403,11 +323,6 @@
     "engine/compiled-tx-guards.ts": {
       "types": {
         "MutableMessageParts": {}
-      }
-    },
-    "engine/config-conflicts.ts": {
-      "types": {
-        "EntryCapConflictCode": {}
       }
     },
     "engine/config-pack.ts": {
@@ -435,32 +350,10 @@
         "LegacyConfigValueMap": {}
       }
     },
-    "engine/config-toml.ts": {
-      "types": {
-        "ConfigLayerSource": {},
-        "ConfigLegacyYamlLayer": {}
-      }
-    },
     "engine/config/fields.ts": {
       "exports": {
-        "CONFIG_FIELD_SPECS": {},
-        "HOT_RELOADABLE_CONFIG_KEYS": {},
         "SECRET_KEYS": {},
-        "STATIC_CONFIG_DEFAULTS": {},
         "configKeyEditDistance": {}
-      },
-      "types": {
-        "ConfigFieldSpec": {}
-      }
-    },
-    "engine/config/hot-reload.ts": {
-      "exports": {
-        "configValuesEqual": {},
-        "consumeConfigReloadRequest": {},
-        "describeConfigReloadPlan": {}
-      },
-      "types": {
-        "ConfigSnapshotValue": {}
       }
     },
     "engine/config/parse.ts": {
@@ -528,14 +421,6 @@
         "OrcaPoolTokenInfo": {}
       }
     },
-    "engine/copy-signal-feed.ts": {
-      "exports": {
-        "CopySignalObservationSchema": {}
-      },
-      "types": {
-        "FeedBody": {}
-      }
-    },
     "engine/copy-signal-v2.ts": {
       "types": {
         "CopySignalV2Action": {},
@@ -552,11 +437,6 @@
       },
       "types": {
         "CopySignalV2Result": {}
-      }
-    },
-    "engine/cycle-health.ts": {
-      "exports": {
-        "resetRpc429Count": {}
       }
     },
     "engine/cycle/holder-cluster-gate.ts": {
@@ -585,46 +465,9 @@
         "REWARD_CLAIM_ATA_RENT_COUNT": {}
       }
     },
-    "engine/cycle/position-mark.ts": {
-      "exports": {
-        "hasKnownEntryLegs": {}
-      }
-    },
-    "engine/datapi-position-service.ts": {
-      "exports": {
-        "MAX_PORTFOLIO_PAGES": {},
-        "crawlOpenPortfolio": {}
-      }
-    },
-    "engine/db-config.ts": {
-      "exports": {
-        "DB_CONFIG_SPECS": {}
-      },
-      "types": {
-        "DbConfigKind": {},
-        "DbConfigSpecInfo": {}
-      }
-    },
     "engine/dlmm-pro-market-service.ts": {
       "types": {
         "DlmmProPoolTokenInfo": {}
-      }
-    },
-    "engine/endpoint-url.ts": {
-      "exports": {
-        "isLoopbackHostname": {}
-      }
-    },
-    "engine/entry-prep-service.ts": {
-      "exports": {
-        "computeSwapInputAtomic": {}
-      }
-    },
-    "engine/error-reporter.ts": {
-      "types": {
-        "BatchPayload": {},
-        "ErrorCategory": {},
-        "ErrorSeverity": {}
       }
     },
     "engine/errors.ts": {
@@ -634,53 +477,18 @@
     },
     "engine/execution-reality.ts": {
       "exports": {
-        "DYADIC_SETTLEMENT_DIVISORS": {},
-        "LAMPORTS_PER_SOL": {},
-        "entryOverheadUsd": {},
-        "exitShortfallBpsForTicket": {}
-      }
-    },
-    "engine/exit-impact.ts": {
-      "types": {
-        "ExitImpactLane": {}
+        "entryOverheadUsd": {}
       }
     },
     "engine/explorer-service.ts": {
       "exports": {
-        "SHARE_METHODOLOGY": {},
         "formatSol": {}
-      },
-      "types": {
-        "BinOwnerRow": {},
-        "DailyPnlDay": {},
-        "ExplorerBinPosition": {}
       }
     },
     "engine/fee-capture.ts": {
-      "exports": {
-        "MIN_REBALANCE_NET_BENEFIT_FLOOR_USD": {},
-        "churnCostDailyUsd": {},
-        "distributionActiveBinWeight": {}
-      },
       "types": {
-        "ChurnCostParams": {},
         "FeeConversionLegBook": {},
-        "FeeWindowLabel": {},
-        "ModeledBaseFeeSource": {},
-        "PaperAccrualSource": {}
-      }
-    },
-    "engine/fidelity-calibration.ts": {
-      "exports": {
-        "STRESS_FEE_HAIRCUTS": {},
-        "STRESS_SLIPPAGE_MULTIPLIERS": {},
-        "blockBootstrapMetricCi": {},
-        "summarizeDecompositionTotals": {}
-      },
-      "types": {
-        "CohortStats": {},
-        "DecompositionTotals": {},
-        "StressTier": {}
+        "ModeledBaseFeeSource": {}
       }
     },
     "engine/fleet-telemetry.ts": {
@@ -714,26 +522,12 @@
         "setGeckoRequestIntervalMsForTest": {}
       },
       "types": {
-        "FetchLike": {},
-        "OhlcvPriceCurrency": {}
+        "FetchLike": {}
       }
     },
     "engine/github-feedback.ts": {
-      "exports": {
-        "GITHUB_FEEDBACK_REPO": {}
-      },
       "types": {
-        "FeedbackConfigHealth": {},
-        "GhRunnerResult": {},
-        "SafeConfigSummary": {}
-      }
-    },
-    "engine/goplus-token-security.ts": {
-      "exports": {
-        "fetchGoPlusAccessToken": {}
-      },
-      "types": {
-        "FetchGoPlusOptions": {}
+        "FeedbackConfigHealth": {}
       }
     },
     "engine/harness-contracts.ts": {
@@ -748,44 +542,9 @@
         "McpToolName": {}
       }
     },
-    "engine/harness-read-model.ts": {
-      "exports": {
-        "readHarnessPositions": {}
-      },
-      "types": {
-        "HarnessCandidateJson": {},
-        "HarnessLastCycle": {},
-        "HarnessManagedPool": {},
-        "HarnessOperationJson": {},
-        "HarnessPortfolioContext": {},
-        "HarnessPortfolioSummary": {},
-        "HarnessPositionJson": {},
-        "HarnessSettlementJobJson": {},
-        "HarnessSettlementSummary": {}
-      }
-    },
-    "engine/helius-transactions.ts": {
-      "types": {
-        "NativeTransfer": {},
-        "TokenDelta": {},
-        "TokenTransfer": {}
-      }
-    },
     "engine/hold-buckets.ts": {
-      "exports": {
-        "HOLD_BUCKET_ORDER": {}
-      },
       "types": {
-        "BucketSolStats": {},
-        "BucketStats": {},
-        "HoldBucketRow": {},
-        "HoldBucketTotal": {}
-      }
-    },
-    "engine/hot-window.ts": {
-      "types": {
-        "HotWindowShortWindowVolumeConfig": {},
-        "HotWindowVolumeSpikeConfig": {}
+        "BucketSolStats": {}
       }
     },
     "engine/jupiter-client.ts": {
@@ -871,58 +630,12 @@
     },
     "engine/market-gate.ts": {
       "exports": {
-        "MIN_UNIVERSE_PAGE_ROWS": {},
-        "SOL_MINT": {},
-        "rejectionCategory": {},
-        "unorderedPairKey": {}
-      }
-    },
-    "engine/market-hours.ts": {
-      "exports": {
-        "DEFAULT_RWA_PRE_CLOSE_BUFFER_MINUTES": {}
-      }
-    },
-    "engine/market-runner.ts": {
-      "types": {
-        "RotationArmMetadata": {}
-      }
-    },
-    "engine/markout.ts": {
-      "exports": {
-        "convertedQuoteAboveRangeVerdict": {}
-      },
-      "types": {
-        "CohortHorizonSummary": {},
-        "ConvertedAboveRangeVerdict": {},
-        "MarkoutSide": {},
-        "MarkoutStats": {},
-        "PnlDenomination": {}
-      }
-    },
-    "engine/meteora-history-service.ts": {
-      "exports": {
-        "parseMeteoraPnlRecord": {}
-      },
-      "types": {
-        "MeteoraPnlRecord": {},
-        "MeteoraPortfolioPool": {},
-        "MeteoraPositionEvent": {}
+        "SOL_MINT": {}
       }
     },
     "engine/orca-market-service.ts": {
       "types": {
-        "OrcaFetchOptions": {},
         "OrcaPoolTokenInfo": {}
-      }
-    },
-    "engine/orca-paper-service.ts": {
-      "types": {
-        "OrcaPaperBookSummary": {},
-        "OrcaPaperClosedSummary": {},
-        "OrcaPaperExitDecision": {},
-        "OrcaPaperFeeAccrualParams": {},
-        "OrcaWhirlpoolFeeShareParams": {},
-        "OrcaWhirlpoolLpValueParams": {}
       }
     },
     "engine/overhead-repair.ts": {
@@ -930,27 +643,12 @@
         "OverheadRepairAttempt": {}
       }
     },
-    "engine/pnl-reconcile.ts": {
-      "types": {
-        "PositionReconciliation": {},
-        "ReconciliationStatus": {},
-        "TokenDeltaEvidence": {},
-        "TransactionEvidence": {}
-      }
-    },
     "engine/pnl.ts": {
       "exports": {
-        "binRangePrices": {},
-        "estimatePositionCloseCostUsd": {},
-        "resolvePositionTimeInRangePct": {}
+        "binRangePrices": {}
       },
       "types": {
         "BinRangePrices": {}
-      }
-    },
-    "engine/pool-kind.ts": {
-      "types": {
-        "FeeScheduleMode": {}
       }
     },
     "engine/pool-score.ts": {
@@ -963,17 +661,6 @@
         "PoolScoreTriageEntry": {},
         "PoolScoreTriageTier": {},
         "PoolScoreWindow": {}
-      }
-    },
-    "engine/position-layout.ts": {
-      "exports": {
-        "POSITION_BASE_BIN_COUNT": {},
-        "POSITION_LIQUIDITY_SHARE_SIZE": {}
-      }
-    },
-    "engine/position-loss-cap.ts": {
-      "exports": {
-        "positionMarkPnlUsd": {}
       }
     },
     "engine/program.ts": {
@@ -1009,52 +696,14 @@
         "TokenPriceMap": {}
       }
     },
-    "engine/pyth-price-service.ts": {
-      "types": {
-        "PythPricePoint": {}
-      }
-    },
-    "engine/range-stats.ts": {
-      "exports": {
-        "DEFAULT_TIME_IN_RANGE_HORIZON_STEPS": {},
-        "DEFAULT_TIME_IN_RANGE_MIN_SAMPLES": {},
-        "POSITION_RANGE_STATS_KEY_PREFIX": {},
-        "RANGE_WIDTH_GATE_MAX_BINS": {},
-        "RANGE_WIDTH_GATE_MAX_HALF_WIDTH_BINS": {},
-        "requiredHalfWidthBinsForCoveragePct": {},
-        "requiredTotalWidthPctForCoveragePct": {}
-      }
-    },
     "engine/raydium-clmm-live.ts": {
       "exports": {
         "SOL_MINT": {}
-      },
-      "types": {
-        "RaydiumClmmPoolTokenLike": {}
       }
     },
     "engine/raydium-market-service.ts": {
-      "exports": {
-        "RAYDIUM_PROGRAM_IDS": {}
-      },
       "types": {
         "RaydiumTokenInfo": {}
-      }
-    },
-    "engine/raydium-paper-service.ts": {
-      "types": {
-        "RaydiumClmmFeeShareParams": {},
-        "RaydiumClmmLpValueParams": {},
-        "RaydiumPaperBookSummary": {},
-        "RaydiumPaperClosedSummary": {},
-        "RaydiumPaperExitDecision": {},
-        "RaydiumPaperFeeAccrualParams": {}
-      }
-    },
-    "engine/regime-gate.ts": {
-      "exports": {
-        "DEFAULT_APR_OUTLIER_MIN_SPIKE_RATIO": {},
-        "DEFAULT_APR_OUTLIER_PERCENTILE": {}
       }
     },
     "engine/report-analytics.ts": {
@@ -1080,44 +729,6 @@
         "RangeCohortStats": {},
         "TicketSizeCohortKey": {},
         "TicketSizeCohortStats": {}
-      }
-    },
-    "engine/risk-service.ts": {
-      "exports": {
-        "riskConfigFromAppConfig": {}
-      }
-    },
-    "engine/route-probe.ts": {
-      "exports": {
-        "ROUTE_PROBE_NOTIONAL_USD": {}
-      }
-    },
-    "engine/rugcheck-service.ts": {
-      "types": {
-        "RugCheckRisk": {},
-        "RugCheckTopHolder": {}
-      }
-    },
-    "engine/rule-attribution.ts": {
-      "types": {
-        "PoolAttributionRow": {},
-        "RejectionRow": {},
-        "RuleAttributionRow": {}
-      }
-    },
-    "engine/runner-chase-relist.ts": {
-      "exports": {
-        "planRunnerRelist": {}
-      }
-    },
-    "engine/runner-preset.ts": {
-      "types": {
-        "RunnerRejectReason": {}
-      }
-    },
-    "engine/screener-service.ts": {
-      "exports": {
-        "screenerConfigFromAppConfig": {}
       }
     },
     "engine/services.ts": {
@@ -1156,22 +767,6 @@
         "WalletValuationSnapshot": {}
       }
     },
-    "engine/sibling-pool.ts": {
-      "exports": {
-        "SIBLING_VAMP_DEFAULT_MAX_TICK_GAP_MS": {}
-      }
-    },
-    "engine/sol-bid-research.ts": {
-      "exports": {
-        "SOL_BID_RESEARCH_MAX_DEPTH_PCT": {},
-        "SOL_BID_RESEARCH_MIN_DEPTH_PCT": {},
-        "solBidBandUpperOffset": {}
-      },
-      "types": {
-        "SolBidBandInfeasible": {},
-        "SolBidBandInfeasibleReason": {}
-      }
-    },
     "engine/state-service.ts": {
       "types": {
         "DecisionSnapshot": {},
@@ -1181,7 +776,6 @@
     "engine/strategy-service.ts": {
       "exports": {
         "ADAPTIVE_RANGE_MAX_MULTIPLIER": {},
-        "MIN_BIN_UTIL_EVOLVED_MAX": {},
         "estimateDailyIlUsd": {}
       },
       "types": {
@@ -1190,14 +784,10 @@
     },
     "engine/support-range.ts": {
       "exports": {
-        "SUPPORT_RANGE_DEFAULT_ATH_EXTREME_PROXIMITY": {},
-        "SUPPORT_RANGE_DEFAULT_INVALIDATION_STOP_PCT": {},
         "SUPPORT_RANGE_DEFAULT_LOWER_PCT": {},
-        "SUPPORT_RANGE_DEFAULT_UPPER_PCT": {},
         "SUPPORT_RANGE_EXTENDED_LOWER_PCT": {}
       },
       "types": {
-        "SupportRangeExitReason": {},
         "SupportRangeReason": {}
       }
     },
@@ -1214,122 +804,29 @@
         "ResolvedSwapInstruction": {},
         "SimulatedInnerInstructionLike": {},
         "SimulatedParsedInstructionLike": {},
-        "SimulatedTokenBalanceLike": {},
         "SwapLookupTablesInput": {},
         "TokenTransferPolicy": {}
       }
     },
-    "engine/systemone-contract.ts": {
-      "exports": {
-        "SYSTEMONE_ALERT_SEVERITIES": {},
-        "SYSTEMONE_DEPOSIT_CHOICES": {},
-        "SYSTEMONE_STATE_SCHEMA_VERSION": {},
-        "SYSTEMONE_STATE_UNITS": {},
-        "aggregateRegimeStress": {},
-        "buildSystemOnePoolStatePayload": {},
-        "buildSystemOneProposalSanityState": {},
-        "buildSystemOneStatePayload": {},
-        "judgmentsFromValidatedAnswers": {},
-        "systemOneBatchQuestionId": {},
-        "validateSystemOneAnswers": {}
-      },
-      "types": {
-        "SystemOneAlertSeverity": {},
-        "SystemOneAnswerValidationResult": {},
-        "SystemOneBatchPoolStatePayload": {},
-        "SystemOneBatchStatePayload": {},
-        "SystemOneDecodedAnswer": {},
-        "SystemOneHeuristicPayload": {},
-        "SystemOneInvalidAnswers": {},
-        "SystemOnePoolStatePayload": {},
-        "SystemOneProposalSanityInput": {},
-        "SystemOneQuestionType": {},
-        "SystemOneStatePayload": {},
-        "SystemOneValidatedAnswers": {}
-      }
-    },
-    "engine/systemone-gate.ts": {
-      "exports": {
-        "SYSTEMONE_NEGATIVE_VERDICT_TTL_MS": {},
-        "systemOneCoarseStateFingerprint": {}
-      }
-    },
-    "engine/systemone-models.ts": {
-      "exports": {
-        "SYSTEMONE_MODELS_DEV_CACHE_FILENAME": {},
-        "SYSTEMONE_MODELS_DEV_TIMEOUT_MS": {},
-        "SYSTEMONE_MODELS_DEV_TTL_MS": {},
-        "builtInSystemOneModelProfile": {},
-        "clearModelsDevCacheFileForTest": {},
-        "defaultModelsDevCachePath": {},
-        "listSystemOneModelProfiles": {}
-      },
-      "types": {
-        "ModelsDevModelInfo": {}
-      }
-    },
     "engine/systemone-report.ts": {
       "types": {
-        "SystemOneExpectancyCohort": {},
-        "SystemOneNoulMetrics": {},
-        "SystemOneObservedEventLabels": {},
-        "SystemOneReliabilityBucket": {},
-        "SystemOneReportPosition": {}
+        "SystemOneObservedEventLabels": {}
       }
     },
     "engine/systemone-service.ts": {
       "exports": {
-        "SYSTEMONE_DEFAULT_TIMEOUT_MS": {},
         "SYSTEMONE_MODEL": {},
         "SYSTEMONE_POOL_QUESTION_IDS": {},
-        "chunkSystemOneQuestions": {},
-        "systemOneEndpoint": {}
+        "chunkSystemOneQuestions": {}
       },
       "types": {
-        "ResolvedSystemOneCapabilities": {},
-        "SystemOneAnswersRecord": {},
-        "SystemOneBatchPlan": {},
-        "SystemOneHeaders": {},
         "SystemOneQuestionId": {},
         "SystemOneUsageCosts": {}
-      }
-    },
-    "engine/ta-exhaustion.ts": {
-      "exports": {
-        "TA_BB_MULT": {},
-        "TA_BB_PERIOD": {},
-        "TA_MACD_FAST_PERIOD": {},
-        "TA_MACD_SIGNAL_PERIOD": {},
-        "TA_MACD_SLOW_PERIOD": {},
-        "TA_RSI_OVERBOUGHT": {},
-        "TA_RSI_PERIOD": {}
-      }
-    },
-    "engine/ta-signals.ts": {
-      "exports": {
-        "FIB_RETRACEMENTS": {},
-        "SUPER_TREND_MULTIPLIER": {},
-        "SUPER_TREND_PERIOD": {},
-        "TA_SUPPORT_TOLERANCE_PCT": {}
       }
     },
     "engine/token-risk-service.ts": {
       "exports": {
         "MAX_TOKEN_RISK_PREFETCH_MINTS": {}
-      },
-      "types": {
-        "FetchTokenRisksOptions": {}
-      }
-    },
-    "engine/token2022-screen.ts": {
-      "types": {
-        "Token2022ScreenOptions": {}
-      }
-    },
-    "engine/tp-ladder.ts": {
-      "types": {
-        "TpLadderActionStatus": {},
-        "TpRung": {}
       }
     },
     "engine/tx-history-reconcile.ts": {
@@ -1367,23 +864,6 @@
         "FullLandingPort": {}
       }
     },
-    "engine/tx-landing.ts": {
-      "exports": {
-        "DEFAULT_LANDING_MAX_WAIT_MS": {},
-        "DEFAULT_LANDING_POLL_INTERVAL_MS": {}
-      }
-    },
-    "engine/tx-priority.ts": {
-      "exports": {
-        "DEFAULT_PRIORITY_FEE_CACHE_TTL_MS": {},
-        "DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS": {},
-        "PRIORITY_FEE_RPC_TIMEOUT_MS": {},
-        "defaultPriorityFeeRpcFetcher": {}
-      },
-      "types": {
-        "PriorityFeeProvider": {}
-      }
-    },
     "engine/types.ts": {
       "types": {
         "DecisionSnapshot": {},
@@ -1397,68 +877,12 @@
     },
     "engine/update-utils.ts": {
       "exports": {
-        "CANARY_RELEASE_TAG": {},
-        "deriveMinCliVersion": {},
-        "fetchCanaryManifest": {}
-      },
-      "types": {
-        "BundleManifest": {}
-      }
-    },
-    "engine/venue-model.ts": {
-      "types": {
-        "VenueStatsSource": {}
-      }
-    },
-    "engine/venue.ts": {
-      "types": {
-        "VenueFeeAccounting": {},
-        "VenuePositionModel": {},
-        "VenuePricingModel": {},
-        "VenueSafetySource": {}
-      }
-    },
-    "engine/venues/raydium-readonly.ts": {
-      "types": {
-        "RaydiumPoolType": {}
-      }
-    },
-    "engine/venues/readonly-http.ts": {
-      "exports": {
-        "DEFAULT_READONLY_TIMEOUT_MS": {}
-      },
-      "types": {
-        "JsonFetchFailure": {},
-        "JsonFetchSuccess": {}
-      }
-    },
-    "engine/venues/registry.ts": {
-      "types": {
-        "VenueDataSource": {},
-        "VenueExecutionMode": {},
-        "VenueFeeClaimModel": {},
-        "VenueLiquidityModel": {}
+        "deriveMinCliVersion": {}
       }
     },
     "engine/version-policy.ts": {
       "types": {
         "VersionPolicyStatus": {}
-      }
-    },
-    "engine/wallet-account-layout.ts": {
-      "exports": {
-        "SPL_MINT_AUTHORITY_OFFSET": {},
-        "SPL_MINT_AUTHORITY_OPTION_OFFSET": {},
-        "SPL_MINT_FREEZE_AUTHORITY_OFFSET": {},
-        "SPL_MINT_FREEZE_AUTHORITY_OPTION_OFFSET": {},
-        "SPL_MINT_HEADER_SIZE": {},
-        "SPL_MINT_HEADER_SLICE": {},
-        "SPL_TOKEN_ACCOUNT_BASE_SIZE": {}
-      }
-    },
-    "engine/wash-forensics.ts": {
-      "exports": {
-        "WASH_MAX_DISTINCT_PAYERS": {}
       }
     },
     "evals/lib/harness.ts": {

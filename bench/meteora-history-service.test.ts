@@ -197,7 +197,7 @@ describe("getMeteoraPositionPnl", () => {
   });
 });
 
-describe("getMeteoraPortfolio + getMeteoraPositionHistory + total claims", () => {
+describe("getMeteoraPortfolio + total claims", () => {
   it("pages the portfolio pools with days_back and a has_next fallback", async () => {
     const urls: string[] = [];
     const page = await getMeteoraPortfolio(
