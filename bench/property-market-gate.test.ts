@@ -70,15 +70,14 @@ function admittedAddresses(
 }
 
 describe("property: admission is monotone in every threshold", () => {
-  it("raising a floor never admits a pool that the lower floor rejected", async () => {
+  it("a pool the lower floor rejects stays rejected when the floor rises", async () => {
     await fc.assert(
-      // Strictly positive: a zero delta is the same config, which must admit.
       fc.property(poolArb, fc.double({ min: 1, max: 1_000_000, noNaN: true }), (pool, delta) => {
-        // A gate that admits MORE when the floor rises is not a floor; the
-        // classic regression is a `>` written against the wrong operand
-        // (e.g. `minTvl > pool.tvl`), which inverts the whole admission.
-        const strict = admittedAddresses([pool], config());
-        if (!strict.has(pool.address)) return;
+        // Direction matters: raising a floor can only take pools away. (The
+        // converse is false — a pool above both floors is admitted by both —
+        // so the property is reject-closed, not admit-closed.)
+        const base = admittedAddresses([pool], config()).has(pool.address);
+        if (base) return;
         const raised = admittedAddresses([pool], config({ minTvlUsd: 100_000 + delta }));
         expect(raised.has(pool.address)).toBe(false);
       }),
@@ -86,35 +85,58 @@ describe("property: admission is monotone in every threshold", () => {
     );
   });
 
-  it("raising the fee-APR floor or the turnover ceiling never admits more pools", async () => {
+  it("the TVL boundary is exact — admitted iff tvl >= floor (never inverted)", async () => {
+    // Every other predicate is disabled, so the verdict is the TVL comparison
+    // alone. A `>` written against the wrong operand inverts this deterministically
+    // instead of only on lucky seeds.
+    const tvlOnly = (minTvlUsd: number): MarketGateConfig =>
+      config({
+        minTvlUsd,
+        minFeeApr: 0,
+        minVolumeTurnover: 0,
+        maxVolumeTurnover: Number.POSITIVE_INFINITY,
+        minHolders: 0,
+        minBinStep: 1,
+        maxBinStep: 1_000,
+      });
     await fc.assert(
       fc.property(
-        fc.array(poolArb, { minLength: 1, maxLength: 6 }),
-        fc.double({ min: 1, max: 5_000, noNaN: true }),
-        (pools, delta) => {
-          const base = config();
-          const raisedApr = config({ minFeeApr: base.minFeeApr + delta });
-          const loweredCeiling = config({ maxVolumeTurnover: Math.max(0.02, 50 - delta) });
-          const baseSet = admittedAddresses(pools, base);
-          for (const next of [
-            admitedOrEmpty(pools, raisedApr),
-            admitedOrEmpty(pools, loweredCeiling),
-          ]) {
-            for (const address of next) expect(baseSet.has(address)).toBe(true);
-          }
+        fc.double({ min: 1_000, max: 5_000_000, noNaN: true }),
+        fc.double({ min: 0, max: 2, noNaN: true }),
+        (floor, multiple) => {
+          const tvl = floor * multiple;
+          const pool = discoveredPool({ address: "BoundaryPool", tvlUsd: tvl, volume24hUsd: tvl });
+          const admitted = admittedAddresses([pool], tvlOnly(floor)).has(pool.address);
+          expect(admitted).toBe(tvl >= floor);
         },
       ),
       { numRuns: NUM_RUNS },
     );
   });
-});
 
-function admitedOrEmpty(
-  pools: ReadonlyArray<DiscoveredPool>,
-  cfg: MarketGateConfig,
-): ReadonlyArray<string> {
-  return [...admittedAddresses(pools, cfg)];
-}
+  it("raising the fee-APR floor or lowering the turnover ceiling never admits a pool", async () => {
+    await fc.assert(
+      fc.property(poolArb, fc.double({ min: 1, max: 5_000, noNaN: true }), (pool, delta) => {
+        // Per pool, not per set: the gate collapses exact-duplicate rows
+        // (same pair + binStep) onto the better APR, so a set comparison can
+        // legitimately ADD a row when its twin is rejected by the new floor.
+        const base = config();
+        const baseAdmitted = admittedAddresses([pool], base).has(pool.address);
+        if (baseAdmitted) return;
+        const raisedApr = admittedAddresses(
+          [pool],
+          config({ minFeeApr: base.minFeeApr + delta }),
+        ).has(pool.address);
+        const loweredCeiling = admittedAddresses(
+          [pool],
+          config({ maxVolumeTurnover: Math.max(0, base.maxVolumeTurnover - delta) }),
+        ).has(pool.address);
+        expect(raisedApr || loweredCeiling).toBe(false);
+      }),
+      { numRuns: NUM_RUNS },
+    );
+  });
+});
 
 describe("property: an admitted pool satisfies its own gate", () => {
   it("keeps admitted TVL, turnover and bin step inside the configured band", async () => {
@@ -172,7 +194,8 @@ describe("property: the rejection histogram is a partition", () => {
         // summing these buckets. A rejected row that lands in no bucket makes
         // the operator tune the wrong knob; a double-count inflates one.
         expect(counted).toBe(rejected.length);
-        expect(histogram.length).toBeGreaterThan(0);
+        // An all-admitted universe legitimately produces no buckets.
+        expect(histogram.length === 0).toBe(rejected.length === 0);
         for (const bucket of histogram) {
           expect(bucket.count).toBeGreaterThan(0);
           expect(bucket.example.length).toBeGreaterThan(0);

@@ -131,10 +131,12 @@ describe("property: illegal shapes and unusable inputs always fail closed", () =
   it("rejects every non-integer bin geometry", async () => {
     await fc.assert(
       fc.property(
-        fc.double({ min: -500, max: 500, noNaN: true }),
-        // Halved so the offset is strictly inside (0, 0.5): `fc.double` can
-        // hand back an exact integer (1), which would make this a whole-bin
-        // test and quietly stop exercising the fractional path.
+        // INTEGER base: adding a fraction to an arbitrary double can still land
+        // on a whole number (0.5 + 0.5 = 1), which would silently exercise the
+        // valid-whole-bin path instead of the fractional one.
+        fc.integer({ min: -500, max: 500 }),
+        // Halved so the offset is strictly inside (0, 0.5): `fc.double` can hand
+        // back an exact integer, and (0, 0.5) can never make the sum integral.
         fc.double({ min: 0.0001, max: 1, noNaN: true }).map((raw) => raw / 2),
         (active, frac) => {
           expect(Number.isInteger(frac)).toBe(false);
