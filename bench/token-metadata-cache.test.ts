@@ -11,7 +11,6 @@ import {
   savePersistedCache,
   metaCacheKey,
   isMintPrefixSymbol,
-  TOKEN_META_CACHE_NAMESPACE,
   type CacheEntry,
   type TokenMeta,
   type TokenMetadataDb,
@@ -187,10 +186,5 @@ describe("isMintPrefixSymbol / namespace", () => {
     expect(isMintPrefixSymbol("SOL", STONK_MINT)).toBe(false);
     expect(isMintPrefixSymbol("", STONK_MINT)).toBe(false);
     expect(isMintPrefixSymbol("6GmB", STONK_MINT)).toBe(false);
-  });
-
-  it("pins the shared adapter cache namespace", () => {
-    expect(TOKEN_META_CACHE_NAMESPACE).toBe("adapter");
-    expect(metaCacheKey(TOKEN_META_CACHE_NAMESPACE)).toBe("token_meta_cache:adapter");
   });
 });

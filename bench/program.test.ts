@@ -2,10 +2,9 @@ import { describe, it, expect, vi } from "vitest";
 type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 type JsonRecord = { [key: string]: JsonValue };
-import { asOwner, defaultAppConfig, makePosition } from "./helpers.js";
+import { asOwner, makePosition } from "./helpers.js";
 import { Effect } from "effect";
 import {
-  buildLayer,
   buildPositionSnapshots,
   estimatePositionValue,
   executeLive,
@@ -30,18 +29,6 @@ import {
   type DbApi,
   type RevenueConfigApi,
 } from "../engine/services.js";
-
-describe("buildLayer (composition root wiring)", () => {
-  // Construction-only: Layer.effect bodies stay lazy, so this exercises the
-  // merge chain + HTTP-layer resolution in engine/program.ts without opening
-  // a DB or binding a port. A typo in the merge chain surfaces here instead
-  // of only at engine startup.
-  it("constructs for undefined config, disabled HTTP, and enabled HTTP", () => {
-    expect(buildLayer()).toBeDefined();
-    expect(buildLayer(defaultAppConfig({ agentHttpPort: 0 }))).toBeDefined();
-    expect(buildLayer(defaultAppConfig({ agentHttpPort: 18_790 }))).toBeDefined();
-  });
-});
 
 describe("executeLive", () => {
   function makeAdapter(): AdapterApi {

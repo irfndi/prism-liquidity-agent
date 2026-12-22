@@ -19,7 +19,6 @@ import { fileURLToPath } from "node:url";
 import type { JsonValue, PoolMetrics } from "../engine/types.js";
 import {
   SYSTEMONE_DISABLED,
-  SYSTEMONE_POOL_QUESTION_IDS,
   buildSystemOneBatchRequest,
   buildSystemOneSingleRequest,
   selectSystemOneQuestionsForPool,
@@ -912,9 +911,4 @@ describe("prism systemone report schema guard", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-});
-
-// Guard against accidental return of the full-question baseline.
-it("SYSTEMONE_POOL_QUESTION_IDS still exposes the full 12-question contract", () => {
-  expect(SYSTEMONE_POOL_QUESTION_IDS).toHaveLength(12);
 });

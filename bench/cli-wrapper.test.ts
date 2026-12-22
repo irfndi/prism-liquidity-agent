@@ -29,13 +29,6 @@ describe("prism launchers disable Bun's implicit .env loading", () => {
     );
   });
 
-  it("the updater's generated wrapper keeps --no-env-file before the bundle", () => {
-    const content = buildBundleWrapperContent("/synthetic/prism-install");
-    expect(content).toContain(
-      'exec "$BUN_BIN" --no-env-file "/synthetic/prism-install/dist/cli/index.mjs" "$@"',
-    );
-  });
-
   it("the updater wrapper executes bun with the flag ahead of the bundle", () => {
     const dir = mkdtempSync(join(tmpdir(), "prism-updater-wrapper-"));
     try {

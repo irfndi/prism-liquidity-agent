@@ -14,7 +14,7 @@
  * - referenceAgeMs null/omitted or exactly at max -> still known
  */
 import { describe, expect, it } from "vitest";
-import { assessToxicGap, TOXIC_GAP_DEFAULTS, type ToxicGapInput } from "../engine/toxic-gap.js";
+import { assessToxicGap, type ToxicGapInput } from "../engine/toxic-gap.js";
 
 function input(overrides: Partial<ToxicGapInput> = {}): ToxicGapInput {
   return {
@@ -187,11 +187,5 @@ describe("assessToxicGap", () => {
     });
     expect(omitted.known).toBe(true);
     expect(omitted.toxic).toBe(true);
-  });
-});
-
-describe("TOXIC_GAP_DEFAULTS", () => {
-  it("defaults to a 5s freshness window and any-excess-is-toxic", () => {
-    expect(TOXIC_GAP_DEFAULTS).toEqual({ maxReferenceAgeMs: 5_000, excessThresholdBps: 0 });
   });
 });

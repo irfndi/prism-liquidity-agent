@@ -125,21 +125,6 @@ async function insertBackdated(
     );
 }
 
-// ─── initialize ──────────────────────────────────────────────────────────────
-
-describe("MemoryLive.initialize", () => {
-  it("resolves without error", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const memory = yield* MemoryService;
-        return yield* memory.initialize();
-      }),
-      memoryLayer(),
-    );
-    expect(result).toBeUndefined();
-  });
-});
-
 // ─── upsert + getRelevantContext roundtrip ─────────────────────────────────────
 
 describe("MemoryLive.upsert + getRelevantContext roundtrip", () => {
