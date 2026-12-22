@@ -329,19 +329,6 @@ function resolvePolicyBase(input: CapitalPolicyInput): PolicyBase {
   };
 }
 
-function partialPercentagesRefusal(input: CapitalPolicyInput, base: PolicyBase): CapitalPolicy {
-  return refusal(
-    {
-      ...base,
-      fixedOverheadUsd: resolveFixedOverheadUsd(input.overhead),
-      prepSlippagePct: nonNegativeFinite(input.overhead?.prepSlippagePct),
-    },
-    "partial-percentages",
-    "capital policy needs both per-position and deployed percentages, got " +
-      `perPositionPct=${String(input.perPositionPct)} deployedPct=${String(input.deployedPct)}`,
-  );
-}
-
 /**
  * Derive the cycle's capital policy. Pure; never throws.
  *
@@ -354,14 +341,11 @@ export function deriveCapitalPolicy(input: CapitalPolicyInput): CapitalPolicy {
   const prepSlippagePct = nonNegativeFinite(input.overhead?.prepSlippagePct);
   const fixedOverheadUsd = resolveFixedOverheadUsd(input.overhead);
 
-  // The switch is AUTHORITATIVE. With it off the policy is off, whatever the
-  // percentages say — leaving them set is not an instruction to derive, and
-  // honouring them with the switch off would silently activate the policy.
-  if (!base.enabled) {
-    if (base.perPositionPct !== null && base.deployedPct !== null) return offPolicy(base);
-    if (base.perPositionPct === null && base.deployedPct === null) return offPolicy(base);
-    return partialPercentagesRefusal(input, base);
-  }
+  // The switch is AUTHORITATIVE. With it off the policy is off, FULL STOP —
+  // whatever the percentages say, including a half-set pair. Honouring them
+  // would silently activate the policy; refusing on them would halt every
+  // ENTER over a leftover value while the operator believes the policy is off.
+  if (!base.enabled) return offPolicy(base);
   if (base.perPositionPct === null || base.deployedPct === null) {
     // The switch is ON, so a missing/invalid percentage is a configuration
     // error, not "off". Falling back to the static limits here would enter on

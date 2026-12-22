@@ -63,10 +63,9 @@ describe("deriveCapitalPolicy — the policy is off until it is configured", () 
     }
   });
 
-  it("refuses a half-configured policy rather than guessing the missing knob", () => {
+  it("stays OFF with a half-set pair while the switch is off (no trading halt)", () => {
     const policy = deriveCapitalPolicy(base({ enabled: false, deployedPct: 0 }));
-    expect(policy.status).toBe("refused");
-    expect(policy.refusalCode).toBe("partial-percentages");
+    expect(policy.status).toBe("off");
   });
 });
 
@@ -478,5 +477,28 @@ describe("deriveCapitalPolicy — the switch is authoritative, not a hint", () =
     );
     expect(policy.status).toBe("derived");
     expect(policy.ticketUsd).toBe(500);
+  });
+});
+
+describe("deriveCapitalPolicy — switch off never halts trading", () => {
+  it("is off for every percentage shape while the switch is off", () => {
+    for (const [perPositionPct, deployedPct] of [
+      [0.25, 0.8],
+      [0.25, 0],
+      [0, 0.8],
+      [0, 0],
+      [null, null],
+    ] as const) {
+      const policy = deriveCapitalPolicy(base({ enabled: false, perPositionPct, deployedPct }));
+      expect(policy.status).toBe("off");
+      expect(
+        evaluateCapitalPolicyGate({
+          policy,
+          requestedSizeUsd: 500,
+          existingExposureUsd: 100_000,
+          tracked: [{ currentValueUsd: 0, depositedUsd: 0 }],
+        }),
+      ).toEqual({ kind: "allow", sizeUsd: 500, cappedBy: "none" });
+    }
   });
 });
