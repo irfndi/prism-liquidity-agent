@@ -332,6 +332,7 @@ export function poolStateFromSnapshotFallback(
     poolKind: "dlmm",
     spacingBps: latest.binStep,
     statsSource: latest.statsSource,
+    statsProvider: latest.statsProvider,
   };
 }
 

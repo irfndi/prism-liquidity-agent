@@ -8,6 +8,7 @@ import { detectDepegAndLiquidityDrain } from "../depeg-liquidity-detector.js";
 import { BlacklistError } from "../errors.js";
 import { positionsForPool } from "../execution-helpers.js";
 import { resolveModeledBaseFeeRate } from "../fee-capture.js";
+import { enrichPoolFromDexscreener } from "../dexscreener-service.js";
 import { enrichPoolFromGecko } from "../gecko-terminal-service.js";
 import {
   isMintAuthorityRunnerExemptLeg,
@@ -453,13 +454,16 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       // and DexScreener exposes no fee field at all). DexScreener carries
       // the SAME trust posture as gecko (measured volume/TVL, modeled fees, NO
       // safety signals) and is enriched through the same `enrichPoolFromGecko`
-      // path, so no new `statsSource` value ripples through the trust model.
+      // path, so no new `statsSource` value ripples through the trust model —
+      // but each provider stamps its OWN `statsProvider`, because a
+      // fail-through between them changes how TVL is measured and must never
+      // read as a real move (hasCompatibleMeasuredStatsSource).
       // skipStats zeroes heuristic tvl — the overlay overwrites it on this path.
       const pool =
         datapiStats !== null
           ? enrichPoolWithDatapi(rawPool, datapiStats)
           : dexscreenerStats !== null
-            ? enrichPoolFromGecko(rawPool, dexscreenerStats)
+            ? enrichPoolFromDexscreener(rawPool, dexscreenerStats)
             : geckoStats !== null
               ? enrichPoolFromGecko(rawPool, geckoStats)
               : rawPool;
@@ -545,6 +549,9 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           currentPrice: pool.currentPrice,
           binStep: pool.binStep,
           statsSource: pool.statsSource,
+          // Persisted beside the tag (v53): the next cycle's TVL velocity must
+          // know WHICH secondary provider measured this row.
+          statsProvider: pool.statsProvider,
           tokenXSymbol: pool.tokenXSymbol,
           tokenYSymbol: pool.tokenYSymbol,
           // v30 capture enrichments: everything replay needs that the 24h

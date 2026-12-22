@@ -66,6 +66,7 @@ export interface StrategyApi {
     previousTvlUsd: number,
     priceDrift?: PriceDriftContext,
     previousStatsSource?: PoolState["statsSource"],
+    previousStatsProvider?: PoolState["statsProvider"],
   ) => PoolMetrics;
   readonly checkVolumeAuthenticity: (
     pool: PoolState,

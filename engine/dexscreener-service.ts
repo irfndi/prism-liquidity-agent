@@ -2,7 +2,8 @@ import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
 import { DexScreenerService, type DexscreenerPoolStats } from "./contracts/market-and-external.js";
 import { ConfigService } from "./contracts/core.js";
-import type { JsonValue } from "./types.js";
+import type { JsonValue, PoolState } from "./types.js";
+import { enrichPoolFromGecko, type GeckoPoolStats } from "./gecko-terminal-service.js";
 
 export type { DexscreenerPoolStats } from "./contracts/market-and-external.js";
 import { BoundedTtlCache, PublicProviderBreaker, RequestPacer } from "./public-data-client.js";
@@ -425,8 +426,21 @@ export async function getDexscreenerTokenPrices(
 // DexScreener data is enriched through the SAME `enrichPoolFromGecko` path as
 // GeckoTerminal (identical trust posture: measured volume/TVL, modeled fees, no
 // safety signals) and tagged `statsSource: "geckoterminal"` so the trust model
-// and every gate are unchanged. The resolver in program.ts calls
-// `enrichPoolFromGecko` for BOTH secondary sources.
+// and every gate are unchanged. The two providers do NOT measure TVL the same
+// way (DexScreener `liquidity.usd` vs GeckoTerminal `reserve_in_usd`), so the
+// producer is stamped beside the tag: a cycle that fails through from one
+// provider to the other must not read as a real TVL move (see
+// `hasCompatibleMeasuredStatsSource`).
+
+/**
+ * Enrich a pool with DexScreener stats: the shared measured-secondary trust
+ * posture (real volume/TVL, modeled fees, no safety signals) tagged
+ * `statsSource: "geckoterminal"` but with the producer recorded as
+ * `dexscreener`, so TVL velocity never compares across a provider switch.
+ */
+export function enrichPoolFromDexscreener(pool: PoolState, stats: GeckoPoolStats): PoolState {
+  return enrichPoolFromGecko(pool, stats, "dexscreener");
+}
 
 // ─── Fetcher (fail-through to the next source) ───────────────────────────────
 
