@@ -9,7 +9,7 @@ import { SOL_MINT } from "../constants.js";
 import { DiscoveredStatsCache } from "../discovered-stats-cache.js";
 import { effectiveSolPriceUsd } from "../entry-sol-budget.js";
 import { finiteNonNegativeNumber } from "../execution-helpers.js";
-import { evaluateFallenAngelDiscovery } from "../fallen-angel-discovery.js";
+import { failOpenFallenAngel, evaluateFallenAngelDiscovery } from "../fallen-angel-discovery.js";
 import { identifyAssetMint } from "../fallen-angel-service.js";
 import { getGeckoPoolOhlcv } from "../gecko-ohlcv-service.js";
 import {
@@ -877,7 +877,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         return { ohlcv, rugcheck };
       };
 
-      const result = yield* Effect.promise(() =>
+      const result = yield* failOpenFallenAngel(() =>
         evaluateFallenAngelDiscovery(
           discovered.filter(
             (p) => Number.isFinite(p.tvlUsd) && p.tvlUsd >= (rt.config.fallenAngelMinTvlUsd ?? 0),

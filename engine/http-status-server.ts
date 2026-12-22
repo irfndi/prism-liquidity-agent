@@ -1,5 +1,6 @@
 import { Effect, Layer } from "effect";
 import { createLogger, redactSecrets } from "./logger.js";
+import { failOpenPromise } from "./promise-seam.js";
 import type { AgentStateApi } from "./services.js";
 import {
   AgentStateService,
@@ -519,12 +520,20 @@ export class HttpStatusServer {
     return this.state.getSnapshot().pipe(
       Effect.flatMap((snapshot: PrismStateSnapshot) => {
         if (url.pathname === "/health") {
-          return Effect.promise(() => this.healthResponse(snapshot));
+          return failOpenPromise(
+            "http.health",
+            () => this.healthResponse(snapshot),
+            () => jsonErrorResponse(500, "internal_error", "Internal server error"),
+          );
         }
-        return Effect.promise(async () => {
-          const response = await this.readEndpointResponse(url, snapshot);
-          return response ?? jsonErrorResponse(404, "not_found", "Not found");
-        });
+        return failOpenPromise(
+          "http.read-endpoint",
+          async () => {
+            const response = await this.readEndpointResponse(url, snapshot);
+            return response ?? jsonErrorResponse(404, "not_found", "Not found");
+          },
+          () => jsonErrorResponse(500, "internal_error", "Internal server error"),
+        );
       }),
     );
   }

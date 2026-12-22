@@ -68,6 +68,21 @@ export class AdapterError extends Schema.TaggedError<
 }) {}
 
 /**
+ * A promise-returning seam rejected. Carries the seam label so the fail-open
+ * handler can name the module+operation instead of logging a bare stack, and
+ * gives the seam a real error type: `Effect.promise` types its error `never`,
+ * which turns the same rejection into an unreportable fiber defect.
+ */
+export class PromiseSeamError extends Schema.TaggedError<
+  PromiseSeamError,
+  { readonly brand: unique symbol }
+>()("PromiseSeamError", {
+  message: Schema.String,
+  seam: Schema.String,
+  cause: Schema.optionalKey(Schema.Unknown),
+}) {}
+
+/**
  * A transaction was BROADCAST but its landing could not be established (the
  * landing monitor could not prove execution or expiry). It may still land, so
  * callers must never resubmit a replacement — the signature is carried so the

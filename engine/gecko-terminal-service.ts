@@ -8,6 +8,7 @@ import {
   type PoolState,
   type StatsProvider,
 } from "./types.js";
+import { failOpenPromise } from "./promise-seam.js";
 
 export type { GeckoPoolStats } from "./contracts/market-and-external.js";
 import {
@@ -28,7 +29,8 @@ import {
  * the pacing stay unit-testable without layers), plus a thin `GeckoTerminalLive`
  * Effect layer at the bottom. program.ts consumes it through the
  * `GeckoTerminalService` Context.Tag (symmetric with `meteoraDatapi`) — the
- * `Effect.promise` network call lives in that layer, not in program logic.
+ * promise network call crossed by `failOpenPromise` lives in that layer, not in
+ * program logic.
  *
  * LIVE-VERIFIED contract (2026-07-22, 5 pools across meteora/orca/raydium-clmm/
  * pancakeswap-v3-solana + raydium-v4 CPMM):
@@ -755,8 +757,8 @@ export async function getGeckoPoolsStats(
 
 // ─── Effect service wiring ───────────────────────────────────────────────────
 // Thin live layer so program.ts consumes gecko through the GeckoTerminalService
-// Context.Tag (symmetric with MeteoraDatapiLive) instead of a direct
-// Effect.promise network call. The module functions, injectable FetchLike and
+// Context.Tag (symmetric with MeteoraDatapiLive) instead of a direct promise
+// call in program logic. The module functions, injectable FetchLike and
 // the shared pacing stay exactly as they are — pacing is an HTTP-client concern
 // and correctly lives at this layer (the rate limit is process-wide by nature).
 
@@ -770,13 +772,19 @@ export const GeckoTerminalLive = Layer.effect(
     const baseUrl = config.geckoTerminalApiUrl;
     return {
       getPoolStats: (poolAddress: string, baseFeeRate: number) =>
-        Effect.promise(() => getGeckoPoolStats(poolAddress, { baseFeeRate, baseUrl })),
+        failOpenPromise(
+          "geckoterminal.pool-stats",
+          () => getGeckoPoolStats(poolAddress, { baseFeeRate, baseUrl }),
+          () => null,
+        ),
       getPoolsStats: (
         addresses: readonly string[],
         baseFeeRates?: Readonly<Record<string, number>>,
       ) =>
-        Effect.promise(() =>
-          getGeckoPoolsStats(addresses, { baseFeeRates: baseFeeRates ?? {}, baseUrl }),
+        failOpenPromise(
+          "geckoterminal.pools-stats",
+          () => getGeckoPoolsStats(addresses, { baseFeeRates: baseFeeRates ?? {}, baseUrl }),
+          () => new Map(),
         ),
     };
   }),

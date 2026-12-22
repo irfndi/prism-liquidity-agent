@@ -9,6 +9,7 @@ import {
 import { Effect } from "effect";
 import { createLogger } from "../../logger.js";
 import { jupiterFetch } from "../../jupiter-client.js";
+import { failOpenPromise } from "../../promise-seam.js";
 import { runJupiterV2ShadowComparison } from "../../jupiter-v2.js";
 import { OutboundGuardError, applyVersionedTransactionGuards } from "../../compiled-tx-guards.js";
 import {
@@ -542,7 +543,11 @@ export function createSwaps(
           }),
       });
       if (!response.ok) {
-        const errorCode = yield* Effect.promise(() => readJupiterQuoteErrorDetail(response));
+        const errorCode = yield* failOpenPromise(
+          "jupiter.quote-error-detail",
+          () => readJupiterQuoteErrorDetail(response),
+          () => null,
+        );
         return yield* Effect.fail(quoteFailure(response.status, errorCode));
       }
       const payload = yield* Effect.tryPromise(() =>
@@ -558,33 +563,34 @@ export function createSwaps(
         shadowProbeInFlight = true;
         const shadowWallet = wallet;
         yield* Effect.forkDetach(
-          Effect.promise(async () => {
-            try {
-              await runJupiterV2ShadowComparison({
-                v1Quote: quote,
-                request: {
-                  inputMint: request.inputMint,
-                  outputMint: request.outputMint,
-                  amountAtomic: request.amountAtomic,
-                  slippageBps: request.slippageBps,
-                  taker: shadowWallet.publicKey.toBase58(),
-                },
-                wallet: shadowWallet.publicKey,
-                baseUrl: config.jupiterSwapV2BaseUrl ?? "https://api.jup.ag/swap/v2",
-                maxPriorityFeeLamports: config.jupiterSwapV2MaxPriorityFeeLamports ?? 500_000,
-                maxSlippageBps: Math.min(config.maxSwapSlippageBps ?? 50, 50),
-                maxPriceImpactBps: Math.min(config.maxSwapPriceImpactBps ?? 100, 100),
-                mode: "shadow",
-              });
-            } finally {
-              shadowProbeInFlight = false;
-            }
-          }),
-        ).pipe(
-          Effect.catch(() =>
-            Effect.sync(() => {
-              shadowProbeInFlight = false;
-            }),
+          // The probe is advisory and detached: it owns its rejection here,
+          // because a defect inside a detached fiber surfaces as an unhandled
+          // rejection, which exits the process.
+          failOpenPromise(
+            "jupiter.v2-shadow",
+            async () => {
+              try {
+                await runJupiterV2ShadowComparison({
+                  v1Quote: quote,
+                  request: {
+                    inputMint: request.inputMint,
+                    outputMint: request.outputMint,
+                    amountAtomic: request.amountAtomic,
+                    slippageBps: request.slippageBps,
+                    taker: shadowWallet.publicKey.toBase58(),
+                  },
+                  wallet: shadowWallet.publicKey,
+                  baseUrl: config.jupiterSwapV2BaseUrl ?? "https://api.jup.ag/swap/v2",
+                  maxPriorityFeeLamports: config.jupiterSwapV2MaxPriorityFeeLamports ?? 500_000,
+                  maxSlippageBps: Math.min(config.maxSwapSlippageBps ?? 50, 50),
+                  maxPriceImpactBps: Math.min(config.maxSwapPriceImpactBps ?? 100, 100),
+                  mode: "shadow",
+                });
+              } finally {
+                shadowProbeInFlight = false;
+              }
+            },
+            () => undefined,
           ),
         );
       }

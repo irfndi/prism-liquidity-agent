@@ -11,11 +11,22 @@
  * directions, so a library change cannot silently make the guard meaningless).
  * The second block is the repo-wide scanner with its own negative controls,
  * matching the negative-control discipline in `bench/import-boundaries.test.ts`.
+ *
+ * The third block bans the constructor outright in `engine/` and `cli/`. The
+ * catch-shaped scan cannot see the other half of the same bug: a promise seam
+ * that is simply awaited inside an effect declared `Effect<_, never>` — about
+ * ten of those sat on the ENTER-gate and secondary-source paths, where no
+ * handler existed to be dead in the first place, so a rejection was an
+ * unreportable defect by construction. Both shapes are gone; the ban is what
+ * keeps them from coming back (`failOpenPromise` in `engine/promise-seam.ts`
+ * is the replacement for the second shape). Comments and doc blocks legitimately
+ * name the idiom they forbid, so comment-only lines are excluded from the scan.
  */
 import { describe, it, expect } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { Cause, Effect, Exit } from "effect";
+import { failOpenPromise } from "../engine/promise-seam.js";
 
 const rejectAlways = () => Promise.reject(new Error("transport failure"));
 
@@ -140,6 +151,45 @@ function promiseCatchOffenders(source: string): ReadonlyArray<number> {
   }
 }
 
+/**
+ * Drop comment-only lines so a doc block that names the forbidden idiom does
+ * not trip the scan. A real code line never starts with a comment opener or a
+ * block-comment continuation marker, so this cannot hide a call site the way a
+ * naive "strip everything after a double slash" would (that truncates any line
+ * holding a URL literal).
+ */
+function codeLines(source: string): string {
+  return source
+    .split("\n")
+    .filter((line) => {
+      const trimmed = line.trimStart();
+      return !(
+        trimmed.startsWith("//") ||
+        trimmed.startsWith("/*") ||
+        trimmed.startsWith("*") ||
+        trimmed.startsWith("*/")
+      );
+    })
+    .join("\n");
+}
+
+/**
+ * Offending call sites: ANY `Effect.promise(...)` in shipped engine/CLI code.
+ *
+ * There is no correct use of it in this repo: its error type is `never`, so
+ * every rejection is a defect, and a defect on a per-cycle seam exits the
+ * process instead of failing one pool. `Effect.tryPromise` with a handler (or
+ * `failOpenPromise`) is the replacement.
+ */
+function effectPromiseOffenders(source: string): ReadonlyArray<number> {
+  const offenders: number[] = [];
+  const lines = codeLines(source).split("\n");
+  lines.forEach((line, index) => {
+    if (/Effect\s*\.\s*promise\s*\(/.test(line)) offenders.push(index + 1);
+  });
+  return offenders;
+}
+
 function engineSources(directory: string): ReadonlyArray<{ file: string; source: string }> {
   const collected: Array<{ file: string; source: string }> = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -240,10 +290,85 @@ describe("promiseCatchOffenders (scanner, with negative controls)", () => {
   });
 });
 
+describe("failOpenPromise (the replacement seam)", () => {
+  it("turns a rejection into the documented fail-open value instead of a defect", async () => {
+    const exit = await Effect.runPromiseExit(
+      failOpenPromise("test.seam", rejectAlways, () => "fallback"),
+    );
+    expect(exit).toEqual(Exit.succeed("fallback"));
+  });
+
+  it("passes a resolved value through untouched", async () => {
+    const exit = await Effect.runPromiseExit(
+      failOpenPromise(
+        "test.seam",
+        () => Promise.resolve("value"),
+        () => "fallback",
+      ),
+    );
+    expect(exit).toEqual(Exit.succeed("value"));
+  });
+
+  it("catches a synchronous throw in the thunk, which Effect.promise would only defect", async () => {
+    const exit = await Effect.runPromiseExit(
+      failOpenPromise(
+        "test.seam",
+        () => {
+          throw new Error("sync throw");
+        },
+        () => "fallback",
+      ),
+    );
+    expect(exit).toEqual(Exit.succeed("fallback"));
+  });
+});
+
+describe("effectPromiseOffenders (scanner, with negative controls)", () => {
+  it("flags a bare Effect.promise call", () => {
+    expect(effectPromiseOffenders("const a = Effect.promise(() => f());")).toEqual([1]);
+  });
+
+  it("flags Effect.promise behind a pipe and with odd spacing", () => {
+    const broken = ["const a = x.pipe(", "  Effect . promise(() => f()),", ");"].join("\n");
+    expect(effectPromiseOffenders(broken)).toEqual([2]);
+  });
+
+  it("ignores the idiom named in comments and doc blocks", () => {
+    const documented = [
+      "// Effect.promise turns a rejection into a defect",
+      "/*",
+      " * never wrap things in Effect.promise(...)",
+      " */",
+      "const a = Effect.tryPromise(() => f());",
+    ].join("\n");
+    expect(effectPromiseOffenders(documented)).toEqual([]);
+  });
+
+  it("does not flag tryPromise", () => {
+    expect(effectPromiseOffenders("Effect.tryPromise(() => f());")).toEqual([]);
+  });
+});
+
 describe("engine sources", () => {
   it("never wrap Effect.promise in an Effect.catch fail-open", () => {
     const offenders = engineSources(path.resolve("engine"))
       .map(({ file, source }) => promiseCatchOffenders(source).map((line) => `${file}:${line}`))
+      .flat();
+    expect(offenders).toEqual([]);
+  });
+
+  it("never construct an Effect.promise at all", () => {
+    const offenders = engineSources(path.resolve("engine"))
+      .map(({ file, source }) => effectPromiseOffenders(source).map((line) => `${file}:${line}`))
+      .flat();
+    expect(offenders).toEqual([]);
+  });
+});
+
+describe("cli sources", () => {
+  it("never construct an Effect.promise at all", () => {
+    const offenders = engineSources(path.resolve("cli"))
+      .map(({ file, source }) => effectPromiseOffenders(source).map((line) => `${file}:${line}`))
       .flat();
     expect(offenders).toEqual([]);
   });

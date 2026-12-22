@@ -50,6 +50,7 @@ import {
   consultSystemOneJudgments,
   resolveSystemOneTarget,
 } from "../systemone-service.js";
+import { failOpenPromise } from "../promise-seam.js";
 import { prefetchTokenRisks } from "../token-risk-service.js";
 import { isActiveUniverseSafetyExclusion } from "../universe-safety-exclusion.js";
 import { AgentCycle, AgentProposal, SafetyPauseRecord, SettlementJobRecord } from "../types.js";
@@ -1696,7 +1697,11 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     const uniqueMints = [...new Set(prefetchMints)];
     if (uniqueMints.length === 0) return Effect.void;
     return Effect.forkChild(
-      Effect.promise(() => prefetchTokenRisks(uniqueMints, rt.config)).pipe(
+      failOpenPromise(
+        "token-risk.prefetch",
+        () => prefetchTokenRisks(uniqueMints, rt.config),
+        () => undefined,
+      ).pipe(
         Effect.asVoid,
         Effect.catchCause(() => Effect.void),
       ),

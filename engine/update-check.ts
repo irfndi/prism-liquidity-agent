@@ -4,6 +4,7 @@ import type { DbApi } from "./services.js";
 import { fetchLatestRelease, compareVersions, type ReleaseInfo } from "./update-utils.js";
 import { getCurrentVersion } from "./version.js";
 import { createLogger } from "./logger.js";
+import { failOpenPromise } from "./promise-seam.js";
 import { getPrismConfigDir } from "./paths.js";
 import {
   VERSION_POLICY_PUBKEY_PEM,
@@ -18,6 +19,7 @@ import {
   versionPolicyCachedAt,
   versionPolicyFirstObservedAt,
   versionPolicyForceHalt,
+  type FetchedVersionPolicy,
   type VersionPolicyEvaluation,
 } from "./version-policy.js";
 import { readFileSync } from "fs";
@@ -116,12 +118,26 @@ export function refreshVersionPolicyCache(
     if (!enabled || override) {
       return yield* resolveStoredVersionPolicy(config, db, nowMs, { currentVersion, publicKeyPem });
     }
-    const fetched = yield* Effect.promise(() =>
-      fetchVersionPolicy({
-        policyUrl: config.versionPolicyUrl,
-        githubRepo: config.updateGithubRepo,
-        fetchImpl: options.fetchImpl,
-        nowMs,
+    // A rejection here used to be a DEFECT (`Effect.promise` types its error
+    // `never`), and a defect on this seam leaves the process instead of the
+    // scan cycle. The policy fetch is advisory, so a rejection degrades to the
+    // same fail-open evaluation a failed fetch already produces.
+    const fetched = yield* failOpenPromise<FetchedVersionPolicy>(
+      "version-policy.fetch",
+      () =>
+        fetchVersionPolicy({
+          policyUrl: config.versionPolicyUrl,
+          githubRepo: config.updateGithubRepo,
+          fetchImpl: options.fetchImpl,
+          nowMs,
+        }),
+      () => ({
+        ok: false,
+        notPublished: false,
+        reason: "version policy fetch rejected",
+        raw: null,
+        signature: null,
+        fetchedAtMs: nowMs,
       }),
     );
     return yield* applyFetchedVersionPolicy(
