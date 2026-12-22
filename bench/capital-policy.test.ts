@@ -452,3 +452,31 @@ describe("resolvePaperLadderSplit — a leg must clear the per-entry minimum", (
     expect(split?.halfSizeUsd).toBe(50);
   });
 });
+
+describe("deriveCapitalPolicy — the switch is authoritative, not a hint", () => {
+  it("stays OFF with a fully valid percentage pair when the switch is off", () => {
+    // Leaving the percentages configured while flipping the switch off must not
+    // silently re-activate the derived limits.
+    const policy = deriveCapitalPolicy(
+      base({ enabled: false, perPositionPct: 0.25, deployedPct: 0.8 }),
+    );
+    expect(policy.status).toBe("off");
+    expect(policy.ticketUsd).toBeNull();
+    expect(policy.maxPositions).toBeNull();
+    expect(
+      evaluateCapitalPolicyGate({
+        policy,
+        requestedSizeUsd: 500,
+        existingExposureUsd: 10_000,
+      }),
+    ).toEqual({ kind: "allow", sizeUsd: 500, cappedBy: "none" });
+  });
+
+  it("derives with the same percentage pair when the switch is on", () => {
+    const policy = deriveCapitalPolicy(
+      base({ enabled: true, perPositionPct: 0.25, deployedPct: 0.8 }),
+    );
+    expect(policy.status).toBe("derived");
+    expect(policy.ticketUsd).toBe(500);
+  });
+});

@@ -354,14 +354,15 @@ export function deriveCapitalPolicy(input: CapitalPolicyInput): CapitalPolicy {
   const prepSlippagePct = nonNegativeFinite(input.overhead?.prepSlippagePct);
   const fixedOverheadUsd = resolveFixedOverheadUsd(input.overhead);
 
-  // Both knobs unset with the switch OFF is the documented "policy off" state,
-  // not a misconfig: it must reproduce today's static behavior exactly.
+  // The switch is AUTHORITATIVE. With it off the policy is off, whatever the
+  // percentages say — leaving them set is not an instruction to derive, and
+  // honouring them with the switch off would silently activate the policy.
   if (!base.enabled) {
+    if (base.perPositionPct !== null && base.deployedPct !== null) return offPolicy(base);
     if (base.perPositionPct === null && base.deployedPct === null) return offPolicy(base);
-    if (base.perPositionPct === null || base.deployedPct === null) {
-      return partialPercentagesRefusal(input, base);
-    }
-  } else if (base.perPositionPct === null || base.deployedPct === null) {
+    return partialPercentagesRefusal(input, base);
+  }
+  if (base.perPositionPct === null || base.deployedPct === null) {
     // The switch is ON, so a missing/invalid percentage is a configuration
     // error, not "off". Falling back to the static limits here would enter on
     // the very inputs the policy could not evaluate — the fail-open this
@@ -640,8 +641,9 @@ function formatDerivedAuditRow(policy: CapitalPolicy): string {
 export function formatCapitalPolicyAuditRow(policy: CapitalPolicy): string {
   if (policy.status === "off") {
     return (
-      "[capital-policy] off — no capital percentages configured, " +
-      "static MAX_ENTRY_SIZE_USD x MAX_OPEN_POSITIONS applies"
+      "[capital-policy] off — the derived capital policy is switched off " +
+      "(configured percentages have no effect while it is), so the static " +
+      "MAX_ENTRY_SIZE_USD x MAX_OPEN_POSITIONS limits apply"
     );
   }
   if (policy.status === "refused") {
