@@ -962,6 +962,16 @@ write keeps the larger escalation count. -/
 def cooldown_merge_oor_count (existing candidate : Nat) : Nat :=
   max existing candidate
 
+/-- Pool cooldown REASON merge (`mergePoolCooldown`): the stored reason follows
+the WINNER of the horizon merge, so a horizon TIE keeps the reason already
+persisted. Two positions exiting one pool in one cycle can land on the same
+duration (a low-yield exit with no measured fee density falls back to the
+static OOR duration); relabelling an active OOR cooldown as low-yield there
+would erase the escalation history the merge exists to protect. `true` = keep
+the existing reason. -/
+def cooldown_merge_keeps_existing_reason (existing candidate : Nat) : Bool :=
+  decide (candidate ≤ existing)
+
 /-- Observable pin: the runaway fee/IL evolution pins to the ceiling. -/
 def main_pin : Nat := clamp_thr 1392 30 300
 
@@ -2162,3 +2172,91 @@ def systemone_promotion_ready
   decide (systemone_cohort_floor min_samples ≤ low) &&
   avg_lift && high_avg_pos && win_rate_nonneg && pf_lift && calibration &&
   brier_beats && single_provider
+
+/-! ## AX-Y: below-market entry-band margin contract
+
+Ported from `engine/entry-range-guard.ts` (`MIN_ENTRY_EMPTY_BIN_MARGIN`,
+`minDipOffsetBins`, `fitsBelowMarketBand`, and the `supported` budget that
+`forcedYSupport`/`singleSidedYSupport` pass to it), plus the three dip-band
+planners that clamp against it (`planTpRearm` in `engine/tp-rearm.ts`,
+`limitProxyDip` in `engine/ta-signals.ts`, `resolveRunnerBandGeometry` in
+`engine/cycle/entry-geometry.ts`).
+
+The live-only break is PR #761: a band ending at `active - 1` is "wholly below
+market" by the letter, but every bin in it shares an edge with the active bin,
+so the guard has no active-bin slippage margin and refuses the entry — while a
+single-sided-X deposit into a below-market band landed 0/0 tokens on-chain
+(the 2026-12-15 zero-fill incident). Three planners now clamp to one shared
+floor; these kernels are that floor and the guard's acceptance predicate. -/
+
+/-- `MIN_ENTRY_EMPTY_BIN_MARGIN`: empty bins a below-market band keeps between
+itself and the active bin. -/
+def entry_empty_bin_margin : Int := 1
+
+/-- `minDipOffsetBins(halfWidth) = -(halfWidth + 1 + margin)`: the least-deep
+(closest to zero) dip offset the guard still accepts. -/
+def min_dip_offset_bins (half_width : Nat) : Int :=
+  -(Int.ofNat half_width) - 1 - entry_empty_bin_margin
+
+/-- `fitsBelowMarketBand`: `-offset - floor(halfWidth) >= 1 + margin`. -/
+def fits_below_market_band (dip_offset : Int) (half_width : Nat) : Bool :=
+  decide (1 + entry_empty_bin_margin ≤ -dip_offset - Int.ofNat half_width)
+
+/-- The guard's permitted active-bin slippage for a below-market band:
+`active - upper - 1`, with `upper = active + dipOffset + halfWidth`. -/
+def guard_below_market_bins (dip_offset : Int) (half_width : Nat) : Int :=
+  -(dip_offset + Int.ofNat half_width) - 1
+
+/-- The guard's `supported()` verdict: a range is compatible iff at least one
+bin can accept the leg (`allowedBins >= 1`). -/
+def guard_accepts_below_market_band (dip_offset : Int) (half_width : Nat) : Bool :=
+  decide (1 ≤ guard_below_market_bins dip_offset half_width)
+
+/-- The shared planner clamp: `Math.min(rawOffset, minDipOffsetBins(halfWidth))`
+— the deeper (more negative) of the modeled drop and the guard floor. -/
+def clamp_dip_offset_to_guard (raw_offset : Int) (half_width : Nat) : Int :=
+  min raw_offset (min_dip_offset_bins half_width)
+
+/-! ## Settlement sale-impact probe budget + dust floor
+
+Ported from `engine/autonomous/settlement-execution.ts`
+(`SETTLEMENT_IMPACT_PROBE_DIVISORS`, `settlementProbeChunk`,
+`isUsableProbeChunk`, `dyadicSaleProbe`). The full-size quote is followed by AT
+MOST three dyadic prefix probes (½, ¼, ⅛); a within-cap probe settles at that
+prefix, a breaching-but-quotable probe is remembered as the dust floor (the
+smallest one, ⅛, wins because each step overwrites), and only a probe that
+fails to quote at all is skipped. The ⅛ floor therefore always sells instead
+of stranding the remainder, and the loop cannot emit more than three extra
+quotes because the divisor list is a fixed 3-element constant. -/
+
+/-- A probe outcome: `failed` = no quote at all, `breaching` = quotable but
+over the impact cap, `withinCap` = quotable and inside the cap. -/
+inductive ProbeOutcome where
+  | failed
+  | breaching
+  | withinCap
+  deriving DecidableEq
+
+/-- `SETTLEMENT_IMPACT_PROBE_DIVISORS`: ½, ¼, ⅛ — three divisors, so at most
+three extra quotes after the full-size attempt. -/
+def settlement_probe_divisors : List Nat := [2, 4, 8]
+
+/-- Extra-quote budget for one settlement sale resolution. -/
+def settlement_probe_quote_budget : Nat := settlement_probe_divisors.length
+
+/-- The probe chunks actually attempted for `amount`: a divisor is skipped when
+its floor chunk is zero or no longer shrinks the sale (`isUsableProbeChunk`). -/
+def settlement_probe_chunks (amount : Nat) : List Nat :=
+  (settlement_probe_divisors.map (fun d => amount / d)).filter
+    (fun c => decide (0 < c) && decide (c < amount))
+
+/-- Which chunk a settlement sale submits: the first within-cap probe wins,
+otherwise the last (smallest) breaching-but-quotable probe is the dust floor,
+otherwise the carried floor, otherwise nothing. Mirrors `dyadicSaleProbe`. -/
+def resolve_probe_aux : List (Nat × ProbeOutcome) → Option Nat → Option Nat
+  | [], floor => floor
+  | (chunk, outcome) :: rest, floor =>
+      match outcome with
+      | .withinCap => some chunk
+      | .breaching => resolve_probe_aux rest (some chunk)
+      | .failed => resolve_probe_aux rest floor
