@@ -643,12 +643,12 @@ describe("Meteora discovery pagination", () => {
   });
 
   it("discoverPoolsTopPages requests the BR1-derived page size on both axes", async () => {
-    // Given: empty-envelope stub recording every requested URL.
+    // Given: a large universe (total > page size) records every page URL.
     const requestedUrls: string[] = [];
     const restore = mockFetch(async (input: string | URL | Request) => {
       requestedUrls.push(asFetchUrl(input));
       return new Response(
-        JSON.stringify({ total: 0, pages: 0, current_page: 1, page_size: 0, data: [] }),
+        JSON.stringify({ total: 500, pages: 5, current_page: 1, page_size: 150, data: [] }),
         { status: 200 },
       );
     });
@@ -682,6 +682,94 @@ describe("Meteora discovery pagination", () => {
       expect(sorts.filter((s) => s === "tvl:desc")).toHaveLength(2);
       expect(sorts.filter((s) => s === "fee_tvl_ratio_24h:desc")).toHaveLength(2);
       expect(sorts.filter((s) => s === "pool_created_at:desc")).toHaveLength(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("stops after page 1 when the envelope total fits one page (BR32)", async () => {
+    const requestedUrls: string[] = [];
+    const poolAddress = (index: number) =>
+      `ShortCircuitPool${index}1111111111111111111111111111`.slice(0, 44);
+    const poolRow = (index: number) => ({
+      address: poolAddress(index),
+      name: "SOL-USDC",
+      token_x: { address: "So11111111111111111111111111111111111111112" },
+      token_y: { address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" },
+      pool_config: { bin_step: 10 },
+      tvl: 200_000,
+      apr: 60,
+      volume: { "24h": 50_000 },
+      fees: { "24h": 500 },
+      is_blacklisted: false,
+    });
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      requestedUrls.push(asFetchUrl(input));
+      return new Response(
+        JSON.stringify({
+          total: 2,
+          pages: 1,
+          current_page: 1,
+          page_size: 100,
+          data: [poolRow(1), poolRow(2)],
+        }),
+        { status: 200 },
+      );
+    });
+    try {
+      const result = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            return yield* adapter.discoverPoolsTopPages!(3, 100);
+          }),
+          buildAdapterLayer({
+            meteoraPoolsUrl: "https://example.test/pools?filter_by=is_blacklisted=false",
+          }),
+        ),
+      );
+      expect(result.map((pool) => pool.address)).toEqual([poolAddress(1), poolAddress(2)]);
+      // One HTTP page request — no fee/created/trailing pages.
+      expect(requestedUrls).toHaveLength(1);
+      expect(new URL(requestedUrls[0]!).searchParams.get("sort_by")).toBe("tvl:desc");
+    } finally {
+      restore();
+    }
+  });
+
+  it("trims trailing pages to ceil(total / page_size) when total exceeds one page", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      requestedUrls.push(asFetchUrl(input));
+      return new Response(
+        JSON.stringify({
+          total: 150,
+          pages: 2,
+          current_page: Number(new URL(asFetchUrl(input)).searchParams.get("page") ?? 1),
+          page_size: 100,
+          data: [],
+        }),
+        { status: 200 },
+      );
+    });
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            return yield* adapter.discoverPoolsTopPages!(3, 100);
+          }),
+          buildAdapterLayer({
+            meteoraPoolsUrl: "https://example.test/pools?filter_by=is_blacklisted=false",
+          }),
+        ),
+      );
+      // tvl pages 1+2 (first page already fetched), fee pages 1+2, created
+      // page 1 -> 5 requests (page 3 on both axes is empty and skipped).
+      expect(requestedUrls).toHaveLength(5);
+      const pages = requestedUrls.map((url) => new URL(url).searchParams.get("page"));
+      expect(pages.filter((page) => page === "3")).toHaveLength(0);
+      expect(pages.filter((page) => page === "2")).toHaveLength(2);
     } finally {
       restore();
     }
@@ -758,7 +846,7 @@ describe("Meteora discovery pagination", () => {
     const restore = mockFetch(async (input: string | URL | Request) => {
       requestedUrls.push(asFetchUrl(input));
       return new Response(
-        JSON.stringify({ total: 0, pages: 0, current_page: 1, page_size: 0, data: [] }),
+        JSON.stringify({ total: 500, pages: 2, current_page: 1, page_size: 250, data: [] }),
         { status: 200 },
       );
     });
@@ -783,7 +871,7 @@ describe("Meteora discovery pagination", () => {
     const restore = mockFetch(async (input: string | URL | Request) => {
       requestedUrls.push(asFetchUrl(input));
       return new Response(
-        JSON.stringify({ total: 0, pages: 0, current_page: 1, page_size: 0, data: [] }),
+        JSON.stringify({ total: 5, pages: 5, current_page: 1, page_size: 1, data: [] }),
         { status: 200 },
       );
     });
