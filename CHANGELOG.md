@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.17.1
+
+### Patch Changes
+
+- 9725011: Batch per-cycle diagnostic persistence (audit rows + pool snapshots) into one SQLite transaction during the pool-decision loop; fails open on flush error and leaves execution-critical position/event/settlement writes immediate.
+- 13506b7: BR 29: read live position marks from two minimal slices (1,192 B shares + 8 B range tail) in one JSON-RPC batch instead of the 7,920 B full-position slice, cutting per-mark wire bytes by ~75% with the same validation and SDK fallback. Owner validation is preserved on the batched slice path.
+- 8f7571e: BR 30: prefetch all tracked live-position leg mints in one batched Jupiter Price v3 request at the top of the pool loop, so per-position mark reads hit the price cache instead of issuing one 2-mint request (and one 2.5 s Jupiter pacer slot) per position.
+- 8975b53: Reduce CLI/backtest cold-start import cost by validating Solana public keys with `bs58` instead of importing `@solana/web3.js` in config, DB-config, revenue-config and profile paths; add a cold-start probe to `bun run perf`.
+- c9437f5: Bundle the remaining runtime dependencies and subpath imports (`@coral-xyz/anchor`, MCP SDK, `zod`, OpenTUI subpaths) into release CLI/engine bundles, and fail bundle builds on any unresolved bare import so installed CLI commands like `status` and `report` cannot crash on missing `node_modules`. Also flush `prism audit-pnl --json` output before exit so large audit reports are not truncated at the 64 KiB pipe buffer.
+- 14d5090: Never degrade wallet valuation to native SOL only when SPL token enumeration fails: propagate the read failure so the cycle reuses its last measured balance, block new live entries, and skip daily-drawdown evaluation when this cycle's wallet valuation is unmeasured. Treat RPC providers that exclude token-account secondary indexes as capability failures so reads rotate to the next endpoint instead of fabricating a portfolio collapse and safety pause.
+
 ## 0.17.0
 
 ### Minor Changes
