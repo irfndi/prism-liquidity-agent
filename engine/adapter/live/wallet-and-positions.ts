@@ -91,8 +91,6 @@ class WalletHoldingsDecodeError extends Error {
   override readonly name = "WalletHoldingsDecodeError";
 }
 
-let warnedSplEnumerationFailure = false;
-
 // Known mint decimals (avoids network roundtrips for common SPL tokens).
 // If a mint is missing here and the RPC doesn't expose decimals via the
 // standard SPL Token program (or via Helius DAS getAsset), getTokenMeta
@@ -861,7 +859,10 @@ export function createWalletAndPositions(
      * holdings read never triggers an extra RPC round. Paper mode / walletless
      * live returns 0 + an empty map. A failed read FAILS the Effect (mirroring
      * the balance semantics); consumers of getWalletHoldings degrade
-     * fail-open (treat it as "no idle capital" for the cycle).
+     * fail-open (treat it as "no idle capital" for the cycle). Never return a
+     * native-SOL-only snapshot when SPL enumeration fails — the caller needs
+     * the error so stale wallet valuation is reused instead of fabricating a
+     * portfolio collapse.
      */
     function liveSolPriceFromSnapshotPrices(prices: Record<string, number>): number | null {
       const price = prices[SOL_MINT];
@@ -894,31 +895,13 @@ export function createWalletAndPositions(
 
         // Reconcile EVERY SPL token account the wallet holds, across both the
         // legacy Token Program and Token-2022 (see readWalletHoldingsRaw).
-        //
-        // Keyless/public RPC endpoints do not all serve
-        // getParsedTokenAccountsByOwner (some return "Method not found", others
-        // 403). When SPL enumeration fails, degrade the snapshot to NATIVE SOL
-        // ONLY — getBalance works on every endpoint — instead of failing the
-        // whole read. Native SOL is real capital and must not be dropped just
-        // because SPL enumeration is unavailable; a degraded (SOL-only)
-        // balance still under-reports SPL holdings, but never fails the cycle
-        // and never over-reports. Warn once per process.
-        let holdingsKnown = true;
-        const held = yield* readWalletHoldingsRaw().pipe(
-          Effect.catch((err) => {
-            holdingsKnown = false;
-            if (!warnedSplEnumerationFailure) {
-              warnedSplEnumerationFailure = true;
-              logger.warn(
-                "SPL token-account enumeration failed — wallet balance degrades to native SOL only (fail-closed)",
-                { error: underlyingErrorMessage(err) },
-              );
-            }
-            return Effect.succeed(
-              new Map<string, { readonly amountAtomic: bigint; readonly decimals: number }>(),
-            );
-          }),
-        );
+        // Failure MUST propagate: a native-SOL-only "balance" would silently
+        // under-report the portfolio, fabricate huge daily drawdowns, and trip
+        // safety pauses. The cycle already reuses its last measured wallet
+        // value when this read fails and keeps unmeasured wallets out of
+        // drawdown/sizing decisions; never cache or return a partial total.
+        const held = yield* readWalletHoldingsRaw();
+        const holdingsKnown = true;
 
         // Price every discovered mint plus native SOL in ONE batched call.
         // useFallback: false — an unresolvable price becomes 0 below (never a

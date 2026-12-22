@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { Effect } from "effect";
 import {
   isAmbiguousSendFailure,
+  isEndpointCapabilityError,
   isRateLimitError,
   isRetriableError,
   isRpcNetworkError,
@@ -384,6 +385,14 @@ describe("isRpcNetworkError", () => {
         ),
       ),
     ).toBe(true);
+  });
+
+  it("classifies an endpoint that excludes token-account secondary indexes as a capability failure to rotate past", () => {
+    const err = new Error(
+      "failed to get token accounts owned by account 72JLRhFo3u1qxA6qnH6tduqtw1oj88PChf67WNFhHxds: TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb excluded from account secondary indexes; this RPC method unavailable for key",
+    );
+    expect(isEndpointCapabilityError(err)).toBe(true);
+    expect(isRpcNetworkError(err)).toBe(true);
   });
 
   it("returns false for null", () => {

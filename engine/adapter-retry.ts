@@ -266,6 +266,8 @@ const CAPABILITY_MESSAGE_PHRASES: ReadonlyArray<string> = [
   "method is disabled",
   "method does not exist",
   "not available on this endpoint",
+  "excluded from account secondary indexes",
+  "rpc method unavailable for key",
 ];
 
 /**

@@ -44,6 +44,16 @@ function installEvaluatePoolHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame
   // Daily drawdown: rollover reset + safety-pause arm/resolve.
   function evaluateDailyDrawdown(): Effect.Effect<{ dailyDrawdownPct: number }, Error> {
     return Effect.gen(function* () {
+      // Live equity is only trustworthy when this cycle's coherent wallet
+      // valuation succeeded. A stale/unmeasured wallet (RPC outage, partial
+      // snapshot) must never seed a baseline, arm/resolve a pause, or
+      // fabricate a drawdown; keep existing pause latches untouched until a
+      // clean read returns.
+      if (!rt.config.paperTrading && rt.cycleWalletValuationMeasured !== true) {
+        rt.dailyDrawdownPct = 0;
+        rt.dailyDrawdownPctSol = 0;
+        return { dailyDrawdownPct: 0 };
+      }
       const dayRolledOver = rt.dailyBaselineDay !== frame.dayKey;
       if (dayRolledOver) {
         rt.dailyBaselineDay = frame.dayKey;
@@ -574,14 +584,22 @@ function runEvaluatePool(
       frame.postWalletBalanceUsd,
       frame.postOpenPositions,
     );
-    rt.dailyDrawdownPct = computeDailyDrawdownPct(
-      rt.dailyBaselineEquityUsd,
-      frame.postPortfolioValueUsd,
-    );
-    rt.dailyDrawdownPctSol = drawdownPct(
-      rt.dailyBaselineEquitySol,
-      usdToSol(frame.postPortfolioValueUsd, rt.effectiveSolPriceForEquity()),
-    );
+    if (rt.config.paperTrading || rt.cycleWalletValuationMeasured) {
+      rt.dailyDrawdownPct = computeDailyDrawdownPct(
+        rt.dailyBaselineEquityUsd,
+        frame.postPortfolioValueUsd,
+      );
+      rt.dailyDrawdownPctSol = drawdownPct(
+        rt.dailyBaselineEquitySol,
+        usdToSol(frame.postPortfolioValueUsd, rt.effectiveSolPriceForEquity()),
+      );
+    } else {
+      // A post-execution wallet refresh failed (or the exit left valuation
+      // unmeasured): never feed a stale/incomplete wallet into drawdown
+      // arming. Entries are blocked by [wallet-read] until a clean read.
+      rt.dailyDrawdownPct = 0;
+      rt.dailyDrawdownPctSol = 0;
+    }
     return frame.finalDecisions;
   });
 }
