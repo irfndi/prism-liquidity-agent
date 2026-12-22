@@ -67,7 +67,13 @@ Two directions, both observed in production:
   margin contract") checks `minDipOffsetBins`, `fitsBelowMarketBand` and the
   clamp against the kernels over half widths 0..100 and offsets
   `floor - 4 .. 2`, and asserts at least one shallower offset is actually
-  rejected (the margin cannot be decorative).
+  rejected (the margin cannot be decorative). Parity detects TS↔kernel DRIFT
+  only — it computes its own clamp, so it cannot see a planner mutation.
+- **Planner-exercising control**: `bench/entry-dip-band-guard.tear.ts`
+  (`entry-dip-band-planners-meet-entry-range-guard`) drives the real planners
+  (TP re-arm, TA limit proxy, runner band, chase-up, sell ladder) and asserts
+  every band they emit survives `resolveEntryRangeSupport`. This is the control
+  that catches a planner mutation; the parity sweep cannot.
 - Temporal companion: `native/tla/RunnerDipLifecycle.tla` covers the runner
   dip lifecycle (fill evidence, net-bleed/chase-up/relist) for bands this
   contract produced — the margin itself is static arithmetic, so it lives in
@@ -88,6 +94,7 @@ bun run verify:lean
 LEAN_BIN=native/lean/.lake/build/bin/prism-kernels LEAN_PARITY_REQUIRED=1 \
   bun run test -- bench/lean-parity.test.ts
 bun run test -- bench/entry-range-guard.test.ts
+bun run test:tear            # includes entry-dip-band-guard.tear.ts
 ```
 
 Pass:
@@ -97,7 +104,10 @@ Pass:
 - every entry-band parity vector is green, including the clamp-totality sweep
   and the "at least one rejected shallower offset" assertion;
 - the guard's real-code tests pass (orientation refusals, the empty-bin
-  margin, the slippage-tolerance cap).
+  margin, the slippage-tolerance cap);
+- the tear model passes 200/200 runs (`entry-dip-band-planners-meet-
+  entry-range-guard`), so the planners themselves are exercised, not just the
+  pure predicate.
 
 Probe a single case directly (no Java, no TS):
 
@@ -145,7 +155,11 @@ the fast way to see this check fail is to break a constant on a scratch edit:
    `clamped_planner_never_rejected` fails, and
    `bench/entry-range-guard.test.ts` fails on the live refusal.
 3. Change a planner's clamp from `Math.min` to `Math.max` (or drop it) → the
-   parity clamp-sweep fails: the planner emits offsets the guard rejects.
+   TEAR model fails (`entry-dip-band-planners-meet-entry-range-guard`), not
+   the parity sweep: parity keeps its own `Math.min`, so it stays green while a
+   mutated planner emits rejected bands. Verified 2026-12-22 by mutating
+   `planTpRearm` to `Math.max`, which produced
+   `FAIL test entry-dip-band-planners-meet-entry-range-guard — 0/1 passed`.
 4. Revert and re-run the commands above.
 
 A check you have never seen fail proves nothing.
@@ -173,7 +187,7 @@ A check you have never seen fail proves nothing.
 | `engine/entry-range-guard.ts` | reviewed target: `MIN_ENTRY_EMPTY_BIN_MARGIN`, `minDipOffsetBins`, `fitsBelowMarketBand`, `resolveEntryRangeSupport` / `forcedYSupport` / `singleSidedYSupport` / `supported` |
 | `engine/tp-rearm.ts`, `engine/ta-signals.ts`, `engine/cycle/entry-geometry.ts` | reviewed target: `planTpRearm`, `limitProxyDip`, `resolveRunnerBandGeometry` (the three clamps) |
 | `bench/lean-parity.test.ts` | "lean parity entry-band margin contract" vectors (floor, fits, guard agreement, clamp totality, at-least-one-rejection) |
-| `bench/entry-range-guard.test.ts` | real-code companion (not proof) |
+| `bench/entry-range-guard.test.ts`, `bench/entry-dip-band-guard.tear.ts` | real-code companion tests: the guard's own refusals, and the planner-exercising tear model that is the real planner-mutation control |
 
 Last confirmed in sync: 2026-12-22 (PR for the Lean money-path wave; `lake
 build` green, parity vectors green, `scripts/tla-verify.sh` unchanged by this
