@@ -53,12 +53,7 @@ import {
   tickStatsSource,
   trackPositionPeak,
 } from "./metrics.js";
-import {
-  buildExpectedProfitInputs,
-  buildTaInputs,
-  buildYieldMature,
-  captureEntryAprPct,
-} from "./replay-inputs.js";
+import { buildExpectedProfitInputs, buildTaInputs, captureEntryAprPct } from "./replay-inputs.js";
 import { resolveReplayHotWindowConfig } from "./replay-config.js";
 import type { PoolState } from "../../engine/types.js";
 import type { BacktestConfig, BacktestResultWithPassiveBenchmarks, HistoryTick } from "./types.js";
@@ -572,17 +567,6 @@ export function runBacktestFromTicks(
       positionFeesUsd,
       replayPosition,
     });
-    // Maturity gates only run on held-position exits; skip the close-cost
-    // model on ENTER-side ticks (replayPosition undefined).
-    const yieldMature =
-      replayPosition === undefined
-        ? false
-        : buildYieldMature({
-            cfg,
-            positionSizeUsd,
-            positionFeesUsd,
-            positionAgeMs: taInputs.positionAgeMs,
-          });
     return evaluateReplayPool({
       poolAddress: tick.pool.address,
       activeBinId: tick.pool.activeBinId,
@@ -633,7 +617,15 @@ export function runBacktestFromTicks(
       taRebalanceCostsUsd: positionEntryCostUsd + positionRebalanceCostsUsd,
       taProjectionCloseCostUsd: taInputs.taProjectionCloseCostUsd,
       yieldEntryAprPct: entryAprPct,
-      yieldMature,
+      // Cost-aware economic maturity: the kernel runs the same composition
+      // live does (break-even hold from one modeled round trip), so the
+      // backtest no longer restates the formula per driver.
+      closeCosts: {
+        swapCostPct: cfg.taRoundTripSwapCostPct ?? 0.005,
+        harvestCostUsd: cfg.taRoundTripHarvestCostUsd ?? 0.01,
+        txCostUsd: cfg.taRoundTripTxCostUsd ?? 0.001,
+      },
+      minYieldExitAgeMs: cfg.minYieldExitAgeMs,
       volumeAuthThreshold: cfg.volumeAuthThreshold,
       yieldRegressionPct: cfg.yieldRegressionPct,
       holdBiasEnabled: cfg.holdBiasEnabled,

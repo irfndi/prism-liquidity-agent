@@ -255,7 +255,7 @@ export function createAdapterRuntimeContext(
     // primary tier; spread lets all healthy configured providers share load.
     const rpcPoolStrategy = config.rpcPoolStrategy ?? "sticky";
     const dlmmCacheTtlMs = config.dlmmCacheTtlMs ?? DLMM_CACHE_TTL_MS;
-    const rpcIntervalMs = config.rpcMinIntervalMs ?? RPC_MIN_INTERVAL_MS;
+    const rpcIntervalMs = config.rpcMinIntervalMs;
     let rpcRoundRobinCursor = 0;
     let nextHeliusRequestAt = 0;
     function paceRpc(endpoint: RpcEndpoint): Effect.Effect<void> {

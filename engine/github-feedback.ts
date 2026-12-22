@@ -278,7 +278,7 @@ function safeConfigSummary(config: AppConfig): SafeConfigSummary {
     minEntrySizeUsd: config.minEntrySizeUsd ?? 0,
     minEntrySizePct: config.minEntrySizePct ?? 0,
     maxEntrySizePct: config.maxEntrySizePct ?? 0,
-    entrySizeFloorUsd: config.entrySizeFloorUsd ?? 0,
+    entrySizeFloorUsd: config.entrySizeFloorUsd,
     minPoolTvlUsd: config.minPoolTvlUsd,
     minFeeIlRatio: config.minFeeIlRatio,
     marketScanEnabled: config.marketScanEnabled === true,

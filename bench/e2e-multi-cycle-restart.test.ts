@@ -73,7 +73,8 @@ interface PhaseOutcome {
     readonly positionId: string | null;
     readonly event: string;
     readonly feesUsd: number | null;
-    readonly metadata: unknown;
+    /** JSON string — the row shape `getPositionEvents` returns. */
+    readonly metadata: string | null;
   }>;
   readonly jobs: ReadonlyArray<{
     readonly id: string;
@@ -468,12 +469,25 @@ describe("multi-cycle persistence across a simulated process restart (real SQLit
       expect(closed.positionId).toBe(POS_PK);
       expect(closed.closedAt).not.toBeNull();
       expect(closed.realizedPnlUsd).not.toBeNull();
-      // Booked realized = net withdrawn 12.04 − deposit 20 = −7.96.
+      // Booked realized = net withdrawn 12.04 − deposit 20 − modeled close
+      // costs. The live EXIT debits the exit-swap leg, the entry/exit txs and
+      // the per-day claim txs (the config knobs are required, so the close
+      // never falls back to a free one), and the EXIT event records that
+      // figure as `modeledCostsUsd`.
       const bookedRealized = closed.realizedPnlUsd!;
-      expect(bookedRealized).toBeCloseTo(-7.96, 6);
-
       const exitEvents = phase3.events.filter((event) => event.event === "EXIT");
       expect(exitEvents).toHaveLength(1);
+      // SAFETY: EXIT event metadata is the JSON object `buildExitMetadata`
+      // writes for this close, read back in its stored JSON-string form.
+      const exitMeta = JSON.parse(exitEvents[0]!.metadata ?? "{}") as {
+        readonly modeledCostsUsd?: number;
+      };
+      const modeledCostsUsd = Number(exitMeta.modeledCostsUsd ?? 0);
+      // deposit 20 × RUNNER_SWAP_COST_PCT 0.005 = $0.10, plus $0.001 of
+      // entry/exit tx cost, plus the harvest cost accrued since entry.
+      expect(modeledCostsUsd).toBeGreaterThan(0.1);
+      expect(modeledCostsUsd).toBeLessThan(0.12);
+      expect(bookedRealized).toBeCloseTo(-7.96 - modeledCostsUsd, 6);
       const claimEvents = phase3.events.filter((event) => event.event === "CLAIM");
       expect(claimEvents).toHaveLength(1);
       expect(phase3.events.filter((event) => event.event === "ENTER")).toHaveLength(1);
@@ -502,9 +516,15 @@ describe("multi-cycle persistence across a simulated process restart (real SQLit
       expect(settled.finalizedAt).not.toBeNull();
       expect(settled.outputUsd).toBeCloseTo(10, 2);
       expect(settled.realizedPnlUsd).not.toBeNull();
-      expect(settled.realizedPnlUsd!).toBeCloseTo(bookedRealized, 4);
+      // The autonomous settlement path prices its output POST-swap and so
+      // debits only gas + claim costs — never the exit-swap leg the close-time
+      // booking carries. The settled figure is therefore the booking plus that
+      // one leg (deposit × RUNNER_SWAP_COST_PCT).
+      const exitSwapLegUsd = closed.depositedUsd * 0.005;
+      const settledRealized = bookedRealized + exitSwapLegUsd;
+      expect(settled.realizedPnlUsd!).toBeCloseTo(settledRealized, 4);
       const closedAfterSettlement = phase4.closed.find((p) => p.positionId === POS_PK)!;
-      expect(closedAfterSettlement.realizedPnlUsd).toBeCloseTo(bookedRealized, 4);
+      expect(closedAfterSettlement.realizedPnlUsd).toBeCloseTo(settledRealized, 4);
       // PnL conservation: direct leg + job output − deposit − measured overhead
       // equals the persisted realized figure.
       // The sweep fee sits inside the withdrawal, not in prior cumulative fees.
@@ -514,7 +534,19 @@ describe("multi-cycle persistence across a simulated process restart (real SQLit
       // The settled EXIT/CLAIM/ENTER events are single rows — no duplication.
       expect(phase4.events.filter((event) => event.event === "ENTER")).toHaveLength(1);
       expect(phase4.events.filter((event) => event.event === "EXIT")).toHaveLength(1);
-      expect(phase4.events.filter((event) => event.event === "CLAIM")).toHaveLength(1);
+      // Two CLAIM rows by design, each recorded once: the close's exit sweep,
+      // then the settlement's actualization of the post-swap figure (it differs
+      // from the close-time booking by exactly the exit-swap leg the settlement
+      // path does not re-debit). A repeat of either kind is duplication.
+      const claimKinds = phase4.events
+        .filter((event) => event.event === "CLAIM")
+        .map((event) => {
+          // SAFETY: CLAIM rows carry the `kind` tag its writer sets (exit
+          // sweep vs settlement actualization).
+          const meta = JSON.parse(event.metadata ?? "{}") as { readonly kind?: string };
+          return meta.kind;
+        });
+      expect(claimKinds).toEqual(["exit_sweep", "settlement_actualized"]);
       expect(phase4.active).toHaveLength(0);
       expect(phase4.closed.filter((p) => p.positionId === POS_PK)).toHaveLength(1);
 
@@ -529,11 +561,12 @@ describe("multi-cycle persistence across a simulated process restart (real SQLit
       expect(phase5.closed).toHaveLength(1);
       expect(phase5.jobs).toHaveLength(1);
       expect(phase5.jobs[0]?.finalizedAt).toBe(settled.finalizedAt);
-      expect(phase5.jobs[0]?.realizedPnlUsd).toBeCloseTo(bookedRealized, 4);
-      expect(phase5.closed[0]?.realizedPnlUsd).toBeCloseTo(bookedRealized, 4);
+      expect(phase5.jobs[0]?.realizedPnlUsd).toBeCloseTo(settledRealized, 4);
+      expect(phase5.closed[0]?.realizedPnlUsd).toBeCloseTo(settledRealized, 4);
       expect(phase5.events.filter((event) => event.event === "ENTER")).toHaveLength(1);
       expect(phase5.events.filter((event) => event.event === "EXIT")).toHaveLength(1);
-      expect(phase5.events.filter((event) => event.event === "CLAIM")).toHaveLength(1);
+      // Reload adds no events: the sweep + the settlement actualization only.
+      expect(phase5.events.filter((event) => event.event === "CLAIM")).toHaveLength(2);
       // The audit trail retains the one original ENTER and never re-executes it.
       expect(
         phase5.decisions.filter(

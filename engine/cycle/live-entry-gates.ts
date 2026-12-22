@@ -346,10 +346,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
   // the cap is 0 or history is unreadable.
   function checkEnterChurnGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
     if (enterGateRejected) return Effect.succeed(true);
-    if (
-      rt.launchScanPools.has(frame.poolAddress) ||
-      (rt.config.churnMaxEntriesPerPoolPerDay ?? 0) <= 0
-    ) {
+    if (rt.launchScanPools.has(frame.poolAddress) || rt.config.churnMaxEntriesPerPoolPerDay <= 0) {
       return Effect.succeed(false);
     }
     return Effect.gen(function* () {
@@ -375,7 +372,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       }
       const churnVerdict = evaluateChurnGuard({
         history: churnHistory,
-        maxEntriesPerPoolPerDay: rt.config.churnMaxEntriesPerPoolPerDay ?? 0,
+        maxEntriesPerPoolPerDay: rt.config.churnMaxEntriesPerPoolPerDay,
         nowMs: Date.now(),
       });
       if (!churnVerdict.blocked) return false;

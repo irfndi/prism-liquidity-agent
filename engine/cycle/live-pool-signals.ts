@@ -692,7 +692,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         position,
         rt.config.oorGracePeriodCycles,
       );
-      const minReentryMs = rt.config.minReentryCooldownMs ?? 0;
+      const minReentryMs = rt.config.minReentryCooldownMs;
       const willArm = cooldownTrigger !== null || minReentryMs > 0;
       const existingRead = yield* readExistingCooldownForArm(targetPoolAddress, willArm);
       if (existingRead.tag !== "read") return null;

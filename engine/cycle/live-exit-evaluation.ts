@@ -15,10 +15,10 @@ import {
   measureFeeDecayFees1h,
   trackFeeDecayPeak,
 } from "../fee-decay-exit.js";
-import { liveCloseCostsUsd } from "../fee-capture.js";
+import { closeCostKnobsFromConfig, configEconomicExitMaturityMs } from "../close-costs.js";
 import { FEE_IL_EXIT_FLOOR, feeIlExitFires } from "../fee-il-exit.js";
 import {
-  resolveExitMaturityMs,
+  economicExitRoundTripCostUsd,
   resolveTaMaturityFloorMs,
   yieldRegressionFires,
 } from "../hold-policy.js";
@@ -609,7 +609,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     const ageInput = {
       positionMode: pos.positionMode ?? null,
       ageMs: Date.now() - pos.timestamp,
-      maxAgeMs: rt.config.maxPositionAgeMs ?? 0,
+      maxAgeMs: rt.config.maxPositionAgeMs,
     };
     if (!isMaxPositionAgeBreached(ageInput)) return null;
     return frame.conf1PositionExit(pos, maxPositionAgeReasoning(ageInput));
@@ -619,7 +619,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       ageMs: Date.now() - pos.timestamp,
       cumulativeFeesUsd: pos.cumulativeFeesClaimedUsd,
       cumulativeRewardsUsd: pos.cumulativeRewardsClaimedUsd,
-      starveAgeMs: rt.config.feeStarvationAgeMs ?? 0,
+      starveAgeMs: rt.config.feeStarvationAgeMs,
       starveFeesUsd: rt.config.feeStarvationMinFeesUsd ?? 1,
     };
     if (!isFeeStarved(starveInput)) return null;
@@ -716,12 +716,10 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         const ageMs = Math.max(Date.now() - position.timestamp, 0);
         const roundTripCostUsd =
           researchTaCloseCostsUsd(position, ageMs) ??
-          liveCloseCostsUsd({
+          economicExitRoundTripCostUsd({
             positionSizeUsd: position.depositedUsd,
-            ageDays: ageMs / DAY_MS,
-            swapCostPct: rt.config.runnerSwapCostPct ?? 0,
-            harvestCostUsd: rt.config.feeCaptureHarvestCostUsd ?? 0,
-            txCostUsd: rt.config.harvestTxCostUsdEst ?? 0,
+            ageMs,
+            costs: closeCostKnobsFromConfig(rt.config),
           });
         // Composition (cliff guard included) lives in hold-policy so the
         // replay kernel binds the identical floor (BR8).
@@ -1084,18 +1082,15 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   // Dynamic maturity: the fixed age gate replaced by THIS position's
   // realized fee rate (engine/hold-policy.ts).
   function economicExitMature(pos: PositionRecord): boolean {
+    // One composition, shared with the replay kernel (hold-policy), so a
+    // cost-model change cannot land on one side only.
+    const ageMs = Math.max(Date.now() - pos.timestamp, 0);
     return (
-      Date.now() - pos.timestamp >=
-      resolveExitMaturityMs({
-        ageMs: Math.max(Date.now() - pos.timestamp, 0),
+      ageMs >=
+      configEconomicExitMaturityMs(rt.config, {
+        ageMs,
         accruedFeesUsd: pos.cumulativeFeesClaimedUsd,
-        roundTripCostUsd: liveCloseCostsUsd({
-          positionSizeUsd: pos.depositedUsd,
-          ageDays: Math.max(Date.now() - pos.timestamp, 0) / DAY_MS,
-          swapCostPct: rt.config.runnerSwapCostPct ?? 0,
-          harvestCostUsd: rt.config.feeCaptureHarvestCostUsd ?? 0,
-          txCostUsd: rt.config.harvestTxCostUsdEst ?? 0,
-        }),
+        positionSizeUsd: pos.depositedUsd,
         fallbackMs: rt.config.minYieldExitAgeMs ?? 43_200_000,
       })
     );

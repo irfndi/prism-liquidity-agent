@@ -266,7 +266,7 @@ export interface AppConfigRuntime {
   readonly depegAbsoluteUsd?: number;
   readonly depegRelativePct?: number;
   readonly liquidityDrainPct?: number;
-  readonly liquidityDrainLookbackSnapshots?: number;
+  readonly liquidityDrainLookbackSnapshots: number;
 
   // ─── Freeze screening / IL protection (Wave 17) ───────────────────────────
   // Optional (not required) so the many standalone test fixtures that omit new

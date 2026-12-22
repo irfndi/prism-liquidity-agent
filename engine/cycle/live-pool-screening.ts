@@ -364,7 +364,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       floors.push(rt.config.launchScanMinTvlUsd ?? 5_000);
     }
     if (rt.config.fallenAngelEnabled === true) {
-      floors.push(rt.config.fallenAngelMinTvlUsd ?? 0);
+      floors.push(rt.config.fallenAngelMinTvlUsd);
     }
     if (rt.config.hotWindowEnabled === true) {
       floors.push(rt.config.hotWindowMinPoolTvlUsd ?? 500);
@@ -534,7 +534,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       // and silently disable the drain signal.
       const anchorLookback = Math.min(
         64,
-        Math.max(2, Math.floor(rt.config.liquidityDrainLookbackSnapshots ?? 2)),
+        Math.max(2, Math.floor(rt.config.liquidityDrainLookbackSnapshots)),
       );
       const previousSnapshots = yield* readPreviousSnapshots(
         rt.db,

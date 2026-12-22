@@ -102,7 +102,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
                 paperFallbackSolPriceUsd: rt.config.solPriceUsd,
               }),
-              rt.config.harvestTxCostUsdEst ?? 0.001,
+              rt.config.harvestTxCostUsdEst,
             );
             if (!floor.approved) {
               logger.info(floor.reason, {
