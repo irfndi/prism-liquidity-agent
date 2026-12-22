@@ -1,5 +1,304 @@
 # Changelog
 
+## 0.18.0
+
+### Minor Changes
+
+- 53a2605: AX-CAP: replace the fixed capital constants with a derived capital policy. Total deployment was
+  `MAX_OPEN_POSITIONS` times `MAX_ENTRY_SIZE_USD` — $1,500 whether the wallet held $5k or $500k — because
+  neither configured percentage bound it. A new pure module (`engine/capital-policy.ts`) derives, per cycle
+  from live equity and MEASURED fixed entry overhead:
+
+  - ticket = clamp(equity × per-position pct, overhead floor, static ticket ceiling)
+  - deployed ceiling = equity × deployed pct
+  - max positions = clamp(floor(deployed ceiling / ticket), 1, static position ceiling)
+  - min ticket floor = fixed overhead × multiple / (1 − prep slippage), with fixed overhead measured from the
+    executor's own rent lock, entry transaction buffer and wSOL wrap buffer at the cycle SOL price
+
+  Every existing static value survives as a clamp or safety ceiling and is only ever tightened, never
+  loosened. With the percentages unset the policy reports "off" and the engine is bit-identical to before.
+
+  Degenerate input refuses loudly instead of trading a fallback ticket: zero/negative/unmeasured equity, an
+  unmeasured overhead component, or a static ceiling below the overhead floor each produce a named refusal
+  code. One audit row per cycle records the inputs (equity, percentages, measured overhead, which clamp
+  bound) and the outputs, or the refusal reason — derived sizing is never silent. Slot gates now read one
+  runtime accessor, so no lane can re-read the raw configured count and bypass the policy.
+
+  A paper A/B holds the risk budget AND the safety ceilings identical in both arms, so the policy is the only
+  variable. Measured result, stated plainly: with the shipped ceilings the derived policy is provably inert
+  (identical $1,500 deployment at every equity) and with any ceiling raised it acts as a BOUND rather than a
+  booster — at $5,000 equity with a 12 x $2,500 ceiling the static arm puts the entire book to work (100%)
+  while the derived arm holds to the configured 75-80% share. Raising deployment at large equity requires
+  raising the static ticket ceiling, which stays the operator's explicit choice.
+
+  The money-path constant inventory (what should be derived next and what must stay fixed, one-line reason
+  each) ships in `reports/capital-policy-inventory.md`.
+
+### Patch Changes
+
+- 36afc94: BR 31: push the market gate's conservative fee/TVL, turnover and volume floors into the Meteora Data API `filter_by` query, shrinking each market-scan universe refresh by 51% measured wire bytes (201 -> 90 rows, 106,710 -> 52,313 B br) while preserving the JS gate and operator-filter/fallback behavior.
+- b7badb4: BR 32: stop market-scan universe pagination as soon as page 1's Data API envelope `total` proves every filtered row fits on that page (one HTTP request instead of the full tvl/fee/created fan-out), and trim trailing empty axis pages to `ceil(total / page_size)` otherwise.
+- 10be55d: BR 33: fetch large account slices as `base64+zstd`, cutting the wire bytes of
+  the dominant DLMM bin-window reads by ~80% with no behavior change.
+
+  Bin arrays are mostly zero padding, so the server-side zstd payload of a
+  ±20-bin window slice is 3-10× smaller than the base64 of the raw slice. The
+  JSON-RPC batch path now requests `base64+zstd` for every slice at or above
+  1 KiB (bin-array windows, position liquidity-share arrays), inflates the
+  payload with the same exact-length validation as before, and keeps plain
+  base64 for the tiny slices (6 B active-bin slice, 8 B position range tail)
+  where a zstd frame would cost more than it saves. A provider that ignores or
+  refuses the encoding is handled once: the payload is decoded per its own tag,
+  a failed batch is retried a single time on base64, and a process-wide latch
+  then keeps every later slice read on base64, so an unsupported endpoint pays
+  one round-trip rather than one per pool per cycle.
+
+  Three fallbacks keep the change invisible when a provider disagrees. A
+  transport failure on one bin array of a boundary-crossing window still
+  propagates to the SDK path instead of decoding as an absent account (an absent
+  account zero-fills that array, which reported an incomplete window as known
+  reserves). An encoding refusal is no longer mistaken for a batch-protocol
+  capability gap, so a single-endpoint profile keeps batching its downgraded
+  retries instead of disabling batches for the rest of the process. An
+  undecodable frame is rejected and retried on base64, never served as data.
+
+  Measured: a whole 40-pool scan cycle through the real adapter drops from
+  383,396 B to 76,089 B (80.2%) with the request count unchanged; live mainnet
+  spot checks were 8,129 B → 826 B on an idle pool and 8,129 B → 2,793 B on a
+  stocked one. `bench/br33-bin-window-zstd.test.ts` proves the reduction against
+  a frozen fixture, and the encoding-latch and payload-tag fallbacks; the three
+  failure paths above are pinned by `bench/br33-zstd-fallback.test.ts` and
+  `bench/br33-zstd-corrupt-frame.test.ts`.
+
+- c85a56f: Make twelve `AppConfig` knobs required where two call sites disagreed about what an unset value meant.
+
+  Each field below is always populated by the config parser, yet call sites re-invented a fallback with `??`. Where two sites disagreed, the effective value of a knob depended on which code path priced the trade:
+
+  | field                           | parser default | contradicting call-site fallback         |
+  | ------------------------------- | -------------- | ---------------------------------------- |
+  | harvestTxCostUsdEst             | 0.001          | 0 (live EXIT close costs, `prism close`) |
+  | runnerSwapCostPct               | 0.005          | 0 (live EXIT close costs, `prism close`) |
+  | feeCaptureHarvestCostUsd        | 0.01           | 0 (live EXIT close costs, `prism close`) |
+  | rpcMinIntervalMs                | 250            | 50 (adapter RPC pacer)                   |
+  | churnMaxEntriesPerPoolPerDay    | 4              | 0 (disabled the churn cap)               |
+  | fallenAngelMinTvlUsd            | 50 000         | 0 (disabled the TVL floor)               |
+  | minReentryCooldownMs            | 2 h            | 0 (no cooldown)                          |
+  | maxPositionAgeMs                | 7 d            | 0 (disabled the age backstop)            |
+  | feeStarvationAgeMs              | 3 d            | 0 (disabled the starvation exit)         |
+  | liquidityDrainLookbackSnapshots | 12             | 2                                        |
+  | entrySizeFloorUsd               | 10             | 0                                        |
+
+  The close-cost trio is the sharpest case: the live EXIT debited nothing on one path and the configured per-tx cost on another, inside the model that feeds realized PnL, the realized-PnL halt and the per-pool kill switch. A live close now always debits the exit-swap leg, the entry/exit transactions and the daily claim transactions, so a restarted e2e close books 7.962 net of 8.062 gross-minus-deposit and the settlement records its `settlement_actualized` CLAIM row (the post-swap figure differs from the close-time booking by exactly the swap leg the settlement path does not re-debit — previously both agreed because both were cost-free).
+
+  The twelve fields are required on the config type, so `tsc` enumerates every consumer, and the `??` defaults are gone from every call site that holds the config. The manual-close helper takes the three close-cost knobs as required inputs, so an unpriced close states its zero cost explicitly instead of borrowing a comment-defaulted fallback. No behaviour changes for a parsed config — the parser already supplied these values on every path; only callers that could never receive one (partial fixtures and the narrow cost-free seams) now have to say so.
+
+  One fixture-level consequence, recorded rather than papered over: the live economic-exit maturity floor is cost-aware (`resolveExitMaturityMs` scales it by the modeled round-trip cost) while the replay kernel carries no close-cost model. `bench/live-vs-replay-parity.test.ts` only agreed before because its shared fixture omitted the cost knobs entirely; that one scenario now pins them to zero with a comment naming the gap, which stays open for a follow-up rather than being silently widened into the harness.
+
+  Deliberately out of scope: the narrow partial-input interfaces that mirror these fields (`LiveExecDeps`, the paper parity/ledger deps, the depeg and market-gate config sources, the doctor check inputs) keep their own optional fallbacks. They are a separate seam and are the next stage's baseline — 24 `??` sites remain on these twelve fields across them.
+
+- 2abb160: Keep a pool cooldown's recorded reason when a second writer only ties its
+  horizon.
+
+  `computeCooldownForExit("low-yield", …)` returns the static `oorCooldownMs`
+  whenever fee density is unavailable or the density feature is off — the same
+  duration an OOR exit arms. Two positions exiting one pool in one cycle produce
+  identical horizons, and the tie handed the row to the second writer, rewriting
+  an OOR-escalation cooldown's reason to `low-yield`. `reason` is the only record
+  of why a pool is blocked, so that relabel erased the escalation history the
+  merge exists to protect. A tie now keeps the persisted reason; a longer horizon
+  still takes over.
+
+- 4079fb3: Second dependency sweep after the toolchain bump: move `@meteora-ag/dlmm` to
+  1.9.16 and the `packages/opencode-prism` plugin's `@opencode/plugin` pin to
+  2.6.7. The DLMM SDK's own dependency graph is unchanged in that release apart
+  from a wider `@solana/spl-token` range, and its Solana SDK pins (anchor 0.31.0,
+  web3.js 1.x) still govern the adapter, so the root Solana pins stay put.
+
+  The five remaining gaps to latest are upstream-bound, not preference:
+  `@solana/web3.js` 3.x and `@coral-xyz/anchor` 0.32.x because 1.9.16 still
+  requires 1.x and exact 0.31.0; `solid-js` 2.x because the latest
+  `@opentui/solid` imports Solid 1.x export names and the `solid-js/store`
+  subpath that 2.x removed; `oxlint` 1.99.0 because the latest `@effect/tsgo`
+  supports 1.97/1.98 only; and the `cloudflare` workspace's vitest 5 because
+  `@cloudflare/vitest-pool-workers` peers 4.1.
+
+- 7502739: Make the doctor read the engine's effective min ticket instead of recomputing it.
+
+  `engine/config-conflicts.ts` re-derived `max(ENTRY_SIZE_FLOOR_USD, MIN_ENTRY_SIZE_USD, equity × MIN_ENTRY_SIZE_PCT)` locally while `engine/entry-sizing.ts` owns that definition for the execution tail. The two formulas agree today, so the doctor could only become wrong later — and when it did it would advise an operator to change a knob the engine no longer reads. The module now calls `effectiveEntryMinTicketUsd` and keeps the individual terms purely to attribute which knob is binding in the operator-facing message.
+
+  A grid test pins the doctor's value against the engine's across floor × min × pct × equity (including 0, negative, NaN and fractional inputs), and a source pin fails if a local re-derivation reappears.
+
+- 9de1212: Finish the promise-boundary migration: no `Effect.promise` remains anywhere in the engine or the CLI. `Effect.promise` types its error as `never`, so a rejection becomes a fiber defect that no `Effect.catch` can see, and a defect reaching the top of the scan cycle ends the engine process (`flushAndExit(1)`) instead of failing one pool — the same `unhandledRejection` handler also turns a defect inside a detached fiber into a process exit.
+
+  The ten remaining seam declarations `Effect<_, never>` over a promise boundary were the secondary-source and venue readers (`GeckoTerminal`, `DexScreener`, `Orca`, `Raydium`, `DLMM Pro` pool/batch stats). They documented "never throws" while nothing enforced it; one removed inner catch would have exited the daemon. All of them, plus the pool-OHLCV and TA reads, the Jupiter quote-error detail, the Jupiter V2 shadow probe, the Blizz copy-signal overlay, the version-policy fetch, the token-risk prefetch, the HTTP read-only endpoints, and the fallen-angel discovery pass, now cross a single `failOpenPromise` seam: the rejection lands on the typed channel as a `PromiseSeamError`, the documented fail-open value is returned, and the seam warns with its own label.
+
+  Behaviour change is limited to paths that previously could not happen at all: a rejecting seam now degrades to the value its contract already promised (empty stats, no candidates, no boost, stored policy) instead of exiting the process. The detached Jupiter V2 shadow probe also gets its own (previously unreachable) cause handler, so an advisory shadow comparison can no longer end a live run.
+
+  `bench/effect-promise-boundary.test.ts` now bans the constructor outright across every engine and CLI source (comment-only lines excluded, with negative controls), and pins `failOpenPromise` in three directions: the fail-open value on rejection, pass-through on success, and a synchronous throw in the thunk — the case `Effect.promise` turned into a defect.
+
+- 6011c96: Report promise-seam rejections through the typed error channel in the scan cycle. `Effect.promise` types its error as `never`, so a rejection became a fiber defect that `Effect.catch` cannot observe: three fail-open handlers (`holder-cluster` screen, SystemOne shadow/batch consult) could never run, and a defect escaping a per-cycle seam ends the engine process through `run-engine.ts`'s top-level cause handler. The affected seams now use `Effect.tryPromise` — behind one `consultTokenRisksFailOpen` helper for the ENTER-gate token-risk consults — so a failed consult yields "no signal" and the cycle continues, and the fallen-angel discovery lane keeps its previous candidate set instead of dying. "Fall back to no signal" for the holder-cluster screen and the runner/token-risk gates is unchanged intent, now actually reachable.
+
+  Also marks the cycle-teardown telemetry block non-fatal (a failure there replaced the cycle's own result) and gives the independent hot-path reads (token metadata, reserve balances, mint authorities, wallet composition) explicit `Effect.all` concurrency, per the repo's `Effect.all` rule.
+
+- 2abb160: Keep forced single-sided dip bands one empty bin clear of the active bin.
+
+  `entry-range-guard` refuses to broadcast a forced single-sided band with no
+  empty-bin margin from the active bin (`active - upper - 1 >= 1`), but the TP
+  re-arm planner, the TA limit proxy and the runner half-width clamp all reached
+  `active - 1` — legal by the letter ("wholly below market"), zero empty bins in
+  practice. Live entries on those lanes were therefore planned and then rejected
+  by the guard at dispatch (paper lanes skip the guard, which is why simulation
+  looked healthy), and a modeled dip shallower than the band could carry made it
+  unconditional on coarse (`binStep > 25`) pools.
+
+  `MIN_ENTRY_EMPTY_BIN_MARGIN` plus `minDipOffsetBins` / `fitsBelowMarketBand`
+  now live in `entry-range-guard.ts` and every dip-band planner clamps against
+  them, so the planner and the guard cannot drift again. A runner dip too shallow
+  to hold any band with the margin now fails closed with a `[runner-band]` reason
+  instead of planning a band the guard refuses.
+
+- 0aae12f: Give the fee/IL EXIT one definition and put the launch lane back behind it.
+
+  The 0.5 fee/IL exit floor was written three times — the replay lane, the live lane and the launch lifecycle — and the launch copy had silently dropped the bin-utilization veto the other two carry. With the bin reserves unknown the IL concentration multiplier falls back to its 1x minimum, which inflates the ratio, so the launch lane could fire a capital-protection exit on a number the engine considers untrustworthy (and, symmetrically, could not be read as removable). Nothing about the launch posture justified the divergence: a launch position is mature by construction (its timebox owns the downside), but an untrustworthy ratio must not vote on any lane.
+
+  The rule now lives in `engine/fee-il-exit.ts` as one predicate — measured (Data API) fees, maturity, known bin utilization, ratio strictly below the floor. All three lanes call it, and all three gates are inputs of the Lean kernel it mirrors rather than a TS guard bolted beside it: `fee_exit_fires` takes `(known, mature, bin_known, ratio)` so the bin-utilization veto is part of the proven predicate (the TypeScript function mirrors the kernel and is pinned to it by the parity sweep; the engine does not execute the kernel), with laws `fee_exit_requires_bin_known` and `fee_exit_launch_lane_requires_bin_known` stating it and a proof-carrying control (`bin_veto_is_the_only_difference`) showing a veto-less twin differs from the spec exactly on unknown bins. The parity vectors now compare the kernel against this predicate itself, not against a private mirror. Only provenance stays TypeScript-side: whether the ratio was measured, and the null-ratio path the Nat-typed kernel cannot take. A grid test pins that the replay and launch lanes return exactly the predicate's verdict across measured x bins-known x ratio, and a source scan fails if a private floor comparison reappears anywhere under engine/ or cli/, naming the three files it protects.
+
+  Behaviour change to note: a launch position whose bin reserves are unknown no longer fires the fee/IL exit; the timebox, volume-decay and drawdown rules are unchanged and still vote.
+
+- a0f77b2: Remove the dead toxic-gap default-constants export and its stale unused-exports baseline row, which the newly merged knip gate flags as the last unreferenced export on `main`.
+- 76ba2ca: Fix Jupiter swap simulation verification for real RPC parsed inner instructions: map System `createAccount`'s `newAccount` field, and accept Token/Token-2022 `getAccountDataSize` and `initializeImmutableOwner` ATA-setup instructions. Settlement and fee-accumulation swaps no longer fail closed on legitimate Jupiter ATA creation, stranding wallet tokens.
+- e55e470: Formalize the money-path invariants that changed this month in Lean 4 and in
+  Everystate TLA+, with a negative control for each.
+
+  - **Below-market entry-band margin contract.** New kernels
+    (min_dip_offset_bins, fits_below_market_band, guard_below_market_bins,
+    guard_accepts_below_market_band, clamp_dip_offset_to_guard) and laws prove
+    that the band-fits predicate and the entry-range guard's own slippage budget
+    are the same predicate, and that a planner clamped to the shared floor can
+    never emit a band the guard rejects — for every raw offset and every half
+    width. Proof-carrying controls show the unmargined floor (the shape the
+    live-only break shipped) is rejected for every width. Differential parity
+    vectors pin the kernels against the TypeScript guard.
+  - **Cooldown merge determinism.** New CooldownMergeTie spec: two positions
+    exiting one pool in one cycle merge the persisted row by max horizon and max
+    OOR count, and a horizon tie keeps the reason already persisted, so a
+    same-duration second exit cannot relabel an active OOR cooldown. Controls
+    fail exactly TieKeepsPersistedReason and HorizonIsMax. The reason choice is
+    also kernelized (cooldown_merge_keeps_existing_reason) with a law tying it
+    to the horizon winner.
+  - **Settlement sale-impact prefix split.** New SettlementPrefixProbe spec: the
+    half/quarter/eighth probes spend at most three extra quotes after the
+    full-size quote, a breaching-but-quotable eighth dust floor still sells
+    rather than stranding the remainder, and a partial prefix is strictly
+    smaller than the full amount. Controls fail exactly NeverStrands and
+    ProbeBudget. Kernel laws prove the three-quote budget and that the resolver
+    never strands a quotable remainder.
+  - **Pool-score integer penalty tiers.** Laws closing the worst-tier-wins
+    structure around the existing pool_score_penalty_bps / pool_score_final
+    twins: the final score is monotone in both the weighted score and the
+    penalty tier, and can never exceed the raw weighted score or the ceiling.
+
+  Skills verify-cooldown-breaker and verify-settlement-composition are extended
+  and a new verify-entry-band-margin skill is added.
+
+- 095bbac: Dependency freshness sweep: bump the `@oxlint/plugins` anti-slop bundle base to
+  1.99.0 (bundles rebuilt) and `oxfmt` to 0.84.0, and move the separate
+  `cloudflare` workspace (hono 5.0.5, wrangler 4.176.2, TypeScript 7.1.2) and
+  `packages/opencode-prism` (`@opencode/plugin` 2.6.6) to their latest releases.
+  The Solana SDK (`@solana/web3.js` 1.99.0, `@coral-xyz/anchor` 0.31.0) and
+  `solid-js` 1.9 stay pinned to the versions `@meteora-ag/dlmm` and
+  `@opentui/solid` require, and the Effect toolchain stays on the single 4.2.1
+  release.
+- f994c33: fix(risk): refuse a second ENTER on an already-held pool by default
+
+  The per-pool position cap now defaults to 1 instead of 2, so the global slot count
+  means distinct pools. A cap-3-vs-6-vs-10 paper A/B showed that raising the slot count
+  added duplicate positions on pools already held rather than new pools: 3 distinct pools
+  at cap 3 against 4 at cap 10 for 2.7x the capital, with the second tranche of capital
+  earning 21% of the first tranche's fee rate and the third earning nothing.
+
+  The refusal is audited as pool-held inside the allocation-gate census and names the pool
+  plus the position ids already held. It is an ENTER admission policy only: REBALANCE,
+  launch and runner scale-in, idle-redeploy of a new position, and positionless pools are
+  unaffected, and the multi-position machinery stays reachable by raising the knob to 2 —
+  which the ladder tight-and-wide legs need.
+
+- 7cd2736: Delete 589 baselined dead exports (surplus `export` keywords, unreferenced declarations, and test-only helpers) so the unused-export ledger shrinks from 965 entries (467 values + 498 types) to 376 (304 + 72). No runtime behavior changes: symbols used only within their own module lost the `export` keyword, declarations with no reference anywhere were removed with their now-orphaned helpers, and symbols reachable solely from a dedicated test were removed with that test. Lean-parity anchors, `*ForTest` cache/reset hooks and live internals that are directly unit-tested stay in the ledger.
+- a62c3c3: Teach the replay kernel the close-cost model so the economic-exit maturity gate compares with live.
+
+  The live economic-EXIT maturity floor is cost-aware: the age an economic exit must wait for is derived from one modeled round trip at the configured close costs against this position's own realized fee rate. The replay kernel took the verdict as a caller-supplied boolean instead, and the only driver that modelled costs restated the whole composition locally — so a replay caller without a cost model said "mature" with no cost basis, and live and replay disagreed on the fee/IL exit.
+
+  One composition now lives in `engine/hold-policy.ts` (`economicExitMatureAt` / `economicExitRoundTripCostUsd`), and both sides call it:
+
+  - live's `economicExitMature` is a thin adapter over it (its config knobs are required, so the round trip is always priced);
+  - the replay kernel accepts `closeCosts` plus the position age and computes the same gate from the position's accrued fees. A driver with no cost model keeps supplying `yieldMature` — an explicit caller verdict, not a second policy;
+  - the backtest driver passes its cost knobs to the kernel and its local `buildYieldMature` copy is deleted, so the formula exists once.
+
+  The live-vs-replay parity scenario that used to pin its cost knobs to zero now runs the production close costs on both sides and still reaches the same `[fee-il]` EXIT, and a new test set pins the maturity behaviour: an immature position holds even when the caller asserted mature, a position whose fees cover the round trip exits, and the caller's verdict still governs when no cost model is supplied.
+
+- bc3440c: Report: add an `avgEntryOverheadUsd` column to the range-width and ticket-size cohort blocks, so the per-bucket fixed-cost drag that issue #590 is calibrating is visible in `prism report` instead of only in the raw ledger. The average is taken over closes that recorded a measured overhead; a bucket with none reports null rather than a fabricated zero. Purely additive to the JSON envelope and the text report.
+- c786cea: Record every fresh fee-APR print in the runner confirmation ring, and make the
+  ring's append step a pure, testable contract.
+
+  `recordRunnerAprObservation` both decided whether a print was new and wrote the
+  newest-first ring inline. Its dedupe keys on the print's own `observedAtMs` —
+  which a fresh detail fetch does not publish (it sends null and the ring stamps
+  the cycle clock instead). After a restart whose corrected clock sits at or
+  behind the persisted head, a fresh print was therefore refused as a duplicate:
+  the head kept its old observation and the new one was never persisted, so a
+  boundary-crossing print could leave the streak count reading 1 where the real
+  history says 0. `appendRunnerAprObservation` now owns that step: a print with an
+  identity is deduped against the recorded identities (the same universe print
+  served twice is still refused), and a print without one is a distinct
+  observation that is always recorded. A fresh print whose clock reading sits at
+  or behind the persisted head means the clock moved BACKWARDS, so the real time
+  since those prints is unmeasurable: the ring restarts from the fresh print
+  (streak 1, with a warning) instead of stamping it past the head, which would
+  turn an unknown gap into a one-millisecond one and let a single print satisfy
+  the confirmation window on top of a stale history.
+
+- b93bf83: Static analysis: route every engine log line through the logger and ban the two
+  escape hatches that let the gap reopen.
+
+  34 engine modules and 161 call sites wrote to the console directly, so their
+  lines reached stdout with no level, no component tag, no secret redaction and no
+  JSONL audit-trail row. All of them now emit through `createLogger(component)`
+  (`logger` from `cycle-support` inside the cycle modules), so a cycle's warn/error
+  output lands in `logs/engine.log` and the audit trail with the component that
+  produced it. Message text and payloads are unchanged. Three exemptions keep the
+  console deliberately: the logger's own stdout sink, the module that patches
+  `console.warn` to drop a noisy SDK warning, and the direct-execution guard that
+  runs before any logging exists.
+
+  The logger's echo is now level-faithful — info lines emit on `console.info`
+  instead of `console.log`, so an info line is distinguishable from a debug line on
+  stdout, and cycle-observing harnesses keep matching the line they always watched.
+  The scan-cycle-complete marker is matched as a suffix of the formatted line,
+  since the logger prefixes its echo, through one shared test helper.
+
+  Two new Oxlint rules keep both closures closed: `anti-slop/no-explicit-any`
+  rejects the `any` type keyword wherever a value's contract belongs, and
+  `anti-slop/no-console` (scoped to `engine/**` by an override, CLI output is
+  user-facing stdout by design) rejects direct console use. Each ships with
+  RuleTester cases in the existing Node-only lint-rule suite and with CLI negative
+  controls in the plugin-bundle test, so a rule that stops reporting fails the gate
+  instead of passing silently.
+
+  The 14 `any` annotations that remained were all in test helpers; each is replaced
+  by a real type, a JSON-value contract, a properly generic Effect layer helper, or
+  a single SAFETY-justified assertion at the fixture boundary.
+
+- 477ec53: Stop a provider switch from reading as a real TVL move.
+
+  `statsSource: "geckoterminal"` is a trust class shared by two producers that measure TVL differently: DexScreener's `liquidity.usd` and GeckoTerminal's `reserve_in_usd`. A cycle where DexScreener answered, followed by one where it failed and GeckoTerminal answered, produced two snapshots tagged identically but measured differently — and TVL velocity banked the measurement gap as a real liquidity move into the capital-protection EXIT (floor 30%) and the depeg/drain detector, contradicting the compatibility helper's own docstring. It could force a spurious EXIT but never an ENTER, so it was bounded; it was still wrong.
+
+  The producer is now carried beside the tag: `StatsProvider` on `PoolState` and `PoolSnapshot`, stamped by each secondary enrich path (`enrichPoolFromDexscreener` / `enrichPoolFromGecko`), persisted in a new nullable `pool_snapshots.stats_provider` column (schema v53) and read back through the full and light projections. `hasCompatibleMeasuredStatsSource` takes both observations and requires the producer to agree as well as the tag, so a fail-through between the two secondary providers computes zero velocity instead of a fake move. Rows captured before v53 record no producer, and a comparison where BOTH sides are unrecorded keeps the previous tag-only behaviour — replay of existing history is unchanged, and an unknown producer is never guessed.
+
+  This is the minimal fix, not the tagged-union refactor: the tag keeps its meaning for every gate, only comparability gains the producer dimension.
+
+- 2722989: Keep `TpRearmPlan` module-private. The dead-export purge (#764) regenerated the ledger shrink-only, and this row — seeded because the interface had no production importer outside its own module — was dropped when the regeneration ran, leaving one unledgered dead type behind. Making the interface private restores the type-side ledger to exactly the entries it had before the purge: no export loses an importer, and no behavior changes.
+- 2232023: bench: add `bench:public`, a re-runnable public-data benchmark that compares captured paper fees against the pool's own published fee APR, cross-checks 24h volume and TVL across Meteora, GeckoTerminal and DexScreener, and joins DefiLlama yields on the token-mint pair plus binStep. Measurement only — it reads the paper database and calls public APIs, and no engine behaviour changes.
+
 ## 0.17.1
 
 ### Patch Changes
