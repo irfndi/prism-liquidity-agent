@@ -313,31 +313,54 @@ export interface RunnerAprObservation {
   readonly apr: number;
 }
 
-/**
- * Appends this cycle's APR print to a pool's newest-first confirmation ring.
- * A print at or older than one already recorded is the SAME universe print
- * served again (or an older detail print arriving late): appending it would
- * fake the persistence the ring exists to measure, so it is refused. The ring
- * keeps at most `maxEntries` prints.
- */
 export interface RunnerAprAppendResult {
   readonly ring: RunnerAprObservation[];
   readonly appended: boolean;
+  /** Timestamp recorded for the head (the print's identity, or a monotonic
+   *  clock reading for a fresh print). */
+  readonly at: number;
 }
 
+/**
+ * Appends this cycle's APR print to a pool's newest-first confirmation ring.
+ *
+ * Two kinds of print reach this ring and their identities differ:
+ *
+ * - a universe print carries its own `observedAtMs` (`identityAt`), so the SAME
+ *   print served across cycles — or an older detail print arriving late — must
+ *   be refused: appending it again would fake the persistence the ring exists
+ *   to measure.
+ * - a fresh detail print has NO identity (`identityAt` null); it is a distinct
+ *   observation by construction and must always be recorded, even when a
+ *   corrected/earlier system clock puts its reading at or behind the persisted
+ *   head. Such a print is stamped one tick past the head so the ring keeps its
+ *   newest-first order instead of refusing the observation or inverting it.
+ *
+ * The ring keeps at most `maxEntries` prints.
+ */
 export function appendRunnerAprObservation(input: {
   readonly ring: ReadonlyArray<RunnerAprObservation>;
+  /** Clock reading for a print with no identity of its own. */
   readonly at: number;
+  /** The print's own observed timestamp when the source publishes one. */
+  readonly identityAt?: number | null;
   readonly apr: number;
   readonly maxEntries: number;
 }): RunnerAprAppendResult {
-  if (input.ring.some((observation) => observation.at >= input.at)) {
-    return { ring: [...input.ring], appended: false };
+  const identityAt = input.identityAt ?? null;
+  if (identityAt !== null && input.ring.some((observation) => observation.at >= identityAt)) {
+    return { ring: [...input.ring], appended: false, at: input.at };
   }
+  const head = input.ring[0];
+  const at =
+    identityAt !== null || head === undefined || input.at > head.at
+      ? (identityAt ?? input.at)
+      : head.at + 1;
   const bound = Number.isFinite(input.maxEntries) ? Math.max(1, Math.floor(input.maxEntries)) : 1;
   return {
-    ring: [{ at: input.at, apr: input.apr }, ...input.ring].slice(0, bound),
+    ring: [{ at, apr: input.apr }, ...input.ring].slice(0, bound),
     appended: true,
+    at,
   };
 }
 

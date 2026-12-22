@@ -275,11 +275,30 @@ function applyEnvironment(app: App, a: Extract<Act, { op: "claim" | "mark" }>): 
   return { op: a.op, executed: true, error: null };
 }
 
-function noteCounters(app: App, a: Act, executed: boolean, trackedBefore: number): void {
+interface LedgerSnapshot {
+  readonly rows: number;
+  readonly depositedUsd: number;
+}
+
+function ledgerSnapshot(app: App): LedgerSnapshot {
+  let depositedUsd = 0;
+  for (const pos of app.tracked.values()) depositedUsd += pos.depositedUsd;
+  return { rows: app.tracked.size, depositedUsd };
+}
+
+/** Counters observe the executor's OUTCOME, not the requested action: only a
+ *  rebalance that actually grew a position's cost basis added runner capital. */
+function noteCounters(
+  app: App,
+  a: Act,
+  executed: boolean,
+  before: LedgerSnapshot,
+  after: LedgerSnapshot,
+): void {
   if (!executed) return;
-  if (a.op === "enterLadder" && app.tracked.size === trackedBefore + 2) app.counters.ladder += 1;
+  if (a.op === "enterLadder" && after.rows === before.rows + 2) app.counters.ladder += 1;
   if (a.op === "exit") app.counters.closed += 1;
-  if (a.op === "scaleIn" && app.tracked.size > 0) app.counters.scaleIn += 1;
+  if (a.op === "scaleIn" && after.depositedUsd > before.depositedUsd) app.counters.scaleIn += 1;
 }
 
 function runDecision(
@@ -289,10 +308,10 @@ function runDecision(
   ladder = false,
   runner = false,
 ): Reply {
-  const trackedBefore = app.tracked.size;
+  const before = ledgerSnapshot(app);
   const result = Effect.runSync(executePaper(execDeps(app, ladder, runner), decision, pool));
   const executed = result.executed === true;
-  noteCounters(app, a, executed, trackedBefore);
+  noteCounters(app, a, executed, before, ledgerSnapshot(app));
   return { op: a.op, executed, error: result.error ?? null };
 }
 
@@ -301,7 +320,11 @@ function runPositionDecision(
   app: App,
   a: Extract<Act, { op: "exit" | "rebalance" | "scaleIn" }>,
 ): Reply {
-  const target = [...app.tracked.values()][0];
+  const tracked = [...app.tracked.values()];
+  // A scale-in decision is emitted FOR a runner position (the launch lane
+  // targets it explicitly); exits and range rebalances act on any position.
+  const target =
+    a.op === "scaleIn" ? tracked.find((pos) => pos.positionMode === "launch") : tracked[0];
   const targetFields = target === undefined ? {} : { positionId: target.positionId };
   if (a.op === "exit") {
     return runDecision(app, a, {
@@ -385,16 +408,19 @@ export default test<Act, undefined, { ledger: typeof ledger }>({
     "the incremental paper cash and rent-asset ledger equals the startup rebuild after every step",
   maxSteps: 8,
   hosts: { ledger },
+  // Thresholds sit well under the observed shares (≈54% / 50% / 21% at 200
+  // runs) but above zero: a regression that stops reaching a money path fails.
+  cover: { "ladder-entry": 40, "closed-position": 30, "runner-scale-in": 15 },
   choices(): Choice<Act>[] {
     return [
       choice<Act>({ op: "enter", sizeUsd: 25 }, 3),
       choice<Act>({ op: "enterLadder", sizeUsd: 30 }, 2),
-      choice<Act>({ op: "enterRunner", sizeUsd: 20 }, 2),
+      choice<Act>({ op: "enterRunner", sizeUsd: 20 }, 3),
       choice<Act>({ op: "scaleIn", topUpUsd: 10 }, 2),
       choice<Act>({ op: "claim", feesUsd: 3, rewardsUsd: 1 }, 2),
       choice<Act>({ op: "mark", valueUsd: 30 }, 2),
       choice<Act>({ op: "mark", valueUsd: 18 }, 2),
-      choice<Act>({ op: "rebalance" }),
+      choice<Act>({ op: "rebalance" }, 1),
       choice<Act>({ op: "exit" }, 2),
     ];
   },

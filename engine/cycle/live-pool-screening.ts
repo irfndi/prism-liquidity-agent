@@ -141,6 +141,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       const appended = appendRunnerAprObservation({
         ring: aprObs,
         at: obsNow,
+        identityAt: observedAtMs,
         apr: poolFeeAprPct,
         maxEntries: RUNNER_OBS_RING,
       });
@@ -162,7 +163,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         consecutiveCount: consecutiveAboveFloorObservations(
           appended.ring,
           runnerFloorApr,
-          obsNow,
+          Math.max(obsNow, appended.at),
           runnerMaxGapMs,
         ),
         priorAprs: aprObs.map((o) => o.apr),

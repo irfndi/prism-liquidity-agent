@@ -27,14 +27,21 @@ const CONFIRM_CYCLES = 2;
 const MAX_GAP_MS = runnerObservationMaxGapMs(SCAN_INTERVAL_MS, JITTER_MS, CONFIRM_CYCLES);
 
 type Act =
-  | { op: "observe"; apr: number; stalePrintMs: number | null }
+  /** A universe print re-served with its own observed timestamp. */
+  | { op: "observeServed"; apr: number; stalePrintMs: number }
+  /** A fresh detail print: production sends observedAtMs = null. */
+  | { op: "observeFresh"; apr: number }
   | { op: "restart" }
+  /** Move the wall clock, including backwards (a restarted host correcting it). */
   | { op: "advance"; byMs: number };
 
 type Reply = { op: Act["op"]; appended: boolean; count: number };
 
 interface Observation {
   readonly at: number;
+  readonly identityAt: number | null;
+  /** Clock the streak check ran at (the engine's `now` for this print). */
+  readonly countedAt: number;
   readonly apr: number;
   readonly consecutiveCount: number;
   readonly appended: boolean;
@@ -82,11 +89,12 @@ const aprHost = host<App, Act, Reply, Snap>({
       app.ring = parseRing(app.metadata);
       return { op: a.op, appended: false, count: app.ring.length };
     }
-    // A universe print served again carries its own (earlier) observed time.
-    const at = a.stalePrintMs === null ? app.now : app.now - a.stalePrintMs;
+    const identityAt = a.op === "observeServed" ? app.now - a.stalePrintMs : null;
+    const clockAt = app.now;
     const appended = appendRunnerAprObservation({
       ring: app.ring,
-      at,
+      at: clockAt,
+      identityAt,
       apr: a.apr,
       maxEntries: MAX_RUNNER_CONFIRM_CYCLES,
     });
@@ -94,14 +102,19 @@ const aprHost = host<App, Act, Reply, Snap>({
       app.ring = appended.ring;
       app.metadata = JSON.stringify(appended.ring);
     }
+    const countedAt = appended.appended
+      ? Math.max(clockAt, appended.at)
+      : (app.ring[0]?.at ?? app.now);
     const count = consecutiveAboveFloorObservations(
       appended.appended ? appended.ring : app.ring,
       FLOOR_APR,
-      appended.appended ? at : (app.ring[0]?.at ?? app.now),
+      countedAt,
       MAX_GAP_MS,
     );
     app.last = {
-      at,
+      at: appended.at,
+      identityAt,
+      countedAt,
       apr: a.apr,
       consecutiveCount: count,
       appended: appended.appended,
@@ -154,8 +167,7 @@ function assertCountIsPrefixLength(snap: Snap): void {
     "count-within-ring",
     `count ${last.consecutiveCount} > ring ${ring.length}`,
   );
-  const now = last.appended ? last.at : (ring[0]?.at ?? snap.now);
-  const expected = contiguousEligiblePrefix(ring, now);
+  const expected = contiguousEligiblePrefix(ring, last.countedAt);
   assert(
     last.consecutiveCount === expected,
     "count-is-contiguous-prefix",
@@ -170,12 +182,35 @@ function assertCountIsPrefixLength(snap: Snap): void {
   }
 }
 
+/** A fresh print has no identity of its own, so it is always a NEW
+ *  observation: it must be recorded even when a corrected clock sits at or
+ *  behind the persisted head, and it must become the head. */
+function assertFreshPrintAlwaysRecorded(snap: Snap): void {
+  const { last, ring } = snap;
+  if (last === null || last.identityAt !== null) return;
+  assert(
+    last.appended,
+    "fresh-print-always-recorded",
+    `fresh print (clock ${last.at}, apr ${last.apr}) was refused over ${JSON.stringify(ring)}`,
+  );
+  assert(
+    ring[0] !== undefined && ring[0].at === last.at && ring[0].apr === last.apr,
+    "fresh-print-is-head",
+    `head ${JSON.stringify(ring[0])} vs fresh print at ${last.at} apr ${last.apr}`,
+  );
+}
+
 function assertSpikeNeverQualifies(snap: Snap): void {
   const { last, ring } = snap;
   if (last === null) return;
+  // A lone above-floor print counts once — unless the print itself is older
+  // than the confirmation gap (a stale universe print is recorded, never
+  // counted, which is the same rule the contiguous-prefix check enforces).
   const loneHeadAboveFloor =
     last.appended &&
     last.apr >= FLOOR_APR &&
+    ring[0] !== undefined &&
+    last.countedAt - ring[0].at <= MAX_GAP_MS &&
     ring.slice(1).every((observation) => observation.apr < FLOOR_APR);
   if (loneHeadAboveFloor) {
     assert(
@@ -199,13 +234,16 @@ export default test<Act, undefined, { apr: typeof aprHost }>({
     "the runner APR confirmation ring never double-records a print, stays bounded and newest-first, survives restart, and never counts a stale or below-floor prefix",
   maxSteps: 10,
   hosts: { apr: aprHost },
+  cover: { "ring-holds-print": 50, "fresh-print-recorded": 20 },
   choices(): Choice<Act>[] {
     return [
-      choice<Act>({ op: "observe", apr: 900, stalePrintMs: null }, 3),
-      choice<Act>({ op: "observe", apr: 700, stalePrintMs: 30_000 }, 2),
-      choice<Act>({ op: "observe", apr: 120, stalePrintMs: null }, 2),
-      choice<Act>({ op: "observe", apr: 900, stalePrintMs: MAX_GAP_MS + 60_000 }, 2),
+      choice<Act>({ op: "observeServed", apr: 900, stalePrintMs: 0 }, 3),
+      choice<Act>({ op: "observeServed", apr: 700, stalePrintMs: 30_000 }, 2),
+      choice<Act>({ op: "observeFresh", apr: 900 }, 3),
+      choice<Act>({ op: "observeFresh", apr: 120 }, 2),
+      choice<Act>({ op: "observeServed", apr: 900, stalePrintMs: MAX_GAP_MS + 60_000 }, 2),
       choice<Act>({ op: "advance", byMs: SCAN_INTERVAL_MS }, 3),
+      choice<Act>({ op: "advance", byMs: -5 * SCAN_INTERVAL_MS }, 2),
       choice<Act>({ op: "restart" }, 2),
     ];
   },
@@ -215,8 +253,12 @@ export default test<Act, undefined, { apr: typeof aprHost }>({
   check(w) {
     const snap = w.snapshots.apr;
     assertRingPersistence(snap);
+    assertFreshPrintAlwaysRecorded(snap);
     assertCountIsPrefixLength(snap);
     assertSpikeNeverQualifies(snap);
     if (snap.ring.length > 0) w.collect("ring-holds-print");
+    if (snap.last !== null && snap.last.identityAt === null && snap.last.appended) {
+      w.collect("fresh-print-recorded");
+    }
   },
 });
