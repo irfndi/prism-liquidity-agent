@@ -1,6 +1,6 @@
 ---
 name: verify-cooldown-breaker
-description: Check pool cooldown/breaker invariants (OOR escalation, low-yield fee-density band monotone, low-yield exits preserve the OOR escalation count, breaker/kill-switch cooldown horizon merge is max, a failed existing-cooldown read defers every arm and never shrinks the persisted horizon, cooldown blocks ENTER only and never EXIT, failed ledger read blocks ENTER fail-closed) with native everystate TLA+ fixed/buggy configs, cooldown Lean kernels/parity, and the real cooldown tests. Use when touching engine/cooldown.ts, engine/pool-pnl-kill-switch.ts, pool cooldown/breaker wiring in engine/cycle/program-policy.ts / engine/cycle/live-entry-gates.ts / engine/cycle/live-pool-signals.ts, native/tla/Cooldown*, or cooldown Lean kernels/parity.
+description: Check pool cooldown/breaker invariants (OOR escalation, low-yield fee-density band monotone, low-yield exits preserve the OOR escalation count, breaker/kill-switch cooldown horizon merge is max, the two-position merge keeps the max horizon/count and a horizon TIE keeps the persisted reason, a failed existing-cooldown read defers every arm and never shrinks the persisted horizon, cooldown blocks ENTER only and never EXIT, failed ledger read blocks ENTER fail-closed) with native everystate TLA+ fixed/buggy configs, cooldown Lean kernels/parity, and the real cooldown tests. Use when touching engine/cooldown.ts, engine/pool-pnl-kill-switch.ts, pool cooldown/breaker wiring in engine/cycle/program-policy.ts / engine/cycle/live-entry-gates.ts / engine/cycle/live-pool-signals.ts, native/tla/Cooldown*, or cooldown Lean kernels/parity.
 ---
 
 # Verify cooldown & breaker
@@ -24,7 +24,11 @@ The persisted per-pool cooldown path:
   (`buildKillSwitchCooldown`). Exit cooldown writes (OOR / low-yield /
   re-entry churn throttle) use the same horizon merge
   (`mergePoolCooldown`): a shorter later exit write never shortens an active
-  cooldown, and the persisted OOR count is monotonic by max too.
+  cooldown, the persisted OOR count is monotonic by max too, and the stored
+  REASON follows the horizon winner — a horizon TIE keeps the reason already
+  persisted, so two positions exiting one pool in one cycle cannot relabel an
+  active OOR cooldown (e.g. as low-yield via its static fallback duration) and
+  erase the escalation history the merge exists to protect.
 - **Read-failure arms defer, never shrink**: when the existing-row read at
   an arm site fails (trailing kill switch, consecutive-loss breaker, exit
   cooldown), the arm is deferred — no `setPoolCooldown` write fires against
@@ -59,7 +63,14 @@ EXIT blocked by a cooldown gate.
   `FeeDensityBandMonotone`, `HorizonMergeIsMax` (readable arms only),
   `ArmNeverShrinksOnReadError`, `CooldownBlocksEnter`,
   `CooldownNeverBlocksExit`, `UnreadableLedgerBlocksEnter`.
-- Configs under `native/tla/` (twelve):
+- `native/tla/CooldownMergeTie.tla` — the two-positions-one-pool merge
+  (`Write1` verbatim first write, `Write2` = `MergeUntil` / `MergeReason` /
+  `MergeCount`, `Finish`); invariants `HorizonIsMax`,
+  `TieKeepsPersistedReason`, `HorizonExtensionWinsReason`,
+  `ShorterCandidateCannotRelabel`, `CountIsMax`, `TypeInvariant`. Defect
+  constants `TieOverwritesReason` (narrow: only an exact tie takes the
+  candidate reason) and `ShorterHorizonReplaces`.
+- Configs under `native/tla/` (fifteen):
   - must pass: `CooldownFixed.cfg`, `CooldownLedgerFixed.cfg`,
     `CooldownReadFailFixed.cfg`;
   - negative controls (must fail exactly one invariant):
@@ -71,7 +82,10 @@ EXIT blocked by a cooldown gate.
     `CooldownEnterBuggy.cfg` (`CooldownBlocksEnter`),
     `CooldownExitBuggy.cfg` (`CooldownNeverBlocksExit`),
     `CooldownLedgerBuggy.cfg` (`UnreadableLedgerBlocksEnter`),
-    `CooldownReadFailBuggy.cfg` (`ArmNeverShrinksOnReadError`).
+    `CooldownReadFailBuggy.cfg` (`ArmNeverShrinksOnReadError`);
+  - `CooldownMergeTieFixed.cfg` (must pass) plus
+    `CooldownMergeTieBuggy.cfg` (`TieKeepsPersistedReason`) and
+    `CooldownMergeTieShrinkBuggy.cfg` (`HorizonIsMax`).
 - `scripts/tla-verify.sh` registers the model and all twelve configs; the
   registry check fails on any unregistered `.cfg` under `native/tla/`.
 - Engine source the model mirrors (read alongside any change):
@@ -90,14 +104,19 @@ EXIT blocked by a cooldown gate.
 - Complementary Lean kernels + laws + parity:
   `native/lean/PrismFormal/Kernels.lean` — `cooldown_low_yield_ms`,
   `cooldown_ms`, `next_oor_exit_count`, `cooldown_merge_until`,
-  `cooldown_merge_oor_count`, `consec_streak`, `consec_trip`,
+  `cooldown_merge_oor_count`, `cooldown_merge_keeps_existing_reason`,
+  `consec_streak`, `consec_trip`,
   `halt_blocks_enter`, `capital_exit`; laws in `Laws.lean`
   (`cooldown_low_yield_monotone_density`, OOR escalation/first-principles,
   `next_oor_exit_count_low_yield_preserves`, `cooldown_merge_until_ge_existing`,
   `cooldown_merge_until_ge_candidate`, `cooldown_merge_until_never_shortens`,
   `cooldown_merge_oor_count_ge_existing`,
-  `cooldown_merge_oor_count_ge_candidate`); differential parity in
-  `bench/lean-parity.test.ts`.
+  `cooldown_merge_oor_count_ge_candidate`,
+  `cooldown_merge_reason_tie_keeps_existing`,
+  `cooldown_merge_reason_longer_takes_candidate`,
+  `cooldown_merge_reason_follows_horizon_winner`); differential parity in
+  `bench/lean-parity.test.ts` (the merge vectors assert
+  `merged.reason === "existing"` against the kernel for every horizon pair).
 - Real-code tests: `bench/cooldown-density.test.ts`,
   `bench/property-cooldown.test.ts`, `bench/pool-pnl-kill-switch.test.ts`,
   `bench/cooldown-read-failure.test.ts` (read-failure deferral at all
@@ -163,6 +182,12 @@ writes the reachable state graph merged on `VAR` as JSON.
      when `Date.now() < cooldown.cooldownUntil`.
    - `CooldownNeverBlocksExit` → a cooldown gate moved above/into the EXIT
      path (capital protection must remain ungated).
+   - `TieKeepsPersistedReason` → `mergePoolCooldown` took the candidate reason
+     on an exact horizon tie (`keepExistingHorizon` changed to `>` or the
+     reason sourced from the candidate), so a second same-duration exit
+     relabelled the persisted cooldown.
+   - `HorizonIsMax` (merge-tie model) → `mergePoolCooldown` replaced the
+     horizon instead of `Math.max(existing, candidate)`.
    - `UnreadableLedgerBlocksEnter` → `checkEnterCooldownGate` treats a failed
      `getPoolCooldown` read as "no cooldown" instead of rejecting ENTER
      fail-closed; a readable empty ledger must still permit entry.
@@ -229,7 +254,8 @@ A check you have never seen fail proves nothing.
 | Covered files | Covered symbols |
 | --- | --- |
 | `native/tla/Cooldown.tla` | `RecordOorExit`, `LowYieldExit`, `RecordPricedClose`, `BreakerScan`, `KillSwitchScan`, `ArmCooldown`, `SeedExistingCooldown`, `OorExitOnReadError`, `LowYieldExitOnReadError`, `ArmCooldownOnReadError`, `AttemptEnter`, `AttemptExit`, `Tick`; invariants `OorEscalationEscalates`, `LowYieldPreservesOorCount`, `FeeDensityBandMonotone`, `HorizonMergeIsMax`, `ArmNeverShrinksOnReadError`, `CooldownBlocksEnter`, `CooldownNeverBlocksExit`, `UnreadableLedgerBlocksEnter`, `TypeInvariant` |
-| `native/tla/Cooldown*.cfg` | three fixed + nine negative-control constant sets (including `CooldownExitHorizonBuggy.cfg`, `CooldownReadFailBuggy.cfg`) |
+| `native/tla/CooldownMergeTie.tla` | `Write1`, `Write2` (`MergeUntil`/`MergeReason`/`MergeCount`), `Finish`; invariants `HorizonIsMax`, `TieKeepsPersistedReason`, `HorizonExtensionWinsReason`, `ShorterCandidateCannotRelabel`, `CountIsMax`, `TypeInvariant` |
+| `native/tla/Cooldown*.cfg` | four fixed + eleven negative-control constant sets (including `CooldownExitHorizonBuggy.cfg`, `CooldownReadFailBuggy.cfg`, `CooldownMergeTieBuggy.cfg`, `CooldownMergeTieShrinkBuggy.cfg`) |
 | `scripts/tla-verify.sh` | registration, `run_must_pass`/`run_must_fail`, `.cfg` registry completeness check |
 | `engine/cooldown.ts` | `computeCooldownForExit`, `computeLowYieldCooldownMs`, `nextOorExitCount`, `mergePoolCooldown`, `ExitCooldownConfig` |
 | `engine/cycle/live-pool-signals.ts` | `resolveExitCooldown` (exit cooldown writes merged via `mergePoolCooldown`), `readExistingCooldownForArm` (defer on read error + fail-closed latch) |

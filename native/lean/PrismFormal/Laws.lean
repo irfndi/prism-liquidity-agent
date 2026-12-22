@@ -4678,3 +4678,301 @@ theorem launch_stale_no_fee_healthy_fees_never_fire :
       launch_stale_no_fee_fires oor fresh known oorMs now stale (fee + 2) = false := by
   intro oor fresh known oorMs now stale fee
   simp [launch_stale_no_fee_fires]
+
+/-! ## AX-Y: below-market entry-band margin contract (PR #761)
+
+The live-only break: a dip band ending at `active - 1` is "wholly below
+market" by the letter but leaves the guard no active-bin slippage margin, and
+a single-sided-X deposit into a below-market band landed 0/0 tokens on-chain
+(2026-12-15 zero-fill incident). Three planners (`planTpRearm`,
+`limitProxyDip`, `resolveRunnerBandGeometry`) now clamp to one shared floor;
+`fitsBelowMarketBand` and the guard's `supported()` budget are the same
+predicate, so a clamped planner can never emit a band the guard rejects.
+-/
+
+/-- `decide p = decide q` from a propositional equivalence (Lean core has no
+generic bridging lemma usable with `simp` on symbolic comparisons). -/
+private theorem decide_bridge {p q : Prop} [Decidable p] [Decidable q] (h : p ↔ q) :
+    decide p = decide q := by
+  by_cases hp : p
+  · have hq : q := h.mp hp
+    simp [hp, hq]
+  · have hq : ¬ q := fun x => hp (h.mpr x)
+    simp [hp, hq]
+
+/-- `fitsBelowMarketBand` as a proposition (the Bool form is `decide` of it). -/
+private theorem fits_true_iff (dip : Int) (hw : Nat) :
+    fits_below_market_band dip hw = true ↔
+      1 + entry_empty_bin_margin ≤ -dip - Int.ofNat hw := by
+  unfold fits_below_market_band
+  exact ⟨of_decide_eq_true, decide_eq_true⟩
+
+/-- The guard's budget (`active - upper - 1`) accepts a band exactly when
+`fitsBelowMarketBand` says it fits — margin included. -/
+theorem guard_budget_iff_fits (dip : Int) (hw : Nat) :
+    (1 ≤ guard_below_market_bins dip hw) ↔
+      1 + entry_empty_bin_margin ≤ -dip - Int.ofNat hw := by
+  unfold guard_below_market_bins entry_empty_bin_margin
+  omega
+
+/-- The budget named `guard_below_market_bins` really is `active - upper - 1`
+for a band anchored at `dip` with `hw` half-width. -/
+theorem guard_budget_eq_active_minus_upper (active dip : Int) (hw : Nat) :
+    active - (active + dip + Int.ofNat hw) - 1 = guard_below_market_bins dip hw := by
+  unfold guard_below_market_bins
+  omega
+
+/-- The band-fits predicate IS the guard's acceptance predicate. -/
+theorem guard_agrees_with_fits (dip : Int) (hw : Nat) :
+    fits_below_market_band dip hw = guard_accepts_below_market_band dip hw := by
+  unfold guard_accepts_below_market_band
+  exact decide_bridge (guard_budget_iff_fits dip hw).symm
+
+/-- Deeper is never rejected: a band that fits keeps fitting when pushed
+further below market. -/
+theorem fits_monotone (dip' dip : Int) (hw : Nat) (hle : dip' ≤ dip)
+    (h : fits_below_market_band dip hw = true) : fits_below_market_band dip' hw = true :=
+  (fits_true_iff dip' hw).mpr (by
+    have hd : 1 + entry_empty_bin_margin ≤ -dip - Int.ofNat hw := (fits_true_iff dip hw).mp h
+    omega)
+
+/-- `minDipOffsetBins(halfWidth)` is accepted by the guard (the floor is legal). -/
+theorem floor_dip_offset_fits (hw : Nat) :
+    fits_below_market_band (min_dip_offset_bins hw) hw = true :=
+  (fits_true_iff _ hw).mpr (by unfold min_dip_offset_bins entry_empty_bin_margin; omega)
+
+/-- The shared clamp only ever deepens a planned offset. -/
+theorem clamp_never_shallower_than_floor (raw : Int) (hw : Nat) :
+    clamp_dip_offset_to_guard raw hw ≤ min_dip_offset_bins hw := by
+  unfold clamp_dip_offset_to_guard
+  exact Int.min_le_right _ _
+
+/-- An offset already deep enough passes through the clamp untouched. -/
+theorem clamp_passthrough_when_already_deep (raw : Int) (hw : Nat)
+    (h : raw ≤ min_dip_offset_bins hw) : clamp_dip_offset_to_guard raw hw = raw := by
+  unfold clamp_dip_offset_to_guard
+  exact Int.min_eq_left h
+
+/-- The margin contract: a clamped planner can never emit a band the
+`fitsBelowMarketBand` predicate rejects — for every raw offset and width. -/
+theorem clamped_planner_never_rejected (raw : Int) (hw : Nat) :
+    fits_below_market_band (clamp_dip_offset_to_guard raw hw) hw = true :=
+  fits_monotone _ (min_dip_offset_bins hw) hw (clamp_never_shallower_than_floor raw hw)
+    (floor_dip_offset_fits hw)
+
+/-- ... and therefore never a band the guard (which also refuses a zero-bin
+slippage budget) rejects. -/
+theorem clamped_planner_never_rejected_by_guard (raw : Int) (hw : Nat) :
+    guard_accepts_below_market_band (clamp_dip_offset_to_guard raw hw) hw = true := by
+  rw [← guard_agrees_with_fits]
+  exact clamped_planner_never_rejected raw hw
+
+/-- Must-fail control (proof-carrying): the unmargined floor `-(hw + 1)` — the
+shape PR #761 shipped — is rejected for EVERY half width, so the extra empty
+bin is load-bearing rather than decorative. -/
+theorem unmargined_floor_rejected (hw : Nat) :
+    fits_below_market_band (min_dip_offset_bins hw + 1) hw = false := by
+  have h : ¬ (1 + entry_empty_bin_margin ≤ -(min_dip_offset_bins hw + 1) - Int.ofNat hw) := by
+    unfold min_dip_offset_bins entry_empty_bin_margin
+    omega
+  unfold fits_below_market_band
+  exact decide_eq_false h
+
+/-- Must-fail control (live shape): a 2-bin-wide band ending AT `active - 1`
+(offset -3) is rejected by the predicate and by the guard. -/
+theorem band_flush_below_active_rejected : fits_below_market_band (-3) 2 = false := by decide
+theorem guard_rejects_band_flush_below_active :
+    guard_accepts_below_market_band (-3) 2 = false := by decide
+
+/-- One bin deeper (offset -4) is the first shape the guard accepts. -/
+theorem guard_accepts_one_bin_deeper : guard_accepts_below_market_band (-4) 2 = true := by decide
+
+/-- Concrete floor vectors: `-(hw + 2)` with the margin of 1 included. -/
+theorem min_dip_offset_two_bin_band : min_dip_offset_bins 2 = -4 := by decide
+theorem min_dip_offset_zero_width : min_dip_offset_bins 0 = -2 := by decide
+
+/-! ## Settlement sale-impact probe: three-quote budget + dust-floor liveness
+
+`dyadicSaleProbe` walks a fixed ½/¼/⅛ divisor list after the full-size quote,
+takes the first within-cap prefix, remembers the smallest breaching-but-
+quotable probe as the dust floor, and skips a probe that fails to quote. It
+can never spend more than three extra quotes, and it never strands the
+position while any probe is quotable. -/
+
+/-- The divisor list is the fixed 3-element constant, so the extra-quote budget
+is exactly three. -/
+theorem probe_divisor_count : settlement_probe_divisors.length = 3 := by decide
+theorem probe_quote_budget_is_three : settlement_probe_quote_budget = 3 := by decide
+
+/-- ½, ¼, ⅛ of 1000 are the dyadic prefixes the engine quotes. -/
+theorem probe_chunk_dyadic_prefixes :
+    settlement_probe_divisors.map (fun d => (1000 : Nat) / d) = [500, 250, 125] := by decide
+
+/-- The probe loop can attempt at most three chunks: never more extra quotes
+than the divisor list holds. -/
+theorem probe_attempts_within_budget (amount : Nat) :
+    (settlement_probe_chunks amount).length ≤ settlement_probe_quote_budget := by
+  unfold settlement_probe_chunks settlement_probe_quote_budget
+  refine Nat.le_trans (List.length_filter_le _ _) ?_
+  simp [settlement_probe_divisors]
+
+/-- Full-size quote plus probes stays inside the 4-quote total budget. -/
+theorem probe_attempts_after_full_quote (amount : Nat) :
+    (settlement_probe_chunks amount).length + 1 ≤ settlement_probe_quote_budget + 1 :=
+  Nat.succ_le_succ (probe_attempts_within_budget amount)
+
+/-- The resolver returns nothing exactly when no probe was quotable and no
+floor was carried in. -/
+theorem resolve_probe_none_iff :
+    ∀ (probes : List (Nat × ProbeOutcome)) (floor : Option Nat),
+      resolve_probe_aux probes floor = none ↔
+        (floor = none ∧ ∀ p ∈ probes, p.2 = ProbeOutcome.failed) := by
+  intro probes
+  induction probes with
+  | nil => intro floor; simp [resolve_probe_aux]
+  | cons x rest ih =>
+      intro floor
+      obtain ⟨chunk, outcome⟩ := x
+      cases outcome <;> simp [resolve_probe_aux, ih]
+
+/-- Never strands: if any probe is quotable (within the cap or breaching as the
+dust floor), the resolver selects a sale chunk — the ⅛ floor sells anyway. -/
+theorem resolve_probe_never_strands
+    (probes : List (Nat × ProbeOutcome)) (floor : Option Nat)
+    (h : ∃ p ∈ probes, p.2 ≠ ProbeOutcome.failed) :
+    (resolve_probe_aux probes floor).isSome = true := by
+  have hne : resolve_probe_aux probes floor ≠ none := by
+    intro hc
+    obtain ⟨_, hall⟩ := (resolve_probe_none_iff probes floor).mp hc
+    obtain ⟨p, hp, hnf⟩ := h
+    exact hnf (hall p hp)
+  cases hv : resolve_probe_aux probes floor with
+  | none => exact absurd hv hne
+  | some _ => rfl
+
+/-- The largest within-cap prefix wins over a smaller one. -/
+theorem resolve_probe_within_cap_wins :
+    resolve_probe_aux [(500, .breaching), (250, .withinCap), (125, .breaching)] none =
+      some 250 := by decide
+
+/-- With every probe breaching, the SMALLEST (⅛) becomes the dust floor. -/
+theorem resolve_probe_dust_floor_smallest_breaching :
+    resolve_probe_aux [(500, .breaching), (250, .breaching), (125, .breaching)] none =
+      some 125 := by decide
+
+/-- A probe that fails to quote is skipped, not treated as a breach. -/
+theorem resolve_probe_failed_probe_skipped :
+    resolve_probe_aux [(500, .failed), (250, .withinCap)] none = some 250 := by decide
+
+/-- Must-fail shape: with every probe unquotable and nothing carried in, the
+resolution fails closed (the caller's retryable path), never a silent sale. -/
+theorem resolve_probe_all_failed_strands :
+    resolve_probe_aux [(500, .failed), (250, .failed), (125, .failed)] none = none := by
+  decide
+
+/-- A carried floor survives later probe failures, so a quotable ½ is never
+lost to an ⅛ that could not quote. -/
+theorem resolve_probe_carried_floor_survives_failure :
+    resolve_probe_aux [(500, .breaching), (250, .failed), (125, .failed)] none =
+      some 500 := by decide
+
+/-! ## Pool-score integer penalty tiers: worst-tier-wins algebra
+
+The six tier predicates and the final clamp already carry Lean twins
+(`pool_score_penalty_bps` / `pool_score_final`); these laws close the structure
+around them: the tier set is a `min` (worst tier wins), and the final score is
+monotone in both inputs. -/
+
+/-- Worst tier wins: the thin tier (2500) beats the young tier (7000). -/
+theorem pool_score_worst_tier_thin_beats_young :
+    pool_score_penalty_bps (true) (500) (1000) (50) (200) (true) (true) (1) (false) (0) (1000) =
+      2500 := by decide
+
+/-- Worst tier wins: the young tier (7000) beats the history tier (9000). -/
+theorem pool_score_worst_tier_young_beats_history :
+    pool_score_penalty_bps (true) (50000) (1000) (50) (200) (true) (true) (0) (true) (1) (1000) =
+      7000 := by decide
+
+/-- Worst tier wins: the wash tier (5000) beats the fee tier (6000). -/
+theorem pool_score_worst_tier_fee_beats_wash :
+    pool_score_penalty_bps (true) (2000) (1000) (9999) (200) (true) (true) (720) (false) (0)
+      (200000) = 5000 := by decide
+
+/-- `min a c ≤ min b d` from `a ≤ b` and `c ≤ d` (Lean core has no generic
+Nat min monotonicity lemma). -/
+private theorem min_le_min_of_le (a b c d : Nat) (h1 : a ≤ b) (h2 : c ≤ d) :
+    min a c ≤ min b d := by
+  by_cases hac : a ≤ c
+  · by_cases hbd : b ≤ d
+    · rw [Nat.min_eq_left hac, Nat.min_eq_left hbd]; omega
+    · rw [Nat.min_eq_left hac, Nat.min_eq_right (by omega)]; omega
+  · by_cases hbd : b ≤ d
+    · rw [Nat.min_eq_right (by omega), Nat.min_eq_left hbd]; omega
+    · rw [Nat.min_eq_right (by omega), Nat.min_eq_right (by omega)]; omega
+
+/-- A zero penalty tier scales the weighted score to zero (no free score). -/
+theorem pool_score_final_zero_penalty_zero : ∀ (w : Nat), pool_score_final w 0 = 0 := by
+  intro w
+  simp [pool_score_final]
+
+/-- A worse penalty tier never raises the final score. -/
+theorem pool_score_final_antitone_penalty : ∀ (w p1 p2 : Nat), p1 ≤ p2 →
+    pool_score_final w p1 ≤ pool_score_final w p2 := by
+  intro w p1 p2 h
+  unfold pool_score_final
+  exact min_le_min_of_le 10000 10000 (w * p1 / 10000) (w * p2 / 10000)
+    (Nat.le_refl 10000) (Nat.div_le_div_right (Nat.mul_le_mul_left w h))
+
+/-- A higher weighted score never lowers the final score. -/
+theorem pool_score_final_monotone_weight : ∀ (w1 w2 p : Nat), w1 ≤ w2 →
+    pool_score_final w1 p ≤ pool_score_final w2 p := by
+  intro w1 w2 p h
+  unfold pool_score_final
+  exact min_le_min_of_le 10000 10000 (w1 * p / 10000) (w2 * p / 10000)
+    (Nat.le_refl 10000) (Nat.div_le_div_right (Nat.mul_le_mul_right p h))
+
+/-- With a bounded penalty tier, the final score can never exceed the raw
+weighted score or the 100.00 ceiling. -/
+theorem pool_score_final_within_penalty_bound : ∀ (w p : Nat), p ≤ 10000 →
+    pool_score_final w p ≤ min 10000 w := by
+  intro w p hp
+  unfold pool_score_final
+  refine min_le_min_of_le 10000 10000 (w * p / 10000) w (Nat.le_refl 10000) ?_
+  have hdiv : w * p / 10000 ≤ w * 10000 / 10000 :=
+    Nat.div_le_div_right (Nat.mul_le_mul_left w hp)
+  simpa using hdiv
+
+/-! ## Cooldown merge: the REASON follows the horizon winner, a tie keeps it
+
+`mergePoolCooldown` (engine/cooldown.ts) is an INSERT OR REPLACE behind two
+positions on one pool exiting in one cycle. The horizon and OOR count merge by
+max; the reason must follow that same winner, including the TIE case — the
+case a low-yield exit's static fallback duration reproduces exactly.
+-/
+
+/-- A horizon TIE keeps the persisted reason (an OOR cooldown is not
+relabelled low-yield by a same-duration second exit). -/
+theorem cooldown_merge_reason_tie_keeps_existing :
+    cooldown_merge_keeps_existing_reason 400 400 = true := by decide
+
+/-- A strictly SHORTER candidate never relabels the persisted cooldown. -/
+theorem cooldown_merge_reason_shorter_keeps_existing :
+    cooldown_merge_keeps_existing_reason 400 200 = true := by decide
+
+/-- A strictly LONGER candidate does win its reason (the merge is not inert). -/
+theorem cooldown_merge_reason_longer_takes_candidate :
+    cooldown_merge_keeps_existing_reason 400 800 = false := by decide
+
+/-- The reason merge agrees with the horizon merge: the persisted reason is
+kept exactly when the existing horizon is the merged one. -/
+theorem cooldown_merge_reason_follows_horizon_winner :
+    ∀ (existing candidate : Nat),
+      (cooldown_merge_until existing candidate = existing) =
+        cooldown_merge_keeps_existing_reason existing candidate := by
+  intro existing candidate
+  unfold cooldown_merge_until cooldown_merge_keeps_existing_reason
+  by_cases h : candidate ≤ existing
+  · rw [Nat.max_eq_left h]; simp [h]
+  · have hlt : existing ≤ candidate := by omega
+    have hne : candidate ≠ existing := by omega
+    rw [Nat.max_eq_right (by omega)]; simp [h, hne]

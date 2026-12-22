@@ -492,12 +492,18 @@ isolated, read-only data path and are never added to `marketScanPools`,
   no JDK and downloads no mutable jar.
 - Formal assets: `native/lean/PrismFormal/Kernels.lean` + `native/lean/PrismFormal/Laws.lean`
   (strategy + PnL + selection + hold + TA-exhaustion policy + entry-momentum + both-legs-or-NULL
-  booking + min-ticket + falling-knife + cycle-budget laws, proved in Lean 4 with no Mathlib
+  booking + min-ticket + falling-knife + cycle-budget + below-market entry-band margin contract
+  (`min_dip_offset_bins`/`fits_below_market_band`/`guard_accepts_below_market_band`/
+  `clamp_dip_offset_to_guard`: the shared clamp three dip planners use can never emit a band the
+  entry-range guard rejects, and the unmargined `-(halfWidth+1)` floor is rejected for every
+  width — the PR #761 live-only break) + settlement prefix-probe budget/dust-floor laws
+  (`probe_attempts_within_budget`, `resolve_probe_never_strands`) + the cooldown reason merge
+  (`cooldown_merge_keeps_existing_reason`: a horizon tie keeps the persisted reason) laws, proved in Lean 4 with no Mathlib
   dependency and zero `sorry`: ~510 closed `decide` pins plus quantified laws proved by
   definitional reduction after `intro`; a wrong constant makes `lake build` exit 1. The
   strength is uneven by design — not every law models TS behaviour: some kernels pin policy
   boundaries with no TS counterpart, and TS equivalence is claimed only where
-  `bench/lean-parity.test.ts` carries a parity vector (123 parity tests at the last census).
+  `bench/lean-parity.test.ts` carries a parity vector (139 parity tests at the last census).
   Lean's binary `Nat` has no unary-size limits; the cent/hour quantization caveats documented in
   `Kernels.lean` stay (they are parity bands vs the TS float code, not prover limits)) and
   `native/tla/`: `Ledger.tla` (accounting + rolling halt + v35 settlement-proceeds composition:
@@ -531,7 +537,12 @@ isolated, read-only data path and are never added to `marketScanPools`,
   eight single-defect negative-control configs each first-violating its target
   invariant), and `Venue.tla` (multi-venue embedded-fee no-double-count + locked/partial exit never booked
   closed). `Settlement.tla` (v39/v35 direct-leg proceeds added once, sibling-wait finalization,
-  actualization residual identity, dyadic chunk conservation), `SettlementLedger.tla` (a failed
+  actualization residual identity, dyadic chunk conservation), `SettlementPrefixProbe.tla` (the
+  sale-impact prefix walk behind `SETTLEMENT_MAX_IMPACT_PCT`: ½/¼/⅛ probes spend at most three
+  extra quotes after the full-size quote, a breaching-but-quotable ⅛ dust floor still SELLS
+  rather than stranding the remainder, a partial prefix is strictly smaller than the full
+  amount, and the full size is only sold when its own quote was within the cap; controls fail
+  exactly `NeverStrands` and `ProbeBudget`), `SettlementLedger.tla` (a failed
   ledger read creates no orphan settlement job), `PositionsRisk.tla` (per-pool/global position
   caps, aggregate per-pool exposure, EXIT always allowed, ENTER-only gates never block
   REBALANCE, cooldown blocks ENTER only, no same-cycle re-entry), `Proposals.tla` (queue
@@ -543,7 +554,11 @@ isolated, read-only data path and are never added to `marketScanPools`,
   (recovery-only resolution, unknown SOL state holds, resolve/arm exclusivity), `Cooldown.tla`
   (OOR escalation preserved across low-yield exits, fee-density band monotone, breaker/kill-switch
   horizon merge is max, cooldown blocks ENTER only and never EXIT, unreadable ledger blocks
-  ENTER), `SystemOneBudget.tla` (atomic check+reserve and local-refusal rollback),
+  ENTER), `CooldownMergeTie.tla` (two positions exiting ONE pool in one cycle both write the
+  INSERT OR REPLACE cooldown row: max horizon, max OOR count, and a horizon TIE keeps the reason
+  already persisted — a same-duration second exit cannot relabel an active OOR cooldown as
+  low-yield and erase the escalation history; controls fail exactly `TieKeepsPersistedReason` and
+  `HorizonIsMax`), `SystemOneBudget.tla` (atomic check+reserve and local-refusal rollback),
   `VersionPolicy.tla` (enter-only halt, non-ENTER never blocked, fail-open), `JupiterSwapV2.tla`
   (off/shadow never submit live V2; unknown fee, expired or unverified quotes fall back to v1;
   the v1 ComputeBudget instruction always fails the fee cap; RFQ bytes immutable),

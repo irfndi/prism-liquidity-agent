@@ -59,6 +59,21 @@ leg and booked −$8.99 against −$0.85 chain truth. Both inverted the ledger.
   `SettlementActualizationGateBuggy.cfg` (`ActualizationGateRespected`), and
   `SettlementNegativeResidualBuggy.cfg` (`NegativeResidualFlagged`) fail
   exactly one each.
+- `native/tla/SettlementPrefixProbe.tla` — the sale-impact PREFIX walk behind
+  the settlement shortfall guard (`resolveSettlementSaleChunk` /
+  `dyadicSaleProbe`): `FullQuote`, `ProbeWithin`, `ProbeBreachMore`,
+  `ProbeBreachLast`, `ProbeFailMore`, `ProbeFailLast`, `Stutter`; invariants
+  `TypeInvariant`, `ProbeBudget` (at most three extra quotes after the
+  full-size attempt), `NeverStrands` (a quotable probe always produces a sale
+  — the breaching ⅛ dust floor sells anyway), `PrefixIsProper` (a partial
+  prefix is strictly smaller than the full amount), `FullSizeOnlyWhenWithin`,
+  `NeverOverSells`. `SettlementPrefixProbeFixed.cfg` passes; negative controls
+  `SettlementPrefixProbeStrandBuggy.cfg` (`StrandOnFloorBug`, fails exactly
+  `NeverStrands`) and `SettlementPrefixProbeBudgetBuggy.cfg`
+  (`ExtraProbeBug`, a fourth 1/16 probe, fails exactly `ProbeBudget`).
+  `ProbeBudget` is stated against the fixed contract (`probesTried <= 3`), not
+  against a budget derived from the defect constant — otherwise the control
+  could never fail.
 - `native/tla/SettlementLedger.tla` — orphan-settlement sweep's closed-ledger
   gate: `ReadEmpty`, `ReadActive`, `ReadFailure`, `Classify`, `Stutter`;
   invariants `TypeInvariant`, `NoJobOnUnreadableLedger`,
@@ -86,6 +101,16 @@ leg and booked −$8.99 against −$0.85 chain truth. Both inverted the ledger.
   `loadPositionBackedMints` (closed-ledger read failure defers the sweep);
   `engine/pnl.ts` `computeNetRealizedPnlUsd`; `engine/db/settlements.ts`
   `finalizeSettlementGroup`.
+- Lean twin for the prefix walk (`native/lean/PrismFormal/Kernels.lean`:
+  `settlement_probe_divisors`, `settlement_probe_quote_budget`,
+  `settlement_probe_chunks`, `resolve_probe_aux`; laws in `Laws.lean`:
+  `probe_quote_budget_is_three`, `probe_attempts_within_budget`,
+  `probe_attempts_after_full_quote`, `resolve_probe_none_iff`,
+  `resolve_probe_never_strands`, `resolve_probe_within_cap_wins`,
+  `resolve_probe_dust_floor_smallest_breaching`,
+  `resolve_probe_carried_floor_survives_failure`; `dyadic_chunk` /
+  `dyadic_remainder` / `probe_chunk_usable` parity in
+  `bench/lean-parity.test.ts`).
 - Real-code companion tests (not proof):
   `bench/program-autonomous-token.test.ts` (settlement composition, v39
   direct-leg, actualization, overhead gates, both-legs-or-NULL, orphan-sweep
@@ -98,8 +123,10 @@ leg and booked −$8.99 against −$0.85 chain truth. Both inverted the ledger.
 bun run verify:tla && bun run test -- bench/program-autonomous-token.test.ts bench/pnl-accounting.test.ts bench/ax-x-sale-impact-guard.test.ts
 ```
 
-Pass: `LedgerFixed`, `LedgerSettlementFixed`, `SettlementFixed`, and
-`SettlementLedgerFixed` hold; `LedgerBuggy` violates exactly `HaltImpliesLoss`,
+Pass: `LedgerFixed`, `LedgerSettlementFixed`, `SettlementFixed`,
+`SettlementPrefixProbeFixed`, and `SettlementLedgerFixed` hold;
+`SettlementPrefixProbeStrandBuggy` violates exactly `NeverStrands`,
+`SettlementPrefixProbeBudgetBuggy` exactly `ProbeBudget`, `LedgerBuggy` violates exactly `HaltImpliesLoss`,
 `LedgerOverheadBuggy` exactly `LedgerMatchesTruePnl`,
 `LedgerSettlementBuggy` exactly `SettledMatchesComponents`,
 `SettlementDoubleCountBuggy` exactly `SettledCompositionMatches`,
@@ -215,6 +242,7 @@ writes the reachable state graph projected on a variable (for example
 | --- | --- |
 | `native/tla/Ledger.tla` | settlement lane: `JobKinds`, `JobPriced`, `FullyPriced`, `ComponentSum`, `SettledRealized`, `CloseSettled`, `SettledMatchesComponents`; rolling halt: `WindowSeq`, `RollingHalted`, `HaltUpdate`, `HaltImpliesLoss`, `OverrideClearsHalt`, `PostOverrideRearm`, `LedgerMatchesTruePnl` |
 | `native/tla/LedgerSettlementFixed.cfg`, `LedgerSettlementBuggy.cfg`, `LedgerFixed.cfg`, `LedgerBuggy.cfg`, `LedgerOverheadBuggy.cfg` | fixed and negative-control constant sets |
+| `native/tla/SettlementPrefixProbe.tla`, `SettlementPrefixProbeFixed.cfg`, `SettlementPrefixProbeStrandBuggy.cfg`, `SettlementPrefixProbeBudgetBuggy.cfg` | three-quote prefix budget, never-strand dust floor, proper prefix, full-size-only-when-within-cap |
 | `native/tla/Settlement.tla`, `SettlementFixed.cfg`, `SettlementDoubleCountBuggy.cfg`, `SettlementSiblingBuggy.cfg`, `SettlementChunkBuggy.cfg`, `SettlementClaimBuggy.cfg`, `SettlementPauseBuggy.cfg`, `SettlementUnconfirmedJobBuggy.cfg`, `SettlementOverheadCoverBuggy.cfg`, `SettlementActualizationDriftBuggy.cfg`, `SettlementActualizationGateBuggy.cfg`, `SettlementNegativeResidualBuggy.cfg` | v39/v35 + overhead-cover composition, sibling-wait + confirmed-jobs, claim-lease and pause-latch lanes, actualization gate/residual/negative-flag, dyadic chunk invariants and negative controls |
 | `native/tla/SettlementLedger.tla`, `SettlementLedgerFixed.cfg`, `SettlementLedgerBuggy.cfg` | orphan-sweep closed-ledger gate (`ReadEmpty`, `ReadActive`, `ReadFailure`, `Classify`; invariants `NoJobOnUnreadableLedger`, `ReadableEmptyLedgerPermitsJobs`, `ReadableActiveLedgerPermitsJobs`) and negative control |
 | `scripts/tla-verify.sh` | ledger/settlement/settlement-ledger fixed-pass and buggy-must-fail entries + .cfg registry completeness check |

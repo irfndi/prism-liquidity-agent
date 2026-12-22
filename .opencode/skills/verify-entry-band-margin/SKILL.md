@@ -1,0 +1,180 @@
+---
+name: verify-entry-band-margin
+description: Check the below-market entry-band margin contract (a dip band must keep at least one empty bin between itself and the active bin; minDipOffsetBins/fitsBelowMarketBand and the entry-range-guard's own supported() budget are the same predicate; every dip-band planner clamps to that floor so it can never emit a band the guard rejects) with Lean 4 kernels/laws, differential parity vectors, and the real guard/planner tests. Use when touching engine/entry-range-guard.ts, the dip-band planners engine/tp-rearm.ts planTpRearm, engine/ta-signals.ts limitProxyDip/supportSpotDip, engine/cycle/entry-geometry.ts resolveRunnerBandGeometry, native/tla/RunnerDipLifecycle.tla, or the entry_band_* Lean kernels/parity.
+---
+
+# Verify the below-market entry-band margin
+
+## The promise
+
+A single-sided dip band that sits BELOW the market needs the quote leg (Y);
+bins above the active bin hold X. Two invariants follow and both are load
+bearing:
+
+- **Margin**: a below-market band keeps `MIN_ENTRY_EMPTY_BIN_MARGIN` (= 1)
+  empty bin between its upper edge and the active bin, so the guard has at
+  least one bin of active-bin movement to tolerate. A band ending AT
+  `active - 1` is "wholly below market" by the letter and is still refused.
+- **One floor, three planners**: `minDipOffsetBins(halfWidth)` is
+  `-(halfWidth + 1 + margin)`, `fitsBelowMarketBand` and the guard's
+  `supported(active - upper - 1 >= 1)` budget are the SAME predicate, and
+  every planner clamps with `Math.min(rawOffset, minDipOffsetBins(halfWidth))`
+  — so a clamped planner can never emit a band the guard rejects.
+
+## The harm if it breaks
+
+Two directions, both observed in production:
+
+- **2026-12-15 zero-fill incident** — a launch-runner / TA limit-proxy entry
+  anchored its range wholly below the active bin but forced a single-sided-X
+  deposit. `AddLiquidityByStrategy2` accepted the tx and landed 0/0 tokens: an
+  empty Meteora position with a phantom basis that the zero-fill / stale-read
+  guards later had to catch.
+- **PR #761 (live-only break)** — a planner emitted a band flush against the
+  active bin (`upper = active - 1`). Paper trading accepted it; the live
+  `entry-range-guard` refused it, so every live dip entry in that shape failed
+  at broadcast while the paper book kept filling them — the two books diverged
+  and the runner lane silently went quiet live.
+
+## Where the property lives
+
+- `engine/entry-range-guard.ts` — `MIN_ENTRY_EMPTY_BIN_MARGIN`,
+  `minDipOffsetBins`, `fitsBelowMarketBand`, `resolveEntryRangeSupport` →
+  `forcedYSupport` / `singleSidedYSupport` → `supported` (the
+  `active - upper - 1 >= 1` budget and the `MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS`
+  cap), `entrySlippagePercentForBins`.
+- Planners that clamp: `engine/tp-rearm.ts` `planTpRearm`,
+  `engine/ta-signals.ts` `limitProxyDip` (both
+  `Math.min(rawDropBins, minDipOffsetBins(halfWidth))`) and
+  `engine/cycle/entry-geometry.ts` `resolveRunnerBandGeometry` (fails closed
+  with `[runner-band]` when `fitsBelowMarketBand` is false).
+- `native/lean/PrismFormal/Kernels.lean` — `entry_empty_bin_margin`,
+  `min_dip_offset_bins`, `fits_below_market_band`, `guard_below_market_bins`,
+  `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`; probe
+  dispatch in `native/lean/Main.lean`.
+- `native/lean/PrismFormal/Laws.lean` — the contract laws:
+  `guard_budget_iff_fits`, `guard_budget_eq_active_minus_upper`,
+  `guard_agrees_with_fits`, `fits_monotone`, `floor_dip_offset_fits`,
+  `clamp_never_shallower_than_floor`, `clamp_passthrough_when_already_deep`,
+  `clamped_planner_never_rejected`,
+  `clamped_planner_never_rejected_by_guard` (∀ raw offset, ∀ half width), plus
+  the proof-carrying must-fail controls `unmargined_floor_rejected` (holds for
+  EVERY half width), `band_flush_below_active_rejected`,
+  `guard_rejects_band_flush_below_active`, and the boundary vectors
+  `guard_accepts_one_bin_deeper`, `min_dip_offset_two_bin_band`,
+  `min_dip_offset_zero_width`.
+- Differential parity: `bench/lean-parity.test.ts` ("lean parity entry-band
+  margin contract") checks `minDipOffsetBins`, `fitsBelowMarketBand` and the
+  clamp against the kernels over half widths 0..100 and offsets
+  `floor - 4 .. 2`, and asserts at least one shallower offset is actually
+  rejected (the margin cannot be decorative).
+- Temporal companion: `native/tla/RunnerDipLifecycle.tla` covers the runner
+  dip lifecycle (fill evidence, net-bleed/chase-up/relist) for bands this
+  contract produced — the margin itself is static arithmetic, so it lives in
+  Lean, not in a state machine.
+
+## Tool and why
+
+The contract is pure integer arithmetic over signed bin ids: a Lean 4 kernel
+plus a law quantified over every raw offset and half width is the totality
+argument a bounded state machine cannot give. `decide` pins the boundaries;
+`omega` closes the quantified facts. Differential parity vectors keep the
+kernel honest against the TypeScript source of truth.
+
+## Run the check
+
+```bash
+bun run verify:lean
+LEAN_BIN=native/lean/.lake/build/bin/prism-kernels LEAN_PARITY_REQUIRED=1 \
+  bun run test -- bench/lean-parity.test.ts
+bun run test -- bench/entry-range-guard.test.ts
+```
+
+Pass:
+
+- `lake build` completes with zero `sorry` and `prism-kernels main` still
+  prints `300`;
+- every entry-band parity vector is green, including the clamp-totality sweep
+  and the "at least one rejected shallower offset" assertion;
+- the guard's real-code tests pass (orientation refusals, the empty-bin
+  margin, the slippage-tolerance cap).
+
+Probe a single case directly (no Java, no TS):
+
+```bash
+native/lean/.lake/build/bin/prism-kernels min_dip_offset_bins 2
+# -4
+native/lean/.lake/build/bin/prism-kernels fits_below_market_band -3 2
+# false  (a 2-bin band flush against the active bin: the PR #761 shape)
+native/lean/.lake/build/bin/prism-kernels guard_accepts_below_market_band -4 2
+# true
+```
+
+## If it fails
+
+1. **Read the failing law/test name.**
+   - `clamped_planner_never_rejected` (or its `_by_guard` twin) → the clamp
+     and the floor no longer agree: `clamp_dip_offset_to_guard` stopped taking
+     the deeper of (raw, floor), or `min_dip_offset_bins` lost a bin.
+   - `guard_agrees_with_fits` → `fitsBelowMarketBand` and the guard's
+     `supported()` budget drifted apart (the margin appears in one and not the
+     other).
+   - `unmargined_floor_rejected` → the margin itself changed meaning (if this
+     law stops proving, `MIN_ENTRY_EMPTY_BIN_MARGIN` or the `+1` in the floor
+     moved, and a flush band would be accepted again).
+   - `band_flush_below_active_rejected` → the boundary vector flipped: the
+     guard now accepts `upper = active - 1`.
+   - A parity vector → the TS source and the kernel disagree; the TS side is
+     source of truth, so fix the kernel (and recheck the laws it underpins).
+2. **Confirm against real code**, not only the kernel: re-read
+   `engine/entry-range-guard.ts` (the `supported` budget and both forced-leg
+   branches) and each planner's clamp; confirm the planner still fails closed
+   rather than silently shrinking its hypothesis.
+3. **Real bug = restore the floor.** Never widen the guard to accept a flush
+   band, never drop the `- 1` from the budget, never lower a law to get green.
+
+## Prove the check still works
+
+Every law above is a total statement, and the controls are proof-carrying, so
+the fast way to see this check fail is to break a constant on a scratch edit:
+
+1. Set `MIN_ENTRY_EMPTY_BIN_MARGIN = 0` → `unmargined_floor_rejected` and
+   `band_flush_below_active_rejected` stop proving (`lake build` exits 1) and
+   the parity vectors disagree with the TS side.
+2. Change `minDipOffsetBins` to `-(halfWidth + 1)` (drop the margin) →
+   `clamped_planner_never_rejected` fails, and
+   `bench/entry-range-guard.test.ts` fails on the live refusal.
+3. Change a planner's clamp from `Math.min` to `Math.max` (or drop it) → the
+   parity clamp-sweep fails: the planner emits offsets the guard rejects.
+4. Revert and re-run the commands above.
+
+A check you have never seen fail proves nothing.
+
+## Scope and limits
+
+- **Modeled (Lean, total)**: the integer floor, the fits predicate, the
+  guard's above-market budget, and the clamp — for every raw offset and every
+  half width.
+- **Not modeled**: `Number.isFinite`/floor-sanitization of float inputs
+  (`halfWidthBins` is floored by the TS side and projected as a `Nat`),
+  `MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS` capping, the SDK slippage-percent
+  conversion (`entrySlippagePercentForBins`), the sol-bid research band
+  (`resolveSolBidBand`) which fails closed on depth/width infeasibility
+  instead of clamping, and the paper-vs-live deposit-shape divergence itself.
+  Those are covered by `bench/entry-range-guard.test.ts`, the solver band
+  tests, and the runner-lane tear models.
+
+## Coverage record
+
+| Covered files | Covered symbols |
+| --- | --- |
+| `native/lean/PrismFormal/Kernels.lean`, `native/lean/Main.lean` | `entry_empty_bin_margin`, `min_dip_offset_bins`, `fits_below_market_band`, `guard_below_market_bins`, `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard` + probe dispatch (`min_dip_offset_bins`, `fits_below_market_band`, `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`) |
+| `native/lean/PrismFormal/Laws.lean` | `guard_budget_iff_fits`, `guard_budget_eq_active_minus_upper`, `guard_agrees_with_fits`, `fits_monotone`, `floor_dip_offset_fits`, `clamp_never_shallower_than_floor`, `clamp_passthrough_when_already_deep`, `clamped_planner_never_rejected`, `clamped_planner_never_rejected_by_guard`, `unmargined_floor_rejected`, `band_flush_below_active_rejected`, `guard_rejects_band_flush_below_active`, `guard_accepts_one_bin_deeper`, `min_dip_offset_two_bin_band`, `min_dip_offset_zero_width` |
+| `engine/entry-range-guard.ts` | reviewed target: `MIN_ENTRY_EMPTY_BIN_MARGIN`, `minDipOffsetBins`, `fitsBelowMarketBand`, `resolveEntryRangeSupport` / `forcedYSupport` / `singleSidedYSupport` / `supported` |
+| `engine/tp-rearm.ts`, `engine/ta-signals.ts`, `engine/cycle/entry-geometry.ts` | reviewed target: `planTpRearm`, `limitProxyDip`, `resolveRunnerBandGeometry` (the three clamps) |
+| `bench/lean-parity.test.ts` | "lean parity entry-band margin contract" vectors (floor, fits, guard agreement, clamp totality, at-least-one-rejection) |
+| `bench/entry-range-guard.test.ts` | real-code companion (not proof) |
+
+Last confirmed in sync: 2026-12-22 (PR for the Lean money-path wave; `lake
+build` green, parity vectors green, `scripts/tla-verify.sh` unchanged by this
+skill).

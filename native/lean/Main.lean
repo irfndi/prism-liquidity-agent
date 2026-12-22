@@ -606,6 +606,29 @@ private def runKernel : String → List String → Option String
       let upper ← parseSigned b
       let active ← parseSigned c
       return toString (scale_in_band_side_c lower upper active)
+  -- Below-market entry-band margin contract (entry-range-guard.ts).
+  | "min_dip_offset_bins", [a] => do
+      let halfWidth ← parseNat a
+      return toString (min_dip_offset_bins halfWidth)
+  | "fits_below_market_band", [a, b] => do
+      let dipOffset ← parseSigned a
+      let halfWidth ← parseNat b
+      return toString (fits_below_market_band dipOffset halfWidth)
+  | "guard_accepts_below_market_band", [a, b] => do
+      let dipOffset ← parseSigned a
+      let halfWidth ← parseNat b
+      return toString (guard_accepts_below_market_band dipOffset halfWidth)
+  | "clamp_dip_offset_to_guard", [a, b] => do
+      let rawOffset ← parseSigned a
+      let halfWidth ← parseNat b
+      return toString (clamp_dip_offset_to_guard rawOffset halfWidth)
+  -- Settlement prefix-probe budget (settlement-execution.ts).
+  | "settlement_probe_quote_budget", [] => some (toString settlement_probe_quote_budget)
+  -- Cooldown merge reason choice (cooldown.ts mergePoolCooldown).
+  | "cooldown_merge_keeps_existing_reason", [a, b] => do
+      let existing ← parseNat a
+      let candidate ← parseNat b
+      return toString (cooldown_merge_keeps_existing_reason existing candidate)
   | "scale_in_topup_x_c", [a, b] => do
       let side ← parseNat a
       let top ← parseNat b

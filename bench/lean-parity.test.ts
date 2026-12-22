@@ -83,7 +83,12 @@ import {
   ledgerPricingUnresolved,
   shouldHoldForSupervisedApproval,
 } from "../engine/program.js";
-import { resolveEntryRangeSupport } from "../engine/entry-range-guard.js";
+import {
+  MIN_ENTRY_EMPTY_BIN_MARGIN,
+  fitsBelowMarketBand,
+  minDipOffsetBins,
+  resolveEntryRangeSupport,
+} from "../engine/entry-range-guard.js";
 import {
   rollingRealizedPnlHaltedFromCloses,
   trailingRealizedPnlSumUsd,
@@ -5266,7 +5271,62 @@ describeIf("lean parity formal P0 wiring + placement kernels", () => {
           `K.cooldown_merge_oor_count(${existing?.consecutiveOorExits ?? 0}n, ${c.candidateCount}n)`,
         ),
       ).toBe(BigInt(merged.consecutiveOorExits));
+      // The reason follows the horizon winner; a TIE keeps the persisted one.
+      expect(
+        runLeanBool(
+          `K.cooldown_merge_keeps_existing_reason(${existing?.cooldownUntil ?? 0}n, ${c.candidateUntil}n)`,
+        ),
+      ).toBe(merged.reason === "existing");
     }
+  });
+});
+
+// ── Below-market entry-band margin contract vs engine/entry-range-guard.ts ──
+// PR #761 is the field failure: a dip band ending at `active - 1` is "wholly
+// below market" by the letter but leaves the guard no active-bin slippage
+// margin, and a single-sided-X deposit into a below-market band landed 0/0
+// tokens on-chain. `minDipOffsetBins`/`fitsBelowMarketBand` are the shared
+// floor three planners clamp against.
+describeIf("lean parity entry-band margin contract", () => {
+  it("min_dip_offset_bins matches minDipOffsetBins for every half width", () => {
+    for (const halfWidth of [0, 1, 2, 3, 5, 20, 100]) {
+      expect(runLeanText(`K.min_dip_offset_bins(${halfWidth}n)`)).toBe(
+        String(minDipOffsetBins(halfWidth)),
+      );
+    }
+  });
+
+  it("fits_below_market_band agrees with the guard clause (margin included)", () => {
+    let rejectedAtFloor = 0;
+    for (const halfWidth of [0, 1, 2, 3, 5, 20]) {
+      const floor = minDipOffsetBins(halfWidth);
+      for (let offset = floor - 4; offset <= 2; offset += 1) {
+        const fits = fitsBelowMarketBand(offset, halfWidth);
+        expect(runLeanBool(`K.fits_below_market_band(${offset}n, ${halfWidth}n)`)).toBe(fits);
+        expect(runLeanBool(`K.guard_accepts_below_market_band(${offset}n, ${halfWidth}n)`)).toBe(
+          fits,
+        );
+        // The clamp can never emit a rejected band, and the guard floor always fits.
+        const clamped = Math.min(offset, minDipOffsetBins(halfWidth));
+        expect(runLeanText(`K.clamp_dip_offset_to_guard(${offset}n, ${halfWidth}n)`)).toBe(
+          String(clamped),
+        );
+        expect(fitsBelowMarketBand(clamped, halfWidth)).toBe(true);
+        expect(runLeanBool(`K.fits_below_market_band(${clamped}n, ${halfWidth}n)`)).toBe(true);
+        if (!fits) rejectedAtFloor += 1;
+      }
+    }
+    // The margin is load-bearing, not decorative: shallower bands DO get rejected.
+    expect(rejectedAtFloor).toBeGreaterThan(0);
+    // One bin shallower than the floor is the shape PR #761 shipped.
+    expect(fitsBelowMarketBand(minDipOffsetBins(2) + 1, 2)).toBe(false);
+    expect(MIN_ENTRY_EMPTY_BIN_MARGIN).toBe(1);
+  });
+
+  it("settlement_probe_quote_budget matches the probe divisor list length", () => {
+    expect(runLeanNat("K.settlement_probe_quote_budget()")).toBe(
+      BigInt(SETTLEMENT_IMPACT_PROBE_DIVISORS.length),
+    );
   });
 });
 

@@ -291,6 +291,13 @@ run_must_fail Settlement.tla SettlementActualizationDriftBuggy.cfg "buggy settle
 run_must_fail Settlement.tla SettlementActualizationGateBuggy.cfg "buggy settlement actualization gate drop" ActualizationGateRespected
 run_must_fail Settlement.tla SettlementNegativeResidualBuggy.cfg "buggy settlement negative-residual flag suppress" NegativeResidualFlagged
 
+# SettlementPrefixProbe: the dyadic sale-impact prefix walk (½, ¼, ⅛) is bounded
+# to three extra quotes and never strands a quotable remainder (the dust floor
+# sells anyway), and a partial prefix is strictly smaller than the full amount.
+run_must_pass SettlementPrefixProbe.tla SettlementPrefixProbeFixed.cfg "SettlementPrefixProbeFixed (three-quote budget, never strands, proper prefix, full size only when within cap)"
+run_must_fail SettlementPrefixProbe.tla SettlementPrefixProbeStrandBuggy.cfg "buggy settlement prefix probe discarding the ⅛ dust floor" NeverStrands
+run_must_fail SettlementPrefixProbe.tla SettlementPrefixProbeBudgetBuggy.cfg "buggy settlement prefix probe fourth extra quote" ProbeBudget
+
 run_must_pass PositionsRisk.tla PositionsRiskFixed.cfg "PositionsRiskFixed (per-pool/global caps, aggregate exposure, EXIT precedence, cooldown, no re-entry)"
 run_must_fail PositionsRisk.tla PositionsRiskPoolCapBuggy.cfg "buggy positions per-pool cap" PoolCountWithinCap
 run_must_fail PositionsRisk.tla PositionsRiskTotalCapBuggy.cfg "buggy positions total-open cap" TotalOpenWithinCap
@@ -332,6 +339,14 @@ run_must_pass Cooldown.tla CooldownLedgerFixed.cfg "CooldownLedgerFixed (failed 
 run_must_fail Cooldown.tla CooldownLedgerBuggy.cfg "buggy cooldown ledger read fallback" UnreadableLedgerBlocksEnter
 run_must_pass Cooldown.tla CooldownReadFailFixed.cfg "CooldownReadFailFixed (failed existing-cooldown read defers arms, horizon never shrinks)"
 run_must_fail Cooldown.tla CooldownReadFailBuggy.cfg "buggy cooldown arm on read error" ArmNeverShrinksOnReadError
+
+# CooldownMergeTie: two positions exiting ONE pool in one cycle both write the
+# pool row (an INSERT OR REPLACE). Every writer merges by MAX horizon and a
+# horizon TIE keeps the reason already persisted, so a second exit cannot
+# relabel an active OOR cooldown as low-yield and erase the escalation history.
+run_must_pass CooldownMergeTie.tla CooldownMergeTieFixed.cfg "CooldownMergeTieFixed (max horizon, max OOR count, tie keeps persisted reason)"
+run_must_fail CooldownMergeTie.tla CooldownMergeTieBuggy.cfg "buggy cooldown merge tie rewrites reason" TieKeepsPersistedReason
+run_must_fail CooldownMergeTie.tla CooldownMergeTieShrinkBuggy.cfg "buggy cooldown merge shorter horizon replaces" HorizonIsMax
 
 run_must_pass SystemOneBudget.tla SystemOneBudgetFixed.cfg "SystemOneBudgetFixed (atomic check+reserve, local-refusal rollback)"
 run_must_fail SystemOneBudget.tla SystemOneBudgetBuggy.cfg "buggy System One split check/reserve" BudgetCapRespected
