@@ -250,7 +250,9 @@ export function installDecisionExecutionHelpers(
               ladderEnabled: rt.config.ladderEnabled ?? false,
               ladderTightMult: rt.config.ladderTightMult ?? 0.6,
               ladderWideMult: rt.config.ladderWideMult ?? 1.6,
-              maxOpenPositions: rt.config.maxOpenPositions,
+              paperLadderMinLegUsd:
+                rt.capitalPolicyFor(frame.portfolioValueUsd).minTicketUsd ?? undefined,
+              maxOpenPositions: rt.effectiveMaxOpenPositions(),
               maxPositionsPerPool: rt.config.maxPositionsPerPool,
               poolStateFresh: frame.poolStateFresh,
               ...rt.runnerDispatchDeps(decision.poolAddress),

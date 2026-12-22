@@ -5,6 +5,7 @@
  */
 
 import type { DailyBaselineSeedContributions, DailyEquityBaseline } from "../autonomous-runtime.js";
+import type { CapitalPolicy } from "../capital-policy.js";
 import type { AppConfig } from "../config-service.js";
 import type { AutonomousExecutionContext } from "./execution-context.js";
 import type { evaluateHolderClusterGate } from "./holder-cluster-gate.js";
@@ -93,6 +94,26 @@ export interface LiveProgramRuntime {
   solGasReserveLamports: bigint;
   solWrapBufferLamports: bigint;
   entryFloorUsd: () => number;
+  /**
+   * AX-CAP: the cycle's derived capital policy for `equityUsd` (memoized per
+   * equity value, so one derivation serves every pool in a cycle). Returns
+   * `"off"` when the percentages are unset and `"refused"` on degenerate
+   * input, so callers fall back to their static value via `??`.
+   */
+  capitalPolicyFor: (equityUsd: number) => CapitalPolicy;
+  /** The policy for the CURRENT cycle equity (cash ledger + open marks). */
+  capitalPolicyForCycle: () => CapitalPolicy;
+  /**
+   * The derived minimum ticket for the current cycle (0 when the policy is off),
+   * for call sites that need the floor without threading equity through.
+   */
+  capitalMinTicketUsd: () => number;
+  /**
+   * Effective position cap: the derived `maxPositions` when the policy is
+   * live, else the static `MAX_OPEN_POSITIONS`. This — not the raw config
+   * value — is what every slot gate must read.
+   */
+  effectiveMaxOpenPositions: () => number;
   expectedProfitMinNetUsd: () => number;
   minEntrySizeUsdFor: (equityUsd: number) => number;
   maxEntrySizeUsdFor: (equityUsd: number) => number;

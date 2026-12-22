@@ -89,6 +89,11 @@ function consultTokenRisksFailOpen(
   );
 }
 
+/** AX-CAP: the derived per-position ticket as an ENTER ceiling (infinity when off). */
+function capitalTicketCeilingUsd(rt: LiveProgramRuntime, equityUsd: number): number {
+  return rt.capitalPolicyFor(equityUsd).ticketUsd ?? Number.POSITIVE_INFINITY;
+}
+
 export function runEnterSlotPhase(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
@@ -253,7 +258,7 @@ export function runEnterSlotPhase(
         if (!isLaunchPool) return Effect.succeed(false);
         return Effect.gen(function* () {
           const totalOpenPositions = rt.trackedPositions.size;
-          const portfolioFull = totalOpenPositions >= (rt.config.maxOpenPositions ?? 3);
+          const portfolioFull = totalOpenPositions >= rt.effectiveMaxOpenPositions();
           // [launch-drift-gate] a launch/runner candidate that is itself
           // a sustained decliner is rejected with an explicit audit row —
           // the same drift floor the normal lane enforces, applied to the
@@ -331,7 +336,7 @@ export function runEnterSlotPhase(
             // with the uncapped normal entry sizing.
             const launchBlockReason = launchCapFull
               ? `${openLaunchPositions} launch positions >= cap ${launchMaxOpenPositions}`
-              : `portfolio full ${totalOpenPositions}/${rt.config.maxOpenPositions ?? 3}`;
+              : `portfolio full ${totalOpenPositions}/${rt.effectiveMaxOpenPositions()}`;
             yield* rt.audit
               .recordDecision({
                 timestamp: Date.now(),
@@ -502,7 +507,7 @@ export function runEnterSlotPhase(
               portfolioValueUsd: frame.portfolioValueUsd,
               openPositions: frame.openPositions,
               maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
-              maxOpenPositions: rt.config.maxOpenPositions,
+              maxOpenPositions: rt.effectiveMaxOpenPositions(),
               poolAddress: frame.poolAddress,
               maxPositionsPerPool: rt.config.maxPositionsPerPool,
             });
@@ -602,10 +607,20 @@ export function runEnterSlotPhase(
               // make a percentage-scaled-down entry less economical than
               // the pre-cap proposal, so gating on the uncapped size could
               // admit a negative-net-yield entry.
-              const finalLaunchSizeUsd = applyEntryPercentageCeiling(
-                launchAllocation.adjustedDepositUsd,
-                frame.portfolioValueUsd,
-                rt.config.maxEntrySizePct,
+              // AX-CAP: the derived ticket belongs in that FINAL size too. It
+              // is applied HERE, before the net gate, because the shared tail
+              // clamp runs after this point — gating on a size the clamp would
+              // then shrink would approve an entry at a ticket that never gets
+              // funded, and net yield per dollar falls with size (the harvest
+              // cost is fixed). Clamping first keeps the floor evaluated
+              // against the size that is actually deployed.
+              const finalLaunchSizeUsd = Math.min(
+                applyEntryPercentageCeiling(
+                  launchAllocation.adjustedDepositUsd,
+                  frame.portfolioValueUsd,
+                  rt.config.maxEntrySizePct,
+                ),
+                capitalTicketCeilingUsd(rt, frame.portfolioValueUsd),
               );
               if (yield* checkLaunchEntryNetGate(finalLaunchSizeUsd)) return true;
 
@@ -855,7 +870,7 @@ export function runEnterSlotPhase(
 
         function proposedNormalEntrySizeUsd(): number {
           return normalEntrySizeUsdForSlots(
-            Math.max(0, (rt.config.maxOpenPositions ?? 3) - rt.trackedPositions.size),
+            Math.max(0, rt.effectiveMaxOpenPositions() - rt.trackedPositions.size),
           );
         }
 
@@ -864,7 +879,7 @@ export function runEnterSlotPhase(
           // sizes the replacement against that freed slot (slot-aware mode
           // returns 0 when remainingSlots = 0 and would otherwise block rotation).
           return normalEntrySizeUsdForSlots(
-            Math.max(1, (rt.config.maxOpenPositions ?? 3) - rt.trackedPositions.size + 1),
+            Math.max(1, rt.effectiveMaxOpenPositions() - rt.trackedPositions.size + 1),
           );
         }
 
@@ -1065,7 +1080,7 @@ export function runEnterSlotPhase(
 
         function maybeRotateNormalAtLaneCap(): Effect.Effect<void, never> {
           if (rt.config.normalLaneRotationEnabled !== true) return Effect.void;
-          if (rt.trackedPositions.size < (rt.config.maxOpenPositions ?? 3)) return Effect.void;
+          if (rt.trackedPositions.size < rt.effectiveMaxOpenPositions()) return Effect.void;
           const rotationProposedSizeUsd = proposedNormalRotationSizeUsd();
           return maybeRotateForNormalCandidate(true, rotationProposedSizeUsd);
         }
@@ -1185,7 +1200,7 @@ export function runEnterSlotPhase(
             portfolioValueUsd: frame.portfolioValueUsd,
             openPositions: frame.openPositions,
             maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
-            maxOpenPositions: rt.config.maxOpenPositions,
+            maxOpenPositions: rt.effectiveMaxOpenPositions(),
             poolAddress: frame.poolAddress,
             maxPositionsPerPool: rt.config.maxPositionsPerPool,
           });

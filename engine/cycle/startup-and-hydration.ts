@@ -10,6 +10,12 @@ import {
   persistDailyEquityBaseline,
 } from "../autonomous-runtime.js";
 import { setBoundedMap } from "../bounded-collections.js";
+import {
+  type CapitalFixedOverhead,
+  type CapitalPolicy,
+  deriveCapitalPolicy,
+  openExposureUsd,
+} from "../capital-policy.js";
 import { PositionRecord } from "../db-service.js";
 import {
   ENTRY_SIZE_FLOOR_USD,
@@ -17,6 +23,8 @@ import {
   dynamicMinEntrySizeUsd,
   effectiveMinEntrySizeUsd,
 } from "../entry-sizing.js";
+import { SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS } from "../constants.js";
+import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { errorReporter } from "../error-reporter.js";
 import { interruptOrcaPaperRefreshLoop } from "../orca-paper-refresh-loop.js";
 import { parseJsonMetadata } from "../paper-ledger.js";
@@ -85,29 +93,109 @@ function resolveMicroSolConfig(cfg: AppConfig) {
   };
 }
 
+const LAMPORTS_PER_SOL = 1_000_000_000;
+
+/**
+ * AX-CAP: measure the fixed per-entry overhead from the engine's own executor
+ * budgets rather than a magic constant. Rent lock and wrap buffer are the
+ * configured lamport reservations; the entry transaction buffer is the base +
+ * priority fee allowance the live executor already requires. Every lamport
+ * figure is priced at the cycle's validated SOL price — when no live price is
+ * available the overhead is UNMEASURED and the policy refuses, rather than
+ * pricing a zero overhead and admitting dust.
+ */
+function measureFixedEntryOverheadUsd(rt: LiveProgramRuntime): CapitalFixedOverhead {
+  // Same price precedence as every other money path: a dynamic cycle price
+  // first, and — in PAPER only — the explicit fixture. Live with no dynamic
+  // price yields 0 and the components come back null, so the policy refuses
+  // instead of pricing overhead the executor would not actually charge.
+  const solPriceUsd = resolveCycleSolPriceUsd({
+    paperTrading: rt.config.paperTrading,
+    entrySolPriceUsd: rt.entrySolPriceUsd,
+    liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
+    paperFallbackSolPriceUsd: rt.config.solPriceUsd,
+  });
+  const toUsd = (lamports: number): number | null =>
+    solPriceUsd !== null && Number.isFinite(solPriceUsd) && solPriceUsd > 0
+      ? (lamports / LAMPORTS_PER_SOL) * solPriceUsd
+      : null;
+  return {
+    rentUsd: toUsd(rt.config.paperRentLockLamports ?? 45_000_000),
+    entryTxUsd: toUsd(Number(SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS)),
+    wrapUsd: toUsd(rt.config.solWrapBufferLamports ?? 50_000_000),
+    prepSlippagePct: rt.config.capitalPrepSlippagePct ?? 0.005,
+  };
+}
+
+function deriveCycleCapitalPolicy(rt: LiveProgramRuntime, equityUsd: number): CapitalPolicy {
+  return deriveCapitalPolicy({
+    // The switch is passed SEPARATELY from the percentages: an enabled policy
+    // with a missing or non-numeric percentage must refuse, not quietly fall
+    // back to the static limits.
+    enabled: rt.config.capitalPolicyEnabled === true,
+    equityUsd,
+    perPositionPct: rt.config.capitalPerPositionPct,
+    deployedPct: rt.config.capitalDeployedPct,
+    overhead: measureFixedEntryOverheadUsd(rt),
+    overheadMultiple: rt.config.capitalOverheadMultiple,
+    staticMinTicketUsd: Math.max(rt.entryFloorUsd(), rt.config.minEntrySizeUsd ?? 0),
+    staticTicketCeilingUsd: rt.config.maxEntrySizeUsd,
+    staticMaxPositions: rt.config.maxOpenPositions,
+  });
+}
+
 export function installStartupHelpers(rt: LiveProgramRuntime): void {
   // Read per call: a SIGHUP hot reload may change these at a cycle boundary.
   rt.entryFloorUsd = () => rt.config.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
   rt.expectedProfitMinNetUsd = () => rt.config.expectedProfitMinNetUsd ?? 0;
+  // AX-CAP: derived fresh on every call, deliberately NOT memoized. Equity
+  // alone does not identify a policy — the measured overhead depends on the
+  // cycle SOL price (populated after the first wallet reconcile) and a SIGHUP
+  // hot reload can change any of the knobs at a cycle boundary. Caching on
+  // equity pins an "overhead-unmeasured" refusal for the whole cycle after the
+  // price lands, and pins stale tickets across a reload. The derivation is a
+  // handful of arithmetic operations, so recomputing is the cheap correct
+  // answer.
+  rt.capitalPolicyFor = (equityUsd: number): CapitalPolicy =>
+    deriveCycleCapitalPolicy(rt, equityUsd);
+  /** Equity for the slot gates: cash ledger + open marks, exactly as the risk
+   *  gates compute their portfolio value. */
+  const currentEquityUsd = (): number =>
+    (rt.config.paperTrading
+      ? Math.max(rt.paperCashUsd, 0) + rt.paperRentLockedUsd
+      : rt.lastWalletBalanceUsd) + openExposureUsd(rt.trackedPositions.values());
+  rt.capitalPolicyForCycle = (): CapitalPolicy => rt.capitalPolicyFor(currentEquityUsd());
+  rt.effectiveMaxOpenPositions = (): number =>
+    rt.capitalPolicyForCycle().maxPositions ?? rt.config.maxOpenPositions;
+  rt.capitalMinTicketUsd = (): number => rt.capitalPolicyForCycle().minTicketUsd ?? 0;
   // AX-X min ticket (0/absent = off): finalized sizes below this are skipped,
   // never raised. The static floor can be raised dynamically by a percentage
   // of current equity; the dust floor still wins. Effective floor also bounds
-  // SOL-budget resizes below.
+  // SOL-budget resizes below. AX-CAP raises it again to the measured-overhead
+  // floor when the derived policy is live (a clamp: never lowers the floor).
   rt.minEntrySizeUsdFor = (equityUsd: number): number =>
-    effectiveMinEntrySizeUsd(
-      rt.entryFloorUsd(),
-      dynamicMinEntrySizeUsd({
-        equityUsd,
-        minEntrySizeUsd: rt.config.minEntrySizeUsd,
-        minEntrySizePct: rt.config.minEntrySizePct,
-      }),
+    Math.max(
+      effectiveMinEntrySizeUsd(
+        rt.entryFloorUsd(),
+        dynamicMinEntrySizeUsd({
+          equityUsd,
+          minEntrySizeUsd: rt.config.minEntrySizeUsd,
+          minEntrySizePct: rt.config.minEntrySizePct,
+        }),
+      ),
+      rt.capitalPolicyFor(equityUsd).minTicketUsd ?? 0,
     );
+  // AX-CAP ticket ceiling: the derived per-position ticket bounds the entry
+  // alongside (never above) the static and percentage ceilings.
   rt.maxEntrySizeUsdFor = (equityUsd: number): number =>
-    dynamicMaxEntrySizeUsd({
-      equityUsd,
-      maxEntrySizeUsd: rt.config.maxEntrySizeUsd,
-      maxEntrySizePct: rt.config.maxEntrySizePct,
-    });
+    Math.min(
+      dynamicMaxEntrySizeUsd({
+        equityUsd,
+        maxEntrySizeUsd: rt.config.maxEntrySizeUsd,
+        maxEntrySizePct: rt.config.maxEntrySizePct,
+      }),
+      rt.capitalPolicyFor(equityUsd).ticketUsd ?? Number.POSITIVE_INFINITY,
+    );
   rt.handleShutdownSignal = (signal: string): void => {
     rt.shutdownSignalCount += 1;
     if (rt.shutdownStarted) {

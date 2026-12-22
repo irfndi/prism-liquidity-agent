@@ -55,6 +55,7 @@ import { prefetchTokenRisks } from "../token-risk-service.js";
 import { isActiveUniverseSafetyExclusion } from "../universe-safety-exclusion.js";
 import { AgentCycle, AgentProposal, SafetyPauseRecord, SettlementJobRecord } from "../types.js";
 import { settleWireMeterResponses, snapshotAndResetWireBytes } from "../wire-meter.js";
+import { recordCapitalPolicyAuditRow } from "./capital-policy-audit.js";
 import { SNAPSHOT_PRUNE_INTERVAL_MS, idleRedeployLogger, logger } from "./cycle-support.js";
 import { buildPositionSnapshots } from "./pool-state-hydration.js";
 import { IdleRedeployCandidate, avgTrackedPositionAgeMin } from "./position-reconcile.js";
@@ -195,7 +196,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           unrealizedPnlUsd,
           realizedPnlUsd,
           openPositions: rt.trackedPositions.size,
-          maxPositions: rt.config.maxOpenPositions,
+          maxPositions: rt.effectiveMaxOpenPositions(),
           walletBalanceUsd: reportedWalletBalanceUsd,
         },
         positions,
@@ -1166,7 +1167,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         minEntrySizeUsd: rt.config.minEntrySizeUsd,
         entrySizeFloorUsd: rt.entryFloorUsd(),
         minEntrySizePct: rt.config.minEntrySizePct,
-        maxOpenPositions: rt.config.maxOpenPositions,
+        maxOpenPositions: rt.effectiveMaxOpenPositions(),
         maxEntrySizeUsd: rt.config.maxEntrySizeUsd,
         maxEntrySizePct: rt.config.maxEntrySizePct,
         maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
@@ -1916,41 +1917,44 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       yield* rt.scheduleDlmmProPaperRefresh(Date.now());
     }).pipe(
       Effect.ensuring(
-        // Teardown is telemetry: its failure must never replace the cycle's result.
-        Effect.tryPromise(async () => {
-          await settleWireMeterResponses();
-          const wireSnapshot = snapshotAndResetWireBytes();
-          createLogger("wire-bytes").info("cycle", { cycleId, ...wireSnapshot });
-          rt.pruneClosedPaperFeeAccruals();
-          if (completedCycle === null) return;
-          const cycle = completedCycle;
-          const completedAt = cycle.completedAt ?? Date.now();
-          logger.info("Scan cycle complete", {
-            cycleId: cycle.cycleId,
-            scanned: cycle.poolsScanned,
-            decided: cycle.poolsDecided,
-            executed: cycle.poolsExecuted,
-            failed: cycle.poolsFailed,
-            budgetSkipped: cycle.poolsBudgetSkipped ?? 0,
-            durationSec: ((completedAt - cycle.startedAt) / 1000).toFixed(1),
-            rotation: {
-              entriesExecuted: rt.sessionEntriesExecuted,
-              exitsExecuted: rt.sessionExitsExecuted,
-              avgPositionAgeMin: Number(
-                avgTrackedPositionAgeMin(rt.trackedPositions, Date.now()).toFixed(1),
+        Effect.andThen(
+          recordCapitalPolicyAuditRow(rt, cycleId),
+          // Teardown is telemetry: its failure must never replace the cycle's result.
+          Effect.tryPromise(async () => {
+            await settleWireMeterResponses();
+            const wireSnapshot = snapshotAndResetWireBytes();
+            createLogger("wire-bytes").info("cycle", { cycleId, ...wireSnapshot });
+            rt.pruneClosedPaperFeeAccruals();
+            if (completedCycle === null) return;
+            const cycle = completedCycle;
+            const completedAt = cycle.completedAt ?? Date.now();
+            logger.info("Scan cycle complete", {
+              cycleId: cycle.cycleId,
+              scanned: cycle.poolsScanned,
+              decided: cycle.poolsDecided,
+              executed: cycle.poolsExecuted,
+              failed: cycle.poolsFailed,
+              budgetSkipped: cycle.poolsBudgetSkipped ?? 0,
+              durationSec: ((completedAt - cycle.startedAt) / 1000).toFixed(1),
+              rotation: {
+                entriesExecuted: rt.sessionEntriesExecuted,
+                exitsExecuted: rt.sessionExitsExecuted,
+                avgPositionAgeMin: Number(
+                  avgTrackedPositionAgeMin(rt.trackedPositions, Date.now()).toFixed(1),
+                ),
+              },
+              wireBytes: wireSnapshot.totals.totalBytes,
+              wireRequests: wireSnapshot.totals.count,
+              // SOL twin telemetry (null = unknown this cycle/day).
+              dailyDrawdownPctSol: rt.dailyDrawdownPctSol,
+              solPriceUsdForEquity: rt.effectiveSolPriceForEquity(),
+              dailyBaselineEquitySol: rt.dailyBaselineEquitySol,
+            });
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.sync(() =>
+                logger.warn("Cycle teardown telemetry failed", { cause: String(cause) }),
               ),
-            },
-            wireBytes: wireSnapshot.totals.totalBytes,
-            wireRequests: wireSnapshot.totals.count,
-            // SOL twin telemetry (null = unknown this cycle/day).
-            dailyDrawdownPctSol: rt.dailyDrawdownPctSol,
-            solPriceUsdForEquity: rt.effectiveSolPriceForEquity(),
-            dailyBaselineEquitySol: rt.dailyBaselineEquitySol,
-          });
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.sync(() =>
-              logger.warn("Cycle teardown telemetry failed", { cause: String(cause) }),
             ),
           ),
         ),

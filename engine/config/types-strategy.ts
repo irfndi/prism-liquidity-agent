@@ -109,8 +109,29 @@ export interface AppConfigStrategy {
   // ─── F5: Multi-pool allocation ──────────────────────────────────────────────
   /** Max % of portfolio that any single pool can absorb. */
   readonly maxPerPoolAllocationPct: number;
-  /** Hard cap on number of simultaneously open positions. */
+  /** Hard cap on number of simultaneously open positions. Under the derived
+   *  capital policy this is the safety CEILING the derived count is clamped
+   *  to, not the count itself. */
   readonly maxOpenPositions: number;
+  // ─── AX-CAP: derived capital policy ─────────────────────────────────────────
+  /**
+   * Master switch for the derived capital policy (default false = off). When
+   * on, the per-cycle ticket, deployed ceiling, position count and minimum
+   * ticket are derived from live equity and measured fixed overhead
+   * (`engine/capital-policy.ts`) instead of the static count x flat-ticket
+   * product. Every static constant survives as a clamp or safety ceiling.
+   */
+  readonly capitalPolicyEnabled?: boolean;
+  /** Fraction of equity per position (e.g. 0.25 = 25%); 0/absent = policy off. */
+  readonly capitalPerPositionPct?: number;
+  /** Fraction of equity allowed deployed at once (e.g. 0.8); 0/absent = policy off. */
+  readonly capitalDeployedPct?: number;
+  /** Multiple of measured fixed entry overhead behind the derived ticket
+   *  floor (default 5). A ticket below `overhead x multiple` is refused. */
+  readonly capitalOverheadMultiple?: number;
+  /** Entry-prep swap slippage/impact as a fraction of the ticket (default
+   *  0.005), so the floor accounts for the proportional prep cost too. */
+  readonly capitalPrepSlippagePct?: number;
   /** Normal-lane sub-cap on open positions (AX-I). 0 = unlimited (global
    *  cap only); launch/fallen-angel/hot-window lanes are unaffected. */
   readonly normalLaneMaxOpenPositions?: number;

@@ -110,7 +110,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
           entryEligible: frame.entryEligible,
           poolExitFired: frame.poolExitFired,
           openPositionCount: rt.trackedPositions.size,
-          maxOpenPositions: rt.config.maxOpenPositions,
+          maxOpenPositions: rt.effectiveMaxOpenPositions(),
         })
       )
         return frame.idleSystemOneConsult;

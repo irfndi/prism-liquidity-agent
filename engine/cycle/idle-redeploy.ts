@@ -12,6 +12,7 @@ import {
   isSwapQuoteFailureError,
   nextEntryFailureBackoff,
 } from "../entry-backoff.js";
+import { evaluateCapitalPolicyGate, openExposureUsd } from "../capital-policy.js";
 import { computeIdleRedeploySizeUsd, isBelowMinTicket } from "../entry-sizing.js";
 import { freeEntrySolLamports, hasNativeSolLeg } from "../entry-sol-budget.js";
 import {
@@ -273,12 +274,12 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         return { verdict: "next" } as const;
       }
       // The pass never pushes past the hard open-position cap.
-      if (ctx.openPositions.length >= rt.config.maxOpenPositions) {
+      if (ctx.openPositions.length >= rt.effectiveMaxOpenPositions()) {
         yield* rt.recordRedeploySkip(
           candidate,
           cycleId,
-          `[idle-redeploy] skipped — max open positions reached (${ctx.openPositions.length}/${rt.config.maxOpenPositions})`,
-          `[idle-redeploy] max open positions reached (${ctx.openPositions.length}/${rt.config.maxOpenPositions})`,
+          `[idle-redeploy] skipped — max open positions reached (${ctx.openPositions.length}/${rt.effectiveMaxOpenPositions()})`,
+          `[idle-redeploy] max open positions reached (${ctx.openPositions.length}/${rt.effectiveMaxOpenPositions()})`,
         );
         return { verdict: "done" } as const;
       }
@@ -305,7 +306,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         portfolioValueUsd: ctx.portfolioValueUsd,
         openPositions: ctx.openPositions,
         maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
-        maxOpenPositions: rt.config.maxOpenPositions,
+        maxOpenPositions: rt.effectiveMaxOpenPositions(),
         poolAddress: candidate.poolAddress,
         maxPositionsPerPool: rt.config.maxPositionsPerPool,
       });
@@ -689,7 +690,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         // launchMaxOpenPositions sub-cap on top; it must not let the total
         // exceed the configured global cap.
         ...(decision.action === "ENTER" && decision.positionMode === "launch"
-          ? { maxOpenPositions: rt.config.maxOpenPositions }
+          ? { maxOpenPositions: rt.effectiveMaxOpenPositions() }
           : undefined),
       };
       // Issue #148: the wallet safety pause is informational in shadow mode
@@ -777,6 +778,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
     never
   > {
     const { candidate } = ctx;
+    // oxlint-disable-next-line complexity -- linear redeploy gate chain: each gate is its own branch and the order is the contract.
     return Effect.gen(function* () {
       // AX-X percentage ceiling is global for every ENTER lane; cap BEFORE the
       // widened-size/min-ticket checks so later gates see the finalized size.
@@ -784,6 +786,27 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
       // P2 (3654054429, widened size): compare against the POST-CAP deposit the
       // redeploy would actually deploy, not the raw proposed figure. A
       // modeled/unknown size (undefined) fails closed to 0 → skip.
+      // AX-CAP: the derived ticket is a ceiling for the redeploy lane too, and
+      // a refused policy blocks it. The widened size deliberately exceeds the
+      // normal entry, so without this clamp the redeploy lane would be the one
+      // path able to breach the derived per-position ticket; the deployment
+      // ceiling is likewise measured against existing exposure, not the count.
+      const redeployPolicy = evaluateCapitalPolicyGate({
+        policy: rt.capitalPolicyFor(ctx.portfolioValueUsd),
+        requestedSizeUsd: decision.positionSizeUsd ?? 0,
+        existingExposureUsd: openExposureUsd(rt.trackedPositions.values()),
+        tracked: [...rt.trackedPositions.values()],
+      });
+      if (redeployPolicy.kind === "skip") {
+        yield* rt.recordRedeploySkip(
+          candidate,
+          ctx.cycleId,
+          redeployPolicy.reason,
+          `[capital-policy] ${redeployPolicy.code}`,
+        );
+        return { verdict: "next" } as const;
+      }
+      decision.positionSizeUsd = redeployPolicy.sizeUsd;
       const finalRedeploySizeUsd = decision.positionSizeUsd ?? 0;
       const minEntrySizeUsd = rt.minEntrySizeUsdFor(ctx.portfolioValueUsd);
       if (isBelowMinTicket(finalRedeploySizeUsd, minEntrySizeUsd)) {
@@ -1023,11 +1046,14 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) !== true,
       positionSizeUsd: sizeUsd,
       capacityOk:
-        rt.trackedPositions.size + 2 <= (rt.config.maxOpenPositions ?? 3) &&
+        rt.trackedPositions.size + 2 <= rt.effectiveMaxOpenPositions() &&
         poolPositions.length + 2 <= (rt.config.maxPositionsPerPool ?? 2),
       halfWidth: plan.effectiveEntryHalfWidth,
       tightMult: rt.config.ladderTightMult,
       wideMult: rt.config.ladderWideMult,
+      minLegUsd:
+        rt.capitalPolicyFor(rt.paperCashUsd + rt.paperRentLockedUsd + rt.lastWalletBalanceUsd)
+          .minTicketUsd ?? undefined,
     });
   }
   /** Audit + warning-memory skip for a redeploy blocked by an ENTER quality gate. */
@@ -1290,7 +1316,8 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
             ladderEnabled: rt.config.ladderEnabled ?? false,
             ladderTightMult: rt.config.ladderTightMult ?? 0.6,
             ladderWideMult: rt.config.ladderWideMult ?? 1.6,
-            maxOpenPositions: rt.config.maxOpenPositions,
+            paperLadderMinLegUsd: rt.capitalMinTicketUsd(),
+            maxOpenPositions: rt.effectiveMaxOpenPositions(),
             maxPositionsPerPool: rt.config.maxPositionsPerPool,
             ...rt.runnerDispatchDeps(decision.poolAddress),
             ...rt.paperCostDispatchDeps(),

@@ -6,6 +6,7 @@
 import { safetyPauseBlockReason } from "../autonomous-runtime.js";
 import { applyCopySignalBoost, applyCopySignalV2ToDecision } from "../copy-trading-signals.js";
 import { PositionRecord } from "../db-service.js";
+import { evaluateCapitalPolicyGate, openExposureUsd } from "../capital-policy.js";
 import { isBelowMinTicket } from "../entry-sizing.js";
 import {
   resolveCycleSolPriceUsd,
@@ -542,6 +543,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
     decision: AgentDecision,
     appliedQueuedProposalId: string | undefined,
   ): Effect.Effect<{ done: boolean; reservedSolLamports?: bigint }, never> {
+    // oxlint-disable-next-line complexity -- linear ENTER gate chain: each gate is its own closure, and every branch is one gate.
     return Effect.gen(function* () {
       function checkPaperValidationEnter(): Effect.Effect<{ done: boolean } | null, never> {
         return Effect.gen(function* () {
@@ -657,6 +659,62 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       // (idle redeploy caps in its own final-size check). The static USD
       // ceiling remains conservative-lane-only.
       capEntrySizeToPercentageCeiling(decision, frame.portfolioValueUsd, rt.config.maxEntrySizePct);
+      // AX-CAP final-size gate on every ENTER lane, after the percentage
+      // ceiling so it sees the size that would actually be submitted. A
+      // REFUSED policy blocks the entry outright (falling back to the static
+      // limits on degenerate input is the tiny-trade-on-unmeasured-capital
+      // case the refusal exists to prevent); a derived policy clamps the size
+      // to its ticket and to the deployment headroom left by existing
+      // exposure. EXITs never reach this gate.
+      function checkCapitalPolicyEnter(): Effect.Effect<{ done: boolean } | null, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return null;
+          const verdict = evaluateCapitalPolicyGate({
+            policy: rt.capitalPolicyFor(frame.portfolioValueUsd),
+            requestedSizeUsd: decision.positionSizeUsd ?? 0,
+            existingExposureUsd: openExposureUsd(rt.trackedPositions.values()),
+            tracked: [...rt.trackedPositions.values()],
+          });
+          if (verdict.kind === "allow") {
+            if (verdict.cappedBy === "none") return null;
+            decision.positionSizeUsd = verdict.sizeUsd;
+            decision.reasoning += ` ([capital-policy] size clamped to $${verdict.sizeUsd.toFixed(2)} by the ${verdict.cappedBy})`;
+            return null;
+          }
+          const reason = `[capital-policy] ENTER skipped — ${verdict.reason.replace("[capital-policy] ", "")}`;
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: decision.confidence,
+              reasoning: reason,
+              metrics: frame.metrics,
+              riskResult: { approved: false, reason },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: `Entry skipped for ${frame.poolAddress}: ${reason}`,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* finalizeAppliedProposalOrBlock(
+            rt.db,
+            unconsumedBlockedProposalSet(rt),
+            appliedQueuedProposalId,
+            false,
+            decision.action,
+          );
+          frame.finalDecisions.push(decision);
+          return { done: true };
+        });
+      }
+
       function checkMinTicketEnter(): Effect.Effect<{ done: boolean } | null, never> {
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
@@ -697,6 +755,9 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           return { done: true };
         });
       }
+
+      const capitalPolicyGate = yield* checkCapitalPolicyEnter();
+      if (capitalPolicyGate) return capitalPolicyGate;
 
       const minTicketGate = yield* checkMinTicketEnter();
       if (minTicketGate) return minTicketGate;
@@ -963,7 +1024,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
             solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) !== true,
           positionSizeUsd: sizeUsd,
           capacityOk:
-            rt.trackedPositions.size + 2 <= (rt.config.maxOpenPositions ?? 3) &&
+            rt.trackedPositions.size + 2 <= rt.effectiveMaxOpenPositions() &&
             poolPositions.length + 2 <= (rt.config.maxPositionsPerPool ?? 2),
           // SCREEN the width dispatch actually funds: the runner sell ladder
           // and any other lane geometry replace the normal half-width, and
@@ -972,6 +1033,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           halfWidth: entryPlan.halfWidthBins,
           tightMult: rt.config.ladderTightMult,
           wideMult: rt.config.ladderWideMult,
+          minLegUsd: rt.capitalPolicyFor(frame.portfolioValueUsd).minTicketUsd ?? undefined,
         });
       }
 

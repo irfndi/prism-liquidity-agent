@@ -616,7 +616,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         portfolioValueUsd: frame.portfolioValueUsd,
         openPositions: frame.openPositions,
         maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
-        maxOpenPositions: rt.config.maxOpenPositions,
+        maxOpenPositions: rt.effectiveMaxOpenPositions(),
         poolAddress: frame.poolAddress,
         maxPositionsPerPool: rt.config.maxPositionsPerPool,
       });
