@@ -154,16 +154,12 @@ describe("launchPositionExit — fee/IL floor", () => {
   // to its 1× minimum, which inflates the ratio — a ratio the engine calls
   // untrustworthy must not force this exit on any lane.
   it("does not fire below the floor when the bin reserves are unknown", () => {
-    const r = launchPositionExit(
-      baseInput({ feeIlRatio: 0.1, binUtilizationKnown: false }),
-    );
+    const r = launchPositionExit(baseInput({ feeIlRatio: 0.1, binUtilizationKnown: false }));
     expect(r).toEqual({ exit: false, reason: null });
   });
 
   it("does not fire when the fees were not measured from a fresh datapi state", () => {
-    const r = launchPositionExit(
-      baseInput({ feeIlRatio: 0.1, feesMeasuredFresh: false }),
-    );
+    const r = launchPositionExit(baseInput({ feeIlRatio: 0.1, feesMeasuredFresh: false }));
     expect(r).toEqual({ exit: false, reason: null });
   });
 });

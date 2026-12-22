@@ -94,9 +94,7 @@ function replayFeeIlFires(input: {
     volumeAuthThreshold: 0.7,
     yieldMature: input.mature,
   });
-  return (
-    result.decision.action === "EXIT" && result.decision.reasoning.includes("[fee-il]")
-  );
+  return result.decision.action === "EXIT" && result.decision.reasoning.includes("[fee-il]");
 }
 
 /** Launch lane verdict: did the launch lifecycle report the `fee-il` reason? */
