@@ -60,8 +60,8 @@ const OPTIMIZED_UNIVERSE_PAGE_SIZE = 100;
 // filter_by (51.0% wire reduction). Model that row ratio on every fixture page.
 const OPTIMIZED_UNIVERSE_FILTER_ROW_RATIO = 90 / 201;
 const OPTIMIZED_UNIVERSE_SERVER_BOUNDS =
-  "is_blacklisted=false && tvl>=250000 && fee_tvl_ratio_24h>=0.0006780822 && " +
-  "volume_tvl_ratio_24h>=0.0198 && volume_tvl_ratio_24h<=50.5";
+  "is_blacklisted=false && tvl>=250000 && fee_tvl_ratio_24h>=0.0678082192 && " +
+  "volume_tvl_ratio_24h>=1.98 && volume_tvl_ratio_24h<=5050";
 // BR20: positionless pools rejected pre-RPC by fresh measured Data API stats
 // (deterministic blacklist/TVL-floor rejects) — ~14% of the pool universe.
 const PRE_RPC_REJECT_MOD = 7;

@@ -60,7 +60,8 @@
     "verify:rust": "cargo fmt --check --manifest-path native/rust/Cargo.toml && cargo test --manifest-path native/rust/Cargo.toml",
     "test:prismd-paper-enter": "cargo build --manifest-path native/rust/Cargo.toml && bun scripts/test-prismd-paper-enter.ts",
     "test:mutation": "bun run scripts/mutation-smoke.ts",
-    "perf": "bun scripts/perf-bench.ts"
+    "perf": "bun scripts/perf-bench.ts",
+    "bench:public": "bun scripts/bench-public.ts"
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",

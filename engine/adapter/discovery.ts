@@ -82,6 +82,21 @@ function addBoundWhenMissing(
   );
 }
 
+/**
+ * The Data API expresses both ratio fields — `fee_tvl_ratio_24h` and
+ * `volume_tvl_ratio_24h` — as the 24h ratio in PERCENT, not as a 0–1 ratio: a pool that
+ * earned 3.10% of its TVL in fees reports `fee_tvl_ratio_24h=3.1004` (live-verified
+ * 2026-12-22). The JS gate floors are plain ratios, and `minFeeAprPct` is an ANNUAL
+ * percent, so both conversions have to happen here, once, at the wire boundary.
+ *
+ * Getting either wrong is silent. A turnover bound sent in ratio units deletes every pool
+ * above `maxVolumeTurnover/100` × TVL (0.5× at the default 50) — 206 of the 1,308 pools
+ * the gate would admit — and a fee floor sent without the ÷100 is 100× looser than the
+ * configured floor, so it only wastes bandwidth on rows the gate then rejects.
+ */
+const PERCENT_PER_RATIO = 100;
+const DAYS_PER_YEAR = 365;
+
 function applyMarketScanServerBounds(filter: string, bounds: MarketScanServerFilterBounds): string {
   let next = filter;
   if (bounds.minFeeAprPct !== undefined && Number.isFinite(bounds.minFeeAprPct)) {
@@ -89,14 +104,24 @@ function applyMarketScanServerBounds(filter: string, bounds: MarketScanServerFil
       next,
       "fee_tvl_ratio_24h",
       ">=",
-      (bounds.minFeeAprPct * 0.99) / 36_500,
+      (bounds.minFeeAprPct * 0.99) / DAYS_PER_YEAR,
     );
   }
   if (bounds.minVolumeTurnover !== undefined && Number.isFinite(bounds.minVolumeTurnover)) {
-    next = addBoundWhenMissing(next, "volume_tvl_ratio_24h", ">=", bounds.minVolumeTurnover * 0.99);
+    next = addBoundWhenMissing(
+      next,
+      "volume_tvl_ratio_24h",
+      ">=",
+      bounds.minVolumeTurnover * 0.99 * PERCENT_PER_RATIO,
+    );
   }
   if (bounds.maxVolumeTurnover !== undefined && Number.isFinite(bounds.maxVolumeTurnover)) {
-    next = addBoundWhenMissing(next, "volume_tvl_ratio_24h", "<=", bounds.maxVolumeTurnover * 1.01);
+    next = addBoundWhenMissing(
+      next,
+      "volume_tvl_ratio_24h",
+      "<=",
+      bounds.maxVolumeTurnover * 1.01 * PERCENT_PER_RATIO,
+    );
   }
   if (bounds.minVolume24hUsd !== undefined && Number.isFinite(bounds.minVolume24hUsd)) {
     next = addBoundWhenMissing(next, "volume_24h", ">=", bounds.minVolume24hUsd * 0.99);
