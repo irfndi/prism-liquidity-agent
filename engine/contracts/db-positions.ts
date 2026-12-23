@@ -470,6 +470,18 @@ export interface DbPositionsApi {
    */
   readonly auditRecentCloses?: (sinceMs: number) => Effect.Effect<PnlAudit | null, Error>;
 
+  /**
+   * Clear a row's entry SOL stamp. `savePosition` upserts with `COALESCE`, so a
+   * NULL stamp never overwrites the stored one — correct for every caller that
+   * omits the field, wrong for the paper ENTER that REUSES a live identity
+   * (same position id, previous entry's stamp). The invariant it protects: a
+   * non-null `entry_sol_price_usd` on a row always describes that row's own
+   * entry, because the SOL-denominated take-profit divides live exit proceeds
+   * by it. Optional so existing DbApi test doubles stay valid; production
+   * DbLive provides it.
+   */
+  readonly clearPositionEntrySolPrice?: (positionId: string) => Effect.Effect<void, Error>;
+
   readonly savePositionEvent: (event: {
     id: string;
     poolAddress: string;

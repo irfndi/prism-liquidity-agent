@@ -402,6 +402,7 @@ interface PositionStore {
   readonly getPaperClosedRealizedSum: () => Effect.Effect<number, Error>;
   readonly auditRecentCloses?: (sinceMs: number) => Effect.Effect<PnlAudit | null, Error>;
   readonly deletePosition: (positionId: string) => Effect.Effect<void, Error>;
+  readonly clearPositionEntrySolPrice: (positionId: string) => Effect.Effect<void, Error>;
   readonly markPaperExited: (positionId: string) => Effect.Effect<void, Error>;
   readonly closePosition: (
     positionId: string,
@@ -971,6 +972,18 @@ export function createPositionStore(db: Database): PositionStore {
     deletePosition: (positionId) =>
       tryDb(() => {
         runOne(db, "DELETE FROM positions WHERE position_id = ?", positionId);
+      }),
+
+    // A reused row (paper ENTER on a live identity) must not keep the previous
+    // entry's SOL stamp: savePosition's COALESCE preserves a non-null stamp, so
+    // the caller clears it explicitly when it cannot stamp a validated price.
+    clearPositionEntrySolPrice: (positionId) =>
+      tryDb(() => {
+        runOne(
+          db,
+          "UPDATE positions SET entry_sol_price_usd = NULL WHERE position_id = ?",
+          positionId,
+        );
       }),
 
     markPaperExited: (positionId) =>

@@ -129,11 +129,24 @@ function finalizePaperEnterPosition(
       signalTimestamp: args.signalTimestamp,
       signalSnapshotId: args.signalSnapshotId,
       paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
-      entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd) ?? deps.solPriceUsd ?? null,
+      entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
       cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
+    // A reused live identity keeps the SAME row, and savePosition's COALESCE
+    // never lets a NULL stamp overwrite it — so an entry without a validated
+    // cycle price would leave the previous entry's stamp (or a config fixture
+    // from before #803) on record while this position tracks NULL. A non-null
+    // entry SOL stamp must always describe the row's own entry, because the
+    // SOL-denominated take-profit divides live exit proceeds by it.
+    const clearReusedStamp = deps.db.clearPositionEntrySolPrice;
+    if (liveExited && pos.entrySolPriceUsd === null && clearReusedStamp !== undefined) {
+      yield* persist(
+        `clearPositionEntrySolPrice ${pos.positionId}`,
+        clearReusedStamp(pos.positionId),
+      );
+    }
     yield* clearSolBidFillMarkerIfResearch(deps, pos.positionId);
     const entryReality = resolvePaperEntryReality(deps, args.positionSizeUsd);
     deps.debitPaperCash?.(args.positionSizeUsd + entryReality.totalCashOutUsd);
