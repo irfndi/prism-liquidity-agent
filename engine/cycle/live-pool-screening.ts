@@ -291,19 +291,18 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       const hasTrackedPosition = [...rt.trackedPositions.values()].some(
         (pos) => pos.poolAddress === poolAddress,
       );
-      // Held positions always fetch fresh per-pool detail; positionless
-      // pools reuse a fresh discovery row within its source staleness bound —
-      // EXCEPT a pool carrying an open launch/runner slot claim. The claim's
-      // confirmation window (MARKET_SCAN_RUNNER_CONFIRM_CYCLES) counts
-      // consecutive DISTINCT measured prints, and a reused universe row
-      // re-serves the same print for the whole refresh interval: measured
-      // 2026-12-23, one ring entry in 14 cycles (10 min), so a 746.7 % APR
-      // runner never confirmed and the normal lane kept taking every slot.
-      // A detail read advances on the Data API's own cadence (30 s cache).
-      const cachedEntry =
-        hasTrackedPosition || needsFreshRunnerPrint(rt, poolAddress)
-          ? undefined
-          : rt.discoveredStatsCache.getFresh(poolAddress, Date.now());
+      // Held positions always fetch fresh per-pool detail; positionless pools
+      // reuse a fresh discovery row within its source staleness bound.
+      const cachedEntry = hasTrackedPosition
+        ? undefined
+        : rt.discoveredStatsCache.getFresh(poolAddress, Date.now());
+      // A runner-watch pool (a measured APR at/above the runner floor) needs a
+      // DISTINCT print per cycle: the confirmation window counts consecutive
+      // measured prints and a reused universe row re-serves ONE print for the
+      // whole refresh interval (measured 2026-12-23: one ring entry across 59
+      // cycles, so a 746.7 % APR runner never confirmed). `cachedEntry` stays in
+      // hand — the discovery row's blacklist verdict is preserved below.
+      const forceDetailPrint = !hasTrackedPosition && needsFreshRunnerPrint(rt, poolAddress);
       // Completeness gate: a row without the 24h fee window is a partial
       // payload (schema drift or synthetic fixture) — detail-fetch instead
       // of synthesizing stats the gates would misread.
@@ -311,7 +310,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         cachedEntry !== undefined &&
         cachedEntry.stats.isBlacklisted === false &&
         cachedEntry.stats.feeTvlRatio24h !== null;
-      if (reuseCachedStats) {
+      if (reuseCachedStats && !forceDetailPrint) {
         return {
           stats: cachedEntry.stats,
           observedAtMs: cachedEntry.fetchedAtMs,
@@ -333,7 +332,15 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       // as non-terminal (no candidate quarantine) — a later successful
       // detail response with explicit false clears the restriction. The
       // entry is already inside its source staleness bound (getFresh).
-      if (stats === null && rt.shouldPreserveCachedBlacklist(cachedEntry)) {
+      // A FORCED detail print whose read fails keeps the cached row too: the
+      // print cadence must never cost the pool its measured stats (or, above,
+      // its blacklist verdict) for a cycle — a re-served row adds no ring
+      // entry, so nothing is faked.
+      if (
+        stats === null &&
+        (rt.shouldPreserveCachedBlacklist(cachedEntry) ||
+          (forceDetailPrint && cachedEntry !== undefined))
+      ) {
         return {
           stats: cachedEntry!.stats,
           observedAtMs: cachedEntry!.fetchedAtMs,
@@ -1457,7 +1464,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
  * across 14 cycles, so it never confirmed and the normal lane kept taking every
  * slot). A detail read advances on the Data API's own cadence.
  */
-function needsFreshRunnerPrint(rt: LiveProgramRuntime, poolAddress: string): boolean {
+export function needsFreshRunnerPrint(rt: LiveProgramRuntime, poolAddress: string): boolean {
   if (rt.config.marketScanRunnerEnabled !== true) return false;
   const observed = rt.poolFeeAprByAddress.get(poolAddress);
   if (observed === undefined || observed.measured !== true) return false;

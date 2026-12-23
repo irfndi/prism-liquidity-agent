@@ -1247,7 +1247,7 @@ export function runEnterSlotPhase(
               launchLaneHasCapacity: inputs.launchLaneHasCapacity,
               freeSlots: inputs.freeSlots,
               maxOpenPositions: inputs.maxOpenPositions,
-              candidateAddress: frame.poolAddress,
+              evaluatedPoolAddress: frame.poolAddress,
               candidate: inputs.candidate,
               openClaims: Array.from(rt.runnerSlotClaims.values()),
             });

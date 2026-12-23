@@ -63,7 +63,9 @@ export interface RunnerSlotClaimInput {
   readonly launchLaneHasCapacity: boolean;
   readonly freeSlots: number;
   readonly maxOpenPositions: number;
-  readonly candidateAddress: string;
+  /** The pool being evaluated. `candidate`, when present, describes the same
+   *  pool; a disagreeing pair is rejected as an inconsistent input. */
+  readonly evaluatedPoolAddress: string;
   readonly candidate: RunnerCandidateClaim | null;
   readonly openClaims: ReadonlyArray<RunnerSlotClaim>;
 }
@@ -107,14 +109,23 @@ export function runnerSlotClaimFor(input: {
  * while slots are free (the normal lane must not pre-consume the pool), and
  * the last free slot is held only while some OTHER pool's claim is open.
  */
+function claimIsLive(input: RunnerSlotClaimInput): boolean {
+  if (!input.runnerLaneArmed || !input.launchLaneHasCapacity) return false;
+  return Number.isFinite(input.freeSlots) && input.freeSlots > 0;
+}
+
 export function resolveRunnerSlotClaim(input: RunnerSlotClaimInput): RunnerSlotClaimVerdict {
-  if (!input.runnerLaneArmed) return { kind: "none" };
-  if (!input.launchLaneHasCapacity) return { kind: "none" };
-  if (!Number.isFinite(input.freeSlots) || input.freeSlots <= 0) return { kind: "none" };
+  if (!claimIsLive(input)) return { kind: "none" };
   const candidate = input.candidate;
+  // A candidate that does not describe the pool being evaluated is an
+  // inconsistent input: fail closed rather than withhold a slot for a pool
+  // nobody just evaluated.
+  if (candidate !== null && candidate.poolAddress !== input.evaluatedPoolAddress) {
+    return { kind: "none" };
+  }
   if (candidate !== null && !candidate.confirmed) return { kind: "defer", claim: candidate };
   if (input.freeSlots > 1) return { kind: "none" };
-  const held = input.openClaims.find((claim) => claim.poolAddress !== input.candidateAddress);
+  const held = input.openClaims.find((claim) => claim.poolAddress !== input.evaluatedPoolAddress);
   if (held === undefined) return { kind: "none" };
   return {
     kind: "hold",
@@ -124,47 +135,65 @@ export function resolveRunnerSlotClaim(input: RunnerSlotClaimInput): RunnerSlotC
   };
 }
 
+/** A measured fee-APR source for one pool, provenance included. */
+export interface MeasuredPoolApr {
+  readonly feeAprPct: number;
+  readonly measured: boolean;
+}
+
+/** One universe-refresh rank row: the 24h fee yield plus its stats provenance. */
+export interface RefreshedRankApr {
+  readonly feeAprPct?: number | undefined;
+  readonly pool: {
+    readonly tvlUsd: number;
+    readonly fees24hUsd: number;
+    readonly statsSource?: string | undefined;
+  };
+}
+
 /**
  * Seed this cycle's claims (see `runnerSlotClaimFor`).
  *
- * Only a POSITIONLESS scan-set pool with a datapi-backed APR — the last
- * scan's MEASURED print, else this cycle's universe refresh row — reserves a
- * slot, so the reservation exists exactly while measured runner evidence is in
- * flight. Modeled gecko/heuristic fees never reserve anything.
+ * Every source proves its own provenance — the scan's own `measured` flag, or
+ * `statsSource === "datapi"` on a universe-refresh row — so a modeled
+ * gecko/heuristic APR can never reserve the last slot, however the caller's
+ * maps are assembled. Only a POSITIONLESS pool inside the runner ADMISSION
+ * scope can claim: `poolsToScan` also carries fallen-angel-only pools, which
+ * `isMarketRunnerAprQualified` rejects, so claiming for one would withhold the
+ * slot for a pool that can never consume it.
  */
 export function buildRunnerSlotClaims(input: {
   readonly runnerLaneArmed: boolean;
   readonly poolsToScan: ReadonlyArray<string>;
   readonly heldPools: ReadonlySet<string>;
+  readonly admittedPools: ReadonlySet<string>;
   readonly runnerFloorAprPct: number;
   readonly requiredCycles: number;
-  readonly scannedApr: ReadonlyMap<
-    string,
-    { readonly feeAprPct: number; readonly measured: boolean }
-  >;
-  readonly refreshedMarketApr: ReadonlyMap<string, { readonly feeAprPct: number }>;
-  readonly refreshedLaunchPools: ReadonlyMap<
-    string,
-    { readonly pool: { readonly tvlUsd: number; readonly fees24hUsd: number } }
-  >;
+  readonly scannedApr: ReadonlyMap<string, MeasuredPoolApr>;
+  readonly refreshedMarketApr: ReadonlyMap<string, RefreshedRankApr>;
+  readonly refreshedLaunchPools: ReadonlyMap<string, RefreshedRankApr>;
 }): Map<string, RunnerSlotClaim> {
   const claims = new Map<string, RunnerSlotClaim>();
   if (!input.runnerLaneArmed) return claims;
-  const measuredAprFor = (poolAddress: string): number | undefined => {
+  const measuredAprFor = (poolAddress: string): MeasuredPoolApr | null => {
     const scanned = input.scannedApr.get(poolAddress);
-    if (scanned !== undefined && scanned.measured) return scanned.feeAprPct;
+    if (scanned !== undefined && scanned.measured) return scanned;
     const market = input.refreshedMarketApr.get(poolAddress);
-    if (market !== undefined) return market.feeAprPct;
+    if (market?.pool.statsSource === "datapi" && market.feeAprPct !== undefined) {
+      return { feeAprPct: market.feeAprPct, measured: true };
+    }
     const launch = input.refreshedLaunchPools.get(poolAddress);
-    if (launch === undefined || !(launch.pool.tvlUsd > 0)) return undefined;
-    return (launch.pool.fees24hUsd * 365 * 100) / launch.pool.tvlUsd;
+    if (launch?.pool.statsSource !== "datapi" || !(launch.pool.tvlUsd > 0)) return null;
+    return { feeAprPct: (launch.pool.fees24hUsd * 365 * 100) / launch.pool.tvlUsd, measured: true };
   };
   for (const poolAddress of input.poolsToScan) {
-    if (input.heldPools.has(poolAddress)) continue;
+    if (input.heldPools.has(poolAddress) || !input.admittedPools.has(poolAddress)) continue;
+    const source = measuredAprFor(poolAddress);
+    if (source === null) continue;
     const claim = runnerSlotClaimFor({
       poolAddress,
-      feeAprPct: measuredAprFor(poolAddress) ?? Number.NaN,
-      measured: true,
+      feeAprPct: source.feeAprPct,
+      measured: source.measured,
       runnerFloorAprPct: input.runnerFloorAprPct,
       requiredCycles: input.requiredCycles,
     });

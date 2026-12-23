@@ -12,8 +12,11 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  buildRunnerSlotClaims,
   resolveRunnerSlotClaim,
   runnerSlotClaimFor,
+  type MeasuredPoolApr,
+  type RefreshedRankApr,
   type RunnerCandidateClaim,
   type RunnerSlotClaim,
 } from "../engine/cycle/runner-slot-claim.js";
@@ -93,7 +96,7 @@ describe("resolveRunnerSlotClaim", () => {
     launchLaneHasCapacity: true,
     freeSlots: 1,
     maxOpenPositions: 3,
-    candidateAddress: "Cold",
+    evaluatedPoolAddress: "Cold",
     candidate: null,
     openClaims: [] satisfies ReadonlyArray<RunnerSlotClaim>,
   };
@@ -102,12 +105,23 @@ describe("resolveRunnerSlotClaim", () => {
     const verdict = resolveRunnerSlotClaim({
       ...base,
       freeSlots: 3,
+      evaluatedPoolAddress: "Hot",
       candidate: candidate("Hot", 746.7, false),
     });
     expect(verdict.kind).toBe("defer");
     if (verdict.kind !== "defer") throw new Error("unreachable");
     expect(verdict.claim.feeAprPct).toBe(746.7);
     expect(verdict.claim.requiredCycles).toBe(REQUIRED);
+  });
+
+  it("fails closed on a candidate that does not describe the evaluated pool (bug: a stale pair withholds a slot)", () => {
+    const verdict = resolveRunnerSlotClaim({
+      ...base,
+      freeSlots: 3,
+      evaluatedPoolAddress: "Cold",
+      candidate: candidate("Hot", 746.7, false),
+    });
+    expect(verdict.kind).toBe("none");
   });
 
   it("does not defer a CONFIRMED runner — the launch lane owns it", () => {
@@ -143,7 +157,7 @@ describe("resolveRunnerSlotClaim", () => {
   it("a claim never holds a slot against its own pool (no self-deadlock)", () => {
     const verdict = resolveRunnerSlotClaim({
       ...base,
-      candidateAddress: "Hot",
+      evaluatedPoolAddress: "Hot",
       openClaims: [claim("Hot", 746.7, 1)],
     });
     expect(verdict.kind).toBe("none");
@@ -173,5 +187,61 @@ describe("resolveRunnerSlotClaim", () => {
         openClaims: [claim("Hot", 746.7, 1)],
       }).kind,
     ).toBe("none");
+  });
+});
+
+describe("buildRunnerSlotClaims", () => {
+  const refreshed = (feeAprPct: number, statsSource: string): RefreshedRankApr => ({
+    feeAprPct,
+    pool: { tvlUsd: 300_000, fees24hUsd: 5_000, statsSource },
+  });
+  const base = {
+    runnerLaneArmed: true,
+    poolsToScan: ["Hot"],
+    heldPools: new Set<string>(),
+    admittedPools: new Set(["Hot"]),
+    runnerFloorAprPct: FLOOR,
+    requiredCycles: REQUIRED,
+    scannedApr: new Map<string, MeasuredPoolApr>(),
+    refreshedMarketApr: new Map<string, RefreshedRankApr>(),
+    refreshedLaunchPools: new Map<string, RefreshedRankApr>(),
+  };
+
+  it("claims on a datapi-sourced refresh row above the floor", () => {
+    const claims = buildRunnerSlotClaims({
+      ...base,
+      refreshedMarketApr: new Map([["Hot", refreshed(608, "datapi")]]),
+    });
+    expect(claims.get("Hot")?.feeAprPct).toBe(608);
+  });
+
+  it("never claims on a modeled refresh row (bug: provenance assumed instead of proven)", () => {
+    for (const source of ["geckoterminal", "heuristic", "dexscreener"]) {
+      const claims = buildRunnerSlotClaims({
+        ...base,
+        refreshedMarketApr: new Map([["Hot", refreshed(9_000, source)]]),
+      });
+      expect(claims.size, `${source} must not reserve a slot`).toBe(0);
+    }
+  });
+
+  it("never claims for a held pool or one outside the runner admission scope (bug: claim that can never be consumed)", () => {
+    const refreshedMarketApr = new Map([["Hot", refreshed(608, "datapi")]]);
+    expect(
+      buildRunnerSlotClaims({ ...base, refreshedMarketApr, heldPools: new Set(["Hot"]) }).size,
+    ).toBe(0);
+    expect(
+      buildRunnerSlotClaims({ ...base, refreshedMarketApr, admittedPools: new Set<string>() }).size,
+    ).toBe(0);
+  });
+
+  it("is inert with the runner lane disarmed", () => {
+    expect(
+      buildRunnerSlotClaims({
+        ...base,
+        runnerLaneArmed: false,
+        refreshedMarketApr: new Map([["Hot", refreshed(608, "datapi")]]),
+      }).size,
+    ).toBe(0);
   });
 });

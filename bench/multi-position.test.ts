@@ -37,6 +37,8 @@ import {
   type AdapterApi,
   type MeteoraDatapiApi,
   type MeteoraPoolStats,
+  type GeckoTerminalApi,
+  type DiscoveredPool,
 } from "../engine/services.js";
 import type { AgentDecision, PoolState, Position } from "../engine/types.js";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
@@ -1646,6 +1648,7 @@ function makeProgramLayer(opts: {
   adapter: AdapterApi;
   datapi?: MeteoraDatapiApi;
   configOverrides?: Partial<AppConfig>;
+  gecko?: Pick<GeckoTerminalApi, "getPoolStats">;
 }) {
   const config = defaultAppConfig({
     scanIntervalMs: 1_000,
@@ -1697,7 +1700,7 @@ function makeProgramLayer(opts: {
     Layer.succeed(HttpStatusServerService, { start: () => Effect.void, stop: () => Effect.void }),
     Layer.succeed(EntryPrepService, { prepareEntryTokens: () => Effect.succeed(undefined) }),
     Layer.succeed(MeteoraDatapiService, opts.datapi ?? { getPoolData: () => Effect.succeed(null) }),
-    Layer.succeed(GeckoTerminalService, { getPoolStats: () => Effect.succeed(null) }),
+    Layer.succeed(GeckoTerminalService, opts.gecko ?? { getPoolStats: () => Effect.succeed(null) }),
     Layer.succeed(AlertService, {
       sendAlert: () => Effect.void,
       recordFeeClaim: () => Effect.void,
@@ -3064,6 +3067,114 @@ describe("contended ENTER-slot allocation", () => {
     expect(hold!.executed).toBe(false);
     expect(hold!.reasoning).toContain("608");
     expect(executedEnters.some((d) => d.poolAddress === HOT)).toBe(false);
+  }, 20_000);
+
+  it("keeps the discovery blacklist verdict when a runner-watch pool is forced to a detail read", async () => {
+    // Major: forcing a detail print for a runner-watch pool must never drop the
+    // cached row's safety verdict. Here the pool is blacklisted in discovery,
+    // its measured APR clears the runner floor (so the runner-watch path fires),
+    // and its detail read fails — the cached verdict must still block the ENTER
+    // instead of falling through to clean secondary stats.
+    const BAD = "BlacklistedRunner11111111111111111111111111111";
+    let detailCalls = 0;
+    const adapter = {
+      ...makeProgramAdapter({
+        [BAD]: makePool({
+          address: BAD,
+          tokenY: mintFor(BAD),
+          tvlUsd: TVL,
+          volume24hUsd: VOLUME,
+          fees24hUsd: 5_000,
+          binStep: 100,
+        }),
+      }),
+      discoverPoolsTopPages: () =>
+        Effect.succeed([
+          {
+            ...hotMarketUniverse(new Map([[BAD, 5_000]]))[0]!,
+            isBlacklisted: true,
+          },
+        ] satisfies ReadonlyArray<DiscoveredPool>),
+    };
+    const layer = makeProgramLayer({
+      adapter,
+      datapi: {
+        getPoolData: () => {
+          detailCalls += 1;
+          // First read yields the measured above-floor print; every later read
+          // fails, which is exactly the state that used to lose the verdict.
+          return Effect.succeed(
+            detailCalls === 1
+              ? makeDatapiStats({
+                  address: BAD,
+                  tvlUsd: TVL,
+                  volume24hUsd: VOLUME,
+                  fees24hUsd: 5_000,
+                  tokenXFreezeAuthorityDisabled: true,
+                  tokenYFreezeAuthorityDisabled: true,
+                  tokenXVerified: true,
+                  tokenYVerified: true,
+                })
+              : null,
+          );
+        },
+      },
+      // A clean secondary read: without the cached verdict this is what the
+      // pool would fall through to, and the blacklist flag would be gone.
+      gecko: {
+        getPoolStats: () =>
+          Effect.succeed({
+            tvlUsd: TVL,
+            volume24hUsd: VOLUME,
+            fees24hUsd: 5_000,
+            basePriceUsd: 1,
+            quotePriceUsd: 1,
+          }),
+      },
+      configOverrides: {
+        watchlistPools: [],
+        marketScanEnabled: true,
+        marketScanRefreshIntervalMs: 600_000,
+        marketScanTopK: 10,
+        marketScanMaxPools: 10,
+        marketScanMinTvlUsd: 0,
+        marketScanMinFeeApr: 0,
+        marketScanRunnerEnabled: true,
+        marketScanRunnerConfirmCycles: 2,
+        confidenceThreshold: 0.5,
+        maxOpenPositions: 3,
+        maxPositionsPerPool: 1,
+        minPoolTvlUsd: 10_000,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 8_000 });
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(200);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          ReadonlyArray<{
+            action: string;
+            executed: boolean;
+            poolAddress: string;
+            reasoning: string;
+          }>,
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    expect(
+      decisions.some((d) => d.poolAddress === BAD && d.action === "ENTER" && d.executed === true),
+      "a blacklisted pool must never be entered, however its APR is measured",
+    ).toBe(false);
+    expect(
+      decisions.some((d) => d.poolAddress === BAD && /blacklist/i.test(d.reasoning)),
+      "the cached blacklist verdict must still be the recorded reason",
+    ).toBe(true);
   }, 20_000);
 
   it("withholds only the LAST slot — a 4-slot book keeps admitting while a runner claim is open", async () => {

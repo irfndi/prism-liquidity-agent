@@ -57,6 +57,7 @@ import { isActiveUniverseSafetyExclusion } from "../universe-safety-exclusion.js
 import { AgentCycle, AgentProposal, SafetyPauseRecord, SettlementJobRecord } from "../types.js";
 import { settleWireMeterResponses, snapshotAndResetWireBytes } from "../wire-meter.js";
 import { recordCyclePolicyAuditRows } from "./cycle-policy-audit.js";
+import { needsFreshRunnerPrint } from "./live-pool-screening.js";
 import { SNAPSHOT_PRUNE_INTERVAL_MS, idleRedeployLogger, logger } from "./cycle-support.js";
 import { buildPositionSnapshots } from "./pool-state-hydration.js";
 import { IdleRedeployCandidate, avgTrackedPositionAgeMin } from "./position-reconcile.js";
@@ -1711,12 +1712,6 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     ).pipe(Effect.asVoid);
   }
   /**
-   * BR28: batch-prefetch Meteora detail stats once per cycle for pools whose
-   * stats resolution will need a fresh detail GET (held pools + positionless
-   * pools without a reusable fresh discovery row). Turns N serial detail
-   * calls into 1-2 batched `filter_by=pool_address=[...]` requests.
-   */
-  /**
    * Issue #591: true when a positionless pool is under an active persisted
    * safety exclusion for its currently known mints (unknown mints never
    * match). Held pools are excluded by the caller before consulting this.
@@ -1749,6 +1744,10 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         // (rebuildPoolsToScan normally removes it already) must not cost a
         // batched detail prefetch either.
         if (isSafetyExcludedForPrefetch(poolAddress, nowMs)) return false;
+        // Same predicate the stats path uses: a runner-watch pool needs a
+        // distinct print, so it belongs in the BATCHED prefetch rather than a
+        // serial per-pool detail GET later in the cycle.
+        if (needsFreshRunnerPrint(rt, poolAddress)) return true;
         const cached = rt.discoveredStatsCache.getFresh(poolAddress, nowMs);
         return !(
           cached !== undefined &&

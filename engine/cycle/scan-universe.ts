@@ -629,6 +629,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       runnerLaneArmed: rt.config.marketScanRunnerEnabled === true,
       poolsToScan: rt.poolsToScan,
       heldPools,
+      admittedPools: rt.runnerAdmittedPoolsCache,
       runnerFloorAprPct: rt.config.marketScanRunnerMinFeeApr ?? DEFAULT_RUNNER_MIN_FEE_APR,
       requiredCycles: rt.config.marketScanRunnerConfirmCycles ?? 2,
       scannedApr: rt.poolFeeAprByAddress,
@@ -1975,8 +1976,7 @@ export function initScanUniverseState(rt: LiveProgramRuntime): Effect.Effect<voi
     // blacklist/freeze/token-risk, metrics, pre-filter, risk tail — plus the
     // launch-specific ENTER criteria.
     rt.launchScanPools = new Set<string>();
-    // Contended-slot claims (engine/cycle/runner-slot-claim.ts), rebuilt with the scan set.
-    rt.runnerSlotClaims = new Map<string, RunnerSlotClaim>();
+    rt.runnerSlotClaims = new Map<string, RunnerSlotClaim>(); // rebuilt each rebuildPoolsToScan
     // Wash forensics: per-pool evidence fetched during the radar refresh
     // (one Helius call per admitted pool) and consumed by the launch ENTER
     // gate. Stale-by-one-refresh is fine — the evidence is a trend signal.
