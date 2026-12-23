@@ -124,3 +124,49 @@ describe("config-conflicts — the doctor reads the engine's min ticket", () => 
     expect(source).not.toContain("pctOfEquity");
   });
 });
+
+describe("config-conflicts — AX-CAP effective bounds supersede the static terms", () => {
+  // The measured small book from #590/HOME-363: $127 equity, the shipped 5 %
+  // MAX_ENTRY_SIZE_PCT, and a derived policy whose overhead floor is above it.
+  const SMALL_BOOK = {
+    entrySizeFloorUsd: 10,
+    minEntrySizeUsd: 0,
+    minEntrySizePct: 0,
+    maxEntrySizeUsd: 10_000,
+    maxEntrySizePct: 0.05,
+    maxPerPoolAllocationPct: 0.4,
+    equityUsd: 127,
+  } as const;
+
+  it("names the derived floor the engine enforces, not the static $10 one", () => {
+    // A policy whose derived ceiling still sits under its own floor: the case
+    // the pre-fix wiring produced on every small book (floor $43.72 against a
+    // $6.35 percentage ceiling), where the message named ENTRY_SIZE_FLOOR_USD
+    // $10.00 — a floor the execution tail was not applying.
+    const conflict = diagnoseEntryCapConflicts({
+      ...SMALL_BOOK,
+      minTicketOverrideUsd: 43.72,
+      maxEntryOverrideUsd: 6.35,
+    }).find((entry) => entry.code === "min-ticket-unreachable");
+    expect(conflict?.message).toContain("derived capital-policy floor ($43.72)");
+    expect(conflict?.message).not.toContain("ENTRY_SIZE_FLOOR_USD $10.00 <");
+  });
+
+  it("reports no unreachable ticket once the effective bounds agree", () => {
+    // Post-fix: the derived ticket is BOTH the floor and the ceiling, so the
+    // book deploys instead of refusing every ENTER at [entry-size].
+    const conflicts = diagnoseEntryCapConflicts({
+      ...SMALL_BOOK,
+      minTicketOverrideUsd: 17.09,
+      maxEntryOverrideUsd: 17.09,
+    });
+    expect(conflicts.find((entry) => entry.code === "min-ticket-unreachable")).toBeUndefined();
+  });
+
+  it("leaves the static diagnosis untouched when no effective bounds are supplied", () => {
+    const conflicts = diagnoseEntryCapConflicts(SMALL_BOOK);
+    expect(conflicts.find((entry) => entry.code === "min-ticket-unreachable")?.message).toContain(
+      "ENTRY_SIZE_FLOOR_USD $10.00",
+    );
+  });
+});

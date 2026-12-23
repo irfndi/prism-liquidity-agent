@@ -670,7 +670,11 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       // hot-window, fallen-angel, and idle-redeploy all pass through here
       // (idle redeploy caps in its own final-size check). The static USD
       // ceiling remains conservative-lane-only.
-      capEntrySizeToPercentageCeiling(decision, frame.portfolioValueUsd, rt.config.maxEntrySizePct);
+      capEntrySizeToPercentageCeiling(
+        decision,
+        frame.portfolioValueUsd,
+        rt.percentageEntryCeilingPctFor(frame.portfolioValueUsd),
+      );
       // AX-CAP final-size gate on every ENTER lane, after the percentage
       // ceiling so it sees the size that would actually be submitted. A
       // REFUSED policy blocks the entry outright (falling back to the static

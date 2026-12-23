@@ -7,6 +7,7 @@ import {
   evaluateCapitalPolicyGate,
   formatCapitalPolicyAuditRow,
   openExposureUsd,
+  resolvePolicyEntryCeilingUsd,
 } from "../engine/capital-policy.js";
 import {
   MAX_TICKET_ABSOLUTE_USD,
@@ -653,5 +654,65 @@ describe("the absolute ticket clamp is the one flat number that stays", () => {
         maxEntrySizePct: 0.1,
       });
     expect([5_000, 25_000, 50_000, 500_000].map(ceilingAt)).toEqual([500, 2_500, 5_000, 10_000]);
+  });
+});
+
+describe("resolvePolicyEntryCeilingUsd — a derived policy supplies the ceiling", () => {
+  // The measured small book from #590/HOME-363: $127 equity, the shipped 5 %
+  // MAX_ENTRY_SIZE_PCT, and the live overhead budgets (0.145 SOL at ~$58.65).
+  const smallBook = (overrides: Partial<CapitalPolicyInput> = {}): CapitalPolicy =>
+    deriveCapitalPolicy(
+      base({
+        equityUsd: 127,
+        perPositionPct: 0.05,
+        deployedPct: 0.8,
+        overhead: { rentUsd: 2.64, entryTxUsd: 2.93, wrapUsd: 2.93, prepSlippagePct: 0.005 },
+        staticTicketCeilingUsd: 10_000,
+        ...overrides,
+      }),
+    );
+
+  it("returns the derived ticket where the percentage ceiling used to refuse every ENTER", () => {
+    const policy = derived(smallBook());
+    const floor = policy.minTicketUsd;
+    expect(floor).toBeCloseTo(17.09, 2);
+    // 5 % of a $127 book is $6.35, below the $10 dust floor: the pre-fix
+    // `min(percentageCeiling, ticket)` overrode the policy's own floor down to
+    // $6.35 and every ENTER was refused at [entry-size] (measured: 30 refusals,
+    // 0 entries). The policy's ticket is the ceiling now.
+    expect(resolvePolicyEntryCeilingUsd({ policy, percentageCeilingUsd: 6.35 })).toBeCloseTo(
+      floor,
+      6,
+    );
+  });
+
+  it("governs even when the percentage ceiling sits above the ticket", () => {
+    const policy = derived(smallBook());
+    expect(resolvePolicyEntryCeilingUsd({ policy, percentageCeilingUsd: 50 })).toBeCloseTo(
+      policy.ticketUsd,
+      6,
+    );
+  });
+
+  it("keeps the percentage ceiling while the policy is off", () => {
+    const policy = deriveCapitalPolicy(base({ enabled: false, perPositionPct: 0, deployedPct: 0 }));
+    expect(policy.status).toBe("off");
+    expect(resolvePolicyEntryCeilingUsd({ policy, percentageCeilingUsd: 6.35 })).toBe(6.35);
+  });
+
+  it("keeps the percentage ceiling when the policy refused — a refusal never widens", () => {
+    const policy = smallBook({
+      overhead: { rentUsd: null, entryTxUsd: 2.93, wrapUsd: 2.93, prepSlippagePct: 0.005 },
+    });
+    expect(policy.status).toBe("refused");
+    expect(resolvePolicyEntryCeilingUsd({ policy, percentageCeilingUsd: 6.35 })).toBe(6.35);
+  });
+
+  it("passes an unbounded (percentage-off) ceiling through unchanged", () => {
+    const policy = deriveCapitalPolicy(base({ enabled: false }));
+    expect(policy.status).toBe("off");
+    expect(
+      resolvePolicyEntryCeilingUsd({ policy, percentageCeilingUsd: Number.POSITIVE_INFINITY }),
+    ).toBe(Number.POSITIVE_INFINITY);
   });
 });

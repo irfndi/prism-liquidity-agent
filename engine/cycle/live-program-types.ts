@@ -117,6 +117,9 @@ export interface LiveProgramRuntime {
   expectedProfitMinNetUsd: () => number;
   minEntrySizeUsdFor: (equityUsd: number) => number;
   maxEntrySizeUsdFor: (equityUsd: number) => number;
+  /** Global ENTER percentage ceiling (`MAX_ENTRY_SIZE_PCT`) for this equity, or
+   *  `undefined` while a DERIVED capital policy owns per-position sizing. */
+  percentageEntryCeilingPctFor: (equityUsd: number) => number | undefined;
   /** Equity the capital accessors measure against: cash ledger + open marks. */
   currentEquityUsd: () => number;
   /** AX-CAP stage 2: lane ceilings (launch / idle-redeploy / runner), each

@@ -15,6 +15,7 @@ import {
   type CapitalPolicy,
   deriveCapitalPolicy,
   openExposureUsd,
+  resolvePolicyEntryCeilingUsd,
 } from "../capital-policy.js";
 import { PositionRecord } from "../db-service.js";
 import {
@@ -187,17 +188,30 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
       ),
       rt.capitalPolicyFor(equityUsd).minTicketUsd ?? 0,
     );
-  // AX-CAP ticket ceiling: the derived per-position ticket bounds the entry
-  // alongside (never above) the static and percentage ceilings.
+  // AX-CAP ticket ceiling: a DERIVED policy supplies the ticket itself (its
+  // per-position percentage against its measured-overhead floor), because the
+  // static percentage ceiling is a fixed fraction that falls below that floor on
+  // a small book and then refuses every entry. Off/refused keeps the percentage
+  // ceiling exactly as before.
   rt.maxEntrySizeUsdFor = (equityUsd: number): number =>
-    Math.min(
-      dynamicMaxEntrySizeUsd({
+    resolvePolicyEntryCeilingUsd({
+      policy: rt.capitalPolicyFor(equityUsd),
+      percentageCeilingUsd: dynamicMaxEntrySizeUsd({
         equityUsd,
         maxEntrySizeUsd: rt.config.maxEntrySizeUsd,
         maxEntrySizePct: rt.config.maxEntrySizePct,
       }),
-      rt.capitalPolicyFor(equityUsd).ticketUsd ?? Number.POSITIVE_INFINITY,
-    );
+    });
+  // GLOBAL percentage ceiling: the un-derived growth control. A DERIVED policy
+  // already owns per-position sizing — its `perPositionPct` IS that percentage
+  // and its `minTicketUsd` is the measured-overhead floor — so re-applying the
+  // static percentage afterwards re-imposed the exact contradiction the derived
+  // ticket resolves: on a $127 book the shared execution tail clamped a $43.72
+  // policy ticket down to 5 % of equity ($6.35) and the capital-policy gate then
+  // refused that size as below its own floor, refusing every ENTER for the whole
+  // arm (HOME-363: 0 entries in 22 minutes).
+  rt.percentageEntryCeilingPctFor = (equityUsd: number): number | undefined =>
+    rt.capitalPolicyFor(equityUsd).status === "derived" ? undefined : rt.config.maxEntrySizePct;
   // AX-CAP stage 2: lane ceilings get the same treatment as the ticket — a
   // fraction of equity where configured. They stay the operator's deliberate
   // choice of bet size, so the static dollar cap is the default and the

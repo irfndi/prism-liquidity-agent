@@ -1170,6 +1170,10 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         maxEntrySizePct: rt.config.maxEntrySizePct,
         maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
         equityUsd: cycleEquityUsd,
+        // AX-CAP's effective bounds, not the static terms: a static $10 floor was
+        // reported while the tail enforced the derived one.
+        minTicketOverrideUsd: rt.minEntrySizeUsdFor(cycleEquityUsd),
+        maxEntryOverrideUsd: rt.maxEntrySizeUsdFor(cycleEquityUsd),
         hotWindowEnabled: rt.config.hotWindowEnabled,
         hotWindowEntrySizeUsd: rt.config.hotWindowEntrySizeUsd,
         hotWindowMinSharePct: rt.config.hotWindowMinSharePct,
