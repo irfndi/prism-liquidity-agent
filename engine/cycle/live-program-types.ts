@@ -103,7 +103,6 @@ export interface LiveProgramRuntime {
     costs: import("../hold-policy.js").CloseCostKnobs;
     /** Smallest pending-fee balance that clears both harvest-gate clauses. */
     gateFloorUsd: number | null;
-    entryFloorUsd: number;
     holdingDays: number;
   };
   /** The cycle's `[derived-money]` audit row snapshot. */

@@ -37,18 +37,21 @@ bound each value, in the style of the capital-policy row.
 
 This is a breaking config change for two knobs, and one knobs semantic shift:
 
-- `FEE_CLAIM_INTERVAL_MS` no longer sets a fixed cadence; it caps how long the
+- `FEE_CLAIM_INTERVAL_MS` no longer sets a fixed cadence; it CAPS how long the
   engine may wait between claims. An operator who set 24h keeps 24h as the
-  maximum, but a hot pool will claim sooner. To pin the old behaviour, raise the
-  value: the derived cadence is clamped to it.
+  maximum, but a hot pool will claim sooner. There is no setting that restores a
+  fixed interval: raising the value raises the cap, and the derived wait stays
+  below it whenever the accrual reaches the harvest floor sooner.
 - `MIN_REBALANCE_INTERVAL_MS` is now a floor rather than the dwell itself, so a
   cold position rebalances later than before (never sooner).
 - `EXPECTED_PROFIT_MIN_NET_USD` accepted only negative-to-zero values and could
   therefore loosen the gate but never tighten it. Negative values are now
-  clamped to zero and ignored (the derived round trip always binds above them);
-  positive values up to $5 are accepted and RAISE the derived floor. The
-  micro-experiment pattern of admitting modelled-negative entries is no longer
-  reachable through this knob.
+  clamped to zero with a config warning and no longer loosen the gate (the
+  derived round trip always binds above them); positive values up to $5 are
+  accepted and RAISE the derived floor. The micro-experiment pattern of
+  admitting modelled-negative entries is no longer reachable through this knob.
+  A profile that still carries a negative value keeps parsing and hot-reloading —
+  it is normalised, not rejected.
 
 `SOL_MIN_ENTRY_LAMPORTS`, `SOL_GAS_RESERVE_LAMPORTS` and `FEE_CLAIM_INTERVAL_MS`
 keep their config surface and their defaults; they simply stop being the

@@ -28,6 +28,23 @@ const log = createLogger("db/positions");
 const PrepFeeReceiptSchema = Schema.Struct({
   feeUsd: Schema.optional(Schema.Union([Schema.Number, Schema.Null])),
 });
+/**
+ * A historical USD cost converted to lamports at the SOL price that applied when
+ * it was recorded. `null` when either side is unusable — a row measured before
+ * the price was stamped contributes no sample rather than a priced guess.
+ */
+function usdAtPriceToLamports(
+  usd: number | null | undefined,
+  solPriceUsd: number | null | undefined,
+): number | null {
+  if (usd == null || solPriceUsd == null) return null;
+  if (!Number.isFinite(usd) || !Number.isFinite(solPriceUsd) || usd <= 0 || solPriceUsd <= 0) {
+    return null;
+  }
+  const lamports = (usd / solPriceUsd) * 1e9;
+  return Number.isFinite(lamports) && lamports > 0 ? lamports : null;
+}
+
 const PrepFeeMetadataSchema = Schema.Struct({
   prepReceipts: Schema.optional(Schema.Array(PrepFeeReceiptSchema)),
 });
@@ -371,8 +388,8 @@ interface PositionStore {
    */
   readonly getMeasuredSolCostSamples?: (limit: number) => Effect.Effect<
     {
-      readonly entryOverheadsUsd: readonly number[];
-      readonly prepTxFeesUsd: readonly number[];
+      readonly entryOverheadsLamports: readonly number[];
+      readonly prepTxFeesLamports: readonly number[];
     },
     Error
   >;
@@ -841,33 +858,46 @@ export function createPositionStore(db: Database): PositionStore {
     // back to its static floor.
     getMeasuredSolCostSamples: (limit) =>
       tryDb(() => {
-        const overheadRows = queryAll<{ v: number | null }>(
+        // Lamports, not USD: each sample is normalised at the SOL price that
+        // applied WHEN IT WAS RECORDED (`entry_overhead_usd` /
+        // `entry_sol_price_usd`, and a prep receipt's fee at its own position's
+        // entry price). Dividing a historical USD figure by today's price would
+        // rewrite the measured native fee every time SOL moves, so a reserve
+        // could grow purely because SOL fell.
+        const overheadRows = queryAll<{ overhead: number | null; sol_price: number | null }>(
           db,
-          `SELECT entry_overhead_usd AS v FROM positions
+          `SELECT entry_overhead_usd AS overhead, entry_sol_price_usd AS sol_price
+               FROM positions
                WHERE entry_overhead_usd IS NOT NULL
                  AND entry_overhead_usd > 0
                ORDER BY timestamp DESC
                LIMIT ?`,
           limit,
         );
-        const entryOverheadsUsd = overheadRows
-          .map((row) => Number(row.v))
-          .filter((v) => Number.isFinite(v) && v > 0);
-        const eventRows = queryAll<{ metadata: string | null }>(
+        const entryOverheadsLamports: number[] = [];
+        for (const row of overheadRows) {
+          const lamports = usdAtPriceToLamports(row.overhead, row.sol_price);
+          if (lamports !== null) entryOverheadsLamports.push(lamports);
+        }
+        const eventRows = queryAll<{ metadata: string | null; sol_price: number | null }>(
           db,
-          `SELECT metadata FROM position_events
-               WHERE event = 'ENTER' AND metadata IS NOT NULL
-               ORDER BY created_at DESC
+          `SELECT e.metadata AS metadata, p.entry_sol_price_usd AS sol_price
+               FROM position_events e
+               LEFT JOIN positions p ON p.position_id = e.position_id
+               WHERE e.event = 'ENTER' AND e.metadata IS NOT NULL
+               ORDER BY e.created_at DESC
                LIMIT ?`,
           limit,
         );
-        const prepTxFeesUsd: number[] = [];
+        const prepTxFeesLamports: number[] = [];
         for (const row of eventRows) {
           if (row.metadata === null) continue;
-          const receipts = readPrepReceiptFees(row.metadata);
-          for (const feeUsd of receipts) prepTxFeesUsd.push(feeUsd);
+          for (const feeUsd of readPrepReceiptFees(row.metadata)) {
+            const lamports = usdAtPriceToLamports(feeUsd, row.sol_price);
+            if (lamports !== null) prepTxFeesLamports.push(lamports);
+          }
         }
-        return { entryOverheadsUsd, prepTxFeesUsd };
+        return { entryOverheadsLamports, prepTxFeesLamports };
       }),
 
     countPoolClosedEntriesOpenedOnDay: (poolAddress, dayStartMs) =>

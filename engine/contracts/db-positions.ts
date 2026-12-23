@@ -402,8 +402,8 @@ export interface DbPositionsApi {
    */
   readonly getMeasuredSolCostSamples?: (limit: number) => Effect.Effect<
     {
-      readonly entryOverheadsUsd: readonly number[];
-      readonly prepTxFeesUsd: readonly number[];
+      readonly entryOverheadsLamports: readonly number[];
+      readonly prepTxFeesLamports: readonly number[];
     },
     Error
   >;

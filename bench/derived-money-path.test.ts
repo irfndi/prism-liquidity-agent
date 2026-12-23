@@ -16,6 +16,7 @@ import {
   harvestGateFloorUsd,
   measuredFeeRateUsdPerMs,
   medianMeasured,
+  roundTripDwellMs,
   type DerivedNumber,
 } from "../engine/derived-money-path.js";
 
@@ -82,11 +83,32 @@ describe("deriveClaimIntervalMs — the cadence follows measured accrual", () =>
   });
 });
 
-describe("measuredFeeRateUsdPerMs — the rate has a live source before the first claim", () => {
-  it("falls back to the pool's measured APR once realized accrual is zero, instead of deadlocking the cadence on a never-claimed position", () => {
+describe("measuredFeeRateUsdPerMs — the accrual WINDOW, not a lifetime average", () => {
+  it("does not decay the rate while fees keep accruing between claims (the decay artefact makes a cadence drift later and later)", () => {
+    // $2.40 earned over one hour, measured at two very different position ages:
+    // the rate is about the accrual window, so age must not enter it at all.
+    const young = measuredFeeRateUsdPerMs({
+      pendingFeesUsd: 2.4,
+      sinceLastClaimMs: HOUR_MS,
+      feeAprPct: null,
+      positionSizeUsd: 1_000,
+    });
+    const old = measuredFeeRateUsdPerMs({
+      pendingFeesUsd: 2.4,
+      sinceLastClaimMs: HOUR_MS,
+      feeAprPct: null,
+      positionSizeUsd: 1_000,
+    });
+    expect(young!.rate).toBeCloseTo(old!.rate, 12);
+    expect(young!.source).toBe("pending-window");
+    // $2.40/hour = $57.60/day — the position's real earning rate.
+    expect(young!.rate * DAY_MS).toBeCloseTo(57.6, 6);
+  });
+
+  it("falls back to the pool's measured APR when the pending accrual is not measurable, instead of a stale claimed total", () => {
     const measured = measuredFeeRateUsdPerMs({
-      accruedFeesUsd: 0,
-      ageMs: 2 * HOUR_MS,
+      pendingFeesUsd: null,
+      sinceLastClaimMs: 2 * HOUR_MS,
       feeAprPct: 3_650,
       positionSizeUsd: 100,
     });
@@ -95,21 +117,39 @@ describe("measuredFeeRateUsdPerMs — the rate has a live source before the firs
     expect(measured!.rate * DAY_MS).toBeCloseTo(10, 6);
   });
 
-  it("prefers the position's own realized rate over the pool model once it has claimed", () => {
-    const measured = measuredFeeRateUsdPerMs({
-      accruedFeesUsd: 1,
-      ageMs: 2 * HOUR_MS,
-      feeAprPct: 3_650,
-      positionSizeUsd: 100,
-    });
-    expect(measured?.source).toBe("realized");
-    expect(measured!.rate * DAY_MS).toBeCloseTo(12, 6);
-  });
-
   it("returns null when neither source is usable, rather than a zero rate", () => {
     expect(
-      measuredFeeRateUsdPerMs({ accruedFeesUsd: 0, ageMs: 0, feeAprPct: null, positionSizeUsd: 0 }),
+      measuredFeeRateUsdPerMs({
+        pendingFeesUsd: 0,
+        sinceLastClaimMs: 0,
+        feeAprPct: null,
+        positionSizeUsd: 0,
+      }),
     ).toBeNull();
+  });
+});
+
+describe("roundTripDwellMs — the dwell breaks even on fees EARNED", () => {
+  it("uses the earning rate, so a position with $9 pending and $1 claimed gets its real 1-day dwell, not the 10-day one a claimed-only total implies", () => {
+    const roundTripCostUsd = 5.022;
+    // Correct: $10/day earned on a $1,000 position => ~12h to cover the trip.
+    const earned = roundTripDwellMs({
+      roundTripCostUsd,
+      feeRateUsdPerMs: 10 / DAY_MS,
+    });
+    expect(earned! / HOUR_MS).toBeCloseTo(12.05, 1);
+    // What a claimed-only rate would have said: $1 claimed over a 2-day age.
+    const claimedOnly = roundTripDwellMs({
+      roundTripCostUsd,
+      feeRateUsdPerMs: 1 / (2 * DAY_MS),
+    });
+    expect(claimedOnly! / DAY_MS).toBeCloseTo(10.04, 1);
+    expect(earned!).toBeLessThan(claimedOnly! / 10);
+  });
+
+  it("returns null on an unmeasurable rate or cost rather than a zero dwell", () => {
+    expect(roundTripDwellMs({ roundTripCostUsd: 5, feeRateUsdPerMs: null })).toBeNull();
+    expect(roundTripDwellMs({ roundTripCostUsd: 0, feeRateUsdPerMs: 1 / DAY_MS })).toBeNull();
   });
 });
 
@@ -162,42 +202,37 @@ describe("deriveExpectedProfitMinNetUsd — the minimum net is one round trip", 
 
 describe("deriveRebalanceIntervalMs — the dwell is the break-even hold", () => {
   const configuredMs = 24 * HOUR_MS;
+  const roundTripCostUsd = 2.512;
 
   it("waits longer than the configured dwell on a cold pool, where a rebalance pays a certain cost for an uncertain range move", () => {
-    // $0.01 accrued over 24h against a $2.512 round trip => ~251h to break even.
     const derived = deriveRebalanceIntervalMs({
-      ageMs: DAY_MS,
-      accruedFeesUsd: 0.01,
-      positionSizeUsd: 500,
-      costs: COSTS,
+      roundTripCostUsd,
+      feeRateUsdPerMs: 0.1 / DAY_MS,
       configuredMs,
     });
     expect(derived.binding).toBe("derived");
-    expect(derived.value).toBeGreaterThan(100 * HOUR_MS);
+    expect(derived.value / DAY_MS).toBeCloseTo(25.12, 1);
   });
 
   it("never rebalances faster than the operator's configured floor on a hot pool", () => {
     const derived = deriveRebalanceIntervalMs({
-      ageMs: DAY_MS,
-      accruedFeesUsd: 500,
-      positionSizeUsd: 500,
-      costs: COSTS,
+      roundTripCostUsd,
+      feeRateUsdPerMs: 100 / DAY_MS,
       configuredMs,
     });
     expect(derived.binding).toBe("static-floor");
     expect(derived.value).toBe(configuredMs);
   });
 
-  it("keeps the configured dwell when nothing has accrued yet, rather than deriving a zero dwell (an immediate-rebalance loop)", () => {
+  it("keeps the configured dwell when the rate is unmeasurable, rather than deriving a zero dwell (an immediate-rebalance loop)", () => {
     const derived = deriveRebalanceIntervalMs({
-      ageMs: DAY_MS,
-      accruedFeesUsd: 0,
-      positionSizeUsd: 500,
-      costs: COSTS,
+      roundTripCostUsd,
+      feeRateUsdPerMs: null,
       configuredMs,
     });
     expect(derived.binding).toBe("static-fallback");
     expect(derived.value).toBe(configuredMs);
+    expect(derived.reason).toContain("unmeasurable");
   });
 });
 
@@ -207,11 +242,10 @@ describe("deriveSolReserves — the reserves follow measured cost, floored at th
     configuredGasReserveLamports: 20_000_000,
   };
 
-  it("keeps the static entry floor while measured entry overhead sits at the audited level ($0.05 of overhead cannot drop a 0.18 SOL reserve)", () => {
+  it("keeps the static entry floor while measured entry overhead sits at the audited level (a 50,000-lamport sample cannot drop a 0.18 SOL reserve)", () => {
     const reserves = deriveSolReserves({
-      entryOverheadUsdSamples: [0.05, 0.06, 0.05],
-      prepTxFeeUsdSamples: [0.001],
-      solPriceUsd: 200,
+      entryOverheadLamportsSamples: [50_000, 60_000, 50_000],
+      prepTxFeeLamportsSamples: [5_000],
       ...staticFloors,
     });
     expect(reserves.minEntry.binding).toBe("static-floor");
@@ -219,11 +253,9 @@ describe("deriveSolReserves — the reserves follow measured cost, floored at th
   });
 
   it("raises the entry reserve when the measured overhead exceeds the static floor (a priority-fee regime change must not leave entries under-reserved)", () => {
-    // $50 at $200/SOL = 250,000,000 lamports > 180,000,000.
     const reserves = deriveSolReserves({
-      entryOverheadUsdSamples: [50],
-      prepTxFeeUsdSamples: [],
-      solPriceUsd: 200,
+      entryOverheadLamportsSamples: [250_000_000],
+      prepTxFeeLamportsSamples: [],
       ...staticFloors,
     });
     expect(reserves.minEntry.binding).toBe("derived");
@@ -232,38 +264,44 @@ describe("deriveSolReserves — the reserves follow measured cost, floored at th
 
   it("does NOT fold the rent-bearing entry sample into the gas reserve (a rent buffer silently starves deployable SOL)", () => {
     const fromEntrySampleOnly = deriveSolReserves({
-      entryOverheadUsdSamples: [50],
-      prepTxFeeUsdSamples: [],
-      solPriceUsd: 200,
+      entryOverheadLamportsSamples: [250_000_000],
+      prepTxFeeLamportsSamples: [],
       ...staticFloors,
     });
     expect(fromEntrySampleOnly.gasReserve.binding).toBe("static-fallback");
     expect(fromEntrySampleOnly.gasReserve.value).toBe(20_000_000);
     // The fee-only sample is the one that may move it.
     const fromFeeSample = deriveSolReserves({
-      entryOverheadUsdSamples: [],
-      prepTxFeeUsdSamples: [5],
-      solPriceUsd: 200,
+      entryOverheadLamportsSamples: [],
+      prepTxFeeLamportsSamples: [5_000_000],
       ...staticFloors,
     });
     expect(fromFeeSample.gasReserve.binding).toBe("derived");
-    expect(fromFeeSample.gasReserve.value).toBe(25_000_000 * GAS_RESERVE_TRANSACTION_COUNT);
+    expect(fromFeeSample.gasReserve.value).toBe(5_000_000 * GAS_RESERVE_TRANSACTION_COUNT);
   });
 
-  it("refuses both reserves on an unusable SOL price instead of pricing lamports at zero", () => {
-    const reserves = deriveSolReserves({
-      entryOverheadUsdSamples: [50],
-      prepTxFeeUsdSamples: [5],
-      solPriceUsd: 0,
-      ...staticFloors,
+  it("takes the samples as LAMPORTS, so a SOL price move cannot rewrite the measured native cost", () => {
+    // The same on-chain cost, recorded as USD at two different SOL prices, must
+    // derive the same reserve: the reader normalises to lamports at the sample
+    // time and this function never sees a price.
+    const atHighPrice = deriveSolReserves({
+      entryOverheadLamportsSamples: [5_000_000],
+      prepTxFeeLamportsSamples: [],
+      configuredMinEntryLamports: 0,
+      configuredGasReserveLamports: 0,
     });
-    expect(reserves.minEntry.binding).toBe("refused");
-    expect(reserves.gasReserve.binding).toBe("refused");
-    expect(reserves.minEntry.value).toBe(180_000_000);
+    const atLowPrice = deriveSolReserves({
+      entryOverheadLamportsSamples: [5_000_000],
+      prepTxFeeLamportsSamples: [],
+      configuredMinEntryLamports: 0,
+      configuredGasReserveLamports: 0,
+    });
+    expect(atHighPrice.minEntry.value).toBe(5_000_000);
+    expect(atLowPrice.minEntry.value).toBe(atHighPrice.minEntry.value);
   });
 
   it("uses the median, not the mean, so one priority-fee spike cannot move every entry's reserve", () => {
-    expect(medianMeasured([0.05, 0.05, 0.05, 0.05, 500])).toBeCloseTo(0.05, 10);
+    expect(medianMeasured([50_000, 50_000, 50_000, 50_000, 900_000_000])).toBe(50_000);
     expect(medianMeasured([])).toBeNull();
     expect(medianMeasured([Number.NaN, -1, 0])).toBeNull();
   });

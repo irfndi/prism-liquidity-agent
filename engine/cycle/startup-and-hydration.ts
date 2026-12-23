@@ -25,6 +25,7 @@ import {
 } from "../entry-sizing.js";
 import { SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS } from "../constants.js";
 import { closeCostKnobsFromConfig } from "../close-costs.js";
+import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
 import {
   deriveExpectedProfitMinNetUsd,
   harvestGateFloorUsd,
@@ -171,7 +172,6 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   rt.derivedMoney = {
     costs: closeCostKnobsFromConfig(rt.config),
     gateFloorUsd: staticGateFloorUsd,
-    entryFloorUsd: rt.config.entrySizeFloorUsd,
     holdingDays: 0,
   };
   const seedStatic = (value: number, reason: string): DerivedNumber => ({
@@ -197,13 +197,9 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
     solGasReserve: seedStatic(rt.config.solGasReserveLamports ?? 0, "not refreshed yet"),
   };
   rt.refreshDerivedMoney = () => refreshDerivedMoney(rt);
-  rt.derivedHoldingDays = () =>
-    (rt.config.expectedProfitHoldingMs != null && rt.config.expectedProfitHoldingMs > 0
-      ? rt.config.expectedProfitHoldingMs
-      : Math.max(
-          rt.config.minYieldExitAgeMs ?? 43_200_000,
-          rt.config.minRebalanceIntervalMs ?? 86_400_000,
-        )) / 86_400_000;
+  // ONE holding-days identity: the ENTER gate and the audit row must price the
+  // same window, so both call `resolveExpectedProfitHoldingDays`.
+  rt.derivedHoldingDays = () => resolveExpectedProfitHoldingDays(rt.config);
   rt.expectedProfitMinNetUsdFor = (input) =>
     deriveExpectedProfitMinNetUsd({
       positionSizeUsd: input.sizeUsd,
@@ -763,7 +759,6 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     rt.solMinEntryLamports = rt.microSol.minEntryLamports;
     rt.solGasReserveLamports = rt.microSol.gasReserveLamports;
     rt.solWrapBufferLamports = rt.microSol.wrapBufferLamports;
-    yield* rt.refreshDerivedMoney();
     // Rescale legacy raw prices to real units exactly once BEFORE positions are
     // loaded into memory, so trackedPositions sees the same real prices the DB
     // now holds (idempotent, all-or-nothing; see runPriceScaleBackfill).
@@ -903,6 +898,12 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
       rt.paperCashUsd = ledger.cashUsd;
       rt.paperRentLockedUsd = ledger.lockedRentUsd;
     }
+    // AX-DERIVE: derive the money-path fields now that the book, the paper cash
+    // ledger and the wallet seed are all in place. Running it earlier left
+    // `trackedPositions` undefined (the refresh reads equity through it) and the
+    // snapshot unpublished until the first cycle — a silent no-op for a whole
+    // startup. The cycle-start refresh still supersedes this one.
+    yield* rt.refreshDerivedMoney();
     // False until the first SUCCESSFUL live chain wallet read. The session-local
     // seed (config.paperPortfolioUsd, default $10,000) is fictional for live mode;
     // this flag keeps it from ever authorizing a live entry during an RPC outage

@@ -16,18 +16,13 @@
  * reason that says what was missing.
  */
 
-import {
-  breakEvenHoldMs,
-  economicExitRoundTripCostUsd,
-  type CloseCostKnobs,
-} from "./hold-policy.js";
+import { economicExitRoundTripCostUsd, type CloseCostKnobs } from "./hold-policy.js";
 
 /** Sentinel pool address for the per-cycle `[derived-money]` audit row. Never a
  *  real base58 pool, so per-pool attribution and rejection counts skip it. */
 export const DERIVED_MONEY_AUDIT_POOL = "__derived-money__";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const LAMPORTS_PER_SOL = 1e9;
 
 /** Absolute floor between two claim-gate polls. A measured accrual rate can
  *  shrink the claim interval without bound; this is the clamp that stops a bad
@@ -43,8 +38,11 @@ export const ENTRY_TRANSACTION_COUNT = 5;
  *  fee conversion, a settlement sale, wraps on both sides and the exit itself. */
 export const GAS_RESERVE_TRANSACTION_COUNT = 6;
 
-/** Which clamp produced the value. `derived` means the measurement bound it. */
-type DerivationBinding =
+/** Which clamp produced the value. `derived` means the measurement bound it.
+ *  Exported so a consumer can name or exhaustively switch on the discriminator
+ *  instead of matching the rendered text; the label table below is a
+ *  `Record<DerivationBinding, …>`, so a new member fails to compile. */
+export type DerivationBinding =
   | "derived"
   | "static-floor"
   | "static-ceiling"
@@ -94,38 +92,42 @@ export function harvestGateFloorUsd(input: {
 }
 
 /**
- * Claim cadence derived from the position's OWN measured accrual rate: the time
- * for pending fees to reach the harvest-gate floor. The configured
- * `feeClaimIntervalMs` no longer sets the cadence — it is the ceiling (never
- * wait longer than the operator allowed) and the fallback when the rate is not
- * measurable yet.
- *
- * Rationale: the fixed cadence and the harvest gate were two policies on one
- * question. A pool accruing the floor every four minutes was claiming on the
- * operator's 24h grid (missing compounding), and a thin pool claiming every 5
- * minutes burned tx cost on every gate rejection.
- */
-/**
  * The position's measured fee rate in USD/ms, from the best evidence available.
  *
- * Preference order matters, and the first source is deliberately NOT the only
- * one: a brand-new position has claimed nothing yet, so `realized` (claimed /
- * age) is zero and a cadence derived from it would fall back to the static
- * interval forever — the derivation would be inert exactly where compounding
- * matters most. The pool's own measured fee APR × this position's size is live
- * state from the first cycle, so a hot pool claims sooner even before it has
- * claimed once.
+ * Two rules here, both from review of the first version:
+ *
+ * - **Never divide a claimed total by the position's whole age.** Live positions
+ *   update `cumulativeFeesClaimedUsd` only after a successful claim, so between
+ *   claims the numerator is constant while the denominator grows: the derived
+ *   rate decays with nothing but waiting, and a cadence or dwell derived from it
+ *   drifts in exactly the direction that hurts.
+ * - **The first source is the accrual window, not the lifetime total.** Fees
+ *   earned since the last claim over the time since the last claim is the current
+ *   rate, and it is the balance the next claim is actually chasing.
+ *
+ * When the pending accrual is not measurable (live positions read it on-chain,
+ * not in this synchronous path) the pool's measured fee APR applied to this
+ * position's size is the fallback: forward-looking and never decayed by age. A
+ * brand-new position has both from cycle one, so the derivation is not inert
+ * exactly where compounding matters most.
  */
 export function measuredFeeRateUsdPerMs(input: {
-  readonly accruedFeesUsd: number;
-  readonly ageMs: number;
+  readonly pendingFeesUsd: number | null | undefined;
+  readonly sinceLastClaimMs: number;
   readonly feeAprPct: number | null | undefined;
   readonly positionSizeUsd: number;
-}): { readonly rate: number; readonly source: "realized" | "pool-apr" } | null {
-  const realized = realizedRateUsdPerMs(input.accruedFeesUsd, input.ageMs);
-  if (realized !== null) return { rate: realized, source: "realized" };
-  const aprRate = aprModelRateUsdPerMs(input.feeAprPct, input.positionSizeUsd);
-  return aprRate === null ? null : { rate: aprRate, source: "pool-apr" };
+}): { readonly rate: number; readonly source: "pending-window" | "pool-apr" } | null {
+  const pending = positiveFinite(input.pendingFeesUsd);
+  const windowMs = positiveFinite(input.sinceLastClaimMs);
+  if (pending !== null && windowMs !== null) {
+    const rate = positiveFinite(pending / windowMs);
+    if (rate !== null) return { rate, source: "pending-window" };
+  }
+  const aprPct = positiveFinite(input.feeAprPct);
+  const sizeUsd = positiveFinite(input.positionSizeUsd);
+  if (aprPct === null || sizeUsd === null) return null;
+  const rate = positiveFinite(((aprPct / 100) * sizeUsd) / (365 * DAY_MS));
+  return rate === null ? null : { rate, source: "pool-apr" };
 }
 
 function positiveFinite(value: number | null | undefined): number | null {
@@ -133,21 +135,20 @@ function positiveFinite(value: number | null | undefined): number | null {
   return n !== null && n > 0 ? n : null;
 }
 
-function realizedRateUsdPerMs(accruedFeesUsd: number, ageMs: number): number | null {
-  const accrued = positiveFinite(accruedFeesUsd);
-  const age = positiveFinite(ageMs);
-  if (accrued === null || age === null) return null;
-  return positiveFinite(accrued / age);
-}
-
-function aprModelRateUsdPerMs(
-  feeAprPct: number | null | undefined,
-  positionSizeUsd: number,
-): number | null {
-  const aprPct = positiveFinite(feeAprPct);
-  const sizeUsd = positiveFinite(positionSizeUsd);
-  if (aprPct === null || sizeUsd === null) return null;
-  return positiveFinite(((aprPct / 100) * sizeUsd) / (365 * DAY_MS));
+/**
+ * Time for this position's measured rate to earn back one modeled round trip —
+ * the identity of `breakEvenHoldMs` (`roundTrip x age / accrued`) expressed as a
+ * RATE, so a stale accrued total cannot inflate it. `null` when either side is
+ * unmeasurable; the caller keeps its static dwell then, never zero.
+ */
+export function roundTripDwellMs(input: {
+  readonly roundTripCostUsd: number;
+  readonly feeRateUsdPerMs: number | null;
+}): number | null {
+  const cost = positiveFinite(input.roundTripCostUsd);
+  const rate = positiveFinite(input.feeRateUsdPerMs);
+  if (cost === null || rate === null) return null;
+  return positiveFinite(cost / rate);
 }
 
 /**
@@ -257,48 +258,41 @@ export function deriveExpectedProfitMinNetUsd(input: {
 
 /**
  * Minimum dwell before a position may be rebalanced, derived from the same
- * break-even identity the economic-exit maturity uses: the time this position's
- * OWN realized fee rate needs to cover one modeled round trip. The configured
+ * break-even identity the economic-exit maturity uses: the time an earning rate
+ * needs to cover one modeled round trip. The configured
  * `minRebalanceIntervalMs` is the floor (never rebalance faster than the
  * operator allowed) and the fallback when the rate is unmeasurable.
+ *
+ * The input is a RATE, not `accruedFees / age`: a claimed total only moves on a
+ * claim, so that quotient decays while the position keeps earning and would
+ * suppress rebalances past their real break-even.
  *
  * Volatility EXITS deliberately keep the static dwell: a derived maturity must
  * never be able to postpone a capital-protection exit.
  */
 export function deriveRebalanceIntervalMs(input: {
-  readonly ageMs: number;
-  readonly accruedFeesUsd: number;
-  readonly positionSizeUsd: number;
-  readonly costs: CloseCostKnobs;
+  readonly roundTripCostUsd: number;
+  readonly feeRateUsdPerMs: number | null;
   readonly configuredMs: number;
 }): DerivedNumber {
   const configured = finiteOrNull(input.configuredMs);
   if (configured === null || configured < 0) {
     return staticValue("refused", 0, "MIN_REBALANCE_INTERVAL_MS unusable");
   }
-  const measured = breakEvenHoldMs({
-    ageMs: input.ageMs,
-    accruedFeesUsd: input.accruedFeesUsd,
-    roundTripCostUsd: economicExitRoundTripCostUsd({
-      positionSizeUsd: input.positionSizeUsd,
-      ageMs: input.ageMs,
-      costs: input.costs,
-    }),
+  const measured = roundTripDwellMs({
+    roundTripCostUsd: input.roundTripCostUsd,
+    feeRateUsdPerMs: input.feeRateUsdPerMs,
   });
   if (measured === null) {
     return staticValue(
       "static-fallback",
       configured,
-      "break-even hold unmeasurable (no age, no accrued fees, or no round-trip cost) — the configured dwell is the conservative answer",
+      "break-even hold unmeasurable (no fee rate and no round-trip cost) — the configured dwell is the conservative answer",
     );
   }
   const detail =
-    `accrued $${input.accruedFeesUsd.toFixed(4)} over ${(input.ageMs / 3_600_000).toFixed(2)}h ` +
-    `against a $${economicExitRoundTripCostUsd({
-      positionSizeUsd: input.positionSizeUsd,
-      ageMs: input.ageMs,
-      costs: input.costs,
-    }).toFixed(4)} round trip`;
+    `round trip $${input.roundTripCostUsd.toFixed(4)} / measured ` +
+    `$${((input.feeRateUsdPerMs ?? 0) * DAY_MS).toFixed(4)}/day = ${Math.round(measured)}ms`;
   if (measured > configured) return { value: measured, binding: "derived", detail };
   return { value: configured, binding: "static-floor", detail };
 }
@@ -319,18 +313,23 @@ export function medianMeasured(samples: readonly number[]): number | null {
  * The SOL reserves derived from the measured cost of the transactions the
  * engine has actually submitted, with the static value as a floor.
  *
+ * Both samples arrive in LAMPORTS, normalised at the SOL price that applied when
+ * each was recorded — a historical USD figure divided by today's price would
+ * rewrite the measured native fee every time SOL moves. Rates are therefore
+ * price-independent: the reserve only rises when the chain actually charged more.
+ *
  * - `solMinEntryLamports`: what one live ENTER really consumed (rent + wrap +
  *   gas + priority fee), measured on-chain as the entry overhead of recent
  *   entries. The static 0.18 SOL was itself set from one such audit; this makes
  *   it follow the measurement instead of freezing it.
  * - `solGasReserveLamports`: the fee-only per-transaction cost measured from
  *   confirmed prep swaps, times the transactions a cycle still has to submit.
- *   RENT IS EXCLUDED from this sample by construction: prep receipts measure a
+ *   RENT IS EXCLUDED from this sample by construction: a prep receipt measures a
  *   swap, not a position rent lock, so the reserve cannot silently grow into a
  *   rent buffer and starve deployable SOL.
  *
- * Both fail closed to the static floor with a reason when there is no sample,
- * no usable SOL price, or the measurement is degenerate.
+ * Both fail closed to the static floor with a reason when there is no sample or
+ * the measurement is degenerate.
  */
 export interface DerivedSolReserves {
   readonly minEntry: DerivedNumber;
@@ -338,56 +337,45 @@ export interface DerivedSolReserves {
 }
 
 export function deriveSolReserves(input: {
-  readonly entryOverheadUsdSamples: readonly number[];
-  readonly prepTxFeeUsdSamples: readonly number[];
-  readonly solPriceUsd: number;
+  readonly entryOverheadLamportsSamples: readonly number[];
+  readonly prepTxFeeLamportsSamples: readonly number[];
   readonly configuredMinEntryLamports: number;
   readonly configuredGasReserveLamports: number;
 }): DerivedSolReserves {
   const staticEntry = Math.max(0, finiteOrNull(input.configuredMinEntryLamports) ?? 0);
   const staticGas = Math.max(0, finiteOrNull(input.configuredGasReserveLamports) ?? 0);
-  const solPriceUsd = finiteOrNull(input.solPriceUsd);
-  if (solPriceUsd === null || !(solPriceUsd > 0)) {
-    const reason = "no dynamic SOL price — lamport reserves cannot be priced, static floor kept";
-    return {
-      minEntry: staticValue("refused", staticEntry, reason),
-      gasReserve: staticValue("refused", staticGas, reason),
-    };
-  }
-  const toLamports = (usd: number): number => (usd / solPriceUsd) * LAMPORTS_PER_SOL;
 
-  const overheadUsd = medianMeasured(input.entryOverheadUsdSamples);
+  const overheadLamports = medianMeasured(input.entryOverheadLamportsSamples);
   const minEntry: DerivedNumber =
-    overheadUsd === null
+    overheadLamports === null
       ? staticValue(
           "static-fallback",
           staticEntry,
           "no measured entry overhead yet (no live entry in the sample) — the audited static floor stands",
         )
       : (() => {
-          const measured = Math.ceil(toLamports(overheadUsd));
+          const measured = Math.ceil(overheadLamports);
           const detail =
-            `median measured entry overhead $${overheadUsd.toFixed(4)} over ` +
-            `${input.entryOverheadUsdSamples.length} entr(ies) at $${solPriceUsd.toFixed(2)}/SOL ` +
-            `= ${measured} lamports`;
+            `median measured entry overhead ${measured} lamports over ` +
+            `${input.entryOverheadLamportsSamples.length} entr(ies)`;
           if (measured > staticEntry)
             return { value: measured, binding: "derived" as const, detail };
           return { value: staticEntry, binding: "static-floor" as const, detail };
         })();
 
-  const prepFeeUsd = medianMeasured(input.prepTxFeeUsdSamples);
+  const prepFeeLamports = medianMeasured(input.prepTxFeeLamportsSamples);
   const gasReserve: DerivedNumber =
-    prepFeeUsd === null
+    prepFeeLamports === null
       ? staticValue(
           "static-fallback",
           staticGas,
           "no measured prep-transaction fee yet — the static gas reserve stands",
         )
       : (() => {
-          const perTx = Math.ceil(toLamports(prepFeeUsd));
+          const perTx = Math.ceil(prepFeeLamports);
           const measured = perTx * GAS_RESERVE_TRANSACTION_COUNT;
           const detail =
-            `median measured tx fee $${prepFeeUsd.toFixed(6)} = ${perTx} lamports/tx x ` +
+            `median measured tx fee ${perTx} lamports/tx x ` +
             `${GAS_RESERVE_TRANSACTION_COUNT} txs (rent excluded by sample)`;
           if (measured > staticGas) return { value: measured, binding: "derived" as const, detail };
           return { value: staticGas, binding: "static-floor" as const, detail };
@@ -405,8 +393,19 @@ export interface DerivedMoneySnapshot {
   readonly solGasReserve: DerivedNumber;
 }
 
+/** Human labels, exhaustive by type: a new binding has to be added here. */
+const BINDING_LABEL: Readonly<Record<DerivationBinding, string>> = {
+  derived: "measured",
+  "static-floor": "static floor",
+  "static-ceiling": "static ceiling",
+  "static-fallback": "static fallback",
+  "min-poll-floor": "poll floor",
+  refused: "refused",
+};
+
 function bindingText(n: DerivedNumber): string {
-  return n.reason === undefined ? n.binding : `${n.binding}: ${n.reason}`;
+  const label = BINDING_LABEL[n.binding];
+  return n.reason === undefined ? label : `${label}: ${n.reason}`;
 }
 
 /**

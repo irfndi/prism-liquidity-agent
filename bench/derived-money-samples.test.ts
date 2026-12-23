@@ -10,6 +10,7 @@ import { Effect } from "effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { makePosition } from "./helpers.js";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,6 +40,7 @@ describe("getMeasuredSolCostSamples — the reserve derivation has a live source
             positionId: "measured-a",
             positionPubKey: "measured-a",
             entryOverheadUsd: 1.25,
+            entrySolPriceUsd: 250,
             timestamp: 1_000,
           }),
         );
@@ -48,6 +50,7 @@ describe("getMeasuredSolCostSamples — the reserve derivation has a live source
             positionId: "measured-b",
             positionPubKey: "measured-b",
             entryOverheadUsd: null,
+            entrySolPriceUsd: 250,
             timestamp: 2_000,
           }),
         );
@@ -80,7 +83,51 @@ describe("getMeasuredSolCostSamples — the reserve derivation has a live source
         return yield* read.call(db, 25);
       }).pipe(Effect.provide(layer), Effect.scoped),
     );
-    expect(samples.entryOverheadsUsd).toEqual([1.25]);
-    expect(samples.prepTxFeesUsd).toEqual([0.004, 0.006]);
+    // Normalised to lamports at each row's OWN recorded SOL price: $1.25 at
+    // $250/SOL is 5,000,000 lamports, and the $0.004 / $0.006 prep fees were
+    // recorded at the same $250/SOL.
+    expect(samples.entryOverheadsLamports).toEqual([5_000_000]);
+    expect(samples.prepTxFeesLamports).toEqual([16_000, 24_000]);
+  });
+
+  it("keeps both sample reads on an index, so the per-cycle read cannot degrade to a full scan plus sort", async () => {
+    // `position_events` is an append-only log and these reads run twice per
+    // cycle, so an unindexed plan is a cost that only grows. The partial indexes
+    // from migration 54 are what keep the plan index-backed; pin the plan, not
+    // just the presence of the index.
+    const dbPath = join(dir, "measured.db");
+    await Effect.runPromise(Effect.void.pipe(Effect.provide(DbLive(dbPath)), Effect.scoped));
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const plans = [
+        db
+          .query(
+            `EXPLAIN QUERY PLAN SELECT e.metadata AS metadata, p.entry_sol_price_usd AS sol_price
+               FROM position_events e
+               LEFT JOIN positions p ON p.position_id = e.position_id
+               WHERE e.event = 'ENTER' AND e.metadata IS NOT NULL
+               ORDER BY e.created_at DESC
+               LIMIT ?`,
+          )
+          .all(25),
+        db
+          .query(
+            `EXPLAIN QUERY PLAN SELECT entry_overhead_usd AS overhead, entry_sol_price_usd AS sol_price
+               FROM positions
+               WHERE entry_overhead_usd IS NOT NULL AND entry_overhead_usd > 0
+               ORDER BY timestamp DESC
+               LIMIT ?`,
+          )
+          .all(25),
+      ].map((rows) => (rows as Array<{ detail: string }>).map((r) => r.detail).join(" | "));
+      for (const plan of plans) {
+        // Index-backed scans are fine (SQLite reports them as `SCAN … USING
+        // INDEX`); a plain scan or a temp sort is the regression.
+        expect(plan).toContain("USING INDEX");
+        expect(plan).not.toContain("TEMP B-TREE");
+      }
+    } finally {
+      db.close();
+    }
   });
 });

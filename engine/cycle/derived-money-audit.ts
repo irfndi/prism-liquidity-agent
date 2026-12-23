@@ -24,23 +24,25 @@ import {
   type DerivedNumber,
 } from "../derived-money-path.js";
 import { closeCostKnobsFromConfig } from "../close-costs.js";
-import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
+import { economicExitRoundTripCostUsd } from "../hold-policy.js";
 import { createLogger } from "../logger.js";
 import { Effect } from "effect";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 const logger = createLogger("derived-money");
 
+const DAY_MS = 86_400_000;
+
 /** How many measured transactions the reserve sample may look back over. */
 const SOL_COST_SAMPLE_LIMIT = 25;
 
 /** The measured cost of transactions the engine actually submitted. */
 interface SolCostSamples {
-  readonly entryOverheadsUsd: readonly number[];
-  readonly prepTxFeesUsd: readonly number[];
+  readonly entryOverheadsLamports: readonly number[];
+  readonly prepTxFeeLamports: readonly number[];
 }
 
-const EMPTY_SAMPLES: SolCostSamples = { entryOverheadsUsd: [], prepTxFeesUsd: [] };
+const EMPTY_SAMPLES: SolCostSamples = { entryOverheadsLamports: [], prepTxFeeLamports: [] };
 
 /**
  * The median of the per-position derivations, reported as the cycle-level
@@ -65,8 +67,8 @@ function readSolCostSamples(rt: LiveProgramRuntime): Effect.Effect<SolCostSample
   if (read === undefined) return Effect.succeed(EMPTY_SAMPLES);
   return read.call(rt.db, SOL_COST_SAMPLE_LIMIT).pipe(
     Effect.map((samples) => ({
-      entryOverheadsUsd: samples.entryOverheadsUsd,
-      prepTxFeesUsd: samples.prepTxFeesUsd,
+      entryOverheadsLamports: samples.entryOverheadsLamports,
+      prepTxFeeLamports: samples.prepTxFeesLamports,
     })),
     Effect.catch(() => Effect.succeed(EMPTY_SAMPLES)),
   );
@@ -80,12 +82,6 @@ function readSolCostSamples(rt: LiveProgramRuntime): Effect.Effect<SolCostSample
 export function refreshDerivedMoney(rt: LiveProgramRuntime): Effect.Effect<void, never, never> {
   return Effect.gen(function* () {
     const samples = yield* readSolCostSamples(rt);
-    const solPriceUsd = resolveCycleSolPriceUsd({
-      paperTrading: rt.config.paperTrading,
-      entrySolPriceUsd: rt.entrySolPriceUsd,
-      liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
-      paperFallbackSolPriceUsd: rt.config.solPriceUsd,
-    });
     const costs = closeCostKnobsFromConfig(rt.config);
     const gateFloorUsd = harvestGateFloorUsd({
       harvestMinNetUsd: rt.config.harvestMinNetUsd,
@@ -94,9 +90,8 @@ export function refreshDerivedMoney(rt: LiveProgramRuntime): Effect.Effect<void,
     });
     const holdingDays = rt.derivedHoldingDays();
     const reserves = deriveSolReserves({
-      entryOverheadUsdSamples: samples.entryOverheadsUsd,
-      prepTxFeeUsdSamples: samples.prepTxFeesUsd,
-      solPriceUsd,
+      entryOverheadLamportsSamples: samples.entryOverheadsLamports,
+      prepTxFeeLamportsSamples: samples.prepTxFeeLamports,
       configuredMinEntryLamports: rt.config.solMinEntryLamports ?? 0,
       configuredGasReserveLamports: rt.config.solGasReserveLamports ?? 0,
     });
@@ -106,12 +101,7 @@ export function refreshDerivedMoney(rt: LiveProgramRuntime): Effect.Effect<void,
     // (`maxEntrySizeUsdFor`), never at a size the cycle does not have.
     const nowMs = Date.now();
     const ticketUsd = rt.maxEntrySizeUsdFor(rt.currentEquityUsd());
-    rt.derivedMoney = {
-      costs,
-      gateFloorUsd,
-      entryFloorUsd: ticketUsd,
-      holdingDays,
-    };
+    rt.derivedMoney = { costs, gateFloorUsd, holdingDays };
     const positions = Array.from(rt.trackedPositions.values());
     const snapshot: DerivedMoneySnapshot = {
       claimInterval: medianDerived(
@@ -131,10 +121,12 @@ export function refreshDerivedMoney(rt: LiveProgramRuntime): Effect.Effect<void,
       rebalanceInterval: medianDerived(
         positions.map((pos) => rebalanceIntervalMsForPosition(rt, pos, nowMs)),
         deriveRebalanceIntervalMs({
-          ageMs: 0,
-          accruedFeesUsd: 0,
-          positionSizeUsd: ticketUsd,
-          costs,
+          roundTripCostUsd: economicExitRoundTripCostUsd({
+            positionSizeUsd: ticketUsd,
+            ageMs: holdingDays * DAY_MS,
+            costs,
+          }),
+          feeRateUsdPerMs: null,
           configuredMs: rt.config.minRebalanceIntervalMs,
         }),
       ),
@@ -147,49 +139,80 @@ export function refreshDerivedMoney(rt: LiveProgramRuntime): Effect.Effect<void,
   }).pipe(Effect.catchCause(() => Effect.void));
 }
 
+/** The fees this position has earned but not yet claimed, when the engine can
+ *  see them without an on-chain read: paper accrual is tracked per position on
+ *  the runtime, and live positions report pending fees only through the
+ *  harvest-gate read (which the cadence exists to avoid repeating). `null` means
+ *  "not measurable here", which sends the derivation to its pool-APR source
+ *  rather than to a stale claimed total. */
+function pendingFeesUsdFor(
+  rt: LiveProgramRuntime,
+  position: { readonly positionId: string },
+): number | null {
+  const pending = rt.paperPendingCompoundFeesUsd.get(position.positionId);
+  return pending !== undefined && Number.isFinite(pending) && pending > 0 ? pending : null;
+}
+
+/** The measured fee rate for one position, shared by the cadence and the dwell. */
+function feeRateFor(
+  rt: LiveProgramRuntime,
+  position: {
+    readonly positionId: string;
+    readonly poolAddress: string;
+    readonly lastFeeClaimAt: number;
+    readonly depositedUsd: number;
+  },
+  nowMs: number,
+): number | null {
+  const measured = measuredFeeRateUsdPerMs({
+    pendingFeesUsd: pendingFeesUsdFor(rt, position),
+    sinceLastClaimMs: Math.max(nowMs - position.lastFeeClaimAt, 0),
+    feeAprPct: rt.poolFeeAprByAddress.get(position.poolAddress)?.feeAprPct,
+    positionSizeUsd: position.depositedUsd,
+  });
+  return measured?.rate ?? null;
+}
+
 /**
- * Claim cadence for one position, from its measured fee rate — its own realized
- * accrual once it has claimed, else the pool's measured fee APR against this
- * position's size.
+ * Claim cadence for one position, from its measured fee rate: the accrual window
+ * since its last claim when that is measurable, else the pool's measured fee APR
+ * against this position's size.
  */
 export function claimIntervalMsForPosition(
   rt: LiveProgramRuntime,
   position: {
+    readonly positionId: string;
     readonly poolAddress: string;
-    readonly timestamp: number;
-    readonly cumulativeFeesClaimedUsd: number;
+    readonly lastFeeClaimAt: number;
     readonly depositedUsd: number;
   },
   nowMs: number,
 ): DerivedNumber {
-  const measured = measuredFeeRateUsdPerMs({
-    accruedFeesUsd: position.cumulativeFeesClaimedUsd,
-    ageMs: Math.max(nowMs - position.timestamp, 0),
-    feeAprPct: rt.poolFeeAprByAddress.get(position.poolAddress)?.feeAprPct,
-    positionSizeUsd: position.depositedUsd,
-  });
   return deriveClaimIntervalMs({
     gateFloorUsd: rt.derivedMoney.gateFloorUsd,
-    feeRateUsdPerMs: measured?.rate ?? null,
+    feeRateUsdPerMs: feeRateFor(rt, position, nowMs),
     configuredMs: rt.config.feeClaimIntervalMs,
   });
 }
 
-/** Rebalance dwell for one position, from the exit-maturity break-even identity. */
+/** Rebalance dwell for one position, from the same measured rate. */
 export function rebalanceIntervalMsForPosition(
   rt: LiveProgramRuntime,
   position: {
-    readonly timestamp: number;
-    readonly cumulativeFeesClaimedUsd: number;
+    readonly positionId: string;
+    readonly poolAddress: string;
+    readonly lastFeeClaimAt: number;
     readonly depositedUsd: number;
   },
   nowMs: number,
 ): DerivedNumber {
   return deriveRebalanceIntervalMs({
-    ageMs: Math.max(nowMs - position.timestamp, 0),
-    accruedFeesUsd: position.cumulativeFeesClaimedUsd,
-    positionSizeUsd: position.depositedUsd,
-    costs: rt.derivedMoney.costs,
+    roundTripCostUsd: economicExitRoundTripCostUsd({
+      positionSizeUsd: position.depositedUsd,
+      ageMs: Math.max(nowMs - position.lastFeeClaimAt, 0),
+      costs: rt.derivedMoney.costs,
+    }),
+    feeRateUsdPerMs: feeRateFor(rt, position, nowMs),
     configuredMs: rt.config.minRebalanceIntervalMs,
   });
 }

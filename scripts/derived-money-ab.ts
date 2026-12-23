@@ -43,6 +43,7 @@ import {
 } from "../engine/entry-sizing.js";
 import { economicExitRoundTripCostUsd, type CloseCostKnobs } from "../engine/hold-policy.js";
 import { evaluateHarvestGate } from "../engine/cycle/paper-economics.js";
+import { evaluateCompoundGate } from "../engine/risk-service.js";
 
 const DAY_MS = 86_400_000;
 
@@ -182,6 +183,14 @@ const POSITION_LIFE_DAYS = 3;
 /** The shipped `maxPerPoolAllocationPct` default — the compounding cap. */
 const MAX_PER_POOL_ALLOCATION_PCT = 0.4;
 
+/** The shipped compound gate: $0.50 minimum, $0.05 gas buffer, and a compound
+ *  transaction priced like a rebalance (`REBALANCE_GAS_COST_SOL` at $200/SOL). */
+const COMPOUND_GATE = {
+  minCompoundFeesUsd: 0.5,
+  compoundGasBufferUsd: 0.05,
+  rebalanceGasCostUsd: 0.00003 * 200,
+} as const;
+
 function admitsEntry(arm: ArmId, sizeUsd: number, pool: PoolFixture): boolean {
   const expected = expectedEnterProfitUsd({
     dailyFeesUsd: poolDailyFeesUsd(pool),
@@ -214,8 +223,8 @@ function claimIntervalMs(arm: ArmId, position: Position, nowMs: number): number 
   if (arm === "configured") return CONFIG.feeClaimIntervalMs;
   const pool = UNIVERSE.find((p) => p.pool === position.pool);
   const measured = measuredFeeRateUsdPerMs({
-    accruedFeesUsd: position.claimedFeesUsd,
-    ageMs: nowMs - position.openedAtMs,
+    pendingFeesUsd: Math.max(0, position.accruedFeesUsd - position.claimedFeesUsd),
+    sinceLastClaimMs: nowMs - position.lastActionAtMs,
     feeAprPct: pool?.feeAprPct ?? null,
     positionSizeUsd: position.sizeUsd,
   });
@@ -228,11 +237,20 @@ function claimIntervalMs(arm: ArmId, position: Position, nowMs: number): number 
 
 function rebalanceDwellMs(arm: ArmId, position: Position, nowMs: number): number {
   if (arm === "configured") return CONFIG.minRebalanceIntervalMs;
-  return deriveRebalanceIntervalMs({
-    ageMs: nowMs - position.openedAtMs,
-    accruedFeesUsd: position.capturedFeesUsd,
+  const pool = UNIVERSE.find((p) => p.pool === position.pool);
+  const measured = measuredFeeRateUsdPerMs({
+    pendingFeesUsd: Math.max(0, position.accruedFeesUsd - position.claimedFeesUsd),
+    sinceLastClaimMs: nowMs - position.lastActionAtMs,
+    feeAprPct: pool?.feeAprPct ?? null,
     positionSizeUsd: position.sizeUsd,
-    costs: COSTS,
+  });
+  return deriveRebalanceIntervalMs({
+    roundTripCostUsd: economicExitRoundTripCostUsd({
+      positionSizeUsd: position.sizeUsd,
+      ageMs: nowMs - position.openedAtMs,
+      costs: COSTS,
+    }),
+    feeRateUsdPerMs: measured?.rate ?? null,
     configuredMs: CONFIG.minRebalanceIntervalMs,
   }).value;
 }
@@ -349,10 +367,12 @@ function claimFees(book: Book, position: Position, pending: number, nowMs: numbe
   position.capturedFeesUsd += captured;
   book.capturedFeesUsd += captured;
   position.lastActionAtMs = nowMs;
-  // AUTO_COMPOUND_FEES is on for both arms: claimed fees are re-deployed into
-  // the position while the shipped per-pool allocation cap leaves room. This is
-  // the ONLY way a shorter claim cadence can pay — it compounds sooner — so
-  // leaving it out would score the cadence change as pure extra tx cost.
+  // AUTO_COMPOUND_FEES is on for both arms, behind the ENGINE's own gate: the
+  // claimed balance must clear minCompound + gas buffer + a compound tx before
+  // anything is re-deployed. Skipping the gate would credit the shorter cadence
+  // with compounding opportunities the engine would defer.
+  const compound = evaluateCompoundGate({ netFeesUsd: captured, ...COMPOUND_GATE });
+  if (!compound.approved) return;
   const poolExposureUsd = book.positions
     .filter((p) => p.pool === position.pool)
     .reduce((sum, p) => sum + p.sizeUsd, 0);
@@ -373,31 +393,62 @@ function maybeRebalance(book: Book, position: Position, nowMs: number): void {
   position.lastRebalanceAtMs = nowMs;
 }
 
-function runArm(arm: ArmId, regime: CostRegime): ArmResult {
+/** The arm's reserves and the capital they leave spendable. */
+interface ReserveLimits {
+  readonly entryReserve: number;
+  readonly gasReserve: number;
+  readonly deployableUsd: number;
+  readonly entryFitsWallet: () => boolean;
+  readonly bindings: ReadonlyArray<string>;
+}
+
+function reserveLimits(arm: ArmId, regime: CostRegime): ReserveLimits {
+  // Samples are LAMPORTS at the price that applied when they were recorded, as
+  // production reads them; the harness converts its USD fixtures once.
   const reserves = deriveSolReserves({
-    entryOverheadUsdSamples: [regime.entryOverheadUsd],
-    prepTxFeeUsdSamples: [regime.prepTxFeeUsd],
-    solPriceUsd: regime.solPriceUsd,
+    entryOverheadLamportsSamples: [(regime.entryOverheadUsd / regime.solPriceUsd) * 1e9],
+    prepTxFeeLamportsSamples: [(regime.prepTxFeeUsd / regime.solPriceUsd) * 1e9],
     configuredMinEntryLamports: CONFIG.solMinEntryLamports,
     configuredGasReserveLamports: CONFIG.solGasReserveLamports,
   });
   const entryReserve = arm === "configured" ? CONFIG.solMinEntryLamports : reserves.minEntry.value;
   const gasReserve =
     arm === "configured" ? CONFIG.solGasReserveLamports : reserves.gasReserve.value;
-  // The arm spends what the derived reserves leave behind: a larger reserve is
-  // real capital that cannot be deployed.
-  const reservedUsd = (entryReserve / 1e9) * regime.solPriceUsd;
-  const deployableUsd = Math.max(0, BOOK_USD - reservedUsd);
+  // Production shape: the GAS reserve is deducted from spendable SOL
+  // (`freeEntrySolLamports(native, gasReserve)`), while the ENTRY reserve is a
+  // gate the entry must clear, not a second deduction. Mirroring both matters —
+  // a gas reserve that only gets reported cannot make a measured prep fee affect
+  // admission or expectancy at all.
+  const deployableUsd = Math.max(0, BOOK_USD - (gasReserve / 1e9) * regime.solPriceUsd);
+  const entryReserveUsd = (entryReserve / 1e9) * regime.solPriceUsd;
+  return {
+    entryReserve,
+    gasReserve,
+    deployableUsd,
+    entryFitsWallet: () => deployableUsd >= entryReserveUsd,
+    bindings: [
+      `entry reserve ${entryReserve} (${arm === "configured" ? "configured" : reserves.minEntry.binding})`,
+      `gas reserve ${gasReserve} (${arm === "configured" ? "configured" : reserves.gasReserve.binding})`,
+    ],
+  };
+}
+
+function runArm(arm: ArmId, regime: CostRegime): ArmResult {
+  const limits = reserveLimits(arm, regime);
+  const { entryReserve, gasReserve, deployableUsd } = limits;
 
   const book = emptyBook(arm);
   const cycles = Math.round((HORIZON_DAYS * DAY_MS) / CYCLE_MS);
   for (let cycle = 0; cycle < cycles; cycle++) {
     const nowMs = cycle * CYCLE_MS;
     rotateOutCompleted(book, nowMs);
+    // Dollar-days, not book-fraction-days: the rates below divide USD by this,
+    // so normalising here would inflate every per-dollar-day figure by the book
+    // size while looking like a comparable number.
     for (const position of book.positions) {
-      book.deployedDollarDays += (position.sizeUsd / BOOK_USD) * (CYCLE_MS / DAY_MS);
+      book.deployedDollarDays += position.sizeUsd * (CYCLE_MS / DAY_MS);
     }
-    tryEnter(book, deployableUsd, nowMs);
+    if (limits.entryFitsWallet()) tryEnter(book, deployableUsd, nowMs);
     stepPositions(book, nowMs);
   }
 
@@ -405,7 +456,7 @@ function runArm(arm: ArmId, regime: CostRegime): ArmResult {
   for (const position of book.positions) {
     book.closeCostsUsd += economicExitRoundTripCostUsd({
       positionSizeUsd: position.sizeUsd,
-      ageMs: HORIZON_DAYS * DAY_MS,
+      ageMs: Math.max(0, HORIZON_DAYS * DAY_MS - position.openedAtMs),
       costs: COSTS,
     });
     const swept = Math.max(0, position.accruedFeesUsd - position.claimedFeesUsd) * 0.95;
@@ -431,10 +482,7 @@ function runArm(arm: ArmId, regime: CostRegime): ArmResult {
       book.deployedDollarDays > 0 ? book.capturedFeesUsd / book.deployedDollarDays : 0,
     solEntryReserve: entryReserve,
     solGasReserve: gasReserve,
-    auditRowInputs: [
-      `entry reserve ${entryReserve} (${arm === "configured" ? "configured" : reserves.minEntry.binding})`,
-      `gas reserve ${gasReserve} (${arm === "configured" ? "configured" : reserves.gasReserve.binding})`,
-    ],
+    auditRowInputs: limits.bindings,
   };
 }
 
