@@ -88,3 +88,112 @@ export const LP_SCORE_CURVES = {
   lossControlDecayPct: LP_SCORE_LOSS_CONTROL_DECAY_PCT,
   weights: LP_SCORE_WEIGHTS,
 } as const;
+
+// ─── Curve derivatives and inversions (the lever surface) ───────────────────
+
+export function round4(value: number): number {
+  return Math.round(value * 10_000) / 10_000;
+}
+
+/** Raw-blend inversions need more digits: the concave exponent amplifies error. */
+function round6(value: number): number {
+  return Math.round(value * 1_000_000) / 1_000_000;
+}
+
+function clampScore(value: number | null): number | null {
+  if (value === null || !Number.isFinite(value)) return null;
+  return Math.min(100, Math.max(0, value));
+}
+
+function finiteOrNull(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) ? value : null;
+}
+/**
+ * Weighted points per +1 unit of positive gross PnL. d/dg of the saturating
+ * curve is (100 - score) / reference, so the headroom itself is the derivative.
+ */
+export function profitLeverSensitivity(
+  score: number | null,
+  currency: LpScoreCurrency,
+): number | null {
+  const current = clampScore(score);
+  if (current === null) return null;
+  const reference = LP_SCORE_CURVES.profitReference[currency];
+  return round4((LP_SCORE_CURVES.weights.profitEarned * (100 - current)) / reference);
+}
+
+/** Gross profit needed to reach `score` on the profit curve (curve inverted). */
+export function requiredProfitForScore(
+  score: number | null,
+  currency: LpScoreCurrency,
+): number | null {
+  const current = clampScore(score);
+  if (current === null || current >= 100) return null;
+  return round4(-LP_SCORE_CURVES.profitReference[currency] * Math.log(1 - current / 100));
+}
+
+/** Weighted points per +1pp of gross return on time-weighted capital at work. */
+export function capitalEfficiencyLeverSensitivity(score: number | null): number | null {
+  const current = clampScore(score);
+  if (current === null) return null;
+  const reference = LP_SCORE_CURVES.capitalEfficiencyReferencePct;
+  return round4((LP_SCORE_CURVES.weights.capitalEfficiency * (100 - current)) / reference);
+}
+
+/** Gross return on capital at work (%) needed to reach `score` on the curve. */
+export function requiredCapitalEfficiencyForScore(score: number | null): number | null {
+  const current = clampScore(score);
+  if (current === null || current >= 100) return null;
+  return round4(-LP_SCORE_CURVES.capitalEfficiencyReferencePct * Math.log(1 - current / 100));
+}
+
+/**
+ * Weighted points per +1 unit of RETAINED fee dollars (fee income that
+ * survived liquidity losses). The curve is linear inside its clamp, so the
+ * derivative is flat until retention tops out; a zero denominator means the
+ * dimension cannot move at all.
+ */
+export function feeEfficiencyLeverSensitivity(denominator: number | null): number | null {
+  const size = finiteOrNull(denominator);
+  if (size === null || !(size > 0)) return null;
+  return round4((LP_SCORE_CURVES.weights.feeEfficiency * 100) / size);
+}
+
+/**
+ * Weighted points per +1 unit of the consistency raw blend (0..1). The concave
+ * curve's derivative is unbounded at raw = 0, so the caller passes the score
+ * and the raw is inverted from it; a zero score therefore reports no
+ * sensitivity instead of an infinite one.
+ */
+export function consistencyLeverSensitivity(score: number | null): number | null {
+  const current = clampScore(score);
+  if (current === null || current <= 0) return null;
+  const exponent = LP_SCORE_CURVES.consistencyExponent;
+  const raw = Math.pow(current / 100, 1 / exponent);
+  if (!(raw > 0)) return null;
+  const derivative = 100 * exponent * Math.pow(raw, exponent - 1);
+  return round4(LP_SCORE_CURVES.weights.consistency * derivative);
+}
+
+/** Raw consistency blend (0..1) that produces `score` (curve inverted). */
+export function requiredConsistencyRawForScore(score: number | null): number | null {
+  const current = clampScore(score);
+  if (current === null || current <= 0) return null;
+  return round6(Math.pow(current / 100, 1 / LP_SCORE_CURVES.consistencyExponent));
+}
+
+/** Weighted points per +1pp of worst realized depth (negative: deeper = worse). */
+export function lossControlLeverSensitivity(score: number | null): number | null {
+  const current = clampScore(score);
+  if (current === null) return null;
+  return round4(
+    -(LP_SCORE_CURVES.weights.lossControl * current) / LP_SCORE_CURVES.lossControlDecayPct,
+  );
+}
+
+/** Worst-depth percent that produces `score` on the decay curve (inverted). */
+export function requiredDepthForScore(score: number | null): number | null {
+  const current = clampScore(score);
+  if (current === null || current <= 0) return null;
+  return round4(-LP_SCORE_CURVES.lossControlDecayPct * Math.log(current / 100));
+}

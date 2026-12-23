@@ -5,9 +5,8 @@ import { DbService } from "../engine/services.js";
 import { buildReportAnalytics } from "../engine/report-analytics.js";
 import { validateCliEnvelope } from "../engine/harness-contracts.js";
 import { formatReportText } from "../cli/report.js";
-import { LP_SCORE_CURVES } from "../engine/lp-score-curves.js";
 import {
-  buildLpScoreLevers,
+  LP_SCORE_CURVES,
   capitalEfficiencyLeverSensitivity,
   consistencyLeverSensitivity,
   feeEfficiencyLeverSensitivity,
@@ -17,7 +16,8 @@ import {
   requiredConsistencyRawForScore,
   requiredDepthForScore,
   requiredProfitForScore,
-} from "../engine/lp-score-levers.js";
+} from "../engine/lp-score-curves.js";
+import { buildLpScoreLevers } from "../engine/lp-score-levers.js";
 import type { LpScoreDimensions, LpScoreResult } from "../engine/lp-score-types.js";
 import { makePosition } from "./helpers.js";
 
