@@ -2095,9 +2095,10 @@ mod config {
     /// Portfolio-wide concurrent-position cap (TS default 3; soak unit runs 8).
     pub const MAX_OPEN_POSITIONS_DEFAULT: i64 = 3;
     pub const MAX_OPEN_POSITIONS_MIN: i64 = 1;
-    /// Mirrors engine/config-service.ts validatedNumber("MAX_POSITIONS_PER_POOL", 1, 2).
-    /// Per-pool concurrent-position cap (TS default 2; legacy single-position = 1).
-    pub const MAX_POSITIONS_PER_POOL_DEFAULT: i64 = 2;
+    /// Mirrors engine/config/sections/strategy.ts validatedNumber("MAX_POSITIONS_PER_POOL", 1, 1).
+    /// Per-pool concurrent-position cap (TS default 1 since #782; raise to 2
+    /// for deliberate stacking / tight+wide ladder legs).
+    pub const MAX_POSITIONS_PER_POOL_DEFAULT: i64 = 1;
     pub const MAX_POSITIONS_PER_POOL_MIN: i64 = 1;
     /// Mirrors engine/config-service.ts REALIZED_PNL_HALT_* — the anti-bleed
     /// breaker: while trailing realized PnL over the last `window` closed
@@ -2797,7 +2798,7 @@ mod config {
         }
     }
 
-    /// Parse-or-default for `MAX_POSITIONS_PER_POOL`. Absent -> 2 (TS
+    /// Parse-or-default for `MAX_POSITIONS_PER_POOL`. Absent -> 1 (TS
     /// fallback); garbage/below-1 -> `Err` (same fail-closed shape as
     /// `parse_max_open_positions`). Only feeds the pool-capacity shadow log.
     pub fn parse_max_positions_per_pool(raw: Option<&str>) -> Result<i64, String> {
@@ -8652,8 +8653,8 @@ mod tests {
         assert_eq!(parse_max_negative_drift_bins(None), Ok(-8.0));
         // Mirrors validatedNumber("MAX_OPEN_POSITIONS", 1, 3): absent -> 3.
         assert_eq!(parse_max_open_positions(None), Ok(3));
-        // Mirrors validatedNumber("MAX_POSITIONS_PER_POOL", 1, 2): absent -> 2.
-        assert_eq!(parse_max_positions_per_pool(None), Ok(2));
+        // Mirrors validatedNumber("MAX_POSITIONS_PER_POOL", 1, 1): absent -> 1.
+        assert_eq!(parse_max_positions_per_pool(None), Ok(1));
         // Mirrors validatedNumber("STOP_LOSS_PCT", 0, 0.15): absent -> 0.15.
         assert_eq!(parse_stop_loss_pct(None), Ok(0.15));
         // Mirrors validatedNumber("MAX_PER_POOL_ALLOCATION_PCT", 0, 0.4, 1.0): absent -> 0.4.
@@ -8816,15 +8817,15 @@ mod tests {
         }
         assert_eq!(parse_max_open_positions(Some("1")), Ok(1)); // min edge
         assert_eq!(parse_max_open_positions(Some("8")), Ok(8)); // soak-unit shape
-        assert_eq!(parse_max_positions_per_pool(None), Ok(2));
+        assert_eq!(parse_max_positions_per_pool(None), Ok(1));
         for bad in ["", "abc", "0", "-1"] {
             assert!(
                 parse_max_positions_per_pool(Some(bad)).is_err(),
                 "max-per-pool {bad:?} fails closed"
             );
         }
-        assert_eq!(parse_max_positions_per_pool(Some("1")), Ok(1)); // legacy single-position edge
-        assert_eq!(parse_max_positions_per_pool(Some("2")), Ok(2)); // default edge
+        assert_eq!(parse_max_positions_per_pool(Some("1")), Ok(1)); // default single-position edge
+        assert_eq!(parse_max_positions_per_pool(Some("2")), Ok(2)); // explicit stacking cap
         assert_eq!(parse_stop_loss_pct(None), Ok(0.15));
         for bad in ["", "abc", "-0.1", "NaN", "inf"] {
             assert!(
