@@ -117,7 +117,9 @@ adds the non-secret strategy thresholds summary. `prism feedback --github`
 CLI. Agent flow: call `prism_feedback` (or `prism feedback --github --dry-run
 --json`), show the draft/pre-filled URL to the human, and let the human submit.
 
-Modes (`AGENT_PROPOSAL_MODE`, default `autonomous`; anything else falls
+Modes (`AGENT_PROPOSAL_MODE`, default `autonomous`. Legacy `veto`/`suggest`/`full`
+fail config load with a `ConfigError` — run `prism config migrate` to rewrite
+them to `supervised`/`autonomous`; other unrecognized values warn and fall
 back to `autonomous`):
 
 | Mode | Applied? | Meaning |

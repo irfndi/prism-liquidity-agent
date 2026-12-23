@@ -301,7 +301,7 @@ Prism never connects back to a harness. Control flows one way: the external harn
 - **HTTP status API** — read-only GET on `127.0.0.1:AGENT_HTTP_PORT` (`engine/http-status-server.ts`): `GET /health`, `/status`, `/positions`, `/decisions`, `/config`, `/agent-policy`. Non-GET returns 405; the old POST propose/approve endpoints are gone — writes go through the CLI/MCP DB queue. Loopback-only; reads are unauthenticated on 127.0.0.1 by design (single-user box).
 - **Proposal queue** — SQLite table `proposals` (migration v38 in `engine/db.ts`). Rows carry `pending` → `approved`/`rejected` status plus `proposed_at`/`expires_at`, and expire by `AGENT_PROPOSAL_STALE_MS`. Writes never touch the scan loop synchronously.
 
-**Proposal modes** (`AGENT_PROPOSAL_MODE`, default `autonomous`; any other value falls back to `autonomous` in `engine/config-service.ts`):
+**Proposal modes** (`AGENT_PROPOSAL_MODE`, default `autonomous`. Legacy `veto`/`suggest`/`full` fail config load with a `ConfigError` — use `supervised` for human approval or run `prism config migrate` to rewrite them; other unrecognized values warn and fall back to `autonomous` in `engine/config-service.ts`):
 
 | Mode | Applied to execution? | Authority |
 | --- | --- | --- |
