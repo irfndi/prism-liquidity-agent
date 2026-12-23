@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  SDK_FREE_ROOTS,
   allowedCycleReason,
   brokenRule,
   cycleKey,
@@ -17,6 +18,7 @@ import {
   resolveRelativeImport,
   specifiersIn,
   staleAllowedKeys,
+  staticSdkChain,
 } from "../scripts/check-import-boundaries.js";
 
 describe("specifiersIn (scanner)", () => {
@@ -221,5 +223,44 @@ describe("cycle allowlist identity (negative controls)", () => {
     };
     const files = ["engine", "cli", "ops"].flatMap(tsFiles).sort();
     expect(findImportCycles(files)).toEqual([]);
+  });
+});
+
+describe("cold-start boundary (#578): light command paths stay off the Solana SDK", () => {
+  it("flags a static chain into the SDK graph, however deep, and reports the chain", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-sdk-chain-"));
+    try {
+      const root = path.join(dir, "runtime.ts");
+      const middle = path.join(dir, "adapter.ts");
+      writeFileSync(middle, 'import DLMM from "@meteora-ag/dlmm";\n');
+      writeFileSync(root, 'import { x } from "./adapter.js";\n');
+      // The bug this catches: a shared CLI module (root) regaining the eager
+      // adapter edge. The guard must name the whole chain, not just the leaf.
+      expect(staticSdkChain(root)).toEqual([root, middle, "@meteora-ag/dlmm"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not flag a dynamic import, which is the supported lazy shape", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-sdk-lazy-"));
+    try {
+      const root = path.join(dir, "runtime.ts");
+      writeFileSync(root, 'export async function load() { return import("./adapter.js"); }\n');
+      writeFileSync(path.join(dir, "adapter.ts"), 'import DLMM from "@meteora-ag/dlmm";\n');
+      expect(staticSdkChain(root)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the real cold-start roots free of static SDK imports", () => {
+    const root = fileURLToPath(new URL("../", import.meta.url));
+    for (const entry of SDK_FREE_ROOTS) {
+      expect({ entry, chain: staticSdkChain(path.join(root, entry)) }).toEqual({
+        entry,
+        chain: null,
+      });
+    }
   });
 });

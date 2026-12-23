@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { Effect } from "effect";
-import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
+import { failOpenPromise } from "./promise-seam.js";
 import type { AppConfig } from "./config-service.js";
 import type { HarnessPositionSnapshot, PositionRecord } from "./db-service.js";
 import type {
@@ -323,10 +323,22 @@ function formatAge(nowMs: number, timestampMs: number): string {
   return `${minutes}m`;
 }
 
-function deriveWalletAddress(config: AppConfig): string | null {
+/**
+ * Derive the wallet address from the configured secret key.
+ *
+ * `@solana/web3.js` is imported HERE, not at module scope: this read model backs
+ * the status/feedback/MCP read surfaces, and a static import charged the whole
+ * web3 evaluation (~70 ms / ~40 MB RSS) to every command that renders status —
+ * including DB-only runs that never reach this function with a key configured
+ * (issue #578). Derivation is unchanged: same `Keypair.fromSecretKey` →
+ * `publicKey.toBase58()` result, still returning null on an empty or
+ * unparseable key.
+ */
+async function deriveWalletAddress(config: AppConfig): Promise<string | null> {
   const key = config.walletPrivateKey?.trim() ?? "";
   if (key === "") return null;
   try {
+    const { Keypair } = await import("@solana/web3.js");
     return Keypair.fromSecretKey(bs58.decode(key)).publicKey.toBase58();
   } catch {
     return null;
@@ -1250,7 +1262,11 @@ export function readHarnessReadModel(
     const now = input.now ?? Date.now();
     const decisionLimit = Math.max(1, Math.min(100, Math.trunc(input.decisionLimit ?? 20)));
     const configDir = input.configDir ?? process.env.PRISM_CONFIG_DIR ?? getPrismUserConfigDir();
-    const walletAddress = deriveWalletAddress(config);
+    const walletAddress = yield* failOpenPromise(
+      "harness-read-model.deriveWalletAddress",
+      () => deriveWalletAddress(config),
+      () => null,
+    );
     const autonomousWalletAddress = walletAddress ?? "paper";
 
     const positionSnapshot = yield* readPositionSnapshot(db);

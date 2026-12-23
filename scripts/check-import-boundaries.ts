@@ -148,6 +148,58 @@ function isFile(path: string): boolean {
 }
 
 /**
+ * Cold-start boundary (issue #578): modules on the light-command path must not
+ * STATICALLY reach the Solana SDK graph.
+ *
+ * `cli/runtime.ts` is imported by every CLI command group and
+ * `engine/harness-read-model.ts` backs the DB-only status/feedback/MCP read, so
+ * a static chain from either into `@meteora-ag/dlmm`, `@coral-xyz/anchor` or
+ * `@solana/web3.js` charges ~250 ms cold start and ~45 MB RSS to commands that
+ * never touch a pool (`prism proposals`, `prism status --offline`, …).
+ * A dynamic `import()` at the point of use is the supported shape.
+ */
+export const SDK_FREE_ROOTS: ReadonlyArray<string> = [
+  "cli/runtime.ts",
+  "engine/harness-read-model.ts",
+];
+
+export const SDK_PACKAGES: ReadonlyArray<string> = [
+  "@meteora-ag/dlmm",
+  "@coral-xyz/anchor",
+  "@solana/web3.js",
+];
+
+/** Static-only import/export specifiers (dynamic `import()` is deliberately excluded). */
+const STATIC_IMPORT_RE =
+  /(?:^|\n)\s*(?:import|export)\s+(?:type\s+)?(?:[^"'`;]*?\sfrom\s*)?["']([^"']+)["']/g;
+
+/**
+ * Static-import chain from `entry` into an SDK package, or null when the entry
+ * stays SDK-free. Exported so the negative controls in
+ * bench/import-boundaries.test.ts can prove a reintroduced eager edge is caught.
+ */
+export function staticSdkChain(entry: string): string[] | null {
+  const seen = new Set<string>();
+  const stack: Array<{ readonly file: string; readonly chain: string[] }> = [
+    { file: entry, chain: [entry] },
+  ];
+  while (stack.length > 0) {
+    const next = stack.pop();
+    if (next === undefined) break;
+    const { file, chain } = next;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    for (const match of readFileSync(file, "utf8").matchAll(STATIC_IMPORT_RE)) {
+      const specifier = match[1] ?? "";
+      if (SDK_PACKAGES.includes(specifier)) return [...chain, specifier];
+      const target = resolveRelativeImport(file, specifier);
+      if (target !== null) stack.push({ file: target, chain: [...chain, target] });
+    }
+  }
+  return null;
+}
+
+/**
  * Resolve a relative specifier against the source tree, mirroring TypeScript's
  * NodeNext/`.js`-specifier convention: `./x.js` may name `x.ts`, and a
  * directory specifier may name its `index.ts`. Returns null for bare packages,
@@ -346,6 +398,22 @@ function reportCycles(cycles: ReadonlyArray<ImportCycle>, quiet: boolean): boole
   return failed;
 }
 
+function reportSdkChains(): boolean {
+  let failed = false;
+  for (const root of SDK_FREE_ROOTS) {
+    const chain = staticSdkChain(root);
+    if (chain === null) continue;
+    console.error(`${root}: ${chain.join(" -> ")}  (cold-start: static Solana SDK import)`);
+    failed = true;
+  }
+  if (failed) {
+    console.error(
+      "\ncold-start boundary violation(s): import the SDK dynamically at the point of use.",
+    );
+  }
+  return failed;
+}
+
 function main(): void {
   const quiet = process.argv.includes("--quiet");
   const files = ["engine", "cli", "ops", "scripts"].flatMap(tsFiles);
@@ -355,8 +423,9 @@ function main(): void {
     ["engine/", "cli/", "ops/"].some((prefix) => file.startsWith(prefix)),
   );
   const boundaryFailed = reportViolations(files.flatMap(checkFile));
+  const sdkFailed = reportSdkChains();
   const cycleFailed = reportCycles(findImportCycles(cycleFiles), quiet);
-  if (boundaryFailed || cycleFailed) process.exit(1);
+  if (boundaryFailed || sdkFailed || cycleFailed) process.exit(1);
   if (!quiet)
     console.log(
       `import boundaries ok (${files.length} files scanned, 0 cycles, 0 allowlisted SCCs)`,

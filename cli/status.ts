@@ -10,7 +10,6 @@ import {
   type HarnessSafetyPauseView,
   type SolEquityStatusView,
 } from "../engine/harness-read-model.js";
-import { readCliSolPriceUsd, readCliWalletBalance } from "./portfolio.js";
 import { type CapitalEfficiency } from "../engine/capital-efficiency.js";
 import {
   parseSystemOneLocalSkips,
@@ -30,7 +29,8 @@ import { createLogger } from "../engine/logger.js";
 import { resolveEffectivePubkey } from "./wallet.js";
 import type { DbApi } from "../engine/services.js";
 import type { SettlementJobRecord } from "../engine/types.js";
-import { buildCliStatusCoreLayer, resolveCliDbPath } from "./runtime.js";
+import { readCliSolPriceUsd, readCliWalletBalance } from "./portfolio.js";
+import { resolveCliDbPath } from "./runtime.js";
 
 export { buildSolEquityView };
 export type { SolEquityStatusView };
@@ -716,7 +716,10 @@ running. --offline skips wallet/SOL RPC reads for instant DB-only results.`,
       try {
         const limit = parseStatusLimit(opts.limit);
         const offline = opts.offline === true;
-        const layer = buildCliStatusCoreLayer(resolveCliDbPath());
+        // The adapter graph (Solana SDK) is awaited at RUN time instead of
+        // being imported by `cli/runtime.ts`, which every command group
+        // imports — so groups that never touch a pool stay off it (#578).
+        const { buildCliStatusCoreLayer } = await import("./runtime-adapter.js");
         await Effect.runPromise(
           Effect.gen(function* () {
             const db = yield* DbService;
@@ -800,7 +803,7 @@ running. --offline skips wallet/SOL RPC reads for instant DB-only results.`,
             console.log(
               [...base.slice(0, splitAt), ...settlementLines, ...base.slice(splitAt)].join("\n"),
             );
-          }).pipe(Effect.provide(layer)),
+          }).pipe(Effect.provide(buildCliStatusCoreLayer(resolveCliDbPath()))),
         );
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
