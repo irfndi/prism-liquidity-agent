@@ -26,7 +26,7 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { defaultAppConfig } from "./helpers.js";
 import { readHarnessReadModel } from "../engine/harness-read-model.js";
-import { walletScopeFor } from "../engine/wallet-scope.js";
+import { UNDECODABLE_KEY_REASON, walletScopeFor } from "../engine/wallet-scope.js";
 
 const LOAD_FAILURE = {
   kind: "sdk-load-failed" as const,
@@ -50,13 +50,20 @@ describe("walletScopeFor", () => {
     });
   });
 
-  it("reports no error for an unset wallet, an unparseable key, or a derived address", () => {
-    expect(walletScopeFor({ kind: "unset" }, false)).toEqual({
+  it("fails a LIVE agent on an undecodable configured key instead of reading paper", () => {
+    expect(walletScopeFor({ kind: "unparseable" }, false)).toEqual({
+      kind: "fail",
+      message: `${UNDECODABLE_KEY_REASON}; refusing to report a paper-scoped read for a live agent`,
+    });
+    expect(walletScopeFor({ kind: "unparseable" }, true)).toEqual({
       kind: "use",
       walletAddress: null,
-      walletAddressError: null,
+      walletAddressError: UNDECODABLE_KEY_REASON,
     });
-    expect(walletScopeFor({ kind: "unparseable" }, false)).toEqual({
+  });
+
+  it("reports no error for an unset wallet or a derived address", () => {
+    expect(walletScopeFor({ kind: "unset" }, false)).toEqual({
       kind: "use",
       walletAddress: null,
       walletAddressError: null,

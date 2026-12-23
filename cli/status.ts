@@ -306,11 +306,19 @@ function statusCoreLines(model: HarnessReadModel): string[] {
 
 function statusDiagnosticLines(model: HarnessReadModel, systemOne: SystemOneStatusJson): string[] {
   const effectiveWallet = resolveEffectivePubkey();
+  // A configured wallet whose SDK failed to load (or whose key will not decode)
+  // is NOT a paper run: say so where the read model reports the paper scope
+  // instead of staying silent. Skip it when the effective-key check above
+  // already reported the same cause, so the line is not printed twice.
+  const walletErrorLine = (): string[] => {
+    const effective = effectiveWallet?.error?.replace(/\.$/, "").trim();
+    const modeled = model.walletAddressError?.trim();
+    if (modeled === undefined || modeled === null || modeled === effective) return [];
+    return [`  Wallet error: ${modeled}`];
+  };
   const walletLines = [
     ...(effectiveWallet?.error ? [`  Wallet error: ${effectiveWallet.error}`] : []),
-    // A configured wallet whose SDK failed to load is NOT a paper run; say so
-    // where the read model reports the paper scope instead of staying silent.
-    ...(model.walletAddressError ? [`  Wallet error: ${model.walletAddressError}`] : []),
+    ...walletErrorLine(),
   ];
   const conflictLines = model.diagnostics
     .filter(isEntryCapDiagnostic)

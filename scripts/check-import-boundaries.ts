@@ -189,16 +189,51 @@ export const SDK_FREE_ROOTS: ReadonlyArray<SdkFreeRoot> = [
 ];
 
 /**
- * Static-only import/export specifiers for a VALUE binding.
+ * Static-only import/export statements for a VALUE binding.
  *
- * Dynamic `import()` is deliberately excluded, and so are the `import type` /
- * `export type` statement forms. Block comments may sit between the keyword and
- * the specifier (`import /* note *\/ "@solana/web3.js"` is a real static
- * import), and a specifier may be a package subpath
- * (`@solana/web3.js/lib/index.cjs.js`), so both are matched.
+ * Dynamic `import()` is deliberately excluded. Type-only declarations are
+ * classified, not pattern-excluded, so a value import whose default binding is
+ * named `type` (`import type from "pkg"`) is still caught. Block comments may
+ * sit anywhere in the clause (`import /* note *\/ "pkg"`), and a specifier may
+ * be a package subpath (`@solana/web3.js/lib/index.cjs.js`), so both are
+ * handled. Statement starts are recognised after a newline or `;`, because
+ * `import "a"; import "b";` is valid and both bindings are real.
  */
-const STATIC_IMPORT_RE =
-  /(?:^|[\n;])[ \t]*(?:import|export)(?![ \t]+type\b)\s+(?:[^"'`;]*?\sfrom\s*)?["']([^"']+)["']|(?:^|[\n;])[ \t]*(?:import|export)\s*(?:\/\*(?:(?!\*\/)[\s\S])*?\*\/\s*)+["']([^"']+)["']/g;
+const STATIC_CLAUSE_RE = /(?:^|[\n;])[ \t]*(?:import|export)\s+([^;]*?)\bfrom\s*["']([^"']+)["']/g;
+const SIDE_EFFECT_IMPORT_RE =
+  /(?:^|[\n;])[ \t]*import\s*(?:\/\*(?:(?!\*\/)[\s\S])*?\*\/\s*)*["']([^"']+)["']/g;
+
+/** Remove block and line comments so a commented clause still classifies. */
+function stripComments(clause: string): string {
+  return clause.replace(/\/\*(?:(?!\*\/)[\s\S])*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+}
+
+/**
+ * True when a statement clause is TYPE-ONLY (`import type { X }`, `import type X`,
+ * `export type { X }`). `import type from "pkg"` has an empty remainder and is a
+ * VALUE import of a default binding named `type`, as is `import type, { x }`.
+ */
+function isTypeOnlyClause(clause: string): boolean {
+  const match = /^type\b([\s\S]*)$/.exec(clause.trim());
+  if (match === null) return false;
+  const rest = (match[1] ?? "").trim();
+  if (rest === "" || rest.startsWith(",")) return false;
+  return true;
+}
+
+/** Static import specifiers of `source` in declaration order. */
+function staticImportSpecifiers(source: string): string[] {
+  const specifiers: string[] = [];
+  for (const match of source.matchAll(STATIC_CLAUSE_RE)) {
+    const clause = stripComments(match[1] ?? "");
+    if (isTypeOnlyClause(clause)) continue;
+    specifiers.push(match[2] ?? "");
+  }
+  for (const match of source.matchAll(SIDE_EFFECT_IMPORT_RE)) {
+    specifiers.push(match[1] ?? "");
+  }
+  return specifiers;
+}
 
 /** True when `specifier` names `pkg` or one of its subpaths. */
 function isWithinPackage(specifier: string, pkg: string): boolean {
@@ -225,8 +260,7 @@ export function staticSdkChain(
     const { file, chain } = next;
     if (seen.has(file)) continue;
     seen.add(file);
-    for (const match of readFileSync(file, "utf8").matchAll(STATIC_IMPORT_RE)) {
-      const specifier = match[1] ?? match[2] ?? "";
+    for (const specifier of staticImportSpecifiers(readFileSync(file, "utf8"))) {
       if (forbidden.some((pkg) => isWithinPackage(specifier, pkg))) {
         return [...chain, specifier];
       }

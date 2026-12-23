@@ -25,10 +25,14 @@ export type WalletScope =
 export const SDK_LOAD_FAILED_REASON =
   "@solana/web3.js failed to load, so the configured wallet address cannot be derived";
 
+export const UNDECODABLE_KEY_REASON =
+  "WALLET_PRIVATE_KEY is set but could not be decoded as a base58 private key";
+
 /**
  * Decide the wallet scope for a read model from the derivation outcome.
  *
- * Fail CLOSED for a live agent when the SDK load failed: the `paper` wallet
+ * Fail CLOSED for a live agent when a CONFIGURED wallet is unusable — the SDK
+ * module would not load, or the key will not decode: the `paper` wallet
  * namespace would otherwise scope candidates, operations, settlements and the
  * safety pause to the wrong account, and `safetyPauseReadFailed: false` would
  * present that wrong-scope emptiness as a clean read. A paper agent may still
@@ -39,14 +43,20 @@ export function walletScopeFor(
   resolution: WalletAddressResolution,
   paperTrading: boolean,
 ): WalletScope {
-  if (resolution.kind === "sdk-load-failed") {
+  const degraded =
+    resolution.kind === "sdk-load-failed"
+      ? resolution.message
+      : resolution.kind === "unparseable"
+        ? UNDECODABLE_KEY_REASON
+        : null;
+  if (degraded !== null) {
     if (!paperTrading) {
       return {
         kind: "fail",
-        message: `${resolution.message}; refusing to report a paper-scoped read for a live agent`,
+        message: `${degraded}; refusing to report a paper-scoped read for a live agent`,
       };
     }
-    return { kind: "use", walletAddress: null, walletAddressError: resolution.message };
+    return { kind: "use", walletAddress: null, walletAddressError: degraded };
   }
   return {
     kind: "use",

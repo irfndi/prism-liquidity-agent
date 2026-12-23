@@ -298,6 +298,19 @@ describe("cold-start boundary (#578): light command paths stay off the Solana SD
     }
   });
 
+  it("still flags a value import whose default binding is named `type`", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-sdk-type-binding-"));
+    try {
+      const root = path.join(dir, "default-named-type.ts");
+      // `import type from "pkg"` declares a VALUE binding called `type`; a
+      // pattern that strips anything starting with `type` misses it entirely.
+      writeFileSync(root, 'import type from "@meteora-ag/dlmm";\nconsole.log(type);\n');
+      expect(staticSdkChain(root)).toEqual([root, "@meteora-ag/dlmm"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("honours a per-root forbidden list (status may keep web3, never the adapter)", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "prism-sdk-root-"));
     try {
