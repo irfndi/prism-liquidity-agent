@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  findRetiredConfigTomlKeys,
   findUnknownConfigTomlKeys,
   formatUnknownConfigTomlKeysWarning,
   loadConfigTomlValues,
@@ -153,6 +154,17 @@ describe("unknown config.toml keys", () => {
     expect(warning).toContain("BOGUS_RETIRED_KEY");
     expect(warning).toContain("did you mean MIN_POOL_TVL_USD?");
     expect(formatUnknownConfigTomlKeysWarning([])).toBeNull();
+  });
+
+  it("classifies a retired key as retired, not unknown, in config.toml", () => {
+    // An upgrade leaves the old key behind; startup and the update advisory
+    // must not call it a typo.
+    const dir = makeConfigDir({
+      "config.toml": "SCAN_INTERVAL_MS = 60000\nIDLE_REDEPLOY_ENABLED = true\nBOGUS_KEY = 1\n",
+    });
+    const values = loadConfigTomlValues(dir).values;
+    expect(findUnknownConfigTomlKeys(values).map((item) => item.key)).toEqual(["BOGUS_KEY"]);
+    expect(findRetiredConfigTomlKeys(values)).toEqual(["IDLE_REDEPLOY_ENABLED"]);
   });
 });
 
