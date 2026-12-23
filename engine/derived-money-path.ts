@@ -40,7 +40,7 @@ export const ENTRY_TRANSACTION_COUNT = 5;
 export const GAS_RESERVE_TRANSACTION_COUNT = 6;
 
 /** Which clamp produced the value. `derived` means the measurement bound it. */
-export type DerivationBinding =
+type DerivationBinding =
   | "derived"
   | "static-floor"
   | "static-ceiling"
