@@ -119,7 +119,10 @@ describe("getMeasuredSolCostSamples — the reserve derivation has a live source
                LIMIT ?`,
           )
           .all(25),
-      ].map((rows) => (rows as Array<{ detail: string }>).map((r) => r.detail).join(" | "));
+      ].map((rows) =>
+        // SAFETY: `EXPLAIN QUERY PLAN` always returns rows shaped `{ detail }` in SQLite.
+        (rows as Array<{ detail: string }>).map((r) => r.detail).join(" | "),
+      );
       for (const plan of plans) {
         // Index-backed scans are fine (SQLite reports them as `SCAN … USING
         // INDEX`); a plain scan or a temp sort is the regression.
