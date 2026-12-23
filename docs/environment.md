@@ -567,7 +567,7 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `GITHUB_TOKEN` | `` | Update-check tuning. |
 | `GOPLUS_API_KEY` | `` | See engine/config-service.ts for semantics; default from code. |
 | `GOPLUS_API_SECRET` | `` | See engine/config-service.ts for semantics; default from code. |
-| `GOPLUS_TOKEN_RISK_CACHE_TTL_MIN` | `30` | See engine/config-service.ts for semantics; default from code. |
+| `GOPLUS_TOKEN_RISK_CACHE_TTL_MIN` | follows `JUPITER_TOKEN_RISK_CACHE_TTL_MIN` (both `30`) | **Deprecated explicit override.** The token-risk overlay has ONE cache freshness: Jupiter and GoPlus verdict caches answer the same question about a mint, so the GoPlus TTL is derived from `JUPITER_TOKEN_RISK_CACHE_TTL_MIN`. Setting this variable still works for this release, is reported as an override by `prism config show`/the config warnings, and is removed in the next release. Values below 1 or non-integers warn and fall back to the derived value. |
 | `GOPLUS_TOKEN_RISK_ENABLED` | `true` | See engine/config-service.ts for semantics; default from code. |
 | `HOLD_BIAS_ENABLED` | `false` | Shared entry/sizing/exit tuning. |
 | `LADDER_ENABLED` | `false` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
