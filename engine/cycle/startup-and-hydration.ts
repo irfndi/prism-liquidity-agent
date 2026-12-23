@@ -24,6 +24,13 @@ import {
   effectiveMinEntrySizeUsd,
 } from "../entry-sizing.js";
 import { SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS } from "../constants.js";
+import { closeCostKnobsFromConfig } from "../close-costs.js";
+import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
+import {
+  deriveExpectedProfitMinNetUsd,
+  harvestGateFloorUsd,
+  type DerivedNumber,
+} from "../derived-money-path.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { errorReporter } from "../error-reporter.js";
 import { interruptOrcaPaperRefreshLoop } from "../orca-paper-refresh-loop.js";
@@ -67,6 +74,7 @@ import {
 } from "./pool-state-hydration.js";
 import { reconcilePositions } from "./position-reconcile.js";
 import { initPostCycleState } from "./post-cycle-state.js";
+import { refreshDerivedMoney } from "./derived-money-audit.js";
 import {
   baselineFigureOrNull,
   computeCycleUnrealizedPnl,
@@ -148,7 +156,57 @@ function deriveCycleCapitalPolicy(rt: LiveProgramRuntime, equityUsd: number): Ca
 export function installStartupHelpers(rt: LiveProgramRuntime): void {
   // Read per call: a SIGHUP hot reload may change these at a cycle boundary.
   rt.entryFloorUsd = () => rt.config.entrySizeFloorUsd;
-  rt.expectedProfitMinNetUsd = () => rt.config.expectedProfitMinNetUsd ?? 0;
+  // AX-DERIVE: the ENTER floor is one modeled round trip on the candidate
+  // ticket (read live, like every other config accessor here), so a SIGHUP
+  // reload moves it at the next call. Read per call, never memoized: the
+  // derivation is a few multiplications.
+  // AX-DERIVE: the cycle's derived money-path inputs and snapshot. Seeded here
+  // so a read before the first refresh (startup, doctor, harnesses) sees the
+  // static fallbacks rather than undefined; `refreshDerivedMoney` republishes
+  // them with measurements at cycle start and when the SOL price lands.
+  const staticGateFloorUsd = harvestGateFloorUsd({
+    harvestMinNetUsd: rt.config.harvestMinNetUsd,
+    harvestMaxCostPct: rt.config.harvestMaxCostPct,
+    harvestTxCostUsdEst: rt.config.harvestTxCostUsdEst,
+  });
+  rt.derivedMoney = {
+    costs: closeCostKnobsFromConfig(rt.config),
+    gateFloorUsd: staticGateFloorUsd,
+    holdingDays: 0,
+  };
+  const seedStatic = (value: number, reason: string): DerivedNumber => ({
+    value,
+    binding: "static-fallback",
+    detail: `static ${value}`,
+    reason,
+  });
+  rt.derivedMoneySnapshot = {
+    claimInterval: seedStatic(
+      rt.config.feeClaimIntervalMs,
+      "not refreshed yet — the configured cadence stands",
+    ),
+    expectedProfitMinNet: seedStatic(
+      rt.config.expectedProfitMinNetUsd ?? 0,
+      "not refreshed yet — the configured allowance stands",
+    ),
+    rebalanceInterval: seedStatic(
+      rt.config.minRebalanceIntervalMs,
+      "not refreshed yet — the configured dwell stands",
+    ),
+    solMinEntry: seedStatic(rt.config.solMinEntryLamports ?? 0, "not refreshed yet"),
+    solGasReserve: seedStatic(rt.config.solGasReserveLamports ?? 0, "not refreshed yet"),
+  };
+  rt.refreshDerivedMoney = () => refreshDerivedMoney(rt);
+  // ONE holding-days identity: the ENTER gate and the audit row must price the
+  // same window, so both call `resolveExpectedProfitHoldingDays`.
+  rt.derivedHoldingDays = () => resolveExpectedProfitHoldingDays(rt.config);
+  rt.expectedProfitMinNetUsdFor = (input) =>
+    deriveExpectedProfitMinNetUsd({
+      positionSizeUsd: input.sizeUsd,
+      holdingDays: input.holdingDays,
+      costs: closeCostKnobsFromConfig(rt.config),
+      configuredUsd: rt.config.expectedProfitMinNetUsd ?? 0,
+    });
   // AX-CAP: derived fresh on every call, deliberately NOT memoized. Equity
   // alone does not identify a policy — the measured overhead depends on the
   // cycle SOL price (populated after the first wallet reconcile) and a SIGHUP
@@ -694,6 +752,10 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
   return Effect.gen(function* () {
     // Micro-capital SOL-budget overrides (defaults preserve the constants).
     rt.microSol = resolveMicroSolConfig(rt.config);
+    // AX-DERIVE: the lamport reserves are seeded from the static floors
+    // (microSol) and then DERIVED from measured on-chain cost per cycle — see
+    // `refreshDerivedMoney`. The static value survives as the floor, so seeding
+    // from it here can never publish a reserve below the audited minimum.
     rt.solMinEntryLamports = rt.microSol.minEntryLamports;
     rt.solGasReserveLamports = rt.microSol.gasReserveLamports;
     rt.solWrapBufferLamports = rt.microSol.wrapBufferLamports;
@@ -836,6 +898,12 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
       rt.paperCashUsd = ledger.cashUsd;
       rt.paperRentLockedUsd = ledger.lockedRentUsd;
     }
+    // AX-DERIVE: derive the money-path fields now that the book, the paper cash
+    // ledger and the wallet seed are all in place. Running it earlier left
+    // `trackedPositions` undefined (the refresh reads equity through it) and the
+    // snapshot unpublished until the first cycle — a silent no-op for a whole
+    // startup. The cycle-start refresh still supersedes this one.
+    yield* rt.refreshDerivedMoney();
     // False until the first SUCCESSFUL live chain wallet read. The session-local
     // seed (config.paperPortfolioUsd, default $10,000) is fictional for live mode;
     // this flag keeps it from ever authorizing a live entry during an RPC outage

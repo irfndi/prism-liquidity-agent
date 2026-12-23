@@ -8,6 +8,7 @@ import { createDatabase } from "../engine/db.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { makePosition } from "./helpers.js";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 
 describe("pending close verification state", () => {
   it("migration v28 adds the durable marker", () => {
@@ -27,7 +28,7 @@ describe("pending close verification state", () => {
       expect(columns.map((column) => column.name)).toContain("close_pending_verification_at");
       expect(columns.map((column) => column.name)).toContain("settlement_direct_leg_proceeds_usd");
       expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 53,
+        version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
       });
       db.close();
     } finally {

@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import type { Database } from "bun:sqlite";
 import { auditRows, readClosedPositionsSince } from "../pnl-audit.js";
 import type { PnlAudit } from "../pnl-audit.js";
@@ -24,6 +24,62 @@ import {
 import { stampSystemOneObservedLabelsForPosition } from "./systemone-labels.js";
 import { createLogger } from "../logger.js";
 const log = createLogger("db/positions");
+
+const PrepFeeReceiptSchema = Schema.Struct({
+  feeUsd: Schema.optional(Schema.Union([Schema.Number, Schema.Null])),
+});
+/**
+ * A historical USD cost converted to lamports at the SOL price that applied when
+ * it was recorded. `null` when either side is unusable — a row measured before
+ * the price was stamped contributes no sample rather than a priced guess.
+ */
+function usdAtPriceToLamports(
+  usd: number | null | undefined,
+  solPriceUsd: number | null | undefined,
+): number | null {
+  if (usd == null || solPriceUsd == null) return null;
+  if (!Number.isFinite(usd) || !Number.isFinite(solPriceUsd) || usd <= 0 || solPriceUsd <= 0) {
+    return null;
+  }
+  const lamports = (usd / solPriceUsd) * 1e9;
+  return Number.isFinite(lamports) && lamports > 0 ? lamports : null;
+}
+
+const PrepFeeMetadataSchema = Schema.Struct({
+  prepReceipts: Schema.optional(Schema.Array(PrepFeeReceiptSchema)),
+});
+const PrepFeeMetadataJson = Schema.fromJsonString(PrepFeeMetadataSchema);
+/** A row written by a caller that pre-stringified its metadata arrives as a
+ *  JSON string containing a JSON string; accept both shapes rather than
+ *  silently contributing no samples. */
+const PrepFeeMetadataLoose = Schema.fromJsonString(
+  Schema.Union([PrepFeeMetadataSchema, Schema.String]),
+);
+
+/**
+ * Confirmed prep-swap fees out of one ENTER event's metadata. Deliberately
+ * total and silent: a legacy or truncated metadata blob contributes no samples
+ * rather than failing the read (the reserve derivation has a static fallback).
+ */
+function readPrepReceiptFees(metadata: string): number[] {
+  let parsed: Schema.Schema.Type<typeof PrepFeeMetadataSchema>;
+  try {
+    const loose = Schema.decodeUnknownSync(PrepFeeMetadataLoose)(metadata);
+    if (Schema.is(Schema.String)(loose)) {
+      parsed = Schema.decodeUnknownSync(PrepFeeMetadataJson)(loose);
+    } else {
+      parsed = loose;
+    }
+  } catch {
+    return [];
+  }
+  const fees: number[] = [];
+  for (const receipt of parsed.prepReceipts ?? []) {
+    const feeUsd = receipt.feeUsd;
+    if (feeUsd != null && Number.isFinite(feeUsd) && feeUsd > 0) fees.push(feeUsd);
+  }
+  return fees;
+}
 
 interface PositionStore {
   readonly savePosition: (pos: {
@@ -322,6 +378,23 @@ interface PositionStore {
     poolAddress: string,
     sinceMs: number,
   ) => Effect.Effect<number | null, Error>;
+  /**
+   * AX-DERIVE measurement seam for the SOL lamport reserves: the measured cost
+   * of transactions the engine actually submitted. `entryOverheadsUsd` is the
+   * on-chain entry overhead recorded per position; `prepTxFeesUsd` is the
+   * confirmed fee of individual prep-swap transactions (rent excluded, which is
+   * what lets the gas reserve stay fee-only). Absent on older stores, in which
+   * case the reserve derivation falls back to its static floor.
+   */
+  readonly getMeasuredSolCostSamples?: (limit: number) => Effect.Effect<
+    {
+      readonly entryOverheadsLamports: readonly number[];
+      readonly prepTxFeesLamports: readonly number[];
+      readonly unpricedEntryOverheads: number;
+      readonly unpricedPrepFees: number;
+    },
+    Error
+  >;
   readonly countPoolClosedEntriesOpenedOnDay: (
     poolAddress: string,
     dayStartMs: number,
@@ -777,6 +850,71 @@ export function createPositionStore(db: Database): PositionStore {
           sinceMs,
         );
         return row?.latest === null || row?.latest === undefined ? null : Number(row.latest);
+      }),
+
+    // Two reads over the settlement evidence the engine already keeps: measured
+    // entry overheads (positions.entry_overhead_usd, written from the confirmed
+    // entry transaction) and per-transaction prep fees (ENTER event metadata
+    // prepReceipts[].feeUsd). Both are samples, never expectations — a missing
+    // or unparseable row simply shrinks the sample and the derivation falls
+    // back to its static floor.
+    getMeasuredSolCostSamples: (limit) =>
+      tryDb(() => {
+        // Lamports, not USD: each sample is normalised at the SOL price that
+        // applied WHEN IT WAS RECORDED (`entry_overhead_usd` /
+        // `entry_sol_price_usd`, and a prep receipt's fee at its own position's
+        // entry price). Dividing a historical USD figure by today's price would
+        // rewrite the measured native fee every time SOL moves, so a reserve
+        // could grow purely because SOL fell.
+        const overheadRows = queryAll<{ overhead: number | null; sol_price: number | null }>(
+          db,
+          `SELECT entry_overhead_usd AS overhead, entry_sol_price_usd AS sol_price
+               FROM positions
+               WHERE entry_overhead_usd IS NOT NULL
+                 AND entry_overhead_usd > 0
+               ORDER BY timestamp DESC
+               LIMIT ?`,
+          limit,
+        );
+        const entryOverheadsLamports: number[] = [];
+        let unpricedEntryOverheads = 0;
+        for (const row of overheadRows) {
+          const lamports = usdAtPriceToLamports(row.overhead, row.sol_price);
+          if (lamports === null) {
+            unpricedEntryOverheads++;
+            continue;
+          }
+          entryOverheadsLamports.push(lamports);
+        }
+        const eventRows = queryAll<{ metadata: string | null; sol_price: number | null }>(
+          db,
+          `SELECT e.metadata AS metadata, p.entry_sol_price_usd AS sol_price
+               FROM position_events e
+               LEFT JOIN positions p ON p.position_id = e.position_id
+               WHERE e.event = 'ENTER' AND e.metadata IS NOT NULL
+               ORDER BY e.created_at DESC
+               LIMIT ?`,
+          limit,
+        );
+        const prepTxFeesLamports: number[] = [];
+        let unpricedPrepFees = 0;
+        for (const row of eventRows) {
+          if (row.metadata === null) continue;
+          for (const feeUsd of readPrepReceiptFees(row.metadata)) {
+            const lamports = usdAtPriceToLamports(feeUsd, row.sol_price);
+            if (lamports === null) {
+              unpricedPrepFees++;
+              continue;
+            }
+            prepTxFeesLamports.push(lamports);
+          }
+        }
+        return {
+          entryOverheadsLamports,
+          prepTxFeesLamports,
+          unpricedEntryOverheads,
+          unpricedPrepFees,
+        };
       }),
 
     countPoolClosedEntriesOpenedOnDay: (poolAddress, dayStartMs) =>

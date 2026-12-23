@@ -45,6 +45,7 @@ import {
   TokenPriceMap,
   logger,
 } from "./cycle-support.js";
+import { claimIntervalMsForPosition } from "./derived-money-audit.js";
 import { trailingEquityUsd } from "./launch-helpers.js";
 import {
   PaperAccrualEventMetadata,
@@ -472,7 +473,11 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         return Effect.gen(function* () {
           const pendingUsd = paperMapNumber(rt.paperPendingCompoundFeesUsd, pos.positionId);
           const lastCompoundAt = paperMapNumber(rt.paperLastCompoundAt, pos.positionId);
-          const compoundIntervalMs = rt.config.feeClaimIntervalMs ?? 0;
+          // AX-DERIVE: paper compounding follows the SAME derived cadence the
+          // live claim path uses (time for this position's measured accrual to
+          // reach the harvest-gate floor), so a paper A/B measures the cadence
+          // the live engine would actually run.
+          const compoundIntervalMs = claimIntervalMsForPosition(rt, pos, now).value;
           if (!paperCompoundDue(inRange, pendingUsd, lastCompoundAt, compoundIntervalMs, now)) {
             return;
           }

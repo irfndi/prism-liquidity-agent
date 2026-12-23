@@ -93,7 +93,6 @@
     "engine/hedge-model.ts::computeHedgeUnrealizedPnlUsd",
     "engine/helius-host.ts::mapHeliusEnhancedHost",
     "engine/hold-buckets.ts::bucketForHoldMs",
-    "engine/hold-policy.ts::breakEvenHoldMs",
     "engine/hot-window.ts::HOT_WINDOW_FRESH_STATS_MAX_AGE_MS",
     "engine/http-status-server.ts::HttpStatusServer",
     "engine/jupiter-client.ts::resetJupiterGateForTest",

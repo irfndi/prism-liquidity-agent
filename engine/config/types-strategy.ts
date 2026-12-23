@@ -185,15 +185,21 @@ export interface AppConfigStrategy {
    *  impact strictly above this skips the entry with an audited
    *  [exit-impact] decision (capacity-style skip, no backoff). */
   readonly exitImpactMaxPct?: number;
-  /** SOL entry floor in lamports (default 180_000_000 = 0.18 SOL). */
+  /** SOL entry floor in lamports (default 180_000_000 = 0.18 SOL).
+   *  AX-DERIVE: an absolute FLOOR only — the live reserve is derived each cycle
+   *  from the measured entry overhead (see `engine/derived-money-path.ts`). */
   readonly solMinEntryLamports?: number;
-  /** SOL kept unspendable as gas reserve, in lamports (default 20_000_000). */
+  /** SOL kept unspendable as gas reserve, in lamports (default 20_000_000).
+   *  AX-DERIVE: an absolute FLOOR only — the live reserve is derived each cycle
+   *  from measured transaction fees. */
   readonly solGasReserveLamports?: number;
   /** wSOL-wrap buffer in lamports (default 50_000_000). */
   readonly solWrapBufferLamports?: number;
-  /** Expected-profit gate allowance in USD (default 0 = reject when the
-   *  modeled entry net is ≤ $0). Negative values deliberately admit
-   *  modeled-negative entries (paid micro experiments only). */
+  /** Expected-profit gate allowance in USD (default 0).
+   *  AX-DERIVE: the gate's minimum net is one modeled round trip on the
+   *  candidate ticket; this value is an absolute FLOOR that can only RAISE it.
+   *  Negative values no longer loosen the gate (the derived round trip always
+   *  binds above them) and are clamped to 0 at parse time. */
   readonly expectedProfitMinNetUsd?: number;
   /** Holding period (ms) the expected-profit ENTER gate prices fees over.
    *  0 (default) = legacy planned-reshape proxy max(minYieldExitAgeMs,

@@ -9,6 +9,7 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { computeSignalLift } from "../engine/strategy-service.js";
 import type { SignalSnapshot } from "../engine/types.js";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 
 function makeLayer() {
   return DbLive(":memory:");
@@ -463,13 +464,13 @@ describe("Signal staging", () => {
         .get() as { fee_il_known: number; volume_auth_known: number; bin_util_known: number };
       expect(legacy).toEqual({ fee_il_known: 0, volume_auth_known: 0, bin_util_known: 0 });
       expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 53,
+        version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
       });
       db.close();
 
       const reopened = createDatabase(dbPath);
       expect(reopened.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 53,
+        version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
       });
       reopened.close();
     } finally {
