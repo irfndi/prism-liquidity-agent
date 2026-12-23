@@ -439,6 +439,88 @@ describe("settlement group finalization with real DbLive", () => {
     }
   });
 
+  it("keeps booked spot realized when group sales cover only a crumb of the withdrawn non-direct leg", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-act-cov-"));
+    const dbPath = path.join(tmpDir, "prism.db");
+    const finalizedAt = 35_000;
+    try {
+      const result = await withDbAt(dbPath, (db) =>
+        Effect.gen(function* () {
+          yield* db.savePosition(
+            settlementPosition({
+              depositedUsd: 100,
+              entryOverheadUsd: 2,
+              settlementCloseSolProceedsUsd: 30,
+              settlementDirectLegProceedsUsd: 30,
+              realizedPnlUsd: 6,
+              realizedPnlSol: 0.06,
+            }),
+          );
+          yield* db.markClosePendingVerification(POSITION_ID, 5_000);
+          yield* db.savePositionEvent({
+            id: "exit-cov",
+            poolAddress: POOL,
+            positionPubKey: "pos-sib-pubkey",
+            positionId: POSITION_ID,
+            event: "EXIT",
+            valueUsd: 108,
+            feesUsd: 0,
+            price: 100,
+            metadata: {
+              modeledCostsUsd: 2,
+              realizedPnlUsd: 6,
+              realizedPnlSol: 0.06,
+              grossWithdrawnUsd: 110,
+              exitSolPriceUsd: 100,
+              directLegProceedsUsd: 30,
+            },
+            createdAt: 1_500,
+          });
+          // Orphan/clamped job that sold only $0.40 of a $80 non-direct token leg.
+          const crumbJob = settlementJob({
+            outputUsd: 0.4,
+            executionCostUsd: 0.01,
+            confirmedOutputAtomic: "1000000",
+          });
+          yield* db.saveSettlementJob(crumbJob);
+          yield* processJobs(db, [crumbJob], finalizedAt);
+          return {
+            position: yield* db.getPosition(POSITION_ID),
+            events: yield* db.getPositionEventsByPosition(POSITION_ID),
+            jobs: yield* db.listSettlementJobs(WALLET, AGENT),
+          };
+        }),
+      );
+      expect(result.position).not.toBeNull();
+      expect(result.position!.realizedPnlUsd).toBeCloseTo(6, 8);
+      expect(result.position!.realizedPnlSol).toBeCloseTo(0.06, 8);
+      const exitMeta = exitMetadataOf(result.events.find((event) => event.id === "exit-cov"));
+      expect(exitMeta.modeledCostsUsd).toBeCloseTo(2, 8);
+      expect(exitMeta.realizedPnlUsd).toBeCloseTo(6, 8);
+      expect(exitMeta.settlementActualized).toBeUndefined();
+      expect(actualizationAdjustments(result.events)).toHaveLength(0);
+      // Group still finalizes cleanly so it is never retried forever.
+      expect(result.jobs.map((job) => job.finalizedAt)).toEqual([finalizedAt]);
+      expect(result.jobs[0]!.realizedPnlUsd).toBeCloseTo(6, 8);
+
+      const raw = new Database(dbPath, { readonly: true });
+      try {
+        const audit = auditRows(readClosedPositions(raw));
+        expect(audit.counts).toEqual({
+          ok: 1,
+          drift: 0,
+          unpriced: 0,
+          "rent-unaccounted": 0,
+        });
+        expect(audit.reportedUsd).toBeCloseTo(6, 8);
+      } finally {
+        raw.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it.each(["fee", "reward"] as const)(
     "does not double-count exit-swept %s proceeds in the settlement realized",
     async (sweep) => {

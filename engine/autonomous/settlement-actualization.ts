@@ -65,6 +65,18 @@ function effectiveSettlementRealized(
 /** Audit-identity epsilon (mirrors pnl-audit.ts): smaller diffs never revise. */
 const SETTLEMENT_ACTUALIZATION_MIN_DELTA_USD = 0.05;
 
+/**
+ * Minimum share of the exit's non-direct withdrawn leg that tracked settlement
+ * job sales must cover before an actualization may overwrite an already-priced
+ * spot realized. Below this floor the group's surviving jobs sold only a crumb
+ * (manual operator sweeps, shared-mint wallet clamping across concurrent jobs,
+ * or replaced/terminal job rows took the rest) — their proceeds are partial
+ * evidence and must never book the missing token leg as a realized loss.
+ */
+const MIN_ACTUALIZATION_SALE_COVERAGE_RATIO = 0.5;
+/** Non-direct token legs at or below this dollar value are dust, not coverage evidence. */
+const MIN_ACTUALIZATION_NON_DIRECT_USD = 1;
+
 /** Position shape the actualization planner needs (a superset of the fill view). */
 interface ActualizationPosition extends EffectiveRealizedPosition {
   readonly positionId: string;
@@ -265,6 +277,44 @@ function settlementActualizationResidualUsd(input: {
   );
 }
 
+/** Non-direct token value withdrawn at exit when direct-leg proceeds are known. */
+function nonDirectWithdrawnUsdForActualization(
+  position: ActualizationPosition,
+  withdrawnNetUsd: number,
+): number | null {
+  const direct = position.settlementDirectLegProceedsUsd;
+  if (direct === null || direct === undefined || !Number.isFinite(direct) || direct < 0) {
+    return null;
+  }
+  return Math.max(0, withdrawnNetUsd + (position.entryOverheadUsd ?? 0) - direct);
+}
+
+/** True when group job sales cover enough of the withdrawn leg to reprice spot realized. */
+function hasGroupSaleCoverage(
+  nonDirectWithdrawnUsd: number | null,
+  groupGrossSaleUsd: number,
+): boolean {
+  if (nonDirectWithdrawnUsd === null || nonDirectWithdrawnUsd <= MIN_ACTUALIZATION_NON_DIRECT_USD) {
+    return true;
+  }
+  return (
+    Number.isFinite(groupGrossSaleUsd) &&
+    groupGrossSaleUsd >= nonDirectWithdrawnUsd * MIN_ACTUALIZATION_SALE_COVERAGE_RATIO
+  );
+}
+
+/** Finite residual modeled cost for an actualization revision, or null. */
+function finiteActualizationResidual(input: {
+  readonly withdrawnNetUsd: number;
+  readonly priorFeesUsd: number;
+  readonly rewardsUsd: number;
+  readonly depositedUsd: number;
+  readonly actualRealizedUsd: number;
+}): number | null {
+  const residual = settlementActualizationResidualUsd(input);
+  return Number.isFinite(residual) ? residual : null;
+}
+
 /**
  * Plan a revision of a booked realized from a fully priced settlement
  * group, or null when the booked figure stands (no group figure, small
@@ -280,6 +330,7 @@ function planSettlementActualization(
   priorFeesUsd: number,
   priorRewardsUsd: number,
   priorSol: PriorSolCumulatives,
+  groupGrossSaleUsd: number,
 ): SettlementActualizationPlan | null {
   const bookedUsd = position.realizedPnlUsd;
   if (bookedUsd === null || settlementRealizedPnlUsd === null) return null;
@@ -291,14 +342,22 @@ function planSettlementActualization(
   if (overheadUnknown) return null;
   const withdrawnNetUsd = firstExitWithdrawnNetUsd(events);
   if (withdrawnNetUsd === null) return null;
-  const residualModeledCostsUsd = settlementActualizationResidualUsd({
+  const nonDirectWithdrawnUsd = nonDirectWithdrawnUsdForActualization(position, withdrawnNetUsd);
+  if (!hasGroupSaleCoverage(nonDirectWithdrawnUsd, groupGrossSaleUsd)) {
+    logger.warn(
+      "[settlement-actualization-skipped] group job sales cover too little of withdrawn non-direct leg; keeping booked spot realized",
+      { position: position.positionId, nonDirectWithdrawnUsd, groupGrossSaleUsd, bookedUsd },
+    );
+    return null;
+  }
+  const residualModeledCostsUsd = finiteActualizationResidual({
     withdrawnNetUsd,
     priorFeesUsd,
     rewardsUsd: position.cumulativeRewardsClaimedUsd,
     depositedUsd: position.depositedUsd,
     actualRealizedUsd: settlementRealizedPnlUsd,
   });
-  if (!Number.isFinite(residualModeledCostsUsd)) return null;
+  if (residualModeledCostsUsd === null) return null;
   const toSol = computeRealizedPnlSol({
     proceedsUsd: settlementRealizedPnlUsd + position.depositedUsd,
     basisUsd: position.depositedUsd,
@@ -309,9 +368,6 @@ function planSettlementActualization(
     priorFeesSol: priorSol.priorFeesSol,
     priorRewardsSol: priorSol.priorRewardsSol,
   });
-  // A negative residual means the sale beat the spot booking (price rose
-  // between close and sale, or the spot leg underpriced): the actual is
-  // still booked, but the fiction is flagged — never silently clamped.
   const negativeResidual = residualModeledCostsUsd < -SETTLEMENT_ACTUALIZATION_MIN_DELTA_USD;
   const plan: SettlementActualizationPlan = {
     fromUsd: bookedUsd,
@@ -321,25 +377,32 @@ function planSettlementActualization(
     residualModeledCostsUsd,
     negativeResidual,
   };
-  if (negativeResidual) {
+  logActualizationPlan(position.positionId, plan);
+  return plan;
+}
+
+function logActualizationPlan(positionId: string, plan: SettlementActualizationPlan): void {
+  // A negative residual means the sale beat the spot booking (price rose
+  // between close and sale, or the spot leg underpriced): the actual is
+  // still booked, but the fiction is flagged — never silently clamped.
+  if (plan.negativeResidual) {
     logger.warn(
       "[settlement-actualized-negative-residual] actualized realized implies negative modeled costs — booked as-is, identity residual flagged",
       {
-        position: position.positionId,
+        position: positionId,
         fromUsd: plan.fromUsd,
         toUsd: plan.toUsd,
-        residualModeledCostsUsd,
+        residualModeledCostsUsd: plan.residualModeledCostsUsd,
       },
     );
   } else {
     logger.info("[settlement-actualized] revising booked realized from confirmed sale proceeds", {
-      position: position.positionId,
+      position: positionId,
       fromUsd: plan.fromUsd,
       toUsd: plan.toUsd,
-      residualModeledCostsUsd,
+      residualModeledCostsUsd: plan.residualModeledCostsUsd,
     });
   }
-  return plan;
 }
 
 /** True when a job intended to sell a positive amount (unparseable = positive, fail-closed). */
@@ -666,6 +729,7 @@ function resolveFinalizeRealized(
   priorFeesUsd: number,
   priorRewardsUsd: number,
   priorSol: PriorSolCumulatives,
+  groupGrossSaleUsd: number,
 ) {
   // AX-X actualization: a fully priced group reprices a booked figure
   // whose spot withdrawal never saw the sale slippage. Any other case
@@ -682,6 +746,7 @@ function resolveFinalizeRealized(
     priorFeesUsd,
     priorRewardsUsd,
     priorSol,
+    groupGrossSaleUsd,
   );
   const effectiveRealizedPnlUsd = settlementActualization
     ? settlementActualization.toUsd
@@ -860,6 +925,7 @@ function finalizeSettlementPosition(
       priorFeesUsd,
       priorRewardsUsd,
       priorSol,
+      outputUsd + executionCostUsd,
     );
     const finalizeBase = buildFinalizeBase(
       input,
