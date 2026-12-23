@@ -82,20 +82,36 @@ export function requireOneChange(changes: number, entity: string): void {
  * schema it does not understand. Missing `_migrations` (fresh/pre-migration
  * database) is compatible.
  */
+/**
+ * Contention, not corruption: another connection held a lock SQLite could not
+ * clear within `busy_timeout`. Says nothing about the database's schema.
+ */
+const TRANSIENT_DB_READ_ERROR = /database (?:table )?is locked|SQLITE_BUSY|SQLITE_LOCKED/i;
+
+const MIGRATION_VERSION_READ_ATTEMPTS = 3;
+
 function readMaxAppliedMigrationVersion(db: Database): number | null {
-  try {
-    const row = queryOne<{ v: number | null }>(db, "SELECT MAX(version) AS v FROM _migrations");
-    if (row === null || row.v === null || row.v === undefined) return null;
-    // A corrupt/non-numeric version flows through as NaN so the compatibility
-    // check fails closed ("could not be compared") instead of treating the DB
-    // as fresh.
-    return Number(row.v);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (/no such table:\s*(?:main\.)?_migrations\b/i.test(message)) return null;
-    // `_migrations` exists but its metadata is unreadable (e.g. no `version`
-    // column) or SQLite failed the read. Fail closed before any PRAGMA writes.
-    return Number.NaN;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const row = queryOne<{ v: number | null }>(db, "SELECT MAX(version) AS v FROM _migrations");
+      if (row === null || row.v === null || row.v === undefined) return null;
+      // A corrupt/non-numeric version flows through as NaN so the compatibility
+      // check fails closed ("could not be compared") instead of treating the DB
+      // as fresh.
+      return Number(row.v);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/no such table:\s*(?:main\.)?_migrations\b/i.test(message)) return null;
+      // A locked database is retried rather than reported as an unreadable
+      // schema: the connection's busy_timeout does the waiting, and each retry
+      // re-reads once that wait has elapsed.
+      if (TRANSIENT_DB_READ_ERROR.test(message) && attempt < MIGRATION_VERSION_READ_ATTEMPTS) {
+        continue;
+      }
+      // `_migrations` exists but its metadata is unreadable (e.g. no `version`
+      // column) or SQLite failed the read. Fail closed before any PRAGMA writes.
+      return Number.NaN;
+    }
   }
 }
 
