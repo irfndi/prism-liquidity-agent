@@ -393,6 +393,7 @@ export function isAmbiguousSendFailure<T>(err: T): boolean {
   // breaker error: the earlier copy may still land.
   if (err instanceof TxSendAmbiguityError) return true;
   if (isCircuitBreakerOpenError(err)) return false;
+  if (isRpcBudgetExhaustedError(err)) return false;
   if (isAuthOrQuotaError(err) || isEndpointCapabilityError(err)) return false;
   return isRpcNetworkError(err);
 }
@@ -429,6 +430,7 @@ function isFetchNetworkTypeError<T>(err: T): boolean {
 export function isRpcNetworkError<T>(err: T): boolean {
   return (
     isCircuitBreakerOpenError(err) ||
+    isRpcBudgetExhaustedError(err) ||
     hasNetworkErrorCode(err) ||
     isEndpointHttpError(err) ||
     isAuthOrQuotaError(err) ||
@@ -446,7 +448,14 @@ export function isRpcNetworkError<T>(err: T): boolean {
  * different method the provider still supports.
  */
 export function isCircuitBreakerFailure<T>(err: T): boolean {
-  return isRpcNetworkError(err) && !isEndpointCapabilityError(err) && !isAuthOrQuotaError(err);
+  return (
+    isRpcNetworkError(err) &&
+    !isEndpointCapabilityError(err) &&
+    !isAuthOrQuotaError(err) &&
+    // A spent allowance is a pacing decision, not an endpoint failure: the leg
+    // is healthy, it simply must not be charged again this window.
+    !isRpcBudgetExhaustedError(err)
+  );
 }
 
 interface RetryOptions {
@@ -575,6 +584,25 @@ export class RateLimitCooldown {
   clear(): void {
     this.coolingUntilMs = 0;
   }
+}
+
+/**
+ * An endpoint's own daily request allowance is spent, so the dispatch was
+ * refused BEFORE it reached the wire. Rotation-eligible (another leg may still
+ * have budget) but never a breaker strike and never ambiguous evidence about a
+ * send: no bytes were ever handed to a provider by this leg.
+ */
+export class RpcBudgetExhaustedError extends Error {
+  readonly tag = "RpcBudgetExhaustedError";
+  constructor(opts: { readonly message: string; readonly cause?: unknown }) {
+    super(opts.message);
+    this.name = "RpcBudgetExhaustedError";
+    if (opts.cause !== undefined) this.cause = opts.cause;
+  }
+}
+
+function isRpcBudgetExhaustedError<T>(err: T): boolean {
+  return err instanceof RpcBudgetExhaustedError;
 }
 
 export class CircuitBreakerOpenError extends Error {

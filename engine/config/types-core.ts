@@ -44,6 +44,13 @@ export interface AppConfigCore {
    */
   readonly rpcRequestsPerDay?: number;
   /**
+   * Per-endpoint daily allowances, index-aligned with the read pool
+   * (RPC_ENDPOINT_BUDGETS). A provider's own published limit stated here is
+   * scaled down with the rest when the entries sum past `rpcRequestsPerDay`;
+   * absent/zero entries take an equal share of that total. Empty = even split.
+   */
+  readonly rpcEndpointBudgets?: readonly number[];
+  /**
    * RPC pool selection strategy: "sticky" (default) keeps healthy traffic on
    * primary legs; "spread" load-balances across all healthy configured
    * primary+fallback legs (recommended for keyless free-provider pools).

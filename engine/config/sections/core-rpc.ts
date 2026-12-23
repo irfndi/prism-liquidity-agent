@@ -115,10 +115,10 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     // Per-arm daily request allowance: its derived minimum spacing bounds the
     // rate this profile offers to a per-IP quota shared with the other profiles
     // on the box. A budget can only slow traffic down, never speed up an
-    // explicitly faster interval. Like the interval it derives, the allowance is
-    // per ENDPOINT (independent providers add capacity, see above) — a profile
-    // configured with two providers on one host offers the quota twice that
-    // host's share.
+    // explicitly faster interval. The allowance is the profile's TOTAL: the
+    // adapter splits it across the read pool (per-endpoint budgets), so adding
+    // a provider shares the same allowance out instead of multiplying it —
+    // RPC_ENDPOINT_BUDGETS states a provider's own published limit instead.
     const rpcRequestsPerDay = yield* validatedNumber("RPC_REQUESTS_PER_DAY", 0, 0, 1_000_000_000);
     const rpcInterval = resolveRpcMinIntervalMs({
       configuredIntervalMs: rpcMinIntervalMsConfigured,
@@ -141,6 +141,27 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         "RPC_MIN_INTERVAL_MS",
         String(rpcMinIntervalMs),
         `${rpcMinIntervalMs} exceeds half the RPC attempt timeout (${RPC_PACING_TIMEOUT_HEADROOM_MS * 2}ms) — one compound read's dispatches queue longer than a whole attempt`,
+      );
+    }
+    // Per-provider published limits, index-aligned with the read pool
+    // (SOLANA_RPC_URL legs first, then SOLANA_RPC_FALLBACK_URL). A positive entry
+    // states that provider's own limit; absent/zero entries split what the stated
+    // limits left of the profile allowance. The adapter scales the list down when
+    // the entries sum past the profile, so the split can never outspend it.
+    const rpcEndpointBudgetsRaw = yield* Config.String("RPC_ENDPOINT_BUDGETS").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const rpcEndpointBudgets = rpcEndpointBudgetsRaw
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry !== "")
+      .map((entry) => Number(entry))
+      .filter((value) => Number.isFinite(value) && value >= 0);
+    if (rpcEndpointBudgetsRaw.trim() !== "" && rpcEndpointBudgets.length === 0) {
+      recordConfigWarning(
+        "RPC_ENDPOINT_BUDGETS",
+        rpcEndpointBudgetsRaw,
+        "no usable per-day numbers; every endpoint falls back to an equal share of the profile allowance",
       );
     }
     const rpcPoolStrategy = yield* validatedEnum(
@@ -390,6 +411,7 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         solanaSendTxRpcUrl,
         rpcMinIntervalMs,
         rpcRequestsPerDay,
+        rpcEndpointBudgets,
         rpcPoolStrategy,
         dlmmCacheTtlMs,
         paperTrading,
