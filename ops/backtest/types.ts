@@ -33,6 +33,19 @@ export interface BacktestConfig {
    */
   trailingStopConfirmCycles?: number;
   /**
+   * Pool cooldown arms (AX-X replay parity). Each defaults to 0 = no block, so
+   * an unconfigured replay is unchanged; pass the live values to measure what a
+   * cooldown policy would have done (see `ops/backtest/cooldowns.ts`).
+   */
+  oorCooldownMs?: number | undefined;
+  repeatOorCooldownMs?: number | undefined;
+  maxOorCooldownExits?: number | undefined;
+  lossCapCooldownMs?: number | undefined;
+  minReentryCooldownMs?: number | undefined;
+  /** Consecutive priced losing closes that trip the replay breaker. 0 = off. */
+  consecutiveLossLimit?: number | undefined;
+  consecutiveLossCooldownMs?: number | undefined;
+  /**
    * TA-exhaustion EXIT knobs mirroring live config defaults (all optional;
    * absent = live defaults: enabled, RSI>90, no static hold, maturity floor
    * on with 12h fallback, profit-only P&L gate, round-trip costs swap 0.005
@@ -49,6 +62,13 @@ export interface BacktestConfig {
   taConversionCostPct?: number;
   /** Yield-regression EXIT (BR9): decay threshold fraction (live default 0.5). */
   yieldRegressionPct?: number | undefined;
+  /**
+   * Position loss cap (AX-X `[position-loss-cap]`): age-free EXIT at
+   * −(deposited × fraction). Omitted/0 = off, so an unconfigured replay keeps
+   * its pre-parity close sequence; pass 0.35 for live parity. Also the exit
+   * `--loss-cap-cooldown-ms` cools down after.
+   */
+  maxPositionLossPct?: number | undefined;
   /**
    * Volume-authenticity threshold (BR11 EXIT + AX-P pre-filter ENTER): absent
    * = static default 0.7. The replay `--source replay` path fills this (and
