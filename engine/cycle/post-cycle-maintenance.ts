@@ -56,6 +56,7 @@ import { isActiveUniverseSafetyExclusion } from "../universe-safety-exclusion.js
 import { AgentCycle, AgentProposal, SafetyPauseRecord, SettlementJobRecord } from "../types.js";
 import { settleWireMeterResponses, snapshotAndResetWireBytes } from "../wire-meter.js";
 import { recordCapitalPolicyAuditRow } from "./capital-policy-audit.js";
+import { recordDerivedMoneyAuditRow } from "./derived-money-audit.js";
 import { SNAPSHOT_PRUNE_INTERVAL_MS, idleRedeployLogger, logger } from "./cycle-support.js";
 import { buildPositionSnapshots } from "./pool-state-hydration.js";
 import { IdleRedeployCandidate, avgTrackedPositionAgeMin } from "./position-reconcile.js";
@@ -1243,6 +1244,10 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         // unavailable/invalid stays null so SOL realized stays NULL while
         // USD realized is unaffected.
         rt.liveCycleSolPriceUsd = solPriceOrNull(liveSolPrice);
+        // AX-DERIVE: the lamport reserves are priced in SOL, so re-derive them
+        // now that this cycle's validated price is known (the cycle-start
+        // refresh priced them with the previous cycle's).
+        yield* rt.refreshDerivedMoney();
         yield* resolveSolFundedBudget(liveSolPrice);
       } else {
         rt.entrySolBudgetKnown = false;
@@ -1764,6 +1769,9 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       yield* reloadConfigAtCycleBoundary(rt.config);
       yield* recordConfigHistory({ db: rt.db, source: "hot-reload" });
       rt.refreshThresholdsAfterReload();
+      // AX-DERIVE: re-derive the four money-path fields for this cycle from
+      // measured state (re-run below once the fresh SOL price lands).
+      yield* rt.refreshDerivedMoney();
       rt.coreDataFailuresThisCycle = 0;
       rt.cycleAppliedProposalIds = new Set<string>();
       yield* rt.flushPendingDailyBaselineWrite();
@@ -1916,7 +1924,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     }).pipe(
       Effect.ensuring(
         Effect.andThen(
-          recordCapitalPolicyAuditRow(rt, cycleId),
+          Effect.andThen(recordCapitalPolicyAuditRow(rt, cycleId), recordDerivedMoneyAuditRow(rt, cycleId)),
           // Teardown is telemetry: its failure must never replace the cycle's result.
           Effect.tryPromise(async () => {
             await settleWireMeterResponses();

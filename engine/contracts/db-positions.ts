@@ -392,6 +392,22 @@ export interface DbPositionsApi {
     sinceMs: number,
   ) => Effect.Effect<number | null, Error>;
 
+  /**
+   * AX-DERIVE measurement seam for the SOL lamport reserves: the measured cost
+   * of transactions the engine actually submitted. `entryOverheadsUsd` is the
+   * on-chain entry overhead recorded per position; `prepTxFeesUsd` is the
+   * confirmed fee of individual prep-swap transactions (rent excluded, which is
+   * what keeps the gas reserve fee-only). Optional: an absent reader falls back
+   * to the static reserve floors.
+   */
+  readonly getMeasuredSolCostSamples?: (limit: number) => Effect.Effect<
+    {
+      readonly entryOverheadsUsd: readonly number[];
+      readonly prepTxFeesUsd: readonly number[];
+    },
+    Error
+  >;
+
   /** Count of CLOSED non-hot-window rows for one pool opened in
    *  [dayStartMs, +1d) — the closed half of the churn-guard daily entry
    *  count (hot-window positions are exempt from the churn guard). */

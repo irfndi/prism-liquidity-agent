@@ -301,7 +301,10 @@ export function loadStrategySection(
       50_000_000,
       1_000_000_000,
     );
-    const expectedProfitMinNetUsd = yield* validatedNumber("EXPECTED_PROFIT_MIN_NET_USD", -5, 0, 0);
+    // AX-DERIVE: the derived floor is one modeled round trip; this knob can now
+    // only RAISE it (0 = the derived value, the shipped behaviour). It used to
+    // be clamped to [-5, 0], i.e. able to loosen the gate and never tighten it.
+    const expectedProfitMinNetUsd = yield* validatedNumber("EXPECTED_PROFIT_MIN_NET_USD", 0, 0, 5);
     // Clamped to [0, 30d]: unbounded values silently disable the gate
     // (expected → +inf) or, near 0, block every measured ENTER. 0 = legacy proxy.
     const expectedProfitHoldingMs = yield* validatedNumber(

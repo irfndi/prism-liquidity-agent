@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import type { Database } from "bun:sqlite";
 import { auditRows, readClosedPositionsSince } from "../pnl-audit.js";
 import type { PnlAudit } from "../pnl-audit.js";
@@ -24,6 +24,34 @@ import {
 import { stampSystemOneObservedLabelsForPosition } from "./systemone-labels.js";
 import { createLogger } from "../logger.js";
 const log = createLogger("db/positions");
+
+const PrepFeeReceiptSchema = Schema.Struct({
+  feeUsd: Schema.optional(Schema.Union([Schema.Number, Schema.Null])),
+});
+const PrepFeeMetadataSchema = Schema.Struct({
+  prepReceipts: Schema.optional(Schema.Array(PrepFeeReceiptSchema)),
+});
+const PrepFeeMetadataJson = Schema.fromJsonString(PrepFeeMetadataSchema);
+
+/**
+ * Confirmed prep-swap fees out of one ENTER event's metadata. Deliberately
+ * total and silent: a legacy or truncated metadata blob contributes no samples
+ * rather than failing the read (the reserve derivation has a static fallback).
+ */
+function readPrepReceiptFees(metadata: string): number[] {
+  let parsed: Schema.Schema.Type<typeof PrepFeeMetadataSchema>;
+  try {
+    parsed = Schema.decodeUnknownSync(PrepFeeMetadataJson)(metadata);
+  } catch {
+    return [];
+  }
+  const fees: number[] = [];
+  for (const receipt of parsed.prepReceipts ?? []) {
+    const feeUsd = receipt.feeUsd;
+    if (feeUsd != null && Number.isFinite(feeUsd) && feeUsd > 0) fees.push(feeUsd);
+  }
+  return fees;
+}
 
 interface PositionStore {
   readonly savePosition: (pos: {
@@ -322,6 +350,21 @@ interface PositionStore {
     poolAddress: string,
     sinceMs: number,
   ) => Effect.Effect<number | null, Error>;
+  /**
+   * AX-DERIVE measurement seam for the SOL lamport reserves: the measured cost
+   * of transactions the engine actually submitted. `entryOverheadsUsd` is the
+   * on-chain entry overhead recorded per position; `prepTxFeesUsd` is the
+   * confirmed fee of individual prep-swap transactions (rent excluded, which is
+   * what lets the gas reserve stay fee-only). Absent on older stores, in which
+   * case the reserve derivation falls back to its static floor.
+   */
+  readonly getMeasuredSolCostSamples?: (limit: number) => Effect.Effect<
+    {
+      readonly entryOverheadsUsd: readonly number[];
+      readonly prepTxFeesUsd: readonly number[];
+    },
+    Error
+  >;
   readonly countPoolClosedEntriesOpenedOnDay: (
     poolAddress: string,
     dayStartMs: number,
@@ -777,6 +820,43 @@ export function createPositionStore(db: Database): PositionStore {
           sinceMs,
         );
         return row?.latest === null || row?.latest === undefined ? null : Number(row.latest);
+      }),
+
+    // Two reads over the settlement evidence the engine already keeps: measured
+    // entry overheads (positions.entry_overhead_usd, written from the confirmed
+    // entry transaction) and per-transaction prep fees (ENTER event metadata
+    // prepReceipts[].feeUsd). Both are samples, never expectations — a missing
+    // or unparseable row simply shrinks the sample and the derivation falls
+    // back to its static floor.
+    getMeasuredSolCostSamples: (limit) =>
+      tryDb(() => {
+        const overheadRows = queryAll<{ v: number | null }>(
+          db,
+          `SELECT entry_overhead_usd AS v FROM positions
+               WHERE entry_overhead_usd IS NOT NULL
+                 AND entry_overhead_usd > 0
+               ORDER BY timestamp DESC
+               LIMIT ?`,
+          limit,
+        );
+        const entryOverheadsUsd = overheadRows
+          .map((row) => Number(row.v))
+          .filter((v) => Number.isFinite(v) && v > 0);
+        const eventRows = queryAll<{ metadata: string | null }>(
+          db,
+          `SELECT metadata FROM position_events
+               WHERE event = 'ENTER' AND metadata IS NOT NULL
+               ORDER BY created_at DESC
+               LIMIT ?`,
+          limit,
+        );
+        const prepTxFeesUsd: number[] = [];
+        for (const row of eventRows) {
+          if (row.metadata === null) continue;
+          const receipts = readPrepReceiptFees(row.metadata);
+          for (const feeUsd of receipts) prepTxFeesUsd.push(feeUsd);
+        }
+        return { entryOverheadsUsd, prepTxFeesUsd };
       }),
 
     countPoolClosedEntriesOpenedOnDay: (poolAddress, dayStartMs) =>

@@ -221,8 +221,8 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     envKey: "EXPECTED_PROFIT_MIN_NET_USD",
     kind: "number",
     field: "expectedProfitMinNetUsd",
-    min: -5,
-    max: 0,
+    min: 0,
+    max: 5,
     default: 0,
   },
   {
