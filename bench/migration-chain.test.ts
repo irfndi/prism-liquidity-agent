@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDatabase } from "../engine/db.js";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 
 interface ColumnInfo {
   readonly name: string;
@@ -151,9 +152,11 @@ describe("migration chain v1 → latest", () => {
     try {
       const freshMax = fresh.query("SELECT MAX(version) AS version FROM _migrations").get();
       const migratedMax = migrated.query("SELECT MAX(version) AS version FROM _migrations").get();
-      expect(freshMax).toEqual({ version: 53 });
-      expect(migratedMax).toEqual({ version: 53 });
-      expect(migrated.query("SELECT COUNT(*) AS n FROM _migrations").get()).toEqual({ n: 53 });
+      expect(freshMax).toEqual({ version: MAX_SUPPORTED_DB_MIGRATION_VERSION });
+      expect(migratedMax).toEqual({ version: MAX_SUPPORTED_DB_MIGRATION_VERSION });
+      expect(migrated.query("SELECT COUNT(*) AS n FROM _migrations").get()).toEqual({
+        n: MAX_SUPPORTED_DB_MIGRATION_VERSION,
+      });
 
       expect(databaseStructure(migrated)).toEqual(databaseStructure(fresh));
 
@@ -232,7 +235,7 @@ describe("migration chain v1 → latest", () => {
       expect(columnNames(first, "positions")).toContain("valuation_anchor_quote_price_usd");
 
       const updated = first.query("SELECT MAX(version) AS version FROM _migrations").get();
-      expect(updated).toEqual({ version: 53 });
+      expect(updated).toEqual({ version: MAX_SUPPORTED_DB_MIGRATION_VERSION });
     } finally {
       first.close();
     }
@@ -242,9 +245,11 @@ describe("migration chain v1 → latest", () => {
     const reopened = createDatabase(dbPath);
     try {
       expect(reopened.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 53,
+        version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
       });
-      expect(reopened.query("SELECT COUNT(*) AS n FROM _migrations").get()).toEqual({ n: 53 });
+      expect(reopened.query("SELECT COUNT(*) AS n FROM _migrations").get()).toEqual({
+        n: MAX_SUPPORTED_DB_MIGRATION_VERSION,
+      });
       expect(reopened.query("SELECT COUNT(*) AS n FROM positions").get()).toEqual({ n: 1 });
       expect(
         reopened
@@ -261,7 +266,7 @@ describe("migration chain v1 → latest", () => {
     try {
       expect(databaseStructure(again)).toEqual(databaseStructure(fresh));
       expect(again.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 53,
+        version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
       });
     } finally {
       again.close();

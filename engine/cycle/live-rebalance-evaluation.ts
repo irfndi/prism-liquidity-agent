@@ -1091,8 +1091,10 @@ export function installRebalanceEvaluationHelpers(
       // identity the economic-exit maturity uses), floored by the configured
       // MIN_REBALANCE_INTERVAL_MS — rebalancing before the position has earned
       // back one round trip pays a certain cost for an uncertain range move.
+      const inRange =
+        pos.lowerBinId <= frame.pool.activeBinId && frame.pool.activeBinId <= pos.upperBinId;
       const intervalSatisfied =
-        timeSinceRebal >= rebalanceIntervalMsForPosition(rt, pos, Date.now()).value ||
+        timeSinceRebal >= rebalanceIntervalMsForPosition(rt, pos, Date.now(), inRange).value ||
         oorGraceExpired;
       const floorSatisfied = rebalanceFloorSatisfied(
         oorGraceExpired,

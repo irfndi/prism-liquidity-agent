@@ -100,9 +100,11 @@ export interface AppConfigCore {
   readonly tvlDropExitPct: number;
   readonly volumeAuthThreshold: number;
   /** Rebalance dwell. AX-DERIVE: an absolute FLOOR — the dwell is derived per
-   *  position from the exit-maturity break-even identity (accrued fees covering
-   *  one modeled round trip). Volatility EXITs deliberately keep this static
-   *  value so a derived maturity cannot postpone a capital-protection exit. */
+   *  position from the exit-maturity break-even identity (fees EARNED covering
+   *  one modeled round trip), and only for a position that is IN range: the
+   *  identity prices fees an out-of-range position is not earning, so OOR
+   *  rebalances keep this static value alongside the OOR grace. Volatility EXITs
+   *  keep it too, so a derived maturity cannot postpone capital protection. */
   readonly minRebalanceIntervalMs: number;
   /** Hard floor (ms) under the OOR-grace interval bypass: grace expiry may
    *  override `minRebalanceIntervalMs` but never this floor, so a trending

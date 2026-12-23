@@ -404,6 +404,11 @@ export interface DbPositionsApi {
     {
       readonly entryOverheadsLamports: readonly number[];
       readonly prepTxFeesLamports: readonly number[];
+      /** Recorded samples the read could not price (no usable SOL price on the
+       *  row). Reported so the reserve's fallback audit row can say WHY it is
+       *  static instead of claiming no sample exists. */
+      readonly unpricedEntryOverheads: number;
+      readonly unpricedPrepFees: number;
     },
     Error
   >;

@@ -224,7 +224,7 @@ function claimIntervalMs(arm: ArmId, position: Position, nowMs: number): number 
   const pool = UNIVERSE.find((p) => p.pool === position.pool);
   const measured = measuredFeeRateUsdPerMs({
     pendingFeesUsd: Math.max(0, position.accruedFeesUsd - position.claimedFeesUsd),
-    sinceLastClaimMs: nowMs - position.lastActionAtMs,
+    pendingWindowMs: nowMs - position.lastActionAtMs,
     feeAprPct: pool?.feeAprPct ?? null,
     positionSizeUsd: position.sizeUsd,
   });
@@ -240,7 +240,7 @@ function rebalanceDwellMs(arm: ArmId, position: Position, nowMs: number): number
   const pool = UNIVERSE.find((p) => p.pool === position.pool);
   const measured = measuredFeeRateUsdPerMs({
     pendingFeesUsd: Math.max(0, position.accruedFeesUsd - position.claimedFeesUsd),
-    sinceLastClaimMs: nowMs - position.lastActionAtMs,
+    pendingWindowMs: nowMs - position.lastActionAtMs,
     feeAprPct: pool?.feeAprPct ?? null,
     positionSizeUsd: position.sizeUsd,
   });
@@ -442,13 +442,15 @@ function runArm(arm: ArmId, regime: CostRegime): ArmResult {
   for (let cycle = 0; cycle < cycles; cycle++) {
     const nowMs = cycle * CYCLE_MS;
     rotateOutCompleted(book, nowMs);
+    if (limits.entryFitsWallet()) tryEnter(book, deployableUsd, nowMs);
     // Dollar-days, not book-fraction-days: the rates below divide USD by this,
     // so normalising here would inflate every per-dollar-day figure by the book
-    // size while looking like a comparable number.
+    // size while looking like a comparable number. Accumulated AFTER admission
+    // so a position admitted this cycle counts the same cycle `stepPositions`
+    // accrues its first fees over.
     for (const position of book.positions) {
       book.deployedDollarDays += position.sizeUsd * (CYCLE_MS / DAY_MS);
     }
-    if (limits.entryFitsWallet()) tryEnter(book, deployableUsd, nowMs);
     stepPositions(book, nowMs);
   }
 

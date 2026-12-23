@@ -15,7 +15,9 @@ bound each value, in the style of the capital-policy row.
   accrues the floor every few minutes no longer waits on a 24h grid, and a thin
   pool no longer burns tx cost on gate rejections. The configured value is now
   the CEILING on that wait (and the fallback before any rate is measurable), plus
-  a hard 60s poll floor.
+  a poll floor of the lesser of 60s and that ceiling. Only a MEASURED fee rate
+  moves the derivation: a DexScreener, GeckoTerminal or heuristic APR is a model
+  and never drives a money path.
 
 - **ENTER minimum expected net** is one modelled round trip on the candidate
   ticket, instead of zero. The gate's expected profit is a point estimate priced
@@ -24,16 +26,23 @@ bound each value, in the style of the capital-policy row.
 
 - **rebalance dwell** is the same break-even identity the economic-exit maturity
   uses: the time this position's own realized fee rate needs to cover one
-  modelled round trip. The configured interval is now the floor. Volatility
-  exits deliberately keep the static dwell, so a derived maturity can never
-  postpone a capital-protection exit.
+  modelled round trip, priced over the position's own age (a completed claim
+  cannot erase the holding period from the cost side). The configured interval
+  is now the floor. The derived dwell applies only to a position that is IN
+  range: the identity prices fees an out-of-range position is not earning, so
+  OOR rebalances keep the static dwell and the OOR grace owns them. Volatility
+  exits keep the static dwell too, so a derived maturity can never postpone a
+  capital-protection exit.
 
 - **SOL lamport reserves** follow the measured cost of the transactions the
   engine actually submitted: the median measured entry overhead for the entry
   reserve, and the median measured per-transaction fee (rent excluded) times the
   legs a cycle must still submit for the gas reserve. The shipped constants are
   now floors, so a priority-fee regime change raises the reserve instead of
-  freezing it.
+  freezing it. Each sample is normalised to lamports at the SOL price recorded
+  WITH it, and a recorded cost that carries no usable price is counted and named
+  in the audit row rather than silently dropped — "no sample" and "every sample
+  unpriceable" stay distinguishable.
 
 This is a breaking config change for two knobs, and one knobs semantic shift:
 

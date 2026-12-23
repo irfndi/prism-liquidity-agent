@@ -24,7 +24,8 @@ import {
   type DerivedNumber,
 } from "../derived-money-path.js";
 import { closeCostKnobsFromConfig } from "../close-costs.js";
-import { economicExitRoundTripCostUsd } from "../hold-policy.js";
+import { economicExitRoundTripCostUsd, type CloseCostKnobs } from "../hold-policy.js";
+import { positionRangeChangedOrOpenedAt } from "./program-policy.js";
 import { createLogger } from "../logger.js";
 import { Effect } from "effect";
 import type { LiveProgramRuntime } from "./live-program-types.js";
@@ -40,9 +41,40 @@ const SOL_COST_SAMPLE_LIMIT = 25;
 interface SolCostSamples {
   readonly entryOverheadsLamports: readonly number[];
   readonly prepTxFeeLamports: readonly number[];
+  readonly unpricedEntryOverheads: number;
+  readonly unpricedPrepFees: number;
 }
 
-const EMPTY_SAMPLES: SolCostSamples = { entryOverheadsLamports: [], prepTxFeeLamports: [] };
+const EMPTY_SAMPLES: SolCostSamples = {
+  entryOverheadsLamports: [],
+  prepTxFeeLamports: [],
+  unpricedEntryOverheads: 0,
+  unpricedPrepFees: 0,
+};
+
+/**
+ * The runtime slice the per-position derivations read — one position's accrual,
+ * the pool's APR observation and the cycle's shared cost knobs. Narrow on
+ * purpose: `LiveProgramRuntime` satisfies it structurally, and a unit test can
+ * supply exactly these fields instead of fabricating the whole agent runtime.
+ */
+export interface DerivedMoneyRuntime {
+  readonly config: {
+    readonly feeClaimIntervalMs: number;
+    readonly minRebalanceIntervalMs: number;
+  };
+  readonly poolFeeAprByAddress: ReadonlyMap<
+    string,
+    { readonly feeAprPct: number; readonly measured: boolean }
+  >;
+  readonly paperPendingCompoundFeesUsd: ReadonlyMap<string, number>;
+  readonly paperLastCompoundAt: ReadonlyMap<string, number>;
+  readonly derivedMoney: {
+    readonly costs: CloseCostKnobs;
+    readonly gateFloorUsd: number | null;
+    readonly holdingDays: number;
+  };
+}
 
 /**
  * The median of the per-position derivations, reported as the cycle-level
@@ -69,6 +101,8 @@ function readSolCostSamples(rt: LiveProgramRuntime): Effect.Effect<SolCostSample
     Effect.map((samples) => ({
       entryOverheadsLamports: samples.entryOverheadsLamports,
       prepTxFeeLamports: samples.prepTxFeesLamports,
+      unpricedEntryOverheads: samples.unpricedEntryOverheads,
+      unpricedPrepFees: samples.unpricedPrepFees,
     })),
     Effect.catch(() => Effect.succeed(EMPTY_SAMPLES)),
   );
@@ -94,6 +128,8 @@ export function refreshDerivedMoney(rt: LiveProgramRuntime): Effect.Effect<void,
       prepTxFeeLamportsSamples: samples.prepTxFeeLamports,
       configuredMinEntryLamports: rt.config.solMinEntryLamports ?? 0,
       configuredGasReserveLamports: rt.config.solGasReserveLamports ?? 0,
+      unpricedEntryOverheadCount: samples.unpricedEntryOverheads,
+      unpricedPrepFeeCount: samples.unpricedPrepFees,
     });
     // The cycle-level row reports the MEDIAN of the per-position derivations over
     // the tracked book, so it describes live state rather than a placeholder.
@@ -119,7 +155,14 @@ export function refreshDerivedMoney(rt: LiveProgramRuntime): Effect.Effect<void,
         configuredUsd: rt.config.expectedProfitMinNetUsd ?? 0,
       }),
       rebalanceInterval: medianDerived(
-        positions.map((pos) => rebalanceIntervalMsForPosition(rt, pos, nowMs)),
+        positions.map((pos) =>
+          rebalanceIntervalMsForPosition(
+            rt,
+            pos,
+            nowMs,
+            pos.lowerBinId <= pos.activeBinId && pos.activeBinId <= pos.upperBinId,
+          ),
+        ),
         deriveRebalanceIntervalMs({
           roundTripCostUsd: economicExitRoundTripCostUsd({
             positionSizeUsd: ticketUsd,
@@ -139,23 +182,48 @@ export function refreshDerivedMoney(rt: LiveProgramRuntime): Effect.Effect<void,
   }).pipe(Effect.catchCause(() => Effect.void));
 }
 
-/** The fees this position has earned but not yet claimed, when the engine can
- *  see them without an on-chain read: paper accrual is tracked per position on
- *  the runtime, and live positions report pending fees only through the
- *  harvest-gate read (which the cadence exists to avoid repeating). `null` means
- *  "not measurable here", which sends the derivation to its pool-APR source
- *  rather than to a stale claimed total. */
-function pendingFeesUsdFor(
-  rt: LiveProgramRuntime,
-  position: { readonly positionId: string },
-): number | null {
+/**
+ * The fees this position has earned but not yet claimed, TOGETHER with the window
+ * that accrued them — the two only mean something as a pair.
+ *
+ * Paper accrual is tracked per position on the runtime, and a compound RESETS the
+ * pending balance and advances `paperLastCompoundAt`, not `lastFeeClaimAt`. Using
+ * the claim clock as the window would therefore divide a post-compound balance by
+ * a window that still contains the fees already compounded, understating the rate
+ * and stretching the cadence it derives (a $0.60 balance accruing $1/day read over
+ * 24h instead of 14.4h). The window starts at the later of the two clocks.
+ *
+ * Live positions report pending fees only through the harvest-gate read (which
+ * the cadence exists to avoid repeating), so `null` here means "not measurable
+ * synchronously", which sends the derivation to its pool-APR source rather than
+ * to a stale claimed total.
+ */
+function pendingAccrualFor(
+  rt: DerivedMoneyRuntime,
+  position: { readonly positionId: string; readonly lastFeeClaimAt: number },
+  nowMs: number,
+): { readonly feesUsd: number; readonly windowMs: number } | null {
   const pending = rt.paperPendingCompoundFeesUsd.get(position.positionId);
-  return pending !== undefined && Number.isFinite(pending) && pending > 0 ? pending : null;
+  if (pending === undefined || !Number.isFinite(pending) || pending <= 0) return null;
+  const lastCompoundAt = rt.paperLastCompoundAt.get(position.positionId) ?? 0;
+  const windowStart = Math.max(
+    Number.isFinite(lastCompoundAt) ? lastCompoundAt : 0,
+    position.lastFeeClaimAt,
+  );
+  return { feesUsd: pending, windowMs: Math.max(nowMs - windowStart, 0) };
 }
 
-/** The measured fee rate for one position, shared by the cadence and the dwell. */
+/**
+ * The measured fee rate for one position, shared by the cadence and the dwell.
+ *
+ * The pool-APR source is gated on the observation's PROVENANCE: an APR tracked
+ * from DexScreener, GeckoTerminal or the adapter's heuristic is a model, and the
+ * repo's rule is that modeled or fabricated fees never drive a money path — a
+ * fabricated APR would otherwise replace the configured dwell with a break-even
+ * hold invented from fiction.
+ */
 function feeRateFor(
-  rt: LiveProgramRuntime,
+  rt: DerivedMoneyRuntime,
   position: {
     readonly positionId: string;
     readonly poolAddress: string;
@@ -164,10 +232,12 @@ function feeRateFor(
   },
   nowMs: number,
 ): number | null {
+  const accrual = pendingAccrualFor(rt, position, nowMs);
+  const observation = rt.poolFeeAprByAddress.get(position.poolAddress);
   const measured = measuredFeeRateUsdPerMs({
-    pendingFeesUsd: pendingFeesUsdFor(rt, position),
-    sinceLastClaimMs: Math.max(nowMs - position.lastFeeClaimAt, 0),
-    feeAprPct: rt.poolFeeAprByAddress.get(position.poolAddress)?.feeAprPct,
+    pendingFeesUsd: accrual?.feesUsd ?? null,
+    pendingWindowMs: accrual?.windowMs ?? 0,
+    feeAprPct: observation?.measured === true ? observation.feeAprPct : null,
     positionSizeUsd: position.depositedUsd,
   });
   return measured?.rate ?? null;
@@ -179,7 +249,7 @@ function feeRateFor(
  * against this position's size.
  */
 export function claimIntervalMsForPosition(
-  rt: LiveProgramRuntime,
+  rt: DerivedMoneyRuntime,
   position: {
     readonly positionId: string;
     readonly poolAddress: string;
@@ -195,21 +265,46 @@ export function claimIntervalMsForPosition(
   });
 }
 
-/** Rebalance dwell for one position, from the same measured rate. */
+/** Rebalance dwell for one position, from the same measured rate.
+ *
+ *  The round trip is priced over the position's OWN age, not the time since its
+ *  last claim: `liveCloseCostsUsd` charges the per-day harvest cost against the
+ *  age it is given, so a successful claim would otherwise erase the earlier
+ *  holding period from the cost side and shorten the dwell every time the
+ *  position claimed. The fee-accrual window is a different quantity and stays
+ *  inside `feeRateFor`. */
 export function rebalanceIntervalMsForPosition(
-  rt: LiveProgramRuntime,
+  rt: DerivedMoneyRuntime,
   position: {
     readonly positionId: string;
     readonly poolAddress: string;
     readonly lastFeeClaimAt: number;
     readonly depositedUsd: number;
+    readonly timestamp: number;
+    readonly lastRebalanceAt: number;
   },
   nowMs: number,
+  inRange: boolean,
 ): DerivedNumber {
+  // An out-of-range position earns none of the rate the break-even projection
+  // assumes, so waiting for it to "earn back" one round trip can never converge:
+  // the projected income is fiction while the position sits outside its range.
+  // The configured dwell stands instead, and the OOR grace + net-benefit gate
+  // own the decision — a derived hold must never postpone the rebalance that puts
+  // the capital back to work (the same guard the volatility EXIT already keeps).
+  if (!inRange) {
+    return {
+      value: rt.config.minRebalanceIntervalMs,
+      binding: "static-fallback",
+      detail: `static ${rt.config.minRebalanceIntervalMs}`,
+      reason:
+        "position is out of range — the break-even hold prices fees it is not earning, so the configured dwell stands",
+    };
+  }
   return deriveRebalanceIntervalMs({
     roundTripCostUsd: economicExitRoundTripCostUsd({
       positionSizeUsd: position.depositedUsd,
-      ageMs: Math.max(nowMs - position.lastFeeClaimAt, 0),
+      ageMs: Math.max(nowMs - positionRangeChangedOrOpenedAt(position), 0),
       costs: rt.derivedMoney.costs,
     }),
     feeRateUsdPerMs: feeRateFor(rt, position, nowMs),

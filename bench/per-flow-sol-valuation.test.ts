@@ -43,6 +43,7 @@ import {
   makeTestLayer,
   runProgramCycle,
 } from "./helpers.js";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(__dirname, "..", "cli", "index.ts");
@@ -357,7 +358,7 @@ describe("schema v52 per-flow SOL persistence (#595)", () => {
           cumulative_rewards_claimed_sol: null,
         });
         expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-          version: 53,
+          version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
         });
       } finally {
         db.close();

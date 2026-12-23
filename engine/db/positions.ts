@@ -390,6 +390,8 @@ interface PositionStore {
     {
       readonly entryOverheadsLamports: readonly number[];
       readonly prepTxFeesLamports: readonly number[];
+      readonly unpricedEntryOverheads: number;
+      readonly unpricedPrepFees: number;
     },
     Error
   >;
@@ -875,9 +877,14 @@ export function createPositionStore(db: Database): PositionStore {
           limit,
         );
         const entryOverheadsLamports: number[] = [];
+        let unpricedEntryOverheads = 0;
         for (const row of overheadRows) {
           const lamports = usdAtPriceToLamports(row.overhead, row.sol_price);
-          if (lamports !== null) entryOverheadsLamports.push(lamports);
+          if (lamports === null) {
+            unpricedEntryOverheads++;
+            continue;
+          }
+          entryOverheadsLamports.push(lamports);
         }
         const eventRows = queryAll<{ metadata: string | null; sol_price: number | null }>(
           db,
@@ -890,14 +897,24 @@ export function createPositionStore(db: Database): PositionStore {
           limit,
         );
         const prepTxFeesLamports: number[] = [];
+        let unpricedPrepFees = 0;
         for (const row of eventRows) {
           if (row.metadata === null) continue;
           for (const feeUsd of readPrepReceiptFees(row.metadata)) {
             const lamports = usdAtPriceToLamports(feeUsd, row.sol_price);
-            if (lamports !== null) prepTxFeesLamports.push(lamports);
+            if (lamports === null) {
+              unpricedPrepFees++;
+              continue;
+            }
+            prepTxFeesLamports.push(lamports);
           }
         }
-        return { entryOverheadsLamports, prepTxFeesLamports };
+        return {
+          entryOverheadsLamports,
+          prepTxFeesLamports,
+          unpricedEntryOverheads,
+          unpricedPrepFees,
+        };
       }),
 
     countPoolClosedEntriesOpenedOnDay: (poolAddress, dayStartMs) =>

@@ -9,6 +9,7 @@ import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { PoolSnapshot } from "../engine/types.js";
 import { makePosition } from "./helpers.js";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 
 function makeSnapshot(overrides: Partial<PoolSnapshot>): PoolSnapshot {
   return {
@@ -59,12 +60,12 @@ function expectVenueColumns(db: Database): void {
 }
 
 describe("venue-neutral position/pool schema (migration v42)", () => {
-  it("fresh database has the v42 columns and records migrations through 53", () => {
+  it("fresh database has the v42 columns and records migrations through the latest version", () => {
     const db = createDatabase(":memory:");
     try {
       expectVenueColumns(db);
       expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 53,
+        version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
       });
       expect(db.query("SELECT name FROM _migrations WHERE version = 42").get()).toEqual({
         name: "venue_neutral_position_pool_schema",
@@ -102,7 +103,7 @@ describe("venue-neutral position/pool schema (migration v42)", () => {
       try {
         expectVenueColumns(db);
         expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-          version: 53,
+          version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
         });
         expect(
           db.query("SELECT venue FROM positions WHERE position_id = 'legacy-position'").get(),
@@ -121,7 +122,7 @@ describe("venue-neutral position/pool schema (migration v42)", () => {
       const reopened = createDatabase(dbPath);
       try {
         expect(reopened.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-          version: 53,
+          version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
         });
         expect(
           reopened.query("SELECT venue FROM positions WHERE position_id = 'legacy-position'").get(),

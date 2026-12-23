@@ -66,6 +66,31 @@ describe("getMeasuredSolCostSamples — the reserve derivation has a live source
           metadata: ENTER_METADATA,
           createdAt: 1_000,
         });
+        // A REAL cost on a row with no recorded SOL price: it cannot be
+        // normalised to lamports, and the read must say so rather than let the
+        // reserve's audit row claim no sample exists.
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: "PoolMeasuredC",
+            positionId: "measured-c",
+            positionPubKey: "measured-c",
+            entryOverheadUsd: 0.5,
+            entrySolPriceUsd: null,
+            timestamp: 3_000,
+          }),
+        );
+        yield* db.savePositionEvent({
+          id: "event-enter-c",
+          poolAddress: "PoolMeasuredC",
+          positionPubKey: "measured-c",
+          positionId: "measured-c",
+          event: "ENTER",
+          valueUsd: null,
+          feesUsd: null,
+          price: null,
+          metadata: JSON.stringify({ prepReceipts: [{ txSignature: "prep-c", feeUsd: 0.01 }] }),
+          createdAt: 3_000,
+        });
         yield* db.savePositionEvent({
           id: "event-enter-2",
           poolAddress: "PoolMeasuredB",
@@ -88,6 +113,9 @@ describe("getMeasuredSolCostSamples — the reserve derivation has a live source
     // recorded at the same $250/SOL.
     expect(samples.entryOverheadsLamports).toEqual([5_000_000]);
     expect(samples.prepTxFeesLamports).toEqual([16_000, 24_000]);
+    // Both unpriceable costs are COUNTED, so the fallback reason can name them.
+    expect(samples.unpricedEntryOverheads).toBe(1);
+    expect(samples.unpricedPrepFees).toBe(1);
   });
 
   it("keeps both sample reads on an index, so the per-cycle read cannot degrade to a full scan plus sort", async () => {

@@ -1929,12 +1929,26 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       // cycle. Partial indexes keep the write cost on the insert-heavy log to the
       // subset each query actually wants (ENTER is one of five event kinds).
       // Non-destructive and idempotent: no table rewrite, no backfill.
-      if (hasTable(db, "position_events")) {
+      //
+      // Guarded per COLUMN, like every migration that touches a partial table: an
+      // upgrade path can carry a table that predates the column the index reads
+      // (a hand-rolled legacy fixture, or a DB whose table was created by an
+      // older shape), and an unguarded CREATE INDEX aborts the whole migration
+      // chain with "no such column". The index is an optimisation, so its absence
+      // is never a reason to fail the upgrade.
+      if (
+        hasColumn(db, "position_events", "created_at") &&
+        hasColumn(db, "position_events", "event") &&
+        hasColumn(db, "position_events", "metadata")
+      ) {
         db.exec(`CREATE INDEX IF NOT EXISTS idx_position_events_enter_time
                    ON position_events(created_at DESC)
                    WHERE event = 'ENTER' AND metadata IS NOT NULL`);
       }
-      if (hasTable(db, "positions")) {
+      if (
+        hasColumn(db, "positions", "timestamp") &&
+        hasColumn(db, "positions", "entry_overhead_usd")
+      ) {
         db.exec(`CREATE INDEX IF NOT EXISTS idx_positions_entry_overhead_ts
                    ON positions(timestamp DESC)
                    WHERE entry_overhead_usd > 0`);

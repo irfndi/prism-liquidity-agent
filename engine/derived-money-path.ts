@@ -39,10 +39,10 @@ export const ENTRY_TRANSACTION_COUNT = 5;
 export const GAS_RESERVE_TRANSACTION_COUNT = 6;
 
 /** Which clamp produced the value. `derived` means the measurement bound it.
- *  Exported so a consumer can name or exhaustively switch on the discriminator
- *  instead of matching the rendered text; the label table below is a
- *  `Record<DerivationBinding, …>`, so a new member fails to compile. */
-export type DerivationBinding =
+ *  Module-private because the only consumer is the label table below, a
+ *  `Record<DerivationBinding, …>`, so a new member fails to compile; readers
+ *  outside this module name the discriminator through `DerivedNumber["binding"]`. */
+type DerivationBinding =
   | "derived"
   | "static-floor"
   | "static-ceiling"
@@ -113,12 +113,12 @@ export function harvestGateFloorUsd(input: {
  */
 export function measuredFeeRateUsdPerMs(input: {
   readonly pendingFeesUsd: number | null | undefined;
-  readonly sinceLastClaimMs: number;
+  readonly pendingWindowMs: number;
   readonly feeAprPct: number | null | undefined;
   readonly positionSizeUsd: number;
 }): { readonly rate: number; readonly source: "pending-window" | "pool-apr" } | null {
   const pending = positiveFinite(input.pendingFeesUsd);
-  const windowMs = positiveFinite(input.sinceLastClaimMs);
+  const windowMs = positiveFinite(input.pendingWindowMs);
   if (pending !== null && windowMs !== null) {
     const rate = positiveFinite(pending / windowMs);
     if (rate !== null) return { rate, source: "pending-window" };
@@ -341,17 +341,24 @@ export function deriveSolReserves(input: {
   readonly prepTxFeeLamportsSamples: readonly number[];
   readonly configuredMinEntryLamports: number;
   readonly configuredGasReserveLamports: number;
+  /** Recorded samples that could not be priced. Named in the fallback reason so
+   *  "no sample exists" and "every sample was unpriceable" stay distinguishable. */
+  readonly unpricedEntryOverheadCount?: number | undefined;
+  readonly unpricedPrepFeeCount?: number | undefined;
 }): DerivedSolReserves {
   const staticEntry = Math.max(0, finiteOrNull(input.configuredMinEntryLamports) ?? 0);
   const staticGas = Math.max(0, finiteOrNull(input.configuredGasReserveLamports) ?? 0);
 
   const overheadLamports = medianMeasured(input.entryOverheadLamportsSamples);
+  const unpricedEntry = Math.max(0, input.unpricedEntryOverheadCount ?? 0);
   const minEntry: DerivedNumber =
     overheadLamports === null
       ? staticValue(
           "static-fallback",
           staticEntry,
-          "no measured entry overhead yet (no live entry in the sample) — the audited static floor stands",
+          unpricedEntry > 0
+            ? `${unpricedEntry} recorded entry overhead(s) carry no usable SOL price, so none could be normalised to lamports — the audited static floor stands`
+            : "no measured entry overhead yet (no live entry in the sample) — the audited static floor stands",
         )
       : (() => {
           const measured = Math.ceil(overheadLamports);
@@ -364,12 +371,15 @@ export function deriveSolReserves(input: {
         })();
 
   const prepFeeLamports = medianMeasured(input.prepTxFeeLamportsSamples);
+  const unpricedPrep = Math.max(0, input.unpricedPrepFeeCount ?? 0);
   const gasReserve: DerivedNumber =
     prepFeeLamports === null
       ? staticValue(
           "static-fallback",
           staticGas,
-          "no measured prep-transaction fee yet — the static gas reserve stands",
+          unpricedPrep > 0
+            ? `${unpricedPrep} recorded prep-transaction fee(s) carry no usable SOL price, so none could be normalised to lamports — the static gas reserve stands`
+            : "no measured prep-transaction fee yet — the static gas reserve stands",
         )
       : (() => {
           const perTx = Math.ceil(prepFeeLamports);

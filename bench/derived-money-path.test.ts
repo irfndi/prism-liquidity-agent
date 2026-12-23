@@ -19,6 +19,11 @@ import {
   roundTripDwellMs,
   type DerivedNumber,
 } from "../engine/derived-money-path.js";
+import {
+  claimIntervalMsForPosition,
+  rebalanceIntervalMsForPosition,
+  type DerivedMoneyRuntime,
+} from "../engine/cycle/derived-money-audit.js";
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -89,13 +94,13 @@ describe("measuredFeeRateUsdPerMs — the accrual WINDOW, not a lifetime average
     // the rate is about the accrual window, so age must not enter it at all.
     const young = measuredFeeRateUsdPerMs({
       pendingFeesUsd: 2.4,
-      sinceLastClaimMs: HOUR_MS,
+      pendingWindowMs: HOUR_MS,
       feeAprPct: null,
       positionSizeUsd: 1_000,
     });
     const old = measuredFeeRateUsdPerMs({
       pendingFeesUsd: 2.4,
-      sinceLastClaimMs: HOUR_MS,
+      pendingWindowMs: HOUR_MS,
       feeAprPct: null,
       positionSizeUsd: 1_000,
     });
@@ -108,7 +113,7 @@ describe("measuredFeeRateUsdPerMs — the accrual WINDOW, not a lifetime average
   it("falls back to the pool's measured APR when the pending accrual is not measurable, instead of a stale claimed total", () => {
     const measured = measuredFeeRateUsdPerMs({
       pendingFeesUsd: null,
-      sinceLastClaimMs: 2 * HOUR_MS,
+      pendingWindowMs: 2 * HOUR_MS,
       feeAprPct: 3_650,
       positionSizeUsd: 100,
     });
@@ -121,7 +126,7 @@ describe("measuredFeeRateUsdPerMs — the accrual WINDOW, not a lifetime average
     expect(
       measuredFeeRateUsdPerMs({
         pendingFeesUsd: 0,
-        sinceLastClaimMs: 0,
+        pendingWindowMs: 0,
         feeAprPct: null,
         positionSizeUsd: 0,
       }),
@@ -307,6 +312,32 @@ describe("deriveSolReserves — the reserves follow measured cost, floored at th
   });
 });
 
+describe("deriveSolReserves — an unpriceable sample says so instead of claiming none exists", () => {
+  it("names the unpriceable samples in the fallback reason, so 'no sample' and 'every sample unusable' stay distinguishable", () => {
+    const reserves = deriveSolReserves({
+      entryOverheadLamportsSamples: [],
+      prepTxFeeLamportsSamples: [],
+      configuredMinEntryLamports: 180_000_000,
+      configuredGasReserveLamports: 20_000_000,
+      unpricedEntryOverheadCount: 2,
+      unpricedPrepFeeCount: 3,
+    });
+    expect(reserves.minEntry.binding).toBe("static-fallback");
+    expect(reserves.minEntry.reason).toContain("2 recorded entry overhead(s)");
+    expect(reserves.minEntry.reason).toContain("no usable SOL price");
+    expect(reserves.gasReserve.reason).toContain("3 recorded prep-transaction fee(s)");
+
+    // With nothing recorded at all the reason stays the plain one.
+    const empty = deriveSolReserves({
+      entryOverheadLamportsSamples: [],
+      prepTxFeeLamportsSamples: [],
+      configuredMinEntryLamports: 180_000_000,
+      configuredGasReserveLamports: 20_000_000,
+    });
+    expect(empty.minEntry.reason).toContain("no measured entry overhead yet");
+  });
+});
+
 describe("formatDerivedMoneyAuditRow — a derived number is never silent", () => {
   const derived = (value: number, detail: string): DerivedNumber => ({
     value,
@@ -340,5 +371,128 @@ describe("formatDerivedMoneyAuditRow — a derived number is never silent", () =
   it("documents the transaction counts the reserve arithmetic divides by", () => {
     expect(ENTRY_TRANSACTION_COUNT).toBeGreaterThan(0);
     expect(GAS_RESERVE_TRANSACTION_COUNT).toBeGreaterThan(ENTRY_TRANSACTION_COUNT);
+  });
+});
+
+describe("rebalanceIntervalMsForPosition — the dwell only prices a position that is earning", () => {
+  /** A runtime stub narrowed to what the per-position derivations read. */
+  function stubRuntime(overrides: {
+    readonly configuredDwellMs: number;
+    readonly apr?: { readonly feeAprPct: number; readonly measured: boolean } | undefined;
+    readonly pendingFeesUsd?: number | undefined;
+    readonly lastCompoundAt?: number | undefined;
+  }): DerivedMoneyRuntime {
+    const poolAddress = "PoolDwell111111111111111111111111111111111";
+    const aprMap = new Map<
+      string,
+      { feeAprPct: number; tvlUsd: number; measured: boolean; scanCount: number }
+    >();
+    if (overrides.apr !== undefined) {
+      aprMap.set(poolAddress, {
+        feeAprPct: overrides.apr.feeAprPct,
+        tvlUsd: 200_000,
+        measured: overrides.apr.measured,
+        scanCount: 1,
+      });
+    }
+    return {
+      config: {
+        feeClaimIntervalMs: DAY_MS,
+        minRebalanceIntervalMs: overrides.configuredDwellMs,
+      },
+      poolFeeAprByAddress: aprMap,
+      paperPendingCompoundFeesUsd: new Map(
+        overrides.pendingFeesUsd === undefined ? [] : [["pos", overrides.pendingFeesUsd]],
+      ),
+      paperLastCompoundAt: new Map(
+        overrides.lastCompoundAt === undefined ? [] : [["pos", overrides.lastCompoundAt]],
+      ),
+      derivedMoney: { costs: COSTS, gateFloorUsd: 0.6, holdingDays: 1 },
+    };
+  }
+
+  const position = (now: number) => ({
+    positionId: "pos",
+    poolAddress: "PoolDwell111111111111111111111111111111111",
+    lastFeeClaimAt: now - 10 * 60_000,
+    depositedUsd: 1_000,
+    timestamp: now - 10 * 60_000,
+    lastRebalanceAt: 0,
+  });
+
+  it("keeps the configured dwell for an out-of-range position instead of a break-even hold priced on fees it is not earning", () => {
+    const now = 1_700_000_000_000;
+    // A measured 365% APR on a $1,000 ticket projects $10/day, i.e. a ~12h
+    // break-even. That projection is fiction for a position sitting outside its
+    // range: it earns none of it, so a derived dwell could never converge and
+    // would postpone the rebalance that puts the capital back to work.
+    const outOfRange = rebalanceIntervalMsForPosition(
+      stubRuntime({ configuredDwellMs: HOUR_MS, apr: { feeAprPct: 365, measured: true } }),
+      position(now),
+      now,
+      false,
+    );
+    expect(outOfRange.value).toBe(HOUR_MS);
+    expect(outOfRange.binding).toBe("static-fallback");
+    expect(outOfRange.reason).toContain("out of range");
+
+    // In range the same measurement is the intended churn guard.
+    const inRange = rebalanceIntervalMsForPosition(
+      stubRuntime({ configuredDwellMs: HOUR_MS, apr: { feeAprPct: 365, measured: true } }),
+      position(now),
+      now,
+      true,
+    );
+    expect(inRange.binding).toBe("derived");
+    expect(inRange.value).toBeGreaterThan(6 * HOUR_MS);
+  });
+
+  it("never derives a dwell from a modeled (unmeasured) pool APR, which would replace the configured dwell with fiction", () => {
+    const now = 1_700_000_000_000;
+    const modeled = rebalanceIntervalMsForPosition(
+      stubRuntime({ configuredDwellMs: HOUR_MS, apr: { feeAprPct: 365, measured: false } }),
+      position(now),
+      now,
+      true,
+    );
+    expect(modeled.value).toBe(HOUR_MS);
+    expect(modeled.binding).toBe("static-fallback");
+  });
+
+  it("prices the close costs over the position's own age, so a completed claim cannot erase the holding period and shorten the dwell", () => {
+    const now = 1_700_000_000_000;
+    const claimedJustNow = { ...position(now), lastFeeClaimAt: now, timestamp: now - 30 * DAY_MS };
+    const derived = rebalanceIntervalMsForPosition(
+      stubRuntime({ configuredDwellMs: 0, apr: { feeAprPct: 365, measured: true } }),
+      claimedJustNow,
+      now,
+      true,
+    );
+    // 30 days of harvest cost at $0.01/day is $0.30 of the round trip; pricing it
+    // over "time since claim" (0ms) would drop it and shorten the dwell.
+    expect(derived.detail).toContain("3");
+    const zeroAge = rebalanceIntervalMsForPosition(
+      stubRuntime({ configuredDwellMs: 0, apr: { feeAprPct: 365, measured: true } }),
+      { ...claimedJustNow, timestamp: now },
+      now,
+      true,
+    );
+    expect(derived.value).toBeGreaterThan(zeroAge.value);
+  });
+
+  it("measures the paper pending balance over the compound clock, not the claim clock it was already compounded past", () => {
+    const now = 1_700_000_000_000;
+    // $0.60 pending accruing $1/day; the last claim was 24h ago but a compound
+    // 14.4h ago reset the balance, so the window that earned the $0.60 is 14.4h.
+    const cadence = claimIntervalMsForPosition(
+      stubRuntime({
+        configuredDwellMs: 0,
+        pendingFeesUsd: 0.6,
+        lastCompoundAt: now - 14.4 * HOUR_MS,
+      }),
+      { ...position(now), lastFeeClaimAt: now - 24 * HOUR_MS },
+      now,
+    );
+    expect(cadence.value).toBeCloseTo(14.4 * HOUR_MS, -6);
   });
 });
