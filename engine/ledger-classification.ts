@@ -112,6 +112,11 @@ export interface LedgerQuarantineSummary {
   readonly count: number;
   readonly byReason: Readonly<Record<QuarantineReason, number>>;
   readonly positionIds: readonly string[];
+  /** One entry per quarantined row, so callers never have to re-derive reasons. */
+  readonly entries: ReadonlyArray<{
+    readonly positionId: string;
+    readonly reason: QuarantineReason;
+  }>;
 }
 
 export function emptyQuarantineByReason(): Record<QuarantineReason, number> {
@@ -127,12 +132,14 @@ export function summarizeQuarantine(
 ): LedgerQuarantineSummary {
   const byReason = emptyQuarantineByReason();
   const positionIds: string[] = [];
+  const entries: Array<{ positionId: string; reason: QuarantineReason }> = [];
   for (const row of rows) {
     const reason = row.classification.quarantineReason;
     if (reason !== null) {
       byReason[reason] += 1;
       positionIds.push(row.positionId);
+      entries.push({ positionId: row.positionId, reason });
     }
   }
-  return { count: positionIds.length, byReason, positionIds };
+  return { count: positionIds.length, byReason, positionIds, entries };
 }

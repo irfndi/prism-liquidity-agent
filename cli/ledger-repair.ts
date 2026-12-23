@@ -13,6 +13,11 @@ import {
   type FetchLike,
   type WalletTransactionDelta,
 } from "../engine/helius-transactions.js";
+import {
+  markUnscorableCloses,
+  readUnscorableSummary,
+  type UnscorableRow,
+} from "../engine/pnl-unscorable.js";
 import { repairClosedOverheadsFromChain } from "../engine/overhead-repair.js";
 import { getPrismDbPath } from "../engine/paths.js";
 import { createPythHistoricalPriceBook } from "../engine/pyth-historical-price.js";
@@ -42,6 +47,50 @@ export interface LedgerRepairOptions {
   readonly apply: boolean;
   readonly wallet?: string | undefined;
   readonly outPath?: string | undefined;
+  /** Apply only: record `PNL_UNSCORED` on every row the repair cannot price. */
+  readonly markUnscorable?: boolean | undefined;
+}
+
+/**
+ * Rows the repair must leave unpriced: every skip carries its own reason, and a
+ * quarantined row carries its classification reason (empty reaps today).
+ */
+function unscorableRows(
+  chainLedgerRepair: Awaited<ReturnType<typeof repairChainLedgerFromEvidence>>,
+  poolByPosition: ReadonlyMap<string, string>,
+): UnscorableRow[] {
+  const rows: UnscorableRow[] = [];
+  for (const skip of chainLedgerRepair.skipped) {
+    rows.push({
+      positionId: skip.positionId,
+      poolAddress: poolByPosition.get(skip.positionId) ?? "",
+      reason: skip.reason,
+    });
+  }
+  for (const quarantined of chainLedgerRepair.quarantined.entries) {
+    rows.push({
+      positionId: quarantined.positionId,
+      poolAddress: poolByPosition.get(quarantined.positionId) ?? "",
+      reason: `quarantined: ${quarantined.reason}`,
+    });
+  }
+  return rows;
+}
+
+function markIfRequested(
+  db: Database,
+  options: LedgerRepairOptions,
+  rows: ReadonlyArray<UnscorableRow>,
+  now: number,
+): number {
+  if (options.apply !== true || options.markUnscorable !== true) return 0;
+  return markUnscorableCloses(db, rows, now);
+}
+
+function tallyReasons(rows: ReadonlyArray<UnscorableRow>) {
+  const counts = new Map<string, number>();
+  for (const row of rows) counts.set(row.reason, (counts.get(row.reason) ?? 0) + 1);
+  return Object.fromEntries(counts);
 }
 
 export interface LedgerRepairDeps {
@@ -216,6 +265,15 @@ export function productionLedgerRepairChain(
   };
 }
 
+function readPoolByPosition(db: Database): Map<string, string> {
+  const rows = db
+    .query<{ position_id: string; pool_address: string }, []>(
+      "SELECT position_id, pool_address FROM positions WHERE closed_at IS NOT NULL",
+    )
+    .all();
+  return new Map(rows.map((row) => [row.position_id, row.pool_address]));
+}
+
 function backupDatabase(db: Database, dbPath: string, nowMs: number): string {
   let backupPath = `${dbPath}.bak-ledger-repair-${nowMs}`;
   let attempt = 0;
@@ -255,6 +313,9 @@ export async function runLedgerRepair(
       chain,
       apply: options.apply,
     });
+    const poolByPosition = readPoolByPosition(db);
+    const unscorable = unscorableRows(chainLedgerRepair, poolByPosition);
+    const marked = markIfRequested(db, options, unscorable, now);
     const report = {
       kind: "prism.ledger-repair",
       schemaVersion: 1,
@@ -263,6 +324,14 @@ export async function runLedgerRepair(
       backupPath,
       overheadRepair,
       chainLedgerRepair,
+      unscorable: {
+        count: unscorable.length,
+        byReason: tallyReasons(unscorable),
+        /** Newly written `PNL_UNSCORED` events in this run (apply only). */
+        marked,
+        /** Rows already carrying the event before this run. */
+        previouslyMarked: readUnscorableSummary(db).count,
+      },
     };
     const json = JSON.stringify(report, null, 2);
     if (options.outPath !== undefined) {
@@ -280,6 +349,7 @@ interface LedgerRepairCommandOptions {
   readonly apply?: boolean;
   readonly wallet?: string;
   readonly out?: string;
+  readonly markUnscorable?: boolean;
 }
 
 export const ledgerRepairCommand = new Command("ledger-repair")
@@ -293,6 +363,10 @@ export const ledgerRepairCommand = new Command("ledger-repair")
     "Wallet whose transactions are evidence (defaults to the configured wallet)",
   )
   .option("--out <path>", "Also write the JSON report artifact to a file")
+  .option(
+    "--mark-unscorable",
+    "Apply only: record a PNL_UNSCORED event (with its reason) on every row the repair cannot price, so the NULL is auditable instead of silent",
+  )
   .action(async (opts: LedgerRepairCommandOptions) => {
     const dbPath = opts.db ?? process.env.SQLITE_DB_PATH ?? getPrismDbPath();
     try {
@@ -301,6 +375,7 @@ export const ledgerRepairCommand = new Command("ledger-repair")
         apply: opts.apply === true,
         wallet: opts.wallet,
         outPath: opts.out,
+        markUnscorable: opts.markUnscorable === true,
       });
     } catch (error) {
       console.error(
