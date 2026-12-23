@@ -1423,6 +1423,8 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           yield* prefetchCandidateDlmms();
           evaluatedPositionlessCandidates++;
         }
+        // The claim is consumed by this pool's own evaluation; a deferral re-opens it.
+        rt.runnerSlotClaims.delete(poolAddress);
         // A pool yields one decision per held position plus at most one ENTER.
         const decisions = yield* rt
           .evaluatePool(

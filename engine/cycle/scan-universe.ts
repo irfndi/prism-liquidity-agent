@@ -74,6 +74,8 @@ import {
   refreshWashEvidence,
 } from "./pool-state-hydration.js";
 import { PositionReconcileResult } from "./position-reconcile.js";
+import { DEFAULT_RUNNER_MIN_FEE_APR } from "../market-runner.js";
+import { buildRunnerSlotClaims, type RunnerSlotClaim } from "./runner-slot-claim.js";
 import {
   collectRoutableMints,
   resolveCandidateWallet,
@@ -623,6 +625,16 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       ...rt.autonomousCandidatePools,
       ...rt.launchScanPools,
     ]);
+    rt.runnerSlotClaims = buildRunnerSlotClaims({
+      runnerLaneArmed: rt.config.marketScanRunnerEnabled === true,
+      poolsToScan: rt.poolsToScan,
+      heldPools,
+      runnerFloorAprPct: rt.config.marketScanRunnerMinFeeApr ?? DEFAULT_RUNNER_MIN_FEE_APR,
+      requiredCycles: rt.config.marketScanRunnerConfirmCycles ?? 2,
+      scannedApr: rt.poolFeeAprByAddress,
+      refreshedMarketApr: rt.marketRankedByAddress,
+      refreshedLaunchPools: rt.launchRankedByAddress,
+    });
   };
   rt.refreshPoolsToScan = (reconcileResult: PositionReconcileResult) => {
     rt.unresolvedPoolAddresses = new Set(reconcileResult.unresolvedPoolAddresses);
@@ -1963,6 +1975,8 @@ export function initScanUniverseState(rt: LiveProgramRuntime): Effect.Effect<voi
     // blacklist/freeze/token-risk, metrics, pre-filter, risk tail — plus the
     // launch-specific ENTER criteria.
     rt.launchScanPools = new Set<string>();
+    // Contended-slot claims (engine/cycle/runner-slot-claim.ts), rebuilt with the scan set.
+    rt.runnerSlotClaims = new Map<string, RunnerSlotClaim>();
     // Wash forensics: per-pool evidence fetched during the radar refresh
     // (one Helius call per admitted pool) and consumed by the launch ENTER
     // gate. Stale-by-one-refresh is fine — the evidence is a trend signal.

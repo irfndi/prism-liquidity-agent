@@ -2924,3 +2924,227 @@ describe("A4 paper fee accrual requires datapi-MEASURED fees", () => {
     expect(accruedUsd).toBe(0);
   }, 15_000);
 });
+
+// ─── Contended ENTER-slot allocation across lanes ───────────────────────────
+// Measured defect (reports/HOME-363.md §4, re-measured 2026-12-23): with the
+// runner + launch lanes enabled over a universe where most datapi pools print
+// far above the runner floor, the normal lane took every slot in the first
+// cycle and the launch/runner lane was refused on every later one — a 746.7 %
+// APR pool 14 times as `[alloc-gate] Max open positions reached (3/3)`. The
+// lane mix was first-mover, not yield-ranked.
+describe("contended ENTER-slot allocation", () => {
+  const HOT = "HotRunnerPool11111111111111111111111111111111";
+  const COLD = [
+    "ColdPoolOne1111111111111111111111111111111111",
+    "ColdPoolTwo1111111111111111111111111111111111",
+    "ColdPoolThree11111111111111111111111111111111",
+  ];
+  const TVL = 300_000;
+  const VOLUME = 900_000;
+
+  function mintFor(address: string): string {
+    return `${address}Mint`.padEnd(44, "1").slice(0, 44);
+  }
+
+  function hotMarketUniverse(feesByPool: Map<string, number>) {
+    return Array.from(feesByPool.keys()).map((address) => ({
+      address,
+      tvlUsd: TVL,
+      volume24hUsd: VOLUME,
+      fees24hUsd: feesByPool.get(address) ?? 0,
+      apr: 60,
+      binStep: 100,
+      tokenX: "So11111111111111111111111111111111111111112",
+      tokenY: mintFor(address),
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
+      tokenXVerified: true,
+      tokenYVerified: true,
+      tokenXFreezeDisabled: true,
+      tokenYFreezeDisabled: true,
+      tokenXHolders: 3_000_000,
+      tokenYHolders: 2_000_000,
+    }));
+  }
+
+  it("grants a contended last slot to the higher-expectancy runner candidate, not the first-mover", async () => {
+    // HOT prints 5 000/300 000 TVL/day → 608 % fee APR (>= the 500 % runner
+    // floor); the three cold pools print 400 → 48.7 %.
+    const feesByPool = new Map<string, number>([[HOT, 5_000]]);
+    for (const cold of COLD) feesByPool.set(cold, 1_500);
+    const adapter = {
+      ...makeProgramAdapter(
+        Object.fromEntries(
+          Array.from(feesByPool.keys()).map((address) => [
+            address,
+            makePool({
+              address,
+              tokenY: mintFor(address),
+              tvlUsd: TVL,
+              volume24hUsd: VOLUME,
+              fees24hUsd: feesByPool.get(address) ?? 1_500,
+              binStep: 100,
+            }),
+          ]),
+        ),
+      ),
+      discoverPoolsTopPages: () => Effect.succeed(hotMarketUniverse(feesByPool)),
+    };
+    const layer = makeProgramLayer({
+      adapter,
+      datapi: {
+        getPoolData: (address: string) =>
+          Effect.succeed(
+            makeDatapiStats({
+              address,
+              tvlUsd: TVL,
+              volume24hUsd: VOLUME,
+              fees24hUsd: feesByPool.get(address) ?? 1_500,
+              tokenXFreezeAuthorityDisabled: true,
+              tokenYFreezeAuthorityDisabled: true,
+              tokenXVerified: true,
+              tokenYVerified: true,
+            }),
+          ),
+      },
+      configOverrides: {
+        watchlistPools: [],
+        marketScanEnabled: true,
+        marketScanRefreshIntervalMs: 1_000,
+        marketScanTopK: 10,
+        marketScanMaxPools: 10,
+        marketScanMinTvlUsd: 0,
+        marketScanMinFeeApr: 0,
+        marketScanRunnerEnabled: true,
+        marketScanRunnerConfirmCycles: 2,
+        confidenceThreshold: 0.5,
+        maxOpenPositions: 3,
+        maxPositionsPerPool: 1,
+        minPoolTvlUsd: 10_000,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      yield* runProgramCycle(program, { fallbackMs: 5_000 });
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(200);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          ReadonlyArray<{
+            action: string;
+            executed: boolean;
+            poolAddress: string;
+            reasoning: string;
+          }>,
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+
+    // DEBUG-REMOVED (, JSON.stringify(decisions.filter((d) => d.action === "ENTER").map((d) => [d.executed, d.poolAddress.slice(0,6), d.riskResult?.approved, String(d.riskResult?.reason).slice(0,80)])));
+    const executedEnters = decisions.filter((d) => d.action === "ENTER" && d.executed === true);
+    // The first-mover bug filled all three slots here; the fix keeps the last
+    // one for the runner lane and never sizes HOT on the normal lane.
+    expect(
+      executedEnters.map((d) => d.poolAddress),
+      "the contended last slot must not be granted to a lower-expectancy first-mover",
+    ).toHaveLength(2);
+    expect(
+      decisions.some((d) => d.poolAddress === HOT && d.reasoning.includes("[runner-defer]")),
+      "the runner candidate must be deferred to the launch/runner lane, never sized by the normal lane",
+    ).toBe(true);
+    const hold = decisions.find((d) => d.reasoning.includes("[slot-hold]"));
+    expect(
+      hold,
+      "the last free slot must be held for the open runner claim (audited with its APR and the slot clamp)",
+    ).toBeDefined();
+    expect(hold!.executed).toBe(false);
+    expect(hold!.reasoning).toContain("608");
+    expect(executedEnters.some((d) => d.poolAddress === HOT)).toBe(false);
+  }, 20_000);
+
+  it("withholds only the LAST slot — a 4-slot book keeps admitting while a runner claim is open", async () => {
+    const feesByPool = new Map<string, number>([[HOT, 5_000]]);
+    for (const cold of COLD) feesByPool.set(cold, 1_500);
+    const adapter = {
+      ...makeProgramAdapter(
+        Object.fromEntries(
+          Array.from(feesByPool.keys()).map((address) => [
+            address,
+            makePool({
+              address,
+              tokenY: mintFor(address),
+              tvlUsd: TVL,
+              volume24hUsd: VOLUME,
+              fees24hUsd: feesByPool.get(address) ?? 1_500,
+              binStep: 100,
+            }),
+          ]),
+        ),
+      ),
+      discoverPoolsTopPages: () => Effect.succeed(hotMarketUniverse(feesByPool)),
+    };
+    const layer = makeProgramLayer({
+      adapter,
+      datapi: {
+        getPoolData: (address: string) =>
+          Effect.succeed(
+            makeDatapiStats({
+              address,
+              tvlUsd: TVL,
+              volume24hUsd: VOLUME,
+              fees24hUsd: feesByPool.get(address) ?? 1_500,
+              tokenXFreezeAuthorityDisabled: true,
+              tokenYFreezeAuthorityDisabled: true,
+              tokenXVerified: true,
+              tokenYVerified: true,
+            }),
+          ),
+      },
+      configOverrides: {
+        watchlistPools: [],
+        marketScanEnabled: true,
+        marketScanRefreshIntervalMs: 1_000,
+        marketScanTopK: 10,
+        marketScanMaxPools: 10,
+        marketScanMinTvlUsd: 0,
+        marketScanMinFeeApr: 0,
+        marketScanRunnerEnabled: true,
+        marketScanRunnerConfirmCycles: 2,
+        confidenceThreshold: 0.5,
+        maxOpenPositions: 4,
+        maxPositionsPerPool: 1,
+        minPoolTvlUsd: 10_000,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      yield* runProgramCycle(program, { fallbackMs: 5_000 });
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(200);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          ReadonlyArray<{
+            action: string;
+            executed: boolean;
+            poolAddress: string;
+            reasoning: string;
+          }>,
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    const executedEnters = decisions.filter((d) => d.action === "ENTER" && d.executed === true);
+    expect(executedEnters).toHaveLength(3);
+    expect(
+      decisions.some((d) => d.reasoning.includes("[slot-hold]")),
+      "only the LAST free slot is withheld — a book with room never idles",
+    ).toBe(false);
+  }, 20_000);
+});
