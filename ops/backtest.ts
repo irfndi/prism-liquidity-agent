@@ -75,6 +75,7 @@ export {
 } from "./backtest/metrics.js";
 export { computePassiveBenchmarks } from "./backtest/benchmarks.js";
 export { runBacktestFromTicks } from "./backtest/simulator.js";
+import type { BacktestConfig } from "./backtest/types.js";
 export { runStressGrid, runWalkForwardBacktest } from "./backtest/reporting.js";
 export type {
   BacktestConfig,
@@ -170,6 +171,31 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
       name,
       cfg: { ...cfg, hotWindowEnabled },
     }));
+  }
+  // AX-X replay parity: cooldown/breaker arms. Applied AFTER the defaults
+  // merge so an explicit flag always wins; absent flags leave every duration
+  // at 0, i.e. the pre-parity replay behaviour.
+  const cooldownOverrides: Partial<BacktestConfig> = {};
+  if (args.maxPositionLossPct !== undefined) {
+    cooldownOverrides.maxPositionLossPct = args.maxPositionLossPct;
+  }
+  if (args.lossCapCooldownMs !== undefined)
+    cooldownOverrides.lossCapCooldownMs = args.lossCapCooldownMs;
+  if (args.oorCooldownMs !== undefined) cooldownOverrides.oorCooldownMs = args.oorCooldownMs;
+  if (args.repeatOorCooldownMs !== undefined) {
+    cooldownOverrides.repeatOorCooldownMs = args.repeatOorCooldownMs;
+  }
+  if (args.minReentryCooldownMs !== undefined) {
+    cooldownOverrides.minReentryCooldownMs = args.minReentryCooldownMs;
+  }
+  if (args.consecutiveLossLimit !== undefined) {
+    cooldownOverrides.consecutiveLossLimit = args.consecutiveLossLimit;
+  }
+  if (args.consecutiveLossCooldownMs !== undefined) {
+    cooldownOverrides.consecutiveLossCooldownMs = args.consecutiveLossCooldownMs;
+  }
+  if (Object.keys(cooldownOverrides).length > 0) {
+    configs = configs.map(({ name, cfg }) => ({ name, cfg: { ...cfg, ...cooldownOverrides } }));
   }
   // B6: evolved/optimized thresholds must never be applied from full-history
   // metadata to an out-of-sample evaluation. Config selection is fit on the

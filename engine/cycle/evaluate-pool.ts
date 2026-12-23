@@ -25,6 +25,7 @@ import {
   isFeeDecayNormalLane,
 } from "../fee-decay-exit.js";
 import { FEE_IL_EXIT_FLOOR, feeIlExitFires } from "../fee-il-exit.js";
+import { isPositionLossCapBreached, positionLossCapReasoning } from "../position-loss-cap.js";
 import { DEFAULT_ENTRY_VOLUME_AUTH_MIN, DEFAULT_VOLUME_AUTH_THRESHOLD } from "../config/parse.js";
 import {
   taExhaustionNetPnlUsd,
@@ -92,6 +93,12 @@ export interface ReplayEvaluationInput {
   readonly portfolioValueUsd: number;
   readonly recentPnlUsd: number;
   readonly trailingStopPct: number;
+  /**
+   * Position loss cap (live `[position-loss-cap]`, AX-X): mark PnL at or below
+   * −(deposited × pct) forces EXIT age-free. Absent/0 = off (historical replay
+   * behaviour). The replay driver passes `MAX_POSITION_LOSS_PCT`.
+   */
+  readonly maxPositionLossPct?: number | undefined;
   /**
    * Consecutive breach cycles required before the trailing stop fires
    * (live TRAILING_STOP_CONFIRM_CYCLES, default 2). Absent = 1 (legacy
@@ -587,23 +594,12 @@ export function trailingStopFires(args: {
 /** Human-readable reasoning mirroring the live engine's decision vocabulary. */
 function describeReplayDecision(
   action: ActionType,
-  hotReason: string | null,
-  taReason: string | null,
-  ilDominanceReason: string | null,
-  volumeAuthReason: string | null,
-  feeDecayReason: string | null,
-  feeIlReason: string | null,
-  yieldReason: string | null,
-  trailingReason: string | null,
+  ...reasons: ReadonlyArray<string | null>
 ): string {
-  if (hotReason !== null) return hotReason;
-  if (taReason !== null) return taReason;
-  if (ilDominanceReason !== null) return ilDominanceReason;
-  if (volumeAuthReason !== null) return volumeAuthReason;
-  if (feeDecayReason !== null) return feeDecayReason;
-  if (feeIlReason !== null) return feeIlReason;
-  if (yieldReason !== null) return yieldReason;
-  if (trailingReason !== null) return trailingReason;
+  // Chain order is the caller's (hot → loss-cap → TA → IL → volume-auth →
+  // fee-decay → fee/IL → yield → trailing): the first fired reason wins.
+  const fired = reasons.find((reason) => reason !== null);
+  if (fired !== undefined) return fired;
   if (action === "ENTER") return "Replay entry passed strategy gates";
   return "Replay position remains within trailing-stop limit";
 }
@@ -880,6 +876,7 @@ function resolveYieldRegressionReason(
 
 interface ReplayExitContext {
   readonly hotReason: string | null;
+  readonly lossCapReason: string | null;
   readonly taReason: string | null;
   readonly ilDominanceReason: string | null;
   readonly volumeAuthReason: string | null;
@@ -1021,6 +1018,7 @@ function resolveTaAndIlReasons(
 }
 
 interface DeterministicChain {
+  readonly lossCapReason: string | null;
   readonly taReason: string | null;
   readonly ilDominanceReason: string | null;
   readonly volumeAuthReason: string | null;
@@ -1039,8 +1037,13 @@ function resolveDeterministicChain(
   position: ReplayPosition | undefined,
   input: ReplayEvaluationInput,
 ): DeterministicChain {
-  const { taReason, ilDominanceReason } = resolveTaAndIlReasons(position, input);
-  const priorFired = () => taReason !== null || ilDominanceReason !== null;
+  const lossCapReason = resolveLossCapReason(position, input);
+  const { taReason, ilDominanceReason } =
+    lossCapReason === null
+      ? resolveTaAndIlReasons(position, input)
+      : { taReason: null, ilDominanceReason: null };
+  const priorFired = () =>
+    lossCapReason !== null || taReason !== null || ilDominanceReason !== null;
   const volumeAuthReason =
     position !== undefined && !priorFired() ? resolveVolumeAuthReason(position, input) : null;
   const feeDecayReason =
@@ -1060,6 +1063,7 @@ function resolveDeterministicChain(
       ? resolveYieldRegressionReason(position, input)
       : null;
   return {
+    lossCapReason,
     taReason,
     ilDominanceReason,
     volumeAuthReason,
@@ -1069,25 +1073,58 @@ function resolveDeterministicChain(
   };
 }
 
+/**
+ * Position loss cap (live `[position-loss-cap]`, AX-X): a mark PnL at or below
+ * −(deposited × pct) EXITs age-free. Off by default so a replay without the
+ * knob keeps its historical close sequence.
+ */
+function resolveLossCapReason(
+  position: ReplayPosition | undefined,
+  input: ReplayEvaluationInput,
+): string | null {
+  const pct = input.maxPositionLossPct;
+  if (position === undefined || pct === undefined || !(pct > 0)) return null;
+  const loss = {
+    depositedUsd: position.depositedUsd,
+    currentValueUsd: position.currentValueUsd,
+    cumulativeFeesClaimedUsd: position.cumulativeFeesClaimedUsd ?? 0,
+    cumulativeRewardsClaimedUsd: position.cumulativeRewardsClaimedUsd ?? 0,
+    maxLossPct: pct,
+  };
+  return isPositionLossCapBreached(loss) ? positionLossCapReasoning(loss) : null;
+}
+
+/**
+ * Hot-window lane ownership (AX-P): a hot-mode position with lane config
+ * supplied is governed ONLY by the hot lifecycle — generic exits and the
+ * trailing stop are skipped and the breach counter passes through untouched
+ * (live Phase1/Phase2 `continue` for hot positions). Null = not a hot window.
+ */
+function resolveHotWindowExitContext(input: ReplayEvaluationInput): ReplayExitContext | null {
+  const { position, hotWindow } = input;
+  if (position === undefined || hotWindow === undefined) return null;
+  if (position.positionMode !== "hot-window") return null;
+  return assembleExitContext(
+    true,
+    resolveHotWindowReason(position, input),
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    { reason: null, breachCount: input.trailingBreachCount ?? 0 },
+  );
+}
+
 /** TA → IL → volume-auth → fee-decay → fee/IL → yield → trailing prelude. */
 function resolveReplayExitContext(input: ReplayEvaluationInput): ReplayExitContext {
   const position = input.position;
-  // Hot-window lane ownership (AX-P): a hot-mode position with lane config
-  // supplied is governed ONLY by the hot lifecycle — generic exits and the
-  // trailing stop are skipped and the breach counter passes through
-  // untouched (live Phase1/Phase2 `continue` for hot positions).
-  if (
-    position !== undefined &&
-    position.positionMode === "hot-window" &&
-    input.hotWindow !== undefined
-  ) {
-    const hotReason = resolveHotWindowReason(position, input);
-    return assembleExitContext(true, hotReason, null, null, null, null, null, null, {
-      reason: null,
-      breachCount: input.trailingBreachCount ?? 0,
-    });
-  }
+  const hotContext = resolveHotWindowExitContext(input);
+  if (hotContext !== null) return hotContext;
   const {
+    lossCapReason,
     taReason,
     ilDominanceReason,
     volumeAuthReason,
@@ -1097,7 +1134,8 @@ function resolveReplayExitContext(input: ReplayEvaluationInput): ReplayExitConte
   } = resolveDeterministicChain(position, input);
   const trailing = resolveTrailingOutcome(
     position,
-    taReason !== null ||
+    lossCapReason !== null ||
+      taReason !== null ||
       ilDominanceReason !== null ||
       volumeAuthReason !== null ||
       feeDecayReason !== null ||
@@ -1108,6 +1146,7 @@ function resolveReplayExitContext(input: ReplayEvaluationInput): ReplayExitConte
   return assembleExitContext(
     position !== undefined,
     null,
+    lossCapReason,
     taReason,
     ilDominanceReason,
     volumeAuthReason,
@@ -1122,6 +1161,7 @@ function resolveReplayExitContext(input: ReplayEvaluationInput): ReplayExitConte
 function assembleExitContext(
   hasPosition: boolean,
   hotReason: string | null,
+  lossCapReason: string | null,
   taReason: string | null,
   ilDominanceReason: string | null,
   volumeAuthReason: string | null,
@@ -1133,6 +1173,7 @@ function assembleExitContext(
   // Live confidences by reason, in chain order (first fired wins).
   const confidenceLadder: ReadonlyArray<readonly [string | null, number]> = [
     [hotReason, 1],
+    [lossCapReason, 1],
     [taReason, 1],
     [ilDominanceReason, 1],
     [yieldReason, 1],
@@ -1145,6 +1186,7 @@ function assembleExitContext(
   const action = fired !== undefined ? "EXIT" : hasPosition ? "HOLD" : "ENTER";
   return {
     hotReason,
+    lossCapReason,
     taReason,
     ilDominanceReason,
     volumeAuthReason,
@@ -1161,6 +1203,7 @@ function assembleExitContext(
 export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluation {
   const {
     hotReason,
+    lossCapReason,
     taReason,
     ilDominanceReason,
     volumeAuthReason,
@@ -1203,6 +1246,7 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
     reasoning: describeReplayDecision(
       action,
       hotReason,
+      lossCapReason,
       taReason,
       ilDominanceReason,
       volumeAuthReason,
