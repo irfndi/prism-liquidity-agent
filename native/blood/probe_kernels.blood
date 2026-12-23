@@ -1,0 +1,106 @@
+// Settlement dyadic probe kernels.
+//
+// Three oracles must agree:
+// - TS oracle: `engine/autonomous/settlement-execution.ts` (`settlementProbeChunk`,
+//   `settlementProbeRemainder`, `isUsableProbeChunk`, `SETTLEMENT_IMPACT_PROBE_DIVISORS`)
+// - Lean twin: `native/lean/PrismFormal/Kernels.lean` (`dyadic_chunk`, `dyadic_remainder`,
+//   `probe_chunk_usable`, `settlement_probe_chunks`)
+// - this file
+//
+// Units are atomic token units (the TS side uses BigInt; a u64 covers any realistic
+// balance). The probed sizes are the same half, quarter and eighth the settlement sale
+// falls back to when the full-size quote breaches the shortfall cap.
+//
+// NOT ported here: `settlement_shortfall_bps` / `settlement_shortfall_blocks`. TS derives the
+// shortfall from USD floats (`settlementQuoteShortfallPct`), so the Nat-cent twin is a model
+// of that float rather than the same computation. Recorded as the float boundary in
+// docs/blood-migration.md.
+namespace probe_kernels
+
+/// `SETTLEMENT_IMPACT_PROBE_DIVISORS` order: ½, ¼, ⅛.
+pub const DIVISORS: [u64; 3] = [2, 4, 8]
+
+/// Floor-divided probe chunk.
+pub fn settlement_probe_chunk(amount: u64, divisor: u64) -> u64 {
+    amount / divisor
+}
+
+/// Re-queued remainder after a chunk; `chunk + remainder = amount`.
+pub fn settlement_probe_remainder(amount: u64, divisor: u64) -> u64 {
+    amount - amount / divisor
+}
+
+/// A chunk is quotable only when positive, smaller than the whole sale, and different from
+/// the previous chunk.
+pub fn probe_chunk_usable(chunk: u64, amount: u64, previous: u64) -> bool {
+    0 < chunk && chunk < amount && chunk != previous
+}
+
+/// The probed sizes actually attempted for `amount`, in divisor order, skipping a divisor
+/// whose chunk is zero or does not shrink the sale.
+pub fn settlement_probe_chunks(amount: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..DIVISORS.len() {
+        let chunk = settlement_probe_chunk(amount, DIVISORS[i])
+        if probe_chunk_usable(chunk, amount, 0) {
+            out.push(chunk)
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+pub struct ProbeCase {
+    pub name: str,
+    pub amount: u64,
+    pub divisor: u64,
+    pub previous: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<ProbeCase>,
+}
+
+fn emit_row(c: ProbeCase, mut out: std.bytes.Bytes) {
+    let chunk = settlement_probe_chunk(c.amount, c.divisor)
+    out.push_str("{\"name\":\"")
+    out.push_str(c.name)
+    out.push_str("\",\"chunk\":")
+    out.push_u64(chunk)
+    out.push_str(",\"remainder\":")
+    out.push_u64(settlement_probe_remainder(c.amount, c.divisor))
+    out.push_str(",\"usable\":")
+    if probe_chunk_usable(chunk, c.amount, c.previous) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    let chunks = settlement_probe_chunks(c.amount)
+    out.push_str(",\"chunks\":[")
+    for i in 0..chunks.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        out.push_u64(chunks[i])
+    }
+    out.push_str("]}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

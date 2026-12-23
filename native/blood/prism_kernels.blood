@@ -1,0 +1,67 @@
+// Prism integer kernels: the Blood leg of the parity gate (docs/blood-migration.md).
+//
+// One binary, one subcommand per kernel family:
+//
+//   prism-blood-kernels pool-score CASES.json OUT.json
+//   prism-blood-kernels cooldown   CASES.json OUT.json
+//   prism-blood-kernels probe      CASES.json OUT.json
+//
+// Each family is a pure `str -> str` transform in its own file; this file only reads the
+// fixture, dispatches, and writes the results. The TypeScript harness diffs the answers
+// against the production oracle, so a family that disagrees fails the gate, not the build.
+namespace prism_kernels
+
+pub const FAMILIES: [str; 3] = ["pool-score", "cooldown", "probe"]
+
+fn run_family(family: str, text: str) -> Option<str> {
+    if family == "pool-score" {
+        pool_score_kernels.run(text)
+    } else if family == "cooldown" {
+        risk_kernels.run(text)
+    } else if family == "probe" {
+        probe_kernels.run(text)
+    } else {
+        .None
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("usage: prism-blood-kernels <pool-score|cooldown|probe> CASES.json OUT.json")
+        return 2
+    }
+    let family = args[0]
+    let text = try {
+        std.sys.Fs.read_text(args[1])?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("prism-blood-kernels: cannot read ${args[1]}")
+            return 1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("prism-blood-kernels: ${args[1]} is not UTF-8")
+            return 1
+        },
+    }
+    let known = 0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2])
+    if !known {
+        std.sys.Stdio.eprintln("prism-blood-kernels: unknown kernel family ${family}")
+        return 2
+    }
+    let results = run_family(family, text) ?? {
+        std.sys.Stdio.eprintln("prism-blood-kernels: ${args[1]} is not a fixture for ${family}")
+        return 1
+    }
+    let wrote = try {
+        let out = results.clone()
+        out.push("\n")
+        std.sys.Fs.write(args[2], std.bytes.of_str(out))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !wrote {
+        std.sys.Stdio.eprintln("prism-blood-kernels: cannot write ${args[2]}")
+        return 1
+    }
+    return 0
+}

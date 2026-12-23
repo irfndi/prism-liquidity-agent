@@ -4,7 +4,6 @@ import {
   PublicKey,
   Transaction,
   VersionedTransaction,
-  type ParsedInnerInstruction,
   type TransactionError,
 } from "@solana/web3.js";
 import { Effect } from "effect";
@@ -23,8 +22,6 @@ import {
   verifyRemoteSwapTransaction,
   verifySimulatedInnerInstructions,
   verifySimulatedSwapDeltas,
-  type SimulatedInnerGroupLike,
-  type SimulatedParsedInfoLike,
 } from "../../swap-tx-verify.js";
 import {
   AdapterError,
@@ -40,13 +37,13 @@ import { SOL_MINT } from "../../constants.js";
 import type { PreparedSwap, SwapSimulation, SwapStatus } from "../../services.js";
 import { isAmbiguousSendFailure } from "../../adapter-retry.js";
 import { unresolvedOnConfirmFailure } from "../../tx-landing-ports.js";
+import { normalizeSimulatedInnerGroups } from "./inner-instruction-decode.js";
 import { resolveTxGuardConfig } from "../../tx-priority.js";
 import {
   HARD_MAX_SWAP_PRICE_IMPACT_BPS,
   HARD_MAX_SWAP_SLIPPAGE_BPS,
   MAX_SWAP_QUOTE_AGE_MS,
   STRING_TAG,
-  isNumberValue,
   isObject,
   isStringValue,
   parsePositiveIntegerField,
@@ -70,145 +67,6 @@ import type { WalletAndPositionsRuntime } from "./wallet-and-positions.js";
 const logger = createLogger("adapter-service");
 
 type QuoteRouteStep = { readonly inputMint: string; readonly outputMint: string };
-
-function sdkPubkeyToString(value: PublicKey | string): string | null {
-  if (value instanceof PublicKey) return value.toBase58();
-  if (Object.prototype.toString.call(value) === "[object String]") {
-    // SAFETY: the String tag guard establishes the string branch of the union.
-    return value as string;
-  }
-  return null;
-}
-
-// oxlint-disable-next-line complexity -- per-field parsed-info projection from the RPC JSON payload.
-function parsedInfoFromJson(value: JsonValue | undefined): SimulatedParsedInfoLike | undefined {
-  if (!isObject(value)) return undefined;
-  const tokenAmountRaw = value.tokenAmount;
-  const lamportsRaw = value.lamports;
-  return {
-    source: isStringValue(value.source) ? value.source : undefined,
-    destination: isStringValue(value.destination) ? value.destination : undefined,
-    mint: isStringValue(value.mint) ? value.mint : undefined,
-    authority: isStringValue(value.authority) ? value.authority : undefined,
-    account: isStringValue(value.account)
-      ? value.account
-      : isStringValue(value.newAccount)
-        ? value.newAccount
-        : undefined,
-    newAccount: isStringValue(value.newAccount) ? value.newAccount : undefined,
-    delegate: isStringValue(value.delegate) ? value.delegate : undefined,
-    owner: isStringValue(value.owner) ? value.owner : undefined,
-    amount: isStringValue(value.amount) ? value.amount : undefined,
-    lamports: isNumberValue(lamportsRaw) || isStringValue(lamportsRaw) ? lamportsRaw : undefined,
-    tokenAmount:
-      isObject(tokenAmountRaw) && isStringValue(tokenAmountRaw.amount)
-        ? { amount: tokenAmountRaw.amount }
-        : undefined,
-  };
-}
-
-// oxlint-disable-next-line complexity -- per-type parsed account-order synthesis (SDK drops parsed accounts).
-function accountsFromParsedInfo(
-  type: string | undefined,
-  info: SimulatedParsedInfoLike | undefined,
-): ReadonlyArray<string> {
-  if (info === undefined) return [];
-  const one = (
-    ...keys: ReadonlyArray<
-      | "source"
-      | "destination"
-      | "mint"
-      | "authority"
-      | "account"
-      | "newAccount"
-      | "delegate"
-      | "owner"
-    >
-  ): string[] => {
-    for (const key of keys) {
-      const value = info[key];
-      if (isStringValue(value)) return [value];
-    }
-    return [];
-  };
-  switch (type) {
-    case "transfer":
-      return [...one("source"), ...one("destination"), ...one("authority", "owner")];
-    case "transferChecked":
-      return [
-        ...one("source"),
-        ...one("mint"),
-        ...one("destination"),
-        ...one("authority", "owner"),
-      ];
-    case "closeAccount":
-      return [...one("account"), ...one("destination"), ...one("owner", "authority")];
-    case "initializeAccount":
-      return [...one("account"), ...one("mint"), ...one("owner")];
-    case "initializeAccount2":
-    case "initializeAccount3":
-      return [...one("account"), ...one("mint")];
-    case "syncNative":
-      return one("account");
-    case "approve":
-      return [...one("source"), ...one("delegate"), ...one("owner", "authority")];
-    case "approveChecked":
-      return [...one("source"), ...one("mint"), ...one("delegate"), ...one("owner", "authority")];
-    case "burn":
-    case "burnChecked":
-      return [...one("account"), ...one("mint"), ...one("owner", "authority")];
-    case "createAccount":
-      return [...one("source"), ...one("account", "newAccount")];
-    default:
-      return [
-        ...one("account"),
-        ...one("source"),
-        ...one("destination"),
-        ...one("authority"),
-        ...one("owner"),
-      ];
-  }
-}
-
-/**
- * Normalize simulated inner instructions into the verifier's structural
- * shape. The SDK coerces program/account fields to `PublicKey` and drops
- * the raw `accounts` array on parsed instructions (superstruct shape), so
- * parsed accounts are synthesized from the parsed info fields instead.
- * Returns null when the payload is absent so the caller fails closed
- * instead of skipping inner-instruction checks.
- */
-// oxlint-disable-next-line complexity -- group/instruction payload normalization branches.
-function normalizeSimulatedInnerGroups(
-  groups: ReadonlyArray<ParsedInnerInstruction> | null | undefined,
-): SimulatedInnerGroupLike[] | null {
-  if (groups === null || groups === undefined) return null;
-  const normalized: SimulatedInnerGroupLike[] = [];
-  for (const group of groups) {
-    const instructions: SimulatedInnerGroupLike["instructions"][number][] = [];
-    for (const instruction of group.instructions) {
-      const programId = sdkPubkeyToString(instruction.programId);
-      if (programId === null) return null;
-      if ("parsed" in instruction) {
-        // SAFETY: RPC parsed payloads are plain JSON; fields are revalidated below.
-        const parsedRaw = instruction.parsed as JsonValue | undefined;
-        if (!isObject(parsedRaw)) return null;
-        const type = isStringValue(parsedRaw.type) ? parsedRaw.type : undefined;
-        const info = parsedInfoFromJson(parsedRaw.info);
-        instructions.push({
-          programId,
-          accounts: accountsFromParsedInfo(type, info),
-          parsed: { type, info },
-        });
-        continue;
-      }
-      const accounts = instruction.accounts.map((account) => sdkPubkeyToString(account) ?? "");
-      instructions.push({ programId, accounts, data: instruction.data });
-    }
-    normalized.push({ index: group.index, instructions });
-  }
-  return normalized;
-}
 
 export type SwapsRuntime = Pick<
   AdapterApi,
@@ -900,6 +758,47 @@ export function createSwaps(
     });
   }
 
+  /**
+   * Message account keys in the runtime's index order: static keys, then every
+   * address-lookup-table writable key, then every readonly key. Base64
+   * simulations report inner instructions as message indexes, so this order is
+   * what turns an index into a key. An unresolvable table degrades to the
+   * static keys only — the verifier then fails closed on the unknown slots
+   * instead of checking a wrong account.
+   */
+  function simulatedAccountKeys(
+    transaction: VersionedTransaction,
+  ): Effect.Effect<ReadonlyArray<string>> {
+    return Effect.gen(function* () {
+      const { message } = transaction;
+      const keys = message.staticAccountKeys.map((key) => key.toBase58());
+      if (message.addressTableLookups.length === 0) return keys;
+      const writable: string[] = [];
+      const readonly: string[] = [];
+      for (const lookup of message.addressTableLookups) {
+        const infoResult = yield* Effect.result(
+          rpcCall((conn) => conn.getAccountInfo(lookup.accountKey)),
+        );
+        if (infoResult._tag === "Failure" || infoResult.success === null) return keys;
+        let addresses: ReadonlyArray<PublicKey>;
+        try {
+          addresses = AddressLookupTableAccount.deserialize(infoResult.success.data).addresses;
+        } catch {
+          return keys;
+        }
+        for (const index of lookup.writableIndexes) {
+          const address = addresses[index];
+          if (address !== undefined) writable.push(address.toBase58());
+        }
+        for (const index of lookup.readonlyIndexes) {
+          const address = addresses[index];
+          if (address !== undefined) readonly.push(address.toBase58());
+        }
+      }
+      return [...keys, ...writable, ...readonly];
+    });
+  }
+
   function decodePreparedTransaction(prepared: PreparedSwap): Transaction | VersionedTransaction {
     const bytes = Buffer.from(prepared.transactionBase64, "base64");
     return prepared.transactionFormat === "legacy"
@@ -1005,7 +904,11 @@ export function createSwaps(
       // every CPI the simulation executed and bound wallet-token movement
       // to the quoted input. Absent/malformed inner instructions fail
       // closed rather than submitting unverified.
-      const innerGroups = normalizeSimulatedInnerGroups(simulation.value.innerInstructions ?? null);
+      const accountKeys = yield* simulatedAccountKeys(simulationTransaction);
+      const innerGroups = normalizeSimulatedInnerGroups(
+        simulation.value.innerInstructions ?? null,
+        accountKeys,
+      );
       if (innerGroups === null) {
         return yield* Effect.fail(
           swapValidationError(
