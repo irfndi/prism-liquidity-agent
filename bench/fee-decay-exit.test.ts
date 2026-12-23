@@ -148,6 +148,16 @@ describe("fee-decay pure kernel (#575)", () => {
       "low-yield",
     );
   });
+
+  it("classifies a position loss-cap exit as its own long cooldown", () => {
+    expect(
+      classifyExitCooldownTrigger(
+        "[position-loss-cap] mark PnL $-5.12 (-10.2% of deposit) ≤ -10% floor",
+        undefined,
+        3,
+      ),
+    ).toBe("loss-cap");
+  });
 });
 
 const replayMetrics: PoolMetrics = {

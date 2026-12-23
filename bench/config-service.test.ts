@@ -75,6 +75,52 @@ describe("ConfigService MIN_REENTRY_COOLDOWN_MS (same-pool re-entry churn thrott
   });
 });
 
+describe("ConfigService LOSS_CAP_COOLDOWN_MS (loss-cap exit cooldown)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults to 12h when unset", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.lossCapCooldownMs).toBe(12 * 60 * 60 * 1000);
+  });
+
+  it("carries a custom positive value", async () => {
+    vi.stubEnv("LOSS_CAP_COOLDOWN_MS", "86400000");
+    const cfg = await loadConfig();
+    expect(cfg.lossCapCooldownMs).toBe(86_400_000);
+  });
+
+  it("allows 0 to disable the loss-cap cooldown", async () => {
+    vi.stubEnv("LOSS_CAP_COOLDOWN_MS", "0");
+    const cfg = await loadConfig();
+    expect(cfg.lossCapCooldownMs).toBe(0);
+  });
+});
+
+describe("ConfigService POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES (default armed at 2)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults to 2 consecutive priced losses when unset", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.poolPnlKillSwitchMaxConsecLosses).toBe(2);
+  });
+
+  it("still accepts an explicit higher limit", async () => {
+    vi.stubEnv("POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES", "3");
+    const cfg = await loadConfig();
+    expect(cfg.poolPnlKillSwitchMaxConsecLosses).toBe(3);
+  });
+
+  it("allows 0 to disable the breaker", async () => {
+    vi.stubEnv("POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES", "0");
+    const cfg = await loadConfig();
+    expect(cfg.poolPnlKillSwitchMaxConsecLosses).toBe(0);
+  });
+});
+
 describe("ConfigService EXIT_IMPACT (AX-X exit-impact probe)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

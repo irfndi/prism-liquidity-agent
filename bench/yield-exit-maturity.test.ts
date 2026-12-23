@@ -267,4 +267,70 @@ describe("economic-exit maturity gate", () => {
     expect(lossCap?.action).toBe("EXIT");
     expect(lossCap?.confidence).toBe(1);
   }, 15_000);
+
+  it("arms the longer loss-cap pool cooldown after a loss-cap EXIT", async () => {
+    const LOSS_CAP_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+    const MIN_REENTRY_COOLDOWN_MS = 60 * 60 * 1000;
+    const layer = makeTestLayer({
+      adapter: makeAdapter({
+        [POOL]: makePool({
+          address: POOL,
+          tvlUsd: 100_000,
+          fees24hUsd: 300,
+          currentPrice: 50,
+          timestamp: Date.now(),
+        }),
+      }),
+      datapi: {
+        getPoolData: () => Effect.succeed(makeDatapiStats({ address: POOL, fees24hUsd: 300 })),
+      },
+      configOverrides: {
+        paperTrading: true,
+        scanIntervalMs: 300,
+        watchlistPools: [POOL],
+        maxPositionLossPct: 0.35,
+        trailingStopConfirmCycles: 99,
+        minReentryCooldownMs: MIN_REENTRY_COOLDOWN_MS,
+        lossCapCooldownMs: LOSS_CAP_COOLDOWN_MS,
+      },
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: POOL,
+          positionId: "paper-loss-cap-pos",
+          positionPubKey: null,
+          timestamp: Date.now() - 3_600_000,
+          depositedUsd: 1_000,
+          currentValueUsd: 1_000,
+          // Entry at 100, pool now at 50: the paper mark breaches the 35% cap.
+          entryPriceUsd: 100,
+          entryAmountXUsd: 500,
+          entryAmountYUsd: 500,
+        }),
+      );
+      const armedAt = Date.now();
+      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 5_000 });
+      const cooldown = yield* db
+        .getPoolCooldown(POOL)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      return { cooldown, armedAt };
+    });
+    const { cooldown, armedAt } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          { cooldown: { cooldownUntil: number; reason: string } | null; armedAt: number },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    expect(cooldown, "a loss-cap exit must arm a pool cooldown").not.toBeNull();
+    expect(cooldown?.reason).toBe("Loss-cap exit");
+    const horizonMs = (cooldown?.cooldownUntil ?? 0) - armedAt;
+    // The loss-cap duration governs, not the 1h generic churn throttle.
+    expect(horizonMs).toBeGreaterThan(MIN_REENTRY_COOLDOWN_MS);
+    expect(horizonMs).toBeLessThanOrEqual(LOSS_CAP_COOLDOWN_MS + 5_000);
+  }, 30_000);
 });

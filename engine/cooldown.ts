@@ -23,7 +23,20 @@
 
 import type { PoolCooldown } from "./types.js";
 
-export type ExitCooldownTrigger = "oor" | "low-yield";
+export type ExitCooldownTrigger = "oor" | "low-yield" | "loss-cap";
+
+/**
+ * Default block after a POSITION LOSS-CAP exit (`[position-loss-cap]`, the
+ * capital-protection stop that closes a position at its configured loss
+ * fraction), 12 h. Field basis (2026-12-23): Cheese/SOL and SAPLING/SOL each
+ * hit the −10% cap repeatedly and were re-admitted by the generic 2 h churn
+ * throttle while the token was still falling — every re-entry rode the next
+ * leg down (−$4 to −$6 per round). A loss-cap exit is a THESIS failure on that
+ * pool, not an ordinary rotation, so it cools the pool far longer than the
+ * generic re-entry buffer. 0 disables (the generic `minReentryCooldownMs`
+ * throttle then governs, as before).
+ */
+export const DEFAULT_LOSS_CAP_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 
 /** The subset of AppConfig the cooldown math reads. */
 export interface ExitCooldownConfig {
@@ -34,6 +47,12 @@ export interface ExitCooldownConfig {
   readonly feeDensityCooldownMinMs: number;
   readonly feeDensityHighPct: number;
   readonly feeDensityLowPct: number;
+  /**
+   * Pool cooldown after a loss-cap exit (`LOSS_CAP_COOLDOWN_MS`). Undefined
+   * falls back to `DEFAULT_LOSS_CAP_COOLDOWN_MS`; 0 disables the trigger so the
+   * generic re-entry buffer governs.
+   */
+  readonly lossCapCooldownMs?: number | undefined;
 }
 
 interface ExitCooldownRequest {
@@ -91,6 +110,10 @@ export function computeCooldownForExit(request: ExitCooldownRequest): number {
         : config.oorCooldownMs;
     case "low-yield":
       return computeLowYieldCooldownMs(config, feeDensityPerDay);
+    case "loss-cap": {
+      const configured = config.lossCapCooldownMs ?? DEFAULT_LOSS_CAP_COOLDOWN_MS;
+      return Number.isFinite(configured) && configured > 0 ? configured : 0;
+    }
   }
 }
 

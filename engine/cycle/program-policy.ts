@@ -12,6 +12,7 @@ import { PositionRecord } from "../db-service.js";
 import { type DepegLiquiditySignals } from "../depeg-liquidity-detector.js";
 import { isEntryFundingConditionError } from "../entry-backoff.js";
 import { dynamicMaxEntrySizeUsd, dynamicMinEntrySizeUsd } from "../entry-sizing.js";
+import { type ExitCooldownTrigger } from "../cooldown.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
   runnerNetAprPct,
@@ -400,7 +401,12 @@ export function classifyExitCooldownTrigger(
   exitReasoning: string,
   position: PositionRecord | undefined,
   oorGracePeriodCycles: number,
-): "oor" | "low-yield" | null {
+): ExitCooldownTrigger | null {
+  // A loss-cap exit is a failed pool thesis: block re-entry for the (long)
+  // loss-cap duration rather than the generic churn throttle. Checked FIRST
+  // because the reason text also carries the mark PnL, which must not be
+  // misread as another trigger class.
+  if (exitReasoning.includes("[position-loss-cap]")) return "loss-cap";
   if (
     exitReasoning.includes("volatility") ||
     (position !== undefined &&

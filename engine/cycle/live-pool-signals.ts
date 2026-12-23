@@ -4,7 +4,12 @@
  */
 
 import { evaluateBonusStage, evaluateBonusStageSupport } from "../bonus-stage.js";
-import { computeCooldownForExit, mergePoolCooldown, nextOorExitCount } from "../cooldown.js";
+import {
+  computeCooldownForExit,
+  mergePoolCooldown,
+  nextOorExitCount,
+  type ExitCooldownTrigger,
+} from "../cooldown.js";
 import { PositionRecord } from "../db-service.js";
 import { exitReasonTag } from "../exit-reason.js";
 import {
@@ -666,6 +671,98 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       return true;
     });
   }
+  /**
+   * Per-trigger cooldown arm. OOR keeps its escalation, low-yield scales by
+   * measured fee density, loss-cap applies the long thesis-failure block.
+   * Null means "no trigger-specific arm" (loss-cap disabled → the generic
+   * re-entry buffer applies).
+   */
+  function triggerCooldownArm(
+    trigger: ExitCooldownTrigger,
+    targetPoolAddress: string,
+    existingCooldown: PoolCooldown | null,
+    existingOorCount: number,
+  ): PoolCooldown | null {
+    if (trigger === "oor") {
+      const newOorCount = nextOorExitCount("oor", existingOorCount);
+      const cooldownDuration = computeCooldownForExit({
+        trigger: "oor",
+        consecutiveOorExits: existingOorCount,
+        config: rt.config,
+        feeDensityPerDay: null,
+      });
+      const hours = (cooldownDuration / 3_600_000).toFixed(1);
+      logger.info(
+        `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — OOR exit #${newOorCount}`,
+      );
+      return mergePoolCooldown(existingCooldown, {
+        poolAddress: targetPoolAddress,
+        cooldownUntil: Date.now() + cooldownDuration,
+        reason: `OOR exit (#${newOorCount})`,
+        consecutiveOorExits: newOorCount,
+      });
+    }
+    if (trigger === "loss-cap") {
+      return lossCapCooldownArm(targetPoolAddress, existingCooldown, existingOorCount);
+    }
+    if (trigger === "low-yield") {
+      // Fee density is trusted ONLY from the Data API (the only source
+      // of measured per-pool fees — same precedent as the paper fee
+      // accrual gate above). Gecko fees are a binStep base-rate MODEL
+      // on real volume and heuristic fees are fabricated, so by repo
+      // convention modeled/fabricated numbers get no gate vote: only
+      // datapi feeds the density scaling, everything else passes null
+      // and keeps the static legacy duration. Deliberately NOT
+      // isMeasuredStatsSource(), which would admit gecko.
+      const feeDensityPerDay = frame.resolveExitFeeDensity(frame.pool, targetPoolAddress);
+      const cooldownDuration = computeCooldownForExit({
+        trigger: "low-yield",
+        consecutiveOorExits: existingOorCount,
+        config: rt.config,
+        feeDensityPerDay,
+      });
+      const hours = (cooldownDuration / 3_600_000).toFixed(1);
+      logger.info(
+        `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — low yield exit`,
+      );
+      return mergePoolCooldown(existingCooldown, {
+        poolAddress: targetPoolAddress,
+        cooldownUntil: Date.now() + cooldownDuration,
+        reason: `Low yield exit`,
+        // Preserve the OOR escalation count (see nextOorExitCount).
+        consecutiveOorExits: nextOorExitCount("low-yield", existingOorCount),
+      });
+    }
+    return null;
+  }
+
+  /**
+   * Loss-cap arm: a `[position-loss-cap]` EXIT closed the position at its hard
+   * loss fraction, so the pool's entry thesis failed and it cools for the (long)
+   * `lossCapCooldownMs` instead of the generic 2h churn throttle. Null when the
+   * knob is 0 (disabled) — the caller then falls through to that generic buffer.
+   */
+  function lossCapCooldownArm(
+    targetPoolAddress: string,
+    existingCooldown: PoolCooldown | null,
+    existingOorCount: number,
+  ): PoolCooldown | null {
+    const duration = computeCooldownForExit({
+      trigger: "loss-cap",
+      consecutiveOorExits: existingOorCount,
+      config: rt.config,
+      feeDensityPerDay: null,
+    });
+    if (duration <= 0) return null;
+    const hours = (duration / 3_600_000).toFixed(1);
+    logger.info(`[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — loss-cap exit`);
+    return mergePoolCooldown(existingCooldown, {
+      poolAddress: targetPoolAddress,
+      cooldownUntil: Date.now() + duration,
+      reason: "Loss-cap exit",
+      consecutiveOorExits: existingOorCount,
+    });
+  }
   frame.resolveExitCooldown = (
     exitDecision: AgentDecision,
     position: PositionRecord | undefined,
@@ -699,53 +796,13 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       const existingCooldown = existingRead.cooldown;
       const existingOorCount = frame.existingOorExitCount(existingCooldown);
 
-      if (cooldownTrigger === "oor") {
-        const newOorCount = nextOorExitCount("oor", existingOorCount);
-        const cooldownDuration = computeCooldownForExit({
-          trigger: "oor",
-          consecutiveOorExits: existingOorCount,
-          config: rt.config,
-          feeDensityPerDay: null,
-        });
-        const cooldownUntil = Date.now() + cooldownDuration;
-        const hours = (cooldownDuration / 3_600_000).toFixed(1);
-        logger.info(
-          `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — OOR exit #${newOorCount}`,
+      if (cooldownTrigger !== null) {
+        return triggerCooldownArm(
+          cooldownTrigger,
+          targetPoolAddress,
+          existingCooldown,
+          existingOorCount,
         );
-        return mergePoolCooldown(existingCooldown, {
-          poolAddress: targetPoolAddress,
-          cooldownUntil,
-          reason: `OOR exit (#${newOorCount})`,
-          consecutiveOorExits: newOorCount,
-        });
-      } else if (cooldownTrigger === "low-yield") {
-        // Fee density is trusted ONLY from the Data API (the only source
-        // of measured per-pool fees — same precedent as the paper fee
-        // accrual gate above). Gecko fees are a binStep base-rate MODEL
-        // on real volume and heuristic fees are fabricated, so by repo
-        // convention modeled/fabricated numbers get no gate vote: only
-        // datapi feeds the density scaling, everything else passes null
-        // and keeps the static legacy duration. Deliberately NOT
-        // isMeasuredStatsSource(), which would admit gecko.
-        const feeDensityPerDay = frame.resolveExitFeeDensity(frame.pool, targetPoolAddress);
-        const cooldownDuration = computeCooldownForExit({
-          trigger: "low-yield",
-          consecutiveOorExits: existingOorCount,
-          config: rt.config,
-          feeDensityPerDay,
-        });
-        const cooldownUntil = Date.now() + cooldownDuration;
-        const hours = (cooldownDuration / 3_600_000).toFixed(1);
-        logger.info(
-          `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — low yield exit`,
-        );
-        return mergePoolCooldown(existingCooldown, {
-          poolAddress: targetPoolAddress,
-          cooldownUntil,
-          reason: `Low yield exit`,
-          // Preserve the OOR escalation count (see nextOorExitCount).
-          consecutiveOorExits: nextOorExitCount("low-yield", existingOorCount),
-        });
       }
 
       // Same-pool re-entry churn throttle (MIN_REENTRY_COOLDOWN_MS): arm a

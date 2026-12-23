@@ -1,3 +1,4 @@
+import { DEFAULT_LOSS_CAP_COOLDOWN_MS } from "../../cooldown.js";
 import { recordConfigWarning } from "../warnings.js";
 import { Config, Effect } from "effect";
 import { ENTRY_SIZE_FLOOR_USD, MAX_TICKET_ABSOLUTE_USD } from "../../entry-sizing.js";
@@ -371,13 +372,15 @@ export function loadStrategySection(
       48 * 60 * 60 * 1000,
       30 * 24 * 60 * 60 * 1000,
     );
-    // AX-X consecutive-loss breaker: 0 = off. Its cooldown defaults to the
-    // resolved trailing-sum cooldown above so one knob governs both trips
-    // unless the operator overrides it.
+    // AX-X consecutive-loss breaker. Its cooldown defaults to the resolved
+    // trailing-sum cooldown above so one knob governs both trips unless the
+    // operator overrides it. Default 2 (armed): field evidence 2026-12-23 is
+    // that the THIRD losing round-trip on Cheese/SOL and SAPLING/SOL cost
+    // ~$10 that a limit of 2 would have saved. 0 disables.
     const poolPnlKillSwitchMaxConsecLosses = yield* validatedNumber(
       "POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES",
       0,
-      0,
+      2,
       100,
     );
     const poolPnlKillSwitchConsecCooldownMs = yield* validatedNumber(
@@ -405,6 +408,16 @@ export function loadStrategySection(
       "MIN_REENTRY_COOLDOWN_MS",
       0,
       2 * 60 * 60 * 1000,
+    );
+    // Loss-cap exit cooldown: a position closed at its hard loss stop is a
+    // failed thesis on that pool, so it cools far longer than the 2 h churn
+    // throttle (field: repeated Cheese/SAPLING re-entries rode each next leg
+    // down). 0 disables and falls back to the churn throttle.
+    const lossCapCooldownMs = yield* validatedNumber(
+      "LOSS_CAP_COOLDOWN_MS",
+      0,
+      DEFAULT_LOSS_CAP_COOLDOWN_MS,
+      7 * 24 * 60 * 60 * 1000,
     );
 
     // ─── Fee-density-driven low-yield exit cooldowns ────────────────────────────
@@ -705,6 +718,7 @@ export function loadStrategySection(
         repeatOorCooldownMs,
         maxOorCooldownExits,
         minReentryCooldownMs,
+        lossCapCooldownMs,
         feeDensityCooldowns,
         feeDensityCooldownMinMs,
         feeDensityHighPct,
