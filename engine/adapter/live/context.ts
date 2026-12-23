@@ -15,9 +15,17 @@ import { createLogger } from "../../logger.js";
 import { BoundedTtlMap } from "../../bounded-ttl-map.js";
 import { meteredFetchWithSignal } from "../../wire-meter.js";
 import { recordRpc429Hit } from "../../cycle-health.js";
-import { createTransportPacer } from "../../rpc-budget.js";
+import {
+  createAttemptQueueClock,
+  createTransportPacer,
+  withQueueAwareTimeout,
+  type AttemptQueueClock,
+  type DispatchReservation,
+  type TransportPacer,
+} from "../../rpc-budget.js";
 import {
   appendJitoDontFrontAccount,
+  defaultPriorityFeeRpcFetcher,
   JITO_DONTFRONT_PUBKEY,
   MAX_TRANSACTION_COMPUTE_UNITS,
   nextDynamicPriorityFeeRaw,
@@ -26,6 +34,7 @@ import {
   resolveTxGuardConfig,
   selectedPriorityFeeInstruction,
   type DynamicPriorityFeeEstimate,
+  type PriorityFeeRpcFetcher,
   type PriorityFeeSelection,
 } from "../../tx-priority.js";
 import {
@@ -206,16 +215,51 @@ export function createAdapterRuntimeContext(
       nextRpcStartAt: number;
     }
     /**
+     * One pacer per endpoint: its reservation queue and spacing baseline must be
+     * shared by everything dispatching to that endpoint (attempts, the send
+     * path, the priority-fee estimate), which is why it is not built per attempt.
+     * The interval itself is read live, so a config reload applies immediately.
+     */
+    const pacersByEndpoint = new WeakMap<RpcEndpoint, TransportPacer>();
+    function pacerFor(endpoint: RpcEndpoint): TransportPacer {
+      const existing = pacersByEndpoint.get(endpoint);
+      if (existing !== undefined) return existing;
+      const pacer = createTransportPacer({
+        readIntervalMs: () => config.rpcMinIntervalMs,
+        slot: endpoint,
+      });
+      pacersByEndpoint.set(endpoint, pacer);
+      return pacer;
+    }
+
+    /**
      * Every HTTP dispatch of this endpoint, paced and metered underneath. This is
      * the one chokepoint all adapter traffic crosses: `rpcCall`, the send path,
-     * and the DLMM SDK's own `Connection` reads (which bypassed the Effect-level
-     * pacer entirely — measured 20-30 ms apart at a 6 s interval).
+     * the dynamic priority-fee estimate, and the DLMM SDK's own `Connection`
+     * reads (which bypassed the Effect-level pacer entirely — measured 20-30 ms
+     * apart at a 6 s interval).
+     *
+     * The reservation observes the attempt's abort signal: an aborted dispatch
+     * never advances the endpoint's spacing baseline, and one aborted while
+     * queued leaves the queue without claiming, so a timed-out operation cannot
+     * borrow rate budget from later calls. The wait is charged to the attempt's `queue` clock, which the
+     * attempt deadline discounts (see `withQueueAwareTimeout`).
      */
-    function pacedFetch(endpoint: RpcEndpoint, signal: AbortSignal): typeof fetch {
+    function pacedFetch(
+      endpoint: RpcEndpoint,
+      signal: AbortSignal,
+      queue: AttemptQueueClock,
+    ): typeof fetch {
       const inner = meteredFetchWithSignal(signal);
-      const pacer = createTransportPacer({ intervalMs: rpcIntervalMs, slot: endpoint });
+      const pacer = pacerFor(endpoint);
       const gated = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        await pacer.reserve();
+        const queuedFromMs = Date.now();
+        const reservation: DispatchReservation = await pacer.reserve(signal);
+        queue.queuedMs += Date.now() - queuedFromMs;
+        if (signal.aborted) {
+          reservation.release();
+          throw signal.reason instanceof Error ? signal.reason : new Error("RPC dispatch aborted");
+        }
         return inner(input, init);
       };
       return Object.assign(gated, {
@@ -223,6 +267,30 @@ export function createAdapterRuntimeContext(
           inner.preconnect(url, options);
         },
       });
+    }
+
+    /**
+     * The dynamic priority-fee estimate is a plain JSON-RPC POST to the primary
+     * endpoint, not a `Connection` dispatch, so it reserves its own slot. With
+     * the estimate refreshing every 10 s it would otherwise reach the same host
+     * unpaced beside paced sends, and the "every dispatch is paced" contract
+     * would be false for it.
+     */
+    function pacedPriorityFeeFetcher(
+      endpoint: RpcEndpoint,
+      signal: AbortSignal,
+    ): PriorityFeeRpcFetcher {
+      const pacer = pacerFor(endpoint);
+      return async (request) => {
+        const reservation = await pacer.reserve(signal);
+        if (signal.aborted) {
+          reservation.release();
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("priority-fee estimate aborted");
+        }
+        return defaultPriorityFeeRpcFetcher(request);
+      };
     }
 
     /**
@@ -234,11 +302,19 @@ export function createAdapterRuntimeContext(
      * Metering is unchanged — the attempt fetch delegates to the metered
      * fetch. A fresh Connection per attempt is cheap (no socket until the
      * first fetch) and keeps concurrent attempts on one endpoint isolated.
+     * `queue` is this attempt's own pacing clock: every dispatch the SDK makes
+     * inside one `rpcCall` charges its wait there, and the attempt deadline
+     * discounts exactly that much (a compound read's queue is not network
+     * time, so it must not expire the attempt).
      */
-    function attemptConnection(endpoint: RpcEndpoint, signal: AbortSignal): Connection {
+    function attemptConnection(
+      endpoint: RpcEndpoint,
+      signal: AbortSignal,
+      queue: AttemptQueueClock,
+    ): Connection {
       return new Connection(endpoint.url, {
         commitment: "confirmed",
-        fetch: pacedFetch(endpoint, signal),
+        fetch: pacedFetch(endpoint, signal, queue),
       });
     }
     const createRpcEndpoint = (url: string, tier: RpcEndpoint["tier"]): RpcEndpoint => ({
@@ -276,15 +352,16 @@ export function createAdapterRuntimeContext(
     // primary tier; spread lets all healthy configured providers share load.
     const rpcPoolStrategy = config.rpcPoolStrategy ?? "sticky";
     const dlmmCacheTtlMs = config.dlmmCacheTtlMs ?? DLMM_CACHE_TTL_MS;
-    const rpcIntervalMs = config.rpcMinIntervalMs;
     let rpcRoundRobinCursor = 0;
     let nextHeliusRequestAt = 0;
-    // Pacing reserves its slot at the TRANSPORT boundary (`pacedFetch` below),
-    // which every request passes exactly once — including DLMM SDK-internal
+    // Pacing reserves its slot at the TRANSPORT boundary (`pacedFetch` above),
+    // which every dispatch passes exactly once — including DLMM SDK-internal
     // reads that used to bypass this Effect-level hook entirely (measured 20-30 ms
     // apart while RPC_MIN_INTERVAL_MS was 6000). This wait is therefore a
     // courtesy pre-wait: it never reserves, so a request consumes one interval
-    // whether or not its caller paced first.
+    // whether or not its caller paced first. The transport pacer reads
+    // `config.rpcMinIntervalMs` per reservation, so a hot reload of
+    // RPC_REQUESTS_PER_DAY/RPC_MIN_INTERVAL_MS takes effect on the next dispatch.
     function paceRpc(endpoint: RpcEndpoint): Effect.Effect<void> {
       return Effect.sync(() => Math.max(0, endpoint.nextRpcStartAt - Date.now())).pipe(
         Effect.flatMap(Effect.sleep),
@@ -416,16 +493,21 @@ export function createAdapterRuntimeContext(
         endpoint.breaker.execute(
           paceRpc(endpoint).pipe(
             Effect.andThen(
-              withRpcTimeout(
-                Effect.tryPromise({
-                  // Ordinary (non-rest, non-default) parameter: Effect passes
-                  // the attempt AbortSignal only to thunks that declare it.
-                  try: (signal) => fn(attemptConnection(endpoint, signal)),
-                  // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
-                  catch: (cause) => cause as Error,
-                }),
-                attemptTimeoutMs,
-              ),
+              Effect.suspend(() => {
+                // One clock per attempt: the deadline below charges the attempt
+                // only for time it was not queued behind the transport pacer.
+                const queue = createAttemptQueueClock();
+                return withQueueAwareTimeout(
+                  Effect.tryPromise({
+                    // Ordinary (non-rest, non-default) parameter: Effect passes
+                    // the attempt AbortSignal only to thunks that declare it.
+                    try: (signal) => fn(attemptConnection(endpoint, signal, queue)),
+                    // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+                    catch: (cause) => cause as Error,
+                  }),
+                  { timeoutMs: attemptTimeoutMs, queue },
+                );
+              }),
             ),
           ),
           isCircuitBreakerFailure,
@@ -807,16 +889,23 @@ export function createAdapterRuntimeContext(
       return endpoint.breaker.execute(
         paceRpc(endpoint).pipe(
           Effect.andThen(
-            withRpcTimeout(
-              Effect.tryPromise({
-                // Ordinary parameter: Effect passes the attempt AbortSignal
-                // (aborted when the timeout interrupts) to this thunk.
-                try: (signal) =>
-                  attemptConnection(endpoint, signal).sendRawTransaction(serialized, options),
-                // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
-                catch: (cause) => cause as Error,
-              }),
-            ),
+            Effect.suspend(() => {
+              const queue = createAttemptQueueClock();
+              return withQueueAwareTimeout(
+                Effect.tryPromise({
+                  // Ordinary parameter: Effect passes the attempt AbortSignal
+                  // (aborted when the timeout interrupts) to this thunk.
+                  try: (signal) =>
+                    attemptConnection(endpoint, signal, queue).sendRawTransaction(
+                      serialized,
+                      options,
+                    ),
+                  // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+                  catch: (cause) => cause as Error,
+                }),
+                { timeoutMs: RPC_REQUEST_TIMEOUT_MS, queue },
+              );
+            }),
           ),
         ),
         isCircuitBreakerFailure,
@@ -965,18 +1054,20 @@ export function createAdapterRuntimeContext(
       if (Date.now() - dynamicPriorityFeeFetchedAtMs < DYNAMIC_PRIORITY_FEE_REFRESH_MS) {
         return Effect.void;
       }
-      const rpcUrl = rpcEndpoints[0]?.url ?? "";
-      if (rpcUrl.length === 0) return Effect.void;
+      const endpoint = rpcEndpoints[0];
+      if (endpoint === undefined) return Effect.void;
+      const rpcUrl = endpoint.url;
       dynamicPriorityFeeFetchedAtMs = Date.now();
       return Effect.gen(function* () {
         const estimate = yield* Effect.tryPromise({
-          try: () =>
+          try: (signal) =>
             resolveDynamicPriorityFeeEstimate({
               rpcUrl,
               computeUnitLimit: MAX_TRANSACTION_COMPUTE_UNITS,
               maxFeeLamports: maxPriorityFeeLamports,
               fallbackMicroLamports: priorityFeeMicroLamports,
               percentile: 75,
+              fetchImpl: pacedPriorityFeeFetcher(endpoint, signal),
             }),
           // SAFETY: the estimator itself never rejects (it degrades to the
           // static fallback), but tryPromise keeps a defensive boundary.

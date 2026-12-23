@@ -685,6 +685,7 @@ const HOT_RELOADABLE_FIELD_BY_KEY = {
   REGIME_HERDING_GATE_ENABLED: "regimeHerdingGateEnabled",
   REPEAT_OOR_COOLDOWN_MS: "repeatOorCooldownMs",
   RUNNER_SELL_LADDER_ENABLED: "runnerSellLadderEnabled",
+  RPC_MIN_INTERVAL_MS: "rpcMinIntervalMs",
   RPC_REQUESTS_PER_DAY: "rpcRequestsPerDay",
   SCAN_CYCLE_BUDGET_MS: "scanCycleBudgetMs",
   SCAN_INTERVAL_MS: "scanIntervalMs",
