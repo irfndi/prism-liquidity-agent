@@ -117,7 +117,7 @@ behaviour and need a lane owner's call.
 
 | Key | Would derive from | Decision |
 | --- | --- | --- |
-| `GOPLUS_TOKEN_RISK_CACHE_TTL_MIN` | `JUPITER_TOKEN_RISK_CACHE_TTL_MIN` (both `30`) | **Deferred.** Same overlay, same freshness requirement, two providers — one cache TTL would be the honest shape. Deferred because it touches the token-risk path while a release is in flight, and the win is one knob. |
+| `GOPLUS_TOKEN_RISK_CACHE_TTL_MIN` | `JUPITER_TOKEN_RISK_CACHE_TTL_MIN` (both `30`) | **Shipped (#822).** Same overlay, same freshness requirement, two providers — so the GoPlus TTL now follows the Jupiter one, and the old variable survives one release as an explicit override that reports itself in the config warnings. |
 
 The rest of the numerically-equal clusters are deliberate per-lane or
 per-provider decisions, not derivations:
