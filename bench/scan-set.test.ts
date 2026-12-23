@@ -342,7 +342,9 @@ describe("candidate-tail ordering by measured APR", () => {
   it("keeps every candidate in rotation when the APR order shifts mid-sweep", () => {
     // The starvation CodeRabbit flagged: with a one-evaluation budget the old
     // index cursor re-evaluated A,B,C,C,A,C,C… and never revisited B once the
-    // tail re-sorted. The pending sweep must cover all three within 3 cycles.
+    // tail re-sorted. Asserting the SEQUENCE (not the set) is the point: with
+    // hot pools A, C, B a fresh-ranking-only implementation also evaluates all
+    // three, just in the order A, C, B. Pending priority must give A, B, C.
     const aprByPool = new Map<string, { feeAprPct: number; measured: boolean }>();
     const order = (pendingTail: ReadonlyArray<string>): Array<string> =>
       buildActiveScanSet({
@@ -357,9 +359,9 @@ describe("candidate-tail ordering by measured APR", () => {
       });
     const evaluated: string[] = [];
     let pendingTail: string[] = [];
-    // The measured APR moves each cycle (A hottest, then B, then C) exactly as
-    // a live print would, so the fresh order differs every cycle.
-    for (const hotPool of ["A", "B", "C"] as const) {
+    // The measured print moves each cycle (A, then C, then B hottest), so a
+    // fresh ranking alone would evaluate A, C, B.
+    for (const hotPool of ["A", "C", "B"] as const) {
       for (const pool of ["A", "B", "C"]) {
         aprByPool.set(pool, { feeAprPct: pool === hotPool ? 900 : 10, measured: true });
       }
@@ -374,6 +376,39 @@ describe("candidate-tail ordering by measured APR", () => {
         budgetSkipped: tail.length - 1,
       });
     }
-    expect(new Set(evaluated)).toEqual(new Set(["A", "B", "C"]));
+    expect(evaluated).toEqual(["A", "B", "C"]);
+  });
+
+  it("returns to fresh APR ranking once a sweep completes", () => {
+    // The other half of the contract: when a cycle evaluates every candidate
+    // the writer clears the remainder, so the next rebuild is free to rank by
+    // the current measured APR instead of the stale sweep order.
+    const aprByPool = new Map<string, { feeAprPct: number; measured: boolean }>([
+      ["A", { feeAprPct: 10, measured: true }],
+      ["B", { feeAprPct: 10, measured: true }],
+      ["C", { feeAprPct: 900, measured: true }],
+    ]);
+    const order = (pendingTail: ReadonlyArray<string>): Array<string> =>
+      buildActiveScanSet({
+        approvedPoolAddresses: ["A", "B", "C"],
+        marketScanPools: new Set<string>(),
+        autonomousCandidatePools: new Set<string>(),
+        fallenAngelCandidatePools: new Set<string>(),
+        launchScanPools: new Set<string>(),
+        heldPoolAddresses: new Set<string>(),
+        feeAprByPool: aprByPool,
+        pendingTail,
+      });
+    const completed = order(["A", "B", "C"]);
+    expect(completed).toEqual(["A", "B", "C"]);
+    const cleared = nextPendingTail({
+      scanOrder: completed,
+      heldPoolAddresses: new Set<string>(),
+      evaluatedPoolAddresses: new Set(["A", "B", "C"]),
+      budgetSkipped: 0,
+    });
+    expect(cleared).toEqual([]);
+    // Fresh ranking now leads with the hottest measured pool, not the sweep.
+    expect(order(cleared)).toEqual(["C", "A", "B"]);
   });
 });
