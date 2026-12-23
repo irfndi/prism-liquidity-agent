@@ -555,6 +555,9 @@ describe("executePaper entry range threading (Wave 9)", () => {
     const result = Effect.runSync(
       executePaper(
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           runnerSwapCostPct: 0.005,
           feeCaptureHarvestCostUsd: 0.01,
           feeCaptureConversionCostPct: 0.05,

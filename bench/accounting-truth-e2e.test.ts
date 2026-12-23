@@ -238,6 +238,11 @@ function runLiveExit(input: {
     yield* input.db.savePosition(input.position);
     return yield* executeLive(
       {
+        runnerSwapCostPct: 0,
+        feeCaptureHarvestCostUsd: 0,
+        rugExitLossPct: 0.5,
+        rugTokenBlockMs: 604_800_000,
+        stablecoinMints: new Set<string>(),
         // Cost-free pin: this suite asserts the accounting identity (withdrawn −
         // deposit) across a price outage, not close economics — the modeled
         // close costs are covered by bench/pnl-accounting.test.ts.

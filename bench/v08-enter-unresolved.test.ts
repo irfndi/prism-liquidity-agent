@@ -146,6 +146,11 @@ async function runEnter(
     asOwner<Effect.Effect<{ executed: boolean; pendingVerification?: boolean }, never>>(
       executeLive(
         {
+          runnerSwapCostPct: 0,
+          feeCaptureHarvestCostUsd: 0,
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           harvestGate: TEST_HARVEST_GATE,
           adapter: mockAdapter({ enterPosition }),
           strategy: noopStrategy,

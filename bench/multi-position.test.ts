@@ -921,6 +921,9 @@ describe("executePaper — two positions on one pool", () => {
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           runnerSwapCostPct: 0.005,
           feeCaptureHarvestCostUsd: 0.01,
           feeCaptureConversionCostPct: 0.05,
@@ -938,6 +941,9 @@ describe("executePaper — two positions on one pool", () => {
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           runnerSwapCostPct: 0.005,
           feeCaptureHarvestCostUsd: 0.01,
           feeCaptureConversionCostPct: 0.05,
@@ -971,6 +977,9 @@ describe("executePaper — two positions on one pool", () => {
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           runnerSwapCostPct: 0.005,
           feeCaptureHarvestCostUsd: 0.01,
           feeCaptureConversionCostPct: 0.05,
@@ -988,6 +997,9 @@ describe("executePaper — two positions on one pool", () => {
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           runnerSwapCostPct: 0.005,
           feeCaptureHarvestCostUsd: 0.01,
           feeCaptureConversionCostPct: 0.05,
@@ -1019,6 +1031,9 @@ describe("executePaper — two positions on one pool", () => {
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           runnerSwapCostPct: 0.005,
           feeCaptureHarvestCostUsd: 0.01,
           feeCaptureConversionCostPct: 0.05,
@@ -1063,6 +1078,9 @@ describe("executePaper — two positions on one pool", () => {
         executePaper(
           // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
           {
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+            stablecoinMints: new Set<string>(),
             runnerSwapCostPct: 0.005,
             feeCaptureHarvestCostUsd: 0.01,
             feeCaptureConversionCostPct: 0.05,
@@ -1091,6 +1109,9 @@ describe("executePaper — two positions on one pool", () => {
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           runnerSwapCostPct: 0.005,
           feeCaptureHarvestCostUsd: 0.01,
           feeCaptureConversionCostPct: 0.05,
@@ -1163,6 +1184,11 @@ describe("executeLive — two positions on one pool", () => {
     };
 
     const deps = {
+      runnerSwapCostPct: 0,
+      feeCaptureHarvestCostUsd: 0,
+      rugExitLossPct: 0.5,
+      rugTokenBlockMs: 604_800_000,
+      stablecoinMints: new Set<string>(),
       harvestGate: TEST_HARVEST_GATE,
       adapter,
       strategy: makePaperStrategy(),
@@ -1220,6 +1246,11 @@ describe("executeLive — two positions on one pool", () => {
     const result = Effect.runSync(
       executeLive(
         {
+          runnerSwapCostPct: 0,
+          feeCaptureHarvestCostUsd: 0,
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           harvestGate: TEST_HARVEST_GATE,
           adapter,
           strategy: makePaperStrategy(),

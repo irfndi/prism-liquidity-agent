@@ -258,6 +258,11 @@ describe("executeLive REBALANCE (atomic)", () => {
   it("preserves the position pubkey and entry accounting; claims fees exactly once", async () => {
     const trackedPositions = new Map<string, PositionRecord>();
     const deps = {
+      runnerSwapCostPct: 0,
+      feeCaptureHarvestCostUsd: 0,
+      rugExitLossPct: 0.5,
+      rugTokenBlockMs: 604_800_000,
+      stablecoinMints: new Set<string>(),
       harvestGate: TEST_HARVEST_GATE,
       adapter: makeLiveAdapter(),
       strategy: liveStrategy,
@@ -330,6 +335,11 @@ describe("executeLive REBALANCE (atomic)", () => {
     const trackedPositions = new Map<string, PositionRecord>();
     const reconcileRequestedPools = new Set<string>();
     const deps = {
+      runnerSwapCostPct: 0,
+      feeCaptureHarvestCostUsd: 0,
+      rugExitLossPct: 0.5,
+      rugTokenBlockMs: 604_800_000,
+      stablecoinMints: new Set<string>(),
       harvestGate: TEST_HARVEST_GATE,
       adapter: makeLiveAdapter({
         claimFees: () =>

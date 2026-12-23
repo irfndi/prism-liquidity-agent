@@ -26,6 +26,9 @@ function ephemeralPort(): number {
 
 function baseConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
+    tokenFailureBlockMs: 3_600_000,
+    rugTokenBlockMs: 604_800_000,
+    stablecoinMints: new Set<string>(),
     walletPrivateKey: "",
     heliusApiKey: "",
     solanaRpcUrl: "",
