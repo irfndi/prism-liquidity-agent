@@ -31,7 +31,7 @@ import { executeLive } from "../engine/program.js";
 import { liveCycleSolPriceUsd, liveExitSolPrices } from "../engine/cycle/execution-context.js";
 import { manualCloseAccounting } from "../cli/close.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
-import { asOwner, makePosition } from "./helpers.js";
+import { TEST_ZERO_HARVEST_GATE, asOwner, makePosition } from "./helpers.js";
 
 const POOL = "PoolSolPrice620111111111111111111111111111";
 const WALLET = "WalletSolPrice6201111111111111111111111111";
@@ -192,12 +192,18 @@ interface LiveDepsOptions {
 function liveDeps(db: DbApi, tracked: Map<string, PositionRecord>, options: LiveDepsOptions) {
   const exit = options.exit;
   return {
+    runnerSwapCostPct: 0,
+    feeCaptureHarvestCostUsd: 0,
+    rugExitLossPct: 0.5,
+    rugTokenBlockMs: 604_800_000,
+    stablecoinMints: new Set<string>(),
     adapter: mockAdapter(exit !== undefined ? { exitPosition: () => Effect.succeed(exit) } : {}),
     strategy: noopStrategy,
     db,
     revenueConfigSvc,
     trackedPositions: tracked,
     entryPrep,
+    harvestGate: TEST_ZERO_HARVEST_GATE,
     solPriceUsd: options.solPriceUsd,
     ...(options.cycleSolPriceUsd !== undefined
       ? { cycleSolPriceUsd: options.cycleSolPriceUsd }
@@ -284,7 +290,10 @@ describe("live ENTER stamp (#620)", () => {
       Effect.gen(function* () {
         const tracked = new Map<string, PositionRecord>();
         const entered = yield* executeLive(
-          liveDeps(db, tracked, { solPriceUsd: 100, cycleSolPriceUsd: 160 }),
+          liveDeps(db, tracked, {
+            solPriceUsd: 100,
+            cycleSolPriceUsd: 160,
+          }),
           {
             action: "ENTER",
             poolAddress: POOL,
@@ -306,7 +315,9 @@ describe("live ENTER stamp (#620)", () => {
       Effect.gen(function* () {
         const tracked = new Map<string, PositionRecord>();
         const entered = yield* executeLive(
-          liveDeps(db, tracked, { solPriceUsd: CONFIG_SOL_PRICE }),
+          liveDeps(db, tracked, {
+            solPriceUsd: CONFIG_SOL_PRICE,
+          }),
           {
             action: "ENTER",
             poolAddress: POOL,
@@ -361,7 +372,10 @@ describe("live EXIT ledger denomination (#620)", () => {
         const tracked = new Map<string, PositionRecord>([["pos-1", pos]]);
         yield* db.savePosition(pos);
         const exited = yield* executeLive(
-          liveDeps(db, tracked, { exit: pricedExit, ...options }),
+          liveDeps(db, tracked, {
+            exit: pricedExit,
+            ...options,
+          }),
           { action: "EXIT", poolAddress: POOL, confidence: 0.9, reasoning: "close" },
           POOL_BASE,
         );
@@ -444,7 +458,11 @@ describe("attributed settlement direct SOL leg (#620)", () => {
         const tracked = new Map<string, PositionRecord>([["pos-1", pos]]);
         yield* db.savePosition(pos);
         const exited = yield* executeLive(
-          liveDeps(db, tracked, { autonomous: true, exit: attributedExit, ...options }),
+          liveDeps(db, tracked, {
+            autonomous: true,
+            exit: attributedExit,
+            ...options,
+          }),
           { action: "EXIT", poolAddress: POOL, confidence: 0.9, reasoning: "close" },
           POOL_BASE,
         );

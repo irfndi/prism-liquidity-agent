@@ -1,5 +1,6 @@
+import { recordConfigWarning } from "../warnings.js";
 import { Config, Effect } from "effect";
-import { ENTRY_SIZE_CAP_USD, ENTRY_SIZE_FLOOR_USD } from "../../entry-sizing.js";
+import { ENTRY_SIZE_FLOOR_USD, MAX_TICKET_ABSOLUTE_USD } from "../../entry-sizing.js";
 import { createLogger } from "../../logger.js";
 import type { EntryStrategyType } from "../../types.js";
 import {
@@ -218,13 +219,15 @@ export function loadStrategySection(
     // positions on held pools (3 distinct pools at cap 3, 4 at cap 10) with collapsing
     // marginal fee capture. Raise to 2 for the ladder tight+wide legs.
     const maxPositionsPerPool = yield* validatedNumber("MAX_POSITIONS_PER_POOL", 1, 1);
-    // Hard USD ceiling per conservative entry (the sizing formula's cap term).
-    // Raisable for high-frequency rotation profiles where the default $500
-    // constant would cap deployed capital per position.
+    // AX-CAP stage 2: the configured ticket ceiling is a FRACTION OF EQUITY
+    // (MAX_ENTRY_SIZE_PCT); this dollar value is the absolute clamp no
+    // percentage can cross, so it only has to be a pathological-input bound
+    // rather than the operating size. At a $500 ceiling a $500k book put the
+    // same dollars per position into play as a $5k book did.
     const maxEntrySizeUsd = yield* validatedNumber(
       "MAX_ENTRY_SIZE_USD",
       ENTRY_SIZE_FLOOR_USD,
-      ENTRY_SIZE_CAP_USD,
+      MAX_TICKET_ABSOLUTE_USD,
     );
     const entrySizeFloorUsd = yield* validatedNumber(
       "ENTRY_SIZE_FLOOR_USD",
@@ -249,7 +252,12 @@ export function loadStrategySection(
     // Dynamic ticket bounds: fractions of current equity; 0 = off (static
     // MIN_ENTRY_SIZE_USD / MAX_ENTRY_SIZE_USD behavior unchanged).
     const minEntrySizePct = yield* validatedNumber("MIN_ENTRY_SIZE_PCT", 0, 0, 1);
-    const maxEntrySizePct = yield* validatedNumber("MAX_ENTRY_SIZE_PCT", 0, 0, 1);
+    // 0.05 by default: one position may use a twentieth of equity. Below the
+    // MAX_ENTRY_SIZE_USD absolute clamp this is the operating ceiling, so the
+    // ticket tracks the book instead of a flat dollar. Half a step rather than
+    // a whole one: the first default that sizes LARGER should move the least.
+    // 0 = off (static only).
+    const maxEntrySizePct = yield* validatedNumber("MAX_ENTRY_SIZE_PCT", 0, 0.05, 1);
     // AX-CAP derived capital policy: 0 percentages = off (static count x
     // flat-ticket behavior unchanged). Percentages are a fraction of live
     // equity, clamped by the static MAX_ENTRY_SIZE_USD / MAX_OPEN_POSITIONS.
@@ -294,7 +302,25 @@ export function loadStrategySection(
       50_000_000,
       1_000_000_000,
     );
-    const expectedProfitMinNetUsd = yield* validatedNumber("EXPECTED_PROFIT_MIN_NET_USD", -5, 0, 0);
+    // AX-DERIVE: the derived floor is one modeled round trip; this knob can now
+    // only RAISE it (0 = the derived value, the shipped behaviour).
+    //
+    // The parse range deliberately still ADMITS negatives. A profile that
+    // carries one (an old "paid micro experiment" setting) must keep parsing and
+    // keep hot-reloading: `reloadConfigSnapshotStrict` rejects the WHOLE reload
+    // on an out-of-range value, so narrowing the range would leave that operator
+    // with a boot-time clamp AND every SIGHUP refused until they deleted the key.
+    // The negative is normalised here, with the warning saying what changed.
+    const expectedProfitMinNetUsdRaw = yield* validatedNumber(
+      "EXPECTED_PROFIT_MIN_NET_USD",
+      -5,
+      0,
+      5,
+    );
+    const expectedProfitMinNetUsd = Math.max(0, expectedProfitMinNetUsdRaw);
+    if (expectedProfitMinNetUsdRaw < 0) {
+      recordConfigWarning("EXPECTED_PROFIT_MIN_NET_USD", String(expectedProfitMinNetUsdRaw), "0");
+    }
     // Clamped to [0, 30d]: unbounded values silently disable the gate
     // (expected → +inf) or, near 0, block every measured ENTER. 0 = legacy proxy.
     const expectedProfitHoldingMs = yield* validatedNumber(
@@ -314,6 +340,8 @@ export function loadStrategySection(
     const idleRedeployEnabled = yield* validatedBoolean("IDLE_REDEPLOY_ENABLED", false);
     const idleRedeployThresholdUsd = yield* validatedNumber("IDLE_REDEPLOY_THRESHOLD_USD", 0, 500);
     const idleRedeployMaxSizeUsd = yield* validatedNumber("IDLE_REDEPLOY_MAX_SIZE_USD", 0, 2000);
+    // Lane ceiling as a fraction of equity; 0 = off (the static dollar cap).
+    const idleRedeployMaxSizePct = yield* validatedNumber("IDLE_REDEPLOY_MAX_SIZE_PCT", 0, 0, 1);
 
     // ─── Rolling realized-PnL loss halt ─────────────────────────────────────────
     const realizedPnLHaltEnabled = yield* validatedBoolean("REALIZED_PNL_HALT_ENABLED", false);
@@ -709,6 +737,7 @@ export function loadStrategySection(
         idleRedeployEnabled,
         idleRedeployThresholdUsd,
         idleRedeployMaxSizeUsd,
+        idleRedeployMaxSizePct,
         realizedPnLHaltEnabled,
         realizedPnLHaltWindow,
         realizedPnLHaltThresholdUsd,

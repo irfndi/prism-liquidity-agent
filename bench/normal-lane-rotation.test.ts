@@ -263,6 +263,14 @@ describe("normal rotation arm validation", () => {
       ]);
       const result = yield* executePaper(
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+
           db,
           trackedPositions,
           // SAFETY: test fixture strategy satisfies the StrategyApi contract for EXIT paths.

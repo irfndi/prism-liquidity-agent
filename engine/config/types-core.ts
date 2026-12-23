@@ -105,6 +105,12 @@ export interface AppConfigCore {
    * bar derives from it.
    */
   readonly entryVolumeAuthMin: number;
+  /** Rebalance dwell. AX-DERIVE: an absolute FLOOR — the dwell is derived per
+   *  position from the exit-maturity break-even identity (fees EARNED covering
+   *  one modeled round trip), and only for a position that is IN range: the
+   *  identity prices fees an out-of-range position is not earning, so OOR
+   *  rebalances keep this static value alongside the OOR grace. Volatility EXITs
+   *  keep it too, so a derived maturity cannot postpone capital protection. */
   readonly minRebalanceIntervalMs: number;
   /** Hard floor (ms) under the OOR-grace interval bypass: grace expiry may
    *  override `minRebalanceIntervalMs` but never this floor, so a trending
@@ -154,6 +160,11 @@ export interface AppConfigCore {
   /** Consecutive cycles the trailing-stop drawdown must persist before EXIT (anti-phantom). */
   readonly trailingStopConfirmCycles: number;
   readonly oorGracePeriodCycles: number;
+  /** Claim cadence. AX-DERIVE: no longer the cadence — the claim interval is
+   *  derived per position from its measured accrual rate reaching the
+   *  harvest-gate floor. This value is the ceiling on that wait (never wait
+   *  longer than the operator allowed) and the fallback when the rate is not
+   *  measurable yet. */
   readonly feeClaimIntervalMs: number;
   readonly enablePoolDiscovery: boolean;
   readonly discoveryMinTvlUsd: number;
@@ -192,22 +203,22 @@ export interface AppConfigCore {
    *  universe. Default true; false restores tvl/fee axes only. */
   readonly marketScanUniverseCreatedAxis?: boolean;
   /** Minimum TVL for a pool to pass the market gate. Default $50K. */
-  readonly marketScanMinTvlUsd?: number;
+  readonly marketScanMinTvlUsd: number;
   /** Maximum TVL for market-gate admission; 0 (default) disables. Deep pools
    *  dilute fee share at small sizes — see MarketGateConfig.maxTvlUsd. */
   readonly marketScanMaxTvlUsd?: number;
   /** Volume-turnover admission band (volume24h / tvl): below min = dead pool,
    *  above max = wash. Defaults 0.02 / 50 (were hardcoded in program.ts). */
-  readonly marketScanMinTurnover?: number;
-  readonly marketScanMaxTurnover?: number;
+  readonly marketScanMinTurnover: number;
+  readonly marketScanMaxTurnover: number;
   /** Minimum annualized fee/TVL percent for the market gate (fees24h × 365 /
    *  tvl × 100). Default 100 (only real-yield pools enter the active set). */
-  readonly marketScanMinFeeApr?: number;
+  readonly marketScanMinFeeApr: number;
   /**
    * Extra market-gate fee-APR floor for major pairs (SOL/stable ↔ SOL/stable).
    * Default 200. 0 disables. Flat majors historically dominated churn PnL.
    */
-  readonly marketScanMajorMinFeeApr?: number;
+  readonly marketScanMajorMinFeeApr: number;
   readonly marketScanRunnerEnabled?: boolean;
   /**
    * Opt-in hot-runner preset: the market gate additionally requires a live
@@ -279,7 +290,7 @@ export interface AppConfigCore {
    *  the honeypot counter-signal. Default 0 = disabled. */
   readonly marketScanMinVolume24hUsd?: number;
   readonly yieldRegressionExitPct?: number;
-  readonly feeCaptureConversionCostPct?: number;
+  readonly feeCaptureConversionCostPct: number;
   readonly feeCaptureHarvestCostUsd: number;
   /** Per-swap cost (slippage + fees) the runner churn model charges each OOR
    *  exit's round trip, as a fraction (0.005 = 0.5%). Default 0.005. */
@@ -288,19 +299,21 @@ export interface AppConfigCore {
    *  churn/IL/swap costs to enter or keep running; below this the runner
    *  bleeds and is skipped / exited. Default 1 (%/day). */
   readonly runnerNetFloorPct?: number;
-  readonly harvestMinNetUsd?: number;
-  readonly harvestMaxCostPct?: number;
+  readonly harvestMinNetUsd: number;
+  readonly harvestMaxCostPct: number;
   readonly harvestTxCostUsdEst: number;
   readonly allowTransferFeeTokens?: boolean;
-  readonly tokenFailureBlockMs?: number;
+  /** How long (ms) a failed live EXIT blocks re-entry into its non-base legs.
+   *  Parser-populated default 1h (min 60s). Required — parser always sets it. */
+  readonly tokenFailureBlockMs: number;
   /** Rug exit = a closed position whose realized PnL ≤ -(depositedUsd × this).
    *  Default 0.5: a 50%+ realized loss marks a rug/drain and arms the rug-token
    *  block for the position's non-stable legs. Clamped [0.05, 1]. */
-  readonly rugExitLossPct?: number;
+  readonly rugExitLossPct: number;
   /** How long (ms) a rug exit blocks re-entry into the rugged token. Default
    *  7 days; clamped [1h, 30 days]. Distinct from tokenFailureBlockMs so a
    *  drained token stays blocked far longer than a transient exit failure. */
-  readonly rugTokenBlockMs?: number;
+  readonly rugTokenBlockMs: number;
   readonly minYieldExitAgeMs?: number;
   /**
    * Hard backstop: EXIT once a position has been open this long, regardless
@@ -394,13 +407,13 @@ export interface AppConfigCore {
   /** Max pools per unordered token pair kept in the market ranking (AX-S
    *  pair dedup: one pair's bin-step variants must not fill TOP_K). 0 =
    *  unlimited/disabled. Default 2. */
-  readonly marketScanMaxPoolsPerPair?: number;
+  readonly marketScanMaxPoolsPerPair: number;
   /** Exclude stable-stable pairs (both legs allowlisted stables, no SOL) from
    *  market-scan admission. Opt-in, default false. */
   readonly marketScanExcludeStablePairs?: boolean;
   /** Minimum holders for a non-stable, non-SOL leg to pass the market gate
    *  (rug/IL-safety pre-filter; the per-pool token-risk overlay still runs). */
-  readonly marketScanMinHolders?: number;
+  readonly marketScanMinHolders: number;
   /** Established-coin floor: minimum KNOWN market cap (USD) for a
    *  non-stable, non-SOL leg to pass the market gate. 0/absent disables. */
   readonly marketScanMinTokenMarketCapUsd?: number;
@@ -427,14 +440,16 @@ export interface AppConfigCore {
    *  entry size is clamped to this when the pool entered via the runner
    *  exemption. 0 disables the exemption entirely. Default 25. */
   readonly marketScanMintAuthorityRunnerMaxSizeUsd?: number;
+  /** Fraction of equity that runner clamp may reach; 0 = off (static). */
+  readonly marketScanMintAuthorityRunnerMaxSizePct?: number;
   /** Hot-lane hard gate: reject a market candidate younger than this many
    *  hours (rug-factory filter — brand-new pools are the ruin tail; the runner
    *  lane should trade proven-age pools only). 0 disables. Default 24. */
-  readonly marketScanMinPoolAgeHours?: number;
+  readonly marketScanMinPoolAgeHours: number;
   /** Skip pools with bin step below this (ultra-fine bins churn). Default 2. */
-  readonly marketScanMinBinStep?: number;
+  readonly marketScanMinBinStep: number;
   /** Skip pools with bin step above this. Default 200. */
-  readonly marketScanMaxBinStep?: number;
+  readonly marketScanMaxBinStep: number;
 
   // ─── Launch-scan mode (hot-DLMM-pool launch radar) ─────────────────────
   // When enabled, the engine refreshes a discovery snapshot of the hottest

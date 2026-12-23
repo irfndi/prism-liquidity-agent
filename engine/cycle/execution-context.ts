@@ -9,6 +9,7 @@
  */
 
 import { PositionRecord } from "../db-service.js";
+import type { HarvestGateConfig } from "./paper-economics.js";
 import { type LiveCloseCostsParams } from "../fee-capture.js";
 import { solPriceOrNull } from "../pnl.js";
 import {
@@ -164,17 +165,23 @@ export interface LiveExecDeps {
   runnerMinFeeApr?: number;
   entryAprPct?: number;
   poolAprByAddress?: ReadonlyMap<string, { feeAprPct: number; tvlUsd: number }>;
-  /** G4 economic harvest gate values (executors have no AppConfig). */
-  harvestMinNetUsd?: number;
-  harvestMaxCostPct?: number;
-  harvestTxCostUsdEst?: number;
-  /** Live close costs: exit-swap cost and per-claim tx cost. Absent → 0. */
-  runnerSwapCostPct?: number;
-  feeCaptureHarvestCostUsd?: number;
-  /** Rug detection: arm `token_rug_block` on a catastrophic realized loss. */
-  rugExitLossPct?: number;
-  rugTokenBlockMs?: number;
-  stablecoinMints?: ReadonlySet<string>;
+  /** G4 economic harvest gate economics (executors have no AppConfig),
+   *  resolved by the program from the validated config. One required group
+   *  rather than three optional knobs: an executor can never fall back to its
+   *  own opinion of the operator's thresholds, and a new gate knob does not
+   *  re-open the seam. */
+  harvestGate: HarvestGateConfig;
+  /** Live close costs: exit-swap cost and per-claim tx cost. Required — resolved
+   *  from the validated config so a live EXIT never silently prices a cost-free
+   *  close into realized PnL, the rolling halt, and the per-pool kill switch. */
+  runnerSwapCostPct: number;
+  feeCaptureHarvestCostUsd: number;
+  /** Rug detection: arm `token_rug_block` on a catastrophic realized loss.
+   *  Required — the parser populates all three on AppConfig, and live EXIT
+   *  forwards them verbatim (never a local ?? literal). */
+  rugExitLossPct: number;
+  rugTokenBlockMs: number;
+  stablecoinMints: ReadonlySet<string>;
 }
 
 export interface LiveExecPool {
@@ -210,15 +217,15 @@ export function liveExitSolPrices(deps: LiveExecDeps, pos: PositionRecord) {
   };
 }
 
-/** Live close-cost inputs from the execution knobs. Absent knobs debit 0 — the
- *  program always supplies them, so only partial callers can be cost-free. */
+/** Live close-cost inputs from the required execution knobs (resolved by the
+ *  program from validated config — never re-defaulted to 0 inside the executor). */
 export function liveCloseCostInput(deps: LiveExecDeps, pos: PositionRecord): LiveCloseCostsParams {
   return {
     positionSizeUsd: pos.depositedUsd,
     ageDays: Math.max(Date.now() - pos.timestamp, 0) / DAY_MS,
-    swapCostPct: deps.runnerSwapCostPct ?? 0,
-    harvestCostUsd: deps.feeCaptureHarvestCostUsd ?? 0,
-    txCostUsd: deps.harvestTxCostUsdEst ?? 0,
+    swapCostPct: deps.runnerSwapCostPct,
+    harvestCostUsd: deps.feeCaptureHarvestCostUsd,
+    txCostUsd: deps.harvestGate.harvestTxCostUsdEst,
   };
 }
 

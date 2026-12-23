@@ -126,7 +126,7 @@ export function runEnterSlotPhase(
             const runnerSizeUsd = resolveRotationRunnerSizeUsd({
               walletBalanceUsd: frame.walletBalanceUsd,
               poolTvlUsd: frame.pool.tvlUsd,
-              maxSizeUsd: rt.config.launchPositionMaxSizeUsd,
+              maxSizeUsd: rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
               portfolioValueUsd: frame.portfolioValueUsd,
               poolExposureUsd: runnerPoolExposureUsd,
               maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
@@ -420,7 +420,7 @@ export function runEnterSlotPhase(
           const rawLaunchSizeUsd = launchEntrySizeUsd({
             walletUsd: frame.walletBalanceUsd,
             poolTvlUsd: frame.pool.tvlUsd,
-            maxSizeUsd: rt.config.launchPositionMaxSizeUsd ?? 100,
+            maxSizeUsd: rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
             walletFraction: rt.config.entrySizeWalletFraction,
             tvlFraction: rt.config.entrySizeTvlFraction,
           });
@@ -433,7 +433,7 @@ export function runEnterSlotPhase(
             rawSizeUsd: number,
           ): Effect.Effect<{ sizeUsd: number; tag: string } | null, never> {
             return Effect.gen(function* () {
-              const capUsd = rt.config.marketScanMintAuthorityRunnerMaxSizeUsd ?? 25;
+              const capUsd = rt.runnerMaxSizeUsdFor(frame.portfolioValueUsd);
               const mintCap = applyMintAuthorityRunnerCap(
                 rawSizeUsd,
                 frame.mintAuthorityRunnerExempt,
@@ -934,7 +934,14 @@ export function runEnterSlotPhase(
               txCostUsd: rt.config.harvestTxCostUsdEst,
               timeInRangePct: candidateTimeInRangePct,
             });
-            if (expected == null || expected <= rt.expectedProfitMinNetUsd()) {
+            // AX-DERIVE: the minimum expected net is ONE modeled round trip on
+            // this candidate's ticket (the point estimate's own error margin),
+            // floored by EXPECTED_PROFIT_MIN_NET_USD.
+            const minNetUsd = rt.expectedProfitMinNetUsdFor({
+              sizeUsd,
+              holdingDays: resolveExpectedProfitHoldingDays(rt.config),
+            }).value;
+            if (expected == null || expected <= minNetUsd) {
               return { vetted: false, candidateTimeInRangePct };
             }
             if (!tokenRiskScreeningEnabled(rt.config)) {
@@ -1374,7 +1381,11 @@ export function runEnterSlotPhase(
                   txCostUsd: rt.config.harvestTxCostUsdEst,
                   timeInRangePct: expectedTimeInRangePct,
                 });
-                const minNetUsd = rt.expectedProfitMinNetUsd();
+                const derivedMinNetUsd = rt.expectedProfitMinNetUsdFor({
+                  sizeUsd: positionSizeUsd,
+                  holdingDays,
+                });
+                const minNetUsd = derivedMinNetUsd.value;
                 if (expected == null || expected > minNetUsd) {
                   return false;
                 }

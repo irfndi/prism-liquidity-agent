@@ -174,6 +174,9 @@ const strategy = {
 
 function execDeps(app: App, ladder = false, runner = false) {
   return {
+    rugExitLossPct: 0.5,
+    rugTokenBlockMs: 604_800_000,
+    stablecoinMints: new Set<string>(),
     db: app.db,
     trackedPositions: app.tracked,
     // SAFETY: the model only exercises recommendBinRange on the strategy service.
@@ -182,7 +185,12 @@ function execDeps(app: App, ladder = false, runner = false) {
     solPriceUsd: SOL_PRICE,
     cycleSolPriceUsd: SOL_PRICE,
     paperRentLockLamports: RENT_LAMPORTS,
+    // Cost-free by construction: this model exercises the cash ledger, and its
+    // rebalance gas is charged explicitly through rebalanceCostUsd below.
+    runnerSwapCostPct: 0,
     feeCaptureHarvestCostUsd: 0,
+    feeCaptureConversionCostPct: 0,
+    harvestTxCostUsdEst: 0,
     // Modeled gas/rent per successful rebalance: paid from paper cash now and
     // replayed from the REBALANCE event at startup.
     rebalanceCostUsd: 0.5,

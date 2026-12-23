@@ -245,6 +245,23 @@ export function makePosition(overrides: Partial<PositionRecord> = {}): PositionR
 
 // ─── AppConfig defaults ─────────────────────────────────────────────────────
 
+/** Harvest-gate economics the program resolves from AppConfig; required on
+ *  LiveExecDeps so a test can never rely on a module-level default. */
+export const TEST_HARVEST_GATE = {
+  harvestMinNetUsd: 0.02,
+  harvestMaxCostPct: 0.15,
+  harvestTxCostUsdEst: 0.001,
+} as const;
+
+/** Explicit cost-free pin for suites that assert attribution/plumbing rather
+ *  than close economics: the tx cost is zero ON PURPOSE here, so a realized
+ *  figure in those tests stays gross. Suites that DO model a close use
+ *  TEST_HARVEST_GATE (production-like 0.001) or their own knobs. */
+export const TEST_ZERO_HARVEST_GATE = {
+  ...TEST_HARVEST_GATE,
+  harvestTxCostUsdEst: 0,
+} as const;
+
 export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     walletPrivateKey: "",
@@ -295,8 +312,14 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     rpcMinIntervalMs: 50,
     churnMaxEntriesPerPoolPerDay: 0,
     feeCaptureHarvestCostUsd: 0.01,
+    feeCaptureConversionCostPct: 0.05,
+    rugExitLossPct: 0.5,
+    rugTokenBlockMs: 604_800_000,
+    tokenFailureBlockMs: 3_600_000,
     runnerSwapCostPct: 0.005,
     harvestTxCostUsdEst: 0.001,
+    harvestMinNetUsd: 0.02,
+    harvestMaxCostPct: 0.15,
     entrySizeFloorUsd: 10,
     minReentryCooldownMs: 0,
     fallenAngelMinTvlUsd: 0,
@@ -309,6 +332,10 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     marketScanUniversePages: 3,
     marketScanMinTvlUsd: 250_000,
     marketScanMinFeeApr: 25,
+    marketScanMinTurnover: 0.02,
+    marketScanMaxTurnover: 50,
+    marketScanMinPoolAgeHours: 24,
+    marketScanMaxPoolsPerPair: 2,
     marketScanMajorMinFeeApr: 200,
     marketScanTopK: 30,
     marketScanMaxPools: 60,
@@ -351,7 +378,7 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     meteoraPoolsUrl:
       "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=1000&filter_by=is_blacklisted=false&sort_by=tvl:desc",
     meteoraDatapiBaseUrl: "https://dlmm.datapi.meteora.ag",
-    stablecoinMints: new Set(),
+    stablecoinMints: new Set<string>(),
     depegAbsoluteUsd: 0.02,
     depegRelativePct: 0.02,
     liquidityDrainPct: 0.5,

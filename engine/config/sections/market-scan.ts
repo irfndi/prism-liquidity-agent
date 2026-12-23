@@ -469,6 +469,13 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
       0,
       25,
     );
+    // Lane ceiling as a fraction of equity; 0 = off (the static dollar cap).
+    const marketScanMintAuthorityRunnerMaxSizePct = yield* validatedNumber(
+      "MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_PCT",
+      0,
+      0,
+      1,
+    );
     const marketScanMinPoolAgeHours = yield* validatedNumber(
       "MARKET_SCAN_MIN_POOL_AGE_HOURS",
       0,
@@ -592,6 +599,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
       marketScanVerifiedExemptMinTvlUsd,
       marketScanAllowMintAuthorityRunner,
       marketScanMintAuthorityRunnerMaxSizeUsd,
+      marketScanMintAuthorityRunnerMaxSizePct,
       marketScanMinPoolAgeHours,
       launchScanEnabled,
       launchScanRefreshIntervalMs,

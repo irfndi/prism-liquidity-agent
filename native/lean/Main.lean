@@ -1518,6 +1518,12 @@ private def runKernel : String → List String → Option String
       let singleProvider ← parseBool k
       return toString (systemone_promotion_ready total high low minSamples avgLift
         highAvgPos winNonNeg pfLift calibration brierBeats singleProvider)
+  | "token_block_row_blocks_enter", [a, b, c, d] => do
+      let base ← parseBool a
+      let hasRow ← parseBool b
+      let nowMs ← parseNat c
+      let expMs ← parseNat d
+      return toString (token_block_row_blocks_enter base hasRow nowMs expMs)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

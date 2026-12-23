@@ -1918,6 +1918,43 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    version: 54,
+    name: "derived_money_sample_indexes",
+    up(db) {
+      // AX-DERIVE reads two bounded samples per cycle (measured entry overhead
+      // and per-transaction prep fees). Both ordered reads had no usable index,
+      // so SQLite scanned plus sorted the whole table: `position_events` is an
+      // append-only log that grows with every event, and the read ran twice per
+      // cycle. Partial indexes keep the write cost on the insert-heavy log to the
+      // subset each query actually wants (ENTER is one of five event kinds).
+      // Non-destructive and idempotent: no table rewrite, no backfill.
+      //
+      // Guarded per COLUMN, like every migration that touches a partial table: an
+      // upgrade path can carry a table that predates the column the index reads
+      // (a hand-rolled legacy fixture, or a DB whose table was created by an
+      // older shape), and an unguarded CREATE INDEX aborts the whole migration
+      // chain with "no such column". The index is an optimisation, so its absence
+      // is never a reason to fail the upgrade.
+      if (
+        hasColumn(db, "position_events", "created_at") &&
+        hasColumn(db, "position_events", "event") &&
+        hasColumn(db, "position_events", "metadata")
+      ) {
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_position_events_enter_time
+                   ON position_events(created_at DESC)
+                   WHERE event = 'ENTER' AND metadata IS NOT NULL`);
+      }
+      if (
+        hasColumn(db, "positions", "timestamp") &&
+        hasColumn(db, "positions", "entry_overhead_usd")
+      ) {
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_positions_entry_overhead_ts
+                   ON positions(timestamp DESC)
+                   WHERE entry_overhead_usd > 0`);
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

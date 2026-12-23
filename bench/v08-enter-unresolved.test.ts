@@ -32,7 +32,7 @@ import {
   TxUnresolvedError,
 } from "../engine/errors.js";
 import { SOL_MINT } from "../engine/constants.js";
-import { asOwner } from "./helpers.js";
+import { TEST_HARVEST_GATE, asOwner } from "./helpers.js";
 
 const WALLET = "WalletUnresolvedEnter11111111111111111111111";
 const AGENT = "agent-unresolved";
@@ -146,6 +146,12 @@ async function runEnter(
     asOwner<Effect.Effect<{ executed: boolean; pendingVerification?: boolean }, never>>(
       executeLive(
         {
+          runnerSwapCostPct: 0,
+          feeCaptureHarvestCostUsd: 0,
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
+          harvestGate: TEST_HARVEST_GATE,
           adapter: mockAdapter({ enterPosition }),
           strategy: noopStrategy,
           db,

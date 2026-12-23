@@ -32,6 +32,7 @@ import {
   positivePriceOrNull,
 } from "../types.js";
 import { logger } from "./cycle-support.js";
+import { rebalanceIntervalMsForPosition } from "./derived-money-audit.js";
 import {
   binCrowdingMetricsSummary,
   crowdingLegsForExecutionPlan,
@@ -314,7 +315,16 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           const capitalGate = evaluateAgentRebalanceCapitalGates({
             now,
             lastRebalanceAt: positionRangeChangedOrOpenedAt(gatePos),
-            minRebalanceIntervalMs: rt.config.minRebalanceIntervalMs,
+            // AX-DERIVE: same derived dwell as the deterministic rebalance
+            // path, so an advisor cannot rebalance on a shorter clock than the
+            // engine's own break-even identity allows.
+            minRebalanceIntervalMs: rebalanceIntervalMsForPosition(
+              rt,
+              gatePos,
+              now,
+              gatePos.lowerBinId <= frame.pool.activeBinId &&
+                frame.pool.activeBinId <= gatePos.upperBinId,
+            ).value,
             oorGraceExpired,
             minIntervalFloorMs: rt.config.rebalanceGraceFloorMs ?? 3_600_000,
             rebalanceGasCostSol: rt.config.rebalanceGasCostSol,
@@ -539,6 +549,18 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
   }
   // ENTER execution prep: live wallet gate, strategy/range logs, SOL budget gate.
   // done=true means the decision was fully handled (pushed + audited); skip the rest.
+  /** Audit text for a scale-in top-up the capital policy would not fund. */
+  function topUpDropReason(
+    verdict: ReturnType<typeof evaluateCapitalPolicyGate>,
+    requestedUsd: number,
+  ): string {
+    if (verdict.kind === "skip") return verdict.reason.replace("[capital-policy] ", "");
+    return (
+      `[capital-policy] scale-in top-up clamped from $${requestedUsd.toFixed(2)} to ` +
+      `$${verdict.sizeUsd.toFixed(2)} (${verdict.cappedBy})`
+    );
+  }
+
   function prepareEnterExecution(
     decision: AgentDecision,
     appliedQueuedProposalId: string | undefined,
@@ -715,6 +737,73 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         });
       }
 
+      // AX-CAP stage 2: a launch scale-in is a REBALANCE carrying FRESH
+      // capital in rebalanceParams.topUp, and it never reached the ENTER gate
+      // above — so it was sized off a flat per-lane dollar cap and the policy
+      // had no vote on it. Same two clamps, with the ticket measured against
+      // the position's RESULTING size rather than the increment. A top-up the
+      // policy will not fund is DROPPED and the band move still executes, so a
+      // clamped scale-in can never block a reposition.
+      function checkCapitalPolicyTopUp(): Effect.Effect<null, never> {
+        return Effect.gen(function* () {
+          const topUp = resolveScaleInTopUp();
+          if (topUp === null) return null;
+          const verdict = evaluateCapitalPolicyGate({
+            policy: rt.capitalPolicyFor(frame.portfolioValueUsd),
+            requestedSizeUsd: topUp.usd,
+            existingExposureUsd: openExposureUsd(rt.trackedPositions.values()),
+            tracked: [...rt.trackedPositions.values()],
+            mode: "top-up",
+            existingPositionValueUsd: topUp.positionValueUsd,
+          });
+          if (verdict.kind === "allow" && verdict.sizeUsd >= topUp.usd) return null;
+          const reason = topUpDropReason(verdict, topUp.usd);
+          delete topUp.params.topUp;
+          delete topUp.params.topUpUsd;
+          // Provenance survives the dropped funding: the band still moved, so
+          // the anchor price and step count must advance or the same step
+          // trigger re-fires every cycle and re-issues this rebalance.
+          topUp.params.launchScaleIn = true;
+          decision.reasoning += ` ([capital-policy] scale-in top-up dropped — ${reason})`;
+          logger.warn("[capital-policy] scale-in top-up dropped", {
+            pool: frame.poolAddress,
+            position: decision.positionId ?? "unknown",
+            topUpUsd: topUp.usd,
+            allowedUsd: verdict.kind === "allow" ? verdict.sizeUsd : 0,
+            reason,
+          });
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: `Scale-in top-up dropped for ${frame.poolAddress}: ${reason}`,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          return null;
+        });
+      }
+
+      /** The scale-in increment this REBALANCE carries, or null when there is none. */
+      function resolveScaleInTopUp(): {
+        readonly params: NonNullable<AgentDecision["rebalanceParams"]>;
+        readonly usd: number;
+        readonly positionValueUsd: number;
+      } | null {
+        const params = decision.rebalanceParams;
+        if (decision.action !== "REBALANCE" || params === undefined) return null;
+        const topUpUsd = params.topUpUsd ?? 0;
+        if (params.topUp === undefined || !(topUpUsd > 0)) return null;
+        const position =
+          decision.positionId !== undefined
+            ? rt.trackedPositions.get(decision.positionId)
+            : undefined;
+        return {
+          params,
+          usd: topUpUsd,
+          positionValueUsd: Math.max(0, position?.currentValueUsd ?? 0),
+        };
+      }
+
       function checkMinTicketEnter(): Effect.Effect<{ done: boolean } | null, never> {
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
@@ -758,6 +847,8 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
 
       const capitalPolicyGate = yield* checkCapitalPolicyEnter();
       if (capitalPolicyGate) return capitalPolicyGate;
+
+      yield* checkCapitalPolicyTopUp();
 
       const minTicketGate = yield* checkMinTicketEnter();
       if (minTicketGate) return minTicketGate;

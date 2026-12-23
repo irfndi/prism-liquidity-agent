@@ -32,6 +32,8 @@ import { accumulateSolFlow, debitSolFlow, solFlowValue } from "../engine/sol-flo
 import { buildReportLpScore } from "../engine/lp-score.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import {
+  TEST_HARVEST_GATE,
+  TEST_ZERO_HARVEST_GATE,
   asOwner,
   defaultAppConfig,
   makeAdapter,
@@ -41,6 +43,7 @@ import {
   makeTestLayer,
   runProgramCycle,
 } from "./helpers.js";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(__dirname, "..", "cli", "index.ts");
@@ -355,7 +358,7 @@ describe("schema v52 per-flow SOL persistence (#595)", () => {
           cumulative_rewards_claimed_sol: null,
         });
         expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-          version: 53,
+          version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
         });
       } finally {
         db.close();
@@ -590,12 +593,18 @@ describe("live exit paths record event-time SOL (#595)", () => {
     cycleSolPriceUsd?: number,
   ) {
     return {
+      runnerSwapCostPct: 0,
+      feeCaptureHarvestCostUsd: 0,
+      rugExitLossPct: 0.5,
+      rugTokenBlockMs: 604_800_000,
+      stablecoinMints: new Set<string>(),
       adapter,
       strategy: noopStrategy,
       db,
       revenueConfigSvc,
       trackedPositions: tracked,
       entryPrep,
+      harvestGate: TEST_ZERO_HARVEST_GATE,
       solPriceUsd: CONFIG_SOL,
       ...(cycleSolPriceUsd !== undefined ? { cycleSolPriceUsd } : undefined),
       entryStrategySpec: "spot" as const,
@@ -714,6 +723,14 @@ describe("live exit paths record event-time SOL (#595)", () => {
       yield* db.savePosition(paperPos);
       const result = yield* executePaper(
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+
           db,
           trackedPositions: tracked,
           strategy: noopStrategy,
@@ -839,7 +856,7 @@ describe("live exit paths record event-time SOL (#595)", () => {
           ...exitDeps(db, tracked, adapter, 125),
           runnerSwapCostPct: 0,
           feeCaptureHarvestCostUsd: 0,
-          harvestTxCostUsdEst: 0,
+          harvestGate: { ...TEST_HARVEST_GATE, harvestTxCostUsdEst: 0 },
           autonomous: {
             mode: "live" as const,
             walletAddress: WALLET,

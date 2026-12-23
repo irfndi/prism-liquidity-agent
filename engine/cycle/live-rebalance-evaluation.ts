@@ -10,6 +10,7 @@ import { PositionRecord } from "../db-service.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { persistMetadataIfSupported } from "../execution-helpers.js";
 import { taggedExitReason } from "../exit-reason.js";
+import { rebalanceIntervalMsForPosition } from "./derived-money-audit.js";
 import { effectiveMinRebalanceNetBenefitUsd, resolveEnterDailyFeesUsd } from "../fee-capture.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
 import {
@@ -181,6 +182,9 @@ export function installRebalanceEvaluationHelpers(
     oorGraceExpired: boolean,
   ): boolean {
     if (isRunnerPosition || !highVol || !(driftPct > 0.6)) return false;
+    // Deliberately the STATIC dwell, not the derived one: this is a
+    // capital-protection EXIT, and a measured break-even hold (which grows
+    // without bound on a cold pool) must never be able to postpone it.
     return timeSinceRebal >= rt.config.minRebalanceIntervalMs || oorGraceExpired;
   }
   function volatilityExitDecision(
@@ -1083,8 +1087,15 @@ export function installRebalanceEvaluationHelpers(
     positionCenter: number,
   ): Effect.Effect<AgentDecision | null, Error> {
     return Effect.gen(function* () {
+      // AX-DERIVE: the dwell is this position's break-even hold (the same
+      // identity the economic-exit maturity uses), floored by the configured
+      // MIN_REBALANCE_INTERVAL_MS — rebalancing before the position has earned
+      // back one round trip pays a certain cost for an uncertain range move.
+      const inRange =
+        pos.lowerBinId <= frame.pool.activeBinId && frame.pool.activeBinId <= pos.upperBinId;
       const intervalSatisfied =
-        timeSinceRebal >= rt.config.minRebalanceIntervalMs || oorGraceExpired;
+        timeSinceRebal >= rebalanceIntervalMsForPosition(rt, pos, Date.now(), inRange).value ||
+        oorGraceExpired;
       const floorSatisfied = rebalanceFloorSatisfied(
         oorGraceExpired,
         timeSinceRebal,

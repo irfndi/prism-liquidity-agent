@@ -42,6 +42,8 @@ export interface AppConfigRuntime {
   /** Hard USD cap per launch entry (the sizing formula's cap term).
    *  Default $100 (min 10). */
   readonly launchPositionMaxSizeUsd?: number;
+  /** Fraction of equity the launch lane may commit per position; 0 = off. */
+  readonly launchPositionMaxSizePct?: number;
   /** Launch position time-box: exit when held this many hours regardless of
    *  P&L. Default 6 (1..72). */
   readonly launchTimeboxHours?: number;
@@ -260,10 +262,13 @@ export interface AppConfigRuntime {
   // if the env var is unset or empty.
   readonly meteoraPoolsUrl: string;
   readonly meteoraDatapiBaseUrl: string;
-  readonly stablecoinMints?: ReadonlySet<string>;
-  readonly depegAbsoluteUsd?: number;
-  readonly depegRelativePct?: number;
-  readonly liquidityDrainPct?: number;
+  /** Allowlisted stablecoin mints (parser-populated: STABLECOIN_MINTS default
+   *  USDC/USDT/PYUSD; explicit STABLECOIN_MINTS="" yields an empty Set, never
+   *  undefined). Required so callers never treat undefined as "no stables". */
+  readonly stablecoinMints: ReadonlySet<string>;
+  readonly depegAbsoluteUsd: number;
+  readonly depegRelativePct: number;
+  readonly liquidityDrainPct: number;
   readonly liquidityDrainLookbackSnapshots: number;
 
   // ─── Freeze screening / IL protection (Wave 17) ───────────────────────────

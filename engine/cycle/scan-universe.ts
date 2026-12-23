@@ -518,13 +518,11 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
     };
   };
   rt.harvestDispatchDeps = () => ({
-    ...(rt.config.harvestMinNetUsd !== undefined
-      ? { harvestMinNetUsd: rt.config.harvestMinNetUsd }
-      : undefined),
-    ...(rt.config.harvestMaxCostPct !== undefined
-      ? { harvestMaxCostPct: rt.config.harvestMaxCostPct }
-      : undefined),
-    harvestTxCostUsdEst: rt.config.harvestTxCostUsdEst,
+    harvestGate: {
+      harvestMinNetUsd: rt.config.harvestMinNetUsd,
+      harvestMaxCostPct: rt.config.harvestMaxCostPct,
+      harvestTxCostUsdEst: rt.config.harvestTxCostUsdEst,
+    },
   });
   // Live close costs (liveCloseCostsUsd): the exit-swap cost and the per-claim
   // tx cost the live ledger previously never debited. Spread into every
@@ -541,15 +539,9 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       : undefined),
   });
   rt.rugDispatchDeps = () => ({
-    ...(rt.config.rugExitLossPct !== undefined
-      ? { rugExitLossPct: rt.config.rugExitLossPct }
-      : undefined),
-    ...(rt.config.rugTokenBlockMs !== undefined
-      ? { rugTokenBlockMs: rt.config.rugTokenBlockMs }
-      : undefined),
-    ...(rt.config.stablecoinMints !== undefined
-      ? { stablecoinMints: rt.config.stablecoinMints }
-      : undefined),
+    rugExitLossPct: rt.config.rugExitLossPct,
+    rugTokenBlockMs: rt.config.rugTokenBlockMs,
+    stablecoinMints: rt.config.stablecoinMints,
   });
   // ─── Launch-mode execution state (Launch Mode v2) ────────────────────────
   // The launch radar's admitted pool set, populated by refreshLaunchScan ONLY

@@ -90,10 +90,28 @@ export interface LiveProgramRuntime {
     gasReserveLamports: bigint;
     wrapBufferLamports: bigint;
   };
+  /** AX-DERIVE: derived per cycle from measured entry overhead, floored by the
+   *  static SOL_MIN_ENTRY_LAMPORTS. Read this, never the config value. */
   solMinEntryLamports: bigint;
+  /** AX-DERIVE: derived per cycle from measured tx fees, floored by the static
+   *  SOL_GAS_RESERVE_LAMPORTS. */
   solGasReserveLamports: bigint;
   solWrapBufferLamports: bigint;
   entryFloorUsd: () => number;
+  /** AX-DERIVE: the inputs the per-position derivations share for this cycle. */
+  derivedMoney: {
+    costs: import("../hold-policy.js").CloseCostKnobs;
+    /** Smallest pending-fee balance that clears both harvest-gate clauses. */
+    gateFloorUsd: number | null;
+    holdingDays: number;
+  };
+  /** The cycle's `[derived-money]` audit row snapshot. */
+  derivedMoneySnapshot: import("../derived-money-path.js").DerivedMoneySnapshot;
+  /** Recompute + publish the snapshot (called at cycle start and when the SOL
+   *  price lands). */
+  refreshDerivedMoney: () => Effect.Effect<void, never>;
+  /** The holding period the expected-profit gate prices fees over. */
+  derivedHoldingDays: () => number;
   /**
    * AX-CAP: the cycle's derived capital policy for `equityUsd` (memoized per
    * equity value, so one derivation serves every pool in a cycle). Returns
@@ -114,9 +132,22 @@ export interface LiveProgramRuntime {
    * value — is what every slot gate must read.
    */
   effectiveMaxOpenPositions: () => number;
-  expectedProfitMinNetUsd: () => number;
+  /** AX-DERIVE: the ENTER minimum expected net for a candidate of this size —
+   *  one modeled round trip, floored by EXPECTED_PROFIT_MIN_NET_USD. */
+  expectedProfitMinNetUsdFor: (input: {
+    readonly sizeUsd: number;
+    readonly holdingDays: number;
+  }) => import("../derived-money-path.js").DerivedNumber;
   minEntrySizeUsdFor: (equityUsd: number) => number;
   maxEntrySizeUsdFor: (equityUsd: number) => number;
+  /** Equity the capital accessors measure against: cash ledger + open marks. */
+  currentEquityUsd: () => number;
+  /** AX-CAP stage 2: lane ceilings (launch / idle-redeploy / runner), each
+   *  equity-scaled when its percentage knob is set and never above the ticket
+   *  ceiling. */
+  launchPositionMaxSizeUsdFor: (equityUsd: number) => number;
+  idleRedeployMaxSizeUsdFor: (equityUsd: number) => number;
+  runnerMaxSizeUsdFor: (equityUsd: number) => number;
   adapter: import("../services.js").AdapterApi;
   executionWalletAddress: string | null;
   autonomousExecution: AutonomousExecutionContext | null;
@@ -444,25 +475,27 @@ export interface LiveProgramRuntime {
     runnerMinFeeApr?: number;
   };
   harvestDispatchDeps: () => {
-    harvestMinNetUsd?: number;
-    harvestMaxCostPct?: number;
-    harvestTxCostUsdEst?: number;
+    harvestGate: {
+      harvestMinNetUsd: number;
+      harvestMaxCostPct: number;
+      harvestTxCostUsdEst: number;
+    };
   };
   liveCostDispatchDeps: () => {
-    runnerSwapCostPct?: number;
-    feeCaptureHarvestCostUsd?: number;
+    runnerSwapCostPct: number;
+    feeCaptureHarvestCostUsd: number;
     cycleSolPriceUsd?: number;
   };
   rugDispatchDeps: () => {
-    rugExitLossPct?: number;
-    rugTokenBlockMs?: number;
-    stablecoinMints?: ReadonlySet<string>;
+    rugExitLossPct: number;
+    rugTokenBlockMs: number;
+    stablecoinMints: ReadonlySet<string>;
   };
   paperCostDispatchDeps: () => {
-    harvestTxCostUsdEst?: number;
-    runnerSwapCostPct?: number;
-    feeCaptureHarvestCostUsd?: number;
-    feeCaptureConversionCostPct?: number;
+    harvestTxCostUsdEst: number;
+    runnerSwapCostPct: number;
+    feeCaptureHarvestCostUsd: number;
+    feeCaptureConversionCostPct: number;
     paperExitShortfallBps?: number | undefined;
     paperRentLockLamports?: number | undefined;
     paperPriorityFeeUsd?: number | undefined;

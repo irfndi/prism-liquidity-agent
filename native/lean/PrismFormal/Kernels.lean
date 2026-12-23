@@ -2276,3 +2276,14 @@ def resolve_probe_aux : List (Nat × ProbeOutcome) → Option Nat → Option Nat
       | .withinCap => some chunk
       | .breaching => resolve_probe_aux rest (some chunk)
       | .failed => resolve_probe_aux rest floor
+
+/-- Token-block metadata row read gate (`tokenBlockRowBlocksEnter` in
+`engine/execution-helpers.ts`, consumed by `findBlockedToken` in
+`engine/cycle/startup-and-hydration.ts`): a `token_block` / `token_rug_block`
+row blocks ENTER iff the mint is NOT a base leg (SOL or an allowlisted
+stablecoin) AND the row is present (`has_row`) with an unexpired expiry
+(`now_ms < expires_ms`, strict `<`). `mint_is_base` is computed by the caller
+as `mint === SOL_MINT || stablecoinMints.has(mint)`. -/
+def token_block_row_blocks_enter
+    (mint_is_base : Bool) (has_row : Bool) (now_ms expires_ms : Nat) : Bool :=
+  !mint_is_base && has_row && decide (now_ms < expires_ms)

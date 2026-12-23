@@ -238,6 +238,7 @@ export function installDecisionExecutionHelpers(
           });
           const paperResult = yield* executePaper(
             {
+              ...rt.paperCostDispatchDeps(),
               db: rt.db,
               trackedPositions: rt.trackedPositions,
               strategy: rt.strategy,
@@ -256,7 +257,6 @@ export function installDecisionExecutionHelpers(
               maxPositionsPerPool: rt.config.maxPositionsPerPool,
               poolStateFresh: frame.poolStateFresh,
               ...rt.runnerDispatchDeps(decision.poolAddress),
-              ...rt.paperCostDispatchDeps(),
               ...rt.rugDispatchDeps(),
             },
             decision,
@@ -717,7 +717,7 @@ export function installDecisionExecutionHelpers(
       function armTokenFailureBlock(): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
           if (decision.action !== "EXIT" || rt.config.paperTrading) return;
-          const expiresAt = Date.now() + (rt.config.tokenFailureBlockMs ?? 3_600_000);
+          const expiresAt = Date.now() + rt.config.tokenFailureBlockMs;
           const mints = tokenFailureBlockMints({
             tokenX: targetPool.tokenX,
             tokenY: targetPool.tokenY,

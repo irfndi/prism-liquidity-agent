@@ -151,9 +151,15 @@ confirmed by grep; the four EP/Supertrend twins at the bottom of this list are
 the exception: unit-tested, NOT wired.
 
 - `open_positions_count` + `MAX_OPEN_POSITIONS` (default 3, fail-closed) → per-tick `capacity open/max/at_capacity` shadow (open = not paper-exited or closed, including pending-close exposure; never blocks ENTER).
-- `open_positions_per_pool` + `MAX_POSITIONS_PER_POOL` (default 2, fail-closed) → per-tick `pool-capacity pools/capped/pool/open/max/at_capacity` shadow on the fullest pool (`pools` = distinct pools with opens, `capped` = pools at cap; open per pool includes pending-close exposure; never blocks ENTER).
+- `open_positions_per_pool` + `MAX_POSITIONS_PER_POOL` (default 1, matching TS since #782; set 2 for deliberate stacking; fail-closed on garbage/below-1) → per-tick `pool-capacity pools/capped/pool/open/max/at_capacity` shadow on the fullest pool (`pools` = distinct pools with opens, `capped` = pools at cap; open per pool includes pending-close exposure; never blocks ENTER).
 - `stop_loss_veto` + `STOP_LOSS_PCT` (default 0.15, fail-closed; exact TS `lossPct < -pct`, no disabled arm — pct 0 vetoes any loss) → per-position `stop_loss_veto` + `decision … stop_loss_shadow …` tally (breach predicate exact; TS also gates on HOLD/REBALANCE action, host counts breaches regardless — documented in fn doc; never vetoes).
 - `open_exposure_per_pool` + `MAX_PER_POOL_ALLOCATION_PCT` (default 0.4, fail-closed) + `MAX_ENTRY_SIZE_USD` (default 500, fail-closed) → per-tick `allocation pool/exposure_usd/share/cap_pct/cap_usd/headroom_usd/max_entry_usd` on the fullest pool (gate-6 `maxSize` mirror; never blocks).
+
+**Known split from the TypeScript engine (AX-CAP stage 2):** the native host does
+not read `MAX_ENTRY_SIZE_PCT` (or any capital-policy key) yet, and its
+`MAX_ENTRY_SIZE_DEFAULT_USD` stays 500 while the TypeScript default is a 5% of
+-equity ceiling under a $10,000 absolute clamp. Sizing therefore differs on this
+host until native parity lands; it is not the production trading path.
 - `decision` summary → per-tick `decision open/exit_shadow/enter_blocked_shadow/danger_shadow/drift_rejects_shadow/capital_exits_shadow/stop_loss_shadow/band_health_shadow/gas_hold_shadow/recovery_hold_shadow/interval_hold_shadow/vol_exit_shadow/exit_order_loss_shadow/paper_days/paper_pass/cooldown_holds/wallet_value_usd/drawdown_veto/at_capacity/paper_enter/paper_candidate/paper_reason/paper_size_usd` counts over open positions + book-level halt/drawdown/paper/cooldown verdicts (option legs count Some(true), gas/interval/cooldown count Some(false)-holds, paper logs pass verdict; never blocks). `capital_exits_shadow` tallies the proven `K.capital_exit` kernel verdict — by LAWS it equals `danger_shadow` whenever Lean answers (kernel returns danger; `capital==danger` agreement is the check), and stays 0 with prism-kernels absent while `danger_shadow` still counts natively.
 - Startup health-check → proven `K.clamp_thr` via `lean::clamp_fee_il` (band_runaway 13.92→3.0, once at boot; per-tick ENTER floor uses the native `clamp_fee_il`, not a kernel consult).
 - `lean::ta_exhausted` → `K.ta_exhausted` (thirteenth-wave confluence gate:

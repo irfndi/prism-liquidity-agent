@@ -35,7 +35,12 @@ import {
   paperClmmMarkUsd,
   solPriceOrNull,
 } from "../engine/pnl.js";
-import { makeMemory, makePosition, type RecordedMemory } from "./helpers.js";
+import {
+  TEST_ZERO_HARVEST_GATE,
+  makeMemory,
+  makePosition,
+  type RecordedMemory,
+} from "./helpers.js";
 import { auditRow, deriveRealizedUsd } from "../engine/pnl-audit.js";
 import { PositionCloseError } from "../engine/errors.js";
 import { modelEntryOverhead } from "../engine/execution-reality.js";
@@ -778,6 +783,14 @@ describe("paper lifecycle PnL accounting", () => {
         const db = yield* DbService;
         const result = yield* executePaper(
           {
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+            stablecoinMints: new Set<string>(),
+            runnerSwapCostPct: 0.005,
+            feeCaptureHarvestCostUsd: 0.01,
+            feeCaptureConversionCostPct: 0.05,
+            harvestTxCostUsdEst: 0.001,
+
             db,
             trackedPositions,
             strategy: paperStrategy,
@@ -851,7 +864,19 @@ describe("paper lifecycle PnL accounting", () => {
       Effect.gen(function* () {
         const db = yield* DbService;
         yield* executePaper(
-          { db, trackedPositions, strategy: paperStrategy, entryStrategySpec: "spot" },
+          {
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+            stablecoinMints: new Set<string>(),
+            runnerSwapCostPct: 0.005,
+            feeCaptureHarvestCostUsd: 0.01,
+            feeCaptureConversionCostPct: 0.05,
+            harvestTxCostUsdEst: 0.001,
+            db,
+            trackedPositions,
+            strategy: paperStrategy,
+            entryStrategySpec: "spot",
+          },
           {
             action: "ENTER",
             poolAddress: "solQuotedPool",
@@ -908,6 +933,13 @@ describe("paper lifecycle PnL accounting", () => {
       Effect.gen(function* () {
         const db = yield* DbService;
         const paperDeps = {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
           db,
           trackedPositions,
           strategy: paperStrategy,
@@ -1046,6 +1078,13 @@ describe("paper lifecycle PnL accounting", () => {
             ),
         };
         const paperDeps = {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
           db: spyDb,
           trackedPositions,
           strategy: paperStrategy,
@@ -1148,7 +1187,19 @@ describe("paper lifecycle PnL accounting", () => {
       Effect.gen(function* () {
         const db = yield* DbService;
         yield* executePaper(
-          { db, trackedPositions, strategy: paperStrategy, entryStrategySpec: "spot" },
+          {
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+            stablecoinMints: new Set<string>(),
+            runnerSwapCostPct: 0.005,
+            feeCaptureHarvestCostUsd: 0.01,
+            feeCaptureConversionCostPct: 0.05,
+            harvestTxCostUsdEst: 0.001,
+            db,
+            trackedPositions,
+            strategy: paperStrategy,
+            entryStrategySpec: "spot",
+          },
           {
             action: "ENTER",
             poolAddress: "pool1",
@@ -1163,7 +1214,19 @@ describe("paper lifecycle PnL accounting", () => {
         pos.currentValueUsd = 1050;
         yield* db.savePosition(pos);
         const rebalanced = yield* executePaper(
-          { db, trackedPositions, strategy: paperStrategy, entryStrategySpec: "spot" },
+          {
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+            stablecoinMints: new Set<string>(),
+            runnerSwapCostPct: 0.005,
+            feeCaptureHarvestCostUsd: 0.01,
+            feeCaptureConversionCostPct: 0.05,
+            harvestTxCostUsdEst: 0.001,
+            db,
+            trackedPositions,
+            strategy: paperStrategy,
+            entryStrategySpec: "spot",
+          },
           {
             action: "REBALANCE",
             poolAddress: "pool1",
@@ -1212,7 +1275,19 @@ describe("paper lifecycle PnL accounting", () => {
       Effect.gen(function* () {
         const db = yield* DbService;
         const result = yield* executePaper(
-          { db, trackedPositions, strategy: paperStrategy, entryStrategySpec: "spot" },
+          {
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+            stablecoinMints: new Set<string>(),
+            runnerSwapCostPct: 0.005,
+            feeCaptureHarvestCostUsd: 0.01,
+            feeCaptureConversionCostPct: 0.05,
+            harvestTxCostUsdEst: 0.001,
+            db,
+            trackedPositions,
+            strategy: paperStrategy,
+            entryStrategySpec: "spot",
+          },
           {
             action: "EXIT",
             poolAddress: "pool-without-position",
@@ -1250,6 +1325,10 @@ describe("paper lifecycle PnL accounting", () => {
       Effect.gen(function* () {
         const db = yield* DbService;
         const deps = {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
+          harvestGate: TEST_ZERO_HARVEST_GATE,
           db,
           trackedPositions,
           strategy: paperStrategy,
@@ -1342,6 +1421,10 @@ describe("paper lifecycle PnL accounting", () => {
       Effect.gen(function* () {
         const db = yield* DbService;
         const deps = {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
+          harvestGate: TEST_ZERO_HARVEST_GATE,
           db,
           trackedPositions,
           strategy: paperStrategy,
@@ -1426,7 +1509,19 @@ describe("paper lifecycle PnL accounting", () => {
       Effect.gen(function* () {
         const db = yield* DbService;
         const result = yield* executePaper(
-          { db, trackedPositions, strategy: paperStrategy, entryStrategySpec: "spot" },
+          {
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+            stablecoinMints: new Set<string>(),
+            runnerSwapCostPct: 0.005,
+            feeCaptureHarvestCostUsd: 0.01,
+            feeCaptureConversionCostPct: 0.05,
+            harvestTxCostUsdEst: 0.001,
+            db,
+            trackedPositions,
+            strategy: paperStrategy,
+            entryStrategySpec: "spot",
+          },
           {
             action: "REBALANCE",
             poolAddress: "pool-without-position",
@@ -1465,10 +1560,18 @@ describe("paper lifecycle PnL accounting", () => {
       Effect.gen(function* () {
         const db = yield* DbService;
         const deps = {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
+          harvestGate: TEST_ZERO_HARVEST_GATE,
           db,
           trackedPositions,
           strategy: paperStrategy,
           entryStrategySpec: "spot" as const,
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
         };
         yield* executePaper(
           deps,
@@ -1667,6 +1770,12 @@ describe("live lifecycle PnL accounting", () => {
       Effect.gen(function* () {
         const db = yield* DbService;
         const deps = {
+          runnerSwapCostPct: 0,
+          feeCaptureHarvestCostUsd: 0,
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
+          harvestGate: TEST_ZERO_HARVEST_GATE,
           // The REBALANCE claimed the $25 inline (netFeesUsd: 25). At EXIT
           // the position's withdrawn value is $1100 with NO new pending fees
           // (they were already swept by the rebalance claim) → realized =
@@ -1786,6 +1895,12 @@ describe("live lifecycle PnL accounting", () => {
         const db = yield* DbService;
         yield* executeLive(
           {
+            runnerSwapCostPct: 0,
+            feeCaptureHarvestCostUsd: 0,
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+            stablecoinMints: new Set<string>(),
+            harvestGate: TEST_ZERO_HARVEST_GATE,
             adapter: makeLiveAdapter({
               enterPosition: (_pool: string, _lower: number, _upper: number, size: number) =>
                 Effect.succeed({
@@ -1857,6 +1972,12 @@ describe("live lifecycle PnL accounting", () => {
         const db = yield* DbService;
         yield* executeLive(
           {
+            runnerSwapCostPct: 0,
+            feeCaptureHarvestCostUsd: 0,
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+            stablecoinMints: new Set<string>(),
+            harvestGate: TEST_ZERO_HARVEST_GATE,
             adapter: makeLiveAdapter({
               enterPosition: (_pool: string, _lower: number, _upper: number, size: number) =>
                 Effect.succeed({
@@ -1918,7 +2039,8 @@ describe("live lifecycle PnL accounting", () => {
     seed?: (pos: PositionRecord) => void;
     /** Route through the chain-attribution EXIT path (autonomous execution). */
     attributed?: boolean;
-    /** Live close-cost knobs (absent = 0, the pre-fix behavior). */
+    /** Live close-cost knobs (absent = a deliberate zero-cost pin: these
+     *  scenarios assert attribution/plumbing, not close economics). */
     costs?: {
       runnerSwapCostPct?: number;
       feeCaptureHarvestCostUsd?: number;
@@ -1942,6 +2064,15 @@ describe("live lifecycle PnL accounting", () => {
       Effect.gen(function* () {
         const db = yield* DbService;
         const deps = {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
+          runnerSwapCostPct: options.costs?.runnerSwapCostPct ?? 0,
+          feeCaptureHarvestCostUsd: options.costs?.feeCaptureHarvestCostUsd ?? 0,
+          harvestGate: {
+            ...TEST_ZERO_HARVEST_GATE,
+            harvestTxCostUsdEst: options.costs?.harvestTxCostUsdEst ?? 0,
+          },
           adapter: makeLiveAdapter({ exitPosition: () => Effect.succeed(options.exit) }),
           strategy: liveStrategy,
           db,
@@ -1964,7 +2095,6 @@ describe("live lifecycle PnL accounting", () => {
                 },
               }
             : undefined),
-          ...(options.costs ?? undefined),
         };
         const enter = yield* executeLive(
           deps,
@@ -2031,6 +2161,12 @@ describe("live lifecycle PnL accounting", () => {
       Effect.gen(function* () {
         const db = yield* DbService;
         const deps = {
+          runnerSwapCostPct: 0,
+          feeCaptureHarvestCostUsd: 0,
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
+          harvestGate: TEST_ZERO_HARVEST_GATE,
           adapter: makeLiveAdapter({
             exitPosition: () => {
               exitCalls += 1;
@@ -2113,6 +2249,12 @@ describe("live lifecycle PnL accounting", () => {
         const db = yield* DbService;
         const exit = yield* executeLive(
           {
+            runnerSwapCostPct: 0,
+            feeCaptureHarvestCostUsd: 0,
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+            stablecoinMints: new Set<string>(),
+            harvestGate: TEST_ZERO_HARVEST_GATE,
             adapter: makeLiveAdapter({
               exitPosition: () => {
                 exitCalls += 1;
@@ -2599,6 +2741,12 @@ describe("live lifecycle PnL accounting", () => {
         yield* db.savePosition(pos);
         return yield* executeLive(
           {
+            runnerSwapCostPct: 0,
+            feeCaptureHarvestCostUsd: 0,
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+            stablecoinMints: new Set<string>(),
+            harvestGate: TEST_ZERO_HARVEST_GATE,
             adapter: makeLiveAdapter({
               exitPosition: () => Effect.fail(new Error("close tx failed")),
             }),
@@ -2745,6 +2893,12 @@ describe("live lifecycle PnL accounting", () => {
       Effect.gen(function* () {
         const db = yield* DbService;
         const deps = {
+          runnerSwapCostPct: 0,
+          feeCaptureHarvestCostUsd: 0,
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
+          harvestGate: TEST_ZERO_HARVEST_GATE,
           adapter,
           strategy: liveStrategy,
           db,
@@ -3057,6 +3211,12 @@ describe("live lifecycle PnL accounting", () => {
       Effect.gen(function* () {
         const db = yield* DbService;
         const deps = {
+          runnerSwapCostPct: 0,
+          feeCaptureHarvestCostUsd: 0,
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+
+          harvestGate: TEST_ZERO_HARVEST_GATE,
           adapter,
           strategy: liveStrategy,
           db,

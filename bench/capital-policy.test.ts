@@ -8,6 +8,11 @@ import {
   formatCapitalPolicyAuditRow,
   openExposureUsd,
 } from "../engine/capital-policy.js";
+import {
+  MAX_TICKET_ABSOLUTE_USD,
+  dynamicLaneMaxUsd,
+  dynamicMaxEntrySizeUsd,
+} from "../engine/entry-sizing.js";
 import { resolvePaperLadderSplit } from "../engine/paper-ledger.js";
 
 const overhead = {
@@ -500,5 +505,153 @@ describe("deriveCapitalPolicy — switch off never halts trading", () => {
         }),
       ).toEqual({ kind: "allow", sizeUsd: 500, cappedBy: "none" });
     }
+  });
+});
+
+describe("evaluateCapitalPolicyGate — the scale-in top-up arm (mode: top-up)", () => {
+  const derivedPolicy = (equityUsd: number) =>
+    deriveCapitalPolicy(base({ equityUsd, perPositionPct: 0.25, staticMaxPositions: 2 }));
+
+  it("allows a top-up that fits the ticket and the deployment headroom", () => {
+    // $5,000 x 25% = $1,250 clamped by the $500 static ceiling, so the ticket
+    // is $500; a $200 position leaves $300 of ticket room, which is the ask.
+    const verdict = evaluateCapitalPolicyGate({
+      policy: derivedPolicy(5_000),
+      requestedSizeUsd: 300,
+      existingExposureUsd: 200,
+      mode: "top-up",
+      existingPositionValueUsd: 200,
+    });
+    expect(verdict).toEqual({ kind: "allow", sizeUsd: 300, cappedBy: "none" });
+  });
+
+  it("does NOT apply the derived position count, because the position already exists", () => {
+    // The count cap is 2 and two positions are already tracked: an ENTER would
+    // be skipped, a top-up into one of them must not be.
+    const tracked = [
+      { currentValueUsd: 400, depositedUsd: 400 },
+      { currentValueUsd: 300, depositedUsd: 300 },
+    ];
+    const policy = derivedPolicy(5_000);
+    expect(policy.maxPositions).toBe(2);
+    const enter = evaluateCapitalPolicyGate({
+      policy,
+      requestedSizeUsd: 100,
+      existingExposureUsd: 700,
+      tracked,
+    });
+    expect(enter.kind === "skip" && enter.code).toBe("capital-policy-position-cap");
+    const topUp = evaluateCapitalPolicyGate({
+      policy,
+      requestedSizeUsd: 100,
+      existingExposureUsd: 700,
+      tracked,
+      mode: "top-up",
+      existingPositionValueUsd: 400,
+    });
+    expect(topUp).toEqual({ kind: "allow", sizeUsd: 100, cappedBy: "none" });
+  });
+
+  it("measures the ticket against the position's RESULTING size, not the increment", () => {
+    // The $500 ticket is already fully used by the position's mark, so there is
+    // no room left even though the request alone is well under the ticket.
+    const verdict = evaluateCapitalPolicyGate({
+      policy: derivedPolicy(5_000),
+      requestedSizeUsd: 100,
+      existingExposureUsd: 500,
+      mode: "top-up",
+      existingPositionValueUsd: 500,
+    });
+    expect(verdict.kind).toBe("skip");
+    expect(verdict.kind === "skip" && verdict.code).toBe("capital-policy-deployment-ceiling");
+  });
+
+  it("clamps a top-up to the room left in the deployment headroom", () => {
+    // $4,000 ceiling with $3,900 open leaves $100 of headroom.
+    const verdict = evaluateCapitalPolicyGate({
+      policy: derivedPolicy(5_000),
+      requestedSizeUsd: 500,
+      existingExposureUsd: 3_900,
+      mode: "top-up",
+      existingPositionValueUsd: 0,
+    });
+    expect(verdict).toEqual({ kind: "allow", sizeUsd: 100, cappedBy: "deployment-headroom" });
+  });
+
+  it("refuses a top-up while the policy is off (no opinion — the static caps govern)", () => {
+    const verdict = evaluateCapitalPolicyGate({
+      policy: deriveCapitalPolicy(base({ enabled: false, perPositionPct: 0, deployedPct: 0 })),
+      requestedSizeUsd: 500,
+      existingExposureUsd: 0,
+      mode: "top-up",
+      existingPositionValueUsd: 100,
+    });
+    expect(verdict).toEqual({ kind: "allow", sizeUsd: 500, cappedBy: "none" });
+  });
+
+  it("still blocks a top-up while a mark is unmeasured, because headroom is unknown", () => {
+    const verdict = evaluateCapitalPolicyGate({
+      policy: derivedPolicy(5_000),
+      requestedSizeUsd: 100,
+      existingExposureUsd: 400,
+      tracked: [{ currentValueUsd: 0 }],
+      mode: "top-up",
+      existingPositionValueUsd: 400,
+    });
+    expect(verdict.kind === "skip" && verdict.code).toBe("capital-policy-exposure-unmeasured");
+  });
+});
+
+describe("dynamicLaneMaxUsd — lane ceilings scale only when asked to", () => {
+  it("keeps the static dollar cap when the percentage is off", () => {
+    for (const pct of [0, null, undefined, Number.NaN]) {
+      expect(dynamicLaneMaxUsd({ equityUsd: 500_000, staticUsd: 100, pct })).toBe(100);
+    }
+  });
+
+  it("scales with equity when a percentage is set, never above the static cap", () => {
+    expect(dynamicLaneMaxUsd({ equityUsd: 50_000, staticUsd: 5_000, pct: 0.02 })).toBe(1_000);
+    expect(dynamicLaneMaxUsd({ equityUsd: 1_000_000, staticUsd: 5_000, pct: 0.02 })).toBe(5_000);
+  });
+
+  it("keeps a zero static cap at zero, because zero means the lane is disabled", () => {
+    expect(dynamicLaneMaxUsd({ equityUsd: 500_000, staticUsd: 0, pct: 0.5 })).toBe(0);
+  });
+
+  it("falls back to the static cap when equity is unmeasured", () => {
+    expect(dynamicLaneMaxUsd({ equityUsd: null, staticUsd: 100, pct: 0.1 })).toBe(100);
+  });
+});
+
+describe("the absolute ticket clamp is the one flat number that stays", () => {
+  it("bounds a pathological equity read that no percentage should be able to size", () => {
+    // $1e9 x 10% = $1e8 per ticket; the clamp holds it at $10,000.
+    expect(
+      dynamicMaxEntrySizeUsd({
+        equityUsd: 1_000_000_000,
+        maxEntrySizeUsd: MAX_TICKET_ABSOLUTE_USD,
+        maxEntrySizePct: 0.1,
+      }),
+    ).toBe(MAX_TICKET_ABSOLUTE_USD);
+  });
+
+  it("lets the percentage bind below the clamp, so the ticket tracks the book", () => {
+    expect(
+      dynamicMaxEntrySizeUsd({
+        equityUsd: 20_000,
+        maxEntrySizeUsd: MAX_TICKET_ABSOLUTE_USD,
+        maxEntrySizePct: 0.1,
+      }),
+    ).toBe(2_000);
+  });
+
+  it("scales deployment with equity instead of freezing at one dollar amount", () => {
+    const ceilingAt = (equityUsd: number) =>
+      dynamicMaxEntrySizeUsd({
+        equityUsd,
+        maxEntrySizeUsd: MAX_TICKET_ABSOLUTE_USD,
+        maxEntrySizePct: 0.1,
+      });
+    expect([5_000, 25_000, 50_000, 500_000].map(ceilingAt)).toEqual([500, 2_500, 5_000, 10_000]);
   });
 });

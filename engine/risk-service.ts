@@ -10,6 +10,7 @@ import type {
 } from "./types.js";
 import { shouldHoldForRecovery } from "./strategy-service.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
+import { isScaleInRebalance } from "./launch-position.js";
 import { assertFinitePositive } from "./invariants.js";
 
 /** Finite guard for gate 6 inputs (size/portfolio/exposure/cap/floor). */
@@ -348,7 +349,7 @@ function checkPositionSizeGate(
 function rebalanceRangeExemptFromContainment(
   params: NonNullable<AgentDecision["rebalanceParams"]>,
 ): boolean {
-  return params.topUp !== undefined || params.allowOutsideActiveBin === true;
+  return isScaleInRebalance(params) || params.allowOutsideActiveBin === true;
 }
 
 // 7. REBALANCE: validate bin range
@@ -441,6 +442,9 @@ const rebalanceParamsEqual = (a: RebalanceParams, b: RebalanceParams): boolean =
   a.newUpperBinId === b.newUpperBinId &&
   a.allowOutsideActiveBin === b.allowOutsideActiveBin &&
   a.topUpUsd === b.topUpUsd &&
+  // Scale-in provenance is risk-relevant on its own: a scale-in whose top-up
+  // the capital policy dropped carries no funding but is NOT a plain rebalance.
+  a.launchScaleIn === b.launchScaleIn &&
   topUpEqual(a, b);
 
 function buildAgentValidatedDecision(

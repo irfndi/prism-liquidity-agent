@@ -929,6 +929,27 @@ describe("ConfigService SYSTEMONE_* (System One shadow consult)", () => {
     expect(resolveSystemOneTarget(cfg).ready).toBe(true);
   });
 
+  it("normalises a negative EXPECTED_PROFIT_MIN_NET_USD instead of rejecting it, so an old profile keeps parsing and hot-reloading", async () => {
+    // The gate's floor is now the derived round trip and this knob can only raise
+    // it, so a negative is meaningless — but `reloadConfigSnapshotStrict` refuses
+    // an out-of-range value outright, and narrowing the range would have left an
+    // operator whose .env still carries one with every SIGHUP refused.
+    vi.stubEnv("EXPECTED_PROFIT_MIN_NET_USD", "-0.3");
+    clearConfigWarnings();
+    const cfg = await loadConfig();
+    expect(cfg.expectedProfitMinNetUsd).toBe(0);
+    expect(
+      configWarnings.some(
+        (warning) => warning.name === "EXPECTED_PROFIT_MIN_NET_USD" && warning.applied === "0",
+      ),
+    ).toBe(true);
+    // A positive value is still accepted, and still an operator-set floor.
+    vi.stubEnv("EXPECTED_PROFIT_MIN_NET_USD", "3");
+    clearConfigWarnings();
+    expect((await loadConfig()).expectedProfitMinNetUsd).toBe(3);
+    expect(configWarnings.some((w) => w.name === "EXPECTED_PROFIT_MIN_NET_USD")).toBe(false);
+  });
+
   it("keeps the finite daily-budget default for negative values and 0 unlimited", async () => {
     vi.stubEnv("SYSTEMONE_DAILY_BUDGET_USD", "-1");
     clearConfigWarnings();

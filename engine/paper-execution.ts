@@ -16,12 +16,11 @@ import {
 import {
   finiteNonNegativeNumber,
   isExitRotationBlocked,
-  persistPaperExitRugBlocks,
+  persistExitRugBlocks,
   persist,
   persistMetadataIfSupported,
   recordSignalOutcomeIfKnown,
   resolveTargetPosition,
-  rugBlockMints,
   type DecisionExecutionResult,
 } from "./execution-helpers.js";
 import {
@@ -33,7 +32,12 @@ import {
   resolveHedgeMarkPriceUsd,
   type HedgeShadowState,
 } from "./hedge-model.js";
-import { isLaunchRunnerPosition, scaleInBandLeg, scaleInTopUpLegUsd } from "./launch-position.js";
+import {
+  isLaunchRunnerPosition,
+  isScaleInRebalance,
+  scaleInBandLeg,
+  scaleInTopUpLegUsd,
+} from "./launch-position.js";
 import {
   applyCompoundToCostBasis,
   computeRealizedPnlSol,
@@ -575,15 +579,15 @@ export function executePaperExit(
     // Rug detection: a paper position closed at a catastrophic loss arms
     // `token_rug_block` for its non-stable legs so the engine never
     // re-enters a drained token (mirrors the live executor's gate).
-    const rugMints = rugBlockMints({
+    yield* persistExitRugBlocks(deps.db, decision.poolAddress, {
       realizedPnlUsd,
       depositedUsd: pos.depositedUsd,
-      rugExitLossPct: deps.rugExitLossPct ?? 0.5,
+      rugExitLossPct: deps.rugExitLossPct,
+      rugTokenBlockMs: deps.rugTokenBlockMs,
       stablecoinMints: deps.stablecoinMints,
       tokenX: pool.tokenX,
       tokenY: pool.tokenY,
     });
-    yield* persistPaperExitRugBlocks(deps.db, decision.poolAddress, rugMints, deps.rugTokenBlockMs);
     // Same guard as the live path (finite non-null only): an unpriceable
     // paper close must never write a training label.
     yield* recordSignalOutcomeIfKnown(deps.db, pos.entrySignalSnapshotId, realizedPnlUsd);
@@ -622,7 +626,7 @@ function buildPaperRebalancedPosition(
   pool: PaperExecPool,
   topUpUsd: number,
 ): PositionRecord {
-  const runnerScaleIn = isLaunchRunnerPosition(current) && params.topUp !== undefined;
+  const runnerScaleIn = isLaunchRunnerPosition(current) && isScaleInRebalance(params);
   const legUsd = runnerScaleIn
     ? scaleInTopUpLegUsd(
         scaleInBandLeg({
@@ -633,13 +637,18 @@ function buildPaperRebalancedPosition(
         topUpUsd,
       )
     : { xUsd: 0, yUsd: 0 };
+  // A band-only scale-in (the capital policy dropped the top-up) moves no
+  // capital, so the entry legs stay EXACTLY as they were: a reconciled runner
+  // can carry null legs (deposits never observed), and `?? 0` here would rewrite
+  // "unknown" as a measured zero basis.
+  const addsCapital = runnerScaleIn && params.topUp !== undefined;
   return {
     ...current,
     ...scaled,
-    entryAmountXUsd: runnerScaleIn
+    entryAmountXUsd: addsCapital
       ? (current.entryAmountXUsd ?? 0) + legUsd.xUsd
       : current.entryAmountXUsd,
-    entryAmountYUsd: runnerScaleIn
+    entryAmountYUsd: addsCapital
       ? (current.entryAmountYUsd ?? 0) + legUsd.yUsd
       : current.entryAmountYUsd,
     lowerBinId: params.newLowerBinId,

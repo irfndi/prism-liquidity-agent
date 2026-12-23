@@ -127,19 +127,18 @@ export function resolveTargetPosition(
  * the rugged token, never the base (stablecoin/SOL) leg it was paired with, so
  * a drained token cannot lock USDC/SOL out of every other pool on the market.
  */
-export function rugBlockMints(input: {
+function rugBlockMints(input: {
   readonly realizedPnlUsd: number | null;
   readonly depositedUsd: number;
   readonly rugExitLossPct: number;
-  readonly stablecoinMints: ReadonlySet<string> | undefined;
+  readonly stablecoinMints: ReadonlySet<string>;
   readonly tokenX: string | undefined;
   readonly tokenY: string | undefined;
 }): ReadonlyArray<string> {
-  const { realizedPnlUsd, depositedUsd, rugExitLossPct } = input;
+  const { realizedPnlUsd, depositedUsd, rugExitLossPct, stablecoinMints } = input;
   if (realizedPnlUsd === null || depositedUsd <= 0) return [];
   if (-realizedPnlUsd / depositedUsd < rugExitLossPct) return [];
-  const isStable = (mint: string) =>
-    mint === SOL_MINT || (input.stablecoinMints?.has(mint) ?? false);
+  const isStable = (mint: string) => mint === SOL_MINT || stablecoinMints.has(mint);
   return [input.tokenX, input.tokenY].filter(
     (mint): mint is string => mint !== undefined && mint !== "" && !isStable(mint),
   );
@@ -154,10 +153,9 @@ export function rugBlockMints(input: {
 export function tokenFailureBlockMints(input: {
   readonly tokenX: string | undefined;
   readonly tokenY: string | undefined;
-  readonly stablecoinMints?: ReadonlySet<string> | undefined;
+  readonly stablecoinMints: ReadonlySet<string>;
 }): ReadonlyArray<string> {
-  const isMajor = (mint: string) =>
-    mint === SOL_MINT || (input.stablecoinMints?.has(mint) ?? false);
+  const isMajor = (mint: string) => mint === SOL_MINT || input.stablecoinMints.has(mint);
   return [input.tokenX, input.tokenY].filter(
     (mint): mint is string => mint !== undefined && mint !== "" && !isMajor(mint),
   );
@@ -259,16 +257,48 @@ export function isExitRotationBlocked(
   return checkRotationArm(deps, decision).pipe(Effect.map((armValid) => !armValid));
 }
 
-/** Persist rug-token blocks after a catastrophic paper EXIT. */
-export function persistPaperExitRugBlocks(
+/** Pure read-side token-block gate (`findBlockedToken` in startup-and-hydration.ts):
+ *  a `token_block` / `token_rug_block` metadata row blocks ENTER iff its mint is
+ *  NOT a base leg (SOL or an allowlisted stablecoin) and the row is present with
+ *  an unexpired expiry timestamp (strict `nowMs < expiresMs`). Base legs are
+ *  skipped on read as well as write so a stale/legacy row on USDC/USDT/PYUSD/SOL
+ *  can never black out every pool paired with that base. Lean twin:
+ *  `token_block_row_blocks_enter`. */
+export function tokenBlockRowBlocksEnter(
+  mint: string,
+  blockRowRaw: string | null,
+  nowMs: number,
+  stablecoinMints: ReadonlySet<string>,
+): boolean {
+  if (mint === SOL_MINT || stablecoinMints.has(mint)) return false;
+  return blockRowRaw !== null && nowMs < Number(blockRowRaw);
+}
+
+/** Rug-block inputs shared by the live and paper executors. Every field is
+ *  required so neither executor can omit a knob and fall back to a private
+ *  literal (e.g. hardcoding 7d when the operator set RUG_TOKEN_BLOCK_MS). */
+interface ExitRugBlockInput {
+  readonly realizedPnlUsd: number | null;
+  readonly depositedUsd: number;
+  readonly rugExitLossPct: number;
+  readonly rugTokenBlockMs: number;
+  readonly stablecoinMints: ReadonlySet<string>;
+  readonly tokenX: string | undefined;
+  readonly tokenY: string | undefined;
+}
+
+/** Persist rug-token blocks after a catastrophic EXIT (live or paper).
+ *  Single shared persistence path so live and paper arm identical mints and
+ *  windows. Write failures warn and fail open — never block the close. */
+export function persistExitRugBlocks(
   db: DbApi,
   poolAddress: string,
-  rugMints: ReadonlyArray<string>,
-  rugTokenBlockMs: number | undefined,
+  input: ExitRugBlockInput,
 ): Effect.Effect<void, never> {
+  const rugMints = rugBlockMints(input);
   if (rugMints.length === 0) return Effect.void;
   return Effect.gen(function* () {
-    const rugExpiresAt = Date.now() + (rugTokenBlockMs ?? 604_800_000);
+    const rugExpiresAt = Date.now() + input.rugTokenBlockMs;
     for (const mint of rugMints) {
       yield* db.setMetadata(`token_rug_block:${mint}`, String(rugExpiresAt)).pipe(
         Effect.catch((err) =>

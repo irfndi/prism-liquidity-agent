@@ -259,6 +259,10 @@ describe("autonomous CLI operator surface", () => {
       PAPER_PORTFOLIO_USD: "61.09",
       MIN_ENTRY_SIZE_USD: "25",
       MAX_ENTRY_SIZE_USD: "25",
+      // Pinned off so the conflict under test is the STATIC cap one; the
+      // percentage ceiling has a non-zero default and would otherwise bind
+      // first on a $61 book.
+      MAX_ENTRY_SIZE_PCT: "0",
       MAX_PER_POOL_ALLOCATION_PCT: "0.4",
     };
 

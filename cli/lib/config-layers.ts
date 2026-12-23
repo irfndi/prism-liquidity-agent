@@ -351,6 +351,39 @@ function layerBoolean(key: string, layers: ConfigLayerMaps, fallback: boolean): 
   return parseConfigBoolean(raw) ?? fallback;
 }
 
+/** The configured CAPITAL_TIER, defaulting to `manual` (no preset applied). */
+function capitalTierFromLayers(layers: ConfigLayerMaps): CapitalTier {
+  const raw = resolveConfigKeySource("CAPITAL_TIER", layers).value?.trim();
+  const known = CAPITAL_TIER_VALUES.find((value) => value === raw);
+  return known ?? "manual";
+}
+
+/**
+ * The dollar ceiling the runtime will actually use: an explicit
+ * MAX_ENTRY_SIZE_USD when the operator set one, otherwise the CAPITAL_TIER
+ * preset's value (the tier overrides the loader default), otherwise the loader
+ * default. Without the tier step this warning compares against a maximum the
+ * engine will never apply and can report a conflict that does not exist.
+ */
+function effectiveMaxEntrySizeUsd(layers: ConfigLayerMaps): number {
+  const explicit = resolveConfigKeySource("MAX_ENTRY_SIZE_USD", layers).value;
+  if (explicit !== null) {
+    const parsed = Number(explicit.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const tier = resolveCapitalTier(
+    capitalTierFromLayers(layers),
+    layerBoolean("PAPER_TRADING", layers, true),
+    layerNumber("PAPER_PORTFOLIO_USD", layers, 10_000),
+  );
+  const tierValue = capitalTierSizingValue("MAX_ENTRY_SIZE_USD", tier);
+  if (tierValue !== null) {
+    const parsed = Number(tierValue);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 10_000;
+}
+
 /** Entry-size config-conflict warning over raw layer values (display only). */
 export function entryCapShowWarning(layers: ConfigLayerMaps): string | null {
   const minEntrySizeUsd = layerNumber("MIN_ENTRY_SIZE_USD", layers, 0);
@@ -362,8 +395,8 @@ export function entryCapShowWarning(layers: ConfigLayerMaps): string | null {
     minEntrySizeUsd,
     minEntrySizePct,
     maxOpenPositions: layerNumber("MAX_OPEN_POSITIONS", layers, 3),
-    maxEntrySizeUsd: layerNumber("MAX_ENTRY_SIZE_USD", layers, 500),
-    maxEntrySizePct: layerNumber("MAX_ENTRY_SIZE_PCT", layers, 0),
+    maxEntrySizeUsd: effectiveMaxEntrySizeUsd(layers),
+    maxEntrySizePct: layerNumber("MAX_ENTRY_SIZE_PCT", layers, 0.05),
     maxPerPoolAllocationPct: layerNumber("MAX_PER_POOL_ALLOCATION_PCT", layers, 0.4),
     equityUsd: paperTrading ? paperPortfolioUsd : undefined,
     hotWindowEnabled: layerBoolean("HOT_WINDOW_ENABLED", layers, false),
