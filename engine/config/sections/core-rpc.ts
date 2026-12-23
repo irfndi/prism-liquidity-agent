@@ -3,6 +3,8 @@ import type { RebalanceDirection } from "../../rebalance-policy.js";
 import {
   AUTONOMOUS_TOKEN_CONFIG_DEFAULTS,
   CAPITAL_TIER_VALUES,
+  DEFAULT_ENTRY_VOLUME_AUTH_MIN,
+  DEFAULT_VOLUME_AUTH_THRESHOLD,
   keylessPublicRpcOverride,
   normalizeHeliusUrlList,
   resolvePrimaryRpcUrl,
@@ -225,7 +227,31 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     const minPoolTvlUsd = yield* validatedNumber("MIN_POOL_TVL_USD", 0, 50_000);
     const minFeeIlRatio = yield* validatedNumber("MIN_FEE_IL_RATIO", 0, 1.2, 10);
     const tvlDropExitPct = yield* validatedNumber("TVL_DROP_EXIT_PCT", 0, 0.3, 1);
-    const volumeAuthThreshold = yield* validatedNumber("VOLUME_AUTH_THRESHOLD", 0, 0.7, 1);
+    const volumeAuthThreshold = yield* validatedNumber(
+      "VOLUME_AUTH_THRESHOLD",
+      0,
+      DEFAULT_VOLUME_AUTH_THRESHOLD,
+      1,
+    );
+    // ENTER-side volume-authenticity floor (was the hardcoded
+    // CANDIDATE_VOLUME_AUTH_MIN in strategy-service). Raised to the
+    // pre-filter/EXIT bar when configured below it: the stricter gate derives
+    // from the looser one, never the reverse, and the clamp is recorded so the
+    // operator is told their value did not stand.
+    const entryVolumeAuthMinRaw = yield* validatedNumber(
+      "ENTRY_VOLUME_AUTH_MIN",
+      0,
+      DEFAULT_ENTRY_VOLUME_AUTH_MIN,
+      1,
+    );
+    const entryVolumeAuthMin = Math.max(entryVolumeAuthMinRaw, volumeAuthThreshold);
+    if (entryVolumeAuthMin !== entryVolumeAuthMinRaw) {
+      recordConfigWarning(
+        "ENTRY_VOLUME_AUTH_MIN",
+        String(entryVolumeAuthMinRaw),
+        `${entryVolumeAuthMin} (raised to VOLUME_AUTH_THRESHOLD)`,
+      );
+    }
     const minRebalanceIntervalMs = yield* validatedNumber(
       "MIN_REBALANCE_INTERVAL_MS",
       0,
@@ -361,6 +387,7 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         minFeeIlRatio,
         tvlDropExitPct,
         volumeAuthThreshold,
+        entryVolumeAuthMin,
         minRebalanceIntervalMs,
         rebalanceGraceFloorMs,
         minRebalanceNetBenefitUsd,

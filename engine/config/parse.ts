@@ -62,6 +62,34 @@ export const POCKET_SOLANA_RPC_URL = "https://solana.api.pocket.network";
 /** Default minimum interval between TX-history JSON-RPC requests (ms). */
 export const DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS = 250;
 
+/**
+ * Default ENTER-side volume-authenticity floor (`ENTRY_VOLUME_AUTH_MIN`).
+ *
+ * Volume authenticity is one score with two jobs: the pre-filter/EXIT bar
+ * (`VOLUME_AUTH_THRESHOLD`, default 0.70) decides whether a pool is worth
+ * evaluating at all, and the ENTER candidate bar decides whether capital
+ * commits. The ENTER bar used to be a module constant (a strict `> 0.8`),
+ * which made the operator-visible knob inert below it; it is now this value,
+ * clamped up to `VOLUME_AUTH_THRESHOLD` so the stricter gate can never sit
+ * below the looser one.
+ *
+ * 0.85 with an INCLUSIVE comparison is the same bar as the old strict `> 0.8`
+ * on every score the scorer can emit (its penalties are fixed steps, so the
+ * reachable tiers are 1.00 / 0.85 / 0.80 / 0.70 / …): the 0.85 tier passes and
+ * the 0.80 fee-rate-outlier tier does not. Expressing it as a value rather
+ * than an inequality is what makes the threshold addressable — an operator can
+ * now set 0.80 to admit that tier, or 0.70 for the turnover tier.
+ */
+export const DEFAULT_ENTRY_VOLUME_AUTH_MIN = 0.85;
+
+/**
+ * Default volume-authenticity bar for the pre-filter skip and the
+ * volume-authenticity EXIT (`VOLUME_AUTH_THRESHOLD`). Deliberately looser than
+ * the ENTER floor: it decides whether a pool is worth evaluating, not whether
+ * capital commits.
+ */
+export const DEFAULT_VOLUME_AUTH_THRESHOLD = 0.7;
+
 const SOLANA_LABS_PUBLIC_RPC_URLS = new Set([
   PUBLIC_SOLANA_RPC_URL,
   "https://api.mainnet.solana.com",

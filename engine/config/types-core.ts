@@ -99,6 +99,12 @@ export interface AppConfigCore {
   readonly minFeeIlRatio: number;
   readonly tvlDropExitPct: number;
   readonly volumeAuthThreshold: number;
+  /**
+   * ENTER-side volume-authenticity floor, clamped up to `volumeAuthThreshold`
+   * at load: the pre-filter/EXIT bar stays the looser gate and the candidate
+   * bar derives from it.
+   */
+  readonly entryVolumeAuthMin: number;
   readonly minRebalanceIntervalMs: number;
   /** Hard floor (ms) under the OOR-grace interval bypass: grace expiry may
    *  override `minRebalanceIntervalMs` but never this floor, so a trending

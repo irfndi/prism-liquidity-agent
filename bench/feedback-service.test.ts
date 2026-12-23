@@ -58,6 +58,7 @@ function buildLayer(
     minFeeIlRatio: 1.2,
     tvlDropExitPct: 0.3,
     volumeAuthThreshold: 0.7,
+    entryVolumeAuthMin: 0.85,
     minRebalanceIntervalMs: 86_400_000,
     minRebalanceNetBenefitUsd: 10,
     confidenceThreshold: 0.65,

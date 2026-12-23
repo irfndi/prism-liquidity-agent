@@ -37,6 +37,20 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
   // crowding). The pass executes outside this pool's cycle scope, so the
   // verdicts and the bin array captured here are the SAME observations the
   // in-slot ENTER gates saw this cycle.
+  /**
+   * The ENTER-side volume-authenticity floor: the operator's
+   * `ENTRY_VOLUME_AUTH_MIN` (already clamped up to the static
+   * `VOLUME_AUTH_THRESHOLD` at config load) raised again to this lane's
+   * evolved threshold, so the ENTER bar is never looser than the pre-filter /
+   * EXIT bar that governs the same score. Reported verbatim in the
+   * `[candidate-gate]` audit row.
+   */
+  function entryVolumeAuthFloor(): number {
+    return Math.max(
+      rt.config.entryVolumeAuthMin,
+      rt.laneThresholds[frame.prospectiveLane].volumeAuthThreshold,
+    );
+  }
   function redeployQualityGateInputs(): Pick<
     IdleRedeployCandidate,
     "siblingGuard" | "dynamicFeeRegime" | "binArray"
@@ -64,6 +78,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         rt.laneThresholds[frame.prospectiveLane].minFeeIlRatio,
         hasMeasuredVolume(frame.metrics),
         frame.volumeAuth,
+        entryVolumeAuthFloor(),
         frame.metrics.binUtilizationKnown,
         frame.binUtilization,
         frame.pool.tvlUsd,
@@ -920,6 +935,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         rt.laneThresholds[frame.prospectiveLane].minFeeIlRatio,
         hasMeasuredVolume(frame.metrics),
         frame.volumeAuth,
+        entryVolumeAuthFloor(),
         frame.metrics.binUtilizationKnown,
         frame.binUtilization,
         frame.pool.tvlUsd,

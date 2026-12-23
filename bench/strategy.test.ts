@@ -99,8 +99,18 @@ describe("DLMMStrategy", () => {
       expect(result.score).toBe(1);
       expect(result.flags).toEqual([]);
       expect(
-        evaluateCandidateGates(true, 15.16, 1.2, true, result.score, true, 1, 53_470.687, 20_000)
-          .passed,
+        evaluateCandidateGates(
+          true,
+          15.16,
+          1.2,
+          true,
+          result.score,
+          0.8,
+          true,
+          1,
+          53_470.687,
+          20_000,
+        ).passed,
       ).toBe(true);
     });
 

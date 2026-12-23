@@ -1388,13 +1388,21 @@ function confidenceFromKnownSignals(
 /**
  * Hard ENTER candidate floors — the single source for the live, replay and
  * idle-redeploy candidate verdicts (Lean twin: `candidate_gates` in
- * Kernels.lean). The floors are deliberately distinct from the softer
- * pre-filter thresholds (`VOLUME_AUTH_THRESHOLD`, `MIN_BIN_UTILIZATION`):
- * a pool may pass the pre-filter yet still fail candidacy here. Every leg
- * is a STRICT `>` comparison, so sitting exactly on a floor fails.
+ * Kernels.lean). The multiplier/minimum legs are deliberately distinct from
+ * the softer pre-filter thresholds (`MIN_FEE_IL_RATIO`, `MIN_BIN_UTILIZATION`):
+ * a pool may pass the pre-filter yet still fail candidacy here.
+ *
+ * The volume-authenticity leg is NOT a constant: its floor is the caller's
+ * `ENTRY_VOLUME_AUTH_MIN` (config, default 0.8, clamped up to
+ * `VOLUME_AUTH_THRESHOLD` at load). It used to be a module constant, which
+ * silently made `VOLUME_AUTH_THRESHOLD` inert below 0.8 — an operator lowering
+ * the visible knob changed nothing and no audit row said why. The comparison is
+ * INCLUSIVE (`>=`): the score is discrete (1.0, 0.85, 0.80, 0.70, …), so a
+ * strict `>` made the floor's own value unaddressable (0.70 could not admit a
+ * 0.70 print). The other legs stay strict; their floors are multipliers, not
+ * operator-set thresholds.
  */
 const CANDIDATE_FEE_IL_MULTIPLIER = 1.5;
-const CANDIDATE_VOLUME_AUTH_MIN = 0.8;
 const CANDIDATE_BIN_UTILIZATION_MIN = 0.4;
 const CANDIDATE_TVL_MULTIPLIER = 2;
 
@@ -1423,6 +1431,10 @@ export interface CandidateGateVerdict {
  * so the `[candidate-gate]` audit row can name why candidacy failed.
  * For volumeAuthenticity/binUtilization, a failure whose actual already
  * exceeds `required` can only be an unknown-provenance leg.
+ *
+ * `minVolumeAuth` is the operator's ENTER floor (config `ENTRY_VOLUME_AUTH_MIN`,
+ * default 0.8), so the audit row reports the value the run was configured with
+ * rather than a module constant nobody can see.
  */
 export function evaluateCandidateGates(
   feeIlRatioKnown: boolean,
@@ -1430,6 +1442,7 @@ export function evaluateCandidateGates(
   minFeeIlRatio: number,
   volumeAuthKnown: boolean,
   volumeAuth: number,
+  minVolumeAuth: number,
   binUtilKnown: boolean,
   binUtilization: number,
   tvlUsd: number,
@@ -1443,11 +1456,11 @@ export function evaluateCandidateGates(
       required: minFeeIlRatio * CANDIDATE_FEE_IL_MULTIPLIER,
     });
   }
-  if (!volumeAuthKnown || !(volumeAuth > CANDIDATE_VOLUME_AUTH_MIN)) {
+  if (!volumeAuthKnown || !(volumeAuth >= minVolumeAuth)) {
     failures.push({
       leg: "volumeAuthenticity",
       actual: volumeAuth,
-      required: CANDIDATE_VOLUME_AUTH_MIN,
+      required: minVolumeAuth,
     });
   }
   if (!binUtilKnown || !(binUtilization > CANDIDATE_BIN_UTILIZATION_MIN)) {

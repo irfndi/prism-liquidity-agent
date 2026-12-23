@@ -338,17 +338,18 @@ private def runKernel : String → List String → Option String
       let r ← parseNat b
       let m ← parseNat c
       return toString (candidate_fee_leg k r m)
-  | "candidate_gates", [a, b, c, d, e, f, g, h, i] => do
+  | "candidate_gates", [a, b, c, d, e, e2, f, g, h, i] => do
       let fk ← parseBool a
       let rm ← parseNat b
       let mm ← parseNat c
       let vk ← parseBool d
       let am ← parseNat e
+      let mam ← parseNat e2
       let bk ← parseBool f
       let bm ← parseNat g
       let tvl ← parseNat h
       let mtvl ← parseNat i
-      return toString (candidate_gates fk rm mm vk am bk bm tvl mtvl)
+      return toString (candidate_gates fk rm mm vk am mam bk bm tvl mtvl)
   | "known_conf_vol_term", [a, b] => do
       let k ← parseBool a
       let m ← parseNat b
