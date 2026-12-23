@@ -382,8 +382,8 @@ describe("doctor checks", () => {
   });
 
   it("entry-cap show warning names the percentage ceiling when it is what binds", () => {
-    // MAX_ENTRY_SIZE_PCT has a non-zero default (0.1), so on a $60 book the
-    // percentage ceiling is $6 and THAT is the constraint an operator has to
+    // MAX_ENTRY_SIZE_PCT has a non-zero default (0.05), so on a $60 book the
+    // percentage ceiling is $3 and THAT is the constraint an operator has to
     // resolve — the warning must say so rather than blame the static cap.
     const warning = entryCapShowWarning({
       rawEnv: {
@@ -396,7 +396,7 @@ describe("doctor checks", () => {
       toml: new Map<string, string>(),
       db: new Map<string, string>(),
     });
-    expect(warning).toContain("MAX_ENTRY_SIZE_PCT 10.0% ($6.00)");
+    expect(warning).toContain("MAX_ENTRY_SIZE_PCT 5.0% ($3.00)");
     expect(warning).toContain("raise MAX_ENTRY_SIZE_PCT");
     expect(warning).toContain("needs user approval");
   });

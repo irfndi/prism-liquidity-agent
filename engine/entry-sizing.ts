@@ -46,7 +46,7 @@ export const ENTRY_SIZE_CAP_USD = 500;
  * or a bad equity read — rather than to size anything at a normal book.
  *
  * $10,000 is ~100x the largest ticket this engine has ever measured on-chain
- * and binds only once a 10%-of-equity ceiling exceeds it, i.e. above a $100k
+ * and binds only once a 5%-of-equity ceiling exceeds it, i.e. above a $200k
  * book. Raising it is the operator's explicit choice; no percentage can.
  */
 export const MAX_TICKET_ABSOLUTE_USD = 10_000;

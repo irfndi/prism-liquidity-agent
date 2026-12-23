@@ -13,7 +13,7 @@ judgement, a safety bound, or a market fact that live state does not determine.
 | Key | Verdict | Why |
 |---|---|---|
 | `MIN_ENTRY_SIZE_PCT` | DERIVE | Already the equity-scaled form of the min ticket; it is the pattern the rest follows. |
-| `MAX_ENTRY_SIZE_PCT` | DERIVE (now the DEFAULT) | The equity-scaled ticket ceiling across every ENTER lane. As of stage 2 it defaults to `0.1` and is the operating ceiling, so the ticket tracks the book. |
+| `MAX_ENTRY_SIZE_PCT` | DERIVE (now the DEFAULT) | The equity-scaled ticket ceiling across every ENTER lane. As of stage 2 it defaults to `0.05` and is the operating ceiling, so the ticket tracks the book. |
 
 ## Newly derived by this change
 
@@ -34,8 +34,8 @@ clamps.
 
 | Key | Verdict | Why |
 |---|---|---|
-| `MAX_ENTRY_SIZE_PCT` | DERIVE, DEFAULT `0.1` | Now the operating per-entry ceiling. The ticket is `min(equity x 0.1, MAX_ENTRY_SIZE_USD)` and the conservative wallet/TVL fractions still bound it per pool, so deployment scales with equity while a $100k pool still caps a ticket at $500. |
-| `MAX_ENTRY_SIZE_USD` | FIXED, default `$10,000` | The ONE flat number that stays, and it changed meaning: the absolute clamp no percentage can cross. It bounds a pathological input (a mis-set percentage or a bad equity read — $1e9 x 10% would otherwise size a $1e8 ticket), not a normal book. It binds only above a $100k book at the 10% default; raising it is the operator's explicit choice. |
+| `MAX_ENTRY_SIZE_PCT` | DERIVE, DEFAULT `0.05` | Now the operating per-entry ceiling. The ticket is `min(equity x 0.05, MAX_ENTRY_SIZE_USD)` and the conservative wallet/TVL fractions still bound it per pool, so deployment scales with equity while a $100k pool still caps a ticket at $500. |
+| `MAX_ENTRY_SIZE_USD` | FIXED, default `$10,000` | The ONE flat number that stays, and it changed meaning: the absolute clamp no percentage can cross. It bounds a pathological input (a mis-set percentage or a bad equity read — $1e9 x 10% would otherwise size a $1e8 ticket), not a normal book. It binds only above a $200k book at the 5% default; raising it is the operator's explicit choice. |
 | `IDLE_REDEPLOY_MAX_SIZE_PCT` | DERIVE, default `0` (off) | The idle-redeploy lane ceiling as a fraction of equity. Off by default because the lane's flat cap is a deliberate SMALLER bet than the ticket, not the general sizing rule; when set it is `min(static, equity x pct)` and the ticket ceiling still clamps it from above. |
 | `LAUNCH_POSITION_MAX_SIZE_PCT` | DERIVE, default `0` (off) | Same treatment for the launch lane, which also caps a scale-in top-up. |
 | `MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_PCT` | DERIVE, default `0` (off) | Same treatment for the AX-R runner clamp. `0` keeps the static dollar cap, and a static `0` still means "reject the exemption" rather than "clamp to zero". |

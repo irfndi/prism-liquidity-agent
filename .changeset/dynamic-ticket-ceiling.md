@@ -11,13 +11,13 @@ and a $500k book committed the same $1,500. The derived policy needs the flat
 caps to stop being the source of truth before it can do anything.
 
 The per-entry ceiling is now a fraction of equity by default. MAX_ENTRY_SIZE_PCT
-defaults to 0.1, so the ticket is min(equity x 0.1, MAX_ENTRY_SIZE_USD) and the
+defaults to 0.05, so the ticket is min(equity x 0.05, MAX_ENTRY_SIZE_USD) and the
 existing wallet-fraction and pool-TVL-fraction terms still bound it per pool (a
 $100k pool still caps a ticket at $500; only deep pools get bigger tickets).
 MAX_ENTRY_SIZE_USD keeps exactly one job and changes meaning to do it: the
 absolute clamp no percentage can cross, defaulting to $10,000. It bounds a
-pathological input — a mis-set percentage or a bad equity read: $1e9 x 10%
-would otherwise size a $1e8 ticket — and binds only above a $100k book at the
+pathological input — a mis-set percentage or a bad equity read: $1e9 x 5%
+would otherwise size a $5e7 ticket — and binds only above a $200k book at the
 default. Raising it is the operator's explicit choice; no percentage can.
 
 The same treatment reaches the other flat caps where the derived policy already
@@ -41,7 +41,7 @@ a clamped scale-in can never block a reposition.
 
 Measured with the production sizing math, equal position ceilings and a
 wallet-bounded cash model: the pre-change defaults deploy $1,500 at every
-equity from $5k to $500k, while the stage-2 defaults deploy $1,500 / $7,500 /
-$15,000 / $29,000 as equity grows to $100k and then hold at $29,000 where the
+equity from $5k to $500k, while the stage-2 defaults deploy $750 / $3,750 /
+$7,500 / $15,000 as equity grows to $100k and then hold at $29,000 where the
 $10,000 absolute clamp binds. Raising that one number to $50,000 restores
-scaling to $77,500 at $500k equity.
+scaling to $55,000 at $500k equity.

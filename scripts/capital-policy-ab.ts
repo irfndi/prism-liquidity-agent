@@ -19,7 +19,7 @@
  *   every arm (`MAX_OPEN_POSITIONS` 3); only the ticket ceiling form and the
  *   policy switch differ:
  *     static        — the pre-stage-2 defaults (3 x a flat $500)
- *     pct-caps      — stage-2 defaults: 10% of equity, $10,000 absolute clamp,
+ *     pct-caps      — stage-2 defaults: 5% of equity, $10,000 absolute clamp,
  *                     policy OFF (the caps alone must stop binding)
  *     pct-caps+policy — the same caps with the derived policy deciding the
  *                     ticket, count and deployment ceiling underneath them
@@ -91,7 +91,7 @@ const SHARED = {
   holdDays: 4,
 } as const;
 
-const POLICY_PCT = { perPositionPct: 0.1, deployedPct: 0.8, overheadMultiple: 2 } as const;
+const POLICY_PCT = { perPositionPct: 0.05, deployedPct: 0.8, overheadMultiple: 2 } as const;
 
 interface Arm {
   readonly id: string;
@@ -114,28 +114,28 @@ const STAGE2_ARMS: readonly Arm[] = [
   },
   {
     id: "pct-caps",
-    label: "stage-2 defaults: 10% of equity, $10,000 clamp (policy off)",
+    label: "stage-2 defaults: 5% of equity, $10,000 clamp (policy off)",
     maxOpenPositions: 3,
     maxEntrySizeUsd: MAX_TICKET_ABSOLUTE_USD,
-    maxEntrySizePct: 0.1,
+    maxEntrySizePct: 0.05,
     policy: null,
   },
   {
     id: "pct-caps+policy",
-    label: "stage-2 defaults + derived policy (10% ticket, 80% deployed)",
+    label: "stage-2 defaults + derived policy (5% ticket, 80% deployed)",
     maxOpenPositions: 3,
     maxEntrySizeUsd: MAX_TICKET_ABSOLUTE_USD,
-    maxEntrySizePct: 0.1,
+    maxEntrySizePct: 0.05,
     policy: POLICY_PCT,
   },
   {
     // The absolute clamp is the ONLY flat number left, so it is also the only
-    // one an operator has to raise to keep scaling past a $100k book.
+    // one an operator has to raise to keep scaling past a $200k book.
     id: "clamp-raised",
     label: "stage-2 defaults + derived policy, absolute clamp raised to $50,000",
     maxOpenPositions: 3,
     maxEntrySizeUsd: 50_000,
-    maxEntrySizePct: 0.1,
+    maxEntrySizePct: 0.05,
     policy: POLICY_PCT,
   },
 ];

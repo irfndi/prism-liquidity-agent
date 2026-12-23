@@ -251,10 +251,12 @@ export function loadStrategySection(
     // Dynamic ticket bounds: fractions of current equity; 0 = off (static
     // MIN_ENTRY_SIZE_USD / MAX_ENTRY_SIZE_USD behavior unchanged).
     const minEntrySizePct = yield* validatedNumber("MIN_ENTRY_SIZE_PCT", 0, 0, 1);
-    // 0.10 by default: one position may use a tenth of equity. Below the
+    // 0.05 by default: one position may use a twentieth of equity. Below the
     // MAX_ENTRY_SIZE_USD absolute clamp this is the operating ceiling, so the
-    // ticket tracks the book instead of a flat dollar. 0 = off (static only).
-    const maxEntrySizePct = yield* validatedNumber("MAX_ENTRY_SIZE_PCT", 0, 0.1, 1);
+    // ticket tracks the book instead of a flat dollar. Half a step rather than
+    // a whole one: the first default that sizes LARGER should move the least.
+    // 0 = off (static only).
+    const maxEntrySizePct = yield* validatedNumber("MAX_ENTRY_SIZE_PCT", 0, 0.05, 1);
     // AX-CAP derived capital policy: 0 percentages = off (static count x
     // flat-ticket behavior unchanged). Percentages are a fraction of live
     // equity, clamped by the static MAX_ENTRY_SIZE_USD / MAX_OPEN_POSITIONS.

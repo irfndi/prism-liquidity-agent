@@ -363,7 +363,7 @@ export function entryCapShowWarning(layers: ConfigLayerMaps): string | null {
     minEntrySizePct,
     maxOpenPositions: layerNumber("MAX_OPEN_POSITIONS", layers, 3),
     maxEntrySizeUsd: layerNumber("MAX_ENTRY_SIZE_USD", layers, 10_000),
-    maxEntrySizePct: layerNumber("MAX_ENTRY_SIZE_PCT", layers, 0.1),
+    maxEntrySizePct: layerNumber("MAX_ENTRY_SIZE_PCT", layers, 0.05),
     maxPerPoolAllocationPct: layerNumber("MAX_PER_POOL_ALLOCATION_PCT", layers, 0.4),
     equityUsd: paperTrading ? paperPortfolioUsd : undefined,
     hotWindowEnabled: layerBoolean("HOT_WINDOW_ENABLED", layers, false),
