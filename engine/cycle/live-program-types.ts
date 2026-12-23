@@ -694,7 +694,6 @@ export interface LiveProgramRuntime {
     readonly solPriceUsd: number | null;
     readonly measured: boolean;
   }) => void;
-  refreshWalletAfterIdleRedeployEntry: (poolAddress: string) => Effect.Effect<void, never>;
   reconcileCycleWallet: () => Effect.Effect<void, never>;
   refreshCycleSolBudget: () => Effect.Effect<void, never>;
   logWalletComposition: () => Effect.Effect<void, never>;
