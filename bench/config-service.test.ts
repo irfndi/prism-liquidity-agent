@@ -678,6 +678,42 @@ describe("ConfigService fee-density cooldown floor guards", () => {
   });
 });
 
+describe("ConfigService token-risk cache TTL derivation", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("follows JUPITER_TOKEN_RISK_CACHE_TTL_MIN when the GoPlus override is unset", async () => {
+    vi.stubEnv("JUPITER_TOKEN_RISK_CACHE_TTL_MIN", "45");
+    clearConfigWarnings();
+    const cfg = await loadConfig();
+    expect(cfg.jupiterTokenRiskCacheTtlMin).toBe(45);
+    expect(cfg.goPlusTokenRiskCacheTtlMin).toBe(45);
+    expect(configWarnings.some((w) => w.name === "GOPLUS_TOKEN_RISK_CACHE_TTL_MIN")).toBe(false);
+  });
+
+  it("honours an explicit GoPlus override and reports it", async () => {
+    vi.stubEnv("JUPITER_TOKEN_RISK_CACHE_TTL_MIN", "20");
+    vi.stubEnv("GOPLUS_TOKEN_RISK_CACHE_TTL_MIN", "90");
+    clearConfigWarnings();
+    const cfg = await loadConfig();
+    expect(cfg.jupiterTokenRiskCacheTtlMin).toBe(20);
+    expect(cfg.goPlusTokenRiskCacheTtlMin).toBe(90);
+    const warning = configWarnings.find((w) => w.name === "GOPLUS_TOKEN_RISK_CACHE_TTL_MIN");
+    expect(warning).toBeDefined();
+    expect(warning!.applied).toContain("override");
+  });
+
+  it("falls back to the derived TTL when the override is invalid", async () => {
+    vi.stubEnv("JUPITER_TOKEN_RISK_CACHE_TTL_MIN", "15");
+    vi.stubEnv("GOPLUS_TOKEN_RISK_CACHE_TTL_MIN", "0");
+    clearConfigWarnings();
+    const cfg = await loadConfig();
+    expect(cfg.goPlusTokenRiskCacheTtlMin).toBe(15);
+    expect(configWarnings.some((w) => w.name === "GOPLUS_TOKEN_RISK_CACHE_TTL_MIN")).toBe(true);
+  });
+});
+
 describe("ConfigService MAX_SWAP_SLIPPAGE_BPS integer validation", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
