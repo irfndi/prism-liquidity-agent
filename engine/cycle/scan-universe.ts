@@ -609,15 +609,12 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       fallenAngelCandidatePools: rt.fallenAngelCandidatePools,
       launchScanPools: rt.launchScanPools,
       heldPoolAddresses: heldPools,
-      candidateRotationOffset: rt.positionlessCandidateCursor,
       // Measured-APR ordering: the cycle's ENTER slots reach the hottest
-      // measured pool first instead of whoever the universe listed first.
-      measuredAprPct: (poolAddress) => {
-        const entry = rt.poolFeeAprByAddress.get(poolAddress);
-        // Same provenance rule as the runner lane: a modeled (gecko) or
-        // fabricated (heuristic) APR never ranks a candidate.
-        return entry !== undefined && entry.measured ? entry.feeAprPct : null;
-      },
+      // measured pool first instead of whoever the universe listed first. The
+      // module owns the provenance rule (only `measured: true` ranks). A
+      // budget-truncated sweep finishes first, by pool identity.
+      feeAprByPool: rt.poolFeeAprByAddress,
+      pendingTail: rt.positionlessPendingTail,
     });
     // Issue #591: positionless pools under an active deterministic safety
     // exclusion leave the scan set entirely — no getPoolState, datapi detail,
@@ -1898,11 +1895,11 @@ export function initScanUniverseState(rt: LiveProgramRuntime): Effect.Effect<voi
     // watchlist/launch pools are filtered from the very first scan set;
     // the market-universe refresh re-loads before every gate (pruning TTL).
     yield* rt.loadUniverseSafetyExclusions();
-    // Round-robin cursor into the positionless candidate tail (buildActiveScanSet
-    // rotates that tail while keeping held pools first). Advanced by the number
-    // of positionless pools actually evaluated each cycle so a cycle truncated
-    // by SCAN_CYCLE_BUDGET_MS resumes at the first pool it skipped.
-    rt.positionlessCandidateCursor = 0;
+    // Pending sweep remainder for the positionless candidate tail
+    // (buildActiveScanSet orders that tail by measured APR while keeping held
+    // pools first). Set by a cycle truncated by SCAN_CYCLE_BUDGET_MS, so the
+    // skipped pools are evaluated before the re-sorted order applies.
+    rt.positionlessPendingTail = [];
     rt.autonomousCandidateWallet = resolveCandidateWallet(rt.executionWalletAddress);
     rt.autonomousCandidates = new Map<string, TokenCandidateRecord>();
     rt.autonomousCandidatePools = new Set<string>();

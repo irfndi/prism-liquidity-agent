@@ -8,7 +8,6 @@ import {
   expectedPoolsAfterBudgetSkips,
   isKnownFallingKnife,
   mergePoolSet,
-  rotateScanCandidates,
   shouldSkipNewPoolForCycleBudget,
   snapshotPriceDrift,
   windowPriceChangePct,
@@ -57,7 +56,7 @@ describe("buildActiveScanSet held-pool survival", () => {
       expect(active).toContain(pool);
     }
   });
-  it("rotates only the positionless candidate tail while held pools stay first", () => {
+  it("finishes a pending sweep before applying the fresh APR order, held pools first", () => {
     const args = {
       approvedPoolAddresses: ["WatchA", "WatchB"],
       marketScanPools: new Set(["MarketA", "MarketB"]),
@@ -66,31 +65,28 @@ describe("buildActiveScanSet held-pool survival", () => {
       launchScanPools: new Set<string>(),
       heldPoolAddresses: new Set(["HeldPool111"]),
     };
-    expect(rotateScanCandidates(["A", "B", "C"], 1)).toEqual(["B", "C", "A"]);
-    expect(rotateScanCandidates(["A", "B", "C"], 4)).toEqual(["B", "C", "A"]);
-    expect(rotateScanCandidates(["A", "B", "C"], -1)).toEqual(["C", "A", "B"]);
-    expect(rotateScanCandidates([], 3)).toEqual([]);
-    expect(buildActiveScanSet({ ...args, candidateRotationOffset: 0 })).toEqual([
+    expect(buildActiveScanSet({ ...args, pendingTail: [] })).toEqual([
       "HeldPool111",
       "WatchA",
       "WatchB",
       "MarketA",
       "MarketB",
     ]);
-    expect(buildActiveScanSet({ ...args, candidateRotationOffset: 2 })).toEqual([
+    expect(buildActiveScanSet({ ...args, pendingTail: ["MarketA", "MarketB"] })).toEqual([
       "HeldPool111",
       "MarketA",
       "MarketB",
       "WatchA",
       "WatchB",
     ]);
+    // A pending pool that left the scan set (or is now held) drops out.
     expect(
       buildActiveScanSet({
         ...args,
         heldPoolAddresses: new Set(["HeldPool111", "MarketB"]),
-        candidateRotationOffset: 1,
+        pendingTail: ["MarketA", "MarketB", "Vanished"],
       }),
-    ).toEqual(["HeldPool111", "MarketB", "WatchB", "MarketA", "WatchA"]);
+    ).toEqual(["HeldPool111", "MarketB", "MarketA", "WatchA", "WatchB"]);
   });
   it("mergePoolSet never duplicates", () => {
     const target = ["A"];
@@ -222,18 +218,19 @@ describe("isKnownFallingKnife (AX-X)", () => {
 });
 
 describe("candidate-tail ordering by measured APR", () => {
-  const aprs = new Map<string, number>([
-    ["Hot", 746.7],
-    ["Warm", 196.4],
-    ["Cold", 88.1],
-    ["Weird", Number.NaN],
+  // Observed APRs (`poolFeeAprByAddress` rows). "Modeled" is a gecko/heuristic
+  // print with a huge APR but `measured: false` — it must never rank.
+  const observations = new Map<string, { feeAprPct: number; measured: boolean }>([
+    ["Hot", { feeAprPct: 746.7, measured: true }],
+    ["Warm", { feeAprPct: 196.4, measured: true }],
+    ["Cold", { feeAprPct: 88.1, measured: true }],
+    ["Modeled", { feeAprPct: 5000, measured: false }],
+    ["Weird", { feeAprPct: Number.NaN, measured: true }],
   ]);
-  const lookup = (pool: string): number | null => aprs.get(pool) ?? null;
   const scanSet = (
     approved: ReadonlyArray<string>,
     market: ReadonlyArray<string>,
     held: ReadonlyArray<string> = [],
-    resolveApr: ((pool: string) => number | null) | undefined = lookup,
   ): Array<string> =>
     buildActiveScanSet({
       approvedPoolAddresses: approved,
@@ -242,34 +239,90 @@ describe("candidate-tail ordering by measured APR", () => {
       fallenAngelCandidatePools: new Set<string>(),
       launchScanPools: new Set<string>(),
       heldPoolAddresses: new Set(held),
-      measuredAprPct: resolveApr,
+      feeAprByPool: observations,
     });
 
-  it("orders the tail by measured APR and leaves unknown prints last", () => {
-    expect(scanSet(["Unknown", "Cold", "Hot", "Warm", "Weird"], [])).toEqual([
+  it("orders the tail by measured APR and leaves unmeasured prints last", () => {
+    // Unmeasured and non-finite both rank last, in discovery order.
+    expect(scanSet(["Unknown", "Cold", "Hot", "Warm", "Weird", "Modeled"], [])).toEqual([
       "Hot",
       "Warm",
       "Cold",
       "Unknown",
       "Weird",
+      "Modeled",
     ]);
   });
 
-  it("keeps discovery order without a resolver and inside equal/unknown groups", () => {
-    expect(scanSet(["A", "B", "C"], [], [], undefined)).toEqual(["A", "B", "C"]);
-    expect(scanSet(["A", "B"], [], [], () => 100)).toEqual(["A", "B"]);
-    expect(scanSet(["X", "Y", "Z"], [], [], (pool) => (pool === "Z" ? 500 : null))).toEqual([
-      "Z",
-      "X",
-      "Y",
-    ]);
+  it("never ranks a modeled APR above a measured one, however large", () => {
+    // A gecko/heuristic 5000 % print is a model, not an observation: it sorts
+    // into the unmeasured group, below a measured 88 % and above nothing.
+    expect(scanSet(["Modeled", "Cold"], [])).toEqual(["Cold", "Modeled"]);
   });
 
-  it("keeps held pools first and puts the measured hot pool at the head of the tail", () => {
-    // One group holds the hottest measured pool (launch pool Hot) and the
-    // coldest (watchlist Cold); ordering decides which ENTER sees a slot first.
-    expect(scanSet(["Cold"], ["Unknown"], ["Held"])).toEqual(["Held", "Cold", "Unknown"]);
-    expect(scanSet(["Hot"], ["Cold", "Unknown"])).toEqual(["Hot", "Cold", "Unknown"]);
-    expect(scanSet(["Unknown"], ["Cold"], ["Hot"])).toEqual(["Hot", "Cold", "Unknown"]);
+  it("keeps discovery order without observations and inside equal/unknown groups", () => {
+    // No `feeAprByPool` key at all: the pre-ordering behaviour, byte for byte.
+    const active = buildActiveScanSet({
+      approvedPoolAddresses: ["A", "B", "C"],
+      marketScanPools: new Set<string>(),
+      autonomousCandidatePools: new Set<string>(),
+      fallenAngelCandidatePools: new Set<string>(),
+      launchScanPools: new Set<string>(),
+      heldPoolAddresses: new Set<string>(),
+    });
+    expect(active).toEqual(["A", "B", "C"]);
+    const ties = new Map<string, { feeAprPct: number; measured: boolean }>([
+      ["X", { feeAprPct: 100, measured: true }],
+      ["Y", { feeAprPct: 100, measured: true }],
+    ]);
+    expect(
+      buildActiveScanSet({
+        approvedPoolAddresses: ["Y", "X"],
+        marketScanPools: new Set<string>(),
+        autonomousCandidatePools: new Set<string>(),
+        fallenAngelCandidatePools: new Set<string>(),
+        launchScanPools: new Set<string>(),
+        heldPoolAddresses: new Set<string>(),
+        feeAprByPool: ties,
+      }),
+    ).toEqual(["Y", "X"]);
+  });
+
+  it("ranks globally, not per source group: a market hot pool leads an approved cold one", () => {
+    expect(scanSet(["Cold"], ["Hot"])).toEqual(["Hot", "Cold"]);
+    expect(scanSet(["Warm"], ["Cold"], ["Hot"])).toEqual(["Hot", "Warm", "Cold"]);
+  });
+
+  it("keeps every candidate in rotation when the APR order shifts mid-sweep", () => {
+    // The starvation CodeRabbit flagged: with a one-evaluation budget the old
+    // index cursor re-evaluated A,B,C,C,A,C,C… and never revisited B once the
+    // tail re-sorted. The pending sweep must cover all three within 3 cycles.
+    const aprByPool = new Map<string, { feeAprPct: number; measured: boolean }>();
+    const order = (pendingTail: ReadonlyArray<string>): Array<string> =>
+      buildActiveScanSet({
+        approvedPoolAddresses: ["A", "B", "C"],
+        marketScanPools: new Set<string>(),
+        autonomousCandidatePools: new Set<string>(),
+        fallenAngelCandidatePools: new Set<string>(),
+        launchScanPools: new Set<string>(),
+        heldPoolAddresses: new Set<string>(),
+        feeAprByPool: aprByPool,
+        pendingTail,
+      });
+    const evaluated: string[] = [];
+    let pendingTail: string[] = [];
+    // The measured APR moves each cycle (A hottest, then B, then C) exactly as
+    // a live print would, so the fresh order differs every cycle.
+    for (const hotPool of ["A", "B", "C"] as const) {
+      for (const pool of ["A", "B", "C"]) {
+        aprByPool.set(pool, { feeAprPct: pool === hotPool ? 900 : 10, measured: true });
+      }
+      const tail = order(pendingTail);
+      const next = tail[0]!;
+      evaluated.push(next);
+      // A budget of ONE evaluation: everything after the first is pending.
+      pendingTail = tail.slice(1);
+    }
+    expect(new Set(evaluated)).toEqual(new Set(["A", "B", "C"]));
   });
 });

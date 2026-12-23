@@ -1384,7 +1384,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         if (prefetchDlmms === undefined || candidatePoolAddresses.length === 0) return Effect.void;
         return prefetchDlmms(candidatePoolAddresses).pipe(Effect.catchCause(() => Effect.void));
       };
-      let evaluatedPositionlessCandidates = 0;
+      let lastEvaluatedPositionlessPool: string | null = null;
       for (const poolAddress of rt.poolsToScan) {
         if (
           shouldSkipNewPoolForCycleBudget({
@@ -1399,7 +1399,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         }
         if (!heldPoolAddresses.has(poolAddress)) {
           yield* prefetchCandidateDlmms();
-          evaluatedPositionlessCandidates++;
+          lastEvaluatedPositionlessPool = poolAddress;
         }
         // The claim is consumed by this pool's own evaluation; a deferral re-opens it.
         rt.runnerSlotClaims.delete(poolAddress);
@@ -1439,13 +1439,14 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         }
         cycle.poolsScanned++;
       }
-      // Advance the round-robin cursor past what this cycle actually
-      // evaluated; pools skipped past the budget start the next cycle.
-      if (candidatePoolAddresses.length > 0 && evaluatedPositionlessCandidates > 0) {
-        rt.positionlessCandidateCursor =
-          (rt.positionlessCandidateCursor + evaluatedPositionlessCandidates) %
-          candidatePoolAddresses.length;
-      }
+      // Record the skipped remainder by POOL IDENTITY: the next rebuild leads
+      // with it, so a truncated sweep finishes despite the APR re-sort.
+      rt.positionlessPendingTail =
+        budgetSkipped > 0 && lastEvaluatedPositionlessPool !== null
+          ? rt.poolsToScan
+              .slice(rt.poolsToScan.indexOf(lastEvaluatedPositionlessPool) + 1)
+              .filter((poolAddress) => !heldPoolAddresses.has(poolAddress))
+          : [];
       // Scan-boundary batch flush: all deterministic exits/decisions for this
       // cycle have run; one batched request covers every eligible cache miss
       // and each result is cached, persisted, and linked back to its pool.
