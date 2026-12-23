@@ -231,18 +231,21 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
       Effect.orElseSucceed(() => ""),
     );
     yield* dieIfNotIntegerEnv("MAX_SWAP_SLIPPAGE_BPS", maxSwapSlippageBpsRaw);
-    const configuredMaxSwapSlippageBps = yield* validatedNumber(
+    // The adapter hard-caps both of these (HARD_MAX_SWAP_SLIPPAGE_BPS /
+    // HARD_MAX_SWAP_PRICE_IMPACT_BPS in engine/adapter/types-and-constants.ts)
+    // at exactly the defaults below, so the validated ceiling IS the default:
+    // a configured value above it could only be clamped silently at the swap.
+    const maxSwapSlippageBps = yield* validatedNumber(
       "MAX_SWAP_SLIPPAGE_BPS",
       0,
       AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxSwapSlippageBps,
-      10_000,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxSwapSlippageBps,
     );
-    const maxSwapSlippageBps = Math.min(configuredMaxSwapSlippageBps, 50);
     const maxSwapPriceImpactBps = yield* validatedNumber(
       "MAX_SWAP_PRICE_IMPACT_BPS",
       0,
       AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxSwapPriceImpactBps,
-      10_000,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxSwapPriceImpactBps,
     );
     const settlementMaxImpactPct = yield* validatedNumber(
       "SETTLEMENT_MAX_IMPACT_PCT",

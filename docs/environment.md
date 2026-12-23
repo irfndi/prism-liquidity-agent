@@ -582,8 +582,8 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `MAX_DAILY_DRAWDOWN_PCT` | `5` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
 | `MAX_MARKET_DATA_AGE_MS` | `300000` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
 | `MAX_POSITION_AGE_MS` | `604800000` | Position loss / drawdown breakers. |
-| `MAX_SWAP_PRICE_IMPACT_BPS` | `100` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
-| `MAX_SWAP_SLIPPAGE_BPS` | `50` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `MAX_SWAP_PRICE_IMPACT_BPS` | `100` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). Hard ceiling: the swap adapter rejects anything above 100 bps (`HARD_MAX_SWAP_PRICE_IMPACT_BPS`), so the knob can only lower the cap — a higher value is clamped to 100 with a config warning. |
+| `MAX_SWAP_SLIPPAGE_BPS` | `50` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). Hard ceiling: the swap adapter rejects anything above 50 bps (`HARD_MAX_SWAP_SLIPPAGE_BPS`), so the knob can only lower the cap — a higher value is clamped to 50 with a config warning. Must be an integer. |
 | `METEORA_POOLS_URL` | `` | Secondary data-source / discovery tuning. |
 | `MIN_BIN_UTILIZATION` | `0.3` | See engine/config-service.ts for semantics; default from code. |
 | `MIN_COMPOUND_FEES_USD` | `0.5` | See engine/config-service.ts for semantics; default from code. |
