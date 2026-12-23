@@ -254,6 +254,24 @@ Fabriq score, with no trading or risk-gate authority.
 - `--fabriq-snapshot <path>` — compare `lpScore` to a local manual Fabriq snapshot fixture (JSON or CSV; no network)
 - `--lp-include-open` — diagnostic only: include active positions in `lpScore` (default closed-only)
 
+The `deployEpochs` block answers "did performance drop after the last
+deploy?" in one command. A deploy epoch opens whenever the agent boots a
+release identity (Prism version + commit sha + bundle sha) the last recorded one
+did not — a redeploy that changes no config still gets its own epoch, a plain
+restart does not, and two builds shipped under the same version string (a held
+Version Packages PR) stay separate epochs. Each epoch reports its closed/priced
+closes with the unpriced count called out, W/L/N, net realized PnL, win
+rate, fees, capital-days and return per capital-day, plus the delta against the
+previous epoch and a `regression` flag. Closed trades are attributed to the
+epoch they CLOSED in, win rate is over priced closes only, closes with no
+realized PnL are counted as `unpricedTrades` (never folded in as zero), and an
+epoch with no closes reports null rather than a fabricated zero. A regression needs at least 5 priced closes in BOTH compared
+epochs AND (win rate down ≥10pp, or net PnL down ≥50% and ≥$5); the thresholds
+are exported constants (`DEPLOY_EPOCH_MIN_PRICED_TRADES`,
+`DEPLOY_EPOCH_WINRATE_DROP_PP`, `DEPLOY_EPOCH_PNL_DROP_RELATIVE`,
+`DEPLOY_EPOCH_PNL_DROP_MIN_USD`) and are echoed in the report footnote.
+Diagnostic only — nothing trades on it.
+
 See [lp-score-diagnostic.md](lp-score-diagnostic.md) for v2 curves,
 active-scope semantics, policy-coverage limits, and fixture formats.
 

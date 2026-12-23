@@ -359,6 +359,63 @@ function formatStrategyTimelineSection(timeline: ReportAnalytics["strategyTimeli
   return lines;
 }
 
+function formatDeployDelta(delta: ReportAnalytics["deployEpochs"]["epochs"][number]["delta"]) {
+  if (delta === null) return "";
+  return (
+    ` · ΔPnL ${formatUsd(delta.netRealizedPnlUsd)}` +
+    ` · Δwin ${delta.winRatePp === null ? "n/a" : `${delta.winRatePp >= 0 ? "+" : ""}${delta.winRatePp.toFixed(1)}pp`}` +
+    ` · Δ$ ${formatUsd(delta.returnPerCapitalDayUsd)}/cap-day`
+  );
+}
+
+function formatDeployRegression(
+  regression: ReportAnalytics["deployEpochs"]["epochs"][number]["regression"],
+): string {
+  if (!regression.flagged) return "";
+  return `  ⚠ REGRESSION vs previous epoch (${regression.reasons.join(" + ")})`;
+}
+
+function releaseLabel(epoch: ReportAnalytics["deployEpochs"]["epochs"][number]): string {
+  if (epoch.prismVersion === null) return "before first deploy epoch";
+  const commit = epoch.gitSha === null ? "" : ` @${epoch.gitSha.slice(0, 8)}`;
+  const bundle = epoch.bundleSha === null ? "" : ` bundle ${epoch.bundleSha.slice(0, 8)}`;
+  return `prism ${epoch.prismVersion}${commit}${bundle}`;
+}
+
+function formatDeployEpochLine(epoch: ReportAnalytics["deployEpochs"]["epochs"][number]): string {
+  const end = epoch.endedAtMs === null ? "now" : isoTime(epoch.endedAtMs);
+  const perCapitalDay =
+    epoch.returnPerCapitalDayUsd === null ? "n/a" : formatUsd(epoch.returnPerCapitalDayUsd);
+  const unpriced = epoch.unpricedTrades === 0 ? "" : `${epoch.unpricedTrades} unpriced, `;
+  return (
+    `    #${epoch.epochIndex} ${isoTime(epoch.startedAtMs)} -> ${end} · ${releaseLabel(epoch)}: ` +
+    `closes ${epoch.closedTrades} (${unpriced}priced ${epoch.pricedTrades}; ` +
+    `${epoch.wins}W/${epoch.losses}L/${epoch.neutrals}N) · ` +
+    `PnL ${formatUsd(epoch.netRealizedPnlUsd)} · win ${formatPct(epoch.winRatePct)} · ` +
+    `fees ${formatUsd(epoch.claimedFeesUsd)} · ${epoch.capitalDays.toFixed(2)} cap-days · ` +
+    `${perCapitalDay}/cap-day` +
+    formatDeployDelta(epoch.delta) +
+    formatDeployRegression(epoch.regression)
+  );
+}
+
+function formatDeployEpochsSection(deployEpochs: ReportAnalytics["deployEpochs"]): string[] {
+  const lines = [
+    "Deploy epochs (performance by release; closed trades attributed to the epoch they CLOSED in)",
+  ];
+  if (deployEpochs.epochs.length === 0) {
+    lines.push(`  ${deployEpochs.note}`);
+    return lines;
+  }
+  for (const epoch of deployEpochs.epochs) lines.push(formatDeployEpochLine(epoch));
+  const t = deployEpochs.thresholds;
+  lines.push(
+    `  regression thresholds: ≥${t.minPricedTrades} priced closes in both epochs, win rate down ≥${t.winRateDropPp}pp, ` +
+      `or net PnL down ≥${Math.round(t.pnlDropRelative * 100)}% and ≥$${t.pnlDropMinUsd.toFixed(2)}`,
+  );
+  return lines;
+}
+
 function formatEconomicAccountingSection(
   accounting: ReportAnalytics["economicAccounting"],
 ): string[] {
@@ -415,6 +472,8 @@ export function formatReportText(
     );
   }
   lines.push("");
+  lines.push("");
+  lines.push(...formatDeployEpochsSection(report.deployEpochs));
   lines.push(...formatStrategyTimelineSection(report.strategyTimeline));
   if (options.charts === true) lines.push(...formatChartsSection(report.charts));
   lines.push("");

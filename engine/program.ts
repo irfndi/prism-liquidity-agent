@@ -5,6 +5,7 @@ import { BlacklistLive } from "./blacklist-service.js";
 import { ConfigService, ConfigLive } from "./config-service.js";
 import type { AppConfig } from "./config-service.js";
 import { recordConfigHistory } from "./config-history.js";
+import { recordDeployEpoch } from "./deploy-epochs.js";
 import { CopySignalLive } from "./copy-trading-signals.js";
 import { DbLive } from "./db-service.js";
 import { DexScreenerLive } from "./dexscreener-service.js";
@@ -281,6 +282,10 @@ export const program = Effect.gen(function* () {
   // Journal strategy/config changes and Prism version transitions once per
   // boot (also marks CLI-recorded pending changes as applied). Fail-open.
   yield* recordConfigHistory({ db, source: "startup" });
+  // Open a deploy epoch when this boot runs a release identity (version + git
+  // sha) the last recorded one did not — a redeploy with no config change still
+  // gets its own epoch. Analytics only, fail-open.
+  yield* recordDeployEpoch({ db });
   const revenueConfigSvc = yield* RevenueConfigService;
   const agentState = yield* AgentStateService;
   const httpStatusServer = yield* HttpStatusServerService;

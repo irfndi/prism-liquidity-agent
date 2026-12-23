@@ -59,6 +59,12 @@ import {
   type ConfigHistoryEvent,
 } from "./config-history.js";
 import {
+  readDeployEpochs,
+  summarizeDeployEpochs,
+  type DeployEpochTradeRow,
+  type ReportDeployEpochsBlock,
+} from "./deploy-epochs.js";
+import {
   rangeWidthPctFromBins,
   summarizeRangeCohorts,
   summarizeTicketSizeCohorts,
@@ -407,6 +413,11 @@ export interface ReportAnalytics {
   readonly lpScore: ReportLpScoreBlock;
   /** Strategy/config change timeline with per-epoch performance attribution. */
   readonly strategyTimeline: ReportStrategyTimelineBlock;
+  /**
+   * Deploy epochs (release identity actually booted) with per-epoch closed-trade
+   * performance, the delta against the previous epoch, and a regression flag.
+   */
+  readonly deployEpochs: ReportDeployEpochsBlock;
   /** Additive economic view incl. synthetic settlement spread (unchanged closed-trade cohorts). */
   readonly economicAccounting: ReportEconomicAccounting;
 }
@@ -1525,6 +1536,20 @@ function epochBlockForEvent(
   };
 }
 
+/** Closed rows as the deploy-epoch rollup consumes them (close-time attribution). */
+function deployEpochTradeRows(closed: ReadonlyArray<PositionRecord>): DeployEpochTradeRow[] {
+  return closed
+    .filter((position) => position.closedAt !== null && Number.isFinite(position.closedAt))
+    .map((position) => ({
+      realizedPnlUsd: position.realizedPnlUsd ?? null,
+      openedAtMs: position.timestamp,
+      closedAtMs: position.closedAt ?? position.timestamp,
+      depositedUsd: position.depositedUsd,
+      claimedFeesUsd: position.cumulativeFeesClaimedUsd,
+      claimedRewardsUsd: position.cumulativeRewardsClaimedUsd,
+    }));
+}
+
 function buildStrategyTimeline(
   history: ReadonlyArray<ConfigHistoryEvent>,
   closed: ReadonlyArray<PositionRecord>,
@@ -1657,6 +1682,7 @@ export function buildReportAnalytics(
     const ticketSizeCohorts = summarizeTicketSizeCohorts(closedCohortRows);
     const syntheticSummary = yield* readReportSyntheticSettlements(input);
     const configHistory = yield* readConfigHistory(input.db);
+    const deployMarkers = yield* readDeployEpochs(input.db);
     const meteoraHistory = yield* readMeteoraHistory(
       input.walletAddress,
       input.meteoraHistoryOptions,
@@ -1711,6 +1737,7 @@ export function buildReportAnalytics(
         binStepsByPool,
         modeledCostsByPosition,
       ),
+      deployEpochs: summarizeDeployEpochs(deployEpochTradeRows(closed), deployMarkers),
     };
   });
 }

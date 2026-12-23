@@ -759,6 +759,18 @@ prism report                    # includes performance by applied config epoch
   by ENTRY time, alongside the Prism version and config version active then.
   Unrecorded history (positions opened before the journal existed) stays an
   explicit `unrecorded` epoch rather than being misattributed.
+- Deploy boundaries are journaled separately in the same table
+  (`deploy_epoch:<id>`: Prism version, commit sha, bundle sha, start timestamp),
+  so a redeploy that changes no config still opens an epoch, and two builds
+  shipped under one version string stay separate epochs. `prism report` /
+  MCP `prism_report` add an additive `deployEpochs` block with per-epoch
+  winrate / net PnL / fees / capital-days, the delta against the previous
+  epoch, and a regression flag (see `docs/cli.md` for the thresholds). The
+  commit sha comes from `PRISM_GIT_SHA`/`COMMIT_SHA`/`GIT_SHA` when a release
+  stamps it, otherwise from the checkout's own `.git`, and the bundle sha from
+  `PRISM_BUNDLE_SHA`/`BUNDLE_SHA`; a deploy of an unchanged version should
+  stamp one of them, because an install with no git metadata and no stamp
+  records `null` and its epochs fall back to the version.
 - GitHub feedback (`prism feedback --github` / MCP `prism_feedback` draft)
   includes a sanitized `configHealth` block (detected vs expected version,
   migration/legacy state, unknown `config.toml` key NAMES — never values) so
