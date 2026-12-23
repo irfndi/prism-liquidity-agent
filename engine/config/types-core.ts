@@ -37,6 +37,13 @@ export interface AppConfigCore {
   /** Minimum interval between Solana RPC requests (ms). Defaults to 250. */
   readonly rpcMinIntervalMs: number;
   /**
+   * RPC request allowance per day for THIS profile (0/unset = off). Concurrent
+   * profiles share a provider's per-IP quota, so the allowance is per arm and
+   * the operator sizes each arm's share; the derived minimum spacing
+   * (`rpcMinIntervalMs`) bounds both the per-minute rate and the daily volume.
+   */
+  readonly rpcRequestsPerDay?: number;
+  /**
    * RPC pool selection strategy: "sticky" (default) keeps healthy traffic on
    * primary legs; "spread" load-balances across all healthy configured
    * primary+fallback legs (recommended for keyless free-provider pools).

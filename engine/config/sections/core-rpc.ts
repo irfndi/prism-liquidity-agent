@@ -12,6 +12,7 @@ import {
   resolveTxHistoryRpcFallbackUrl,
   resolveTxHistoryRpcUrl,
 } from "../parse.js";
+import { RPC_PACING_TIMEOUT_HEADROOM_MS, resolveRpcMinIntervalMs } from "../../rpc-budget.js";
 import { recordConfigWarning } from "../warnings.js";
 import type { ConfigLoadHelpers } from "../load-helpers.js";
 
@@ -103,7 +104,38 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     // Rate-limit pacing for Solana RPC. The documented public endpoint allows
     // ~4 req/s per method, so 250ms leaves headroom. Pacing is per endpoint in
     // the adapter: adding independent providers multiplies aggregate capacity.
-    const rpcMinIntervalMs = yield* validatedNumber("RPC_MIN_INTERVAL_MS", 0, 250, 10_000);
+    const rpcMinIntervalMsConfigured = yield* validatedNumber(
+      "RPC_MIN_INTERVAL_MS",
+      0,
+      250,
+      10_000,
+    );
+    // Per-arm daily request allowance: its derived minimum spacing bounds the
+    // rate this profile offers to a per-IP quota shared with the other profiles
+    // on the box. A budget can only slow traffic down, never speed up an
+    // explicitly faster interval.
+    const rpcRequestsPerDay = yield* validatedNumber("RPC_REQUESTS_PER_DAY", 0, 0, 1_000_000_000);
+    const rpcInterval = resolveRpcMinIntervalMs({
+      configuredIntervalMs: rpcMinIntervalMsConfigured,
+      budgetPerDay: rpcRequestsPerDay,
+    });
+    const rpcMinIntervalMs = rpcInterval.intervalMs;
+    if (rpcInterval.derivedFromBudgetMs > rpcMinIntervalMsConfigured) {
+      recordConfigWarning(
+        "RPC_MIN_INTERVAL_MS",
+        String(rpcMinIntervalMsConfigured),
+        `${Math.round(rpcInterval.derivedFromBudgetMs)} (derived from RPC_REQUESTS_PER_DAY=${rpcRequestsPerDay})`,
+      );
+    }
+    // Pacing waits INSIDE a request attempt, so a spacing that eats the attempt
+    // timeout would turn paced traffic into spurious timeout failures.
+    if (rpcMinIntervalMs > RPC_PACING_TIMEOUT_HEADROOM_MS) {
+      recordConfigWarning(
+        "RPC_MIN_INTERVAL_MS",
+        String(rpcMinIntervalMs),
+        `${rpcMinIntervalMs} exceeds half the RPC attempt timeout (${RPC_PACING_TIMEOUT_HEADROOM_MS * 2}ms) — paced requests may time out`,
+      );
+    }
     const rpcPoolStrategy = yield* validatedEnum(
       "RPC_POOL_STRATEGY",
       ["sticky", "spread"] as const,
@@ -350,6 +382,7 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         solanaRpcFallbackUrl,
         solanaSendTxRpcUrl,
         rpcMinIntervalMs,
+        rpcRequestsPerDay,
         rpcPoolStrategy,
         dlmmCacheTtlMs,
         paperTrading,

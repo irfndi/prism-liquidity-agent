@@ -15,6 +15,7 @@ import { createLogger } from "../../logger.js";
 import { BoundedTtlMap } from "../../bounded-ttl-map.js";
 import { meteredFetchWithSignal } from "../../wire-meter.js";
 import { recordRpc429Hit } from "../../cycle-health.js";
+import { createTransportPacer } from "../../rpc-budget.js";
 import {
   appendJitoDontFrontAccount,
   JITO_DONTFRONT_PUBKEY,
@@ -205,6 +206,26 @@ export function createAdapterRuntimeContext(
       nextRpcStartAt: number;
     }
     /**
+     * Every HTTP dispatch of this endpoint, paced and metered underneath. This is
+     * the one chokepoint all adapter traffic crosses: `rpcCall`, the send path,
+     * and the DLMM SDK's own `Connection` reads (which bypassed the Effect-level
+     * pacer entirely — measured 20-30 ms apart at a 6 s interval).
+     */
+    function pacedFetch(endpoint: RpcEndpoint, signal: AbortSignal): typeof fetch {
+      const inner = meteredFetchWithSignal(signal);
+      const pacer = createTransportPacer({ intervalMs: rpcIntervalMs, slot: endpoint });
+      const gated = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        await pacer.reserve();
+        return inner(input, init);
+      };
+      return Object.assign(gated, {
+        preconnect: (url: string | URL, options?: Parameters<typeof fetch.preconnect>[1]) => {
+          inner.preconnect(url, options);
+        },
+      });
+    }
+
+    /**
      * Per-attempt Connection whose fetch is bound to the attempt's abort
      * signal (#623): when `withRpcTimeout` interrupts the attempt, Effect
      * aborts the `tryPromise` signal and every in-flight (and subsequent,
@@ -217,7 +238,7 @@ export function createAdapterRuntimeContext(
     function attemptConnection(endpoint: RpcEndpoint, signal: AbortSignal): Connection {
       return new Connection(endpoint.url, {
         commitment: "confirmed",
-        fetch: meteredFetchWithSignal(signal),
+        fetch: pacedFetch(endpoint, signal),
       });
     }
     const createRpcEndpoint = (url: string, tier: RpcEndpoint["tier"]): RpcEndpoint => ({
@@ -258,13 +279,16 @@ export function createAdapterRuntimeContext(
     const rpcIntervalMs = config.rpcMinIntervalMs;
     let rpcRoundRobinCursor = 0;
     let nextHeliusRequestAt = 0;
+    // Pacing reserves its slot at the TRANSPORT boundary (`pacedFetch` below),
+    // which every request passes exactly once — including DLMM SDK-internal
+    // reads that used to bypass this Effect-level hook entirely (measured 20-30 ms
+    // apart while RPC_MIN_INTERVAL_MS was 6000). This wait is therefore a
+    // courtesy pre-wait: it never reserves, so a request consumes one interval
+    // whether or not its caller paced first.
     function paceRpc(endpoint: RpcEndpoint): Effect.Effect<void> {
-      return Effect.sync(() => {
-        const now = Date.now();
-        const waitMs = Math.max(0, endpoint.nextRpcStartAt - now);
-        endpoint.nextRpcStartAt = Math.max(now, endpoint.nextRpcStartAt) + rpcIntervalMs;
-        return waitMs;
-      }).pipe(Effect.flatMap(Effect.sleep));
+      return Effect.sync(() => Math.max(0, endpoint.nextRpcStartAt - Date.now())).pipe(
+        Effect.flatMap(Effect.sleep),
+      );
     }
 
     function paceAnyRpc(): Effect.Effect<void> {
