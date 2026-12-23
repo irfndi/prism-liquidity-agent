@@ -610,6 +610,14 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       launchScanPools: rt.launchScanPools,
       heldPoolAddresses: heldPools,
       candidateRotationOffset: rt.positionlessCandidateCursor,
+      // Measured-APR ordering: the cycle's ENTER slots reach the hottest
+      // measured pool first instead of whoever the universe listed first.
+      measuredAprPct: (poolAddress) => {
+        const entry = rt.poolFeeAprByAddress.get(poolAddress);
+        // Same provenance rule as the runner lane: a modeled (gecko) or
+        // fabricated (heuristic) APR never ranks a candidate.
+        return entry !== undefined && entry.measured ? entry.feeAprPct : null;
+      },
     });
     // Issue #591: positionless pools under an active deterministic safety
     // exclusion leave the scan set entirely — no getPoolState, datapi detail,

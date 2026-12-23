@@ -220,3 +220,56 @@ describe("isKnownFallingKnife (AX-X)", () => {
     );
   });
 });
+
+describe("candidate-tail ordering by measured APR", () => {
+  const aprs = new Map<string, number>([
+    ["Hot", 746.7],
+    ["Warm", 196.4],
+    ["Cold", 88.1],
+    ["Weird", Number.NaN],
+  ]);
+  const lookup = (pool: string): number | null => aprs.get(pool) ?? null;
+  const scanSet = (
+    approved: ReadonlyArray<string>,
+    market: ReadonlyArray<string>,
+    held: ReadonlyArray<string> = [],
+    resolveApr: ((pool: string) => number | null) | undefined = lookup,
+  ): Array<string> =>
+    buildActiveScanSet({
+      approvedPoolAddresses: approved,
+      marketScanPools: new Set(market),
+      autonomousCandidatePools: new Set<string>(),
+      fallenAngelCandidatePools: new Set<string>(),
+      launchScanPools: new Set<string>(),
+      heldPoolAddresses: new Set(held),
+      measuredAprPct: resolveApr,
+    });
+
+  it("orders the tail by measured APR and leaves unknown prints last", () => {
+    expect(scanSet(["Unknown", "Cold", "Hot", "Warm", "Weird"], [])).toEqual([
+      "Hot",
+      "Warm",
+      "Cold",
+      "Unknown",
+      "Weird",
+    ]);
+  });
+
+  it("keeps discovery order without a resolver and inside equal/unknown groups", () => {
+    expect(scanSet(["A", "B", "C"], [], [], undefined)).toEqual(["A", "B", "C"]);
+    expect(scanSet(["A", "B"], [], [], () => 100)).toEqual(["A", "B"]);
+    expect(scanSet(["X", "Y", "Z"], [], [], (pool) => (pool === "Z" ? 500 : null))).toEqual([
+      "Z",
+      "X",
+      "Y",
+    ]);
+  });
+
+  it("keeps held pools first and puts the measured hot pool at the head of the tail", () => {
+    // One group holds the hottest measured pool (launch pool Hot) and the
+    // coldest (watchlist Cold); ordering decides which ENTER sees a slot first.
+    expect(scanSet(["Cold"], ["Unknown"], ["Held"])).toEqual(["Held", "Cold", "Unknown"]);
+    expect(scanSet(["Hot"], ["Cold", "Unknown"])).toEqual(["Hot", "Cold", "Unknown"]);
+    expect(scanSet(["Unknown"], ["Cold"], ["Hot"])).toEqual(["Hot", "Cold", "Unknown"]);
+  });
+});

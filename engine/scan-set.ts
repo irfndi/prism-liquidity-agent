@@ -109,10 +109,42 @@ export function rotateScanCandidates(
   return [...candidates.slice(shift), ...candidates.slice(0, shift)];
 }
 
+/** Order the positionless candidate tail by MEASURED fee APR, descending.
+ * The tail is otherwise taken in discovery order, so the cycle's ENTER slots
+ * go to whichever pools the universe listed first: measured 2026-12-23, a
+ * 3-slot book filled from the first three admissible rows of a 30-pool tail
+ * while higher-APR pools in the same tail were never reached (this is the
+ * ordering half of the lane-starvation defect; the claimed-slot half lives in
+ * `engine/cycle/runner-slot-claim.ts`). Only a datapi-measured print ranks
+ * (`measured` on `poolFeeAprByAddress`) — a modeled gecko/heuristic APR is
+ * exactly what the fee gates refuse to act on. Pools with no measured print
+ * keep their discovery order at the END rather than being dropped: a cold
+ * starter still gets evaluated once the measured hot pools have had their
+ * turn. Stable in every branch, so equal-APR pools keep relative order. */
+function orderCandidatesByMeasuredApr(
+  candidates: ReadonlyArray<string>,
+  measuredAprPct: ((poolAddress: string) => number | null) | undefined,
+): Array<string> {
+  if (measuredAprPct === undefined || candidates.length < 2) return [...candidates];
+  const ranked = candidates.map((pool, index) => {
+    const apr = measuredAprPct(pool);
+    return { pool, index, apr: apr !== null && Number.isFinite(apr) ? apr : null };
+  });
+  ranked.sort((a, b) => {
+    if (a.apr === null || b.apr === null) {
+      if (a.apr === b.apr) return a.index - b.index;
+      return a.apr === null ? 1 : -1;
+    }
+    if (a.apr === b.apr) return a.index - b.index;
+    return b.apr - a.apr;
+  });
+  return ranked.map((entry) => entry.pool);
+}
+
 /** Pure active-scan-set assembly: every held pool FIRST, then the approved
  * snapshot + market top-K + eligible autonomous candidates + fallen-angel
- * candidates + launch pools (relative order inside each group preserved,
- * optionally rotated as one positionless tail by `candidateRotationOffset`).
+ * candidates + launch pools as one positionless tail, ordered by measured fee
+ * APR (unknown last) and then rotated by `candidateRotationOffset`.
  * Held pools must survive every rebuild — a pool that drops out of the
  * market top-K while a position is still open needs its protective exits
  * (timebox/max-age/fee-il) evaluated until it actually closes — and they
@@ -129,6 +161,9 @@ export function buildActiveScanSet(args: {
   readonly heldPoolAddresses: ReadonlySet<string>;
   /** Round-robin offset applied ONLY to the positionless candidate tail. */
   readonly candidateRotationOffset?: number | undefined;
+  /** Measured (datapi) fee APR per pool, for the candidate-tail ordering.
+   * Absent = discovery order (the pre-ordering behaviour). */
+  readonly measuredAprPct?: ((poolAddress: string) => number | null) | undefined;
 }): Array<string> {
   const held: Array<string> = [];
   mergePoolSet(held, args.heldPoolAddresses);
@@ -146,7 +181,8 @@ export function buildActiveScanSet(args: {
   mergePoolSet(candidates, args.launchScanPools);
   const heldSet = new Set(held);
   const positionless = candidates.filter((poolAddress) => !heldSet.has(poolAddress));
-  return [...held, ...rotateScanCandidates(positionless, args.candidateRotationOffset)];
+  const ordered = orderCandidatesByMeasuredApr(positionless, args.measuredAprPct);
+  return [...held, ...rotateScanCandidates(ordered, args.candidateRotationOffset)];
 }
 
 /** Expected-pool count for core-data accounting after a budget-skipped
