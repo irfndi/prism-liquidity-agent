@@ -659,6 +659,13 @@ const strategyTimelineFields = {
   note: str(),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
+const deployEpochThresholdFields = {
+  minPricedTrades: num({ minimum: 0, integer: true }),
+  winRateDropPp: num({ minimum: 0 }),
+  pnlDropRelative: num({ minimum: 0 }),
+  pnlDropMinUsd: num({ minimum: 0 }),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
 const reportSyntheticSettlementBreakdownFields = {
   totalJobs: num({ minimum: 0, integer: true }),
   confirmedJobs: num({ minimum: 0, integer: true }),
@@ -715,6 +722,14 @@ const reportFields = {
   lpScore: obj(lpScoreFields),
   // Additive in schema v1: optional so pre-change payloads still validate.
   strategyTimeline: optional(obj(strategyTimelineFields)),
+  deployEpochs: optional(
+    obj({
+      epochs: arr(),
+      markers: num({ minimum: 0, integer: true }),
+      thresholds: obj(deployEpochThresholdFields),
+      note: str(),
+    }),
+  ),
   economicAccounting: optional(obj(reportEconomicAccountingFields)),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
