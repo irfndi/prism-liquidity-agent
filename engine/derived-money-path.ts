@@ -101,33 +101,66 @@ export function harvestGateFloorUsd(input: {
  * operator's 24h grid (missing compounding), and a thin pool claiming every 5
  * minutes burned tx cost on every gate rejection.
  */
-/** Time for a measured accrual rate to reach the gate floor, with the units
- *  named for the audit row. `null` when either side is degenerate. */
-function waitForGateFloor(input: {
-  readonly gateFloorUsd: number | null;
+/**
+ * The position's measured fee rate in USD/ms, from the best evidence available.
+ *
+ * Preference order matters, and the first source is deliberately NOT the only
+ * one: a brand-new position has claimed nothing yet, so `realized` (claimed /
+ * age) is zero and a cadence derived from it would fall back to the static
+ * interval forever — the derivation would be inert exactly where compounding
+ * matters most. The pool's own measured fee APR × this position's size is live
+ * state from the first cycle, so a hot pool claims sooner even before it has
+ * claimed once.
+ */
+export function measuredFeeRateUsdPerMs(input: {
   readonly accruedFeesUsd: number;
   readonly ageMs: number;
-}): { readonly waitMs: number; readonly detail: string } | null {
-  const gateFloorUsd = finiteOrNull(input.gateFloorUsd);
-  const ageMs = finiteOrNull(input.ageMs);
-  const accrued = finiteOrNull(input.accruedFeesUsd);
-  if (gateFloorUsd === null || ageMs === null || accrued === null) return null;
-  if (!(ageMs > 0) || !(accrued > 0)) return null;
-  const rateUsdPerMs = accrued / ageMs;
-  const waitMs = gateFloorUsd / rateUsdPerMs;
-  if (!Number.isFinite(waitMs) || waitMs < 0) return null;
-  return {
-    waitMs,
-    detail:
-      `floor $${gateFloorUsd.toFixed(4)} / measured $${(rateUsdPerMs * DAY_MS).toFixed(4)}/day` +
-      ` over ${(ageMs / 60_000).toFixed(1)}m (accrued $${accrued.toFixed(4)})`,
-  };
+  readonly feeAprPct: number | null | undefined;
+  readonly positionSizeUsd: number;
+}): { readonly rate: number; readonly source: "realized" | "pool-apr" } | null {
+  const realized = realizedRateUsdPerMs(input.accruedFeesUsd, input.ageMs);
+  if (realized !== null) return { rate: realized, source: "realized" };
+  const aprRate = aprModelRateUsdPerMs(input.feeAprPct, input.positionSizeUsd);
+  return aprRate === null ? null : { rate: aprRate, source: "pool-apr" };
 }
 
+function positiveFinite(value: number | null | undefined): number | null {
+  const n = finiteOrNull(value);
+  return n !== null && n > 0 ? n : null;
+}
+
+function realizedRateUsdPerMs(accruedFeesUsd: number, ageMs: number): number | null {
+  const accrued = positiveFinite(accruedFeesUsd);
+  const age = positiveFinite(ageMs);
+  if (accrued === null || age === null) return null;
+  return positiveFinite(accrued / age);
+}
+
+function aprModelRateUsdPerMs(
+  feeAprPct: number | null | undefined,
+  positionSizeUsd: number,
+): number | null {
+  const aprPct = positiveFinite(feeAprPct);
+  const sizeUsd = positiveFinite(positionSizeUsd);
+  if (aprPct === null || sizeUsd === null) return null;
+  return positiveFinite(((aprPct / 100) * sizeUsd) / (365 * DAY_MS));
+}
+
+/**
+ * Claim cadence derived from the position's measured fee rate: the time for
+ * pending fees to reach the harvest-gate floor. The configured
+ * `feeClaimIntervalMs` no longer sets the cadence — it is the ceiling (never
+ * wait longer than the operator allowed) and the fallback when no rate is
+ * measurable.
+ *
+ * Rationale: the fixed cadence and the harvest gate were two policies on one
+ * question. A pool accruing the floor every four minutes was claiming on the
+ * operator's 24h grid (missing compounding), and a thin pool claiming every 5
+ * minutes burned tx cost on every gate rejection.
+ */
 export function deriveClaimIntervalMs(input: {
   readonly gateFloorUsd: number | null;
-  readonly accruedFeesUsd: number;
-  readonly ageMs: number;
+  readonly feeRateUsdPerMs: number | null;
   readonly configuredMs: number;
   readonly pollFloorMs?: number | undefined;
 }): DerivedNumber {
@@ -135,32 +168,46 @@ export function deriveClaimIntervalMs(input: {
   if (configured === null || configured < 0) {
     return staticValue("refused", 0, "FEE_CLAIM_INTERVAL_MS unusable, no cadence to fall back to");
   }
-  if (finiteOrNull(input.gateFloorUsd) === null) {
+  const gateFloorUsd = finiteOrNull(input.gateFloorUsd);
+  if (gateFloorUsd === null) {
     return staticValue(
       "refused",
       configured,
       "harvest-gate floor is not derivable (HARVEST_MAX_COST_PCT <= 0 or a non-finite cost) — keeping the configured cadence",
     );
   }
-  const measured = waitForGateFloor(input);
-  if (measured === null) {
+  const rate = positiveFinite(input.feeRateUsdPerMs);
+  if (rate === null) {
     return staticValue(
       "static-fallback",
       configured,
-      "no measured accrual yet (fees 0 or age 0) — the configured cadence is the unknown-rate fallback",
+      "no measured fee rate yet (nothing claimed and no measured pool APR) — the configured cadence is the unknown-rate fallback",
     );
   }
+  const waitMs = gateFloorUsd / rate;
+  if (!Number.isFinite(waitMs) || waitMs < 0) {
+    return staticValue("refused", configured, "measured fee rate did not yield a finite wait");
+  }
+  const detail =
+    `floor $${gateFloorUsd.toFixed(4)} / measured $${(rate * DAY_MS).toFixed(4)}/day ` +
+    `= ${Math.round(waitMs)}ms`;
+  return clampClaimWait(waitMs, input, detail);
+}
+
+/** The clamps a derived claim wait may never cross. */
+function clampClaimWait(
+  waitMs: number,
+  input: { readonly configuredMs: number; readonly pollFloorMs?: number | undefined },
+  detail: string,
+): DerivedNumber {
+  const configured = Math.max(0, finiteOrNull(input.configuredMs) ?? 0);
   const floorMs = Math.min(
     Math.max(0, finiteOrNull(input.pollFloorMs) ?? CLAIM_POLL_FLOOR_MS),
     configured,
   );
-  if (measured.waitMs < floorMs) {
-    return { value: floorMs, binding: "min-poll-floor", detail: measured.detail };
-  }
-  if (measured.waitMs > configured) {
-    return { value: configured, binding: "static-ceiling", detail: measured.detail };
-  }
-  return { value: measured.waitMs, binding: "derived", detail: measured.detail };
+  if (waitMs < floorMs) return { value: floorMs, binding: "min-poll-floor", detail };
+  if (waitMs > configured) return { value: configured, binding: "static-ceiling", detail };
+  return { value: waitMs, binding: "derived", detail };
 }
 
 /**

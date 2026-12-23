@@ -14,6 +14,7 @@ import {
   deriveSolReserves,
   formatDerivedMoneyAuditRow,
   harvestGateFloorUsd,
+  measuredFeeRateUsdPerMs,
   medianMeasured,
   type DerivedNumber,
 } from "../engine/derived-money-path.js";
@@ -44,36 +45,65 @@ describe("deriveClaimIntervalMs — the cadence follows measured accrual", () =>
 
   it("does not hold a hot pool to the operator's 24h grid (the compounding the fixed cadence threw away)", () => {
     // $10/day accrual needs ~173s of fees to reach the $0.02 floor.
-    const derived = deriveClaimIntervalMs({ ...base, accruedFeesUsd: 10, ageMs: DAY_MS });
+    const derived = deriveClaimIntervalMs({ ...base, feeRateUsdPerMs: 10 / DAY_MS });
     expect(derived.binding).toBe("derived");
     expect(derived.value).toBeLessThan(5 * 60_000);
   });
 
   it("keeps the configured interval as the CEILING so a thin pool is never polled on a derived 20-day wait", () => {
     // $0.001/day needs 20 days to reach the floor; the operator said 24h.
-    const derived = deriveClaimIntervalMs({ ...base, accruedFeesUsd: 0.001, ageMs: DAY_MS });
+    const derived = deriveClaimIntervalMs({ ...base, feeRateUsdPerMs: 0.001 / DAY_MS });
     expect(derived.binding).toBe("static-ceiling");
     expect(derived.value).toBe(24 * HOUR_MS);
   });
 
   it("clamps at the poll floor rather than deriving a sub-minute claim loop from a wild rate read", () => {
-    const derived = deriveClaimIntervalMs({ ...base, accruedFeesUsd: 1e6, ageMs: DAY_MS });
+    const derived = deriveClaimIntervalMs({ ...base, feeRateUsdPerMs: 1e6 / DAY_MS });
     expect(derived.binding).toBe("min-poll-floor");
     expect(derived.value).toBe(CLAIM_POLL_FLOOR_MS);
   });
 
   it("falls back to the configured cadence on zero accrued fees instead of deriving a 0ms interval (which would turn the claim path into an RPC loop)", () => {
-    const derived = deriveClaimIntervalMs({ ...base, accruedFeesUsd: 0, ageMs: DAY_MS });
+    const derived = deriveClaimIntervalMs({ ...base, feeRateUsdPerMs: null });
     expect(derived.binding).toBe("static-fallback");
     expect(derived.value).toBe(24 * HOUR_MS);
     expect(derived.value).toBeGreaterThan(0);
   });
 
   it("refuses when the gate floor itself is unpriceable rather than inventing a cadence", () => {
-    const derived = deriveClaimIntervalMs({ ...base, gateFloorUsd: null, accruedFeesUsd: 1, ageMs: DAY_MS });
+    const derived = deriveClaimIntervalMs({ ...base, gateFloorUsd: null, feeRateUsdPerMs: 1 / DAY_MS });
     expect(derived.binding).toBe("refused");
     expect(derived.value).toBe(24 * HOUR_MS);
     expect(derived.reason).toBeTruthy();
+  });
+});
+
+describe("measuredFeeRateUsdPerMs — the rate has a live source before the first claim", () => {
+  it("falls back to the pool's measured APR once realized accrual is zero, instead of deadlocking the cadence on a never-claimed position", () => {
+    const measured = measuredFeeRateUsdPerMs({
+      accruedFeesUsd: 0,
+      ageMs: 2 * HOUR_MS,
+      feeAprPct: 3_650,
+      positionSizeUsd: 100,
+    });
+    expect(measured?.source).toBe("pool-apr");
+    // 3,650% APR on $100 = $10/day.
+    expect(measured!.rate * DAY_MS).toBeCloseTo(10, 6);
+  });
+
+  it("prefers the position's own realized rate over the pool model once it has claimed", () => {
+    const measured = measuredFeeRateUsdPerMs({
+      accruedFeesUsd: 1,
+      ageMs: 2 * HOUR_MS,
+      feeAprPct: 3_650,
+      positionSizeUsd: 100,
+    });
+    expect(measured?.source).toBe("realized");
+    expect(measured!.rate * DAY_MS).toBeCloseTo(12, 6);
+  });
+
+  it("returns null when neither source is usable, rather than a zero rate", () => {
+    expect(measuredFeeRateUsdPerMs({ accruedFeesUsd: 0, ageMs: 0, feeAprPct: null, positionSizeUsd: 0 })).toBeNull();
   });
 });
 

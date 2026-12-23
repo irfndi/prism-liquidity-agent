@@ -32,6 +32,12 @@ const PrepFeeMetadataSchema = Schema.Struct({
   prepReceipts: Schema.optional(Schema.Array(PrepFeeReceiptSchema)),
 });
 const PrepFeeMetadataJson = Schema.fromJsonString(PrepFeeMetadataSchema);
+/** A row written by a caller that pre-stringified its metadata arrives as a
+ *  JSON string containing a JSON string; accept both shapes rather than
+ *  silently contributing no samples. */
+const PrepFeeMetadataLoose = Schema.fromJsonString(
+  Schema.Union([PrepFeeMetadataSchema, Schema.String]),
+);
 
 /**
  * Confirmed prep-swap fees out of one ENTER event's metadata. Deliberately
@@ -41,7 +47,12 @@ const PrepFeeMetadataJson = Schema.fromJsonString(PrepFeeMetadataSchema);
 function readPrepReceiptFees(metadata: string): number[] {
   let parsed: Schema.Schema.Type<typeof PrepFeeMetadataSchema>;
   try {
-    parsed = Schema.decodeUnknownSync(PrepFeeMetadataJson)(metadata);
+    const loose = Schema.decodeUnknownSync(PrepFeeMetadataLoose)(metadata);
+    if (Schema.is(Schema.String)(loose)) {
+      parsed = Schema.decodeUnknownSync(PrepFeeMetadataJson)(loose);
+    } else {
+      parsed = loose;
+    }
   } catch {
     return [];
   }

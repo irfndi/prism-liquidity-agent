@@ -19,6 +19,7 @@ import {
   deriveSolReserves,
   formatDerivedMoneyAuditRow,
   harvestGateFloorUsd,
+  measuredFeeRateUsdPerMs,
   type DerivedMoneySnapshot,
   type DerivedNumber,
 } from "../derived-money-path.js";
@@ -40,6 +41,24 @@ interface SolCostSamples {
 }
 
 const EMPTY_SAMPLES: SolCostSamples = { entryOverheadsUsd: [], prepTxFeesUsd: [] };
+
+/**
+ * The median of the per-position derivations, reported as the cycle-level
+ * value — with the binding/reason of the value that landed in the middle, so
+ * a book where every position fell back says so instead of reporting a single
+ * measured position as if it spoke for the book. `empty` is the answer when no
+ * position is tracked.
+ */
+function medianDerived(values: readonly DerivedNumber[], empty: DerivedNumber): DerivedNumber {
+  if (values.length === 0) return empty;
+  const sorted = [...values].sort((a, b) => a.value - b.value);
+  const median = sorted[Math.floor(sorted.length / 2)]!;
+  if (values.length === 1) return median;
+  return {
+    ...median,
+    detail: `${median.detail} (median over ${values.length} position(s))`,
+  };
+}
 
 function readSolCostSamples(rt: LiveProgramRuntime): Effect.Effect<SolCostSamples, never> {
   const read = rt.db.getMeasuredSolCostSamples;
@@ -83,38 +102,44 @@ export function refreshDerivedMoney(
       configuredMinEntryLamports: rt.config.solMinEntryLamports ?? 0,
       configuredGasReserveLamports: rt.config.solGasReserveLamports ?? 0,
     });
-    // The cycle-level row has no position of its own: it reports the
-    // unknown-measurement answer (the static fallback), which is what a
-    // measurement-less caller would get. Per-position rows below carry the
-    // measured value. Sizing a ticket the cycle does not yet have would be a
-    // fabricated input, so the ENTER floor is reported at the ticket floor.
-    const ticketUsd = rt.entryFloorUsd();
+    // The cycle-level row reports the MEDIAN of the per-position derivations over
+    // the tracked book, so it describes live state rather than a placeholder.
+    // The ENTER floor is priced at the ticket the policy would actually grant
+    // (`maxEntrySizeUsdFor`), never at a size the cycle does not have.
+    const nowMs = Date.now();
+    const ticketUsd = rt.maxEntrySizeUsdFor(rt.currentEquityUsd());
     rt.derivedMoney = {
       costs,
       gateFloorUsd,
       entryFloorUsd: ticketUsd,
       holdingDays,
     };
+    const positions = Array.from(rt.trackedPositions.values());
     const snapshot: DerivedMoneySnapshot = {
-      claimInterval: deriveClaimIntervalMs({
-        gateFloorUsd,
-        accruedFeesUsd: 0,
-        ageMs: 0,
-        configuredMs: rt.config.feeClaimIntervalMs,
-      }),
+      claimInterval: medianDerived(
+        positions.map((pos) => claimIntervalMsForPosition(rt, pos, nowMs)),
+        deriveClaimIntervalMs({
+          gateFloorUsd,
+          feeRateUsdPerMs: null,
+          configuredMs: rt.config.feeClaimIntervalMs,
+        }),
+      ),
       expectedProfitMinNet: deriveExpectedProfitMinNetUsd({
         positionSizeUsd: ticketUsd,
         holdingDays,
         costs,
         configuredUsd: rt.config.expectedProfitMinNetUsd ?? 0,
       }),
-      rebalanceInterval: deriveRebalanceIntervalMs({
-        ageMs: 0,
-        accruedFeesUsd: 0,
-        positionSizeUsd: ticketUsd,
-        costs,
-        configuredMs: rt.config.minRebalanceIntervalMs,
-      }),
+      rebalanceInterval: medianDerived(
+        positions.map((pos) => rebalanceIntervalMsForPosition(rt, pos, nowMs)),
+        deriveRebalanceIntervalMs({
+          ageMs: 0,
+          accruedFeesUsd: 0,
+          positionSizeUsd: ticketUsd,
+          costs,
+          configuredMs: rt.config.minRebalanceIntervalMs,
+        }),
+      ),
       solMinEntry: reserves.minEntry,
       solGasReserve: reserves.gasReserve,
     };
@@ -124,19 +149,30 @@ export function refreshDerivedMoney(
   }).pipe(Effect.catchCause(() => Effect.void));
 }
 
-/** Claim cadence for one position, from its own measured accrual rate. */
+/**
+ * Claim cadence for one position, from its measured fee rate — its own realized
+ * accrual once it has claimed, else the pool's measured fee APR against this
+ * position's size.
+ */
 export function claimIntervalMsForPosition(
   rt: LiveProgramRuntime,
   position: {
+    readonly poolAddress: string;
     readonly timestamp: number;
     readonly cumulativeFeesClaimedUsd: number;
+    readonly depositedUsd: number;
   },
   nowMs: number,
 ): DerivedNumber {
-  return deriveClaimIntervalMs({
-    gateFloorUsd: rt.derivedMoney.gateFloorUsd,
+  const measured = measuredFeeRateUsdPerMs({
     accruedFeesUsd: position.cumulativeFeesClaimedUsd,
     ageMs: Math.max(nowMs - position.timestamp, 0),
+    feeAprPct: rt.poolFeeAprByAddress.get(position.poolAddress)?.feeAprPct,
+    positionSizeUsd: position.depositedUsd,
+  });
+  return deriveClaimIntervalMs({
+    gateFloorUsd: rt.derivedMoney.gateFloorUsd,
+    feeRateUsdPerMs: measured?.rate ?? null,
     configuredMs: rt.config.feeClaimIntervalMs,
   });
 }
