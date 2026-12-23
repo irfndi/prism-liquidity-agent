@@ -1,0 +1,154 @@
+// The Lean laws in `native/lean/PrismFormal/Laws.lean` (`pool_score_*`), replayed
+// against the Blood port so all three oracles carry the same named checks.
+// `fixtures/pool-score-cases.json` carries the full boundary sweep; these are the
+// hand-named cases a reader can trace back to the Lean theorems one by one.
+namespace prism_kernels
+
+test "healthy pool takes no penalty" {
+    let p = PenaltyInput {
+        depth_known: true, depth_usd: 1_000_000, turnover_milli: 1_000,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 168, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 1_000_000,
+    }
+    assert pool_score_penalty_bps(p) == 10_000
+}
+
+test "fee inside the configured band takes no penalty" {
+    let p = PenaltyInput {
+        depth_known: true, depth_usd: 2_000_000, turnover_milli: 50,
+        fee_bps: 319, fee_ceiling_bps: 469, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 100_000,
+    }
+    assert pool_score_penalty_bps(p) == 10_000
+}
+
+test "fee above the configured ceiling takes the fee tier" {
+    let p = PenaltyInput {
+        depth_known: true, depth_usd: 2_000_000, turnover_milli: 50,
+        fee_bps: 470, fee_ceiling_bps: 469, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 100_000,
+    }
+    assert pool_score_penalty_bps(p) == 6_000
+}
+
+test "unmeasured fees are never penalized" {
+    let p = PenaltyInput {
+        depth_known: true, depth_usd: 2_000_000, turnover_milli: 50,
+        fee_bps: 9_999, fee_ceiling_bps: 200, fees_measured: false, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 100_000,
+    }
+    assert pool_score_penalty_bps(p) == 10_000
+}
+
+test "thin quota tier" {
+    let p = PenaltyInput {
+        depth_known: true, depth_usd: 43, turnover_milli: 4_651_162,
+        fee_bps: 200, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 200_000,
+    }
+    assert pool_score_penalty_bps(p) == 2_500
+}
+
+test "thin mid tier" {
+    let p = PenaltyInput {
+        depth_known: true, depth_usd: 3_000, turnover_milli: 10,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 1_000,
+    }
+    assert pool_score_penalty_bps(p) == 7_500
+}
+
+test "unknown depth is never thin" {
+    let p = PenaltyInput {
+        depth_known: false, depth_usd: 0, turnover_milli: 0,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: false,
+        age_hours: 0, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 0,
+    }
+    assert pool_score_penalty_bps(p) == 10_000
+}
+
+test "turnover extreme tier" {
+    let p = PenaltyInput {
+        depth_known: true, depth_usd: 1_000_000, turnover_milli: 20_000,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 20_000_000,
+    }
+    assert pool_score_penalty_bps(p) == 5_000
+}
+
+test "turnover elevated tier" {
+    let p = PenaltyInput {
+        depth_known: true, depth_usd: 1_000_000, turnover_milli: 6_000,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 6_000_000,
+    }
+    assert pool_score_penalty_bps(p) == 7_500
+}
+
+test "young pool tier" {
+    let p = PenaltyInput {
+        depth_known: true, depth_usd: 1_000_000, turnover_milli: 1_000,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 0, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 1_000_000,
+    }
+    assert pool_score_penalty_bps(p) == 7_000
+}
+
+test "day old pool tier" {
+    let p = PenaltyInput {
+        depth_known: true, depth_usd: 1_000_000, turnover_milli: 1_000,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 12, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 1_000_000,
+    }
+    assert pool_score_penalty_bps(p) == 8_500
+}
+
+test "insufficient history tier" {
+    let p = PenaltyInput {
+        depth_known: true, depth_usd: 1_000_000, turnover_milli: 1_000,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: true, valid_snapshots: 1, volume24h_usd: 1_000_000,
+    }
+    assert pool_score_penalty_bps(p) == 9_000
+}
+
+test "final with no penalty is identity" {
+    assert pool_score_final(7_500, 10_000) == 7_500
+}
+
+test "final quarters a thin-quota score" {
+    assert pool_score_final(7_500, 2_500) == 1_875
+}
+
+test "final clamps at 100" {
+    assert pool_score_final(20_000, 10_000) == 10_000
+}
+
+test "worst tier wins" {
+    // thin 2500, turnover 5000, fee 6000, wash 5000, young 7000, history 9000
+    let p = PenaltyInput {
+        depth_known: true, depth_usd: 43, turnover_milli: 20_000,
+        fee_bps: 0, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 0, snapshots_provided: true, valid_snapshots: 0, volume24h_usd: 100_001,
+    }
+    assert pool_score_penalty_bps(p) == 2_500
+}
+
+test "penalty never exceeds none" (seed: u64, mut random: std.Tape) {
+    let p = PenaltyInput {
+        depth_known: random.pick(2) == 0,
+        depth_usd: random.pick(2_000_000),
+        turnover_milli: random.pick(30_000),
+        fee_bps: random.pick(10_000),
+        fee_ceiling_bps: random.pick(1_000),
+        fees_measured: random.pick(2) == 0,
+        age_known: random.pick(2) == 0,
+        age_hours: random.pick(2_000),
+        snapshots_provided: random.pick(2) == 0,
+        valid_snapshots: random.pick(24),
+        volume24h_usd: random.pick(50_000_000),
+    }
+    let bps = pool_score_penalty_bps(p)
+    assert bps <= 10_000
+    assert pool_score_final(random.pick(20_000), bps) <= 10_000
+}

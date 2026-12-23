@@ -1,0 +1,219 @@
+# Blood migration: dual lane
+
+Status: **stage 0 complete (measured), stage 1 not started.** Blood is a second lane that
+runs beside the shipped TypeScript and Rust; nothing here replaces, deletes, or wires into
+a runtime path. The lane advances one module at a time, and a module only leaves the old
+lane when its parity gate is green.
+
+Blood: <https://blood-lang.org/> · source <https://github.com/anomalyco/blood>
+
+## What Blood is, in its own terms
+
+A self-hosting systems language that compiles to native code and WebAssembly: memory safety
+by an ownership checker with no garbage collector and no lifetime parameters, declared
+effects (`needs { std.sys.Fs }`) and failures (`fails { … }`) resolved at compile time,
+refinement/contract clauses (`ensures`), property-based testing that shrinks failures, and
+model checking through the `pkg/verify` library. `@derive` does JSON/CLI/HTTP code
+generation at compile time. The standard library ships native UI, TUI, SQL, HTTP, image and
+compression packages in the same repository.
+
+Its README carries the two warnings this plan is built around:
+
+> Blood is early pre-alpha and will change a lot, with no backward compatibility before 1.0.
+> The ownership checker has known gaps. The cryptography and TLS are unaudited. **Do not use
+> them in production.**
+
+Pre-1.0 means no compatibility layer, no deprecation cycle, and a compiler that changes
+semantics between releases. A Blood module is a live dependency on someone else's
+pre-alpha, which is exactly why it starts on kernels with a numeric oracle.
+
+## Measured toolchain spike
+
+Machine: Ubuntu 24.04, x86-64, 2 vCPU, 7 GiB RAM behind a 6.6 GiB cgroup cap, Clang 18.1.3,
+glibc 2.39. Numbers are wall clock from this box, not vendor claims.
+
+| Step | Result |
+|---|---|
+| Prebuilt install (`tools/install/install.sh`) | 5.4 s, 229 MB at `~/.blood/toolchains/v0.0.20`, checksum-verified |
+| `blood --version` | `blood 0.0.20 (#46d1449e, store vintage #c0ae8ad1)` |
+| `git clone --depth 1` of the repo | 12.7 s, 7,068 files |
+| `blood new hello && blood test` | 0.7 s, 1 test passed |
+| `blood check` on this package (cold / warm) | 7.2 s / 1.4 s |
+| `blood test` on this package, 17 tests | 1.5 s warm |
+| `blood lint` on this package | 0.9 s, 0 findings |
+| `blood build` of this package (cold store / warm) | 2.08 s / ~1.6 s, 264 KB binary, 293 MB peak RSS, 79 MB store |
+| Parity run: 312 fixture rows | 4–6 ms (52k–78k rows/s) |
+| **Compiler self-build from source** | **did not complete: OOM-killed twice** |
+
+Toolchain requirements actually exercised here:
+
+- **No Rust, no LLVM build, no Nix.** The prebuilt path is a tarball plus a symlink; the
+  compiler is written in Blood and self-hosts.
+- **Clang 16+ is required to emit native code.** With `BLOOD_CC=/nonexistent-clang`,
+  `blood build` fails closed: `[lower] rejected emit: could not start /nonexistent-clang`.
+  `blood test --engine vm` still passes without Clang, which is what makes the check/test
+  legs of CI usable on a runner without a toolchain.
+- glibc 2.27+ on Linux x86-64 (2.39 here); `x86-64-v3` CPU baseline.
+
+The one hard failure, verbatim and unworked-around:
+
+```
+[  358.247467] Memory cgroup out of memory: Killed process 3144 (blood)
+    total-vm:7637896kB, anon-rss:6928840kB
+Memory cgroup out of memory: Killed process 3130 (bash)
+```
+
+That was `blood build blood.drive.main` (a release self-build of the compiler) after 287 s
+at default parallelism; `BLOOD_JOBS=1` was killed again (exit 137). **The compiler self-build
+peaks above 6.6 GiB and needs a larger machine.** Building the compiler from source is
+therefore not part of this migration's toolchain; the released prebuilt toolchain is, and it
+is the only Blood artifact any Prism build touches.
+
+Friction worth knowing before writing Blood:
+
+- The syntax is strict and the diagnostics are good, but the idioms are unfamiliar: `let mut`
+  was removed (locals are mutable until borrowed), a `///` block must attach to the item
+  immediately below it, a catch arm cannot `fail` (use `try { f()? } catch { … => return … }`
+  in `main`), and a public function with four `bool` parameters trips `bool_param_flag`, so
+  the flags travel in a struct.
+- `blood lint` exits non-zero on warnings, including an advice-tier one; there is no per-rule
+  allow flag, so the fix is to satisfy the lint, not to suppress it.
+
+## Viable now vs. not viable yet
+
+**Viable now** — pure, deterministic, integer-domain logic where a second oracle is cheap:
+
+- Integer kernels and economic formulas already proven in Lean (the tier/clamp family in
+  `engine/pool-score.ts`): a third implementation is a real cross-check because a
+  three-way disagreement localizes a bug faster than two.
+- Model checking as an independent oracle (`pkg/verify`) for invariants the TS tests
+  approximate with property tests, where the state space is small and finite.
+- Offline analysis and reporting tools: fixture generators, ledger math, backtest reducers —
+  the batch shapes in `bench/` and `scripts/`.
+- Eventually the terminal UI (`pkg/tui`, `pkg/terminal` exist in-tree) and the native UI
+  library, which is the most opinionated and least audited part of anything we ship and the
+  part with no crypto exposure.
+
+**Not viable yet** — anything that holds value, identity, or a secret:
+
+- **Keys, signing, wallets, settlement.** `std.crypto`, BLAKE3 in `std.hash`, `pkg/bls`,
+  `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `pkg/jwt` are unaudited, and the ownership
+  checker has known gaps. A signing path is the one place where "unaudited" is disqualifying
+  regardless of how good the code looks.
+- **TLS and RPC auth.** `pkg/tls`, `pkg/tls/io`, `pkg/http/tls` are unaudited; a Solana RPC
+  endpoint carrying an API key is a credential path. Terminate TLS in front of Blood if it
+  ever happens, and do not hold the key in Blood.
+- **SQLite, the position ledger, and the paper ledger.** `pkg/bsqlite` exists, but this
+  ledger is the accounting record of real money and every row has a Rust/TS consumer. The
+  migration risk is not "can Blood open the DB", it is "two writers with two transactional
+  models on one ledger".
+- **The Solana client.** Account decoding, transaction assembly and the RPC surface are the
+  TypeScript lane by design; they are where the crash surface and the money are.
+- **Anything on the `prism` hot path.** Until a module's parity gate is green and has run
+  under observation, it stays where it is.
+
+## Staged order
+
+Each stage is independently revertible and does not start until the previous gate is green.
+
+1. **Stage 0 — toolchain + one kernel + parity (this change).** The Blood port of
+   `pool_score_penalty_bps` / `pool_score_final`, a fixture table generated from the TS
+   oracle, a diff harness, and a non-blocking CI job. No runtime wiring, no file deleted.
+2. **Stage 1 — widen the kernel lane.** Port the remaining kernels that already have Lean
+   twins in `native/lean/PrismFormal/Kernels.lean`, one at a time, each with the same
+   fixture + parity treatment. Still nothing runs in production; this measures how much of
+   the kernel surface Blood holds without friction.
+3. **Stage 2 — Rust host (`native/rust/`).** The host is a single binary with profiles and no
+   crypto of its own, so it is the first real replacement target. Prerequisites: stage 1
+   parity green for the kernels the host calls, an entry-point shim so both hosts can run
+   against the same config, and a measured comparison on CPU/RSS per deploy (the repo already
+   requires that after every deploy).
+4. **Stage 3 — terminal UI (`cli/tui.tsx`, `cli/tui-command.ts`).** A pure presentation
+   surface reading the same state; a rendering diff plus a keyboard-interaction test is the
+   gate. It has no money paths, which is why it comes before tooling that touches the ledger.
+5. **Stage 4 — general tooling and infrastructure.** Scripts, offline analysis, report
+   generators: lowest risk, highest churn, and the place where Blood's compile-time effects
+   and `blood test` skip advantage pay off most.
+6. **Stage 5 — evidence-based retirement.** A module's old implementation is deleted only
+   after the parity gate has held through a full release cycle, and only when the Blood leg
+   is the one actually shipping. Until then both lanes exist.
+
+Lean and TLA+ stay. They are the proof lanes, not migration targets: a Blood port is
+another implementation to check against the proved model, never a replacement for the proof.
+
+## The parity gate
+
+A leg may not switch until all four hold:
+
+1. **Fixture parity.** A committed fixture table of inputs and expected outputs generated
+   from the incumbent implementation; the new leg must reproduce every expected value. The
+   gate fails on a stale fixture too, so it cannot pass by drifting along with a change to
+   the incumbent.
+2. **Negative control.** The gate must demonstrably fail when the new leg is wrong. Proven
+   here by mutating a tier constant (`2_500` to `2_600`): 40 of 312 rows diverge and the
+   harness exits 1. A gate that cannot fail is decoration.
+3. **Metamorphic/law checks in the new language.** The laws the Lean twin states must exist
+   as tests in the new leg, so the new language's own test runner checks them.
+4. **Observation.** For a module that does real work (host, TUI), the parity above plus a
+   measured run under observation: CPU/RSS per deploy, and for a decision path a shadow
+   comparison of decisions over recorded inputs.
+
+Until all four hold, the new leg is informative only. Stage 0 satisfies (1)–(3) for the
+pool-score kernels and deliberately not (4), because nothing runs it.
+
+## Stop conditions
+
+A module stays in Rust or TypeScript, with this document recording why, when any of these is
+true:
+
+- **The new leg needs a dependency that is unaudited or absent** (crypto, TLS, the Solana
+  client, the wallet, the position ledger) — value-bearing or credential-bearing code is
+  disqualified today regardless of parity.
+- **The permanent projection outgrows the kernel.** If a "kernel" port needs float→integer
+  projection logic in the host to stay faithful, the numbers being compared are no longer the
+  numbers production computes. Keep it in TS.
+- **Parity needs a shim that changes the contract.** If making Blood agree requires the
+  incumbent to be redefined, the port is not a port.
+- **Compiler churn costs more than the port buys.** If a Blood release breaks the leg between
+  our own releases, and the time to re-green exceeds the value of the second oracle, freeze
+  the lane and record the version it last worked at.
+- **Toolchain friction blocks a machine class.** A leg that cannot be built on a standard CI
+  runner, or that needs more memory than the smallest supported box has (as the compiler
+  self-build does above), is not a lane we can maintain.
+- **The proof lanes already cover it cheaply.** If Lean proves the property and the TS tests
+  check the projection, a third implementation adds maintenance, not confidence.
+
+## Stage 0 in this repository
+
+- `native/blood/prism_kernels.blood` — the ported kernels, tier ladder in the same order as
+  the Lean `let` chain, plus a fixture-driven CLI (`prism-blood-kernels CASES.json OUT.json`).
+- `native/blood/kernel_tests.blood` — the named Lean laws replayed as Blood tests, one
+  property test for the total bound (`penalty ≤ 10000`, `final ≤ 10000`).
+- `native/blood/fixtures/pool-score-cases.json` — 312 generated cases: boundary sweeps on both
+  sides of every tier threshold, worst-tier-wins combinations, unknown-input cases (depth,
+  age, fees), and a seeded random sweep.
+- `scripts/blood/gen-pool-score-fixtures.ts` — regenerates the table from the TS oracle.
+- `scripts/blood/parity.ts` — the gate: checks the fixture is still current, runs the Blood
+  binary, diffs every row. Skips with one warning when no toolchain is present; fails closed
+  when `BLOOD_PARITY_REQUIRED=1`.
+- `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
+  every step is `continue-on-error`, the job is not a required check, and it runs weekly as
+  an upstream-drift canary. It cannot turn `main` red.
+
+Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing at a build).
+
+The TS seam this gates is exported from `engine/pool-score.ts`: `poolScorePenaltyBps` and
+`poolScoreFinalCenti` are the same functions the live score path calls, so the fixture is a
+snapshot of production behaviour rather than of a test double.
+
+## Recommendation
+
+Blood's first real takeover should be **the integer kernel surface, then the TUI, then the
+Rust host** — in that order, and only the kernel surface is proven viable today. The kernel
+port cost about an afternoon, compiles in seconds, and immediately produced a third opinion on
+numbers that decide whether money moves. The TUI is the largest body of code with no crypto
+and no ledger writes, so it is the biggest safe win once the pre-alpha stabilizes. The Rust
+host is closer than the TUI in risk only because its surface is smaller — but it touches the
+config and the RPC boundary, so it moves after the kernel lane has run clean through a
+release. Keys, signing, settlement, RPC auth and the SQLite ledger stay in TypeScript, and
+that is not a temporary judgement: the audit gap is the reason.

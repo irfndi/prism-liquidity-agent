@@ -42,6 +42,7 @@ Direction of record: this section, plus the Lean kernels/laws in `native/lean/Pr
 - **Local-first setup**: no register/cloud account required; Helius key (+ optional System One / Cloudflare credentials) in `.env`.
 - **Lean workflow**: encode invariants as theorems in `native/lean/PrismFormal/Laws.lean` over kernels in `native/lean/PrismFormal/Kernels.lean`, and run `bun run verify:lean` before commit (drives `lake build` in `native/lean`; zero `sorry`); the compiled `prism-kernels` exe is the probe surface prismd + parity tests shell. TLA+ verification is pure Everystate with ZERO Java (`bun run verify:tla`; no JDK, no mutable jar download). Maintain the pstack `.opencode/skills/verify-*` skills alongside any guarded change (see Testing).
 - **System One (Clef-2) is soft-only**: calibrated probabilistic judgments via the Cloudflare Workers AI REST endpoint called directly from the local process (no Worker deployment); shadow-only by default, deepen only on measured expectancy lift — vendor benchmarks are not proof; never drives ENTER/EXIT and never overrides hard EXITs/LAWS (the one paper-only soft gate is the stress halve, see System One below).
+- **Blood lane (dual lane, opt-in per module)**: Blood (`native/blood/`) is a SECOND lane for integer kernels, the TUI and general tooling — never a replacement, and never on a runtime path until its parity gate is green. Stage 0 ports `pool_score_penalty_bps`/`pool_score_final` 1:1 against a fixture table generated from the TS oracle; `bun run verify:blood` diffs the two (skips with a warning when no Blood toolchain is present) and `.github/workflows/blood-parity.yml` is deliberately NON-BLOCKING (pre-alpha, no back-compat before 1.0, unaudited crypto/TLS). Keys, signing, wallets, settlement, RPC auth and the SQLite ledger stay in TS/Rust. Staged order, parity gate and stop conditions: `docs/blood-migration.md`.
 - **Box ops**: one binary, many profiles (`~/.config/prism-*`); measure CPU/RSS after every deploy.
 - **Cloudflare data (D1/KV/R2/Vectorize) stays** until exported and verified — never destroy in this wave.
 
@@ -62,6 +63,7 @@ bun run docs:audit    # agent-facing doc claims vs repo truth
 bun run knip          # dead-code audit (knip; shrink-only .knip-suppressions.json)
 bun run verify:lean   # Lean 4 kernels + proofs (lake build)
 bun run verify:tla    # pure Everystate TLA+ (ZERO Java; fixed + negative controls)
+bun run verify:blood  # TS <-> Blood kernel parity (optional lane; skips without a Blood toolchain)
 bun run verify        # full gate: toolchain, boundaries, lint/format/docs, Lean, tests, Rust, TLA+
 ```
 
