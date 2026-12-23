@@ -129,7 +129,7 @@ function finalizePaperEnterPosition(
       signalTimestamp: args.signalTimestamp,
       signalSnapshotId: args.signalSnapshotId,
       paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
-      entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd) ?? deps.solPriceUsd ?? null,
+      entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
       cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
     });
     deps.trackedPositions.set(pos.positionId, pos);

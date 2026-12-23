@@ -256,7 +256,10 @@ interface PaperPositionInput {
   readonly signalTimestamp?: number | undefined;
   readonly signalSnapshotId?: number | undefined;
   readonly paperExitedAt?: number | null | undefined;
-  /** SOL price at entry for SOL-denominated realized PnL (config price in paper). */
+  /** SOL price at entry for SOL-denominated realized PnL — a validated cycle
+   *  price only, never the static config fallback (#620): a config price
+   *  paired with a live exit price turns a denomination ratio into a phantom
+   *  SOL move. Unknown stamps NULL, which disables SOL-denominated figures. */
   readonly entrySolPriceUsd?: number | null | undefined;
   /** True when entrySolPriceUsd came from a validated dynamic cycle price. */
   readonly cumulativeFlowsSolTracked?: boolean | undefined;
@@ -668,7 +671,7 @@ export function savePaperLadderLeg(
       entrySingleSidedSide: deps.entrySingleSidedSide,
       signalTimestamp,
       signalSnapshotId,
-      entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd) ?? deps.solPriceUsd ?? null,
+      entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
       cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
     });
     deps.trackedPositions.set(pos.positionId, pos);
