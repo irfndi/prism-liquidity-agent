@@ -381,11 +381,52 @@ describe("doctor checks", () => {
     expect(live.message).toContain("prism status");
   });
 
+  it("entry-cap show warning uses the CAPITAL_TIER ceiling the runtime will apply", () => {
+    // CAPITAL_TIER=large sets MAX_ENTRY_SIZE_USD to $500 at parse time, so a
+    // $600 minimum ticket cannot be funded — the warning must compare against
+    // $500, not the loader default the operator's tier overrides.
+    const layers = {
+      rawEnv: {
+        CAPITAL_TIER: "large",
+        MIN_ENTRY_SIZE_USD: "600",
+        MAX_ENTRY_SIZE_PCT: "0",
+        PAPER_PORTFOLIO_USD: "10000",
+      },
+      dotEnv: new Map<string, string>(),
+      toml: new Map<string, string>(),
+      db: new Map<string, string>(),
+    };
+    expect(entryCapShowWarning(layers)).toContain("MAX_ENTRY_SIZE_USD $500.00");
+  });
+
+  it("entry-cap show warning names the percentage ceiling when it is what binds", () => {
+    // MAX_ENTRY_SIZE_PCT has a non-zero default (0.05), so on a $60 book the
+    // percentage ceiling is $3 and THAT is the constraint an operator has to
+    // resolve — the warning must say so rather than blame the static cap.
+    const warning = entryCapShowWarning({
+      rawEnv: {
+        MIN_ENTRY_SIZE_USD: "25",
+        MAX_ENTRY_SIZE_USD: "25",
+        MAX_PER_POOL_ALLOCATION_PCT: "0.4",
+        PAPER_PORTFOLIO_USD: "60",
+      },
+      dotEnv: new Map<string, string>(),
+      toml: new Map<string, string>(),
+      db: new Map<string, string>(),
+    });
+    expect(warning).toContain("MAX_ENTRY_SIZE_PCT 5.0% ($3.00)");
+    expect(warning).toContain("raise MAX_ENTRY_SIZE_PCT");
+    expect(warning).toContain("needs user approval");
+  });
+
   it("entry-cap show warning flags paper config and static lane cap conflicts", () => {
     const layers = {
       rawEnv: {
         MIN_ENTRY_SIZE_USD: "25",
         MAX_ENTRY_SIZE_USD: "25",
+        // Pinned off so the conflict under test is the STATIC lane cap one;
+        // the percentage ceiling has a non-zero default and would bind first.
+        MAX_ENTRY_SIZE_PCT: "0",
         MAX_PER_POOL_ALLOCATION_PCT: "0.4",
         PAPER_PORTFOLIO_USD: "60",
       },

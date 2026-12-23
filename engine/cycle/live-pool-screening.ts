@@ -906,6 +906,9 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           consecutiveAboveFloor: runnerConsecutiveCount,
           confirmCycles: rt.config.marketScanRunnerConfirmCycles,
           aprOutlier: runnerAprOutlier,
+          // Screening only asks whether the exemption's size cap is ENABLED
+          // (nonzero); the equity-scaled clamp is applied at entry sizing via
+          // rt.runnerMaxSizeUsdFor.
           maxSizeUsd: rt.config.marketScanMintAuthorityRunnerMaxSizeUsd,
           freezeDisabled: auth !== null && auth.freezeAuthority === null,
           holders: holdersFor(mint),
@@ -1085,7 +1088,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           tvlUsd: pool.tvlUsd,
         },
         stablecoinMints: rt.config.stablecoinMints ?? new Set<string>(),
-        ticketUsd: rt.config.maxEntrySizeUsd ?? 500,
+        ticketUsd: rt.maxEntrySizeUsdFor(rt.currentEquityUsd()),
         lane,
         rugcheckBaseUrl,
       }),

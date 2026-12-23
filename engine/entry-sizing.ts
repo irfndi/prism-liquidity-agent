@@ -31,8 +31,25 @@ export function splitTwoSidedEntryLegsUsd(positionSizeUsd: number): TwoSidedEntr
 }
 /** Fraction of pool TVL the conservative entry size may use. */
 export const ENTRY_SIZE_TVL_FRACTION = 0.005;
-/** Hard dollar ceiling on a normal (conservative) entry. */
+/**
+ * Fallback dollar ceiling for a normal (conservative) entry when the caller
+ * supplies no configured cap. Kept at the historic $500 so a caller without
+ * config behaves exactly as before; the CONFIGURED ceiling is
+ * `MAX_ENTRY_SIZE_USD`, whose shipped default is the absolute clamp below.
+ */
 export const ENTRY_SIZE_CAP_USD = 500;
+/**
+ * The ONE flat number in the sizing path: the absolute per-ticket clamp that
+ * no configured percentage can cross. Every operating ceiling is now a
+ * fraction of live equity (`MAX_ENTRY_SIZE_PCT`, `CAPITAL_PER_POSITION_PCT`),
+ * so this exists solely to bound a pathological input — a mis-set percentage
+ * or a bad equity read — rather than to size anything at a normal book.
+ *
+ * $10,000 is ~100x the largest ticket this engine has ever measured on-chain
+ * and binds only once a 5%-of-equity ceiling exceeds it, i.e. above a $200k
+ * book. Raising it is the operator's explicit choice; no percentage can.
+ */
+export const MAX_TICKET_ABSOLUTE_USD = 10_000;
 /** Minimum entry size worth submitting, normal and redeploy paths alike. */
 export const ENTRY_SIZE_FLOOR_USD = 10;
 
@@ -112,6 +129,25 @@ export function dynamicMaxEntrySizeUsd(input: {
   const equity = nonNegativeFinite(input.equityUsd);
   const dynamicMax = pct > 0 && equity > 0 ? equity * pct : Number.POSITIVE_INFINITY;
   return Math.min(staticMax, dynamicMax);
+}
+
+/**
+ * Effective ceiling for a lane-specific dollar cap (launch position, idle
+ * redeploy, mint-authority runner): min(static cap, equity x pct). The static
+ * cap stays the lane's deliberate smaller-bet choice; the percentage form lets
+ * it track equity instead of freezing at a dollar amount, and 0/absent pct
+ * preserves the static behaviour exactly.
+ */
+export function dynamicLaneMaxUsd(input: {
+  readonly equityUsd: number | null | undefined;
+  readonly staticUsd: number | null | undefined;
+  readonly pct?: number | null | undefined;
+}): number {
+  const staticUsd = nonNegativeFinite(input.staticUsd);
+  const pct = nonNegativeFinite(input.pct);
+  const equity = nonNegativeFinite(input.equityUsd);
+  const scaled = pct > 0 && equity > 0 ? equity * pct : Number.POSITIVE_INFINITY;
+  return Math.min(staticUsd, scaled);
 }
 
 function validFraction(value: number | undefined): value is number {

@@ -67,7 +67,6 @@ import {
 } from "./position-reconcile.js";
 import {
   buildProposalToEvaluate,
-  capEntrySizeToPercentageCeiling,
   driftHardFloorReason,
   feeIlHardFloorReason,
   minTicketCapDetail,
@@ -289,7 +288,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
         idleCapitalUsd: ctx.idleCapitalUsd,
         portfolioValueUsd: ctx.portfolioValueUsd,
         maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
-        maxSizeUsd: rt.config.idleRedeployMaxSizeUsd,
+        maxSizeUsd: rt.idleRedeployMaxSizeUsdFor(ctx.portfolioValueUsd),
         walletFraction: rt.config.entrySizeWalletFraction,
       });
       if (proposedSizeUsd < rt.entryFloorUsd()) {
@@ -780,9 +779,15 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
     const { candidate } = ctx;
     // oxlint-disable-next-line complexity -- linear redeploy gate chain: each gate is its own branch and the order is the contract.
     return Effect.gen(function* () {
-      // AX-X percentage ceiling is global for every ENTER lane; cap BEFORE the
-      // widened-size/min-ticket checks so later gates see the finalized size.
-      capEntrySizeToPercentageCeiling(decision, ctx.portfolioValueUsd, rt.config.maxEntrySizePct);
+      // This lane is NOT capped by the global per-entry percentage ceiling. Its
+      // size is the operator's explicit IDLE_REDEPLOY_MAX_SIZE_USD (or the
+      // equity-scaled IDLE_REDEPLOY_MAX_SIZE_PCT form) plus the per-pool
+      // allocation, and its whole purpose is a position WIDER than a normal
+      // entry. Capping it by the percentage collapsed it into a normal entry, so
+      // the widened-size guard below skipped it every cycle: at the 5% default a
+      // $2,000 redeploy ceiling met a $500 pct-capped normal entry and deployed
+      // nothing, where it used to deploy $2,000. MAX_ENTRY_SIZE_PCT remains the
+      // ceiling for every other ENTER lane.
       // P2 (3654054429, widened size): compare against the POST-CAP deposit the
       // redeploy would actually deploy, not the raw proposed figure. A
       // modeled/unknown size (undefined) fails closed to 0 → skip.

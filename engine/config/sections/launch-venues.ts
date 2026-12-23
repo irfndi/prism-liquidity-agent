@@ -304,6 +304,13 @@ export function loadLaunchVenuesSection(
       10,
       100,
     );
+    // Lane ceiling as a fraction of equity; 0 = off (the static dollar cap).
+    const launchPositionMaxSizePct = yield* validatedNumber(
+      "LAUNCH_POSITION_MAX_SIZE_PCT",
+      0,
+      0,
+      1,
+    );
     const launchTimeboxHours = yield* validatedNumber("LAUNCH_TIMEBOX_HOURS", 1, 6, 72);
     const launchVolumeDecayExitPct = yield* validatedNumber(
       "LAUNCH_VOLUME_DECAY_EXIT_PCT",
@@ -550,6 +557,7 @@ export function loadLaunchVenuesSection(
         launchExecutionEnabled,
         launchMaxOpenPositions,
         launchPositionMaxSizeUsd,
+        launchPositionMaxSizePct,
         launchTimeboxHours,
         launchTakeProfitPct,
         launchTakeProfitDenomination,

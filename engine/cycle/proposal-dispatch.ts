@@ -474,6 +474,7 @@ const rebalanceParamsEquivalent = (
     a.newUpperBinId === b.newUpperBinId &&
     a.allowOutsideActiveBin === b.allowOutsideActiveBin &&
     a.topUpUsd === b.topUpUsd &&
+    a.launchScaleIn === b.launchScaleIn &&
     topUpEquivalent(a, b)
   );
 };

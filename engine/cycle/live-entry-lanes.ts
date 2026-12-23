@@ -126,7 +126,7 @@ export function runEnterSlotPhase(
             const runnerSizeUsd = resolveRotationRunnerSizeUsd({
               walletBalanceUsd: frame.walletBalanceUsd,
               poolTvlUsd: frame.pool.tvlUsd,
-              maxSizeUsd: rt.config.launchPositionMaxSizeUsd,
+              maxSizeUsd: rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
               portfolioValueUsd: frame.portfolioValueUsd,
               poolExposureUsd: runnerPoolExposureUsd,
               maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
@@ -420,7 +420,7 @@ export function runEnterSlotPhase(
           const rawLaunchSizeUsd = launchEntrySizeUsd({
             walletUsd: frame.walletBalanceUsd,
             poolTvlUsd: frame.pool.tvlUsd,
-            maxSizeUsd: rt.config.launchPositionMaxSizeUsd ?? 100,
+            maxSizeUsd: rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
             walletFraction: rt.config.entrySizeWalletFraction,
             tvlFraction: rt.config.entrySizeTvlFraction,
           });
@@ -433,7 +433,7 @@ export function runEnterSlotPhase(
             rawSizeUsd: number,
           ): Effect.Effect<{ sizeUsd: number; tag: string } | null, never> {
             return Effect.gen(function* () {
-              const capUsd = rt.config.marketScanMintAuthorityRunnerMaxSizeUsd ?? 25;
+              const capUsd = rt.runnerMaxSizeUsdFor(frame.portfolioValueUsd);
               const mintCap = applyMintAuthorityRunnerCap(
                 rawSizeUsd,
                 frame.mintAuthorityRunnerExempt,

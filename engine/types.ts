@@ -714,6 +714,14 @@ export interface RebalanceParams {
    *  re-derive sizing). */
   topUpUsd?: number;
   /**
+   * The band move came from the runner scale-in trigger but carries no top-up,
+   * because the capital policy would not fund the increment. The anchor price
+   * and step count must still advance — otherwise the same price-step trigger
+   * re-fires every cycle and re-issues an identical rebalance for the
+   * execution cost. Provenance, not funding.
+   */
+  launchScaleIn?: boolean;
+  /**
    * Deterministic dip-ladder repositioning only (runner chase-up / paper
    * relist): the target range deliberately does NOT contain the active bin.
    * Risk gate 7 honors this flag for engine-originated decisions; agent
