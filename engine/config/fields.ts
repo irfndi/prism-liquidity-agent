@@ -376,10 +376,6 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "PRISM_FEEDBACK_OPT_OUT",
   "PRISM_VEC0_PATH",
   "PRISM_WIRE_METER",
-  "PYTH_API_KEY",
-  "PYTH_BASE_URL",
-  "PYTH_ENABLED",
-  "PYTH_MAX_STALENESS_MS",
   "RAYDIUM_API_URL",
   "RAYDIUM_LIVE_ENABLED",
   "RAYDIUM_PAPER_ENABLED",
@@ -563,18 +559,14 @@ export function isUrlConfigKey(key: string): boolean {
 
 /** Env-only config keys that are neither secret-shaped nor URL-bearing but
  *  must still never leave `.env`/process env (the credentials-file and
- *  sqlite-vec extension locations, account-scoping identifiers, and the
- *  module-only Pyth poller tunables that travel with the env-only
- *  PYTH_API_KEY/PYTH_BASE_URL pair). Generic *_PATH tuning keys stay
- *  config.toml-admissible; only truly credential/traffic-redirecting
- *  slots are env-only. */
+ *  sqlite-vec extension locations and account-scoping identifiers). Generic
+ *  *_PATH tuning keys stay config.toml-admissible; only truly
+ *  credential/traffic-redirecting slots are env-only. */
 const ENV_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "CLOUDFLARE_ACCOUNT_ID",
   "OPENCODE_ORG_ID",
   "PRISM_CREDENTIALS_FILE",
   "PRISM_VEC0_PATH",
-  "PYTH_ENABLED",
-  "PYTH_MAX_STALENESS_MS",
 ]);
 
 /** True when a key's value must stay in env/.env (never config.toml/DB):
@@ -595,6 +587,22 @@ const RETIRED_CONFIG_KEYS: ReadonlyMap<string, string> = new Map([
   ["IDLE_REDEPLOY_THRESHOLD_USD", "the idle-redeploy lane was removed"],
   ["IDLE_REDEPLOY_MAX_SIZE_USD", "the idle-redeploy lane was removed"],
   ["IDLE_REDEPLOY_MAX_SIZE_PCT", "the idle-redeploy lane was removed"],
+  [
+    "PYTH_ENABLED",
+    "no engine code gated on it; the Pyth module is called on demand by the CLI",
+  ],
+  [
+    "PYTH_MAX_STALENESS_MS",
+    "never reached the fetcher (it takes staleness from its caller's options)",
+  ],
+  [
+    "PYTH_BASE_URL",
+    "engine config read removed; `prism ledger-repair`/`prism forensics` read PYTH_BASE_URL from the environment directly",
+  ],
+  [
+    "PYTH_API_KEY",
+    "engine config read removed; `prism ledger-repair`/`prism forensics` read PYTH_API_KEY from the environment directly",
+  ],
 ]);
 
 export function isRetiredConfigKey(key: string): boolean {

@@ -131,18 +131,6 @@ export function loadIntegrationsSection(helpers: ConfigLoadHelpers, paperTrading
       systemOneDailyBudgetUsd,
     } = yield* loadSystemOneSettings(paperTrading);
 
-    // ─── Pyth Hermes price feeds ──────────────────────────────────────────────
-    // Default OFF: Pyth's public keyless Hermes access ends 2026-08-18 (a key is
-    // required after that). The service is not consumed by any decision path, so
-    // opting in only when a PYTH_API_KEY is present avoids a silently-dead
-    // keyless poller after the cutoff. Set PYTH_ENABLED=true (with a key) to use it.
-    const pythEnabled = yield* validatedBoolean("PYTH_ENABLED", false);
-    const pythApiKey = yield* Config.String("PYTH_API_KEY").pipe(Effect.orElseSucceed(() => ""));
-    const pythMaxStalenessMs = yield* validatedNumber("PYTH_MAX_STALENESS_MS", 5_000, 60_000);
-    const pythBaseUrl = yield* Config.String("PYTH_BASE_URL").pipe(
-      Effect.orElseSucceed(() => "https://hermes.pyth.network"),
-    );
-
     return {
       fields: {
         orcaApiUrl,
@@ -194,10 +182,6 @@ export function loadIntegrationsSection(helpers: ConfigLoadHelpers, paperTrading
         systemOneMaxContextTokens,
         systemOneMaxCallsPerHour,
         systemOneDailyBudgetUsd,
-        pythEnabled,
-        pythApiKey,
-        pythMaxStalenessMs,
-        pythBaseUrl,
       },
     };
   });
