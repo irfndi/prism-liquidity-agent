@@ -51,9 +51,8 @@ import {
 //    capacity-limited ENTER skips must be audited, must not arm the
 //    entry-failure backoff, and must not count toward the execution-failure
 //    safety pause; the pool re-qualifies once free SOL returns.
-// 3. Idle-redeploy LIVE dispatch through executeLive/adapter.enterPosition
-//    (idle-redeploy.test.ts covers paper success, shadow no-send, and the
-//    live backoff guard — never a successful live redeploy entry).
+// 3. The entry-failure backoff after an unfillable swap quote: a later cycle
+//    is suppressed and the capacity pause stays unarmed.
 
 type PositionEventRow = Effect.Success<ReturnType<DbApi["getPositionEvents"]>>[number];
 

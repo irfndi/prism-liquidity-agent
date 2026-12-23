@@ -1392,7 +1392,7 @@ function confidenceFromKnownSignals(
 
 /**
  * Hard ENTER candidate floors — the single source for the live, replay and
- * idle-redeploy candidate verdicts (Lean twin: `candidate_gates` in
+ * redeploy candidate verdicts (Lean twin: `candidate_gates` in
  * Kernels.lean). The multiplier/minimum legs are deliberately distinct from
  * the softer pre-filter thresholds (`MIN_FEE_IL_RATIO`, `MIN_BIN_UTILIZATION`):
  * a pool may pass the pre-filter yet still fail candidacy here.

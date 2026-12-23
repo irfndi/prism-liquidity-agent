@@ -406,6 +406,9 @@ const capitalDeploymentPlanFields = {
   structuralMaxDeployedUsd: nullable(num()),
   structuralDeploymentPct: nullable(num()),
   idleCashUnderCapsUsd: nullable(num()),
+  // Retired with the idle-redeploy lane, but envelope v1 may only ADD
+  // fields: it stays contracted and always null until a 2.0 bump.
+  idleRedeployEnabled: nullable(bool()),
   additionalCapacityUsd: nullable(num()),
   tvlRequiredForMaxTicketUsd: nullable(num()),
   tvlRequiredForMinTicketUsd: nullable(num()),

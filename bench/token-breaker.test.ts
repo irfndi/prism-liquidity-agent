@@ -61,7 +61,7 @@ type MintAuthorities = { mintAuthority: string | null; freezeAuthority: string |
 const NO_AUTHORITIES: MintAuthorities = { mintAuthority: null, freezeAuthority: null };
 
 // A strong Data API payload: passes pre-filter, candidate conditions and the
-// weighted-score threshold (the same fixture idle-redeploy tests enter on).
+// weighted-score threshold (the same fixture the ENTER-tail tests use).
 function makeDatapiStats(overrides: Partial<MeteoraPoolStats> = {}): MeteoraPoolStats {
   return {
     address: EXIT_POOL,

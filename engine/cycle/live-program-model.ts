@@ -141,7 +141,7 @@ export interface SystemOneConsult {
 
 /**
  * Cached shadow consult captured for this cycle so an executed ENTER in any
- * lane (normal/runner/launch/hot/idle-redeploy) can persist a from_cache
+ * lane (normal/runner/launch/hot) can persist a from_cache
  * consumption row and link its outcome even when the inline sizing path
  * never consumed the cache entry.
  */

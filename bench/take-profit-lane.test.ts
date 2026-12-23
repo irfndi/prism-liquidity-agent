@@ -34,7 +34,7 @@ type TpDecisionRow = {
   riskResult: { approved: boolean; reason: string };
 };
 
-// The harness layer type (see idle-redeploy.test.ts for the same pattern):
+// The harness layer type (see deep-e2e-money-paths.test.ts for the pattern):
 // makeTestLayer returns a concrete layer union, passed through `as never`.
 type TestLayer = Layer.Layer<never, never, never>;
 

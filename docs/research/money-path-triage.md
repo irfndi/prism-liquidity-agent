@@ -133,7 +133,7 @@ the issue and the *defaults* are cited from code. The ranking is by (share of re
 | 8 | Drift / runner-drift | `engine/cycle/live-entry-gates.ts:797-833,671-720` | `MAX_NEGATIVE_DRIFT_BINS=-8`, runner floor `-8` | yes | 0.5% |
 | 9 | Daily drawdown pause | `engine/daily-drawdown-pause.ts:31`, `engine/risk-service.ts:181-199` | `MAX_DAILY_DRAWDOWN_PCT`, hard 10% gate on `recentPnlUsd` | yes / partly hardcoded | not reported |
 | 10 | Rolling realized-PnL halt | `engine/risk-service.ts:143-149` | `REALIZED_PNL_HALT_ENABLED=false` | yes | not reported |
-| 11 | ~~Idle-redeploy rescue~~ **removed** (HOME-429: structurally inert, 0 dispatches) | — | — | — | — |
+| 11 | ~~Idle-redeploy rescue~~ **removed** (HOME-429: 49 lane rows, 0 dispatches in a 15-min arm; its dominant capture site contradicts its own allocation gate) | — | — | — | — |
 
 ### Ranking, and why
 
@@ -303,10 +303,14 @@ Two caveats stated as unknown rather than guessed:
   (`inputUsd − acquiredUsd + feeUsd`) and is genuinely sunk, but nothing in the report surfaces it
   per close, so its contribution to the round trip is **unknown**.
 
-### On #590's "idle-redeploy gap" — half of it is already fixed
+### On #590's "idle-redeploy gap" — the lane has since been removed
+
+*(Historical analysis: the idle-redeploy module no longer exists — see
+`reports/capital-policy-inventory.md`. The capture-site reasoning below is kept
+because it explains why the lane produced no dispatch.)*
 
 The issue states `readIdleCapitalUsd()` "for live returns only `holdings.get(USDC_MINT)`". That is
-**stale**. `engine/cycle/idle-redeploy.ts:1681-1709` now enumerates every SPL holding plus native
+**stale**. the idle-capital reader (then at `engine/cycle/idle-redeploy.ts:1681-1709`, module since removed) enumerated every SPL holding plus native
 SOL and prices them in one batch via `computeLiveIdleCapitalUsd` (`:163-170`), shipped in
 **#675** ("fix(idle-redeploy): count priced SOL/SPL holdings in live idle capital").
 
@@ -328,10 +332,12 @@ rejected on a full book. A pool stopped by the *quality* gates — the actual dr
 reaches either site, so the pass still cannot manufacture a candidate out of a gate rejection.
 That is the real limitation to fix, and it is different from the one the issue states.
 
-Separately, the idle-redeploy lane was removed (it could only produce candidates its own allocation gate refuses); its former `false` default
-(`engine/config/sections/strategy.ts:297`) and `shouldRunIdleRedeploy` requires
-`candidateCount > 0` (`engine/cycle/program-policy.ts:91-97`), so the lane is inert on a stock
-config regardless.
+Separately, the lane's former `false` default (`engine/config/sections/strategy.ts:297`) and the
+`candidateCount > 0` precondition meant it was inert on a stock config regardless. It has since been
+deleted outright: a 15-minute arm with the flag on and the threshold at 0 produced 49 lane rows and
+zero dispatches, 39 of them `skipped — max open positions reached (3/3)` and 10 `capped — [pool-held]
+Per-pool position cap reached (1/1)` — the site-3 contradiction above, which is the path the lane
+actually ran, and the reason a further patch had nothing to fix.
 
 ### On #590's question 5 (reporting)
 

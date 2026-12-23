@@ -936,7 +936,7 @@ describe("metadata persistence helpers", () => {
   });
 });
 
-// ─── Program integration: shared ENTER tail + idle-redeploy + proposals ──────
+// ─── Program integration: shared ENTER tail + proposals ─────────────────────
 
 const POOL = "PoolVersionPolicy1111111111111111111111111111";
 

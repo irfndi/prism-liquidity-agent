@@ -170,7 +170,7 @@ export interface AppConfigStrategy {
   readonly minEntrySizePct?: number;
   /** Dynamic entry-size ceiling as a fraction of current portfolio equity
    *  (default 0 = off), applied globally to every ENTER lane (normal, launch,
-   *  hot-window, fallen-angel, idle-redeploy). Every finalized ENTER is capped
+   *  hot-window, fallen-angel). Every finalized ENTER is capped
    *  at equity × MAX_ENTRY_SIZE_PCT; conservative sizing additionally uses
    *  min(MAX_ENTRY_SIZE_USD, that value), while lane maxima still apply. */
   readonly maxEntrySizePct?: number;
@@ -304,8 +304,6 @@ export interface AppConfigStrategy {
    *  (LAUNCH_ENTRY_STRATEGY_TYPE). Unset/invalid follows the global
    *  `entryStrategyType` — lanes share one shape unless explicitly split. */
   readonly launchEntryStrategyType?: EntryStrategyType | undefined;
-
-  // ─── Idle-capital auto-redeploy (opt-in) ──────────────────────────────────
 
   /** Rolling realized-PnL loss halt master switch. When true, the engine
    *  computes the trailing realized PnL over the last `realizedPnLHaltWindow`

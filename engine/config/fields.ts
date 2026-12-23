@@ -581,6 +581,23 @@ export function isEnvOnlyConfigKey(key: string): boolean {
 }
 
 /** Every KNOWN key that must never be written to config.toml or the DB sidecar. */
+/** Config keys RETIRED from the surface, mapped to why they went. A retired
+ *  key is deliberately NOT "unknown": a profile or a previously signed pack
+ *  that still carries one is diagnosed as retired and ignored — never as a
+ *  typo, and never as the fail-closed `forbidden_key` a genuinely unknown key
+ *  earns. Signed packs keep the key in their canonical profile so an existing
+ *  signature still verifies; install drops it. */
+const RETIRED_CONFIG_KEYS: ReadonlyMap<string, string> = new Map([
+  ["IDLE_REDEPLOY_ENABLED", "the idle-redeploy lane was removed"],
+  ["IDLE_REDEPLOY_THRESHOLD_USD", "the idle-redeploy lane was removed"],
+  ["IDLE_REDEPLOY_MAX_SIZE_USD", "the idle-redeploy lane was removed"],
+  ["IDLE_REDEPLOY_MAX_SIZE_PCT", "the idle-redeploy lane was removed"],
+]);
+
+export function isRetiredConfigKey(key: string): boolean {
+  return RETIRED_CONFIG_KEYS.has(key);
+}
+
 export const SECRET_KEYS: readonly string[] = KNOWN_CONFIG_KEYS.filter(isSecretConfigKey);
 export const ENV_ONLY_KEYS: readonly string[] = KNOWN_CONFIG_KEYS.filter(isEnvOnlyConfigKey);
 

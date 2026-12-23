@@ -118,6 +118,9 @@ export interface CapitalDeploymentPlan {
   /** Pool TVL at which the TVL fraction alone would fund the max ticket. */
   readonly tvlRequiredForMaxTicketUsd: number | null;
   readonly tvlRequiredForMinTicketUsd: number | null;
+  /** @deprecated the idle-redeploy lane was removed; always null. The field
+   *  stays in envelope v1 (which may only add fields) until a 2.0 bump. */
+  readonly idleRedeployEnabled: null;
   readonly warnings: ReadonlyArray<string>;
 }
 
@@ -661,6 +664,7 @@ function computeCapitalDeploymentPlan(input: CapitalDeploymentPlanInput): Capita
     additionalCapacityUsd: structural.additionalCapacityUsd,
     tvlRequiredForMaxTicketUsd,
     tvlRequiredForMinTicketUsd,
+    idleRedeployEnabled: null,
     warnings,
   };
 }

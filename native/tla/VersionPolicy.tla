@@ -2,8 +2,7 @@
 \* Formal model of the signed version policy enter-only halt
 \* (`engine/version-policy.ts` evaluateVersionPolicy /
 \* versionPolicyBlocksAction, `engine/update-check.ts` force-update halt,
-\* shared ENTER-tail enforcement in `engine/cycle/live-decision-risk.ts` and
-\* `engine/cycle/idle-redeploy.ts`).
+\* shared ENTER-tail enforcement in `engine/cycle/live-decision-risk.ts`).
 \*
 \* The policy decision is a pure function of the observed state, so the model
 \* enumerates every state × action pair — an exhaustive proof over the

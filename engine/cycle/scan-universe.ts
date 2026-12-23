@@ -498,9 +498,9 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       if (!rt.trackedPositions.has(positionId)) rt.paperLastCompoundAt.delete(positionId);
     }
   }
-  // Dispatch-deps builders shared by the in-slot tail and the idle-redeploy
-  // pass: the executor wiring (entry APR, rotation arm, runner floor, harvest
-  // values) must not drift between lanes. exactOptionalPropertyTypes-safe.
+  // Dispatch-deps builders for the in-slot ENTER tail: the executor wiring
+  // (entry APR, rotation arm, runner floor, harvest values) must not drift
+  // between lanes. exactOptionalPropertyTypes-safe.
   rt.runnerDispatchDeps = (poolAddress: string) => {
     // Yield-regression baseline must be MEASURED: a modeled (gecko) entry
     // APR off the generic binStep model can overstate the true rate ~4x, so

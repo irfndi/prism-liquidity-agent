@@ -594,7 +594,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   // Rolling realized-PnL loss halt (REALIZED_PNL_HALT_*): computed ONCE per
   // cycle from the closed-position ledger so a single cycle shares one
   // consistent verdict across every ENTER lane (the risk gate consumes it
-  // for normal/market/runner/launch/idle-redeploy/fallen-angel/proposals).
+  // for normal/market/runner/launch/fallen-angel/proposals).
   // The anti-bleed breaker for churn lanes that burn swap/spread cost + IL
   // faster than fee capture. Recomputed next cycle → auto-lifts when the
   // strategy nets back above the threshold. Fail-open on a DB read failure

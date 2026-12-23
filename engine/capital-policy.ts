@@ -541,7 +541,7 @@ function clampToPolicyLimits(input: {
  *    from open marks, so a failed read must widen nothing.
  *  - the derived COUNT is enforced here too, so a lane with its own positional
  *    limit (hot-window) cannot exceed it.
- *  - the derived ticket is a CEILING, so launch / hot-window / idle-redeploy
+ *  - the derived ticket is a CEILING, so launch / hot-window
  *    sizes are clamped by it too — not only the conservative lane that already
  *    consumes the ticket formula.
  *  - the deployment ceiling is measured against EXISTING exposure, not just the

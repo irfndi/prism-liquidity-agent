@@ -31,7 +31,7 @@ import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
-  // Quality-gate inputs the idle-redeploy dispatcher re-runs before it
+  // Quality-gate inputs a redeploy dispatcher re-runs before it
   // spends idle capital (sibling route/vamp, dynamic-fee regime, bin
   // crowding). The pass executes outside this pool's cycle scope, so the
   // verdicts and the bin array captured here are the SAME observations the
