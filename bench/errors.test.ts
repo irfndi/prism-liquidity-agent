@@ -53,12 +53,46 @@ describe("underlyingErrorMessage", () => {
     );
   });
 
-  it("survives a self-referential cause chain", () => {
-    const selfReferential = {
-      cause: { message: "cyclic", cause: undefined },
-      message: "outer",
-    };
-    expect(underlyingErrorMessage(selfReferential)).toBe('{"message":"cyclic"}');
+  it("survives a real self-referential cause chain", () => {
+    interface CyclicFailure {
+      message: string;
+      cause?: CyclicFailure;
+    }
+    const cyclic: CyclicFailure = { message: "cyclic" };
+    cyclic.cause = cyclic;
+    expect(underlyingErrorMessage(cyclic)).toBe("cyclic");
+  });
+
+  it("keeps a finite chain's deepest detail", () => {
+    const leaf = { message: "leaf", cause: undefined };
+    expect(underlyingErrorMessage({ message: "outer", cause: leaf })).toBe('{"message":"leaf"}');
+  });
+
+  it("keeps an enriched message and appends a deeper structural cause", () => {
+    const validation = Object.assign(new Error("Swap simulation failed; logs: Program log: boom"), {
+      cause: { InstructionError: [3, { Custom: 6001 }] },
+    });
+    const wrapped = Object.assign(new Error("swapToken failed"), { cause: validation });
+    const text = underlyingErrorMessage(wrapped);
+    expect(text).toContain("Swap simulation failed; logs: Program log: boom");
+    expect(text).toContain('cause: {"InstructionError":[3,{"Custom":6001}]}');
+    expect(text).not.toContain("[object Object]");
+  });
+
+  it("never lets an empty cause replace a descriptive message", () => {
+    expect(underlyingErrorMessage(new Error("could not decode pool account", { cause: {} }))).toBe(
+      "could not decode pool account",
+    );
+  });
+
+  it("carries a primitive cause instead of dropping it", () => {
+    expect(underlyingErrorMessage(new Error("outer", { cause: "RPC 429 slow down" }))).toBe(
+      "outer; cause: RPC 429 slow down",
+    );
+  });
+
+  it("serializes bigint-bearing failure objects", () => {
+    expect(errorDetailText({ amounts: [1n, 2n] })).toBe('{"amounts":["1","2"]}');
   });
 });
 
@@ -80,5 +114,26 @@ describe("programLogTail", () => {
     expect(programLogTail([])).toBeNull();
     expect(programLogTail(null)).toBeNull();
     expect(programLogTail(["   "])).toBeNull();
+  });
+
+  it("never throws on non-string RPC log entries", () => {
+    type MalformedLogEntry = { readonly code: number } | number | null | string;
+    const entries: ReadonlyArray<MalformedLogEntry> = [
+      { code: 6001 },
+      42,
+      null,
+      "Program log: real",
+    ];
+    // SAFETY: RPC log arrays are untrusted at the adapter boundary; this fixture
+    // feeds non-string entries on purpose and the helper must tolerate them.
+    const malformed = entries as ReadonlyArray<string>;
+    expect(() => programLogTail(malformed)).not.toThrow();
+    expect(programLogTail(malformed)).toContain("real");
+  });
+
+  it("bounds one unbounded log line", () => {
+    const tail = programLogTail([`Program log: ${"A".repeat(5_000)}`]);
+    expect(tail).not.toBeNull();
+    expect((tail ?? "").length).toBeLessThanOrEqual(201);
   });
 });
