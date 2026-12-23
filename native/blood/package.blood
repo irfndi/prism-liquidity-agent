@@ -1,0 +1,8 @@
+/// Native integer kernels for Prism, ported 1:1 from the TypeScript oracle in
+/// `engine/pool-score.ts` and its Lean twin in `native/lean/PrismFormal/Kernels.lean`.
+/// Stage 0 of the Blood migration: parity only, no runtime wiring.
+Package {
+    name: "prism-blood-kernels"
+    src: "."
+    entry: "prism_kernels.main"
+}

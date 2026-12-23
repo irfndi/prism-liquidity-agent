@@ -101,3 +101,7 @@ native/tla/*_TTrace_*
 
 # runtime lock written by `prism dev`
 dev.lock
+
+# Blood stage-0 build output (native/blood)
+native/blood/.out/
+native/blood/.blood/
