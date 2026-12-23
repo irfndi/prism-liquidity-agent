@@ -377,6 +377,19 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
       -8,
       0, // clamp at 0: a positive floor would reject every normal ENTER (drift < +N)
     );
+    // Normal-lane falling-knife ENTER block: the drift gate above fails OPEN
+    // while the bin ring is cold, so the DB snapshot anchor still rejects a
+    // non-major pool that is provably bleeding over the last ~24h.
+    const normalLaneFallingKnifeBlockEnabled = yield* validatedBoolean(
+      "NORMAL_LANE_FALLING_KNIFE_BLOCK_ENABLED",
+      true,
+    );
+    const normalLaneFallingKnifeDropPct = yield* validatedNumber(
+      "NORMAL_LANE_FALLING_KNIFE_DROP_PCT",
+      0.01,
+      0.25,
+      0.9,
+    );
     const entryMomentumConfBoost = yield* validatedNumber("ENTRY_MOMENTUM_CONF_BOOST", 0, 0.05);
     const entryMomentumReferenceBins = yield* validatedNumber(
       "ENTRY_MOMENTUM_REFERENCE_BINS",
@@ -573,6 +586,8 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
       positionStaleReadMs,
       positionStaleExitMs,
       marketScanMaxNegativeDriftBins,
+      normalLaneFallingKnifeBlockEnabled,
+      normalLaneFallingKnifeDropPct,
       entryMomentumConfBoost,
       entryMomentumReferenceBins,
       entryMomentumScoreWeight,

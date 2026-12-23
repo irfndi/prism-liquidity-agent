@@ -75,6 +75,30 @@ describe("ConfigService MIN_REENTRY_COOLDOWN_MS (same-pool re-entry churn thrott
   });
 });
 
+describe("ConfigService NORMAL_LANE_FALLING_KNIFE_* (normal-lane falling-knife ENTER block)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("is armed with the shared 0.25 drop floor when unset", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.normalLaneFallingKnifeBlockEnabled).toBe(true);
+    expect(cfg.normalLaneFallingKnifeDropPct).toBe(0.25);
+  });
+
+  it("honors an explicit drop floor", async () => {
+    vi.stubEnv("NORMAL_LANE_FALLING_KNIFE_DROP_PCT", "0.4");
+    const cfg = await loadConfig();
+    expect(cfg.normalLaneFallingKnifeDropPct).toBe(0.4);
+  });
+
+  it("can be turned off", async () => {
+    vi.stubEnv("NORMAL_LANE_FALLING_KNIFE_BLOCK_ENABLED", "false");
+    const cfg = await loadConfig();
+    expect(cfg.normalLaneFallingKnifeBlockEnabled).toBe(false);
+  });
+});
+
 describe("ConfigService LOSS_CAP_COOLDOWN_MS (loss-cap exit cooldown)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

@@ -378,6 +378,17 @@ export interface AppConfigCore {
    */
   readonly positionStaleExitMs?: number;
   readonly marketScanMaxNegativeDriftBins?: number;
+  /**
+   * NORMAL-lane falling-knife ENTER block (default true). The `[drift-gate]`
+   * needs the in-memory bin ring and fails OPEN on a cold ring; this gate
+   * covers that window with the DB snapshot anchor: a non-major pool whose
+   * known ~24h change is a drop beyond `normalLaneFallingKnifeDropPct` is
+   * rejected with `[falling-knife-gate]` even before any bin history exists.
+   * False restores the pre-gate behaviour (cold-ring drift stays fail-open).
+   */
+  readonly normalLaneFallingKnifeBlockEnabled?: boolean;
+  /** Drop floor for `[falling-knife-gate]` as a fraction (default 0.25). */
+  readonly normalLaneFallingKnifeDropPct?: number;
   readonly entryMomentumConfBoost?: number;
   readonly entryMomentumReferenceBins?: number;
   readonly entryMomentumScoreWeight?: number;

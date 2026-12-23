@@ -8,7 +8,7 @@ import { computeEntrySizeUsd } from "../entry-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
 import { evaluatePerPoolAllocation } from "../risk-service.js";
-import { isKnownFallingKnife } from "../scan-set.js";
+import { FALLING_KNIFE_DROP_PCT, isKnownFallingKnife } from "../scan-set.js";
 import {
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
   driftGateRejected,
@@ -773,6 +773,63 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       }
 
       if (yield* checkDriftEnterGate()) return true;
+
+      // [falling-knife-gate] NORMAL-lane cold-ring guard. The drift gate above
+      // needs the recent-bin ring; on a cold ring it fails OPEN, so a pool
+      // already proven to be bleeding over the last ~24h (the DB snapshot
+      // anchor) could still be admitted. Reject it when the known 24h snapshot
+      // change is a hard drop on a non-major pool — the same predicate the
+      // runner lane uses, applied to the normal lane. Field basis
+      // (2026-12-23): Cheese/SOL re-entered 12-23 05:16, ~24h after a
+      // loss-cap close and with the token −36% on the day, for −$4.70 — the
+      // entry a 12h pool cooldown cannot reach. Runner/launch lanes are
+      // exempt (their own drift floors own that decision).
+      function checkNormalFallingKnifeGate(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          if (rt.config.normalLaneFallingKnifeBlockEnabled === false) return false;
+          if (
+            frame.isMarketRunner(frame.poolAddress) ||
+            rt.launchScanPools.has(frame.poolAddress)
+          ) {
+            return false;
+          }
+          const dropFloorPct = rt.config.normalLaneFallingKnifeDropPct ?? FALLING_KNIFE_DROP_PCT;
+          if (
+            !isKnownFallingKnife({
+              driftKnown: frame.recentBins.length >= 2,
+              changePct: frame.known24hPriceChangePct,
+              hasNonMajorLeg: frame.poolHasNonMajorLeg,
+              dropFloorPct,
+            })
+          ) {
+            return false;
+          }
+          const changePct = frame.known24hPriceChangePct ?? 0;
+          logger.info(
+            `[falling-knife-gate] Rejecting ENTER ${frame.poolAddress} — known 24h change ${(changePct * 100).toFixed(1)}% below -${(dropFloorPct * 100).toFixed(0)}% on a non-major pool (drift ring cold)`,
+          );
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: 0,
+              reasoning: `[falling-knife-gate] known 24h change ${(changePct * 100).toFixed(1)}% below -${(dropFloorPct * 100).toFixed(0)}% on a non-major pool with no fresh bin drift — falling knife, no entry`,
+              metrics: frame.metrics,
+              riskResult: {
+                approved: false,
+                reason: `[falling-knife-gate] 24h ${(changePct * 100).toFixed(1)}% < -${(dropFloorPct * 100).toFixed(0)}%`,
+              },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          return true;
+        });
+      }
+
+      if (yield* checkNormalFallingKnifeGate()) return true;
 
       // [fee-il-gate] hard ENTER floor — expected fees must beat IL. Active
       // only when IL protection is enabled. feeIlRatio is never null
