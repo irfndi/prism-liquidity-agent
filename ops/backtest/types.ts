@@ -56,6 +56,12 @@ export interface BacktestConfig {
    */
   volumeAuthThreshold?: number | undefined;
   /**
+   * Volume-authenticity ENTER floor (live `ENTRY_VOLUME_AUTH_MIN`). Absent =
+   * the shipped default 0.85; the replay kernel raises it to the effective
+   * `volumeAuthThreshold` exactly like live config resolution.
+   */
+  entryVolumeAuthMin?: number | undefined;
+  /**
    * Entry pre-filter bin-utilization floor (AX-P): absent = static default
    * 0.3. Mirrors live gatePoolQuality's laneT.minBinUtilization. The measured
    * candidate gate's hardcoded 0.4 (evaluateCandidateGates, live-identical)

@@ -29,6 +29,7 @@ import {
   detectConfigVersion,
   isBreakingMigrationPath,
 } from "../engine/config-service.js";
+import { clampEntryVolumeAuthFloor } from "../engine/config/parse.js";
 import {
   applyConfigReload,
   planConfigReload,
@@ -115,6 +116,36 @@ describe("ENTRY_VOLUME_AUTH_MIN (the ENTER volume-auth floor is a knob, not a co
     delete process.env.ENTRY_VOLUME_AUTH_MIN;
     const config = await loadConfig();
     expect(config.entryVolumeAuthMin).toBe(0.9);
+  });
+
+  it("clamps against the effective threshold after DB overrides resolve", () => {
+    // ENTRY_VOLUME_AUTH_MIN=0.6 + DB VOLUME_AUTH_THRESHOLD=0.6: the early
+    // env-only clamp would have raised 0.6 to the default 0.7 before the DB
+    // layer lowered the threshold. Clamping after every layer keeps 0.6.
+    const envEntry = {
+      ...defaultAppConfig(),
+      entryVolumeAuthMin: 0.6,
+      volumeAuthThreshold: 0.7,
+    };
+    const lowered = clampEntryVolumeAuthFloor(
+      applyDbConfigOverrides(envEntry, new Map([[dbConfigKey("VOLUME_AUTH_THRESHOLD"), "0.6"]])),
+    );
+    expect(lowered.entryVolumeAuthMin).toBe(0.6);
+    expect(lowered.volumeAuthThreshold).toBe(0.6);
+    expect(configWarnings.some((w) => w.name === "ENTRY_VOLUME_AUTH_MIN")).toBe(false);
+
+    // DB threshold 0.9 with the default ENTER floor 0.85 raises the floor to
+    // 0.9 and records the clamp warning.
+    const raised = clampEntryVolumeAuthFloor(
+      applyDbConfigOverrides(
+        { ...defaultAppConfig(), entryVolumeAuthMin: 0.85, volumeAuthThreshold: 0.7 },
+        new Map([[dbConfigKey("VOLUME_AUTH_THRESHOLD"), "0.9"]]),
+      ),
+    );
+    expect(raised.entryVolumeAuthMin).toBe(0.9);
+    const warning = configWarnings.find((w) => w.name === "ENTRY_VOLUME_AUTH_MIN");
+    expect(warning?.raw).toBe("0.85");
+    expect(warning?.applied).toContain("0.9");
   });
 });
 

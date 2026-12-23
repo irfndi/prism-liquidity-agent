@@ -246,14 +246,14 @@ describe("evaluateCandidateGates (pure verdict)", () => {
 });
 
 describe("formatCandidateGateFailures", () => {
-  it("renders concrete actual/required pairs per leg", () => {
+  it("renders concrete actual/required pairs per leg (strict legs use <=, inclusive volume floor uses <)", () => {
     const failures: CandidateGateFailure[] = [
       { leg: "feeIlRatio", actual: 1.2, required: 1.8 },
-      { leg: "volumeAuthenticity", actual: 0.8, required: 0.8 },
+      { leg: "volumeAuthenticity", actual: 0.7, required: 0.8 },
       { leg: "tvlUsd", actual: 75_000, required: 100_000 },
     ];
     expect(formatCandidateGateFailures(failures)).toBe(
-      "feeIlRatio 1.20 <= 1.80 required; volumeAuthenticity 0.80 <= 0.80 required; tvlUsd 75000 <= 100000 required",
+      "feeIlRatio 1.20 <= 1.80 required; volumeAuthenticity 0.70 < 0.80 required; tvlUsd 75000 <= 100000 required",
     );
   });
 
@@ -263,7 +263,18 @@ describe("formatCandidateGateFailures", () => {
       { leg: "binUtilization", actual: 0.9, required: 0.4 },
     ];
     expect(formatCandidateGateFailures(failures)).toBe(
-      "volumeAuthenticity unmeasured (0.95, required > 0.80 measured); binUtilization unmeasured (0.90, required > 0.40 measured)",
+      "volumeAuthenticity unmeasured (0.95, required >= 0.80 measured); binUtilization unmeasured (0.90, required > 0.40 measured)",
+    );
+  });
+
+  it("treats equality at the inclusive volume floor as unmeasured provenance", () => {
+    // The volume floor is inclusive, so a measured 0.85 passes a 0.85 floor;
+    // a failure at equality can only be an unknown-provenance rejection.
+    const failures: CandidateGateFailure[] = [
+      { leg: "volumeAuthenticity", actual: 0.85, required: 0.85 },
+    ];
+    expect(formatCandidateGateFailures(failures)).toBe(
+      "volumeAuthenticity unmeasured (0.85, required >= 0.85 measured)",
     );
   });
 
@@ -320,7 +331,23 @@ describe("evaluateReplayPool candidate-gate audit", () => {
       // The `required` value is the replay's configured ENTER floor (the
       // shipped default), not a module constant — that is the wiring this row
       // has to keep honest.
-      "[candidate-gate] volumeAuthenticity 0.50 <= 0.85 required",
+      "[candidate-gate] volumeAuthenticity 0.50 < 0.85 required",
+    );
+  });
+
+  it("honors the configured ENTER floor (ENTRY_VOLUME_AUTH_MIN) in the replay kernel", () => {
+    const result = evaluateReplayPool({
+      ...replayBase,
+      position: undefined,
+      openPositions: [],
+      metrics: { ...replayMetrics, volumeAuthenticity: 0.85 },
+      volumeAuthThreshold: 0.7,
+      entryVolumeAuthMin: 0.95,
+    });
+    expect(result.riskApproved).toBe(false);
+    expect(result.rejectTag).toBe("[candidate-gate]");
+    expect(result.decision.reasoning).toBe(
+      "[candidate-gate] volumeAuthenticity 0.85 < 0.95 required",
     );
   });
 

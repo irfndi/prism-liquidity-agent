@@ -112,6 +112,7 @@ export function backtestDefaultsFromAppConfig(app: AppConfig): Partial<BacktestC
     ["weightedEntryScoreThreshold", app.weightedEntryScoreThreshold],
     ["confidenceThreshold", app.confidenceThreshold],
     ["volumeAuthThreshold", app.volumeAuthThreshold],
+    ["entryVolumeAuthMin", app.entryVolumeAuthMin],
     ["minBinUtilization", app.minBinUtilization],
     ["maxEntrySizeUsd", app.maxEntrySizeUsd],
     ["maxEntrySizePct", app.maxEntrySizePct],

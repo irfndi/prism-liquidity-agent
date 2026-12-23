@@ -234,24 +234,16 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
       1,
     );
     // ENTER-side volume-authenticity floor (was the hardcoded
-    // CANDIDATE_VOLUME_AUTH_MIN in strategy-service). Raised to the
-    // pre-filter/EXIT bar when configured below it: the stricter gate derives
-    // from the looser one, never the reverse, and the clamp is recorded so the
-    // operator is told their value did not stand.
-    const entryVolumeAuthMinRaw = yield* validatedNumber(
+    // CANDIDATE_VOLUME_AUTH_MIN in strategy-service). Preserved as requested
+    // here; `clampEntryVolumeAuthFloor` raises it to the EFFECTIVE
+    // VOLUME_AUTH_THRESHOLD (after env, config.toml and DB layers resolve) and
+    // records a warning when the value does not stand.
+    const entryVolumeAuthMin = yield* validatedNumber(
       "ENTRY_VOLUME_AUTH_MIN",
       0,
       DEFAULT_ENTRY_VOLUME_AUTH_MIN,
       1,
     );
-    const entryVolumeAuthMin = Math.max(entryVolumeAuthMinRaw, volumeAuthThreshold);
-    if (entryVolumeAuthMin !== entryVolumeAuthMinRaw) {
-      recordConfigWarning(
-        "ENTRY_VOLUME_AUTH_MIN",
-        String(entryVolumeAuthMinRaw),
-        `${entryVolumeAuthMin} (raised to VOLUME_AUTH_THRESHOLD)`,
-      );
-    }
     const minRebalanceIntervalMs = yield* validatedNumber(
       "MIN_REBALANCE_INTERVAL_MS",
       0,

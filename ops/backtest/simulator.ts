@@ -627,6 +627,7 @@ export function runBacktestFromTicks(
       },
       minYieldExitAgeMs: cfg.minYieldExitAgeMs,
       volumeAuthThreshold: cfg.volumeAuthThreshold,
+      entryVolumeAuthMin: cfg.entryVolumeAuthMin,
       yieldRegressionPct: cfg.yieldRegressionPct,
       holdBiasEnabled: cfg.holdBiasEnabled,
       feeDecayExitEnabled: cfg.feeDecayExitEnabled,

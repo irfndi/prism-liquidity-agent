@@ -75,7 +75,7 @@ export const DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS = 250;
  *
  * 0.85 with an INCLUSIVE comparison is the same bar as the old strict `> 0.8`
  * on every score the scorer can emit (its penalties are fixed steps, so the
- * reachable tiers are 1.00 / 0.85 / 0.80 / 0.70 / …): the 0.85 tier passes and
+ * reachable tiers are 1.00 / 0.85 / 0.80 / 0.70 / 0.65 / …): the 0.85 tier passes and
  * the 0.80 fee-rate-outlier tier does not. Expressing it as a value rather
  * than an inequality is what makes the threshold addressable — an operator can
  * now set 0.80 to admit that tier, or 0.70 for the turnover tier.
@@ -520,6 +520,26 @@ export function resolvePrimaryRpcUrl(
     return `https://mainnet.helius-rpc.com/?api-key=${heliusApiKey}`;
   }
   return rawUrl;
+}
+
+/**
+ * Raise the ENTER volume-authenticity floor to the EFFECTIVE pre-filter/EXIT
+ * bar (`VOLUME_AUTH_THRESHOLD`) once every configuration layer — env,
+ * config.toml and the DB sidecar — has resolved, and record a warning when the
+ * requested value is raised. The stricter gate derives from the looser one,
+ * never the reverse.
+ */
+export function clampEntryVolumeAuthFloor<
+  T extends { readonly entryVolumeAuthMin: number; readonly volumeAuthThreshold: number },
+>(cfg: T): T {
+  const clamped = Math.max(cfg.entryVolumeAuthMin, cfg.volumeAuthThreshold);
+  if (clamped === cfg.entryVolumeAuthMin) return cfg;
+  recordConfigWarning(
+    "ENTRY_VOLUME_AUTH_MIN",
+    String(cfg.entryVolumeAuthMin),
+    `${clamped} (raised to VOLUME_AUTH_THRESHOLD)`,
+  );
+  return { ...cfg, entryVolumeAuthMin: clamped };
 }
 
 export const FEE_DESTINATION_VALUES: ReadonlyArray<FeeDestination> = [
