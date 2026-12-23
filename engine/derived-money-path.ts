@@ -16,7 +16,11 @@
  * reason that says what was missing.
  */
 
-import { breakEvenHoldMs, economicExitRoundTripCostUsd, type CloseCostKnobs } from "./hold-policy.js";
+import {
+  breakEvenHoldMs,
+  economicExitRoundTripCostUsd,
+  type CloseCostKnobs,
+} from "./hold-policy.js";
 
 /** Sentinel pool address for the per-cycle `[derived-money]` audit row. Never a
  *  real base58 pool, so per-pool attribution and rejection counts skip it. */
@@ -366,7 +370,8 @@ export function deriveSolReserves(input: {
             `median measured entry overhead $${overheadUsd.toFixed(4)} over ` +
             `${input.entryOverheadUsdSamples.length} entr(ies) at $${solPriceUsd.toFixed(2)}/SOL ` +
             `= ${measured} lamports`;
-          if (measured > staticEntry) return { value: measured, binding: "derived" as const, detail };
+          if (measured > staticEntry)
+            return { value: measured, binding: "derived" as const, detail };
           return { value: staticEntry, binding: "static-floor" as const, detail };
         })();
 

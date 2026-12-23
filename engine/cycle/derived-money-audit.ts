@@ -77,9 +77,7 @@ function readSolCostSamples(rt: LiveProgramRuntime): Effect.Effect<SolCostSample
  * and cheap (one bounded SQLite read plus arithmetic), so the cycle can call it
  * again when a fresher SOL price arrives.
  */
-export function refreshDerivedMoney(
-  rt: LiveProgramRuntime,
-): Effect.Effect<void, never, never> {
+export function refreshDerivedMoney(rt: LiveProgramRuntime): Effect.Effect<void, never, never> {
   return Effect.gen(function* () {
     const samples = yield* readSolCostSamples(rt);
     const solPriceUsd = resolveCycleSolPriceUsd({

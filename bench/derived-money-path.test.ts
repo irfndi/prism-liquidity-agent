@@ -71,7 +71,11 @@ describe("deriveClaimIntervalMs — the cadence follows measured accrual", () =>
   });
 
   it("refuses when the gate floor itself is unpriceable rather than inventing a cadence", () => {
-    const derived = deriveClaimIntervalMs({ ...base, gateFloorUsd: null, feeRateUsdPerMs: 1 / DAY_MS });
+    const derived = deriveClaimIntervalMs({
+      ...base,
+      gateFloorUsd: null,
+      feeRateUsdPerMs: 1 / DAY_MS,
+    });
     expect(derived.binding).toBe("refused");
     expect(derived.value).toBe(24 * HOUR_MS);
     expect(derived.reason).toBeTruthy();
@@ -103,7 +107,9 @@ describe("measuredFeeRateUsdPerMs — the rate has a live source before the firs
   });
 
   it("returns null when neither source is usable, rather than a zero rate", () => {
-    expect(measuredFeeRateUsdPerMs({ accruedFeesUsd: 0, ageMs: 0, feeAprPct: null, positionSizeUsd: 0 })).toBeNull();
+    expect(
+      measuredFeeRateUsdPerMs({ accruedFeesUsd: 0, ageMs: 0, feeAprPct: null, positionSizeUsd: 0 }),
+    ).toBeNull();
   });
 });
 
@@ -196,7 +202,10 @@ describe("deriveRebalanceIntervalMs — the dwell is the break-even hold", () =>
 });
 
 describe("deriveSolReserves — the reserves follow measured cost, floored at the audited static value", () => {
-  const staticFloors = { configuredMinEntryLamports: 180_000_000, configuredGasReserveLamports: 20_000_000 };
+  const staticFloors = {
+    configuredMinEntryLamports: 180_000_000,
+    configuredGasReserveLamports: 20_000_000,
+  };
 
   it("keeps the static entry floor while measured entry overhead sits at the audited level ($0.05 of overhead cannot drop a 0.18 SOL reserve)", () => {
     const reserves = deriveSolReserves({
@@ -261,7 +270,11 @@ describe("deriveSolReserves — the reserves follow measured cost, floored at th
 });
 
 describe("formatDerivedMoneyAuditRow — a derived number is never silent", () => {
-  const derived = (value: number, detail: string): DerivedNumber => ({ value, binding: "derived", detail });
+  const derived = (value: number, detail: string): DerivedNumber => ({
+    value,
+    binding: "derived",
+    detail,
+  });
   const refused = (value: number, reason: string): DerivedNumber => ({
     value,
     binding: "refused",

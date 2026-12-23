@@ -318,11 +318,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
             // AX-DERIVE: same derived dwell as the deterministic rebalance
             // path, so an advisor cannot rebalance on a shorter clock than the
             // engine's own break-even identity allows.
-            minRebalanceIntervalMs: rebalanceIntervalMsForPosition(
-              rt,
-              gatePos,
-              now,
-            ).value,
+            minRebalanceIntervalMs: rebalanceIntervalMsForPosition(rt, gatePos, now).value,
             oorGraceExpired,
             minIntervalFloorMs: rt.config.rebalanceGraceFloorMs ?? 3_600_000,
             rebalanceGasCostSol: rt.config.rebalanceGasCostSol,

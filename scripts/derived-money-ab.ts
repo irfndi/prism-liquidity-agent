@@ -36,7 +36,11 @@ import {
   harvestGateFloorUsd,
   measuredFeeRateUsdPerMs,
 } from "../engine/derived-money-path.js";
-import { ENTRY_SIZE_TVL_FRACTION, ENTRY_SIZE_WALLET_FRACTION, computeEntrySizeUsd } from "../engine/entry-sizing.js";
+import {
+  ENTRY_SIZE_TVL_FRACTION,
+  ENTRY_SIZE_WALLET_FRACTION,
+  computeEntrySizeUsd,
+} from "../engine/entry-sizing.js";
 import { economicExitRoundTripCostUsd, type CloseCostKnobs } from "../engine/hold-policy.js";
 import { evaluateHarvestGate } from "../engine/cycle/paper-economics.js";
 
@@ -162,7 +166,7 @@ function dailyFeesFor(sizeUsd: number, pool: PoolFixture): number {
  * position-level number double-counts the share and rejects everything).
  */
 function poolDailyFeesUsd(pool: PoolFixture): number {
-  return ((pool.feeAprPct / 100) / 365) * pool.tvlUsd;
+  return (pool.feeAprPct / 100 / 365) * pool.tvlUsd;
 }
 
 /** The holding period the expected-profit gate prices fees over — the engine's
@@ -378,7 +382,8 @@ function runArm(arm: ArmId, regime: CostRegime): ArmResult {
     configuredGasReserveLamports: CONFIG.solGasReserveLamports,
   });
   const entryReserve = arm === "configured" ? CONFIG.solMinEntryLamports : reserves.minEntry.value;
-  const gasReserve = arm === "configured" ? CONFIG.solGasReserveLamports : reserves.gasReserve.value;
+  const gasReserve =
+    arm === "configured" ? CONFIG.solGasReserveLamports : reserves.gasReserve.value;
   // The arm spends what the derived reserves leave behind: a larger reserve is
   // real capital that cannot be deployed.
   const reservedUsd = (entryReserve / 1e9) * regime.solPriceUsd;
@@ -467,7 +472,9 @@ for (const regime of REGIMES) {
 }
 
 if (process.argv.includes("--json")) {
-  console.log(JSON.stringify({ bookUsd: BOOK_USD, horizonDays: HORIZON_DAYS, rows: json }, null, 2));
+  console.log(
+    JSON.stringify({ bookUsd: BOOK_USD, horizonDays: HORIZON_DAYS, rows: json }, null, 2),
+  );
 } else {
   console.log(
     "AX-DERIVE — four money-path fields derived from live state, measured on one fixture universe\n" +
