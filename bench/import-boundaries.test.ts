@@ -10,6 +10,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  ADAPTER_SDK_PACKAGES,
+  SDK_FREE_ROOTS,
+  SDK_PACKAGES,
   allowedCycleReason,
   brokenRule,
   cycleKey,
@@ -17,6 +20,7 @@ import {
   resolveRelativeImport,
   specifiersIn,
   staleAllowedKeys,
+  staticSdkChain,
 } from "../scripts/check-import-boundaries.js";
 
 describe("specifiersIn (scanner)", () => {
@@ -221,5 +225,115 @@ describe("cycle allowlist identity (negative controls)", () => {
     };
     const files = ["engine", "cli", "ops"].flatMap(tsFiles).sort();
     expect(findImportCycles(files)).toEqual([]);
+  });
+});
+
+describe("cold-start boundary (#578): light command paths stay off the Solana SDK", () => {
+  it("flags a static chain into the SDK graph, however deep, and reports the chain", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-sdk-chain-"));
+    try {
+      const root = path.join(dir, "runtime.ts");
+      const middle = path.join(dir, "adapter.ts");
+      writeFileSync(middle, 'import DLMM from "@meteora-ag/dlmm";\n');
+      writeFileSync(root, 'import { x } from "./adapter.js";\n');
+      // The bug this catches: a shared CLI module (root) regaining the eager
+      // adapter edge. The guard must name the whole chain, not just the leaf.
+      expect(staticSdkChain(root)).toEqual([root, middle, "@meteora-ag/dlmm"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not flag a dynamic import, which is the supported lazy shape", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-sdk-lazy-"));
+    try {
+      const root = path.join(dir, "runtime.ts");
+      writeFileSync(root, 'export async function load() { return import("./adapter.js"); }\n');
+      writeFileSync(path.join(dir, "adapter.ts"), 'import DLMM from "@meteora-ag/dlmm";\n');
+      expect(staticSdkChain(root)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("matches SDK package subpaths, not just the package root", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-sdk-subpath-"));
+    try {
+      const root = path.join(dir, "runtime.ts");
+      // A real emitted form (web3's CJS build). A root-only matcher returns
+      // null here and certifies a dependency it never inspected.
+      writeFileSync(root, 'import x from "@solana/web3.js/lib/index.cjs.js";\n');
+      expect(staticSdkChain(root)).toEqual([root, "@solana/web3.js/lib/index.cjs.js"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("matches comment-injected and same-line static imports", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-sdk-forms-"));
+    try {
+      const injected = path.join(dir, "injected.ts");
+      writeFileSync(injected, 'import /* note */ "@solana/web3.js";\n');
+      expect(staticSdkChain(injected)).toEqual([injected, "@solana/web3.js"]);
+
+      const sameLine = path.join(dir, "same-line.ts");
+      writeFileSync(sameLine, 'import "effect"; import "@solana/web3.js";\n');
+      expect(staticSdkChain(sameLine)).toEqual([sameLine, "@solana/web3.js"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores type-only statements, which erase and have no lazy equivalent", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-sdk-type-"));
+    try {
+      const root = path.join(dir, "types.ts");
+      writeFileSync(
+        root,
+        'import type { PublicKey } from "@solana/web3.js";\nexport type { Keypair } from "@coral-xyz/anchor";\n',
+      );
+      expect(staticSdkChain(root)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("still flags a value import whose default binding is named `type`", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-sdk-type-binding-"));
+    try {
+      const root = path.join(dir, "default-named-type.ts");
+      // `import type from "pkg"` declares a VALUE binding called `type`; a
+      // pattern that strips anything starting with `type` misses it entirely.
+      writeFileSync(root, 'import type from "@meteora-ag/dlmm";\nconsole.log(type);\n');
+      expect(staticSdkChain(root)).toEqual([root, "@meteora-ag/dlmm"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("honours a per-root forbidden list (status may keep web3, never the adapter)", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-sdk-root-"));
+    try {
+      const web3Only = path.join(dir, "web3-only.ts");
+      writeFileSync(web3Only, 'import { Keypair } from "@solana/web3.js";\n');
+      expect(staticSdkChain(web3Only, SDK_PACKAGES)).toEqual([web3Only, "@solana/web3.js"]);
+      expect(staticSdkChain(web3Only, ADAPTER_SDK_PACKAGES)).toBeNull();
+
+      const adapter = path.join(dir, "adapter.ts");
+      writeFileSync(adapter, 'import DLMM from "@meteora-ag/dlmm";\n');
+      expect(staticSdkChain(adapter, ADAPTER_SDK_PACKAGES)).toEqual([adapter, "@meteora-ag/dlmm"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the real cold-start roots clear of the SDK packages they are held to", () => {
+    const root = fileURLToPath(new URL("../", import.meta.url));
+    for (const { entry, forbidden } of SDK_FREE_ROOTS) {
+      expect({ entry, chain: staticSdkChain(path.join(root, entry), forbidden) }).toEqual({
+        entry,
+        chain: null,
+      });
+    }
   });
 });

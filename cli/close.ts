@@ -16,7 +16,8 @@ import { creditSweptRewards, unpricedPricing } from "../engine/cycle/settlement-
 import { liveCloseCostsUsd, type LiveCloseCostsParams } from "../engine/fee-capture.js";
 import { SOL_MINT } from "../engine/constants.js";
 import { createLogger } from "../engine/logger.js";
-import { buildCliPortfolioLayer, resolveCliDbPath } from "./runtime.js";
+import { buildCliPortfolioLayer } from "./runtime-adapter.js";
+import { resolveCliDbPath } from "./runtime.js";
 
 const logger = createLogger("close-cli");
 const DAY_MS = 24 * 60 * 60 * 1000;

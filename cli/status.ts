@@ -10,7 +10,6 @@ import {
   type HarnessSafetyPauseView,
   type SolEquityStatusView,
 } from "../engine/harness-read-model.js";
-import { readCliSolPriceUsd, readCliWalletBalance } from "./portfolio.js";
 import { type CapitalEfficiency } from "../engine/capital-efficiency.js";
 import {
   parseSystemOneLocalSkips,
@@ -30,7 +29,8 @@ import { createLogger } from "../engine/logger.js";
 import { resolveEffectivePubkey } from "./wallet.js";
 import type { DbApi } from "../engine/services.js";
 import type { SettlementJobRecord } from "../engine/types.js";
-import { buildCliStatusCoreLayer, resolveCliDbPath } from "./runtime.js";
+import { readCliSolPriceUsd, readCliWalletBalance } from "./lib/portfolio-state.js";
+import { resolveCliDbPath } from "./runtime.js";
 
 export { buildSolEquityView };
 export type { SolEquityStatusView };
@@ -306,7 +306,20 @@ function statusCoreLines(model: HarnessReadModel): string[] {
 
 function statusDiagnosticLines(model: HarnessReadModel, systemOne: SystemOneStatusJson): string[] {
   const effectiveWallet = resolveEffectivePubkey();
-  const walletLines = effectiveWallet?.error ? [`  Wallet error: ${effectiveWallet.error}`] : [];
+  // A configured wallet whose SDK failed to load (or whose key will not decode)
+  // is NOT a paper run: say so where the read model reports the paper scope
+  // instead of staying silent. Skip it when the effective-key check above
+  // already reported the same cause, so the line is not printed twice.
+  const walletErrorLine = (): string[] => {
+    const effective = effectiveWallet?.error?.replace(/\.$/, "").trim();
+    const modeled = model.walletAddressError?.trim();
+    if (modeled === undefined || modeled === null || modeled === effective) return [];
+    return [`  Wallet error: ${modeled}`];
+  };
+  const walletLines = [
+    ...(effectiveWallet?.error ? [`  Wallet error: ${effectiveWallet.error}`] : []),
+    ...walletErrorLine(),
+  ];
   const conflictLines = model.diagnostics
     .filter(isEntryCapDiagnostic)
     .map((conflict) => `  Entry cap:   WARNING — ${formatDiagnosticWarning(conflict)}`);
@@ -716,7 +729,13 @@ running. --offline skips wallet/SOL RPC reads for instant DB-only results.`,
       try {
         const limit = parseStatusLimit(opts.limit);
         const offline = opts.offline === true;
-        const layer = buildCliStatusCoreLayer(resolveCliDbPath());
+        // The adapter graph (Solana SDK) is awaited at RUN time instead of
+        // being imported by `cli/runtime.ts`, which every command group
+        // imports — so registering this group for `--help` stays off it (#578).
+        // The wallet pubkey display line still reaches `@solana/web3.js` via
+        // `cli/wallet.ts`; `SDK_FREE_ROOTS` holds this file to the adapter
+        // packages only and says why.
+        const { buildCliStatusCoreLayer } = await import("./runtime-adapter.js");
         await Effect.runPromise(
           Effect.gen(function* () {
             const db = yield* DbService;
@@ -800,7 +819,7 @@ running. --offline skips wallet/SOL RPC reads for instant DB-only results.`,
             console.log(
               [...base.slice(0, splitAt), ...settlementLines, ...base.slice(splitAt)].join("\n"),
             );
-          }).pipe(Effect.provide(layer)),
+          }).pipe(Effect.provide(buildCliStatusCoreLayer(resolveCliDbPath()))),
         );
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);

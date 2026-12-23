@@ -148,6 +148,130 @@ function isFile(path: string): boolean {
 }
 
 /**
+ * Cold-start boundary (issue #578): modules on the light-command path must not
+ * STATICALLY reach the Solana SDK graph.
+ *
+ * `cli/runtime.ts` is imported by every CLI command group and
+ * `engine/harness-read-model.ts` backs the DB-only status/feedback/MCP read, so
+ * a static chain from either into `@meteora-ag/dlmm`, `@coral-xyz/anchor` or
+ * `@solana/web3.js` charges ~250 ms cold start and ~45 MB RSS to commands that
+ * never touch a pool (`prism proposals`, `prism status --offline`, …).
+ * A dynamic `import()` at the point of use is the supported shape.
+ *
+ * `cli/status.ts` is guarded against the ADAPTER graph only (dlmm + anchor): its
+ * wallet-pubkey display line still derives from `cli/wallet.ts`, which
+ * statically imports `@solana/web3.js`'s `Keypair`. That is a recorded decision,
+ * not an oversight — web3 costs ~70 ms and the adapter graph ~230 ms.
+ *
+ * Type-only statements are excluded on purpose: `import type` / `export type`
+ * erase under `isolatedModules`, so they cost nothing and have no dynamic
+ * equivalent to point a contributor at.
+ */
+export const ADAPTER_SDK_PACKAGES: ReadonlyArray<string> = [
+  "@meteora-ag/dlmm",
+  "@coral-xyz/anchor",
+];
+
+export const SDK_PACKAGES: ReadonlyArray<string> = [...ADAPTER_SDK_PACKAGES, "@solana/web3.js"];
+
+export interface SdkFreeRoot {
+  /** Entry module, relative to the repo root. */
+  readonly entry: string;
+  /** Package prefixes this entry must not reach statically. */
+  readonly forbidden: ReadonlyArray<string>;
+}
+
+export const SDK_FREE_ROOTS: ReadonlyArray<SdkFreeRoot> = [
+  { entry: "cli/runtime.ts", forbidden: SDK_PACKAGES },
+  { entry: "engine/harness-read-model.ts", forbidden: SDK_PACKAGES },
+  // Documented exemption from `@solana/web3.js` only (see the block comment).
+  { entry: "cli/status.ts", forbidden: ADAPTER_SDK_PACKAGES },
+];
+
+/**
+ * Static-only import/export statements for a VALUE binding.
+ *
+ * Dynamic `import()` is deliberately excluded. Type-only declarations are
+ * classified, not pattern-excluded, so a value import whose default binding is
+ * named `type` (`import type from "pkg"`) is still caught. Block comments may
+ * sit anywhere in the clause (`import /* note *\/ "pkg"`), and a specifier may
+ * be a package subpath (`@solana/web3.js/lib/index.cjs.js`), so both are
+ * handled. Statement starts are recognised after a newline or `;`, because
+ * `import "a"; import "b";` is valid and both bindings are real.
+ */
+const STATIC_CLAUSE_RE = /(?:^|[\n;])[ \t]*(?:import|export)\s+([^;]*?)\bfrom\s*["']([^"']+)["']/g;
+const SIDE_EFFECT_IMPORT_RE =
+  /(?:^|[\n;])[ \t]*import\s*(?:\/\*(?:(?!\*\/)[\s\S])*?\*\/\s*)*["']([^"']+)["']/g;
+
+/** Remove block and line comments so a commented clause still classifies. */
+function stripComments(clause: string): string {
+  return clause.replace(/\/\*(?:(?!\*\/)[\s\S])*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+}
+
+/**
+ * True when a statement clause is TYPE-ONLY (`import type { X }`, `import type X`,
+ * `export type { X }`). `import type from "pkg"` has an empty remainder and is a
+ * VALUE import of a default binding named `type`, as is `import type, { x }`.
+ */
+function isTypeOnlyClause(clause: string): boolean {
+  const match = /^type\b([\s\S]*)$/.exec(clause.trim());
+  if (match === null) return false;
+  const rest = (match[1] ?? "").trim();
+  if (rest === "" || rest.startsWith(",")) return false;
+  return true;
+}
+
+/** Static import specifiers of `source` in declaration order. */
+function staticImportSpecifiers(source: string): string[] {
+  const specifiers: string[] = [];
+  for (const match of source.matchAll(STATIC_CLAUSE_RE)) {
+    const clause = stripComments(match[1] ?? "");
+    if (isTypeOnlyClause(clause)) continue;
+    specifiers.push(match[2] ?? "");
+  }
+  for (const match of source.matchAll(SIDE_EFFECT_IMPORT_RE)) {
+    specifiers.push(match[1] ?? "");
+  }
+  return specifiers;
+}
+
+/** True when `specifier` names `pkg` or one of its subpaths. */
+function isWithinPackage(specifier: string, pkg: string): boolean {
+  return specifier === pkg || specifier.startsWith(`${pkg}/`);
+}
+
+/**
+ * Static-import chain from `entry` into one of `forbidden` (package roots or
+ * subpaths), or null when the entry stays clear of them. Exported so the
+ * negative controls in bench/import-boundaries.test.ts can prove a
+ * reintroduced eager edge is caught.
+ */
+export function staticSdkChain(
+  entry: string,
+  forbidden: ReadonlyArray<string> = SDK_PACKAGES,
+): string[] | null {
+  const seen = new Set<string>();
+  const stack: Array<{ readonly file: string; readonly chain: string[] }> = [
+    { file: entry, chain: [entry] },
+  ];
+  while (stack.length > 0) {
+    const next = stack.pop();
+    if (next === undefined) break;
+    const { file, chain } = next;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    for (const specifier of staticImportSpecifiers(readFileSync(file, "utf8"))) {
+      if (forbidden.some((pkg) => isWithinPackage(specifier, pkg))) {
+        return [...chain, specifier];
+      }
+      const target = resolveRelativeImport(file, specifier);
+      if (target !== null) stack.push({ file: target, chain: [...chain, target] });
+    }
+  }
+  return null;
+}
+
+/**
  * Resolve a relative specifier against the source tree, mirroring TypeScript's
  * NodeNext/`.js`-specifier convention: `./x.js` may name `x.ts`, and a
  * directory specifier may name its `index.ts`. Returns null for bare packages,
@@ -346,6 +470,22 @@ function reportCycles(cycles: ReadonlyArray<ImportCycle>, quiet: boolean): boole
   return failed;
 }
 
+function reportSdkChains(): boolean {
+  let failed = false;
+  for (const root of SDK_FREE_ROOTS) {
+    const chain = staticSdkChain(root.entry, root.forbidden);
+    if (chain === null) continue;
+    console.error(`${root.entry}: ${chain.join(" -> ")}  (cold-start: static Solana SDK import)`);
+    failed = true;
+  }
+  if (failed) {
+    console.error(
+      "\ncold-start boundary violation(s): import the SDK dynamically at the point of use.",
+    );
+  }
+  return failed;
+}
+
 function main(): void {
   const quiet = process.argv.includes("--quiet");
   const files = ["engine", "cli", "ops", "scripts"].flatMap(tsFiles);
@@ -355,8 +495,9 @@ function main(): void {
     ["engine/", "cli/", "ops/"].some((prefix) => file.startsWith(prefix)),
   );
   const boundaryFailed = reportViolations(files.flatMap(checkFile));
+  const sdkFailed = reportSdkChains();
   const cycleFailed = reportCycles(findImportCycles(cycleFiles), quiet);
-  if (boundaryFailed || cycleFailed) process.exit(1);
+  if (boundaryFailed || sdkFailed || cycleFailed) process.exit(1);
   if (!quiet)
     console.log(
       `import boundaries ok (${files.length} files scanned, 0 cycles, 0 allowlisted SCCs)`,

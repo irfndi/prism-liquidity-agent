@@ -2,7 +2,7 @@ import { Command } from "commander";
 import { Effect } from "effect";
 import { ConfigService } from "../engine/config-service.js";
 import { DbService } from "../engine/services.js";
-import { buildCliPortfolioLayer } from "./runtime.js";
+import { buildCliPortfolioLayer } from "./runtime-adapter.js";
 import { logger } from "./lib/portfolio-common.js";
 import {
   closeCostModelFromConfig,
@@ -30,8 +30,6 @@ export {
 export {
   computeSummary,
   computeSummaryWithEquity,
-  readCliSolPriceUsd,
-  readCliWalletBalance,
   readShadowHedgeStates,
   shadowHedgePositionSummary,
   type PortfolioSummary,

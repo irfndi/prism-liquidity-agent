@@ -65,6 +65,8 @@ function measureColdStart(target: string): ColdStartProbe {
 }
 
 for (const target of [
+  "cli/runtime.ts",
+  "cli/proposals.ts",
   "engine/config-service.ts",
   "engine/db.ts",
   "ops/backtest.ts",
@@ -72,9 +74,14 @@ for (const target of [
   "engine/program.ts",
 ]) {
   const probe = measureColdStart(target);
+  // \`cli/*\` probes are the light-command graph: \`cli/runtime.ts\` is imported by
+  // every command group and \`cli/proposals.ts\` is a representative non-engine
+  // command, so a regression there re-adds the Solana SDK graph to commands
+  // that never touch a pool (issue #578, guarded by check:boundaries).
   const key = target
     .replace(/^engine\//, "")
     .replace(/^ops\//, "")
+    .replace(/^cli\//, "cli-")
     .replace(/\.ts$/, "");
   scalars[`coldStart_${key}_ms`] = probe.importMs;
   scalars[`coldStart_${key}_rssMb`] = probe.rssMb;

@@ -12,7 +12,8 @@ import {
 import { renderPnlCardSvg, type PnlCardOptions } from "../engine/pnl-card.js";
 import * as harnessContracts from "../engine/harness-contracts.js";
 import type { JsonValue } from "../engine/types.js";
-import { buildCliPortfolioLayer, isJsonCliInvocation } from "./runtime.js";
+import { buildCliPortfolioLayer } from "./runtime-adapter.js";
+import { isJsonCliInvocation } from "./runtime.js";
 
 /**
  * `prism report` — read-only profitability analytics.

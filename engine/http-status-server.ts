@@ -271,6 +271,7 @@ export class HttpStatusServer {
       safetyPause: null,
       safetyPauseReadFailed: false,
       positionsReadFailed: false,
+      walletAddressError: null,
       settlements: {
         pendingCount: 0,
         pendingNotionalUsd: 0,

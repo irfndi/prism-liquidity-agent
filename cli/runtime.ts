@@ -1,5 +1,4 @@
 import { Effect, Layer } from "effect";
-import { AdapterLive } from "../engine/adapter-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import {
   ConfigLive,
@@ -16,7 +15,12 @@ import { AdapterService, AuditService, DbService, FeedbackService } from "../eng
 /**
  * Shared CLI runtime plumbing: profile/DB path resolution, Effect layers, and
  * stdout hygiene. Every command builds its layers through these helpers rather
- * than re-declaring the same `DbLive(...) + ConfigLive + AdapterLive` wiring.
+ * than re-declaring the same `DbLive(...) + ConfigLive` wiring.
+ *
+ * This module stays free of the Solana SDK graph on purpose: every command
+ * group imports it, so a static `AdapterLive` import here charged the
+ * dlmm/anchor/web3 evaluation cost to commands that never touch a pool. The
+ * adapter-bearing builders live in `./runtime-adapter.ts` (issue #578).
  */
 
 /** True when argv requests machine-readable JSON output (`--json` or `-j`). */
@@ -50,25 +54,6 @@ export function buildCliAuditLayer(
   const dbLayer = DbLive(dbPath);
   const auditLayer = Layer.provide(AuditLive, dbLayer);
   return Layer.mergeAll(dbLayer, auditLayer, ConfigLive);
-}
-
-/** DB + Config + Audit + Adapter layer (status with live wallet reads). */
-export function buildCliStatusCoreLayer(
-  dbPath: string = resolveCliDbPath(),
-): Layer.Layer<DbService | ConfigService | AuditService | AdapterService, Error, never> {
-  const dbLayer = DbLive(dbPath);
-  const auditLayer = Layer.provide(AuditLive, dbLayer);
-  const adapterLayer = Layer.provide(AdapterLive, Layer.merge(ConfigLive, dbLayer));
-  return Layer.mergeAll(dbLayer, auditLayer, ConfigLive, adapterLayer);
-}
-
-/** DB + Config + Adapter layer (portfolio / close / explorer-style reads). */
-export function buildCliPortfolioLayer(
-  dbPath: string = resolveCliDbPath(),
-): Layer.Layer<DbService | ConfigService | AdapterService, Error, never> {
-  const dbLayer = DbLive(dbPath);
-  const adapterLayer = Layer.provide(AdapterLive, Layer.merge(ConfigLive, dbLayer));
-  return Layer.mergeAll(dbLayer, ConfigLive, adapterLayer);
 }
 
 /** Feedback service layer (cloud/local agent feedback). */

@@ -1,8 +1,15 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { Effect } from "effect";
-import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
+import { createLogger } from "./logger.js";
+import {
+  SDK_LOAD_FAILED_REASON,
+  walletScopeFor,
+  type WalletAddressResolution,
+} from "./wallet-scope.js";
+import { failOpenPromise } from "./promise-seam.js";
+
 import type { AppConfig } from "./config-service.js";
 import type { HarnessPositionSnapshot, PositionRecord } from "./db-service.js";
 import type {
@@ -37,6 +44,8 @@ import { isPaperParityProfile } from "./execution-reality.js";
 import { activeDaemonLock } from "./lock-record.js";
 import { inspectConfigVersion, type ConfigVersionStatus } from "./config/version-status.js";
 import { readConfigHistory } from "./config-history.js";
+
+const logger = createLogger("harness-read-model");
 
 /**
  * Unified, read-only harness projection shared by `prism status --json`,
@@ -277,6 +286,12 @@ export interface HarnessReadModel {
   readonly safetyPauseReadFailed: boolean;
   /** True when any position-ledger read failed (exposure/PnL then partial). */
   readonly positionsReadFailed: boolean;
+  /**
+   * Why a CONFIGURED wallet address could not be derived (SDK load failure).
+   * Non-null means the read model fell back to the unset wallet namespace, so
+   * consumers must not read it as a deliberate paper run.
+   */
+  readonly walletAddressError: string | null;
   readonly settlements: HarnessSettlementSummary;
   readonly lastCycle: HarnessLastCycle;
   readonly managedPools: ReadonlyArray<HarnessManagedPool>;
@@ -323,13 +338,56 @@ function formatAge(nowMs: number, timestampMs: number): string {
   return `${minutes}m`;
 }
 
-function deriveWalletAddress(config: AppConfig): string | null {
+/** {@link walletScopeFor} lifted into the read model's error channel. */
+function walletScopeEffect(
+  resolution: WalletAddressResolution,
+  paperTrading: boolean,
+): Effect.Effect<
+  { readonly walletAddress: string | null; readonly walletAddressError: string | null },
+  Error
+> {
+  return Effect.gen(function* () {
+    const scope = walletScopeFor(resolution, paperTrading);
+    if (scope.kind === "fail") return yield* Effect.fail(new Error(scope.message));
+    if (scope.walletAddressError !== null) {
+      logger.warn(
+        `${scope.walletAddressError}; this paper read reports the unset wallet namespace`,
+      );
+    }
+    return { walletAddress: scope.walletAddress, walletAddressError: scope.walletAddressError };
+  });
+}
+
+/**
+ * Derive the wallet address from the configured secret key.
+ *
+ * `@solana/web3.js` is imported HERE, not at module scope: this read model backs
+ * the status/feedback/MCP read surfaces, and a static import charged the whole
+ * web3 evaluation (~70 ms / ~40 MB RSS) to every command that renders status —
+ * including DB-only runs that never reach this function with a key configured
+ * (issue #578). Derivation itself is unchanged: `Keypair.fromSecretKey` →
+ * `publicKey.toBase58()`, and a key that will not decode still reports
+ * `unparseable` rather than failing the read.
+ */
+async function deriveWalletAddress(config: AppConfig): Promise<WalletAddressResolution> {
   const key = config.walletPrivateKey?.trim() ?? "";
-  if (key === "") return null;
+  if (key === "") return { kind: "unset" };
+  let keypair: typeof import("@solana/web3.js").Keypair;
   try {
-    return Keypair.fromSecretKey(bs58.decode(key)).publicKey.toBase58();
+    // Deliberately outside the key-decode `try`: a module load failure is a
+    // different bug from a malformed key and must stay observable.
+    ({ Keypair: keypair } = await import("@solana/web3.js"));
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    return { kind: "sdk-load-failed", message: `${SDK_LOAD_FAILED_REASON}: ${detail}` };
+  }
+  try {
+    return {
+      kind: "address",
+      address: keypair.fromSecretKey(bs58.decode(key)).publicKey.toBase58(),
+    };
   } catch {
-    return null;
+    return { kind: "unparseable" };
   }
 }
 
@@ -1250,7 +1308,18 @@ export function readHarnessReadModel(
     const now = input.now ?? Date.now();
     const decisionLimit = Math.max(1, Math.min(100, Math.trunc(input.decisionLimit ?? 20)));
     const configDir = input.configDir ?? process.env.PRISM_CONFIG_DIR ?? getPrismUserConfigDir();
-    const walletAddress = deriveWalletAddress(config);
+    const walletResolution = yield* failOpenPromise(
+      "harness-read-model.deriveWalletAddress",
+      () => deriveWalletAddress(config),
+      (): WalletAddressResolution => ({
+        kind: "sdk-load-failed",
+        message: `${SDK_LOAD_FAILED_REASON}: the derivation seam rejected`,
+      }),
+    );
+    const { walletAddress, walletAddressError } = yield* walletScopeEffect(
+      walletResolution,
+      config.paperTrading === true,
+    );
     const autonomousWalletAddress = walletAddress ?? "paper";
 
     const positionSnapshot = yield* readPositionSnapshot(db);
@@ -1360,6 +1429,7 @@ export function readHarnessReadModel(
       safetyPause,
       safetyPauseReadFailed: autonomous.safetyPauseReadFailed,
       positionsReadFailed: positionSnapshot.readFailed,
+      walletAddressError,
       settlements: settlementSummary,
       lastCycle,
       managedPools: buildManagedPools(config, projectedPositions, candidatesJson),
