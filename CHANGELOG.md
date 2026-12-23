@@ -1,5 +1,139 @@
 # Changelog
 
+## 0.19.0
+
+### Minor Changes
+
+- 6f3b49b: Make the flat dollar caps stop binding so sizing scales with equity
+
+  Stage 1 derived the capital policy from equity, then the A/B showed it was
+  INERT at the shipped defaults: a $500 per-entry ceiling clamped the derived
+  ticket and the static position count capped total deployment, so a $5k book
+  and a $500k book committed the same $1,500. The derived policy needs the flat
+  caps to stop being the source of truth before it can do anything.
+
+  The per-entry ceiling is now a fraction of equity by default. MAX_ENTRY_SIZE_PCT
+  defaults to 0.05, so the ticket is min(equity x 0.05, MAX_ENTRY_SIZE_USD) and the
+  existing wallet-fraction and pool-TVL-fraction terms still bound it per pool (a
+  $100k pool still caps a ticket at $500; only deep pools get bigger tickets).
+  MAX_ENTRY_SIZE_USD keeps exactly one job and changes meaning to do it: the
+  absolute clamp no percentage can cross, defaulting to $10,000. It bounds a
+  pathological input — a mis-set percentage or a bad equity read: $1e9 x 5%
+  would otherwise size a $5e7 ticket — and binds only above a $200k book at the
+  default. Raising it is the operator's explicit choice; no percentage can.
+
+  The same treatment reaches the other flat caps where the derived policy already
+  has an equivalent. The launch, idle-redeploy and mint-authority-runner lane
+  ceilings each gain a percentage form (IDLE_REDEPLOY_MAX_SIZE_PCT,
+  LAUNCH_POSITION_MAX_SIZE_PCT, MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_PCT,
+  all 0 = off) and every lane ceiling is now additionally clamped by the derived
+  ticket, so no lane can exceed the per-position limit. They default to off on
+  purpose: a lane cap is a deliberate SMALLER bet than the ticket, not the general
+  sizing rule. The per-pool ceiling already scaled (MAX_PER_POOL_ALLOCATION_PCT is
+  a fraction of portfolio value), and the position count stays the derived value
+  with MAX_OPEN_POSITIONS as its absolute clamp.
+
+  A launch scale-in — a REBALANCE carrying rebalanceParams.topUp — never reached
+  the ENTER gate, so it was sized off a flat per-lane dollar cap and the derived
+  policy had no vote. evaluateCapitalPolicyGate gains a top-up arm: the derived
+  count is not re-checked (the position already exists), the ticket is measured
+  against the position's RESULTING size so a full position gets no room, and a
+  top-up the policy will not fund is dropped while the band move still executes —
+  a clamped scale-in can never block a reposition.
+
+  Measured with the production sizing math, equal position ceilings and a
+  wallet-bounded cash model: the pre-change defaults deploy $1,500 at every
+  equity from $5k to $500k, while the stage-2 defaults deploy $750 / $3,750 /
+  $7,500 / $15,000 as equity grows to $100k and then hold at $29,000 where the
+  $10,000 absolute clamp binds. Raising that one number to $50,000 restores
+  scaling to $55,000 at $500k equity.
+
+  Three review findings on the mechanism, fixed here:
+
+  - The idle-redeploy lane is EXEMPT from the per-entry percentage ceiling. Its size
+    is its own IDLE_REDEPLOY_MAX_SIZE_USD (or the equity-scaled
+    IDLE_REDEPLOY_MAX_SIZE_PCT) plus the per-pool allocation. Applying the
+    percentage capped the lane's widened size to a normal entry, so its
+    widened-size guard skipped it every cycle: at a 5% default on a $10k book a
+    $2,000 redeploy ceiling met a $500 pct-capped normal entry and deployed nothing
+    where it used to deploy $2,000.
+  - A band-only scale-in (the policy dropped the top-up) leaves the entry legs
+    exactly as they were. A reconciled runner can carry null legs, and the old
+    `?? 0` rewrote "unknown" as a measured zero cost basis.
+  - The entry-cap warning resolves CAPITAL_TIER before comparing, so a tier's
+    dollar ceiling is the one the warning judges.
+
+### Patch Changes
+
+- 5f29497: fix(config): single-source the depeg, harvest-gate, market-gate and paper cost knobs
+
+  Stage 3 of the config sweep: the narrow partial-input seams each carried their
+  own literal fallback for knobs the config parser already resolves, so a caller
+  holding a partial config silently got a different number from the same knob.
+
+  - `DepegLiquidityConfig` used a 0.5 drain threshold and a 2-snapshot lookback
+    while the parser defaults are 0.9 and 12; the four depeg numbers are now
+    required, so the detector can no longer invent them.
+  - `HarvestGateConfig` re-defaulted its own 0.02 / 0.15 / 0.001 triple. Both
+    executors now take one required `harvestGate` group resolved by the program,
+    which also removes a duplicated copy of the whole live dependency shape in
+    the rebalance dispatcher.
+  - `resolveMarketScanConfig` defaulted minimum TVL to $250k and minimum fee APR
+    to 25% against parser defaults of $50k and 100%, so the gate admitted a
+    different universe than the operator documented. The resolver no longer
+    defaults: admission thresholds are required and the parser is the only
+    authority.
+  - Paper close costs (`runnerSwapCostPct`, `feeCaptureHarvestCostUsd`,
+    `feeCaptureConversionCostPct`, `harvestTxCostUsdEst`) are required on the
+    paper executor, and the two call sites that built paper dependencies inline
+    now consume the shared `paperCloseCostDepsFromConfig` wiring, so a paper
+    close is priced from the operator's knobs rather than the module's defaults.
+
+  Fixtures that had encoded a cost-free or default-valued close now state the
+  intent explicitly: suitemates that assert attribution pin zero costs by name,
+  and suites that model a close use the production-like values.
+
+- 7065e37: fix(prismd): align MAX_POSITIONS_PER_POOL shadow default with TS default 1
+
+  The Rust shadow host still defaulted MAX_POSITIONS_PER_POOL to 2 when unset, so
+  `pool-capacity` reported `at_capacity`/`capped` against 2 while the TS engine
+  refuses a second position on a held pool by default (default 1 since #782).
+  The host default and its unit pins now mirror
+  `validatedNumber("MAX_POSITIONS_PER_POOL", 1, 1)`, and the remaining stale
+  default-2 lines in `AGENTS.md` and `native/rust/README.md` are corrected.
+
+- 5c78370: Fix `realized_pnl_sol` on settlement actualization and NULL-settlement fill to convert at the position's EXIT-time SOL price (from the EXIT event's `exitSolPriceUsd`, matching `pnl-audit`) instead of the later finalization-time SOL price. Previously, a delayed settlement sale finalized at a higher SOL price could reduce `realized_pnl_sol` even while USD realized rose, tripping `audit-pnl` `solTwinDrift` drift alarms on sound closes.
+- a23368c: fix(token-block): honor RUG_TOKEN_BLOCK_MS on live closes and never block base legs on read
+
+  Stage 4 of the config-seam sweep (continuing #784 and #789) for the token-block
+  and live close-cost seams, plus a read-side base-leg guard:
+
+  - **Live rug exits ignored RUG_TOKEN_BLOCK_MS.** Both live call sites omitted
+    `rugTokenBlockMs` when building the rug-block input, so live closes always
+    hardcoded the 7-day fallback (604,800,000 ms) while paper mode honored the
+    configured window. Live and paper rug blocks now share one persistence
+    helper (`persistExitRugBlocks`) with required fields, so neither executor can
+    drop or re-default the operator's window.
+  - **Base legs are exempt on READ too.** `findBlockedToken` checked `token_block`
+    and `token_rug_block` metadata rows on both pool legs with no allowlist check.
+    A stale or legacy row on USDC/USDT/PYUSD/SOL (for example written under an
+    explicit `STABLECOIN_MINTS=""` run before the operator restored defaults)
+    would block every pool holding that base leg. The new shared pure predicate
+    `tokenBlockRowBlocksEnter` skips SOL and allowlisted stablecoins on read, with
+    a Lean twin (`token_block_row_blocks_enter`), universal and boundary laws,
+    and differential parity vectors.
+  - **Parser-populated config and executor cost knobs are required on the types.**
+    `STABLECOIN_MINTS` (`stablecoinMints`), `TOKEN_FAILURE_BLOCK_MS`
+    (`tokenFailureBlockMs`) and `RUG_TOKEN_BLOCK_MS` (`rugTokenBlockMs`) are always
+    populated by the config parser and are now required on `AppConfig` (and
+    `stablecoinMints` required on the pure mint-list helpers), removing the
+    optional `undefined` state that partial callers treated as "no stablecoins
+    allowlisted". `LiveExecDeps` close-cost knobs `runnerSwapCostPct` and
+    `feeCaptureHarvestCostUsd` (already required on `AppConfig`) are now required
+    on `LiveExecDeps` and `PaperExecDeps`'s rug knobs likewise, eliminating the
+    executor-local `?? 0` / `?? 0.5` / `?? 604_800_000` fallbacks. Two duplicate
+    `paperCostDispatchDeps()` spreads in paper dispatch literals are removed.
+
 ## 0.18.1
 
 ### Patch Changes
