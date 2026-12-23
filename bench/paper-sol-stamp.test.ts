@@ -128,3 +128,67 @@ describe("paper entry SOL stamp (#594)", () => {
     expect(fire(1.5)).toBe(false);
   });
 });
+
+describe("paper entry SOL stamp on a REUSED live identity (#594)", () => {
+  it("clears the previous entry's stamp on the row instead of letting COALESCE keep it", async () => {
+    // Reuse path: a paper-exited live row is hydrated, the next paper ENTER on
+    // that pool takes the same position id, and savePosition upserts with
+    // COALESCE — so a NULL stamp cannot overwrite the stored one. The bug: the
+    // row kept the PREVIOUS entry's stamp (here the 150 config fixture) while
+    // the position tracked NULL, and a restart re-hydrated the phantom stamp
+    // that the SOL-denominated take-profit divides live proceeds by.
+    const { DbLive } = await import("../engine/db-service.js");
+    const { DbService } = await import("../engine/services.js");
+    const { makePosition } = await import("./helpers.js");
+    const { Effect } = await import("effect");
+
+    const out = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          const liveRow = makePosition({
+            positionId: "live-reused",
+            positionPubKey: "live-reused",
+            poolAddress: POOL,
+            depositedUsd: 100,
+            currentValueUsd: 100,
+            paperExitedAt: 1,
+            entrySolPriceUsd: CONFIG_SOL_PRICE,
+          });
+          yield* db.savePosition(liveRow);
+          const trackedPositions = new Map<string, PositionRecord>([[liveRow.positionId, liveRow]]);
+          const deps = {
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+            stablecoinMints: new Set<string>(),
+            runnerSwapCostPct: 0.005,
+            feeCaptureHarvestCostUsd: 0.01,
+            feeCaptureConversionCostPct: 0.05,
+            harvestTxCostUsdEst: 0.001,
+            solPriceUsd: CONFIG_SOL_PRICE,
+            // SAFETY: DbLive satisfies DbApi; the cast only satisfies the
+            // fixture-shaped dep type the paper executor declares.
+            db: db as never,
+            trackedPositions,
+            strategy: strategy(),
+            entryStrategySpec: "spot" as const,
+          };
+          // SAFETY: the fixture supplies every member the ENTER path reads
+          // (rug/stablecoin/runner-cost knobs, db, tracked map, strategy).
+          yield* executePaper(deps as never, enterDecision(), pool);
+          const stored = yield* db.getPosition("live-reused");
+          const tracked = trackedPositions.get("live-reused");
+          return {
+            stored: stored?.entrySolPriceUsd ?? null,
+            tracked: tracked?.entrySolPriceUsd ?? null,
+          };
+        }),
+        DbLive(":memory:"),
+      ),
+    );
+
+    expect(out.tracked).toBeNull();
+    // The invariant: the row's stamp always describes the row's own entry.
+    expect(out.stored).toBeNull();
+  });
+});
