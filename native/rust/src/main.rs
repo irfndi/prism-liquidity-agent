@@ -9561,10 +9561,11 @@ mod tests {
         assert_eq!(null_trips[0].position_ids, vec!["a4", "a2", "a1"]);
         // Off at 0.
         assert!(find_consecutive_loss_trips(&[obs("a1", "A", Some(-2.0))], 0,).is_empty());
-        // Parse pins: absent defaults, clamp at TS max, below-min Err.
+        // Parse pins: absent defaults (2 — the TS default is armed), clamp at
+        // TS max, below-min Err.
         assert_eq!(
             config::parse_pool_pnl_kill_switch_max_consec_losses(None),
-            Ok(0)
+            Ok(2)
         );
         assert_eq!(
             config::parse_pool_pnl_kill_switch_max_consec_losses(Some("999")),
