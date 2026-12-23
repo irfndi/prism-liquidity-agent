@@ -5,7 +5,9 @@ import {
   isEndpointCapabilityError,
   isRateLimitError,
   isRetriableError,
+  isRpcBudgetExhaustedError,
   isRpcNetworkError,
+  RpcBudgetExhaustedError,
   rateLimitCooldownMs,
   RateLimitCooldown,
   retryAfterMs,
@@ -60,6 +62,29 @@ describe("isRpcNetworkError", () => {
 });
 
 // ── retryAfterMs ──────────────────────────────────────────────────
+
+describe("local budget refusal classifier", () => {
+  it("wins over the rate-limit text match even when its counters contain 429", () => {
+    // The refusal message carries `spent/allowance`, so a leg at 4,290 requests
+    // produces "429" in its text and `isRateLimitError` matches on text. The
+    // adapter's rotation handler therefore tests this classifier FIRST: a local
+    // refusal must never count a provider 429, trip a cooldown or halve a duty.
+    const refusal = new RpcBudgetExhaustedError({
+      message: "RPC endpoint budget exhausted (4000/4290 requests this window)",
+    });
+    expect(isRpcBudgetExhaustedError(refusal)).toBe(true);
+    expect(isRateLimitError(refusal)).toBe(true);
+    // Still rotation-eligible, still never a breaker strike or ambiguous send.
+    expect(isRpcNetworkError(refusal)).toBe(true);
+    expect(isAmbiguousSendFailure(refusal)).toBe(false);
+  });
+
+  it("recognises a rethrown copy by tag or name", () => {
+    expect(isRpcBudgetExhaustedError({ tag: "RpcBudgetExhaustedError" })).toBe(true);
+    expect(isRpcBudgetExhaustedError({ name: "RpcBudgetExhaustedError" })).toBe(true);
+    expect(isRpcBudgetExhaustedError(new Error("unrelated"))).toBe(false);
+  });
+});
 
 describe("retryAfterMs", () => {
   it("parses Retry-After seconds from Headers-like object", () => {

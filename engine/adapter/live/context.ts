@@ -491,30 +491,35 @@ export function createAdapterRuntimeContext(
       const fingerprint = `${profileAllowancePerDay()}|${config.rpcMinIntervalMs}|${resolved.allowances.join(",")}`;
       if (fingerprint === appliedPolicyFingerprint) return;
       appliedPolicyFingerprint = fingerprint;
-      for (let index = 0; index < rpcEndpoints.length; index += 1) {
-        const endpoint = rpcEndpoints[index]!;
+      const applyPolicy = (endpoint: RpcEndpoint, allowancePerDay: number | null): void => {
         const changed = applyEndpointBudgetPolicy(endpoint.budget, {
-          allowancePerDay: policyFor(index, resolved),
+          allowancePerDay,
           nominalIntervalMs: config.rpcMinIntervalMs,
         });
-        if (changed) {
-          logger.info("RPC endpoint budget policy applied", {
-            url: redactRpcUrl(endpoint.url),
-            allowancePerDay: endpoint.budget.allowancePerDay,
-            intervalMs: Math.round(effectiveIntervalMs(endpoint.budget)),
-            spent: endpoint.budget.spent,
-          });
-        }
+        if (!changed) return;
+        logger.info("RPC endpoint budget policy applied", {
+          url: redactRpcUrl(endpoint.url),
+          allowancePerDay: endpoint.budget.allowancePerDay,
+          intervalMs: Math.round(effectiveIntervalMs(endpoint.budget)),
+          spent: endpoint.budget.spent,
+        });
+      };
+      for (let index = 0; index < rpcEndpoints.length; index += 1) {
+        applyPolicy(rpcEndpoints[index]!, policyFor(index, resolved));
       }
+      // Send legs keep their unlimited allowance, but their pacing floor is the
+      // same `RPC_MIN_INTERVAL_MS` — a reload has to reach them too.
+      for (const endpoint of sendRpcEndpoints) applyPolicy(endpoint, null);
       logEndpointBudgets(config.rpcRequestsPerDay ?? 0, resolved, rpcEndpoints);
     }
-    refreshEndpointBudgetPolicy();
     // Dedicated private submission pool (env-only): sendRawTransaction tries
     // these first and falls back to the read RPC pool only when every send
     // leg is unavailable, reusing the exact signed transaction bytes.
     const sendRpcEndpoints: RpcEndpoint[] = sendTxRpcUrls.map((url) =>
       createRpcEndpoint(url, "send", null),
     );
+    // Both pools exist now, so the first policy pass can reach every leg.
+    refreshEndpointBudgetPolicy();
     const wallet = config.walletPrivateKey
       ? yield* Effect.try({
           try: () => Keypair.fromSecretKey(bs58.decode(config.walletPrivateKey)),
@@ -722,6 +727,13 @@ export function createAdapterRuntimeContext(
         );
 
       const tried = new Set<RpcEndpoint>();
+      /** One budget refusal per CALL, whichever path observed it first. */
+      let budgetRefusalRecorded = false;
+      const recordBudgetRefusalOnce = (): void => {
+        if (budgetRefusalRecorded) return;
+        budgetRefusalRecorded = true;
+        recordRpcBudgetExhausted();
+      };
       const tryBestEndpoint = (): Effect.Effect<T, Error> =>
         Effect.suspend(() => {
           const endpoint = selectRpcEndpoint(tried, allowRateLimited, requiresBatch);
@@ -732,7 +744,7 @@ export function createAdapterRuntimeContext(
             if (
               rpcEndpoints.some((candidate) => !endpointHasBudget(candidate.budget, Date.now()))
             ) {
-              recordRpcBudgetExhausted();
+              recordBudgetRefusalOnce();
             }
             return Effect.fail(
               new CircuitBreakerOpenError({
@@ -755,6 +767,23 @@ export function createAdapterRuntimeContext(
               }),
             ),
             Effect.catch((err) => {
+              // A local budget refusal is decided BEFORE any provider-error
+              // classifier runs: it never touched the wire, so it must not
+              // count a 429, trip a cooldown or halve a duty. Its message can
+              // contain "429" (spent/allowance counters), which `isRateLimitError`
+              // matches on text.
+              if (isRpcBudgetExhaustedError(err)) {
+                // Two concurrent dispatches can race a leg's last unit: select
+                // again over the untried legs, and end with the pool's own
+                // fail-closed error rather than a raw per-leg refusal.
+                budgetRefusalRecorded = true;
+                if (tried.size < rpcEndpoints.length) return tryBestEndpoint();
+                return Effect.fail(
+                  new CircuitBreakerOpenError({
+                    message: "All RPC provider budgets are exhausted",
+                  }),
+                );
+              }
               // AX-X 429 dampening + long 401/402/403 quarantine +
               // capability rotation: park a bad leg for its Retry-After
               // window (fallback 30s) so later pools skip it instead of
@@ -784,18 +813,6 @@ export function createAdapterRuntimeContext(
                 });
                 if (tried.size < rpcEndpoints.length) return tryBestEndpoint();
                 return Effect.fail(err);
-              }
-              if (isRpcBudgetExhaustedError(err)) {
-                // The leg had no allowance left at charge time (two concurrent
-                // dispatches can race the last unit): select again over the
-                // untried legs, and end with the pool's own fail-closed error
-                // rather than a raw per-leg refusal.
-                if (tried.size < rpcEndpoints.length) return tryBestEndpoint();
-                return Effect.fail(
-                  new CircuitBreakerOpenError({
-                    message: "All RPC provider budgets are exhausted",
-                  }),
-                );
               }
               if (tried.size < rpcEndpoints.length && isRpcNetworkError(err)) {
                 return Effect.sync(() => {

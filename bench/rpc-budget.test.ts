@@ -91,6 +91,27 @@ describe("transport pacer gate", () => {
   });
 });
 
+describe("transport pacer reload", () => {
+  it("honours a pacing floor raised while a reservation is queued", async () => {
+    // A reload that raises RPC_MIN_INTERVAL_MS must reach the dispatch that is
+    // already waiting, not only the next one: the floor is a cap, not a
+    // snapshot. Pre-fix, `reserve` captured the interval before queueing and
+    // slept the old (shorter) gap.
+    let intervalMs = 20;
+    const slot = { nextRpcStartAt: 0 };
+    const pacer = createTransportPacer({ readIntervalMs: () => intervalMs, slot });
+
+    await pacer.reserve();
+    const firstDispatchedAt = Date.now();
+
+    // The reload lands while the second reservation is still waiting.
+    intervalMs = 200;
+    await pacer.reserve();
+
+    expect(Date.now() - firstDispatchedAt).toBeGreaterThanOrEqual(150);
+  });
+});
+
 describe("transport pacer", () => {
   afterEach(() => {
     vi.useRealTimers();
