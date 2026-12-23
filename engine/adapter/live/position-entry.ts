@@ -3,7 +3,7 @@ import type { StrategyParameters } from "@meteora-ag/dlmm";
 import { BN } from "@coral-xyz/anchor";
 import { Effect } from "effect";
 import { createLogger } from "../../logger.js";
-import { AdapterError, PositionEnterError } from "../../errors.js";
+import { AdapterError, PositionEnterError, describeError } from "../../errors.js";
 import { isAmbiguousSendFailure } from "../../adapter-retry.js";
 import { signedTransactionSignature } from "../../swap-output.js";
 import { getWalletSystemLamportsRequired } from "../../live-entry-budget.js";
@@ -641,7 +641,7 @@ export function createEntryPosition(
         Effect.catch((err) =>
           Effect.fail(
             new AdapterError({
-              message: `Failed to enter position: ${String(err)}`,
+              message: `Failed to enter position: ${describeError(err)}`,
               poolAddress,
               cause: err,
             }),

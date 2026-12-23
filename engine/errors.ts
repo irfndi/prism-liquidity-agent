@@ -261,11 +261,63 @@ export class PersistenceContractError extends Schema.TaggedError<
   value: Schema.String,
 }) {}
 
+/** Maximum characters one structural failure detail may occupy in a log line. */
+const MAX_ERROR_DETAIL_CHARS = 400;
+
+/**
+ * Log-safe text for ONE failure value.
+ *
+ * Solana reports on-chain failures as PLAIN objects — most commonly
+ * `{ InstructionError: [2, { Custom: 6001 }] }` — and `String()` renders any
+ * such object as the literal "[object Object]". That is how a failed
+ * rebalance/simulation reached the log with no diagnosis at all. Errors keep
+ * their message; every other object is rendered structurally (JSON, bounded);
+ * a value that cannot be serialized (cyclic, BigInt-bearing) falls back to its
+ * prototype tag rather than a bare "[object Object]".
+ */
+export function errorDetailText<T>(value: T): string | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Error) return value.message.length > 0 ? value.message : null;
+  if (value instanceof Object && !(value instanceof Function)) return objectDetailText(value);
+  const text = String(value);
+  return text.length > 0 ? text : null;
+}
+
+/** Structural JSON for a failure object, bounded; prototype tag if unserializable. */
+function objectDetailText<T extends object>(value: T): string {
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized !== undefined && serialized.length > 0) {
+      return serialized.length > MAX_ERROR_DETAIL_CHARS
+        ? `${serialized.slice(0, MAX_ERROR_DETAIL_CHARS)}…`
+        : serialized;
+    }
+  } catch {
+    // Cyclic or BigInt-bearing failure object: fall through to the tag.
+  }
+  return Object.prototype.toString.call(value);
+}
+
+/**
+ * Human-facing text for one failure at an adapter boundary: an Error keeps its
+ * type name (`SwapQuoteError: Cannot quote swap …`, what operators were used to
+ * reading), and a plain failure object renders structurally instead of
+ * "[object Object]".
+ */
+export function describeError<T>(err: T): string {
+  if (err instanceof Error) {
+    return err.message.length > 0 ? `${err.name}: ${err.message}` : err.name;
+  }
+  return errorDetailText(err) ?? String(err);
+}
+
 // Effect.tryPromise wraps rejections in UnknownException, whose `message` is a
 // generic "An error has occurred" wrapper — `String(err)` renders only that
 // wrapper and hides the real failure (e.g. "Gateway 1008: ..."). Walk the `.cause`
-// chain to the deepest non-empty Error message; fall back to `String(err)` when the
-// chain holds no Error with a message. A `seen` set guards self-referential causes.
+// chain to the deepest readable detail: an Error's message, or the structural
+// form of a plain failure object the RPC/SDK layer rejected with (see
+// `errorDetailText`). Only a chain with nothing readable falls back to
+// `String(err)`. A `seen` set guards self-referential causes.
 export function underlyingErrorMessage<T>(err: T): string {
   let deepest: string | null = null;
   let current: unknown = err;
@@ -277,14 +329,43 @@ export function underlyingErrorMessage<T>(err: T): string {
     !seen.has(current)
   ) {
     seen.add(current);
-    if (current instanceof Error && current.message.length > 0) {
-      deepest = current.message;
-    }
+    const detail = errorDetailText(current);
+    if (detail !== null) deepest = detail;
     // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
     current = "cause" in current ? (current as { readonly cause: unknown }).cause : undefined;
   }
   if (deepest !== null) return deepest;
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Last few program log lines from a failed simulation, joined for one log
+ * line. Solana's `logs` array is the ONLY place a simulation failure explains
+ * itself (custom program error, anchor constraint, missing account), so the
+ * tail is what makes a swap/rebalance failure diagnosable. Cursor-style
+ * noise ("Program return: …", "…consumed … compute units") is dropped.
+ */
+export function programLogTail(
+  logs: ReadonlyArray<string> | null | undefined,
+  maxLines = 6,
+): string | null {
+  if (logs === null || logs === undefined) return null;
+  const tail: string[] = [];
+  for (let index = logs.length - 1; index >= 0 && tail.length < maxLines; index -= 1) {
+    const line = (logs[index] ?? "").trim();
+    if (isLogNoise(line)) continue;
+    tail.unshift(line);
+  }
+  return tail.length > 0 ? tail.join(" / ") : null;
+}
+
+/** Empty lines and compute-unit/return trailers carry no failure reason. */
+function isLogNoise(line: string): boolean {
+  return (
+    line === "" ||
+    line.startsWith("Program return: ") ||
+    (line.includes("consumed ") && line.includes("compute units"))
+  );
 }
 
 /**

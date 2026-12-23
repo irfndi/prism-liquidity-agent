@@ -5,6 +5,7 @@ import {
   Transaction,
   VersionedTransaction,
   type ParsedInnerInstruction,
+  type TransactionError,
 } from "@solana/web3.js";
 import { Effect } from "effect";
 import { createLogger } from "../../logger.js";
@@ -25,18 +26,25 @@ import {
   type SimulatedInnerGroupLike,
   type SimulatedParsedInfoLike,
 } from "../../swap-tx-verify.js";
-import { AdapterError, SwapQuoteError, SwapValidationError } from "../../errors.js";
+import {
+  AdapterError,
+  SwapQuoteError,
+  SwapValidationError,
+  TxUnresolvedError,
+  describeError,
+  errorDetailText,
+  programLogTail,
+  underlyingErrorMessage,
+} from "../../errors.js";
 import { SOL_MINT } from "../../constants.js";
 import type { PreparedSwap, SwapSimulation, SwapStatus } from "../../services.js";
 import { isAmbiguousSendFailure } from "../../adapter-retry.js";
-import { TxUnresolvedError } from "../../errors.js";
 import { unresolvedOnConfirmFailure } from "../../tx-landing-ports.js";
 import { resolveTxGuardConfig } from "../../tx-priority.js";
 import {
   HARD_MAX_SWAP_PRICE_IMPACT_BPS,
   HARD_MAX_SWAP_SLIPPAGE_BPS,
   MAX_SWAP_QUOTE_AGE_MS,
-  OBJECT_TAG,
   STRING_TAG,
   isNumberValue,
   isObject,
@@ -277,6 +285,18 @@ export function createSwaps(
     cause?: unknown,
   ): SwapValidationError {
     return new SwapValidationError({ stage, reason, message, cause });
+  }
+
+  /** Simulation failure detail: instruction error plus the program log tail. */
+  function describeSimulationFailure(
+    error: TransactionError,
+    logs: ReadonlyArray<string> | null | undefined,
+  ): string {
+    const detail = errorDetailText(error) ?? "unknown simulation error";
+    const tail = programLogTail(logs);
+    return tail === null
+      ? `Swap simulation failed: ${detail}`
+      : `Swap simulation failed: ${detail}; logs: ${tail}`;
   }
 
   function validateQuoteMatchesRequest(
@@ -548,9 +568,7 @@ export function createSwaps(
         // classification, terminalizing an unexpired job.
         catch: (cause) =>
           new SwapQuoteError({
-            message: `Jupiter quote request failed: ${
-              cause instanceof Error ? cause.message : String(cause)
-            }`,
+            message: `Jupiter quote request failed: ${underlyingErrorMessage(cause)}`,
             cause,
           }),
       });
@@ -649,7 +667,7 @@ export function createSwaps(
       try {
         legacy = Transaction.from(bytes);
       } catch (err) {
-        legacyError = err instanceof Error ? err : new Error(String(err));
+        legacyError = err instanceof Error ? err : new Error(describeError(err));
       }
       if (legacy !== null) {
         const verification = verifyRemoteSwapTransaction(legacy, activeWallet.publicKey, swapMints);
@@ -929,11 +947,15 @@ export function createSwaps(
         conn.simulateTransaction(simulationTransaction, { innerInstructions: true }),
       );
       if (simulation.value.err !== null) {
+        // The instruction error alone (`{ InstructionError: [2, { Custom: 6001 }] }`)
+        // names no cause; the simulation's program log tail is the only place
+        // the failing program explains itself. Both belong on the message so
+        // the fee-conversion/rebalance log lines are diagnosable.
         return yield* Effect.fail(
           swapValidationError(
             "simulate",
             "simulation_failed",
-            "Swap simulation failed",
+            describeSimulationFailure(simulation.value.err, simulation.value.logs),
             simulation.value.err,
           ),
         );
@@ -1082,19 +1104,7 @@ export function createSwaps(
         const txError = confirmation.value.err;
         // Solana confirmations report string / structured TransactionError
         // values, not Errors — the channel promises Error, so normalize.
-        const txErrorTag = Object.prototype.toString.call(txError);
-        // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
-        const message =
-          txErrorTag === STRING_TAG
-            ? // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.
-              // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
-              (txError as string)
-            : // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-              txErrorTag === OBJECT_TAG && "message" in (txError as object)
-              ? // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-                String((txError as { message: unknown }).message)
-              : // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
-                String(txError as unknown);
+        const message = errorDetailText(txError) ?? "transaction failed on chain";
         return yield* Effect.fail(new Error(message, { cause: txError }));
       }
       return signature;
@@ -1319,7 +1329,7 @@ export function createSwaps(
         Effect.catch((err) =>
           Effect.fail(
             new AdapterError({
-              message: `quoteSwapUSDCForToken failed: ${String(err)}`,
+              message: `quoteSwapUSDCForToken failed: ${describeError(err)}`,
               cause: err,
             }),
           ),
@@ -1331,7 +1341,7 @@ export function createSwaps(
         Effect.catch((err) =>
           Effect.fail(
             new AdapterError({
-              message: `getConfirmedSwapOutput failed: ${String(err)}`,
+              message: `getConfirmedSwapOutput failed: ${describeError(err)}`,
               cause: err,
             }),
           ),
@@ -1342,7 +1352,7 @@ export function createSwaps(
         Effect.catch((err) =>
           Effect.fail(
             new AdapterError({
-              message: `getConfirmedSwapFee failed: ${String(err)}`,
+              message: `getConfirmedSwapFee failed: ${describeError(err)}`,
               cause: err,
             }),
           ),
@@ -1354,7 +1364,7 @@ export function createSwaps(
         Effect.catch((err) =>
           Effect.fail(
             new AdapterError({
-              message: `swapUSDCForToken failed: ${String(err)}`,
+              message: `swapUSDCForToken failed: ${describeError(err)}`,
               cause: err,
             }),
           ),
@@ -1371,7 +1381,7 @@ export function createSwaps(
         Effect.catch((err) =>
           Effect.fail(
             new AdapterError({
-              message: `swapToken failed: ${String(err)}`,
+              message: `swapToken failed: ${describeError(err)}`,
               cause: err,
             }),
           ),
@@ -1406,7 +1416,9 @@ export function createSwaps(
             }),
           ),
           Effect.catch((err) =>
-            Effect.sync(() => logger.warn("USDC → SOL swap failed (non-fatal):", String(err))),
+            Effect.sync(() =>
+              logger.warn("USDC → SOL swap failed (non-fatal):", describeError(err)),
+            ),
           ),
         );
       }).pipe(Effect.catch(() => Effect.void)),
