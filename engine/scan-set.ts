@@ -173,6 +173,29 @@ function orderCandidateTail(
   return [...pending, ...measured.filter((pool) => !pendingSet.has(pool))];
 }
 
+/** The sweep remainder to carry into the next rebuild: every UNHELD pool this
+ * cycle did NOT evaluate, when the budget truncated the sweep; empty once a
+ * cycle sweeps everything (so the next rebuild applies the fresh APR order).
+ *
+ * Visited-ness is per POOL, never a suffix of the scan order: the pending
+ * prefix is re-served at the head of the tail, so slicing behind the last
+ * evaluated pool would re-add already-visited pools and the sweep would never
+ * complete (and a cycle where held-pool work consumed the whole budget — zero
+ * candidates evaluated — must keep the whole remainder, not clear it).
+ */
+export function nextPendingTail(args: {
+  readonly scanOrder: ReadonlyArray<string>;
+  readonly heldPoolAddresses: ReadonlySet<string>;
+  readonly evaluatedPoolAddresses: ReadonlySet<string>;
+  readonly budgetSkipped: number;
+}): Array<string> {
+  if (args.budgetSkipped === 0) return [];
+  return args.scanOrder.filter(
+    (poolAddress) =>
+      !args.heldPoolAddresses.has(poolAddress) && !args.evaluatedPoolAddresses.has(poolAddress),
+  );
+}
+
 /** Pure active-scan-set assembly: every held pool FIRST, then the approved
  * snapshot + market top-K + eligible autonomous candidates + fallen-angel
  * candidates + launch pools as one positionless tail, ordered by measured fee

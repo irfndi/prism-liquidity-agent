@@ -8,6 +8,7 @@ import {
   expectedPoolsAfterBudgetSkips,
   isKnownFallingKnife,
   mergePoolSet,
+  nextPendingTail,
   shouldSkipNewPoolForCycleBudget,
   snapshotPriceDrift,
   windowPriceChangePct,
@@ -293,6 +294,51 @@ describe("candidate-tail ordering by measured APR", () => {
     expect(scanSet(["Warm"], ["Cold"], ["Hot"])).toEqual(["Hot", "Warm", "Cold"]);
   });
 
+  it("records the sweep remainder by visited pool, so a sweep actually completes", () => {
+    // Bug: the writer took the suffix of the scan order behind the last
+    // evaluated pool. Because the pending prefix is re-served at the head, that
+    // suffix re-added already-visited pools and the sweep never finished
+    // (`[B,C]` pending → order `[B,C,A]` → after C the writer saved `[A]`…).
+    const order = ["B", "C", "A"];
+    expect(
+      nextPendingTail({
+        scanOrder: order,
+        heldPoolAddresses: new Set<string>(),
+        evaluatedPoolAddresses: new Set(["B", "C"]),
+        budgetSkipped: 1,
+      }),
+    ).toEqual(["A"]);
+    // Last pool evaluated: the sweep is complete, so the next rebuild is free
+    // to apply the fresh APR order.
+    expect(
+      nextPendingTail({
+        scanOrder: order,
+        heldPoolAddresses: new Set<string>(),
+        evaluatedPoolAddresses: new Set(["A", "B", "C"]),
+        budgetSkipped: 0,
+      }),
+    ).toEqual([]);
+    // Held pools are never part of the remainder, even when unevaluated here.
+    expect(
+      nextPendingTail({
+        scanOrder: ["Held", "B", "C"],
+        heldPoolAddresses: new Set(["Held"]),
+        evaluatedPoolAddresses: new Set<string>(),
+        budgetSkipped: 2,
+      }),
+    ).toEqual(["B", "C"]);
+    // A cycle whose whole budget went to held-position work keeps the entire
+    // remainder instead of clearing the resume priority.
+    expect(
+      nextPendingTail({
+        scanOrder: ["Held", "B", "C"],
+        heldPoolAddresses: new Set(["Held"]),
+        evaluatedPoolAddresses: new Set<string>(),
+        budgetSkipped: 2,
+      }),
+    ).toEqual(["B", "C"]);
+  });
+
   it("keeps every candidate in rotation when the APR order shifts mid-sweep", () => {
     // The starvation CodeRabbit flagged: with a one-evaluation budget the old
     // index cursor re-evaluated A,B,C,C,A,C,C… and never revisited B once the
@@ -320,8 +366,13 @@ describe("candidate-tail ordering by measured APR", () => {
       const tail = order(pendingTail);
       const next = tail[0]!;
       evaluated.push(next);
-      // A budget of ONE evaluation: everything after the first is pending.
-      pendingTail = tail.slice(1);
+      // A budget of ONE evaluation: the writer keeps every unvisited pool.
+      pendingTail = nextPendingTail({
+        scanOrder: tail,
+        heldPoolAddresses: new Set<string>(),
+        evaluatedPoolAddresses: new Set([next]),
+        budgetSkipped: tail.length - 1,
+      });
     }
     expect(new Set(evaluated)).toEqual(new Set(["A", "B", "C"]));
   });

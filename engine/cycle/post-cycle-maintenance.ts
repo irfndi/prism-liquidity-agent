@@ -38,7 +38,11 @@ import {
 import { solPriceOrNull } from "../pnl.js";
 import { consecutiveLossStreaksByPool } from "../pool-pnl-kill-switch.js";
 import { assessHerding, herdingBlocksEntry } from "../regime-gate.js";
-import { expectedPoolsAfterBudgetSkips, shouldSkipNewPoolForCycleBudget } from "../scan-set.js";
+import {
+  expectedPoolsAfterBudgetSkips,
+  nextPendingTail,
+  shouldSkipNewPoolForCycleBudget,
+} from "../scan-set.js";
 import { EntryPrepService } from "../services.js";
 import { initialAgentPolicyFromConfig, initialSnapshot } from "../state-service.js";
 import { shouldLogSystemOneFailure, systemOneStoreVerdicts } from "../systemone-gate.js";
@@ -1384,7 +1388,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         if (prefetchDlmms === undefined || candidatePoolAddresses.length === 0) return Effect.void;
         return prefetchDlmms(candidatePoolAddresses).pipe(Effect.catchCause(() => Effect.void));
       };
-      let lastEvaluatedPositionlessPool: string | null = null;
+      const evaluatedPositionlessPools = new Set<string>();
       for (const poolAddress of rt.poolsToScan) {
         if (
           shouldSkipNewPoolForCycleBudget({
@@ -1399,7 +1403,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         }
         if (!heldPoolAddresses.has(poolAddress)) {
           yield* prefetchCandidateDlmms();
-          lastEvaluatedPositionlessPool = poolAddress;
+          evaluatedPositionlessPools.add(poolAddress);
         }
         // The claim is consumed by this pool's own evaluation; a deferral re-opens it.
         rt.runnerSlotClaims.delete(poolAddress);
@@ -1439,14 +1443,14 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         }
         cycle.poolsScanned++;
       }
-      // Record the skipped remainder by POOL IDENTITY: the next rebuild leads
+      // Record the sweep remainder by POOL IDENTITY: the next rebuild leads
       // with it, so a truncated sweep finishes despite the APR re-sort.
-      rt.positionlessPendingTail =
-        budgetSkipped > 0 && lastEvaluatedPositionlessPool !== null
-          ? rt.poolsToScan
-              .slice(rt.poolsToScan.indexOf(lastEvaluatedPositionlessPool) + 1)
-              .filter((poolAddress) => !heldPoolAddresses.has(poolAddress))
-          : [];
+      rt.positionlessPendingTail = nextPendingTail({
+        scanOrder: rt.poolsToScan,
+        heldPoolAddresses,
+        evaluatedPoolAddresses: evaluatedPositionlessPools,
+        budgetSkipped,
+      });
       // Scan-boundary batch flush: all deterministic exits/decisions for this
       // cycle have run; one batched request covers every eligible cache miss
       // and each result is cached, persisted, and linked back to its pool.
