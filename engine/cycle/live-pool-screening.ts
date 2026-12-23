@@ -292,10 +292,18 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         (pos) => pos.poolAddress === poolAddress,
       );
       // Held positions always fetch fresh per-pool detail; positionless
-      // pools reuse a fresh discovery row within its source staleness bound.
-      const cachedEntry = hasTrackedPosition
-        ? undefined
-        : rt.discoveredStatsCache.getFresh(poolAddress, Date.now());
+      // pools reuse a fresh discovery row within its source staleness bound —
+      // EXCEPT a pool carrying an open launch/runner slot claim. The claim's
+      // confirmation window (MARKET_SCAN_RUNNER_CONFIRM_CYCLES) counts
+      // consecutive DISTINCT measured prints, and a reused universe row
+      // re-serves the same print for the whole refresh interval: measured
+      // 2026-12-23, one ring entry in 14 cycles (10 min), so a 746.7 % APR
+      // runner never confirmed and the normal lane kept taking every slot.
+      // A detail read advances on the Data API's own cadence (30 s cache).
+      const cachedEntry =
+        hasTrackedPosition || needsFreshRunnerPrint(rt, poolAddress)
+          ? undefined
+          : rt.discoveredStatsCache.getFresh(poolAddress, Date.now());
       // Completeness gate: a row without the 24h fee window is a partial
       // payload (schema drift or synthetic fixture) — detail-fetch instead
       // of synthesizing stats the gates would misread.
@@ -1439,4 +1447,20 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
   rt.describeFreezeLegs = describeFreezeLegs;
   rt.resolveUnknownFreezeLegs = resolveUnknownFreezeLegs;
   rt.gatePoolQuality = gatePoolQuality;
+}
+
+/**
+ * A pool that already printed a MEASURED APR at or above the runner floor needs
+ * a DISTINCT print per cycle: the runner confirmation window counts consecutive
+ * provider prints, and a reused universe row re-serves ONE print for the whole
+ * refresh interval (measured 2026-12-23: a 746.7 % APR pool held one ring entry
+ * across 14 cycles, so it never confirmed and the normal lane kept taking every
+ * slot). A detail read advances on the Data API's own cadence.
+ */
+function needsFreshRunnerPrint(rt: LiveProgramRuntime, poolAddress: string): boolean {
+  if (rt.config.marketScanRunnerEnabled !== true) return false;
+  const observed = rt.poolFeeAprByAddress.get(poolAddress);
+  if (observed === undefined || observed.measured !== true) return false;
+  const runnerFloorAprPct = rt.config.marketScanRunnerMinFeeApr ?? DEFAULT_RUNNER_MIN_FEE_APR;
+  return observed.feeAprPct >= runnerFloorAprPct;
 }
