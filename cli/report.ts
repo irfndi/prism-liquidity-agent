@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { Effect } from "effect";
 import { AdapterService, ConfigService, DbService } from "../engine/services.js";
 import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";
-import type { LpScoreLeverReport } from "../engine/lp-score-levers.js";
+import type { LpScoreLeverReport } from "../engine/lp-score-types.js";
 import type { ReportLpScoreBlock } from "../engine/lp-score.js";
 import {
   attachLpScoreSnapshots,

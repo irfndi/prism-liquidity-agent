@@ -210,8 +210,8 @@ describe("lp score lever report", () => {
       "feeEfficiency",
       "profitEarned",
     ]);
-    const capitalBreaker = report.backlog.find(
-      (item) => item.action.includes("consecutive-loss breaker"),
+    const capitalBreaker = report.backlog.find((item) =>
+      item.action.includes("consecutive-loss breaker"),
     )!;
     expect(capitalBreaker.expectedPoints).toBeCloseTo(15.8, 6);
     expect(report.backlog.map((item) => item.rank)).toEqual(

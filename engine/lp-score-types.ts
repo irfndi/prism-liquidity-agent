@@ -5,7 +5,6 @@
  * contract free of circular module edges.
  */
 import type { QuarantineReason } from "./ledger-classification.js";
-import type { LpScoreLeverReport } from "./lp-score-levers.js";
 
 export type LpScoreCurrency = "usd" | "sol";
 export type LpScoreModelVersion = "prism-lp-diagnostic-v2";
@@ -204,6 +203,91 @@ export interface LpScoreCalibration {
 
 export interface ReportLpScoreOptions {
   readonly includeOpenPositions?: boolean | undefined;
+}
+
+/** The five Fabriq-shaped dimensions, keyed off the dimension vector. */
+export type LpScoreDimensionKey = keyof LpScoreDimensions;
+/** The curve shape a dimension's score mapping takes (see lp-score-curves.ts). */
+export type LpScoreCurveKind = "saturating" | "linear" | "concave" | "exponential-decay";
+
+export type LpScoreLeverConfidence = "measured" | "heuristic" | "speculative";
+
+interface LpScoreLeverInput {
+  readonly key: string;
+  readonly label: string;
+  readonly unit: string;
+  readonly current: number | null;
+  /** Signed weighted points per +1 unit; null when the input or curve is unknown. */
+  readonly pointsPerUnit: number | null;
+  readonly note: string | null;
+}
+
+export interface LpScoreDimensionLever {
+  readonly dimension: LpScoreDimensionKey;
+  readonly label: string;
+  readonly weight: number;
+  readonly curve: LpScoreCurveKind;
+  readonly curveModel: string;
+  /** Prism's own v2 diagnostic for this dimension (may differ from Fabriq's). */
+  readonly prismScore: number | null;
+  /** Fabriq's own number for this dimension when a snapshot is known. */
+  readonly externalScore: number | null;
+  readonly benchmarkScore: number | null;
+  /** benchmark - gapBasis current, in raw dimension points. */
+  readonly gapPoints: number | null;
+  /** gapPoints x weight: what closing the whole gap is worth in total score. */
+  readonly weightedGapPoints: number | null;
+  /** The curve driver the sensitivity is expressed in. */
+  readonly driver: {
+    readonly key: string;
+    readonly unit: string;
+    readonly current: number | null;
+    readonly requiredForBenchmark: number | null;
+  };
+  readonly pointsPerDriverUnit: number | null;
+  readonly inputs: ReadonlyArray<LpScoreLeverInput>;
+}
+
+export interface LpScoreBacklogItem {
+  readonly rank: number;
+  readonly dimension: LpScoreDimensionKey;
+  readonly action: string;
+  /** Real config key / gate / lane the action maps to. */
+  readonly engineKnob: string;
+  readonly inputKey: string;
+  readonly inputChange: {
+    readonly from: number | null;
+    readonly to: number | null;
+    readonly unit: string;
+  } | null;
+  /** Weighted points from the stated delta at today's sensitivity (capped at the gap). */
+  readonly expectedPoints: number | null;
+  readonly confidence: LpScoreLeverConfidence;
+  readonly speculative: boolean;
+  readonly assumption: string;
+}
+
+export interface LpScoreLeverReport {
+  readonly modelVersion: LpScoreModelVersion;
+  readonly official: false;
+  readonly currency: LpScoreCurrency;
+  readonly score: number | null;
+  /** Where `gapPoints` is measured from (see LP_SCORE_EXTERNAL_SNAPSHOT). */
+  readonly gapBasis: "external-fabriq-snapshot";
+  readonly externalSnapshot: {
+    readonly source: string;
+    readonly capturedAt: string;
+    readonly score: number;
+    readonly dimensions: LpScoreDimensions;
+  };
+  readonly benchmark: {
+    readonly source: string;
+    readonly dimensions: LpScoreDimensions;
+  };
+  readonly dimensions: ReadonlyArray<LpScoreDimensionLever>;
+  /** Ranked by expected weight gap, fee/capital first (highest weighted gap wins). */
+  readonly backlog: ReadonlyArray<LpScoreBacklogItem>;
+  readonly note: string;
 }
 
 export interface ReportLpScoreBlock {
