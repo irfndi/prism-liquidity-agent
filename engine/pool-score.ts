@@ -605,7 +605,7 @@ function liquidityScore(depthUsd: number | null, binUtilization: number | null):
 
 // ─── Penalties (integer bps tiers; Lean twin computes the same tiers) ───────
 
-interface PenaltyInput {
+export interface PenaltyInput {
   /** Null = depth unknown: no thin/wash tier fires (unknown is not thin). */
   readonly depthUsd: number | null;
   readonly turnoverMilli: number;
@@ -622,7 +622,7 @@ interface PenaltyTier {
   readonly flag: string;
 }
 
-interface PenaltyResult {
+export interface PenaltyResult {
   readonly bps: number;
   readonly flags: ReadonlyArray<string>;
 }
@@ -675,7 +675,10 @@ function collectTiers(params: PenaltyInput): PenaltyTier[] {
   return candidates.filter((tier): tier is PenaltyTier => tier !== null);
 }
 
-function penaltyTiers(params: PenaltyInput): PenaltyResult {
+// Exported as the third-oracle seam: `native/blood/prism_kernels.blood` ports this
+// function 1:1 and `scripts/blood/parity.ts` diffs the two over a committed fixture
+// table. Renaming or reordering a tier changes the Blood port's contract too.
+export function poolScorePenaltyBps(params: PenaltyInput): PenaltyResult {
   const tiers = collectTiers(params);
   const bps = tiers.reduce((worst, tier) => Math.min(worst, tier.bps), PENALTY_NONE_BPS);
   const flags = [...new Set(tiers.map((tier) => tier.flag))];
@@ -754,7 +757,7 @@ interface PenaltiesParams {
 }
 
 function penaltiesOf(params: PenaltiesParams): PenaltyResult {
-  return penaltyTiers({
+  return poolScorePenaltyBps({
     depthUsd: params.depthUsd,
     turnoverMilli: turnoverMilliOf(params.input, params.tvlUsd, params.trading.turnover24h),
     volume24hUsd: finiteNonNegativeOrNull(params.input.volume24hUsd) ?? 0,
@@ -764,6 +767,15 @@ function penaltiesOf(params: PenaltiesParams): PenaltyResult {
     snapshotsProvided: params.input.snapshots != null,
     validSnapshotCount: params.lp.snapshotCount,
   });
+}
+
+/**
+ * Integer-centi final clamp: floor(weightedCenti * penaltyBps / 10000), capped at
+ * 10000 (= 100.00). Mirrors Lean `pool_score_final` exactly and is ported 1:1 by
+ * `native/blood/prism_kernels.blood`.
+ */
+export function poolScoreFinalCenti(weightedCenti: number, penaltyBps: number): number {
+  return Math.min(10_000, Math.floor((weightedCenti * penaltyBps) / 10_000));
 }
 
 interface FinalScore {
@@ -783,12 +795,7 @@ function finalScoreOf(components: PoolScoreComponents, penaltyBps: number): Fina
   if (weighted === null || !(knownWeightSum > 0)) {
     return { score: null, status: "insufficient_data", knownWeightSum };
   }
-  // Integer-centi final clamp mirrors Lean `pool_score_final` exactly:
-  // floor(round(weighted*100) * penaltyBps / 10000), capped at 10000.
-  const finalCenti = Math.min(
-    10_000,
-    Math.floor((Math.round(weighted * 100) * penaltyBps) / 10_000),
-  );
+  const finalCenti = poolScoreFinalCenti(Math.round(weighted * 100), penaltyBps);
   return {
     score: round2(finalCenti / 100),
     status: knownWeightSum >= 1 - 1e-9 ? "ready" : "provisional",

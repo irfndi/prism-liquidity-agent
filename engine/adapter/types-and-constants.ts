@@ -305,7 +305,7 @@ export type RequestHeaders = {
   Authorization?: string;
 };
 
-export const OBJECT_TAG = "[object Object]";
+const OBJECT_TAG = "[object Object]";
 export const NUMBER_TAG = "[object Number]";
 export const STRING_TAG = "[object String]";
 const BOOLEAN_TAG = "[object Boolean]";

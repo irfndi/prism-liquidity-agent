@@ -231,18 +231,21 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
       Effect.orElseSucceed(() => ""),
     );
     yield* dieIfNotIntegerEnv("MAX_SWAP_SLIPPAGE_BPS", maxSwapSlippageBpsRaw);
-    const configuredMaxSwapSlippageBps = yield* validatedNumber(
+    // The adapter hard-caps both of these (HARD_MAX_SWAP_SLIPPAGE_BPS /
+    // HARD_MAX_SWAP_PRICE_IMPACT_BPS in engine/adapter/types-and-constants.ts)
+    // at exactly the defaults below, so the validated ceiling IS the default:
+    // a configured value above it could only be clamped silently at the swap.
+    const maxSwapSlippageBps = yield* validatedNumber(
       "MAX_SWAP_SLIPPAGE_BPS",
       0,
       AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxSwapSlippageBps,
-      10_000,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxSwapSlippageBps,
     );
-    const maxSwapSlippageBps = Math.min(configuredMaxSwapSlippageBps, 50);
     const maxSwapPriceImpactBps = yield* validatedNumber(
       "MAX_SWAP_PRICE_IMPACT_BPS",
       0,
       AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxSwapPriceImpactBps,
-      10_000,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxSwapPriceImpactBps,
     );
     const settlementMaxImpactPct = yield* validatedNumber(
       "SETTLEMENT_MAX_IMPACT_PCT",
@@ -291,6 +294,18 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     const scanCycleBudgetMs = yield* validatedNumber("SCAN_CYCLE_BUDGET_MS", 0, 0, 3_600_000);
     const minPoolTvlUsd = yield* validatedNumber("MIN_POOL_TVL_USD", 0, 50_000);
     const minFeeIlRatio = yield* validatedNumber("MIN_FEE_IL_RATIO", 0, 1.2, 10);
+    // Fee-vs-realised-volatility ENTER screen: ships DISABLED because no
+    // calibrated threshold exists yet — the 60-day ledger carries no
+    // entry-time fee APR or σ, so the ratio is measured and logged now and a
+    // floor is set only once forward data exists. 1.0 is break-even.
+    const feeVolatilityGateEnabled = yield* validatedBoolean("FEE_VOLATILITY_GATE_ENABLED", false);
+    const feeVolatilityMinRatio = yield* validatedNumber("FEE_VOLATILITY_MIN_RATIO", 0.01, 1, 100);
+    const feeVolatilityHoldMs = yield* validatedNumber(
+      "FEE_VOLATILITY_HOLD_MS",
+      60_000,
+      3_600_000,
+      86_400_000,
+    );
     const tvlDropExitPct = yield* validatedNumber("TVL_DROP_EXIT_PCT", 0, 0.3, 1);
     const volumeAuthThreshold = yield* validatedNumber(
       "VOLUME_AUTH_THRESHOLD",
@@ -444,6 +459,9 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         scanCycleBudgetMs,
         minPoolTvlUsd,
         minFeeIlRatio,
+        feeVolatilityGateEnabled,
+        feeVolatilityMinRatio,
+        feeVolatilityHoldMs,
         tvlDropExitPct,
         volumeAuthThreshold,
         entryVolumeAuthMin,

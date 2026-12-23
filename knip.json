@@ -30,7 +30,8 @@
   ],
   "ignoreBinaries": [
     "gpg",
-    "lake"
+    "lake",
+    "blood"
   ],
   "ignoreUnresolved": [
     "^cli/index\\.ts$"

@@ -1,0 +1,249 @@
+// The Lean laws in `native/lean/PrismFormal/Laws.lean` (`pool_score_*`), replayed
+// against the Blood port so all three oracles carry the same named checks.
+// `fixtures/pool-score-cases.json` carries the full boundary sweep; these are the
+// hand-named cases a reader can trace back to the Lean theorems one by one.
+namespace prism_kernels
+
+// Pool-score laws: `pool_score_*` in native/lean/PrismFormal/Laws.lean.
+
+test "healthy pool takes no penalty" {
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: true, depth_usd: 1_000_000, turnover_milli: 1_000,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 168, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 1_000_000,
+    }
+    assert pool_score_kernels.pool_score_penalty_bps(p) == 10_000
+}
+
+test "fee inside the configured band takes no penalty" {
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: true, depth_usd: 2_000_000, turnover_milli: 50,
+        fee_bps: 319, fee_ceiling_bps: 469, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 100_000,
+    }
+    assert pool_score_kernels.pool_score_penalty_bps(p) == 10_000
+}
+
+test "fee above the configured ceiling takes the fee tier" {
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: true, depth_usd: 2_000_000, turnover_milli: 50,
+        fee_bps: 470, fee_ceiling_bps: 469, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 100_000,
+    }
+    assert pool_score_kernels.pool_score_penalty_bps(p) == 6_000
+}
+
+test "unmeasured fees are never penalized" {
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: true, depth_usd: 2_000_000, turnover_milli: 50,
+        fee_bps: 9_999, fee_ceiling_bps: 200, fees_measured: false, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 100_000,
+    }
+    assert pool_score_kernels.pool_score_penalty_bps(p) == 10_000
+}
+
+test "thin quota tier" {
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: true, depth_usd: 43, turnover_milli: 4_651_162,
+        fee_bps: 200, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 200_000,
+    }
+    assert pool_score_kernels.pool_score_penalty_bps(p) == 2_500
+}
+
+test "thin mid tier" {
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: true, depth_usd: 3_000, turnover_milli: 10,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 1_000,
+    }
+    assert pool_score_kernels.pool_score_penalty_bps(p) == 7_500
+}
+
+test "unknown depth is never thin" {
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: false, depth_usd: 0, turnover_milli: 0,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: false,
+        age_hours: 0, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 0,
+    }
+    assert pool_score_kernels.pool_score_penalty_bps(p) == 10_000
+}
+
+test "turnover extreme tier" {
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: true, depth_usd: 1_000_000, turnover_milli: 20_000,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 20_000_000,
+    }
+    assert pool_score_kernels.pool_score_penalty_bps(p) == 5_000
+}
+
+test "turnover elevated tier" {
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: true, depth_usd: 1_000_000, turnover_milli: 6_000,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 6_000_000,
+    }
+    assert pool_score_kernels.pool_score_penalty_bps(p) == 7_500
+}
+
+test "young pool tier" {
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: true, depth_usd: 1_000_000, turnover_milli: 1_000,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 0, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 1_000_000,
+    }
+    assert pool_score_kernels.pool_score_penalty_bps(p) == 7_000
+}
+
+test "day old pool tier" {
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: true, depth_usd: 1_000_000, turnover_milli: 1_000,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 12, snapshots_provided: false, valid_snapshots: 0, volume24h_usd: 1_000_000,
+    }
+    assert pool_score_kernels.pool_score_penalty_bps(p) == 8_500
+}
+
+test "insufficient history tier" {
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: true, depth_usd: 1_000_000, turnover_milli: 1_000,
+        fee_bps: 50, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 720, snapshots_provided: true, valid_snapshots: 1, volume24h_usd: 1_000_000,
+    }
+    assert pool_score_kernels.pool_score_penalty_bps(p) == 9_000
+}
+
+test "final with no penalty is identity" {
+    assert pool_score_kernels.pool_score_final(7_500, 10_000) == 7_500
+}
+
+test "final quarters a thin-quota score" {
+    assert pool_score_kernels.pool_score_final(7_500, 2_500) == 1_875
+}
+
+test "final clamps at 100" {
+    assert pool_score_kernels.pool_score_final(20_000, 10_000) == 10_000
+}
+
+test "worst tier wins" {
+    // thin 2500, turnover 5000, fee 6000, wash 5000, young 7000, history 9000
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: true, depth_usd: 43, turnover_milli: 20_000,
+        fee_bps: 0, fee_ceiling_bps: 200, fees_measured: true, age_known: true,
+        age_hours: 0, snapshots_provided: true, valid_snapshots: 0, volume24h_usd: 100_001,
+    }
+    assert pool_score_kernels.pool_score_penalty_bps(p) == 2_500
+}
+
+test "penalty never exceeds none" (seed: u64, mut random: std.Tape) {
+    let p = pool_score_kernels.PenaltyInput {
+        depth_known: random.pick(2) == 0,
+        depth_usd: random.pick(2_000_000),
+        turnover_milli: random.pick(30_000),
+        fee_bps: random.pick(10_000),
+        fee_ceiling_bps: random.pick(1_000),
+        fees_measured: random.pick(2) == 0,
+        age_known: random.pick(2) == 0,
+        age_hours: random.pick(2_000),
+        snapshots_provided: random.pick(2) == 0,
+        valid_snapshots: random.pick(24),
+        volume24h_usd: random.pick(50_000_000),
+    }
+    let bps = pool_score_kernels.pool_score_penalty_bps(p)
+    assert bps <= 10_000
+    assert pool_score_kernels.pool_score_final(random.pick(20_000), bps) <= 10_000
+}
+
+// Exit-cooldown + consecutive-loss state laws: `cooldown_*`, `next_oor_exit_count`,
+// `consec_*` in native/lean/PrismFormal/Laws.lean.
+test "oor cooldown stays static below the escalation threshold" {
+    assert risk_kernels.cooldown_oor_ms(0, 7_200_000, 14_400_000, 3) == 7_200_000
+    assert risk_kernels.cooldown_oor_ms(1, 7_200_000, 14_400_000, 3) == 7_200_000
+}
+
+test "oor cooldown repeats at the threshold" {
+    assert risk_kernels.cooldown_oor_ms(2, 7_200_000, 14_400_000, 3) == 14_400_000
+    assert risk_kernels.cooldown_oor_ms(9, 7_200_000, 14_400_000, 3) == 14_400_000
+}
+
+test "a zero escalation threshold escalates immediately" {
+    assert risk_kernels.cooldown_oor_ms(0, 7_200_000, 14_400_000, 0) == 14_400_000
+}
+
+test "only an oor exit advances the escalation counter" {
+    assert risk_kernels.next_oor_exit_count(true, 4) == 5
+    assert risk_kernels.next_oor_exit_count(false, 4) == 4
+}
+
+test "merge keeps the longer horizon and the larger count" {
+    assert risk_kernels.cooldown_merge_until(9_000, 5_000) == 9_000
+    assert risk_kernels.cooldown_merge_until(5_000, 9_000) == 9_000
+    assert risk_kernels.cooldown_merge_oor_count(1, 3) == 3
+    assert risk_kernels.cooldown_merge_oor_count(3, 1) == 3
+}
+
+test "merge keeps the existing reason only on a horizon tie" {
+    assert risk_kernels.cooldown_merge_keeps_existing_reason(9_000, 5_000)
+    assert risk_kernels.cooldown_merge_keeps_existing_reason(9_000, 9_000)
+    assert !risk_kernels.cooldown_merge_keeps_existing_reason(5_000, 9_000)
+}
+
+test "consecutive-loss streak counts priced losses newest-first" {
+    assert risk_kernels.consec_streak([1, 1, 1]) == 3
+    assert risk_kernels.consec_streak([1, 1, 2, 1]) == 2
+    assert risk_kernels.consec_streak([1, 2, 1, 1]) == 1
+    assert risk_kernels.consec_streak([2, 1, 1, 1]) == 0
+    assert risk_kernels.consec_streak([]) == 0
+}
+
+test "an unknown close neither counts nor breaks the streak" {
+    assert risk_kernels.consec_streak([0, 1, 0, 1]) == 2
+    assert risk_kernels.consec_streak([1, 0, 1, 0, 1]) == 3
+}
+
+test "consecutive-loss trip fires at the configured count" {
+    assert risk_kernels.consec_trip(2, [1, 1])
+    assert !risk_kernels.consec_trip(3, [1, 1])
+    assert risk_kernels.consec_trip(3, [1, 0, 1, 0, 1])
+    assert !risk_kernels.consec_trip(0, [1, 1, 1])
+}
+
+test "streak never exceeds the priced-loss prefix" (seed: u64, mut random: std.Tape) {
+    let len = random.pick(8)
+    let obs = Vec.new<u64>()
+    for _ in 0..len {
+        obs.push(random.pick(2))
+    }
+    let streak = risk_kernels.consec_streak(obs.view_of())
+    assert streak <= len
+}
+
+// Settlement dyadic probe laws: `dyadic_*`, `probe_chunk_usable` in Laws.lean.
+test "chunk plus remainder conserves the sale" {
+    assert probe_kernels.settlement_probe_chunk(1_000, 2) + probe_kernels.settlement_probe_remainder(1_000, 2) == 1_000
+    assert probe_kernels.settlement_probe_chunk(1_001, 8) + probe_kernels.settlement_probe_remainder(1_001, 8) == 1_001
+}
+
+test "chunks shrink across the divisor ladder" {
+    assert probe_kernels.settlement_probe_chunk(1_000, 8) <= probe_kernels.settlement_probe_chunk(1_000, 4)
+    assert probe_kernels.settlement_probe_chunk(1_000, 4) <= probe_kernels.settlement_probe_chunk(1_000, 2)
+}
+
+test "the eighth is a positive dust floor above the ladder minimum" {
+    assert probe_kernels.settlement_probe_chunk(8, 8) > 0
+}
+
+test "a zero chunk, the full amount, and a repeat are never usable" {
+    assert !probe_kernels.probe_chunk_usable(0, 100, 50)
+    assert !probe_kernels.probe_chunk_usable(100, 100, 0)
+    assert !probe_kernels.probe_chunk_usable(50, 100, 50)
+    assert probe_kernels.probe_chunk_usable(50, 100, 0)
+}
+
+test "probe chunks skip divisors that do not shrink the sale" {
+    assert probe_kernels.settlement_probe_chunks(1_000).len() == 3
+    assert probe_kernels.settlement_probe_chunks(8)[0] == 4
+    assert probe_kernels.settlement_probe_chunks(2).len() == 1
+    assert probe_kernels.settlement_probe_chunks(1).len() == 0
+}

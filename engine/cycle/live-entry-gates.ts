@@ -8,9 +8,15 @@ import { computeEntrySizeUsd } from "../entry-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
 import { evaluatePerPoolAllocation } from "../risk-service.js";
-import { isKnownFallingKnife } from "../scan-set.js";
+import {
+  feeVolatilityVerdict,
+  type FeeVolatilityInput,
+  type FeeVolatilityVerdict,
+} from "../fee-volatility.js";
+import { FALLING_KNIFE_DROP_PCT, isKnownFallingKnife } from "../scan-set.js";
 import {
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
+  computeConcentrationMultiplier,
   driftGateRejected,
   evaluateCandidateGates,
   formatCandidateGateFailures,
@@ -774,6 +780,63 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
 
       if (yield* checkDriftEnterGate()) return true;
 
+      // [falling-knife-gate] NORMAL-lane cold-ring guard. The drift gate above
+      // needs the recent-bin ring; on a cold ring it fails OPEN, so a pool
+      // already proven to be bleeding over the last ~24h (the DB snapshot
+      // anchor) could still be admitted. Reject it when the known 24h snapshot
+      // change is a hard drop on a non-major pool — the same predicate the
+      // runner lane uses, applied to the normal lane. Field basis
+      // (2026-12-23): Cheese/SOL re-entered 12-23 05:16, ~24h after a
+      // loss-cap close and with the token −36% on the day, for −$4.70 — the
+      // entry a 12h pool cooldown cannot reach. Runner/launch lanes are
+      // exempt (their own drift floors own that decision).
+      function checkNormalFallingKnifeGate(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          if (rt.config.normalLaneFallingKnifeBlockEnabled === false) return false;
+          if (
+            frame.isMarketRunner(frame.poolAddress) ||
+            rt.launchScanPools.has(frame.poolAddress)
+          ) {
+            return false;
+          }
+          const dropFloorPct = rt.config.normalLaneFallingKnifeDropPct ?? FALLING_KNIFE_DROP_PCT;
+          if (
+            !isKnownFallingKnife({
+              driftKnown: frame.recentBins.length >= 2,
+              changePct: frame.known24hPriceChangePct,
+              hasNonMajorLeg: frame.poolHasNonMajorLeg,
+              dropFloorPct,
+            })
+          ) {
+            return false;
+          }
+          const changePct = frame.known24hPriceChangePct ?? 0;
+          logger.info(
+            `[falling-knife-gate] Rejecting ENTER ${frame.poolAddress} — known 24h change ${(changePct * 100).toFixed(1)}% below -${(dropFloorPct * 100).toFixed(0)}% on a non-major pool (drift ring cold)`,
+          );
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: 0,
+              reasoning: `[falling-knife-gate] known 24h change ${(changePct * 100).toFixed(1)}% below -${(dropFloorPct * 100).toFixed(0)}% on a non-major pool with no fresh bin drift — falling knife, no entry`,
+              metrics: frame.metrics,
+              riskResult: {
+                approved: false,
+                reason: `[falling-knife-gate] 24h ${(changePct * 100).toFixed(1)}% < -${(dropFloorPct * 100).toFixed(0)}%`,
+              },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          return true;
+        });
+      }
+
+      if (yield* checkNormalFallingKnifeGate()) return true;
+
       // [fee-il-gate] hard ENTER floor — expected fees must beat IL. Active
       // only when IL protection is enabled. feeIlRatio is never null
       // (0-20, strategy-service.ts) so the numeric compare is fail-closed
@@ -811,6 +874,76 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       }
 
       if (yield* checkFeeIlEnterGate()) return true;
+
+      // [fee-volatility-gate] fee yield vs the IL of a one-sigma adverse move
+      // at the pool's OBSERVED per-cycle volatility, priced over the expected
+      // hold. `feeIlRatio` only sees recent DRIFT, so a pool that is violent
+      // but ended the window flat reads cheap. SHIPS DISABLED (default off =
+      // today's behaviour): no calibrated floor exists yet — the 60-day ledger
+      // carries no entry-time fee APR or σ — so the ratio is measured and
+      // logged now and a floor is set only from forward data. Measured
+      // (datapi) fees only; unusable inputs fail open.
+      function feeVolatilityInput(): FeeVolatilityInput | null {
+        if (!hasMeasuredFees(frame.metrics)) return null;
+        const tvlUsd = frame.pool.tvlUsd;
+        return {
+          binIds: frame.recentBins,
+          binStep: frame.pool.binStep,
+          stepMs: rt.config.scanIntervalMs,
+          holdMs: rt.config.feeVolatilityHoldMs ?? 3_600_000,
+          feeYieldPerDay: tvlUsd > 0 ? frame.pool.fees24hUsd / tvlUsd : 0,
+          concentration: computeConcentrationMultiplier(frame.metrics.binArray),
+          minRatio: rt.config.feeVolatilityMinRatio ?? 1,
+        };
+      }
+
+      function recordFeeVolatilityRejection(
+        input: FeeVolatilityInput,
+        verdict: FeeVolatilityVerdict,
+      ): Effect.Effect<void, never> {
+        const ratioText = (verdict.ratio ?? 0).toFixed(2);
+        const sigmaText = ((verdict.sigmaHold ?? 0) * 100).toFixed(2);
+        const holdText = (input.holdMs / 3_600_000).toFixed(1);
+        logger.info(
+          `[fee-volatility-gate] Rejecting ENTER ${frame.poolAddress} — fee/IL-vol ratio ${ratioText} < ${input.minRatio}`,
+        );
+        return rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "ENTER",
+            confidence: 0,
+            reasoning: `[fee-volatility-gate] measured fees cover ${ratioText}× the IL of a one-sigma ${sigmaText}% move over ${holdText}h (floor ${input.minRatio}×) — volatility outruns the fee yield`,
+            metrics: frame.metrics,
+            riskResult: {
+              approved: false,
+              reason: `[fee-volatility-gate] ratio ${ratioText} < ${input.minRatio}`,
+            },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+      }
+
+      function checkFeeVolatilityGate(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          if (rt.config.feeVolatilityGateEnabled !== true) return false;
+          const input = feeVolatilityInput();
+          if (input === null) return false;
+          const verdict = feeVolatilityVerdict(input);
+          if (verdict.ratio !== null) {
+            logger.info(
+              `[fee-volatility] ${frame.poolAddress} fee/IL-vol ratio ${verdict.ratio.toFixed(2)} (σ hold ${((verdict.sigmaHold ?? 0) * 100).toFixed(2)}%, hold ${(input.holdMs / 3_600_000).toFixed(1)}h)`,
+            );
+          }
+          if (!verdict.rejects) return false;
+          yield* recordFeeVolatilityRejection(input, verdict);
+          return true;
+        });
+      }
+
+      if (yield* checkFeeVolatilityGate()) return true;
       return false;
     });
   }

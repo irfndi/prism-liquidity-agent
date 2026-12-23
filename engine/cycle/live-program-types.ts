@@ -409,7 +409,10 @@ export interface LiveProgramRuntime {
     outcomes: ReadonlyArray<LaneOutcomeRecord>,
   ) => Effect.Effect<void, never, never>;
   poolsToScan: string[];
-  positionlessCandidateCursor: number;
+  /** Pools a SCAN_CYCLE_BUDGET_MS-truncated sweep did not reach, in order. The
+   *  next rebuild puts them at the head of the candidate tail so the sweep
+   *  finishes before the (re-sorted) APR order applies. */
+  positionlessPendingTail: string[];
   autonomousCandidateWallet: string;
   autonomousCandidates: Map<string, TokenCandidateRecord>;
   autonomousCandidatePools: Set<string>;

@@ -75,6 +75,99 @@ describe("ConfigService MIN_REENTRY_COOLDOWN_MS (same-pool re-entry churn thrott
   });
 });
 
+describe("ConfigService FEE_VOLATILITY_* (fee-vs-volatility ENTER screen)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("ships disabled at the break-even floor with a 1h hold", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.feeVolatilityGateEnabled).toBe(false);
+    expect(cfg.feeVolatilityMinRatio).toBe(1);
+    expect(cfg.feeVolatilityHoldMs).toBe(3_600_000);
+  });
+
+  it("carries an operator floor and hold", async () => {
+    vi.stubEnv("FEE_VOLATILITY_GATE_ENABLED", "true");
+    vi.stubEnv("FEE_VOLATILITY_MIN_RATIO", "2.5");
+    vi.stubEnv("FEE_VOLATILITY_HOLD_MS", "7200000");
+    const cfg = await loadConfig();
+    expect(cfg.feeVolatilityGateEnabled).toBe(true);
+    expect(cfg.feeVolatilityMinRatio).toBe(2.5);
+    expect(cfg.feeVolatilityHoldMs).toBe(7_200_000);
+  });
+});
+
+describe("ConfigService NORMAL_LANE_FALLING_KNIFE_* (normal-lane falling-knife ENTER block)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("is armed with the shared 0.25 drop floor when unset", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.normalLaneFallingKnifeBlockEnabled).toBe(true);
+    expect(cfg.normalLaneFallingKnifeDropPct).toBe(0.25);
+  });
+
+  it("honors an explicit drop floor", async () => {
+    vi.stubEnv("NORMAL_LANE_FALLING_KNIFE_DROP_PCT", "0.4");
+    const cfg = await loadConfig();
+    expect(cfg.normalLaneFallingKnifeDropPct).toBe(0.4);
+  });
+
+  it("can be turned off", async () => {
+    vi.stubEnv("NORMAL_LANE_FALLING_KNIFE_BLOCK_ENABLED", "false");
+    const cfg = await loadConfig();
+    expect(cfg.normalLaneFallingKnifeBlockEnabled).toBe(false);
+  });
+});
+
+describe("ConfigService LOSS_CAP_COOLDOWN_MS (loss-cap exit cooldown)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults to 12h when unset", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.lossCapCooldownMs).toBe(12 * 60 * 60 * 1000);
+  });
+
+  it("carries a custom positive value", async () => {
+    vi.stubEnv("LOSS_CAP_COOLDOWN_MS", "86400000");
+    const cfg = await loadConfig();
+    expect(cfg.lossCapCooldownMs).toBe(86_400_000);
+  });
+
+  it("allows 0 to disable the loss-cap cooldown", async () => {
+    vi.stubEnv("LOSS_CAP_COOLDOWN_MS", "0");
+    const cfg = await loadConfig();
+    expect(cfg.lossCapCooldownMs).toBe(0);
+  });
+});
+
+describe("ConfigService POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES (default armed at 2)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults to 2 consecutive priced losses when unset", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.poolPnlKillSwitchMaxConsecLosses).toBe(2);
+  });
+
+  it("still accepts an explicit higher limit", async () => {
+    vi.stubEnv("POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES", "3");
+    const cfg = await loadConfig();
+    expect(cfg.poolPnlKillSwitchMaxConsecLosses).toBe(3);
+  });
+
+  it("allows 0 to disable the breaker", async () => {
+    vi.stubEnv("POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES", "0");
+    const cfg = await loadConfig();
+    expect(cfg.poolPnlKillSwitchMaxConsecLosses).toBe(0);
+  });
+});
+
 describe("ConfigService EXIT_IMPACT (AX-X exit-impact probe)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

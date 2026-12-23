@@ -14,6 +14,15 @@ interface CliArgs {
   feeShareDilutionRefWidth?: number;
   trailingStopPct?: number;
   trailingStopConfirmCycles?: number;
+  /** AX-X replay parity: cooldown/breaker knobs (absent = 0 = no block). */
+  lossCapCooldownMs?: number;
+  oorCooldownMs?: number;
+  repeatOorCooldownMs?: number;
+  minReentryCooldownMs?: number;
+  consecutiveLossLimit?: number;
+  consecutiveLossCooldownMs?: number;
+  /** Replay position loss cap as a fraction of the deposit (absent = 0 = off). */
+  maxPositionLossPct?: number;
   /** AX-P: enable the hot-window lane in replay (default off — golden-safe). */
   hotWindow?: boolean;
   /** Emit one structured JSON report (W3-FIDELITY). */
@@ -23,6 +32,7 @@ interface CliArgs {
 export const MAX_SYNTHETIC_SWEEP_SEEDS = 32;
 const MAX_EXECUTION_COST_BPS = 10_000;
 const MAX_FIXED_ACTION_COST_USD = 100_000;
+const MAX_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 
 function parseUnsignedSeed(value: string, flag: "--seed" | "--seeds"): number {
   const parsed = Number(value);
@@ -172,6 +182,76 @@ const ARG_HANDLERS: ArgHandlerTable = {
       "--fee-share-ref-width",
       10_000,
       "bins",
+    );
+    return 1;
+  },
+  "--loss-cap-cooldown-ms": (out, next) => {
+    const flag = "--loss-cap-cooldown-ms";
+    out.lossCapCooldownMs = parseBoundedNonnegative(
+      requireCostValue(next, flag),
+      flag,
+      MAX_COOLDOWN_MS,
+      "ms",
+    );
+    return 1;
+  },
+  "--oor-cooldown-ms": (out, next) => {
+    const flag = "--oor-cooldown-ms";
+    out.oorCooldownMs = parseBoundedNonnegative(
+      requireCostValue(next, flag),
+      flag,
+      MAX_COOLDOWN_MS,
+      "ms",
+    );
+    return 1;
+  },
+  "--repeat-oor-cooldown-ms": (out, next) => {
+    const flag = "--repeat-oor-cooldown-ms";
+    out.repeatOorCooldownMs = parseBoundedNonnegative(
+      requireCostValue(next, flag),
+      flag,
+      MAX_COOLDOWN_MS,
+      "ms",
+    );
+    return 1;
+  },
+  "--min-reentry-cooldown-ms": (out, next) => {
+    const flag = "--min-reentry-cooldown-ms";
+    out.minReentryCooldownMs = parseBoundedNonnegative(
+      requireCostValue(next, flag),
+      flag,
+      MAX_COOLDOWN_MS,
+      "ms",
+    );
+    return 1;
+  },
+  "--consecutive-loss-limit": (out, next) => {
+    const flag = "--consecutive-loss-limit";
+    out.consecutiveLossLimit = parseBoundedNonnegative(
+      requireCostValue(next, flag),
+      flag,
+      100,
+      "losses",
+    );
+    return 1;
+  },
+  "--consecutive-loss-cooldown-ms": (out, next) => {
+    const flag = "--consecutive-loss-cooldown-ms";
+    out.consecutiveLossCooldownMs = parseBoundedNonnegative(
+      requireCostValue(next, flag),
+      flag,
+      MAX_COOLDOWN_MS,
+      "ms",
+    );
+    return 1;
+  },
+  "--max-position-loss-pct": (out, next) => {
+    const flag = "--max-position-loss-pct";
+    out.maxPositionLossPct = parseBoundedNonnegative(
+      requireCostValue(next, flag),
+      flag,
+      1,
+      "fraction",
     );
     return 1;
   },

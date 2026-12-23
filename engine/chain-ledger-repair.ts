@@ -1070,6 +1070,7 @@ export async function repairChainLedgerFromEvidence(input: {
     count: quarantinedIds.length,
     byReason,
     positionIds: quarantinedIds,
+    entries: quarantinedIds.map((positionId) => ({ positionId, reason: "empty_reap" as const })),
   };
   if (candidates.length === 0) {
     return { candidates: 0, repairable: 0, applied: 0, skipped: [], plans: [], quarantined };

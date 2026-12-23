@@ -235,6 +235,14 @@ export interface AppConfigStrategy {
    * cooldown above it. 0 disables. Default 7 200 000 (2 h).
    */
   readonly minReentryCooldownMs: number;
+  /**
+   * Pool cooldown after a loss-cap exit (`LOSS_CAP_COOLDOWN_MS`, default
+   * 12 h) — the hard capital-protection stop closing a position at its
+   * configured loss fraction. A loss-cap exit means the pool's entry thesis
+   * failed, so re-entry waits this long instead of the 2 h churn throttle.
+   * 0 disables it (the generic `minReentryCooldownMs` buffer governs).
+   */
+  readonly lossCapCooldownMs?: number;
 
   // ─── Fee-density-driven low-yield exit cooldowns ────────────────────────────
   /**

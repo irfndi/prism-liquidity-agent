@@ -1,0 +1,103 @@
+name: Blood Parity
+
+# OPTIONAL, NON-BLOCKING. Stage 0 of the Blood migration (docs/blood-migration.md):
+# the TS oracle and the Blood port of the pool-score integer kernels must agree over
+# the committed fixture table.
+#
+# This job can NEVER turn main red:
+# - it is not a required status check, and
+# - every step is `continue-on-error: true` while Blood is pre-alpha, and
+# - the job itself is marked continue-on-error.
+# A red run here means "the Blood leg disagrees", which is information, not a gate.
+# Once Blood ships 1.0 and the kernel owns the runtime path, the parity gate becomes
+# blocking in ci.yml — see the parity-gate section of docs/blood-migration.md.
+
+on:
+  pull_request:
+    paths:
+      - "native/blood/**"
+      - "scripts/blood/**"
+      - "engine/pool-score.ts"
+      - "docs/blood-migration.md"
+      - ".github/workflows/blood-parity.yml"
+  workflow_dispatch:
+  schedule:
+    # Weekly canary: catches upstream Blood drift (a new compiler release changing
+    # semantics) even when nothing in this repo moved.
+    - cron: "0 5 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: 1.5.0
+
+jobs:
+  blood-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+        continue-on-error: true
+
+      - name: Install Clang (Blood emits native code through it)
+        continue-on-error: true
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang lld
+          fi
+          clang --version
+
+      - name: Install Blood toolchain
+        id: blood-install
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          blood --version
+
+      - name: Fixture tables are in sync with the TS oracles
+        continue-on-error: true
+        run: |
+          bun run scripts/blood/gen-pool-score-fixtures.ts
+          bun run scripts/blood/gen-cooldown-fixtures.ts
+          bun run scripts/blood/gen-probe-fixtures.ts
+          git diff --exit-code native/blood/fixtures/
+
+      - name: Blood kernels check + test + lint
+        continue-on-error: true
+        working-directory: native/blood
+        run: |
+          blood check .
+          blood test .
+          blood lint .
+
+      - name: TS <-> Blood parity over the fixture tables
+        continue-on-error: true
+        env:
+          BLOOD_PARITY_REQUIRED: "1"
+        run: bun run scripts/blood/parity.ts --build
+
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo "### Blood parity (optional, non-blocking)"
+            echo ""
+            echo "- toolchain: \`$(blood --version 2>/dev/null || echo 'not installed')\`"
+            echo "- this job is informative only while Blood is pre-alpha; see docs/blood-migration.md"
+          } >> "$GITHUB_STEP_SUMMARY"

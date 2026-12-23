@@ -53,6 +53,7 @@ import {
   tickStatsSource,
   trackPositionPeak,
 } from "./metrics.js";
+import { createReplayCooldowns, resolveReplayCooldownConfig } from "./cooldowns.js";
 import { buildExpectedProfitInputs, buildTaInputs, captureEntryAprPct } from "./replay-inputs.js";
 import { resolveReplayHotWindowConfig } from "./replay-config.js";
 import type { PoolState } from "../../engine/types.js";
@@ -178,6 +179,10 @@ export function runBacktestFromTicks(
     const key = hotWindowDayKey(atMs);
     hotRealizedByDay.set(key, (hotRealizedByDay.get(key) ?? 0) + realizedUsd);
   }
+  // AX-X replay parity: the pool cooldown an exit arms and the per-pool
+  // consecutive-loss breaker. Every duration is 0 unless the caller passes a
+  // knob, so an unconfigured replay behaves exactly as before.
+  const cooldowns = createReplayCooldowns(resolveReplayCooldownConfig(cfg));
   let [referencePrice, referenceBinId] = initialReferencePoint(ticks);
   let emptyBinBypassNoted = false;
 
@@ -577,6 +582,7 @@ export function runBacktestFromTicks(
       recentPnlUsd: portfolioValueUsd - initialValue,
       trailingStopPct: cfg.trailingStopPct ?? 0.1,
       trailingStopConfirmCycles: cfg.trailingStopConfirmCycles ?? 2,
+      maxPositionLossPct: cfg.maxPositionLossPct,
       trailingBreachCount,
       netDriftBins,
       momentumReferenceBins: cfg.momentumReferenceBins,
@@ -783,6 +789,13 @@ export function runBacktestFromTicks(
   ): number {
     let value = portfolioValueUsd;
     if (replay.decision.action === "ENTER") {
+      if (cooldowns.blocks(tick.pool.timestamp)) {
+        // Live parity: a pool on cooldown never re-enters, so the tick is a
+        // rejection (and the census sees it), not a phantom hold.
+        recordRejection("[cooldown]");
+        skipTick(tick);
+        return value;
+      }
       hasPosition = true;
       positionMode = "normal";
       positionSizeUsd = replay.adjustedSizeUsd;
@@ -828,11 +841,13 @@ export function runBacktestFromTicks(
         );
       }
       value += exitNotionalUsd - positionSizeUsd - exit.total + rentRefundUsd;
-      recordExit(
+      const realizedExitUsd = exitNotionalUsd + positionFeesUsd - exit.total;
+      cooldowns.arm(
         exitReasonTag(replay.decision.reasoning),
-        tickIndex,
-        exitNotionalUsd + positionFeesUsd - exit.total,
+        tick.pool.timestamp,
+        realizedExitUsd - entryDepositedUsd,
       );
+      recordExit(exitReasonTag(replay.decision.reasoning), tickIndex, realizedExitUsd);
       hasPosition = false;
       positionSizeUsd = 0;
       positionPeakUsd = 0;

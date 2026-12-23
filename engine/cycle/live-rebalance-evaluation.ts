@@ -10,6 +10,7 @@ import { PositionRecord } from "../db-service.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { persistMetadataIfSupported } from "../execution-helpers.js";
 import { taggedExitReason } from "../exit-reason.js";
+import { underlyingErrorMessage } from "../errors.js";
 import { rebalanceIntervalMsForPosition } from "./derived-money-audit.js";
 import { effectiveMinRebalanceNetBenefitUsd, resolveEnterDailyFeesUsd } from "../fee-capture.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
@@ -419,7 +420,7 @@ export function installRebalanceEvaluationHelpers(
               Effect.sync(() => {
                 logger.warn("Rebalance simulation failed — holding position (fail-closed)", {
                   pool: frame.poolAddress,
-                  error: err instanceof Error ? err.message : String(err),
+                  error: underlyingErrorMessage(err),
                 });
                 return null;
               }),

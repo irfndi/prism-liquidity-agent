@@ -34,6 +34,19 @@ export const backtestCommand = new Command("backtest")
     "Consecutive breach cycles before the trailing stop fires (1-10); default replay 2 (live default)",
   )
   .option("--hot-window", "Enable the hot-window lane in replay (default off)")
+  .option(
+    "--max-position-loss-pct <fraction>",
+    "Replay loss cap: EXIT at -(deposited x fraction), e.g. 0.35 (0 = off)",
+  )
+  .option("--loss-cap-cooldown-ms <ms>", "Pool cooldown after a loss-cap exit (0 = off)")
+  .option("--oor-cooldown-ms <ms>", "Pool cooldown after an OOR exit (0 = off)")
+  .option("--repeat-oor-cooldown-ms <ms>", "Escalated OOR cooldown (defaults to --oor-cooldown-ms)")
+  .option("--min-reentry-cooldown-ms <ms>", "Churn throttle armed on every exit (0 = off)")
+  .option(
+    "--consecutive-loss-limit <n>",
+    "Consecutive priced losing closes that trip the breaker (0 = off)",
+  )
+  .option("--consecutive-loss-cooldown-ms <ms>", "Cooldown armed by the consecutive-loss breaker")
   .option("--json", "Emit a structured JSON report (decomposition, walk-forward, CI, stress grid)")
   .action(async () => {
     // Deferred: ops/backtest pulls the replay kernel graph; importing it
