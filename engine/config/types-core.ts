@@ -114,6 +114,21 @@ export interface AppConfigCore {
   readonly scanCycleBudgetMs?: number;
   readonly minPoolTvlUsd: number;
   readonly minFeeIlRatio: number;
+  /**
+   * Fee-vs-realised-volatility ENTER screen (measurement-first, DEFAULT OFF —
+   * today's behaviour). When on, a normal-lane ENTER is rejected unless the
+   * MEASURED (datapi) fee yield over `feeVolatilityHoldMs` clears the expected
+   * IL of a one-sigma adverse move scaled from the pool's observed per-cycle
+   * active-bin volatility (`engine/fee-volatility.ts`). Unknown inputs (short
+   * bin history, unmeasurable σ) fail open.
+   */
+  readonly feeVolatilityGateEnabled?: boolean;
+  /** Reject floor for that ratio. Default 1.0 is the mathematical BREAK-EVEN
+   *  line, not a calibrated threshold. */
+  readonly feeVolatilityMinRatio?: number;
+  /** Expected hold the fee and IL expectations are priced over. Default
+   *  3 600 000 (1 h) — the ledger's median hold is 93.5 min. */
+  readonly feeVolatilityHoldMs?: number;
   readonly tvlDropExitPct: number;
   readonly volumeAuthThreshold: number;
   /**

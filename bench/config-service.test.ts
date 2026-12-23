@@ -75,6 +75,29 @@ describe("ConfigService MIN_REENTRY_COOLDOWN_MS (same-pool re-entry churn thrott
   });
 });
 
+describe("ConfigService FEE_VOLATILITY_* (fee-vs-volatility ENTER screen)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("ships disabled at the break-even floor with a 1h hold", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.feeVolatilityGateEnabled).toBe(false);
+    expect(cfg.feeVolatilityMinRatio).toBe(1);
+    expect(cfg.feeVolatilityHoldMs).toBe(3_600_000);
+  });
+
+  it("carries an operator floor and hold", async () => {
+    vi.stubEnv("FEE_VOLATILITY_GATE_ENABLED", "true");
+    vi.stubEnv("FEE_VOLATILITY_MIN_RATIO", "2.5");
+    vi.stubEnv("FEE_VOLATILITY_HOLD_MS", "7200000");
+    const cfg = await loadConfig();
+    expect(cfg.feeVolatilityGateEnabled).toBe(true);
+    expect(cfg.feeVolatilityMinRatio).toBe(2.5);
+    expect(cfg.feeVolatilityHoldMs).toBe(7_200_000);
+  });
+});
+
 describe("ConfigService NORMAL_LANE_FALLING_KNIFE_* (normal-lane falling-knife ENTER block)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

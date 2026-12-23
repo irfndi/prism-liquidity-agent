@@ -46,7 +46,7 @@ const MAX_CONCENTRATION_MULTIPLIER = 10;
 const BIN_STEP_DRIFT_PROXY_PER_DAY = 10;
 
 /** IL fraction of a full-range LP position after price moves by ratio r. */
-function impermanentLossFraction(priceRatio: number): number {
+export function impermanentLossFraction(priceRatio: number): number {
   return Math.abs((2 * Math.sqrt(priceRatio)) / (1 + priceRatio) - 1);
 }
 
@@ -145,7 +145,7 @@ function scanBinStats(binArray: BinArray): BinStats {
  * bin, expressed as an IL amplification factor vs the reference half-width.
  * Returns 1 when bin reserves are unknown or no bin holds liquidity.
  */
-function computeConcentrationMultiplier(binArray: BinArray): number {
+export function computeConcentrationMultiplier(binArray: BinArray): number {
   return computeBinStats(binArray).concentrationMultiplier;
 }
 

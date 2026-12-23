@@ -291,6 +291,18 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     const scanCycleBudgetMs = yield* validatedNumber("SCAN_CYCLE_BUDGET_MS", 0, 0, 3_600_000);
     const minPoolTvlUsd = yield* validatedNumber("MIN_POOL_TVL_USD", 0, 50_000);
     const minFeeIlRatio = yield* validatedNumber("MIN_FEE_IL_RATIO", 0, 1.2, 10);
+    // Fee-vs-realised-volatility ENTER screen: ships DISABLED because no
+    // calibrated threshold exists yet — the 60-day ledger carries no
+    // entry-time fee APR or σ, so the ratio is measured and logged now and a
+    // floor is set only once forward data exists. 1.0 is break-even.
+    const feeVolatilityGateEnabled = yield* validatedBoolean("FEE_VOLATILITY_GATE_ENABLED", false);
+    const feeVolatilityMinRatio = yield* validatedNumber("FEE_VOLATILITY_MIN_RATIO", 0.01, 1, 100);
+    const feeVolatilityHoldMs = yield* validatedNumber(
+      "FEE_VOLATILITY_HOLD_MS",
+      60_000,
+      3_600_000,
+      86_400_000,
+    );
     const tvlDropExitPct = yield* validatedNumber("TVL_DROP_EXIT_PCT", 0, 0.3, 1);
     const volumeAuthThreshold = yield* validatedNumber(
       "VOLUME_AUTH_THRESHOLD",
@@ -444,6 +456,9 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         scanCycleBudgetMs,
         minPoolTvlUsd,
         minFeeIlRatio,
+        feeVolatilityGateEnabled,
+        feeVolatilityMinRatio,
+        feeVolatilityHoldMs,
         tvlDropExitPct,
         volumeAuthThreshold,
         entryVolumeAuthMin,
