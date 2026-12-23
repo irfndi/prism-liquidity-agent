@@ -11,9 +11,12 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Database } from "bun:sqlite";
 import { DbLive } from "../engine/db-service.js";
+import { auditRows, pnlAuditAlarmFindings, readClosedPositions } from "../engine/pnl-audit.js";
 import { DbService, type AdapterApi, type DbApi } from "../engine/services.js";
 import type { SettlementJobRecord } from "../engine/types.js";
 import { processSettlementJobs } from "../engine/autonomous-runtime.js";
@@ -76,15 +79,22 @@ function settlementPosition(overrides: Parameters<typeof makePosition>[0] = {}) 
 
 const adapter: AdapterApi = makeAdapter({});
 
-async function withDb<T>(fn: (db: DbApi) => Effect.Effect<T, Error, never>): Promise<T> {
+async function withDbAt<T>(
+  dbPath: string,
+  fn: (db: DbApi) => Effect.Effect<T, Error, never>,
+): Promise<T> {
   return Effect.runPromise(
     asOwner<Effect.Effect<T, Error, never>>(
       Effect.gen(function* () {
         const db = yield* DbService;
         return yield* fn(db);
-      }).pipe(Effect.provide(DbLive(":memory:"))),
+      }).pipe(Effect.provide(DbLive(dbPath))),
     ),
   );
+}
+
+async function withDb<T>(fn: (db: DbApi) => Effect.Effect<T, Error, never>): Promise<T> {
+  return withDbAt(":memory:", fn);
 }
 
 function processJobs(
@@ -355,6 +365,78 @@ describe("settlement group finalization with real DbLive", () => {
     expect(result.jobs.map((job) => job.finalizedAt)).toEqual([finalizedAt, finalizedAt]);
     expect(result.jobs[0]!.realizedPnlUsd).toBeCloseTo(expectedUsd, 8);
     expect(result.jobs[1]!.realizedPnlUsd).toBeCloseTo(expectedUsd, 8);
+  });
+
+  it("prices actualized SOL realized at the EXIT SOL price, not the finalization SOL price, leaving pnl-audit drift-free", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-act-sol-"));
+    const dbPath = path.join(tmpDir, "prism.db");
+    const now = 30_000;
+    const finalizedAt = now + 2_000;
+    try {
+      const position = await withDbAt(dbPath, (db) =>
+        Effect.gen(function* () {
+          yield* db.savePosition(
+            settlementPosition({ realizedPnlUsd: -23, realizedPnlSol: 77 / 90 - 1 }),
+          );
+          yield* db.markClosePendingVerification(POSITION_ID, 5_000);
+          yield* db.savePositionEvent({
+            id: "exit-sol",
+            poolAddress: POOL,
+            positionPubKey: "pos-sib-pubkey",
+            positionId: POSITION_ID,
+            event: "EXIT",
+            valueUsd: 77,
+            feesUsd: 0,
+            price: 100,
+            metadata: {
+              modeledCostsUsd: 0,
+              realizedPnlUsd: -23,
+              realizedPnlSol: 77 / 90 - 1,
+              exitSolPriceUsd: 90,
+            },
+            createdAt: 1_500,
+          });
+          const jobA = settlementJob();
+          const jobB = settlementJob({
+            id: "job-sib-b",
+            txSignature: "sig-b",
+            confirmedOutputAtomic: "110000000",
+            outputUsd: 11,
+            executionCostUsd: 0.5,
+          });
+          yield* db.saveSettlementJob(jobA);
+          yield* db.saveSettlementJob(jobB);
+          yield* processJobs(db, [jobA, jobB], finalizedAt);
+          return yield* db.getPosition(POSITION_ID);
+        }),
+      );
+      if (position === null) throw new Error("expected finalized position row");
+      const expectedUsd = -13;
+      // EXIT SOL price is $90; finalization-time `solPriceUsd` is $125. SOL PnL
+      // must use $90 (87/90 - 1), never the later 125 (87/125 - 1).
+      expect(position.realizedPnlUsd).toBeCloseTo(expectedUsd, 8);
+      expect(position.realizedPnlSol).toBeCloseTo(87 / 90 - 1, 8);
+      expect(position.realizedPnlSol).not.toBeCloseTo(87 / 125 - 1, 4);
+
+      const raw = new Database(dbPath, { readonly: true });
+      try {
+        const rows = readClosedPositions(raw);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.exitSolPriceUsd).toBe(90);
+        const audit = auditRows(rows);
+        expect(audit.counts).toEqual({
+          ok: 1,
+          drift: 0,
+          unpriced: 0,
+          "rent-unaccounted": 0,
+        });
+        expect(pnlAuditAlarmFindings(audit)).toEqual([]);
+      } finally {
+        raw.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it.each(["fee", "reward"] as const)(

@@ -16,12 +16,11 @@ import {
 import {
   finiteNonNegativeNumber,
   isExitRotationBlocked,
-  persistPaperExitRugBlocks,
+  persistExitRugBlocks,
   persist,
   persistMetadataIfSupported,
   recordSignalOutcomeIfKnown,
   resolveTargetPosition,
-  rugBlockMints,
   type DecisionExecutionResult,
 } from "./execution-helpers.js";
 import {
@@ -580,15 +579,15 @@ export function executePaperExit(
     // Rug detection: a paper position closed at a catastrophic loss arms
     // `token_rug_block` for its non-stable legs so the engine never
     // re-enters a drained token (mirrors the live executor's gate).
-    const rugMints = rugBlockMints({
+    yield* persistExitRugBlocks(deps.db, decision.poolAddress, {
       realizedPnlUsd,
       depositedUsd: pos.depositedUsd,
-      rugExitLossPct: deps.rugExitLossPct ?? 0.5,
+      rugExitLossPct: deps.rugExitLossPct,
+      rugTokenBlockMs: deps.rugTokenBlockMs,
       stablecoinMints: deps.stablecoinMints,
       tokenX: pool.tokenX,
       tokenY: pool.tokenY,
     });
-    yield* persistPaperExitRugBlocks(deps.db, decision.poolAddress, rugMints, deps.rugTokenBlockMs);
     // Same guard as the live path (finite non-null only): an unpriceable
     // paper close must never write a training label.
     yield* recordSignalOutcomeIfKnown(deps.db, pos.entrySignalSnapshotId, realizedPnlUsd);

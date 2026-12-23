@@ -292,6 +292,11 @@ describe("executeLive", () => {
     const result = Effect.runSync(
       executeLive(
         {
+          runnerSwapCostPct: 0,
+          feeCaptureHarvestCostUsd: 0,
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           harvestGate: TEST_HARVEST_GATE,
           adapter: makeAdapter(),
           strategy: makeStrategy(),
@@ -348,6 +353,11 @@ describe("executeLive", () => {
     const result = Effect.runSync(
       executeLive(
         {
+          runnerSwapCostPct: 0,
+          feeCaptureHarvestCostUsd: 0,
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           harvestGate: TEST_HARVEST_GATE,
           adapter,
           strategy: makeStrategy(),
@@ -415,6 +425,11 @@ describe("executeLive", () => {
     const result = Effect.runSync(
       executeLive(
         {
+          runnerSwapCostPct: 0,
+          feeCaptureHarvestCostUsd: 0,
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           harvestGate: TEST_HARVEST_GATE,
           adapter: { ...makeAdapter(), enterPosition: enterPositionSpy },
           strategy: makeStrategy(),
@@ -459,6 +474,11 @@ describe("executeLive", () => {
     const result = Effect.runSync(
       executeLive(
         {
+          runnerSwapCostPct: 0,
+          feeCaptureHarvestCostUsd: 0,
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           harvestGate: TEST_HARVEST_GATE,
           adapter: {
             ...makeAdapter(),
@@ -541,6 +561,11 @@ describe("executeLive", () => {
       const result = Effect.runSync(
         executeLive(
           {
+            runnerSwapCostPct: 0,
+            feeCaptureHarvestCostUsd: 0,
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+            stablecoinMints: new Set<string>(),
             harvestGate: TEST_HARVEST_GATE,
             adapter: {
               ...makeAdapter(),
@@ -632,6 +657,9 @@ describe("executePaper paper/live parity", () => {
     const result = Effect.runSync(
       executePaper(
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           runnerSwapCostPct: 0.005,
           feeCaptureHarvestCostUsd: 0.01,
           feeCaptureConversionCostPct: 0.05,
@@ -698,6 +726,9 @@ describe("executePaper paper/live parity", () => {
     const result = Effect.runSync(
       executePaper(
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           runnerSwapCostPct: 0.005,
           feeCaptureHarvestCostUsd: 0.01,
           feeCaptureConversionCostPct: 0.05,
@@ -761,6 +792,9 @@ describe("executePaper paper/live parity", () => {
     const result = Effect.runSync(
       executePaper(
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           runnerSwapCostPct: 0.005,
           feeCaptureHarvestCostUsd: 0.01,
           feeCaptureConversionCostPct: 0.05,
@@ -851,6 +885,9 @@ describe("executePaper paper/live parity", () => {
     const result = Effect.runSync(
       executePaper(
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           runnerSwapCostPct: 0.005,
           feeCaptureHarvestCostUsd: 0.01,
           feeCaptureConversionCostPct: 0.05,
@@ -931,6 +968,9 @@ describe("executePaper paper/live parity", () => {
     const result = Effect.runSync(
       executePaper(
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           runnerSwapCostPct: 0.005,
           feeCaptureHarvestCostUsd: 0.01,
           feeCaptureConversionCostPct: 0.05,

@@ -101,6 +101,24 @@ function firstExitWithdrawnNetUsd(events: ReadonlyArray<StoredPositionEventView>
   return exit.valueUsd;
 }
 
+/** Exit-time SOL price from the FIRST EXIT event — mirrors pnl-audit's `$.exitSolPriceUsd`. */
+function firstExitSolPriceUsd(events: ReadonlyArray<StoredPositionEventView>): number | null {
+  const exit = events.find((event) => event.event === "EXIT");
+  if (!exit || exit.metadata === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(exit.metadata);
+    if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
+    // SAFETY: The preceding tag check establishes a plain metadata object.
+    const raw = (parsed as { readonly exitSolPriceUsd?: JsonValue }).exitSolPriceUsd;
+    if (raw === undefined || Object.prototype.toString.call(raw) !== "[object Number]") return null;
+    // SAFETY: The tag check above establishes a JSON number value.
+    const price = raw as number;
+    return Number.isFinite(price) && price > 0 ? price : null;
+  } catch {
+    return null;
+  }
+}
+
 /** CLAIM kind of a stored event's metadata, or null when unreadable. */
 function storedEventKind(metadata: string | null): string | null {
   if (metadata === null) return null;
@@ -652,10 +670,14 @@ function resolveFinalizeRealized(
   // AX-X actualization: a fully priced group reprices a booked figure
   // whose spot withdrawal never saw the sale slippage. Any other case
   // keeps the #205 rule (booked stands; settlement only fills NULL).
+  // Dual-PnL SOL realized converts proceeds at the EXIT-time SOL price (the
+  // same `exitSolPriceUsd` pnl-audit re-derives), never the later finalization
+  // price — otherwise a delayed settlement sale makes SOL PnL diverge from USD.
+  const exitSolPriceUsd = firstExitSolPriceUsd(events) ?? input.solPriceUsd ?? null;
   const settlementActualization = planSettlementActualization(
     position,
     settlementRealizedPnlUsd,
-    input.solPriceUsd ?? null,
+    exitSolPriceUsd,
     events,
     priorFeesUsd,
     priorRewardsUsd,
@@ -669,7 +691,7 @@ function resolveFinalizeRealized(
     : settlementFinalizeRealizedPnlSol({
         position,
         effectiveRealizedPnlUsd,
-        exitSolPriceUsd: input.solPriceUsd ?? null,
+        exitSolPriceUsd,
         priorFeesUsd,
         priorRewardsUsd,
         priorSol,

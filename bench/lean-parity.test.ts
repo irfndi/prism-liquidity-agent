@@ -314,6 +314,7 @@ import {
   type ConfigPackInput,
 } from "../engine/config-pack.js";
 import { parseConfigTomlText } from "../engine/config-toml.js";
+import { tokenBlockRowBlocksEnter } from "../engine/execution-helpers.js";
 
 const LEAN = isLeanAvailable();
 const describeIf = LEAN ? describe : describe.skip;
@@ -1072,6 +1073,36 @@ describeIf("lean parity", () => {
         `K.volume_auth_fee_rate_outlier(${leanBool(v.measured)}, ${v.feeBps}n, ${leanBool(v.hasConfig)}, ${v.baseBps}n, ${v.dynamicBps}n)`,
       );
       expect(leanOutlier, JSON.stringify(v)).toBe(tsOutlier);
+    }
+  });
+
+  it("token-block read-side gate matches token_block_row_blocks_enter", () => {
+    const stables = new Set([USDC_MINT]);
+    const vectors: ReadonlyArray<{
+      readonly name: string;
+      readonly mint: string;
+      readonly raw: string | null;
+      readonly now: number;
+    }> = [
+      { name: "nonbase active before expiry", mint: "NonBaseMint111", raw: "1001", now: 1000 },
+      { name: "nonbase at exact expiry lapses", mint: "NonBaseMint111", raw: "1000", now: 1000 },
+      { name: "nonbase expired", mint: "NonBaseMint111", raw: "999", now: 1000 },
+      { name: "nonbase absent row", mint: "NonBaseMint111", raw: null, now: 1000 },
+      { name: "USDC active row skipped on read", mint: USDC_MINT, raw: "9999", now: 1000 },
+      { name: "SOL active row skipped on read", mint: SOL_MINT, raw: "9999", now: 1000 },
+      { name: "non-allowlisted stable still blocks", mint: USDC_MINT, raw: "9999", now: 1000 },
+    ];
+    for (const v of vectors) {
+      const stablesForCase =
+        v.name === "non-allowlisted stable still blocks" ? new Set<string>() : stables;
+      const mintIsBase = v.mint === SOL_MINT || stablesForCase.has(v.mint);
+      const hasRow = v.raw !== null;
+      const expiresMs = v.raw !== null ? Number(v.raw) : 0;
+      const ts = tokenBlockRowBlocksEnter(v.mint, v.raw, v.now, stablesForCase);
+      const lean = runLeanBool(
+        `K.token_block_row_blocks_enter(${leanBool(mintIsBase)}, ${leanBool(hasRow)}, ${v.now}n, ${expiresMs}n)`,
+      );
+      expect(lean, v.name).toBe(ts);
     }
   });
 

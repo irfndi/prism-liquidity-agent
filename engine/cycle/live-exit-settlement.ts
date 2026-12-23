@@ -10,7 +10,7 @@ import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { PositionCloseError } from "../errors.js";
 import { accumulateSolFlow, solFlowValue } from "../sol-flows.js";
-import { persist, recordSignalOutcomeIfKnown, rugBlockMints } from "../execution-helpers.js";
+import { persist, persistExitRugBlocks, recordSignalOutcomeIfKnown } from "../execution-helpers.js";
 import {
   AgentDecision,
   ExecutionOperationRecord,
@@ -85,44 +85,25 @@ function exitTxEvidence(exitResultData: LiveExitResultData | null) {
 
 /**
  * Rug detection: a live position closed at a catastrophic realized loss arms
- * `token_rug_block` for its non-stable legs. A metadata write failure fails
- * open (warn) — it must never block the close or the cycle.
+ * `token_rug_block` for its non-stable legs through the shared live/paper
+ * persistence helper, forwarding the validated config's rug window verbatim
+ * (never dropping it to the 7d fallback).
  */
-function armLiveRugBlocks(input: {
-  readonly db: LiveExecDeps["db"];
-  readonly poolAddress: string;
-  readonly realizedPnlUsd: number | null;
-  readonly depositedUsd: number;
-  readonly rugExitLossPct?: number | undefined;
-  readonly rugTokenBlockMs?: number | undefined;
-  readonly stablecoinMints?: ReadonlySet<string> | undefined;
-  readonly tokenX?: string | undefined;
-  readonly tokenY?: string | undefined;
-}): Effect.Effect<void, never> {
-  return Effect.gen(function* () {
-    const mints = rugBlockMints({
-      realizedPnlUsd: input.realizedPnlUsd,
-      depositedUsd: input.depositedUsd,
-      rugExitLossPct: input.rugExitLossPct ?? 0.5,
-      stablecoinMints: input.stablecoinMints,
-      tokenX: input.tokenX,
-      tokenY: input.tokenY,
-    });
-    if (mints.length === 0) return;
-    const expiresAt = Date.now() + (input.rugTokenBlockMs ?? 604_800_000);
-    for (const mint of mints) {
-      yield* input.db.setMetadata(`token_rug_block:${mint}`, String(expiresAt)).pipe(
-        Effect.catch((err) =>
-          Effect.sync(() =>
-            logger.warn("Failed to record rug-token block", {
-              pool: input.poolAddress,
-              mint,
-              error: String(err),
-            }),
-          ),
-        ),
-      );
-    }
+function armLiveRugBlocks(
+  deps: LiveExecDeps,
+  poolAddress: string,
+  pool: LiveExecPool,
+  pos: PositionRecord,
+  realizedPnlUsd: number | null,
+): Effect.Effect<void, never> {
+  return persistExitRugBlocks(deps.db, poolAddress, {
+    realizedPnlUsd,
+    depositedUsd: pos.depositedUsd,
+    rugExitLossPct: deps.rugExitLossPct,
+    rugTokenBlockMs: deps.rugTokenBlockMs,
+    stablecoinMints: deps.stablecoinMints,
+    tokenX: pool.tokenX,
+    tokenY: pool.tokenY,
   });
 }
 
@@ -894,16 +875,7 @@ export function settleLiveExitAttribution(
       deps.db.closePosition(pos.positionId, realizedPnlUsd, computed.realizedPnlSol),
     );
     yield* tombstoneReapedEmpty(deps.db, pos.positionPubKey, exitResultData.isEmptyReap);
-    yield* armLiveRugBlocks({
-      db: deps.db,
-      poolAddress: decision.poolAddress,
-      realizedPnlUsd,
-      depositedUsd: pos.depositedUsd,
-      rugExitLossPct: deps.rugExitLossPct,
-      stablecoinMints: deps.stablecoinMints,
-      tokenX: pool.tokenX,
-      tokenY: pool.tokenY,
-    });
+    yield* armLiveRugBlocks(deps, decision.poolAddress, pool, pos, realizedPnlUsd);
     // Mirror the ledger path: an attributed close with known realized books
     // its entry-signal outcome now, instead of depending on settlement
     // finalization (which skips groups that never complete).
@@ -1068,16 +1040,7 @@ export function finalizeLiveExitLedger(
       deps.db.closePosition(pos.positionId, realizedPnlUsd, realizedPnlSol ?? null),
     );
     yield* tombstoneReapedEmpty(deps.db, pos.positionPubKey, exitResultData?.isEmptyReap);
-    yield* armLiveRugBlocks({
-      db: deps.db,
-      poolAddress: decision.poolAddress,
-      realizedPnlUsd,
-      depositedUsd: pos.depositedUsd,
-      rugExitLossPct: deps.rugExitLossPct,
-      stablecoinMints: deps.stablecoinMints,
-      tokenX: pool.tokenX,
-      tokenY: pool.tokenY,
-    });
+    yield* armLiveRugBlocks(deps, decision.poolAddress, pool, pos, realizedPnlUsd);
     yield* recordSignalOutcomeIfKnown(deps.db, pos.entrySignalSnapshotId, realizedPnlUsd);
     const withdrawnUsd = exitResultData?.withdrawnUsd ?? null;
     const exitSolPrices = liveExitSolPrices(deps, pos);

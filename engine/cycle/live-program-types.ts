@@ -483,14 +483,14 @@ export interface LiveProgramRuntime {
     };
   };
   liveCostDispatchDeps: () => {
-    runnerSwapCostPct?: number;
-    feeCaptureHarvestCostUsd?: number;
+    runnerSwapCostPct: number;
+    feeCaptureHarvestCostUsd: number;
     cycleSolPriceUsd?: number;
   };
   rugDispatchDeps: () => {
-    rugExitLossPct?: number;
-    rugTokenBlockMs?: number;
-    stablecoinMints?: ReadonlySet<string>;
+    rugExitLossPct: number;
+    rugTokenBlockMs: number;
+    stablecoinMints: ReadonlySet<string>;
   };
   paperCostDispatchDeps: () => {
     harvestTxCostUsdEst: number;

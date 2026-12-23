@@ -262,7 +262,10 @@ export interface AppConfigRuntime {
   // if the env var is unset or empty.
   readonly meteoraPoolsUrl: string;
   readonly meteoraDatapiBaseUrl: string;
-  readonly stablecoinMints?: ReadonlySet<string>;
+  /** Allowlisted stablecoin mints (parser-populated: STABLECOIN_MINTS default
+   *  USDC/USDT/PYUSD; explicit STABLECOIN_MINTS="" yields an empty Set, never
+   *  undefined). Required so callers never treat undefined as "no stables". */
+  readonly stablecoinMints: ReadonlySet<string>;
   readonly depegAbsoluteUsd: number;
   readonly depegRelativePct: number;
   readonly liquidityDrainPct: number;

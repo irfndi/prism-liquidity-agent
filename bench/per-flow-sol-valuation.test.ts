@@ -592,6 +592,11 @@ describe("live exit paths record event-time SOL (#595)", () => {
     cycleSolPriceUsd?: number,
   ) {
     return {
+      runnerSwapCostPct: 0,
+      feeCaptureHarvestCostUsd: 0,
+      rugExitLossPct: 0.5,
+      rugTokenBlockMs: 604_800_000,
+      stablecoinMints: new Set<string>(),
       adapter,
       strategy: noopStrategy,
       db,
@@ -717,6 +722,9 @@ describe("live exit paths record event-time SOL (#595)", () => {
       yield* db.savePosition(paperPos);
       const result = yield* executePaper(
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           runnerSwapCostPct: 0.005,
           feeCaptureHarvestCostUsd: 0.01,
           feeCaptureConversionCostPct: 0.05,

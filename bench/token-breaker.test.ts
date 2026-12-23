@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { Effect, Layer } from "effect";
+import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { DbLive } from "../engine/db-service.js";
 import { program } from "../engine/program.js";
 import { StrategyLive } from "../engine/strategy-service.js";
@@ -38,10 +39,10 @@ import {
 } from "./helpers.js";
 
 // ─── Token-level execution-failure breaker (Robinhood rule 12) ──────────────
-// A genuine live EXIT failure on a pool arms `token_block:<mint>` for BOTH
-// legs; every ENTER gate then rejects new deployment into ANY pool holding a
-// blocked leg for `tokenFailureBlockMs` (production default 1h, wired from
-// TOKEN_FAILURE_BLOCK_MS in config-service.ts).
+// A genuine live EXIT failure on a pool arms `token_block:<mint>` for its
+// non-base legs; every ENTER gate then rejects new deployment into ANY pool
+// holding a blocked leg for `tokenFailureBlockMs` (production default 1h,
+// wired from TOKEN_FAILURE_BLOCK_MS in engine/config/sections/market-scan.ts).
 
 // Exit-pool legs: TOKEN_A + TOKEN_B. SHARED_POOL reuses TOKEN_A (must be
 // blocked); CLEAN_POOL uses TOKEN_C/TOKEN_D (must stay free).
@@ -426,8 +427,8 @@ describe("token-level execution-failure breaker (Robinhood rule 12)", () => {
         watchlistPools: [EXIT_POOL, SHARED_POOL, CLEAN_POOL],
         tvlDropExitPct: 0.3,
         // Small window for the expiry proof — production wires this from the
-        // TOKEN_FAILURE_BLOCK_MS env var (clamped 60s–1h in config-service.ts);
-        // the gate reads config.tokenFailureBlockMs ?? 3_600_000. The sleep
+        // TOKEN_FAILURE_BLOCK_MS env var (min 60s in market-scan.ts); the gate
+        // reads the required config.tokenFailureBlockMs directly. The sleep
         // below waits on the REAL clock because the breaker stamps
         // Date.now() on write and expires on Date.now() - blockAt at read —
         // deterministic fake timers would have to drive two full Effect fiber
@@ -546,20 +547,25 @@ function makeRugDatapi(): MeteoraDatapiApi {
   };
 }
 
-/** Seed a position on RUG_POOL that will realize a -95% loss when it exits. */
-function seedRugExit(db: DbApi): Effect.Effect<void, Error> {
+/** Seed a position on `poolAddress` (default RUG_POOL) for a rug-close test. */
+function seedRugExit(
+  db: DbApi,
+  poolAddress: string = RUG_POOL,
+  positionOverrides: Partial<Parameters<typeof makePosition>[0]> = {},
+): Effect.Effect<void, Error> {
   return Effect.gen(function* () {
     yield* db.savePosition(
       makePosition({
-        poolAddress: RUG_POOL,
+        poolAddress,
         positionPubKey: "mock-rug-pos",
         positionId: "mock-rug-pos",
         depositedUsd: 1000,
         currentValueUsd: 50,
+        ...positionOverrides,
       }),
     );
     yield* db.saveSnapshot({
-      poolAddress: RUG_POOL,
+      poolAddress,
       timestamp: Date.now() - 600_000,
       activeBinId: 5000,
       tvlUsd: 100_000, // → -40% vs current 60k (threshold 30%)
@@ -637,5 +643,290 @@ describe("rug-token breaker (catastrophic realized loss)", () => {
     expect(baseEnter!.reasoning, "stable-base pool must not be token-blocked").not.toContain(
       "[token-block]",
     );
+  }, 20_000);
+
+  it("live rug EXIT arms RUG_TOKEN with the configured rugTokenBlockMs and never USDC", async () => {
+    const usdcRugPool = "RugUsdcPool111111111111111111111111111111";
+    const sharedRugPool = "RugUsdcSharedPool11111111111111111111111";
+    const cleanUsdcPool = "CleanUsdcPairPool11111111111111111111111";
+    const pools = new Map<string, PoolState>([
+      [
+        usdcRugPool,
+        makePool({
+          address: usdcRugPool,
+          tokenX: RUG_TOKEN,
+          tokenY: USDC_MINT,
+          tokenXSymbol: "RUG",
+          tokenYSymbol: "USDC",
+          tvlUsd: 60_000,
+          currentPrice: 150,
+        }),
+      ],
+      [
+        sharedRugPool,
+        makePool({
+          address: sharedRugPool,
+          tokenX: RUG_TOKEN,
+          tokenY: TOKEN_C,
+          tokenXSymbol: "RUG",
+          tokenYSymbol: "TOK_C",
+        }),
+      ],
+      [
+        cleanUsdcPool,
+        makePool({
+          address: cleanUsdcPool,
+          tokenX: USDC_MINT,
+          tokenY: TOKEN_D,
+          tokenXSymbol: "USDC",
+          tokenYSymbol: "TOK_D",
+        }),
+      ],
+    ]);
+    const layer = makeProgramLayer({
+      adapter: makeProgramAdapter(pools, {
+        exitPosition: () => Effect.succeed({ txSignature: "mock-tx", withdrawnUsd: 50 }),
+      }),
+      datapi: {
+        getPoolData: (addr: string) =>
+          Effect.succeed(
+            addr === usdcRugPool
+              ? makeDatapiStats({
+                  address: addr,
+                  tvlUsd: 60_000,
+                  volume24hUsd: 30_000,
+                  fees24hUsd: 300,
+                })
+              : addr === sharedRugPool || addr === cleanUsdcPool
+                ? makeDatapiStats({ address: addr })
+                : null,
+          ),
+      },
+      configOverrides: {
+        paperTrading: false,
+        watchlistPools: [usdcRugPool, sharedRugPool, cleanUsdcPool],
+        tvlDropExitPct: 0.3,
+        stablecoinMints: new Set([USDC_MINT]),
+        rugExitLossPct: 0.5,
+        // Deliberately far from the 7d literal fallback so dropping the knob
+        // fails the exact window bounds below.
+        rugTokenBlockMs: 120_000,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* seedRugExit(db, usdcRugPool, { entryPriceUsd: 150 });
+      const beforeMs = Date.now();
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
+      const afterMs = Date.now();
+      const rugExpiryRaw = yield* db
+        .getMetadata(`token_rug_block:${RUG_TOKEN}`)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const usdcRugRaw = yield* db
+        .getMetadata(`token_rug_block:${USDC_MINT}`)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const audit = yield* AuditService;
+      const decisions = yield* audit.getRecentDecisions(200);
+      return { decisions, beforeMs, afterMs, rugExpiryRaw, usdcRugRaw };
+    });
+
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const r = await provideLayer(test, layer as never);
+
+    expect(r.rugExpiryRaw, "drained RUG_TOKEN must be rug-blocked").not.toBeNull();
+    const expiry = Number(r.rugExpiryRaw);
+    expect(
+      expiry,
+      "rug block expiry must be computed from the configured 120s window, never the 7d fallback",
+    ).toBeGreaterThanOrEqual(r.beforeMs + 120_000);
+    expect(expiry).toBeLessThanOrEqual(r.afterMs + 120_000);
+    expect(r.usdcRugRaw, "USDC base leg must never be rug-blocked").toBeNull();
+
+    const sharedEnter = r.decisions.find(
+      (d) => d.poolAddress === sharedRugPool && d.action === "ENTER",
+    );
+    expect(sharedEnter?.reasoning).toContain("[token-block]");
+    expect(sharedEnter?.executed).toBe(false);
+
+    for (const d of r.decisions.filter((x) => x.poolAddress === cleanUsdcPool)) {
+      expect(d.reasoning).not.toContain(`[token-block] token ${USDC_MINT}`);
+    }
+  }, 20_000);
+
+  it("paper rug EXIT shares the same rugTokenBlockMs window and stablecoin exemption", async () => {
+    const usdcRugPool = "PaperRugUsdcPool1111111111111111111111111";
+    const pools = new Map<string, PoolState>([
+      [
+        usdcRugPool,
+        makePool({
+          address: usdcRugPool,
+          tokenX: RUG_TOKEN,
+          tokenY: USDC_MINT,
+          tokenXSymbol: "RUG",
+          tokenYSymbol: "USDC",
+          tvlUsd: 60_000,
+          currentPrice: 30,
+        }),
+      ],
+    ]);
+    const layer = makeProgramLayer({
+      adapter: makeProgramAdapter(pools),
+      datapi: {
+        getPoolData: (addr: string) =>
+          Effect.succeed(
+            addr === usdcRugPool
+              ? makeDatapiStats({
+                  address: addr,
+                  tvlUsd: 60_000,
+                  volume24hUsd: 30_000,
+                  fees24hUsd: 300,
+                })
+              : null,
+          ),
+      },
+      configOverrides: {
+        paperTrading: true,
+        watchlistPools: [usdcRugPool],
+        tvlDropExitPct: 0.3,
+        stablecoinMints: new Set([USDC_MINT]),
+        rugExitLossPct: 0.5,
+        rugTokenBlockMs: 95_000,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      // Synthetic paper identity (no on-chain pubkey) and single-sided X entry
+      // so tokenX dropping 150 -> 30 loses ~80% of the $1000 mark.
+      yield* seedRugExit(db, usdcRugPool, {
+        positionPubKey: null,
+        positionId: "paper-rug-pos-1",
+        entryPriceUsd: 150,
+        entryAmountXUsd: 1000,
+        entryAmountYUsd: 0,
+      });
+      const beforeMs = Date.now();
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
+      const afterMs = Date.now();
+      const rugExpiryRaw = yield* db
+        .getMetadata(`token_rug_block:${RUG_TOKEN}`)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const usdcRugRaw = yield* db
+        .getMetadata(`token_rug_block:${USDC_MINT}`)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const row = yield* db.getPosition("paper-rug-pos-1");
+      return { beforeMs, afterMs, rugExpiryRaw, usdcRugRaw, row };
+    });
+
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const r = await provideLayer(test, layer as never);
+    expect(
+      r.row?.paperExitedAt != null && r.row.realizedPnlUsd !== null && r.row.realizedPnlUsd <= -500,
+      `paper close must realize >50% loss, got paperExitedAt=${r.row?.paperExitedAt} realized=${r.row?.realizedPnlUsd}`,
+    ).toBe(true);
+    expect(r.rugExpiryRaw, "paper rug close must arm RUG_TOKEN").not.toBeNull();
+    const expiry = Number(r.rugExpiryRaw);
+    expect(expiry).toBeGreaterThanOrEqual(r.beforeMs + 95_000);
+    expect(expiry).toBeLessThanOrEqual(r.afterMs + 95_000);
+    expect(r.usdcRugRaw).toBeNull();
+  }, 20_000);
+});
+
+describe("token-block read-side base-leg exemption (findBlockedToken)", () => {
+  it("ignores stale token_block/token_rug_block rows on USDC and SOL while still blocking non-base legs", async () => {
+    const usdcLegPool = "UsdcLegCleanPool1111111111111111111111111";
+    const solLegPool = "SolLegCleanPool111111111111111111111111111";
+    const nonBasePool = "NonBaseBlockedPool111111111111111111111111";
+    const pools = new Map<string, PoolState>([
+      [
+        usdcLegPool,
+        makePool({
+          address: usdcLegPool,
+          tokenX: TOKEN_C,
+          tokenY: USDC_MINT,
+          tokenXSymbol: "TOK_C",
+          tokenYSymbol: "USDC",
+        }),
+      ],
+      [
+        solLegPool,
+        makePool({
+          address: solLegPool,
+          tokenX: TOKEN_D,
+          tokenY: SOL_MINT,
+          tokenXSymbol: "TOK_D",
+          tokenYSymbol: "SOL",
+        }),
+      ],
+      [
+        nonBasePool,
+        makePool({
+          address: nonBasePool,
+          tokenX: TOKEN_A,
+          tokenY: TOKEN_B,
+          tokenXSymbol: "TOK_A",
+          tokenYSymbol: "TOK_B",
+        }),
+      ],
+    ]);
+    const layer = makeProgramLayer({
+      adapter: makeProgramAdapter(pools),
+      datapi: {
+        getPoolData: (addr: string) =>
+          Effect.succeed(
+            addr === usdcLegPool || addr === solLegPool || addr === nonBasePool
+              ? makeDatapiStats({ address: addr })
+              : null,
+          ),
+      },
+      configOverrides: {
+        paperTrading: false,
+        watchlistPools: [usdcLegPool, solLegPool, nonBasePool],
+        stablecoinMints: new Set([USDC_MINT]),
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      // Simulate DB rows written under a prior STABLECOIN_MINTS="" config (or
+      // legacy writer): both base-leg rows are unexpired in metadata, yet must
+      // never black out every USDC- or SOL-paired pool.
+      const future = String(Date.now() + 3_600_000);
+      yield* db.setMetadata(`token_block:${USDC_MINT}`, future);
+      yield* db.setMetadata(`token_rug_block:${SOL_MINT}`, future);
+      // Negative control: an unexpired block on a genuine non-base leg MUST block.
+      yield* db.setMetadata(`token_block:${TOKEN_A}`, future);
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
+      const audit = yield* AuditService;
+      const decisions = yield* audit.getRecentDecisions(200);
+      return decisions;
+    });
+
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const decisions = await provideLayer(test, layer as never);
+
+    const usdcEnters = decisions.filter(
+      (d) => d.poolAddress === usdcLegPool && d.action === "ENTER",
+    );
+    expect(usdcEnters.length).toBeGreaterThan(0);
+    for (const d of usdcEnters) {
+      expect(d.reasoning).not.toContain(`token ${USDC_MINT} under`);
+    }
+
+    const solEnters = decisions.filter((d) => d.poolAddress === solLegPool && d.action === "ENTER");
+    expect(solEnters.length).toBeGreaterThan(0);
+    for (const d of solEnters) {
+      expect(d.reasoning).not.toContain(`token ${SOL_MINT} under`);
+    }
+
+    const nonBaseBlocked = decisions.find(
+      (d) =>
+        d.poolAddress === nonBasePool &&
+        d.action === "ENTER" &&
+        d.reasoning.includes(`[token-block] token ${TOKEN_A}`),
+    );
+    expect(nonBaseBlocked, "non-base TOKEN_A block row must still reject ENTER").toBeDefined();
+    expect(nonBaseBlocked!.executed).toBe(false);
   }, 20_000);
 });

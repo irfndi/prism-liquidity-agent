@@ -478,6 +478,9 @@ describe("paper execution fidelity: rent lock + exit shortfall", () => {
         Effect.gen(function* () {
           const db = yield* DbService;
           const deps = {
+            rugExitLossPct: 0.5,
+            rugTokenBlockMs: 604_800_000,
+
             db,
             trackedPositions,
             strategy: paperStrategy,

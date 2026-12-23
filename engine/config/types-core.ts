@@ -295,7 +295,9 @@ export interface AppConfigCore {
   readonly harvestMaxCostPct: number;
   readonly harvestTxCostUsdEst: number;
   readonly allowTransferFeeTokens?: boolean;
-  readonly tokenFailureBlockMs?: number;
+  /** How long (ms) a failed live EXIT blocks re-entry into its non-base legs.
+   *  Parser-populated default 1h (min 60s). Required — parser always sets it. */
+  readonly tokenFailureBlockMs: number;
   /** Rug exit = a closed position whose realized PnL ≤ -(depositedUsd × this).
    *  Default 0.5: a 50%+ realized loss marks a rug/drain and arms the rug-token
    *  block for the position's non-stable legs. Clamped [0.05, 1]. */
@@ -303,7 +305,7 @@ export interface AppConfigCore {
   /** How long (ms) a rug exit blocks re-entry into the rugged token. Default
    *  7 days; clamped [1h, 30 days]. Distinct from tokenFailureBlockMs so a
    *  drained token stays blocked far longer than a transient exit failure. */
-  readonly rugTokenBlockMs?: number;
+  readonly rugTokenBlockMs: number;
   readonly minYieldExitAgeMs?: number;
   /**
    * Hard backstop: EXIT once a position has been open this long, regardless
