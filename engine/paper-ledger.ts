@@ -138,9 +138,11 @@ export interface PaperExecDeps {
   /** W3-FIDELITY rent-lock ledger hooks (locked asset, not PnL cost). */
   lockPaperRent?: ((rentLockUsd: number) => void) | undefined;
   releasePaperRent?: ((rentLockUsd: number) => void) | undefined;
-  rugExitLossPct?: number;
-  rugTokenBlockMs?: number;
-  stablecoinMints?: ReadonlySet<string>;
+  /** Rug-exit breaker config (required: resolved from AppConfig, never
+   *  re-defaulted inside paper execution). */
+  rugExitLossPct: number;
+  rugTokenBlockMs: number;
+  stablecoinMints: ReadonlySet<string>;
   /** Paper-only SOL deep-bid research: single-exit-leg swap cost knob
    *  (present only when the research lane is active for this process). */
   solBidResearchExitSwapCostPct?: number | undefined;
@@ -993,9 +995,7 @@ export function paperCloseCostDepsFromConfig(
     ...(config.feeDestination !== undefined
       ? { feeDestination: config.feeDestination }
       : undefined),
-    ...(config.stablecoinMints !== undefined
-      ? { stablecoinMints: config.stablecoinMints }
-      : undefined),
+    stablecoinMints: config.stablecoinMints,
     ...(solBidResearchActive(config.solBidResearchEnabled, config.paperTrading)
       ? {
           solBidResearchExitSwapCostPct:

@@ -5019,3 +5019,43 @@ theorem cooldown_merge_reason_follows_horizon_winner :
   · have hlt : existing ≤ candidate := by omega
     have hne : candidate ≠ existing := by omega
     rw [Nat.max_eq_right (by omega)]; simp [h, hne]
+
+/-! ## Token-block read-side base-leg exemption (`tokenBlockRowBlocksEnter`) -/
+
+/-- A base leg (SOL or allowlisted stablecoin) is never blocked by a
+`token_block` / `token_rug_block` metadata row on read, even when an unexpired
+row exists (e.g. written under `STABLECOIN_MINTS=""` before restoring defaults).
+Quantified over every row presence and timestamp — pure Bool reduction. -/
+theorem token_block_never_blocks_base_leg :
+    ∀ (has_row : Bool) (now_ms expires_ms : Nat),
+      token_block_row_blocks_enter true has_row now_ms expires_ms = false := by
+  intro has_row now_ms expires_ms
+  cases has_row <;> rfl
+
+/-- An absent metadata row never blocks ENTER, for any mint or timestamp. -/
+theorem token_block_absent_row_never_blocks :
+    ∀ (mint_is_base : Bool) (now_ms expires_ms : Nat),
+      token_block_row_blocks_enter mint_is_base false now_ms expires_ms = false := by
+  intro mint_is_base now_ms expires_ms
+  cases mint_is_base <;> rfl
+
+/-- A non-base leg with an active row strictly before expiry IS blocked (the
+gate is not inert — negative-side liveness pin). -/
+theorem token_block_nonbase_active_before_expiry_blocks :
+    ∀ (now_ms expires_ms : Nat), now_ms < expires_ms →
+      token_block_row_blocks_enter false true now_ms expires_ms = true := by
+  intro now_ms expires_ms h
+  simp [token_block_row_blocks_enter, h]
+
+/-- At the exact expiry timestamp (`now == expires`) the block has lapsed
+(strict `<` — never blocks on the boundary instant). -/
+theorem token_block_at_expiry_lapsed :
+    token_block_row_blocks_enter false true 1000 1000 = false := by decide
+
+/-- One millisecond before expiry an active non-base row still blocks. -/
+theorem token_block_one_ms_before_expiry_blocks :
+    token_block_row_blocks_enter false true 999 1000 = true := by decide
+
+/-- An active unexpired row on a base leg never blocks (closed pin). -/
+theorem token_block_base_unexpired_row_skipped :
+    token_block_row_blocks_enter true true 999 1000 = false := by decide

@@ -32,8 +32,18 @@ describe("tokenFailureBlockMints", () => {
 
   it("keeps both non-major legs blocked and drops missing/empty legs", () => {
     const OTHER = "TokenOther11111111111111111111111111111111";
-    expect(tokenFailureBlockMints({ tokenX: TOKEN, tokenY: OTHER })).toEqual([TOKEN, OTHER]);
-    expect(tokenFailureBlockMints({ tokenX: TOKEN, tokenY: undefined })).toEqual([TOKEN]);
-    expect(tokenFailureBlockMints({ tokenX: "", tokenY: TOKEN })).toEqual([TOKEN]);
+    expect(
+      tokenFailureBlockMints({ tokenX: TOKEN, tokenY: OTHER, stablecoinMints: new Set<string>() }),
+    ).toEqual([TOKEN, OTHER]);
+    expect(
+      tokenFailureBlockMints({
+        tokenX: TOKEN,
+        tokenY: undefined,
+        stablecoinMints: new Set<string>(),
+      }),
+    ).toEqual([TOKEN]);
+    expect(
+      tokenFailureBlockMints({ tokenX: "", tokenY: TOKEN, stablecoinMints: new Set<string>() }),
+    ).toEqual([TOKEN]);
   });
 });

@@ -180,6 +180,9 @@ describe("paper auto-compound simulation", () => {
       let creditedCashUsd = 0;
       const result = yield* executePaper(
         {
+          rugExitLossPct: 0.5,
+          rugTokenBlockMs: 604_800_000,
+          stablecoinMints: new Set<string>(),
           db,
           trackedPositions: new Map([[POS_ID, compounded]]),
           // SAFETY: EXIT path does not touch strategy methods; fixture satisfies the type.

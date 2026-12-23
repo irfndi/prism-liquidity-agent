@@ -313,6 +313,8 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     feeCaptureHarvestCostUsd: 0.01,
     feeCaptureConversionCostPct: 0.05,
     rugExitLossPct: 0.5,
+    rugTokenBlockMs: 604_800_000,
+    tokenFailureBlockMs: 3_600_000,
     runnerSwapCostPct: 0.005,
     harvestTxCostUsdEst: 0.001,
     harvestMinNetUsd: 0.02,
@@ -375,7 +377,7 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     meteoraPoolsUrl:
       "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=1000&filter_by=is_blacklisted=false&sort_by=tvl:desc",
     meteoraDatapiBaseUrl: "https://dlmm.datapi.meteora.ag",
-    stablecoinMints: new Set(),
+    stablecoinMints: new Set<string>(),
     depegAbsoluteUsd: 0.02,
     depegRelativePct: 0.02,
     liquidityDrainPct: 0.5,

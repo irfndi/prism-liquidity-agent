@@ -28,6 +28,7 @@ import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { errorReporter } from "../error-reporter.js";
 import { interruptOrcaPaperRefreshLoop } from "../orca-paper-refresh-loop.js";
 import { parseJsonMetadata } from "../paper-ledger.js";
+import { tokenBlockRowBlocksEnter } from "../execution-helpers.js";
 import { routeProbeNegativeTtlMs, routeProbePositiveTtlMs } from "../route-probe.js";
 import {
   DEFAULT_COLD_START_IN_RANGE_PCT,
@@ -482,7 +483,10 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   // EXPIRY timestamp (now + window) so each block reason can carry its own
   // window (failure = tokenFailureBlockMs, rug = rugTokenBlockMs). Reads fail
   // open (null on error) — a broken read must never freeze entry; a set block
-  // fails closed.
+  // fails closed. Base legs (SOL + allowlisted stablecoins) are skipped on
+  // READ as well as write: a stale/legacy token_block or token_rug_block row
+  // on USDC/USDT/PYUSD/SOL (e.g. written under STABLECOIN_MINTS="" before the
+  // operator restored defaults) must never freeze every pool holding it.
   rt.findBlockedToken = (pool: {
     readonly tokenX: string;
     readonly tokenY: string;
@@ -493,13 +497,13 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
         const failureRaw = yield* rt.db
           .getMetadata(`token_block:${mint}`)
           .pipe(Effect.catch(() => Effect.succeed(null)));
-        if (failureRaw !== null && now < Number(failureRaw)) {
+        if (tokenBlockRowBlocksEnter(mint, failureRaw, now, rt.config.stablecoinMints)) {
           return { mint, kind: "execution-failure" };
         }
         const rugRaw = yield* rt.db
           .getMetadata(`token_rug_block:${mint}`)
           .pipe(Effect.catch(() => Effect.succeed(null)));
-        if (rugRaw !== null && now < Number(rugRaw)) {
+        if (tokenBlockRowBlocksEnter(mint, rugRaw, now, rt.config.stablecoinMints)) {
           return { mint, kind: "rug" };
         }
       }

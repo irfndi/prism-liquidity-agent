@@ -36,6 +36,9 @@ function buildLayer(
   optOut = false,
 ): Layer.Layer<FeedbackService, never, never> {
   const mockConfig = Layer.succeed(ConfigService, {
+    tokenFailureBlockMs: 3_600_000,
+    rugTokenBlockMs: 604_800_000,
+    stablecoinMints: new Set<string>(),
     walletPrivateKey: "",
     heliusApiKey: "",
     solanaRpcUrl: "",

@@ -1326,7 +1326,6 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
             maxOpenPositions: rt.effectiveMaxOpenPositions(),
             maxPositionsPerPool: rt.config.maxPositionsPerPool,
             ...rt.runnerDispatchDeps(decision.poolAddress),
-            ...rt.paperCostDispatchDeps(),
             ...rt.rugDispatchDeps(),
           },
           decision,
