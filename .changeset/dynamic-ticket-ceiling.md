@@ -45,3 +45,18 @@ equity from $5k to $500k, while the stage-2 defaults deploy $750 / $3,750 /
 $7,500 / $15,000 as equity grows to $100k and then hold at $29,000 where the
 $10,000 absolute clamp binds. Raising that one number to $50,000 restores
 scaling to $55,000 at $500k equity.
+
+Three review findings on the mechanism, fixed here:
+
+- The idle-redeploy lane is EXEMPT from the per-entry percentage ceiling. Its size
+  is its own IDLE_REDEPLOY_MAX_SIZE_USD (or the equity-scaled
+  IDLE_REDEPLOY_MAX_SIZE_PCT) plus the per-pool allocation. Applying the
+  percentage capped the lane's widened size to a normal entry, so its
+  widened-size guard skipped it every cycle: at a 5% default on a $10k book a
+  $2,000 redeploy ceiling met a $500 pct-capped normal entry and deployed nothing
+  where it used to deploy $2,000.
+- A band-only scale-in (the policy dropped the top-up) leaves the entry legs
+  exactly as they were. A reconciled runner can carry null legs, and the old
+  `?? 0` rewrote "unknown" as a measured zero cost basis.
+- The entry-cap warning resolves CAPITAL_TIER before comparing, so a tier's
+  dollar ceiling is the one the warning judges.

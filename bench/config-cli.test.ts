@@ -381,6 +381,24 @@ describe("doctor checks", () => {
     expect(live.message).toContain("prism status");
   });
 
+  it("entry-cap show warning uses the CAPITAL_TIER ceiling the runtime will apply", () => {
+    // CAPITAL_TIER=large sets MAX_ENTRY_SIZE_USD to $500 at parse time, so a
+    // $600 minimum ticket cannot be funded — the warning must compare against
+    // $500, not the loader default the operator's tier overrides.
+    const layers = {
+      rawEnv: {
+        CAPITAL_TIER: "large",
+        MIN_ENTRY_SIZE_USD: "600",
+        MAX_ENTRY_SIZE_PCT: "0",
+        PAPER_PORTFOLIO_USD: "10000",
+      },
+      dotEnv: new Map<string, string>(),
+      toml: new Map<string, string>(),
+      db: new Map<string, string>(),
+    };
+    expect(entryCapShowWarning(layers)).toContain("MAX_ENTRY_SIZE_USD $500.00");
+  });
+
   it("entry-cap show warning names the percentage ceiling when it is what binds", () => {
     // MAX_ENTRY_SIZE_PCT has a non-zero default (0.05), so on a $60 book the
     // percentage ceiling is $3 and THAT is the constraint an operator has to

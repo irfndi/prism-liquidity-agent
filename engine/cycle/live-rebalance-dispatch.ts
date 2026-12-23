@@ -694,6 +694,18 @@ function scaleInBasisFields(
       entryAmountYUsd: pos.entryAmountYUsd,
     };
   }
+  // A band-only scale-in (the capital policy dropped the top-up) moves no
+  // capital, so the entry legs must stay EXACTLY as they were: a reconciled
+  // runner can carry null legs (deposits never observed), and `?? 0` here would
+  // rewrite "unknown" as a measured zero basis.
+  if (rebalanceParams.topUp === undefined) {
+    return {
+      entryAmountXUsd: pos.entryAmountXUsd,
+      entryAmountYUsd: pos.entryAmountYUsd,
+      launchRunnerAnchorPrice: currentPrice,
+      launchRunnerSteps: (pos.launchRunnerSteps ?? 0) + 1,
+    };
+  }
   const legUsd = scaleInTopUpLegUsd(
     scaleInBandLeg({
       activeBinId: activeBinId ?? pos.activeBinId,

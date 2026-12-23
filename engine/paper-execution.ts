@@ -638,13 +638,18 @@ function buildPaperRebalancedPosition(
         topUpUsd,
       )
     : { xUsd: 0, yUsd: 0 };
+  // A band-only scale-in (the capital policy dropped the top-up) moves no
+  // capital, so the entry legs stay EXACTLY as they were: a reconciled runner
+  // can carry null legs (deposits never observed), and `?? 0` here would rewrite
+  // "unknown" as a measured zero basis.
+  const addsCapital = runnerScaleIn && params.topUp !== undefined;
   return {
     ...current,
     ...scaled,
-    entryAmountXUsd: runnerScaleIn
+    entryAmountXUsd: addsCapital
       ? (current.entryAmountXUsd ?? 0) + legUsd.xUsd
       : current.entryAmountXUsd,
-    entryAmountYUsd: runnerScaleIn
+    entryAmountYUsd: addsCapital
       ? (current.entryAmountYUsd ?? 0) + legUsd.yUsd
       : current.entryAmountYUsd,
     lowerBinId: params.newLowerBinId,

@@ -28,7 +28,7 @@ const POOL = "CapitalPolicyTopUpPool1111111111111111111111";
 const POS = "runner-topup-pos";
 
 /** A runner whose mark already fills its derived ticket, so the top-up is dropped. */
-async function runCycleWithRunnerAtTicketCeiling() {
+async function runCycleWithRunnerAtTicketCeiling(opts: { readonly nullEntryLegs?: boolean } = {}) {
   const rebalanceSpy = vi.fn(() =>
     Effect.succeed({ positionPubKey: POS, txSignatures: ["tx-rb"] }),
   );
@@ -93,12 +93,14 @@ async function runCycleWithRunnerAtTicketCeiling() {
         depositedUsd: 1_000,
         currentValueUsd: 1_000,
         entryPriceUsd: 100,
-        entryAmountXUsd: 500,
-        entryAmountYUsd: 500,
+        entryAmountXUsd: opts.nullEntryLegs === true ? null : 500,
+        entryAmountYUsd: opts.nullEntryLegs === true ? null : 500,
         timestamp: Date.now() - 600_000,
       }),
     );
-    yield* runProgramCycle(program, { fallbackMs: 6_000, cycles: 2 });
+    // requireCycleComplete: a timeout must FAIL rather than return the first
+    // cycle's results, which alone could satisfy every assertion below.
+    yield* runProgramCycle(program, { fallbackMs: 6_000, cycles: 2, requireCycleComplete: true });
     const audit = yield* AuditService;
     const decisions = yield* audit.getRecentDecisions(150);
     const positions = yield* db.getAllPositions();
@@ -120,6 +122,16 @@ async function runCycleWithRunnerAtTicketCeiling() {
 }
 
 describe("capital policy — the scale-in top-up arm", () => {
+  it("leaves unknown entry legs unknown on a band-only scale-in", async () => {
+    const { positions } = await runCycleWithRunnerAtTicketCeiling({ nullEntryLegs: true });
+    const runner = positions.find((p) => p.positionId === POS);
+    expect(runner, "the runner position must still be tracked").toBeDefined();
+    // Reconciliation leaves null legs when the deposit was never observed; a
+    // band-only move must not rewrite that "unknown" as a measured zero basis.
+    expect(runner?.entryAmountXUsd).toBeNull();
+    expect(runner?.entryAmountYUsd).toBeNull();
+  }, 30_000);
+
   it("drops a top-up the policy will not fund but still advances the scale-in state", async () => {
     const { decisions, positions, rebalanceSpy } = await runCycleWithRunnerAtTicketCeiling();
     const scaleIn = decisions.filter((d) => d.reasoning.includes("[launch-scale-in]"));

@@ -589,6 +589,33 @@ describe("program — idle-capital auto-redeploy gate", () => {
     expect(redeployExecuted[0]!.positionId).toBe(redeployPosition!.positionId);
   }, 15_000);
 
+  it("keeps the widened size under a percentage ceiling that would flatten it", async () => {
+    // The redeploy lane is bounded by its own ceiling, not the global per-entry
+    // percentage ceiling. At a 5% default on a $10,000 book that ceiling is $500,
+    // i.e. exactly the normal entry, so capping the lane by it made the widened
+    // size unable to exceed a normal entry and the pass deployed NOTHING where it
+    // used to deploy $2,000.
+    const layer = makeProgramLayer({
+      adapter: makeProgramAdapter({ [POOL]: makePool({ address: POOL }) }),
+      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats()) },
+      configOverrides: {
+        watchlistPools: [POOL],
+        idleRedeployEnabled: true,
+        idleRedeployThresholdUsd: 500,
+        idleRedeployMaxSizeUsd: 2000,
+        maxEntrySizePct: 0.05,
+        maxPositionsPerPool: 2,
+        maxOpenPositions: 5,
+      },
+    });
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const { positions, decisions } = await runOneCycle(layer as never);
+
+    const sizes = positions.map((p) => p.depositedUsd).sort((a, b) => a - b);
+    expect(sizes).toEqual([500, 2000]);
+    expect(decisions.some((d) => d.executed && d.reasoning.includes("[idle-redeploy]"))).toBe(true);
+  }, 15_000);
+
   it("keeps idle redeploy from executing live in autonomous shadow mode (no-send)", async () => {
     // A shadow-mode live setup (PAPER_TRADING=false, real wallet) must never
     // fund or open a real position through the redeploy pass: the in-slot tail
