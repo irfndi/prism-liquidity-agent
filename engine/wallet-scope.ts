@@ -25,7 +25,7 @@ export type WalletScope =
 export const SDK_LOAD_FAILED_REASON =
   "@solana/web3.js failed to load, so the configured wallet address cannot be derived";
 
-export const UNDECODABLE_KEY_REASON =
+const UNDECODABLE_KEY_REASON =
   "WALLET_PRIVATE_KEY is set but could not be decoded as a base58 private key";
 
 /**

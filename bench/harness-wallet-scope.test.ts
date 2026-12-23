@@ -26,7 +26,7 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { defaultAppConfig } from "./helpers.js";
 import { readHarnessReadModel } from "../engine/harness-read-model.js";
-import { UNDECODABLE_KEY_REASON, walletScopeFor } from "../engine/wallet-scope.js";
+import { walletScopeFor } from "../engine/wallet-scope.js";
 
 const LOAD_FAILURE = {
   kind: "sdk-load-failed" as const,
@@ -51,6 +51,9 @@ describe("walletScopeFor", () => {
   });
 
   it("fails a LIVE agent on an undecodable configured key instead of reading paper", () => {
+    // Same wording the effective-key check already reports, minus its period.
+    const UNDECODABLE_KEY_REASON =
+      "WALLET_PRIVATE_KEY is set but could not be decoded as a base58 private key";
     expect(walletScopeFor({ kind: "unparseable" }, false)).toEqual({
       kind: "fail",
       message: `${UNDECODABLE_KEY_REASON}; refusing to report a paper-scoped read for a live agent`,
