@@ -337,7 +337,9 @@ function statusDiagnosticLines(model: HarnessReadModel, systemOne: SystemOneStat
     ...walletLines,
     ...conflictLines,
     ...staleLine,
-    `  Last cycle:  ${model.lastCycle.timestamp ?? "never"} · skipped ${model.lastCycle.budgetSkipped} · rpc429s ${model.lastCycle.rpc429s}`,
+    `  Last cycle:  ${model.lastCycle.timestamp ?? "never"} · skipped ${model.lastCycle.budgetSkipped} · rpc429s ${model.lastCycle.rpc429s}` +
+      ` · failovers ${model.lastCycle.rpcFailovers} · budget-refused ${model.lastCycle.rpcBudgetExhausted}` +
+      (model.lastCycle.rpcDegraded ? " · RPC DEGRADED" : ""),
     `  Candidates:  ${model.autonomous.candidates.length}`,
     `  Operations:  ${model.autonomous.operations.length}`,
     `  Settlements: ${settlementStatusLine(model.settlements)}`,

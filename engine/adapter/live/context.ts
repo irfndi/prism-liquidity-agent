@@ -27,7 +27,9 @@ import {
   pickHealthiestEndpoint,
   recordEndpointRateLimit,
   recordEndpointSuccess,
+  refreshEndpointBudgetPolicy as applyEndpointBudgetPolicy,
   resolveEndpointAllowances,
+  type EndpointAllowances,
   type EndpointBudgetState,
 } from "../../rpc-endpoint-budget.js";
 import {
@@ -56,6 +58,7 @@ import {
   AUTH_QUOTA_QUARANTINE_MS,
   CircuitBreaker,
   RpcBudgetExhaustedError,
+  isRpcBudgetExhaustedError,
   CircuitBreakerOpenError,
   isAmbiguousSendFailure,
   isAuthOrQuotaError,
@@ -208,13 +211,26 @@ function logEndpointBudgets(
       allowances: resolved.allowances,
     });
   }
-  if (!endpoints.some((endpoint) => endpoint.budget.allowancePerDay > 0)) return;
+  const funded = endpoints.some((endpoint) => endpoint.budget.allowancePerDay !== null);
+  if (!funded) return;
+  // A zero share is a DISABLED leg, not an unlimited one: say so, because the
+  // allocator can produce a zero by splitting or by scaling and the operator
+  // has to be able to see which host stopped serving.
+  const starved = endpoints
+    .filter((endpoint) => endpoint.budget.allowancePerDay === 0)
+    .map((endpoint) => redactRpcUrl(endpoint.url));
+  if (starved.length > 0) {
+    logger.warn("RPC endpoints with a zero daily share are not selectable", {
+      budgetPerDay,
+      endpoints: starved,
+    });
+  }
   logger.info("RPC per-endpoint budgets", {
     budgetPerDay,
     endpoints: endpoints.map((endpoint) => ({
       url: redactRpcUrl(endpoint.url),
       tier: endpoint.tier,
-      allowancePerDay: endpoint.budget.allowancePerDay,
+      allowancePerDay: endpoint.budget.allowancePerDay ?? "unlimited",
       intervalMs: Math.round(effectiveIntervalMs(endpoint.budget)),
     })),
   });
@@ -284,12 +300,32 @@ export function createAdapterRuntimeContext(
       const pacer = createTransportPacer({
         // This endpoint's own spacing, widened by its health duty cycle: one
         // global interval charged to every leg multiplies the pool's rate by
-        // the number of legs.
-        readIntervalMs: () => effectiveIntervalMs(endpoint.budget),
+        // the number of legs. The policy is re-read here so a hot reload applies
+        // from the next reservation.
+        readIntervalMs: () => {
+          refreshEndpointBudgetPolicy();
+          return effectiveIntervalMs(endpoint.budget);
+        },
         slot: endpoint,
       });
       pacersByEndpoint.set(endpoint, pacer);
       return pacer;
+    }
+
+    /**
+     * Charge one dispatch against the endpoint's allowance, or refuse it. Both
+     * dispatch paths (the `Connection` fetch and the priority-fee POST) cross
+     * this gate, so a spent leg cannot be reached through the path that happens
+     * to be cheaper to forget. The caller releases its pacer slot on refusal:
+     * nothing is sent, so the slot must not stay claimed.
+     */
+    function chargeOrRefuseDispatch(endpoint: RpcEndpoint): void {
+      refreshEndpointBudgetPolicy();
+      if (chargeEndpointDispatch(endpoint.budget, Date.now())) return;
+      recordRpcBudgetExhausted();
+      throw new RpcBudgetExhaustedError({
+        message: `RPC endpoint budget exhausted (${endpoint.budget.spent}/${endpoint.budget.allowancePerDay ?? "unlimited"} requests this window)`,
+      });
     }
 
     /**
@@ -323,12 +359,11 @@ export function createAdapterRuntimeContext(
         // Fail closed on a spent allowance: the dispatch must not reach the
         // wire, and the pacer's slot goes back so nothing is charged for a
         // request nobody sent.
-        if (!chargeEndpointDispatch(endpoint.budget, Date.now())) {
+        try {
+          chargeOrRefuseDispatch(endpoint);
+        } catch (err) {
           reservation.release();
-          recordRpcBudgetExhausted();
-          throw new RpcBudgetExhaustedError({
-            message: `RPC endpoint budget exhausted (${endpoint.budget.spent}/${endpoint.budget.allowancePerDay} requests this window)`,
-          });
+          throw err;
         }
         // The charge stands for anything the pacer released: a dispatch that
         // went out may have reached the provider, so only an aborted or
@@ -362,6 +397,14 @@ export function createAdapterRuntimeContext(
             ? signal.reason
             : new Error("priority-fee estimate aborted");
         }
+        // The estimate is a real dispatch to this host: it spends the same
+        // allowance and is refused under the same rule.
+        try {
+          chargeOrRefuseDispatch(endpoint);
+        } catch (err) {
+          reservation.release();
+          throw err;
+        }
         return defaultPriorityFeeRpcFetcher(request);
       };
     }
@@ -394,7 +437,7 @@ export function createAdapterRuntimeContext(
     const createRpcEndpoint = (
       url: string,
       tier: RpcEndpoint["tier"],
-      allowancePerDay: number,
+      allowancePerDay: number | null,
     ): RpcEndpoint => ({
       url,
       breaker: new CircuitBreaker({ failureThreshold: 3, resetTimeoutMs: 30_000 }),
@@ -404,32 +447,73 @@ export function createAdapterRuntimeContext(
       nextRpcStartAt: 0,
       budget: createEndpointBudget({ allowancePerDay, nominalIntervalMs: rpcIntervalMs }),
     });
+    const rpcEndpoints: RpcEndpoint[] = rpcPoolUrls.map((url) =>
+      createRpcEndpoint(url, rpcPrimaryUrlSet.has(url) ? "primary" : "fallback", null),
+    );
     /**
      * The profile's daily allowance is a total, not a per-leg one: it is split
      * across the read pool, so the sum of per-endpoint allowances can never
      * exceed what the profile declared (and a per-provider limit can be stated
-     * explicitly, index-aligned, in RPC_ENDPOINT_BUDGETS). Send legs carry no
-     * allowance — a submission must not be refused by a read budget; they are
-     * paced at the operator interval only.
+     * explicitly, index-aligned, in RPC_ENDPOINT_BUDGETS). A leg the split left
+     * with ZERO share is not selectable — zero is a cap, not "unlimited" — while
+     * a profile that declares no allowance at all installs `null` (unlimited) on
+     * every read leg.
+     *
+     * Both `RPC_REQUESTS_PER_DAY` and `RPC_MIN_INTERVAL_MS` are hot-reloadable,
+     * so this policy is re-derived from the LIVE config object (which hot reload
+     * mutates in place) rather than captured: a reload changes the next
+     * dispatch's policy while preserving every leg's spent total, window and
+     * duty cycle.
      */
-    const readAllowances = resolveEndpointAllowances({
-      totalPerDay: config.rpcRequestsPerDay ?? 0,
-      endpointCount: rpcPoolUrls.length,
-      overrides: config.rpcEndpointBudgets ?? [],
-    });
-    const rpcEndpoints: RpcEndpoint[] = rpcPoolUrls.map((url, index) =>
-      createRpcEndpoint(
-        url,
-        rpcPrimaryUrlSet.has(url) ? "primary" : "fallback",
-        readAllowances.allowances[index] ?? 0,
-      ),
-    );
-    logEndpointBudgets(config.rpcRequestsPerDay ?? 0, readAllowances, rpcEndpoints);
+    const readAllowancePolicy = (): EndpointAllowances =>
+      resolveEndpointAllowances({
+        totalPerDay: config.rpcRequestsPerDay ?? 0,
+        endpointCount: rpcEndpoints.length,
+        overrides: config.rpcEndpointBudgets ?? [],
+      });
+    /**
+     * A profile with no declared allowance installs `null` (unlimited) on every
+     * read leg; a profile WITH one installs that leg's numeric share, where 0 is
+     * a real cap of zero. The two cases must not be conflated: "no budget
+     * configured" is unlimited, "the split gave this leg nothing" is unselectable.
+     */
+    const policyFor = (index: number, resolved: EndpointAllowances): number | null => {
+      if (profileAllowancePerDay() <= 0) return null;
+      return resolved.allowances[index] ?? 0;
+    };
+    function profileAllowancePerDay(): number {
+      const raw = config.rpcRequestsPerDay ?? 0;
+      return Number.isFinite(raw) && raw > 0 ? raw : 0;
+    }
+    let appliedPolicyFingerprint = "";
+    function refreshEndpointBudgetPolicy(): void {
+      const resolved = readAllowancePolicy();
+      const fingerprint = `${profileAllowancePerDay()}|${config.rpcMinIntervalMs}|${resolved.allowances.join(",")}`;
+      if (fingerprint === appliedPolicyFingerprint) return;
+      appliedPolicyFingerprint = fingerprint;
+      for (let index = 0; index < rpcEndpoints.length; index += 1) {
+        const endpoint = rpcEndpoints[index]!;
+        const changed = applyEndpointBudgetPolicy(endpoint.budget, {
+          allowancePerDay: policyFor(index, resolved),
+          nominalIntervalMs: config.rpcMinIntervalMs,
+        });
+        if (changed) {
+          logger.info("RPC endpoint budget policy applied", {
+            url: redactRpcUrl(endpoint.url),
+            allowancePerDay: endpoint.budget.allowancePerDay,
+            intervalMs: Math.round(effectiveIntervalMs(endpoint.budget)),
+            spent: endpoint.budget.spent,
+          });
+        }
+      }
+      logEndpointBudgets(config.rpcRequestsPerDay ?? 0, resolved, rpcEndpoints);
+    }
+    refreshEndpointBudgetPolicy();
     // Dedicated private submission pool (env-only): sendRawTransaction tries
     // these first and falls back to the read RPC pool only when every send
     // leg is unavailable, reusing the exact signed transaction bytes.
     const sendRpcEndpoints: RpcEndpoint[] = sendTxRpcUrls.map((url) =>
-      createRpcEndpoint(url, "send", 0),
+      createRpcEndpoint(url, "send", null),
     );
     const wallet = config.walletPrivateKey
       ? yield* Effect.try({
@@ -460,9 +544,9 @@ export function createAdapterRuntimeContext(
     // `config.rpcMinIntervalMs` per reservation, so a hot reload of
     // RPC_REQUESTS_PER_DAY/RPC_MIN_INTERVAL_MS takes effect on the next dispatch.
     function paceRpc(endpoint: RpcEndpoint): Effect.Effect<void> {
-      return Effect.sync(() => Math.max(0, endpoint.nextRpcStartAt - Date.now())).pipe(
-        Effect.flatMap(Effect.sleep),
-      );
+      return Effect.sync(() =>
+        Math.max(0, pacerFor(endpoint).nextDispatchAtMs() - Date.now()),
+      ).pipe(Effect.flatMap(Effect.sleep));
     }
 
     function paceAnyRpc(): Effect.Effect<void> {
@@ -503,6 +587,9 @@ export function createAdapterRuntimeContext(
       allowCooling: boolean,
       requiresBatch: boolean,
     ): RpcEndpoint | null {
+      // A hot reload can change every leg's allowance and floor; apply it
+      // before anyone is judged eligible.
+      refreshEndpointBudgetPolicy();
       const now = Date.now();
       const candidates: Array<{
         readonly key: string;
@@ -520,7 +607,10 @@ export function createAdapterRuntimeContext(
         candidates.push({
           key: String(index),
           feasible: !endpointSkipped(endpoint, excluded, allowCooling, requiresBatch, now),
-          waitMs: Math.max(0, endpoint.nextRpcStartAt - now),
+          // The gate the pacer will ACTUALLY apply (last dispatch + the live
+          // interval, so a duty change counts), not the advisory slot it wrote
+          // at the previous dispatch.
+          waitMs: Math.max(0, pacerFor(endpoint).nextDispatchAtMs() - now),
           duty: endpoint.budget.duty,
           order: offset,
           endpoint,
@@ -636,6 +726,14 @@ export function createAdapterRuntimeContext(
         Effect.suspend(() => {
           const endpoint = selectRpcEndpoint(tried, allowRateLimited, requiresBatch);
           if (endpoint === null) {
+            // One refusal per call, not per candidate inspected: when the pool
+            // cannot serve because allowances are spent, the audit has to say so
+            // (otherwise a budget-starved cycle looks clean).
+            if (
+              rpcEndpoints.some((candidate) => !endpointHasBudget(candidate.budget, Date.now()))
+            ) {
+              recordRpcBudgetExhausted();
+            }
             return Effect.fail(
               new CircuitBreakerOpenError({
                 message: "All RPC provider circuits are OPEN",
@@ -650,8 +748,10 @@ export function createAdapterRuntimeContext(
                 endpoint.rateLimitCooldown.clearIfTrippedBefore(attemptStartedAtMs);
                 // A clean dispatch walks this leg's health duty back up, so a
                 // throttled endpoint recovers its share of the profile only
-                // after it has actually served traffic again.
-                recordEndpointSuccess(endpoint.budget);
+                // after it has actually served traffic again — and only when it
+                // STARTED after the leg's latest 429, or a sibling read that was
+                // already in flight would forgive the park it never honoured.
+                recordEndpointSuccess(endpoint.budget, attemptStartedAtMs);
               }),
             ),
             Effect.catch((err) => {
@@ -669,7 +769,7 @@ export function createAdapterRuntimeContext(
                 // Retry-After park stays with the cooldown: it gates SELECTION,
                 // so a caller that deliberately retries a cooling leg still
                 // waits one (widened) interval inside its attempt.
-                recordEndpointRateLimit(endpoint.budget);
+                recordEndpointRateLimit(endpoint.budget, Date.now());
               } else if (isAuthOrQuotaError(err)) {
                 endpoint.rateLimitCooldown.trip(err, Date.now(), AUTH_QUOTA_QUARANTINE_MS);
               } else if (requiresBatch && isJsonRpcBatchUnsupportedError(err)) {
@@ -684,6 +784,18 @@ export function createAdapterRuntimeContext(
                 });
                 if (tried.size < rpcEndpoints.length) return tryBestEndpoint();
                 return Effect.fail(err);
+              }
+              if (isRpcBudgetExhaustedError(err)) {
+                // The leg had no allowance left at charge time (two concurrent
+                // dispatches can race the last unit): select again over the
+                // untried legs, and end with the pool's own fail-closed error
+                // rather than a raw per-leg refusal.
+                if (tried.size < rpcEndpoints.length) return tryBestEndpoint();
+                return Effect.fail(
+                  new CircuitBreakerOpenError({
+                    message: "All RPC provider budgets are exhausted",
+                  }),
+                );
               }
               if (tried.size < rpcEndpoints.length && isRpcNetworkError(err)) {
                 return Effect.sync(() => {

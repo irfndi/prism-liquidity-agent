@@ -151,17 +151,22 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     const rpcEndpointBudgetsRaw = yield* Config.String("RPC_ENDPOINT_BUDGETS").pipe(
       Effect.orElseSucceed(() => ""),
     );
+    // Positions are preserved: a blank or invalid entry becomes NaN, which the
+    // allocator reads as "unstated" FOR THAT INDEX. Dropping entries instead
+    // would shift every later provider's published limit onto its neighbour.
     const rpcEndpointBudgets = rpcEndpointBudgetsRaw
       .split(",")
       .map((entry) => entry.trim())
-      .filter((entry) => entry !== "")
-      .map((entry) => Number(entry))
-      .filter((value) => Number.isFinite(value) && value >= 0);
-    if (rpcEndpointBudgetsRaw.trim() !== "" && rpcEndpointBudgets.length === 0) {
+      .map((entry) => (entry === "" ? Number.NaN : Number(entry)));
+    const invalidEndpointBudget = rpcEndpointBudgetsRaw
+      .split(",")
+      .map((entry) => entry.trim())
+      .find((entry) => entry !== "" && !Number.isFinite(Number(entry)));
+    if (invalidEndpointBudget !== undefined) {
       recordConfigWarning(
         "RPC_ENDPOINT_BUDGETS",
-        rpcEndpointBudgetsRaw,
-        "no usable per-day numbers; every endpoint falls back to an equal share of the profile allowance",
+        invalidEndpointBudget,
+        "not a number; that endpoint takes (or keeps) its share of what the stated limits leave",
       );
     }
     const rpcPoolStrategy = yield* validatedEnum(

@@ -24,7 +24,12 @@ its own 20 request/min limit, 240 s windows) in docs/rpc-endpoint-budgets.md.
   CircuitBreakerOpenError, so callers keep their fail-open handling.
 - The sum of per-endpoint allowances can never exceed RPC_REQUESTS_PER_DAY —
   scaling is applied and warned when a per-endpoint list outspends the profile.
-- A degraded-RPC window is now visible to the audit: the cycle heartbeat carries
-  rpc429s, rpcFailovers and rpcBudgetExhausted, and a degraded cycle logs an
-  RPC degraded window warning with its cycleId, so a decision recorded under that
-  cycleId is distinguishable from one taken with every leg available.
+- A degraded-RPC window is now visible to the audit and the operator: the cycle
+  heartbeat carries rpc429s, rpcFailovers and rpcBudgetExhausted, a degraded
+  cycle logs an RPC degraded window warning with its cycleId, and `prism status`
+  (plus the JSON/MCP/HTTP read model) reports the same counters and an
+  `rpcDegraded` flag, so a decision recorded under that cycleId is
+  distinguishable from one taken with every leg available.
+- The per-endpoint policy is re-derived from the live config on every
+  reservation, so a SIGHUP reload applies the new allowance and spacing from the
+  next dispatch while preserving each leg's spent total, window and health.

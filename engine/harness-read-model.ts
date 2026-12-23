@@ -123,6 +123,14 @@ interface HarnessLastCycle {
   readonly timestampMs: number | null;
   readonly budgetSkipped: number;
   readonly rpc429s: number;
+  /**
+   * The rest of the degraded-RPC window: rotations away from a failed endpoint
+   * and dispatches refused for a spent allowance. Any non-zero counter (with
+   * rpc429s) means this cycle's reads did not have every leg.
+   */
+  readonly rpcFailovers: number;
+  readonly rpcBudgetExhausted: number;
+  readonly rpcDegraded: boolean;
   readonly stale: boolean;
   readonly staleAfterMs: number;
   readonly scanCount: number | null;
@@ -860,6 +868,23 @@ function lastCycleTimestampMs(
   return health !== null ? health.timestamp : latestDecisionTs;
 }
 
+/**
+ * The cycle's degraded-RPC counters. Any non-zero counter marks the window
+ * degraded, so a cycle that only rotated away from a failed endpoint (or only
+ * had dispatches refused for a spent allowance) is not reported as clean.
+ */
+function readRpcDegradation(health: ReturnType<typeof parseCycleHealth>) {
+  const rpc429s = health?.rpc429s ?? 0;
+  const rpcFailovers = health?.rpcFailovers ?? 0;
+  const rpcBudgetExhausted = health?.rpcBudgetExhausted ?? 0;
+  return {
+    rpc429s,
+    rpcFailovers,
+    rpcBudgetExhausted,
+    rpcDegraded: rpc429s > 0 || rpcFailovers > 0 || rpcBudgetExhausted > 0,
+  };
+}
+
 function readLastCycle(
   config: AppConfig,
   health: ReturnType<typeof parseCycleHealth>,
@@ -873,7 +898,7 @@ function readLastCycle(
     timestamp: timestampMs === null ? null : new Date(timestampMs).toISOString(),
     timestampMs,
     budgetSkipped: health === null ? 0 : health.budgetSkipped,
-    rpc429s: health === null ? 0 : health.rpc429s,
+    ...readRpcDegradation(health),
     stale,
     staleAfterMs,
     scanCount: health === null ? null : (health.scanCount ?? null),

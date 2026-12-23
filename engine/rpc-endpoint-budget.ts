@@ -46,47 +46,82 @@ const RPC_ENDPOINT_DUTY_RECOVERY_STEP = 0.25;
 const RPC_ENDPOINT_HEALTHY_DUTY = 1;
 
 /**
- * One endpoint's budget. `allowancePerDay <= 0` means unlimited: the endpoint
- * is still paced at `nominalIntervalMs`, it just has no daily cap (the send
- * pool, and any profile that declares no budget at all).
+ * One endpoint's budget.
+ *
+ * `allowancePerDay: null` is the ONLY way to say "unlimited" (a profile that
+ * declares no allowance at all, and the dedicated send legs). A NUMBER is a cap,
+ * and `0` is a cap of zero: a leg the split left without a share is never
+ * selectable. Collapsing the two into `0` is the bug this type exists to
+ * prevent — a zero share would silently become an unmetered leg and the pool
+ * would spend the profile total plus that leg's traffic.
  */
 export interface EndpointBudgetState {
-  readonly allowancePerDay: number;
+  /** `null` = unlimited; a number (including 0) = a hard per-window cap. */
+  allowancePerDay: number | null;
   /** Operator floor (`RPC_MIN_INTERVAL_MS`); a budget may only slow it down. */
-  readonly nominalIntervalMs: number;
+  nominalIntervalMs: number;
   /** Health duty cycle in `[RPC_ENDPOINT_DUTY_FLOOR, 1]`. */
   duty: number;
   /** Start of the current 24h accounting window. */
   windowStartedAtMs: number;
   /** Dispatches charged in the current window. */
   spent: number;
+  /** When this leg last answered 429; a success older than this proves nothing. */
+  lastRateLimitAtMs: number;
 }
 
 export interface EndpointBudgetInit {
-  readonly allowancePerDay: number;
+  readonly allowancePerDay: number | null;
   readonly nominalIntervalMs: number;
   readonly nowMs?: number;
 }
 
+function normalizeAllowance(value: number | null): number | null {
+  if (value === null) return null;
+  if (!Number.isFinite(value) || value < 0) return null;
+  return Math.floor(value);
+}
+
 export function createEndpointBudget(init: EndpointBudgetInit): EndpointBudgetState {
-  const allowancePerDay =
-    Number.isFinite(init.allowancePerDay) && init.allowancePerDay > 0 ? init.allowancePerDay : 0;
   const nominalIntervalMs =
     Number.isFinite(init.nominalIntervalMs) && init.nominalIntervalMs > 0
       ? init.nominalIntervalMs
       : 0;
   return {
-    allowancePerDay,
+    allowancePerDay: normalizeAllowance(init.allowancePerDay),
     nominalIntervalMs,
     duty: RPC_ENDPOINT_HEALTHY_DUTY,
     windowStartedAtMs: init.nowMs ?? 0,
     spent: 0,
+    lastRateLimitAtMs: Number.NEGATIVE_INFINITY,
   };
 }
 
+/**
+ * Apply a (re)loaded policy to an existing budget, preserving everything the
+ * endpoint has already spent and learned: the window, the charge and the duty
+ * cycle. A reload can therefore make a leg stricter or more generous for its
+ * NEXT dispatch, but it can never hand back allowance already spent.
+ */
+export function refreshEndpointBudgetPolicy(
+  state: EndpointBudgetState,
+  policy: { readonly allowancePerDay: number | null; readonly nominalIntervalMs: number },
+): boolean {
+  const allowancePerDay = normalizeAllowance(policy.allowancePerDay);
+  const nominalIntervalMs =
+    Number.isFinite(policy.nominalIntervalMs) && policy.nominalIntervalMs > 0
+      ? policy.nominalIntervalMs
+      : 0;
+  const changed =
+    state.allowancePerDay !== allowancePerDay || state.nominalIntervalMs !== nominalIntervalMs;
+  state.allowancePerDay = allowancePerDay;
+  state.nominalIntervalMs = nominalIntervalMs;
+  return changed;
+}
+
 /** Spacing the allowance implies on its own (0 = the allowance is unbounded). */
-function allowanceIntervalMs(allowancePerDay: number): number {
-  if (!Number.isFinite(allowancePerDay) || allowancePerDay <= 0) return 0;
+function allowanceIntervalMs(allowancePerDay: number | null): number {
+  if (allowancePerDay === null || allowancePerDay <= 0) return 0;
   return RPC_ENDPOINT_WINDOW_MS / allowancePerDay;
 }
 
@@ -116,7 +151,9 @@ function rollWindow(state: EndpointBudgetState, nowMs: number): void {
 /** True while this endpoint may still be charged in the current window. */
 export function endpointHasBudget(state: EndpointBudgetState, nowMs: number): boolean {
   rollWindow(state, nowMs);
-  return state.allowancePerDay === 0 || state.spent < state.allowancePerDay;
+  if (state.allowancePerDay === null) return true;
+  // A zero allowance is a spent allowance, not an unlimited one.
+  return state.spent < state.allowancePerDay;
 }
 
 /**
@@ -127,7 +164,7 @@ export function endpointHasBudget(state: EndpointBudgetState, nowMs: number): bo
  */
 export function chargeEndpointDispatch(state: EndpointBudgetState, nowMs: number): boolean {
   rollWindow(state, nowMs);
-  if (state.allowancePerDay > 0 && state.spent >= state.allowancePerDay) return false;
+  if (state.allowancePerDay !== null && state.spent >= state.allowancePerDay) return false;
   state.spent += 1;
   return true;
 }
@@ -144,13 +181,23 @@ export function chargeEndpointDispatch(state: EndpointBudgetState, nowMs: number
  * spacing would make a caller that deliberately retries a cooling leg sleep the
  * whole park inside its attempt and time out.
  */
-export function recordEndpointRateLimit(state: EndpointBudgetState): number {
+export function recordEndpointRateLimit(state: EndpointBudgetState, nowMs: number): void {
   state.duty = Math.max(RPC_ENDPOINT_DUTY_FLOOR, state.duty * RPC_ENDPOINT_DUTY_HALVING);
-  return effectiveIntervalMs(state);
+  if (nowMs > state.lastRateLimitAtMs) state.lastRateLimitAtMs = nowMs;
 }
 
-/** A clean dispatch walks the duty cycle back toward healthy. */
-export function recordEndpointSuccess(state: EndpointBudgetState): void {
+/**
+ * A clean dispatch walks the duty cycle back toward healthy — but only when it
+ * STARTED after the leg's latest 429. A sibling read that was already in flight
+ * when the leg was throttled proves nothing about the throttled leg ("the
+ * dispatch that started before the 429 succeeded" would otherwise raise the
+ * duty one step and shorten the spacing nobody has yet honoured).
+ */
+export function recordEndpointSuccess(
+  state: EndpointBudgetState,
+  attemptStartedAtMs: number,
+): void {
+  if (attemptStartedAtMs < state.lastRateLimitAtMs) return;
   if (state.duty >= RPC_ENDPOINT_HEALTHY_DUTY) return;
   state.duty = Math.min(RPC_ENDPOINT_HEALTHY_DUTY, state.duty + RPC_ENDPOINT_DUTY_RECOVERY_STEP);
 }

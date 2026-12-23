@@ -87,6 +87,16 @@ export interface TransportPacer {
    * waiting releases the queue position, so later callers are not delayed.
    */
   readonly reserve: (signal?: AbortSignal) => Promise<DispatchReservation>;
+  /**
+   * When this endpoint's gate actually opens: its last dispatch time plus the
+   * interval the pacer will apply next (read LIVE, so a health-duty change is
+   * already included). Selection must rank on this number — the advisory
+   * `slot` is only written when a dispatch happens, so it shows the interval a
+   * leg had before it was throttled.
+   *
+   * 0 when nothing has been dispatched yet (the gate is open now).
+   */
+  readonly nextDispatchAtMs: () => number;
 }
 
 function abortError(): Error {
@@ -153,6 +163,8 @@ export function createTransportPacer(args: {
   };
 
   return {
+    nextDispatchAtMs: () =>
+      Number.isFinite(lastDispatchedAtMs) ? lastDispatchedAtMs + readIntervalMs() : 0,
     reserve: async (signal) => {
       const intervalMs = readIntervalMs();
       if (!Number.isFinite(intervalMs) || intervalMs <= 0) return RELEASED;

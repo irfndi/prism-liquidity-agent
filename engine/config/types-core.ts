@@ -45,9 +45,12 @@ export interface AppConfigCore {
   readonly rpcRequestsPerDay?: number;
   /**
    * Per-endpoint daily allowances, index-aligned with the read pool
-   * (RPC_ENDPOINT_BUDGETS). A provider's own published limit stated here is
-   * scaled down with the rest when the entries sum past `rpcRequestsPerDay`;
-   * absent/zero entries take an equal share of that total. Empty = even split.
+   * (RPC_ENDPOINT_BUDGETS): a positive entry states that provider's own
+   * published limit, and the entries that are absent, blank or `0` split what
+   * the stated limits LEFT of `rpcRequestsPerDay`, equally. Stated limits that
+   * already consume the profile total leave those legs a ZERO share, which makes
+   * them unselectable (zero is a cap, not "unlimited"); the whole list is scaled
+   * down when it sums past the profile. Empty = an even split.
    */
   readonly rpcEndpointBudgets?: readonly number[];
   /**

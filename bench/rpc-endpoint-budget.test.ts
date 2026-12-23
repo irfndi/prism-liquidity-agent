@@ -15,6 +15,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chargeEndpointDispatch,
+  refreshEndpointBudgetPolicy,
   createEndpointBudget,
   effectiveIntervalMs,
   endpointHasBudget,
@@ -70,12 +71,74 @@ describe("per-endpoint allowance", () => {
     expect(scaled.allowances.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(30_000);
   });
 
-  it("is unlimited (but still paced) when no profile budget is declared", () => {
+  it("is unlimited only when the caller says null, never because a split produced 0", () => {
     const split = resolveEndpointAllowances({ totalPerDay: 0, endpointCount: 2 });
     expect(split.allowances).toEqual([0, 0]);
-    const budget = createEndpointBudget({ allowancePerDay: 0, nominalIntervalMs: 250 });
-    expect(effectiveIntervalMs(budget)).toBe(250);
+    // The profile declares no allowance: the adapter installs null (unlimited)
+    // and the leg is still paced at the operator floor.
+    const unlimited = createEndpointBudget({ allowancePerDay: null, nominalIntervalMs: 250 });
+    expect(effectiveIntervalMs(unlimited)).toBe(250);
+    expect(endpointHasBudget(unlimited, T0)).toBe(true);
+
+    // A ZERO share is a cap of zero: not selectable, no dispatch charged, no
+    // unpaced traffic. Reading 0 as "unlimited" would hand a leg the split left
+    // empty an unmetered 250 ms stream — the exact bug this PR removes.
+    const starved = createEndpointBudget({ allowancePerDay: 0, nominalIntervalMs: 250 });
+    expect(endpointHasBudget(starved, T0)).toBe(false);
+    expect(chargeEndpointDispatch(starved, T0)).toBe(false);
+    expect(starved.spent).toBe(0);
+  });
+
+  it("starves the unstated legs when the stated limits consume the profile total", () => {
+    // One paid key stating its published 1,000/day limit + two unstated legs on
+    // a 1,000/day profile: the unstated legs get nothing, and the sum stays at
+    // the profile total.
+    const split = resolveEndpointAllowances({
+      totalPerDay: 1_000,
+      endpointCount: 3,
+      overrides: [1_000],
+    });
+    expect(split.allowances).toEqual([1_000, 0, 0]);
+    expect(split.allowances.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(1_000);
+    // Empty entries in the middle of the list keep their POSITION instead of
+    // shifting another provider's limit onto the wrong endpoint.
+    const positioned = resolveEndpointAllowances({
+      totalPerDay: 30_000,
+      endpointCount: 3,
+      overrides: [Number.NaN, 5_000, 10_000],
+    });
+    expect(positioned.allowances[0]).toBe(15_000);
+    expect(positioned.allowances[1]).toBe(5_000);
+    expect(positioned.allowances[2]).toBe(10_000);
+  });
+
+  it("re-applies a reloaded policy without handing back spent allowance", () => {
+    const budget = createEndpointBudget({ allowancePerDay: 1_000, nominalIntervalMs: 250 });
+    for (let charge = 0; charge < 400; charge += 1) chargeEndpointDispatch(budget, T0);
+    const windowStart = budget.windowStartedAtMs;
+    recordEndpointRateLimit(budget, T0);
+    const duty = budget.duty;
+
+    // SIGHUP lowers the allowance and slows the floor.
+    expect(
+      refreshEndpointBudgetPolicy(budget, { allowancePerDay: 500, nominalIntervalMs: 1_000 }),
+    ).toBe(true);
+    // The spend, the window and the health state survive the reload ...
+    expect(budget.spent).toBe(400);
+    expect(budget.windowStartedAtMs).toBe(windowStart);
+    expect(budget.duty).toBe(duty);
+    // 500/day is a 172.8 s allowance spacing, widened by the throttled duty.
+    expect(effectiveIntervalMs(budget)).toBe(Math.round(172_800 / duty));
+    // ... so a stricter policy cannot grant a fresh allowance.
     expect(endpointHasBudget(budget, T0)).toBe(true);
+    for (let charge = 0; charge < 100; charge += 1) {
+      expect(chargeEndpointDispatch(budget, T0)).toBe(true);
+    }
+    expect(chargeEndpointDispatch(budget, T0)).toBe(false);
+    // An unchanged policy is a no-op (no log spam, no state churn).
+    expect(
+      refreshEndpointBudgetPolicy(budget, { allowancePerDay: 500, nominalIntervalMs: 1_000 }),
+    ).toBe(false);
   });
 });
 
@@ -115,7 +178,7 @@ describe("health duty cycle", () => {
     const healthy = createEndpointBudget({ allowancePerDay: 14_400, nominalIntervalMs: 0 });
     const before = effectiveIntervalMs(throttled);
 
-    recordEndpointRateLimit(throttled);
+    recordEndpointRateLimit(throttled, T0);
 
     // Duty halved, so this leg's spacing doubled: the profile sheds it.
     expect(effectiveIntervalMs(throttled)).toBe(before * 2);
@@ -129,7 +192,7 @@ describe("health duty cycle", () => {
   it("punishes repeated throttling without ever silencing the leg", () => {
     const budget = createEndpointBudget({ allowancePerDay: 86_400, nominalIntervalMs: 0 });
     for (let burst = 0; burst < 20; burst += 1) {
-      recordEndpointRateLimit(budget);
+      recordEndpointRateLimit(budget, T0);
     }
     expect(budget.duty).toBe(DUTY_FLOOR);
     expect(effectiveIntervalMs(budget)).toBeGreaterThan(0);
@@ -137,10 +200,25 @@ describe("health duty cycle", () => {
 
   it("recovers the duty cycle only on successful dispatches", () => {
     const budget = createEndpointBudget({ allowancePerDay: 86_400, nominalIntervalMs: 0 });
-    recordEndpointRateLimit(budget);
+    recordEndpointRateLimit(budget, T0);
     expect(budget.duty).toBeLessThan(HEALTHY_DUTY);
-    for (let success = 0; success < 8; success += 1) recordEndpointSuccess(budget);
+    for (let success = 0; success < 8; success += 1) recordEndpointSuccess(budget, T0 + 1);
     expect(budget.duty).toBe(HEALTHY_DUTY);
+  });
+
+  it("does not let a success that STARTED before the latest 429 forgive the park", () => {
+    const budget = createEndpointBudget({ allowancePerDay: 86_400, nominalIntervalMs: 0 });
+    recordEndpointRateLimit(budget, T0);
+    const throttledDuty = budget.duty;
+    // A sibling read that was already in flight when the leg answered 429
+    // proves nothing: recovering on it shortens a spacing nobody has honoured.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      recordEndpointSuccess(budget, T0 - 1);
+    }
+    expect(budget.duty).toBe(throttledDuty);
+    // A dispatch that began after the refusal does recover it.
+    recordEndpointSuccess(budget, T0 + 1);
+    expect(budget.duty).toBeGreaterThan(throttledDuty);
   });
 });
 
@@ -156,7 +234,7 @@ describe("healthiest endpoint with budget", () => {
   it("a throttled endpoint stops being preferred until its window resets", () => {
     const throttled = createEndpointBudget({ allowancePerDay: 14_400, nominalIntervalMs: 0 });
     const healthy = createEndpointBudget({ allowancePerDay: 14_400, nominalIntervalMs: 0 });
-    recordEndpointRateLimit(throttled);
+    recordEndpointRateLimit(throttled, T0);
 
     // Both legs have an open gate; the throttled one loses on duty, so "first
     // configured" is not a preference.
@@ -261,7 +339,7 @@ describe("total traffic stays inside the sum of per-endpoint budgets", () => {
         expect(nowMs - previous).toBeGreaterThanOrEqual(Math.floor(effectiveIntervalMs(budget)));
       }
       lastDispatchAt[index] = nowMs;
-      recordEndpointSuccess(budget);
+      recordEndpointSuccess(budget, nowMs);
     }
 
     const servedTotal = served.reduce((a, b) => a + b, 0);
