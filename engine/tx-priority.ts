@@ -337,7 +337,9 @@ function jsonNumber(value: JsonValue | undefined): number | null {
 }
 
 /** Default transport: POST a JSON-RPC envelope and surface `result`/`error`. */
-async function defaultPriorityFeeRpcFetcher(request: PriorityFeeRpcRequest): Promise<JsonValue> {
+export async function defaultPriorityFeeRpcFetcher(
+  request: PriorityFeeRpcRequest,
+): Promise<JsonValue> {
   const response = await fetch(request.url, {
     method: "POST",
     headers: { "content-type": "application/json" },
