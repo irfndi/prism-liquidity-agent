@@ -22,6 +22,14 @@ function hasMessage<T>(err: T): err is { readonly message: string } & T {
   return isObject(err) && "message" in err && isStringLike(err.message);
 }
 
+function tagOf<T>(err: T): string | null {
+  return isObject(err) && "tag" in err && isStringLike(err.tag) ? err.tag : null;
+}
+
+function nameOf<T>(err: T): string | null {
+  return isObject(err) && "name" in err && isStringLike(err.name) ? err.name : null;
+}
+
 function isStringLike<T>(value: T): value is string & T {
   return Object.prototype.toString.call(value) === "[object String]";
 }
@@ -393,6 +401,7 @@ export function isAmbiguousSendFailure<T>(err: T): boolean {
   // breaker error: the earlier copy may still land.
   if (err instanceof TxSendAmbiguityError) return true;
   if (isCircuitBreakerOpenError(err)) return false;
+  if (isRpcBudgetExhaustedError(err)) return false;
   if (isAuthOrQuotaError(err) || isEndpointCapabilityError(err)) return false;
   return isRpcNetworkError(err);
 }
@@ -429,6 +438,7 @@ function isFetchNetworkTypeError<T>(err: T): boolean {
 export function isRpcNetworkError<T>(err: T): boolean {
   return (
     isCircuitBreakerOpenError(err) ||
+    isRpcBudgetExhaustedError(err) ||
     hasNetworkErrorCode(err) ||
     isEndpointHttpError(err) ||
     isAuthOrQuotaError(err) ||
@@ -446,7 +456,14 @@ export function isRpcNetworkError<T>(err: T): boolean {
  * different method the provider still supports.
  */
 export function isCircuitBreakerFailure<T>(err: T): boolean {
-  return isRpcNetworkError(err) && !isEndpointCapabilityError(err) && !isAuthOrQuotaError(err);
+  return (
+    isRpcNetworkError(err) &&
+    !isEndpointCapabilityError(err) &&
+    !isAuthOrQuotaError(err) &&
+    // A spent allowance is a pacing decision, not an endpoint failure: the leg
+    // is healthy, it simply must not be charged again this window.
+    !isRpcBudgetExhaustedError(err)
+  );
 }
 
 interface RetryOptions {
@@ -575,6 +592,34 @@ export class RateLimitCooldown {
   clear(): void {
     this.coolingUntilMs = 0;
   }
+}
+
+/**
+ * An endpoint's own daily request allowance is spent, so the dispatch was
+ * refused BEFORE it reached the wire. Rotation-eligible (another leg may still
+ * have budget) but never a breaker strike and never ambiguous evidence about a
+ * send: no bytes were ever handed to a provider by this leg.
+ */
+export class RpcBudgetExhaustedError extends Error {
+  readonly tag = "RpcBudgetExhaustedError";
+  constructor(opts: { readonly message: string; readonly cause?: unknown }) {
+    super(opts.message);
+    this.name = "RpcBudgetExhaustedError";
+    if (opts.cause !== undefined) this.cause = opts.cause;
+  }
+}
+
+/**
+ * True for a dispatch refused because the endpoint had no allowance left. The
+ * transport raises it, but a web3/SDK layer may rethrow a copy, so the tag and
+ * name are honoured too: a refusal that cannot succeed on this leg must still
+ * rotate to a leg that can.
+ */
+export function isRpcBudgetExhaustedError<T>(err: T): boolean {
+  if (err instanceof RpcBudgetExhaustedError) return true;
+  // A web3/SDK layer may rethrow a copy instead of the instance; the tag and the
+  // name are the contract (it is the same refusal), and both are plain strings.
+  return tagOf(err) === "RpcBudgetExhaustedError" || nameOf(err) === "RpcBudgetExhaustedError";
 }
 
 export class CircuitBreakerOpenError extends Error {

@@ -87,6 +87,16 @@ export interface TransportPacer {
    * waiting releases the queue position, so later callers are not delayed.
    */
   readonly reserve: (signal?: AbortSignal) => Promise<DispatchReservation>;
+  /**
+   * When this endpoint's gate actually opens: its last dispatch time plus the
+   * interval the pacer will apply next (read LIVE, so a health-duty change is
+   * already included). Selection must rank on this number — the advisory
+   * `slot` is only written when a dispatch happens, so it shows the interval a
+   * leg had before it was throttled.
+   *
+   * 0 when nothing has been dispatched yet (the gate is open now).
+   */
+  readonly nextDispatchAtMs: () => number;
 }
 
 function abortError(): Error {
@@ -153,9 +163,11 @@ export function createTransportPacer(args: {
   };
 
   return {
+    nextDispatchAtMs: () =>
+      Number.isFinite(lastDispatchedAtMs) ? lastDispatchedAtMs + readIntervalMs() : 0,
     reserve: async (signal) => {
-      const intervalMs = readIntervalMs();
-      if (!Number.isFinite(intervalMs) || intervalMs <= 0) return RELEASED;
+      const intervalAtEntry = readIntervalMs();
+      if (!Number.isFinite(intervalAtEntry) || intervalAtEntry <= 0) return RELEASED;
       // A function, not an inline read: the narrowing TS applies to the first
       // check would otherwise hide that the flag can flip while we queue.
       const isAborted = (): boolean => signal?.aborted === true;
@@ -170,11 +182,25 @@ export function createTransportPacer(args: {
         await ahead;
         if (isAborted()) throw abortError();
         const previousDispatchedAtMs = lastDispatchedAtMs;
-        const waitMs = previousDispatchedAtMs + intervalMs - Date.now();
-        if (waitMs > 0) await sleepUnlessAborted(waitMs, signal);
+        // The interval is read AFTER the queue opens, and re-read after every
+        // sleep: a hot reload that raises the pacing floor while this
+        // reservation waits is a cap, not a snapshot, so the dispatch must not
+        // leave on the old, shorter gap. Bounded re-checks keep a pathological
+        // getter from spinning here.
+        let intervalMs = readIntervalMs();
+        for (
+          let recheck = 0;
+          recheck < 3 && Number.isFinite(intervalMs) && intervalMs > 0;
+          recheck += 1
+        ) {
+          const waitMs = previousDispatchedAtMs + intervalMs - Date.now();
+          if (waitMs <= 0) break;
+          await sleepUnlessAborted(waitMs, signal);
+          intervalMs = readIntervalMs();
+        }
         const dispatchedAtMs = Date.now();
         lastDispatchedAtMs = dispatchedAtMs;
-        writeAdvisorySlot(dispatchedAtMs, intervalMs);
+        writeAdvisorySlot(dispatchedAtMs, Number.isFinite(intervalMs) ? intervalMs : 0);
         return {
           release: () => {
             // Withdraw only a slot no later dispatch has followed: the baseline

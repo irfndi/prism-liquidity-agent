@@ -70,6 +70,48 @@ function expectSpacedStartToStart(dispatchedAt: readonly number[], intervalMs: n
   }
 }
 
+describe("transport pacer gate", () => {
+  it("reports the gate it will actually apply, including a live interval widening", async () => {
+    // The stored advisory slot is written at dispatch time; selection must rank
+    // on the gate the pacer will apply NEXT, or a leg throttled after its last
+    // dispatch still looks like it has the old (shorter) spacing.
+    let intervalMs = 1_000;
+    const slot = { nextRpcStartAt: 0 };
+    const pacer = createTransportPacer({ readIntervalMs: () => intervalMs, slot });
+
+    expect(pacer.nextDispatchAtMs()).toBe(0);
+    await pacer.reserve();
+    const firstGate = pacer.nextDispatchAtMs();
+    expect(firstGate).toBeGreaterThanOrEqual(Date.now() + 1_000 - 50);
+
+    intervalMs = 4_000;
+    // A 429 widened the leg's spacing: the gate moves out immediately, not at
+    // the next dispatch.
+    expect(pacer.nextDispatchAtMs()).toBeGreaterThanOrEqual(firstGate + 3_000 - 50);
+  });
+});
+
+describe("transport pacer reload", () => {
+  it("honours a pacing floor raised while a reservation is queued", async () => {
+    // A reload that raises RPC_MIN_INTERVAL_MS must reach the dispatch that is
+    // already waiting, not only the next one: the floor is a cap, not a
+    // snapshot. Pre-fix, `reserve` captured the interval before queueing and
+    // slept the old (shorter) gap.
+    let intervalMs = 20;
+    const slot = { nextRpcStartAt: 0 };
+    const pacer = createTransportPacer({ readIntervalMs: () => intervalMs, slot });
+
+    await pacer.reserve();
+    const firstDispatchedAt = Date.now();
+
+    // The reload lands while the second reservation is still waiting.
+    intervalMs = 200;
+    await pacer.reserve();
+
+    expect(Date.now() - firstDispatchedAt).toBeGreaterThanOrEqual(150);
+  });
+});
+
 describe("transport pacer", () => {
   afterEach(() => {
     vi.useRealTimers();

@@ -22,11 +22,8 @@ import { openExposureUsd } from "../capital-policy.js";
 import { recordConfigHistory } from "../config-history.js";
 import { reloadConfigAtCycleBoundary } from "../config/hot-reload.js";
 import { SOL_MINT } from "../constants.js";
-import {
-  CYCLE_HEALTH_METADATA_KEY,
-  serializeCycleHealth,
-  takeRpc429Count,
-} from "../cycle-health.js";
+import { CYCLE_HEALTH_METADATA_KEY, serializeCycleHealth } from "../cycle-health.js";
+import { logCycleComplete, takeCycleRpcDegradation } from "./cycle-rpc-telemetry.js";
 import { freeEntrySolLamports } from "../entry-sol-budget.js";
 import { errorReporter } from "../error-reporter.js";
 import { persistMetadataIfSupported } from "../execution-helpers.js";
@@ -59,7 +56,7 @@ import { settleWireMeterResponses, snapshotAndResetWireBytes } from "../wire-met
 import { recordCyclePolicyAuditRows } from "./cycle-policy-audit.js";
 import { SNAPSHOT_PRUNE_INTERVAL_MS, idleRedeployLogger, logger } from "./cycle-support.js";
 import { buildPositionSnapshots } from "./pool-state-hydration.js";
-import { IdleRedeployCandidate, avgTrackedPositionAgeMin } from "./position-reconcile.js";
+import { IdleRedeployCandidate } from "./position-reconcile.js";
 import {
   armConsecutiveLossCooldowns,
   armTrailingPnlCooldowns,
@@ -234,13 +231,16 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           ? rt.lastWalletBalanceUsd
           : null;
       const sol = rt.effectiveSolPriceForEquity();
+      const rpcDegradation = takeCycleRpcDegradation(cycle.cycleId);
       yield* persistMetadataIfSupported(
         rt.db,
         CYCLE_HEALTH_METADATA_KEY,
         serializeCycleHealth({
           timestamp: Date.now(),
           budgetSkipped: cycle.poolsBudgetSkipped ?? 0,
-          rpc429s: takeRpc429Count(),
+          rpc429s: rpcDegradation.rpc429s,
+          rpcFailovers: rpcDegradation.failovers,
+          rpcBudgetExhausted: rpcDegradation.budgetExhausted,
           scanCount: rt.scanCount,
           walletBalanceUsd:
             reportedWalletBalanceUsd !== null && Number.isFinite(reportedWalletBalanceUsd)
@@ -1928,28 +1928,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
             if (completedCycle === null) return;
             const cycle = completedCycle;
             const completedAt = cycle.completedAt ?? Date.now();
-            logger.info("Scan cycle complete", {
-              cycleId: cycle.cycleId,
-              scanned: cycle.poolsScanned,
-              decided: cycle.poolsDecided,
-              executed: cycle.poolsExecuted,
-              failed: cycle.poolsFailed,
-              budgetSkipped: cycle.poolsBudgetSkipped ?? 0,
-              durationSec: ((completedAt - cycle.startedAt) / 1000).toFixed(1),
-              rotation: {
-                entriesExecuted: rt.sessionEntriesExecuted,
-                exitsExecuted: rt.sessionExitsExecuted,
-                avgPositionAgeMin: Number(
-                  avgTrackedPositionAgeMin(rt.trackedPositions, Date.now()).toFixed(1),
-                ),
-              },
-              wireBytes: wireSnapshot.totals.totalBytes,
-              wireRequests: wireSnapshot.totals.count,
-              // SOL twin telemetry (null = unknown this cycle/day).
-              dailyDrawdownPctSol: rt.dailyDrawdownPctSol,
-              solPriceUsdForEquity: rt.effectiveSolPriceForEquity(),
-              dailyBaselineEquitySol: rt.dailyBaselineEquitySol,
-            });
+            logCycleComplete(rt, cycle, wireSnapshot, completedAt);
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.sync(() =>

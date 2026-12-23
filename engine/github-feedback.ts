@@ -84,6 +84,8 @@ export interface FeedbackDiagnosticsBundle {
     readonly stale: boolean;
     readonly budgetSkipped: number;
     readonly rpc429s: number;
+    readonly rpcFailovers: number;
+    readonly rpcBudgetExhausted: number;
   };
   readonly safetyPause: {
     readonly active: boolean;
@@ -292,13 +294,22 @@ function safeConfigSummary(config: AppConfig): SafeConfigSummary {
 
 function bundleCycle(model: HarnessReadModel | undefined): FeedbackDiagnosticsBundle["cycle"] {
   if (model === undefined) {
-    return { lastCycleAt: null, stale: false, budgetSkipped: 0, rpc429s: 0 };
+    return {
+      lastCycleAt: null,
+      stale: false,
+      budgetSkipped: 0,
+      rpc429s: 0,
+      rpcFailovers: 0,
+      rpcBudgetExhausted: 0,
+    };
   }
   return {
     lastCycleAt: model.lastCycle.timestamp,
     stale: model.lastCycle.stale,
     budgetSkipped: model.lastCycle.budgetSkipped,
     rpc429s: model.lastCycle.rpc429s,
+    rpcFailovers: model.lastCycle.rpcFailovers,
+    rpcBudgetExhausted: model.lastCycle.rpcBudgetExhausted,
   };
 }
 
@@ -379,6 +390,8 @@ function sanitizeDiagnosticsBundle(bundle: FeedbackDiagnosticsBundle): FeedbackD
     stale: bundle.cycle.stale,
     budgetSkipped: bundle.cycle.budgetSkipped,
     rpc429s: bundle.cycle.rpc429s,
+    rpcFailovers: bundle.cycle.rpcFailovers,
+    rpcBudgetExhausted: bundle.cycle.rpcBudgetExhausted,
   };
   const safetyPause =
     bundle.safetyPause === null

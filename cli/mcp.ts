@@ -611,7 +611,7 @@ async function main(): Promise<void> {
     {
       title: "Prism diagnostics",
       description:
-        "Safety pause, diagnostics warnings, last-cycle health (budgetSkipped, rpc429s, stale), and instance metadata from the unified read model.",
+        "Safety pause, diagnostics warnings, last-cycle health (budgetSkipped, rpc429s, rpcFailovers, rpcBudgetExhausted, rpcDegraded, stale), and instance metadata from the unified read model.",
       annotations: { readOnlyHint: true },
     },
     async () => {
