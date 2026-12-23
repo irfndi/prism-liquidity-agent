@@ -25,6 +25,7 @@ import type {
   TailPosition,
 } from "./live-program-model.js";
 import type { IdleRedeployCandidate, PositionReconcileResult } from "./position-reconcile.js";
+import type { RunnerSlotClaim } from "./runner-slot-claim.js";
 import type { PendingSystemOneConsult, SystemOneGateHydration } from "./systemone-runtime.js";
 import type { PositionRecord } from "../db-service.js";
 import type { DlmmProPoolObservation } from "../dlmm-pro-market-service.js";
@@ -523,6 +524,12 @@ export interface LiveProgramRuntime {
   feeDecayPeakFees1h: Map<string, number>;
   runnerAdmittedPoolsCache: ReadonlySet<string>;
   runnerAdmittedPoolSet: () => ReadonlySet<string>;
+  /** Open launch/runner slot claims this cycle (measured APR at or above the
+   *  runner floor on a pool the launch lane can still admit). The normal lane
+   *  never consumes the LAST free slot while one is open, and never admits the
+   *  claimed pool itself. Rebuilt with the scan set; cleared per pool as it is
+   *  evaluated (see engine/cycle/runner-slot-claim.ts). */
+  runnerSlotClaims: Map<string, RunnerSlotClaim>;
   rebuildPoolsToScan: () => void;
   refreshPoolsToScan: (reconcileResult: PositionReconcileResult) => void;
   refreshAutonomousCandidates: (scanOrdinal: number) => Effect.Effect<void, never>;

@@ -37,6 +37,8 @@ import {
   type AdapterApi,
   type MeteoraDatapiApi,
   type MeteoraPoolStats,
+  type GeckoTerminalApi,
+  type DiscoveredPool,
 } from "../engine/services.js";
 import type { AgentDecision, PoolState, Position } from "../engine/types.js";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
@@ -1646,6 +1648,7 @@ function makeProgramLayer(opts: {
   adapter: AdapterApi;
   datapi?: MeteoraDatapiApi;
   configOverrides?: Partial<AppConfig>;
+  gecko?: Pick<GeckoTerminalApi, "getPoolStats">;
 }) {
   const config = defaultAppConfig({
     scanIntervalMs: 1_000,
@@ -1697,7 +1700,7 @@ function makeProgramLayer(opts: {
     Layer.succeed(HttpStatusServerService, { start: () => Effect.void, stop: () => Effect.void }),
     Layer.succeed(EntryPrepService, { prepareEntryTokens: () => Effect.succeed(undefined) }),
     Layer.succeed(MeteoraDatapiService, opts.datapi ?? { getPoolData: () => Effect.succeed(null) }),
-    Layer.succeed(GeckoTerminalService, { getPoolStats: () => Effect.succeed(null) }),
+    Layer.succeed(GeckoTerminalService, opts.gecko ?? { getPoolStats: () => Effect.succeed(null) }),
     Layer.succeed(AlertService, {
       sendAlert: () => Effect.void,
       recordFeeClaim: () => Effect.void,
@@ -2923,4 +2926,336 @@ describe("A4 paper fee accrual requires datapi-MEASURED fees", () => {
     expect(accruals, "modeled gecko fees must not produce paper CLAIM income").toHaveLength(0);
     expect(accruedUsd).toBe(0);
   }, 15_000);
+});
+
+// ─── Contended ENTER-slot allocation across lanes ───────────────────────────
+// Measured defect (reports/HOME-363.md §4, re-measured 2026-12-23): with the
+// runner + launch lanes enabled over a universe where most datapi pools print
+// far above the runner floor, the normal lane took every slot in the first
+// cycle and the launch/runner lane was refused on every later one — a 746.7 %
+// APR pool 14 times as `[alloc-gate] Max open positions reached (3/3)`. The
+// lane mix was first-mover, not yield-ranked.
+describe("contended ENTER-slot allocation", () => {
+  const HOT = "HotRunnerPool11111111111111111111111111111111";
+  const COLD = [
+    "ColdPoolOne1111111111111111111111111111111111",
+    "ColdPoolTwo1111111111111111111111111111111111",
+    "ColdPoolThree11111111111111111111111111111111",
+  ];
+  const TVL = 300_000;
+  const VOLUME = 900_000;
+
+  function mintFor(address: string): string {
+    return `${address}Mint`.padEnd(44, "1").slice(0, 44);
+  }
+
+  function hotMarketUniverse(feesByPool: Map<string, number>) {
+    return Array.from(feesByPool.keys()).map((address) => ({
+      address,
+      tvlUsd: TVL,
+      volume24hUsd: VOLUME,
+      fees24hUsd: feesByPool.get(address) ?? 0,
+      apr: 60,
+      binStep: 100,
+      tokenX: "So11111111111111111111111111111111111111112",
+      tokenY: mintFor(address),
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
+      tokenXVerified: true,
+      tokenYVerified: true,
+      tokenXFreezeDisabled: true,
+      tokenYFreezeDisabled: true,
+      tokenXHolders: 3_000_000,
+      tokenYHolders: 2_000_000,
+    }));
+  }
+
+  it("grants a contended last slot to the higher-expectancy runner candidate, not the first-mover", async () => {
+    // HOT prints 5 000/300 000 TVL/day → 608 % fee APR (>= the 500 % runner
+    // floor); the three cold pools print 400 → 48.7 %.
+    const feesByPool = new Map<string, number>([[HOT, 5_000]]);
+    for (const cold of COLD) feesByPool.set(cold, 1_500);
+    const adapter = {
+      ...makeProgramAdapter(
+        Object.fromEntries(
+          Array.from(feesByPool.keys()).map((address) => [
+            address,
+            makePool({
+              address,
+              tokenY: mintFor(address),
+              tvlUsd: TVL,
+              volume24hUsd: VOLUME,
+              fees24hUsd: feesByPool.get(address) ?? 1_500,
+              binStep: 100,
+            }),
+          ]),
+        ),
+      ),
+      discoverPoolsTopPages: () => Effect.succeed(hotMarketUniverse(feesByPool)),
+    };
+    const layer = makeProgramLayer({
+      adapter,
+      datapi: {
+        getPoolData: (address: string) =>
+          Effect.succeed(
+            makeDatapiStats({
+              address,
+              tvlUsd: TVL,
+              volume24hUsd: VOLUME,
+              fees24hUsd: feesByPool.get(address) ?? 1_500,
+              tokenXFreezeAuthorityDisabled: true,
+              tokenYFreezeAuthorityDisabled: true,
+              tokenXVerified: true,
+              tokenYVerified: true,
+            }),
+          ),
+      },
+      configOverrides: {
+        watchlistPools: [],
+        marketScanEnabled: true,
+        marketScanRefreshIntervalMs: 1_000,
+        marketScanTopK: 10,
+        marketScanMaxPools: 10,
+        marketScanMinTvlUsd: 0,
+        marketScanMinFeeApr: 0,
+        marketScanRunnerEnabled: true,
+        marketScanRunnerConfirmCycles: 2,
+        confidenceThreshold: 0.5,
+        maxOpenPositions: 3,
+        maxPositionsPerPool: 1,
+        minPoolTvlUsd: 10_000,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      yield* runProgramCycle(program, { fallbackMs: 5_000 });
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(200);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          ReadonlyArray<{
+            action: string;
+            executed: boolean;
+            poolAddress: string;
+            reasoning: string;
+          }>,
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+
+    // DEBUG-REMOVED (, JSON.stringify(decisions.filter((d) => d.action === "ENTER").map((d) => [d.executed, d.poolAddress.slice(0,6), d.riskResult?.approved, String(d.riskResult?.reason).slice(0,80)])));
+    const executedEnters = decisions.filter((d) => d.action === "ENTER" && d.executed === true);
+    // The first-mover bug filled all three slots here; the fix keeps the last
+    // one for the runner lane and never sizes HOT on the normal lane.
+    expect(
+      executedEnters.map((d) => d.poolAddress),
+      "the contended last slot must not be granted to a lower-expectancy first-mover",
+    ).toHaveLength(2);
+    expect(
+      decisions.some((d) => d.poolAddress === HOT && d.reasoning.includes("[runner-defer]")),
+      "the runner candidate must be deferred to the launch/runner lane, never sized by the normal lane",
+    ).toBe(true);
+    const hold = decisions.find((d) => d.reasoning.includes("[slot-hold]"));
+    expect(
+      hold,
+      "the last free slot must be held for the open runner claim (audited with its APR and the slot clamp)",
+    ).toBeDefined();
+    expect(hold!.executed).toBe(false);
+    expect(hold!.reasoning).toContain("608");
+    expect(executedEnters.some((d) => d.poolAddress === HOT)).toBe(false);
+  }, 20_000);
+
+  it("keeps the discovery blacklist verdict when a runner-watch pool is forced to a detail read", async () => {
+    // Major: forcing a detail print for a runner-watch pool must never drop the
+    // cached row's safety verdict. Here the pool is blacklisted in discovery,
+    // its measured APR clears the runner floor (so the runner-watch path fires),
+    // and its detail read fails — the cached verdict must still block the ENTER
+    // instead of falling through to clean secondary stats.
+    const BAD = "BlacklistedRunner11111111111111111111111111111";
+    let detailCalls = 0;
+    const adapter = {
+      ...makeProgramAdapter({
+        [BAD]: makePool({
+          address: BAD,
+          tokenY: mintFor(BAD),
+          tvlUsd: TVL,
+          volume24hUsd: VOLUME,
+          fees24hUsd: 5_000,
+          binStep: 100,
+        }),
+      }),
+      discoverPoolsTopPages: () =>
+        Effect.succeed([
+          {
+            ...hotMarketUniverse(new Map([[BAD, 5_000]]))[0]!,
+            isBlacklisted: true,
+          },
+        ] satisfies ReadonlyArray<DiscoveredPool>),
+    };
+    const layer = makeProgramLayer({
+      adapter,
+      datapi: {
+        getPoolData: () => {
+          detailCalls += 1;
+          // First read yields the measured above-floor print; every later read
+          // fails, which is exactly the state that used to lose the verdict.
+          return Effect.succeed(
+            detailCalls === 1
+              ? makeDatapiStats({
+                  address: BAD,
+                  tvlUsd: TVL,
+                  volume24hUsd: VOLUME,
+                  fees24hUsd: 5_000,
+                  tokenXFreezeAuthorityDisabled: true,
+                  tokenYFreezeAuthorityDisabled: true,
+                  tokenXVerified: true,
+                  tokenYVerified: true,
+                })
+              : null,
+          );
+        },
+      },
+      // A clean secondary read: without the cached verdict this is what the
+      // pool would fall through to, and the blacklist flag would be gone.
+      gecko: {
+        getPoolStats: () =>
+          Effect.succeed({
+            tvlUsd: TVL,
+            volume24hUsd: VOLUME,
+            fees24hUsd: 5_000,
+            basePriceUsd: 1,
+            quotePriceUsd: 1,
+          }),
+      },
+      configOverrides: {
+        watchlistPools: [],
+        marketScanEnabled: true,
+        marketScanRefreshIntervalMs: 600_000,
+        marketScanTopK: 10,
+        marketScanMaxPools: 10,
+        marketScanMinTvlUsd: 0,
+        marketScanMinFeeApr: 0,
+        marketScanRunnerEnabled: true,
+        marketScanRunnerConfirmCycles: 2,
+        confidenceThreshold: 0.5,
+        maxOpenPositions: 3,
+        maxPositionsPerPool: 1,
+        minPoolTvlUsd: 10_000,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 8_000 });
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(200);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          ReadonlyArray<{
+            action: string;
+            executed: boolean;
+            poolAddress: string;
+            reasoning: string;
+          }>,
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    expect(
+      decisions.some((d) => d.poolAddress === BAD && d.action === "ENTER" && d.executed === true),
+      "a blacklisted pool must never be entered, however its APR is measured",
+    ).toBe(false);
+    expect(
+      decisions.some((d) => d.poolAddress === BAD && /blacklist/i.test(d.reasoning)),
+      "the cached blacklist verdict must still be the recorded reason",
+    ).toBe(true);
+  }, 20_000);
+
+  it("withholds only the LAST slot — a 4-slot book keeps admitting while a runner claim is open", async () => {
+    const feesByPool = new Map<string, number>([[HOT, 5_000]]);
+    for (const cold of COLD) feesByPool.set(cold, 1_500);
+    const adapter = {
+      ...makeProgramAdapter(
+        Object.fromEntries(
+          Array.from(feesByPool.keys()).map((address) => [
+            address,
+            makePool({
+              address,
+              tokenY: mintFor(address),
+              tvlUsd: TVL,
+              volume24hUsd: VOLUME,
+              fees24hUsd: feesByPool.get(address) ?? 1_500,
+              binStep: 100,
+            }),
+          ]),
+        ),
+      ),
+      discoverPoolsTopPages: () => Effect.succeed(hotMarketUniverse(feesByPool)),
+    };
+    const layer = makeProgramLayer({
+      adapter,
+      datapi: {
+        getPoolData: (address: string) =>
+          Effect.succeed(
+            makeDatapiStats({
+              address,
+              tvlUsd: TVL,
+              volume24hUsd: VOLUME,
+              fees24hUsd: feesByPool.get(address) ?? 1_500,
+              tokenXFreezeAuthorityDisabled: true,
+              tokenYFreezeAuthorityDisabled: true,
+              tokenXVerified: true,
+              tokenYVerified: true,
+            }),
+          ),
+      },
+      configOverrides: {
+        watchlistPools: [],
+        marketScanEnabled: true,
+        marketScanRefreshIntervalMs: 1_000,
+        marketScanTopK: 10,
+        marketScanMaxPools: 10,
+        marketScanMinTvlUsd: 0,
+        marketScanMinFeeApr: 0,
+        marketScanRunnerEnabled: true,
+        marketScanRunnerConfirmCycles: 2,
+        confidenceThreshold: 0.5,
+        maxOpenPositions: 4,
+        maxPositionsPerPool: 1,
+        minPoolTvlUsd: 10_000,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      yield* runProgramCycle(program, { fallbackMs: 5_000 });
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(200);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          ReadonlyArray<{
+            action: string;
+            executed: boolean;
+            poolAddress: string;
+            reasoning: string;
+          }>,
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    const executedEnters = decisions.filter((d) => d.action === "ENTER" && d.executed === true);
+    expect(executedEnters).toHaveLength(3);
+    expect(
+      decisions.some((d) => d.reasoning.includes("[slot-hold]")),
+      "only the LAST free slot is withheld — a book with room never idles",
+    ).toBe(false);
+  }, 20_000);
 });

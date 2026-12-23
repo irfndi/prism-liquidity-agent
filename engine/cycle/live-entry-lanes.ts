@@ -17,10 +17,13 @@ import { applyMintAuthorityRunnerCap, launchEntrySizeUsd } from "../launch-posit
 import {
   DEFAULT_ROTATION_APR_MULT,
   DEFAULT_RUNNER_MIN_DRIFT_BINS,
+  DEFAULT_RUNNER_MIN_FEE_APR,
+  isMarketRunnerAprQualified,
   lowestAprHeldPosition,
   resolveRotationRunnerSizeUsd,
   shouldRotate,
 } from "../market-runner.js";
+import { resolveRunnerSlotClaim, runnerSlotClaimFor } from "./runner-slot-claim.js";
 import {
   applyNormalEntryRangeFields,
   expectedProfitRangeHalfWidth,
@@ -1165,9 +1168,119 @@ export function runEnterSlotPhase(
           });
         }
 
+        // ── Contended-slot allocation across lanes ─────────────────────
+        // A measured high-yield pool is admitted by the launch/runner lane
+        // only after its APR print confirms, so there is always a window in
+        // which it is a known runner candidate the launch lane cannot size
+        // yet. Two rules keep that window from handing the slot to a
+        // lower-expectancy candidate (measured defect: a 746.7 % APR pool
+        // refused 14/14 as [alloc-gate] 3/3 while the book held three
+        // lower-yield normal positions):
+        //   defer — the normal lane never admits the runner candidate itself
+        //           (it belongs to the launch lane, which sizes it with the
+        //           launch posture once confirmed);
+        //   hold  — the normal lane never consumes the LAST free slot while a
+        //           runner claim is open elsewhere in this cycle's scan set.
+        // Both release with the evidence: the claim is seeded from a measured
+        // APR at/above the runner floor, cleared when that pool is evaluated,
+        // and the whole path is inert unless MARKET_SCAN_RUNNER_ENABLED.
+        function resolveClaimInputs() {
+          const runnerFloorAprPct =
+            rt.config.marketScanRunnerMinFeeApr ?? DEFAULT_RUNNER_MIN_FEE_APR;
+          const requiredCycles = rt.config.marketScanRunnerConfirmCycles ?? 2;
+          const aprQualified =
+            !frame.runnerAprOutlier &&
+            isMarketRunnerAprQualified({
+              enabled: true,
+              admittedPools: rt.runnerAdmittedPoolSet(),
+              poolAddress: frame.poolAddress,
+              statsSource: frame.pool.statsSource,
+              feeAprPct: frame.poolFeeAprPct,
+              runnerMinFeeApr: rt.config.marketScanRunnerMinFeeApr,
+            });
+          const baseClaim = aprQualified
+            ? runnerSlotClaimFor({
+                poolAddress: frame.poolAddress,
+                feeAprPct: frame.poolFeeAprPct,
+                measured: true,
+                runnerFloorAprPct,
+                requiredCycles,
+              })
+            : null;
+          const maxOpenPositions = rt.effectiveMaxOpenPositions();
+          const openLaunchPositions = Array.from(rt.trackedPositions.values()).filter(
+            (position) => position.positionMode === "launch",
+          ).length;
+          return {
+            runnerFloorAprPct,
+            // MARKET_SCAN_RUNNER_CONFIRM_CYCLES satisfied → the launch lane owns
+            // this pool this cycle, so the normal lane is never reached for it.
+            candidate:
+              baseClaim === null
+                ? null
+                : {
+                    ...baseClaim,
+                    confirmed: frame.isMarketRunnerCandidate(frame.poolAddress),
+                  },
+            freeSlots: maxOpenPositions - rt.trackedPositions.size,
+            maxOpenPositions,
+            launchLaneHasCapacity: openLaunchPositions < (rt.config.launchMaxOpenPositions ?? 3),
+          };
+        }
+
+        function claimReasoning(
+          verdict: Exclude<ReturnType<typeof resolveRunnerSlotClaim>, { kind: "none" }>,
+          runnerFloorAprPct: number,
+        ): string {
+          if (verdict.kind === "defer") {
+            return `[runner-defer] normal lane declined — measured fee APR ${verdict.claim.feeAprPct.toFixed(1)}% >= runner floor ${runnerFloorAprPct}%; the launch/runner lane sizes this pool once ${verdict.claim.requiredCycles} consecutive measured prints confirm it`;
+          }
+          return `[slot-hold] normal lane declined the last free slot (${verdict.freeSlots} free of ${verdict.maxOpenPositions}) — runner lane claim on ${verdict.claim.poolAddress} measured ${verdict.claim.feeAprPct.toFixed(1)}% APR >= floor ${runnerFloorAprPct}%`;
+        }
+
+        function checkRunnerSlotClaim(): Effect.Effect<boolean, never> {
+          if (rt.config.marketScanRunnerEnabled !== true) return Effect.succeed(false);
+          return Effect.gen(function* () {
+            const inputs = resolveClaimInputs();
+            const verdict = resolveRunnerSlotClaim({
+              runnerLaneArmed: true,
+              launchLaneHasCapacity: inputs.launchLaneHasCapacity,
+              freeSlots: inputs.freeSlots,
+              maxOpenPositions: inputs.maxOpenPositions,
+              evaluatedPoolAddress: frame.poolAddress,
+              candidate: inputs.candidate,
+              openClaims: Array.from(rt.runnerSlotClaims.values()),
+            });
+            if (verdict.kind === "none") return false;
+            if (verdict.kind === "defer" && inputs.candidate !== null) {
+              // Keep the claim open for the rest of this cycle so later normal
+              // candidates do not consume the slot this pool needs.
+              rt.runnerSlotClaims.set(frame.poolAddress, inputs.candidate);
+            }
+            const reasoning = claimReasoning(verdict, inputs.runnerFloorAprPct);
+            logger.info(reasoning, { pool: frame.poolAddress });
+            yield* rt.audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId: frame.cycleId,
+                poolAddress: frame.poolAddress,
+                action: "ENTER",
+                confidence: 0,
+                reasoning,
+                metrics: frame.metrics,
+                riskResult: { approved: false, reason: reasoning },
+                executed: false,
+                paperTrading: rt.config.paperTrading,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            return true;
+          });
+        }
+
         // oxlint-disable-next-line complexity -- normal-lane ENTER gate chain + System One consumption persistence.
         return Effect.gen(function* () {
           tpRearmPlan = yield* loadTpRearmPlan();
+          if (yield* checkRunnerSlotClaim()) return true;
           if (yield* checkNormalLaneCap()) return true;
           const proposedSizeUsd = proposedNormalEntrySizeUsd();
           // Dust-floor early skip: sizing returned below the entry floor
