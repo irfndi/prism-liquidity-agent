@@ -1,192 +1,66 @@
-// Prism integer kernels: the Blood leg of the pool-score parity gate.
+// Prism integer kernels: the Blood leg of the parity gate (docs/blood-migration.md).
 //
-// Three oracles must agree on the same tier ladder:
-// - TS oracle: `engine/pool-score.ts` (`poolScorePenaltyBps`, `poolScoreFinalCenti`)
-// - Lean twin: `native/lean/PrismFormal/Kernels.lean` (`pool_score_penalty_bps`,
-//   `pool_score_final`) with its laws in `Laws.lean`
-// - this file
+// One binary, one subcommand per kernel family:
 //
-// Two kernels are ported, math unchanged:
+//   prism-blood-kernels pool-score CASES.json OUT.json
+//   prism-blood-kernels cooldown   CASES.json OUT.json
+//   prism-blood-kernels probe      CASES.json OUT.json
 //
-// 1. `pool_score_penalty_bps` — the anti-wash/anti-thin tiers in basis points of the
-//    weighted score. Worst tier wins, 10000 = no penalty. The Lean twin takes the same
-//    eleven values positionally; here the four `bool` flags travel in `PenaltyInput` so a
-//    call site can't transpose them (`blood lint`'s bool_param_flag). The tier ladder
-//    below is a line-for-line mirror of the Lean `let` chain in the same order.
-// 2. `pool_score_final` — integer-centi final clamp: floor(weighted_centi * bps / 10000),
-//    capped at 10000 (= 100.00).
-//
-// Unknown inputs arrive as a known flag (`depth_known`, `age_known`, `fees_measured`);
-// unknown never reads as thin, young, or penalized.
+// Each family is a pure `str -> str` transform in its own file; this file only reads the
+// fixture, dispatches, and writes the results. The TypeScript harness diffs the answers
+// against the production oracle, so a family that disagrees fails the gate, not the build.
 namespace prism_kernels
 
-/// The integer projection the host computes from pool data, mirroring the TS
-/// `PenaltyInput`: floats floored/rounded into Nat before they cross into a kernel.
-@derive(Copy, Eq)
-pub struct PenaltyInput {
-    pub depth_known: bool,
-    pub depth_usd: u64,
-    pub turnover_milli: u64,
-    pub fee_bps: u64,
-    pub fee_ceiling_bps: u64,
-    pub fees_measured: bool,
-    pub age_known: bool,
-    pub age_hours: u64,
-    pub snapshots_provided: bool,
-    pub valid_snapshots: u64,
-    pub volume24h_usd: u64,
-}
+pub const FAMILIES: [str; 3] = ["pool-score", "cooldown", "probe"]
 
-pub fn pool_score_penalty_bps(p: PenaltyInput) -> u64 {
-    let thin = if !p.depth_known {
-        10_000
-    } else if p.depth_usd < 1_000 {
-        2_500
-    } else if p.depth_usd < 5_000 {
-        7_500
+fn run_family(family: str, text: str) -> Option<str> {
+    if family == "pool-score" {
+        pool_score_kernels.run(text)
+    } else if family == "cooldown" {
+        risk_kernels.run(text)
+    } else if family == "probe" {
+        probe_kernels.run(text)
     } else {
-        10_000
+        .None
     }
-    let turnover = if p.turnover_milli > 10_000 {
-        5_000
-    } else if p.turnover_milli > 5_000 {
-        7_500
-    } else {
-        10_000
-    }
-    let fee = if p.fees_measured && (p.fee_bps < 2 || p.fee_ceiling_bps < p.fee_bps) {
-        6_000
-    } else {
-        10_000
-    }
-    let wash = if p.depth_known && p.depth_usd < 5_000 && p.volume24h_usd > 100_000 {
-        5_000
-    } else {
-        10_000
-    }
-    let young = if !p.age_known {
-        10_000
-    } else if p.age_hours < 1 {
-        7_000
-    } else if p.age_hours < 24 {
-        8_500
-    } else {
-        10_000
-    }
-    let history = if p.snapshots_provided && p.valid_snapshots < 2 {
-        9_000
-    } else {
-        10_000
-    }
-    std.num.min(
-        std.num.min(thin, turnover),
-        std.num.min(std.num.min(fee, wash), std.num.min(young, history)),
-    )
-}
-
-pub fn pool_score_final(weighted_centi: u64, penalty_bps: u64) -> u64 {
-    std.num.min(10_000, weighted_centi * penalty_bps / 10_000)
-}
-
-/// One fixture row: the inputs the two kernels take, plus the name that pairs the row
-/// with its TypeScript expectation. `expected*` fields are present in the file and skipped
-/// here on purpose — the diff is done by the TS harness, not inside Blood.
-@derive(std.Json)
-pub struct PenaltyCase {
-    pub name: str,
-    pub depth_known: bool,
-    pub depth_usd: u64,
-    pub turnover_milli: u64,
-    pub fee_bps: u64,
-    pub fee_ceiling_bps: u64,
-    pub fees_measured: bool,
-    pub age_known: bool,
-    pub age_hours: u64,
-    pub snapshots_provided: bool,
-    pub valid_snapshots: u64,
-    pub volume24h_usd: u64,
-    pub weighted_centi: u64,
-}
-
-@derive(std.Json)
-pub struct CaseFile {
-    pub cases: Vec<PenaltyCase>,
-}
-
-/// The fixture row as the kernel's input projection.
-fn input_of(c: PenaltyCase) -> PenaltyInput {
-    PenaltyInput {
-        depth_known: c.depth_known,
-        depth_usd: c.depth_usd,
-        turnover_milli: c.turnover_milli,
-        fee_bps: c.fee_bps,
-        fee_ceiling_bps: c.fee_ceiling_bps,
-        fees_measured: c.fees_measured,
-        age_known: c.age_known,
-        age_hours: c.age_hours,
-        snapshots_provided: c.snapshots_provided,
-        valid_snapshots: c.valid_snapshots,
-        volume24h_usd: c.volume24h_usd,
-    }
-}
-
-fn emit_row(c: PenaltyCase, mut out: std.bytes.Bytes) {
-    let bps = pool_score_penalty_bps(input_of(c))
-    let final_centi = pool_score_final(c.weighted_centi, bps)
-    out.push_str("{\"name\":\"")
-    out.push_str(c.name)
-    out.push_str("\",\"penaltyBps\":")
-    out.push_u64(bps)
-    out.push_str(",\"finalCenti\":")
-    out.push_u64(final_centi)
-    out.push_str(",\"finalScore\":")
-    out.push_u64(final_centi / 100)
-    out.push_str(".")
-    out.push_u64(final_centi % 100)
-    out.push_str("}")
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let args = std.os.args()
-    if args.len() < 2 {
-        std.sys.Stdio.eprintln("usage: prism-blood-kernels CASES.json OUT.json")
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("usage: prism-blood-kernels <pool-score|cooldown|probe> CASES.json OUT.json")
         return 2
     }
+    let family = args[0]
     let text = try {
-        std.sys.Fs.read_text(args[0])?
+        std.sys.Fs.read_text(args[1])?
     } catch {
         std.sys.IoError { .. } => {
-            std.sys.Stdio.eprintln("prism-blood-kernels: cannot read ${args[0]}")
+            std.sys.Stdio.eprintln("prism-blood-kernels: cannot read ${args[1]}")
             return 1
         },
         std.Malformed { .. } => {
-            std.sys.Stdio.eprintln("prism-blood-kernels: ${args[0]} is not UTF-8")
+            std.sys.Stdio.eprintln("prism-blood-kernels: ${args[1]} is not UTF-8")
             return 1
         },
     }
-    let file = try {
-        std.json.decode<CaseFile>(text)?
-    } catch {
-        std.json.Bad { .. } => {
-            std.sys.Stdio.eprintln("prism-blood-kernels: ${args[0]} is not a {\"cases\":[...]} fixture")
-            return 1
-        },
+    let known = 0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2])
+    if !known {
+        std.sys.Stdio.eprintln("prism-blood-kernels: unknown kernel family ${family}")
+        return 2
     }
-    let out = std.bytes.Bytes.new()
-    out.push_str("[")
-    for i in 0..file.cases.len() {
-        if i > 0 {
-            out.push_str(",")
-        }
-        emit_row(file.cases[i], mut out)
+    let results = run_family(family, text) ?? {
+        std.sys.Stdio.eprintln("prism-blood-kernels: ${args[1]} is not a fixture for ${family}")
+        return 1
     }
-    out.push_str("]\n")
     let wrote = try {
-        std.sys.Fs.write(args[1], std.bytes.Bytes.into_vec(move out))?
+        let out = results.clone()
+        out.push("\n")
+        std.sys.Fs.write(args[2], std.bytes.of_str(out))?
         true
     } catch { std.sys.IoError { .. } => false }
     if !wrote {
-        std.sys.Stdio.eprintln("prism-blood-kernels: cannot write ${args[1]}")
+        std.sys.Stdio.eprintln("prism-blood-kernels: cannot write ${args[2]}")
         return 1
     }
     return 0

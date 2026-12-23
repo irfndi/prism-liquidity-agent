@@ -1,17 +1,20 @@
-// Blood parity gate: diffs the TypeScript oracle against the Blood port of the
-// pool-score integer kernels over the committed fixture table.
+// Blood parity gate: diffs the TypeScript oracles against the Blood port of the integer
+// kernel families over their committed fixture tables.
 //
-// Two checks, both must pass before the Blood leg counts as agreeing:
-//   1. The fixture's expected values still match what the TypeScript oracle
-//      computes today (a stale fixture is a failure, not a pass).
-//   2. Every row's penalty bps and final centi match the Blood binary's answer.
+// Per family, two checks must pass before the Blood leg counts as agreeing:
+//   1. The fixture's expected values still match what the TypeScript oracle computes today
+//      (a stale fixture is a failure, not a pass).
+//   2. Every row's result matches the Blood binary's answer.
 //
-// The Blood leg is OPTIONAL and non-blocking by design (Blood is pre-alpha):
-// with no binary available this prints a SKIP and exits 0, exactly like the
-// Lean harness's local skip. The dedicated CI job sets BLOOD_PARITY_REQUIRED=1
-// so a missing toolchain fails there instead of silently skipping.
+// The Blood leg is OPTIONAL and non-blocking by design (Blood is pre-alpha): with no binary
+// available this prints a SKIP and exits 0, exactly like the Lean harness's local skip. The
+// dedicated CI job sets BLOOD_PARITY_REQUIRED=1 so a missing toolchain fails there instead of
+// silently skipping.
 //
-// Usage: bun run scripts/blood/parity.ts [--build]
+// Every fixture and every Blood answer is parsed by a zod schema per family, so the comparison
+// is between typed domain values, never between loose dictionaries.
+//
+// Usage: bun run scripts/blood/parity.ts [--build] [family...]
 //   BLOOD_BIN=/path/to/prism-blood-kernels   use an existing binary
 //   BLOOD_PARITY_REQUIRED=1                  skip becomes a failure
 
@@ -21,40 +24,47 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import {
+  mergePoolCooldown,
+  nextOorExitCount,
+  computeCooldownForExit,
+} from "../../engine/cooldown.js";
 import { poolScoreFinalCenti, poolScorePenaltyBps } from "../../engine/pool-score.js";
+import { findConsecutiveLossTrips } from "../../engine/pool-pnl-kill-switch.js";
+import {
+  SETTLEMENT_IMPACT_PROBE_DIVISORS,
+  isUsableProbeChunk,
+  settlementProbeChunk,
+  settlementProbeRemainder,
+} from "../../engine/autonomous/settlement-execution.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const PACKAGE_DIR = join(ROOT, "native/blood");
-const FIXTURE = join(PACKAGE_DIR, "fixtures/pool-score-cases.json");
 const BUILT_BIN = join(PACKAGE_DIR, ".out/prism-blood-kernels");
-
-interface FixtureRow {
-  readonly name: string;
-  readonly depth_known: boolean;
-  readonly depth_usd: number;
-  readonly turnover_milli: number;
-  readonly fee_bps: number;
-  readonly fee_ceiling_bps: number;
-  readonly fees_measured: boolean;
-  readonly age_known: boolean;
-  readonly age_hours: number;
-  readonly snapshots_provided: boolean;
-  readonly valid_snapshots: number;
-  readonly volume24h_usd: number;
-  readonly weighted_centi: number;
-  readonly expectedPenaltyBps: number;
-  readonly expectedFinalCenti: number;
-}
-
-interface BloodRow {
-  readonly name: string;
-  readonly penaltyBps: number;
-  readonly finalCenti: number;
-}
-
 const required = process.env.BLOOD_PARITY_REQUIRED === "1";
 
-const fixtureRowSchema = z.object({
+type Diff = string;
+
+/** Runs the family's subcommand over its fixture and returns the raw output text. */
+function bloodOutput(bin: string, family: string, fixture: string): string {
+  const dir = mkdtempSync(join(tmpdir(), `blood-${family}-`));
+  const out = join(dir, "results.json");
+  const started = Date.now();
+  execFileSync(bin, [family, join(PACKAGE_DIR, fixture), out], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  const text = readFileSync(out, "utf8");
+  process.stdout.write(
+    `${family}: ${text.split("{").length - 1} rows in ${Date.now() - started}ms\n`,
+  );
+  return text;
+}
+
+// ─── Family: pool score ─────────────────────────────────────────────────────
+
+const penaltyCase = z.object({
   name: z.string(),
   depth_known: z.boolean(),
   depth_usd: z.number(),
@@ -72,48 +82,330 @@ const fixtureRowSchema = z.object({
   expectedFinalCenti: z.number(),
 });
 
-const fixtureSchema = z.object({ cases: z.array(fixtureRowSchema).min(1) });
+const penaltyRow = z.object({ name: z.string(), penaltyBps: z.number(), finalCenti: z.number() });
 
-const bloodRowSchema = z.object({
+type PenaltyCase = z.infer<typeof penaltyCase>;
+type PenaltyRow = z.infer<typeof penaltyRow>;
+
+function penaltyExpect(c: PenaltyCase) {
+  const bps = poolScorePenaltyBps({
+    depthUsd: c.depth_known ? c.depth_usd : null,
+    turnoverMilli: c.turnover_milli,
+    volume24hUsd: c.volume24h_usd,
+    feeRateBps: c.fees_measured ? c.fee_bps : null,
+    feeRateCeilingBps: c.fee_ceiling_bps,
+    ageHours: c.age_known ? c.age_hours : null,
+    snapshotsProvided: c.snapshots_provided,
+    validSnapshotCount: c.valid_snapshots,
+  }).bps;
+  return { penaltyBps: bps, finalCenti: poolScoreFinalCenti(c.weighted_centi, bps) };
+}
+
+const poolScore = {
+  id: "pool-score",
+  fixture: "fixtures/pool-score-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z.object({ cases: z.array(penaltyCase).min(1) }).safeParse(JSON.parse(text));
+    if (!parsed.success) return [`pool-score fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.cases) {
+      const want = penaltyExpect(c);
+      if (want.penaltyBps !== c.expectedPenaltyBps || want.finalCenti !== c.expectedFinalCenti) {
+        stale.push(
+          `${c.name}: TS now bps=${want.penaltyBps} centi=${want.finalCenti}, fixture bps=${c.expectedPenaltyBps} centi=${c.expectedFinalCenti}`,
+        );
+      }
+    }
+    return stale;
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(penaltyCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(penaltyRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`pool-score blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: PenaltyRow | undefined = rows.data[i];
+      const want = penaltyExpect(c);
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      const diffs: Diff[] = [];
+      if (got.penaltyBps !== want.penaltyBps)
+        diffs.push(`${c.name}.penaltyBps: blood ${got.penaltyBps} ts ${want.penaltyBps}`);
+      if (got.finalCenti !== want.finalCenti)
+        diffs.push(`${c.name}.finalCenti: blood ${got.finalCenti} ts ${want.finalCenti}`);
+      return diffs;
+    });
+  },
+};
+
+// ─── Family: exit cooldown + consecutive-loss state ─────────────────────────
+
+const cooldownCase = z.object({
   name: z.string(),
-  penaltyBps: z.number(),
-  finalCenti: z.number(),
-  finalScore: z.number().optional(),
+  is_oor: z.boolean(),
+  consecutive_oor_exits: z.number(),
+  oor_ms: z.number(),
+  repeat_ms: z.number(),
+  max_exits: z.number(),
+  merge_existing_until: z.number(),
+  merge_candidate_until: z.number(),
+  merge_existing_count: z.number(),
+  merge_candidate_count: z.number(),
+  max_losses: z.number(),
+  observations: z.array(z.number()),
+  expectedCooldownMs: z.number(),
+  expectedNextOorExitCount: z.number(),
+  expectedMergeUntil: z.number(),
+  expectedMergeOorCount: z.number(),
+  expectedMergeKeepsExistingReason: z.boolean(),
+  expectedStreak: z.number(),
+  expectedTrips: z.boolean(),
 });
 
-const bloodOutputSchema = z.array(bloodRowSchema);
+const cooldownRow = z.object({
+  name: z.string(),
+  cooldownMs: z.number(),
+  nextOorExitCount: z.number(),
+  mergeUntil: z.number(),
+  mergeOorCount: z.number(),
+  mergeKeepsExistingReason: z.boolean(),
+  streak: z.number(),
+  trips: z.boolean(),
+});
 
-function loadCases(): ReadonlyArray<FixtureRow> {
-  const parsed = fixtureSchema.safeParse(JSON.parse(readFileSync(FIXTURE, "utf8")));
-  if (!parsed.success) {
-    throw new Error(`fixture is malformed (${FIXTURE}): ${parsed.error.message}`);
-  }
-  return parsed.data.cases;
+type CooldownCase = z.infer<typeof cooldownCase>;
+type CooldownRow = z.infer<typeof cooldownRow>;
+
+interface CooldownExpectation {
+  readonly cooldownMs: number;
+  readonly nextOorExitCount: number;
+  readonly mergeUntil: number;
+  readonly mergeOorCount: number;
+  readonly mergeKeepsExistingReason: boolean;
+  readonly streak: number;
+  readonly trips: boolean;
 }
 
-/** Check 1: the fixture is still a snapshot of current TypeScript behaviour. */
-function checkFixtureFreshness(cases: ReadonlyArray<FixtureRow>): string[] {
-  const stale: string[] = [];
-  for (const c of cases) {
-    const bps = poolScorePenaltyBps({
-      depthUsd: c.depth_known ? c.depth_usd : null,
-      turnoverMilli: c.turnover_milli,
-      volume24hUsd: c.volume24h_usd,
-      feeRateBps: c.fees_measured ? c.fee_bps : null,
-      feeRateCeilingBps: c.fee_ceiling_bps,
-      ageHours: c.age_known ? c.age_hours : null,
-      snapshotsProvided: c.snapshots_provided,
-      validSnapshotCount: c.valid_snapshots,
-    }).bps;
-    const centi = poolScoreFinalCenti(c.weighted_centi, bps);
-    if (bps !== c.expectedPenaltyBps || centi !== c.expectedFinalCenti) {
-      stale.push(
-        `${c.name}: TS now says bps=${bps} centi=${centi}, fixture says bps=${c.expectedPenaltyBps} centi=${c.expectedFinalCenti}`,
-      );
+/** Observed ledger codes -> the realized values the live detector reads. */
+function observationsOf(c: CooldownCase) {
+  return c.observations.map((code, i) => ({
+    positionId: `pos-${1_000 + i}`,
+    poolAddress: "MainPool111111111111111111111111111111111",
+    realizedPnlUsd: code === 0 ? null : code === 1 ? -1 : 0,
+  }));
+}
+
+/** Largest `maxConsecLosses` the live detector still trips on = the priced-loss streak. */
+function streakOf(observations: ReturnType<typeof observationsOf>): number {
+  for (let limit = observations.length + 1; limit >= 1; limit -= 1) {
+    if (findConsecutiveLossTrips(observations, { maxConsecLosses: limit }).length > 0) return limit;
+  }
+  return 0;
+}
+
+function cooldownExpect(c: CooldownCase): CooldownExpectation {
+  const merged = mergePoolCooldown(
+    {
+      poolAddress: "ExistingPool111111111111111111111111111111",
+      cooldownUntil: c.merge_existing_until,
+      reason: "oor",
+      consecutiveOorExits: c.merge_existing_count,
+    },
+    {
+      poolAddress: "CandidatePool111111111111111111111111111111",
+      cooldownUntil: c.merge_candidate_until,
+      reason: "low-yield",
+      consecutiveOorExits: c.merge_candidate_count,
+    },
+  );
+  const observations = observationsOf(c);
+  return {
+    cooldownMs: computeCooldownForExit({
+      trigger: c.is_oor ? "oor" : "low-yield",
+      consecutiveOorExits: c.consecutive_oor_exits,
+      config: {
+        oorCooldownMs: c.oor_ms,
+        repeatOorCooldownMs: c.repeat_ms,
+        maxOorCooldownExits: c.max_exits,
+        feeDensityCooldowns: false,
+        feeDensityCooldownMinMs: 1_800_000,
+        feeDensityHighPct: 2,
+        feeDensityLowPct: 0.25,
+      },
+      feeDensityPerDay: null,
+    }),
+    nextOorExitCount: nextOorExitCount(c.is_oor ? "oor" : "low-yield", c.consecutive_oor_exits),
+    mergeUntil: merged.cooldownUntil,
+    mergeOorCount: merged.consecutiveOorExits,
+    mergeKeepsExistingReason: merged.reason === "oor",
+    streak: streakOf(observations),
+    trips: findConsecutiveLossTrips(observations, { maxConsecLosses: c.max_losses }).length > 0,
+  };
+}
+
+function cooldownStale(c: CooldownCase, want: CooldownExpectation): Diff[] {
+  const checks: ReadonlyArray<readonly [string, number | boolean, number | boolean]> = [
+    ["cooldownMs", want.cooldownMs, c.expectedCooldownMs],
+    ["nextOorExitCount", want.nextOorExitCount, c.expectedNextOorExitCount],
+    ["mergeUntil", want.mergeUntil, c.expectedMergeUntil],
+    ["mergeOorCount", want.mergeOorCount, c.expectedMergeOorCount],
+    ["mergeKeepsExistingReason", want.mergeKeepsExistingReason, c.expectedMergeKeepsExistingReason],
+    ["streak", want.streak, c.expectedStreak],
+    ["trips", want.trips, c.expectedTrips],
+  ];
+  return checks
+    .filter(([, now, stored]) => now !== stored)
+    .map(
+      ([field, now, stored]) =>
+        `${c.name}.${field}: TS now ${String(now)}, fixture ${String(stored)}`,
+    );
+}
+
+const cooldown = {
+  id: "cooldown",
+  fixture: "fixtures/cooldown-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z.object({ cases: z.array(cooldownCase).min(1) }).safeParse(JSON.parse(text));
+    if (!parsed.success) return [`cooldown fixture malformed: ${parsed.error.message}`];
+    return parsed.data.cases.flatMap((c) => cooldownStale(c, cooldownExpect(c)));
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(cooldownCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(cooldownRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`cooldown blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: CooldownRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      return cooldownDiffs(c, got, cooldownExpect(c));
+    });
+  },
+};
+
+// ─── Family: settlement dyadic probe ────────────────────────────────────────
+
+const probeCase = z.object({
+  name: z.string(),
+  amount: z.number(),
+  divisor: z.number(),
+  previous: z.number(),
+  expectedChunk: z.number(),
+  expectedRemainder: z.number(),
+  expectedUsable: z.boolean(),
+  expectedChunks: z.array(z.number()),
+});
+
+const probeRow = z.object({
+  name: z.string(),
+  chunk: z.number(),
+  remainder: z.number(),
+  usable: z.boolean(),
+  chunks: z.array(z.number()),
+});
+
+type ProbeCase = z.infer<typeof probeCase>;
+type ProbeRow = z.infer<typeof probeRow>;
+
+interface ProbeExpectation {
+  readonly chunk: number;
+  readonly remainder: number;
+  readonly usable: boolean;
+  readonly chunks: ReadonlyArray<number>;
+}
+
+function probeExpect(c: ProbeCase): ProbeExpectation {
+  const amount = BigInt(c.amount);
+  const chunk = settlementProbeChunk(amount, c.divisor);
+  return {
+    chunk: Number(chunk),
+    remainder: Number(settlementProbeRemainder(amount, chunk)),
+    usable: isUsableProbeChunk(chunk, amount, BigInt(c.previous)),
+    chunks: SETTLEMENT_IMPACT_PROBE_DIVISORS.map((d) => settlementProbeChunk(amount, d))
+      .filter((probe) => isUsableProbeChunk(probe, amount, 0n))
+      .map((probe) => Number(probe)),
+  };
+}
+
+function sameList(a: ReadonlyArray<number>, b: ReadonlyArray<number>): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+const probe = {
+  id: "probe",
+  fixture: "fixtures/probe-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z.object({ cases: z.array(probeCase).min(1) }).safeParse(JSON.parse(text));
+    if (!parsed.success) return [`probe fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.cases) {
+      const want = probeExpect(c);
+      const stored: ProbeExpectation = {
+        chunk: c.expectedChunk,
+        remainder: c.expectedRemainder,
+        usable: c.expectedUsable,
+        chunks: c.expectedChunks,
+      };
+      if (stored.chunk !== want.chunk)
+        stale.push(`${c.name}.chunk: TS now ${want.chunk}, fixture ${stored.chunk}`);
+      if (stored.remainder !== want.remainder) {
+        stale.push(`${c.name}.remainder: TS now ${want.remainder}, fixture ${stored.remainder}`);
+      }
+      if (stored.usable !== want.usable)
+        stale.push(`${c.name}.usable: TS now ${want.usable}, fixture ${stored.usable}`);
+      if (!sameList(stored.chunks, want.chunks)) {
+        stale.push(
+          `${c.name}.chunks: TS now ${want.chunks.join(",")}, fixture ${stored.chunks.join(",")}`,
+        );
+      }
     }
-  }
-  return stale;
+    return stale;
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(probeCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(probeRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`probe blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: ProbeRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      const want = probeExpect(c);
+      const diffs: Diff[] = [];
+      if (got.chunk !== want.chunk)
+        diffs.push(`${c.name}.chunk: blood ${got.chunk} ts ${want.chunk}`);
+      if (got.remainder !== want.remainder)
+        diffs.push(`${c.name}.remainder: blood ${got.remainder} ts ${want.remainder}`);
+      if (got.usable !== want.usable)
+        diffs.push(`${c.name}.usable: blood ${got.usable} ts ${want.usable}`);
+      if (!sameList(got.chunks, want.chunks)) {
+        diffs.push(`${c.name}.chunks: blood ${got.chunks.join(",")} ts ${want.chunks.join(",")}`);
+      }
+      return diffs;
+    });
+  },
+};
+
+function cooldownDiffs(c: CooldownCase, got: CooldownRow, want: CooldownExpectation): Diff[] {
+  // `cooldownMs` is the OOR ladder only; the low-yield fee-density branch is not ported
+  // (docs/blood-migration.md, the float boundary).
+  const checks: ReadonlyArray<readonly [string, number | boolean, number | boolean]> = [
+    ["cooldownMs", got.cooldownMs, want.cooldownMs],
+    ["nextOorExitCount", got.nextOorExitCount, want.nextOorExitCount],
+    ["mergeUntil", got.mergeUntil, want.mergeUntil],
+    ["mergeOorCount", got.mergeOorCount, want.mergeOorCount],
+    ["mergeKeepsExistingReason", got.mergeKeepsExistingReason, want.mergeKeepsExistingReason],
+    ["streak", got.streak, want.streak],
+    ["trips", got.trips, want.trips],
+  ];
+  return checks
+    .filter(([field, blood, ts]) =>
+      field === "cooldownMs" ? c.is_oor && blood !== ts : blood !== ts,
+    )
+    .map(([field, blood, ts]) => `${c.name}.${field}: blood ${String(blood)} ts ${String(ts)}`);
 }
+
+const FAMILIES = [poolScore, cooldown, probe];
 
 function hasBlood(): boolean {
   try {
@@ -141,64 +433,31 @@ function resolveBinary(rebuild: boolean): string | undefined {
   return existsSync(BUILT_BIN) ? BUILT_BIN : undefined;
 }
 
-function loadBloodRows(path: string): ReadonlyArray<BloodRow> {
-  const parsed = bloodOutputSchema.safeParse(JSON.parse(readFileSync(path, "utf8")));
-  if (!parsed.success) {
-    throw new Error(`blood output is malformed (${path}): ${parsed.error.message}`);
-  }
-  return parsed.data;
-}
-
-/** Check 2: the Blood binary answers the same for every row. */
-function checkBlood(bin: string, cases: ReadonlyArray<FixtureRow>): string[] {
-  const dir = mkdtempSync(join(tmpdir(), "blood-parity-"));
-  const out = join(dir, "results.json");
-  const started = Date.now();
-  execFileSync(bin, [FIXTURE, out], { encoding: "utf8", timeout: 120_000, stdio: "pipe" });
-  const runMs = Date.now() - started;
-  const rows = loadBloodRows(out);
-  process.stdout.write(
-    `blood run: ${rows.length} rows in ${runMs}ms (${(rows.length / Math.max(runMs, 1)).toFixed(1)}k rows/s)\n`,
-  );
-  if (rows.length !== cases.length) {
-    return [`row count: blood=${rows.length} fixture=${cases.length}`];
-  }
-  const diffs: string[] = [];
-  for (const [i, expected] of cases.entries()) {
-    const got = rows[i];
-    if (!got) {
-      diffs.push(`row ${i} (${expected.name}): blood returned no row`);
-      continue;
-    }
-    if (got.name !== expected.name) {
-      diffs.push(`row ${i}: name order blood=${got.name} fixture=${expected.name}`);
-      continue;
-    }
-    if (got.penaltyBps !== expected.expectedPenaltyBps) {
-      diffs.push(
-        `${expected.name}: penaltyBps blood=${got.penaltyBps} ts=${expected.expectedPenaltyBps}`,
-      );
-    }
-    if (got.finalCenti !== expected.expectedFinalCenti) {
-      diffs.push(
-        `${expected.name}: finalCenti blood=${got.finalCenti} ts=${expected.expectedFinalCenti}`,
-      );
-    }
-  }
-  return diffs;
-}
-
-function report(kind: string, diffs: ReadonlyArray<string>): boolean {
+function report(label: string, diffs: ReadonlyArray<Diff>): boolean {
   if (diffs.length === 0) return true;
-  process.stderr.write(`${kind}: ${diffs.length} mismatch(es)\n`);
+  process.stderr.write(`${label}: ${diffs.length} mismatch(es)\n`);
   for (const d of diffs.slice(0, 20)) process.stderr.write(`  ${d}\n`);
   if (diffs.length > 20) process.stderr.write(`  ... ${diffs.length - 20} more\n`);
   return false;
 }
 
-const cases = loadCases();
-const stale = checkFixtureFreshness(cases);
-const okFixture = report("fixture staleness", stale);
+const requested = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+const selected = FAMILIES.filter((f) => requested.length === 0 || requested.includes(f.id));
+if (selected.length === 0) {
+  process.stderr.write(`no such kernel family: ${requested.join(", ")}\n`);
+  process.exit(2);
+}
+
+const fixtures = new Map<string, string>(
+  selected.map((f) => [f.id, readFileSync(join(PACKAGE_DIR, f.fixture), "utf8")]),
+);
+
+let ok = true;
+for (const family of selected) {
+  ok =
+    report(`${family.id} fixture staleness`, family.checkFixture(fixtures.get(family.id) ?? "")) &&
+    ok;
+}
 
 const bin = resolveBinary(process.argv.includes("--build"));
 if (!bin) {
@@ -210,16 +469,18 @@ if (!bin) {
   process.stdout.write(
     `SKIP: ${why} — Blood parity NOT proven by this run. Install Blood (https://blood-lang.org) or set BLOOD_BIN.\n`,
   );
-  process.exit(okFixture ? 0 : 1);
+  process.exit(ok ? 0 : 1);
 }
 
-const diffs = checkBlood(bin, cases);
-const okBlood = report("blood parity", diffs);
+for (const family of selected) {
+  const output = bloodOutput(bin, family.id, family.fixture);
+  ok =
+    report(`${family.id} blood parity`, family.compare(fixtures.get(family.id) ?? "", output)) &&
+    ok;
+}
 
-if (okFixture && okBlood) {
-  process.stdout.write(
-    `OK: ${cases.length} cases agree across TS and Blood (penalty bps + final centi)\n`,
-  );
+if (ok) {
+  process.stdout.write(`OK: ${selected.map((f) => f.id).join(" + ")} agree across TS and Blood\n`);
   process.exit(0);
 }
 process.exit(1);

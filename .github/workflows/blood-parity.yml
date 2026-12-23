@@ -70,11 +70,13 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           blood --version
 
-      - name: Fixture table is in sync with the TS oracle
+      - name: Fixture tables are in sync with the TS oracles
         continue-on-error: true
         run: |
           bun run scripts/blood/gen-pool-score-fixtures.ts
-          git diff --exit-code native/blood/fixtures/pool-score-cases.json
+          bun run scripts/blood/gen-cooldown-fixtures.ts
+          bun run scripts/blood/gen-probe-fixtures.ts
+          git diff --exit-code native/blood/fixtures/
 
       - name: Blood kernels check + test + lint
         continue-on-error: true
@@ -84,7 +86,7 @@ jobs:
           blood test .
           blood lint .
 
-      - name: TS <-> Blood parity over the fixture table
+      - name: TS <-> Blood parity over the fixture tables
         continue-on-error: true
         env:
           BLOOD_PARITY_REQUIRED: "1"
