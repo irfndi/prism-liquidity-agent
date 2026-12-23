@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { Effect } from "effect";
 import { AdapterService, ConfigService, DbService } from "../engine/services.js";
 import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";
+import type { LpScoreLeverReport } from "../engine/lp-score-levers.js";
 import type { ReportLpScoreBlock } from "../engine/lp-score.js";
 import {
   attachLpScoreSnapshots,
@@ -197,6 +198,55 @@ function formatLpScoreLine(
   );
 }
 
+function formatLeverNumber(value: number | null, digits = 2): string {
+  return value === null ? "n/a" : value.toFixed(digits);
+}
+
+function formatLeverPointsPerUnit(points: number | null, unit: string): string {
+  if (points === null) return "n/a";
+  const sign = points > 0 ? "+" : "";
+  return `${sign}${points.toFixed(2)} pts/${unit}`;
+}
+
+function formatLeverSensitivitySection(levers: LpScoreLeverReport, label: string): string[] {
+  const lines = [
+    `LP score levers (${label}; non-official, read-only — gap vs the external Fabriq snapshot, ` +
+      `sensitivity = weighted points per unit of input on Prism's own curve)`,
+    `  external basis: ${levers.externalSnapshot.source}`,
+  ];
+  for (const dimension of levers.dimensions) {
+    const gap =
+      dimension.weightedGapPoints === null
+        ? "gap n/a"
+        : `gap ${dimension.weightedGapPoints.toFixed(1)} weighted pts`;
+    const fabriq =
+      dimension.externalScore === null ? "n/a" : formatLeverNumber(dimension.externalScore, 1);
+    const prism = formatLeverNumber(dimension.prismScore, 1);
+    lines.push(
+      `  ${dimension.label.padEnd(18)} fabriq ${fabriq.padStart(5)} · prism ${prism.padStart(5)} · ` +
+        `target ${formatLeverNumber(dimension.benchmarkScore, 1).padStart(5)} (w ${dimension.weight.toFixed(2)}, ${gap}) · ` +
+        `${dimension.curve} · ${formatLeverPointsPerUnit(dimension.pointsPerDriverUnit, dimension.driver.unit)} of ${dimension.driver.key}` +
+        (dimension.driver.requiredForBenchmark === null
+          ? ""
+          : ` · target needs ${formatLeverNumber(dimension.driver.requiredForBenchmark, 2)}`),
+    );
+  }
+  const top = levers.backlog.slice(0, 6);
+  if (top.length > 0) {
+    lines.push(
+      "  ranked backlog (real engine knobs; expected points are curve-derived under each assumption):",
+    );
+    for (const item of top) {
+      const points = item.expectedPoints === null ? "n/a" : `+${item.expectedPoints.toFixed(1)}`;
+      const tag = item.speculative ? " [SPECULATIVE]" : ` [${item.confidence}]`;
+      lines.push(
+        `    #${item.rank} ${item.dimension} · ${points} pts${tag} — ${item.action} (${item.engineKnob})`,
+      );
+    }
+  }
+  return lines;
+}
+
 function formatLpScoreSection(lpScore: ReportLpScoreBlock): string[] {
   const windowLines = (window: ReportLpScoreBlock["windows"]["trailing7d"], label: string) => [
     formatLpScoreLine(`SOL (${label})`, "sol", window.sol),
@@ -218,6 +268,7 @@ function formatLpScoreSection(lpScore: ReportLpScoreBlock): string[] {
     ...windowLines(lpScore.windows.trailing7d, "7d"),
     ...windowLines(lpScore.windows.trailing30d, "30d"),
   ];
+  lines.push(...formatLeverSensitivitySection(lpScore.levers.usd, "USD"));
   if (lpScore.snapshotComparisons !== undefined && lpScore.snapshotComparisons.length > 0) {
     lines.push(...formatLpScoreSnapshotComparisons(lpScore.snapshotComparisons));
   }

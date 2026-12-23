@@ -5,6 +5,7 @@
  * contract free of circular module edges.
  */
 import type { QuarantineReason } from "./ledger-classification.js";
+import type { LpScoreLeverReport } from "./lp-score-levers.js";
 
 export type LpScoreCurrency = "usd" | "sol";
 export type LpScoreModelVersion = "prism-lp-diagnostic-v2";
@@ -225,6 +226,15 @@ export interface ReportLpScoreBlock {
   readonly activeScope: LpScoreActiveScope;
   readonly policyCoverage: LpScorePolicyCoverage;
   readonly calibration: LpScoreCalibration;
+  /**
+   * Per-dimension lever audit + ranked backlog (non-official, read-only): what
+   * moves each dimension, today's input values, weighted points per unit of
+   * input, and the input level the documented benchmark needs.
+   */
+  readonly levers: {
+    readonly usd: LpScoreLeverReport;
+    readonly sol: LpScoreLeverReport;
+  };
   /** Populated by the CLI when a manual Fabriq snapshot file is supplied. */
   readonly snapshotComparisons?: ReadonlyArray<LpScoreSnapshotComparison> | undefined;
 }

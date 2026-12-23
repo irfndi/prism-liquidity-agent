@@ -50,6 +50,35 @@ These curves remain heuristics: re-calibrate against imported snapshots before
 treating deltas as formula error. Prism's ledger includes modeled close costs
 that Fabriq excludes, and coverage cohorts can differ.
 
+## Lever report (what moves each dimension)
+
+`prism report` also emits `lpScore.levers.{usd,sol}` — an additive, read-only,
+explicitly non-official audit of the five curves:
+
+- **Gap basis.** Missing points are measured against the latest external Fabriq
+  snapshot (`lpScore.levers.*.externalSnapshot`: 2026-12-23, total 24/100 —
+  profit <0.01, capital 8, fee 1, consistency 76, loss 73) and the public
+  healthy-LP example (profit ~20, capital 87, fee ~60.5, consistency 86, loss
+  78), NOT against Prism's own curve alone. The two disagree on this ledger
+  (Prism's v2 capital-efficiency curve saturates at 100 because its denominator
+  is window capital-at-work, while Fabriq reports 8 for the same account), and
+  the external number is what the score is actually judged by. A
+  cross-implementation gap is a direction-and-magnitude proxy: Fabriq does not
+  publish its curves.
+- **Sensitivity.** `pointsPerDriverUnit` is the exact derivative of the Prism
+  v2 curve (weighted by the Fabriq dimension weight) evaluated at the level
+  Fabriq reports, so it cannot drift from the score it claims to move, and a
+  curve that saturates at 100 while Fabriq reads 8 does not flatten the lever.
+  `driver.requiredForBenchmark` inverts the same curve at the target score.
+- **Backlog.** Ranked items name real config keys / gates / lanes
+  (`FEE_DECAY_EXIT_*`, `POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES`,
+  `MAX_ENTRY_SIZE_PCT`, `MIN_ENTRY_SIZE_USD`, `TRAILING_STOP_PCT`,
+  `LAUNCH_EXIT_DRAWDOWN_PCT`, `ENTRY_VOLUME_AUTH_MIN`,
+  `MARKET_SCAN_MIN_FEE_APR`, `SETTLEMENT_MAX_IMPACT_PCT`, …) and label every
+  item `measured`, `heuristic` or `speculative`; `expectedPoints` is null
+  whenever the input delta is not measurable, never guessed. Nothing in the
+  engine reads this block: it changes no trading behaviour.
+
 ## Coverage, active scope, and policy coverage
 
 - **Closed-only default.** `scope: "closed-only"` is the Fabriq-documented

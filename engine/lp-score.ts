@@ -99,6 +99,12 @@ import type {
   ReportLpScoreWindowBlock,
   ReportLpScoreWindowLabel,
 } from "./lp-score-types.js";
+import {
+  LP_SCORE_CURVES,
+  LP_SCORE_QUALIFYING_PROFIT,
+  LP_SCORE_WEIGHTS,
+} from "./lp-score-curves.js";
+import { buildLpScoreLevers } from "./lp-score-levers.js";
 
 export type {
   LpScoreActiveScope,
@@ -125,19 +131,6 @@ const LP_SCORE_CALIBRATION_PROFILE = "fabriq-snapshot-2026-12-21";
 const LP_SCORE_DUST_USD = 10;
 const LP_SCORE_NEUTRAL_PNL_FRACTION = 0.0001;
 const LP_SCORE_REQUIRED_ACTIVE_WEEKS = 4;
-const LP_SCORE_WEIGHTS = {
-  profitEarned: 0.3,
-  capitalEfficiency: 0.2,
-  feeEfficiency: 0.2,
-  consistency: 0.15,
-  lossControl: 0.15,
-} as const;
-const LP_SCORE_REFERENCE_PROFIT = { usd: 100, sol: 1 } as const;
-/** Fabriq's 30-day comparison/ranking qualifying-profit floor (diagnostic target only). */
-const LP_SCORE_QUALIFYING_PROFIT = { usd: 100, sol: 1 } as const;
-const LP_SCORE_REFERENCE_RETURN_PCT = 10;
-const LP_SCORE_CONSISTENCY_CURVE_EXPONENT = 0.45;
-const LP_SCORE_LOSS_CONTROL_DECAY_PCT = 3.5;
 const LP_SCORE_FABRIQ_POLICY_RULE = "one token Jupiter-verified and the other organic score > 30";
 const LP_SCORE_POLICY_COVERAGE_NOTE =
   "Prism does not persist per-position Jupiter verification/organic-score snapshots, so Fabriq " +
@@ -651,37 +644,13 @@ function realizedMaxDrawdown(rows: ReadonlyArray<ScoredRow>): number {
   return maxDrawdown;
 }
 
-function saturatingScore(value: number, reference: number): number {
-  return 100 * (1 - Math.exp(-Math.max(value, 0) / reference));
-}
-
-/**
- * v2 fee-efficiency partial-credit curve: fees retained after liquidity losses
- * over fees + positive non-fee profit. Gives partial credit at break-even /
- * net-negative months when fees survived IL (never a binary zero because net
- * PnL <= 0), while rewards-only or IL-erased fees score near 0.
- */
-function feeEfficiencyScore(input: {
-  readonly fees: number;
-  readonly rewards: number;
-  readonly liquidityPnl: number;
-}): number {
-  const fees = Math.max(input.fees, 0);
-  const liquidityPnl = Number.isFinite(input.liquidityPnl) ? input.liquidityPnl : 0;
-  const rewards = Math.max(input.rewards, 0);
-  const retainedFees = Math.max(0, fees + Math.min(liquidityPnl, 0));
-  const denominator = fees + Math.max(liquidityPnl, 0) + rewards;
-  if (!(denominator > 0)) return 0;
-  return 100 * clamp01(retainedFees / denominator);
-}
-
 function consistencyScore(winRateFraction: number, rows: ReadonlyArray<ScoredRow>): number {
   const poolEvenness = groupProfitEvenness(rows, (row) => row.poolAddress);
   const dayEvenness = groupProfitEvenness(rows, (row) => utcDayKey(row.closeMs));
   const raw = 0.6 * winRateFraction + 0.2 * poolEvenness + 0.2 * dayEvenness;
   // Concave partial-credit curve calibrated to the external snapshot anchor
   // (65.81 raw -> ~83 displayed by Fabriq); monotonic, 0->0, 1->100.
-  return 100 * Math.pow(clamp01(raw), LP_SCORE_CONSISTENCY_CURVE_EXPONENT);
+  return LP_SCORE_CURVES.consistency(raw);
 }
 
 function evidenceForRows(
@@ -762,11 +731,6 @@ function retainedFeeFraction(fees: number, liquidityPnl: number): number | null 
 
 function feeShareFraction(netPnl: number, fees: number): number | null {
   return netPnl > 0 ? clamp01(fees / netPnl) : null;
-}
-
-function capitalEfficiencyScore(returnOnCapitalPct: number | null): number | null {
-  if (returnOnCapitalPct === null) return null;
-  return saturatingScore(returnOnCapitalPct, LP_SCORE_REFERENCE_RETURN_PCT);
 }
 
 function roundOrNull(value: number | null): number | null {
@@ -869,15 +833,15 @@ function initialScore(
   // - fee efficiency is retained fees after liquidity losses / positive profit
   //   pool; consistency uses the concave partial-credit transform; loss
   //   control decays against the snapshot-anchored 3.5% worst-depth reference.
-  const profitEarned = saturatingScore(totals.grossProfit, LP_SCORE_REFERENCE_PROFIT[currency]);
-  const capitalEfficiency = capitalEfficiencyScore(capitalEfficiencyReturnPct);
-  const feeEfficiency = feeEfficiencyScore({
+  const profitEarned = LP_SCORE_CURVES.profit(totals.grossProfit, currency);
+  const capitalEfficiency = LP_SCORE_CURVES.capitalEfficiency(capitalEfficiencyReturnPct);
+  const feeEfficiency = LP_SCORE_CURVES.feeEfficiency({
     fees: totals.fees,
     rewards: totals.rewards,
     liquidityPnl,
   });
   const consistency = consistencyScore(winRateFraction, rows);
-  const lossControl = 100 * Math.exp(-worstDepthPct / LP_SCORE_LOSS_CONTROL_DECAY_PCT);
+  const lossControl = LP_SCORE_CURVES.lossControl(worstDepthPct);
   const dimensions: LpScoreDimensions = {
     profitEarned: round2(profitEarned),
     capitalEfficiency: roundOrNull(capitalEfficiency),
@@ -1160,27 +1124,33 @@ export function buildReportLpScore(
   const now = sanitizeNowMs(nowMs);
   const { fromMs, toMs } = utcMonthToDateWindow(now);
   const includeOpenPositions = options.includeOpenPositions === true;
+  const sol = computeLpScore({
+    positions,
+    openPositions,
+    currency: "sol",
+    fromMs,
+    toMs: nowMs,
+    includeOpenPositions,
+  });
+  const usd = computeLpScore({
+    positions,
+    openPositions,
+    currency: "usd",
+    fromMs,
+    toMs: nowMs,
+    includeOpenPositions,
+  });
   return {
     modelVersion: LP_SCORE_MODEL_VERSION,
     official: false,
     note: LP_SCORE_NOTE,
     period: { fromMs, toMs, label: "month-to-date-utc" },
-    sol: computeLpScore({
-      positions,
-      openPositions,
-      currency: "sol",
-      fromMs,
-      toMs,
-      includeOpenPositions,
-    }),
-    usd: computeLpScore({
-      positions,
-      openPositions,
-      currency: "usd",
-      fromMs,
-      toMs,
-      includeOpenPositions,
-    }),
+    sol,
+    usd,
+    levers: {
+      usd: buildLpScoreLevers(usd),
+      sol: buildLpScoreLevers(sol),
+    },
     windows: {
       trailing7d: trailingWindowBlock(
         positions,
