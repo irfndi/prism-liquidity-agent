@@ -695,3 +695,39 @@ export function formatCapitalPolicyAuditRow(policy: CapitalPolicy): string {
   }
   return formatDerivedAuditRow(policy);
 }
+
+/**
+ * Entry ceiling for the conservative lane while a derived policy is live.
+ *
+ * `MAX_ENTRY_SIZE_PCT` is a FIXED fraction of equity (default 5 %), a constant
+ * that cannot adapt; the derived ticket is
+ * `clamp(equity x perPositionPct, overheadFloor, staticCeiling)` and therefore
+ * sits at or ABOVE the overhead floor by construction. Wiring them with a
+ * `min(...)` made the two contradict each other wherever
+ * `overheadFloor > equity x MAX_ENTRY_SIZE_PCT`: on a $127 book at the shipped
+ * 5 % default that is a $6.35 ceiling against a $43.72 floor, so every ENTER was
+ * refused at [entry-size] and the policy could only ever shrink a trade, never
+ * size one at its own ticket (measured, HOME-363: 30 consecutive refusals and
+ * 0 entries in a 22-minute arm).
+ *
+ * A DERIVED policy therefore governs the ceiling: its per-position percentage is
+ * the operator's sizing input and its overhead floor is the measured one, both
+ * already clamped by `MAX_ENTRY_SIZE_USD`. `off` and `refused` leave the
+ * percentage ceiling untouched — a policy with no ticket to offer must never
+ * widen a request.
+ */
+export function resolvePolicyEntryCeilingUsd(input: {
+  readonly policy: CapitalPolicy;
+  readonly percentageCeilingUsd: number;
+}): number {
+  // Infinity is the documented "percentage ceiling off" value from
+  // `dynamicMaxEntrySizeUsd` and must pass through untouched; NaN/invalid is the
+  // fail-closed empty ceiling.
+  const percentage = Number.isNaN(input.percentageCeilingUsd)
+    ? 0
+    : Math.max(0, input.percentageCeilingUsd);
+  if (input.policy.status !== "derived") return percentage;
+  const ticketUsd = input.policy.ticketUsd;
+  if (ticketUsd == null || !Number.isFinite(ticketUsd) || ticketUsd <= 0) return percentage;
+  return ticketUsd;
+}

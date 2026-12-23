@@ -31,6 +31,20 @@ interface MinTicketCapInput {
   readonly maxEntrySizePct?: number | undefined;
   readonly maxPerPoolAllocationPct: number;
   readonly equityUsd?: number | null | undefined;
+  /**
+   * The engine's EFFECTIVE minimum ticket (`Runtime.minEntrySizeUsdFor`), which
+   * AX-CAP raises to the derived overhead floor. Absent = derive from the static
+   * terms; present = the floor the execution tail will actually enforce, so the
+   * diagnosis can never name a smaller floor than the engine applies.
+   */
+  readonly minTicketOverrideUsd?: number | undefined;
+  /**
+   * The engine's EFFECTIVE entry ceiling (`Runtime.maxEntrySizeUsdFor`), which
+   * AX-CAP sets to the derived ticket while a policy is live — above the
+   * percentage ceiling where the derived overhead floor demands it. Absent =
+   * derive from the configured ceilings.
+   */
+  readonly maxEntryOverrideUsd?: number | undefined;
 }
 
 interface EntryCapConflictInput extends MinTicketCapInput {
@@ -103,6 +117,8 @@ interface ResolvedTicketBounds {
   readonly minPctBinding: boolean;
   readonly minFloorBinding: boolean;
   readonly maxPctBinding: boolean;
+  /** The AX-CAP derived floor is above every static term, so IT is the floor. */
+  readonly minPolicyBinding: boolean;
   readonly equity: number | null;
 }
 
@@ -141,12 +157,14 @@ function ticketAttributionTerms(
 function resolveTicketBounds(input: MinTicketCapInput): ResolvedTicketBounds | null {
   if (!positiveFinite(input.maxEntrySizeUsd)) return null;
   const equity = nonNegativeFinite(input.equityUsd) ? input.equityUsd : null;
-  const minTicket = effectiveEntryMinTicketUsd({
+  const staticMinTicket = effectiveEntryMinTicketUsd({
     entrySizeFloorUsd: input.entrySizeFloorUsd,
     minEntrySizeUsd: input.minEntrySizeUsd,
     minEntrySizePct: input.minEntrySizePct,
     equityUsd: equity,
   });
+  const overrideMin = positiveFinite(input.minTicketOverrideUsd) ? input.minTicketOverrideUsd : 0;
+  const minTicket = Math.max(staticMinTicket, overrideMin);
   // Attribution terms, mirroring the engine's own normalization so a message
   // can name the binding knob (never the value).
   const terms = ticketAttributionTerms(input, equity);
@@ -154,19 +172,29 @@ function resolveTicketBounds(input: MinTicketCapInput): ResolvedTicketBounds | n
     equity === null || !positiveFinite(input.maxEntrySizePct)
       ? null
       : equity * input.maxEntrySizePct;
-  const maxEntry =
+  const configuredMax =
     maxPct === null ? input.maxEntrySizeUsd : Math.min(input.maxEntrySizeUsd, maxPct);
+  // The engine's effective ceiling REPLACES the configured one (AX-CAP sets it to
+  // the derived ticket, which can sit above the percentage ceiling and below it).
+  // It is already clamped by the static MAX_ENTRY_SIZE_USD at its source.
+  const maxEntry = positiveFinite(input.maxEntryOverrideUsd)
+    ? input.maxEntryOverrideUsd
+    : configuredMax;
   return {
     minTicket,
     maxEntry,
     minPctBinding: terms.minPct > terms.staticFloor,
     minFloorBinding: terms.floor > terms.usdMin,
+    minPolicyBinding: overrideMin > staticMinTicket,
     maxPctBinding: maxPct !== null && maxPct < input.maxEntrySizeUsd,
     equity,
   };
 }
 
 function minimumLabel(input: MinTicketCapInput, bounds: ResolvedTicketBounds): string {
+  if (bounds.minPolicyBinding) {
+    return `the derived capital-policy floor (${usd(bounds.minTicket)})`;
+  }
   if (bounds.minPctBinding && positiveFinite(input.minEntrySizePct)) {
     return `MIN_ENTRY_SIZE_PCT ${pct(input.minEntrySizePct)} (${usd(bounds.minTicket)})`;
   }

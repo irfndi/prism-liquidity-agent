@@ -618,7 +618,7 @@ export function runEnterSlotPhase(
                 applyEntryPercentageCeiling(
                   launchAllocation.adjustedDepositUsd,
                   frame.portfolioValueUsd,
-                  rt.config.maxEntrySizePct,
+                  rt.percentageEntryCeilingPctFor(frame.portfolioValueUsd),
                 ),
                 capitalTicketCeilingUsd(rt, frame.portfolioValueUsd),
               );
