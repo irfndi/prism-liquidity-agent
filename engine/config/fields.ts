@@ -587,10 +587,7 @@ const RETIRED_CONFIG_KEYS: ReadonlyMap<string, string> = new Map([
   ["IDLE_REDEPLOY_THRESHOLD_USD", "the idle-redeploy lane was removed"],
   ["IDLE_REDEPLOY_MAX_SIZE_USD", "the idle-redeploy lane was removed"],
   ["IDLE_REDEPLOY_MAX_SIZE_PCT", "the idle-redeploy lane was removed"],
-  [
-    "PYTH_ENABLED",
-    "no engine code gated on it; the Pyth module is called on demand by the CLI",
-  ],
+  ["PYTH_ENABLED", "no engine code gated on it; the Pyth module is called on demand by the CLI"],
   [
     "PYTH_MAX_STALENESS_MS",
     "never reached the fetcher (it takes staleness from its caller's options)",
