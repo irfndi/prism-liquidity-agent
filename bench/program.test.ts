@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 type JsonRecord = { [key: string]: JsonValue };
-import { asOwner, makePosition } from "./helpers.js";
+import { TEST_HARVEST_GATE, asOwner, makePosition } from "./helpers.js";
 import { Effect } from "effect";
 import {
   buildPositionSnapshots,
@@ -292,6 +292,7 @@ describe("executeLive", () => {
     const result = Effect.runSync(
       executeLive(
         {
+          harvestGate: TEST_HARVEST_GATE,
           adapter: makeAdapter(),
           strategy: makeStrategy(),
           db: makeDb(),
@@ -347,6 +348,7 @@ describe("executeLive", () => {
     const result = Effect.runSync(
       executeLive(
         {
+          harvestGate: TEST_HARVEST_GATE,
           adapter,
           strategy: makeStrategy(),
           db: makeDb(),
@@ -413,6 +415,7 @@ describe("executeLive", () => {
     const result = Effect.runSync(
       executeLive(
         {
+          harvestGate: TEST_HARVEST_GATE,
           adapter: { ...makeAdapter(), enterPosition: enterPositionSpy },
           strategy: makeStrategy(),
           db: makeDb(),
@@ -456,6 +459,7 @@ describe("executeLive", () => {
     const result = Effect.runSync(
       executeLive(
         {
+          harvestGate: TEST_HARVEST_GATE,
           adapter: {
             ...makeAdapter(),
             enterPosition: () =>
@@ -537,6 +541,7 @@ describe("executeLive", () => {
       const result = Effect.runSync(
         executeLive(
           {
+            harvestGate: TEST_HARVEST_GATE,
             adapter: {
               ...makeAdapter(),
               enterPosition: () =>
@@ -626,7 +631,17 @@ describe("executePaper paper/live parity", () => {
 
     const result = Effect.runSync(
       executePaper(
-        { db, trackedPositions, strategy, entryStrategySpec: "spot", entryRangeHalfWidth: 34 },
+        {
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+          db,
+          trackedPositions,
+          strategy,
+          entryStrategySpec: "spot",
+          entryRangeHalfWidth: 34,
+        },
         // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
         {
           action: "ENTER",
@@ -683,6 +698,11 @@ describe("executePaper paper/live parity", () => {
     const result = Effect.runSync(
       executePaper(
         {
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+
           db,
           trackedPositions,
           strategy,
@@ -741,6 +761,11 @@ describe("executePaper paper/live parity", () => {
     const result = Effect.runSync(
       executePaper(
         {
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+
           db,
           trackedPositions,
           strategy,
@@ -826,6 +851,11 @@ describe("executePaper paper/live parity", () => {
     const result = Effect.runSync(
       executePaper(
         {
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+
           db,
           trackedPositions,
           strategy,
@@ -900,7 +930,16 @@ describe("executePaper paper/live parity", () => {
     const trackedPositions = new Map([[position.positionId, position]]);
     const result = Effect.runSync(
       executePaper(
-        { db, trackedPositions, strategy, entryStrategySpec: "spot" },
+        {
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+          db,
+          trackedPositions,
+          strategy,
+          entryStrategySpec: "spot",
+        },
         // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
         {
           action: "REBALANCE",

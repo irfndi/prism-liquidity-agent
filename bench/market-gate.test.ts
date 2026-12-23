@@ -15,6 +15,21 @@ import {
 } from "../engine/market-gate.js";
 import type { DiscoveredPool } from "../engine/services.js";
 
+/** Baseline market-gate thresholds for tests that vary one knob: mirrors the
+ *  config parser's operator defaults, so a partial caller is explicit. */
+const GATE_BASE = {
+  marketScanMinTvlUsd: 50_000,
+  marketScanMinTurnover: 0.02,
+  marketScanMaxTurnover: 50,
+  marketScanMinFeeApr: 100,
+  marketScanMajorMinFeeApr: 200,
+  marketScanMinHolders: 1000,
+  marketScanMinPoolAgeHours: 24,
+  marketScanMinBinStep: 2,
+  marketScanMaxBinStep: 200,
+  marketScanMaxPoolsPerPair: 2,
+} as const;
+
 const SOL = "So11111111111111111111111111111111111111112";
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const USDT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
@@ -216,7 +231,8 @@ describe("gateAndRankMarketPools", () => {
     expect(
       gateAndRankMarketPools([big], {
         ...config,
-        maxTvlUsd: resolveMarketScanConfig({ marketScanMaxTvlUsd: 500_000 }).maxTvlUsd,
+        maxTvlUsd: resolveMarketScanConfig({ ...GATE_BASE, marketScanMaxTvlUsd: 500_000 })
+          .maxTvlUsd,
       }).ranked,
     ).toHaveLength(0);
   });
@@ -837,18 +853,25 @@ describe("pair deduplication (AX-S: exact-dup collapse + per-pair cap)", () => {
     // marketScanMajorMinFeeApr: 0 — the resolved 200 major floor would reject
     // these SOL/USDC fixtures on APR before pair-cap could be observed.
     const resolved = resolveMarketScanConfig({
+      ...GATE_BASE,
+      // These fixtures are low-APR pairs: the gate's resolved fee floors are
+      // not the subject here, the pair cap is.
+      marketScanMinFeeApr: 25,
       marketScanMajorMinFeeApr: 0,
       stablecoinMints: new Set([USDC, USDT]),
     });
     expect(resolved.maxPoolsPerPair).toBe(2);
     const result = gateAndRankMarketPools(pairCluster(), resolved);
-    // Resolved minTvl is $250k (pools are $1M) and age floor fails open (no createdAtMs).
+    // The resolved $50k TVL floor passes these $1M fixtures and the age floor fails
+    // open (no createdAtMs).
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["pair-0", "pair-1", "distinct"]);
   });
 
   it("threads an explicit 0 (unlimited) through resolveMarketScanConfig", () => {
     const resolved = resolveMarketScanConfig({
+      ...GATE_BASE,
       marketScanMaxPoolsPerPair: 0,
+      marketScanMinFeeApr: 25,
       marketScanMajorMinFeeApr: 0,
       stablecoinMints: new Set([USDC, USDT]),
     });

@@ -17,17 +17,9 @@ import {
 import { isLaunchRunnerPosition, scaleInBandLeg, scaleInTopUpLegUsd } from "../launch-position.js";
 import { applyCompoundToCostBasis } from "../pnl.js";
 import { positionRangeStatsMetadataKey, resetPositionRangeStats } from "../range-stats.js";
-import {
-  type AdapterApi,
-  type DbApi,
-  type EntryPrepApi,
-  type MemoryApi,
-  type RevenueConfigApi,
-  type StrategyApi,
-} from "../services.js";
+import { type AdapterApi, type DbApi, type MemoryApi } from "../services.js";
 import {
   AgentDecision,
-  EntrySingleSidedSide,
   EntryStrategySpec,
   ExecutionOperationRecord,
   poolQuotePriceUsd,
@@ -35,7 +27,6 @@ import {
 import { logger } from "./cycle-support.js";
 import { accumulateSolFlow, solFlowValue } from "../sol-flows.js";
 import {
-  AutonomousExecutionContext,
   liveAttributionInputs,
   liveCloseCostInput,
   liveCycleSolPriceUsd,
@@ -44,6 +35,7 @@ import {
   LiveExitResultData,
   liveExitSolPrices,
 } from "./execution-context.js";
+import type { HarvestGateConfig } from "./paper-economics.js";
 import {
   checkLiveEntrySolGate,
   executeLiveEnterPosition,
@@ -273,61 +265,7 @@ function executeLiveEnterPipeline(
 }
 
 export function executeLive(
-  deps: {
-    adapter: AdapterApi;
-    strategy: StrategyApi;
-    db: DbApi;
-    revenueConfigSvc: RevenueConfigApi;
-    trackedPositions: Map<string, PositionRecord>;
-    entryPrep: EntryPrepApi;
-    solPriceUsd: number;
-    /**
-     * Full validated live cycle SOL price (USD/SOL) for SOL-denominated
-     * realized PnL: stamped as `entrySolPriceUsd` at ENTER and used as the
-     * exit SOL price at close. Callers pass the per-cycle LIVE price as-is
-     * (never the budget-capped reserve estimate); absent/invalid → SOL
-     * realized stays NULL — `solPriceUsd` (config) is not a PnL fallback.
-     */
-    cycleSolPriceUsd?: number;
-    entryStrategySpec: EntryStrategySpec;
-    entryRangeHalfWidth?: number;
-    /** Explicit asymmetric bin bounds (support-range lane); overrides symmetric resolution. */
-    entryRangeBounds?: { readonly lowerBinId: number; readonly upperBinId: number } | undefined;
-    entryDipOffsetBins?: number;
-    entrySingleSidedSide?: EntrySingleSidedSide | undefined;
-    /** Runner-lane provenance from the dispatcher (launch/runner lane only). */
-    launchRunner?: boolean;
-    reconcileRequestedPools?: Set<string>;
-    memory?: MemoryApi;
-    unpricedExitWarnedPools?: Set<string>;
-    /** Fired once when a tracked position closes via the empty-reap path
-     *  (zero withdrawn on-chain): the caller excludes the position's last
-     *  mark from the daily drawdown baseline, only when the position
-     *  predates the baseline seed instant. Absent → no correction. */
-    onEmptyReap?: (input: {
-      readonly markUsd: number;
-      readonly positionTimestampMs: number;
-      readonly positionId: string;
-    }) => Effect.Effect<void, never>;
-    autonomous?: AutonomousExecutionContext;
-    candidateId?: string;
-    /** G2 rotation-arm + yield-baseline wiring (market-runner lane). */
-    rotationArmMs?: number;
-    runnerMinFeeApr?: number;
-    entryAprPct?: number;
-    poolAprByAddress?: ReadonlyMap<string, { feeAprPct: number; tvlUsd: number }>;
-    /** G4 economic harvest gate values (executors have no AppConfig). */
-    harvestMinNetUsd?: number;
-    harvestMaxCostPct?: number;
-    harvestTxCostUsdEst?: number;
-    /** Live close costs: exit-swap cost and per-claim tx cost. Absent → 0. */
-    runnerSwapCostPct?: number;
-    feeCaptureHarvestCostUsd?: number;
-    /** Rug detection: arm `token_rug_block` on a catastrophic realized loss. */
-    rugExitLossPct?: number;
-    rugTokenBlockMs?: number;
-    stablecoinMints?: ReadonlySet<string>;
-  },
+  deps: LiveExecDeps,
   decision: AgentDecision,
   pool: {
     activeBinId: number;
@@ -416,19 +354,10 @@ function skipPendingVerificationDecision(
   });
 }
 
-/** Harvest-gate cost overrides forwarded from the executor deps (all optional). */
-function harvestGateOverrides(deps: LiveExecDeps) {
-  return {
-    ...(deps.harvestMinNetUsd !== undefined
-      ? { harvestMinNetUsd: deps.harvestMinNetUsd }
-      : undefined),
-    ...(deps.harvestMaxCostPct !== undefined
-      ? { harvestMaxCostPct: deps.harvestMaxCostPct }
-      : undefined),
-    ...(deps.harvestTxCostUsdEst !== undefined
-      ? { harvestTxCostUsdEst: deps.harvestTxCostUsdEst }
-      : undefined),
-  };
+/** Harvest-gate economics forwarded from the executor deps (all required:
+ *  the program resolves them from the validated config). */
+function harvestGateOverrides(deps: LiveExecDeps): HarvestGateConfig {
+  return deps.harvestGate;
 }
 
 /** True when a fee claim carries a platform/operator split worth reporting. */

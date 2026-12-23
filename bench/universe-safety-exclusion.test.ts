@@ -15,6 +15,21 @@ import {
   universeSafetyExclusionRejectReason,
 } from "../engine/universe-safety-exclusion.js";
 
+/** Baseline market-gate thresholds for tests that vary one knob: mirrors the
+ *  config parser's operator defaults, so a partial caller is explicit. */
+const GATE_BASE = {
+  marketScanMinTvlUsd: 50_000,
+  marketScanMinTurnover: 0.02,
+  marketScanMaxTurnover: 50,
+  marketScanMinFeeApr: 100,
+  marketScanMajorMinFeeApr: 200,
+  marketScanMinHolders: 1000,
+  marketScanMinPoolAgeHours: 24,
+  marketScanMinBinStep: 2,
+  marketScanMaxBinStep: 200,
+  marketScanMaxPoolsPerPair: 2,
+} as const;
+
 const SOL = "So11111111111111111111111111111111111111112";
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const MEME = "Meme1111111111111111111111111111111111111111";
@@ -289,12 +304,14 @@ describe("market gate with persisted safety exclusions (#591)", () => {
   });
 
   it("threads ALLOW_TRANSFER_FEE_TOKENS through resolveMarketScanConfig", () => {
-    expect(resolveMarketScanConfig({ allowTransferFeeTokens: true }).allowTransferFeeTokens).toBe(
-      true,
-    );
-    expect(resolveMarketScanConfig({ allowTransferFeeTokens: false }).allowTransferFeeTokens).toBe(
-      false,
-    );
-    expect(resolveMarketScanConfig({}).allowTransferFeeTokens).toBe(false);
+    expect(
+      resolveMarketScanConfig({ ...GATE_BASE, allowTransferFeeTokens: true })
+        .allowTransferFeeTokens,
+    ).toBe(true);
+    expect(
+      resolveMarketScanConfig({ ...GATE_BASE, allowTransferFeeTokens: false })
+        .allowTransferFeeTokens,
+    ).toBe(false);
+    expect(resolveMarketScanConfig({ ...GATE_BASE }).allowTransferFeeTokens).toBe(false);
   });
 });

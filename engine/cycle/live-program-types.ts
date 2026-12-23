@@ -444,9 +444,11 @@ export interface LiveProgramRuntime {
     runnerMinFeeApr?: number;
   };
   harvestDispatchDeps: () => {
-    harvestMinNetUsd?: number;
-    harvestMaxCostPct?: number;
-    harvestTxCostUsdEst?: number;
+    harvestGate: {
+      harvestMinNetUsd: number;
+      harvestMaxCostPct: number;
+      harvestTxCostUsdEst: number;
+    };
   };
   liveCostDispatchDeps: () => {
     runnerSwapCostPct?: number;
@@ -459,10 +461,10 @@ export interface LiveProgramRuntime {
     stablecoinMints?: ReadonlySet<string>;
   };
   paperCostDispatchDeps: () => {
-    harvestTxCostUsdEst?: number;
-    runnerSwapCostPct?: number;
-    feeCaptureHarvestCostUsd?: number;
-    feeCaptureConversionCostPct?: number;
+    harvestTxCostUsdEst: number;
+    runnerSwapCostPct: number;
+    feeCaptureHarvestCostUsd: number;
+    feeCaptureConversionCostPct: number;
     paperExitShortfallBps?: number | undefined;
     paperRentLockLamports?: number | undefined;
     paperPriorityFeeUsd?: number | undefined;

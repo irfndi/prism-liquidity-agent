@@ -32,6 +32,8 @@ import { accumulateSolFlow, debitSolFlow, solFlowValue } from "../engine/sol-flo
 import { buildReportLpScore } from "../engine/lp-score.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import {
+  TEST_HARVEST_GATE,
+  TEST_ZERO_HARVEST_GATE,
   asOwner,
   defaultAppConfig,
   makeAdapter,
@@ -596,6 +598,7 @@ describe("live exit paths record event-time SOL (#595)", () => {
       revenueConfigSvc,
       trackedPositions: tracked,
       entryPrep,
+      harvestGate: TEST_ZERO_HARVEST_GATE,
       solPriceUsd: CONFIG_SOL,
       ...(cycleSolPriceUsd !== undefined ? { cycleSolPriceUsd } : undefined),
       entryStrategySpec: "spot" as const,
@@ -714,6 +717,11 @@ describe("live exit paths record event-time SOL (#595)", () => {
       yield* db.savePosition(paperPos);
       const result = yield* executePaper(
         {
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+
           db,
           trackedPositions: tracked,
           strategy: noopStrategy,
@@ -839,7 +847,7 @@ describe("live exit paths record event-time SOL (#595)", () => {
           ...exitDeps(db, tracked, adapter, 125),
           runnerSwapCostPct: 0,
           feeCaptureHarvestCostUsd: 0,
-          harvestTxCostUsdEst: 0,
+          harvestGate: { ...TEST_HARVEST_GATE, harvestTxCostUsdEst: 0 },
           autonomous: {
             mode: "live" as const,
             walletAddress: WALLET,

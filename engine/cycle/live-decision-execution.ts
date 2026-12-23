@@ -238,6 +238,7 @@ export function installDecisionExecutionHelpers(
           });
           const paperResult = yield* executePaper(
             {
+              ...rt.paperCostDispatchDeps(),
               db: rt.db,
               trackedPositions: rt.trackedPositions,
               strategy: rt.strategy,

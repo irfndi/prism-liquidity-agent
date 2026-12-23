@@ -283,10 +283,12 @@ export function estimatePaperRebalanceBenefit(
   };
 }
 
+/** Resolved harvest-gate economics. Required: the gate's own literals were a
+ *  second opinion to the parser defaults for the same three knobs. */
 export interface HarvestGateConfig {
-  readonly harvestMinNetUsd?: number;
-  readonly harvestMaxCostPct?: number;
-  readonly harvestTxCostUsdEst?: number;
+  readonly harvestMinNetUsd: number;
+  readonly harvestMaxCostPct: number;
+  readonly harvestTxCostUsdEst: number;
 }
 
 /** Outcome of the economic harvest gate (claim vs skip). */
@@ -299,9 +301,9 @@ export function evaluateHarvestGate(
   netUsd: number | null,
   config: HarvestGateConfig,
 ): HarvestGateDecision {
-  const minNetUsd = config.harvestMinNetUsd ?? 0.02;
-  const maxCostPct = config.harvestMaxCostPct ?? 0.15;
-  const costUsd = config.harvestTxCostUsdEst ?? 0.001;
+  const minNetUsd = config.harvestMinNetUsd;
+  const maxCostPct = config.harvestMaxCostPct;
+  const costUsd = config.harvestTxCostUsdEst;
   if (netUsd == null) {
     // Fail CLOSED (was fail-open): unpriceable legs are exactly the thin
     // memecoin/runner pools where a blind claim tx can cost more than the

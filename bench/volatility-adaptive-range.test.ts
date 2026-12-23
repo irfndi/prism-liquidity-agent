@@ -554,7 +554,17 @@ describe("executePaper entry range threading (Wave 9)", () => {
 
     const result = Effect.runSync(
       executePaper(
-        { db, trackedPositions, strategy, entryStrategySpec: "spot", entryRangeHalfWidth: 40 },
+        {
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+          db,
+          trackedPositions,
+          strategy,
+          entryStrategySpec: "spot",
+          entryRangeHalfWidth: 40,
+        },
         // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
         {
           action: "ENTER",

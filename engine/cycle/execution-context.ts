@@ -9,6 +9,7 @@
  */
 
 import { PositionRecord } from "../db-service.js";
+import type { HarvestGateConfig } from "./paper-economics.js";
 import { type LiveCloseCostsParams } from "../fee-capture.js";
 import { solPriceOrNull } from "../pnl.js";
 import {
@@ -164,10 +165,12 @@ export interface LiveExecDeps {
   runnerMinFeeApr?: number;
   entryAprPct?: number;
   poolAprByAddress?: ReadonlyMap<string, { feeAprPct: number; tvlUsd: number }>;
-  /** G4 economic harvest gate values (executors have no AppConfig). */
-  harvestMinNetUsd?: number;
-  harvestMaxCostPct?: number;
-  harvestTxCostUsdEst?: number;
+  /** G4 economic harvest gate economics (executors have no AppConfig),
+   *  resolved by the program from the validated config. One required group
+   *  rather than three optional knobs: an executor can never fall back to its
+   *  own opinion of the operator's thresholds, and a new gate knob does not
+   *  re-open the seam. */
+  harvestGate: HarvestGateConfig;
   /** Live close costs: exit-swap cost and per-claim tx cost. Absent → 0. */
   runnerSwapCostPct?: number;
   feeCaptureHarvestCostUsd?: number;
@@ -218,7 +221,7 @@ export function liveCloseCostInput(deps: LiveExecDeps, pos: PositionRecord): Liv
     ageDays: Math.max(Date.now() - pos.timestamp, 0) / DAY_MS,
     swapCostPct: deps.runnerSwapCostPct ?? 0,
     harvestCostUsd: deps.feeCaptureHarvestCostUsd ?? 0,
-    txCostUsd: deps.harvestTxCostUsdEst ?? 0,
+    txCostUsd: deps.harvestGate.harvestTxCostUsdEst,
   };
 }
 

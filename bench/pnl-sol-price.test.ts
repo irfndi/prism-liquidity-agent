@@ -31,7 +31,7 @@ import { executeLive } from "../engine/program.js";
 import { liveCycleSolPriceUsd, liveExitSolPrices } from "../engine/cycle/execution-context.js";
 import { manualCloseAccounting } from "../cli/close.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
-import { asOwner, makePosition } from "./helpers.js";
+import { TEST_ZERO_HARVEST_GATE, asOwner, makePosition } from "./helpers.js";
 
 const POOL = "PoolSolPrice620111111111111111111111111111";
 const WALLET = "WalletSolPrice6201111111111111111111111111";
@@ -198,6 +198,7 @@ function liveDeps(db: DbApi, tracked: Map<string, PositionRecord>, options: Live
     revenueConfigSvc,
     trackedPositions: tracked,
     entryPrep,
+    harvestGate: TEST_ZERO_HARVEST_GATE,
     solPriceUsd: options.solPriceUsd,
     ...(options.cycleSolPriceUsd !== undefined
       ? { cycleSolPriceUsd: options.cycleSolPriceUsd }

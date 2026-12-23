@@ -30,6 +30,7 @@ import {
 } from "../engine/services.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import {
+  TEST_HARVEST_GATE,
   defaultAppConfig,
   makePool,
   makeBinArray,
@@ -257,6 +258,7 @@ describe("executeLive REBALANCE (atomic)", () => {
   it("preserves the position pubkey and entry accounting; claims fees exactly once", async () => {
     const trackedPositions = new Map<string, PositionRecord>();
     const deps = {
+      harvestGate: TEST_HARVEST_GATE,
       adapter: makeLiveAdapter(),
       strategy: liveStrategy,
       db: asOwner<DbApi>(null),
@@ -328,6 +330,7 @@ describe("executeLive REBALANCE (atomic)", () => {
     const trackedPositions = new Map<string, PositionRecord>();
     const reconcileRequestedPools = new Set<string>();
     const deps = {
+      harvestGate: TEST_HARVEST_GATE,
       adapter: makeLiveAdapter({
         claimFees: () =>
           Effect.succeed({

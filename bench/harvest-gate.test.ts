@@ -76,13 +76,18 @@ describe("evaluateHarvestGate (pure decision)", () => {
   });
 
   it("recalibrated defaults: a $0.50 pending claim clears the $0.02 floor (was blocked by the $1 floor)", () => {
-    // SAFETY: see gate() above — an empty config exercises the production
-    // fallbacks in evaluateHarvestGate, which is the invariant under test.
-    const g = evaluateHarvestGate(0.5, {} as never);
-    expect(g.approved).toBe(true);
+    // The gate no longer owns these thresholds — the config parser resolves
+    // them (HARVEST_MIN_NET_USD 0.02 / HARVEST_MAX_COST_PCT 0.15 /
+    // HARVEST_TX_COST_USD_EST 0.001). This pins the operator defaults the
+    // parser supplies, which is the behaviour the recalibration intended.
+    const operatorDefaults = {
+      harvestMinNetUsd: 0.02,
+      harvestMaxCostPct: 0.15,
+      harvestTxCostUsdEst: 0.001,
+    };
+    expect(evaluateHarvestGate(0.5, operatorDefaults).approved).toBe(true);
     // ...but true dust still skips.
-    // SAFETY: same empty-config defaults probe as above.
-    expect(evaluateHarvestGate(0.01, {} as never).approved).toBe(false);
+    expect(evaluateHarvestGate(0.01, operatorDefaults).approved).toBe(false);
   });
 
   it("a high-cost config can still approve large claims", () => {

@@ -1304,6 +1304,7 @@ export function installIdleRedeployHelpers(rt: LiveProgramRuntime): void {
       if (rt.config.paperTrading) {
         const paperResult = yield* executePaper(
           {
+            ...rt.paperCostDispatchDeps(),
             db: rt.db,
             trackedPositions: rt.trackedPositions,
             strategy: rt.strategy,

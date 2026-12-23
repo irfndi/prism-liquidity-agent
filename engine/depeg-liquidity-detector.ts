@@ -1,12 +1,21 @@
 import type { PoolSnapshot, PoolState } from "./types.js";
 import { hasCompatibleMeasuredStatsSource } from "./types.js";
 
+/**
+ * Resolved depeg/drain thresholds. Every numeric field is REQUIRED: this module
+ * used to carry its own literals (0.5 drain, 2-snapshot lookback) that
+ * disagreed with the operator defaults baked into the config parser (0.9 and
+ * 12), so a caller holding a partial config silently got a different signal
+ * from the same knob. Thresholds are resolved once by the config parser;
+ * `stablecoinMints` stays optional because an empty set means the feature is
+ * off, which is a state rather than a threshold to invent.
+ */
 export interface DepegLiquidityConfig {
   readonly stablecoinMints?: ReadonlySet<string>;
-  readonly depegAbsoluteUsd?: number;
-  readonly depegRelativePct?: number;
-  readonly liquidityDrainPct?: number;
-  readonly liquidityDrainLookbackSnapshots?: number;
+  readonly depegAbsoluteUsd: number;
+  readonly depegRelativePct: number;
+  readonly liquidityDrainPct: number;
+  readonly liquidityDrainLookbackSnapshots: number;
 }
 
 export interface DepegLiquiditySignals {
@@ -89,11 +98,11 @@ export function detectDepegAndLiquidityDrain(
     legs,
     pool.tokenX,
     pool.currentPrice,
-    config.depegAbsoluteUsd ?? 0.02,
-    config.depegRelativePct ?? 0.02,
+    config.depegAbsoluteUsd,
+    config.depegRelativePct,
   );
 
-  const lookback = Math.max(1, Math.floor(config.liquidityDrainLookbackSnapshots ?? 2));
+  const lookback = Math.max(1, Math.floor(config.liquidityDrainLookbackSnapshots));
   const reference = referenceAt(history, lookback);
   const comparable =
     reference !== undefined &&
@@ -104,7 +113,7 @@ export function detectDepegAndLiquidityDrain(
     );
   const tvlPct = comparable ? relativeChange(pool.tvlUsd, reference.tvlUsd) : null;
   const volumePct = comparable ? relativeChange(pool.volume24hUsd, reference.volume24hUsd) : null;
-  const liquidityDrain = drainSignal(tvlPct, volumePct, config.liquidityDrainPct ?? 0.5);
+  const liquidityDrain = drainSignal(tvlPct, volumePct, config.liquidityDrainPct);
 
   return { depeg, liquidityDrain };
 }
