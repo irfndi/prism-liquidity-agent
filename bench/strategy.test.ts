@@ -99,8 +99,18 @@ describe("DLMMStrategy", () => {
       expect(result.score).toBe(1);
       expect(result.flags).toEqual([]);
       expect(
-        evaluateCandidateGates(true, 15.16, 1.2, true, result.score, true, 1, 53_470.687, 20_000)
-          .passed,
+        evaluateCandidateGates(
+          true,
+          15.16,
+          1.2,
+          true,
+          result.score,
+          0.8,
+          true,
+          1,
+          53_470.687,
+          20_000,
+        ).passed,
       ).toBe(true);
     });
 
@@ -155,6 +165,19 @@ describe("DLMMStrategy", () => {
       const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
       expect(result.score).toBeLessThan(1.0);
       expect(result.flags.some((f: string) => f.includes("elevated"))).toBe(true);
+    });
+
+    it("returns exact tier values so an inclusive floor at 0.65 admits a 0.65 print", () => {
+      // vol/tvl = 6x (elevated, -0.15) and fee rate 5% (outlier, -0.2) →
+      // the 0.65 tier. In binary floats 1 - 0.15 - 0.2 = 0.6499999999999999,
+      // which would miss an inclusive `>= 0.65` ENTER floor.
+      const pool = makePool({ tvlUsd: 100_000, volume24hUsd: 600_000, fees24hUsd: 30_000 });
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      expect(result.score).toBe(0.65);
+      expect(
+        evaluateCandidateGates(true, 10, 1.2, true, result.score, 0.65, true, 0.9, 100_000, 20_000)
+          .passed,
+      ).toBe(true);
     });
   });
 

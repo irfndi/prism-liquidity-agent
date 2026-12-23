@@ -575,15 +575,23 @@ theorem confidence_ceiling_holds_with_momentum : (normal_conf_milli (20000) (fal
 
 theorem confidence_monotone_in_fee_il : (decide (((normal_conf_milli (1200) (false) (0) (20) (50))) ≤ ((normal_conf_milli (2400) (false) (0) (20) (50))))) = true := by decide
 
-theorem candidate_happy_path : (candidate_gates (true) (2500) (1200) (true) (900) (true) (600) (100000) (25000)) = true := by decide
+theorem candidate_happy_path : (candidate_gates (true) (2500) (1200) (true) (900) (800) (true) (600) (100000) (25000)) = true := by decide
 
-theorem candidate_heuristic_never : (candidate_gates (true) (2500) (1200) (false) (900) (true) (600) (100000) (25000)) = false := by decide
+theorem candidate_heuristic_never : (candidate_gates (true) (2500) (1200) (false) (900) (800) (true) (600) (100000) (25000)) = false := by decide
 
-theorem candidate_ratio_at_1p5_fails : (candidate_gates (true) (1800) (1200) (true) (900) (true) (600) (100000) (25000)) = false := by decide
+theorem candidate_ratio_at_1p5_fails : (candidate_gates (true) (1800) (1200) (true) (900) (800) (true) (600) (100000) (25000)) = false := by decide
 
-theorem candidate_auth_at_0p8_fails : (candidate_gates (true) (2500) (1200) (true) (800) (true) (600) (100000) (25000)) = false := by decide
+theorem candidate_auth_at_floor_passes : (candidate_gates (true) (2500) (1200) (true) (800) (800) (true) (600) (100000) (25000)) = true := by decide
 
-theorem candidate_unknown_fees_skip_ratio_leg : (candidate_gates (false) (0) (1200) (true) (900) (true) (600) (100000) (25000)) = true := by decide
+/-- One basis point under the floor fails: the comparison is inclusive at the
+floor, not slack below it. -/
+theorem candidate_auth_below_floor_fails : (candidate_gates (true) (2500) (1200) (true) (799) (800) (true) (600) (100000) (25000)) = false := by decide
+
+/-- The floor is an operand: a 0.70 print passes a 0.70 floor (the operator's
+knob addresses its own value) and fails the 0.80 floor. -/
+theorem candidate_auth_operand_governs : (candidate_gates (true) (2500) (1200) (true) (700) (700) (true) (600) (100000) (25000)) = true := by decide
+
+theorem candidate_unknown_fees_skip_ratio_leg : (candidate_gates (false) (0) (1200) (true) (900) (800) (true) (600) (100000) (25000)) = true := by decide
 
 theorem known_conf_unknown_everything_is_base : (confidence_from_known (false) (0) (false) (0) (true) (0) (20) (50)) = 500 := by decide
 

@@ -18,6 +18,7 @@ import {
   LEGACY_CONFIG_KEY_MAP,
   CAPITAL_TIER_SIZING,
   resolveCapitalTier,
+  clampEntryVolumeAuthFloor,
 } from "./config/parse.js";
 // Public config surface re-exported from the extracted leaves.
 export { configWarnings, clearConfigWarnings } from "./config/warnings.js";
@@ -838,7 +839,9 @@ const loadConfig = Effect.gen(function* () {
   // table for keys whose env var is UNSET. Fail-open: a missing/unreadable DB
   // leaves the env/defaults untouched. Skipped entirely in test mode so the
   // suite stays deterministic and DB-free. See engine/db-config.ts.
-  const resolved = applyDbOverridesIfPresent(applyCapitalTierDefaults(cfg, env), isTest, env);
+  const resolved = clampEntryVolumeAuthFloor(
+    applyDbOverridesIfPresent(applyCapitalTierDefaults(cfg, env), isTest, env),
+  );
   // Credentials are checked against the EFFECTIVE target (after the sidecar),
   // so a DB-selected provider is neither falsely warned nor skipped.
   warnMissingSystemOneCredentials(resolved);

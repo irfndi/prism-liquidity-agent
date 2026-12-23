@@ -1217,6 +1217,36 @@ describe("backtest replay fidelity", () => {
       expect(filled.minBinUtilization).toBe(0.1);
     });
 
+    it("forwards entryVolumeAuthMin to the replay candidate gate on the 0.85 tier", () => {
+      // vol/tvl = 6x (elevated, -0.15), fee rate 0.5% (within band) → exact
+      // 0.85 authenticity. An 0.85 floor admits it; a 0.95 floor rejects it
+      // with [candidate-gate] instead of silently using the 0.85 default.
+      const ticks = snapshotsToTicks(
+        Array.from({ length: 6 }, (_v, k) =>
+          makeSnapshot({
+            timestamp: 1_800_000_000_000 + k * 600_000,
+            tvlUsd: 100_000,
+            volume24hUsd: 600_000,
+            fees24hUsd: 3_000,
+            binArray: makeBinArray(5000),
+          }),
+        ),
+      );
+      const atFloor = runBacktestFromTicks(ticks, {
+        ...boundaryConfig,
+        entryVolumeAuthMin: 0.85,
+      });
+      expect(atFloor.admitted ?? 0).toBeGreaterThan(0);
+      expect(atFloor.rejectionsByReason?.["[candidate-gate]"] ?? 0).toBe(0);
+
+      const raised = runBacktestFromTicks(ticks, {
+        ...boundaryConfig,
+        entryVolumeAuthMin: 0.95,
+      });
+      expect(raised.admitted ?? 0).toBe(0);
+      expect(raised.rejectionsByReason?.["[candidate-gate]"] ?? 0).toBeGreaterThan(0);
+    }, 15_000);
+
     it("loads evolved thresholds from DB metadata, clamped like live (pre-band row repaired)", async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-axp-evolved-"));
       const dbPath = path.join(dir, "prism.db");

@@ -79,6 +79,14 @@ describe("backtest unmodeled replay lanes guard", () => {
     expect(live.defaults.minFeeIlRatio).toBeDefined();
   });
 
+  it("forwards ENTRY_VOLUME_AUTH_MIN through the live backtest defaults", async () => {
+    vi.stubEnv("VOLUME_AUTH_THRESHOLD", "0.7");
+    vi.stubEnv("ENTRY_VOLUME_AUTH_MIN", "0.95");
+    const live = await loadLiveBacktestConfig();
+    expect(live.defaults.entryVolumeAuthMin).toBe(0.95);
+    expect(live.defaults.volumeAuthThreshold).toBe(0.7);
+  });
+
   it("refuses --source replay when the loaded config enables an unmodeled lane", async () => {
     vi.stubEnv("FALLEN_ANGEL_ENABLED", "true");
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);

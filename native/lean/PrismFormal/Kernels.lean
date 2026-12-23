@@ -417,13 +417,18 @@ def candidate_fee_leg (fees_known : Bool) (ratio_milli min_milli : Nat) : Bool :
   | true => decide (min_milli * 3 < ratio_milli * 2)
   | false => true
 
+/-- The volume-authenticity ENTER floor is an INPUT, not a constant: it is the
+operator's `ENTRY_VOLUME_AUTH_MIN` (clamped up to `VOLUME_AUTH_THRESHOLD` at
+load). Comparison is inclusive (`auth >= min_auth_milli`), so a threshold can
+address its own value — a 0.80 floor admits a 0.80 print. The other legs stay
+strict (they are multipliers, not operator-set thresholds). -/
 def candidate_gates
     (fees_known : Bool) (ratio_milli min_milli : Nat)
-    (vol_known : Bool) (auth_milli : Nat)
+    (vol_known : Bool) (auth_milli min_auth_milli : Nat)
     (bin_known : Bool) (bin_util_milli : Nat)
     (tvl_usd min_tvl_usd : Nat) : Bool :=
   candidate_fee_leg fees_known ratio_milli min_milli &&
-    ((vol_known && decide (800 < auth_milli)) &&
+    ((vol_known && decide (min_auth_milli <= auth_milli)) &&
       ((bin_known && decide (400 < bin_util_milli)) &&
         decide (min_tvl_usd * 2 < tvl_usd)))
 

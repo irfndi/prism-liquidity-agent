@@ -299,8 +299,8 @@ const VOLUME_AUTH_FEE_RATE_HEADROOM_BPS = 100; // 1pp tolerance for blended 24h 
  * `max(2%, baseFeeRate + dynamicFeePct + 1pp)` when the pool carries exact
  * fee metadata, else the legacy 2% ceiling. BinStep-100 pools have a 2% base
  * fee PLUS a dynamic component, so a hardcoded 2% ceiling would penalize
- * legitimate high-fee pools down to exactly 0.8 and silently fail the strict
- * `volumeAuth > 0.8` candidate gate. The 1pp headroom covers the mismatch
+ * legitimate high-fee pools down to exactly 0.8 and silently fail the
+ * `volumeAuth >= ENTRY_VOLUME_AUTH_MIN` candidate gate. The 1pp headroom covers the mismatch
  * between 24h blended fees/volume and the current point-in-time dynamic fee.
  */
 interface VolumeAuthFeeRateCeiling {
@@ -426,7 +426,12 @@ export const DLMMStrategy: StrategyApi = {
 
   checkVolumeAuthenticity(pool: PoolState, feesMeasured: boolean): VolumeAuthResult {
     const flags: string[] = [];
-    let score = 1.0;
+    // The score is a discrete sum of fixed penalties (1.00 / 0.85 / 0.80 /
+    // 0.70 / 0.65 / …). Accumulate in integer milli-units so an inclusive
+    // floor comparison sees the exact tier — subtracting 0.15 and 0.2 from
+    // 1.0 in binary floats yields 0.6499999999999999, which would miss a
+    // 0.65 floor.
+    let scoreMilli = 1000;
 
     if (pool.tvlUsd === 0) {
       return { score: 0, flags: ["zero-tvl"] };
@@ -435,10 +440,10 @@ export const DLMMStrategy: StrategyApi = {
     const volTvlRatio = pool.volume24hUsd / pool.tvlUsd;
 
     if (volTvlRatio > 10) {
-      score -= 0.3;
+      scoreMilli -= 300;
       flags.push(`vol/tvl=${volTvlRatio.toFixed(1)}x (suspicious)`);
     } else if (volTvlRatio > 5) {
-      score -= 0.15;
+      scoreMilli -= 150;
       flags.push(`vol/tvl=${volTvlRatio.toFixed(1)}x (elevated)`);
     }
 
@@ -447,7 +452,7 @@ export const DLMMStrategy: StrategyApi = {
     // binStep base-rate MODEL (0.0025 + binStep/1e4), which exceeds this 2% upper
     // band for high-binStep pools (binStep > 175): the 0.2 penalty below would then
     // subtract from REAL volume authenticity and falsely push an otherwise-valid
-    // pool under the strict volumeAuth > 0.8 ENTER gate (or an evolved threshold
+    // pool under the `volumeAuth >= ENTRY_VOLUME_AUTH_MIN` ENTER gate (or an evolved threshold
     // into a volume-auth EXIT). Modeled fee rates must never influence authenticity
     // — in either direction — so the component is skipped when fees are unmeasured.
     // The vol/tvl and low-tvl-wash components remain: they are real under gecko
@@ -456,7 +461,7 @@ export const DLMMStrategy: StrategyApi = {
       const feeRateBps = Math.round((pool.fees24hUsd / pool.volume24hUsd) * 10_000);
       const ceiling = volumeAuthFeeRateCeilingBps(pool);
       if (feeRateBps < VOLUME_AUTH_FEE_RATE_LOWER_BPS || feeRateBps > ceiling.upperBps) {
-        score -= 0.2;
+        scoreMilli -= 200;
         flags.push(
           `fee-rate=${(feeRateBps / 100).toFixed(4)}% (outlier; upper ${(ceiling.upperBps / 100).toFixed(2)}%)`,
         );
@@ -464,11 +469,11 @@ export const DLMMStrategy: StrategyApi = {
     }
 
     if (pool.tvlUsd < 5000 && pool.volume24hUsd > 100000) {
-      score -= 0.5;
+      scoreMilli -= 500;
       flags.push("low-tvl high-volume (possible wash)");
     }
 
-    return { score: Math.max(0, score), flags };
+    return { score: Math.max(0, scoreMilli) / 1000, flags };
   },
 
   computeBinUtilization(binArray: BinArray): number {
@@ -1388,13 +1393,21 @@ function confidenceFromKnownSignals(
 /**
  * Hard ENTER candidate floors — the single source for the live, replay and
  * idle-redeploy candidate verdicts (Lean twin: `candidate_gates` in
- * Kernels.lean). The floors are deliberately distinct from the softer
- * pre-filter thresholds (`VOLUME_AUTH_THRESHOLD`, `MIN_BIN_UTILIZATION`):
- * a pool may pass the pre-filter yet still fail candidacy here. Every leg
- * is a STRICT `>` comparison, so sitting exactly on a floor fails.
+ * Kernels.lean). The multiplier/minimum legs are deliberately distinct from
+ * the softer pre-filter thresholds (`MIN_FEE_IL_RATIO`, `MIN_BIN_UTILIZATION`):
+ * a pool may pass the pre-filter yet still fail candidacy here.
+ *
+ * The volume-authenticity leg is NOT a constant: its floor is the caller's
+ * `ENTRY_VOLUME_AUTH_MIN` (config, default 0.85, clamped up to
+ * `VOLUME_AUTH_THRESHOLD` once all config layers resolve). It used to be a module constant, which
+ * silently made `VOLUME_AUTH_THRESHOLD` inert below 0.8 — an operator lowering
+ * the visible knob changed nothing and no audit row said why. The comparison is
+ * INCLUSIVE (`>=`): the score is discrete (1.0, 0.85, 0.80, 0.70, 0.65, …), so a
+ * strict `>` made the floor's own value unaddressable (0.70 could not admit a
+ * 0.70 print). The other legs stay strict; their floors are multipliers, not
+ * operator-set thresholds.
  */
 const CANDIDATE_FEE_IL_MULTIPLIER = 1.5;
-const CANDIDATE_VOLUME_AUTH_MIN = 0.8;
 const CANDIDATE_BIN_UTILIZATION_MIN = 0.4;
 const CANDIDATE_TVL_MULTIPLIER = 2;
 
@@ -1404,7 +1417,11 @@ export interface CandidateGateFailure {
   readonly leg: CandidateGateLeg;
   /** Observed value this cycle (the unmeasured model's print when unknown). */
   readonly actual: number;
-  /** Strict floor the actual must exceed. */
+  /**
+   * Floor the actual must meet: strict (`actual > required`) for the
+   * multiplier legs, inclusive (`actual >= required`) for the operator-set
+   * volume-authenticity floor.
+   */
   readonly required: number;
 }
 
@@ -1421,8 +1438,13 @@ export interface CandidateGateVerdict {
  * cannot qualify a pool. `passed` is exactly `failures.length === 0`, and
  * every failing leg is reported with its concrete actual/required values
  * so the `[candidate-gate]` audit row can name why candidacy failed.
- * For volumeAuthenticity/binUtilization, a failure whose actual already
- * exceeds `required` can only be an unknown-provenance leg.
+ * For volumeAuthenticity, a failure whose actual is AT OR ABOVE `required` can
+ * only be an unknown-provenance leg (the floor is inclusive); for the strict
+ * binUtilization leg the same holds only above `required`.
+ *
+ * `minVolumeAuth` is the operator's ENTER floor (config `ENTRY_VOLUME_AUTH_MIN`,
+ * default 0.85), so the audit row reports the value the run was configured with
+ * rather than a module constant nobody can see.
  */
 export function evaluateCandidateGates(
   feeIlRatioKnown: boolean,
@@ -1430,6 +1452,7 @@ export function evaluateCandidateGates(
   minFeeIlRatio: number,
   volumeAuthKnown: boolean,
   volumeAuth: number,
+  minVolumeAuth: number,
   binUtilKnown: boolean,
   binUtilization: number,
   tvlUsd: number,
@@ -1443,11 +1466,11 @@ export function evaluateCandidateGates(
       required: minFeeIlRatio * CANDIDATE_FEE_IL_MULTIPLIER,
     });
   }
-  if (!volumeAuthKnown || !(volumeAuth > CANDIDATE_VOLUME_AUTH_MIN)) {
+  if (!volumeAuthKnown || !(volumeAuth >= minVolumeAuth)) {
     failures.push({
       leg: "volumeAuthenticity",
       actual: volumeAuth,
-      required: CANDIDATE_VOLUME_AUTH_MIN,
+      required: minVolumeAuth,
     });
   }
   if (!binUtilKnown || !(binUtilization > CANDIDATE_BIN_UTILIZATION_MIN)) {
@@ -1467,7 +1490,9 @@ export function evaluateCandidateGates(
   return { passed: failures.length === 0, failures };
 }
 
-/** Audit-ready rendering of candidate-gate failures ("leg actual <= required required"). */
+/** Audit-ready rendering of candidate-gate failures: strict legs render
+ *  `actual <= required`, the inclusive volume floor renders `actual < required`,
+ *  and an unmeasured-provenance failure names the operator's comparison. */
 export function formatCandidateGateFailures(failures: ReadonlyArray<CandidateGateFailure>): string {
   return failures
     .map((failure) => {
@@ -1476,12 +1501,17 @@ export function formatCandidateGateFailures(failures: ReadonlyArray<CandidateGat
       }
       const actual = failure.actual.toFixed(2);
       const required = failure.required.toFixed(2);
-      // A failed leg whose print already exceeds the floor was rejected on
-      // provenance (unknown stats/bin source), not on the number itself.
-      if (
-        (failure.leg === "volumeAuthenticity" || failure.leg === "binUtilization") &&
-        failure.actual > failure.required
-      ) {
+      if (failure.leg === "volumeAuthenticity") {
+        // Inclusive floor: a print AT the floor is a passing measured value,
+        // so a failure there can only be unknown provenance.
+        if (failure.actual >= failure.required) {
+          return `volumeAuthenticity unmeasured (${actual}, required >= ${required} measured)`;
+        }
+        return `volumeAuthenticity ${actual} < ${required} required`;
+      }
+      // Strict leg: a failed print already above the floor was rejected on
+      // provenance (unknown bin source), not on the number itself.
+      if (failure.leg === "binUtilization" && failure.actual > failure.required) {
         return `${failure.leg} unmeasured (${actual}, required > ${required} measured)`;
       }
       return `${failure.leg} ${actual} <= ${required} required`;

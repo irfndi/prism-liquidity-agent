@@ -35,6 +35,7 @@ interface Inputs {
   readonly minFeeIlRatio: number;
   readonly volumeAuthKnown: boolean;
   readonly volumeAuth: number;
+  readonly minVolumeAuth: number;
   readonly binUtilKnown: boolean;
   readonly binUtilization: number;
   readonly tvlUsd: number;
@@ -48,6 +49,7 @@ function evaluate(input: Inputs) {
     input.minFeeIlRatio,
     input.volumeAuthKnown,
     input.volumeAuth,
+    input.minVolumeAuth,
     input.binUtilKnown,
     input.binUtilization,
     input.tvlUsd,
@@ -67,6 +69,7 @@ function healthy(): Inputs {
     minFeeIlRatio: 1,
     volumeAuthKnown: true,
     volumeAuth: 1,
+    minVolumeAuth: 0.8,
     binUtilKnown: true,
     binUtilization: 1,
     tvlUsd: 1_000_000,
@@ -87,6 +90,7 @@ const healthyArb: fc.Arbitrary<Inputs> = fc
     minFeeIlRatio: 1,
     volumeAuthKnown: true,
     volumeAuth: raw.volumeAuth,
+    minVolumeAuth: 0.8,
     binUtilKnown: true,
     binUtilization: raw.binUtilization,
     tvlUsd: raw.tvlUsd,
@@ -99,6 +103,7 @@ const anyInputsArb: fc.Arbitrary<Inputs> = fc.record({
   minFeeIlRatio: thresholdArb,
   volumeAuthKnown: fc.boolean(),
   volumeAuth: unitArb,
+  minVolumeAuth: unitArb,
   binUtilKnown: fc.boolean(),
   binUtilization: unitArb,
   tvlUsd: tvlArb,
@@ -186,13 +191,20 @@ describe("property: monotone in each measured quantity", () => {
           tvlUsd: Math.max(next.tvlUsd, next.minPoolTvlUsd * 2 + 1),
         }));
         expect(evaluate(allHealthy).passed).toBe(true);
-        // ...and lowering one leg back must fail again, so the pass above is
-        // not an artefact of the gate ignoring that leg.
-        for (const drop of [
-          { volumeAuthKnown: true, volumeAuth: 0 },
+        // ...and lowering one leg back below its floor must fail again, so the
+        // pass above is not an artefact of the gate ignoring that leg. The
+        // volume drop is expressed against the input's OWN floor: an ENTER
+        // floor of 0 deliberately disables that leg, so a 0 print is not a
+        // violation there — one basis point under the floor always is.
+        const volumeUnderFloor = Math.max(0, input.minVolumeAuth - 0.01);
+        const drops: Array<Partial<Inputs & { volumeAuth: number }>> = [
           { binUtilKnown: true, binUtilization: 0 },
           { tvlUsd: Math.max(0, input.minPoolTvlUsd * 2 - 1) },
-        ]) {
+        ];
+        if (volumeUnderFloor < input.minVolumeAuth) {
+          drops.push({ volumeAuthKnown: true, volumeAuth: volumeUnderFloor });
+        }
+        for (const drop of drops) {
           expect(evaluate({ ...allHealthy, ...drop }).passed).toBe(false);
         }
       }),
@@ -254,9 +266,12 @@ describe("property: the verdict agrees with its own failure list", () => {
           expect(fee.required).toBeCloseTo(input.minFeeIlRatio * 1.5, 10);
           expect(Number.isFinite(fee.actual)).toBe(true);
         }
-        // The volume leg's requirement is the module constant, not the config.
+        // The volume leg's requirement is the configured ENTER floor — the
+        // value the operator can see and set — not a module constant. A
+        // `required` decoupled from the knob is the bug this property names:
+        // the audit row would blame a threshold the config cannot move.
         const volume = verdict.failures.find((f) => f.leg === "volumeAuthenticity");
-        if (volume !== undefined) expect(volume.required).toBe(0.8);
+        if (volume !== undefined) expect(volume.required).toBe(input.minVolumeAuth);
       }),
       { numRuns: NUM_RUNS },
     );

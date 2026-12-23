@@ -99,6 +99,12 @@ export interface AppConfigCore {
   readonly minFeeIlRatio: number;
   readonly tvlDropExitPct: number;
   readonly volumeAuthThreshold: number;
+  /**
+   * ENTER-side volume-authenticity floor, clamped up to `volumeAuthThreshold`
+   * at load: the pre-filter/EXIT bar stays the looser gate and the candidate
+   * bar derives from it.
+   */
+  readonly entryVolumeAuthMin: number;
   /** Rebalance dwell. AX-DERIVE: an absolute FLOOR — the dwell is derived per
    *  position from the exit-maturity break-even identity (fees EARNED covering
    *  one modeled round trip), and only for a position that is IN range: the

@@ -2137,6 +2137,17 @@
     "createdAtMs": 1783657634000
    },
    {
+    "address": "DW2QC5ychRKmA3YpY6eWetxt1YdMK8hir3vNjNjRW6i9",
+    "tvlUsd": 11349291.876039123,
+    "volume24hUsd": 22932.01964739908,
+    "fees24hUsd": 42.65448391598062,
+    "apr": 0.0003758338791694459,
+    "binStep": 20,
+    "tokenX": "61V8vBaqAGMpgDQi4JcAwo1dmBGHsyhzodcPqnEVpump",
+    "tokenY": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "createdAtMs": 1737131203000
+   },
+   {
     "address": "43wQydX3UuRKVief4bkPxNz31inxCwvBNY7s1C9rK1XD",
     "tvlUsd": 149885.445751598,
     "volume24hUsd": 1798625.3490191759,
@@ -2473,15 +2484,15 @@
    },
    {
     "name": "fee-rate below band",
-    "score": 0.6499999999999999
+    "score": 0.65
    },
    {
     "name": "fee-rate above band",
-    "score": 0.6499999999999999
+    "score": 0.65
    },
    {
     "name": "wash low-tvl high-volume",
-    "score": 0.19999999999999996
+    "score": 0.2
    },
    {
     "name": "unmeasured skips fee band",
@@ -2489,7 +2500,7 @@
    },
    {
     "name": "suspicious + fee-rate chain (no wash: vol 48k < 100k)",
-    "score": 0.49999999999999994
+    "score": 0.5
    },
    {
     "name": "zero volume no div-by-zero",

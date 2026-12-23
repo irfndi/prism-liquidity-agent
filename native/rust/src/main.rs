@@ -6288,7 +6288,7 @@ mod gecko {
 // envelope/row validators (:836-1016) + ScreenerLive (screener-service.ts)
 // + loadDiscoveryPools' top-3 consumption (program.ts:5549-5592). One wave,
 // exact chain: envelope + pagination validity → row-shape validity →
-// launchpad truthy-filter → mapper → adapter TVL floor + top-50 → four
+// mapper → adapter TVL floor + top-50 → four
 // screener gates (TVL re-check, volume authenticity feesMeasured=true,
 // annualized fee/TVL floor, bounded top-10 on-chain bin-utilization probe)
 // → STABLE fee/TVL DESC sort → enrichment split → top-3 candidates.
@@ -6376,15 +6376,6 @@ mod discovery {
             Value::String(_) => "string".to_string(),
             Value::Number(_) => "number".to_string(),
             Value::Bool(_) => "boolean".to_string(),
-        }
-    }
-
-    fn is_ts_truthy(v: &Value) -> bool {
-        match v {
-            Value::Null | Value::Bool(false) => false,
-            Value::String(s) => !s.is_empty(),
-            Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
-            _ => true,
         }
     }
 
@@ -6601,11 +6592,10 @@ mod discovery {
                 valid.len()
             );
         }
-        Ok(valid
-            .into_iter()
-            .filter(|row| !is_ts_truthy(&row["launchpad"]))
-            .filter_map(to_discovered_pool)
-            .collect())
+        // Launchpad pools flow through like any other (TS removed the blanket
+        // launchpad filter): the market/launch gates + per-pool safety screen
+        // adjudicate them.
+        Ok(valid.into_iter().filter_map(to_discovered_pool).collect())
     }
 
     /// TS `adapter.discoverPools` tail: TVL floor + `.slice(0, 50)`.
@@ -6639,12 +6629,16 @@ mod discovery {
         if tvl_usd == 0.0 {
             return 0.0;
         }
-        let mut score: f64 = 1.0;
+        // Accumulate integer milli-units so the discrete tiers stay exact
+        // (mirrors TS `checkVolumeAuthenticity`): subtracting 0.15 and 0.2
+        // from 1.0 in binary floats yields 0.6499999999999999, which misses an
+        // inclusive 0.65 floor.
+        let mut score_milli: i32 = 1000;
         let vol_tvl_ratio = volume24h_usd / tvl_usd;
         if vol_tvl_ratio > 10.0 {
-            score -= 0.3;
+            score_milli -= 300;
         } else if vol_tvl_ratio > 5.0 {
-            score -= 0.15;
+            score_milli -= 150;
         }
         if fees_measured && volume24h_usd > 0.0 {
             // Basis-point quantization mirrors TS `checkVolumeAuthenticity`
@@ -6654,13 +6648,13 @@ mod discovery {
             // PoolState ceiling is configured base + dynamic + 100 bps).
             let fee_rate_bps = ((fees24h_usd / volume24h_usd) * 10_000.0).round();
             if fee_rate_bps < 2.0 || fee_rate_bps > 200.0 {
-                score -= 0.2;
+                score_milli -= 200;
             }
         }
         if tvl_usd < 5000.0 && volume24h_usd > 100000.0 {
-            score -= 0.5;
+            score_milli -= 500;
         }
-        score.max(0.0)
+        score_milli.max(0) as f64 / 1000.0
     }
 
     // ── ScreenerLive.screenPools core (screener-service.ts:48-127) ────────
@@ -11901,12 +11895,16 @@ mod tests {
             e,
             "Meteora API returned 1 pool rows but none matched the expected shape. Likely a schema change. Pool discovery disabled for this cycle."
         );
-        // Launchpad truthiness (TS `!p.launchpad` filter).
+        // Launchpad pools are never blanket-filtered (TS dropped the filter);
+        // the market/launch gates + per-pool safety screen adjudicate them.
         for kept in [
             serde_json::Value::Null,
             serde_json::json!(""),
             serde_json::json!(0),
             serde_json::json!(false),
+            serde_json::json!("pump.fun"),
+            serde_json::json!(5),
+            serde_json::json!(true),
         ] {
             let mut row = pool_row(
                 "K111111111111111111111111111111111111111",
@@ -11918,21 +11916,6 @@ mod tests {
             let pools = parse_discovery_page(&page(vec![row]), url, None, 1000)
                 .unwrap_or_else(|e| panic!("launchpad {kept}: {e}"));
             assert_eq!(pools.len(), 1, "launchpad {kept} must be kept");
-        }
-        for dropped in [
-            serde_json::json!("pump.fun"),
-            serde_json::json!(5),
-            serde_json::json!(true),
-        ] {
-            let mut row = pool_row(
-                "D111111111111111111111111111111111111111",
-                150_000.0,
-                300_000.0,
-                500.0,
-            );
-            row["launchpad"] = dropped.clone();
-            let pools = parse_discovery_page(&page(vec![row]), url, None, 1000).unwrap();
-            assert!(pools.is_empty(), "launchpad {dropped} must be dropped");
         }
         // created_at: ms verbatim, seconds ×1000, non-positive/non-number absent.
         let ms = pool_row(
@@ -11987,7 +11970,7 @@ mod tests {
         let cfg = gold_cfg(&gold);
         let url = gold["url"].as_str().expect("url");
 
-        // 1) adapter chain: envelope + validity + launchpad + TVL floor + top-50.
+        // 1) adapter chain: envelope + validity + TVL floor + top-50.
         let pools =
             adapter_discover(&gold["payload"], url, cfg.min_tvl_usd).expect("fixture parses");
         let expected_discovered: Vec<super::discovery::DiscoveredPool> = gold["expected"]

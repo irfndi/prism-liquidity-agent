@@ -117,6 +117,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "ENTRY_SIZE_WALLET_FRACTION",
   "ENTRY_SIZING_MODE",
   "ENTRY_STRATEGY_TYPE",
+  "ENTRY_VOLUME_AUTH_MIN",
   "EVOLUTION_INTERVAL",
   "EVOLUTION_MAX_CHANGE_PCT",
   "EXIT_IMPACT_ENABLED",
@@ -695,6 +696,7 @@ const HOT_RELOADABLE_FIELD_BY_KEY = {
   TVL_DROP_EXIT_PCT: "tvlDropExitPct",
   VOLATILITY_EXIT_STDDEV: "volatilityExitStddev",
   VOLATILITY_LOOKBACK_SNAPSHOTS: "volatilityLookbackSnapshots",
+  ENTRY_VOLUME_AUTH_MIN: "entryVolumeAuthMin",
   VOLUME_AUTH_THRESHOLD: "volumeAuthThreshold",
   WEIGHTED_ENTRY_SCORE_THRESHOLD: "weightedEntryScoreThreshold",
 } satisfies Readonly<Record<string, string>>;

@@ -17,3 +17,7 @@ paths-ignore:
   # perf-bench synthetic PoolState embeds public Solana mint addresses
   # (wSOL/USDC pair legs) — public addresses, not secrets.
   - "scripts/perf-bench.ts"
+  # Cross-language screener gold fixture embeds public Meteora pool data
+  # (Solana mint addresses) — public addresses, not secrets. gitleaks scans
+  # this file with exact-value allowlists in .gitleaks.toml.
+  - "native/rust/fixtures/screener-page.json"

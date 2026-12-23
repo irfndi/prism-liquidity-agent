@@ -25,6 +25,7 @@ import {
   isFeeDecayNormalLane,
 } from "../fee-decay-exit.js";
 import { FEE_IL_EXIT_FLOOR, feeIlExitFires } from "../fee-il-exit.js";
+import { DEFAULT_ENTRY_VOLUME_AUTH_MIN, DEFAULT_VOLUME_AUTH_THRESHOLD } from "../config/parse.js";
 import {
   taExhaustionNetPnlUsd,
   taExhaustionPnlGateSatisfied,
@@ -129,6 +130,12 @@ export interface ReplayEvaluationInput {
    * same as ENTER-chain evolution).
    */
   readonly volumeAuthThreshold?: number | undefined;
+  /**
+   * Volume-authenticity ENTER floor (config `ENTRY_VOLUME_AUTH_MIN`). Absent =
+   * the shipped default, which is also what the live candidate gate uses, so a
+   * replay of a default-config run reproduces live candidacy exactly.
+   */
+  readonly entryVolumeAuthMin?: number | undefined;
   /**
    * Yield-regression inputs (BR9). Absent entry baseline = no vote (fail-open
    * like live). The driver captures the measured entry APR at ENTER.
@@ -370,6 +377,7 @@ function resolveMeasuredGateReject(
     minFeeIlRatio,
     hasMeasuredVolume(metrics),
     metrics.volumeAuthenticity,
+    entryVolumeAuthFloor(input),
     metrics.binUtilizationKnown,
     metrics.binUtilization,
     metrics.pool.tvlUsd,
@@ -747,6 +755,19 @@ function yieldCurrentAprPct(position: ReplayPosition, input: ReplayEvaluationInp
 }
 
 /**
+ * ENTER-side volume-authenticity floor for a replay: the configured ENTER bar
+ * (`ENTRY_VOLUME_AUTH_MIN`) raised to the pre-filter/EXIT bar
+ * (`VOLUME_AUTH_THRESHOLD`), so the stricter gate never sits below the looser
+ * one. Absent inputs fall back to the shipped defaults, which is what live uses.
+ */
+function entryVolumeAuthFloor(input: ReplayEvaluationInput): number {
+  return Math.max(
+    input.entryVolumeAuthMin ?? DEFAULT_ENTRY_VOLUME_AUTH_MIN,
+    input.volumeAuthThreshold ?? DEFAULT_VOLUME_AUTH_THRESHOLD,
+  );
+}
+
+/**
  * Volume-authenticity EXIT (BR11, live parity): measured volume whose
  * authenticity fell below threshold (no maturity gate). Hold-bias
  * suppresses in-range positions (fee-trend signal). Confidence 0.8 (live).
@@ -756,7 +777,7 @@ function resolveVolumeAuthReason(
   position: ReplayPosition,
   input: ReplayEvaluationInput,
 ): string | null {
-  const threshold = input.volumeAuthThreshold ?? 0.7;
+  const threshold = input.volumeAuthThreshold ?? DEFAULT_VOLUME_AUTH_THRESHOLD;
   if (!hasMeasuredVolume(input.metrics)) return null;
   if (!(input.metrics.volumeAuthenticity < threshold)) return null;
   if (input.holdBiasEnabled === true && position.outOfRange !== true) return null;

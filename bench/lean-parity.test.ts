@@ -316,6 +316,12 @@ import {
 import { parseConfigTomlText } from "../engine/config-toml.js";
 import { tokenBlockRowBlocksEnter } from "../engine/execution-helpers.js";
 
+/**
+ * The shipped ENTER volume-authenticity floor, passed explicitly to both the
+ * TS gate and the Lean kernel (the kernel takes it as an operand now).
+ */
+const CANDIDATE_MIN_VOLUME_AUTH = 0.8;
+
 const LEAN = isLeanAvailable();
 const describeIf = LEAN ? describe : describe.skip;
 
@@ -1026,13 +1032,14 @@ describeIf("lean parity", () => {
         v.min,
         v.volKnown,
         v.auth,
+        CANDIDATE_MIN_VOLUME_AUTH,
         v.binKnown,
         v.binUtil,
         v.tvl,
         v.minTvl,
       ).passed;
       const lean = runLeanBool(
-        `K.candidate_gates(${leanBool(v.feesKnown)}, ${Math.round(v.ratio * 1000)}n, ${Math.round(v.min * 1000)}n, ${leanBool(v.volKnown)}, ${Math.round(v.auth * 1000)}n, ${leanBool(v.binKnown)}, ${Math.round(v.binUtil * 1000)}n, ${v.tvl}n, ${v.minTvl}n)`,
+        `K.candidate_gates(${leanBool(v.feesKnown)}, ${Math.round(v.ratio * 1000)}n, ${Math.round(v.min * 1000)}n, ${leanBool(v.volKnown)}, ${Math.round(v.auth * 1000)}n, ${Math.round(CANDIDATE_MIN_VOLUME_AUTH * 1000)}n, ${leanBool(v.binKnown)}, ${Math.round(v.binUtil * 1000)}n, ${v.tvl}n, ${v.minTvl}n)`,
       );
       expect(lean).toBe(ts);
     }

@@ -30,6 +30,7 @@ function legacyCandidateGates(
   minFeeIlRatio: number,
   volumeAuthKnown: boolean,
   volumeAuth: number,
+  minVolumeAuth: number,
   binUtilKnown: boolean,
   binUtilization: number,
   tvlUsd: number,
@@ -39,7 +40,7 @@ function legacyCandidateGates(
   return (
     feeIlGate &&
     volumeAuthKnown &&
-    volumeAuth > 0.8 &&
+    volumeAuth >= minVolumeAuth &&
     binUtilKnown &&
     binUtilization > 0.4 &&
     tvlUsd > minPoolTvlUsd * 2
@@ -47,7 +48,7 @@ function legacyCandidateGates(
 }
 
 function assertVerdictMatchesLegacy(args: Parameters<typeof evaluateCandidateGates>): void {
-  const [feesKnown, ratio, , volKnown, auth, binKnown, binUtil, tvl] = args;
+  const [feesKnown, ratio, , volKnown, auth, minVolumeAuth, binKnown, binUtil, tvl] = args;
   const verdict = evaluateCandidateGates(...args);
   const ctx = JSON.stringify(args);
   expect(verdict.passed, ctx).toBe(legacyCandidateGates(...args));
@@ -55,7 +56,7 @@ function assertVerdictMatchesLegacy(args: Parameters<typeof evaluateCandidateGat
   // Per-leg failure set = exactly the legs the legacy formula rejects.
   const expectedLegs: string[] = [];
   if (feesKnown && !(ratio > 1.2 * 1.5)) expectedLegs.push("feeIlRatio");
-  if (!volKnown || !(auth > 0.8)) expectedLegs.push("volumeAuthenticity");
+  if (!volKnown || !(auth >= minVolumeAuth)) expectedLegs.push("volumeAuthenticity");
   if (!binKnown || !(binUtil > 0.4)) expectedLegs.push("binUtilization");
   if (!(tvl > 25_000 * 2)) expectedLegs.push("tvlUsd");
   expect(
@@ -70,6 +71,7 @@ const PASSING: Parameters<typeof evaluateCandidateGates> = [
   1.2,
   true,
   0.9,
+  0.8,
   true,
   0.6,
   100_000,
@@ -81,25 +83,18 @@ describe("evaluateCandidateGates (pure verdict)", () => {
     expect(evaluateCandidateGates(...PASSING)).toEqual({ passed: true, failures: [] });
   });
 
-  it("fails every leg sitting exactly on its strict floor", () => {
-    // fee/IL at exactly 1.5x, volumeAuth at exactly 0.80 (the SOLC/SOL live
-    // case behind #712), binUtil at exactly 0.4, TVL at exactly 2x.
+  it("fails every leg sitting exactly on its strict floor, except the inclusive volume-auth floor", () => {
+    // fee/IL at exactly 1.5x, binUtil at exactly 0.4, TVL at exactly 2x stay
+    // STRICT. The volume-auth leg is INCLUSIVE: its floor is the operator's
+    // ENTRY_VOLUME_AUTH_MIN, and a score sitting exactly on it must qualify —
+    // otherwise the threshold cannot address its own value (the 0.70 bug this
+    // test names).
     // (minFeeIlRatio 2.0 keeps 1.5x exact in binary floating point.)
-    const verdict = evaluateCandidateGates(true, 3, 2, true, 0.8, true, 0.4, 50_000, 25_000);
+    const verdict = evaluateCandidateGates(true, 3, 2, true, 0.8, 0.8, true, 0.4, 50_000, 25_000);
     expect(verdict.passed).toBe(false);
-    expect(verdict.failures.map((f) => f.leg)).toEqual([
-      "feeIlRatio",
-      "volumeAuthenticity",
-      "binUtilization",
-      "tvlUsd",
-    ]);
+    expect(verdict.failures.map((f) => f.leg)).toEqual(["feeIlRatio", "binUtilization", "tvlUsd"]);
     const byLeg = new Map(verdict.failures.map((f) => [f.leg, f]));
     expect(byLeg.get("feeIlRatio")).toEqual({ leg: "feeIlRatio", actual: 3, required: 3 });
-    expect(byLeg.get("volumeAuthenticity")).toEqual({
-      leg: "volumeAuthenticity",
-      actual: 0.8,
-      required: 0.8,
-    });
     expect(byLeg.get("binUtilization")).toEqual({
       leg: "binUtilization",
       actual: 0.4,
@@ -110,10 +105,10 @@ describe("evaluateCandidateGates (pure verdict)", () => {
 
   it("passes each leg just above its floor (per-leg isolation)", () => {
     const cases: Array<Parameters<typeof evaluateCandidateGates>> = [
-      [true, 1.81, 1.2, true, 0.9, true, 0.6, 100_000, 25_000],
-      [true, 2.5, 1.2, true, 0.81, true, 0.6, 100_000, 25_000],
-      [true, 2.5, 1.2, true, 0.9, true, 0.41, 100_000, 25_000],
-      [true, 2.5, 1.2, true, 0.9, true, 0.6, 50_001, 25_000],
+      [true, 1.81, 1.2, true, 0.9, 0.8, true, 0.6, 100_000, 25_000],
+      [true, 2.5, 1.2, true, 0.81, 0.8, true, 0.6, 100_000, 25_000],
+      [true, 2.5, 1.2, true, 0.9, 0.8, true, 0.41, 100_000, 25_000],
+      [true, 2.5, 1.2, true, 0.9, 0.8, true, 0.6, 50_001, 25_000],
     ];
     for (const args of cases) {
       expect(evaluateCandidateGates(...args).passed, JSON.stringify(args)).toBe(true);
@@ -122,7 +117,9 @@ describe("evaluateCandidateGates (pure verdict)", () => {
 
   it("skips the fee/IL leg entirely when fees are unmeasured, but fails closed on unknown volume/bin provenance", () => {
     // Modeled fee/IL (gecko/heuristic) never votes: ratio 0 still passes.
-    expect(evaluateCandidateGates(false, 0, 1.2, true, 0.9, true, 0.6, 100_000, 25_000)).toEqual({
+    expect(
+      evaluateCandidateGates(false, 0, 1.2, true, 0.9, 0.8, true, 0.6, 100_000, 25_000),
+    ).toEqual({
       passed: true,
       failures: [],
     });
@@ -133,6 +130,7 @@ describe("evaluateCandidateGates (pure verdict)", () => {
       1.2,
       false,
       0.95,
+      0.8,
       true,
       0.6,
       100_000,
@@ -148,12 +146,49 @@ describe("evaluateCandidateGates (pure verdict)", () => {
       1.2,
       true,
       0.9,
+      0.8,
       false,
       0.9,
       100_000,
       25_000,
     );
     expect(unknownBin.failures).toEqual([{ leg: "binUtilization", actual: 0.9, required: 0.4 }]);
+  });
+
+  it("treats the volume-auth floor as an operand: the same print passes the floor it names and fails a higher one", () => {
+    // The second half of the unaddressable-threshold bug: with a strict `>` the
+    // floor's own value could never qualify (0.70 could not admit a 0.70 print),
+    // so the only way to admit the 0.70 cohort was an off-by-one threshold
+    // nobody could read from the audit row.
+    const atSeventyWithSeventyFloor = evaluateCandidateGates(
+      true,
+      2.5,
+      1.2,
+      true,
+      0.7,
+      0.7,
+      true,
+      0.6,
+      100_000,
+      25_000,
+    );
+    expect(atSeventyWithSeventyFloor.passed).toBe(true);
+
+    const atSeventyWithEightyFloor = evaluateCandidateGates(
+      true,
+      2.5,
+      1.2,
+      true,
+      0.7,
+      0.8,
+      true,
+      0.6,
+      100_000,
+      25_000,
+    );
+    expect(atSeventyWithEightyFloor.failures).toEqual([
+      { leg: "volumeAuthenticity", actual: 0.7, required: 0.8 },
+    ]);
   });
 
   it("is decision-identical to the legacy boolean across the boundary grid", () => {
@@ -176,6 +211,7 @@ describe("evaluateCandidateGates (pure verdict)", () => {
                     1.2,
                     volKnown,
                     auth,
+                    0.8,
                     binKnown,
                     binUtil,
                     tvl,
@@ -198,6 +234,7 @@ describe("evaluateCandidateGates (pure verdict)", () => {
       1.2,
       true,
       Number.NaN,
+      0.8,
       true,
       0.6,
       100_000,
@@ -209,14 +246,14 @@ describe("evaluateCandidateGates (pure verdict)", () => {
 });
 
 describe("formatCandidateGateFailures", () => {
-  it("renders concrete actual/required pairs per leg", () => {
+  it("renders concrete actual/required pairs per leg (strict legs use <=, inclusive volume floor uses <)", () => {
     const failures: CandidateGateFailure[] = [
       { leg: "feeIlRatio", actual: 1.2, required: 1.8 },
-      { leg: "volumeAuthenticity", actual: 0.8, required: 0.8 },
+      { leg: "volumeAuthenticity", actual: 0.7, required: 0.8 },
       { leg: "tvlUsd", actual: 75_000, required: 100_000 },
     ];
     expect(formatCandidateGateFailures(failures)).toBe(
-      "feeIlRatio 1.20 <= 1.80 required; volumeAuthenticity 0.80 <= 0.80 required; tvlUsd 75000 <= 100000 required",
+      "feeIlRatio 1.20 <= 1.80 required; volumeAuthenticity 0.70 < 0.80 required; tvlUsd 75000 <= 100000 required",
     );
   });
 
@@ -226,7 +263,18 @@ describe("formatCandidateGateFailures", () => {
       { leg: "binUtilization", actual: 0.9, required: 0.4 },
     ];
     expect(formatCandidateGateFailures(failures)).toBe(
-      "volumeAuthenticity unmeasured (0.95, required > 0.80 measured); binUtilization unmeasured (0.90, required > 0.40 measured)",
+      "volumeAuthenticity unmeasured (0.95, required >= 0.80 measured); binUtilization unmeasured (0.90, required > 0.40 measured)",
+    );
+  });
+
+  it("treats equality at the inclusive volume floor as unmeasured provenance", () => {
+    // The volume floor is inclusive, so a measured 0.85 passes a 0.85 floor;
+    // a failure at equality can only be an unknown-provenance rejection.
+    const failures: CandidateGateFailure[] = [
+      { leg: "volumeAuthenticity", actual: 0.85, required: 0.85 },
+    ];
+    expect(formatCandidateGateFailures(failures)).toBe(
+      "volumeAuthenticity unmeasured (0.85, required >= 0.85 measured)",
     );
   });
 
@@ -280,7 +328,26 @@ describe("evaluateReplayPool candidate-gate audit", () => {
     expect(result.riskApproved).toBe(false);
     expect(result.rejectTag).toBe("[candidate-gate]");
     expect(result.decision.reasoning).toBe(
-      "[candidate-gate] volumeAuthenticity 0.50 <= 0.80 required",
+      // The `required` value is the replay's configured ENTER floor (the
+      // shipped default), not a module constant — that is the wiring this row
+      // has to keep honest.
+      "[candidate-gate] volumeAuthenticity 0.50 < 0.85 required",
+    );
+  });
+
+  it("honors the configured ENTER floor (ENTRY_VOLUME_AUTH_MIN) in the replay kernel", () => {
+    const result = evaluateReplayPool({
+      ...replayBase,
+      position: undefined,
+      openPositions: [],
+      metrics: { ...replayMetrics, volumeAuthenticity: 0.85 },
+      volumeAuthThreshold: 0.7,
+      entryVolumeAuthMin: 0.95,
+    });
+    expect(result.riskApproved).toBe(false);
+    expect(result.rejectTag).toBe("[candidate-gate]");
+    expect(result.decision.reasoning).toBe(
+      "[candidate-gate] volumeAuthenticity 0.85 < 0.95 required",
     );
   });
 

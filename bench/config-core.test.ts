@@ -29,6 +29,7 @@ import {
   detectConfigVersion,
   isBreakingMigrationPath,
 } from "../engine/config-service.js";
+import { clampEntryVolumeAuthFloor } from "../engine/config/parse.js";
 import {
   applyConfigReload,
   planConfigReload,
@@ -76,6 +77,76 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+});
+
+describe("ENTRY_VOLUME_AUTH_MIN (the ENTER volume-auth floor is a knob, not a constant)", () => {
+  // The bug this names: the ENTER candidate gate used a hardcoded 0.8 while
+  // VOLUME_AUTH_THRESHOLD (0.7) was the visible knob, so an operator lowering
+  // the knob changed nothing and no audit row said why. Two symptoms, both
+  // covered here — the knob must reach the gate, and a value below the
+  // pre-filter bar must be reported as raised rather than silently ignored.
+  it("defaults to 0.85 (the same bar as the old strict > 0.8) and flows into the config the ENTER gate reads", async () => {
+    delete process.env.ENTRY_VOLUME_AUTH_MIN;
+    delete process.env.VOLUME_AUTH_THRESHOLD;
+    const config = await loadConfig();
+    expect(config.volumeAuthThreshold).toBe(0.7);
+    expect(config.entryVolumeAuthMin).toBe(0.85);
+  });
+
+  it("a lowered ENTRY_VOLUME_AUTH_MIN reaches the gate instead of being overridden by a constant", async () => {
+    vi.stubEnv("VOLUME_AUTH_THRESHOLD", "0.7");
+    vi.stubEnv("ENTRY_VOLUME_AUTH_MIN", "0.7");
+    const config = await loadConfig();
+    expect(config.entryVolumeAuthMin).toBe(0.7);
+    expect(configWarnings.some((w) => w.name === "ENTRY_VOLUME_AUTH_MIN")).toBe(false);
+  });
+
+  it("clamps up to VOLUME_AUTH_THRESHOLD and says so, so the knob cannot claim more than it applies", async () => {
+    vi.stubEnv("VOLUME_AUTH_THRESHOLD", "0.7");
+    vi.stubEnv("ENTRY_VOLUME_AUTH_MIN", "0.5");
+    const config = await loadConfig();
+    expect(config.entryVolumeAuthMin).toBe(0.7);
+    const warning = configWarnings.find((w) => w.name === "ENTRY_VOLUME_AUTH_MIN");
+    expect(warning?.raw).toBe("0.5");
+    expect(warning?.applied).toContain("0.7");
+  });
+
+  it("follows an operator raising the pre-filter bar above the ENTER default", async () => {
+    vi.stubEnv("VOLUME_AUTH_THRESHOLD", "0.9");
+    delete process.env.ENTRY_VOLUME_AUTH_MIN;
+    const config = await loadConfig();
+    expect(config.entryVolumeAuthMin).toBe(0.9);
+  });
+
+  it("clamps against the effective threshold after DB overrides resolve", () => {
+    // ENTRY_VOLUME_AUTH_MIN=0.6 + DB VOLUME_AUTH_THRESHOLD=0.6: the early
+    // env-only clamp would have raised 0.6 to the default 0.7 before the DB
+    // layer lowered the threshold. Clamping after every layer keeps 0.6.
+    const envEntry = {
+      ...defaultAppConfig(),
+      entryVolumeAuthMin: 0.6,
+      volumeAuthThreshold: 0.7,
+    };
+    const lowered = clampEntryVolumeAuthFloor(
+      applyDbConfigOverrides(envEntry, new Map([[dbConfigKey("VOLUME_AUTH_THRESHOLD"), "0.6"]])),
+    );
+    expect(lowered.entryVolumeAuthMin).toBe(0.6);
+    expect(lowered.volumeAuthThreshold).toBe(0.6);
+    expect(configWarnings.some((w) => w.name === "ENTRY_VOLUME_AUTH_MIN")).toBe(false);
+
+    // DB threshold 0.9 with the default ENTER floor 0.85 raises the floor to
+    // 0.9 and records the clamp warning.
+    const raised = clampEntryVolumeAuthFloor(
+      applyDbConfigOverrides(
+        { ...defaultAppConfig(), entryVolumeAuthMin: 0.85, volumeAuthThreshold: 0.7 },
+        new Map([[dbConfigKey("VOLUME_AUTH_THRESHOLD"), "0.9"]]),
+      ),
+    );
+    expect(raised.entryVolumeAuthMin).toBe(0.9);
+    const warning = configWarnings.find((w) => w.name === "ENTRY_VOLUME_AUTH_MIN");
+    expect(warning?.raw).toBe("0.85");
+    expect(warning?.applied).toContain("0.9");
+  });
 });
 
 describe("parseConfigBoolean", () => {

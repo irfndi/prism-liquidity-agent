@@ -69,6 +69,7 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     minFeeIlRatio: 1.2,
     tvlDropExitPct: 0.2,
     volumeAuthThreshold: 0.7,
+    entryVolumeAuthMin: 0.85,
     minRebalanceIntervalMs: 3_600_000,
     minRebalanceNetBenefitUsd: 10,
     confidenceThreshold: 0.65,
