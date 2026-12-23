@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_LOSS_CAP_COOLDOWN_MS,
   computeCooldownForExit,
   mergePoolCooldown,
   nextOorExitCount,
@@ -103,6 +104,46 @@ describe("cooldown duration math", () => {
           feeDensityPerDay: null,
         }),
       ).toBe(12 * HOUR);
+    });
+  });
+
+  describe("loss-cap trigger — long block after a hard loss stop", () => {
+    it("uses the configured duration", () => {
+      expect(
+        computeCooldownForExit({
+          trigger: "loss-cap",
+          consecutiveOorExits: 0,
+          config: { ...config, lossCapCooldownMs: 24 * HOUR },
+          feeDensityPerDay: null,
+        }),
+      ).toBe(24 * HOUR);
+    });
+
+    it("falls back to the 12h default when the knob is absent", () => {
+      expect(
+        computeCooldownForExit({
+          trigger: "loss-cap",
+          consecutiveOorExits: 0,
+          config,
+          feeDensityPerDay: null,
+        }),
+      ).toBe(DEFAULT_LOSS_CAP_COOLDOWN_MS);
+      expect(DEFAULT_LOSS_CAP_COOLDOWN_MS).toBe(12 * HOUR);
+    });
+
+    it("returns 0 when disabled so the generic re-entry buffer governs", () => {
+      expect(
+        computeCooldownForExit({
+          trigger: "loss-cap",
+          consecutiveOorExits: 0,
+          config: { ...config, lossCapCooldownMs: 0 },
+          feeDensityPerDay: null,
+        }),
+      ).toBe(0);
+    });
+
+    it("never advances the OOR escalation counter", () => {
+      expect(nextOorExitCount("loss-cap", 2)).toBe(2);
     });
   });
 

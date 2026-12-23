@@ -2123,7 +2123,7 @@ mod config {
     /// off): after N consecutive priced losing closes on one pool, the same
     /// persisted cooldown arms. Its cooldown defaults to the resolved
     /// trailing-sum cooldown in both TS and the shadow.
-    pub const POOL_PNL_KILL_SWITCH_MAX_CONSEC_DEFAULT: i64 = 0;
+    pub const POOL_PNL_KILL_SWITCH_MAX_CONSEC_DEFAULT: i64 = 2;
     pub const POOL_PNL_KILL_SWITCH_MAX_CONSEC_MAX: i64 = 100;
     /// Mirrors engine/config-service.ts validatedNumber("MAX_PER_POOL_ALLOCATION_PCT", 0, 0.4, 1.0).
     /// Per-pool portfolio-share cap: aggregate currentValueUsd on one pool
@@ -2956,7 +2956,7 @@ mod config {
         }
     }
     /// Parse-or-default for `POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES`.
-    /// Absent -> 0 (off, the TS default); garbage/below-0 -> `Err`
+    /// Absent -> 2 (armed, the TS default); garbage/below-0 -> `Err`
     /// (file-style fail-closed); above the TS 100 max it clamps.
     pub fn parse_pool_pnl_kill_switch_max_consec_losses(raw: Option<&str>) -> Result<i64, String> {
         let Some(s) = raw else {
