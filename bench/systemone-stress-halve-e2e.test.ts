@@ -652,37 +652,6 @@ describe("System One stress-halve program wiring", () => {
     expect(linkCalls).toEqual([]);
   }, 20_000);
 
-  it("never halves an idle-redeploy ENTER even with stress above threshold", async () => {
-    resetSystemOneVerdictCacheForTest();
-    const pool = poolId("Idle");
-    const { outcome, fetchSpy } = await runPaperPool(pool, {
-      fetchImpl: async () => workersAiResponse(0.95),
-      extraConfig: {
-        idleRedeployEnabled: true,
-        idleRedeployThresholdUsd: 500,
-        idleRedeployMaxSizeUsd: 2_000,
-        maxPositionsPerPool: 2,
-        maxOpenPositions: 5,
-      },
-    });
-    expect(fetchSpy()).toBeGreaterThan(0);
-    const executedEnters = outcome.decisions.filter(
-      (d) => d.poolAddress === pool && d.action === "ENTER" && d.executed,
-    );
-    const normalEnter = executedEnters.find((d) =>
-      d.reasoning.includes("[systemOne-stress-halve stress=0.95]"),
-    );
-    const redeployEnter = executedEnters.find((d) => d.reasoning.includes("[idle-redeploy]"));
-    expect(normalEnter, "expected halved in-slot normal ENTER").toBeDefined();
-    expect(redeployEnter, "expected idle-redeploy ENTER").toBeDefined();
-    expect(redeployEnter!.reasoning).not.toContain("[systemOne-stress-halve");
-    // In-slot normal ENTER: $500 halved to $250. Idle-redeploy: min($9,750/2,
-    // $10,000×0.4, $2,000) = $2,000 — never halved.
-    expect(outcome.positions.map((p) => p.depositedUsd).sort((a, b) => a - b)).toEqual([
-      250, 2_000,
-    ]);
-  }, 20_000);
-
   it("never halves a live (paperTrading=false) normal-lane ENTER", async () => {
     const pool = poolId("Live");
     const enterCalls: number[] = [];

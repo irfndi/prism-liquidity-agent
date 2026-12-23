@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   computeEntrySizeUsd,
-  computeIdleRedeploySizeUsd,
   computeSlotAwareEntrySizeUsd,
   dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
@@ -132,26 +131,6 @@ describe("configurable entry-size fractions (capital efficiency)", () => {
         tvlFraction: 0.001,
       }),
     ).toBe(100);
-  });
-
-  it("applies the wallet fraction to idle redeploy sizing too", () => {
-    expect(
-      computeIdleRedeploySizeUsd({
-        idleCapitalUsd: 1_000,
-        portfolioValueUsd: 10_000,
-        maxPerPoolAllocationPct: 0.4,
-        maxSizeUsd: 2_000,
-      }),
-    ).toBe(500);
-    expect(
-      computeIdleRedeploySizeUsd({
-        idleCapitalUsd: 1_000,
-        portfolioValueUsd: 10_000,
-        maxPerPoolAllocationPct: 0.4,
-        maxSizeUsd: 2_000,
-        walletFraction: 0.8,
-      }),
-    ).toBe(800);
   });
 
   it("threads the configured TVL fraction into slot-aware sizing", () => {

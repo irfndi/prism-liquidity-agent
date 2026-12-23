@@ -67,7 +67,6 @@ export interface CapitalDeploymentPlanInput {
   /** Reference pool TVL (minimum admissible TVL or an observed pool TVL). */
   readonly poolTvlUsd?: number | null | undefined;
   readonly maxPerPoolAllocationPct?: number | null | undefined;
-  readonly idleRedeployEnabled?: boolean | null | undefined;
 }
 
 /** Config-shaped view shared by harness, HTTP fallback, and doctor. */
@@ -81,7 +80,6 @@ export interface CapitalDeploymentConfigView {
   readonly entrySizeWalletFraction?: number | null | undefined;
   readonly entrySizeTvlFraction?: number | null | undefined;
   readonly maxPerPoolAllocationPct?: number | null | undefined;
-  readonly idleRedeployEnabled?: boolean | null | undefined;
   readonly minPoolTvlUsd?: number | null | undefined;
   readonly marketScanMinTvlUsd?: number | null | undefined;
   readonly marketScanEnabled?: boolean | null | undefined;
@@ -120,7 +118,9 @@ export interface CapitalDeploymentPlan {
   /** Pool TVL at which the TVL fraction alone would fund the max ticket. */
   readonly tvlRequiredForMaxTicketUsd: number | null;
   readonly tvlRequiredForMinTicketUsd: number | null;
-  readonly idleRedeployEnabled: boolean | null;
+  /** @deprecated the idle-redeploy lane was removed; always null. The field
+   *  stays in envelope v1 (which may only add fields) until a 2.0 bump. */
+  readonly idleRedeployEnabled: null;
   readonly warnings: ReadonlyArray<string>;
 }
 
@@ -196,7 +196,6 @@ interface WarningArgs {
   readonly tvlRequiredForMinTicketUsd: number | null;
   readonly referencePoolTvlUsd: number | null;
   readonly tvlFraction: number;
-  readonly idleRedeployEnabled: boolean | null;
 }
 
 function positiveFiniteOrNull(value: number | null | undefined): number | null {
@@ -527,10 +526,6 @@ function tvlRequiredForMinTicket(ticketUsd: number | null, tvlFraction: number):
   return ticketUsd / tvlFraction;
 }
 
-function booleanOrNull(value: boolean | null | undefined): boolean | null {
-  return value === true || value === false ? value : null;
-}
-
 function structuralWarning(args: WarningArgs): string | null {
   if (
     args.equity === null ||
@@ -580,12 +575,6 @@ function tvlBandWarning(args: WarningArgs): string | null {
   );
 }
 
-function idleRedeployWarning(args: WarningArgs): string | null {
-  if (args.idleRedeployEnabled !== false) return null;
-  if (args.idleCashUnderCapsUsd === null || args.idleCashUnderCapsUsd <= 0) return null;
-  return "IDLE_REDEPLOY_ENABLED is off: idle cash above the caps is never redeployed into qualified candidates.";
-}
-
 function buildWarnings(args: WarningArgs): string[] {
   if (!args.known) {
     return [
@@ -593,12 +582,7 @@ function buildWarnings(args: WarningArgs): string[] {
     ];
   }
   const warnings: string[] = [];
-  const generated = [
-    structuralWarning(args),
-    minTicketWarning(args),
-    tvlBandWarning(args),
-    idleRedeployWarning(args),
-  ];
+  const generated = [structuralWarning(args), minTicketWarning(args), tvlBandWarning(args)];
   for (const warning of generated) {
     if (warning !== null) warnings.push(warning);
   }
@@ -638,7 +622,6 @@ function computeCapitalDeploymentPlan(input: CapitalDeploymentPlanInput): Capita
     caps.minTicketUsd,
     normalized.tvlFraction,
   );
-  const idleRedeployEnabled = booleanOrNull(input.idleRedeployEnabled);
   const warnings = buildWarnings({
     known,
     equity: normalized.equity,
@@ -653,7 +636,6 @@ function computeCapitalDeploymentPlan(input: CapitalDeploymentPlanInput): Capita
     tvlRequiredForMinTicketUsd,
     referencePoolTvlUsd: normalized.poolTvl,
     tvlFraction: normalized.tvlFraction,
-    idleRedeployEnabled,
   });
 
   return {
@@ -682,7 +664,7 @@ function computeCapitalDeploymentPlan(input: CapitalDeploymentPlanInput): Capita
     additionalCapacityUsd: structural.additionalCapacityUsd,
     tvlRequiredForMaxTicketUsd,
     tvlRequiredForMinTicketUsd,
-    idleRedeployEnabled,
+    idleRedeployEnabled: null,
     warnings,
   };
 }
@@ -718,6 +700,5 @@ export function capitalDeploymentPlanFromConfig(
     tvlFraction: config.entrySizeTvlFraction,
     poolTvlUsd: effectiveReferencePoolTvlUsd(config),
     maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
-    idleRedeployEnabled: config.idleRedeployEnabled,
   });
 }

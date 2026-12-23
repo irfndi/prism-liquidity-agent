@@ -464,7 +464,6 @@ export async function checkConfig(loaded?: LoadedDoctorConfig): Promise<DoctorCh
         entrySizeTvlFraction: config.entrySizeTvlFraction,
         maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
         entrySizingMode: config.entrySizingMode,
-        idleRedeployEnabled: config.idleRedeployEnabled,
         minPoolTvlUsd: config.minPoolTvlUsd,
         marketScanMinTvlUsd: config.marketScanMinTvlUsd,
         marketScanEnabled: config.marketScanEnabled,

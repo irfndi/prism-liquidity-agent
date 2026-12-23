@@ -73,7 +73,7 @@ import type { CrowdingLeg, GateEntryPlan } from "./entry-geometry.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
-/** [rwa-market-closed] ENTER gate shared by the normal tail and idle-redeploy. */
+/** [rwa-market-closed] ENTER gate shared by every ENTER lane's tail. */
 function applyRwaMarketHoursEnterGate(
   frame: LivePoolFrame,
   rt: LiveProgramRuntime,
@@ -482,7 +482,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         decision.action,
       );
       // [rwa-market-closed] opt-in RWA guard: every ENTER lane (normal,
-      // launch/runner, hot-window, fallen-angel, idle-redeploy and applied
+      // launch/runner, hot-window, fallen-angel and applied
       // agent proposals) passes through this risk tail, so the closed-session
       // block + audit tag live here once. Disabled/non-RWA/open stays inert.
       const rwaBlockReason = applyRwaMarketHoursEnterGate(frame, rt, decision);
@@ -677,8 +677,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       // no entry-failure backoff; an applied queued proposal follows the
       // wallet-reserve contract (retained for retry next cycle).
       // Percentage ceiling is a GLOBAL ENTER cap: normal, launch,
-      // hot-window, fallen-angel, and idle-redeploy all pass through here
-      // (idle redeploy caps in its own final-size check). The static USD
+      // hot-window and fallen-angel all pass through here. The static USD
       // ceiling remains conservative-lane-only.
       capEntrySizeToPercentageCeiling(
         decision,

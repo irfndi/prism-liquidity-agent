@@ -23,7 +23,6 @@ interface SetupOptions {
   watchlist?: string;
   paperTrading?: boolean;
   poolSource?: string;
-  idleRedeploy?: boolean;
   autoSwapEntry?: boolean;
 }
 
@@ -59,7 +58,6 @@ export interface SetupAnswers {
   rpcFallbackUrl: string;
   jupiterApiKey: string;
   poolSource: PoolSource;
-  idleRedeploy: boolean;
   autoSwapEntry: boolean;
 }
 
@@ -182,7 +180,6 @@ function loadNonInteractiveAnswers(options: SetupOptions): SetupAnswers {
     rpcFallbackUrl: firstNonEmpty(options.rpcFallbackUrl, process.env.SOLANA_RPC_FALLBACK_URL),
     jupiterApiKey: firstNonEmpty(undefined, process.env.JUPITER_API_KEY),
     poolSource,
-    idleRedeploy: options.idleRedeploy === true,
     autoSwapEntry: options.autoSwapEntry === true,
   };
 }
@@ -314,7 +311,6 @@ async function promptInteractiveSetup(): Promise<SetupAnswers> {
     rpcFallbackUrl,
     jupiterApiKey,
     poolSource,
-    idleRedeploy: false,
     autoSwapEntry: false,
   };
 }
@@ -363,7 +359,6 @@ export function buildEnvContent(answers: SetupAnswers): string {
   lines.push("", "# Wallet (optional — omitted while paper trading)");
   pushIfNonEmpty(lines, "WALLET_PRIVATE_KEY", answers.walletKey);
   lines.push("", "# Trading mode", `PAPER_TRADING=${String(answers.paperTrading)}`);
-  if (answers.idleRedeploy) lines.push("IDLE_REDEPLOY_ENABLED=true");
   if (answers.autoSwapEntry) lines.push("AUTO_SWAP_ENTRY=true");
   lines.push(
     "",
@@ -521,7 +516,6 @@ export function setupSummaryLines(answers: SetupAnswers): string[] {
     `Mode:       ${answers.paperTrading ? "paper" : "live"}`,
     `Pool source: ${answers.poolSource}`,
   ];
-  if (answers.idleRedeploy) lines.push("Idle redeploy: IDLE_REDEPLOY_ENABLED=true (opt-in lane)");
   if (answers.autoSwapEntry)
     lines.push("Auto-swap entry: AUTO_SWAP_ENTRY=true (live wallet funding)");
   lines.push("Next: prism doctor · prism dev");
@@ -548,10 +542,6 @@ export const setupCommand = new Command("setup")
   .option(
     "--pool-source <source>",
     "Pool source: watchlist|discovery|market-scan (blank watchlist defaults to market-scan)",
-  )
-  .option(
-    "--idle-redeploy",
-    "Enable idle-capital auto-redeploy (IDLE_REDEPLOY_ENABLED=true; opt-in lane, default off)",
   )
   .option(
     "--auto-swap-entry",

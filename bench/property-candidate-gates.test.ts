@@ -3,7 +3,7 @@
  * (`evaluateCandidateGates`, `engine/strategy-service.ts`).
  *
  * This one function decides whether a pool may enter at all, and it is called
- * from the live loop, the replay comparison and the idle-redeploy capture, so
+ * from the live loop and the replay comparison, so
  * every consumer's audit row inherits its verdict. Three properties matter
  * more than any single fixture:
  *

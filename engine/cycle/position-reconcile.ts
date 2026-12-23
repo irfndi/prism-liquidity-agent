@@ -17,21 +17,16 @@ import {
   type PendingEnterContext,
 } from "../pending-enter-context.js";
 import { type AdapterApi, type DbApi, type MemoryApi } from "../services.js";
-import { type TaEntryDip } from "../ta-signals.js";
 import { isMintPrefixSymbol } from "../token-metadata-cache.js";
 import {
   AgentDecision,
-  BinArray,
   EntryStrategySpec,
-  PoolMetrics,
   poolQuotePriceUsd,
   PoolState,
   Position,
 } from "../types.js";
 import { logger, MAX_WARNED_POOLS } from "./cycle-support.js";
-import { type DynamicFeeRegimeVerdict } from "./dynamic-fee-regime.js";
 import { LiveExecPool } from "./execution-context.js";
-import { type SiblingGuardVerdict } from "./sibling-guard.js";
 import { randomUUID } from "crypto";
 import { Effect } from "effect";
 
@@ -76,95 +71,6 @@ export function avgTrackedPositionAgeMin(
   let totalMs = 0;
   for (const pos of trackedPositions.values()) totalMs += now - pos.timestamp;
   return totalMs / trackedPositions.size / 60_000;
-}
-
-/**
- * Idle-redeploy confidence (P2 3654054423 + follow-up 3655288403): repo
- * doctrine (AGENTS.md §decision-loop) gives a modeled/fabricated fee/IL ratio
- * NO vote in an ENTER gate in EITHER direction. gecko candidates reach the pass
- * with feeIlRatioKnown=false (their fee figure is a binStep base-rate MODEL on
- * real volume), so the fee term is applied ONLY when the ratio is measured
- * (datapi) — exactly how weightedEntryScore drops its fee term when
- * feeIlRatioKnown is false. A modeled ratio can neither RAISE nor LOWER
- * redeploy confidence.
- *
- * An absent fee signal must neither HELP nor BLOCK a qualified candidate. A
- * flat fail-closed 0.5 sat below the default CONFIDENCE_THRESHOLD=0.65 and
- * rejected EVERY gecko candidate (gecko qualifies on measured volume/TVL +
- * on-chain bin utilization, never on fees). So when fee/IL is unknown the
- * confidence is derived from the signals that ARE known — measured volume
- * authenticity and on-chain bin utilization — while the modeled fee stays
- * silent. Known signals vote; the modeled fee does not.
- */
-export function computeIdleRedeployConfidence(args: {
-  readonly feeIlRatio: number;
-  readonly feeIlRatioKnown: boolean;
-  readonly volumeAuthenticity: number;
-  readonly volumeAuthenticityKnown: boolean;
-  readonly binUtilization: number;
-  readonly binUtilizationKnown: boolean;
-}): number {
-  if (args.feeIlRatioKnown) {
-    return Math.min(0.5 + args.feeIlRatio * 0.05, 0.85);
-  }
-  let confidence = 0.5;
-  if (args.volumeAuthenticityKnown) {
-    confidence += 0.1 + Math.max(0, args.volumeAuthenticity - 0.8) * 0.25;
-  }
-  if (args.binUtilizationKnown) {
-    confidence += 0.05 + args.binUtilization * 0.1;
-  }
-  return Math.min(Math.max(confidence, 0), 0.85);
-}
-
-/**
- * A pool that passed this cycle's ENTER candidate conditions + weighted entry
- * score in-pool but whose normal ENTER did not consume the slot — eligible
- * for the opt-in idle-capital redeploy pass after the pools loop. The pass
- * re-runs evaluatePerPoolAllocation and the full risk tail verbatim before
- * executing, so the candidate record carries no authority to bypass anything;
- * it only seeds the pass's score-ranked choice.
- */
-export interface IdleRedeployCandidate {
-  readonly poolAddress: string;
-  readonly pool: PoolState;
-  readonly metrics: PoolMetrics;
-  readonly entryScore: number;
-  readonly feeIlRatio: number;
-  /**
-   * The size the normal conservative path chose (or proposed) for this pool.
-   * Mutable on purpose: when the normal ENTER for the pool actually executes,
-   * the in-slot tail overwrites this with the FINAL executed size
-   * (post-overlay, post-risk-adjustment) so the widened-size guard compares
-   * against the position really opened, not a stale pre-overlay figure
-   * (follow-up 3655404934). Candidates whose pool did not enter keep the
-   * pre-computed size.
-   */
-  normalEntrySizeUsd: number;
-  readonly volatilityStddev: number;
-  readonly netDriftBins: number;
-  /**
-   * Runner-lane classification captured ONCE here (same `isMarketRunner`
-   * predicate the in-slot tail uses). Redeploy dispatch must apply the runner
-   * ask/dip policy from this, never from `decision.positionMode` — a redeploy
-   * decision is a standard ENTER with no positionMode, so deriving the lane
-   * from the decision silently funded runners on the wrong side of the book.
-   */
-  readonly runner: boolean;
-  /** Bear-lane TA carry (captured at vetting time; redeploy re-derives shape/dip from these). */
-  readonly taAthProximity?: number | null | undefined;
-  readonly taAtSupport?: boolean | undefined;
-  readonly taDip?: TaEntryDip | null | undefined;
-  /**
-   * Per-pool-CYCLE quality-gate inputs. The redeploy pass runs after the pools
-   * loop (outside this pool's cycle scope), so the verdicts it must honor — and
-   * the bin array its crowding screen reads — travel on the record. They
-   * describe the same cycle the candidate qualified in; a stale candidate drops
-   * out at the next refresh.
-   */
-  readonly siblingGuard: SiblingGuardVerdict;
-  readonly dynamicFeeRegime: DynamicFeeRegimeVerdict;
-  readonly binArray: BinArray | null;
 }
 
 export function pendingMutationPosition(

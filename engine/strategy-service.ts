@@ -1344,8 +1344,8 @@ export function normalEntryConfidence(
 }
 
 /**
- * Provenance-aware ENTER confidence (`computeIdleRedeployConfidence`'s
- * doctrine, extended to every lane): the modeled fee/IL ratio gets NO vote
+ * Provenance-aware ENTER confidence (the redeploy doctrine, now every lane):
+ * the modeled fee/IL ratio gets NO vote
  * when fees are unmeasured — it previously voted through the confidence
  * back door on the normal/launch lanes (a gecko pool's binStep-modeled
  * ratio could push confidence across the 0.65 risk line in EITHER
@@ -1368,8 +1368,8 @@ export function entryConfidenceForMetrics(
   return confidenceFromKnownSignals(metrics, driftBins, opts);
 }
 
-/** Unmeasured-fee confidence from the KNOWN signals only (same shape as
- *  computeIdleRedeployConfidence's unknown branch, plus momentum). */
+/** Unmeasured-fee confidence from the KNOWN signals only (same shape as the
+ *  redeploy candidate's unknown branch, plus momentum). */
 function confidenceFromKnownSignals(
   metrics: PoolMetrics,
   driftBins: number,
@@ -1392,7 +1392,7 @@ function confidenceFromKnownSignals(
 
 /**
  * Hard ENTER candidate floors — the single source for the live, replay and
- * idle-redeploy candidate verdicts (Lean twin: `candidate_gates` in
+ * redeploy candidate verdicts (Lean twin: `candidate_gates` in
  * Kernels.lean). The multiplier/minimum legs are deliberately distinct from
  * the softer pre-filter thresholds (`MIN_FEE_IL_RATIO`, `MIN_BIN_UTILIZATION`):
  * a pool may pass the pre-filter yet still fail candidacy here.

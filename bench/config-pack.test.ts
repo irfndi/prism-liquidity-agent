@@ -328,6 +328,35 @@ describe("signed strategy config packs", () => {
     }
   });
 
+  it("tolerates a retired config key: verifies the old signature and drops it at install", () => {
+    const keys = makeKeyPair();
+    // A pack signed while the idle-redeploy lane existed still carries its
+    // keys. Retiring them must not turn a valid signature into `forbidden_key`:
+    // the key stays in the canonical profile (so the signature verifies) and
+    // is dropped from the installed profile (so the dead knob is never applied).
+    const profile = `${VALID_PROFILE}IDLE_REDEPLOY_ENABLED = true\nIDLE_REDEPLOY_THRESHOLD_USD = 250\n`;
+    const pack = buildConfigPack(packInput({ profileToml: profile }), keys.privateKey);
+    const verdict = verifyConfigPack(pack, { currentEngineVersion: "0.8.0" });
+    expect(verdict.ok).toBe(true);
+    if (verdict.ok) {
+      expect(verdict.parsedKeys.get("IDLE_REDEPLOY_ENABLED")).toBe("true");
+    }
+    const installed = parseConfigTomlText(preparePackInstallToml(pack));
+    expect(installed.parseError).toBeNull();
+    expect(installed.values.has("IDLE_REDEPLOY_ENABLED")).toBe(false);
+    expect(installed.values.has("IDLE_REDEPLOY_THRESHOLD_USD")).toBe(false);
+    expect(installed.values.get("PAPER_TRADING")).toBe("true");
+    // The genuinely unknown key stays fail-closed.
+    expectPackError(
+      () =>
+        buildConfigPack(
+          packInput({ profileToml: `${VALID_PROFILE}NOT_A_PRISM_KEY = 1\n` }),
+          keys.privateKey,
+        ),
+      "forbidden_key",
+    );
+  });
+
   it("always forces PAPER_TRADING=true in the installed profile TOML", () => {
     const keys = makeKeyPair();
     const pack = buildConfigPack(packInput(), keys.privateKey);

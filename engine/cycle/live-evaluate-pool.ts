@@ -21,13 +21,8 @@ import { installExitEvaluationHelpers } from "./live-exit-evaluation.js";
 import { installPoolSignalsHelpers } from "./live-pool-signals.js";
 import { installPoolValuationHelpers } from "./live-pool-valuation.js";
 import { installRebalanceEvaluationHelpers } from "./live-rebalance-evaluation.js";
-import { IdleRedeployCandidate, toRiskPosition } from "./position-reconcile.js";
-import {
-  computeDailyDrawdownPct,
-  isRedeployCaptureSite,
-  isRedeployLaunchPool,
-  resolveRedeployPortfolioValueUsd,
-} from "./program-policy.js";
+import { toRiskPosition } from "./position-reconcile.js";
+import { computeDailyDrawdownPct, resolveRedeployPortfolioValueUsd } from "./program-policy.js";
 import {
   evaluateSiblingGuard,
   rememberSiblingVampTick,
@@ -138,70 +133,23 @@ function installEvaluatePoolHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame
       return { dailyDrawdownPct: rt.dailyDrawdownPct };
     });
   }
-  // Idle-redeploy site: capture a vetted-but-capped pool + dispatch the pass.
-  function runIdleRedeploySite(): Effect.Effect<void, Error> {
-    return Effect.gen(function* () {
-      // Research isolation: idle redeploy is a normal-lane path; the
-      // SOL deep-bid research book only holds research lane positions.
-      if (frame.solBidResearch) return;
-      // Idle-redeploy capture: the per-pool position cap skipped the ENTER
-      // slot entirely. A pool that still passes the candidate conditions +
-      // score keeps the pass's ranking honest; dispatch is structurally
-      // impossible this cycle (the cap did not move — allocation gate and risk
-      // gate 3a re-run and re-reject verbatim), so no skipped gate can bite.
-      if (
-        !isRedeployCaptureSite(
-          rt.config.idleRedeployEnabled,
-          frame.poolExitFired,
-          frame.poolPositions.length,
-          rt.config.maxPositionsPerPool,
-          rt.unresolvedPoolAddresses.has(frame.poolAddress),
-          rt.approvedPoolAddresses.includes(frame.poolAddress) ||
-            rt.marketScanPools.has(frame.poolAddress),
-        )
-      ) {
-        return;
-      }
-      // isLaunchPool is scoped to the ENTER branch above — recompute the
-      // launch-lane membership for this capture site.
-      const redeployPoolIsLaunch = isRedeployLaunchPool(
-        rt.config.launchScanEnabled,
-        rt.config.launchExecutionEnabled,
-        rt.launchScanPools.has(frame.poolAddress),
-      );
-      const redeployCandidate = frame.evaluateIdleRedeployCandidate();
-      if (redeployCandidate && !redeployPoolIsLaunch) {
-        frame.idleRedeployCandidates.push(redeployCandidate);
-      }
-    });
-  }
   frame.evaluateDailyDrawdown = evaluateDailyDrawdown;
-  frame.runIdleRedeploySite = runIdleRedeploySite;
 }
 
 export function installEvaluatePool(rt: LiveProgramRuntime): void {
   rt.evaluatePool = (
     poolAddress: string,
     cycle: AgentCycle,
-    idleRedeployCandidates: IdleRedeployCandidate[],
     executedExitPools: Set<string>,
     systemOneLossStreaks: ReadonlyMap<string, number> | null,
   ): Effect.Effect<ReadonlyArray<AgentDecision>, Error, EntryPrepService> =>
-    runEvaluatePool(
-      rt,
-      poolAddress,
-      cycle,
-      idleRedeployCandidates,
-      executedExitPools,
-      systemOneLossStreaks,
-    );
+    runEvaluatePool(rt, poolAddress, cycle, executedExitPools, systemOneLossStreaks);
 }
 
 function runEvaluatePool(
   rt: LiveProgramRuntime,
   poolAddress: string,
   cycle: AgentCycle,
-  idleRedeployCandidates: IdleRedeployCandidate[],
   executedExitPools: Set<string>,
   systemOneLossStreaks: ReadonlyMap<string, number> | null,
 ): Effect.Effect<ReadonlyArray<AgentDecision>, Error, EntryPrepService> {
@@ -212,7 +160,6 @@ function runEvaluatePool(
     const frame = {} as LivePoolFrame;
     frame.poolAddress = poolAddress;
     frame.cycle = cycle;
-    frame.idleRedeployCandidates = idleRedeployCandidates;
     frame.executedExitPools = executedExitPools;
     frame.systemOneLossStreaks = systemOneLossStreaks;
     installPoolValuationHelpers(rt, frame);
@@ -536,7 +483,6 @@ function runEvaluatePool(
     frame.enterCandidate = yield* frame.evaluateEnterCandidate(frame.enterGateRejected);
     frame.enterGateRejected = frame.enterCandidate.rejected;
     yield* runEnterSlotPhase(rt, frame);
-    if (!frame.gateDegraded) yield* frame.runIdleRedeploySite();
     // An empty hold needs no short-circuit: the tail below iterates
     // rawDecisions and yields [] when there is nothing to decide.
     yield* frame.pushDefaultHold(frame.enterGateRejected);

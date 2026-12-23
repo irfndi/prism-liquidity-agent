@@ -11,7 +11,7 @@
  * so the policy could only ever shrink a trade and never size one.
  *
  * This pins the runtime wiring itself — the helpers `live-entry-lanes.ts`,
- * `live-decision-risk.ts` and `idle-redeploy.ts` all read:
+ * `live-decision-risk.ts` all read:
  *   - `maxEntrySizeUsdFor` returns the derived ticket while the policy is live,
  *   - `percentageEntryCeilingPctFor` yields to the policy (undefined) instead of
  *     re-imposing `MAX_ENTRY_SIZE_PCT` on the finalized decision,

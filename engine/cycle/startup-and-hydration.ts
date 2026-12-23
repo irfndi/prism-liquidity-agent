@@ -277,11 +277,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   //
   // Deliberately NOT clamped by the derived ticket here: every lane ENTER and
   // every scale-in top-up already passes the shared capital-policy gate, which
-  // owns the ticket and the deployment headroom. Clamping again at sizing would
-  // defeat the idle-redeploy lane, whose whole point is to deploy WIDER than a
-  // normal entry — a ticket clamp collapses it back to one ticket and the lane
-  // then skips as "not wider" — and would only report a clamp the gate is about
-  // to re-apply anyway.
+  // owns the ticket and the deployment headroom.
   const laneCeiling = (
     equityUsd: number,
     staticUsd: number | null | undefined,
@@ -295,12 +291,6 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
       equityUsd,
       rt.config.launchPositionMaxSizeUsd ?? 100,
       rt.config.launchPositionMaxSizePct,
-    );
-  rt.idleRedeployMaxSizeUsdFor = (equityUsd: number): number =>
-    laneCeiling(
-      equityUsd,
-      rt.config.idleRedeployMaxSizeUsd ?? 2000,
-      rt.config.idleRedeployMaxSizePct,
     );
   rt.runnerMaxSizeUsdFor = (equityUsd: number): number =>
     laneCeiling(

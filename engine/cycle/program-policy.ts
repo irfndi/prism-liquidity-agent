@@ -60,42 +60,6 @@ export function computeDailyDrawdownPct(baselineEquityUsd: number, equityUsd: nu
     : 0;
 }
 
-/** Redeploy capture site: capped pool still passing candidate gates. */
-export function isRedeployCaptureSite(
-  idleRedeployEnabled: boolean | undefined,
-  poolExitFired: boolean,
-  poolPositionCount: number,
-  maxPositionsPerPool: number,
-  unresolved: boolean,
-  managed: boolean,
-): boolean {
-  return (
-    idleRedeployEnabled === true &&
-    !poolExitFired &&
-    poolPositionCount >= maxPositionsPerPool &&
-    !unresolved &&
-    managed
-  );
-}
-
-/** Launch-lane membership for the redeploy capture site. */
-export function isRedeployLaunchPool(
-  launchScanEnabled: boolean | undefined,
-  launchExecutionEnabled: boolean | undefined,
-  inLaunchScan: boolean,
-): boolean {
-  return launchScanEnabled === true && launchExecutionEnabled === true && inLaunchScan;
-}
-
-/** Idle-redeploy pass gate (opt-in, candidates, no live-entry block). */
-export function shouldRunIdleRedeploy(
-  idleRedeployEnabled: boolean | undefined,
-  candidateCount: number,
-  entriesBlocked: boolean,
-): boolean {
-  return idleRedeployEnabled === true && candidateCount > 0 && !entriesBlocked;
-}
-
 /** Consecutive core-data-failure counter (full-cycle failure increments). */
 /**
  * Consecutive cycles in which core data was unavailable.

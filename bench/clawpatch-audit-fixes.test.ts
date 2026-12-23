@@ -35,7 +35,6 @@ import {
 import { evaluateHealth, route } from "../engine/copy-signal-feed.js";
 import { computePaperFeeAccrualDetailed } from "../engine/cycle/paper-economics.js";
 import { resolveDecisionExecPool } from "../engine/paper-ledger.js";
-import { planRedeploySolGate } from "../engine/cycle/sol-budget.js";
 import { computeSlotAwareEntrySizeUsd } from "../engine/entry-sizing.js";
 import {
   anchorDiscriminator,
@@ -547,18 +546,6 @@ describe("wallet, copy-signal, paper, entry and tx-history regressions", () => {
     );
     expect(resolved.tokenX).toBe("IncumbentMintX");
     expect(resolved.tokenY).toBe("IncumbentMintY");
-  });
-
-  it("skips idle redeploys that do not exceed the normal entry size", () => {
-    const gate = planRedeploySolGate({
-      requestedSizeUsd: 20,
-      normalEntrySizeUsd: 30,
-      budgetKnown: true,
-      freeSolLamports: 1_000_000_000n,
-      solPriceUsd: 100,
-      poolHasSolLeg: false,
-    });
-    expect(gate.kind).toBe("skip");
   });
 
   it("fails slot-aware sizing closed on non-finite explicit caps", () => {

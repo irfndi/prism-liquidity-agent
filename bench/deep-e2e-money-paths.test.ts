@@ -8,7 +8,7 @@ import { RiskLive } from "../engine/risk-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { AgentStateMutable } from "../engine/state-service.js";
 import { ConfigService, type AppConfig } from "../engine/config-service.js";
-import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
+import { SOL_MINT } from "../engine/constants.js";
 import {
   AdapterService,
   BlacklistService,
@@ -51,9 +51,8 @@ import {
 //    capacity-limited ENTER skips must be audited, must not arm the
 //    entry-failure backoff, and must not count toward the execution-failure
 //    safety pause; the pool re-qualifies once free SOL returns.
-// 3. Idle-redeploy LIVE dispatch through executeLive/adapter.enterPosition
-//    (idle-redeploy.test.ts covers paper success, shadow no-send, and the
-//    live backoff guard — never a successful live redeploy entry).
+// 3. The entry-failure backoff after an unfillable swap quote: a later cycle
+//    is suppressed and the capacity pause stays unarmed.
 
 type PositionEventRow = Effect.Success<ReturnType<DbApi["getPositionEvents"]>>[number];
 
@@ -648,91 +647,4 @@ describe("wallet-reserve gate — SOL-funded canary (live loop)", () => {
       "an unfillable swap quote is a funding-capacity condition, not an execution failure",
     ).toBeNull();
   }, 25_000);
-});
-
-// ─── 3. Idle-redeploy live ENTER ─────────────────────────────────────────────
-
-const REDEPLOY_POOL = "PoolDeepRedeploy11111111111111111111111";
-
-describe("idle-redeploy — live ENTER through the redeploy tail", () => {
-  it("opens the widened redeploy position via adapter.enterPosition (not paper)", async () => {
-    const enterCalls: Array<{ poolAddress: string; sizeUsd: number }> = [];
-    let seq = 0;
-    const usdcHoldings = new Map<string, { amountAtomic: bigint; decimals: number }>();
-    usdcHoldings.set(USDC_MINT, { amountAtomic: 20_000_000_000n, decimals: 6 }); // $20k idle
-    const adapter = makeLiveAdapter(
-      { [REDEPLOY_POOL]: makePool({ address: REDEPLOY_POOL }) },
-      {
-        getWalletHoldings: () => Effect.succeed(usdcHoldings),
-        getBinArray: () => Effect.succeed(makeBinArray()),
-        // Dynamic provider prints for the idle-capital valuation (USDC
-        // included — there is no $1 par fallback anymore).
-        getTokenPrices: () => Effect.succeed({ [USDC_MINT]: 1, [SOL_MINT]: 150 }),
-        enterPosition: (poolAddress, _lower, _upper, positionSizeUsd) =>
-          Effect.sync(() => {
-            seq += 1;
-            enterCalls.push({ poolAddress, sizeUsd: positionSizeUsd });
-            return {
-              positionPubKey: `live-redeploy-pos-${seq}`,
-              txSignature: `tx-live-redeploy-${seq}`,
-              depositMode: "two-sided" as const,
-              amountXUsd: positionSizeUsd / 2,
-              amountYUsd: positionSizeUsd / 2,
-              entryOverheadUsd: 2.96,
-            };
-          }),
-      },
-    );
-    const layer = makeLiveLayer({
-      adapter,
-      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats({ address: REDEPLOY_POOL })) },
-      configOverrides: {
-        watchlistPools: [REDEPLOY_POOL],
-        idleRedeployEnabled: true,
-        idleRedeployThresholdUsd: 500,
-        idleRedeployMaxSizeUsd: 2000,
-        maxPositionsPerPool: 2,
-        maxOpenPositions: 5,
-      },
-    });
-
-    const outcome = await runProgramWindow(layer, {
-      poolAddress: REDEPLOY_POOL,
-      windowMs: 2_500,
-    });
-
-    // Normal conservative ENTER ($500) + the widened live redeploy ($2,000):
-    // both went through the adapter, in that order.
-    expect(enterCalls.map((c) => c.sizeUsd)).toEqual([500, 2000]);
-    expect(enterCalls.every((c) => c.poolAddress === REDEPLOY_POOL)).toBe(true);
-
-    expect(outcome.positions).toHaveLength(2);
-    const byPubkey = new Map(outcome.positions.map((p) => [p.positionPubKey, p]));
-    expect([...byPubkey.keys()].sort((a, b) => String(a).localeCompare(String(b)))).toEqual([
-      "live-redeploy-pos-1",
-      "live-redeploy-pos-2",
-    ]);
-    for (const pos of outcome.positions) {
-      expect(pos.positionId).toBe(pos.positionPubKey);
-      expect(pos.poolAddress).toBe(REDEPLOY_POOL);
-    }
-    expect(byPubkey.get("live-redeploy-pos-1")!.depositedUsd).toBe(500);
-    expect(byPubkey.get("live-redeploy-pos-2")!.depositedUsd).toBe(2000);
-
-    // Decision provenance: the redeploy row is the live tail's audit record,
-    // executed, paperTrading=false, bound to the second adapter pubkey.
-    const redeployDecisions = outcome.decisions.filter(
-      (d) => d.reasoning.includes("[idle-redeploy]") && d.action === "ENTER",
-    );
-    expect(redeployDecisions).toHaveLength(1);
-    expect(redeployDecisions[0]!.executed).toBe(true);
-    expect(redeployDecisions[0]!.paperTrading).toBe(false);
-    expect(redeployDecisions[0]!.riskResult.approved).toBe(true);
-    expect(redeployDecisions[0]!.positionId).toBe("live-redeploy-pos-2");
-
-    const enterEvents = outcome.events.filter((e) => e.event === "ENTER");
-    expect(
-      enterEvents.map((e) => e.positionPubKey).sort((a, b) => String(a).localeCompare(String(b))),
-    ).toEqual(["live-redeploy-pos-1", "live-redeploy-pos-2"]);
-  }, 20_000);
 });

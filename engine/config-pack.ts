@@ -25,7 +25,7 @@ import {
   verify,
   type KeyObject,
 } from "node:crypto";
-import { KNOWN_CONFIG_KEYS } from "./config/fields.js";
+import { isRetiredConfigKey, KNOWN_CONFIG_KEYS } from "./config/fields.js";
 import {
   configValueContainsSecret,
   isSecretConfigKey,
@@ -428,6 +428,10 @@ function forbiddenProfileKeyReason(key: string): string | null {
     if (pattern.test(key)) return reason;
   }
   if (isSecretConfigKey(key) || isUrlConfigKey(key)) return "secret or URL-bearing key";
+  // A RETIRED key (a lane or knob that no longer exists) is tolerated: a pack
+  // signed while it was valid must still verify, so it stays in the canonical
+  // profile and is dropped at install instead of reading as tampering.
+  if (isRetiredConfigKey(key)) return null;
   if (!KNOWN_KEY_SET.has(key)) return "not a known strategy key";
   return null;
 }
@@ -883,6 +887,11 @@ export function preparePackInstallToml(input: ConfigPackV1 | string): string {
   }
   const sanitized = sanitizeProfileToml(profileToml, true);
   const forced = new Map(sanitized.values);
+  // Retired keys are dropped here (never applied), while the pack's canonical
+  // profile keeps them so its signature still verifies.
+  for (const key of forced.keys()) {
+    if (isRetiredConfigKey(key)) forced.delete(key);
+  }
   forced.set("PAPER_TRADING", "true");
   return serializeProfileToml(forced);
 }

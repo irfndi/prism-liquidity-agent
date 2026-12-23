@@ -336,13 +336,6 @@ export function loadStrategySection(
       0.99,
     );
 
-    // ─── Idle-capital auto-redeploy (opt-in) ─────────────────────────────────
-    const idleRedeployEnabled = yield* validatedBoolean("IDLE_REDEPLOY_ENABLED", false);
-    const idleRedeployThresholdUsd = yield* validatedNumber("IDLE_REDEPLOY_THRESHOLD_USD", 0, 500);
-    const idleRedeployMaxSizeUsd = yield* validatedNumber("IDLE_REDEPLOY_MAX_SIZE_USD", 0, 2000);
-    // Lane ceiling as a fraction of equity; 0 = off (the static dollar cap).
-    const idleRedeployMaxSizePct = yield* validatedNumber("IDLE_REDEPLOY_MAX_SIZE_PCT", 0, 0, 1);
-
     // ─── Rolling realized-PnL loss halt ─────────────────────────────────────────
     const realizedPnLHaltEnabled = yield* validatedBoolean("REALIZED_PNL_HALT_ENABLED", false);
     const realizedPnLHaltWindow = yield* validatedNumber("REALIZED_PNL_HALT_WINDOW", 1, 100);
@@ -734,10 +727,6 @@ export function loadStrategySection(
         autoSwapEntry,
         entryStrategyType,
         launchEntryStrategyType,
-        idleRedeployEnabled,
-        idleRedeployThresholdUsd,
-        idleRedeployMaxSizeUsd,
-        idleRedeployMaxSizePct,
         realizedPnLHaltEnabled,
         realizedPnLHaltWindow,
         realizedPnLHaltThresholdUsd,

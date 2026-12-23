@@ -6,6 +6,7 @@ import { isSecretQueryParamName, redactRpcText, rpcUrlContainsSecret } from "./r
 import {
   KNOWN_CONFIG_KEYS,
   isEnvOnlyConfigKey,
+  isRetiredConfigKey,
   isSecretConfigKey,
   isUrlConfigKey,
   suggestConfigKey,
@@ -337,20 +338,30 @@ export interface UnknownConfigTomlKey {
 
 /**
  * Keys present in a flattened config.toml layer that this Prism binary does
- * not read (retired, renamed, or mistyped). Values stay in the file — the
- * hook is diagnostic only, with typo suggestions.
+ * not read (renamed or mistyped). Values stay in the file — the hook is
+ * diagnostic only, with typo suggestions. A RETIRED key is not unknown: it is
+ * reported separately by `findRetiredConfigTomlKeys`, so an upgrade that left
+ * `IDLE_REDEPLOY_ENABLED` in `config.toml` does not read as a typo in the
+ * startup warning or the update advisory.
  */
 export function findUnknownConfigTomlKeys(
   values: ReadonlyMap<string, string>,
 ): UnknownConfigTomlKey[] {
   const known = new Set(KNOWN_CONFIG_KEYS);
   return [...values.keys()]
-    .filter((key) => !known.has(key))
+    .filter((key) => !known.has(key) && !isRetiredConfigKey(key))
     .sort()
     .map((key) => {
       const suggestion = suggestConfigKey(key);
       return suggestion === undefined ? { key } : { key, suggestion };
     });
+}
+
+/** Retired keys still present in a config.toml layer, sorted. */
+export function findRetiredConfigTomlKeys(
+  values: ReadonlyMap<string, string>,
+): ReadonlyArray<string> {
+  return [...values.keys()].filter((key) => isRetiredConfigKey(key)).sort();
 }
 
 /** Human-readable warning for unknown config.toml keys, or null when none. */

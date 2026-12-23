@@ -235,7 +235,7 @@ interface AuditMemoryStore {
    * Link the latest OK verdict for (cycleId, poolAddress) to a position:
    * updates it when still unlinked, else inserts a linked from_cache
    * consumption copy (a second ENTER on the same pool+cycle — normal +
-   * idle-redeploy — must not steal the first position's row). Returns the
+   * a redeploy — must not steal the first position's row). Returns the
    * linked/inserted verdict id, or null when no OK verdict exists.
    */
   readonly linkSystemOneVerdictsByCyclePool?: (input: {

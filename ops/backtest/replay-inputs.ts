@@ -165,8 +165,8 @@ export function buildTaInputs(inputs: {
  * Measured entry APR baseline (BR9): datapi prints only, captured at
  * ENTER settle on both entry paths (live records yieldbase at execution;
  * replay's tick-fresh capture is the documented analogue — live's
- * idle-redeploy path can read a staler APR-map entry, a pre-existing
- * live mechanism replay deliberately does not reproduce).
+ * sequential scan can read a staler APR-map entry, a pre-existing live
+ * mechanism replay deliberately does not reproduce).
  */
 export function captureEntryAprPct(tick: HistoryTick): number {
   return tick.pool.statsSource === "datapi" && tick.pool.tvlUsd > 0

@@ -499,7 +499,7 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
   /**
    * Fallback outcome linkage for executed ENTERs that never produced a
    * sizing verdict (runner/launch/hot-window/fallen-angel lanes and the
-   * post-loop idle-redeploy pass): link this cycle's persisted verdict for
+   * post-loop redeploy pass): link this cycle's persisted verdict for
    * the pool (a fresh shadow row, or a from_cache consumption copy when the
    * row is already linked to a sibling position), else persist the captured
    * cache-hit consult as a linked from_cache row. When neither exists yet

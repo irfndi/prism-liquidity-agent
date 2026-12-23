@@ -389,21 +389,6 @@ export function crowdingLegsForExecutionPlan(input: {
 }
 
 /**
- * Runner eligibility for an IDLE-REDEPLOY candidate. The lane is a property of
- * the POOL (captured at candidate time), never of the redeploy decision — a
- * redeploy decision carries no `positionMode`, so deriving the lane from it
- * always missed the runner and funded the opposite side of the book.
- */
-export function resolveRedeployRunnerLane(input: {
-  readonly runner: boolean;
-  readonly launchRunnerModeEnabled: boolean | undefined;
-  readonly researchActive: boolean;
-}): boolean {
-  if (!input.runner) return false;
-  return input.launchRunnerModeEnabled === true || input.researchActive;
-}
-
-/**
  * Opt-in sell-ladder plan for a runner entry (null when the lane is off or the
  * decision is not a runner entry).
  */

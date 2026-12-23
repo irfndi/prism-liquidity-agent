@@ -55,15 +55,13 @@ import { AgentCycle, AgentProposal, SafetyPauseRecord, SettlementJobRecord } fro
 import { settleWireMeterResponses, snapshotAndResetWireBytes } from "../wire-meter.js";
 import { recordCyclePolicyAuditRows } from "./cycle-policy-audit.js";
 import { needsFreshRunnerPrint } from "./live-pool-screening.js";
-import { SNAPSHOT_PRUNE_INTERVAL_MS, idleRedeployLogger, logger } from "./cycle-support.js";
+import { SNAPSHOT_PRUNE_INTERVAL_MS, logger } from "./cycle-support.js";
 import { buildPositionSnapshots } from "./pool-state-hydration.js";
-import { IdleRedeployCandidate } from "./position-reconcile.js";
 import {
   armConsecutiveLossCooldowns,
   armTrailingPnlCooldowns,
   computeCycleUnrealizedPnl,
   isSafetyPauseArmed,
-  shouldRunIdleRedeploy,
   updateCoreDataFailureCounter,
 } from "./program-policy.js";
 import { postEngineStatus } from "./proposal-dispatch.js";
@@ -596,7 +594,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   // Rolling realized-PnL loss halt (REALIZED_PNL_HALT_*): computed ONCE per
   // cycle from the closed-position ledger so a single cycle shares one
   // consistent verdict across every ENTER lane (the risk gate consumes it
-  // for normal/market/runner/launch/idle-redeploy/fallen-angel/proposals).
+  // for normal/market/runner/launch/fallen-angel/proposals).
   // The anti-bleed breaker for churn lanes that burn swap/spread cost + IL
   // faster than fee capture. Recomputed next cycle → auto-lifts when the
   // strategy nets back above the threshold. Fail-open on a DB read failure
@@ -1119,26 +1117,6 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       rt.markWalletValuationUnmeasured();
     }
   }
-  function refreshWalletAfterIdleRedeployEntry(poolAddress: string): Effect.Effect<void, never> {
-    return Effect.gen(function* () {
-      const refreshed = yield* rt.readCoherentLiveWalletValuation().pipe(
-        Effect.map((value) => ({ ...value, measured: true as const })),
-        Effect.catch(() => {
-          rt.liveEntriesBlockedRestOfCycle = true;
-          idleRedeployLogger.warn(
-            "Wallet balance refresh failed after live idle-redeploy entry — blocking further entries this cycle",
-            { pool: poolAddress },
-          );
-          return Effect.succeed({
-            walletBalanceUsd: rt.lastWalletBalanceUsd,
-            solPriceUsd: null,
-            measured: false as const,
-          });
-        }),
-      );
-      rt.applyRefreshedWalletValuation(refreshed);
-    });
-  }
   // Single chain reconciliation of the wallet value for this cycle. Read
   // ONCE here and reuse for every pool's risk/sizing context — a per-pool
   // read both wasted RPC and let a transient failure blank individual
@@ -1359,7 +1337,6 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   // ENTER per pool. A processing failure fails the pool, never the cycle.
   function decidePoolsInCycle(
     cycle: AgentCycle,
-    idleRedeployCandidates: IdleRedeployCandidate[],
     executedExitPools: Set<string>,
     systemOneLossStreaks: ReadonlyMap<string, number> | null,
   ): Effect.Effect<void, never, EntryPrepService> {
@@ -1428,13 +1405,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         rt.runnerSlotClaims.delete(poolAddress);
         // A pool yields one decision per held position plus at most one ENTER.
         const decisions = yield* rt
-          .evaluatePool(
-            poolAddress,
-            cycle,
-            idleRedeployCandidates,
-            executedExitPools,
-            systemOneLossStreaks,
-          )
+          .evaluatePool(poolAddress, cycle, executedExitPools, systemOneLossStreaks)
           .pipe(
             Effect.catch((err) => {
               cycle.poolsFailed++;
@@ -1486,8 +1457,6 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   // status report, and check-in/refresh for the next cycle.
   function finalizeScanCycle(
     cycle: AgentCycle,
-    idleRedeployCandidates: IdleRedeployCandidate[],
-    executedExitPools: Set<string>,
     oldestSettlementAgeMs: number,
   ): Effect.Effect<void, never, EntryPrepService> {
     // Runtime ledger invariant: re-derive realized PnL for every close since
@@ -1529,21 +1498,6 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       return audit.pipe(Effect.catchCause(() => Effect.void));
     }
     return Effect.gen(function* () {
-      // Idle-capital auto-redeploy pass (opt-in): when idle wallet capital
-      // exceeds the threshold and qualified candidates exist, deploy into the
-      // top-scored one — routed through the UNCHANGED allocation + risk tail,
-      // so caps can reject/shrink but no gate is bypassed. A live-entry block
-      // (failed post-tx wallet re-read earlier this cycle) skips the pass so
-      // allocation math never runs on a stale balance.
-      if (
-        shouldRunIdleRedeploy(
-          rt.config.idleRedeployEnabled,
-          idleRedeployCandidates.length,
-          rt.liveEntriesBlockedRestOfCycle,
-        )
-      ) {
-        yield* rt.runIdleRedeployPass(idleRedeployCandidates, cycle, executedExitPools);
-      }
       // Budget-skipped new pools are neither scanned nor data failures:
       // exclude them from the expected count so a fully budget-skipped
       // cycle does not read as a core-data outage (scanned === 0 with
@@ -1878,9 +1832,6 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       yield* rt.refreshCycleSolBudget();
       yield* rt.logWalletComposition();
 
-      // Qualified-but-unconsumed ENTER candidates for the opt-in idle-capital
-      // redeploy pass (empty and never read when the feature is off).
-      const idleRedeployCandidates: IdleRedeployCandidate[] = [];
       // Follow-up 3655404926: every pool whose EXIT actually executes this cycle
       // (paper + live, deterministic or agent-adjusted). The redeploy pass
       // excludes these so an exit can never be followed by a same-cycle re-entry
@@ -1895,20 +1846,10 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       yield* withDiagnosticPersistenceBatch(
         rt,
         cycle.cycleId,
-        rt.decidePoolsInCycle(
-          cycle,
-          idleRedeployCandidates,
-          executedExitPools,
-          systemOneLossStreaks,
-        ),
+        rt.decidePoolsInCycle(cycle, executedExitPools, systemOneLossStreaks),
       );
 
-      yield* rt.finalizeScanCycle(
-        cycle,
-        idleRedeployCandidates,
-        executedExitPools,
-        oldestSettlementAgeMs,
-      );
+      yield* rt.finalizeScanCycle(cycle, oldestSettlementAgeMs);
       // Observability-only refresh runs after settlement, pool decisions, and
       // finalization so a slow Raydium request can never delay trading work or
       // consume the new-pool scan-cycle budget.
@@ -1963,7 +1904,6 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   rt.readLiveCycleWalletValuation = readLiveCycleWalletValuation;
   rt.reconcileCycleWalletBalance = reconcileCycleWalletBalance;
   rt.applyRefreshedWalletValuation = applyRefreshedWalletValuation;
-  rt.refreshWalletAfterIdleRedeployEntry = refreshWalletAfterIdleRedeployEntry;
   rt.reconcileCycleWallet = reconcileCycleWallet;
   rt.refreshCycleSolBudget = refreshCycleSolBudget;
   rt.logWalletComposition = logWalletComposition;

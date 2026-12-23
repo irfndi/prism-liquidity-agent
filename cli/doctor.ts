@@ -50,6 +50,7 @@ export {
   checkConfigWarnings,
   checkEntryCapConfig,
   fallenAngelPrereqCheck,
+  findRetiredConfigKeys,
   findUnknownConfigKeys,
   findUnknownProcessEnvKeys,
   type CapitalDeploymentDoctorConfig,

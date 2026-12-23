@@ -29,6 +29,7 @@ import {
   fallenAngelPrereqCheck,
   checkConfigWarnings,
   checkEntryCapConfig,
+  findRetiredConfigKeys,
   findUnknownConfigKeys,
   checkHeliusApiKey,
   FALLEN_ANGEL_PREREQ_MESSAGE,
@@ -105,7 +106,6 @@ const baseAnswers: SetupAnswers = {
   rpcFallbackUrl: "",
   jupiterApiKey: "",
   poolSource: "market-scan",
-  idleRedeploy: false,
   autoSwapEntry: false,
 };
 
@@ -191,13 +191,11 @@ describe("setup buildEnvContent hygiene", () => {
     expect(content).toContain(`WATCHLIST_POOLS=${pool}`);
   });
 
-  it("--idle-redeploy / --auto-swap-entry write their keys and appear in the summary", () => {
-    const answers: SetupAnswers = { ...baseAnswers, idleRedeploy: true, autoSwapEntry: true };
+  it("--auto-swap-entry writes its key and appears in the summary", () => {
+    const answers: SetupAnswers = { ...baseAnswers, autoSwapEntry: true };
     const content = buildEnvContent(answers);
-    expect(content).toContain("IDLE_REDEPLOY_ENABLED=true");
     expect(content).toContain("AUTO_SWAP_ENTRY=true");
     const summary = setupSummaryLines(answers).join("\n");
-    expect(summary).toContain("IDLE_REDEPLOY_ENABLED=true");
     expect(summary).toContain("AUTO_SWAP_ENTRY=true");
     expect(summary).toContain("Pool source: market-scan");
     expect(summary).toContain("prism doctor");
@@ -477,6 +475,19 @@ describe("doctor checks", () => {
       known,
     );
     expect(found).toEqual([{ layer: ".env", keys: ["NOPE_KEY"] }]);
+  });
+
+  it("reports a retired key as retired instead of unknown", () => {
+    const known = new Set(["MIN_POOL_TVL_USD"]);
+    const found = findUnknownConfigKeys(
+      { ".env": ["MIN_POOL_TVL_USD", "IDLE_REDEPLOY_ENABLED", "NOPE_KEY"] },
+      known,
+    );
+    // A retired key is not a typo: an upgrade must not read as a manual error.
+    expect(found).toEqual([{ layer: ".env", keys: ["NOPE_KEY"] }]);
+    expect(
+      findRetiredConfigKeys({ ".env": ["MIN_POOL_TVL_USD", "IDLE_REDEPLOY_MAX_SIZE_USD"] }),
+    ).toEqual([{ layer: ".env", keys: ["IDLE_REDEPLOY_MAX_SIZE_USD"] }]);
   });
 
   it("fails live on any keyless public primary and hints at an unused Helius key", async () => {

@@ -153,7 +153,7 @@ export interface RiskContext {
   /**
    * Per-cycle rolling realized-PnL halt (REALIZED_PNL_HALT_*). When true (and
    * the halt is enabled in config), every new-capital ENTER across ALL lanes
-   * (normal, market, runner, launch, idle-redeploy, fallen-angel, proposals) is
+   * (normal, market, runner, launch, fallen-angel, proposals) is
    * rejected at the execution gate — the engine stops deploying capital while
    * its trailing realized PnL nets below the halt threshold. EXIT and REBALANCE
    * are never blocked (capital protection / position management stay free).

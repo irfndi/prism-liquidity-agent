@@ -121,7 +121,7 @@ makes a POST return 202 while GET forgets the signal.
   DB-persisted replay (`verifyBatch`), `summarizeCopySignalV2`,
   `applyCopySignalV2ToDecision` (downward ENTER clamp, creator-EXIT hint,
   local EXIT byte-identical), applied pre-risk in
-  `engine/cycle/live-decision-risk.ts` and `engine/cycle/idle-redeploy.ts`;
+  `engine/cycle/live-decision-risk.ts`;
   `DbService` is wired in `engine/program.ts` `buildLayer`.
 - `engine/blizz-wallet-service.ts` — Blizz assess client/parser
   (`parseBlizzAssessResponse`, sequential ≤10 batches, 15s/20s budgets,

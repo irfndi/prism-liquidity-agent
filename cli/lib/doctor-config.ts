@@ -17,6 +17,7 @@ import {
   parseConfigBoolean,
   type ConfigWarning,
 } from "../../engine/config-service.js";
+import { isRetiredConfigKey } from "../../engine/config/fields.js";
 import { DB_CONFIG_KEYS } from "../../engine/db-config.js";
 import { loadConfigTomlValues, parseDotEnvText } from "../../engine/config-toml.js";
 import { inspectConfigVersion } from "../../engine/config/version-status.js";
@@ -182,7 +183,6 @@ export interface CapitalDeploymentDoctorConfig {
   readonly entrySizeTvlFraction?: number | undefined;
   readonly maxPerPoolAllocationPct?: number | undefined;
   readonly entrySizingMode?: string | undefined;
-  readonly idleRedeployEnabled?: boolean | undefined;
   readonly minPoolTvlUsd?: number | undefined;
   readonly marketScanMinTvlUsd?: number | undefined;
   readonly marketScanEnabled?: boolean | undefined;
@@ -265,15 +265,29 @@ export interface UnknownKeysByLayer {
   readonly keys: ReadonlyArray<string>;
 }
 
-/** Layer keys the engine never reads (not in the known registry or DB allowlist). */
+/** Layer keys the engine never reads and that were never retired (not in the
+ *  known registry or DB allowlist). Retired keys are reported separately by
+ *  `findRetiredConfigKeys` — an upgrade must not read as a typo. */
 export function findUnknownConfigKeys(
   layers: Readonly<Record<string, Iterable<string>>>,
   known: ReadonlySet<string>,
 ): UnknownKeysByLayer[] {
   const out: UnknownKeysByLayer[] = [];
   for (const [layer, keys] of Object.entries(layers)) {
-    const unknown = [...keys].filter((k) => !known.has(k)).sort();
+    const unknown = [...keys].filter((k) => !known.has(k) && !isRetiredConfigKey(k)).sort();
     if (unknown.length > 0) out.push({ layer, keys: unknown });
+  }
+  return out;
+}
+
+/** Layer keys that were valid config once and have since been retired. */
+export function findRetiredConfigKeys(
+  layers: Readonly<Record<string, Iterable<string>>>,
+): UnknownKeysByLayer[] {
+  const out: UnknownKeysByLayer[] = [];
+  for (const [layer, keys] of Object.entries(layers)) {
+    const retired = [...keys].filter((k) => isRetiredConfigKey(k)).sort();
+    if (retired.length > 0) out.push({ layer, keys: retired });
   }
   return out;
 }
@@ -353,13 +367,23 @@ export function checkUnknownConfigKeys(): DoctorCheck {
       ? [...parseDotEnvText(readFileSync(envPath, "utf8")).keys()]
       : [];
     const tomlKeys = [...loadConfigTomlValues(getPrismConfigDir()).values.keys()];
-    const unknown = findUnknownConfigKeys({ ".env": dotEnvKeys, "config.toml": tomlKeys }, known);
-    const unknownProcessEnv = findUnknownProcessEnvKeys(process.env, known);
+    const layers = { ".env": dotEnvKeys, "config.toml": tomlKeys };
+    const unknown = findUnknownConfigKeys(layers, known);
+    const retired = findRetiredConfigKeys(layers);
+    const unknownProcessEnv = findUnknownProcessEnvKeys(process.env, known).filter(
+      (key) => !isRetiredConfigKey(key),
+    );
+    const retiredNote =
+      retired.length > 0
+        ? ` Retired and ignored (safe to delete): ${retired
+            .map((r) => `${r.layer}: ${r.keys.join(", ")}`)
+            .join("; ")}.`
+        : "";
     if (unknown.length === 0 && unknownProcessEnv.length === 0) {
       return check(
         "config-unknown-keys",
         "pass",
-        "No unknown config keys in .env/config.toml/process.env",
+        `No unknown config keys in .env/config.toml/process.env.${retiredNote}`,
       );
     }
     const parts = [

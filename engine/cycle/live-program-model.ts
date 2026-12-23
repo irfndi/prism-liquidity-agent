@@ -8,18 +8,11 @@ import type {
   BonusStageVerdict,
   evaluateBonusStageSupport,
 } from "../bonus-stage.js";
-import type { IdleRedeployCandidate } from "./position-reconcile.js";
 import type { PositionRecord } from "../db-service.js";
 import type { AdapterApi, MeteoraPoolStats } from "../services.js";
 import type { SystemOneJudgments } from "../systemone-contract.js";
 import type { TaSignal } from "../ta-signals.js";
-import type {
-  AgentDecision,
-  EntrySingleSidedSide,
-  EntryStrategySpec,
-  PoolState,
-  Position,
-} from "../types.js";
+import type { PoolState } from "../types.js";
 import type { Effect } from "effect";
 
 export interface LaneThresholdsRecord {
@@ -35,77 +28,6 @@ export interface SignalWeightsRecord {
   readonly tvlUsd?: unknown;
   readonly tvlVelocity?: unknown;
   readonly updatedAt?: unknown;
-}
-
-export interface RedeployCandidateContext {
-  readonly candidate: IdleRedeployCandidate;
-  readonly cycleId: string;
-  readonly executedExitPools: ReadonlySet<string>;
-  readonly idleCapitalUsd: number;
-  readonly portfolioValueUsd: number;
-  readonly openPositions: ReadonlyArray<Position>;
-  readonly recentPnlUsd: number;
-  readonly rollingRealizedPnlHalted: boolean;
-}
-
-export type RedeployCandidateVerdict =
-  | {
-      readonly verdict: "next";
-    }
-  | {
-      readonly verdict: "done";
-    };
-
-export interface RedeployOverlayState {
-  readonly decision: AgentDecision;
-  readonly overlaySkip: boolean;
-  readonly appliedProposalId: string | undefined;
-  readonly preApplyDecision: AgentDecision | undefined;
-  readonly appliedAgentProposal: boolean;
-  readonly proposalValidated: boolean;
-}
-
-export interface RedeployExecutionPlan {
-  readonly entryStrategySpec: EntryStrategySpec;
-  readonly entryDipOffsetBins: number;
-  readonly entrySingleSidedSide: EntrySingleSidedSide | undefined;
-  /** Runner-lane provenance for this redeploy (candidate runner + lane on);
-   *  a TA dip on a normal redeploy candidate is NOT runner provenance. */
-  readonly isRunnerLaunchEntry: boolean;
-  readonly effectiveEntryHalfWidth: number;
-  /** Applied above-market sell-ladder band (undefined for other shapes). */
-  readonly entryRangeBounds:
-    | {
-        readonly lowerBinId: number;
-        readonly upperBinId: number;
-      }
-    | undefined;
-  /**
-   * Set when the approved runner band is infeasible (paper SOL deep-bid
-   * research band cannot cover the requested depth within the width cap).
-   * Dispatch MUST skip the redeploy fail-closed — the remaining plan fields
-   * are inert placeholders and must never be funded as the normal range.
-   */
-  readonly infeasibleReason?: string | undefined;
-}
-
-export interface RedeployDipPlan {
-  readonly entryDipOffsetBins: number;
-  readonly entrySingleSidedSide: EntrySingleSidedSide | undefined;
-  readonly isRunnerLaunchEntry: boolean;
-}
-
-export interface RedeployDispatchOutcome {
-  readonly verdict: "next" | "done" | "go";
-  readonly executed: boolean;
-  readonly executionError: string | undefined;
-  readonly positionIds: readonly string[] | undefined;
-  /**
-   * A live ENTER was SUBMITTED but its landing is unresolved. It may already
-   * exist on-chain, so the applied proposal must be consumed (never retried)
-   * and further entries must stop for this cycle.
-   */
-  readonly pendingVerification: boolean;
 }
 
 export interface PoolStatsOutcome {
@@ -219,7 +141,7 @@ export interface SystemOneConsult {
 
 /**
  * Cached shadow consult captured for this cycle so an executed ENTER in any
- * lane (normal/runner/launch/hot/idle-redeploy) can persist a from_cache
+ * lane (normal/runner/launch/hot) can persist a from_cache
  * consumption row and link its outcome even when the inline sizing path
  * never consumed the cache entry.
  */

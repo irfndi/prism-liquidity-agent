@@ -2,6 +2,7 @@ import { installBigintWarningFilter } from "./bigint-warning-filter.js";
 import {
   INTENTIONAL_EMPTY_KEYS,
   applyConfigTomlLayer,
+  findRetiredConfigTomlKeys,
   findUnknownConfigTomlKeys,
   formatUnknownConfigTomlKeysWarning,
   loadConfigTomlValues,
@@ -64,6 +65,10 @@ if (process.env.NODE_ENV !== "test" && process.env.VITEST !== "true") {
     findUnknownConfigTomlKeys(tomlLayer.values),
   );
   if (unknownToml !== null) log.warn(`[config-toml] ${unknownToml}`);
+  const retiredToml = findRetiredConfigTomlKeys(tomlLayer.values);
+  if (retiredToml.length > 0) {
+    log.info(`[config-toml] retired key(s) ignored: ${retiredToml.join(", ")} — safe to delete`);
+  }
   applyConfigTomlLayer(configDir);
   const versionStatus = inspectConfigVersion(configDir);
   if (versionStatus.warning !== null) log.warn(`[config-version] ${versionStatus.warning}`);
