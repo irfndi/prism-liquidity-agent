@@ -133,7 +133,7 @@ the issue and the *defaults* are cited from code. The ranking is by (share of re
 | 8 | Drift / runner-drift | `engine/cycle/live-entry-gates.ts:797-833,671-720` | `MAX_NEGATIVE_DRIFT_BINS=-8`, runner floor `-8` | yes | 0.5% |
 | 9 | Daily drawdown pause | `engine/daily-drawdown-pause.ts:31`, `engine/risk-service.ts:181-199` | `MAX_DAILY_DRAWDOWN_PCT`, hard 10% gate on `recentPnlUsd` | yes / partly hardcoded | not reported |
 | 10 | Rolling realized-PnL halt | `engine/risk-service.ts:143-149` | `REALIZED_PNL_HALT_ENABLED=false` | yes | not reported |
-| 11 | Idle-redeploy rescue | `engine/cycle/live-entry-lanes.ts:1208,1514`; `engine/cycle/program-policy.ts:64-97` | `IDLE_REDEPLOY_ENABLED=false` | yes | 0 (never fires on a gate drought — see #590) |
+| 11 | ~~Idle-redeploy rescue~~ **removed** (HOME-429: structurally inert, 0 dispatches) | — | — | — | — |
 
 ### Ranking, and why
 
@@ -328,7 +328,7 @@ rejected on a full book. A pool stopped by the *quality* gates — the actual dr
 reaches either site, so the pass still cannot manufacture a candidate out of a gate rejection.
 That is the real limitation to fix, and it is different from the one the issue states.
 
-Separately, `IDLE_REDEPLOY_ENABLED` defaults to `false`
+Separately, the idle-redeploy lane was removed (it could only produce candidates its own allocation gate refuses); its former `false` default
 (`engine/config/sections/strategy.ts:297`) and `shouldRunIdleRedeploy` requires
 `candidateCount > 0` (`engine/cycle/program-policy.ts:91-97`), so the lane is inert on a stock
 config regardless.

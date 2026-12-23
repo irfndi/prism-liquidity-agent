@@ -92,7 +92,7 @@ already-dispatched proposal (duplicate live ENTER).
   `checkProposalStructuralGates`; `engine/cycle/proposal-dispatch.ts`
   `shouldHoldForSupervisedApproval`, `finalizeAppliedProposal`;
   `engine/cycle/live-decision-risk.ts` `resolveQueuedProposal` /
-  `applyDecisionProposal`; `engine/cycle/idle-redeploy.ts` supervised overlay;
+  `applyDecisionProposal`; supervised overlay;
   `engine/cycle/live-pool-screening.ts` `findPendingProposal`;
   `engine/execution-helpers.ts` `proposalConsumedState`,
   `markProposalConsumed`; `engine/proposal-consumed.ts` metadata key.
@@ -234,7 +234,7 @@ The negative controls run on every `verify:tla`. On a scratch edit:
 | `cli/proposals.ts` | reviewed target: `proposeCommand`, `approveOrRejectCommand`, `transitionProposal` |
 | `engine/proposal-schema.ts` | `isProposalStale` |
 | `engine/risk-service.ts` | `evaluateAgentProposal`, `checkProposalStructuralGates` |
-| `engine/cycle/proposal-dispatch.ts`, `engine/cycle/live-decision-risk.ts`, `engine/cycle/idle-redeploy.ts`, `engine/cycle/live-pool-screening.ts` | `shouldHoldForSupervisedApproval`, `finalizeAppliedProposal`, `finalizeAppliedProposalOrBlock`, `retryBlockedProposalConsumption`, `unconsumedBlockedProposalSet`, `resolveQueuedProposal`, `applyDecisionProposal`, `findPendingProposal`, supervised overlay, resolver blocked-retry |
+| `engine/cycle/proposal-dispatch.ts`, `engine/cycle/live-decision-risk.ts`, `engine/cycle/live-pool-screening.ts` | `shouldHoldForSupervisedApproval`, `finalizeAppliedProposal`, `finalizeAppliedProposalOrBlock`, `retryBlockedProposalConsumption`, `unconsumedBlockedProposalSet`, `resolveQueuedProposal`, `applyDecisionProposal`, `findPendingProposal`, supervised overlay, resolver blocked-retry |
 | `engine/execution-helpers.ts`, `engine/proposal-consumed.ts` | `proposalConsumedState` (3-valued), `markProposalConsumed`, consumed metadata key |
 | `native/tla/ProposalConsumption.tla` | `Approve`, `Dispatch(read)`, `FinalizeHold`, `FinalizeHoldLostMarker`, `RetryBlockedConsumption`, `FinalizeClean`, `RetireConsumed`; invariants `AtMostOnceExecution`, `ConsumedMarkerDurable`, `TypeInvariant` |
 | `native/tla/ProposalConsumption*.cfg` | fixed (marker-write failure enabled with `MarkerWriteCanFail = TRUE`, must pass) + unknown-replay and ignored-marker-failure negative controls (must fail `AtMostOnceExecution`) |

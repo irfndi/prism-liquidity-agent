@@ -557,26 +557,6 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     kind: "boolean",
     field: "taExhaustionMaturityFloor",
   },
-  { envKey: "IDLE_REDEPLOY_ENABLED", kind: "boolean", field: "idleRedeployEnabled" },
-  {
-    envKey: "IDLE_REDEPLOY_THRESHOLD_USD",
-    kind: "number",
-    field: "idleRedeployThresholdUsd",
-    min: 0,
-  },
-  {
-    envKey: "IDLE_REDEPLOY_MAX_SIZE_USD",
-    kind: "number",
-    field: "idleRedeployMaxSizeUsd",
-    min: 0,
-  },
-  {
-    envKey: "IDLE_REDEPLOY_MAX_SIZE_PCT",
-    kind: "number",
-    field: "idleRedeployMaxSizePct",
-    min: 0,
-    max: 1,
-  },
   // ── Profitability hot-tuning (paper-aggressive without .env restart) ───────
   { envKey: "LAUNCH_SCAN_ENABLED", kind: "boolean", field: "launchScanEnabled" },
   { envKey: "LAUNCH_EXECUTION_ENABLED", kind: "boolean", field: "launchExecutionEnabled" },

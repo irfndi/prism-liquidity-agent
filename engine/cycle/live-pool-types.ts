@@ -15,7 +15,6 @@ import type {
   SupportRangeTaContext,
   SystemOneConsult,
 } from "./live-program-model.js";
-import type { IdleRedeployCandidate } from "./position-reconcile.js";
 import type { SiblingGuardVerdict } from "./sibling-guard.js";
 import type { PositionRecord } from "../db-service.js";
 import type {
@@ -47,7 +46,6 @@ import type { Effect } from "effect";
 export interface LivePoolFrame {
   cycle: AgentCycle;
   poolAddress: string;
-  idleRedeployCandidates: IdleRedeployCandidate[];
   executedExitPools: Set<string>;
   systemOneLossStreaks: ReadonlyMap<string, number> | null;
   cycleId: string;
@@ -575,11 +573,6 @@ export interface LivePoolFrame {
     netDriftBins: number;
   };
   prospectiveLane: LaneId;
-  redeployQualityGateInputs: () => Pick<
-    IdleRedeployCandidate,
-    "siblingGuard" | "dynamicFeeRegime" | "binArray"
-  >;
-  evaluateIdleRedeployCandidate: () => IdleRedeployCandidate | null;
   normalLaneEntryEligible: () => boolean;
   checkEnterPoolEligibility: (hotEntry: boolean) => boolean;
   checkEnterWalletReadGate: (enterGateRejected: boolean) => Effect.Effect<boolean, never>;
@@ -719,7 +712,6 @@ export interface LivePoolFrame {
     },
     Error
   >;
-  runIdleRedeploySite: () => Effect.Effect<void, Error>;
   runPoolEntryGates: () => Effect.Effect<
     | {
         halt: AgentDecision[];

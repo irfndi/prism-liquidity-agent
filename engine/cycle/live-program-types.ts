@@ -15,16 +15,10 @@ import type {
   HotWindowCycleConfig,
   PoolDriftMetrics,
   PoolStatsOutcome,
-  RedeployCandidateContext,
-  RedeployCandidateVerdict,
-  RedeployDipPlan,
-  RedeployDispatchOutcome,
-  RedeployExecutionPlan,
-  RedeployOverlayState,
   SystemOneCachedConsultContext,
   TailPosition,
 } from "./live-program-model.js";
-import type { IdleRedeployCandidate, PositionReconcileResult } from "./position-reconcile.js";
+import type { PositionReconcileResult } from "./position-reconcile.js";
 import type { RunnerSlotClaim } from "./runner-slot-claim.js";
 import type { PendingSystemOneConsult, SystemOneGateHydration } from "./systemone-runtime.js";
 import type { PositionRecord } from "../db-service.js";
@@ -33,18 +27,16 @@ import type { evaluateDlmmProPaperLane } from "../dlmm-pro-paper-service.js";
 import type { DexscreenerPoolStats } from "../dexscreener-service.js";
 import type { DiscoveredStatsCache } from "../discovered-stats-cache.js";
 import type { EntryFailureBackoff } from "../entry-backoff.js";
-import type { ValuedBinUsd } from "../fee-capture.js";
 import type { GeckoPoolStats } from "../gecko-terminal-service.js";
 import type { LaunchPoolRank } from "../launch-gate.js";
 import type { MarketPoolRank } from "../market-gate.js";
 import type { OrcaPoolObservation } from "../orca-market-service.js";
 import type { evaluateOrcaPaperLane } from "../orca-paper-service.js";
-import type { DecisionExecPool, PaperLadderSplit } from "../paper-ledger.js";
+import type { DecisionExecPool } from "../paper-ledger.js";
 import type { PoolPnlObservation } from "../pool-pnl-kill-switch.js";
 import type { PositionRangeStats } from "../range-stats.js";
 import type { RaydiumPoolObservation } from "../raydium-market-service.js";
 import type { evaluateRaydiumPaperLane } from "../raydium-paper-service.js";
-import type { PerPoolAllocationResult } from "../risk-service.js";
 import type {
   DlmmProMarketApi,
   EntryPrepService,
@@ -146,11 +138,9 @@ export interface LiveProgramRuntime {
   percentageEntryCeilingPctFor: (equityUsd: number) => number | undefined;
   /** Equity the capital accessors measure against: cash ledger + open marks. */
   currentEquityUsd: () => number;
-  /** AX-CAP stage 2: lane ceilings (launch / idle-redeploy / runner), each
-   *  equity-scaled when its percentage knob is set and never above the ticket
-   *  ceiling. */
+  /** AX-CAP stage 2: lane ceilings (launch / runner), each equity-scaled when
+   *  its percentage knob is set and never above the ticket ceiling. */
   launchPositionMaxSizeUsdFor: (equityUsd: number) => number;
-  idleRedeployMaxSizeUsdFor: (equityUsd: number) => number;
   runnerMaxSizeUsdFor: (equityUsd: number) => number;
   adapter: import("../services.js").AdapterApi;
   executionWalletAddress: string | null;
@@ -538,136 +528,6 @@ export interface LiveProgramRuntime {
   initialReconcileResult: PositionReconcileResult;
   refreshAgentState: () => Effect.Effect<void, never>;
   persistCycleHealth: (cycle: AgentCycle) => Effect.Effect<void, never>;
-  recordRedeploySkip: (
-    candidate: IdleRedeployCandidate,
-    cycleId: string,
-    reasoning: string,
-    riskReason: string,
-  ) => Effect.Effect<void, never>;
-  checkRedeployEligibility: (ctx: RedeployCandidateContext) => Effect.Effect<
-    | RedeployCandidateVerdict
-    | {
-        readonly verdict: "go";
-        readonly allocation: PerPoolAllocationResult;
-      },
-    never
-  >;
-  buildRedeployDecision: (
-    ctx: RedeployCandidateContext,
-    allocation: PerPoolAllocationResult,
-  ) => AgentDecision;
-  fetchRedeployAgentProposal: (
-    ctx: RedeployCandidateContext,
-    decision: AgentDecision,
-  ) => Effect.Effect<
-    {
-      readonly decision: AgentDecision;
-      readonly agentProposal: AgentProposal | null;
-    },
-    never
-  >;
-  applyRedeployProposalValidation: (
-    ctx: RedeployCandidateContext,
-    decision: AgentDecision,
-    agentProposal: AgentProposal | null,
-  ) => Effect.Effect<RedeployOverlayState, never>;
-  finishRedeployOverlay: (
-    ctx: RedeployCandidateContext,
-    state: RedeployOverlayState,
-  ) => Effect.Effect<RedeployOverlayState, never>;
-  applyRedeployOverlay: (
-    ctx: RedeployCandidateContext,
-    decision: AgentDecision,
-  ) => Effect.Effect<RedeployOverlayState, never>;
-  applyRedeployCopyBoost: (
-    ctx: RedeployCandidateContext,
-    decision: AgentDecision,
-  ) => Effect.Effect<AgentDecision, never>;
-  evaluateRedeployRisk: (
-    ctx: RedeployCandidateContext,
-    state: RedeployOverlayState,
-  ) => Effect.Effect<
-    | RedeployCandidateVerdict
-    | {
-        readonly verdict: "go";
-        readonly decision: AgentDecision;
-        readonly riskResult: RiskResult;
-      },
-    never
-  >;
-  checkRedeploySizeAndSnapshot: (
-    ctx: RedeployCandidateContext,
-    decision: AgentDecision,
-  ) => Effect.Effect<
-    | RedeployCandidateVerdict
-    | {
-        readonly verdict: "go";
-        readonly signalTimestamp: number;
-        readonly signalSnapshotId: number | null;
-      },
-    never
-  >;
-  resolveRedeployStrategySpec: (candidate: IdleRedeployCandidate) => EntryStrategySpec;
-  resolveRedeployDip: (
-    candidate: IdleRedeployCandidate,
-    _decision: AgentDecision,
-  ) => RedeployDipPlan;
-  resolveRedeployExecutionPlan: (
-    ctx: RedeployCandidateContext,
-    decision: AgentDecision,
-  ) => RedeployExecutionPlan;
-  resolveRedeployValuedBins: (
-    candidate: IdleRedeployCandidate,
-  ) => Effect.Effect<ReadonlyArray<ValuedBinUsd> | null, never>;
-  redeployPaperLadderSplit: (
-    candidate: IdleRedeployCandidate,
-    sizeUsd: number,
-    plan: RedeployExecutionPlan,
-  ) => PaperLadderSplit | null;
-  skipRedeployQualityGate: (
-    ctx: RedeployCandidateContext,
-    reason: string,
-    memoryContent: string,
-  ) => Effect.Effect<void, never>;
-  siblingRedeployBlock: (ctx: RedeployCandidateContext) => Effect.Effect<string | null, never>;
-  dynamicFeeRedeployBlock: (ctx: RedeployCandidateContext) => Effect.Effect<string | null, never>;
-  crowdingRedeployBlock: (
-    ctx: RedeployCandidateContext,
-    decision: AgentDecision,
-    plan: RedeployExecutionPlan,
-  ) => Effect.Effect<string | null, never>;
-  checkRedeployQualityGates: (
-    ctx: RedeployCandidateContext,
-    decision: AgentDecision,
-    plan: RedeployExecutionPlan,
-  ) => Effect.Effect<string | null, never>;
-  redeployRangeWidthRejectReason: (
-    candidate: IdleRedeployCandidate,
-    decision: AgentDecision,
-    effectiveEntryHalfWidth: number,
-  ) => string | null;
-  dispatchRedeployExecution: (
-    ctx: RedeployCandidateContext,
-    decision: AgentDecision,
-    signalTimestamp: number,
-    signalSnapshotId: number | null,
-  ) => Effect.Effect<RedeployDispatchOutcome, never, EntryPrepService>;
-  finalizeRedeployOutcome: (
-    ctx: RedeployCandidateContext,
-    cycle: AgentCycle,
-    decision: AgentDecision,
-    riskResult: RiskResult,
-    appliedProposalId: string | undefined,
-    executed: boolean,
-    executionError: string | undefined,
-    positionIds: readonly string[] | undefined,
-    pendingVerification: boolean,
-  ) => Effect.Effect<void, never>;
-  runIdleRedeployPass: (
-    candidates: ReadonlyArray<IdleRedeployCandidate>,
-    cycle: AgentCycle,
-    executedExitPools: ReadonlySet<string>,
-  ) => Effect.Effect<void, never, EntryPrepService>;
   shouldKeepLastUniverse: (fetchedCount: number) => boolean;
   refreshMarketUniverse: (now: number) => Effect.Effect<void, never>;
   lastLaunchScanAt: number;
@@ -840,14 +700,11 @@ export interface LiveProgramRuntime {
   logWalletComposition: () => Effect.Effect<void, never>;
   decidePoolsInCycle: (
     cycle: AgentCycle,
-    idleRedeployCandidates: IdleRedeployCandidate[],
     executedExitPools: Set<string>,
     systemOneLossStreaks: ReadonlyMap<string, number> | null,
   ) => Effect.Effect<void, never, EntryPrepService>;
   finalizeScanCycle: (
     cycle: AgentCycle,
-    idleRedeployCandidates: IdleRedeployCandidate[],
-    executedExitPools: Set<string>,
     oldestSettlementAgeMs: number,
   ) => Effect.Effect<void, never, EntryPrepService>;
   appendPoolLegMints: (
@@ -1260,7 +1117,6 @@ export interface LiveProgramRuntime {
   evaluatePool: (
     poolAddress: string,
     cycle: AgentCycle,
-    idleRedeployCandidates: IdleRedeployCandidate[],
     executedExitPools: Set<string>,
     systemOneLossStreaks: ReadonlyMap<string, number> | null,
   ) => Effect.Effect<ReadonlyArray<AgentDecision>, Error, EntryPrepService>;

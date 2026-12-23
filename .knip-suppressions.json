@@ -445,11 +445,6 @@
         "HolderClusterPoolFacts": {}
       }
     },
-    "engine/cycle/idle-redeploy.ts": {
-      "types": {
-        "LiveIdleHolding": {}
-      }
-    },
     "engine/cycle/live-program-model.ts": {
       "types": {
         "ClaimFeesResult": {},
@@ -670,7 +665,6 @@
         "capEntrySizeToPercentageCeiling": {},
         "fetchSystemOneVerdict": {},
         "isSafetyBinsSkippable": {},
-        "planRedeploySolGate": {},
         "resizeEnterToFreeSol": {},
         "resolveSystemOneStressHalve": {},
         "snapshotPriceDrift": {},
@@ -679,7 +673,6 @@
       "types": {
         "HarvestGateConfig": {},
         "HarvestGateDecision": {},
-        "LiveIdleCapitalUsdInput": {},
         "NormalEnterSize": {},
         "NormalEnterSizeInput": {},
         "PaperAccrualEventMetadata": {},
@@ -687,7 +680,6 @@
         "PaperFeeAccrualInput": {},
         "PaperLadderSplit": {},
         "RebalanceBenefitEstimate": {},
-        "RedeploySolGate": {},
         "RewardClaimRentFloorDecision": {},
         "SystemOneFetchInput": {},
         "SystemOneShadowInputs": {},

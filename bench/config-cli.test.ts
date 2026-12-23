@@ -105,7 +105,6 @@ const baseAnswers: SetupAnswers = {
   rpcFallbackUrl: "",
   jupiterApiKey: "",
   poolSource: "market-scan",
-  idleRedeploy: false,
   autoSwapEntry: false,
 };
 
@@ -191,13 +190,11 @@ describe("setup buildEnvContent hygiene", () => {
     expect(content).toContain(`WATCHLIST_POOLS=${pool}`);
   });
 
-  it("--idle-redeploy / --auto-swap-entry write their keys and appear in the summary", () => {
-    const answers: SetupAnswers = { ...baseAnswers, idleRedeploy: true, autoSwapEntry: true };
+  it("--auto-swap-entry writes its key and appears in the summary", () => {
+    const answers: SetupAnswers = { ...baseAnswers, autoSwapEntry: true };
     const content = buildEnvContent(answers);
-    expect(content).toContain("IDLE_REDEPLOY_ENABLED=true");
     expect(content).toContain("AUTO_SWAP_ENTRY=true");
     const summary = setupSummaryLines(answers).join("\n");
-    expect(summary).toContain("IDLE_REDEPLOY_ENABLED=true");
     expect(summary).toContain("AUTO_SWAP_ENTRY=true");
     expect(summary).toContain("Pool source: market-scan");
     expect(summary).toContain("prism doctor");

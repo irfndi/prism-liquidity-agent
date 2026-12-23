@@ -52,9 +52,6 @@ function baseConfig(): AppConfig {
     oorGracePeriodCycles: 3,
     feeClaimIntervalMs: 3_600_000,
     minRebalanceIntervalMs: 3_600_000,
-    idleRedeployEnabled: false,
-    idleRedeployThresholdUsd: 500,
-    idleRedeployMaxSizeUsd: 2_000,
     systemOneEnabled: false,
     systemOneProvider: "cloudflare-workers-ai",
     systemOneModel: "clef-2",
@@ -106,9 +103,6 @@ describe("db-config registry", () => {
       "OOR_GRACE_PERIOD_CYCLES",
       "FEE_CLAIM_INTERVAL_MS",
       "MIN_REBALANCE_INTERVAL_MS",
-      "IDLE_REDEPLOY_ENABLED",
-      "IDLE_REDEPLOY_THRESHOLD_USD",
-      "IDLE_REDEPLOY_MAX_SIZE_USD",
     ]) {
       expect(findDbConfigSpec(envKey), `${envKey} must be DB-overridable`).toBeDefined();
     }

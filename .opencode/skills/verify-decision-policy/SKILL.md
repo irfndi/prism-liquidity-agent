@@ -1,6 +1,6 @@
 ---
 name: verify-decision-policy
-description: Check the decision-policy invariants (never exit a positive-carry matured position economically, safety-exit precedence, rotation only out of non-earning positions at a material multiple, supervised-proposal hold layer) and the signed version-policy ENTER-only halt (fail-open, non-ENTER never blocked) against Policy.tla, VersionPolicy.tla, Lean versionPolicyBlocks* laws, and the policy suites. Use when touching engine/policy decision selection, shouldHoldForSupervisedApproval, engine/version-policy.ts, or their call sites in engine/cycle/live-decision-risk.ts and engine/cycle/idle-redeploy.ts.
+description: Check the decision-policy invariants (never exit a positive-carry matured position economically, safety-exit precedence, rotation only out of non-earning positions at a material multiple, supervised-proposal hold layer) and the signed version-policy ENTER-only halt (fail-open, non-ENTER never blocked) against Policy.tla, VersionPolicy.tla, Lean versionPolicyBlocks* laws, and the policy suites. Use when touching engine/policy decision selection, shouldHoldForSupervisedApproval, engine/version-policy.ts, or their call sites in engine/cycle/live-decision-risk.ts.
 ---
 
 # Verify decision & version policy
@@ -55,10 +55,9 @@ when dated silently runs unsupported code the operators intended to stop.
 - `engine/version-policy.ts`: `evaluateVersionPolicy`,
   `versionPolicyBlocksAction`, `resolveStoredVersionPolicy`,
   `versionPolicyForceHalt`; `engine/update-check.ts` force-update halt.
-- Call sites (shared ENTER tail): `engine/cycle/live-decision-risk.ts`
-  and `engine/cycle/idle-redeploy.ts` — both consult
-  `versionPolicyBlocksAction(decision.action, evaluation)`; the block
-  must stay action-checked at every tail, never ENTER-assumed.
+- Call sites (shared ENTER tail): `engine/cycle/live-decision-risk.ts`,
+  which consults `versionPolicyBlocksAction(decision.action, evaluation)`;
+  the block must stay action-checked at every tail, never ENTER-assumed.
 - Formal:
   - `native/tla/Policy.tla` — invariants `SafetyPrecedence`,
     `NoEconomicExitOnPositiveCarry`, `EconomicExitNeedsMaturity`,
@@ -133,7 +132,7 @@ condition; block on `blocksEnter` without the action check in
 | Covered files | Covered symbols |
 | --- | --- |
 | `engine/cycle/evaluate-pool.ts`, `engine/program.ts`, `engine/cycle/proposal-dispatch.ts` | safety/economic/rotate ordering, `shouldHoldForSupervisedApproval` |
-| `engine/version-policy.ts`, `engine/update-check.ts`, `engine/cycle/live-decision-risk.ts`, `engine/cycle/idle-redeploy.ts` | `evaluateVersionPolicy`, `versionPolicyBlocksAction`, ENTER-tail call sites |
+| `engine/version-policy.ts`, `engine/update-check.ts`, `engine/cycle/live-decision-risk.ts` | `evaluateVersionPolicy`, `versionPolicyBlocksAction`, ENTER-tail call sites |
 | `native/tla/Policy.tla`, `native/tla/VersionPolicy.tla` + configs, `scripts/tla-verify.sh` | 10 + 3 invariants, fixed pass + 3 buggy controls |
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean` | `versionPolicyBlocksAction`/`versionPolicyBlocksEnter`, 19 laws |
 | `bench/version-policy.test.ts`, `bench/hold-policy.test.ts`, `bench/pool-policy.test.ts`, `bench/rebalance-policy.test.ts`, `bench/program.test.ts` | real-code companion tests |

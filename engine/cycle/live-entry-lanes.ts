@@ -694,62 +694,11 @@ export function runEnterSlotPhase(
       }
 
       // ── Normal ENTER ─────────────────────────────────────────
-      // Standard fee-harvesting entry: allocation, idle-redeploy capture,
-      // token-risk overlay, take-profit ladder, ENTER push.
+      // Standard fee-harvesting entry: allocation, token-risk overlay,
+      // take-profit ladder, ENTER push.
       // Idle-redeploy capture: a fully-vetted pool stays deployable for the
       // redeploy pass (second position or risk-tail rejection). Launch pools
       // are EXCLUDED — the redeploy pass emits STANDARD decisions.
-      function redeployLegsTokenRiskClean(): Effect.Effect<boolean, never> {
-        return Effect.gen(function* () {
-          if (!tokenRiskScreeningEnabled(rt.config)) return true;
-          const redeployLegRisks = yield* consultTokenRisksFailOpen(frame.pool, rt.config);
-          for (const legMint of [frame.pool.tokenX, frame.pool.tokenY]) {
-            const legSignal = redeployLegRisks.get(legMint);
-            if (
-              legSignal !== undefined &&
-              (legSignal.isSus ||
-                legSignal.goPlusHardRisk != null ||
-                legSignal.organicScoreLabel === "low")
-            ) {
-              return false;
-            }
-          }
-          return true;
-        });
-      }
-
-      function captureIdleRedeployCandidate(
-        normalEntrySizeUsd: number,
-      ): Effect.Effect<void, never> {
-        if (!rt.config.idleRedeployEnabled) return Effect.void;
-        return Effect.gen(function* () {
-          const redeployTokenRiskClean = yield* redeployLegsTokenRiskClean();
-          if (redeployTokenRiskClean && !isLaunchPool) {
-            // Launch pools are EXCLUDED from the idle-redeploy queue:
-            // the redeploy pass emits a STANDARD decision (no
-            // positionMode: "launch"), so a redeploy entry would carry
-            // neither the launch timebox/decay/drawdown protection
-            // nor the runner dip shape. The launch lane's own ENTER
-            // branch owns launch entries.
-            frame.idleRedeployCandidates.push({
-              poolAddress: frame.poolAddress,
-              pool: frame.pool,
-              metrics: frame.metrics,
-              entryScore: frame.enterCandidate.entryScore ?? 0,
-              feeIlRatio: frame.feeIlRatio,
-              normalEntrySizeUsd,
-              volatilityStddev: frame.volatilityStddev,
-              netDriftBins: frame.netDriftBins,
-              runner: frame.isMarketRunner(frame.poolAddress),
-              taAthProximity: frame.poolTaSignal?.athProximity ?? null,
-              taAtSupport: frame.poolTaSignal?.atSupport ?? false,
-              taDip: frame.poolTaDip,
-              ...frame.redeployQualityGateInputs(),
-            });
-          }
-        });
-      }
-
       function parseTpRearmStamp(raw: string | null): number | null {
         if (raw === null || raw === "") return null;
         const parsed = Number(raw);
@@ -1353,16 +1302,6 @@ export function runEnterSlotPhase(
             // incumbent instead of being skipped. The candidate is vetted
             // inside the helper before any EXIT is emitted.
             yield* maybeRotateNormalOnAllocationRejection(allocation.reason, proposedSizeUsd);
-            // Idle-redeploy capture: candidate conditions + score passed
-            // but allocation has no headroom (typically MAX_OPEN_POSITIONS
-            // reached — a slot can free mid-cycle when a LATER pool exits).
-            // The redeploy pass does NOT re-run token-risk (pool screening
-            // stands as decided in-pool), so the capture-time consult inside
-            // captureIdleRedeployCandidate is the sole risk gate for redeploy
-            // candidates — it stays. Capture early-returns when
-            // IDLE_REDEPLOY_ENABLED is false (default), so alloc-gate skips
-            // consult nothing unless redeploy is explicitly enabled.
-            yield* captureIdleRedeployCandidate(proposedSizeUsd);
             return true;
           } else {
             // [token-risk] ENTER gate (Wave 18): Jupiter advisory overlay —
@@ -1665,12 +1604,6 @@ export function runEnterSlotPhase(
               tpLadder,
               supportRangePlan,
             });
-            // Idle-redeploy capture: the pool passed every in-slot gate
-            // (conditions, score, allocation, token-risk), so it is a
-            // fully-vetted candidate whether or not this ENTER executes
-            // — a second position on the same pool (Wave 10) or a
-            // risk-tail rejection both leave idle capital deployable.
-            yield* captureIdleRedeployCandidate(positionSizeUsd);
           }
           return true;
         });

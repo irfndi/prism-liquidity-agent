@@ -47,7 +47,6 @@ import { resolvePaperLadderSplit } from "../engine/program.js";
 import {
   crowdingLegsForExecutionPlan,
   resolveEntryGatePlan,
-  resolveRedeployRunnerLane,
   resolveRunnerEntryGeometry,
 } from "../engine/cycle/entry-geometry.js";
 import { TxUnresolvedError } from "../engine/errors.js";
@@ -456,39 +455,6 @@ describe("runner entry geometry (research lane precedence)", () => {
       true,
     );
     expect(result?.ok).toBe(false);
-  });
-
-  it("derives the redeploy runner lane from the POOL, not the decision", () => {
-    // A redeploy decision carries no positionMode; the lane must come from the
-    // candidate's captured `runner` classification.
-    expect(
-      resolveRedeployRunnerLane({
-        runner: true,
-        launchRunnerModeEnabled: undefined,
-        researchActive: false,
-      }),
-    ).toBe(false);
-    expect(
-      resolveRedeployRunnerLane({
-        runner: true,
-        launchRunnerModeEnabled: true,
-        researchActive: false,
-      }),
-    ).toBe(true);
-    expect(
-      resolveRedeployRunnerLane({
-        runner: true,
-        launchRunnerModeEnabled: false,
-        researchActive: true,
-      }),
-    ).toBe(true);
-    expect(
-      resolveRedeployRunnerLane({
-        runner: false,
-        launchRunnerModeEnabled: true,
-        researchActive: true,
-      }),
-    ).toBe(false);
   });
 });
 

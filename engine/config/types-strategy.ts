@@ -306,23 +306,6 @@ export interface AppConfigStrategy {
   readonly launchEntryStrategyType?: EntryStrategyType | undefined;
 
   // ─── Idle-capital auto-redeploy (opt-in) ──────────────────────────────────
-  /** Master switch for the per-cycle idle-capital redeploy gate. Default
-   *  false — the pass is inert unless explicitly opted in. When on, idle
-   *  capital above the threshold is deployed into the cycle's top qualified
-   *  entry candidate at a wider size; every existing risk gate still runs
-   *  verbatim on the redeploy (caps can reject or shrink, never bypassed). */
-  readonly idleRedeployEnabled: boolean;
-  /** Idle capital (USD) that must sit un-deployed before the redeploy pass
-   *  considers acting. Live: priced SPL wallet holdings (USDC at its dynamic price) plus
-   *  free native SOL (gas-reserve-subtracted) at the live SOL price; unknown
-   *  prices contribute 0 (fail closed). Paper: the paper portfolio seed minus
-   *  open-position value. Default 500. */
-  readonly idleRedeployThresholdUsd: number;
-  /** Hard ceiling (USD) on a single idle-redeploy entry, on top of the
-   *  per-pool allocation cap the risk tail re-applies. Default 2000. */
-  readonly idleRedeployMaxSizeUsd: number;
-  /** Fraction of equity the idle-redeploy lane may commit; 0/absent = off. */
-  readonly idleRedeployMaxSizePct?: number;
 
   /** Rolling realized-PnL loss halt master switch. When true, the engine
    *  computes the trailing realized PnL over the last `realizedPnLHaltWindow`

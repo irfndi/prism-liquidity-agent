@@ -182,7 +182,6 @@ export interface CapitalDeploymentDoctorConfig {
   readonly entrySizeTvlFraction?: number | undefined;
   readonly maxPerPoolAllocationPct?: number | undefined;
   readonly entrySizingMode?: string | undefined;
-  readonly idleRedeployEnabled?: boolean | undefined;
   readonly minPoolTvlUsd?: number | undefined;
   readonly marketScanMinTvlUsd?: number | undefined;
   readonly marketScanEnabled?: boolean | undefined;

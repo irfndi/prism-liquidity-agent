@@ -23,7 +23,6 @@ function computeCapitalDeploymentPlan(input: CapitalDeploymentPlanInput): Capita
       entrySizeWalletFraction: input.walletFraction,
       entrySizeTvlFraction: input.tvlFraction,
       maxPerPoolAllocationPct: input.maxPerPoolAllocationPct,
-      idleRedeployEnabled: input.idleRedeployEnabled,
       minPoolTvlUsd: input.poolTvlUsd,
       marketScanEnabled: false,
     },
@@ -49,7 +48,6 @@ function base(overrides: Partial<CapitalDeploymentPlanInput>): CapitalDeployment
     maxEntrySizeUsd: 500,
     maxPerPoolAllocationPct: 0.4,
     poolTvlUsd: 50_000,
-    idleRedeployEnabled: true,
     ...overrides,
   };
 }
@@ -244,13 +242,6 @@ describe("computeCapitalDeploymentPlan — mirror of entry-sizing (no drift)", (
     expect(plan.tvlRequiredForMinTicketUsd).toBeCloseTo(10_000);
     expect(plan.warnings.join(" ")).toContain("below the effective minimum ticket");
   });
-
-  it("idle-redeploy-disabled warning fires only when idle-under-caps is positive", () => {
-    const off = computeCapitalDeploymentPlan(base({ idleRedeployEnabled: false }));
-    expect(off.warnings.join(" ")).toContain("IDLE_REDEPLOY_ENABLED is off");
-    const on = computeCapitalDeploymentPlan(base({ idleRedeployEnabled: true }));
-    expect(on.warnings.join(" ")).not.toContain("IDLE_REDEPLOY_ENABLED is off");
-  });
 });
 
 describe("computeCapitalDeploymentPlan — unknown inputs fail safe", () => {
@@ -321,7 +312,6 @@ describe("capital deployment doctor check", () => {
       maxEntrySizeUsd: 500,
       maxPerPoolAllocationPct: 0.3,
       minPoolTvlUsd: 50_000,
-      idleRedeployEnabled: true,
     });
     expect(result.name).toBe("capital-deployment");
     expect(result.status).toBe("warn");
@@ -337,7 +327,6 @@ describe("capital deployment doctor check", () => {
       maxEntrySizeUsd: 500,
       maxPerPoolAllocationPct: 0.4,
       minPoolTvlUsd: 50_000,
-      idleRedeployEnabled: true,
     });
     expect(result.status).toBe("pass");
     expect(result.message).toContain("75.0% of equity");

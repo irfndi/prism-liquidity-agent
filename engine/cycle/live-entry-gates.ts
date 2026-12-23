@@ -20,7 +20,6 @@ import { isTaEnterBlocked, resolveTaEntryDip } from "../ta-signals.js";
 import { serializeTpLadder } from "../tp-ladder.js";
 import { hasMeasuredFees, hasMeasuredVolume } from "../types.js";
 import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
-import { IdleRedeployCandidate } from "./position-reconcile.js";
 import {
   resolveFallenAngelLadder,
   resolveMomentumScoreArgs,
@@ -51,75 +50,6 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       rt.laneThresholds[frame.prospectiveLane].volumeAuthThreshold,
     );
   }
-  function redeployQualityGateInputs(): Pick<
-    IdleRedeployCandidate,
-    "siblingGuard" | "dynamicFeeRegime" | "binArray"
-  > {
-    return {
-      siblingGuard: frame.siblingGuard,
-      dynamicFeeRegime: frame.dynamicFeeRegime,
-      binArray: frame.cycleBinArray,
-    };
-  }
-  // Idle-redeploy capture helper (opt-in): the candidate conditions +
-  // weighted-score gate, evaluated for a pool whose ENTER slot was skipped
-  // by the per-pool position cap. Allocation and token-risk are NOT
-  // checked here — dispatch from the pass is structurally impossible for
-  // a pool AT the per-pool cap (risk gate 3a and allocation gate 2 re-run
-  // and re-reject verbatim), so no gate they guard can be bypassed.
-  frame.evaluateIdleRedeployCandidate = (): IdleRedeployCandidate | null => {
-    if (!frame.entryEligible || frame.hotLane !== null) return null;
-    // Idle redeploy is an add: blocked on a pool with a blind-marked position.
-    if (frame.poolHasStaleRead()) return null;
-    if (
-      evaluateCandidateGates(
-        hasMeasuredFees(frame.metrics),
-        frame.feeIlRatio,
-        rt.laneThresholds[frame.prospectiveLane].minFeeIlRatio,
-        hasMeasuredVolume(frame.metrics),
-        frame.volumeAuth,
-        entryVolumeAuthFloor(),
-        frame.metrics.binUtilizationKnown,
-        frame.binUtilization,
-        frame.pool.tvlUsd,
-        rt.config.minPoolTvlUsd,
-      ).passed
-    ) {
-      const entryScore = weightedEntryScore(
-        frame.momentumMetrics,
-        rt.laneSignalWeights[frame.prospectiveLane],
-        resolveMomentumScoreArgs(
-          rt.config.entryMomentumReferenceBins,
-          rt.config.entryMomentumScoreWeight,
-        ),
-      );
-      if (entryScore > rt.config.weightedEntryScoreThreshold) {
-        return {
-          poolAddress: frame.poolAddress,
-          pool: frame.pool,
-          metrics: frame.metrics,
-          entryScore,
-          feeIlRatio: frame.feeIlRatio,
-          normalEntrySizeUsd: computeEntrySizeUsd({
-            walletBalanceUsd: frame.walletBalanceUsd,
-            tvlUsd: frame.pool.tvlUsd,
-            maxSizeUsd: rt.maxEntrySizeUsdFor(frame.portfolioValueUsd),
-            floorUsd: rt.entryFloorUsd(),
-            walletFraction: rt.config.entrySizeWalletFraction,
-            tvlFraction: rt.config.entrySizeTvlFraction,
-          }),
-          volatilityStddev: frame.volatilityStddev,
-          netDriftBins: frame.netDriftBins,
-          runner: frame.isMarketRunner(frame.poolAddress),
-          taAthProximity: frame.poolTaSignal?.athProximity ?? null,
-          taAtSupport: frame.poolTaSignal?.atSupport ?? false,
-          taDip: frame.poolTaDip,
-          ...frame.redeployQualityGateInputs(),
-        };
-      }
-    }
-    return null;
-  };
   /** ENTER-slot pool eligibility: no same-cycle exit, cap headroom, managed pool. */
   function normalLaneEntryEligible(): boolean {
     return frame.entryEligible && frame.hotLane === null;
@@ -984,7 +914,6 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       return { rejected: false, qualified: true, entryScore };
     });
   }
-  frame.redeployQualityGateInputs = redeployQualityGateInputs;
   frame.normalLaneEntryEligible = normalLaneEntryEligible;
   frame.checkEnterPoolEligibility = checkEnterPoolEligibility;
   frame.checkEnterWalletReadGate = checkEnterWalletReadGate;

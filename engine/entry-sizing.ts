@@ -174,9 +174,7 @@ interface EntrySizeInput {
  * default, or the caller's `maxSizeUsd`), floored at the dust floor — except
  * the floor is itself capped by the wallet/TVL shares, so a wallet that cannot
  * fund the floor sizes at what it CAN fund (often 0) and lets the downstream
- * dust gates reject, instead of fabricating an unfundable $10. The wider
- * redeploy size is computed separately (see computeIdleRedeploySizeUsd) and
- * still re-capped by every risk gate downstream.
+ * dust gates reject, instead of fabricating an unfundable $10.
  */
 export function computeEntrySizeUsd(input: EntrySizeInput): number {
   const walletFraction = validFraction(input.walletFraction)
@@ -201,6 +199,22 @@ export function computeEntrySizeUsd(input: EntrySizeInput): number {
   const sizeUsd = Math.max(maxPositionSize, floorUsd, 0);
   assertValidEntrySizeOutput(sizeUsd, maxSizeUsd, { fn: "computeEntrySizeUsd" });
   return sizeUsd;
+}
+
+/** Runtime effective min ticket: max(ENTRY_SIZE_FLOOR_USD, MIN_ENTRY_SIZE_USD, equity × MIN_ENTRY_SIZE_PCT). */
+export function effectiveEntryMinTicketUsd(input: {
+  readonly entrySizeFloorUsd: number | null | undefined;
+  readonly minEntrySizeUsd?: number | null | undefined;
+  readonly minEntrySizePct?: number | null | undefined;
+  readonly equityUsd?: number | null | undefined;
+}): number {
+  const floor = nonNegativeFinite(input.entrySizeFloorUsd);
+  const dynamicMin = dynamicMinEntrySizeUsd({
+    equityUsd: input.equityUsd,
+    minEntrySizeUsd: input.minEntrySizeUsd,
+    minEntrySizePct: input.minEntrySizePct,
+  });
+  return Math.max(floor, dynamicMin);
 }
 
 interface SlotAwareEntrySizeInput {
@@ -330,56 +344,4 @@ export function computeSlotAwareEntrySizeUsd(input: SlotAwareEntrySizeInput): nu
     fn: "computeSlotAwareEntrySizeUsd",
   });
   return sizeUsd;
-}
-
-/** Runtime effective min ticket: max(ENTRY_SIZE_FLOOR_USD, MIN_ENTRY_SIZE_USD, equity × MIN_ENTRY_SIZE_PCT). */
-export function effectiveEntryMinTicketUsd(input: {
-  readonly entrySizeFloorUsd: number | null | undefined;
-  readonly minEntrySizeUsd?: number | null | undefined;
-  readonly minEntrySizePct?: number | null | undefined;
-  readonly equityUsd?: number | null | undefined;
-}): number {
-  const floor = nonNegativeFinite(input.entrySizeFloorUsd);
-  const dynamicMin = dynamicMinEntrySizeUsd({
-    equityUsd: input.equityUsd,
-    minEntrySizeUsd: input.minEntrySizeUsd,
-    minEntrySizePct: input.minEntrySizePct,
-  });
-  return Math.max(floor, dynamicMin);
-}
-
-interface IdleRedeploySizeInput {
-  /** Idle capital detected this cycle (USDC + priced SPL + free native SOL live; undeployed paper seed). */
-  readonly idleCapitalUsd: number;
-  /** Portfolio value = wallet + open positions, as sized by the risk gates. */
-  readonly portfolioValueUsd: number;
-  /** MAX_PER_POOL_ALLOCATION_PCT — the redeploy size never exceeds this share. */
-  readonly maxPerPoolAllocationPct: number;
-  /** IDLE_REDEPLOY_MAX_SIZE_USD — the configured hard ceiling on one redeploy. */
-  readonly maxSizeUsd: number;
-  /** Override for ENTRY_SIZE_WALLET_FRACTION (default 0.5). */
-  readonly walletFraction?: number | undefined;
-}
-
-/**
- * Wider idle-capital deployment size proposed by the redeploy pass: half the
- * idle capital, bounded by the per-pool allocation share of the portfolio and
- * the configured idle-redeploy ceiling, floored at 0 (the pass applies the
- * shared $10 floor before dispatching). This is the "larger than the
- * conservative default" size; evaluatePerPoolAllocation and risk gate 6
- * re-cap it to the pool's real remaining headroom before execution, so it
- * widens the CEILING without ever breaching a cap.
- */
-export function computeIdleRedeploySizeUsd(input: IdleRedeploySizeInput): number {
-  const walletFraction = validFraction(input.walletFraction)
-    ? input.walletFraction
-    : ENTRY_SIZE_WALLET_FRACTION;
-  return Math.max(
-    Math.min(
-      input.idleCapitalUsd * walletFraction,
-      input.portfolioValueUsd * input.maxPerPoolAllocationPct,
-      input.maxSizeUsd,
-    ),
-    0,
-  );
 }

@@ -409,7 +409,6 @@ const capitalDeploymentPlanFields = {
   additionalCapacityUsd: nullable(num()),
   tvlRequiredForMaxTicketUsd: nullable(num()),
   tvlRequiredForMinTicketUsd: nullable(num()),
-  idleRedeployEnabled: nullable(bool()),
   warnings: arr(),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 

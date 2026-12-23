@@ -1019,63 +1019,6 @@ describe("version gate program integration", () => {
     ).toBe(true);
   }, 15_000);
 
-  it("blocks idle-redeploy ENTER via its own [version-gate] path while the shared tail also blocks", async () => {
-    const memories: RecordedMemory[] = [];
-    const nowMs = Date.now();
-    const layer = makeTestLayer({
-      adapter: makeAdapter({ [POOL]: makePool({ address: POOL }) }),
-      datapi: {
-        getPoolData: (addr: string) =>
-          Effect.succeed(addr === POOL ? makeDatapiStats({ address: addr }) : null),
-      },
-      memoryRecorded: memories,
-      configOverrides: {
-        watchlistPools: [POOL],
-        idleRedeployEnabled: true,
-        idleRedeployThresholdUsd: 500,
-        idleRedeployMaxSizeUsd: 2000,
-        maxPositionsPerPool: 2,
-        maxOpenPositions: 5,
-        ...VERSION_GATE_OVERRIDES,
-      },
-    });
-    const test = Effect.gen(function* () {
-      const db = yield* DbService;
-      yield* seedPolicy(db, haltedPolicyRaw(nowMs), { nowMs });
-      yield* runProgramCycle(program, { fallbackMs: 1_500 });
-      const audit = yield* AuditService;
-      const decisions = yield* audit.getRecentDecisions(200);
-      const positions = yield* db.getAllPositions();
-      return { decisions, positions };
-    });
-    const result = await Effect.runPromise(
-      asOwner<
-        Effect.Effect<
-          {
-            decisions: ReadonlyArray<{ action: string; reasoning: string; executed: boolean }>;
-            positions: ReadonlyArray<unknown>;
-          },
-          Error,
-          never
-        >
-      >(Effect.provide(test, layer)),
-    );
-    expect(result.positions).toHaveLength(0);
-    expect(
-      result.decisions.some(
-        (d) =>
-          d.action === "ENTER" &&
-          d.reasoning.startsWith("[version-gate]") &&
-          d.reasoning.includes("redeploy ENTER skipped") &&
-          !d.executed,
-      ),
-    ).toBe(true);
-    expect(result.decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
-    expect(
-      memories.some((m) => m.category === "warning" && m.content.includes("Idle redeploy skipped")),
-    ).toBe(true);
-  }, 15_000);
-
   it("blocks a proposal-applied ENTER while retaining the approved proposal for retry", async () => {
     const memories: RecordedMemory[] = [];
     const nowMs = Date.now();

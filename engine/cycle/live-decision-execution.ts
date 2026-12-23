@@ -888,17 +888,6 @@ export function installDecisionExecutionHelpers(
               .setMetadata(tripKey, String((Number(previousTrips) || 0) + 1))
               .pipe(Effect.catch(() => Effect.void));
           }
-          // Follow-up 3655404934: the candidate captured this pool's normal entry
-          // size BEFORE the overlay; `full` mode can enlarge and execute it. Sync
-          // the FINAL executed size (post-overlay, post-risk-cap) back onto the
-          // candidate so the redeploy widened-size guard compares against the
-          // position really opened, not a stale pre-overlay figure.
-          const executedSizeUsd = decision.positionSizeUsd;
-          if (executedSizeUsd === undefined) return;
-          const redeployCandidate = frame.idleRedeployCandidates.find(
-            (c) => c.poolAddress === frame.poolAddress,
-          );
-          if (redeployCandidate) redeployCandidate.normalEntrySizeUsd = executedSizeUsd;
         });
       }
 

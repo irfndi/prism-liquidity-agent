@@ -10,8 +10,6 @@ import { createLogger } from "../logger.js";
 
 export const logger = createLogger("program");
 
-export const idleRedeployLogger = createLogger("idle-redeploy");
-
 export const statusLogger = createLogger("engine-status");
 
 // Process-lifetime eviction caps for long-running daemons: rotating pool

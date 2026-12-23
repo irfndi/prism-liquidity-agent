@@ -49,9 +49,6 @@ import { Effect, Layer } from "effect";
 import { installStartupHelpers, startupLiveRuntime } from "./cycle/startup-and-hydration.js";
 import { resolveAutonomousExecution } from "./cycle/program-policy.js";
 import { installScanUniverseHelpers } from "./cycle/scan-universe.js";
-import { installIdleRedeployHelpers } from "./cycle/idle-redeploy.js";
-export { computeLiveIdleCapitalUsd } from "./cycle/idle-redeploy.js";
-export type { LiveIdleCapitalUsdInput } from "./cycle/idle-redeploy.js";
 import { installPostCycleHelpers } from "./cycle/post-cycle-maintenance.js";
 import { installClaimFeesHelpers } from "./cycle/live-claim-fees.js";
 import { installPoolScreeningHelpers } from "./cycle/live-pool-screening.js";
@@ -60,11 +57,7 @@ import { installEvaluatePool } from "./cycle/live-evaluate-pool.js";
 import { runLiveProgramLifecycle } from "./cycle/program-lifecycle.js";
 import type { LiveProgramRuntime } from "./cycle/live-program-types.js";
 
-export {
-  planRedeploySolGate,
-  resizeEnterToFreeSol,
-  type RedeploySolGate,
-} from "./cycle/sol-budget.js";
+export { resizeEnterToFreeSol } from "./cycle/sol-budget.js";
 
 export { estimatePositionValue } from "./cycle/position-mark.js";
 
@@ -109,7 +102,6 @@ export { buildPositionSnapshots } from "./cycle/pool-state-hydration.js";
 
 export {
   avgTrackedPositionAgeMin,
-  computeIdleRedeployConfidence,
   isSafetyBinsSkippable,
   reconcilePositions,
 } from "./cycle/position-reconcile.js";
@@ -331,7 +323,6 @@ export const program = Effect.gen(function* () {
 
   installStartupHelpers(rt);
   installScanUniverseHelpers(rt);
-  installIdleRedeployHelpers(rt);
   installPostCycleHelpers(rt);
   installClaimFeesHelpers(rt);
   installPoolScreeningHelpers(rt);
