@@ -18,6 +18,7 @@ import {
   sweepOrphanSettlements,
 } from "../autonomous-runtime.js";
 import { diagnoseEntryCapConflicts } from "../config-conflicts.js";
+import { openExposureUsd } from "../capital-policy.js";
 import { recordConfigHistory } from "../config-history.js";
 import { reloadConfigAtCycleBoundary } from "../config/hot-reload.js";
 import { SOL_MINT } from "../constants.js";
@@ -1153,13 +1154,9 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       if (!rt.config.paperTrading && rt.cycleWalletValuationMeasured !== true) {
         rt.liveEntriesBlockedRestOfCycle = true;
       }
-      // Entry-cap diagnostic (config × live/paper equity): warn once per
-      // distinct conflict state when MIN_ENTRY_SIZE_USD is unreachable under
-      // the configured ceiling or per-pool allocation cap.
-      const openValueUsd = Array.from(rt.trackedPositions.values()).reduce(
-        (sum, pos) => sum + pos.currentValueUsd,
-        0,
-      );
+      // Entry-cap diagnostic (config × live/paper equity): warns once per distinct
+      // conflict, against the effective bounds the tail enforces (AX-CAP included).
+      const openValueUsd = openExposureUsd(rt.trackedPositions.values());
       const cycleEquityUsd = Math.max(rt.lastWalletBalanceUsd, 0) + openValueUsd;
       const entryCapConflicts = diagnoseEntryCapConflicts({
         minEntrySizeUsd: rt.config.minEntrySizeUsd,
@@ -1170,8 +1167,6 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         maxEntrySizePct: rt.config.maxEntrySizePct,
         maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
         equityUsd: cycleEquityUsd,
-        // AX-CAP's effective bounds, not the static terms: a static $10 floor was
-        // reported while the tail enforced the derived one.
         minTicketOverrideUsd: rt.minEntrySizeUsdFor(cycleEquityUsd),
         maxEntryOverrideUsd: rt.maxEntrySizeUsdFor(cycleEquityUsd),
         hotWindowEnabled: rt.config.hotWindowEnabled,
