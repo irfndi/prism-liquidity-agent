@@ -559,7 +559,7 @@ export function createClaimsAndRewards(
       const converted = yield* convertOneFeeLeg(mint, amount, targetMint).pipe(
         Effect.catch((err) =>
           Effect.succeed({
-            failed: err instanceof Error ? err.message : String(err),
+            failed: underlyingErrorMessage(err),
             unresolved: err instanceof TxUnresolvedError ? err.signature : null,
           }),
         ),

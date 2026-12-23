@@ -5,7 +5,7 @@
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
-import { AdapterError } from "../errors.js";
+import { AdapterError, underlyingErrorMessage } from "../errors.js";
 import { persist } from "../execution-helpers.js";
 import {
   compoundAllocationHeadroomUsd,
@@ -551,7 +551,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                           yield* recordConversionFailure({
                             mint: null,
                             amountAtomic: null,
-                            error: err instanceof Error ? err.message : String(err),
+                            error: underlyingErrorMessage(err),
                           });
                         }
                         return null;

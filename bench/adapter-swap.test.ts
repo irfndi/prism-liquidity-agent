@@ -537,6 +537,58 @@ describe("AdapterService generic Jupiter swaps", () => {
     }
   });
 
+  it("reports a failed simulation with the instruction error and program log tail", async () => {
+    const outputMint = Keypair.generate().publicKey.toBase58();
+    const amountAtomic = 1_000_000n;
+    const message = new TransactionMessage({
+      payerKey: walletKeypair.publicKey,
+      recentBlockhash: "11111111111111111111111111111111",
+      instructions: [],
+    }).compileToV0Message();
+    const transactionBase64 = Buffer.from(new VersionedTransaction(message).serialize()).toString(
+      "base64",
+    );
+    const restore = mockFetch(async (url: string | URL | Request, init?: RequestInit) => {
+      // SAFETY: the fixture URL is a string; only its route decides the response.
+      const requestUrl = String(url as unknown);
+      if (requestUrl.includes("/swap/v1/quote")) {
+        return new Response(JSON.stringify(jupiterQuote(SOL_MINT, outputMint, amountAtomic)));
+      }
+      // SAFETY: the swap build body is produced by the adapter itself.
+      JSON.parse((init?.body as string | undefined) ?? "{}");
+      return new Response(JSON.stringify({ swapTransaction: transactionBase64 }));
+    });
+    const programLogs = [
+      "Program log: Instruction: Swap",
+      "Program log: AnchorError occurred. Error Code: ExceededSlippage. Error Number: 6001.",
+      "Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 failed: custom program error: 0x1771",
+    ];
+    vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue({
+      context: { slot: 1 },
+      value: {
+        err: { InstructionError: [3, { Custom: 6001 }] },
+        logs: programLogs,
+        unitsConsumed: 90_000,
+        innerInstructions: [],
+      },
+    });
+    const sendSpy = vi.spyOn(Connection.prototype, "sendRawTransaction").mockResolvedValue("sig");
+
+    try {
+      const failure = await Effect.runPromise(
+        genericSwapEffect(buildLayer(), SOL_MINT, outputMint, amountAtomic).pipe(Effect.flip),
+      );
+      const text = String(failure);
+      expect(text).toContain('{"InstructionError":[3,{"Custom":6001}]}');
+      expect(text).toContain("ExceededSlippage");
+      expect(text).toContain("custom program error: 0x1771");
+      expect(text).not.toContain("[object Object]");
+      expect(sendSpy).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
   it("resolves a submitted swap with the signature only after confirmation succeeds", async () => {
     const outputMint = Keypair.generate().publicKey.toBase58();
     const amountAtomic = 1_000_000n;

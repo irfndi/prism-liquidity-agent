@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { stringifySafe } from "./bigint-json.js";
 
 export { InvariantViolationError } from "./invariants.js";
 
@@ -261,30 +262,176 @@ export class PersistenceContractError extends Schema.TaggedError<
   value: Schema.String,
 }) {}
 
-// Effect.tryPromise wraps rejections in UnknownException, whose `message` is a
-// generic "An error has occurred" wrapper — `String(err)` renders only that
-// wrapper and hides the real failure (e.g. "Gateway 1008: ..."). Walk the `.cause`
-// chain to the deepest non-empty Error message; fall back to `String(err)` when the
-// chain holds no Error with a message. A `seen` set guards self-referential causes.
-export function underlyingErrorMessage<T>(err: T): string {
-  let deepest: string | null = null;
-  let current: unknown = err;
-  const seen = new Set<unknown>();
-  while (
-    current !== null &&
-    current instanceof Object &&
-    !(current instanceof Function) &&
-    !seen.has(current)
-  ) {
-    seen.add(current);
-    if (current instanceof Error && current.message.length > 0) {
-      deepest = current.message;
+/** Maximum characters one structural failure detail may occupy in a log line. */
+const MAX_ERROR_DETAIL_CHARS = 400;
+/** Maximum characters one program log line may occupy in a failure message. */
+const MAX_LOG_LINE_CHARS = 200;
+const STRING_TAG = "[object String]";
+
+/**
+ * Diagnostic text for ONE failure value.
+ *
+ * Solana reports on-chain failures as PLAIN objects — most commonly
+ * `{ InstructionError: [2, { Custom: 6001 }] }` — and `String()` renders any
+ * such object as the literal "[object Object]". That is how a failed
+ * rebalance/simulation reached the log with no diagnosis at all. Errors keep
+ * their message; every other object renders as BIGINT-SAFE JSON, truncated to
+ * a fixed budget (so it is diagnostic text, not guaranteed-parseable JSON); a
+ * value that cannot be serialized at all (cyclic) keeps its `message`/`error`
+ * field when it has one, else its prototype tag.
+ */
+export function errorDetailText<T>(value: T): string | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Error) return value.message.length > 0 ? value.message : null;
+  if (value instanceof Object && !(value instanceof Function)) return objectDetailText(value);
+  const text = String(value);
+  return text.length > 0 ? text : null;
+}
+
+function boundedDetail(serialized: string): string {
+  return serialized.length > MAX_ERROR_DETAIL_CHARS
+    ? `${serialized.slice(0, MAX_ERROR_DETAIL_CHARS)}…`
+    : serialized;
+}
+
+/** The first readable scalar reason field of an unserializable object. */
+function reasonFieldText<T extends object>(value: T): string | null {
+  // SAFETY: the `in` guard proves the key exists; the tag check proves a string.
+  const record = value as { readonly message?: unknown; readonly error?: unknown };
+  for (const field of [record.message, record.error]) {
+    if (Object.prototype.toString.call(field) === STRING_TAG && field !== "") {
+      // SAFETY: the tag check above proves a string primitive.
+      return String(field as string);
     }
+  }
+  return null;
+}
+
+/** Structural JSON for a failure object, bounded; a reason field or tag if unserializable. */
+function objectDetailText<T extends object>(value: T): string {
+  try {
+    const serialized = stringifySafe(value);
+    if (serialized !== undefined && serialized.length > 0) return boundedDetail(serialized);
+  } catch {
+    // Cyclic failure object: fall through to the reason field / tag.
+  }
+  return reasonFieldText(value) ?? Object.prototype.toString.call(value);
+}
+
+/**
+ * Human-facing text for one failure at an adapter boundary: an Error keeps its
+ * type name (`SwapQuoteError: Cannot quote swap …`), and a plain failure object
+ * renders structurally instead of "[object Object]".
+ */
+export function describeError<T>(err: T): string {
+  if (err instanceof Error) {
+    return err.message.length > 0 ? `${err.name}: ${err.message}` : err.name;
+  }
+  return errorDetailText(err) ?? String(err);
+}
+
+interface FailureEvidence {
+  readonly message: string | null;
+  readonly messageDepth: number;
+  readonly structural: string | null;
+  readonly structuralDepth: number;
+}
+
+const NO_EVIDENCE: FailureEvidence = {
+  message: null,
+  messageDepth: -1,
+  structural: null,
+  structuralDepth: -1,
+};
+
+/** Fold one cause-chain node into the running evidence. */
+function mergeEvidence<T>(evidence: FailureEvidence, node: T, depth: number): FailureEvidence {
+  if (node instanceof Error) {
+    if (node.message.length === 0) return evidence;
+    return { ...evidence, message: node.message, messageDepth: depth };
+  }
+  const detail = errorDetailText(node);
+  return detail === null ? evidence : { ...evidence, structural: detail, structuralDepth: depth };
+}
+
+/**
+ * Deepest readable detail of a failure and its `.cause` chain.
+ *
+ * Effect.tryPromise wraps rejections in UnknownException, whose `message` is a
+ * generic "An error has occurred" wrapper — `String(err)` renders only that
+ * wrapper and hides the real failure (e.g. "Gateway 1008: ..."). The walker
+ * keeps the DEEPEST Error message and, separately, the deepest structural
+ * detail of a plain failure object (see `errorDetailText`). A structural cause
+ * BEYOND the deepest message is appended, so an enriched outer message (a swap
+ * simulation message carrying the program log tail) is never replaced by the
+ * bare instruction error it already describes. A `seen` set guards cycles.
+ */
+export function underlyingErrorMessage<T>(err: T): string {
+  let evidence = NO_EVIDENCE;
+  let current: unknown = err;
+  let depth = 0;
+  const seen = new Set<unknown>();
+  while (current !== null && current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    evidence = mergeEvidence(evidence, current, depth);
+    if (!(current instanceof Object) || current instanceof Function) break;
     // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
     current = "cause" in current ? (current as { readonly cause: unknown }).cause : undefined;
+    depth += 1;
   }
-  if (deepest !== null) return deepest;
-  return err instanceof Error ? err.message : String(err);
+  return composeFailureText(evidence, err);
+}
+
+/** An empty JSON object/array or a bare prototype tag carries no reason. */
+function hasNoStructuralDetail(detail: string): boolean {
+  return detail === "{}" || detail === "[]" || detail === "[object Object]";
+}
+
+/** Compose the deepest message with any structural cause that lies beyond it. */
+function composeFailureText<T>(evidence: FailureEvidence, err: T): string {
+  const { message, messageDepth, structural, structuralDepth } = evidence;
+  if (message === null) {
+    return structural ?? (err instanceof Error ? err.message : String(err));
+  }
+  const addsDetail =
+    structural !== null &&
+    structuralDepth > messageDepth &&
+    !hasNoStructuralDetail(structural) &&
+    !message.includes(structural);
+  return addsDetail ? `${message}; cause: ${structural}` : message;
+}
+
+/**
+ * Last few program log lines from a failed simulation, joined for one log
+ * line. Solana's `logs` array is the ONLY place a simulation failure explains
+ * itself (custom program error, anchor constraint, missing account), so the
+ * tail is what makes a swap/rebalance failure diagnosable. Cursor-style noise
+ * ("Program return: …", "…consumed … compute units") is dropped, entries that
+ * are not strings are rendered through `errorDetailText` instead of throwing,
+ * and every line is bounded — this runs while BUILDING the failure message, so
+ * it must never throw and never emit an unbounded line.
+ */
+export function programLogTail(
+  logs: ReadonlyArray<string> | null | undefined,
+  maxLines = 6,
+): string | null {
+  if (!Array.isArray(logs)) return null;
+  const tail: string[] = [];
+  for (let index = logs.length - 1; index >= 0 && tail.length < maxLines; index -= 1) {
+    const line = (errorDetailText(logs[index]) ?? "").trim();
+    if (isLogNoise(line)) continue;
+    tail.unshift(line.length > MAX_LOG_LINE_CHARS ? `${line.slice(0, MAX_LOG_LINE_CHARS)}…` : line);
+  }
+  return tail.length > 0 ? tail.join(" / ") : null;
+}
+
+/** Empty lines and compute-unit/return trailers carry no failure reason. */
+function isLogNoise(line: string): boolean {
+  return (
+    line === "" ||
+    line.startsWith("Program return: ") ||
+    (line.includes("consumed ") && line.includes("compute units"))
+  );
 }
 
 /**
