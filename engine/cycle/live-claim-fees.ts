@@ -25,18 +25,23 @@ import {
   isClaimIntervalElapsed,
   preservedEntryDistribution,
 } from "./live-rebalance-dispatch.js";
-import { claimIntervalMsForPosition } from "./derived-money-audit.js";
+import { claimIntervalMsForPosition, compoundYieldGateFor } from "./derived-money-audit.js";
 import { evaluateHarvestGate, evaluateRewardClaimRentFloor } from "./paper-economics.js";
 import { toRiskPosition } from "./position-reconcile.js";
 import { resolveRedeployPortfolioValueUsd } from "./program-policy.js";
 import { randomUUID } from "crypto";
 import { Effect } from "effect";
+import type { CompoundYieldGate } from "../compound-yield-gate.js";
 import type { FeeConversionLegResult } from "../services.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
   rt.claimAllFees = (): Effect.Effect<void> =>
     Effect.gen(function* () {
+      // The claim pass runs before the scan cycle exists, so the gate rows it
+      // records carry a pass id of their own (`claim-…`) instead of borrowing a
+      // cycle id they are not part of.
+      const claimPassId = `claim-${randomUUID()}`;
       // Prune stamps for closed/re-keyed positions (leak guard).
       for (const stampedId of rt.claimPollNextAtMs.keys()) {
         if (!rt.trackedPositions.has(stampedId)) rt.claimPollNextAtMs.delete(stampedId);
@@ -268,10 +273,38 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             poolExposureUsd,
           });
         }
+        /**
+         * The `[compound-gate]` audit row: the fee rate, the exposure, their sum
+         * and which bound decided it. A claimed dollar is never re-deployed, nor
+         * sent to SOL, without a row a reader can follow — the same contract as
+         * `[capital-policy]` and `[derived-money]`, recorded on this position's
+         * pool so per-pool attribution sees it.
+         */
+        function recordCompoundGateRow(gate: CompoundYieldGate): Effect.Effect<void, never> {
+          return rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: claimPassId,
+              poolAddress: pos.poolAddress,
+              action: "HOLD",
+              confidence: 1,
+              reasoning: gate.reason,
+              riskResult: { approved: gate.verdict === "approved", reason: gate.reason },
+              executed: true,
+              paperTrading: rt.config.paperTrading,
+              positionId: pos.positionId,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+        }
+
         interface CompoundPrecheckDecision {
           readonly proceed: boolean;
           readonly reason: string;
           readonly headroomExhausted: boolean;
+          /** Claim, then convert to SOL instead of compounding (yield gate). */
+          readonly settleToSol?: boolean;
+          /** The derived gate behind a settleToSol decision, for the audit row. */
+          readonly yieldGate?: CompoundYieldGate;
         }
         function compoundPrecheck(
           pendingUsd: number | null,
@@ -303,6 +336,29 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               headroomExhausted: true,
             };
           }
+          // Derived yield gate: a claimed dollar re-enters the pool only when the
+          // position's measured fee rate still pays for its measured exposure.
+          // Unmeasured inputs cannot approve it (fail closed, term named); a
+          // measured negative sum sends the fees OUT of the pool instead of back
+          // into it, so the claim still proceeds and the destination converts.
+          const yieldGate = compoundYieldGateFor(rt, pos, Date.now());
+          if (yieldGate.verdict !== "approved") {
+            if (yieldGate.verdict === "negative") {
+              return {
+                proceed: true,
+                reason: yieldGate.reason,
+                headroomExhausted: false,
+                settleToSol: true,
+                yieldGate,
+              };
+            }
+            return {
+              proceed: false,
+              reason: yieldGate.reason,
+              headroomExhausted: false,
+              yieldGate,
+            };
+          }
           if (hasPendingReader && pendingUsd != null) {
             const targetUsd = resolveCompoundTargetUsd({
               netFeesUsd: pendingUsd,
@@ -324,13 +380,26 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
           readonly skip: boolean;
           readonly headroomUsd: number;
           readonly headroomExhausted: boolean;
+          readonly settleToSol: boolean;
+          readonly yieldGate: CompoundYieldGate | null;
         }
         function maybeSkipCompoundClaim(
           harvest: HarvestGateCheck,
         ): Effect.Effect<CompoundClaimCheck, never> {
           return Effect.gen(function* () {
+            // Compounding is off by configuration. Claiming and leaving the
+            // tokens in the wallet was the old behaviour and it stranded every
+            // claimed fee (neither compounded nor converted) — so this state now
+            // claims and converts, which is what `FEE_DESTINATION=compound`
+            // promised. Explicit hold-in-wallet is not a supported posture.
             if (!autoCompoundMode) {
-              return { skip: false, headroomUsd: 0, headroomExhausted: false };
+              return {
+                skip: false,
+                headroomUsd: 0,
+                headroomExhausted: false,
+                settleToSol: true,
+                yieldGate: null,
+              };
             }
             const headroomUsd = compoundHeadroomUsdFor();
             const precheck = compoundPrecheck(
@@ -343,13 +412,24 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 skip: false,
                 headroomUsd,
                 headroomExhausted: precheck.headroomExhausted,
+                settleToSol: precheck.settleToSol === true,
+                yieldGate: precheck.yieldGate ?? null,
               };
+            }
+            if (precheck.yieldGate !== undefined) {
+              yield* recordCompoundGateRow(precheck.yieldGate);
             }
             logger.info(
               `[compound-wait] swap-fee claim skipped on ${pos.poolAddress} (${pos.positionId}) — ${precheck.reason}`,
             );
             yield* stampClaimPoll(pos.positionId, claimPollDelayFor(pos));
-            return { skip: true, headroomUsd, headroomExhausted: false };
+            return {
+              skip: true,
+              headroomUsd,
+              headroomExhausted: false,
+              settleToSol: false,
+              yieldGate: null,
+            };
           });
         }
         // Fire-and-forget platform-fee report; a delivery failure never blocks the cycle.
@@ -737,6 +817,23 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               `[compound] per-pool headroom exhausted on ${poolAddress} (${pos.positionId}) — converting claimed fees to SOL`,
             );
             return convertClaimedFees(poolAddress, result, "accumulate-sol", netFeesUsdForGates);
+          }
+          if (compoundCheck.settleToSol) {
+            // Either the derived yield gate measured (fee rate + exposure) <= 0,
+            // or compounding is off by configuration. Both mean this claimed
+            // dollar must not sit in the wallet as an unconverted token balance
+            // (the stranded state #594 found): it leaves the pool as SOL.
+            logger.info(
+              `[compound-gate] ${poolAddress} (${pos.positionId}) — ${compoundCheck.yieldGate?.reason ?? "AUTO_COMPOUND_FEES=false, so FEE_DESTINATION=compound cannot compound — claimed fees settle to SOL"}`,
+            );
+            const convert = convertClaimedFees(
+              poolAddress,
+              result,
+              "accumulate-sol",
+              netFeesUsdForGates,
+            );
+            if (compoundCheck.yieldGate === null) return convert;
+            return Effect.andThen(recordCompoundGateRow(compoundCheck.yieldGate), convert);
           }
           return compoundPositionFees(
             poolAddress,

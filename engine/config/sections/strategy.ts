@@ -179,7 +179,13 @@ export function loadStrategySection(
 
     // ─── F3: Fee compounding / auto-reinvest ─────────────────────────────────────
     const autoCompoundFees = yield* validatedBoolean("AUTO_COMPOUND_FEES", false);
-    const minCompoundFeesUsd = yield* validatedNumber("MIN_COMPOUND_FEES_USD", 0, 0.5);
+    // Dust floor only: whether a claim is re-deployed is DERIVED from the
+    // position's measured fee rate and mark exposure (`[compound-gate]`), so
+    // this no longer decides that. It keeps a sub-cent claim from paying a
+    // rebalance for a rounding error. The old 0.5 default made compounding
+    // unreachable at this book's ticket sizes: 1.4-12.9 h of measured accrual
+    // per position against a 90-minute realized median hold.
+    const minCompoundFeesUsd = yield* validatedNumber("MIN_COMPOUND_FEES_USD", 0, 0.05);
     const compoundGasBufferUsd = yield* validatedNumber("COMPOUND_GAS_BUFFER_USD", 0, 0.05);
     // Uniform warn+fallback (validatedEnum): an unknown destination falls
     // back to "compound" with a ConfigWarning instead of dying at startup —

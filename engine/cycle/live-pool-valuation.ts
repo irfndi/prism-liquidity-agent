@@ -45,7 +45,7 @@ import {
   TokenPriceMap,
   logger,
 } from "./cycle-support.js";
-import { claimIntervalMsForPosition } from "./derived-money-audit.js";
+import { claimIntervalMsForPosition, compoundYieldGateFor } from "./derived-money-audit.js";
 import { trailingEquityUsd } from "./launch-helpers.js";
 import {
   PaperAccrualEventMetadata,
@@ -69,6 +69,7 @@ import type { PaperShadowHedgeMarkDetails } from "../paper-ledger.js";
 import type { MeteoraPoolStats } from "../services.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import type { CompoundYieldGate } from "../compound-yield-gate.js";
 
 export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
   function resolveTvlDropOnChainTvl(): Effect.Effect<number | null, Error> {
@@ -468,9 +469,39 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
           paperMapNumber(rt.paperPendingCompoundFeesUsd, pos.positionId) + deltaFeesUsd,
         );
       }
+      /**
+       * The `[compound-gate]` audit row for a paper decision, recorded on this
+       * position's pool exactly like the live claim path's row so a paper A/B
+       * reads the same reasoning a live operator would.
+       */
+      function recordPaperCompoundGateRow(gate: CompoundYieldGate): Effect.Effect<void, never> {
+        return rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "HOLD",
+            confidence: 1,
+            reasoning: gate.reason,
+            riskResult: { approved: gate.verdict === "approved", reason: gate.reason },
+            executed: true,
+            paperTrading: rt.config.paperTrading,
+            positionId: pos.positionId,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+      }
       function maybeCompoundPaperFees(inRange: boolean, now: number): Effect.Effect<void, never> {
         if (!paperAutoCompoundActive()) return Effect.void;
         return Effect.gen(function* () {
+          // AX-DERIVE: the same derived gate the live claim path runs. A paper
+          // compound is the same bet on the same two measured terms, so a paper
+          // arm that grew positions where (fee rate + exposure) was negative
+          // would be measuring a policy the live engine refuses.
+          const yieldGate = compoundYieldGateFor(rt, pos, now);
+          if (yieldGate.verdict !== "approved") {
+            yield* recordPaperCompoundGateRow(yieldGate);
+            return;
+          }
           const pendingUsd = paperMapNumber(rt.paperPendingCompoundFeesUsd, pos.positionId);
           const lastCompoundAt = paperMapNumber(rt.paperLastCompoundAt, pos.positionId);
           // AX-DERIVE: paper compounding follows the SAME derived cadence the
