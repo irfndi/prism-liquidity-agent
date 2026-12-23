@@ -55,7 +55,7 @@ import { prefetchTokenRisks } from "../token-risk-service.js";
 import { isActiveUniverseSafetyExclusion } from "../universe-safety-exclusion.js";
 import { AgentCycle, AgentProposal, SafetyPauseRecord, SettlementJobRecord } from "../types.js";
 import { settleWireMeterResponses, snapshotAndResetWireBytes } from "../wire-meter.js";
-import { recordCapitalPolicyAuditRow } from "./capital-policy-audit.js";
+import { recordCyclePolicyAuditRows } from "./cycle-policy-audit.js";
 import { SNAPSHOT_PRUNE_INTERVAL_MS, idleRedeployLogger, logger } from "./cycle-support.js";
 import { buildPositionSnapshots } from "./pool-state-hydration.js";
 import { IdleRedeployCandidate, avgTrackedPositionAgeMin } from "./position-reconcile.js";
@@ -1247,6 +1247,8 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         // unavailable/invalid stays null so SOL realized stays NULL while
         // USD realized is unaffected.
         rt.liveCycleSolPriceUsd = solPriceOrNull(liveSolPrice);
+        // AX-DERIVE: the lamport reserves are SOL-denominated — re-price them now.
+        yield* rt.refreshDerivedMoney();
         yield* resolveSolFundedBudget(liveSolPrice);
       } else {
         rt.entrySolBudgetKnown = false;
@@ -1768,6 +1770,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       yield* reloadConfigAtCycleBoundary(rt.config);
       yield* recordConfigHistory({ db: rt.db, source: "hot-reload" });
       rt.refreshThresholdsAfterReload();
+      yield* rt.refreshDerivedMoney(); // AX-DERIVE (re-run below once the SOL price lands)
       rt.coreDataFailuresThisCycle = 0;
       rt.cycleAppliedProposalIds = new Set<string>();
       yield* rt.flushPendingDailyBaselineWrite();
@@ -1920,7 +1923,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     }).pipe(
       Effect.ensuring(
         Effect.andThen(
-          recordCapitalPolicyAuditRow(rt, cycleId),
+          recordCyclePolicyAuditRows(rt, cycleId),
           // Teardown is telemetry: its failure must never replace the cycle's result.
           Effect.tryPromise(async () => {
             await settleWireMeterResponses();

@@ -99,6 +99,12 @@ export interface AppConfigCore {
   readonly minFeeIlRatio: number;
   readonly tvlDropExitPct: number;
   readonly volumeAuthThreshold: number;
+  /** Rebalance dwell. AX-DERIVE: an absolute FLOOR — the dwell is derived per
+   *  position from the exit-maturity break-even identity (fees EARNED covering
+   *  one modeled round trip), and only for a position that is IN range: the
+   *  identity prices fees an out-of-range position is not earning, so OOR
+   *  rebalances keep this static value alongside the OOR grace. Volatility EXITs
+   *  keep it too, so a derived maturity cannot postpone capital protection. */
   readonly minRebalanceIntervalMs: number;
   /** Hard floor (ms) under the OOR-grace interval bypass: grace expiry may
    *  override `minRebalanceIntervalMs` but never this floor, so a trending
@@ -148,6 +154,11 @@ export interface AppConfigCore {
   /** Consecutive cycles the trailing-stop drawdown must persist before EXIT (anti-phantom). */
   readonly trailingStopConfirmCycles: number;
   readonly oorGracePeriodCycles: number;
+  /** Claim cadence. AX-DERIVE: no longer the cadence — the claim interval is
+   *  derived per position from its measured accrual rate reaching the
+   *  harvest-gate floor. This value is the ceiling on that wait (never wait
+   *  longer than the operator allowed) and the fallback when the rate is not
+   *  measurable yet. */
   readonly feeClaimIntervalMs: number;
   readonly enablePoolDiscovery: boolean;
   readonly discoveryMinTvlUsd: number;

@@ -262,6 +262,12 @@ describe("momentum boost wiring in the decision loop", () => {
         scanIntervalMs: 100,
         watchlistPools: [RISING],
         marketScanMaxNegativeDriftBins: -8,
+        // AX-DERIVE: the expected-profit floor is now one modeled round trip,
+        // so the gate prices fees over a real planned hold instead of the 1-day
+        // proxy. Without it this fixture's 54% APR pool cannot clear a
+        // round-trip margin and no ENTER ever executes — the wiring this test
+        // pins would go untested.
+        expectedProfitHoldingMs: 7 * 86_400_000,
         volatilityLookbackSnapshots: 12,
         minPoolTvlUsd: 25_000,
       },

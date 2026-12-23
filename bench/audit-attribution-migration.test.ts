@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "vitest";
 import { createDatabase } from "../engine/db.js";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 
 describe("migration v27 audit attribution", () => {
   it("adds structured columns without rewriting legacy rows and reopens idempotently", () => {
@@ -33,7 +34,7 @@ describe("migration v27 audit attribution", () => {
       const legacy = db.query("SELECT rule_ids_json, policy_version, position_id FROM audit").get();
       expect(legacy).toEqual({ rule_ids_json: null, policy_version: null, position_id: null });
       expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 53,
+        version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
       });
       expect(
         db
@@ -53,7 +54,7 @@ describe("migration v27 audit attribution", () => {
 
       const reopened = createDatabase(dbPath);
       expect(reopened.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 53,
+        version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
       });
       reopened.close();
     } finally {

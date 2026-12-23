@@ -25,6 +25,7 @@ import {
   isClaimIntervalElapsed,
   preservedEntryDistribution,
 } from "./live-rebalance-dispatch.js";
+import { claimIntervalMsForPosition } from "./derived-money-audit.js";
 import { evaluateHarvestGate, evaluateRewardClaimRentFloor } from "./paper-economics.js";
 import { toRiskPosition } from "./position-reconcile.js";
 import { resolveRedeployPortfolioValueUsd } from "./program-policy.js";
@@ -66,17 +67,20 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
       // harvest-gate skip or a zero-fee claim result used to retry EVERY
       // scan forever — 3 position fetches per position per scan (rewards
       // read, gate read, claim read) for zero economic output. Stamp the
-      // next poll instead: at most hourly, or at the configured claim
-      // interval when that is shorter. In-memory only (a restart costs one
-      // extra poll round); a successful claim clears the stamp. Fees never
-      // expire while polling is suppressed — they keep accruing on-chain
-      // and sweep at exit regardless.
-      const claimPollDelayMs =
-        rt.config.feeClaimIntervalMs > 0 ? Math.min(rt.config.feeClaimIntervalMs, 3_600_000) : 0;
-      const stampClaimPoll = (positionId: string): Effect.Effect<void, never> =>
+      // next poll instead: at most hourly, or the position's DERIVED claim
+      // interval (AX-DERIVE: the time for its own measured accrual rate to
+      // reach the harvest-gate floor) when that is shorter. In-memory only (a
+      // restart costs one extra poll round); a successful claim clears the
+      // stamp. Fees never expire while polling is suppressed — they keep
+      // accruing on-chain and sweep at exit regardless.
+      const claimPollDelayFor = (pos: PositionRecord): number => {
+        const derived = claimIntervalMsForPosition(rt, pos, Date.now()).value;
+        return derived > 0 ? Math.min(derived, 3_600_000) : 0;
+      };
+      const stampClaimPoll = (positionId: string, delayMs: number): Effect.Effect<void, never> =>
         Effect.sync(() => {
-          if (claimPollDelayMs > 0) {
-            rt.claimPollNextAtMs.set(positionId, Date.now() + claimPollDelayMs);
+          if (delayMs > 0) {
+            rt.claimPollNextAtMs.set(positionId, Date.now() + delayMs);
           }
         });
       const claimPollDue = (positionId: string): boolean =>
@@ -344,7 +348,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             logger.info(
               `[compound-wait] swap-fee claim skipped on ${pos.poolAddress} (${pos.positionId}) — ${precheck.reason}`,
             );
-            yield* stampClaimPoll(pos.positionId);
+            yield* stampClaimPoll(pos.positionId, claimPollDelayFor(pos));
             return { skip: true, headroomUsd, headroomExhausted: false };
           });
         }
@@ -745,9 +749,13 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
 
         return Effect.gen(function* () {
           const poolAddress = pos.poolAddress;
+          // AX-DERIVE: the cadence is the time this position's measured
+          // accrual needs to reach the harvest-gate floor (floored by the
+          // configured FEE_CLAIM_INTERVAL_MS ceiling and a 60s poll floor).
+          const claimIntervalMs = claimIntervalMsForPosition(rt, pos, Date.now()).value;
           if (
             pos.positionPubKey &&
-            isClaimIntervalElapsed(pos.lastFeeClaimAt, Date.now(), rt.config.feeClaimIntervalMs) &&
+            isClaimIntervalElapsed(pos.lastFeeClaimAt, Date.now(), claimIntervalMs) &&
             claimPollDue(pos.positionId)
           ) {
             // Harvest gate BEFORE reward settlement: a reward claim re-arms
@@ -756,7 +764,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             // delay the fee claim a full interval whenever rewards claimed.
             const harvest = yield* checkHarvestGate(pos);
             if (!harvest.proceed) {
-              yield* stampClaimPoll(pos.positionId);
+              yield* stampClaimPoll(pos.positionId, claimPollDelayFor(pos));
               return;
             }
             yield* settlePositionRewards(pos);
@@ -794,7 +802,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 Effect.catch(() => Effect.succeed(null)),
               );
             if (!hasClaimableFees(result)) {
-              yield* stampClaimPoll(pos.positionId);
+              yield* stampClaimPoll(pos.positionId, claimPollDelayFor(pos));
               return;
             }
             rt.claimPollNextAtMs.delete(pos.positionId);

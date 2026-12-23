@@ -1,3 +1,4 @@
+import { recordConfigWarning } from "../warnings.js";
 import { Config, Effect } from "effect";
 import { ENTRY_SIZE_FLOOR_USD, MAX_TICKET_ABSOLUTE_USD } from "../../entry-sizing.js";
 import { createLogger } from "../../logger.js";
@@ -301,7 +302,25 @@ export function loadStrategySection(
       50_000_000,
       1_000_000_000,
     );
-    const expectedProfitMinNetUsd = yield* validatedNumber("EXPECTED_PROFIT_MIN_NET_USD", -5, 0, 0);
+    // AX-DERIVE: the derived floor is one modeled round trip; this knob can now
+    // only RAISE it (0 = the derived value, the shipped behaviour).
+    //
+    // The parse range deliberately still ADMITS negatives. A profile that
+    // carries one (an old "paid micro experiment" setting) must keep parsing and
+    // keep hot-reloading: `reloadConfigSnapshotStrict` rejects the WHOLE reload
+    // on an out-of-range value, so narrowing the range would leave that operator
+    // with a boot-time clamp AND every SIGHUP refused until they deleted the key.
+    // The negative is normalised here, with the warning saying what changed.
+    const expectedProfitMinNetUsdRaw = yield* validatedNumber(
+      "EXPECTED_PROFIT_MIN_NET_USD",
+      -5,
+      0,
+      5,
+    );
+    const expectedProfitMinNetUsd = Math.max(0, expectedProfitMinNetUsdRaw);
+    if (expectedProfitMinNetUsdRaw < 0) {
+      recordConfigWarning("EXPECTED_PROFIT_MIN_NET_USD", String(expectedProfitMinNetUsdRaw), "0");
+    }
     // Clamped to [0, 30d]: unbounded values silently disable the gate
     // (expected → +inf) or, near 0, block every measured ENTER. 0 = legacy proxy.
     const expectedProfitHoldingMs = yield* validatedNumber(
