@@ -5,6 +5,23 @@ import { recordConfigWarning } from "../warnings.js";
 const DEFAULT_JUPITER_SWAP_V2_BASE_URL = "https://api.jup.ag/swap/v2";
 const JUPITER_SWAP_V2_MODES = ["off", "shadow"] as const;
 
+/** Positive-integer env override, or undefined when unset/blank/invalid. Invalid
+ *  values warn and fall back to the derived default — never to a guess. */
+function parseOptionalPositiveInt(name: string, raw: string): number | undefined {
+  if (raw.trim() === "") return undefined;
+  const n = Number(raw.trim());
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1) {
+    recordConfigWarning(name, raw, "derived from JUPITER_TOKEN_RISK_CACHE_TTL_MIN");
+    return undefined;
+  }
+  recordConfigWarning(
+    name,
+    raw,
+    `${n} (explicit override; token-risk caches otherwise follow JUPITER_TOKEN_RISK_CACHE_TTL_MIN)`,
+  );
+  return n;
+}
+
 /** Validated HTTPS base URL; malformed/non-HTTPS values fall back with a warning. */
 function validatedJupiterV2BaseUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -75,11 +92,17 @@ export function loadIntegrationsSection(helpers: ConfigLoadHelpers, paperTrading
       Effect.orElseSucceed(() => ""),
     );
     const goPlusTokenRiskEnabled = yield* validatedBoolean("GOPLUS_TOKEN_RISK_ENABLED", true);
-    const goPlusTokenRiskCacheTtlMin = yield* validatedNumber(
+    // One cache freshness for the token-risk overlay: Jupiter and GoPlus verdict
+    // caches answer the same question (a mint's risk verdict), so the GoPlus TTL
+    // follows the Jupiter one. GOPLUS_TOKEN_RISK_CACHE_TTL_MIN survives as an
+    // explicit override for this release and reports itself when used.
+    const goPlusTokenRiskCacheTtlOverride = parseOptionalPositiveInt(
       "GOPLUS_TOKEN_RISK_CACHE_TTL_MIN",
-      1,
-      30,
+      yield* Config.String("GOPLUS_TOKEN_RISK_CACHE_TTL_MIN").pipe(Effect.orElseSucceed(() => "")),
     );
+    const goPlusTokenRiskCacheTtlMin =
+      goPlusTokenRiskCacheTtlOverride ?? jupiterTokenRiskCacheTtlMin;
+    registerConfigDefault("GOPLUS_TOKEN_RISK_CACHE_TTL_MIN", String(goPlusTokenRiskCacheTtlMin));
 
     const geckoTerminalEnabled = yield* validatedBoolean("GECKO_TERMINAL_ENABLED", true);
 
