@@ -8,9 +8,15 @@ import { computeEntrySizeUsd } from "../entry-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
 import { evaluatePerPoolAllocation } from "../risk-service.js";
+import {
+  feeVolatilityVerdict,
+  type FeeVolatilityInput,
+  type FeeVolatilityVerdict,
+} from "../fee-volatility.js";
 import { FALLING_KNIFE_DROP_PCT, isKnownFallingKnife } from "../scan-set.js";
 import {
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
+  computeConcentrationMultiplier,
   driftGateRejected,
   evaluateCandidateGates,
   formatCandidateGateFailures,
@@ -868,6 +874,76 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       }
 
       if (yield* checkFeeIlEnterGate()) return true;
+
+      // [fee-volatility-gate] fee yield vs the IL of a one-sigma adverse move
+      // at the pool's OBSERVED per-cycle volatility, priced over the expected
+      // hold. `feeIlRatio` only sees recent DRIFT, so a pool that is violent
+      // but ended the window flat reads cheap. SHIPS DISABLED (default off =
+      // today's behaviour): no calibrated floor exists yet — the 60-day ledger
+      // carries no entry-time fee APR or σ — so the ratio is measured and
+      // logged now and a floor is set only from forward data. Measured
+      // (datapi) fees only; unusable inputs fail open.
+      function feeVolatilityInput(): FeeVolatilityInput | null {
+        if (!hasMeasuredFees(frame.metrics)) return null;
+        const tvlUsd = frame.pool.tvlUsd;
+        return {
+          binIds: frame.recentBins,
+          binStep: frame.pool.binStep,
+          stepMs: rt.config.scanIntervalMs,
+          holdMs: rt.config.feeVolatilityHoldMs ?? 3_600_000,
+          feeYieldPerDay: tvlUsd > 0 ? frame.pool.fees24hUsd / tvlUsd : 0,
+          concentration: computeConcentrationMultiplier(frame.metrics.binArray),
+          minRatio: rt.config.feeVolatilityMinRatio ?? 1,
+        };
+      }
+
+      function recordFeeVolatilityRejection(
+        input: FeeVolatilityInput,
+        verdict: FeeVolatilityVerdict,
+      ): Effect.Effect<void, never> {
+        const ratioText = (verdict.ratio ?? 0).toFixed(2);
+        const sigmaText = ((verdict.sigmaHold ?? 0) * 100).toFixed(2);
+        const holdText = (input.holdMs / 3_600_000).toFixed(1);
+        logger.info(
+          `[fee-volatility-gate] Rejecting ENTER ${frame.poolAddress} — fee/IL-vol ratio ${ratioText} < ${input.minRatio}`,
+        );
+        return rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "ENTER",
+            confidence: 0,
+            reasoning: `[fee-volatility-gate] measured fees cover ${ratioText}× the IL of a one-sigma ${sigmaText}% move over ${holdText}h (floor ${input.minRatio}×) — volatility outruns the fee yield`,
+            metrics: frame.metrics,
+            riskResult: {
+              approved: false,
+              reason: `[fee-volatility-gate] ratio ${ratioText} < ${input.minRatio}`,
+            },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+      }
+
+      function checkFeeVolatilityGate(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          if (rt.config.feeVolatilityGateEnabled !== true) return false;
+          const input = feeVolatilityInput();
+          if (input === null) return false;
+          const verdict = feeVolatilityVerdict(input);
+          if (verdict.ratio !== null) {
+            logger.info(
+              `[fee-volatility] ${frame.poolAddress} fee/IL-vol ratio ${verdict.ratio.toFixed(2)} (σ hold ${((verdict.sigmaHold ?? 0) * 100).toFixed(2)}%, hold ${(input.holdMs / 3_600_000).toFixed(1)}h)`,
+            );
+          }
+          if (!verdict.rejects) return false;
+          yield* recordFeeVolatilityRejection(input, verdict);
+          return true;
+        });
+      }
+
+      if (yield* checkFeeVolatilityGate()) return true;
       return false;
     });
   }
