@@ -1,0 +1,141 @@
+// Exit-cooldown and consecutive-loss state kernels.
+//
+// Three oracles must agree:
+// - TS oracle: `engine/cooldown.ts` (`computeCooldownForExit` OOR branch, `nextOorExitCount`,
+//   `mergePoolCooldown`) and `engine/pool-pnl-kill-switch.ts` (`findConsecutiveLossTrips`)
+// - Lean twin: `native/lean/PrismFormal/Kernels.lean` (`cooldown_ms`, `next_oor_exit_count`,
+//   `cooldown_merge_until`, `cooldown_merge_oor_count`,
+//   `cooldown_merge_keeps_existing_reason`, `consec_streak`, `consec_trip`)
+// - this file
+//
+// NOT ported here, deliberately: `cooldown_low_yield_ms` (the fee-density interpolation).
+// The Lean kernel interpolates in Nats on a shared integer density unit while
+// `computeLowYieldCooldownMs` interpolates in floating point and clamps, so a 1:1 port would
+// have to reimplement the float path rather than diff against it. Recorded as the float
+// boundary in docs/blood-migration.md; the OOR ladder, the escalation counter, the merge and
+// the consecutive-loss breaker below are all integer-exact on both sides.
+namespace risk_kernels
+
+/// OOR exit cooldown in ms: escalate to `repeat_ms` once `consecutive + 1` reaches
+/// `max_exits` (a zero threshold escalates immediately, as in TS).
+pub fn cooldown_oor_ms(consecutive_oor_exits: u64, oor_ms: u64, repeat_ms: u64, max_exits: u64) -> u64 {
+    if max_exits <= consecutive_oor_exits + 1 {
+        repeat_ms
+    } else {
+        oor_ms
+    }
+}
+
+/// The `consecutive_oor_exits` value an exit persists: only an OOR exit advances it.
+pub fn next_oor_exit_count(is_oor: bool, existing: u64) -> u64 {
+    if is_oor { existing + 1 } else { existing }
+}
+
+/// Cooldown horizon merge: the longer horizon always wins.
+pub fn cooldown_merge_until(existing: u64, candidate: u64) -> u64 {
+    std.num.max(existing, candidate)
+}
+
+/// OOR-counter merge: the larger escalation count always wins.
+pub fn cooldown_merge_oor_count(existing: u64, candidate: u64) -> u64 {
+    std.num.max(existing, candidate)
+}
+
+/// Reason merge: a horizon TIE keeps the persisted reason.
+pub fn cooldown_merge_keeps_existing_reason(existing: u64, candidate: u64) -> bool {
+    candidate <= existing
+}
+
+/// Coded ledger outcomes, newest close first: 0 = unknown (NULL realized), 1 = priced
+/// loss, any other value = priced non-loss (a win or flat). Unknown neither counts nor
+/// breaks the streak; the first priced non-loss ends it.
+pub fn consec_streak(obs: [u64]) -> u64 {
+    let streak = 0
+    for i in 0..obs.len() {
+        let c = obs[i]
+        if c == 0 {
+            // unknown: neither counts nor breaks the streak
+            continue
+        } else if c == 1 {
+            streak += 1
+        } else {
+            return streak
+        }
+    }
+    streak
+}
+
+/// Consecutive-loss trip: `max_losses` 0 disables the breaker.
+pub fn consec_trip(max_losses: u64, obs: [u64]) -> bool {
+    0 < max_losses && max_losses <= consec_streak(obs)
+}
+
+@derive(std.Json)
+pub struct CooldownCase {
+    pub name: str,
+    pub is_oor: bool,
+    pub consecutive_oor_exits: u64,
+    pub oor_ms: u64,
+    pub repeat_ms: u64,
+    pub max_exits: u64,
+    pub merge_existing_until: u64,
+    pub merge_candidate_until: u64,
+    pub merge_existing_count: u64,
+    pub merge_candidate_count: u64,
+    pub max_losses: u64,
+    pub observations: Vec<u64>,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<CooldownCase>,
+}
+
+fn emit_row(c: CooldownCase, mut out: std.bytes.Bytes) {
+    let cooldown = cooldown_oor_ms(c.consecutive_oor_exits, c.oor_ms, c.repeat_ms, c.max_exits)
+    let next_count = next_oor_exit_count(c.is_oor, c.consecutive_oor_exits)
+    out.push_str("{\"name\":\"")
+    out.push_str(c.name)
+    out.push_str("\",\"cooldownMs\":")
+    out.push_u64(cooldown)
+    out.push_str(",\"nextOorExitCount\":")
+    out.push_u64(next_count)
+    out.push_str(",\"mergeUntil\":")
+    out.push_u64(cooldown_merge_until(c.merge_existing_until, c.merge_candidate_until))
+    out.push_str(",\"mergeOorCount\":")
+    out.push_u64(cooldown_merge_oor_count(c.merge_existing_count, c.merge_candidate_count))
+    out.push_str(",\"mergeKeepsExistingReason\":")
+    if cooldown_merge_keeps_existing_reason(c.merge_existing_until, c.merge_candidate_until) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    let obs = c.observations.view_of()
+    out.push_str(",\"streak\":")
+    out.push_u64(consec_streak(obs))
+    out.push_str(",\"trips\":")
+    if consec_trip(c.max_losses, obs) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

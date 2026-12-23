@@ -1,6 +1,6 @@
 # Blood migration: dual lane
 
-Status: **stage 0 complete (measured), stage 1 not started.** Blood is a second lane that
+Status: **stages 0 and 1 complete (measured).** Blood is a second lane that
 runs beside the shipped TypeScript and Rust; nothing here replaces, deletes, or wires into
 a runtime path. The lane advances one module at a time, and a module only leaves the old
 lane when its parity gate is green.
@@ -183,37 +183,94 @@ true:
 - **The proof lanes already cover it cheaply.** If Lean proves the property and the TS tests
   check the projection, a third implementation adds maintenance, not confidence.
 
-## Stage 0 in this repository
+## Delivered so far
 
-- `native/blood/prism_kernels.blood` — the ported kernels, tier ladder in the same order as
-  the Lean `let` chain, plus a fixture-driven CLI (`prism-blood-kernels CASES.json OUT.json`).
-- `native/blood/kernel_tests.blood` — the named Lean laws replayed as Blood tests, one
-  property test for the total bound (`penalty ≤ 10000`, `final ≤ 10000`).
+### Stage 0 — toolchain + one kernel family
+
+- `native/blood/pool_score_kernels.blood` — `pool_score_penalty_bps` (tier ladder in the
+  same order as the Lean `let` chain) and `pool_score_final` (integer-centi clamp).
 - `native/blood/fixtures/pool-score-cases.json` — 312 generated cases: boundary sweeps on both
-  sides of every tier threshold, worst-tier-wins combinations, unknown-input cases (depth,
-  age, fees), and a seeded random sweep.
-- `scripts/blood/gen-pool-score-fixtures.ts` — regenerates the table from the TS oracle.
-- `scripts/blood/parity.ts` — the gate: checks the fixture is still current, runs the Blood
-  binary, diffs every row. Skips with one warning when no toolchain is present; fails closed
-  when `BLOOD_PARITY_REQUIRED=1`.
+  sides of every tier threshold, worst-tier-wins combinations, unknown-input cases, and a
+  seeded random sweep.
+- `scripts/blood/gen-pool-score-fixtures.ts` regenerates the table from the TS oracle.
+
+### Stage 1 — the next two integer-exact families
+
+- `native/blood/risk_kernels.blood` — the OOR cooldown ladder, the escalation counter, the
+  cooldown merge (max horizon, max count, tie-keeps-existing-reason) and the consecutive-loss
+  streak/trip. Fixtures: `native/blood/fixtures/cooldown-cases.json` (103 cases) from
+  `engine/cooldown.ts` and `engine/pool-pnl-kill-switch.ts`.
+  The streak is read out of the live detector itself (the largest threshold it still trips
+  on), so the rule has one implementation in TS and one in Blood, not three.
+- `native/blood/probe_kernels.blood` — the settlement dyadic probe: floor chunk, remainder,
+  chunk usability and the probed-size ladder. Fixtures:
+  `native/blood/fixtures/probe-cases.json` (76 cases) from
+  `engine/autonomous/settlement-execution.ts`.
+- Total: **491 fixture rows across three families** agreeing on every compared field.
+
+**The float boundary, found at stage 1 and deliberately not crossed.** Two kernels in the same
+families are NOT ported, because the TypeScript side computes them in floating point and the
+Lean twin computes them in `Nat`, so a port would have to reimplement the float path rather
+than diff against it:
+
+- `cooldown_low_yield_ms` — the fee-density interpolation. TS walks
+  `t = (density - low) / (high - low)` through `number` and then clamps; the kernel divides in
+  Nats. The two agree only to within a millisecond, which is fine operationally and useless as
+  a parity gate.
+- `settlement_shortfall_bps` / `settlement_shortfall_blocks` — TS derives the shortfall from
+  USD floats (`settlementQuoteShortfallPct`); the Nat-cent twin models that float.
+
+Both stay in Rust/TS. A future stage can move them only after the production path itself
+becomes integer-exact (cents and bps end to end), which is a change to the money path on its
+own merits, not a migration step.
+
+### The gate and its shape
+
+- `native/blood/prism_kernels.blood` — one binary, one subcommand per family
+  (`pool-score`, `cooldown`, `probe`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 32 named tests: the Lean laws for every ported kernel
+  family replayed as Blood tests, plus property tests for the total bounds.
+- `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
+  fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
+  and fails closed when `BLOOD_PARITY_REQUIRED=1`. Negative controls pass: mutating one tier
+  constant, one breaker comparison, or one chunk divisor each turns the gate red (40, 9 and
+  160 rows respectively).
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
-  every step is `continue-on-error`, the job is not a required check, and it runs weekly as
-  an upstream-drift canary. It cannot turn `main` red.
+  every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
+  upstream-drift canary. It cannot turn `main` red.
+
+The TS seams this gates are the live functions, exported rather than duplicated:
+`poolScorePenaltyBps` / `poolScoreFinalCenti` in `engine/pool-score.ts` (renamed from the
+module-private `penaltyTiers` and extracted from `finalScoreOf`, same code the score path
+calls), and the already-exported `engine/cooldown.ts`, `engine/pool-pnl-kill-switch.ts` and
+`engine/autonomous/settlement-execution.ts` helpers.
 
 Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing at a build).
 
-The TS seam this gates is exported from `engine/pool-score.ts`: `poolScorePenaltyBps` and
-`poolScoreFinalCenti` are the same functions the live score path calls, so the fixture is a
-snapshot of production behaviour rather than of a test double.
+### Measured after stage 1
+
+Same box (Ubuntu 24.04, 2 vCPU, 6.6 GiB cap, Clang 18.1.3), warm store:
+
+| | |
+|---|---|
+| `blood build` of the four-file package | 1.6–2.9 s, 264 KB binary |
+| `blood check` / `blood test` (32 tests) / `blood lint` | 1.4 s / 1.9 s / 0 findings |
+| Parity run, 491 rows across three families | 14 ms total (≈35k rows/s) |
+
+Stage-1 friction beyond stage 0: there is no string-literal `match` (dispatch is `if`/`==`
+chains), a family function that decodes a fixture cannot `fail` from a catch arm (so it returns
+`Option<str>` and `main` reports the failure), and `str` has no `+` (append to an owned copy
+with `.push`). None of these are blockers; each cost one compile round-trip.
 
 ## Recommendation
 
 Blood's first real takeover should be **the integer kernel surface, then the TUI, then the
-Rust host** — in that order, and only the kernel surface is proven viable today. The kernel
-port cost about an afternoon, compiles in seconds, and immediately produced a third opinion on
-numbers that decide whether money moves. The TUI is the largest body of code with no crypto
-and no ledger writes, so it is the biggest safe win once the pre-alpha stabilizes. The Rust
-host is closer than the TUI in risk only because its surface is smaller — but it touches the
-config and the RPC boundary, so it moves after the kernel lane has run clean through a
-release. Keys, signing, settlement, RPC auth and the SQLite ledger stay in TypeScript, and
-that is not a temporary judgement: the audit gap is the reason.
+Rust host** — in that order, and only the kernel surface is proven viable today. Two families
+came across in one sitting with exact parity, and the exercise already found the boundary that
+matters: nothing that depends on a floating-point intermediate moves without changing the
+production computation first. The TUI is the largest body of code with no crypto and no ledger
+writes, so it is the biggest safe win once the pre-alpha stabilizes. The Rust host is closer in
+risk only because its surface is smaller — but it touches the config and the RPC boundary, so
+it moves after the kernel lane has run clean through a release. Keys, signing, settlement, RPC
+auth and the SQLite ledger stay in TypeScript, and that is not a temporary judgement: the audit
+gap is the reason.

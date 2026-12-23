@@ -1,0 +1,1003 @@
+{
+  "cases": [
+    {
+      "name": "amount-0-div-2",
+      "amount": 0,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": []
+    },
+    {
+      "name": "amount-0-div-4",
+      "amount": 0,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": []
+    },
+    {
+      "name": "amount-0-div-8",
+      "amount": 0,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": []
+    },
+    {
+      "name": "amount-0-div-1",
+      "amount": 0,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": []
+    },
+    {
+      "name": "amount-0-repeat-previous",
+      "amount": 0,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": []
+    },
+    {
+      "name": "amount-1-div-2",
+      "amount": 1,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 1,
+      "expectedUsable": false,
+      "expectedChunks": []
+    },
+    {
+      "name": "amount-1-div-4",
+      "amount": 1,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 1,
+      "expectedUsable": false,
+      "expectedChunks": []
+    },
+    {
+      "name": "amount-1-div-8",
+      "amount": 1,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 1,
+      "expectedUsable": false,
+      "expectedChunks": []
+    },
+    {
+      "name": "amount-1-div-1",
+      "amount": 1,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 1,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": []
+    },
+    {
+      "name": "amount-1-repeat-previous",
+      "amount": 1,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 1,
+      "expectedUsable": false,
+      "expectedChunks": []
+    },
+    {
+      "name": "amount-2-div-2",
+      "amount": 2,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 1,
+      "expectedRemainder": 1,
+      "expectedUsable": true,
+      "expectedChunks": [
+        1
+      ]
+    },
+    {
+      "name": "amount-2-div-4",
+      "amount": 2,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 2,
+      "expectedUsable": false,
+      "expectedChunks": [
+        1
+      ]
+    },
+    {
+      "name": "amount-2-div-8",
+      "amount": 2,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 2,
+      "expectedUsable": false,
+      "expectedChunks": [
+        1
+      ]
+    },
+    {
+      "name": "amount-2-div-1",
+      "amount": 2,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 2,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": [
+        1
+      ]
+    },
+    {
+      "name": "amount-2-repeat-previous",
+      "amount": 2,
+      "divisor": 2,
+      "previous": 1,
+      "expectedChunk": 1,
+      "expectedRemainder": 1,
+      "expectedUsable": false,
+      "expectedChunks": [
+        1
+      ]
+    },
+    {
+      "name": "amount-3-div-2",
+      "amount": 3,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 1,
+      "expectedRemainder": 2,
+      "expectedUsable": true,
+      "expectedChunks": [
+        1
+      ]
+    },
+    {
+      "name": "amount-3-div-4",
+      "amount": 3,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 3,
+      "expectedUsable": false,
+      "expectedChunks": [
+        1
+      ]
+    },
+    {
+      "name": "amount-3-div-8",
+      "amount": 3,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 3,
+      "expectedUsable": false,
+      "expectedChunks": [
+        1
+      ]
+    },
+    {
+      "name": "amount-3-div-1",
+      "amount": 3,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 3,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": [
+        1
+      ]
+    },
+    {
+      "name": "amount-3-repeat-previous",
+      "amount": 3,
+      "divisor": 2,
+      "previous": 1,
+      "expectedChunk": 1,
+      "expectedRemainder": 2,
+      "expectedUsable": false,
+      "expectedChunks": [
+        1
+      ]
+    },
+    {
+      "name": "amount-7-div-2",
+      "amount": 7,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 3,
+      "expectedRemainder": 4,
+      "expectedUsable": true,
+      "expectedChunks": [
+        3,
+        1
+      ]
+    },
+    {
+      "name": "amount-7-div-4",
+      "amount": 7,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 1,
+      "expectedRemainder": 6,
+      "expectedUsable": true,
+      "expectedChunks": [
+        3,
+        1
+      ]
+    },
+    {
+      "name": "amount-7-div-8",
+      "amount": 7,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 0,
+      "expectedRemainder": 7,
+      "expectedUsable": false,
+      "expectedChunks": [
+        3,
+        1
+      ]
+    },
+    {
+      "name": "amount-7-div-1",
+      "amount": 7,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 7,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": [
+        3,
+        1
+      ]
+    },
+    {
+      "name": "amount-7-repeat-previous",
+      "amount": 7,
+      "divisor": 2,
+      "previous": 3,
+      "expectedChunk": 3,
+      "expectedRemainder": 4,
+      "expectedUsable": false,
+      "expectedChunks": [
+        3,
+        1
+      ]
+    },
+    {
+      "name": "amount-8-div-2",
+      "amount": 8,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 4,
+      "expectedRemainder": 4,
+      "expectedUsable": true,
+      "expectedChunks": [
+        4,
+        2,
+        1
+      ]
+    },
+    {
+      "name": "amount-8-div-4",
+      "amount": 8,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 2,
+      "expectedRemainder": 6,
+      "expectedUsable": true,
+      "expectedChunks": [
+        4,
+        2,
+        1
+      ]
+    },
+    {
+      "name": "amount-8-div-8",
+      "amount": 8,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 1,
+      "expectedRemainder": 7,
+      "expectedUsable": true,
+      "expectedChunks": [
+        4,
+        2,
+        1
+      ]
+    },
+    {
+      "name": "amount-8-div-1",
+      "amount": 8,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 8,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": [
+        4,
+        2,
+        1
+      ]
+    },
+    {
+      "name": "amount-8-repeat-previous",
+      "amount": 8,
+      "divisor": 2,
+      "previous": 4,
+      "expectedChunk": 4,
+      "expectedRemainder": 4,
+      "expectedUsable": false,
+      "expectedChunks": [
+        4,
+        2,
+        1
+      ]
+    },
+    {
+      "name": "amount-9-div-2",
+      "amount": 9,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 4,
+      "expectedRemainder": 5,
+      "expectedUsable": true,
+      "expectedChunks": [
+        4,
+        2,
+        1
+      ]
+    },
+    {
+      "name": "amount-9-div-4",
+      "amount": 9,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 2,
+      "expectedRemainder": 7,
+      "expectedUsable": true,
+      "expectedChunks": [
+        4,
+        2,
+        1
+      ]
+    },
+    {
+      "name": "amount-9-div-8",
+      "amount": 9,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 1,
+      "expectedRemainder": 8,
+      "expectedUsable": true,
+      "expectedChunks": [
+        4,
+        2,
+        1
+      ]
+    },
+    {
+      "name": "amount-9-div-1",
+      "amount": 9,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 9,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": [
+        4,
+        2,
+        1
+      ]
+    },
+    {
+      "name": "amount-9-repeat-previous",
+      "amount": 9,
+      "divisor": 2,
+      "previous": 4,
+      "expectedChunk": 4,
+      "expectedRemainder": 5,
+      "expectedUsable": false,
+      "expectedChunks": [
+        4,
+        2,
+        1
+      ]
+    },
+    {
+      "name": "amount-15-div-2",
+      "amount": 15,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 7,
+      "expectedRemainder": 8,
+      "expectedUsable": true,
+      "expectedChunks": [
+        7,
+        3,
+        1
+      ]
+    },
+    {
+      "name": "amount-15-div-4",
+      "amount": 15,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 3,
+      "expectedRemainder": 12,
+      "expectedUsable": true,
+      "expectedChunks": [
+        7,
+        3,
+        1
+      ]
+    },
+    {
+      "name": "amount-15-div-8",
+      "amount": 15,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 1,
+      "expectedRemainder": 14,
+      "expectedUsable": true,
+      "expectedChunks": [
+        7,
+        3,
+        1
+      ]
+    },
+    {
+      "name": "amount-15-div-1",
+      "amount": 15,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 15,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": [
+        7,
+        3,
+        1
+      ]
+    },
+    {
+      "name": "amount-15-repeat-previous",
+      "amount": 15,
+      "divisor": 2,
+      "previous": 7,
+      "expectedChunk": 7,
+      "expectedRemainder": 8,
+      "expectedUsable": false,
+      "expectedChunks": [
+        7,
+        3,
+        1
+      ]
+    },
+    {
+      "name": "amount-16-div-2",
+      "amount": 16,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 8,
+      "expectedRemainder": 8,
+      "expectedUsable": true,
+      "expectedChunks": [
+        8,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "amount-16-div-4",
+      "amount": 16,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 4,
+      "expectedRemainder": 12,
+      "expectedUsable": true,
+      "expectedChunks": [
+        8,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "amount-16-div-8",
+      "amount": 16,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 2,
+      "expectedRemainder": 14,
+      "expectedUsable": true,
+      "expectedChunks": [
+        8,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "amount-16-div-1",
+      "amount": 16,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 16,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": [
+        8,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "amount-16-repeat-previous",
+      "amount": 16,
+      "divisor": 2,
+      "previous": 8,
+      "expectedChunk": 8,
+      "expectedRemainder": 8,
+      "expectedUsable": false,
+      "expectedChunks": [
+        8,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "amount-17-div-2",
+      "amount": 17,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 8,
+      "expectedRemainder": 9,
+      "expectedUsable": true,
+      "expectedChunks": [
+        8,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "amount-17-div-4",
+      "amount": 17,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 4,
+      "expectedRemainder": 13,
+      "expectedUsable": true,
+      "expectedChunks": [
+        8,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "amount-17-div-8",
+      "amount": 17,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 2,
+      "expectedRemainder": 15,
+      "expectedUsable": true,
+      "expectedChunks": [
+        8,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "amount-17-div-1",
+      "amount": 17,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 17,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": [
+        8,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "amount-17-repeat-previous",
+      "amount": 17,
+      "divisor": 2,
+      "previous": 8,
+      "expectedChunk": 8,
+      "expectedRemainder": 9,
+      "expectedUsable": false,
+      "expectedChunks": [
+        8,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "amount-1000-div-2",
+      "amount": 1000,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 500,
+      "expectedRemainder": 500,
+      "expectedUsable": true,
+      "expectedChunks": [
+        500,
+        250,
+        125
+      ]
+    },
+    {
+      "name": "amount-1000-div-4",
+      "amount": 1000,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 250,
+      "expectedRemainder": 750,
+      "expectedUsable": true,
+      "expectedChunks": [
+        500,
+        250,
+        125
+      ]
+    },
+    {
+      "name": "amount-1000-div-8",
+      "amount": 1000,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 125,
+      "expectedRemainder": 875,
+      "expectedUsable": true,
+      "expectedChunks": [
+        500,
+        250,
+        125
+      ]
+    },
+    {
+      "name": "amount-1000-div-1",
+      "amount": 1000,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 1000,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": [
+        500,
+        250,
+        125
+      ]
+    },
+    {
+      "name": "amount-1000-repeat-previous",
+      "amount": 1000,
+      "divisor": 2,
+      "previous": 500,
+      "expectedChunk": 500,
+      "expectedRemainder": 500,
+      "expectedUsable": false,
+      "expectedChunks": [
+        500,
+        250,
+        125
+      ]
+    },
+    {
+      "name": "amount-1001-div-2",
+      "amount": 1001,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 500,
+      "expectedRemainder": 501,
+      "expectedUsable": true,
+      "expectedChunks": [
+        500,
+        250,
+        125
+      ]
+    },
+    {
+      "name": "amount-1001-div-4",
+      "amount": 1001,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 250,
+      "expectedRemainder": 751,
+      "expectedUsable": true,
+      "expectedChunks": [
+        500,
+        250,
+        125
+      ]
+    },
+    {
+      "name": "amount-1001-div-8",
+      "amount": 1001,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 125,
+      "expectedRemainder": 876,
+      "expectedUsable": true,
+      "expectedChunks": [
+        500,
+        250,
+        125
+      ]
+    },
+    {
+      "name": "amount-1001-div-1",
+      "amount": 1001,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 1001,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": [
+        500,
+        250,
+        125
+      ]
+    },
+    {
+      "name": "amount-1001-repeat-previous",
+      "amount": 1001,
+      "divisor": 2,
+      "previous": 500,
+      "expectedChunk": 500,
+      "expectedRemainder": 501,
+      "expectedUsable": false,
+      "expectedChunks": [
+        500,
+        250,
+        125
+      ]
+    },
+    {
+      "name": "amount-1000000000-div-2",
+      "amount": 1000000000,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 500000000,
+      "expectedRemainder": 500000000,
+      "expectedUsable": true,
+      "expectedChunks": [
+        500000000,
+        250000000,
+        125000000
+      ]
+    },
+    {
+      "name": "amount-1000000000-div-4",
+      "amount": 1000000000,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 250000000,
+      "expectedRemainder": 750000000,
+      "expectedUsable": true,
+      "expectedChunks": [
+        500000000,
+        250000000,
+        125000000
+      ]
+    },
+    {
+      "name": "amount-1000000000-div-8",
+      "amount": 1000000000,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 125000000,
+      "expectedRemainder": 875000000,
+      "expectedUsable": true,
+      "expectedChunks": [
+        500000000,
+        250000000,
+        125000000
+      ]
+    },
+    {
+      "name": "amount-1000000000-div-1",
+      "amount": 1000000000,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 1000000000,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": [
+        500000000,
+        250000000,
+        125000000
+      ]
+    },
+    {
+      "name": "amount-1000000000-repeat-previous",
+      "amount": 1000000000,
+      "divisor": 2,
+      "previous": 500000000,
+      "expectedChunk": 500000000,
+      "expectedRemainder": 500000000,
+      "expectedUsable": false,
+      "expectedChunks": [
+        500000000,
+        250000000,
+        125000000
+      ]
+    },
+    {
+      "name": "amount-12345678901234-div-2",
+      "amount": 12345678901234,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 6172839450617,
+      "expectedRemainder": 6172839450617,
+      "expectedUsable": true,
+      "expectedChunks": [
+        6172839450617,
+        3086419725308,
+        1543209862654
+      ]
+    },
+    {
+      "name": "amount-12345678901234-div-4",
+      "amount": 12345678901234,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 3086419725308,
+      "expectedRemainder": 9259259175926,
+      "expectedUsable": true,
+      "expectedChunks": [
+        6172839450617,
+        3086419725308,
+        1543209862654
+      ]
+    },
+    {
+      "name": "amount-12345678901234-div-8",
+      "amount": 12345678901234,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 1543209862654,
+      "expectedRemainder": 10802469038580,
+      "expectedUsable": true,
+      "expectedChunks": [
+        6172839450617,
+        3086419725308,
+        1543209862654
+      ]
+    },
+    {
+      "name": "amount-12345678901234-div-1",
+      "amount": 12345678901234,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 12345678901234,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": [
+        6172839450617,
+        3086419725308,
+        1543209862654
+      ]
+    },
+    {
+      "name": "amount-12345678901234-repeat-previous",
+      "amount": 12345678901234,
+      "divisor": 2,
+      "previous": 6172839450617,
+      "expectedChunk": 6172839450617,
+      "expectedRemainder": 6172839450617,
+      "expectedUsable": false,
+      "expectedChunks": [
+        6172839450617,
+        3086419725308,
+        1543209862654
+      ]
+    },
+    {
+      "name": "amount-1000000000000000-div-2",
+      "amount": 1000000000000000,
+      "divisor": 2,
+      "previous": 0,
+      "expectedChunk": 500000000000000,
+      "expectedRemainder": 500000000000000,
+      "expectedUsable": true,
+      "expectedChunks": [
+        500000000000000,
+        250000000000000,
+        125000000000000
+      ]
+    },
+    {
+      "name": "amount-1000000000000000-div-4",
+      "amount": 1000000000000000,
+      "divisor": 4,
+      "previous": 0,
+      "expectedChunk": 250000000000000,
+      "expectedRemainder": 750000000000000,
+      "expectedUsable": true,
+      "expectedChunks": [
+        500000000000000,
+        250000000000000,
+        125000000000000
+      ]
+    },
+    {
+      "name": "amount-1000000000000000-div-8",
+      "amount": 1000000000000000,
+      "divisor": 8,
+      "previous": 0,
+      "expectedChunk": 125000000000000,
+      "expectedRemainder": 875000000000000,
+      "expectedUsable": true,
+      "expectedChunks": [
+        500000000000000,
+        250000000000000,
+        125000000000000
+      ]
+    },
+    {
+      "name": "amount-1000000000000000-div-1",
+      "amount": 1000000000000000,
+      "divisor": 1,
+      "previous": 0,
+      "expectedChunk": 1000000000000000,
+      "expectedRemainder": 0,
+      "expectedUsable": false,
+      "expectedChunks": [
+        500000000000000,
+        250000000000000,
+        125000000000000
+      ]
+    },
+    {
+      "name": "amount-1000000000000000-repeat-previous",
+      "amount": 1000000000000000,
+      "divisor": 2,
+      "previous": 500000000000000,
+      "expectedChunk": 500000000000000,
+      "expectedRemainder": 500000000000000,
+      "expectedUsable": false,
+      "expectedChunks": [
+        500000000000000,
+        250000000000000,
+        125000000000000
+      ]
+    },
+    {
+      "name": "useful-previous-unrelated",
+      "amount": 1000,
+      "divisor": 2,
+      "previous": 999,
+      "expectedChunk": 500,
+      "expectedRemainder": 500,
+      "expectedUsable": true,
+      "expectedChunks": [
+        500,
+        250,
+        125
+      ]
+    }
+  ]
+}
