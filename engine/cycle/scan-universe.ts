@@ -518,13 +518,11 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
     };
   };
   rt.harvestDispatchDeps = () => ({
-    ...(rt.config.harvestMinNetUsd !== undefined
-      ? { harvestMinNetUsd: rt.config.harvestMinNetUsd }
-      : undefined),
-    ...(rt.config.harvestMaxCostPct !== undefined
-      ? { harvestMaxCostPct: rt.config.harvestMaxCostPct }
-      : undefined),
-    harvestTxCostUsdEst: rt.config.harvestTxCostUsdEst,
+    harvestGate: {
+      harvestMinNetUsd: rt.config.harvestMinNetUsd,
+      harvestMaxCostPct: rt.config.harvestMaxCostPct,
+      harvestTxCostUsdEst: rt.config.harvestTxCostUsdEst,
+    },
   });
   // Live close costs (liveCloseCostsUsd): the exit-swap cost and the per-claim
   // tx cost the live ledger previously never debited. Spread into every

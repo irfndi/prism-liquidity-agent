@@ -32,13 +32,12 @@ import {
   type PaperLadderPlan,
   type PaperPositionEvent,
   type PaperRebalanceMetadata,
-  type ShadowHedgeExecConfig,
   type SupportRangeMetadataWriteOutcome,
 } from "../paper-ledger.js";
 import { isLaunchRunnerPosition } from "../launch-position.js";
 import { solPriceOrNull } from "../pnl.js";
-import { type DbApi, type StrategyApi } from "../services.js";
-import { AgentDecision, EntrySingleSidedSide, EntryStrategySpec } from "../types.js";
+import { type DbApi } from "../services.js";
+import { AgentDecision, EntryStrategySpec } from "../types.js";
 import { finiteNonNegativeValue } from "./cycle-support.js";
 import { randomUUID } from "crypto";
 import { Effect } from "effect";
@@ -245,87 +244,7 @@ function executePaperEnter(
 }
 
 export function executePaper(
-  deps: {
-    db: DbApi;
-    trackedPositions: Map<string, PositionRecord>;
-    strategy: StrategyApi;
-    entryStrategySpec: EntryStrategySpec;
-    entryRangeHalfWidth?: number;
-    /** Explicit asymmetric bin bounds (support-range lane); overrides symmetric resolution. */
-    entryRangeBounds?: { readonly lowerBinId: number; readonly upperBinId: number } | undefined;
-    /** SOL price (USD/SOL) stamped at ENTER and used at paper close for
-     *  SOL-denominated realized PnL. Absent/0 → entry stamp null, SOL close null. */
-    solPriceUsd?: number;
-    /** Validated dynamic cycle SOL price for per-flow event-time SOL valuation;
-     *  absent → per-flow SOL fields stay NULL (never the config fallback). */
-    cycleSolPriceUsd?: number;
-    /** Laddering: tight+wide split (OFF by default, paper-first). */
-    ladderEnabled?: boolean;
-    ladderTightMult?: number;
-    ladderWideMult?: number;
-    maxOpenPositions?: number;
-    maxPositionsPerPool?: number;
-    entryDipOffsetBins?: number;
-    /** Forced single-sided leg for a below-market dip band (quote Y). */
-    entrySingleSidedSide?: EntrySingleSidedSide | undefined;
-    /** Runner-lane provenance from the dispatcher (launch/runner lane only). */
-    launchRunner?: boolean;
-    /** G2 rotation-arm + yield-baseline wiring (market-runner lane). */
-    rotationArmMs?: number;
-    runnerMinFeeApr?: number;
-    entryAprPct?: number;
-    poolAprByAddress?: ReadonlyMap<string, { feeAprPct: number; tvlUsd: number }>;
-    /** G4 economic harvest gate values (executors have no AppConfig). */
-    harvestMinNetUsd?: number;
-    harvestMaxCostPct?: number;
-    harvestTxCostUsdEst?: number;
-    /** Paper close-time cost model (paperCloseCostsUsd): round-trip swaps,
-     *  harvest rate, conversion haircut and tx cost. Absent → the same
-     *  defaults the expected-profit gate assumes (never silent zero). */
-    runnerSwapCostPct?: number;
-    feeCaptureHarvestCostUsd?: number;
-    feeCaptureConversionCostPct?: number;
-    /** W3-FIDELITY: exit settlement shortfall base bps for non-major legs. */
-    paperExitShortfallBps?: number | undefined;
-    /** W3-FIDELITY: refundable position rent lock in lamports. */
-    paperRentLockLamports?: number | undefined;
-    /** W3-FIDELITY: per-transaction priority fee USD. */
-    paperPriorityFeeUsd?: number | undefined;
-    /** Settlement sale-impact cap percent (SETTLEMENT_MAX_IMPACT_PCT). */
-    settlementMaxImpactPct?: number | undefined;
-    /** FEE_DESTINATION: conditional fee-conversion cost (compound = 0). */
-    feeDestination?: string | undefined;
-    /** Paper-mode modeled gas/rent cost per successful rebalance. */
-    rebalanceCostUsd?: number;
-    /**
-     * Paper-cash ledger hooks (program scope owns the balance; executors
-     * report flows). Absent → tests and legacy callers run without a ledger.
-     */
-    debitPaperCash?: ((sizeUsd: number) => void) | undefined;
-    creditPaperCash?: ((netCreditUsd: number) => void) | undefined;
-    /** W3-FIDELITY rent-lock ledger hooks (locked asset, not PnL cost). */
-    lockPaperRent?: ((rentLockUsd: number) => void) | undefined;
-    releasePaperRent?: ((rentLockUsd: number) => void) | undefined;
-    rugExitLossPct?: number;
-    rugTokenBlockMs?: number;
-    stablecoinMints?: ReadonlySet<string>;
-    /** Paper-only SOL deep-bid research: single-exit-leg swap cost knob
-     *  (present only when the research lane is active for this process). */
-    solBidResearchExitSwapCostPct?: number | undefined;
-    /** Paper-only SOL deep-bid research lane active (disables ladder splitting
-     *  and clears anchor-scoped fill markers on re-anchor). */
-    solBidResearch?: boolean | undefined;
-    /** Paper-only shadow hedge attribution overlay (active only when config
-     *  enabled + paper trading; never present for live execution). */
-    hedgeShadow?: ShadowHedgeExecConfig | undefined;
-    /** False when the cycle's pool inputs came from a cached/snapshot
-     *  fallback. A stale paper close settles at cost basis — never at a
-     *  cached-price mark. Absent/true = fresh. */
-    poolStateFresh?: boolean | undefined;
-    /** AX-CAP: per-leg minimum for the paper ladder split (a leg below this is
-     *  refused, leaving the ticket whole). */
-    paperLadderMinLegUsd?: number | undefined;
-  },
+  deps: PaperExecDeps,
   decision: AgentDecision,
   pool: {
     activeBinId: number;

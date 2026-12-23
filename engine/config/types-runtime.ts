@@ -261,9 +261,9 @@ export interface AppConfigRuntime {
   readonly meteoraPoolsUrl: string;
   readonly meteoraDatapiBaseUrl: string;
   readonly stablecoinMints?: ReadonlySet<string>;
-  readonly depegAbsoluteUsd?: number;
-  readonly depegRelativePct?: number;
-  readonly liquidityDrainPct?: number;
+  readonly depegAbsoluteUsd: number;
+  readonly depegRelativePct: number;
+  readonly liquidityDrainPct: number;
   readonly liquidityDrainLookbackSnapshots: number;
 
   // ─── Freeze screening / IL protection (Wave 17) ───────────────────────────

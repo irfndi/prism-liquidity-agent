@@ -883,24 +883,34 @@ export function gateAndRankMarketPools(
   return { ranked, rejected };
 }
 
-/** The config fields the market gate reads (AppConfig satisfies this). */
+/** The config fields the market gate reads (AppConfig satisfies this).
+ *
+ *  The admission thresholds are REQUIRED: the resolver used to carry its own
+ *  literals (250k TVL / 25% fee APR) that disagreed with the operator defaults
+ *  the config parser bakes in (50k / 100%), so a caller holding a partial
+ *  config silently admitted a different universe than the one it documented.
+ *  Thresholds are resolved once by the parser. Fields whose absence is a real
+ *  state rather than a threshold — no TVL ceiling, no absolute fee/volume
+ *  floor, no market cap floor, an empty stablecoin set, an off preset — stay
+ *  optional.
+ */
 interface MarketScanConfigSource {
-  readonly marketScanMinTvlUsd?: number | undefined;
+  readonly marketScanMinTvlUsd: number;
   readonly marketScanMaxTvlUsd?: number | undefined;
-  readonly marketScanMinFeeApr?: number | undefined;
-  readonly marketScanMajorMinFeeApr?: number | undefined;
+  readonly marketScanMinFeeApr: number;
+  readonly marketScanMajorMinFeeApr: number;
   readonly marketScanMinFees24hUsd?: number | undefined;
   readonly marketScanMinVolume24hUsd?: number | undefined;
-  readonly marketScanMinHolders?: number | undefined;
+  readonly marketScanMinHolders: number;
   readonly marketScanMinTokenMarketCapUsd?: number | undefined;
-  readonly marketScanMinPoolAgeHours?: number | undefined;
-  readonly marketScanMinBinStep?: number | undefined;
-  readonly marketScanMaxBinStep?: number | undefined;
-  readonly marketScanMinTurnover?: number | undefined;
-  readonly marketScanMaxTurnover?: number | undefined;
+  readonly marketScanMinPoolAgeHours: number;
+  readonly marketScanMinBinStep: number;
+  readonly marketScanMaxBinStep: number;
+  readonly marketScanMinTurnover: number;
+  readonly marketScanMaxTurnover: number;
   readonly stablecoinMints?: ReadonlySet<string> | undefined;
   readonly runnerPresetEnabled?: boolean | undefined;
-  readonly marketScanMaxPoolsPerPair?: number | undefined;
+  readonly marketScanMaxPoolsPerPair: number;
   readonly marketScanExcludeStablePairs?: boolean | undefined;
   readonly allowTransferFeeTokens?: boolean | undefined;
 }
@@ -911,8 +921,8 @@ interface MarketScanConfigSource {
  * runs — a diagnostic that drifts from production is worse than none.
  */
 function resolveTurnoverBand(config: MarketScanConfigSource) {
-  const minVolumeTurnover = config.marketScanMinTurnover ?? 0.02;
-  const maxVolumeTurnover = config.marketScanMaxTurnover ?? 50;
+  const minVolumeTurnover = config.marketScanMinTurnover;
+  const maxVolumeTurnover = config.marketScanMaxTurnover;
   // Cross-validate: max<=0 or max<=min would silently reject the entire
   // universe (every pool fails the wash check) — fall back to defaults.
   // (Unlike MARKET_SCAN_MAX_TVL_USD, 0 is NOT a disable sentinel here.)
@@ -935,18 +945,18 @@ function resolveRunnerPresetGate(enabled: boolean | undefined): RunnerPresetGate
 
 export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketGateConfig {
   return {
-    minTvlUsd: config.marketScanMinTvlUsd ?? 250_000,
+    minTvlUsd: config.marketScanMinTvlUsd,
     maxTvlUsd: config.marketScanMaxTvlUsd,
-    minFeeApr: config.marketScanMinFeeApr ?? 25,
-    majorMinFeeApr: config.marketScanMajorMinFeeApr ?? 200,
+    minFeeApr: config.marketScanMinFeeApr,
+    majorMinFeeApr: config.marketScanMajorMinFeeApr,
     minFees24hUsd: config.marketScanMinFees24hUsd,
     minVolume24hUsd: config.marketScanMinVolume24hUsd,
     ...resolveTurnoverBand(config),
-    minHolders: config.marketScanMinHolders ?? 1000,
+    minHolders: config.marketScanMinHolders,
     minTokenMarketCapUsd: config.marketScanMinTokenMarketCapUsd,
-    minPoolAgeHours: config.marketScanMinPoolAgeHours ?? 24,
-    minBinStep: config.marketScanMinBinStep ?? 2,
-    maxBinStep: config.marketScanMaxBinStep ?? 200,
+    minPoolAgeHours: config.marketScanMinPoolAgeHours,
+    minBinStep: config.marketScanMinBinStep,
+    maxBinStep: config.marketScanMaxBinStep,
     stablecoinMints: config.stablecoinMints ?? new Set<string>(),
     // Threaded so the gate's transfer-fee screen (and the #591 exclusion
     // fingerprint) honor ALLOW_TRANSFER_FEE_TOKENS exactly like the
@@ -954,7 +964,7 @@ export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketG
     allowTransferFeeTokens: config.allowTransferFeeTokens === true,
     // AX-S pair dedup: production default 2 pools per unordered pair in the
     // ranking (0 disables, via MARKET_SCAN_MAX_POOLS_PER_PAIR=0).
-    maxPoolsPerPair: config.marketScanMaxPoolsPerPair ?? 2,
+    maxPoolsPerPair: config.marketScanMaxPoolsPerPair,
     excludeStablePairs: config.marketScanExcludeStablePairs === true,
     runnerPreset: resolveRunnerPresetGate(config.runnerPresetEnabled),
   };

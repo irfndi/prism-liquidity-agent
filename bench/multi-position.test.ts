@@ -42,6 +42,7 @@ import type { AgentDecision, PoolState, Position } from "../engine/types.js";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
 import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
 import {
+  TEST_HARVEST_GATE,
   defaultAppConfig,
   makePool,
   makeBinArray,
@@ -919,7 +920,16 @@ describe("executePaper — two positions on one pool", () => {
     Effect.runSync(
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-        { db: db as never, trackedPositions, strategy, entryStrategySpec: "spot" },
+        {
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+          db: db as never,
+          trackedPositions,
+          strategy,
+          entryStrategySpec: "spot",
+        },
         enterDecision(1000),
         paperPool,
       ),
@@ -927,7 +937,16 @@ describe("executePaper — two positions on one pool", () => {
     Effect.runSync(
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-        { db: db as never, trackedPositions, strategy, entryStrategySpec: "spot" },
+        {
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+          db: db as never,
+          trackedPositions,
+          strategy,
+          entryStrategySpec: "spot",
+        },
         enterDecision(800),
         paperPool,
       ),
@@ -951,7 +970,16 @@ describe("executePaper — two positions on one pool", () => {
     Effect.runSync(
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-        { db: db as never, trackedPositions, strategy, entryStrategySpec: "spot" },
+        {
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+          db: db as never,
+          trackedPositions,
+          strategy,
+          entryStrategySpec: "spot",
+        },
         enterDecision(1000),
         paperPool,
       ),
@@ -959,7 +987,16 @@ describe("executePaper — two positions on one pool", () => {
     Effect.runSync(
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-        { db: db as never, trackedPositions, strategy, entryStrategySpec: "spot" },
+        {
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+          db: db as never,
+          trackedPositions,
+          strategy,
+          entryStrategySpec: "spot",
+        },
         enterDecision(800),
         paperPool,
       ),
@@ -981,7 +1018,16 @@ describe("executePaper — two positions on one pool", () => {
     const result = Effect.runSync(
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-        { db: db as never, trackedPositions, strategy, entryStrategySpec: "spot" },
+        {
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+          db: db as never,
+          trackedPositions,
+          strategy,
+          entryStrategySpec: "spot",
+        },
         exitA,
         paperPool,
       ),
@@ -1016,7 +1062,16 @@ describe("executePaper — two positions on one pool", () => {
       Effect.runSync(
         executePaper(
           // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-          { db: db as never, trackedPositions, strategy, entryStrategySpec: "spot" },
+          {
+            runnerSwapCostPct: 0.005,
+            feeCaptureHarvestCostUsd: 0.01,
+            feeCaptureConversionCostPct: 0.05,
+            harvestTxCostUsdEst: 0.001,
+            db: db as never,
+            trackedPositions,
+            strategy,
+            entryStrategySpec: "spot",
+          },
           enterDecision(size),
           paperPool,
         ),
@@ -1035,7 +1090,16 @@ describe("executePaper — two positions on one pool", () => {
     Effect.runSync(
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-        { db: db as never, trackedPositions, strategy, entryStrategySpec: "spot" },
+        {
+          runnerSwapCostPct: 0.005,
+          feeCaptureHarvestCostUsd: 0.01,
+          feeCaptureConversionCostPct: 0.05,
+          harvestTxCostUsdEst: 0.001,
+          db: db as never,
+          trackedPositions,
+          strategy,
+          entryStrategySpec: "spot",
+        },
         rebalance,
         paperPool,
       ),
@@ -1099,6 +1163,7 @@ describe("executeLive — two positions on one pool", () => {
     };
 
     const deps = {
+      harvestGate: TEST_HARVEST_GATE,
       adapter,
       strategy: makePaperStrategy(),
       // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
@@ -1155,6 +1220,7 @@ describe("executeLive — two positions on one pool", () => {
     const result = Effect.runSync(
       executeLive(
         {
+          harvestGate: TEST_HARVEST_GATE,
           adapter,
           strategy: makePaperStrategy(),
           // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.

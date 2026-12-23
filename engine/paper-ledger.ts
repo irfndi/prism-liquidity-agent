@@ -6,8 +6,6 @@ import { splitTwoSidedEntryLegsUsd } from "./entry-sizing.js";
 import {
   DEFAULT_PAPER_PRIORITY_FEE_USD,
   DEFAULT_PAPER_RENT_LOCK_LAMPORTS,
-  DEFAULT_PAPER_SWAP_COST_PCT,
-  DEFAULT_PAPER_TX_COST_USD,
   DEFAULT_SOL_PRICE_USD,
   modelEntryOverhead,
   type EntryOverhead,
@@ -111,13 +109,14 @@ export interface PaperExecDeps {
   /** G4 economic harvest gate values (executors have no AppConfig). */
   harvestMinNetUsd?: number;
   harvestMaxCostPct?: number;
-  harvestTxCostUsdEst?: number;
+  harvestTxCostUsdEst: number;
   /** Paper close-time cost model (paperCloseCostsUsd): round-trip swaps,
-   *  harvest rate, conversion haircut and tx cost. Absent → the same
-   *  defaults the expected-profit gate assumes (never silent zero). */
-  runnerSwapCostPct?: number;
-  feeCaptureHarvestCostUsd?: number;
-  feeCaptureConversionCostPct?: number;
+   *  harvest rate, conversion haircut and tx cost, resolved once by the
+   *  config parser (required: the paper ledger prices a close from the
+   *  operator's knobs, never from its own opinion of them). */
+  runnerSwapCostPct: number;
+  feeCaptureHarvestCostUsd: number;
+  feeCaptureConversionCostPct: number;
   /** W3-FIDELITY: exit settlement shortfall base bps for non-major legs. */
   paperExitShortfallBps?: number | undefined;
   /** W3-FIDELITY: refundable position rent lock in lamports. */
@@ -600,8 +599,8 @@ export function strategyIdOf(pos: PositionRecord): string {
  * sided quote-funded (no entry swap) so only gas/priority/rent apply.
  */
 interface PaperEntryRealityDeps {
-  readonly runnerSwapCostPct?: number | undefined;
-  readonly harvestTxCostUsdEst?: number | undefined;
+  readonly runnerSwapCostPct: number;
+  readonly harvestTxCostUsdEst: number;
   readonly paperPriorityFeeUsd?: number | undefined;
   readonly paperRentLockLamports?: number | undefined;
   readonly solPriceUsd?: number | undefined;
@@ -615,8 +614,8 @@ export function resolvePaperEntryReality(
 ): EntryOverhead {
   return modelEntryOverhead({
     positionSizeUsd,
-    swapCostPct: deps.runnerSwapCostPct ?? DEFAULT_PAPER_SWAP_COST_PCT,
-    txCostUsd: deps.harvestTxCostUsdEst ?? DEFAULT_PAPER_TX_COST_USD,
+    swapCostPct: deps.runnerSwapCostPct,
+    txCostUsd: deps.harvestTxCostUsdEst,
     priorityFeeUsd: deps.paperPriorityFeeUsd ?? DEFAULT_PAPER_PRIORITY_FEE_USD,
     rentLockLamports: deps.paperRentLockLamports ?? DEFAULT_PAPER_RENT_LOCK_LAMPORTS,
     solPriceUsd: deps.solPriceUsd ?? DEFAULT_SOL_PRICE_USD,
@@ -947,19 +946,19 @@ export function resolvePaperCloseCostsUsd(
       cumulativeGrossFeesUsd: pos.cumulativeFeesClaimedUsd,
       exitSwapCostPct: deps.solBidResearchExitSwapCostPct,
       xLegValueUsd: solBidXLegValueUsd,
-      harvestCostUsd: deps.feeCaptureHarvestCostUsd ?? 0.01,
-      conversionCostPct: deps.feeCaptureConversionCostPct ?? 0.05,
-      txCostUsd: deps.harvestTxCostUsdEst ?? 0.001,
+      harvestCostUsd: deps.feeCaptureHarvestCostUsd,
+      conversionCostPct: deps.feeCaptureConversionCostPct,
+      txCostUsd: deps.harvestTxCostUsdEst,
     });
   }
   return paperCloseCostsUsd({
     positionSizeUsd: pos.depositedUsd,
     ageDays,
     cumulativeGrossFeesUsd: pos.cumulativeFeesClaimedUsd,
-    swapCostPct: deps.runnerSwapCostPct ?? 0.005,
-    harvestCostUsd: deps.feeCaptureHarvestCostUsd ?? 0.01,
-    conversionCostPct: deps.feeCaptureConversionCostPct ?? 0.05,
-    txCostUsd: deps.harvestTxCostUsdEst ?? 0.001,
+    swapCostPct: deps.runnerSwapCostPct,
+    harvestCostUsd: deps.feeCaptureHarvestCostUsd,
+    conversionCostPct: deps.feeCaptureConversionCostPct,
+    txCostUsd: deps.harvestTxCostUsdEst,
   });
 }
 
@@ -975,18 +974,10 @@ export function paperCloseCostDepsFromConfig(
     ...(dynamicCycleSolPriceUsd !== null
       ? { cycleSolPriceUsd: dynamicCycleSolPriceUsd }
       : undefined),
-    ...(config.runnerSwapCostPct !== undefined
-      ? { runnerSwapCostPct: config.runnerSwapCostPct }
-      : undefined),
-    ...(config.feeCaptureHarvestCostUsd !== undefined
-      ? { feeCaptureHarvestCostUsd: config.feeCaptureHarvestCostUsd }
-      : undefined),
-    ...(config.feeCaptureConversionCostPct !== undefined
-      ? { feeCaptureConversionCostPct: config.feeCaptureConversionCostPct }
-      : undefined),
-    ...(config.harvestTxCostUsdEst !== undefined
-      ? { harvestTxCostUsdEst: config.harvestTxCostUsdEst }
-      : undefined),
+    runnerSwapCostPct: config.runnerSwapCostPct,
+    feeCaptureHarvestCostUsd: config.feeCaptureHarvestCostUsd,
+    feeCaptureConversionCostPct: config.feeCaptureConversionCostPct,
+    harvestTxCostUsdEst: config.harvestTxCostUsdEst,
     ...(config.paperExitShortfallBps !== undefined
       ? { paperExitShortfallBps: config.paperExitShortfallBps }
       : undefined),

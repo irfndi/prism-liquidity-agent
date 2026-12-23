@@ -41,7 +41,7 @@ import { evaluateHotWindowEnter, type HotWindowConfig } from "../engine/hot-wind
 import { entryCapShowWarning } from "../cli/config.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import type { DirectLegAtomics, SettlementJobRecord } from "../engine/types.js";
-import { asOwner, makePosition } from "./helpers.js";
+import { TEST_ZERO_HARVEST_GATE, asOwner, makePosition } from "./helpers.js";
 
 const WALLET = "WalletAccountingTruth111111111111111111111111";
 const AGENT = "agent-e2e";
@@ -238,6 +238,10 @@ function runLiveExit(input: {
     yield* input.db.savePosition(input.position);
     return yield* executeLive(
       {
+        // Cost-free pin: this suite asserts the accounting identity (withdrawn −
+        // deposit) across a price outage, not close economics — the modeled
+        // close costs are covered by bench/pnl-accounting.test.ts.
+        harvestGate: TEST_ZERO_HARVEST_GATE,
         adapter,
         strategy: noopStrategy,
         db: input.db,
