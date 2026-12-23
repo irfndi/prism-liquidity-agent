@@ -30,8 +30,6 @@ export {
 export {
   computeSummary,
   computeSummaryWithEquity,
-  readCliSolPriceUsd,
-  readCliWalletBalance,
   readShadowHedgeStates,
   shadowHedgePositionSummary,
   type PortfolioSummary,

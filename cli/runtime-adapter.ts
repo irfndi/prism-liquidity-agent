@@ -16,10 +16,14 @@ import { resolveCliDbPath } from "./runtime.js";
  * (`proposals`, `mcp`, `feedback`, `resume`, `config`, `status --offline`, …).
  *
  * Commands that are live reads by design (`portfolio`, `report`, `close`)
- * import this module statically; `status` awaits it at run time so its import
- * cost lands only when the command actually executes. The regression guard is
- * `bench/cli-cold-start-graph.test.ts`, which fails if the eager edge back into
- * `cli/runtime.ts` returns.
+ * import this module statically. `status` awaits it at run time, together with
+ * the `cli/portfolio.ts` wallet readers, so registering the status group for
+ * `--help` stays off the adapter graph. STATUS IS NOT SDK-FREE: its wallet
+ * pubkey display line goes through `cli/wallet.ts`, which statically imports
+ * `@solana/web3.js`'s `Keypair` (~70 ms). That exemption is recorded in
+ * `SDK_FREE_ROOTS` (`scripts/check-import-boundaries.ts`), which fails on a
+ * static chain from any guarded root into its forbidden packages; the negative
+ * controls live in `bench/import-boundaries.test.ts`.
  */
 
 /** DB + Config + Adapter layer (portfolio / close / explorer-style reads). */

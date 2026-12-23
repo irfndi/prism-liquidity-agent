@@ -29,7 +29,7 @@ import { createLogger } from "../engine/logger.js";
 import { resolveEffectivePubkey } from "./wallet.js";
 import type { DbApi } from "../engine/services.js";
 import type { SettlementJobRecord } from "../engine/types.js";
-import { readCliSolPriceUsd, readCliWalletBalance } from "./portfolio.js";
+import { readCliSolPriceUsd, readCliWalletBalance } from "./lib/portfolio-state.js";
 import { resolveCliDbPath } from "./runtime.js";
 
 export { buildSolEquityView };
@@ -306,7 +306,12 @@ function statusCoreLines(model: HarnessReadModel): string[] {
 
 function statusDiagnosticLines(model: HarnessReadModel, systemOne: SystemOneStatusJson): string[] {
   const effectiveWallet = resolveEffectivePubkey();
-  const walletLines = effectiveWallet?.error ? [`  Wallet error: ${effectiveWallet.error}`] : [];
+  const walletLines = [
+    ...(effectiveWallet?.error ? [`  Wallet error: ${effectiveWallet.error}`] : []),
+    // A configured wallet whose SDK failed to load is NOT a paper run; say so
+    // where the read model reports the paper scope instead of staying silent.
+    ...(model.walletAddressError ? [`  Wallet error: ${model.walletAddressError}`] : []),
+  ];
   const conflictLines = model.diagnostics
     .filter(isEntryCapDiagnostic)
     .map((conflict) => `  Entry cap:   WARNING — ${formatDiagnosticWarning(conflict)}`);
@@ -718,7 +723,10 @@ running. --offline skips wallet/SOL RPC reads for instant DB-only results.`,
         const offline = opts.offline === true;
         // The adapter graph (Solana SDK) is awaited at RUN time instead of
         // being imported by `cli/runtime.ts`, which every command group
-        // imports — so groups that never touch a pool stay off it (#578).
+        // imports — so registering this group for `--help` stays off it (#578).
+        // The wallet pubkey display line still reaches `@solana/web3.js` via
+        // `cli/wallet.ts`; `SDK_FREE_ROOTS` holds this file to the adapter
+        // packages only and says why.
         const { buildCliStatusCoreLayer } = await import("./runtime-adapter.js");
         await Effect.runPromise(
           Effect.gen(function* () {

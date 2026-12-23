@@ -157,28 +157,64 @@ function isFile(path: string): boolean {
  * `@solana/web3.js` charges ~250 ms cold start and ~45 MB RSS to commands that
  * never touch a pool (`prism proposals`, `prism status --offline`, …).
  * A dynamic `import()` at the point of use is the supported shape.
+ *
+ * `cli/status.ts` is guarded against the ADAPTER graph only (dlmm + anchor): its
+ * wallet-pubkey display line still derives from `cli/wallet.ts`, which
+ * statically imports `@solana/web3.js`'s `Keypair`. That is a recorded decision,
+ * not an oversight — web3 costs ~70 ms and the adapter graph ~230 ms.
+ *
+ * Type-only statements are excluded on purpose: `import type` / `export type`
+ * erase under `isolatedModules`, so they cost nothing and have no dynamic
+ * equivalent to point a contributor at.
  */
-export const SDK_FREE_ROOTS: ReadonlyArray<string> = [
-  "cli/runtime.ts",
-  "engine/harness-read-model.ts",
-];
-
-export const SDK_PACKAGES: ReadonlyArray<string> = [
+export const ADAPTER_SDK_PACKAGES: ReadonlyArray<string> = [
   "@meteora-ag/dlmm",
   "@coral-xyz/anchor",
-  "@solana/web3.js",
 ];
 
-/** Static-only import/export specifiers (dynamic `import()` is deliberately excluded). */
-const STATIC_IMPORT_RE =
-  /(?:^|\n)\s*(?:import|export)\s+(?:type\s+)?(?:[^"'`;]*?\sfrom\s*)?["']([^"']+)["']/g;
+export const SDK_PACKAGES: ReadonlyArray<string> = [...ADAPTER_SDK_PACKAGES, "@solana/web3.js"];
+
+export interface SdkFreeRoot {
+  /** Entry module, relative to the repo root. */
+  readonly entry: string;
+  /** Package prefixes this entry must not reach statically. */
+  readonly forbidden: ReadonlyArray<string>;
+}
+
+export const SDK_FREE_ROOTS: ReadonlyArray<SdkFreeRoot> = [
+  { entry: "cli/runtime.ts", forbidden: SDK_PACKAGES },
+  { entry: "engine/harness-read-model.ts", forbidden: SDK_PACKAGES },
+  // Documented exemption from `@solana/web3.js` only (see the block comment).
+  { entry: "cli/status.ts", forbidden: ADAPTER_SDK_PACKAGES },
+];
 
 /**
- * Static-import chain from `entry` into an SDK package, or null when the entry
- * stays SDK-free. Exported so the negative controls in
- * bench/import-boundaries.test.ts can prove a reintroduced eager edge is caught.
+ * Static-only import/export specifiers for a VALUE binding.
+ *
+ * Dynamic `import()` is deliberately excluded, and so are the `import type` /
+ * `export type` statement forms. Block comments may sit between the keyword and
+ * the specifier (`import /* note *\/ "@solana/web3.js"` is a real static
+ * import), and a specifier may be a package subpath
+ * (`@solana/web3.js/lib/index.cjs.js`), so both are matched.
  */
-export function staticSdkChain(entry: string): string[] | null {
+const STATIC_IMPORT_RE =
+  /(?:^|[\n;])[ \t]*(?:import|export)(?![ \t]+type\b)\s+(?:[^"'`;]*?\sfrom\s*)?["']([^"']+)["']|(?:^|[\n;])[ \t]*(?:import|export)\s*(?:\/\*(?:(?!\*\/)[\s\S])*?\*\/\s*)+["']([^"']+)["']/g;
+
+/** True when `specifier` names `pkg` or one of its subpaths. */
+function isWithinPackage(specifier: string, pkg: string): boolean {
+  return specifier === pkg || specifier.startsWith(`${pkg}/`);
+}
+
+/**
+ * Static-import chain from `entry` into one of `forbidden` (package roots or
+ * subpaths), or null when the entry stays clear of them. Exported so the
+ * negative controls in bench/import-boundaries.test.ts can prove a
+ * reintroduced eager edge is caught.
+ */
+export function staticSdkChain(
+  entry: string,
+  forbidden: ReadonlyArray<string> = SDK_PACKAGES,
+): string[] | null {
   const seen = new Set<string>();
   const stack: Array<{ readonly file: string; readonly chain: string[] }> = [
     { file: entry, chain: [entry] },
@@ -190,8 +226,10 @@ export function staticSdkChain(entry: string): string[] | null {
     if (seen.has(file)) continue;
     seen.add(file);
     for (const match of readFileSync(file, "utf8").matchAll(STATIC_IMPORT_RE)) {
-      const specifier = match[1] ?? "";
-      if (SDK_PACKAGES.includes(specifier)) return [...chain, specifier];
+      const specifier = match[1] ?? match[2] ?? "";
+      if (forbidden.some((pkg) => isWithinPackage(specifier, pkg))) {
+        return [...chain, specifier];
+      }
       const target = resolveRelativeImport(file, specifier);
       if (target !== null) stack.push({ file: target, chain: [...chain, target] });
     }
@@ -401,9 +439,9 @@ function reportCycles(cycles: ReadonlyArray<ImportCycle>, quiet: boolean): boole
 function reportSdkChains(): boolean {
   let failed = false;
   for (const root of SDK_FREE_ROOTS) {
-    const chain = staticSdkChain(root);
+    const chain = staticSdkChain(root.entry, root.forbidden);
     if (chain === null) continue;
-    console.error(`${root}: ${chain.join(" -> ")}  (cold-start: static Solana SDK import)`);
+    console.error(`${root.entry}: ${chain.join(" -> ")}  (cold-start: static Solana SDK import)`);
     failed = true;
   }
   if (failed) {
