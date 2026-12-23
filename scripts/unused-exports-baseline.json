@@ -182,7 +182,6 @@
     "engine/runner-chase-relist.ts::planChaseUpRange",
     "engine/runner-chase-relist.ts::planRelistRange",
     "engine/runner-chase-relist.ts::resolveRelistLeg",
-    "engine/scan-set.ts::FALLING_KNIFE_DROP_PCT",
     "engine/scan-set.ts::KNOWN_24H_MIN_SPAN_MS",
     "engine/scan-set.ts::MIN_FEE_WINDOW_SPAN_MS",
     "engine/scan-set.ts::mergePoolSet",
