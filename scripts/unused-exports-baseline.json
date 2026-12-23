@@ -185,7 +185,6 @@
     "engine/scan-set.ts::KNOWN_24H_MIN_SPAN_MS",
     "engine/scan-set.ts::MIN_FEE_WINDOW_SPAN_MS",
     "engine/scan-set.ts::mergePoolSet",
-    "engine/scan-set.ts::rotateScanCandidates",
     "engine/screener-service.ts::ScreenerLive",
     "engine/semver-utils.ts::cleanVersion",
     "engine/shutdown-drain.ts::awaitCycleDrain",

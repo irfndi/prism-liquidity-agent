@@ -38,7 +38,11 @@ import {
 import { solPriceOrNull } from "../pnl.js";
 import { consecutiveLossStreaksByPool } from "../pool-pnl-kill-switch.js";
 import { assessHerding, herdingBlocksEntry } from "../regime-gate.js";
-import { expectedPoolsAfterBudgetSkips, shouldSkipNewPoolForCycleBudget } from "../scan-set.js";
+import {
+  expectedPoolsAfterBudgetSkips,
+  nextPendingTail,
+  shouldSkipNewPoolForCycleBudget,
+} from "../scan-set.js";
 import { EntryPrepService } from "../services.js";
 import { initialAgentPolicyFromConfig, initialSnapshot } from "../state-service.js";
 import { shouldLogSystemOneFailure, systemOneStoreVerdicts } from "../systemone-gate.js";
@@ -1384,7 +1388,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         if (prefetchDlmms === undefined || candidatePoolAddresses.length === 0) return Effect.void;
         return prefetchDlmms(candidatePoolAddresses).pipe(Effect.catchCause(() => Effect.void));
       };
-      let evaluatedPositionlessCandidates = 0;
+      const evaluatedPositionlessPools = new Set<string>();
       for (const poolAddress of rt.poolsToScan) {
         if (
           shouldSkipNewPoolForCycleBudget({
@@ -1399,7 +1403,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         }
         if (!heldPoolAddresses.has(poolAddress)) {
           yield* prefetchCandidateDlmms();
-          evaluatedPositionlessCandidates++;
+          evaluatedPositionlessPools.add(poolAddress);
         }
         // The claim is consumed by this pool's own evaluation; a deferral re-opens it.
         rt.runnerSlotClaims.delete(poolAddress);
@@ -1439,13 +1443,14 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         }
         cycle.poolsScanned++;
       }
-      // Advance the round-robin cursor past what this cycle actually
-      // evaluated; pools skipped past the budget start the next cycle.
-      if (candidatePoolAddresses.length > 0 && evaluatedPositionlessCandidates > 0) {
-        rt.positionlessCandidateCursor =
-          (rt.positionlessCandidateCursor + evaluatedPositionlessCandidates) %
-          candidatePoolAddresses.length;
-      }
+      // Record the sweep remainder by POOL IDENTITY: the next rebuild leads
+      // with it, so a truncated sweep finishes despite the APR re-sort.
+      rt.positionlessPendingTail = nextPendingTail({
+        scanOrder: rt.poolsToScan,
+        heldPoolAddresses,
+        evaluatedPoolAddresses: evaluatedPositionlessPools,
+        budgetSkipped,
+      });
       // Scan-boundary batch flush: all deterministic exits/decisions for this
       // cycle have run; one batched request covers every eligible cache miss
       // and each result is cached, persisted, and linked back to its pool.

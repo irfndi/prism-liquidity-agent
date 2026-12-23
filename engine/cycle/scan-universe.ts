@@ -590,15 +590,12 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
   };
   rt.runnerAdmittedPoolSet = (): ReadonlySet<string> => rt.runnerAdmittedPoolsCache;
   // Rebuild the active scan set via the pure buildActiveScanSet helper
-  // (engine/scan-set.ts): the approved (watchlist) snapshot, the market-scan
-  // top-K, eligible autonomous candidates, fallen-angel candidates and launch
-  // pools — plus every held pool. Held pools must survive every rebuild: a
-  // pool that drops out of the market top-K while a position is still open
-  // needs its protective exits (timebox/max-age/fee-il) evaluated until it
-  // actually closes. Previously only refreshPoolsToScan (reconcile path)
-  // added held pools and runScanCycle's rebuild wiped them, so survivors
-  // were never re-scanned. Several positions can share a pool, so the held
-  // set dedupes on the address.
+  // (engine/scan-set.ts): watchlist snapshot + market top-K + eligible
+  // autonomous candidates + fallen-angel candidates + launch pools + every
+  // held pool. Held pools must survive every rebuild — a pool that drops out
+  // of the top-K while a position is open needs its protective exits until it
+  // closes — and several positions can share a pool, so the held set dedupes
+  // on the address.
   rt.rebuildPoolsToScan = (): void => {
     const heldPools = new Set<string>();
     for (const pos of rt.trackedPositions.values()) heldPools.add(pos.poolAddress);
@@ -609,7 +606,10 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       fallenAngelCandidatePools: rt.fallenAngelCandidatePools,
       launchScanPools: rt.launchScanPools,
       heldPoolAddresses: heldPools,
-      candidateRotationOffset: rt.positionlessCandidateCursor,
+      // Measured-APR ordering (the module owns the provenance rule) with a
+      // budget-truncated sweep's remainder first, by pool identity.
+      feeAprByPool: rt.poolFeeAprByAddress,
+      pendingTail: rt.positionlessPendingTail,
     });
     // Issue #591: positionless pools under an active deterministic safety
     // exclusion leave the scan set entirely — no getPoolState, datapi detail,
@@ -1890,11 +1890,9 @@ export function initScanUniverseState(rt: LiveProgramRuntime): Effect.Effect<voi
     // watchlist/launch pools are filtered from the very first scan set;
     // the market-universe refresh re-loads before every gate (pruning TTL).
     yield* rt.loadUniverseSafetyExclusions();
-    // Round-robin cursor into the positionless candidate tail (buildActiveScanSet
-    // rotates that tail while keeping held pools first). Advanced by the number
-    // of positionless pools actually evaluated each cycle so a cycle truncated
-    // by SCAN_CYCLE_BUDGET_MS resumes at the first pool it skipped.
-    rt.positionlessCandidateCursor = 0;
+    // Sweep remainder for the candidate tail: written by a budget-truncated
+    // cycle, so skipped pools run before the re-sorted APR order applies.
+    rt.positionlessPendingTail = [];
     rt.autonomousCandidateWallet = resolveCandidateWallet(rt.executionWalletAddress);
     rt.autonomousCandidates = new Map<string, TokenCandidateRecord>();
     rt.autonomousCandidatePools = new Set<string>();
