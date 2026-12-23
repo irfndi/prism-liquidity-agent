@@ -151,7 +151,7 @@ confirmed by grep; the four EP/Supertrend twins at the bottom of this list are
 the exception: unit-tested, NOT wired.
 
 - `open_positions_count` + `MAX_OPEN_POSITIONS` (default 3, fail-closed) → per-tick `capacity open/max/at_capacity` shadow (open = not paper-exited or closed, including pending-close exposure; never blocks ENTER).
-- `open_positions_per_pool` + `MAX_POSITIONS_PER_POOL` (default 2, fail-closed) → per-tick `pool-capacity pools/capped/pool/open/max/at_capacity` shadow on the fullest pool (`pools` = distinct pools with opens, `capped` = pools at cap; open per pool includes pending-close exposure; never blocks ENTER).
+- `open_positions_per_pool` + `MAX_POSITIONS_PER_POOL` (default 1, matching TS since #782; set 2 for deliberate stacking; fail-closed on garbage/below-1) → per-tick `pool-capacity pools/capped/pool/open/max/at_capacity` shadow on the fullest pool (`pools` = distinct pools with opens, `capped` = pools at cap; open per pool includes pending-close exposure; never blocks ENTER).
 - `stop_loss_veto` + `STOP_LOSS_PCT` (default 0.15, fail-closed; exact TS `lossPct < -pct`, no disabled arm — pct 0 vetoes any loss) → per-position `stop_loss_veto` + `decision … stop_loss_shadow …` tally (breach predicate exact; TS also gates on HOLD/REBALANCE action, host counts breaches regardless — documented in fn doc; never vetoes).
 - `open_exposure_per_pool` + `MAX_PER_POOL_ALLOCATION_PCT` (default 0.4, fail-closed) + `MAX_ENTRY_SIZE_USD` (default 500, fail-closed) → per-tick `allocation pool/exposure_usd/share/cap_pct/cap_usd/headroom_usd/max_entry_usd` on the fullest pool (gate-6 `maxSize` mirror; never blocks).
 
