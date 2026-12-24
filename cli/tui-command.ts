@@ -8,16 +8,25 @@ import { Command } from "commander";
  */
 export const tuiCommand = new Command("tui")
   .description("Full-screen terminal dashboard (OpenTUI/Solid — OpenCode's TUI stack)")
+  .option(
+    "--renderer <name>",
+    "Frame renderer: 'default' (Solid) or 'blood' (Blood binary, opt-in)",
+  )
   .addHelpText(
     "after",
     `\nExamples:
-  $ prism tui    # full-screen dashboard (interactive terminal required)
+  $ prism tui                     # full-screen dashboard (interactive terminal required)
+  $ prism tui --renderer blood    # draw the frame with the Blood renderer when it is present
 
-Inside OpenCode, the packages/opencode-prism plugin renders the same data
-without leaving the editor. In pipes/CI, use 'prism watch' instead.
-Keys: r refresh · q quit.`,
+The Blood renderer is opt-in and never required: with no Blood binary the
+command runs the default dashboard. Set PRISM_TUI_RENDERER=blood instead of
+the flag, and PRISM_BLOOD_BIN to point at a specific binary (default: the
+native/blood parity build). Inside OpenCode, the packages/opencode-prism
+plugin renders the same data without leaving the editor. In pipes/CI, use
+'prism watch' instead. Keys: r refresh · q quit.`,
   )
-  .action(async () => {
+  .action(async (opts: { renderer?: string }) => {
     const { runTui } = await import("./tui.js");
-    await runTui();
+    const { requestedRenderer } = await import("./tui-blood.js");
+    await runTui(requestedRenderer(opts.renderer));
   });
