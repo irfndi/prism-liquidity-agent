@@ -38,6 +38,31 @@ export type ExitCooldownTrigger = "oor" | "low-yield" | "loss-cap";
  */
 export const DEFAULT_LOSS_CAP_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 
+/**
+ * Heavy-loss exit cooldown duration (HEAVY_LOSS_COOLDOWN_MS), or 0 when it
+ * does not apply. ANY exit — whatever its trigger class — that closed at a
+ * mark loss of at least `heavyLossCooldownPct` of the deposit cools the pool
+ * for the configured horizon; the arm merges with the trigger-derived
+ * cooldown by max horizon, so an exit that already armed OOR / low-yield /
+ * loss-cap keeps the longer of the two. 0 ms or 0 pct disables.
+ */
+export interface HeavyLossCooldownConfig {
+  readonly heavyLossCooldownMs?: number | undefined;
+  readonly heavyLossCooldownPct?: number | undefined;
+}
+
+export function heavyLossCooldownMsFor(
+  lossFraction: number | null,
+  config: HeavyLossCooldownConfig,
+): number {
+  const ms = config.heavyLossCooldownMs ?? 0;
+  const pct = config.heavyLossCooldownPct ?? 0;
+  if (!Number.isFinite(ms) || ms <= 0) return 0;
+  if (!Number.isFinite(pct) || pct <= 0) return 0;
+  if (lossFraction === null || !Number.isFinite(lossFraction)) return 0;
+  return lossFraction >= pct ? ms : 0;
+}
+
 /** The subset of AppConfig the cooldown math reads. */
 export interface ExitCooldownConfig {
   readonly oorCooldownMs: number;

@@ -243,6 +243,24 @@ export interface AppConfigStrategy {
    * 0 disables it (the generic `minReentryCooldownMs` buffer governs).
    */
   readonly lossCapCooldownMs?: number;
+  /**
+   * Pool cooldown after ANY exit that closed at a mark loss of at least
+   * `heavyLossCooldownPct` of its deposit (`HEAVY_LOSS_COOLDOWN_MS`, default
+   * 0 = off). Merges with the trigger-derived cooldown by max horizon, so a
+   * heavy-loss exit that also armed OOR/low-yield/loss-cap keeps the longer
+   * of the two. Field basis (2026-12-24 ledger, 178 priced closes): the next
+   * close on a pool after a losing close of ≥3% was net −$19.88 over 15
+   * closes against +$1.19 of foregone winners; +$6.69 incremental over the
+   * current cooldown rules.
+   */
+  readonly heavyLossCooldownMs?: number;
+  /**
+   * Mark-loss threshold for the heavy-loss cooldown, as a fraction of the
+   * position's deposit (mark PnL = current value + claimed fees + rewards −
+   * deposited; the same identity the position loss cap uses). Default 0.03;
+   * 0 disables the threshold check.
+   */
+  readonly heavyLossCooldownPct?: number;
 
   // ─── Fee-density-driven low-yield exit cooldowns ────────────────────────────
   /**
