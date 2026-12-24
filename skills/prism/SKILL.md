@@ -182,6 +182,8 @@ material):
 | `prism_managed_pools` | read-only | Managed pools with sources + lane flags |
 | `prism_report` | read-only | Profitability report: markout cohorts (with snapshot pool-coverage reporting), capital-time, ASCII charts, strategy/config change timeline with per-epoch performance, optional Data API GROSS history (never net realized PnL) |
 | `prism_feedback` | read-only | Sanitized GitHub issue report draft (includes config-health version/unknown-key block; never submits externally — human runs `prism feedback --github`) |
+| `prism_epoch_regression` | read-only | Current deploy/config epoch regression verdict, numbers, thresholds and bounded close evidence |
+| `prism_epoch_regression_file` | external report (idempotent per epoch) | File the redacted regression report to GitHub as an issue / one evidence comment; uses `gh` auth or `GITHUB_TOKEN`, fails actionably unauthenticated, never opens PRs or closes issues |
 
 Read-only MCP tools never mutate SQLite (expired rows filtered in SELECT,
 never pruned during reads); errors return `isError: true` with
