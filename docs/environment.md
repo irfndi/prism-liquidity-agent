@@ -11,7 +11,7 @@ Precedence (highest wins): **process env / systemd `Environment=` > `.env` file 
 - **One config dir = one wallet/identity** (`PRISM_CONFIG_DIR`, default `~/.config/prism`; box profiles use `~/.config/prism-<name>`). Run as many wallets/profiles side by side as you like — each dir isolates credentials, profile config, and (via `SQLITE_DB_PATH`) its book.
 - **Secrets only in `.env`** (mode 0600): API keys, `WALLET_PRIVATE_KEY`, keyed RPC URLs. Never put secrets in `config.toml` or the DB sidecar (`prism config profile` refuses secret-looking keys). Config files are tracked in git; secret-scanner enforcement (gitleaks/GitGuardian) is external/none — not wired in CI.
 - **Env-only keys** (`ENV_ONLY_KEYS` in `engine/config/fields.ts`): every secret-shaped key, every `*_URL` override, `PRISM_CREDENTIALS_FILE`, `PRISM_VEC0_PATH`, `CLOUDFLARE_ACCOUNT_ID`, and `OPENCODE_ORG_ID`. These are refused from `config.toml`/profiles/DB at load and live only in process env/`.env`; consumers read the layered `AppConfig` value (config-first, process-env fallback only for hand-built configs without the field), never a parallel env-only path. `bun run docs:audit` gates that each explicit env-only key is documented as env-only here.
-- **Strategy/profile config in `config.toml`** (same dir): nested tables are organizational; every leaf is a full ENV-style key. Install/swap strategies with `prism config profile <path.toml>`, restart to apply. The only bundled profile is `profiles/default.toml` (conservative paper baseline at code defaults). User-owned profiles live outside the repo checkout; install one by path with `prism config profile <path.toml>` (absolute, relative, or `~/…`), and keep private/tuned profiles out of the public tree.
+- **Strategy/profile config in `config.toml`** (same dir): nested tables are organizational; every leaf is a full ENV-style key. Install/swap strategies with `prism config profile <path.toml>`, restart to apply. Bundled profiles: `profiles/default.toml` (conservative paper baseline at code defaults) plus the starting-point presets `conservative`, `balanced`, and `research` (docs/config-layers.md §8). Install one with `prism setup --preset <name>` or `prism config profile <name>`. User-owned profiles live outside the repo checkout; install one by path with `prism config profile <path.toml>` (absolute, relative, or `~/…`), and keep private/tuned profiles out of the public tree.
 - **Runtime tweaks via DB sidecar**: `prism config set KEY VALUE` (allowlist, clamped; takes effect on next engine start; env/yaml shadow it when set).
 - **Verify, don't guess**: `prism config show` prints the effective value per key with its source layer and shadow warnings (secrets redacted); `prism config get KEY` resolves one key. Overlapping keys across systemd drop-ins and `.env` silently resolve to systemd — `config show` is how you catch that.
 
@@ -74,7 +74,8 @@ Classification is by code default, not by flag name:
   converts the claim instead of leaving/compounding it.
 
 Your own local profile states its selected lanes explicitly; the bundled
-`profiles/default.toml` enables no speculative lane.
+`profiles/default.toml`, `conservative`, and `balanced` enable no speculative
+lane (the `research` preset enables all five paper-only).
 
 | Variable                      | Default                                                            | Meaning                                                                                                            |
 | ----------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |

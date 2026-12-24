@@ -1,0 +1,30 @@
+# prism-config-version: 2
+# conservative — the smallest-risk starting point: market scan on, paper
+# trading, a quarter of equity per position at most, only pools with at least
+# $100k TVL, and every speculative lane OFF. Mirrors the `conservative` preset
+# in docs/config-layers.md §8 in the ENV-style key form `prism config profile`
+# accepts today.
+#
+# Apply via: prism config profile conservative  (or: prism setup --preset conservative)
+# Secrets (RPC/WALLET/API keys) stay in .env — never put them in a profile.
+PAPER_TRADING = true
+MARKET_SCAN_ENABLED = true
+MAX_ENTRY_SIZE_PCT = 0.025
+MAX_OPEN_POSITIONS = 3
+MAX_PER_POOL_ALLOCATION_PCT = 0.25
+MAX_DAILY_DRAWDOWN_PCT = 5
+STOP_LOSS_PCT = 0.15
+MIN_POOL_TVL_USD = 100000
+MARKET_SCAN_MIN_TVL_USD = 100000
+MIN_ENTRY_SIZE_USD = 10
+LADDER_ENABLED = false
+MAX_POSITIONS_PER_POOL = 1
+MARKET_SCAN_RUNNER_ENABLED = false
+LAUNCH_EXECUTION_ENABLED = false
+LAUNCH_SCAN_ENABLED = false
+HOT_WINDOW_ENABLED = false
+FALLEN_ANGEL_ENABLED = false
+POOL_PNL_KILL_SWITCH_ENABLED = true
+MAX_CONSECUTIVE_EXECUTION_FAILURES = 3
+DEXSCREENER_ENABLED = true
+GECKO_TERMINAL_ENABLED = true

@@ -36,7 +36,7 @@
 
 ## Docs
 
-- Profiles: the only bundled profile is `profiles/default.toml`; user-owned profiles live outside the repo and install via `prism config profile <path.toml>`
+- Profiles: the bundled profiles are `profiles/default.toml` plus the starting-point presets `conservative`, `balanced`, `research`; install one with `prism setup --preset <name>` or `prism config profile <name>`, and keep user-owned profiles outside the repo (install by path)
 - Agent harness guide (journeys, proposal safety order, anti-patterns): docs/agent-harness.md
 - Environment variables (human reference; truth is engine/config-service.ts): docs/environment.md
 - CLI reference: docs/cli.md — Install: docs/install.md

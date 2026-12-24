@@ -59,9 +59,15 @@ describe("shipped profiles vs config-service", () => {
     const envNames = configServiceEnvNames();
     expect(envNames.size).toBeGreaterThan(100);
     // Non-vacuous: the shipped TOML profile actually parses entries.
-    // Public/private boundary: exactly one bundled baseline profile ships;
+    // Public/private boundary: only the generic bundled set ships (the
+    // baseline plus the three presets from docs/config-layers.md §8);
     // tuned/user-owned profiles live outside the repo and install by path.
-    expect(profileFiles()).toEqual(["profiles/default.toml"]);
+    expect(profileFiles()).toEqual([
+      "profiles/balanced.toml",
+      "profiles/conservative.toml",
+      "profiles/default.toml",
+      "profiles/research.toml",
+    ]);
     for (const rel of profileFiles()) {
       expect(parseProfile(rel).size, rel).toBeGreaterThan(0);
     }
@@ -123,6 +129,47 @@ describe("shipped profiles vs config-service", () => {
     const expected = parseProfile("profiles/default.toml");
     for (const [key, value] of expected) {
       expect(layer.values.get(key), key).toBe(value);
+    }
+  });
+
+  it("each starting-point preset matches the docs/config-layers.md §8 lane bundle", () => {
+    const lanesOff = [
+      "LADDER_ENABLED",
+      "MARKET_SCAN_RUNNER_ENABLED",
+      "LAUNCH_EXECUTION_ENABLED",
+      "LAUNCH_SCAN_ENABLED",
+      "HOT_WINDOW_ENABLED",
+      "FALLEN_ANGEL_ENABLED",
+    ];
+    for (const name of ["conservative", "balanced"]) {
+      const entries = parseProfile(`profiles/${name}.toml`);
+      expect(entries.get("PAPER_TRADING"), `${name}: paper only`).toBe("true");
+      expect(entries.get("MARKET_SCAN_ENABLED"), `${name}: market scan on`).toBe("true");
+      expect(entries.get("MIN_ENTRY_SIZE_USD"), `${name}: min ticket`).toBe("10");
+      expect(entries.get("POOL_PNL_KILL_SWITCH_ENABLED"), `${name}: breaker`).toBe("true");
+      for (const key of lanesOff) {
+        expect(entries.get(key), `${name}: ${key} must stay off`).not.toBe("true");
+      }
+    }
+    const research = parseProfile("profiles/research.toml");
+    expect(research.get("PAPER_TRADING"), "research is paper only").toBe("true");
+    for (const key of lanesOff) {
+      expect(research.get(key), `research: ${key} must be on`).toBe("true");
+    }
+    expect(research.get("ENABLE_POOL_DISCOVERY"), "fallen-angel prerequisite").toBe("true");
+    expect(parseProfile("profiles/conservative.toml").get("MIN_POOL_TVL_USD")).toBe("100000");
+    expect(parseProfile("profiles/balanced.toml").get("MIN_POOL_TVL_USD")).toBe("50000");
+  });
+
+  it("every bundled profile parses through the engine TOML loader, not just default", () => {
+    for (const rel of profileFiles()) {
+      const layer = parseConfigTomlText(readText(rel));
+      expect(layer.parseError, rel).toBeNull();
+      const expected = parseProfile(rel);
+      expect(layer.values.size, rel).toBe(expected.size);
+      for (const [key, value] of expected) {
+        expect(layer.values.get(key), `${rel}: ${key}`).toBe(value);
+      }
     }
   });
 

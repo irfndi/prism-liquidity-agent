@@ -18,6 +18,7 @@ import {
   resolvePoolSource,
   looksLikePlaceholderKey,
   maskedRpcHost,
+  resolveSetupPreset,
   setupSummaryLines,
   setupCommand,
   type SetupAnswers,
@@ -217,6 +218,23 @@ describe("setup buildEnvContent hygiene", () => {
     const host = maskedRpcHost(baseAnswers);
     expect(host).toContain("helius-rpc.com");
     expect(host).not.toContain("realkey123456789");
+  });
+
+  it("--preset: accepts the three bundled presets, refuses anything else, absent writes nothing", () => {
+    expect(resolveSetupPreset(undefined)).toBeUndefined();
+    expect(resolveSetupPreset("balanced")).toBe("balanced");
+    expect(resolveSetupPreset(" conservative ")).toBe("conservative");
+    expect(resolveSetupPreset("research")).toBe("research");
+    expect(resolveSetupPreset("bogus")).toBeNull();
+    expect(resolveSetupPreset("")).toBeNull();
+    expect(setupCommand.options.map((option) => option.long)).toContain("--preset");
+    // Absent preset keeps the engine defaults and points at the preset command.
+    expect(setupSummaryLines(baseAnswers).join("\n")).toContain(
+      "prism config profile conservative|balanced|research",
+    );
+    expect(setupSummaryLines(baseAnswers, "balanced").join("\n")).toContain(
+      "balanced preset installed as config.toml",
+    );
   });
 });
 
@@ -650,6 +668,16 @@ describe("profile install", () => {
     const result = runProfileInstall("bundled", { configDir, envPath, cwd });
     expect(result.ok).toBe(true);
     expect(result.resolvedPath).toContain(path.join("profiles", "bundled.toml"));
+  });
+
+  it("bundled starting-point presets install by bare name onto a fresh profile", () => {
+    const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+    for (const name of ["conservative", "balanced", "research"]) {
+      const { configDir, envPath } = profileSetup();
+      const result = runProfileInstall(name, { configDir, envPath, cwd: repoRoot });
+      expect(result.ok, `${name}: ${result.messages.join("\n")}`).toBe(true);
+      expect(result.resolvedPath).toContain(path.join("profiles", `${name}.toml`));
+    }
   });
 
   it("user-owned local profiles install by ~/ path from outside the repo", async () => {
