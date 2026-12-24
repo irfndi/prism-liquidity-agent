@@ -67,7 +67,7 @@ back to the table once the performance fix ships.
 
 ## Updating
 
-1. Bump `TLA_BLOOD_PIN` and `TLA_BLOOD_SHA256` in
+1. Bump the pinned release tag and its SHA-256 digest in
    `.github/workflows/tla-blood-canary.yml` (the asset is
    `tla-blood-<tag>-linux-x86_64`).
 2. Re-run `bash scripts/tla-blood-canary.sh`.
