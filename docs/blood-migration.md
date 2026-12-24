@@ -681,6 +681,15 @@ chains), a family function that decodes a fixture cannot `fail` from a catch arm
 `Option<str>` and `main` reports the failure), and `str` has no `+` (append to an owned copy
 with `.push`). None of these are blockers; each cost one compile round-trip.
 
+### tla-blood canary (non-blocking)
+
+`native/tla/` is also cross-checked by tla-blood, a second TLA+ model checker written in
+Blood. `.github/workflows/tla-blood-canary.yml` runs 14 money-path configurations
+(SettlementPrefixProbe, SettlementLedger, and the Cooldown negative controls) on the pinned
+tla-blood release binary and compares verdict, first-violated invariant and state counts
+against the everystate table. It is optional and non-blocking; `bun run verify:tla` stays the
+blocking gate. Local instructions and the expected table: [tla-blood-canary.md](tla-blood-canary.md).
+
 ## Next stage: what blocks the Rust host and the TUI
 
 Picking the next slice means picking between the two candidates in the staged order, and both

@@ -1,0 +1,59 @@
+name: TLA+ Blood Canary
+
+# OPTIONAL, NON-BLOCKING. A second model checker (tla-blood) over Prism's
+# money-path TLA+ specs, run beside the blocking everystate verify:tla gate.
+# The two checkers must agree on verdict, first-violated invariant and distinct
+# state count; a mismatch here is information, not a merge gate.
+#
+# This job can NEVER turn main red:
+# - it is not a required status check, and
+# - the job itself is marked continue-on-error (a verdict mismatch fails the
+#   job visually without failing the workflow run), and
+# - everystate (scripts/tla-verify.sh) remains the blocking contract.
+# See docs/tla-blood-canary.md.
+
+on:
+  pull_request:
+    paths:
+      - "native/tla/**"
+      - "scripts/tla-blood-canary.sh"
+      - ".github/workflows/tla-blood-canary.yml"
+      - "docs/tla-blood-canary.md"
+  workflow_dispatch:
+  schedule:
+    # Weekly canary: catches upstream tla-blood drift on a pinned release.
+    - cron: "30 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  tla-blood-canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install tla-blood
+        # Pinned on purpose: pre-alpha with no back-compat. The release tag and
+        # the linux-x86_64 asset's SHA-256 both live here; bumping either is a
+        # deliberate commit that re-verifies the canary table.
+        env:
+          TLA_BLOOD_PIN: v0.3.0
+          TLA_BLOOD_SHA256: d6cde55e885f1868eac067f718a301ee57b1dd42f3b62b774d5de3aed3ddf743
+        run: |
+          set -euo pipefail
+          asset="tla-blood-${TLA_BLOOD_PIN}-linux-x86_64"
+          curl -fsSL -o "$asset" \
+            "https://github.com/irfndi/tla-blood/releases/download/${TLA_BLOOD_PIN}/${asset}"
+          echo "${TLA_BLOOD_SHA256}  ${asset}" | sha256sum -c -
+          mkdir -p "$HOME/.tla-blood/bin"
+          install -m 0755 "$asset" "$HOME/.tla-blood/bin/tla-blood"
+          echo "$HOME/.tla-blood/bin" >> "$GITHUB_PATH"
+
+      - name: Run canary (verdict + state-count table)
+        run: bash scripts/tla-blood-canary.sh
