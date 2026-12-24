@@ -600,6 +600,44 @@ keys). Migration is **optional and non-breaking** until the user runs it:
 | secret-shaped or env-only key | warning; reject that key's file (same refusal as `config.toml`) | reject reload |
 | preset unknown | warning; reject file | reject reload |
 
+### 6.7 Profiles must pair config and data dirs
+
+A profile is a wallet, a config dir, **and** its own ledger. Today only
+`PRISM_CONFIG_DIR` drives the config side: `getPrismDataDir()` in
+`engine/paths.ts` reads only `PRISM_DATA_DIR` (or falls back to the
+source-checkout root), so `PRISM_CONFIG_DIR=~/.config/prism-<name>` keeps
+the flat `~/.local/share/prism/prism.db` and two profiles silently share a
+ledger (the engine lock prevents concurrent opens, not accidental sharing).
+The layer work fixes the pairing by deriving data from the same profile
+identity:
+
+1. **Resolution order** (both dirs):
+   - `SQLITE_DB_PATH` (explicit absolute ledger path) wins for the DB only.
+   - An explicit `PRISM_CONFIG_DIR` / `PRISM_DATA_DIR` wins for its side.
+   - Otherwise a **profile config dir** is derived from its basename:
+     `~/.config/prism-<name>` → `~/.local/share/prism-<name>`,
+     `~/.config/prism` → `~/.local/share/prism`; a non-standard basename
+     maps to `~/.local/share/prism-<basename>`. The current data-dir root
+     resolution stays unchanged.
+   - When `PRISM_CONFIG_DIR` is unset, the current default behaviour is
+     unchanged (`~/.config/prism` ↔ `~/.local/share/prism`).
+2. **No silent data move for existing boxes**: the derived pairing applies
+   when the data dir does not already exist; if a profile config dir has no
+   paired data dir, `prism doctor` warns with the one-line fix (set
+   `PRISM_DATA_DIR`, or run the migration below) instead of pointing it at
+   an empty DB. Existing boxes keep opening whichever DB their current env
+   resolves to until they opt in.
+3. **Setup/migrate write the pair explicitly**: `prism setup` writes the
+   `PRISM_DATA_DIR` and `SQLITE_DB_PATH` lines into `.env` for the profile;
+   `prism config migrate` v2→v3 adds them to already-migrated boxes when the
+   config dir is a `prism-<name>` profile and they are absent. A `prism.toml`
+   cannot set or override these paths (path keys are forbidden in it, §9).
+4. **Doctor invariant**: `prism doctor` checks that the resolved DB path is
+   under the profile's data dir and that no two distinct config dirs resolve
+   to the same DB path in the common parent; a mismatch is a warning, not a
+   data move. `prism setup` and profile creation refuse to start a new
+   `prism-<name>` profile whose DB would collide with the default profile.
+
 ## 7. `prism config show`: effective value and provenance
 
 `prism config show` already prints the effective value with its source layer
@@ -782,34 +820,65 @@ provider = "keyless"
 ## 9. Config-pack interchange format (marketplace foundation)
 
 Parent: github issue #500 "Creator & Copy-LP Marketplace" (held — roadmap
-only). This section defines the format a future marketplace will consume so
-the schema built now does not need to be re-cut later. There is **no network
-call, no upload, no marketplace code** in scope.
+only). This section defines how the layered config extends the **existing**
+pack foundation so a future marketplace does not need a re-cut. There is
+**no network call, no upload, no marketplace code** in scope.
+
+The existing implementation already ships in `engine/config-pack.ts` (signed
+strategy config packs, schema `ConfigPackV1`; CLI path in
+`cli/copy-feed.ts`):
+
+- Envelope fields: `packId`, `version`, `title`, `description`,
+  `creatorHandle`, `creatorPubkeyPem`, `minEngineVersion`, `createdAt`,
+  `changelog`, `profileToml`, `sha256`, `signature`.
+- Ed25519 signature over `prism-config-pack-v1:` + the SHA-256 of the
+  canonical (key-sorted) unsigned content; `buildConfigPack`,
+  `verifyConfigPack`, `preparePackInstallToml`, `diffConfigPack`.
+- Strict allowlist/safety already enforced: `FORBIDDEN_PROFILE_KEY_RULES`
+  rejects `WALLET_*`, `HELIUS_*`, `AGENT_*`, `PRISM_*`, RPC/API/credential
+  keys, `SQLITE_DB_PATH`, `*_URL`/`*_PATH`/`*_FILE` infrastructure, update
+  authority and live-trading switches; `sanitizeProfileToml` also rejects
+  secret-shaped values and local paths; `PAPER_TRADING = true` is forced and
+  `AUTONOMOUS_TOKEN_MODE` may only be `off`/`shadow` (paper-only).
+
+The layered model **builds on that module**; it does not replace it:
+
+1. **Tier 0 body** — the pack's `profileToml` accepts the same nested Tier 0
+   schema as `prism.toml` (§2), which the shared Tier 0 parser expands to
+   ENV-style keys before it reaches the existing `sanitizeProfileToml`.
+2. **Explicit Tier 1 overrides** — optional `[overrides]` whose keys are the
+   Tier 1 allowlist (§5.2); everything else still goes through the existing
+   allowlist/secret/paper checks.
+3. **Manifest extension** — the existing envelope gains a campaign window
+   and a compatibility range (kept as a schema-version bump; v1 sits in
+   place): `measured_from`/`measured_to` (ISO dates the creator evaluated
+   over) and `prism_compat` (semver range; v1's single `minEngineVersion`
+   remains valid and is treated as `>=minEngineVersion`).
 
 ### 9.1 What a pack is
 
-A **pack** is a single self-describing, diffable file with a `.prismpack.toml`
-extension (TOML for humans; a canonical JSON form with sorted keys and fixed
-number formatting is used for hashing and comparison). It is a versioned
-bundle of:
-
-1. **Tier 0 config** — the same schema as `prism.toml`, no secrets.
-2. **Explicit Tier 1 overrides** — optional, allowlisted only, in an
-   `[overrides]` table.
-3. **A manifest** — identity, compatibility, and provenance.
+A **pack** is a single self-describing, diffable file: the existing signed
+`ConfigPackV1` envelope (JSON or TOML serialisation of the same fields),
+with the pack schema advanced to version 2 so `profileToml` may carry the
+nested Tier 0 body plus `[overrides]`. A canonical JSON form with sorted
+keys and fixed number formatting is used for hashing and comparison, as in
+the existing `sha256`/signature contract.
 
 ```toml
+# Layered extension of the existing ConfigPackV1 envelope (schema 2).
 [pack]
-schema_version = 1                 # pack schema, independent of prism.toml schema
-name = "Steady USDC/SOL paper"
-author = "@some-top-user"          # handle; future marketplace may attach a verified pubkey
+schema_version = 2                 # 1 = existing flat profileToml; 2 = layered body
+pack_id = "steady-usdc-sol-paper"
 version = "1.2.0"                  # semver
-description = "Moderate sizing, market scan, pooled TVL floor."
-prism_compat = ">=0.21 <0.30"      # semver range against the running Prism version
+title = "Steady USDC/SOL paper"
+creator_handle = "@some-top-user"  # v1 creatorHandle; pubkey + signature unchanged
+min_engine_version = "0.21.0"      # existing field stays valid
+prism_compat = ">=0.21 <0.30"      # added range check for the marketplace
+created_at = "2026-12-01"
 measured_from = "2026-11-01"       # the campaign window the creator evaluated it over
 measured_to = "2026-12-01"
-license = "BUSL-1.1"
-source_ref = "https://github.com/example/packs/blob/main/steady.toml" # optional
+description = "Moderate sizing, market scan, pooled TVL floor."
+changelog = "Tightened TVL floor."
 
 [config]                           # identical schema to prism.toml Tier 0
 preset = "balanced"
@@ -857,10 +926,18 @@ the whole pack with a named reason (no partial apply):
    A pack from a future schema is rejected, not coerced.
 3. `[config]` uses the **exact** Tier 0 schema from §2: unknown keys, wrong
    types, wrong nesting, out-of-range numbers, unknown presets, and
-   secret-shaped values are rejected.
+   secret-shaped values are rejected. Expansion maps the nested body to ENV
+   keys, then the existing `sanitizeProfileToml` in `engine/config-pack.ts`
+   re-checks it (fail-closed, never silently stripped).
 4. `[overrides]` keys are drawn only from the **Tier 1 allowlist** (the 52
    names in §5.2). Tier 2 research flags, env-only keys, `*_URL` endpoints,
-   any `*_KEY`/`*_SECRET`/`*_PRIVATE_KEY`, and unknown names are rejected.
+   any `*_KEY`/`*_SECRET`/`*_PRIVATE_KEY`, and unknown names are rejected —
+   the existing `FORBIDDEN_PROFILE_KEY_RULES`, `isSecretConfigKey`,
+   `isUrlConfigKey`, `configValueContainsSecret`, and
+   `looksLikePathOrEnvReference` checks are the implementation of this rule,
+   extended only with the Tier 1 allowlist filter. `PAPER_TRADING` stays
+   forced true and `AUTONOMOUS_TOKEN_MODE` stays `off`/`shadow`
+   (`paper_only_violation`), unchanged from today.
    Every override value is range-checked against the same shared limit
    registry the loader uses — including the audit's fixed ranges (slippage
    ≤50 bps, price impact ≤100 bps, launch scan top-k ≤30), so a range lie
@@ -918,18 +995,31 @@ creator self-report returns inside config. No marketplace code is built now.
 
 ### 9.5 Export path (secrets never leave)
 
-Any running config can be exported as a pack (future command; no network):
+Any running config can be exported as a pack (future command; no network).
+The export **must use the same validator as the existing pack engine** —
+the allowlist and secret-value checks in `engine/config-pack.ts`, not a
+second list:
 
+- Build the export through `buildConfigPack` (or pass the candidate TOML
+  through `sanitizeProfileToml`/`verifyConfigPack`) so the installed
+  `FORBIDDEN_PROFILE_KEY_RULES` decide what is allowed: `WALLET_*`,
+  `HELIUS_*`, `AGENT_*`, `PRISM_*`, RPC/API/credential keys,
+  `SQLITE_DB_PATH`, path/URL/host/port infrastructure, update authority and
+  live-trading switches are rejected fail-closed. `configValueContainsSecret`
+  and `looksLikePathOrEnvReference` reject secret-shaped values and local
+  paths/`~`/`$` references. A rejected key aborts the export with the
+  `ConfigPackError` code — the exporter never silently strips.
 - Collect the **effective Tier 0** values (including preset-derived ones,
   materialised so the pack is self-contained), plus any **explicit Tier 1
   overrides** the operator set in `prism.toml`/`config.toml` (not derived
-  values — derived values are regenerated by the importer).
-- Omit everything secret or machine-local: `*_KEY`, `*_SECRET`,
-  `WALLET_PRIVATE_KEY`, `*_URL` endpoints with credentials,
-  `SOLANA_RPC_URL`, `SQLITE_DB_PATH`, ports, paths.
-- Write deterministic TOML (sorted keys, canonical numbers) and stamp
-  `pack.version`, `prism_compat`, `measured_from`/`measured_to` from the
-  operator's input, and a content hash.
+  values — derived values are regenerated by the importer). The
+  `PAPER_TRADING = true` / `AUTONOMOUS_TOKEN_MODE` paper-only contract is
+  re-applied at export (`preparePackInstallToml` already forces paper at
+  install).
+- Write deterministic TOML (sorted keys, canonical numbers), stamp
+  `pack.version`, `prism_compat`, `measured_from`/`measured_to`, and sign
+  with the existing `prism-config-pack-v1:` Ed25519 flow (content hash +
+  signature).
 - The export is refused for Tier 2 research flags unless the exporter
   explicitly includes them as `[overrides]` — and they are rejected on
   import unless the importer is the same Prism version and the registry
@@ -938,11 +1028,11 @@ Any running config can be exported as a pack (future command; no network):
 ### 9.6 Foundation pieces to build now (in the staged PRs)
 
 Only the following are needed to make packs possible later; none is
-marketplace code:
+marketplace code, and none rewrites `engine/config-pack.ts`:
 
 - **PR 1 (schema)**: the Tier 0 schema and shared limit registry as a
   single data module shared by `prism.toml` and (later) packs; include the
-  range fixes from §10. No pack code yet.
+  range fixes from §10.
 - **PR 1/3 (provenance)**: provenance labels include `pack` from the start
   so the show contract does not change shape later.
 - **PR 2 (presets)**: preset expansion returns a plain map, which a pack
@@ -951,6 +1041,10 @@ marketplace code:
   map (used by the export path and by pack hashing).
 - **PR 6 (registry)**: the Tier 2 registry's owner/expiry/paper-only fields,
   which the pack importer reads to reject research flags.
+- **PR 7 (pack extension)**: extend the existing `ConfigPackV1` code path
+  (not a new engine) with schema 2's nested Tier 0 body, Tier 1 override
+  allowlist, `measured_from`/`measured_to`, `prism_compat`, and the
+  export-through-`buildConfigPack` path.
 - **Later (held, #500)**: marketplace UI, search, install/upload, verified
   measurement records. Not this spec.
 
@@ -1020,7 +1114,7 @@ owners.
 
 | PR | Scope | Files / surfaces | Risk | What could break an existing user |
 | --- | --- | --- | --- | --- |
-| **1. Schema + loader** | Tier 0 schema module, shared limit registry (with §10 range fixes), `prism.toml` parse/validate/expand (no preset content beyond balanced defaults), inject layer before `.env`, warnings, hot-reload layer, provenance label `toml` | new schema module; `engine/load-env.ts`; `engine/config/hot-reload.ts`; `engine/config-toml.ts` peer helpers; tests | **Low** — no `prism.toml` means byte-identical AppConfig; tests assert that | none for existing users; a hand-written invalid `prism.toml` gets rejected (expected) |
+| **1. Schema + loader** | Tier 0 schema module, shared limit registry (with §10 range fixes), `prism.toml` parse/validate/expand (no preset content beyond balanced defaults), inject layer before `.env`, warnings, hot-reload layer, provenance label `toml`; profile config+data dir pairing rule in `engine/paths.ts` (§6.7) with no silent data move | new schema module; `engine/load-env.ts`; `engine/config/hot-reload.ts`; `engine/config-toml.ts` peer helpers; `engine/paths.ts`; tests | **Low** — no `prism.toml` means byte-identical AppConfig; tests assert that; data-dir pairing only activates for new/unpaired profile dirs and never moves an existing ledger | none for existing users; a hand-written invalid `prism.toml` gets rejected (expected); a legacy unpaired profile only gets a `prism doctor` warning |
 | **2. Presets + setup** | three presets (conservative/balanced/research), preset expansion, `prism setup` writes `prism.toml`, `--preset` flag, merge/backup | `cli/setup.ts`; preset data; profile tests | **Medium** — setup writes a new file that outranks env for mapped keys | re-running setup creates `prism.toml` that wins over an existing env pin for a Tier 0 key; mitigated by merge-only, dry-run on non-interactive, and the `shadowed` warning in `prism config show`/`prism doctor` |
 | **3. Show + doctor + migrate** | `prism config show` provenance (`toml`, `preset`, `derived`, `pack`), derivation inputs, header with preset and `prism.toml` path; `prism config migrate` v2→v3 (non-breaking, dry-run first); canonical Tier 0 serializer | `cli/lib/config-show.ts`, `cli/lib/config-layers.ts`, `cli/lib/config-migrate.ts`, `engine/config/version-status.ts` | **Medium** — show output text changes; JSON is additive | scripts parsing human `config show` text need the new columns; the header keeps the old lines and adds one. Migration untouched unless run |
 | **4a. Derive T1-1/T1-2 (sizing, min ticket)** | compute ticket/min-ticket from equity + Tier 0 when unset; audit row on clamp; keep static fallback | risk/sizing path, pure helper + tests | **High (behaviour)** — changes ticket sizes on profiles that relied on constants | any user who did not pin sizing in `config.toml`/env gets the derived value only when `prism.toml` exists (Tier 0 active); gated behind Tier 0 presence and measured on paper first |
@@ -1029,7 +1123,7 @@ owners.
 | **4d. Derive T1-7/T1-8/T1-9/T1-10 (topology, TVL floors, pacing)** | per-lane TVL floor inheritance, top-K/page-size, RPC pacing; plus the ladder capacity warning from §10.1 | scan-set/market gate/RPC config helpers | **Medium** — scan depth and floor changes | explicit lane keys in `config.toml` win; derived only when unset |
 | **5. Hide Tier 2 + research registry** | separate research doc for Tier 2 flags; registry metadata (owner, expiry, paper-only); docs-audit rule; remove Tier 2 from the main reference table (keep a pointer) | docs only + a docs-audit check | **Low** | users reading docs find the research table one link away; no runtime change |
 | **6. Gate-semantics fixes** | ladder slot requirement/fallback unification (§10.1); launch top-k range/cap decision (§10.2); exit-vs-rebalance ordering test (§10.3); swap range declarations already shipped | engine gate files + tests, lane-owner approved | **Medium/High** | each is a tiny behaviour change; ship one commit per contradiction, each reverting cleanly |
-| **7. Pack format (foundation only, after PR 1/3/5)** | pack schema + validator + local import/export + `pack` provenance, no network | schema module, CLI config pack path, tests | **Low** (unused without a pack file) | none until a user imports a pack; held parent #500, marketplace itself not built |
+| **7. Pack format (foundation only, after PR 1/3/5)** | extend existing `engine/config-pack.ts` (`ConfigPackV1`, Ed25519, allowlist/paper-only) with schema 2's nested Tier 0 body + Tier 1 override allowlist + measured window/compat range; local import/export using the same validator; `pack` provenance, no network | `engine/config-pack.ts` extension, CLI config pack path, tests | **Low** (unused without a pack file) | none until a user imports a pack; held parent #500, marketplace itself not built |
 
 Notes on sequencing: PR 1 is the only prerequisite for packs; PR 4a-4d
 must each be measured on paper and kept behind "no explicit override" so a
