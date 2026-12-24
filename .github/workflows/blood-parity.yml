@@ -23,6 +23,7 @@ on:
       - "engine/epoch-regression.ts"
       - "engine/deploy-epochs.ts"
       - "engine/cooldown.ts"
+      - "engine/volume-auth-floor.ts"
       - "engine/pool-pnl-kill-switch.ts"
       - "engine/types.ts"
       - "cli/tui.ts"
@@ -111,6 +112,7 @@ jobs:
           bun run scripts/blood/gen-probe-fixtures.ts
           bun run scripts/blood/gen-provenance-fixtures.ts
           bun run scripts/blood/gen-shortfall-fixtures.ts
+          bun run scripts/blood/gen-volume-auth-fixtures.ts
           bun run scripts/blood/gen-epoch-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 

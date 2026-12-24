@@ -11,6 +11,7 @@ import { EntryPrepService } from "../services.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { drawdownPct, usdToSol } from "../sol-equity.js";
 import { isHighVolatility, resolveRangeHalfWidth } from "../strategy-service.js";
+import { volumeAuthMilliOf } from "../volume-auth-floor.js";
 import { AgentCycle, AgentDecision } from "../types.js";
 import { dynamicFeeRegimeGateConfig, observeDynamicFeeRegime } from "./dynamic-fee-regime.js";
 import { installDecisionExecutionHelpers } from "./live-decision-execution.js";
@@ -270,6 +271,7 @@ function runEvaluatePool(
     // Decision rules
     frame.feeIlRatio = frame.metrics.feeIlRatio;
     frame.volumeAuth = frame.metrics.volumeAuthenticity;
+    frame.volumeAuthMilli = volumeAuthMilliOf(frame.metrics);
     frame.tvlVelocity = frame.metrics.tvlVelocity;
     frame.binUtilization = frame.metrics.binUtilization;
     // Bonus-stage verdicts computed in Phase 1 (keyed by positionId) and

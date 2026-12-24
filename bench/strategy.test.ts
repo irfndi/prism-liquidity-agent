@@ -147,7 +147,11 @@ describe("DLMMStrategy", () => {
         fees24hUsd: 2_500,
         baseFeeRate: 0.02,
       });
-      expect(DLMMStrategy.checkVolumeAuthenticity(within, true)).toEqual({ score: 1, flags: [] });
+      expect(DLMMStrategy.checkVolumeAuthenticity(within, true)).toEqual({
+        score: 1,
+        scoreMilli: 1000,
+        flags: [],
+      });
 
       const above = makePool({
         tvlUsd: 100_000,

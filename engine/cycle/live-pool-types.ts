@@ -142,6 +142,7 @@ export interface LivePoolFrame {
   siblingGuard: SiblingGuardVerdict;
   feeIlRatio: number;
   volumeAuth: number;
+  volumeAuthMilli: number;
   tvlVelocity: number;
   binUtilization: number;
   trackPositionRange: (pos: PositionRecord, pool: PoolState) => Effect.Effect<void, never>;

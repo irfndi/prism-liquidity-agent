@@ -16,6 +16,11 @@ import type {
   StatsSource,
 } from "./types.js";
 import { hasCompatibleMeasuredStatsSource, hasMeasuredFees, hasMeasuredVolume } from "./types.js";
+import {
+  volumeAuthBelowFloor,
+  volumeAuthFloorMilli,
+  volumeAuthMeetsFloor,
+} from "./volume-auth-floor.js";
 import { TA_ATH_BIDASK_PROXIMITY } from "./ta-signals.js";
 
 export type {
@@ -385,6 +390,8 @@ export const DLMMStrategy: StrategyApi = {
       tvlVelocity,
       feeIlRatio,
       volumeAuthenticity: volumeAuthenticity.score,
+      volumeAuthenticityMilli:
+        volumeAuthenticity.scoreMilli ?? Math.round(volumeAuthenticity.score * 1000),
       binUtilization,
       // Provenance SPLIT by what each source actually measures (derived via
       // hasMeasuredVolume / hasMeasuredFees — never stored as booleans):
@@ -434,7 +441,7 @@ export const DLMMStrategy: StrategyApi = {
     let scoreMilli = 1000;
 
     if (pool.tvlUsd === 0) {
-      return { score: 0, flags: ["zero-tvl"] };
+      return { score: 0, scoreMilli: 0, flags: ["zero-tvl"] };
     }
 
     const volTvlRatio = pool.volume24hUsd / pool.tvlUsd;
@@ -473,7 +480,8 @@ export const DLMMStrategy: StrategyApi = {
       flags.push("low-tvl high-volume (possible wash)");
     }
 
-    return { score: Math.max(0, scoreMilli) / 1000, flags };
+    const clampedMilli = Math.max(0, scoreMilli);
+    return { score: clampedMilli / 1000, scoreMilli: clampedMilli, flags };
   },
 
   computeBinUtilization(binArray: BinArray): number {
@@ -521,6 +529,7 @@ export const DLMMStrategy: StrategyApi = {
     minBinUtilization: number,
     authKnown = true,
     binUtilizationKnown = true,
+    authMilli?: number,
   ): boolean {
     return (
       preFilterFailures({
@@ -532,6 +541,7 @@ export const DLMMStrategy: StrategyApi = {
         minBinUtilization,
         authKnown,
         binUtilizationKnown,
+        authMilli,
       }).length === 0
     );
   },
@@ -553,6 +563,7 @@ export function preFilterFailures(input: {
   readonly minBinUtilization: number;
   readonly authKnown?: boolean | undefined;
   readonly binUtilizationKnown?: boolean | undefined;
+  readonly authMilli?: number | undefined;
 }): string[] {
   const reasons: string[] = [];
   if (!(input.tvlUsd > 0)) {
@@ -562,7 +573,11 @@ export function preFilterFailures(input: {
   }
   // Unknown metrics skip their gate (a warning is logged by the caller); they
   // must neither auto-pass nor auto-fail the pre-filter.
-  if (input.authKnown !== false && input.authScore < input.minAuthScore) {
+  const authBelow =
+    input.authMilli !== undefined
+      ? volumeAuthBelowFloor(input.authMilli, volumeAuthFloorMilli(input.minAuthScore))
+      : input.authScore < input.minAuthScore;
+  if (input.authKnown !== false && authBelow) {
     reasons.push(`volume-auth ${input.authScore.toFixed(3)} < min ${input.minAuthScore}`);
   }
   if (input.binUtilizationKnown !== false && input.binUtilization < input.minBinUtilization) {
@@ -857,6 +872,7 @@ export function prospectiveLaneId(input: {
 /** Owner contract for `checkVolumeAuthenticity`, a score plus evidence flags. */
 interface VolumeAuthResult {
   readonly score: number;
+  readonly scoreMilli: number;
   readonly flags: ReadonlyArray<string>;
 }
 
@@ -1457,6 +1473,7 @@ export function evaluateCandidateGates(
   binUtilization: number,
   tvlUsd: number,
   minPoolTvlUsd: number,
+  volumeAuthMilli?: number,
 ): CandidateGateVerdict {
   const failures: Array<CandidateGateFailure> = [];
   if (feeIlRatioKnown && !(feeIlRatio > minFeeIlRatio * CANDIDATE_FEE_IL_MULTIPLIER)) {
@@ -1466,7 +1483,11 @@ export function evaluateCandidateGates(
       required: minFeeIlRatio * CANDIDATE_FEE_IL_MULTIPLIER,
     });
   }
-  if (!volumeAuthKnown || !(volumeAuth >= minVolumeAuth)) {
+  const volumeAuthPasses =
+    volumeAuthMilli !== undefined
+      ? volumeAuthMeetsFloor(volumeAuthMilli, volumeAuthFloorMilli(minVolumeAuth))
+      : volumeAuth >= minVolumeAuth;
+  if (!volumeAuthKnown || !volumeAuthPasses) {
     failures.push({
       leg: "volumeAuthenticity",
       actual: volumeAuth,

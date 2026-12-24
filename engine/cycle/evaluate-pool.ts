@@ -28,6 +28,11 @@ import { FEE_IL_EXIT_FLOOR, feeIlExitFires } from "../fee-il-exit.js";
 import { isPositionLossCapBreached, positionLossCapReasoning } from "../position-loss-cap.js";
 import { DEFAULT_ENTRY_VOLUME_AUTH_MIN, DEFAULT_VOLUME_AUTH_THRESHOLD } from "../config/parse.js";
 import {
+  volumeAuthBelowFloor,
+  volumeAuthFloorMilli,
+  volumeAuthMilliOf,
+} from "../volume-auth-floor.js";
+import {
   taExhaustionNetPnlUsd,
   taExhaustionPnlGateSatisfied,
   taExhaustionReasoning,
@@ -389,6 +394,7 @@ function resolveMeasuredGateReject(
     metrics.binUtilization,
     metrics.pool.tvlUsd,
     input.minPoolTvlUsd ?? 50_000,
+    volumeAuthMilliOf(metrics),
   );
   if (!candidateVerdict.passed) {
     return {
@@ -775,7 +781,8 @@ function resolveVolumeAuthReason(
 ): string | null {
   const threshold = input.volumeAuthThreshold ?? DEFAULT_VOLUME_AUTH_THRESHOLD;
   if (!hasMeasuredVolume(input.metrics)) return null;
-  if (!(input.metrics.volumeAuthenticity < threshold)) return null;
+  if (!volumeAuthBelowFloor(volumeAuthMilliOf(input.metrics), volumeAuthFloorMilli(threshold)))
+    return null;
   if (input.holdBiasEnabled === true && position.outOfRange !== true) return null;
   return taggedExitReason(
     "volume-authenticity",

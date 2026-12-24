@@ -48,10 +48,24 @@ function legacyCandidateGates(
 }
 
 function assertVerdictMatchesLegacy(args: Parameters<typeof evaluateCandidateGates>): void {
-  const [feesKnown, ratio, , volKnown, auth, minVolumeAuth, binKnown, binUtil, tvl] = args;
+  const [feesKnown, ratio, minFee, volKnown, auth, minVolumeAuth, binKnown, binUtil, tvl, minTvl] =
+    args;
   const verdict = evaluateCandidateGates(...args);
   const ctx = JSON.stringify(args);
-  expect(verdict.passed, ctx).toBe(legacyCandidateGates(...args));
+  expect(verdict.passed, ctx).toBe(
+    legacyCandidateGates(
+      feesKnown,
+      ratio,
+      minFee,
+      volKnown,
+      auth,
+      minVolumeAuth,
+      binKnown,
+      binUtil,
+      tvl,
+      minTvl,
+    ),
+  );
   expect(verdict.passed, ctx).toBe(verdict.failures.length === 0);
   // Per-leg failure set = exactly the legs the legacy formula rejects.
   const expectedLegs: string[] = [];

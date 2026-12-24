@@ -63,6 +63,7 @@ import { assessTaSignal, isTaProfitLock } from "../ta-signals.js";
 import { evaluateTpLadder, parseTpLadder } from "../tp-ladder.js";
 import { isTvlDropContradictedByOnChain } from "../tvl-drop-guard.js";
 import { AgentDecision, PoolSnapshot, hasMeasuredFees, hasMeasuredVolume } from "../types.js";
+import { volumeAuthBelowFloor, volumeAuthFloorMilli } from "../volume-auth-floor.js";
 import {
   DAY_MS,
   EMPTY_TOKEN_PRICES,
@@ -1051,7 +1052,10 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   function checkVolumeAuthExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
     if (
       hasMeasuredVolume(frame.metrics) &&
-      frame.volumeAuth < rt.thresholdsFor(pos).volumeAuthThreshold
+      volumeAuthBelowFloor(
+        frame.volumeAuthMilli,
+        volumeAuthFloorMilli(rt.thresholdsFor(pos).volumeAuthThreshold),
+      )
     ) {
       // Hold-bias (HOLD_BIAS_ENABLED): the volume-authenticity EXIT is a
       // fee-TREND signal — under hold-bias an in-range position keeps

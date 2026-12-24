@@ -45,6 +45,11 @@ import {
   settlementShortfallBlocks,
 } from "../../engine/autonomous/settlement-execution.js";
 import {
+  volumeAuthBelowFloor,
+  volumeAuthFloorMilli,
+  volumeAuthMeetsFloor,
+} from "../../engine/volume-auth-floor.js";
+import {
   configEpochBucket,
   epochCandidatePrecedes,
   epochLookbackStart,
@@ -656,6 +661,83 @@ const shortfall = {
   },
 };
 
+// ─── Family: volume-authenticity floor (integer milli) ──────────────────────
+
+const volumeAuthCase = z.object({
+  name: z.string(),
+  measured: z.boolean(),
+  auth_milli: z.number(),
+  threshold: z.number(),
+  floor_milli: z.number(),
+  expected_pass: z.boolean(),
+  expected_fires: z.boolean(),
+});
+
+const volumeAuthRow = z.object({
+  name: z.string(),
+  passes: z.boolean(),
+  fires: z.boolean(),
+});
+
+type VolumeAuthCase = z.infer<typeof volumeAuthCase>;
+type VolumeAuthRow = z.infer<typeof volumeAuthRow>;
+
+interface VolumeAuthExpectation {
+  readonly floorMilli: number;
+  readonly pass: boolean;
+  readonly fires: boolean;
+}
+
+function volumeAuthExpect(c: VolumeAuthCase): VolumeAuthExpectation {
+  const floorMilli = volumeAuthFloorMilli(c.threshold);
+  return {
+    floorMilli,
+    pass: c.measured && volumeAuthMeetsFloor(c.auth_milli, floorMilli),
+    fires: c.measured && volumeAuthBelowFloor(c.auth_milli, floorMilli),
+  };
+}
+
+const volumeAuth = {
+  id: "volume-auth",
+  fixture: "fixtures/volume-auth-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z.object({ cases: z.array(volumeAuthCase).min(1) }).safeParse(JSON.parse(text));
+    if (!parsed.success) return [`volume-auth fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.cases) {
+      const want = volumeAuthExpect(c);
+      if (want.floorMilli !== c.floor_milli) {
+        stale.push(`${c.name}.floorMilli: TS now ${want.floorMilli}, fixture ${c.floor_milli}`);
+      }
+      if (want.pass !== c.expected_pass) {
+        stale.push(`${c.name}.expectedPass: TS now ${want.pass}, fixture ${c.expected_pass}`);
+      }
+      if (want.fires !== c.expected_fires) {
+        stale.push(`${c.name}.expectedFires: TS now ${want.fires}, fixture ${c.expected_fires}`);
+      }
+    }
+    return stale;
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(volumeAuthCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(volumeAuthRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`volume-auth blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: VolumeAuthRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      const want = volumeAuthExpect(c);
+      const diffs: Diff[] = [];
+      if (got.passes !== want.pass)
+        diffs.push(`${c.name}.passes: blood ${String(got.passes)} ts ${String(want.pass)}`);
+      if (got.fires !== want.fires)
+        diffs.push(`${c.name}.fires: blood ${String(got.fires)} ts ${String(want.fires)}`);
+      return diffs;
+    });
+  },
+};
+
 // ─── Family: epoch-regression comparator (integer layer) ────────────────────
 
 const epochCase = z.object({
@@ -854,7 +936,7 @@ function frameDiffs(bin: string, family: FrameFamily): Diff[] {
   return diffs;
 }
 
-const FAMILIES = [poolScore, cooldown, lowYield, probe, provenance, shortfall, epoch];
+const FAMILIES = [poolScore, cooldown, lowYield, probe, provenance, shortfall, volumeAuth, epoch];
 
 function hasBlood(): boolean {
   try {

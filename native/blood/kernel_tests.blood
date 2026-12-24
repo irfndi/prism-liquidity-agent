@@ -616,3 +616,32 @@ test "comparable sample requires both epochs to reach the priced-close minimum" 
     assert !epoch_kernels.epoch_sample_comparable(4, 5, 5)
     assert !epoch_kernels.epoch_sample_comparable(5, 4, 5)
 }
+
+// Volume-authenticity floor laws (Lean twin: the volume leg of `candidate_gates`
+// and `volume_auth_fires` in Laws.lean), replayed in integer milli.
+test "volume auth: the floor is inclusive and its operand governs" {
+    assert volume_auth_kernels.volume_auth_meets_floor(true, 800, 800)
+    assert volume_auth_kernels.volume_auth_meets_floor(true, 700, 700)
+    assert !volume_auth_kernels.volume_auth_meets_floor(true, 799, 800)
+}
+
+test "volume auth: unmeasured provenance never passes and never fires" {
+    assert !volume_auth_kernels.volume_auth_meets_floor(false, 1_000, 0)
+    assert !volume_auth_kernels.volume_auth_meets_floor(false, 0, 0)
+    assert !volume_auth_kernels.volume_auth_fires(false, 0, 700)
+    assert !volume_auth_kernels.volume_auth_fires(false, 1_000, 0)
+}
+
+test "volume auth: exit fires strictly below the threshold only" {
+    assert volume_auth_kernels.volume_auth_fires(true, 650, 700)
+    assert !volume_auth_kernels.volume_auth_fires(true, 700, 700)
+    assert !volume_auth_kernels.volume_auth_fires(true, 701, 700)
+}
+
+test "volume auth: pass and fire are complementary for measured prints" (seed: u64, mut random: std.Tape) {
+    let score = random.pick(1_001)
+    let floor = random.pick(1_001)
+    assert volume_auth_kernels.volume_auth_meets_floor(true, score, floor) == (floor <= score)
+    assert volume_auth_kernels.volume_auth_fires(true, score, floor) == (score < floor)
+    assert volume_auth_kernels.volume_auth_meets_floor(true, score, floor) != volume_auth_kernels.volume_auth_fires(true, score, floor)
+}

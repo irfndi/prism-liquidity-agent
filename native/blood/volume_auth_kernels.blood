@@ -1,0 +1,78 @@
+// Volume-authenticity floor kernel (integer-exact, milli units).
+//
+// Three oracles must agree:
+// - TS oracle: `volumeAuthFloorMilli` / `volumeAuthMeetsFloor` / `volumeAuthBelowFloor`
+//   in `engine/volume-auth-floor.ts` (production gates carry the integer milli score)
+// - Lean twin: the volume leg of `candidate_gates` and `volume_auth_fires` in
+//   `native/lean/PrismFormal/Kernels.lean`
+// - this file
+//
+// Domain: `auth_milli` is the integer milli score (0..1000) from
+// `checkVolumeAuthenticity`, `floor_milli` is the threshold quantized to integer milli by
+// the TS oracle. The ENTER floor is inclusive (`floor_milli <= auth_milli`); the
+// exit pre-filter is strict (`auth_milli < floor_milli`). An unmeasured provenance
+// print (`measured = false`) never passes and never fires — fail-closed on ENTER,
+// no fabricated EXIT.
+namespace volume_auth_kernels
+
+/// Inclusive ENTER floor: a score at the floor passes, an unmeasured print never does.
+pub fn volume_auth_meets_floor(measured: bool, auth_milli: u64, floor_milli: u64) -> bool {
+    measured && floor_milli <= auth_milli
+}
+
+/// Strict exit/pre-filter compare: measured AND strictly below the floor.
+pub fn volume_auth_fires(measured: bool, auth_milli: u64, floor_milli: u64) -> bool {
+    measured && auth_milli < floor_milli
+}
+
+@derive(std.Json)
+pub struct VolumeAuthCase {
+    pub name: str,
+    pub measured: bool,
+    pub auth_milli: u64,
+    pub threshold: f64,
+    pub floor_milli: u64,
+    pub expected_pass: bool,
+    pub expected_fires: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<VolumeAuthCase>,
+}
+
+fn emit_row(c: VolumeAuthCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"passes\":")
+    if volume_auth_meets_floor(c.measured, c.auth_milli, c.floor_milli) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"fires\":")
+    if volume_auth_fires(c.measured, c.auth_milli, c.floor_milli) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
