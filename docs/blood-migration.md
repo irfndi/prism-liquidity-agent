@@ -389,7 +389,7 @@ cannot grow a dead dual implementation:
   `scripts/bundle-import-guard.ts`, `scripts/build-bundle.ts` and `scripts/check-toolchain.ts`.
   The separate `packages/opencode-prism` plugin keeps its own Solid dependencies.
 
-### Kernel lane widening — two more integer-exact families
+### Kernel lane widening — integer-exact families
 
 The next slice of the kernel lane ports only kernels whose TypeScript production path is
 already integer-exact. Four candidates named in the ledger were checked against that rule;
@@ -403,6 +403,17 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   `native/blood/fixtures/settlement-shortfall-cases.json` (66 cases, including the 2026-12-14
   WEIGHTS 15.7% field vector, the exact-cap boundary from both sides, premiums, and
   unpriceable legs) from `scripts/blood/gen-shortfall-fixtures.ts`.
+- `native/blood/volume_auth_kernels.blood` — the volume-authenticity floor
+  `volume_auth_meets_floor` (inclusive ENTER floor) and `volume_auth_fires` (strict
+  exit/pre-filter gate) over the integer milli score and the TS-quantized integer milli
+  floor (`volumeAuthFloorMilli` / `volumeAuthMeetsFloor` / `volumeAuthBelowFloor` in
+  `engine/volume-auth-floor.ts`). TS became integer-exact in #831's follow-up slice (F6):
+  `checkVolumeAuthenticity` returns `scoreMilli`, `PoolMetrics`/the live frame carry it,
+  and the ENTER/exit/pre-filter gates compare it without dividing. The Lean twin is the
+  volume leg of `candidate_gates` and `volume_auth_fires` in `Kernels.lean`. Fixtures:
+  `native/blood/fixtures/volume-auth-cases.json` (256 cases, including floor boundary
+  deltas, off-grid thresholds, reachable score tiers, pool-derived scores and unmeasured
+  fail-closed rows) from `scripts/blood/gen-volume-auth-fixtures.ts`.
 - `native/blood/epoch_kernels.blood` — the integer-exact comparator layer of the epoch
   regression surfaces: half-open epoch window membership (`epochWindowContains`), the config
   epoch bucket (`configEpochBucket`), candidate precedence (flagged first, then newest start,
@@ -438,7 +449,11 @@ two were ported and two (with the float-bound half of a third) stay in TS.
 The negative controls for the new families pass: mutating the shortfall cap constant
 (`10_000` → `9_000`) turns the gate red on 3 of 66 rows; mutating the epoch window end from
 exclusive to inclusive turns it red on 1 of 41 rows; dropping the applied-starts sort turns
-it red on 4 of 41 rows. All revert to green.
+it red on 4 of 41 rows. For `volume-auth`, mutating the inclusive floor into a strict one in
+`volume_auth_meets_floor` turns the gate red on every measured score at the floor; on a box
+without the Blood toolchain only the TS fixture-staleness control is runnable (changing the
+floor conversion or the fire boundary makes `scripts/blood/parity.ts volume-auth` exit 1 on
+the affected rows). All revert to green.
 
 ### F9 — low-yield fee-density cooldown family
 
@@ -465,23 +480,28 @@ integer-exact:
 - Negative control: mutating the low band edge by 1 ppm (`density <= low` →
   `density <= low + 1`) turns the gate red on 8 of 530 rows; reverting returns green.
 
-Measured on this box after the widening: **1,147 fixture rows across seven kernel families**
-(312 + 103 + 530 + 76 + 19 + 66 + 41) plus the three frame families; `blood test` 69 tests
-pass, `blood lint` 0 findings; parity run ≈0.5 s wall including the build check.
+Measured on this box after the widening: **1,403 fixture rows across eight kernel families**
+(312 + 103 + 530 + 76 + 19 + 66 + 41 + 256) plus the three frame families; `blood test` 73
+tests pass, `blood lint` 0 findings; parity run ≈0.5 s wall including the build check. (The
+`volume-auth` row count is 256; the Blood build/test/lint of that family could not be run on
+this box — no Blood toolchain — so its fixture staleness is verified by
+`scripts/blood/parity.ts volume-auth` and its Blood output awaits the CI canary.)
 
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
-  (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `epoch`, `tui`,
-  `scan-diag`, `backtest-summary`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 69 named tests: the Lean laws for every ported kernel
+  (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
+  `epoch`, `tui`, `scan-diag`, `backtest-summary`), each a pure `str -> str` transform over
+  its fixture.
+- `native/blood/kernel_tests.blood` — 73 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
   and fails closed when `BLOOD_PARITY_REQUIRED=1`. Negative controls pass: mutating one tier
   constant, one breaker comparison, one chunk divisor, the shortfall cap constant, the epoch
   window boundary, the config-start sort or the low-yield band edge each turns the gate red
-  (40, 9, 160, 3, 1, 4 and 8 rows respectively).
+  (40, 9, 160, 3, 1, 4 and 8 rows respectively); the volume-auth floor control turns every
+  measured at-floor row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -491,7 +511,9 @@ The TS seams this gates are the live functions, exported rather than duplicated:
 module-private `penaltyTiers` and extracted from `finalScoreOf`, same code the score path
 calls), the already-exported `engine/cooldown.ts`, `engine/pool-pnl-kill-switch.ts` and
 `engine/autonomous/settlement-execution.ts` helpers, plus `settlementLegsFixedUsd` (the
-1e-12 USD quantization extracted from `settlementShortfallBlocks`) and the epoch comparator
+1e-12 USD quantization extracted from `settlementShortfallBlocks`), the volume-auth floor
+helpers `volumeAuthFloorMilli` / `volumeAuthMeetsFloor` / `volumeAuthBelowFloor` in
+`engine/volume-auth-floor.ts`, and the epoch comparator
 helpers `epochWindowContains` / `configEpochBucket` / `epochCandidatePrecedes` /
 `epochLookbackStart` / `epochSampleComparable` that production now calls directly.
 

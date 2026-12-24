@@ -596,6 +596,9 @@ export interface PoolMetrics {
   tvlVelocity: number; // % change in TVL over last N intervals
   feeIlRatio: number;
   volumeAuthenticity: number; // 0–1 score (0 when unknown)
+  /** Integer milli-unit score (0–1000) the authenticity gates compare without
+   *  dividing; absent on legacy/hydrated rows, recovered via volumeAuthMilliOf. */
+  readonly volumeAuthenticityMilli?: number | undefined;
   binUtilization: number; // active bins / total bins (0 when unknown)
   /**
    * Single provenance tag replacing the former volumeAuthenticityKnown /

@@ -1,0 +1,2308 @@
+{
+  "cases": [
+    {
+      "name": "floor-0.00-delta-0",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0,
+      "floor_milli": 0,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.00-delta-1",
+      "measured": true,
+      "auth_milli": 1,
+      "threshold": 0,
+      "floor_milli": 0,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.40-delta--1",
+      "measured": true,
+      "auth_milli": 399,
+      "threshold": 0.4,
+      "floor_milli": 400,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "floor-0.40-delta-0",
+      "measured": true,
+      "auth_milli": 400,
+      "threshold": 0.4,
+      "floor_milli": 400,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.40-delta-1",
+      "measured": true,
+      "auth_milli": 401,
+      "threshold": 0.4,
+      "floor_milli": 400,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.50-delta--1",
+      "measured": true,
+      "auth_milli": 499,
+      "threshold": 0.5,
+      "floor_milli": 500,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "floor-0.50-delta-0",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.5,
+      "floor_milli": 500,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.50-delta-1",
+      "measured": true,
+      "auth_milli": 501,
+      "threshold": 0.5,
+      "floor_milli": 500,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.65-delta--1",
+      "measured": true,
+      "auth_milli": 649,
+      "threshold": 0.65,
+      "floor_milli": 650,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "floor-0.65-delta-0",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.65,
+      "floor_milli": 650,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.65-delta-1",
+      "measured": true,
+      "auth_milli": 651,
+      "threshold": 0.65,
+      "floor_milli": 650,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.70-delta--1",
+      "measured": true,
+      "auth_milli": 699,
+      "threshold": 0.7,
+      "floor_milli": 700,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "floor-0.70-delta-0",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.7,
+      "floor_milli": 700,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.70-delta-1",
+      "measured": true,
+      "auth_milli": 701,
+      "threshold": 0.7,
+      "floor_milli": 700,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.80-delta--1",
+      "measured": true,
+      "auth_milli": 799,
+      "threshold": 0.8,
+      "floor_milli": 800,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "floor-0.80-delta-0",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.8,
+      "floor_milli": 800,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.80-delta-1",
+      "measured": true,
+      "auth_milli": 801,
+      "threshold": 0.8,
+      "floor_milli": 800,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.85-delta--1",
+      "measured": true,
+      "auth_milli": 849,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "floor-0.85-delta-0",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.85-delta-1",
+      "measured": true,
+      "auth_milli": 851,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.90-delta--1",
+      "measured": true,
+      "auth_milli": 899,
+      "threshold": 0.9,
+      "floor_milli": 900,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "floor-0.90-delta-0",
+      "measured": true,
+      "auth_milli": 900,
+      "threshold": 0.9,
+      "floor_milli": 900,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-0.90-delta-1",
+      "measured": true,
+      "auth_milli": 901,
+      "threshold": 0.9,
+      "floor_milli": 900,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "floor-1.00-delta--1",
+      "measured": true,
+      "auth_milli": 999,
+      "threshold": 1,
+      "floor_milli": 1000,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "floor-1.00-delta-0",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 1,
+      "floor_milli": 1000,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "reachable-0-vs-085",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-25-vs-085",
+      "measured": true,
+      "auth_milli": 25,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-50-vs-085",
+      "measured": true,
+      "auth_milli": 50,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-75-vs-085",
+      "measured": true,
+      "auth_milli": 75,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-100-vs-085",
+      "measured": true,
+      "auth_milli": 100,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-125-vs-085",
+      "measured": true,
+      "auth_milli": 125,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-150-vs-085",
+      "measured": true,
+      "auth_milli": 150,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-175-vs-085",
+      "measured": true,
+      "auth_milli": 175,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-200-vs-085",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-225-vs-085",
+      "measured": true,
+      "auth_milli": 225,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-250-vs-085",
+      "measured": true,
+      "auth_milli": 250,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-275-vs-085",
+      "measured": true,
+      "auth_milli": 275,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-300-vs-085",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-325-vs-085",
+      "measured": true,
+      "auth_milli": 325,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-350-vs-085",
+      "measured": true,
+      "auth_milli": 350,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-375-vs-085",
+      "measured": true,
+      "auth_milli": 375,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-400-vs-085",
+      "measured": true,
+      "auth_milli": 400,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-425-vs-085",
+      "measured": true,
+      "auth_milli": 425,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-450-vs-085",
+      "measured": true,
+      "auth_milli": 450,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-475-vs-085",
+      "measured": true,
+      "auth_milli": 475,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-500-vs-085",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-525-vs-085",
+      "measured": true,
+      "auth_milli": 525,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-550-vs-085",
+      "measured": true,
+      "auth_milli": 550,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-575-vs-085",
+      "measured": true,
+      "auth_milli": 575,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-600-vs-085",
+      "measured": true,
+      "auth_milli": 600,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-625-vs-085",
+      "measured": true,
+      "auth_milli": 625,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-650-vs-085",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-675-vs-085",
+      "measured": true,
+      "auth_milli": 675,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-700-vs-085",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-725-vs-085",
+      "measured": true,
+      "auth_milli": 725,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-750-vs-085",
+      "measured": true,
+      "auth_milli": 750,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-775-vs-085",
+      "measured": true,
+      "auth_milli": 775,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-800-vs-085",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-825-vs-085",
+      "measured": true,
+      "auth_milli": 825,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "reachable-850-vs-085",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "reachable-875-vs-085",
+      "measured": true,
+      "auth_milli": 875,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "reachable-900-vs-085",
+      "measured": true,
+      "auth_milli": 900,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "reachable-925-vs-085",
+      "measured": true,
+      "auth_milli": 925,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "reachable-950-vs-085",
+      "measured": true,
+      "auth_milli": 950,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "reachable-975-vs-085",
+      "measured": true,
+      "auth_milli": 975,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "reachable-1000-vs-085",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-0",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.756,
+      "floor_milli": 756,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-1",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.9231894975528121,
+      "floor_milli": 924,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-2",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.494,
+      "floor_milli": 494,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-3",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.043643845012411475,
+      "floor_milli": 44,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-4",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.255,
+      "floor_milli": 255,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-5",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.6757955006323755,
+      "floor_milli": 676,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-6",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.385,
+      "floor_milli": 385,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-7",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.6708168550394475,
+      "floor_milli": 671,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-8",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.125,
+      "floor_milli": 125,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-9",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.6556086644995958,
+      "floor_milli": 656,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-10",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.43,
+      "floor_milli": 430,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-11",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.07979013584554195,
+      "floor_milli": 80,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-12",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.657,
+      "floor_milli": 657,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-13",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.2775762784294784,
+      "floor_milli": 278,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-14",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.629,
+      "floor_milli": 629,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-15",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.8721447917632759,
+      "floor_milli": 873,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-16",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.069,
+      "floor_milli": 69,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-17",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.4602815601974726,
+      "floor_milli": 461,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-18",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.033,
+      "floor_milli": 33,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-19",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.8934033052064478,
+      "floor_milli": 894,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-20",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.025,
+      "floor_milli": 25,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-21",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.04710458219051361,
+      "floor_milli": 48,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-22",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.759,
+      "floor_milli": 759,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-23",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.2340474259108305,
+      "floor_milli": 235,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-24",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.852,
+      "floor_milli": 852,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-25",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.24414729746058583,
+      "floor_milli": 245,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-26",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.522,
+      "floor_milli": 522,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-27",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.6269184397533536,
+      "floor_milli": 627,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-28",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.05,
+      "floor_milli": 50,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-29",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.03341611614450812,
+      "floor_milli": 34,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-30",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.258,
+      "floor_milli": 258,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-31",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.9834518057759851,
+      "floor_milli": 984,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-32",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.827,
+      "floor_milli": 827,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-33",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.7668586717918515,
+      "floor_milli": 767,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-34",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.731,
+      "floor_milli": 731,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-35",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.49753139493986964,
+      "floor_milli": 498,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-36",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.948,
+      "floor_milli": 948,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-37",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.9510997235774994,
+      "floor_milli": 952,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-38",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.946,
+      "floor_milli": 946,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-39",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.23467521741986275,
+      "floor_milli": 235,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-40",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.892,
+      "floor_milli": 892,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-41",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.7170025210361928,
+      "floor_milli": 718,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-42",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.385,
+      "floor_milli": 385,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-43",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.3623774745501578,
+      "floor_milli": 363,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-44",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.967,
+      "floor_milli": 967,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-45",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.03558372054249048,
+      "floor_milli": 36,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-46",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.572,
+      "floor_milli": 572,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-47",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.7516380378510803,
+      "floor_milli": 752,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-48",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.105,
+      "floor_milli": 105,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-49",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.4383334182202816,
+      "floor_milli": 439,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-50",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.548,
+      "floor_milli": 548,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-51",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.033928490709513426,
+      "floor_milli": 34,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-52",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.993,
+      "floor_milli": 993,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-53",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.6733174049295485,
+      "floor_milli": 674,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-54",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.025,
+      "floor_milli": 25,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-55",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.9358711277600378,
+      "floor_milli": 936,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-56",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.265,
+      "floor_milli": 265,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-57",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.1399943227879703,
+      "floor_milli": 140,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-58",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.688,
+      "floor_milli": 688,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-59",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.03377910447306931,
+      "floor_milli": 34,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-60",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.454,
+      "floor_milli": 454,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-61",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.23531875829212368,
+      "floor_milli": 236,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-62",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.172,
+      "floor_milli": 172,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-63",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.43826157110743225,
+      "floor_milli": 439,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-64",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.025,
+      "floor_milli": 25,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-65",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.8535121004097164,
+      "floor_milli": 854,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-66",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.517,
+      "floor_milli": 517,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-67",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.24084811750799417,
+      "floor_milli": 241,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-68",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.134,
+      "floor_milli": 134,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-69",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.3859788361005485,
+      "floor_milli": 386,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-70",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.16,
+      "floor_milli": 160,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-71",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.8412329549901187,
+      "floor_milli": 842,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-72",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.656,
+      "floor_milli": 656,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-73",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.47800026508048177,
+      "floor_milli": 479,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-74",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.153,
+      "floor_milli": 153,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-75",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.2266758510377258,
+      "floor_milli": 227,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-76",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.861,
+      "floor_milli": 861,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-77",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.4300209709908813,
+      "floor_milli": 431,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-78",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.118,
+      "floor_milli": 118,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-79",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.07741553545929492,
+      "floor_milli": 78,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-80",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.557,
+      "floor_milli": 557,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-81",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.0992871520575136,
+      "floor_milli": 100,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-82",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.802,
+      "floor_milli": 802,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-83",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.11688423901796341,
+      "floor_milli": 117,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-84",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.474,
+      "floor_milli": 474,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-85",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.3033638494089246,
+      "floor_milli": 304,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-86",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.919,
+      "floor_milli": 919,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-87",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.6757940952666104,
+      "floor_milli": 676,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-88",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.138,
+      "floor_milli": 138,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-89",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.44335882761515677,
+      "floor_milli": 444,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-90",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.253,
+      "floor_milli": 253,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-91",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.41959482757374644,
+      "floor_milli": 420,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-92",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.441,
+      "floor_milli": 441,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-93",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.6561799123883247,
+      "floor_milli": 657,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-94",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.626,
+      "floor_milli": 626,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-95",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.6474663575645536,
+      "floor_milli": 648,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-96",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.838,
+      "floor_milli": 838,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-97",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.20719953067600727,
+      "floor_milli": 208,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-98",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.221,
+      "floor_milli": 221,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-99",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.05254146712832153,
+      "floor_milli": 53,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-100",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.954,
+      "floor_milli": 954,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-101",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.17720963875763118,
+      "floor_milli": 178,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-102",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.866,
+      "floor_milli": 866,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-103",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.9359141564927995,
+      "floor_milli": 936,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-104",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.182,
+      "floor_milli": 182,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-105",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.8101602925453335,
+      "floor_milli": 811,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-106",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.357,
+      "floor_milli": 357,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-107",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.8532625930383801,
+      "floor_milli": 854,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-108",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.239,
+      "floor_milli": 239,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-109",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.826903146924451,
+      "floor_milli": 827,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-110",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.25,
+      "floor_milli": 250,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-111",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.4952093241736293,
+      "floor_milli": 496,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-112",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.741,
+      "floor_milli": 741,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-113",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.1615174727048725,
+      "floor_milli": 162,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-114",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.954,
+      "floor_milli": 954,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-115",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.39501476334407926,
+      "floor_milli": 396,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-116",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.997,
+      "floor_milli": 997,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-117",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.9521543602459133,
+      "floor_milli": 953,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-118",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.697,
+      "floor_milli": 697,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-119",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.3547771305311471,
+      "floor_milli": 355,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-120",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.52,
+      "floor_milli": 520,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-121",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.595036611892283,
+      "floor_milli": 596,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-122",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.677,
+      "floor_milli": 677,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-123",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.17994887614622712,
+      "floor_milli": 180,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-124",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.115,
+      "floor_milli": 115,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-125",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.6148820826783776,
+      "floor_milli": 615,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-126",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.221,
+      "floor_milli": 221,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-127",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.7709202780388296,
+      "floor_milli": 771,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-128",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.409,
+      "floor_milli": 409,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-129",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.9171334048733115,
+      "floor_milli": 918,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-130",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.066,
+      "floor_milli": 66,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-131",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.88457943033427,
+      "floor_milli": 885,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-132",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.281,
+      "floor_milli": 281,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-133",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.44802590482868254,
+      "floor_milli": 449,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-134",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.26,
+      "floor_milli": 260,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-135",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.040974816773086786,
+      "floor_milli": 41,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-136",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.721,
+      "floor_milli": 721,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-137",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.6318813767284155,
+      "floor_milli": 632,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-138",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.153,
+      "floor_milli": 153,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-139",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.9068456036038697,
+      "floor_milli": 907,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-140",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.591,
+      "floor_milli": 591,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-141",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.0026208278723061085,
+      "floor_milli": 3,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-142",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.872,
+      "floor_milli": 872,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-143",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.4597154795192182,
+      "floor_milli": 460,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-144",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.677,
+      "floor_milli": 677,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-145",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.915553665952757,
+      "floor_milli": 916,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-146",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.426,
+      "floor_milli": 426,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-147",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.6338232653215528,
+      "floor_milli": 634,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-148",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.947,
+      "floor_milli": 947,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-149",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.9502853965386748,
+      "floor_milli": 951,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-150",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.745,
+      "floor_milli": 745,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-151",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.21256500575691462,
+      "floor_milli": 213,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-152",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.572,
+      "floor_milli": 572,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-153",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.3785860505886376,
+      "floor_milli": 379,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-154",
+      "measured": true,
+      "auth_milli": 300,
+      "threshold": 0.489,
+      "floor_milli": 489,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-155",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.7973469658754766,
+      "floor_milli": 798,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-156",
+      "measured": true,
+      "auth_milli": 650,
+      "threshold": 0.502,
+      "floor_milli": 502,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-157",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.2505216153804213,
+      "floor_milli": 251,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "seeded-158",
+      "measured": true,
+      "auth_milli": 500,
+      "threshold": 0.404,
+      "floor_milli": 404,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "seeded-159",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.05876263394020498,
+      "floor_milli": 59,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "offgrid-0.8499999999999999-849",
+      "measured": true,
+      "auth_milli": 849,
+      "threshold": 0.8499999999999999,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "offgrid-0.8499999999999999-850",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.8499999999999999,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "offgrid-0.8499999999999999-851",
+      "measured": true,
+      "auth_milli": 851,
+      "threshold": 0.8499999999999999,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "offgrid-0.8499999999999999-1000",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.8499999999999999,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "offgrid-0.8500000000000001-849",
+      "measured": true,
+      "auth_milli": 849,
+      "threshold": 0.8500000000000001,
+      "floor_milli": 851,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "offgrid-0.8500000000000001-850",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.8500000000000001,
+      "floor_milli": 851,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "offgrid-0.8500000000000001-851",
+      "measured": true,
+      "auth_milli": 851,
+      "threshold": 0.8500000000000001,
+      "floor_milli": 851,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "offgrid-0.8500000000000001-1000",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.8500000000000001,
+      "floor_milli": 851,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "offgrid-0.8555-849",
+      "measured": true,
+      "auth_milli": 849,
+      "threshold": 0.8555,
+      "floor_milli": 856,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "offgrid-0.8555-850",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.8555,
+      "floor_milli": 856,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "offgrid-0.8555-851",
+      "measured": true,
+      "auth_milli": 851,
+      "threshold": 0.8555,
+      "floor_milli": 856,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "offgrid-0.8555-1000",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.8555,
+      "floor_milli": 856,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "offgrid-0.123456789-849",
+      "measured": true,
+      "auth_milli": 849,
+      "threshold": 0.123456789,
+      "floor_milli": 124,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "offgrid-0.123456789-850",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.123456789,
+      "floor_milli": 124,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "offgrid-0.123456789-851",
+      "measured": true,
+      "auth_milli": 851,
+      "threshold": 0.123456789,
+      "floor_milli": 124,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "offgrid-0.123456789-1000",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.123456789,
+      "floor_milli": 124,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "pool-healthy-vs-085",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "pool-elevated-turnover-vs-085",
+      "measured": true,
+      "auth_milli": 850,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "pool-fee-outlier-vs-085",
+      "measured": true,
+      "auth_milli": 800,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "pool-low-tvl-wash-vs-085",
+      "measured": true,
+      "auth_milli": 200,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "pool-zero-tvl-vs-085",
+      "measured": true,
+      "auth_milli": 0,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
+    },
+    {
+      "name": "pool-gecko-modeled-fees-vs-085",
+      "measured": true,
+      "auth_milli": 1000,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "unmeasured-vs-0",
+      "measured": false,
+      "auth_milli": 1000,
+      "threshold": 0,
+      "floor_milli": 0,
+      "expected_pass": false,
+      "expected_fires": false
+    },
+    {
+      "name": "unmeasured-zero-vs-0",
+      "measured": false,
+      "auth_milli": 0,
+      "threshold": 0,
+      "floor_milli": 0,
+      "expected_pass": false,
+      "expected_fires": false
+    },
+    {
+      "name": "unmeasured-vs-0.5",
+      "measured": false,
+      "auth_milli": 1000,
+      "threshold": 0.5,
+      "floor_milli": 500,
+      "expected_pass": false,
+      "expected_fires": false
+    },
+    {
+      "name": "unmeasured-zero-vs-0.5",
+      "measured": false,
+      "auth_milli": 0,
+      "threshold": 0.5,
+      "floor_milli": 500,
+      "expected_pass": false,
+      "expected_fires": false
+    },
+    {
+      "name": "unmeasured-vs-0.85",
+      "measured": false,
+      "auth_milli": 1000,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": false
+    },
+    {
+      "name": "unmeasured-zero-vs-0.85",
+      "measured": false,
+      "auth_milli": 0,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": false
+    },
+    {
+      "name": "unmeasured-vs-1",
+      "measured": false,
+      "auth_milli": 1000,
+      "threshold": 1,
+      "floor_milli": 1000,
+      "expected_pass": false,
+      "expected_fires": false
+    },
+    {
+      "name": "unmeasured-zero-vs-1",
+      "measured": false,
+      "auth_milli": 0,
+      "threshold": 1,
+      "floor_milli": 1000,
+      "expected_pass": false,
+      "expected_fires": false
+    }
+  ]
+}

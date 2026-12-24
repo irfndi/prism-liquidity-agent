@@ -73,6 +73,7 @@ export interface StrategyApi {
     feesMeasured: boolean,
   ) => {
     score: number;
+    scoreMilli?: number;
     flags: ReadonlyArray<string>;
   };
   readonly computeBinUtilization: (binArray: BinArray) => number;
@@ -96,6 +97,7 @@ export interface StrategyApi {
     minBinUtilization: number,
     authKnown?: boolean,
     binUtilizationKnown?: boolean,
+    authMilli?: number,
   ) => boolean;
 }
 

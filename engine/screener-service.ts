@@ -5,6 +5,7 @@ import { StrategyService } from "./services.js";
 import { ConfigService, type AppConfig } from "./config-service.js";
 import { createLogger } from "./logger.js";
 import { DiscoverPoolsError } from "./errors.js";
+import { volumeAuthFloorMilli } from "./volume-auth-floor.js";
 
 const logger = createLogger("screener");
 
@@ -94,7 +95,11 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
                   // Discovery data is Data-API-sourced, so these fees are measured
                   // and the fee-rate-band check legitimately runs.
                   const auth = strategy.checkVolumeAuthenticity(poolState, true);
-                  if (auth.score < screenerConfig.volumeAuthThreshold) return null;
+                  if (
+                    (auth.scoreMilli ?? Math.round(auth.score * 1000)) <
+                    volumeAuthFloorMilli(screenerConfig.volumeAuthThreshold)
+                  )
+                    return null;
 
                   // Annualized fee-to-TVL heuristic for screening (not the same as
                   // StrategyService.computeFeeIlRatio which uses bin-drift IL)

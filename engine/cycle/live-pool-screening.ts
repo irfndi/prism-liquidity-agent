@@ -33,6 +33,7 @@ import { parseJsonMetadata } from "../paper-ledger.js";
 import { isProposalStale } from "../proposal-schema.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { LaneId, preFilterFailures } from "../strategy-service.js";
+import { volumeAuthMilliOf } from "../volume-auth-floor.js";
 import { supportRangeActive } from "../support-range.js";
 import { consultTokenRisks } from "../token-risk-service.js";
 import {
@@ -1401,6 +1402,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         laneT.minBinUtilization,
         hasMeasuredVolume(metrics),
         metrics.binUtilizationKnown,
+        volumeAuthMilliOf(metrics),
       );
       if (!entryEligible) {
         logger.debug("Pool failed entry pre-filter", {

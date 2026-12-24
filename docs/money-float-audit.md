@@ -1,7 +1,8 @@
 # Money float audit: where the engine crosses from integers to JS floats
 
-Status: audit of the TypeScript money/decision path (2026-12-24), plus one
-shipped integer-exact slice (the settlement sale-impact guard). This is the
+Status: audit of the TypeScript money/decision path (2026-12-24), plus two
+shipped integer-exact slices (the settlement sale-impact guard and the
+volume-authenticity floor compare). This is the
 gate named in [`docs/blood-migration.md`](blood-migration.md): a Blood host has
 nothing integer-exact to diff against until the values the decisions compare
 are themselves exact. This document enumerates every float-derived value that
@@ -38,7 +39,7 @@ where one exists.
 | F3 | equity drawdown | computed: `(highestValueUsd − value) / highestValueUsd`; `highestValueUsd` persisted `REAL` | double | **EXIT** trailing stop `drawdown > trailingStopPct` (`engine/cycle/live-exit-evaluation.ts:1324`) | — | **3 — capital-protection EXIT** |
 | F4 | settlement sale shortfall | computed: `(spotUsd − quotedUsd) / spotUsd` from `atomicUsd` (`engine/autonomous/settlement-execution.ts`, was `:112-125`) | double | **money movement**: guard compares `shortfall > SETTLEMENT_MAX_IMPACT_PCT` and chunks the sale (½, ¼, ⅛ probes) | Lean `settlement_shortfall_bps` / `settlement_shortfall_blocks` | **4 — moves actual money** |
 | F5 | exit-impact `impactPct` | computed: `1 − quotedUsd / spotUsd` (`engine/exit-impact.ts:166-192`) | double | **ENTER skip** `exceedsExitImpactPct(impact, EXIT_IMPACT_MAX_PCT)` (hot/launch lanes) | — | 5 — skips an entry |
-| F6 | `volumeAuthenticity` | `scoreMilli` integer sum → `Math.max(0, scoreMilli) / 1000` (`engine/strategy-service.ts:434-476`) | **integer milli** internally, float after `/1000` | **ENTER** `volumeAuth >= minVolumeAuth` (`engine/strategy-service.ts:1469`), EXIT volume-auth gate | Lean twin of the tier ladder | 6 — ENTER only |
+| F6 | `volumeAuthenticity` | `scoreMilli` integer sum → `Math.max(0, scoreMilli) / 1000` (`engine/strategy-service.ts:434-476`) | **integer milli** end-to-end through the gate (`volumeAuthFloorMilli` / `volumeAuthMeetsFloor` in `engine/volume-auth-floor.ts`) | **ENTER** `volumeAuth >= minVolumeAuth` integer compare, EXIT/pre-filter below-threshold compare | Lean twin of the tier ladder + `candidate_gates` / `volume_auth_fires`; Blood `volume-auth` family | 6 — ENTER only |
 | F7 | `binUtilization` | computed `activeCount / total` (integers → float) | double | **ENTER** `binUtilization > MIN_BIN_UTILIZATION` and candidate `> 0.4` | — | 7 — ENTER only |
 | F8 | `pool.tvlUsd` | provider float | double | pre-filter `tvlUsd < MIN_POOL_TVL_USD`, candidate `> 2 × MIN_POOL_TVL_USD`, hot-window share, market gate | — | 8 — ENTER gate |
 | F9 | fee density `fees24hUsd / tvlUsd` | quantized at derive point to integer ppm (`feeDensityPpmPerDay`, `engine/cooldown.ts`; `resolveFeeDensityPpmPerDay`, `engine/cycle/program-policy.ts`) | **integer ppm** for the decision (provider USD stays double at ingestion; density rounding ≤0.5 ppm) | **cooldown length** `computeLowYieldCooldownMs` (`engine/cooldown.ts`), integer ms interpolation (BigInt cross-multiplication, floor) | Lean `cooldown_low_yield_ms` + Blood `low_yield_kernels.blood` | 9 — re-entry timing |
@@ -136,10 +137,15 @@ a single guard constant.
   distances). An integer IL model must first pin the concentration multiplier
   and the drift proxy to an integer scale (as `pool-score.ts` did for its
   tier ladder).
-- **Volume authenticity (F6)** is already integer internally; only the final
-  `/1000` and threshold compare are float. Moving the floor compare to integer
-  milli (`scoreMilli >= minVolumeAuth × 1000`) is small and is the natural
-  next slice after F4.
+- **Volume authenticity (F6)** shipped as an integer slice: the score stays
+  integer milli from `checkVolumeAuthenticity` through `PoolMetrics` and the
+  live frame, and the ENTER, EXIT, candidate and pre-filter compares use
+  `volumeAuthFloorMilli` / `volumeAuthMeetsFloor` / `volumeAuthBelowFloor`
+  (`engine/volume-auth-floor.ts`) with no `/1000` before the compare. The
+  floor conversion returns the smallest integer milli score passing the float
+  threshold, so the integer decision is identical to the float decision for
+  every reachable score and every double threshold. Shadowed by the Blood
+  `volume-auth` kernel family (fixtures from the TS oracle).
 - **Low-yield cooldown (F9) — now integer-exact.** The density is quantized
   once at the derive point to integer ppm (`feeDensityPpmPerDay`,
   `resolveFeeDensityPpmPerDay`) and the interpolation runs in integer ms
