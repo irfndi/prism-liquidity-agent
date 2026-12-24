@@ -41,7 +41,7 @@ where one exists.
 | F6 | `volumeAuthenticity` | `scoreMilli` integer sum → `Math.max(0, scoreMilli) / 1000` (`engine/strategy-service.ts:434-476`) | **integer milli** internally, float after `/1000` | **ENTER** `volumeAuth >= minVolumeAuth` (`engine/strategy-service.ts:1469`), EXIT volume-auth gate | Lean twin of the tier ladder | 6 — ENTER only |
 | F7 | `binUtilization` | computed `activeCount / total` (integers → float) | double | **ENTER** `binUtilization > MIN_BIN_UTILIZATION` and candidate `> 0.4` | — | 7 — ENTER only |
 | F8 | `pool.tvlUsd` | provider float | double | pre-filter `tvlUsd < MIN_POOL_TVL_USD`, candidate `> 2 × MIN_POOL_TVL_USD`, hot-window share, market gate | — | 8 — ENTER gate |
-| F9 | fee density `fees24hUsd / tvlUsd` | computed | double | **cooldown length** `computeLowYieldCooldownMs` (`engine/cooldown.ts:71-102`), interpolated in `number` | Lean `cooldown_low_yield_ms` (Nat, floored) | 9 — re-entry timing |
+| F9 | fee density `fees24hUsd / tvlUsd` | quantized at derive point to integer ppm (`feeDensityPpmPerDay`, `engine/cooldown.ts`; `resolveFeeDensityPpmPerDay`, `engine/cycle/program-policy.ts`) | **integer ppm** for the decision (provider USD stays double at ingestion; density rounding ≤0.5 ppm) | **cooldown length** `computeLowYieldCooldownMs` (`engine/cooldown.ts`), integer ms interpolation (BigInt cross-multiplication, floor) | Lean `cooldown_low_yield_ms` + Blood `low_yield_kernels.blood` | 9 — re-entry timing |
 | F10 | `positionSizeUsd` (finalized) | computed from wallet/TVL/equity floats | double | min ticket `size < effectiveMinTicketUsd` → skip; `size > equity × MAX_ENTRY_SIZE_PCT` cap (`engine/cycle/program-policy.ts:676`); `MAX_ENTRY_SIZE_USD` clamp | — | 10 — sizing |
 | F11 | wallet/USD reserves (`walletBalanceUsd`, SOL price) | adapter float | double | SOL-budget resize, `[wallet-reserve]`, drawdown/allocation gates (`engine/risk-service.ts:210-211`) | — | 11 — sizing/risk |
 | F12 | fee APR / turnover (market gate) | `fees24hUsd × 365 / tvl × 100`, `volume/tvl` | double | market-gate admission, ranking (`engine/market-gate.ts`) | — | 12 — discovery only |
@@ -140,10 +140,17 @@ a single guard constant.
   `/1000` and threshold compare are float. Moving the floor compare to integer
   milli (`scoreMilli >= minVolumeAuth × 1000`) is small and is the natural
   next slice after F4.
-- **Low-yield cooldown (F9)** needs the density in an integer fixed-point unit
-  (e.g. fee/TVL per day in ppm) before the Lean `cooldown_low_yield_ms`
-  interpolation can be a parity gate; the interpolation itself is already
-  integer-shaped.
+- **Low-yield cooldown (F9) — now integer-exact.** The density is quantized
+  once at the derive point to integer ppm (`feeDensityPpmPerDay`,
+  `resolveFeeDensityPpmPerDay`) and the interpolation runs in integer ms
+  (`ceiling - floor((density - low) * (ceiling - floor) / (high - low))`, BigInt
+  cross-multiplication) — the same arithmetic as the Lean `cooldown_low_yield_ms`
+  and Blood `low_yield_kernels.blood` twins. Unknown/unmeasured density and
+  non-datapi provenance still fail closed to the static duration. The residual
+  projection is the ≤0.5 ppm density rounding (bounded in the seeded sweep in
+  `bench/cooldown-density.test.ts`); the exact-rational result rounds up to the
+  next whole millisecond, so the float reference differs only by a fractional
+  ms and by one-ulp whole-ms boundaries (same file).
 - **Sizing / entry impact / stop levels (F2, F3, F5, F10, F11)** are quotients
   of two or more float USD values; each needs the same cents-at-ingestion
   contract before the gate can be exact.

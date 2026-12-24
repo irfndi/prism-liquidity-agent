@@ -7,12 +7,16 @@
  *
  * Low-yield exits (fee/IL ratio or volume authenticity) are scaled by the
  * pool's measured fee density (`fees24hUsd / tvlUsd`, datapi only — see
- * program.ts): a high-fee-density pool re-enters sooner (down to
- * `feeDensityCooldownMinMs`), a thin pool stays cooled down for the full
- * static `oorCooldownMs`. Density at/above `feeDensityHighPct` → the floor;
- * at/below `feeDensityLowPct` → the static duration; between → linear
- * interpolation, clamped to the two durations. When the feature is off or
- * the density is unavailable (null), the static legacy duration is returned.
+ * program.ts), quantized once at the derive point to integer ppm
+ * (`feeDensityPpmPerDay`, 1 ppm = 1e-6 fee/TVL per day): a high-fee-density
+ * pool re-enters sooner (down to `feeDensityCooldownMinMs`), a thin pool
+ * stays cooled down for the full static `oorCooldownMs`. Density at/above
+ * `feeDensityHighPct` → the floor; at/below `feeDensityLowPct` → the static
+ * duration; between → linear interpolation in integer arithmetic (BigInt
+ * cross-multiplication, floor — the Lean `cooldown_low_yield_ms` kernel),
+ * clamped to the two durations. The band thresholds share the ppm unit
+ * (rounded at the boundary). When the feature is off or the density is
+ * unavailable (null), the static legacy duration is returned.
  *
  * The floor must sit strictly below the static duration. When it does not
  * (an inverted relationship the config loader also clamps at load time),
@@ -80,61 +84,99 @@ export interface ExitCooldownConfig {
   readonly lossCapCooldownMs?: number | undefined;
 }
 
+/** Fixed-point scale for measured fee density: 1 ppm = 1e-6 fee/TVL per day. */
+const FEE_DENSITY_PPM_PER_DAY = 1_000_000;
+
+/**
+ * Quantize measured fee density (`fees24hUsd / tvlUsd`, per day) to integer
+ * ppm (nearest, half-up via `Math.round`). Returns null when the measurement
+ * is absent or degenerate (zero/negative/non-finite TVL, negative or
+ * non-finite fees) — the same fail-closed shape as the datapi density
+ * resolver, so an unmeasured or fabricated density never reaches the band.
+ */
+export function feeDensityPpmPerDay(fees24hUsd: number, tvlUsd: number): number | null {
+  if (!Number.isFinite(tvlUsd) || tvlUsd <= 0) return null;
+  if (!Number.isFinite(fees24hUsd) || fees24hUsd < 0) return null;
+  return Math.round((fees24hUsd / tvlUsd) * FEE_DENSITY_PPM_PER_DAY);
+}
+
 interface ExitCooldownRequest {
   readonly trigger: ExitCooldownTrigger;
   /** Consecutive OOR exits already recorded for the pool (pre-increment). */
   readonly consecutiveOorExits: number;
   readonly config: ExitCooldownConfig;
   /**
-   * Measured fee density per day (`fees24hUsd / tvlUsd`). Null when the
-   * density is not gate-eligible (non-datapi stats, missing TVL/fees) —
-   * low-yield exits then fall back to the static duration.
+   * Measured fee density per day in integer ppm (`feeDensityPpmPerDay`). Null
+   * when the density is not gate-eligible (non-datapi stats, missing TVL/fees)
+   * — low-yield exits then fall back to the static duration.
    */
-  readonly feeDensityPerDay: number | null;
+  readonly feeDensityPpmPerDay: number | null;
 }
 
-function computeLowYieldCooldownMs(
-  config: ExitCooldownConfig,
-  feeDensityPerDay: number | null,
-): number {
+interface LowYieldBand {
+  readonly staticMs: number;
+  readonly minMs: number;
+  readonly lowPpm: number;
+  readonly highPpm: number;
+}
+
+function resolveLowYieldBand(config: ExitCooldownConfig): LowYieldBand | null {
   const staticMs = config.oorCooldownMs;
-  if (!config.feeDensityCooldowns || feeDensityPerDay === null) return staticMs;
-  // The caller validates finite non-negative density and the config loader
-  // guarantees a non-inverted band; the pure module guards both anyway so it
-  // never returns NaN for any input (fail-safe to the static duration).
-  if (!Number.isFinite(feeDensityPerDay)) return staticMs;
   const highPct = config.feeDensityHighPct;
   const lowPct = config.feeDensityLowPct;
-  if (!(highPct > lowPct)) return staticMs;
-
+  if (!Number.isFinite(highPct) || !Number.isFinite(lowPct)) return null;
+  const highPpm = Math.round(highPct * FEE_DENSITY_PPM_PER_DAY);
+  const lowPpm = Math.round(lowPct * FEE_DENSITY_PPM_PER_DAY);
+  if (!(highPpm > lowPpm)) return null;
   const minMs = config.feeDensityCooldownMinMs;
   // The floor must sit strictly below the static duration. An inverted
   // relationship (min >= static) is rejected rather than normalized: swapping
   // min/max would hand high-density exits the static duration and thin pools
   // the larger "minimum". Guard instead — every density gets the static
   // duration (the config loader also clamps this relationship at load time;
-  // `!(minMs < staticMs)` keeps a NaN floor safe too).
-  if (!(minMs < staticMs)) return staticMs;
-  const floorMs = minMs;
-  const ceilingMs = staticMs;
+  // `!(minMs < staticMs)` keeps a NaN floor safe too). The integer
+  // interpolation is defined over integer millisecond durations.
+  if (!(minMs < staticMs)) return null;
+  if (!Number.isSafeInteger(staticMs) || !Number.isSafeInteger(minMs)) return null;
+  return { staticMs, minMs, lowPpm, highPpm };
+}
 
-  if (feeDensityPerDay >= highPct) return floorMs;
-  if (feeDensityPerDay <= lowPct) return ceilingMs;
+function computeLowYieldCooldownMs(
+  config: ExitCooldownConfig,
+  feeDensityPpmPerDay: number | null,
+): number {
+  const staticMs = config.oorCooldownMs;
+  if (!config.feeDensityCooldowns || feeDensityPpmPerDay === null) return staticMs;
+  // The caller validates finite non-negative density and the config loader
+  // guarantees a non-inverted band; the pure module guards both anyway so it
+  // never returns NaN for any input (fail-safe to the static duration).
+  if (!Number.isFinite(feeDensityPpmPerDay)) return staticMs;
+  const band = resolveLowYieldBand(config);
+  if (band === null) return staticMs;
 
-  const t = (feeDensityPerDay - lowPct) / (highPct - lowPct);
-  const interpolated = ceilingMs - t * (ceilingMs - floorMs);
-  return Math.min(ceilingMs, Math.max(floorMs, interpolated));
+  const densityPpm = Math.round(feeDensityPpmPerDay);
+  if (densityPpm >= band.highPpm) return band.minMs;
+  if (densityPpm <= band.lowPpm) return band.staticMs;
+
+  // ceiling - floor((density - low) * (ceiling - floor) / (high - low)),
+  // cross-multiplied in BigInt so the rational is exact. Matches the Lean
+  // `cooldown_low_yield_ms`/Blood kernel; the cooldown rounds up to the next
+  // millisecond of the linear interpolation, never below the floor.
+  const reduction =
+    (BigInt(densityPpm - band.lowPpm) * BigInt(band.staticMs - band.minMs)) /
+    BigInt(band.highPpm - band.lowPpm);
+  return band.staticMs - Number(reduction);
 }
 
 export function computeCooldownForExit(request: ExitCooldownRequest): number {
-  const { trigger, consecutiveOorExits, config, feeDensityPerDay } = request;
+  const { trigger, consecutiveOorExits, config, feeDensityPpmPerDay } = request;
   switch (trigger) {
     case "oor":
       return consecutiveOorExits + 1 >= config.maxOorCooldownExits
         ? config.repeatOorCooldownMs
         : config.oorCooldownMs;
     case "low-yield":
-      return computeLowYieldCooldownMs(config, feeDensityPerDay);
+      return computeLowYieldCooldownMs(config, feeDensityPpmPerDay);
     case "loss-cap": {
       const configured = config.lossCapCooldownMs ?? DEFAULT_LOSS_CAP_COOLDOWN_MS;
       return Number.isFinite(configured) && configured > 0 ? configured : 0;

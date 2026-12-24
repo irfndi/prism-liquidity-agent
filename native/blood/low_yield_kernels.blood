@@ -1,0 +1,98 @@
+// Low-yield fee-density cooldown kernel (integer-exact).
+//
+// Three oracles must agree:
+// - TS oracle: `computeCooldownForExit` low-yield branch in `engine/cooldown.ts`
+//   (integer ppm density + BigInt cross-multiplication, floor; shipped in F9)
+// - Lean twin: `cooldown_low_yield_ms` in `native/lean/PrismFormal/Kernels.lean`
+// - this file
+//
+// Domain: `density`, `high` and `low` are fee density (`fees24hUsd / tvlUsd` per day)
+// in integer ppm (1 ppm = 1e-6); durations are integer milliseconds. Same-band
+// densities interpolate as `ceiling - floor((density - low) * (ceiling - floor) /
+// (high - low))`, so the cooldown rounds UP to the whole millisecond of the linear
+// interpolation and never leaves `[min_ms, oor_ms]`. Disabled / unknown density, an
+// inverted or collapsed band, or a floor not strictly below static all return the
+// static `oor_ms` (never normalize/swap the band). u64 bounds the product: a band
+// width of 2e6 ppm times a 1e10 ms span stays below u64::MAX.
+namespace low_yield_kernels
+
+/// The two boolean flags travel together so a call site cannot transpose them
+/// (`blood lint`'s bool_param_flag).
+@derive(Copy, Eq)
+pub struct LowYieldGates {
+    pub enabled: bool,
+    pub density_known: bool,
+}
+
+/// Low-yield cooldown in ms from a measured fee density in integer ppm.
+pub fn cooldown_low_yield_ms(
+    gates: LowYieldGates,
+    density: u64,
+    oor_ms: u64,
+    min_ms: u64,
+    high: u64,
+    low: u64,
+) -> u64 {
+    if !gates.enabled || !gates.density_known {
+        oor_ms
+    } else if high <= low || oor_ms <= min_ms {
+        oor_ms
+    } else if high <= density {
+        min_ms
+    } else if density <= low {
+        oor_ms
+    } else {
+        oor_ms - ((density - low) * (oor_ms - min_ms)) / (high - low)
+    }
+}
+
+@derive(std.Json)
+pub struct LowYieldCase {
+    pub name: str,
+    pub enabled: bool,
+    pub density_known: bool,
+    pub density_ppm: u64,
+    pub oor_ms: u64,
+    pub min_ms: u64,
+    pub high_ppm: u64,
+    pub low_ppm: u64,
+    pub expectedMs: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<LowYieldCase>,
+}
+
+fn emit_row(c: LowYieldCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":\"")
+    out.push_str(c.name)
+    out.push_str("\",\"cooldownMs\":")
+    out.push_u64(cooldown_low_yield_ms(
+        LowYieldGates { enabled: c.enabled, density_known: c.density_known },
+        c.density_ppm,
+        c.oor_ms,
+        c.min_ms,
+        c.high_ppm,
+        c.low_ppm,
+    ))
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

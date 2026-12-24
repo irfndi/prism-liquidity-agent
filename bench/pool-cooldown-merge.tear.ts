@@ -80,7 +80,7 @@ const cooldownHost = host<App, Act, { op: string }, Snap>({
       trigger: action.trigger,
       consecutiveOorExits: beforeCount,
       config: CONFIG,
-      feeDensityPerDay: action.density,
+      feeDensityPpmPerDay: action.density,
     });
     const candidate: PoolCooldown = {
       poolAddress: POOL,
@@ -184,10 +184,14 @@ function assertLowYieldDensityBanded(snap: Snap): void {
   if (last === null || last.trigger !== "low-yield") return;
   const duration = last.candidateUntil - last.now;
   const floorMs =
-    last.density !== null && last.density >= CONFIG.feeDensityHighPct
+    last.density !== null && last.density >= Math.round(CONFIG.feeDensityHighPct * 1_000_000)
       ? CONFIG.feeDensityCooldownMinMs
       : null;
-  if (floorMs === null && last.density !== null && last.density > CONFIG.feeDensityLowPct) {
+  if (
+    floorMs === null &&
+    last.density !== null &&
+    last.density > Math.round(CONFIG.feeDensityLowPct * 1_000_000)
+  ) {
     assert(
       duration <= CONFIG.oorCooldownMs && duration >= CONFIG.feeDensityCooldownMinMs,
       "low-yield-density-interpolates-in-band",
@@ -212,8 +216,8 @@ export default test<Act, undefined, { cooldown: typeof cooldownHost }>({
     return [
       choice<Act>({ op: "exit", trigger: "oor", density: null }, 3),
       choice<Act>({ op: "exit", trigger: "low-yield", density: null }, 2),
-      choice<Act>({ op: "exit", trigger: "low-yield", density: 0.05 }, 2),
-      choice<Act>({ op: "exit", trigger: "low-yield", density: 0.0001 }, 1),
+      choice<Act>({ op: "exit", trigger: "low-yield", density: 50_000 }, 2),
+      choice<Act>({ op: "exit", trigger: "low-yield", density: 100 }, 1),
       choice<Act>({ op: "advance", byMs: 60_000 }, 2),
       choice<Act>({ op: "advance", byMs: 4 * 3_600_000 }, 2),
     ];

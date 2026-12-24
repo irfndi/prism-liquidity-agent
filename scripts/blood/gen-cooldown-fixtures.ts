@@ -169,7 +169,7 @@ export function buildFixture() {
       trigger: c.isOor ? "oor" : "low-yield",
       consecutiveOorExits: c.consecutiveOorExits,
       config,
-      feeDensityPerDay: null,
+      feeDensityPpmPerDay: null,
     });
     const nextCount = nextOorExitCount(c.isOor ? "oor" : "low-yield", c.consecutiveOorExits);
     const merged = mergePoolCooldown(

@@ -247,7 +247,7 @@ function cooldownExpect(c: CooldownCase): CooldownExpectation {
         feeDensityHighPct: 2,
         feeDensityLowPct: 0.25,
       },
-      feeDensityPerDay: null,
+      feeDensityPpmPerDay: null,
     }),
     nextOorExitCount: nextOorExitCount(c.is_oor ? "oor" : "low-yield", c.consecutive_oor_exits),
     mergeUntil: merged.cooldownUntil,
@@ -402,8 +402,8 @@ const probe = {
 };
 
 function cooldownDiffs(c: CooldownCase, got: CooldownRow, want: CooldownExpectation): Diff[] {
-  // `cooldownMs` is the OOR ladder only; the low-yield fee-density branch is not ported
-  // (docs/blood-migration.md, the float boundary).
+  // `cooldownMs` is the OOR ladder only; the low-yield fee-density branch is the
+  // `low-yield` family (`low_yield_kernels.blood`).
   const checks: ReadonlyArray<readonly [string, number | boolean, number | boolean]> = [
     ["cooldownMs", got.cooldownMs, want.cooldownMs],
     ["nextOorExitCount", got.nextOorExitCount, want.nextOorExitCount],
@@ -419,6 +419,72 @@ function cooldownDiffs(c: CooldownCase, got: CooldownRow, want: CooldownExpectat
     )
     .map(([field, blood, ts]) => `${c.name}.${field}: blood ${String(blood)} ts ${String(ts)}`);
 }
+
+// ─── Family: low-yield fee-density cooldown (integer ppm + ms) ──────────────
+
+const lowYieldCase = z.object({
+  name: z.string(),
+  enabled: z.boolean(),
+  density_known: z.boolean(),
+  density_ppm: z.number(),
+  oor_ms: z.number(),
+  min_ms: z.number(),
+  high_ppm: z.number(),
+  low_ppm: z.number(),
+  expectedMs: z.number(),
+});
+
+const lowYieldRow = z.object({ name: z.string(), cooldownMs: z.number() });
+
+type LowYieldCase = z.infer<typeof lowYieldCase>;
+type LowYieldRow = z.infer<typeof lowYieldRow>;
+
+function lowYieldExpect(c: LowYieldCase): number {
+  return computeCooldownForExit({
+    trigger: "low-yield",
+    consecutiveOorExits: 0,
+    config: {
+      oorCooldownMs: c.oor_ms,
+      repeatOorCooldownMs: c.oor_ms * 2,
+      maxOorCooldownExits: 3,
+      feeDensityCooldowns: c.enabled,
+      feeDensityCooldownMinMs: c.min_ms,
+      feeDensityHighPct: c.high_ppm / 1_000_000,
+      feeDensityLowPct: c.low_ppm / 1_000_000,
+    },
+    feeDensityPpmPerDay: c.density_known ? c.density_ppm : null,
+  });
+}
+
+const lowYield = {
+  id: "low-yield",
+  fixture: "fixtures/low-yield-cooldown-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z.object({ cases: z.array(lowYieldCase).min(1) }).safeParse(JSON.parse(text));
+    if (!parsed.success) return [`low-yield fixture malformed: ${parsed.error.message}`];
+    return parsed.data.cases.flatMap((c) => {
+      const want = lowYieldExpect(c);
+      return want === c.expectedMs
+        ? []
+        : [`${c.name}.expectedMs: TS now ${want}, fixture ${c.expectedMs}`];
+    });
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(lowYieldCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(lowYieldRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`low-yield blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: LowYieldRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      const want = lowYieldExpect(c);
+      return got.cooldownMs === want
+        ? []
+        : [`${c.name}.cooldownMs: blood ${got.cooldownMs} ts ${want}`];
+    });
+  },
+};
 
 // ─── Family: stats-source provenance ────────────────────────────────────────
 
@@ -788,7 +854,7 @@ function frameDiffs(bin: string, family: FrameFamily): Diff[] {
   return diffs;
 }
 
-const FAMILIES = [poolScore, cooldown, probe, provenance, shortfall, epoch];
+const FAMILIES = [poolScore, cooldown, lowYield, probe, provenance, shortfall, epoch];
 
 function hasBlood(): boolean {
   try {

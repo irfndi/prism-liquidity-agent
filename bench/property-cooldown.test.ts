@@ -19,29 +19,32 @@ const configArb: fc.Arbitrary<ExitCooldownConfig> = fc.record({
   feeDensityLowPct: fc.double({ min: 0, max: 1, noNaN: true }),
 });
 
+const PPM = 1_000_000;
 const densityArb = fc.oneof(
-  fc.double({ min: 0, max: 1, noNaN: true }),
+  fc.integer({ min: 0, max: PPM }),
   fc.constant(null),
   fc.constant(Number.NaN),
   fc.constant(Number.POSITIVE_INFINITY),
 );
 
-function lowYield(config: ExitCooldownConfig, feeDensityPerDay: number | null): number {
+function lowYield(config: ExitCooldownConfig, feeDensityPpmPerDay: number | null): number {
   return computeCooldownForExit({
     trigger: "low-yield",
     consecutiveOorExits: 0,
     config,
-    feeDensityPerDay,
+    feeDensityPpmPerDay,
   });
 }
 
 /** The fee-density scaling is only defined for this exact config/density shape. */
 function floorApplies(config: ExitCooldownConfig, density: number | null): boolean {
+  const highPpm = Math.round(config.feeDensityHighPct * PPM);
+  const lowPpm = Math.round(config.feeDensityLowPct * PPM);
   return (
     config.feeDensityCooldowns &&
     density !== null &&
     Number.isFinite(density) &&
-    config.feeDensityHighPct > config.feeDensityLowPct &&
+    highPpm > lowPpm &&
     config.feeDensityCooldownMinMs < config.oorCooldownMs
   );
 }
@@ -74,8 +77,8 @@ describe("property: low-yield cooldown stays inside its configured band", () => 
     );
     await fc.assert(
       fc.property(configArb, pair, (config, [a, b]) => {
-        const lo = Math.min(a, b);
-        const hi = Math.max(a, b);
+        const lo = Math.round(Math.min(a, b) * PPM);
+        const hi = Math.round(Math.max(a, b) * PPM);
         // More fee density means the pool earns its way back sooner; the
         // interpolation must never invert that (the old min/max normalization
         // bug did exactly that).
@@ -98,20 +101,20 @@ describe("property: low-yield cooldown stays inside its configured band", () => 
       feeDensityLowPct: 0.001,
     };
     // t = 0.5 (density midway): 1000 − 0.5·(1000−200) = 600.
-    expect(lowYield(config, 0.003)).toBe(600);
+    expect(lowYield(config, 3_000)).toBe(600);
     // t = 0.25: 1000 − 0.25·800 = 800. t = 0.75: 1000 − 600 = 400.
-    expect(lowYield(config, 0.002)).toBe(800);
-    expect(lowYield(config, 0.004)).toBe(400);
+    expect(lowYield(config, 2_000)).toBe(800);
+    expect(lowYield(config, 4_000)).toBe(400);
   });
 
   it("pins the band endpoints exactly", async () => {
     await fc.assert(
-      fc.property(configArb, fc.double({ min: 0, max: 1, noNaN: true }), (config, d) => {
+      fc.property(configArb, fc.integer({ min: 0, max: PPM }), (config, d) => {
         if (!floorApplies(config, d)) return;
-        if (d >= config.feeDensityHighPct) {
+        if (d >= Math.round(config.feeDensityHighPct * PPM)) {
           expect(lowYield(config, d)).toBe(config.feeDensityCooldownMinMs);
         }
-        if (d <= config.feeDensityLowPct) {
+        if (d <= Math.round(config.feeDensityLowPct * PPM)) {
           expect(lowYield(config, d)).toBe(config.oorCooldownMs);
         }
       }),
@@ -132,7 +135,7 @@ describe("property: OOR escalation is density-independent", () => {
             trigger: "oor",
             consecutiveOorExits: existing,
             config,
-            feeDensityPerDay: density,
+            feeDensityPpmPerDay: density,
           });
           const expected =
             existing + 1 >= config.maxOorCooldownExits
