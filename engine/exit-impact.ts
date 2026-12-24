@@ -197,25 +197,81 @@ export function exceedsExitImpactPct(
 }
 
 /** USD scale for the integer guard: 1e-12 USD units (docs/money-float-audit.md). */
-const USD_FIXED_SCALE = 1_000_000_000_000;
+const USD_FIXED_SCALE_POW = 12;
 
-/** Atomic amount at a quantized price, as integer USD (1e-12 USD units). Null
- *  when priceable inputs are missing — the guard is then blind (fail open). */
-function atomicFixedUsd(amountAtomic: bigint, decimals: number, priceUsd: number): bigint | null {
-  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 24) return null;
-  if (!(priceUsd > 0) || !Number.isFinite(priceUsd)) return null;
-  if (amountAtomic < 0n) return null;
-  const priceFixed = BigInt(Math.round(priceUsd * USD_FIXED_SCALE));
-  if (priceFixed <= 0n) return null;
-  const scale = 10n ** BigInt(decimals);
-  return (amountAtomic * priceFixed + scale / 2n) / scale;
+/** Impact cap scale: 1e-7 fraction units (0.001 bp), so fractional-bp
+ *  `EXIT_IMPACT_MAX_PCT` ceilings keep their exact boundary. */
+const IMPACT_CAP_POW = 7;
+const IMPACT_CAP_SCALE = 10n ** BigInt(IMPACT_CAP_POW);
+
+/**
+ * A finite positive JS number as an exact decimal `digits × 10^exponent`,
+ * parsed from its shortest round-trip string (the JSON price the provider
+ * sent). Keeps the full precision of the price instead of rounding it into
+ * the fixed USD unit before multiplying — a 1.49e-12 unit price must value a
+ * quote at 1.49e-12 per token, not at the rounded 1e-12 sentinel.
+ */
+function decimalOf(value: number): { readonly digits: bigint; readonly exponent: number } | null {
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const match = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(String(value));
+  if (match === null) return null;
+  const whole = match[1] ?? "";
+  const frac = match[2] ?? "";
+  const exp = match[3] === undefined ? 0 : Number(match[3]);
+  const digits = BigInt(whole + frac);
+  if (digits <= 0n) return null;
+  return { digits, exponent: exp - frac.length };
 }
 
-/** A USD amount as integer 1e-12 USD units. Null when non-positive/non-finite. */
+/** Rounds `scaled × 10^shift` to the nearest integer (half up). */
+function roundScaled(scaled: bigint, shift: number): bigint {
+  if (shift >= 0) return scaled * 10n ** BigInt(shift);
+  const divisor = 10n ** BigInt(-shift);
+  return (scaled + divisor / 2n) / divisor;
+}
+
+/** Atomic amount at the full-precision price, as integer USD (1e-12 USD
+ *  units): the total is rounded once, after multiplying. Null when
+ *  priceable inputs are missing — the guard is then blind (fail open). */
+function atomicFixedUsd(amountAtomic: bigint, decimals: number, priceUsd: number): bigint | null {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 24) return null;
+  if (amountAtomic < 0n) return null;
+  const price = decimalOf(priceUsd);
+  if (price === null) return null;
+  return roundScaled(amountAtomic * price.digits, price.exponent + USD_FIXED_SCALE_POW - decimals);
+}
+
+/** A USD amount as integer 1e-12 USD units. Null when non-positive/non-finite
+ *  or when it rounds to zero fixed units. */
 function fixedUsdFromUsd(usd: number): bigint | null {
-  if (!(usd > 0) || !Number.isFinite(usd)) return null;
-  const fixed = BigInt(Math.round(usd * USD_FIXED_SCALE));
+  const value = decimalOf(usd);
+  if (value === null) return null;
+  const fixed = roundScaled(value.digits, value.exponent + USD_FIXED_SCALE_POW);
   return fixed > 0n ? fixed : null;
+}
+
+/** Ceiling as integer 1e-7 fraction units; null when negative/non-finite. */
+function impactCapUnits(maxPct: number): bigint | null {
+  if (!Number.isFinite(maxPct) || maxPct < 0) return null;
+  if (maxPct === 0) return 0n;
+  const value = decimalOf(maxPct);
+  if (value === null) return null;
+  return roundScaled(value.digits, value.exponent + IMPACT_CAP_POW);
+}
+
+/** Exact cross-multiplied comparison over the fixed legs. Null legs and
+ *  premium/at-spot quotes never block (fail open). */
+function blocksAtFixedUsd(
+  spotFixed: bigint | null,
+  quotedFixed: bigint | null,
+  maxPct: number | undefined,
+): boolean {
+  if (spotFixed === null || spotFixed <= 0n) return false;
+  if (quotedFixed === null || quotedFixed >= spotFixed) return false;
+  if (maxPct === undefined) return false;
+  const capUnits = impactCapUnits(maxPct);
+  if (capUnits === null) return false;
+  return capUnits * spotFixed < (spotFixed - quotedFixed) * IMPACT_CAP_SCALE;
 }
 
 export interface ExitImpactFixedLegs {
@@ -246,10 +302,11 @@ export function exitImpactLegsFixedUsd(input: {
  * Integer-exact exit-impact gate: skips when the quoted output sits strictly
  * more than `maxPct` below the spot value, comparing both legs as integer USD
  * (1e-12 USD units). The BigInt inequality is the Lean/Blood twin
- * `exit_impact_blocks` (`max_bps * spot < (spot - quoted) * 10000`). A
- * premium (`quoted >= spot`), an unpriceable leg, a disabled gate, or a
- * missing/non-finite ceiling never blocks — the same fail-open semantics as
- * `exceedsExitImpactPct`.
+ * `exit_impact_blocks` (`max_bps * spot < (spot - quoted) * 10000`, here
+ * `cap_units * spot < (spot - quoted) * 10^7` so fractional-basis-point
+ * ceilings keep their exact boundary). A premium (`quoted >= spot`), an
+ * unpriceable leg, a disabled gate, or a missing/non-finite ceiling never
+ * blocks — the same fail-open semantics as `exceedsExitImpactPct`.
  */
 export function exceedsExitImpactFixedUsd(input: {
   readonly quotedOutputAtomic: bigint;
@@ -261,12 +318,8 @@ export function exceedsExitImpactFixedUsd(input: {
 }): boolean {
   if (input.enabled === false) return false;
   if (input.maxPct === undefined || !Number.isFinite(input.maxPct)) return false;
-  const maxBps = Math.round(input.maxPct * 10_000);
-  if (!Number.isFinite(maxBps) || maxBps < 0) return false;
   const { spot, quoted } = exitImpactLegsFixedUsd(input);
-  if (spot === null || spot <= 0n) return false;
-  if (quoted === null || quoted >= spot) return false;
-  return BigInt(maxBps) * spot < (spot - quoted) * 10_000n;
+  return blocksAtFixedUsd(spot, quoted, input.maxPct);
 }
 
 interface ExitImpactQuoteDeps {
@@ -293,6 +346,34 @@ function succeedNull<A>(): Effect.Effect<A | null, never> {
   return Effect.succeed(null);
 }
 
+/** Classify a quoted output against the spot leg: exact integer compare on
+ *  the fixed legs, with the display impact computed alongside. */
+function classifyExitImpactQuote(
+  quote: SwapQuote,
+  buyDecimals: number,
+  probe: ExitImpactProbe,
+  buyPriceUsd: number,
+  maxPct: number | undefined,
+): ExitImpactProbeOutcome {
+  const quotedOutputUsd = atomicAmountToUsd(quote.outAmountAtomic, buyDecimals, buyPriceUsd);
+  const impactPct = computeExitImpactPct(quotedOutputUsd, probe.sellAmountUsd);
+  if (impactPct === null || quotedOutputUsd === null) {
+    return unavailable("quoted output unpriceable");
+  }
+  const legs = exitImpactLegsFixedUsd({
+    quotedOutputAtomic: quote.outAmountAtomic,
+    buyDecimals,
+    buyPriceUsd,
+    spotValueUsd: probe.sellAmountUsd,
+  });
+  if (legs.spot === null || legs.spot <= 0n || legs.quoted === null) {
+    return unavailable("exit-impact legs unpriceable in fixed USD");
+  }
+  return blocksAtFixedUsd(legs.spot, legs.quoted, maxPct)
+    ? { status: "exceeds" as const, impactPct, quotedOutputUsd }
+    : { status: "within" as const, impactPct, quotedOutputUsd };
+}
+
 /** Quote the worst-case sell and classify it. Fails open on every error. */
 export function probeExitImpactQuote(
   deps: ExitImpactQuoteDeps,
@@ -301,7 +382,8 @@ export function probeExitImpactQuote(
 ): Effect.Effect<ExitImpactProbeOutcome, never> {
   return Effect.gen(function* () {
     if (deps.quoteSwap === undefined) return unavailable("no Jupiter quote seam on the adapter");
-    if (probe.buyPriceUsd === null) return unavailable("buy-leg spot price unknown");
+    const buyPriceUsd = probe.buyPriceUsd;
+    if (buyPriceUsd === null) return unavailable("buy-leg spot price unknown");
     const quoteSwap = deps.quoteSwap;
     const sellDecimals = yield* deps
       .getTokenDecimals(probe.sellMint)
@@ -324,25 +406,6 @@ export function probeExitImpactQuote(
       .getTokenDecimals(probe.buyMint)
       .pipe(Effect.catchCause(() => succeedNull<number>()));
     if (buyDecimals === null) return unavailable("buy-leg decimals unavailable");
-    const quotedOutputUsd = atomicAmountToUsd(
-      quote.outAmountAtomic,
-      buyDecimals,
-      probe.buyPriceUsd,
-    );
-    const impactPct = computeExitImpactPct(quotedOutputUsd, probe.sellAmountUsd);
-    if (impactPct === null || quotedOutputUsd === null) {
-      return unavailable("quoted output unpriceable");
-    }
-    const exceeds = exceedsExitImpactFixedUsd({
-      quotedOutputAtomic: quote.outAmountAtomic,
-      buyDecimals,
-      buyPriceUsd: probe.buyPriceUsd,
-      spotValueUsd: probe.sellAmountUsd,
-      maxPct,
-      enabled: true,
-    });
-    return exceeds
-      ? { status: "exceeds" as const, impactPct, quotedOutputUsd }
-      : { status: "within" as const, impactPct, quotedOutputUsd };
+    return classifyExitImpactQuote(quote, buyDecimals, probe, buyPriceUsd, maxPct);
   }).pipe(Effect.catchCause((cause) => Effect.succeed(unavailable(describeCause(cause)))));
 }

@@ -745,7 +745,7 @@
       "spot_value_usd": 865.4730104347691,
       "max_bps": 1,
       "spot_fixed": 865473010434769,
-      "quoted_fixed": 765790643856397,
+      "quoted_fixed": 765790643856398,
       "expectedBlocked": true
     },
     {
@@ -756,7 +756,7 @@
       "spot_value_usd": 803.4742057267576,
       "max_bps": 25,
       "spot_fixed": 803474205726758,
-      "quoted_fixed": 754500944649578,
+      "quoted_fixed": 754500944649579,
       "expectedBlocked": true
     },
     {
@@ -778,7 +778,7 @@
       "spot_value_usd": 845.9785662591457,
       "max_bps": 100,
       "spot_fixed": 845978566259146,
-      "quoted_fixed": 752090613592344,
+      "quoted_fixed": 752090613592365,
       "expectedBlocked": true
     },
     {
@@ -800,7 +800,7 @@
       "spot_value_usd": 328.30349410139024,
       "max_bps": 500,
       "spot_fixed": 328303494101390,
-      "quoted_fixed": 345197044091640,
+      "quoted_fixed": 345197044091639,
       "expectedBlocked": false
     },
     {
@@ -822,7 +822,7 @@
       "spot_value_usd": 793.5001119188964,
       "max_bps": 2500,
       "spot_fixed": 793500111918896,
-      "quoted_fixed": 202061099785987,
+      "quoted_fixed": 202061099785986,
       "expectedBlocked": true
     },
     {
@@ -833,7 +833,7 @@
       "spot_value_usd": 677.0219273930416,
       "max_bps": 10000,
       "spot_fixed": 677021927393042,
-      "quoted_fixed": 428056969807858,
+      "quoted_fixed": 428056969807841,
       "expectedBlocked": false
     },
     {
@@ -844,7 +844,7 @@
       "spot_value_usd": 839.6304676700383,
       "max_bps": 0,
       "spot_fixed": 839630467670038,
-      "quoted_fixed": 562017536386944,
+      "quoted_fixed": 562017536386945,
       "expectedBlocked": true
     },
     {
@@ -910,7 +910,7 @@
       "spot_value_usd": 383.0626183785498,
       "max_bps": 500,
       "spot_fixed": 383062618378550,
-      "quoted_fixed": 236887362358159,
+      "quoted_fixed": 236887362358158,
       "expectedBlocked": true
     },
     {
@@ -921,7 +921,7 @@
       "spot_value_usd": 612.5664831986651,
       "max_bps": 1000,
       "spot_fixed": 612566483198665,
-      "quoted_fixed": 268257891732159,
+      "quoted_fixed": 268257891732160,
       "expectedBlocked": true
     },
     {
@@ -932,7 +932,7 @@
       "spot_value_usd": 631.9407394323498,
       "max_bps": 2500,
       "spot_fixed": 631940739432350,
-      "quoted_fixed": 650518226963339,
+      "quoted_fixed": 650518226963333,
       "expectedBlocked": false
     },
     {
@@ -954,7 +954,7 @@
       "spot_value_usd": 474.02554573118687,
       "max_bps": 0,
       "spot_fixed": 474025545731187,
-      "quoted_fixed": 425762727299456,
+      "quoted_fixed": 425762727299451,
       "expectedBlocked": true
     },
     {
@@ -965,7 +965,7 @@
       "spot_value_usd": 156.79524792265147,
       "max_bps": 1,
       "spot_fixed": 156795247922651,
-      "quoted_fixed": 101166670096168,
+      "quoted_fixed": 101166670096169,
       "expectedBlocked": true
     },
     {
@@ -976,7 +976,7 @@
       "spot_value_usd": 741.3489338662475,
       "max_bps": 25,
       "spot_fixed": 741348933866248,
-      "quoted_fixed": 48906154284930,
+      "quoted_fixed": 48906154284931,
       "expectedBlocked": true
     },
     {
@@ -987,7 +987,7 @@
       "spot_value_usd": 55.25417210254818,
       "max_bps": 50,
       "spot_fixed": 55254172102548,
-      "quoted_fixed": 48892794619325,
+      "quoted_fixed": 48892794619324,
       "expectedBlocked": true
     },
     {
@@ -998,7 +998,7 @@
       "spot_value_usd": 544.3384913466871,
       "max_bps": 100,
       "spot_fixed": 544338491346687,
-      "quoted_fixed": 16290458226144,
+      "quoted_fixed": 16290458226145,
       "expectedBlocked": true
     },
     {
@@ -1031,7 +1031,7 @@
       "spot_value_usd": 840.3176146419719,
       "max_bps": 1000,
       "spot_fixed": 840317614641972,
-      "quoted_fixed": 885979193001814,
+      "quoted_fixed": 885979193001812,
       "expectedBlocked": false
     },
     {
@@ -1053,7 +1053,7 @@
       "spot_value_usd": 513.3732552854344,
       "max_bps": 10000,
       "spot_fixed": 513373255285434,
-      "quoted_fixed": 197636328117493,
+      "quoted_fixed": 197636328117503,
       "expectedBlocked": false
     },
     {
@@ -1086,7 +1086,7 @@
       "spot_value_usd": 528.6874720342457,
       "max_bps": 25,
       "spot_fixed": 528687472034246,
-      "quoted_fixed": 308225796824169,
+      "quoted_fixed": 308225796824168,
       "expectedBlocked": true
     },
     {
@@ -1097,7 +1097,7 @@
       "spot_value_usd": 350.77678869571537,
       "max_bps": 50,
       "spot_fixed": 350776788695715,
-      "quoted_fixed": 59133329961993,
+      "quoted_fixed": 59133329961992,
       "expectedBlocked": true
     },
     {
@@ -1108,7 +1108,7 @@
       "spot_value_usd": 580.118527257815,
       "max_bps": 100,
       "spot_fixed": 580118527257815,
-      "quoted_fixed": 568166757521353,
+      "quoted_fixed": 568166757521352,
       "expectedBlocked": true
     },
     {
@@ -1130,7 +1130,7 @@
       "spot_value_usd": 306.29391115903854,
       "max_bps": 500,
       "spot_fixed": 306293911159039,
-      "quoted_fixed": 291232936049476,
+      "quoted_fixed": 291232936049475,
       "expectedBlocked": false
     },
     {
@@ -1174,7 +1174,7 @@
       "spot_value_usd": 414.76617665216327,
       "max_bps": 0,
       "spot_fixed": 414766176652163,
-      "quoted_fixed": 166363677200504,
+      "quoted_fixed": 166363677200503,
       "expectedBlocked": true
     },
     {
@@ -1218,7 +1218,7 @@
       "spot_value_usd": 103.46710725873709,
       "max_bps": 100,
       "spot_fixed": 103467107258737,
-      "quoted_fixed": 59088435762224,
+      "quoted_fixed": 59088435762222,
       "expectedBlocked": true
     },
     {
@@ -1229,7 +1229,7 @@
       "spot_value_usd": 494.4577759085223,
       "max_bps": 250,
       "spot_fixed": 494457775908522,
-      "quoted_fixed": 80210223876892,
+      "quoted_fixed": 80210223876893,
       "expectedBlocked": true
     },
     {
@@ -1240,7 +1240,7 @@
       "spot_value_usd": 145.3193900566548,
       "max_bps": 500,
       "spot_fixed": 145319390056655,
-      "quoted_fixed": 153352597199647,
+      "quoted_fixed": 153352597199646,
       "expectedBlocked": false
     },
     {
@@ -1273,7 +1273,7 @@
       "spot_value_usd": 849.84123161342,
       "max_bps": 10000,
       "spot_fixed": 849841231613420,
-      "quoted_fixed": 350997012616938,
+      "quoted_fixed": 350997012616926,
       "expectedBlocked": false
     },
     {
@@ -1284,7 +1284,7 @@
       "spot_value_usd": 122.16674889065325,
       "max_bps": 0,
       "spot_fixed": 122166748890653,
-      "quoted_fixed": 105975575322724,
+      "quoted_fixed": 105975575322723,
       "expectedBlocked": true
     },
     {
@@ -1306,7 +1306,7 @@
       "spot_value_usd": 972.0365922302008,
       "max_bps": 25,
       "spot_fixed": 972036592230201,
-      "quoted_fixed": 325380526874997,
+      "quoted_fixed": 325380526874996,
       "expectedBlocked": true
     },
     {
@@ -1317,7 +1317,7 @@
       "spot_value_usd": 795.2892403407022,
       "max_bps": 50,
       "spot_fixed": 795289240340702,
-      "quoted_fixed": 157324538491202,
+      "quoted_fixed": 157324538491201,
       "expectedBlocked": true
     },
     {
@@ -1328,7 +1328,7 @@
       "spot_value_usd": 342.95370270870626,
       "max_bps": 100,
       "spot_fixed": 342953702708706,
-      "quoted_fixed": 213088520111479,
+      "quoted_fixed": 213088520111480,
       "expectedBlocked": true
     },
     {
@@ -1372,7 +1372,7 @@
       "spot_value_usd": 386.303344162181,
       "max_bps": 2500,
       "spot_fixed": 386303344162181,
-      "quoted_fixed": 269993370945043,
+      "quoted_fixed": 269993370945041,
       "expectedBlocked": true
     },
     {
@@ -1405,7 +1405,7 @@
       "spot_value_usd": 884.9415999678895,
       "max_bps": 1,
       "spot_fixed": 884941599967890,
-      "quoted_fixed": 358079001970771,
+      "quoted_fixed": 358079001970772,
       "expectedBlocked": true
     },
     {
@@ -1416,7 +1416,7 @@
       "spot_value_usd": 912.7635705899447,
       "max_bps": 25,
       "spot_fixed": 912763570589945,
-      "quoted_fixed": 216534462068380,
+      "quoted_fixed": 216534462068379,
       "expectedBlocked": true
     },
     {
@@ -1438,7 +1438,7 @@
       "spot_value_usd": 691.3999211974442,
       "max_bps": 100,
       "spot_fixed": 691399921197444,
-      "quoted_fixed": 501687402350831,
+      "quoted_fixed": 501687402350833,
       "expectedBlocked": true
     },
     {
@@ -1449,7 +1449,7 @@
       "spot_value_usd": 132.24711663927883,
       "max_bps": 250,
       "spot_fixed": 132247116639279,
-      "quoted_fixed": 90253993828173,
+      "quoted_fixed": 90253993828182,
       "expectedBlocked": true
     },
     {
@@ -1460,7 +1460,7 @@
       "spot_value_usd": 979.9945840183645,
       "max_bps": 500,
       "spot_fixed": 979994584018365,
-      "quoted_fixed": 1026076265600618,
+      "quoted_fixed": 1026076265600619,
       "expectedBlocked": false
     },
     {
@@ -1482,7 +1482,7 @@
       "spot_value_usd": 353.25651863217354,
       "max_bps": 2500,
       "spot_fixed": 353256518632174,
-      "quoted_fixed": 287097234088778,
+      "quoted_fixed": 287097234088777,
       "expectedBlocked": false
     },
     {
@@ -1493,7 +1493,7 @@
       "spot_value_usd": 797.1945178760216,
       "max_bps": 10000,
       "spot_fixed": 797194517876022,
-      "quoted_fixed": 273790669630634,
+      "quoted_fixed": 273790669630635,
       "expectedBlocked": false
     },
     {
@@ -1515,7 +1515,7 @@
       "spot_value_usd": 544.0560571262613,
       "max_bps": 1,
       "spot_fixed": 544056057126261,
-      "quoted_fixed": 96014262122353,
+      "quoted_fixed": 96014262122352,
       "expectedBlocked": true
     },
     {
@@ -1526,7 +1526,7 @@
       "spot_value_usd": 533.9011836461723,
       "max_bps": 25,
       "spot_fixed": 533901183646172,
-      "quoted_fixed": 337588503909284,
+      "quoted_fixed": 337588503909285,
       "expectedBlocked": true
     },
     {
@@ -1537,7 +1537,7 @@
       "spot_value_usd": 226.99796078260988,
       "max_bps": 50,
       "spot_fixed": 226997960782610,
-      "quoted_fixed": 212943842232013,
+      "quoted_fixed": 212943842232005,
       "expectedBlocked": true
     },
     {
@@ -1559,7 +1559,7 @@
       "spot_value_usd": 223.94735859055072,
       "max_bps": 250,
       "spot_fixed": 223947358590551,
-      "quoted_fixed": 207853205321020,
+      "quoted_fixed": 207853205321017,
       "expectedBlocked": true
     },
     {
@@ -1570,7 +1570,7 @@
       "spot_value_usd": 147.09519248455763,
       "max_bps": 500,
       "spot_fixed": 147095192484558,
-      "quoted_fixed": 97300902986756,
+      "quoted_fixed": 97300902986757,
       "expectedBlocked": true
     },
     {
@@ -1636,7 +1636,7 @@
       "spot_value_usd": 130.2612123284489,
       "max_bps": 25,
       "spot_fixed": 130261212328449,
-      "quoted_fixed": 136316117772312,
+      "quoted_fixed": 136316117772314,
       "expectedBlocked": false
     },
     {
@@ -1669,7 +1669,7 @@
       "spot_value_usd": 614.8550558788702,
       "max_bps": 250,
       "spot_fixed": 614855055878870,
-      "quoted_fixed": 51392659565529,
+      "quoted_fixed": 51392659565530,
       "expectedBlocked": true
     },
     {
@@ -1680,7 +1680,7 @@
       "spot_value_usd": 467.3048552181572,
       "max_bps": 500,
       "spot_fixed": 467304855218157,
-      "quoted_fixed": 312130304797578,
+      "quoted_fixed": 312130304797580,
       "expectedBlocked": true
     },
     {
@@ -1691,7 +1691,7 @@
       "spot_value_usd": 798.8958034077659,
       "max_bps": 1000,
       "spot_fixed": 798895803407766,
-      "quoted_fixed": 293892247073400,
+      "quoted_fixed": 293892247073403,
       "expectedBlocked": true
     },
     {
@@ -1713,7 +1713,7 @@
       "spot_value_usd": 829.0953302597627,
       "max_bps": 10000,
       "spot_fixed": 829095330259763,
-      "quoted_fixed": 543203884448164,
+      "quoted_fixed": 543203884448166,
       "expectedBlocked": false
     },
     {
@@ -1724,7 +1724,7 @@
       "spot_value_usd": 490.9388957042247,
       "max_bps": 0,
       "spot_fixed": 490938895704225,
-      "quoted_fixed": 453475692625817,
+      "quoted_fixed": 453475692625811,
       "expectedBlocked": true
     },
     {
@@ -1746,7 +1746,7 @@
       "spot_value_usd": 357.9271050468087,
       "max_bps": 25,
       "spot_fixed": 357927105046809,
-      "quoted_fixed": 228125035529089,
+      "quoted_fixed": 228125035529084,
       "expectedBlocked": true
     },
     {
@@ -1757,7 +1757,7 @@
       "spot_value_usd": 978.0563771454617,
       "max_bps": 50,
       "spot_fixed": 978056377145462,
-      "quoted_fixed": 322675897721290,
+      "quoted_fixed": 322675897721291,
       "expectedBlocked": true
     },
     {
@@ -1779,7 +1779,7 @@
       "spot_value_usd": 654.591651299037,
       "max_bps": 250,
       "spot_fixed": 654591651299037,
-      "quoted_fixed": 578169040319915,
+      "quoted_fixed": 578169040319916,
       "expectedBlocked": true
     },
     {
@@ -1801,7 +1801,7 @@
       "spot_value_usd": 373.7824317654595,
       "max_bps": 1000,
       "spot_fixed": 373782431765460,
-      "quoted_fixed": 267750271272909,
+      "quoted_fixed": 267750271272903,
       "expectedBlocked": true
     },
     {
@@ -1812,7 +1812,7 @@
       "spot_value_usd": 793.3758135084063,
       "max_bps": 2500,
       "spot_fixed": 793375813508406,
-      "quoted_fixed": 530979371954422,
+      "quoted_fixed": 530979371954423,
       "expectedBlocked": true
     },
     {
@@ -1823,7 +1823,7 @@
       "spot_value_usd": 427.46038930583745,
       "max_bps": 10000,
       "spot_fixed": 427460389305837,
-      "quoted_fixed": 391697340319575,
+      "quoted_fixed": 391697340319574,
       "expectedBlocked": false
     },
     {
@@ -1856,7 +1856,7 @@
       "spot_value_usd": 222.5957745667547,
       "max_bps": 25,
       "spot_fixed": 222595774566755,
-      "quoted_fixed": 78520463967897,
+      "quoted_fixed": 78520463967898,
       "expectedBlocked": true
     },
     {
@@ -1867,7 +1867,7 @@
       "spot_value_usd": 707.1776998052374,
       "max_bps": 50,
       "spot_fixed": 707177699805237,
-      "quoted_fixed": 772796110705790,
+      "quoted_fixed": 772796110705793,
       "expectedBlocked": false
     },
     {
@@ -1878,7 +1878,7 @@
       "spot_value_usd": 690.4285704009235,
       "max_bps": 100,
       "spot_fixed": 690428570400924,
-      "quoted_fixed": 138498221847602,
+      "quoted_fixed": 138498221847607,
       "expectedBlocked": true
     },
     {
@@ -1911,7 +1911,7 @@
       "spot_value_usd": 903.8342047454789,
       "max_bps": 1000,
       "spot_fixed": 903834204745479,
-      "quoted_fixed": 616437124177478,
+      "quoted_fixed": 616437124177481,
       "expectedBlocked": true
     },
     {
@@ -1922,7 +1922,7 @@
       "spot_value_usd": 951.0248371586204,
       "max_bps": 2500,
       "spot_fixed": 951024837158620,
-      "quoted_fixed": 420722327790746,
+      "quoted_fixed": 420722327790749,
       "expectedBlocked": true
     },
     {
@@ -1944,7 +1944,7 @@
       "spot_value_usd": 942.7049455028027,
       "max_bps": 0,
       "spot_fixed": 942704945502803,
-      "quoted_fixed": 430216339369458,
+      "quoted_fixed": 430216339369459,
       "expectedBlocked": true
     },
     {
@@ -1955,7 +1955,7 @@
       "spot_value_usd": 963.1172057623044,
       "max_bps": 1,
       "spot_fixed": 963117205762304,
-      "quoted_fixed": 458081838758220,
+      "quoted_fixed": 458081838758218,
       "expectedBlocked": true
     },
     {
@@ -1966,7 +1966,7 @@
       "spot_value_usd": 874.6068948842585,
       "max_bps": 25,
       "spot_fixed": 874606894884259,
-      "quoted_fixed": 663565445156138,
+      "quoted_fixed": 663565445156136,
       "expectedBlocked": true
     },
     {
@@ -1977,7 +1977,7 @@
       "spot_value_usd": 624.6364712407812,
       "max_bps": 50,
       "spot_fixed": 624636471240781,
-      "quoted_fixed": 548555326223618,
+      "quoted_fixed": 548555326223616,
       "expectedBlocked": true
     },
     {
@@ -1988,7 +1988,7 @@
       "spot_value_usd": 445.4975672457367,
       "max_bps": 100,
       "spot_fixed": 445497567245737,
-      "quoted_fixed": 487280620194421,
+      "quoted_fixed": 487280620194422,
       "expectedBlocked": false
     },
     {
@@ -2010,7 +2010,7 @@
       "spot_value_usd": 329.05906669795513,
       "max_bps": 500,
       "spot_fixed": 329059066697955,
-      "quoted_fixed": 284289053062110,
+      "quoted_fixed": 284289053062109,
       "expectedBlocked": true
     },
     {
@@ -2032,7 +2032,7 @@
       "spot_value_usd": 404.1758288946003,
       "max_bps": 2500,
       "spot_fixed": 404175828894600,
-      "quoted_fixed": 114432195288500,
+      "quoted_fixed": 114432195288499,
       "expectedBlocked": true
     },
     {
@@ -2054,7 +2054,7 @@
       "spot_value_usd": 295.4092304073274,
       "max_bps": 0,
       "spot_fixed": 295409230407327,
-      "quoted_fixed": 309997913603361,
+      "quoted_fixed": 309997913603359,
       "expectedBlocked": false
     },
     {
@@ -2076,7 +2076,7 @@
       "spot_value_usd": 225.65969810076058,
       "max_bps": 25,
       "spot_fixed": 225659698100761,
-      "quoted_fixed": 233804359545171,
+      "quoted_fixed": 233804359545170,
       "expectedBlocked": false
     },
     {
@@ -2109,7 +2109,7 @@
       "spot_value_usd": 457.1160243181512,
       "max_bps": 250,
       "spot_fixed": 457116024318151,
-      "quoted_fixed": 46012764447296,
+      "quoted_fixed": 46012764447297,
       "expectedBlocked": true
     },
     {
@@ -2120,7 +2120,7 @@
       "spot_value_usd": 398.7939472030848,
       "max_bps": 500,
       "spot_fixed": 398793947203085,
-      "quoted_fixed": 286891157685151,
+      "quoted_fixed": 286891157685246,
       "expectedBlocked": true
     },
     {
@@ -2164,7 +2164,7 @@
       "spot_value_usd": 808.5356532279402,
       "max_bps": 0,
       "spot_fixed": 808535653227940,
-      "quoted_fixed": 382818982100800,
+      "quoted_fixed": 382818982100822,
       "expectedBlocked": true
     },
     {
@@ -2219,7 +2219,7 @@
       "spot_value_usd": 689.8921616980806,
       "max_bps": 250,
       "spot_fixed": 689892161698081,
-      "quoted_fixed": 466096704851636,
+      "quoted_fixed": 466096704851639,
       "expectedBlocked": true
     },
     {
@@ -2252,7 +2252,7 @@
       "spot_value_usd": 731.3562675882131,
       "max_bps": 2500,
       "spot_fixed": 731356267588213,
-      "quoted_fixed": 685151791122006,
+      "quoted_fixed": 685151791122003,
       "expectedBlocked": false
     },
     {
@@ -2274,7 +2274,7 @@
       "spot_value_usd": 556.2794787809253,
       "max_bps": 0,
       "spot_fixed": 556279478780925,
-      "quoted_fixed": 454004975043274,
+      "quoted_fixed": 454004975043266,
       "expectedBlocked": true
     },
     {
@@ -2296,7 +2296,7 @@
       "spot_value_usd": 803.598353413865,
       "max_bps": 25,
       "spot_fixed": 803598353413865,
-      "quoted_fixed": 694607152260064,
+      "quoted_fixed": 694607152260065,
       "expectedBlocked": true
     },
     {
@@ -2307,7 +2307,7 @@
       "spot_value_usd": 387.8155658179894,
       "max_bps": 50,
       "spot_fixed": 387815565817989,
-      "quoted_fixed": 53039426744768,
+      "quoted_fixed": 53039426744769,
       "expectedBlocked": true
     },
     {
@@ -2317,7 +2317,7 @@
       "buy_price_usd": 146.01708293895075,
       "spot_value_usd": 992.2670903243124,
       "max_bps": 100,
-      "spot_fixed": 992267090324313,
+      "spot_fixed": 992267090324312,
       "quoted_fixed": 164432598280591,
       "expectedBlocked": true
     },
@@ -2340,7 +2340,7 @@
       "spot_value_usd": 857.1492511425167,
       "max_bps": 500,
       "spot_fixed": 857149251142517,
-      "quoted_fixed": 460058550148173,
+      "quoted_fixed": 460058550148171,
       "expectedBlocked": true
     },
     {
@@ -2351,7 +2351,7 @@
       "spot_value_usd": 911.930253569968,
       "max_bps": 1000,
       "spot_fixed": 911930253569968,
-      "quoted_fixed": 756704595729810,
+      "quoted_fixed": 756704595729818,
       "expectedBlocked": true
     },
     {
@@ -2362,7 +2362,7 @@
       "spot_value_usd": 265.1173696666956,
       "max_bps": 2500,
       "spot_fixed": 265117369666696,
-      "quoted_fixed": 122293711023923,
+      "quoted_fixed": 122293711023922,
       "expectedBlocked": true
     },
     {
@@ -2373,7 +2373,7 @@
       "spot_value_usd": 450.79590631555766,
       "max_bps": 10000,
       "spot_fixed": 450795906315558,
-      "quoted_fixed": 276773087475073,
+      "quoted_fixed": 276773087475071,
       "expectedBlocked": false
     },
     {
@@ -2384,7 +2384,7 @@
       "spot_value_usd": 442.34006123803556,
       "max_bps": 0,
       "spot_fixed": 442340061238036,
-      "quoted_fixed": 284973120097342,
+      "quoted_fixed": 284973120097338,
       "expectedBlocked": true
     },
     {
@@ -2395,7 +2395,7 @@
       "spot_value_usd": 992.6118365684524,
       "max_bps": 1,
       "spot_fixed": 992611836568452,
-      "quoted_fixed": 682144578717997,
+      "quoted_fixed": 682144578717986,
       "expectedBlocked": true
     },
     {
@@ -2406,7 +2406,7 @@
       "spot_value_usd": 518.7566321156919,
       "max_bps": 25,
       "spot_fixed": 518756632115692,
-      "quoted_fixed": 147303962326351,
+      "quoted_fixed": 147303962326352,
       "expectedBlocked": true
     },
     {
@@ -2417,7 +2417,7 @@
       "spot_value_usd": 466.76739331241697,
       "max_bps": 50,
       "spot_fixed": 466767393312417,
-      "quoted_fixed": 349134959292819,
+      "quoted_fixed": 349134959292820,
       "expectedBlocked": true
     },
     {
@@ -2428,7 +2428,7 @@
       "spot_value_usd": 378.73918885178864,
       "max_bps": 100,
       "spot_fixed": 378739188851789,
-      "quoted_fixed": 213406292573055,
+      "quoted_fixed": 213406292573056,
       "expectedBlocked": true
     },
     {
@@ -2461,7 +2461,7 @@
       "spot_value_usd": 984.5189789859578,
       "max_bps": 1000,
       "spot_fixed": 984518978985958,
-      "quoted_fixed": 744994589554985,
+      "quoted_fixed": 744994589554987,
       "expectedBlocked": true
     },
     {
@@ -2483,7 +2483,7 @@
       "spot_value_usd": 981.0254807854071,
       "max_bps": 10000,
       "spot_fixed": 981025480785407,
-      "quoted_fixed": 524106210824041,
+      "quoted_fixed": 524106210824049,
       "expectedBlocked": false
     }
   ]

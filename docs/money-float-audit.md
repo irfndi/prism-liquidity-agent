@@ -109,37 +109,44 @@ in integers:
 
 **F5 — exit-impact entry guard** is the same slice (`engine/exit-impact.ts`):
 
-- `exceedsExitImpactFixedUsd` converts the quoted buy-leg output (atomic at a
-  quantized buy price) and the spot sell value into integer USD in
-  **1e-12-USD units** (`exitImpactLegsFixedUsd`, BigInt, nearest-unit
-  rounding), then applies the exact BigInt inequality
-  `maxBps × spot < (spot − quoted) × 10000` — the Lean twin
-  `exit_impact_blocks` (Kernels.lean) and the Blood kernel
-  `exit_impact_kernels.blood`.
-- The cap is integer **basis points** (`EXIT_IMPACT_MAX_PCT` percent × 10,000,
-  rounded at the config→kernel boundary).
+- `exceedsExitImpactFixedUsd` converts the quoted buy-leg output (atomic at the
+  full-precision buy price) and the spot sell value into integer USD in
+  **1e-12-USD units** (`exitImpactLegsFixedUsd`, BigInt), then applies the exact
+  BigInt inequality `capUnits × spot < (spot − quoted) × 10^7` — equivalent to
+  the Lean twin `exit_impact_blocks` (`max_bps × spot < (spot − quoted) × 10000`)
+  and the Blood kernel `exit_impact_kernels.blood`.
+- The price is NOT rounded into the fixed unit before multiplying: the JS
+  number's shortest round-trip decimal (`digits × 10^exponent`) is multiplied as
+  an exact decimal and only the **final total** is rounded once into 1e-12 USD
+  units. A `1.49e-12` unit price therefore values a quote at `1.49e-12`, never
+  the rounded `1e-12` sentinel.
+- The cap is integer **1e-7 fraction units** (0.001 bp; `EXIT_IMPACT_MAX_PCT`
+  percent × 10^7), so fractional-basis-point ceilings keep their exact boundary
+  (e.g. 0.05004 and 0.05006 are distinct ceilings). Whole-bps caps are the
+  `capUnits = bps × 1000` subset the Blood kernel fixture uses.
 - Premiums (`quoted >= spot`), unpriceable legs, a disabled gate and a
   missing/non-finite ceiling never block — the same fail-open semantics as the
   float gate; the probe still fails OPEN (`unavailable`) on quote failure,
-  missing decimals or unpriceable legs.
+  missing decimals, unpriceable legs, or a fixed-leg conversion that rounds to
+  zero (never a silent `within`).
 - `computeExitImpactPct` / `exceedsExitImpactPct` stay for display (the audit
   `impactPct` in the `[exit-impact]` decision) and the Lean parity test; the
   production probe calls the integer guard.
 
 What is exact and what is not: the *comparison* is exact integer arithmetic on
 the quantized values (BigInt cross-multiplication, no division). The remaining
-projection is price quantization (`priceUsd × 1e12`), which is a rounding at
-the ingestion edge — the same rounding any fixed-point price feed would carry.
-Bit-identical with the float decision on the existing fixture sweep
-(`bench/ax-x-sale-impact-guard.test.ts`: seeded 600-case sweep across 8 caps,
-plus the 15.7% WEIGHTS case, the exact-5% boundary, premium and unpriceable
-legs). The existing settlement rig tests (chunking ½/¼/⅛, dust floor, fail
-open) pass unchanged. F5 carries its own seeded 600-case equivalence sweep
-(`bench/exit-impact.test.ts`: 9 caps, exact boundary one 1e-12 unit below the
-cap, premiums, quoted zero, unpriceable legs, disabled/non-finite caps) and a
-226-row Blood fixture table with the same boundary/field vectors. The binary
-float rounding band (~1e-9 from the cap) is the documented quantization edge;
-integer comparisons are exact there.
+projection is the single rounding of the final total into 1e-12 USD units; the
+price keeps the full precision of its shortest decimal representation. F4's
+sweep (`bench/ax-x-sale-impact-guard.test.ts`: seeded 600-case sweep across 8
+caps, plus the 15.7% WEIGHTS case, the exact-5% boundary, premium and
+unpriceable legs) and the existing settlement rig tests (chunking ½/¼/⅛, dust
+floor, fail open) pass unchanged. F5 carries its own seeded 600-case
+equivalence sweep (`bench/exit-impact.test.ts`: 9 caps, exact boundary one
+1e-12 unit below the cap, low-price full-precision case, fractional-bp
+ceilings, premium, quoted zero, unpriceable legs, fixed-leg conversion
+failure, disabled/non-finite caps) and a 226-row Blood fixture table with the
+same boundary/field vectors. The binary float rounding band (~1e-9 from the
+cap) is the documented quantization edge; integer comparisons are exact there.
 
 Why this and not F1: F1's ratio embeds `sqrt` and a modeled concentration
 multiplier, so making it exact without redefining the IL model is a larger

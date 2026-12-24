@@ -205,6 +205,52 @@ describe("integer exit-impact guard (1e-12 USD fixed legs + bps cap)", () => {
     expect(exceedsExitImpactFixedUsd({ ...field, quotedOutputAtomic: 28_500_000n })).toBe(false);
   });
 
+  it("keeps full price precision: a 1.49e-12 unit price is not rounded to 1e-12", () => {
+    // Spot $10, buyDecimals 6, unit price 1.49e-12, quoted 7e18 atomic = $10.43
+    // (a premium). Rounding the unit price to 1e-12 first would value it at $7
+    // and wrongly block at the 5% cap.
+    const legs = exitImpactLegsFixedUsd({
+      quotedOutputAtomic: 7_000_000_000_000_000_000n,
+      buyDecimals: 6,
+      buyPriceUsd: 1.49e-12,
+      spotValueUsd: 10,
+    });
+    expect(legs.spot).toBe(10_000_000_000_000n);
+    expect(legs.quoted).toBe(10_430_000_000_000n);
+    expect(
+      exceedsExitImpactFixedUsd({
+        quotedOutputAtomic: 7_000_000_000_000_000_000n,
+        buyDecimals: 6,
+        buyPriceUsd: 1.49e-12,
+        spotValueUsd: 10,
+        maxPct: 0.05,
+        enabled: true,
+      }),
+    ).toBe(false);
+  });
+
+  it("preserves fractional-basis-point ceilings at the exact boundary", () => {
+    const spotFixed = 10_000_000_000_000n; // $10.00 in 1e-12 USD units
+    const at = (impact: number) => spotFixed - BigInt(Math.round(impact * 1e13));
+    // 0.05004 (500.4 bps): exactly at the cap passes.
+    expect(
+      exceedsExitImpactFixedUsd(
+        fixedInput({ quotedOutputAtomic: at(0.05004), spotValueUsd: 10, maxPct: 0.05004 }),
+      ),
+    ).toBe(false);
+    // 0.05006 (500.6 bps) must not round up to 0.0501: 0.05008 still blocks.
+    expect(
+      exceedsExitImpactFixedUsd(
+        fixedInput({ quotedOutputAtomic: at(0.05008), spotValueUsd: 10, maxPct: 0.05006 }),
+      ),
+    ).toBe(true);
+    expect(
+      exceedsExitImpactFixedUsd(
+        fixedInput({ quotedOutputAtomic: at(0.05006), spotValueUsd: 10, maxPct: 0.05006 }),
+      ),
+    ).toBe(false);
+  });
+
   it("exact boundary: at the cap passes, one 1e-12 USD unit below blocks", () => {
     const spotFixed = 1_000_000_000_000n; // $1.00 in 1e-12 USD units
     const atCap = spotFixed - (spotFixed * 500n) / 10_000n; // $0.95 = exactly 5%
@@ -373,6 +419,55 @@ describe("probeExitImpactQuote", () => {
       probeExitImpactQuote({ ...deps, quoteSwap }, probe, 0.05),
     );
     expect(outcome.status).toBe("within");
+  });
+
+  it("values a low-price buy leg at full price precision (premium quote is within)", async () => {
+    const { quoteSwap } = fakeQuote(
+      Effect.succeed(
+        quoteFor(
+          {
+            inputMint: MEME_MINT,
+            outputMint: SOL_MINT,
+            amountAtomic: 5_000_000n,
+            slippageBps: 50,
+          },
+          7_000_000_000_000_000_000n,
+        ),
+      ),
+    );
+    const lowPriceProbe = { ...probe, sellAmountUsd: 10, buyPriceUsd: 1.49e-12 };
+    const outcome = await Effect.runPromise(
+      probeExitImpactQuote(
+        { ...deps, quoteSwap, getTokenDecimals: () => Effect.succeed(6) },
+        lowPriceProbe,
+        0.05,
+      ),
+    );
+    expect(outcome.status).toBe("within");
+  });
+
+  it("reports unavailable when the fixed-leg conversion fails", async () => {
+    const { quoteSwap } = fakeQuote(
+      Effect.succeed(
+        quoteFor(
+          {
+            inputMint: MEME_MINT,
+            outputMint: SOL_MINT,
+            amountAtomic: 1_000_000_000n,
+            slippageBps: 50,
+          },
+          0n,
+        ),
+      ),
+    );
+    // A spot value below half a 1e-12 USD fixed unit converts to null; the
+    // guard must fail open as unavailable, not as a silent "within".
+    const tinyProbe = { ...probe, sellAmountUsd: 1e-13, sellPriceUsd: 1e-13 };
+    const outcome = await Effect.runPromise(
+      probeExitImpactQuote({ ...deps, quoteSwap }, tinyProbe, 0.05),
+    );
+    expect(outcome.status).toBe("unavailable");
+    expect(outcome.status === "unavailable" ? outcome.reason : "").toContain("fixed USD");
   });
 
   it("fails open (unavailable) when the quote errors, is absent, or legs are unpriceable", async () => {

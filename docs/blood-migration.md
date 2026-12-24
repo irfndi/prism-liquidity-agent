@@ -429,8 +429,10 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   integer USD in 1e-12 USD units, matching the TS guard `exceedsExitImpactFixedUsd`
   (`engine/exit-impact.ts`, money-float audit F5), which now converts the quoted buy-leg
   output and the spot sell value to fixed 1e-12 USD legs and compares against the integer
-  basis-point cap. The float `computeExitImpactPct`/`exceedsExitImpactPct` stay for display
-  and the Lean parity test; quote failures and unpriceable legs still fail open. Fixtures:
+  basis-point cap (TS keeps fractional-bp ceilings at 1e-7 fraction units; the Blood kernel
+  fixture uses whole-bps caps, the `cap_units = bps × 1000` subset of the same inequality).
+  The float `computeExitImpactPct`/`exceedsExitImpactPct` stay for display and the Lean
+  parity test; quote failures and unpriceable legs still fail open. Fixtures:
   `native/blood/fixtures/exit-impact-cases.json` (226 cases, including the 2026-12-14
   WEIGHTS 15.7% field vector, the exact-cap boundary one 1e-12 USD unit from both sides,
   prefixes, premiums, quoted zero, and unpriceable legs) from
