@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.23.0
+
+### Minor Changes
+
+- c392504: `prism scan-diag` and the `prism backtest` summary now default to their Blood renderers (`native/blood/scan_diag_frame.blood`, `native/blood/backtest_summary_frame.blood`) when the Blood binary resolves, using the same resolution order as `prism tui` (`PRISM_BLOOD_BIN`, bundled `lib/prism-blood-kernels`, `PATH`, then the source parity build). When no binary resolves (or it fails to render), both commands fall back to the TypeScript formatter with one line on stderr; the committed goldens remain unchanged.
+- ddf21eb: Blood is now the only renderer for `prism tui`: the Solid dashboard component tree (now `cli/tui.ts`), its golden harness (scripts/blood/tui-frame.tsx) and the Solid-oracle golden test were deleted, and `@opentui/core`, `@opentui/solid` and `solid-js` are removed from the root project. The golden frames under `native/blood/golden/tui/` stay as the contracts. When the Blood binary does not resolve (or cannot render), `prism tui` exits 1 with an actionable message — reinstall Prism (or set `PRISM_BLOOD_BIN`) in a release install, or run `bun run scripts/blood/parity.ts --build` in a source checkout — and points at `prism watch`. `--renderer solid` now exits 1 naming the removal, and `auto`/`blood` both select Blood.
+- 11741c2: Blood is now the only text renderer for `prism scan-diag` and the `prism backtest` summary: the TypeScript formatter legs, their golden generators, and their TS-oracle tests are deleted, and the committed goldens under `native/blood/golden/` are the contracts. When the Blood binary does not resolve (or cannot render), both commands exit 1 with an actionable message — reinstall Prism (or set `PRISM_BLOOD_BIN`) in a release install, or run `bun run scripts/blood/parity.ts --build` in a source checkout — and point at `--json`, which needs no binary.
+
+### Patch Changes
+
+- 31300d4: Blood kernel lane: port the settlement sale-impact guard (integer-exact in TS since #831) and
+  the epoch-regression integer comparator layer, with fixture tables, parity gate entries,
+  replayed Lean laws and negative controls. No runtime wiring; TypeScript stays the source of
+  truth.
+- 43238dd: `prism tui` now fails honestly when a poll cannot render and no Blood frame has ever rendered: it restores the terminal, prints the repair guidance, and exits 1 instead of sitting on the waiting message. A later render failure still keeps the last good frame when one exists.
+
 ## 0.22.0
 
 ### Minor Changes
