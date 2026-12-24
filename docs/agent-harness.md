@@ -56,7 +56,9 @@ contract update covered by the golden suite.
 `_migrations` max version is newer than the binary's compiled schema
 (`MAX_SUPPORTED_DB_MIGRATION_VERSION`), failing with `SchemaVersionMismatchError`
 and an actionable upgrade message (`prism update`). Fresh/pre-migration
-databases remain compatible.
+databases remain compatible. `PRAGMA user_version` mirrors the highest applied
+migration on every open for foreign readers (the schema contract is documented
+in `docs/schema-contract.md`).
 
 ## Privacy-safe shareable PnL card
 
