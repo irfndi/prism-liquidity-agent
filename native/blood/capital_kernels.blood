@@ -1,0 +1,123 @@
+// Capital-protection exit kernels (integer-exact): position stop-loss (F2) and
+// equity trailing drawdown (F3), docs/money-float-audit.md.
+//
+// Two oracles must agree for this family (no Lean twin exists):
+// - TS oracle: `stopLossBreached` / `trailingDrawdownBreached` in
+//   `engine/capital-exit-guards.ts` (BigInt cross-multiplication over integer USD
+//   in 1e-12 USD units), which engine/risk-service.ts and the live+replay trailing
+//   stop call.
+// - this file
+//
+// Domain: deposited/current/highest/value are non-negative integer USD in 1e-12 USD
+// units (the TS quantization the production guards use), thresholds are integer basis
+// points (1500 = 15%). The comparison is exact:
+//   `part * 10000 > bps * whole`
+// evaluated without overflow via `part = whole - value` and a 10000-split of `whole`,
+// so both factors can use the whole u64 range. A zero whole (missing/non-positive
+// deposit or peak) never fires — the guard is blind there. A value at or above the
+// deposit/peak never fires. Negative USD marks are outside this u64 domain; the TS
+// guard handles them with signed BigInt (real position values are non-negative).
+namespace capital_kernels
+
+/// Exact `part * 10000 > bps * whole` for `bps <= 10000` without u64 overflow.
+fn exceeds_share_bps(part: u64, whole: u64, bps: u64) -> bool {
+    if whole == 0 {
+        return false
+    }
+    if bps > 10_000 {
+        return false
+    }
+    let q = whole / 10_000
+    let r = whole % 10_000
+    let base = bps * q
+    if part <= base {
+        return false
+    }
+    let remainder = (bps * r) / 10_000
+    part - base > remainder
+}
+
+/// Position stop-loss: loss strictly exceeds `stop_bps` (10000 = 100%).
+pub fn stop_loss_breached(deposited_fixed: u64, current_fixed: u64, stop_bps: u64) -> bool {
+    if deposited_fixed == 0 {
+        return false
+    }
+    if current_fixed >= deposited_fixed {
+        return false
+    }
+    exceeds_share_bps(deposited_fixed - current_fixed, deposited_fixed, stop_bps)
+}
+
+/// Trailing drawdown: drawdown from the peak strictly exceeds `threshold_bps`.
+pub fn trailing_drawdown_breached(highest_fixed: u64, value_fixed: u64, threshold_bps: u64) -> bool {
+    if highest_fixed == 0 {
+        return false
+    }
+    if value_fixed >= highest_fixed {
+        return false
+    }
+    exceeds_share_bps(highest_fixed - value_fixed, highest_fixed, threshold_bps)
+}
+
+@derive(std.Json)
+pub struct CapitalCase {
+    pub name: str,
+    pub deposited_usd: f64,
+    pub current_usd: f64,
+    pub highest_usd: Option<f64>,
+    pub stop_loss_pct: f64,
+    pub trailing_stop_pct: f64,
+    pub stop_deposited_fixed: u64,
+    pub stop_current_fixed: u64,
+    pub stop_bps: u64,
+    pub trailing_highest_fixed: u64,
+    pub trailing_value_fixed: u64,
+    pub trailing_bps: u64,
+    pub expected_stop_fires: bool,
+    pub expected_trailing_fires: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<CapitalCase>,
+}
+
+fn emit_row(c: CapitalCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":\"")
+    out.push_str(c.name)
+    out.push_str("\",\"stop_fires\":")
+    if stop_loss_breached(c.stop_deposited_fixed, c.stop_current_fixed, c.stop_bps) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"trailing_fires\":")
+    if trailing_drawdown_breached(
+        c.trailing_highest_fixed,
+        c.trailing_value_fixed,
+        c.trailing_bps,
+    ) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

@@ -1,4 +1,5 @@
 import { evaluateRisk, type RiskConfig } from "../risk-service.js";
+import { trailingDrawdownBreached } from "../capital-exit-guards.js";
 import type { ActionType, AgentDecision, PoolMetrics, Position, SignalWeights } from "../types.js";
 import { hasMeasuredFees, hasMeasuredVolume } from "../types.js";
 import type { RiskContext } from "../services.js";
@@ -955,20 +956,16 @@ function resolveTrailingStop(
     position.highestValueUsd,
     position.depositedUsd,
   );
-  const isLaunch = position.positionMode === "launch";
-  const breachCount = nextTrailingBreachCount(
-    isLaunch,
-    drawdown > input.trailingStopPct,
-    input.trailingBreachCount ?? 0,
-  );
-  const requiredCycles = resolveConfirmCycles(input);
-  const fires = trailingStopFires({
-    isLaunch,
-    drawdown,
-    thresholdPct: input.trailingStopPct,
-    breaches: breachCount,
-    requiredCycles,
+  const breached = trailingDrawdownBreached({
+    currentValueUsd: equityValueUsd,
+    highestValueUsd: position.highestValueUsd,
+    depositedUsd: position.depositedUsd,
+    trailingStopPct: input.trailingStopPct,
   });
+  const isLaunch = position.positionMode === "launch";
+  const breachCount = nextTrailingBreachCount(isLaunch, breached, input.trailingBreachCount ?? 0);
+  const requiredCycles = resolveConfirmCycles(input);
+  const fires = !isLaunch && breached && breachCount >= requiredCycles;
   return {
     reason: fires
       ? taggedExitReason(

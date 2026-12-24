@@ -1,8 +1,9 @@
 # Money float audit: where the engine crosses from integers to JS floats
 
-Status: audit of the TypeScript money/decision path (2026-12-24), plus two
+Status: audit of the TypeScript money/decision path (2026-12-24), plus the
 shipped integer-exact slices (the settlement sale-impact guard, F4, the
-volume-authenticity floor compare, F6, and the exit-impact entry guard, F5). This is the
+volume-authenticity floor compare, F6, the exit-impact entry guard, F5, and the
+F2/F3 capital-protection exits). This is the
 gate named in [`docs/blood-migration.md`](blood-migration.md): a Blood host has
 nothing integer-exact to diff against until the values the decisions compare
 are themselves exact. This document enumerates every float-derived value that
@@ -35,8 +36,8 @@ where one exists.
 | # | Value | Source | Current precision | Decision(s) that read it | Kernel | Risk |
 |---|---|---|---|---|---|---|
 | F1 | `feeIlRatio` | computed: `fees24hUsd / estimateDailyIlUsd` (`engine/strategy-service.ts:209-213`, `197-206`) | double over IL from `impermanentLossFraction(priceRatio)` (`:49`, `sqrt`), `cyclesPerDay`, concentration multiplier | **EXIT** `feeIlExitFires` (`feeIlRatio < 0.5`, `engine/fee-il-exit.ts:62`); **ENTER** `[fee-il-gate]` `feeIlRatio < minFeeIlRatio` (`engine/cycle/live-entry-gates.ts:851`); candidate gate `feeIlRatio > minFeeIlRatio × 1.5` (`engine/strategy-service.ts:1445+`) | Lean `fee_exit_fires` (ratio ×100) | **1 — capital-protection EXIT** |
-| F2 | `lossPct` (position) | computed: `(currentValueUsd − depositedUsd) / depositedUsd` | double from USD | **EXIT** stop-loss `lossPct < −stopLossPct` (`engine/risk-service.ts:242`) | — | **2 — capital-protection EXIT** |
-| F3 | equity drawdown | computed: `(highestValueUsd − value) / highestValueUsd`; `highestValueUsd` persisted `REAL` | double | **EXIT** trailing stop `drawdown > trailingStopPct` (`engine/cycle/live-exit-evaluation.ts:1324`) | — | **3 — capital-protection EXIT** |
+| F2 | `lossPct` (position) | computed `(currentValueUsd − depositedUsd) / depositedUsd` for display; the decision is integer-exact in `engine/capital-exit-guards.ts` (`stopLossBreached`, 1e-12 USD BigInt) | integer USD 1e-12 + bps | **EXIT** stop-loss `(deposited − current) × 10000 > stopBps × deposited` (`engine/risk-service.ts` calls the guard) | Blood `stop_loss_breached` | **2 — capital-protection EXIT** |
+| F3 | equity drawdown | computed `(highestValueUsd − value) / highestValueUsd` for display; the decision is integer-exact in `engine/capital-exit-guards.ts` (`trailingDrawdownBreached`, 1e-12 USD BigInt); `highestValueUsd` persisted `REAL` is quantized once | integer USD 1e-12 + bps | **EXIT** trailing stop `(highest − value) × 10000 > thresholdBps × highest` (`engine/cycle/live-exit-evaluation.ts` and replay `engine/cycle/evaluate-pool.ts` call the guard) | Blood `trailing_drawdown_breached` | **3 — capital-protection EXIT** |
 | F4 | settlement sale shortfall | computed: `(spotUsd − quotedUsd) / spotUsd` from `atomicUsd` (`engine/autonomous/settlement-execution.ts`, was `:112-125`) | double | **money movement**: guard compares `shortfall > SETTLEMENT_MAX_IMPACT_PCT` and chunks the sale (½, ¼, ⅛ probes) | Lean `settlement_shortfall_bps` / `settlement_shortfall_blocks` | **4 — moves actual money** |
 | F5 | exit-impact `impactPct` | computed: `1 − quotedUsd / spotUsd` (`engine/exit-impact.ts`) | **integer** 1e-12 USD legs + bps cap (`exceedsExitImpactFixedUsd`); float `impactPct` kept for display | **ENTER skip** `EXIT_IMPACT_MAX_PCT` (hot/launch lanes) | Lean/Blood `exit_impact_blocks` | 5 — skips an entry |
 | F6 | `volumeAuthenticity` | `scoreMilli` integer sum → `Math.max(0, scoreMilli) / 1000` (`engine/strategy-service.ts:434-476`) | **integer milli** end-to-end through the gate (`volumeAuthFloorMilli` / `volumeAuthMeetsFloor` in `engine/volume-auth-floor.ts`) | **ENTER** `volumeAuth >= minVolumeAuth` integer compare, EXIT/pre-filter below-threshold compare | Lean twin of the tier ladder + `candidate_gates` / `volume_auth_fires`; Blood `volume-auth` family | 6 — ENTER only |
@@ -153,6 +154,39 @@ multiplier, so making it exact without redefining the IL model is a larger
 change; F4 is already a two-value ratio with atomic bigints at both ends and
 a single guard constant.
 
+### Capital-protection exits (F2, F3)
+
+The two capital-protection EXITs now compare in integers too:
+
+- `engine/capital-exit-guards.ts` quantizes the USD readings once into integer
+  USD in **1e-12-USD units** (the same scale as the settlement guard) and the
+  configured fraction into integer **basis points** (`stopLossPct × 10000`,
+  `trailingStopPct × 10000`, rounded at the config→kernel boundary). The guards
+  are exact BigInt cross-multiplications with no division:
+  `(deposited − current) × 10000 > stopBps × deposited` (F2) and
+  `(highest − value) × 10000 > thresholdBps × highest` (F3). Thresholds stay
+  strict (`>`), as in the float comparisons.
+- Short-circuit and unknown-input semantics are unchanged: a missing/non-positive
+  deposit short-circuits the stop-loss; a missing peak falls back to the deposit
+  and a non-positive peak reads zero drawdown, both exactly as
+  `computeTrailingDrawdown` did. Both the live trailing stop and the replay
+  evaluator call the one guard; the float ratio remains only for the reasoning
+  string.
+- The Blood kernel family `capital` carries both comparisons
+  (`native/blood/capital_kernels.blood`), with 324 fixture rows regenerated from
+  the TS oracle (`scripts/blood/gen-capital-fixtures.ts`) and parity in
+  `scripts/blood/parity.ts`. The split-multiply split keeps the u64 kernel exact
+  up to the full u64 domain (a $10,000 ticket included); no Lean twin exists for
+  these two comparisons.
+- Equivalence: a seeded 6000-point stop-loss sweep and 6000-point trailing sweep
+  (`bench/capital-exit-guards.test.ts`, plus 2000 equity-stock cases) match the
+  float guards everywhere outside the 1e-12 USD quantization grain
+  (`|part × 10000 − bps × whole| / 10000 ≤ 2` fixed units). The three deliberate
+  differences: non-finite readings fail closed (the float guard can fire on
+  `-Infinity`), a configured fraction finer than one basis point is rounded to
+  the nearest bps, and a deposit below half a fixed unit quantizes to blind. Real
+  configs are bps-exact (0.15 → 1500 bps) and real USD readings are finite.
+
 ## 5. What is not integer-exact without a schema/contract change
 
 - **Prices (all rows).** Every USD value is `atomic × price`; prices arrive as
@@ -188,10 +222,14 @@ a single guard constant.
   `bench/cooldown-density.test.ts`); the exact-rational result rounds up to the
   next whole millisecond, so the float reference differs only by a fractional
   ms and by one-ulp whole-ms boundaries (same file).
-- **Sizing / entry impact / stop levels (F2, F3, F10, F11)** are quotients
-  of two or more float USD values; each needs the same cents-at-ingestion
-  contract before the gate can be exact. (F5's *comparison* is now exact over
-  quantized legs — see §4 — but its inputs are still float USD prices.)
+- **F2/F3 (stop-loss and trailing drawdown) quantize at the guard boundary**
+  (1e-12 USD + bps), so the comparison is exact but the USD readings themselves
+  are still doubles projected onto that grid; a fixed-point ingestion contract
+  would remove even that projection.
+- **Sizing / entry impact / stop levels (F5, F10, F11)** are quotients of two
+  or more float USD values; each needs the same cents-at-ingestion contract
+  before the gate can be exact. (F5's *comparison* is now exact over quantized
+  legs — see §4 — but its inputs are still float USD prices.)
 
 ## 6. Method
 
@@ -202,7 +240,9 @@ a single guard constant.
   `engine/strategy-service.ts` for the derived metrics.
 - Risk is stated as: does a 1e-9 perturbation flip the comparison (distance to
   threshold), and what consequential action does that comparison gate.
-- The slice's fixtures are the existing settlement tests plus the new
-  integer-guard tests in `bench/ax-x-sale-impact-guard.test.ts`. The Blood
-  lane's fixture gate (`bun run verify:blood`) is unaffected — this slice adds
-  a TS kernel twin of `settlement_shortfall_blocks`, it does not wire Blood.
+- The F4 slice's fixtures are the existing settlement tests plus the new
+  integer-guard tests in `bench/ax-x-sale-impact-guard.test.ts`. The F2/F3
+  slice's are the seeded equivalence sweeps in `bench/capital-exit-guards.test.ts`
+  and the 324-row fixture in `native/blood/fixtures/capital-exit-cases.json`
+  (`bun run verify:blood`). Neither slice wires Blood into the runtime; TS
+  remains the source of truth.

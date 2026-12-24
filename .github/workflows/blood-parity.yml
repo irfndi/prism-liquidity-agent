@@ -20,6 +20,7 @@ on:
       - ".github/workflows/blood-parity.yml"
       - "engine/pool-score.ts"
       - "engine/autonomous/settlement-execution.ts"
+      - "engine/capital-exit-guards.ts"
       - "engine/epoch-regression.ts"
       - "engine/exit-impact.ts"
       - "engine/deploy-epochs.ts"
@@ -115,6 +116,7 @@ jobs:
           bun run scripts/blood/gen-shortfall-fixtures.ts
           bun run scripts/blood/gen-volume-auth-fixtures.ts
           bun run scripts/blood/gen-exit-impact-fixtures.ts
+          bun run scripts/blood/gen-capital-fixtures.ts
           bun run scripts/blood/gen-epoch-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
