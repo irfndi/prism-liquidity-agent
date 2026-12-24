@@ -111,6 +111,20 @@ describe("deploy epoch markers", () => {
     ]);
   });
 
+  it("opens an epoch for the first stamped deploy after an unstamped marker", async () => {
+    const live = await recordSequence([
+      // A marker written before deploy identity was stamped carries no sha.
+      { prismVersion: "0.21.0", gitSha: null, bundleSha: null, now: T0 },
+      // Still unstamped: the version decides, so an unknown build never flaps.
+      { prismVersion: "0.21.0", gitSha: null, bundleSha: null, now: T0 + 60_000 },
+      // First boot that knows what it runs is a deploy, not a repeat.
+      { prismVersion: "0.21.0", gitSha: "c4e64021", bundleSha: "6e29412c", now: T0 + DAY_MS },
+      // Same build again: no new epoch.
+      { prismVersion: "0.21.0", gitSha: "c4e64021", bundleSha: "6e29412c", now: T0 + 2 * DAY_MS },
+    ]);
+    expect(live.written).toEqual([true, false, true, false]);
+  });
+
   it("reads a stamped bundle sha, and records null when the deploy stamps none", async () => {
     expect(
       await recordDetectedSha({ env: { PRISM_BUNDLE_SHA: "6ABEA7C8" }, repoRoot: emptyDir() }),

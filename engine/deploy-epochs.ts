@@ -213,6 +213,13 @@ function shaChanged(previous: string | null, next: string | null): boolean {
 function startsNewDeployEpoch(previous: DeployEpochMarker | null, next: ReleaseIdentity): boolean {
   if (previous === null) return true;
   if (previous.prismVersion !== next.prismVersion) return true;
+  // A marker recorded before deploy identity was ever stamped carries no sha at
+  // all: the first boot that does carry one is a real deploy, not a repeat of
+  // that unknown build. Without this the null-vs-sha comparison below can never
+  // open an epoch, and every later deploy stays fused into the unstamped one.
+  if (previous.gitSha === null && previous.bundleSha === null) {
+    return next.gitSha !== null || next.bundleSha !== null;
+  }
   return shaChanged(previous.gitSha, next.gitSha) || shaChanged(previous.bundleSha, next.bundleSha);
 }
 
