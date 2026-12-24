@@ -4,6 +4,7 @@
  */
 
 import { setBoundedMap, trimOldestMapEntries } from "../bounded-collections.js";
+import { trailingDrawdownBreached } from "../capital-exit-guards.js";
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
@@ -1325,7 +1326,12 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         pos.highestValueUsd,
         pos.depositedUsd,
       );
-      const breached = drawdown > rt.config.trailingStopPct;
+      const breached = trailingDrawdownBreached({
+        currentValueUsd: equityValueUsd,
+        highestValueUsd: pos.highestValueUsd,
+        depositedUsd: pos.depositedUsd,
+        trailingStopPct: rt.config.trailingStopPct,
+      });
       const breaches = trackTrailingBreach(breached);
       if (breached && breaches >= rt.config.trailingStopConfirmCycles) {
         return {

@@ -57,6 +57,12 @@ import {
 } from "../../engine/epoch-regression.js";
 import { exceedsExitImpactFixedUsd, exitImpactLegsFixedUsd } from "../../engine/exit-impact.js";
 import { epochSampleComparable } from "../../engine/deploy-epochs.js";
+import {
+  stopLossBreached,
+  stopLossFixedLegs,
+  trailingDrawdownBreached,
+  trailingDrawdownFixedLegs,
+} from "../../engine/capital-exit-guards.js";
 import type { ConfigHistoryEvent } from "../../engine/config-history.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -818,6 +824,130 @@ const exitImpact = {
   },
 };
 
+// ─── Family: capital-protection exits (integer-exact F2/F3) ─────────────────
+
+const capitalCase = z.object({
+  name: z.string(),
+  deposited_usd: z.number(),
+  current_usd: z.number(),
+  highest_usd: z.number().nullable(),
+  stop_loss_pct: z.number(),
+  trailing_stop_pct: z.number(),
+  stop_deposited_fixed: z.number(),
+  stop_current_fixed: z.number(),
+  stop_bps: z.number(),
+  trailing_highest_fixed: z.number(),
+  trailing_value_fixed: z.number(),
+  trailing_bps: z.number(),
+  expected_stop_fires: z.boolean(),
+  expected_trailing_fires: z.boolean(),
+});
+
+const capitalRow = z.object({
+  name: z.string(),
+  stop_fires: z.boolean(),
+  trailing_fires: z.boolean(),
+});
+
+type CapitalCase = z.infer<typeof capitalCase>;
+type CapitalRow = z.infer<typeof capitalRow>;
+
+interface CapitalExpectation {
+  readonly stopDepositedFixed: number;
+  readonly stopCurrentFixed: number;
+  readonly stopBps: number;
+  readonly trailingHighestFixed: number;
+  readonly trailingValueFixed: number;
+  readonly trailingBps: number;
+  readonly stopFires: boolean;
+  readonly trailingFires: boolean;
+}
+
+function nonNegativeLeg(value: bigint | null): number {
+  return value !== null && value > 0n ? Number(value) : 0;
+}
+
+function capitalExpect(c: CapitalCase): CapitalExpectation {
+  const stopLegs = stopLossFixedLegs({
+    currentValueUsd: c.current_usd,
+    depositedUsd: c.deposited_usd,
+    stopLossPct: c.stop_loss_pct,
+  });
+  const trailLegs = trailingDrawdownFixedLegs({
+    currentValueUsd: c.current_usd,
+    highestValueUsd: c.highest_usd,
+    depositedUsd: c.deposited_usd,
+    trailingStopPct: c.trailing_stop_pct,
+  });
+  return {
+    stopDepositedFixed: nonNegativeLeg(stopLegs.depositedFixed),
+    stopCurrentFixed: nonNegativeLeg(stopLegs.currentFixed),
+    stopBps: stopLegs.stopBps !== null ? Number(stopLegs.stopBps) : 0,
+    trailingHighestFixed: nonNegativeLeg(trailLegs.highestFixed),
+    trailingValueFixed: nonNegativeLeg(trailLegs.valueFixed),
+    trailingBps: trailLegs.thresholdBps !== null ? Number(trailLegs.thresholdBps) : 0,
+    stopFires: stopLossBreached({
+      currentValueUsd: c.current_usd,
+      depositedUsd: c.deposited_usd,
+      stopLossPct: c.stop_loss_pct,
+    }),
+    trailingFires: trailingDrawdownBreached({
+      currentValueUsd: c.current_usd,
+      highestValueUsd: c.highest_usd,
+      depositedUsd: c.deposited_usd,
+      trailingStopPct: c.trailing_stop_pct,
+    }),
+  };
+}
+
+const capital = {
+  id: "capital",
+  fixture: "fixtures/capital-exit-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z.object({ cases: z.array(capitalCase).min(1) }).safeParse(JSON.parse(text));
+    if (!parsed.success) return [`capital fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.cases) {
+      const want = capitalExpect(c);
+      const fields: ReadonlyArray<readonly [string, unknown, unknown]> = [
+        ["stopDepositedFixed", want.stopDepositedFixed, c.stop_deposited_fixed],
+        ["stopCurrentFixed", want.stopCurrentFixed, c.stop_current_fixed],
+        ["stopBps", want.stopBps, c.stop_bps],
+        ["trailingHighestFixed", want.trailingHighestFixed, c.trailing_highest_fixed],
+        ["trailingValueFixed", want.trailingValueFixed, c.trailing_value_fixed],
+        ["trailingBps", want.trailingBps, c.trailing_bps],
+        ["stopFires", want.stopFires, c.expected_stop_fires],
+        ["trailingFires", want.trailingFires, c.expected_trailing_fires],
+      ];
+      for (const [field, now, stored] of fields) {
+        if (now !== stored)
+          stale.push(`${c.name}.${field}: TS now ${String(now)}, fixture ${String(stored)}`);
+      }
+    }
+    return stale;
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(capitalCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(capitalRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`capital blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: CapitalRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      const want = capitalExpect(c);
+      const diffs: Diff[] = [];
+      if (got.stop_fires !== want.stopFires)
+        diffs.push(`${c.name}.stop_fires: blood ${got.stop_fires} ts ${want.stopFires}`);
+      if (got.trailing_fires !== want.trailingFires)
+        diffs.push(
+          `${c.name}.trailing_fires: blood ${got.trailing_fires} ts ${want.trailingFires}`,
+        );
+      return diffs;
+    });
+  },
+};
+
 // ─── Family: epoch-regression comparator (integer layer) ────────────────────
 
 const epochCase = z.object({
@@ -1025,6 +1155,7 @@ const FAMILIES = [
   shortfall,
   volumeAuth,
   exitImpact,
+  capital,
   epoch,
 ];
 

@@ -9,6 +9,7 @@ import type {
   RebalanceParams,
 } from "./types.js";
 import { shouldHoldForRecovery } from "./strategy-service.js";
+import { stopLossBreached } from "./capital-exit-guards.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { isScaleInRebalance } from "./launch-position.js";
 import { assertFinitePositive } from "./invariants.js";
@@ -238,8 +239,14 @@ function checkStopLossGate(
   if (!pos || pos.depositedUsd <= 0) {
     return null;
   }
-  const lossPct = (pos.currentValueUsd - pos.depositedUsd) / pos.depositedUsd;
-  if (lossPct < -riskConfig.stopLossPct) {
+  if (
+    stopLossBreached({
+      currentValueUsd: pos.currentValueUsd,
+      depositedUsd: pos.depositedUsd,
+      stopLossPct: riskConfig.stopLossPct,
+    })
+  ) {
+    const lossPct = (pos.currentValueUsd - pos.depositedUsd) / pos.depositedUsd;
     return {
       approved: false,
       reason: `Stop-loss triggered: position loss ${(Math.abs(lossPct) * 100).toFixed(1)}% exceeds ${(riskConfig.stopLossPct * 100).toFixed(0)}%`,

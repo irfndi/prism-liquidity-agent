@@ -679,3 +679,78 @@ test "volume auth: pass and fire are complementary for measured prints" (seed: u
     assert volume_auth_kernels.volume_auth_fires(true, score, floor) == (score < floor)
     assert volume_auth_kernels.volume_auth_meets_floor(true, score, floor) != volume_auth_kernels.volume_auth_fires(true, score, floor)
 }
+
+// Capital-protection exit kernels (F2 stop-loss / F3 trailing drawdown),
+// docs/money-float-audit.md. USD is integer 1e-12-USD units, caps are bps.
+test "stop-loss: blind deposit never fires" {
+    assert !capital_kernels.stop_loss_breached(0, 1_000, 1500)
+    assert !capital_kernels.stop_loss_breached(0, 0, 0)
+}
+
+test "stop-loss: at or above the deposit never fires" {
+    assert !capital_kernels.stop_loss_breached(100_000, 100_000, 1500)
+    assert !capital_kernels.stop_loss_breached(100_000, 110_000, 1500)
+}
+
+test "stop-loss: exact threshold holds and one unit further fires" {
+    assert !capital_kernels.stop_loss_breached(100_000_000_000_000, 85_000_000_000_000, 1500)
+    assert capital_kernels.stop_loss_breached(100_000_000_000_000, 84_999_999_999_999, 1500)
+}
+
+test "stop-loss: zero cap fires on any loss and a full cap is strict at zero" {
+    assert !capital_kernels.stop_loss_breached(100_000_000_000_000, 100_000_000_000_000, 0)
+    assert capital_kernels.stop_loss_breached(100_000_000_000_000, 99_999_999_999_999, 0)
+    assert !capital_kernels.stop_loss_breached(100_000_000_000_000, 0, 10_000)
+}
+
+test "stop-loss: a $10,000 ticket stays exact without overflow" {
+    let deposit = 10_000_000_000_000_000
+    assert !capital_kernels.stop_loss_breached(deposit, 8_500_000_000_000_000, 1500)
+    assert capital_kernels.stop_loss_breached(deposit, 8_499_999_999_999_999, 1500)
+}
+
+test "stop-loss: only a strictly exceeding loss fires" (seed: u64, mut random: std.Tape) {
+    let deposited = (1 + random.pick(1_000_000_000)) * 10_000
+    let bps = random.pick(10_001)
+    let boundary = (deposited * (10_000 - bps)) / 10_000
+    assert !capital_kernels.stop_loss_breached(deposited, boundary, bps)
+    if boundary > 0 {
+        assert capital_kernels.stop_loss_breached(deposited, boundary - 1, bps)
+    }
+}
+
+test "trailing drawdown: blind peak never fires" {
+    assert !capital_kernels.trailing_drawdown_breached(0, 0, 1000)
+    assert !capital_kernels.trailing_drawdown_breached(0, 1_000, 1000)
+}
+
+test "trailing drawdown: at or above the peak never fires" {
+    assert !capital_kernels.trailing_drawdown_breached(100_000, 100_000, 1000)
+    assert !capital_kernels.trailing_drawdown_breached(100_000, 110_000, 1000)
+}
+
+test "trailing drawdown: exact threshold holds and one unit further fires" {
+    assert !capital_kernels.trailing_drawdown_breached(100_000_000_000_000, 90_000_000_000_000, 1000)
+    assert capital_kernels.trailing_drawdown_breached(100_000_000_000_000, 89_999_999_999_999, 1000)
+}
+
+test "trailing drawdown: a full cap never trips on a non-negative value" {
+    assert !capital_kernels.trailing_drawdown_breached(100_000, 0, 10_000)
+    assert !capital_kernels.trailing_drawdown_breached(100_000, 1, 10_000)
+}
+
+test "trailing drawdown: a $10,000 peak stays exact without overflow" {
+    let highest = 10_000_000_000_000_000
+    assert !capital_kernels.trailing_drawdown_breached(highest, 9_000_000_000_000_000, 1000)
+    assert capital_kernels.trailing_drawdown_breached(highest, 8_999_999_999_999_999, 1000)
+}
+
+test "trailing drawdown: only a strictly exceeding drawdown fires" (seed: u64, mut random: std.Tape) {
+    let highest = (1 + random.pick(1_000_000_000)) * 10_000
+    let bps = random.pick(10_001)
+    let boundary = (highest * (10_000 - bps)) / 10_000
+    assert !capital_kernels.trailing_drawdown_breached(highest, boundary, bps)
+    if boundary > 0 {
+        assert capital_kernels.trailing_drawdown_breached(highest, boundary - 1, bps)
+    }
+}

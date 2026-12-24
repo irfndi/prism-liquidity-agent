@@ -491,21 +491,54 @@ Measured on this box after the widening: **1,629 fixture rows across nine kernel
 (312 + 103 + 530 + 76 + 19 + 66 + 41 + 256 + 226) plus the three frame families; `blood test`
 78 tests pass, `blood lint` 0 findings; parity run ≈0.5 s wall including the build check.
 
+### Capital-protection exit kernels (F2, F3)
+
+The two capital-protection EXIT comparisons moved to integers first and then to Blood
+(docs/money-float-audit.md §4):
+
+- `engine/capital-exit-guards.ts` — `stopLossBreached` (position stop-loss, called by
+  `engine/risk-service.ts`) and `trailingDrawdownBreached` (equity trailing drawdown, called by
+  the live `engine/cycle/live-exit-evaluation.ts` and replay `engine/cycle/evaluate-pool.ts`).
+  USD readings are quantized once into 1e-12-USD integer units, thresholds into integer bps,
+  and compared by exact BigInt cross-multiplication. Short-circuit semantics are unchanged
+  (missing/non-positive deposit is blind; a missing peak falls back to the deposit; a
+  non-positive peak reads zero drawdown). The float ratio is kept for display only.
+- `native/blood/capital_kernels.blood` — `stop_loss_breached` and
+  `trailing_drawdown_breached`, using a 10000-split multiply that stays exact across the full
+  u64 range (the cross-product overflows a naïve u64 on a $10,000 ticket at 1e-12 USD units).
+  No Lean twin exists for these two comparisons.
+- Fixtures: `native/blood/fixtures/capital-exit-cases.json` (324 cases from
+  `scripts/blood/gen-capital-fixtures.ts`, covering the exact threshold from both sides,
+  fractional remainders mod 10000, missing/non-positive peaks, zero thresholds, gains, and a
+  $10,000 boundary in the property tests).
+- Equivalence sweeps: `bench/capital-exit-guards.test.ts` — 6000 seeded stop-loss points and
+  6000 seeded trailing points (including persisted `REAL` peaks) plus 2000 equity-stock cases;
+  float and integer agree outside the 1e-12 USD quantization grain, and the three deliberate
+  differences (non-finite readings fail closed, sub-bps thresholds round to the nearest bps,
+  sub-half-unit deposits are blind) are pinned explicitly.
+- Negative controls: flipping the remainder comparison to `>=` turns 4 of 324 rows red;
+  changing the bps split divisor to 9000 turns 97 of 324 rows red. Both revert to green.
+
+Measured after this addition: **1,953 fixture rows across ten kernel families**
+(1,629 + 324) plus the three frame families; `blood test` 90 tests pass, `blood lint`
+0 findings.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
-  `epoch`, `exit-impact`, `tui`, `scan-diag`, `backtest-summary`), each a pure `str -> str`
-  transform over its fixture.
-- `native/blood/kernel_tests.blood` — 78 named tests: the Lean laws for every ported kernel
+  `capital`, `epoch`, `exit-impact`, `tui`, `scan-diag`, `backtest-summary`), each a pure
+  `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 90 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
   and fails closed when `BLOOD_PARITY_REQUIRED=1`. Negative controls pass: mutating one tier
   constant, one breaker comparison, one chunk divisor, the shortfall cap constant, the epoch
-  window boundary, the config-start sort, the low-yield band edge or the exit-impact cap
-  constant each turns the gate red (40, 9, 160, 3, 1, 4, 8 and 12 rows respectively); the
-  volume-auth floor control turns every measured at-floor row red.
+  window boundary, the config-start sort, the low-yield band edge, the exit-impact cap
+  constant, the capital remainder comparison or the capital bps split divisor each turns the
+  gate red (40, 9, 160, 3, 1, 4, 8, 12, 4 and 97 rows respectively); the volume-auth floor
+  control turns every measured at-floor row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -515,9 +548,10 @@ The TS seams this gates are the live functions, exported rather than duplicated:
 module-private `penaltyTiers` and extracted from `finalScoreOf`, same code the score path
 calls), the already-exported `engine/cooldown.ts`, `engine/pool-pnl-kill-switch.ts` and
 `engine/autonomous/settlement-execution.ts` helpers, plus `settlementLegsFixedUsd` (the
-1e-12 USD quantization extracted from `settlementShortfallBlocks`), the volume-auth floor
-helpers `volumeAuthFloorMilli` / `volumeAuthMeetsFloor` / `volumeAuthBelowFloor` in
-`engine/volume-auth-floor.ts`, and the epoch comparator
+1e-12 USD quantization extracted from `settlementShortfallBlocks`), the capital-exit guards
+(`engine/capital-exit-guards.ts`), the volume-auth floor helpers `volumeAuthFloorMilli` /
+`volumeAuthMeetsFloor` / `volumeAuthBelowFloor` in `engine/volume-auth-floor.ts`, and the
+epoch comparator
 helpers `epochWindowContains` / `configEpochBucket` / `epochCandidatePrecedes` /
 `epochLookbackStart` / `epochSampleComparable` that production now calls directly.
 
