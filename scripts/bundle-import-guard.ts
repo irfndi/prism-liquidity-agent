@@ -3,7 +3,6 @@ import path from "node:path";
 import { builtinModules } from "node:module";
 
 const NODE_BUILTINS = new Set(builtinModules);
-const ALLOWED_RUNTIME_EXTERNAL = /^@opentui\/core-/;
 const IMPORT_PATTERNS = [
   /^[ \t]*import[ \t]+(?:[^\n;]*?[ \t]+from[ \t]+)?["']([^"']+)["']/gm,
   /^[ \t]*export[ \t]+(?:[^\n;]*?[ \t]+from[ \t]+)["']([^"']+)["']/gm,
@@ -16,8 +15,7 @@ function isAllowedRuntimeSpecifier(specifier: string): boolean {
     specifier.startsWith("/") ||
     specifier.startsWith("node:") ||
     specifier.startsWith("bun:") ||
-    NODE_BUILTINS.has(specifier) ||
-    ALLOWED_RUNTIME_EXTERNAL.test(specifier)
+    NODE_BUILTINS.has(specifier)
   );
 }
 

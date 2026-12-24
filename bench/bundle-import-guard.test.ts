@@ -33,7 +33,7 @@ describe("release bundle import guard", () => {
     }
   });
 
-  it("allows Bun/Node builtins, chunks, and the lazy OpenTUI native package", () => {
+  it("allows Bun/Node builtins and chunks", () => {
     const root = mkdtempSync(join(tmpdir(), "prism-bundle-import-guard-ok-"));
     try {
       writeFileSync(
@@ -42,7 +42,6 @@ describe("release bundle import guard", () => {
           'import { Database } from "bun:sqlite";',
           'import { createRequire } from "node:module";',
           'import "buffer";',
-          'import { native } from "@opentui/core-linux-x64";',
           'const local = await import("./local.mjs");',
         ].join("\n"),
       );

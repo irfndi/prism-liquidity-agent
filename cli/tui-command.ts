@@ -1,35 +1,32 @@
 import { Command } from "commander";
 
 /**
- * `prism tui` — full-screen dashboard built on OpenCode's TUI stack
- * (@opentui/core + @opentui/solid + solid-js, cli/tui.tsx). The TUI
- * module is imported lazily so plain CLI invocations never load the
- * renderer or its native deps.
+ * `prism tui` — full-screen dashboard rendered by the Blood binary
+ * (cli/tui.ts). The TUI module is imported lazily so plain CLI invocations
+ * never load the renderer.
  */
 export const tuiCommand = new Command("tui")
-  .description("Full-screen terminal dashboard (Blood frame by default, Solid fallback)")
+  .description("Full-screen terminal dashboard (Blood-rendered 100x30 frame)")
   .option(
     "--renderer <name>",
-    "Frame renderer: 'auto' (Blood when available, else Solid), 'solid', or 'blood'",
+    "Frame renderer: 'blood' or 'auto' (both select Blood; the Solid renderer was removed)",
   )
   .addHelpText(
     "after",
     `\nExamples:
-  $ prism tui                     # Blood frame when the binary resolves, else Solid
-  $ prism tui --renderer solid    # force the Solid dashboard
-  $ prism tui --renderer blood    # require the Blood renderer, falling back with a notice
+  $ prism tui                     # Blood-rendered dashboard
+  $ prism tui --renderer blood    # same; Blood is the only renderer
 
-The default ('auto') draws the frame with the Blood renderer when its binary is
-available and falls back to the Solid dashboard with one line on stderr when it
-is not. Binary resolution order: PRISM_BLOOD_BIN, the bundled
-lib/prism-blood-kernels, prism-blood-kernels on PATH, then the native/blood
-parity build in a source checkout. Set PRISM_TUI_RENDERER=solid|blood instead
-of the flag. Inside OpenCode, the packages/opencode-prism plugin renders the
-same data without leaving the editor. In pipes/CI, use 'prism watch' instead.
-Keys: r refresh · q quit.`,
+Blood is the only renderer. Binary resolution order: PRISM_BLOOD_BIN, the
+bundled lib/prism-blood-kernels, prism-blood-kernels on PATH, then the
+native/blood parity build in a source checkout. Set PRISM_TUI_RENDERER=blood
+instead of the flag. With no binary the command exits 1 with the two repair
+paths (reinstall Prism or PRISM_BLOOD_BIN; bun run scripts/blood/parity.ts
+--build in a source checkout). The removed '--renderer solid' exits 1 naming
+'prism watch' as the plain fallback. Inside OpenCode, the packages/opencode-prism
+plugin renders the same data without leaving the editor. Keys: r refresh · q quit.`,
   )
   .action(async (opts: { renderer?: string }) => {
     const { runTui } = await import("./tui.js");
-    const { requestedRenderer } = await import("./tui-blood.js");
-    await runTui(requestedRenderer(opts.renderer));
+    await runTui(opts.renderer);
   });

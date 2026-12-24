@@ -187,20 +187,6 @@ for (const name of ["@solana/web3.js", "@coral-xyz/anchor"]) {
   );
 }
 
-// ─── solid-js ↔ @opentui/solid ───────────────────────────────────────────────
-// The TUI renders through @opentui/solid, which peers a Solid 1.x range and
-// bundles the 1.x compiler (babel-preset-solid). A bare "latest" bump to
-// solid-js 2.x type-checks but breaks the TUI at runtime.
-const openTuiSolid = readJson("node_modules/@opentui/solid/package.json");
-const solidJsRange = openTuiSolid.peerDependencies?.["solid-js"];
-const solidJsInstalled = bare(pin(pkg, "solid-js"));
-check(
-  "@opentui/solid ↔ solid-js",
-  `@opentui/solid ${openTuiSolid.version} requires solid-js ${solidJsRange ?? "(none)"}; package.json pins ${solidJsInstalled}. ` +
-    `Solid 2.x needs an OpenTUI release that supports it — do not chase "latest" here.`,
-  solidJsRange !== undefined && satisfiesRange(solidJsInstalled, solidJsRange),
-);
-
 // ─── Bun runtime ↔ bun-types ↔ Docker base image ─────────────────────────────
 const managerVersion = /^bun@(.+)$/.exec(pkg.packageManager ?? "")?.[1];
 check(

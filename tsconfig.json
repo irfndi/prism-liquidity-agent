@@ -7,8 +7,6 @@
     "noEmit": true,
     "strict": true,
     "isolatedModules": true,
-    "jsx": "preserve",
-    "jsxImportSource": "@opentui/solid",
     "esModuleInterop": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,

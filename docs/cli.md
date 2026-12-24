@@ -76,19 +76,20 @@ prism watch --interval 30   # slower refresh (min 2)
 **Options:**
 - `--interval <sec>` — refresh interval in seconds (default 10)
 
-`prism tui` is the full-screen version, built on the same TUI stack as
-OpenCode itself (OpenTUI + Solid: `@opentui/core`, `@opentui/solid`,
-`solid-js`; keys: `r` refresh, `q` quit; interactive terminal required —
-it refuses pipes/CI and points you at `prism watch`). By default it renders
-the frame with the Blood binary when it resolves (`PRISM_BLOOD_BIN`, the
-bundled `lib/prism-blood-kernels`, `prism-blood-kernels` on `PATH`, then the
-source parity build), falling back to the Solid dashboard with one line on
-stderr; `--renderer solid|blood` forces either renderer. The `prism scan-diag`
-report and the `prism backtest` summary use the same binary resolution order,
-but have no TypeScript text fallback: with no binary they exit with an
-actionable message and point at `--json`. OpenCode users also get the same data
-inside OpenCode via the TUI plugin in `packages/opencode-prism/` (`/prism` route
-+ footer pill).
+`prism tui` is the full-screen version, rendered by the Blood binary as a
+fixed 100x30 text frame (keys: `r` refresh, `q` quit; interactive terminal
+required — it refuses pipes/CI and points you at `prism watch`). Binary
+resolution order: `PRISM_BLOOD_BIN`, the bundled `lib/prism-blood-kernels`,
+`prism-blood-kernels` on `PATH`, then the source parity build
+(`bun run scripts/blood/parity.ts --build`). With no binary, or a binary that
+cannot render, the command exits 1 with an actionable message naming both
+repair paths and pointing at `prism watch`; the Solid dashboard was removed,
+so `--renderer blood` and `auto` both select Blood and any other name exits 1.
+The `prism scan-diag` report and the `prism backtest` summary use the same
+binary resolution order, but have no TypeScript text fallback: with no binary
+they exit with an actionable message and point at `--json`. OpenCode users
+also get the same data inside OpenCode via the TUI plugin in
+`packages/opencode-prism/` (`/prism` route + footer pill).
 
 ### `prism whoami`
 

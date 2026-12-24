@@ -99,12 +99,6 @@ fs.cpSync(path.join(repoRoot, "skills"), path.join(stageDir, "skills"), {
   dereference: true,
 });
 
-// NOTE: no OpenTUI native package is staged anywhere in the bundle. The JS
-// bundles are verified self-contained (no bare runtime imports) before
-// staging; the optional native @opentui/core-<platform> package is resolved
-// lazily at runtime via bun's normal cache/auto-install. When unavailable,
-// `prism tui` degrades to `prism watch` with an actionable message.
-
 const libDir = path.join(stageDir, "lib");
 fs.mkdirSync(libDir, { recursive: true });
 
@@ -114,8 +108,9 @@ fs.copyFileSync(vec0Path, path.join(libDir, `vec0.${extensionSuffix}`));
 // toolchain). Staged into lib/ so `prism tui`, `prism scan-diag` and `prism
 // backtest` resolve it as the bundled binary (cli/blood-binary.ts resolution
 // order: PRISM_BLOOD_BIN -> bundled lib -> PATH -> source parity build).
-// Platforms without a pinned Blood toolchain omit PRISM_BLOOD_BIN and keep
-// the TypeScript/Solid fallback.
+// Platforms without a pinned Blood toolchain omit PRISM_BLOOD_BIN; the
+// renderer commands then exit 1 with an actionable message naming the
+// release-install repair (`PRISM_BLOOD_BIN` / reinstall).
 const bloodBin = process.env.PRISM_BLOOD_BIN;
 if (bloodBin !== undefined && bloodBin.length > 0) {
   if (!fs.existsSync(bloodBin)) {

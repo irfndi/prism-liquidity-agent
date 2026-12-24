@@ -48,7 +48,7 @@ function onPath(env: Readonly<Record<string, string | undefined>>): string | nul
   return null;
 }
 
-export function bloodBinaryPath(
+function bloodBinaryPath(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string | null {
   const explicit = env["PRISM_BLOOD_BIN"];
@@ -87,9 +87,24 @@ export function bloodFrameText(
   }
 }
 
-const BLOOD_BINARY_ACTIONS =
+export const BLOOD_BINARY_ACTIONS =
   "Release installs: reinstall Prism so its bundled lib/prism-blood-kernels is present, or set PRISM_BLOOD_BIN. " +
   "Source checkouts: build it with `bun run scripts/blood/parity.ts --build`.";
+
+/** Resolve the Blood binary or fail with the two supported repair paths. */
+export function requireBloodBinary(
+  command: string,
+  hint: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  const binary = bloodBinaryPath(env);
+  if (binary === null) {
+    throw new Error(
+      `${command} requires the Blood renderer binary (prism-blood-kernels), but none was found. ${BLOOD_BINARY_ACTIONS} ${hint}`,
+    );
+  }
+  return binary;
+}
 
 /**
  * Render a required Blood frame, failing honestly when the binary does not resolve or
@@ -103,12 +118,7 @@ export function requireBloodFrame(
   jsonHint: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
-  const binary = bloodBinaryPath(env);
-  if (binary === null) {
-    throw new Error(
-      `${command} requires the Blood renderer binary (prism-blood-kernels), but none was found. ${BLOOD_BINARY_ACTIONS} ${jsonHint}`,
-    );
-  }
+  const binary = requireBloodBinary(command, jsonHint, env);
   const frame = bloodFrameText(binary, subcommand, payloadJson);
   if (frame === null) {
     throw new Error(

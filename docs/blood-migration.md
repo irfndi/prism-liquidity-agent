@@ -136,7 +136,7 @@ Each stage is independently revertible and does not start until the previous gat
    parity green for the kernels the host calls, an entry-point shim so both hosts can run
    against the same config, and a measured comparison on CPU/RSS per deploy (the repo already
    requires that after every deploy).
-4. **Stage 3 — terminal UI (`cli/tui.tsx`, `cli/tui-command.ts`).** A pure presentation
+4. **Stage 3 — terminal UI (`cli/tui.ts`, `cli/tui-command.ts`).** A pure presentation
    surface reading the same state; a rendering diff plus a keyboard-interaction test is the
    gate. It has no money paths, which is why it comes before tooling that touches the ledger.
 5. **Stage 4 — general tooling and infrastructure.** Scripts, offline analysis, report
@@ -247,7 +247,7 @@ own merits, not a migration step.
 - `native/blood/prism_kernels.blood` gained a fifth subcommand, `tui <fixture.json> <out.txt>`:
   JSON families print one trailing newline, the frame already fills its viewport.
 - **One rounding rule, both lanes.** Money and percentages round half-up over the shortest
-  decimal text of the value (`fixed_abs` in Blood, `fixed` in `cli/tui.tsx`), not over the
+  decimal text of the value (`fixed_abs` in Blood, `fixed` in `cli/fixed.ts`), not over the
   binary value. JS `toFixed` prints 2.15 as `2.1` and 2.25 as `2.3`; no second language
   reproduces that cheaply, so the TypeScript dashboard switched to the shared rule. That is a
   deliberate display change: the `full` golden now reads `2.2%` where #826's harness recorded
@@ -264,12 +264,13 @@ own merits, not a migration step.
   artifact, so the reviewed digest is the real pin. Bumping the version means bumping that
   digest in the same commit.
 
-**Default renderer: `auto`.** `prism tui` draws the dashboard with the Blood binary when its
-binary resolves, and falls back to the Solid tree with one line on stderr when it does not. The
-same poll, the same keys, one spawn per refresh, the payload over a temp file and the frame
-written to the alternate screen. `--renderer solid` forces the Solid dashboard and
-`--renderer blood` requests Blood explicitly (same fallback notice when the binary is absent);
-`PRISM_TUI_RENDERER` sets the same choice. Binary resolution order, first hit wins:
+**Default renderer: Blood.** Stage 2 made `auto` the default with a Solid fallback; Stage 5
+deleted that fallback, so `auto` and `blood` both select Blood (see Stage 5 below). `prism tui`
+draws the dashboard with the Blood binary — the same poll, the same keys, one spawn per
+refresh, the payload over a temp file and the frame written to the alternate screen.
+`--renderer solid` (and any name other than `blood`/`auto`) exits 1 explaining that the Solid
+dashboard was removed and naming `prism watch`; `PRISM_TUI_RENDERER` sets the same choice.
+Binary resolution order, first hit wins:
 
 1. `PRISM_BLOOD_BIN` — explicit override (absent path fails closed).
 2. Bundled `lib/prism-blood-kernels` — `$PRISM_INSTALL_DIR/lib/` in an installed release, or
@@ -281,13 +282,14 @@ written to the alternate screen. `--renderer solid` forces the Solid dashboard a
 
 The renderer binary is a pure frame function over the `prism status --json` payload: it needs
 no credentials and writes no state (it reads its input file and writes its output frame file).
-With no binary present, or a binary that cannot render, the command says so in one line and
-runs the Solid dashboard — the Solid path stays as the fallback until the binary is present on
-the server.
+With no binary present, or a binary that cannot render, the command exits 1 with an actionable
+message naming the release repair (reinstall Prism / set `PRISM_BLOOD_BIN`), the source-checkout
+repair (`bun run scripts/blood/parity.ts --build`), and `prism watch`.
 
-What stage 2 does **not** do: the Blood frame is text only (no colour, no cursor placement),
-which is the golden contract, and `cli/tui.tsx` stays as the fallback renderer and golden
-oracle. A full Blood takeover of the TUI still waits on Blood 1.0.
+What stage 2 did **not** do: the Blood frame is text only (no colour, no cursor placement),
+which is the golden contract, and the TypeScript dashboard (then cli/tui.tsx) stayed as the
+fallback renderer and golden oracle until Stage 5 deleted the Solid tree and its harness — the
+goldens are now the contract.
 
 ### Stage 3 — the scan-diag report formatter
 
@@ -304,7 +306,7 @@ report `prism scan-diag` prints.
   tags).
 - **Two reproducibility fixes on the way.** TVL lost its `toLocaleString()` grouping — the
   separators changed with the operator's locale, so the output was not a function of the
-  payload. And the shared half-up rounding rule moved out of `cli/tui.tsx` into
+  payload. And the shared half-up rounding rule moved out of the TUI module into
   `cli/fixed.ts`, now that a third consumer needs it; the Blood side implements the same
   rule.
 - Goldens: `native/blood/golden/scan-diag/frame-<fixture>.txt` (fixtures `full` and
@@ -350,10 +352,10 @@ with the same actionable message (release reinstall / `PRISM_BLOOD_BIN`, or the 
 parity build) and the `--json` escape hatch — there is no TypeScript text fallback.
 `--json` needs no binary.
 
-### Stage 5 — the TypeScript formatter legs are deleted
+### Stage 5 — the TypeScript fallback legs are deleted
 
-Once Blood became the default output path for `prism scan-diag` and the `prism backtest`
-summary, the old TypeScript formatter legs were removed in the same wave so the repo
+Once Blood became the default output path for `prism scan-diag`, the `prism backtest`
+summary and `prism tui`, the old TypeScript legs were removed in the same wave so the repo
 cannot grow a dead dual implementation:
 
 - Deleted `formatScanDiagText` and its `padEnd`/`padStart`/`gateLines`/`histogramLines`/
@@ -369,6 +371,22 @@ cannot grow a dead dual implementation:
   when the binary is missing or cannot render; release users are told to reinstall
   Prism (or set `PRISM_BLOOD_BIN`), source checkouts to run
   `bun run scripts/blood/parity.ts --build`, and both are pointed at `--json`.
+- Deleted the Solid dashboard component tree from the TUI module (then cli/tui.tsx; the
+  poll, keys, spawn and alternate-screen handling stay in `cli/tui.ts`). Deleted the Solid
+  golden harness (scripts/blood/tui-frame.tsx) and the Solid-oracle test
+  (bench/tui-golden.test.ts); the
+  golden frames under `native/blood/golden/tui/` stay as frozen contracts and the `tui`
+  family in `scripts/blood/parity.ts` still diffs them.
+- `prism tui` fails honestly on the same terms as the other two renderers: with no Blood
+  binary, or a binary that cannot render, it exits 1 naming the release repair (reinstall
+  Prism / set `PRISM_BLOOD_BIN`), the source-checkout repair
+  (`bun run scripts/blood/parity.ts --build`), and `prism watch`. `--renderer solid` (or any
+  name other than `blood`/`auto`) exits 1 saying the Solid dashboard was removed.
+- Removed the now-unused Solid stack from the root project (`@opentui/core`,
+  `@opentui/solid`, `solid-js`), the `tsconfig.cli.json` JSX runtime config, and the OpenTUI
+  bundle/external allowances in `tsdown.cli.config.ts`, `scripts/compile-binary.ts`,
+  `scripts/bundle-import-guard.ts`, `scripts/build-bundle.ts` and `scripts/check-toolchain.ts`.
+  The separate `packages/opencode-prism` plugin keeps its own Solid dependencies.
 
 ### The gate and its shape
 
@@ -426,11 +444,11 @@ hit a real, nameable gap rather than a preference.
    (`engine/` computes USD in `number`), so the host cannot switch until those projections are
    integer-exact in production — a money-path change with its own justification.
 
-**TUI (`cli/tui.tsx`) — no capability blocker, and the parity seam now exists.** The screen is a
-SolidJS component tree over a live poll, so there was no pure text-formatting function to diff.
-The harness is in place (`scripts/blood/tui-frame.tsx`): it renders the real component tree
-headlessly — a real renderer writing into an in-memory stream at a **fixed 100x30 viewport**, with
-the poll pinned to a fixture `WatchStatus` — and reads the rendered cell grid back as plain text.
+**TUI (`cli/tui.ts`) — done.** The screen was a SolidJS component tree over a live poll, so there
+was no pure text-formatting function to diff. The harness that made the parity seam
+(scripts/blood/tui-frame.tsx) rendered the real component tree headlessly at a **fixed 100x30
+viewport** with the poll pinned to a fixture `WatchStatus`; Stage 5 deleted it along with the
+Solid tree, leaving the goldens as the frozen contract.
 
 The contract a Blood renderer (`pkg/tui`) must meet:
 
@@ -444,14 +462,9 @@ The contract a Blood renderer (`pkg/tui`) must meet:
   `full` (two positions, three decisions, safety pause + pending-proposal banners) and `empty`
   (stopped engine, live mode, no positions or decisions).
 
-`bench/tui-golden.test.ts` renders both fixtures through the harness and asserts the frames equal
-the committed goldens, plus a sensitivity check (clearing the positions changes the frame and
-prints the empty state) so the gate cannot pass on a static blob. Any wording, ordering,
-alignment or dropped-row change to the dashboard is a diff that has to be deliberate.
-
 That prerequisite is now spent: the Blood renderer (`native/blood/tui_frame.blood`) reproduces
-both goldens cell for cell — see "Stage 2" above. `prism tui` itself still runs the Solid
-component tree until Blood ships 1.0.
+both goldens cell for cell — see "Stage 2" above — and `prism tui` renders with Blood only
+(Stage 5 deleted the Solid component tree, its harness and its golden test).
 
 **What is not blocked:** more integer kernels, as long as the TypeScript production path is
 already integer-exact for them. That is why the lane keeps widening here rather than jumping
