@@ -261,7 +261,8 @@ own merits, not a migration step.
   payload rendering nothing.
 - The CI install step now pins the release artifact by sha256 alongside the version: the
   installer verifies `SHA256SUMS.txt`, but that file comes from the same origin as the
-  artifact, so the reviewed digest is the real pin.
+  artifact, so the reviewed digest is the real pin. Bumping the version means bumping that
+  digest in the same commit.
 
 What stage 2 does **not** do: `prism tui` still runs `cli/tui.tsx`. The renderer is a parity
 target, not a runtime path, until Blood ships 1.0.
