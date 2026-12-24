@@ -16,12 +16,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { JsonValue } from "../engine/services.js";
-import {
-  bloodBinaryPath,
-  bloodFrame,
-  requestedRenderer,
-  resolveRenderer,
-} from "../cli/tui-blood.js";
+import { bloodBinaryPath } from "../cli/blood-binary.js";
+import { bloodFrame, requestedRenderer, resolveRenderer } from "../cli/tui-blood.js";
 import { parseWatchStatus } from "../cli/watch.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));

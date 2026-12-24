@@ -9,6 +9,7 @@
  * Every number here is printed with `fixed` (half-up over the decimal text) or as a plain
  * integer, so the output is a function of the payload and not of the machine's locale.
  */
+import { renderBloodOrFallback } from "../../cli/blood-binary.js";
 import { fixed } from "../../cli/fixed.js";
 import type { BacktestConfigReport, BacktestPoolReport, WalkForwardBacktest } from "./types.js";
 
@@ -201,4 +202,24 @@ export function formatBacktestSummary(summary: BacktestSummary): string {
     );
   }
   return lines.join("\n");
+}
+
+/**
+ * The human summary: rendered in Blood (`native/blood/backtest_summary_frame.blood`)
+ * when its binary resolves, else the TypeScript formatter with one line on stderr.
+ */
+export function renderBacktestSummary(
+  summary: BacktestSummary,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+) {
+  return renderBloodOrFallback(
+    "backtest-summary",
+    JSON.stringify(summary),
+    () => formatBacktestSummary(summary),
+    {
+      unavailable: "Blood renderer unavailable — using the TypeScript formatter.",
+      failed: "Blood renderer failed — using the TypeScript formatter.",
+    },
+    env,
+  );
 }

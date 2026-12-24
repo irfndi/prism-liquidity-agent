@@ -18,6 +18,7 @@ import {
 } from "../engine/pool-score.js";
 import { AdapterService, DbService } from "../engine/services.js";
 import type { DiscoveredPool } from "../engine/services.js";
+import { renderBloodOrFallback } from "./blood-binary.js";
 import { fixed } from "./fixed.js";
 import { resolveCliDbPath } from "./runtime.js";
 
@@ -307,6 +308,32 @@ export function formatScanDiagText(report: ScanDiagReport): string {
   ].join("\n");
 }
 
+/**
+ * The human report: rendered in Blood (`native/blood/scan_diag_frame.blood`) when its
+ * binary resolves, else the TypeScript formatter with one line on stderr.
+ */
+export function renderScanDiagReport(
+  report: ScanDiagReport,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+) {
+  return renderBloodOrFallback(
+    "scan-diag",
+    JSON.stringify(report),
+    () => formatScanDiagText(report),
+    {
+      unavailable: "Blood renderer unavailable — using the TypeScript formatter.",
+      failed: "Blood renderer failed — using the TypeScript formatter.",
+    },
+    env,
+  );
+}
+
+function printScanDiagReport(report: ScanDiagReport): void {
+  const rendered = renderScanDiagReport(report);
+  if (rendered.notice !== null) console.error(rendered.notice);
+  console.log(rendered.text);
+}
+
 export function registerScanDiagCommand(program: Command): void {
   program
     .command("scan-diag")
@@ -366,6 +393,6 @@ export function registerScanDiagCommand(program: Command): void {
         console.log(JSON.stringify(report, null, 2));
         return;
       }
-      console.log(formatScanDiagText(report));
+      printScanDiagReport(report);
     });
 }
