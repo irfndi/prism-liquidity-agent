@@ -469,6 +469,18 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./forensics.js")).forensicsCommand]),
   },
   {
+    tokens: ["epoch-regression"],
+    stubs: [
+      {
+        name: "epoch-regression",
+        options: true,
+        description:
+          "Show the current deploy/config epoch regression and optionally file it to GitHub",
+      },
+    ],
+    load: exported(async () => [(await import("./epoch-regression.js")).epochRegressionCommand]),
+  },
+  {
     tokens: ["venue"],
     stubs: [
       {

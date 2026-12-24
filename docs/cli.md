@@ -267,13 +267,36 @@ epoch they CLOSED in, win rate is over priced closes only, closes with no
 realized PnL are counted as `unpricedTrades` (never folded in as zero), and an
 epoch with no closes reports null rather than a fabricated zero. A regression needs at least 5 priced closes in BOTH compared
 epochs AND (win rate down ≥10pp, or net PnL down ≥50% and ≥$5); the thresholds
-are exported constants (`DEPLOY_EPOCH_MIN_PRICED_TRADES`,
-`DEPLOY_EPOCH_WINRATE_DROP_PP`, `DEPLOY_EPOCH_PNL_DROP_RELATIVE`,
-`DEPLOY_EPOCH_PNL_DROP_MIN_USD`) and are echoed in the report footnote.
+come from the shared `DEPLOY_EPOCH_THRESHOLDS` constant set (5 priced closes,
+10pp win-rate drop, 50% and $5 net-PnL drop) and are echoed in the report
+footnote.
 Diagnostic only — nothing trades on it.
 
 See [lp-score-diagnostic.md](lp-score-diagnostic.md) for v2 curves,
 active-scope semantics, policy-coverage limits, and fixture formats.
+
+
+### `prism epoch-regression`
+
+Show the current deploy/config epoch regression verdict in the same shape as
+`prism status` (`currentEpochRegression`) and optionally file it to GitHub:
+
+```bash
+prism epoch-regression                  # human summary
+prism epoch-regression --json           # verdict + numbers + bounded evidence
+prism epoch-regression --file --dry-run # render the issue payload only
+prism epoch-regression --file           # create/comment via gh auth or GITHUB_TOKEN
+```
+
+Deploy epochs (release identity) and config epochs (applied config snapshots,
+per profile) both use the shared threshold constants above. Filing is
+idempotent per epoch id (an existing issue titled with the deterministic
+dedupe key gets an evidence comment instead of a second issue), redacts
+credential-bearing URLs and tokens, and never closes issues or opens pull
+requests. Unauthenticated filing fails with an actionable message instead of
+a silent no-op. Each epoch reports which fields are missing honestly:
+unpriced closes appear as `unpriced (not scored)` and a missing close reason
+as `unreported (not recorded)`. Diagnostic only — nothing trades on it.
 
 ### `prism forensics`
 

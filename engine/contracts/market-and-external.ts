@@ -272,7 +272,8 @@ export type AlertType =
   | "fee_milestone"
   | "stablecoin_depeg"
   | "liquidity_drain"
-  | "il_dominance";
+  | "il_dominance"
+  | "epoch_regression";
 
 export type AlertSeverity = "info" | "warning" | "critical";
 

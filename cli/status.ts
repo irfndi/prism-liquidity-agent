@@ -249,6 +249,19 @@ function statusPnlText(model: HarnessReadModel): string {
   return `${sign}$${summary.totalUnrealizedPnlUsd.toFixed(2)} (${summary.totalUnrealizedPnlPct.toFixed(2)}%)`;
 }
 
+function epochRegressionAlertText(model: HarnessReadModel): string | null {
+  const regression = model.currentEpochRegression;
+  if (!regression.tripped) return null;
+  const delta = Math.abs(regression.delta ?? 0);
+  if (regression.metric === "winrate-drop") {
+    return `win rate down ${delta.toFixed(1)}pp`;
+  }
+  if (regression.metric === "net-pnl-drop") {
+    return `net PnL down $${delta.toFixed(2)}`;
+  }
+  return "regression";
+}
+
 function statusAlertLines(model: HarnessReadModel): string[] {
   const lines: string[] = [];
   if (model.safetyPause?.active === true) {
@@ -267,6 +280,13 @@ function statusAlertLines(model: HarnessReadModel): string[] {
   const pendingClose = model.positions.filter((p) => p.pendingClose).length;
   if (pendingClose > 0) {
     lines.push(`  Pending EXIT: ${pendingClose} (chain verification, still counted as exposure)`);
+  }
+  const regressionText = epochRegressionAlertText(model);
+  if (regressionText !== null) {
+    const regression = model.currentEpochRegression;
+    lines.push(
+      `  ⚠ EPOCH REGRESSION (${regression.epochType ?? "unknown"} epoch ${regression.epoch ?? "?"}): ${regressionText} — see 'prism report' or 'prism epoch-regression'`,
+    );
   }
   return lines;
 }
@@ -385,6 +405,7 @@ function messageDecisionLines(model: HarnessReadModel): string[] {
   });
 }
 
+// oxlint-disable-next-line complexity -- alert line assembly for the chat summary.
 function messageAlertLines(model: HarnessReadModel): string[] {
   const lines: string[] = [];
   if (model.safetyPause?.active === true) {
@@ -402,6 +423,14 @@ function messageAlertLines(model: HarnessReadModel): string[] {
     lines.push(
       "",
       `⚠️ Engine heartbeat stale (last cycle ${model.lastCycle.timestamp ?? "never"})`,
+    );
+  }
+  const regressionText = epochRegressionAlertText(model);
+  if (regressionText !== null) {
+    const regression = model.currentEpochRegression;
+    lines.push(
+      "",
+      `⚠️ *EPOCH REGRESSION* (${regression.epochType ?? "unknown"} epoch ${regression.epoch ?? "?"}): ${regressionText}`,
     );
   }
   return lines;
