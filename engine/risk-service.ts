@@ -49,6 +49,11 @@ function usdStrictlyBelow(valueUsd: number, thresholdUsd: number): boolean {
   const valueMicro = usdToMicroUsd(valueUsd);
   const thresholdMicro = usdToMicroUsd(thresholdUsd);
   if (valueMicro !== null && thresholdMicro !== null) {
+    // Sub-micro positive values collapse to 0 micro-USD; keep their float
+    // ordering instead of reading two distinct amounts as equal.
+    if (valueMicro === 0n && thresholdMicro === 0n && valueUsd !== thresholdUsd) {
+      return valueUsd < thresholdUsd;
+    }
     return usdMicroLessThan(valueMicro, thresholdMicro);
   }
   return valueUsd < thresholdUsd;
@@ -103,7 +108,16 @@ export function withinAllocationCap(
   const exposureMicro = usdToMicroUsd(existingExposureUsd);
   if (sizeMicro !== null && portfolioMicro !== null && exposureMicro !== null) {
     const cmp = compareUsdMicroTimes(portfolioMicro, maxAllocationPct, sizeMicro + exposureMicro);
-    if (cmp !== null) return cmp !== -1;
+    if (cmp !== null) {
+      if (
+        sizeMicro + exposureMicro === 0n &&
+        portfolioMicro === 0n &&
+        (sizeUsd > 0 || existingExposureUsd > 0 || portfolioValueUsd > 0)
+      ) {
+        return sizeUsd <= Math.max(portfolioValueUsd * maxAllocationPct - existingExposureUsd, 0);
+      }
+      return cmp !== -1;
+    }
   }
   return sizeUsd <= Math.max(portfolioValueUsd * maxAllocationPct - existingExposureUsd, 0);
 }
