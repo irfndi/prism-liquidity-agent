@@ -1133,7 +1133,8 @@ const ticketSizing = {
         ["clamped", want.clamped, c.expected_clamped],
       ];
       for (const [label, got, stored] of bools) {
-        if (got !== stored) stale.push(`${c.name}.${label}: TS now ${String(got)}, fixture ${String(stored)}`);
+        if (got !== stored)
+          stale.push(`${c.name}.${label}: TS now ${String(got)}, fixture ${String(stored)}`);
       }
       const micros: ReadonlyArray<readonly [string, bigint, number]> = [
         ["cappedMicro", want.cappedMicro, c.expected_capped_micro],
@@ -1160,7 +1161,9 @@ const ticketSizing = {
       const want = ticketSizingExpect(c);
       const diffs: Diff[] = [];
       if (got.below_fixed !== want.belowFixed)
-        diffs.push(`${c.name}.below_fixed: blood ${String(got.below_fixed)} ts ${String(want.belowFixed)}`);
+        diffs.push(
+          `${c.name}.below_fixed: blood ${String(got.below_fixed)} ts ${String(want.belowFixed)}`,
+        );
       if (got.below_min_ticket !== want.belowTicket)
         diffs.push(
           `${c.name}.below_min_ticket: blood ${String(got.below_min_ticket)} ts ${String(want.belowTicket)}`,

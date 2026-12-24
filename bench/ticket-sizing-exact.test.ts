@@ -132,9 +132,9 @@ describe("belowEffectiveMinTicket — integer-exact effective min-ticket skip", 
     expect(belowEffectiveMinTicket(Number.POSITIVE_INFINITY, { minEntrySizeUsd: 25 })).toBe(false);
     expect(belowEffectiveMinTicket(5, { minEntrySizeUsd: 0 })).toBe(false);
     expect(belowEffectiveMinTicket(5, { minEntrySizeUsd: Number.NaN })).toBe(false);
-    expect(belowEffectiveMinTicket(5, { equityUsd: Number.POSITIVE_INFINITY, minEntrySizePct: 0.1 })).toBe(
-      false,
-    );
+    expect(
+      belowEffectiveMinTicket(5, { equityUsd: Number.POSITIVE_INFINITY, minEntrySizePct: 0.1 }),
+    ).toBe(false);
   });
 
   it("compares against the maximum of floor, static minimum and equity × pct", () => {
@@ -147,7 +147,12 @@ describe("belowEffectiveMinTicket — integer-exact effective min-ticket skip", 
     );
     expect(belowEffectiveMinTicket(25, { entrySizeFloorUsd: 10, minEntrySizeUsd: 25 })).toBe(false);
     // equity × pct binds: $62.50 × 40% = $25 exactly
-    const cfg = { entrySizeFloorUsd: 10, minEntrySizeUsd: 0, minEntrySizePct: 0.4, equityUsd: 62.5 };
+    const cfg = {
+      entrySizeFloorUsd: 10,
+      minEntrySizeUsd: 0,
+      minEntrySizePct: 0.4,
+      equityUsd: 62.5,
+    };
     expect(belowEffectiveMinTicket(24.999999, cfg)).toBe(true);
     expect(belowEffectiveMinTicket(25, cfg)).toBe(false);
     expect(belowEffectiveMinTicket(25.000001, cfg)).toBe(false);
@@ -178,19 +183,19 @@ describe("belowEffectiveMinTicket — integer-exact effective min-ticket skip", 
     // IEEE-754 drift: 1.1 × 0.1 = 0.11000000000000001 in float, so the legacy
     // compare tripped on a size sitting exactly on the decimal threshold. The
     // exact cross-multiply (1,100,000 micro × 0.1 = 110,000 micro) does not.
-    expect(legacyIsBelowMinTicket(0.11, legacyEffectiveMin({ equityUsd: 1.1, minEntrySizePct: 0.1 }))).toBe(
-      true,
-    );
+    expect(
+      legacyIsBelowMinTicket(0.11, legacyEffectiveMin({ equityUsd: 1.1, minEntrySizePct: 0.1 })),
+    ).toBe(true);
     expect(belowEffectiveMinTicket(0.11, { equityUsd: 1.1, minEntrySizePct: 0.1 })).toBe(false);
     // The TS cross-multiply is exact for any decimal percentage (no ppm grid):
     // $500 × 0.0040009 = $2.00045; the ppm-rounded factor 0.004001 would read
     // $2.0005 and trip this size. The Blood kernel takes the rounded ppm factor.
-    expect(
-      belowEffectiveMinTicket(2.00047, { equityUsd: 500, minEntrySizePct: 0.0040009 }),
-    ).toBe(false);
-    expect(
-      belowEffectiveMinTicket(2.00047, { equityUsd: 500, minEntrySizePct: 0.004001 }),
-    ).toBe(true);
+    expect(belowEffectiveMinTicket(2.00047, { equityUsd: 500, minEntrySizePct: 0.0040009 })).toBe(
+      false,
+    );
+    expect(belowEffectiveMinTicket(2.00047, { equityUsd: 500, minEntrySizePct: 0.004001 })).toBe(
+      true,
+    );
   });
 });
 
@@ -352,7 +357,8 @@ describe("seeded equivalence sweep — integer decisions vs the legacy float pat
     for (let i = 0; i < 20_000; i += 1) {
       const equity = logUniform(rand, 1, 1e9);
       const pct = rand() < 0.5 ? pcts[Math.floor(rand() * pcts.length)]! : rand();
-      const staticUsd = rand() < 0.5 ? [25, 100, 500, 5_000, 10_000][i % 5]! : logUniform(rand, 1, 1e6);
+      const staticUsd =
+        rand() < 0.5 ? [25, 100, 500, 5_000, 10_000][i % 5]! : logUniform(rand, 1, 1e6);
       const staticMin = rand() < 0.5 ? [0, 10, 25, 100][i % 4]! : logUniform(rand, 1, 1e3);
       const maxExact = dynamicMaxEntrySizeUsd({
         equityUsd: equity,
@@ -367,7 +373,7 @@ describe("seeded equivalence sweep — integer decisions vs the legacy float pat
       maxDiff = Math.max(maxDiff, Math.abs(maxExact - maxLegacy));
       // A probe far from the cap decides the same on both paths.
       const probe = maxLegacy * (rand() < 0.5 ? 0.5 : 2);
-      if ((probe > maxExact) !== (probe > maxLegacy) && Math.abs(probe - maxLegacy) > 5 * MICRO) {
+      if (probe > maxExact !== probe > maxLegacy && Math.abs(probe - maxLegacy) > 5 * MICRO) {
         capDecisionMismatches += 1;
       }
       const laneExact = dynamicLaneMaxUsd({ equityUsd: equity, staticUsd, pct });
@@ -423,8 +429,8 @@ describe("seeded equivalence sweep — integer decisions vs the legacy float pat
       if (isBelowMinTicket(size, min) !== legacyIsBelowMinTicket(size, min)) mismatches += 1;
     }
     expect(mismatches).toBe(0);
-    expect(effectiveEntryMinTicketUsd({ entrySizeFloorUsd: 10, equityUsd: 100, minEntrySizePct: 0.4 })).toBe(
-      40,
-    );
+    expect(
+      effectiveEntryMinTicketUsd({ entrySizeFloorUsd: 10, equityUsd: 100, minEntrySizePct: 0.4 }),
+    ).toBe(40);
   });
 });
