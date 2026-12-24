@@ -110,11 +110,12 @@ fs.mkdirSync(libDir, { recursive: true });
 
 fs.copyFileSync(vec0Path, path.join(libDir, `vec0.${extensionSuffix}`));
 
-// The Blood TUI renderer binary (`native/blood` built with the pinned Blood
-// toolchain). Staged into lib/ so `prism tui` resolves it as the bundled binary
-// (cli/tui-blood.ts resolution order: PRISM_BLOOD_BIN -> bundled lib ->
-// PATH -> source parity build). Platforms without a pinned Blood toolchain
-// omit PRISM_BLOOD_BIN and keep the Solid fallback.
+// The Blood renderer binary (`native/blood` built with the pinned Blood
+// toolchain). Staged into lib/ so `prism tui`, `prism scan-diag` and `prism
+// backtest` resolve it as the bundled binary (cli/blood-binary.ts resolution
+// order: PRISM_BLOOD_BIN -> bundled lib -> PATH -> source parity build).
+// Platforms without a pinned Blood toolchain omit PRISM_BLOOD_BIN and keep
+// the TypeScript/Solid fallback.
 const bloodBin = process.env.PRISM_BLOOD_BIN;
 if (bloodBin !== undefined && bloodBin.length > 0) {
   if (!fs.existsSync(bloodBin)) {

@@ -315,7 +315,9 @@ report `prism scan-diag` prints.
   (44 total) cover the empty report, the integer TVL plus half-up rounding, the triage
   section with and without a score, the 78-cell cut, and a malformed payload.
 
-Still a parity target: `prism scan-diag` runs the TypeScript formatter.
+Default renderer: `prism scan-diag` renders with the Blood binary when it resolves (the
+same resolution order as `prism tui`) and falls back to `formatScanDiagText` with one line
+on stderr when it does not (or when the binary fails to render). `--json` is unchanged.
 
 ### Stage 4 — the backtest summary printer
 
@@ -339,6 +341,10 @@ so nothing else could consume them. Stage 4 splits the two:
 
 Operator-visible change: the per-pool backtest output is a single readable block, money prints
 as `+$12.34` / `-$4.05` (no locale grouping), counts and percentages are fixed-width.
+
+Default renderer: the summary prints through the Blood binary when it resolves (the same
+resolution order as `prism tui`) and falls back to `formatBacktestSummary` with one line on
+stderr when it does not (or when the binary fails to render). `--json` is unchanged.
 
 ### The gate and its shape
 

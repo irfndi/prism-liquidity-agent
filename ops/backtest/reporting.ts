@@ -12,7 +12,7 @@ import {
 } from "../../engine/fidelity-calibration.js";
 import { createLogger } from "../../engine/logger.js";
 import { aggregateBacktestResults, rankBacktestResults } from "./metrics.js";
-import { buildBacktestSummary, formatBacktestSummary } from "./summary.js";
+import { buildBacktestSummary, renderBacktestSummary } from "./summary.js";
 import {
   createSeededRandom,
   generateMockHistory,
@@ -428,6 +428,10 @@ export async function processBacktestPool(
     walkForward,
     bestConfig: best.name,
   };
-  if (!jsonMode) log.info(`\n${formatBacktestSummary(buildBacktestSummary(poolReport))}`);
+  if (!jsonMode) {
+    const rendered = renderBacktestSummary(buildBacktestSummary(poolReport));
+    if (rendered.notice !== null) console.error(rendered.notice);
+    log.info(`\n${rendered.text}`);
+  }
   return poolReport;
 }
