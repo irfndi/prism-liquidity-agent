@@ -1,7 +1,7 @@
 /**
  * Model 1 `[net-bleed]` regression suite.
  *
- * Live prism-new evidence (`ETCHY/SOL`): an unfilled above-range dip bid
+ * Live deployment evidence (`ETCHY/SOL`): an unfilled above-range dip bid
  * (`active=-198 > upper=-206`, `entryX=0, entryY=$48.30`) was killed at 26.2m
  * by a clamped `0.00%/day < 1%/day` comparison — proving a 15-minute grace
  * alone is not sufficient. The complete gate requires:
