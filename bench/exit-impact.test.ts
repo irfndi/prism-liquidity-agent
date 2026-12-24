@@ -19,7 +19,9 @@ import { AuditService, type SwapQuote, type SwapRequest } from "../engine/servic
 import {
   atomicAmountToUsd,
   computeExitImpactPct,
+  exceedsExitImpactFixedUsd,
   exceedsExitImpactPct,
+  exitImpactLegsFixedUsd,
   probeExitImpactQuote,
   resolveExitImpactProbe,
   type ExitImpactProbeInput,
@@ -161,6 +163,125 @@ describe("computeExitImpactPct / exceedsExitImpactPct", () => {
   it("a quoted zero is a real outcome (impact 1), quoted-above-spot is negative", () => {
     expect(computeExitImpactPct(0, 15)).toBe(1);
     expect(computeExitImpactPct(16, 15)).toBeLessThan(0);
+  });
+});
+
+describe("integer exit-impact guard (1e-12 USD fixed legs + bps cap)", () => {
+  const fixedInput = (overrides: {
+    quotedOutputAtomic?: bigint;
+    buyDecimals?: number;
+    buyPriceUsd?: number;
+    spotValueUsd?: number;
+    maxPct?: number | undefined;
+    enabled?: boolean | undefined;
+  }) => ({
+    quotedOutputAtomic: 950_000_000_000n,
+    buyDecimals: 12,
+    buyPriceUsd: 1,
+    spotValueUsd: 1,
+    maxPct: 0.05,
+    enabled: true,
+    ...overrides,
+  });
+
+  it("exposes quantized 1e-12 USD legs for the parity oracle", () => {
+    const legs = exitImpactLegsFixedUsd({
+      quotedOutputAtomic: 25_060_000n,
+      buyDecimals: 6,
+      buyPriceUsd: 1,
+      spotValueUsd: 29.73,
+    });
+    expect(legs.spot).toBe(29_730_000_000_000n);
+    expect(legs.quoted).toBe(25_060_000_000_000n);
+  });
+
+  it("classifies the 2026-12-14 WEIGHTS field vector", () => {
+    const field = fixedInput({
+      quotedOutputAtomic: 25_060_000n,
+      buyDecimals: 6,
+      spotValueUsd: 29.73,
+    });
+    expect(exceedsExitImpactFixedUsd(field)).toBe(true);
+    expect(exceedsExitImpactFixedUsd({ ...field, quotedOutputAtomic: 28_500_000n })).toBe(false);
+  });
+
+  it("exact boundary: at the cap passes, one 1e-12 USD unit below blocks", () => {
+    const spotFixed = 1_000_000_000_000n; // $1.00 in 1e-12 USD units
+    const atCap = spotFixed - (spotFixed * 500n) / 10_000n; // $0.95 = exactly 5%
+    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: atCap }))).toBe(false);
+    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: atCap - 1n }))).toBe(true);
+    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: atCap + 1n }))).toBe(false);
+    // Zero cap blocks any strict shortfall, even one fixed unit.
+    expect(exceedsExitImpactFixedUsd(fixedInput({ maxPct: 0, quotedOutputAtomic: atCap }))).toBe(
+      true,
+    );
+    expect(
+      exceedsExitImpactFixedUsd(fixedInput({ maxPct: 0, quotedOutputAtomic: spotFixed })),
+    ).toBe(false);
+  });
+
+  it("premiums, unpriceable legs and disabled/non-finite caps never block", () => {
+    const spot = 1_000_000_000_000n;
+    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: spot }))).toBe(false);
+    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: spot + 1n }))).toBe(false);
+    expect(exceedsExitImpactFixedUsd(fixedInput({ spotValueUsd: 0 }))).toBe(false);
+    expect(exceedsExitImpactFixedUsd(fixedInput({ spotValueUsd: -1 }))).toBe(false);
+    expect(exceedsExitImpactFixedUsd(fixedInput({ buyPriceUsd: 0 }))).toBe(false);
+    expect(exceedsExitImpactFixedUsd(fixedInput({ buyDecimals: -1 }))).toBe(false);
+    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: -5n }))).toBe(false);
+    expect(exceedsExitImpactFixedUsd(fixedInput({ enabled: false }))).toBe(false);
+    expect(exceedsExitImpactFixedUsd(fixedInput({ maxPct: undefined }))).toBe(false);
+    expect(exceedsExitImpactFixedUsd(fixedInput({ maxPct: Number.POSITIVE_INFINITY }))).toBe(false);
+    // A quoted zero is a real outcome: 100% impact blocks above a 5% cap.
+    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: 0n }))).toBe(true);
+  });
+
+  it("seeded sweep: the integer decision matches the float decision", () => {
+    let state = 0x5eed_0517;
+    const rand = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state / 0x1_0000_0000;
+    };
+    const caps = [0, 0.001, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1] as const;
+    const decimalsChoices = [0, 5, 6, 8, 9] as const;
+    let compared = 0;
+    let blocked = 0;
+    for (let i = 0; i < 600; i += 1) {
+      const cap = caps[i % caps.length] ?? 0.05;
+      const spotUsd = 0.5 + rand() * 499.5;
+      const buyPriceUsd = 0.0001 + rand() * 250;
+      const buyDecimals = decimalsChoices[Math.floor(rand() * decimalsChoices.length)] ?? 9;
+      // Half uniform ratios, half offset just above/below the cap (outside the 1e-9
+      // float band where binary rounding can disagree with exact fixed-point).
+      const targetImpact =
+        i % 2 === 0 ? rand() * 1.2 - 0.05 : cap + (rand() < 0.5 ? -1 : 1) * (1e-4 + rand() * 0.05);
+      const quotedUsd = Math.max(0, spotUsd * (1 - targetImpact));
+      const quotedOutputAtomic = BigInt(
+        Math.max(0, Math.round((quotedUsd / buyPriceUsd) * 10 ** buyDecimals)),
+      );
+      const input = {
+        quotedOutputAtomic,
+        buyDecimals,
+        buyPriceUsd,
+        spotValueUsd: spotUsd,
+        maxPct: cap,
+        enabled: true,
+      };
+      const integerDecision = exceedsExitImpactFixedUsd(input);
+      const floatQuoted = atomicAmountToUsd(quotedOutputAtomic, buyDecimals, buyPriceUsd);
+      const floatImpact = computeExitImpactPct(floatQuoted, spotUsd);
+      if (floatImpact === null) {
+        expect(integerDecision).toBe(false);
+        compared += 1;
+        continue;
+      }
+      if (Math.abs(floatImpact - cap) <= 1e-9) continue;
+      expect(integerDecision).toBe(exceedsExitImpactPct(floatImpact, cap, true));
+      compared += 1;
+      if (integerDecision) blocked += 1;
+    }
+    expect(compared).toBeGreaterThan(550);
+    expect(blocked).toBeGreaterThan(50);
   });
 });
 

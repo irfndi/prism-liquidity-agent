@@ -1,0 +1,76 @@
+// Exit-impact entry-gate kernel (integer-exact).
+//
+// Three oracles must agree:
+// - TS oracle: `exceedsExitImpactFixedUsd` / `exitImpactLegsFixedUsd` in `engine/exit-impact.ts`
+//   (BigInt integer USD in 1e-12 USD units; the comparison is integer-exact)
+// - Lean twin: `exit_impact_blocks` in `native/lean/PrismFormal/Kernels.lean`
+// - this file
+//
+// Domain: `spot_fixed` and `quoted_fixed` are integer USD in 1e-12 USD units (the exact
+// quantization the TS production probe uses), `max_bps` is basis points (500 = 5%). The
+// cross-multiplied inequality is exact in integers: `max_bps * spot < (spot - quoted) * 10000`.
+// A zero spot (unpriceable leg) or a premium (`quoted >= spot`) never blocks — the guard is
+// blind there and fails open to the entry.
+//
+// u64 bounds the product: `spot_fixed * 10000` must fit, i.e. spot below ~1.8e15 fixed units
+// (~$1,844). Exit-impact tickets are far below that; the Lean/BigInt twin is unbounded.
+namespace exit_impact_kernels
+
+/// Blocks only a known impact strictly above `max_bps`.
+pub fn exit_impact_blocks(spot_fixed: u64, quoted_fixed: u64, max_bps: u64) -> bool {
+    if spot_fixed == 0 {
+        return false
+    }
+    if quoted_fixed >= spot_fixed {
+        return false
+    }
+    max_bps * spot_fixed < (spot_fixed - quoted_fixed) * 10_000
+}
+
+@derive(std.Json)
+pub struct ExitImpactCase {
+    pub name: str,
+    pub quoted_output_atomic: u64,
+    pub buy_decimals: u64,
+    pub buy_price_usd: f64,
+    pub spot_value_usd: f64,
+    pub max_bps: u64,
+    pub spot_fixed: u64,
+    pub quoted_fixed: u64,
+    pub expectedBlocked: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<ExitImpactCase>,
+}
+
+fn emit_row(c: ExitImpactCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":\"")
+    out.push_str(c.name)
+    out.push_str("\",\"blocked\":")
+    if exit_impact_blocks(c.spot_fixed, c.quoted_fixed, c.max_bps) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

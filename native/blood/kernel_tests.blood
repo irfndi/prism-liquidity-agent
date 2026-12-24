@@ -544,6 +544,40 @@ test "settlement shortfall: only a strictly exceeding shortfall blocks" (seed: u
     }
 }
 
+// Exit-impact guard laws (`exit_impact_blocks` in Laws.lean), replayed in the
+// integer USD domain (1e-12 USD units; the inequality is scale-invariant).
+test "exit impact: zero spot never blocks" {
+    assert !exit_impact_kernels.exit_impact_blocks(0, 0, 500)
+    assert !exit_impact_kernels.exit_impact_blocks(0, 1_000, 10_000)
+}
+
+test "exit impact: quoted at or above spot never blocks" {
+    assert !exit_impact_kernels.exit_impact_blocks(10_000, 10_000, 500)
+    assert !exit_impact_kernels.exit_impact_blocks(10_000, 12_000, 500)
+}
+
+test "exit impact: the Lean boundary vectors agree" {
+    assert !exit_impact_kernels.exit_impact_blocks(10_000, 9_500, 500)
+    assert exit_impact_kernels.exit_impact_blocks(10_000, 9_499, 500)
+}
+
+test "exit impact: the Lean field vector blocks at both scales" {
+    assert exit_impact_kernels.exit_impact_blocks(2_973, 2_506, 500)
+    assert exit_impact_kernels.exit_impact_blocks(29_730_000_000_000, 25_060_000_000_000, 500)
+    assert !exit_impact_kernels.exit_impact_blocks(29_730_000_000_000, 28_500_000_000_000, 500)
+}
+
+test "exit impact: only a strictly exceeding impact blocks" (seed: u64, mut random: std.Tape) {
+    let spot = 1 + random.pick(1_000_000)
+    let max_bps = random.pick(10_001)
+    let at_cap = (spot * max_bps) / 10_000
+    let quoted_at = spot - at_cap
+    assert !exit_impact_kernels.exit_impact_blocks(spot, quoted_at, max_bps)
+    if quoted_at > 0 {
+        assert exit_impact_kernels.exit_impact_blocks(spot, quoted_at - 1, max_bps)
+    }
+}
+
 // Epoch-regression comparator laws (no Lean twin; integer ms + counts).
 test "epoch window is half-open on both boundaries" {
     assert !epoch_kernels.epoch_window_contains(999, 1_000, true, 2_000)
