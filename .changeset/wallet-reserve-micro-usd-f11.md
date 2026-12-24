@@ -1,5 +1,0 @@
----
-"prism-liquidity-agent": patch
----
-
-Make the F11 wallet/reserve compares integer-exact over the shared micro-USD contract (`engine/fixed-usd.ts`): the portfolio drawdown gate cross-multiplies portfolio × 10% against the loss (`portfolioDrawdownExceeded`), the per-pool allocation/position-size gates cross-multiply size + exposure against portfolio × pct in exact integer arithmetic (`withinAllocationCap`, `allocationCapUsd`, `allocationHeadroomUsd`, `evaluatePerPoolAllocation`, `checkPositionSizeGate`), and the SOL-budget resize converts USD to lamports with an exact BigInt ceiling over micro-USD (`usdToLamports`, `fitEntrySizeToSolBudget`, `resizeEnterToFreeSol`). Unknown/non-finite/non-positive values keep failing closed exactly as before; TS stays the source of truth. Adds a seeded integer-vs-float equivalence sweep (`bench/wallet-reserve-exact.test.ts`) pinning the half-micro band and IEEE-754 drift cases, plus a Blood `wallet-reserve` kernel family (1,237 fixture rows from the TS oracle, parity gate entry, replayed Lean allocation/size-gate laws) and updates the money-float audit and Blood migration docs.
