@@ -1,0 +1,319 @@
+// The `prism scan-diag` text report, rendered by Blood.
+//
+// The report is a pure function of the `--json` document (`ScanDiagReport` in
+// `cli/scan-diag.ts`): universe counts, the gate thresholds, the rejection histogram, the
+// admitted pools and the #709 triage section. There is no clock, no fleet state and no RPC
+// here — the payload is the whole input, which is what makes the two lanes comparable cell
+// for cell (docs/blood-migration.md, "Stage 3").
+//
+// Number formatting follows the shared rule (`fixed` in cli/fixed.ts): round half-up over
+// the shortest decimal text of the value, never JS `toFixed`'s binary tie rule. TVL is a
+// plain integer — `toLocaleString` printed grouping separators that changed with the
+// operator's locale, so it cannot be part of a parity contract.
+namespace scan_diag
+
+@derive(std.Json)
+pub struct GateConfig {
+    pub minTvlUsd: f64,
+    pub minFeeApr: f64,
+    pub majorMinFeeApr: Option<f64>,
+    pub minFees24hUsd: Option<f64>,
+    pub minVolume24hUsd: Option<f64>,
+    pub minHolders: f64,
+    pub minPoolAgeHours: f64,
+    pub minBinStep: f64,
+    pub maxBinStep: f64,
+}
+
+@derive(std.Json)
+pub struct Bucket {
+    pub category: str,
+    pub count: f64,
+    pub example: str,
+}
+
+@derive(std.Json)
+pub struct PoolScore {
+    pub score: Option<f64>,
+    pub status: str,
+    pub knownWeight: f64,
+    pub penalties: Vec<str>,
+    pub penaltyBps: f64,
+    pub lpFeesSource: str,
+}
+
+@derive(std.Json)
+pub struct TopRow {
+    pub pool: str,
+    pub pair: str,
+    pub feeAprPct: f64,
+    pub tvlUsd: f64,
+    pub turnover: f64,
+    pub score: f64,
+    pub poolScore: Option<PoolScore>,
+}
+
+@derive(std.Json)
+pub struct Selected {
+    pub pool: str,
+    pub pair: str,
+    pub tier: str,
+    pub poolScore: Option<f64>,
+    pub knownWeight: Option<f64>,
+    pub penalties: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct Triage {
+    pub heldCount: f64,
+    pub watchlistCount: f64,
+    pub explorationSelected: f64,
+    pub selected: Vec<Selected>,
+    pub deferredCount: f64,
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub universe: f64,
+    pub admitted: f64,
+    pub rejected: f64,
+    pub gateConfig: GateConfig,
+    pub histograms: Vec<Bucket>,
+    pub top: Vec<TopRow>,
+    pub poolScoreTriage: Triage,
+}
+
+/// `x` rounded half-up at `digits` decimals, as text without a sign.
+fn fixed_abs(x: f64, digits: u64) -> str {
+    let text = std.text.show(x)
+    let scale: u64 = if digits == 0 { 1 } else if digits == 1 { 10 } else { 100 }
+    let dot = try { text.find(".")? } catch { NotFound { .. } => text.len() }
+    let int_part = if dot < text.len() { text[0..dot] } else { text }
+    let frac_raw = if dot < text.len() { text[dot + 1..text.len()] } else { "" }
+
+    let kept = frac_raw
+    while kept.len() < digits + 1 {
+        kept.push("0")
+    }
+    let keep_digits = kept[0..digits]
+    let next_digit = kept[digits..digits + 1]
+
+    let whole = std.num.parse_u64(int_part) ?? 0
+    let frac_value = if digits == 0 { 0 } else { std.num.parse_u64(keep_digits) ?? 0 }
+    let scaled = whole * scale + frac_value
+    let rounds_up = next_digit == "5" || next_digit == "6" || next_digit == "7" || next_digit == "8" || next_digit == "9"
+    let rounded = if rounds_up { scaled + 1 } else { scaled }
+    let out_whole = rounded / scale
+    let out_frac = rounded % scale
+    let out = std.text.show(out_whole)
+    if digits > 0 {
+        out.push(".")
+        if digits == 2 && out_frac < 10 {
+            out.push("0")
+        }
+        std.text.push_u64(mut out, out_frac)
+    }
+    out
+}
+
+fn fixed(x: f64, digits: u64) -> str {
+    if x < 0.0 {
+        let out = "-"
+        out.push(fixed_abs(0.0 - x, digits))
+        out
+    } else {
+        fixed_abs(x, digits)
+    }
+}
+
+/// An integral JSON number as text (`5000.0` shows as `5000.0` otherwise).
+fn int_text(x: f64) -> str {
+    fixed(x, 0)
+}
+
+fn pad_start(text: str, width: u64) -> str {
+    let out = ""
+    let mut_len = text.len()
+    while mut_len < width {
+        out.push(" ")
+        mut_len = mut_len + 1
+    }
+    out.push(text)
+    out
+}
+
+fn pad_end(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+fn truncate(text: str, width: u64) -> str {
+    if text.len() > width {
+        let out = ""
+        out.push(text[0..width])
+        out
+    } else {
+        let out = ""
+        out.push(text)
+        out
+    }
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+fn gate_lines(mut out: str, g: GateConfig) {
+    push_line(mut out, "gate")
+    let fees = if g.minFees24hUsd is .Some(v) { int_text(v) } else { "0" }
+    let vol = if g.minVolume24hUsd is .Some(v) { int_text(v) } else { "0" }
+    let line = "  TVL >= $"
+    line.push(int_text(g.minTvlUsd))
+    line.push("  fees24h >= $")
+    line.push(fees)
+    line.push("  vol24h >= $")
+    line.push(vol)
+    push_line(mut out, line)
+
+    let apr = "  feeAPR >= "
+    apr.push(int_text(g.minFeeApr))
+    apr.push("% (majors >= ")
+    if g.majorMinFeeApr is .Some(v) {
+        apr.push(int_text(v))
+    } else {
+        apr.push("—")
+    }
+    apr.push("%)  holders >= ")
+    apr.push(int_text(g.minHolders))
+    apr.push("  age >= ")
+    apr.push(int_text(g.minPoolAgeHours))
+    apr.push("h")
+    push_line(mut out, apr)
+
+    let bins = "  binStep "
+    bins.push(int_text(g.minBinStep))
+    bins.push("..")
+    bins.push(int_text(g.maxBinStep))
+    push_line(mut out, bins)
+}
+
+fn histogram_lines(mut out: str, buckets: Vec<Bucket>) {
+    push_line(mut out, "rejections by category")
+    if buckets.len() == 0 {
+        push_line(mut out, "  (none)")
+        return
+    }
+    for i in 0..buckets.len() {
+        let b = buckets[i]
+        let line = "  "
+        line.push(pad_end(b.category, 14))
+        line.push(" ")
+        line.push(pad_start(int_text(b.count), 5))
+        line.push("  ")
+        line.push(truncate(b.example, 78))
+        push_line(mut out, line)
+    }
+}
+
+fn top_lines(mut out: str, rows: Vec<TopRow>) {
+    push_line(mut out, "top admitted")
+    if rows.len() == 0 {
+        push_line(mut out, "  (none)")
+        return
+    }
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let line = "  "
+        line.push(pad_end(r.pair, 18))
+        line.push(" ")
+        line.push(pad_start(fixed(r.feeAprPct, 1), 6))
+        line.push("% APR  TVL $")
+        line.push(pad_start(int_text(r.tvlUsd), 10))
+        line.push("  turn ")
+        line.push(fixed(r.turnover, 2))
+        push_line(mut out, line)
+    }
+}
+
+fn triage_lines(mut out: str, t: Triage) {
+    push_line(mut out, "pool score (#709 diagnostic; held > watchlist > score triage)")
+    let counts = "  held "
+    counts.push(int_text(t.heldCount))
+    counts.push("  watchlist ")
+    counts.push(int_text(t.watchlistCount))
+    counts.push("  exploration ")
+    counts.push(int_text(t.explorationSelected))
+    counts.push("  deferred ")
+    counts.push(int_text(t.deferredCount))
+    push_line(mut out, counts)
+    if t.selected.len() == 0 {
+        push_line(mut out, "  (none)")
+        return
+    }
+    for i in 0..t.selected.len() {
+        let e = t.selected[i]
+        let line = "  "
+        line.push(pad_end(e.pair, 18))
+        line.push(pad_end(e.tier, 11))
+        line.push(" score ")
+        if e.poolScore is .Some(v) {
+            line.push(pad_start(fixed(v, 1), 5))
+        } else {
+            line.push("  n/a")
+        }
+        line.push("  known ")
+        if e.knownWeight is .Some(v) {
+            line.push(fixed(v, 2))
+        } else {
+            line.push("0.00")
+        }
+        if e.penalties.len() > 0 {
+            line.push("  [")
+            for j in 0..e.penalties.len() {
+                if j > 0 {
+                    line.push(",")
+                }
+                line.push(e.penalties[j])
+            }
+            line.push("]")
+        }
+        push_line(mut out, line)
+    }
+}
+
+/// The whole report: one line per row, sections separated by a blank line.
+pub fn render(r: Report) -> str {
+    let out = ""
+    let head = "universe   "
+    head.push(int_text(r.universe))
+    push_line(mut out, head)
+    let admitted = "admitted   "
+    admitted.push(int_text(r.admitted))
+    push_line(mut out, admitted)
+    let rejected = "rejected   "
+    rejected.push(int_text(r.rejected))
+    push_line(mut out, rejected)
+    push_line(mut out, "")
+    gate_lines(mut out, r.gateConfig)
+    push_line(mut out, "")
+    histogram_lines(mut out, r.histograms)
+    push_line(mut out, "")
+    top_lines(mut out, r.top)
+    push_line(mut out, "")
+    triage_lines(mut out, r.poolScoreTriage)
+    // the last line already carries its newline: the report ends after it
+    let report = ""
+    report.push(out[0..out.len() - 1])
+    report
+}
+
+pub fn run(text: str) -> Option<str> {
+    let report = try {
+        std.json.decode<Report>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(report))
+}

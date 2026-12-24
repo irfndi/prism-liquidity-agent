@@ -1,0 +1,25 @@
+{
+  "universe": 0,
+  "admitted": 0,
+  "rejected": 0,
+  "gateConfig": {
+    "minTvlUsd": 5000,
+    "minFeeApr": 5,
+    "majorMinFeeApr": null,
+    "minFees24hUsd": null,
+    "minVolume24hUsd": null,
+    "minHolders": 50,
+    "minPoolAgeHours": 12,
+    "minBinStep": 1,
+    "maxBinStep": 400
+  },
+  "histograms": [],
+  "top": [],
+  "poolScoreTriage": {
+    "heldCount": 0,
+    "watchlistCount": 0,
+    "explorationSelected": 0,
+    "selected": [],
+    "deferredCount": 0
+  }
+}
