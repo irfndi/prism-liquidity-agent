@@ -4,9 +4,9 @@
  * ops/backtest synthetic generation → replay kernel → report — produces a
  * repeatable, structurally equal result.
  *
- * The verifiable artifact is the runtime copy written to
- * `bench/tmp-e2e/backtest-seed42.json` plus explicit value assertions and a
- * structurally equal results check across repeat runs.
+ * The text summary requires the Blood renderer binary, so the compute check
+ * reads the `--json` report; the renderer contract itself is covered by
+ * bench/blood-command-render.test.ts against the committed goldens.
  */
 import { describe, it, expect } from "vitest";
 import fs from "fs";
@@ -19,50 +19,37 @@ const CLI = path.join(__dirname, "..", "cli", "index.ts");
 const POOL = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"; // USDC mint (stable id only)
 const ARTIFACT_DIR = path.join(__dirname, "tmp-e2e");
 
-interface BacktestRow {
-  readonly Config: string;
-  readonly "Net PnL": string;
-  readonly Fees: string;
-  readonly IL: string;
-  readonly Rebal: number;
-  readonly "Win %": string;
-  readonly Sharpe: string;
-  readonly Admits: string;
-  readonly Rejects: string;
-  readonly "Exit WR": string;
-  readonly "Hold(h)": string;
-}
-
-/**
- * The summary table row shape (ops/backtest/summary.ts): config, net pnl, fees, il,
- * rebalances, win %, sharpe, admits, then a free-form reject list.
- */
-const SUMMARY_ROW =
-  /^ {2}(\S+) {2,}([+-]?\$\S+) {2,}([+-]?\$\S+) {2,}([+-]?\$\S+) {2,}(\d+) {2,}([\d.]+%) {2,}(-?[\d.]+) {2,}(\d+\/\d+) {2,}(.*)$/;
-
-function summaryRow(match: RegExpExecArray): BacktestRow {
-  return {
-    Config: match[1] ?? "",
-    "Net PnL": match[2] ?? "",
-    Fees: match[3] ?? "",
-    IL: match[4] ?? "",
-    Rebal: Number(match[5] ?? 0),
-    "Win %": match[6] ?? "",
-    Sharpe: match[7] ?? "",
-    Admits: match[8] ?? "",
-    Rejects: match[9] ?? "",
-    "Exit WR": "",
-    "Hold(h)": "",
+interface BacktestConfigJson {
+  readonly name: string;
+  readonly result: {
+    readonly netPnlUsd: number;
+    readonly totalRebalances: number;
+    readonly admitted?: number;
+    readonly enterAttempts?: number;
   };
 }
 
-function parseSummaryRows(stdout: string): BacktestRow[] {
-  const rows: BacktestRow[] = [];
-  for (const line of stdout.split("\n")) {
-    const match = SUMMARY_ROW.exec(line);
-    if (match !== null) rows.push(summaryRow(match));
-  }
-  return rows;
+interface BacktestJson {
+  readonly pools: ReadonlyArray<{ readonly configs: ReadonlyArray<BacktestConfigJson> }>;
+}
+
+interface BacktestRow {
+  readonly Config: string;
+  readonly "Net PnL": number;
+  readonly Rebal: number;
+  readonly Admits: string;
+}
+
+function parseRows(stdout: string): BacktestRow[] {
+  // SAFETY: backtest --json emits the structured report shape asserted below.
+  const report = JSON.parse(stdout) as BacktestJson;
+  const configs = report.pools[0]?.configs ?? [];
+  return configs.map((config) => ({
+    Config: config.name,
+    "Net PnL": config.result.netPnlUsd,
+    Rebal: config.result.totalRebalances,
+    Admits: `${config.result.admitted ?? 0}/${config.result.enterAttempts ?? 0}`,
+  }));
 }
 
 function decode(buffer: Uint8Array): string {
@@ -74,14 +61,15 @@ function stripAnsi(text: string): string {
   return text.replace(/\u001b\[[0-9;]*m/g, "");
 }
 
-function runSeededBacktest() {
+function spawnSeededBacktest(jsonMode: boolean) {
   // Hermetic: the CLI loads the prism config dir + .env and appends to the
   // audit log at startup. HOME isolation alone is NOT enough: when running
   // from a source checkout that contains `.env`, paths.ts resolves config/
   // data dirs to the checkout regardless of HOME. So also pin
   // PRISM_INSTALL_DIR to an empty sandbox dir (not a source install, so the
   // resolver falls back to the env config/data dirs) and point those at the
-  // sandbox too.
+  // sandbox too. PRISM_BLOOD_BIN names a missing path so binary resolution
+  // fails closed deterministically regardless of the developer's machine.
   const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "prism-e2e-home-"));
   const sandboxInstall = path.join(isolatedHome, "install");
   fs.mkdirSync(sandboxInstall, { recursive: true });
@@ -91,39 +79,45 @@ function runSeededBacktest() {
     NO_COLOR: "1",
     HOME: isolatedHome,
     PRISM_INSTALL_DIR: sandboxInstall,
+    PRISM_BLOOD_BIN: path.join(isolatedHome, "missing-prism-blood-kernels"),
     PRISM_CONFIG_DIR: path.join(isolatedHome, ".config", "prism"),
     PRISM_DATA_DIR: path.join(isolatedHome, ".local", "share", "prism"),
   })) {
     if (value !== undefined) childEnv[key] = value;
   }
-  const result = Bun.spawnSync(
-    [
-      process.execPath,
-      CLI,
-      "backtest",
-      "--source",
-      "synthetic",
-      "--seed",
-      "42",
-      "--days",
-      "3",
-      "--pools",
-      POOL,
-    ],
-    { env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 100_000 },
-  );
-  const stdout = stripAnsi(decode(result.stdout) + decode(result.stderr));
-  const rows = parseSummaryRows(stdout);
-  if (rows.length === 0)
-    throw new Error(`backtest produced no summary table:\n${stdout.slice(-2000)}`);
-  return { exitCode: result.exitCode ?? -1, rows };
+  const args = [
+    process.execPath,
+    CLI,
+    "backtest",
+    "--source",
+    "synthetic",
+    "--seed",
+    "42",
+    "--days",
+    "3",
+    "--pools",
+    POOL,
+  ];
+  if (jsonMode) args.push("--json");
+  const result = Bun.spawnSync(args, {
+    env: childEnv,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 100_000,
+  });
+  return {
+    exitCode: result.exitCode ?? -1,
+    stdout: stripAnsi(decode(result.stdout)),
+    stderr: stripAnsi(decode(result.stderr)),
+  };
 }
 
 describe("prism backtest (synthetic, seeded) end-to-end", () => {
   it("produces the seeded result, repeatably", async () => {
-    const first = runSeededBacktest();
-    expect(first.exitCode).toBe(0);
-    expect(first.rows.map((r) => r.Config)).toEqual([
+    const first = spawnSeededBacktest(true);
+    expect(first.exitCode, first.stderr).toBe(0);
+    const firstRows = parseRows(first.stdout);
+    expect(firstRows.map((r) => r.Config)).toEqual([
       "C1-conservative",
       "C2-balanced",
       "C3-aggressive",
@@ -150,18 +144,27 @@ describe("prism backtest (synthetic, seeded) end-to-end", () => {
     // MAX_ENTRY_SIZE_USD the absolute clamp); on this synthetic strip that
     // reproduces the flat-$500 result exactly, at $-46. (At a 0.1 ceiling the
     // same strip reported $-45, which is one of the reasons 0.05 ships.)
-    expect(first.rows[0]?.["Net PnL"]).toBe("-$45.78");
-    expect(first.rows[0]?.Admits).toBe("4/119");
-    expect(first.rows[0]?.Rebal).toBe(0);
+    expect(firstRows[0]?.["Net PnL"]).toBeCloseTo(-45.78, 2);
+    expect(firstRows[0]?.Admits).toBe("4/119");
+    expect(firstRows[0]?.Rebal).toBe(0);
 
-    // The verifiable artifact: the exact summary the CLI reported.
+    // The verifiable artifact: the exact seeded rows the CLI computed.
     fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
-    const artifact = `${JSON.stringify(first.rows, null, 2)}\n`;
+    const artifact = `${JSON.stringify(firstRows, null, 2)}\n`;
     fs.writeFileSync(path.join(ARTIFACT_DIR, "backtest-seed42.json"), artifact);
 
     // Repeatability: a second seeded run produces structurally equal results.
-    const second = runSeededBacktest();
-    expect(second.exitCode).toBe(0);
-    expect(second.rows).toEqual(first.rows);
+    const second = spawnSeededBacktest(true);
+    expect(second.exitCode, second.stderr).toBe(0);
+    expect(parseRows(second.stdout)).toEqual(firstRows);
+  }, 120_000);
+
+  it("exits with an actionable error when the Blood binary is unavailable", () => {
+    const run = spawnSeededBacktest(false);
+    expect(run.exitCode).toBe(1);
+    expect(run.stderr).toContain("prism backtest requires the Blood renderer binary");
+    expect(run.stderr).toContain("reinstall Prism");
+    expect(run.stderr).toContain("bun run scripts/blood/parity.ts --build");
+    expect(run.stderr).not.toContain("    at ");
   }, 120_000);
 });

@@ -87,36 +87,33 @@ export function bloodFrameText(
   }
 }
 
-export interface BloodFrameNotices {
-  readonly unavailable: string;
-  readonly failed: string;
-}
-
-export interface RenderedBloodFrame {
-  readonly text: string;
-  readonly renderer: "blood" | "typescript";
-  readonly notice: string | null;
-}
+const BLOOD_BINARY_ACTIONS =
+  "Release installs: reinstall Prism so its bundled lib/prism-blood-kernels is present, or set PRISM_BLOOD_BIN. " +
+  "Source checkouts: build it with `bun run scripts/blood/parity.ts --build`.";
 
 /**
- * Render through the Blood binary when it resolves, otherwise fall back to the
- * TypeScript formatter with one line on stderr. The blood frame's trailing newline is
- * stripped so both renderers return the same newline-free text the CLI prints.
+ * Render a required Blood frame, failing honestly when the binary does not resolve or
+ * cannot render. The message names the two supported repair paths and the JSON escape
+ * hatch, so a release user and a source-checkout user both get an actionable next step.
  */
-export function renderBloodOrFallback(
+export function requireBloodFrame(
+  command: string,
   subcommand: string,
   payloadJson: string,
-  fallback: () => string,
-  notices: BloodFrameNotices,
+  jsonHint: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
-): RenderedBloodFrame {
+): string {
   const binary = bloodBinaryPath(env);
   if (binary === null) {
-    return { text: fallback(), renderer: "typescript", notice: notices.unavailable };
+    throw new Error(
+      `${command} requires the Blood renderer binary (prism-blood-kernels), but none was found. ${BLOOD_BINARY_ACTIONS} ${jsonHint}`,
+    );
   }
   const frame = bloodFrameText(binary, subcommand, payloadJson);
   if (frame === null) {
-    return { text: fallback(), renderer: "typescript", notice: notices.failed };
+    throw new Error(
+      `${command} failed to render with the Blood binary at ${binary}. ${BLOOD_BINARY_ACTIONS} ${jsonHint}`,
+    );
   }
-  return { text: frame.replace(/\n$/, ""), renderer: "blood", notice: null };
+  return frame.replace(/\n$/, "");
 }

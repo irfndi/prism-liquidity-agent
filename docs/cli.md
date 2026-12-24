@@ -83,11 +83,12 @@ it refuses pipes/CI and points you at `prism watch`). By default it renders
 the frame with the Blood binary when it resolves (`PRISM_BLOOD_BIN`, the
 bundled `lib/prism-blood-kernels`, `prism-blood-kernels` on `PATH`, then the
 source parity build), falling back to the Solid dashboard with one line on
-stderr; `--renderer solid|blood` forces either renderer. The same binary
-resolution and fallback rule applies to the `prism scan-diag` report and the
-`prism backtest` summary. OpenCode users also get the same data inside
-OpenCode via the TUI plugin in `packages/opencode-prism/` (`/prism` route +
-footer pill).
+stderr; `--renderer solid|blood` forces either renderer. The `prism scan-diag`
+report and the `prism backtest` summary use the same binary resolution order,
+but have no TypeScript text fallback: with no binary they exit with an
+actionable message and point at `--json`. OpenCode users also get the same data
+inside OpenCode via the TUI plugin in `packages/opencode-prism/` (`/prism` route
++ footer pill).
 
 ### `prism whoami`
 
@@ -241,9 +242,12 @@ prism scan-diag --json               # JSON incl. poolScore + poolScoreTriage
 prism scan-diag --top 20 --pages 3
 ```
 
-The text report renders with the Blood binary when it resolves (same resolution
-order as `prism tui`), falling back to the TypeScript formatter with one line on
-stderr. `--json` is unchanged.
+The text report renders with the Blood binary (same resolution order as
+`prism tui`). If no binary resolves, the command exits 1 with an actionable
+message — reinstall the release bundle (or set `PRISM_BLOOD_BIN`) in an
+installed release, or build the parity binary with
+`bun run scripts/blood/parity.ts --build` in a source checkout. `--json` needs
+no binary.
 
 ### `prism report`
 

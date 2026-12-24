@@ -18,8 +18,7 @@ import {
 } from "../engine/pool-score.js";
 import { AdapterService, DbService } from "../engine/services.js";
 import type { DiscoveredPool } from "../engine/services.js";
-import { renderBloodOrFallback } from "./blood-binary.js";
-import { fixed } from "./fixed.js";
+import { requireBloodFrame } from "./blood-binary.js";
 import { resolveCliDbPath } from "./runtime.js";
 
 /**
@@ -233,105 +232,25 @@ function buildScanDiagReport(result: DiagResult): ScanDiagReport {
   };
 }
 
-function padEnd(text: string, width: number): string {
-  return text.length >= width ? text : `${text}${" ".repeat(width - text.length)}`;
-}
-
-function padStart(text: string, width: number): string {
-  return text.length >= width ? text : `${" ".repeat(width - text.length)}${text}`;
-}
-
-function gateLines(report: ScanDiagReport): string[] {
-  const g = report.gateConfig;
-  return [
-    "gate",
-    `  TVL >= $${g.minTvlUsd}  fees24h >= $${g.minFees24hUsd ?? 0}  vol24h >= $${g.minVolume24hUsd ?? 0}`,
-    `  feeAPR >= ${g.minFeeApr}% (majors >= ${g.majorMinFeeApr ?? "—"}%)  holders >= ${g.minHolders}  age >= ${g.minPoolAgeHours}h`,
-    `  binStep ${g.minBinStep}..${g.maxBinStep}`,
-  ];
-}
-
-function histogramLines(report: ScanDiagReport): string[] {
-  const lines = ["rejections by category"];
-  if (report.histograms.length === 0) lines.push("  (none)");
-  for (const bucket of report.histograms) {
-    lines.push(
-      `  ${padEnd(bucket.category, 14)} ${padStart(String(bucket.count), 5)}  ${bucket.example.slice(0, 78)}`,
-    );
-  }
-  return lines;
-}
-
-function topLines(report: ScanDiagReport): string[] {
-  const lines = ["top admitted"];
-  if (report.top.length === 0) lines.push("  (none)");
-  for (const row of report.top) {
-    lines.push(
-      `  ${padEnd(row.pair, 18)} ${padStart(fixed(row.feeAprPct, 1), 6)}% APR  TVL $${padStart(String(row.tvlUsd), 10)}  turn ${fixed(row.turnover, 2)}`,
-    );
-  }
-  return lines;
-}
-
-function triageLines(report: ScanDiagReport): string[] {
-  const triage = report.poolScoreTriage;
-  const lines = [
-    "pool score (#709 diagnostic; held > watchlist > score triage)",
-    `  held ${triage.heldCount}  watchlist ${triage.watchlistCount}  exploration ${triage.explorationSelected}  deferred ${triage.deferredCount}`,
-  ];
-  if (triage.selected.length === 0) lines.push("  (none)");
-  for (const entry of triage.selected) {
-    const value = entry.poolScore === null ? "  n/a" : padStart(fixed(entry.poolScore, 1), 5);
-    const knownWeight = entry.knownWeight === null ? "0.00" : fixed(entry.knownWeight, 2);
-    const penalties = entry.penalties.length > 0 ? `  [${entry.penalties.join(",")}]` : "";
-    lines.push(
-      `  ${padEnd(entry.pair, 18)}${padEnd(entry.tier, 11)} score ${value}  known ${knownWeight}${penalties}`,
-    );
-  }
-  return lines;
-}
-
-/** The human report: a pure function of the `--json` document. */
-export function formatScanDiagText(report: ScanDiagReport): string {
-  return [
-    `universe   ${report.universe}`,
-    `admitted   ${report.admitted}`,
-    `rejected   ${report.rejected}`,
-    "",
-    ...gateLines(report),
-    "",
-    ...histogramLines(report),
-    "",
-    ...topLines(report),
-    "",
-    ...triageLines(report),
-  ].join("\n");
-}
-
 /**
- * The human report: rendered in Blood (`native/blood/scan_diag_frame.blood`) when its
- * binary resolves, else the TypeScript formatter with one line on stderr.
+ * The human report: rendered in Blood (`native/blood/scan_diag_frame.blood`) from the
+ * `--json` document. Missing or failing Blood binaries fail with an actionable message.
  */
 export function renderScanDiagReport(
   report: ScanDiagReport,
   env: Readonly<Record<string, string | undefined>> = process.env,
-) {
-  return renderBloodOrFallback(
+): string {
+  return requireBloodFrame(
+    "prism scan-diag",
     "scan-diag",
     JSON.stringify(report),
-    () => formatScanDiagText(report),
-    {
-      unavailable: "Blood renderer unavailable — using the TypeScript formatter.",
-      failed: "Blood renderer failed — using the TypeScript formatter.",
-    },
+    "Run `prism scan-diag --json` to emit the JSON document without the renderer.",
     env,
   );
 }
 
 function printScanDiagReport(report: ScanDiagReport): void {
-  const rendered = renderScanDiagReport(report);
-  if (rendered.notice !== null) console.error(rendered.notice);
-  console.log(rendered.text);
+  console.log(renderScanDiagReport(report));
 }
 
 export function registerScanDiagCommand(program: Command): void {

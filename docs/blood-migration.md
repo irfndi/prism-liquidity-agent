@@ -294,10 +294,10 @@ oracle. A full Blood takeover of the TUI still waits on Blood 1.0.
 The first whole **tooling job** in Blood that is not a kernel and not the TUI: the text
 report `prism scan-diag` prints.
 
-- `cli/scan-diag.ts` now builds one `ScanDiagReport` — the `--json` document — and both
-  output modes are renderings of it: `--json` prints it, the human report is
-  `formatScanDiagText(report)`. The `--json` payload therefore is the formatter's whole
-  input, which is what makes the fixture a captured document rather than a new schema.
+- `cli/scan-diag.ts` builds one `ScanDiagReport` — the `--json` document — and both
+  output modes are renderings of it: `--json` prints it, the human report is rendered in
+  Blood from it. The `--json` payload therefore is the renderer's whole input, which is
+  what makes the fixture a captured document rather than a new schema.
 - `native/blood/scan_diag_frame.blood` renders that document: universe/admitted/rejected
   counts, the gate thresholds, the rejection histogram (examples cut at 78 cells), the
   admitted rows, and the #709 triage section (tier, score or `n/a`, known weight, penalty
@@ -307,17 +307,19 @@ report `prism scan-diag` prints.
   payload. And the shared half-up rounding rule moved out of `cli/tui.tsx` into
   `cli/fixed.ts`, now that a third consumer needs it; the Blood side implements the same
   rule.
-- Goldens: `native/blood/golden/scan-diag/frame-<fixture>.txt` from
-  `scripts/blood/scan-diag-frame.ts --write` (fixtures `full` and `empty`), gated by
-  `bench/scan-diag-golden.test.ts` on the TypeScript side and by the `scan-diag` family in
-  `scripts/blood/parity.ts` on the Blood side.
+- Goldens: `native/blood/golden/scan-diag/frame-<fixture>.txt` (fixtures `full` and
+  `empty`), gated by the `scan-diag` family in `scripts/blood/parity.ts`. They were
+  originally generated from the TypeScript formatter, which has since been removed; the
+  goldens are now the contract.
 - `native/blood/prism_kernels.blood` gained the `scan-diag` subcommand; five new Blood tests
   (44 total) cover the empty report, the integer TVL plus half-up rounding, the triage
   section with and without a score, the 78-cell cut, and a malformed payload.
 
-Default renderer: `prism scan-diag` renders with the Blood binary when it resolves (the
-same resolution order as `prism tui`) and falls back to `formatScanDiagText` with one line
-on stderr when it does not (or when the binary fails to render). `--json` is unchanged.
+Default renderer: `prism scan-diag` renders with the Blood binary (the same resolution
+order as `prism tui`). When no binary resolves or it cannot render, the command exits 1
+with an actionable message naming both repair paths (release reinstall / `PRISM_BLOOD_BIN`,
+or the source parity build) and the `--json` escape hatch — there is no TypeScript text
+fallback. `--json` needs no binary.
 
 ### Stage 4 — the backtest summary printer
 
@@ -326,25 +328,47 @@ so nothing else could consume them. Stage 4 splits the two:
 
 - `ops/backtest/summary.ts` — `BacktestSummary` (a plain document: pool header, one row per
   sweep config, bootstrap CIs, walk-forward split, stress grid) plus
-  `buildBacktestSummary(poolReport)` and `formatBacktestSummary(summary)`. `processBacktestPool`
-  now logs one formatted summary instead of the scattered table/CI/walk-forward/best/stress
+  `buildBacktestSummary(poolReport)` and the Blood renderer entry. `processBacktestPool`
+  logs one rendered summary instead of the scattered table/CI/walk-forward/best/stress
   lines; the `--json` document is unchanged.
 - `native/blood/backtest_summary_frame.blood` renders the same document: the fixed-width
   configuration table, the CI lines, the walk-forward split and the stress grid.
-- Goldens: `native/blood/golden/backtest-summary/frame-<fixture>.txt` from
-  `scripts/blood/backtest-summary-frame.ts --write` (fixtures `full` and `minimal`), gated by
-  `bench/backtest-summary-golden.test.ts` and by the `backtest-summary` family in
-  `scripts/blood/parity.ts`.
-- `bench/e2e-backtest.test.ts` now parses the summary table instead of the old
-  `Results table: {json}` log line — the assertions are unchanged apart from the money format
-  (the seeded synthetic run still reports the same −$45.78).
+- Goldens: `native/blood/golden/backtest-summary/frame-<fixture>.txt` (fixtures `full`
+  and `minimal`), gated by the `backtest-summary` family in `scripts/blood/parity.ts`.
+  They were originally generated from the TypeScript formatter, which has since been
+  removed; the goldens are now the contract.
+- `bench/e2e-backtest.test.ts` now reads the `--json` report and asserts the same seeded
+  values (the seeded synthetic run still reports the same −$45.78), plus the missing-binary
+  error path; the evidence assertions are unchanged apart from the money format.
 
 Operator-visible change: the per-pool backtest output is a single readable block, money prints
 as `+$12.34` / `-$4.05` (no locale grouping), counts and percentages are fixed-width.
 
-Default renderer: the summary prints through the Blood binary when it resolves (the same
-resolution order as `prism tui`) and falls back to `formatBacktestSummary` with one line on
-stderr when it does not (or when the binary fails to render). `--json` is unchanged.
+Default renderer: the summary prints through the Blood binary (the same resolution order
+as `prism tui`). When no binary resolves or it cannot render, `prism backtest` exits 1
+with the same actionable message (release reinstall / `PRISM_BLOOD_BIN`, or the source
+parity build) and the `--json` escape hatch — there is no TypeScript text fallback.
+`--json` needs no binary.
+
+### Stage 5 — the TypeScript formatter legs are deleted
+
+Once Blood became the default output path for `prism scan-diag` and the `prism backtest`
+summary, the old TypeScript formatter legs were removed in the same wave so the repo
+cannot grow a dead dual implementation:
+
+- Deleted `formatScanDiagText` and its `padEnd`/`padStart`/`gateLines`/`histogramLines`/
+  `topLines`/`triageLines` helpers from `cli/scan-diag.ts`.
+- Deleted `formatBacktestSummary` and its `padEnd`/`padStart`/`signedUsd`/`metric` helpers
+  from `ops/backtest/summary.ts`.
+- Deleted the two TS-oracle golden generator scripts (scan-diag-frame and
+  backtest-summary-frame under scripts/blood/) plus the two TS-oracle golden tests
+  (scan-diag-golden and backtest-summary-golden under bench/).
+- Kept `ScanDiagReport` and `BacktestSummary` as the documents both output modes share,
+  and kept the golden frames under `native/blood/golden/` as the pinned contracts.
+- The shared resolver in `cli/blood-binary.ts` now fails honestly (`requireBloodFrame`)
+  when the binary is missing or cannot render; release users are told to reinstall
+  Prism (or set `PRISM_BLOOD_BIN`), source checkouts to run
+  `bun run scripts/blood/parity.ts --build`, and both are pointed at `--json`.
 
 ### The gate and its shape
 
