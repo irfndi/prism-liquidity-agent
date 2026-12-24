@@ -45,13 +45,26 @@ glibc 2.39. Numbers are wall clock from this box, not vendor claims.
 | Parity run: 312 fixture rows | 4–6 ms (52k–78k rows/s) |
 | **Compiler self-build from source** | **did not complete: OOM-killed twice** |
 
-**Toolchain pin (0.0.21).** The lane is pinned to **Blood 0.0.21** (`#ecd70744`, store
-vintage `#84dcf744`) in `.github/workflows/blood-parity.yml` (the BLOOD_PIN env var), not to `latest`:
-pre-alpha has no back-compat, so a compiler bump is a deliberate commit that re-verifies the
-lane. The 0.0.20 → 0.0.21 upgrade needed **no source change** in `native/blood/` — the
-release's breaking list (Mutex `with_try`, `std.meta`, `SingleFlight`, `pkg/` renames) does
-not touch this package — and parity stayed at 100% (510 rows across four families) after
-`blood update`.
+**Toolchain pin (0.0.22).** The lane is pinned to **Blood 0.0.22** (`#22a8a91f`, store
+vintage `#97d9c993`) in `.github/workflows/blood-parity.yml` and the release build-bundles job
+(`.github/workflows/release.yml`) — the BLOOD_PIN env var — not to `latest`: pre-alpha has
+no back-compat, so a compiler bump is a deliberate commit that re-verifies the lane. The
+0.0.21 → 0.0.22 upgrade needed **no source change** in `native/blood/` — the release's
+breaking list (cross-package `priv` field reads, `std.dbg_site`/`expect_at` sites, `pkg/`
+seals and field additions) does not touch this single-package kernel tree — and parity
+stayed at 100%: all 14 kernel families (3,985 fixture rows) plus the TUI, scan-diag and
+backtest-summary frame goldens agree, and `blood check`, `blood test` (107 tests) and
+`blood lint` (0 findings) are clean on 0.0.22.
+
+The pin carries two digests, bumped in the same commit as BLOOD_PIN:
+
+- BLOOD_SHA256 = `f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b` for
+  `blood-0.0.22-linux-x86_64.tar.gz`, from the release's `SHA256SUMS.txt`
+  (`anomalyco/blood` tag `v0.0.22`; independently re-computed on download).
+- BLOOD_INSTALL_SHA256 = `1ea6e84a721766502bac2cdcb22c96eb5157e161f321ef13d95f656d68ffc6cd`
+  for `tools/install/install.sh` at tag `v0.0.22`.
+
+The 0.0.20 → 0.0.21 upgrade likewise needed no source change.
 
 Toolchain requirements actually exercised here:
 
@@ -596,8 +609,18 @@ micro-USD + integer-ppm percentages (`native/blood/ticket_sizing_kernels.blood`,
 `applyEntryPercentageCeiling`, `dynamicMaxEntrySizeUsd` and `dynamicLaneMaxUsd`; the negative
 control (inclusive fixed-floor compare) turns 134 of 879 rows red.
 
-After the wallet-reserve addition (F11): **5,222 fixture rows across fifteen kernel families**
-(3,985 + 1,237) plus the three frame families; `blood test` 112 tests pass, `blood lint` 0
+After the market-gate addition (F12): **5,018 fixture rows across fifteen kernel families**
+(3,985 + 1,033) plus the three frame families; `blood test` 110 tests pass, `blood lint` 0
+findings. The `market-gate` family ports the fee-APR and turnover strict cross-multiplies over
+micro-USD operands and integer-ppm thresholds (`native/blood/market_gate_kernels.blood`,
+fixtures from `scripts/blood/gen-market-gate-fixtures.ts`), matching
+`feeAprBelowFloorMicro`, `turnoverBelowFloorMicro` and `turnoverAboveCeilingMicro` in
+`engine/market-gate.ts` (no Lean twin exists for these compares); the negative control
+(inclusive fee-APR floor compare) turns 8 of 1,033 rows red, and the inclusive turnover
+floor/ceiling controls each turn 45 rows red.
+
+After the wallet-reserve addition (F11): **6,255 fixture rows across sixteen kernel families**
+(5,018 + 1,237) plus the three frame families; `blood test` 115 tests pass, `blood lint` 0
 findings. The `wallet-reserve` family ports the drawdown cross-multiply, the per-pool allocation
 cap/headroom/within-cap compares and the Lean `alloc_headroom_c`, `alloc_approved_c`,
 `alloc_adjusted_c`, `size_gate_c` and `size_gate_adjusted_c` gates over micro-USD +
@@ -612,10 +635,10 @@ ceiling, dropped wSOL wrap buffer) turn 797, 288 and 1,013 of 1,237 rows red.
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
-  `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `wallet-reserve`, `capital`, `epoch`,
-  `exit-impact`, `fee-il`, `tui`, `scan-diag`, `backtest-summary`), each a pure `str -> str`
-  transform over its fixture.
-- `native/blood/kernel_tests.blood` — 112 named tests: the Lean laws for every ported kernel
+  `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `wallet-reserve`, `market-gate`, `capital`,
+  `epoch`, `exit-impact`, `fee-il`, `tui`, `scan-diag`, `backtest-summary`), each a pure
+  `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 115 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -624,10 +647,11 @@ ceiling, dropped wSOL wrap buffer) turn 797, 288 and 1,013 of 1,237 rows red.
   window boundary, the config-start sort, the low-yield band edge, the exit-impact cap
   constant, the capital remainder comparison, the capital bps split divisor, the fee/IL
   floor/veto, the bin-utilization strict candidate boundary, the tvl-threshold candidate
-  boundary, the ticket-sizing fixed-floor boundary or the wallet-reserve inclusive boundary /
-  floored-lamport / dropped-wrap controls each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12,
-  4, 97, 3, 21, 75, 15, 134, 797, 288 and 1,013 rows respectively); the volume-auth floor
-  control turns every measured at-floor row red.
+  boundary, the ticket-sizing fixed-floor boundary, the wallet-reserve inclusive boundary /
+  floored-lamport / dropped-wrap controls or the market-gate inclusive fee-APR floor compare
+  each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12, 4, 97, 3, 21, 75, 15, 134, 797, 288,
+  1,013 and 8 rows respectively); the volume-auth floor control turns every measured at-floor
+  row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -650,10 +674,13 @@ production gate remains the source of truth), the USD quantizer and TVL threshol
 `engine/bin-utilization.ts`, and the ticket/sizing helpers `belowEffectiveMinTicket` /
 `dynamicMinEntrySizeUsd` / `dynamicMaxEntrySizeUsd` / `dynamicLaneMaxUsd` in
 `engine/entry-sizing.ts`, `applyEntryPercentageCeiling` in
-`engine/cycle/program-policy.ts`, and the wallet/reserve helpers
+`engine/cycle/program-policy.ts`, the wallet/reserve helpers
 `portfolioDrawdownExceeded` / `allocationCapUsd` / `allocationHeadroomUsd` /
 `withinAllocationCap` in `engine/risk-service.ts` plus `usdToLamports` /
-`estimateEntrySolLamports` in `engine/entry-sol-budget.ts`.
+`estimateEntrySolLamports` in `engine/entry-sol-budget.ts`, and the market-gate
+fee-APR/turnover helpers `feeAprBelowFloorMicro` / `turnoverBelowFloorMicro` /
+`turnoverAboveCeilingMicro` / `feeAprThresholdPpm` / `turnoverThresholdPpm` in
+`engine/market-gate.ts`.
 
 Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing at a build).
 

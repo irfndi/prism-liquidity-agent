@@ -76,6 +76,11 @@ import {
 } from "../../engine/risk-service.js";
 import { estimateEntrySolLamports, usdToLamports } from "../../engine/entry-sol-budget.js";
 import {
+  feeAprBelowFloorMicro,
+  turnoverAboveCeilingMicro,
+  turnoverBelowFloorMicro,
+} from "../../engine/market-gate.js";
+import {
   configEpochBucket,
   epochCandidatePrecedes,
   epochLookbackStart,
@@ -1780,6 +1785,97 @@ const feeIl = {
   },
 };
 
+// ─── Family: market-gate fee APR / turnover (F12, integer micro-USD) ───────
+
+const marketGateCase = z.object({
+  name: z.string(),
+  fees_micro: z.number(),
+  volume_micro: z.number(),
+  tvl_micro: z.number(),
+  min_apr_ppm: z.number(),
+  min_turnover_ppm: z.number(),
+  max_turnover_ppm: z.number(),
+  expected_fee_apr_below: z.boolean(),
+  expected_turnover_below: z.boolean(),
+  expected_turnover_above: z.boolean(),
+});
+
+const marketGateRow = z.object({
+  name: z.string(),
+  fee_apr_below: z.boolean(),
+  turnover_below: z.boolean(),
+  turnover_above: z.boolean(),
+});
+
+type MarketGateCase = z.infer<typeof marketGateCase>;
+type MarketGateRow = z.infer<typeof marketGateRow>;
+
+interface MarketGateExpectation {
+  readonly feeAprBelow: boolean;
+  readonly turnoverBelow: boolean;
+  readonly turnoverAbove: boolean;
+}
+
+function marketGateExpect(c: MarketGateCase): MarketGateExpectation {
+  const fees = BigInt(c.fees_micro);
+  const volume = BigInt(c.volume_micro);
+  const tvl = BigInt(c.tvl_micro);
+  return {
+    feeAprBelow: feeAprBelowFloorMicro(fees, tvl, c.min_apr_ppm),
+    turnoverBelow: turnoverBelowFloorMicro(volume, tvl, c.min_turnover_ppm),
+    turnoverAbove: turnoverAboveCeilingMicro(volume, tvl, c.max_turnover_ppm),
+  };
+}
+
+const marketGate = {
+  id: "market-gate",
+  fixture: "fixtures/market-gate-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z.object({ cases: z.array(marketGateCase).min(1) }).safeParse(JSON.parse(text));
+    if (!parsed.success) return [`market-gate fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.cases) {
+      const want = marketGateExpect(c);
+      const bools: ReadonlyArray<readonly [string, boolean, boolean]> = [
+        ["feeAprBelow", want.feeAprBelow, c.expected_fee_apr_below],
+        ["turnoverBelow", want.turnoverBelow, c.expected_turnover_below],
+        ["turnoverAbove", want.turnoverAbove, c.expected_turnover_above],
+      ];
+      for (const [label, got, stored] of bools) {
+        if (got !== stored)
+          stale.push(`${c.name}.${label}: TS now ${String(got)}, fixture ${String(stored)}`);
+      }
+    }
+    return stale;
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(marketGateCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(marketGateRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`market-gate blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: MarketGateRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      const want = marketGateExpect(c);
+      const diffs: Diff[] = [];
+      if (got.fee_apr_below !== want.feeAprBelow)
+        diffs.push(
+          `${c.name}.fee_apr_below: blood ${String(got.fee_apr_below)} ts ${String(want.feeAprBelow)}`,
+        );
+      if (got.turnover_below !== want.turnoverBelow)
+        diffs.push(
+          `${c.name}.turnover_below: blood ${String(got.turnover_below)} ts ${String(want.turnoverBelow)}`,
+        );
+      if (got.turnover_above !== want.turnoverAbove)
+        diffs.push(
+          `${c.name}.turnover_above: blood ${String(got.turnover_above)} ts ${String(want.turnoverAbove)}`,
+        );
+      return diffs;
+    });
+  },
+};
+
 // ─── Text-frame goldens (TUI + scan-diag) ───────────────────────────────────
 //
 // These are not kernels: the Blood renderers (`native/blood/tui_frame.blood`,
@@ -1865,6 +1961,7 @@ const FAMILIES = [
   tvlThreshold,
   ticketSizing,
   walletReserve,
+  marketGate,
   exitImpact,
   capital,
   epoch,

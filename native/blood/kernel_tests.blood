@@ -1107,3 +1107,42 @@ test "wallet reserve entry estimate keeps the stress leg, wrap buffer and floor"
         229_999_999,
     )
 }
+
+// Market-gate fee-APR / turnover kernels (F12): exact cross-multiplied
+// compares over micro-USD operands and integer-ppm thresholds (no Lean twin).
+
+test "market gate fee APR floor is strict at the exact boundary" {
+    // 1 USD fees on a 365 USD TVL = 100% APR exactly (100% -> 1_000_000 ppm).
+    assert !market_gate_kernels.fee_apr_below(1_000_000, 365_000_000, 1_000_000)
+    assert market_gate_kernels.fee_apr_below(999_999, 365_000_000, 1_000_000)
+    assert !market_gate_kernels.fee_apr_below(1_000_001, 365_000_000, 1_000_000)
+    // Zero fees are below any positive APR floor, never below a zero floor.
+    assert market_gate_kernels.fee_apr_below(0, 365_000_000, 1_000_000)
+    assert !market_gate_kernels.fee_apr_below(0, 365_000_000, 0)
+    // A zero TVL denominator never reports below (caller falls back in TS).
+    assert !market_gate_kernels.fee_apr_below(1_000_000, 0, 1_000_000)
+}
+
+test "market gate turnover floor and wash ceiling are strict at the boundary" {
+    // 50_000 USD TVL: 0.02 turnover = 1_000 USD; 50x turnover = 2_500_000 USD.
+    let tvl = 50_000_000_000
+    assert !market_gate_kernels.turnover_below(1_000_000_000, tvl, 20_000)
+    assert market_gate_kernels.turnover_below(999_999_999, tvl, 20_000)
+    assert !market_gate_kernels.turnover_above(2_500_000_000_000, tvl, 50_000_000)
+    assert market_gate_kernels.turnover_above(2_500_000_000_001, tvl, 50_000_000)
+    assert !market_gate_kernels.turnover_below(1_000_000_000, tvl, 0)
+    assert market_gate_kernels.turnover_above(1_000_000_000, tvl, 0)
+    // Zero TVL never trips either bound.
+    assert !market_gate_kernels.turnover_below(1_000_000_000, 0, 20_000)
+    assert !market_gate_kernels.turnover_above(1_000_000_000_000_000, 0, 50_000_000)
+}
+
+test "market gate compares stay exact when the naive u64 cross-product overflows" {
+    // fees 1e15 micro x 365e6 = 3.65e23 > u64::MAX; the 128-bit split keeps it exact.
+    assert market_gate_kernels.fee_apr_below(1_000_000_000_000_000, 1_000_000_000_000_000_000, 5_000_000)
+    assert !market_gate_kernels.fee_apr_below(10_000_000_000_000_000, 1_000_000_000_000_000_000, 1_000_000)
+    // turnover: volume x 1e6 overflows u64 for a 1e16 micro volume.
+    assert !market_gate_kernels.turnover_below(10_000_000_000_000_000, 10_000_000_000_000_000, 1_000_000)
+    assert market_gate_kernels.turnover_below(9_999_999_999_999_999, 10_000_000_000_000_000, 1_000_000)
+    assert market_gate_kernels.turnover_above(10_000_000_000_000_001, 10_000_000_000_000_000, 1_000_000)
+}

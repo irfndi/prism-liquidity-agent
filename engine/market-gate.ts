@@ -11,7 +11,12 @@ import { assessRunnerPool } from "./runner-preset.js";
 
 import type { DiscoveredPool } from "./services.js";
 import { feeMomentumFactor, stableDailyFeesUsd } from "./fee-capture.js";
-import { usdAboveUsdThreshold, usdBelowUsdThreshold } from "./fixed-usd.js";
+import {
+  usdAboveUsdThreshold,
+  usdBelowUsdThreshold,
+  usdFieldToMicroUsd,
+  usdToMicroUsd,
+} from "./fixed-usd.js";
 import { transferFeeRejectionReason } from "./transfer-fee.js";
 import {
   universeSafetyExclusionRejectReason,
@@ -179,6 +184,90 @@ export function effectiveMarketMinFeeApr(
   if (!(Number.isFinite(majorFloor) && majorFloor > 0)) return base;
   if (!isMajorPair(pool.tokenX, pool.tokenY, config.stablecoinMints)) return base;
   return Math.max(base, majorFloor);
+}
+
+// ─── Fee-APR / turnover integer compares (F12) ──────────────────────────────
+// The admission compares cross-multiply quantized micro-USD operands against
+// integer ppm thresholds (no float division before the compare). The rank
+// values (`feeAprPct`, `volumeTurnover`, `score`) stay float — they only order
+// pools and format notes.
+
+/** Fee-APR threshold percent → integer ppm of the APR fraction
+ *  (`percent × 1e4`; 100% = 1_000_000 ppm), rounded at the config boundary. */
+export function feeAprThresholdPpm(minAprPct: number): number {
+  return Math.round(minAprPct * 10_000);
+}
+
+/** Turnover threshold ratio → integer ppm (1e-6 fraction). */
+export function turnoverThresholdPpm(turnover: number): number {
+  return Math.round(turnover * 1_000_000);
+}
+
+/** Exact `fees24h × 365 × 100 / tvl < minFeeApr` over micro-USD operands and
+ *  the ppm threshold: `feesMicro × 365 × 1e6 < minAprPpm × tvlMicro`. Callers
+ *  guarantee quantized operands with `tvlMicro > 0`. */
+export function feeAprBelowFloorMicro(
+  feesMicro: bigint,
+  tvlMicro: bigint,
+  minAprPpm: number,
+): boolean {
+  return feesMicro * 365n * 1_000_000n < BigInt(minAprPpm) * tvlMicro;
+}
+
+/** Exact `volume24h / tvl < minTurnover` over micro-USD operands and the ppm
+ *  threshold: `volumeMicro × 1e6 < minTurnoverPpm × tvlMicro`. */
+export function turnoverBelowFloorMicro(
+  volumeMicro: bigint,
+  tvlMicro: bigint,
+  minTurnoverPpm: number,
+): boolean {
+  return volumeMicro * 1_000_000n < BigInt(minTurnoverPpm) * tvlMicro;
+}
+
+/** Exact `volume24h / tvl > maxTurnover` (wash ceiling) over micro-USD
+ *  operands and the ppm threshold: `volumeMicro × 1e6 > maxTurnoverPpm × tvlMicro`. */
+export function turnoverAboveCeilingMicro(
+  volumeMicro: bigint,
+  tvlMicro: bigint,
+  maxTurnoverPpm: number,
+): boolean {
+  return volumeMicro * 1_000_000n > BigInt(maxTurnoverPpm) * tvlMicro;
+}
+
+/** Quantized TVL micro-USD for the fee/turnover gates; null when the pool's
+ *  TVL is unusable (non-finite or quantizes to zero) so the caller can fall
+ *  back to the legacy float compare. */
+function poolTvlMicroForRatio(pool: DiscoveredPool): bigint | null {
+  const micro = usdFieldToMicroUsd(pool.tvlUsd, pool.tvlUsdMicro);
+  return micro !== null && micro > 0n ? micro : null;
+}
+
+/** Integer-exact fee-APR floor decision for a USD fee figure; null when an
+ *  operand or threshold cannot be quantized (caller keeps the float compare). */
+function feeAprBelowMin(pool: DiscoveredPool, feesUsd: number, minAprPct: number): boolean | null {
+  if (!Number.isFinite(minAprPct)) return null;
+  const feesMicro = usdToMicroUsd(feesUsd);
+  const tvlMicro = poolTvlMicroForRatio(pool);
+  if (feesMicro === null || tvlMicro === null) return null;
+  return feeAprBelowFloorMicro(feesMicro, tvlMicro, feeAprThresholdPpm(minAprPct));
+}
+
+/** Integer-exact turnover floor decision; null when non-quantizable. */
+function turnoverBelowMin(pool: DiscoveredPool, minTurnover: number): boolean | null {
+  if (!Number.isFinite(minTurnover)) return null;
+  const volumeMicro = usdToMicroUsd(pool.volume24hUsd);
+  const tvlMicro = poolTvlMicroForRatio(pool);
+  if (volumeMicro === null || tvlMicro === null) return null;
+  return turnoverBelowFloorMicro(volumeMicro, tvlMicro, turnoverThresholdPpm(minTurnover));
+}
+
+/** Integer-exact turnover ceiling decision; null when non-quantizable. */
+function turnoverAboveMax(pool: DiscoveredPool, maxTurnover: number): boolean | null {
+  if (!Number.isFinite(maxTurnover)) return null;
+  const volumeMicro = usdToMicroUsd(pool.volume24hUsd);
+  const tvlMicro = poolTvlMicroForRatio(pool);
+  if (volumeMicro === null || tvlMicro === null) return null;
+  return turnoverAboveCeilingMicro(volumeMicro, tvlMicro, turnoverThresholdPpm(maxTurnover));
 }
 
 /**
@@ -393,27 +482,34 @@ function marketFeeRejectReason(pool: DiscoveredPool, config: MarketGateConfig): 
   // admit micro-pools with spectacular percentages but trivial dollars.
   // Real sustained volume doubles as the honeypot counter-signal.
   const minFees = config.minFees24hUsd ?? 0;
-  if (minFees > 0 && pool.fees24hUsd < minFees) {
+  if (minFees > 0 && usdBelowUsdThreshold(pool.fees24hUsd, undefined, minFees)) {
     return `fees24h $${pool.fees24hUsd.toFixed(0)} < $${minFees.toFixed(0)} (absolute floor)`;
   }
   const feeAprPct = (pool.fees24hUsd * 365 * 100) / pool.tvlUsd;
   const minApr = effectiveMarketMinFeeApr(pool, config);
   const majorUplift =
     minApr > config.minFeeApr && isMajorPair(pool.tokenX, pool.tokenY, config.stablecoinMints);
-  if (feeAprPct < minApr) {
+  if (feeAprBelowMin(pool, pool.fees24hUsd, minApr) ?? feeAprPct < minApr) {
     return formatFeeAprFloorReject(feeAprPct, minApr, majorUplift);
   }
-  // Spike guard: a hot 24h print must be confirmed by the longer windows —
-  // the minimum across usable fee/TVL windows (normalized to daily) must
-  // also clear the floor, so a one-hour blow-off top cannot buy admission.
-  // Fewer than 2 usable windows → unassessable → fail open (the per-pool
-  // ENTER gates still apply).
+  return stableAprFloorRejectReason(pool, minApr, majorUplift);
+}
+
+/** Spike guard: a hot 24h print must be confirmed by the longer windows —
+ *  the minimum across usable fee/TVL windows (normalized to daily) must also
+ *  clear the floor, so a one-hour blow-off top cannot buy admission. Fewer
+ *  than 2 usable windows → unassessable → fail open (the per-pool ENTER gates
+ *  still apply). */
+function stableAprFloorRejectReason(
+  pool: DiscoveredPool,
+  minApr: number,
+  majorUplift: boolean,
+): string | null {
   const stable = stableDailyFeesUsd(pool.feeYieldWindows, pool.tvlUsd);
-  if (stable !== null && usableFeeWindows(pool.feeYieldWindows) >= 2) {
-    const stableAprPct = (stable * 365 * 100) / pool.tvlUsd;
-    if (stableAprPct < minApr) {
-      return formatStableAprFloorReject(stableAprPct, minApr, majorUplift);
-    }
+  if (stable === null || usableFeeWindows(pool.feeYieldWindows) < 2) return null;
+  const stableAprPct = (stable * 365 * 100) / pool.tvlUsd;
+  if (feeAprBelowMin(pool, stable, minApr) ?? stableAprPct < minApr) {
+    return formatStableAprFloorReject(stableAprPct, minApr, majorUplift);
   }
   return null;
 }
@@ -453,14 +549,20 @@ function marketVolumeRejectReason(pool: DiscoveredPool, config: MarketGateConfig
     return "no 24h volume";
   }
   const minVol = config.minVolume24hUsd ?? 0;
-  if (minVol > 0 && pool.volume24hUsd < minVol) {
+  if (minVol > 0 && usdBelowUsdThreshold(pool.volume24hUsd, undefined, minVol)) {
     return `volume24h $${pool.volume24hUsd.toFixed(0)} < $${minVol.toFixed(0)} (absolute floor)`;
   }
   const volumeTurnover = pool.volume24hUsd / pool.tvlUsd;
-  if (volumeTurnover < config.minVolumeTurnover) {
+  if (
+    turnoverBelowMin(pool, config.minVolumeTurnover) ??
+    volumeTurnover < config.minVolumeTurnover
+  ) {
     return `volume turnover ${volumeTurnover.toFixed(2)} < ${config.minVolumeTurnover}`;
   }
-  if (volumeTurnover > config.maxVolumeTurnover) {
+  if (
+    turnoverAboveMax(pool, config.maxVolumeTurnover) ??
+    volumeTurnover > config.maxVolumeTurnover
+  ) {
     return `volume turnover ${volumeTurnover.toFixed(1)} > ${config.maxVolumeTurnover} (wash)`;
   }
   return null;
@@ -851,6 +953,11 @@ export function gateAndRankMarketPools(
     // The momentum factor (recent-window fees vs the 24h baseline, clamped
     // [0.6, 1.8]) then breaks ties toward RISING pools — enter before the
     // crowd, not after the spike. Admission above is unchanged.
+    //
+    // The rank projections below (`feeAprPct`, `volumeTurnover`, `score`,
+    // `stableFeeAprPct`) stay float: they only order pools and format notes
+    // (`sort` by score, exact-duplicate preference by stable APR then TVL).
+    // Every ADMISSION decision uses the integer-exact compares above.
     const feeAprPct = (pool.fees24hUsd * 365 * 100) / pool.tvlUsd;
     const stableDailyFees = stableDailyFeesUsd(pool.feeYieldWindows, pool.tvlUsd);
     const stableAssessable =
