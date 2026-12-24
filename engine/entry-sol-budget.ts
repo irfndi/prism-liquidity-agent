@@ -109,6 +109,9 @@ function usdMicroAtLeast(valueUsd: number, thresholdUsd: number): boolean {
   const valueMicro = usdToMicroUsd(valueUsd);
   const thresholdMicro = usdToMicroUsd(thresholdUsd);
   if (valueMicro !== null && thresholdMicro !== null) {
+    if (valueMicro === thresholdMicro && valueUsd !== thresholdUsd) {
+      return valueUsd >= thresholdUsd;
+    }
     return !usdMicroLessThan(valueMicro, thresholdMicro);
   }
   return valueUsd >= thresholdUsd;
@@ -119,6 +122,9 @@ function usdMicroBelow(valueUsd: number, thresholdUsd: number): boolean {
   const valueMicro = usdToMicroUsd(valueUsd);
   const thresholdMicro = usdToMicroUsd(thresholdUsd);
   if (valueMicro !== null && thresholdMicro !== null) {
+    if (valueMicro === thresholdMicro && valueUsd !== thresholdUsd) {
+      return valueUsd < thresholdUsd;
+    }
     return usdMicroLessThan(valueMicro, thresholdMicro);
   }
   return valueUsd < thresholdUsd;
