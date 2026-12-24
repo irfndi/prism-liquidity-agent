@@ -4,6 +4,7 @@ import {
   SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS,
   SOL_MINT,
 } from "./constants.js";
+import { microUsdToUsd, usdMicroLessThan, usdToMicroUsd } from "./fixed-usd.js";
 
 // Slippage/fee buffer applied to the SOL-funded portion of an entry estimate
 // (mirrors the 1% input buffer entry-prep applies to swap inputs).
@@ -67,11 +68,43 @@ export function resolveCycleSolPriceUsd(input: {
   return 0;
 }
 
-/** Converts a USD amount to lamports at the given SOL price, rounding up. */
+/**
+ * Converts a USD amount to lamports at the given SOL price, rounding up.
+ *
+ * Integer-exact (money-float audit F11): both the USD amount and the SOL
+ * price are quantized once to integer micro-USD (`engine/fixed-usd.ts`) and
+ * `ceil(usdMicro × 1e9 / solPriceMicro)` is evaluated in BigInt, so no float
+ * quotient sits before the rounding. Non-positive / non-finite inputs —
+ * including a quantized zero — still fail closed to 0.
+ */
 export function usdToLamports(usd: number, solPriceUsd: number): bigint {
   if (!Number.isFinite(usd) || usd <= 0) return 0n;
   if (!Number.isFinite(solPriceUsd) || solPriceUsd <= 0) return 0n;
-  return BigInt(Math.ceil((usd / solPriceUsd) * 1e9));
+  const usdMicro = usdToMicroUsd(usd);
+  const solMicro = usdToMicroUsd(solPriceUsd);
+  if (usdMicro === null || solMicro === null || usdMicro <= 0n || solMicro <= 0n) return 0n;
+  const scaled = usdMicro * 1_000_000_000n;
+  return (scaled + solMicro - 1n) / solMicro;
+}
+
+/** Exact USD `at least` compare on the micro-USD grid, float fallback. */
+function usdMicroAtLeast(valueUsd: number, thresholdUsd: number): boolean {
+  const valueMicro = usdToMicroUsd(valueUsd);
+  const thresholdMicro = usdToMicroUsd(thresholdUsd);
+  if (valueMicro !== null && thresholdMicro !== null) {
+    return !usdMicroLessThan(valueMicro, thresholdMicro);
+  }
+  return valueUsd >= thresholdUsd;
+}
+
+/** Exact USD `strictly below` compare on the micro-USD grid, float fallback. */
+function usdMicroBelow(valueUsd: number, thresholdUsd: number): boolean {
+  const valueMicro = usdToMicroUsd(valueUsd);
+  const thresholdMicro = usdToMicroUsd(thresholdUsd);
+  if (valueMicro !== null && thresholdMicro !== null) {
+    return usdMicroLessThan(valueMicro, thresholdMicro);
+  }
+  return valueUsd < thresholdUsd;
 }
 
 /**
@@ -159,17 +192,29 @@ function hasUsableFitInput(input: FitEntrySizeInput): boolean {
   );
 }
 
-/** Upper bound from the closed-form leg budget before the exact re-check. */
+function fitFixedLamports(input: FitEntrySizeInput): bigint {
+  const wrap = input.poolHasSolLeg
+    ? (input.wrapBufferLamports ?? SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS)
+    : 0n;
+  return (input.minEntryLamports ?? MIN_SOL_FOR_ENTRY_LAMPORTS) + wrap;
+}
+
+/** Upper bound from the closed-form leg budget before the exact re-check.
+ *  Computed in integer micro-USD lamport arithmetic: the leg budget's scaled
+ *  USD cap is `floor(availableLamports × solMicro / 1e9)`, then divided by the
+ *  exact leg factor (`101/100` full, `101/200` half). The once-rounded
+ *  `usdToLamports` estimate is still re-checked per candidate size. */
 function maxAffordableEntryUsd(input: FitEntrySizeInput): number | null {
   const legFraction = input.solFunded ? 1 : input.poolHasSolLeg ? 0.5 : 0;
-  const fixed =
-    (input.minEntryLamports ?? MIN_SOL_FOR_ENTRY_LAMPORTS) +
-    (input.poolHasSolLeg
-      ? (input.wrapBufferLamports ?? SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS)
-      : 0n);
+  const fixed = fitFixedLamports(input);
   if (legFraction === 0 || input.freeSolLamports <= fixed) return null;
-  const legBudgetSol = Number(input.freeSolLamports - fixed) / 1e9;
-  return (legBudgetSol * input.solPriceUsd) / (legFraction * SOL_PRICE_BUFFER_PCT);
+  const solMicro = usdToMicroUsd(input.solPriceUsd);
+  if (solMicro === null || solMicro <= 0n) return null;
+  const available = input.freeSolLamports - fixed;
+  const maxScaledMicro = (available * solMicro) / 1_000_000_000n;
+  if (maxScaledMicro <= 0n) return 0;
+  const scaledNumerator = input.solFunded ? 100n : 200n;
+  return microUsdToUsd((maxScaledMicro * scaledNumerator) / 101n);
 }
 
 /**
@@ -190,17 +235,18 @@ export function fitEntrySizeToSolBudget(input: FitEntrySizeInput): number | null
   if (maxUsd === null) return null;
   const fitted = Math.floor(Math.min(input.desiredSizeUsd, maxUsd));
   if (!Number.isFinite(fitted)) return null;
-  if (fitted < input.minSizeUsd) {
+  if (usdMicroBelow(fitted, input.minSizeUsd)) {
     // A fractional floor can sit above the floored size: test the floor itself
     // rather than declaring failure (the contract is null only when even the
     // minimum does not fit).
-    return input.minSizeUsd <= input.desiredSizeUsd && fitsSolBudget(input.minSizeUsd, input)
+    return usdMicroAtLeast(input.desiredSizeUsd, input.minSizeUsd) &&
+      fitsSolBudget(input.minSizeUsd, input)
       ? input.minSizeUsd
       : null;
   }
 
   // Re-check the exact estimate (ceil/floor edges) and step down if needed.
-  for (let size = fitted; size >= input.minSizeUsd; size -= 1) {
+  for (let size = fitted; usdMicroAtLeast(size, input.minSizeUsd); size -= 1) {
     if (fitsSolBudget(size, input)) return size;
   }
   return null;

@@ -596,14 +596,26 @@ micro-USD + integer-ppm percentages (`native/blood/ticket_sizing_kernels.blood`,
 `applyEntryPercentageCeiling`, `dynamicMaxEntrySizeUsd` and `dynamicLaneMaxUsd`; the negative
 control (inclusive fixed-floor compare) turns 134 of 879 rows red.
 
+After the wallet-reserve addition (F11): **5,222 fixture rows across fifteen kernel families**
+(3,985 + 1,237) plus the three frame families; `blood test` 112 tests pass, `blood lint` 0
+findings. The `wallet-reserve` family ports the drawdown cross-multiply, the per-pool allocation
+cap/headroom/within-cap compares and the Lean `alloc_headroom_c`, `alloc_approved_c`,
+`alloc_adjusted_c`, `size_gate_c` and `size_gate_adjusted_c` gates over micro-USD +
+integer-ppm thresholds, plus the exact lamport ceiling and `estimateEntrySolLamports` shape
+(`native/blood/wallet_reserve_kernels.blood`, fixtures from
+`scripts/blood/gen-wallet-reserve-fixtures.ts`), matching `portfolioDrawdownExceeded`,
+`allocationCapUsd`, `allocationHeadroomUsd`, `withinAllocationCap`, `usdToLamports` and
+`estimateEntrySolLamports`; the negative controls (inclusive boundary compare, floored lamport
+ceiling, dropped wSOL wrap buffer) turn 797, 288 and 1,013 of 1,237 rows red.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
-  `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `capital`, `epoch`, `exit-impact`,
-  `fee-il`, `tui`, `scan-diag`, `backtest-summary`), each a pure `str -> str` transform over
-  its fixture.
-- `native/blood/kernel_tests.blood` — 107 named tests: the Lean laws for every ported kernel
+  `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `wallet-reserve`, `capital`, `epoch`,
+  `exit-impact`, `fee-il`, `tui`, `scan-diag`, `backtest-summary`), each a pure `str -> str`
+  transform over its fixture.
+- `native/blood/kernel_tests.blood` — 112 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -612,9 +624,10 @@ control (inclusive fixed-floor compare) turns 134 of 879 rows red.
   window boundary, the config-start sort, the low-yield band edge, the exit-impact cap
   constant, the capital remainder comparison, the capital bps split divisor, the fee/IL
   floor/veto, the bin-utilization strict candidate boundary, the tvl-threshold candidate
-  boundary or the ticket-sizing fixed-floor boundary each turns the gate red (40, 9, 160, 3,
-  1, 4, 8, 12, 4, 97, 3, 21, 75, 15 and 134 rows respectively); the volume-auth floor control
-  turns every measured at-floor row red.
+  boundary, the ticket-sizing fixed-floor boundary or the wallet-reserve inclusive boundary /
+  floored-lamport / dropped-wrap controls each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12,
+  4, 97, 3, 21, 75, 15, 134, 797, 288 and 1,013 rows respectively); the volume-auth floor
+  control turns every measured at-floor row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -636,8 +649,11 @@ production gate remains the source of truth), the USD quantizer and TVL threshol
 `binUtilizationThresholdBps` / `binUtilizationBelowBps` / `binUtilizationAboveBps` in
 `engine/bin-utilization.ts`, and the ticket/sizing helpers `belowEffectiveMinTicket` /
 `dynamicMinEntrySizeUsd` / `dynamicMaxEntrySizeUsd` / `dynamicLaneMaxUsd` in
-`engine/entry-sizing.ts` plus `applyEntryPercentageCeiling` in
-`engine/cycle/program-policy.ts`.
+`engine/entry-sizing.ts`, `applyEntryPercentageCeiling` in
+`engine/cycle/program-policy.ts`, and the wallet/reserve helpers
+`portfolioDrawdownExceeded` / `allocationCapUsd` / `allocationHeadroomUsd` /
+`withinAllocationCap` in `engine/risk-service.ts` plus `usdToLamports` /
+`estimateEntrySolLamports` in `engine/entry-sol-budget.ts`.
 
 Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing at a build).
 
