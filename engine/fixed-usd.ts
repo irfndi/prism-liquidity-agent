@@ -83,6 +83,12 @@ export function usdToMicroUsd(value: number | null | undefined): bigint | null {
   return usdToMicroUsdScaled(value, 1);
 }
 
+/** USD number for an exact micro-USD amount (the nearest double to the exact
+ *  decimal; exact back-conversion for every safe-integer micro value). */
+export function microUsdToUsd(micro: bigint): number {
+  return Number(micro) / 1_000_000;
+}
+
 /** Safe-integer micro-USD for the ingestion fields (`PoolState.tvlUsdMicro`,
  *  `DiscoveredPool.tvlUsdMicro`): a plain JS number so the field stays
  *  JSON-serializable, exact for every value up to 2^53 micro-USD

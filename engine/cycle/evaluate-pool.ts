@@ -1,3 +1,4 @@
+import { usdBelowUsdThreshold } from "../fixed-usd.js";
 import { evaluateRisk, type RiskConfig } from "../risk-service.js";
 import { trailingDrawdownBreached } from "../capital-exit-guards.js";
 import type { ActionType, AgentDecision, PoolMetrics, Position, SignalWeights } from "../types.js";
@@ -16,7 +17,7 @@ import {
   dynamicMinEntrySizeUsd,
   ENTRY_SIZE_CAP_USD,
   ENTRY_SIZE_FLOOR_USD,
-  isBelowMinTicket,
+  belowEffectiveMinTicket,
 } from "../entry-sizing.js";
 import { computeTrailingDrawdown, trailingEquityUsd } from "./launch-helpers.js";
 import { taggedExitReason } from "../exit-reason.js";
@@ -472,7 +473,7 @@ function replayEntrySize(input: ReplayEvaluationInput): ReplayEntrySize {
     // Live order (BR10 review): entry-size floor → per-pool allocation cap
     // → expected-profit. The floor tags first on dust sizes (census parity).
     const floorUsd = input.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
-    if (sizeUsd < floorUsd) {
+    if (usdBelowUsdThreshold(sizeUsd, undefined, floorUsd)) {
       return {
         sizeUsd,
         reject: {
@@ -494,7 +495,11 @@ function replayMinTicketReject(
     minEntrySizeUsd: input.minEntrySizeUsd,
     minEntrySizePct: input.minEntrySizePct,
   });
-  return isBelowMinTicket(proposedSizeUsd, minEntrySizeUsd)
+  return belowEffectiveMinTicket(proposedSizeUsd, {
+    minEntrySizeUsd: input.minEntrySizeUsd,
+    minEntrySizePct: input.minEntrySizePct,
+    equityUsd: input.portfolioValueUsd,
+  })
     ? {
         tag: "[min-ticket]",
         reasoning: `[min-ticket] proposed $${proposedSizeUsd.toFixed(2)} < minimum ticket $${minEntrySizeUsd.toFixed(2)} — skipped, not raised`,

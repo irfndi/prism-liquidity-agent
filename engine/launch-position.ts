@@ -16,6 +16,7 @@
  * its downside), but an untrustworthy ratio still must not vote.
  */
 import { feeIlExitFires } from "./fee-il-exit.js";
+import { microUsdToUsd, usdToMicroUsd } from "./fixed-usd.js";
 
 export interface LaunchPositionExitInput {
   /** Position open timestamp (ms epoch). */
@@ -213,6 +214,14 @@ export function applyMintAuthorityRunnerCap(
   if (!mintAuthorityExempt) return { sizeUsd: base, clamped: false, rejected: false };
   if (!Number.isFinite(capUsd) || capUsd <= 0) {
     return { sizeUsd: 0, clamped: false, rejected: true };
+  }
+  const baseMicro = usdToMicroUsd(base);
+  const capMicro = usdToMicroUsd(capUsd);
+  if (baseMicro !== null && capMicro !== null) {
+    if (baseMicro > capMicro) {
+      return { sizeUsd: microUsdToUsd(capMicro), clamped: true, rejected: false };
+    }
+    return { sizeUsd: base, clamped: false, rejected: false };
   }
   const capped = Math.min(base, capUsd);
   return { sizeUsd: capped, clamped: capped < base, rejected: false };

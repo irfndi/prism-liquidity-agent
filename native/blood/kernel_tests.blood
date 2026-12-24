@@ -927,3 +927,52 @@ test "tvl candidate compare equals the Lean inequality" (seed: u64, mut random: 
     let floor = random.pick(500_000_000_000)
     assert tvl_threshold_kernels.above_threshold(tvl, floor * 2) == (floor * 2 < tvl)
 }
+
+test "ticket sizing replays the Lean min_ticket_blocks and dynamic cap laws" {
+    // min_ticket_blocks: only a positive size below a positive minimum blocks.
+    assert ticket_sizing_kernels.min_ticket_below(5_000_000, 25_000_000, 0, 0, 0)
+    assert !ticket_sizing_kernels.min_ticket_below(25_000_000, 25_000_000, 0, 0, 0)
+    assert !ticket_sizing_kernels.min_ticket_below(50_000_000, 25_000_000, 0, 0, 0)
+    assert !ticket_sizing_kernels.min_ticket_below(0, 25_000_000, 0, 0, 0)
+    assert !ticket_sizing_kernels.min_ticket_below(5_000_000, 0, 0, 0, 0)
+    // Either fixed floor blocks on its own (effective min = max of floors).
+    assert ticket_sizing_kernels.min_ticket_below(24_000_000, 10_000_000, 25_000_000, 0, 0)
+    assert ticket_sizing_kernels.min_ticket_below(9_000_000, 10_000_000, 25_000_000, 0, 0)
+    // Dynamic floor: 62.5 USD x 40% = 25 USD exactly blocks 24.999999, not 25.
+    assert ticket_sizing_kernels.min_ticket_below(24_999_999, 10_000_000, 25_000_000, 62_500_000, 400_000)
+    assert !ticket_sizing_kernels.min_ticket_below(25_000_000, 10_000_000, 25_000_000, 62_500_000, 400_000)
+    // A zero pct disables the percentage term (static floor preserved).
+    assert !ticket_sizing_kernels.below_pct_floor(1, 1_000_000_000_000, 0)
+}
+
+test "ticket sizing caps match the Lean non-raising dynamic max and pct cap" {
+    // pct 0 / equity 0 disable the cap and return the input exactly.
+    assert ticket_sizing_kernels.pct_capped_micro(50_000_000, 0, 400_000) == 50_000_000
+    assert ticket_sizing_kernels.pct_capped_micro(50_000_000, 100_000_000, 0) == 50_000_000
+    assert ticket_sizing_kernels.entry_cap_micro(500_000_000, 0, 400_000) == 500_000_000
+    assert ticket_sizing_kernels.entry_cap_micro(500_000_000, 100_000_000, 0) == 500_000_000
+    // Enabled percentage caps the size at equity x pct; never raises.
+    assert ticket_sizing_kernels.pct_capped_micro(60_000_000, 100_000_000, 250_000) == 25_000_000
+    assert ticket_sizing_kernels.pct_capped_micro(10_000_000, 100_000_000, 250_000) == 10_000_000
+    // Static max binds above the percentage product, percentage binds below.
+    assert ticket_sizing_kernels.entry_cap_micro(500_000_000, 100_000_000, 400_000) == 40_000_000
+    assert ticket_sizing_kernels.entry_cap_micro(25_000_000, 100_000_000, 400_000) == 25_000_000
+}
+
+test "ticket sizing algebra matches the Lean dynamic min/max inequalities" (seed: u64, mut random: std.Tape) {
+    let equity = random.pick(1_000_000_000_000)
+    let pct_ppm = random.pick(1_000_000)
+    let static_cap = random.pick(1_000_000_000_000)
+    let size = random.pick(1_000_000_000_000)
+    let scaled = ticket_sizing_kernels.scaled_pct_round(equity, pct_ppm)
+    // Rounding stays within half a micro-USD of the exact rational product.
+    let exact = equity * pct_ppm
+    assert scaled * 1_000_000 + 500_000 >= exact
+    assert scaled * 1_000_000 <= exact + 500_000
+    // min_ticket_blocks parity with the Lean inequality (positive size and min).
+    assert ticket_sizing_kernels.below_fixed_floor(size, static_cap)
+        == (size > 0 && static_cap > 0 && size < static_cap)
+    // Caps are non-raising and never exceed their ceiling.
+    assert ticket_sizing_kernels.pct_capped_micro(size, equity, pct_ppm) <= size
+    assert ticket_sizing_kernels.entry_cap_micro(static_cap, equity, pct_ppm) <= static_cap
+}

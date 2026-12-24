@@ -1,0 +1,5 @@
+---
+"prism-liquidity-agent": patch
+---
+
+Make the F10 ticket/sizing compares integer-exact over the shared micro-USD contract (`engine/fixed-usd.ts`): the effective min-ticket skip (`belowEffectiveMinTicket`: fixed floors quantized once, `equity × MIN_ENTRY_SIZE_PCT` cross-multiplied in exact decimal, no float product before the compare), the percentage ceiling cap (`applyEntryPercentageCeiling`, never raising and capped at the once-rounded product), the dynamic entry/lane maxima (`dynamicMaxEntrySizeUsd`, `dynamicLaneMaxUsd`, `dynamicMinEntrySizeUsd`) and `applyMintAuthorityRunnerCap`. Unknown/non-finite/non-positive sizing keeps failing closed exactly as before; TS stays the source of truth. Adds a seeded integer-vs-float equivalence sweep (`bench/ticket-sizing-exact.test.ts`) pinning the half-micro band and the IEEE-754 drift cases, plus a Blood `ticket-sizing` kernel family (879 fixture rows from the TS oracle, parity gate entry, replayed Lean `min_ticket_blocks` / dynamic min-max / pct-cap laws) and updates the money-float audit and Blood migration docs.
