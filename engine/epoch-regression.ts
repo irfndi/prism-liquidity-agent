@@ -188,20 +188,14 @@ function deployCandidate(
   const epochPosition = block.epochs.indexOf(epoch);
   const previous = epochPosition > 0 ? block.epochs[epochPosition - 1] : undefined;
   const current = sampleOfRows(
-    rows.filter(
-      (row) =>
-        row.closedAtMs >= epoch.startedAtMs &&
-        (epoch.endedAtMs === null || row.closedAtMs < epoch.endedAtMs),
-    ),
+    rows.filter((row) => epochWindowContains(row.closedAtMs, epoch.startedAtMs, epoch.endedAtMs)),
   );
   const previousSample =
     previous === undefined
       ? null
       : sampleOfRows(
-          rows.filter(
-            (row) =>
-              row.closedAtMs >= previous.startedAtMs &&
-              (previous.endedAtMs === null || row.closedAtMs < previous.endedAtMs),
+          rows.filter((row) =>
+            epochWindowContains(row.closedAtMs, previous.startedAtMs, previous.endedAtMs),
           ),
         );
   const metric = epoch.regression.reasons[0] ?? null;
@@ -239,6 +233,39 @@ function deployCandidate(
   };
 }
 
+/** Half-open epoch window: `startedAtMs <= closedAtMs < endedAtMs`; a null end stays open. */
+export function epochWindowContains(
+  closedAtMs: number,
+  startedAtMs: number,
+  endedAtMs: number | null,
+): boolean {
+  return closedAtMs >= startedAtMs && (endedAtMs === null || closedAtMs < endedAtMs);
+}
+
+/** Last applied config epoch at or before `openedAtMs`, or -1 when none applies. */
+export function configEpochBucket(appliedAts: ReadonlyArray<number>, openedAtMs: number): number {
+  let matched = -1;
+  for (let index = 0; index < appliedAts.length; index += 1) {
+    if (appliedAts[index]! <= openedAtMs) matched = index;
+    else break;
+  }
+  return matched;
+}
+
+export interface EpochCandidateOrderKey {
+  readonly flagged: boolean;
+  readonly startedAtMs: number;
+}
+
+/** Selection order: a flagged regression first, then the newest start; ties are not reordered. */
+export function epochCandidatePrecedes(
+  a: EpochCandidateOrderKey,
+  b: EpochCandidateOrderKey,
+): boolean {
+  if (a.flagged !== b.flagged) return a.flagged;
+  return a.startedAtMs > b.startedAtMs;
+}
+
 interface AppliedConfigEvent extends ConfigHistoryEvent {
   readonly appliedAt: number;
 }
@@ -263,12 +290,9 @@ function configCandidate(
   const applied = appliedConfigEvents(history);
   if (applied.length === 0) return null;
   const buckets: DeployEpochTradeRow[][] = applied.map(() => []);
+  const appliedAts = applied.map((event) => event.appliedAt);
   for (const row of rows) {
-    let matched = -1;
-    for (let index = 0; index < applied.length; index += 1) {
-      if (applied[index]!.appliedAt <= row.openedAtMs) matched = index;
-      else break;
-    }
+    const matched = configEpochBucket(appliedAts, row.openedAtMs);
     if (matched >= 0) buckets[matched]!.push(row);
   }
   const last = applied.length - 1;
@@ -307,14 +331,20 @@ function configCandidate(
 
 function selectCandidate(candidates: ReadonlyArray<EpochCandidate>): EpochCandidate | null {
   if (candidates.length === 0) return null;
-  const tripped = candidates
-    .filter((candidate) => candidate.regression.flagged)
-    .sort((left, right) => right.startedAtMs - left.startedAtMs);
-  return (
-    tripped[0] ??
-    [...candidates].sort((left, right) => right.startedAtMs - left.startedAtMs)[0] ??
-    null
-  );
+  const ordered = [...candidates].sort((left, right) => {
+    const leftKey: EpochCandidateOrderKey = {
+      flagged: left.regression.flagged,
+      startedAtMs: left.startedAtMs,
+    };
+    const rightKey: EpochCandidateOrderKey = {
+      flagged: right.regression.flagged,
+      startedAtMs: right.startedAtMs,
+    };
+    if (epochCandidatePrecedes(leftKey, rightKey)) return -1;
+    if (epochCandidatePrecedes(rightKey, leftKey)) return 1;
+    return 0;
+  });
+  return ordered[0] ?? null;
 }
 
 function statusOfCandidate(candidate: EpochCandidate | null): CurrentEpochRegression {
@@ -347,7 +377,7 @@ interface EpochRegressionLoad {
   readonly status: CurrentEpochRegression;
 }
 
-function epochLookbackStart(
+export function epochLookbackStart(
   markers: ReadonlyArray<{ readonly startedAtMs: number }>,
   history: ReadonlyArray<ConfigHistoryEvent>,
 ): number | null {

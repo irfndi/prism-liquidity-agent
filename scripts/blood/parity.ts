@@ -39,9 +39,19 @@ import {
 import {
   SETTLEMENT_IMPACT_PROBE_DIVISORS,
   isUsableProbeChunk,
+  settlementLegsFixedUsd,
   settlementProbeChunk,
   settlementProbeRemainder,
+  settlementShortfallBlocks,
 } from "../../engine/autonomous/settlement-execution.js";
+import {
+  configEpochBucket,
+  epochCandidatePrecedes,
+  epochLookbackStart,
+  epochWindowContains,
+} from "../../engine/epoch-regression.js";
+import { epochSampleComparable } from "../../engine/deploy-epochs.js";
+import type { ConfigHistoryEvent } from "../../engine/config-history.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const PACKAGE_DIR = join(ROOT, "native/blood");
@@ -499,6 +509,212 @@ const provenance = {
   },
 };
 
+// ─── Family: settlement sale-impact guard (integer-exact) ───────────────────
+
+const shortfallCase = z.object({
+  name: z.string(),
+  amount_atomic: z.number(),
+  decimals: z.number(),
+  input_price_usd: z.number(),
+  out_amount_atomic: z.number(),
+  sol_price_usd: z.number(),
+  max_bps: z.number(),
+  spot_fixed: z.number(),
+  quoted_fixed: z.number(),
+  expectedBlocked: z.boolean(),
+});
+
+const shortfallRow = z.object({ name: z.string(), blocked: z.boolean() });
+
+type ShortfallCase = z.infer<typeof shortfallCase>;
+type ShortfallRow = z.infer<typeof shortfallRow>;
+
+interface ShortfallExpectation {
+  readonly spotFixed: number;
+  readonly quotedFixed: number;
+  readonly blocked: boolean;
+}
+
+function shortfallExpect(c: ShortfallCase): ShortfallExpectation {
+  const input = {
+    amountAtomic: BigInt(c.amount_atomic),
+    decimals: c.decimals,
+    inputPriceUsd: c.input_price_usd,
+    outAmountAtomic: BigInt(c.out_amount_atomic),
+    solPriceUsd: c.sol_price_usd,
+  };
+  const legs = settlementLegsFixedUsd(input);
+  const priced = legs.spot !== null && legs.quoted !== null;
+  return {
+    spotFixed: priced ? Number(legs.spot) : 0,
+    quotedFixed: priced ? Number(legs.quoted) : 0,
+    blocked: settlementShortfallBlocks({ ...input, maxBps: c.max_bps }),
+  };
+}
+
+const shortfall = {
+  id: "shortfall",
+  fixture: "fixtures/settlement-shortfall-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z.object({ cases: z.array(shortfallCase).min(1) }).safeParse(JSON.parse(text));
+    if (!parsed.success) return [`shortfall fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.cases) {
+      const want = shortfallExpect(c);
+      if (want.spotFixed !== c.spot_fixed) {
+        stale.push(`${c.name}.spotFixed: TS now ${want.spotFixed}, fixture ${c.spot_fixed}`);
+      }
+      if (want.quotedFixed !== c.quoted_fixed) {
+        stale.push(`${c.name}.quotedFixed: TS now ${want.quotedFixed}, fixture ${c.quoted_fixed}`);
+      }
+      if (want.blocked !== c.expectedBlocked) {
+        stale.push(`${c.name}.blocked: TS now ${want.blocked}, fixture ${c.expectedBlocked}`);
+      }
+    }
+    return stale;
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(shortfallCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(shortfallRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`shortfall blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: ShortfallRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      const want = shortfallExpect(c);
+      return got.blocked === want.blocked
+        ? []
+        : [`${c.name}.blocked: blood ${String(got.blocked)} ts ${String(want.blocked)}`];
+    });
+  },
+};
+
+// ─── Family: epoch-regression comparator (integer layer) ────────────────────
+
+const epochCase = z.object({
+  name: z.string(),
+  closed_at_ms: z.number(),
+  started_at_ms: z.number(),
+  ended_at_ms: z.number().nullable(),
+  applied_at_ms: z.array(z.number()),
+  opened_at_ms: z.number(),
+  flagged_a: z.boolean(),
+  started_a_ms: z.number(),
+  flagged_b: z.boolean(),
+  started_b_ms: z.number(),
+  marker_starts_ms: z.array(z.number()),
+  applied_starts_ms: z.array(z.number()),
+  current_priced: z.number(),
+  previous_priced: z.number(),
+  min_priced: z.number(),
+  expectedContains: z.boolean(),
+  expectedBucket: z.number(),
+  expectedPrecedes: z.boolean(),
+  expectedLookbackMs: z.number().nullable(),
+  expectedComparable: z.boolean(),
+});
+
+const epochRow = z.object({
+  name: z.string(),
+  contains: z.boolean(),
+  bucket: z.number(),
+  precedes: z.boolean(),
+  lookback: z.number().nullable(),
+  comparable: z.boolean(),
+});
+
+type EpochCase = z.infer<typeof epochCase>;
+type EpochRow = z.infer<typeof epochRow>;
+
+interface EpochExpectation {
+  readonly contains: boolean;
+  readonly bucket: number;
+  readonly precedes: boolean;
+  readonly lookback: number | null;
+  readonly comparable: boolean;
+}
+
+function epochHistory(appliedStartsMs: ReadonlyArray<number>): ReadonlyArray<ConfigHistoryEvent> {
+  return appliedStartsMs.map((appliedAt, index) => ({
+    id: `event-${index}`,
+    timestamp: appliedAt,
+    appliedAt,
+    prismVersion: "0.22.0",
+    configVersion: index,
+    configHash: `hash-${index}`,
+    source: "startup",
+    label: null,
+    changes: [],
+    snapshot: {},
+  }));
+}
+
+function epochExpect(c: EpochCase): EpochExpectation {
+  return {
+    contains: epochWindowContains(c.closed_at_ms, c.started_at_ms, c.ended_at_ms),
+    bucket: configEpochBucket(c.applied_at_ms, c.opened_at_ms),
+    precedes: epochCandidatePrecedes(
+      { flagged: c.flagged_a, startedAtMs: c.started_a_ms },
+      { flagged: c.flagged_b, startedAtMs: c.started_b_ms },
+    ),
+    lookback: epochLookbackStart(
+      c.marker_starts_ms.map((startedAtMs) => ({ startedAtMs })),
+      epochHistory(c.applied_starts_ms),
+    ),
+    comparable: epochSampleComparable(c.current_priced, c.previous_priced, c.min_priced),
+  };
+}
+
+const epoch = {
+  id: "epoch",
+  fixture: "fixtures/epoch-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z.object({ cases: z.array(epochCase).min(1) }).safeParse(JSON.parse(text));
+    if (!parsed.success) return [`epoch fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.cases) {
+      const want = epochExpect(c);
+      const fields: ReadonlyArray<readonly [string, unknown, unknown]> = [
+        ["contains", want.contains, c.expectedContains],
+        ["bucket", want.bucket, c.expectedBucket],
+        ["precedes", want.precedes, c.expectedPrecedes],
+        ["lookback", want.lookback, c.expectedLookbackMs],
+        ["comparable", want.comparable, c.expectedComparable],
+      ];
+      for (const [field, now, stored] of fields) {
+        if (now !== stored)
+          stale.push(`${c.name}.${field}: TS now ${String(now)}, fixture ${String(stored)}`);
+      }
+    }
+    return stale;
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(epochCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(epochRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`epoch blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: EpochRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      const want = epochExpect(c);
+      const diffs: Diff[] = [];
+      if (got.contains !== want.contains)
+        diffs.push(`${c.name}.contains: blood ${got.contains} ts ${want.contains}`);
+      if (got.bucket !== want.bucket)
+        diffs.push(`${c.name}.bucket: blood ${got.bucket} ts ${want.bucket}`);
+      if (got.precedes !== want.precedes)
+        diffs.push(`${c.name}.precedes: blood ${got.precedes} ts ${want.precedes}`);
+      if (got.lookback !== want.lookback)
+        diffs.push(`${c.name}.lookback: blood ${String(got.lookback)} ts ${String(want.lookback)}`);
+      if (got.comparable !== want.comparable)
+        diffs.push(`${c.name}.comparable: blood ${got.comparable} ts ${want.comparable}`);
+      return diffs;
+    });
+  },
+};
+
 // ─── Text-frame goldens (TUI + scan-diag) ───────────────────────────────────
 //
 // These are not kernels: the Blood renderers (`native/blood/tui_frame.blood`,
@@ -572,7 +788,7 @@ function frameDiffs(bin: string, family: FrameFamily): Diff[] {
   return diffs;
 }
 
-const FAMILIES = [poolScore, cooldown, probe, provenance];
+const FAMILIES = [poolScore, cooldown, probe, provenance, shortfall, epoch];
 
 function hasBlood(): boolean {
   try {

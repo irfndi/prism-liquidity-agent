@@ -11,10 +11,10 @@
 // balance). The probed sizes are the same half, quarter and eighth the settlement sale
 // falls back to when the full-size quote breaches the shortfall cap.
 //
-// NOT ported here: `settlement_shortfall_bps` / `settlement_shortfall_blocks`. TS derives the
-// shortfall from USD floats (`settlementQuoteShortfallPct`), so the Nat-cent twin is a model
-// of that float rather than the same computation. Recorded as the float boundary in
-// docs/blood-migration.md.
+// NOT ported here: `settlement_shortfall_bps`. TS computes the shortfall in USD floats
+// (`settlementQuoteShortfallPct`), so the Nat-cent twin is a model of that float rather than
+// the same computation. `settlement_shortfall_blocks` IS ported now that the TS guard became
+// integer-exact in #831 — see `shortfall_kernels.blood`. Recorded in docs/blood-migration.md.
 namespace probe_kernels
 
 /// `SETTLEMENT_IMPACT_PROBE_DIVISORS` order: ½, ¼, ⅛.
