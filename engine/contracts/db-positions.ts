@@ -474,6 +474,22 @@ export interface DbPositionsApi {
     Error
   >;
 
+  /**
+   * Newest PRICED losing close on one pool (realized_pnl_usd < 0; NULL and
+   * non-finite realized never count), for the opt-in pool loss-memory ENTER
+   * gate (POOL_LOSS_MEMORY_GATE_ENABLED). Returns the row identity so the
+   * rejection audit row can cite it. Optional so legacy mocks compile
+   * unchanged — an absent/failing read is fail-open.
+   */
+  readonly getLatestPoolLosingClose?: (poolAddress: string) => Effect.Effect<
+    {
+      readonly positionId: string;
+      readonly realizedPnlUsd: number;
+      readonly closedAt: number;
+    } | null,
+    Error
+  >;
+
   /** Count of CLOSED non-hot-window rows for one pool opened in
    *  [dayStartMs, +1d) — the closed half of the churn-guard daily entry
    *  count (hot-window positions are exempt from the churn guard). */

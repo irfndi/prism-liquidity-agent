@@ -36,6 +36,7 @@ import {
   solBidObservationIsFilled,
 } from "../sol-bid-research.js";
 import { staleReadHoldReasoning } from "../stale-position-read.js";
+import { capExitBeforeVolatility } from "../position-loss-cap.js";
 import {
   estimateRecoveryProbability,
   laneConfidenceFromMetrics,
@@ -208,6 +209,23 @@ export function installRebalanceEvaluationHelpers(
       return Effect.succeed(null);
     }
     return Effect.gen(function* () {
+      if (rt.config.exitLossCapOrderGuardEnabled === true) {
+        const capOrder = capExitBeforeVolatility({
+          depositedUsd: pos.depositedUsd,
+          currentValueUsd: pos.currentValueUsd,
+          cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+          cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+          maxLossPct: rt.config.maxPositionLossPct ?? 0.35,
+          markUsable:
+            !frame.isStaleRead(pos) && (frame.poolStateFresh || pos.valueMarkKnown === true),
+        });
+        if (capOrder.kind === "loss-cap") {
+          logger.info(
+            `[loss-cap-order] ${frame.poolAddress} (${pos.positionId}) — loss cap preempts drift-volatility exit (σ=${frame.volatilityStddev.toFixed(2)}, drift=${(driftPct * 100).toFixed(0)}%)`,
+          );
+          return frame.conf1PositionExit(pos, capOrder.reasoning);
+        }
+      }
       if (!frame.volatilitySignalVerified(pos)) {
         logger.warn(
           "Volatility exit suppressed — pool-state/bin reads unverified (stale or blind); other EXIT gates remain active",

@@ -762,6 +762,7 @@ export function makeDb(overrides: Partial<DbApi> = {}): DbApi {
     getDailyRealizedPnlSumSol: () => unmocked("getDailyRealizedPnlSumSol"),
     getHotWindowRealizedSumSince: () => unmocked("getHotWindowRealizedSumSince"),
     getLatestHotWindowLossCloseAt: () => unmocked("getLatestHotWindowLossCloseAt"),
+    getLatestPoolLosingClose: () => unmocked("getLatestPoolLosingClose"),
     countPoolClosedEntriesOpenedOnDay: () => unmocked("countPoolClosedEntriesOpenedOnDay"),
     getPaperClosedRealizedSum: () => unmocked("getPaperClosedRealizedSum"),
     getLightSnapshots: () => unmocked("getLightSnapshots"),

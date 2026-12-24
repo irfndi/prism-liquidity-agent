@@ -4,6 +4,11 @@
  */
 
 import { evaluateChurnGuard, utcDayStart } from "../churn-guard.js";
+import {
+  formatUtcClock,
+  formatUtcSessionWindow,
+  isWithinUtcSessionWindow,
+} from "../entry-session-gate.js";
 import { computeEntrySizeUsd } from "../entry-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
@@ -291,6 +296,103 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       return false;
     });
   }
+  // PRIS-18 UTC session gate (ENTRY_UTC_SESSION_GATE_ENABLED, default off):
+  // refuse new ENTERs opened inside the configured UTC hour window. Audit row
+  // names the window and the pool so blocked counts are queryable.
+  function checkEnterUtcSessionGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
+    if (enterGateRejected) return Effect.succeed(true);
+    if (rt.config.entryUtcSessionGateEnabled !== true) return Effect.succeed(false);
+    const window = {
+      startHourUtc: rt.config.entryUtcSessionStartHour ?? 0,
+      endHourUtc: rt.config.entryUtcSessionEndHour ?? 8,
+    };
+    const now = Date.now();
+    if (!isWithinUtcSessionWindow(now, window)) return Effect.succeed(false);
+    const windowText = formatUtcSessionWindow(window);
+    const clockText = formatUtcClock(now);
+    return Effect.gen(function* () {
+      logger.info(
+        `[utc-session-gate] Skipping ENTER ${frame.poolAddress} — ${clockText} inside ${windowText} window`,
+      );
+      yield* rt.memory
+        .upsert({
+          category: "warning",
+          content: `UTC session gate blocked ENTER on ${frame.poolAddress}: ${clockText} inside ${windowText}`,
+          poolAddress: frame.poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      yield* rt.audit
+        .recordDecision({
+          timestamp: now,
+          cycleId: frame.cycleId,
+          poolAddress: frame.poolAddress,
+          action: "ENTER",
+          confidence: 0,
+          reasoning: `[utc-session-gate] ENTER blocked for ${frame.poolAddress} — ${clockText} inside ${windowText} window`,
+          metrics: frame.metrics,
+          riskResult: {
+            approved: false,
+            reason: `[utc-session-gate] ${windowText} window`,
+          },
+          executed: false,
+          paperTrading: rt.config.paperTrading,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      return true;
+    });
+  }
+  // PRIS-18 pool realized-loss memory gate (POOL_LOSS_MEMORY_GATE_ENABLED,
+  // default off): refuse an ENTER on a pool that has ANY prior PRICED losing
+  // close, persisting past the existing cooldown. NULL realized never counts.
+  function checkEnterPoolLossMemoryGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
+    if (enterGateRejected) return Effect.succeed(true);
+    if (rt.config.poolLossMemoryGateEnabled !== true) return Effect.succeed(false);
+    const read = rt.db.getLatestPoolLosingClose;
+    if (read === undefined) return Effect.succeed(false);
+    return Effect.gen(function* () {
+      const result = yield* read(frame.poolAddress).pipe(
+        Effect.map((prior) => ({ ok: true as const, prior })),
+        Effect.catch((error) => {
+          logger.warn("[pool-loss-memory] prior-loss read failed — ENTER allowed fail-open", {
+            pool: frame.poolAddress,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return Effect.succeed({ ok: false as const, prior: null });
+        }),
+      );
+      if (!result.ok || result.prior === null) return false;
+      const prior = result.prior;
+      const closedAt = new Date(prior.closedAt).toISOString();
+      logger.info(
+        `[pool-loss-memory] Skipping ENTER ${frame.poolAddress} — prior losing close ${prior.positionId} (realized $${prior.realizedPnlUsd.toFixed(2)})`,
+      );
+      yield* rt.memory
+        .upsert({
+          category: "warning",
+          content: `Pool loss memory blocked ENTER on ${frame.poolAddress}: prior losing close ${prior.positionId} (realized $${prior.realizedPnlUsd.toFixed(2)})`,
+          poolAddress: frame.poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      yield* rt.audit
+        .recordDecision({
+          timestamp: Date.now(),
+          cycleId: frame.cycleId,
+          poolAddress: frame.poolAddress,
+          action: "ENTER",
+          confidence: 0,
+          reasoning: `[pool-loss-memory] ENTER refused for ${frame.poolAddress} — prior losing close ${prior.positionId} (realized $${prior.realizedPnlUsd.toFixed(2)}, closed ${closedAt})`,
+          metrics: frame.metrics,
+          riskResult: {
+            approved: false,
+            reason: `[pool-loss-memory] prior loss row ${prior.positionId}`,
+          },
+          executed: false,
+          paperTrading: rt.config.paperTrading,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      return true;
+    });
+  }
   // Churn circuit breaker (CHURN_MAX_ENTRIES_PER_POOL_PER_DAY): cap
   // same-pool re-entries per UTC day BEFORE losses accumulate. Exits are
   // never restricted; hot-window positions are exempt. Fail-open when
@@ -496,6 +598,8 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       rejected = yield* frame.checkEnterWalletRefreshGate(rejected);
       rejected = yield* frame.checkEnterBackoffGate(rejected);
       rejected = yield* frame.checkEnterCooldownGate(rejected);
+      rejected = yield* frame.checkEnterUtcSessionGate(rejected);
+      rejected = yield* frame.checkEnterPoolLossMemoryGate(rejected);
       rejected = yield* frame.checkEnterWashGate(rejected);
       if (!rejected) rejected = yield* checkRegimeEnterGate();
       if (rejected) frame.removeRawEnterDecisions();
@@ -1053,6 +1157,8 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
   frame.checkEnterWalletRefreshGate = checkEnterWalletRefreshGate;
   frame.checkEnterBackoffGate = checkEnterBackoffGate;
   frame.checkEnterCooldownGate = checkEnterCooldownGate;
+  frame.checkEnterUtcSessionGate = checkEnterUtcSessionGate;
+  frame.checkEnterPoolLossMemoryGate = checkEnterPoolLossMemoryGate;
   frame.checkEnterChurnGate = checkEnterChurnGate;
   frame.checkEnterTokenBlockGate = checkEnterTokenBlockGate;
   frame.checkEnterWashGate = checkEnterWashGate;

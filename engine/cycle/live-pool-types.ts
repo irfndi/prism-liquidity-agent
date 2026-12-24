@@ -579,6 +579,8 @@ export interface LivePoolFrame {
   checkEnterWalletRefreshGate: (enterGateRejected: boolean) => Effect.Effect<boolean, never>;
   checkEnterBackoffGate: (enterGateRejected: boolean) => Effect.Effect<boolean, never>;
   checkEnterCooldownGate: (enterGateRejected: boolean) => Effect.Effect<boolean, never>;
+  checkEnterUtcSessionGate: (enterGateRejected: boolean) => Effect.Effect<boolean, never>;
+  checkEnterPoolLossMemoryGate: (enterGateRejected: boolean) => Effect.Effect<boolean, never>;
   checkEnterChurnGate: (enterGateRejected: boolean) => Effect.Effect<boolean, never>;
   checkEnterTokenBlockGate: (enterGateRejected: boolean) => Effect.Effect<boolean, never>;
   checkEnterWashGate: (enterGateRejected: boolean) => Effect.Effect<boolean, never>;

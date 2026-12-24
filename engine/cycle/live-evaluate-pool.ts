@@ -475,6 +475,8 @@ function runEvaluatePool(
     frame.enterGateRejected = yield* frame.checkEnterWalletRefreshGate(frame.enterGateRejected);
     frame.enterGateRejected = yield* frame.checkEnterBackoffGate(frame.enterGateRejected);
     frame.enterGateRejected = yield* frame.checkEnterCooldownGate(frame.enterGateRejected);
+    frame.enterGateRejected = yield* frame.checkEnterUtcSessionGate(frame.enterGateRejected);
+    frame.enterGateRejected = yield* frame.checkEnterPoolLossMemoryGate(frame.enterGateRejected);
     frame.enterGateRejected = yield* frame.checkEnterChurnGate(frame.enterGateRejected);
     frame.enterGateRejected = yield* frame.checkEnterWashGate(frame.enterGateRejected);
     frame.enterGateRejected = yield* frame.evaluateFallenAngelEnter(frame.enterGateRejected);
