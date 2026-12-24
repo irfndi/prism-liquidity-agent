@@ -1403,6 +1403,8 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         hasMeasuredVolume(metrics),
         metrics.binUtilizationKnown,
         volumeAuthMilliOf(metrics),
+        metrics.binUtilizationActive,
+        metrics.binUtilizationTotal,
       );
       if (!entryEligible) {
         logger.debug("Pool failed entry pre-filter", {
@@ -1416,6 +1418,8 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
             minBinUtilization: laneT.minBinUtilization,
             authKnown: hasMeasuredVolume(metrics),
             binUtilizationKnown: metrics.binUtilizationKnown,
+            binUtilizationActive: metrics.binUtilizationActive,
+            binUtilizationTotal: metrics.binUtilizationTotal,
           }),
         });
         // Deteriorating liquidity/volume must not suppress the very exits

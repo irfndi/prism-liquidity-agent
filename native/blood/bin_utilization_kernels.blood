@@ -1,0 +1,83 @@
+// Bin-utilization integer comparison kernels (money-float audit F7).
+//
+// Three oracles must agree:
+// - TS oracle: `binUtilizationThresholdBps` / `binUtilizationBelowBps` /
+//   `binUtilizationAboveBps` in `engine/bin-utilization.ts` (production gates
+//   cross-multiply the integer counts)
+// - Lean twin: the bin-utilization leg of `candidate_gates`
+//   (`native/lean/PrismFormal/Kernels.lean`, milli scale: `400 < bin_util_milli`)
+// - this file
+//
+// Domain: `active_count` is the stocked-bin count, `total_bins` the bin-array
+// length, `threshold_bps` the utilization threshold quantized to integer basis
+// points (`minBinUtilization × 10000`). The pre-filter rejects strictly below
+// the threshold; the candidate gate passes strictly above it. An unknown bin
+// provenance (`bin_known = false`) never rejects and never passes, and a zero
+// total has no utilization (the float quotient is NaN) so it never rejects and
+// never passes either.
+namespace bin_utilization_kernels
+
+const BPS: u64 = 10_000
+
+/// Strict below-threshold compare (pre-filter reject basis).
+pub fn bin_util_below(bin_known: bool, active: u64, total: u64, threshold_bps: u64) -> bool {
+    bin_known && total > 0 && active * BPS < threshold_bps * total
+}
+
+/// Strict above-threshold compare (candidate pass basis).
+pub fn bin_util_above(bin_known: bool, active: u64, total: u64, threshold_bps: u64) -> bool {
+    bin_known && total > 0 && active * BPS > threshold_bps * total
+}
+
+@derive(std.Json)
+pub struct BinUtilizationCase {
+    pub name: str,
+    pub bin_known: bool,
+    pub active_count: u64,
+    pub total_bins: u64,
+    pub threshold: f64,
+    pub threshold_bps: u64,
+    pub expected_below: bool,
+    pub expected_above: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<BinUtilizationCase>,
+}
+
+fn emit_row(c: BinUtilizationCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"below\":")
+    if bin_util_below(c.bin_known, c.active_count, c.total_bins, c.threshold_bps) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"above\":")
+    if bin_util_above(c.bin_known, c.active_count, c.total_bins, c.threshold_bps) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

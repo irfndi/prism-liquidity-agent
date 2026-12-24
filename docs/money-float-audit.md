@@ -2,8 +2,9 @@
 
 Status: audit of the TypeScript money/decision path (2026-12-24), plus the
 shipped integer-exact slices (the settlement sale-impact guard, F4, the
-volume-authenticity floor compare, F6, the exit-impact entry guard, F5, and the
-F2/F3 capital-protection exits) and the integer decision kernel for fee/IL (F1,
+volume-authenticity floor compare, F6, the exit-impact entry guard, F5, the
+bin-utilization cross-multiplied compares, F7, and the F2/F3
+capital-protection exits) and the integer decision kernel for fee/IL (F1,
 a second oracle; production remains float). This is the
 gate named in [`docs/blood-migration.md`](blood-migration.md): a Blood host has
 nothing integer-exact to diff against until the values the decisions compare
@@ -42,7 +43,7 @@ where one exists.
 | F4 | settlement sale shortfall | computed: `(spotUsd − quotedUsd) / spotUsd` from `atomicUsd` (`engine/autonomous/settlement-execution.ts`, was `:112-125`) | double | **money movement**: guard compares `shortfall > SETTLEMENT_MAX_IMPACT_PCT` and chunks the sale (½, ¼, ⅛ probes) | Lean `settlement_shortfall_bps` / `settlement_shortfall_blocks` | **4 — moves actual money** |
 | F5 | exit-impact `impactPct` | computed: `1 − quotedUsd / spotUsd` (`engine/exit-impact.ts`) | **integer** 1e-12 USD legs + bps cap (`exceedsExitImpactFixedUsd`); float `impactPct` kept for display | **ENTER skip** `EXIT_IMPACT_MAX_PCT` (hot/launch lanes) | Lean/Blood `exit_impact_blocks` | 5 — skips an entry |
 | F6 | `volumeAuthenticity` | `scoreMilli` integer sum → `Math.max(0, scoreMilli) / 1000` (`engine/strategy-service.ts:434-476`) | **integer milli** end-to-end through the gate (`volumeAuthFloorMilli` / `volumeAuthMeetsFloor` in `engine/volume-auth-floor.ts`) | **ENTER** `volumeAuth >= minVolumeAuth` integer compare, EXIT/pre-filter below-threshold compare | Lean twin of the tier ladder + `candidate_gates` / `volume_auth_fires`; Blood `volume-auth` family | 6 — ENTER only |
-| F7 | `binUtilization` | computed `activeCount / total` (integers → float) | double | **ENTER** `binUtilization > MIN_BIN_UTILIZATION` and candidate `> 0.4` | — | 7 — ENTER only |
+| F7 | `binUtilization` | computed `activeCount / total` (integers → float) | **integer** counts + bps threshold cross-multiply (`binUtilizationThresholdBps` / `binUtilizationBelowBps` / `binUtilizationAboveBps` in `engine/bin-utilization.ts`; `binUtilizationActive` / `binUtilizationTotal` on `PoolMetrics`); replay capture-override fallback stays float | **ENTER** `binUtilization > MIN_BIN_UTILIZATION` and candidate `> 0.4`, exact integer compare | Lean `candidate_gates` bin leg (milli twin) + Blood `bin-utilization` family | 7 — ENTER only |
 | F8 | `pool.tvlUsd` | provider float | double | pre-filter `tvlUsd < MIN_POOL_TVL_USD`, candidate `> 2 × MIN_POOL_TVL_USD`, hot-window share, market gate | — | 8 — ENTER gate |
 | F9 | fee density `fees24hUsd / tvlUsd` | quantized at derive point to integer ppm (`feeDensityPpmPerDay`, `engine/cooldown.ts`; `resolveFeeDensityPpmPerDay`, `engine/cycle/program-policy.ts`) | **integer ppm** for the decision (provider USD stays double at ingestion; density rounding ≤0.5 ppm) | **cooldown length** `computeLowYieldCooldownMs` (`engine/cooldown.ts`), integer ms interpolation (BigInt cross-multiplication, floor) | Lean `cooldown_low_yield_ms` + Blood `low_yield_kernels.blood` | 9 — re-entry timing |
 | F10 | `positionSizeUsd` (finalized) | computed from wallet/TVL/equity floats | double | min ticket `size < effectiveMinTicketUsd` → skip; `size > equity × MAX_ENTRY_SIZE_PCT` cap (`engine/cycle/program-policy.ts:676`); `MAX_ENTRY_SIZE_USD` clamp | — | 10 — sizing |
@@ -199,6 +200,33 @@ pico ratio, ppb concentration); until then the float path is the source of
 truth and this module is the second oracle the Blood parity gate diffs
 (`verify:blood`, 241 fixture rows, `fee-il` family).
 
+### Bin utilization (F7)
+
+`binUtilization` is a quotient of two integers (`activeCount / total`), so the
+decision no longer divides:
+
+- `PoolMetrics` carries `binUtilizationActive` / `binUtilizationTotal` when the
+  bin array was actually scanned; `binUtilizationKnown` keeps its old rule
+  (stocked bins required, else unknown) and replay captures that only carry
+  the scalar `binUtilizationOverride` keep the legacy float fallback.
+- The pre-filter reject (`ratio < minBinUtilization`), candidate floor
+  (`ratio > 0.4`) and screener filter cross-multiply
+  `activeCount × 10000 ? thresholdBps × totalBins` against the integer-bps
+  threshold (`binUtilizationThresholdBps`). Unknown provenance still skips the
+  pre-filter and fails ENTER closed; a zero total never rejects and never
+  passes (the float quotient is NaN).
+- Thresholds on the bps grid (`0.3 → 3000`, `0.4 → 4000`) are exact against
+  the float quotient; off-grid thresholds round to the nearest bp, so they can
+  differ only for ratios inside the ≤0.5 bp quantization band (pinned in
+  `bench/bin-utilization-exact.test.ts`).
+- Seeded sweep: exhaustive count pairs for `total ≤ 120` across 13 bps-grid
+  thresholds plus 20k seeded pairs across totals up to 100k — integer and
+  float decisions agree on every point; zero total, zero active, full
+  utilization and exact boundaries are pinned explicitly. The Blood kernel
+  family `bin-utilization` (`native/blood/bin_utilization_kernels.blood`,
+  544 fixture rows from `scripts/blood/gen-bin-utilization-fixtures.ts`)
+  mirrors the Lean `candidate_gates` bin leg.
+
 ### Capital-protection exits (F2, F3)
 
 The two capital-protection EXITs now compare in integers too:
@@ -270,6 +298,10 @@ The two capital-protection EXITs now compare in integers too:
   `bench/cooldown-density.test.ts`); the exact-rational result rounds up to the
   next whole millisecond, so the float reference differs only by a fractional
   ms and by one-ulp whole-ms boundaries (same file).
+- **Bin utilization (F7)** shipped as an integer slice (see the F7 subsection
+  above): the comparison is exact over the integer bin counts and integer-bps
+  threshold, with the replay capture-override float fallback retained; the
+  residual projection is off-bps-grid threshold rounding (≤0.5 bp).
 - **F2/F3 (stop-loss and trailing drawdown) quantize at the guard boundary**
   (1e-12 USD + bps), so the comparison is exact but the USD readings themselves
   are still doubles projected onto that grid; a fixed-point ingestion contract

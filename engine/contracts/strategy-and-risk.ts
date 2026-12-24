@@ -98,6 +98,8 @@ export interface StrategyApi {
     authKnown?: boolean,
     binUtilizationKnown?: boolean,
     authMilli?: number,
+    binUtilActive?: number,
+    binUtilTotal?: number,
   ) => boolean;
 }
 

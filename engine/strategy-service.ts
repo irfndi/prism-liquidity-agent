@@ -21,6 +21,11 @@ import {
   volumeAuthFloorMilli,
   volumeAuthMeetsFloor,
 } from "./volume-auth-floor.js";
+import {
+  binUtilizationAboveBps,
+  binUtilizationBelowBps,
+  binUtilizationThresholdBps,
+} from "./bin-utilization.js";
 import { TA_ATH_BIDASK_PROXIMITY } from "./ta-signals.js";
 
 export type {
@@ -249,6 +254,17 @@ function resolveBinUtilization(
   return binStats.activeCount / binArray.bins.length;
 }
 
+/** Integer stocked-bin/total counts for the utilization gates, or null when
+ *  no counts exist (unknown reserves, empty bin array / replay capture). */
+export function binArrayUtilizationCounts(
+  binArray: BinArray,
+): { readonly activeCount: number; readonly totalBins: number } | null {
+  if (binArray.reservesKnown === false) return null;
+  const totalBins = binArray.bins.length;
+  if (totalBins === 0) return null;
+  return { activeCount: computeBinStats(binArray).activeCount, totalBins };
+}
+
 /**
  * Bin offset for a below-market entry anchor: how many bins DOWN from the
  * active bin a dipPct target sits. DLMM bins are geometric steps of
@@ -383,6 +399,7 @@ export const DLMMStrategy: StrategyApi = {
       capturedOverride,
       hasCaptureOverride,
     );
+    const binCounts = binArrayUtilizationCounts(binArray);
 
     return {
       pool,
@@ -393,6 +410,8 @@ export const DLMMStrategy: StrategyApi = {
       volumeAuthenticityMilli:
         volumeAuthenticity.scoreMilli ?? Math.round(volumeAuthenticity.score * 1000),
       binUtilization,
+      binUtilizationActive: binCounts?.activeCount,
+      binUtilizationTotal: binCounts?.totalBins,
       // Provenance SPLIT by what each source actually measures (derived via
       // hasMeasuredVolume / hasMeasuredFees — never stored as booleans):
       // - Volume + TVL are REAL under BOTH datapi and geckoterminal, so
@@ -530,6 +549,8 @@ export const DLMMStrategy: StrategyApi = {
     authKnown = true,
     binUtilizationKnown = true,
     authMilli?: number,
+    binUtilActive?: number,
+    binUtilTotal?: number,
   ): boolean {
     return (
       preFilterFailures({
@@ -542,6 +563,8 @@ export const DLMMStrategy: StrategyApi = {
         authKnown,
         binUtilizationKnown,
         authMilli,
+        binUtilizationActive: binUtilActive,
+        binUtilizationTotal: binUtilTotal,
       }).length === 0
     );
   },
@@ -564,6 +587,8 @@ export function preFilterFailures(input: {
   readonly authKnown?: boolean | undefined;
   readonly binUtilizationKnown?: boolean | undefined;
   readonly authMilli?: number | undefined;
+  readonly binUtilizationActive?: number | undefined;
+  readonly binUtilizationTotal?: number | undefined;
 }): string[] {
   const reasons: string[] = [];
   if (!(input.tvlUsd > 0)) {
@@ -580,7 +605,15 @@ export function preFilterFailures(input: {
   if (input.authKnown !== false && authBelow) {
     reasons.push(`volume-auth ${input.authScore.toFixed(3)} < min ${input.minAuthScore}`);
   }
-  if (input.binUtilizationKnown !== false && input.binUtilization < input.minBinUtilization) {
+  const binUtilizationBelow =
+    input.binUtilizationActive !== undefined && input.binUtilizationTotal !== undefined
+      ? binUtilizationBelowBps(
+          input.binUtilizationActive,
+          input.binUtilizationTotal,
+          binUtilizationThresholdBps(input.minBinUtilization),
+        )
+      : input.binUtilization < input.minBinUtilization;
+  if (input.binUtilizationKnown !== false && binUtilizationBelow) {
     reasons.push(
       `bin-utilization ${input.binUtilization.toFixed(3)} < min ${input.minBinUtilization}`,
     );
@@ -1427,6 +1460,21 @@ const CANDIDATE_FEE_IL_MULTIPLIER = 1.5;
 const CANDIDATE_BIN_UTILIZATION_MIN = 0.4;
 const CANDIDATE_TVL_MULTIPLIER = 2;
 
+function candidateBinUtilizationPasses(
+  binUtilActive: number | undefined,
+  binUtilTotal: number | undefined,
+  binUtilization: number,
+): boolean {
+  if (binUtilActive !== undefined && binUtilTotal !== undefined) {
+    return binUtilizationAboveBps(
+      binUtilActive,
+      binUtilTotal,
+      binUtilizationThresholdBps(CANDIDATE_BIN_UTILIZATION_MIN),
+    );
+  }
+  return binUtilization > CANDIDATE_BIN_UTILIZATION_MIN;
+}
+
 export type CandidateGateLeg = "feeIlRatio" | "volumeAuthenticity" | "binUtilization" | "tvlUsd";
 
 export interface CandidateGateFailure {
@@ -1474,6 +1522,8 @@ export function evaluateCandidateGates(
   tvlUsd: number,
   minPoolTvlUsd: number,
   volumeAuthMilli?: number,
+  binUtilActive?: number,
+  binUtilTotal?: number,
 ): CandidateGateVerdict {
   const failures: Array<CandidateGateFailure> = [];
   if (feeIlRatioKnown && !(feeIlRatio > minFeeIlRatio * CANDIDATE_FEE_IL_MULTIPLIER)) {
@@ -1494,7 +1544,8 @@ export function evaluateCandidateGates(
       required: minVolumeAuth,
     });
   }
-  if (!binUtilKnown || !(binUtilization > CANDIDATE_BIN_UTILIZATION_MIN)) {
+  const binUtilPasses = candidateBinUtilizationPasses(binUtilActive, binUtilTotal, binUtilization);
+  if (!binUtilKnown || !binUtilPasses) {
     failures.push({
       leg: "binUtilization",
       actual: binUtilization,

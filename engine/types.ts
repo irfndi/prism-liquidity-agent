@@ -600,6 +600,11 @@ export interface PoolMetrics {
    *  dividing; absent on legacy/hydrated rows, recovered via volumeAuthMilliOf. */
   readonly volumeAuthenticityMilli?: number | undefined;
   binUtilization: number; // active bins / total bins (0 when unknown)
+  /** Integer stocked-bin count and bin-array length the utilization gates
+   *  cross-multiply (F7); absent on replay captures that only carry the
+   *  scalar `binUtilizationOverride`. */
+  readonly binUtilizationActive?: number | undefined;
+  readonly binUtilizationTotal?: number | undefined;
   /**
    * Single provenance tag replacing the former volumeAuthenticityKnown /
    * feeIlRatioKnown boolean pair: measured-ness is derived via

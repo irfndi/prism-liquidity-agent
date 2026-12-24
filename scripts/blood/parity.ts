@@ -50,6 +50,11 @@ import {
   volumeAuthMeetsFloor,
 } from "../../engine/volume-auth-floor.js";
 import {
+  binUtilizationAboveBps,
+  binUtilizationBelowBps,
+  binUtilizationThresholdBps,
+} from "../../engine/bin-utilization.js";
+import {
   configEpochBucket,
   epochCandidatePrecedes,
   epochLookbackStart,
@@ -751,6 +756,88 @@ const volumeAuth = {
   },
 };
 
+// ─── Family: bin-utilization integer compare (F7) ───────────────────────────
+
+const binUtilizationCase = z.object({
+  name: z.string(),
+  bin_known: z.boolean(),
+  active_count: z.number(),
+  total_bins: z.number(),
+  threshold: z.number(),
+  threshold_bps: z.number(),
+  expected_below: z.boolean(),
+  expected_above: z.boolean(),
+});
+
+const binUtilizationRow = z.object({
+  name: z.string(),
+  below: z.boolean(),
+  above: z.boolean(),
+});
+
+type BinUtilizationCase = z.infer<typeof binUtilizationCase>;
+type BinUtilizationRow = z.infer<typeof binUtilizationRow>;
+
+interface BinUtilizationExpectation {
+  readonly thresholdBps: number;
+  readonly below: boolean;
+  readonly above: boolean;
+}
+
+function binUtilizationExpect(c: BinUtilizationCase): BinUtilizationExpectation {
+  const thresholdBps = binUtilizationThresholdBps(c.threshold);
+  return {
+    thresholdBps,
+    below: c.bin_known && binUtilizationBelowBps(c.active_count, c.total_bins, thresholdBps),
+    above: c.bin_known && binUtilizationAboveBps(c.active_count, c.total_bins, thresholdBps),
+  };
+}
+
+const binUtilization = {
+  id: "bin-utilization",
+  fixture: "fixtures/bin-utilization-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z
+      .object({ cases: z.array(binUtilizationCase).min(1) })
+      .safeParse(JSON.parse(text));
+    if (!parsed.success) return [`bin-utilization fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.cases) {
+      const want = binUtilizationExpect(c);
+      if (want.thresholdBps !== c.threshold_bps) {
+        stale.push(
+          `${c.name}.thresholdBps: TS now ${want.thresholdBps}, fixture ${c.threshold_bps}`,
+        );
+      }
+      if (want.below !== c.expected_below) {
+        stale.push(`${c.name}.expectedBelow: TS now ${want.below}, fixture ${c.expected_below}`);
+      }
+      if (want.above !== c.expected_above) {
+        stale.push(`${c.name}.expectedAbove: TS now ${want.above}, fixture ${c.expected_above}`);
+      }
+    }
+    return stale;
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(binUtilizationCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(binUtilizationRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`bin-utilization blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: BinUtilizationRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      const want = binUtilizationExpect(c);
+      const diffs: Diff[] = [];
+      if (got.below !== want.below)
+        diffs.push(`${c.name}.below: blood ${String(got.below)} ts ${String(want.below)}`);
+      if (got.above !== want.above)
+        diffs.push(`${c.name}.above: blood ${String(got.above)} ts ${String(want.above)}`);
+      return diffs;
+    });
+  },
+};
+
 // ─── Family: exit-impact entry gate (integer-exact) ─────────────────────────
 
 const exitImpactCase = z.object({
@@ -1277,6 +1364,7 @@ const FAMILIES = [
   provenance,
   shortfall,
   volumeAuth,
+  binUtilization,
   exitImpact,
   capital,
   epoch,

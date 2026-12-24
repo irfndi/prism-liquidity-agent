@@ -6,6 +6,8 @@ import { ConfigService, type AppConfig } from "./config-service.js";
 import { createLogger } from "./logger.js";
 import { DiscoverPoolsError } from "./errors.js";
 import { volumeAuthFloorMilli } from "./volume-auth-floor.js";
+import { binUtilizationBelowBps, binUtilizationThresholdBps } from "./bin-utilization.js";
+import { binArrayUtilizationCounts } from "./strategy-service.js";
 
 const logger = createLogger("screener");
 
@@ -152,7 +154,16 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
                 continue;
               }
               const utilization = strategy.computeBinUtilization(binArray);
-              if (utilization < screenerConfig.minBinUtilization) {
+              const counts = binArrayUtilizationCounts(binArray);
+              const belowMin =
+                counts !== null
+                  ? binUtilizationBelowBps(
+                      counts.activeCount,
+                      counts.totalBins,
+                      binUtilizationThresholdBps(screenerConfig.minBinUtilization),
+                    )
+                  : utilization < screenerConfig.minBinUtilization;
+              if (belowMin) {
                 logger.info("Candidate filtered by bin utilization", {
                   pool: candidate.address,
                   utilization: utilization.toFixed(2),
