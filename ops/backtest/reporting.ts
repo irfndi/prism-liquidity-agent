@@ -12,12 +12,12 @@ import {
 } from "../../engine/fidelity-calibration.js";
 import { createLogger } from "../../engine/logger.js";
 import { aggregateBacktestResults, rankBacktestResults } from "./metrics.js";
+import { buildBacktestSummary, formatBacktestSummary } from "./summary.js";
 import {
   createSeededRandom,
   generateMockHistory,
   loadSnapshots,
   snapshotsToTicks,
-  summarizeCounts,
 } from "./data.js";
 import { UNMODELED_REPLAY_LANES } from "./replay-lanes.js";
 import { runBacktestFromTicks } from "./simulator.js";
@@ -378,7 +378,6 @@ export async function processBacktestPool(
   configs: ReadonlyArray<NamedBacktestConfig>,
   jsonMode = false,
 ): Promise<BacktestPoolReport | null> {
-  if (!jsonMode) log.info(`\n=== Pool: ${poolAddress} (source=${source}, days=${days}) ===\n`);
   if (source === "synthetic" && seeds !== undefined) {
     runSeededSweep(poolAddress, days, seeds, configs);
     return null;
@@ -393,30 +392,10 @@ export async function processBacktestPool(
     const result = runBacktestFromTicks(ticks, cfg);
     return { name, cfg, result };
   });
-  const table = results.map(({ name, result: r }) => ({
-    Config: name,
-    "Net PnL": `$${r.netPnlUsd.toFixed(0)}`,
-    Fees: `$${r.totalFeesUsd.toFixed(0)}`,
-    IL: `$${r.totalIlUsd.toFixed(0)}`,
-    Rebal: r.totalRebalances,
-    "Win %": `${(r.winRate * 100).toFixed(0)}%`,
-    Sharpe: r.sharpeRatio.toFixed(2),
-    Admits: `${r.admitted ?? 0}/${r.enterAttempts ?? 0}`,
-    Rejects: summarizeCounts(r.rejectionsByReason),
-    "Exit WR": summarizeCounts(r.winrateByExitReason, (v) => `${(v * 100).toFixed(0)}%`),
-    "Hold(h)": summarizeCounts(r.avgHoldHoursByExitReason, (v) => v.toFixed(1)),
-  }));
-  if (!jsonMode) log.info(`Results table: ${JSON.stringify(table)}`);
   const configReports: BacktestConfigReport[] = results.map(({ name, cfg, result }) => {
     const netPnlCi = blockBootstrapNetPnlCi(result.tradePnls);
     const profitFactorCi = blockBootstrapProfitFactorCi(result.tradePnls);
     const stressGrid = runStressGrid(ticks, cfg);
-    if (!jsonMode) {
-      log.info(`Pnl decomposition [${name}]: ${JSON.stringify(result.pnlDecomposition)}`);
-      log.info(
-        `Bootstrap 95% CI [${name}]: netPnl=$${fmtMetric(netPnlCi.point)} [${fmtMetric(netPnlCi.low)}, ${fmtMetric(netPnlCi.high)}]; PF=${fmtMetric(profitFactorCi.point)} [${fmtMetric(profitFactorCi.low)}, ${fmtMetric(profitFactorCi.high)}]`,
-      );
-    }
     return {
       name,
       result,
@@ -432,23 +411,6 @@ export async function processBacktestPool(
           effectiveConfigs.map(({ name, cfg }) => ({ name, cfg })),
         )
       : null;
-  if (walkForward !== null && !jsonMode) {
-    log.info(
-      `Walk-forward (no-lookahead): selected=${walkForward.selectedConfig} ` +
-        `split=${walkForward.splitIndex} trainTicks=${walkForward.trainTicks} testTicks=${walkForward.testTicks}`,
-    );
-    if (walkForward.trainResult !== null && walkForward.testResult !== null) {
-      log.info(
-        `Walk-forward OOS result: ${JSON.stringify({
-          Config: walkForward.selectedConfig,
-          "Train Net PnL": `$${walkForward.trainResult.netPnlUsd.toFixed(0)}`,
-          "OOS Net PnL": `$${walkForward.testResult.netPnlUsd.toFixed(0)}`,
-          "OOS Win %": `${(walkForward.testResult.winRate * 100).toFixed(0)}%`,
-          "OOS Sharpe": walkForward.testResult.sharpeRatio.toFixed(2),
-        })}`,
-      );
-    }
-  }
   const [best] = rankBacktestResults(
     results.map(({ name, result }) => ({
       name,
@@ -457,21 +419,7 @@ export async function processBacktestPool(
     })),
   );
   if (!best) throw new Error(`No backtest result for ${poolAddress}`);
-  const bestReport = configReports.find((c) => c.name === best.name);
-  if (!jsonMode) {
-    log.info("Best config", {
-      pool: poolAddress,
-      config: best.name,
-      netPnlUsd: best.result.netPnlUsd.toFixed(2),
-      winRate: (best.result.winRate * 100).toFixed(1) + "%",
-      rebalances: best.result.totalRebalances,
-    });
-    log.info(`  Best: ${best.name} (net=$${best.result.netPnlUsd.toFixed(0)})`);
-    if (bestReport !== undefined) {
-      log.info(`Stress grid [${best.name}]: ${JSON.stringify(bestReport.stressGrid)}`);
-    }
-  }
-  return {
+  const poolReport: BacktestPoolReport = {
     poolAddress,
     source,
     days,
@@ -480,8 +428,6 @@ export async function processBacktestPool(
     walkForward,
     bestConfig: best.name,
   };
-}
-
-function fmtMetric(value: number | null): string {
-  return value == null ? "n/a" : value.toFixed(2);
+  if (!jsonMode) log.info(`\n${formatBacktestSummary(buildBacktestSummary(poolReport))}`);
+  return poolReport;
 }

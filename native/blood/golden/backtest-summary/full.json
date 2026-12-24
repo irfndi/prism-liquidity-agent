@@ -1,0 +1,56 @@
+{
+  "pool": "PoolSolUsdc1111111111111111111111111111111111",
+  "source": "replay",
+  "days": 30,
+  "tickCount": 8640,
+  "bestConfig": "default",
+  "rows": [
+    {
+      "config": "default",
+      "netPnlUsd": 123.45,
+      "feesUsd": 200.5,
+      "ilUsd": -80.25,
+      "rebalances": 12,
+      "winRatePct": 58.3,
+      "sharpe": 1.25,
+      "admits": 42,
+      "enterAttempts": 60,
+      "rejects": "tvl-low:12 holders-low:6",
+      "exitWinRates": "trail:60% time:50%",
+      "avgHoldHours": "trail:4.5 time:2.0",
+      "netPnlCi": { "point": 123.45, "low": -20.0, "high": 260.5 },
+      "profitFactorCi": { "point": 1.8, "low": 0.9, "high": 3.1 }
+    },
+    {
+      "config": "loose",
+      "netPnlUsd": -4.05,
+      "feesUsd": 90.0,
+      "ilUsd": -30.0,
+      "rebalances": 3,
+      "winRatePct": 33.35,
+      "sharpe": 0.1,
+      "admits": 10,
+      "enterAttempts": 60,
+      "rejects": "tvl-low:50",
+      "exitWinRates": "-",
+      "avgHoldHours": "time:6.25",
+      "netPnlCi": { "point": -4.05, "low": null, "high": null },
+      "profitFactorCi": { "point": null, "low": null, "high": null }
+    }
+  ],
+  "walkForward": {
+    "selectedConfig": "default",
+    "splitIndex": 4320,
+    "trainTicks": 4320,
+    "testTicks": 4320,
+    "trainNetPnlUsd": 180.0,
+    "testNetPnlUsd": -12.0,
+    "testWinRatePct": 40.0,
+    "testSharpe": 0.35
+  },
+  "stressGrid": [
+    { "scenario": "1x-base/fee-0%", "netPnlUsd": 90.0, "feesUsd": 200.5, "profitFactor": 1.4 },
+    { "scenario": "2x-stress/fee-25%", "netPnlUsd": 40.5, "feesUsd": 150.0, "profitFactor": 1.1 },
+    { "scenario": "3x-severe/fee-50%", "netPnlUsd": -30.25, "feesUsd": 100.0, "profitFactor": null }
+  ]
+}

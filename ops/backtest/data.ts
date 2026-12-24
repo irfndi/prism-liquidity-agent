@@ -24,16 +24,6 @@ export function createSeededRandom(seed: number): () => number {
   };
 }
 
-export function summarizeCounts(
-  rec: Readonly<Record<string, number>> | undefined,
-  fmt: (v: number) => string = (v) => `${v}`,
-): string {
-  if (!rec) return "-";
-  const entries = Object.entries(rec);
-  if (entries.length === 0) return "-";
-  return entries.map(([k, v]) => `${k}:${fmt(v)}`).join(" ");
-}
-
 /**
  * Synthetic history is a STRESS TEST, not a realistic market:
  * - TVL changes by roughly ±1% per tick, so it is time-varying but still

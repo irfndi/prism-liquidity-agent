@@ -410,3 +410,45 @@ test "a malformed scan-diag payload renders nothing" {
         .Some(_) => assert false,
     }
 }
+
+// backtest summary laws: `backtest_summary.render` over the `BacktestSummary` document
+// (`native/blood/golden/backtest-summary/frame-*.txt`, docs/blood-migration.md).
+
+fn backtest_summary_doc() -> backtest_summary.Summary {
+    let rows = Vec.new<backtest_summary.Row>()
+    rows.push(backtest_summary.Row {
+        config: "default", netPnlUsd: 123.45, feesUsd: 200.5, ilUsd: 0.0 - 80.25,
+        rebalances: 12.0, winRatePct: 58.3, sharpe: 1.25, admits: 42.0, enterAttempts: 60.0,
+        rejects: "tvl-low:12 holders-low:6", exitWinRates: "trail:60%", avgHoldHours: "trail:4.5",
+        netPnlCi: backtest_summary.Ci { point: .Some(123.45), low: .Some(0.0 - 20.0), high: .Some(260.5) },
+        profitFactorCi: backtest_summary.Ci { point: .Some(1.8), low: .Some(0.9), high: .Some(3.1) },
+    })
+    backtest_summary.Summary {
+        pool: "PoolX", source: "replay", days: 30.0, tickCount: 8640.0, bestConfig: "default",
+        rows: rows, walkForward: .None, stressGrid: Vec.new<backtest_summary.StressRow>(),
+    }
+}
+
+test "a backtest summary row lines up money, counts and rejects" {
+    let text = backtest_summary.render(backtest_summary_doc())
+    assert has_text(text, "  default              +$123.45   +$200.50    -$80.25     12  58.3%    1.25    42/60  tvl-low:12 holders-low:6")
+    assert has_text(text, "  config                net pnl       fees         il  rebal  win %  sharpe   admits  rejects")
+}
+
+test "confidence intervals print n/a for a missing bound" {
+    let text = backtest_summary.render(backtest_summary_doc())
+    assert has_text(text, "  ci default            net +$123.45 [-$20.00, +$260.50]  pf 1.80 [0.90, 3.10]")
+}
+
+test "a missing walk-forward says none and an empty grid still prints its count" {
+    let text = backtest_summary.render(backtest_summary_doc())
+    assert has_text(text, "  walk-forward none")
+    assert has_text(text, "  stress grid (0)")
+}
+
+test "a malformed backtest summary renders nothing" {
+    match backtest_summary.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

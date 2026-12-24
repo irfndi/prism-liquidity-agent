@@ -305,12 +305,35 @@ report `prism scan-diag` prints.
 
 Still a parity target: `prism scan-diag` runs the TypeScript formatter.
 
+### Stage 4 — the backtest summary printer
+
+The backtest compute path logged its tables as JSON blobs interleaved with the sweep passes,
+so nothing else could consume them. Stage 4 splits the two:
+
+- `ops/backtest/summary.ts` — `BacktestSummary` (a plain document: pool header, one row per
+  sweep config, bootstrap CIs, walk-forward split, stress grid) plus
+  `buildBacktestSummary(poolReport)` and `formatBacktestSummary(summary)`. `processBacktestPool`
+  now logs one formatted summary instead of the scattered table/CI/walk-forward/best/stress
+  lines; the `--json` document is unchanged.
+- `native/blood/backtest_summary_frame.blood` renders the same document: the fixed-width
+  configuration table, the CI lines, the walk-forward split and the stress grid.
+- Goldens: `native/blood/golden/backtest-summary/frame-<fixture>.txt` from
+  `scripts/blood/backtest-summary-frame.ts --write` (fixtures `full` and `minimal`), gated by
+  `bench/backtest-summary-golden.test.ts` and by the `backtest-summary` family in
+  `scripts/blood/parity.ts`.
+- `bench/e2e-backtest.test.ts` now parses the summary table instead of the old
+  `Results table: {json}` log line — the assertions are unchanged apart from the money format
+  (the seeded synthetic run still reports the same −$45.78).
+
+Operator-visible change: the per-pool backtest output is a single readable block, money prints
+as `+$12.34` / `-$4.05` (no locale grouping), counts and percentages are fixed-width.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
-  (`pool-score`, `cooldown`, `probe`, `provenance`, `tui`, `scan-diag`), each a pure
-  `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 44 named tests: the Lean laws for every ported kernel
+  (`pool-score`, `cooldown`, `probe`, `provenance`, `tui`, `scan-diag`,
+  `backtest-summary`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 48 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
