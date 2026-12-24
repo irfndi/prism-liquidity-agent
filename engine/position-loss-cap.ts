@@ -39,6 +39,22 @@ function positionMarkPnlUsd(input: {
   return currentValueUsd + cumulativeFeesClaimedUsd + cumulativeRewardsClaimedUsd - depositedUsd;
 }
 
+/**
+ * Mark loss as a FRACTION of the deposit (positive = loss, e.g. 0.05 = −5%),
+ * over the same identity as the loss cap (current value + claimed fees +
+ * claimed rewards − deposited). Null when the basis is unpriceable.
+ */
+export function positionLossFraction(input: {
+  readonly depositedUsd: number;
+  readonly currentValueUsd: number;
+  readonly cumulativeFeesClaimedUsd: number;
+  readonly cumulativeRewardsClaimedUsd: number;
+}): number | null {
+  if (!(input.depositedUsd > 0)) return null;
+  const pnl = positionMarkPnlUsd(input);
+  return pnl === null ? null : -pnl / input.depositedUsd;
+}
+
 /** True when mark PnL ≤ -(deposited × maxLossPct). */
 export function isPositionLossCapBreached(input: PositionLossCapInput): boolean {
   const pct = input.maxLossPct;
