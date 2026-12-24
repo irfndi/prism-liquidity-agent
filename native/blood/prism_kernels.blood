@@ -10,6 +10,7 @@
 //   prism-blood-kernels shortfall  CASES.json OUT.json
 //   prism-blood-kernels volume-auth CASES.json OUT.json
 //   prism-blood-kernels epoch      CASES.json OUT.json
+//   prism-blood-kernels exit-impact CASES.json OUT.json
 //   prism-blood-kernels tui        FIXTURE.json FRAME.txt
 //   prism-blood-kernels scan-diag  REPORT.json FRAME.txt
 //   prism-blood-kernels backtest-summary SUMMARY.json FRAME.txt
@@ -19,7 +20,7 @@
 // against the production oracle, so a family that disagrees fails the gate, not the build.
 namespace prism_kernels
 
-pub const FAMILIES: [str; 11] = ["pool-score", "cooldown", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "epoch", "tui", "scan-diag", "backtest-summary"]
+pub const FAMILIES: [str; 12] = ["pool-score", "cooldown", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "epoch", "exit-impact", "tui", "scan-diag", "backtest-summary"]
 
 fn run_family(family: str, text: str) -> Option<str> {
     if family == "pool-score" {
@@ -38,6 +39,8 @@ fn run_family(family: str, text: str) -> Option<str> {
         volume_auth_kernels.run(text)
     } else if family == "epoch" {
         epoch_kernels.run(text)
+    } else if family == "exit-impact" {
+        exit_impact_kernels.run(text)
     } else if family == "tui" {
         tui_frame.run(text)
     } else if family == "scan-diag" {
@@ -68,7 +71,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             return 1
         },
     }
-    let known = 0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2] || family == FAMILIES[3] || family == FAMILIES[4] || family == FAMILIES[5] || family == FAMILIES[6] || family == FAMILIES[7] || family == FAMILIES[8] || family == FAMILIES[9] || family == FAMILIES[10])
+    let known = 0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2] || family == FAMILIES[3] || family == FAMILIES[4] || family == FAMILIES[5] || family == FAMILIES[6] || family == FAMILIES[7] || family == FAMILIES[8] || family == FAMILIES[9] || family == FAMILIES[10] || family == FAMILIES[11])
     if !known {
         std.sys.Stdio.eprintln("prism-blood-kernels: unknown kernel family ${family}")
         return 2

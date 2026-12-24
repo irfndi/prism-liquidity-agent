@@ -219,8 +219,8 @@ true:
   `engine/types.ts`). Two observations are comparable only when both are measured and from the
   same source; unknown ids fail closed. 19 fixture rows.
 - Total: **510 fixture rows across four families** agreeing on every compared field, plus the
-  two TUI golden frames (stage 2), and the two stage-5 kernel families below (617 rows across
-  six families).
+  two TUI golden frames (stage 2), and the stage-5 + F5 kernel families below (843 rows across
+  seven families).
 
 **The float boundary, found at stage 1 and deliberately not crossed.** Two kernels in the same
 families are NOT ported, because the TypeScript side computes them in floating point and the
@@ -424,6 +424,19 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   starts the way `appliedConfigEvents` does before picking the second-newest. Fixtures:
   `native/blood/fixtures/epoch-cases.json` (41 cases) from
   `scripts/blood/gen-epoch-fixtures.ts`. No Lean twin exists for this family.
+- `native/blood/exit_impact_kernels.blood` — the exit-impact entry gate
+  (`exit_impact_blocks`, the same cross-multiplied inequality as the Lean twin) over
+  integer USD in 1e-12 USD units, matching the TS guard `exceedsExitImpactFixedUsd`
+  (`engine/exit-impact.ts`, money-float audit F5), which now converts the quoted buy-leg
+  output and the spot sell value to fixed 1e-12 USD legs and compares against the integer
+  basis-point cap (TS keeps fractional-bp ceilings at 1e-7 fraction units; the Blood kernel
+  fixture uses whole-bps caps, the `cap_units = bps × 1000` subset of the same inequality).
+  The float `computeExitImpactPct`/`exceedsExitImpactPct` stay for display and the Lean
+  parity test; quote failures and unpriceable legs still fail open. Fixtures:
+  `native/blood/fixtures/exit-impact-cases.json` (226 cases, including the 2026-12-14
+  WEIGHTS 15.7% field vector, the exact-cap boundary one 1e-12 USD unit from both sides,
+  prefixes, premiums, quoted zero, and unpriceable legs) from
+  `scripts/blood/gen-exit-impact-fixtures.ts`.
 
 **Rejected under the float rule (stays in TS/Rust):**
 
@@ -436,11 +449,6 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   `dynamicMaxEntrySizeUsd` in `engine/entry-sizing.ts`, and the `MAX_TICKET_ABSOLUTE_USD`
   clamp that flows through them): same USD-float percentage arithmetic; the Lean twins
   `cap_entry_size_pct_c` / `dynamic_max_ticket_cents` are cents/bps kernels.
-- **Exit-impact threshold comparison** (`exceedsExitImpactPct` consuming `computeExitImpactPct`
-  in `engine/exit-impact.ts`): `impactPct = 1 - quotedOutputUsd / spotValueUsd` over USD
-  floats from `atomicAmountToUsd`; the Lean twin `exit_impact_blocks` is exact only on
-  cent-quantized legs, and TS has no quantized exit-impact path (unlike the settlement guard,
-  F5 was not converted in #831).
 - **Epoch-regression metric gate** (`evaluateEpochRegression` in `engine/deploy-epochs.ts`):
   `winRatePct = wins / pricedTrades * 100` and `netRealizedPnlUsd` (a `REAL` ledger sum) are
   JavaScript floats and `pnlDropRelative` is `0.5`; its integer-exact comparator layer is the
@@ -450,10 +458,9 @@ The negative controls for the new families pass: mutating the shortfall cap cons
 (`10_000` → `9_000`) turns the gate red on 3 of 66 rows; mutating the epoch window end from
 exclusive to inclusive turns it red on 1 of 41 rows; dropping the applied-starts sort turns
 it red on 4 of 41 rows. For `volume-auth`, mutating the inclusive floor into a strict one in
-`volume_auth_meets_floor` turns the gate red on every measured score at the floor; on a box
-without the Blood toolchain only the TS fixture-staleness control is runnable (changing the
-floor conversion or the fire boundary makes `scripts/blood/parity.ts volume-auth` exit 1 on
-the affected rows). All revert to green.
+`volume_auth_meets_floor` turns the gate red on every measured score at the floor. Mutating
+the exit-impact cap constant (`10_000` → `9_000`) turns the gate red on 12 of 226 rows. All
+revert to green.
 
 ### F9 — low-yield fee-density cooldown family
 
@@ -480,28 +487,25 @@ integer-exact:
 - Negative control: mutating the low band edge by 1 ppm (`density <= low` →
   `density <= low + 1`) turns the gate red on 8 of 530 rows; reverting returns green.
 
-Measured on this box after the widening: **1,403 fixture rows across eight kernel families**
-(312 + 103 + 530 + 76 + 19 + 66 + 41 + 256) plus the three frame families; `blood test` 73
-tests pass, `blood lint` 0 findings; parity run ≈0.5 s wall including the build check. (The
-`volume-auth` row count is 256; the Blood build/test/lint of that family could not be run on
-this box — no Blood toolchain — so its fixture staleness is verified by
-`scripts/blood/parity.ts volume-auth` and its Blood output awaits the CI canary.)
+Measured on this box after the widening: **1,629 fixture rows across nine kernel families**
+(312 + 103 + 530 + 76 + 19 + 66 + 41 + 256 + 226) plus the three frame families; `blood test`
+78 tests pass, `blood lint` 0 findings; parity run ≈0.5 s wall including the build check.
 
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
-  `epoch`, `tui`, `scan-diag`, `backtest-summary`), each a pure `str -> str` transform over
-  its fixture.
-- `native/blood/kernel_tests.blood` — 73 named tests: the Lean laws for every ported kernel
+  `epoch`, `exit-impact`, `tui`, `scan-diag`, `backtest-summary`), each a pure `str -> str`
+  transform over its fixture.
+- `native/blood/kernel_tests.blood` — 78 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
   and fails closed when `BLOOD_PARITY_REQUIRED=1`. Negative controls pass: mutating one tier
   constant, one breaker comparison, one chunk divisor, the shortfall cap constant, the epoch
-  window boundary, the config-start sort or the low-yield band edge each turns the gate red
-  (40, 9, 160, 3, 1, 4 and 8 rows respectively); the volume-auth floor control turns every
-  measured at-floor row red.
+  window boundary, the config-start sort, the low-yield band edge or the exit-impact cap
+  constant each turns the gate red (40, 9, 160, 3, 1, 4, 8 and 12 rows respectively); the
+  volume-auth floor control turns every measured at-floor row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.

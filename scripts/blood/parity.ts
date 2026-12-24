@@ -55,6 +55,7 @@ import {
   epochLookbackStart,
   epochWindowContains,
 } from "../../engine/epoch-regression.js";
+import { exceedsExitImpactFixedUsd, exitImpactLegsFixedUsd } from "../../engine/exit-impact.js";
 import { epochSampleComparable } from "../../engine/deploy-epochs.js";
 import type { ConfigHistoryEvent } from "../../engine/config-history.js";
 
@@ -738,6 +739,85 @@ const volumeAuth = {
   },
 };
 
+// ─── Family: exit-impact entry gate (integer-exact) ─────────────────────────
+
+const exitImpactCase = z.object({
+  name: z.string(),
+  quoted_output_atomic: z.number(),
+  buy_decimals: z.number(),
+  buy_price_usd: z.number(),
+  spot_value_usd: z.number(),
+  max_bps: z.number(),
+  spot_fixed: z.number(),
+  quoted_fixed: z.number(),
+  expectedBlocked: z.boolean(),
+});
+
+const exitImpactRow = z.object({ name: z.string(), blocked: z.boolean() });
+
+type ExitImpactCase = z.infer<typeof exitImpactCase>;
+type ExitImpactRow = z.infer<typeof exitImpactRow>;
+
+interface ExitImpactExpectation {
+  readonly spotFixed: number;
+  readonly quotedFixed: number;
+  readonly blocked: boolean;
+}
+
+function exitImpactExpect(c: ExitImpactCase): ExitImpactExpectation {
+  const input = {
+    quotedOutputAtomic: BigInt(c.quoted_output_atomic),
+    buyDecimals: c.buy_decimals,
+    buyPriceUsd: c.buy_price_usd,
+    spotValueUsd: c.spot_value_usd,
+  };
+  const legs = exitImpactLegsFixedUsd(input);
+  const priced = legs.spot !== null && legs.quoted !== null;
+  return {
+    spotFixed: priced ? Number(legs.spot) : 0,
+    quotedFixed: priced ? Number(legs.quoted) : 0,
+    blocked: exceedsExitImpactFixedUsd({ ...input, maxPct: c.max_bps / 10_000, enabled: true }),
+  };
+}
+
+const exitImpact = {
+  id: "exit-impact",
+  fixture: "fixtures/exit-impact-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z.object({ cases: z.array(exitImpactCase).min(1) }).safeParse(JSON.parse(text));
+    if (!parsed.success) return [`exit-impact fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.cases) {
+      const want = exitImpactExpect(c);
+      if (want.spotFixed !== c.spot_fixed) {
+        stale.push(`${c.name}.spotFixed: TS now ${want.spotFixed}, fixture ${c.spot_fixed}`);
+      }
+      if (want.quotedFixed !== c.quoted_fixed) {
+        stale.push(`${c.name}.quotedFixed: TS now ${want.quotedFixed}, fixture ${c.quoted_fixed}`);
+      }
+      if (want.blocked !== c.expectedBlocked) {
+        stale.push(`${c.name}.blocked: TS now ${want.blocked}, fixture ${c.expectedBlocked}`);
+      }
+    }
+    return stale;
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(exitImpactCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(exitImpactRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`exit-impact blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: ExitImpactRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      const want = exitImpactExpect(c);
+      return got.blocked === want.blocked
+        ? []
+        : [`${c.name}.blocked: blood ${String(got.blocked)} ts ${String(want.blocked)}`];
+    });
+  },
+};
+
 // ─── Family: epoch-regression comparator (integer layer) ────────────────────
 
 const epochCase = z.object({
@@ -936,7 +1016,17 @@ function frameDiffs(bin: string, family: FrameFamily): Diff[] {
   return diffs;
 }
 
-const FAMILIES = [poolScore, cooldown, lowYield, probe, provenance, shortfall, volumeAuth, epoch];
+const FAMILIES = [
+  poolScore,
+  cooldown,
+  lowYield,
+  probe,
+  provenance,
+  shortfall,
+  volumeAuth,
+  exitImpact,
+  epoch,
+];
 
 function hasBlood(): boolean {
   try {
