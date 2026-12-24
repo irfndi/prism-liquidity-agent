@@ -1,0 +1,183 @@
+// Ticket/sizing integer comparison kernels (money-float audit F10).
+//
+// Three oracles must agree:
+// - TS oracle: `belowEffectiveMinTicket` / `applyEntryPercentageCeiling` /
+//   `dynamicMaxEntrySizeUsd` / `dynamicLaneMaxUsd` in `engine/entry-sizing.ts`
+//   and `engine/cycle/program-policy.ts` (production gates compare micro-USD)
+// - Lean twin: `min_ticket_blocks`, `dynamic_min_ticket_cents`,
+//   `dynamic_max_ticket_cents` and `cap_entry_size_pct_c` in
+//   `native/lean/PrismFormal/Kernels.lean`
+// - this file
+//
+// Domain: USD operands are non-negative integer micro-USD (1 unit = 1e-6 USD,
+// `engine/fixed-usd.ts`); percentage configs are integer ppm (1e-6 fraction;
+// the shipped 0.0001..1 knobs are all on this grid, off-grid configs round to
+// the nearest ppm). Percent products round once to the nearest micro-USD, ties
+// away from zero, matching `usdToMicroUsdScaled`; the below-pct compare
+// cross-multiplies exactly without intermediate overflow.
+namespace ticket_sizing_kernels
+
+const PPM: u64 = 1_000_000
+
+/// Rounds `equity_micro * pct_ppm / 1_000_000` to the nearest micro-USD, ties
+/// away from zero (the once-rounded `equity × pct` product).
+pub fn scaled_pct_round(equity_micro: u64, pct_ppm: u64) -> u64 {
+    let whole = equity_micro / PPM
+    let rem = equity_micro % PPM
+    whole * pct_ppm + (rem * pct_ppm + PPM / 2) / PPM
+}
+
+/// Exact `a * p > b` without intermediate overflow (p > 0).
+fn scaled_greater(a: u64, p: u64, b: u64) -> bool {
+    if p == 0 {
+        return false
+    }
+    a > b / p
+}
+
+/// Strict fixed-floor min-ticket skip: `0 < size < floor`. A zero size or a
+/// zero floor never trips (`isBelowMinTicket` legacy semantics).
+pub fn below_fixed_floor(size_micro: u64, floor_micro: u64) -> bool {
+    size_micro > 0 && floor_micro > 0 && size_micro < floor_micro
+}
+
+/// Strict percentage-floor min-ticket skip: `0 < size < equity × pct`,
+/// cross-multiplied `equity × pct_ppm > size × 1e6` (Lean `min_ticket_blocks`
+/// over the dynamic floor).
+pub fn below_pct_floor(size_micro: u64, equity_micro: u64, pct_ppm: u64) -> bool {
+    size_micro > 0
+        && pct_ppm > 0
+        && equity_micro > 0
+        && scaled_greater(equity_micro, pct_ppm, size_micro * PPM)
+}
+
+/// Effective min-ticket skip: below either fixed floor or the exact
+/// `equity × MIN_ENTRY_SIZE_PCT` term.
+pub fn min_ticket_below(
+    size_micro: u64,
+    floor_micro: u64,
+    static_min_micro: u64,
+    equity_micro: u64,
+    min_pct_ppm: u64,
+) -> bool {
+    below_fixed_floor(size_micro, floor_micro)
+        || below_fixed_floor(size_micro, static_min_micro)
+        || below_pct_floor(size_micro, equity_micro, min_pct_ppm)
+}
+
+/// Percentage-ceiling cap: `min(size, round(equity × pct))`; a zero pct or
+/// zero equity disables the cap (size unchanged, Lean `cap_entry_size_pct_c`).
+pub fn pct_capped_micro(size_micro: u64, equity_micro: u64, pct_ppm: u64) -> u64 {
+    if pct_ppm == 0 || equity_micro == 0 {
+        return size_micro
+    }
+    let cap = scaled_pct_round(equity_micro, pct_ppm)
+    if cap < size_micro {
+        cap
+    } else {
+        size_micro
+    }
+}
+
+/// Dynamic entry/lane cap: `min(static, round(equity × pct))`; a zero pct or
+/// zero equity returns the static cap exactly (Lean `dynamic_max_ticket_cents`).
+pub fn entry_cap_micro(static_micro: u64, equity_micro: u64, pct_ppm: u64) -> u64 {
+    if pct_ppm == 0 || equity_micro == 0 {
+        return static_micro
+    }
+    let scaled = scaled_pct_round(equity_micro, pct_ppm)
+    if scaled < static_micro {
+        scaled
+    } else {
+        static_micro
+    }
+}
+
+@derive(std.Json)
+pub struct TicketSizingCase {
+    pub name: str,
+    pub size_micro: u64,
+    pub floor_micro: u64,
+    pub static_min_micro: u64,
+    pub static_max_micro: u64,
+    pub lane_static_micro: u64,
+    pub equity_micro: u64,
+    pub min_pct_ppm: u64,
+    pub max_pct_ppm: u64,
+    pub lane_pct_ppm: u64,
+    pub expected_below_fixed_min: bool,
+    pub expected_below_min_ticket: bool,
+    pub expected_capped_micro: u64,
+    pub expected_clamped: bool,
+    pub expected_max_cap_micro: u64,
+    pub expected_lane_cap_micro: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<TicketSizingCase>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: TicketSizingCase, mut out: std.bytes.Bytes) {
+    let below_fixed = ticket_sizing_kernels.below_fixed_floor(c.size_micro, c.floor_micro)
+        || ticket_sizing_kernels.below_fixed_floor(c.size_micro, c.static_min_micro)
+    let below_ticket = ticket_sizing_kernels.min_ticket_below(
+        c.size_micro,
+        c.floor_micro,
+        c.static_min_micro,
+        c.equity_micro,
+        c.min_pct_ppm,
+    )
+    let capped = ticket_sizing_kernels.pct_capped_micro(c.size_micro, c.equity_micro, c.max_pct_ppm)
+    let max_cap = ticket_sizing_kernels.entry_cap_micro(
+        c.static_max_micro,
+        c.equity_micro,
+        c.max_pct_ppm,
+    )
+    let lane_cap = ticket_sizing_kernels.entry_cap_micro(
+        c.lane_static_micro,
+        c.equity_micro,
+        c.lane_pct_ppm,
+    )
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"below_fixed\":")
+    push_bool(mut out, below_fixed)
+    out.push_str(",\"below_min_ticket\":")
+    push_bool(mut out, below_ticket)
+    out.push_str(",\"capped_micro\":")
+    out.push_u64(capped)
+    out.push_str(",\"clamped\":")
+    push_bool(mut out, capped < c.size_micro)
+    out.push_str(",\"max_cap_micro\":")
+    out.push_u64(max_cap)
+    out.push_str(",\"lane_cap_micro\":")
+    out.push_u64(lane_cap)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

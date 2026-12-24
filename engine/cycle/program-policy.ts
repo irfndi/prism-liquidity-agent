@@ -12,6 +12,12 @@ import { PositionRecord } from "../db-service.js";
 import { type DepegLiquiditySignals } from "../depeg-liquidity-detector.js";
 import { isEntryFundingConditionError } from "../entry-backoff.js";
 import { dynamicMaxEntrySizeUsd, dynamicMinEntrySizeUsd } from "../entry-sizing.js";
+import {
+  compareUsdMicroTimes,
+  microUsdToUsd,
+  usdToMicroUsd,
+  usdToMicroUsdScaled,
+} from "../fixed-usd.js";
 import { feeDensityPpmPerDay, type ExitCooldownTrigger } from "../cooldown.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
@@ -685,23 +691,34 @@ export function walletRefreshFailureBlocksEntries(decision: AgentDecision): bool
  * conservative-lane-only (docs/environment.md); the percentage cap is the
  * cross-lane growth control.
  */
+function percentageCeilingActive(
+  sizeUsd: number,
+  equityUsd: number,
+  maxEntrySizePct: number | undefined,
+): maxEntrySizePct is number {
+  return (
+    Number.isFinite(sizeUsd) &&
+    maxEntrySizePct !== undefined &&
+    Number.isFinite(maxEntrySizePct) &&
+    maxEntrySizePct > 0 &&
+    Number.isFinite(equityUsd) &&
+    equityUsd > 0
+  );
+}
+
 export function applyEntryPercentageCeiling(
   sizeUsd: number,
   equityUsd: number,
   maxEntrySizePct: number | undefined,
 ): number {
-  if (
-    !Number.isFinite(sizeUsd) ||
-    maxEntrySizePct === undefined ||
-    !Number.isFinite(maxEntrySizePct) ||
-    maxEntrySizePct <= 0 ||
-    !Number.isFinite(equityUsd) ||
-    equityUsd <= 0
-  ) {
-    return sizeUsd;
-  }
-  const maxUsd = equityUsd * maxEntrySizePct;
-  return sizeUsd > maxUsd ? maxUsd : sizeUsd;
+  if (!percentageCeilingActive(sizeUsd, equityUsd, maxEntrySizePct)) return sizeUsd;
+  const sizeMicro = usdToMicroUsd(sizeUsd);
+  const equityMicro = usdToMicroUsd(equityUsd);
+  const capMicro = usdToMicroUsdScaled(equityUsd, maxEntrySizePct);
+  if (sizeMicro === null || equityMicro === null || capMicro === null) return sizeUsd;
+  if (compareUsdMicroTimes(equityMicro, maxEntrySizePct, sizeMicro) !== -1) return sizeUsd;
+  const cappedUsd = microUsdToUsd(capMicro < sizeMicro ? capMicro : sizeMicro);
+  return cappedUsd < sizeUsd ? cappedUsd : sizeUsd;
 }
 
 export function capEntrySizeToPercentageCeiling(

@@ -587,13 +587,23 @@ After the tvl-threshold addition (F8): **3,106 fixture rows across thirteen kern
 (2,738 + 368) plus the three frame families; `blood test` 104 tests pass, `blood lint` 0
 findings.
 
+After the ticket-sizing addition (F10): **3,985 fixture rows across fourteen kernel families**
+(3,106 + 879) plus the three frame families; `blood test` 107 tests pass, `blood lint` 0
+findings. The `ticket-sizing` family ports the Lean `min_ticket_blocks`,
+`dynamic_min_ticket_cents`, `dynamic_max_ticket_cents` and `cap_entry_size_pct_c` laws over
+micro-USD + integer-ppm percentages (`native/blood/ticket_sizing_kernels.blood`, fixtures from
+`scripts/blood/gen-ticket-sizing-fixtures.ts`), matching `belowEffectiveMinTicket`,
+`applyEntryPercentageCeiling`, `dynamicMaxEntrySizeUsd` and `dynamicLaneMaxUsd`; the negative
+control (inclusive fixed-floor compare) turns 134 of 879 rows red.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
-  `bin-utilization`, `tvl-threshold`, `capital`, `epoch`, `exit-impact`, `fee-il`, `tui`,
-  `scan-diag`, `backtest-summary`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 104 named tests: the Lean laws for every ported kernel
+  `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `capital`, `epoch`, `exit-impact`,
+  `fee-il`, `tui`, `scan-diag`, `backtest-summary`), each a pure `str -> str` transform over
+  its fixture.
+- `native/blood/kernel_tests.blood` — 107 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -601,9 +611,10 @@ findings.
   constant, one breaker comparison, one chunk divisor, the shortfall cap constant, the epoch
   window boundary, the config-start sort, the low-yield band edge, the exit-impact cap
   constant, the capital remainder comparison, the capital bps split divisor, the fee/IL
-  floor/veto, the bin-utilization strict candidate boundary or the tvl-threshold candidate
-  boundary each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12, 4, 97, 3, 21, 75 and 15 rows
-  respectively); the volume-auth floor control turns every measured at-floor row red.
+  floor/veto, the bin-utilization strict candidate boundary, the tvl-threshold candidate
+  boundary or the ticket-sizing fixed-floor boundary each turns the gate red (40, 9, 160, 3,
+  1, 4, 8, 12, 4, 97, 3, 21, 75, 15 and 134 rows respectively); the volume-auth floor control
+  turns every measured at-floor row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -621,9 +632,12 @@ epoch comparator helpers `epochWindowContains` / `configEpochBucket` / `epochCan
 fee/IL fixed-point model + predicates in `engine/fee-il-exact.ts` (a second oracle; the float
 production gate remains the source of truth), the USD quantizer and TVL threshold helpers
 `usdToMicroUsd` / `usdBelowUsdThreshold` / `usdAboveScaledThreshold` /
-`compareUsdMicroTimes` in `engine/fixed-usd.ts`, and the bin-utilization helpers
+`compareUsdMicroTimes` in `engine/fixed-usd.ts`, the bin-utilization helpers
 `binUtilizationThresholdBps` / `binUtilizationBelowBps` / `binUtilizationAboveBps` in
-`engine/bin-utilization.ts`.
+`engine/bin-utilization.ts`, and the ticket/sizing helpers `belowEffectiveMinTicket` /
+`dynamicMinEntrySizeUsd` / `dynamicMaxEntrySizeUsd` / `dynamicLaneMaxUsd` in
+`engine/entry-sizing.ts` plus `applyEntryPercentageCeiling` in
+`engine/cycle/program-policy.ts`.
 
 Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing at a build).
 

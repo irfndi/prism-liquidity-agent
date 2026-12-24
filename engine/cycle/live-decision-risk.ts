@@ -7,7 +7,7 @@ import { safetyPauseBlockReason } from "../autonomous-runtime.js";
 import { applyCopySignalBoost, applyCopySignalV2ToDecision } from "../copy-trading-signals.js";
 import { PositionRecord } from "../db-service.js";
 import { evaluateCapitalPolicyGate, openExposureUsd } from "../capital-policy.js";
-import { isBelowMinTicket } from "../entry-sizing.js";
+import { belowEffectiveMinTicket } from "../entry-sizing.js";
 import {
   resolveCycleSolPriceUsd,
   estimateEntrySolLamports,
@@ -811,7 +811,17 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
           const minEntrySizeUsd = rt.minEntrySizeUsdFor(frame.portfolioValueUsd);
-          if (!isBelowMinTicket(decision.positionSizeUsd, minEntrySizeUsd)) return null;
+          if (
+            !belowEffectiveMinTicket(decision.positionSizeUsd, {
+              entrySizeFloorUsd: rt.entryFloorUsd(),
+              minEntrySizeUsd: rt.config.minEntrySizeUsd,
+              minEntrySizePct: rt.config.minEntrySizePct,
+              equityUsd: frame.portfolioValueUsd,
+              extraFloorUsd: rt.capitalPolicyFor(frame.portfolioValueUsd).minTicketUsd,
+            })
+          ) {
+            return null;
+          }
           const sizeUsd = decision.positionSizeUsd ?? 0;
           const capDetail = minTicketCapDetail(rt.config, frame.portfolioValueUsd);
           const reason = `[min-ticket] finalized entry size $${sizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — ENTER skipped (sub-minimum tickets ran PF < 1 on-chain; size not raised)${capDetail}`;

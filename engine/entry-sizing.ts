@@ -3,6 +3,13 @@
  * engine/program.ts so both the normal entry path and the opt-in
  * idle-capital redeploy pass share one source of truth.
  */
+import {
+  compareUsdMicroTimes,
+  microUsdToUsd,
+  usdMicroLessThan,
+  usdToMicroUsd,
+  usdToMicroUsdScaled,
+} from "./fixed-usd.js";
 import { assertValidEntrySizeOutput } from "./invariants.js";
 
 /** Fraction of the wallet balance the conservative entry size may use. */
@@ -70,7 +77,62 @@ export function isBelowMinTicket(
   if (sizeUsd === undefined || minTicketUsd === undefined) return false;
   if (!Number.isFinite(sizeUsd) || !Number.isFinite(minTicketUsd)) return false;
   if (sizeUsd <= 0 || minTicketUsd <= 0) return false;
-  return sizeUsd < minTicketUsd;
+  const sizeMicro = usdToMicroUsd(sizeUsd);
+  const minMicro = usdToMicroUsd(minTicketUsd);
+  if (sizeMicro === null || minMicro === null) return sizeUsd < minTicketUsd;
+  return usdMicroLessThan(sizeMicro, minMicro);
+}
+
+/** Inputs of the effective min-ticket floor: `max(ENTRY_SIZE_FLOOR_USD,
+ *  MIN_ENTRY_SIZE_USD, extraFloorUsd, equity × MIN_ENTRY_SIZE_PCT)`. */
+export interface MinTicketFloorInput {
+  readonly entrySizeFloorUsd?: number | null | undefined;
+  readonly minEntrySizeUsd?: number | null | undefined;
+  readonly minEntrySizePct?: number | null | undefined;
+  readonly equityUsd?: number | null | undefined;
+  /** Additional fixed floor (e.g. a derived capital-policy minimum ticket). */
+  readonly extraFloorUsd?: number | null | undefined;
+}
+
+/**
+ * Integer-exact min-ticket skip (money-float audit F10): a positive finite
+ * finalized size strictly below the effective floor. The fixed floors are
+ * quantized to micro-USD and the `equity × MIN_ENTRY_SIZE_PCT` term is
+ * cross-multiplied in exact decimal (`equityMicro × pct ? sizeMicro`), so no
+ * float quotient or product rounding sits before the compare. Non-finite /
+ * non-positive sizing preserves the legacy fail-closed semantics of
+ * `isBelowMinTicket` (no trip).
+ */
+export function belowEffectiveMinTicket(
+  sizeUsd: number | undefined,
+  input: MinTicketFloorInput,
+): boolean {
+  if (sizeUsd === undefined || !Number.isFinite(sizeUsd) || sizeUsd <= 0) return false;
+  const sizeMicro = usdToMicroUsd(sizeUsd);
+  if (sizeMicro === null || sizeMicro <= 0n) return false;
+  if (belowFixedMinFloor(sizeMicro, input)) return true;
+  return belowPctFloor(sizeMicro, input);
+}
+
+/** Strict micro-USD `size < max(floor, staticMin, extraFloor)`. */
+function belowFixedMinFloor(sizeMicro: bigint, input: MinTicketFloorInput): boolean {
+  const fixedFloors = [input.entrySizeFloorUsd, input.minEntrySizeUsd, input.extraFloorUsd];
+  for (const fixedUsd of fixedFloors) {
+    const floorMicro = usdToMicroUsd(nonNegativeFinite(fixedUsd));
+    if (floorMicro !== null && floorMicro > 0n && usdMicroLessThan(sizeMicro, floorMicro)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Exact cross-multiplied `size < equity × pct` (off when pct/equity is 0). */
+function belowPctFloor(sizeMicro: bigint, input: MinTicketFloorInput): boolean {
+  const pct = nonNegativeFinite(input.minEntrySizePct);
+  const equity = nonNegativeFinite(input.equityUsd);
+  if (pct <= 0 || equity <= 0) return false;
+  const equityMicro = usdToMicroUsd(equity);
+  return equityMicro !== null && compareUsdMicroTimes(equityMicro, pct, sizeMicro) === 1;
 }
 
 /**
@@ -94,10 +156,18 @@ function nonNegativeFinite(value: number | null | undefined): number {
   return value != null && Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
+/** Micro-USD of `equity × pct` when the percentage term is active (both
+ *  positive finite); null when the term is disabled (0 ≤ 1e-6 USD). */
+function pctTermMicroUsd(equityUsd: number, pct: number): bigint | null {
+  if (!(pct > 0) || !(equityUsd > 0)) return null;
+  return usdToMicroUsdScaled(equityUsd, pct);
+}
+
 /**
  * Effective min-ticket floor: max(static MIN_ENTRY_SIZE_USD, equity ×
  * MIN_ENTRY_SIZE_PCT). The percentage term keeps the floor proportional to
- * fund growth; 0/absent pct preserves the static behavior exactly.
+ * fund growth; 0/absent pct preserves the static behavior exactly. Integer
+ * micro-USD (F10): the percentage product is quantized once.
  */
 export function dynamicMinEntrySizeUsd(input: {
   readonly equityUsd: number | null | undefined;
@@ -107,14 +177,15 @@ export function dynamicMinEntrySizeUsd(input: {
   const staticMin = nonNegativeFinite(input.minEntrySizeUsd);
   const pct = nonNegativeFinite(input.minEntrySizePct);
   const equity = nonNegativeFinite(input.equityUsd);
-  const dynamicMin = pct > 0 && equity > 0 ? equity * pct : 0;
-  return Math.max(staticMin, dynamicMin);
+  const dynamicMinMicro = pctTermMicroUsd(equity, pct);
+  if (dynamicMinMicro === null) return staticMin;
+  return Math.max(staticMin, microUsdToUsd(dynamicMinMicro));
 }
 
 /**
  * Effective max-ticket ceiling: min(static MAX_ENTRY_SIZE_USD, equity ×
  * MAX_ENTRY_SIZE_PCT). The static value remains an absolute safety ceiling;
- * 0/absent pct preserves the static behavior exactly.
+ * 0/absent pct preserves the static behavior exactly. Integer micro-USD (F10).
  */
 export function dynamicMaxEntrySizeUsd(input: {
   readonly equityUsd: number | null | undefined;
@@ -127,8 +198,9 @@ export function dynamicMaxEntrySizeUsd(input: {
       : ENTRY_SIZE_CAP_USD;
   const pct = nonNegativeFinite(input.maxEntrySizePct);
   const equity = nonNegativeFinite(input.equityUsd);
-  const dynamicMax = pct > 0 && equity > 0 ? equity * pct : Number.POSITIVE_INFINITY;
-  return Math.min(staticMax, dynamicMax);
+  const dynamicMaxMicro = pctTermMicroUsd(equity, pct);
+  if (dynamicMaxMicro === null) return staticMax;
+  return Math.min(staticMax, microUsdToUsd(dynamicMaxMicro));
 }
 
 /**
@@ -136,7 +208,7 @@ export function dynamicMaxEntrySizeUsd(input: {
  * redeploy, mint-authority runner): min(static cap, equity x pct). The static
  * cap stays the lane's deliberate smaller-bet choice; the percentage form lets
  * it track equity instead of freezing at a dollar amount, and 0/absent pct
- * preserves the static behaviour exactly.
+ * preserves the static behaviour exactly. Integer micro-USD (F10).
  */
 export function dynamicLaneMaxUsd(input: {
   readonly equityUsd: number | null | undefined;
@@ -146,8 +218,9 @@ export function dynamicLaneMaxUsd(input: {
   const staticUsd = nonNegativeFinite(input.staticUsd);
   const pct = nonNegativeFinite(input.pct);
   const equity = nonNegativeFinite(input.equityUsd);
-  const scaled = pct > 0 && equity > 0 ? equity * pct : Number.POSITIVE_INFINITY;
-  return Math.min(staticUsd, scaled);
+  const scaledMicro = pctTermMicroUsd(equity, pct);
+  if (scaledMicro === null) return staticUsd;
+  return Math.min(staticUsd, microUsdToUsd(scaledMicro));
 }
 
 function validFraction(value: number | undefined): value is number {

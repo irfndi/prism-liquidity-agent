@@ -47,7 +47,7 @@ where one exists.
 | F7 | `binUtilization` | computed `activeCount / total` (integers → float) | **integer** counts + bps threshold cross-multiply (`binUtilizationThresholdBps` / `binUtilizationBelowBps` / `binUtilizationAboveBps` in `engine/bin-utilization.ts`; `binUtilizationActive` / `binUtilizationTotal` on `PoolMetrics`); replay capture-override fallback stays float | **ENTER** `binUtilization > MIN_BIN_UTILIZATION` and candidate `> 0.4`, exact integer compare | Lean `candidate_gates` bin leg (milli twin) + Blood `bin-utilization` family | 7 — ENTER only |
 | F8 | `pool.tvlUsd` | provider float | **integer micro-USD** (`engine/fixed-usd.ts`; `PoolState.tvlUsdMicro` / `DiscoveredPool.tvlUsdMicro` quantized once at ingestion; `tvlUsd` kept for display) | pre-filter `tvlUsd < MIN_POOL_TVL_USD`, candidate `> 2 × MIN_POOL_TVL_USD`, hot-window depth band / share cross-multiply, market-gate TVL floor/ceiling | Lean `candidate_gates` TVL leg + `hot_window_depth_band_empty`; Blood `tvl-threshold` family | 8 — ENTER gate |
 | F9 | fee density `fees24hUsd / tvlUsd` | quantized at derive point to integer ppm (`feeDensityPpmPerDay`, `engine/cooldown.ts`; `resolveFeeDensityPpmPerDay`, `engine/cycle/program-policy.ts`) | **integer ppm** for the decision (provider USD stays double at ingestion; density rounding ≤0.5 ppm) | **cooldown length** `computeLowYieldCooldownMs` (`engine/cooldown.ts`), integer ms interpolation (BigInt cross-multiplication, floor) | Lean `cooldown_low_yield_ms` + Blood `low_yield_kernels.blood` | 9 — re-entry timing |
-| F10 | `positionSizeUsd` (finalized) | computed from wallet/TVL/equity floats | double | min ticket `size < effectiveMinTicketUsd` → skip; `size > equity × MAX_ENTRY_SIZE_PCT` cap (`engine/cycle/program-policy.ts:676`); `MAX_ENTRY_SIZE_USD` clamp | — | 10 — sizing |
+| F10 | `positionSizeUsd` (finalized) | computed from wallet/TVL/equity floats; the sizing compares are **integer micro-USD** (`engine/entry-sizing.ts`, `engine/fixed-usd.ts`) | integer micro-USD for the min-ticket skip and caps; the size value stays float USD | min ticket `size < max(ENTRY_SIZE_FLOOR_USD, MIN_ENTRY_SIZE_USD, equity × MIN_ENTRY_SIZE_PCT)` → skip (`belowEffectiveMinTicket`); `size > equity × MAX_ENTRY_SIZE_PCT` cap (`applyEntryPercentageCeiling`, `engine/cycle/program-policy.ts`); `MAX_ENTRY_SIZE_USD` / lane maxima clamps (`dynamicMaxEntrySizeUsd`, `dynamicLaneMaxUsd`); `applyMintAuthorityRunnerCap` | Lean `min_ticket_blocks` / `dynamic_min_ticket_cents` / `dynamic_max_ticket_cents` / `cap_entry_size_pct_c` + Blood `ticket-sizing` family | 10 — sizing |
 | F11 | wallet/USD reserves (`walletBalanceUsd`, SOL price) | adapter float | double | SOL-budget resize, `[wallet-reserve]`, drawdown/allocation gates (`engine/risk-service.ts:210-211`) | — | 11 — sizing/risk |
 | F12 | fee APR / turnover (market gate) | `fees24hUsd × 365 / tvl × 100`, `volume/tvl` | double | market-gate admission, ranking (`engine/market-gate.ts`) | — | 12 — discovery only |
 | F13 | `farmAprPct` | datapi float | double | `weightedEntryScore` term | — | 13 — scoring |
@@ -306,6 +306,58 @@ ingestion, the TVL gates and the market-gate TVL floor/ceiling):
   as `floor2_micro` so Blood never re-rounds a doubled floor. Negative control:
   making the candidate compare inclusive turns 15 of 368 rows red.
 
+### Ticket/sizing compares (F10)
+
+The ENTER ticket compares build on the same micro-USD contract
+(`engine/fixed-usd.ts`) as F8:
+
+- **Effective min-ticket skip** — `belowEffectiveMinTicket` (`engine/entry-sizing.ts`)
+  compares a positive finite finalized size against `max(ENTRY_SIZE_FLOOR_USD,
+  MIN_ENTRY_SIZE_USD, extraFloorUsd, equity × MIN_ENTRY_SIZE_PCT)` in integer
+  micro-USD: the fixed floors are quantized once and the percentage term is
+  cross-multiplied in exact decimal (`equityMicro × pct ? sizeMicro`, no float
+  product or quotient before the compare). The live skip (`checkMinTicketEnter`)
+  and the replay reuse (`replayMinTicketReject`) call it; `isBelowMinTicket` on a
+  precomputed floor is the same micro compare. Unknown/non-finite/non-positive
+  sizing still never trips (legacy fail-closed semantics).
+- **Percentage ceiling and size clamps** — `applyEntryPercentageCeiling` caps a
+  size strictly above `equity × MAX_ENTRY_SIZE_PCT` at the exact once-rounded
+  product (`microUsdToUsd(usdToMicroUsdScaled(equity, pct))`), never raising the
+  request (a cap that collapses onto the size returns the size unchanged).
+  `dynamicMaxEntrySizeUsd` (the absolute `MAX_ENTRY_SIZE_USD` clamp +
+  percentage), `dynamicLaneMaxUsd` (launch/runner lane maxima) and
+  `dynamicMinEntrySizeUsd` quantize the percentage product once and never cross
+  their static bound; `applyMintAuthorityRunnerCap` compares base vs lane cap on
+  the micro grid.
+- **Legitimate differences.** The residual projection is the half-micro-USD
+  band per operand (a size at `24.9999996` quantizes to `$25` and no longer
+  trips the `$25` floor; a `$60.39 × 40%` product is exact `$24.156`). IEEE-754
+  drift resolves toward the decimal intent: `1.1 × 0.1` is
+  `0.11000000000000001` in float, so the old compare tripped on `$0.11` while
+  the exact cross-multiply reads equal; `7 × 0.1` caps at `$0.7` not
+  `0.7000000000000001`. The TS cross-multiply is exact for any decimal
+  percentage; the Blood kernel takes a percentage on the integer ppm grid, so
+  an off-ppm config rounds the factor to the nearest ppm (≤0.5 ppm, pinned).
+- **Equivalence sweep.** `bench/ticket-sizing-exact.test.ts`: 20,000 seeded
+  configs × 10 boundary/random sizes for the min-ticket skip (about 200,000
+  decisions), 20,000 configs × 7 sizes around the percentage cap (140,000
+  decisions), 20,000 dynamic max/lane/min cap points and 5,000 exact
+  static-vs-percentage crossings, across equity $1..$1e9, floors/caps and
+  off-grid percentages. Integer and legacy float decisions agree everywhere
+  outside the half-micro band (0 far mismatches); cap values sit on the micro
+  grid within half a micro of the float product; every legitimate difference is
+  pinned explicitly.
+- **Blood kernel.** `native/blood/ticket_sizing_kernels.blood` (family
+  `ticket-sizing`) mirrors the Lean `min_ticket_blocks`,
+  `dynamic_min_ticket_cents`, `dynamic_max_ticket_cents` and
+  `cap_entry_size_pct_c` kernels over micro-USD and integer-ppm percentages
+  (`below_fixed_floor`, `below_pct_floor`, `min_ticket_below`,
+  `pct_capped_micro`, `entry_cap_micro`, `scaled_pct_round`), with 879 fixture
+  rows from `scripts/blood/gen-ticket-sizing-fixtures.ts`, the Lean laws
+  replayed in `native/blood/kernel_tests.blood`, and parity in
+  `scripts/blood/parity.ts`. Negative control: making the fixed-floor compare
+  inclusive turns 134 of 879 rows red.
+
 ### Capital-protection exits (F2, F3)
 
 The two capital-protection EXITs now compare in integers too:
@@ -352,8 +404,8 @@ The two capital-protection EXITs now compare in integers too:
   integer micro-USD (`PoolState.tvlUsdMicro` / `DiscoveredPool.tvlUsdMicro`)
   and the four TVL compares run in integers (see the F8 subsection). The
   residual projection is the half-micro-USD rounding band per quantized
-  amount; F10, F11 and F12 are expected to build on the same helper when they
-  are ported.
+  amount; F10 now builds on the same helper (see the F10 subsection) and F11
+  and F12 are expected to as well.
 - **DB USD columns** (`REAL`). `realized_pnl_usd` etc. would need integer cents
   columns (or cents-as-INTEGER migration) to make ledger readback exact.
 - **IL / fee-IL (F1)**. The integer decision kernel (4b) pins the price ratio
@@ -393,10 +445,13 @@ The two capital-protection EXITs now compare in integers too:
   are still doubles projected onto that grid; a fixed-point ingestion contract
   would remove even that projection.
 - **Sizing / entry impact / stop levels (F5, F10, F11)** are quotients of two
-  or more float USD values; each needs the same micro-USD-at-ingestion contract
-  (F8's `engine/fixed-usd.ts`) before the gate can be exact. (F5's *comparison*
-  is now exact over quantized legs — see §4 — but its inputs are still float
-  USD prices; F10/F11/F12 are intended to build on the shared F8 helper.)
+  or more float USD values. F10's *compares* are now integer-exact over the
+  shared micro-USD contract (`belowEffectiveMinTicket`, the percentage ceiling
+  and the dynamic max/lane caps — see the F10 subsection), but the finalized
+  size is still backed by float wallet/TVL/equity readings (F11), so the
+  projection is the half-micro-USD band on those operands. F5's *comparison*
+  is likewise exact over quantized legs while its inputs remain float USD
+  prices; F11/F12 are intended to build on the same helper.
 ## 6. Method
 
 - Inventory came from grepping every comparison in `engine/cycle/*`,
@@ -412,6 +467,9 @@ The two capital-protection EXITs now compare in integers too:
   and the 324-row fixture in `native/blood/fixtures/capital-exit-cases.json`
   (`bun run verify:blood`). Neither slice wires Blood into the runtime; TS
   remains the source of truth.
+- The F10 sizing slice's fixture is the seeded equivalence sweep in
+  `bench/ticket-sizing-exact.test.ts` and the 879-row
+  `native/blood/fixtures/ticket-sizing-cases.json` (`bun run verify:blood`).
 - The F1 kernel's fixtures are the seeded equivalence suite in
   `bench/fee-il-exact.test.ts`, `native/blood/fixtures/fee-il-cases.json`
   (241 rows, regenerated by `scripts/blood/gen-fee-il-fixtures.ts`) and the

@@ -55,6 +55,12 @@ import {
   binUtilizationThresholdBps,
 } from "../../engine/bin-utilization.js";
 import {
+  belowEffectiveMinTicket,
+  dynamicLaneMaxUsd,
+  dynamicMaxEntrySizeUsd,
+} from "../../engine/entry-sizing.js";
+import { applyEntryPercentageCeiling } from "../../engine/cycle/program-policy.js";
+import {
   compareUsdMicroTimes,
   usdAboveScaledThreshold,
   usdBelowUsdThreshold,
@@ -1029,6 +1035,152 @@ const tvlThreshold = {
   },
 };
 
+// ─── Family: ticket/sizing compares (F10, integer micro-USD) ────────────────
+
+const ticketSizingCase = z.object({
+  name: z.string(),
+  size_micro: z.number(),
+  floor_micro: z.number(),
+  static_min_micro: z.number(),
+  static_max_micro: z.number(),
+  lane_static_micro: z.number(),
+  equity_micro: z.number(),
+  min_pct_ppm: z.number(),
+  max_pct_ppm: z.number(),
+  lane_pct_ppm: z.number(),
+  expected_below_fixed_min: z.boolean(),
+  expected_below_min_ticket: z.boolean(),
+  expected_capped_micro: z.number(),
+  expected_clamped: z.boolean(),
+  expected_max_cap_micro: z.number(),
+  expected_lane_cap_micro: z.number(),
+});
+
+const ticketSizingRow = z.object({
+  name: z.string(),
+  below_fixed: z.boolean(),
+  below_min_ticket: z.boolean(),
+  capped_micro: z.number(),
+  clamped: z.boolean(),
+  max_cap_micro: z.number(),
+  lane_cap_micro: z.number(),
+});
+
+type TicketSizingCase = z.infer<typeof ticketSizingCase>;
+type TicketSizingRow = z.infer<typeof ticketSizingRow>;
+
+interface TicketSizingExpectation {
+  readonly belowFixed: boolean;
+  readonly belowTicket: boolean;
+  readonly cappedMicro: bigint;
+  readonly clamped: boolean;
+  readonly maxCapMicro: bigint;
+  readonly laneCapMicro: bigint;
+}
+
+function ticketSizingExpect(c: TicketSizingCase): TicketSizingExpectation {
+  const sizeUsd = c.size_micro / 1_000_000;
+  const floorUsd = c.floor_micro / 1_000_000;
+  const staticMinUsd = c.static_min_micro / 1_000_000;
+  const staticMaxUsd = c.static_max_micro / 1_000_000;
+  const laneStaticUsd = c.lane_static_micro / 1_000_000;
+  const equityUsd = c.equity_micro / 1_000_000;
+  const minPct = c.min_pct_ppm / 1_000_000;
+  const maxPct = c.max_pct_ppm / 1_000_000;
+  const lanePct = c.lane_pct_ppm / 1_000_000;
+  const belowFixed = belowEffectiveMinTicket(sizeUsd, {
+    entrySizeFloorUsd: floorUsd,
+    minEntrySizeUsd: staticMinUsd,
+  });
+  const belowTicket = belowEffectiveMinTicket(sizeUsd, {
+    entrySizeFloorUsd: floorUsd,
+    minEntrySizeUsd: staticMinUsd,
+    minEntrySizePct: minPct,
+    equityUsd,
+  });
+  const capped = applyEntryPercentageCeiling(sizeUsd, equityUsd, maxPct);
+  const cappedMicro = usdToMicroUsd(capped) ?? 0n;
+  const maxCap = dynamicMaxEntrySizeUsd({
+    equityUsd,
+    maxEntrySizeUsd: staticMaxUsd,
+    maxEntrySizePct: maxPct,
+  });
+  const laneCap = dynamicLaneMaxUsd({ equityUsd, staticUsd: laneStaticUsd, pct: lanePct });
+  return {
+    belowFixed,
+    belowTicket,
+    cappedMicro,
+    clamped: cappedMicro < BigInt(c.size_micro),
+    maxCapMicro: usdToMicroUsd(maxCap) ?? 0n,
+    laneCapMicro: usdToMicroUsd(laneCap) ?? 0n,
+  };
+}
+
+const ticketSizing = {
+  id: "ticket-sizing",
+  fixture: "fixtures/ticket-sizing-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z
+      .object({ cases: z.array(ticketSizingCase).min(1) })
+      .safeParse(JSON.parse(text));
+    if (!parsed.success) return [`ticket-sizing fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.cases) {
+      const want = ticketSizingExpect(c);
+      const bools: ReadonlyArray<readonly [string, boolean, boolean]> = [
+        ["belowFixed", want.belowFixed, c.expected_below_fixed_min],
+        ["belowTicket", want.belowTicket, c.expected_below_min_ticket],
+        ["clamped", want.clamped, c.expected_clamped],
+      ];
+      for (const [label, got, stored] of bools) {
+        if (got !== stored)
+          stale.push(`${c.name}.${label}: TS now ${String(got)}, fixture ${String(stored)}`);
+      }
+      const micros: ReadonlyArray<readonly [string, bigint, number]> = [
+        ["cappedMicro", want.cappedMicro, c.expected_capped_micro],
+        ["maxCapMicro", want.maxCapMicro, c.expected_max_cap_micro],
+        ["laneCapMicro", want.laneCapMicro, c.expected_lane_cap_micro],
+      ];
+      for (const [label, got, stored] of micros) {
+        if (Number(got) !== stored) {
+          stale.push(`${c.name}.${label}: TS now ${Number(got)}, fixture ${stored}`);
+        }
+      }
+    }
+    return stale;
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(ticketSizingCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(ticketSizingRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`ticket-sizing blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: TicketSizingRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      const want = ticketSizingExpect(c);
+      const diffs: Diff[] = [];
+      if (got.below_fixed !== want.belowFixed)
+        diffs.push(
+          `${c.name}.below_fixed: blood ${String(got.below_fixed)} ts ${String(want.belowFixed)}`,
+        );
+      if (got.below_min_ticket !== want.belowTicket)
+        diffs.push(
+          `${c.name}.below_min_ticket: blood ${String(got.below_min_ticket)} ts ${String(want.belowTicket)}`,
+        );
+      if (BigInt(got.capped_micro) !== want.cappedMicro)
+        diffs.push(`${c.name}.capped_micro: blood ${got.capped_micro} ts ${want.cappedMicro}`);
+      if (got.clamped !== want.clamped)
+        diffs.push(`${c.name}.clamped: blood ${String(got.clamped)} ts ${String(want.clamped)}`);
+      if (BigInt(got.max_cap_micro) !== want.maxCapMicro)
+        diffs.push(`${c.name}.max_cap_micro: blood ${got.max_cap_micro} ts ${want.maxCapMicro}`);
+      if (BigInt(got.lane_cap_micro) !== want.laneCapMicro)
+        diffs.push(`${c.name}.lane_cap_micro: blood ${got.lane_cap_micro} ts ${want.laneCapMicro}`);
+      return diffs;
+    });
+  },
+};
+
 // ─── Family: exit-impact entry gate (integer-exact) ─────────────────────────
 
 const exitImpactCase = z.object({
@@ -1557,6 +1709,7 @@ const FAMILIES = [
   volumeAuth,
   binUtilization,
   tvlThreshold,
+  ticketSizing,
   exitImpact,
   capital,
   epoch,
