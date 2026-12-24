@@ -1,5 +1,5 @@
 import type { WatchStatus } from "./watch.js";
-import { bloodFrameText } from "./blood-binary.js";
+import { BLOOD_BINARY_ACTIONS, bloodFrameText } from "./blood-binary.js";
 
 /**
  * The Blood-rendered `prism tui` dashboard (`native/blood/tui_frame.blood`, gated
@@ -36,4 +36,28 @@ export function requestedRenderer(
  */
 export function bloodFrame(binary: string, status: WatchStatus): string | null {
   return bloodFrameText(binary, "tui", JSON.stringify({ name: "live", status }));
+}
+
+/** The repair guidance printed when the dashboard cannot render a frame. */
+export function renderFailureMessage(binary: string): string {
+  return (
+    `prism tui failed to render with the Blood binary at ${binary}. ${BLOOD_BINARY_ACTIONS} ` +
+    "Use `prism watch` for the same data without the Blood binary."
+  );
+}
+
+export type FrameRefresh =
+  | { readonly kind: "render"; readonly frame: string }
+  | { readonly kind: "keep"; readonly frame: string }
+  | { readonly kind: "fail" };
+
+/**
+ * What a dashboard poll does with the frame Blood returned: a fresh frame
+ * replaces the last one, a failed render keeps the last good frame when there
+ * is one, and with no frame ever rendered it fails the dashboard.
+ */
+export function nextFrame(previous: string | null, rendered: string | null): FrameRefresh {
+  if (rendered !== null) return { kind: "render", frame: rendered };
+  if (previous !== null) return { kind: "keep", frame: previous };
+  return { kind: "fail" };
 }

@@ -1,6 +1,12 @@
-import { BLOOD_BINARY_ACTIONS, requireBloodBinary } from "./blood-binary.js";
+import { requireBloodBinary } from "./blood-binary.js";
 import { fetchWatchStatus } from "./watch.js";
-import { RENDERER_BLOOD, bloodFrame, requestedRenderer } from "./tui-blood.js";
+import {
+  RENDERER_BLOOD,
+  bloodFrame,
+  nextFrame,
+  renderFailureMessage,
+  requestedRenderer,
+} from "./tui-blood.js";
 
 /**
  * `prism tui` — full-screen dashboard rendered by the Blood binary
@@ -13,23 +19,29 @@ import { RENDERER_BLOOD, bloodFrame, requestedRenderer } from "./tui-blood.js";
 
 const WATCH_HINT = "Use `prism watch` for the same data without the Blood binary.";
 const WAITING_FRAME = "Prism — waiting for the status payload (engine DB unreadable?)…";
+const RESTORE_TERMINAL = "\x1b[?1049l\x1b[?25h";
 
 /**
  * The Blood-rendered dashboard: one frame per refresh over a temp file, drawn
  * on the alternate screen. Transient poll failures keep the last good frame;
- * a binary that cannot render fails before the screen is entered.
+ * a binary that cannot render fails the dashboard (restoring the terminal)
+ * once there is no frame to keep.
  */
 async function runBloodDashboard(binary: string): Promise<void> {
-  const first = await fetchWatchStatus();
-  let frame: string | null = first === null ? null : bloodFrame(binary, first);
-  if (first !== null && frame === null) {
-    console.error(
-      `prism tui failed to render with the Blood binary at ${binary}. ${BLOOD_BINARY_ACTIONS} ${WATCH_HINT}`,
-    );
+  const failRender = (): never => {
+    process.stdout.write(RESTORE_TERMINAL);
+    console.error(renderFailureMessage(binary));
     process.exit(1);
+  };
+  let frame: string | null = null;
+  const first = await fetchWatchStatus();
+  if (first !== null) {
+    const outcome = nextFrame(null, bloodFrame(binary, first));
+    if (outcome.kind === "fail") failRender();
+    else frame = outcome.frame;
   }
   const quit = (): void => {
-    process.stdout.write("\x1b[?1049l\x1b[?25h");
+    process.stdout.write(RESTORE_TERMINAL);
     process.exit(0);
   };
   const draw = (): void => {
@@ -41,7 +53,11 @@ async function runBloodDashboard(binary: string): Promise<void> {
     inFlight = true;
     try {
       const status = await fetchWatchStatus();
-      if (status !== null) frame = bloodFrame(binary, status) ?? frame;
+      if (status !== null) {
+        const outcome = nextFrame(frame, bloodFrame(binary, status));
+        if (outcome.kind === "fail") failRender();
+        else frame = outcome.frame;
+      }
     } finally {
       inFlight = false;
     }
