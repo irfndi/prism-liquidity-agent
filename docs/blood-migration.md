@@ -277,12 +277,40 @@ What stage 2 does **not** do: the default `prism tui` still runs `cli/tui.tsx`, 
 frame is text only (no colour, no cursor placement), which is the golden contract. A full Blood
 takeover of the TUI still waits on Blood 1.0.
 
+### Stage 3 — the scan-diag report formatter
+
+The first whole **tooling job** in Blood that is not a kernel and not the TUI: the text
+report `prism scan-diag` prints.
+
+- `cli/scan-diag.ts` now builds one `ScanDiagReport` — the `--json` document — and both
+  output modes are renderings of it: `--json` prints it, the human report is
+  `formatScanDiagText(report)`. The `--json` payload therefore is the formatter's whole
+  input, which is what makes the fixture a captured document rather than a new schema.
+- `native/blood/scan_diag_frame.blood` renders that document: universe/admitted/rejected
+  counts, the gate thresholds, the rejection histogram (examples cut at 78 cells), the
+  admitted rows, and the #709 triage section (tier, score or `n/a`, known weight, penalty
+  tags).
+- **Two reproducibility fixes on the way.** TVL lost its `toLocaleString()` grouping — the
+  separators changed with the operator's locale, so the output was not a function of the
+  payload. And the shared half-up rounding rule moved out of `cli/tui.tsx` into
+  `cli/fixed.ts`, now that a third consumer needs it; the Blood side implements the same
+  rule.
+- Goldens: `native/blood/golden/scan-diag/frame-<fixture>.txt` from
+  `scripts/blood/scan-diag-frame.ts --write` (fixtures `full` and `empty`), gated by
+  `bench/scan-diag-golden.test.ts` on the TypeScript side and by the `scan-diag` family in
+  `scripts/blood/parity.ts` on the Blood side.
+- `native/blood/prism_kernels.blood` gained the `scan-diag` subcommand; five new Blood tests
+  (44 total) cover the empty report, the integer TVL plus half-up rounding, the triage
+  section with and without a score, the 78-cell cut, and a malformed payload.
+
+Still a parity target: `prism scan-diag` runs the TypeScript formatter.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
-  (`pool-score`, `cooldown`, `probe`, `provenance`, `tui`), each a pure `str -> str`
-  transform over its fixture.
-- `native/blood/kernel_tests.blood` — 39 named tests: the Lean laws for every ported kernel
+  (`pool-score`, `cooldown`, `probe`, `provenance`, `tui`, `scan-diag`), each a pure
+  `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 44 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,

@@ -1,0 +1,23 @@
+universe   421
+admitted   3
+rejected   418
+
+gate
+  TVL >= $5000  fees24h >= $100  vol24h >= $1000
+  feeAPR >= 5% (majors >= 3%)  holders >= 50  age >= 12h
+  binStep 1..400
+
+rejections by category
+  tvl-low          210  PoolA…: tvl $1200 below the $5000 floor
+  fee-apr-low      120  PoolB…: fee APR 1.4% below the 5% floor
+  holders-low       88  PoolC…: 12 holders below the 50 floor
+
+top admitted
+  SOL/USDC             82.4% APR  TVL $   1234567  turn 1.25
+  JUP/SOL              44.1% APR  TVL $     98765  turn 0.85
+  BONK/SOL             10.0% APR  TVL $     50123  turn 3.50
+
+pool score (#709 diagnostic; held > watchlist > score triage)
+  held 1  watchlist 2  exploration 1  deferred 0
+  SOL/USDC          held        score  74.2  known 1.00  [wash]
+  BONK/SOL          exploration score   n/a  known 0.00

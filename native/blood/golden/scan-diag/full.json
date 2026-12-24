@@ -1,0 +1,100 @@
+{
+  "universe": 421,
+  "admitted": 3,
+  "rejected": 418,
+  "gateConfig": {
+    "minTvlUsd": 5000,
+    "minFeeApr": 5,
+    "majorMinFeeApr": 3,
+    "minFees24hUsd": 100,
+    "minVolume24hUsd": 1000,
+    "minHolders": 50,
+    "minPoolAgeHours": 12,
+    "minBinStep": 1,
+    "maxBinStep": 400
+  },
+  "histograms": [
+    {
+      "category": "tvl-low",
+      "count": 210,
+      "example": "PoolA…: tvl $1200 below the $5000 floor"
+    },
+    {
+      "category": "fee-apr-low",
+      "count": 120,
+      "example": "PoolB…: fee APR 1.4% below the 5% floor"
+    },
+    {
+      "category": "holders-low",
+      "count": 88,
+      "example": "PoolC…: 12 holders below the 50 floor"
+    }
+  ],
+  "top": [
+    {
+      "pool": "PoolSolUsdc1111111111111111111111111111111111",
+      "pair": "SOL/USDC",
+      "feeAprPct": 82.4,
+      "tvlUsd": 1234567,
+      "turnover": 1.25,
+      "score": 91.3,
+      "poolScore": {
+        "score": 74.2,
+        "status": "ready",
+        "knownWeight": 1,
+        "penalties": ["wash"],
+        "penaltyBps": 8000,
+        "lpFeesSource": "datapi"
+      }
+    },
+    {
+      "pool": "PoolJupSol222222222222222222222222222222222222",
+      "pair": "JUP/SOL",
+      "feeAprPct": 44.1,
+      "tvlUsd": 98765,
+      "turnover": 0.85,
+      "score": 63.5,
+      "poolScore": {
+        "score": 52.5,
+        "status": "provisional",
+        "knownWeight": 0.75,
+        "penalties": [],
+        "penaltyBps": 10000,
+        "lpFeesSource": "datapi"
+      }
+    },
+    {
+      "pool": "PoolBonkSol33333333333333333333333333333333333",
+      "pair": "BONK/SOL",
+      "feeAprPct": 9.95,
+      "tvlUsd": 50123,
+      "turnover": 3.5,
+      "score": 40.0,
+      "poolScore": null
+    }
+  ],
+  "poolScoreTriage": {
+    "heldCount": 1,
+    "watchlistCount": 2,
+    "explorationSelected": 1,
+    "selected": [
+      {
+        "pool": "PoolSolUsdc1111111111111111111111111111111111",
+        "pair": "SOL/USDC",
+        "tier": "held",
+        "poolScore": 74.2,
+        "knownWeight": 1,
+        "penalties": ["wash"]
+      },
+      {
+        "pool": "PoolBonkSol33333333333333333333333333333333333",
+        "pair": "BONK/SOL",
+        "tier": "exploration",
+        "poolScore": null,
+        "knownWeight": null,
+        "penalties": []
+      }
+    ],
+    "deferredCount": 0
+  }
+}

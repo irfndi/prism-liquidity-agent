@@ -20,6 +20,8 @@ on:
       - ".github/workflows/blood-parity.yml"
       - "engine/pool-score.ts"
       - "cli/tui.tsx"
+      - "cli/scan-diag.ts"
+      - "cli/fixed.ts"
       - "docs/blood-migration.md"
   workflow_dispatch:
   schedule:
@@ -95,11 +97,12 @@ jobs:
           bun run scripts/blood/gen-provenance-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
-      - name: TUI golden frames are in sync with the TS dashboard
+      - name: Golden frames are in sync with the TS formatters
         continue-on-error: true
         run: |
           bun --conditions=browser run scripts/blood/tui-frame.tsx --write
-          git diff --exit-code native/blood/golden/tui/
+          bun run scripts/blood/scan-diag-frame.ts --write
+          git diff --exit-code native/blood/golden/
 
       - name: Blood kernels check + test + lint
         continue-on-error: true

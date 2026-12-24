@@ -330,3 +330,83 @@ test "a malformed payload renders nothing" {
         .Some(_) => assert false,
     }
 }
+
+// scan-diag report laws: `scan_diag.render` over the `--json` document
+// (`native/blood/golden/scan-diag/frame-*.txt`, docs/blood-migration.md).
+
+fn scan_diag_report() -> scan_diag.Report {
+    scan_diag.Report {
+        universe: 421.0, admitted: 0.0, rejected: 421.0,
+        gateConfig: scan_diag.GateConfig {
+            minTvlUsd: 5000.0, minFeeApr: 5.0, majorMinFeeApr: .None,
+            minFees24hUsd: .None, minVolume24hUsd: .None, minHolders: 50.0,
+            minPoolAgeHours: 12.0, minBinStep: 1.0, maxBinStep: 400.0,
+        },
+        histograms: Vec.new<scan_diag.Bucket>(),
+        top: Vec.new<scan_diag.TopRow>(),
+        poolScoreTriage: scan_diag.Triage {
+            heldCount: 0.0, watchlistCount: 0.0, explorationSelected: 0.0,
+            selected: Vec.new<scan_diag.Selected>(), deferredCount: 0.0,
+        },
+    }
+}
+
+test "an empty scan-diag report keeps the gate thresholds" {
+    let text = scan_diag.render(scan_diag_report())
+    assert has_text(text, "universe   421")
+    assert has_text(text, "  TVL >= $5000  fees24h >= $0  vol24h >= $0")
+    assert has_text(text, "  feeAPR >= 5% (majors >= —%)  holders >= 50  age >= 12h")
+    assert has_text(text, "  binStep 1..400")
+}
+
+test "admitted rows print TVL as a plain integer and round half-up" {
+    let rows = Vec.new<scan_diag.TopRow>()
+    rows.push(scan_diag.TopRow {
+        pool: "P1", pair: "BONK/SOL", feeAprPct: 9.95, tvlUsd: 1234567.0,
+        turnover: 3.5, score: 40.0, poolScore: .None,
+    })
+    let s = scan_diag_report()
+    s.admitted = 1.0
+    s.rejected = 420.0
+    s.top = rows
+    let text = scan_diag.render(s)
+    assert has_text(text, "10.0% APR  TVL $   1234567  turn 3.50")
+}
+
+test "triage rows join penalties and mark an unknown score" {
+    let picked = Vec.new<scan_diag.Selected>()
+    picked.push(scan_diag.Selected {
+        pool: "P1", pair: "SOL/USDC", tier: "held", poolScore: .Some(74.2),
+        knownWeight: .Some(1.0), penalties: ["wash"],
+    })
+    picked.push(scan_diag.Selected {
+        pool: "P2", pair: "BONK/SOL", tier: "exploration", poolScore: .None,
+        knownWeight: .None, penalties: Vec.new<str>(),
+    })
+    let s = scan_diag_report()
+    s.poolScoreTriage.selected = picked
+    let text = scan_diag.render(s)
+    assert has_text(text, "score  74.2  known 1.00  [wash]")
+    assert has_text(text, "score   n/a  known 0.00")
+}
+
+test "a long rejection example is cut at 78 cells" {
+    let buckets = Vec.new<scan_diag.Bucket>()
+    let long = "x"
+    while long.len() < 120 {
+        long.push("x")
+    }
+    buckets.push(scan_diag.Bucket { category: "tvl-low", count: 7.0, example: long })
+    let s = scan_diag_report()
+    s.histograms = buckets
+    let text = scan_diag.render(s)
+    assert has_text(text, "tvl-low            7  ")
+    assert !has_text(text, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+}
+
+test "a malformed scan-diag payload renders nothing" {
+    match scan_diag.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

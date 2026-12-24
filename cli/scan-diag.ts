@@ -18,6 +18,7 @@ import {
 } from "../engine/pool-score.js";
 import { AdapterService, DbService } from "../engine/services.js";
 import type { DiscoveredPool } from "../engine/services.js";
+import { fixed } from "./fixed.js";
 import { resolveCliDbPath } from "./runtime.js";
 
 /**
@@ -134,102 +135,176 @@ function poolScoreJson(score: PoolScoreResult | null) {
   };
 }
 
-function printJson(result: DiagResult): void {
-  const g = result.gateConfig;
-  console.log(
-    JSON.stringify(
-      {
-        universe: result.universe,
-        admitted: result.admitted,
-        gateConfig: {
-          minTvlUsd: g.minTvlUsd,
-          minFeeApr: g.minFeeApr,
-          minFees24hUsd: g.minFees24hUsd,
-          minVolume24hUsd: g.minVolume24hUsd,
-          minHolders: g.minHolders,
-          minPoolAgeHours: g.minPoolAgeHours,
-          minBinStep: g.minBinStep,
-          maxBinStep: g.maxBinStep,
-        },
-        histograms: result.histogram,
-        top: result.ranked.slice(0, result.top).map((r) => ({
-          pool: r.pool.address,
-          pair: `${r.pool.tokenXSymbol}/${r.pool.tokenYSymbol}`,
-          feeAprPct: Number(r.feeAprPct.toFixed(1)),
-          tvlUsd: Math.round(r.pool.tvlUsd),
-          turnover: Number(r.volumeTurnover.toFixed(2)),
-          score: Number(r.score.toFixed(1)),
-          // #709 additive diagnostic (does not alter `score` above or admission).
-          poolScore: poolScoreJson(result.poolScores.get(r.pool.address) ?? null),
-        })),
-        poolScoreTriage: {
-          heldCount: result.triage.heldCount,
-          watchlistCount: result.triage.watchlistCount,
-          explorationSelected: result.triage.explorationSelected,
-          selected: result.triage.selected.slice(0, result.top).map((entry) => ({
-            pool: entry.poolAddress,
-            tier: entry.tier,
-            poolScore: entry.score,
-          })),
-          deferredCount: result.triage.deferred.length,
-        },
-      },
-      null,
-      2,
-    ),
-  );
+/**
+ * The `--json` document for `prism scan-diag` — and the input of the report formatter, so
+ * the JSON and the text output are two renderings of one payload (the Blood formatter in
+ * `native/blood/scan_diag_frame.blood` is diffed against the text leg cell for cell).
+ */
+export interface ScanDiagReport {
+  readonly universe: number;
+  readonly admitted: number;
+  readonly rejected: number;
+  readonly gateConfig: {
+    readonly minTvlUsd: number;
+    readonly minFeeApr: number;
+    readonly majorMinFeeApr: number | null;
+    readonly minFees24hUsd: number | null;
+    readonly minVolume24hUsd: number | null;
+    readonly minHolders: number;
+    readonly minPoolAgeHours: number;
+    readonly minBinStep: number;
+    readonly maxBinStep: number;
+  };
+  readonly histograms: ReadonlyArray<{ category: string; count: number; example: string }>;
+  readonly top: ReadonlyArray<{
+    readonly pool: string;
+    readonly pair: string;
+    readonly feeAprPct: number;
+    readonly tvlUsd: number;
+    readonly turnover: number;
+    readonly score: number;
+    readonly poolScore: ReturnType<typeof poolScoreJson>;
+  }>;
+  readonly poolScoreTriage: {
+    readonly heldCount: number;
+    readonly watchlistCount: number;
+    readonly explorationSelected: number;
+    readonly selected: ReadonlyArray<{
+      readonly pool: string;
+      readonly pair: string;
+      readonly tier: string;
+      readonly poolScore: number | null;
+      readonly knownWeight: number | null;
+      readonly penalties: ReadonlyArray<string>;
+    }>;
+    readonly deferredCount: number;
+  };
 }
 
-function printPoolScoreSection(result: DiagResult): void {
-  console.log("\npool score (#709 diagnostic; held > watchlist > score triage)");
-  console.log(
-    `  held ${result.triage.heldCount}  watchlist ${result.triage.watchlistCount}  exploration ${result.triage.explorationSelected}  deferred ${result.triage.deferred.length}`,
-  );
-  if (result.triage.selected.length === 0) console.log("  (none)");
+/** Project a live diagnostic run onto the report every output mode reads. */
+function buildScanDiagReport(result: DiagResult): ScanDiagReport {
+  const g = result.gateConfig;
   const pairByPool = new Map(
     result.ranked.map((r) => [r.pool.address, `${r.pool.tokenXSymbol}/${r.pool.tokenYSymbol}`]),
   );
-  for (const entry of result.triage.selected.slice(0, result.top)) {
-    const score = result.poolScores.get(entry.poolAddress);
-    const pair = (pairByPool.get(entry.poolAddress) ?? entry.poolAddress.slice(0, 8)).padEnd(18);
-    const value = entry.score === null ? "  n/a" : entry.score.toFixed(1).padStart(5);
-    const knownWeight = score ? score.knownWeight.toFixed(2) : "0.00";
-    const penalties = score && score.penalties.length > 0 ? `  [${score.penalties.join(",")}]` : "";
-    console.log(
-      `  ${pair}${entry.tier.padEnd(11)} score ${value}  known ${knownWeight}${penalties}`,
-    );
-  }
+  return {
+    universe: result.universe,
+    admitted: result.admitted,
+    rejected: result.universe - result.admitted,
+    gateConfig: {
+      minTvlUsd: g.minTvlUsd,
+      minFeeApr: g.minFeeApr,
+      majorMinFeeApr: g.majorMinFeeApr ?? null,
+      minFees24hUsd: g.minFees24hUsd ?? null,
+      minVolume24hUsd: g.minVolume24hUsd ?? null,
+      minHolders: g.minHolders,
+      minPoolAgeHours: g.minPoolAgeHours,
+      minBinStep: g.minBinStep,
+      maxBinStep: g.maxBinStep,
+    },
+    histograms: result.histogram,
+    top: result.ranked.slice(0, result.top).map((r) => ({
+      pool: r.pool.address,
+      pair: `${r.pool.tokenXSymbol}/${r.pool.tokenYSymbol}`,
+      feeAprPct: Number(r.feeAprPct.toFixed(1)),
+      tvlUsd: Math.round(r.pool.tvlUsd),
+      turnover: Number(r.volumeTurnover.toFixed(2)),
+      score: Number(r.score.toFixed(1)),
+      poolScore: poolScoreJson(result.poolScores.get(r.pool.address) ?? null),
+    })),
+    poolScoreTriage: {
+      heldCount: result.triage.heldCount,
+      watchlistCount: result.triage.watchlistCount,
+      explorationSelected: result.triage.explorationSelected,
+      selected: result.triage.selected.slice(0, result.top).map((entry) => {
+        const score = result.poolScores.get(entry.poolAddress);
+        return {
+          pool: entry.poolAddress,
+          pair: pairByPool.get(entry.poolAddress) ?? entry.poolAddress.slice(0, 8),
+          tier: entry.tier,
+          poolScore: entry.score,
+          knownWeight: score === undefined ? null : score.knownWeight,
+          penalties: score === undefined ? [] : score.penalties,
+        };
+      }),
+      deferredCount: result.triage.deferred.length,
+    },
+  };
 }
 
-function printText(result: DiagResult): void {
-  const g = result.gateConfig;
-  console.log(`universe   ${result.universe}`);
-  console.log(`admitted   ${result.admitted}`);
-  console.log(`rejected   ${result.universe - result.admitted}`);
-  console.log("\ngate");
-  console.log(
+function padEnd(text: string, width: number): string {
+  return text.length >= width ? text : `${text}${" ".repeat(width - text.length)}`;
+}
+
+function padStart(text: string, width: number): string {
+  return text.length >= width ? text : `${" ".repeat(width - text.length)}${text}`;
+}
+
+function gateLines(report: ScanDiagReport): string[] {
+  const g = report.gateConfig;
+  return [
+    "gate",
     `  TVL >= $${g.minTvlUsd}  fees24h >= $${g.minFees24hUsd ?? 0}  vol24h >= $${g.minVolume24hUsd ?? 0}`,
-  );
-  console.log(
     `  feeAPR >= ${g.minFeeApr}% (majors >= ${g.majorMinFeeApr ?? "—"}%)  holders >= ${g.minHolders}  age >= ${g.minPoolAgeHours}h`,
-  );
-  console.log(`  binStep ${g.minBinStep}..${g.maxBinStep}`);
-  console.log("\nrejections by category");
-  if (result.histogram.length === 0) console.log("  (none)");
-  for (const bucket of result.histogram) {
-    console.log(
-      `  ${bucket.category.padEnd(14)} ${String(bucket.count).padStart(5)}  ${bucket.example.slice(0, 78)}`,
+    `  binStep ${g.minBinStep}..${g.maxBinStep}`,
+  ];
+}
+
+function histogramLines(report: ScanDiagReport): string[] {
+  const lines = ["rejections by category"];
+  if (report.histograms.length === 0) lines.push("  (none)");
+  for (const bucket of report.histograms) {
+    lines.push(
+      `  ${padEnd(bucket.category, 14)} ${padStart(String(bucket.count), 5)}  ${bucket.example.slice(0, 78)}`,
     );
   }
-  console.log("\ntop admitted");
-  if (result.ranked.length === 0) console.log("  (none)");
-  for (const r of result.ranked.slice(0, result.top)) {
-    const pair = `${r.pool.tokenXSymbol}/${r.pool.tokenYSymbol}`;
-    console.log(
-      `  ${pair.padEnd(18)} ${r.feeAprPct.toFixed(0).padStart(6)}% APR  TVL $${Math.round(r.pool.tvlUsd).toLocaleString().padStart(10)}  turn ${r.volumeTurnover.toFixed(2)}`,
+  return lines;
+}
+
+function topLines(report: ScanDiagReport): string[] {
+  const lines = ["top admitted"];
+  if (report.top.length === 0) lines.push("  (none)");
+  for (const row of report.top) {
+    lines.push(
+      `  ${padEnd(row.pair, 18)} ${padStart(fixed(row.feeAprPct, 1), 6)}% APR  TVL $${padStart(String(row.tvlUsd), 10)}  turn ${fixed(row.turnover, 2)}`,
     );
   }
-  printPoolScoreSection(result);
+  return lines;
+}
+
+function triageLines(report: ScanDiagReport): string[] {
+  const triage = report.poolScoreTriage;
+  const lines = [
+    "pool score (#709 diagnostic; held > watchlist > score triage)",
+    `  held ${triage.heldCount}  watchlist ${triage.watchlistCount}  exploration ${triage.explorationSelected}  deferred ${triage.deferredCount}`,
+  ];
+  if (triage.selected.length === 0) lines.push("  (none)");
+  for (const entry of triage.selected) {
+    const value = entry.poolScore === null ? "  n/a" : padStart(fixed(entry.poolScore, 1), 5);
+    const knownWeight = entry.knownWeight === null ? "0.00" : fixed(entry.knownWeight, 2);
+    const penalties = entry.penalties.length > 0 ? `  [${entry.penalties.join(",")}]` : "";
+    lines.push(
+      `  ${padEnd(entry.pair, 18)}${padEnd(entry.tier, 11)} score ${value}  known ${knownWeight}${penalties}`,
+    );
+  }
+  return lines;
+}
+
+/** The human report: a pure function of the `--json` document. */
+export function formatScanDiagText(report: ScanDiagReport): string {
+  return [
+    `universe   ${report.universe}`,
+    `admitted   ${report.admitted}`,
+    `rejected   ${report.rejected}`,
+    "",
+    ...gateLines(report),
+    "",
+    ...histogramLines(report),
+    "",
+    ...topLines(report),
+    "",
+    ...triageLines(report),
+  ].join("\n");
 }
 
 export function registerScanDiagCommand(program: Command): void {
@@ -286,10 +361,11 @@ export function registerScanDiagCommand(program: Command): void {
         poolScores,
         triage,
       };
+      const report = buildScanDiagReport(result);
       if (options.json) {
-        printJson(result);
+        console.log(JSON.stringify(report, null, 2));
         return;
       }
-      printText(result);
+      console.log(formatScanDiagText(report));
     });
 }
