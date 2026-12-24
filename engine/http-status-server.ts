@@ -13,6 +13,7 @@ import type { AppConfig } from "./config-service.js";
 import type { PrismStateSnapshot } from "./state-service.js";
 import type { HarnessProposalSummary, HarnessReadModel } from "./harness-read-model.js";
 import { readHarnessReadModel } from "./harness-read-model.js";
+import { NO_EPOCH_REGRESSION } from "./deploy-epochs.js";
 import { getCurrentVersion } from "./version.js";
 import { getPrismDbPath } from "./paths.js";
 import { computeCapitalEfficiency } from "./capital-efficiency.js";
@@ -303,6 +304,7 @@ export class HttpStatusServer {
         safetyPause: null,
       },
       realizedPnlUsd,
+      currentEpochRegression: NO_EPOCH_REGRESSION,
       netIfClosedUsd: realizedPnlUsd + unrealizedPnlUsd,
     };
   }

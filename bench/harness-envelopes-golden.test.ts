@@ -460,6 +460,7 @@ const MCP_TOOL_CALLS: ReadonlyArray<
       proposalId: "golden-mcp-1",
     },
   ],
+  [26, "prism_epoch_regression", {}],
   [
     23,
     "prism_feedback",

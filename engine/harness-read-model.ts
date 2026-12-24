@@ -44,6 +44,8 @@ import { isPaperParityProfile } from "./execution-reality.js";
 import { activeDaemonLock } from "./lock-record.js";
 import { inspectConfigVersion, type ConfigVersionStatus } from "./config/version-status.js";
 import { readConfigHistory } from "./config-history.js";
+import { readCurrentEpochRegressionStatus } from "./epoch-regression.js";
+import type { CurrentEpochRegression } from "./deploy-epochs.js";
 
 const logger = createLogger("harness-read-model");
 
@@ -314,6 +316,8 @@ export interface HarnessReadModel {
   };
   readonly realizedPnlUsd: number;
   readonly netIfClosedUsd: number;
+  /** Latest deploy/config epoch regression verdict (diagnostic only). */
+  readonly currentEpochRegression: CurrentEpochRegression;
   /** Profitability analytics (only when `includeAnalytics` was requested). */
   readonly analytics?: ReportAnalytics | undefined;
 }
@@ -1392,6 +1396,7 @@ export function readHarnessReadModel(
     const running = lock !== null || (lastCycle.timestampMs !== null && !lastCycle.stale);
     const configHistory = yield* readConfigHistory(db);
     const pendingConfigChanges = configHistory.filter((event) => event.appliedAt === null).length;
+    const currentEpochRegression = yield* readCurrentEpochRegressionStatus(db);
     const diagnostics = [
       ...buildDiagnostics(
         config,
@@ -1468,6 +1473,7 @@ export function readHarnessReadModel(
         safetyPause,
       },
       realizedPnlUsd,
+      currentEpochRegression,
       netIfClosedUsd: summary.netIfClosedUsd,
       analytics,
     };

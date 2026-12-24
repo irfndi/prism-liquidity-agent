@@ -104,7 +104,26 @@ remediation, instanceId, paperTrading }`. `prism_status` / `/status` / TUI /
 watch share the DB-backed read model (`instanceId`, `paperTrading`, active +
 pending-close positions, real `realizedPnlUsd`, safety pause, pending
 proposals summary, settlements count/notional, `lastCycle` health,
-diagnostics, `netIfClosedUsd`). `prism_feedback` (MCP) is draft-only: it
+diagnostics, `netIfClosedUsd`, additive `currentEpochRegression`: `{ tripped,
+epoch, epochType, epochIndex, metric, delta, reasons }`). The field is
+diagnostic only and covers BOTH epoch journals in the profile's own SQLite
+metadata: deploy epochs (version + commit + bundle sha, trades attributed by
+close time) and config epochs (applied config snapshot, trades attributed by
+entry time). Each profile tracks only its own epochs.
+
+Epoch-regression agent tools:
+
+- `prism_epoch_regression` (MCP) / `prism epoch-regression --json` (CLI) —
+  read the current regression verdict, epoch identity, thresholds, previous vs
+  current numbers and the bounded per-close evidence rows.
+- `prism_epoch_regression_file` (MCP, optional `dryRun`) /
+  `prism epoch-regression --file [--dry-run]` (CLI) — file the maintainer-ready
+  report to GitHub as an issue, or add an evidence comment to the existing
+  issue for the same epoch id. Filing is idempotent per epoch id, redacts
+  credential URLs/tokens, and never closes issues or opens PRs. It uses the
+  operator's existing `gh` auth or `GITHUB_TOKEN` (never config); when
+  unauthenticated it returns `ok: false` with an actionable remediation
+  instead of silently doing nothing. `prism_feedback` (MCP) is draft-only: it
 builds a strictly sanitized GitHub issue report (redacts API keys, URL
 query/userinfo tokens, private keys, wallet addresses, exact USD balances,
 local usernames/home paths) and returns markdown + a pre-filled issue URL

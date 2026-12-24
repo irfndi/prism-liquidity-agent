@@ -48,14 +48,14 @@ const DEPLOY_EPOCH_PNL_DROP_RELATIVE = 0.5;
  */
 const DEPLOY_EPOCH_PNL_DROP_MIN_USD = 5;
 
-const DEPLOY_EPOCH_THRESHOLDS: DeployEpochThresholds = {
+export const DEPLOY_EPOCH_THRESHOLDS: DeployEpochThresholds = {
   minPricedTrades: DEPLOY_EPOCH_MIN_PRICED_TRADES,
   winRateDropPp: DEPLOY_EPOCH_WINRATE_DROP_PP,
   pnlDropRelative: DEPLOY_EPOCH_PNL_DROP_RELATIVE,
   pnlDropMinUsd: DEPLOY_EPOCH_PNL_DROP_MIN_USD,
 };
 
-interface DeployEpochThresholds {
+export interface DeployEpochThresholds {
   readonly minPricedTrades: number;
   readonly winRateDropPp: number;
   readonly pnlDropRelative: number;
@@ -331,11 +331,17 @@ export interface DeployEpochTradeRow {
   readonly claimedRewardsUsd: number;
 }
 
-type DeployEpochRegressionReason = "winrate-drop" | "net-pnl-drop";
+export type DeployEpochRegressionReason = "winrate-drop" | "net-pnl-drop";
 
-interface DeployEpochRegression {
+export interface DeployEpochRegression {
   readonly flagged: boolean;
   readonly reasons: ReadonlyArray<DeployEpochRegressionReason>;
+}
+
+export interface EpochRegressionMetrics {
+  readonly pricedTrades: number;
+  readonly winRatePct: number | null;
+  readonly netRealizedPnlUsd: number | null;
 }
 
 interface DeployEpochDelta {
@@ -513,7 +519,11 @@ function deltaOf(current: EpochTally, previous: EpochTally | undefined): DeployE
   };
 }
 
-function comparable(current: EpochTally, previous: EpochTally, thresholds: DeployEpochThresholds) {
+function comparable(
+  current: EpochRegressionMetrics,
+  previous: EpochRegressionMetrics,
+  thresholds: DeployEpochThresholds,
+) {
   return (
     current.pricedTrades >= thresholds.minPricedTrades &&
     previous.pricedTrades >= thresholds.minPricedTrades
@@ -521,8 +531,8 @@ function comparable(current: EpochTally, previous: EpochTally, thresholds: Deplo
 }
 
 function winRateDropped(
-  current: EpochTally,
-  previous: EpochTally,
+  current: EpochRegressionMetrics,
+  previous: EpochRegressionMetrics,
   thresholds: DeployEpochThresholds,
 ): boolean {
   if (current.winRatePct === null || previous.winRatePct === null) return false;
@@ -530,8 +540,8 @@ function winRateDropped(
 }
 
 function netPnlDropped(
-  current: EpochTally,
-  previous: EpochTally,
+  current: EpochRegressionMetrics,
+  previous: EpochRegressionMetrics,
   thresholds: DeployEpochThresholds,
 ): boolean {
   const now = current.netRealizedPnlUsd;
@@ -542,10 +552,15 @@ function netPnlDropped(
   return before <= 0 || drop >= before * thresholds.pnlDropRelative;
 }
 
-function regressionOf(
-  current: EpochTally,
-  previous: EpochTally | undefined,
-  thresholds: DeployEpochThresholds,
+/**
+ * The ONE shared regression gate: used by the deploy-epoch rollup and by the
+ * config-epoch regression watch so both epoch kinds compare against the same
+ * thresholds. Pure; no I/O and no clock.
+ */
+export function evaluateEpochRegression(
+  current: EpochRegressionMetrics,
+  previous: EpochRegressionMetrics | undefined,
+  thresholds: DeployEpochThresholds = DEPLOY_EPOCH_THRESHOLDS,
 ): DeployEpochRegression {
   if (previous === undefined || !comparable(current, previous, thresholds)) {
     return { flagged: false, reasons: [] };
@@ -554,6 +569,14 @@ function regressionOf(
   if (winRateDropped(current, previous, thresholds)) reasons.push("winrate-drop");
   if (netPnlDropped(current, previous, thresholds)) reasons.push("net-pnl-drop");
   return { flagged: reasons.length > 0, reasons };
+}
+
+function regressionOf(
+  current: EpochTally,
+  previous: EpochTally | undefined,
+  thresholds: DeployEpochThresholds,
+): DeployEpochRegression {
+  return evaluateEpochRegression(current, previous, thresholds);
 }
 
 function rollupSlice(slice: EpochSlice, previous: EpochSlice | undefined): ReportDeployEpoch {
@@ -607,6 +630,57 @@ function markerSlices(
     };
   });
 }
+
+/** Structural shape of a closed position as the epoch rollups consume it. */
+export interface DeployEpochClosedRow {
+  readonly positionId: string;
+  readonly poolAddress: string;
+  readonly timestamp: number;
+  readonly closedAt: number | null;
+  readonly realizedPnlUsd: number | null | undefined;
+  readonly depositedUsd: number;
+  readonly cumulativeFeesClaimedUsd: number;
+  readonly cumulativeRewardsClaimedUsd: number;
+}
+
+/** Closed rows as the deploy-epoch rollup consumes them (close-time attribution). */
+export function deployEpochTradeRows(
+  closed: ReadonlyArray<DeployEpochClosedRow>,
+): DeployEpochTradeRow[] {
+  return closed
+    .filter((position) => position.closedAt !== null && Number.isFinite(position.closedAt))
+    .map((position) => ({
+      realizedPnlUsd: position.realizedPnlUsd ?? null,
+      openedAtMs: position.timestamp,
+      closedAtMs: position.closedAt ?? position.timestamp,
+      depositedUsd: position.depositedUsd,
+      claimedFeesUsd: position.cumulativeFeesClaimedUsd,
+      claimedRewardsUsd: position.cumulativeRewardsClaimedUsd,
+    }));
+}
+
+export type EpochKind = "deploy" | "config";
+
+/** Additive status/agent view of the current epoch's regression verdict. */
+export interface CurrentEpochRegression {
+  readonly tripped: boolean;
+  readonly epoch: string | null;
+  readonly epochType: EpochKind | null;
+  readonly epochIndex: number | null;
+  readonly metric: DeployEpochRegressionReason | null;
+  readonly delta: number | null;
+  readonly reasons: ReadonlyArray<DeployEpochRegressionReason>;
+}
+
+export const NO_EPOCH_REGRESSION: CurrentEpochRegression = {
+  tripped: false,
+  epoch: null,
+  epochType: null,
+  epochIndex: null,
+  metric: null,
+  delta: null,
+  reasons: [],
+};
 
 /**
  * Per-deploy-epoch rollup with the delta (and regression flag) against the

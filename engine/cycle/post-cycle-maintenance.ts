@@ -18,6 +18,7 @@ import {
   sweepOrphanSettlements,
 } from "../autonomous-runtime.js";
 import { diagnoseEntryCapConflicts } from "../config-conflicts.js";
+import { EPOCH_REGRESSION_CHECK_CYCLES, watchCurrentEpochRegression } from "../epoch-regression.js";
 import { openExposureUsd } from "../capital-policy.js";
 import { recordConfigHistory } from "../config-history.js";
 import { reloadConfigAtCycleBoundary } from "../config/hot-reload.js";
@@ -122,6 +123,8 @@ function withDiagnosticPersistenceBatch<A, E, R>(
 }
 
 export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
+  let lastEpochRegressionCheckCycle = Number.NEGATIVE_INFINITY;
+
   // ─── Agent state snapshot ──────────────────────────────────────────────────
 
   rt.refreshAgentState = (): Effect.Effect<void, never> =>
@@ -1762,6 +1765,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   rt.runScanCycle = (): Effect.Effect<void, never, EntryPrepService> => {
     const cycleId = randomUUID();
     let completedCycle: AgentCycle | null = null;
+    // oxlint-disable-next-line complexity -- one long cycle coordinator; the epoch-regression check is a single guard.
     return Effect.gen(function* () {
       yield* reloadConfigAtCycleBoundary(rt.config);
       yield* recordConfigHistory({ db: rt.db, source: "hot-reload" });
@@ -1896,6 +1900,14 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       );
 
       yield* rt.finalizeScanCycle(cycle, oldestSettlementAgeMs);
+      if (rt.scanCount - lastEpochRegressionCheckCycle >= EPOCH_REGRESSION_CHECK_CYCLES) {
+        lastEpochRegressionCheckCycle = rt.scanCount;
+        yield* watchCurrentEpochRegression({
+          db: rt.db,
+          memory: rt.memory,
+          alert: rt.alertSvc,
+        });
+      }
       // Observability-only refresh runs after settlement, pool decisions, and
       // finalization so a slow Raydium request can never delay trading work or
       // consume the new-pool scan-cycle budget.
