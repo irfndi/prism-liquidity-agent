@@ -1,0 +1,319 @@
+// Fee/IL integer-exact decision kernels (money-float audit F1).
+//
+// Two oracles must agree for this family:
+// - TS oracle: `engine/fee-il-exact.ts` — the fixed-point model and the three gate
+//   predicates (EXIT floor 0.5, ENTER floor, candidate x1.5), quantized at the
+//   ingestion edge from `DLMMStrategy.computeFeeIlRatio`
+// - this file
+//
+// The Lean twin `fee_exit_fires` (`native/lean/PrismFormal/Kernels.lean`) states the
+// flag-veto law this predicate replays; the kernel tests carry the named laws.
+//
+// Units (all integer): fees/tvl in nano-USD (x1e9), price ratio in pico-units (x1e12),
+// concentration multiplier in ppb (x1e9), cycles/day in micro (x1e6), IL fraction in
+// femto (x1e15), thresholds in ppb (x1e9). `mul_div` is floor((a*b)/c) without
+// intermediate overflow (64-bit long division loop); u64 domain bounds are documented
+// in docs/blood-migration.md.
+namespace fee_il_kernels
+
+const PPM: u64 = 1_000_000
+const PPB: u64 = 1_000_000_000
+const PPT: u64 = 1_000_000_000_000
+const FEMTO: u64 = 1_000_000_000_000_000
+const RATIO_SCALE: u64 = 1_000_000_000_000
+const DAILY_IL_CAP: u64 = 1_000_000_000_000_000_000
+const MAX_RATIO_PPB: u64 = 20_000_000_000
+const FINE_T_LIMIT: u64 = 1_000_000_000
+const EXIT_FLOOR_PPB: u64 = 500_000_000
+
+/// floor((a * b) / c) without intermediate overflow. Callers guarantee the result fits u64.
+pub fn mul_div(a: u64, b: u64, c: u64) -> u64 {
+    if c == 0 {
+        return 0
+    }
+    let q = a / c
+    let r = a % c
+    let acc: u64 = 0
+    let rem: u64 = 0
+    for i in 0..64 {
+        let shift = 63 - i
+        let bit = (b >> shift) & 1
+        let add = if bit == 1 { r } else { 0 }
+        let t = rem * 2 + add
+        acc = acc * 2 + t / c
+        rem = t % c
+    }
+    q * b + acc
+}
+
+/// `mul_div` saturating at `cap`; keeps intermediate products inside u64.
+fn mul_div_capped(a: u64, b: u64, c: u64, cap: u64) -> u64 {
+    if c == 0 {
+        return cap
+    }
+    let q = a / c
+    if q > 0 {
+        if b > cap / q {
+            return cap
+        }
+    }
+    let r = a % c
+    let acc: u64 = 0
+    let rem: u64 = 0
+    for i in 0..64 {
+        let shift = 63 - i
+        let bit = (b >> shift) & 1
+        let add = if bit == 1 { r } else { 0 }
+        let t = rem * 2 + add
+        if acc > cap / 2 {
+            if acc * 2 > cap {
+                return cap
+            }
+        }
+        let next = acc * 2 + t / c
+        if next > cap {
+            return cap
+        }
+        acc = next
+        rem = t % c
+    }
+    let result = q * b + acc
+    if result > cap {
+        cap
+    } else {
+        result
+    }
+}
+
+/// Floor integer square root.
+pub fn isqrt(n_in: u64) -> u64 {
+    let n = n_in
+    let res: u64 = 0
+    let bit: u64 = 1 << 62
+    while bit > n {
+        bit >>= 2
+    }
+    while bit != 0 {
+        if n >= res + bit {
+            n -= res + bit
+            res = (res >> 1) + bit
+        } else {
+            res >>= 1
+        }
+        bit >>= 2
+    }
+    res
+}
+
+fn clamp_u64(v: u64, lo: u64, hi: u64) -> u64 {
+    std.num.min(std.num.max(v, lo), hi)
+}
+
+@derive(Copy)
+pub struct FeeIlModel {
+    pub fees_nano: u64,
+    pub tvl_nano: u64,
+    pub ratio_ppt: u64,
+    pub elapsed_ms: u64,
+    pub conc_ppb: u64,
+    pub bin_step: u64,
+}
+
+@derive(Copy)
+pub struct FeeIlFlags {
+    pub fees_measured: bool,
+    pub mature: bool,
+    pub bin_known: bool,
+    pub il_protection_enabled: bool,
+    pub has_drift: bool,
+}
+
+/// Estimated daily IL fraction in femto units (1e-15), using the cancellation-free
+/// identity `IL = t^2 / ((1+r)(1+sqrt(r))^2)` with `t = r - 1`.
+pub fn daily_il_femto(m: FeeIlModel, has_drift: bool) -> u64 {
+    let r_ppt = if has_drift {
+        clamp_u64(m.ratio_ppt, PPT / 2, 2 * PPT)
+    } else {
+        PPT + m.bin_step * PPB
+    }
+    let r_ppb = (r_ppt + 500) / 1000
+    let s = isqrt(r_ppb * PPB)
+    let one_plus_r = PPB + r_ppb
+    let one_plus_s = PPB + s
+    let one_plus_s2 = one_plus_s * one_plus_s
+    let t_ppt: i64 = r_ppt.to_i64() - PPT.to_i64()
+    let mag: u64 = if t_ppt < 0 { (0 - t_ppt).to_u64() } else { t_ppt.to_u64() }
+    let il_femto = if mag <= FINE_T_LIMIT {
+        let inner = mul_div(mag * mag, PPB, one_plus_r)
+        mul_div(inner, PPB, one_plus_s2)
+    } else {
+        let t_ppb = (mag + 500) / 1000
+        let inner = mul_div(t_ppb * t_ppb, PPB, one_plus_r)
+        mul_div(inner, FEMTO, one_plus_s2)
+    }
+    let il_conc = mul_div(il_femto, m.conc_ppb, PPB)
+    if !has_drift {
+        return il_conc
+    }
+    if m.elapsed_ms == 0 {
+        return DAILY_IL_CAP
+    }
+    let cyc_micro = mul_div(86_400_000, PPM, m.elapsed_ms)
+    mul_div_capped(il_conc, cyc_micro, PPM, DAILY_IL_CAP)
+}
+
+/// Compare the capped fee/IL ratio against `threshold_ppb`: -1 below, 0 equal, 1 above.
+pub fn compare_ratio(m: FeeIlModel, has_drift: bool, threshold_ppb: u64) -> i64 {
+    if m.tvl_nano == 0 {
+        if threshold_ppb == 0 {
+            return 0
+        }
+        return 0 - 1
+    }
+    let daily = daily_il_femto(m, has_drift)
+    if daily == 0 {
+        let ratio_ppb = if m.fees_nano > 0 { MAX_RATIO_PPB } else { 0 }
+        if ratio_ppb < threshold_ppb {
+            return 0 - 1
+        }
+        if ratio_ppb > threshold_ppb {
+            return 1
+        }
+        return 0
+    }
+    let fee_tvl = mul_div(m.fees_nano, RATIO_SCALE, m.tvl_nano)
+    let thr_scaled = mul_div(threshold_ppb, daily, PPT)
+    if threshold_ppb < MAX_RATIO_PPB {
+        if fee_tvl < thr_scaled {
+            return 0 - 1
+        }
+        if fee_tvl > thr_scaled {
+            return 1
+        }
+        return 0
+    }
+    if threshold_ppb > MAX_RATIO_PPB {
+        return 0 - 1
+    }
+    let cap_scaled = mul_div(MAX_RATIO_PPB, daily, PPT)
+    if fee_tvl >= cap_scaled {
+        0
+    } else {
+        0 - 1
+    }
+}
+
+/// Fee/IL EXIT predicate (mirrors `feeIlExitFires`).
+pub fn exit_fires(m: FeeIlModel, flags: FeeIlFlags) -> bool {
+    if !flags.fees_measured || !flags.mature || !flags.bin_known {
+        return false
+    }
+    compare_ratio(m, flags.has_drift, EXIT_FLOOR_PPB) < 0
+}
+
+/// `[fee-il-gate]` ENTER floor predicate (mirrors the inline gate).
+pub fn enter_blocked(m: FeeIlModel, flags: FeeIlFlags, min_fee_il_ppb: u64) -> bool {
+    if !flags.il_protection_enabled || !flags.fees_measured {
+        return false
+    }
+    compare_ratio(m, flags.has_drift, min_fee_il_ppb) < 0
+}
+
+/// Candidate fee/IL leg (mirrors `evaluateCandidateGates`, strict x1.5 floor).
+pub fn candidate_passes(m: FeeIlModel, flags: FeeIlFlags, candidate_ppb: u64) -> bool {
+    if !flags.fees_measured {
+        return true
+    }
+    compare_ratio(m, flags.has_drift, candidate_ppb) > 0
+}
+
+@derive(std.Json)
+pub struct FeeIlCase {
+    pub name: str,
+    pub fees_nano: u64,
+    pub tvl_nano: u64,
+    pub ratio_ppt: u64,
+    pub elapsed_ms: u64,
+    pub conc_ppb: u64,
+    pub has_drift: bool,
+    pub bin_step: u64,
+    pub min_fee_il_ppb: u64,
+    pub candidate_threshold_ppb: u64,
+    pub fees_measured: bool,
+    pub mature: bool,
+    pub bin_utilization_known: bool,
+    pub il_protection_enabled: bool,
+    pub expected_exit_fires: bool,
+    pub expected_enter_blocked: bool,
+    pub expected_candidate_passes: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<FeeIlCase>,
+}
+
+fn model_of(c: FeeIlCase) -> FeeIlModel {
+    FeeIlModel {
+        fees_nano: c.fees_nano,
+        tvl_nano: c.tvl_nano,
+        ratio_ppt: c.ratio_ppt,
+        elapsed_ms: c.elapsed_ms,
+        conc_ppb: c.conc_ppb,
+        bin_step: c.bin_step,
+    }
+}
+
+fn flags_of(c: FeeIlCase) -> FeeIlFlags {
+    FeeIlFlags {
+        fees_measured: c.fees_measured,
+        mature: c.mature,
+        bin_known: c.bin_utilization_known,
+        il_protection_enabled: c.il_protection_enabled,
+        has_drift: c.has_drift,
+    }
+}
+
+fn emit_row(c: FeeIlCase, mut out: std.bytes.Bytes) {
+    let m = model_of(c)
+    let f = flags_of(c)
+    out.push_str("{\"name\":\"")
+    out.push_str(c.name)
+    out.push_str("\",\"exitFires\":")
+    if exit_fires(m, f) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"enterBlocked\":")
+    if enter_blocked(m, f, c.min_fee_il_ppb) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"candidatePasses\":")
+    if candidate_passes(m, f, c.candidate_threshold_ppb) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

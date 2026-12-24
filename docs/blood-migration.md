@@ -437,6 +437,18 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   WEIGHTS 15.7% field vector, the exact-cap boundary one 1e-12 USD unit from both sides,
   prefixes, premiums, quoted zero, and unpriceable legs) from
   `scripts/blood/gen-exit-impact-fixtures.ts`.
+- `native/blood/fee_il_kernels.blood` — the fee/IL integer decision kernel (money-float audit
+  F1): the EXIT floor (0.5), the `[fee-il-gate]` ENTER floor and the ×1.5 candidate leg over
+  the fixed-point model in `engine/fee-il-exact.ts`. Inputs are integer nano-USD fees/TVL,
+  pico price ratio, ppb concentration/thresholds; the comparison is an exact integer
+  cross-multiply after squaring the IL into `(r−1)²/((1+r)(1+√r)²)` (no `sqrt` approximation on
+  the decision path). Production stays float; the model quantizes at the ingestion edge and
+  agrees with the float oracle outside a ≤ ~1e-7 relative boundary band (see
+  `docs/money-float-audit.md` §4b). The six kernel tests replay the Lean `fee_exit_fires`
+  flag laws (`modeled_never_forces_exit`, `fee_exit_requires_bin_known`) plus the strict
+  boundary/cap semantics. Fixtures: `native/blood/fixtures/fee-il-cases.json` (241 cases,
+  including exact transition sweeps around 0.5 / `minFeeIlRatio` / ×1.5, the full flag matrix,
+  the bin-step fallback and a seeded sweep) from `scripts/blood/gen-fee-il-fixtures.ts`.
 
 **Rejected under the float rule (stays in TS/Rust):**
 
@@ -459,7 +471,9 @@ The negative controls for the new families pass: mutating the shortfall cap cons
 exclusive to inclusive turns it red on 1 of 41 rows; dropping the applied-starts sort turns
 it red on 4 of 41 rows. For `volume-auth`, mutating the inclusive floor into a strict one in
 `volume_auth_meets_floor` turns the gate red on every measured score at the floor. Mutating
-the exit-impact cap constant (`10_000` → `9_000`) turns the gate red on 12 of 226 rows. All
+the exit-impact cap constant (`10_000` → `9_000`) turns the gate red on 12 of 226 rows.
+Mutating the fee/IL exit floor (`500_000_000` → `400_000_000` ppb) turns the gate red on 3 of
+241 rows, and dropping the fee/IL `fees_measured` veto turns it red on 21 of 241 rows. All
 revert to green.
 
 ### F9 — low-yield fee-density cooldown family
@@ -487,9 +501,9 @@ integer-exact:
 - Negative control: mutating the low band edge by 1 ppm (`density <= low` →
   `density <= low + 1`) turns the gate red on 8 of 530 rows; reverting returns green.
 
-Measured on this box after the widening: **1,629 fixture rows across nine kernel families**
+Measured on this box after the F9 widening: **1,629 fixture rows across nine kernel families**
 (312 + 103 + 530 + 76 + 19 + 66 + 41 + 256 + 226) plus the three frame families; `blood test`
-78 tests pass, `blood lint` 0 findings; parity run ≈0.5 s wall including the build check.
+78 tests passed, `blood lint` 0 findings; parity run ≈0.5 s wall including the build check.
 
 ### Capital-protection exit kernels (F2, F3)
 
@@ -519,26 +533,30 @@ The two capital-protection EXIT comparisons moved to integers first and then to 
 - Negative controls: flipping the remainder comparison to `>=` turns 4 of 324 rows red;
   changing the bps split divisor to 9000 turns 97 of 324 rows red. Both revert to green.
 
-Measured after this addition: **1,953 fixture rows across ten kernel families**
-(1,629 + 324) plus the three frame families; `blood test` 90 tests pass, `blood lint`
-0 findings.
+Measured after the capital-protection addition: **1,953 fixture rows across ten kernel
+families** (1,629 + 324) plus the three frame families; `blood test` 90 tests passed,
+`blood lint` 0 findings.
+
+After the fee/IL addition (F1): **2,194 fixture rows across eleven kernel families**
+(1,953 + 241) plus the three frame families; `blood test` 96 tests pass, `blood lint` 0
+findings.
 
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
-  `capital`, `epoch`, `exit-impact`, `tui`, `scan-diag`, `backtest-summary`), each a pure
-  `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 90 named tests: the Lean laws for every ported kernel
+  `capital`, `epoch`, `exit-impact`, `fee-il`, `tui`, `scan-diag`, `backtest-summary`), each
+  a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 96 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
   and fails closed when `BLOOD_PARITY_REQUIRED=1`. Negative controls pass: mutating one tier
   constant, one breaker comparison, one chunk divisor, the shortfall cap constant, the epoch
   window boundary, the config-start sort, the low-yield band edge, the exit-impact cap
-  constant, the capital remainder comparison or the capital bps split divisor each turns the
-  gate red (40, 9, 160, 3, 1, 4, 8, 12, 4 and 97 rows respectively); the volume-auth floor
-  control turns every measured at-floor row red.
+  constant, the capital remainder comparison, the capital bps split divisor or the fee/IL
+  floor/veto each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12, 4, 97, 3 and 21 rows
+  respectively); the volume-auth floor control turns every measured at-floor row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -551,9 +569,10 @@ calls), the already-exported `engine/cooldown.ts`, `engine/pool-pnl-kill-switch.
 1e-12 USD quantization extracted from `settlementShortfallBlocks`), the capital-exit guards
 (`engine/capital-exit-guards.ts`), the volume-auth floor helpers `volumeAuthFloorMilli` /
 `volumeAuthMeetsFloor` / `volumeAuthBelowFloor` in `engine/volume-auth-floor.ts`, and the
-epoch comparator
-helpers `epochWindowContains` / `configEpochBucket` / `epochCandidatePrecedes` /
-`epochLookbackStart` / `epochSampleComparable` that production now calls directly.
+epoch comparator helpers `epochWindowContains` / `configEpochBucket` / `epochCandidatePrecedes` /
+`epochLookbackStart` / `epochSampleComparable` that production now calls directly, and the
+fee/IL fixed-point model + predicates in `engine/fee-il-exact.ts` (a second oracle; the float
+production gate remains the source of truth).
 
 Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing at a build).
 

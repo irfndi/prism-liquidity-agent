@@ -63,6 +63,12 @@ import {
   trailingDrawdownBreached,
   trailingDrawdownFixedLegs,
 } from "../../engine/capital-exit-guards.js";
+import {
+  feeIlExactCandidateFeeLegPasses,
+  feeIlExactEnterBlocked,
+  feeIlExactExitFires,
+  type FeeIlExactInput,
+} from "../../engine/fee-il-exact.js";
 import type { ConfigHistoryEvent } from "../../engine/config-history.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -1073,6 +1079,123 @@ const epoch = {
   },
 };
 
+// ─── Family: fee/IL integer decision kernel ──────────────────────────────────
+
+const feeIlCase = z.object({
+  name: z.string(),
+  fees_nano: z.number(),
+  tvl_nano: z.number(),
+  ratio_ppt: z.number(),
+  elapsed_ms: z.number(),
+  conc_ppb: z.number(),
+  has_drift: z.boolean(),
+  bin_step: z.number(),
+  min_fee_il_ppb: z.number(),
+  candidate_threshold_ppb: z.number(),
+  fees_measured: z.boolean(),
+  mature: z.boolean(),
+  bin_utilization_known: z.boolean(),
+  il_protection_enabled: z.boolean(),
+  expected_exit_fires: z.boolean(),
+  expected_enter_blocked: z.boolean(),
+  expected_candidate_passes: z.boolean(),
+});
+
+const feeIlRow = z.object({
+  name: z.string(),
+  exitFires: z.boolean(),
+  enterBlocked: z.boolean(),
+  candidatePasses: z.boolean(),
+});
+
+type FeeIlCase = z.infer<typeof feeIlCase>;
+type FeeIlRow = z.infer<typeof feeIlRow>;
+
+interface FeeIlExpectation {
+  readonly exitFires: boolean;
+  readonly enterBlocked: boolean;
+  readonly candidatePasses: boolean;
+}
+
+function feeIlInput(c: FeeIlCase): FeeIlExactInput {
+  return {
+    feesNano: BigInt(c.fees_nano),
+    tvlNano: BigInt(c.tvl_nano),
+    ratioPpt: BigInt(c.ratio_ppt),
+    elapsedMs: BigInt(c.elapsed_ms),
+    concPpb: BigInt(c.conc_ppb),
+    hasDrift: c.has_drift,
+    binStep: BigInt(c.bin_step),
+  };
+}
+
+function feeIlExpect(c: FeeIlCase): FeeIlExpectation {
+  const input = feeIlInput(c);
+  return {
+    exitFires: feeIlExactExitFires(input, {
+      feesMeasured: c.fees_measured,
+      mature: c.mature,
+      binUtilizationKnown: c.bin_utilization_known,
+    }),
+    enterBlocked: feeIlExactEnterBlocked(
+      input,
+      c.il_protection_enabled,
+      c.fees_measured,
+      BigInt(c.min_fee_il_ppb),
+    ),
+    candidatePasses: feeIlExactCandidateFeeLegPasses(
+      input,
+      c.fees_measured,
+      BigInt(c.candidate_threshold_ppb),
+    ),
+  };
+}
+
+const feeIl = {
+  id: "fee-il",
+  fixture: "fixtures/fee-il-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z.object({ cases: z.array(feeIlCase).min(1) }).safeParse(JSON.parse(text));
+    if (!parsed.success) return [`fee-il fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.cases) {
+      const want = feeIlExpect(c);
+      const fields: ReadonlyArray<readonly [string, boolean, boolean]> = [
+        ["exitFires", want.exitFires, c.expected_exit_fires],
+        ["enterBlocked", want.enterBlocked, c.expected_enter_blocked],
+        ["candidatePasses", want.candidatePasses, c.expected_candidate_passes],
+      ];
+      for (const [field, now, stored] of fields) {
+        if (now !== stored)
+          stale.push(`${c.name}.${field}: TS now ${String(now)}, fixture ${String(stored)}`);
+      }
+    }
+    return stale;
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(feeIlCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(feeIlRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`fee-il blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: FeeIlRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      const want = feeIlExpect(c);
+      const diffs: Diff[] = [];
+      if (got.exitFires !== want.exitFires)
+        diffs.push(`${c.name}.exitFires: blood ${got.exitFires} ts ${want.exitFires}`);
+      if (got.enterBlocked !== want.enterBlocked)
+        diffs.push(`${c.name}.enterBlocked: blood ${got.enterBlocked} ts ${want.enterBlocked}`);
+      if (got.candidatePasses !== want.candidatePasses)
+        diffs.push(
+          `${c.name}.candidatePasses: blood ${got.candidatePasses} ts ${want.candidatePasses}`,
+        );
+      return diffs;
+    });
+  },
+};
+
 // ─── Text-frame goldens (TUI + scan-diag) ───────────────────────────────────
 //
 // These are not kernels: the Blood renderers (`native/blood/tui_frame.blood`,
@@ -1157,6 +1280,7 @@ const FAMILIES = [
   exitImpact,
   capital,
   epoch,
+  feeIl,
 ];
 
 function hasBlood(): boolean {

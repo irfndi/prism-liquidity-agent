@@ -3,7 +3,8 @@
 Status: audit of the TypeScript money/decision path (2026-12-24), plus the
 shipped integer-exact slices (the settlement sale-impact guard, F4, the
 volume-authenticity floor compare, F6, the exit-impact entry guard, F5, and the
-F2/F3 capital-protection exits). This is the
+F2/F3 capital-protection exits) and the integer decision kernel for fee/IL (F1,
+a second oracle; production remains float). This is the
 gate named in [`docs/blood-migration.md`](blood-migration.md): a Blood host has
 nothing integer-exact to diff against until the values the decisions compare
 are themselves exact. This document enumerates every float-derived value that
@@ -35,7 +36,7 @@ where one exists.
 
 | # | Value | Source | Current precision | Decision(s) that read it | Kernel | Risk |
 |---|---|---|---|---|---|---|
-| F1 | `feeIlRatio` | computed: `fees24hUsd / estimateDailyIlUsd` (`engine/strategy-service.ts:209-213`, `197-206`) | double over IL from `impermanentLossFraction(priceRatio)` (`:49`, `sqrt`), `cyclesPerDay`, concentration multiplier | **EXIT** `feeIlExitFires` (`feeIlRatio < 0.5`, `engine/fee-il-exit.ts:62`); **ENTER** `[fee-il-gate]` `feeIlRatio < minFeeIlRatio` (`engine/cycle/live-entry-gates.ts:851`); candidate gate `feeIlRatio > minFeeIlRatio × 1.5` (`engine/strategy-service.ts:1445+`) | Lean `fee_exit_fires` (ratio ×100) | **1 — capital-protection EXIT** |
+| F1 | `feeIlRatio` | computed: `fees24hUsd / estimateDailyIlUsd` (`engine/strategy-service.ts:209-213`, `197-206`) | double over IL from `impermanentLossFraction(priceRatio)` (`:49`, `sqrt`), `cyclesPerDay`, concentration multiplier | **EXIT** `feeIlExitFires` (`feeIlRatio < 0.5`, `engine/fee-il-exit.ts:62`); **ENTER** `[fee-il-gate]` `feeIlRatio < minFeeIlRatio` (`engine/cycle/live-entry-gates.ts:851`); candidate gate `feeIlRatio > minFeeIlRatio × 1.5` (`engine/strategy-service.ts:1445+`) | Lean `fee_exit_fires` (ratio ×100); integer decision kernel `engine/fee-il-exact.ts` + Blood `fee-il` family (quantized projection; production still float) | **1 — capital-protection EXIT** |
 | F2 | `lossPct` (position) | computed `(currentValueUsd − depositedUsd) / depositedUsd` for display; the decision is integer-exact in `engine/capital-exit-guards.ts` (`stopLossBreached`, 1e-12 USD BigInt) | integer USD 1e-12 + bps | **EXIT** stop-loss `(deposited − current) × 10000 > stopBps × deposited` (`engine/risk-service.ts` calls the guard) | Blood `stop_loss_breached` | **2 — capital-protection EXIT** |
 | F3 | equity drawdown | computed `(highestValueUsd − value) / highestValueUsd` for display; the decision is integer-exact in `engine/capital-exit-guards.ts` (`trailingDrawdownBreached`, 1e-12 USD BigInt); `highestValueUsd` persisted `REAL` is quantized once | integer USD 1e-12 + bps | **EXIT** trailing stop `(highest − value) × 10000 > thresholdBps × highest` (`engine/cycle/live-exit-evaluation.ts` and replay `engine/cycle/evaluate-pool.ts` call the guard) | Blood `trailing_drawdown_breached` | **3 — capital-protection EXIT** |
 | F4 | settlement sale shortfall | computed: `(spotUsd − quotedUsd) / spotUsd` from `atomicUsd` (`engine/autonomous/settlement-execution.ts`, was `:112-125`) | double | **money movement**: guard compares `shortfall > SETTLEMENT_MAX_IMPACT_PCT` and chunks the sale (½, ¼, ⅛ probes) | Lean `settlement_shortfall_bps` / `settlement_shortfall_blocks` | **4 — moves actual money** |
@@ -149,10 +150,54 @@ failure, disabled/non-finite caps) and a 226-row Blood fixture table with the
 same boundary/field vectors. The binary float rounding band (~1e-9 from the
 cap) is the documented quantization edge; integer comparisons are exact there.
 
-Why this and not F1: F1's ratio embeds `sqrt` and a modeled concentration
-multiplier, so making it exact without redefining the IL model is a larger
-change; F4 is already a two-value ratio with atomic bigints at both ends and
-a single guard constant.
+Why this and not F1 (at that time): F1's ratio embeds `sqrt` and a modeled
+concentration multiplier, so making it exact without redefining the IL model is
+a larger change; F4 is already a two-value ratio with atomic bigints at both ends
+and a single guard constant.
+
+## 4b. F1 fee/IL decision kernel — integer model + second oracle
+
+F1 now has a fixed-point decision kernel that reconciles the three gates against
+the float path over committed fixtures, with production deliberately left in
+float (`engine/fee-il-exact.ts`, mirrored by `native/blood/fee_il_kernels.blood`).
+
+**Model.** The gate only ever needs the comparison `ratio ? threshold` where
+`ratio = fees24h / (tvl × IL(priceRatio) × cyclesPerDay × concentration)`.
+Every quantity is pinned to an integer scale at the ingestion edge:
+
+| Component | Integer representation | Rounding |
+|---|---|---|
+| fees24hUsd, tvlUsd | nano-USD (`×1e9`): `feesNano`, `tvlNano` | nearest |
+| price ratio `r = clamp(p/p₀, 0.5, 2)` | pico-units (`×1e12`): `ratioPpt` (no drift: `1e12 + binStep × 1e9` exactly) | nearest |
+| `t = r − 1` | pico-units; when `|t| ≥ 1e-3`, re-quantized to ppb before squaring | half-up |
+| `sqrt(r)` | floor `isqrt(round(r × 1e9) × 1e9)` at ppb | floor |
+| IL fraction | femto (`×1e15`), via the cancellation-free `IL = t² / ((1+r)(1+√r)²)` | floor at each mul-div |
+| concentration multiplier | ppb (`×1e9`), `clamp(20 × W / max(D, W), 1, 10)` | half-up |
+| cycles/day | micro (`×1e6`): `floor(86 400 000 × 1e6 / elapsedMs)` | floor |
+| thresholds (`0.5`, `minFeeIlRatio`, `1.5 × min`) | ppb (`×1e9`) | nearest |
+| comparison | `fee/tvl × 1e12` vs `threshold × dailyIL × 1e12`, integer cross-multiply | exact |
+
+**No square root approximation is needed on the decision path**: the model
+squares `1 − √r` into `(r − 1)² / ((1 + r)(1 + √r)²)` and only needs `√r` to
+ppb accuracy (the relative error of the square root is suppressed by the `(1+r)`
+factor). The residual projection is the input quantization at the ingestion
+edge, not the IL arithmetic.
+
+**Maximum decision difference vs today.** On a seeded 36k-scenario sweep
+(`bench/fee-il-exact.test.ts`), the largest relative ratio deviation for
+realistic fees (≥ $0.01/day) is ~1e-5 and the decision band is ≤ ~1e-7 relative
+outside the sub-cent-fee tail; mismatches occur only when the float ratio sits
+inside that band of a threshold. Equivalence tests assert identical EXIT, ENTER
+floor and ×1.5 candidate verdicts over the sweep, at constructed ±1e-5..1e-3
+boundaries, on the no-drift bin-step fallback, and on the unmeasured-fee path
+(`feesMeasured=false` never votes). Exact equality at a threshold is strict
+(neither `<` nor `>` fires).
+
+**Why production is not switched.** Switching the live gates to this kernel
+needs the ingestion contract to carry the integer values (nano-USD fees/TVL,
+pico ratio, ppb concentration); until then the float path is the source of
+truth and this module is the second oracle the Blood parity gate diffs
+(`verify:blood`, 241 fixture rows, `fee-il` family).
 
 ### Capital-protection exits (F2, F3)
 
@@ -197,11 +242,14 @@ The two capital-protection EXITs now compare in integers too:
   the provider's intent.
 - **DB USD columns** (`REAL`). `realized_pnl_usd` etc. would need integer cents
   columns (or cents-as-INTEGER migration) to make ledger readback exact.
-- **IL / fee-IL (F1)**. `impermanentLossFraction` uses `Math.sqrt` on a price
-  ratio and a bin-derived concentration multiplier (a float quotient of bin
-  distances). An integer IL model must first pin the concentration multiplier
-  and the drift proxy to an integer scale (as `pool-score.ts` did for its
-  tier ladder).
+- **IL / fee-IL (F1)**. The integer decision kernel (4b) pins the price ratio
+  (pico), IL (femto via `(r−1)²`), concentration (ppb) and thresholds (ppb) and
+  reaches the gates through an exact cross-multiply. What still blocks a live
+  switch is the **ingestion contract**: provider USD values (fees, TVL) and
+  prices are IEEE-754 doubles and are not persisted in integer units; the model
+  quantizes them at the boundary (nano-USD, pico ratio), which is a small
+  rounding projection rather than a proof of equality with the provider's
+  intent.
 - **Volume authenticity (F6)** shipped as an integer slice: the score stays
   integer milli from `checkVolumeAuthenticity` through `PoolMetrics` and the
   live frame, and the ENTER, EXIT, candidate and pre-filter compares use
@@ -230,7 +278,6 @@ The two capital-protection EXITs now compare in integers too:
   or more float USD values; each needs the same cents-at-ingestion contract
   before the gate can be exact. (F5's *comparison* is now exact over quantized
   legs — see §4 — but its inputs are still float USD prices.)
-
 ## 6. Method
 
 - Inventory came from grepping every comparison in `engine/cycle/*`,
@@ -246,3 +293,7 @@ The two capital-protection EXITs now compare in integers too:
   and the 324-row fixture in `native/blood/fixtures/capital-exit-cases.json`
   (`bun run verify:blood`). Neither slice wires Blood into the runtime; TS
   remains the source of truth.
+- The F1 kernel's fixtures are the seeded equivalence suite in
+  `bench/fee-il-exact.test.ts`, `native/blood/fixtures/fee-il-cases.json`
+  (241 rows, regenerated by `scripts/blood/gen-fee-il-fixtures.ts`) and the
+  `fee-il` family in `scripts/blood/parity.ts`.

@@ -754,3 +754,79 @@ test "trailing drawdown: only a strictly exceeding drawdown fires" (seed: u64, m
         assert capital_kernels.trailing_drawdown_breached(highest, boundary - 1, bps)
     }
 }
+// Fee/IL integer-exact kernels: replay the Lean `fee_exit_fires` laws and the
+// strict boundary semantics of the three gates.
+
+fn fee_il_model(fees_nano: u64, ratio_ppt: u64) -> fee_il_kernels.FeeIlModel {
+    fee_il_kernels.FeeIlModel {
+        fees_nano: fees_nano,
+        tvl_nano: 100_000_000_000_000,
+        ratio_ppt: ratio_ppt,
+        elapsed_ms: 600_000,
+        conc_ppb: 4_000_000_000,
+        bin_step: 10,
+    }
+}
+
+priv fn fee_il_flags(fees_measured: bool, mature: bool, bin_known: bool) -> fee_il_kernels.FeeIlFlags {
+    fee_il_kernels.FeeIlFlags {
+        fees_measured: fees_measured,
+        mature: mature,
+        bin_known: bin_known,
+        il_protection_enabled: true,
+        has_drift: true,
+    }
+}
+
+test "fee/IL modeled fees never force the exit (Lean modeled_never_forces_exit)" {
+    let m = fee_il_model(1, 1_020_000_000_000)
+    assert !fee_il_kernels.exit_fires(m, fee_il_flags(false, true, true))
+    assert fee_il_kernels.exit_fires(m, fee_il_flags(true, true, true))
+}
+
+test "fee/IL unknown bins veto the exit (Lean fee_exit_requires_bin_known)" {
+    let m = fee_il_model(1, 1_020_000_000_000)
+    assert !fee_il_kernels.exit_fires(m, fee_il_flags(true, true, false))
+    assert !fee_il_kernels.exit_fires(m, fee_il_flags(true, false, true))
+}
+
+test "fee/IL modeled ratios never block the ENTER floor or candidate gate" {
+    let m = fee_il_model(1, 1_020_000_000_000)
+    assert !fee_il_kernels.enter_blocked(m, fee_il_flags(false, true, true), 1_200_000_000)
+    assert fee_il_kernels.candidate_passes(m, fee_il_flags(false, true, true), 1_800_000_000)
+}
+
+test "fee/IL flat drift caps the ratio at 20 and equality is not above or below" {
+    let m = fee_il_model(1_000_000_000, 1_000_000_000_000)
+    assert fee_il_kernels.compare_ratio(m, true, 20_000_000_000) == 0
+    assert fee_il_kernels.compare_ratio(m, true, 19_000_000_000) == 1
+    assert fee_il_kernels.compare_ratio(m, true, 20_000_000_001) == 0 - 1
+    assert !fee_il_kernels.exit_fires(m, fee_il_flags(true, true, true))
+    assert !fee_il_kernels.candidate_passes(m, fee_il_flags(true, true, true), 20_000_000_000)
+    assert fee_il_kernels.candidate_passes(m, fee_il_flags(true, true, true), 19_000_000_000)
+}
+
+test "fee/IL zero TVL and zero fees never clear a positive floor" {
+    let zero_tvl = fee_il_kernels.FeeIlModel {
+        fees_nano: 10_000_000_000_000,
+        tvl_nano: 0,
+        ratio_ppt: 1_020_000_000_000,
+        elapsed_ms: 600_000,
+        conc_ppb: 4_000_000_000,
+        bin_step: 10,
+    }
+    assert fee_il_kernels.compare_ratio(zero_tvl, true, 500_000_000) == 0 - 1
+    assert fee_il_kernels.compare_ratio(zero_tvl, true, 0) == 0
+    let zero_fees = fee_il_model(0, 1_020_000_000_000)
+    assert fee_il_kernels.enter_blocked(zero_fees, fee_il_flags(true, true, true), 1_200_000_000)
+}
+
+test "fee/IL isqrt and mul_div match the exact integer definitions" {
+    assert fee_il_kernels.isqrt(0) == 0
+    assert fee_il_kernels.isqrt(1) == 1
+    assert fee_il_kernels.isqrt(4) == 2
+    assert fee_il_kernels.isqrt(9) == 3
+    assert fee_il_kernels.isqrt(2_000_000_000_000_000_000) == 1_414_213_562
+    assert fee_il_kernels.mul_div(2, 3, 4) == 1
+    assert fee_il_kernels.mul_div(1_000_000_000_000, 1_000_000_000_000, 1_000_000) == 1_000_000_000_000_000_000
+}
