@@ -59,6 +59,7 @@ import {
   usdAboveScaledThreshold,
   usdBelowUsdThreshold,
   usdToMicroUsd,
+  usdToMicroUsdScaled,
 } from "../../engine/fixed-usd.js";
 import {
   configEpochBucket,
@@ -857,6 +858,7 @@ const tvlThresholdCase = z.object({
   max_pool_tvl_usd: z.number(),
   tvl_micro: z.number(),
   floor_micro: z.number(),
+  floor2_micro: z.number(),
   entry_micro: z.number(),
   min_share_ppm: z.number(),
   max_share_ppm: z.number(),
@@ -886,6 +888,7 @@ type TvlThresholdRow = z.infer<typeof tvlThresholdRow>;
 interface TvlThresholdExpectation {
   readonly tvlMicro: bigint;
   readonly floorMicro: bigint;
+  readonly floor2Micro: bigint;
   readonly entryMicro: bigint;
   readonly minPoolMicro: bigint;
   readonly maxPoolMicro: bigint;
@@ -897,31 +900,55 @@ interface TvlThresholdExpectation {
   readonly empty: boolean;
 }
 
+interface TvlThresholdQuantized {
+  readonly tvlMicro: bigint;
+  readonly floorMicro: bigint;
+  readonly floor2Micro: bigint;
+  readonly entryMicro: bigint;
+  readonly minPoolMicro: bigint;
+  readonly maxPoolMicro: bigint;
+}
+
+function tvlThresholdQuantized(c: TvlThresholdCase): TvlThresholdQuantized {
+  return {
+    tvlMicro: usdToMicroUsd(c.tvl_usd) ?? 0n,
+    floorMicro: usdToMicroUsd(c.floor_usd) ?? 0n,
+    floor2Micro: usdToMicroUsdScaled(c.floor_usd, 2) ?? 0n,
+    entryMicro: usdToMicroUsd(c.entry_usd) ?? 0n,
+    minPoolMicro: usdToMicroUsd(c.min_pool_tvl_usd) ?? 0n,
+    maxPoolMicro: usdToMicroUsd(c.max_pool_tvl_usd) ?? 0n,
+  };
+}
+
+function tvlDepthBandInside(
+  c: TvlThresholdCase,
+  belowMinShare: boolean,
+  aboveMaxShare: boolean,
+): boolean {
+  return (
+    !usdBelowUsdThreshold(c.tvl_usd, c.tvl_micro, c.min_pool_tvl_usd) &&
+    !usdAboveScaledThreshold(c.tvl_usd, c.tvl_micro, c.max_pool_tvl_usd, 1) &&
+    !belowMinShare &&
+    !aboveMaxShare
+  );
+}
+
 function tvlThresholdExpect(c: TvlThresholdCase): TvlThresholdExpectation {
+  const quantized = tvlThresholdQuantized(c);
   const tvlMicro = BigInt(c.tvl_micro);
   const entryMicro = BigInt(c.entry_micro);
   const minPoolMicro = BigInt(c.min_pool_tvl_micro);
   const maxPoolMicro = BigInt(c.max_pool_tvl_micro);
-  const belowMinShare =
-    compareUsdMicroTimes(BigInt(c.tvl_micro), c.max_share_pct, entryMicro) === -1;
+  const belowMinShare = compareUsdMicroTimes(tvlMicro, c.max_share_pct, entryMicro) === -1;
   const aboveMaxShare = compareUsdMicroTimes(tvlMicro, c.min_share_pct, entryMicro) === 1;
-  const inside =
-    !usdBelowUsdThreshold(c.tvl_usd, c.tvl_micro, c.min_pool_tvl_usd) &&
-    !usdAboveScaledThreshold(c.tvl_usd, c.tvl_micro, c.max_pool_tvl_usd, 1) &&
-    !belowMinShare &&
-    !aboveMaxShare;
   const shareCeilingBelow = compareUsdMicroTimes(minPoolMicro, c.min_share_pct, entryMicro) === 1;
   return {
-    tvlMicro: usdToMicroUsd(c.tvl_usd) ?? 0n,
-    floorMicro: usdToMicroUsd(c.floor_usd) ?? 0n,
-    entryMicro: usdToMicroUsd(c.entry_usd) ?? 0n,
-    minPoolMicro: usdToMicroUsd(c.min_pool_tvl_usd) ?? 0n,
-    maxPoolMicro: usdToMicroUsd(c.max_pool_tvl_usd) ?? 0n,
+    ...quantized,
     belowFloor: usdBelowUsdThreshold(c.tvl_usd, c.tvl_micro, c.floor_usd),
     aboveTwoX: usdAboveScaledThreshold(c.tvl_usd, c.tvl_micro, c.floor_usd, 2),
     belowMinShare,
     aboveMaxShare,
-    inside,
+    inside: tvlDepthBandInside(c, belowMinShare, aboveMaxShare),
     empty: shareCeilingBelow || minPoolMicro > maxPoolMicro,
   };
 }
@@ -940,6 +967,7 @@ const tvlThreshold = {
       const fields: ReadonlyArray<readonly [string, number, number]> = [
         ["tvlMicro", Number(want.tvlMicro), c.tvl_micro],
         ["floorMicro", Number(want.floorMicro), c.floor_micro],
+        ["floor2Micro", Number(want.floor2Micro), c.floor2_micro],
         ["entryMicro", Number(want.entryMicro), c.entry_micro],
         ["minPoolMicro", Number(want.minPoolMicro), c.min_pool_tvl_micro],
         ["maxPoolMicro", Number(want.maxPoolMicro), c.max_pool_tvl_micro],

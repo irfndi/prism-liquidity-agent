@@ -17,6 +17,7 @@ import {
   usdAboveScaledThreshold,
   usdBelowUsdThreshold,
   usdToMicroUsd,
+  usdToMicroUsdScaled,
 } from "../../engine/fixed-usd.js";
 
 const FIXTURE_PATH = join(
@@ -47,6 +48,7 @@ interface Row {
   readonly max_pool_tvl_usd: number;
   readonly tvl_micro: number;
   readonly floor_micro: number;
+  readonly floor2_micro: number;
   readonly entry_micro: number;
   readonly min_share_ppm: number;
   readonly max_share_ppm: number;
@@ -85,6 +87,7 @@ function ppm(share: number): number {
 function addRow(rows: Row[], name: string, input: CaseInput): void {
   const tvlMicro = micro(input.tvlUsd);
   const floorMicro = micro(input.floorUsd);
+  const floor2Micro = usdToMicroUsdScaled(input.floorUsd, 2) ?? 0n;
   const entryMicro = micro(input.entryUsd);
   const minPoolMicro = micro(input.minPoolTvlUsd);
   const maxPoolMicro = micro(input.maxPoolTvlUsd);
@@ -114,6 +117,7 @@ function addRow(rows: Row[], name: string, input: CaseInput): void {
     max_pool_tvl_usd: input.maxPoolTvlUsd,
     tvl_micro: Number(tvlMicro),
     floor_micro: Number(floorMicro),
+    floor2_micro: Number(floor2Micro),
     entry_micro: Number(entryMicro),
     min_share_ppm: minSharePpm,
     max_share_ppm: maxSharePpm,
@@ -267,6 +271,20 @@ function quirkCases(rows: Row[]): void {
     tvlUsd: 50_000.0000005,
     floorUsd: 50_000.000001,
     entryUsd: 30,
+    minPoolTvlUsd: 500,
+    maxPoolTvlUsd: 25_000,
+  });
+  addRow(rows, "quirk-double-round-floor2", {
+    ...BASE,
+    floorUsd: 50_000.0000003,
+    tvlUsd: 100_000.000001,
+    minPoolTvlUsd: 500,
+    maxPoolTvlUsd: 25_000,
+  });
+  addRow(rows, "quirk-double-round-floor2-above", {
+    ...BASE,
+    floorUsd: 50_000.0000003,
+    tvlUsd: 100_000.000002,
     minPoolTvlUsd: 500,
     maxPoolTvlUsd: 25_000,
   });

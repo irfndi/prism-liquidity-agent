@@ -17,11 +17,14 @@
  * JS integer (2^53 = 9.007e15) as a `number` and is exact as a `bigint`.
  *
  * Rounding bound: every quantized amount is within 0.5 micro-USD (5e-7 USD)
- * of its decimal intent; ties round away from zero. Comparisons are exact
- * integer arithmetic on the quantized values (BigInt, no division), so the
- * only legitimate difference from a float comparison is that half-micro-USD
- * band (plus cases where IEEE-754 arithmetic drifts from the decimal intent,
- * e.g. `0.1 + 0.2` vs `0.3`, where the integer compare now follows the decimal).
+ * of its decimal intent per amount (NOT per decision — two independently
+ * rounded operands can cross, e.g. 1.00000051 and 1.00000149 both quantize
+ * to 1000001, so an integer compare reads equal where the float reads below);
+ * ties round away from zero. Comparisons are exact integer arithmetic on the
+ * quantized values (BigInt, no division), so the only legitimate difference
+ * from a float comparison is two half-micro-USD bands (plus cases where
+ * IEEE-754 arithmetic drifts from the decimal intent, e.g. `0.1 + 0.2` vs
+ * `0.3`, where the integer compare now follows the decimal).
  *
  * Where it is applied (F8): `PoolState.tvlUsdMicro` / `DiscoveredPool.tvlUsdMicro`
  * are quantized once at the ingestion boundary (provider enrichment) while the
@@ -59,7 +62,7 @@ function roundHalfAway(magnitude: bigint, shift: number): bigint {
 
 /** Quantize `value × factor` into integer micro-USD, multiplying in exact
  *  decimal and rounding once. Null when either operand is non-finite/absent. */
-function usdToMicroUsdScaled(
+export function usdToMicroUsdScaled(
   value: number | null | undefined,
   factor: number | null | undefined,
 ): bigint | null {

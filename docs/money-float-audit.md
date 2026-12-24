@@ -231,8 +231,9 @@ decision no longer divides:
 ### USD quantization contract (F8)
 
 Provider USD is quantized to **integer micro-USD** (`1 unit = 1e-6 USD`) by
-one documented module, `engine/fixed-usd.ts`, shared by F8 and the remaining
-sizing/discovery rows (F10, F11, F12):
+one documented module, `engine/fixed-usd.ts`: the contract the remaining
+sizing/discovery rows (F10, F11, F12) will use (today it is imported by TVL
+ingestion, the TVL gates and the market-gate TVL floor/ceiling):
 
 - **Unit choice — micro-USD, not cents.** Provider TVL carries sub-cent
   precision (`12345.6789`) and floors can be sub-cent config values; a cent
@@ -248,7 +249,11 @@ sizing/discovery rows (F10, F11, F12):
   absent input returns `null` (unknown — never a fabricated zero); non-positive
   inputs keep their sign so the positivity checks stay exact.
 - **Rounding bound.** Every quantized amount is within **0.5 micro-USD
-  (5e-7 USD)** of its decimal intent. Comparisons are exact integer arithmetic
+  (5e-7 USD)** of its decimal intent **per amount** (the bound is not per
+  decision): two independently rounded operands can cross, e.g.
+  `1.00000051` and `1.00000149` both quantize to `1000001`, so an integer
+  compare reads equal where the float compare reads below. Comparisons are
+  exact integer arithmetic
   (`usdBelowUsdThreshold`, `usdAboveUsdThreshold`, `usdAboveScaledThreshold`,
   `usdMicroLessThan`/`GreaterThan`, and `compareUsdMicroTimes` for the
   hot-window share cross-multiply `tvl × share ? entry` over the share's exact
@@ -295,9 +300,11 @@ sizing/discovery rows (F10, F11, F12):
   Lean twins are the `candidate_gates` TVL leg (`min_tvl_usd * 2 < tvl_usd`)
   and `hot_window_depth_band_empty`; their laws are replayed in
   `native/blood/kernel_tests.blood`. Fixtures:
-  `native/blood/fixtures/tvl-threshold-cases.json` (366 rows from
-  `scripts/blood/gen-tvl-threshold-fixtures.ts`); negative control: making the
-  candidate compare inclusive turns 14 of 366 rows red.
+  `native/blood/fixtures/tvl-threshold-cases.json` (368 rows from
+  `scripts/blood/gen-tvl-threshold-fixtures.ts`); the candidate threshold is
+  the once-quantized `2 × floor` product (TS `usdToMicroUsdScaled`), passed in
+  as `floor2_micro` so Blood never re-rounds a doubled floor. Negative control:
+  making the candidate compare inclusive turns 15 of 368 rows red.
 
 ### Capital-protection exits (F2, F3)
 
@@ -344,8 +351,9 @@ The two capital-protection EXITs now compare in integers too:
   provider TVL arrives as a double, is quantized once at ingestion into
   integer micro-USD (`PoolState.tvlUsdMicro` / `DiscoveredPool.tvlUsdMicro`)
   and the four TVL compares run in integers (see the F8 subsection). The
-  residual projection is the half-micro-USD rounding band; F10, F11 and F12
-  consume the same helper for their USD inputs.
+  residual projection is the half-micro-USD rounding band per quantized
+  amount; F10, F11 and F12 are expected to build on the same helper when they
+  are ported.
 - **DB USD columns** (`REAL`). `realized_pnl_usd` etc. would need integer cents
   columns (or cents-as-INTEGER migration) to make ledger readback exact.
 - **IL / fee-IL (F1)**. The integer decision kernel (4b) pins the price ratio
@@ -388,7 +396,7 @@ The two capital-protection EXITs now compare in integers too:
   or more float USD values; each needs the same micro-USD-at-ingestion contract
   (F8's `engine/fixed-usd.ts`) before the gate can be exact. (F5's *comparison*
   is now exact over quantized legs — see §4 — but its inputs are still float
-  USD prices; F10/F11/F12 build on the shared F8 helper.)
+  USD prices; F10/F11/F12 are intended to build on the shared F8 helper.)
 ## 6. Method
 
 - Inventory came from grepping every comparison in `engine/cycle/*`,

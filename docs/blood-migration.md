@@ -477,9 +477,11 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   float `tvlUsd` stays for display. The Lean twins are the `candidate_gates` TVL leg
   (`min_tvl_usd * 2 < tvl_usd`) and `hot_window_depth_band_empty`, whose laws are replayed in
   `native/blood/kernel_tests.blood`. Fixtures:
-  `native/blood/fixtures/tvl-threshold-cases.json` (366 cases, including floor/2× floor and
-  hot-window share boundaries ±1 micro-USD, the Lean vectors, provider-float quirks and a
-  seeded sweep) from `scripts/blood/gen-tvl-threshold-fixtures.ts`. Seeded equivalence sweep:
+  `native/blood/fixtures/tvl-threshold-cases.json` (368 cases, including floor/2× floor and
+  hot-window share boundaries ±1 micro-USD, the double-rounding floor2 boundary, the Lean
+  vectors, provider-float quirks and a seeded sweep) from
+  `scripts/blood/gen-tvl-threshold-fixtures.ts`. The candidate threshold is the once-quantized
+  `2 × floor` product (`floor2_micro`, TS `usdToMicroUsdScaled`), matching TS's single rounding. Seeded equivalence sweep:
   `bench/fixed-usd.test.ts` (20k pre-filter, 20k candidate, 12k hot-window and 4k market-gate
   integer-vs-float comparisons across 1e-3 .. 1e9 USD; differences only inside the
   half-micro-USD quantization band).
@@ -509,8 +511,8 @@ the exit-impact cap constant (`10_000` → `9_000`) turns the gate red on 12 of 
 Mutating the fee/IL exit floor (`500_000_000` → `400_000_000` ppb) turns the gate red on 3 of
 241 rows, and dropping the fee/IL `fees_measured` veto turns it red on 21 of 241 rows.
 Mutating the bin-utilization strict candidate compare (`>` → `>=`) turns the gate red on 75 of
-544 rows. Mutating the tvl-threshold candidate compare (`>` → `>=`) turns the gate red on 14 of
-366 rows. All revert to green.
+544 rows. Mutating the tvl-threshold candidate compare (`>` → `>=`) turns the gate red on 15 of
+368 rows. All revert to green.
 
 ### F9 — low-yield fee-density cooldown family
 
@@ -581,8 +583,8 @@ After the bin-utilization addition (F7): **2,738 fixture rows across twelve kern
 (2,194 + 544) plus the three frame families; `blood test` 100 tests pass, `blood lint` 0
 findings.
 
-After the tvl-threshold addition (F8): **3,104 fixture rows across thirteen kernel families**
-(2,738 + 366) plus the three frame families; `blood test` 104 tests pass, `blood lint` 0
+After the tvl-threshold addition (F8): **3,106 fixture rows across thirteen kernel families**
+(2,738 + 368) plus the three frame families; `blood test` 104 tests pass, `blood lint` 0
 findings.
 
 ### The gate and its shape
@@ -600,7 +602,7 @@ findings.
   window boundary, the config-start sort, the low-yield band edge, the exit-impact cap
   constant, the capital remainder comparison, the capital bps split divisor, the fee/IL
   floor/veto, the bin-utilization strict candidate boundary or the tvl-threshold candidate
-  boundary each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12, 4, 97, 3, 21, 75 and 14 rows
+  boundary each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12, 4, 97, 3, 21, 75 and 15 rows
   respectively); the volume-auth floor control turns every measured at-floor row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an

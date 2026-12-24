@@ -872,10 +872,10 @@ test "fee/IL isqrt and mul_div match the exact integer definitions" {
 
 test "tvl floor and candidate compares match the Lean candidate_gates TVL leg" {
     // Lean concrete vector: min 25000, tvl 100000 -> TVL leg admitted.
-    assert tvl_threshold_kernels.above_multiple(100_000_000_000, 25_000_000_000, 2)
+    assert tvl_threshold_kernels.above_threshold(100_000_000_000, 50_000_000_000)
     // Strict: at 2x the floor the leg fails.
-    assert !tvl_threshold_kernels.above_multiple(50_000_000_000, 25_000_000_000, 2)
-    assert tvl_threshold_kernels.above_multiple(50_000_000_001, 25_000_000_000, 2)
+    assert !tvl_threshold_kernels.above_threshold(50_000_000_000, 50_000_000_000)
+    assert tvl_threshold_kernels.above_threshold(50_000_000_001, 50_000_000_000)
     // Strict below-floor (pre-filter / market-gate floor).
     assert !tvl_threshold_kernels.below_floor(50_000_000_000, 50_000_000_000)
     assert tvl_threshold_kernels.below_floor(49_999_999_999, 50_000_000_000)
@@ -925,5 +925,5 @@ test "hot-window depth band empty replays the Lean hot_window_depth_band_empty l
 test "tvl candidate compare equals the Lean inequality" (seed: u64, mut random: std.Tape) {
     let tvl = random.pick(1_000_000_000_000)
     let floor = random.pick(500_000_000_000)
-    assert tvl_threshold_kernels.above_multiple(tvl, floor, 2) == (floor * 2 < tvl)
+    assert tvl_threshold_kernels.above_threshold(tvl, floor * 2) == (floor * 2 < tvl)
 }

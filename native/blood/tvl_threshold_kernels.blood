@@ -26,9 +26,12 @@ pub fn below_floor(tvl_micro: u64, floor_micro: u64) -> bool {
     tvl_micro < floor_micro
 }
 
-/// Strict above-multiple compare (candidate `2 × floor`): `tvl > floor * multiple`.
-pub fn above_multiple(tvl_micro: u64, floor_micro: u64, multiple: u64) -> bool {
-    tvl_micro > floor_micro * multiple
+/// Strict above-threshold compare (candidate `2 × floor`): `tvl > threshold`,
+/// where `threshold_micro` is the once-quantized `2 × floor` product the TS
+/// contract produces (`usdToMicroUsdScaled`), never a re-rounded doubled
+/// floor.
+pub fn above_threshold(tvl_micro: u64, threshold_micro: u64) -> bool {
+    tvl_micro > threshold_micro
 }
 
 /// Exact `a * p < b` without intermediate overflow (p > 0). `a * p < b` iff
@@ -91,6 +94,7 @@ pub struct TvlThresholdCase {
     pub max_pool_tvl_usd: f64,
     pub tvl_micro: u64,
     pub floor_micro: u64,
+    pub floor2_micro: u64,
     pub entry_micro: u64,
     pub min_share_ppm: u64,
     pub max_share_ppm: u64,
@@ -128,7 +132,7 @@ fn emit_row(c: TvlThresholdCase, mut out: std.bytes.Bytes) {
         out.push_str("false")
     }
     out.push_str(",\"above_two_x\":")
-    if above_multiple(c.tvl_micro, c.floor_micro, 2) {
+    if above_threshold(c.tvl_micro, c.floor2_micro) {
         out.push_str("true")
     } else {
         out.push_str("false")
