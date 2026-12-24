@@ -977,6 +977,150 @@ test "ticket sizing algebra matches the Lean dynamic min/max inequalities" (seed
     assert ticket_sizing_kernels.entry_cap_micro(static_cap, equity, pct_ppm) <= static_cap
 }
 
+// Wallet/reserve (F11): drawdown, allocation/size gates, SOL-budget lamports.
+
+test "wallet reserve drawdown gate matches the strict 10% threshold" {
+    // 10% of $1,000 is $100: exactly at the threshold does not fire.
+    assert !wallet_reserve_kernels.drawdown_blocks(1_000_000_000, 100_000_000, 100_000)
+    assert wallet_reserve_kernels.drawdown_blocks(1_000_000_000, 100_000_001, 100_000)
+    assert !wallet_reserve_kernels.drawdown_blocks(1_000_000_000, 99_999_999, 100_000)
+    // Zero portfolio / zero loss / zero threshold never breach.
+    assert !wallet_reserve_kernels.drawdown_blocks(0, 1, 100_000)
+    assert !wallet_reserve_kernels.drawdown_blocks(1_000_000, 0, 100_000)
+    assert !wallet_reserve_kernels.drawdown_blocks(1_000_000, 999_999, 0)
+    // A 1e15 micro-USD ($1B) portfolio at 10% stays exact without overflow.
+    assert wallet_reserve_kernels.drawdown_blocks(1_000_000_000_000_000, 100_000_000_000_001, 100_000)
+}
+
+test "wallet reserve allocation gate replays the Lean alloc_* laws" {
+    // alloc_within_headroom_approves / _unchanged
+    assert wallet_reserve_kernels.alloc_approved(1, 2, 1, 5, true, 30_000, 400_000, 100_000)
+    assert wallet_reserve_kernels.alloc_adjusted(1, 2, 1, 5, true, 30_000, 400_000, 100_000) == 30_000
+    // alloc_above_headroom_caps_to_headroom / still_approves
+    assert wallet_reserve_kernels.alloc_adjusted(1, 2, 1, 5, true, 100_000, 400_000, 350_000) == 50_000
+    assert wallet_reserve_kernels.alloc_approved(1, 2, 1, 5, true, 100_000, 400_000, 350_000)
+    // alloc_zero_headroom_rejects / adjusts zero
+    assert !wallet_reserve_kernels.alloc_approved(1, 2, 1, 5, true, 50_000, 400_000, 400_000)
+    assert wallet_reserve_kernels.alloc_adjusted(1, 2, 1, 5, true, 50_000, 400_000, 400_000) == 0
+    // alloc_zero_proposed_rejects / exposure_above_cap_rejects
+    assert !wallet_reserve_kernels.alloc_approved(0, 2, 0, 5, true, 0, 400_000, 0)
+    assert !wallet_reserve_kernels.alloc_approved(1, 2, 1, 5, true, 50_000, 400_000, 450_000)
+    // count caps and finite flag
+    assert !wallet_reserve_kernels.alloc_approved(2, 2, 2, 5, true, 50_000, 400_000, 100_000)
+    assert !wallet_reserve_kernels.alloc_approved(1, 2, 5, 5, true, 50_000, 400_000, 100_000)
+    assert !wallet_reserve_kernels.alloc_approved(0, 2, 0, 5, false, 50_000, 400_000, 0)
+    // alloc_reject_adjusts_zero
+    assert wallet_reserve_kernels.alloc_adjusted(2, 2, 2, 5, true, 50_000, 400_000, 100_000) == 0
+    // alloc_headroom_eq_saturating_sub
+    assert wallet_reserve_kernels.alloc_headroom(400_000, 100_000) == 300_000
+    assert wallet_reserve_kernels.alloc_headroom(100_000, 400_000) == 0
+}
+
+test "wallet reserve size gate replays the Lean size_gate_* laws" {
+    // floor/branch order and boundaries
+    assert wallet_reserve_kernels.size_gate(1, 999, 1_000, 400_000, 1_000_000, 0) == 2
+    assert wallet_reserve_kernels.size_gate(1, 0, 1_000, 400_000, 1_000_000, 0) == 2
+    assert wallet_reserve_kernels.size_gate(2, 500, 1_000, 400_000, 1_000_000, 0) == 2
+    assert wallet_reserve_kernels.size_gate(1, 1_000, 1_000, 400_000, 1_000_000, 0) == 0
+    assert wallet_reserve_kernels.size_gate(2, 50_000, 1_000, 400_000, 1_000_000, 0) == 2
+    assert wallet_reserve_kernels.size_gate(2, 1_000, 1_000, 400_000, 1_000_000, 0) == 2
+    assert wallet_reserve_kernels.size_gate(1, 50_000, 1_000, 400_000, 1_000_000, 100_000) == 0
+    assert wallet_reserve_kernels.size_gate(1, 50_000, 1_000, 400_000, 1_000_000, 350_000) == 0
+    assert wallet_reserve_kernels.size_gate(1, 400_000, 1_000, 400_000, 1_000_000, 0) == 0
+    assert wallet_reserve_kernels.size_gate(1, 0, 0, 400_000, 1_000_000, 400_000) == 2
+    assert wallet_reserve_kernels.size_gate(1, 50_000, 0, 400_000, 1_000_000, 400_000) == 2
+    assert wallet_reserve_kernels.size_gate(1, 600_000, 1_000, 400_000, 1_000_000, 0) == 1
+    assert wallet_reserve_kernels.size_gate(1, 100_000, 1_000, 400_000, 1_000_000, 399_000) == 1
+    assert wallet_reserve_kernels.size_gate(1, 10_000, 1_000, 400_000, 1_000_000, 399_500) == 2
+    assert wallet_reserve_kernels.size_gate(1, 50_000, 1_000, 400_000, 1_000_000, 450_000) == 2
+    // adjusted size: reject -> 0, unchanged -> size, adjusted -> headroom
+    assert wallet_reserve_kernels.size_gate_adjusted(1, 10_000, 1_000, 400_000, 1_000_000, 399_500) == 0
+    assert wallet_reserve_kernels.size_gate_adjusted(1, 50_000, 1_000, 400_000, 1_000_000, 350_000) == 50_000
+    assert wallet_reserve_kernels.size_gate_adjusted(1, 600_000, 1_000, 400_000, 1_000_000, 0) == 400_000
+    assert wallet_reserve_kernels.size_gate_adjusted(1, 100_000, 1_000, 400_000, 1_000_000, 399_000) == 1_000
+    // non-applicable gate passes unchanged
+    assert wallet_reserve_kernels.size_gate(0, 5, 1_000, 400_000, 1_000_000, 0) == 0
+    assert wallet_reserve_kernels.size_gate_adjusted(0, 5, 1_000, 400_000, 1_000_000, 0) == 5
+}
+
+test "wallet reserve entry leg rounds the exact decimal product once" {
+    // $25.00145 SOL-funded: x1.01 = $25.2514645 -> half-away micro $25.251465;
+    // at $1/SOL that is 25_251_465_000 lamports (float product rounds down 1 micro).
+    assert wallet_reserve_kernels.entry_leg_usd_micro(25_001_450, 1) == 25_251_465
+    assert wallet_reserve_kernels.entry_sol_lamports(
+        25_001_450,
+        1_000_000,
+        1,
+        0,
+        0,
+    ) == 25_251_465_000
+}
+
+test "wallet reserve lamports round up exactly across extreme SOL prices" {
+    assert wallet_reserve_kernels.usd_to_lamports_micro(1_000_000, 100_000_000) == 10_000_000
+    assert wallet_reserve_kernels.usd_to_lamports_micro(10_000, 270_000_000) == 37_038
+    assert wallet_reserve_kernels.usd_to_lamports_micro(0, 100_000_000) == 0
+    assert wallet_reserve_kernels.usd_to_lamports_micro(1_000_000, 0) == 0
+    // Extreme price: $1 at $1,000,000/SOL = 1000 lamports.
+    assert wallet_reserve_kernels.usd_to_lamports_micro(1_000_000, 1_000_000_000_000) == 1_000
+    // Tiny price: $1 at $0.001/SOL = 1e12 lamports.
+    assert wallet_reserve_kernels.usd_to_lamports_micro(1_000_000, 1_000) == 1_000_000_000_000
+    // Exact division leaves no ceiling bump.
+    assert wallet_reserve_kernels.usd_to_lamports_micro(27_000_000, 270_000_000) == 100_000_000
+}
+
+test "wallet reserve entry estimate keeps the stress leg, wrap buffer and floor" {
+    // $27 at $270/SOL fully SOL-funded + wrap: 0.18 + 0.101 + 0.05 SOL.
+    assert wallet_reserve_kernels.entry_sol_lamports(
+        27_000_000,
+        270_000_000,
+        3,
+        180_000_000,
+        50_000_000,
+    ) == 331_000_000
+    // Non-SOL pool skips the wrap buffer.
+    assert wallet_reserve_kernels.entry_sol_lamports(
+        27_000_000,
+        270_000_000,
+        1,
+        180_000_000,
+        50_000_000,
+    ) == 281_000_000
+    // Half-leg mode spends only the SOL side (0.505 of size).
+    assert wallet_reserve_kernels.entry_sol_lamports(
+        27_000_000,
+        270_000_000,
+        2,
+        180_000_000,
+        50_000_000,
+    ) == 280_500_000
+    // Non-SOL, non-funded is just the floor.
+    assert wallet_reserve_kernels.entry_sol_lamports(
+        27_000_000,
+        270_000_000,
+        0,
+        180_000_000,
+        50_000_000,
+    ) == 180_000_000
+    // Unknown SOL price fails closed to the floor (plus wrap on a SOL leg).
+    assert wallet_reserve_kernels.entry_fits_sol_budget(
+        27_000_000,
+        0,
+        3,
+        180_000_000,
+        50_000_000,
+        230_000_000,
+    )
+    assert !wallet_reserve_kernels.entry_fits_sol_budget(
+        27_000_000,
+        0,
+        3,
+        180_000_000,
+        50_000_000,
+        229_999_999,
+    )
+}
+
 // Market-gate fee-APR / turnover kernels (F12): exact cross-multiplied
 // compares over micro-USD operands and integer-ppm thresholds (no Lean twin).
 

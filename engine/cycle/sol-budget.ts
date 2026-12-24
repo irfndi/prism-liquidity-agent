@@ -35,7 +35,9 @@ export function resizeEnterToFreeSol(input: {
     solFunded: true,
     minSizeUsd: input.minSizeUsd ?? ENTRY_SIZE_FLOOR_USD,
   });
-  if (sizeUsd === null || sizeUsd >= input.desiredSizeUsd) return null;
+  // `fitEntrySizeToSolBudget` returns the desired size verbatim only when it
+  // already fits; a distinct (even micro-equal) fitted size is a genuine resize.
+  if (sizeUsd === null || sizeUsd === input.desiredSizeUsd) return null;
   return {
     sizeUsd,
     lamports: estimateEntrySolLamports({

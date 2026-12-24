@@ -5,10 +5,10 @@ shipped integer-exact slices (the settlement sale-impact guard, F4, the
 volume-authenticity floor compare, F6, the exit-impact entry guard, F5, the
 bin-utilization cross-multiplied compares, F7, the TVL threshold compares
 over the fixed-point USD ingestion contract, F8, the F2/F3
-capital-protection exits, the F10 ticket/sizing compares and the F12
+capital-protection exits, the F10 ticket/sizing compares, the F11
+wallet/reserve drawdown/allocation-gate/SOL-budget compares and the F12
 market-gate fee-APR/turnover compares) and the integer decision kernel for
-fee/IL (F1, a second oracle; production remains float). This is the
-gate named in [`docs/blood-migration.md`](blood-migration.md): a Blood host has
+fee/IL (F1, a second oracle; production remains float). This is thegate named in [`docs/blood-migration.md`](blood-migration.md): a Blood host has
 nothing integer-exact to diff against until the values the decisions compare
 are themselves exact. This document enumerates every float-derived value that
 reaches a host decision, ranks it by decision risk, and records what can be
@@ -49,7 +49,7 @@ where one exists.
 | F8 | `pool.tvlUsd` | provider float | **integer micro-USD** (`engine/fixed-usd.ts`; `PoolState.tvlUsdMicro` / `DiscoveredPool.tvlUsdMicro` quantized once at ingestion; `tvlUsd` kept for display) | pre-filter `tvlUsd < MIN_POOL_TVL_USD`, candidate `> 2 × MIN_POOL_TVL_USD`, hot-window depth band / share cross-multiply, market-gate TVL floor/ceiling | Lean `candidate_gates` TVL leg + `hot_window_depth_band_empty`; Blood `tvl-threshold` family | 8 — ENTER gate |
 | F9 | fee density `fees24hUsd / tvlUsd` | quantized at derive point to integer ppm (`feeDensityPpmPerDay`, `engine/cooldown.ts`; `resolveFeeDensityPpmPerDay`, `engine/cycle/program-policy.ts`) | **integer ppm** for the decision (provider USD stays double at ingestion; density rounding ≤0.5 ppm) | **cooldown length** `computeLowYieldCooldownMs` (`engine/cooldown.ts`), integer ms interpolation (BigInt cross-multiplication, floor) | Lean `cooldown_low_yield_ms` + Blood `low_yield_kernels.blood` | 9 — re-entry timing |
 | F10 | `positionSizeUsd` (finalized) | computed from wallet/TVL/equity floats; the sizing compares are **integer micro-USD** (`engine/entry-sizing.ts`, `engine/fixed-usd.ts`) | integer micro-USD for the min-ticket skip and caps; the size value stays float USD | min ticket `size < max(ENTRY_SIZE_FLOOR_USD, MIN_ENTRY_SIZE_USD, equity × MIN_ENTRY_SIZE_PCT)` → skip (`belowEffectiveMinTicket`); `size > equity × MAX_ENTRY_SIZE_PCT` cap (`applyEntryPercentageCeiling`, `engine/cycle/program-policy.ts`); `MAX_ENTRY_SIZE_USD` / lane maxima clamps (`dynamicMaxEntrySizeUsd`, `dynamicLaneMaxUsd`); `applyMintAuthorityRunnerCap` | Lean `min_ticket_blocks` / `dynamic_min_ticket_cents` / `dynamic_max_ticket_cents` / `cap_entry_size_pct_c` + Blood `ticket-sizing` family | 10 — sizing |
-| F11 | wallet/USD reserves (`walletBalanceUsd`, SOL price) | adapter float | double | SOL-budget resize, `[wallet-reserve]`, drawdown/allocation gates (`engine/risk-service.ts:210-211`) | — | 11 — sizing/risk |
+| F11 | wallet/USD reserves (`walletBalanceUsd`, SOL price) | adapter float | **integer micro-USD** at the compare boundary (`engine/fixed-usd.ts`; SOL-budget lamports exact BigInt ceil) | SOL-budget resize (`fitEntrySizeToSolBudget`, exact `usdToLamports`), `[wallet-reserve]`, drawdown/allocation gates (`portfolioDrawdownExceeded`, `withinAllocationCap`, `allocationHeadroomUsd`, `evaluatePerPoolAllocation`, `checkPositionSizeGate`) | Lean `alloc_approved_c`/`alloc_adjusted_c`/`alloc_headroom_c`/`size_gate_c` + Blood `wallet-reserve` family | 11 — sizing/risk |
 | F12 | fee APR / turnover (market gate) | `fees24hUsd × 365 / tvl × 100`, `volume/tvl` | **integer micro-USD over integer ppm thresholds** (`feeAprBelowFloorMicro` / `turnoverBelowFloorMicro` / `turnoverAboveCeilingMicro` in `engine/market-gate.ts`); rank values stay float for ordering | market-gate admission (`engine/market-gate.ts`); ranking stays float (ordering only) | Blood `market-gate` family | 12 — discovery only |
 | F13 | `farmAprPct` | datapi float | double | `weightedEntryScore` term | — | 13 — scoring |
 | F14 | `tvlVelocity`, momentum, TVL trend | snapshots arithmetic | double | pre-filter (`VOLUME_AUTH_THRESHOLD`, `MIN_BIN_UTILIZATION`), score terms | — | 14 — scoring |
@@ -359,6 +359,66 @@ The ENTER ticket compares build on the same micro-USD contract
   `scripts/blood/parity.ts`. Negative control: making the fixed-floor compare
   inclusive turns 134 of 879 rows red.
 
+### Wallet/reserve compares (F11)
+
+The wallet drawdown, per-pool allocation and SOL-budget resize compares build
+on the same micro-USD contract (`engine/fixed-usd.ts`):
+
+- **Drawdown gate** — `portfolioDrawdownExceeded` (`engine/risk-service.ts`)
+  quantizes `portfolioValueUsd` and `|recentPnlUsd|` once to integer micro-USD
+  and cross-multiplies the ratio (`compareUsdMicroTimes(portfolioMicro, 0.1,
+  lossMicro)`), so no float quotient sits before the strict `> 10%` compare.
+  The finite-data rejection, sign guard and non-positive-portfolio semantics
+  are unchanged; the float ratio remains only for the reasoning string.
+- **Allocation gates** — `withinAllocationCap` cross-multiplies
+  `(size + exposure) ≤ portfolio × pct` over micro-USD integers (no rounded
+  cap before the compare); `allocationCapUsd` / `allocationHeadroomUsd` compute
+  the cap product floored once (`usdToMicroUsdScaledFloor`) and the saturating
+  headroom in micro-USD so validation and clamping share one boundary.
+  `checkPositionSizeGate`, `resolveProposalPositionSize` and
+  `evaluatePerPoolAllocation` all use these helpers, with the entry-floor /
+  dust compares on the micro grid (`usdStrictlyBelow`). Non-finite inputs keep
+  their old fail-closed rejections.
+- **SOL-budget resize and `[wallet-reserve]`** — `usdToLamports`
+  (`engine/entry-sol-budget.ts`) quantizes both the USD amount and the SOL
+  price to micro-USD and computes the ceiling
+  `ceil(usdMicro × 1e9 / solPriceMicro)` in BigInt; `fitEntrySizeToSolBudget`'s
+  closed-form upper bound uses the same integer lamport budget, its
+  min/desired compares are micro-exact, and the `[wallet-reserve]` gate's
+  `neededLamports ≤ entrySolBudgetLamports` is already an exact bigint
+  compare. Non-positive / non-finite amounts or a zero price still fail closed
+  to 0 lamports (floor + wrap only), exactly as before.
+- **Legitimate differences.** Each operand carries the half-micro-USD
+  quantization band: a drawdown sitting exactly at 10% in decimal is not
+  strictly above it (`0.07 / 0.7` is `0.10000000000000002` in float, so the
+  legacy gate fired on an exact 10% drawdown), and sub-micro USD amounts
+  keep their float ordering instead of collapsing to equal zero. For lamports
+  the conversion can differ from the legacy float quotient by the
+  quantization bound `≤ 0.5e-6 USD / SOL` (plus the SOL price's half-micro
+  band and double resolution loss at very large lamport counts), pinned in
+  the sweep.
+- **Equivalence sweep.** `bench/wallet-reserve-exact.test.ts`: 4,000 seeded
+  drawdown points, 4,000 seeded allocation points (cap/headroom/within-cap),
+  3,000 USD-to-lamport points across $0.001..$100,000 and SOL $0.01..$100,000,
+  and 3,000 seeded SOL-budget resizes across SOL $1..$5,000. Integer and
+  legacy float decisions agree everywhere outside the half-micro band; every
+  legitimate difference is asserted inside the band and pinned explicitly.
+- **Blood kernel.** `native/blood/wallet_reserve_kernels.blood` (family
+  `wallet-reserve`) mirrors the drawdown cross-multiply, the allocation
+  cap/headroom/within-cap compares and the Lean `alloc_headroom_c` /
+  `alloc_approved_c` / `alloc_adjusted_c` / `size_gate_c` /
+  `size_gate_adjusted_c` gates, plus the exact lamport ceiling and
+  `estimateEntrySolLamports` shape. Fixtures:
+  `native/blood/fixtures/wallet-reserve-cases.json` (1,237 rows from
+  `scripts/blood/gen-wallet-reserve-fixtures.ts`); the Lean laws are replayed
+  in `native/blood/kernel_tests.blood`, and the parity table compares every
+  emitted field including the allocation/size-gate outputs and string-encoded
+  u64 lamports (lossless above 2^53). Negative controls: making the shared
+  boundary compare inclusive turns 858 of 1,237 rows red, flooring the
+  lamport ceiling turns 278 rows red, and dropping the wSOL wrap buffer turns
+  1,012 rows red.
+
+
 ### Market-gate fee APR / turnover (F12)
 
 The market-gate admission compares build on the shared micro-USD contract
@@ -458,8 +518,8 @@ The two capital-protection EXITs now compare in integers too:
   integer micro-USD (`PoolState.tvlUsdMicro` / `DiscoveredPool.tvlUsdMicro`)
   and the four TVL compares run in integers (see the F8 subsection). The
   residual projection is the half-micro-USD rounding band per quantized
-  amount; F10 (see the F10 subsection) and F12 (see the F12 subsection) build
-  on the same helper, and F11 is expected to as well.
+  amount; F10, F11 and F12 now build on the same helper (see the
+  F10/F11/F12 subsections).
 - **DB USD columns** (`REAL`). `realized_pnl_usd` etc. would need integer cents
   columns (or cents-as-INTEGER migration) to make ledger readback exact.
 - **IL / fee-IL (F1)**. The integer decision kernel (4b) pins the price ratio
@@ -502,12 +562,13 @@ The two capital-protection EXITs now compare in integers too:
   or more float USD values. F10's *compares* are now integer-exact over the
   shared micro-USD contract (`belowEffectiveMinTicket`, the percentage ceiling
   and the dynamic max/lane caps — see the F10 subsection), but the finalized
-  size is still backed by float wallet/TVL/equity readings (F11), so the
+  size is still backed by float wallet/TVL/equity readings (F11), whose
+  compares are now integer-exact too (see the F11 subsection), so the
   projection is the half-micro-USD band on those operands. F5's *comparison*
   is likewise exact over quantized legs while its inputs remain float USD
   prices; F12's fee-APR/turnover compares are now integer-exact too (see the
-  F12 subsection), with ranking intentionally float; F11 is intended to build
-  on the same helper.
+  F12 subsection), with ranking intentionally float.
+
 ## 6. Method
 
 - Inventory came from grepping every comparison in `engine/cycle/*`,
@@ -526,10 +587,12 @@ The two capital-protection EXITs now compare in integers too:
 - The F10 sizing slice's fixture is the seeded equivalence sweep in
   `bench/ticket-sizing-exact.test.ts` and the 879-row
   `native/blood/fixtures/ticket-sizing-cases.json` (`bun run verify:blood`).
+- The F11 wallet/reserve slice's fixture is the seeded equivalence sweep in
+  `bench/wallet-reserve-exact.test.ts` and the 1,237-row
+  `native/blood/fixtures/wallet-reserve-cases.json` (`bun run verify:blood`).
 - The F12 market-gate slice's fixture is the seeded equivalence sweep in
   `bench/market-gate-exact.test.ts` and the 1,033-row
-  `native/blood/fixtures/market-gate-cases.json` (`bun run verify:blood`).
-- The F1 kernel's fixtures are the seeded equivalence suite in
+  `native/blood/fixtures/market-gate-cases.json` (`bun run verify:blood`).- The F1 kernel's fixtures are the seeded equivalence suite in
   `bench/fee-il-exact.test.ts`, `native/blood/fixtures/fee-il-cases.json`
   (241 rows, regenerated by `scripts/blood/gen-fee-il-fixtures.ts`) and the
   `fee-il` family in `scripts/blood/parity.ts`.

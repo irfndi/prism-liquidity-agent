@@ -60,6 +60,7 @@ import {
   dynamicMaxEntrySizeUsd,
 } from "../../engine/entry-sizing.js";
 import { applyEntryPercentageCeiling } from "../../engine/cycle/program-policy.js";
+import { walletReserve } from "./parity-wallet-reserve.js";
 import {
   compareUsdMicroTimes,
   usdAboveScaledThreshold,
@@ -1186,8 +1187,6 @@ const ticketSizing = {
   },
 };
 
-// ─── Family: exit-impact entry gate (integer-exact) ─────────────────────────
-
 const exitImpactCase = z.object({
   name: z.string(),
   quoted_output_atomic: z.number(),
@@ -1806,6 +1805,7 @@ const FAMILIES = [
   binUtilization,
   tvlThreshold,
   ticketSizing,
+  walletReserve,
   marketGate,
   exitImpact,
   capital,

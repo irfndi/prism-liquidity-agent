@@ -13,6 +13,13 @@ import { stopLossBreached } from "./capital-exit-guards.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { isScaleInRebalance } from "./launch-position.js";
 import { assertFinitePositive } from "./invariants.js";
+import {
+  compareUsdMicroTimes,
+  microUsdToUsd,
+  usdMicroLessThan,
+  usdToMicroUsd,
+  usdToMicroUsdScaledFloor,
+} from "./fixed-usd.js";
 
 /** Finite guard for gate 6 inputs (size/portfolio/exposure/cap/floor). */
 function positionSizeDataFinite(
@@ -34,6 +41,166 @@ function positionSizeDataFinite(
 /** Effective entry-size dust floor for a risk config (micro profiles may lower it). */
 function entryFloorFor(riskConfig: RiskConfig): number {
   return riskConfig.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
+}
+
+/** Strict USD "below" compare over micro-USD; fallback to the float compare
+ *  when either operand is non-finite. */
+function usdStrictlyBelow(valueUsd: number, thresholdUsd: number): boolean {
+  const valueMicro = usdToMicroUsd(valueUsd);
+  const thresholdMicro = usdToMicroUsd(thresholdUsd);
+  if (valueMicro !== null && thresholdMicro !== null) {
+    // Sub-micro positive values collapse to 0 micro-USD; keep their float
+    // ordering instead of reading two distinct amounts as equal.
+    if (valueMicro === 0n && thresholdMicro === 0n && valueUsd !== thresholdUsd) {
+      return valueUsd < thresholdUsd;
+    }
+    return usdMicroLessThan(valueMicro, thresholdMicro);
+  }
+  return valueUsd < thresholdUsd;
+}
+
+/** Smaller of two USD amounts on the micro-USD grid; float fallback when
+ *  non-finite. */
+function quantizedMinUsd(a: number, b: number): number {
+  const aMicro = usdToMicroUsd(a);
+  const bMicro = usdToMicroUsd(b);
+  if (aMicro !== null && bMicro !== null) {
+    return microUsdToUsd(aMicro < bMicro ? aMicro : bMicro);
+  }
+  return Math.min(a, b);
+}
+
+/** Quantized `portfolioValueUsd × maxAllocationPct` cap in USD (floored once
+ *  on the micro-USD grid so it never exceeds the exact cross-multiplied
+ *  boundary; float product only when non-finite). */
+export function allocationCapUsd(portfolioValueUsd: number, maxAllocationPct: number): number {
+  const capMicro = usdToMicroUsdScaledFloor(portfolioValueUsd, maxAllocationPct);
+  if (capMicro === null) return portfolioValueUsd * maxAllocationPct;
+  return microUsdToUsd(capMicro);
+}
+
+/** Remaining per-pool allocation headroom in USD, `max(cap − exposure, 0)`,
+ *  computed in exact micro-USD with the floored cap so a clamped adjusted
+ *  size shares `withinAllocationCap`'s exact boundary. */
+export function allocationHeadroomUsd(
+  portfolioValueUsd: number,
+  maxAllocationPct: number,
+  existingExposureUsd: number,
+): number {
+  const capMicro = usdToMicroUsdScaledFloor(portfolioValueUsd, maxAllocationPct);
+  const exposureMicro = usdToMicroUsd(existingExposureUsd);
+  if (capMicro === null || exposureMicro === null) {
+    return Math.max(portfolioValueUsd * maxAllocationPct - existingExposureUsd, 0);
+  }
+  const headroom = capMicro - exposureMicro;
+  return microUsdToUsd(headroom > 0n ? headroom : 0n);
+}
+
+/** Exact `size + exposure ≤ portfolio × pct` over micro-USD, cross-multiplied
+ *  in integer arithmetic (`portfolioMicro × pct ? (size + exposure)Micro`) so
+ *  no float quotient or product rounding sits before the compare. */
+export function withinAllocationCap(
+  sizeUsd: number,
+  portfolioValueUsd: number,
+  maxAllocationPct: number,
+  existingExposureUsd: number,
+): boolean {
+  const sizeMicro = usdToMicroUsd(sizeUsd);
+  const portfolioMicro = usdToMicroUsd(portfolioValueUsd);
+  const exposureMicro = usdToMicroUsd(existingExposureUsd);
+  if (sizeMicro !== null && portfolioMicro !== null && exposureMicro !== null) {
+    const cmp = compareUsdMicroTimes(portfolioMicro, maxAllocationPct, sizeMicro + exposureMicro);
+    if (cmp !== null) {
+      if (
+        sizeMicro + exposureMicro === 0n &&
+        portfolioMicro === 0n &&
+        (sizeUsd > 0 || existingExposureUsd > 0 || portfolioValueUsd > 0)
+      ) {
+        return sizeUsd <= Math.max(portfolioValueUsd * maxAllocationPct - existingExposureUsd, 0);
+      }
+      return cmp !== -1;
+    }
+  }
+  return sizeUsd <= Math.max(portfolioValueUsd * maxAllocationPct - existingExposureUsd, 0);
+}
+
+export interface SizeGateVerdict {
+  /** 0 approve unchanged, 1 approve adjusted to headroom, 2 reject. */
+  readonly code: 0 | 1 | 2;
+  /** Effective size in micro-USD (size for code 0, headroom for code 1, 0 on reject). */
+  readonly adjustedMicro: bigint;
+}
+
+/** Gate-6 verdict over the shared micro-USD helpers, mirroring the kernel's
+ *  `size_gate` branch order: zero size, floor, finite data, exact headroom
+ *  fit, filled-cap rejection, dust clamp. */
+interface SizeGateInput {
+  readonly applies: boolean;
+  readonly finiteOk: boolean;
+  readonly sizeUsd: number;
+  readonly floorUsd: number;
+  readonly portfolioValueUsd: number;
+  readonly maxAllocationPct: number;
+  readonly existingExposureUsd: number;
+}
+
+const SIZE_GATE_REJECT: SizeGateVerdict = { code: 2, adjustedMicro: 0n };
+
+function sizeGateHeadroomMicro(input: SizeGateInput): bigint | null {
+  const headroomUsd = allocationHeadroomUsd(
+    input.portfolioValueUsd,
+    input.maxAllocationPct,
+    input.existingExposureUsd,
+  );
+  if (usdStrictlyBelow(headroomUsd, input.floorUsd)) return null;
+  const headroomMicro = usdToMicroUsd(headroomUsd);
+  return headroomMicro !== null && headroomMicro > 0n ? headroomMicro : null;
+}
+
+export function sizeGateVerdict(input: SizeGateInput): SizeGateVerdict {
+  const sizeMicro = usdToMicroUsd(input.sizeUsd);
+  if (!input.applies) return { code: 0, adjustedMicro: sizeMicro ?? 0n };
+  if (sizeMicro === null || sizeMicro === 0n) return SIZE_GATE_REJECT;
+  if (usdStrictlyBelow(input.sizeUsd, input.floorUsd) || !input.finiteOk) {
+    return SIZE_GATE_REJECT;
+  }
+  if (
+    withinAllocationCap(
+      input.sizeUsd,
+      input.portfolioValueUsd,
+      input.maxAllocationPct,
+      input.existingExposureUsd,
+    )
+  ) {
+    return { code: 0, adjustedMicro: sizeMicro };
+  }
+  const headroomMicro = sizeGateHeadroomMicro(input);
+  return headroomMicro === null ? SIZE_GATE_REJECT : { code: 1, adjustedMicro: headroomMicro };
+}
+
+/** Integer-exact portfolio drawdown gate predicate (money-float audit F11):
+ *  strictly more than `maxDrawdownPct` of portfolio value lost. Both operands
+ *  are quantized once to integer micro-USD and cross-multiplied
+ *  (`portfolioMicro × pct ? lossMicro`), with no float quotient before the
+ *  compare. Non-finite / non-positive inputs never breach (the caller's
+ *  finite-data guard owns the fail-closed rejection). */
+export function portfolioDrawdownExceeded(
+  portfolioValueUsd: number,
+  recentPnlUsd: number,
+  maxDrawdownPct = 0.1,
+): boolean {
+  if (
+    !Number.isFinite(portfolioValueUsd) ||
+    !Number.isFinite(recentPnlUsd) ||
+    !Number.isFinite(maxDrawdownPct)
+  ) {
+    return false;
+  }
+  if (portfolioValueUsd <= 0 || recentPnlUsd >= 0 || maxDrawdownPct <= 0) return false;
+  const portfolioMicro = usdToMicroUsd(portfolioValueUsd);
+  const lossMicro = usdToMicroUsd(Math.abs(recentPnlUsd));
+  if (portfolioMicro === null || lossMicro === null) return false;
+  return compareUsdMicroTimes(portfolioMicro, maxDrawdownPct, lossMicro) === -1;
 }
 
 export interface RiskConfig {
@@ -207,14 +374,12 @@ function checkDrawdownGate(decision: AgentDecision, ctx: RiskContext): RiskResul
       reason: "Portfolio drawdown data is not finite — pausing new entries",
     };
   }
-  if (ctx.portfolioValueUsd > 0) {
+  if (portfolioDrawdownExceeded(ctx.portfolioValueUsd, ctx.recentPnlUsd)) {
     const drawdownPct = Math.abs(ctx.recentPnlUsd) / ctx.portfolioValueUsd;
-    if (ctx.recentPnlUsd < 0 && drawdownPct > 0.1) {
-      return {
-        approved: false,
-        reason: `Portfolio drawdown ${(drawdownPct * 100).toFixed(1)}% exceeds 10% — pausing new entries`,
-      };
-    }
+    return {
+      approved: false,
+      reason: `Portfolio drawdown ${(drawdownPct * 100).toFixed(1)}% exceeds 10% — pausing new entries`,
+    };
   }
   return null;
 }
@@ -280,7 +445,7 @@ function checkPositionSizeGate(
   // headroom clamp below). Keeping this BEFORE the finite/non-positive guards
   // also preserves the AX-P branch order: dust and -Infinity sizes reject here
   // with "is below the", matching the Lean size_gate_c kernel.
-  if (decision.positionSizeUsd < entryFloorUsd) {
+  if (usdStrictlyBelow(decision.positionSizeUsd, entryFloorUsd)) {
     return {
       approved: false,
       reason:
@@ -318,11 +483,22 @@ function checkPositionSizeGate(
       reason: "Position size or portfolio data is not finite — refusing entry",
     };
   }
-  const maxSize = Math.max(ctx.portfolioValueUsd * capPct - existingPoolExposureUsd, 0);
-  if (decision.positionSizeUsd <= maxSize) {
+  if (
+    withinAllocationCap(
+      decision.positionSizeUsd,
+      ctx.portfolioValueUsd,
+      capPct,
+      existingPoolExposureUsd,
+    )
+  ) {
     return null;
   }
-  if (maxSize <= 0) {
+  const adjustedSizeUsd = allocationHeadroomUsd(
+    ctx.portfolioValueUsd,
+    capPct,
+    existingPoolExposureUsd,
+  );
+  if (adjustedSizeUsd <= 0) {
     return {
       approved: false,
       reason:
@@ -330,13 +506,12 @@ function checkPositionSizeGate(
         `${(capPct * 100).toFixed(0)}% per-pool allocation cap`,
     };
   }
-  const adjustedSizeUsd = maxSize;
   // A clamped-to-headroom size below the entry floor is dust, not an
   // entry: approving it creates a position that can never pay its way
   // (and previously produced $0.26 residual positions that churned the
   // trailing stop and occupied per-pool slots). Reject instead of
   // approving a sub-floor clamp.
-  if (adjustedSizeUsd < entryFloorUsd) {
+  if (usdStrictlyBelow(adjustedSizeUsd, entryFloorUsd)) {
     return {
       approved: false,
       reason:
@@ -675,8 +850,11 @@ function resolveProposalPositionSize(
   if (!Number.isFinite(proposal.positionSizeUsd) || proposal.positionSizeUsd < 0) {
     return { approved: false, reason: "positionSizeUsd must be a finite non-negative number" };
   }
-  const agentMaxSizeUsd = ctx.portfolioValueUsd * config.agentProposalMaxPositionSizePct;
-  const perPoolCapUsd = ctx.portfolioValueUsd * config.maxPerPoolAllocationPct;
+  const agentMaxSizeUsd = allocationCapUsd(
+    ctx.portfolioValueUsd,
+    config.agentProposalMaxPositionSizePct,
+  );
+  const perPoolCapUsd = allocationCapUsd(ctx.portfolioValueUsd, config.maxPerPoolAllocationPct);
   const cappedSizeUsd = Math.min(proposal.positionSizeUsd, agentMaxSizeUsd, perPoolCapUsd);
   if (proposal.action === "ENTER") {
     const allocationResult = evaluatePerPoolAllocation({
@@ -1090,9 +1268,16 @@ export function evaluatePerPoolAllocation(input: PerPoolAllocationInput): PerPoo
     };
   }
 
-  const perPoolCapUsd = Math.max(input.portfolioValueUsd * input.maxPerPoolAllocationPct, 0);
-  const headroomUsd = Math.max(perPoolCapUsd - existingPoolExposureUsd, 0);
-  const adjusted = Math.min(input.proposedDepositUsd, headroomUsd);
+  const perPoolCapUsd = Math.max(
+    allocationCapUsd(input.portfolioValueUsd, input.maxPerPoolAllocationPct),
+    0,
+  );
+  const headroomUsd = allocationHeadroomUsd(
+    input.portfolioValueUsd,
+    input.maxPerPoolAllocationPct,
+    existingPoolExposureUsd,
+  );
+  const adjusted = quantizedMinUsd(input.proposedDepositUsd, headroomUsd);
 
   if (adjusted <= 0) {
     return {

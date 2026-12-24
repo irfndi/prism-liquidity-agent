@@ -54,7 +54,6 @@
     "engine/entry-backoff.ts::isInsufficientTokenBalanceError",
     "engine/entry-prep-service.ts::computeUsdcInputAtomic",
     "engine/entry-range-guard.ts::MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS",
-    "engine/entry-sol-budget.ts::usdToLamports",
     "engine/error-reporter.ts::ErrorReporter",
     "engine/error-reporter.ts::createErrorReporter",
     "engine/execution-reality.ts::entryOverheadUsd",

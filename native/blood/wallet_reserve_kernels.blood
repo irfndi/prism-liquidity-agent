@@ -1,0 +1,457 @@
+// Wallet/reserve integer comparison kernels (money-float audit F11).
+//
+// Three oracles must agree:
+// - TS oracle: `portfolioDrawdownExceeded` / `allocationCapUsd` /
+//   `allocationHeadroomUsd` / `withinAllocationCap` in `engine/risk-service.ts`
+//   and `usdToLamports` / `estimateEntrySolLamports` in
+//   `engine/entry-sol-budget.ts` (the production gates compare micro-USD and
+//   exact lamports)
+// - Lean twin: `alloc_headroom_c`, `alloc_approved_c`, `alloc_adjusted_c`,
+//   `size_gate_c` and `size_gate_adjusted_c` in
+//   `native/lean/PrismFormal/Kernels.lean` (unit-generic Nat arithmetic; the
+//   kernel tests replay the named laws)
+// - this file
+//
+// Domain: USD operands are non-negative integer micro-USD (1 unit = 1e-6 USD,
+// `engine/fixed-usd.ts`); allocation/drawdown thresholds are integer ppm
+// (1e-6 of the portfolio; 100_000 = 10%). Percentage products round once to
+// the nearest micro-USD, ties away from zero, matching `usdToMicroUsdScaled`;
+// the drawdown and cap compares cross-multiply exactly without intermediate
+// overflow. SOL price is micro-USD per SOL; lamport results must fit u64.
+namespace wallet_reserve_kernels
+
+const PPM: u64 = 1_000_000
+const LAMPORTS_PER_SOL: u64 = 1_000_000_000
+
+/// Exact `share * ppm > whole * 1e6` via a split quotient/remainder, so no
+/// intermediate product overflows u64 for whole <= 1e15 micro-USD.
+fn share_exceeds(share_micro: u64, whole_micro: u64, ppm: u64) -> bool {
+    let q = whole_micro / PPM
+    let r = whole_micro % PPM
+    share_micro > q * ppm + (r * ppm) / PPM
+}
+
+/// Portfolio drawdown gate: a strict loss above `threshold_ppm` of the
+/// portfolio (`portfolioDrawdownExceeded`). Zero inputs / zero threshold
+/// never breach.
+pub fn drawdown_blocks(portfolio_micro: u64, loss_micro: u64, threshold_ppm: u64) -> bool {
+    portfolio_micro > 0 &&
+        loss_micro > 0 &&
+        threshold_ppm > 0 &&
+        share_exceeds(loss_micro, portfolio_micro, threshold_ppm)
+}
+
+/// Floored `amount_micro * pct_ppm / 1_000_000` (`usdToMicroUsdScaledFloor`),
+/// the boundary shared with the exact cross-multiplied cap compare.
+pub fn scaled_pct_micro(amount_micro: u64, pct_ppm: u64) -> u64 {
+    let q = amount_micro / PPM
+    let r = amount_micro % PPM
+    q * pct_ppm + (r * pct_ppm) / PPM
+}
+
+/// Saturating `max(cap - exposure, 0)` (Lean `alloc_headroom_c`).
+pub fn alloc_headroom(cap_micro: u64, exposure_micro: u64) -> u64 {
+    if cap_micro > exposure_micro {
+        cap_micro - exposure_micro
+    } else {
+        0
+    }
+}
+
+/// The per-pool allocation cap `floor(portfolio × pct)`.
+pub fn allocation_cap_micro(portfolio_micro: u64, allocation_ppm: u64) -> u64 {
+    scaled_pct_micro(portfolio_micro, allocation_ppm)
+}
+
+/// Remaining per-pool allocation headroom in micro-USD.
+pub fn allocation_headroom_micro(
+    portfolio_micro: u64,
+    allocation_ppm: u64,
+    exposure_micro: u64,
+) -> u64 {
+    wallet_reserve_kernels.alloc_headroom(
+        wallet_reserve_kernels.allocation_cap_micro(portfolio_micro, allocation_ppm),
+        exposure_micro,
+    )
+}
+
+/// Exact `size + exposure <= portfolio × pct` (no rounded cap before compare).
+pub fn within_allocation_cap(
+    size_micro: u64,
+    portfolio_micro: u64,
+    allocation_ppm: u64,
+    exposure_micro: u64,
+) -> bool {
+    !wallet_reserve_kernels.share_exceeds(
+        size_micro + exposure_micro,
+        portfolio_micro,
+        allocation_ppm,
+    )
+}
+
+/// `evaluatePerPoolAllocation` verdict (Lean `alloc_approved_c`): count caps,
+/// finite inputs, then a non-zero adjusted deposit.
+pub fn alloc_approved(
+    pool_count: u64,
+    max_per_pool: u64,
+    total_open: u64,
+    max_open: u64,
+    finite_ok: bool,
+    proposed_micro: u64,
+    cap_micro: u64,
+    exposure_micro: u64,
+) -> bool {
+    if max_per_pool <= pool_count {
+        return false
+    }
+    if max_open <= total_open {
+        return false
+    }
+    if !finite_ok {
+        return false
+    }
+    let headroom = wallet_reserve_kernels.alloc_headroom(cap_micro, exposure_micro)
+    let adjusted = if proposed_micro < headroom { proposed_micro } else { headroom }
+    adjusted > 0
+}
+
+/// Approved deposit in micro-USD (Lean `alloc_adjusted_c`): min(proposed,
+/// headroom) on approval, else 0.
+pub fn alloc_adjusted(
+    pool_count: u64,
+    max_per_pool: u64,
+    total_open: u64,
+    max_open: u64,
+    finite_ok: bool,
+    proposed_micro: u64,
+    cap_micro: u64,
+    exposure_micro: u64,
+) -> u64 {
+    if wallet_reserve_kernels.alloc_approved(
+        pool_count,
+        max_per_pool,
+        total_open,
+        max_open,
+        finite_ok,
+        proposed_micro,
+        cap_micro,
+        exposure_micro,
+    ) {
+        let headroom = wallet_reserve_kernels.alloc_headroom(cap_micro, exposure_micro)
+        if proposed_micro < headroom { proposed_micro } else { headroom }
+    } else {
+        0
+    }
+}
+
+/// Gate-6 position-size verdict (Lean `size_gate_c`): 0 approve unchanged,
+/// 1 approve adjusted to headroom, 2 reject. `mode`: 0 = not applicable,
+/// 1 = applicable with finite data, 2 = applicable with non-finite data.
+pub fn size_gate(
+    mode: u64,
+    size_micro: u64,
+    floor_micro: u64,
+    portfolio_micro: u64,
+    allocation_ppm: u64,
+    exposure_micro: u64,
+) -> u64 {
+    if mode == 0 {
+        return 0
+    }
+    if size_micro == 0 {
+        return 2
+    }
+    if size_micro < floor_micro {
+        return 2
+    }
+    if mode != 1 {
+        return 2
+    }
+    if wallet_reserve_kernels.within_allocation_cap(
+        size_micro,
+        portfolio_micro,
+        allocation_ppm,
+        exposure_micro,
+    ) {
+        return 0
+    }
+    let headroom = wallet_reserve_kernels.allocation_headroom_micro(
+        portfolio_micro,
+        allocation_ppm,
+        exposure_micro,
+    )
+    if headroom == 0 {
+        return 2
+    }
+    if headroom < floor_micro {
+        return 2
+    }
+    1
+}
+
+/// Effective size in micro-USD (Lean `size_gate_adjusted_c`).
+pub fn size_gate_adjusted(
+    mode: u64,
+    size_micro: u64,
+    floor_micro: u64,
+    portfolio_micro: u64,
+    allocation_ppm: u64,
+    exposure_micro: u64,
+) -> u64 {
+    let verdict = wallet_reserve_kernels.size_gate(
+        mode,
+        size_micro,
+        floor_micro,
+        portfolio_micro,
+        allocation_ppm,
+        exposure_micro,
+    )
+    if verdict == 0 {
+        return size_micro
+    }
+    if verdict == 1 {
+        return wallet_reserve_kernels.allocation_headroom_micro(
+            portfolio_micro,
+            allocation_ppm,
+            exposure_micro,
+        )
+    }
+    0
+}
+
+/// Ceiling `ceil(usd_micro × 1e9 / sol_micro)` without intermediate overflow
+/// (64-bit long division loop). Zero on either side returns 0 (fail closed).
+pub fn usd_to_lamports_micro(usd_micro: u64, sol_micro: u64) -> u64 {
+    if usd_micro == 0 || sol_micro == 0 {
+        return 0
+    }
+    let q = usd_micro / sol_micro
+    let r = usd_micro % sol_micro
+    let acc: u64 = 0
+    let rem: u64 = 0
+    for i in 0..64 {
+        let shift = 63 - i
+        let bit = (LAMPORTS_PER_SOL >> shift) & 1
+        let add = if bit == 1 { r } else { 0 }
+        let t = rem * 2 + add
+        acc = acc * 2 + t / sol_micro
+        rem = t % sol_micro
+    }
+    let floor = q * LAMPORTS_PER_SOL + acc
+    if rem > 0 { floor + 1 } else { floor }
+}
+
+/// Scaled USD leg the entry estimate converts: `size × legFraction × 1.01`,
+/// rounded once to micro-USD (101/100 full, 505/1000 half, 0 none).
+/// `flags` bit 0 = sol-funded, bit 1 = pool has a native SOL leg.
+pub fn entry_leg_usd_micro(size_micro: u64, flags: u64) -> u64 {
+    let sol_funded = (flags & 1) == 1
+    let pool_has_sol_leg = (flags & 2) == 2
+    if sol_funded {
+        (size_micro * 101 + 50) / 100
+    } else if pool_has_sol_leg {
+        (size_micro * 505 + 500) / 1000
+    } else {
+        0
+    }
+}
+
+/// `estimateEntrySolLamports`: floor + worst-case SOL leg + wSOL wrap buffer.
+pub fn entry_sol_lamports(
+    size_micro: u64,
+    sol_micro: u64,
+    flags: u64,
+    min_entry_lamports: u64,
+    wrap_lamports: u64,
+) -> u64 {
+    let leg = wallet_reserve_kernels.entry_leg_usd_micro(size_micro, flags)
+    let leg_lamports = wallet_reserve_kernels.usd_to_lamports_micro(leg, sol_micro)
+    let wrap = if (flags & 2) == 2 { wrap_lamports } else { 0 }
+    min_entry_lamports + leg_lamports + wrap
+}
+
+/// `[wallet-reserve]` fit compare: the estimated entry needs no more lamports
+/// than the free SOL budget.
+pub fn entry_fits_sol_budget(
+    size_micro: u64,
+    sol_micro: u64,
+    flags: u64,
+    min_entry_lamports: u64,
+    wrap_lamports: u64,
+    free_sol_lamports: u64,
+) -> bool {
+    wallet_reserve_kernels.entry_sol_lamports(
+        size_micro,
+        sol_micro,
+        flags,
+        min_entry_lamports,
+        wrap_lamports,
+    ) <= free_sol_lamports
+}
+
+@derive(std.Json)
+pub struct WalletReserveCase {
+    pub name: str,
+    pub portfolio_micro: u64,
+    pub loss_micro: u64,
+    pub drawdown_ppm: u64,
+    pub size_micro: u64,
+    pub exposure_micro: u64,
+    pub allocation_ppm: u64,
+    pub usd_micro: u64,
+    pub sol_price_micro: u64,
+    pub entry_size_micro: u64,
+    pub entry_sol_price_micro: u64,
+    pub sol_funded: bool,
+    pub pool_has_sol_leg: bool,
+    pub min_entry_lamports: u64,
+    pub wrap_lamports: u64,
+    pub free_sol_lamports: u64,
+    pub floor_micro: u64,
+    pub pool_count: u64,
+    pub max_per_pool: u64,
+    pub total_open: u64,
+    pub max_open: u64,
+    pub gate_mode: u64,
+    pub expected_drawdown_blocks: bool,
+    pub expected_within_cap: bool,
+    pub expected_cap_micro: u64,
+    pub expected_headroom_micro: u64,
+    pub expected_lamports: str,
+    pub expected_entry_lamports: str,
+    pub expected_entry_fits: bool,
+    pub expected_alloc_ok: bool,
+    pub expected_alloc_adjusted_micro: u64,
+    pub expected_size_verdict: u64,
+    pub expected_size_adjusted_micro: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<WalletReserveCase>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: WalletReserveCase, mut out: std.bytes.Bytes) {
+    let drawdown = wallet_reserve_kernels.drawdown_blocks(
+        c.portfolio_micro,
+        c.loss_micro,
+        c.drawdown_ppm,
+    )
+    let within = wallet_reserve_kernels.within_allocation_cap(
+        c.size_micro,
+        c.portfolio_micro,
+        c.allocation_ppm,
+        c.exposure_micro,
+    )
+    let cap = wallet_reserve_kernels.allocation_cap_micro(c.portfolio_micro, c.allocation_ppm)
+    let headroom = wallet_reserve_kernels.allocation_headroom_micro(
+        c.portfolio_micro,
+        c.allocation_ppm,
+        c.exposure_micro,
+    )
+    let lamports = wallet_reserve_kernels.usd_to_lamports_micro(c.usd_micro, c.sol_price_micro)
+    let flags = (if c.sol_funded { 1 } else { 0 }) + (if c.pool_has_sol_leg { 2 } else { 0 })
+    let entry = wallet_reserve_kernels.entry_sol_lamports(
+        c.entry_size_micro,
+        c.entry_sol_price_micro,
+        flags,
+        c.min_entry_lamports,
+        c.wrap_lamports,
+    )
+    let fits = wallet_reserve_kernels.entry_fits_sol_budget(
+        c.entry_size_micro,
+        c.entry_sol_price_micro,
+        flags,
+        c.min_entry_lamports,
+        c.wrap_lamports,
+        c.free_sol_lamports,
+    )
+    let alloc_ok = wallet_reserve_kernels.alloc_approved(
+        c.pool_count,
+        c.max_per_pool,
+        c.total_open,
+        c.max_open,
+        c.gate_mode == 1,
+        c.size_micro,
+        cap,
+        c.exposure_micro,
+    )
+    let alloc_adjusted = wallet_reserve_kernels.alloc_adjusted(
+        c.pool_count,
+        c.max_per_pool,
+        c.total_open,
+        c.max_open,
+        c.gate_mode == 1,
+        c.size_micro,
+        cap,
+        c.exposure_micro,
+    )
+    let verdict = wallet_reserve_kernels.size_gate(
+        c.gate_mode,
+        c.size_micro,
+        c.floor_micro,
+        c.portfolio_micro,
+        c.allocation_ppm,
+        c.exposure_micro,
+    )
+    let size_adjusted = wallet_reserve_kernels.size_gate_adjusted(
+        c.gate_mode,
+        c.size_micro,
+        c.floor_micro,
+        c.portfolio_micro,
+        c.allocation_ppm,
+        c.exposure_micro,
+    )
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"drawdown_blocks\":")
+    push_bool(mut out, drawdown)
+    out.push_str(",\"within_cap\":")
+    push_bool(mut out, within)
+    out.push_str(",\"cap_micro\":")
+    out.push_u64(cap)
+    out.push_str(",\"headroom_micro\":")
+    out.push_u64(headroom)
+    out.push_str(",\"lamports\":\"")
+    out.push_u64(lamports)
+    out.push_str("\",\"entry_lamports\":\"")
+    out.push_u64(entry)
+    out.push_str("\"")
+    out.push_str(",\"entry_fits\":")
+    push_bool(mut out, fits)
+    out.push_str(",\"alloc_ok\":")
+    push_bool(mut out, alloc_ok)
+    out.push_str(",\"alloc_adjusted_micro\":")
+    out.push_u64(alloc_adjusted)
+    out.push_str(",\"size_verdict\":")
+    out.push_u64(verdict)
+    out.push_str(",\"size_adjusted_micro\":")
+    out.push_u64(size_adjusted)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
