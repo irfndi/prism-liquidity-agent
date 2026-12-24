@@ -649,6 +649,8 @@ const lpScoreFields = {
   activeScope: optional(field("object")),
   policyCoverage: optional(field("object")),
   calibration: optional(field("object")),
+  // Additive in schema v1: per-dimension lever audit + ranked backlog.
+  levers: optional(field("object")),
   snapshotComparisons: optional(arr()),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
