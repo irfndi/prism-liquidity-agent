@@ -10,7 +10,6 @@ import {
   formatUtcClock,
   formatUtcSessionWindow,
   isWithinUtcSessionWindow,
-  normalizeUtcSessionWindow,
 } from "../engine/entry-session-gate.js";
 import { exitQuoteVsMark } from "../engine/exit-quote-mark.js";
 import { capExitBeforeVolatility } from "../engine/position-loss-cap.js";
@@ -42,7 +41,7 @@ function utcMs(hour: number, minute = 0): number {
 
 describe("UTC session window", () => {
   it("blocks the default 00:00-08:00 UTC window and admits outside hours", () => {
-    const window = normalizeUtcSessionWindow(0, 8);
+    const window = { startHourUtc: 0, endHourUtc: 8 };
     expect(isWithinUtcSessionWindow(utcMs(0, 0), window)).toBe(true);
     expect(isWithinUtcSessionWindow(utcMs(3, 17), window)).toBe(true);
     expect(isWithinUtcSessionWindow(utcMs(7, 59), window)).toBe(true);
@@ -52,17 +51,17 @@ describe("UTC session window", () => {
   });
 
   it("wraps a midnight-crossing window and treats start == end as empty", () => {
-    const wrapped = normalizeUtcSessionWindow(22, 6);
+    const wrapped = { startHourUtc: 22, endHourUtc: 6 };
     expect(isWithinUtcSessionWindow(utcMs(23), wrapped)).toBe(true);
     expect(isWithinUtcSessionWindow(utcMs(2), wrapped)).toBe(true);
     expect(isWithinUtcSessionWindow(utcMs(6), wrapped)).toBe(false);
     expect(isWithinUtcSessionWindow(utcMs(14), wrapped)).toBe(false);
-    const empty = normalizeUtcSessionWindow(4, 4);
+    const empty = { startHourUtc: 4, endHourUtc: 4 };
     expect(isWithinUtcSessionWindow(utcMs(4), empty)).toBe(false);
   });
 
   it("treats end hour 24 as running to midnight and formats the window/clock", () => {
-    const toMidnight = normalizeUtcSessionWindow(22, 24);
+    const toMidnight = { startHourUtc: 22, endHourUtc: 24 };
     expect(isWithinUtcSessionWindow(utcMs(23, 30), toMidnight)).toBe(true);
     expect(isWithinUtcSessionWindow(utcMs(0, 30), toMidnight)).toBe(false);
     expect(formatUtcSessionWindow({ startHourUtc: 0, endHourUtc: 8 })).toBe("00:00-08:00 UTC");

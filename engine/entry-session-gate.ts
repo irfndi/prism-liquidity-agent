@@ -16,10 +16,7 @@ export interface UtcSessionWindow {
 const HOUR_MS = 3_600_000;
 
 /** Clamp a configured window: start in [0,23], end in [0,24], integers. */
-export function normalizeUtcSessionWindow(
-  startHourUtc: number,
-  endHourUtc: number,
-): UtcSessionWindow {
+function normalizeUtcSessionWindow(startHourUtc: number, endHourUtc: number): UtcSessionWindow {
   const start = Number.isFinite(startHourUtc)
     ? Math.min(23, Math.max(0, Math.floor(startHourUtc)))
     : 0;
