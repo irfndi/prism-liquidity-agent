@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import {
   processSettlementJobs,
   settlementQuoteShortfallPct,
+  settlementShortfallBlocks,
   type SettlementProcessorInput,
 } from "../engine/autonomous-runtime.js";
 import { SOL_MINT } from "../engine/constants.js";
@@ -239,6 +240,87 @@ describe("settlement quote shortfall (pure)", () => {
       solPriceUsd: SOL_PRICE,
     });
     expect(pct).toBe(0);
+  });
+});
+
+describe("settlement shortfall integer guard (integer-compared)", () => {
+  const fieldInput = {
+    amountAtomic: FULL,
+    decimals: DECIMALS,
+    inputPriceUsd: TOKEN_PRICE,
+    solPriceUsd: SOL_PRICE,
+  };
+
+  it("blocks the 15.7% field quote at the 5% cap and passes an in-cap quote", () => {
+    expect(
+      settlementShortfallBlocks({ ...fieldInput, outAmountAtomic: 252_900_000n, maxBps: 500 }),
+    ).toBe(true);
+    // $30 spot quoted $29.10 → 3.0% shortfall ≤ 5%.
+    expect(
+      settlementShortfallBlocks({ ...fieldInput, outAmountAtomic: 291_000_000n, maxBps: 500 }),
+    ).toBe(false);
+  });
+
+  it("is exact at the cap boundary: exactly 5% does not block, 5% + 1 cent does", () => {
+    // $30 spot, $28.50 quoted = exactly 5000 bps shortfall → not strictly above 500.
+    expect(
+      settlementShortfallBlocks({ ...fieldInput, outAmountAtomic: 285_000_000n, maxBps: 500 }),
+    ).toBe(false);
+    expect(
+      settlementShortfallBlocks({ ...fieldInput, outAmountAtomic: 284_999_999n, maxBps: 500 }),
+    ).toBe(true);
+  });
+
+  it("fails open on an unpriceable leg and never blocks a quote at or above spot", () => {
+    expect(
+      settlementShortfallBlocks({
+        ...fieldInput,
+        inputPriceUsd: 0,
+        outAmountAtomic: 252_900_000n,
+        maxBps: 500,
+      }),
+    ).toBe(false);
+    expect(
+      settlementShortfallBlocks({ ...fieldInput, outAmountAtomic: 400_000_000n, maxBps: 500 }),
+    ).toBe(false);
+  });
+
+  it("agrees with the float shortfall comparison across a seeded fixture sweep", () => {
+    let state = 0x9e3779b9;
+    const next = (): number => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state / 4294967296;
+    };
+    const capsPct = [0.5, 1, 2, 3, 5, 10, 25, 50] as const;
+    for (let i = 0; i < 600; i++) {
+      const decimals = Math.floor(next() * 7);
+      const tokens = 1 + Math.floor(next() * 1_000_000);
+      const amountAtomic = BigInt(tokens) * 10n ** BigInt(decimals);
+      const inputPriceUsd = 10 ** (-6 + next() * 6);
+      const solPriceUsd = 80 + next() * 120;
+      const shortfall = next() * 0.3;
+      const spotUsd = (Number(amountAtomic) / 10 ** decimals) * inputPriceUsd;
+      const outAmountAtomic = BigInt(Math.floor(((spotUsd * (1 - shortfall)) / solPriceUsd) * 1e9));
+      const pct = settlementQuoteShortfallPct({
+        amountAtomic,
+        decimals,
+        inputPriceUsd,
+        outAmountAtomic,
+        solPriceUsd,
+      });
+      for (const cap of capsPct) {
+        const floatBlocks = pct > cap / 100;
+        const intBlocks = settlementShortfallBlocks({
+          amountAtomic,
+          decimals,
+          inputPriceUsd,
+          outAmountAtomic,
+          solPriceUsd,
+          maxBps: Math.round(cap * 100),
+        });
+        expect(intBlocks, `i=${i} cap=${cap} pct=${pct}`).toBe(floatBlocks);
+      }
+    }
   });
 });
 

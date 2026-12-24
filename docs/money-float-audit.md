@@ -1,0 +1,163 @@
+# Money float audit: where the engine crosses from integers to JS floats
+
+Status: audit of the TypeScript money/decision path (2026-12-24), plus one
+shipped integer-exact slice (the settlement sale-impact guard). This is the
+gate named in [`docs/blood-migration.md`](blood-migration.md): a Blood host has
+nothing integer-exact to diff against until the values the decisions compare
+are themselves exact. This document enumerates every float-derived value that
+reaches a host decision, ranks it by decision risk, and records what can be
+made integer-exact without a schema change — and what cannot.
+
+Everything below refers to the `engine/` TypeScript path (source of truth
+until parity is green). Token amounts are already `bigint`; timestamps are
+integers. **USD is `number` everywhere**: prices, TVL, volume, fees, PnL.
+
+## 1. Where the float enters
+
+There are three entry points, and every row downstream inherits them:
+
+| Entry | Producer | Precision carried | Notes |
+|---|---|---|---|
+| Pool stats USD | Meteora Data API / DexScreener / GeckoTerminal `fetch` JSON → `PoolState.tvlUsd`, `volume24hUsd`, `fees24hUsd` (`engine/types.ts:198-200`) | IEEE-754 double, ~15-17 significant digits, as the provider sent it | the only measured source is `datapi`; secondary fees are a model (`docs/blood-migration.md`, AGENTS.md) |
+| Token & SOL prices USD | Jupiter price API / pool-derived token prices → `PoolState.tokenXPriceUsd` etc. and `getTokenPrices` map | IEEE-754 double | used to convert every `bigint` atomic amount to USD (`atomicUsd`, `atomicFixedUsd`) |
+| Derived quantities | `feeIlRatio`, volume authenticity, IL fraction, fee density, drawdown %, shortfall % … | IEEE-754 double, computed from the two rows above | never persisted as an exact unit; recomputed each cycle |
+
+SQLite stores USD numbers as `REAL` (`realized_pnl_usd REAL` at
+`engine/db.ts:839`, `912`; `positions`, `settlement_jobs`, `paper_positions`).
+So a persisted PnL read back is a double, not cents.
+
+## 2. Inventory: float-derived values that reach a decision
+
+Ordered as found in the decision chain. "Kernel" names the Lean/Blood twin
+where one exists.
+
+| # | Value | Source | Current precision | Decision(s) that read it | Kernel | Risk |
+|---|---|---|---|---|---|---|
+| F1 | `feeIlRatio` | computed: `fees24hUsd / estimateDailyIlUsd` (`engine/strategy-service.ts:209-213`, `197-206`) | double over IL from `impermanentLossFraction(priceRatio)` (`:49`, `sqrt`), `cyclesPerDay`, concentration multiplier | **EXIT** `feeIlExitFires` (`feeIlRatio < 0.5`, `engine/fee-il-exit.ts:62`); **ENTER** `[fee-il-gate]` `feeIlRatio < minFeeIlRatio` (`engine/cycle/live-entry-gates.ts:851`); candidate gate `feeIlRatio > minFeeIlRatio × 1.5` (`engine/strategy-service.ts:1445+`) | Lean `fee_exit_fires` (ratio ×100) | **1 — capital-protection EXIT** |
+| F2 | `lossPct` (position) | computed: `(currentValueUsd − depositedUsd) / depositedUsd` | double from USD | **EXIT** stop-loss `lossPct < −stopLossPct` (`engine/risk-service.ts:242`) | — | **2 — capital-protection EXIT** |
+| F3 | equity drawdown | computed: `(highestValueUsd − value) / highestValueUsd`; `highestValueUsd` persisted `REAL` | double | **EXIT** trailing stop `drawdown > trailingStopPct` (`engine/cycle/live-exit-evaluation.ts:1324`) | — | **3 — capital-protection EXIT** |
+| F4 | settlement sale shortfall | computed: `(spotUsd − quotedUsd) / spotUsd` from `atomicUsd` (`engine/autonomous/settlement-execution.ts`, was `:112-125`) | double | **money movement**: guard compares `shortfall > SETTLEMENT_MAX_IMPACT_PCT` and chunks the sale (½, ¼, ⅛ probes) | Lean `settlement_shortfall_bps` / `settlement_shortfall_blocks` | **4 — moves actual money** |
+| F5 | exit-impact `impactPct` | computed: `1 − quotedUsd / spotUsd` (`engine/exit-impact.ts:166-192`) | double | **ENTER skip** `exceedsExitImpactPct(impact, EXIT_IMPACT_MAX_PCT)` (hot/launch lanes) | — | 5 — skips an entry |
+| F6 | `volumeAuthenticity` | `scoreMilli` integer sum → `Math.max(0, scoreMilli) / 1000` (`engine/strategy-service.ts:434-476`) | **integer milli** internally, float after `/1000` | **ENTER** `volumeAuth >= minVolumeAuth` (`engine/strategy-service.ts:1469`), EXIT volume-auth gate | Lean twin of the tier ladder | 6 — ENTER only |
+| F7 | `binUtilization` | computed `activeCount / total` (integers → float) | double | **ENTER** `binUtilization > MIN_BIN_UTILIZATION` and candidate `> 0.4` | — | 7 — ENTER only |
+| F8 | `pool.tvlUsd` | provider float | double | pre-filter `tvlUsd < MIN_POOL_TVL_USD`, candidate `> 2 × MIN_POOL_TVL_USD`, hot-window share, market gate | — | 8 — ENTER gate |
+| F9 | fee density `fees24hUsd / tvlUsd` | computed | double | **cooldown length** `computeLowYieldCooldownMs` (`engine/cooldown.ts:71-102`), interpolated in `number` | Lean `cooldown_low_yield_ms` (Nat, floored) | 9 — re-entry timing |
+| F10 | `positionSizeUsd` (finalized) | computed from wallet/TVL/equity floats | double | min ticket `size < effectiveMinTicketUsd` → skip; `size > equity × MAX_ENTRY_SIZE_PCT` cap (`engine/cycle/program-policy.ts:676`); `MAX_ENTRY_SIZE_USD` clamp | — | 10 — sizing |
+| F11 | wallet/USD reserves (`walletBalanceUsd`, SOL price) | adapter float | double | SOL-budget resize, `[wallet-reserve]`, drawdown/allocation gates (`engine/risk-service.ts:210-211`) | — | 11 — sizing/risk |
+| F12 | fee APR / turnover (market gate) | `fees24hUsd × 365 / tvl × 100`, `volume/tvl` | double | market-gate admission, ranking (`engine/market-gate.ts`) | — | 12 — discovery only |
+| F13 | `farmAprPct` | datapi float | double | `weightedEntryScore` term | — | 13 — scoring |
+| F14 | `tvlVelocity`, momentum, TVL trend | snapshots arithmetic | double | pre-filter (`VOLUME_AUTH_THRESHOLD`, `MIN_BIN_UTILIZATION`), score terms | — | 14 — scoring |
+| F15 | pool score (pool-score.ts) | **integer** centi (`poolScoreFinalCenti`) | integer ✓ | diagnostic only | Lean `pool_score_final` | none — already exact |
+| F16 | `realized_pnl_usd`, `cumulativeFeesClaimedUsd`, `entryAmountX/YUsd` | DB `REAL` columns | double | ledger/report/LP score display, `cumulativeFeesClaimedUsd` feeds paper accrual & expected-profit gates | — | 15 — mostly display; feeds F11/F10 indirectly |
+| F17 | all `reasoning` / log / audit strings | formatted floats (`toFixed(2)`) | display | none | — | **display-only** |
+
+`hasMeasuredFees` / `hasMeasuredVolume` provenance (`engine/types.ts`) is a
+guard *around* these values, not a value: the modeled secondary-source fee
+ratio is excluded from F1/F4/F5/F10's fee terms in both directions. Any
+integer-exactness change must preserve that exclusion — an exact number is
+still not a measured number.
+
+## 3. Risk ranking — what a 1e-9 difference can change
+
+The decision risk splits into **proximity** (can a 1e-9 change flip a
+comparison?) and **consequence** (what happens if it does). For every row the
+comparison is against a configured threshold, so a 1e-9 difference flips it
+only when the float already sits within 1e-9 of the threshold.
+
+| Rank | Row | Threshold | Consequence of an accidental flip | How close a 1e-9 is to mattering |
+|---|---|---|---|---|
+| 1 | F1 fee/IL EXIT | 0.5 (exclusive) | closes a position early (capital-protection) | the ratio is a `sqrt`-containing quotient; a 1e-9 absolute move needs the ratio within 1e-9 of 0.5 — and the quotient's own `sqrt` roundoff is ~1e-16 relative |
+| 2 | F2 stop-loss | `stopLossPct` (exclusive) | closes at the stop | `(value − deposit)/deposit`; flip only within 1e-9 of the configured percent |
+| 3 | F3 trailing stop | `trailingStopPct` | closes on drawdown | highest-value persisted as `REAL`; drawdown is a quotient — flip only within 1e-9 |
+| 4 | F4 settlement guard | `SETTLEMENT_MAX_IMPACT_PCT` (5% default) | **splits or fails to split a real sale** — the 15.7% WEIGHTS field loss is exactly this decision | shortfall is a quotient of two `atomicUsd` products; flip only within 1e-9 of the cap |
+| 5 | F5 exit-impact | `EXIT_IMPACT_MAX_PCT` | skips an ENTER (no position opened) | quotient; same 1e-9 bound |
+| 6–9 | F6–F9 | fixed tier/floor thresholds (`0.85`, `0.4`, `MIN_POOL_TVL_USD`, density band) | skips/blocks an ENTER, or moves a cooldown by <1 ms | discrete tiers (F6 is already integer) and thresholds |
+| 10–12 | F10–F12 | sizing / reserve bounds | entry size differs by a rounding unit | sizing is bounded by `Math.min/max` clamps that dominate |
+| 13–14 | F13–F14 | scoring terms | ranking order changes only | score is a weighted sum; not a gate |
+| 15 | F16 | none directly | displayed number differs | ledger readback; downstream gates reuse its derived floats |
+
+**Bottom line on risk:** the probability of a 1e-9 change flipping a decision
+is ~1e-9 per comparison (the value must sit within 1e-9 of the threshold), so
+the numeric risk is negligible for *correctness*. The migration risk is
+different: a Blood host has **no oracle** for a float comparison it cannot
+reproduce, so every row from F1 to F11 blocks a parity gate even when the
+float is fine. Rank order above is the order in which a parity gate should be
+earned — capital-protection EXITs first, then the money-moving guard, then
+ENTER gates, then sizing and scoring.
+
+Display-only: F17 (formatted reasoning/log/audit rows) and the UI/chart
+overline (`engine/ascii-charts.ts`, `cli/tui.tsx`). They never compare.
+
+## 4. The cheapest correct move: one vertical slice
+
+The guard whose float comparison actually cost money is **F4**. It now compares
+in integers:
+
+- `settlementShortfallBlocks` (`engine/autonomous/settlement-execution.ts`)
+  converts each leg's atomic amount at a quantized price into **integer USD in
+  1e-12-USD units** (`atomicFixedUsd`, BigInt, nearest-unit rounding), then
+  applies the exact BigInt inequality
+  `maxBps × spot < (spot − quoted) × 10000` — the Lean twin's
+  `settlement_shortfall_blocks` (Kernels.lean).
+- The cap is integer **basis points** (`SETTLEMENT_MAX_IMPACT_PCT` percent ×
+  100, rounded at the config→kernel boundary).
+- `quoted >= spot` (a premium) never blocks; an unpriceable leg reads `false`
+  — identical fail-open semantics to the float guard.
+- `settlementQuoteShortfallPct` is kept for display and for the existing
+  parity tests; the guard no longer calls it.
+
+What is exact and what is not: the *comparison* is exact integer arithmetic on
+the quantized values (BigInt cross-multiplication, no division). The remaining
+projection is price quantization (`priceUsd × 1e12`), which is a rounding at
+the ingestion edge — the same rounding any fixed-point price feed would carry.
+Bit-identical with the float decision on the existing fixture sweep
+(`bench/ax-x-sale-impact-guard.test.ts`: seeded 600-case sweep across 8 caps,
+plus the 15.7% WEIGHTS case, the exact-5% boundary, premium and unpriceable
+legs). The existing settlement rig tests (chunking ½/¼/⅛, dust floor, fail
+open) pass unchanged.
+
+Why this and not F1: F1's ratio embeds `sqrt` and a modeled concentration
+multiplier, so making it exact without redefining the IL model is a larger
+change; F4 is already a two-value ratio with atomic bigints at both ends and
+a single guard constant.
+
+## 5. What is not integer-exact without a schema/contract change
+
+- **Prices (all rows).** Every USD value is `atomic × price`; prices arrive as
+  doubles from external APIs and are not persisted in a fixed-point unit.
+  Making them exact requires an ingestion contract that stores integer
+  micro-USD prices (or a rational) alongside the floats. Until then
+  `atomicFixedUsd` is a documented quantization, not a proof of equality with
+  the provider's intent.
+- **DB USD columns** (`REAL`). `realized_pnl_usd` etc. would need integer cents
+  columns (or cents-as-INTEGER migration) to make ledger readback exact.
+- **IL / fee-IL (F1)**. `impermanentLossFraction` uses `Math.sqrt` on a price
+  ratio and a bin-derived concentration multiplier (a float quotient of bin
+  distances). An integer IL model must first pin the concentration multiplier
+  and the drift proxy to an integer scale (as `pool-score.ts` did for its
+  tier ladder).
+- **Volume authenticity (F6)** is already integer internally; only the final
+  `/1000` and threshold compare are float. Moving the floor compare to integer
+  milli (`scoreMilli >= minVolumeAuth × 1000`) is small and is the natural
+  next slice after F4.
+- **Low-yield cooldown (F9)** needs the density in an integer fixed-point unit
+  (e.g. fee/TVL per day in ppm) before the Lean `cooldown_low_yield_ms`
+  interpolation can be a parity gate; the interpolation itself is already
+  integer-shaped.
+- **Sizing / entry impact / stop levels (F2, F3, F5, F10, F11)** are quotients
+  of two or more float USD values; each needs the same cents-at-ingestion
+  contract before the gate can be exact.
+
+## 6. Method
+
+- Inventory came from grepping every comparison in `engine/cycle/*`,
+  `engine/risk-service.ts`, `engine/fee-il-exit.ts`, `engine/cooldown.ts`,
+  `engine/exit-impact.ts`, `engine/autonomous/settlement-execution.ts`,
+  `engine/entry-sizing.ts`, `engine/market-gate.ts`, and reading
+  `engine/strategy-service.ts` for the derived metrics.
+- Risk is stated as: does a 1e-9 perturbation flip the comparison (distance to
+  threshold), and what consequential action does that comparison gate.
+- The slice's fixtures are the existing settlement tests plus the new
+  integer-guard tests in `bench/ax-x-sale-impact-guard.test.ts`. The Blood
+  lane's fixture gate (`bun run verify:blood`) is unaffected — this slice adds
+  a TS kernel twin of `settlement_shortfall_blocks`, it does not wire Blood.
