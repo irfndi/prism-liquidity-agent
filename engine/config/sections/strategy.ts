@@ -425,6 +425,17 @@ export function loadStrategySection(
       DEFAULT_LOSS_CAP_COOLDOWN_MS,
       7 * 24 * 60 * 60 * 1000,
     );
+    // Heavy-loss exit cooldown: ANY exit that closes at a mark loss of at
+    // least HEAVY_LOSS_COOLDOWN_PCT of the deposit cools the pool for
+    // HEAVY_LOSS_COOLDOWN_MS (merges with the trigger cooldown by max horizon).
+    // 0 ms disables. Field basis: 2026-12-24 ledger, 178 priced closes.
+    const heavyLossCooldownMs = yield* validatedNumber(
+      "HEAVY_LOSS_COOLDOWN_MS",
+      0,
+      0,
+      7 * 24 * 60 * 60 * 1000,
+    );
+    const heavyLossCooldownPct = yield* validatedNumber("HEAVY_LOSS_COOLDOWN_PCT", 0, 0.03, 1);
 
     // ─── Fee-density-driven low-yield exit cooldowns ────────────────────────────
     const feeDensityCooldowns = yield* validatedBoolean("FEE_DENSITY_COOLDOWNS", true);
@@ -725,6 +736,8 @@ export function loadStrategySection(
         maxOorCooldownExits,
         minReentryCooldownMs,
         lossCapCooldownMs,
+        heavyLossCooldownMs,
+        heavyLossCooldownPct,
         feeDensityCooldowns,
         feeDensityCooldownMinMs,
         feeDensityHighPct,

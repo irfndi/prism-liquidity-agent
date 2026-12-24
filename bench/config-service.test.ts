@@ -145,6 +145,26 @@ describe("ConfigService LOSS_CAP_COOLDOWN_MS (loss-cap exit cooldown)", () => {
   });
 });
 
+describe("ConfigService HEAVY_LOSS_COOLDOWN_MS / HEAVY_LOSS_COOLDOWN_PCT", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults to off (0 ms) with a 3% threshold when unset", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.heavyLossCooldownMs).toBe(0);
+    expect(cfg.heavyLossCooldownPct).toBe(0.03);
+  });
+
+  it("carries a custom horizon and threshold", async () => {
+    vi.stubEnv("HEAVY_LOSS_COOLDOWN_MS", "172800000");
+    vi.stubEnv("HEAVY_LOSS_COOLDOWN_PCT", "0.05");
+    const cfg = await loadConfig();
+    expect(cfg.heavyLossCooldownMs).toBe(172_800_000);
+    expect(cfg.heavyLossCooldownPct).toBe(0.05);
+  });
+});
+
 describe("ConfigService POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES (default armed at 2)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

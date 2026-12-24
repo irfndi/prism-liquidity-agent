@@ -355,6 +355,62 @@ interface PositionStore {
     }>,
     Error
   >;
+
+  readonly getClosedPositionsSince?:
+    | ((sinceMs: number) => Effect.Effect<
+        ReadonlyArray<{
+          positionId: string;
+          poolAddress: string;
+          positionPubKey: string | null;
+          depositedUsd: number;
+          currentValueUsd: number;
+          tokenXSymbol: string;
+          tokenYSymbol: string;
+          tokenXMint?: string | null | undefined;
+          tokenYMint?: string | null | undefined;
+          activeBinId: number;
+          lowerBinId: number;
+          upperBinId: number;
+          timestamp: number;
+          outOfRangeSince: number | null;
+          oorCycleCount: number;
+          lastFeeClaimAt: number;
+          trailingStopThreshold: number | null;
+          highestValueUsd: number | null;
+          lastRebalanceAt: number;
+          paperExitedAt: number | null;
+          entrySignalTimestamp: number | null;
+          entrySignalSnapshotId: number | null;
+          entryPriceUsd: number | null;
+          entryAmountXUsd: number | null;
+          entryAmountYUsd: number | null;
+          cumulativeFeesClaimedUsd: number;
+          cumulativeRewardsClaimedUsd: number;
+          cumulativeFeesClaimedSol?: number | null | undefined;
+          cumulativeRewardsClaimedSol?: number | null | undefined;
+          closedAt: number | null;
+          realizedPnlUsd: number | null;
+          entrySolPriceUsd?: number | null;
+          realizedPnlSol?: number | null;
+          positionMode?: string | null;
+          tpLadderJson?: string | null;
+          invalidationStopPrice?: number | null;
+          launchRunner?: boolean | null;
+          launchRunnerSteps?: number | null;
+          launchRunnerAnchorPrice?: number | null;
+          valuationAnchorPriceUsd?: number | null;
+          valuationAnchorBinId?: number | null;
+          valuationAnchorValueUsd?: number | null;
+          valuationAnchorQuotePriceUsd?: number | null;
+          entryOverheadUsd?: number | null | undefined;
+          settlementCloseSolProceedsUsd?: number | null | undefined;
+          settlementDirectLegProceedsUsd?: number | null | undefined;
+          settlementDirectLegAtomicsJson?: string | null | undefined;
+          closePendingVerificationAt?: number | null | undefined;
+        }>,
+        Error
+      >)
+    | undefined;
   readonly getRecentClosedRealizations: (input: {
     readonly limit: number;
     readonly useSol: boolean;
@@ -695,6 +751,23 @@ export function createPositionStore(db: Database): PositionStore {
             `SELECT * FROM positions
                  WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL
                  ORDER BY COALESCE(closed_at, paper_exited_at) DESC`,
+          );
+          return rows.map(rowToPosition);
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    getClosedPositionsSince: (sinceMs: number) =>
+      Effect.try({
+        try: () => {
+          const rows = queryAll<DbRow>(
+            db,
+            `SELECT * FROM positions
+                 WHERE (closed_at IS NOT NULL AND closed_at >= ?)
+                    OR (closed_at IS NULL AND paper_exited_at IS NOT NULL AND paper_exited_at >= ?)
+                 ORDER BY COALESCE(closed_at, paper_exited_at) DESC`,
+            sinceMs,
+            sinceMs,
           );
           return rows.map(rowToPosition);
         },

@@ -328,6 +328,67 @@ export interface DbPositionsApi {
   >;
 
   /**
+   * Closed rows with close time at/after `sinceMs` (SQL-bounded lookback for
+   * diagnostic epoch-regression reads; never the whole ledger on a cycle).
+   * Optional so lightweight mocks fall back to filtering getClosedPositions.
+   */
+  readonly getClosedPositionsSince?:
+    | ((sinceMs: number) => Effect.Effect<
+        ReadonlyArray<{
+          positionId: string;
+          poolAddress: string;
+          positionPubKey: string | null;
+          depositedUsd: number;
+          currentValueUsd: number;
+          tokenXSymbol: string;
+          tokenYSymbol: string;
+          tokenXMint?: string | null | undefined;
+          tokenYMint?: string | null | undefined;
+          activeBinId: number;
+          lowerBinId: number;
+          upperBinId: number;
+          timestamp: number;
+          outOfRangeSince: number | null;
+          oorCycleCount: number;
+          lastFeeClaimAt: number;
+          trailingStopThreshold: number | null;
+          highestValueUsd: number | null;
+          lastRebalanceAt: number;
+          paperExitedAt: number | null;
+          entrySignalTimestamp: number | null;
+          entrySignalSnapshotId: number | null;
+          entryPriceUsd: number | null;
+          entryAmountXUsd: number | null;
+          entryAmountYUsd: number | null;
+          cumulativeFeesClaimedUsd: number;
+          cumulativeRewardsClaimedUsd: number;
+          cumulativeFeesClaimedSol?: number | null | undefined;
+          cumulativeRewardsClaimedSol?: number | null | undefined;
+          closedAt: number | null;
+          realizedPnlUsd: number | null;
+          entrySolPriceUsd?: number | null;
+          realizedPnlSol?: number | null;
+          positionMode?: string | null;
+          tpLadderJson?: string | null;
+          invalidationStopPrice?: number | null;
+          launchRunner?: boolean | null;
+          launchRunnerSteps?: number | null;
+          launchRunnerAnchorPrice?: number | null;
+          valuationAnchorPriceUsd?: number | null;
+          valuationAnchorBinId?: number | null;
+          valuationAnchorValueUsd?: number | null;
+          valuationAnchorQuotePriceUsd?: number | null;
+          entryOverheadUsd?: number | null | undefined;
+          settlementCloseSolProceedsUsd?: number | null | undefined;
+          settlementDirectLegProceedsUsd?: number | null | undefined;
+          settlementDirectLegAtomicsJson?: string | null | undefined;
+          closePendingVerificationAt?: number | null | undefined;
+        }>,
+        Error
+      >)
+    | undefined;
+
+  /**
    * Newest-first realized-PnL entries for the rolling halt window (AX-PERF):
    * SQL-side equivalent of filtering `getClosedPositions()` to known
    * (finite, non-null) realizations for the active denomination, applying the

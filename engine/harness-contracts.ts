@@ -766,6 +766,15 @@ function readModelFields(portfolioFields: Readonly<Record<string, EnvelopeFieldC
     autonomous: obj(autonomousFields),
     realizedPnlUsd: num(),
     netIfClosedUsd: num(),
+    currentEpochRegression: obj({
+      tripped: bool(),
+      epoch: nullable(str()),
+      epochType: nullable(str({ enum: ["deploy", "config"] })),
+      epochIndex: nullable(num({ minimum: 1, integer: true })),
+      metric: nullable(str({ enum: ["winrate-drop", "net-pnl-drop"] })),
+      delta: nullable(num()),
+      reasons: arr(),
+    }),
     analytics: optional(field("object")),
   };
 }
@@ -892,6 +901,8 @@ export const MCP_TOOL_NAMES = [
   "prism_settlements",
   "prism_managed_pools",
   "prism_feedback",
+  "prism_epoch_regression",
+  "prism_epoch_regression_file",
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
@@ -1195,6 +1206,61 @@ export const MCP_TOOL_CONTRACTS: ReadonlyArray<McpToolContract> = [
         issueUrl: nullable(str()),
         diagnostics: field("object"),
         reason: optional(str()),
+      },
+    },
+  },
+  {
+    name: "prism_epoch_regression",
+    annotations: readOnly,
+    inputFields: {},
+    required: [],
+    response: {
+      name: "mcp prism_epoch_regression",
+      fields: {
+        ok: bool(),
+        status: obj({
+          tripped: bool(),
+          epoch: nullable(str()),
+          epochType: nullable(str({ enum: ["deploy", "config"] })),
+          epochIndex: nullable(num({ minimum: 1, integer: true })),
+          metric: nullable(str({ enum: ["winrate-drop", "net-pnl-drop"] })),
+          delta: nullable(num()),
+          reasons: arr(),
+        }),
+        epoch: nullable(field("object")),
+        metric: nullable(str({ enum: ["winrate-drop", "net-pnl-drop"] })),
+        delta: nullable(num()),
+        thresholds: obj(deployEpochThresholdFields),
+        current: nullable(field("object")),
+        previous: nullable(field("object")),
+        evidence: arr(),
+        totalEvidenceRows: num({ minimum: 0, integer: true }),
+      },
+    },
+  },
+  {
+    name: "prism_epoch_regression_file",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    inputFields: { dryRun: { type: "boolean" } },
+    required: [],
+    response: {
+      name: "mcp prism_epoch_regression_file",
+      fields: {
+        ok: bool(),
+        filed: bool(),
+        mode: str(),
+        issueUrl: nullable(str()),
+        reason: optional(str()),
+        remediation: optional(str()),
+        payload: obj({
+          dedupeKey: str(),
+          marker: str(),
+          title: str(),
+          body: str(),
+          evidenceRows: num({ minimum: 0, integer: true }),
+          totalEvidenceRows: num({ minimum: 0, integer: true }),
+          truncatedEvidence: bool(),
+        }),
       },
     },
   },

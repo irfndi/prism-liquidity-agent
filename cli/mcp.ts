@@ -19,6 +19,11 @@ import {
   type HarnessReadModel,
 } from "../engine/harness-read-model.js";
 import { buildReportAnalytics } from "../engine/report-analytics.js";
+import { readEpochRegressionDetail } from "../engine/epoch-regression.js";
+import {
+  buildEpochRegressionIssuePayload,
+  fileEpochRegressionIssue,
+} from "../engine/epoch-regression-report.js";
 import {
   GITHUB_FEEDBACK_CATEGORIES,
   buildGithubFeedbackReport,
@@ -785,6 +790,73 @@ async function main(): Promise<void> {
           "feedback_error",
           mcpErrorMessage(err instanceof Error ? err : null),
           "Check category (bug|improvement|profitability|ux|ax) and local DB path.",
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "prism_epoch_regression",
+    {
+      title: "Current epoch regression",
+      description:
+        "Read the current deploy/config epoch regression verdict plus the numbers, thresholds, identity and bounded close-evidence rows behind it (diagnostic only; never changes trading).",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    async () => {
+      try {
+        const detail = await runtime.runPromise(readEpochRegressionDetail(ctx.db));
+        return jsonResult({ ok: true, ...jsonRecordOf(detail) });
+      } catch (err) {
+        return structuredErrorResult(
+          ctx,
+          "db_unreadable",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          remediationForCode("db_unreadable"),
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "prism_epoch_regression_file",
+    {
+      title: "File epoch regression to GitHub",
+      description:
+        "Build the maintainer-ready regression report and file it to GitHub as an issue (or add an evidence comment to the existing issue for the same epoch id). Idempotent per epoch, redacts credentials/URLs, never closes issues or opens PRs. Uses the operator's gh auth or GITHUB_TOKEN; fails with an actionable message when unauthenticated.",
+      inputSchema: {
+        dryRun: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async ({ dryRun }) => {
+      try {
+        const detail = await runtime.runPromise(readEpochRegressionDetail(ctx.db));
+        if (!detail.status.tripped) {
+          return jsonResult(
+            {
+              ok: false,
+              filed: false,
+              mode: "failed",
+              issueUrl: null,
+              reason:
+                "No epoch regression is currently tripped — nothing to file. Call prism_epoch_regression to inspect the current epoch.",
+              remediation:
+                "Wait for a tripped epoch (or inspect currentEpochRegression via prism_status), then retry.",
+              payload: jsonOf(buildEpochRegressionIssuePayload(detail)),
+            },
+            { isError: true },
+          );
+        }
+        const result = await fileEpochRegressionIssue(detail, { dryRun: dryRun === true });
+        return jsonResult(jsonRecordOf(result), { isError: !result.ok });
+      } catch (err) {
+        return structuredErrorResult(
+          ctx,
+          "epoch_regression_file_failed",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          "Check local DB readability and GitHub auth (`gh auth login` or GITHUB_TOKEN).",
         );
       }
     },

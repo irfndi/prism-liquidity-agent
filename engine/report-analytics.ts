@@ -59,9 +59,9 @@ import {
   type ConfigHistoryEvent,
 } from "./config-history.js";
 import {
+  deployEpochTradeRows,
   readDeployEpochs,
   summarizeDeployEpochs,
-  type DeployEpochTradeRow,
   type ReportDeployEpochsBlock,
 } from "./deploy-epochs.js";
 import {
@@ -1534,20 +1534,6 @@ function epochBlockForEvent(
     changes: event.changes,
     performance: epochPerformanceOf(positions, binStepsByPool, modeledCostsByPosition),
   };
-}
-
-/** Closed rows as the deploy-epoch rollup consumes them (close-time attribution). */
-function deployEpochTradeRows(closed: ReadonlyArray<PositionRecord>): DeployEpochTradeRow[] {
-  return closed
-    .filter((position) => position.closedAt !== null && Number.isFinite(position.closedAt))
-    .map((position) => ({
-      realizedPnlUsd: position.realizedPnlUsd ?? null,
-      openedAtMs: position.timestamp,
-      closedAtMs: position.closedAt ?? position.timestamp,
-      depositedUsd: position.depositedUsd,
-      claimedFeesUsd: position.cumulativeFeesClaimedUsd,
-      claimedRewardsUsd: position.cumulativeRewardsClaimedUsd,
-    }));
 }
 
 function buildStrategyTimeline(

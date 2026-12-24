@@ -43,6 +43,7 @@ export {
   settlementProbeChunk,
   settlementProbeRemainder,
   settlementQuoteShortfallPct,
+  settlementShortfallBlocks,
 } from "./autonomous/settlement-execution.js";
 export { processSettlementJobs } from "./autonomous/settlement-actualization.js";
 export {
