@@ -9,6 +9,7 @@ import {
   type StatsProvider,
 } from "./types.js";
 import { failOpenPromise } from "./promise-seam.js";
+import { usdToMicroUsdField } from "./fixed-usd.js";
 
 export type { GeckoPoolStats } from "./contracts/market-and-external.js";
 import {
@@ -408,14 +409,16 @@ export function enrichPoolFromGecko(
   stats: GeckoPoolStats,
   provider: StatsProvider = "geckoterminal",
 ): PoolState {
-  const tvlUsd = stats.tvlUsd;
+  const statsTvlUsd = stats.tvlUsd;
   const aprAnnualizedPct =
-    tvlUsd !== null && tvlUsd > 0 && stats.fees24hUsd > 0
-      ? ((stats.fees24hUsd * 365) / tvlUsd) * 100
+    statsTvlUsd !== null && statsTvlUsd > 0 && stats.fees24hUsd > 0
+      ? ((stats.fees24hUsd * 365) / statsTvlUsd) * 100
       : pool.apr;
+  const tvlUsd = statsTvlUsd !== null && statsTvlUsd > 0 ? statsTvlUsd : pool.tvlUsd;
   return {
     ...pool,
-    tvlUsd: tvlUsd !== null && tvlUsd > 0 ? tvlUsd : pool.tvlUsd,
+    tvlUsd,
+    tvlUsdMicro: usdToMicroUsdField(tvlUsd),
     volume24hUsd: stats.volume24hUsd,
     fees24hUsd: stats.fees24hUsd,
     apr: aprAnnualizedPct,

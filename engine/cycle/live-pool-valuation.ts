@@ -17,6 +17,7 @@ import {
   valueBinsUsd,
 } from "../fee-capture.js";
 import { isMarketRunnerAprQualified, isMarketRunnerPool } from "../market-runner.js";
+import { usdBelowUsdThreshold, usdToMicroUsdField } from "../fixed-usd.js";
 import { paperMarkTotalUsd } from "../paper-execution.js";
 import { updatePaperShadowHedgeForPosition } from "../paper-ledger.js";
 import { advanceEquityPeak, applyCompoundToCostBasis, paperClmmMarkDetailsUsd } from "../pnl.js";
@@ -1144,7 +1145,7 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
           if (
             measured.isBlacklisted === false &&
             Number.isFinite(measured.tvlUsd) &&
-            measured.tvlUsd < tvlFloor
+            usdBelowUsdThreshold(measured.tvlUsd, usdToMicroUsdField(measured.tvlUsd), tvlFloor)
           ) {
             logger.debug("Pool rejected pre-RPC by Data API TVL floor", {
               pool: frame.poolAddress,

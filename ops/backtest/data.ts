@@ -8,6 +8,7 @@ import { createLogger } from "../../engine/logger.js";
 import { DbService } from "../../engine/services.js";
 import { SOL_MINT, USDC_MINT } from "../../engine/constants.js";
 import type { BinArray, PoolSnapshot, PoolState } from "../../engine/types.js";
+import { usdToMicroUsdField } from "../../engine/fixed-usd.js";
 import type { HistoryTick } from "./types.js";
 
 const log = createLogger("Backtest");
@@ -176,6 +177,7 @@ export function snapshotsToTicks(snaps: ReadonlyArray<PoolSnapshot>): HistoryTic
       tokenXSymbol: s.tokenXSymbol,
       tokenYSymbol: s.tokenYSymbol,
       tvlUsd: s.tvlUsd,
+      tvlUsdMicro: usdToMicroUsdField(s.tvlUsd),
       volume24hUsd: s.volume24hUsd,
       fees24hUsd: s.fees24hUsd,
       apr: s.apr,

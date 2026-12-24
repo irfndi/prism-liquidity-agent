@@ -7,6 +7,9 @@ export type DiscoveredWindow = "30m" | "1h" | "2h" | "4h" | "12h" | "24h";
 export interface DiscoveredPool {
   readonly address: string;
   readonly tvlUsd: number;
+  /** Fixed-point micro-USD quantization of `tvlUsd` (F8, `engine/fixed-usd.ts`),
+   *  quantized once at discovery ingestion; absent rows quantize on read. */
+  readonly tvlUsdMicro?: number | undefined;
   readonly volume24hUsd: number;
   readonly fees24hUsd: number;
   readonly apr: number;

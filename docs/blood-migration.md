@@ -467,6 +467,24 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   bps-grid thresholds plus 20k seeded pairs across totals up to 100k; bps-grid thresholds
   exact, off-grid thresholds round to the nearest bp with differences only inside the
   ≤0.5 bp band).
+- `native/blood/tvl_threshold_kernels.blood` — the TVL threshold compares (money-float audit
+  F8) over the shared micro-USD ingestion contract (`engine/fixed-usd.ts`): `below_floor`
+  (pre-filter + market-gate TVL floor), `above_multiple` (candidate `2 ×` floor),
+  `share_below` / `share_above` (hot-window `entry / sharePct` bounds, cross-multiplied
+  without u64 overflow onto integer-ppm shares) and `depth_band_empty`. TS quantizes provider
+  TVL once at ingestion (`PoolState.tvlUsdMicro` / `DiscoveredPool.tvlUsdMicro`) and the
+  pre-filter, candidate gate, hot-window depth band and market gate compare integers; the
+  float `tvlUsd` stays for display. The Lean twins are the `candidate_gates` TVL leg
+  (`min_tvl_usd * 2 < tvl_usd`) and `hot_window_depth_band_empty`, whose laws are replayed in
+  `native/blood/kernel_tests.blood`. Fixtures:
+  `native/blood/fixtures/tvl-threshold-cases.json` (368 cases, including floor/2× floor and
+  hot-window share boundaries ±1 micro-USD, the double-rounding floor2 boundary, the Lean
+  vectors, provider-float quirks and a seeded sweep) from
+  `scripts/blood/gen-tvl-threshold-fixtures.ts`. The candidate threshold is the once-quantized
+  `2 × floor` product (`floor2_micro`, TS `usdToMicroUsdScaled`), matching TS's single rounding. Seeded equivalence sweep:
+  `bench/fixed-usd.test.ts` (20k pre-filter, 20k candidate, 12k hot-window and 4k market-gate
+  integer-vs-float comparisons across 1e-3 .. 1e9 USD; differences only inside the
+  half-micro-USD quantization band).
 
 **Rejected under the float rule (stays in TS/Rust):**
 
@@ -493,7 +511,8 @@ the exit-impact cap constant (`10_000` → `9_000`) turns the gate red on 12 of 
 Mutating the fee/IL exit floor (`500_000_000` → `400_000_000` ppb) turns the gate red on 3 of
 241 rows, and dropping the fee/IL `fees_measured` veto turns it red on 21 of 241 rows.
 Mutating the bin-utilization strict candidate compare (`>` → `>=`) turns the gate red on 75 of
-544 rows. All revert to green.
+544 rows. Mutating the tvl-threshold candidate compare (`>` → `>=`) turns the gate red on 15 of
+368 rows. All revert to green.
 
 ### F9 — low-yield fee-density cooldown family
 
@@ -564,13 +583,17 @@ After the bin-utilization addition (F7): **2,738 fixture rows across twelve kern
 (2,194 + 544) plus the three frame families; `blood test` 100 tests pass, `blood lint` 0
 findings.
 
+After the tvl-threshold addition (F8): **3,106 fixture rows across thirteen kernel families**
+(2,738 + 368) plus the three frame families; `blood test` 104 tests pass, `blood lint` 0
+findings.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
-  `bin-utilization`, `capital`, `epoch`, `exit-impact`, `fee-il`, `tui`, `scan-diag`,
-  `backtest-summary`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 100 named tests: the Lean laws for every ported kernel
+  `bin-utilization`, `tvl-threshold`, `capital`, `epoch`, `exit-impact`, `fee-il`, `tui`,
+  `scan-diag`, `backtest-summary`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 104 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -578,9 +601,9 @@ findings.
   constant, one breaker comparison, one chunk divisor, the shortfall cap constant, the epoch
   window boundary, the config-start sort, the low-yield band edge, the exit-impact cap
   constant, the capital remainder comparison, the capital bps split divisor, the fee/IL
-  floor/veto or the bin-utilization strict candidate boundary each turns the gate red (40, 9,
-  160, 3, 1, 4, 8, 12, 4, 97, 3, 21 and 75 rows respectively); the volume-auth floor control
-  turns every measured at-floor row red.
+  floor/veto, the bin-utilization strict candidate boundary or the tvl-threshold candidate
+  boundary each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12, 4, 97, 3, 21, 75 and 15 rows
+  respectively); the volume-auth floor control turns every measured at-floor row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -596,7 +619,9 @@ calls), the already-exported `engine/cooldown.ts`, `engine/pool-pnl-kill-switch.
 epoch comparator helpers `epochWindowContains` / `configEpochBucket` / `epochCandidatePrecedes` /
 `epochLookbackStart` / `epochSampleComparable` that production now calls directly, and the
 fee/IL fixed-point model + predicates in `engine/fee-il-exact.ts` (a second oracle; the float
-production gate remains the source of truth), and the bin-utilization helpers
+production gate remains the source of truth), the USD quantizer and TVL threshold helpers
+`usdToMicroUsd` / `usdBelowUsdThreshold` / `usdAboveScaledThreshold` /
+`compareUsdMicroTimes` in `engine/fixed-usd.ts`, and the bin-utilization helpers
 `binUtilizationThresholdBps` / `binUtilizationBelowBps` / `binUtilizationAboveBps` in
 `engine/bin-utilization.ts`.
 

@@ -25,6 +25,13 @@
  * realized built from the closed-position ledger).
  */
 
+import {
+  compareUsdMicroTimes,
+  usdMicroGreaterThan,
+  usdMicroLessThan,
+  usdToMicroUsd,
+} from "./fixed-usd.js";
+
 export interface HotWindowConfig {
   enabled: boolean;
   /** USD entry per hot hold (size is also share-clamped below). */
@@ -209,6 +216,8 @@ interface HotWindowEnterInput {
   /** Measured Data-API 1h fee/TVL ratio (percent), or null when unmeasured. */
   feeTvlRatio1h: number | null;
   tvlUsd: number;
+  /** Fixed-point micro-USD TVL (F8); absent rows quantize `tvlUsd`. */
+  tvlUsdMicro?: number | undefined;
   /** Precomputed volume-spike verdict for this pool (when the caller has the
    *  snapshot history to compute one). Absent/null = no spike evidence. */
   volumeSpike?: VolumeSpikeResult | null | undefined;
@@ -285,22 +294,113 @@ function describeMissingSignal(input: HotWindowEnterInput): string {
   return `1h fee ratio ${input.feeTvlRatio1h.toFixed(2)} < floor ${input.config.printingRatio1h}`;
 }
 
+interface DepthBandMicro {
+  readonly tvl: bigint | null;
+  readonly entry: bigint | null;
+  readonly minPool: bigint | null;
+  readonly maxPool: bigint | null;
+}
+
+function depthBandMicro(
+  config: HotWindowConfig,
+  tvl: number,
+  tvlMicro: number | undefined,
+): DepthBandMicro {
+  const quantizedTvl =
+    tvlMicro !== undefined && Number.isSafeInteger(tvlMicro)
+      ? BigInt(tvlMicro)
+      : usdToMicroUsd(tvl);
+  return {
+    tvl: quantizedTvl,
+    entry: usdToMicroUsd(config.entrySizeUsd),
+    minPool: usdToMicroUsd(config.minPoolTvlUsd),
+    maxPool: usdToMicroUsd(config.maxPoolTvlUsd),
+  };
+}
+
+/** `tvl < minPoolTvlUsd` (reject: dust/rug zone). */
+function belowMinPoolTvl(config: HotWindowConfig, tvl: number, micro: DepthBandMicro): boolean {
+  return micro.tvl !== null && micro.minPool !== null
+    ? usdMicroLessThan(micro.tvl, micro.minPool)
+    : tvl < config.minPoolTvlUsd;
+}
+
+/** `tvl > min(maxPoolTvlUsd, entrySizeUsd / minSharePct)` (share too thin). */
+function aboveHotWindowDepthCap(
+  config: HotWindowConfig,
+  tvl: number,
+  micro: DepthBandMicro,
+): boolean {
+  if (micro.tvl === null || micro.entry === null || micro.maxPool === null) {
+    const depthCap = Math.min(config.maxPoolTvlUsd, config.entrySizeUsd / config.minSharePct);
+    return tvl > depthCap;
+  }
+  if (usdMicroGreaterThan(micro.tvl, micro.maxPool)) return true;
+  const shareCmp = compareUsdMicroTimes(micro.tvl, config.minSharePct, micro.entry);
+  return shareCmp !== null ? shareCmp > 0 : tvl > config.entrySizeUsd / config.minSharePct;
+}
+
+/** `tvl < entrySizeUsd / maxSharePct` (entry would dominate the pool). */
+function belowHotWindowMaxShareTvl(
+  config: HotWindowConfig,
+  tvl: number,
+  micro: DepthBandMicro,
+): boolean {
+  if (micro.tvl !== null && micro.entry !== null) {
+    const shareCmp = compareUsdMicroTimes(micro.tvl, config.maxSharePct, micro.entry);
+    if (shareCmp !== null) return shareCmp < 0;
+  }
+  return tvl < config.entrySizeUsd / config.maxSharePct;
+}
+
 /** Share-economic depth band [minPoolTvl, min(maxPoolTvl, maxShareTvl)] and the
- *  min-share floor; null when the pool's TVL fits the band. */
-function findDepthRejection(config: HotWindowConfig, tvl: number): string | null {
-  const minShareTvl = config.entrySizeUsd / config.maxSharePct; // below => we'd dominate
-  const maxShareTvl = config.entrySizeUsd / config.minSharePct; // above => share too thin
-  const depthCap = Math.min(config.maxPoolTvlUsd, maxShareTvl);
-  if (tvl < config.minPoolTvlUsd) {
+ *  min-share floor; null when the pool's TVL fits the band. Exact compare over
+ *  micro-USD TVL and exact share cross-multiplication (F8). */
+function findDepthRejection(
+  config: HotWindowConfig,
+  tvl: number,
+  tvlMicro: number | undefined,
+): string | null {
+  const micro = depthBandMicro(config, tvl, tvlMicro);
+  const minShareTvl = config.entrySizeUsd / config.maxSharePct;
+  const depthCap = Math.min(config.maxPoolTvlUsd, config.entrySizeUsd / config.minSharePct);
+  if (belowMinPoolTvl(config, tvl, micro)) {
     return `tvl ${tvl.toFixed(0)} < min ${config.minPoolTvlUsd}`;
   }
-  if (tvl > depthCap) {
+  if (aboveHotWindowDepthCap(config, tvl, micro)) {
     return `tvl ${tvl.toFixed(0)} > depth cap ${depthCap.toFixed(0)} (share < min ${(config.minSharePct * 100).toFixed(1)}%)`;
   }
-  if (tvl < minShareTvl) {
+  if (belowHotWindowMaxShareTvl(config, tvl, micro)) {
     return `tvl ${tvl.toFixed(0)} < ${minShareTvl.toFixed(0)} (entry would exceed ${(config.maxSharePct * 100).toFixed(0)}% of depth)`;
   }
   return null;
+}
+
+/** `entrySizeUsd / minSharePct < minPoolTvlUsd` over micro-USD + exact share. */
+function hotWindowShareCeilingBelowMin(input: {
+  readonly entrySizeUsd: number;
+  readonly minPoolTvlUsd: number;
+  readonly minSharePct: number;
+}): boolean {
+  const entryMicro = usdToMicroUsd(input.entrySizeUsd);
+  const minTvlMicro = usdToMicroUsd(input.minPoolTvlUsd);
+  if (entryMicro !== null && minTvlMicro !== null) {
+    return compareUsdMicroTimes(minTvlMicro, input.minSharePct, entryMicro) === 1;
+  }
+  return input.entrySizeUsd / input.minSharePct < input.minPoolTvlUsd;
+}
+
+/** `maxPoolTvlUsd < minPoolTvlUsd` over micro-USD. */
+function hotWindowMaxPoolBelowMin(input: {
+  readonly minPoolTvlUsd: number;
+  readonly maxPoolTvlUsd?: number | undefined;
+}): boolean {
+  const maxTvl = input.maxPoolTvlUsd;
+  if (maxTvl === undefined || !Number.isFinite(maxTvl)) return false;
+  const maxMicro = usdToMicroUsd(maxTvl);
+  const minMicro = usdToMicroUsd(input.minPoolTvlUsd);
+  if (maxMicro !== null && minMicro !== null) return usdMicroLessThan(maxMicro, minMicro);
+  return maxTvl < input.minPoolTvlUsd;
 }
 
 /**
@@ -320,20 +420,16 @@ export function hotWindowEmptyDepthBandReason(input: {
   }
   if (!Number.isFinite(input.minPoolTvlUsd) || input.minPoolTvlUsd < 0) return null;
   const maxShareTvl = input.entrySizeUsd / input.minSharePct;
-  if (maxShareTvl < input.minPoolTvlUsd) {
+  if (hotWindowShareCeilingBelowMin(input)) {
     return (
       `empty hot-window depth band: HOT_WINDOW_ENTRY_SIZE_USD $${input.entrySizeUsd.toFixed(2)} / ` +
       `HOT_WINDOW_MIN_SHARE_PCT ${(input.minSharePct * 100).toFixed(2)}% = max TVL ` +
       `$${maxShareTvl.toFixed(2)} < HOT_WINDOW_MIN_POOL_TVL_USD $${input.minPoolTvlUsd.toFixed(2)}`
     );
   }
-  if (
-    input.maxPoolTvlUsd !== undefined &&
-    Number.isFinite(input.maxPoolTvlUsd) &&
-    input.maxPoolTvlUsd < input.minPoolTvlUsd
-  ) {
+  if (hotWindowMaxPoolBelowMin(input)) {
     return (
-      `empty hot-window depth band: HOT_WINDOW_MAX_POOL_TVL_USD $${input.maxPoolTvlUsd.toFixed(2)} < ` +
+      `empty hot-window depth band: HOT_WINDOW_MAX_POOL_TVL_USD $${(input.maxPoolTvlUsd ?? 0).toFixed(2)} < ` +
       `HOT_WINDOW_MIN_POOL_TVL_USD $${input.minPoolTvlUsd.toFixed(2)}`
     );
   }
@@ -384,7 +480,7 @@ export function evaluateHotWindowEnter(input: HotWindowEnterInput): HotWindowEnt
   if (emptyDepthBand !== null) {
     return { qualify: false, sizeUsd: 0, rejectReason: emptyDepthBand };
   }
-  const depthRejection = findDepthRejection(c, input.tvlUsd);
+  const depthRejection = findDepthRejection(c, input.tvlUsd, input.tvlUsdMicro);
   if (depthRejection !== null) {
     return { qualify: false, sizeUsd: 0, rejectReason: depthRejection };
   }

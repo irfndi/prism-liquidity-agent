@@ -11,6 +11,7 @@ import { assessRunnerPool } from "./runner-preset.js";
 
 import type { DiscoveredPool } from "./services.js";
 import { feeMomentumFactor, stableDailyFeesUsd } from "./fee-capture.js";
+import { usdAboveUsdThreshold, usdBelowUsdThreshold } from "./fixed-usd.js";
 import { transferFeeRejectionReason } from "./transfer-fee.js";
 import {
   universeSafetyExclusionRejectReason,
@@ -537,7 +538,7 @@ function marketMaxTvlRejectReason(pool: DiscoveredPool, config: MarketGateConfig
     config.maxTvlUsd !== undefined &&
     config.maxTvlUsd > 0 &&
     Number.isFinite(pool.tvlUsd) &&
-    pool.tvlUsd > config.maxTvlUsd
+    usdAboveUsdThreshold(pool.tvlUsd, pool.tvlUsdMicro, config.maxTvlUsd)
   ) {
     return `tvl ${pool.tvlUsd} > ${config.maxTvlUsd} (diluted fee share)`;
   }
@@ -545,7 +546,10 @@ function marketMaxTvlRejectReason(pool: DiscoveredPool, config: MarketGateConfig
 }
 
 function isBelowMarketTvlFloor(pool: DiscoveredPool, config: MarketGateConfig): boolean {
-  return !Number.isFinite(pool.tvlUsd) || pool.tvlUsd < config.minTvlUsd;
+  return (
+    !Number.isFinite(pool.tvlUsd) ||
+    usdBelowUsdThreshold(pool.tvlUsd, pool.tvlUsdMicro, config.minTvlUsd)
+  );
 }
 
 function hasNo24hFees(pool: DiscoveredPool): boolean {

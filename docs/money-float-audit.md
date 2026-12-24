@@ -3,7 +3,8 @@
 Status: audit of the TypeScript money/decision path (2026-12-24), plus the
 shipped integer-exact slices (the settlement sale-impact guard, F4, the
 volume-authenticity floor compare, F6, the exit-impact entry guard, F5, the
-bin-utilization cross-multiplied compares, F7, and the F2/F3
+bin-utilization cross-multiplied compares, F7, the TVL threshold compares
+over the fixed-point USD ingestion contract, F8, and the F2/F3
 capital-protection exits) and the integer decision kernel for fee/IL (F1,
 a second oracle; production remains float). This is the
 gate named in [`docs/blood-migration.md`](blood-migration.md): a Blood host has
@@ -44,7 +45,7 @@ where one exists.
 | F5 | exit-impact `impactPct` | computed: `1 − quotedUsd / spotUsd` (`engine/exit-impact.ts`) | **integer** 1e-12 USD legs + bps cap (`exceedsExitImpactFixedUsd`); float `impactPct` kept for display | **ENTER skip** `EXIT_IMPACT_MAX_PCT` (hot/launch lanes) | Lean/Blood `exit_impact_blocks` | 5 — skips an entry |
 | F6 | `volumeAuthenticity` | `scoreMilli` integer sum → `Math.max(0, scoreMilli) / 1000` (`engine/strategy-service.ts:434-476`) | **integer milli** end-to-end through the gate (`volumeAuthFloorMilli` / `volumeAuthMeetsFloor` in `engine/volume-auth-floor.ts`) | **ENTER** `volumeAuth >= minVolumeAuth` integer compare, EXIT/pre-filter below-threshold compare | Lean twin of the tier ladder + `candidate_gates` / `volume_auth_fires`; Blood `volume-auth` family | 6 — ENTER only |
 | F7 | `binUtilization` | computed `activeCount / total` (integers → float) | **integer** counts + bps threshold cross-multiply (`binUtilizationThresholdBps` / `binUtilizationBelowBps` / `binUtilizationAboveBps` in `engine/bin-utilization.ts`; `binUtilizationActive` / `binUtilizationTotal` on `PoolMetrics`); replay capture-override fallback stays float | **ENTER** `binUtilization > MIN_BIN_UTILIZATION` and candidate `> 0.4`, exact integer compare | Lean `candidate_gates` bin leg (milli twin) + Blood `bin-utilization` family | 7 — ENTER only |
-| F8 | `pool.tvlUsd` | provider float | double | pre-filter `tvlUsd < MIN_POOL_TVL_USD`, candidate `> 2 × MIN_POOL_TVL_USD`, hot-window share, market gate | — | 8 — ENTER gate |
+| F8 | `pool.tvlUsd` | provider float | **integer micro-USD** (`engine/fixed-usd.ts`; `PoolState.tvlUsdMicro` / `DiscoveredPool.tvlUsdMicro` quantized once at ingestion; `tvlUsd` kept for display) | pre-filter `tvlUsd < MIN_POOL_TVL_USD`, candidate `> 2 × MIN_POOL_TVL_USD`, hot-window depth band / share cross-multiply, market-gate TVL floor/ceiling | Lean `candidate_gates` TVL leg + `hot_window_depth_band_empty`; Blood `tvl-threshold` family | 8 — ENTER gate |
 | F9 | fee density `fees24hUsd / tvlUsd` | quantized at derive point to integer ppm (`feeDensityPpmPerDay`, `engine/cooldown.ts`; `resolveFeeDensityPpmPerDay`, `engine/cycle/program-policy.ts`) | **integer ppm** for the decision (provider USD stays double at ingestion; density rounding ≤0.5 ppm) | **cooldown length** `computeLowYieldCooldownMs` (`engine/cooldown.ts`), integer ms interpolation (BigInt cross-multiplication, floor) | Lean `cooldown_low_yield_ms` + Blood `low_yield_kernels.blood` | 9 — re-entry timing |
 | F10 | `positionSizeUsd` (finalized) | computed from wallet/TVL/equity floats | double | min ticket `size < effectiveMinTicketUsd` → skip; `size > equity × MAX_ENTRY_SIZE_PCT` cap (`engine/cycle/program-policy.ts:676`); `MAX_ENTRY_SIZE_USD` clamp | — | 10 — sizing |
 | F11 | wallet/USD reserves (`walletBalanceUsd`, SOL price) | adapter float | double | SOL-budget resize, `[wallet-reserve]`, drawdown/allocation gates (`engine/risk-service.ts:210-211`) | — | 11 — sizing/risk |
@@ -227,6 +228,84 @@ decision no longer divides:
   544 fixture rows from `scripts/blood/gen-bin-utilization-fixtures.ts`)
   mirrors the Lean `candidate_gates` bin leg.
 
+### USD quantization contract (F8)
+
+Provider USD is quantized to **integer micro-USD** (`1 unit = 1e-6 USD`) by
+one documented module, `engine/fixed-usd.ts`: the contract the remaining
+sizing/discovery rows (F10, F11, F12) will use (today it is imported by TVL
+ingestion, the TVL gates and the market-gate TVL floor/ceiling):
+
+- **Unit choice — micro-USD, not cents.** Provider TVL carries sub-cent
+  precision (`12345.6789`) and floors can be sub-cent config values; a cent
+  grid would collapse every TVL below $0.005 to zero and blur a `$0.001`
+  floor with `$0`. Micro-USD keeps six decimal digits of provider precision;
+  the plausible TVL range 1e-3 .. 1e9 USD maps to 1e3 .. 1e15 integer units,
+  still a safe JS integer (2^53 = 9.007e15) and exact as `bigint`.
+- **Rounding semantics.** `usdToMicroUsd` parses the number's shortest
+  round-trip decimal (`String(value)`), multiplies in exact BigInt decimal and
+  rounds **once** to the nearest micro-USD with ties away from zero
+  (`round half up` on the magnitude). `usdToMicroUsdScaled` does the same for
+  an exact product (`2 × MIN_POOL_TVL_USD`) with one rounding. Non-finite or
+  absent input returns `null` (unknown — never a fabricated zero); non-positive
+  inputs keep their sign so the positivity checks stay exact.
+- **Rounding bound.** Every quantized amount is within **0.5 micro-USD
+  (5e-7 USD)** of its decimal intent **per amount** (the bound is not per
+  decision): two independently rounded operands can cross, e.g.
+  `1.00000051` and `1.00000149` both quantize to `1000001`, so an integer
+  compare reads equal where the float compare reads below. Comparisons are
+  exact integer arithmetic
+  (`usdBelowUsdThreshold`, `usdAboveUsdThreshold`, `usdAboveScaledThreshold`,
+  `usdMicroLessThan`/`GreaterThan`, and `compareUsdMicroTimes` for the
+  hot-window share cross-multiply `tvl × share ? entry` over the share's exact
+  decimal digits — no division or intermediate rounding).
+- **Ingestion boundary.** `PoolState.tvlUsdMicro` and
+  `DiscoveredPool.tvlUsdMicro` are set once where provider TVL enters the
+  decision path — `enrichPoolWithDatapi`, `enrichPoolFromGecko` (DexScreener
+  delegates here), the adapter's `getPoolState`, discovery `toDiscoveredPool`,
+  the snapshot-fallback hydration and the replay `snapshotsToTicks` — while the
+  float `tvlUsd` stays for ranking, scoring and display. The stored field is a
+  safe-integer micro-USD `number` (`usdToMicroUsdField`; exact through
+  $9,007,199,254, so the metrics/audit JSON stays serializable without a bigint
+  replacer), while the helpers compute with exact `bigint`/BigInt products.
+  Legacy/mock rows without the field quantize `tvlUsd` through the same helper
+  at the gate, so the decision is identical.
+- **F8 gates made exact.** Pre-filter floor (`tvlUsd < MIN_POOL_TVL_USD`),
+  candidate `2 ×` floor, hot-window depth band (`minPoolTvl`, `maxPoolTvl` and
+  the `entry / sharePct` bounds plus the empty-band check) and the market-gate
+  TVL floor (and matching max-TVL ceiling). Unknown/non-finite inputs keep
+  their old fail-closed/fail-open semantics: non-finite market TVL still
+  rejects, a non-finite input falls back to the float compare, and the
+  pre-filter's "not measurable" positivity check stays on the float so a
+  positive sub-micro TVL is still measurable.
+- **Equivalence sweep.** `bench/fixed-usd.test.ts` runs seeded integer-vs-float
+  sweeps across 1e-3 .. 1e9 USD for the pre-filter and market floors (20k +
+  4k points), the candidate `2×` floor (20k points) and the hot-window depth
+  band (12k points, sampling all three boundaries and the full range across
+  three configs). Integer and float decisions agree everywhere outside the
+  half-micro-USD band; mismatches (a handful at sampled boundaries) are
+  asserted to lie inside the band and are pinned explicitly at `floor ± 1
+  micro`, `2 × floor ± 1 micro`, share bounds and the provider-float quirks
+  (`0.1 + 0.2` vs `0.3` resolves to decimal-equal, `1e-7`, `1e-3`, `1e9`).
+- **Legitimate differences.** (1) A TVL or threshold within 0.5 micro-USD of
+  the other sits on the quantization grid: e.g. `50000 - 0.4e-6` rounds up to
+  `50000`, so the integer compare reads equal while the float compare reads
+  below. (2) IEEE-754 arithmetic drift is resolved toward the decimal intent:
+  `0.1 + 0.2` (0.30000000000000004 as a double) quantizes to the same micro-USD
+  as `0.3`, where the raw float compare says above. Both are documented and
+  pinned in the test file.
+- **Blood kernel.** `native/blood/tvl_threshold_kernels.blood` (family
+  `tvl-threshold`) ports the four compares (`below_floor`, `above_multiple`,
+  `share_below`, `share_above`) plus the Lean-shaped `depth_band_empty` over
+  micro-USD and integer-ppm shares, cross-multiplying without overflow. The
+  Lean twins are the `candidate_gates` TVL leg (`min_tvl_usd * 2 < tvl_usd`)
+  and `hot_window_depth_band_empty`; their laws are replayed in
+  `native/blood/kernel_tests.blood`. Fixtures:
+  `native/blood/fixtures/tvl-threshold-cases.json` (368 rows from
+  `scripts/blood/gen-tvl-threshold-fixtures.ts`); the candidate threshold is
+  the once-quantized `2 × floor` product (TS `usdToMicroUsdScaled`), passed in
+  as `floor2_micro` so Blood never re-rounds a doubled floor. Negative control:
+  making the candidate compare inclusive turns 15 of 368 rows red.
+
 ### Capital-protection exits (F2, F3)
 
 The two capital-protection EXITs now compare in integers too:
@@ -268,6 +347,13 @@ The two capital-protection EXITs now compare in integers too:
   micro-USD prices (or a rational) alongside the floats. Until then
   `atomicFixedUsd` is a documented quantization, not a proof of equality with
   the provider's intent.
+- **TVL (F8) now shares the micro-USD ingestion contract** (`engine/fixed-usd.ts`):
+  provider TVL arrives as a double, is quantized once at ingestion into
+  integer micro-USD (`PoolState.tvlUsdMicro` / `DiscoveredPool.tvlUsdMicro`)
+  and the four TVL compares run in integers (see the F8 subsection). The
+  residual projection is the half-micro-USD rounding band per quantized
+  amount; F10, F11 and F12 are expected to build on the same helper when they
+  are ported.
 - **DB USD columns** (`REAL`). `realized_pnl_usd` etc. would need integer cents
   columns (or cents-as-INTEGER migration) to make ledger readback exact.
 - **IL / fee-IL (F1)**. The integer decision kernel (4b) pins the price ratio
@@ -307,9 +393,10 @@ The two capital-protection EXITs now compare in integers too:
   are still doubles projected onto that grid; a fixed-point ingestion contract
   would remove even that projection.
 - **Sizing / entry impact / stop levels (F5, F10, F11)** are quotients of two
-  or more float USD values; each needs the same cents-at-ingestion contract
-  before the gate can be exact. (F5's *comparison* is now exact over quantized
-  legs — see §4 — but its inputs are still float USD prices.)
+  or more float USD values; each needs the same micro-USD-at-ingestion contract
+  (F8's `engine/fixed-usd.ts`) before the gate can be exact. (F5's *comparison*
+  is now exact over quantized legs — see §4 — but its inputs are still float
+  USD prices; F10/F11/F12 are intended to build on the shared F8 helper.)
 ## 6. Method
 
 - Inventory came from grepping every comparison in `engine/cycle/*`,

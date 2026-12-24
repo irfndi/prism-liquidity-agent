@@ -866,3 +866,64 @@ test "fee/IL isqrt and mul_div match the exact integer definitions" {
     assert fee_il_kernels.mul_div(2, 3, 4) == 1
     assert fee_il_kernels.mul_div(1_000_000_000_000, 1_000_000_000_000, 1_000_000) == 1_000_000_000_000_000_000
 }
+
+// TVL threshold kernels (F8): replay the Lean `candidate_gates` TVL leg
+// (`min_tvl_usd * 2 < tvl_usd`) and the `hot_window_depth_band_empty` laws.
+
+test "tvl floor and candidate compares match the Lean candidate_gates TVL leg" {
+    // Lean concrete vector: min 25000, tvl 100000 -> TVL leg admitted.
+    assert tvl_threshold_kernels.above_threshold(100_000_000_000, 50_000_000_000)
+    // Strict: at 2x the floor the leg fails.
+    assert !tvl_threshold_kernels.above_threshold(50_000_000_000, 50_000_000_000)
+    assert tvl_threshold_kernels.above_threshold(50_000_000_001, 50_000_000_000)
+    // Strict below-floor (pre-filter / market-gate floor).
+    assert !tvl_threshold_kernels.below_floor(50_000_000_000, 50_000_000_000)
+    assert tvl_threshold_kernels.below_floor(49_999_999_999, 50_000_000_000)
+}
+
+test "tvl share compares cross-multiply exactly without u64 overflow" {
+    let entry = 30_000_000
+    // 30 USD entry at 5% max share: tvl 600 USD is the min-share floor.
+    assert !tvl_threshold_kernels.share_below(600_000_000, entry, 50_000)
+    assert tvl_threshold_kernels.share_below(599_999_999, entry, 50_000)
+    // 30 USD entry at 0.5% min share: tvl 6000 USD is the max-share ceiling.
+    assert !tvl_threshold_kernels.share_above(6_000_000_000, entry, 5_000)
+    assert tvl_threshold_kernels.share_above(6_000_000_001, entry, 5_000)
+    // 1e16 micro-USD * 1e6 ppm overflows a naive u64 product; the split
+    // divisor keeps the compare exact.
+    assert tvl_threshold_kernels.share_above(10_000_000_000_000_000, 1, 1_000_000)
+    assert !tvl_threshold_kernels.share_below(10_000_000_000_000_000, 1, 1_000_000)
+}
+
+test "hot-window depth band empty replays the Lean hot_window_depth_band_empty laws" {
+    assert !tvl_threshold_kernels.depth_band_empty(
+        tvl_threshold_kernels.DepthBandEmpty {
+            share_ceiling_below: false,
+            max_pool_below_min: false,
+        },
+    )
+    assert tvl_threshold_kernels.depth_band_empty(
+        tvl_threshold_kernels.DepthBandEmpty {
+            share_ceiling_below: true,
+            max_pool_below_min: false,
+        },
+    )
+    assert tvl_threshold_kernels.depth_band_empty(
+        tvl_threshold_kernels.DepthBandEmpty {
+            share_ceiling_below: false,
+            max_pool_below_min: true,
+        },
+    )
+    assert tvl_threshold_kernels.depth_band_empty(
+        tvl_threshold_kernels.DepthBandEmpty {
+            share_ceiling_below: true,
+            max_pool_below_min: true,
+        },
+    )
+}
+
+test "tvl candidate compare equals the Lean inequality" (seed: u64, mut random: std.Tape) {
+    let tvl = random.pick(1_000_000_000_000)
+    let floor = random.pick(500_000_000_000)
+    assert tvl_threshold_kernels.above_threshold(tvl, floor * 2) == (floor * 2 < tvl)
+}
