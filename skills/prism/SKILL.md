@@ -8,7 +8,7 @@ description: >
   "liquidity agent", "Meteora pools", "rebalance positions", "paper trade
   Solana", "start the trading agent", proposing or approving a trade, or
   closing a position.
-license: MIT
+license: BUSL-1.1
 compatibility: Requires Bun >= 1.5.0 and the `prism` CLI. Any Solana RPC works (Helius key optional — pass it via env, never argv).
 metadata:
   chain: solana

@@ -59,4 +59,6 @@ Engine tests live in `bench/*.test.ts`. Build layers with `Layer.merge(AuditLive
 
 ## License
 
-MIT
+Prism is source-available under the [Business Source License 1.1](LICENSE) (`BUSL-1.1`). Commercial licensing: [join.mantap@gmail.com](mailto:join.mantap@gmail.com).
+
+By submitting a contribution, you grant irfndi a perpetual, worldwide, non-exclusive, royalty-free, irrevocable license to use, reproduce, modify, distribute, and relicense your contribution under any license, including commercial terms, and you represent that you have the right to grant it.

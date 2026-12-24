@@ -3,7 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "description": "OpenCode TUI plugin: Prism status dashboard (/prism route + footer pill) rendered from `prism status --json`",
-  "license": "MIT",
+  "author": "irfndi <join.mantap@gmail.com>",
+  "license": "BUSL-1.1",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
