@@ -17,7 +17,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { JsonValue } from "../engine/services.js";
 import { requireBloodBinary } from "../cli/blood-binary.js";
-import { bloodFrame, requestedRenderer } from "../cli/tui-blood.js";
+import {
+  bloodFrame,
+  nextFrame,
+  renderFailureMessage,
+  requestedRenderer,
+} from "../cli/tui-blood.js";
 import { parseWatchStatus } from "../cli/watch.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -110,6 +115,30 @@ describe("tui renderer selection", () => {
   it("returns no frame when the binary refuses", () => {
     const dir = tempDir("tui-blood-test-");
     expect(bloodFrame(fakeBinary(dir, "exit 1"), STATUS)).toBeNull();
+  });
+
+  it("fails a poll when no frame has ever rendered", () => {
+    expect(nextFrame(null, null)).toEqual({ kind: "fail" });
+  });
+
+  it("keeps the last good frame when a later poll cannot render", () => {
+    expect(nextFrame("LAST FRAME", null)).toEqual({ kind: "keep", frame: "LAST FRAME" });
+  });
+
+  it("renders a fresh frame over the previous one", () => {
+    expect(nextFrame("LAST FRAME", "NEXT FRAME")).toEqual({
+      kind: "render",
+      frame: "NEXT FRAME",
+    });
+    expect(nextFrame(null, "NEXT FRAME")).toEqual({ kind: "render", frame: "NEXT FRAME" });
+  });
+
+  it("names both repair paths and prism watch in the render failure message", () => {
+    const message = renderFailureMessage("/opt/prism/lib/prism-blood-kernels");
+    expect(message).toContain("/opt/prism/lib/prism-blood-kernels");
+    expect(message).toMatch(/reinstall Prism.*PRISM_BLOOD_BIN/);
+    expect(message).toContain("bun run scripts/blood/parity.ts --build");
+    expect(message).toContain("prism watch");
   });
 
   it("matches the pinned golden when the parity build is present", () => {
