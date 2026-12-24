@@ -15,7 +15,6 @@ import {
 import {
   buildEpochRegressionIssuePayload,
   fileEpochRegressionIssue,
-  redactEpochEvidenceText,
 } from "../engine/epoch-regression-report.js";
 
 const T0 = Date.UTC(2026, 11, 1, 0, 0, 0);
@@ -363,14 +362,22 @@ describe("epoch regression evidence payload", () => {
     const keyA = ["secret", "12345678"].join("");
     const keyB = ["abcdef", "12345678"].join("");
     const param = ["x-api", "key"].join("-");
-    const out = redactEpochEvidenceText(
-      `net -$12.50 https://api.example.com/abc?${param}=${keyA} ${["to", "ken"].join("")}=${keyB}`,
+    const payload = buildEpochRegressionIssuePayload(
+      detailWithEvidence([
+        {
+          positionId: "pos-redact",
+          poolAddress: "pool-redact",
+          closedAtMs: T0,
+          realizedPnlUsd: -12.5,
+          closeReason: `net -$12.50 https://api.example.com/abc?${param}=${keyA} ${["to", "ken"].join("")}=${keyB}`,
+        },
+      ]),
     );
-    expect(out).toContain("net -$12.50");
-    expect(out).not.toContain(keyA);
-    expect(out).not.toContain(keyB);
-    expect(out).not.toContain("/abc");
-    expect(out).not.toContain("api.example.com");
+    expect(payload.body).toContain("$-12.50");
+    expect(payload.body).not.toContain(keyA);
+    expect(payload.body).not.toContain(keyB);
+    expect(payload.body).not.toContain("/abc");
+    expect(payload.body).not.toContain("api.example.com");
   });
 
   it("fails with an actionable message when unauthenticated and never silently no-ops", async () => {

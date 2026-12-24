@@ -48,7 +48,7 @@ function redactUrls(text: string): string {
  * Redact secrets from report text while preserving the evidence numbers and
  * pool addresses a maintainer needs to reproduce the claim.
  */
-export function redactEpochEvidenceText(text: string): string {
+function redactEpochEvidenceText(text: string): string {
   let out = redactUrls(text);
   for (const key of SECRET_ENV_KEYS) {
     const value = process.env[key]?.trim();
