@@ -1,5 +1,185 @@
 # Changelog
 
+## 0.22.0
+
+### Minor Changes
+
+- c4e6402: `prism backtest` now builds a plain `BacktestSummary` document per pool and prints one readable block from it (configuration table, bootstrap CIs, walk-forward split, stress grid) instead of the interleaved JSON log lines; Blood renders the same document (`native/blood/backtest_summary_frame.blood`) against goldens the TypeScript formatter pins.
+
+  Money in the backtest output prints as `+$12.34` / `-$4.05` without locale grouping, and config rows are fixed-width aligned.
+
+- 176610e: Blood lane stage 3: the `prism scan-diag` text report is rendered in Blood (`native/blood/scan_diag_frame.blood`) against goldens the TypeScript formatter pins, through a new `scan-diag` family in the parity gate.
+
+  `prism scan-diag` now builds its `--json` document first and renders both output modes from it. Two output changes fall out of making the report a pure function of that document: TVL prints as a plain integer instead of a locale-grouped number, and the top-admitted fee APR carries one decimal (`82.4% APR` rather than `82% APR`).
+
+- f8fc4ed: feat(blood): make the Blood TUI renderer the default and ship its binary in the release bundle
+
+  `prism tui` now defaults to `--renderer auto`: it draws the dashboard with the Blood renderer
+  binary when one resolves and falls back to the Solid dashboard with the existing one-line stderr
+  notice when it does not. `--renderer solid` and `--renderer blood` keep their explicit behavior.
+
+  - Binary resolution order is documented and fixed: `PRISM_BLOOD_BIN` (explicit override; a
+    missing path fails closed), bundled `lib/prism-blood-kernels` (`$PRISM_INSTALL_DIR/lib` or
+    the install root next to the CLI bundle), `prism-blood-kernels` on `PATH`, then the
+    `native/blood/.out/prism-blood-kernels` parity build in a source checkout.
+  - The release workflow builds the Blood TUI binary with the pinned Blood 0.0.21 toolchain
+    (linux-x86_64 sha256 pinned like the parity job), stages it into the linux-x64 bundle tarball
+    at `lib/prism-blood-kernels`, and publishes it as a versioned release asset with a checksum.
+  - The renderer binary is a pure frame function over the `prism status --json` payload: no
+    credentials, no database, no persisted state. The Solid path stays as the fallback and golden
+    oracle (no stage-5 deletion in this change).
+
+- 279dc9a: `prism tui --renderer blood` (or `PRISM_TUI_RENDERER=blood`) draws the dashboard with the Blood renderer binary from the Blood lane instead of the Solid component tree. Opt-in and default-off: with no Blood binary — or one that cannot render a frame — the command prints one line and runs the default dashboard, so nothing changes for a user without a Blood toolchain. `PRISM_BLOOD_BIN` points at a specific binary; the parity build at `native/blood/.out/prism-blood-kernels` is used otherwise.
+- 87de260: Blood lane stage 2: the TUI renderer (`native/blood/tui_frame.blood`) reproduces both pinned 100x30 golden frames cell for cell, gated by `bun run verify:blood`, and the Blood parity CI job pins its release artifact by sha256 alongside the version.
+
+  Money and percentages on the dashboard now round half-up over the value's decimal text (`fixed` in `cli/tui.tsx`) instead of through JS `toFixed`, so an exact-half percentage prints `2.2%` where it printed `2.1%`. The shared rule is what lets both lanes emit identical cells.
+
+- 8e38c7a: Ship the three starting-point presets and let setup install one
+
+  A fresh profile had no "pick a profile" step: `prism setup` wrote `.env` only,
+  and the one bundled profile (`profiles/default.toml`) enables no pool source,
+  so a new keyless user had to hand-write a TOML profile to change anything.
+
+  `profiles/conservative.toml`, `profiles/balanced.toml`, and
+  `profiles/research.toml` now ship the presets specified in
+  `docs/config-layers.md` §8 in the ENV-style form `prism config profile`
+  accepts today: market scan on, paper trading, conservative/balanced with every
+  speculative lane OFF, research paper-only with every lane ON.
+
+  `prism setup --preset conservative|balanced|research` installs the chosen
+  preset as `config.toml` and the setup summary names it (without `--preset`
+  the profile is unchanged and the summary points at the command). Existing
+  configured profiles are untouched.
+
+### Patch Changes
+
+- 7e25d57: feat(blood): pin the Blood lane to 0.0.21 and port the stats-source provenance kernels
+
+  The lane moves from Blood 0.0.20 to **0.0.21** (`#ecd70744`). The CI job now installs a pinned
+  version instead of `latest`: pre-alpha has no back-compat, so a compiler bump is a commit that
+  re-verifies the lane rather than something that lands unannounced. The upgrade needed no source
+  change in `native/blood/` — 0.0.21's breaking list does not touch this package — and parity
+  stayed at 100% after `blood update`.
+
+  - `native/blood/provenance_kernels.blood` ports `stats_source_measured` /
+    `stats_source_comparable` from the Lean kernels against `engine/types.ts`
+    (`isMeasuredStatsSource`, `hasCompatibleMeasuredStatsSource`): only datapi and the shared
+    geckoterminal tag are measured, two observations are comparable only when both are measured
+    and from the same source, and unknown ids fail closed. 19 fixture rows.
+  - 510 fixture rows across four families now agree; the package's own suite is 34 Blood tests
+    with 0 lint findings.
+  - `docs/blood-migration.md` records the next-stage blocker analysis for the Rust host (RPC
+    credential / unaudited TLS, the SQLite ledger, the float projection) and notes that the TUI
+    needs a golden-frame harness before a Blood renderer can be diffed against it.
+
+- 041e948: Open a deploy epoch on the first boot that carries a stamped identity after a marker recorded without one, so stamping PRISM_GIT_SHA/PRISM_BUNDLE_SHA actually starts measuring same-version redeploys.
+- 839878a: feat(epoch-regression): surface deploy/config epoch regressions to users and agents
+
+  - Engine cycle-boundary watch reuses the #813 `evaluateEpochRegression` thresholds for both deploy epochs (close-time attribution) and config epochs (entry-time attribution), raising one idempotent warning per epoch (keyed by kind + epoch id) plus the existing Telegram alert path when configured.
+  - `prism status` exposes `currentEpochRegression` (human line + additive JSON field), typed in `engine/harness-contracts.ts` and documented in `docs/agent-harness.md`.
+  - New agent surfaces: MCP `prism_epoch_regression` / `prism_epoch_regression_file` and CLI `prism epoch-regression [--json|--file|--dry-run]` build a maintainer-ready, redacted, bounded evidence payload and file it to GitHub idempotently per epoch id using `gh` auth or `GITHUB_TOKEN` (actionable failure when unauthenticated; never closes issues or opens PRs).
+
+- 58a2071: feat(cooldown): add a heavy-loss pool cooldown trigger (`HEAVY_LOSS_COOLDOWN_MS`)
+
+  Any exit that closes at a mark loss of at least `HEAVY_LOSS_COOLDOWN_PCT` (default 3%) of
+  its deposit now arms a per-pool cooldown of `HEAVY_LOSS_COOLDOWN_MS` (default `0` = off),
+  whatever its trigger class. The arm merges with the trigger-derived cooldown by max
+  horizon, so an exit that already armed OOR / low-yield / loss-cap keeps the longer of the
+  two.
+
+  The loss is the same mark identity the position loss cap uses (current value + claimed
+  fees + claimed rewards − deposited), exposed as `positionLossFraction`.
+
+  Field basis (2026-12-24 ledger, 178 priced closes; 108 unpriced excluded): the next close
+  on a pool after a losing close of ≥3% was net −$19.88 over 15 closes against +$1.19 of
+  foregone winners — +$6.69 incremental over the current cooldown rules. Default off keeps
+  every existing profile unchanged until the knob is set.
+
+- bef9945: feat(audit): money float audit and an integer-exact settlement sale-impact guard
+
+  `docs/money-float-audit.md` enumerates every float-derived value that reaches a host decision
+  (fee/IL, stop-loss, trailing drawdown, settlement shortfall, exit impact, cooldowns, sizing),
+  its source and precision, and ranks it by decision risk. The gate named in
+  `docs/blood-migration.md` is the float boundary: a Blood host has nothing integer-exact to diff
+  against.
+
+  The first slice moves the settlement sale-impact guard from float-compared to integer-compared:
+  `settlementShortfallBlocks` compares spot and quoted value as integer USD (1e-12-USD units)
+  with the exact BigInt inequality of the Lean twin `settlement_shortfall_blocks`, against the
+  cap in integer basis points. Decisions are bit-identical on the existing settlement fixtures
+  and a seeded sweep; the guard keeps its fail-open behaviour for unpriceable legs and premiums.
+
+- 8f55733: feat(strategy): add three opt-in loss-cluster gates from the PRIS-18 ledger study
+
+  All three default off; nothing changes live until enabled:
+
+  - `ENTRY_UTC_SESSION_GATE_ENABLED` (default `false`): refuse new ENTERs opened
+    inside a configurable UTC hour window (`ENTRY_UTC_SESSION_START_HOUR` /
+    `ENTRY_UTC_SESSION_END_HOUR`, default `0`/`8` = 00:00–08:00 UTC). Audited as
+    `[utc-session-gate]` naming the window and pool.
+  - `POOL_LOSS_MEMORY_GATE_ENABLED` (default `false`): refuse an ENTER on a pool
+    that has ANY prior PRICED losing close (NULL realized never counts, no
+    cooldown window). Audited as `[pool-loss-memory]` citing the prior loss row id.
+  - `EXIT_LOSS_CAP_ORDER_GUARD_ENABLED` (default `false`): when a position breaches
+    the position-loss cap, the cap branch fires before the drift-volatility branch
+    (`[loss-cap-order]`). Exit settlement logs `[exit-quote-vs-mark]` (decision mark
+    vs realized exit proceeds) for overshoot measurement.
+
+  Field basis: 178-close ledger 2026-11-27 → 2026-12-24 — 00:00–08:00 UTC closes
+  n=63 net −$32.77 vs −$11.45 outside; prior-loss re-entry n=92 net −$32.08; loss-cap
+  overshoot ≈$4.5 across 5 caps (11.1–14.0% realized vs 10% floor) plus one −$13.04
+  volatility exit.
+
+- 8f62f19: Reserve the tail of the daily RPC allowance for held positions
+
+  A profile's daily RPC allowance (`RPC_REQUESTS_PER_DAY`) was spent first-come:
+  by the time a later cycle in the same 24h window needed to read a held pool's
+  state, every leg's allowance was gone and the dispatch failed closed — so the
+  capital-protection path went blind while new-pool scanning had used the last
+  of the budget.
+
+  `RPC_HELD_RESERVE_PCT` (percent of the daily allowance, `0` = off, the
+  default) keeps a share for held pools. Once the read pool's remaining share of
+  its allowance drops to that percentage, NEW-pool evaluations stop for the
+  cycle and one `[rpc-budget]` log records the skip (`rpcReserveSkipped` on the
+  scan-cycle line, `poolsRpcReserveSkipped` on the cycle). Held pools are never
+  skipped, the pending-tail bookkeeping still leads the next cycle with the
+  skipped pools, and with nothing held the reserve sheds nothing. The share is
+  read from the live per-endpoint budget state (`engine/rpc-endpoint-budget.ts`
+  `poolRemainingBudgetFraction`), so a hot-reloaded allowance takes effect
+  without a restart. No behaviour changes at the default `0`.
+
+- 10f6dee: Remove personal-box references from the public repository
+
+  The audit ledger helper takes its database path from an argument or
+  `SQLITE_DB_PATH` instead of hardcoding one machine's path, and two test
+  comments no longer name a host or an internal artifact path. No behaviour
+  change.
+
+- c0d1bee: Add a partial `position_events` EXIT-by-time index (migration v55) so close-reason rollups range-seek instead of full-scanning the ledger, mirror the highest applied migration into `PRAGMA user_version` for foreign readers (contract documented in `docs/schema-contract.md`), and pin the `vec_memory` 5000-row cap with a test.
+- 0bc74af: feat(tui): golden-frame harness for the dashboard, the parity seam for a Blood renderer
+
+  The TUI is the next Blood candidate with no capability blocker, but it had no way to be
+  compared against anything: a SolidJS component tree over a live poll produces no text a test
+  can diff. This adds the harness that makes the comparison possible, without porting the TUI.
+
+  - `scripts/blood/tui-frame.tsx` renders the real dashboard headlessly — a real renderer
+    writing into an in-memory stream at a fixed 100x30 viewport, with polling pinned to a
+    fixture `WatchStatus` — and reads the rendered cell grid back as plain text. The frame is a
+    pure function of the payload: no clock, no DB, no filesystem.
+  - `native/blood/golden/tui/` holds two fixtures (`full`, `empty`) and their golden frames.
+    The contract: input is the `prism status --json` payload, viewport is fixed, output is cell
+    text with trailing padding trimmed, colour is out of scope.
+  - `bench/tui-golden.test.ts` asserts both frames equal the goldens, checks the frame is
+    sensitive to the payload (clearing positions changes the frame and renders the empty state),
+    and pins the viewport, so a wording, ordering, alignment or dropped-row change is a diff that
+    has to be deliberate.
+  - `cli/tui.tsx` exports `App` with an optional pinned `status` prop; with no prop the
+    `prism tui` path polls exactly as before.
+  - `knip.json` tracks `scripts/**/*.tsx` so the harness's import of `App` counts.
+
+  Regenerate the goldens with `bun --conditions=browser run scripts/blood/tui-frame.tsx --write`.
+
 ## 0.21.0
 
 ### Minor Changes
