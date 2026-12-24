@@ -11,7 +11,7 @@
 // against the production oracle, so a family that disagrees fails the gate, not the build.
 namespace prism_kernels
 
-pub const FAMILIES: [str; 3] = ["pool-score", "cooldown", "probe"]
+pub const FAMILIES: [str; 4] = ["pool-score", "cooldown", "probe", "provenance"]
 
 fn run_family(family: str, text: str) -> Option<str> {
     if family == "pool-score" {
@@ -20,6 +20,8 @@ fn run_family(family: str, text: str) -> Option<str> {
         risk_kernels.run(text)
     } else if family == "probe" {
         probe_kernels.run(text)
+    } else if family == "provenance" {
+        provenance_kernels.run(text)
     } else {
         .None
     }
@@ -44,7 +46,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             return 1
         },
     }
-    let known = 0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2])
+    let known = 0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2] || family == FAMILIES[3])
     if !known {
         std.sys.Stdio.eprintln("prism-blood-kernels: unknown kernel family ${family}")
         return 2

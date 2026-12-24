@@ -45,6 +45,14 @@ glibc 2.39. Numbers are wall clock from this box, not vendor claims.
 | Parity run: 312 fixture rows | 4–6 ms (52k–78k rows/s) |
 | **Compiler self-build from source** | **did not complete: OOM-killed twice** |
 
+**Toolchain pin (0.0.21).** The lane is pinned to **Blood 0.0.21** (`#ecd70744`, store
+vintage `#84dcf744`) in `.github/workflows/blood-parity.yml` (the BLOOD_PIN env var), not to `latest`:
+pre-alpha has no back-compat, so a compiler bump is a deliberate commit that re-verifies the
+lane. The 0.0.20 → 0.0.21 upgrade needed **no source change** in `native/blood/` — the
+release's breaking list (Mutex `with_try`, `std.meta`, `SingleFlight`, `pkg/` renames) does
+not touch this package — and parity stayed at 100% (510 rows across four families) after
+`blood update`.
+
 Toolchain requirements actually exercised here:
 
 - **No Rust, no LLVM build, no Nix.** The prebuilt path is a tarball plus a symlink; the
@@ -206,7 +214,11 @@ true:
   chunk usability and the probed-size ladder. Fixtures:
   `native/blood/fixtures/probe-cases.json` (76 cases) from
   `engine/autonomous/settlement-execution.ts`.
-- Total: **491 fixture rows across three families** agreeing on every compared field.
+- `native/blood/provenance_kernels.blood` — `stats_source_measured` / `stats_source_comparable`:
+  the measured-vs-modeled rule (`isMeasuredStatsSource` + `hasCompatibleMeasuredStatsSource` in
+  `engine/types.ts`). Two observations are comparable only when both are measured and from the
+  same source; unknown ids fail closed. 19 fixture rows.
+- Total: **510 fixture rows across four families** agreeing on every compared field.
 
 **The float boundary, found at stage 1 and deliberately not crossed.** Two kernels in the same
 families are NOT ported, because the TypeScript side computes them in floating point and the
@@ -228,7 +240,7 @@ own merits, not a migration step.
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `probe`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 32 named tests: the Lean laws for every ported kernel
+- `native/blood/kernel_tests.blood` — 34 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -254,13 +266,41 @@ Same box (Ubuntu 24.04, 2 vCPU, 6.6 GiB cap, Clang 18.1.3), warm store:
 | | |
 |---|---|
 | `blood build` of the four-file package | 1.6–2.9 s, 264 KB binary |
-| `blood check` / `blood test` (32 tests) / `blood lint` | 1.4 s / 1.9 s / 0 findings |
-| Parity run, 491 rows across three families | 14 ms total (≈35k rows/s) |
+| `blood check` / `blood test` (34 tests) / `blood lint` | 1.4 s / 1.9 s / 0 findings |
+| Parity run, 510 rows across four families | 9 ms total (≈55k rows/s) |
 
 Stage-1 friction beyond stage 0: there is no string-literal `match` (dispatch is `if`/`==`
 chains), a family function that decodes a fixture cannot `fail` from a catch arm (so it returns
 `Option<str>` and `main` reports the failure), and `str` has no `+` (append to an owned copy
 with `.push`). None of these are blockers; each cost one compile round-trip.
+
+## Next stage: what blocks the Rust host and the TUI
+
+Picking the next slice means picking between the two candidates in the staged order, and both
+hit a real, nameable gap rather than a preference.
+
+**Rust host (`native/rust/`) — blocked by three capabilities, two of them policy.**
+1. *RPC credentials.* The host reads the RPC URL (with its API key) from config, so a Blood host
+   would hold a credential. `pkg/http/tls` is unaudited and the ownership checker has known
+   gaps: this is the same disqualification that keeps keys, signing and RPC auth in TS/Rust.
+   The honest variant — a Blood host that shells out to a credential-holding sidecar for every
+   RPC call — is a different architecture, not a port.
+2. *The SQLite position ledger.* `pkg/bsqlite` exists, but two writers with two transactional
+   models on one money ledger is the migration risk, not the driver.
+3. *The float boundary.* Most host decision kernels take money as cents from a float projection
+   (`engine/` computes USD in `number`), so the host cannot switch until those projections are
+   integer-exact in production — a money-path change with its own justification.
+
+**TUI (`cli/tui.tsx`) — no blocker, but no parity seam yet.** The screen is a SolidJS component
+tree over a live poll; there is no pure text-formatting function whose output could be diffed.
+The prerequisite is a harness, not a port: a golden-frame test on the TS side that renders a
+fixed `WatchStatus` payload to text at a fixed size, after which a Blood renderer (`pkg/tui`)
+can be compared frame for frame. That harness is the next cheap step toward the TUI leg and is
+worth doing before any Blood TUI code exists.
+
+**What is not blocked:** more integer kernels, as long as the TypeScript production path is
+already integer-exact for them. That is why the lane keeps widening here rather than jumping
+to a host whose numbers are still floating point.
 
 ## Recommendation
 

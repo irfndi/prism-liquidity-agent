@@ -247,3 +247,20 @@ test "probe chunks skip divisors that do not shrink the sale" {
     assert probe_kernels.settlement_probe_chunks(2).len() == 1
     assert probe_kernels.settlement_probe_chunks(1).len() == 0
 }
+
+// Stats-source provenance laws (`stats_source_measured`, `stats_source_comparable` in Laws.lean).
+test "only datapi and geckoterminal are measured sources" {
+    assert provenance_kernels.stats_source_measured(1)
+    assert provenance_kernels.stats_source_measured(2)
+    assert !provenance_kernels.stats_source_measured(0)
+    assert !provenance_kernels.stats_source_measured(3)
+}
+
+test "comparability requires two measured observations from the same source" {
+    assert provenance_kernels.stats_source_comparable(1, 1)
+    assert provenance_kernels.stats_source_comparable(2, 2)
+    assert !provenance_kernels.stats_source_comparable(1, 2)
+    assert !provenance_kernels.stats_source_comparable(0, 0)
+    assert !provenance_kernels.stats_source_comparable(1, 0)
+    assert !provenance_kernels.stats_source_comparable(0, 1)
+}
