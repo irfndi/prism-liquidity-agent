@@ -365,23 +365,6 @@ export interface AppConfigRuntime {
   /** RugCheck API base URL override. Empty = service default. */
   readonly rugcheckApiUrl?: string;
 
-  // ─── Pyth Hermes price feeds ─────────────────────────────────────────────────
-  // Optional so standalone test fixtures that omit new fields keep compiling;
-  // loadConfig always sets all four. SERVICE-ONLY: the poller layer is
-  // available but NO decision code consumes it yet (consumer wiring is a
-  // deliberate follow-up). Guard contract: `pythEnabled !== false` (absent
-  // field = active for hand-built fixtures; loadConfig defaults false).
-  /** Master switch for the Pyth Hermes price poller. Default false (loadConfig). */
-  readonly pythEnabled?: boolean;
-  /** Optional Hermes API key (Authorization: Bearer). Empty = public access,
-   *  which Pyth ends shortly after 2026-07-31; a key is required after that. */
-  readonly pythApiKey?: string;
-  /** Max age of a Hermes publish_time before the price is treated as stale
-   *  (→ null). Default 60000, min 5000. */
-  readonly pythMaxStalenessMs?: number;
-  /** Hermes base URL. Default https://hermes.pyth.network. */
-  readonly pythBaseUrl?: string;
-
   // ─── System One shadow judgments (Clef-2 decision model) ─────────────
   // Optional so standalone test fixtures that omit new fields keep compiling;
   // loadConfig always sets all. SHADOW-ONLY: the consult runs alongside the

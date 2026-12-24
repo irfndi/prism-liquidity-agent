@@ -419,7 +419,7 @@ describe("env-only classification + loadConfig precedence", () => {
     ).toBe(true);
     // Migration still routes *_PATH to .env (legacy behavior preserved).
     expect(classifyConfigKeyForMigration("TOKEN_BLACKLIST_PATH")).toBe("secret-env");
-    expect(classifyConfigKeyForMigration("PYTH_ENABLED")).toBe("secret-env");
+    expect(classifyConfigKeyForMigration("OPENCODE_ORG_ID")).toBe("secret-env");
     expect(classifyConfigKeyForMigration("DEXSCREENER_API_URL")).toBe("secret-env");
     expect(classifyConfigKeyForMigration("PRISM_CREDENTIALS_FILE")).toBe("secret-env");
   });
