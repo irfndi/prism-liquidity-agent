@@ -179,6 +179,59 @@ export function isVecMemoryMissingError(e: Error): boolean {
   return e.message.includes("no such table: vec_memory");
 }
 
+export function hasTable(db: Database, name: string): boolean {
+  // SAFETY: `sqlite_master` returns one row when the table exists.
+  const row = db
+    .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(name) as { "1": number } | null;
+  return !!row;
+}
+
+export function hasColumn(db: Database, table: string, column: string): boolean {
+  // SAFETY: PRAGMA table_info rows always carry a `name` column.
+  const rows = db.query(`PRAGMA table_info(${table})`).all() as Array<{
+    name: string;
+  }>;
+  return rows.some((r) => r.name === column);
+}
+
+/**
+ * Partial index for close-reason reports that select EXIT events in a time
+ * window (`WHERE event = 'EXIT' AND created_at >= ?`): the append-only event
+ * log otherwise scans in full. Guarded per column — an index is an
+ * optimisation, never a reason to abort the migration chain on a legacy-shaped
+ * table.
+ */
+export function ensurePositionEventsExitTimeIndex(db: Database): void {
+  if (
+    !hasColumn(db, "position_events", "created_at") ||
+    !hasColumn(db, "position_events", "event")
+  ) {
+    return;
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_position_events_exit_time
+             ON position_events(created_at)
+             WHERE event = 'EXIT'`);
+}
+
+/**
+ * Mirror the highest applied migration into SQLite's `user_version` header so
+ * a foreign reader can detect the schema contract with one `PRAGMA
+ * user_version` read (see `docs/schema-contract.md`). Runs on every open, so a
+ * database created before this contract existed picks up the version too.
+ */
+export function syncSchemaContractVersion(db: Database): void {
+  // SAFETY: aggregate over the bookkeeping table always returns one `v` row.
+  const row = db.query("SELECT MAX(version) as v FROM _migrations").get() as {
+    v: number | null;
+  } | null;
+  const version = Number(row?.v ?? 0);
+  if (!Number.isInteger(version) || version < 0) return;
+  // PRAGMA values cannot be bound; the interpolated value is a validated
+  // non-negative integer from the migration ledger.
+  db.exec(`PRAGMA user_version = ${version}`);
+}
+
 export function serializeJson<T>(value: T): string | null {
   try {
     return JSON.stringify(value);

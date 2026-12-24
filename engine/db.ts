@@ -4,7 +4,13 @@ import path from "path";
 import fs from "fs";
 import { createLogger } from "./logger.js";
 import { getEmbeddedVec0Path } from "./sqlite-vec-embedded.js";
-import { databaseSchemaMismatchError } from "./db/context.js";
+import {
+  databaseSchemaMismatchError,
+  ensurePositionEventsExitTimeIndex,
+  hasColumn,
+  hasTable,
+  syncSchemaContractVersion,
+} from "./db/context.js";
 
 const logger = createLogger("db");
 let sqliteVecEverFailed = false;
@@ -436,14 +442,6 @@ interface Migration {
   readonly up: (db: Database) => void;
 }
 
-function hasTable(db: Database, name: string): boolean {
-  // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-  const row = db
-    .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
-    .get(name) as { "1": number } | null;
-  return !!row;
-}
-
 function vecMemoryTableIsQueryable(db: Database): boolean {
   try {
     db.query("SELECT 1 FROM vec_memory LIMIT 1").get();
@@ -483,14 +481,6 @@ function tryCreateVecMemoryTable(db: Database): void {
       error: err instanceof Error ? err.message : String(err),
     });
   }
-}
-
-function hasColumn(db: Database, table: string, column: string): boolean {
-  // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-  const rows = db.query(`PRAGMA table_info(${table})`).all() as Array<{
-    name: string;
-  }>;
-  return rows.some((r) => r.name === column);
 }
 
 const MIGRATIONS: ReadonlyArray<Migration> = [
@@ -1955,6 +1945,11 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    version: 55,
+    name: "position_events_exit_time_index",
+    up: ensurePositionEventsExitTimeIndex,
+  },
 ];
 
 function runMigrations(db: Database) {
@@ -1996,4 +1991,6 @@ function runMigrations(db: Database) {
       );
     })();
   }
+
+  syncSchemaContractVersion(db);
 }

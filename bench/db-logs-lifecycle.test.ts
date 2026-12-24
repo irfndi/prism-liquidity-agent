@@ -11,7 +11,13 @@ import {
   hasVecMemoryTable,
   SQLITE_JOURNAL_SIZE_LIMIT,
 } from "../engine/db.js";
-import { DbLive, RETENTION_PRUNE_ROW_BUDGET, VEC_MEMORY_MAX_AGE_MS } from "../engine/db-service.js";
+import {
+  DbLive,
+  RETENTION_PRUNE_ROW_BUDGET,
+  VEC_MEMORY_MAX_AGE_MS,
+  VEC_MEMORY_MAX_ROWS,
+} from "../engine/db-service.js";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 import { DbService } from "../engine/services.js";
 import { createBackup, restoreBackup } from "../engine/backup.js";
 import { compactDatabase, compactLegacyAuditMetricsJson } from "../cli/db-maintenance.js";
@@ -271,6 +277,137 @@ describe("chunked SQLite retention pruning", () => {
       expect(VEC_MEMORY_MAX_AGE_MS).toBe(30 * 86_400_000);
     } finally {
       check.close();
+    }
+  });
+
+  it("caps vec_memory at VEC_MEMORY_MAX_ROWS, dropping only the oldest rows, and re-asserts the cap under live inserts", () => {
+    const dir = scratchDir("vec-cap");
+    const dbPath = path.join(dir, "prism.db");
+    const nowMs = Date.now();
+    const seededRows = VEC_MEMORY_MAX_ROWS + 5;
+    const seed = createDatabase(dbPath);
+    try {
+      if (!hasVecMemoryTable(seed)) return;
+      const insert = seed.prepare(
+        `INSERT INTO vec_memory (embedding, id, category, content, createdAt, expiresAt)
+         VALUES (vec_f32(?), ?, 'pattern', ?, ?, ?)`,
+      );
+      const vector = new Float32Array(384).fill(0.01);
+      seed.transaction(() => {
+        for (let index = 0; index < seededRows; index += 1) {
+          insert.run(
+            vector,
+            `cap-${index}`,
+            `cap row ${index}`,
+            nowMs - (seededRows - index) * 1000,
+            nowMs + 86_400_000,
+          );
+        }
+      })();
+    } finally {
+      seed.close();
+    }
+    const layer = DbLive(dbPath);
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const removed = yield* db.pruneMemory();
+        yield* db.insertMemory({ content: "live row", category: "pattern" });
+        const removedAfterLiveInsert = yield* db.pruneMemory();
+        return { removed, removedAfterLiveInsert };
+      }),
+      layer,
+    );
+    expect(result.removed).toBe(5);
+    // The cap is a bound on excess, not a wipe: one live insert beyond the cap
+    // pushes out only the oldest row and the newly inserted row is kept.
+    expect(result.removedAfterLiveInsert).toBe(1);
+    const check = new Database(dbPath, { readonly: true });
+    attachVecExtension(check);
+    try {
+      // SAFETY: COUNT(*) returns one row with an integer `n` column.
+      const count = check.query("SELECT COUNT(*) AS n FROM vec_memory").get() as { n: number };
+      expect(count.n).toBe(VEC_MEMORY_MAX_ROWS);
+      // SAFETY: vec_memory rows expose a TEXT content column.
+      const contents = (
+        check.query("SELECT content FROM vec_memory ORDER BY createdAt ASC").all() as Array<{
+          content: string;
+        }>
+      ).map((row) => row.content);
+      expect(contents[0]).toBe("cap row 6");
+      expect(contents).not.toContain("cap row 5");
+      expect(contents).toContain("live row");
+    } finally {
+      check.close();
+    }
+  });
+});
+
+describe("SQLite schema contract", () => {
+  it("mirrors the highest applied migration into PRAGMA user_version for fresh and pre-contract databases", () => {
+    const dir = scratchDir("schema-contract");
+    const dbPath = path.join(dir, "prism.db");
+    const fresh = createDatabase(dbPath);
+    try {
+      expect(fresh.query("PRAGMA user_version").get()).toEqual({
+        user_version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
+      });
+      // Simulate a database created before the contract existed (live DBs on
+      // the older build report user_version 0 while _migrations is at 54).
+      fresh.exec("PRAGMA user_version = 0");
+    } finally {
+      fresh.close();
+    }
+    const reopened = createDatabase(dbPath);
+    try {
+      expect(reopened.query("PRAGMA user_version").get()).toEqual({
+        user_version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
+      });
+      expect(reopened.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({
+        v: MAX_SUPPORTED_DB_MIGRATION_VERSION,
+      });
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("serves the EXIT-by-time report query from the partial index instead of a full scan", () => {
+    const dir = scratchDir("exit-index-plan");
+    const dbPath = path.join(dir, "prism.db");
+    const db = createDatabase(dbPath);
+    try {
+      const insert = db.prepare(
+        `INSERT INTO position_events (id, pool_address, position_pubkey, position_id, event, value_usd, fees_usd, price, metadata, created_at)
+         VALUES (?, ?, NULL, ?, ?, 1, 1, 1, ?, ?)`,
+      );
+      const events = ["ENTER", "EXIT", "CLAIM", "REBALANCE", "COMPOUND"];
+      db.transaction(() => {
+        for (let index = 0; index < 500; index += 1) {
+          const event = events[index % events.length]!;
+          insert.run(
+            `evt-${index}`,
+            `pool-${index % 10}`,
+            `pos-${index}`,
+            event,
+            JSON.stringify({ reason: "oor" }),
+            1_700_000_000_000 + index,
+          );
+        }
+      })();
+      // SAFETY: `EXPLAIN QUERY PLAN` always returns rows shaped `{ detail }` in SQLite.
+      const planRows = db
+        .query(
+          `EXPLAIN QUERY PLAN SELECT json_extract(metadata, '$.reason') AS reason, COUNT(*) AS n
+             FROM position_events
+             WHERE event = 'EXIT' AND created_at >= ?
+             GROUP BY 1 ORDER BY n DESC`,
+        )
+        .all(1_700_000_000_000) as Array<{ detail: string }>;
+      const plan = planRows.map((row) => row.detail).join(" | ");
+      expect(plan).toContain("USING INDEX idx_position_events_exit_time");
+      expect(plan).not.toMatch(/\bSCAN position_events\b/);
+    } finally {
+      db.close();
     }
   });
 });
