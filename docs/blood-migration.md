@@ -264,8 +264,18 @@ own merits, not a migration step.
   artifact, so the reviewed digest is the real pin. Bumping the version means bumping that
   digest in the same commit.
 
-What stage 2 does **not** do: `prism tui` still runs `cli/tui.tsx`. The renderer is a parity
-target, not a runtime path, until Blood ships 1.0.
+**Reachable behind an opt-in switch.** `prism tui --renderer blood` (or the
+`PRISM_TUI_RENDERER=blood` env knob) draws the dashboard with the Blood binary instead of the
+Solid tree: the same poll, the same keys, one spawn per refresh, the payload over a temp file and
+the frame written to the alternate screen. `PRISM_BLOOD_BIN` names the binary; without it the
+command looks for the parity build at `native/blood/.out/prism-blood-kernels`. **The default
+stays Solid.** With no binary present, or a binary that cannot render, the command says so in one
+line and runs the default dashboard — the Blood path is never a requirement, and a user with no
+Blood toolchain sees exactly the behavior they had before.
+
+What stage 2 does **not** do: the default `prism tui` still runs `cli/tui.tsx`, and the Blood
+frame is text only (no colour, no cursor placement), which is the golden contract. A full Blood
+takeover of the TUI still waits on Blood 1.0.
 
 ### The gate and its shape
 

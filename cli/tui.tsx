@@ -8,6 +8,7 @@ import {
   type WatchState,
   type WatchStatus,
 } from "./watch.js";
+import { RENDERER_BLOOD, bloodBinaryPath, bloodFrame, requestedRenderer } from "./tui-blood.js";
 
 /**
  * `prism tui` — full-screen dashboard on the same TUI stack as OpenCode's
@@ -276,14 +277,68 @@ export function App(props: { readonly status?: WatchStatus } = {}) {
   );
 }
 
+/**
+ * The Blood-rendered dashboard: the same poll and keys as the Solid one, but the frame
+ * is drawn by the Blood binary (a fixed 100x30 text frame, one spawn per refresh).
+ * Returns false when the binary cannot produce a frame, so the caller keeps the
+ * TypeScript dashboard instead of showing a blank screen.
+ */
+async function runBloodDashboard(binary: string): Promise<boolean> {
+  const first = await fetchWatchStatus();
+  const firstFrame = first === null ? null : bloodFrame(binary, first);
+  if (firstFrame === null) return false;
+  let frame: string | null = firstFrame;
+  let inFlight = false;
+  const quit = (): void => {
+    process.stdout.write("\x1b[?1049l\x1b[?25h");
+    process.exit(0);
+  };
+  const draw = (): void => {
+    if (frame !== null) process.stdout.write(`\x1b[H${frame}\x1b[0m`);
+  };
+  const refresh = async (): Promise<void> => {
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      const status = await fetchWatchStatus();
+      if (status !== null) frame = bloodFrame(binary, status) ?? frame;
+    } finally {
+      inFlight = false;
+    }
+    draw();
+  };
+  process.on("SIGINT", quit);
+  process.on("SIGTERM", quit);
+  if (process.stdin.setRawMode !== undefined) process.stdin.setRawMode(true);
+  process.stdin.resume();
+  process.stdin.on("data", (chunk: Buffer) => {
+    const key = chunk.toString("utf8");
+    if (key === "q" || key === "\u0003" || key === "\u001b") quit();
+    if (key === "r") void refresh();
+  });
+  process.stdout.write("\x1b[?1049h\x1b[?25l");
+  draw();
+  setInterval(() => void refresh(), 5_000);
+  return true;
+}
+
 /** Entry for `prism tui`. Refuses non-TTY stdio (pipes/CI use `prism watch`). */
-export async function runTui(): Promise<void> {
+export async function runTui(renderer: string = requestedRenderer(undefined)): Promise<void> {
   if (process.stdout.isTTY !== true || process.stdin.isTTY !== true) {
     console.error(
       "prism tui needs an interactive terminal.\n" +
         "In pipes/CI use `prism watch` (same data, plain redraws), or run `prism tui` in a terminal.",
     );
     process.exit(1);
+  }
+  if (renderer === RENDERER_BLOOD) {
+    const binary = bloodBinaryPath();
+    if (binary !== null && (await runBloodDashboard(binary))) return;
+    console.error(
+      binary === null
+        ? "Blood renderer unavailable — using the default dashboard."
+        : "Blood renderer failed — using the default dashboard.",
+    );
   }
   try {
     const renderer = await createCliRenderer({ exitOnCtrlC: true });
