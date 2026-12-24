@@ -101,11 +101,20 @@ export function usdToMicroUsdField(value: number | null | undefined): number | u
   return Number.isSafeInteger(asNumber) ? asNumber : undefined;
 }
 
+/** Read a stored micro-USD ingestion field as an exact bigint, quantizing
+ *  the float fallback when the field is absent or not a safe integer. */
+export function usdFieldToMicroUsd(
+  fallbackUsd: number,
+  valueMicro: number | undefined,
+): bigint | null {
+  if (valueMicro !== undefined && Number.isSafeInteger(valueMicro)) return BigInt(valueMicro);
+  return usdToMicroUsd(fallbackUsd);
+}
+
 /** Read a stored micro-USD field as an exact bigint; null when absent or not
  *  a safe integer. */
 function fieldToMicroBigInt(value: number | undefined, fallbackUsd: number): bigint | null {
-  if (value !== undefined && Number.isSafeInteger(value)) return BigInt(value);
-  return usdToMicroUsd(fallbackUsd);
+  return usdFieldToMicroUsd(fallbackUsd, value);
 }
 
 /** Strict integer compare: `a < b`. */

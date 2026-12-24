@@ -30,6 +30,7 @@ on:
       - "engine/bin-utilization.ts"
       - "engine/fixed-usd.ts"
       - "engine/entry-sizing.ts"
+      - "engine/market-gate.ts"
       - "engine/pool-pnl-kill-switch.ts"
       - "engine/types.ts"
       - "cli/tui.ts"
@@ -122,6 +123,7 @@ jobs:
           bun run scripts/blood/gen-bin-utilization-fixtures.ts
           bun run scripts/blood/gen-tvl-threshold-fixtures.ts
           bun run scripts/blood/gen-ticket-sizing-fixtures.ts
+          bun run scripts/blood/gen-market-gate-fixtures.ts
           bun run scripts/blood/gen-exit-impact-fixtures.ts
           bun run scripts/blood/gen-capital-fixtures.ts
           bun run scripts/blood/gen-epoch-fixtures.ts
