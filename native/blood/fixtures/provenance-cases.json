@@ -1,0 +1,156 @@
+{
+  "cases": [
+    {
+      "name": "current-datapi-id-1-ref-datapi-id-1",
+      "current": 1,
+      "reference": 1,
+      "expectedCurrentMeasured": true,
+      "expectedReferenceMeasured": true,
+      "expectedComparable": true
+    },
+    {
+      "name": "current-datapi-id-1-ref-geckoterminal-id-2",
+      "current": 1,
+      "reference": 2,
+      "expectedCurrentMeasured": true,
+      "expectedReferenceMeasured": true,
+      "expectedComparable": false
+    },
+    {
+      "name": "current-datapi-id-1-ref-heuristic-id-0",
+      "current": 1,
+      "reference": 0,
+      "expectedCurrentMeasured": true,
+      "expectedReferenceMeasured": false,
+      "expectedComparable": false
+    },
+    {
+      "name": "current-datapi-id-1-ref-undefined-id-0",
+      "current": 1,
+      "reference": 0,
+      "expectedCurrentMeasured": true,
+      "expectedReferenceMeasured": false,
+      "expectedComparable": false
+    },
+    {
+      "name": "current-geckoterminal-id-2-ref-datapi-id-1",
+      "current": 2,
+      "reference": 1,
+      "expectedCurrentMeasured": true,
+      "expectedReferenceMeasured": true,
+      "expectedComparable": false
+    },
+    {
+      "name": "current-geckoterminal-id-2-ref-geckoterminal-id-2",
+      "current": 2,
+      "reference": 2,
+      "expectedCurrentMeasured": true,
+      "expectedReferenceMeasured": true,
+      "expectedComparable": true
+    },
+    {
+      "name": "current-geckoterminal-id-2-ref-heuristic-id-0",
+      "current": 2,
+      "reference": 0,
+      "expectedCurrentMeasured": true,
+      "expectedReferenceMeasured": false,
+      "expectedComparable": false
+    },
+    {
+      "name": "current-geckoterminal-id-2-ref-undefined-id-0",
+      "current": 2,
+      "reference": 0,
+      "expectedCurrentMeasured": true,
+      "expectedReferenceMeasured": false,
+      "expectedComparable": false
+    },
+    {
+      "name": "current-heuristic-id-0-ref-datapi-id-1",
+      "current": 0,
+      "reference": 1,
+      "expectedCurrentMeasured": false,
+      "expectedReferenceMeasured": true,
+      "expectedComparable": false
+    },
+    {
+      "name": "current-heuristic-id-0-ref-geckoterminal-id-2",
+      "current": 0,
+      "reference": 2,
+      "expectedCurrentMeasured": false,
+      "expectedReferenceMeasured": true,
+      "expectedComparable": false
+    },
+    {
+      "name": "current-heuristic-id-0-ref-heuristic-id-0",
+      "current": 0,
+      "reference": 0,
+      "expectedCurrentMeasured": false,
+      "expectedReferenceMeasured": false,
+      "expectedComparable": false
+    },
+    {
+      "name": "current-heuristic-id-0-ref-undefined-id-0",
+      "current": 0,
+      "reference": 0,
+      "expectedCurrentMeasured": false,
+      "expectedReferenceMeasured": false,
+      "expectedComparable": false
+    },
+    {
+      "name": "current-undefined-id-0-ref-datapi-id-1",
+      "current": 0,
+      "reference": 1,
+      "expectedCurrentMeasured": false,
+      "expectedReferenceMeasured": true,
+      "expectedComparable": false
+    },
+    {
+      "name": "current-undefined-id-0-ref-geckoterminal-id-2",
+      "current": 0,
+      "reference": 2,
+      "expectedCurrentMeasured": false,
+      "expectedReferenceMeasured": true,
+      "expectedComparable": false
+    },
+    {
+      "name": "current-undefined-id-0-ref-heuristic-id-0",
+      "current": 0,
+      "reference": 0,
+      "expectedCurrentMeasured": false,
+      "expectedReferenceMeasured": false,
+      "expectedComparable": false
+    },
+    {
+      "name": "current-undefined-id-0-ref-undefined-id-0",
+      "current": 0,
+      "reference": 0,
+      "expectedCurrentMeasured": false,
+      "expectedReferenceMeasured": false,
+      "expectedComparable": false
+    },
+    {
+      "name": "unknown-id-3-vs-datapi",
+      "current": 3,
+      "reference": 1,
+      "expectedCurrentMeasured": false,
+      "expectedReferenceMeasured": true,
+      "expectedComparable": false
+    },
+    {
+      "name": "unknown-id-7-vs-datapi",
+      "current": 7,
+      "reference": 1,
+      "expectedCurrentMeasured": false,
+      "expectedReferenceMeasured": true,
+      "expectedComparable": false
+    },
+    {
+      "name": "unknown-id-9999-vs-datapi",
+      "current": 9999,
+      "reference": 1,
+      "expectedCurrentMeasured": false,
+      "expectedReferenceMeasured": true,
+      "expectedComparable": false
+    }
+  ]
+}

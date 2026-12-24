@@ -17,6 +17,7 @@ on:
     paths:
       - "native/blood/**"
       - "scripts/blood/**"
+      - ".github/workflows/blood-parity.yml"
       - "engine/pool-score.ts"
       - "docs/blood-migration.md"
       - ".github/workflows/blood-parity.yml"
@@ -63,10 +64,15 @@ jobs:
       - name: Install Blood toolchain
         id: blood-install
         continue-on-error: true
+        # Pinned on purpose: Blood is pre-alpha with no back-compat, so the lane
+        # moves when the compiler is bumped in a commit (and re-verified), not
+        # whenever upstream tags. See docs/blood-migration.md.
+        env:
+          BLOOD_PIN: 0.0.21
         run: |
           set -euo pipefail
           curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh
+          sh install.sh --version "$BLOOD_PIN"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           blood --version
 
@@ -76,6 +82,7 @@ jobs:
           bun run scripts/blood/gen-pool-score-fixtures.ts
           bun run scripts/blood/gen-cooldown-fixtures.ts
           bun run scripts/blood/gen-probe-fixtures.ts
+          bun run scripts/blood/gen-provenance-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
       - name: Blood kernels check + test + lint

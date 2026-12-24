@@ -32,6 +32,11 @@ import {
 import { poolScoreFinalCenti, poolScorePenaltyBps } from "../../engine/pool-score.js";
 import { findConsecutiveLossTrips } from "../../engine/pool-pnl-kill-switch.js";
 import {
+  hasCompatibleMeasuredStatsSource,
+  isMeasuredStatsSource,
+  type StatsSource,
+} from "../../engine/types.js";
+import {
   SETTLEMENT_IMPACT_PROBE_DIVISORS,
   isUsableProbeChunk,
   settlementProbeChunk,
@@ -405,7 +410,96 @@ function cooldownDiffs(c: CooldownCase, got: CooldownRow, want: CooldownExpectat
     .map(([field, blood, ts]) => `${c.name}.${field}: blood ${String(blood)} ts ${String(ts)}`);
 }
 
-const FAMILIES = [poolScore, cooldown, probe];
+// ─── Family: stats-source provenance ────────────────────────────────────────
+
+const provenanceCase = z.object({
+  name: z.string(),
+  current: z.number(),
+  reference: z.number(),
+  expectedCurrentMeasured: z.boolean(),
+  expectedReferenceMeasured: z.boolean(),
+  expectedComparable: z.boolean(),
+});
+
+const provenanceRow = z.object({
+  name: z.string(),
+  currentMeasured: z.boolean(),
+  referenceMeasured: z.boolean(),
+  comparable: z.boolean(),
+});
+
+type ProvenanceCase = z.infer<typeof provenanceCase>;
+type ProvenanceRow = z.infer<typeof provenanceRow>;
+
+/** Source ids per the Lean host encoding: 1 datapi, 2 geckoterminal, 0 unmeasured. */
+const STATS_SOURCES: ReadonlyArray<{ readonly id: number; readonly source: StatsSource }> = [
+  { id: 1, source: "datapi" },
+  { id: 2, source: "geckoterminal" },
+  { id: 0, source: "heuristic" },
+];
+
+/** Unknown ids collapse to the unmeasured heuristic tag: the kernel cannot tell them apart. */
+function sourceNameOf(id: number): StatsSource {
+  return STATS_SOURCES.find((s) => s.id === id)?.source ?? "heuristic";
+}
+
+function provenanceExpect(c: ProvenanceCase): ProvenanceRow {
+  return {
+    name: c.name,
+    currentMeasured: isMeasuredStatsSource(sourceNameOf(c.current)),
+    referenceMeasured: isMeasuredStatsSource(sourceNameOf(c.reference)),
+    comparable: hasCompatibleMeasuredStatsSource(
+      { source: sourceNameOf(c.current), provider: undefined },
+      { source: sourceNameOf(c.reference), provider: undefined },
+    ),
+  };
+}
+
+function provenanceDiffs(c: ProvenanceCase, got: ProvenanceRow, want: ProvenanceRow): Diff[] {
+  const diffs: Diff[] = [];
+  for (const field of ["currentMeasured", "referenceMeasured", "comparable"] as const) {
+    if (got[field] !== want[field])
+      diffs.push(`${c.name}.${field}: blood ${String(got[field])} ts ${String(want[field])}`);
+  }
+  return diffs;
+}
+
+const provenance = {
+  id: "provenance",
+  fixture: "fixtures/provenance-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z.object({ cases: z.array(provenanceCase).min(1) }).safeParse(JSON.parse(text));
+    if (!parsed.success) return [`provenance fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.cases) {
+      const want = provenanceExpect(c);
+      if (c.expectedCurrentMeasured !== want.currentMeasured) {
+        stale.push(`${c.name}.currentMeasured: TS now ${want.currentMeasured}`);
+      }
+      if (c.expectedReferenceMeasured !== want.referenceMeasured) {
+        stale.push(`${c.name}.referenceMeasured: TS now ${want.referenceMeasured}`);
+      }
+      if (c.expectedComparable !== want.comparable) {
+        stale.push(`${c.name}.comparable: TS now ${want.comparable}`);
+      }
+    }
+    return stale;
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(provenanceCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(provenanceRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`provenance blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: ProvenanceRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      return provenanceDiffs(c, got, provenanceExpect(c));
+    });
+  },
+};
+
+const FAMILIES = [poolScore, cooldown, probe, provenance];
 
 function hasBlood(): boolean {
   try {

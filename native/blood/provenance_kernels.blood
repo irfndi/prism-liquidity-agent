@@ -1,0 +1,79 @@
+// Stats-source provenance kernels: measured vs modeled, and comparability.
+//
+// Three oracles must agree:
+// - TS oracle: `engine/types.ts` (`isMeasuredStatsSource`, `hasCompatibleMeasuredStatsSource`)
+// - Lean twin: `native/lean/PrismFormal/Kernels.lean` (`stats_source_measured`,
+//   `stats_source_comparable`)
+// - this file
+//
+// This is the rule the engine leans on everywhere: only the Data API is measured, the shared
+// geckoterminal tag (DexScreener / GeckoTerminal) is measured volume with a MODELED fee, and
+// everything else (heuristic, unknown) is unmeasured. Two observations are comparable only
+// when both are measured AND from the same source.
+//
+// Source ids are the Lean host encoding: 1 = datapi, 2 = geckoterminal, 0 = every unmeasured
+// source. Any other id is treated as unmeasured — hosts never emit one, and the kernel fails
+// closed rather than inventing a third measured source.
+namespace provenance_kernels
+
+pub fn stats_source_measured(id: u64) -> bool {
+    id == 1 || id == 2
+}
+
+pub fn stats_source_comparable(current: u64, reference: u64) -> bool {
+    stats_source_measured(current) && current == reference
+}
+
+@derive(std.Json)
+pub struct ProvenanceCase {
+    pub name: str,
+    pub current: u64,
+    pub reference: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<ProvenanceCase>,
+}
+
+fn emit_row(c: ProvenanceCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":\"")
+    out.push_str(c.name)
+    out.push_str("\",\"currentMeasured\":")
+    if stats_source_measured(c.current) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"referenceMeasured\":")
+    if stats_source_measured(c.reference) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"comparable\":")
+    if stats_source_comparable(c.current, c.reference) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
