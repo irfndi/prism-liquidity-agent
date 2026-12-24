@@ -1,0 +1,45 @@
+{
+  "name": "full",
+  "status": {
+    "running": true,
+    "dbPath": "/home/op/.prism/prism.db",
+    "instanceId": "paper-01J8ZK",
+    "paperTrading": true,
+    "totalUnrealizedPnlUsd": 12.34,
+    "totalUnrealizedPnlPct": 2.15,
+    "realizedPnlUsd": -4.5,
+    "netIfClosedUsd": 7.84,
+    "safetyPaused": true,
+    "safetyPauseReason": "daily drawdown limit reached",
+    "pendingProposals": 2,
+    "approvedProposals": 1,
+    "pendingSettlements": 1,
+    "lastCycleAt": "2026-12-23T18:00:00.000Z",
+    "stale": false,
+    "positions": [
+      {
+        "poolName": "SOL/USDC",
+        "currentValueUsd": 540.12,
+        "unrealizedPnlUsd": 9.87,
+        "unrealizedPnlPct": 1.86,
+        "age": "3h 12m",
+        "outOfRange": false,
+        "pendingClose": false
+      },
+      {
+        "poolName": "CHEESE/SOL",
+        "currentValueUsd": 47.5,
+        "unrealizedPnlUsd": -2.41,
+        "unrealizedPnlPct": -4.83,
+        "age": "26m",
+        "outOfRange": true,
+        "pendingClose": false
+      }
+    ],
+    "recentDecisions": [
+      { "action": "ENTER", "pool": "SOL/USDC", "confidence": 0.82, "executed": true },
+      { "action": "HOLD", "pool": "CHEESE/SOL", "confidence": 0.41, "executed": false },
+      { "action": "EXIT", "pool": "SAPLING/SOL", "confidence": 0.9, "executed": false }
+    ]
+  }
+}

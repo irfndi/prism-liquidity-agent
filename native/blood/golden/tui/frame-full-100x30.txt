@@ -1,0 +1,30 @@
+
+ Prism · paper-01J8ZK · PAPER
+ Engine: running · DB: /home/op/.prism/prism.db
+ ⚠ SAFETY PAUSE ACTIVE: daily drawdown limit reached — inspect then `prism resume`
+ ⚠ Pending proposals: 2 pending / 1 approved — run `prism proposals`
+ Unrealized: +$12.34 (2.1%) · Realized: -$4.50 · Net if closed: +$7.84 · Open: 2
+
+   SOL/USDC $540.12 +$9.87 (1.9%) age 3h 12m
+   CHEESE/SOL $47.50 -$2.41 (-4.8%) age 26m OOR
+
+ Recent decisions:
+   ENTER SOL/USDC — 82% — executed
+   HOLD CHEESE/SOL — 41% — not executed
+   EXIT SAPLING/SOL — 90% — not executed
+
+ r refresh · q quit
+
+
+
+
+
+
+
+
+
+
+
+
+
+

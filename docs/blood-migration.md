@@ -291,12 +291,31 @@ hit a real, nameable gap rather than a preference.
    (`engine/` computes USD in `number`), so the host cannot switch until those projections are
    integer-exact in production — a money-path change with its own justification.
 
-**TUI (`cli/tui.tsx`) — no blocker, but no parity seam yet.** The screen is a SolidJS component
-tree over a live poll; there is no pure text-formatting function whose output could be diffed.
-The prerequisite is a harness, not a port: a golden-frame test on the TS side that renders a
-fixed `WatchStatus` payload to text at a fixed size, after which a Blood renderer (`pkg/tui`)
-can be compared frame for frame. That harness is the next cheap step toward the TUI leg and is
-worth doing before any Blood TUI code exists.
+**TUI (`cli/tui.tsx`) — no capability blocker, and the parity seam now exists.** The screen is a
+SolidJS component tree over a live poll, so there was no pure text-formatting function to diff.
+The harness is in place (`scripts/blood/tui-frame.tsx`): it renders the real component tree
+headlessly — a real renderer writing into an in-memory stream at a **fixed 100x30 viewport**, with
+the poll pinned to a fixture `WatchStatus` — and reads the rendered cell grid back as plain text.
+
+The contract a Blood renderer (`pkg/tui`) must meet:
+
+- **Input**: a `WatchStatus` payload, exactly the `prism status --json` shape, and nothing else.
+  No clock, no filesystem, no engine DB: the fixtures under `native/blood/golden/tui/` are the
+  only inputs, and the frame is a pure function of them.
+- **Viewport**: 100 columns x 30 rows, fixed.
+- **Output**: the text of the cell grid, one character per cell, trailing padding trimmed per
+  line, `\n` between lines. Colour and terminal style are not part of the contract.
+- **Goldens**: `native/blood/golden/tui/frame-<fixture>-100x30.txt`, two fixtures today —
+  `full` (two positions, three decisions, safety pause + pending-proposal banners) and `empty`
+  (stopped engine, live mode, no positions or decisions).
+
+`bench/tui-golden.test.ts` renders both fixtures through the harness and asserts the frames equal
+the committed goldens, plus a sensitivity check (clearing the positions changes the frame and
+prints the empty state) so the gate cannot pass on a static blob. Any wording, ordering,
+alignment or dropped-row change to the dashboard is a diff that has to be deliberate.
+
+That is the prerequisite, not the port: the Blood renderer is still to be written, and it will be
+compared against these same goldens.
 
 **What is not blocked:** more integer kernels, as long as the TypeScript production path is
 already integer-exact for them. That is why the lane keeps widening here rather than jumping

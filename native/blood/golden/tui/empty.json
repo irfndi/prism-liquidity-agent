@@ -1,0 +1,22 @@
+{
+  "name": "empty",
+  "status": {
+    "running": false,
+    "dbPath": "/home/op/.prism/prism.db",
+    "instanceId": "no-snapshot",
+    "paperTrading": false,
+    "totalUnrealizedPnlUsd": 0,
+    "totalUnrealizedPnlPct": 0,
+    "realizedPnlUsd": 0,
+    "netIfClosedUsd": 0,
+    "safetyPaused": false,
+    "safetyPauseReason": "",
+    "pendingProposals": 0,
+    "approvedProposals": 0,
+    "pendingSettlements": 0,
+    "lastCycleAt": null,
+    "stale": false,
+    "positions": [],
+    "recentDecisions": []
+  }
+}

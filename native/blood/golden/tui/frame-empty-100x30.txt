@@ -1,0 +1,30 @@
+
+ Prism · no-snapshot · LIVE
+ Engine: stopped · DB: /home/op/.prism/prism.db
+ Unrealized: +$0.00 (0.0%) · Realized: +$0.00 · Net if closed: +$0.00 · Open: 0
+
+  No open positions.
+
+ Recent decisions:
+  No recent decisions.
+
+ r refresh · q quit
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

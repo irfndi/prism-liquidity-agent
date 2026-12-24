@@ -194,9 +194,9 @@ function PositionsPanel(props: { readonly status: WatchStatus | null }) {
   );
 }
 
-function createWatchPolling() {
+function createWatchPolling(initiallyLoaded = false) {
   const [state, setState] = createSignal<WatchState>(INITIAL_WATCH_STATE);
-  const [loading, setLoading] = createSignal(true);
+  const [loading, setLoading] = createSignal(!initiallyLoaded);
   let inFlight = false;
   const refresh = () => {
     if (inFlight) return;
@@ -218,12 +218,23 @@ function bindKeyboard(refresh: () => void): void {
   });
 }
 
-function App() {
-  const { state, loading, refresh } = createWatchPolling();
-  refresh();
-  const timer = setInterval(refresh, 5_000);
-  onCleanup(() => clearInterval(timer));
+/**
+ * The dashboard. Exported for the golden-frame harness (scripts/blood/tui-frame.ts):
+ * passing `status` pins the frame to that snapshot and disables polling, so the same
+ * component tree can be rendered headlessly at a fixed viewport and compared as text.
+ * With no `status` (the `prism tui` path) it polls exactly as before.
+ */
+export function App(props: { readonly status?: WatchStatus } = {}) {
+  const pinned = props.status;
+  const { state: liveState, loading, refresh } = createWatchPolling(pinned !== undefined);
+  if (pinned === undefined) {
+    refresh();
+    const timer = setInterval(refresh, 5_000);
+    onCleanup(() => clearInterval(timer));
+  }
   bindKeyboard(refresh);
+  const state = (): WatchState =>
+    pinned === undefined ? liveState() : { status: pinned, staleSince: null, lastErrorAt: null };
   const current = () => state().status;
   return (
     <box flexDirection="column" padding={1}>
