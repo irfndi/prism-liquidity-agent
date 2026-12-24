@@ -54,7 +54,7 @@ Prism has three layers, and the TypeScript engine under `engine/` is the source 
 - **Fixed precedence:** `EXIT -> REBALANCE -> HOLD -> ENTER`. EXIT is always approved first, HOLD executes nothing, and at most one ENTER is allowed per pool per cycle with no same-cycle re-entry after an exit.
 - **Ordered risk gates:** confidence floor, rolling PnL halt, per-pool position cap, portfolio drawdown, stop-loss, per-pool allocation headroom, and rebalance range limits; execution-tail checks add wallet SOL reserve, minimum ticket size, exit-impact probe, and safety pauses. Risk rejections are recorded as decisions, not execution failures.
 - **Formal backing:** the shared decision, accounting, risk, sizing, settlement, and venue invariants are proven in Lean 4 (746 theorems over 207 kernels) and modeled in TLA+ (20 specs, 84 configurations, including must-fail negative controls). Both gates run in CI on every change.
-- **Paper-first parity:** the same decision and risk kernel runs in paper, live, and replay paths; the single bundled profile `profiles/default.toml` is a conservative paper baseline; opt-in lanes are enabled only by user-owned profiles kept outside the repo.
+- **Paper-first parity:** the same decision and risk kernel runs in paper, live, and replay paths; the bundled profiles are the conservative paper baseline `profiles/default.toml` and three starting-point presets (`conservative`, `balanced`, `research`), installable with `prism setup --preset <name>` or `prism config profile <name>`; tuned lanes stay enabled only by user-owned profiles kept outside the repo.
 
 ### 3. Execution and observability
 

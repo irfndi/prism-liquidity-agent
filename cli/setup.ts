@@ -10,9 +10,25 @@ import {
 } from "../engine/paths.js";
 import { CONFIG_VERSION_MARKER, CURRENT_CONFIG_VERSION } from "../engine/config-service.js";
 import { mergeEnvContent } from "./env-merge.js";
+import { runProfileInstall } from "./lib/config-profile.js";
 import { isValidSolanaPublicKey } from "../engine/solana-public-key.js";
 import { rpcUrlContainsSecret } from "../engine/rpc-url.js";
 import bs58 from "bs58";
+
+/** Bundled starting-point profiles `prism setup --preset <name>` can install. */
+export const SETUP_PRESETS = ["conservative", "balanced", "research"] as const;
+
+/**
+ * Parse the --preset flag: undefined when not requested, the preset name when
+ * valid, null when the value is not one of SETUP_PRESETS.
+ */
+export function resolveSetupPreset(
+  raw: string | undefined,
+): (typeof SETUP_PRESETS)[number] | null | undefined {
+  if (raw === undefined) return undefined;
+  const name = raw.trim();
+  return SETUP_PRESETS.find((preset) => preset === name) ?? null;
+}
 
 /** Parsed flags of the setup command (commander supplies the option bag). */
 interface SetupOptions {
@@ -507,7 +523,7 @@ export function maskedRpcHost(answers: SetupAnswers): string {
 }
 
 /** Completion-summary lines: where things landed and what to run next. */
-export function setupSummaryLines(answers: SetupAnswers): string[] {
+export function setupSummaryLines(answers: SetupAnswers, preset?: string): string[] {
   const lines = [
     `Config dir: ${getPrismConfigDir()}`,
     `Env path:   ${getPrismEnvPath()}`,
@@ -515,6 +531,9 @@ export function setupSummaryLines(answers: SetupAnswers): string[] {
     `RPC:        ${maskedRpcHost(answers)}`,
     `Mode:       ${answers.paperTrading ? "paper" : "live"}`,
     `Pool source: ${answers.poolSource}`,
+    preset === undefined
+      ? `Profile:    engine defaults (prism config profile ${SETUP_PRESETS.join("|")} for a preset)`
+      : `Profile:    ${preset} preset installed as config.toml`,
   ];
   if (answers.autoSwapEntry)
     lines.push("Auto-swap entry: AUTO_SWAP_ENTRY=true (live wallet funding)");
@@ -522,13 +541,20 @@ export function setupSummaryLines(answers: SetupAnswers): string[] {
   return lines;
 }
 
-function printSetupComplete(answers: SetupAnswers, isNonInteractive: boolean): void {
+function printSetupComplete(
+  answers: SetupAnswers,
+  isNonInteractive: boolean,
+  preset?: string,
+): void {
   if (!isNonInteractive) {
-    p.note(["✓ .env created", "", ...setupSummaryLines(answers)].join("\n"), "Setup complete");
+    p.note(
+      ["✓ .env created", "", ...setupSummaryLines(answers, preset)].join("\n"),
+      "Setup complete",
+    );
     p.outro("Happy rebalancing!");
   } else {
     console.log("✓ .env created");
-    for (const line of setupSummaryLines(answers)) console.log(line);
+    for (const line of setupSummaryLines(answers, preset)) console.log(line);
   }
 }
 
@@ -553,6 +579,10 @@ export const setupCommand = new Command("setup")
   )
   .option("--wallet-key-file <path>", "Path to Solana wallet keypair file (optional)")
   .option("--watchlist <pools>", "Comma-separated pool addresses")
+  .option(
+    "--preset <name>",
+    "Install a bundled starting-point profile as config.toml: conservative|balanced|research",
+  )
   .option("--paper-trading", "Enable paper trading (default: true)")
   .option("--no-paper-trading", "Disable paper trading (live; requires a wallet key)")
   .addHelpText(
@@ -561,11 +591,21 @@ export const setupCommand = new Command("setup")
 Opt-in lanes (FALLEN_ANGEL / HOT_WINDOW / LAUNCH / RUNNER) are profile-selected
 only — enable via a profile (prism config profile ...) or MARKET_SCAN_*/LAUNCH_*
 flags. Setup never enables them by default.
+Starting-point presets: --preset conservative|balanced|research installs
+profiles/<name>.toml as config.toml (paper trading, market scan; only research
+turns the speculative lanes on).
 Secrets: env vars only (HELIUS_API_KEY, JUPITER_API_KEY, SOLANA_RPC_URL,
 SOLANA_RPC_FALLBACK_URL); credential-bearing URLs are rejected in argv flags.`,
   )
   .action(async (options) => {
     const isNonInteractive = options.nonInteractive;
+    const preset = resolveSetupPreset(options.preset);
+    if (preset === null) {
+      console.error(
+        `Error: invalid --preset "${options.preset}" (expected one of: ${SETUP_PRESETS.join("|")}).`,
+      );
+      process.exit(1);
+    }
     // AX P0-4: never hang an agent/CI job on the interactive wizard.
     if (!isNonInteractive && !process.stdin.isTTY) {
       console.error(
@@ -589,6 +629,13 @@ SOLANA_RPC_FALLBACK_URL); credential-bearing URLs are rejected in argv flags.`,
     validateSetupAnswers(answers);
 
     writeEnvFile(buildEnvContent(answers));
+    if (preset !== undefined) {
+      const installed = runProfileInstall(preset, {});
+      if (!installed.ok) {
+        console.error(installed.messages.join("\n"));
+        process.exit(1);
+      }
+    }
     await pingInstall("setup", credentials ? { userId: credentials.userId } : {});
-    printSetupComplete(answers, isNonInteractive);
+    printSetupComplete(answers, isNonInteractive, preset);
   });

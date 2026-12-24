@@ -659,8 +659,11 @@ never hand-edit overlapping drop-ins, where systemd silently wins over
 the `.env` file on duplicate keys. Existing boxes migrate with
 `prism config migrate` (see `docs/environment.md` → "Migrating an existing
 box"; below v2 the version gate refuses to apply until a human passes
-`--acknowledge-breaking`). The repo ships exactly one bundled profile,
-`profiles/default.toml` (conservative paper baseline at code defaults).
+`--acknowledge-breaking`). The repo ships only the bundled set: `profiles/default.toml`
+(conservative paper baseline at code defaults) plus the three starting-point
+presets `profiles/conservative.toml`, `profiles/balanced.toml`, and
+`profiles/research.toml` (docs/config-layers.md §8; install with
+`prism setup --preset <name>` or `prism config profile <name>`).
 User-owned profiles — including any tuned or research profiles — live OUTSIDE
 the repo checkout and install by path with `prism config profile <path.toml>`
 (absolute, relative, or `~/…` paths; keep private profiles out of the public

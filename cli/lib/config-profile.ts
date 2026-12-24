@@ -488,7 +488,8 @@ Format rules:
   The profile must be a regular .toml file: pass an absolute path, a relative
   path, or a ~/… path to your own profile anywhere on disk, or a bare bundled
   profile name. Bare names resolve to ./profiles/<name> then
-  <install-dir>/profiles/<name> (the only bundled profile is "default").
+  <install-dir>/profiles/<name> (bundled profiles: default, conservative,
+  balanced, research).
   Keep private/user-owned profiles outside the public repo checkout — cite
   them by path (e.g. prism config profile ~/my-profiles/mine.toml).
   DRAFT / "NOT installed" profiles require --force.

@@ -1,0 +1,31 @@
+# prism-config-version: 2
+# research — every speculative lane ON at the smallest ticket (1% of equity
+# per position), for paper-only experiments. Mirrors the `research` preset in
+# docs/config-layers.md §8: PAPER_TRADING stays true (the spec refuses live),
+# ENABLE_POOL_DISCOVERY is the prerequisite FALLEN_ANGEL_ENABLED reads, and
+# ladder slots are 2.
+#
+# Apply via: prism config profile research  (or: prism setup --preset research)
+# Secrets (RPC/WALLET/API keys) stay in .env — never put them in a profile.
+PAPER_TRADING = true
+MARKET_SCAN_ENABLED = true
+ENABLE_POOL_DISCOVERY = true
+MAX_ENTRY_SIZE_PCT = 0.01
+MAX_OPEN_POSITIONS = 5
+MAX_PER_POOL_ALLOCATION_PCT = 0.2
+MAX_DAILY_DRAWDOWN_PCT = 5
+STOP_LOSS_PCT = 0.15
+MIN_POOL_TVL_USD = 50000
+MARKET_SCAN_MIN_TVL_USD = 50000
+MIN_ENTRY_SIZE_USD = 10
+LADDER_ENABLED = true
+MAX_POSITIONS_PER_POOL = 2
+MARKET_SCAN_RUNNER_ENABLED = true
+LAUNCH_EXECUTION_ENABLED = true
+LAUNCH_SCAN_ENABLED = true
+HOT_WINDOW_ENABLED = true
+FALLEN_ANGEL_ENABLED = true
+POOL_PNL_KILL_SWITCH_ENABLED = true
+MAX_CONSECUTIVE_EXECUTION_FAILURES = 3
+DEXSCREENER_ENABLED = true
+GECKO_TERMINAL_ENABLED = true

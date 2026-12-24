@@ -20,8 +20,9 @@
  *     relative symlinks to AGENTS.md)
  *   - active docs (AGENTS.md, skills/**, docs/*.md) do not reference removed
  *     Effect v3 APIs (Context.Tag, Effect.catchAll, Effect.catchAllCause)
- *   - the public repo ships exactly one bundled profile
- *     (profiles/default.toml); tuned/user-owned profiles live outside the repo
+ *   - the public repo ships only the fixed bundled-profile set
+ *     (profiles/default.toml plus the three generic presets conservative,
+ *     balanced, research); tuned/user-owned profiles live outside the repo
  *   - no two agent docs ship byte-identical content under different names
  *   - every explicit env-only config key (ENV_ONLY_CONFIG_KEYS in
  *     engine/config/fields.ts) is documented as env-only in
@@ -642,15 +643,18 @@ function profileViolations(): Violation[] {
   const files = readdirSync("profiles")
     .filter((f) => f.endsWith(".toml"))
     .sort();
-  // Public/private boundary: exactly one bundled baseline profile ships.
+  // Public/private boundary: only the named bundled-profile set ships (the
+  // baseline plus the three generic presets from docs/config-layers.md §8).
   // Tuned/user-owned profiles are installed by path from outside the repo
   // (`prism config profile <path.toml>`) and must never be committed here.
-  if (files.length !== 1 || files[0] !== "default.toml") {
+  const bundled = new Set(["default.toml", "conservative.toml", "balanced.toml", "research.toml"]);
+  const unexpected = files.filter((file) => !bundled.has(file));
+  if (unexpected.length > 0) {
     violations.push({
       doc: "profiles/",
-      claim: files.length > 0 ? `profiles/${files.join(", profiles/")}` : "profiles/ (empty)",
+      claim: unexpected.map((file) => `profiles/${file}`).join(", "),
       reason:
-        "public repo ships exactly one bundled profile (profiles/default.toml); keep tuned/user profiles outside the repo",
+        "public repo ships only the bundled set (profiles/default.toml + conservative/balanced/research presets); keep tuned/user profiles outside the repo",
     });
   }
   for (const file of files) {
