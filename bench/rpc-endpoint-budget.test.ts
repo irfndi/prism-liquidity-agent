@@ -19,7 +19,6 @@ import {
   createEndpointBudget,
   effectiveIntervalMs,
   endpointHasBudget,
-  endpointRemainingAllowance,
   pickHealthiestEndpoint,
   poolRemainingBudgetFraction,
   recordEndpointRateLimit,
@@ -371,8 +370,8 @@ describe("remaining-allowance observation (RPC_HELD_RESERVE_PCT basis)", () => {
   it("treats a rolled 24h window as unspent and an unlimited leg as unbounded", () => {
     const a = createEndpointBudget({ allowancePerDay: 10, nominalIntervalMs: 250, nowMs: T0 });
     for (let i = 0; i < 10; i += 1) chargeEndpointDispatch(a, T0);
-    expect(endpointRemainingAllowance(a, T0)).toBe(0);
-    expect(endpointRemainingAllowance(a, T0 + DAY_MS)).toBe(10);
+    expect(poolRemainingBudgetFraction([a], T0)).toBe(0);
+    expect(poolRemainingBudgetFraction([a], T0 + DAY_MS)).toBe(1);
     // The observation must not roll the state itself (dispatch owns mutation).
     expect(a.windowStartedAtMs).toBe(T0);
     expect(a.spent).toBe(10);

@@ -161,10 +161,7 @@ export function endpointHasBudget(state: EndpointBudgetState, nowMs: number): bo
  * unlimited). Observation only: the window roll is computed, never mutated —
  * dispatch owns the state mutation through `chargeEndpointDispatch`.
  */
-export function endpointRemainingAllowance(
-  state: EndpointBudgetState,
-  nowMs: number,
-): number | null {
+function endpointRemainingAllowance(state: EndpointBudgetState, nowMs: number): number | null {
   if (state.allowancePerDay === null) return null;
   const rolled = nowMs - state.windowStartedAtMs >= RPC_ENDPOINT_WINDOW_MS;
   const spent = rolled ? 0 : state.spent;
