@@ -124,6 +124,44 @@ export function settlementQuoteShortfallPct(input: {
   return Math.max(0, (spotUsd - quotedUsd) / spotUsd);
 }
 
+/** USD scale for the integer guard: 1e-12 USD units (docs/money-float-audit.md). */
+const USD_FIXED_SCALE = 1_000_000_000_000;
+
+/** Atomic amount at a quantized price, as integer USD (1e-12 USD units). Null
+ *  when priceable inputs are missing — the guard is then blind (fail open). */
+function atomicFixedUsd(amountAtomic: bigint, decimals: number, priceUsd: number): bigint | null {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 24) return null;
+  if (!(priceUsd > 0) || !Number.isFinite(priceUsd)) return null;
+  const priceFixed = BigInt(Math.round(priceUsd * USD_FIXED_SCALE));
+  if (priceFixed <= 0n) return null;
+  const scale = 10n ** BigInt(decimals);
+  return (amountAtomic * priceFixed + scale / 2n) / scale;
+}
+
+/**
+ * Integer-exact settlement sale-impact guard: blocks when the quoted shortfall
+ * exceeds `maxBps` basis points, comparing spot and quoted value as integer
+ * USD (1e-12 USD units). The BigInt inequality is the Lean twin
+ * `settlement_shortfall_blocks` (`max_bps * spot < (spot - quoted) * 10000`).
+ * A premium (`quoted >= spot`) never blocks, and an unpriceable leg reads
+ * false (fail open to the plain full sale), matching the float guard.
+ */
+export function settlementShortfallBlocks(input: {
+  readonly amountAtomic: bigint;
+  readonly decimals: number;
+  readonly inputPriceUsd: number;
+  readonly outAmountAtomic: bigint;
+  readonly solPriceUsd: number;
+  readonly maxBps: number;
+}): boolean {
+  if (!Number.isFinite(input.maxBps) || input.maxBps < 0) return false;
+  const spot = atomicFixedUsd(input.amountAtomic, input.decimals, input.inputPriceUsd);
+  if (spot === null || spot <= 0n) return false;
+  const quoted = atomicFixedUsd(input.outAmountAtomic, 9, input.solPriceUsd);
+  if (quoted === null || quoted >= spot) return false;
+  return BigInt(Math.round(input.maxBps)) * spot < (spot - quoted) * 10_000n;
+}
+
 /** Probe divisors after the full quote: 1/2, 1/4, then the 1/8 dust floor. */
 export const SETTLEMENT_IMPACT_PROBE_DIVISORS = [2, 4, 8] as const;
 
@@ -207,8 +245,7 @@ function fullSizeSaleProbe(
   inputPriceUsd: number,
   amountAtomic: bigint,
   full: QuoteAttempt,
-  shortfallOf: (chunkAtomic: bigint, quote: SwapQuote) => number,
-  cap: number,
+  blocks: (chunkAtomic: bigint, quote: SwapQuote) => boolean,
 ): FullSizeProbeResolution {
   if (threshold === null || threshold >= 100 || inputPriceUsd <= 0) {
     if ("error" in full) return { probe: null, initialError: full.error, mustFail: true };
@@ -218,7 +255,7 @@ function fullSizeSaleProbe(
       mustFail: false,
     };
   }
-  if ("quote" in full && shortfallOf(amountAtomic, full.quote) <= cap) {
+  if ("quote" in full && !blocks(amountAtomic, full.quote)) {
     return {
       probe: { chunkAtomic: amountAtomic, quote: full.quote, partial: false },
       initialError: null,
@@ -239,9 +276,8 @@ function dyadicSaleProbe(
   ops: SettlementSwapOps,
   job: SettlementJobRecord,
   amountAtomic: bigint,
-  cap: number,
   initialError: Error | null,
-  shortfallOf: (chunkAtomic: bigint, quote: SwapQuote) => number,
+  blocks: (chunkAtomic: bigint, quote: SwapQuote) => boolean,
 ): Effect.Effect<SettlementSaleProbe, Error> {
   return Effect.gen(function* () {
     let lastError: Error | null = initialError;
@@ -256,7 +292,7 @@ function dyadicSaleProbe(
         lastError = attempt.error;
         continue;
       }
-      if (shortfallOf(chunkAtomic, attempt.quote) <= cap) {
+      if (!blocks(chunkAtomic, attempt.quote)) {
         return { chunkAtomic, quote: attempt.quote, partial: true };
       }
       // Breaching but quotable: remember the SMALLEST such probe as the
@@ -278,37 +314,24 @@ function resolveSettlementSaleChunk(
   inputPriceUsd: number,
 ): Effect.Effect<SettlementSaleProbe, Error> {
   return Effect.gen(function* () {
-    const shortfallOf = (chunkAtomic: bigint, quote: SwapQuote): number =>
-      settlementQuoteShortfallPct({
+    const threshold = settlementImpactThresholdPct(input);
+    const maxBps = Math.round((threshold ?? 0) * 100);
+    const blocks = (chunkAtomic: bigint, quote: SwapQuote): boolean =>
+      settlementShortfallBlocks({
         amountAtomic: chunkAtomic,
         decimals: inputDecimals,
         inputPriceUsd,
         outAmountAtomic: quote.outAmountAtomic,
         solPriceUsd,
+        maxBps,
       });
-    const threshold = settlementImpactThresholdPct(input);
     const full = yield* trySettlementQuote(ops, job, amountAtomic, input.maxSwapSlippageBps);
-    const resolved = fullSizeSaleProbe(
-      threshold,
-      inputPriceUsd,
-      amountAtomic,
-      full,
-      shortfallOf,
-      (threshold ?? 0) / 100,
-    );
+    const resolved = fullSizeSaleProbe(threshold, inputPriceUsd, amountAtomic, full, blocks);
     if (resolved.probe !== null) return resolved.probe;
     if (resolved.mustFail) {
       return yield* Effect.fail(resolved.initialError ?? new Error("Settlement sale quote failed"));
     }
-    return yield* dyadicSaleProbe(
-      input,
-      ops,
-      job,
-      amountAtomic,
-      (threshold ?? 0) / 100,
-      resolved.initialError,
-      shortfallOf,
-    );
+    return yield* dyadicSaleProbe(input, ops, job, amountAtomic, resolved.initialError, blocks);
   });
 }
 
