@@ -19,6 +19,12 @@ on:
       - "scripts/blood/**"
       - ".github/workflows/blood-parity.yml"
       - "engine/pool-score.ts"
+      - "engine/autonomous/settlement-execution.ts"
+      - "engine/epoch-regression.ts"
+      - "engine/deploy-epochs.ts"
+      - "engine/cooldown.ts"
+      - "engine/pool-pnl-kill-switch.ts"
+      - "engine/types.ts"
       - "cli/tui.ts"
       - "cli/scan-diag.ts"
       - "cli/fixed.ts"
@@ -103,6 +109,8 @@ jobs:
           bun run scripts/blood/gen-cooldown-fixtures.ts
           bun run scripts/blood/gen-probe-fixtures.ts
           bun run scripts/blood/gen-provenance-fixtures.ts
+          bun run scripts/blood/gen-shortfall-fixtures.ts
+          bun run scripts/blood/gen-epoch-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
       - name: Blood kernels check + test + lint

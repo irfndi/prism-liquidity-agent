@@ -526,14 +526,24 @@ function deltaOf(current: EpochTally, previous: EpochTally | undefined): DeployE
   };
 }
 
+/** Both epochs carry at least the configured number of priced closes. */
+export function epochSampleComparable(
+  currentPriced: number,
+  previousPriced: number,
+  minPricedTrades: number,
+): boolean {
+  return currentPriced >= minPricedTrades && previousPriced >= minPricedTrades;
+}
+
 function comparable(
   current: EpochRegressionMetrics,
   previous: EpochRegressionMetrics,
   thresholds: DeployEpochThresholds,
 ) {
-  return (
-    current.pricedTrades >= thresholds.minPricedTrades &&
-    previous.pricedTrades >= thresholds.minPricedTrades
+  return epochSampleComparable(
+    current.pricedTrades,
+    previous.pricedTrades,
+    thresholds.minPricedTrades,
   );
 }
 

@@ -219,7 +219,8 @@ true:
   `engine/types.ts`). Two observations are comparable only when both are measured and from the
   same source; unknown ids fail closed. 19 fixture rows.
 - Total: **510 fixture rows across four families** agreeing on every compared field, plus the
-  two TUI golden frames (stage 2).
+  two TUI golden frames (stage 2), and the two stage-5 kernel families below (612 rows across
+  six families).
 
 **The float boundary, found at stage 1 and deliberately not crossed.** Two kernels in the same
 families are NOT ported, because the TypeScript side computes them in floating point and the
@@ -388,18 +389,71 @@ cannot grow a dead dual implementation:
   `scripts/bundle-import-guard.ts`, `scripts/build-bundle.ts` and `scripts/check-toolchain.ts`.
   The separate `packages/opencode-prism` plugin keeps its own Solid dependencies.
 
+### Kernel lane widening — two more integer-exact families
+
+The next slice of the kernel lane ports only kernels whose TypeScript production path is
+already integer-exact. Four candidates named in the ledger were checked against that rule;
+two were ported and two (with the float-bound half of a third) stay in TS.
+
+- `native/blood/shortfall_kernels.blood` — the settlement sale-impact guard
+  `settlement_shortfall_blocks`/`max_bps * spot < (spot - quoted) * 10000` over integer USD
+  in 1e-12 USD units. TS became integer-exact in #831 (`settlementShortfallBlocks` in
+  `engine/autonomous/settlement-execution.ts`), which resolves the stage-1 deferral; the Lean
+  twin is `settlement_shortfall_blocks` in `Kernels.lean`. Fixtures:
+  `native/blood/fixtures/settlement-shortfall-cases.json` (66 cases, including the 2026-12-14
+  WEIGHTS 15.7% field vector, the exact-cap boundary from both sides, premiums, and
+  unpriceable legs) from `scripts/blood/gen-shortfall-fixtures.ts`.
+- `native/blood/epoch_kernels.blood` — the integer-exact comparator layer of the epoch
+  regression surfaces: half-open epoch window membership (`epochWindowContains`), the config
+  epoch bucket (`configEpochBucket`), candidate precedence (flagged first, then newest start,
+  ties keep input order — `epochCandidatePrecedes`), the lookback start
+  (`epochLookbackStart`), and the priced-close sample gate (`epochSampleComparable`). All are
+  integer milliseconds and counts exported from `engine/epoch-regression.ts` /
+  `engine/deploy-epochs.ts` with the production paths calling them. Fixtures:
+  `native/blood/fixtures/epoch-cases.json` (36 cases) from
+  `scripts/blood/gen-epoch-fixtures.ts`. No Lean twin exists for this family.
+
+**Rejected under the float rule (stays in TS/Rust):**
+
+- **Effective min-ticket minimum** (`effectiveEntryMinTicketUsd` / `dynamicMinEntrySizeUsd` in
+  `engine/entry-sizing.ts`): computes `equityUsd * minEntrySizePct` over USD `number`s and a
+  fractional pct; the Lean twin `dynamic_min_ticket_cents` takes cents and basis points, so a
+  port would have to quantize production's operands first and stop comparing the numbers
+  production compares.
+- **Entry-size clamps** (`applyEntryPercentageCeiling` in `engine/cycle/program-policy.ts`,
+  `dynamicMaxEntrySizeUsd` in `engine/entry-sizing.ts`, and the `MAX_TICKET_ABSOLUTE_USD`
+  clamp that flows through them): same USD-float percentage arithmetic; the Lean twins
+  `cap_entry_size_pct_c` / `dynamic_max_ticket_cents` are cents/bps kernels.
+- **Exit-impact threshold comparison** (`exceedsExitImpactPct` consuming `computeExitImpactPct`
+  in `engine/exit-impact.ts`): `impactPct = 1 - quotedOutputUsd / spotValueUsd` over USD
+  floats from `atomicAmountToUsd`; the Lean twin `exit_impact_blocks` is exact only on
+  cent-quantized legs, and TS has no quantized exit-impact path (unlike the settlement guard,
+  F5 was not converted in #831).
+- **Epoch-regression metric gate** (`evaluateEpochRegression` in `engine/deploy-epochs.ts`):
+  `winRatePct = wins / pricedTrades * 100` and `netRealizedPnlUsd` (a `REAL` ledger sum) are
+  JavaScript floats and `pnlDropRelative` is `0.5`; its integer-exact comparator layer is the
+  `epoch` family above.
+
+The negative controls for the new families pass: mutating the shortfall cap constant
+(`10_000` → `9_000`) turns the gate red on 3 of 66 rows; mutating the epoch window end from
+exclusive to inclusive turns it red on 1 of 36 rows. Both revert to green.
+
+Measured on this box after the widening: **612 fixture rows across six kernel families** plus
+the three frame families; `blood test` 61 tests pass, `blood lint` 0 findings; parity run
+≈0.5 s wall including the build check.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
-  (`pool-score`, `cooldown`, `probe`, `provenance`, `tui`, `scan-diag`,
+  (`pool-score`, `cooldown`, `probe`, `provenance`, `shortfall`, `epoch`, `tui`, `scan-diag`,
   `backtest-summary`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 48 named tests: the Lean laws for every ported kernel
+- `native/blood/kernel_tests.blood` — 61 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
   and fails closed when `BLOOD_PARITY_REQUIRED=1`. Negative controls pass: mutating one tier
-  constant, one breaker comparison, or one chunk divisor each turns the gate red (40, 9 and
-  160 rows respectively).
+  constant, one breaker comparison, one chunk divisor, the shortfall cap constant or the epoch
+  window boundary each turns the gate red (40, 9, 160, 3 and 1 rows respectively).
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -407,8 +461,11 @@ cannot grow a dead dual implementation:
 The TS seams this gates are the live functions, exported rather than duplicated:
 `poolScorePenaltyBps` / `poolScoreFinalCenti` in `engine/pool-score.ts` (renamed from the
 module-private `penaltyTiers` and extracted from `finalScoreOf`, same code the score path
-calls), and the already-exported `engine/cooldown.ts`, `engine/pool-pnl-kill-switch.ts` and
-`engine/autonomous/settlement-execution.ts` helpers.
+calls), the already-exported `engine/cooldown.ts`, `engine/pool-pnl-kill-switch.ts` and
+`engine/autonomous/settlement-execution.ts` helpers, plus `settlementLegsFixedUsd` (the
+1e-12 USD quantization extracted from `settlementShortfallBlocks`) and the epoch comparator
+helpers `epochWindowContains` / `configEpochBucket` / `epochCandidatePrecedes` /
+`epochLookbackStart` / `epochSampleComparable` that production now calls directly.
 
 Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing at a build).
 

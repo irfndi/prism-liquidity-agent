@@ -452,3 +452,103 @@ test "a malformed backtest summary renders nothing" {
         .Some(_) => assert false,
     }
 }
+
+// Settlement sale-impact guard laws (`settlement_shortfall_blocks` in Laws.lean),
+// replayed in the integer USD domain (1e-12 USD units).
+test "settlement shortfall: zero spot never blocks" {
+    assert !shortfall_kernels.settlement_shortfall_blocks(0, 0, 500)
+    assert !shortfall_kernels.settlement_shortfall_blocks(0, 1_000, 10_000)
+}
+
+test "settlement shortfall: at or above spot never blocks" {
+    assert !shortfall_kernels.settlement_shortfall_blocks(3_000, 3_000, 500)
+    assert !shortfall_kernels.settlement_shortfall_blocks(3_000, 3_100, 500)
+}
+
+test "settlement shortfall: the Lean field vector blocks" {
+    assert shortfall_kernels.settlement_shortfall_blocks(3_000, 2_529, 500)
+    assert !shortfall_kernels.settlement_shortfall_blocks(3_000, 2_950, 500)
+}
+
+test "settlement shortfall: exactly at the cap passes, one unit below blocks" {
+    assert !shortfall_kernels.settlement_shortfall_blocks(10_000, 9_500, 500)
+    assert shortfall_kernels.settlement_shortfall_blocks(10_000, 9_499, 500)
+}
+
+test "settlement shortfall: only a strictly exceeding shortfall blocks" (seed: u64, mut random: std.Tape) {
+    let spot = 1 + random.pick(1_000_000)
+    let max_bps = random.pick(10_001)
+    let at_cap = (spot * max_bps) / 10_000
+    let quoted_at = spot - at_cap
+    assert !shortfall_kernels.settlement_shortfall_blocks(spot, quoted_at, max_bps)
+    if quoted_at > 0 {
+        assert shortfall_kernels.settlement_shortfall_blocks(spot, quoted_at - 1, max_bps)
+    }
+}
+
+// Epoch-regression comparator laws (no Lean twin; integer ms + counts).
+test "epoch window is half-open on both boundaries" {
+    assert !epoch_kernels.epoch_window_contains(999, 1_000, true, 2_000)
+    assert epoch_kernels.epoch_window_contains(1_000, 1_000, true, 2_000)
+    assert epoch_kernels.epoch_window_contains(1_999, 1_000, true, 2_000)
+    assert !epoch_kernels.epoch_window_contains(2_000, 1_000, true, 2_000)
+}
+
+test "an epoch with no end stays open" {
+    assert epoch_kernels.epoch_window_contains(9_999_999, 1_000, false, 0)
+    assert !epoch_kernels.epoch_window_contains(999, 1_000, false, 0)
+}
+
+test "config epoch bucket picks the last applied epoch at or before the entry" {
+    assert epoch_kernels.config_epoch_bucket([100, 300, 500], 99) == 0 - 1
+    assert epoch_kernels.config_epoch_bucket([100, 300, 500], 100) == 0
+    assert epoch_kernels.config_epoch_bucket([100, 300, 500], 350) == 1
+    assert epoch_kernels.config_epoch_bucket([100, 300, 500], 500) == 2
+    assert epoch_kernels.config_epoch_bucket([100, 300, 500], 501) == 2
+    assert epoch_kernels.config_epoch_bucket([], 500) == 0 - 1
+}
+
+test "flagged regressions precede newer unflagged candidates" {
+    assert epoch_kernels.epoch_candidate_precedes(
+        epoch_kernels.CandidateOrder { flagged: true, started_ms: 10 },
+        epoch_kernels.CandidateOrder { flagged: false, started_ms: 20 },
+    )
+    assert !epoch_kernels.epoch_candidate_precedes(
+        epoch_kernels.CandidateOrder { flagged: false, started_ms: 30 },
+        epoch_kernels.CandidateOrder { flagged: true, started_ms: 10 },
+    )
+}
+
+test "same flag orders by newest start and ties keep input order" {
+    assert epoch_kernels.epoch_candidate_precedes(
+        epoch_kernels.CandidateOrder { flagged: false, started_ms: 300 },
+        epoch_kernels.CandidateOrder { flagged: false, started_ms: 200 },
+    )
+    assert !epoch_kernels.epoch_candidate_precedes(
+        epoch_kernels.CandidateOrder { flagged: false, started_ms: 200 },
+        epoch_kernels.CandidateOrder { flagged: false, started_ms: 300 },
+    )
+    assert !epoch_kernels.epoch_candidate_precedes(
+        epoch_kernels.CandidateOrder { flagged: false, started_ms: 200 },
+        epoch_kernels.CandidateOrder { flagged: false, started_ms: 200 },
+    )
+}
+
+test "lookback start is the second-newest start per journal, min across both" {
+    assert epoch_kernels.epoch_lookback_start([1_000, 3_000], [500, 700]) == .Some(500)
+    assert epoch_kernels.epoch_lookback_start([3_000], [500, 700]) == .Some(500)
+    assert epoch_kernels.epoch_lookback_start([1_000, 3_000], [700]) == .Some(700)
+    assert epoch_kernels.epoch_lookback_start([3_000], [700]) == .Some(700)
+}
+
+test "lookback start is none only when both journals are empty" {
+    assert epoch_kernels.epoch_lookback_start([], []) == .None
+    assert epoch_kernels.epoch_lookback_start([1_000, 3_000], []) == .Some(1_000)
+    assert epoch_kernels.epoch_lookback_start([], [500, 700]) == .Some(500)
+}
+
+test "comparable sample requires both epochs to reach the priced-close minimum" {
+    assert epoch_kernels.epoch_sample_comparable(5, 5, 5)
+    assert !epoch_kernels.epoch_sample_comparable(4, 5, 5)
+    assert !epoch_kernels.epoch_sample_comparable(5, 4, 5)
+}

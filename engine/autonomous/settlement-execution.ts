@@ -139,6 +139,31 @@ function atomicFixedUsd(amountAtomic: bigint, decimals: number, priceUsd: number
 }
 
 /**
+ * Quantized integer USD legs (1e-12 USD units) the settlement impact guard
+ * compares: spot from the input leg at its spot price, quoted from the probe's
+ * SOL output. Each leg is null when unpriceable (the guard is then blind and
+ * fails open). Exported as the oracle for the Blood parity fixture so the
+ * quantization has one implementation.
+ */
+export interface SettlementLegsFixedUsd {
+  readonly spot: bigint | null;
+  readonly quoted: bigint | null;
+}
+
+export function settlementLegsFixedUsd(input: {
+  readonly amountAtomic: bigint;
+  readonly decimals: number;
+  readonly inputPriceUsd: number;
+  readonly outAmountAtomic: bigint;
+  readonly solPriceUsd: number;
+}): SettlementLegsFixedUsd {
+  return {
+    spot: atomicFixedUsd(input.amountAtomic, input.decimals, input.inputPriceUsd),
+    quoted: atomicFixedUsd(input.outAmountAtomic, 9, input.solPriceUsd),
+  };
+}
+
+/**
  * Integer-exact settlement sale-impact guard: blocks when the quoted shortfall
  * exceeds `maxBps` basis points, comparing spot and quoted value as integer
  * USD (1e-12 USD units). The BigInt inequality is the Lean twin
@@ -155,9 +180,8 @@ export function settlementShortfallBlocks(input: {
   readonly maxBps: number;
 }): boolean {
   if (!Number.isFinite(input.maxBps) || input.maxBps < 0) return false;
-  const spot = atomicFixedUsd(input.amountAtomic, input.decimals, input.inputPriceUsd);
+  const { spot, quoted } = settlementLegsFixedUsd(input);
   if (spot === null || spot <= 0n) return false;
-  const quoted = atomicFixedUsd(input.outAmountAtomic, 9, input.solPriceUsd);
   if (quoted === null || quoted >= spot) return false;
   return BigInt(Math.round(input.maxBps)) * spot < (spot - quoted) * 10_000n;
 }

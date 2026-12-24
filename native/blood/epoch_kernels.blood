@@ -1,0 +1,164 @@
+// Epoch-regression comparator kernels (integer-exact layer).
+//
+// Two oracles must agree for this family (no Lean twin exists):
+// - TS oracle: `engine/epoch-regression.ts` (`epochWindowContains`, `configEpochBucket`,
+//   `epochCandidatePrecedes`, `epochLookbackStart`) and `engine/deploy-epochs.ts`
+//   (`epochSampleComparable`) — the exported production helpers the live epoch surfaces call
+// - this file
+//
+// All inputs are integer milliseconds and integer counts. NOT ported here: the regression
+// metric gate itself (`evaluateEpochRegression` in `engine/deploy-epochs.ts`), because
+// `winRatePct` (`wins / pricedTrades * 100`) and `netRealizedPnlUsd` (REAL ledger column sum)
+// are JavaScript floats and the relative drop cap is `0.5`. Recorded as the float boundary in
+// docs/blood-migration.md.
+namespace epoch_kernels
+
+/// Half-open epoch window: `started <= closed < ended`; a missing end stays open.
+pub fn epoch_window_contains(closed_ms: u64, started_ms: u64, has_end: bool, ended_ms: u64) -> bool {
+    closed_ms >= started_ms && (!has_end || closed_ms < ended_ms)
+}
+
+fn lookback_pick(starts: [u64]) -> u64 {
+    if starts.len() >= 2 {
+        starts[starts.len() - 2]
+    } else {
+        starts[0]
+    }
+}
+
+/// Last applied config epoch at or before `opened_ms`, or -1 when none applies.
+pub fn config_epoch_bucket(applied_ats: [u64], opened_ms: u64) -> i64 {
+    let matched: i64 = 0 - 1
+    for i in 0..applied_ats.len() {
+        if applied_ats[i] <= opened_ms {
+            matched = i.to_i64()
+        } else {
+            return matched
+        }
+    }
+    matched
+}
+
+@derive(Copy)
+pub struct CandidateOrder {
+    pub flagged: bool,
+    pub started_ms: u64,
+}
+
+/// Selection order: a flagged regression first, then the newest start; ties keep input order.
+pub fn epoch_candidate_precedes(a: CandidateOrder, b: CandidateOrder) -> bool {
+    if a.flagged != b.flagged {
+        return a.flagged
+    }
+    a.started_ms > b.started_ms
+}
+
+/// Both epochs carry at least the configured number of priced closes.
+pub fn epoch_sample_comparable(
+    current_priced: u64,
+    previous_priced: u64,
+    min_priced: u64,
+) -> bool {
+    current_priced >= min_priced && previous_priced >= min_priced
+}
+
+/// Earliest lookback start across the deploy and config journals: the second-newest start
+/// when two exist, the newest otherwise; none when neither journal has an entry.
+pub fn epoch_lookback_start(marker_starts: [u64], applied_starts: [u64]) -> Option<u64> {
+    let has_marker = 0 < marker_starts.len()
+    let has_applied = 0 < applied_starts.len()
+    if !has_marker && !has_applied {
+        return .None
+    }
+    if !has_marker {
+        return .Some(lookback_pick(applied_starts))
+    }
+    if !has_applied {
+        return .Some(lookback_pick(marker_starts))
+    }
+    .Some(std.num.min(lookback_pick(marker_starts), lookback_pick(applied_starts)))
+}
+
+@derive(std.Json)
+pub struct EpochCase {
+    pub name: str,
+    pub closed_at_ms: u64,
+    pub started_at_ms: u64,
+    pub ended_at_ms: Option<u64>,
+    pub applied_at_ms: Vec<u64>,
+    pub opened_at_ms: u64,
+    pub flagged_a: bool,
+    pub started_a_ms: u64,
+    pub flagged_b: bool,
+    pub started_b_ms: u64,
+    pub marker_starts_ms: Vec<u64>,
+    pub applied_starts_ms: Vec<u64>,
+    pub current_priced: u64,
+    pub previous_priced: u64,
+    pub min_priced: u64,
+    pub expectedContains: bool,
+    pub expectedBucket: i64,
+    pub expectedPrecedes: bool,
+    pub expectedLookbackMs: Option<u64>,
+    pub expectedComparable: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<EpochCase>,
+}
+
+fn emit_row(c: EpochCase, mut out: std.bytes.Bytes) {
+    let has_end = c.ended_at_ms.is_some()
+    let ended = c.ended_at_ms ?? 0
+    out.push_str("{\"name\":\"")
+    out.push_str(c.name)
+    out.push_str("\",\"contains\":")
+    if epoch_window_contains(c.closed_at_ms, c.started_at_ms, has_end, ended) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"bucket\":")
+    out.push_i64(config_epoch_bucket(c.applied_at_ms.view_of(), c.opened_at_ms))
+    out.push_str(",\"precedes\":")
+    let order_a = CandidateOrder { flagged: c.flagged_a, started_ms: c.started_a_ms }
+    let order_b = CandidateOrder { flagged: c.flagged_b, started_ms: c.started_b_ms }
+    if epoch_candidate_precedes(order_a, order_b) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"lookback\":")
+    let lookback = epoch_lookback_start(c.marker_starts_ms.view_of(), c.applied_starts_ms.view_of())
+    if lookback is .Some(value) {
+        out.push_u64(value)
+    } else {
+        out.push_str("null")
+    }
+    out.push_str(",\"comparable\":")
+    if epoch_sample_comparable(c.current_priced, c.previous_priced, c.min_priced) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
