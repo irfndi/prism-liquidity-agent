@@ -128,8 +128,8 @@ describe("replay cooldown model", () => {
 });
 
 /**
- * The #809 counterfactual on the recorded 2026-12-22/23 window
- * (`handoffs/lp-ledger/2026-12-23.json`): Cheese/SOL and SAPLING/SOL closed six
+ * The #809 counterfactual on the recorded 2026-12-22/23 ledger window:
+ * Cheese/SOL and SAPLING/SOL closed six
  * times for −$24.80 net. Replayed against the shipped 12h loss-cap cooldown,
  * two of those re-entries sit inside a cooldown the live agent did not have.
  *

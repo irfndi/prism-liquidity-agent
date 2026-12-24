@@ -1,5 +1,9 @@
+import os
 import sqlite3
-db = sqlite3.connect("/root/.local/share/prism/prism.db")
+import sys
+
+db_path = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("SQLITE_DB_PATH") or os.path.expanduser("~/.local/share/prism/prism.db")
+db = sqlite3.connect(db_path)
 
 # 1. Ledger integrity: realized PnL should equal (value + fees + rewards - deposits)
 #    summed across ALL closed rows (open rows excluded; their PnL is unrealized).
