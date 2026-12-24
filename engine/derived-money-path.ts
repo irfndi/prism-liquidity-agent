@@ -111,6 +111,11 @@ export function harvestGateFloorUsd(input: {
  * brand-new position has both from cycle one, so the derivation is not inert
  * exactly where compounding matters most.
  */
+/** Shortest accrual window a pending-window fee rate may be divided by. One
+ *  claim poll: anything shorter is the polling gap, and the quotient is the
+ *  gap's reciprocal rather than a rate. */
+const MIN_MEASURED_FEE_WINDOW_MS = 60_000;
+
 export function measuredFeeRateUsdPerMs(input: {
   readonly pendingFeesUsd: number | null | undefined;
   readonly pendingWindowMs: number;
@@ -119,7 +124,11 @@ export function measuredFeeRateUsdPerMs(input: {
 }): { readonly rate: number; readonly source: "pending-window" | "pool-apr" } | null {
   const pending = positiveFinite(input.pendingFeesUsd);
   const windowMs = positiveFinite(input.pendingWindowMs);
-  if (pending !== null && windowMs !== null) {
+  // A window shorter than one poll is the gap between two reads, not accrual:
+  // dividing by it reports an unbounded rate (a just-claimed position measured
+  // 2,000 %/h on a 5 ms window), which would approve a compound on a losing
+  // pool. Fall through to the pool's measured APR instead.
+  if (pending !== null && windowMs !== null && windowMs >= MIN_MEASURED_FEE_WINDOW_MS) {
     const rate = positiveFinite(pending / windowMs);
     if (rate !== null) return { rate, source: "pending-window" };
   }

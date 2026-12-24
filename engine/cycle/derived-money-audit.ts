@@ -23,6 +23,7 @@ import {
   type DerivedMoneySnapshot,
   type DerivedNumber,
 } from "../derived-money-path.js";
+import { evaluateCompoundYieldGate, type CompoundYieldGate } from "../compound-yield-gate.js";
 import { closeCostKnobsFromConfig } from "../close-costs.js";
 import { economicExitRoundTripCostUsd, type CloseCostKnobs } from "../hold-policy.js";
 import { positionRangeChangedOrOpenedAt } from "./program-policy.js";
@@ -241,6 +242,37 @@ function feeRateFor(
     positionSizeUsd: position.depositedUsd,
   });
   return measured?.rate ?? null;
+}
+
+/**
+ * The derived compound gate for one position: the SAME measured fee rate the
+ * claim cadence and rebalance dwell use (`feeRateFor` — no second computation),
+ * plus the position's own measured mark drift. Shared by the live claim path
+ * and the paper compound simulation so both lanes decide from one number.
+ *
+ * The age is the position's own: a mark that has not had time to move has no
+ * exposure rate, and the gate says so rather than reading zero.
+ */
+export function compoundYieldGateFor(
+  rt: DerivedMoneyRuntime,
+  position: {
+    readonly positionId: string;
+    readonly poolAddress: string;
+    readonly lastFeeClaimAt: number;
+    readonly depositedUsd: number;
+    readonly currentValueUsd: number | null;
+    readonly timestamp: number;
+    readonly valueMarkKnown?: boolean | null;
+  },
+  nowMs: number,
+): CompoundYieldGate {
+  return evaluateCompoundYieldGate({
+    feeRateUsdPerMs: feeRateFor(rt, position, nowMs),
+    depositedUsd: position.depositedUsd,
+    currentValueUsd: position.currentValueUsd,
+    valueMarkKnown: position.valueMarkKnown,
+    ageMs: nowMs - position.timestamp,
+  });
 }
 
 /**

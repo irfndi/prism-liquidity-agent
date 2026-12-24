@@ -70,7 +70,11 @@ async function runPaperCycle(overrides: {
         entryAmountYUsd: 500,
         lowerBinId: 4980,
         upperBinId: 5020,
-        timestamp: Date.now(),
+        // An hour old: the derived [compound-gate] needs a position age over its
+        // exposure window before any term can be measured (a just-entered
+        // position has no exposure rate, so it does not compound).
+        timestamp: Date.now() - 3_600_000,
+        lastFeeClaimAt: Date.now() - 3_600_000,
       }),
       valuationAnchorPriceUsd: 150,
       valuationAnchorBinId: 5000,
@@ -162,7 +166,10 @@ describe("paper auto-compound simulation", () => {
           entryAmountYUsd: 500,
           lowerBinId: 4980,
           upperBinId: 5020,
-          timestamp: Date.now(),
+          // An hour old so the derived [compound-gate] has a measured exposure
+          // window (see the sibling seeds above).
+          timestamp: Date.now() - 3_600_000,
+          lastFeeClaimAt: Date.now() - 3_600_000,
         }),
         valuationAnchorPriceUsd: 150,
         valuationAnchorBinId: 5000,

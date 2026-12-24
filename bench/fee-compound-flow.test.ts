@@ -125,6 +125,10 @@ async function runCompoundCycle(overrides: {
         lastFeeClaimAt: 0,
         depositedUsd: 1_000,
         currentValueUsd: 1_000,
+        // An hour old: the derived [compound-gate] reads exposure over a
+        // position age of at least ten minutes, so a just-created position
+        // cannot compound whatever its balance.
+        timestamp: Date.now() - 3_600_000,
       }),
       ...overrides.positionOverrides,
     });
