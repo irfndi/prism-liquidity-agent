@@ -23,6 +23,7 @@ on:
       - "engine/capital-exit-guards.ts"
       - "engine/epoch-regression.ts"
       - "engine/exit-impact.ts"
+      - "engine/fee-il-exact.ts"
       - "engine/deploy-epochs.ts"
       - "engine/cooldown.ts"
       - "engine/volume-auth-floor.ts"
@@ -118,6 +119,7 @@ jobs:
           bun run scripts/blood/gen-exit-impact-fixtures.ts
           bun run scripts/blood/gen-capital-fixtures.ts
           bun run scripts/blood/gen-epoch-fixtures.ts
+          bun run scripts/blood/gen-fee-il-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
       - name: Blood kernels check + test + lint

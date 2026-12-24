@@ -767,8 +767,7 @@
     },
     "engine/strategy-service.ts": {
       "exports": {
-        "ADAPTIVE_RANGE_MAX_MULTIPLIER": {},
-        "estimateDailyIlUsd": {}
+        "ADAPTIVE_RANGE_MAX_MULTIPLIER": {}
       },
       "types": {
         "CandidateGateLeg": {}
