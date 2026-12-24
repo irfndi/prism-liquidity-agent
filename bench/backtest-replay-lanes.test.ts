@@ -107,7 +107,17 @@ describe("backtest unmodeled replay lanes guard", () => {
     const infoSpy = vi.spyOn(console, "info").mockImplementation(() => undefined);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
-      await runBacktest(["--source", "synthetic", "--days", "1", "--pools", POOL, "--seed", "7"]);
+      await runBacktest([
+        "--source",
+        "synthetic",
+        "--days",
+        "1",
+        "--pools",
+        POOL,
+        "--seed",
+        "7",
+        "--json",
+      ]);
       const logged = warnSpy.mock.calls.map((call) => call.map(String).join(" ")).join("\n");
       expect(logged).toContain("BIDASK_FLIP_ENABLED");
       expect(logged).toContain("synthetic results measure the baseline");

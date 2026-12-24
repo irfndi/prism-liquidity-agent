@@ -1,23 +1,20 @@
 // Blood-default render branches for `prism scan-diag` and `prism backtest` summary.
 //
-// Both commands resolve the Blood binary the same way `prism tui` does and keep the
-// TypeScript formatter as the fallback (one line on stderr). The committed goldens
-// stay the contract: Blood output must match them, and the TS fallback must too.
+// Both commands render through the Blood binary using the same resolution order as
+// `prism tui`, and fail honestly with an actionable message when no binary resolves or
+// it cannot render. The committed goldens under native/blood/golden/ are the contracts.
 
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { formatScanDiagText, renderScanDiagReport } from "../cli/scan-diag.js";
-import {
-  GOLDEN_DIR as SCAN_DIAG_GOLDEN_DIR,
-  loadReport,
-} from "../scripts/blood/scan-diag-frame.js";
-import { formatBacktestSummary, renderBacktestSummary } from "../ops/backtest/summary.js";
-import {
-  GOLDEN_DIR as SUMMARY_GOLDEN_DIR,
-  loadSummary,
-} from "../scripts/blood/backtest-summary-frame.js";
+import { renderScanDiagReport, type ScanDiagReport } from "../cli/scan-diag.js";
+import { renderBacktestSummary, type BacktestSummary } from "../ops/backtest/summary.js";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const SCAN_DIAG_GOLDEN_DIR = join(ROOT, "native/blood/golden/scan-diag");
+const SUMMARY_GOLDEN_DIR = join(ROOT, "native/blood/golden/backtest-summary");
 
 function tempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -34,78 +31,83 @@ function fakeBinary(dir: string, goldenPath: string, subcommandLog: string): str
   return path;
 }
 
-describe("scan-diag Blood default", () => {
-  const fixture = join(SCAN_DIAG_GOLDEN_DIR, "full.json");
+function failingBinary(dir: string): string {
+  const path = join(dir, "prism-blood-kernels");
+  writeFileSync(path, "#!/bin/sh\nexit 1\n");
+  chmodSync(path, 0o755);
+  return path;
+}
+
+function scanDiagReport(): ScanDiagReport {
+  // SAFETY: full.json is the committed `prism scan-diag --json` fixture.
+  return JSON.parse(
+    readFileSync(join(SCAN_DIAG_GOLDEN_DIR, "full.json"), "utf8"),
+  ) as ScanDiagReport;
+}
+
+function backtestSummary(): BacktestSummary {
+  // SAFETY: full.json is the committed BacktestSummary fixture.
+  return JSON.parse(readFileSync(join(SUMMARY_GOLDEN_DIR, "full.json"), "utf8")) as BacktestSummary;
+}
+
+describe("scan-diag Blood render", () => {
   const golden = readFileSync(join(SCAN_DIAG_GOLDEN_DIR, "frame-full.txt"), "utf8");
 
   it("renders through the Blood binary when it resolves", () => {
     const dir = tempDir("scan-diag-blood-");
     const log = join(dir, "subcommand.txt");
     const binary = fakeBinary(dir, join(SCAN_DIAG_GOLDEN_DIR, "frame-full.txt"), log);
-    const rendered = renderScanDiagReport(loadReport(fixture), { PRISM_BLOOD_BIN: binary });
-    expect(rendered.renderer).toBe("blood");
-    expect(rendered.notice).toBeNull();
-    expect(rendered.text).toBe(golden.replace(/\n$/, ""));
-    expect(`${rendered.text}\n`).toBe(golden);
+    const text = renderScanDiagReport(scanDiagReport(), { PRISM_BLOOD_BIN: binary });
+    expect(text).toBe(golden.replace(/\n$/, ""));
+    expect(`${text}\n`).toBe(golden);
     expect(readFileSync(log, "utf8")).toBe("scan-diag");
   });
 
-  it("falls back to the TypeScript formatter with one line on stderr", () => {
-    const rendered = renderScanDiagReport(loadReport(fixture), {
-      PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
-    });
-    expect(rendered.renderer).toBe("typescript");
-    expect(rendered.notice).toBe("Blood renderer unavailable — using the TypeScript formatter.");
-    expect(rendered.text).toBe(formatScanDiagText(loadReport(fixture)));
-    expect(`${rendered.text}\n`).toBe(golden);
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderScanDiagReport(scanDiagReport(), {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism scan-diag requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism scan-diag --json/s,
+    );
   });
 
-  it("falls back when the Blood binary fails to render", () => {
-    const dir = tempDir("scan-diag-blood-fail-");
-    const binary = join(dir, "prism-blood-kernels");
-    writeFileSync(binary, "#!/bin/sh\nexit 1\n");
-    chmodSync(binary, 0o755);
-    const rendered = renderScanDiagReport(loadReport(fixture), { PRISM_BLOOD_BIN: binary });
-    expect(rendered.renderer).toBe("typescript");
-    expect(rendered.notice).toBe("Blood renderer failed — using the TypeScript formatter.");
-    expect(`${rendered.text}\n`).toBe(golden);
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("scan-diag-blood-fail-"));
+    expect(() => renderScanDiagReport(scanDiagReport(), { PRISM_BLOOD_BIN: binary })).toThrow(
+      /prism scan-diag failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism scan-diag --json/s,
+    );
   });
 });
 
-describe("backtest summary Blood default", () => {
-  const fixture = join(SUMMARY_GOLDEN_DIR, "full.json");
+describe("backtest summary Blood render", () => {
   const golden = readFileSync(join(SUMMARY_GOLDEN_DIR, "frame-full.txt"), "utf8");
 
   it("renders through the Blood binary when it resolves", () => {
     const dir = tempDir("backtest-summary-blood-");
     const log = join(dir, "subcommand.txt");
     const binary = fakeBinary(dir, join(SUMMARY_GOLDEN_DIR, "frame-full.txt"), log);
-    const rendered = renderBacktestSummary(loadSummary(fixture), { PRISM_BLOOD_BIN: binary });
-    expect(rendered.renderer).toBe("blood");
-    expect(rendered.notice).toBeNull();
-    expect(rendered.text).toBe(golden.replace(/\n$/, ""));
-    expect(`${rendered.text}\n`).toBe(golden);
+    const text = renderBacktestSummary(backtestSummary(), { PRISM_BLOOD_BIN: binary });
+    expect(text).toBe(golden.replace(/\n$/, ""));
+    expect(`${text}\n`).toBe(golden);
     expect(readFileSync(log, "utf8")).toBe("backtest-summary");
   });
 
-  it("falls back to the TypeScript formatter with one line on stderr", () => {
-    const rendered = renderBacktestSummary(loadSummary(fixture), {
-      PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
-    });
-    expect(rendered.renderer).toBe("typescript");
-    expect(rendered.notice).toBe("Blood renderer unavailable — using the TypeScript formatter.");
-    expect(rendered.text).toBe(formatBacktestSummary(loadSummary(fixture)));
-    expect(`${rendered.text}\n`).toBe(golden);
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderBacktestSummary(backtestSummary(), {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism backtest requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism backtest --json/s,
+    );
   });
 
-  it("falls back when the Blood binary fails to render", () => {
-    const dir = tempDir("backtest-summary-blood-fail-");
-    const binary = join(dir, "prism-blood-kernels");
-    writeFileSync(binary, "#!/bin/sh\nexit 1\n");
-    chmodSync(binary, 0o755);
-    const rendered = renderBacktestSummary(loadSummary(fixture), { PRISM_BLOOD_BIN: binary });
-    expect(rendered.renderer).toBe("typescript");
-    expect(rendered.notice).toBe("Blood renderer failed — using the TypeScript formatter.");
-    expect(`${rendered.text}\n`).toBe(golden);
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("backtest-summary-blood-fail-"));
+    expect(() => renderBacktestSummary(backtestSummary(), { PRISM_BLOOD_BIN: binary })).toThrow(
+      /prism backtest failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism backtest --json/s,
+    );
   });
 });

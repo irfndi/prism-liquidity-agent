@@ -1,15 +1,11 @@
 /**
- * The backtest summary: one plain report object per pool, and the text rendering of it.
+ * The backtest summary: one plain report object per pool, and its Blood rendering.
  *
- * The compute path (`processBacktestPool`) builds a summary and logs it; nothing else reads
- * the intermediate state. That makes the summary the seam a second renderer can be diffed
- * against (the Blood leg in `native/blood/backtest_summary_frame.blood` formats the same
- * document — docs/blood-migration.md, "Stage 4").
- *
- * Every number here is printed with `fixed` (half-up over the decimal text) or as a plain
- * integer, so the output is a function of the payload and not of the machine's locale.
+ * The compute path (`processBacktestPool`) builds the summary and prints it through
+ * `native/blood/backtest_summary_frame.blood`; the summary document stays the seam a
+ * second renderer consumes (docs/blood-migration.md, "Stage 4").
  */
-import { renderBloodOrFallback } from "../../cli/blood-binary.js";
+import { requireBloodFrame } from "../../cli/blood-binary.js";
 import { fixed } from "../../cli/fixed.js";
 import type { BacktestConfigReport, BacktestPoolReport, WalkForwardBacktest } from "./types.js";
 
@@ -144,82 +140,19 @@ export function buildBacktestSummary(report: BacktestPoolReport): BacktestSummar
   };
 }
 
-function padStart(text: string, width: number): string {
-  return text.length >= width ? text : `${" ".repeat(width - text.length)}${text}`;
-}
-
-function padEnd(text: string, width: number): string {
-  return text.length >= width ? text : `${text}${" ".repeat(width - text.length)}`;
-}
-
-function signedUsd(value: number): string {
-  return `${value >= 0 ? "+" : "-"}$${fixed(Math.abs(value), 2)}`;
-}
-
-function metric(value: number | null, scale: (v: number) => string): string {
-  return value === null ? "n/a" : scale(value);
-}
-
-/** The human summary: a pure function of the summary document. */
-export function formatBacktestSummary(summary: BacktestSummary): string {
-  const lines: string[] = [];
-  lines.push(`pool     ${summary.pool}`);
-  lines.push(`source   ${summary.source}`);
-  lines.push(`days     ${summary.days}  ticks ${summary.tickCount}`);
-  lines.push(`best     ${summary.bestConfig}`);
-  lines.push("");
-  lines.push(
-    `  ${padEnd("config", 18)}${padStart("net pnl", 11)}${padStart("fees", 11)}${padStart("il", 11)}${padStart("rebal", 7)}${padStart("win %", 7)}${padStart("sharpe", 8)}${padStart("admits", 9)}  rejects`,
-  );
-  for (const row of summary.rows) {
-    lines.push(
-      `  ${padEnd(row.config, 18)}${padStart(signedUsd(row.netPnlUsd), 11)}${padStart(signedUsd(row.feesUsd), 11)}${padStart(signedUsd(row.ilUsd), 11)}${padStart(String(row.rebalances), 7)}${padStart(`${fixed(row.winRatePct, 1)}%`, 7)}${padStart(fixed(row.sharpe, 2), 8)}${padStart(`${row.admits}/${row.enterAttempts}`, 9)}  ${row.rejects}`,
-    );
-  }
-  lines.push("");
-  for (const row of summary.rows) {
-    lines.push(
-      `  ci ${padEnd(row.config, 18)} net ${metric(row.netPnlCi.point, signedUsd)} [${metric(row.netPnlCi.low, signedUsd)}, ${metric(row.netPnlCi.high, signedUsd)}]  pf ${metric(row.profitFactorCi.point, (v) => fixed(v, 2))} [${metric(row.profitFactorCi.low, (v) => fixed(v, 2))}, ${metric(row.profitFactorCi.high, (v) => fixed(v, 2))}]`,
-    );
-  }
-  const walkForward = summary.walkForward;
-  lines.push("");
-  if (walkForward === null) {
-    lines.push("  walk-forward none");
-  } else {
-    lines.push(
-      `  walk-forward selected=${walkForward.selectedConfig} split=${walkForward.splitIndex} train=${walkForward.trainTicks} test=${walkForward.testTicks}`,
-    );
-    lines.push(
-      `    train ${metric(walkForward.trainNetPnlUsd, signedUsd)}  oos ${metric(walkForward.testNetPnlUsd, signedUsd)}  oos win ${metric(walkForward.testWinRatePct, (v) => `${fixed(v, 1)}%`)}  oos sharpe ${metric(walkForward.testSharpe, (v) => fixed(v, 2))}`,
-    );
-  }
-  lines.push("");
-  lines.push(`  stress grid (${summary.stressGrid.length})`);
-  for (const row of summary.stressGrid) {
-    lines.push(
-      `    ${padEnd(row.scenario, 22)} net ${signedUsd(row.netPnlUsd)}  pf ${metric(row.profitFactor, (v) => fixed(v, 2))}`,
-    );
-  }
-  return lines.join("\n");
-}
-
 /**
- * The human summary: rendered in Blood (`native/blood/backtest_summary_frame.blood`)
- * when its binary resolves, else the TypeScript formatter with one line on stderr.
+ * The human summary: rendered in Blood (`native/blood/backtest_summary_frame.blood`) from
+ * the summary document. Missing or failing Blood binaries fail with an actionable message.
  */
 export function renderBacktestSummary(
   summary: BacktestSummary,
   env: Readonly<Record<string, string | undefined>> = process.env,
-) {
-  return renderBloodOrFallback(
+): string {
+  return requireBloodFrame(
+    "prism backtest",
     "backtest-summary",
     JSON.stringify(summary),
-    () => formatBacktestSummary(summary),
-    {
-      unavailable: "Blood renderer unavailable — using the TypeScript formatter.",
-      failed: "Blood renderer failed — using the TypeScript formatter.",
-    },
+    "Run `prism backtest --json` to emit the JSON report without the renderer.",
     env,
   );
 }

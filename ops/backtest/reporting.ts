@@ -428,10 +428,6 @@ export async function processBacktestPool(
     walkForward,
     bestConfig: best.name,
   };
-  if (!jsonMode) {
-    const rendered = renderBacktestSummary(buildBacktestSummary(poolReport));
-    if (rendered.notice !== null) console.error(rendered.notice);
-    log.info(`\n${rendered.text}`);
-  }
+  if (!jsonMode) log.info(`\n${renderBacktestSummary(buildBacktestSummary(poolReport))}`);
   return poolReport;
 }
