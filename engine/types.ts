@@ -196,6 +196,13 @@ export interface PoolState {
   tokenXSymbol: string;
   tokenYSymbol: string;
   tvlUsd: number;
+  /**
+   * Fixed-point micro-USD quantization of `tvlUsd` (F8, `engine/fixed-usd.ts`),
+   * a safe integer number set once where provider TVL enters the decision path;
+   * `tvlUsd` stays for display. Absent on legacy/hydrated rows — the F8 gates
+   * re-quantize `tvlUsd` through the same contract.
+   */
+  tvlUsdMicro?: number | undefined;
   volume24hUsd: number;
   fees24hUsd: number;
   apr: number;

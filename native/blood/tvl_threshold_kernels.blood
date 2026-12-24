@@ -1,0 +1,182 @@
+// TVL threshold integer comparison kernels (money-float audit F8).
+//
+// Three oracles must agree:
+// - TS oracle: `engine/fixed-usd.ts` (`usdBelowUsdThreshold`,
+//   `usdAboveScaledThreshold`, `compareUsdMicroTimes`) applied by the
+//   pre-filter, candidate gate, hot-window depth band and market gate
+// - Lean twin: the candidate TVL leg of `candidate_gates`
+//   (`decide (min_tvl_usd * 2 < tvl_usd)`) and the hot-window empty-band
+//   `hot_window_depth_band_empty` (cross-multiplied share ceiling) in
+//   `native/lean/PrismFormal/Kernels.lean`
+// - this file
+//
+// Domain: TVL / floor / entry values are non-negative integer micro-USD
+// (1 unit = 1e-6 USD, `engine/fixed-usd.ts`); share fractions are integer ppm
+// (1e-6 of the pool TVL; the production config shares 0.001..0.5 are all on
+// this grid). The hot-window share compares cross-multiply
+// `tvl_micro * share_ppm ? entry_micro * 1_000_000` without intermediate
+// overflow via a divide/remainder split, matching the exact decimal
+// cross-multiply the TS helper performs.
+namespace tvl_threshold_kernels
+
+const PPM: u64 = 1_000_000
+
+/// Strict below-floor compare (pre-filter + market-gate floor): `tvl < floor`.
+pub fn below_floor(tvl_micro: u64, floor_micro: u64) -> bool {
+    tvl_micro < floor_micro
+}
+
+/// Strict above-multiple compare (candidate `2 × floor`): `tvl > floor * multiple`.
+pub fn above_multiple(tvl_micro: u64, floor_micro: u64, multiple: u64) -> bool {
+    tvl_micro > floor_micro * multiple
+}
+
+/// Exact `a * p < b` without intermediate overflow (p > 0). `a * p < b` iff
+/// `a < b / p`, or `a == b / p` with a non-zero remainder.
+fn scaled_less(a: u64, p: u64, b: u64) -> bool {
+    if p == 0 {
+        return false
+    }
+    let q = b / p
+    if a < q {
+        return true
+    }
+    a == q && b % p > 0
+}
+
+/// Exact `a * p > b` without intermediate overflow (p > 0). `a * p > b` iff
+/// `a > b / p`.
+fn scaled_greater(a: u64, p: u64, b: u64) -> bool {
+    if p == 0 {
+        return false
+    }
+    a > b / p
+}
+
+/// Hot-window min-share floor: `tvl < entry / maxSharePct`, i.e.
+/// `tvl_micro * max_share_ppm < entry_micro * 1e6`.
+pub fn share_below(tvl_micro: u64, entry_micro: u64, max_share_ppm: u64) -> bool {
+    scaled_less(tvl_micro, max_share_ppm, entry_micro * PPM)
+}
+
+/// Hot-window max-share ceiling: `tvl > entry / minSharePct`, i.e.
+/// `tvl_micro * min_share_ppm > entry_micro * 1e6`.
+pub fn share_above(tvl_micro: u64, entry_micro: u64, min_share_ppm: u64) -> bool {
+    scaled_greater(tvl_micro, min_share_ppm, entry_micro * PPM)
+}
+
+/// The two emptiness conditions of the hot-window depth band: the share
+/// ceiling sits below the min pool TVL, or a present max pool TVL sits below
+/// the min pool TVL.
+@derive(Copy)
+pub struct DepthBandEmpty {
+    pub share_ceiling_below: bool,
+    pub max_pool_below_min: bool,
+}
+
+/// Empty hot-window depth band (Lean `hot_window_depth_band_empty` shape).
+pub fn depth_band_empty(flags: DepthBandEmpty) -> bool {
+    flags.share_ceiling_below || flags.max_pool_below_min
+}
+
+@derive(std.Json)
+pub struct TvlThresholdCase {
+    pub name: str,
+    pub tvl_usd: f64,
+    pub floor_usd: f64,
+    pub entry_usd: f64,
+    pub min_share_pct: f64,
+    pub max_share_pct: f64,
+    pub min_pool_tvl_usd: f64,
+    pub max_pool_tvl_usd: f64,
+    pub tvl_micro: u64,
+    pub floor_micro: u64,
+    pub entry_micro: u64,
+    pub min_share_ppm: u64,
+    pub max_share_ppm: u64,
+    pub min_pool_tvl_micro: u64,
+    pub max_pool_tvl_micro: u64,
+    pub expected_below_floor: bool,
+    pub expected_above_two_x: bool,
+    pub expected_below_min_share: bool,
+    pub expected_above_max_share: bool,
+    pub expected_inside_depth_band: bool,
+    pub expected_empty_band: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<TvlThresholdCase>,
+}
+
+fn emit_row(c: TvlThresholdCase, mut out: std.bytes.Bytes) {
+    let below_min_share = share_below(c.tvl_micro, c.entry_micro, c.max_share_ppm)
+    let above_max_share = share_above(c.tvl_micro, c.entry_micro, c.min_share_ppm)
+    let inside =
+        c.tvl_micro >= c.min_pool_tvl_micro &&
+        c.tvl_micro <= c.max_pool_tvl_micro &&
+        !below_min_share &&
+        !above_max_share
+    let share_ceiling_below = share_above(c.min_pool_tvl_micro, c.entry_micro, c.min_share_ppm)
+    let max_below_min = c.max_pool_tvl_micro < c.min_pool_tvl_micro
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"below_floor\":")
+    if below_floor(c.tvl_micro, c.floor_micro) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"above_two_x\":")
+    if above_multiple(c.tvl_micro, c.floor_micro, 2) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"below_min_share\":")
+    if below_min_share {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"above_max_share\":")
+    if above_max_share {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"inside_depth_band\":")
+    if inside {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"empty_band\":")
+    if depth_band_empty(DepthBandEmpty {
+        share_ceiling_below: share_ceiling_below,
+        max_pool_below_min: max_below_min,
+    }) {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

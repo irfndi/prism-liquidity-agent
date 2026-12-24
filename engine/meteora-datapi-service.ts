@@ -10,6 +10,7 @@ import {
   type TokenMetadataHint,
 } from "./services.js";
 import { positivePriceOrNull, type PoolState } from "./types.js";
+import { usdToMicroUsdField } from "./fixed-usd.js";
 import { createLogger } from "./logger.js";
 import { retryEffectWithBackoff } from "./adapter-retry.js";
 import { isMintPrefixSymbol } from "./token-metadata-cache.js";
@@ -357,11 +358,13 @@ export function enrichPoolWithDatapi(pool: PoolState, stats: MeteoraPoolStats): 
     stats.tvlUsd > 0 && stats.fees24hUsd > 0
       ? ((stats.fees24hUsd * 365) / stats.tvlUsd) * 100
       : pool.apr;
+  const tvlUsd = stats.tvlUsd > 0 ? stats.tvlUsd : pool.tvlUsd;
   return {
     ...pool,
     tokenXSymbol: upgradePrefixSymbol(pool.tokenXSymbol, pool.tokenX, stats.tokenXSymbol),
     tokenYSymbol: upgradePrefixSymbol(pool.tokenYSymbol, pool.tokenY, stats.tokenYSymbol),
-    tvlUsd: stats.tvlUsd > 0 ? stats.tvlUsd : pool.tvlUsd,
+    tvlUsd,
+    tvlUsdMicro: usdToMicroUsdField(tvlUsd),
     volume24hUsd: stats.volume24hUsd,
     fees24hUsd: stats.fees24hUsd,
     apr: aprAnnualizedPct,

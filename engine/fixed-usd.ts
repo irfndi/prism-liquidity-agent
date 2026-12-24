@@ -1,0 +1,174 @@
+/**
+ * USD quantization contract (docs/money-float-audit.md, "USD quantization
+ * contract").
+ *
+ * Provider USD arrives as an IEEE-754 double (Data API / DexScreener /
+ * GeckoTerminal JSON, on-chain reserve × price). The decision path treats the
+ * number's **shortest round-trip decimal** (`String(value)` — the decimal the
+ * provider actually sent / the JSON reader produced) as its intended amount,
+ * multiplies it in exact BigInt decimal and rounds **once** to the nearest
+ * integer micro-USD (1 unit = 1e-6 USD).
+ *
+ * Why micro-USD and not cents: provider TVL arrives with sub-cent precision
+ * (e.g. `12345.6789`), and a cent grid would collapse every TVL below $0.005
+ * to zero and make a `$0.001` floor indistinguishable from a `$0` one.
+ * Micro-USD keeps six decimal digits of provider precision; the plausible TVL
+ * range 1e-3 .. 1e9 USD maps to 1e3 .. 1e15 integer units, which stays a safe
+ * JS integer (2^53 = 9.007e15) as a `number` and is exact as a `bigint`.
+ *
+ * Rounding bound: every quantized amount is within 0.5 micro-USD (5e-7 USD)
+ * of its decimal intent; ties round away from zero. Comparisons are exact
+ * integer arithmetic on the quantized values (BigInt, no division), so the
+ * only legitimate difference from a float comparison is that half-micro-USD
+ * band (plus cases where IEEE-754 arithmetic drifts from the decimal intent,
+ * e.g. `0.1 + 0.2` vs `0.3`, where the integer compare now follows the decimal).
+ *
+ * Where it is applied (F8): `PoolState.tvlUsdMicro` / `DiscoveredPool.tvlUsdMicro`
+ * are quantized once at the ingestion boundary (provider enrichment) while the
+ * float `tvlUsd` stays for display; the pre-filter floor, candidate `2×` floor,
+ * hot-window depth band and market-gate TVL floor compare the integer values.
+ */
+const USD_MICRO_POW = 6;
+
+interface DecimalParts {
+  readonly digits: bigint;
+  readonly exponent: number;
+}
+
+/** A finite number as an exact decimal `digits × 10^exponent`, parsed from
+ *  its shortest round-trip string. Null for non-finite/absent input. */
+function decimalOf(value: number | null | undefined): DecimalParts | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  if (value === 0) return { digits: 0n, exponent: 0 };
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(String(value));
+  if (match === null) return null;
+  const whole = match[2] ?? "";
+  const frac = match[3] ?? "";
+  const exp = match[4] === undefined ? 0 : Number(match[4]);
+  const magnitude = BigInt(whole + frac);
+  return { digits: match[1] === "-" ? -magnitude : magnitude, exponent: exp - frac.length };
+}
+
+/** Rounds a non-negative magnitude `× 10^shift` to the nearest integer,
+ *  ties away from zero. */
+function roundHalfAway(magnitude: bigint, shift: number): bigint {
+  if (shift >= 0) return magnitude * 10n ** BigInt(shift);
+  const divisor = 10n ** BigInt(-shift);
+  return (magnitude + divisor / 2n) / divisor;
+}
+
+/** Quantize `value × factor` into integer micro-USD, multiplying in exact
+ *  decimal and rounding once. Null when either operand is non-finite/absent. */
+function usdToMicroUsdScaled(
+  value: number | null | undefined,
+  factor: number | null | undefined,
+): bigint | null {
+  const a = decimalOf(value);
+  const b = decimalOf(factor);
+  if (a === null || b === null) return null;
+  const product = a.digits * b.digits;
+  if (product === 0n) return 0n;
+  const negative = product < 0n;
+  const magnitude = negative ? -product : product;
+  const rounded = roundHalfAway(magnitude, a.exponent + b.exponent + USD_MICRO_POW);
+  return negative ? -rounded : rounded;
+}
+
+/** Quantize a provider USD double into integer micro-USD. Signed (negative
+ *  values keep their sign); null when non-finite/absent. */
+export function usdToMicroUsd(value: number | null | undefined): bigint | null {
+  return usdToMicroUsdScaled(value, 1);
+}
+
+/** Safe-integer micro-USD for the ingestion fields (`PoolState.tvlUsdMicro`,
+ *  `DiscoveredPool.tvlUsdMicro`): a plain JS number so the field stays
+ *  JSON-serializable, exact for every value up to 2^53 micro-USD
+ *  ($9,007,199,254). Undefined when absent, non-finite or outside that range
+ *  (the gates then quantize the float through `usdToMicroUsd`). */
+export function usdToMicroUsdField(value: number | null | undefined): number | undefined {
+  const micro = usdToMicroUsd(value);
+  if (micro === null) return undefined;
+  const asNumber = Number(micro);
+  return Number.isSafeInteger(asNumber) ? asNumber : undefined;
+}
+
+/** Read a stored micro-USD field as an exact bigint; null when absent or not
+ *  a safe integer. */
+function fieldToMicroBigInt(value: number | undefined, fallbackUsd: number): bigint | null {
+  if (value !== undefined && Number.isSafeInteger(value)) return BigInt(value);
+  return usdToMicroUsd(fallbackUsd);
+}
+
+/** Strict integer compare: `a < b`. */
+export function usdMicroLessThan(a: bigint, b: bigint): boolean {
+  return a < b;
+}
+
+/** Strict integer compare: `a > b`. */
+export function usdMicroGreaterThan(a: bigint, b: bigint): boolean {
+  return a > b;
+}
+
+/** Exact cross-multiplied compare `leftMicro × factor ? rightMicro` for a
+ *  finite factor (share fraction, multiplier), multiplying by the factor's
+ *  exact decimal digits so no division or rounding occurs. Null when the
+ *  factor is non-finite/absent. */
+export function compareUsdMicroTimes(
+  leftMicro: bigint,
+  factor: number | null | undefined,
+  rightMicro: bigint,
+): -1 | 0 | 1 | null {
+  const parsed = decimalOf(factor);
+  if (parsed === null) return null;
+  let left = leftMicro * parsed.digits;
+  let right = rightMicro;
+  if (parsed.exponent >= 0) {
+    left *= 10n ** BigInt(parsed.exponent);
+  } else {
+    right *= 10n ** BigInt(-parsed.exponent);
+  }
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+/** Strict `value < threshold` over micro-USD, falling back to the float
+ *  compare when either side is non-finite. `valueMicro` is the stored
+ *  ingestion field (absent on legacy rows) and is then quantized from
+ *  `valueUsd`. */
+export function usdBelowUsdThreshold(
+  valueUsd: number,
+  valueMicro: number | undefined,
+  thresholdUsd: number,
+): boolean {
+  const quantized = fieldToMicroBigInt(valueMicro, valueUsd);
+  const thresholdMicro = usdToMicroUsd(thresholdUsd);
+  if (quantized !== null && thresholdMicro !== null) return quantized < thresholdMicro;
+  return valueUsd < thresholdUsd;
+}
+
+/** Strict `value > threshold` over micro-USD (same fallback rule). */
+export function usdAboveUsdThreshold(
+  valueUsd: number,
+  valueMicro: number | undefined,
+  thresholdUsd: number,
+): boolean {
+  const quantized = fieldToMicroBigInt(valueMicro, valueUsd);
+  const thresholdMicro = usdToMicroUsd(thresholdUsd);
+  if (quantized !== null && thresholdMicro !== null) return quantized > thresholdMicro;
+  return valueUsd > thresholdUsd;
+}
+
+/** Strict `value > threshold × factor` over micro-USD, quantizing the exact
+ *  decimal product once (candidate `2 × MIN_POOL_TVL_USD`). */
+export function usdAboveScaledThreshold(
+  valueUsd: number,
+  valueMicro: number | undefined,
+  thresholdUsd: number,
+  factor: number,
+): boolean {
+  const quantized = fieldToMicroBigInt(valueMicro, valueUsd);
+  const thresholdMicro = usdToMicroUsdScaled(thresholdUsd, factor);
+  if (quantized !== null && thresholdMicro !== null) return quantized > thresholdMicro;
+  return valueUsd > thresholdUsd * factor;
+}

@@ -36,6 +36,7 @@ import {
   type JsonValue,
 } from "../types-and-constants.js";
 import type { BinData } from "../../types.js";
+import { usdToMicroUsdField } from "../../fixed-usd.js";
 import type { AdapterApi, DiscoveredPool } from "../../services.js";
 import type { AdapterRuntimeContext } from "./context.js";
 import { slicedBytes, type BinSlicesRuntime } from "./bin-slices.js";
@@ -439,6 +440,7 @@ export function createMarketAndPool(
           tokenXSymbol: tokenXMeta.symbol,
           tokenYSymbol: tokenYMeta.symbol,
           tvlUsd: stats.tvlUsd,
+          tvlUsdMicro: usdToMicroUsdField(stats.tvlUsd),
           volume24hUsd: stats.volume24hUsd,
           fees24hUsd: stats.fees24hUsd,
           apr: stats.apr,

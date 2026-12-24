@@ -26,6 +26,7 @@ import {
   binUtilizationBelowBps,
   binUtilizationThresholdBps,
 } from "./bin-utilization.js";
+import { usdAboveScaledThreshold, usdBelowUsdThreshold } from "./fixed-usd.js";
 import { TA_ATH_BIDASK_PROXIMITY } from "./ta-signals.js";
 
 export type {
@@ -555,6 +556,7 @@ export const DLMMStrategy: StrategyApi = {
     return (
       preFilterFailures({
         tvlUsd: pool.tvlUsd,
+        tvlUsdMicro: pool.tvlUsdMicro,
         authScore,
         binUtilization,
         minTvlUsd,
@@ -577,8 +579,22 @@ export const DLMMStrategy: StrategyApi = {
  * line left rejected pools undiagnosable, which is exactly what blocks tuning
  * the opportunity set.
  */
+/** Pre-filter TVL reason, or null when the pool clears both the measurable
+ *  and floor checks (F8: integer compare over micro-USD). */
+function tvlPreFilterReason(source: {
+  readonly tvlUsd: number;
+  readonly tvlUsdMicro?: number | undefined;
+  readonly minTvlUsd: number;
+}): string | null {
+  if (!(source.tvlUsd > 0)) return `tvl-usd 0 is not measurable`;
+  const below = usdBelowUsdThreshold(source.tvlUsd, source.tvlUsdMicro, source.minTvlUsd);
+  return below ? `tvl-usd ${source.tvlUsd.toFixed(2)} < min ${source.minTvlUsd}` : null;
+}
+
 export function preFilterFailures(input: {
   readonly tvlUsd: number;
+  /** Fixed-point micro-USD TVL (F8); absent rows quantize `tvlUsd` here. */
+  readonly tvlUsdMicro?: number | undefined;
   readonly authScore: number;
   readonly binUtilization: number;
   readonly minTvlUsd: number;
@@ -591,11 +607,8 @@ export function preFilterFailures(input: {
   readonly binUtilizationTotal?: number | undefined;
 }): string[] {
   const reasons: string[] = [];
-  if (!(input.tvlUsd > 0)) {
-    reasons.push(`tvl-usd 0 is not measurable`);
-  } else if (input.tvlUsd < input.minTvlUsd) {
-    reasons.push(`tvl-usd ${input.tvlUsd.toFixed(2)} < min ${input.minTvlUsd}`);
-  }
+  const tvlReason = tvlPreFilterReason(input);
+  if (tvlReason !== null) reasons.push(tvlReason);
   // Unknown metrics skip their gate (a warning is logged by the caller); they
   // must neither auto-pass nor auto-fail the pre-filter.
   const authBelow =
@@ -1524,6 +1537,7 @@ export function evaluateCandidateGates(
   volumeAuthMilli?: number,
   binUtilActive?: number,
   binUtilTotal?: number,
+  tvlUsdMicro?: number,
 ): CandidateGateVerdict {
   const failures: Array<CandidateGateFailure> = [];
   if (feeIlRatioKnown && !(feeIlRatio > minFeeIlRatio * CANDIDATE_FEE_IL_MULTIPLIER)) {
@@ -1552,7 +1566,7 @@ export function evaluateCandidateGates(
       required: CANDIDATE_BIN_UTILIZATION_MIN,
     });
   }
-  if (!(tvlUsd > minPoolTvlUsd * CANDIDATE_TVL_MULTIPLIER)) {
+  if (!usdAboveScaledThreshold(tvlUsd, tvlUsdMicro, minPoolTvlUsd, CANDIDATE_TVL_MULTIPLIER)) {
     failures.push({
       leg: "tvlUsd",
       actual: tvlUsd,

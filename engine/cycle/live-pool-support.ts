@@ -16,6 +16,7 @@ import {
   needsHotWindowStatsRefresh,
 } from "../hot-window.js";
 import { DecisionExecPool } from "../paper-ledger.js";
+import { usdToMicroUsdField } from "../fixed-usd.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { computeBinVolatilityStddev, recommendStrategy } from "../strategy-service.js";
 import {
@@ -66,6 +67,17 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
     if (datapiStats === null) return pool.tvlUsd;
     if (!Number.isFinite(datapiStats.tvlUsd) || datapiStats.tvlUsd <= 0) return pool.tvlUsd;
     return datapiStats.tvlUsd;
+  }
+  /** Micro-USD form of the effective hot-window TVL (F8). */
+  function hotWindowEffectiveTvlUsdMicro(
+    pool: PoolState,
+    datapiStats: MeteoraPoolStats | null,
+    effectiveTvlUsd: number,
+  ): number | undefined {
+    if (datapiStats !== null && Number.isFinite(datapiStats.tvlUsd) && datapiStats.tvlUsd > 0) {
+      return usdToMicroUsdField(datapiStats.tvlUsd);
+    }
+    return pool.tvlUsdMicro ?? usdToMicroUsdField(effectiveTvlUsd);
   }
   /** Exit lifecycle for held hot positions. */
   function evaluateHotWindowExits(
@@ -187,10 +199,12 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
       const volumeSpikeVerdict = burst.verdict;
       const measuredVolume24h = burst.measuredVolume24h;
       const shortVolumes = yield* readShortWindowVolumes();
+      const hotTvlUsd = rt.hotWindowEffectiveTvlUsd(pool, datapiStats);
       const enterEval = evaluateHotWindowEnter({
         config: hotCfg,
         feeTvlRatio1h: datapiStats?.feeTvlRatio1h ?? null,
-        tvlUsd: rt.hotWindowEffectiveTvlUsd(pool, datapiStats),
+        tvlUsd: hotTvlUsd,
+        tvlUsdMicro: hotWindowEffectiveTvlUsdMicro(pool, datapiStats, hotTvlUsd),
         volumeSpike: volumeSpikeVerdict,
         volume24hUsd: measuredVolume24h,
         volume1mUsd: shortVolumes.volume1mUsd,

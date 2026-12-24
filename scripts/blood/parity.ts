@@ -55,6 +55,12 @@ import {
   binUtilizationThresholdBps,
 } from "../../engine/bin-utilization.js";
 import {
+  compareUsdMicroTimes,
+  usdAboveScaledThreshold,
+  usdBelowUsdThreshold,
+  usdToMicroUsd,
+} from "../../engine/fixed-usd.js";
+import {
   configEpochBucket,
   epochCandidatePrecedes,
   epochLookbackStart,
@@ -838,6 +844,163 @@ const binUtilization = {
   },
 };
 
+// ─── Family: TVL threshold compares (F8, integer micro-USD) ─────────────────
+
+const tvlThresholdCase = z.object({
+  name: z.string(),
+  tvl_usd: z.number(),
+  floor_usd: z.number(),
+  entry_usd: z.number(),
+  min_share_pct: z.number(),
+  max_share_pct: z.number(),
+  min_pool_tvl_usd: z.number(),
+  max_pool_tvl_usd: z.number(),
+  tvl_micro: z.number(),
+  floor_micro: z.number(),
+  entry_micro: z.number(),
+  min_share_ppm: z.number(),
+  max_share_ppm: z.number(),
+  min_pool_tvl_micro: z.number(),
+  max_pool_tvl_micro: z.number(),
+  expected_below_floor: z.boolean(),
+  expected_above_two_x: z.boolean(),
+  expected_below_min_share: z.boolean(),
+  expected_above_max_share: z.boolean(),
+  expected_inside_depth_band: z.boolean(),
+  expected_empty_band: z.boolean(),
+});
+
+const tvlThresholdRow = z.object({
+  name: z.string(),
+  below_floor: z.boolean(),
+  above_two_x: z.boolean(),
+  below_min_share: z.boolean(),
+  above_max_share: z.boolean(),
+  inside_depth_band: z.boolean(),
+  empty_band: z.boolean(),
+});
+
+type TvlThresholdCase = z.infer<typeof tvlThresholdCase>;
+type TvlThresholdRow = z.infer<typeof tvlThresholdRow>;
+
+interface TvlThresholdExpectation {
+  readonly tvlMicro: bigint;
+  readonly floorMicro: bigint;
+  readonly entryMicro: bigint;
+  readonly minPoolMicro: bigint;
+  readonly maxPoolMicro: bigint;
+  readonly belowFloor: boolean;
+  readonly aboveTwoX: boolean;
+  readonly belowMinShare: boolean;
+  readonly aboveMaxShare: boolean;
+  readonly inside: boolean;
+  readonly empty: boolean;
+}
+
+function tvlThresholdExpect(c: TvlThresholdCase): TvlThresholdExpectation {
+  const tvlMicro = BigInt(c.tvl_micro);
+  const entryMicro = BigInt(c.entry_micro);
+  const minPoolMicro = BigInt(c.min_pool_tvl_micro);
+  const maxPoolMicro = BigInt(c.max_pool_tvl_micro);
+  const belowMinShare =
+    compareUsdMicroTimes(BigInt(c.tvl_micro), c.max_share_pct, entryMicro) === -1;
+  const aboveMaxShare = compareUsdMicroTimes(tvlMicro, c.min_share_pct, entryMicro) === 1;
+  const inside =
+    !usdBelowUsdThreshold(c.tvl_usd, c.tvl_micro, c.min_pool_tvl_usd) &&
+    !usdAboveScaledThreshold(c.tvl_usd, c.tvl_micro, c.max_pool_tvl_usd, 1) &&
+    !belowMinShare &&
+    !aboveMaxShare;
+  const shareCeilingBelow = compareUsdMicroTimes(minPoolMicro, c.min_share_pct, entryMicro) === 1;
+  return {
+    tvlMicro: usdToMicroUsd(c.tvl_usd) ?? 0n,
+    floorMicro: usdToMicroUsd(c.floor_usd) ?? 0n,
+    entryMicro: usdToMicroUsd(c.entry_usd) ?? 0n,
+    minPoolMicro: usdToMicroUsd(c.min_pool_tvl_usd) ?? 0n,
+    maxPoolMicro: usdToMicroUsd(c.max_pool_tvl_usd) ?? 0n,
+    belowFloor: usdBelowUsdThreshold(c.tvl_usd, c.tvl_micro, c.floor_usd),
+    aboveTwoX: usdAboveScaledThreshold(c.tvl_usd, c.tvl_micro, c.floor_usd, 2),
+    belowMinShare,
+    aboveMaxShare,
+    inside,
+    empty: shareCeilingBelow || minPoolMicro > maxPoolMicro,
+  };
+}
+
+const tvlThreshold = {
+  id: "tvl-threshold",
+  fixture: "fixtures/tvl-threshold-cases.json",
+  checkFixture(text: string): Diff[] {
+    const parsed = z
+      .object({ cases: z.array(tvlThresholdCase).min(1) })
+      .safeParse(JSON.parse(text));
+    if (!parsed.success) return [`tvl-threshold fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.cases) {
+      const want = tvlThresholdExpect(c);
+      const fields: ReadonlyArray<readonly [string, number, number]> = [
+        ["tvlMicro", Number(want.tvlMicro), c.tvl_micro],
+        ["floorMicro", Number(want.floorMicro), c.floor_micro],
+        ["entryMicro", Number(want.entryMicro), c.entry_micro],
+        ["minPoolMicro", Number(want.minPoolMicro), c.min_pool_tvl_micro],
+        ["maxPoolMicro", Number(want.maxPoolMicro), c.max_pool_tvl_micro],
+      ];
+      for (const [label, got, stored] of fields) {
+        if (got !== stored) stale.push(`${c.name}.${label}: TS now ${got}, fixture ${stored}`);
+      }
+      const bools: ReadonlyArray<readonly [string, boolean, boolean]> = [
+        ["belowFloor", want.belowFloor, c.expected_below_floor],
+        ["aboveTwoX", want.aboveTwoX, c.expected_above_two_x],
+        ["belowMinShare", want.belowMinShare, c.expected_below_min_share],
+        ["aboveMaxShare", want.aboveMaxShare, c.expected_above_max_share],
+        ["inside", want.inside, c.expected_inside_depth_band],
+        ["empty", want.empty, c.expected_empty_band],
+      ];
+      for (const [label, got, stored] of bools) {
+        if (got !== stored) stale.push(`${c.name}.${label}: TS now ${got}, fixture ${stored}`);
+      }
+    }
+    return stale;
+  },
+  compare(text: string, output: string): Diff[] {
+    const cases = z.object({ cases: z.array(tvlThresholdCase) }).parse(JSON.parse(text)).cases;
+    const rows = z.array(tvlThresholdRow).safeParse(JSON.parse(output));
+    if (!rows.success) return [`tvl-threshold blood output malformed: ${rows.error.message}`];
+    if (rows.data.length !== cases.length)
+      return [`row count blood=${rows.data.length} fixture=${cases.length}`];
+    return cases.flatMap((c, i) => {
+      const got: TvlThresholdRow | undefined = rows.data[i];
+      if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
+      const want = tvlThresholdExpect(c);
+      const diffs: Diff[] = [];
+      if (got.below_floor !== want.belowFloor)
+        diffs.push(
+          `${c.name}.below_floor: blood ${String(got.below_floor)} ts ${String(want.belowFloor)}`,
+        );
+      if (got.above_two_x !== want.aboveTwoX)
+        diffs.push(
+          `${c.name}.above_two_x: blood ${String(got.above_two_x)} ts ${String(want.aboveTwoX)}`,
+        );
+      if (got.below_min_share !== want.belowMinShare)
+        diffs.push(
+          `${c.name}.below_min_share: blood ${String(got.below_min_share)} ts ${String(want.belowMinShare)}`,
+        );
+      if (got.above_max_share !== want.aboveMaxShare)
+        diffs.push(
+          `${c.name}.above_max_share: blood ${String(got.above_max_share)} ts ${String(want.aboveMaxShare)}`,
+        );
+      if (got.inside_depth_band !== want.inside)
+        diffs.push(
+          `${c.name}.inside_depth_band: blood ${String(got.inside_depth_band)} ts ${String(want.inside)}`,
+        );
+      if (got.empty_band !== want.empty)
+        diffs.push(
+          `${c.name}.empty_band: blood ${String(got.empty_band)} ts ${String(want.empty)}`,
+        );
+      return diffs;
+    });
+  },
+};
+
 // ─── Family: exit-impact entry gate (integer-exact) ─────────────────────────
 
 const exitImpactCase = z.object({
@@ -1365,6 +1528,7 @@ const FAMILIES = [
   shortfall,
   volumeAuth,
   binUtilization,
+  tvlThreshold,
   exitImpact,
   capital,
   epoch,

@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { DiscoverPoolsError } from "../errors.js";
 import { createLogger } from "../logger.js";
 import type { DiscoveredPool } from "../services.js";
+import { usdToMicroUsdField } from "../fixed-usd.js";
 import {
   isBooleanValue,
   isNumberValue,
@@ -720,6 +721,7 @@ export function toDiscoveredPool(p: MeteoraPool): DiscoveredPool {
   const result: MutableDiscoveredPool = {
     address: p.address,
     tvlUsd: p.tvl,
+    tvlUsdMicro: usdToMicroUsdField(p.tvl),
     volume24hUsd: p.volume["24h"],
     fees24hUsd: p.fees["24h"],
     apr: p.apr,

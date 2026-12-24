@@ -16,6 +16,7 @@ import { type AdapterApi, type DbApi, type ScreenedPool, type ScreenerApi } from
 import { type PositionSnapshot } from "../state-service.js";
 import { AgentDecision, PoolSnapshot, PoolState, TokenCandidateRecord } from "../types.js";
 import { WashEvidence } from "../wash-forensics.js";
+import { usdToMicroUsdField } from "../fixed-usd.js";
 import { logger, MAX_CANDIDATE_CACHE_ENTRIES, MAX_TRACKED_POOL_STATE } from "./cycle-support.js";
 import { Effect } from "effect";
 
@@ -322,6 +323,7 @@ export function poolStateFromSnapshotFallback(
     tokenXSymbol: latest.tokenXSymbol || firstHeld.tokenXSymbol,
     tokenYSymbol: latest.tokenYSymbol || firstHeld.tokenYSymbol,
     tvlUsd: latest.tvlUsd,
+    tvlUsdMicro: usdToMicroUsdField(latest.tvlUsd),
     volume24hUsd: latest.volume24hUsd,
     fees24hUsd: latest.fees24hUsd,
     apr: latest.apr,

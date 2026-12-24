@@ -398,6 +398,7 @@ function resolveMeasuredGateReject(
     volumeAuthMilliOf(metrics),
     metrics.binUtilizationActive,
     metrics.binUtilizationTotal,
+    metrics.pool.tvlUsdMicro,
   );
   if (!candidateVerdict.passed) {
     return {
