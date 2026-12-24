@@ -7,23 +7,26 @@ import { Command } from "commander";
  * renderer or its native deps.
  */
 export const tuiCommand = new Command("tui")
-  .description("Full-screen terminal dashboard (OpenTUI/Solid — OpenCode's TUI stack)")
+  .description("Full-screen terminal dashboard (Blood frame by default, Solid fallback)")
   .option(
     "--renderer <name>",
-    "Frame renderer: 'default' (Solid) or 'blood' (Blood binary, opt-in)",
+    "Frame renderer: 'auto' (Blood when available, else Solid), 'solid', or 'blood'",
   )
   .addHelpText(
     "after",
     `\nExamples:
-  $ prism tui                     # full-screen dashboard (interactive terminal required)
-  $ prism tui --renderer blood    # draw the frame with the Blood renderer when it is present
+  $ prism tui                     # Blood frame when the binary resolves, else Solid
+  $ prism tui --renderer solid    # force the Solid dashboard
+  $ prism tui --renderer blood    # require the Blood renderer, falling back with a notice
 
-The Blood renderer is opt-in and never required: with no Blood binary the
-command runs the default dashboard. Set PRISM_TUI_RENDERER=blood instead of
-the flag, and PRISM_BLOOD_BIN to point at a specific binary (default: the
-native/blood parity build). Inside OpenCode, the packages/opencode-prism
-plugin renders the same data without leaving the editor. In pipes/CI, use
-'prism watch' instead. Keys: r refresh · q quit.`,
+The default ('auto') draws the frame with the Blood renderer when its binary is
+available and falls back to the Solid dashboard with one line on stderr when it
+is not. Binary resolution order: PRISM_BLOOD_BIN, the bundled
+lib/prism-blood-kernels, prism-blood-kernels on PATH, then the native/blood
+parity build in a source checkout. Set PRISM_TUI_RENDERER=solid|blood instead
+of the flag. Inside OpenCode, the packages/opencode-prism plugin renders the
+same data without leaving the editor. In pipes/CI, use 'prism watch' instead.
+Keys: r refresh · q quit.`,
   )
   .action(async (opts: { renderer?: string }) => {
     const { runTui } = await import("./tui.js");

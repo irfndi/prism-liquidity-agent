@@ -264,18 +264,30 @@ own merits, not a migration step.
   artifact, so the reviewed digest is the real pin. Bumping the version means bumping that
   digest in the same commit.
 
-**Reachable behind an opt-in switch.** `prism tui --renderer blood` (or the
-`PRISM_TUI_RENDERER=blood` env knob) draws the dashboard with the Blood binary instead of the
-Solid tree: the same poll, the same keys, one spawn per refresh, the payload over a temp file and
-the frame written to the alternate screen. `PRISM_BLOOD_BIN` names the binary; without it the
-command looks for the parity build at `native/blood/.out/prism-blood-kernels`. **The default
-stays Solid.** With no binary present, or a binary that cannot render, the command says so in one
-line and runs the default dashboard — the Blood path is never a requirement, and a user with no
-Blood toolchain sees exactly the behavior they had before.
+**Default renderer: `auto`.** `prism tui` draws the dashboard with the Blood binary when its
+binary resolves, and falls back to the Solid tree with one line on stderr when it does not. The
+same poll, the same keys, one spawn per refresh, the payload over a temp file and the frame
+written to the alternate screen. `--renderer solid` forces the Solid dashboard and
+`--renderer blood` requests Blood explicitly (same fallback notice when the binary is absent);
+`PRISM_TUI_RENDERER` sets the same choice. Binary resolution order, first hit wins:
 
-What stage 2 does **not** do: the default `prism tui` still runs `cli/tui.tsx`, and the Blood
-frame is text only (no colour, no cursor placement), which is the golden contract. A full Blood
-takeover of the TUI still waits on Blood 1.0.
+1. `PRISM_BLOOD_BIN` — explicit override (absent path fails closed).
+2. Bundled `lib/prism-blood-kernels` — `$PRISM_INSTALL_DIR/lib/` in an installed release, or
+   `<install root>/lib/` relative to the CLI bundle. The release workflow builds the binary
+   with the pinned Blood toolchain (same version + linux-x86_64 sha256 as the parity job) and
+   stages it into the linux-x64 bundle tarball.
+3. `prism-blood-kernels` on `PATH`.
+4. `native/blood/.out/prism-blood-kernels` — the parity build in a source checkout.
+
+The renderer binary is a pure frame function over the `prism status --json` payload: it needs
+no credentials and writes no state (it reads its input file and writes its output frame file).
+With no binary present, or a binary that cannot render, the command says so in one line and
+runs the Solid dashboard — the Solid path stays as the fallback until the binary is present on
+the server.
+
+What stage 2 does **not** do: the Blood frame is text only (no colour, no cursor placement),
+which is the golden contract, and `cli/tui.tsx` stays as the fallback renderer and golden
+oracle. A full Blood takeover of the TUI still waits on Blood 1.0.
 
 ### Stage 3 — the scan-diag report formatter
 

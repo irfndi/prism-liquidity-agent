@@ -9,7 +9,7 @@ import {
   type WatchState,
   type WatchStatus,
 } from "./watch.js";
-import { RENDERER_BLOOD, bloodBinaryPath, bloodFrame, requestedRenderer } from "./tui-blood.js";
+import { RENDERER_BLOOD, bloodFrame, requestedRenderer, resolveRenderer } from "./tui-blood.js";
 
 /**
  * `prism tui` — full-screen dashboard on the same TUI stack as OpenCode's
@@ -308,14 +308,12 @@ export async function runTui(renderer: string = requestedRenderer(undefined)): P
     );
     process.exit(1);
   }
-  if (renderer === RENDERER_BLOOD) {
-    const binary = bloodBinaryPath();
-    if (binary !== null && (await runBloodDashboard(binary))) return;
-    console.error(
-      binary === null
-        ? "Blood renderer unavailable — using the default dashboard."
-        : "Blood renderer failed — using the default dashboard.",
-    );
+  const resolved = resolveRenderer(renderer);
+  if (resolved.renderer === RENDERER_BLOOD) {
+    if (await runBloodDashboard(resolved.binary)) return;
+    console.error("Blood renderer failed — using the default dashboard.");
+  } else if (resolved.notice !== null) {
+    console.error(resolved.notice);
   }
   try {
     const renderer = await createCliRenderer({ exitOnCtrlC: true });

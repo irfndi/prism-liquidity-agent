@@ -272,9 +272,39 @@ jobs:
           PLATFORM_KEY="${{ matrix.platform-key }}"
           bun add --no-save "sqlite-vec-${PLATFORM_KEY%%-*}-${PLATFORM_KEY##*-}@0.1.9"
 
+      # Blood TUI renderer binary (deploy target linux-x64): pinned toolchain,
+      # sha256-checked. Built before the bundle so lib/prism-blood-kernels ships
+      # inside prism-vX.Y.Z-linux-x64.tar.gz and `prism tui` resolves it as the
+      # bundled default renderer. Other platforms have no pinned artifact and
+      # fall back to the Solid dashboard.
+      - name: Build Blood TUI renderer binary (linux-x64 deploy target)
+        if: matrix.platform-key == 'linux-x64'
+        env:
+          BLOOD_PIN: 0.0.21
+          BLOOD_SHA256: d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
+        run: |
+          set -euo pipefail
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang lld
+          fi
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          archive="blood-${BLOOD_PIN}-linux-x86_64.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/anomalyco/blood/releases/download/v${BLOOD_PIN}/${archive}"
+          echo "${BLOOD_SHA256}  ${archive}" | sha256sum -c -
+          curl -fsSL -o SHA256SUMS.txt "https://github.com/anomalyco/blood/releases/download/v${BLOOD_PIN}/SHA256SUMS.txt"
+          sh install.sh --archive "$archive" --checksums SHA256SUMS.txt
+          export PATH="$HOME/.blood/bin:$PATH"
+          blood --version
+          (cd native/blood && blood build -o "$GITHUB_WORKSPACE/prism-blood-kernels-linux-x64")
+          test -x ./prism-blood-kernels-linux-x64
+          sha256sum ./prism-blood-kernels-linux-x64 > ./prism-blood-kernels-linux-x64.sha256
+          cat ./prism-blood-kernels-linux-x64.sha256
+
       # Un-compiled Bun-run tarball only: compiled Bun binaries are not shipped
       # while released Bun hits oven-sh/bun#42664 (fix in unmerged #51228).
       - name: Build bundle
+        env:
+          PRISM_BLOOD_BIN: ${{ matrix.platform-key == 'linux-x64' && 'prism-blood-kernels-linux-x64' || '' }}
         run: bun run scripts/build-bundle.ts
 
       # Rust shadow host (read-only decision mirror), distinct from the
@@ -309,6 +339,8 @@ jobs:
             prismd-linux-x64.sha256
             prism-kernels-linux-x64
             prism-kernels-linux-x64.sha256
+            prism-blood-kernels-linux-x64
+            prism-blood-kernels-linux-x64.sha256
           if-no-files-found: error
 
   release:
@@ -432,6 +464,13 @@ jobs:
                 cp "$dir/prism-kernels-linux-x64" "release-assets/prism-kernels-${VERSION}-linux-x64"
                 (cd release-assets && sha256sum "prism-kernels-${VERSION}-linux-x64" \
                   > "prism-kernels-${VERSION}-linux-x64.sha256")
+              fi
+              # Blood TUI renderer binary (linux-x64 only), also bundled inside
+              # the platform tarball at lib/prism-blood-kernels.
+              if [ -f "$dir/prism-blood-kernels-linux-x64" ]; then
+                cp "$dir/prism-blood-kernels-linux-x64" "release-assets/prism-blood-kernels-${VERSION}-linux-x64"
+                (cd release-assets && sha256sum "prism-blood-kernels-${VERSION}-linux-x64" \
+                  > "prism-blood-kernels-${VERSION}-linux-x64.sha256")
               fi
             fi
           done

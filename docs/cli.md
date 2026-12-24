@@ -79,7 +79,11 @@ prism watch --interval 30   # slower refresh (min 2)
 `prism tui` is the full-screen version, built on the same TUI stack as
 OpenCode itself (OpenTUI + Solid: `@opentui/core`, `@opentui/solid`,
 `solid-js`; keys: `r` refresh, `q` quit; interactive terminal required —
-it refuses pipes/CI and points you at `prism watch`). OpenCode users also
+it refuses pipes/CI and points you at `prism watch`). By default it renders
+the frame with the Blood binary when it resolves (`PRISM_BLOOD_BIN`, the
+bundled `lib/prism-blood-kernels`, `prism-blood-kernels` on `PATH`, then the
+source parity build), falling back to the Solid dashboard with one line on
+stderr; `--renderer solid|blood` forces either renderer. OpenCode users also
 get the same data inside OpenCode via the TUI plugin in
 `packages/opencode-prism/` (`/prism` route + footer pill).
 
