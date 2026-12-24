@@ -218,7 +218,8 @@ true:
   the measured-vs-modeled rule (`isMeasuredStatsSource` + `hasCompatibleMeasuredStatsSource` in
   `engine/types.ts`). Two observations are comparable only when both are measured and from the
   same source; unknown ids fail closed. 19 fixture rows.
-- Total: **510 fixture rows across four families** agreeing on every compared field.
+- Total: **510 fixture rows across four families** agreeing on every compared field, plus the
+  two TUI golden frames (stage 2).
 
 **The float boundary, found at stage 1 and deliberately not crossed.** Two kernels in the same
 families are NOT ported, because the TypeScript side computes them in floating point and the
@@ -236,12 +237,43 @@ Both stay in Rust/TS. A future stage can move them only after the production pat
 becomes integer-exact (cents and bps end to end), which is a change to the money path on its
 own merits, not a migration step.
 
+### Stage 2 — the TUI renderer, cell for cell
+
+- `native/blood/tui_frame.blood` — the dashboard frame as one pure function over the
+  `prism status --json` payload, meeting the golden contract above: 30 lines at 100 columns,
+  text only, no clock and no filesystem. It reproduces the header, both banner shapes, the
+  summary line, the positions panel (with the `OOR` / `PENDING CLOSE` tags), the five newest
+  decisions with the 12-character pool abbreviation, and the footer hint.
+- `native/blood/prism_kernels.blood` gained a fifth subcommand, `tui <fixture.json> <out.txt>`:
+  JSON families print one trailing newline, the frame already fills its viewport.
+- **One rounding rule, both lanes.** Money and percentages round half-up over the shortest
+  decimal text of the value (`fixed_abs` in Blood, `fixed` in `cli/tui.tsx`), not over the
+  binary value. JS `toFixed` prints 2.15 as `2.1` and 2.25 as `2.3`; no second language
+  reproduces that cheaply, so the TypeScript dashboard switched to the shared rule. That is a
+  deliberate display change: the `full` golden now reads `2.2%` where #826's harness recorded
+  `2.1%`, and the goldens were regenerated from the TypeScript harness.
+- `scripts/blood/parity.ts` diffs both frames (`full`, `empty`) line by line against
+  `native/blood/golden/tui/frame-*-100x30.txt`; the CI job also regenerates the goldens from
+  the TypeScript harness and fails on a diff, so the goldens cannot drift from the live
+  component tree.
+- Five new Blood tests (39 total): viewport fill, empty-state copy, the half-up rounding rule
+  on a shared position row and summary line, the pool-name abbreviation, and a malformed
+  payload rendering nothing.
+- The CI install step now pins the release artifact by sha256 alongside the version: the
+  installer verifies `SHA256SUMS.txt`, but that file comes from the same origin as the
+  artifact, so the reviewed digest is the real pin. Bumping the version means bumping that
+  digest in the same commit.
+
+What stage 2 does **not** do: `prism tui` still runs `cli/tui.tsx`. The renderer is a parity
+target, not a runtime path, until Blood ships 1.0.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
-  (`pool-score`, `cooldown`, `probe`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 34 named tests: the Lean laws for every ported kernel
-  family replayed as Blood tests, plus property tests for the total bounds.
+  (`pool-score`, `cooldown`, `probe`, `provenance`, `tui`), each a pure `str -> str`
+  transform over its fixture.
+- `native/blood/kernel_tests.blood` — 39 named tests: the Lean laws for every ported kernel
+  family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
   and fails closed when `BLOOD_PARITY_REQUIRED=1`. Negative controls pass: mutating one tier
@@ -314,8 +346,9 @@ the committed goldens, plus a sensitivity check (clearing the positions changes 
 prints the empty state) so the gate cannot pass on a static blob. Any wording, ordering,
 alignment or dropped-row change to the dashboard is a diff that has to be deliberate.
 
-That is the prerequisite, not the port: the Blood renderer is still to be written, and it will be
-compared against these same goldens.
+That prerequisite is now spent: the Blood renderer (`native/blood/tui_frame.blood`) reproduces
+both goldens cell for cell — see "Stage 2" above. `prism tui` itself still runs the Solid
+component tree until Blood ships 1.0.
 
 **What is not blocked:** more integer kernels, as long as the TypeScript production path is
 already integer-exact for them. That is why the lane keeps widening here rather than jumping
