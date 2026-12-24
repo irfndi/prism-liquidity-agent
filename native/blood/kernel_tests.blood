@@ -264,3 +264,69 @@ test "comparability requires two measured observations from the same source" {
     assert !provenance_kernels.stats_source_comparable(1, 0)
     assert !provenance_kernels.stats_source_comparable(0, 1)
 }
+
+// TUI golden-frame laws: `tui_frame.render` emits the pinned viewport
+// (`native/blood/golden/tui/frame-*-100x30.txt`, docs/blood-migration.md).
+
+fn has_text(text: str, needle: str) -> bool {
+    let missing: u64 = 9_999_999
+    let at = try { text.find(needle)? } catch { NotFound { .. } => missing }
+    at < missing
+}
+
+fn empty_status() -> tui_frame.WatchStatus {
+    tui_frame.WatchStatus {
+        running: true, dbPath: "agent.db", instanceId: "paper-1", paperTrading: true,
+        totalUnrealizedPnlUsd: 0.0, totalUnrealizedPnlPct: 0.0, realizedPnlUsd: 0.0,
+        netIfClosedUsd: 0.0, safetyPaused: false, safetyPauseReason: "",
+        pendingProposals: 0, approvedProposals: 0, pendingSettlements: 0,
+        lastCycleAt: .None, stale: false,
+        positions: Vec.new<tui_frame.WatchPosition>(),
+        recentDecisions: Vec.new<tui_frame.WatchDecision>(),
+    }
+}
+
+test "the frame fills the pinned viewport" {
+    let frame = tui_frame.render(empty_status())
+    assert frame.split("\n").len() - 1 == tui_frame.ROWS
+}
+
+test "an empty dashboard says so" {
+    let frame = tui_frame.render(empty_status())
+    assert has_text(frame, " No open positions.")
+    assert has_text(frame, " No recent decisions.")
+    assert has_text(frame, "r refresh · q quit")
+}
+
+test "money and percentages round half-up, not binary-even" {
+    let positions = Vec.new<tui_frame.WatchPosition>()
+    positions.push(tui_frame.WatchPosition {
+        poolName: "AAA/BBB", currentValueUsd: 1234.565, unrealizedPnlUsd: 12.345,
+        unrealizedPnlPct: 2.15, age: "3m", outOfRange: true, pendingClose: false,
+    })
+    let s = empty_status()
+    s.totalUnrealizedPnlUsd = 12.345
+    s.totalUnrealizedPnlPct = 2.15
+    s.positions = positions
+    let frame = tui_frame.render(s)
+    assert has_text(frame, "AAA/BBB $1234.57 +$12.35 (2.2%) age 3m OOR")
+    assert has_text(frame, "Unrealized: +$12.35 (2.2%)")
+}
+
+test "a long pool name is abbreviated in a decision row" {
+    let decisions = Vec.new<tui_frame.WatchDecision>()
+    decisions.push(tui_frame.WatchDecision {
+        action: "ENTER", pool: "ABCDEFGHIJKLMNOP", confidence: 0.87, executed: false,
+    })
+    let s = empty_status()
+    s.recentDecisions = decisions
+    let frame = tui_frame.render(s)
+    assert has_text(frame, "  ENTER ABCDEF…MNOP — 87% — not executed")
+}
+
+test "a malformed payload renders nothing" {
+    match tui_frame.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

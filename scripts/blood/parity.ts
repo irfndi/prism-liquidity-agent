@@ -499,6 +499,46 @@ const provenance = {
   },
 };
 
+// ─── TUI golden frames ──────────────────────────────────────────────────────
+//
+// The dashboard is not a kernel: the Blood renderer (`native/blood/tui_frame.blood`)
+// emits the whole viewport as text and is diffed against the committed golden frames
+// the TypeScript TUI produced (bench/tui-golden.test.ts gates the goldens themselves).
+
+const TUI_GOLDEN_DIR = join(PACKAGE_DIR, "golden/tui");
+const TUI_FIXTURES = ["full", "empty"] as const;
+
+function tuiFrameDiffs(bin: string): Diff[] {
+  const diffs: Diff[] = [];
+  for (const name of TUI_FIXTURES) {
+    const fixture = join(TUI_GOLDEN_DIR, `${name}.json`);
+    const dir = mkdtempSync(join(tmpdir(), `blood-tui-${name}-`));
+    const out = join(dir, "frame.txt");
+    const started = Date.now();
+    execFileSync(bin, ["tui", fixture, out], { encoding: "utf8", timeout: 120_000, stdio: "pipe" });
+    const frame = readFileSync(out, "utf8");
+    const goldenPath = join(TUI_GOLDEN_DIR, `frame-${name}-100x30.txt`);
+    const golden = readFileSync(goldenPath, "utf8");
+    process.stdout.write(
+      `tui:${name}: ${frame.split("\n").length - 1} lines in ${Date.now() - started}ms\n`,
+    );
+    if (frame === golden) continue;
+    const got = frame.replace(/\n$/, "").split("\n");
+    const want = golden.replace(/\n$/, "").split("\n");
+    if (got.length !== want.length) {
+      diffs.push(`tui:${name}: ${got.length} lines vs golden ${want.length}`);
+    }
+    for (let i = 0; i < Math.max(got.length, want.length); i += 1) {
+      if (got[i] !== want[i]) {
+        diffs.push(
+          `tui:${name} line ${i + 1}: blood ${JSON.stringify(got[i] ?? null)} golden ${JSON.stringify(want[i] ?? null)}`,
+        );
+      }
+    }
+  }
+  return diffs;
+}
+
 const FAMILIES = [poolScore, cooldown, probe, provenance];
 
 function hasBlood(): boolean {
@@ -536,8 +576,9 @@ function report(label: string, diffs: ReadonlyArray<Diff>): boolean {
 }
 
 const requested = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+const wantsTui = requested.length === 0 || requested.includes("tui");
 const selected = FAMILIES.filter((f) => requested.length === 0 || requested.includes(f.id));
-if (selected.length === 0) {
+if (selected.length === 0 && !wantsTui) {
   process.stderr.write(`no such kernel family: ${requested.join(", ")}\n`);
   process.exit(2);
 }
@@ -572,9 +613,11 @@ for (const family of selected) {
     report(`${family.id} blood parity`, family.compare(fixtures.get(family.id) ?? "", output)) &&
     ok;
 }
+if (wantsTui) ok = report("tui golden frames", tuiFrameDiffs(bin)) && ok;
 
 if (ok) {
-  process.stdout.write(`OK: ${selected.map((f) => f.id).join(" + ")} agree across TS and Blood\n`);
+  const ids = [...selected.map((f) => f.id), ...(wantsTui ? ["tui"] : [])];
+  process.stdout.write(`OK: ${ids.join(" + ")} agree across TS and Blood\n`);
   process.exit(0);
 }
 process.exit(1);

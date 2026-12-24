@@ -19,8 +19,8 @@ on:
       - "scripts/blood/**"
       - ".github/workflows/blood-parity.yml"
       - "engine/pool-score.ts"
+      - "cli/tui.tsx"
       - "docs/blood-migration.md"
-      - ".github/workflows/blood-parity.yml"
   workflow_dispatch:
   schedule:
     # Weekly canary: catches upstream Blood drift (a new compiler release changing
@@ -67,12 +67,22 @@ jobs:
         # Pinned on purpose: Blood is pre-alpha with no back-compat, so the lane
         # moves when the compiler is bumped in a commit (and re-verified), not
         # whenever upstream tags. See docs/blood-migration.md.
+        #
+        # BLOOD_SHA256 pins the linux-x86_64 release artifact itself: the installer
+        # verifies against the release's SHA256SUMS.txt, but that file is fetched
+        # from the same origin as the artifact, so it would accept a silently
+        # re-uploaded release. The digest here is the reviewed one.
         env:
           BLOOD_PIN: 0.0.21
+          BLOOD_SHA256: d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
         run: |
           set -euo pipefail
           curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh --version "$BLOOD_PIN"
+          archive="blood-${BLOOD_PIN}-linux-x86_64.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/anomalyco/blood/releases/download/v${BLOOD_PIN}/${archive}"
+          echo "${BLOOD_SHA256}  ${archive}" | sha256sum -c -
+          curl -fsSL -o SHA256SUMS.txt "https://github.com/anomalyco/blood/releases/download/v${BLOOD_PIN}/SHA256SUMS.txt"
+          sh install.sh --archive "$archive" --checksums SHA256SUMS.txt
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           blood --version
 
@@ -84,6 +94,12 @@ jobs:
           bun run scripts/blood/gen-probe-fixtures.ts
           bun run scripts/blood/gen-provenance-fixtures.ts
           git diff --exit-code native/blood/fixtures/
+
+      - name: TUI golden frames are in sync with the TS dashboard
+        continue-on-error: true
+        run: |
+          bun --conditions=browser run scripts/blood/tui-frame.tsx --write
+          git diff --exit-code native/blood/golden/tui/
 
       - name: Blood kernels check + test + lint
         continue-on-error: true

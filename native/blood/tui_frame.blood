@@ -1,0 +1,309 @@
+// The `prism tui` dashboard, rendered to plain text at a fixed viewport.
+//
+// This is the Blood leg of the TUI golden-frame gate. The contract (docs/blood-migration.md):
+// input is one `prism status --json` payload and nothing else — no clock, no DB, no filesystem —
+// the viewport is fixed, and the output is the cell text with trailing padding trimmed.
+// Colour and terminal style are not part of it.
+//
+// The layout mirrors `cli/tui.tsx`: the outer box pads one column on the left and one blank
+// row on top, `Header` prints two lines, the banners print only when their condition holds,
+// `SummaryLine` is one line, the positions panel lists positions then the five newest
+// decisions, and the footer is the key hint. Every line is emitted to the viewport width
+// (`ROWS` lines of at most `COLUMNS` cells) so the frame can be compared cell for cell with
+// `native/blood/golden/tui/frame-*.txt`.
+//
+// Number formatting: money is `fixed(x, 2)` and percentages `fixed(x, 1)`, rounded half-up over
+// the shortest decimal text of the value. JS `toFixed` rounds the binary value instead, which
+// differs at an exact half (2.15 prints as 2.1 there and 2.2 here); the TypeScript dashboard
+// carries the same half-up rule (`fixed` in cli/tui.tsx) so both lanes emit the same cells.
+namespace tui_frame
+
+pub const COLUMNS: u64 = 100
+pub const ROWS: u64 = 30
+
+@derive(std.Json)
+pub struct WatchPosition {
+    pub poolName: str,
+    pub currentValueUsd: f64,
+    pub unrealizedPnlUsd: f64,
+    pub unrealizedPnlPct: f64,
+    pub age: str,
+    pub outOfRange: bool,
+    pub pendingClose: bool,
+}
+
+@derive(std.Json)
+pub struct WatchDecision {
+    pub action: str,
+    pub pool: str,
+    pub confidence: f64,
+    pub executed: bool,
+}
+
+@derive(std.Json)
+pub struct WatchStatus {
+    pub running: bool,
+    pub dbPath: str,
+    pub instanceId: str,
+    pub paperTrading: bool,
+    pub totalUnrealizedPnlUsd: f64,
+    pub totalUnrealizedPnlPct: f64,
+    pub realizedPnlUsd: f64,
+    pub netIfClosedUsd: f64,
+    pub safetyPaused: bool,
+    pub safetyPauseReason: str,
+    pub pendingProposals: u64,
+    pub approvedProposals: u64,
+    pub pendingSettlements: u64,
+    pub lastCycleAt: Option<str>,
+    pub stale: bool,
+    pub positions: Vec<WatchPosition>,
+    pub recentDecisions: Vec<WatchDecision>,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub name: str,
+    pub status: WatchStatus,
+}
+
+/// `x` rounded half-up at `digits` decimals, as text without a sign (the caller adds it).
+///
+/// The rule is the one the TypeScript dashboard uses too (`fixed` in cli/tui.tsx): take the
+/// shortest round-trip decimal text of the value, then round half-up at the digit. It is
+/// deliberately NOT JS `toFixed`'s exact-binary tie rule, which no second language reproduces
+/// cheaply (2.15 shows as 2.2 here and as 2.1 under toFixed); both lanes use this rule so the
+/// frame is a function of the value, not of a runtime's float formatting.
+fn fixed_abs(x: f64, digits: u64) -> str {
+    let text = std.text.show(x)
+    let scale: u64 = if digits == 2 { 100 } else { 10 }
+    let dot = try { text.find(".")? } catch { NotFound { .. } => text.len() }
+    let int_part = if dot < text.len() { text[0..dot] } else { text }
+    let frac_raw = if dot < text.len() { text[dot + 1..text.len()] } else { "" }
+
+    // the kept fraction digits, zero-padded to width, plus the next digit that decides rounding
+    let kept = frac_raw
+    while kept.len() < digits + 1 {
+        kept.push("0")
+    }
+    let keep_digits = kept[0..digits]
+    let next_digit = kept[digits..digits + 1]
+
+    let whole = std.num.parse_u64(int_part) ?? 0
+    let frac_value = if digits == 0 {
+        0
+    } else {
+        std.num.parse_u64(keep_digits) ?? 0
+    }
+    let scaled = whole * scale + frac_value
+    let rounds_up = next_digit == "5" || next_digit == "6" || next_digit == "7" || next_digit == "8" || next_digit == "9"
+    let rounded = if rounds_up { scaled + 1 } else { scaled }
+    let out_whole = rounded / scale
+    let out_frac = rounded % scale
+    let out = std.text.show(out_whole)
+    if digits > 0 {
+        out.push(".")
+        if digits == 2 && out_frac < 10 {
+            out.push("0")
+        }
+        std.text.push_u64(mut out, out_frac)
+    }
+    out
+}
+
+/// `-` when negative, then the magnitude: the shape the dashboard prints.
+fn fixed(x: f64, digits: u64) -> str {
+    if x < 0.0 {
+        let out = "-"
+        out.push(fixed_abs(0.0 - x, digits))
+        out
+    } else {
+        fixed_abs(x, digits)
+    }
+}
+
+/// The `signedUsd` shape: an explicit `+` or `-` then `$` and two decimals.
+fn signed_usd(x: f64) -> str {
+    let out = if x >= 0.0 { "+$" } else { "-$" }
+    out.push(fixed_abs(if x >= 0.0 { x } else { 0.0 - x }, 2))
+    out
+}
+
+fn emit(mut out: str, text: str) {
+    out.push(" ")
+    out.push(text)
+    out.push("\n")
+}
+
+fn emit_blank(mut out: str) {
+    out.push("\n")
+}
+
+fn emit_position(mut out: str, p: WatchPosition) {
+    let row = "  "
+    row.push(p.poolName)
+    row.push(" $")
+    row.push(fixed(p.currentValueUsd, 2))
+    row.push(" ")
+    row.push(signed_usd(p.unrealizedPnlUsd))
+    row.push(" (")
+    row.push(fixed(p.unrealizedPnlPct, 1))
+    row.push("%) age ")
+    row.push(p.age)
+    if p.outOfRange {
+        row.push(" OOR")
+    }
+    if p.pendingClose {
+        row.push(" PENDING CLOSE")
+    }
+    emit(mut out, row)
+}
+
+fn emit_decision(mut out: str, d: WatchDecision) {
+    // the dashboard abbreviates pool names longer than 12 characters: first 6 + … + last 4
+    let short = d.pool
+    if d.pool.len() > 12 {
+        let head = d.pool[0..6]
+        let tail = d.pool[d.pool.len() - 4..d.pool.len()]
+        short = "${head}…${tail}"
+    }
+    let row = "  "
+    row.push(d.action)
+    row.push(" ")
+    row.push(short)
+    row.push(" — ")
+    std.text.push_u64(mut row, ((d.confidence * 100.0) + 0.5).to_u64())
+    row.push("% — ")
+    if d.executed {
+        row.push("executed")
+    } else {
+        row.push("not executed")
+    }
+    emit(mut out, row)
+}
+
+fn emit_header(mut out: str, s: WatchStatus) {
+    let title = "Prism · "
+    title.push(s.instanceId)
+    title.push(" · ")
+    if s.paperTrading {
+        title.push("PAPER")
+    } else {
+        title.push("LIVE")
+    }
+    emit(mut out, title)
+
+    let engine = "Engine: "
+    if s.running {
+        engine.push("running")
+    } else {
+        engine.push("stopped")
+    }
+    engine.push(" · DB: ")
+    engine.push(s.dbPath)
+    emit(mut out, engine)
+}
+
+fn emit_banners(mut out: str, s: WatchStatus) {
+    // no staleSince field in the payload: the pinned frame is never stale
+    if s.safetyPaused {
+        let b = "⚠ SAFETY PAUSE ACTIVE: "
+        if s.safetyPauseReason.len() > 0 {
+            b.push(s.safetyPauseReason)
+        } else {
+            b.push("unknown reason")
+        }
+        b.push(" — inspect then `prism resume`")
+        emit(mut out, b)
+    }
+    if s.pendingProposals > 0 {
+        let b = "⚠ Pending proposals: "
+        std.text.push_u64(mut b, s.pendingProposals)
+        b.push(" pending / ")
+        std.text.push_u64(mut b, s.approvedProposals)
+        b.push(" approved — run `prism proposals`")
+        emit(mut out, b)
+    }
+    if s.stale {
+        let b = "⚠ Engine heartbeat stale (last cycle "
+        if s.lastCycleAt is .Some(at) {
+            b.push(at)
+        } else {
+            b.push("never")
+        }
+        b.push(")")
+        emit(mut out, b)
+    }
+}
+
+fn emit_summary(mut out: str, s: WatchStatus) {
+    let line = "Unrealized: "
+    line.push(signed_usd(s.totalUnrealizedPnlUsd))
+    line.push(" (")
+    line.push(fixed(s.totalUnrealizedPnlPct, 1))
+    line.push("%) · Realized: ")
+    line.push(signed_usd(s.realizedPnlUsd))
+    line.push(" · Net if closed: ")
+    line.push(signed_usd(s.netIfClosedUsd))
+    line.push(" · Open: ")
+    std.text.push_u64(mut line, s.positions.len())
+    emit(mut out, line)
+}
+
+fn emit_panel(mut out: str, s: WatchStatus) {
+    if s.positions.len() == 0 {
+        emit(mut out, " No open positions.")
+    } else {
+        for i in 0..s.positions.len() {
+            emit_position(mut out, s.positions[i])
+        }
+    }
+    emit_blank(mut out)
+    emit(mut out, "Recent decisions:")
+    if s.recentDecisions.len() == 0 {
+        emit(mut out, " No recent decisions.")
+    } else {
+        let count = std.num.min(5, s.recentDecisions.len())
+        for i in 0..count {
+            emit_decision(mut out, s.recentDecisions[i])
+        }
+    }
+}
+
+/// The whole frame: exactly `ROWS` lines, each at most `COLUMNS` cells.
+pub fn render(s: WatchStatus) -> str {
+    let out = ""
+    emit_blank(mut out)
+    emit_header(mut out, s)
+    emit_banners(mut out, s)
+    emit_summary(mut out, s)
+    emit_blank(mut out)
+    emit_panel(mut out, s)
+    emit_blank(mut out)
+    emit(mut out, "r refresh · q quit")
+
+    // pad to the fixed viewport with empty rows (the dashboard's box fills the screen)
+    let frame_text = out
+    let lines = count_lines_of(frame_text)
+    while lines < ROWS {
+        frame_text.push("\n")
+        lines = lines + 1
+    }
+    frame_text
+}
+
+fn count_lines_of(text: str) -> u64 {
+    let parts = text.split("\n")
+    if parts.len() == 0 {
+        0
+    } else {
+        parts.len() - 1
+    }
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(file.status))
+}
