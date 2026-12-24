@@ -1108,6 +1108,8 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         frame.pool.tvlUsd,
         rt.config.minPoolTvlUsd,
         frame.volumeAuthMilli,
+        frame.metrics.binUtilizationActive,
+        frame.metrics.binUtilizationTotal,
       );
       if (!verdict.passed) {
         // Explicit [candidate-gate] rejection instead of the silent

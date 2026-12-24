@@ -680,6 +680,42 @@ test "volume auth: pass and fire are complementary for measured prints" (seed: u
     assert volume_auth_kernels.volume_auth_meets_floor(true, score, floor) != volume_auth_kernels.volume_auth_fires(true, score, floor)
 }
 
+// Bin-utilization integer cross-multiply (F7), replaying the Lean
+// `candidate_gates` bin leg (`bin_known && 400 < bin_util_milli`).
+test "bin utilization: unknown bins never reject and never pass" {
+    assert !bin_utilization_kernels.bin_util_below(false, 0, 100, 3000)
+    assert !bin_utilization_kernels.bin_util_below(false, 100, 100, 3000)
+    assert !bin_utilization_kernels.bin_util_above(false, 100, 100, 4000)
+    assert !bin_utilization_kernels.bin_util_above(false, 0, 0, 4000)
+}
+
+test "bin utilization: zero total is neither below nor above" {
+    assert !bin_utilization_kernels.bin_util_below(true, 0, 0, 3000)
+    assert !bin_utilization_kernels.bin_util_above(true, 0, 0, 4000)
+    assert !bin_utilization_kernels.bin_util_below(true, 10, 0, 3000)
+}
+
+test "bin utilization: strict candidate floor (400 bps x1e4 boundary)" {
+    assert bin_utilization_kernels.bin_util_above(true, 401, 1000, 4000)
+    assert !bin_utilization_kernels.bin_util_above(true, 400, 1000, 4000)
+    assert !bin_utilization_kernels.bin_util_above(true, 399, 1000, 4000)
+    assert bin_utilization_kernels.bin_util_below(true, 399, 1000, 4000)
+    assert !bin_utilization_kernels.bin_util_below(true, 400, 1000, 4000)
+    assert !bin_utilization_kernels.bin_util_below(true, 1000, 1000, 4000)
+    assert bin_utilization_kernels.bin_util_above(true, 10, 10, 4000)
+}
+
+test "bin utilization: below and above are strict and complementary off equality" (seed: u64, mut random: std.Tape) {
+    let total = 1 + random.pick(1000)
+    let active = random.pick(total + 1)
+    let threshold_bps = random.pick(10_001)
+    let below = bin_utilization_kernels.bin_util_below(true, active, total, threshold_bps)
+    let above = bin_utilization_kernels.bin_util_above(true, active, total, threshold_bps)
+    assert below == (active * 10_000 < threshold_bps * total)
+    assert above == (active * 10_000 > threshold_bps * total)
+    assert !(below && above)
+}
+
 // Capital-protection exit kernels (F2 stop-loss / F3 trailing drawdown),
 // docs/money-float-audit.md. USD is integer 1e-12-USD units, caps are bps.
 test "stop-loss: blind deposit never fires" {

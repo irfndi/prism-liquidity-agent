@@ -449,6 +449,24 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   boundary/cap semantics. Fixtures: `native/blood/fixtures/fee-il-cases.json` (241 cases,
   including exact transition sweeps around 0.5 / `minFeeIlRatio` / ×1.5, the full flag matrix,
   the bin-step fallback and a seeded sweep) from `scripts/blood/gen-fee-il-fixtures.ts`.
+- `native/blood/bin_utilization_kernels.blood` — the bin-utilization cross-multiplied
+  compares (money-float audit F7): `bin_util_below` (strict pre-filter reject) and
+  `bin_util_above` (strict candidate floor) over the integer stocked-bin count, bin-array
+  length and integer-bps threshold (`binUtilizationThresholdBps` / `binUtilizationBelowBps` /
+  `binUtilizationAboveBps` in `engine/bin-utilization.ts`). TS became integer-exact:
+  `PoolMetrics` carries `binUtilizationActive` / `binUtilizationTotal`, and the pre-filter,
+  candidate gate and screener cross-multiply the counts instead of dividing; unknown
+  provenance (no stocked bins / reserves unknown) still skips the pre-filter and fails ENTER
+  closed, and replay capture overrides without counts keep the legacy float fallback. The
+  Lean twin is the bin leg of `candidate_gates` (`bin_known && 400 < bin_util_milli`).
+  Fixtures: `native/blood/fixtures/bin-utilization-cases.json` (544 cases, including zero
+  total, zero active, full utilization, exact bps boundaries, off-grid threshold rounding,
+  pool-derived counts and a seeded sweep) from
+  `scripts/blood/gen-bin-utilization-fixtures.ts`. Seeded equivalence sweep:
+  `bench/bin-utilization-exact.test.ts` (exhaustive count pairs for `total ≤ 120` across 13
+  bps-grid thresholds plus 20k seeded pairs across totals up to 100k; bps-grid thresholds
+  exact, off-grid thresholds round to the nearest bp with differences only inside the
+  ≤0.5 bp band).
 
 **Rejected under the float rule (stays in TS/Rust):**
 
@@ -473,8 +491,9 @@ it red on 4 of 41 rows. For `volume-auth`, mutating the inclusive floor into a s
 `volume_auth_meets_floor` turns the gate red on every measured score at the floor. Mutating
 the exit-impact cap constant (`10_000` → `9_000`) turns the gate red on 12 of 226 rows.
 Mutating the fee/IL exit floor (`500_000_000` → `400_000_000` ppb) turns the gate red on 3 of
-241 rows, and dropping the fee/IL `fees_measured` veto turns it red on 21 of 241 rows. All
-revert to green.
+241 rows, and dropping the fee/IL `fees_measured` veto turns it red on 21 of 241 rows.
+Mutating the bin-utilization strict candidate compare (`>` → `>=`) turns the gate red on 75 of
+544 rows. All revert to green.
 
 ### F9 — low-yield fee-density cooldown family
 
@@ -541,22 +560,27 @@ After the fee/IL addition (F1): **2,194 fixture rows across eleven kernel famili
 (1,953 + 241) plus the three frame families; `blood test` 96 tests pass, `blood lint` 0
 findings.
 
+After the bin-utilization addition (F7): **2,738 fixture rows across twelve kernel families**
+(2,194 + 544) plus the three frame families; `blood test` 100 tests pass, `blood lint` 0
+findings.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
-  `capital`, `epoch`, `exit-impact`, `fee-il`, `tui`, `scan-diag`, `backtest-summary`), each
-  a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 96 named tests: the Lean laws for every ported kernel
+  `bin-utilization`, `capital`, `epoch`, `exit-impact`, `fee-il`, `tui`, `scan-diag`,
+  `backtest-summary`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 100 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
   and fails closed when `BLOOD_PARITY_REQUIRED=1`. Negative controls pass: mutating one tier
   constant, one breaker comparison, one chunk divisor, the shortfall cap constant, the epoch
   window boundary, the config-start sort, the low-yield band edge, the exit-impact cap
-  constant, the capital remainder comparison, the capital bps split divisor or the fee/IL
-  floor/veto each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12, 4, 97, 3 and 21 rows
-  respectively); the volume-auth floor control turns every measured at-floor row red.
+  constant, the capital remainder comparison, the capital bps split divisor, the fee/IL
+  floor/veto or the bin-utilization strict candidate boundary each turns the gate red (40, 9,
+  160, 3, 1, 4, 8, 12, 4, 97, 3, 21 and 75 rows respectively); the volume-auth floor control
+  turns every measured at-floor row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -572,7 +596,9 @@ calls), the already-exported `engine/cooldown.ts`, `engine/pool-pnl-kill-switch.
 epoch comparator helpers `epochWindowContains` / `configEpochBucket` / `epochCandidatePrecedes` /
 `epochLookbackStart` / `epochSampleComparable` that production now calls directly, and the
 fee/IL fixed-point model + predicates in `engine/fee-il-exact.ts` (a second oracle; the float
-production gate remains the source of truth).
+production gate remains the source of truth), and the bin-utilization helpers
+`binUtilizationThresholdBps` / `binUtilizationBelowBps` / `binUtilizationAboveBps` in
+`engine/bin-utilization.ts`.
 
 Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing at a build).
 

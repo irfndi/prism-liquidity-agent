@@ -1,0 +1,283 @@
+/**
+ * Parity-grade tests for the integer cross-multiplied bin-utilization compares
+ * (F7): the pre-filter (strict `<`) and candidate floor (strict `>`) must equal
+ * the previous float-quotient decisions everywhere, unknown provenance keeps
+ * its skip/fail-closed semantics, and the replay capture override keeps its
+ * legacy float fallback.
+ */
+import { describe, expect, it } from "vitest";
+import {
+  DLMMStrategy,
+  evaluateCandidateGates,
+  preFilterFailures,
+} from "../engine/strategy-service.js";
+import {
+  binUtilizationAboveBps,
+  binUtilizationBelowBps,
+  binUtilizationThresholdBps,
+} from "../engine/bin-utilization.js";
+import type { BinArray } from "../engine/types.js";
+import { makeBinArray, makePool } from "./helpers.js";
+
+/** Deterministic seeded generator (mulberry32). */
+function seeded(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe("binUtilizationThresholdBps conversion", () => {
+  it("maps bps-grid thresholds exactly", () => {
+    expect(binUtilizationThresholdBps(0)).toBe(0);
+    expect(binUtilizationThresholdBps(0.3)).toBe(3000);
+    expect(binUtilizationThresholdBps(0.4)).toBe(4000);
+    expect(binUtilizationThresholdBps(0.3333)).toBe(3333);
+    expect(binUtilizationThresholdBps(1)).toBe(10_000);
+    expect(binUtilizationThresholdBps(0.30001)).toBe(3000);
+    expect(binUtilizationThresholdBps(0.39999)).toBe(4000);
+  });
+
+  it("documents the off-bps-grid band where integer and float legitimately differ", () => {
+    // 0.40001 rounds to 4000 bps; a ratio inside the half-bp band
+    // (0.4, 0.40001] compares as above 0.4 in integer but below the configured
+    // 0.40001 in float. Only ratios within 0.5 bp of an off-grid threshold can
+    // differ; bps-grid thresholds are exact.
+    const offGridThreshold = 0.40001;
+    const ratio = 80_001 / 200_000;
+    expect(ratio < offGridThreshold).toBe(true);
+    expect(binUtilizationThresholdBps(offGridThreshold)).toBe(4000);
+    expect(binUtilizationAboveBps(80_001, 200_000, 4000)).toBe(true);
+    expect(binUtilizationBelowBps(80_001, 200_000, 4000)).toBe(false);
+  });
+});
+
+describe("seeded integer-vs-float sweep", () => {
+  it("agrees for every count pair on the bps grid", () => {
+    const thresholdsBps = [0, 1, 100, 1000, 2500, 3000, 3333, 4000, 5000, 6000, 7500, 9000, 10_000];
+    let comparisons = 0;
+    for (let total = 1; total <= 120; total += 1) {
+      for (let active = 0; active <= total; active += 1) {
+        const ratio = active / total;
+        for (const bps of thresholdsBps) {
+          const threshold = bps / 10_000;
+          expect(
+            binUtilizationBelowBps(active, total, bps),
+            `${active}/${total} < ${threshold}`,
+          ).toBe(ratio < threshold);
+          expect(
+            binUtilizationAboveBps(active, total, bps),
+            `${active}/${total} > ${threshold}`,
+          ).toBe(ratio > threshold);
+          comparisons += 2;
+        }
+      }
+    }
+    expect(comparisons).toBeGreaterThan(100_000);
+  });
+
+  it("agrees on a seeded sweep across large totals and bps-grid thresholds", () => {
+    const rand = seeded(0x7f11);
+    let comparisons = 0;
+    for (let i = 0; i < 20_000; i += 1) {
+      const total = 1 + Math.floor(rand() * 100_000);
+      const active = Math.floor(rand() * (total + 1));
+      const bps = Math.floor(rand() * 10_001);
+      const threshold = bps / 10_000;
+      const ratio = active / total;
+      expect(binUtilizationBelowBps(active, total, bps)).toBe(ratio < threshold);
+      expect(binUtilizationAboveBps(active, total, bps)).toBe(ratio > threshold);
+      comparisons += 2;
+    }
+    expect(comparisons).toBe(40_000);
+  });
+
+  it("keeps zero total, zero active, full utilization and exact boundaries exact", () => {
+    // Zero total: the float quotient is NaN, so neither gates fires.
+    expect(Number.isNaN(0 / 0)).toBe(true);
+    expect(binUtilizationBelowBps(0, 0, 3000)).toBe(false);
+    expect(binUtilizationAboveBps(0, 0, 4000)).toBe(false);
+    expect(binUtilizationBelowBps(10, 0, 3000)).toBe(false);
+    // Zero active: below any positive threshold, never above.
+    expect(binUtilizationBelowBps(0, 10, 3000)).toBe(true);
+    expect(binUtilizationAboveBps(0, 10, 4000)).toBe(false);
+    // Full utilization: never below ≤1, above any floor < 1.
+    expect(binUtilizationBelowBps(10, 10, 10_000)).toBe(false);
+    expect(binUtilizationAboveBps(10, 10, 4000)).toBe(true);
+    expect(binUtilizationAboveBps(10, 10, 10_000)).toBe(false);
+    // Exact 0.3 / 0.4 boundaries are strict: neither below nor above.
+    for (const [active, total] of [
+      [3, 10],
+      [6, 20],
+      [2, 5],
+      [4, 10],
+    ] as const) {
+      const bps = active === 3 || active === 6 ? 3000 : 4000;
+      expect(binUtilizationBelowBps(active, total, bps)).toBe(false);
+      expect(binUtilizationAboveBps(active, total, bps)).toBe(false);
+      expect(active / total < bps / 10_000).toBe(false);
+      expect(active / total > bps / 10_000).toBe(false);
+    }
+  });
+});
+
+describe("integer counts on the production path", () => {
+  function partialBinArray(stocked: number, total: number): BinArray {
+    return {
+      lowerBinId: 5000 - total,
+      upperBinId: 5000 + total,
+      activeBinId: 5000,
+      bins: Array.from({ length: total }, (_, i) => ({
+        binId: 5000 - total + i,
+        price: 150,
+        reserveX: i < stocked ? 1_000n : 0n,
+        reserveY: i < stocked ? 1_000n : 0n,
+        liquiditySupply: i < stocked ? 1_000_000n : 0n,
+      })),
+    };
+  }
+
+  it("computeMetrics carries the integer count pair alongside the scalar", () => {
+    const metrics = DLMMStrategy.computeMetrics(makePool(), partialBinArray(12, 40), 0);
+    expect(metrics.binUtilizationActive).toBe(12);
+    expect(metrics.binUtilizationTotal).toBe(40);
+    expect(metrics.binUtilization).toBe(12 / 40);
+    expect(metrics.binUtilizationKnown).toBe(true);
+  });
+
+  it("omits the counts for unknown reserves, empty bins and a replay override", () => {
+    const unknown = makeBinArray();
+    unknown.reservesKnown = false;
+    const unknownMetrics = DLMMStrategy.computeMetrics(makePool(), unknown, 0);
+    expect(unknownMetrics.binUtilizationKnown).toBe(false);
+    expect(unknownMetrics.binUtilizationActive).toBeUndefined();
+    expect(unknownMetrics.binUtilizationTotal).toBeUndefined();
+
+    const empty: BinArray = {
+      lowerBinId: 4980,
+      upperBinId: 5019,
+      bins: [],
+      activeBinId: 5000,
+      binUtilizationOverride: 0.5,
+    };
+    const overrideMetrics = DLMMStrategy.computeMetrics(makePool(), empty, 0);
+    expect(overrideMetrics.binUtilizationKnown).toBe(true);
+    expect(overrideMetrics.binUtilization).toBe(0.5);
+    expect(overrideMetrics.binUtilizationActive).toBeUndefined();
+    expect(overrideMetrics.binUtilizationTotal).toBeUndefined();
+  });
+
+  it("preFilterFailures compares counts cross-multiplied and unknown stays skipped", () => {
+    const base = {
+      tvlUsd: 100_000,
+      authScore: 0.8,
+      binUtilization: 0.2,
+      minTvlUsd: 10_000,
+      minAuthScore: 0.55,
+      minBinUtilization: 0.3,
+    };
+    expect(
+      preFilterFailures({ ...base, binUtilizationActive: 2, binUtilizationTotal: 10 }).join(";"),
+    ).toContain("bin-utilization");
+    expect(
+      preFilterFailures({
+        ...base,
+        binUtilization: 0.3,
+        binUtilizationActive: 3,
+        binUtilizationTotal: 10,
+      }),
+    ).toEqual([]);
+    expect(
+      preFilterFailures({
+        ...base,
+        binUtilizationActive: 2,
+        binUtilizationTotal: 10,
+        binUtilizationKnown: false,
+      }),
+    ).toEqual([]);
+    // Legacy scalar path (no counts) behaves as before.
+    expect(preFilterFailures({ ...base, binUtilization: 0.29 }).join(";")).toContain(
+      "bin-utilization",
+    );
+  });
+
+  it("evaluateCandidateGates uses counts, strict > 0.4, and fails closed on unknown", () => {
+    const base = [true, 5, 1.2, true, 0.9, 0.85, true, 0.4, 200_000, 25_000, 900] as const;
+    const atBoundary = evaluateCandidateGates(...base, 2, 5);
+    expect(atBoundary.passed).toBe(false);
+    expect(atBoundary.failures.map((f) => f.leg)).toContain("binUtilization");
+    const above = evaluateCandidateGates(...base, 3, 5);
+    expect(above.passed).toBe(true);
+    const unknown = evaluateCandidateGates(
+      true,
+      5,
+      1.2,
+      true,
+      0.9,
+      0.85,
+      false,
+      1,
+      200_000,
+      25_000,
+      900,
+      5,
+      5,
+    );
+    expect(unknown.passed).toBe(false);
+    expect(unknown.failures.map((f) => f.leg)).toContain("binUtilization");
+    // Integer and float paths agree across shapes on the bps grid.
+    for (const [active, total] of [
+      [0, 10],
+      [3, 10],
+      [4, 10],
+      [5, 10],
+      [10, 10],
+    ] as const) {
+      const withCounts = evaluateCandidateGates(...base, active, total).passed;
+      const withFloat = evaluateCandidateGates(
+        true,
+        5,
+        1.2,
+        true,
+        0.9,
+        0.85,
+        true,
+        active / total,
+        200_000,
+        25_000,
+        900,
+      ).passed;
+      expect(withCounts, `${active}/${total}`).toBe(withFloat);
+    }
+  });
+
+  it("replay capture override still decides through the legacy float compare", () => {
+    const empty: BinArray = {
+      lowerBinId: 4980,
+      upperBinId: 5019,
+      bins: [],
+      activeBinId: 5000,
+      binUtilizationOverride: 0.5,
+    };
+    const metrics = DLMMStrategy.computeMetrics(makePool(), empty, 0);
+    const verdict = evaluateCandidateGates(
+      true,
+      5,
+      1.2,
+      true,
+      0.9,
+      0.85,
+      metrics.binUtilizationKnown,
+      metrics.binUtilization,
+      200_000,
+      25_000,
+      900,
+      metrics.binUtilizationActive,
+      metrics.binUtilizationTotal,
+    );
+    expect(verdict.passed).toBe(true);
+  });
+});
