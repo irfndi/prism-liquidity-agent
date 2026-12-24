@@ -121,6 +121,7 @@ export const makeAdapterLive = (
         hydrateTokenMetadata: prices.hydrateTokenMetadata,
         prefetchActiveSlices: bins.prefetchActiveSlices,
         prefetchDlmms: ctx.prefetchDlmms,
+        getRpcBudgetRemainingFraction: ctx.rpcBudgetRemainingFraction,
       };
       return api;
     }),

@@ -54,6 +54,13 @@ export interface AppConfigCore {
    */
   readonly rpcEndpointBudgets?: readonly number[];
   /**
+   * Share of the daily RPC allowance (`RPC_REQUESTS_PER_DAY`) kept for
+   * held-position reads: once the remaining share of the read pool's allowance
+   * drops to this percentage, NEW-pool evaluations stop for the cycle and the
+   * rest of the allowance is left for held pools. 0 (default) = off.
+   */
+  readonly rpcHeldReservePct?: number;
+  /**
    * RPC pool selection strategy: "sticky" (default) keeps healthy traffic on
    * primary legs; "spread" load-balances across all healthy configured
    * primary+fallback legs (recommended for keyless free-provider pools).

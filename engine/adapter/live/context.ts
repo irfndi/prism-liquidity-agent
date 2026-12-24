@@ -25,6 +25,7 @@ import {
   effectiveIntervalMs,
   endpointHasBudget,
   pickHealthiestEndpoint,
+  poolRemainingBudgetFraction,
   recordEndpointRateLimit,
   recordEndpointSuccess,
   refreshEndpointBudgetPolicy as applyEndpointBudgetPolicy,
@@ -188,6 +189,8 @@ export interface AdapterRuntimeContext {
   readonly invalidateBalanceCaches: Effect.Effect<void>;
   readonly registerCacheInvalidator: (invalidator: CacheInvalidator) => void;
   readonly paceHeliusRequest: () => Effect.Effect<void>;
+  /** Share of the read pool's daily RPC allowance still unspent (`null` = unbounded). */
+  readonly rpcBudgetRemainingFraction: () => number | null;
 }
 
 /**
@@ -450,6 +453,17 @@ export function createAdapterRuntimeContext(
     const rpcEndpoints: RpcEndpoint[] = rpcPoolUrls.map((url) =>
       createRpcEndpoint(url, rpcPrimaryUrlSet.has(url) ? "primary" : "fallback", null),
     );
+    /**
+     * Read-pool allowance observation for the cycle's held-position reserve
+     * (RPC_HELD_RESERVE_PCT). Reads the live budget state rather than a
+     * captured value, so a hot-reloaded allowance is reflected on the next
+     * cycle without a restart.
+     */
+    const rpcBudgetRemainingFraction = (): number | null =>
+      poolRemainingBudgetFraction(
+        rpcEndpoints.map((endpoint) => endpoint.budget),
+        Date.now(),
+      );
     /**
      * The profile's daily allowance is a total, not a per-leg one: it is split
      * across the read pool, so the sum of per-endpoint allowances can never
@@ -1708,6 +1722,7 @@ export function createAdapterRuntimeContext(
       invalidateBalanceCaches,
       registerCacheInvalidator,
       paceHeliusRequest,
+      rpcBudgetRemainingFraction,
     };
   });
 }

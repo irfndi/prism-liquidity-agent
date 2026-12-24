@@ -120,6 +120,11 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     // a provider shares the same allowance out instead of multiplying it —
     // RPC_ENDPOINT_BUDGETS states a provider's own published limit instead.
     const rpcRequestsPerDay = yield* validatedNumber("RPC_REQUESTS_PER_DAY", 0, 0, 1_000_000_000);
+    // Held-position reserve for the daily RPC allowance: with a positive
+    // percentage the cycle stops NEW-pool evaluations once the read pool's
+    // remaining allowance falls to this share, keeping the rest for held
+    // pools' EXIT/valuation reads. 0 (default) = off — the cycle sheds nothing.
+    const rpcHeldReservePct = yield* validatedNumber("RPC_HELD_RESERVE_PCT", 0, 0, 95);
     const rpcInterval = resolveRpcMinIntervalMs({
       configuredIntervalMs: rpcMinIntervalMsConfigured,
       budgetPerDay: rpcRequestsPerDay,
@@ -431,6 +436,7 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         solanaSendTxRpcUrl,
         rpcMinIntervalMs,
         rpcRequestsPerDay,
+        rpcHeldReservePct,
         rpcEndpointBudgets,
         rpcPoolStrategy,
         dlmmCacheTtlMs,

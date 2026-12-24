@@ -10,6 +10,7 @@ import {
   mergePoolSet,
   nextPendingTail,
   shouldSkipNewPoolForCycleBudget,
+  shouldSkipNewPoolForRpcReserve,
   snapshotPriceDrift,
   windowPriceChangePct,
   KNOWN_24H_MIN_SPAN_MS,
@@ -115,6 +116,29 @@ describe("buildActiveScanSet held-pool survival", () => {
       "AngelPool111",
       "LaunchPool111",
     ]);
+  });
+});
+
+describe("shouldSkipNewPoolForRpcReserve (AX-X)", () => {
+  const base = {
+    reservePct: 10,
+    remainingFraction: 0.05,
+    isHeldPool: false,
+    hasHeldPositions: true,
+  };
+  it("skips a new pool once the remaining allowance reaches the reserve share", () => {
+    expect(shouldSkipNewPoolForRpcReserve(base)).toBe(true);
+    expect(shouldSkipNewPoolForRpcReserve({ ...base, remainingFraction: 0.1 })).toBe(true);
+    expect(shouldSkipNewPoolForRpcReserve({ ...base, remainingFraction: 0.11 })).toBe(false);
+  });
+  it("never skips a held pool, and sheds nothing when no position is held", () => {
+    expect(shouldSkipNewPoolForRpcReserve({ ...base, isHeldPool: true })).toBe(false);
+    expect(shouldSkipNewPoolForRpcReserve({ ...base, hasHeldPositions: false })).toBe(false);
+  });
+  it("is off at 0 (default) and never engages without a bounded allowance", () => {
+    expect(shouldSkipNewPoolForRpcReserve({ ...base, reservePct: 0 })).toBe(false);
+    expect(shouldSkipNewPoolForRpcReserve({ ...base, remainingFraction: null })).toBe(false);
+    expect(shouldSkipNewPoolForRpcReserve({ ...base, remainingFraction: Number.NaN })).toBe(false);
   });
 });
 

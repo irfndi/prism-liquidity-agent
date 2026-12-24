@@ -157,6 +157,43 @@ export function endpointHasBudget(state: EndpointBudgetState, nowMs: number): bo
 }
 
 /**
+ * Dispatches still unspent in this endpoint's current window (`null` =
+ * unlimited). Observation only: the window roll is computed, never mutated —
+ * dispatch owns the state mutation through `chargeEndpointDispatch`.
+ */
+export function endpointRemainingAllowance(
+  state: EndpointBudgetState,
+  nowMs: number,
+): number | null {
+  if (state.allowancePerDay === null) return null;
+  const rolled = nowMs - state.windowStartedAtMs >= RPC_ENDPOINT_WINDOW_MS;
+  const spent = rolled ? 0 : state.spent;
+  return Math.max(0, state.allowancePerDay - spent);
+}
+
+/**
+ * Share of the read pool's daily allowance still unspent (`1` = untouched,
+ * `0` = spent). `null` when the pool is unbounded — any leg without an
+ * allowance can serve at any time, so there is nothing to reserve — or when no
+ * leg carries a positive allowance. This is the number the cycle reads to stop
+ * NEW-pool evaluations before held-position reads run out of budget.
+ */
+export function poolRemainingBudgetFraction(
+  states: ReadonlyArray<EndpointBudgetState>,
+  nowMs: number,
+): number | null {
+  let total = 0;
+  let remaining = 0;
+  for (const state of states) {
+    if (state.allowancePerDay === null) return null;
+    total += state.allowancePerDay;
+    remaining += endpointRemainingAllowance(state, nowMs) ?? 0;
+  }
+  if (total <= 0) return null;
+  return remaining / total;
+}
+
+/**
  * Charge one dispatch to this endpoint. Returns false when the allowance is
  * spent — the caller MUST NOT dispatch: an unpaced request is traffic the
  * provider can only refuse, so the attempt fails (and rotates to a leg that

@@ -858,6 +858,9 @@ export interface AgentCycle {
    * exhausted (held pools are never budget-skipped). Optional so legacy /
    * fixture constructors still typecheck. */
   poolsBudgetSkipped?: number;
+  /** New pools skipped because the read pool's remaining daily RPC allowance
+   * reached RPC_HELD_RESERVE_PCT (held pools are never reserve-skipped). */
+  poolsRpcReserveSkipped?: number;
   decisions: AgentDecision[];
   totalGasCostSol: number;
   paperTrading: boolean;
