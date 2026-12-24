@@ -4,9 +4,10 @@ Status: audit of the TypeScript money/decision path (2026-12-24), plus the
 shipped integer-exact slices (the settlement sale-impact guard, F4, the
 volume-authenticity floor compare, F6, the exit-impact entry guard, F5, the
 bin-utilization cross-multiplied compares, F7, the TVL threshold compares
-over the fixed-point USD ingestion contract, F8, and the F2/F3
-capital-protection exits) and the integer decision kernel for fee/IL (F1,
-a second oracle; production remains float). This is the
+over the fixed-point USD ingestion contract, F8, the F2/F3
+capital-protection exits, the F10 ticket/sizing compares and the F12
+market-gate fee-APR/turnover compares) and the integer decision kernel for
+fee/IL (F1, a second oracle; production remains float). This is the
 gate named in [`docs/blood-migration.md`](blood-migration.md): a Blood host has
 nothing integer-exact to diff against until the values the decisions compare
 are themselves exact. This document enumerates every float-derived value that
@@ -49,7 +50,7 @@ where one exists.
 | F9 | fee density `fees24hUsd / tvlUsd` | quantized at derive point to integer ppm (`feeDensityPpmPerDay`, `engine/cooldown.ts`; `resolveFeeDensityPpmPerDay`, `engine/cycle/program-policy.ts`) | **integer ppm** for the decision (provider USD stays double at ingestion; density rounding ≤0.5 ppm) | **cooldown length** `computeLowYieldCooldownMs` (`engine/cooldown.ts`), integer ms interpolation (BigInt cross-multiplication, floor) | Lean `cooldown_low_yield_ms` + Blood `low_yield_kernels.blood` | 9 — re-entry timing |
 | F10 | `positionSizeUsd` (finalized) | computed from wallet/TVL/equity floats; the sizing compares are **integer micro-USD** (`engine/entry-sizing.ts`, `engine/fixed-usd.ts`) | integer micro-USD for the min-ticket skip and caps; the size value stays float USD | min ticket `size < max(ENTRY_SIZE_FLOOR_USD, MIN_ENTRY_SIZE_USD, equity × MIN_ENTRY_SIZE_PCT)` → skip (`belowEffectiveMinTicket`); `size > equity × MAX_ENTRY_SIZE_PCT` cap (`applyEntryPercentageCeiling`, `engine/cycle/program-policy.ts`); `MAX_ENTRY_SIZE_USD` / lane maxima clamps (`dynamicMaxEntrySizeUsd`, `dynamicLaneMaxUsd`); `applyMintAuthorityRunnerCap` | Lean `min_ticket_blocks` / `dynamic_min_ticket_cents` / `dynamic_max_ticket_cents` / `cap_entry_size_pct_c` + Blood `ticket-sizing` family | 10 — sizing |
 | F11 | wallet/USD reserves (`walletBalanceUsd`, SOL price) | adapter float | double | SOL-budget resize, `[wallet-reserve]`, drawdown/allocation gates (`engine/risk-service.ts:210-211`) | — | 11 — sizing/risk |
-| F12 | fee APR / turnover (market gate) | `fees24hUsd × 365 / tvl × 100`, `volume/tvl` | double | market-gate admission, ranking (`engine/market-gate.ts`) | — | 12 — discovery only |
+| F12 | fee APR / turnover (market gate) | `fees24hUsd × 365 / tvl × 100`, `volume/tvl` | **integer micro-USD over integer ppm thresholds** (`feeAprBelowFloorMicro` / `turnoverBelowFloorMicro` / `turnoverAboveCeilingMicro` in `engine/market-gate.ts`); rank values stay float for ordering | market-gate admission (`engine/market-gate.ts`); ranking stays float (ordering only) | Blood `market-gate` family | 12 — discovery only |
 | F13 | `farmAprPct` | datapi float | double | `weightedEntryScore` term | — | 13 — scoring |
 | F14 | `tvlVelocity`, momentum, TVL trend | snapshots arithmetic | double | pre-filter (`VOLUME_AUTH_THRESHOLD`, `MIN_BIN_UTILIZATION`), score terms | — | 14 — scoring |
 | F15 | pool score (pool-score.ts) | **integer** centi (`poolScoreFinalCenti`) | integer ✓ | diagnostic only | Lean `pool_score_final` | none — already exact |
@@ -358,6 +359,59 @@ The ENTER ticket compares build on the same micro-USD contract
   `scripts/blood/parity.ts`. Negative control: making the fixed-floor compare
   inclusive turns 134 of 879 rows red.
 
+### Market-gate fee APR / turnover (F12)
+
+The market-gate admission compares build on the shared micro-USD contract
+(`engine/fixed-usd.ts`) as well:
+
+- **Fee-APR floor** — `feeAprBelowFloorMicro` in `engine/market-gate.ts`
+  compares `fees24h × 365 × 100 / tvl < minFeeApr` as the exact BigInt
+  cross-multiply `feesMicro × 365 × 1e6 < minAprPpm × tvlMicro`. The threshold
+  percent is quantized once at the config boundary to integer ppm of the APR
+  fraction (`feeAprThresholdPpm`, `percent × 1e4`; 100% = 1_000_000 ppm).
+  Both the 24h fee-APR gate and the multi-window stable-APR spike guard call
+  it (the stable daily fees figure is quantized once via `usdToMicroUsd`).
+- **Turnover floor and wash ceiling** — `turnoverBelowFloorMicro` /
+  `turnoverAboveCeilingMicro` compare `volume24h / tvl ? min/maxTurnover` as
+  `volumeMicro × 1e6 ? turnoverPpm × tvlMicro` with the ratio thresholds
+  quantized once to integer ppm (`turnoverThresholdPpm`). The absolute
+  `minFees24hUsd` / `minVolume24hUsd` floors use `usdBelowUsdThreshold`.
+- **TVL operand** — the gate reads `DiscoveredPool.tvlUsdMicro` when present and
+  otherwise quantizes `tvlUsd` through `usdFieldToMicroUsd` (the same
+  ingestion-field contract as F8).
+- **Missing/unknown metadata** keeps today's fail-open/fail-closed behaviour
+  unchanged: absent fee windows leave the spike guard skipped (fail open),
+  non-finite/non-positive fees or volume still reject with `no 24h fees` /
+  `no 24h volume`, and a non-quantizable operand or non-finite threshold falls
+  back to the legacy float compare.
+- **Ranking stays float, explicitly.** `feeAprPct`, `volumeTurnover`, `score`
+  and the exact-duplicate `stableFeeAprPct` remain float projections used only
+  to order pools and format notes (`sort` by score, duplicate preference by
+  stable APR then TVL); every admission decision uses the integer-exact
+  compares.
+- **Legitimate differences.** The residual projection is the half-micro-USD
+  band per quantized USD operand plus half-ppm threshold rounding (≤0.5 ppm of
+  the fraction, i.e. ≤5e-5 percentage points for APR): a row inside that band
+  can read equal/above where the float reads strictly below. Anything outside
+  the band agrees exactly.
+- **Equivalence sweep.** `bench/market-gate-exact.test.ts`: 20,000 seeded
+  fee-APR decisions across TVL $1e-3..$1e9 and fees $1e-7..$1e7 (thresholds
+  0..12,345%), 20,000 seeded turnover floor decisions and 20,000 turnover
+  ceiling decisions, plus exact integer boundary rows and the pinned off-grid
+  threshold rounding. Every mismatch is inside the quantization band (under
+  1% of rows); the full-gate test verifies the exact boundary admits, one
+  micro-USD below rejects, missing fee windows fail open and non-finite
+  activity keeps its existing rejection.
+- **Blood kernel.** `native/blood/market_gate_kernels.blood` (family
+  `market-gate`) ports `fee_apr_below`, `turnover_below` and `turnover_above`
+  over micro-USD + integer-ppm thresholds using a full 64×64→128-bit product
+  split so no u64 cross-product overflow can flip a decision, with 1,033
+  fixture rows from `scripts/blood/gen-market-gate-fixtures.ts` and parity in
+  `scripts/blood/parity.ts`. No Lean twin exists for these market-gate
+  compares. Negative control: making the fee-APR floor compare inclusive turns
+  8 of 1,033 rows red (the turnover floor and ceiling inclusive controls each
+  turn 45 rows red).
+
 ### Capital-protection exits (F2, F3)
 
 The two capital-protection EXITs now compare in integers too:
@@ -404,8 +458,8 @@ The two capital-protection EXITs now compare in integers too:
   integer micro-USD (`PoolState.tvlUsdMicro` / `DiscoveredPool.tvlUsdMicro`)
   and the four TVL compares run in integers (see the F8 subsection). The
   residual projection is the half-micro-USD rounding band per quantized
-  amount; F10 now builds on the same helper (see the F10 subsection) and F11
-  and F12 are expected to as well.
+  amount; F10 (see the F10 subsection) and F12 (see the F12 subsection) build
+  on the same helper, and F11 is expected to as well.
 - **DB USD columns** (`REAL`). `realized_pnl_usd` etc. would need integer cents
   columns (or cents-as-INTEGER migration) to make ledger readback exact.
 - **IL / fee-IL (F1)**. The integer decision kernel (4b) pins the price ratio
@@ -451,7 +505,9 @@ The two capital-protection EXITs now compare in integers too:
   size is still backed by float wallet/TVL/equity readings (F11), so the
   projection is the half-micro-USD band on those operands. F5's *comparison*
   is likewise exact over quantized legs while its inputs remain float USD
-  prices; F11/F12 are intended to build on the same helper.
+  prices; F12's fee-APR/turnover compares are now integer-exact too (see the
+  F12 subsection), with ranking intentionally float; F11 is intended to build
+  on the same helper.
 ## 6. Method
 
 - Inventory came from grepping every comparison in `engine/cycle/*`,
@@ -470,6 +526,9 @@ The two capital-protection EXITs now compare in integers too:
 - The F10 sizing slice's fixture is the seeded equivalence sweep in
   `bench/ticket-sizing-exact.test.ts` and the 879-row
   `native/blood/fixtures/ticket-sizing-cases.json` (`bun run verify:blood`).
+- The F12 market-gate slice's fixture is the seeded equivalence sweep in
+  `bench/market-gate-exact.test.ts` and the 1,033-row
+  `native/blood/fixtures/market-gate-cases.json` (`bun run verify:blood`).
 - The F1 kernel's fixtures are the seeded equivalence suite in
   `bench/fee-il-exact.test.ts`, `native/blood/fixtures/fee-il-cases.json`
   (241 rows, regenerated by `scripts/blood/gen-fee-il-fixtures.ts`) and the

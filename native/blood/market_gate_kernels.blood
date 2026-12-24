@@ -1,0 +1,152 @@
+// Market-gate fee-APR / turnover integer comparison kernels (money-float
+// audit F12).
+//
+// Three oracles must agree:
+// - TS oracle: `feeAprBelowFloorMicro` / `turnoverBelowFloorMicro` /
+//   `turnoverAboveCeilingMicro` in `engine/market-gate.ts` (production
+//   admission compares)
+// - Lean twin: none exists for these market-gate compares
+// - this file
+//
+// Domain: fees / volume / TVL are non-negative integer micro-USD (1 unit =
+// 1e-6 USD, `engine/fixed-usd.ts`); APR thresholds are integer ppm of the APR
+// fraction (percent × 1e4); turnover thresholds are integer ppm (1e-6
+// fraction). The compares cross-multiply exactly with a full 64x64 -> 128-bit
+// product split so no intermediate u64 overflow can flip a decision.
+namespace market_gate_kernels
+
+const PPM: u64 = 1_000_000
+const APR_FACTOR: u64 = 365_000_000
+
+@derive(Copy)
+struct Wide {
+    pub hi: u64,
+    pub lo: u64,
+}
+
+/// Full 64×64 -> 128-bit product from four 32-bit limb products.
+fn mul_wide(a: u64, b: u64) -> Wide {
+    let a0 = a & 0xffffffff
+    let a1 = a >> 32
+    let b0 = b & 0xffffffff
+    let b1 = b >> 32
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let sum1 = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+    let c1 = sum1 & 0xffffffff
+    let sum2 = (sum1 >> 32) + (p01 >> 32) + (p10 >> 32) + (p11 & 0xffffffff)
+    let c2 = sum2 & 0xffffffff
+    let sum3 = (sum2 >> 32) + (p11 >> 32)
+    let lo = (p00 & 0xffffffff) | (c1 << 32)
+    let hi = (sum3 << 32) | c2
+    Wide { hi: hi, lo: lo }
+}
+
+fn wide_less(left: Wide, right: Wide) -> bool {
+    left.hi < right.hi || (left.hi == right.hi && left.lo < right.lo)
+}
+
+fn wide_greater(left: Wide, right: Wide) -> bool {
+    left.hi > right.hi || (left.hi == right.hi && left.lo > right.lo)
+}
+
+/// Exact fee-APR floor compare: `fees × 365 × 100 / tvl < minAprPct`,
+/// cross-multiplied `feesMicro × 365e6 < minAprPpm × tvlMicro`.
+pub fn fee_apr_below(fees_micro: u64, tvl_micro: u64, min_apr_ppm: u64) -> bool {
+    if tvl_micro == 0 {
+        return false
+    }
+    wide_less(mul_wide(fees_micro, APR_FACTOR), mul_wide(min_apr_ppm, tvl_micro))
+}
+
+/// Exact turnover floor compare: `volume / tvl < minTurnover`.
+pub fn turnover_below(volume_micro: u64, tvl_micro: u64, min_turnover_ppm: u64) -> bool {
+    if tvl_micro == 0 {
+        return false
+    }
+    wide_less(mul_wide(volume_micro, PPM), mul_wide(min_turnover_ppm, tvl_micro))
+}
+
+/// Exact turnover wash-ceiling compare: `volume / tvl > maxTurnover`.
+pub fn turnover_above(volume_micro: u64, tvl_micro: u64, max_turnover_ppm: u64) -> bool {
+    if tvl_micro == 0 {
+        return false
+    }
+    wide_greater(mul_wide(volume_micro, PPM), mul_wide(max_turnover_ppm, tvl_micro))
+}
+
+@derive(std.Json)
+pub struct MarketGateCase {
+    pub name: str,
+    pub fees_micro: u64,
+    pub volume_micro: u64,
+    pub tvl_micro: u64,
+    pub min_apr_ppm: u64,
+    pub min_turnover_ppm: u64,
+    pub max_turnover_ppm: u64,
+    pub expected_fee_apr_below: bool,
+    pub expected_turnover_below: bool,
+    pub expected_turnover_above: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<MarketGateCase>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: MarketGateCase, mut out: std.bytes.Bytes) {
+    let fee_below = market_gate_kernels.fee_apr_below(
+        c.fees_micro,
+        c.tvl_micro,
+        c.min_apr_ppm,
+    )
+    let turnover_below = market_gate_kernels.turnover_below(
+        c.volume_micro,
+        c.tvl_micro,
+        c.min_turnover_ppm,
+    )
+    let turnover_above = market_gate_kernels.turnover_above(
+        c.volume_micro,
+        c.tvl_micro,
+        c.max_turnover_ppm,
+    )
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"fee_apr_below\":")
+    push_bool(mut out, fee_below)
+    out.push_str(",\"turnover_below\":")
+    push_bool(mut out, turnover_below)
+    out.push_str(",\"turnover_above\":")
+    push_bool(mut out, turnover_above)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
