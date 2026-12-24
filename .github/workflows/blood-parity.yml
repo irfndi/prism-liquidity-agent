@@ -79,14 +79,20 @@ jobs:
         env:
           BLOOD_PIN: 0.0.21
           BLOOD_SHA256: d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
+          BLOOD_INSTALL_SHA256: 56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10
         run: |
           set -euo pipefail
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          # Pinned to the reviewed release tag and digest like the artifact: the
+          # installer now requires --version with --archive, and a moving HEAD
+          # ref would break the pin the moment upstream changes it again.
+          curl -fsSL -o install.sh \
+            "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_PIN}/tools/install/install.sh"
+          echo "${BLOOD_INSTALL_SHA256}  install.sh" | sha256sum -c -
           archive="blood-${BLOOD_PIN}-linux-x86_64.tar.gz"
           curl -fsSL -o "$archive" "https://github.com/anomalyco/blood/releases/download/v${BLOOD_PIN}/${archive}"
           echo "${BLOOD_SHA256}  ${archive}" | sha256sum -c -
           curl -fsSL -o SHA256SUMS.txt "https://github.com/anomalyco/blood/releases/download/v${BLOOD_PIN}/SHA256SUMS.txt"
-          sh install.sh --archive "$archive" --checksums SHA256SUMS.txt
+          sh install.sh --archive "$archive" --checksums SHA256SUMS.txt --version "$BLOOD_PIN"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           blood --version
 
