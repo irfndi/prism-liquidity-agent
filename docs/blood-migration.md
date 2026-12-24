@@ -227,10 +227,10 @@ families are NOT ported, because the TypeScript side computes them in floating p
 Lean twin computes them in `Nat`, so a port would have to reimplement the float path rather
 than diff against it:
 
-- `cooldown_low_yield_ms` — the fee-density interpolation. TS walks
-  `t = (density - low) / (high - low)` through `number` and then clamps; the kernel divides in
-  Nats. The two agree only to within a millisecond, which is fine operationally and useless as
-  a parity gate.
+- `cooldown_low_yield_ms` — the fee-density interpolation. TS used to walk
+  `t = (density - low) / (high - low)` through `number` and then clamp while the
+  kernel divided in Nats. That deferral was resolved by F9 (integer ppm density
+  + integer ms interpolation in production, `low_yield_kernels.blood` family).
 - `settlement_shortfall_bps` / `settlement_shortfall_blocks` — TS derives the shortfall from
   USD floats (`settlementQuoteShortfallPct`); the Nat-cent twin models that float.
 
@@ -440,23 +440,48 @@ The negative controls for the new families pass: mutating the shortfall cap cons
 exclusive to inclusive turns it red on 1 of 41 rows; dropping the applied-starts sort turns
 it red on 4 of 41 rows. All revert to green.
 
-Measured on this box after the widening: **617 fixture rows across six kernel families** plus
-the three frame families; `blood test` 62 tests pass, `blood lint` 0 findings; parity run
-≈0.5 s wall including the build check.
+### F9 — low-yield fee-density cooldown family
+
+The stage-1 deferral (`cooldown_low_yield_ms`) is resolved now that the TS path is
+integer-exact:
+
+- `engine/cooldown.ts` quantizes the datapi density at the derive point to **integer ppm**
+  (`feeDensityPpmPerDay`: 1 ppm = 1e-6 fee/TVL per day; `resolveFeeDensityPpmPerDay` in
+  `engine/cycle/program-policy.ts`) and interpolates in integer milliseconds with BigInt
+  cross-multiplication and floor division (`ceiling - floor((density - low) * (ceiling - floor)
+  / (high - low))`). Unknown/unmeasured density and non-datapi provenance stay fail-closed to
+  the static duration. The seeded equivalence sweep in `bench/cooldown-density.test.ts`
+  compares the integer decision against the legacy float formula over >6,000 exact density
+  points per config set and 6,000 arbitrary fees/TVL inputs; the only divergences are the
+  fractional-ms ceiling (difference < 1 ms) and IEEE-754 whole-ms boundary roundoff, bounded
+  and documented there.
+- `native/blood/low_yield_kernels.blood` — the Blood port of `cooldown_low_yield_ms`
+  (family `low-yield`), matching the Lean twin in `native/lean/PrismFormal/Kernels.lean`.
+  Fixtures: `native/blood/fixtures/low-yield-cooldown-cases.json` (530 cases: Lean concrete
+  vectors, clamp edges ±1 ppm, static fallbacks, non-divisible spans and a seeded sweep) from
+  `scripts/blood/gen-low-yield-cooldown-fixtures.ts`; the parity entry is the `low-yield`
+  family in `scripts/blood/parity.ts` and the Lean laws are replayed as Blood tests in
+  `native/blood/kernel_tests.blood` (7 new tests, 69 total).
+- Negative control: mutating the low band edge by 1 ppm (`density <= low` →
+  `density <= low + 1`) turns the gate red on 8 of 530 rows; reverting returns green.
+
+Measured on this box after the widening: **1,147 fixture rows across seven kernel families**
+(312 + 103 + 530 + 76 + 19 + 66 + 41) plus the three frame families; `blood test` 69 tests
+pass, `blood lint` 0 findings; parity run ≈0.5 s wall including the build check.
 
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
-  (`pool-score`, `cooldown`, `probe`, `provenance`, `shortfall`, `epoch`, `tui`, `scan-diag`,
-  `backtest-summary`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 62 named tests: the Lean laws for every ported kernel
+  (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `epoch`, `tui`,
+  `scan-diag`, `backtest-summary`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 69 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
   and fails closed when `BLOOD_PARITY_REQUIRED=1`. Negative controls pass: mutating one tier
   constant, one breaker comparison, one chunk divisor, the shortfall cap constant, the epoch
-  window boundary or the config-start sort each turns the gate red (40, 9, 160, 3, 1 and 4 rows
-  respectively).
+  window boundary, the config-start sort or the low-yield band edge each turns the gate red
+  (40, 9, 160, 3, 1, 4 and 8 rows respectively).
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.

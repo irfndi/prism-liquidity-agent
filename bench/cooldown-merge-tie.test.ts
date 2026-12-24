@@ -49,7 +49,7 @@ describe("mergePoolCooldown", () => {
         trigger: "low-yield",
         consecutiveOorExits: 2,
         config: CONFIG,
-        feeDensityPerDay: null,
+        feeDensityPpmPerDay: null,
       });
     expect(lowYieldUntil).toBe(oorExit.cooldownUntil);
 

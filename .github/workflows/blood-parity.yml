@@ -107,6 +107,7 @@ jobs:
         run: |
           bun run scripts/blood/gen-pool-score-fixtures.ts
           bun run scripts/blood/gen-cooldown-fixtures.ts
+          bun run scripts/blood/gen-low-yield-cooldown-fixtures.ts
           bun run scripts/blood/gen-probe-fixtures.ts
           bun run scripts/blood/gen-provenance-fixtures.ts
           bun run scripts/blood/gen-shortfall-fixtures.ts

@@ -8,12 +8,10 @@
 //   `cooldown_merge_keeps_existing_reason`, `consec_streak`, `consec_trip`)
 // - this file
 //
-// NOT ported here, deliberately: `cooldown_low_yield_ms` (the fee-density interpolation).
-// The Lean kernel interpolates in Nats on a shared integer density unit while
-// `computeLowYieldCooldownMs` interpolates in floating point and clamps, so a 1:1 port would
-// have to reimplement the float path rather than diff against it. Recorded as the float
-// boundary in docs/blood-migration.md; the OOR ladder, the escalation counter, the merge and
-// the consecutive-loss breaker below are all integer-exact on both sides.
+// The low-yield fee-density interpolation (`cooldown_low_yield_ms`) lives in its own
+// family (`native/blood/low_yield_kernels.blood`, family `low-yield`) now that the TS path
+// works in integer ppm; the OOR ladder, escalation counter, merge and consecutive-loss
+// breaker below stay here.
 namespace risk_kernels
 
 /// OOR exit cooldown in ms: escalate to `repeat_ms` once `consecutive + 1` reaches

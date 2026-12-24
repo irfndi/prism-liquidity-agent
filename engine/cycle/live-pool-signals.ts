@@ -46,7 +46,7 @@ import {
   poolCooldownWriteFailures,
   stringOrNull,
 } from "./cycle-support.js";
-import { classifyExitCooldownTrigger, resolveFeeDensityPerDay } from "./program-policy.js";
+import { classifyExitCooldownTrigger, resolveFeeDensityPpmPerDay } from "./program-policy.js";
 import {
   buildSystemOneShadowHeuristic,
   buildSystemOneShadowState,
@@ -606,7 +606,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
   }
   function resolveExitFeeDensity(exitPool: PoolState, targetPoolAddress: string): number | null {
     if (targetPoolAddress !== frame.poolAddress) return null;
-    return resolveFeeDensityPerDay(exitPool.statsSource, exitPool.tvlUsd, exitPool.fees24hUsd);
+    return resolveFeeDensityPpmPerDay(exitPool.statsSource, exitPool.tvlUsd, exitPool.fees24hUsd);
   }
   function existingOorExitCount(
     cooldown: { readonly consecutiveOorExits?: number | null } | null,
@@ -691,7 +691,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         trigger: "oor",
         consecutiveOorExits: existingOorCount,
         config: rt.config,
-        feeDensityPerDay: null,
+        feeDensityPpmPerDay: null,
       });
       const hours = (cooldownDuration / 3_600_000).toFixed(1);
       logger.info(
@@ -716,12 +716,12 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       // datapi feeds the density scaling, everything else passes null
       // and keeps the static legacy duration. Deliberately NOT
       // isMeasuredStatsSource(), which would admit gecko.
-      const feeDensityPerDay = frame.resolveExitFeeDensity(frame.pool, targetPoolAddress);
+      const feeDensityPpmPerDay = frame.resolveExitFeeDensity(frame.pool, targetPoolAddress);
       const cooldownDuration = computeCooldownForExit({
         trigger: "low-yield",
         consecutiveOorExits: existingOorCount,
         config: rt.config,
-        feeDensityPerDay,
+        feeDensityPpmPerDay,
       });
       const hours = (cooldownDuration / 3_600_000).toFixed(1);
       logger.info(
@@ -753,7 +753,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       trigger: "loss-cap",
       consecutiveOorExits: existingOorCount,
       config: rt.config,
-      feeDensityPerDay: null,
+      feeDensityPpmPerDay: null,
     });
     if (duration <= 0) return null;
     const hours = (duration / 3_600_000).toFixed(1);

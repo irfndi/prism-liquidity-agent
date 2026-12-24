@@ -114,7 +114,7 @@ export function createReplayCooldowns(cfg: ReplayCooldownConfig): ReplayCooldown
             trigger,
             consecutiveOorExits: oorExitsBefore,
             config: cfg,
-            feeDensityPerDay: null,
+            feeDensityPpmPerDay: null,
           });
     const durationMs = Math.max(triggerMs, cfg.minReentryCooldownMs);
     if (durationMs > 0) armFor(durationMs, atMs, trigger === null ? "re-entry buffer" : trigger);

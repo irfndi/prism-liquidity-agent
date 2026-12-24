@@ -12,7 +12,7 @@ import { PositionRecord } from "../db-service.js";
 import { type DepegLiquiditySignals } from "../depeg-liquidity-detector.js";
 import { isEntryFundingConditionError } from "../entry-backoff.js";
 import { dynamicMaxEntrySizeUsd, dynamicMinEntrySizeUsd } from "../entry-sizing.js";
-import { type ExitCooldownTrigger } from "../cooldown.js";
+import { feeDensityPpmPerDay, type ExitCooldownTrigger } from "../cooldown.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
   runnerNetAprPct,
@@ -434,6 +434,18 @@ export function resolveFeeDensityPerDay(
   return statsSource === "datapi" && tvlUsd > 0 && Number.isFinite(fees24hUsd) && fees24hUsd >= 0
     ? fees24hUsd / tvlUsd
     : null;
+}
+
+/**
+ * Measured fee density per day in integer ppm (null unless datapi-measured).
+ * The cooldown band compares in this quantized unit so the decision is exact.
+ */
+export function resolveFeeDensityPpmPerDay(
+  statsSource: PoolState["statsSource"],
+  tvlUsd: number,
+  fees24hUsd: number,
+): number | null {
+  return statsSource === "datapi" ? feeDensityPpmPerDay(fees24hUsd, tvlUsd) : null;
 }
 
 /** W15 fast-EXIT reasoning from present signals. */

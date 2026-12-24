@@ -35,9 +35,9 @@ type ArmPreset =
 
 const DENSITY_BY_PRESET: Record<DensityPreset, number | null> = {
   null: null,
-  high: 0.01,
-  mid: 0.0025,
-  low: 0.0001,
+  high: 10_000,
+  mid: 2_500,
+  low: 100,
   nan: Number.NaN,
 };
 
@@ -220,7 +220,7 @@ const rotationHost = host<AppState, Act, Reply, Snap>({
       trigger: action.trigger,
       consecutiveOorExits: beforeCount,
       config: CONFIG,
-      feeDensityPerDay: density,
+      feeDensityPpmPerDay: density,
     });
     const existingCooldown: PoolCooldown | null =
       app.cooldownReason === null
@@ -352,7 +352,7 @@ export default test<Act, undefined, { rotation: typeof rotationHost }>({
         trigger: exit.trigger,
         consecutiveOorExits: exit.beforeCount,
         config: CONFIG,
-        feeDensityPerDay: DENSITY_BY_PRESET[exit.density],
+        feeDensityPpmPerDay: DENSITY_BY_PRESET[exit.density],
       });
       assert(
         exit.cooldownMs === expectedMs,

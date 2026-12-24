@@ -219,6 +219,64 @@ test "streak never exceeds the priced-loss prefix" (seed: u64, mut random: std.T
     assert streak <= len
 }
 
+// Low-yield fee-density cooldown laws: `cooldown_low_yield_*` in Laws.lean.
+test "low-yield cooldown is static when disabled or density unknown" {
+    assert low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: false, density_known: true }, 2_750, 14_400_000, 3_600_000, 5_000, 500) == 14_400_000
+    assert low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: true, density_known: false }, 2_750, 14_400_000, 3_600_000, 5_000, 500) == 14_400_000
+    assert low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: false, density_known: false }, 0, 14_400_000, 3_600_000, 5_000, 500) == 14_400_000
+}
+
+test "an inverted or collapsed band stays static" {
+    assert low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: true, density_known: true }, 5_000, 14_400_000, 3_600_000, 5_000, 5_000) == 14_400_000
+    assert low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: true, density_known: true }, 2_750, 14_400_000, 3_600_000, 500, 5_000) == 14_400_000
+}
+
+test "a floor not strictly below static stays static" {
+    assert low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: true, density_known: true }, 2_750, 14_400_000, 14_400_000, 5_000, 500) == 14_400_000
+    assert low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: true, density_known: true }, 2_750, 14_400_000, 28_800_000, 5_000, 500) == 14_400_000
+}
+
+test "high density reaches the floor and low density the static duration" {
+    assert low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: true, density_known: true }, 5_000, 14_400_000, 3_600_000, 5_000, 500) == 3_600_000
+    assert low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: true, density_known: true }, 9_000, 14_400_000, 3_600_000, 5_000, 500) == 3_600_000
+    assert low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: true, density_known: true }, 500, 14_400_000, 3_600_000, 5_000, 500) == 14_400_000
+    assert low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: true, density_known: true }, 0, 14_400_000, 3_600_000, 5_000, 500) == 14_400_000
+}
+
+test "mid-band interpolation floors the reduction exactly" {
+    assert low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: true, density_known: true }, 2_750, 14_400_000, 3_600_000, 5_000, 500) == 9_000_000
+    assert low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: true, density_known: true }, 1_625, 14_400_000, 3_600_000, 5_000, 500) == 11_700_000
+}
+
+test "low-yield cooldown never leaves the configured band" (seed: u64, mut random: std.Tape) {
+    let oor_ms = 1 + random.pick(20_000_000)
+    let min_ms = random.pick(oor_ms + 1)
+    let high = 1 + random.pick(50_000)
+    let low = random.pick(high + 1)
+    let density = random.pick(high + 5_000)
+    let enabled = random.pick(2) == 0
+    let known = random.pick(2) == 0
+    let ms = low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: enabled, density_known: known }, density, oor_ms, min_ms, high, low)
+    if !enabled || !known || high <= low || oor_ms <= min_ms {
+        assert ms == oor_ms
+    } else {
+        assert min_ms <= ms
+        assert ms <= oor_ms
+    }
+}
+
+test "higher measured density never lengthens the low-yield cooldown" (seed: u64, mut random: std.Tape) {
+    let oor_ms = 1 + random.pick(20_000_000)
+    let min_ms = random.pick(oor_ms)
+    let high = 2 + random.pick(50_000)
+    let low = random.pick(high)
+    let d1 = random.pick(high + 5_000)
+    let d2 = d1 + random.pick(high + 5_000)
+    let a = low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: true, density_known: true }, d1, oor_ms, min_ms, high, low)
+    let b = low_yield_kernels.cooldown_low_yield_ms(low_yield_kernels.LowYieldGates { enabled: true, density_known: true }, d2, oor_ms, min_ms, high, low)
+    assert b <= a
+}
+
 // Settlement dyadic probe laws: `dyadic_*`, `probe_chunk_usable` in Laws.lean.
 test "chunk plus remainder conserves the sale" {
     assert probe_kernels.settlement_probe_chunk(1_000, 2) + probe_kernels.settlement_probe_remainder(1_000, 2) == 1_000

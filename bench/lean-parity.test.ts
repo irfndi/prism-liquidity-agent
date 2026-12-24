@@ -5320,11 +5320,17 @@ describeIf("lean parity formal P0 wiring + placement kernels", () => {
       },
     ];
     for (const v of vectors) {
+      const densityPpm =
+        v.density === null
+          ? null
+          : Number.isFinite(v.density)
+            ? Math.round(v.density * 1_000_000)
+            : v.density;
       const ts = computeCooldownForExit({
         trigger: v.trigger,
         consecutiveOorExits: v.existing,
         config: v.config,
-        feeDensityPerDay: v.density,
+        feeDensityPpmPerDay: densityPpm,
       });
       const isOor = v.trigger === "oor";
       const densityKnown = v.density !== null && Number.isFinite(v.density);
