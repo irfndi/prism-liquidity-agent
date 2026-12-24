@@ -219,7 +219,7 @@ true:
   `engine/types.ts`). Two observations are comparable only when both are measured and from the
   same source; unknown ids fail closed. 19 fixture rows.
 - Total: **510 fixture rows across four families** agreeing on every compared field, plus the
-  two TUI golden frames (stage 2), and the two stage-5 kernel families below (612 rows across
+  two TUI golden frames (stage 2), and the two stage-5 kernel families below (617 rows across
   six families).
 
 **The float boundary, found at stage 1 and deliberately not crossed.** Two kernels in the same
@@ -409,8 +409,9 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   ties keep input order — `epochCandidatePrecedes`), the lookback start
   (`epochLookbackStart`), and the priced-close sample gate (`epochSampleComparable`). All are
   integer milliseconds and counts exported from `engine/epoch-regression.ts` /
-  `engine/deploy-epochs.ts` with the production paths calling them. Fixtures:
-  `native/blood/fixtures/epoch-cases.json` (36 cases) from
+  `engine/deploy-epochs.ts` with the production paths calling them; the kernel sorts the config
+  starts the way `appliedConfigEvents` does before picking the second-newest. Fixtures:
+  `native/blood/fixtures/epoch-cases.json` (41 cases) from
   `scripts/blood/gen-epoch-fixtures.ts`. No Lean twin exists for this family.
 
 **Rejected under the float rule (stays in TS/Rust):**
@@ -436,10 +437,11 @@ two were ported and two (with the float-bound half of a third) stay in TS.
 
 The negative controls for the new families pass: mutating the shortfall cap constant
 (`10_000` → `9_000`) turns the gate red on 3 of 66 rows; mutating the epoch window end from
-exclusive to inclusive turns it red on 1 of 36 rows. Both revert to green.
+exclusive to inclusive turns it red on 1 of 41 rows; dropping the applied-starts sort turns
+it red on 4 of 41 rows. All revert to green.
 
-Measured on this box after the widening: **612 fixture rows across six kernel families** plus
-the three frame families; `blood test` 61 tests pass, `blood lint` 0 findings; parity run
+Measured on this box after the widening: **617 fixture rows across six kernel families** plus
+the three frame families; `blood test` 62 tests pass, `blood lint` 0 findings; parity run
 ≈0.5 s wall including the build check.
 
 ### The gate and its shape
@@ -447,13 +449,14 @@ the three frame families; `blood test` 61 tests pass, `blood lint` 0 findings; p
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `probe`, `provenance`, `shortfall`, `epoch`, `tui`, `scan-diag`,
   `backtest-summary`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 61 named tests: the Lean laws for every ported kernel
+- `native/blood/kernel_tests.blood` — 62 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
   and fails closed when `BLOOD_PARITY_REQUIRED=1`. Negative controls pass: mutating one tier
-  constant, one breaker comparison, one chunk divisor, the shortfall cap constant or the epoch
-  window boundary each turns the gate red (40, 9, 160, 3 and 1 rows respectively).
+  constant, one breaker comparison, one chunk divisor, the shortfall cap constant, the epoch
+  window boundary or the config-start sort each turns the gate red (40, 9, 160, 3, 1 and 4 rows
+  respectively).
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.

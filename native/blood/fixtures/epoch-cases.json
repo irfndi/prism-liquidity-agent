@@ -877,6 +877,155 @@
       "expectedComparable": true
     },
     {
+      "name": "lookback-unsorted-applied-only",
+      "closed_at_ms": 1500,
+      "started_at_ms": 1000,
+      "ended_at_ms": 2000,
+      "applied_at_ms": [
+        100,
+        300,
+        500
+      ],
+      "opened_at_ms": 350,
+      "flagged_a": false,
+      "started_a_ms": 100,
+      "flagged_b": false,
+      "started_b_ms": 200,
+      "marker_starts_ms": [],
+      "applied_starts_ms": [
+        700,
+        500
+      ],
+      "current_priced": 10,
+      "previous_priced": 10,
+      "min_priced": 5,
+      "expectedContains": true,
+      "expectedBucket": 1,
+      "expectedPrecedes": false,
+      "expectedLookbackMs": 500,
+      "expectedComparable": true
+    },
+    {
+      "name": "lookback-unsorted-applied-with-marker",
+      "closed_at_ms": 1500,
+      "started_at_ms": 1000,
+      "ended_at_ms": 2000,
+      "applied_at_ms": [
+        100,
+        300,
+        500
+      ],
+      "opened_at_ms": 350,
+      "flagged_a": false,
+      "started_a_ms": 100,
+      "flagged_b": false,
+      "started_b_ms": 200,
+      "marker_starts_ms": [
+        9000
+      ],
+      "applied_starts_ms": [
+        700,
+        500
+      ],
+      "current_priced": 10,
+      "previous_priced": 10,
+      "min_priced": 5,
+      "expectedContains": true,
+      "expectedBucket": 1,
+      "expectedPrecedes": false,
+      "expectedLookbackMs": 500,
+      "expectedComparable": true
+    },
+    {
+      "name": "lookback-unsorted-applied-three",
+      "closed_at_ms": 1500,
+      "started_at_ms": 1000,
+      "ended_at_ms": 2000,
+      "applied_at_ms": [
+        100,
+        300,
+        500
+      ],
+      "opened_at_ms": 350,
+      "flagged_a": false,
+      "started_a_ms": 100,
+      "flagged_b": false,
+      "started_b_ms": 200,
+      "marker_starts_ms": [],
+      "applied_starts_ms": [
+        900,
+        100,
+        500
+      ],
+      "current_priced": 10,
+      "previous_priced": 10,
+      "min_priced": 5,
+      "expectedContains": true,
+      "expectedBucket": 1,
+      "expectedPrecedes": false,
+      "expectedLookbackMs": 500,
+      "expectedComparable": true
+    },
+    {
+      "name": "lookback-unsorted-applied-duplicates",
+      "closed_at_ms": 1500,
+      "started_at_ms": 1000,
+      "ended_at_ms": 2000,
+      "applied_at_ms": [
+        100,
+        300,
+        500
+      ],
+      "opened_at_ms": 350,
+      "flagged_a": false,
+      "started_a_ms": 100,
+      "flagged_b": false,
+      "started_b_ms": 200,
+      "marker_starts_ms": [],
+      "applied_starts_ms": [
+        700,
+        500,
+        700
+      ],
+      "current_priced": 10,
+      "previous_priced": 10,
+      "min_priced": 5,
+      "expectedContains": true,
+      "expectedBucket": 1,
+      "expectedPrecedes": false,
+      "expectedLookbackMs": 700,
+      "expectedComparable": true
+    },
+    {
+      "name": "lookback-unsorted-marker-keeps-input-order",
+      "closed_at_ms": 1500,
+      "started_at_ms": 1000,
+      "ended_at_ms": 2000,
+      "applied_at_ms": [
+        100,
+        300,
+        500
+      ],
+      "opened_at_ms": 350,
+      "flagged_a": false,
+      "started_a_ms": 100,
+      "flagged_b": false,
+      "started_b_ms": 200,
+      "marker_starts_ms": [
+        3000,
+        1000
+      ],
+      "applied_starts_ms": [],
+      "current_priced": 10,
+      "previous_priced": 10,
+      "min_priced": 5,
+      "expectedContains": true,
+      "expectedBucket": 1,
+      "expectedPrecedes": false,
+      "expectedLookbackMs": 3000,
+      "expectedComparable": true
+    },
+    {
       "name": "comparable-current-0-previous-4",
       "closed_at_ms": 1500,
       "started_at_ms": 1000,

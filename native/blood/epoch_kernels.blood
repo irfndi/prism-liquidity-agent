@@ -62,21 +62,38 @@ pub fn epoch_sample_comparable(
     current_priced >= min_priced && previous_priced >= min_priced
 }
 
+/// Applied config starts sorted ascending, mirroring `appliedConfigEvents` in
+/// `engine/epoch-regression.ts`. The timestamp tiebreak inside that sort only orders events
+/// with identical `appliedAt`, so it cannot change the second-newest `appliedAt` the pick
+/// reads; sorting by `appliedAt` alone is exact.
+fn sorted_starts(starts: [u64]) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..starts.len() {
+        out.push(starts[i])
+    }
+    out.sort()
+    out
+}
+
 /// Earliest lookback start across the deploy and config journals: the second-newest start
-/// when two exist, the newest otherwise; none when neither journal has an entry.
+/// when two exist, the newest otherwise; none when neither journal has an entry. The config
+/// starts are sorted here (the oracle sorts them inside `appliedConfigEvents`); marker starts
+/// arrive sorted from `readDeployEpochs` and keep their given order.
 pub fn epoch_lookback_start(marker_starts: [u64], applied_starts: [u64]) -> Option<u64> {
     let has_marker = 0 < marker_starts.len()
     let has_applied = 0 < applied_starts.len()
     if !has_marker && !has_applied {
         return .None
     }
+    let sorted_applied = sorted_starts(applied_starts)
+    let applied_view = sorted_applied.view_of()
     if !has_marker {
-        return .Some(lookback_pick(applied_starts))
+        return .Some(lookback_pick(applied_view))
     }
     if !has_applied {
         return .Some(lookback_pick(marker_starts))
     }
-    .Some(std.num.min(lookback_pick(marker_starts), lookback_pick(applied_starts)))
+    .Some(std.num.min(lookback_pick(marker_starts), lookback_pick(applied_view)))
 }
 
 @derive(std.Json)

@@ -541,6 +541,12 @@ test "lookback start is the second-newest start per journal, min across both" {
     assert epoch_kernels.epoch_lookback_start([3_000], [700]) == .Some(700)
 }
 
+test "lookback start sorts the config starts before picking the second-newest" {
+    assert epoch_kernels.epoch_lookback_start([], [700, 500]) == .Some(500)
+    assert epoch_kernels.epoch_lookback_start([9_000], [700, 500]) == .Some(500)
+    assert epoch_kernels.epoch_lookback_start([], [500, 500]) == .Some(500)
+}
+
 test "lookback start is none only when both journals are empty" {
     assert epoch_kernels.epoch_lookback_start([], []) == .None
     assert epoch_kernels.epoch_lookback_start([1_000, 3_000], []) == .Some(1_000)

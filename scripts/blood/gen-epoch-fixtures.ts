@@ -135,6 +135,35 @@ function cases(): CaseSpec[] {
   );
   out.push(caseOf("lookback-applied-only", { markerStartsMs: [], appliedStartsMs: [500, 700] }));
   out.push(caseOf("lookback-none", { markerStartsMs: [], appliedStartsMs: [] }));
+  // Unsorted applied starts: the oracle sorts them inside `appliedConfigEvents` before
+  // picking `appliedStarts[length-2]`; the kernel must sort too.
+  out.push(
+    caseOf("lookback-unsorted-applied-only", { markerStartsMs: [], appliedStartsMs: [700, 500] }),
+  );
+  out.push(
+    caseOf("lookback-unsorted-applied-with-marker", {
+      markerStartsMs: [9_000],
+      appliedStartsMs: [700, 500],
+    }),
+  );
+  out.push(
+    caseOf("lookback-unsorted-applied-three", {
+      markerStartsMs: [],
+      appliedStartsMs: [900, 100, 500],
+    }),
+  );
+  out.push(
+    caseOf("lookback-unsorted-applied-duplicates", {
+      markerStartsMs: [],
+      appliedStartsMs: [700, 500, 700],
+    }),
+  );
+  out.push(
+    caseOf("lookback-unsorted-marker-keeps-input-order", {
+      markerStartsMs: [3_000, 1_000],
+      appliedStartsMs: [],
+    }),
+  );
   // Comparable sample gate (priced closes are integer counts).
   for (const current of [0, 4, 5, 6]) {
     for (const previous of [4, 5]) {
