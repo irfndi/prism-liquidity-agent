@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.23.1
+
+### Patch Changes
+
+- 2caf7fa: Bin utilization (F7) is now compared integer-exactly via cross-multiplied bin counts and an integer-bps threshold, with unknown provenance semantics unchanged, a seeded float-vs-integer equivalence sweep, and a Blood `bin-utilization` kernel family with fixtures, parity gate entry and replayed Lean laws. bps-grid thresholds compare identically to the float quotient; off-bps-grid thresholds round to the nearest bp, so a configured threshold such as 0.30001 can admit a pool whose float quotient sits within the ≤0.5 bp quantization band (e.g. 3/10 bins). TypeScript stays the source of truth.
+- 2edf667: Volume-authenticity floor compare is now integer-exact in milli units (no `/1000` before the ENTER, exit, candidate or pre-filter compare), with a Blood `volume-auth` kernel family, fixture table, parity gate entry and replayed Lean laws. No behaviour change; TypeScript stays the source of truth.
+- 39ebfbe: Capital-protection exits: make the position stop-loss (F2) and equity trailing-drawdown (F3)
+  comparisons integer-exact (1e-12 USD BigInt cross-multiplication, integer bps caps), add
+  seeded float-vs-integer equivalence sweeps, and port both to the Blood `capital` kernel family
+  with fixtures, parity entries and negative controls. No behaviour change beyond exactness.
+- 093705d: Make the AX-X exit-impact entry guard integer-exact (1e-12 USD fixed legs, integer bps cap,
+  exact cross-multiplied inequality) with a seeded float-equivalence sweep, and port the
+  comparison to a Blood kernel family with fixtures, parity gate entries, negative control and
+  replayed Lean laws. No runtime wiring; TypeScript stays the source of truth.
+- 3970d95: Make the low-yield fee-density cooldown integer-exact: quantize measured density to integer ppm at the derive point and interpolate in integer milliseconds (BigInt cross-multiplication, floor), with a seeded float-equivalence sweep and a Blood/Lean parity family.
+- f77a87d: feat(blood): add the integer-exact fee/IL decision kernel family (`engine/fee-il-exact.ts` + `native/blood/fee_il_kernels.blood`)
+
+  Pins the fixed-point model behind the fee/IL EXIT floor, ENTER floor and ×1.5 candidate gate, adds a seeded equivalence suite against the float oracle, and ships 241 Blood parity fixtures with negative controls. Production gates stay float (no live behaviour change).
+
 ## 0.23.0
 
 ### Minor Changes
