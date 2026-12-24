@@ -3,7 +3,6 @@
   "entry": [
     "engine/run-engine.ts",
     "scripts/**/*.ts",
-  "scripts/**/*.tsx",
     "evals/**/*.eval.ts",
     "bench/*.tear.ts",
     "bench/systemone-backtest.ts",
@@ -16,11 +15,9 @@
   ],
   "project": [
     "engine/**/*.ts",
-    "cli/**/*.tsx",
     "cli/**/*.ts",
     "ops/**/*.ts",
     "scripts/**/*.ts",
-  "scripts/**/*.tsx",
     "bench/**/*.ts",
     "evals/**/*.ts",
     "types/**/*.ts",

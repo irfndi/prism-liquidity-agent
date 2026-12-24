@@ -86,7 +86,7 @@ earned — capital-protection EXITs first, then the money-moving guard, then
 ENTER gates, then sizing and scoring.
 
 Display-only: F17 (formatted reasoning/log/audit rows) and the UI/chart
-overline (`engine/ascii-charts.ts`, `cli/tui.tsx`). They never compare.
+overline (`engine/ascii-charts.ts`, `cli/tui.ts`). They never compare.
 
 ## 4. The cheapest correct move: one vertical slice
 

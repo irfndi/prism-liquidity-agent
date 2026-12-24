@@ -5,7 +5,7 @@
 // the viewport is fixed, and the output is the cell text with trailing padding trimmed.
 // Colour and terminal style are not part of it.
 //
-// The layout mirrors `cli/tui.tsx`: the outer box pads one column on the left and one blank
+// The layout mirrors the retired Solid dashboard (cli/tui.tsx, deleted in Stage 5): the outer box pads one column on the left and one blank
 // row on top, `Header` prints two lines, the banners print only when their condition holds,
 // `SummaryLine` is one line, the positions panel lists positions then the five newest
 // decisions, and the footer is the key hint. Every line is emitted to the viewport width
@@ -15,7 +15,7 @@
 // Number formatting: money is `fixed(x, 2)` and percentages `fixed(x, 1)`, rounded half-up over
 // the shortest decimal text of the value. JS `toFixed` rounds the binary value instead, which
 // differs at an exact half (2.15 prints as 2.1 there and 2.2 here); the TypeScript dashboard
-// carries the same half-up rule (`fixed` in cli/tui.tsx) so both lanes emit the same cells.
+// carried the same half-up rule (`fixed` in cli/fixed.ts) so both lanes emitted the same cells.
 namespace tui_frame
 
 pub const COLUMNS: u64 = 100
@@ -69,7 +69,7 @@ pub struct CaseFile {
 
 /// `x` rounded half-up at `digits` decimals, as text without a sign (the caller adds it).
 ///
-/// The rule is the one the TypeScript dashboard uses too (`fixed` in cli/tui.tsx): take the
+/// The rule is the one the retired TypeScript dashboard used too (`fixed` in cli/fixed.ts): take the
 /// shortest round-trip decimal text of the value, then round half-up at the digit. It is
 /// deliberately NOT JS `toFixed`'s exact-binary tie rule, which no second language reproduces
 /// cheaply (2.15 shows as 2.2 here and as 2.1 under toFixed); both lanes use this rule so the

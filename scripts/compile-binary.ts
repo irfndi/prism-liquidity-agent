@@ -154,24 +154,6 @@ try {
 }
 console.log(`Using ${bunBin} (bun ${bunVersion})`);
 
-// @opentui/core (prism tui) lazily imports its native platform package by
-// computed name for EVERY platform; bun build would try to resolve all of
-// them at compile time and fail on the ones not installed. Externalize all
-// eight: the compiled binary resolves the host package at runtime via
-// bun's normal resolution (cache/auto-install); nothing is staged into
-// the bundle for it — any node_modules dir in the ancestry suppresses
-// auto-install for the bundle's other bare imports (see build-bundle.ts).
-const OPENTUI_NATIVE_EXTERNALS = [
-  "darwin-x64",
-  "darwin-arm64",
-  "linux-x64",
-  "linux-arm64",
-  "linux-x64-musl",
-  "linux-arm64-musl",
-  "win32-x64",
-  "win32-arm64",
-].map((suffix) => `--external=@opentui/core-${suffix}`);
-
 /** Minimal env for a smoke run: isolated config/data/logs/tmp under `scratch`. */
 function smokeEnv(scratch: string) {
   return {
@@ -263,15 +245,7 @@ const canRunLinuxX64 = process.platform === "linux" && process.arch === "x64";
 try {
   execFileSync(
     bunBin,
-    [
-      "build",
-      "--compile",
-      "--target=bun-linux-x64",
-      ...OPENTUI_NATIVE_EXTERNALS,
-      "--outfile",
-      tmpAbs,
-      entry,
-    ],
+    ["build", "--compile", "--target=bun-linux-x64", "--outfile", tmpAbs, entry],
     {
       cwd: repoRoot,
       stdio: "inherit",

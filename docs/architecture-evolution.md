@@ -242,8 +242,8 @@ credential path.
   against fixture tables, `scripts/blood/parity.ts`, pinned toolchain in
   `.github/workflows/blood-parity.yml`) — stages 0 and 1 complete per
   `docs/blood-migration.md`. Next stages: the Rust host (`native/rust/`), the
-  TUI (`cli/tui.tsx`, with the golden-frame harness landed in #826 as the
-  render parity seam), then offline tooling.
+  TUI (`cli/tui.ts`, rendered by Blood since stage 5, its golden-frame harness
+  landed in #826 as the render parity seam), then offline tooling.
 - **Why early adopter fits the roadmap.** The single binary with many profiles
   and the built-in TUI/CLI story are exactly the "user just runs it" promise.
   For the multi-venue roadmap, the shared kernel layer — range and spacing

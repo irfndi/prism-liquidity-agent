@@ -262,10 +262,10 @@ const GROUPS: readonly CommandGroup[] = [
     stubs: [
       {
         name: "tui",
-        description: "Full-screen terminal dashboard (OpenTUI/Solid — OpenCode's TUI stack)",
+        description: "Full-screen terminal dashboard (Blood-rendered 100x30 frame)",
       },
     ],
-    // tui-command.ts itself lazily imports cli/tui.tsx only when invoked.
+    // tui-command.ts itself lazily imports cli/tui.ts only when invoked.
     load: exported(async () => [(await import("./tui-command.js")).tuiCommand]),
   },
   {

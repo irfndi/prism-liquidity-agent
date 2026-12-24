@@ -1,7 +1,7 @@
-// `prism tui` renderer selection: `auto` (Blood when the binary resolves, else Solid),
-// plus explicit `solid` / `blood`. Binary resolution order: PRISM_BLOOD_BIN, bundled
-// lib/prism-blood-kernels, PATH, then the parity build in a source checkout. The Solid
-// fallback must stay one line on stderr whenever the Blood binary does not resolve.
+// `prism tui` renders with Blood only (Stage 5 removed the Solid dashboard). Binary
+// resolution order: PRISM_BLOOD_BIN, bundled lib/prism-blood-kernels, PATH, then the
+// parity build in a source checkout. With no binary the command fails with an
+// actionable message naming both repair paths.
 
 import {
   chmodSync,
@@ -16,8 +16,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { JsonValue } from "../engine/services.js";
-import { bloodBinaryPath } from "../cli/blood-binary.js";
-import { bloodFrame, requestedRenderer, resolveRenderer } from "../cli/tui-blood.js";
+import { requireBloodBinary } from "../cli/blood-binary.js";
+import { bloodFrame, requestedRenderer } from "../cli/tui-blood.js";
 import { parseWatchStatus } from "../cli/watch.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -41,16 +41,17 @@ function tempDir(prefix: string): string {
 }
 
 describe("tui renderer selection", () => {
-  it("defaults to auto and keeps explicit renderers", () => {
-    expect(requestedRenderer(undefined, {})).toBe("auto");
+  it("selects Blood for the default, auto, and blood, and passes other names through", () => {
+    expect(requestedRenderer(undefined, {})).toBe("blood");
     expect(requestedRenderer("blood", {})).toBe("blood");
-    expect(requestedRenderer("solid", {})).toBe("solid");
-    expect(requestedRenderer("default", {})).toBe("solid");
-    expect(requestedRenderer("solid", { PRISM_TUI_RENDERER: "blood" })).toBe("solid");
+    expect(requestedRenderer("auto", {})).toBe("blood");
     expect(requestedRenderer(undefined, { PRISM_TUI_RENDERER: "blood" })).toBe("blood");
+    expect(requestedRenderer(undefined, { PRISM_TUI_RENDERER: "auto" })).toBe("blood");
+    expect(requestedRenderer("blood", { PRISM_TUI_RENDERER: "solid" })).toBe("blood");
     expect(requestedRenderer(undefined, { PRISM_TUI_RENDERER: "solid" })).toBe("solid");
-    expect(requestedRenderer(undefined, { PRISM_TUI_RENDERER: "auto" })).toBe("auto");
-    expect(requestedRenderer("nonsense", {})).toBe("auto");
+    expect(requestedRenderer("solid", {})).toBe("solid");
+    expect(requestedRenderer("default", {})).toBe("default");
+    expect(requestedRenderer("nonsense", {})).toBe("nonsense");
   });
 
   it("resolves the binary: explicit override first, then bundled, PATH, parity build", () => {
@@ -60,54 +61,44 @@ describe("tui renderer selection", () => {
     const bundled = fakeBinary(join(bundledDir, "lib"), "exit 0", "prism-blood-kernels");
     const pathDir = tempDir("tui-blood-path-");
     const onPathBin = fakeBinary(pathDir, "exit 0", "prism-blood-kernels");
+    const resolve = (env: Record<string, string>) => requireBloodBinary("prism tui", "hint", env);
 
     expect(
-      bloodBinaryPath({
+      resolve({
         PRISM_BLOOD_BIN: explicit,
         PRISM_INSTALL_DIR: bundledDir,
         PATH: pathDir,
       }),
     ).toBe(explicit);
-    expect(bloodBinaryPath({ PRISM_INSTALL_DIR: bundledDir, PATH: pathDir })).toBe(bundled);
-    const pathOnly = bloodBinaryPath({ PATH: pathDir });
-    expect(pathOnly).toBe(onPathBin);
+    expect(resolve({ PRISM_INSTALL_DIR: bundledDir, PATH: pathDir })).toBe(bundled);
+    expect(resolve({ PATH: pathDir })).toBe(onPathBin);
   });
 
   it("fails closed when PRISM_BLOOD_BIN names a missing path", () => {
-    expect(bloodBinaryPath({ PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels" })).toBeNull();
+    expect(() =>
+      requireBloodBinary("prism tui", "hint", {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(/requires the Blood renderer binary/);
+  });
+
+  it("fails with an actionable message when no binary resolves", () => {
+    expect(() =>
+      requireBloodBinary("prism tui", "Use `prism watch`.", {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism tui requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism watch/s,
+    );
   });
 
   it("falls back to the parity build, not to a hard dependency", () => {
     const built = join(ROOT, "native/blood/.out/prism-blood-kernels");
-    const resolved = bloodBinaryPath({});
-    expect(resolved === null || resolved === built).toBe(true);
-    expect(existsSync(built) ? resolved === built : resolved === null).toBe(true);
-  });
-
-  it("picks Blood for auto when the binary resolves, else Solid with the notice", () => {
-    const dir = tempDir("tui-blood-auto-");
-    const binary = fakeBinary(dir, "exit 0", "prism-blood-kernels");
-    const withBinary = resolveRenderer("auto", { PATH: dir });
-    expect(withBinary).toEqual({ renderer: "blood", binary });
-    const withoutBinary = resolveRenderer("auto", { PATH: tempDir("tui-blood-empty-") });
-    expect(withoutBinary.renderer).toBe("solid");
-    if (withoutBinary.renderer === "solid") {
-      expect(withoutBinary.notice).toBe(
-        "Blood renderer unavailable — using the default dashboard.",
-      );
+    if (existsSync(built)) {
+      expect(requireBloodBinary("prism tui", "hint", {})).toBe(built);
+    } else {
+      expect(() => requireBloodBinary("prism tui", "hint", {})).toThrow(/none was found/);
     }
-  });
-
-  it("never consults the binary for explicit solid, and notices for explicit blood", () => {
-    const dir = tempDir("tui-blood-explicit-solid-");
-    const binary = fakeBinary(dir, "exit 0", "prism-blood-kernels");
-    expect(resolveRenderer("solid", { PATH: dir })).toEqual({ renderer: "solid", notice: null });
-    const bloodMissing = resolveRenderer("blood", { PATH: "" });
-    expect(bloodMissing.renderer).toBe("solid");
-    if (bloodMissing.renderer === "solid") {
-      expect(bloodMissing.notice).toBe("Blood renderer unavailable — using the default dashboard.");
-    }
-    expect(resolveRenderer("blood", { PATH: dir })).toEqual({ renderer: "blood", binary });
   });
 
   it("renders through the binary with the payload on a temp file", () => {
@@ -122,8 +113,9 @@ describe("tui renderer selection", () => {
   });
 
   it("matches the pinned golden when the parity build is present", () => {
-    const binary = bloodBinaryPath({});
-    if (binary === null) return;
+    const built = join(ROOT, "native/blood/.out/prism-blood-kernels");
+    if (!existsSync(built)) return;
+    const binary = requireBloodBinary("prism tui", "hint", {});
     const golden = readFileSync(
       join(ROOT, "native/blood/golden/tui/frame-empty-100x30.txt"),
       "utf8",

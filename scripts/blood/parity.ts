@@ -503,8 +503,8 @@ const provenance = {
 //
 // These are not kernels: the Blood renderers (`native/blood/tui_frame.blood`,
 // `native/blood/scan_diag_frame.blood`) emit the whole output as text and are diffed
-// against goldens the TypeScript formatter produced (bench/tui-golden.test.ts and
-// bench/scan-diag-golden.test.ts gate the goldens themselves).
+// against the committed goldens (the goldens are the contracts; the TypeScript
+// formatters and their golden harnesses were deleted in Stage 5).
 
 interface FrameFamily {
   readonly id: string;
