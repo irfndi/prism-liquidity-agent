@@ -1018,29 +1018,42 @@ test "wallet reserve allocation gate replays the Lean alloc_* laws" {
 
 test "wallet reserve size gate replays the Lean size_gate_* laws" {
     // floor/branch order and boundaries
-    assert wallet_reserve_kernels.size_gate(1, 999, 1_000, 400_000, 0) == 2
-    assert wallet_reserve_kernels.size_gate(1, 0, 1_000, 400_000, 0) == 2
-    assert wallet_reserve_kernels.size_gate(2, 500, 1_000, 400_000, 0) == 2
-    assert wallet_reserve_kernels.size_gate(1, 1_000, 1_000, 400_000, 0) == 0
-    assert wallet_reserve_kernels.size_gate(2, 50_000, 1_000, 400_000, 0) == 2
-    assert wallet_reserve_kernels.size_gate(2, 1_000, 1_000, 400_000, 0) == 2
-    assert wallet_reserve_kernels.size_gate(1, 50_000, 1_000, 400_000, 100_000) == 0
-    assert wallet_reserve_kernels.size_gate(1, 50_000, 1_000, 400_000, 350_000) == 0
-    assert wallet_reserve_kernels.size_gate(1, 400_000, 1_000, 400_000, 0) == 0
-    assert wallet_reserve_kernels.size_gate(1, 0, 0, 400_000, 400_000) == 2
-    assert wallet_reserve_kernels.size_gate(1, 50_000, 0, 400_000, 400_000) == 2
-    assert wallet_reserve_kernels.size_gate(1, 600_000, 1_000, 400_000, 0) == 1
-    assert wallet_reserve_kernels.size_gate(1, 100_000, 1_000, 400_000, 399_000) == 1
-    assert wallet_reserve_kernels.size_gate(1, 10_000, 1_000, 400_000, 399_500) == 2
-    assert wallet_reserve_kernels.size_gate(1, 50_000, 1_000, 400_000, 450_000) == 2
+    assert wallet_reserve_kernels.size_gate(1, 999, 1_000, 400_000, 1_000_000, 0) == 2
+    assert wallet_reserve_kernels.size_gate(1, 0, 1_000, 400_000, 1_000_000, 0) == 2
+    assert wallet_reserve_kernels.size_gate(2, 500, 1_000, 400_000, 1_000_000, 0) == 2
+    assert wallet_reserve_kernels.size_gate(1, 1_000, 1_000, 400_000, 1_000_000, 0) == 0
+    assert wallet_reserve_kernels.size_gate(2, 50_000, 1_000, 400_000, 1_000_000, 0) == 2
+    assert wallet_reserve_kernels.size_gate(2, 1_000, 1_000, 400_000, 1_000_000, 0) == 2
+    assert wallet_reserve_kernels.size_gate(1, 50_000, 1_000, 400_000, 1_000_000, 100_000) == 0
+    assert wallet_reserve_kernels.size_gate(1, 50_000, 1_000, 400_000, 1_000_000, 350_000) == 0
+    assert wallet_reserve_kernels.size_gate(1, 400_000, 1_000, 400_000, 1_000_000, 0) == 0
+    assert wallet_reserve_kernels.size_gate(1, 0, 0, 400_000, 1_000_000, 400_000) == 2
+    assert wallet_reserve_kernels.size_gate(1, 50_000, 0, 400_000, 1_000_000, 400_000) == 2
+    assert wallet_reserve_kernels.size_gate(1, 600_000, 1_000, 400_000, 1_000_000, 0) == 1
+    assert wallet_reserve_kernels.size_gate(1, 100_000, 1_000, 400_000, 1_000_000, 399_000) == 1
+    assert wallet_reserve_kernels.size_gate(1, 10_000, 1_000, 400_000, 1_000_000, 399_500) == 2
+    assert wallet_reserve_kernels.size_gate(1, 50_000, 1_000, 400_000, 1_000_000, 450_000) == 2
     // adjusted size: reject -> 0, unchanged -> size, adjusted -> headroom
-    assert wallet_reserve_kernels.size_gate_adjusted(1, 10_000, 1_000, 400_000, 399_500) == 0
-    assert wallet_reserve_kernels.size_gate_adjusted(1, 50_000, 1_000, 400_000, 350_000) == 50_000
-    assert wallet_reserve_kernels.size_gate_adjusted(1, 600_000, 1_000, 400_000, 0) == 400_000
-    assert wallet_reserve_kernels.size_gate_adjusted(1, 100_000, 1_000, 400_000, 399_000) == 1_000
+    assert wallet_reserve_kernels.size_gate_adjusted(1, 10_000, 1_000, 400_000, 1_000_000, 399_500) == 0
+    assert wallet_reserve_kernels.size_gate_adjusted(1, 50_000, 1_000, 400_000, 1_000_000, 350_000) == 50_000
+    assert wallet_reserve_kernels.size_gate_adjusted(1, 600_000, 1_000, 400_000, 1_000_000, 0) == 400_000
+    assert wallet_reserve_kernels.size_gate_adjusted(1, 100_000, 1_000, 400_000, 1_000_000, 399_000) == 1_000
     // non-applicable gate passes unchanged
-    assert wallet_reserve_kernels.size_gate(0, 5, 1_000, 400_000, 0) == 0
-    assert wallet_reserve_kernels.size_gate_adjusted(0, 5, 1_000, 400_000, 0) == 5
+    assert wallet_reserve_kernels.size_gate(0, 5, 1_000, 400_000, 1_000_000, 0) == 0
+    assert wallet_reserve_kernels.size_gate_adjusted(0, 5, 1_000, 400_000, 1_000_000, 0) == 5
+}
+
+test "wallet reserve entry leg rounds the exact decimal product once" {
+    // $25.00145 SOL-funded: x1.01 = $25.2514645 -> half-away micro $25.251465;
+    // at $1/SOL that is 25_251_465_000 lamports (float product rounds down 1 micro).
+    assert wallet_reserve_kernels.entry_leg_usd_micro(25_001_450, 1) == 25_251_465
+    assert wallet_reserve_kernels.entry_sol_lamports(
+        25_001_450,
+        1_000_000,
+        1,
+        0,
+        0,
+    ) == 25_251_465_000
 }
 
 test "wallet reserve lamports round up exactly across extreme SOL prices" {

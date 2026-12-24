@@ -6,10 +6,6 @@ import {
 } from "./constants.js";
 import { microUsdToUsd, usdMicroLessThan, usdToMicroUsd } from "./fixed-usd.js";
 
-// Slippage/fee buffer applied to the SOL-funded portion of an entry estimate
-// (mirrors the 1% input buffer entry-prep applies to swap inputs).
-const SOL_PRICE_BUFFER_PCT = 1.01;
-
 /** True when one of the pool's legs is native SOL (entries spend SOL on that leg). */
 export function hasNativeSolLeg(pool: {
   readonly tokenX?: string | null;
@@ -81,10 +77,31 @@ export function usdToLamports(usd: number, solPriceUsd: number): bigint {
   if (!Number.isFinite(usd) || usd <= 0) return 0n;
   if (!Number.isFinite(solPriceUsd) || solPriceUsd <= 0) return 0n;
   const usdMicro = usdToMicroUsd(usd);
+  if (usdMicro === null || usdMicro <= 0n) return 0n;
+  return usdMicroToLamports(usdMicro, solPriceUsd);
+}
+
+/** Integer micro-USD -> lamports at the quantized SOL price. A positive SOL
+ *  price that quantizes to 0 micro-USD is rejected as unusable (returns 0),
+ *  never treated as a free price. */
+function usdMicroToLamports(usdMicro: bigint, solPriceUsd: number): bigint {
+  if (usdMicro <= 0n) return 0n;
+  if (!Number.isFinite(solPriceUsd) || solPriceUsd <= 0) return 0n;
   const solMicro = usdToMicroUsd(solPriceUsd);
-  if (usdMicro === null || solMicro === null || usdMicro <= 0n || solMicro <= 0n) return 0n;
+  if (solMicro === null || solMicro <= 0n) return 0n;
   const scaled = usdMicro * 1_000_000_000n;
   return (scaled + solMicro - 1n) / solMicro;
+}
+
+/** Scaled USD leg in micro-USD: `size × legFraction × 1.01`, multiplied in
+ *  exact decimal and rounded once (101/100 full, 505/1000 half). */
+function solLegMicros(positionSizeUsd: number, solFunded: boolean, poolHasSolLeg: boolean): bigint {
+  if (!Number.isFinite(positionSizeUsd) || positionSizeUsd <= 0) return 0n;
+  const sizeMicro = usdToMicroUsd(positionSizeUsd);
+  if (sizeMicro === null || sizeMicro <= 0n) return 0n;
+  if (solFunded) return (sizeMicro * 101n + 50n) / 100n;
+  if (poolHasSolLeg) return (sizeMicro * 505n + 500n) / 1000n;
+  return 0n;
 }
 
 /** Exact USD `at least` compare on the micro-USD grid, float fallback. */
@@ -132,11 +149,8 @@ export function estimateEntrySolLamports(input: {
   /** Wrap-buffer override; defaults to SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS. */
   readonly wrapBufferLamports?: bigint | undefined;
 }): bigint {
-  const legFraction = input.solFunded ? 1 : input.poolHasSolLeg ? 0.5 : 0;
-  const legLamports = usdToLamports(
-    input.positionSizeUsd * legFraction * SOL_PRICE_BUFFER_PCT,
-    input.solPriceUsd,
-  );
+  const legMicro = solLegMicros(input.positionSizeUsd, input.solFunded, input.poolHasSolLeg);
+  const legLamports = usdMicroToLamports(legMicro, input.solPriceUsd);
   const wrapBuffer = input.poolHasSolLeg
     ? (input.wrapBufferLamports ?? SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS)
     : 0n;
@@ -181,11 +195,14 @@ function fitsSolBudget(sizeUsd: number, input: FitEntrySizeInput): boolean {
 }
 
 function hasUsableFitInput(input: FitEntrySizeInput): boolean {
+  const solMicro = usdToMicroUsd(input.solPriceUsd);
   return (
     Number.isFinite(input.desiredSizeUsd) &&
     input.desiredSizeUsd > 0 &&
     Number.isFinite(input.solPriceUsd) &&
     input.solPriceUsd > 0 &&
+    solMicro !== null &&
+    solMicro > 0n &&
     Number.isFinite(input.minSizeUsd) &&
     input.minSizeUsd > 0 &&
     input.freeSolLamports > 0n

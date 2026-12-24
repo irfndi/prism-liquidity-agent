@@ -41,12 +41,12 @@ pub fn drawdown_blocks(portfolio_micro: u64, loss_micro: u64, threshold_ppm: u64
         share_exceeds(loss_micro, portfolio_micro, threshold_ppm)
 }
 
-/// Once-rounded `amount_micro * pct_ppm / 1_000_000`, ties away from zero
-/// (`usdToMicroUsdScaled`).
+/// Floored `amount_micro * pct_ppm / 1_000_000` (`usdToMicroUsdScaledFloor`),
+/// the boundary shared with the exact cross-multiplied cap compare.
 pub fn scaled_pct_micro(amount_micro: u64, pct_ppm: u64) -> u64 {
     let q = amount_micro / PPM
     let r = amount_micro % PPM
-    q * pct_ppm + (r * pct_ppm + PPM / 2) / PPM
+    q * pct_ppm + (r * pct_ppm) / PPM
 }
 
 /// Saturating `max(cap - exposure, 0)` (Lean `alloc_headroom_c`).
@@ -58,7 +58,7 @@ pub fn alloc_headroom(cap_micro: u64, exposure_micro: u64) -> u64 {
     }
 }
 
-/// The per-pool allocation cap `round(portfolio × pct)`.
+/// The per-pool allocation cap `floor(portfolio × pct)`.
 pub fn allocation_cap_micro(portfolio_micro: u64, allocation_ppm: u64) -> u64 {
     scaled_pct_micro(portfolio_micro, allocation_ppm)
 }
@@ -151,7 +151,8 @@ pub fn size_gate(
     mode: u64,
     size_micro: u64,
     floor_micro: u64,
-    cap_micro: u64,
+    portfolio_micro: u64,
+    allocation_ppm: u64,
     exposure_micro: u64,
 ) -> u64 {
     if mode == 0 {
@@ -166,10 +167,19 @@ pub fn size_gate(
     if mode != 1 {
         return 2
     }
-    let headroom = wallet_reserve_kernels.alloc_headroom(cap_micro, exposure_micro)
-    if size_micro <= headroom {
+    if wallet_reserve_kernels.within_allocation_cap(
+        size_micro,
+        portfolio_micro,
+        allocation_ppm,
+        exposure_micro,
+    ) {
         return 0
     }
+    let headroom = wallet_reserve_kernels.allocation_headroom_micro(
+        portfolio_micro,
+        allocation_ppm,
+        exposure_micro,
+    )
     if headroom == 0 {
         return 2
     }
@@ -184,21 +194,27 @@ pub fn size_gate_adjusted(
     mode: u64,
     size_micro: u64,
     floor_micro: u64,
-    cap_micro: u64,
+    portfolio_micro: u64,
+    allocation_ppm: u64,
     exposure_micro: u64,
 ) -> u64 {
     let verdict = wallet_reserve_kernels.size_gate(
         mode,
         size_micro,
         floor_micro,
-        cap_micro,
+        portfolio_micro,
+        allocation_ppm,
         exposure_micro,
     )
     if verdict == 0 {
         return size_micro
     }
     if verdict == 1 {
-        return wallet_reserve_kernels.alloc_headroom(cap_micro, exposure_micro)
+        return wallet_reserve_kernels.allocation_headroom_micro(
+            portfolio_micro,
+            allocation_ppm,
+            exposure_micro,
+        )
     }
     0
 }
@@ -301,9 +317,13 @@ pub struct WalletReserveCase {
     pub expected_within_cap: bool,
     pub expected_cap_micro: u64,
     pub expected_headroom_micro: u64,
-    pub expected_lamports: u64,
-    pub expected_entry_lamports: u64,
+    pub expected_lamports: str,
+    pub expected_entry_lamports: str,
     pub expected_entry_fits: bool,
+    pub expected_alloc_ok: bool,
+    pub expected_alloc_adjusted_micro: u64,
+    pub expected_size_verdict: u64,
+    pub expected_size_adjusted_micro: u64,
 }
 
 @derive(std.Json)
@@ -378,14 +398,16 @@ fn emit_row(c: WalletReserveCase, mut out: std.bytes.Bytes) {
         c.gate_mode,
         c.size_micro,
         c.floor_micro,
-        cap,
+        c.portfolio_micro,
+        c.allocation_ppm,
         c.exposure_micro,
     )
     let size_adjusted = wallet_reserve_kernels.size_gate_adjusted(
         c.gate_mode,
         c.size_micro,
         c.floor_micro,
-        cap,
+        c.portfolio_micro,
+        c.allocation_ppm,
         c.exposure_micro,
     )
     out.push_str("{\"name\":")
@@ -398,10 +420,11 @@ fn emit_row(c: WalletReserveCase, mut out: std.bytes.Bytes) {
     out.push_u64(cap)
     out.push_str(",\"headroom_micro\":")
     out.push_u64(headroom)
-    out.push_str(",\"lamports\":")
+    out.push_str(",\"lamports\":\"")
     out.push_u64(lamports)
-    out.push_str(",\"entry_lamports\":")
+    out.push_str("\",\"entry_lamports\":\"")
     out.push_u64(entry)
+    out.push_str("\"")
     out.push_str(",\"entry_fits\":")
     push_bool(mut out, fits)
     out.push_str(",\"alloc_ok\":")

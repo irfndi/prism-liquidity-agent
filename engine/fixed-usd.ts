@@ -77,6 +77,27 @@ export function usdToMicroUsdScaled(
   return negative ? -rounded : rounded;
 }
 
+/** Quantize `value × factor` into integer micro-USD, truncating the exact
+ *  decimal product toward zero (non-negative products floor). Used where a cap
+ *  and the exact cross-multiplied compare must share one boundary so the
+ *  clamped value can never exceed the validated cap. Null when either operand
+ *  is non-finite/absent. */
+export function usdToMicroUsdScaledFloor(
+  value: number | null | undefined,
+  factor: number | null | undefined,
+): bigint | null {
+  const a = decimalOf(value);
+  const b = decimalOf(factor);
+  if (a === null || b === null) return null;
+  const product = a.digits * b.digits;
+  if (product === 0n) return 0n;
+  const negative = product < 0n;
+  const magnitude = negative ? -product : product;
+  const shift = a.exponent + b.exponent + USD_MICRO_POW;
+  const rounded = shift >= 0 ? magnitude * 10n ** BigInt(shift) : magnitude / 10n ** BigInt(-shift);
+  return negative ? -rounded : rounded;
+}
+
 /** Quantize a provider USD double into integer micro-USD. Signed (negative
  *  values keep their sign); null when non-finite/absent. */
 export function usdToMicroUsd(value: number | null | undefined): bigint | null {

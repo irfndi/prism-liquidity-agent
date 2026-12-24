@@ -373,12 +373,12 @@ on the same micro-USD contract (`engine/fixed-usd.ts`):
 - **Allocation gates** — `withinAllocationCap` cross-multiplies
   `(size + exposure) ≤ portfolio × pct` over micro-USD integers (no rounded
   cap before the compare); `allocationCapUsd` / `allocationHeadroomUsd` compute
-  the cap product once-rounded (`usdToMicroUsdScaled`) and the saturating
-  headroom in micro-USD. `checkPositionSizeGate`,
-  `resolveProposalPositionSize` and `evaluatePerPoolAllocation` all use these
-  helpers, with the entry-floor / dust compares on the micro grid
-  (`usdStrictlyBelow`). Non-finite inputs keep their old fail-closed
-  rejections.
+  the cap product floored once (`usdToMicroUsdScaledFloor`) and the saturating
+  headroom in micro-USD so validation and clamping share one boundary.
+  `checkPositionSizeGate`, `resolveProposalPositionSize` and
+  `evaluatePerPoolAllocation` all use these helpers, with the entry-floor /
+  dust compares on the micro grid (`usdStrictlyBelow`). Non-finite inputs keep
+  their old fail-closed rejections.
 - **SOL-budget resize and `[wallet-reserve]`** — `usdToLamports`
   (`engine/entry-sol-budget.ts`) quantizes both the USD amount and the SOL
   price to micro-USD and computes the ceiling
@@ -411,10 +411,12 @@ on the same micro-USD contract (`engine/fixed-usd.ts`):
   `estimateEntrySolLamports` shape. Fixtures:
   `native/blood/fixtures/wallet-reserve-cases.json` (1,237 rows from
   `scripts/blood/gen-wallet-reserve-fixtures.ts`); the Lean laws are replayed
-  in `native/blood/kernel_tests.blood`. Negative controls: making the shared
-  boundary compare inclusive turns 797 of 1,237 rows red, flooring the
-  lamport ceiling turns 288 rows red, and dropping the wSOL wrap buffer turns
-  1,013 rows red.
+  in `native/blood/kernel_tests.blood`, and the parity table compares every
+  emitted field including the allocation/size-gate outputs and string-encoded
+  u64 lamports (lossless above 2^53). Negative controls: making the shared
+  boundary compare inclusive turns 858 of 1,237 rows red, flooring the
+  lamport ceiling turns 278 rows red, and dropping the wSOL wrap buffer turns
+  1,012 rows red.
 
 
 ### Market-gate fee APR / turnover (F12)

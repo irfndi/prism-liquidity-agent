@@ -620,7 +620,7 @@ fixtures from `scripts/blood/gen-market-gate-fixtures.ts`), matching
 floor/ceiling controls each turn 45 rows red.
 
 After the wallet-reserve addition (F11): **6,255 fixture rows across sixteen kernel families**
-(5,018 + 1,237) plus the three frame families; `blood test` 115 tests pass, `blood lint` 0
+(5,018 + 1,237) plus the three frame families; `blood test` 116 tests pass, `blood lint` 0
 findings. The `wallet-reserve` family ports the drawdown cross-multiply, the per-pool allocation
 cap/headroom/within-cap compares and the Lean `alloc_headroom_c`, `alloc_approved_c`,
 `alloc_adjusted_c`, `size_gate_c` and `size_gate_adjusted_c` gates over micro-USD +
@@ -629,7 +629,7 @@ integer-ppm thresholds, plus the exact lamport ceiling and `estimateEntrySolLamp
 `scripts/blood/gen-wallet-reserve-fixtures.ts`), matching `portfolioDrawdownExceeded`,
 `allocationCapUsd`, `allocationHeadroomUsd`, `withinAllocationCap`, `usdToLamports` and
 `estimateEntrySolLamports`; the negative controls (inclusive boundary compare, floored lamport
-ceiling, dropped wSOL wrap buffer) turn 797, 288 and 1,013 of 1,237 rows red.
+ceiling, dropped wSOL wrap buffer) turn 858, 278 and 1,012 of 1,237 rows red.
 
 ### The gate and its shape
 
@@ -638,7 +638,7 @@ ceiling, dropped wSOL wrap buffer) turn 797, 288 and 1,013 of 1,237 rows red.
   `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `wallet-reserve`, `market-gate`, `capital`,
   `epoch`, `exit-impact`, `fee-il`, `tui`, `scan-diag`, `backtest-summary`), each a pure
   `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 115 named tests: the Lean laws for every ported kernel
+- `native/blood/kernel_tests.blood` — 116 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -649,8 +649,8 @@ ceiling, dropped wSOL wrap buffer) turn 797, 288 and 1,013 of 1,237 rows red.
   floor/veto, the bin-utilization strict candidate boundary, the tvl-threshold candidate
   boundary, the ticket-sizing fixed-floor boundary, the wallet-reserve inclusive boundary /
   floored-lamport / dropped-wrap controls or the market-gate inclusive fee-APR floor compare
-  each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12, 4, 97, 3, 21, 75, 15, 134, 797, 288,
-  1,013 and 8 rows respectively); the volume-auth floor control turns every measured at-floor
+  each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12, 4, 97, 3, 21, 75, 15, 134, 858, 278,
+  1,012 and 8 rows respectively); the volume-auth floor control turns every measured at-floor
   row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an

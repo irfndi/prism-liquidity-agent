@@ -15,11 +15,14 @@ import { fileURLToPath } from "node:url";
 import {
   allocationCapUsd,
   allocationHeadroomUsd,
+  evaluatePerPoolAllocation,
   portfolioDrawdownExceeded,
+  sizeGateVerdict,
   withinAllocationCap,
 } from "../../engine/risk-service.js";
 import { estimateEntrySolLamports, usdToLamports } from "../../engine/entry-sol-budget.js";
 import { microUsdToUsd, usdToMicroUsd } from "../../engine/fixed-usd.js";
+import type { Position } from "../../engine/types.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -50,10 +53,17 @@ function ppm(pct: number): number {
 }
 
 function u64(value: bigint, label: string): number {
+  if (value < 0n || value > 9007199254740991n) {
+    throw new Error(`fixture ${label} outside safe integer: ${value}`);
+  }
+  return Number(value);
+}
+
+function u64String(value: bigint, label: string): string {
   if (value < 0n || value > 18446744073709551615n) {
     throw new Error(`fixture ${label} outside u64: ${value}`);
   }
-  return Number(value);
+  return value.toString();
 }
 
 interface RowInput {
@@ -108,9 +118,35 @@ interface Row {
   readonly expected_within_cap: boolean;
   readonly expected_cap_micro: number;
   readonly expected_headroom_micro: number;
-  readonly expected_lamports: number;
-  readonly expected_entry_lamports: number;
+  readonly expected_lamports: string;
+  readonly expected_entry_lamports: string;
   readonly expected_entry_fits: boolean;
+  readonly expected_alloc_ok: boolean;
+  readonly expected_alloc_adjusted_micro: number;
+  readonly expected_size_verdict: number;
+  readonly expected_size_adjusted_micro: number;
+}
+
+function gatePositions(poolCount: number, totalOpen: number, exposureUsd: number): Position[] {
+  const positions: Position[] = [];
+  for (let i = 0; i < totalOpen; i += 1) {
+    const inPool = i < poolCount;
+    const value = inPool && i === 0 ? exposureUsd : 0;
+    positions.push({
+      id: `p${i}`,
+      poolAddress: inPool ? "pool" : "other",
+      poolName: "Pool",
+      lowerBinId: 0,
+      upperBinId: 1,
+      liquidityShares: 0n,
+      depositedUsd: value,
+      currentValueUsd: value,
+      unrealizedPnlUsd: 0,
+      feesEarnedUsd: 0,
+      openedAt: 0,
+    });
+  }
+  return positions;
 }
 
 const BASE: RowInput = {
@@ -131,9 +167,9 @@ const BASE: RowInput = {
   wrapLamports: 50_000_000,
   freeSolLamports: 1_000_000_000,
   floorMicro: 10_000_000,
-  poolCount: 0,
+  poolCount: 1,
   maxPerPool: 2,
-  totalOpen: 0,
+  totalOpen: 1,
   maxOpen: 5,
   gateMode: 1,
 };
@@ -165,6 +201,28 @@ function addRow(rows: Row[], input: RowInput): void {
     minEntryLamports: BigInt(input.minEntryLamports),
     wrapBufferLamports: BigInt(input.wrapLamports),
   });
+  const floorUsd = microUsdToUsd(BigInt(input.floorMicro));
+  const allocationResult = evaluatePerPoolAllocation({
+    proposedDepositUsd: sizeUsd,
+    portfolioValueUsd: portfolioUsd,
+    openPositions: gatePositions(input.poolCount, input.totalOpen, exposureUsd),
+    maxPerPoolAllocationPct: allocation,
+    maxOpenPositions: input.maxOpen,
+    poolAddress: "pool",
+    maxPositionsPerPool: input.maxPerPool,
+  });
+  const allocOk = input.gateMode === 1 && allocationResult.approved;
+  const allocAdjustedMicro =
+    input.gateMode === 1 ? (usdToMicroUsd(allocationResult.adjustedDepositUsd) ?? 0n) : 0n;
+  const sizeVerdict = sizeGateVerdict({
+    applies: input.gateMode !== 0,
+    finiteOk: input.gateMode === 1,
+    sizeUsd,
+    floorUsd,
+    portfolioValueUsd: portfolioUsd,
+    maxAllocationPct: allocation,
+    existingExposureUsd: exposureUsd,
+  });
   rows.push({
     name: input.name,
     portfolio_micro: input.portfolioMicro,
@@ -192,9 +250,13 @@ function addRow(rows: Row[], input: RowInput): void {
     expected_within_cap: withinAllocationCap(sizeUsd, portfolioUsd, allocation, exposureUsd),
     expected_cap_micro: u64(capMicro, "capMicro"),
     expected_headroom_micro: u64(headroomMicro, "headroomMicro"),
-    expected_lamports: u64(usdToLamports(usd, solPrice), "lamports"),
-    expected_entry_lamports: u64(entryLamports, "entryLamports"),
+    expected_lamports: u64String(usdToLamports(usd, solPrice), "lamports"),
+    expected_entry_lamports: u64String(entryLamports, "entryLamports"),
     expected_entry_fits: entryLamports <= BigInt(input.freeSolLamports),
+    expected_alloc_ok: allocOk,
+    expected_alloc_adjusted_micro: u64(allocAdjustedMicro, "allocAdjustedMicro"),
+    expected_size_verdict: sizeVerdict.code,
+    expected_size_adjusted_micro: u64(sizeVerdict.adjustedMicro, "sizeAdjustedMicro"),
   });
 }
 
@@ -354,7 +416,9 @@ function seededRows(rows: Row[]): void {
     const portfolioMicro = Math.round(10 ** (rand() * 12));
     const allocationPpm = ppm(pick(pcts));
     const capMicro = Math.round((portfolioMicro * allocationPpm) / 1_000_000);
-    const exposureMicro = Math.round(capMicro * rand());
+    const poolCount = Math.floor(rand() * 3);
+    const totalOpen = poolCount + Math.floor(rand() * 2);
+    const exposureMicro = poolCount === 0 ? 0 : Math.round(capMicro * rand());
     const drawdownPpm = ppm(pick(pcts));
     const lossMicro = Math.round((portfolioMicro * drawdownPpm * (0.5 + rand())) / 1_000_000);
     const sizeMicro = Math.max(0, Math.round((capMicro - exposureMicro) * (0.5 + rand())));
@@ -379,9 +443,9 @@ function seededRows(rows: Row[]): void {
         wrapLamports: pick([0, 50_000_000]),
         freeSolLamports: pick([0, 240_000_000, 1_300_000_000, 10_000_000_000]),
         floorMicro: microUsd(pick([0, 10, 25])),
-        poolCount: Math.floor(rand() * 3),
+        poolCount,
         maxPerPool: pick([1, 2]),
-        totalOpen: Math.floor(rand() * 4),
+        totalOpen,
         maxOpen: pick([1, 3, 5]),
         gateMode: pick([0, 1, 1, 1, 2]),
       }),

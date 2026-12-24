@@ -25,6 +25,8 @@ import {
   SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS,
 } from "../engine/constants.js";
 import { microUsdToUsd, usdToMicroUsd } from "../engine/fixed-usd.js";
+import { resizeEnterToFreeSol } from "../engine/cycle/sol-budget.js";
+import { readFileSync } from "node:fs";
 import type { Position } from "../engine/types.js";
 
 /** Deterministic seeded generator (mulberry32). */
@@ -251,6 +253,16 @@ describe("allocation cap/headroom — integer-exact micro-USD compares", () => {
     expect(1e-7 * 0.5).toBeGreaterThan(0);
   });
 
+  it("uses the same floored cap boundary for validation and clamping", () => {
+    // $100.000002 × 40% = $40.0000008: both the cap and the headroom floor at
+    // $40.000000, so a $40.000001 size fails validation and can never exceed
+    // the same boundary when clamped.
+    expect(allocationCapUsd(100.000002, 0.4)).toBe(40);
+    expect(allocationHeadroomUsd(100.000002, 0.4, 0)).toBe(40);
+    expect(withinAllocationCap(40, 100.000002, 0.4, 0)).toBe(true);
+    expect(withinAllocationCap(40.000001, 100.000002, 0.4, 0)).toBe(false);
+  });
+
   it("keeps the evaluatePerPoolAllocation adjusted size on the micro grid", () => {
     const positions: Position[] = [
       {
@@ -336,6 +348,21 @@ describe("usdToLamports — exact ceiling over micro-USD and SOL price", () => {
     expect(usdToLamports(1_000_000, 1e9)).toBe(1_000_000n);
   });
 
+  it("rejects a positive SOL price that quantizes to zero micro-USD", () => {
+    expect(usdToLamports(1, 4e-7)).toBe(0n);
+    expect(usdToLamports(1, 5e-7)).not.toBe(0n);
+    expect(
+      fitEntrySizeToSolBudget({
+        desiredSizeUsd: 20,
+        freeSolLamports: 1_000_000_000n,
+        solPriceUsd: 4e-7,
+        poolHasSolLeg: true,
+        solFunded: true,
+        minSizeUsd: 10,
+      }),
+    ).toBeNull();
+  });
+
   it("matches the legacy float conversion within the micro-USD quantization bound", () => {
     const rand = seeded(0xf111);
     for (let i = 0; i < 3_000; i += 1) {
@@ -408,6 +435,56 @@ describe("fitEntrySizeToSolBudget — integer-exact SOL-budget resize", () => {
       expect(now).toBe(legacy);
     }
     expect(mismatches).toBe(0);
+  });
+
+  it("keeps a resize decision driven by lamports, not quantized size equality", () => {
+    // The reported edge ($10.000000499 at $100/SOL with a 331M budget) fits
+    // exactly on the micro grid (the leg rounds to 10.100000 USD), so no
+    // shrink is needed; the decision is the lamport check, not equality of
+    // quantized sizes. One lamport short and the minimum no longer fits.
+    const input = {
+      desiredSizeUsd: 10.000000499,
+      solPriceUsd: 100,
+      poolHasSolLeg: true,
+    } as const;
+    expect(
+      estimateEntrySolLamports({
+        positionSizeUsd: input.desiredSizeUsd,
+        solPriceUsd: input.solPriceUsd,
+        poolHasSolLeg: input.poolHasSolLeg,
+        solFunded: true,
+      }),
+    ).toBe(331_000_000n);
+    expect(resizeEnterToFreeSol({ ...input, freeSolLamports: 331_000_000n })).toBeNull();
+    expect(resizeEnterToFreeSol({ ...input, freeSolLamports: 330_999_999n })).toBeNull();
+  });
+
+  it("rounds the entry leg on the exact decimal product (float-drift pin)", () => {
+    // $25.00145 × 1.01 = $25.2514645 → half-away micro $25.251465; the old
+    // float product read $25.251464 (one micro low) at $1/SOL.
+    expect(
+      estimateEntrySolLamports({
+        positionSizeUsd: 25.00145,
+        solPriceUsd: 1,
+        poolHasSolLeg: false,
+        solFunded: true,
+        minEntryLamports: 0n,
+        wrapBufferLamports: 0n,
+      }),
+    ).toBe(25_251_465_000n);
+  });
+
+  it("serializes large lamport expectations as lossless strings", () => {
+    const fixture = readFileSync(
+      new URL("../native/blood/fixtures/wallet-reserve-cases.json", import.meta.url),
+      "utf8",
+    );
+    // SAFETY: the generated fixture always has this row shape.
+    const parsed = JSON.parse(fixture) as {
+      cases: Array<{ name: string; expected_lamports: string }>;
+    };
+    const row = parsed.cases.find((c) => c.name === "lamports-100000-0.001");
+    expect(row?.expected_lamports).toBe("100000000000000000");
   });
 
   it("keeps the gas-reserve floor exact (bigint lamports)", () => {

@@ -18,7 +18,7 @@ import {
   microUsdToUsd,
   usdMicroLessThan,
   usdToMicroUsd,
-  usdToMicroUsdScaled,
+  usdToMicroUsdScaledFloor,
 } from "./fixed-usd.js";
 
 /** Finite guard for gate 6 inputs (size/portfolio/exposure/cap/floor). */
@@ -70,22 +70,24 @@ function quantizedMinUsd(a: number, b: number): number {
   return Math.min(a, b);
 }
 
-/** Quantized `portfolioValueUsd × maxAllocationPct` cap in USD (rounded once
- *  to the nearest micro-USD; float product only when non-finite). */
+/** Quantized `portfolioValueUsd × maxAllocationPct` cap in USD (floored once
+ *  on the micro-USD grid so it never exceeds the exact cross-multiplied
+ *  boundary; float product only when non-finite). */
 export function allocationCapUsd(portfolioValueUsd: number, maxAllocationPct: number): number {
-  const capMicro = usdToMicroUsdScaled(portfolioValueUsd, maxAllocationPct);
+  const capMicro = usdToMicroUsdScaledFloor(portfolioValueUsd, maxAllocationPct);
   if (capMicro === null) return portfolioValueUsd * maxAllocationPct;
   return microUsdToUsd(capMicro);
 }
 
 /** Remaining per-pool allocation headroom in USD, `max(cap − exposure, 0)`,
- *  computed in exact micro-USD with the cap product rounded once. */
+ *  computed in exact micro-USD with the floored cap so a clamped adjusted
+ *  size shares `withinAllocationCap`'s exact boundary. */
 export function allocationHeadroomUsd(
   portfolioValueUsd: number,
   maxAllocationPct: number,
   existingExposureUsd: number,
 ): number {
-  const capMicro = usdToMicroUsdScaled(portfolioValueUsd, maxAllocationPct);
+  const capMicro = usdToMicroUsdScaledFloor(portfolioValueUsd, maxAllocationPct);
   const exposureMicro = usdToMicroUsd(existingExposureUsd);
   if (capMicro === null || exposureMicro === null) {
     return Math.max(portfolioValueUsd * maxAllocationPct - existingExposureUsd, 0);
@@ -120,6 +122,60 @@ export function withinAllocationCap(
     }
   }
   return sizeUsd <= Math.max(portfolioValueUsd * maxAllocationPct - existingExposureUsd, 0);
+}
+
+export interface SizeGateVerdict {
+  /** 0 approve unchanged, 1 approve adjusted to headroom, 2 reject. */
+  readonly code: 0 | 1 | 2;
+  /** Effective size in micro-USD (size for code 0, headroom for code 1, 0 on reject). */
+  readonly adjustedMicro: bigint;
+}
+
+/** Gate-6 verdict over the shared micro-USD helpers, mirroring the kernel's
+ *  `size_gate` branch order: zero size, floor, finite data, exact headroom
+ *  fit, filled-cap rejection, dust clamp. */
+interface SizeGateInput {
+  readonly applies: boolean;
+  readonly finiteOk: boolean;
+  readonly sizeUsd: number;
+  readonly floorUsd: number;
+  readonly portfolioValueUsd: number;
+  readonly maxAllocationPct: number;
+  readonly existingExposureUsd: number;
+}
+
+const SIZE_GATE_REJECT: SizeGateVerdict = { code: 2, adjustedMicro: 0n };
+
+function sizeGateHeadroomMicro(input: SizeGateInput): bigint | null {
+  const headroomUsd = allocationHeadroomUsd(
+    input.portfolioValueUsd,
+    input.maxAllocationPct,
+    input.existingExposureUsd,
+  );
+  if (usdStrictlyBelow(headroomUsd, input.floorUsd)) return null;
+  const headroomMicro = usdToMicroUsd(headroomUsd);
+  return headroomMicro !== null && headroomMicro > 0n ? headroomMicro : null;
+}
+
+export function sizeGateVerdict(input: SizeGateInput): SizeGateVerdict {
+  const sizeMicro = usdToMicroUsd(input.sizeUsd);
+  if (!input.applies) return { code: 0, adjustedMicro: sizeMicro ?? 0n };
+  if (sizeMicro === null || sizeMicro === 0n) return SIZE_GATE_REJECT;
+  if (usdStrictlyBelow(input.sizeUsd, input.floorUsd) || !input.finiteOk) {
+    return SIZE_GATE_REJECT;
+  }
+  if (
+    withinAllocationCap(
+      input.sizeUsd,
+      input.portfolioValueUsd,
+      input.maxAllocationPct,
+      input.existingExposureUsd,
+    )
+  ) {
+    return { code: 0, adjustedMicro: sizeMicro };
+  }
+  const headroomMicro = sizeGateHeadroomMicro(input);
+  return headroomMicro === null ? SIZE_GATE_REJECT : { code: 1, adjustedMicro: headroomMicro };
 }
 
 /** Integer-exact portfolio drawdown gate predicate (money-float audit F11):

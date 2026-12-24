@@ -1,16 +1,5 @@
 import { ENTRY_SIZE_FLOOR_USD } from "../entry-sizing.js";
 import { estimateEntrySolLamports, fitEntrySizeToSolBudget } from "../entry-sol-budget.js";
-import { usdMicroLessThan, usdToMicroUsd } from "../fixed-usd.js";
-
-/** Exact USD `at least` on the micro-USD grid, float fallback. */
-function sizeAtLeastDesired(sizeUsd: number, desiredSizeUsd: number): boolean {
-  const sizeMicro = usdToMicroUsd(sizeUsd);
-  const desiredMicro = usdToMicroUsd(desiredSizeUsd);
-  if (sizeMicro !== null && desiredMicro !== null) {
-    return !usdMicroLessThan(sizeMicro, desiredMicro);
-  }
-  return sizeUsd >= desiredSizeUsd;
-}
 
 /**
  * Batch wallet-reserve SOL budget planning for LIVE entries (issue #170).
@@ -46,7 +35,9 @@ export function resizeEnterToFreeSol(input: {
     solFunded: true,
     minSizeUsd: input.minSizeUsd ?? ENTRY_SIZE_FLOOR_USD,
   });
-  if (sizeUsd === null || sizeAtLeastDesired(sizeUsd, input.desiredSizeUsd)) return null;
+  // `fitEntrySizeToSolBudget` returns the desired size verbatim only when it
+  // already fits; a distinct (even micro-equal) fitted size is a genuine resize.
+  if (sizeUsd === null || sizeUsd === input.desiredSizeUsd) return null;
   return {
     sizeUsd,
     lamports: estimateEntrySolLamports({
