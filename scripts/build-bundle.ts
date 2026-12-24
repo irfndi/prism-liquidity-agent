@@ -110,6 +110,25 @@ fs.mkdirSync(libDir, { recursive: true });
 
 fs.copyFileSync(vec0Path, path.join(libDir, `vec0.${extensionSuffix}`));
 
+// The Blood TUI renderer binary (`native/blood` built with the pinned Blood
+// toolchain). Staged into lib/ so `prism tui` resolves it as the bundled binary
+// (cli/tui-blood.ts resolution order: PRISM_BLOOD_BIN -> bundled lib ->
+// PATH -> source parity build). Platforms without a pinned Blood toolchain
+// omit PRISM_BLOOD_BIN and keep the Solid fallback.
+const bloodBin = process.env.PRISM_BLOOD_BIN;
+if (bloodBin !== undefined && bloodBin.length > 0) {
+  if (!fs.existsSync(bloodBin)) {
+    console.error(`✖ PRISM_BLOOD_BIN points at a missing file: ${bloodBin}`);
+    process.exit(1);
+  }
+  const stagedBlood = path.join(libDir, "prism-blood-kernels");
+  fs.copyFileSync(bloodBin, stagedBlood);
+  fs.chmodSync(stagedBlood, 0o755);
+  console.log(`✓ Staged Blood TUI binary: ${stagedBlood}`);
+} else {
+  console.log("  (PRISM_BLOOD_BIN unset — bundle ships without the Blood TUI binary)");
+}
+
 // Compiled Bun binaries (`scripts/compile-binary.ts`) are deliberately not
 // staged: released Bun 1.5.0 still hits oven-sh/bun#42664 on this bundle, and
 // this script cannot verify a pre-existing local artifact. The supported
