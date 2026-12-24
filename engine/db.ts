@@ -4,7 +4,13 @@ import path from "path";
 import fs from "fs";
 import { createLogger } from "./logger.js";
 import { getEmbeddedVec0Path } from "./sqlite-vec-embedded.js";
-import { databaseSchemaMismatchError } from "./db/context.js";
+import {
+  databaseSchemaMismatchError,
+  ensurePositionEventsExitTimeIndex,
+  hasColumn,
+  hasTable,
+  syncSchemaContractVersion,
+} from "./db/context.js";
 
 const logger = createLogger("db");
 let sqliteVecEverFailed = false;
@@ -436,14 +442,6 @@ interface Migration {
   readonly up: (db: Database) => void;
 }
 
-function hasTable(db: Database, name: string): boolean {
-  // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-  const row = db
-    .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
-    .get(name) as { "1": number } | null;
-  return !!row;
-}
-
 function vecMemoryTableIsQueryable(db: Database): boolean {
   try {
     db.query("SELECT 1 FROM vec_memory LIMIT 1").get();
@@ -483,14 +481,6 @@ function tryCreateVecMemoryTable(db: Database): void {
       error: err instanceof Error ? err.message : String(err),
     });
   }
-}
-
-function hasColumn(db: Database, table: string, column: string): boolean {
-  // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-  const rows = db.query(`PRAGMA table_info(${table})`).all() as Array<{
-    name: string;
-  }>;
-  return rows.some((r) => r.name === column);
 }
 
 const MIGRATIONS: ReadonlyArray<Migration> = [
@@ -1958,23 +1948,7 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   {
     version: 55,
     name: "position_events_exit_time_index",
-    up(db) {
-      // Close-reason reports read EXIT events for a time window
-      // (`WHERE event = 'EXIT' AND created_at >= ?`). With no index for that
-      // shape SQLite scanned the whole append-only event log and temp-sorted
-      // it. A partial index keeps the write cost to EXIT rows (one of five
-      // event kinds) and turns the scan into a range seek. Guarded per column
-      // like every migration that touches a legacy-shaped table: an index is
-      // an optimisation, never a reason to abort the migration chain.
-      if (
-        hasColumn(db, "position_events", "created_at") &&
-        hasColumn(db, "position_events", "event")
-      ) {
-        db.exec(`CREATE INDEX IF NOT EXISTS idx_position_events_exit_time
-                   ON position_events(created_at)
-                   WHERE event = 'EXIT'`);
-      }
-    },
+    up: ensurePositionEventsExitTimeIndex,
   },
 ];
 
@@ -2019,22 +1993,4 @@ function runMigrations(db: Database) {
   }
 
   syncSchemaContractVersion(db);
-}
-
-/**
- * Mirror the highest applied migration into SQLite's `user_version` header so
- * a foreign reader can detect the schema contract with one `PRAGMA
- * user_version` read (see `docs/schema-contract.md`). Runs on every open, so a
- * database created before this contract existed picks up the version too.
- */
-function syncSchemaContractVersion(db: Database): void {
-  // SAFETY: aggregate over the bookkeeping table always returns one `v` row.
-  const row = db.query("SELECT MAX(version) as v FROM _migrations").get() as {
-    v: number | null;
-  } | null;
-  const version = Number(row?.v ?? 0);
-  if (!Number.isInteger(version) || version < 0) return;
-  // PRAGMA values cannot be bound; the interpolated value is a validated
-  // non-negative integer from the migration ledger.
-  db.exec(`PRAGMA user_version = ${version}`);
 }
