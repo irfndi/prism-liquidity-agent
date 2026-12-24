@@ -270,3 +270,23 @@ export function shouldSkipNewPoolForCycleBudget(args: {
   if (!Number.isFinite(args.budgetMs) || args.budgetMs <= 0) return false;
   return args.nowMs - args.cycleStartedAtMs >= args.budgetMs;
 }
+
+/**
+ * AX-X RPC held-position reserve skip predicate (pure): with
+ * `RPC_HELD_RESERVE_PCT` set (`> 0`; 0 = off, the default) and the read pool's
+ * remaining daily allowance at or below that share, a NEW-pool evaluation is
+ * skipped so the rest of the allowance stays available for held-position
+ * reads. Held pools are never skipped, a reserve with nothing held skips
+ * nothing, and an unknown/unbounded allowance (`null`) never skips.
+ */
+export function shouldSkipNewPoolForRpcReserve(args: {
+  readonly reservePct: number;
+  readonly remainingFraction: number | null;
+  readonly isHeldPool: boolean;
+  readonly hasHeldPositions: boolean;
+}): boolean {
+  if (args.isHeldPool || !args.hasHeldPositions) return false;
+  if (!Number.isFinite(args.reservePct) || args.reservePct <= 0) return false;
+  if (args.remainingFraction === null || !Number.isFinite(args.remainingFraction)) return false;
+  return args.remainingFraction <= args.reservePct / 100;
+}

@@ -42,6 +42,7 @@ import {
   expectedPoolsAfterBudgetSkips,
   nextPendingTail,
   shouldSkipNewPoolForCycleBudget,
+  shouldSkipNewPoolForRpcReserve,
 } from "../scan-set.js";
 import { EntryPrepService } from "../services.js";
 import { initialAgentPolicyFromConfig, initialSnapshot } from "../state-service.js";
@@ -1355,7 +1356,6 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     for (const pos of rt.trackedPositions.values()) heldPoolAddresses.add(pos.poolAddress);
     const recordBudgetSkips = (count: number): void => {
       if (count <= 0) return;
-      cycle.poolsBudgetSkipped = count;
       logger.info("[cycle-budget] Skipped new-pool evaluations past SCAN_CYCLE_BUDGET_MS", {
         cycleId: cycle.cycleId,
         skipped: count,
@@ -1364,8 +1364,53 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         heldPools: heldPoolAddresses.size,
       });
     };
+    const recordRpcReserveSkips = (count: number, remainingFraction: number | null): void => {
+      if (count <= 0) return;
+      logger.info("[rpc-budget] Skipped new-pool evaluations inside the held-position reserve", {
+        cycleId: cycle.cycleId,
+        skipped: count,
+        reservePct: rt.config.rpcHeldReservePct ?? 0,
+        remainingFraction: remainingFraction === null ? null : Number(remainingFraction.toFixed(4)),
+        heldPools: heldPoolAddresses.size,
+      });
+    };
+    let cycleBudgetSkipped = 0;
+    let rpcReserveSkipped = 0;
+    let reserveFractionAtTrip: number | null = null;
+    /**
+     * One pool's skip decision, counted in the skip totals: the cycle time
+     * budget first, then the RPC held-position reserve for a positionless
+     * pool. Held pools are never skipped by either.
+     */
+    const shouldSkipPoolThisCycle = (isHeldPool: boolean, nowMs: number): boolean => {
+      if (
+        shouldSkipNewPoolForCycleBudget({
+          budgetMs: rt.config.scanCycleBudgetMs ?? 0,
+          cycleStartedAtMs: cycle.startedAt,
+          nowMs,
+          isHeldPool,
+        })
+      ) {
+        cycleBudgetSkipped += 1;
+        return true;
+      }
+      if (isHeldPool) return false;
+      const remainingFraction = rt.adapter.getRpcBudgetRemainingFraction?.() ?? null;
+      if (
+        shouldSkipNewPoolForRpcReserve({
+          reservePct: rt.config.rpcHeldReservePct ?? 0,
+          remainingFraction,
+          isHeldPool,
+          hasHeldPositions: heldPoolAddresses.size > 0,
+        })
+      ) {
+        if (rpcReserveSkipped === 0) reserveFractionAtTrip = remainingFraction;
+        rpcReserveSkipped += 1;
+        return true;
+      }
+      return false;
+    };
     return Effect.gen(function* () {
-      let budgetSkipped = 0;
       yield* prefetchTrackedPositionPrices();
       // Single-pool scans keep the immediate consult (same-cycle soft gate);
       // multi-pool scans batch eligible cache misses at the scan boundary.
@@ -1390,18 +1435,9 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       };
       const evaluatedPositionlessPools = new Set<string>();
       for (const poolAddress of rt.poolsToScan) {
-        if (
-          shouldSkipNewPoolForCycleBudget({
-            budgetMs: rt.config.scanCycleBudgetMs ?? 0,
-            cycleStartedAtMs: cycle.startedAt,
-            nowMs: Date.now(),
-            isHeldPool: heldPoolAddresses.has(poolAddress),
-          })
-        ) {
-          budgetSkipped++;
-          continue;
-        }
-        if (!heldPoolAddresses.has(poolAddress)) {
+        const isHeldPool = heldPoolAddresses.has(poolAddress);
+        if (shouldSkipPoolThisCycle(isHeldPool, Date.now())) continue;
+        if (!isHeldPool) {
           yield* prefetchCandidateDlmms();
           evaluatedPositionlessPools.add(poolAddress);
         }
@@ -1449,13 +1485,18 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         scanOrder: rt.poolsToScan,
         heldPoolAddresses,
         evaluatedPoolAddresses: evaluatedPositionlessPools,
-        budgetSkipped,
+        budgetSkipped: cycleBudgetSkipped + rpcReserveSkipped,
       });
       // Scan-boundary batch flush: all deterministic exits/decisions for this
       // cycle have run; one batched request covers every eligible cache miss
       // and each result is cached, persisted, and linked back to its pool.
       yield* rt.flushSystemOneBatchQueue(cycle.cycleId);
-      recordBudgetSkips(budgetSkipped);
+      // Both skip reasons are capacity, not data failures: a skipped new pool
+      // leaves the core-data denominator and leads the next cycle's tail.
+      cycle.poolsBudgetSkipped = cycleBudgetSkipped + rpcReserveSkipped;
+      cycle.poolsRpcReserveSkipped = rpcReserveSkipped;
+      recordBudgetSkips(cycleBudgetSkipped);
+      recordRpcReserveSkips(rpcReserveSkipped, reserveFractionAtTrip);
     });
   }
   // Cycle tail: redeploy pass, failure counters, safety-pause arm, pruning,

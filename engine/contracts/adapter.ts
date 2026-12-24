@@ -229,6 +229,16 @@ export interface AdapterMarketApi {
    */
   readonly prefetchDlmms?: (poolAddresses: readonly string[]) => Effect.Effect<void, never>;
 
+  /**
+   * Share of the read pool's daily RPC allowance still unspent (`1` =
+   * untouched, `0` = spent); `null` when no allowance is configured or a leg
+   * is unlimited. Observation only — it never dispatches or charges. The scan
+   * cycle reads it to stop NEW-pool evaluations once the remaining allowance
+   * drops to `RPC_HELD_RESERVE_PCT`, so the reserve is left for held-position
+   * reads. Optional so test mocks stay valid; absent reads as "no reserve".
+   */
+  readonly getRpcBudgetRemainingFraction?: () => number | null;
+
   readonly getPoolState: (
     poolAddress: string,
     // skipStats: datapi-hit path — tvl/volume/fees get overwritten by the

@@ -20,6 +20,7 @@ import {
   effectiveIntervalMs,
   endpointHasBudget,
   pickHealthiestEndpoint,
+  poolRemainingBudgetFraction,
   recordEndpointRateLimit,
   recordEndpointSuccess,
   resolveEndpointAllowances,
@@ -350,6 +351,42 @@ describe("total traffic stays inside the sum of per-endpoint budgets", () => {
     // The demand exceeded the budget, so the pool DID fail closed sometimes —
     // it never spent the difference on unpaced traffic.
     expect(refused).toBeGreaterThan(0);
+  });
+});
+
+describe("remaining-allowance observation (RPC_HELD_RESERVE_PCT basis)", () => {
+  it("reports the unspent share of the read pool without mutating the budget", () => {
+    const a = createEndpointBudget({ allowancePerDay: 100, nominalIntervalMs: 250, nowMs: T0 });
+    const b = createEndpointBudget({ allowancePerDay: 300, nominalIntervalMs: 250, nowMs: T0 });
+    expect(poolRemainingBudgetFraction([a, b], T0)).toBe(1);
+    for (let i = 0; i < 20; i += 1) chargeEndpointDispatch(a, T0);
+    // a: 80/100 left, b: 300/300 -> 380/400
+    expect(poolRemainingBudgetFraction([a, b], T0)).toBeCloseTo(380 / 400, 10);
+    // Reading is an observation: the charge total is untouched.
+    expect(a.spent).toBe(20);
+    expect(a.allowancePerDay).toBe(100);
+  });
+
+  it("treats a rolled 24h window as unspent and an unlimited leg as unbounded", () => {
+    const a = createEndpointBudget({ allowancePerDay: 10, nominalIntervalMs: 250, nowMs: T0 });
+    for (let i = 0; i < 10; i += 1) chargeEndpointDispatch(a, T0);
+    expect(poolRemainingBudgetFraction([a], T0)).toBe(0);
+    expect(poolRemainingBudgetFraction([a], T0 + DAY_MS)).toBe(1);
+    // The observation must not roll the state itself (dispatch owns mutation).
+    expect(a.windowStartedAtMs).toBe(T0);
+    expect(a.spent).toBe(10);
+    const unlimited = createEndpointBudget({
+      allowancePerDay: null,
+      nominalIntervalMs: 250,
+      nowMs: T0,
+    });
+    expect(poolRemainingBudgetFraction([a, unlimited], T0)).toBeNull();
+  });
+
+  it("a pool with no positive allowance has no reserve share to report", () => {
+    const zero = createEndpointBudget({ allowancePerDay: 0, nominalIntervalMs: 250, nowMs: T0 });
+    expect(poolRemainingBudgetFraction([zero], T0)).toBeNull();
+    expect(poolRemainingBudgetFraction([], T0)).toBeNull();
   });
 });
 

@@ -120,6 +120,22 @@ fields next to the `cycleId` that every audit row carries — so a decision take
 without every leg is distinguishable from one taken on full data. A degraded
 cycle also logs `RPC degraded window` with the same counts.
 
+## The held-position reserve
+
+A spent allowance fails closed on every dispatch, so a profile whose candidate
+scanning spends the day's allowance early goes blind on held pools until the
+window rolls. `RPC_HELD_RESERVE_PCT` (percent of the daily allowance, `0` =
+off, the default) keeps a share for them: once the read pool's remaining share
+reaches that percentage, the cycle stops NEW-pool evaluations and logs one
+`[rpc-budget]` skip (`rpcReserveSkipped` on the `Scan cycle complete` line and
+`poolsRpcReserveSkipped` on the cycle object). Held pools are never skipped —
+the scan set is held-first, so their EXIT/valuation reads have already run and
+the remaining allowance is theirs. With nothing held the reserve sheds
+nothing, and an unbounded pool (no `RPC_REQUESTS_PER_DAY`, or an unlimited
+leg) has no share to reserve. The share is read from the live per-endpoint
+budget state, so a hot-reloaded allowance applies without a restart; the
+observed value is `poolRemainingBudgetFraction` in `engine/rpc-endpoint-budget.ts`.
+
 ## Honest limits
 
 - Only dispatch RATE is bounded, not provider weight: a batch of 100 accounts is

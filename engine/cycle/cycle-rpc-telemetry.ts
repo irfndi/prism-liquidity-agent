@@ -74,6 +74,7 @@ export function logCycleComplete(
     executed: cycle.poolsExecuted,
     failed: cycle.poolsFailed,
     budgetSkipped: cycle.poolsBudgetSkipped ?? 0,
+    rpcReserveSkipped: cycle.poolsRpcReserveSkipped ?? 0,
     durationSec: ((completedAt - cycle.startedAt) / 1000).toFixed(1),
     rotation: {
       entriesExecuted: rt.sessionEntriesExecuted,
