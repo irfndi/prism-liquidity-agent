@@ -90,9 +90,9 @@ jobs:
         # from the same origin as the artifact, so it would accept a silently
         # re-uploaded release. The digest here is the reviewed one.
         env:
-          BLOOD_PIN: 0.0.21
-          BLOOD_SHA256: d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
-          BLOOD_INSTALL_SHA256: 56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10
+          BLOOD_PIN: 0.0.22
+          BLOOD_SHA256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+          BLOOD_INSTALL_SHA256: 1ea6e84a721766502bac2cdcb22c96eb5157e161f321ef13d95f656d68ffc6cd
         run: |
           set -euo pipefail
           # Pinned to the reviewed release tag and digest like the artifact: the

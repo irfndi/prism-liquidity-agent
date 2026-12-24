@@ -45,13 +45,26 @@ glibc 2.39. Numbers are wall clock from this box, not vendor claims.
 | Parity run: 312 fixture rows | 4–6 ms (52k–78k rows/s) |
 | **Compiler self-build from source** | **did not complete: OOM-killed twice** |
 
-**Toolchain pin (0.0.21).** The lane is pinned to **Blood 0.0.21** (`#ecd70744`, store
-vintage `#84dcf744`) in `.github/workflows/blood-parity.yml` (the BLOOD_PIN env var), not to `latest`:
-pre-alpha has no back-compat, so a compiler bump is a deliberate commit that re-verifies the
-lane. The 0.0.20 → 0.0.21 upgrade needed **no source change** in `native/blood/` — the
-release's breaking list (Mutex `with_try`, `std.meta`, `SingleFlight`, `pkg/` renames) does
-not touch this package — and parity stayed at 100% (510 rows across four families) after
-`blood update`.
+**Toolchain pin (0.0.22).** The lane is pinned to **Blood 0.0.22** (`#22a8a91f`, store
+vintage `#97d9c993`) in `.github/workflows/blood-parity.yml` and the release build-bundles job
+(`.github/workflows/release.yml`) — the BLOOD_PIN env var — not to `latest`: pre-alpha has
+no back-compat, so a compiler bump is a deliberate commit that re-verifies the lane. The
+0.0.21 → 0.0.22 upgrade needed **no source change** in `native/blood/` — the release's
+breaking list (cross-package `priv` field reads, `std.dbg_site`/`expect_at` sites, `pkg/`
+seals and field additions) does not touch this single-package kernel tree — and parity
+stayed at 100%: all 14 kernel families (3,985 fixture rows) plus the TUI, scan-diag and
+backtest-summary frame goldens agree, and `blood check`, `blood test` (107 tests) and
+`blood lint` (0 findings) are clean on 0.0.22.
+
+The pin carries two digests, bumped in the same commit as BLOOD_PIN:
+
+- BLOOD_SHA256 = `f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b` for
+  `blood-0.0.22-linux-x86_64.tar.gz`, from the release's `SHA256SUMS.txt`
+  (`anomalyco/blood` tag `v0.0.22`; independently re-computed on download).
+- BLOOD_INSTALL_SHA256 = `1ea6e84a721766502bac2cdcb22c96eb5157e161f321ef13d95f656d68ffc6cd`
+  for `tools/install/install.sh` at tag `v0.0.22`.
+
+The 0.0.20 → 0.0.21 upgrade likewise needed no source change.
 
 Toolchain requirements actually exercised here:
 
