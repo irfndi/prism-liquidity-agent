@@ -16,7 +16,10 @@ import {
   binUtilizationBelowBps,
   binUtilizationThresholdBps,
 } from "../engine/bin-utilization.js";
-import type { BinArray } from "../engine/types.js";
+import type { BacktestConfig } from "../ops/backtest.js";
+import { runBacktestFromTicks, snapshotsToTicks } from "../ops/backtest.js";
+import type { BinArray, PoolSnapshot } from "../engine/types.js";
+import { hasMeasuredVolume } from "../engine/types.js";
 import { makeBinArray, makePool } from "./helpers.js";
 
 /** Deterministic seeded generator (mulberry32). */
@@ -252,6 +255,59 @@ describe("integer counts on the production path", () => {
       ).passed;
       expect(withCounts, `${active}/${total}`).toBe(withFloat);
     }
+  });
+
+  it("replay full-bin pre-filter forwards counts and matches live at an off-grid threshold", () => {
+    const binArray = partialBinArray(24, 40);
+    const snapshots: PoolSnapshot[] = [0, 600_000, 1_200_000].map((offset) => ({
+      poolAddress: "BinUtilReplayPool1111111111111111111111111111",
+      timestamp: 1_800_000_000_000 + offset,
+      activeBinId: 5000,
+      tvlUsd: 100_000,
+      volume24hUsd: 30_000,
+      fees24hUsd: 300,
+      apr: 60,
+      currentPrice: 150,
+      binStep: 10,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
+      binArray,
+      statsSource: "datapi",
+    }));
+    const ticks = snapshotsToTicks(snapshots);
+    const first = ticks[0]!;
+    const metrics = DLMMStrategy.computeMetrics(first.pool, first.binArray, 0);
+    expect(metrics.binUtilizationActive).toBe(24);
+    expect(metrics.binUtilizationTotal).toBe(40);
+    // 24/40 = 0.6 is below 0.60001 in float but on the integer boundary
+    // (0.60001 rounds to 6000 bps, so 24×10000 == 6000×40).
+    const livePass = DLMMStrategy.passesPreFilter(
+      first.pool,
+      metrics.volumeAuthenticity,
+      metrics.binUtilization,
+      25_000,
+      0.7,
+      0.60001,
+      hasMeasuredVolume(metrics),
+      metrics.binUtilizationKnown,
+      metrics.volumeAuthenticityMilli,
+      metrics.binUtilizationActive,
+      metrics.binUtilizationTotal,
+    );
+    expect(livePass).toBe(true);
+    const config: BacktestConfig = {
+      halfWidth: 10,
+      driftThreshold: 0.1,
+      minHoldTicks: 2,
+      minNetBenefitUsd: 0,
+      maxRebalances: 5,
+      maxPositionsPerPool: 2,
+      minPoolTvlUsd: 25_000,
+      minBinUtilization: 0.60001,
+    };
+    const result = runBacktestFromTicks(ticks, config);
+    expect(result.admitted ?? 0).toBeGreaterThan(0);
+    expect(result.rejectionsByReason?.["[bin-util-gate]"] ?? 0).toBe(0);
   });
 
   it("replay capture override still decides through the legacy float compare", () => {

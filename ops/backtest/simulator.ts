@@ -320,6 +320,9 @@ export function runBacktestFromTicks(
       // auto-failing on a fabricated 0 (hasMeasuredVolume(metrics)).
       hasMeasuredVolume(metrics),
       binUtilKnown,
+      undefined,
+      metrics.binUtilizationActive,
+      metrics.binUtilizationTotal,
     );
     if (preFilterPass) return null;
     return tagPreFilterRejection(
