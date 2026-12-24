@@ -33,6 +33,38 @@ interface BacktestRow {
   readonly "Hold(h)": string;
 }
 
+/**
+ * The summary table row shape (ops/backtest/summary.ts): config, net pnl, fees, il,
+ * rebalances, win %, sharpe, admits, then a free-form reject list.
+ */
+const SUMMARY_ROW =
+  /^ {2}(\S+) {2,}([+-]?\$\S+) {2,}([+-]?\$\S+) {2,}([+-]?\$\S+) {2,}(\d+) {2,}([\d.]+%) {2,}(-?[\d.]+) {2,}(\d+\/\d+) {2,}(.*)$/;
+
+function summaryRow(match: RegExpExecArray): BacktestRow {
+  return {
+    Config: match[1] ?? "",
+    "Net PnL": match[2] ?? "",
+    Fees: match[3] ?? "",
+    IL: match[4] ?? "",
+    Rebal: Number(match[5] ?? 0),
+    "Win %": match[6] ?? "",
+    Sharpe: match[7] ?? "",
+    Admits: match[8] ?? "",
+    Rejects: match[9] ?? "",
+    "Exit WR": "",
+    "Hold(h)": "",
+  };
+}
+
+function parseSummaryRows(stdout: string): BacktestRow[] {
+  const rows: BacktestRow[] = [];
+  for (const line of stdout.split("\n")) {
+    const match = SUMMARY_ROW.exec(line);
+    if (match !== null) rows.push(summaryRow(match));
+  }
+  return rows;
+}
+
 function decode(buffer: Uint8Array): string {
   return new TextDecoder().decode(buffer);
 }
@@ -81,13 +113,9 @@ function runSeededBacktest() {
     { env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 100_000 },
   );
   const stdout = stripAnsi(decode(result.stdout) + decode(result.stderr));
-  const line = stdout.split("\n").find((l) => l.includes("Results table: "));
-  if (!line) throw new Error(`backtest produced no Results table:\n${stdout.slice(-2000)}`);
-  const json = line.slice(line.indexOf("Results table: ") + "Results table: ".length).trim();
-  // SAFETY: the CLI logs `Results table: ${JSON.stringify(table)}` where every
-  // row carries exactly the BacktestRow fields (ops/backtest.ts); the shape is
-  // asserted by the explicit expectations below before any field is read.
-  const rows = JSON.parse(json) as BacktestRow[];
+  const rows = parseSummaryRows(stdout);
+  if (rows.length === 0)
+    throw new Error(`backtest produced no summary table:\n${stdout.slice(-2000)}`);
   return { exitCode: result.exitCode ?? -1, rows };
 }
 
@@ -122,7 +150,7 @@ describe("prism backtest (synthetic, seeded) end-to-end", () => {
     // MAX_ENTRY_SIZE_USD the absolute clamp); on this synthetic strip that
     // reproduces the flat-$500 result exactly, at $-46. (At a 0.1 ceiling the
     // same strip reported $-45, which is one of the reasons 0.05 ships.)
-    expect(first.rows[0]?.["Net PnL"]).toBe("$-46");
+    expect(first.rows[0]?.["Net PnL"]).toBe("-$45.78");
     expect(first.rows[0]?.Admits).toBe("4/119");
     expect(first.rows[0]?.Rebal).toBe(0);
 

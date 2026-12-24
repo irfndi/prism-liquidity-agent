@@ -1,0 +1,321 @@
+// The `prism backtest` summary report, rendered by Blood.
+//
+// The summary is a pure function of the `BacktestSummary` document (`ops/backtest/summary.ts`):
+// the pool header, one row per sweep configuration, the bootstrap confidence intervals, the
+// walk-forward split and the stress grid. No ticks, no clock, no DB — the payload is the whole
+// input, which is what makes the two lanes comparable line for line (docs/blood-migration.md,
+// "Stage 4").
+//
+// Numbers follow the shared rule (`fixed` in cli/fixed.ts): round half-up over the shortest
+// decimal text of the value, never JS `toFixed`'s binary tie rule. Counts are plain integers
+// and money is always `+$x.xx` / `-$x.xx`, so nothing depends on the machine's locale.
+namespace backtest_summary
+
+@derive(std.Json, Copy)
+pub struct Ci {
+    pub point: Option<f64>,
+    pub low: Option<f64>,
+    pub high: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct Row {
+    pub config: str,
+    pub netPnlUsd: f64,
+    pub feesUsd: f64,
+    pub ilUsd: f64,
+    pub rebalances: f64,
+    pub winRatePct: f64,
+    pub sharpe: f64,
+    pub admits: f64,
+    pub enterAttempts: f64,
+    pub rejects: str,
+    pub exitWinRates: str,
+    pub avgHoldHours: str,
+    pub netPnlCi: Ci,
+    pub profitFactorCi: Ci,
+}
+
+@derive(std.Json)
+pub struct WalkForward {
+    pub selectedConfig: str,
+    pub splitIndex: f64,
+    pub trainTicks: f64,
+    pub testTicks: f64,
+    pub trainNetPnlUsd: Option<f64>,
+    pub testNetPnlUsd: Option<f64>,
+    pub testWinRatePct: Option<f64>,
+    pub testSharpe: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct StressRow {
+    pub scenario: str,
+    pub netPnlUsd: f64,
+    pub feesUsd: f64,
+    pub profitFactor: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct Summary {
+    pub pool: str,
+    pub source: str,
+    pub days: f64,
+    pub tickCount: f64,
+    pub bestConfig: str,
+    pub rows: Vec<Row>,
+    pub walkForward: Option<WalkForward>,
+    pub stressGrid: Vec<StressRow>,
+}
+
+/// `x` rounded half-up at `digits` decimals, as text without a sign.
+fn fixed_abs(x: f64, digits: u64) -> str {
+    let text = std.text.show(x)
+    let scale: u64 = if digits == 0 { 1 } else if digits == 1 { 10 } else { 100 }
+    let dot = try { text.find(".")? } catch { NotFound { .. } => text.len() }
+    let int_part = if dot < text.len() { text[0..dot] } else { text }
+    let frac_raw = if dot < text.len() { text[dot + 1..text.len()] } else { "" }
+
+    let kept = frac_raw
+    while kept.len() < digits + 1 {
+        kept.push("0")
+    }
+    let keep_digits = kept[0..digits]
+    let next_digit = kept[digits..digits + 1]
+
+    let whole = std.num.parse_u64(int_part) ?? 0
+    let frac_value = if digits == 0 { 0 } else { std.num.parse_u64(keep_digits) ?? 0 }
+    let scaled = whole * scale + frac_value
+    let rounds_up = next_digit == "5" || next_digit == "6" || next_digit == "7" || next_digit == "8" || next_digit == "9"
+    let rounded = if rounds_up { scaled + 1 } else { scaled }
+    let out_whole = rounded / scale
+    let out_frac = rounded % scale
+    let out = std.text.show(out_whole)
+    if digits > 0 {
+        out.push(".")
+        if digits == 2 && out_frac < 10 {
+            out.push("0")
+        }
+        std.text.push_u64(mut out, out_frac)
+    }
+    out
+}
+
+fn fixed(x: f64, digits: u64) -> str {
+    if x < 0.0 {
+        let out = "-"
+        out.push(fixed_abs(0.0 - x, digits))
+        out
+    } else {
+        fixed_abs(x, digits)
+    }
+}
+
+fn int_text(x: f64) -> str {
+    fixed(x, 0)
+}
+
+/// The `signedUsd` shape: an explicit `+` or `-` then `$` and two decimals.
+fn signed_usd(x: f64) -> str {
+    let out = if x >= 0.0 { "+$" } else { "-$" }
+    out.push(fixed_abs(if x >= 0.0 { x } else { 0.0 - x }, 2))
+    out
+}
+
+fn pad_start(text: str, width: u64) -> str {
+    let out = ""
+    let mut_len = text.len()
+    while mut_len < width {
+        out.push(" ")
+        mut_len = mut_len + 1
+    }
+    out.push(text)
+    out
+}
+
+fn pad_end(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+fn ci_money(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        signed_usd(v)
+    } else {
+        "n/a"
+    }
+}
+
+fn ci_plain(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        fixed(v, 2)
+    } else {
+        "n/a"
+    }
+}
+
+fn row_lines(mut out: str, r: Row) {
+    let line = "  "
+    line.push(pad_end(r.config, 18))
+    line.push(pad_start(signed_usd(r.netPnlUsd), 11))
+    line.push(pad_start(signed_usd(r.feesUsd), 11))
+    line.push(pad_start(signed_usd(r.ilUsd), 11))
+    line.push(pad_start(int_text(r.rebalances), 7))
+    line.push(pad_start(pad_join(fixed(r.winRatePct, 1), "%"), 7))
+    line.push(pad_start(fixed(r.sharpe, 2), 8))
+    line.push(pad_start(pad_join_ints(r.admits, r.enterAttempts, "/"), 9))
+    line.push("  ")
+    line.push(r.rejects)
+    push_line(mut out, line)
+}
+
+fn pad_join(value: str, suffix: str) -> str {
+    let out = value.clone()
+    out.push(suffix)
+    out
+}
+
+fn pad_join_ints(left: f64, right: f64, sep: str) -> str {
+    let out = int_text(left)
+    out.push(sep)
+    out.push(int_text(right))
+    out
+}
+
+fn ci_lines(mut out: str, r: Row) {
+    let line = "  ci "
+    line.push(pad_end(r.config, 18))
+    line.push(" net ")
+    line.push(ci_money(r.netPnlCi.point))
+    line.push(" [")
+    line.push(ci_money(r.netPnlCi.low))
+    line.push(", ")
+    line.push(ci_money(r.netPnlCi.high))
+    line.push("]  pf ")
+    line.push(ci_plain(r.profitFactorCi.point))
+    line.push(" [")
+    line.push(ci_plain(r.profitFactorCi.low))
+    line.push(", ")
+    line.push(ci_plain(r.profitFactorCi.high))
+    line.push("]")
+    push_line(mut out, line)
+}
+
+fn option_metric(value: Option<f64>, kind: u64) -> str {
+    if value is .Some(v) {
+        if kind == 1 {
+            signed_usd(v)
+        } else if kind == 2 {
+            let out = fixed(v, 1)
+            out.push("%")
+            out
+        } else {
+            fixed(v, 2)
+        }
+    } else {
+        "n/a"
+    }
+}
+
+fn walk_forward_lines(mut out: str, w: Option<WalkForward>) {
+    if w is .Some(wf) {
+        let line = "  walk-forward selected="
+        line.push(wf.selectedConfig)
+        line.push(" split=")
+        line.push(int_text(wf.splitIndex))
+        line.push(" train=")
+        line.push(int_text(wf.trainTicks))
+        line.push(" test=")
+        line.push(int_text(wf.testTicks))
+        push_line(mut out, line)
+        let detail = "    train "
+        detail.push(option_metric(wf.trainNetPnlUsd, 1))
+        detail.push("  oos ")
+        detail.push(option_metric(wf.testNetPnlUsd, 1))
+        detail.push("  oos win ")
+        detail.push(option_metric(wf.testWinRatePct, 2))
+        detail.push("  oos sharpe ")
+        detail.push(option_metric(wf.testSharpe, 3))
+        push_line(mut out, detail)
+    } else {
+        push_line(mut out, "  walk-forward none")
+    }
+}
+
+fn stress_lines(mut out: str, rows: Vec<StressRow>) {
+    let head = "  stress grid ("
+    std.text.push_u64(mut head, rows.len())
+    head.push(")")
+    push_line(mut out, head)
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let line = "    "
+        line.push(pad_end(row.scenario, 22))
+        line.push(" net ")
+        line.push(signed_usd(row.netPnlUsd))
+        line.push("  pf ")
+        line.push(option_metric(row.profitFactor, 3))
+        push_line(mut out, line)
+    }
+}
+
+/// The whole summary: header block, the configuration table, the CIs, the walk-forward
+/// split, and the stress grid.
+pub fn render(s: Summary) -> str {
+    let out = ""
+    let pool = "pool     "
+    pool.push(s.pool)
+    push_line(mut out, pool)
+    let source = "source   "
+    source.push(s.source)
+    push_line(mut out, source)
+    let days = "days     "
+    days.push(int_text(s.days))
+    days.push("  ticks ")
+    days.push(int_text(s.tickCount))
+    push_line(mut out, days)
+    let best = "best     "
+    best.push(s.bestConfig)
+    push_line(mut out, best)
+    push_line(mut out, "")
+    let header = "  "
+    header.push(pad_end("config", 18))
+    header.push(pad_start("net pnl", 11))
+    header.push(pad_start("fees", 11))
+    header.push(pad_start("il", 11))
+    header.push(pad_start("rebal", 7))
+    header.push(pad_start("win %", 7))
+    header.push(pad_start("sharpe", 8))
+    header.push(pad_start("admits", 9))
+    header.push("  rejects")
+    push_line(mut out, header)
+    for i in 0..s.rows.len() {
+        row_lines(mut out, s.rows[i])
+    }
+    push_line(mut out, "")
+    for i in 0..s.rows.len() {
+        ci_lines(mut out, s.rows[i])
+    }
+    push_line(mut out, "")
+    walk_forward_lines(mut out, s.walkForward)
+    push_line(mut out, "")
+    stress_lines(mut out, s.stressGrid)
+    let report = ""
+    report.push(out[0..out.len() - 1])
+    report
+}
+
+pub fn run(text: str) -> Option<str> {
+    let summary = try {
+        std.json.decode<Summary>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(summary))
+}

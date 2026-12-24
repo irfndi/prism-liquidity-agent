@@ -529,6 +529,13 @@ const FRAME_FAMILIES: ReadonlyArray<FrameFamily> = [
     golden: (name) => `frame-${name}.txt`,
     fixtures: ["full", "empty"],
   },
+  {
+    id: "backtest-summary",
+    subcommand: "backtest-summary",
+    dir: join(PACKAGE_DIR, "golden/backtest-summary"),
+    golden: (name) => `frame-${name}.txt`,
+    fixtures: ["full", "minimal"],
+  },
 ];
 
 function frameDiffs(bin: string, family: FrameFamily): Diff[] {

@@ -1,0 +1,19 @@
+pool     PoolSolUsdc1111111111111111111111111111111111
+source   replay
+days     30  ticks 8640
+best     default
+
+  config                net pnl       fees         il  rebal  win %  sharpe   admits  rejects
+  default              +$123.45   +$200.50    -$80.25     12  58.3%    1.25    42/60  tvl-low:12 holders-low:6
+  loose                  -$4.05    +$90.00    -$30.00      3  33.4%    0.10    10/60  tvl-low:50
+
+  ci default            net +$123.45 [-$20.00, +$260.50]  pf 1.80 [0.90, 3.10]
+  ci loose              net -$4.05 [n/a, n/a]  pf n/a [n/a, n/a]
+
+  walk-forward selected=default split=4320 train=4320 test=4320
+    train +$180.00  oos -$12.00  oos win 40.0%  oos sharpe 0.35
+
+  stress grid (3)
+    1x-base/fee-0%         net +$90.00  pf 1.40
+    2x-stress/fee-25%      net +$40.50  pf 1.10
+    3x-severe/fee-50%      net -$30.25  pf n/a

@@ -22,6 +22,8 @@ on:
       - "cli/tui.tsx"
       - "cli/scan-diag.ts"
       - "cli/fixed.ts"
+      - "ops/backtest/summary.ts"
+      - "ops/backtest/reporting.ts"
       - "docs/blood-migration.md"
   workflow_dispatch:
   schedule:
@@ -102,6 +104,7 @@ jobs:
         run: |
           bun --conditions=browser run scripts/blood/tui-frame.tsx --write
           bun run scripts/blood/scan-diag-frame.ts --write
+          bun run scripts/blood/backtest-summary-frame.ts --write
           git diff --exit-code native/blood/golden/
 
       - name: Blood kernels check + test + lint

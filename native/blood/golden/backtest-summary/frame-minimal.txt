@@ -1,0 +1,13 @@
+pool     PoolEmpty000000000000000000000000000000000000
+source   synthetic
+days     7  ticks 2016
+best     default
+
+  config                net pnl       fees         il  rebal  win %  sharpe   admits  rejects
+  default                +$0.00     +$0.00     +$0.00      0   0.0%    0.00      0/0  -
+
+  ci default            net n/a [n/a, n/a]  pf n/a [n/a, n/a]
+
+  walk-forward none
+
+  stress grid (0)

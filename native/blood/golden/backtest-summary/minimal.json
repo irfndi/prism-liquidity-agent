@@ -1,0 +1,27 @@
+{
+  "pool": "PoolEmpty000000000000000000000000000000000000",
+  "source": "synthetic",
+  "days": 7,
+  "tickCount": 2016,
+  "bestConfig": "default",
+  "rows": [
+    {
+      "config": "default",
+      "netPnlUsd": 0.0,
+      "feesUsd": 0.0,
+      "ilUsd": 0.0,
+      "rebalances": 0,
+      "winRatePct": 0.0,
+      "sharpe": 0.0,
+      "admits": 0,
+      "enterAttempts": 0,
+      "rejects": "-",
+      "exitWinRates": "-",
+      "avgHoldHours": "-",
+      "netPnlCi": { "point": null, "low": null, "high": null },
+      "profitFactorCi": { "point": null, "low": null, "high": null }
+    }
+  ],
+  "walkForward": null,
+  "stressGrid": []
+}
