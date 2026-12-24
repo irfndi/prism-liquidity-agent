@@ -367,6 +367,32 @@ export interface AppConfigStrategy {
   /** Cooldown for a consecutive-loss trip (default: reuses
    *  POOL_PNL_KILL_SWITCH_COOLDOWN_MS). */
   readonly poolPnlKillSwitchConsecCooldownMs?: number;
+  /**
+   * Pool realized-loss memory ENTER gate (PRIS-18 ledger proposal 2,
+   * `POOL_LOSS_MEMORY_GATE_ENABLED`, default false = off). Refuses an ENTER on
+   * a pool that has ANY prior PRICED losing close, persisting past the
+   * existing 48h cooldown. NULL realized never counts as a loss.
+   */
+  readonly poolLossMemoryGateEnabled?: boolean | undefined;
+  /**
+   * UTC session ENTER gate (PRIS-18 ledger proposal 1,
+   * `ENTRY_UTC_SESSION_GATE_ENABLED`, default false = off). Refuses new ENTERs
+   * opened inside the UTC hour window [start, end); default window is
+   * 00:00-08:00 UTC (63 ledger closes net -$32.77 vs +$11.45 outside).
+   */
+  readonly entryUtcSessionGateEnabled?: boolean | undefined;
+  /** UTC session window start hour [0,23] (default 0; window crosses midnight
+   *  when start > end, and 0/8 blocks 00:00-08:00 UTC). */
+  readonly entryUtcSessionStartHour?: number | undefined;
+  /** UTC session window end hour [0,24] (default 8; end 24 runs to midnight). */
+  readonly entryUtcSessionEndHour?: number | undefined;
+  /**
+   * Loss-cap ordering guard (PRIS-18 ledger proposal 3,
+   * `EXIT_LOSS_CAP_ORDER_GUARD_ENABLED`, default false = off). When on, a
+   * position breaching the position-loss cap exits through the cap branch
+   * BEFORE the drift-volatility branch in Phase 2.
+   */
+  readonly exitLossCapOrderGuardEnabled?: boolean | undefined;
 
   /** Master switch for periodic LM farm reward claims (Wave 8). Default true;
    *  scoring stays farm-aware regardless — this only gates on-chain claims. */

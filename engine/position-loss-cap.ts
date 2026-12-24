@@ -72,3 +72,28 @@ export function positionLossCapReasoning(input: PositionLossCapInput): string {
   const lossPct = input.depositedUsd > 0 ? (-pnl / input.depositedUsd) * 100 : 0;
   return `[position-loss-cap] mark PnL $${pnl.toFixed(2)} (${lossPct.toFixed(1)}% of deposit) ≤ -${(pct * 100).toFixed(0)}% floor`;
 }
+
+/**
+ * Loss-cap ordering guard (PRIS-18 ledger proposal 3): when a position
+ * breaches the loss cap, the cap branch must win over the drift-volatility
+ * branch at the same decision point. Phase 1 already checks the cap before
+ * Phase 2's volatility exit, but a skipped/unfresh Phase 1 mark left the
+ * volatility branch able to emit a confidence-0.8 exit on a position the cap
+ * owned (the -$13.04 SOL/HYPE volatility close realized -69% of deposit).
+ * A blind/unpriceable mark keeps the volatility verdict (never fabricate a
+ * cap breach from a stale mark).
+ */
+export interface PreVolatilityExitInput extends PositionLossCapInput {
+  readonly markUsable: boolean;
+}
+
+export type PreVolatilityExit =
+  | { readonly kind: "loss-cap"; readonly reasoning: string }
+  | { readonly kind: "volatility" };
+
+export function capExitBeforeVolatility(input: PreVolatilityExitInput): PreVolatilityExit {
+  if (input.markUsable && isPositionLossCapBreached(input)) {
+    return { kind: "loss-cap", reasoning: positionLossCapReasoning(input) };
+  }
+  return { kind: "volatility" };
+}

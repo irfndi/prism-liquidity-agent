@@ -396,6 +396,32 @@ export function loadStrategySection(
       30 * 24 * 60 * 60 * 1000,
     );
 
+    // ─── PRIS-18 ledger gates (opt-in, default off) ──────────────────────────
+    // Pool realized-loss memory: refuse ENTER on a pool with ANY prior priced
+    // losing close (persists past the 48h cooldown; NULL realized never counts).
+    const poolLossMemoryGateEnabled = yield* validatedBoolean(
+      "POOL_LOSS_MEMORY_GATE_ENABLED",
+      false,
+    );
+    // UTC session gate: refuse ENTERs opened inside the configured UTC hour
+    // window (default 00:00-08:00 UTC).
+    const entryUtcSessionGateEnabled = yield* validatedBoolean(
+      "ENTRY_UTC_SESSION_GATE_ENABLED",
+      false,
+    );
+    const entryUtcSessionStartHour = yield* validatedNumber(
+      "ENTRY_UTC_SESSION_START_HOUR",
+      0,
+      0,
+      23,
+    );
+    const entryUtcSessionEndHour = yield* validatedNumber("ENTRY_UTC_SESSION_END_HOUR", 0, 8, 24);
+    // Loss-cap ordering guard: cap branch preempts the drift-volatility branch.
+    const exitLossCapOrderGuardEnabled = yield* validatedBoolean(
+      "EXIT_LOSS_CAP_ORDER_GUARD_ENABLED",
+      false,
+    );
+
     // ─── F6: Paper-trading validation period ────────────────────────────────────
     const paperValidationMinDays = yield* validatedNumber("PAPER_VALIDATION_MIN_DAYS", 0, 7);
     const paperValidationEnforce = yield* validatedBoolean("PAPER_VALIDATION_ENFORCE", false);
@@ -770,6 +796,11 @@ export function loadStrategySection(
         poolPnlKillSwitchCooldownMs,
         poolPnlKillSwitchMaxConsecLosses,
         poolPnlKillSwitchConsecCooldownMs,
+        poolLossMemoryGateEnabled,
+        entryUtcSessionGateEnabled,
+        entryUtcSessionStartHour,
+        entryUtcSessionEndHour,
+        exitLossCapOrderGuardEnabled,
         farmRewardsEnabled,
         ataRentReclaimEnabled,
         reconcileAdoptExternalPositions,

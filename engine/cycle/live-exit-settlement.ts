@@ -9,6 +9,8 @@ import { addBoundedSet } from "../bounded-collections.js";
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { PositionCloseError } from "../errors.js";
+import { exitReasonTag } from "../exit-reason.js";
+import { exitQuoteVsMark } from "../exit-quote-mark.js";
 import { accumulateSolFlow, solFlowValue } from "../sol-flows.js";
 import { persist, persistExitRugBlocks, recordSignalOutcomeIfKnown } from "../execution-helpers.js";
 import {
@@ -408,6 +410,27 @@ function tombstoneReapedEmpty(
       String(Date.now() + EMPTY_REAP_REDISCOVERY_COOLDOWN_MS),
     ),
   );
+}
+
+/** Log realized exit proceeds vs the decision-time mark for overshoot measurement. */
+function logExitQuoteVsMark(
+  decision: AgentDecision,
+  pos: PositionRecord,
+  exitResultData: LiveExitResultData | null,
+  realizedPnlUsd: number | null,
+): void {
+  const exitQuoteUsd = exitResultData?.withdrawnUsd ?? null;
+  const gap = exitQuoteVsMark(pos.currentValueUsd, exitQuoteUsd);
+  logger.info("[exit-quote-vs-mark]", {
+    pool: decision.poolAddress,
+    position: pos.positionId,
+    exitTag: exitReasonTag(decision.reasoning),
+    markUsd: pos.currentValueUsd,
+    exitQuoteUsd,
+    gapUsd: gap?.gapUsd ?? null,
+    gapPct: gap?.gapPct ?? null,
+    realizedPnlUsd,
+  });
 }
 
 /** Warn + memory-flag an EXIT that closed without USD pricing. */
@@ -866,6 +889,7 @@ export function settleLiveExitAttribution(
       liveExitSolPrices(deps, pos),
     );
     const realizedPnlUsd = computed.realizedPnlUsd;
+    logExitQuoteVsMark(decision, pos, exitResultData, realizedPnlUsd);
     // Credit the sweep after the compute (see the helper): it is the only
     // writer of the fee/reward cumulatives on this path.
     yield* recordExitSweepEvents(deps, decision, pool, pos, exitResultData, now);
@@ -1030,6 +1054,7 @@ export function finalizeLiveExitLedger(
   // value this" from "we valued it and it was zero".
   const overheadUnknown = exitOverheadUnknown(pos, exitResultData?.isEmptyReap ?? false);
   return Effect.gen(function* () {
+    logExitQuoteVsMark(decision, pos, exitResultData, realizedPnlUsd);
     // Persist the credited cumulatives onto the (still-open) row, THEN
     // close — closePosition runs last so the savePosition upsert (which
     // writes closed_at) cannot resurrect the row; it sets closed_at +

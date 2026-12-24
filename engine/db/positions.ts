@@ -451,6 +451,14 @@ interface PositionStore {
     },
     Error
   >;
+  readonly getLatestPoolLosingClose?: (poolAddress: string) => Effect.Effect<
+    {
+      readonly positionId: string;
+      readonly realizedPnlUsd: number;
+      readonly closedAt: number;
+    } | null,
+    Error
+  >;
   readonly countPoolClosedEntriesOpenedOnDay: (
     poolAddress: string,
     dayStartMs: number,
@@ -988,6 +996,33 @@ export function createPositionStore(db: Database): PositionStore {
           prepTxFeesLamports,
           unpricedEntryOverheads,
           unpricedPrepFees,
+        };
+      }),
+
+    getLatestPoolLosingClose: (poolAddress) =>
+      tryDb(() => {
+        const row = queryOne<{
+          position_id: string;
+          realized_pnl_usd: number;
+          closed_at: number;
+        }>(
+          db,
+          `SELECT position_id, realized_pnl_usd, COALESCE(closed_at, paper_exited_at) AS closed_at
+               FROM positions
+               WHERE pool_address = ?
+                 AND COALESCE(closed_at, paper_exited_at) IS NOT NULL
+                 AND realized_pnl_usd IS NOT NULL
+                 AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308
+                 AND realized_pnl_usd < 0
+               ORDER BY COALESCE(closed_at, paper_exited_at) DESC, rowid DESC
+               LIMIT 1`,
+          poolAddress,
+        );
+        if (row === null || row === undefined) return null;
+        return {
+          positionId: String(row.position_id),
+          realizedPnlUsd: Number(row.realized_pnl_usd),
+          closedAt: Number(row.closed_at),
         };
       }),
 
