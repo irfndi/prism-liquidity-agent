@@ -1,5 +1,520 @@
 # Changelog
 
+## 0.21.0
+
+### Minor Changes
+
+- af12390: Deploy epochs: `prism report` can now answer "did performance drop after the
+  last deploy?" in one command, so a redeploy that changes no config still opens
+  its own epoch.
+
+  The config-history journal only opens an epoch when a non-secret config value or
+  the Prism version changes, so redeploying the same build — the most common case
+  after a fix — recorded nothing and left no boundary to compare against. Boot
+  now writes a deploy-epoch marker (`deploy_epoch:<id>` in the local metadata
+  table) when the running release identity differs from the last recorded one.
+
+  Identity is `prismVersion` + commit sha + BUNDLE sha, never the version string
+  alone: several builds ship under one frozen version while a Version Packages PR
+  is held (the live agent's 2026-12-23 deploy went out as 0.20.0 at commit
+  8dedb2a3 / bundle 6abea7c8), and keying on the version would fuse them into a
+  single epoch. A different commit, a different bundle, a version bump or a
+  rollback each open an epoch; repeated restarts of one build never split one. A
+  sha is compared only when both sides know it, so a build without metadata
+  cannot flap an epoch per boot. The commit comes from
+  `PRISM_GIT_SHA`/`COMMIT_SHA`/`GIT_SHA`, else the checkout's own `.git` (loose
+  ref, packed-refs, detached HEAD, `gitdir:` worktree pointer); the bundle sha
+  comes from the deploy's `PRISM_BUNDLE_SHA`/`BUNDLE_SHA` stamp — the only
+  evidence a bundle install without `.git` has — and `recordDeployEpoch` also
+  accepts explicit values for a deploy tool that already knows them.
+
+  `prism report` gains an additive `deployEpochs` block (`--json`) and a human
+  table: per epoch its start/end, Prism version + short commit/bundle sha,
+  closed/priced/unpriced closes with W/L/N, net realized PnL, win rate, fees
+  captured, capital-days and return per capital-day, plus the delta against the
+  previous epoch (net PnL, win rate in percentage points, return per capital-day)
+  and a `regression` flag. A closed trade is attributed to the epoch it CLOSED in
+  (the question is about results realized after a deploy) and capital-days accrue
+  only for the share of each position's lifetime overlapping the epoch window.
+  Closes with no realized PnL are counted as `unpricedTrades` and excluded from
+  PnL and win rate — never folded in as zero — an epoch with no closes reports
+  null, and trades closed before the first marker stay an explicit `pre-marker`
+  row instead of disappearing.
+
+  The regression thresholds are constants, documented at their definition and
+  echoed in the block and the human footnote: `DEPLOY_EPOCH_MIN_PRICED_TRADES` (5
+  priced closes in BOTH compared epochs — the live agent closes in the low tens
+  per day, so smaller samples are noise), `DEPLOY_EPOCH_WINRATE_DROP_PP` (10pp
+  absolute), and net PnL must fall by both `DEPLOY_EPOCH_PNL_DROP_RELATIVE` (50%)
+  and `DEPLOY_EPOCH_PNL_DROP_MIN_USD` ($5 absolute, because a $20-ticket ledger
+  turns one close into a large percentage swing). Diagnostic only: no decisor,
+  gate, sizing or execution path reads these numbers.
+
+  Checked against the real 60-day ledger export (282 rows, captain handoff
+  2026-12-23): the report cohort resolves to 180 closes / 177 priced, and the
+  epoch rollup reproduces the headline win rate and net PnL exactly (48.0%,
+  -$12.33) with the three unknown-PnL rows counted as unpriced rather than as
+  flat closes. A deploy epoch is only as good as its stamp: the deploy hook
+  should export `PRISM_BUNDLE_SHA` (or `PRISM_GIT_SHA`) so a same-version
+  redeploy is distinguishable.
+
+- d429659: feat(gates): measure fee yield against realised bin volatility, and gate ENTERs on it (off by default).
+
+  `feeIlRatio` prices fees against the recent price DRIFT, so a pool that is violently volatile while
+  ending its sampling window flat reads as cheap risk — and the 2026-12-23 losses were exactly the
+  "strong fee/loss ratio, next leg down" class. This adds the measurement that was missing:
+
+  - `engine/fee-volatility.ts` turns the per-cycle active-bin series into a per-step return σ, scales it
+    to the expected hold with random-walk √t, and prices the IL of a one-sigma adverse move through the
+    engine's own IL curve plus its bin-concentration multiplier. The result is a fee-to-IL ratio over the
+    hold, using MEASURED (datapi) fees only.
+  - `[fee-volatility]` logs that ratio for every evaluated normal-lane pool, so the calibration data the
+    threshold needs starts accruing now (it does not exist in the 60-day ledger: no entry-time fee APR
+    and no σ are recorded there).
+  - `[fee-volatility-gate]` rejects an ENTER when the ratio falls below the floor — with
+    `FEE_VOLATILITY_GATE_ENABLED` **false by default**, so today's behaviour is unchanged until a floor
+    is set from forward data. `FEE_VOLATILITY_MIN_RATIO` defaults to `1` (the mathematical break-even,
+    explicitly not a calibrated number) and `FEE_VOLATILITY_HOLD_MS` to 1 h (the ledger's median hold is
+    93.5 min).
+
+  Unknown inputs fail open: short bin history, unmeasurable σ, zero IL risk, and any non-measured fee
+  source. `impermanentLossFraction` and `computeConcentrationMultiplier` are now exported from
+  `engine/strategy-service.ts` so the screen and the existing `feeIlRatio` share one IL model.
+
+- 8dedb2a: fix(strategy): cool a pool for 12h after a loss-cap exit, and arm the consecutive-loss breaker at 2.
+
+  Field basis (2026-12-23, server DB, all times UTC): Cheese/SOL closed three times at its −10% cap
+  (12-23 05:16, 15:01) and SAPLING/SOL twice, and the engine re-entered each pool 2h20m–4h later because
+  a loss-cap exit only armed the generic `MIN_REENTRY_COOLDOWN_MS` (2h) churn throttle. Both tokens were
+  still falling, so every re-entry rode the next leg down (−$4 to −$6 per round). Exits and the pool
+  level breaker worked; the gap was the _re-entry window_ after a capital-protection stop.
+
+  - **`LOSS_CAP_COOLDOWN_MS`** (new, default `43200000` = 12h, `0` disables): a `[position-loss-cap]`
+    EXIT — the hard stop that closes a position at `MAX_POSITION_LOSS_PCT` — now classifies as its own
+    `loss-cap` cooldown trigger (`engine/cooldown.ts`, `classifyExitCooldownTrigger`) and arms that
+    duration instead of the 2h churn throttle. It merges with any existing cooldown by max horizon, never
+    advances the OOR escalation counter, and falls back to `MIN_REENTRY_COOLDOWN_MS` when disabled.
+  - **`POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES` default 0 → 2**: the per-pool consecutive-loss breaker is
+    now armed by default (independent of `POOL_PNL_KILL_SWITCH_ENABLED`, `0` still disables it). On the
+    2026-12-23 evidence a limit of 2 would have stopped both pools one losing round earlier (~$10
+    saved), and its cooldown still defaults to the trailing-sum `POOL_PNL_KILL_SWITCH_COOLDOWN_MS`
+    (48h). The native `prismd` parse-or-default constant is aligned.
+
+  Both are pure cooldown/breaker changes: no ENTER/EXIT threshold, sizing or risk gate is touched.
+  `docs/environment.md` documents the new knob and the new default.
+
+- f17483f: LP-score lever report: `prism report` now emits `lpScore.levers.{usd,sol}`, an additive,
+  explicitly non-official audit of the five Fabriq-shaped dimensions. For each dimension it reports
+  Prism's own v2 score next to Fabriq's reported number, the missing points against the external
+  Fabriq snapshot (2026-12-23: 24/100 — profit <0.01, capital 8, fee 1, consistency 76, loss 73) and
+  the public healthy-LP example, the exact derivative of the curve (weighted points per unit of input,
+  evaluated at the level Fabriq reports so a saturating curve cannot flatten the lever), and the input
+  level the curve inverts to for the target. A ranked backlog names the real engine knob behind each
+  lever (`FEE_DECAY_EXIT_*`, `POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES`, `MAX_ENTRY_SIZE_PCT`,
+  `MIN_ENTRY_SIZE_USD`, `TRAILING_STOP_PCT`, …) and labels every item measured / heuristic /
+  speculative, with `expectedPoints` null rather than guessed when the delta is not measurable.
+
+  The five curves and their reference constants move into `engine/lp-score-curves.ts` so both the score
+  and the lever derivatives use one formula; the score itself, its cohorts and every existing report
+  field are unchanged, and nothing in the engine reads the lever block.
+
+- 2d9b0ea: feat(gates): block falling-knife ENTERs on the normal lane while the bin-drift ring is cold.
+
+  `[drift-gate]` reads the in-memory recent-bin ring, so on a cold ring (fresh process, young pool) it
+  fails OPEN and a pool already proven to be bleeding over the last day could still be admitted. The
+  normal lane now uses the same `isKnownFallingKnife` predicate the runner/launch lanes rely on, anchored
+  to the DB snapshot instead: when drift is unknown, the known ~24h snapshot change (≥ 20 h anchor span)
+  is a drop beyond the floor, and the pool carries a non-major leg, the ENTER is rejected with an audited
+  `[falling-knife-gate]` row (confidence 0, not executed).
+
+  - `NORMAL_LANE_FALLING_KNIFE_BLOCK_ENABLED` (default `true`) — the gate's own switch; `false` restores
+    the pre-gate behaviour exactly (cold-ring drift stays fail-open).
+  - `NORMAL_LANE_FALLING_KNIFE_DROP_PCT` (default `0.25`, accepted 0.01–0.9) — the drop floor, sharing
+    the runner/launch default constant.
+
+  Fail-open is preserved where it matters: an unknown change (true cold start, < 20 h anchor span) never
+  blocks, and the runner/launch lanes keep their own drift floors untouched. Field basis (2026-12-23):
+  Cheese/SOL re-entered at 05:16 — ~24 h after a loss-cap close, with the token −36 % on the day — for
+  −$4.70, an entry the 12 h pool cooldown cannot reach because the gap exceeded it.
+
+- a51211f: BREAKING: Relicense new Prism versions from MIT to the Business Source License 1.1 (`BUSL-1.1`), with `Additional Use Grant: None`. Baseline non-production use is unrestricted and remains free — including personal use, internal business evaluation, testing, research, development, and simulated paper trading. Production use (live trading with real funds, production operation by or for a business, or hosted or managed services) requires a separate commercial license from irfndi at join.mantap@gmail.com. Versions previously released under MIT remain MIT; each version first distributed under `BUSL-1.1` converts to Apache License 2.0 four years after its first distribution under this License (no later than December 22, 2030).
+- 8486a01: BREAKING: remove the idle-redeploy lane, its four config keys and `prism setup --idle-redeploy`
+
+  The per-cycle idle-capital redeploy pass is gone: the module, its candidate
+  capture, its dispatcher, its sizing profile and the `IDLE_REDEPLOY_ENABLED`,
+  `IDLE_REDEPLOY_THRESHOLD_USD`, `IDLE_REDEPLOY_MAX_SIZE_USD` and
+  `IDLE_REDEPLOY_MAX_SIZE_PCT` keys, plus `prism setup --idle-redeploy`.
+  `capitalEfficiency.deploymentPlan.idleRedeployEnabled` stays present in
+  envelope v1 as `null` (v1 may only add fields, so the field is retired rather
+  than deleted). The keys are now RETIRED rather than unknown: a profile or a
+  previously signed config pack that still carries one is diagnosed as retired
+  and dropped at install, never rejected as malformed.
+
+  Measured: a 15-minute paper arm on `main` with the flag on and the threshold at
+  0 produced 49 lane rows — 39 `skipped — max open positions reached (3/3)` and
+  10 `capped — [pool-held] Per-pool position cap reached (1/1)` — and zero
+  dispatches. Those two refusals are mutually exclusive states of the same pool,
+  so at the shipped caps the lane's dominant path could not dispatch; its other
+  capture paths (after an allocation rejection, after a normal ENTER) never
+  produced an entry in the measured window either.
+
+  Removal is behaviour-neutral for every other ENTER lane: the shared execution
+  tail, the risk gates, allocation and the multi-position machinery are
+  untouched, and an A/A arm (flag off on `main` vs this branch) landed the same
+  three positions at the same sizes and the same deployed capital in both arms.
+
+- 2d8e940: feat(rpc): give every RPC endpoint its own budget, pace and health duty cycle
+
+  One profile-level spacing was charged to EVERY configured endpoint, so a
+  three-endpoint pool ran at three times the profile's rate and each provider was
+  overshot by the number of legs. Dispatch also preferred the first configured leg
+  while it was healthy, so under a per-provider limit one host absorbed the profile
+  and the others sat idle. Measured on this box (three keyless providers, each with
+  its own 20 request/min limit, 240 s windows) in docs/rpc-endpoint-budgets.md.
+
+  - Each endpoint now carries its own budget: its share of the profile allowance
+    (equal split, or a provider's own published limit via RPC_ENDPOINT_BUDGETS),
+    its own spacing, its own 24h window and a health duty cycle. The transport
+    pacer reads the endpoint's spacing per reservation, so a 429 halves that
+    endpoint's duty and widens only its spacing: the profile sheds a throttled leg
+    instead of re-hammering it, and a clean dispatch walks the duty back up.
+  - Selection picks the healthiest endpoint that has budget (earliest feasible
+    slot, then higher duty, then the rotation cursor) instead of the first leg.
+  - A spent allowance fails the dispatch closed: no unpaced traffic, no silent
+    overshoot. With every leg spent the pool returns the existing
+    CircuitBreakerOpenError, so callers keep their fail-open handling.
+  - The sum of per-endpoint allowances can never exceed RPC_REQUESTS_PER_DAY —
+    scaling is applied and warned when a per-endpoint list outspends the profile.
+  - A degraded-RPC window is now visible to the audit and the operator: the cycle
+    heartbeat carries rpc429s, rpcFailovers and rpcBudgetExhausted, a degraded
+    cycle logs an RPC degraded window warning with its cycleId, and `prism status`
+    (plus the JSON/MCP/HTTP read model) reports the same counters and an
+    `rpcDegraded` flag, so a decision recorded under that cycleId is
+    distinguishable from one taken with every leg available.
+  - The per-endpoint policy is re-derived from the live config on every
+    reservation, so a SIGHUP reload applies the new allowance and spacing from the
+    next dispatch while preserving each leg's spent total, window and health.
+
+- 894483c: feat(rpc): pace every dispatch at the transport and derive the spacing from a per-profile request budget
+
+  Concurrent profiles on one host share a provider's per-IP quota and nothing in the
+  engine could bound its own rate. Measured on this box (two paper arms against one
+  keyless endpoint, per-IP 30 request/min window): 40.4 requests/min combined, 23 % of
+  attempts refused, 2.6× the provider-visible demand once refusals are retried, and
+  per-arm cycle duration 4.5× a solo run.
+
+  Root cause of the missing bound: the adapter's Effect-level pacer did not cover the
+  traffic. DLMM SDK-internal `Connection` reads bypass it — with a 6 s interval
+  configured, request gaps still measured 20–30 ms (28 of 81 requests per arm), so
+  `RPC_MIN_INTERVAL_MS` never capped what the process put on the wire.
+
+  - Pacing now reserves its slot at the `Connection` fetch, the one boundary every
+    dispatch crosses (the dynamic priority-fee estimate, which is a plain JSON-RPC
+    POST rather than a `Connection` read, now reserves into the same slot state), and
+    is metered underneath as before. The Effect-level hook remains as a courtesy
+    pre-wait and no longer double-consumes a slot.
+  - A reservation observes its caller's cancellation: an already-aborted dispatch
+    takes no slot, and one aborted while queued hands its slot back, so a timed-out
+    operation cannot borrow rate budget from later calls. Waiters re-check the slot
+    when they wake instead of claiming it when they arrive, so an event-loop stall
+    cannot release several dispatches into the same instant.
+  - Pacing queue time is discounted from the request attempt deadline: a compound
+    read (one logical operation, several dispatches) is bounded by 15 s of network
+    time instead of by its own queue. Measured at the shipped default (250 ms), a
+    4-dispatch wallet position read queues 750 ms and keeps ~14,250 ms of headroom;
+    at 14,400/day the same read queues 18 s and previously expired before its fourth
+    dispatch. The attempt timeout itself is unchanged.
+  - `RPC_REQUESTS_PER_DAY` (default 0 = off) states a profile's share of the quota;
+    the derived spacing (`86400000 / allowance`) is clamped up with the explicit
+    interval, so a budget can only slow traffic down. Like the interval, the
+    allowance is per configured endpoint. Spacings above 7.5 s still warn, because one
+    compound read's dispatches then queue longer than a whole attempt. Both knobs are
+    hot-reloadable and take effect on the next dispatch.
+  - Shedding was measured and rejected: skipping the new-pool tail on a spent allowance
+    cut 88 % of the scan coverage for 12 % fewer attempts, because a cycle's fixed work
+    dominates its per-pool work. The budget buys rate, never coverage.
+
+### Patch Changes
+
+- eec2cec: Order the positionless candidate tail by measured fee APR
+
+  A cycle evaluates its candidate tail in discovery order and a 3-slot book
+  fills from the first three admissible rows, so a measured-hot pool further
+  down the tail is never reached: measured 2026-12-23, a 746.7 % APR pool was
+  refused 59 times in 20 minutes by `[alloc-gate] Max open positions reached
+  (3/3)` while the book held three lower-yield normal positions.
+
+  `engine/scan-set.ts` now owns the ordering rule end to end: `buildActiveScanSet`
+  takes the per-pool fee observations (`feeAprByPool`) and ranks the tail
+  descending by the last **measured** fee APR. Provenance lives in the module
+  (`rankableMeasuredApr`), so no call site can rank a modeled (gecko/DexScreener)
+  or fabricated (heuristic) APR, and a non-finite print is unknown. Pools with no
+  rankable print keep their discovery order at the END — an unmeasured value never
+  outranks a measured one — and ties fall back to discovery index, so the order is
+  deterministic.
+
+  The cycle-budget resume is now by POOL IDENTITY, not by index: a
+  `SCAN_CYCLE_BUDGET_MS`-truncated sweep records its unvisited remainder
+  (`positionlessPendingTail`) and the next rebuild leads with it. A positional
+  cursor was only a stable resume point while the tail was discovery-ordered —
+  with a tail re-sorted each cycle the same index names a different pool, which
+  can leave a skipped candidate unevaluated indefinitely (measured failure mode:
+  a one-evaluation budget re-evaluating `A,B,C,C,A,C,C…` and starving `B`).
+
+  Held pools still scan first. Ordering only — no lane gains a size or a posture
+  change.
+
+- 2b8bc34: feat(blood): port the pool-score integer kernels to Blood with a fixture parity gate
+
+  Stage 0 of the Blood migration (docs/blood-migration.md): Blood runs as a second
+  lane beside TypeScript and Rust, and nothing is replaced, deleted, or wired into a
+  runtime path. The pool-score penalty and final-clamp kernels now have a third
+  implementation, checked against the TypeScript oracle over a committed fixture
+  table, because Blood is pre-alpha (unaudited crypto/TLS, no backward compatibility
+  before 1.0) and only pure integer logic is safe to move.
+
+  - `native/blood/` holds the port: `pool_score_penalty_bps` keeps the same tier
+    ladder in the same order as the Lean twin and the TS implementation, and
+    `pool_score_final` the same integer-centi clamp. The four known/measured flags
+    travel in a `PenaltyInput` struct (Blood's `bool_param_flag` lint), with the
+    scalar projection unchanged.
+  - The named Lean laws (`pool_score_*` in `native/lean/PrismFormal/Laws.lean`) are
+    replayed as Blood tests, plus a property test for `penalty ≤ 10000` and
+    `final ≤ 10000` in place of the Lean `∀` bound.
+  - `native/blood/fixtures/pool-score-cases.json` carries 312 generated cases:
+    both sides of every tier threshold, worst-tier-wins combinations, and the
+    unknown-input (unmeasured fees, unknown depth, unknown age) paths.
+  - `scripts/blood/gen-pool-score-fixtures.ts` regenerates that table from the
+    TypeScript oracle, and `scripts/blood/parity.ts` (`bun run verify:blood`) gates
+    on it: it fails on a stale fixture as well as on a disagreeing row, and skips
+    with one warning when no Blood toolchain is present.
+  - `.github/workflows/blood-parity.yml` runs the gate as an OPTIONAL, non-blocking
+    job (every step `continue-on-error`, not a required check, weekly drift canary),
+    so the pre-alpha leg can never turn main red.
+  - `engine/pool-score.ts` exports the two kernels the live score path already calls
+    (`poolScorePenaltyBps`, `poolScoreFinalCenti`), so the fixture is a snapshot of
+    production behaviour and not of a test double. No behaviour changes: the score
+    path calls the same functions it did before.
+
+- fb9dbf8: feat(blood): widen the Blood parity lane to the cooldown and settlement-probe kernel families
+
+  Stage 1 of the Blood migration (docs/blood-migration.md). Still a second lane: nothing is
+  replaced, deleted, or wired into a runtime path.
+
+  - `native/blood/risk_kernels.blood` ports the OOR cooldown ladder, the escalation counter,
+    the cooldown merge (max horizon, max count, tie keeps the persisted reason) and the
+    consecutive-loss streak/trip. Its 103-row fixture comes from the live `engine/cooldown.ts`
+    and `engine/pool-pnl-kill-switch.ts`; the streak expectation is read out of the live
+    detector itself (the largest threshold it still trips on), so the rule is not reimplemented
+    in the harness.
+  - `native/blood/probe_kernels.blood` ports the settlement dyadic probe (floor chunk,
+    remainder, chunk usability, probed-size ladder) against a 76-row fixture from
+    `engine/autonomous/settlement-execution.ts`.
+  - The Blood binary now dispatches one subcommand per family (`pool-score`, `cooldown`,
+    `probe`), and `scripts/blood/parity.ts` gates every family: a stale fixture fails as well as
+    a disagreeing row. 491 rows agree; the three mutation controls (tier constant, breaker
+    comparison, chunk divisor) each turn the gate red.
+  - `native/blood/kernel_tests.blood` grows to 32 tests, replaying the Lean laws for every ported
+    family plus the property bounds.
+  - The float boundary is recorded rather than forced: `cooldown_low_yield_ms` (fee-density
+    interpolation) and `settlement_shortfall_bps` (USD-float shortfall) stay in TS/Rust because
+    the production computation is floating point and the kernels are integer.
+
+- b967d02: CLI cold start: keep the Solana SDK graph out of command groups that never touch a pool. The adapter
+  layers moved to a dedicated `cli/runtime-adapter.ts` that only the live-read commands (portfolio,
+  report, close) import statically and that `status` awaits at run time, so `cli/runtime.ts` — imported
+  by every command group — no longer drags `@meteora-ag/dlmm`, `@coral-xyz/anchor` and
+  `@solana/web3.js` into `proposals`, `mcp`, `feedback`, `resume`, `config` and friends. `status` now
+  reads its wallet/SOL delegates from `cli/lib/portfolio-state.ts` instead of `cli/portfolio.ts`, so
+  registering that group stays off the adapter graph; it still reaches `@solana/web3.js` through
+  `cli/wallet.ts` for the pubkey display line, and that exemption is recorded in the boundary check.
+
+  The status read model imports `@solana/web3.js` at the wallet-derivation call instead of module scope
+  and reports the outcome as a discriminated result: an SDK LOAD failure is no longer flattened into
+  "no wallet" and then into the `paper` wallet namespace. A live agent fails that read closed; a paper
+  agent proceeds and the model carries `walletAddressError` so the paper-scope read cannot be mistaken
+  for a deliberate paper run. Healthy derivation is unchanged: same `Keypair.fromSecretKey` →
+  `publicKey.toBase58()` address, and an unparseable key still reports no wallet without an error.
+
+  Measured on commit 7a8c2c5 (7 cold runs per case, median): `prism proposals --help` 0.56 s / 93.8 MB
+  RSS -> 0.25 s / 67.1 MB, `prism config --help` 0.51 s -> 0.26 s, `prism mcp --help` 0.53 s / 99.7 MB ->
+  0.31 s / 80.2 MB, `prism proposals` 0.62 s / 137.1 MB -> 0.38 s / 114.4 MB, `cli/runtime.ts` import
+  442 ms / 91 MB -> 249 ms / 63 MB. Engine bootstrap (`engine/program.ts`) and backtest imports are
+  unchanged — they use the SDK at cycle one by design — and `prism status --offline` is unchanged at run
+  time because its wallet and settlement reads are chain reads.
+
+  `bun run check:boundaries` now fails if a guarded cold-start root regains a static SDK import chain,
+  matching package subpaths, comment-injected imports and same-line statements while ignoring type-only
+  statements; negative controls live in `bench/import-boundaries.test.ts`, the wallet-scope decision is
+  pinned by `bench/harness-wallet-scope.test.ts`, and `bun run perf` reports the CLI graph cost next to
+  the engine probes.
+
+- 6d8ba5a: Resolve compiled inner-instruction program/account indexes against the simulated message's keys (static + address-lookup-table order) so fee-conversion and settlement swaps stop failing closed with "createAccount accounts could not be resolved" / "inner SPL token instruction could not be decoded". Verification stays fail-closed: an index that cannot be resolved is still an empty slot the verifier rejects.
+- c14338c: Fee realization is now derived, and a claimed fee can no longer be stranded.
+
+  A claimed dollar re-enters its pool only when the position's measured fee rate
+  plus its measured mark drift is positive. Both terms are the ones the engine
+  already computes for the fee-decay and yield-regression exits (the fee side is
+  the same measured rate the claim cadence and rebalance dwell derive from), read
+  over a position age of at least ten minutes. Every outcome records a
+  `[compound-gate]` audit row naming the two rates, their sum and which bound
+  decided it; an unmeasured fee rate or an unverified mark refuses and names the
+  missing term rather than reading it as zero.
+
+  Two consequences for the shipped configuration. `MIN_COMPOUND_FEES_USD` drops
+  from 0.5 to 0.05 and is now only a dust floor — at the measured accrual rates
+  the old value put the compound floor 1.4-12.9 hours away against a 90-minute
+  realized median hold, so it silenced compounding rather than gating it. And
+  `AUTO_COMPOUND_FEES=false` with `FEE_DESTINATION=compound` now converts claimed
+  fees to SOL instead of leaving them in the wallet: that combination previously
+  reached the compound branch, returned immediately because compounding was off,
+  and never reached conversion, so every claim became an idle token balance. A
+  measured non-positive gate settles to SOL the same way. This is a behaviour
+  change for any live book running the default pair of knobs.
+
+  Also fixes the accrual window behind the fee rate: a pending balance divided by
+  a window shorter than one claim poll reported an unbounded rate (a just-claimed
+  position measured about 2,000 %/h on a 5 ms window, enough to approve a compound
+  on a pool losing 8 %/h). Such a window falls through to the pool's measured fee
+  APR instead.
+
+- a415c5f: Swap caps declare the ceiling they enforce
+
+  `MAX_SWAP_SLIPPAGE_BPS` and `MAX_SWAP_PRICE_IMPACT_BPS` advertised a maximum of
+  10 000 while the code hard-caps them at 50 and 100 bps (`HARD_MAX_SWAP_*` in
+  `engine/adapter/types-and-constants.ts`). The slippage knob was clamped silently
+  in the loader (`Math.min(configured, 50)` after `validatedNumber`), so
+  `MAX_SWAP_SLIPPAGE_BPS=300` became 50 with no diagnostic at all; the impact knob
+  was clamped only at the adapter.
+
+  Both now declare their hard cap as the validated maximum, so an over-cap value
+  produces the standard out-of-range config warning naming the applied value
+  instead of silently becoming it. The effective value is unchanged for every
+  input — the loader and the adapters already clamped to these numbers, and
+  `bench/config-service.test.ts` already pinned "clamps values above 50 to the
+  hard adapter cap".
+
+- 1aaea4a: Paper entry SOL stamp: a paper ENTER no longer carries the static SOL_PRICE_USD
+  fixture as its entry SOL price, on either ENTER path. When the cycle had no
+  validated cycle SOL price the paper path stamped that config value into
+  `entry_sol_price_usd`, which contradicts the documented contract for that
+  column (it is an event-time measurement, never the config fixture) and — because
+  the SOL-denominated launch take-profit compares exit proceeds at a validated
+  live SOL price against the entry basis at the stamped entry price — turned the
+  denomination ratio into a phantom SOL move. With the shipped fixture of 150
+  against a roughly $59 market, a +15% SOL take-profit fired at a 54.6% loss.
+
+  The same invalidation now covers the identity-reuse path: `savePosition`
+  upserts with `COALESCE`, so a reused live row (same position id) kept the
+  previous entry's stamp even though the new position tracked none, and a restart
+  re-hydrated the phantom stamp. A reused row now has its stamp refreshed from
+  the validated cycle price or explicitly cleared, so a non-null
+  `entry_sol_price_usd` always describes that row's own entry. Paper matches live
+  ENTER throughout: validated price, else NULL (SOL-denominated figures stay
+  unknown). No live path changes.
+
+- 35ff79d: Record a `PNL_UNSCORED` event (with its reason) on every close `ledger-repair` cannot price, and report `unscorable` counts in the repair output, so an unpriced `realized_pnl_usd` is attributable instead of silently NULL. `ledger-repair --mark-unscorable` is apply-only and idempotent; no scoring maths or schema changes.
+- 166aea7: fix(errors): name the real failure on swap, rebalance and fee-conversion errors instead of `[object Object]`.
+
+  Solana reports on-chain failures as plain objects (`{ InstructionError: [2, { Custom: 6001 }] }`),
+  and the old formatter fell back to `String(value)` for anything that was not an `Error`, so a failed
+  atomic rebalance logged `Failed to atomically rebalance position: [object Object]` and a failed fee
+  conversion logged the generic `swapToken failed: …`. `engine/errors.ts` now renders a non-Error
+  failure structurally (bounded JSON, prototype tag when unserializable) through `errorDetailText`, and
+  `underlyingErrorMessage` walks the `.cause` chain preferring the deepest readable detail — an Error
+  message or that structural form — so the rebalance path, the fee-conversion legs
+  (`claims-and-rewards`, `live-claim-fees`), the ENTER wrapper, the swap quote/confirm wrappers and the
+  rebalance-simulation warning all carry the actual cause.
+
+  Swap simulation failures also carry the simulation's program log tail (`programLogTail` keeps the last
+  lines and drops compute-unit/return trailers): `Swap simulation failed: {"InstructionError":[…]}; logs:
+  Program log: AnchorError … / … failed: custom program error: 0x1771`. The confirmation path renders a
+  structured `TransactionError` the same way instead of `[object Object]`. Message text for Errors keeps
+  its `ErrorName: message` shape, so existing operator regexes and tests are unaffected.
+
+- e9988d5: Replay parity for the AX-X pool cooldown and consecutive-loss breaker, so cooldown policy can be
+  measured offline before it ships. The replay kernel had no cooldown model and no position loss-cap
+  exit at all, so `LOSS_CAP_COOLDOWN_MS` (#809) could only be argued from the closed-row ledger.
+
+  `ops/backtest/cooldowns.ts` models the arm/merge/block sequence over the engine's own
+  `computeCooldownForExit` (no second copy of the duration math): an EXIT arms the cooldown its live
+  trigger class deserves (loss-cap, OOR with its repeat escalation, low-yield), the generic re-entry
+  throttle arms on every exit, and a per-pool consecutive-loss streak arms the breaker cooldown at the
+  Nth priced loss and resets on a priced win or flat. Blocks merge by max horizon and never shorten an
+  active block, matching the live persisted cooldown. The driver arms on EXIT and rejects a cooled
+  ENTER with an audited `[cooldown]` census tag instead of a phantom hold.
+
+  The replay kernel also gained the age-free `[position-loss-cap]` EXIT (`--max-position-loss-pct`,
+  live default 0.35, absent = off) with live confidence and the shared
+  `isPositionLossCapBreached`/`positionLossCapReasoning` helpers, because a loss-cap cooldown knob with
+  no loss-cap exit would be dead. Every new duration defaults to 0, so an unconfigured replay keeps its
+  previous close sequence exactly.
+
+  `bench/backtest-cooldowns.test.ts` pins the model (defaults, trigger mapping, max-horizon merge, OOR
+  escalation, breaker trip/reset) and measures the #809 counterfactual on the recorded 2026-12-22/23
+  window: `handoffs/lp-ledger/2026-12-23.json` Cheese/SOL + SAPLING/SOL closed 6 times for −$24.80 net,
+  and the shipped 12h loss-cap cooldown blocks the two re-entries that sit inside it, leaving 4 closes
+  and −$15.12 (−$9.68 avoided). That fixture is a LEDGER replay of the recorded open/close times, not a
+  tick replay: real ticks for the window are not available offline. A separate synthetic tick series
+  asserts the kernel wiring (cooldown rejections and fewer closes).
+
+- 01a49dc: Retire the dead Pyth config surface
+
+  `PYTH_ENABLED`, `PYTH_MAX_STALENESS_MS`, `PYTH_BASE_URL` and `PYTH_API_KEY` were
+  read into `AppConfig` and consumed by nothing: `rg '\bpythEnabled\b' engine cli
+  ops` matched only the loader and the type declaration, and the Pyth module takes
+  its staleness and endpoint from per-call options rather than from config. The
+  two CLI price-repair paths already read `PYTH_API_KEY`/`PYTH_BASE_URL` straight
+  from the process environment (`.env` is loaded into it), so they keep working
+  unchanged.
+
+  The four reads and their `AppConfig` fields are deleted and the names move to
+  `RETIRED_CONFIG_KEYS`, so an existing `.env`, profile or DB sidecar carrying one
+  now gets the retired-key diagnostic (`retired and ignored — safe to delete`)
+  instead of silence. `docs/config-audit.md` records the evidence for this and for
+  every other knob on the surface.
+
+- 02661a0: **Contended ENTER slots are allocated to the higher-expectancy lane instead of the first mover — a
+  reachability and correctness fix. Measured on the branch's own A/B it did NOT raise expectancy in a
+  20-minute window (fee capture per dollar-hour 0.109 % → 0.095 %, deposit-weighted mix APR 2083 % →
+  1878 %); read the numbers before treating it as an improvement.**
+
+  At a 3-slot book the normal lane took every slot in the first scan cycle, so the launch/runner lane
+  arrived at a full portfolio and was refused on every later cycle: 59 `[alloc-gate] Max open positions
+  reached (3/3)` refusals in 20 minutes for a **746.7 % APR** pool while the book held three lower-yield
+  normal positions (lane mix 3 normal / 0 launch). The lane was not merely full, it was unreachable: the
+  runner confirmation ring re-served one measured print for a whole universe-refresh interval, so
+  `MARKET_SCAN_RUNNER_CONFIRM_CYCLES` could not be satisfied at scan cadence.
+
+  - `engine/cycle/runner-slot-claim.ts` resolves a contested slot: the normal lane defers a
+    runner-qualified pool whose confirmation window is still open (`[runner-defer]`) and never consumes
+    the LAST free slot while another pool's runner claim is open (`[slot-hold]`). Both rows name the
+    measured APR, the runner floor and the slot clamp that bound the decision.
+  - Claims are derived, not configured: only a positionless pool inside the runner ADMISSION scope with
+    a datapi-provenanced APR (the last scan's measured print, or a universe-refresh row whose
+    `statsSource` is `datapi`) can claim. Modeled gecko/heuristic fees, held pools and pools outside the
+    runner scope never reserve a slot; the path is inert with `MARKET_SCAN_RUNNER_ENABLED` off and
+    releases as soon as the launch lane has had its chance with the pool.
+  - A pool already measuring at/above the runner floor takes a detail read instead of the reused
+    discovery row, so its APR ring advances on scan cadence (measured: 1 ring entry across 59 cycles
+    before, 4 entries in 21 cycles after). The discovery row's blacklist verdict is preserved on that
+    path, and a failed forced read keeps the cached row rather than losing the measured stats.
+
+- 1d7d983: Derive the GoPlus token-risk cache TTL from Jupiter's
+
+  The token-risk overlay had two freshness knobs for one question — a mint's risk
+  verdict — both defaulting to 30 minutes. `GOPLUS_TOKEN_RISK_CACHE_TTL_MIN` now
+  defaults to `JUPITER_TOKEN_RISK_CACHE_TTL_MIN` instead of a separate pinned
+  constant, so the overlay has one cache lifetime to reason about.
+
+  `GOPLUS_TOKEN_RISK_CACHE_TTL_MIN` keeps working as an explicit override for this
+  release: setting it is honoured, reported by the config warnings as an override,
+  and the variable is removed next release. An invalid value (non-integer, below
+  1. warns and falls back to the derived TTL rather than to a guess.
+
+  No trading behaviour changes: with both keys unset the effective TTLs are the
+  same 30 minutes as before.
+
 ## 0.20.0
 
 ### Minor Changes
