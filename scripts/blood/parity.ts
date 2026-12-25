@@ -64,6 +64,8 @@ import { walletReserve } from "./parity-wallet-reserve.js";
 import { entryBand } from "./parity-entry-band.js";
 import { policyGuards } from "./parity-policy-guards.js";
 import { runnerGuards } from "./parity-runner-guards.js";
+import { exitTaGuards } from "./parity-exit-ta-guards.js";
+import { opsMarketGuards } from "./parity-ops-market-guards.js";
 import {
   compareUsdMicroTimes,
   usdAboveScaledThreshold,
@@ -1852,6 +1854,8 @@ const FAMILIES = [
   entryBand,
   policyGuards,
   runnerGuards,
+  exitTaGuards,
+  opsMarketGuards,
 ];
 
 function hasBlood(): boolean {

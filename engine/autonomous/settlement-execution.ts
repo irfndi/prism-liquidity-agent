@@ -251,6 +251,31 @@ export function isUsableProbeChunk(
   return chunkAtomic > 0n && chunkAtomic < amountAtomic && chunkAtomic !== previous;
 }
 
+type DyadicProbeOutcome = "failed" | "breaching" | "withinCap";
+
+export interface DyadicProbeAttempt<T> {
+  readonly chunkAtomic: bigint;
+  readonly outcome: DyadicProbeOutcome;
+  readonly value: T | null;
+}
+
+/**
+ * Pure selection fold over dyadic probe outcomes (Lean `resolve_probe_aux`):
+ * the first within-cap probe wins; otherwise the last breaching-but-quotable
+ * probe is remembered as the dust floor; failed probes keep the carried floor.
+ */
+export function resolveDyadicSaleProbe<T>(
+  attempts: ReadonlyArray<DyadicProbeAttempt<T>>,
+  floor: T | null = null,
+): T | null {
+  let chosen = floor;
+  for (const attempt of attempts) {
+    if (attempt.outcome === "withinCap") return attempt.value;
+    if (attempt.outcome === "breaching") chosen = attempt.value;
+  }
+  return chosen;
+}
+
 /**
  * Full-size resolution: the sale settles at full amount when the guard is
  * off, the spot leg is unpriceable (guard blind — fail open to today's
@@ -305,7 +330,7 @@ function dyadicSaleProbe(
 ): Effect.Effect<SettlementSaleProbe, Error> {
   return Effect.gen(function* () {
     let lastError: Error | null = initialError;
-    let floorProbe: SettlementSaleProbe | null = null;
+    const attempts: Array<DyadicProbeAttempt<SettlementSaleProbe>> = [];
     let previousChunk = amountAtomic;
     for (const divisor of SETTLEMENT_IMPACT_PROBE_DIVISORS) {
       const chunkAtomic = settlementProbeChunk(amountAtomic, divisor);
@@ -314,16 +339,20 @@ function dyadicSaleProbe(
       const attempt = yield* trySettlementQuote(ops, job, chunkAtomic, input.maxSwapSlippageBps);
       if ("error" in attempt) {
         lastError = attempt.error;
+        attempts.push({ chunkAtomic, outcome: "failed", value: null });
         continue;
       }
+      const probe: SettlementSaleProbe = { chunkAtomic, quote: attempt.quote, partial: true };
       if (!blocks(chunkAtomic, attempt.quote)) {
-        return { chunkAtomic, quote: attempt.quote, partial: true };
+        attempts.push({ chunkAtomic, outcome: "withinCap", value: probe });
+        break;
       }
-      // Breaching but quotable: remember the SMALLEST such probe as the
-      // dust-floor sale (chunk and quote stay paired by construction).
-      floorProbe = { chunkAtomic, quote: attempt.quote, partial: true };
+      // Breaching but quotable: remembered as the dust-floor candidate (the
+      // smallest one wins because later breaching attempts overwrite).
+      attempts.push({ chunkAtomic, outcome: "breaching", value: probe });
     }
-    if (floorProbe !== null) return floorProbe;
+    const chosen = resolveDyadicSaleProbe(attempts, null);
+    if (chosen !== null) return chosen;
     return yield* Effect.fail(lastError ?? new Error("Settlement sale quote failed"));
   });
 }

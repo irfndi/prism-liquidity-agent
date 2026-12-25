@@ -247,13 +247,21 @@ writes the reachable state graph projected on a variable (for example
 | `native/tla/SettlementLedger.tla`, `SettlementLedgerFixed.cfg`, `SettlementLedgerBuggy.cfg` | orphan-sweep closed-ledger gate (`ReadEmpty`, `ReadActive`, `ReadFailure`, `Classify`; invariants `NoJobOnUnreadableLedger`, `ReadableEmptyLedgerPermitsJobs`, `ReadableActiveLedgerPermitsJobs`) and negative control |
 | `scripts/tla-verify.sh` | ledger/settlement/settlement-ledger fixed-pass and buggy-must-fail entries + .cfg registry completeness check |
 | `engine/autonomous/settlement-actualization.ts` | reviewed invariants target: `settlementDirectProceedsUsd`, `settlementGroupRealizedUsd`, `settlementJobsFullyPriced`, `settlementGroupReady`/`completeConfirmedJobs`, `effectiveSettlementRealized`, `planSettlementActualization`, `settlementActualizationResidualUsd`, `hasUnconfirmedSettlementSibling`, `finalizeOneSettlementGroup` (v39/v35 + overhead composition, confirmed/sibling guards, actualization gate/residual/flag modeled; fill arbitration, SOL denomination, DB persistence are not) |
-| `engine/autonomous/settlement-execution.ts` | reviewed invariants target: `settlementQuoteShortfallPct`, `settlementProbeChunk`/`settlementProbeRemainder` (chunk conservation and dyadic probe floor modeled) |
+| `engine/autonomous/settlement-execution.ts` | reviewed invariants target: `settlementQuoteShortfallPct`, `settlementProbeChunk`/`settlementProbeRemainder` (chunk conservation and dyadic probe floor modeled), `resolveDyadicSaleProbe` (pure selection fold consumed by `dyadicSaleProbe`) |
 | `engine/autonomous/orphan-settlement.ts` | reviewed invariants target: `sweepOrphanSettlements`, `loadPositionBackedMints` (failed closed-ledger read defers the sweep; readable empty/active permits) |
 | `engine/db/settlements.ts` | `finalizeSettlementGroup` persistence (not modeled) |
 | `engine/pnl.ts` | `computeNetRealizedPnlUsd` (ledger identity) |
 | `bench/program-autonomous-token.test.ts`, `bench/pnl-accounting.test.ts`, `bench/ax-x-sale-impact-guard.test.ts` | real-code companion tests (not formal) |
+| `native/blood/ops_market_guard_kernels.blood`, `scripts/blood/gen-ops-market-guard-fixtures.ts`, `native/blood/fixtures/ops-market-guard-cases.json`, `scripts/blood/parity-ops-market-guards.ts` | Blood twin (W9): `resolve_probe_aux` vs `resolveDyadicSaleProbe` (126 rows) and `settlement_retry_state` vs `retryableJob`/`isTransientSettlementError` (14 rows) in the `ops-market-guards` family + Lean law replays |
 
 Last confirmed in sync at commit: `f65eac5` (Ledger/SettlementLedger lanes);
+
+Blood W9 recheck (2026-12-25): the `ops-market-guards` family ports
+`resolve_probe_aux` (126 rows) and `settlement_retry_state` (14 rows);
+`verify:blood` was green across all twenty-one kernel families and seven
+frames, and `blood test` passed 188 tests. `Ledger/Settlement` TLA and Lean
+sources were unchanged by W9; only the pure probe-selection fold was extracted
+for the Blood oracle without changing production behavior.
 the Settlement.tla strengthening (confirmed-jobs input, overhead-cover gate,
 actualization plan gate/residual/flag) was rechecked against current main on
 the rebase (targeted everystate: fixed holds, each buggy control violates

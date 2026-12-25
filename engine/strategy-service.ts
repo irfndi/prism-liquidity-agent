@@ -337,14 +337,50 @@ function positiveFiniteOrNull(value: number | null | undefined): number | null {
   return value;
 }
 
-function volumeAuthFeeRateCeilingBps(pool: PoolState): VolumeAuthFeeRateCeiling {
+/**
+ * Fee-rate outlier band (bps) for measured fees/volume: the operator ceiling
+ * respects configured fee metadata (`max(2%, base + dynamic + 1pp)`) and falls
+ * back to the legacy 2% ceiling when unknown. Lean `volume_auth_fee_rate_ceiling_bps`.
+ */
+export function volumeAuthFeeRateCeilingBps(
+  hasConfig: boolean,
+  baseBps: number,
+  dynamicBps: number,
+): number {
+  if (!hasConfig) return VOLUME_AUTH_FEE_RATE_DEFAULT_UPPER_BPS;
+  return Math.max(
+    VOLUME_AUTH_FEE_RATE_DEFAULT_UPPER_BPS,
+    baseBps + dynamicBps + VOLUME_AUTH_FEE_RATE_HEADROOM_BPS,
+  );
+}
+
+/**
+ * Fee-rate outlier predicate: only measured fees can be an outlier; a rate
+ * below the 2 bps lower floor or above the configured ceiling is flagged.
+ * Lean `volume_auth_fee_rate_outlier`.
+ */
+export function volumeAuthFeeRateOutlier(
+  measured: boolean,
+  feeBps: number,
+  hasConfig: boolean,
+  baseBps: number,
+  dynamicBps: number,
+): boolean {
+  return (
+    measured &&
+    (feeBps < VOLUME_AUTH_FEE_RATE_LOWER_BPS ||
+      volumeAuthFeeRateCeilingBps(hasConfig, baseBps, dynamicBps) < feeBps)
+  );
+}
+
+function resolveVolumeAuthFeeRateCeiling(pool: PoolState): VolumeAuthFeeRateCeiling {
   const baseRateField = positiveFiniteOrNull(pool.baseFeeRate);
   const basePctField = positiveFiniteOrNull(pool.baseFeePct);
   const baseRate = baseRateField ?? (basePctField === null ? null : basePctField / 100);
   if (baseRate === null) {
     return {
       hasConfig: false,
-      upperBps: VOLUME_AUTH_FEE_RATE_DEFAULT_UPPER_BPS,
+      upperBps: volumeAuthFeeRateCeilingBps(false, 0, 0),
       baseBps: 0,
       dynamicBps: 0,
     };
@@ -356,10 +392,7 @@ function volumeAuthFeeRateCeilingBps(pool: PoolState): VolumeAuthFeeRateCeiling 
     hasConfig: true,
     baseBps,
     dynamicBps,
-    upperBps: Math.max(
-      VOLUME_AUTH_FEE_RATE_DEFAULT_UPPER_BPS,
-      baseBps + dynamicBps + VOLUME_AUTH_FEE_RATE_HEADROOM_BPS,
-    ),
+    upperBps: volumeAuthFeeRateCeilingBps(true, baseBps, dynamicBps),
   };
 }
 
@@ -486,8 +519,16 @@ export const DLMMStrategy: StrategyApi = {
     // (real volume + real reserve TVL).
     if (feesMeasured && pool.volume24hUsd > 0) {
       const feeRateBps = Math.round((pool.fees24hUsd / pool.volume24hUsd) * 10_000);
-      const ceiling = volumeAuthFeeRateCeilingBps(pool);
-      if (feeRateBps < VOLUME_AUTH_FEE_RATE_LOWER_BPS || feeRateBps > ceiling.upperBps) {
+      const ceiling = resolveVolumeAuthFeeRateCeiling(pool);
+      if (
+        volumeAuthFeeRateOutlier(
+          true,
+          feeRateBps,
+          ceiling.hasConfig,
+          ceiling.baseBps,
+          ceiling.dynamicBps,
+        )
+      ) {
         scoreMilli -= 200;
         flags.push(
           `fee-rate=${(feeRateBps / 100).toFixed(4)}% (outlier; upper ${(ceiling.upperBps / 100).toFixed(2)}%)`,
