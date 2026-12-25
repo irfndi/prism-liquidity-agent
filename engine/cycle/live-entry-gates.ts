@@ -22,21 +22,18 @@ import { FALLING_KNIFE_DROP_PCT, isKnownFallingKnife } from "../scan-set.js";
 import {
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
   computeConcentrationMultiplier,
-  driftGateRejected,
-  evaluateCandidateGates,
-  formatCandidateGateFailures,
-  weightedEntryScore,
 } from "../strategy-service.js";
+import {
+  driftEnterGateRejected,
+  evaluateEnterCandidateVerdict,
+  feeIlEnterFloorRejected,
+} from "./decide-pool.js";
 import { isTaEnterBlocked, resolveTaEntryDip } from "../ta-signals.js";
 import { serializeTpLadder } from "../tp-ladder.js";
-import { hasMeasuredFees, hasMeasuredVolume } from "../types.js";
+import { hasMeasuredFees } from "../types.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
 import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
-import {
-  resolveFallenAngelLadder,
-  resolveMomentumScoreArgs,
-  resolveNormalEntryConfidence,
-} from "./program-policy.js";
+import { resolveFallenAngelLadder, resolveNormalEntryConfidence } from "./program-policy.js";
 import { Effect } from "effect";
 import type { ChurnEntry } from "../churn-guard.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
@@ -48,20 +45,6 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
   // crowding). The pass executes outside this pool's cycle scope, so the
   // verdicts and the bin array captured here are the SAME observations the
   // in-slot ENTER gates saw this cycle.
-  /**
-   * The ENTER-side volume-authenticity floor: the operator's
-   * `ENTRY_VOLUME_AUTH_MIN` (already clamped up to the static
-   * `VOLUME_AUTH_THRESHOLD` at config load) raised again to this lane's
-   * evolved threshold, so the ENTER bar is never looser than the pre-filter /
-   * EXIT bar that governs the same score. Reported verbatim in the
-   * `[candidate-gate]` audit row.
-   */
-  function entryVolumeAuthFloor(): number {
-    return Math.max(
-      rt.config.entryVolumeAuthMin,
-      rt.laneThresholds[frame.prospectiveLane].volumeAuthThreshold,
-    );
-  }
   /** ENTER-slot pool eligibility: no same-cycle exit, cap headroom, managed pool. */
   function normalLaneEntryEligible(): boolean {
     return frame.entryEligible && frame.hotLane === null;
@@ -861,10 +844,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           if (!(
             !frame.isMarketRunner(frame.poolAddress) &&
             !rt.launchScanPools.has(frame.poolAddress) &&
-            driftGateRejected(
-              frame.netDriftBins,
-              rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
-            )
+            driftEnterGateRejected(frame.quantized)
           )) {
             return false;
           }
@@ -959,13 +939,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       // from EVERY ENTER gate when feeIlRatioKnown=false (datapi-only).
       function checkFeeIlEnterGate(): Effect.Effect<boolean, never> {
         return Effect.gen(function* () {
-          if (!(
-            rt.config.ilProtectionEnabled === true &&
-            hasMeasuredFees(frame.metrics) &&
-            frame.feeIlRatio < rt.config.minFeeIlRatio
-          )) {
-            return false;
-          }
+          if (!feeIlEnterFloorRejected(frame.quantized)) return false;
           yield* rt.audit
             .recordDecision({
               timestamp: Date.now(),
@@ -1083,57 +1057,23 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
   > {
     if (enterGateRejected)
       return Effect.succeed({ rejected: true, qualified: false, entryScore: null });
-    function recordWeightedScoreRejection(entryScore: number): Effect.Effect<void, never> {
-      return Effect.gen(function* () {
-        yield* rt.audit
-          .recordDecision({
-            timestamp: Date.now(),
-            cycleId: frame.cycleId,
-            poolAddress: frame.poolAddress,
-            action: "ENTER",
-            confidence: 0,
-            reasoning: `[weighted-score] score ${entryScore.toFixed(3)} <= threshold ${rt.config.weightedEntryScoreThreshold} (would-be conf ${resolveNormalEntryConfidence(frame.momentumMetrics, rt.config.entryMomentumReferenceBins, rt.config.entryMomentumConfBoost).toFixed(2)})`,
-            metrics: frame.metrics,
-            riskResult: {
-              approved: false,
-              reason: `[weighted-score] ${entryScore.toFixed(3)} <= ${rt.config.weightedEntryScoreThreshold}`,
-            },
-            executed: false,
-            paperTrading: rt.config.paperTrading,
-          })
-          .pipe(Effect.catch(() => Effect.void));
-      });
-    }
-
     return Effect.gen(function* () {
-      const laneMinTvlUsd =
-        frame.prospectiveLane === "launch" ? (rt.config.launchScanMinTvlUsd ?? 5_000) : undefined;
-      const verdict = evaluateCandidateGates(
-        hasMeasuredFees(frame.metrics),
-        frame.feeIlRatio,
-        rt.laneThresholds[frame.prospectiveLane].minFeeIlRatio,
-        hasMeasuredVolume(frame.metrics),
-        frame.volumeAuth,
-        entryVolumeAuthFloor(),
-        frame.metrics.binUtilizationKnown,
-        frame.binUtilization,
-        frame.pool.tvlUsd,
-        rt.config.minPoolTvlUsd,
-        frame.volumeAuthMilli,
-        frame.metrics.binUtilizationActive,
-        frame.metrics.binUtilizationTotal,
-        frame.pool.tvlUsdMicro,
-        laneMinTvlUsd,
-      );
+      // Candidate gates + weighted score come from the unified pure core over
+      // the edge-quantized pool context (#889 Slice 1); live keeps only the
+      // audit-row vocabulary and the would-be-confidence suffix.
+      const verdict = evaluateEnterCandidateVerdict(frame.quantized);
       if (!verdict.passed) {
-        // Explicit [candidate-gate] rejection instead of the silent
-        // qualified:false fallthrough to the default HOLD: the audit row
-        // names every failing leg with its actual/required values. Like
-        // [weighted-score] below, the rejection consumes the ENTER slot —
-        // no ENTER is pushed and no default HOLD follows. Early-rejected
-        // pools never reach here (their gate already audited), so this
-        // row is the only candidate-gate record for the pool-cycle.
-        const detail = formatCandidateGateFailures(verdict.failures);
+        const detail =
+          verdict.tag === "[weighted-score]"
+            ? `[weighted-score] score ${(verdict.entryScore ?? Number.NaN).toFixed(3)} <= threshold ${rt.config.weightedEntryScoreThreshold} (would-be conf ${resolveNormalEntryConfidence(frame.momentumMetrics, rt.config.entryMomentumReferenceBins, rt.config.entryMomentumConfBoost).toFixed(2)})`
+            : (verdict.reasoning ?? "");
+        // Explicit [candidate-gate] / [weighted-score] rejection instead of a
+        // silent fallthrough to default HOLD: the audit row names every
+        // failing leg with its actual/required values. Like the ENTER slot
+        // push, the rejection consumes the ENTER slot — no default HOLD
+        // follows. Early-rejected pools never reach here (their gate already
+        // audited), so this row is the only candidate-gate record for the
+        // pool-cycle.
         yield* rt.audit
           .recordDecision({
             timestamp: Date.now(),
@@ -1141,11 +1081,11 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
             poolAddress: frame.poolAddress,
             action: "ENTER",
             confidence: 0,
-            reasoning: `[candidate-gate] ${detail}`,
+            reasoning: detail,
             metrics: frame.metrics,
             riskResult: {
               approved: false,
-              reason: `[candidate-gate] ${detail}`,
+              reason: detail,
             },
             executed: false,
             paperTrading: rt.config.paperTrading,
@@ -1153,19 +1093,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           .pipe(Effect.catch(() => Effect.void));
         return { rejected: true, qualified: false, entryScore: null };
       }
-      const entryScore = weightedEntryScore(
-        frame.momentumMetrics,
-        rt.laneSignalWeights[frame.prospectiveLane],
-        resolveMomentumScoreArgs(
-          rt.config.entryMomentumReferenceBins,
-          rt.config.entryMomentumScoreWeight,
-        ),
-      );
-      if (entryScore <= rt.config.weightedEntryScoreThreshold) {
-        yield* recordWeightedScoreRejection(entryScore);
-        return { rejected: true, qualified: false, entryScore: null };
-      }
-      return { rejected: false, qualified: true, entryScore };
+      return { rejected: false, qualified: true, entryScore: verdict.entryScore };
     });
   }
   frame.normalLaneEntryEligible = normalLaneEntryEligible;

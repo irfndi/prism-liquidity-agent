@@ -5,6 +5,13 @@ change. Audience: whoever builds the multi-chain / multi-venue / DEX roadmap
 targets (#498, #521, #553), so those land as additions beside the shipped
 Meteora DLMM path instead of a rewrite of it.
 
+> **Implemented slice:** Issue #889 Slice 1 (`QuantizedPoolContext`, unified
+> pure `decidePool` core with live-vs-replay parity, `StrategyLane` and
+> `AdvisoryPlugin` contracts) is documented in
+> [`docs/architecture-evolution-slice1.md`](architecture-evolution-slice1.md).
+> It is one slice of #889; the remaining stages (mutator retirement, full lane
+> dispatch, venue/chain seams) are listed there.
+
 The product direction this serves: Prism stays "user just runs it and
 automation happens", while the system underneath grows to more LP venues, more
 chains, and eventually DEX trading. That means the seams are named now, while

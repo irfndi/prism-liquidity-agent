@@ -10,7 +10,18 @@ import { isStableOrSol } from "../market-gate.js";
 import { EntryPrepService } from "../services.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { drawdownPct, usdToSol } from "../sol-equity.js";
+import { riskConfigFromAppConfig } from "../risk-service.js";
+import { DEFAULT_MAX_NEGATIVE_DRIFT_BINS } from "../strategy-service.js";
 import { isHighVolatility, resolveRangeHalfWidth } from "../strategy-service.js";
+import {
+  buildQuantizedAccountFacts,
+  buildQuantizedDecisionPolicy,
+  buildQuantizedPoolContext,
+  buildQuantizedPoolFacts,
+  withQuantizedAccount,
+  withQuantizedPolicy,
+} from "./quantized-pool-context.js";
+import { matchStrategyLane } from "./strategy-lane.js";
 import {
   DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
   isHighVolatilityPriceBps,
@@ -37,7 +48,7 @@ import {
 import { Effect } from "effect";
 import type { BonusStageVerdict } from "../bonus-stage.js";
 import type { DailyDrawdownPauseStatus } from "../daily-drawdown-pause.js";
-import type { LivePoolFrame } from "./live-pool-types.js";
+import { createPoolAdvisoryFrame, type LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 function installEvaluatePoolHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
@@ -166,7 +177,7 @@ function runEvaluatePool(
     frame.poolAddress = poolAddress;
     frame.cycle = cycle;
     frame.executedExitPools = executedExitPools;
-    frame.systemOneLossStreaks = systemOneLossStreaks;
+    frame.advisory = createPoolAdvisoryFrame(systemOneLossStreaks);
     installPoolValuationHelpers(rt, frame);
     installExitEvaluationHelpers(rt, frame);
     installPoolSignalsHelpers(rt, frame);
@@ -182,10 +193,10 @@ function runEvaluatePool(
       rt.config.solBidResearchEnabled,
       rt.config.paperTrading,
     );
-    frame.systemOneLossStreak =
-      frame.systemOneLossStreaks === null
+    frame.advisory.lossStreak =
+      frame.advisory.lossStreaks === null
         ? null
-        : (frame.systemOneLossStreaks.get(frame.poolAddress) ?? 0);
+        : (frame.advisory.lossStreaks.get(frame.poolAddress) ?? 0);
     // True when entry gates failed on a pool with held positions and this
     // cycle runs the minimal exit-only context (no ENTER/REBALANCE/hot lane).
     frame.gateDegraded = false;
@@ -318,16 +329,26 @@ function runEvaluatePool(
     frame.volatilityStddev = __poolDriftMetrics.volatilityStddev;
     frame.volatilityBins = __poolDriftMetrics.volatilityBins;
     frame.recentBins = __poolDriftMetrics.recentBins;
-    frame.idleSystemOneConsult = {
+    // Single edge-quantized pool context (Slice 1 ABI): built once after the
+    // hydrated metrics/drift inputs are known; every covered gate reads it.
+    frame.quantizedPool = buildQuantizedPoolFacts({
+      poolAddress: frame.poolAddress,
+      pool: frame.pool,
+      metrics: frame.metrics,
+      netDriftBins: frame.netDriftBins,
+      activeBinId: frame.pool.activeBinId,
+      feeAprPct: frame.poolFeeAprPct,
+    });
+    frame.advisory.idleConsult = {
       judgments: null,
       fromCache: false,
       cacheAgeMs: null,
       verdictId: null,
     };
-    frame.systemOneOorState = null;
-    frame.systemOneCooldownActive = false;
-    frame.systemOneOnChainFreezeEnabled = null;
-    frame.systemOneCacheKey = "";
+    frame.advisory.oorState = null;
+    frame.advisory.cooldownActive = false;
+    frame.advisory.onChainFreezeEnabled = null;
+    frame.advisory.cacheKey = "";
     // Wave 9: resolve the entry/rebalance range half-width once per
     // pool-cycle — static baseline (ENTRY_RANGE_HALF_WIDTH_BINS or the
     // binStep tier), scaled by σ when VOLATILITY_ADAPTIVE_RANGES is on.
@@ -403,7 +424,7 @@ function runEvaluatePool(
     // Pool-level degradation (TVL drop, fake volume, low fee/IL) exits
     // every position on the pool; the trailing stop is per position.
     frame.rawDecisions = [...(frame.hotLane ?? [])];
-    frame.systemOneSizingVerdictIdForEnter = null;
+    frame.advisory.sizingVerdictIdForEnter = null;
     frame.poolExitFired = frame.rawDecisions.some((decision) => decision.action === "EXIT");
     yield* frame.alertW15Signals();
     // Launch peak-fee pruning (Launch Mode v2): drop entries whose position
@@ -419,8 +440,8 @@ function runEvaluatePool(
     // stress soft gate at the normal ENTER slot below (fresh re-consult
     // there when the shadow verdict came from cache — the validated gate
     // keeps today's inputs).
-    frame.systemOneConsult = yield* frame.runSystemOneShadowLog();
-    frame.systemOneJudgments = frame.systemOneConsult.judgments;
+    frame.advisory.consult = yield* frame.advisory.runShadowLog();
+    frame.advisory.judgments = frame.advisory.consult.judgments;
     // Paper entries spend the same liquid cash that backs portfolio equity;
     // otherwise the original seed can size new entries after it has already
     // been deployed. Live entries keep the reconciled chain balance.
@@ -480,6 +501,50 @@ function runEvaluatePool(
       frame.hotLane !== null,
       frame.isMarketRunner(frame.poolAddress),
     );
+    const liveLane = frame.prospectiveLane;
+    frame.quantized = withQuantizedPolicy(
+      withQuantizedAccount(
+        buildQuantizedPoolContext({ pool: frame.quantizedPool, position: null }),
+        buildQuantizedAccountFacts(
+          {
+            portfolioValueUsd: frame.portfolioValueUsd,
+            walletBalanceUsd: frame.walletBalanceUsd,
+            recentPnlUsd: frame.recentPnlUsd,
+            openPositions: frame.openPositions.map((position) => ({
+              positionId: position.id,
+              poolAddress: position.poolAddress,
+              lowerBinId: position.lowerBinId,
+              upperBinId: position.upperBinId,
+              depositedUsd: position.depositedUsd,
+              currentValueUsd: position.currentValueUsd,
+            })),
+            activeBinId: frame.pool.activeBinId,
+          },
+          frame.poolAddress,
+        ),
+      ),
+      buildQuantizedDecisionPolicy({
+        lane: liveLane,
+        ilProtectionEnabled: rt.config.ilProtectionEnabled === true,
+        minFeeIlRatio: rt.laneThresholds[liveLane].minFeeIlRatio,
+        feeIlHardFloor: rt.config.minFeeIlRatio,
+        entryVolumeAuthMin: rt.config.entryVolumeAuthMin,
+        volumeAuthThreshold: rt.laneThresholds[liveLane].volumeAuthThreshold,
+        maxNegativeDriftBins:
+          rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
+        weightedEntryScoreThreshold: rt.config.weightedEntryScoreThreshold,
+        momentumReferenceBins: rt.config.entryMomentumReferenceBins,
+        momentumConfBoost: rt.config.entryMomentumConfBoost,
+        momentumScoreWeight: rt.config.entryMomentumScoreWeight,
+        signalWeights: rt.laneSignalWeights[liveLane],
+        minPoolTvlUsd: rt.config.minPoolTvlUsd,
+        laneMinTvlUsd: liveLane === "launch" ? (rt.config.launchScanMinTvlUsd ?? 5_000) : undefined,
+        risk: riskConfigFromAppConfig(rt.config),
+      }),
+    );
+    // Resolve the prospective lane through the typed StrategyLane contract
+    // (Slice 1 adapter): behavior-identical to the classifier result above.
+    frame.prospectiveLane = matchStrategyLane(frame.quantized).id;
     yield* frame.gateHotWindowEntry();
     frame.enterGateRejected =
       frame.gateDegraded || frame.safetyRejected || !frame.checkEnterPoolEligibility(false);
@@ -533,7 +598,7 @@ function runEvaluatePool(
       frame.recordPostExecutionAudit,
       frame.updatePostExecutionBookkeeping,
       frame.cycleId,
-      frame.systemOneSizingVerdictIdForEnter,
+      frame.advisory.sizingVerdictIdForEnter,
     );
     // Stored drawdown must reflect post-execution equity: an empty-reap
     // baseline correction or a live close can change both baseline and

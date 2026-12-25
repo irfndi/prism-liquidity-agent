@@ -316,8 +316,7 @@ describe("fee/IL EXIT — no lane may restate the floor", () => {
   const OWNER = path.join("engine", "fee-il-exit.ts");
   /** The lanes this scan protects: a private copy of the rule must be caught here. */
   const PROTECTED = [
-    path.join("engine", "cycle", "evaluate-pool.ts"),
-    path.join("engine", "cycle", "live-exit-evaluation.ts"),
+    path.join("engine", "cycle", "decide-pool.ts"),
     path.join("engine", "launch-position.ts"),
   ] as const;
 
@@ -357,5 +356,14 @@ describe("fee/IL EXIT — no lane may restate the floor", () => {
         `${rel} must call the shared feeIlExitFires predicate`,
       ).toBe(true);
     }
+    // Live and replay reach the shared predicate through the unified pure
+    // decidePool core (Slice 1): live via evaluateFeeIlExit, replay via
+    // decidePool.
+    expect(
+      readFileSync(path.join(ROOT, "engine", "cycle", "live-exit-evaluation.ts"), "utf8"),
+    ).toContain("evaluateFeeIlExit(");
+    expect(readFileSync(path.join(ROOT, "engine", "cycle", "evaluate-pool.ts"), "utf8")).toContain(
+      "decidePool(",
+    );
   });
 });

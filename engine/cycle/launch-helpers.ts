@@ -355,11 +355,6 @@ export function trailingEquityUsd(input: {
   return input.currentValueUsd + bankedUsd;
 }
 
-/** Unrealized PnL fraction (0 when the deposit is unknown). */
-export function computeUnrealizedPnlPct(depositedUsd: number, estimatedValue: number): number {
-  return depositedUsd > 0 ? (estimatedValue - depositedUsd) / depositedUsd : 0;
-}
-
 /**
  * Launch-lane equity take-profit (HawkFi Heart Attack TP, reduced to the
  * kernel): fire when the position's equity proceeds — mark plus banked fees
