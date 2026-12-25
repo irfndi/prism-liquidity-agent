@@ -698,3 +698,50 @@ describe("DbService — bounded price-anchor read (R20)", () => {
     expect(result.short).toEqual([1_000, 1_001]);
   });
 });
+
+describe("DbService — narrow snapshot series", () => {
+  it("projects timestamp/price/volume/source within the window, ascending", () => {
+    const layer = DbLive(":memory:");
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        for (const [timestamp, statsSource] of [
+          [1_000, "heuristic"],
+          [2_000, "datapi"],
+          [3_000, "geckoterminal"],
+          [4_000, "datapi"],
+        ] as const) {
+          yield* db.saveSnapshot({
+            poolAddress: "PoolSeries",
+            timestamp,
+            activeBinId: 5000,
+            tvlUsd: 100_000,
+            volume24hUsd: timestamp / 10,
+            fees24hUsd: 300,
+            apr: 60,
+            currentPrice: timestamp / 100,
+            binStep: 10,
+            tokenXSymbol: "SOL",
+            tokenYSymbol: "USDC",
+            binArray: { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: 5000 },
+            statsSource,
+          });
+        }
+        const series = db.getSnapshotSeries;
+        if (series === undefined) throw new Error("getSnapshotSeries missing");
+        return yield* series("PoolSeries", 2_000, 3_000);
+      }),
+      layer,
+    );
+    expect(result).toEqual([
+      { timestamp: 2_000, currentPrice: 20, volume24hUsd: 200, statsSource: "datapi" },
+      { timestamp: 3_000, currentPrice: 30, volume24hUsd: 300, statsSource: "geckoterminal" },
+    ]);
+    expect(Object.keys(result[0] ?? {}).sort()).toEqual([
+      "currentPrice",
+      "statsSource",
+      "timestamp",
+      "volume24hUsd",
+    ]);
+  });
+});

@@ -19,14 +19,9 @@ import { DecisionExecPool } from "../paper-ledger.js";
 import { usdToMicroUsdField } from "../fixed-usd.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { computeBinVolatilityStddev, recommendStrategy } from "../strategy-service.js";
-import {
-  AgentDecision,
-  EntryStrategySpec,
-  EntryStrategyType,
-  PoolSnapshot,
-  PoolState,
-} from "../types.js";
+import { AgentDecision, EntryStrategySpec, EntryStrategyType, PoolState } from "../types.js";
 import { logger, numberOrDefault } from "./cycle-support.js";
+import { readSnapshotSeries } from "./snapshot-history.js";
 import {
   buildHotEnterReasoning,
   buildHotWindowVolumeSpike,
@@ -140,14 +135,12 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
             30 * 60_000,
             (hotCfg.volumeSpike.baselineWindow + 3) * (rt.config.scanIntervalMs ?? 600_000),
           );
-          const volSnaps = yield* rt.db
-            .getLightSnapshots(poolAddress, nowMs - volWindowMs, nowMs)
-            .pipe(
-              Effect.catch(() =>
-                // SAFETY: The fallback literal satisfies the declared readonly array type.
-                Effect.succeed([] as ReadonlyArray<PoolSnapshot>),
-              ),
-            );
+          const volSnaps = yield* readSnapshotSeries(
+            rt.db,
+            poolAddress,
+            nowMs - volWindowMs,
+            nowMs,
+          );
           const measuredVols = volSnaps
             .filter((s) => s.statsSource === "datapi" || s.statsSource === "geckoterminal")
             .map((s) => s.volume24hUsd);
@@ -178,12 +171,7 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
         }
         return Effect.gen(function* () {
           const now = Date.now();
-          const snaps = yield* rt.db.getLightSnapshots(poolAddress, now - 10 * 60_000, now).pipe(
-            Effect.catch(() =>
-              // SAFETY: The fallback literal satisfies the declared readonly array type.
-              Effect.succeed([] as ReadonlyArray<PoolSnapshot>),
-            ),
-          );
+          const snaps = yield* readSnapshotSeries(rt.db, poolAddress, now - 10 * 60_000, now);
           const readings = snaps
             .filter((s) => s.statsSource === "datapi" || s.statsSource === "geckoterminal")
             .map((s) => ({ tsMs: s.timestamp, volume24hUsd: s.volume24hUsd }));

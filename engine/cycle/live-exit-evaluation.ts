@@ -72,7 +72,7 @@ import {
 import { assessTaSignal, isTaProfitLock } from "../ta-signals.js";
 import { evaluateTpLadder, parseTpLadder } from "../tp-ladder.js";
 import { isTvlDropContradictedByOnChain } from "../tvl-drop-guard.js";
-import { AgentDecision, PoolSnapshot, hasMeasuredFees } from "../types.js";
+import { AgentDecision, hasMeasuredFees } from "../types.js";
 import {
   DAY_MS,
   EMPTY_TOKEN_PRICES,
@@ -96,6 +96,7 @@ import {
   trailingEquityUsd,
 } from "./launch-helpers.js";
 import { quoteAdjustedHodlUsd } from "./position-mark.js";
+import { readSnapshotSeries } from "./snapshot-history.js";
 import { rwaMarketHoursExitReason } from "./rwa-market-hours-gate.js";
 import {
   bonusStageExitReason,
@@ -940,18 +941,12 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           60 * 60_000,
           TA_EXHAUSTION_MIN_POINTS * 2 * (rt.config.scanIntervalMs ?? 600_000),
         );
-        const taSnaps = yield* rt.db
-          .getLightSnapshots(
-            frame.poolAddress,
-            frame.pool.timestamp - taWindowMs,
-            frame.pool.timestamp,
-          )
-          .pipe(
-            Effect.catch(() =>
-              // SAFETY: The fallback literal satisfies the declared readonly array type.
-              Effect.succeed([] as ReadonlyArray<PoolSnapshot>),
-            ),
-          );
+        const taSnaps = yield* readSnapshotSeries(
+          rt.db,
+          frame.poolAddress,
+          frame.pool.timestamp - taWindowMs,
+          frame.pool.timestamp,
+        );
         return taSnaps
           .filter((s) => s.statsSource === "datapi" || s.statsSource === "geckoterminal")
           .map((s) => s.currentPrice);

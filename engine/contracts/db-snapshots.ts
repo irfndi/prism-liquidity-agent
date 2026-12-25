@@ -1,5 +1,13 @@
 import type { Effect } from "effect";
-import type { PoolSnapshot, RaydiumPoolSnapshot } from "../types.js";
+import type { PoolSnapshot, RaydiumPoolSnapshot, StatsSource } from "../types.js";
+
+/** Narrow projection for TA/hot-volume series reads (timestamp/price/volume/source). */
+export interface SnapshotSeriesRow {
+  readonly timestamp: number;
+  readonly currentPrice: number;
+  readonly volume24hUsd: number;
+  readonly statsSource?: StatsSource | undefined;
+}
 
 /** Pool snapshots, light projections, Raydium observations, and retention. */
 export interface DbSnapshotsApi {
@@ -14,6 +22,17 @@ export interface DbSnapshotsApi {
     startMs: number,
     endMs: number,
   ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
+
+  /**
+   * Narrow timestamp-ordered series (timestamp, price, 24h volume, stats
+   * source) for TA/hot-volume consumers that read no other column. Optional so
+   * test doubles stay valid; callers fall back to `getLightSnapshots`.
+   */
+  readonly getSnapshotSeries?: (
+    poolAddress: string,
+    startMs: number,
+    endMs: number,
+  ) => Effect.Effect<ReadonlyArray<SnapshotSeriesRow>, Error>;
 
   /**
    * Price-anchor projection (R20): the OLDEST row in [startMs, endMs] plus the
