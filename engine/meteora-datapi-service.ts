@@ -710,7 +710,12 @@ export const MeteoraDatapiLive = Layer.effect(
       return null;
     };
 
-    const api: MeteoraDatapiApi = { getPoolData, getPoolDataObservation, getPoolsData, peekPoolData };
+    const api: MeteoraDatapiApi = {
+      getPoolData,
+      getPoolDataObservation,
+      getPoolsData,
+      peekPoolData,
+    };
     return api;
   }),
 );

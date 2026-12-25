@@ -85,12 +85,7 @@ function makeAdapter(
         netBenefitUsd: 0,
         source: "pool-heuristic" as const,
       }),
-    enterPosition: (
-      _poolAddress,
-      _lowerBinId,
-      _upperBinId,
-      positionSizeUsd,
-    ) =>
+    enterPosition: (_poolAddress, _lowerBinId, _upperBinId, positionSizeUsd) =>
       Effect.succeed({
         positionPubKey: "mock-pos",
         txSignature: "mock-tx",
@@ -100,7 +95,8 @@ function makeAdapter(
         entryOverheadUsd: 0,
       }),
     exitPosition: () => Effect.succeed({ txSignature: "mock-tx" }),
-    rebalancePosition: () => Effect.succeed({ positionPubKey: "mock-pos", txSignatures: ["mock-tx"] }),
+    rebalancePosition: () =>
+      Effect.succeed({ positionPubKey: "mock-pos", txSignatures: ["mock-tx"] }),
     claimFees: () =>
       Effect.succeed({
         txSignature: "mock-tx",

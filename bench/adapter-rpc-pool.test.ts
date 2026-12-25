@@ -165,12 +165,11 @@ describe("adapter mint-authority batch prefetch", () => {
 
   it("prefetches 60 cold mints in one getMultipleAccountsInfo call and serves per-mint reads from cache", async () => {
     const mints = Array.from({ length: 60 }, () => Keypair.generate().publicKey);
-    const spy = vi.spyOn(Connection.prototype, "getMultipleAccountsInfo").mockImplementation(function (
-      this: Connection,
-      pubkeys,
-    ) {
-      return Promise.resolve(pubkeys.map(() => mintHeaderResponse()[0]!));
-    });
+    const spy = vi
+      .spyOn(Connection.prototype, "getMultipleAccountsInfo")
+      .mockImplementation(function (this: Connection, pubkeys) {
+        return Promise.resolve(pubkeys.map(() => mintHeaderResponse()[0]!));
+      });
 
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -190,9 +189,11 @@ describe("adapter mint-authority batch prefetch", () => {
 
   it("records one batch failure for every mint so per-mint reads do not retry the RPC", async () => {
     const mints = Array.from({ length: 60 }, () => Keypair.generate().publicKey.toBase58());
-    const spy = vi.spyOn(Connection.prototype, "getMultipleAccountsInfo").mockImplementation(function () {
-      return Promise.reject(new Error("socket closed (dropped connection)"));
-    });
+    const spy = vi
+      .spyOn(Connection.prototype, "getMultipleAccountsInfo")
+      .mockImplementation(function () {
+        return Promise.reject(new Error("socket closed (dropped connection)"));
+      });
 
     const outcomes = await Effect.runPromise(
       Effect.gen(function* () {

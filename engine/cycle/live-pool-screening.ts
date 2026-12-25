@@ -423,10 +423,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
     if (prefetched.baseFeeRate === priceFeeRate) return { hit: true, stats };
     const modeledAtPrefetch = stats.volume24hUsd * prefetched.baseFeeRate;
     const tolerance = Math.max(1, Math.abs(stats.fees24hUsd), Math.abs(modeledAtPrefetch)) * 1e-9;
-    if (
-      alwaysModeledFees ||
-      Math.abs(stats.fees24hUsd - modeledAtPrefetch) <= tolerance
-    ) {
+    if (alwaysModeledFees || Math.abs(stats.fees24hUsd - modeledAtPrefetch) <= tolerance) {
       return { hit: true, stats: { ...stats, fees24hUsd: stats.volume24hUsd * priceFeeRate } };
     }
     return { hit: false };
@@ -516,7 +513,9 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       if (rt.config.geckoTerminalEnabled === false) return;
       const geckoPools: string[] = dexEnabled
         ? dexBatchAttempted
-          ? datapiMisses.filter((poolAddress) => prefetchedDexStats.get(poolAddress)?.stats === null)
+          ? datapiMisses.filter(
+              (poolAddress) => prefetchedDexStats.get(poolAddress)?.stats === null,
+            )
           : []
         : datapiMisses;
       if (geckoPools.length === 0) return;

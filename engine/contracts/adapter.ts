@@ -782,7 +782,9 @@ export interface AdapterMetadataApi {
    * Never fails; batch failures leave the per-mint path unchanged. Optional so
    * test doubles stay valid.
    */
-  readonly prefetchMintAuthorities?: (mintAddresses: readonly string[]) => Effect.Effect<void, never>;
+  readonly prefetchMintAuthorities?: (
+    mintAddresses: readonly string[],
+  ) => Effect.Effect<void, never>;
 }
 
 export interface AdapterApi
