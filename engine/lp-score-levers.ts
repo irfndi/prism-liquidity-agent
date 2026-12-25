@@ -30,6 +30,7 @@ import {
   requiredCapitalEfficiencyForScore,
   requiredConsistencyRawForScore,
   requiredDepthForScore,
+  requiredFeeBurdenRatioForScore,
   requiredProfitForScore,
   round4,
 } from "./lp-score-curves.js";
@@ -63,7 +64,7 @@ const DIMENSION_LABELS: Readonly<Record<LpScoreDimensionKey, string>> = {
 const DIMENSION_CURVES: Readonly<Record<LpScoreDimensionKey, LpScoreCurveKind>> = {
   profitEarned: "saturating",
   capitalEfficiency: "saturating",
-  feeEfficiency: "linear",
+  feeEfficiency: "exponential-decay",
   consistency: "concave",
   lossControl: "exponential-decay",
 };
@@ -75,10 +76,10 @@ const DIMENSION_CURVES: Readonly<Record<LpScoreDimensionKey, LpScoreCurveKind>> 
  * - `externalSnapshot`: the person's own Fabriq account as Fabriq scores it
  *   (23 Dec 2026, "this year"). This is the CURRENT state of the real LP score,
  *   so the missing points are `publicExample - externalSnapshot`, not
- *   `benchmark - Prism's own curve`. They disagree sharply (Prism's v2 curve
- *   reads capital efficiency 100 on this ledger because its denominator is
- *   window capital-at-work, while Fabriq reports 8 for the same account), and
- *   the external number is the one the score is actually judged by.
+ *   `benchmark - Prism's own curve`. The external snapshot is a different
+ *   period ("this year") with different policy cohorts, so it and Prism's
+ *   recalibrated curve can disagree; the external number is the one the score
+ *   is actually judged by.
  * - `publicExample`: the healthy-LP reference Prism already anchors its
  *   calibration on (profit ~19-21, capital ~87, fee ~58-63, consistency ~86)
  *   plus the external snapshot's loss control (78), i.e. the target row.
@@ -134,14 +135,6 @@ function pctOrNull(value: number | null): number | null {
   return value === null ? null : round4(value);
 }
 
-function feeDenominatorOf(result: LpScoreResult): number | null {
-  const fees = finiteOrNull(result.metrics.fees);
-  const rewards = finiteOrNull(result.metrics.rewards) ?? 0;
-  const liquidityPnl = finiteOrNull(result.metrics.liquidityPnl) ?? 0;
-  if (fees === null) return null;
-  return LP_SCORE_CURVES.feeEfficiencyDenominator({ fees, rewards, liquidityPnl });
-}
-
 interface LeverBase {
   readonly dimension: LpScoreDimensionKey;
   readonly label: string;
@@ -170,97 +163,120 @@ const DIMENSION_BUILDERS: Readonly<
 > = {
   profitEarned: (base, result) => {
     const sensitivity = profitLeverSensitivity(base.currentScore, result.currency);
+    const netPnl = finiteOrNull(result.metrics.netPnl);
     return {
-      curveModel: `100 x (1 - e^(-grossProfit / ${LP_SCORE_CURVES.profitReference[result.currency]}))`,
+      curveModel: `100 x (1 - e^(-max(netPnl, 0) / ${LP_SCORE_CURVES.profitReference[result.currency]}))`,
       driver: {
-        key: "grossProfit",
+        key: "netPnl",
         unit: result.currency,
-        current: finiteOrNull(result.metrics.grossProfit),
+        current: netPnl,
         requiredForBenchmark: requiredProfitForScore(base.benchmarkScore, result.currency),
       },
-      pointsPerDriverUnit: sensitivity,
+      pointsPerDriverUnit: netPnl === null ? null : sensitivity,
       inputs: [
+        {
+          key: "netPnl",
+          label: "net realized PnL (after modeled costs)",
+          unit: result.currency,
+          current: netPnl,
+          pointsPerUnit: sensitivity,
+          note: null,
+        },
         {
           key: "grossProfit",
           label: "gross profit (sum of winning closes)",
           unit: result.currency,
           current: finiteOrNull(result.metrics.grossProfit),
-          pointsPerUnit: sensitivity,
-          note: null,
+          pointsPerUnit: null,
+          note: "not a curve input after the 2026-12-23 recalibration: profit earned scores positive net PnL so a net-negative month scores 0",
         },
         {
           key: "winRatePct",
-          label: "win rate (moves gross profit only via the win side)",
+          label: "win rate (moves net PnL only via the win side)",
           unit: "pp",
           current: pctOrNull(finiteOrNull(result.metrics.winRatePct)),
           pointsPerUnit: null,
-          note: "not a curve input: its effect on this dimension runs through gross profit, never a direct score term",
+          note: "not a curve input: its effect on this dimension runs through net PnL, never a direct score term",
         },
       ],
     };
   },
   capitalEfficiency: (base, result) => {
     const sensitivity = capitalEfficiencyLeverSensitivity(base.currentScore);
+    const depositReturnPct = finiteOrNull(result.metrics.capitalEfficiencyDepositReturnPct);
     return {
-      curveModel: `100 x (1 - e^(-returnOnCapitalPct / ${LP_SCORE_CURVES.capitalEfficiencyReferencePct}))`,
+      curveModel: `100 x (1 - e^(-depositReturnPct / ${LP_SCORE_CURVES.capitalEfficiencyReferencePct}))`,
       driver: {
-        key: "capitalEfficiencyReturnPct",
+        key: "capitalEfficiencyDepositReturnPct",
         unit: "pp",
-        current: finiteOrNull(result.metrics.capitalEfficiencyReturnPct),
+        current: depositReturnPct,
         requiredForBenchmark: requiredCapitalEfficiencyForScore(base.benchmarkScore),
       },
-      pointsPerDriverUnit: sensitivity,
+      pointsPerDriverUnit: depositReturnPct === null ? null : sensitivity,
       inputs: [
         {
-          key: "capitalEfficiencyReturnPct",
-          label: "gross profit / time-weighted capital at work",
+          key: "capitalEfficiencyDepositReturnPct",
+          label: "gross profit / total deposited capital",
           unit: "pp",
-          current: finiteOrNull(result.metrics.capitalEfficiencyReturnPct),
+          current: depositReturnPct,
           pointsPerUnit: sensitivity,
           note: null,
         },
         {
           key: "capitalAtWorkUsd",
-          label: "time-weighted capital at work (denominator)",
+          label: "time-weighted capital at work (diagnostic)",
           unit: result.currency,
           current: finiteOrNull(result.metrics.capitalAtWorkUsd),
           pointsPerUnit: null,
-          note: "capital moves this dimension through the return ratio, not as a direct curve input",
+          note: "moved off the curve input on 2026-12-23: the churn-inflated time-weighted denominator pinned capital efficiency at 100 against Fabriq's 58",
+        },
+        {
+          key: "capitalEfficiencyReturnPct",
+          label: "gross profit / time-weighted capital at work (diagnostic)",
+          unit: "pp",
+          current: finiteOrNull(result.metrics.capitalEfficiencyReturnPct),
+          pointsPerUnit: null,
+          note: "reported for diagnostics; the capital-efficiency curve reads capitalEfficiencyDepositReturnPct",
         },
       ],
     };
   },
   feeEfficiency: (base, result) => {
-    const denominator = feeDenominatorOf(result);
-    const perUnit = feeEfficiencyLeverSensitivity(denominator);
-    const perDriverUnit =
-      denominator === null ? null : round4(LP_SCORE_CURVES.weights.feeEfficiency * 100);
+    const fees = finiteOrNull(result.metrics.fees);
+    const rewards = finiteOrNull(result.metrics.rewards) ?? 0;
+    const liquidityPnl = finiteOrNull(result.metrics.liquidityPnl);
+    const burden =
+      fees === null || liquidityPnl === null
+        ? null
+        : LP_SCORE_CURVES.feeEfficiencyBurdenRatio({ fees, rewards, liquidityPnl });
+    const perBurden = burden === null ? null : feeEfficiencyLeverSensitivity(base.currentScore);
+    const perLiquidityDollar =
+      perBurden === null || fees === null || !(fees > 0) ? null : round4(-perBurden / fees);
     return {
-      curveModel: "100 x max(0, fees + min(IL, 0)) / (fees + max(IL, 0) + rewards)",
+      curveModel: `100 x e^(-${LP_SCORE_CURVES.feeEfficiencyDecay} x max(0, -IL) / fees)`,
       driver: {
-        key: "retainedFeePct",
-        unit: "fraction",
-        current: finiteOrNull(result.metrics.retainedFeePct),
-        requiredForBenchmark:
-          base.benchmarkScore === null ? null : round4(base.benchmarkScore / 100),
+        key: "feeIlBurdenRatio",
+        unit: "ratio",
+        current: burden,
+        requiredForBenchmark: requiredFeeBurdenRatioForScore(base.benchmarkScore),
       },
-      pointsPerDriverUnit: perDriverUnit,
+      pointsPerDriverUnit: perBurden,
       inputs: [
-        {
-          key: "retainedFeePct",
-          label: "share of fees retained after liquidity losses",
-          unit: "fraction",
-          current: finiteOrNull(result.metrics.retainedFeePct),
-          pointsPerUnit: perDriverUnit,
-          note: null,
-        },
         {
           key: "liquidityPnl",
           label: "liquidity PnL (price divergence + IL) eating fees",
           unit: result.currency,
-          current: finiteOrNull(result.metrics.liquidityPnl),
-          pointsPerUnit: perUnit === null ? null : round4(-perUnit),
-          note: "one unit of IL avoided is one unit of fee retention while the clamp is open",
+          current: liquidityPnl,
+          pointsPerUnit: perLiquidityDollar,
+          note: "one unit of IL avoided lowers the IL/fee burden ratio while liquidity PnL is negative",
+        },
+        {
+          key: "retainedFeePct",
+          label: "share of fees retained after liquidity losses (clamped diagnostic)",
+          unit: "fraction",
+          current: finiteOrNull(result.metrics.retainedFeePct),
+          pointsPerUnit: null,
+          note: "clamped 0-100 diagnostic; the fee curve uses the unclamped IL/fee burden ratio so partial credit survives IL >= fees",
         },
       ],
     };
@@ -382,14 +398,14 @@ const BACKLOG_SEEDS: ReadonlyArray<BacklogSeed> = [
     dimension: "feeEfficiency",
     action: "Exit positions once measured fee income is being eaten by IL",
     engineKnob: "FEE_DECAY_EXIT_ENABLED / FEE_DECAY_EXIT_PCT (the [fee-decay] normal-lane exit)",
-    inputKey: "retainedFeePct",
+    inputKey: "feeIlBurdenRatio",
     confidence: "heuristic",
     assumption:
-      "fee decay fires while the position is still fee-positive, so retention moves toward the measured-fee share of the fee+IL pool (bound: 1.0 = every fee survives)",
+      "fee decay fires while the position is still fee-positive, so the IL/fee burden ratio moves toward 0 (no liquidity drag on fees)",
     target: (lever) => ({
       from: lever.driver.current,
-      to: 1,
-      unit: "fraction",
+      to: 0,
+      unit: "ratio",
       pointsPerUnit: lever.pointsPerDriverUnit,
     }),
   },
@@ -417,7 +433,7 @@ const BACKLOG_SEEDS: ReadonlyArray<BacklogSeed> = [
     dimension: "feeEfficiency",
     action: "Keep settlement/exit slippage from spending captured fees",
     engineKnob: "SETTLEMENT_MAX_IMPACT_PCT + EXIT_IMPACT_MAX_PCT",
-    inputKey: "retainedFeePct",
+    inputKey: "feeIlBurdenRatio",
     confidence: "speculative",
     assumption:
       "the guards cap a single sale's spot shortfall at 5%; the ledger does not record a per-close retention split, so the recovery is not measurable here",
@@ -428,7 +444,7 @@ const BACKLOG_SEEDS: ReadonlyArray<BacklogSeed> = [
     action: "Cut losing positions at the per-pool consecutive-loss breaker instead of holding them",
     engineKnob:
       "POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES (=2) / POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS",
-    inputKey: "capitalEfficiencyReturnPct",
+    inputKey: "capitalEfficiencyDepositReturnPct",
     confidence: "heuristic",
     assumption:
       "two pools (43% of gross loss) each ran several losing closes; the breaker keeps that capital out of the next attempt, raising gross profit per capital-day toward the benchmark return",
@@ -465,7 +481,7 @@ const BACKLOG_SEEDS: ReadonlyArray<BacklogSeed> = [
     dimension: "profitEarned",
     action: "Stop trading the ticket sizes that lose money on this ledger",
     engineKnob: "MIN_ENTRY_SIZE_USD / MIN_ENTRY_SIZE_PCT / ENTRY_SIZE_FLOOR_USD",
-    inputKey: "grossProfit",
+    inputKey: "netPnl",
     confidence: "measured",
     assumption:
       "measured in the 60-day ledger: <=$25 tickets net -$5.98 over 118 priced closes at PF 0.61 while every lane except launch-runner is PF < 1",
@@ -480,7 +496,7 @@ const BACKLOG_SEEDS: ReadonlyArray<BacklogSeed> = [
     dimension: "profitEarned",
     action: "Cap per-pool concentration so one pool cannot carry the loss book",
     engineKnob: "MAX_PER_POOL_ALLOCATION_PCT / MAX_OPEN_POSITIONS",
-    inputKey: "grossProfit",
+    inputKey: "netPnl",
     confidence: "heuristic",
     assumption:
       "two pools produced 43% of gross loss from 6 closed trades; a per-pool cap bounds the repeatable loss without assuming the wins change",

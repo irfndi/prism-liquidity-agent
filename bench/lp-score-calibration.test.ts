@@ -118,7 +118,7 @@ function rowsFor(overrides: Partial<LpScorePosition> = {}): ReadonlyArray<LpScor
 }
 
 describe("LP score v2 calibration", () => {
-  it("gives partial credit on a net-negative month using gross profit and capital at work", () => {
+  it("scores net-negative months at zero profit and uses committed deposits for capital efficiency", () => {
     const positions = [
       lpPosition({
         positionId: "win",
@@ -142,10 +142,12 @@ describe("LP score v2 calibration", () => {
     expect(usd.metrics.grossLoss).toBeCloseTo(12);
     expect(usd.metrics.capitalAtWorkUsd).toBeCloseTo(200);
     expect(usd.metrics.capitalEfficiencyReturnPct).toBeCloseTo(2.5);
+    expect(usd.metrics.capitalEfficiencyDepositReturnPct).toBeCloseTo(2.5);
     expect(usd.metrics.returnOnCapitalPct).toBeCloseTo(-3.5);
-    // Positive gross profit keeps profit/capital credit despite net loss.
-    expect(usd.dimensions.profitEarned).toBeCloseTo(100 * (1 - Math.exp(-5 / 100)), 1);
-    expect(usd.dimensions.capitalEfficiency).toBeCloseTo(100 * (1 - Math.exp(-2.5 / 10)), 1);
+    // Net-negative month: no profit credit (grossProfit no longer scores it).
+    expect(usd.dimensions.profitEarned).toBe(0);
+    // Gross profit / total deposits 2.5% against the 1.33% reference.
+    expect(usd.dimensions.capitalEfficiency).toBeCloseTo(100 * (1 - Math.exp(-2.5 / 1.33)), 1);
     expect(usd.dimensions.feeEfficiency).toBe(0);
     expect(usd.dimensions.consistency).toBeCloseTo(100 * Math.pow(0.3, 0.45), 1);
     expect(usd.dimensions.lossControl).toBeCloseTo(100 * Math.exp(-6 / 3.5), 1);
@@ -153,7 +155,7 @@ describe("LP score v2 calibration", () => {
     expect(usd.evidence.qualifyingProfitMet).toBe(false);
   });
 
-  it("divides capital efficiency by time-weighted average capital at work with legacy fallback", () => {
+  it("keeps time-weighted capital-at-work diagnostics with legacy fallback while capital efficiency uses committed deposits", () => {
     const nowMs = Date.UTC(2026, 11, 11, 0, 0, 0);
     const openedAtMs = Date.UTC(2026, 11, 6, 0, 0, 0);
     const closedAt = nowMs;
@@ -172,26 +174,31 @@ describe("LP score v2 calibration", () => {
         nowMs,
       ).usd;
 
-    // 5 of the 10-day window in capital at work => $50 average, 20% gross return.
+    // 5 of the 10-day window in capital at work => $50 average, 20% old TWA return.
     const weighted = row({ openedAtMs });
     expect(weighted.metrics.capitalAtWorkUsd).toBeCloseTo(50);
     expect(weighted.metrics.totalDeposits).toBeCloseTo(100);
     expect(weighted.metrics.capitalEfficiencyReturnPct).toBeCloseTo(20);
+    expect(weighted.metrics.capitalEfficiencyDepositReturnPct).toBeCloseTo(10);
     expect(weighted.metrics.returnOnCapitalPct).toBeCloseTo(10);
-    expect(weighted.dimensions.capitalEfficiency).toBeCloseTo(100 * (1 - Math.exp(-2)), 1);
+    // Gross profit $10 / committed deposits $100 = 10% against the 1.33% reference.
+    const depositScore = 100 * (1 - Math.exp(-10 / 1.33));
+    expect(weighted.dimensions.capitalEfficiency).toBeCloseTo(depositScore, 1);
 
-    // PositionRecord.timestamp compatibility path yields the same denominator.
+    // PositionRecord.timestamp compatibility path yields the same TWA denominator.
     const timestamped = row({ timestamp: openedAtMs });
     expect(timestamped.metrics.capitalAtWorkUsd).toBeCloseTo(50);
+    expect(timestamped.dimensions.capitalEfficiency).toBeCloseTo(depositScore, 1);
 
-    // No open timestamp: conservative fallback to total deposits ($100, 10% return).
+    // No open timestamp: conservative TWA fallback to total deposits ($100, 10% return).
     const fallback = row({});
     expect(fallback.metrics.capitalAtWorkUsd).toBeCloseTo(100);
     expect(fallback.metrics.capitalEfficiencyReturnPct).toBeCloseTo(10);
-    expect(fallback.dimensions.capitalEfficiency).toBeCloseTo(100 * (1 - Math.exp(-1)), 1);
+    expect(fallback.metrics.capitalEfficiencyDepositReturnPct).toBeCloseTo(10);
+    expect(fallback.dimensions.capitalEfficiency).toBeCloseTo(depositScore, 1);
   });
 
-  it("scores fee efficiency as retained fees over fees plus positive non-fee profit", () => {
+  it("scores fee efficiency with exponential IL/fee burden decay", () => {
     const partial = computeLpScore(
       baseInput({
         positions: rowsFor({
@@ -201,11 +208,11 @@ describe("LP score v2 calibration", () => {
         }),
       }),
     );
-    // fees 30, net 18 => liquidity -12 => retained 18 / 30 = 60%.
+    // fees 30, net 18 => liquidity -12 => burden 0.4 -> 100 e^(-0.26) ~= 77.11.
     expect(partial.metrics.fees).toBeCloseTo(30);
     expect(partial.metrics.liquidityPnl).toBeCloseTo(-12);
     expect(partial.metrics.retainedFeePct).toBeCloseTo(60);
-    expect(partial.dimensions.feeEfficiency).toBeCloseTo(60);
+    expect(partial.dimensions.feeEfficiency).toBeCloseTo(100 * Math.exp(-0.65 * 0.4), 1);
     expect(partial.metrics.profitSource).toBe("fees");
 
     const mixed = computeLpScore(
@@ -218,11 +225,11 @@ describe("LP score v2 calibration", () => {
         }),
       }),
     );
-    // fees 30, rewards 15, net 36 => liquidity -9 => retained 21 / 45 ≈ 46.67%.
+    // fees 30, rewards 15, net 36 => liquidity -9 => burden 0.3 -> 100 e^(-0.195) ~= 82.28.
     expect(mixed.metrics.liquidityPnl).toBeCloseTo(-9);
     expect(mixed.metrics.retainedFeePct).toBeCloseTo(70);
     expect(mixed.metrics.feeShareOfProfit).toBeCloseTo((30 / 36) * 100);
-    expect(mixed.dimensions.feeEfficiency).toBeCloseTo((21 / 45) * 100, 1);
+    expect(mixed.dimensions.feeEfficiency).toBeCloseTo(100 * Math.exp(-0.65 * 0.3), 1);
     expect(mixed.metrics.profitSource).toBe("fees");
   });
 
@@ -266,6 +273,163 @@ describe("LP score v2 calibration", () => {
     });
     expect(depth1.dimensions.lossControl).toBeCloseTo(100 * Math.exp(-1 / 3.5), 1);
     expect(depth1.dimensions.lossControl).toBeGreaterThan(depth35.dimensions.lossControl ?? 100);
+  });
+
+  // oxlint-disable-next-line complexity -- assertion-heavy anchor calibration regression test.
+  it("recalibrates profit, capital, and fee deltas against the 2026-12-23 Fabriq month/week anchors", () => {
+    // Synthetic ledger reconstructing the recorded local MTD inputs from issue
+    // #726: 93 priced closes, deposits $2,777.83, fees $36.45, net -$0.4854,
+    // gross profit $32.1446, gross loss $32.63, gross-profit/capital-at-work
+    // 180.7% on $17.79 average capital at work. No wallet address is involved.
+    const anchorNowMs = Date.UTC(2026, 11, 23, 1, 33, 0);
+    const holdMs = 12_206_160;
+    const pnls: number[] = [];
+    for (let index = 0; index < 48; index += 1) pnls.push(0.65);
+    pnls.push(0.9446);
+    pnls.push(-18.81);
+    for (let index = 0; index < 41; index += 1) pnls.push(-0.32);
+    pnls.push(-0.69);
+    pnls.push(-0.01);
+    const positions = pnls.map((pnl, index) => {
+      const closeMs = Date.UTC(2026, 11, 2 + (index % 21), (index * 7) % 24, 0, 0);
+      return lpPosition({
+        positionId: `anchor-2026-12-23-${index}`,
+        poolAddress: `PoolAnchor${index % 10}`,
+        depositedUsd: index === 92 ? 29.79 : 29.87,
+        cumulativeFeesClaimedUsd: index === 92 ? 0.57 : 0.39,
+        closedAt: closeMs,
+        realizedPnlUsd: pnl,
+        realizedPnlSol: pnl / 100,
+        entrySolPriceUsd: 100,
+        openedAtMs: closeMs - holdMs,
+      });
+    });
+
+    const block = buildReportLpScore(positions, anchorNowMs);
+    const usd = block.usd;
+    expect(usd.metrics.netPnl).toBeCloseTo(-0.4854, 3);
+    expect(usd.metrics.grossProfit).toBeCloseTo(32.1446, 3);
+    expect(usd.metrics.fees).toBeCloseTo(36.45, 2);
+    expect(usd.metrics.liquidityPnl).toBeCloseTo(-36.9354, 2);
+    expect(usd.metrics.totalDeposits).toBeCloseTo(2777.83, 1);
+    expect(usd.metrics.capitalAtWorkUsd).toBeCloseTo(17.79, 1);
+    expect(usd.metrics.capitalEfficiencyReturnPct).toBeCloseTo(180.7, 0);
+    expect(usd.metrics.capitalEfficiencyDepositReturnPct).toBeCloseTo(1.157, 2);
+    // Recalibrated dimensions track the month anchor (profit 2 / capital 58 /
+    // fee 52) instead of the old 27.49 / 100 / 0.
+    expect(usd.dimensions.profitEarned).toBeLessThanOrEqual(2.1);
+    expect(usd.dimensions.capitalEfficiency).toBeCloseTo(58.11, 1);
+    expect(usd.dimensions.feeEfficiency).toBeCloseTo(51.75, 1);
+
+    const anchors = parseFabriqSnapshots(
+      JSON.stringify([
+        {
+          source: "fabriq-official-2026-12-23-month",
+          captured_at: "2026-12-23T01:33:00Z",
+          period: { from: "2026-12-01", to: "2026-12-23", label: "this-month-utc" },
+          currency: "usd",
+          status: "ready",
+          score: 46,
+          dimensions: {
+            profit_earned: 2,
+            capital_efficiency: 58,
+            fee_efficiency: 52,
+            consistency: 81,
+            loss_control: 76,
+          },
+        },
+        {
+          source: "fabriq-official-2026-12-23-week",
+          captured_at: "2026-12-23T01:33:00Z",
+          period: { from: "2026-12-20", to: "2026-12-23", label: "this-week" },
+          currency: "usd",
+          status: "ready",
+          score: 48,
+          dimensions: {
+            profit_earned: 8,
+            capital_efficiency: 47,
+            fee_efficiency: 66,
+            consistency: 71,
+            loss_control: 79,
+          },
+        },
+      ]),
+    );
+    const attached = attachLpScoreSnapshots(block, anchors);
+    expect(attached.snapshotComparisons).toHaveLength(2);
+    // Recorded pre-recalibration local diagnostics from issue #726 (same
+    // ledger inputs). Every snapshot delta must shrink materially.
+    const previousDimensions = {
+      profitEarned: 27.49,
+      capitalEfficiency: 100,
+      feeEfficiency: 0,
+      consistency: 83.5,
+      lossControl: 82.41,
+    } as const;
+    const previousScore = 53.13;
+    const absoluteDelta = (left: number, right: number): number => Math.abs(left - right);
+    for (const comparison of attached.snapshotComparisons ?? []) {
+      expect(comparison.prism.official).toBe(false);
+      const officialScore = comparison.snapshot.officialScore ?? 0;
+      const scoreDeltaBefore = absoluteDelta(previousScore, officialScore);
+      expect(comparison.scoreDelta).not.toBeNull();
+      expect(absoluteDelta(comparison.scoreDelta ?? 0, 0)).toBeLessThan(scoreDeltaBefore * 0.35);
+      const dimensionDeltaBefore = {
+        profitEarned: absoluteDelta(
+          previousDimensions.profitEarned,
+          comparison.snapshot.dimensions.profitEarned ?? 0,
+        ),
+        capitalEfficiency: absoluteDelta(
+          previousDimensions.capitalEfficiency,
+          comparison.snapshot.dimensions.capitalEfficiency ?? 0,
+        ),
+        feeEfficiency: absoluteDelta(
+          previousDimensions.feeEfficiency,
+          comparison.snapshot.dimensions.feeEfficiency ?? 0,
+        ),
+        consistency: absoluteDelta(
+          previousDimensions.consistency,
+          comparison.snapshot.dimensions.consistency ?? 0,
+        ),
+        lossControl: absoluteDelta(
+          previousDimensions.lossControl,
+          comparison.snapshot.dimensions.lossControl ?? 0,
+        ),
+      };
+      const recalibratedBefore = {
+        profitEarned: dimensionDeltaBefore.profitEarned,
+        capitalEfficiency: dimensionDeltaBefore.capitalEfficiency,
+        feeEfficiency: dimensionDeltaBefore.feeEfficiency,
+      };
+      expect(comparison.dimensionDeltas.profitEarned).not.toBeNull();
+      expect(comparison.dimensionDeltas.capitalEfficiency).not.toBeNull();
+      expect(comparison.dimensionDeltas.feeEfficiency).not.toBeNull();
+      expect(absoluteDelta(comparison.dimensionDeltas.profitEarned ?? 0, 0)).toBeLessThan(
+        recalibratedBefore.profitEarned * 0.5,
+      );
+      expect(absoluteDelta(comparison.dimensionDeltas.capitalEfficiency ?? 0, 0)).toBeLessThan(
+        recalibratedBefore.capitalEfficiency * 0.5,
+      );
+      expect(absoluteDelta(comparison.dimensionDeltas.feeEfficiency ?? 0, 0)).toBeLessThan(
+        recalibratedBefore.feeEfficiency * 0.5,
+      );
+      const totalBefore =
+        dimensionDeltaBefore.profitEarned +
+        dimensionDeltaBefore.capitalEfficiency +
+        dimensionDeltaBefore.feeEfficiency +
+        dimensionDeltaBefore.consistency +
+        dimensionDeltaBefore.lossControl;
+      const totalAfter =
+        absoluteDelta(comparison.dimensionDeltas.profitEarned ?? 0, 0) +
+        absoluteDelta(comparison.dimensionDeltas.capitalEfficiency ?? 0, 0) +
+        absoluteDelta(comparison.dimensionDeltas.feeEfficiency ?? 0, 0) +
+        absoluteDelta(comparison.dimensionDeltas.consistency ?? 0, 0) +
+        absoluteDelta(comparison.dimensionDeltas.lossControl ?? 0, 0);
+      expect(totalAfter).toBeLessThan(totalBefore * 0.5);
+    }
+    expect(block.calibration.profile).toBe("fabriq-snapshot-2026-12-23");
+    expect(block.calibration.anchors.join(" ")).toContain("2026-12-23");
+    expect(block.calibration.notes.join(" ")).toContain("Two-snapshot fit limitation");
   });
 
   it("reports the qualifying-profit target as diagnostic evidence only", () => {
@@ -385,7 +549,7 @@ describe("LP score v2 calibration", () => {
       note: closedOnly.policyCoverage.note,
     });
     expect(closedOnly.policyCoverage.note).toContain("excluded_ineligible");
-    expect(closedOnly.calibration.profile).toBe("fabriq-snapshot-2026-12-21");
+    expect(closedOnly.calibration.profile).toBe("fabriq-snapshot-2026-12-23");
     expect(closedOnly.calibration.confidence).toBe("heuristic");
     expect(closedOnly.calibration.official).toBe(false);
     expect(closedOnly.calibration.anchors.length).toBeGreaterThan(0);
@@ -957,7 +1121,7 @@ describe("prism report LP score calibration CLI integration", () => {
         excludedUnverifiableQuality: null,
       });
       expect(closedParsed.lpScore?.policyCoverage.note).toContain("excluded_ineligible");
-      expect(closedParsed.lpScore?.calibration.profile).toBe("fabriq-snapshot-2026-12-21");
+      expect(closedParsed.lpScore?.calibration.profile).toBe("fabriq-snapshot-2026-12-23");
       expect(closedParsed.lpScore?.calibration.confidence).toBe("heuristic");
       expect(closedParsed.lpScore?.calibration.official).toBe(false);
       const comparison = closedParsed.lpScore?.snapshotComparisons?.[0];

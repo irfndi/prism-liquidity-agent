@@ -18,18 +18,20 @@
  * - win rate counts wins as 1, neutrals (within 0.01% of deposits) as 0.5,
  *   losses as 0.
  *
- * Heuristic mappings (v2, calibrated against one external manual snapshot;
- * Fabriq does not publish these formulas, so confidence stays "heuristic" and
- * the report block carries explicit anchors/notes):
- * - profit_earned: saturating curve of positive GROSS PnL (sum of winning
- *   closes) in the scoring currency (reference $100 / 1 SOL), so a net-negative
- *   month keeps partial credit instead of collapsing to 0.
- * - capital_efficiency: saturating curve of grossProfit / time-weighted
- *   average capital at work over the scoring window (fallback: total deposits
- *   when open timestamps are absent), reference 10% for the period.
- * - fee_efficiency: retained fees after liquidity losses / (fees + positive
- *   non-fee profit), giving partial credit near break-even; rewards-only or
- *   IL-erased fees score 0.
+ * Heuristic mappings (v2, recalibrated 2026-12-23 against official Fabriq
+ * month/week anchors; Fabriq does not publish these formulas, so confidence
+ * stays "heuristic" and the report block carries explicit anchors/notes):
+ * - profit_earned: saturating curve of positive NET PnL in the scoring
+ *   currency (reference $50 / 0.5 SOL); a net-negative month scores 0 instead
+ *   of earning gross-profit credit.
+ * - capital_efficiency: saturating curve of grossProfit / total deposits x 100
+ *   (reference 1.33% per period), replacing the churn-inflated time-weighted
+ *   average-capital denominator that pinned at 100. Time-weighted
+ *   capitalAtWorkUsd / capitalEfficiencyReturnPct remain reported diagnostics.
+ * - fee_efficiency: exponential partial credit in the IL/fee burden ratio
+ *   max(0, -liquidityPnl) / fees (decay 0.65), so liquidity losses slightly
+ *   above fees keep partial credit (~52 at IL ~= fees) instead of clamping to
+ *   0; rewards-only (no fees) still scores 0.
  * - consistency: 60% win rate (neutral half credit) + 20% pool profit evenness
  *   + 20% day profit evenness, shaped by a concave raw^0.45 partial-credit
  *   curve (65.81 raw -> ~82.8 vs the 83 snapshot anchor).
@@ -127,7 +129,7 @@ export type {
 } from "./lp-score-types.js";
 
 const LP_SCORE_MODEL_VERSION: LpScoreModelVersion = "prism-lp-diagnostic-v2";
-const LP_SCORE_CALIBRATION_PROFILE = "fabriq-snapshot-2026-12-21";
+const LP_SCORE_CALIBRATION_PROFILE = "fabriq-snapshot-2026-12-23";
 const LP_SCORE_DUST_USD = 10;
 const LP_SCORE_NEUTRAL_PNL_FRACTION = 0.0001;
 const LP_SCORE_REQUIRED_ACTIVE_WEEKS = 4;
@@ -139,7 +141,8 @@ const LP_SCORE_POLICY_COVERAGE_NOTE =
 const LP_SCORE_NOTE =
   "Internal Prism diagnostic aligned to Fabriq's documented five-dimension/weights LP score. " +
   "Fabriq does not publish exact dimension formulas, so the v2 curves here are heuristic and " +
-  "calibrated against an external snapshot for self-review — not an official Fabriq score. " +
+  "recalibrated against the 2026-12-23 external Fabriq month/week anchors for self-review — not " +
+  "an official Fabriq score. " +
   "Closed positions only by default, >= $10 known deposits; active positions are reported " +
   "separately (excluded unless the open-inclusive diagnostic option is enabled). Live rows closed " +
   "on/after 2026-08-09 without measured entry overhead are excluded as rent-unaccounted; the score " +
@@ -184,6 +187,7 @@ const EMPTY_METRICS: LpScoreMetrics = {
   totalDeposits: null,
   capitalAtWorkUsd: null,
   capitalEfficiencyReturnPct: null,
+  capitalEfficiencyDepositReturnPct: null,
   returnOnCapitalPct: null,
   winRatePct: null,
   fees: null,
@@ -756,6 +760,7 @@ interface MetricsInput {
   readonly liquidityPnl: number;
   readonly capitalAtWorkUsd: number | null;
   readonly capitalEfficiencyReturnPct: number | null;
+  readonly capitalEfficiencyDepositReturnPct: number | null;
   readonly returnOnCapitalPct: number | null;
   readonly winRatePct: number;
   readonly retainedFeePct: number | null;
@@ -773,6 +778,7 @@ function buildMetrics(input: MetricsInput): LpScoreMetrics {
     totalDeposits: input.totals.totalDeposits,
     capitalAtWorkUsd: input.capitalAtWorkUsd,
     capitalEfficiencyReturnPct: input.capitalEfficiencyReturnPct,
+    capitalEfficiencyDepositReturnPct: input.capitalEfficiencyDepositReturnPct,
     returnOnCapitalPct: input.returnOnCapitalPct,
     winRatePct: input.winRatePct,
     fees: input.totals.fees,
@@ -794,6 +800,7 @@ function buildMetrics(input: MetricsInput): LpScoreMetrics {
 interface InitialScoreRaw {
   readonly capitalAtWorkUsd: number | null;
   readonly capitalEfficiencyReturnPct: number | null;
+  readonly capitalEfficiencyDepositReturnPct: number | null;
   readonly returnOnCapitalPct: number | null;
   readonly retainedFeePct: number | null;
   readonly feeShareOfProfit: number | null;
@@ -820,21 +827,23 @@ function initialScore(
   const returnOnCapitalPct = percentOf(totals.netPnl, totals.totalDeposits);
   const capitalEfficiencyReturnPct =
     capitalAtWork > 0 ? (totals.grossProfit / capitalAtWork) * 100 : null;
+  const capitalEfficiencyDepositReturnPct = percentOf(totals.grossProfit, totals.totalDeposits);
   const retainedFeePct = retainedFeeFraction(totals.fees, liquidityPnl);
   const feeShareOfProfit = feeShareFraction(totals.netPnl, totals.fees);
   const worstLossPctOfCapital = percentOf(Math.max(0, -totals.worstPnl), totals.totalDeposits);
   const maxDrawdownPctOfCapital = percentOf(realizedMaxDrawdown(rows), totals.totalDeposits);
   const worstDepthPct = Math.max(worstLossPctOfCapital ?? 0, maxDrawdownPctOfCapital ?? 0);
 
-  // v2 calibration (heuristic, official:false):
-  // - profit earned & capital efficiency use positive gross PnL (sum of wins),
-  //   so net-negative months still receive partial credit;
-  // - capital efficiency denominator is time-weighted average capital at work;
-  // - fee efficiency is retained fees after liquidity losses / positive profit
-  //   pool; consistency uses the concave partial-credit transform; loss
-  //   control decays against the snapshot-anchored 3.5% worst-depth reference.
-  const profitEarned = LP_SCORE_CURVES.profit(totals.grossProfit, currency);
-  const capitalEfficiency = LP_SCORE_CURVES.capitalEfficiency(capitalEfficiencyReturnPct);
+  // v2 recalibration (heuristic, official:false, 2026-12-23 anchors):
+  // - profit earned uses positive NET PnL, so a net-negative month scores 0;
+  // - capital efficiency uses gross profit / total deposited capital (the
+  //   committed-capital base), not the churn-inflated time-weighted average
+  //   capital at work; time-weighted figures stay reported for diagnostics;
+  // - fee efficiency decays exponentially in IL/fee burden so IL slightly
+  //   above fees keeps partial credit instead of clamping to 0; consistency
+  //   and loss control keep their calibrated curves.
+  const profitEarned = LP_SCORE_CURVES.profit(totals.netPnl, currency);
+  const capitalEfficiency = LP_SCORE_CURVES.capitalEfficiency(capitalEfficiencyDepositReturnPct);
   const feeEfficiency = LP_SCORE_CURVES.feeEfficiency({
     fees: totals.fees,
     rewards: totals.rewards,
@@ -855,6 +864,7 @@ function initialScore(
     raw: {
       capitalAtWorkUsd: capitalAtWork > 0 ? capitalAtWork : null,
       capitalEfficiencyReturnPct,
+      capitalEfficiencyDepositReturnPct,
       returnOnCapitalPct,
       retainedFeePct,
       feeShareOfProfit,
@@ -899,6 +909,7 @@ function computeLpScore(input: LpScoreInput): LpScoreResult {
     liquidityPnl: raw.liquidityPnl,
     capitalAtWorkUsd: raw.capitalAtWorkUsd,
     capitalEfficiencyReturnPct: raw.capitalEfficiencyReturnPct,
+    capitalEfficiencyDepositReturnPct: raw.capitalEfficiencyDepositReturnPct,
     returnOnCapitalPct: raw.returnOnCapitalPct,
     winRatePct: raw.winRateFraction * 100,
     retainedFeePct: raw.retainedFeePct,
@@ -1060,16 +1071,19 @@ function calibrationBlock(): LpScoreCalibration {
     confidence: "heuristic",
     official: false,
     anchors: [
+      "External Fabriq snapshot 2026-12-23 (USD, month-to-date): score 46; profit 2, capital 58, fee 52, consistency 81, loss 76; local MTD inputs net -$0.49, fees $36.45, liquidity PnL -$36.94, capital at work $17.79, deposits $2,777.83.",
+      "External Fabriq snapshot 2026-12-23 (USD, calendar week Sun-to-today): score 48; profit 8, capital 47, fee 66, consistency 71, loss 79; window-matched ledger 24 priced closes, net +$4.42, PF 1.46, avg hold 2.86h.",
       "External Fabriq snapshot 2026-12-21 (USD, month-to-date): score 44; profit 1, capital 48, fee 49, consistency 83, loss 78; active $50.04 -> $50.32.",
       "Prism v1 snapshot on the same ledger: score 23.67; profit/capital/fee 0, consistency 65.81, loss 91.97; 79/101 closed scored, 1 open excluded.",
       "Public Fabriq example: profit ~19-21, capital ~87, fee ~58-63, consistency ~86.",
     ],
     notes: [
-      "profitEarned uses positive gross PnL (sum of winning closes) with reference $100 / 1 SOL so net-negative months keep partial credit.",
-      "capitalEfficiency uses positive gross PnL over time-weighted average capital at work across the scoring window (fallback: total deposits when open timestamps are absent).",
-      "feeEfficiency is retained fees after liquidity losses over fees + positive non-fee profit, giving partial credit near break-even.",
+      "profitEarned uses positive NET PnL (max(netPnl, 0)) with reference $50 / 0.5 SOL: a net-negative month scores 0 and a +$4.42 week scores ~8.5 (Fabriq week anchor 8).",
+      "capitalEfficiency uses positive gross PnL over total deposited capital (reference 1.33% per period), replacing the churn-inflated time-weighted average capital at work; 1.16% -> ~58 vs Fabriq 58, and time-weighted metrics remain reported.",
+      "feeEfficiency decays exponentially in max(0, -liquidityPnl) / fees with decay 0.65: fees $36.45 with IL -$36.94 -> ~51.8 vs Fabriq 52 instead of clamping to 0; rewards-only stays 0.",
       "consistency applies a concave 0.45 partial-credit transform to the 60/20/20 win-rate/pool/day-evenness blend.",
       "lossControl decays against a 3.5% worst-depth reference calibrated from the snapshot (Prism 91.97 -> Fabriq 78).",
+      "Two-snapshot fit limitation: only the 2026-12-23 month/week cards (plus the same-day 2026-12-21 month card) from one account were fitted; Fabriq's week is Sun-to-today (not a local trailing window), scored policy cohorts differ, and two snapshots cannot uniquely identify the curves, so the fit may overfit this account — verify against independent snapshots before treating deltas as formula error.",
       "Fabriq does not publish exact dimension formulas; these curves remain heuristic (official:false) and external snapshots are required to verify or revise them.",
     ],
   };

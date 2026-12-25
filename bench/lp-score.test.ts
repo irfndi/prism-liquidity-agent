@@ -442,8 +442,11 @@ describe("internal LP score diagnostic", () => {
     expect(sol.metrics.netPnl).toBe(-0.01);
     expect(usd.dimensions.profitEarned).toBeGreaterThan(0);
     expect(usd.dimensions.feeEfficiency).toBeGreaterThan(50);
+    // Net-negative SOL PnL gets no profit credit, but liquidity losses above
+    // fees keep partial fee-efficiency credit instead of clamping to 0.
     expect(sol.dimensions.profitEarned).toBe(0);
-    expect(sol.dimensions.feeEfficiency).toBe(0);
+    expect(sol.dimensions.feeEfficiency).toBeGreaterThan(0);
+    expect(sol.dimensions.feeEfficiency).toBeLessThan(60);
     expect(usd.score ?? 0).toBeGreaterThan(sol.score ?? 0);
     expect(sol.dimensions.lossControl).toBeCloseTo(100 * Math.exp(-1 / 3.5), 1);
   });
@@ -469,7 +472,8 @@ describe("internal LP score diagnostic", () => {
     const dimensions = sol.dimensions;
     expect(dimensions.profitEarned).toBeLessThan(1);
     expect(dimensions.capitalEfficiency).toBeLessThan(5);
-    expect(dimensions.feeEfficiency).toBeLessThan(20);
+    expect(dimensions.feeEfficiency).toBeGreaterThan(45);
+    expect(dimensions.feeEfficiency).toBeLessThan(60);
     expect(dimensions.consistency).toBe(100);
     expect(dimensions.lossControl).toBe(100);
     const expectedWeighted =
@@ -530,7 +534,7 @@ describe("internal LP score diagnostic", () => {
     expect(neutral.dimensions.consistency).toBeCloseTo(100 * Math.pow(0.3, 0.45), 1);
   });
 
-  it("scores fee efficiency as retained fees vs liquidity losses and recognizes rewards-only or erased-fee outcomes", () => {
+  it("scores fee efficiency with partial credit past the IL/fee break-even and recognizes rewards-only outcomes", () => {
     const rows = (overrides: Partial<LpScorePosition>) =>
       [1, 2, 3].map((day) =>
         closedPosition({
@@ -579,7 +583,10 @@ describe("internal LP score diagnostic", () => {
         }),
       }),
     );
-    expect(ilErased.dimensions.feeEfficiency).toBe(0);
+    // fees 30, liquidity PnL -33 => IL/fee burden 1.1; partial credit survives
+    // (100 e^(-0.65 * 1.1) ~= 48.9) instead of collapsing to 0.
+    expect(ilErased.dimensions.feeEfficiency).toBeCloseTo(100 * Math.exp(-0.65 * (33 / 30)), 1);
+    expect(ilErased.dimensions.feeEfficiency).toBeGreaterThan(40);
     expect(ilErased.metrics.profitSource).toBe("no_profit");
     expect(ilErased.metrics.retainedFeePct).toBe(0);
   });

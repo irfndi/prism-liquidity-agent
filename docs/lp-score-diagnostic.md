@@ -23,32 +23,48 @@ Mirrored facts (from Fabriq's public LP-score docs):
   and the other organic score > 30) and reports
   `excluded_ineligible` / `excluded_unverifiable_quality`.
 
-Heuristic v2 curves (Fabriq does not publish exact formulas; confidence is
-`heuristic`):
+Heuristic v2 curves, recalibrated against the 2026-12-23 Fabriq anchors
+(Fabriq does not publish exact formulas; confidence is `heuristic`):
 
 | Dimension | v2 input and curve |
 | --- | --- |
-| `profit_earned` | `100 · (1 − e^(−grossProfit / reference))`, reference $100 / 1 SOL. Positive gross profit (sum of winning closes) keeps partial credit in net-negative months. |
-| `capital_efficiency` | Same saturating curve over `grossProfit / capitalAtWork · 100`, reference 10%. `capitalAtWork` is the time-weighted average deposits in the scoring window; rows without open timestamps fall back to total deposits. |
-| `fee_efficiency` | `100 · retainedFees / (fees + positive non-fee profit)`, where `retainedFees = max(0, fees + min(liquidityPnl, 0))`. Rewards-only or IL-erased fees score 0; fees surviving a small IL drag get partial credit. |
+| `profit_earned` | `100 · (1 − e^(−max(netPnl, 0) / reference))`, reference $50 / 0.5 SOL. Net-negative months score 0 (positive gross profit no longer earns credit); a +$4.42 week scores ~8.5 against the week anchor 8. |
+| `capital_efficiency` | `100 · (1 − e^(−depositReturnPct / 1.33))`, where `depositReturnPct = grossProfit / totalDeposits · 100` (committed deposits). The old time-weighted average-capital denominator (`$17.79` vs `$2,777.83` deposits → 180.67% return) pinned the curve at 100; `capitalAtWorkUsd`, `capitalEfficiencyReturnPct` and the new `capitalEfficiencyDepositReturnPct` are all reported in `metrics` for diagnostics. |
+| `fee_efficiency` | `100 · e^(−0.65 · max(0, −liquidityPnl) / fees)`. Partial credit survives liquidity losses at or above fees (fees $36.45, IL −$36.94 → ~51.8 vs Fabriq 52) instead of clamping to 0; rewards-only (no fees) scores 0. |
 | `consistency` | `100 · raw^0.45` where `raw = 0.6 · winRate + 0.2 · poolEvenness + 0.2 · dayEvenness` (neutral half credit, normalized Herfindahl evenness across positive pools/days). |
 | `loss_control` | `100 · e^(−worstDepthPct / 3.5)` where `worstDepthPct` is the larger of worst single loss and realized drawdown as a percentage of total deposits. |
 
-Calibration profile `fabriq-snapshot-2026-12-21` records the external anchors in
-the report block (`calibration.anchors` / `calibration.notes`):
+Calibration profile `fabriq-snapshot-2026-12-23` records the external anchors
+in the report block (`calibration.anchors` / `calibration.notes`):
 
-- External manual Fabriq snapshot (USD, month-to-date): score 44; profit 1,
-  capital 48, fee 49, consistency 83, loss 78. Fabriq showed partial credit
-  where Prism v1 zeroed profit/capital/fee on a net-negative month.
+- Official Fabriq snapshot 2026-12-23 (USD, month-to-date): score 46; profit 2,
+  capital 58, fee 52, consistency 81, loss 76. On the recorded local MTD inputs
+  (net −$0.49, fees $36.45, liquidity PnL −$36.94, capital at work $17.79,
+  deposits $2,777.83) the recalibrated curves score profit 0, capital ~58.1,
+  fee ~51.8 and a composite of ~47 (the v2 pre-recalibration block scored 53.13
+  with profit 27.49 / capital 100 / fee 0).
+- Official Fabriq snapshot 2026-12-23 (USD, calendar week Sun-to-today):
+  score 48; profit 8, capital 47, fee 66, consistency 71, loss 79. The
+  window-matched ledger had 24 priced closes, net +$4.42, PF 1.46 and 2.86h
+  average hold; it is a directional second anchor, not a local trailing-7d
+  window.
+- Earlier manual Fabriq snapshot 2026-12-21 (USD, month-to-date): score 44;
+  profit 1, capital 48, fee 49, consistency 83, loss 78; active $50.04 ->
+  $50.32.
 - Prism v1 on the same ledger: score 23.67; consistency 65.81 and loss 91.97.
   The concave consistency curve maps 65.81 to ~82.8; the 3.5% loss-depth
   reference maps a ~0.84% worst depth (91.97 v1) to ~78.8.
 - A public Fabriq example (~60–62 overall; profit ~19–21, capital ~87,
   fee ~58–63, consistency ~86) is kept as a secondary sanity anchor.
 
-These curves remain heuristics: re-calibrate against imported snapshots before
-treating deltas as formula error. Prism's ledger includes modeled close costs
-that Fabriq excludes, and coverage cohorts can differ.
+**Two-snapshot fit limitation.** The recalibration fits three curves to two
+official Fabriq cards from one account on one date (2026-12-23 month and week,
+plus the same-day earlier month card). Fabriq's week is Sunday-to-today (not a
+local trailing window), its scored policy cohort differs from Prism's ledger
+cohort, and two snapshots cannot uniquely identify curve parameters — the fit
+may overfit this account. Re-check against independent dated snapshots across
+accounts/periods before treating remaining deltas as formula error. Prism's
+ledger also includes modeled close costs that Fabriq excludes.
 
 ## Lever report (what moves each dimension)
 
@@ -56,20 +72,23 @@ that Fabriq excludes, and coverage cohorts can differ.
 explicitly non-official audit of the five curves:
 
 - **Gap basis.** Missing points are measured against the latest external Fabriq
-  snapshot (`lpScore.levers.*.externalSnapshot`: 2026-12-23, total 24/100 —
-  profit <0.01, capital 8, fee 1, consistency 76, loss 73) and the public
-  healthy-LP example (profit ~20, capital 87, fee ~60.5, consistency 86, loss
-  78), NOT against Prism's own curve alone. The two disagree on this ledger
-  (Prism's v2 capital-efficiency curve saturates at 100 because its denominator
-  is window capital-at-work, while Fabriq reports 8 for the same account), and
-  the external number is what the score is actually judged by. A
-  cross-implementation gap is a direction-and-magnitude proxy: Fabriq does not
-  publish its curves.
+  snapshot (`lpScore.levers.*.externalSnapshot`: 2026-12-23, "this year",
+  total 24/100 — profit <0.01, capital 8, fee 1, consistency 76, loss 73) and
+  the public healthy-LP example (profit ~20, capital 87, fee ~60.5,
+  consistency 86, loss 78), NOT against Prism's own curve alone. That external
+  snapshot is a different period/cohort, so it can disagree with Prism's
+  recalibrated curve; the external number is what the score is actually judged
+  by. A cross-implementation gap is a direction-and-magnitude proxy: Fabriq does
+  not publish its curves.
 - **Sensitivity.** `pointsPerDriverUnit` is the exact derivative of the Prism
   v2 curve (weighted by the Fabriq dimension weight) evaluated at the level
   Fabriq reports, so it cannot drift from the score it claims to move, and a
   curve that saturates at 100 while Fabriq reads 8 does not flatten the lever.
-  `driver.requiredForBenchmark` inverts the same curve at the target score.
+  `driver.requiredForBenchmark` inverts the same curve at the target score. The
+  profit driver is `netPnl`, capital efficiency is `capitalEfficiencyDepositReturnPct`,
+  and fee efficiency is the signed `feeIlBurdenRatio` (exponential-decay curve);
+  rows whose curve input metrics are null still report null sensitivity, never a
+  guessed number.
 - **Backlog.** Ranked items name real config keys / gates / lanes
   (`FEE_DECAY_EXIT_*`, `POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES`,
   `MAX_ENTRY_SIZE_PCT`, `MIN_ENTRY_SIZE_USD`, `TRAILING_STOP_PCT`,
@@ -208,6 +227,10 @@ support (manual fixtures only).
 - Chain-evidence ledger cleanup/adoption improves Prism's net ledger coverage
   versus Meteora/Fabriq gross scope; recalibrate curves only after that cleanup
   and with dated external snapshots.
-- `bench/lp-score.test.ts` and `bench/lp-score-calibration.test.ts` pin the
-  curves, scope semantics, snapshot parsing, comparison math, and CLI integration
-  with sanitized fixtures (no live network).
+- The 2026-12-23 recalibration is a two-snapshot fit from a single account/date
+  with a mismatched Fabriq week window and different policy cohorts; it needs
+  independent dated snapshots before its curve constants are treated as stable.
+- `bench/lp-score.test.ts`, `bench/lp-score-levers.test.ts`, and
+  `bench/lp-score-calibration.test.ts` pin the curves, lever derivatives/
+  inversions, scope semantics, the anchor-calibration deltas, snapshot parsing,
+  comparison math, and CLI integration with sanitized fixtures (no live network).
