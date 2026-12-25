@@ -54,6 +54,7 @@ describe("replay cooldown model", () => {
   it("maps replay exit tags onto the engine's cooldown trigger classes", () => {
     expect(replayCooldownTrigger("position-loss-cap")).toBe("loss-cap");
     expect(replayCooldownTrigger("volatility")).toBe("oor");
+    expect(replayCooldownTrigger("il-dominance")).toBe("oor");
     expect(replayCooldownTrigger("fee-il")).toBe("low-yield");
     expect(replayCooldownTrigger("volume-authenticity")).toBe("low-yield");
     expect(replayCooldownTrigger("fee-decay")).toBe("low-yield");
@@ -96,6 +97,25 @@ describe("replay cooldown model", () => {
     expect(state.blockedUntil()).toBe(DAY + 2 * HOUR);
     state.arm("volatility", 2 * DAY, 1);
     expect(state.blockedUntil()).toBe(2 * DAY + 8 * HOUR);
+  });
+
+  it("floors an OOR/il-dominance cooldown at minReentryCooldownMs and still escalates", () => {
+    const state = createReplayCooldowns(
+      config({
+        oorCooldownMs: HOUR,
+        repeatOorCooldownMs: 6 * HOUR,
+        maxOorCooldownExits: 2,
+        minReentryCooldownMs: 2 * HOUR,
+        maxConsecLosses: 0,
+        lossCapCooldownMs: 0,
+      }),
+    );
+    // First IL-dominance/OOR exit: the 2h churn floor beats the 1h OOR base.
+    state.arm("il-dominance", 0, -1);
+    expect(state.blockedUntil()).toBe(2 * HOUR);
+    // Second exit hits maxOorCooldownExits=2 and escalates to repeatOor.
+    state.arm("il-dominance", DAY, -1);
+    expect(state.blockedUntil()).toBe(DAY + 6 * HOUR);
   });
 
   it("arms the generic re-entry throttle on every exit", () => {

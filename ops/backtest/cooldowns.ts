@@ -14,13 +14,14 @@
  * so the two cannot drift apart.
  */
 import {
+  applyMinReentryFloor,
   computeCooldownForExit,
   type ExitCooldownConfig,
   type ExitCooldownTrigger,
 } from "../../engine/cooldown.js";
 
 export interface ReplayCooldownConfig extends ExitCooldownConfig {
-  /** Churn throttle armed on EVERY exit (live `MIN_REENTRY_COOLDOWN_MS`). */
+  /** Floors every exit cooldown (live `MIN_REENTRY_COOLDOWN_MS`). */
   readonly minReentryCooldownMs: number;
   /** Consecutive priced losing closes that trip the breaker. 0 = off. */
   readonly maxConsecLosses: number;
@@ -42,11 +43,12 @@ export interface ReplayCooldownState {
 /**
  * Map a replay exit tag (`engine/exit-reason.ts`) to the engine's cooldown
  * trigger class. Mirrors `classifyExitCooldownTrigger` for the tags the replay
- * produces (a loss-cap exit is checked first there too).
+ * produces (a loss-cap exit is checked first there too; IL-dominance is an
+ * out-of-range EXIT and shares the OOR trigger).
  */
 export function replayCooldownTrigger(exitTag: string): ExitCooldownTrigger | null {
   if (exitTag === "position-loss-cap") return "loss-cap";
-  if (exitTag === "volatility") return "oor";
+  if (exitTag === "volatility" || exitTag === "il-dominance") return "oor";
   if (exitTag === "fee-il" || exitTag === "volume-authenticity" || exitTag === "fee-decay") {
     return "low-yield";
   }
@@ -116,7 +118,7 @@ export function createReplayCooldowns(cfg: ReplayCooldownConfig): ReplayCooldown
             config: cfg,
             feeDensityPpmPerDay: null,
           });
-    const durationMs = Math.max(triggerMs, cfg.minReentryCooldownMs);
+    const durationMs = applyMinReentryFloor(triggerMs, cfg.minReentryCooldownMs);
     if (durationMs > 0) armFor(durationMs, atMs, trigger === null ? "re-entry buffer" : trigger);
 
     // Per-pool consecutive-loss breaker (live AX-X). NULL realized is not a

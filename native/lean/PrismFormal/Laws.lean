@@ -1309,6 +1309,37 @@ theorem next_oor_exit_count_increments : ∀ (existing : Nat), next_oor_exit_cou
 
 theorem next_oor_exit_count_low_yield_preserves : ∀ (existing : Nat), next_oor_exit_count (false) existing = existing := by intro existing; rfl
 
+theorem cooldown_min_reentry_floor_ge_trigger : ∀ (trigger_ms min_reentry_ms : Nat),
+    trigger_ms ≤ cooldown_min_reentry_floor trigger_ms min_reentry_ms := by
+  intro trigger_ms min_reentry_ms
+  exact Nat.le_max_left trigger_ms min_reentry_ms
+
+theorem cooldown_min_reentry_floor_ge_min_reentry : ∀ (trigger_ms min_reentry_ms : Nat),
+    min_reentry_ms ≤ cooldown_min_reentry_floor trigger_ms min_reentry_ms := by
+  intro trigger_ms min_reentry_ms
+  exact Nat.le_max_right trigger_ms min_reentry_ms
+
+theorem cooldown_min_reentry_floor_keeps_longer_trigger : ∀ (trigger_ms min_reentry_ms : Nat),
+    min_reentry_ms ≤ trigger_ms →
+      cooldown_min_reentry_floor trigger_ms min_reentry_ms = trigger_ms := by
+  intro trigger_ms min_reentry_ms hle
+  exact Nat.max_eq_left hle
+
+theorem cooldown_min_reentry_floor_raises_short_trigger : ∀ (trigger_ms min_reentry_ms : Nat),
+    trigger_ms ≤ min_reentry_ms →
+      cooldown_min_reentry_floor trigger_ms min_reentry_ms = min_reentry_ms := by
+  intro trigger_ms min_reentry_ms hle
+  exact Nat.max_eq_right hle
+
+theorem cooldown_min_reentry_floor_raises_one_hour_to_two :
+    cooldown_min_reentry_floor 3600000 7200000 = 7200000 := by decide
+
+theorem cooldown_min_reentry_floor_keeps_four_hours_over_two :
+    cooldown_min_reentry_floor 14400000 7200000 = 14400000 := by decide
+
+theorem cooldown_min_reentry_floor_arms_floor_without_trigger :
+    cooldown_min_reentry_floor 0 7200000 = 7200000 := by decide
+
 theorem cooldown_low_yield_trigger_uses_band : ∀ (existing oor_ms repeat_ms max_exits d min_ms high low : Nat) (en k : Bool),
     cooldown_ms (false) existing oor_ms repeat_ms max_exits en k d min_ms high low =
       cooldown_low_yield_ms en k d oor_ms min_ms high low := by

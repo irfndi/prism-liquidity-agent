@@ -185,7 +185,12 @@ import {
   settlementProbeRemainder,
   settlementQuoteShortfallPct,
 } from "../engine/autonomous-runtime.js";
-import { computeCooldownForExit, mergePoolCooldown, nextOorExitCount } from "../engine/cooldown.js";
+import {
+  applyMinReentryFloor,
+  computeCooldownForExit,
+  mergePoolCooldown,
+  nextOorExitCount,
+} from "../engine/cooldown.js";
 import { cappedPriorityFeeMicroLamports } from "../engine/tx-priority.js";
 import {
   decomposePnl,
@@ -5342,6 +5347,23 @@ describeIf("lean parity formal P0 wiring + placement kernels", () => {
       ).toBe(BigInt(Math.round(ts)));
       expect(runLeanNat(`K.next_oor_exit_count(${lb(isOor)}, ${v.existing}n)`)).toBe(
         BigInt(nextOorExitCount(v.trigger, v.existing)),
+      );
+    }
+  });
+
+  it("applyMinReentryFloor matches Lean cooldown_min_reentry_floor kernel", () => {
+    const cases = [
+      { triggerMs: 3_600_000, minReentryMs: 7_200_000 },
+      { triggerMs: 14_400_000, minReentryMs: 7_200_000 },
+      { triggerMs: 43_200_000, minReentryMs: 7_200_000 },
+      { triggerMs: 0, minReentryMs: 7_200_000 },
+      { triggerMs: 3_600_000, minReentryMs: 0 },
+      { triggerMs: 0, minReentryMs: 0 },
+      { triggerMs: 7_200_000, minReentryMs: 7_200_000 },
+    ];
+    for (const c of cases) {
+      expect(runLeanNat(`K.cooldown_min_reentry_floor(${c.triggerMs}n, ${c.minReentryMs}n)`)).toBe(
+        BigInt(applyMinReentryFloor(c.triggerMs, c.minReentryMs)),
       );
     }
   });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as fc from "fast-check";
 import {
+  applyMinReentryFloor,
   computeCooldownForExit,
   nextOorExitCount,
   type ExitCooldownConfig,
@@ -118,6 +119,24 @@ describe("property: low-yield cooldown stays inside its configured band", () => 
           expect(lowYield(config, d)).toBe(config.oorCooldownMs);
         }
       }),
+      { numRuns: NUM_RUNS },
+    );
+  });
+});
+
+describe("property: MIN_REENTRY_COOLDOWN_MS floors every exit cooldown", () => {
+  it("returns max(trigger, minReentry) and never shortens either duration", async () => {
+    await fc.assert(
+      fc.property(
+        fc.integer({ min: 0, max: DAY_MS }),
+        fc.integer({ min: 0, max: DAY_MS }),
+        (triggerMs, minReentryMs) => {
+          const got = applyMinReentryFloor(triggerMs, minReentryMs);
+          expect(got).toBe(Math.max(triggerMs, minReentryMs));
+          expect(got).toBeGreaterThanOrEqual(triggerMs);
+          expect(got).toBeGreaterThanOrEqual(minReentryMs);
+        },
+      ),
       { numRuns: NUM_RUNS },
     );
   });

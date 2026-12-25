@@ -158,6 +158,16 @@ describe("fee-decay pure kernel (#575)", () => {
       ),
     ).toBe("loss-cap");
   });
+
+  it("classifies an IL-dominance exit as an escalating OOR cooldown", () => {
+    expect(
+      classifyExitCooldownTrigger(
+        "[il-dominance] $6.05 IL exceeds 2× cumulative fees ($3.02) while out of range",
+        undefined,
+        3,
+      ),
+    ).toBe("oor");
+  });
 });
 
 const replayMetrics: PoolMetrics = {

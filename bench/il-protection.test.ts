@@ -34,6 +34,7 @@ import {
   runProgramCycle,
 } from "./helpers.js";
 import { stringifySafe } from "../engine/bigint-json.js";
+import { createReplayCooldowns, resolveReplayCooldownConfig } from "../ops/backtest/cooldowns.js";
 
 // ─── Task 3: IL protection (ENTER fee/IL floor + IL-dominance fast EXIT) ─────
 
@@ -350,6 +351,160 @@ describe("IL protection — IL-dominance fast EXIT (Task 3b)", () => {
     expect(exit.confidence).toBe(1);
     expect(String(exit.reasoning)).toContain("IL");
   }, 15_000);
+
+  it("arms the escalating OOR pool cooldown after an IL-dominance EXIT", async () => {
+    const OOR_COOLDOWN_MS = 4 * 60 * 60 * 1000;
+    const MIN_REENTRY_COOLDOWN_MS = 60 * 60 * 1000;
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        { [POOL]: ilPool() },
+        { getPositionValueUsd: () => Effect.succeed(500) },
+      ),
+      configOverrides: {
+        watchlistPools: [POOL],
+        ilProtectionEnabled: true,
+        oorCooldownMs: OOR_COOLDOWN_MS,
+        minReentryCooldownMs: MIN_REENTRY_COOLDOWN_MS,
+      },
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition({
+        ...ilDominantPosition(),
+        positionId: "il-pos-paper",
+        positionPubKey: null,
+        valuationAnchorPriceUsd: 100,
+        valuationAnchorBinId: 4950,
+        valuationAnchorValueUsd: 1000,
+      });
+      const armedAt = Date.now();
+      yield* runProgramCycle(program, { fallbackMs: 5_000 });
+      const cooldown = yield* db
+        .getPoolCooldown(POOL)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      return { cooldown, armedAt };
+    });
+    const { cooldown, armedAt } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            cooldown: {
+              cooldownUntil: number;
+              reason: string;
+              consecutiveOorExits: number;
+            } | null;
+            armedAt: number;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    expect(cooldown, "an IL-dominance exit must arm a pool cooldown").not.toBeNull();
+    expect(cooldown?.reason).toBe("OOR exit (#1)");
+    expect(cooldown?.consecutiveOorExits).toBe(1);
+    const horizonMs = (cooldown?.cooldownUntil ?? 0) - armedAt;
+    // The OOR duration governs, not the shorter generic churn throttle.
+    expect(horizonMs).toBeGreaterThan(MIN_REENTRY_COOLDOWN_MS);
+    expect(horizonMs).toBeLessThanOrEqual(OOR_COOLDOWN_MS + 5_000);
+  }, 15_000);
+
+  it("floors an IL-dominance cooldown at MIN_REENTRY_COOLDOWN_MS and escalates in parity with replay", async () => {
+    const OOR_COOLDOWN_MS = 60 * 60 * 1000;
+    const REPEAT_OOR_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+    const MIN_REENTRY_COOLDOWN_MS = 2 * 60 * 60 * 1000;
+    const MAX_OOR_COOLDOWN_EXITS = 2;
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        { [POOL]: ilPool() },
+        { getPositionValueUsd: () => Effect.succeed(500) },
+      ),
+      configOverrides: {
+        watchlistPools: [POOL],
+        ilProtectionEnabled: true,
+        oorCooldownMs: OOR_COOLDOWN_MS,
+        repeatOorCooldownMs: REPEAT_OOR_COOLDOWN_MS,
+        maxOorCooldownExits: MAX_OOR_COOLDOWN_EXITS,
+        minReentryCooldownMs: MIN_REENTRY_COOLDOWN_MS,
+      },
+    });
+    const replay = createReplayCooldowns(
+      resolveReplayCooldownConfig({
+        oorCooldownMs: OOR_COOLDOWN_MS,
+        repeatOorCooldownMs: REPEAT_OOR_COOLDOWN_MS,
+        maxOorCooldownExits: MAX_OOR_COOLDOWN_EXITS,
+        minReentryCooldownMs: MIN_REENTRY_COOLDOWN_MS,
+      }),
+    );
+    replay.arm("il-dominance", 0, -1);
+    const replayFirstMs = replay.blockedUntil();
+    // 1h OOR base is shorter than the 2h churn floor: replay arms the floor.
+    expect(replayFirstMs).toBe(MIN_REENTRY_COOLDOWN_MS);
+    const replaySecondAt = 24 * 60 * 60 * 1000;
+    replay.arm("il-dominance", replaySecondAt, -1);
+    const replaySecondMs = replay.blockedUntil() - replaySecondAt;
+    expect(replaySecondMs).toBe(REPEAT_OOR_COOLDOWN_MS);
+
+    const paperPosition = (positionId: string) => ({
+      ...ilDominantPosition(),
+      positionId,
+      positionPubKey: null,
+      valuationAnchorPriceUsd: 100,
+      valuationAnchorBinId: 4950,
+      valuationAnchorValueUsd: 1000,
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(paperPosition("il-floor-1"));
+      const firstArmedAt = Date.now();
+      yield* runProgramCycle(program, { fallbackMs: 5_000 });
+      const first = yield* db.getPoolCooldown(POOL).pipe(Effect.catch(() => Effect.succeed(null)));
+      yield* db.savePosition(paperPosition("il-floor-2"));
+      const secondArmedAt = Date.now();
+      yield* runProgramCycle(program, { fallbackMs: 5_000 });
+      const second = yield* db.getPoolCooldown(POOL).pipe(Effect.catch(() => Effect.succeed(null)));
+      return { first, firstArmedAt, second, secondArmedAt };
+    });
+    const { first, firstArmedAt, second, secondArmedAt } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            first: {
+              cooldownUntil: number;
+              reason: string;
+              consecutiveOorExits: number;
+            } | null;
+            firstArmedAt: number;
+            second: {
+              cooldownUntil: number;
+              reason: string;
+              consecutiveOorExits: number;
+            } | null;
+            secondArmedAt: number;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+
+    expect(first, "the first IL-dominance exit must arm a pool cooldown").not.toBeNull();
+    expect(first?.reason).toBe("OOR exit (#1)");
+    expect(first?.consecutiveOorExits).toBe(1);
+    const firstHorizonMs = (first?.cooldownUntil ?? 0) - firstArmedAt;
+    // Live must floor the 1h OOR base at the 2h MIN_REENTRY_COOLDOWN_MS floor,
+    // matching replay instead of shortening the pre-fix 2h churn throttle.
+    expect(firstHorizonMs).toBeGreaterThanOrEqual(replayFirstMs);
+    expect(firstHorizonMs).toBeLessThanOrEqual(replayFirstMs + 5_000);
+
+    expect(second, "the second IL-dominance exit must arm a pool cooldown").not.toBeNull();
+    expect(second?.reason).toBe("OOR exit (#2)");
+    expect(second?.consecutiveOorExits).toBe(2);
+    const secondHorizonMs = (second?.cooldownUntil ?? 0) - secondArmedAt;
+    // Second exit reaches MAX_OOR_COOLDOWN_EXITS=2 and escalates to the 6h repeat.
+    expect(secondHorizonMs).toBeGreaterThanOrEqual(replaySecondMs);
+    expect(secondHorizonMs).toBeLessThanOrEqual(replaySecondMs + 5_000);
+  }, 30_000);
 
   it("skips the IL exit when entry legs are NULL (fail-open, pre-v16 rows)", async () => {
     // OOR like the positive case but with NULL entry legs (pre-v16 row) → the
