@@ -3,8 +3,9 @@
  * Offline agent evals runner.
  *
  * Deterministic, zero-network, sub-5-second contract checks for the agent
- * surface: docs consistency, MCP/CLI parity, and safety fixtures. Run with
- * `bun run test:evals` locally or the `agent-evals` CI job.
+ * surface: docs consistency, MCP/CLI parity, safety fixtures, and the
+ * fleet-failure guardrails. Run with `bun run test:evals` (or `bun run evals`)
+ * locally or the `agent-evals` CI job.
  *
  * The suites import engine modules that pull in `engine/db.ts`, which imports
  * the generated `engine/sqlite-vec-embedded.ts` (gitignored, written by
@@ -14,8 +15,8 @@
  * before dynamically importing any suite.
  *
  * Usage:
- *   bun run evals/runner.ts           # human summary
- *   bun run evals/runner.ts --quiet   # failures only
+ *   bun run evals/runner.ts           # human summary + per-suite scores
+ *   bun run evals/runner.ts --quiet   # failures only (scores still print)
  *   bun run evals/runner.ts --json    # machine-readable result
  *
  * Exit code 1 on the first failed check (remaining checks still run so the
@@ -29,10 +30,22 @@ import type { EvalCheck } from "./lib/harness.js";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const EMBED_PATH = join(ROOT, "engine", "sqlite-vec-embedded.ts");
 
+interface EvalSuite {
+  readonly name: string;
+  readonly checks: readonly EvalCheck[];
+}
+
 interface CheckResult {
   readonly name: string;
+  readonly suite: string;
   readonly ok: boolean;
   readonly error?: string;
+}
+
+interface SuiteScore {
+  readonly name: string;
+  readonly passed: number;
+  readonly total: number;
 }
 
 interface Options {
@@ -66,44 +79,76 @@ function ensureVecEmbed(): boolean {
   return true;
 }
 
-async function loadChecks(): Promise<readonly EvalCheck[]> {
-  const [{ agentSurfaceChecks }, { docsChecks }] = await Promise.all([
+async function loadSuites(): Promise<readonly EvalSuite[]> {
+  const [{ agentSurfaceChecks }, { docsChecks }, { failureCaseChecks }] = await Promise.all([
     import("./agent-surface.eval.js"),
     import("./docs-contract.eval.js"),
+    import("./failure-cases.eval.js"),
   ]);
-  return [...docsChecks, ...agentSurfaceChecks];
+  return [
+    { name: "docs-contract", checks: docsChecks },
+    { name: "agent-surface", checks: agentSurfaceChecks },
+    { name: "fleet-failures", checks: failureCaseChecks },
+  ];
 }
 
-async function runChecks(checks: readonly EvalCheck[], options: Options): Promise<CheckResult[]> {
-  const results: CheckResult[] = [];
-  for (const check of checks) {
+async function runSuite(suite: EvalSuite, results: CheckResult[], options: Options): Promise<void> {
+  for (const check of suite.checks) {
     try {
       await check.run();
-      results.push({ name: check.name, ok: true });
+      results.push({ name: check.name, suite: suite.name, ok: true });
       if (!options.quiet && !options.json) console.log(`  ok  ${check.name}`);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
-      results.push({ name: check.name, ok: false, error });
+      results.push({ name: check.name, suite: suite.name, ok: false, error });
       console.error(`FAIL  ${check.name}\n      ${error}`);
     }
   }
+}
+
+async function runSuites(suites: readonly EvalSuite[], options: Options): Promise<CheckResult[]> {
+  const results: CheckResult[] = [];
+  for (const suite of suites) await runSuite(suite, results, options);
   return results;
 }
 
-function report(results: readonly CheckResult[], elapsedMs: number, options: Options): void {
+function scoreSuites(suites: readonly EvalSuite[], results: readonly CheckResult[]): SuiteScore[] {
+  return suites.map((suite) => {
+    const suiteResults = results.filter((result) => result.suite === suite.name);
+    return {
+      name: suite.name,
+      passed: suiteResults.filter((result) => result.ok).length,
+      total: suiteResults.length,
+    };
+  });
+}
+
+function report(
+  suites: readonly EvalSuite[],
+  results: readonly CheckResult[],
+  elapsedMs: number,
+  options: Options,
+): void {
   const failed = results.filter((result) => !result.ok);
+  const suiteScores = scoreSuites(suites, results);
   const summary = {
     ok: failed.length === 0,
     checks: results.length,
     failed: failed.length,
     elapsedMs,
+    suites: suiteScores,
     results,
   };
 
   if (options.json) {
     console.log(JSON.stringify(summary, null, 2));
-  } else if (!options.quiet && failed.length === 0) {
-    console.log(`\nagent evals ok (${results.length} checks, ${elapsedMs} ms, zero network)`);
+  } else {
+    for (const suite of suiteScores) {
+      console.log(`score ${suite.name}: ${suite.passed}/${suite.total}`);
+    }
+    if (!options.quiet && failed.length === 0) {
+      console.log(`\nagent evals ok (${results.length} checks, ${elapsedMs} ms, zero network)`);
+    }
   }
 
   if (failed.length > 0) process.exitCode = 1;
@@ -117,9 +162,9 @@ async function main(): Promise<void> {
   const args = new Set(process.argv.slice(2));
   const options: Options = { quiet: args.has("--quiet"), json: args.has("--json") };
   const started = performance.now();
-  const checks = await loadChecks();
-  const results = await runChecks(checks, options);
-  report(results, Math.round(performance.now() - started), options);
+  const suites = await loadSuites();
+  const results = await runSuites(suites, options);
+  report(suites, results, Math.round(performance.now() - started), options);
 }
 
 if (import.meta.main) await main();
