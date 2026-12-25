@@ -30,11 +30,44 @@ import { claimIntervalMsForPosition, compoundYieldGateFor } from "./derived-mone
 import { evaluateHarvestGate, evaluateRewardClaimRentFloor } from "./paper-economics.js";
 import { toRiskPosition } from "./position-reconcile.js";
 import { resolveRedeployPortfolioValueUsd } from "./program-policy.js";
+import {
+  feeConversionProbeChunks,
+  isFeeConversionImpactError,
+} from "../db/fee-conversion-queue.js";
 import { randomUUID } from "crypto";
 import { Effect } from "effect";
+import type { FeeConversionPendingRecord } from "../contracts/db-fee-conversion.js";
 import type { CompoundYieldGate } from "../compound-yield-gate.js";
 import type { FeeConversionLegResult } from "../services.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+
+/** Due queue rows drained per claim pass (bounded, fail-open). */
+const FEE_CONVERSION_DRAIN_LIMIT = 10;
+
+function parsePendingAtomic(raw: string): bigint | null {
+  if (!/^\d+$/.test(raw)) return null;
+  try {
+    return BigInt(raw);
+  } catch {
+    return null;
+  }
+}
+
+function errorMessage<T>(error: T): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function pendingChunkBookedUsd(
+  row: FeeConversionPendingRecord,
+  totalAtomic: bigint,
+  chunkAtomic: bigint,
+): number | null {
+  if (row.estimatedUsd === null || !Number.isFinite(row.estimatedUsd) || totalAtomic <= 0n) {
+    return null;
+  }
+  const ratio = Number(chunkAtomic) / Number(totalAtomic);
+  return row.estimatedUsd * ratio;
+}
 
 export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
   rt.claimAllFees = (): Effect.Effect<void> =>
@@ -556,6 +589,37 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             if (leg.error !== null) return leg.error;
             return leg.status === "unresolved" ? "conversion unresolved" : "conversion failed";
           }
+          function enqueueFailedFeeLeg(
+            leg: FeeConversionLegResult,
+            estimatedUsd: number | null,
+          ): Effect.Effect<void, never> {
+            return Effect.gen(function* () {
+              const enqueue = rt.db.enqueueFeeConversionPending;
+              if (!enqueue) return;
+              const amountAtomic = parsePendingAtomic(leg.amountAtomic);
+              if (amountAtomic === null || amountAtomic <= 0n) return;
+              yield* enqueue({
+                positionId: pos.positionId,
+                poolAddress,
+                mint: leg.mint,
+                amountAtomic,
+                estimatedUsd,
+                error: failedLegError(leg),
+              }).pipe(
+                Effect.catch((err) =>
+                  Effect.sync(() =>
+                    logger.warn("[fee-conversion-queue] failed to enqueue unconverted fee leg", {
+                      pool: poolAddress,
+                      position: pos.positionId,
+                      mint: leg.mint,
+                      amountAtomic: leg.amountAtomic,
+                      error: errorMessage(err),
+                    }),
+                  ),
+                ),
+              );
+            });
+          }
           function recordFailedConversionLegs(
             legResults: ReadonlyArray<FeeConversionLegResult> | undefined,
             fallbackBookedUsd: number,
@@ -564,14 +628,21 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               const legs = legResults ?? [];
               for (const leg of legs) {
                 if (leg.status === "converted" || leg.status === "skipped") continue;
+                const booked = failedLegBookedUsd(leg, legs.length, fallbackBookedUsd);
                 yield* recordConversionFailure({
                   mint: leg.mint,
                   amountAtomic: leg.amountAtomic,
                   error: failedLegError(leg),
                   signature: leg.signature,
                   outcome: leg.status === "unresolved" ? "unresolved" : "failed",
-                  bookedNetFeesUsd: failedLegBookedUsd(leg, legs.length, fallbackBookedUsd),
+                  bookedNetFeesUsd: booked,
                 });
+                // `unresolved` may still land on chain — never enqueue it for
+                // a retry (double-sell risk). Only a known failed leg leaves
+                // its atomic amount unconverted in the wallet.
+                if (leg.status === "failed") {
+                  yield* enqueueFailedFeeLeg(leg, booked);
+                }
               }
             });
           }
@@ -1088,9 +1159,310 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
         });
       }
 
+      function recordPendingConversionFailure(
+        row: FeeConversionPendingRecord,
+        error: string,
+      ): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          const recordAttempt = rt.db.recordFeeConversionAttempt;
+          if (!recordAttempt) return;
+          const updated = yield* recordAttempt({
+            id: row.id,
+            nowMs: Date.now(),
+            outcome: { kind: "failed", error },
+          }).pipe(
+            Effect.catch((err) =>
+              Effect.sync(() => {
+                logger.warn("[fee-conversion-retry] failed to persist retry failure", {
+                  id: row.id,
+                  pool: row.poolAddress,
+                  position: row.positionId,
+                  mint: row.mint,
+                  error: errorMessage(err),
+                });
+                return null;
+              }),
+            ),
+          );
+          if (updated === null) return;
+          if (updated.status === "terminal") {
+            logger.error(
+              "[fee-conversion-retry] terminal — pending fee tokens remain stranded after max attempts",
+              {
+                id: row.id,
+                pool: row.poolAddress,
+                position: row.positionId,
+                mint: row.mint,
+                amountAtomic: updated.amountAtomic,
+                attempts: updated.attempts,
+                maxAttempts: updated.maxAttempts,
+                error,
+              },
+            );
+            yield* rt.memory
+              .upsert({
+                category: "warning",
+                content: `Fee conversion terminal after ${updated.attempts} attempts for ${row.poolAddress} ${row.mint}: ${error} — claimed tokens remain unconverted in the wallet`,
+                poolAddress: row.poolAddress,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            return;
+          }
+          logger.warn("[fee-conversion-retry] retry failed — backing off", {
+            id: row.id,
+            pool: row.poolAddress,
+            position: row.positionId,
+            mint: row.mint,
+            amountAtomic: row.amountAtomic,
+            attempts: updated.attempts,
+            maxAttempts: updated.maxAttempts,
+            nextRetryAt: updated.nextRetryAt,
+            error,
+          });
+        });
+      }
+
+      function debitPendingConversionShortfall(
+        tracked: PositionRecord,
+        shortfall: number,
+      ): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          const shortfallSol = debitSolFlow(
+            tracked.cumulativeFeesClaimedSol,
+            shortfall,
+            claimSolPriceUsd,
+          );
+          tracked.cumulativeFeesClaimedUsd = Math.max(
+            0,
+            tracked.cumulativeFeesClaimedUsd - shortfall,
+          );
+          tracked.cumulativeFeesClaimedSol = shortfallSol;
+          yield* persist(`savePosition ${tracked.positionId}`, rt.db.savePosition(tracked));
+        });
+      }
+
+      function recordPendingConversionEvent(
+        row: FeeConversionPendingRecord,
+        chunkAtomic: bigint,
+        result: {
+          readonly signature: string | null;
+          readonly outputAtomic: bigint | null;
+          readonly outputUsd: number | null;
+        },
+        updated: FeeConversionPendingRecord | null,
+        nowMs: number,
+        chunkBookedUsd: number | null,
+        shortfall: number,
+        positionPubKey: string | null,
+      ): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          const outputValuation = solFlowValue(result.outputUsd, claimSolPriceUsd);
+          const shortfallValuation = solFlowValue(shortfall, claimSolPriceUsd);
+          yield* rt.db
+            .savePositionEvent({
+              id: randomUUID(),
+              poolAddress: row.poolAddress,
+              positionPubKey,
+              positionId: row.positionId,
+              event: "CLAIM",
+              valueUsd: result.outputUsd,
+              feesUsd: null,
+              valueSol: outputValuation.sol,
+              feesSol: null,
+              solPriceUsd: outputValuation.solPriceUsd,
+              price: null,
+              metadata: {
+                kind: "fee_accumulation",
+                disposition: "converted_sol",
+                destination: "accumulate-sol",
+                bookedNetFeesUsd: chunkBookedUsd,
+                outputUsd: result.outputUsd,
+                outputAtomic: result.outputAtomic?.toString() ?? null,
+                txSignatures: result.signature === null ? [] : [result.signature],
+                conversionShortfallUsd: shortfall,
+                conversionShortfallSol: shortfallValuation.sol,
+                solPriceUsd: outputValuation.solPriceUsd,
+                sourceClaimTxSignature: null,
+                retryId: row.id,
+                retryMint: row.mint,
+                retryChunkAmountAtomic: chunkAtomic.toString(),
+                retryRemainingAmountAtomic: updated?.amountAtomic ?? null,
+                retryStatus: updated?.status ?? null,
+                retryAttempts: updated?.attempts ?? null,
+              },
+              createdAt: nowMs,
+            })
+            .pipe(
+              Effect.catch((err) =>
+                Effect.sync(() =>
+                  logger.warn("[fee-conversion-retry] failed to record conversion event", {
+                    id: row.id,
+                    error: errorMessage(err),
+                  }),
+                ),
+              ),
+            );
+        });
+      }
+
+      function persistConvertedPendingAttempt(
+        row: FeeConversionPendingRecord,
+        chunkAtomic: bigint,
+        nowMs: number,
+      ): Effect.Effect<FeeConversionPendingRecord | null, never> {
+        const recordAttempt = rt.db.recordFeeConversionAttempt;
+        if (!recordAttempt) return Effect.succeed(null);
+        return recordAttempt({
+          id: row.id,
+          nowMs,
+          outcome: { kind: "converted", convertedAmountAtomic: chunkAtomic },
+        }).pipe(
+          Effect.catch((err) =>
+            Effect.sync(() => {
+              logger.error("[fee-conversion-retry] converted on-chain but queue update failed", {
+                id: row.id,
+                pool: row.poolAddress,
+                position: row.positionId,
+                mint: row.mint,
+                chunkAtomic: chunkAtomic.toString(),
+                error: errorMessage(err),
+              });
+              return null;
+            }),
+          ),
+        );
+      }
+
+      function recordPendingConversionSuccess(
+        row: FeeConversionPendingRecord,
+        totalAtomic: bigint,
+        chunkAtomic: bigint,
+        result: {
+          readonly signature: string | null;
+          readonly outputAtomic: bigint | null;
+          readonly outputUsd: number | null;
+        },
+      ): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          const nowMs = Date.now();
+          const updated = yield* persistConvertedPendingAttempt(row, chunkAtomic, nowMs);
+          const chunkBookedUsd = pendingChunkBookedUsd(row, totalAtomic, chunkAtomic);
+          const shortfall = feeConversionShortfallUsd({
+            outputUsd: result.outputUsd,
+            bookedNetFeesUsd: chunkBookedUsd ?? 0,
+            legs: [{ status: "converted", inputUsd: chunkBookedUsd }],
+          });
+          const tracked = rt.trackedPositions.get(row.positionId);
+          if (tracked && shortfall > 0) {
+            yield* debitPendingConversionShortfall(tracked, shortfall);
+          }
+          yield* recordPendingConversionEvent(
+            row,
+            chunkAtomic,
+            result,
+            updated,
+            nowMs,
+            chunkBookedUsd,
+            shortfall,
+            tracked?.positionPubKey ?? null,
+          );
+          logger.info("[fee-conversion-retry] converted pending fee chunk", {
+            id: row.id,
+            pool: row.poolAddress,
+            position: row.positionId,
+            mint: row.mint,
+            chunkAtomic: chunkAtomic.toString(),
+            remainingAtomic: updated?.amountAtomic ?? null,
+            status: updated?.status ?? null,
+            signature: result.signature,
+            outputUsd: result.outputUsd,
+          });
+        });
+      }
+
+      function drainOnePendingConversion(
+        row: FeeConversionPendingRecord,
+      ): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          const convert = rt.adapter.convertFeeTokenAmount;
+          if (!convert) return;
+          const totalAtomic = parsePendingAtomic(row.amountAtomic);
+          if (totalAtomic === null || totalAtomic <= 0n) {
+            yield* recordPendingConversionFailure(row, "invalid pending amount_atomic");
+            return;
+          }
+          const chunks = feeConversionProbeChunks(totalAtomic);
+          let lastError = "fee conversion retry failed";
+          for (const chunk of chunks) {
+            const attempt = yield* convert({
+              mint: row.mint,
+              amountAtomic: chunk,
+              destination: "accumulate-sol",
+            }).pipe(
+              Effect.map((result) => ({ ok: true as const, result })),
+              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+            );
+            if (attempt.ok) {
+              yield* recordPendingConversionSuccess(row, totalAtomic, chunk, attempt.result);
+              return;
+            }
+            lastError = errorMessage(attempt.error);
+            // Only Jupiter's impact ceiling justifies a smaller dyadic chunk;
+            // transient errors back off without slicing the sale.
+            if (!isFeeConversionImpactError(attempt.error)) break;
+          }
+          yield* recordPendingConversionFailure(row, lastError);
+        });
+      }
+
+      function drainDueFeeConversions(): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          if (rt.config.paperTrading) return;
+          if (!rt.adapter.hasWallet()) return;
+          const convert = rt.adapter.convertFeeTokenAmount;
+          const listDue = rt.db.listDueFeeConversionPending;
+          const recordAttempt = rt.db.recordFeeConversionAttempt;
+          if (!convert || !listDue || !recordAttempt) return;
+          const due = yield* listDue({
+            nowMs: Date.now(),
+            limit: FEE_CONVERSION_DRAIN_LIMIT,
+          }).pipe(
+            Effect.catch((err) =>
+              Effect.sync((): ReadonlyArray<FeeConversionPendingRecord> => {
+                logger.warn("[fee-conversion-retry] due-row read failed — skipping this pass", {
+                  error: errorMessage(err),
+                });
+                return [];
+              }),
+            ),
+          );
+          for (const row of due) {
+            yield* drainOnePendingConversion(row).pipe(
+              Effect.catch((err) =>
+                Effect.sync(() =>
+                  logger.warn(
+                    "[fee-conversion-retry] row processing failed — continuing fail-open",
+                    {
+                      id: row.id,
+                      pool: row.poolAddress,
+                      error: errorMessage(err),
+                    },
+                  ),
+                ),
+              ),
+            );
+          }
+        });
+      }
+
       for (const pos of rt.trackedPositions.values()) {
         if (pos.closePendingVerificationAt != null) continue;
         yield* claimPositionFees(pos);
       }
+
+      // Retry previously-failed claimed-fee conversions after the per-position
+      // claim pass. Strictly fail-open: a retry failure never blocks EXITs or
+      // fails the cycle; unconverted legs stay queued with bounded backoff.
+      yield* drainDueFeeConversions();
     });
 }

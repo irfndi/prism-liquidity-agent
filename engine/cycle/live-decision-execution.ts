@@ -34,6 +34,7 @@ import {
 import { saveSignalSnapshotForDecision } from "./execution-context.js";
 import { finalAuditPositionIds } from "./live-exit-settlement.js";
 import { executeLive } from "./live-rebalance-dispatch.js";
+import { evaluateExpectedProfitGate, evaluateLaunchEntryNetGate } from "./entry-economic-gates.js";
 import { executePaper } from "./paper-execution.js";
 import { clearRebalanceRangeStatsCache } from "./pool-state-hydration.js";
 import {
@@ -465,6 +466,36 @@ export function installDecisionExecutionHelpers(
         });
       }
 
+      // Price a successful probe's measured exit shortfall into the lane's
+      // economic gate. Returns true when the measured quote turned the entry
+      // uneconomic (the caller treats that as a capacity-style skip).
+      function checkMeasuredExitImpactEconomics(impactPct: number): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          const sizeUsd = decision.positionSizeUsd ?? 0;
+          const economic =
+            decision.positionMode === "launch"
+              ? yield* evaluateLaunchEntryNetGate(rt, frame, sizeUsd, impactPct)
+              : yield* evaluateExpectedProfitGate(rt, frame, sizeUsd, impactPct);
+          if (!economic.blocked) return false;
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: `Entry skipped for ${frame.poolAddress}: ${economic.reason}`,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* finalizeAppliedProposalOrBlock(
+            rt.db,
+            unconsumedBlockedProposalSet(rt),
+            appliedQueuedProposalId,
+            false,
+            decision.action,
+          );
+          frame.finalDecisions.push(decision);
+          return true;
+        });
+      }
+
       // AX-X exit-impact probe: hot-window/runner-launch ENTERs only,
       // sized final (post risk-cap, post SOL resize), pre-execution.
       // The worst-case exit leg is quote-sold via Jupiter (never
@@ -507,7 +538,11 @@ export function installDecisionExecutionHelpers(
             decision.reasoning += ` [exit-impact unavailable: ${outcome.reason} — proceeded fail-open]`;
             return { done: false };
           }
-          if (outcome.status === "within") return { done: false };
+          if (outcome.status === "within") {
+            // The probe measured the real Jupiter exit shortfall for this
+            // finalized ticket; reject when it turns expected net negative.
+            return { done: yield* checkMeasuredExitImpactEconomics(outcome.impactPct) };
+          }
           const maxPct = rt.config.exitImpactMaxPct ?? 0.05;
           const reason = `[exit-impact] quoted exit impact ${(outcome.impactPct * 100).toFixed(1)}% exceeds EXIT_IMPACT_MAX_PCT ${(maxPct * 100).toFixed(1)}% (sell $${probe.sellAmountUsd.toFixed(2)} ${probe.sellMint.slice(0, 4)}… quoted $${outcome.quotedOutputUsd.toFixed(2)}) — ENTER skipped (exit leg cannot be sold near spot)`;
           yield* rt.audit

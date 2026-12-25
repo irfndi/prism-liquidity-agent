@@ -2,6 +2,7 @@ import { Context } from "effect";
 import type { Effect } from "effect";
 import type { DbAuditMemoryApi } from "./db-audit-memory.js";
 import type { DbCandidatesOpsApi } from "./db-candidates-ops.js";
+import type { DbFeeConversionApi } from "./db-fee-conversion.js";
 import type { DbPaperApi } from "./db-paper.js";
 import type { DbPositionsApi } from "./db-positions.js";
 import type { DbProposalsApi } from "./db-proposals.js";
@@ -32,6 +33,7 @@ export interface DbApi
     DbSignalsApi,
     DbAuditMemoryApi,
     DbCandidatesOpsApi,
+    DbFeeConversionApi,
     DbPaperApi {
   readonly db: unknown;
   /**

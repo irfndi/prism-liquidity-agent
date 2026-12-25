@@ -72,6 +72,7 @@ export interface ClaimsAndRewardsRuntime extends Pick<
   | "getClaimableFeesUsd"
   | "getClaimableRewardsUsd"
   | "convertClaimedFees"
+  | "convertFeeTokenAmount"
   | "claimRewards"
   | "reportFeeCollection"
 > {}
@@ -998,6 +999,59 @@ export function createClaimsAndRewards(
           legResults: converted.legResults,
         };
       }),
+
+    convertFeeTokenAmount: (input) =>
+      Effect.gen(function* () {
+        if (!wallet)
+          return yield* Effect.fail(new AdapterError({ message: "No wallet configured" }));
+        if (input.amountAtomic <= 0n) {
+          return yield* Effect.fail(
+            new AdapterError({ message: "Fee token conversion amount must be positive" }),
+          );
+        }
+        const targetMint = input.destination === "accumulate-sol" ? SOL_MINT : USDC_MINT;
+        if (input.mint === targetMint) {
+          const outputUsd = yield* priceConvertedOutput(targetMint, input.amountAtomic);
+          return {
+            mint: input.mint,
+            amountAtomic: input.amountAtomic.toString(),
+            destination: input.destination,
+            targetMint,
+            signature: null,
+            outputAtomic: input.amountAtomic,
+            outputUsd,
+          };
+        }
+        // Same validated Jupiter quote path as convertClaimedFees, so the
+        // configured price-impact cap (default 100bps) still bounds every
+        // retry; the queue reacts to that error with smaller dyadic chunks.
+        const quote = yield* quoteSwapToken(input.mint, targetMint, input.amountAtomic);
+        yield* requireFeeConversionOutput(quote);
+        const signature = yield* swapToken(input.mint, targetMint, input.amountAtomic, quote);
+        const outputAtomic = yield* getConfirmedSwapTokenOutput(signature, targetMint);
+        const outputUsd =
+          outputAtomic === null ? null : yield* priceConvertedOutput(targetMint, outputAtomic);
+        return {
+          mint: input.mint,
+          amountAtomic: input.amountAtomic.toString(),
+          destination: input.destination,
+          targetMint,
+          signature,
+          outputAtomic,
+          outputUsd,
+        };
+      }).pipe(
+        Effect.catch((err) =>
+          Effect.fail(
+            err instanceof AdapterError
+              ? err
+              : new AdapterError({
+                  message: `Failed to convert pending fee token: ${underlyingErrorMessage(err)}`,
+                  cause: err,
+                }),
+          ),
+        ),
+      ),
 
     claimRewards: (poolAddress, positionPubKey) =>
       Effect.gen(function* () {

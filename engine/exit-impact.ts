@@ -196,6 +196,29 @@ export function exceedsExitImpactPct(
   return impactPct > maxPct;
 }
 
+/**
+ * Effective swap-cost fraction for the ENTER economic gates. A successful
+ * exit-impact probe measured the real Jupiter exit shortfall for this ticket;
+ * when that exceeds the static modeled `RUNNER_SWAP_COST_PCT`, the economic
+ * model must price the real quote instead of assuming a liquid 0.5% exit.
+ * Unknown / non-finite / negative (premium-quote) measurements leave the
+ * static cost untouched.
+ */
+export function effectiveEntrySwapCostPct(
+  staticSwapCostPct: number,
+  measuredExitSlippagePct: number | null | undefined,
+): number {
+  const base = Number.isFinite(staticSwapCostPct) ? Math.max(0, staticSwapCostPct) : 0;
+  if (
+    measuredExitSlippagePct === null ||
+    measuredExitSlippagePct === undefined ||
+    !Number.isFinite(measuredExitSlippagePct)
+  ) {
+    return base;
+  }
+  return Math.max(base, Math.max(0, measuredExitSlippagePct));
+}
+
 /** USD scale for the integer guard: 1e-12 USD units (docs/money-float-audit.md). */
 const USD_FIXED_SCALE_POW = 12;
 
