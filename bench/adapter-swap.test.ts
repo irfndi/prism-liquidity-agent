@@ -1,10 +1,16 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { Effect, Layer } from "effect";
+import { Database } from "bun:sqlite";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   ComputeBudgetProgram,
   Connection,
   Keypair,
+  PublicKey,
   Transaction,
+  TransactionInstruction,
   TransactionMessage,
   VersionedTransaction,
   type VersionedTransactionResponse,
@@ -15,14 +21,22 @@ import { AdapterLive } from "../engine/adapter-service.js";
 import { ConfigService } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
+import {
+  JUPITER_V2_SHADOW_EVIDENCE_METADATA_FIELD,
+  parseJupiterV2ShadowEvidence,
+} from "../engine/jupiter-v2-evidence.js";
 import { defaultAppConfig, mockFetch } from "./helpers.js";
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
+const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const JUPITER_PROGRAM_ID = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+const TEST_BLOCKHASH = "4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw";
 const walletKeypair = Keypair.generate();
 const walletPrivateKey = bs58.encode(walletKeypair.secretKey);
 
 function makeAdapterLayer(
   overrides: Parameters<typeof defaultAppConfig>[0] = {},
+  dbPath = ":memory:",
 ): Layer.Layer<AdapterService, never, never> {
   const configLayer = Layer.succeed(
     ConfigService,
@@ -30,7 +44,7 @@ function makeAdapterLayer(
       walletPrivateKey,
       solanaRpcUrl: "https://example.com",
       solanaRpcFallbackUrl: "",
-      sqliteDbPath: ":memory:",
+      sqliteDbPath: dbPath,
       autoUpdate: false,
       updateCheckIntervalMs: 216_000_000,
       ...overrides,
@@ -40,7 +54,7 @@ function makeAdapterLayer(
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
   return Layer.provide(
     AdapterLive,
-    Layer.merge(configLayer, Layer.merge(auditLayer, DbLive(":memory:"))),
+    Layer.merge(configLayer, Layer.merge(auditLayer, DbLive(dbPath))),
   ) as Layer.Layer<AdapterService, never, never>;
 }
 
@@ -1227,6 +1241,184 @@ describe("AdapterService shadow /order probe single-flight", () => {
     } finally {
       releaseFirst();
       restore();
+    }
+  });
+});
+
+function readShadowEvidenceRaw(dbPath: string): string | null {
+  if (!existsSync(dbPath)) return null;
+  let db: Database;
+  try {
+    db = new Database(dbPath, { readonly: true });
+  } catch {
+    return null;
+  }
+  try {
+    // SAFETY: the SELECT projects exactly the `value` TEXT column.
+    const row = db
+      .query("SELECT value FROM metadata WHERE key = ?")
+      .get(JUPITER_V2_SHADOW_EVIDENCE_METADATA_FIELD) as { readonly value: string } | null;
+    return row?.value ?? null;
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+function adapterShadowOrderFixture(): JsonValue {
+  // SAFETY: committed Jupiter V2 fixture JSON is trusted test data with a JSON object shape.
+  const fixture = JSON.parse(
+    readFileSync(join(import.meta.dirname, "fixtures", "jupiter-v2", "metis-order.json"), "utf8"),
+  ) as { readonly [key: string]: JsonValue };
+  const message = new TransactionMessage({
+    payerKey: walletKeypair.publicKey,
+    recentBlockhash: TEST_BLOCKHASH,
+    instructions: [
+      ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }),
+      ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1_000 }),
+      new TransactionInstruction({
+        programId: new PublicKey(JUPITER_PROGRAM_ID),
+        keys: [
+          { pubkey: walletKeypair.publicKey, isSigner: true, isWritable: true },
+          { pubkey: new PublicKey(USDC_MINT), isSigner: false, isWritable: false },
+        ],
+        data: Buffer.from([1, 2, 3, 4]),
+      }),
+    ],
+  }).compileToV0Message();
+  const transaction = Buffer.from(new VersionedTransaction(message).serialize()).toString("base64");
+  return {
+    ...fixture,
+    transaction,
+    taker: walletKeypair.publicKey.toBase58(),
+    inAmount: "1000000000",
+    outAmount: "6666666667",
+    otherAmountThreshold: "6633333333",
+  };
+}
+
+describe("AdapterService shadow /order evidence persistence", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("persists evidence fail-open without altering the v1 quote path", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-adapter-shadow-evidence-"));
+    const dbPath = join(dir, "adapter.db");
+    const orderFixture = adapterShadowOrderFixture();
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      // SAFETY: mock fetch receives a URL string from the Jupiter quote client.
+      const target = String(url as unknown);
+      if (target.includes("/swap/v1/quote")) {
+        return new Response(JSON.stringify(jupiterQuote(USDC_MINT, SOL_MINT, 1_000_000_000n)), {
+          status: 200,
+        });
+      }
+      if (target.includes("/swap/v2/order")) {
+        return new Response(JSON.stringify(orderFixture), { status: 200 });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    const layer = makeAdapterLayer({ jupiterSwapV2Mode: "shadow" }, dbPath);
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (!adapter.quoteSwap) {
+            return yield* Effect.fail(new Error("generic swap API unavailable"));
+          }
+          const quote = yield* adapter.quoteSwap({
+            inputMint: USDC_MINT,
+            outputMint: SOL_MINT,
+            amountAtomic: 1_000_000_000n,
+            slippageBps: 50,
+          });
+          let raw: string | null = null;
+          let waited = 0;
+          while (raw === null && waited < 2_000) {
+            yield* Effect.sleep(10);
+            waited += 10;
+            raw = readShadowEvidenceRaw(dbPath);
+          }
+          return { outAmountAtomic: quote.outAmountAtomic, raw };
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(result.outAmountAtomic).toBe(990_000n);
+      expect(result.raw).not.toBeNull();
+      const parsed = parseJupiterV2ShadowEvidence(result.raw);
+      expect(parsed.status).toBe("valid");
+      expect(parsed.store.entries).toHaveLength(1);
+      expect(parsed.store.entries[0]).toMatchObject({
+        router: "metis",
+        decision: "v2",
+        invariantOk: true,
+        verified: true,
+        priorityFeeLamports: 5_000,
+        fallbackReason: null,
+      });
+      expect(result.raw).not.toContain("https://");
+      expect(result.raw).not.toContain(walletPrivateKey);
+    } finally {
+      restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps v1 quotes working when the shadow probe fails and records the fallback", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-adapter-shadow-fallback-"));
+    const dbPath = join(dir, "adapter.db");
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      // SAFETY: mock fetch receives a URL string from the Jupiter quote client.
+      const target = String(url as unknown);
+      if (target.includes("/swap/v1/quote")) {
+        return new Response(JSON.stringify(jupiterQuote(USDC_MINT, SOL_MINT, 1_000_000_000n)), {
+          status: 200,
+        });
+      }
+      if (target.includes("/swap/v2/order")) {
+        throw new Error("shadow order socket hang up");
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    const layer = makeAdapterLayer({ jupiterSwapV2Mode: "shadow" }, dbPath);
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (!adapter.quoteSwap) {
+            return yield* Effect.fail(new Error("generic swap API unavailable"));
+          }
+          const quote = yield* adapter.quoteSwap({
+            inputMint: USDC_MINT,
+            outputMint: SOL_MINT,
+            amountAtomic: 1_000_000_000n,
+            slippageBps: 50,
+          });
+          let raw: string | null = null;
+          let waited = 0;
+          while (raw === null && waited < 2_000) {
+            yield* Effect.sleep(10);
+            waited += 10;
+            raw = readShadowEvidenceRaw(dbPath);
+          }
+          return { outAmountAtomic: quote.outAmountAtomic, raw };
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(result.outAmountAtomic).toBe(990_000n);
+      const parsed = parseJupiterV2ShadowEvidence(result.raw);
+      expect(parsed.status).toBe("valid");
+      expect(parsed.store.entries).toHaveLength(1);
+      expect(parsed.store.entries[0]).toMatchObject({
+        router: null,
+        decision: "fallback-v1",
+        invariantOk: false,
+        verified: false,
+        fallbackReason: "v2_transport_error",
+      });
+    } finally {
+      restore();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

@@ -20,12 +20,18 @@ import {
   type JupiterV1RouteQuoteInput,
   type JupiterV2RouteDecision,
 } from "./jupiter-v2-route.js";
+import {
+  buildJupiterV2ShadowEvidenceEntry,
+  type JupiterV2ShadowEvidenceRecorder,
+} from "./jupiter-v2-evidence.js";
 import { verifyJupiterV2Transaction } from "./jupiter-v2-verify.js";
 
 export * from "./jupiter-v2-schemas.js";
 export * from "./jupiter-v2-client.js";
 export * from "./jupiter-v2-route.js";
 export * from "./jupiter-v2-verify.js";
+export * from "./jupiter-v2-evidence.js";
+export * from "./jupiter-v2-promotion.js";
 
 const logger = createLogger("jupiter-v2");
 
@@ -55,6 +61,8 @@ export interface JupiterV2ShadowComparisonInput {
   readonly timeoutMs?: number | undefined;
   /** "off" short-circuits without network (callers normally gate on config). */
   readonly mode?: "off" | "shadow" | undefined;
+  /** Optional fail-open evidence sink (e.g. the bounded SQLite metadata ledger). */
+  readonly recorder?: JupiterV2ShadowEvidenceRecorder | undefined;
 }
 
 export interface JupiterV2ShadowComparisonMetrics {
@@ -65,6 +73,8 @@ export interface JupiterV2ShadowComparisonMetrics {
   readonly deltaBps: number | null;
   readonly priorityFeeLamports: number;
   readonly invariantOk: boolean;
+  /** True when a V2 quote was obtained and local transaction verification ran. */
+  readonly verified: boolean;
   readonly invariantViolations: ReadonlyArray<string>;
   /** Deduplicated leading verifier codes (e.g. `unresolved_lookup_account`). */
   readonly topViolationCodes: ReadonlyArray<string>;
@@ -167,6 +177,7 @@ function makeFallbackMetrics(args: {
     deltaBps: null,
     priorityFeeLamports: args.priorityFeeLamports ?? 0,
     invariantOk: args.invariantOk ?? false,
+    verified: false,
     invariantViolations,
     topViolationCodes: topViolationCodes(invariantViolations),
     latencyMs: Math.max(0, Date.now() - args.startedAt),
@@ -226,6 +237,7 @@ function measureComparison(args: {
     deltaBps: comparison.deltaBps,
     priorityFeeLamports: order.prioritizationFeeLamports,
     invariantOk: verification.ok,
+    verified: true,
     invariantViolations,
     topViolationCodes: topViolationCodes(invariantViolations),
     latencyMs: Math.max(0, Date.now() - startedAt),
@@ -257,10 +269,10 @@ function measureComparison(args: {
  *   fail-closed `fallback-v1` result — the v1 path is never affected.
  */
 // oxlint-disable-next-line complexity -- observational orchestration across fetch/verify/compare/telemetry fallbacks.
-export async function runJupiterV2ShadowComparison(
+async function computeJupiterV2ShadowComparison(
   input: JupiterV2ShadowComparisonInput,
+  startedAt: number,
 ): Promise<JupiterV2ShadowComparisonMetrics> {
-  const startedAt = Date.now();
   try {
     if (input.mode === "off") {
       return makeFallbackMetrics({ input, startedAt, fallbackReason: "disabled" });
@@ -317,10 +329,61 @@ export async function runJupiterV2ShadowComparison(
       deltaBps: null,
       priorityFeeLamports: 0,
       invariantOk: false,
+      verified: false,
       invariantViolations: [],
       topViolationCodes: [],
       latencyMs: Math.max(0, Date.now() - startedAt),
       fallbackReason: "v2_shadow_error",
     };
   }
+}
+
+async function deliverJupiterV2ShadowEvidence(
+  input: JupiterV2ShadowComparisonInput,
+  metrics: JupiterV2ShadowComparisonMetrics,
+  observedAtMs: number,
+): Promise<void> {
+  const recorder = input.recorder;
+  if (recorder === undefined) return;
+  const entry = buildJupiterV2ShadowEvidenceEntry({
+    atMs: observedAtMs,
+    router: metrics.router,
+    decision: metrics.decision,
+    v2NetOutAtomic: metrics.v2NetOutAtomic,
+    v1NetOutAtomic: metrics.v1NetOutAtomic,
+    deltaBps: metrics.deltaBps,
+    priorityFeeLamports: metrics.priorityFeeLamports,
+    invariantOk: metrics.invariantOk,
+    verified: metrics.verified,
+    violationCodes: metrics.topViolationCodes,
+    fallbackReason: metrics.fallbackReason,
+    latencyMs: metrics.latencyMs,
+  });
+  if (entry === null) return;
+  try {
+    await recorder(entry);
+  } catch (error) {
+    logger.warn("Jupiter V2 shadow evidence recorder failed safely", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * Purely observational Swap V2 shadow A/B comparison:
+ * - fetches a shadow `/order` through the shared `jupiterFetch` gate on the
+ *   advisory lane (never blocks/trips the execution lane),
+ * - verifies the returned transaction locally (zero signing/submission),
+ * - compares net expected output against the incumbent v1 quote,
+ * - logs structured metrics, optionally records bounded evidence through a
+ *   fail-open recorder, and swallows every transport/parse failure as a
+ *   fail-closed `fallback-v1` result — the v1 path is never affected.
+ */
+export async function runJupiterV2ShadowComparison(
+  input: JupiterV2ShadowComparisonInput,
+): Promise<JupiterV2ShadowComparisonMetrics> {
+  const startedAt = Date.now();
+  const metrics = await computeJupiterV2ShadowComparison(input, startedAt);
+  await deliverJupiterV2ShadowEvidence(input, metrics, input.nowMs ?? startedAt);
+  return metrics;
 }

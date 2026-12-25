@@ -214,6 +214,16 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./report.js")).reportCommand]),
   },
   {
+    tokens: ["jupiter-v2"],
+    stubs: [
+      {
+        name: "jupiter-v2",
+        description: "Inspect Jupiter Swap V2 shadow A/B evidence and promotion gate",
+      },
+    ],
+    load: exported(async () => [(await import("./jupiter-v2.js")).jupiterV2Command]),
+  },
+  {
     tokens: ["close"],
     stubs: [
       {

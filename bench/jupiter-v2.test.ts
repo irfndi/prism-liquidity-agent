@@ -58,6 +58,7 @@ import {
   verifyJupiterV2Transaction,
   type JupiterV2OrderQuote,
   type JupiterV2ShadowComparisonInput,
+  type JupiterV2ShadowEvidenceEntry,
 } from "../engine/jupiter-v2.js";
 import {
   verifyRemoteSwapTransaction,
@@ -1445,6 +1446,77 @@ describe("runJupiterV2ShadowComparison", () => {
     maxSlippageBps: 50,
     maxPriceImpactBps: 100,
     ...overrides,
+  });
+
+  it("delivers evidence to the injected recorder and stays fail-open when the recorder throws", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      asFetch(async () => jsonResponse(readFixture("metis-order.json"))),
+    );
+    const recorded: JupiterV2ShadowEvidenceEntry[] = [];
+    const metrics = await runJupiterV2ShadowComparison(
+      shadowInput({
+        recorder: (entry) => {
+          recorded.push(entry);
+        },
+      }),
+    );
+    expect(metrics.decision).toBe("v2");
+    expect(metrics.verified).toBe(true);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      at: NOW_MS,
+      router: "metis",
+      decision: "v2",
+      v2NetOutAtomic: "6666661667",
+      v1NetOutAtomic: "6600000000",
+      priorityFeeLamports: 5_000,
+      invariantOk: true,
+      verified: true,
+      violationCodes: [],
+      fallbackReason: null,
+    });
+    expect(recorded[0]?.deltaBps).toBeGreaterThan(0);
+    expect(recorded[0]?.latencyMs).toBeGreaterThanOrEqual(0);
+
+    let recorderCalls = 0;
+    const stillWins = await runJupiterV2ShadowComparison(
+      shadowInput({
+        recorder: () => {
+          recorderCalls += 1;
+          throw new Error("recorder exploded");
+        },
+      }),
+    );
+    expect(recorderCalls).toBe(1);
+    expect(stillWins.decision).toBe("v2");
+    expect(stillWins.invariantOk).toBe(true);
+
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      asFetch(async () => {
+        throw new Error("socket hang up");
+      }),
+    );
+    const fallbackRecorded: JupiterV2ShadowEvidenceEntry[] = [];
+    const fallback = await runJupiterV2ShadowComparison(
+      shadowInput({
+        recorder: (entry) => {
+          fallbackRecorded.push(entry);
+        },
+      }),
+    );
+    expect(fallback.decision).toBe("fallback-v1");
+    expect(fallback.verified).toBe(false);
+    expect(fallbackRecorded[0]).toMatchObject({
+      at: NOW_MS,
+      router: null,
+      decision: "fallback-v1",
+      v2NetOutAtomic: "0",
+      v1NetOutAtomic: "6600000000",
+      invariantOk: false,
+      verified: false,
+      fallbackReason: "v2_transport_error",
+    });
   });
 
   it("logs structured metrics when v2 wins, v1 wins, and invariant failure", async () => {
