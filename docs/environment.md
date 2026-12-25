@@ -656,8 +656,12 @@ PRISM_CONFIG_DIR=~/.config/prism-wallet2 PRISM_DATA_DIR=~/.local/share/prism-wal
 Each profile gets its own `.env`, keystore, DB, logs, credentials, and
 `dev.lock`. Also give each profile a distinct `AGENT_HTTP_PORT` if the HTTP
 API is enabled. The `systemd/prism-profile@.service` preset encodes this
-(`%i` → both dirs). Never point two processes at the same `SQLITE_DB_PATH`
-or wallet — they will corrupt each other's book.
+(`%i` → both dirs) as a system unit running under the unprivileged `prism`
+user (`/home/prism/.config/%i` and `/home/prism/.local/share/%i`). Never point
+two processes at the same `SQLITE_DB_PATH` or wallet — they will corrupt each
+other's book. The keystore (`wallet.json`) must be owner-only (`0600`): live
+mode refuses to start when group/world permission bits are set (`chmod 600
+<path>`); paper mode warns only.
 
 ## Migrating an existing box
 

@@ -25,6 +25,7 @@ function writeKeystore(keypair: Keypair): void {
 
 describe("wallet-keystore", () => {
   let dir: string;
+  const originalPaperTrading = process.env.PAPER_TRADING;
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-ks-"));
@@ -34,6 +35,8 @@ describe("wallet-keystore", () => {
   afterEach(() => {
     delete process.env.PRISM_CONFIG_DIR;
     delete process.env.WALLET_PRIVATE_KEY;
+    if (originalPaperTrading === undefined) delete process.env.PAPER_TRADING;
+    else process.env.PAPER_TRADING = originalPaperTrading;
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -51,6 +54,57 @@ describe("wallet-keystore", () => {
     it("returns null for a malformed keystore", () => {
       fs.writeFileSync(getWalletKeystorePath(), "{ this is not json");
       expect(loadKeystoreSecretKeyBase58()).toBeNull();
+    });
+  });
+
+  describe("live-mode keystore permission enforcement", () => {
+    it.each([
+      ["0o644", 0o644],
+      ["0o640", 0o640],
+      ["0o604", 0o604],
+    ])("refuses a %s keystore in live mode with chmod 600 remediation", (_label, mode) => {
+      if (process.platform === "win32") return;
+      const keypair = Keypair.generate();
+      writeKeystore(keypair);
+      const keystorePath = getWalletKeystorePath();
+      fs.chmodSync(keystorePath, mode);
+
+      let thrown: Error | null = null;
+      try {
+        loadKeystoreSecretKeyBase58({ live: true });
+      } catch (error) {
+        thrown = error instanceof Error ? error : new Error(String(error));
+      }
+      expect(thrown).not.toBeNull();
+      expect(thrown?.message).toContain(`chmod 600 ${keystorePath}`);
+      expect(thrown?.message).toContain(`0${mode.toString(8)}`);
+
+      // Paper mode stays tolerant: warns and still loads the key.
+      expect(loadKeystoreSecretKeyBase58()).toBe(bs58.encode(keypair.secretKey));
+    });
+
+    it("accepts an owner-only 0600 keystore in live mode", () => {
+      if (process.platform === "win32") return;
+      const keypair = Keypair.generate();
+      writeKeystore(keypair);
+      fs.chmodSync(getWalletKeystorePath(), 0o600);
+      expect(loadKeystoreSecretKeyBase58({ live: true })).toBe(bs58.encode(keypair.secretKey));
+    });
+
+    it("fails live config load on a readable keystore, then succeeds after chmod 600", async () => {
+      if (process.platform === "win32") return;
+      const keypair = Keypair.generate();
+      writeKeystore(keypair);
+      const keystorePath = getWalletKeystorePath();
+      fs.chmodSync(keystorePath, 0o644);
+      process.env.PAPER_TRADING = "false";
+      delete process.env.WALLET_PRIVATE_KEY;
+
+      await expect(loadConfig()).rejects.toThrow(`chmod 600 ${keystorePath}`);
+
+      fs.chmodSync(keystorePath, 0o600);
+      const config = await loadConfig();
+      expect(config.walletPrivateKey).toBe(bs58.encode(keypair.secretKey));
     });
   });
 

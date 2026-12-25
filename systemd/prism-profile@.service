@@ -3,6 +3,22 @@
 # Target: 2 vCPU / 1.9 GiB RAM shared with OpenBot and OpenCode. Prism is the
 # priority workload, but it must never be the reason the host OOMs.
 #
+# Security hygiene (issue #551): this is a SYSTEM unit installed under
+# /etc/systemd/system and managed with `sudo systemctl`. It runs as the
+# dedicated unprivileged `prism` user, never as root. Do NOT install or manage
+# it with `systemctl --user`: `User=` and `Group=` are invalid in user units.
+#
+# One-time user setup:
+#   sudo useradd --system --create-home --home-dir /home/prism --shell /usr/sbin/nologin prism
+#   sudo install -d -m 0700 -o prism -g prism /home/prism/.config /home/prism/.local/share /opt/prism/logs
+#   sudo chown -R prism:prism /opt/prism   # if the checkout is dedicated to prism
+#
+# Existing profiles under /root must be moved to the prism user's home and
+# chowned before enabling this unit:
+#   sudo mv /root/.config/<profile> /home/prism/.config/<profile>
+#   sudo mv /root/.local/share/<profile> /home/prism/.local/share/<profile>
+#   sudo chown -R prism:prism /home/prism/.config /home/prism/.local/share
+#
 # Why these numbers, not "whatever systemd defaults to":
 # - Measured RSS, one Bun profile at a settled 60 s cadence: 107-125 MB
 #   (measured on the deployment host). MemoryMax=384M leaves ~3x headroom for
@@ -33,18 +49,20 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
+User=prism
+Group=prism
 # Secrets-only discipline: EnvironmentFile feeds process env, which outranks
 # .env > config.toml > DB > defaults. Put ONLY secrets/RPC credentials here
 # (API keys, wallet key, keyed RPC URLs); strategy tuning keys belong in
 # config.toml, or values here silently shadow the selected profile.
-# %i is the profile name, e.g. prism-paper-bin20 → ~/.config/prism-paper-bin20/.env
-EnvironmentFile=/root/.config/%i/.env
+# %i is the profile name, e.g. prism-paper-bin20 → /home/prism/.config/prism-paper-bin20/.env
+EnvironmentFile=/home/prism/.config/%i/.env
 # Profile isolation (one process per wallet/strategy): config, data, DB,
 # logs, keystore, and the dev lockfile all derive from these two dirs.
 # Without them, two instances share one DB and the second cannot acquire
 # the lock. Explicit dirs also win over any source-checkout .env pin.
-Environment=PRISM_CONFIG_DIR=/root/.config/%i
-Environment=PRISM_DATA_DIR=/root/.local/share/%i
+Environment=PRISM_CONFIG_DIR=/home/prism/.config/%i
+Environment=PRISM_DATA_DIR=/home/prism/.local/share/%i
 # `prism dev` sets the direct-execution flag and owns the scan loop; running the
 # engine entrypoint directly would be refused by engine/index.ts's guard.
 ExecStart=/usr/local/bin/prism dev
@@ -64,12 +82,14 @@ CPUQuota=40%
 LimitNOFILE=1024
 TasksMax=256
 
-# Smaller-host hygiene: no new privileges, private /tmp, and a writable state
-# dir only where Prism actually writes.
+# Smaller-host hygiene: no new privileges, private /tmp, a strict read-only
+# filesystem (writable state dirs only), and a 0077 umask so every file the
+# engine creates (DB, logs, keystore) is owner-only.
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=full
-ReadWritePaths=/root/.local/share/%i /root/.config/%i /opt/prism/logs
+ProtectSystem=strict
+UMask=0077
+ReadWritePaths=/home/prism/.local/share/%i /home/prism/.config/%i /opt/prism/logs
 
 StandardOutput=journal
 StandardError=journal

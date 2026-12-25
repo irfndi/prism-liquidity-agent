@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { Effect } from "effect";
-import bs58 from "bs58";
 import { createLogger } from "./logger.js";
+import { SignerLoadError } from "./signer-service.js";
+import { LocalKeypairSignerLive, SignerService, type DbApi } from "./services.js";
 import {
   SDK_LOAD_FAILED_REASON,
   walletScopeFor,
@@ -19,7 +20,6 @@ import type {
   SettlementJobRecord,
   TokenCandidateRecord,
 } from "./types.js";
-import type { DbApi } from "./services.js";
 import { diagnoseEntryCapConflicts, type EntryCapConflict } from "./config-conflicts.js";
 import { computePortfolioEquity, computePositionAnalytics } from "./pnl.js";
 import { drawdownPct, usdToSol } from "./sol-equity.js";
@@ -371,34 +371,30 @@ function walletScopeEffect(
 }
 
 /**
- * Derive the wallet address from the configured secret key.
+ * Derive the wallet address from the configured secret key through the
+ * signer boundary.
  *
- * `@solana/web3.js` is imported HERE, not at module scope: this read model backs
- * the status/feedback/MCP read surfaces, and a static import charged the whole
- * web3 evaluation (~70 ms / ~40 MB RSS) to every command that renders status —
- * including DB-only runs that never reach this function with a key configured
- * (issue #578). Derivation itself is unchanged: `Keypair.fromSecretKey` →
- * `publicKey.toBase58()`, and a key that will not decode still reports
+ * `@solana/web3.js` is loaded lazily inside `LocalKeypairSigner` (issue #578):
+ * this read model backs the status/feedback/MCP read surfaces, and a static
+ * import charged the whole web3 evaluation (~70 ms / ~40 MB RSS) to every
+ * command that renders status — including DB-only runs that never reach this
+ * function with a key configured. A key that will not decode still reports
  * `unparseable` rather than failing the read.
  */
 async function deriveWalletAddress(config: AppConfig): Promise<WalletAddressResolution> {
   const key = config.walletPrivateKey?.trim() ?? "";
   if (key === "") return { kind: "unset" };
-  let keypair: typeof import("@solana/web3.js").Keypair;
   try {
-    // Deliberately outside the key-decode `try`: a module load failure is a
-    // different bug from a malformed key and must stay observable.
-    ({ Keypair: keypair } = await import("@solana/web3.js"));
+    const signer = await Effect.runPromise(
+      Effect.gen(function* () {
+        return yield* SignerService;
+      }).pipe(Effect.provide(LocalKeypairSignerLive(key))),
+    );
+    return { kind: "address", address: signer.address };
   } catch (cause) {
-    const detail = cause instanceof Error ? cause.message : String(cause);
-    return { kind: "sdk-load-failed", message: `${SDK_LOAD_FAILED_REASON}: ${detail}` };
-  }
-  try {
-    return {
-      kind: "address",
-      address: keypair.fromSecretKey(bs58.decode(key)).publicKey.toBase58(),
-    };
-  } catch {
+    if (cause instanceof SignerLoadError && cause.kind === "sdk-load-failed") {
+      return { kind: "sdk-load-failed", message: `${SDK_LOAD_FAILED_REASON}: ${cause.message}` };
+    }
     return { kind: "unparseable" };
   }
 }

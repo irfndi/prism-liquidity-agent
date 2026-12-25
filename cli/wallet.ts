@@ -7,6 +7,7 @@ import bs58 from "bs58";
 import { readCredentials, prismApiPost } from "./api.js";
 import { getPrismUserConfigDir } from "../engine/paths.js";
 import { getWalletKeystorePath } from "../engine/wallet-keystore.js";
+import { LocalKeypairSigner } from "../engine/signer-service.js";
 
 const WALLET_DIR = getPrismUserConfigDir();
 const WALLET_FILE = getWalletKeystorePath();
@@ -150,7 +151,7 @@ export function resolveEffectivePubkey(): {
   if (envKey) {
     try {
       return {
-        pubkey: Keypair.fromSecretKey(bs58.decode(envKey)).publicKey.toBase58(),
+        pubkey: LocalKeypairSigner.fromKeypair(Keypair.fromSecretKey(bs58.decode(envKey))).address,
         source: "env",
       };
     } catch {
