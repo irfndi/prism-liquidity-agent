@@ -6,11 +6,16 @@
  * every mapping here is heuristic (`official: false`); the constants are the
  * calibration points recorded in `lp-score.ts`.
  *
- *  - profit_earned      S = 100(1 - e^(-grossProfit / reference))         saturating
- *  - capital_efficiency S = 100(1 - e^(-returnPct / 10))                   saturating
- *  - fee_efficiency     S = 100 * clamp01(retained / (fees + ILpos + rew)) linear
+ * Recalibrated against the 2026-12-23 Fabriq anchors (issue #726):
+ *  - profit_earned      S = 100(1 - e^(-max(netPnl, 0) / ref))             net PnL, ref $50 / 0.5 SOL
+ *  - capital_efficiency S = 100(1 - e^(-depositReturnPct / 1.33))          committed deposits, saturating
+ *  - fee_efficiency     S = 100 * e^(-0.65 * max(0, -IL) / fees)           exponential partial credit
  *  - consistency        S = 100 * clamp01(raw)^0.45                        concave
  *  - loss_control       S = 100 * e^(-worstDepthPct / 3.5)                 exponential
+ *
+ * The pre-recalibration curves used gross profit for profit/capital and a hard
+ * clamp for fee efficiency, which scored a slightly net-negative churny month
+ * at profit 27.5 / capital 100 / fee 0 against Fabriq's 2 / 58 / 52.
  */
 import type { LpScoreCurrency } from "./lp-score-types.js";
 
@@ -22,10 +27,11 @@ export const LP_SCORE_WEIGHTS = {
   lossControl: 0.15,
 } as const;
 
-const LP_SCORE_REFERENCE_PROFIT = { usd: 100, sol: 1 } as const;
+const LP_SCORE_REFERENCE_PROFIT = { usd: 50, sol: 0.5 } as const;
 /** Fabriq's 30-day comparison/ranking qualifying-profit floor (diagnostic target only). */
 export const LP_SCORE_QUALIFYING_PROFIT = { usd: 100, sol: 1 } as const;
-const LP_SCORE_REFERENCE_RETURN_PCT = 10;
+const LP_SCORE_REFERENCE_DEPOSIT_RETURN_PCT = 1.33;
+const LP_SCORE_FEE_EFFICIENCY_DECAY = 0.65;
 const LP_SCORE_CONSISTENCY_CURVE_EXPONENT = 0.45;
 const LP_SCORE_LOSS_CONTROL_DECAY_PCT = 3.5;
 
@@ -35,49 +41,62 @@ function clamp01(value: number): number {
 }
 
 function saturatingScore(value: number, reference: number): number {
-  return 100 * (1 - Math.exp(-Math.max(value, 0) / reference));
+  const finite = Number.isFinite(value) ? value : 0;
+  return 100 * (1 - Math.exp(-Math.max(finite, 0) / reference));
 }
 
 export const LP_SCORE_CURVES = {
-  /** profit_earned: saturating in positive gross PnL vs the currency reference. */
-  profit: (grossProfit: number, currency: LpScoreCurrency): number =>
-    saturatingScore(grossProfit, LP_SCORE_REFERENCE_PROFIT[currency]),
-  profitReference: LP_SCORE_REFERENCE_PROFIT,
-  /** capital_efficiency: saturating in grossProfit / capitalAtWork x 100. */
-  capitalEfficiency: (returnOnCapitalPct: number | null): number | null =>
-    returnOnCapitalPct === null
-      ? null
-      : saturatingScore(returnOnCapitalPct, LP_SCORE_REFERENCE_RETURN_PCT),
-  capitalEfficiencyReferencePct: LP_SCORE_REFERENCE_RETURN_PCT,
   /**
-   * fee_efficiency: retained fees after liquidity losses over fees + positive
-   * non-fee profit. Partial credit survives a negative month; rewards-only or
-   * IL-erased fees score 0.
+   * profit_earned: saturating in positive NET PnL vs the currency reference.
+   * Negative net PnL scores 0 (no credit for a losing month); +$4.42 scores
+   * ~8.5 against the 2026-12-23 week anchor (8).
+   */
+  profit: (netPnl: number, currency: LpScoreCurrency): number =>
+    saturatingScore(netPnl, LP_SCORE_REFERENCE_PROFIT[currency]),
+  profitReference: LP_SCORE_REFERENCE_PROFIT,
+  /**
+   * capital_efficiency: saturating in grossProfit / totalDeposits x 100. The
+   * pre-recalibration time-weighted average-capital denominator shrank to a
+   * few percent of cumulative deposits on a high-churn book and pinned the
+   * curve at 100; total deposited capital is the committed-capital base that
+   * maps the 2026-12-23 anchor (1.16% -> ~58) without saturating.
+   */
+  capitalEfficiency: (depositReturnPct: number | null): number | null =>
+    depositReturnPct === null
+      ? null
+      : saturatingScore(depositReturnPct, LP_SCORE_REFERENCE_DEPOSIT_RETURN_PCT),
+  capitalEfficiencyReferencePct: LP_SCORE_REFERENCE_DEPOSIT_RETURN_PCT,
+  /**
+   * fee_efficiency: signed IL/fee burden ratio. 0 means fees were fully
+   * retained (or liquidity PnL was positive); 1 means liquidity losses equal
+   * fees. Null when there are no fees to evaluate (rewards-only).
+   */
+  feeEfficiencyBurdenRatio: (input: {
+    readonly fees: number;
+    readonly rewards: number;
+    readonly liquidityPnl: number;
+  }): number | null => {
+    const fees = Math.max(input.fees, 0);
+    if (!(fees > 0)) return null;
+    const liquidityPnl = Number.isFinite(input.liquidityPnl) ? input.liquidityPnl : 0;
+    return Math.max(0, -liquidityPnl) / fees;
+  },
+  /**
+   * fee_efficiency: exponential decay in the IL/fee burden ratio instead of a
+   * hard clamp. Liquidity losses slightly above fees keep partial credit
+   * (fees $36.45, IL -$36.94 -> ~51.8 vs Fabriq 52) rather than collapsing
+   * to 0; rewards-only (no fees) still scores 0.
    */
   feeEfficiency: (input: {
     readonly fees: number;
     readonly rewards: number;
     readonly liquidityPnl: number;
   }): number => {
-    const fees = Math.max(input.fees, 0);
-    const liquidityPnl = Number.isFinite(input.liquidityPnl) ? input.liquidityPnl : 0;
-    const rewards = Math.max(input.rewards, 0);
-    const retainedFees = Math.max(0, fees + Math.min(liquidityPnl, 0));
-    const denominator = fees + Math.max(liquidityPnl, 0) + rewards;
-    if (!(denominator > 0)) return 0;
-    return 100 * clamp01(retainedFees / denominator);
+    const burden = LP_SCORE_CURVES.feeEfficiencyBurdenRatio(input);
+    if (burden === null) return 0;
+    return 100 * Math.exp(-LP_SCORE_FEE_EFFICIENCY_DECAY * burden);
   },
-  /** fee_efficiency denominator a caller needs to price one unit of retained fee. */
-  feeEfficiencyDenominator: (input: {
-    readonly fees: number;
-    readonly rewards: number;
-    readonly liquidityPnl: number;
-  }): number => {
-    const fees = Math.max(input.fees, 0);
-    const liquidityPnl = Number.isFinite(input.liquidityPnl) ? input.liquidityPnl : 0;
-    const rewards = Math.max(input.rewards, 0);
-    return fees + Math.max(liquidityPnl, 0) + rewards;
-  },
+  feeEfficiencyDecay: LP_SCORE_FEE_EFFICIENCY_DECAY,
   /** consistency: 100 x clamp01(raw)^exponent (raw = the 60/20/20 blend). */
   consistency: (rawFraction: number): number =>
     100 * Math.pow(clamp01(rawFraction), LP_SCORE_CONSISTENCY_CURVE_EXPONENT),
@@ -104,12 +123,8 @@ function clampScore(value: number | null): number | null {
   if (value === null || !Number.isFinite(value)) return null;
   return Math.min(100, Math.max(0, value));
 }
-
-function finiteOrNull(value: number | null | undefined): number | null {
-  return value != null && Number.isFinite(value) ? value : null;
-}
 /**
- * Weighted points per +1 unit of positive gross PnL. d/dg of the saturating
+ * Weighted points per +1 unit of positive net PnL. d/dg of the saturating
  * curve is (100 - score) / reference, so the headroom itself is the derivative.
  */
 export function profitLeverSensitivity(
@@ -122,7 +137,7 @@ export function profitLeverSensitivity(
   return round4((LP_SCORE_CURVES.weights.profitEarned * (100 - current)) / reference);
 }
 
-/** Gross profit needed to reach `score` on the profit curve (curve inverted). */
+/** Net PnL needed to reach `score` on the profit curve (curve inverted). */
 export function requiredProfitForScore(
   score: number | null,
   currency: LpScoreCurrency,
@@ -132,7 +147,7 @@ export function requiredProfitForScore(
   return round4(-LP_SCORE_CURVES.profitReference[currency] * Math.log(1 - current / 100));
 }
 
-/** Weighted points per +1pp of gross return on time-weighted capital at work. */
+/** Weighted points per +1pp of gross return on committed deposits. */
 export function capitalEfficiencyLeverSensitivity(score: number | null): number | null {
   const current = clampScore(score);
   if (current === null) return null;
@@ -140,7 +155,7 @@ export function capitalEfficiencyLeverSensitivity(score: number | null): number 
   return round4((LP_SCORE_CURVES.weights.capitalEfficiency * (100 - current)) / reference);
 }
 
-/** Gross return on capital at work (%) needed to reach `score` on the curve. */
+/** Gross return on committed deposits (%) needed to reach `score` on the curve. */
 export function requiredCapitalEfficiencyForScore(score: number | null): number | null {
   const current = clampScore(score);
   if (current === null || current >= 100) return null;
@@ -148,15 +163,23 @@ export function requiredCapitalEfficiencyForScore(score: number | null): number 
 }
 
 /**
- * Weighted points per +1 unit of RETAINED fee dollars (fee income that
- * survived liquidity losses). The curve is linear inside its clamp, so the
- * derivative is flat until retention tops out; a zero denominator means the
- * dimension cannot move at all.
+ * Weighted points per +1 unit of the IL/fee burden ratio (negative: more IL
+ * burden lowers the score). S = 100 e^(-k r) => dS/dr = -k S; null when the
+ * score is unknown or zero.
  */
-export function feeEfficiencyLeverSensitivity(denominator: number | null): number | null {
-  const size = finiteOrNull(denominator);
-  if (size === null || !(size > 0)) return null;
-  return round4((LP_SCORE_CURVES.weights.feeEfficiency * 100) / size);
+export function feeEfficiencyLeverSensitivity(score: number | null): number | null {
+  const current = clampScore(score);
+  if (current === null || current <= 0) return null;
+  return round4(
+    -LP_SCORE_CURVES.weights.feeEfficiency * LP_SCORE_CURVES.feeEfficiencyDecay * current,
+  );
+}
+
+/** IL/fee burden ratio that produces `score` on the fee curve (inverted). */
+export function requiredFeeBurdenRatioForScore(score: number | null): number | null {
+  const current = clampScore(score);
+  if (current === null || current <= 0 || current >= 100) return null;
+  return round4(-Math.log(current / 100) / LP_SCORE_CURVES.feeEfficiencyDecay);
 }
 
 /**

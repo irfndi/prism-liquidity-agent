@@ -14,6 +14,7 @@ import {
   requiredCapitalEfficiencyForScore,
   requiredConsistencyRawForScore,
   requiredDepthForScore,
+  requiredFeeBurdenRatioForScore,
   requiredProfitForScore,
 } from "../engine/lp-score-curves.js";
 import { buildLpScoreLevers } from "../engine/lp-score-levers.js";
@@ -49,6 +50,7 @@ function makeResult(overrides: Partial<LpScoreResult> = {}): LpScoreResult {
       totalDeposits: 5_000,
       capitalAtWorkUsd: 19.2,
       capitalEfficiencyReturnPct: 213.47,
+      capitalEfficiencyDepositReturnPct: 1.16,
       returnOnCapitalPct: -0.26,
       winRatePct: 52.86,
       fees: 47.02,
@@ -112,21 +114,32 @@ describe("lp score lever sensitivity (exact derivatives of the v2 curves)", () =
     expect(sensitivity!).toBeCloseTo(LP_SCORE_CURVES.weights.capitalEfficiency * numeric, 3);
   });
 
-  it("fee efficiency sensitivity is one retained unit's worth of the linear curve", () => {
-    // fees 100, IL -40 -> denominator 100, retention 60%.
+  it("fee efficiency sensitivity matches the exponential IL/fee burden curve", () => {
+    // fees 100, IL -40 -> burden 0.4, score 100 e^(-0.65 * 0.4).
     const input = { fees: 100, rewards: 0, liquidityPnl: -40 };
-    const denominator = LP_SCORE_CURVES.feeEfficiencyDenominator(input);
-    expect(denominator).toBe(100);
-    const sensitivity = feeEfficiencyLeverSensitivity(denominator);
-    // One more retained dollar moves the fraction by 1/100 -> 1 raw point.
+    const score = LP_SCORE_CURVES.feeEfficiency(input);
+    expect(LP_SCORE_CURVES.feeEfficiencyBurdenRatio(input)).toBeCloseTo(0.4, 6);
+    expect(score).toBeCloseTo(100 * Math.exp(-LP_SCORE_CURVES.feeEfficiencyDecay * 0.4), 6);
+    const sensitivity = feeEfficiencyLeverSensitivity(score);
+    expect(sensitivity).not.toBeNull();
     expect(sensitivity!).toBeCloseTo(
-      (LP_SCORE_CURVES.weights.feeEfficiency * 100) / denominator,
-      6,
+      -LP_SCORE_CURVES.weights.feeEfficiency * LP_SCORE_CURVES.feeEfficiencyDecay * score,
+      4,
     );
-    expect(LP_SCORE_CURVES.feeEfficiency({ ...input, liquidityPnl: -39 })).toBeCloseTo(
-      LP_SCORE_CURVES.feeEfficiency(input) + 1,
-      6,
+    // The same derivative expressed per liquidity dollar: dS/d(IL) = k*S/fees.
+    const numeric = finiteDifference(
+      (liquidityPnl) => LP_SCORE_CURVES.feeEfficiency({ ...input, liquidityPnl }),
+      -40,
+      1e-4,
     );
+    expect(LP_SCORE_CURVES.weights.feeEfficiency * numeric).toBeCloseTo(
+      -sensitivity! / input.fees,
+      3,
+    );
+    // IL slightly above fees keeps partial credit instead of collapsing to 0.
+    expect(
+      LP_SCORE_CURVES.feeEfficiency({ fees: 36.45, rewards: 0, liquidityPnl: -36.94 }),
+    ).toBeCloseTo(51.75, 1);
   });
 
   it("consistency sensitivity matches the concave curve at the inverted raw blend", () => {
@@ -162,8 +175,12 @@ describe("lp score lever inversions (curve inverted at the target score)", () =>
     expect(LP_SCORE_CURVES.profit(requiredProfitForScore(55, "usd")!, "usd")).toBeCloseTo(55, 4);
     expect(LP_SCORE_CURVES.capitalEfficiency(requiredCapitalEfficiencyForScore(60)!)!).toBeCloseTo(
       60,
-      4,
+      2,
     );
+    const burden = requiredFeeBurdenRatioForScore(55)!;
+    expect(
+      LP_SCORE_CURVES.feeEfficiency({ fees: 100, rewards: 0, liquidityPnl: -burden * 100 }),
+    ).toBeCloseTo(55, 2);
     expect(LP_SCORE_CURVES.consistency(requiredConsistencyRawForScore(76)!)).toBeCloseTo(76, 4);
     expect(LP_SCORE_CURVES.lossControl(requiredDepthForScore(73)!)).toBeCloseTo(73, 3);
   });
@@ -172,6 +189,8 @@ describe("lp score lever inversions (curve inverted at the target score)", () =>
     expect(requiredProfitForScore(100, "usd")).toBeNull();
     expect(requiredProfitForScore(null, "usd")).toBeNull();
     expect(requiredCapitalEfficiencyForScore(100)).toBeNull();
+    expect(requiredFeeBurdenRatioForScore(0)).toBeNull();
+    expect(requiredFeeBurdenRatioForScore(100)).toBeNull();
     expect(requiredConsistencyRawForScore(0)).toBeNull();
     expect(requiredDepthForScore(0)).toBeNull();
   });
@@ -236,12 +255,14 @@ describe("lp score lever report", () => {
       },
       metrics: {
         ...makeResult().metrics,
+        netPnl: null,
         grossProfit: null,
         fees: null,
         rewards: null,
         liquidityPnl: null,
         retainedFeePct: null,
         capitalEfficiencyReturnPct: null,
+        capitalEfficiencyDepositReturnPct: null,
         winRatePct: null,
         worstLossPctOfCapital: null,
         maxDrawdownPctOfCapital: null,
@@ -295,8 +316,8 @@ describe("lp score levers in prism report", () => {
     expect(json.lpScore.levers.usd.dimensions).toHaveLength(5);
     expect(json.lpScore.levers.usd.backlog.length).toBeGreaterThan(0);
     expect(report.lpScore.levers.usd.externalSnapshot.source).toContain("Fabriq");
-    expect(
-      report.lpScore.levers.usd.dimensions.some((dim) => dim.driver.key === "grossProfit"),
-    ).toBe(true);
+    expect(report.lpScore.levers.usd.dimensions.some((dim) => dim.driver.key === "netPnl")).toBe(
+      true,
+    );
   });
 });

@@ -101,8 +101,10 @@ export interface LpScoreMetrics {
   readonly totalDeposits: number | null;
   /** Time-weighted average capital deployed over the scoring window (fallback: total deposits). */
   readonly capitalAtWorkUsd: number | null;
-  /** Gross-positive PnL / capitalAtWork × 100 (the capital-efficiency curve input). */
+  /** Gross-positive PnL / capitalAtWork × 100 (diagnostic; not the curve input after 2026-12-23 recalibration). */
   readonly capitalEfficiencyReturnPct: number | null;
+  /** Gross-positive PnL / totalDeposits × 100 (the capital-efficiency curve input). */
+  readonly capitalEfficiencyDepositReturnPct: number | null;
   readonly returnOnCapitalPct: number | null;
   readonly winRatePct: number | null;
   readonly fees: number | null;
