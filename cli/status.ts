@@ -27,11 +27,10 @@ import {
 import { resolveSystemOneTarget } from "../engine/systemone-service.js";
 import { formatMarketStageStatusLines } from "../engine/market-stage-telemetry.js";
 import { createLogger } from "../engine/logger.js";
-import { resolveEffectivePubkey } from "./wallet.js";
 import type { DbApi } from "../engine/services.js";
 import type { SettlementJobRecord } from "../engine/types.js";
 import { readCliSolPriceUsd, readCliWalletBalance } from "./lib/portfolio-state.js";
-import { resolveCliDbPath } from "./runtime.js";
+import { buildCliAuditLayer, resolveCliDbPath } from "./runtime.js";
 
 export { buildSolEquityView };
 export type { SolEquityStatusView };
@@ -325,8 +324,17 @@ function statusCoreLines(model: HarnessReadModel): string[] {
   ];
 }
 
-function statusDiagnosticLines(model: HarnessReadModel, systemOne: SystemOneStatusJson): string[] {
-  const effectiveWallet = resolveEffectivePubkey();
+interface EffectiveWalletInfo {
+  readonly pubkey: string;
+  readonly source: "env" | "keystore";
+  readonly error?: string;
+}
+
+function statusDiagnosticLines(
+  model: HarnessReadModel,
+  systemOne: SystemOneStatusJson,
+  effectiveWallet: EffectiveWalletInfo | null,
+): string[] {
   // A configured wallet whose SDK failed to load (or whose key will not decode)
   // is NOT a paper run: say so where the read model reports the paper scope
   // instead of staying silent. Skip it when the effective-key check above
@@ -377,13 +385,17 @@ function recentDecisionLines(model: HarnessReadModel): string[] {
   return lines;
 }
 
-function buildBaseStatusLines(model: HarnessReadModel, systemOne: SystemOneStatusJson): string[] {
+function buildBaseStatusLines(
+  model: HarnessReadModel,
+  systemOne: SystemOneStatusJson,
+  effectiveWallet: EffectiveWalletInfo | null,
+): string[] {
   return [
     "Prism Status",
     "============",
     ...statusAlertLines(model),
     ...statusCoreLines(model),
-    ...statusDiagnosticLines(model, systemOne),
+    ...statusDiagnosticLines(model, systemOne, effectiveWallet),
     "",
     ...recentDecisionLines(model),
   ];
@@ -740,6 +752,108 @@ function lookupStrandedDecimals(
   });
 }
 
+interface StatusCoreResult {
+  readonly db: DbApi;
+  readonly config: AppConfig;
+  readonly model: HarnessReadModel;
+  readonly systemOne: SystemOneStatusJson;
+}
+
+/** DB-backed status core (wallet/SOL reads arrive as already-resolved inputs). */
+function readStatusCore(
+  walletBalanceUsd: number | null | undefined,
+  solPriceUsd: number | null | undefined,
+  limit: number,
+): Effect.Effect<StatusCoreResult, Error, DbService | ConfigService> {
+  return Effect.gen(function* () {
+    const db = yield* DbService;
+    const config = yield* ConfigService;
+    // Online reads keep null = FAILED (unknown) so a timed-out wallet
+    // read does not silently fall back to a stale heartbeat balance;
+    // only offline mode (undefined) falls back to stored values.
+    const model = yield* readHarnessReadModel({
+      db,
+      config,
+      dbPath: resolveCliDbPath(),
+      decisionLimit: limit,
+      walletBalanceUsd,
+      solPriceUsd,
+    });
+    const systemOneTarget = resolveSystemOneTarget(config);
+    const systemOneNowMs = Date.now();
+    const systemOneDayStart = Math.floor(systemOneNowMs / 86_400_000) * 86_400_000;
+    const systemOneStats = db.getSystemOneDailyStats
+      ? yield* db
+          .getSystemOneDailyStats(systemOneDayStart, {
+            provider: systemOneTarget.provider,
+            model: systemOneTarget.model,
+          })
+          .pipe(Effect.catch(() => Effect.succeed({ calls: 0, estimatedSpendUsd: 0 })))
+      : { calls: 0, estimatedSpendUsd: 0 };
+    const persistedBreakerRaw =
+      db.getMetadata != null
+        ? yield* db
+            .getMetadata(systemOneBreakerStateKeyForConfig(config))
+            .pipe(Effect.catch(() => Effect.succeed(null)))
+        : null;
+    const systemOneProviderKey = systemOneProviderModelKey(
+      systemOneTarget.provider,
+      systemOneTarget.model,
+    );
+    const systemOneDay = systemOneUtcDay(systemOneNowMs);
+    const persistedLocalSkipsRaw =
+      db.getMetadata != null
+        ? yield* db
+            .getMetadata(systemOneLocalSkipsMetadataKey(systemOneProviderKey, systemOneDay))
+            .pipe(Effect.catch(() => Effect.succeed(null)))
+        : null;
+    const persistedLocalSkips = parseSystemOneLocalSkips(persistedLocalSkipsRaw);
+    const memoryLocalSkips = systemOneLocalSkipsToday(systemOneProviderKey, systemOneNowMs);
+    const { localSkipsToday, localSkipReasonsToday } = mergeSystemOneLocalSkips(
+      persistedLocalSkips,
+      memoryLocalSkips,
+    );
+    const systemOne: SystemOneStatusJson = {
+      ...buildSystemOneStatusSummary({
+        enabled: config.systemOneEnabled === true,
+        provider: systemOneTarget.provider,
+        model: systemOneTarget.model,
+        callsToday: systemOneStats.calls,
+        estimatedSpendUsd: systemOneStats.estimatedSpendUsd,
+        breakerOpen: persistedSystemOneBreakerOpen(persistedBreakerRaw, systemOneNowMs),
+      }),
+      localSkipsToday,
+      localSkipReasonsToday,
+    };
+    return { db, config, model, systemOne };
+  });
+}
+
+/** Render the status core in the requested output mode. */
+async function printStatusResult(
+  core: StatusCoreResult,
+  settlementLines: ReadonlyArray<string>,
+  opts: { readonly json?: boolean; readonly message?: boolean },
+): Promise<void> {
+  if (opts.json === true) {
+    const statusJson: StatusJsonOutput = { ...core.model, systemOne: core.systemOne };
+    console.log(JSON.stringify(statusJson, null, 2));
+    return;
+  }
+  if (opts.message === true) {
+    console.log(buildMessageSummary(core.model));
+    return;
+  }
+  // The wallet pubkey display line is the only reason status reaches
+  // `cli/wallet.ts` (and through it `@solana/web3.js`), so load it only for
+  // the human summary — `--json`, `--message` and `--offline` never pay it.
+  const { resolveEffectivePubkey } = await import("./wallet.js");
+  const base = buildBaseStatusLines(core.model, core.systemOne, resolveEffectivePubkey());
+  const recentIndex = base.findIndex((line) => line.startsWith("  Recent decisions:"));
+  const splitAt = recentIndex === -1 ? base.length : recentIndex;
+  console.log([...base.slice(0, splitAt), ...settlementLines, ...base.slice(splitAt)].join("\n"));
+}
+
 export const statusCommand = new Command("status")
   .description("Show current agent status for humans and agent runtimes")
   .option("-j, --json", "Output as JSON for agent consumption")
@@ -763,98 +877,34 @@ running. --offline skips wallet/SOL RPC reads for instant DB-only results.`,
       try {
         const limit = parseStatusLimit(opts.limit);
         const offline = opts.offline === true;
-        // The adapter graph (Solana SDK) is awaited at RUN time instead of
-        // being imported by `cli/runtime.ts`, which every command group
-        // imports — so registering this group for `--help` stays off it (#578).
-        // The wallet pubkey display line still reaches `@solana/web3.js` via
-        // `cli/wallet.ts`; `SDK_FREE_ROOTS` holds this file to the adapter
-        // packages only and says why.
+        // Offline status is advertised as DB-only/instant: it runs on the
+        // SDK-free audit layer and never evaluates the Solana SDK graph
+        // (dlmm/anchor/web3 module init is ~0.7 s of CPU per invocation).
+        // Online reads still need the wallet adapter, which is imported at
+        // run time so command registration / `--help` stays off it (#578).
+        if (offline) {
+          const core = await Effect.runPromise(
+            readStatusCore(undefined, undefined, limit).pipe(
+              Effect.provide(buildCliAuditLayer(resolveCliDbPath())),
+            ),
+          );
+          await printStatusResult(core, [], opts);
+          return;
+        }
         const { buildCliStatusCoreLayer } = await import("./runtime-adapter.js");
-        await Effect.runPromise(
+        const result = await Effect.runPromise(
           Effect.gen(function* () {
-            const db = yield* DbService;
-            const config = yield* ConfigService;
-            // Online reads keep null = FAILED (unknown) so a timed-out wallet
-            // read does not silently fall back to a stale heartbeat balance;
-            // only offline mode (undefined) falls back to stored values.
-            const walletRead = offline ? undefined : yield* readCliWalletBalance();
-            const solRead = offline ? undefined : yield* readCliSolPriceUsd();
-            const model = yield* readHarnessReadModel({
-              db,
-              config,
-              dbPath: resolveCliDbPath(),
-              decisionLimit: limit,
-              walletBalanceUsd: walletRead,
-              solPriceUsd: solRead,
-            });
-            const systemOneTarget = resolveSystemOneTarget(config);
-            const systemOneNowMs = Date.now();
-            const systemOneDayStart = Math.floor(systemOneNowMs / 86_400_000) * 86_400_000;
-            const systemOneStats = db.getSystemOneDailyStats
-              ? yield* db
-                  .getSystemOneDailyStats(systemOneDayStart, {
-                    provider: systemOneTarget.provider,
-                    model: systemOneTarget.model,
-                  })
-                  .pipe(Effect.catch(() => Effect.succeed({ calls: 0, estimatedSpendUsd: 0 })))
-              : { calls: 0, estimatedSpendUsd: 0 };
-            const persistedBreakerRaw =
-              db.getMetadata != null
-                ? yield* db
-                    .getMetadata(systemOneBreakerStateKeyForConfig(config))
-                    .pipe(Effect.catch(() => Effect.succeed(null)))
-                : null;
-            const systemOneProviderKey = systemOneProviderModelKey(
-              systemOneTarget.provider,
-              systemOneTarget.model,
-            );
-            const systemOneDay = systemOneUtcDay(systemOneNowMs);
-            const persistedLocalSkipsRaw =
-              db.getMetadata != null
-                ? yield* db
-                    .getMetadata(systemOneLocalSkipsMetadataKey(systemOneProviderKey, systemOneDay))
-                    .pipe(Effect.catch(() => Effect.succeed(null)))
-                : null;
-            const persistedLocalSkips = parseSystemOneLocalSkips(persistedLocalSkipsRaw);
-            const memoryLocalSkips = systemOneLocalSkipsToday(systemOneProviderKey, systemOneNowMs);
-            const { localSkipsToday, localSkipReasonsToday } = mergeSystemOneLocalSkips(
-              persistedLocalSkips,
-              memoryLocalSkips,
-            );
-            const systemOne: SystemOneStatusJson = {
-              ...buildSystemOneStatusSummary({
-                enabled: config.systemOneEnabled === true,
-                provider: systemOneTarget.provider,
-                model: systemOneTarget.model,
-                callsToday: systemOneStats.calls,
-                estimatedSpendUsd: systemOneStats.estimatedSpendUsd,
-                breakerOpen: persistedSystemOneBreakerOpen(persistedBreakerRaw, systemOneNowMs),
-              }),
-              localSkipsToday,
-              localSkipReasonsToday,
-            };
-            if (opts.json === true) {
-              const statusJson: StatusJsonOutput = { ...model, systemOne };
-              console.log(JSON.stringify(statusJson, null, 2));
-              return;
-            }
-            if (opts.message === true) {
-              console.log(buildMessageSummary(model));
-              return;
-            }
-            const base = buildBaseStatusLines(model, systemOne);
-            if (offline) {
-              console.log(base.join("\n"));
-              return;
-            }
-            const settlementLines = yield* buildHumanSettlementLines(db, config, model);
-            const recentIndex = base.findIndex((line) => line.startsWith("  Recent decisions:"));
-            const splitAt = recentIndex === -1 ? base.length : recentIndex;
-            console.log(
-              [...base.slice(0, splitAt), ...settlementLines, ...base.slice(splitAt)].join("\n"),
-            );
+            const walletRead = yield* readCliWalletBalance();
+            const solRead = yield* readCliSolPriceUsd();
+            const core = yield* readStatusCore(walletRead, solRead, limit);
+            const settlementLines =
+              opts.json === true || opts.message === true
+                ? []
+                : yield* buildHumanSettlementLines(core.db, core.config, core.model);
+            return { core, settlementLines };
           }).pipe(Effect.provide(buildCliStatusCoreLayer(resolveCliDbPath()))),
         );
+        await printStatusResult(result.core, result.settlementLines, opts);
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         logger.error(`Status command failed: ${message}`);
