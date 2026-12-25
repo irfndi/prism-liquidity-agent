@@ -704,10 +704,10 @@ describe("config versioning + migration steps", () => {
     expect(detectConfigVersion({ envText: "# prism-config-version: abc" })).toBe(0);
   });
 
-  it("ships the breaking 0→1 step and the breaking 1→2 TOML step", () => {
-    expect(CURRENT_CONFIG_VERSION).toBe(2);
+  it("ships the breaking 0→1 and 1→2 steps plus the non-breaking 2→3 prism.toml step", () => {
+    expect(CURRENT_CONFIG_VERSION).toBe(3);
     expect(MIN_AUTO_MIGRATE_VERSION).toBe(2);
-    expect(CONFIG_MIGRATION_STEPS).toHaveLength(2);
+    expect(CONFIG_MIGRATION_STEPS).toHaveLength(3);
     const step = CONFIG_MIGRATION_STEPS[0]!;
     expect(step.from).toBe(0);
     expect(step.to).toBe(1);
@@ -724,12 +724,19 @@ describe("config versioning + migration steps", () => {
       "values re-serialized as TOML (strings quoted; pubkey lists as arrays)",
       "config show source label config.yaml → config.toml; _meta.configYamlPath → _meta.configTomlPath",
     ]);
+    const prismStep = CONFIG_MIGRATION_STEPS[2]!;
+    expect(prismStep.from).toBe(2);
+    expect(prismStep.to).toBe(3);
+    expect(prismStep.breaking).toBe(false);
+    expect(prismStep.title).toContain("prism.toml");
+    expect(prismStep.breakingChanges).toEqual([]);
   });
 
-  it("isBreakingMigrationPath: 0 and 1 breaking, 2 clean, unknown future fail-safe", () => {
+  it("isBreakingMigrationPath: 0 and 1 breaking, 2 and 3 clean, unknown future fail-safe", () => {
     expect(isBreakingMigrationPath(0)).toBe(true);
     expect(isBreakingMigrationPath(1)).toBe(true);
     expect(isBreakingMigrationPath(2)).toBe(false);
+    expect(isBreakingMigrationPath(3)).toBe(false);
     expect(isBreakingMigrationPath(99)).toBe(true);
   });
 });

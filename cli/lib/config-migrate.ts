@@ -1,6 +1,6 @@
 /** `prism config migrate` planning, serialization, and apply engine. */
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import {
   configTomlPath,
   configYamlPath,
@@ -9,7 +9,12 @@ import {
   parseLegacyConfigYamlText,
   parseDotEnvText,
 } from "../../engine/config-toml.js";
-import { getPrismConfigDir, getPrismEnvPath } from "../../engine/paths.js";
+import {
+  pairedDataDirForConfigDir,
+  pairedDbPathForConfigDir,
+  getPrismConfigDir,
+  getPrismEnvPath,
+} from "../../engine/paths.js";
 import { findDbConfigSpec } from "../../engine/db-config.js";
 import {
   parseConfigBoolean,
@@ -27,6 +32,16 @@ import {
   type ConfigMigrationStep,
 } from "../../engine/config-service.js";
 import { FALLEN_ANGEL_PREREQ_MESSAGE } from "./config-layers.js";
+import { prismTomlPath, serializeTier0Toml } from "../../engine/config/prism-toml.js";
+import { expandTier0Preset } from "../../engine/config/tier0.js";
+import {
+  TIER0_ENV_KEYS,
+  TIER0_ENV_TO_TOML_KEY,
+  TIER0_FIELDS,
+  TIER0_V2_CODE_DEFAULTS,
+  type RpcProvider,
+} from "../../engine/config/tier0.js";
+import { DEFAULT_TIER0_PRESET, type Tier0Preset } from "../../engine/config/presets.js";
 
 // ── Migration (old .env-pin system → layered config, versioned) ────────────
 
@@ -43,6 +58,25 @@ export interface MigrateMove {
   via?: string;
   renamedFrom?: string;
   valueMappedFrom?: string;
+  /** Friendly Tier 0 toml alias for prism.toml moves. */
+  readonly tomlKey?: string;
+}
+
+interface MigrateTier0Conflict {
+  readonly key: string;
+  readonly tomlKey: string;
+  readonly envValue: string;
+  readonly tomlValue: string;
+  readonly resolved: string;
+}
+
+interface MigratePrismPlan {
+  readonly preset: string;
+  readonly provider: string;
+  /** Friendly toml key -> explicit value written (non-secret). */
+  readonly values: Readonly<Record<string, string>>;
+  readonly conflicts: ReadonlyArray<MigrateTier0Conflict>;
+  readonly commentedDefaults: ReadonlyArray<{ readonly key: string; readonly value: string }>;
 }
 
 export interface MigratePlan {
@@ -56,12 +90,17 @@ export interface MigratePlan {
   readonly drop: Array<{ key: string; reason: string }>;
   readonly quarantine: Array<{ key: string; reason: string }>;
   readonly warnings: string[];
+  readonly conflicts: ReadonlyArray<MigrateTier0Conflict>;
+  readonly prism?: MigratePrismPlan | undefined;
 }
 
 export interface MigrateBuild {
   readonly plan: MigratePlan;
   readonly envOut: Map<string, string>;
   readonly tomlOut: Map<string, string>;
+  readonly prismOut: Map<string, string>;
+  readonly prismPreset: Tier0Preset | null;
+  readonly prismProvider: RpcProvider | null;
   readonly commentedDefaults: Array<{ key: string; value: string }>;
   readonly changes: number;
   readonly chainBroken: boolean;
@@ -103,9 +142,9 @@ function classifyForPlace(key: string): PlaceClass {
 interface MigrateAccum {
   readonly envOut: Map<string, string>;
   readonly tomlOut: Map<string, string>;
-  readonly commentedDefaults: Array<{ key: string; value: string }>;
-  readonly move: MigrateMove[];
-  readonly drop: Array<{ key: string; reason: string }>;
+  commentedDefaults: Array<{ key: string; value: string }>;
+  move: MigrateMove[];
+  drop: Array<{ key: string; reason: string }>;
   readonly quarantine: Array<{ key: string; reason: string }>;
   readonly seen: Set<string>;
   /** Keys dropped because their effective value equals the engine default. */
@@ -388,11 +427,279 @@ function migrateVersionFields(fromVersion: number, acknowledged: boolean) {
   };
 }
 
+const TIER0_BOOLEAN_ENV_KEYS: ReadonlySet<string> = new Set([
+  "PAPER_TRADING",
+  "MARKET_SCAN_ENABLED",
+  "LADDER_ENABLED",
+  "MARKET_SCAN_RUNNER_ENABLED",
+  "LAUNCH_EXECUTION_ENABLED",
+  "LAUNCH_SCAN_ENABLED",
+  "HOT_WINDOW_ENABLED",
+  "FALLEN_ANGEL_ENABLED",
+  "POOL_PNL_KILL_SWITCH_ENABLED",
+  "DEXSCREENER_ENABLED",
+  "GECKO_TERMINAL_ENABLED",
+]);
+
+function canonicalTier0Value(envKey: string, raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === "") return "";
+  if (TIER0_BOOLEAN_ENV_KEYS.has(envKey)) {
+    const parsed = parseConfigBoolean(trimmed);
+    return parsed === undefined ? trimmed : String(parsed);
+  }
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? String(num) : trimmed;
+}
+
+interface Tier0ExplicitEntry {
+  readonly value: string;
+  readonly source: "env" | "toml" | "yaml";
+  readonly renamedFrom?: string | undefined;
+}
+
+interface Tier0InventoryScan {
+  readonly byKey: ReadonlyMap<string, Tier0ExplicitEntry>;
+  readonly conflicts: ReadonlyArray<MigrateTier0Conflict>;
+}
+
+// oxlint-disable-next-line complexity -- scans env/toml sources + conflict pairs for every Tier 0 key.
+function scanTier0Inventory(
+  entries: ReadonlyArray<MigrateInventoryEntry>,
+  watchlistPresent: boolean,
+): Tier0InventoryScan {
+  const envByKey = new Map<string, Tier0ExplicitEntry>();
+  const tomlByKey = new Map<string, Tier0ExplicitEntry>();
+  const record = (
+    key: string,
+    value: string,
+    source: "env" | "toml" | "yaml",
+    renamedFrom?: string,
+  ): void => {
+    const target = source === "env" ? envByKey : tomlByKey;
+    if (target.has(key)) return;
+    const entry: Tier0ExplicitEntry =
+      renamedFrom !== undefined
+        ? { value: canonicalTier0Value(key, value), source, renamedFrom }
+        : { value: canonicalTier0Value(key, value), source };
+    target.set(key, entry);
+  };
+  for (const entry of entries) {
+    if (entry.key === "ENABLE_POOL_DISCOVERY") {
+      if (parseConfigBoolean(entry.value) === true && !watchlistPresent) {
+        record("MARKET_SCAN_ENABLED", "true", entry.source, "ENABLE_POOL_DISCOVERY");
+      }
+      continue;
+    }
+    if (!TIER0_ENV_KEYS.includes(entry.key)) continue;
+    record(entry.key, entry.value, entry.source);
+  }
+  const byKey = new Map<string, Tier0ExplicitEntry>();
+  const conflicts: MigrateTier0Conflict[] = [];
+  for (const key of TIER0_ENV_KEYS) {
+    const envEntry = envByKey.get(key);
+    const tomlEntry = tomlByKey.get(key);
+    if (envEntry !== undefined) {
+      byKey.set(key, envEntry);
+      if (tomlEntry !== undefined && tomlEntry.value !== envEntry.value) {
+        conflicts.push({
+          key,
+          tomlKey: TIER0_ENV_TO_TOML_KEY[key] ?? key,
+          envValue: envEntry.value,
+          tomlValue: tomlEntry.value,
+          resolved: envEntry.value,
+        });
+      }
+    } else if (tomlEntry !== undefined) {
+      byKey.set(key, tomlEntry);
+    }
+  }
+  return { byKey, conflicts };
+}
+
+function chooseTier0Preset(effective: ReadonlyMap<string, string>): Tier0Preset {
+  const on = (key: string): boolean => effective.get(key) === "true";
+  const num = (key: string): number => Number(effective.get(key) ?? "0");
+  if (
+    on("MARKET_SCAN_ENABLED") &&
+    on("LADDER_ENABLED") &&
+    on("MARKET_SCAN_RUNNER_ENABLED") &&
+    on("LAUNCH_EXECUTION_ENABLED") &&
+    on("HOT_WINDOW_ENABLED") &&
+    on("FALLEN_ANGEL_ENABLED")
+  ) {
+    return "research";
+  }
+  if (num("MIN_POOL_TVL_USD") >= 100_000 && num("MAX_ENTRY_SIZE_PCT") <= 0.025) {
+    return "conservative";
+  }
+  return DEFAULT_TIER0_PRESET;
+}
+
+function inferTier0Provider(entries: ReadonlyArray<MigrateInventoryEntry>): RpcProvider {
+  const envMap = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.source === "env") envMap.set(entry.key, entry.value.trim());
+  }
+  if ((envMap.get("SOLANA_RPC_URL") ?? "") !== "") return "custom";
+  if ((envMap.get("HELIUS_API_KEY") ?? "") !== "") return "helius";
+  return "keyless";
+}
+
+interface Tier0MigrationResult {
+  readonly preset: Tier0Preset;
+  readonly provider: RpcProvider;
+  readonly overrides: Map<string, string>;
+  readonly planValues: Record<string, string>;
+  readonly conflicts: MigrateTier0Conflict[];
+  readonly moves: MigrateMove[];
+  readonly drops: Array<{ key: string; reason: string }>;
+  readonly commentedDefaults: Array<{ key: string; value: string }>;
+  readonly warnings: string[];
+}
+
+// oxlint-disable-next-line complexity -- one branch per Tier 0 field/preset-preservation/conflict rule.
+function buildTier0Migration(
+  entries: ReadonlyArray<MigrateInventoryEntry>,
+  watchlistPresent: boolean,
+  presetOverride: Tier0Preset | undefined,
+): Tier0MigrationResult {
+  const scan = scanTier0Inventory(entries, watchlistPresent);
+  const conflicts: MigrateTier0Conflict[] = [...scan.conflicts];
+  const effective = new Map<string, string>();
+  for (const key of TIER0_ENV_KEYS) {
+    effective.set(key, scan.byKey.get(key)?.value ?? TIER0_V2_CODE_DEFAULTS.get(key) ?? "");
+  }
+  const execEntry = scan.byKey.get("LAUNCH_EXECUTION_ENABLED");
+  const scanEntry = scan.byKey.get("LAUNCH_SCAN_ENABLED");
+  const execVal =
+    execEntry?.value ?? TIER0_V2_CODE_DEFAULTS.get("LAUNCH_EXECUTION_ENABLED") ?? "false";
+  const scanVal = scanEntry?.value ?? TIER0_V2_CODE_DEFAULTS.get("LAUNCH_SCAN_ENABLED") ?? "false";
+  let launchVal = execVal;
+  if (execVal !== scanVal) {
+    conflicts.push({
+      key: "lanes.launch",
+      tomlKey: "lanes.launch",
+      envValue: `LAUNCH_EXECUTION_ENABLED=${execVal}`,
+      tomlValue: `LAUNCH_SCAN_ENABLED=${scanVal}`,
+      resolved: "false",
+    });
+    launchVal = "false";
+  }
+  effective.set("LAUNCH_EXECUTION_ENABLED", launchVal);
+  effective.set("LAUNCH_SCAN_ENABLED", launchVal);
+
+  const preset = presetOverride ?? chooseTier0Preset(effective);
+  const presetBundle = expandTier0Preset(preset);
+  const overrides = new Map<string, string>();
+  const planValues: Record<string, string> = {};
+  const moves: MigrateMove[] = [];
+  const drops: Array<{ key: string; reason: string }> = [];
+  const commentedDefaults: Array<{ key: string; value: string }> = [];
+  const warnings: string[] = [];
+
+  for (const conflict of conflicts) {
+    warnings.push(
+      `${conflict.key}: conflict between .env (${conflict.envValue}) and config.toml (${conflict.tomlValue}) — resolved to ${conflict.resolved}`,
+    );
+  }
+
+  const writeOverride = (envKey: string, tomlKey: string, value: string): void => {
+    overrides.set(envKey, value);
+    planValues[tomlKey] = value;
+  };
+
+  for (const field of TIER0_FIELDS) {
+    if (field.tomlKey === "rpc.provider") continue;
+    if (field.tomlKey === "lanes.launch") {
+      const explicitEntries = [execEntry, scanEntry].filter(
+        (entry): entry is Tier0ExplicitEntry => entry !== undefined,
+      );
+      const explicitPresent = explicitEntries.length > 0;
+      const defaultVal = TIER0_V2_CODE_DEFAULTS.get("LAUNCH_EXECUTION_ENABLED") ?? "false";
+      const presetVal = presetBundle.get("LAUNCH_EXECUTION_ENABLED") ?? "false";
+      if (explicitPresent) {
+        const allDefault = explicitEntries.every((entry) => entry.value === defaultVal);
+        if (launchVal === defaultVal && presetVal === defaultVal && allDefault) {
+          commentedDefaults.push({ key: "LAUNCH_EXECUTION_ENABLED", value: defaultVal });
+          drops.push({
+            key: "LAUNCH_EXECUTION_ENABLED",
+            reason: "equals engine default — kept as commented default in .env",
+          });
+        } else {
+          writeOverride("LAUNCH_EXECUTION_ENABLED", "lanes.launch", launchVal);
+          writeOverride("LAUNCH_SCAN_ENABLED", "lanes.launch", launchVal);
+          for (const entry of explicitEntries) {
+            const envKey = entry === execEntry ? "LAUNCH_EXECUTION_ENABLED" : "LAUNCH_SCAN_ENABLED";
+            moves.push({
+              key: envKey,
+              from: sourceLabel(entry.source),
+              to: "prism.toml",
+              tomlKey: "lanes.launch",
+              via: "tier0",
+            });
+          }
+        }
+      } else if (presetVal !== launchVal) {
+        writeOverride("LAUNCH_EXECUTION_ENABLED", "lanes.launch", launchVal);
+        writeOverride("LAUNCH_SCAN_ENABLED", "lanes.launch", launchVal);
+      }
+      continue;
+    }
+    const envKey = field.envKeys[0];
+    if (envKey === undefined) continue;
+    const defaultVal = TIER0_V2_CODE_DEFAULTS.get(envKey) ?? "";
+    const presetVal = presetBundle.get(envKey) ?? defaultVal;
+    const explicit = scan.byKey.get(envKey);
+    const effectiveVal = effective.get(envKey) ?? defaultVal;
+    if (explicit !== undefined) {
+      if (effectiveVal === defaultVal && presetVal === defaultVal) {
+        commentedDefaults.push({ key: envKey, value: explicit.value });
+        drops.push({
+          key: envKey,
+          reason: "equals engine default — kept as commented default in .env",
+        });
+        continue;
+      }
+      writeOverride(envKey, field.tomlKey, effectiveVal);
+      const move: MigrateMove = {
+        key: envKey,
+        from: sourceLabel(explicit.source),
+        to: "prism.toml",
+        tomlKey: field.tomlKey,
+        via: "tier0",
+      };
+      moves.push(
+        explicit.renamedFrom !== undefined ? { ...move, renamedFrom: explicit.renamedFrom } : move,
+      );
+    } else if (presetVal !== effectiveVal) {
+      // Preserve v2 behavior: materialize the code default explicitly when
+      // the chosen preset would otherwise change it.
+      writeOverride(envKey, field.tomlKey, effectiveVal);
+    }
+  }
+
+  return {
+    preset,
+    provider: inferTier0Provider(entries),
+    overrides,
+    planValues,
+    conflicts,
+    moves,
+    drops,
+    commentedDefaults,
+    warnings,
+  };
+}
+
+// oxlint-disable-next-line complexity -- base v0-v2 planner + v2-v3 Tier 0 extraction/pairing step.
 export function buildMigratePlan(
   entries: ReadonlyArray<MigrateInventoryEntry>,
   opts: {
     readonly acknowledged?: boolean;
     readonly fromVersion?: number;
+    readonly configDir?: string | undefined;
+    readonly preset?: Tier0Preset | undefined;
   } = {},
 ): MigrateBuild {
   const fromVersion = opts.fromVersion ?? 0;
@@ -413,6 +720,69 @@ export function buildMigratePlan(
   };
   for (const entry of entries) processMigrateEntry(acc, entry);
 
+  let prismOut = new Map<string, string>();
+  let prismPreset: Tier0Preset | null = null;
+  let prismProvider: RpcProvider | null = null;
+  let prismPlan: MigratePrismPlan | undefined;
+  const tier0Applies = fromVersion < CURRENT_CONFIG_VERSION;
+  if (tier0Applies) {
+    const tier0 = buildTier0Migration(entries, acc.watchlistPresent, opts.preset);
+    prismPreset = tier0.preset;
+    prismProvider = tier0.provider;
+    prismOut = tier0.overrides;
+    prismPlan = {
+      preset: tier0.preset,
+      provider: tier0.provider,
+      values: tier0.planValues,
+      conflicts: tier0.conflicts,
+      commentedDefaults: tier0.commentedDefaults,
+    };
+    // Tier 0 keys leave config.toml/.env and land in prism.toml only.
+    for (const key of TIER0_ENV_KEYS) {
+      acc.tomlOut.delete(key);
+      acc.envOut.delete(key);
+    }
+    acc.move = acc.move.filter((move) => !TIER0_ENV_KEYS.includes(move.key));
+    acc.drop = acc.drop.filter((drop) => !TIER0_ENV_KEYS.includes(drop.key));
+    acc.commentedDefaults = acc.commentedDefaults.filter(
+      (entryDefault) => !TIER0_ENV_KEYS.includes(entryDefault.key),
+    );
+    acc.move.push(...tier0.moves);
+    acc.drop.push(...tier0.drops);
+    acc.commentedDefaults.push(...tier0.commentedDefaults);
+    acc.warnings.push(...tier0.warnings);
+    if (tier0.overrides.size > 0 || tier0.moves.length > 0) acc.changes += 1;
+    // Explicit profile data-dir pairing for prism-<name> profiles.
+    if (opts.configDir !== undefined) {
+      const base = basename(opts.configDir);
+      if (base.startsWith("prism-")) {
+        const envKeys = new Set(
+          entries.filter((entry) => entry.source === "env").map((entry) => entry.key),
+        );
+        if (!envKeys.has("PRISM_DATA_DIR")) {
+          acc.envOut.set("PRISM_DATA_DIR", pairedDataDirForConfigDir(opts.configDir));
+          acc.move.push({
+            key: "PRISM_DATA_DIR",
+            from: "profile-pairing",
+            to: ".env",
+            via: "profile-pairing",
+          });
+          acc.changes += 1;
+        }
+        if (!envKeys.has("SQLITE_DB_PATH")) {
+          acc.envOut.set("SQLITE_DB_PATH", pairedDbPathForConfigDir(opts.configDir));
+          acc.move.push({
+            key: "SQLITE_DB_PATH",
+            from: "profile-pairing",
+            to: ".env",
+            via: "profile-pairing",
+          });
+          acc.changes += 1;
+        }
+      }
+    }
+  }
+
   const planned = new Map<string, string>([...acc.tomlOut, ...acc.envOut]);
   const plan: MigratePlan = {
     fromVersion,
@@ -425,11 +795,16 @@ export function buildMigratePlan(
     drop: acc.drop,
     quarantine: acc.quarantine,
     warnings: [...acc.warnings, ...migratePlanWarnings(planned)],
+    conflicts: prismPlan?.conflicts ?? [],
+    prism: prismPlan,
   };
   return {
     plan,
     envOut: acc.envOut,
     tomlOut: acc.tomlOut,
+    prismOut,
+    prismPreset,
+    prismProvider,
     commentedDefaults: acc.commentedDefaults,
     changes: acc.changes,
     chainBroken: versionFields.chainBroken,
@@ -485,9 +860,11 @@ export interface MigrateOptions {
   readonly configDir?: string | undefined;
   readonly envPath?: string | undefined;
   readonly tomlPath?: string | undefined;
+  readonly prismTomlPath?: string | undefined;
   /** Legacy incumbent `config.yaml`: inventoried when no `config.toml`
    *  exists, backed up on apply, then unlinked. */
   readonly yamlPath?: string | undefined;
+  readonly preset?: Tier0Preset | undefined;
 }
 
 export interface MigrateReport {
@@ -529,6 +906,7 @@ interface MigratePaths {
   readonly envPath: string;
   readonly tomlPath: string;
   readonly yamlPath: string;
+  readonly prismTomlPath: string;
 }
 
 function resolveMigratePaths(opts: MigrateOptions): MigratePaths {
@@ -538,6 +916,7 @@ function resolveMigratePaths(opts: MigrateOptions): MigratePaths {
     envPath: opts.envPath ?? getPrismEnvPath(),
     tomlPath: opts.tomlPath ?? configTomlPath(configDir),
     yamlPath: opts.yamlPath ?? configYamlPath(configDir),
+    prismTomlPath: opts.prismTomlPath ?? prismTomlPath(configDir),
   };
 }
 
@@ -731,6 +1110,31 @@ function replaceTuningFile(
   return applied;
 }
 
+function desiredPrismToml(build: MigrateBuild): string | null {
+  if (build.prismPreset === null) return null;
+  return serializeTier0Toml({
+    preset: build.prismPreset,
+    provider: build.prismProvider ?? "keyless",
+    values: build.prismOut,
+  });
+}
+
+/** Write prism.toml when the v2→v3 step ran (backing up an incumbent first). */
+function replacePrismFile(
+  build: MigrateBuild,
+  paths: MigratePaths,
+  ts: number,
+  backups: string[],
+): boolean {
+  const desired = desiredPrismToml(build);
+  if (desired === null) return false;
+  const incumbent = readIncumbent(paths.prismTomlPath);
+  if (incumbent === desired) return false;
+  if (incumbent !== undefined) backupFile(paths.prismTomlPath, ts, backups);
+  writeFile0600(paths.prismTomlPath, desired);
+  return true;
+}
+
 function applyMigrate(
   build: MigrateBuild,
   paths: MigratePaths,
@@ -740,11 +1144,13 @@ function applyMigrate(
   mkdirSync(dirname(paths.envPath), { recursive: true, mode: 0o700 });
   mkdirSync(dirname(paths.tomlPath), { recursive: true, mode: 0o700 });
   mkdirSync(dirname(paths.yamlPath), { recursive: true, mode: 0o700 });
+  mkdirSync(dirname(paths.prismTomlPath), { recursive: true, mode: 0o700 });
   moveSecretKeysToEnv(build);
   const backups: string[] = [];
   const envApplied = writeMigratedEnv(build, paths, inventory, ts, backups);
   const tuningApplied = replaceTuningFile(build, paths, ts, backups);
-  return { applied: envApplied || tuningApplied, backups };
+  const prismApplied = replacePrismFile(build, paths, ts, backups);
+  return { applied: envApplied || tuningApplied || prismApplied, backups };
 }
 
 export function runMigrate(opts: MigrateOptions = {}): MigrateReport {
@@ -754,13 +1160,20 @@ export function runMigrate(opts: MigrateOptions = {}): MigrateReport {
   const build = buildMigratePlan(inventory.entries, {
     acknowledged: opts.acknowledgeBreaking === true,
     fromVersion,
+    configDir: paths.configDir,
+    preset: opts.preset,
   });
   const dryRun = opts.dryRun === true;
   // An orphan legacy config.yaml beside a v2 .env marker still forces an
   // apply: the tuning file has not been converted to config.toml yet.
   const orphanYaml = existsSync(paths.yamlPath) && !existsSync(paths.tomlPath);
+  const prismMissingForOutdated =
+    fromVersion < CURRENT_CONFIG_VERSION && !existsSync(paths.prismTomlPath);
   const alreadyMigrated =
-    !orphanYaml && build.changes === 0 && fromVersion >= CURRENT_CONFIG_VERSION;
+    !orphanYaml &&
+    !prismMissingForOutdated &&
+    build.changes === 0 &&
+    fromVersion >= CURRENT_CONFIG_VERSION;
   assertMigrateAllowed(build, opts, fromVersion, dryRun, alreadyMigrated);
   if (dryRun || alreadyMigrated) {
     return { plan: build.plan, applied: false, backups: [], alreadyMigrated };
@@ -770,20 +1183,24 @@ export function runMigrate(opts: MigrateOptions = {}): MigrateReport {
 }
 
 function formatMigrateJson(report: MigrateReport): string {
+  const plan = {
+    fromVersion: report.plan.fromVersion,
+    toVersion: report.plan.toVersion,
+    breaking: report.plan.breaking,
+    breakingChanges: report.plan.breakingChanges,
+    requiresManualAcknowledge: report.plan.requiresManualAcknowledge,
+    acknowledged: report.plan.acknowledged,
+    move: report.plan.move,
+    drop: report.plan.drop,
+    quarantine: report.plan.quarantine,
+    warnings: report.plan.warnings,
+    conflicts: report.plan.conflicts,
+  };
+  const planWithPrism =
+    report.plan.prism === undefined ? plan : { ...plan, prism: report.plan.prism };
   return JSON.stringify(
     {
-      plan: {
-        fromVersion: report.plan.fromVersion,
-        toVersion: report.plan.toVersion,
-        breaking: report.plan.breaking,
-        breakingChanges: report.plan.breakingChanges,
-        requiresManualAcknowledge: report.plan.requiresManualAcknowledge,
-        acknowledged: report.plan.acknowledged,
-        move: report.plan.move,
-        drop: report.plan.drop,
-        quarantine: report.plan.quarantine,
-        warnings: report.plan.warnings,
-      },
+      plan: planWithPrism,
       applied: report.applied,
       alreadyMigrated: report.alreadyMigrated,
       backups: report.backups,
@@ -797,8 +1214,19 @@ function migrateMoveLines(plan: MigratePlan): string[] {
   const lines: string[] = [];
   for (const m of plan.move) {
     const renamed = m.renamedFrom ? ` (renamed from ${m.renamedFrom})` : "";
+    const tomlKey = m.tomlKey ? ` [${m.tomlKey}]` : "";
     const via = m.via ? ` [via: ${m.via}]` : "";
-    lines.push(`  ${m.key}: ${m.from} -> ${m.to}${renamed}${via}`);
+    lines.push(`  ${m.key}: ${m.from} -> ${m.to}${tomlKey}${renamed}${via}`);
+  }
+  return lines;
+}
+
+function prismPlanLines(prism: MigratePrismPlan): string[] {
+  const lines: string[] = [`  preset: ${prism.preset} (rpc.provider: ${prism.provider})`];
+  for (const [tomlKey, value] of Object.entries(prism.values).sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    lines.push(`  ${tomlKey} = ${value}`);
   }
   return lines;
 }
@@ -817,6 +1245,17 @@ function formatMigrateHuman(report: MigrateReport): string {
     for (const c of plan.breakingChanges) lines.push(`  - ${c}`);
   }
   lines.push(...sectionedLines("Move:", migrateMoveLines(plan)));
+  if (plan.prism !== undefined) {
+    lines.push(...sectionedLines("Tier 0 prism.toml:", prismPlanLines(plan.prism)));
+  }
+  lines.push(
+    ...sectionedLines(
+      "Conflicts (resolved in favour of explicit env value):",
+      plan.conflicts.map(
+        (c) => `  ${c.key}: .env=${c.envValue} vs config.toml=${c.tomlValue} -> ${c.resolved}`,
+      ),
+    ),
+  );
   lines.push(
     ...sectionedLines(
       "Drop:",

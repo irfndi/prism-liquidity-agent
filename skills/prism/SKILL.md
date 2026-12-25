@@ -74,7 +74,7 @@ Source checkout (development only): `bun install`, then `bun cli/index.ts setup 
 | `prism backtest --source replay --days 7 --pools <addr>` | Replay on-chain snapshots |
 | `prism portfolio` | Open positions and PnL summary |
 | `prism report --json` | Profitability analytics + additive `strategyTimeline` (config change events × applied epochs with per-epoch performance × Prism/config versions) |
-| `prism config profile <path.toml>` | Install a strategy profile into `config.toml` (stamps `# prism-config-version: 2`) |
+| `prism config profile <path.toml>` | Install a strategy profile into `config.toml` (stamps `# prism-config-version: 3`) |
 | `prism config history --json` | Strategy/config change journal: when/what changed (redacted key diffs), Prism + config version, pending vs applied |
 | `prism wallet show` | Print wallet public key (stdout = pubkey only) |
 | `prism doctor` | Config/RPC/wallet/SQLite/lock/permissions/tx-history health checks (exit 1 on FAIL; `--fix` honest) |

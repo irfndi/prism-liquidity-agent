@@ -22,7 +22,7 @@ import {
   PROCESS_ENV_AT_STARTUP,
   redactConfigValue,
 } from "../../engine/config-toml.js";
-import { getPrismConfigDir, getPrismEnvPath } from "../../engine/paths.js";
+import { getPrismConfigDir, getPrismEnvPath, profileDbCollisionError } from "../../engine/paths.js";
 import { findDbConfigSpec, parseDbConfigValue } from "../../engine/db-config.js";
 import { isValidSolanaPublicKey } from "../../engine/solana-public-key.js";
 import { parseConfigBoolean } from "../../engine/config-service.js";
@@ -428,6 +428,11 @@ export function runProfileInstall(
 
   const paperError = profilePaperGuardError(resolved, values, dotEnv, incumbent);
   if (paperError) return profileFailResult(messages, opts, paperError, resolved, dest);
+
+  const collision = profileDbCollisionError(configDir);
+  if (collision !== null) {
+    return profileFailResult(messages, opts, collision, resolved, dest);
+  }
 
   profileShadowLines(values, dotEnv, messages);
   const dryRun = opts.dryRun === true || opts.diff === true;

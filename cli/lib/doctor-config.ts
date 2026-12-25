@@ -19,9 +19,16 @@ import {
 } from "../../engine/config-service.js";
 import { isRetiredConfigKey } from "../../engine/config/fields.js";
 import { DB_CONFIG_KEYS } from "../../engine/db-config.js";
-import { loadConfigTomlValues, parseDotEnvText } from "../../engine/config-toml.js";
+import {
+  PROCESS_ENV_AT_STARTUP,
+  loadConfigTomlValues,
+  parseDotEnvText,
+} from "../../engine/config-toml.js";
+import { loadPrismTomlLayer } from "../../engine/config/prism-toml.js";
+import { inspectProfileDirPairing } from "../../engine/paths.js";
 import { inspectConfigVersion } from "../../engine/config/version-status.js";
 import { nearestKnownKey } from "../config.js";
+import { prismShadowWarnings } from "./config-layers.js";
 import { check, type DoctorCheck } from "./doctor-core.js";
 
 export function resolveMarketScanFlag(
@@ -356,6 +363,92 @@ export function checkConfigVersion(configDir: string = getPrismConfigDir()): Doc
       "config-version",
       "warn",
       `Could not inspect config version: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+/** Profile config-dir/data-dir pairing + DB collision check (advisory only). */
+export function checkProfileDataDirPairing(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): DoctorCheck {
+  try {
+    const pairing = inspectProfileDirPairing(env);
+    const problems: string[] = [];
+    if (pairing.mismatch !== null) problems.push(pairing.mismatch);
+    if (pairing.collision !== null) problems.push(pairing.collision);
+    if (problems.length === 0) {
+      return check(
+        "profile-pairing",
+        "pass",
+        `DB ${pairing.dbPath} is under data dir ${pairing.dataDir}`,
+      );
+    }
+    const fix = pairing.fix !== null ? ` Fix: ${pairing.fix}` : "";
+    return check("profile-pairing", "warn", `${problems.join("; ")}.${fix}`, { manual: true });
+  } catch (err) {
+    return check(
+      "profile-pairing",
+      "warn",
+      `Could not inspect profile data-dir pairing: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+/** Strict prism.toml schema/loader diagnostic (invalid file is ignored whole). */
+export function checkPrismTomlConfig(): DoctorCheck {
+  try {
+    const layer = loadPrismTomlLayer(getPrismConfigDir());
+    if (!layer.present)
+      return check("prism-toml", "pass", "prism.toml not present (legacy layers apply)");
+    if (layer.parseError !== null) {
+      return check("prism-toml", "warn", `${layer.parseError} — file ignored; lower layers apply`, {
+        manual: true,
+      });
+    }
+    if (layer.warnings.length > 0) {
+      return check("prism-toml", "warn", layer.warnings.join("; "), { manual: true });
+    }
+    return check(
+      "prism-toml",
+      "pass",
+      `prism.toml valid (preset: ${layer.presetName ?? "none"}, rpc.provider: ${layer.provider ?? "keyless"})`,
+    );
+  } catch (err) {
+    return check(
+      "prism-toml",
+      "warn",
+      `Could not load prism.toml: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+/** Tier 0 env/.env/config.toml pins shadowed by prism.toml. */
+export function checkPrismShadowedConfig(): DoctorCheck {
+  try {
+    const configDir = getPrismConfigDir();
+    const envPath = getPrismEnvPath();
+    const dotEnv = existsSync(envPath)
+      ? parseDotEnvText(readFileSync(envPath, "utf8"))
+      : new Map<string, string>();
+    const toml = loadConfigTomlValues(configDir).values;
+    const prism = loadPrismTomlLayer(configDir);
+    const warnings = prismShadowWarnings({
+      rawEnv: PROCESS_ENV_AT_STARTUP,
+      dotEnv,
+      toml,
+      db: new Map(),
+      prismToml: prism.parseError === null ? prism.explicit : new Map(),
+      preset: prism.parseError === null ? prism.preset : new Map(),
+    });
+    if (warnings.length === 0) {
+      return check("config-shadowed", "pass", "No prism.toml-shadowed layer pins");
+    }
+    return check("config-shadowed", "warn", warnings.join(" | "), { manual: true });
+  } catch (err) {
+    return check(
+      "config-shadowed",
+      "warn",
+      `Could not check shadowed config layers: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 }

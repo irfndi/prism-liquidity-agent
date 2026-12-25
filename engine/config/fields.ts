@@ -390,7 +390,9 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "POSITION_STALE_READ_MS",
   "PRIORITY_FEE_MICRO_LAMPORTS",
   "PRISM_API_URL",
+  "PRISM_CONFIG_DIR",
   "PRISM_CREDENTIALS_FILE",
+  "PRISM_DATA_DIR",
   "PRISM_FEEDBACK_OPT_OUT",
   "PRISM_VEC0_PATH",
   "PRISM_WIRE_METER",
@@ -594,7 +596,9 @@ export function isUrlConfigKey(key: string): boolean {
 const ENV_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "CLOUDFLARE_ACCOUNT_ID",
   "OPENCODE_ORG_ID",
+  "PRISM_CONFIG_DIR",
   "PRISM_CREDENTIALS_FILE",
+  "PRISM_DATA_DIR",
   "PRISM_VEC0_PATH",
   "TELEGRAM_CHAT_ID",
 ]);

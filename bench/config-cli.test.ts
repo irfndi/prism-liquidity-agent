@@ -148,7 +148,7 @@ describe("setup buildEnvContent hygiene", () => {
 
   it("writes only HELIUS_API_KEY (no derived SOLANA_RPC_URL) and no active strategy pins", () => {
     const content = buildEnvContent(baseAnswers);
-    expect(content.split("\n")[0]).toBe("# prism-config-version: 2");
+    expect(content.split("\n")[0]).toBe("# prism-config-version: 3");
     expect(content).toContain("HELIUS_API_KEY=realkey123456789");
     expect(content).not.toMatch(/^SOLANA_RPC_URL=/m);
     for (const key of [
@@ -167,8 +167,11 @@ describe("setup buildEnvContent hygiene", () => {
     expect(content).not.toContain("SOLANA_RPC_FALLBACK_URL=");
     expect(content).not.toContain("JUPITER_API_KEY=");
     expect(content).not.toContain("WALLET_PRIVATE_KEY=");
-    expect(content).toContain("MARKET_SCAN_ENABLED=true");
+    // Tier 0 policy lives in prism.toml; .env keeps secrets/RPC + explicit paths.
+    expect(content).not.toMatch(/^MARKET_SCAN_ENABLED=/m);
     expect(content).not.toContain("ENABLE_POOL_DISCOVERY=true");
+    expect(content).toMatch(/^PRISM_DATA_DIR=/m);
+    expect(content).toMatch(/^SQLITE_DB_PATH=/m);
   });
 
   it("writes an explicit custom RPC URL when given", () => {
@@ -179,7 +182,7 @@ describe("setup buildEnvContent hygiene", () => {
   it("discovery source writes ENABLE_POOL_DISCOVERY only when explicitly chosen", () => {
     const content = buildEnvContent({ ...baseAnswers, poolSource: "discovery" });
     expect(content).toContain("ENABLE_POOL_DISCOVERY=true");
-    expect(content).not.toContain("MARKET_SCAN_ENABLED=true");
+    expect(content).not.toMatch(/^MARKET_SCAN_ENABLED=/m);
   });
 
   it("watchlist source writes the watchlist pools", () => {
@@ -220,7 +223,7 @@ describe("setup buildEnvContent hygiene", () => {
     expect(host).not.toContain("realkey123456789");
   });
 
-  it("--preset: accepts the three bundled presets, refuses anything else, absent writes nothing", () => {
+  it("--preset: accepts the three bundled presets, refuses anything else, absent defaults to balanced", () => {
     expect(resolveSetupPreset(undefined)).toBeUndefined();
     expect(resolveSetupPreset("balanced")).toBe("balanced");
     expect(resolveSetupPreset(" conservative ")).toBe("conservative");
@@ -228,13 +231,13 @@ describe("setup buildEnvContent hygiene", () => {
     expect(resolveSetupPreset("bogus")).toBeNull();
     expect(resolveSetupPreset("")).toBeNull();
     expect(setupCommand.options.map((option) => option.long)).toContain("--preset");
-    // Absent preset keeps the engine defaults and points at the preset command.
-    expect(setupSummaryLines(baseAnswers).join("\n")).toContain(
-      "prism config profile conservative|balanced|research",
-    );
+    expect(setupCommand.options.map((option) => option.long)).toContain("--dry-run");
+    // Absent preset uses the balanced default in prism.toml.
+    expect(setupSummaryLines(baseAnswers).join("\n")).toContain("balanced preset in prism.toml");
     expect(setupSummaryLines(baseAnswers, "balanced").join("\n")).toContain(
-      "balanced preset installed as config.toml",
+      "balanced preset in prism.toml",
     );
+    expect(setupSummaryLines(baseAnswers, "balanced").join("\n")).toContain("prism.toml");
   });
 });
 
@@ -865,7 +868,7 @@ describe("prism config migrate", () => {
     expect(sha256(yamlPath)).toBe(yamlBefore);
     expect(fs.existsSync(tomlPath)).toBe(false);
     expect(report.plan.fromVersion).toBe(0);
-    expect(report.plan.toVersion).toBe(2);
+    expect(report.plan.toVersion).toBe(3);
     expect(report.plan.breaking).toBe(true);
     expect(report.plan.breakingChanges.length).toBeGreaterThan(0);
     expect(report.plan.requiresManualAcknowledge).toBe(true);
@@ -876,10 +879,20 @@ describe("prism config migrate", () => {
     expect(parent.drop.map((d) => d.key)).toContain("ENTRY_SIZE_FLOOR_USD");
     expect(parent.drop.map((d) => d.key)).toContain("SOLANA_RPC_FALLBACK_URL");
     expect(parent.move).toContainEqual(
-      expect.objectContaining({ key: "MARKET_SCAN_ENABLED", renamedFrom: "ENABLE_POOL_DISCOVERY" }),
+      expect.objectContaining({
+        key: "MARKET_SCAN_ENABLED",
+        renamedFrom: "ENABLE_POOL_DISCOVERY",
+        to: "prism.toml",
+        tomlKey: "lanes.market_scan",
+      }),
     );
     expect(parent.move).toContainEqual(
-      expect.objectContaining({ key: "MIN_POOL_TVL_USD", to: "config.toml", via: "db-settable" }),
+      expect.objectContaining({
+        key: "MIN_POOL_TVL_USD",
+        to: "prism.toml",
+        tomlKey: "risk.min_pool_tvl_usd",
+        via: "tier0",
+      }),
     );
     expect(parent.warnings.join("\n")).toContain("has no effect until FALLEN_ANGEL_ENABLED=true");
 
@@ -916,8 +929,9 @@ describe("prism config migrate", () => {
     expect(fs.existsSync(tomlPath)).toBe(false);
   });
 
-  it("apply with acknowledgement migrates a v1 yaml box to TOML, stamps v2, backs up 0600; rerun is a no-op", () => {
+  it("apply with acknowledgement migrates a v1 yaml box to v3 (prism.toml), backs up 0600; rerun is a no-op", () => {
     const { configDir, envPath, tomlPath, yamlPath } = migratePaths();
+    const prismPath = path.join(configDir, "prism.toml");
     fs.writeFileSync(envPath, OLD_ENV, { mode: 0o600 });
     fs.writeFileSync(yamlPath, "MAX_OPEN_POSITIONS: 7\n");
 
@@ -938,8 +952,9 @@ describe("prism config migrate", () => {
 
     const envContent = fs.readFileSync(envPath, "utf8");
     const tomlContent = fs.readFileSync(tomlPath, "utf8");
-    expect(envContent.split("\n")[0]).toBe("# prism-config-version: 2");
-    expect(tomlContent.split("\n")[0]).toBe("# prism-config-version: 2");
+    const prismContent = fs.readFileSync(prismPath, "utf8");
+    expect(envContent.split("\n")[0]).toBe("# prism-config-version: 3");
+    expect(tomlContent.split("\n")[0]).toBe("# prism-config-version: 3");
     expect(envContent).toContain("HELIUS_API_KEY=supersecretvalue123");
     expect(envContent).toContain("WALLET_PRIVATE_KEY=walletsecretvalue456");
     expect(envContent).toMatch(/^STABLECOIN_MINTS=$/m);
@@ -947,30 +962,39 @@ describe("prism config migrate", () => {
     expect(envContent).toContain("# ENTRY_SIZE_FLOOR_USD=10");
     expect(envContent).not.toContain("SOLANA_RPC_FALLBACK_URL");
     expect(envContent).not.toMatch(/^ENABLE_POOL_DISCOVERY=/m);
-    expect(tomlContent).toContain("MIN_POOL_TVL_USD = 75000");
+    expect(prismContent).toContain("schema_version = 1");
+    expect(prismContent).toContain("min_pool_tvl_usd = 75000");
+    expect(prismContent).toContain("max_open_positions = 7");
+    expect(prismContent).toContain("market_scan = true");
     expect(tomlContent).toContain("FALLEN_ANGEL_MIN_TVL_USD = 12345");
-    expect(tomlContent).toContain("MARKET_SCAN_ENABLED = true");
-    expect(tomlContent).toContain("MAX_OPEN_POSITIONS = 7");
-    expect(envContent + tomlContent).not.toContain("FEE_IL_RATIO");
+    expect(tomlContent).not.toContain("MIN_POOL_TVL_USD");
+    expect(tomlContent).not.toContain("MARKET_SCAN_ENABLED");
+    expect(tomlContent).not.toContain("MAX_OPEN_POSITIONS");
+    expect(envContent + tomlContent + prismContent).not.toContain("FEE_IL_RATIO");
     expect(modeOf(envPath)).toBe(0o600);
     expect(modeOf(tomlPath)).toBe(0o600);
+    expect(modeOf(prismPath)).toBe(0o600);
 
     // Idempotent rerun.
     const envHash = sha256(envPath);
     const tomlHash = sha256(tomlPath);
+    const prismHash = sha256(prismPath);
     const rerun = runMigrate({ configDir, envPath, tomlPath, yamlPath });
     expect(rerun.alreadyMigrated).toBe(true);
     expect(rerun.applied).toBe(false);
     expect(sha256(envPath)).toBe(envHash);
     expect(sha256(tomlPath)).toBe(tomlHash);
+    expect(sha256(prismPath)).toBe(prismHash);
   });
 
-  it("rollback cross-format restores the yaml fixture, removes config.toml, keeps safety backups", () => {
+  it("rollback cross-format restores the yaml fixture, removes config.toml and prism.toml, keeps safety backups", () => {
     const { configDir, envPath, tomlPath, yamlPath } = migratePaths();
+    const prismPath = path.join(configDir, "prism.toml");
     fs.writeFileSync(envPath, OLD_ENV, { mode: 0o600 });
     fs.writeFileSync(yamlPath, "MAX_OPEN_POSITIONS: 7\n");
     runMigrate({ acknowledgeBreaking: true, configDir, envPath, tomlPath, yamlPath });
     expect(fs.existsSync(tomlPath)).toBe(true);
+    expect(fs.existsSync(prismPath)).toBe(true);
     expect(fs.existsSync(yamlPath)).toBe(false);
 
     // Dry-run rollback writes nothing (toml still live, yaml still absent).
@@ -989,6 +1013,7 @@ describe("prism config migrate", () => {
     expect(fs.readFileSync(envPath, "utf8")).toBe(OLD_ENV);
     expect(fs.readFileSync(yamlPath, "utf8")).toBe("MAX_OPEN_POSITIONS: 7\n");
     expect(fs.existsSync(tomlPath)).toBe(false);
+    expect(fs.existsSync(prismPath)).toBe(false);
     expect(report.version).toBe(0);
   });
 
@@ -999,19 +1024,30 @@ describe("prism config migrate", () => {
     );
   });
 
-  it("pre-stamped v2 fixture is already migrated (no writes)", () => {
+  it("v2 fixture migrates to v3 (prism.toml) and rerun is a no-op", () => {
     const { configDir, envPath, tomlPath, yamlPath } = migratePaths();
+    const prismPath = path.join(configDir, "prism.toml");
     const content = "# prism-config-version: 2\nHELIUS_API_KEY=abc123\n";
     fs.writeFileSync(envPath, content, { mode: 0o600 });
-    const before = sha256(envPath);
     const report = runMigrate({ configDir, envPath, tomlPath, yamlPath });
-    expect(report.alreadyMigrated).toBe(true);
-    expect(report.applied).toBe(false);
-    expect(sha256(envPath)).toBe(before);
+    expect(report.alreadyMigrated).toBe(false);
+    expect(report.applied).toBe(true);
+    expect(fs.readFileSync(envPath, "utf8").split("\n")[0]).toBe("# prism-config-version: 3");
+    expect(fs.existsSync(prismPath)).toBe(true);
+    expect(fs.readFileSync(prismPath, "utf8")).toContain("schema_version = 1");
+    expect(report.backups.length).toBeGreaterThan(0);
+    const envHash = sha256(envPath);
+    const prismHash = sha256(prismPath);
+    const rerun = runMigrate({ configDir, envPath, tomlPath, yamlPath });
+    expect(rerun.alreadyMigrated).toBe(true);
+    expect(rerun.applied).toBe(false);
+    expect(sha256(envPath)).toBe(envHash);
+    expect(sha256(prismPath)).toBe(prismHash);
   });
 
-  it("v1-stamped env with an orphan config.yaml applies (ack), converting yaml to toml", () => {
+  it("v1-stamped env with an orphan config.yaml applies (ack), converting yaml to prism.toml", () => {
     const { configDir, envPath, tomlPath, yamlPath } = migratePaths();
+    const prismPath = path.join(configDir, "prism.toml");
     fs.writeFileSync(envPath, "# prism-config-version: 1\nHELIUS_API_KEY=abc123\n", {
       mode: 0o600,
     });
@@ -1025,12 +1061,13 @@ describe("prism config migrate", () => {
     });
     expect(report.applied).toBe(true);
     expect(fs.existsSync(yamlPath)).toBe(false);
-    expect(fs.readFileSync(tomlPath, "utf8")).toContain("MAX_OPEN_POSITIONS = 7");
+    expect(fs.readFileSync(prismPath, "utf8")).toContain("max_open_positions = 7");
     expect(report.backups.some((b) => b.includes("config.yaml.bak."))).toBe(true);
   });
 
   it("orphan config.yaml forces apply even when the .env marker already says v2", () => {
     const { configDir, envPath, tomlPath, yamlPath } = migratePaths();
+    const prismPath = path.join(configDir, "prism.toml");
     fs.writeFileSync(envPath, "# prism-config-version: 2\nHELIUS_API_KEY=abc123\n", {
       mode: 0o600,
     });
@@ -1039,7 +1076,7 @@ describe("prism config migrate", () => {
     expect(report.alreadyMigrated).toBe(false);
     expect(report.applied).toBe(true);
     expect(fs.existsSync(yamlPath)).toBe(false);
-    expect(fs.readFileSync(tomlPath, "utf8")).toContain("MAX_OPEN_POSITIONS = 7");
+    expect(fs.readFileSync(prismPath, "utf8")).toContain("max_open_positions = 7");
   });
 
   it("--from inventories an external file without touching active files on dry-run", () => {
@@ -1070,7 +1107,8 @@ describe("prism config migrate", () => {
       expect.objectContaining({
         key: "MAX_OPEN_POSITIONS",
         from: "config.yaml",
-        to: "config.toml",
+        to: "prism.toml",
+        tomlKey: "risk.max_open_positions",
       }),
     );
 
@@ -1088,7 +1126,8 @@ describe("prism config migrate", () => {
       expect.objectContaining({
         key: "MAX_OPEN_POSITIONS",
         from: "config.toml",
-        to: "config.toml",
+        to: "prism.toml",
+        tomlKey: "risk.max_open_positions",
       }),
     );
     expect(fs.existsSync(envPath)).toBe(false);
@@ -1120,7 +1159,7 @@ describe("scripts/postinstall.js", () => {
     expect(modeOf(envPath)).toBe(0o600);
     if (process.platform !== "win32") expect(modeOf(configDir)).toBe(0o700);
     const content = fs.readFileSync(envPath, "utf8");
-    expect(content.split("\n")[0]).toBe("# prism-config-version: 2");
+    expect(content.split("\n")[0]).toBe("# prism-config-version: 3");
     expect(content).toContain("PAPER_TRADING=true");
     expect(content).not.toMatch(/^SCAN_INTERVAL_MS=/m);
     expect(content).toContain("# SCAN_INTERVAL_MS=600000");

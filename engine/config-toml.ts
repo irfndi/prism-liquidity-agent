@@ -451,20 +451,25 @@ export function applyConfigTomlLayer(
   return applyValues(loadConfigTomlValues(configDir).values, env);
 }
 
-type ConfigLayerSource = "env" | ".env" | "config.toml" | "db";
+type ConfigLayerSource = "toml" | "preset" | "env" | ".env" | "config.toml" | "db";
 
 export interface ConfigLayerMaps {
   readonly rawEnv?: Readonly<Record<string, string | undefined>> | undefined;
   readonly dotEnv?: ReadonlyMap<string, string> | undefined;
   readonly toml?: ReadonlyMap<string, string> | undefined;
   readonly db?: ReadonlyMap<string, string> | undefined;
+  /** Explicit Tier 0 values written in prism.toml (source label `toml`). */
+  readonly prismToml?: ReadonlyMap<string, string> | undefined;
+  /** Preset-expanded Tier 0 values (source label `preset`). */
+  readonly preset?: ReadonlyMap<string, string> | undefined;
 }
 
 /**
  * Resolve one key across layers in precedence order
- * (process env > .env file > config.toml > DB). `shadowed` lists lower
- * layers that also define the key (their values lose) — the fd-truth
- * diagnostic: a key whose file value silently loses to systemd env.
+ * (prism.toml explicit > preset expansion > process env > .env file >
+ * config.toml > DB). `shadowed` lists lower layers that also define the key
+ * (their values lose) — the fd-truth diagnostic: a key whose file value
+ * silently loses to a higher layer.
  *
  * Empty-string = unset in every layer, matching the runtime loaders
  * (`applyConfigTomlLayer`, db-config `applySingleDbOverride`), except
@@ -473,10 +478,15 @@ export interface ConfigLayerMaps {
  * empty env var must not shadow a config.toml value and then normalize to the
  * default/tier.
  */
+// oxlint-disable-next-line complexity -- ordered six-layer precedence check.
 export function resolveConfigKeySource(key: string, layers: ConfigLayerMaps) {
   const present: Array<{ source: ConfigLayerSource; value: string }> = [];
   const isSet = (value: string | undefined): value is string =>
     value !== undefined && (value !== "" || INTENTIONAL_EMPTY_KEYS.has(key));
+  const prism = layers.prismToml?.get(key);
+  if (isSet(prism)) present.push({ source: "toml", value: prism });
+  const preset = layers.preset?.get(key);
+  if (isSet(preset) && !isSet(prism)) present.push({ source: "preset", value: preset });
   const raw = layers.rawEnv?.[key];
   if (isSet(raw)) present.push({ source: "env", value: raw });
   const dotEnv = layers.dotEnv?.get(key);

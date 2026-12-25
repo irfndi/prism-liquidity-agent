@@ -44,14 +44,14 @@ describe("config version status", () => {
     });
 
     const currentDir = makeConfigDir({
-      ".env": `${CONFIG_VERSION_MARKER(2)}\nPAPER_TRADING=true\n`,
-      "config.toml": `${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`,
+      ".env": `${CONFIG_VERSION_MARKER(3)}\nPAPER_TRADING=true\n`,
+      "config.toml": `${CONFIG_VERSION_MARKER(3)}\nSCAN_INTERVAL_MS = 60000\n`,
     });
     const current = inspectConfigVersion(currentDir);
     expect(current).toMatchObject({
       state: "current",
-      detectedVersion: 2,
-      currentVersion: 2,
+      detectedVersion: 3,
+      currentVersion: 3,
       migrationRequired: false,
       warning: null,
     });
@@ -74,10 +74,10 @@ describe("config version status", () => {
     ]);
 
     const newerDir = makeConfigDir({
-      "config.toml": `${CONFIG_VERSION_MARKER(3)}\nSCAN_INTERVAL_MS = 60000\n`,
+      "config.toml": `${CONFIG_VERSION_MARKER(4)}\nSCAN_INTERVAL_MS = 60000\n`,
     });
     const newer = inspectConfigVersion(newerDir);
-    expect(newer).toMatchObject({ state: "newer", detectedVersion: 3, migrationRequired: false });
+    expect(newer).toMatchObject({ state: "newer", detectedVersion: 4, migrationRequired: false });
     expect(newer.warning).toContain("upgrade Prism");
     expect(newer.commands).toEqual(["prism update"]);
 
@@ -94,14 +94,14 @@ describe("config version status", () => {
 
   it("stamps profiles without a marker and replaces stale markers", () => {
     expect(stampConfigVersionMarker("SCAN_INTERVAL_MS = 60000\n")).toBe(
-      `${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`,
+      `${CONFIG_VERSION_MARKER(3)}\nSCAN_INTERVAL_MS = 60000\n`,
     );
     expect(
       stampConfigVersionMarker(`${CONFIG_VERSION_MARKER(1)}\nSCAN_INTERVAL_MS = 60000\n`),
-    ).toBe(`${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`);
+    ).toBe(`${CONFIG_VERSION_MARKER(3)}\nSCAN_INTERVAL_MS = 60000\n`);
     expect(
       stampConfigVersionMarker(`${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`),
-    ).toBe(`${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`);
+    ).toBe(`${CONFIG_VERSION_MARKER(3)}\nSCAN_INTERVAL_MS = 60000\n`);
   });
 
   it("stamps the config-version marker when installing a user-owned profile", () => {
@@ -116,17 +116,17 @@ describe("config version status", () => {
     });
     expect(result.ok).toBe(true);
     const installed = readFileSync(join(configDir, "config.toml"), "utf8");
-    expect(installed.startsWith(`${CONFIG_VERSION_MARKER(2)}\n`)).toBe(true);
+    expect(installed.startsWith(`${CONFIG_VERSION_MARKER(3)}\n`)).toBe(true);
     expect(installed).toContain("SCAN_INTERVAL_MS = 120000");
     expect(inspectConfigVersion(configDir)).toMatchObject({
       state: "current",
-      detectedVersion: 2,
+      detectedVersion: 3,
     });
   });
 
   it("surfaces config-version status through prism doctor", () => {
     const currentDir = makeConfigDir({
-      "config.toml": `${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`,
+      "config.toml": `${CONFIG_VERSION_MARKER(3)}\nSCAN_INTERVAL_MS = 60000\n`,
     });
     expect(checkConfigVersion(currentDir)).toMatchObject({
       name: "config-version",
@@ -196,15 +196,15 @@ describe("post-update config advisory", () => {
 
   it("stays silent for a current config with only known keys and warns on newer configs", () => {
     const healthyDir = makeConfigDir({
-      ".env": `${CONFIG_VERSION_MARKER(2)}\nPAPER_TRADING=true\n`,
-      "config.toml": `${CONFIG_VERSION_MARKER(2)}\nSCAN_INTERVAL_MS = 60000\n`,
+      ".env": `${CONFIG_VERSION_MARKER(3)}\nPAPER_TRADING=true\n`,
+      "config.toml": `${CONFIG_VERSION_MARKER(3)}\nSCAN_INTERVAL_MS = 60000\n`,
     });
     const healthy = buildUpdateConfigAdvisory(healthyDir);
     expect(healthy.message).toBeNull();
     expect(healthy.unknownKeys).toEqual([]);
 
     const newerDir = makeConfigDir({
-      "config.toml": `${CONFIG_VERSION_MARKER(3)}\nSCAN_INTERVAL_MS = 60000\n`,
+      "config.toml": `${CONFIG_VERSION_MARKER(4)}\nSCAN_INTERVAL_MS = 60000\n`,
     });
     const newer = buildUpdateConfigAdvisory(newerDir);
     expect(newer.state).toBe("newer");
@@ -222,7 +222,7 @@ describe("feedback config health diagnostics", () => {
     const diagnostics = collectFeedbackDiagnostics({ configDir: dir });
     expect(diagnostics.configHealth).toEqual({
       detectedVersion: 0,
-      expectedVersion: 2,
+      expectedVersion: 3,
       state: "outdated",
       migrationRequired: true,
       breaking: true,

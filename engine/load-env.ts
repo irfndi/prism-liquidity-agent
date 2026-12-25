@@ -9,6 +9,11 @@ import {
   parseDotEnvText,
   readConfigFile,
 } from "./config-toml.js";
+import {
+  applyPrismTomlLayer,
+  loadPrismTomlLayer,
+  prismProviderWarnings,
+} from "./config/prism-toml.js";
 import { inspectConfigVersion } from "./config/version-status.js";
 import { ensurePrismConfigDir, getPrismConfigDir, getPrismEnvPath } from "./paths.js";
 import { createLogger } from "./logger.js";
@@ -50,6 +55,20 @@ export function loadEnvFileQuiet(
   }
 }
 
+// Tier 0 operator file (prism.toml) injects BEFORE `.env` with overwrite so
+// precedence becomes prism.toml > process env > .env > config.toml > DB.
+// Skipped in test mode (fixture determinism, mirrors config.toml).
+const isTestMode = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
+const prismLayer = isTestMode ? null : loadPrismTomlLayer(getPrismConfigDir(), {});
+if (prismLayer !== null) {
+  if (prismLayer.parseError !== null) {
+    // One warning naming key/reason; apply none of the file.
+    log.warn(`[prism-toml] ${prismLayer.parseError}`);
+  } else {
+    applyPrismTomlLayer(prismLayer.values, process.env);
+  }
+}
+
 loadEnvFileQuiet(getPrismEnvPath());
 
 // TOML profile layer (config.toml in the config dir): fills keys the env /
@@ -57,8 +76,13 @@ loadEnvFileQuiet(getPrismEnvPath());
 // defaults. The configDir-form apply emits the one-time legacy
 // config.yaml nag (its values are ignored until migrated). Skipped in test
 // mode (fixture determinism, mirrors db-config).
-if (process.env.NODE_ENV !== "test" && process.env.VITEST !== "true") {
+if (!isTestMode) {
   const configDir = getPrismConfigDir();
+  if (prismLayer !== null && prismLayer.parseError === null) {
+    for (const warning of prismProviderWarnings(prismLayer.provider ?? "keyless", process.env)) {
+      log.warn(`[prism-toml] ${warning}`);
+    }
+  }
   const tomlLayer = loadConfigTomlValues(configDir);
   for (const warning of tomlLayer.warnings) log.warn(`[config-toml] ${warning}`);
   const unknownToml = formatUnknownConfigTomlKeysWarning(

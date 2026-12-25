@@ -40,6 +40,13 @@ import {
   type CapitalTier,
 } from "../../engine/config-service.js";
 import { suggestConfigKey } from "../../engine/config/fields.js";
+import {
+  loadPrismTomlLayer,
+  prismTomlPath,
+  type RpcProvider,
+  type Tier0Preset,
+} from "../../engine/config/prism-toml.js";
+import { resolveTier0EnvKey, tier0TomlKeyForEnvKey } from "../../engine/config/tier0.js";
 import { inspectConfigVersion } from "../../engine/config/version-status.js";
 
 export const FALLEN_ANGEL_PREREQ_MESSAGE =
@@ -84,6 +91,9 @@ export function unknownKey(envKey: string): void {
 /** Human-readable layer source with the actual file path where there is one. */
 export function layerFileFor(source: string): string {
   switch (source) {
+    case "toml":
+    case "preset":
+      return prismTomlPath(getPrismConfigDir());
     case "env":
       return "process environment";
     case ".env":
@@ -99,12 +109,17 @@ export function layerFileFor(source: string): string {
 
 export function configMeta() {
   const version = inspectConfigVersion();
+  const configDir = getPrismConfigDir();
+  const prismLayer = loadPrismTomlLayer(configDir);
   return {
-    configDir: getPrismConfigDir(),
+    configDir,
+    prismTomlPath: prismTomlPath(configDir),
+    prismTomlPresent: prismLayer.present,
+    preset: prismLayer.presetName,
     envPath: getPrismEnvPath(),
-    configTomlPath: configTomlPath(getPrismConfigDir()),
+    configTomlPath: configTomlPath(configDir),
     dbPath: getPrismDbPath(),
-    precedence: ["env", ".env", "config.toml", "db", "default"],
+    precedence: ["prism.toml", "env", ".env", "config.toml", "db", "derived", "default"],
     configVersion: {
       detected: version.detectedVersion,
       expected: version.currentVersion,
@@ -117,7 +132,19 @@ export function configMeta() {
   };
 }
 
-export function loadFileLayerMaps() {
+export interface LoadedFileLayerMaps {
+  readonly dotEnv: ReadonlyMap<string, string>;
+  readonly toml: ReadonlyMap<string, string>;
+  readonly prismToml: ReadonlyMap<string, string>;
+  readonly preset: ReadonlyMap<string, string>;
+  readonly presetName: Tier0Preset | null;
+  readonly prismProvider: RpcProvider | null;
+  readonly prismTomlPresent: boolean;
+  readonly tomlWarnings: ReadonlyArray<string>;
+  readonly prismWarnings: ReadonlyArray<string>;
+}
+
+export function loadFileLayerMaps(): LoadedFileLayerMaps {
   const envPath = getPrismEnvPath();
   const dotEnv = existsSync(envPath)
     ? parseDotEnvText(readFileSync(envPath, "utf8"))
@@ -135,13 +162,27 @@ export function loadFileLayerMaps() {
     }
     toml.set(key, value);
   }
-  return { dotEnv, toml, tomlWarnings };
+  const prismLayer = loadPrismTomlLayer(getPrismConfigDir());
+  const prismWarnings: string[] = [];
+  if (prismLayer.parseError !== null) prismWarnings.push(prismLayer.parseError);
+  for (const warning of prismLayer.warnings) prismWarnings.push(warning);
+  return {
+    dotEnv,
+    toml,
+    prismToml: prismLayer.parseError === null ? prismLayer.explicit : new Map(),
+    preset: prismLayer.parseError === null ? prismLayer.preset : new Map(),
+    presetName: prismLayer.presetName,
+    prismProvider: prismLayer.provider,
+    prismTomlPresent: prismLayer.present,
+    tomlWarnings,
+    prismWarnings,
+  };
 }
 
 export function buildLayerMaps() {
   return Effect.gen(function* () {
     const db = yield* DbService;
-    const { dotEnv, toml, tomlWarnings } = loadFileLayerMaps();
+    const files = loadFileLayerMaps();
     // One batch query for every DB-settable override (`WHERE key LIKE 'config.%'`)
     // instead of 136 sequential point lookups on every show/get/list.
     const rows = yield* db
@@ -152,7 +193,7 @@ export function buildLayerMaps() {
       const value = rows.get(dbConfigKey(spec.envKey));
       if (value !== undefined) dbMap.set(spec.envKey, value);
     }
-    return { dotEnv, toml, db: dbMap, tomlWarnings };
+    return { ...files, db: dbMap };
   });
 }
 
@@ -160,8 +201,24 @@ export function layerMapsOf(built: {
   dotEnv: ReadonlyMap<string, string>;
   toml: ReadonlyMap<string, string>;
   db: ReadonlyMap<string, string>;
+  prismToml?: ReadonlyMap<string, string> | undefined;
+  preset?: ReadonlyMap<string, string> | undefined;
 }): ConfigLayerMaps {
-  return { rawEnv: PROCESS_ENV_AT_STARTUP, dotEnv: built.dotEnv, toml: built.toml, db: built.db };
+  return {
+    rawEnv: PROCESS_ENV_AT_STARTUP,
+    dotEnv: built.dotEnv,
+    toml: built.toml,
+    db: built.db,
+    prismToml: built.prismToml,
+    preset: built.preset,
+  };
+}
+
+interface DerivationProvenance {
+  readonly rule: string;
+  readonly formula: string;
+  readonly inputs: Readonly<Record<string, number | boolean | string>>;
+  readonly fallback: boolean;
 }
 
 export interface ShowRow {
@@ -171,6 +228,10 @@ export interface ShowRow {
   readonly display: string | null;
   readonly known: boolean;
   readonly defaultValue: string | undefined;
+  /** Friendly Tier 0 toml alias when this key is mapped by prism.toml. */
+  readonly tomlKey?: string | null | undefined;
+  /** Active preset name when the effective source is preset expansion. */
+  readonly presetName?: string | null | undefined;
   /** Per-layer provenance (redacted) when `--sources`/JSON asks for it. */
   readonly provenance?: ShowProvenance | undefined;
 }
@@ -180,12 +241,20 @@ export interface ShowProvenance {
   readonly dotEnv: string | null;
   readonly toml: string | null;
   readonly db: string | null;
+  /** Explicit Tier 0 prism.toml value (layer label `toml`). */
+  readonly prismToml: string | null;
+  /** Preset-expanded Tier 0 value (layer label `preset`). */
+  readonly preset: string | null;
+  readonly presetName: string | null;
+  /** Active config pack identity (foundation label; null until packs land). */
+  readonly pack: string | null;
+  /** Tier 1 derivation inputs (foundation label; null until PR 4 lands). */
+  readonly derived: DerivationProvenance | null;
+  readonly tomlKey: string | null;
   readonly tier: string | null;
   readonly resolved: string;
   readonly default: string | null;
 }
-
-const PROVENANCE_LAYER_NAMES = ["env", ".env", "config.toml", "db"] as const;
 
 function layerValueOrNull(
   key: string,
@@ -248,10 +317,12 @@ function tierValueFor(
   return capitalTierSizingValue(key, tier);
 }
 
+// oxlint-disable-next-line complexity -- one branch per provenance layer + resolved/default/tier fallback.
 function provenanceFor(
   key: string,
   layers: ConfigLayerMaps,
   tier: Exclude<CapitalTier, "auto">,
+  presetName: string | null,
 ): ShowProvenance {
   const isIntentionalEmpty = INTENTIONAL_EMPTY_KEYS.has(key);
   const resolved = resolveConfigKeySource(key, layers);
@@ -262,6 +333,12 @@ function provenanceFor(
     dotEnv: layerValueOrNull(key, layers.dotEnv?.get(key), isIntentionalEmpty),
     toml: layerValueOrNull(key, layers.toml?.get(key), isIntentionalEmpty),
     db: layerValueOrNull(key, layers.db?.get(key), isIntentionalEmpty),
+    prismToml: layerValueOrNull(key, layers.prismToml?.get(key), isIntentionalEmpty),
+    preset: layerValueOrNull(key, layers.preset?.get(key), isIntentionalEmpty),
+    presetName,
+    pack: null,
+    derived: null,
+    tomlKey: tier0TomlKeyForEnvKey(key) ?? null,
     tier: tierValue === null ? null : redactConfigValue(key, tierValue),
     resolved:
       effectiveValue !== null
@@ -274,8 +351,20 @@ function provenanceFor(
 }
 
 export function provenanceLayers(provenance: ShowProvenance): string[] {
-  const values = [provenance.env, provenance.dotEnv, provenance.toml, provenance.db];
-  const layers: string[] = PROVENANCE_LAYER_NAMES.filter((_, index) => values[index] !== null);
+  const layers: string[] = [];
+  if (provenance.prismToml !== null) layers.push("prism.toml");
+  if (provenance.preset !== null) layers.push("preset");
+  if (provenance.pack !== null) layers.push("pack");
+  if (provenance.derived !== null) layers.push("derived");
+  const standard: ReadonlyArray<readonly [string, string | null]> = [
+    ["env", provenance.env],
+    [".env", provenance.dotEnv],
+    ["config.toml", provenance.toml],
+    ["db", provenance.db],
+  ];
+  for (const [name, value] of standard) {
+    if (value !== null) layers.push(name);
+  }
   if (provenance.tier !== null) layers.push("tier");
   return layers;
 }
@@ -284,15 +373,18 @@ function showRowFor(
   key: string,
   layers: ConfigLayerMaps,
   tier: Exclude<CapitalTier, "auto">,
+  presetName: string | null,
   includeProvenance = false,
 ): ShowRow {
   const resolved = resolveConfigKeySource(key, layers);
   const effectiveValue = normalizedLayerValue(key, resolved.value);
   const tierValue = tierValueFor(key, resolved.value, tier);
+  const source =
+    effectiveValue !== null ? (resolved.source ?? null) : tierValue !== null ? "tier" : null;
+  const tomlKey = tier0TomlKeyForEnvKey(key) ?? null;
   const row: ShowRow = {
     key,
-    source:
-      effectiveValue !== null ? (resolved.source ?? null) : tierValue !== null ? "tier" : null,
+    source,
     shadowed: resolved.shadowed,
     display:
       effectiveValue !== null
@@ -302,22 +394,37 @@ function showRowFor(
           : null,
     known: isKnownConfigKey(key),
     defaultValue: configDefaultFor(key),
+    tomlKey,
+    presetName: source === "preset" ? presetName : null,
   };
-  return includeProvenance ? { ...row, provenance: provenanceFor(key, layers, tier) } : row;
+  return includeProvenance
+    ? { ...row, provenance: provenanceFor(key, layers, tier, presetName) }
+    : row;
 }
 
+export interface ShowBuiltLayers {
+  readonly dotEnv: ReadonlyMap<string, string>;
+  readonly toml: ReadonlyMap<string, string>;
+  readonly db: ReadonlyMap<string, string>;
+  readonly prismToml?: ReadonlyMap<string, string> | undefined;
+  readonly preset?: ReadonlyMap<string, string> | undefined;
+  readonly presetName?: string | null | undefined;
+}
+
+// oxlint-disable-next-line complexity -- key-alias resolution + layer universe assembly.
 export function buildShowRows(
-  built: {
-    dotEnv: ReadonlyMap<string, string>;
-    toml: ReadonlyMap<string, string>;
-    db: ReadonlyMap<string, string>;
-  },
+  built: ShowBuiltLayers,
   onlyKey?: string,
   includeProvenance = false,
 ): ShowRow[] {
   const layers = layerMapsOf(built);
   const tier = effectiveCapitalTier(layers);
-  if (onlyKey) return [showRowFor(onlyKey, layers, tier, includeProvenance)];
+  const presetName = built.presetName ?? null;
+  if (onlyKey) {
+    // `--key` accepts either the ENV key or the friendly Tier 0 toml alias.
+    const resolvedKey = resolveTier0EnvKey(onlyKey) ?? onlyKey;
+    return [showRowFor(resolvedKey, layers, tier, presetName, includeProvenance)];
+  }
   // Universe: every key set in any layer, seeded from the known registry
   // (KNOWN_CONFIG_KEYS ∩ layers, not just DB specs) plus unknown layer keys
   // (marked "not read by engine" so typos are visible instead of silent).
@@ -325,6 +432,8 @@ export function buildShowRows(
     ...built.dotEnv.keys(),
     ...built.toml.keys(),
     ...built.db.keys(),
+    ...(built.prismToml?.keys() ?? []),
+    ...(built.preset?.keys() ?? []),
   ]);
   for (const key of KNOWN_CONFIG_KEYS) {
     if (PROCESS_ENV_AT_STARTUP[key] !== undefined) universe.add(key);
@@ -335,7 +444,38 @@ export function buildShowRows(
   if (tier !== "manual") {
     for (const key of CAPITAL_TIER_SIZING_KEYS) universe.add(key);
   }
-  return [...universe].sort().map((key) => showRowFor(key, layers, tier, includeProvenance));
+  return [...universe]
+    .sort()
+    .map((key) => showRowFor(key, layers, tier, presetName, includeProvenance));
+}
+
+/**
+ * Warnings for Tier 0 keys set in a lower layer (env/.env/config.toml/db) but
+ * shadowed by prism.toml (explicit or preset expansion).
+ */
+// oxlint-disable-next-line complexity -- one check per lower layer (env/.env/config.toml/db).
+export function prismShadowWarnings(layers: ConfigLayerMaps): string[] {
+  const keys = new Set<string>([
+    ...(layers.prismToml?.keys() ?? []),
+    ...(layers.preset?.keys() ?? []),
+  ]);
+  const warnings: string[] = [];
+  for (const key of [...keys].sort()) {
+    const resolved = resolveConfigKeySource(key, layers);
+    if (resolved.source !== "toml" && resolved.source !== "preset") continue;
+    const lower: string[] = [];
+    const raw = layers.rawEnv?.[key];
+    if (raw !== undefined && (raw !== "" || INTENTIONAL_EMPTY_KEYS.has(key))) lower.push("env");
+    if (layers.dotEnv?.has(key)) lower.push(".env");
+    if (layers.toml?.has(key)) lower.push("config.toml");
+    if (layers.db?.has(key)) lower.push("db");
+    if (lower.length === 0) continue;
+    const alias = tier0TomlKeyForEnvKey(key);
+    warnings.push(
+      `${key} is set in ${lower.join(", ")} but shadowed by prism.toml${alias ? ` (${alias})` : ""}`,
+    );
+  }
+  return warnings;
 }
 
 function layerNumber(key: string, layers: ConfigLayerMaps, fallback: number): number {

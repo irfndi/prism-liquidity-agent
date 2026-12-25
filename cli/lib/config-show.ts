@@ -9,6 +9,7 @@ import {
   entryCapShowWarning,
   fallenAngelShowWarning,
   layerMapsOf,
+  prismShadowWarnings,
   provenanceLayers,
   type ShowRow,
 } from "./config-layers.js";
@@ -35,6 +36,10 @@ function printShowJson(rows: ReadonlyArray<ShowRow>, meta: ShowMeta): void {
 }
 
 function showRowSuffix(row: ShowRow): string {
+  const alias =
+    row.source === "toml" && row.tomlKey != null ? `  [prism.toml: ${row.tomlKey}]` : "";
+  const preset =
+    row.source === "preset" && row.presetName != null ? `  [preset: ${row.presetName}]` : "";
   const shadow = row.shadowed.length > 0 ? ` [shadows: ${row.shadowed.join(", ")}]` : "";
   const dflt = row.defaultValue !== undefined ? `  (default: ${row.defaultValue})` : "";
   const unknown = row.known ? "" : "  — not read by engine";
@@ -42,7 +47,7 @@ function showRowSuffix(row: ShowRow): string {
     row.provenance !== undefined
       ? `  [set in: ${provenanceLayers(row.provenance).join(", ") || "default"}]`
       : "";
-  return `${dflt}${shadow}${layers}${unknown}`;
+  return `${alias}${preset}${dflt}${shadow}${layers}${unknown}`;
 }
 
 function printShowHuman(
@@ -53,13 +58,20 @@ function printShowHuman(
   // Raw layer values are shown (not ConfigLive-typed mappings) with their
   // source, shadowed layers, and engine default where known.
   console.log(`Config dir:  ${meta.configDir}`);
+  const presetLabel =
+    meta.preset !== null
+      ? `   (preset: ${meta.preset})`
+      : meta.prismTomlPresent
+        ? ""
+        : "   (not present)";
+  console.log(`prism.toml:  ${meta.prismTomlPath}${presetLabel}`);
   console.log(`.env:        ${meta.envPath}`);
   console.log(`config.toml: ${meta.configTomlPath}`);
   console.log(`DB:          ${meta.dbPath}`);
   console.log(
     `Config ver:  v${meta.configVersion.detected} (expected v${meta.configVersion.expected}, ${meta.configVersion.state})`,
   );
-  console.log("Precedence:  env > .env > config.toml > DB > defaults");
+  console.log("Precedence:  prism.toml > env > .env > config.toml > db > derived > default");
   if (meta.configVersion.warning !== null) console.log(`⚠️  ${meta.configVersion.warning}`);
   for (const warning of warnings) console.log(`⚠️  ${warning}`);
   if (rows.length === 0) {
@@ -74,19 +86,30 @@ function printShowHuman(
 }
 
 export const showCommand = new Command("show")
-  .description("Show effective config across env/.env/config.toml/DB layers (secrets redacted)")
+  .description(
+    "Show effective config across prism.toml/env/.env/config.toml/DB layers (secrets redacted)",
+  )
   .option("--json", "JSON output")
-  .option("--sources", "include per-layer provenance (env/.env/config.toml/DB/default)")
-  .option("--key <KEY>", "only this key")
+  .option(
+    "--sources",
+    "include per-layer provenance (prism.toml/preset/env/.env/config.toml/DB/default)",
+  )
+  .option(
+    "--key <KEY>",
+    "only this key (env-style key or prism.toml alias, e.g. risk.max_position_size_pct)",
+  )
   .action((opts: { json?: boolean; sources?: boolean; key?: string }) => {
     Effect.runPromise(
       Effect.gen(function* () {
         const built = yield* buildLayerMaps();
         for (const w of built.tomlWarnings) console.error(`[config-toml] ${w}`);
-        const rows = buildShowRows(built, opts.key, opts.sources === true);
+        for (const w of built.prismWarnings) console.error(`[prism-toml] ${w}`);
+        const includeProvenance = opts.sources === true || opts.json === true;
+        const rows = buildShowRows(built, opts.key, includeProvenance);
         const warnings = [
           fallenAngelShowWarning(layerMapsOf(built)),
           entryCapShowWarning(layerMapsOf(built)),
+          ...prismShadowWarnings(layerMapsOf(built)),
         ].filter((warning): warning is string => warning !== null);
         const meta: ShowMeta = {
           ...configMeta(),

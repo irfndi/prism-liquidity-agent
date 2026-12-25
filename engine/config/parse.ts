@@ -374,7 +374,7 @@ export function mapLegacyConfigValue(name: string, value: string): string {
   return LEGACY_CONFIG_VALUE_MAP[name]?.[value] ?? value;
 }
 
-export const CURRENT_CONFIG_VERSION = 2;
+export const CURRENT_CONFIG_VERSION = 3;
 /** Sources below this version contain breaking changes and must never be
  *  auto-migrated — a human acknowledges them first (CLI enforces). */
 export const MIN_AUTO_MIGRATE_VERSION = 2;
@@ -411,6 +411,13 @@ export const CONFIG_MIGRATION_STEPS: readonly ConfigMigrationStep[] = [
       "values re-serialized as TOML (strings quoted; pubkey lists as arrays)",
       "config show source label config.yaml → config.toml; _meta.configYamlPath → _meta.configTomlPath",
     ],
+  },
+  {
+    from: 2,
+    to: 3,
+    breaking: false,
+    title: "Tier 0 operator prism.toml + profile config/data-dir pairing",
+    breakingChanges: [],
   },
 ];
 
