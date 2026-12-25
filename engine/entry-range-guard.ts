@@ -13,7 +13,7 @@
  * incompatible edge so a moving active bin fails simulation instead of
  * landing a zero/partial fill.
  */
-import type { EntrySingleSidedSide } from "./types.js";
+import type { EntryDepositMode, EntrySingleSidedSide } from "./types.js";
 
 export interface EntryRangeSupportInput {
   readonly activeBinId: number;
@@ -170,4 +170,121 @@ export function entrySlippagePercentForBins(
   if (!Number.isFinite(binStep) || binStep <= 0) return 0.000001;
   const bins = Math.max(1, Math.floor(maxActiveBinSlippageBins));
   return Math.max(0.000001, (bins * binStep - 0.001) / 100);
+}
+
+/** Which side of its range an active bin sits on (null = in range). */
+export type OorSide = "above" | "below" | null;
+
+export type FundedBinBoundsResult =
+  | { readonly ok: true; readonly lowerBinId: number; readonly upperBinId: number }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Effective funded bin bounds for a deposit mode. DLMM bins ABOVE the active
+ * bin accept token X and bins BELOW it accept token Y, so a single-sided-Y
+ * deposit funds nothing above the active bin and a single-sided-X deposit
+ * funds nothing below it. Clamping the planned band to the bins the deposit
+ * can actually fill stops paying rent on empty bins and keeps range/OOR
+ * telemetry honest (the legacy symmetric single-sided band used to mark an
+ * all-Y position "in range" while the price rallied through empty upper bins).
+ * Fails closed when clamping leaves no fundable bin (e.g. a single-sided-Y
+ * band wholly above the active bin).
+ */
+export function resolveFundedBinBounds(
+  lowerBinId: number,
+  upperBinId: number,
+  activeBinId: number,
+  depositMode: EntryDepositMode,
+): FundedBinBoundsResult {
+  if (!finiteInt(lowerBinId) || !finiteInt(upperBinId) || !finiteInt(activeBinId)) {
+    return { ok: false, reason: "non-integer bin ids" };
+  }
+  if (lowerBinId > upperBinId) {
+    return { ok: false, reason: `inverted range ${lowerBinId}..${upperBinId}` };
+  }
+  let fundedLower = lowerBinId;
+  let fundedUpper = upperBinId;
+  if (depositMode === "single-sided-y") {
+    fundedUpper = Math.min(upperBinId, activeBinId);
+  } else if (depositMode === "single-sided-x") {
+    fundedLower = Math.max(lowerBinId, activeBinId);
+  }
+  if (fundedLower > fundedUpper) {
+    return {
+      ok: false,
+      reason: `deposit mode ${depositMode} has no funded bins in range ${lowerBinId}..${upperBinId} at active bin ${activeBinId}`,
+    };
+  }
+  return { ok: true, lowerBinId: fundedLower, upperBinId: fundedUpper };
+}
+
+/** Classify an active bin's position relative to a range (null = in range). */
+export function classifyOorSide(
+  lowerBinId: number,
+  upperBinId: number,
+  activeBinId: number,
+): OorSide {
+  if (!finiteInt(lowerBinId) || !finiteInt(upperBinId) || !finiteInt(activeBinId)) return null;
+  if (activeBinId > upperBinId) return "above";
+  if (activeBinId < lowerBinId) return "below";
+  return null;
+}
+
+/** Deposit mode for an explicitly forced single-sided entry side. */
+export function entryDepositModeForSingleSidedSide(
+  side: EntrySingleSidedSide | undefined,
+): EntryDepositMode {
+  if (side === "y") return "single-sided-y";
+  if (side === "x") return "single-sided-x";
+  return "two-sided";
+}
+
+/** Known finite leg USD amount (null/undefined = unknown). */
+function knownFiniteLegAmount(value: number | null | undefined): value is number {
+  return value != null && Number.isFinite(value);
+}
+
+/** Infer a deposit mode from the recorded entry leg values (null = unknown). */
+function entryDepositModeFromLegs(
+  entryAmountXUsd: number | null | undefined,
+  entryAmountYUsd: number | null | undefined,
+): EntryDepositMode {
+  if (!knownFiniteLegAmount(entryAmountXUsd) || !knownFiniteLegAmount(entryAmountYUsd)) {
+    return "two-sided";
+  }
+  if (entryAmountXUsd === 0 && entryAmountYUsd > 0) return "single-sided-y";
+  if (entryAmountYUsd === 0 && entryAmountXUsd > 0) return "single-sided-x";
+  return "two-sided";
+}
+
+export interface LegacyPositionBoundsInput {
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly entryActiveBinId: number | null | undefined;
+  readonly entryAmountXUsd: number | null | undefined;
+  readonly entryAmountYUsd: number | null | undefined;
+  readonly lastRebalanceAt?: number | null | undefined;
+}
+
+/**
+ * Effective funded bounds for an existing position row. New entries already
+ * persist funded bounds, but legacy single-sided positions still carry the
+ * symmetric pre-fix band; clamp them to the entry active bin so OOR tracking
+ * and paper valuation read the bins that actually hold liquidity. Rebalanced
+ * rows and unknown-leg rows keep their recorded range unchanged.
+ */
+export function resolveLegacyPositionFundedBounds(
+  input: LegacyPositionBoundsInput,
+): FundedBinBoundsResult {
+  const unchanged: FundedBinBoundsResult = {
+    ok: true,
+    lowerBinId: input.lowerBinId,
+    upperBinId: input.upperBinId,
+  };
+  if ((input.lastRebalanceAt ?? 0) !== 0) return unchanged;
+  const depositMode = entryDepositModeFromLegs(input.entryAmountXUsd, input.entryAmountYUsd);
+  if (depositMode === "two-sided") return unchanged;
+  const entryActiveBinId = input.entryActiveBinId;
+  if (entryActiveBinId == null || !finiteInt(entryActiveBinId)) return unchanged;
+  return resolveFundedBinBounds(input.lowerBinId, input.upperBinId, entryActiveBinId, depositMode);
 }

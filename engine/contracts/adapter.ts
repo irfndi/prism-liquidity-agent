@@ -416,6 +416,13 @@ export interface AdapterExecutionApi {
       amountXUsd: number;
       amountYUsd: number;
       /**
+       * Effective funded bounds actually opened on-chain (single-sided
+       * deposits clamp to the active bin so empty bins are never rented).
+       * Absent on legacy/paper mocks — callers re-derive from `depositMode`.
+       */
+      lowerBinId?: number | undefined;
+      upperBinId?: number | undefined;
+      /**
        * Cash spent beyond the deposit (rent + entry fee + wrap), measured from
        * the wallet delta around the entry tx. `null` when unmeasurable.
        */

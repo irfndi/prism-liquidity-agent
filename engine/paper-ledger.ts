@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import type { AppConfig } from "./config-service.js";
+import { entryDepositModeForSingleSidedSide, resolveFundedBinBounds } from "./entry-range-guard.js";
 import { splitTwoSidedEntryLegsUsd } from "./entry-sizing.js";
 import {
   DEFAULT_PAPER_PRIORITY_FEE_USD,
@@ -54,6 +55,7 @@ import { planTpRearm } from "./tp-rearm.js";
 import {
   poolQuotePriceUsd,
   type AgentDecision,
+  type EntryDepositMode,
   type EntrySingleSidedSide,
   type EntryStrategySpec,
   type JsonValue,
@@ -284,6 +286,53 @@ function paperEntryLegSplit(
   return splitTwoSidedEntryLegsUsd(fullSizeUsd);
 }
 
+interface PaperEntryFundingGeometry {
+  readonly depositMode: EntryDepositMode;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly xUsd: number;
+  readonly yUsd: number;
+}
+
+export type PaperEntryFundingResult =
+  | { readonly ok: true; readonly geometry: PaperEntryFundingGeometry }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Paper entry geometry with live-mode parity: the same funded-bounds clamp
+ * (single-sided-Y stops at the active bin, single-sided-X starts at it) and
+ * the same single-sided leg split the live adapter resolves, so paper rows
+ * never book a 50/50 two-sided shape or an unfunded band the live entry would
+ * clamp or reject.
+ */
+export function resolvePaperEntryFundingGeometry(input: {
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly activeBinId: number;
+  readonly fullSizeUsd: number;
+  readonly entrySingleSidedSide: EntrySingleSidedSide | undefined;
+}): PaperEntryFundingResult {
+  const depositMode = entryDepositModeForSingleSidedSide(input.entrySingleSidedSide);
+  const funded = resolveFundedBinBounds(
+    input.lowerBinId,
+    input.upperBinId,
+    input.activeBinId,
+    depositMode,
+  );
+  if (!funded.ok) return { ok: false, reason: funded.reason };
+  const legs = paperEntryLegSplit(input.fullSizeUsd, input.entrySingleSidedSide);
+  return {
+    ok: true,
+    geometry: {
+      depositMode,
+      lowerBinId: funded.lowerBinId,
+      upperBinId: funded.upperBinId,
+      xUsd: legs.xUsd,
+      yUsd: legs.yUsd,
+    },
+  };
+}
+
 /** Launch-runner seed fields: set together only for launch/runner-lane
  *  entries (dispatcher-resolved provenance), null otherwise. */
 interface PaperLaunchRunnerSeed {
@@ -436,7 +485,20 @@ export function applyNormalEntryRangeFields(
 /** Build a paper PositionRecord (single + ladder legs share every dip/shape rule). */
 export function buildPaperPositionRecord(input: PaperPositionInput): PositionRecord {
   const { decision, pool } = input;
-  const legs = paperEntryLegSplit(input.fullSizeUsd, input.entrySingleSidedSide);
+  const singleSidedSide = input.entrySingleSidedSide ?? decision.entrySingleSidedSide;
+  const funding = resolvePaperEntryFundingGeometry({
+    lowerBinId: input.lowerBinId,
+    upperBinId: input.upperBinId,
+    activeBinId: input.activeBinId,
+    fullSizeUsd: input.fullSizeUsd,
+    entrySingleSidedSide: singleSidedSide,
+  });
+  const bounds = funding.ok
+    ? { lowerBinId: funding.geometry.lowerBinId, upperBinId: funding.geometry.upperBinId }
+    : { lowerBinId: input.lowerBinId, upperBinId: input.upperBinId };
+  const legs = funding.ok
+    ? { xUsd: funding.geometry.xUsd, yUsd: funding.geometry.yUsd }
+    : paperEntryLegSplit(input.fullSizeUsd, singleSidedSide);
   const runnerSeed = paperLaunchRunnerSeed(input.launchRunner === true, pool.currentPrice);
   return {
     positionId: input.positionId,
@@ -449,8 +511,8 @@ export function buildPaperPositionRecord(input: PaperPositionInput): PositionRec
     tokenXMint: pool.tokenX,
     tokenYMint: pool.tokenY,
     activeBinId: input.activeBinId,
-    lowerBinId: input.lowerBinId,
-    upperBinId: input.upperBinId,
+    lowerBinId: bounds.lowerBinId,
+    upperBinId: bounds.upperBinId,
     timestamp: Date.now(),
     outOfRangeSince: null,
     oorCycleCount: 0,
@@ -668,7 +730,7 @@ export function savePaperLadderLeg(
       upperBinId,
       entryStrategySpec,
       launchRunner: deps.launchRunner,
-      entrySingleSidedSide: deps.entrySingleSidedSide,
+      entrySingleSidedSide: deps.entrySingleSidedSide ?? decision.entrySingleSidedSide,
       signalTimestamp,
       signalSnapshotId,
       entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
@@ -699,6 +761,9 @@ export function savePaperLadderLeg(
         metadata: {
           upperBinId: pos.upperBinId,
           lowerBinId: pos.lowerBinId,
+          depositMode: entryDepositModeForSingleSidedSide(
+            deps.entrySingleSidedSide ?? decision.entrySingleSidedSide,
+          ),
           strategySpec: entryStrategySpec,
           strategyId: strategyIdOf(pos),
           ladder: label,

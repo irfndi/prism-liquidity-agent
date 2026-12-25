@@ -5,6 +5,11 @@
 
 import { setBoundedMap } from "../bounded-collections.js";
 import { PositionRecord } from "../db-service.js";
+import {
+  classifyOorSide,
+  resolveLegacyPositionFundedBounds,
+  type OorSide,
+} from "../entry-range-guard.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { persist, persistMetadataIfSupported, positionsForPool } from "../execution-helpers.js";
 import { isFeeDecayNormalLane } from "../fee-decay-exit.js";
@@ -73,6 +78,27 @@ import type { LiveProgramRuntime } from "./live-program-types.js";
 import type { CompoundYieldGate } from "../compound-yield-gate.js";
 
 export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
+  /**
+   * Effective funded range for a position: new entries persist funded bounds,
+   * legacy single-sided rows are clamped to their entry active bin so OOR
+   * tracking never treats empty bins on the unfunded side as live range.
+   */
+  function effectivePositionBounds(pos: PositionRecord): {
+    readonly lowerBinId: number;
+    readonly upperBinId: number;
+  } {
+    const resolved = resolveLegacyPositionFundedBounds({
+      lowerBinId: pos.lowerBinId,
+      upperBinId: pos.upperBinId,
+      entryActiveBinId: pos.activeBinId,
+      entryAmountXUsd: pos.entryAmountXUsd,
+      entryAmountYUsd: pos.entryAmountYUsd,
+      lastRebalanceAt: pos.lastRebalanceAt,
+    });
+    return resolved.ok
+      ? { lowerBinId: resolved.lowerBinId, upperBinId: resolved.upperBinId }
+      : { lowerBinId: pos.lowerBinId, upperBinId: pos.upperBinId };
+  }
   function resolveTvlDropOnChainTvl(): Effect.Effect<number | null, Error> {
     return Effect.gen(function* () {
       if (Number.isFinite(frame.freshPoolStateTvlUsd) && frame.freshPoolStateTvlUsd > 0) {
@@ -111,9 +137,24 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
   }
   // OOR tracking must run before EXIT conditions so that out-of-range
   // cycle counts accumulate even when fee/IL triggers an EXIT.
-  function trackPositionRange(pos: PositionRecord, pool: PoolState): Effect.Effect<void, never> {
+  function trackPositionRange(
+    pos: PositionRecord,
+    pool: PoolState,
+  ): Effect.Effect<
+    {
+      readonly inRange: boolean;
+      readonly oorSide: OorSide;
+      readonly lowerBinId: number;
+      readonly upperBinId: number;
+    },
+    never
+  > {
     return Effect.gen(function* () {
-      const inRange = pool.activeBinId >= pos.lowerBinId && pool.activeBinId <= pos.upperBinId;
+      const bounds = effectivePositionBounds(pos);
+      const inRange =
+        pool.activeBinId >= bounds.lowerBinId && pool.activeBinId <= bounds.upperBinId;
+      const oorSide = classifyOorSide(bounds.lowerBinId, bounds.upperBinId, pool.activeBinId);
+      pos.oorSide = oorSide;
       const nowMs = Date.now();
       let previousRangeStats = rt.positionRangeStatsCache.get(pos.positionId);
       if (previousRangeStats === undefined) {
@@ -140,13 +181,14 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
             severity: "critical",
             message:
               `Position ${pos.positionId} out of range on ${pool.tokenXSymbol}/${pool.tokenYSymbol}: ` +
-              `active bin ${pool.activeBinId} is outside [${pos.lowerBinId}, ${pos.upperBinId}] — fees stopped accruing`,
+              `active bin ${pool.activeBinId} is outside [${bounds.lowerBinId}, ${bounds.upperBinId}] — fees stopped accruing`,
             poolAddress: frame.poolAddress,
             positionId: pos.positionId,
             data: {
               activeBinId: pool.activeBinId,
-              lowerBinId: pos.lowerBinId,
-              upperBinId: pos.upperBinId,
+              lowerBinId: bounds.lowerBinId,
+              upperBinId: bounds.upperBinId,
+              oorSide,
             },
           });
         }
@@ -156,9 +198,9 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         pos.oorCycleCount = 0;
         // Range-consumption warning: alert once per cooldown when the active
         // bin has drifted ≥80% toward an edge of the position range.
-        const halfWidth = (pos.upperBinId - pos.lowerBinId) / 2;
+        const halfWidth = (bounds.upperBinId - bounds.lowerBinId) / 2;
         if (halfWidth > 0) {
-          const rangeCenter = (pos.lowerBinId + pos.upperBinId) / 2;
+          const rangeCenter = (bounds.lowerBinId + bounds.upperBinId) / 2;
           const consumedPct = Math.abs(pool.activeBinId - rangeCenter) / halfWidth;
           if (consumedPct >= 0.8) {
             yield* rt.alertSvc.sendAlert({
@@ -166,19 +208,20 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
               severity: "warning",
               message:
                 `Range ${(consumedPct * 100).toFixed(0)}% consumed on ${pool.tokenXSymbol}/${pool.tokenYSymbol}: ` +
-                `active bin ${pool.activeBinId} nearing edge of [${pos.lowerBinId}, ${pos.upperBinId}]`,
+                `active bin ${pool.activeBinId} nearing edge of [${bounds.lowerBinId}, ${bounds.upperBinId}]`,
               poolAddress: frame.poolAddress,
               positionId: pos.positionId,
               data: {
                 activeBinId: pool.activeBinId,
-                lowerBinId: pos.lowerBinId,
-                upperBinId: pos.upperBinId,
+                lowerBinId: bounds.lowerBinId,
+                upperBinId: bounds.upperBinId,
                 consumedPct,
               },
             });
           }
         }
       }
+      return { inRange, oorSide, lowerBinId: bounds.lowerBinId, upperBinId: bounds.upperBinId };
     });
   }
   // Per-cycle external-close reconcile: one position fetch per pool,
@@ -321,6 +364,12 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
     markInputsFresh: boolean,
   ): Effect.Effect<void, never> {
     return Effect.gen(function* () {
+      const fundedBounds = effectivePositionBounds(pos);
+      pos.oorSide = classifyOorSide(
+        fundedBounds.lowerBinId,
+        fundedBounds.upperBinId,
+        pool.activeBinId,
+      );
       const realMark =
         pos.positionPubKey != null && rt.adapter.getPositionValueUsd != null
           ? yield* rt.adapter
@@ -342,8 +391,8 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
               entryPriceUsd: pos.entryPriceUsd,
               anchorBinId: pos.activeBinId,
               currentPrice: pool.currentPrice,
-              lowerBinId: pos.lowerBinId,
-              upperBinId: pos.upperBinId,
+              lowerBinId: fundedBounds.lowerBinId,
+              upperBinId: fundedBounds.upperBinId,
               binStep: pool.binStep,
               entryAmountXUsd: pos.entryAmountXUsd,
               entryAmountYUsd: pos.entryAmountYUsd,
@@ -587,7 +636,9 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
                 ? pos.timestamp
                 : now;
           rt.paperFeeAccrualAt.set(pos.positionId, now);
-          const inRange = pool.activeBinId >= pos.lowerBinId && pool.activeBinId <= pos.upperBinId;
+          const inRange =
+            pool.activeBinId >= fundedBounds.lowerBinId &&
+            pool.activeBinId <= fundedBounds.upperBinId;
           let valuedBins: ReadonlyArray<ValuedBinUsd> | null = null;
           let binsFallbackReason: string | null = "out-of-range";
           if (inRange) {
@@ -606,12 +657,15 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
             tvlUsd: pool.tvlUsd,
             depositedUsd: accrualPositionValueUsd,
             activeBinId: pool.activeBinId,
-            lowerBinId: pos.lowerBinId,
-            upperBinId: pos.upperBinId,
+            lowerBinId: fundedBounds.lowerBinId,
+            upperBinId: fundedBounds.upperBinId,
             firstCycle: storedAccrualAt === undefined,
             elapsedMs: Math.max(0, now - lastAccrualAt),
             scanIntervalMs: rt.config.scanIntervalMs,
-            rangeHalfWidthBins: Math.max((pos.upperBinId - pos.lowerBinId) / 2, 0),
+            rangeHalfWidthBins: Math.max(
+              (fundedBounds.upperBinId - fundedBounds.lowerBinId) / 2,
+              0,
+            ),
             binStep: pool.binStep,
             stableDailyFeesUsd: stableDailyFeesUsd(pool.feeYieldWindows, pool.tvlUsd),
             valuedBins,

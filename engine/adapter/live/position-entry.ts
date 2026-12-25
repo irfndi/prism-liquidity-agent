@@ -17,6 +17,7 @@ import {
   requireNonZeroEntryLegs,
   requirePositiveDepositAmounts,
   resolveEntryDeposit,
+  resolveEntryFundedBounds,
   resolveEntryMaxBalances,
 } from "../entry-planning.js";
 import {
@@ -467,6 +468,19 @@ export function createEntryPosition(
 
         yield* requirePositiveDepositAmounts(depositXAtomic, depositYAtomic, poolAddress);
 
+        // Effective funded bounds: a single-sided deposit only funds the bins
+        // on its side of the active bin. Clamp BEFORE the range guard, the SDK
+        // strategy, and the returned/persisted bounds so empty bins are never
+        // rented and range/OOR tracking describes the funded band exactly.
+        const activeBinId = Number(dlmm.lbPair.activeId);
+        const fundedBounds = yield* resolveEntryFundedBounds({
+          activeBinId,
+          lowerBinId,
+          upperBinId,
+          depositMode,
+          poolAddress,
+        });
+
         // On-chain zero-fill guard: a deposit leg can only land when the
         // range has bins on its side of the active bin (bins above active
         // hold X; bins below hold Y). Forced dip bands sit wholly below
@@ -474,9 +488,9 @@ export function createEntryPosition(
         // derives the SDK active-bin slippage tolerance so a drifting
         // active bin fails simulation instead of landing 0/partial.
         const entrySlippage = yield* requireEntryRangeSlippage({
-          activeBinId: Number(dlmm.lbPair.activeId),
-          lowerBinId,
-          upperBinId,
+          activeBinId,
+          lowerBinId: fundedBounds.lowerBinId,
+          upperBinId: fundedBounds.upperBinId,
           depositXAtomic,
           depositYAtomic,
           forcedSide: forceSingleSided,
@@ -488,8 +502,8 @@ export function createEntryPosition(
         const totalYAmount = new BN(depositYAtomic.toString());
 
         const strategy = buildEntryStrategy(
-          lowerBinId,
-          upperBinId,
+          fundedBounds.lowerBinId,
+          fundedBounds.upperBinId,
           options?.strategySpec,
           singleSidedX,
         );
@@ -628,6 +642,8 @@ export function createEntryPosition(
           depositMode,
           amountXUsd,
           amountYUsd,
+          lowerBinId: fundedBounds.lowerBinId,
+          upperBinId: fundedBounds.upperBinId,
           entryOverheadUsd,
           // Zero-fill already failed above; only a verified fill or the
           // fail-open unverified verdict can reach this return.

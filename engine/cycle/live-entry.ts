@@ -14,6 +14,10 @@ import {
 import { PositionRecord } from "../db-service.js";
 import { EntryPrepError, positionEnterErrorFrom } from "../errors.js";
 import {
+  entryDepositModeForSingleSidedSide,
+  resolveFundedBinBounds,
+} from "../entry-range-guard.js";
+import {
   persist,
   persistMetadataIfSupported,
   resolveEntryRangeForExecution,
@@ -34,6 +38,7 @@ import {
 } from "../services.js";
 import {
   AgentDecision,
+  EntryDepositMode,
   EntrySingleSidedSide,
   EntryStrategySpec,
   ExecutionOperationRecord,
@@ -495,6 +500,72 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
 
 type EnterPositionResult = Effect.Success<ReturnType<AdapterApi["enterPosition"]>>;
 
+type EntryBoundsResolution =
+  | { readonly ok: true; readonly lowerBinId: number; readonly upperBinId: number }
+  | { readonly ok: false; readonly error: string };
+
+/** Funded bounds for the planned range before any adapter call. */
+function resolvePlannedEntryBounds(input: {
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly activeBinId: number;
+  readonly entrySingleSidedSide: EntrySingleSidedSide | undefined;
+  readonly poolAddress: string;
+}): EntryBoundsResolution {
+  const depositMode = entryDepositModeForSingleSidedSide(input.entrySingleSidedSide);
+  const funded = resolveFundedBinBounds(
+    input.lowerBinId,
+    input.upperBinId,
+    input.activeBinId,
+    depositMode,
+  );
+  if (!funded.ok) {
+    return {
+      ok: false,
+      error: `[entry-range-guard] ${funded.reason} — refusing to open an unfunded ${depositMode} band for pool ${input.poolAddress}`,
+    };
+  }
+  return funded;
+}
+
+/** Funded bounds the adapter actually opened (prefer its reported bounds). */
+function resolveExecutedEntryBounds(input: {
+  readonly result: {
+    readonly depositMode: EntryDepositMode;
+    readonly lowerBinId?: number | undefined;
+    readonly upperBinId?: number | undefined;
+  };
+  readonly plannedLowerBinId: number;
+  readonly plannedUpperBinId: number;
+  readonly activeBinId: number;
+  readonly poolAddress: string;
+}): EntryBoundsResolution {
+  const { result } = input;
+  const lowerBinId = result.lowerBinId;
+  const upperBinId = result.upperBinId;
+  if (
+    lowerBinId != null &&
+    upperBinId != null &&
+    Number.isFinite(lowerBinId) &&
+    Number.isFinite(upperBinId)
+  ) {
+    return { ok: true, lowerBinId, upperBinId };
+  }
+  const funded = resolveFundedBinBounds(
+    input.plannedLowerBinId,
+    input.plannedUpperBinId,
+    input.activeBinId,
+    result.depositMode,
+  );
+  if (!funded.ok) {
+    return {
+      ok: false,
+      error: `[entry-range-guard] ${funded.reason} — refusing to persist an unfunded ${result.depositMode} band for pool ${input.poolAddress}`,
+    };
+  }
+  return funded;
+}
+
 /**
  * Adapter ENTER attempt with success/error settlement (never throws: the
  * caller branches on result nullability).
@@ -738,80 +809,54 @@ function resolveEnterFailureOutcome(
   ).pipe(Effect.as({ executed: false, error: enterResult.error }));
 }
 
-/** Execute the live ENTER: range, deposit, ledger row, failure rollback. */
-export function executeLiveEnterPosition(
-  deps: LiveExecDeps,
-  decision: AgentDecision,
-  pool: LiveExecPool,
-  entryStrategySpec: EntryStrategySpec,
-  entryRangeHalfWidth: number | undefined,
-  entryRangeBounds: { readonly lowerBinId: number; readonly upperBinId: number } | undefined,
-  entryDipOffsetBins: number | undefined,
-  entrySingleSidedSide: EntrySingleSidedSide | undefined,
-  signalTimestamp: number | undefined,
-  signalSnapshotId: number | undefined,
-  preparation: EntryPreparationOutcome | null,
-  entryOperation: ExecutionOperationRecord | null,
+interface FinalizeLiveEnterInput {
+  readonly deps: LiveExecDeps;
+  readonly decision: AgentDecision;
+  readonly pool: LiveExecPool;
+  readonly positionSizeUsd: number;
+  readonly entryStrategySpec: EntryStrategySpec;
+  readonly signalTimestamp: number | undefined;
+  readonly signalSnapshotId: number | undefined;
+  readonly preparation: EntryPreparationOutcome | null;
+  readonly entryOperation: ExecutionOperationRecord | null;
+  readonly result: EnterPositionResult;
+  readonly bounds: { readonly lowerBinId: number; readonly upperBinId: number };
+}
+
+/** Persist a confirmed live ENTER at its effective funded bounds. */
+function finalizeLiveEnterPosition(
+  input: FinalizeLiveEnterInput,
 ): Effect.Effect<DecisionExecutionResult, never> {
+  const {
+    deps,
+    decision,
+    pool,
+    positionSizeUsd,
+    entryStrategySpec,
+    signalTimestamp,
+    signalSnapshotId,
+    preparation,
+    entryOperation,
+    result,
+    bounds,
+  } = input;
   return Effect.gen(function* () {
-    const positionSizeUsd = decision.positionSizeUsd ?? 0;
-    const recommended = resolveEntryRangeForExecution(
-      deps.strategy,
-      entryRangeBounds,
-      pool.activeBinId,
-      pool.binStep,
-      entryRangeHalfWidth,
-      entryDipOffsetBins,
-    );
-    const enterResult = yield* enterPositionAttempt(
-      deps.adapter,
-      decision.poolAddress,
-      recommended.lowerBinId,
-      recommended.upperBinId,
-      positionSizeUsd,
-      entryStrategySpec,
-      entrySingleSidedSide,
-    );
-    if (!enterResult.result) {
-      // Only a known position identity can be matched by reconcile later.
-      const pendingEnterContext = pendingEnterContextForUnresolved({
-        unresolved: enterResult.unresolved,
-        decision,
-        pool,
-        lowerBinId: recommended.lowerBinId,
-        upperBinId: recommended.upperBinId,
-        entryDipOffsetBins,
-        launchRunner: deps.launchRunner === true,
-        entrySolPriceUsd: solPriceOrNull(liveCycleSolPriceUsd(deps)),
-        entryStrategySpec,
-        signalTimestamp,
-        signalSnapshotId,
-      });
-      return yield* resolveEnterFailureOutcome(
-        deps,
-        decision,
-        preparation,
-        entryOperation,
-        enterResult,
-        pendingEnterContext,
-      );
-    }
     // Entry overhead = adapter-measured rent/fee/wrap PLUS prep-swap cost
     // (slippage + Jupiter fees settle before the adapter snapshot). Either
     // side unknown → overhead unknown (null), never a fabricated partial.
     const prepCostUsd = bookedPrepCostUsd(preparation);
-    const adapterOverheadUsd = enterResult.result.entryOverheadUsd ?? null;
+    const adapterOverheadUsd = result.entryOverheadUsd ?? null;
     const entryOverheadUsd =
       prepCostUsd == null || adapterOverheadUsd == null ? null : adapterOverheadUsd + prepCostUsd;
     const pos = makeLivePositionRecord({
       decision,
       pool,
-      positionPubKey: enterResult.result.positionPubKey,
+      positionPubKey: result.positionPubKey,
       depositedUsd: positionSizeUsd,
-      amountXUsd: enterResult.result.amountXUsd,
-      amountYUsd: enterResult.result.amountYUsd,
-      lowerBinId: recommended.lowerBinId,
-      upperBinId: recommended.upperBinId,
+      amountXUsd: result.amountXUsd,
+      amountYUsd: result.amountYUsd,
+      lowerBinId: bounds.lowerBinId,
+      upperBinId: bounds.upperBinId,
       launchRunner: deps.launchRunner,
       signalTimestamp,
       signalSnapshotId,
@@ -837,9 +882,9 @@ export function executeLiveEnterPosition(
         metadata: {
           lowerBinId: pos.lowerBinId,
           upperBinId: pos.upperBinId,
-          txSignature: enterResult.result.txSignature,
-          depositMode: enterResult.result.depositMode,
-          ...fillVerifiedMetadataField(enterResult.result.fillVerified),
+          txSignature: result.txSignature,
+          depositMode: result.depositMode,
+          ...fillVerifiedMetadataField(result.fillVerified),
           strategySpec: entryStrategySpec,
           strategyId: strategyIdOf(pos),
           ...supportRangeEventFields(decision),
@@ -861,16 +906,111 @@ export function executeLiveEnterPosition(
       })
       .pipe(Effect.catch(() => Effect.void));
     yield* persistSupportRangeEntryMetadata(deps.db, decision, pos.positionId, pool.currentPrice);
-    if (enterResult.result.fillVerified === false) {
-      yield* warnFillUnverified(deps, decision, pos, enterResult.result.txSignature);
+    if (result.fillVerified === false) {
+      yield* warnFillUnverified(deps, decision, pos, result.txSignature);
     }
-    yield* confirmEnterOperation(
-      deps.db,
-      entryOperation,
-      pos.positionId,
-      enterResult.result.txSignature,
-    );
+    yield* confirmEnterOperation(deps.db, entryOperation, pos.positionId, result.txSignature);
     return { executed: true, error: undefined, positionIds: [pos.positionId] };
+  });
+}
+
+/** Execute the live ENTER: range, deposit, ledger row, failure rollback. */
+export function executeLiveEnterPosition(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  pool: LiveExecPool,
+  entryStrategySpec: EntryStrategySpec,
+  entryRangeHalfWidth: number | undefined,
+  entryRangeBounds: { readonly lowerBinId: number; readonly upperBinId: number } | undefined,
+  entryDipOffsetBins: number | undefined,
+  entrySingleSidedSide: EntrySingleSidedSide | undefined,
+  signalTimestamp: number | undefined,
+  signalSnapshotId: number | undefined,
+  preparation: EntryPreparationOutcome | null,
+  entryOperation: ExecutionOperationRecord | null,
+): Effect.Effect<DecisionExecutionResult, never> {
+  return Effect.gen(function* () {
+    const positionSizeUsd = decision.positionSizeUsd ?? 0;
+    const recommended = resolveEntryRangeForExecution(
+      deps.strategy,
+      entryRangeBounds,
+      pool.activeBinId,
+      pool.binStep,
+      entryRangeHalfWidth,
+      entryDipOffsetBins,
+    );
+    const plannedBounds = resolvePlannedEntryBounds({
+      lowerBinId: recommended.lowerBinId,
+      upperBinId: recommended.upperBinId,
+      activeBinId: pool.activeBinId,
+      entrySingleSidedSide,
+      poolAddress: decision.poolAddress,
+    });
+    if (!plannedBounds.ok) {
+      logger.error(plannedBounds.error, { pool: decision.poolAddress });
+      return { executed: false, error: plannedBounds.error };
+    }
+    const enterResult = yield* enterPositionAttempt(
+      deps.adapter,
+      decision.poolAddress,
+      plannedBounds.lowerBinId,
+      plannedBounds.upperBinId,
+      positionSizeUsd,
+      entryStrategySpec,
+      entrySingleSidedSide,
+    );
+    if (!enterResult.result) {
+      // Only a known position identity can be matched by reconcile later.
+      const pendingEnterContext = pendingEnterContextForUnresolved({
+        unresolved: enterResult.unresolved,
+        decision,
+        pool,
+        lowerBinId: plannedBounds.lowerBinId,
+        upperBinId: plannedBounds.upperBinId,
+        entryDipOffsetBins,
+        launchRunner: deps.launchRunner === true,
+        entrySolPriceUsd: solPriceOrNull(liveCycleSolPriceUsd(deps)),
+        entryStrategySpec,
+        signalTimestamp,
+        signalSnapshotId,
+      });
+      return yield* resolveEnterFailureOutcome(
+        deps,
+        decision,
+        preparation,
+        entryOperation,
+        enterResult,
+        pendingEnterContext,
+      );
+    }
+    const executedBounds = resolveExecutedEntryBounds({
+      result: enterResult.result,
+      plannedLowerBinId: plannedBounds.lowerBinId,
+      plannedUpperBinId: plannedBounds.upperBinId,
+      activeBinId: pool.activeBinId,
+      poolAddress: decision.poolAddress,
+    });
+    if (!executedBounds.ok) {
+      logger.error(executedBounds.error, {
+        pool: decision.poolAddress,
+        position: enterResult.result.positionPubKey,
+      });
+      deps.reconcileRequestedPools?.add(decision.poolAddress);
+      return { executed: false, error: executedBounds.error };
+    }
+    return yield* finalizeLiveEnterPosition({
+      deps,
+      decision,
+      pool,
+      positionSizeUsd,
+      entryStrategySpec,
+      signalTimestamp,
+      signalSnapshotId,
+      preparation,
+      entryOperation,
+      result: enterResult.result,
+      bounds: executedBounds,
+    });
   });
 }
 
