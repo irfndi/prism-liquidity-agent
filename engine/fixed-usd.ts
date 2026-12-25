@@ -122,6 +122,29 @@ export function usdToMicroUsdScaledFloor(
   return negative ? -rounded : rounded;
 }
 
+/** Quantize `value × factor` into integer micro-USD, rounding the exact
+ *  decimal product away from zero (non-negative products ceiling). Used for
+ *  conservative cost bounds that must never be understated. Null when either
+ *  operand is non-finite/absent. */
+export function usdToMicroUsdScaledCeil(
+  value: number | null | undefined,
+  factor: number | null | undefined,
+): bigint | null {
+  const a = decimalOf(value);
+  const b = decimalOf(factor);
+  if (a === null || b === null) return null;
+  const product = a.digits * b.digits;
+  if (product === 0n) return 0n;
+  const negative = product < 0n;
+  const magnitude = negative ? -product : product;
+  const shift = a.exponent + b.exponent + USD_MICRO_POW;
+  const rounded =
+    shift >= 0
+      ? magnitude * 10n ** BigInt(shift)
+      : (magnitude + 10n ** BigInt(-shift) - 1n) / 10n ** BigInt(-shift);
+  return negative ? -rounded : rounded;
+}
+
 /** Quantize a provider USD double into integer micro-USD. Signed (negative
  *  values keep their sign); null when non-finite/absent. */
 export function usdToMicroUsd(value: number | null | undefined): bigint | null {
